@@ -1507,6 +1507,7 @@ function writeToAutoLog(category, summary, details) { if (env?.nativeConnectorHo
 /**
  * PART 2: INTERNAL SHEET MANIPULATION FUNCTIONS
  *
+ * v3.20 (Widen domestic invoice slot matching and capacity tolerance to max(£5.00, 1%) in findSlotWithTolerance and checkCapacity)
  * v3.19 (Use calendar-month deltas and first-child amount ratio to detect multi-month retainer intervals in resolveJobGroupContext_)
  * v3.18 (Exempt [VarRetainer] rows from fixed-retainer parent shield in findMatchingJobForInvoice and fixed-retainer part-paid placement in findTargetBalanceSlot_)
  * v3.17 (Support [VarRetainer] monthly series: add parseVariableRetainerTag_/isVariableRetainerRow_/isFixedScheduleRetainer_, Pass 1C unambiguous invoice auto-match + formula-safe Col AG update, and part-paid parent shielding)
@@ -2684,8 +2685,9 @@ function findSlotWithTolerance(invoiceData, confirmedData, headerMap, toleranceM
           const limit = sourceVal * 0.10; 
           return diff <= limit;
       } else {
-          // £5.00 Tolerance Check (500 pennies)
-          return Math.abs(targetVal - sourceVal) <= 500;
+          // Domestic Currency Tolerance: max(£5.00, 1% of invoice amount)
+          const limit = Math.max(500, Math.round(Math.abs(sourceVal) * 0.01));
+          return Math.abs(targetVal - sourceVal) <= limit;
       }
   };
 
@@ -3241,8 +3243,10 @@ function checkCapacity(row, headerMap, newAmount, slotIndex, jobRevenue, groupRo
        }
     }
     const newTotal = currentUsed + Math.round(newAmount);
-    // £5.00 (500 pence) tolerance buffer for domestic currency, 10% for foreign currency
-    const capacityBuffer = isForeign ? Math.round(jobRevenue * 0.10) : 500;
+    // max(£5.00, 1%) tolerance buffer for domestic currency, 10% for foreign currency
+    const capacityBuffer = isForeign
+      ? Math.round(Math.abs(jobRevenue) * 0.10)
+      : Math.max(500, Math.round(Math.abs(jobRevenue) * 0.01));
     if (newTotal > (Math.round(jobRevenue) + capacityBuffer)) { 
        return false;
     }

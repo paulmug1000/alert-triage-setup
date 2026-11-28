@@ -9493,7 +9493,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
     //   - abbreviation detection: initials of one name spell the other
     //
     // Signal B - Amount + date sweep of non-real slots (blank ref OR MANUAL-INV):
-    //   - Amount tolerance: 5p domestic, 10% foreign (mirrors GAS automation)
+    //   - Amount tolerance: max(£5, 1%) domestic, 10% foreign (mirrors GAS automation)
     //   - Date tolerance: ±invoiceMonthsTolerance months
     //   - Only considers slots with no real invoice reference (available placeholders)
     //
@@ -9519,14 +9519,15 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
     const isForeignCurrency = invoiceCurrency && invoiceCurrency !== primaryCurrency;
     console.log(`  Currency: invoice=${invoiceCurrency}, primary=${primaryCurrency}, foreign=${isForeignCurrency}`);
 
-    // Amount tolerance: £5.00 (500p) domestic, 10% of invoice amount for foreign
+    // Amount tolerance: max(£5.00, 1%) domestic, 10% of invoice amount for foreign
     invoiceAmtForMatch = totalExclVAT > 0 ? totalExclVAT : invoiceAmount;
     const amtToleranceFn = (slotAmt) => {
       if (isForeignCurrency) {
         return Math.abs(slotAmt - invoiceAmtForMatch) <= invoiceAmtForMatch * 0.10;
       }
-      // Domestic: £5.00 (500p) tolerance (compare in pennies to avoid float errors)
-      return Math.abs(Math.round(slotAmt * 100) - Math.round(invoiceAmtForMatch * 100)) <= 500;
+      // Domestic: max(£5.00, 1% of invoice amount) tolerance (compare in pennies to avoid float errors)
+      const limitPence = Math.max(500, Math.round(Math.abs(invoiceAmtForMatch) * 100 * 0.01));
+      return Math.abs(Math.round(slotAmt * 100) - Math.round(invoiceAmtForMatch * 100)) <= limitPence;
     };
 
     // Slot column definitions
@@ -9680,9 +9681,9 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         }
 
         // Prioritise available slots:
-        // 1. Manual placeholder matching within £5
+        // 1. Manual placeholder matching within max(£5, 1%)
         // 2. Automatic placeholder (PLACE-INV-...) buffer
-        // 3. Any remaining Manual placeholder outside £5
+        // 3. Any remaining Manual placeholder outside max(£5, 1%)
         // 4. Completely Empty slot
         const prioritisedAvailSlot =
           nonRealSlots.find(s => s.isManualPlaceholder && amtToleranceFn(s.amt)) ||
@@ -9730,7 +9731,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
       };
 
       // Sweep amount-matched slots across candidateJobs (respects universal gate)
-      // Order per job: Manual placeholders matching within £5 first, then Automatic placeholders (PLACE-INV)
+      // Order per job: Manual placeholders matching within max(£5, 1%) first, then Automatic placeholders (PLACE-INV)
       for (const job of candidateJobs) {
         const orderedSlotsForMatch = [
           ...job.nonRealSlots.filter(s => s.isManualPlaceholder),
@@ -9948,7 +9949,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           const bestDateMatch = group.matchingSlots.some(m => m.dateMatch === true);
           const toleranceNote = isForeignCurrency
             ? `10% foreign currency tolerance`
-            : `5p domestic tolerance`;
+            : `max(£5, 1%) domestic tolerance`;
 
           jobContextLines.push(
             `JOB: ${group.client} | ${group.jobName}${group.projectCode ? ` (${group.projectCode})` : ""} | Revenue: ${parentRevenue}${parentType ? ` | Type: ${parentType}` : ""}${parentStart ? ` | ${parentStart}→${parentEnd}` : ""}
@@ -9961,7 +9962,7 @@ ${allSlotLines.join("\n")}`
 
         const toleranceHeader = isForeignCurrency
           ? `(Foreign currency - ${invoiceCurrency} vs primary ${primaryCurrency} - amount tolerance 10%)`
-          : `(Domestic currency - amount tolerance 5p, date tolerance ±${invMonthsTol} months)`;
+          : `(Domestic currency - amount tolerance max(£5, 1%), date tolerance ±${invMonthsTol} months)`;
 
         slotMatchContext = `
 PLACEHOLDER SLOT MATCHES - PRE-COMPUTED BY BACKEND ${toleranceHeader}:
@@ -9996,8 +9997,8 @@ INSTRUCTIONS FOR USING THESE MATCHES:
       };
     }
 
-    // ── TIER 1: Single exact slot match - generate option without Claude ─
-    // Conditions: exactly one slot match, amount exact (within 5p), date within
+    // ── TIER 1: Single slot match within tolerance - generate option without Claude ─
+    // Conditions: exactly one slot match, amount within tolerance (max(£5, 1%)), date within
     // tolerance, not a job-total MANUAL-INV scenario (those need clearing logic).
     // Client name must match (clientFound). If any condition fails → Tier 2 (Claude).
     const tier1PreAnalysis = alert._preAnalysis || {};
@@ -10043,9 +10044,10 @@ INSTRUCTIONS FOR USING THESE MATCHES:
         );
       }
 
+      const isExactTier1Amt = Math.abs(Math.round((m.slotAmt || 0) * 100) - Math.round(invoiceAmtForMatch * 100)) <= 5;
       const tier1Option = {
         optionId: 1,
-        title: `Place in ${m.client} - ${m.jobName} - exact amount match, ${isManual ? "replacing placeholder" : "date match"}`,
+        title: `Place in ${m.client} - ${m.jobName} - ${isExactTier1Amt ? "exact amount match" : "amount match"}, ${isManual ? "replacing placeholder" : "date match"}`,
         matchType: "existing_job",
         jobRow: parentRow,
         jobName: m.jobName,
@@ -10066,7 +10068,7 @@ INSTRUCTIONS FOR USING THESE MATCHES:
         },
         matchAnalysis: {
           matchConfidence: "High",
-          reasonForChoice: `Amount exact match (£${invoiceAmtForMatch.toFixed(2)}). Client name match (${m.client}). Invoice sent ${sentDate} vs slot date ${m.slotDate} - within tolerance.`,
+          reasonForChoice: `${isExactTier1Amt ? `Amount exact match (£${invoiceAmtForMatch.toFixed(2)})` : `Amount match within tolerance (invoice £${invoiceAmtForMatch.toFixed(2)} vs slot £${Number(m.slotAmt || 0).toFixed(2)})`}. Client name match (${m.client}). Invoice sent ${sentDate} vs slot date ${m.slotDate} - within tolerance.`,
           discrepancies: "None",
         },
         recommendedActions: tier1RecActions,
@@ -10165,7 +10167,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
 
       const clientRank = isExactClient ? 3 : (isPartialClient ? 2 : (isJobNameMatch ? 1 : 0));
 
-      // Preference is given to Manual placeholders matching within £5 first, then Automatic placeholders matching within £5
+      // Preference is given to Manual placeholders matching within max(£5, 1%) first, then Automatic placeholders matching within max(£5, 1%)
       let matchingSlot =
         job.nonRealSlots.find(s => s.isManualPlaceholder && amtToleranceFn(s.amt)) ||
         job.nonRealSlots.find(s => s.amt > 0 && amtToleranceFn(s.amt)) ||

@@ -4648,9 +4648,9 @@ export async function resolveFullJobRowGroup_(sheets, sheetIdClean, targetTab, s
  * Live slot resolver for placing a real invoice onto a job.
  * Priority Order:
  *  1. Existing slot with the same invoice reference (idempotent update in-place)
- *  2. Manual placeholder (amt > 0, blank ref) matching within £5
+ *  2. Manual placeholder (amt > 0, blank ref) matching within max(£5, 1%)
  *  3. Automatic placeholder (PLACE-INV-...)
- *  4. Remaining Manual placeholder (amt > 0, blank ref) outside £5
+ *  4. Remaining Manual placeholder (amt > 0, blank ref) outside max(£5, 1%)
  *  5. Completely Empty slot (amt === 0, blank ref)
  *  6. Overflow: insert new child row at end of job group
  */
@@ -4740,14 +4740,15 @@ export async function resolveLiveInvoiceSlot_(sheets, sheetIdClean, targetTab, s
     return a.rowNum - b.rowNum || a.slotNum - b.slotNum;
   };
 
+  const invTol = Math.max(5.001, Math.abs(invAmt) * 0.01 + 0.001);
   const pickInvCandidate_ = (pool) => {
-    // Priority 1: Manual placeholder (amt > 0, blank ref) matching within £5.00
-    const p1 = pool.filter(c => c.isManualPlaceholder && c.amtDiff <= 5.001).sort(sortInvCandidates(true));
+    // Priority 1: Manual placeholder (amt > 0, blank ref) matching within max(£5.00, 1%)
+    const p1 = pool.filter(c => c.isManualPlaceholder && c.amtDiff <= invTol).sort(sortInvCandidates(true));
     if (p1.length > 0) return p1[0];
     // Priority 2: Automatic placeholder (PLACE-INV-...) buffer
     const p2 = pool.filter(c => c.isAuto).sort(sortInvCandidates(false));
     if (p2.length > 0) return p2[0];
-    // Priority 3: Any remaining Manual placeholder (amt > 0, blank ref) outside £5 — use up before empty slots
+    // Priority 3: Any remaining Manual placeholder (amt > 0, blank ref) outside max(£5.00, 1%) — use up before empty slots
     const p3 = pool.filter(c => c.isManualPlaceholder).sort(sortInvCandidates(true));
     if (p3.length > 0) return p3[0];
     // Priority 4: Completely Empty slot (amt === 0, blank ref)
@@ -6919,9 +6920,9 @@ export async function handleAssignInvoiceToJob(req, res, sheets) {
       const [metaResp, fullResp, tols] = await Promise.all([
         createNewRow
           ? sheets.spreadsheets.get({
-              spreadsheetId: sheetIdClean,
-              fields: "sheets(properties.sheetId,properties.title,properties.gridProperties,rowGroups)",
-            })
+            spreadsheetId: sheetIdClean,
+            fields: "sheets(properties.sheetId,properties.title,properties.gridProperties,rowGroups)",
+          })
           : Promise.resolve(null),
         sheets.spreadsheets.values.get({
           spreadsheetId: sheetIdClean,

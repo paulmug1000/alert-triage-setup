@@ -1730,6 +1730,7 @@ export async function getSharedClientConfirmedAndKeyInfo(
       "KeyInfo!D18",
       "KeyInfo!D11:D13",
       "KeyInfo!D15:D16",
+      "KeyInfo!F18",
     ];
 
     let confRows = [];
@@ -1747,6 +1748,7 @@ export async function getSharedClientConfirmedAndKeyInfo(
     let contractorDayRate = 0;
     let splitMethod = "EvenByMonth";
     let splitEnabled = false;
+    let retainerDur = "Raw date rounding";
 
     const offset = keyInfoOnly ? 0 : (includePipeline ? 2 : 1);
 
@@ -1775,6 +1777,7 @@ export async function getSharedClientConfirmedAndKeyInfo(
       const d15Data = vRanges[offset + 8]?.values || [];
       if (d15Data?.[0]?.[0]) splitMethod = String(d15Data[0][0]).trim();
       splitEnabled = String(d15Data?.[1]?.[0] || "").trim().toLowerCase() === "yes";
+      if (vRanges[offset + 9]?.values?.[0]?.[0]) retainerDur = String(vRanges[offset + 9].values[0][0]).trim();
     } catch (_) {
       if (!keyInfoOnly) {
         try {
@@ -1857,6 +1860,7 @@ export async function getSharedClientConfirmedAndKeyInfo(
       contractorDayRate,
       splitMethod,
       splitEnabled,
+      retainerDur,
     };
 
     memoryCache.set(sharedKey, sharedPayload, 120);
@@ -9022,6 +9026,7 @@ export async function handleCreateJobFromInvoice(req, res, sheets) {
         endDate: resolvedRetainerEndDate,
         b51TargetDay: tols?.retainerInvoiceDay || 28,
         defaultDaysToPay: clientDefaultDays,
+        retainerDurationMode: tols?.retainerDurationMode || "Raw date rounding",
         initialInvoices: [
           {
             amount: parseFloat(invoice.amount) || 0,
@@ -9582,6 +9587,7 @@ export async function handleAddNewJob(req, res, sheets) {
         endDate: resolvedEndDate,
         b51TargetDay: tols?.retainerInvoiceDay || 28,
         defaultDaysToPay: clientDefaultDays,
+        retainerDurationMode: tols?.retainerDurationMode || "Raw date rounding",
         initialInvoices: Array.isArray(jobData.invoices) ? jobData.invoices : [],
         confirmedTabTitle: targetTab,
       });

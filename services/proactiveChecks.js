@@ -394,7 +394,8 @@ export async function checkRetainerInvoices_(clientName, clientSheetId, masterSh
         childRows.push({ crIndex: cr, sheetRow: cr + 1, row: childRow });
       }
 
-      const contractMonths = startDate ? computeInclusiveRetainerMonths(startDate, endDate) : 1;
+      const retainerDurationMode = sharedData?.retainerDurationMode || "Raw date rounding";
+      const contractMonths = startDate ? computeInclusiveRetainerMonths(startDate, endDate, retainerDurationMode) : 1;
       const monthlyRevenue = parseFloat(String(revenue || "0").replace(/[£$€,\s]/g, "")) || 0;
       const totalContractValue = monthlyRevenue * contractMonths;
 
@@ -1513,7 +1514,7 @@ export async function checkJobStructureErrors_(clientName, clientSheetId, shared
           console.log(`  - endVal:   ${endVal} -> parsed: ${parsedEnd}`);
           problems.push(`Row ${r + 1} (parent): end date (${fmtDate(parsedEnd)}) is before start date (${fmtDate(parsedStart)})`);
         } else {
-          const monthsDiff = computeInclusiveRetainerMonths(parsedStart, parsedEnd);
+          const monthsDiff = computeInclusiveRetainerMonths(parsedStart, parsedEnd, sharedData?.retainerDurationMode || "Raw date rounding");
           isSingleMonth = (monthsDiff === 1);
         }
       } else {

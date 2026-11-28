@@ -3725,7 +3725,8 @@ export async function handleRunFlagSweep(req, res, sheets) {
               (hasInvoice && actionableDue) ? "InvFromApp!A1:S5000" : "DataChgAlert!A1",
               (hasInvoice && actionableDue) ? "InvAppList!F1" : "DataChgAlert!A1",
               (actionableDue && (hasInvoice || hasExpense)) ? "KeyInfo!B2" : "DataChgAlert!A1",
-              ((actionableDue || infoDue || proactiveDue) && (client.masterMode === "supabase" || isVirtualSupabaseSheetId(client.masterSheetId))) ? "GasScriptProps!A1:B100" : "DataChgAlert!A1"
+              ((actionableDue || infoDue || proactiveDue) && (client.masterMode === "supabase" || isVirtualSupabaseSheetId(client.masterSheetId))) ? "GasScriptProps!A1:B100" : "DataChgAlert!A1",
+              proactiveDue ? "KeyInfo!F18" : "DataChgAlert!A1"
             ]
           });
           const ranges = batchResp.data.valueRanges || [];
@@ -3749,6 +3750,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
           batchData.invFromApp = ranges[9]?.values || [];
           batchData.invFormatRule = String(ranges[10]?.values?.[0]?.[0] || "").trim();
           batchData.gasScriptProps = (client.masterMode === "supabase" || isVirtualSupabaseSheetId(client.masterSheetId)) ? (ranges[12]?.values || []) : [];
+          batchData.retainerDurationMode = proactiveDue ? (String(ranges[13]?.values?.[0]?.[0] || "Raw date rounding").trim() || "Raw date rounding") : "Raw date rounding";
           masterBatchSuccess = true;
         } catch (e) {
           console.error(`  ❌ Batch fetch failed for ${client.clientName}: ${e.message}`);
@@ -3937,7 +3939,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
 
         if (proactiveDue) {
           console.log(`  🔍 Running proactive checks for ${client.clientName}...`);
-          let sharedData = { confirmedData: null, pipelineData: null, autoLogData: batchData.autoLog || null, gasLocks };
+          let sharedData = { confirmedData: null, pipelineData: null, autoLogData: batchData.autoLog || null, gasLocks, retainerDurationMode: batchData.retainerDurationMode || "Raw date rounding" };
           let fetchSuccess = false;
 
           try {
@@ -9539,16 +9541,19 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
     //   - Signal A NOT found, Signal B found → Claude receives slot match candidates only
     //   - Neither found                 → hardcoded create_new (no Claude call)
 
-    // Fetch primary currency from client KeyInfo!B17 to determine tolerance type
+    // Fetch primary currency (KeyInfo!B17) and retainer duration setting (KeyInfo!F18)
     let primaryCurrency = "GBP";
+    let retainerDurationMode = "Raw date rounding";
     try {
-      const keyInfoResp = await sheets.spreadsheets.values.get({
+      const keyInfoResp = await sheets.spreadsheets.values.batchGet({
         spreadsheetId: alert.clientId,
-        range: "KeyInfo!B17",
+        ranges: ["KeyInfo!B17", "KeyInfo!F18"],
       });
-      primaryCurrency = String(keyInfoResp.data.values?.[0]?.[0] || "GBP").trim().toUpperCase();
+      const vRanges = keyInfoResp.data?.valueRanges || [];
+      primaryCurrency = String(vRanges[0]?.values?.[0]?.[0] || "GBP").trim().toUpperCase();
+      retainerDurationMode = String(vRanges[1]?.values?.[0]?.[0] || "Raw date rounding").trim() || "Raw date rounding";
     } catch (e) {
-      console.log(`  ⚠️ Could not read KeyInfo!B17 - defaulting to GBP`);
+      console.log(`  ⚠️ Could not read KeyInfo!B17/F18 - defaulting to GBP / Raw date rounding`);
     }
 
     const invoiceCurrency = String(alert.summary?.currency || "GBP").trim().toUpperCase();
@@ -9693,7 +9698,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             const sDate = parseSheetOrJsDate_(startDate);
             const eDate = parseSheetOrJsDate_(endDate);
             if (sDate && eDate && eDate >= sDate) {
-              contractMonths = computeInclusiveRetainerMonths(sDate, eDate);
+              contractMonths = computeInclusiveRetainerMonths(sDate, eDate, retainerDurationMode);
             }
           }
           jobRevenue = revParsed > 0 ? revParsed * contractMonths : 0;
@@ -10488,6 +10493,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
             normInvWords,
             invClientWords,
             invJobWords,
+            retainerDurationMode,
           });
           console.log(`  ℹ️ Pipeline informational scan found ${options.length} potential match(es)`);
         }
@@ -13601,18 +13607,14 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
         }
         console.log(`  ✓ Parsed ${dedupedJobs.length} affected retainer jobs: ${JSON.stringify(dedupedJobs)}`);
 
-        // Read Confirmed tab
-        const retConfirmedResp = await withRetry(() => sheets.spreadsheets.values.get({
+        // Read Confirmed, Pipeline, and KeyInfo!F18
+        const retBatchResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
           spreadsheetId: clientSheetIdClean,
-          range: "Confirmed!A1:BJ5000",
+          ranges: ["Confirmed!A1:BJ5000", "Pipeline!A1:BH5000", "KeyInfo!F18"],
         }));
-        const retConfirmedRows = retConfirmedResp.data.values || [];
-
-        const retPipelineResp = await withRetry(() => sheets.spreadsheets.values.get({
-          spreadsheetId: clientSheetIdClean,
-          range: "Pipeline!A1:BH5000",
-        }));
-        const retPipelineRows = retPipelineResp.data.values || [];
+        const retConfirmedRows = retBatchResp.data.valueRanges?.[0]?.values || [];
+        const retPipelineRows = retBatchResp.data.valueRanges?.[1]?.values || [];
+        const createdRetainerDurMode = String(retBatchResp.data.valueRanges?.[2]?.values?.[0]?.[0] || "Raw date rounding").trim() || "Raw date rounding";
 
         const retainerChecks = [];
 
@@ -13811,7 +13813,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
           // ── Single-row retainer check ────────────────────────────────────
           let isSingleMonth = false;
           if (startDate && endDate && !isNoEndDateSentinel(endDate)) {
-            const monthsDiff = computeInclusiveRetainerMonths(startDate, endDate);
+            const monthsDiff = computeInclusiveRetainerMonths(startDate, endDate, createdRetainerDurMode);
             isSingleMonth = (monthsDiff === 1);
           }
 
@@ -13869,7 +13871,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
             return sentDate && sentDate <= endOfCurrentMonth;
           }).length;
 
-          const monthsDiff = computeInclusiveRetainerMonths(startDate, endDate);
+          const monthsDiff = computeInclusiveRetainerMonths(startDate, endDate, createdRetainerDurMode);
 
           const totalPeriods = Math.ceil(monthsDiff / periodMonths);
           const futurePeriodsInContract = Math.max(0, totalPeriods - pastAndCurrentRows);
@@ -14000,12 +14002,13 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
         }
         console.log(`  ✓ Parsed ${dedupedJobs.length} affected retainer jobs: ${JSON.stringify(dedupedJobs)}`);
 
-        // Read Confirmed tab
-        const delConfirmedResp = await withRetry(() => sheets.spreadsheets.values.get({
+        // Read Confirmed tab and KeyInfo!F18
+        const delBatchResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
           spreadsheetId: clientSheetIdClean,
-          range: "Confirmed!A1:BJ5000",
+          ranges: ["Confirmed!A1:BJ5000", "KeyInfo!F18"],
         }));
-        const delConfirmedRows = delConfirmedResp.data.values || [];
+        const delConfirmedRows = delBatchResp.data.valueRanges?.[0]?.values || [];
+        const deletedRetainerDurMode = String(delBatchResp.data.valueRanges?.[1]?.values?.[0]?.[0] || "Raw date rounding").trim() || "Raw date rounding";
         const retainerChecks = [];
 
         for (const job of dedupedJobs) {
@@ -14132,7 +14135,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
             const sentDate = parseConfDate(cr[43]);
             return sentDate && sentDate <= endOfCurrentMonth;
           }).length;
-          const monthsDiff = computeInclusiveRetainerMonths(startDate, endDate);
+          const monthsDiff = computeInclusiveRetainerMonths(startDate, endDate, deletedRetainerDurMode);
 
           const totalPeriods = Math.ceil(monthsDiff / periodMonths);
           const futurePeriodsInContract = Math.max(0, totalPeriods - pastAndCurrentRows);
@@ -15137,6 +15140,7 @@ function findPipelineInvoiceInfoMatches_({
   normInvWords,
   invClientWords,
   invJobWords,
+  retainerDurationMode = "Raw date rounding",
 }) {
   const activePipeData = trimPipelineActiveRows_(pipelineData);
   if (activePipeData.length <= 1) return [];
@@ -15244,7 +15248,7 @@ function findPipelineInvoiceInfoMatches_({
         const sDate = parseSheetOrJsDate_(startDate);
         const eDate = parseSheetOrJsDate_(endDate);
         if (sDate && eDate && eDate >= sDate) {
-          contractMonths = computeInclusiveRetainerMonths(sDate, eDate);
+          contractMonths = computeInclusiveRetainerMonths(sDate, eDate, retainerDurationMode);
         }
       }
       jobRevenue = revParsed > 0 ? revParsed * contractMonths : 0;

@@ -33,7 +33,8 @@ export async function getToleranceValues(sheets, masterSheetId) {
           "DataChgAlert!B50",
           "DataChgAlert!B51",
           "DataChgAlert!B105",
-          "DataChgAlert!B106"
+          "DataChgAlert!B106",
+          "KeyInfo!F18"
         ],
         valueRenderOption: "UNFORMATTED_VALUE",
       },
@@ -43,6 +44,7 @@ export async function getToleranceValues(sheets, masterSheetId) {
     const b52Val = parseInt(ranges[2]?.values?.[0]?.[0], 10);
     const b51Val = parseInt(ranges[4]?.values?.[0]?.[0], 10);
     const b106Val = parseInt(ranges[6]?.values?.[0]?.[0], 10);
+    const retainerDurationMode = String(ranges[7]?.values?.[0]?.[0] || "Raw date rounding").trim() || "Raw date rounding";
     const result = {
       invoiceMonthsTolerance: ranges[0]?.values?.[0]?.[0] || 2,
       expenseMonthsTolerance: ranges[1]?.values?.[0]?.[0] || 1,
@@ -51,6 +53,7 @@ export async function getToleranceValues(sheets, masterSheetId) {
       retainerInvoiceDay: !isNaN(b51Val) && b51Val > 0 ? b51Val : 28,
       expenseLogicMode: String(ranges[5]?.values?.[0]?.[0] || "100 at start").trim(),
       retainerExpenseDay: !isNaN(b106Val) && b106Val > 0 ? b106Val : 28,
+      retainerDurationMode,
     };
     if (cacheKey) {
       memoryCache.set(cacheKey, result, 300);
@@ -66,6 +69,7 @@ export async function getToleranceValues(sheets, masterSheetId) {
       retainerInvoiceDay: 28,
       expenseLogicMode: "100 at start",
       retainerExpenseDay: 28,
+      retainerDurationMode: "Raw date rounding",
     };
   }
 }
@@ -855,20 +859,20 @@ export function normalizeAccountingInvoiceDbRow(row) {
 
   const lineItems = Array.isArray(rawLines)
     ? rawLines.map((item) => {
-        const nativeAmt = round2(Number(item?.a ?? item?.amount ?? 0) || 0);
-        return {
-          description: String(item?.d ?? item?.description ?? "").trim(),
-          amount: nativeAmt,
-          amountGbp:
-            item?.amountGbp !== undefined && item?.a === undefined
-              ? round2(Number(item.amountGbp) || 0)
-              : toGbp(nativeAmt),
-          accountCode: String(item?.ac ?? item?.accountCode ?? "").trim(),
-          accountName: String(item?.an ?? item?.accountName ?? "").trim(),
-          isRecharged: Boolean(item?.r ?? item?.isRecharged),
-          reason: String(item?.rr ?? item?.reason ?? "").trim(),
-        };
-      })
+      const nativeAmt = round2(Number(item?.a ?? item?.amount ?? 0) || 0);
+      return {
+        description: String(item?.d ?? item?.description ?? "").trim(),
+        amount: nativeAmt,
+        amountGbp:
+          item?.amountGbp !== undefined && item?.a === undefined
+            ? round2(Number(item.amountGbp) || 0)
+            : toGbp(nativeAmt),
+        accountCode: String(item?.ac ?? item?.accountCode ?? "").trim(),
+        accountName: String(item?.an ?? item?.accountName ?? "").trim(),
+        isRecharged: Boolean(item?.r ?? item?.isRecharged),
+        reason: String(item?.rr ?? item?.reason ?? "").trim(),
+      };
+    })
     : [];
 
   return {

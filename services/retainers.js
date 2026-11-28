@@ -1011,7 +1011,7 @@ export async function executeChangeRetainerEndDate(sheets, params = {}) {
     const isJobCosting = isJobCostingStyle({ headers: rows[0] || [] });
     const endDateCol = isJobCosting ? "G" : "AM";
     const isNewFiniteEnd = !isNoEndDateSentinel(newEndDate) && newEnd.getFullYear() < 2035;
-    const durationMonths = (isNewFiniteEnd && startDate) ? computeInclusiveRetainerMonths(startDate, newEnd) : 1;
+    const durationMonths = (isNewFiniteEnd && startDate) ? computeInclusiveRetainerMonths(startDate, newEnd, tolerance?.retainerDurationMode) : 1;
     const effectiveEndVal = isNewFiniteEnd
       ? (startDate
         ? (startDate.getFullYear() * 12 + startDate.getMonth() + durationMonths - 1)
@@ -1642,7 +1642,7 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
     let cursorYm = firstTargetYm;
     const hasFiniteEnd = Boolean(finalEnd && !effectiveNoEndDate && finalEnd.getFullYear() < 2035);
     const endMonthVal = hasFiniteEnd
-      ? (firstTargetYm + computeInclusiveRetainerMonths(newStart, finalEnd) - 1)
+      ? (firstTargetYm + computeInclusiveRetainerMonths(newStart, finalEnd, tolerance?.retainerDurationMode) - 1)
       : (2050 * 12 + 11);
     while (cursorYm <= endMonthVal) {
       periodMonths.push(cursorYm);
@@ -3459,9 +3459,9 @@ export async function provisionRetainerChildRows_(sheets, params = {}) {
       lastDate = new Date(prevMonth.getFullYear(), prevMonth.getMonth(), Math.min(sendDay, maxDayPrev));
     }
 
-    // True contract duration strictly governed by inclusive calendar dates
+    // True contract duration strictly governed by KeyInfo!F18 / ConfCalcs!ES
     const isOngoing = !parsedEnd || end.getFullYear() >= 2035;
-    const durationMonths = computeInclusiveRetainerMonths(start, end);
+    const durationMonths = computeInclusiveRetainerMonths(start, end, tolerance?.retainerDurationMode);
     const safeDuration = Math.max(1, durationMonths);
 
     const today = new Date();
@@ -3830,6 +3830,7 @@ export function buildRetainerChildRowsWritePlan({
   invoiceSendDay,
   b51TargetDay = 28,
   defaultDaysToPay = 30,
+  retainerDurationMode = "Raw date rounding",
   initialInvoices = [],
   confirmedTabTitle = "Confirmed",
 } = {}) {
@@ -3887,9 +3888,9 @@ export function buildRetainerChildRowsWritePlan({
     Math.min(sendDay, maxDayPrev)
   );
 
-  // True contract duration strictly governed by inclusive calendar dates
+  // True contract duration strictly governed by KeyInfo!F18 / ConfCalcs!ES
   const isOngoing = !parsedEnd || end.getFullYear() >= 2035;
-  const durationMonths = computeInclusiveRetainerMonths(start, end);
+  const durationMonths = computeInclusiveRetainerMonths(start, end, retainerDurationMode);
   const safeDuration = Math.max(1, durationMonths);
 
   const today = new Date();
@@ -4730,6 +4731,7 @@ export async function handleCreateRetainerJob(req, res, sheets) {
       invoiceSendDay: sendDay,
       b51TargetDay: tolerance?.retainerInvoiceDay || 28,
       defaultDaysToPay: tolerance?.defaultDaysToPay || 30,
+      retainerDurationMode: tolerance?.retainerDurationMode || "Raw date rounding",
     });
 
     const allWriteData = [

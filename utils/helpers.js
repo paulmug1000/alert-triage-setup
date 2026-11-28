@@ -2517,31 +2517,58 @@ export function getRetainerRowMonthLabel(r, rIdx = 0, job = null) {
   return `Month ${safeRIdx + 1}`;
 }
 
-export function computeInclusiveRetainerMonths(startInput, endInput) {
+export function computeInclusiveRetainerMonths(startInput, endInput, retainerDurMode = "Raw date rounding") {
   if (!startInput || !endInput) return 1;
   const dStart = parseSheetDate(startInput);
   const dEnd = parseSheetDate(endInput);
   if (!dStart || !dEnd || dEnd < dStart) return 1;
   if (isNoEndDateSentinel(dEnd) || dEnd.getFullYear() >= 2035) return 1;
-  const rawSpan = (dEnd.getFullYear() * 12 + dEnd.getMonth()) - (dStart.getFullYear() * 12 + dStart.getMonth()) + 1;
-  const daysInEndMonth = new Date(dEnd.getFullYear(), dEnd.getMonth() + 1, 0).getDate();
-  if (rawSpan > 1 && dEnd.getDate() <= dStart.getDate() && dEnd.getDate() < daysInEndMonth) {
-    return Math.max(1, rawSpan - 1);
+
+  // Match ConfCalcs!ES / PipeCalcs!ES for Retainer rows (DATEDIF "m" / "md" + KeyInfo!F18)
+  const y1 = dStart.getFullYear();
+  const m1 = dStart.getMonth();
+  const day1 = dStart.getDate();
+  const y2 = dEnd.getFullYear();
+  const m2 = dEnd.getMonth();
+  const day2 = dEnd.getDate();
+
+  let m = (y2 - y1) * 12 + (m2 - m1);
+  if (day2 < day1) m -= 1;
+
+  let d = 0;
+  if (day2 >= day1) {
+    d = day2 - day1;
+  } else {
+    const daysInPrevMonth = new Date(y2, m2, 0).getDate();
+    const anchorPrev = new Date(Date.UTC(y2, m2 - 1, Math.min(day1, daysInPrevMonth)));
+    const endUtc = new Date(Date.UTC(y2, m2, day2));
+    d = Math.max(0, Math.round((endUtc.getTime() - anchorPrev.getTime()) / 86400000));
   }
-  return Math.max(1, rawSpan);
+
+  const mode = String(retainerDurMode || "Raw date rounding").trim().toLowerCase();
+  let val = m;
+  if (mode === "raw date rounding" || mode === "") val = Math.round(m + d / 30.4167);
+  else if (mode === "any day down bias") val = m;
+  else if (mode === "25-day down bias") val = m + (d > 25 ? 1 : 0);
+  else if (mode === "20-day down bias") val = m + (d > 20 ? 1 : 0);
+  else if (mode === "10-day up bias") val = m + (d >= 10 ? 1 : 0);
+  else if (mode === "5-day up bias") val = m + (d >= 5 ? 1 : 0);
+  else if (mode === "any day up bias") val = m + (d > 0 ? 1 : 0);
+  return Math.max(1, val);
 }
 
-export function getRetainerDurationMonths(job) {
+export function getRetainerDurationMonths(job, retainerDurMode) {
   if (!job) return 1;
   const startStr = job.startDate || job.rows?.[0]?.startDate;
   const endStr = job.endDate || job.rows?.[0]?.endDate;
+  const durSetting = retainerDurMode || job.retainerDur || job.retainerDurationMode;
 
   if (startStr && endStr) {
     const dStart = parseSheetDate(startStr);
     const dEnd = parseSheetDate(endStr);
     if (dStart && dEnd && dEnd >= dStart) {
       if (dEnd.getFullYear() < 2035) {
-        const months = computeInclusiveRetainerMonths(dStart, dEnd);
+        const months = computeInclusiveRetainerMonths(dStart, dEnd, durSetting);
         if (months > 0) return months;
       }
     }

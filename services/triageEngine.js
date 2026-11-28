@@ -7,7 +7,7 @@ import {
   buildAlertFingerprint, buildAlertFingerprintLegacy, ensureAlertMemoryTab, readAlertMemory, queryAlertMemoryTargeted,
   readHandledAlertHashes, findMemoryRow, appendAlertMemoryRow, updateAlertMemoryRow,
   deleteAlertMemoryRows, purgeOldAlertMemoryRows, compactAlertMemory, updateHandledAlertHash,
-  getHandledFingerprintHashes_, findPreviousIgnoreReason,
+  replaceHandledAlertHashesCache, getHandledFingerprintHashes_, findPreviousIgnoreReason,
   normaliseArrayForFingerprint
 } from "./alertMemory.js";
 import {
@@ -402,7 +402,7 @@ async function syncRefreshedAlertOptionsToRedis_(alert, fingerprintHash, options
       }
     }
     if (updated) {
-      await redisClient.set(PRECOMPUTED_KEY, JSON.stringify(pre), { EX: 86400 * 7 });
+      await writePrecomputedCache(pre);
     }
   } catch (err) {
     console.warn("syncRefreshedAlertOptionsToRedis_ error (non-fatal):", err.message);
@@ -791,16 +791,51 @@ export async function runBackgroundTriageRefresh({
   }
 }
 
+export const PRECOMPUTED_VER_KEY = "triage_precomputed_ver";
+
 let _precomputedMemoryCache = null;
+let _precomputedMemoryVer = null;
 let _precomputedCachedAt = 0;
 let _excludedClientsMemoryCache = null;
 let _excludedClientsCachedAt = 0;
 
 export function invalidatePrecomputedMemoryCache() {
   _precomputedMemoryCache = null;
+  _precomputedMemoryVer = null;
   _precomputedCachedAt = 0;
   _excludedClientsMemoryCache = null;
   _excludedClientsCachedAt = 0;
+}
+
+/**
+ * Bumps the shared Redis precomputed version key so other serverless instances invalidate
+ * their in-process `_precomputedMemoryCache` on the next read.
+ */
+export async function bumpPrecomputedCacheVersion() {
+  if (!redisClient?.isOpen) return null;
+  try {
+    const nextVer = await redisClient.incr(PRECOMPUTED_VER_KEY);
+    redisClient.expire(PRECOMPUTED_VER_KEY, 86400 * 7).catch(() => { });
+    return String(nextVer);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Persists `triage_precomputed` to Redis, bumps the shared version key, and refreshes local RAM cache.
+ */
+export async function writePrecomputedCache(preObjOrStr) {
+  const serialized = typeof preObjOrStr === "string" ? preObjOrStr : JSON.stringify(preObjOrStr);
+  await ensureRedisConnected(2000).catch(() => false);
+  if (redisClient?.isOpen) {
+    await redisClient.set(PRECOMPUTED_KEY, serialized, { EX: 86400 * 7 });
+    const verStr = await bumpPrecomputedCacheVersion();
+    _precomputedMemoryCache = serialized;
+    _precomputedMemoryVer = verStr || _precomputedMemoryVer;
+    _precomputedCachedAt = Date.now();
+  }
+  return serialized;
 }
 
 /**
@@ -1029,10 +1064,7 @@ export async function removeAlertFingerprintFromPrecomputed(fingerprintHash) {
       }
     }
 
-    const serialized = JSON.stringify(pre);
-    await redisClient.set(PRECOMPUTED_KEY, serialized, { EX: 86400 * 7 });
-    _precomputedMemoryCache = serialized;
-    _precomputedCachedAt = Date.now();
+    await writePrecomputedCache(pre);
 
     return { updated: true, removedAlerts, removedNoAction, removedProactive };
   } catch (err) {
@@ -2474,24 +2506,35 @@ export async function handleGetPrecomputed(req, res, sheets) {
     );
     let raw = null;
     let tRedis = 0;
+    if (redisClient && !redisClient.isOpen) {
+      await ensureRedisConnected(1000).catch(() => false);
+    }
     if (!bustCache && _precomputedMemoryCache && (Date.now() - _precomputedCachedAt < 60000)) {
-      raw = _precomputedMemoryCache;
-    } else {
-      if (redisClient && !redisClient.isOpen) {
-        try {
-          await redisClient.connect();
-        } catch (connErr) {
-          console.warn("handleGetPrecomputed: redis connection attempt warning:", connErr?.message);
-        }
-      }
+      let memValid = true;
       if (redisClient?.isOpen) {
-        const t0 = Date.now();
-        raw = await redisClient.get(PRECOMPUTED_KEY);
-        tRedis = Date.now() - t0;
-        if (raw) {
-          _precomputedMemoryCache = raw;
-          _precomputedCachedAt = Date.now();
-        }
+        try {
+          const remoteVer = await redisClient.get(PRECOMPUTED_VER_KEY);
+          if (remoteVer && remoteVer !== _precomputedMemoryVer) {
+            memValid = false;
+          }
+        } catch { }
+      }
+      if (memValid) {
+        raw = _precomputedMemoryCache;
+      } else {
+        _precomputedMemoryCache = null;
+        _precomputedMemoryVer = null;
+      }
+    }
+    if (raw === null && redisClient?.isOpen) {
+      const t0 = Date.now();
+      const [fetchedRaw, remoteVer] = await redisClient.mGet([PRECOMPUTED_KEY, PRECOMPUTED_VER_KEY]);
+      raw = fetchedRaw;
+      tRedis = Date.now() - t0;
+      if (raw) {
+        _precomputedMemoryCache = raw;
+        _precomputedMemoryVer = remoteVer ? String(remoteVer) : "0";
+        _precomputedCachedAt = Date.now();
       }
     }
     if (!raw) {
@@ -3194,14 +3237,7 @@ export async function handleStorePrecomputed(req, res, sheets) {
     };
 
     const serializedPrecomputed = JSON.stringify(precomputedData);
-    await ensureRedisConnected(2000).catch(() => false);
-    await redisClient.set(
-      PRECOMPUTED_KEY,
-      serializedPrecomputed,
-      { EX: 86400 * 7 } // 7-day TTL in Redis
-    );
-    _precomputedMemoryCache = serializedPrecomputed;
-    _precomputedCachedAt = Date.now();
+    await writePrecomputedCache(serializedPrecomputed);
 
     // Warm up handled hashes map and tasks cache in Redis using rows already in memory!
     if (redisClient?.isOpen && acIdForMerge && memoryRowsForMerge) {
@@ -3212,7 +3248,7 @@ export async function handleStorePrecomputed(req, res, sheets) {
             handledMap[r.fingerprintHash] = r.status;
           }
         }
-        await redisClient.set(`pulse:alert_memory_handled:${acIdForMerge}`, JSON.stringify(handledMap), { EX: 86400 * 7 });
+        await replaceHandledAlertHashesCache(acIdForMerge, handledMap);
         console.log(`  ✅ store_precomputed: warmed handledMap (${Object.keys(handledMap).length} hashes) in Redis`);
 
         const tasksList = memoryRowsForMerge.filter(r => r.status === "task" || r.status === "task_resolved");
@@ -14953,10 +14989,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
               if (matchRow?.fingerprintHash && precomputed.noActionAnalysisResults) {
                 precomputed.noActionAnalysisResults[`${clientName}___${matchRow.fingerprintHash}`] = responsePayload;
               }
-              const serializedPrecomputed = JSON.stringify(precomputed);
-              await redisClient.set(PRECOMPUTED_KEY, serializedPrecomputed, { EX: 86400 * 7 });
-              _precomputedMemoryCache = serializedPrecomputed;
-              _precomputedCachedAt = Date.now();
+              await writePrecomputedCache(precomputed);
             }
           }
         } catch (cacheUpdateErr) {

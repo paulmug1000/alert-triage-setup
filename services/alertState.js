@@ -1,5 +1,5 @@
 import { waitUntil } from "@vercel/functions";
-import { redisClient, scanRedisKeys } from "./redisClient.js";
+import { redisClient, scanRedisKeys, ensureRedisConnected } from "./redisClient.js";
 import { getSheetsClient, extractSheetIdFromUrl, sanitizeFormulaInput } from "./sheetsClient.js";
 import {
   queryAlertMemoryTargeted, updateAlertMemoryRow, updateAlertMemoryRowsBatch, appendAlertMemoryRow, appendAlertMemoryRowsBatch,
@@ -14,7 +14,8 @@ import { getSessionUser } from "./authService.js";
 import { isUserAuthorizedForClient, canAccessPma, canViewSalariesAndDividends, DEFAULT_AC_SHEET_ID } from "./userPermissions.js";
 import { matchesClientName, ADMIN_ONLY_ALERT_TYPES, toSheetDateFormat, KNOWN_PROACTIVE_ALERT_TYPES } from "../utils/helpers.js";
 import { getAllClients } from "./workspaces.js";
-import { invalidatePrecomputedMemoryCache, getExcludedClientNamesSet } from "./triageEngine.js";
+import { invalidatePrecomputedMemoryCache, getExcludedClientNamesSet, writePrecomputedCache, bumpPrecomputedCacheVersion } from "./triageEngine.js";
+export { writePrecomputedCache };
 
 export const PRECOMPUTED_KEY = "triage_precomputed";
 
@@ -43,11 +44,11 @@ export function scheduleWaitUntil_(workFn, delayMs = 50) {
 let _precomputedPruneChain = Promise.resolve();
 
 /**
- * Prunes alerts from the shared multi-KB PRECOMPUTED_KEY blob in the background via waitUntil.
- * Serialized sequentially so concurrent accepts/ignores never clobber each other's updates.
+ * Applies precomputed Redis pruning serially so concurrent accepts/ignores/assignments
+ * never clobber each other's updates, and bumps the cross-instance cache version key.
  */
-export function prunePrecomputedInBackground_({ targetIds = [], canRemoveClient = null, transformPreFn = null, label = "cache sync" } = {}) {
-  if (!redisClient?.isOpen) return;
+function applyPrecomputedPrune_({ targetIds = [], canRemoveClient = null, transformPreFn = null, label = "cache sync" } = {}) {
+  if (!redisClient?.isOpen) return Promise.resolve();
   const chained = _precomputedPruneChain
     .catch(() => { })
     .then(async () => {
@@ -65,14 +66,32 @@ export function prunePrecomputedInBackground_({ targetIds = [], canRemoveClient 
           if (customModified !== false) modified = true;
         }
         if (modified) {
-          await redisClient.set(PRECOMPUTED_KEY, JSON.stringify(pre), { EX: 86400 * 7 });
+          await writePrecomputedCache(pre);
         }
       } catch (e) {
         console.warn(`Could not sync PRECOMPUTED_KEY in ${label}:`, e.message);
       }
     });
   _precomputedPruneChain = chained;
+  return chained;
+}
+
+/**
+ * Prunes alerts from the shared multi-KB PRECOMPUTED_KEY blob in the background via waitUntil.
+ * Serialized sequentially so concurrent accepts/ignores never clobber each other's updates.
+ */
+export function prunePrecomputedInBackground_(opts = {}) {
+  if (!redisClient?.isOpen) return;
+  const chained = applyPrecomputedPrune_(opts);
   scheduleWaitUntil_(() => chained, 20);
+}
+
+/**
+ * Prunes alerts from the shared PRECOMPUTED_KEY blob immediately and waits for Redis write + version bump.
+ */
+export async function prunePrecomputedNow_(opts = {}) {
+  if (!redisClient?.isOpen) return;
+  await applyPrecomputedPrune_(opts);
 }
 
 export async function handleBustCache(req, res, sheets) {
@@ -433,8 +452,7 @@ export async function restoreAlertToCacheAndSession(alert, category, sessionId) 
           if (preRaw) {
             const pre = JSON.parse(preRaw);
             restoreAlertToTriageData(pre, alert, category);
-            await redisClient.set(PRECOMPUTED_KEY, JSON.stringify(pre), { EX: 86400 * 7 });
-            invalidatePrecomputedMemoryCache();
+            await writePrecomputedCache(pre);
           }
         } catch (err) {
           console.warn("restoreAlertToCacheAndSession background PRECOMPUTED_KEY warning:", err.message);
@@ -541,6 +559,7 @@ export async function reopenUnassignedInvoiceAlertsInMemory(sheets, {
     if (batchUpdates.length > 0) {
       await updateAlertMemoryRowsBatch(sheets, acSheetId, batchUpdates);
       invalidatePrecomputedMemoryCache();
+      await bumpPrecomputedCacheVersion().catch(() => { });
       console.log(`  🔄 Reopened ${batchUpdates.length} unassigned invoice alert(s) in AlertMemory for ${clientName}`);
     }
   } catch (err) {
@@ -655,6 +674,7 @@ export async function resolveAssignedAlertsInMemoryAndCache(sheets, {
       }
     };
 
+    await ensureRedisConnected(1000).catch(() => false);
     if (redisClient?.isOpen) {
       if (sessionId) {
         try {
@@ -675,7 +695,7 @@ export async function resolveAssignedAlertsInMemoryAndCache(sheets, {
       }
 
       invalidatePrecomputedMemoryCache();
-      prunePrecomputedInBackground_({
+      await prunePrecomputedNow_({
         label: "resolveAssignedAlertsInMemoryAndCache",
         transformPreFn: (pre) => {
           collectMatchingAlertIdsFromData(pre);
@@ -1355,7 +1375,7 @@ async function removeResolvedProactiveFromCaches_({ sessionId, targetIds, canRem
           const pre = JSON.parse(preRaw);
           const { removedCount } = applyAlertRemovalToTriageData(pre, targetIds, canRemoveClient);
           if (removedCount > 0) {
-            await redisClient.set(PRECOMPUTED_KEY, JSON.stringify(pre), { EX: 86400 * 7 });
+            await writePrecomputedCache(pre);
           }
         }
       } catch (_) { }

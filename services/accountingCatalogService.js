@@ -1962,6 +1962,28 @@ export async function batchAssignOrUnassignJobItems({
     "cash",
   ]);
 
+  await Promise.all([
+    resolvedAlertKeys.length > 0
+      ? resolveAssignedAlertsInMemoryAndCache(sheets, {
+        acSheetId: automationCommanderSheetId,
+        clientName: tenantClient,
+        ...(itemType === "invoice"
+          ? { invoiceNos: resolvedAlertKeys }
+          : { expenseIds: resolvedAlertKeys }),
+        sessionId,
+      }).catch(() => { })
+      : Promise.resolve(),
+    unassignedInvoiceNos.length > 0
+      ? reopenUnassignedInvoiceAlertsInMemory(sheets, {
+        acSheetId: automationCommanderSheetId,
+        clientName: tenantClient,
+        clientSheetId: cleanClientSheetId,
+        invoiceNos: unassignedInvoiceNos,
+        confirmedRows: group.allRows,
+      }).catch(() => { })
+      : Promise.resolve(),
+  ]);
+
   const bgTasks = (async () => {
     if (tenantClient) {
       await import("./masterSyncEngine.js")
@@ -1976,25 +1998,6 @@ export async function batchAssignOrUnassignJobItems({
     const summaryText = `Updated ${itemType === "invoice" ? "invoices" : "direct costs"} on ${jobLabel} (${assignedCount} assigned, ${unassignedCount} unassigned)`;
 
     await Promise.all([
-      resolvedAlertKeys.length > 0
-        ? resolveAssignedAlertsInMemoryAndCache(sheets, {
-          acSheetId: automationCommanderSheetId,
-          clientName: tenantClient,
-          ...(itemType === "invoice"
-            ? { invoiceNos: resolvedAlertKeys }
-            : { expenseIds: resolvedAlertKeys }),
-          sessionId,
-        }).catch(() => { })
-        : Promise.resolve(),
-      unassignedInvoiceNos.length > 0
-        ? reopenUnassignedInvoiceAlertsInMemory(sheets, {
-          acSheetId: automationCommanderSheetId,
-          clientName: tenantClient,
-          clientSheetId: cleanClientSheetId,
-          invoiceNos: unassignedInvoiceNos,
-          confirmedRows: group.allRows,
-        }).catch(() => { })
-        : Promise.resolve(),
       logPmaActivity(sheets, {
         automationCommanderSheetId,
         clientName: tenantClient,

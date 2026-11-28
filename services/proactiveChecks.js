@@ -5,7 +5,7 @@ import { withRetry, colIndexToLetter, applySheetFontFormat, getSheetGid, sanitiz
 import { getClientWebAppUrl, getAllClients } from "./workspaces.js";
 import { redisClient, scanRedisKeys } from "./redisClient.js";
 import { ensureAlertMemoryTab, queryAlertMemoryTargeted, updateAlertMemoryRowsBatch, appendAlertMemoryRow, updateHandledAlertHashesBatch, invalidateAlertMemoryCache } from "./alertMemory.js";
-import { applyAlertRemovalToTriageData, PRECOMPUTED_KEY, scheduleWaitUntil_ } from "./alertState.js";
+import { applyAlertRemovalToTriageData, PRECOMPUTED_KEY, scheduleWaitUntil_, writePrecomputedCache } from "./alertState.js";
 import { invalidatePrecomputedMemoryCache } from "./triageEngine.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { logPmaActivity } from "./pmaLogger.js";
@@ -3602,7 +3602,7 @@ export async function handleClassifyPLCategory(sheets, {
           const pre = JSON.parse(preRaw);
           const { removedCount } = applyAlertRemovalToTriageData(pre, targetIds);
           if (removedCount > 0) {
-            await redisClient.set(PRECOMPUTED_KEY, JSON.stringify(pre), { EX: 86400 * 7 });
+            await writePrecomputedCache(pre);
           }
         }
       } catch (pErr) {

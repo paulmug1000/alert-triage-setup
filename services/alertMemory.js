@@ -86,9 +86,52 @@ export function buildAlertFingerprintLegacy(alert) {
 }
 
 let _handledHashesMemoryCache = null;
+let _handledHashesMemoryAcId = null;
+let _handledHashesMemoryVer = null;
 let _handledHashesCachedAt = 0;
 let _alertMemoryMemoryCache = null;
 let _alertMemoryCachedAt = 0;
+
+function getHandledHashesVerKey_(automationCommanderSheetId) {
+  return `pulse:alert_memory_handled_ver:${automationCommanderSheetId}`;
+}
+
+async function bumpHandledHashesVersion_(automationCommanderSheetId) {
+  if (!redisClient?.isOpen || !automationCommanderSheetId) return null;
+  try {
+    const verKey = getHandledHashesVerKey_(automationCommanderSheetId);
+    const nextVer = await redisClient.incr(verKey);
+    redisClient.expire(verKey, 86400 * 7).catch(() => { });
+    const verStr = String(nextVer);
+    if (_handledHashesMemoryAcId === automationCommanderSheetId) {
+      _handledHashesMemoryVer = verStr;
+    }
+    return verStr;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Replaces the Redis handled-hashes map and bumps its cross-instance version key.
+ */
+export async function replaceHandledAlertHashesCache(automationCommanderSheetId, handledMap) {
+  if (!automationCommanderSheetId || !handledMap || typeof handledMap !== "object") return;
+  const now = Date.now();
+  _handledHashesMemoryCache = handledMap;
+  _handledHashesMemoryAcId = automationCommanderSheetId;
+  _handledHashesCachedAt = now;
+  try {
+    if (redisClient?.isOpen) {
+      const cacheKey = `pulse:alert_memory_handled:${automationCommanderSheetId}`;
+      await redisClient.set(cacheKey, JSON.stringify(handledMap), { EX: 86400 * 7 });
+      const verStr = await bumpHandledHashesVersion_(automationCommanderSheetId);
+      _handledHashesMemoryVer = verStr || _handledHashesMemoryVer;
+    }
+  } catch (err) {
+    console.warn("⚠️ Redis replaceHandledAlertHashesCache error:", err.message);
+  }
+}
 
 export async function updateHandledAlertHash(automationCommanderSheetId, fingerprintHash, status) {
   if (!fingerprintHash) return;
@@ -98,7 +141,7 @@ export async function updateHandledAlertHash(automationCommanderSheetId, fingerp
 export async function updateHandledAlertHashesBatch(automationCommanderSheetId, statusByHash) {
   if (!statusByHash || Object.keys(statusByHash).length === 0) return;
   const now = Date.now();
-  if (_handledHashesMemoryCache) {
+  if (_handledHashesMemoryCache && _handledHashesMemoryAcId === automationCommanderSheetId) {
     for (const [hash, status] of Object.entries(statusByHash)) {
       if (status === "cached" || status === "pending_automation") {
         delete _handledHashesMemoryCache[hash];
@@ -124,7 +167,10 @@ export async function updateHandledAlertHashesBatch(automationCommanderSheetId, 
         }
       }
       await redisClient.set(cacheKey, JSON.stringify(map), { EX: 86400 * 7 });
+      const nextVer = await bumpHandledHashesVersion_(automationCommanderSheetId);
       _handledHashesMemoryCache = map;
+      _handledHashesMemoryAcId = automationCommanderSheetId;
+      _handledHashesMemoryVer = nextVer || _handledHashesMemoryVer;
       _handledHashesCachedAt = now;
     }
   } catch (err) {
@@ -148,6 +194,8 @@ export async function invalidateAlertMemoryCache(automationCommanderSheetId) {
 
 export async function flushAllAlertMemoryCaches(automationCommanderSheetId) {
   _handledHashesMemoryCache = null;
+  _handledHashesMemoryAcId = null;
+  _handledHashesMemoryVer = null;
   _handledHashesCachedAt = 0;
   _alertMemoryMemoryCache = null;
   _alertMemoryCachedAt = 0;
@@ -196,20 +244,39 @@ async function fetchAllSupabaseRows_(buildQueryFn, pageSize = 1000) {
 export async function readHandledAlertHashes(sheets, automationCommanderSheetId, allowFallback = true) {
   const now = Date.now();
   const memoryTtlMs = 30000;
-
-  if (_handledHashesMemoryCache && (now - _handledHashesCachedAt < memoryTtlMs)) {
-    return _handledHashesMemoryCache;
-  }
-
   const cacheKey = `pulse:alert_memory_handled:${automationCommanderSheetId}`;
+  const verKey = getHandledHashesVerKey_(automationCommanderSheetId);
+
+  if (
+    _handledHashesMemoryCache &&
+    _handledHashesMemoryAcId === automationCommanderSheetId &&
+    (now - _handledHashesCachedAt < memoryTtlMs)
+  ) {
+    let memValid = true;
+    if (redisClient?.isOpen && automationCommanderSheetId) {
+      try {
+        const remoteVer = await redisClient.get(verKey);
+        if (remoteVer && remoteVer !== String(_handledHashesMemoryVer || "")) {
+          memValid = false;
+        }
+      } catch { }
+    }
+    if (memValid) {
+      return _handledHashesMemoryCache;
+    }
+    _handledHashesMemoryCache = null;
+    _handledHashesMemoryVer = null;
+  }
 
   // 1. Check Redis cache first (<5ms) so interactive page loads never paginate thousands of Supabase rows
   try {
     if (redisClient?.isOpen && automationCommanderSheetId) {
-      const cached = await redisClient.get(cacheKey);
+      const [cached, remoteVer] = await redisClient.mGet([cacheKey, verKey]);
       if (cached) {
         const parsed = JSON.parse(cached);
         _handledHashesMemoryCache = parsed;
+        _handledHashesMemoryAcId = automationCommanderSheetId;
+        _handledHashesMemoryVer = remoteVer ? String(remoteVer) : "0";
         _handledHashesCachedAt = now;
         return parsed;
       }
@@ -238,11 +305,7 @@ export async function readHandledAlertHashes(sheets, automationCommanderSheetId,
             handledMap[r.fingerprint_hash] = r.status;
           }
         }
-        _handledHashesMemoryCache = handledMap;
-        _handledHashesCachedAt = now;
-        if (redisClient?.isOpen && automationCommanderSheetId) {
-          redisClient.set(cacheKey, JSON.stringify(handledMap), { EX: 3600 }).catch(() => { });
-        }
+        await replaceHandledAlertHashesCache(automationCommanderSheetId, handledMap);
         return handledMap;
       }
     } catch (sbErr) {
@@ -253,7 +316,7 @@ export async function readHandledAlertHashes(sheets, automationCommanderSheetId,
   // During interactive loads, if Redis has not yet populated, return empty map rather than blocking 45s for 9MB
   if (!allowFallback) {
     console.log(`[readHandledAlertHashes] Cache miss on ${cacheKey}, returning empty map to avoid blocking interactive load.`);
-    return _handledHashesMemoryCache || {};
+    return (_handledHashesMemoryAcId === automationCommanderSheetId ? _handledHashesMemoryCache : null) || {};
   }
 
   const fullRows = await readAlertMemory(sheets, automationCommanderSheetId);
@@ -264,16 +327,7 @@ export async function readHandledAlertHashes(sheets, automationCommanderSheetId,
     }
   }
 
-  try {
-    if (redisClient?.isOpen && automationCommanderSheetId) {
-      await redisClient.set(cacheKey, JSON.stringify(handledMap), { EX: 3600 });
-    }
-  } catch (err) {
-    console.warn("⚠️ Redis write error in readHandledAlertHashes:", err.message);
-  }
-
-  _handledHashesMemoryCache = handledMap;
-  _handledHashesCachedAt = now;
+  await replaceHandledAlertHashesCache(automationCommanderSheetId, handledMap);
   return handledMap;
 }
 

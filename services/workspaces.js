@@ -6531,6 +6531,18 @@ export async function handleAssignExpenseToJob(req, res, sheets) {
       : `Placed ${placed.length} expenses into ${jobIdentifier} sequentially starting at Row ${placed[0].rowNum}, Slot ${placed[0].slotNum}`;
 
     const assignedExpenseIds = placed.map(p => p.appId || p.transactionId).filter(Boolean);
+    let tenantClient = req.body.clientName || "";
+    if (!tenantClient) {
+      tenantClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId).catch(() => "");
+    }
+    if (assignedExpenseIds.length > 0) {
+      await resolveAssignedAlertsInMemoryAndCache(sheets, {
+        acSheetId: req.body.automationCommanderSheetId,
+        clientName: tenantClient,
+        expenseIds: assignedExpenseIds,
+        sessionId: req.body.sessionId || null,
+      }).catch(() => { });
+    }
 
     const bgTasks = (async () => {
       if (liveGroup && slotRelocations.length > 0) {
@@ -6540,32 +6552,20 @@ export async function handleAssignExpenseToJob(req, res, sheets) {
         await invalidatePmaClientCache(sheetIdClean, masterSheetId, ["outgoings", "jobs"]);
       } catch (cErr) { }
       try {
-        let tenantClient = req.body.clientName || "";
-        if (!tenantClient) {
-          tenantClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId);
-        }
-        await Promise.all([
-          resolveAssignedAlertsInMemoryAndCache(sheets, {
-            acSheetId: req.body.automationCommanderSheetId,
+        await logPmaActivity(sheets, {
+          automationCommanderSheetId: req.body.automationCommanderSheetId,
+          clientName: tenantClient,
+          category: "EXPENSES",
+          action: createNewRow ? "Expense Placed (New Row)" : (placed.length > 1 ? "Expenses Placed (Sequential)" : "Expense Placed"),
+          summary: summaryStr,
+          details: {
+            count: placed.length,
+            endClient: jobClient,
+            jobName,
             clientName: tenantClient,
-            expenseIds: assignedExpenseIds,
-            sessionId: req.body.sessionId || null,
-          }),
-          logPmaActivity(sheets, {
-            automationCommanderSheetId: req.body.automationCommanderSheetId,
-            clientName: tenantClient,
-            category: "EXPENSES",
-            action: createNewRow ? "Expense Placed (New Row)" : (placed.length > 1 ? "Expenses Placed (Sequential)" : "Expense Placed"),
-            summary: summaryStr,
-            details: {
-              count: placed.length,
-              endClient: jobClient,
-              jobName,
-              clientName: tenantClient,
-              placed
-            }
-          })
-        ]);
+            placed
+          }
+        });
       } catch (e) {
         console.error("PMA log failed:", e);
       }
@@ -7543,49 +7543,49 @@ export async function handleAssignInvoiceToJob(req, res, sheets) {
     const endClient = effectiveClientName || jobClient || "";
     const jobIdentifier = (endClient && jobName) ? `"${endClient} - ${jobName}"` : `"${jobName || endClient || "Job"}"`;
     const placedInvoiceNos = invoiceList.map(i => i?.invoiceNo).filter(Boolean);
+    let tenantClient = req.body.clientName || "";
+    if (!tenantClient) {
+      tenantClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId).catch(() => "");
+    }
+    if (placedInvoiceNos.length > 0) {
+      await resolveAssignedAlertsInMemoryAndCache(sheets, {
+        acSheetId: req.body.automationCommanderSheetId,
+        clientName: tenantClient,
+        invoiceNos: placedInvoiceNos,
+        sessionId: req.body.sessionId || null,
+      }).catch(() => { });
+    }
 
     const bgInvoiceTasks = (async () => {
       if (mergedWriteData.length > 0 && invRelocations.length > 0) {
         await applySlotNoteAndFormattingRelocations_(sheets, sheetIdClean, "Confirmed", invGroup, "invoice", invRelocations);
       }
       try {
-        let tenantClient = req.body.clientName || "";
-        if (!tenantClient) {
-          tenantClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId);
-        }
         const totalPlacedAmt = invoiceList.reduce((s, i) => s + (parseFloat(i?.amount) || 0), 0);
         const logSummary = invoiceList.length === 1
           ? `Placed invoice #${primaryInvoice.invoiceNo} (£${primaryInvoice.amount || 0}) into ${jobIdentifier} (Row ${targetRowNum}, Slot ${targetSlotNum})`
           : `Placed ${invoiceList.length} invoices (${placedInvoiceNos.map(n => `#${n}`).join(", ")}, total £${totalPlacedAmt.toFixed(2)}) into ${jobIdentifier}`;
-        await Promise.all([
-          resolveAssignedAlertsInMemoryAndCache(sheets, {
-            acSheetId: req.body.automationCommanderSheetId,
+        await logPmaActivity(sheets, {
+          automationCommanderSheetId: req.body.automationCommanderSheetId,
+          clientName: tenantClient,
+          category: "INVOICES",
+          action: invoiceList.length > 1
+            ? "Multiple Invoices Placed"
+            : (createNewRow ? "Invoice Placed (New Row)" : "Invoice Placed"),
+          summary: logSummary,
+          details: {
+            invoiceNumber: primaryInvoice.invoiceNo,
+            invoiceNumbers: placedInvoiceNos,
+            amount: invoiceList.length === 1 ? primaryInvoice.amount : totalPlacedAmt,
+            jobName,
+            endClient,
             clientName: tenantClient,
-            invoiceNos: placedInvoiceNos,
-            sessionId: req.body.sessionId || null,
-          }),
-          logPmaActivity(sheets, {
-            automationCommanderSheetId: req.body.automationCommanderSheetId,
-            clientName: tenantClient,
-            category: "INVOICES",
-            action: invoiceList.length > 1
-              ? "Multiple Invoices Placed"
-              : (createNewRow ? "Invoice Placed (New Row)" : "Invoice Placed"),
-            summary: logSummary,
-            details: {
-              invoiceNumber: primaryInvoice.invoiceNo,
-              invoiceNumbers: placedInvoiceNos,
-              amount: invoiceList.length === 1 ? primaryInvoice.amount : totalPlacedAmt,
-              jobName,
-              endClient,
-              clientName: tenantClient,
-              slot: targetSlotNum,
-              row: targetRowNum,
-              isNewRow: !!createNewRow,
-              placedCount: placed.length,
-            }
-          })
-        ]);
+            slot: targetSlotNum,
+            row: targetRowNum,
+            isNewRow: !!createNewRow,
+            placedCount: placed.length,
+          }
+        });
       } catch (e) {
         console.error("PMA log failed:", e);
       }
@@ -8744,59 +8744,62 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
       await invalidatePmaClientCache(sheetIdClean, masterSheetId, ["invoices", "jobs", "retainers", "cash"]);
     } catch (_) { }
 
+    let tenantClient = req.body.clientName || "";
+    if (!tenantClient) {
+      tenantClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId).catch(() => "");
+    }
+    if (deleteSlot && isConfTab && deletedSlotRef && !isPlaceholderInvoice(deletedSlotRef)) {
+      await reopenUnassignedInvoiceAlertsInMemory(sheets, {
+        acSheetId: req.body.automationCommanderSheetId,
+        clientName: tenantClient,
+        clientSheetId: sheetIdClean,
+        invoiceNos: [deletedSlotRef],
+        confirmedRows: cachedAllRows,
+      }).catch(() => { });
+    } else if (!deleteSlot && isConfTab && invoice?.invoiceNo && !isInvPlaceholder) {
+      await resolveAssignedAlertsInMemoryAndCache(sheets, {
+        acSheetId: req.body.automationCommanderSheetId,
+        clientName: tenantClient,
+        invoiceNos: [invoice.invoiceNo],
+        sessionId: req.body.sessionId || null,
+      }).catch(() => { });
+    }
+
     const bgTasks = (async () => {
       if (invRelocations.length > 0) {
         const relocGroup = liveGroup || { allRowNums: resolvedInvoiceJobRows };
         await applySlotNoteAndFormattingRelocations_(sheets, sheetIdClean, targetTab, relocGroup, "invoice", invRelocations);
       }
       try {
-        let tenantClient = req.body.clientName || "";
-        if (!tenantClient) {
-          tenantClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId);
-        }
         let endClient = req.body.endClientName || verifiedClient || "";
         let job = req.body.jobName || verifiedJob || "";
         const jobIdentifier = (endClient && job) ? `"${endClient} - ${job}"` : `"${job || endClient || `Row ${rowNum}`}"`;
 
-        const bgPromises = [
-          logPmaActivity(sheets, {
-            automationCommanderSheetId: req.body.automationCommanderSheetId,
+        await logPmaActivity(sheets, {
+          automationCommanderSheetId: req.body.automationCommanderSheetId,
+          clientName: tenantClient,
+          category: "INVOICES",
+          action: restoredPlaceholderSlot
+            ? "Invoice Cleared & Retainer Placeholder Restored"
+            : (deleteSlot ? "Invoice Slot Cleared" : "Invoice Slot Updated"),
+          summary: restoredPlaceholderSlot
+            ? `Cleared invoice slot #${actualSlotNum} on ${targetTab} Row ${actualRowNum} for ${jobIdentifier} and restored manual retainer placeholder`
+            : (deleteSlot
+              ? `Cleared invoice slot #${actualSlotNum} on ${targetTab} Row ${actualRowNum} for ${jobIdentifier}`
+              : `Updated invoice slot #${actualSlotNum} on ${targetTab} Row ${actualRowNum} for ${jobIdentifier} (Inv #${invoice?.invoiceNo || ""}, £${invoice?.amount || 0})`),
+          details: {
+            slotNum: actualSlotNum,
+            rowNum: actualRowNum,
+            endClient,
+            jobName: job,
             clientName: tenantClient,
-            category: "INVOICES",
-            action: restoredPlaceholderSlot
-              ? "Invoice Cleared & Retainer Placeholder Restored"
-              : (deleteSlot ? "Invoice Slot Cleared" : "Invoice Slot Updated"),
-            summary: restoredPlaceholderSlot
-              ? `Cleared invoice slot #${actualSlotNum} on ${targetTab} Row ${actualRowNum} for ${jobIdentifier} and restored manual retainer placeholder`
-              : (deleteSlot
-                ? `Cleared invoice slot #${actualSlotNum} on ${targetTab} Row ${actualRowNum} for ${jobIdentifier}`
-                : `Updated invoice slot #${actualSlotNum} on ${targetTab} Row ${actualRowNum} for ${jobIdentifier} (Inv #${invoice?.invoiceNo || ""}, £${invoice?.amount || 0})`),
-            details: {
-              slotNum: actualSlotNum,
-              rowNum: actualRowNum,
-              endClient,
-              jobName: job,
-              clientName: tenantClient,
-              deleteSlot: !!deleteSlot,
-              restoredPlaceholderSlot: restoredPlaceholderSlot || undefined,
-              invoiceNumber: invoice?.invoiceNo || deletedSlotRef || undefined,
-              amount: invoice?.amount,
-              status: invoice?.status
-            }
-          })
-        ];
-        if (deleteSlot && isConfTab && deletedSlotRef && !isPlaceholderInvoice(deletedSlotRef)) {
-          bgPromises.push(
-            reopenUnassignedInvoiceAlertsInMemory(sheets, {
-              acSheetId: req.body.automationCommanderSheetId,
-              clientName: tenantClient,
-              clientSheetId: sheetIdClean,
-              invoiceNos: [deletedSlotRef],
-              confirmedRows: cachedAllRows,
-            })
-          );
-        }
-        await Promise.all(bgPromises);
+            deleteSlot: !!deleteSlot,
+            restoredPlaceholderSlot: restoredPlaceholderSlot || undefined,
+            invoiceNumber: invoice?.invoiceNo || deletedSlotRef || undefined,
+            amount: invoice?.amount,
+            status: invoice?.status
+          }
+        });
       } catch (e) {
         console.error("PMA log failed:", e);
       }
@@ -9077,37 +9080,36 @@ export async function handleCreateJobFromInvoice(req, res, sheets) {
     const createdJob = jobName || invoice?.job || "Job";
     const jobIdentifier = endClient ? `"${endClient} - ${createdJob}"` : `"${createdJob}"`;
 
-    const logPromise = (async () => {
-      let tenantClient = req.body.clientName || "";
-      if (!tenantClient) {
-        tenantClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId);
+    let tenantClient = req.body.clientName || "";
+    if (!tenantClient) {
+      tenantClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId).catch(() => "");
+    }
+    if (invoice?.invoiceNo) {
+      await resolveAssignedAlertsInMemoryAndCache(sheets, {
+        acSheetId: req.body.automationCommanderSheetId,
+        clientName: tenantClient,
+        invoiceNos: [invoice.invoiceNo],
+        sessionId: req.body.sessionId || null,
+      }).catch(() => { });
+    }
+
+    const logPromise = logPmaActivity(sheets, {
+      automationCommanderSheetId: req.body.automationCommanderSheetId,
+      clientName: tenantClient,
+      category: "INVOICES",
+      action: "Job Created from Invoice",
+      summary: `Created new job ${jobIdentifier} from invoice #${invoice?.invoiceNo} (£${invoice?.amount || 0}) (Row ${newRow})`,
+      details: {
+        jobName: createdJob,
+        endClient,
+        clientName: tenantClient,
+        invoiceNumber: invoice?.invoiceNo,
+        amount: invoice?.amount,
+        projectCode,
+        revenue,
+        row: newRow
       }
-      await Promise.all([
-        resolveAssignedAlertsInMemoryAndCache(sheets, {
-          acSheetId: req.body.automationCommanderSheetId,
-          clientName: tenantClient,
-          invoiceNos: [invoice?.invoiceNo].filter(Boolean),
-          sessionId: req.body.sessionId || null,
-        }),
-        logPmaActivity(sheets, {
-          automationCommanderSheetId: req.body.automationCommanderSheetId,
-          clientName: tenantClient,
-          category: "INVOICES",
-          action: "Job Created from Invoice",
-          summary: `Created new job ${jobIdentifier} from invoice #${invoice?.invoiceNo} (£${invoice?.amount || 0}) (Row ${newRow})`,
-          details: {
-            jobName: createdJob,
-            endClient,
-            clientName: tenantClient,
-            invoiceNumber: invoice?.invoiceNo,
-            amount: invoice?.amount,
-            projectCode,
-            revenue,
-            row: newRow
-          }
-        })
-      ]);
-    })().catch(e => console.error("PMA log failed:", e));
+    }).catch(e => console.error("PMA log failed:", e));
     if (typeof waitUntil === "function") {
       try { waitUntil(logPromise); } catch (_) { }
     }
@@ -10237,38 +10239,38 @@ export async function handleUpdateOutgoingNote(req, res, sheets) {
     const contractorIdentifier = contractor ? `"${contractor}" (${cellRef})` : cellRef;
 
     const noteAssignedAppIds = (blocks || []).map(b => b?.appId || b?.transactionId).filter(Boolean);
-    const bgNoteTasks = Promise.all([
+    const bgNoteTasks = logPmaActivity(sheets, {
+      automationCommanderSheetId: req.body.automationCommanderSheetId,
+      clientName: tenantClient,
+      category: "EXPENSES",
+      action: "Outgoing Note Updated",
+      summary: `Updated outgoings note for ${contractorIdentifier} (${(blocks || []).length} item${(blocks || []).length !== 1 ? "s" : ""}, Total: £${cellTotal.toFixed(2)})`,
+      details: {
+        vendor: contractor,
+        cellRef,
+        sheetRow,
+        colLetter,
+        itemCount: (blocks || []).length,
+        total: cellTotal,
+        clientName: tenantClient
+      }
+    }).catch(e => console.error("PMA log failed:", e));
+    try { waitUntil(bgNoteTasks); } catch (_) { }
+
+    await Promise.all([
       noteAssignedAppIds.length > 0
         ? resolveAssignedAlertsInMemoryAndCache(sheets, {
           acSheetId: req.body.automationCommanderSheetId,
           clientName: tenantClient,
           expenseIds: noteAssignedAppIds,
           sessionId: req.body.sessionId || null,
-        })
+        }).catch(() => { })
         : Promise.resolve(),
-      logPmaActivity(sheets, {
-        automationCommanderSheetId: req.body.automationCommanderSheetId,
-        clientName: tenantClient,
-        category: "EXPENSES",
-        action: "Outgoing Note Updated",
-        summary: `Updated outgoings note for ${contractorIdentifier} (${(blocks || []).length} item${(blocks || []).length !== 1 ? "s" : ""}, Total: £${cellTotal.toFixed(2)})`,
-        details: {
-          vendor: contractor,
-          cellRef,
-          sheetRow,
-          colLetter,
-          itemCount: (blocks || []).length,
-          total: cellTotal,
-          clientName: tenantClient
-        }
-      })
-    ]).catch(e => console.error("PMA log failed:", e));
-    try { waitUntil(bgNoteTasks); } catch (_) { }
-
-    if (tenantClient) {
-      await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, tenantClient).catch(() => { });
-    }
-    await invalidatePmaClientCache(sheetIdClean, targetMasterId || null, ["outgoings", "views", "cash"]).catch(() => { });
+      tenantClient
+        ? flushImmediateAndScheduleBackgroundClientRecomputes(sheets, tenantClient).catch(() => { })
+        : Promise.resolve(),
+      invalidatePmaClientCache(sheetIdClean, targetMasterId || null, ["outgoings", "views", "cash"]).catch(() => { }),
+    ]);
 
     return res.status(200).json({
       success: true,

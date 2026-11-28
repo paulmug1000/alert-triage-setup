@@ -488,6 +488,9 @@ export default function TriageAnalysisView({
         const data = await res.json();
         if (!data.success) throw new Error(data.error || "Failed to place invoice");
 
+        if (addAssignedAppId && placementPrompt.invoiceNo) {
+          addAssignedAppId(placementPrompt.invoiceNo, selectedClient?.clientName);
+        }
         setPlacementPrompt(null);
         setExploreJobsOpen(false);
         const invDesc = placementPrompt.createNewRow
@@ -2660,6 +2663,9 @@ export default function TriageAnalysisView({
             onMarkPullPending={() => { }}
             onSuccess={async (inv) => {
               setCreateNewJobOpen(false);
+              if (addAssignedAppId && inv?.invoiceNo) {
+                addAssignedAppId(inv.invoiceNo, selectedClient?.clientName);
+              }
               const invIdentifier = inv?.invoiceNo ? `invoice #${inv.invoiceNo}` : "invoice";
               await handleResolveAlertAfterPlacement(alert, `Created new job for ${invIdentifier}`);
             }}

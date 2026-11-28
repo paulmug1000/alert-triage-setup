@@ -2185,6 +2185,8 @@ export function scheduleOutboundSheetBridgeSync(clientName, dirtyTabs = []) {
   if (redisClient?.isOpen) {
     redisClient.sAdd(`pulse:sheet_bridge_dirty:${key}`, relevantTabs).catch(() => { });
     redisClient.expire(`pulse:sheet_bridge_dirty:${key}`, 3600).catch(() => { });
+    redisClient.incr(`pulse:sheet_bridge_seq:${key}`).catch(() => { });
+    redisClient.expire(`pulse:sheet_bridge_seq:${key}`, 3600).catch(() => { });
   }
 
   let entry = _pendingOutboundByClient.get(key);
@@ -2325,7 +2327,7 @@ export function applyCoreRowShiftOpsToTabBaseline_(baseTab, opsForTab = []) {
  */
 export async function checkAndSyncClientSheetBridge(
   clientName,
-  { direction = "both", force = false, allowDryRunApplyInbound = false, dirtyTabsHint = null } = {}
+  { direction = "both", force = false, allowDryRunApplyInbound = false, dirtyTabsHint = null, _rerunDepth = 0 } = {}
 ) {
   if (!isSupabaseConfigured()) throw new Error("Supabase is not configured.");
   const ctx = await resolveSupabaseSheetContext({ clientName });
@@ -2348,10 +2350,34 @@ export async function checkAndSyncClientSheetBridge(
     return await _inFlightBridgeByClient.get(key);
   }
 
+  const wantsOutboundOuter = direction === "outbound" || direction === "both";
+
   const runPromise = (async () => {
     const lockToken = await acquireRedisBridgeLock_(key, 90);
     if (!lockToken && !force) {
+      // If an outbound edit arrived while another serverless instance holds the lock, preserve dirty markers
+      // and signal the lock-holder to run a follow-up outbound flush once the lock releases.
+      if (wantsOutboundOuter && effectiveMode === "live" && redisClient?.isOpen) {
+        const dirtyToPreserve =
+          Array.isArray(dirtyTabsHint) && dirtyTabsHint.length > 0
+            ? dirtyTabsHint.filter((t) => BRIDGE_ALL_SYNCED_TABS.includes(t))
+            : BRIDGE_ALL_SYNCED_TABS;
+        if (dirtyToPreserve.length > 0) {
+          redisClient.sAdd(`pulse:sheet_bridge_dirty:${key}`, dirtyToPreserve).catch(() => { });
+          redisClient.expire(`pulse:sheet_bridge_dirty:${key}`, 3600).catch(() => { });
+        }
+        redisClient.incr(`pulse:sheet_bridge_seq:${key}`).catch(() => { });
+        redisClient.expire(`pulse:sheet_bridge_seq:${key}`, 3600).catch(() => { });
+        redisClient.set(`pulse:sheet_bridge_rerun:${key}`, "1", { EX: 120 }).catch(() => { });
+      }
       return { skipped: true, reason: "Another bridge sync is already in progress." };
+    }
+
+    let startSeq = null;
+    if (redisClient?.isOpen) {
+      try {
+        startSeq = await redisClient.get(`pulse:sheet_bridge_seq:${key}`);
+      } catch { }
     }
 
     const supabase = getSupabaseAdmin();
@@ -2919,14 +2945,34 @@ export async function checkAndSyncClientSheetBridge(
         }
       }
 
-      const cleanSyncedTabs = tabsToProcess.filter(
-        (t) => getTabWriteRevision_(ctx.clientName, "client", t) === mergedRevByTab[t]
-      );
-      const dirtiedMidFlightTabs = tabsToProcess.filter(
-        (t) => getTabWriteRevision_(ctx.clientName, "client", t) !== mergedRevByTab[t]
-      );
+      let endSeq = startSeq;
+      let rerunRequested = false;
+      if (redisClient?.isOpen && wantsOutbound && effectiveMode === "live") {
+        try {
+          const [seqVal, rerunVal] = await Promise.all([
+            redisClient.get(`pulse:sheet_bridge_seq:${key}`),
+            redisClient.get(`pulse:sheet_bridge_rerun:${key}`),
+          ]);
+          endSeq = seqVal ?? startSeq;
+          rerunRequested = rerunVal === "1";
+          if (rerunRequested) {
+            await redisClient.del(`pulse:sheet_bridge_rerun:${key}`);
+          }
+        } catch { }
+      }
+      const seqChangedMidFlight = Boolean(endSeq !== startSeq);
+      const cleanSyncedTabs = seqChangedMidFlight
+        ? []
+        : tabsToProcess.filter(
+            (t) => getTabWriteRevision_(ctx.clientName, "client", t) === mergedRevByTab[t]
+          );
+      const dirtiedMidFlightTabs = seqChangedMidFlight
+        ? [...new Set([...tabsToProcess, ...(Array.isArray(redisDirtyTabs) ? redisDirtyTabs : [])])]
+        : tabsToProcess.filter(
+            (t) => getTabWriteRevision_(ctx.clientName, "client", t) !== mergedRevByTab[t]
+          );
 
-      if (redisClient?.isOpen && wantsOutbound && (effectiveMode === "live" || !hasOutboundWork) && cleanSyncedTabs.length > 0) {
+      if (redisClient?.isOpen && wantsOutbound && (effectiveMode === "live" || !hasOutboundWork) && cleanSyncedTabs.length > 0 && !rerunRequested) {
         redisClient.sRem(`pulse:sheet_bridge_dirty:${key}`, cleanSyncedTabs).catch(() => { });
       }
 
@@ -3041,8 +3087,23 @@ export async function checkAndSyncClientSheetBridge(
       };
       await updateClientBridgeState_(supabase, ctx.clientName, statePatch, logEntry);
 
-      if (wantsOutbound && effectiveMode === "live" && dirtiedMidFlightTabs.length > 0) {
-        scheduleOutboundSheetBridgeSync(ctx.clientName, dirtiedMidFlightTabs);
+      let followUpSync = null;
+      if (wantsOutbound && effectiveMode === "live" && (dirtiedMidFlightTabs.length > 0 || rerunRequested)) {
+        const nextTabs = dirtiedMidFlightTabs.length > 0 ? dirtiedMidFlightTabs : tabsToProcess;
+        if (redisClient?.isOpen && nextTabs.length > 0) {
+          redisClient.sAdd(`pulse:sheet_bridge_dirty:${key}`, nextTabs).catch(() => { });
+        }
+        followUpSync = { dirtyTabs: nextTabs };
+      } else if (
+        direction === "inbound_check" &&
+        effectiveMode === "live" &&
+        (allOutboundDiffs.length > 0 || effectiveStructuralCount > 0)
+      ) {
+        const strandedTabs = outboundTabsChanged.length > 0 ? outboundTabsChanged : BRIDGE_ALL_SYNCED_TABS;
+        if (redisClient?.isOpen && strandedTabs.length > 0) {
+          redisClient.sAdd(`pulse:sheet_bridge_dirty:${key}`, strandedTabs).catch(() => { });
+        }
+        followUpSync = { dirtyTabs: strandedTabs };
       }
 
       return {
@@ -3061,6 +3122,7 @@ export async function checkAndSyncClientSheetBridge(
         summary: summaryText,
         readableRows,
         sampleDiffs,
+        ...(followUpSync ? { _followUpSync: followUpSync } : {}),
       };
     } catch (err) {
       await updateClientBridgeState_(
@@ -3082,13 +3144,26 @@ export async function checkAndSyncClientSheetBridge(
   })();
 
   _inFlightBridgeByClient.set(key, runPromise);
+  let res;
   try {
-    return await runPromise;
+    res = await runPromise;
   } finally {
     if (_inFlightBridgeByClient.get(key) === runPromise) {
       _inFlightBridgeByClient.delete(key);
     }
   }
+  if (res?._followUpSync && _rerunDepth < 2) {
+    const nextTabs = res._followUpSync.dirtyTabs;
+    delete res._followUpSync;
+    await checkAndSyncClientSheetBridge(ctx.clientName, {
+      direction: "both",
+      dirtyTabsHint: nextTabs,
+      _rerunDepth: _rerunDepth + 1,
+    }).catch((err) => {
+      console.warn(`[clientSheetBridge] Follow-up sync warning (${ctx.clientName}):`, err?.message);
+    });
+  }
+  return res;
 }
 
 /**

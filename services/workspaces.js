@@ -58,7 +58,7 @@ import {
 } from "./relationalInputsService.js";
 import { recomputeClientComparisonsInSupabase } from "./masterSyncEngine.js";
 import { memoryCache, get2TierCache, set2TierCache, resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
-import { resolveAssignedAlertsInMemoryAndCache } from "./alertState.js";
+import { resolveAssignedAlertsInMemoryAndCache, reopenUnassignedInvoiceAlertsInMemory } from "./alertState.js";
 import {
   provisionRetainerChildRows_,
   provisionRetainerScheduleInBackground,
@@ -4655,7 +4655,14 @@ export async function resolveFullJobRowGroup_(sheets, sheetIdClean, targetTab, s
  *  6. Overflow: insert new child row at end of job group
  */
 export async function resolveLiveInvoiceSlot_(sheets, sheetIdClean, targetTab, seedRowNums, requestedRowNum, requestedSlotNum, invoice, options = {}) {
-  const { preferRequestedIfValid = false, cachedAllRows = null, jobClient = "", jobName = "" } = options;
+  const {
+    preferRequestedIfValid = false,
+    allowReplaceBlankStatusRequestedSlot = false,
+    skipManualPlaceholders = false,
+    cachedAllRows = null,
+    jobClient = "",
+    jobName = "",
+  } = options;
   const group = await resolveFullJobRowGroup_(sheets, sheetIdClean, targetTab, seedRowNums, cachedAllRows);
   if (!group) {
     return { rowNum: requestedRowNum, slotNum: requestedSlotNum || 1, createdNewRow: false, allRowNums: seedRowNums };
@@ -4725,10 +4732,13 @@ export async function resolveLiveInvoiceSlot_(sheets, sheetIdClean, targetTab, s
     return { rowNum: Number(requestedRowNum), slotNum: Number(requestedSlotNum), createdNewRow: false, allRowNums: group.allRowNums, parentRowNum: group.parentRowNum, explicitClientRowNums, parentClient, group };
   }
 
-  // If caller explicitly chose a slot in the UI (not Triage) and that slot is not occupied by another real invoice, respect it
+  // If caller explicitly chose a slot in the UI (not Triage) and that slot is not occupied by another confirmed real invoice, respect it
   if (preferRequestedIfValid) {
     const reqCand = slotCandidates.find(c => c.isRequested);
-    if (reqCand && !reqCand.isRealOccupied) {
+    const canOverwriteRequested =
+      reqCand &&
+      (!reqCand.isRealOccupied || (allowReplaceBlankStatusRequestedSlot && !reqCand.st && !reqCand.isAuto));
+    if (canOverwriteRequested) {
       return { rowNum: reqCand.rowNum, slotNum: reqCand.slotNum, createdNewRow: false, allRowNums: group.allRowNums, parentRowNum: group.parentRowNum, explicitClientRowNums, parentClient, group };
     }
   }
@@ -4743,14 +4753,18 @@ export async function resolveLiveInvoiceSlot_(sheets, sheetIdClean, targetTab, s
   const invTol = Math.max(5.001, Math.abs(invAmt) * 0.01 + 0.001);
   const pickInvCandidate_ = (pool) => {
     // Priority 1: Manual placeholder (amt > 0, blank ref) matching within max(£5.00, 1%)
-    const p1 = pool.filter(c => c.isManualPlaceholder && c.amtDiff <= invTol).sort(sortInvCandidates(true));
-    if (p1.length > 0) return p1[0];
+    if (!skipManualPlaceholders) {
+      const p1 = pool.filter(c => c.isManualPlaceholder && c.amtDiff <= invTol).sort(sortInvCandidates(true));
+      if (p1.length > 0) return p1[0];
+    }
     // Priority 2: Automatic placeholder (PLACE-INV-...) buffer
     const p2 = pool.filter(c => c.isAuto).sort(sortInvCandidates(false));
     if (p2.length > 0) return p2[0];
     // Priority 3: Any remaining Manual placeholder (amt > 0, blank ref) outside max(£5.00, 1%) — use up before empty slots
-    const p3 = pool.filter(c => c.isManualPlaceholder).sort(sortInvCandidates(true));
-    if (p3.length > 0) return p3[0];
+    if (!skipManualPlaceholders) {
+      const p3 = pool.filter(c => c.isManualPlaceholder).sort(sortInvCandidates(true));
+      if (p3.length > 0) return p3[0];
+    }
     // Priority 4: Completely Empty slot (amt === 0, blank ref)
     const p4 = pool.filter(c => c.isEmpty).sort(sortInvCandidates(false));
     if (p4.length > 0) return p4[0];
@@ -7214,6 +7228,8 @@ export async function handleAssignInvoiceToJob(req, res, sheets) {
             inv,
             {
               preferRequestedIfValid: Boolean(!req.body.fromTriage && req.body.explicitSlotSelection && idx === 0),
+              allowReplaceBlankStatusRequestedSlot: Boolean(!req.body.fromTriage && req.body.explicitSlotSelection && req.body.allowReplaceBlankStatusRef && idx === 0),
+              skipManualPlaceholders: Boolean(!req.body.fromTriage && req.body.keepManualPlaceholders),
               cachedAllRows: allRows,
               jobClient: effectiveClientName,
               jobName: effectiveJobName
@@ -7520,6 +7536,10 @@ export async function handleAssignInvoiceToJob(req, res, sheets) {
       });
     }
 
+    try {
+      await invalidatePmaClientCache(sheetIdClean, masterSheetId, ["invoices", "jobs", "retainers", "cash"]);
+    } catch (_) { }
+
     const endClient = effectiveClientName || jobClient || "";
     const jobIdentifier = (endClient && jobName) ? `"${endClient} - ${jobName}"` : `"${jobName || endClient || "Job"}"`;
     const placedInvoiceNos = invoiceList.map(i => i?.invoiceNo).filter(Boolean);
@@ -7528,9 +7548,6 @@ export async function handleAssignInvoiceToJob(req, res, sheets) {
       if (mergedWriteData.length > 0 && invRelocations.length > 0) {
         await applySlotNoteAndFormattingRelocations_(sheets, sheetIdClean, "Confirmed", invGroup, "invoice", invRelocations);
       }
-      try {
-        await invalidatePmaClientCache(sheetIdClean, masterSheetId, ["invoices", "jobs", "retainers", "cash"]);
-      } catch (_) { }
       try {
         let tenantClient = req.body.clientName || "";
         if (!tenantClient) {
@@ -8465,6 +8482,11 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
       ? [...cachedAllRows[actualRowNum - 1]]
       : null;
 
+    const deletedSlotBaseCol = actualSlotNum === 1 ? 41 : actualSlotNum === 2 ? 48 : 55;
+    const deletedSlotRef = deleteSlot && deletedRowSnapshot
+      ? String(deletedRowSnapshot[deletedSlotBaseCol + 1] ?? "").trim()
+      : "";
+
     // Update cachedAllRows in-place so adjustJobInvoicePlaceholders_ requires zero additional reads
     if (cachedAllRows) {
       const baseCol = actualSlotNum === 1 ? 41 : actualSlotNum === 2 ? 48 : 55;
@@ -8718,14 +8740,15 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
       },
     });
 
+    try {
+      await invalidatePmaClientCache(sheetIdClean, masterSheetId, ["invoices", "jobs", "retainers", "cash"]);
+    } catch (_) { }
+
     const bgTasks = (async () => {
       if (invRelocations.length > 0) {
         const relocGroup = liveGroup || { allRowNums: resolvedInvoiceJobRows };
         await applySlotNoteAndFormattingRelocations_(sheets, sheetIdClean, targetTab, relocGroup, "invoice", invRelocations);
       }
-      try {
-        await invalidatePmaClientCache(sheetIdClean, masterSheetId, ["invoices", "jobs", "retainers", "cash"]);
-      } catch (_) { }
       try {
         let tenantClient = req.body.clientName || "";
         if (!tenantClient) {
@@ -8735,31 +8758,45 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
         let job = req.body.jobName || verifiedJob || "";
         const jobIdentifier = (endClient && job) ? `"${endClient} - ${job}"` : `"${job || endClient || `Row ${rowNum}`}"`;
 
-        await logPmaActivity(sheets, {
-          automationCommanderSheetId: req.body.automationCommanderSheetId,
-          clientName: tenantClient,
-          category: "INVOICES",
-          action: restoredPlaceholderSlot
-            ? "Invoice Cleared & Retainer Placeholder Restored"
-            : (deleteSlot ? "Invoice Slot Cleared" : "Invoice Slot Updated"),
-          summary: restoredPlaceholderSlot
-            ? `Cleared invoice slot #${actualSlotNum} on ${targetTab} Row ${actualRowNum} for ${jobIdentifier} and restored manual retainer placeholder`
-            : (deleteSlot
-              ? `Cleared invoice slot #${actualSlotNum} on ${targetTab} Row ${actualRowNum} for ${jobIdentifier}`
-              : `Updated invoice slot #${actualSlotNum} on ${targetTab} Row ${actualRowNum} for ${jobIdentifier} (Inv #${invoice?.invoiceNo || ""}, £${invoice?.amount || 0})`),
-          details: {
-            slotNum: actualSlotNum,
-            rowNum: actualRowNum,
-            endClient,
-            jobName: job,
+        const bgPromises = [
+          logPmaActivity(sheets, {
+            automationCommanderSheetId: req.body.automationCommanderSheetId,
             clientName: tenantClient,
-            deleteSlot: !!deleteSlot,
-            restoredPlaceholderSlot: restoredPlaceholderSlot || undefined,
-            invoiceNumber: invoice?.invoiceNo,
-            amount: invoice?.amount,
-            status: invoice?.status
-          }
-        });
+            category: "INVOICES",
+            action: restoredPlaceholderSlot
+              ? "Invoice Cleared & Retainer Placeholder Restored"
+              : (deleteSlot ? "Invoice Slot Cleared" : "Invoice Slot Updated"),
+            summary: restoredPlaceholderSlot
+              ? `Cleared invoice slot #${actualSlotNum} on ${targetTab} Row ${actualRowNum} for ${jobIdentifier} and restored manual retainer placeholder`
+              : (deleteSlot
+                ? `Cleared invoice slot #${actualSlotNum} on ${targetTab} Row ${actualRowNum} for ${jobIdentifier}`
+                : `Updated invoice slot #${actualSlotNum} on ${targetTab} Row ${actualRowNum} for ${jobIdentifier} (Inv #${invoice?.invoiceNo || ""}, £${invoice?.amount || 0})`),
+            details: {
+              slotNum: actualSlotNum,
+              rowNum: actualRowNum,
+              endClient,
+              jobName: job,
+              clientName: tenantClient,
+              deleteSlot: !!deleteSlot,
+              restoredPlaceholderSlot: restoredPlaceholderSlot || undefined,
+              invoiceNumber: invoice?.invoiceNo || deletedSlotRef || undefined,
+              amount: invoice?.amount,
+              status: invoice?.status
+            }
+          })
+        ];
+        if (deleteSlot && isConfTab && deletedSlotRef && !isPlaceholderInvoice(deletedSlotRef)) {
+          bgPromises.push(
+            reopenUnassignedInvoiceAlertsInMemory(sheets, {
+              acSheetId: req.body.automationCommanderSheetId,
+              clientName: tenantClient,
+              clientSheetId: sheetIdClean,
+              invoiceNos: [deletedSlotRef],
+              confirmedRows: cachedAllRows,
+            })
+          );
+        }
+        await Promise.all(bgPromises);
       } catch (e) {
         console.error("PMA log failed:", e);
       }

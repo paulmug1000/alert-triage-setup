@@ -21,7 +21,7 @@ import {
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { memoryCache, invalidatePmaClientCache } from "./cacheService.js";
-import { resolveAssignedAlertsInMemoryAndCache } from "./alertState.js";
+import { resolveAssignedAlertsInMemoryAndCache, reopenUnassignedInvoiceAlertsInMemory } from "./alertState.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { logPulseActivity } from "./pulseLogger.js";
 import { buildRetainerChildPlaceholderSlot } from "./retainers.js";
@@ -1777,6 +1777,7 @@ export async function batchAssignOrUnassignJobItems({
   let unassignedCount = 0;
   let assignedCount = 0;
   const resolvedAlertKeys = [];
+  const unassignedInvoiceNos = [];
 
   // Step A: Unassign selected keys from this job (including all sibling part-paid tranches)
   for (const rawKey of unassignList) {
@@ -1787,6 +1788,13 @@ export async function batchAssignOrUnassignJobItems({
     );
     for (const p of placements) {
       const snapshot = group.allRows[p.rowNum - 1] ? [...group.allRows[p.rowNum - 1]] : null;
+      if (itemType === "invoice" && snapshot) {
+        const refCol = p.slotNum === 1 ? 42 : p.slotNum === 2 ? 49 : 56;
+        const removedRef = String(snapshot[refCol] || "").trim();
+        if (removedRef && !isPlaceholderInvoice(removedRef)) {
+          unassignedInvoiceNos.push(removedRef);
+        }
+      }
       const blankVals = ["", "", "", "", "", "", ""];
       const w = applySlotWriteToGroup_(group, itemType, p.rowNum, p.slotNum, blankVals);
       if (w) {
@@ -1976,6 +1984,15 @@ export async function batchAssignOrUnassignJobItems({
             ? { invoiceNos: resolvedAlertKeys }
             : { expenseIds: resolvedAlertKeys }),
           sessionId,
+        }).catch(() => { })
+        : Promise.resolve(),
+      unassignedInvoiceNos.length > 0
+        ? reopenUnassignedInvoiceAlertsInMemory(sheets, {
+          acSheetId: automationCommanderSheetId,
+          clientName: tenantClient,
+          clientSheetId: cleanClientSheetId,
+          invoiceNos: unassignedInvoiceNos,
+          confirmedRows: group.allRows,
         }).catch(() => { })
         : Promise.resolve(),
       logPmaActivity(sheets, {

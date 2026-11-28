@@ -222,6 +222,82 @@ export function AppGlobalsProvider({ children }) {
     }
   };
 
+  const removeAssignedAppId = (idOrIds, clientName) => {
+    const idList = (Array.isArray(idOrIds) ? idOrIds : [idOrIds])
+      .filter((v) => v !== null && v !== undefined && String(v).trim() !== "");
+    if (idList.length === 0) return;
+
+    const cNorm = clientName ? String(clientName).trim().toLowerCase() : "";
+    const variants = new Set();
+    const cleanVariants = new Set();
+    for (const rawItem of idList) {
+      const rawId = String(rawItem).trim();
+      const cleanId = rawId.replace(/^#/, "");
+      const lowerClean = cleanId.toLowerCase();
+      cleanVariants.add(cleanId);
+      cleanVariants.add(lowerClean);
+      for (const v of [rawItem, rawId, cleanId, `#${cleanId}`, rawId.toLowerCase(), lowerClean, `#${lowerClean}`]) {
+        variants.add(v);
+        if (cNorm) variants.add(`${cNorm}::${v}`);
+      }
+      if (!isNaN(Number(cleanId)) && cleanId !== "") variants.add(Number(cleanId));
+    }
+
+    setAssignedAppIds(prev => {
+      const next = new Set();
+      for (const entry of prev) {
+        if (variants.has(entry)) continue;
+        if (typeof entry === "string") {
+          const entryLower = entry.toLowerCase();
+          const parts = entryLower.split("::");
+          if (parts.length > 1) {
+            const [eClient, eId] = parts;
+            const eClean = eId.replace(/^#/, "");
+            if ((!cNorm || eClient === cNorm) && cleanVariants.has(eClean)) continue;
+          } else if (!cNorm && cleanVariants.has(entryLower.replace(/^#/, ""))) {
+            continue;
+          }
+        }
+        next.add(entry);
+      }
+      try {
+        const stored = localStorage.getItem("pulse_assignedAppIds");
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            const nextMap = {};
+            const now = Date.now();
+            for (const [k, ts] of Object.entries(parsed)) {
+              if (typeof ts !== "number" || now - ts >= ASSIGNED_APP_ID_TTL_MS) continue;
+              const kLower = k.toLowerCase();
+              const parts = kLower.split("::");
+              const kClient = parts.length > 1 ? parts[0] : "";
+              const kClean = (parts.length > 1 ? parts[1] : parts[0]).replace(/^#/, "");
+              if ((!cNorm || kClient === cNorm || !kClient) && cleanVariants.has(kClean)) continue;
+              nextMap[k] = ts;
+            }
+            localStorage.setItem("pulse_assignedAppIds", JSON.stringify(nextMap));
+          }
+        }
+      } catch {}
+      return next;
+    });
+
+    if (clientName) {
+      const cKey = String(clientName).trim();
+      setAssignedByClient(prev => {
+        const nextMap = { ...prev };
+        for (const k of [cKey, clientName]) {
+          if (nextMap[k]) {
+            const filtered = new Set([...nextMap[k]].filter((v) => !variants.has(v) && !cleanVariants.has(String(v).trim().replace(/^#/, "").toLowerCase())));
+            nextMap[k] = filtered;
+          }
+        }
+        return nextMap;
+      });
+    }
+  };
+
   const clearAssignedAppIds = () => {
     setAssignedAppIds(new Set());
     setAssignedByClient({});
@@ -770,6 +846,7 @@ export function AppGlobalsProvider({ children }) {
     assignedAppIds, setAssignedAppIds,
     assignedByClient, setAssignedByClient,
     addAssignedAppId,
+    removeAssignedAppId,
     clearAssignedAppIds,
     outgoingsPullPendingRef,
     allClientsMap, setAllClientsMap,

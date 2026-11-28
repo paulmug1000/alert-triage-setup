@@ -62,6 +62,14 @@ export default function PlaceInvoiceModal({
   );
   const jobBillable = useMemo(() => round2(jobFeeRevenue + jobRecharged), [jobFeeRevenue, jobRecharged]);
 
+  const isReplacingManualChosenSlot = Boolean(
+    !createNewRow &&
+    targetRowNum != null &&
+    targetSlotNum != null &&
+    slot &&
+    (slot._isBlankStatusRef || isPlaceholderInvoice(slot.ref, slot.status))
+  );
+
   const { currentRealInvoiced, otherNonAutoRechgd } = useMemo(() => {
     let realInv = 0;
     let otherRech = 0;
@@ -69,7 +77,7 @@ export default function PlaceInvoiceModal({
     for (const r of rows) {
       for (const sl of r.invoiceSlots || []) {
         const isTargetSlot =
-          !isMulti &&
+          (!isMulti || isReplacingManualChosenSlot) &&
           !createNewRow &&
           targetRowNum != null &&
           targetSlotNum != null &&
@@ -93,7 +101,7 @@ export default function PlaceInvoiceModal({
       currentRealInvoiced: round2(realInv),
       otherNonAutoRechgd: round2(otherRech),
     };
-  }, [job, isMulti, createNewRow, targetRowNum, targetSlotNum]);
+  }, [job, isMulti, isReplacingManualChosenSlot, createNewRow, targetRowNum, targetSlotNum]);
 
   const unallocatedJobRecharged = useMemo(
     () => Math.max(0, round2(jobRecharged - otherNonAutoRechgd)),
@@ -385,11 +393,17 @@ export default function PlaceInvoiceModal({
       ? monthLabel || slotLabel
       : "";
 
+  const isBlankStatusForecastRef = Boolean(
+    slot &&
+    slot.ref &&
+    !isPlaceholderInvoice(slot.ref, slot.status) &&
+    !String(slot.status || "").trim()
+  );
   const isReplacingRealSlot = Boolean(
-    !isMulti &&
-      slot &&
+    slot &&
       (slot.ref || (slot.amount && parseMoney(slot.amount) > 0)) &&
-      !isPlaceholderInvoice(slot.ref, slot.status)
+      !isPlaceholderInvoice(slot.ref, slot.status) &&
+      (!isMulti || isReplacingManualChosenSlot)
   );
 
   const displayedError = validationError || error;
@@ -730,7 +744,10 @@ export default function PlaceInvoiceModal({
 
             {isReplacingRealSlot && (
               <div style={{ padding: "6px 10px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "12px", color: "#92400e" }}>
-                <strong>Notice:</strong> This entry currently holds invoice #{slot.ref || "(no number)"} ({fmtGBP(parseMoney(slot.amount))}). Confirming will overwrite it.
+                <strong>Notice:</strong>{" "}
+                {isBlankStatusForecastRef
+                  ? `Slot #${targetSlotNum || slot.slotNum || 1} currently holds "${slot.ref}" with blank status (${fmtGBP(parseMoney(slot.amount))}). Confirming will replace it with ${isMulti ? `#${primaryInv.invoiceNo || "the first invoice"}` : "this invoice"}.`
+                  : `This entry currently holds invoice #${slot.ref || "(no number)"} (${fmtGBP(parseMoney(slot.amount))}). Confirming will overwrite it.`}
               </div>
             )}
 

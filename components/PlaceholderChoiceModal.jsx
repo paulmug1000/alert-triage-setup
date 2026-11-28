@@ -146,6 +146,7 @@ export default function PlaceholderChoiceModal({
                     <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                       <span style={{ fontSize: "13px", fontWeight: "600", color: "#1e293b" }}>
                         Replace {label}
+                        {p._isBlankStatusRef ? " (blank status / forecast ref)" : ""}
                       </span>
                       <span style={{ fontSize: "11px", color: "#64748b" }}>
                         Current placeholder amount: {pAmt}

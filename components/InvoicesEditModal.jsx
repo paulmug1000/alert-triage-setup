@@ -20,10 +20,11 @@ export default function InvoicesEditModal({
   isAdmin: propIsAdmin,
   availableJobs = [],
   onInvoiceMoved,
+  onInvoiceDeleted,
   hasAccountingIntegration: propHasAccountingIntegration,
 }) {
   const auth = useAuth();
-  const { allClientsMap } = useAppGlobals();
+  const { allClientsMap, removeAssignedAppId, invalidateCachedClientData } = useAppGlobals();
   const isAdmin = propIsAdmin !== undefined ? propIsAdmin : (!auth.user?.isReadOnly && !!(auth.user?.isAdmin || auth.user?.role === "Admin"));
   const { rowNum, slotNum, slot, jobClient, jobName, tabName, job } = editSlot;
 
@@ -513,6 +514,8 @@ export default function InvoicesEditModal({
   const doDelete = async () => {
     setSaving(true);
     try {
+      const deletedSlotRef = String(slot?.ref || "").trim();
+      const targetClientName = invoicesClient?.clientName || invoicesClient?.name || "";
       const resp = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -520,10 +523,11 @@ export default function InvoicesEditModal({
           action: "update_invoice_slot",
           clientSheetId: invoicesClient?.clientSheetId,
           masterSheetId: invoicesClient?.masterSheetId,
-          clientName: invoicesClient?.clientName || invoicesClient?.name || "",
+          clientName: targetClientName,
           tabName: tabName || editSlot.tabName || "Confirmed",
           rowNum,
           slotNum,
+          ...(deletedSlotRef ? { invoiceRef: deletedSlotRef } : {}),
           deleteSlot: true,
           jobClient,
           jobName,
@@ -536,8 +540,20 @@ export default function InvoicesEditModal({
         alert(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
         return;
       }
+      if (deletedSlotRef && removeAssignedAppId) {
+        removeAssignedAppId(deletedSlotRef, targetClientName);
+      }
+      if (invoicesClient?.clientSheetId && invalidateCachedClientData) {
+        invalidateCachedClientData(invoicesClient.clientSheetId, "invoices_inbox");
+      }
       if (invoicesClient?.masterSheetId && typeof onMarkPullPending === "function") {
         onMarkPullPending(invoicesClient.masterSheetId);
+      }
+      if (resData.alreadyDeleted) {
+        alert(resData.message || "This invoice had already changed or been removed. Refreshing job details.");
+        onInvoiceDeleted?.({ rowNum, slotNum, ref: deletedSlotRef, resData });
+        onClose();
+        return;
       }
       const restored = resData.restoredPlaceholderSlot;
       const isRestoredInDeletedSlot =
@@ -554,6 +570,7 @@ export default function InvoicesEditModal({
         }
         : { ref: "", amount: "", sentDate: "", daysToPay: "", status: "" };
       onUpdateInvoiceJobs(rowNum, slotNum, slotPayload, resData);
+      onInvoiceDeleted?.({ rowNum, slotNum, ref: deletedSlotRef, resData });
       onClose();
     } catch (e) {
       console.error("update_invoice_slot delete error:", e);

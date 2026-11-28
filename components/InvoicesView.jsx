@@ -467,7 +467,7 @@ export default function InvoicesView({
     setPlaceModalState(promptPayload);
   };
 
-  const proceedWithAutoPlacement = (job, invOrList, targetRowNum = null, monthLabel = "") => {
+  const proceedWithAutoPlacement = (job, invOrList, targetRowNum = null, monthLabel = "", extraPromptProps = {}) => {
     const toPlace = Array.isArray(invOrList) ? invOrList : (invOrList ? [invOrList] : []);
     if (toPlace.length === 0) return;
     const inv = toPlace[0];
@@ -497,6 +497,7 @@ export default function InvoicesView({
             sheetClientName: sheetClient,
             invoiceClientName: invClient,
             savingKey: `${r.rowNum}-${s.slotNum}`,
+            ...extraPromptProps,
           });
           return;
         }
@@ -521,6 +522,7 @@ export default function InvoicesView({
             sheetClientName: sheetClient,
             invoiceClientName: invClient,
             savingKey: `${r.rowNum}-${s.slotNum}`,
+            ...extraPromptProps,
           });
           return;
         }
@@ -543,6 +545,7 @@ export default function InvoicesView({
         sheetClientName: sheetClient,
         invoiceClientName: invClient,
         savingKey: `newrow-${job.client}|||${job.jobName}`,
+        ...extraPromptProps,
       });
       return;
     } else {
@@ -566,15 +569,27 @@ export default function InvoicesView({
       ? (job.rows || []).filter(r => r.rowNum === targetRowNum)
       : (job.rows || []);
 
-    // Check for manual placeholders
+    // Check for manual placeholders (and blank-status forecast refs like formula-generated "Shop-46327")
     const manualPlaceholders = [];
     for (const r of targetRows) {
       for (const s of (r.invoiceSlots || [])) {
-        const hasRef = !!(s.ref && String(s.ref).trim() !== "");
+        const refTrimmed = String(s.ref || "").trim();
+        const hasRef = refTrimmed !== "";
         const hasAmt = !!(s.amount && parseFloat(String(s.amount).replace(/[£$€,\s]/g, "")) > 0);
-        const isPlaceholder = isPlaceholderInvoice(s.ref, s.status) || String(s.ref || "").toUpperCase().startsWith("MANUAL") || (!s.ref && hasAmt);
-        if ((hasRef || hasAmt) && isPlaceholder && !isAutoPlaceholder(s.ref)) {
-          manualPlaceholders.push({ ...s, rowNum: r.rowNum, slotNum: s.slotNum });
+        const isPlaceholder = isPlaceholderInvoice(s.ref, s.status) || refTrimmed.toUpperCase().startsWith("MANUAL") || (!refTrimmed && hasAmt);
+        const isBlankStatusForecastRef = Boolean(
+          hasRef &&
+          !isPlaceholder &&
+          !isAutoPlaceholder(s.ref) &&
+          !String(s.status || "").trim()
+        );
+        if ((hasRef || hasAmt) && !isAutoPlaceholder(s.ref) && (isPlaceholder || isBlankStatusForecastRef)) {
+          manualPlaceholders.push({
+            ...s,
+            rowNum: r.rowNum,
+            slotNum: s.slotNum,
+            ...(isBlankStatusForecastRef ? { _isBlankStatusRef: true } : {}),
+          });
         }
       }
     }
@@ -660,6 +675,9 @@ export default function InvoicesView({
         updateJobName: shouldUpdateJobName && !!customJobName,
         newJobName: effectiveJobName,
         jobRowNums,
+        explicitSlotSelection: Boolean(promptData.explicitSlotSelection),
+        keepManualPlaceholders: Boolean(promptData.keepManualPlaceholders),
+        allowReplaceBlankStatusRef: Boolean(promptData.allowReplaceBlankStatusRef),
         updateJobRevenue: Boolean(confirmResult.updateJobRevenue),
         newJobRevenue: confirmResult.newJobRevenue,
         updateJobRecharged: Boolean(confirmResult.updateJobRecharged),
@@ -723,16 +741,16 @@ export default function InvoicesView({
       const placedEntries = Array.isArray(data.placed) && data.placed.length > 0
         ? data.placed
         : [{
-            rowNum: data.targetRowNum || rowNum,
-            slotNum: slotNum || 1,
-            invoiceNo: primaryInvPayload.invoiceNo || "",
-            amount: primaryInvPayload.amount || 0,
-            sentDate: primaryInvPayload.sentDate || "",
-            status: primaryInvPayload.status || "",
-            ofWhichRechgd: primaryInvPayload.ofWhichRechgd,
-            costMonth: primaryInvPayload.costMonth,
-            isNewRow: Boolean(isNewRow),
-          }];
+          rowNum: data.targetRowNum || rowNum,
+          slotNum: slotNum || 1,
+          invoiceNo: primaryInvPayload.invoiceNo || "",
+          amount: primaryInvPayload.amount || 0,
+          sentDate: primaryInvPayload.sentDate || "",
+          status: primaryInvPayload.status || "",
+          ofWhichRechgd: primaryInvPayload.ofWhichRechgd,
+          costMonth: primaryInvPayload.costMonth,
+          isNewRow: Boolean(isNewRow),
+        }];
 
       // Optimistically update invoicesJobs without full-screen reload!
       setInvoicesJobs((prev) => {
@@ -763,14 +781,14 @@ export default function InvoicesView({
                 invoiceSlots: [1, 2, 3].map((sn) =>
                   sn === pSlotNum
                     ? {
-                        slotNum: sn,
-                        amount: pEntry.amount || 0,
-                        ref: pEntry.invoiceNo || "",
-                        sentDate: pEntry.sentDate || "",
-                        status: pEntry.status || "",
-                        ofWhichRechgd: hasRech ? pEntry.ofWhichRechgd : "",
-                        costMonth: hasRech ? (pEntry.costMonth || "") : "",
-                      }
+                      slotNum: sn,
+                      amount: pEntry.amount || 0,
+                      ref: pEntry.invoiceNo || "",
+                      sentDate: pEntry.sentDate || "",
+                      status: pEntry.status || "",
+                      ofWhichRechgd: hasRech ? pEntry.ofWhichRechgd : "",
+                      costMonth: hasRech ? (pEntry.costMonth || "") : "",
+                    }
                     : { slotNum: sn, amount: "", ref: "", sentDate: "", status: "" }
                 ),
                 expenseSlots: [
@@ -788,13 +806,13 @@ export default function InvoicesView({
                     Number(sl.slotNum) !== pSlotNum
                       ? sl
                       : {
-                          ...sl,
-                          amount: pEntry.amount || 0,
-                          ref: pEntry.invoiceNo || "",
-                          sentDate: pEntry.sentDate || "",
-                          status: pEntry.status || "",
-                          ...(hasRech ? { ofWhichRechgd: pEntry.ofWhichRechgd, costMonth: pEntry.costMonth || "" } : {}),
-                        }
+                        ...sl,
+                        amount: pEntry.amount || 0,
+                        ref: pEntry.invoiceNo || "",
+                        sentDate: pEntry.sentDate || "",
+                        status: pEntry.status || "",
+                        ...(hasRech ? { ofWhichRechgd: pEntry.ofWhichRechgd, costMonth: pEntry.costMonth || "" } : {}),
+                      }
                   ),
                 };
               });
@@ -952,13 +970,19 @@ export default function InvoicesView({
               sheetClientName: sheetClient,
               invoiceClientName: invClient,
               savingKey: `${p.rowNum}-${p.slotNum}`,
+              explicitSlotSelection: true,
+              keepManualPlaceholders: false,
+              allowReplaceBlankStatusRef: Boolean(p._isBlankStatusRef),
             });
           }}
           onUseAuto={() => {
             const { job, inv, invoices: promptInvoices, targetRowNum, monthLabel } = placeholderChoicePrompt;
             const list = Array.isArray(promptInvoices) && promptInvoices.length > 0 ? promptInvoices : [inv];
             setPlaceholderChoicePrompt(null);
-            proceedWithAutoPlacement(job, list, targetRowNum, monthLabel || "");
+            proceedWithAutoPlacement(job, list, targetRowNum, monthLabel || "", {
+              explicitSlotSelection: true,
+              keepManualPlaceholders: true,
+            });
           }}
           onClose={() => setPlaceholderChoicePrompt(null)}
         />
@@ -983,6 +1007,13 @@ export default function InvoicesView({
           onMarkPullPending={(masterId) => outgoingsPullPendingRef.current = masterId}
           onInvoiceMoved={async () => {
             await loadInvoicesJobs(invoicesClient, invoicesShowAll, true);
+          }}
+          onInvoiceDeleted={() => {
+            if (invoicesClient?.clientSheetId) {
+              invalidateCachedClientData?.(invoicesClient.clientSheetId, "invoices_inbox");
+              loadInvoicesInbox(invoicesClient, true, true);
+              loadInvoicesJobs(invoicesClient, invoicesShowAll, true, true);
+            }
           }}
           onUpdateInvoiceJobs={(rNum, sNum, newData, resData) => {
             setInvoicesJobs(prev => prev && prev.map(j => {
@@ -1079,6 +1110,7 @@ export default function InvoicesView({
             setSelectedJobForDetail(null);
             if (saved && invoicesClient?.clientSheetId) {
               invalidateCachedClientData?.(invoicesClient.clientSheetId);
+              loadInvoicesInbox(invoicesClient, true, true);
               loadInvoicesJobs(invoicesClient, invoicesShowAll, true, true);
             }
           }}
@@ -1809,759 +1841,759 @@ export default function InvoicesView({
                     {/* ========================================================================= */}
                     {viewMode === "modern" && (
                       <>
-                      <div className="pma-invoices-desktop-table" style={{ background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", boxShadow: "0 1px 3px rgba(0,0,0,0.04)", overflowX: "auto" }}>
-                        <table style={{ borderCollapse: "collapse", width: "100%", fontSize: "12px", minWidth: "1200px" }}>
-                          <thead>
-                            <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569", fontSize: "11px", fontWeight: "600", textTransform: "uppercase", letterSpacing: "0.03em" }}>
-                              <th style={{ padding: "10px 10px", width: "36px", textAlign: "center" }}></th>
-                              <th style={{ padding: "10px 12px", width: "160px", textAlign: "left" }}>Client</th>
-                              <th style={{ padding: "10px 12px", width: "200px", textAlign: "left" }}>Job name</th>
-                              <th style={{ padding: "10px 10px", width: "80px", textAlign: "left" }}>Code</th>
-                              <th style={{ padding: "10px 10px", width: "110px", textAlign: "left" }}>Type</th>
-                              <th style={{ padding: "10px 10px", width: "110px", textAlign: "left" }}>Revenue</th>
-                              <th style={{ padding: "10px 10px", width: "100px", textAlign: "left" }}>Direct costs</th>
-                              <th style={{ padding: "10px 10px", width: "150px", textAlign: "left" }}>Dates</th>
-                              <th style={{ padding: "10px 10px", minWidth: "340px", textAlign: "left" }}>Invoices</th>
-                              <th style={{ padding: "10px 8px", width: "160px", textAlign: "center" }}>Actions</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {filteredInvoicesJobs.length === 0 ? (
-                              <tr>
-                                <td colSpan={10} style={{ padding: "36px", textAlign: "center", color: "#64748b" }}>
-                                  No matching jobs found.
-                                </td>
+                        <div className="pma-invoices-desktop-table" style={{ background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", boxShadow: "0 1px 3px rgba(0,0,0,0.04)", overflowX: "auto" }}>
+                          <table style={{ borderCollapse: "collapse", width: "100%", fontSize: "12px", minWidth: "1200px" }}>
+                            <thead>
+                              <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569", fontSize: "11px", fontWeight: "600", textTransform: "uppercase", letterSpacing: "0.03em" }}>
+                                <th style={{ padding: "10px 10px", width: "36px", textAlign: "center" }}></th>
+                                <th style={{ padding: "10px 12px", width: "160px", textAlign: "left" }}>Client</th>
+                                <th style={{ padding: "10px 12px", width: "200px", textAlign: "left" }}>Job name</th>
+                                <th style={{ padding: "10px 10px", width: "80px", textAlign: "left" }}>Code</th>
+                                <th style={{ padding: "10px 10px", width: "110px", textAlign: "left" }}>Type</th>
+                                <th style={{ padding: "10px 10px", width: "110px", textAlign: "left" }}>Revenue</th>
+                                <th style={{ padding: "10px 10px", width: "100px", textAlign: "left" }}>Direct costs</th>
+                                <th style={{ padding: "10px 10px", width: "150px", textAlign: "left" }}>Dates</th>
+                                <th style={{ padding: "10px 10px", minWidth: "340px", textAlign: "left" }}>Invoices</th>
+                                <th style={{ padding: "10px 8px", width: "160px", textAlign: "center" }}>Actions</th>
                               </tr>
-                            ) : (
-                              filteredInvoicesJobs.map((job) => {
-                                const jobKey = `${job.client}|||${job.jobName}`;
-                                const isRetainer = String(job.rows?.[0]?.projectRetainer || "").toLowerCase().includes("retainer");
-                                const hasMultipleRows = job.rows && job.rows.length > 1;
-                                const isRetainerExpanded = expandedRetainerKeys.has(jobKey);
-                                const isPlacing = selectedInvoices.length > 0 || !!invoicesPlacing;
-                                const activePlaceList = selectedInvoices.length > 0 ? selectedInvoices : (invoicesPlacing ? [invoicesPlacing] : []);
+                            </thead>
+                            <tbody>
+                              {filteredInvoicesJobs.length === 0 ? (
+                                <tr>
+                                  <td colSpan={10} style={{ padding: "36px", textAlign: "center", color: "#64748b" }}>
+                                    No matching jobs found.
+                                  </td>
+                                </tr>
+                              ) : (
+                                filteredInvoicesJobs.map((job) => {
+                                  const jobKey = `${job.client}|||${job.jobName}`;
+                                  const isRetainer = String(job.rows?.[0]?.projectRetainer || "").toLowerCase().includes("retainer");
+                                  const hasMultipleRows = job.rows && job.rows.length > 1;
+                                  const isRetainerExpanded = expandedRetainerKeys.has(jobKey);
+                                  const isPlacing = selectedInvoices.length > 0 || !!invoicesPlacing;
+                                  const activePlaceList = selectedInvoices.length > 0 ? selectedInvoices : (invoicesPlacing ? [invoicesPlacing] : []);
 
-                                const visibleRows = isRetainer
-                                  ? (!isRetainerExpanded ? [job.rows[0]] : job.rows)
-                                  : [job.rows[0]];
+                                  const visibleRows = isRetainer
+                                    ? (!isRetainerExpanded ? [job.rows[0]] : job.rows)
+                                    : [job.rows[0]];
 
-                                const jobTotalInvoiced = job.rows.reduce((sum, r) => sum + r.invoiceSlots.reduce((s, slot) => {
-                                  const isReal = slot.ref && !isPlaceholderInvoice(slot.ref, slot.status) && !isDraftInvoice(slot.ref, slot.status);
-                                  return s + (isReal ? (parseFloat(String(slot.amount).replace(/[£$€,\s]/g, "")) || 0) : 0);
-                                }, 0), 0);
-                                const jobRevenue = parseFloat(String(job.rows[0]?.revenue || "").replace(/[£$€,\s]/g, "")) || 0;
-                                const jobRecharged = parseFloat(String(job.rows[0]?.rechargedExpenses || "").replace(/[£$€,\s]/g, "")) || 0;
-                                const uninvoiced = (jobRevenue + jobRecharged) - jobTotalInvoiced;
-                                const jobHasEmptySlot = visibleRows.some(jr => jr.invoiceSlots.some(s => (!s.ref || String(s.ref).trim() === "") && !s.amount));
-                                const jobLastRow = job.rows[job.rows.length - 1]?.rowNum;
+                                  const jobTotalInvoiced = job.rows.reduce((sum, r) => sum + r.invoiceSlots.reduce((s, slot) => {
+                                    const isReal = slot.ref && !isPlaceholderInvoice(slot.ref, slot.status) && !isDraftInvoice(slot.ref, slot.status);
+                                    return s + (isReal ? (parseFloat(String(slot.amount).replace(/[£$€,\s]/g, "")) || 0) : 0);
+                                  }, 0), 0);
+                                  const jobRevenue = parseFloat(String(job.rows[0]?.revenue || "").replace(/[£$€,\s]/g, "")) || 0;
+                                  const jobRecharged = parseFloat(String(job.rows[0]?.rechargedExpenses || "").replace(/[£$€,\s]/g, "")) || 0;
+                                  const uninvoiced = (jobRevenue + jobRecharged) - jobTotalInvoiced;
+                                  const jobHasEmptySlot = visibleRows.some(jr => jr.invoiceSlots.some(s => (!s.ref || String(s.ref).trim() === "") && !s.amount));
+                                  const jobLastRow = job.rows[job.rows.length - 1]?.rowNum;
 
-                                return visibleRows.map((jr, rIdx) => {
-                                  const isLastRowOfJob = rIdx === visibleRows.length - 1;
-                                  const isChildRow = rIdx > 0;
+                                  return visibleRows.map((jr, rIdx) => {
+                                    const isLastRowOfJob = rIdx === visibleRows.length - 1;
+                                    const isChildRow = rIdx > 0;
 
-                                  return (
+                                    return (
                                       <tr
-                                      key={jr.rowNum}
-                                      onClick={() => {
-                                        if (activePlaceList.length > 0) {
-                                          if (isRetainer && !isRetainerExpanded && hasMultipleRows) {
-                                            toggleRetainerExpand(jobKey);
-                                            return;
-                                          }
-                                          const monthLabel = isRetainer ? getRetainerRowMonthLabel(jr, rIdx, job) : null;
-                                          handleInitiateJobPlacement(job, isRetainer ? jr.rowNum : null, activePlaceList, monthLabel || "");
-                                        }
-                                      }}
-                                      style={{
-                                        borderBottom: (isLastRowOfJob) ? "1px solid #e2e8f0" : "1px solid #f1f5f9",
-                                        backgroundColor: isChildRow ? "#f8fafc" : "#ffffff",
-                                        cursor: isPlacing ? "pointer" : "default",
-                                        transition: "background-color 0.1s ease",
-                                      }}
-                                      onMouseEnter={(e) => {
-                                        if (isPlacing) {
-                                          e.currentTarget.style.backgroundColor = "#eff6ff";
-                                        }
-                                      }}
-                                      onMouseLeave={(e) => {
-                                        if (isPlacing) {
-                                          e.currentTarget.style.backgroundColor = isChildRow ? "#f8fafc" : "#ffffff";
-                                        }
-                                      }}
-                                      title={isPlacing ? (activePlaceList.length > 1 ? `Click to place ${activePlaceList.length} invoices against ${job.jobName}${isRetainer ? ` (${getRetainerRowMonthLabel(jr, rIdx, job)})` : ""}` : `Click to place invoice #${activePlaceList[0]?.invoiceNo} against ${job.jobName}${isRetainer ? ` (${getRetainerRowMonthLabel(jr, rIdx, job)})` : ""}`) : undefined}
-                                    >
-                                      {/* Expand/Collapse Chevron (for Retainers) */}
-                                      <td style={{ padding: "8px 6px", textAlign: "center", verticalAlign: "top" }}>
-                                        {rIdx === 0 && isRetainer && hasMultipleRows && (
-                                          <button
-                                            type="button"
-                                            onClick={(e) => { e.stopPropagation(); toggleRetainerExpand(jobKey); }}
-                                            style={{
-                                              background: "none",
-                                              border: "none",
-                                              color: "#64748b",
-                                              cursor: "pointer",
-                                              padding: "2px 4px",
-                                              fontSize: "11px",
-                                              lineHeight: 1
-                                            }}
-                                            title={isRetainerExpanded ? "Collapse retainer months" : `Expand all ${job.rows.length} retainer months`}
-                                          >
-                                            {isRetainerExpanded ? "▼" : "▶"}
-                                          </button>
-                                        )}
-                                      </td>
-
-                                      {/* Client */}
-                                      <td style={{ padding: "8px 12px", verticalAlign: "top", fontWeight: "600", color: "#0f172a" }}>
-                                        {rIdx === 0 ? jr.client : ""}
-                                      </td>
-
-                                      {/* Job Name */}
-                                      <td style={{ padding: "8px 12px", verticalAlign: "top" }}>
-                                        {rIdx === 0 ? (
-                                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
-                                            <div style={{ fontWeight: "600", color: "#1e293b" }}>{jr.jobName}</div>
-                                            <button
-                                              type="button"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                const rawCode = String(job.projectCode || jr.projectCode || "").trim();
-                                                const cleanCode = ["-", "n/a", "none"].includes(rawCode.toLowerCase()) ? "" : rawCode;
-                                                setSelectedJobForDetail({
-                                                  client: job.client,
-                                                  endClientName: job.client,
-                                                  jobName: job.jobName,
-                                                  projectCode: cleanCode,
-                                                  rowNum: jr.rowNum,
-                                                  tabName: "Confirmed",
-                                                  clientSheetId: invoicesClient?.clientSheetId,
-                                                  masterSheetId: invoicesClient?.masterSheetId,
-                                                  clientName: invoicesClient?.clientName,
-                                                  crmTool: invoicesClient?.crmTool,
-                                                  crmDrives: invoicesClient?.crmDrives
-                                                });
-                                              }}
-                                              style={{
-                                                background: "#ffffff",
-                                                border: "1px solid #cbd5e1",
-                                                borderRadius: "4px",
-                                                padding: "2px 7px",
-                                                fontSize: "11px",
-                                                color: "#475569",
-                                                cursor: "pointer",
-                                                fontWeight: "600",
-                                                whiteSpace: "nowrap"
-                                              }}
-                                              title="Edit job details"
-                                            >
-                                              Edit job
-                                            </button>
-                                          </div>
-                                        ) : (
-                                          <div style={{ fontSize: "11px", color: "#64748b", paddingLeft: "8px" }}>
-                                            {isRetainer ? `↳ ${getRetainerRowMonthLabel(jr, rIdx, job)}` : ""}
-                                          </div>
-                                        )}
-                                      </td>
-
-                                      {/* Project Code */}
-                                      <td style={{ padding: "8px 10px", verticalAlign: "top", color: "#64748b", fontSize: "11px" }}>
-                                        {rIdx === 0 ? (jr.projectCode || "-") : ""}
-                                      </td>
-
-                                      {/* Type */}
-                                      <td style={{ padding: "8px 10px", verticalAlign: "top" }}>
-                                        {rIdx === 0 ? (
-                                          isRetainer ? (
-                                            <button
-                                              type="button"
-                                              onClick={(e) => { e.stopPropagation(); hasMultipleRows && toggleRetainerExpand(jobKey); }}
-                                              style={{
-                                                display: "inline-flex",
-                                                alignItems: "center",
-                                                gap: "4px",
-                                                padding: "2px 8px",
-                                                borderRadius: "12px",
-                                                background: "#f0fdf4",
-                                                color: "#166534",
-                                                border: "1px solid #bbf7d0",
-                                                fontSize: "11px",
-                                                fontWeight: "600",
-                                                cursor: hasMultipleRows ? "pointer" : "default"
-                                              }}
-                                              title={hasMultipleRows ? (isRetainerExpanded ? "Collapse" : "Expand all months") : undefined}
-                                            >
-                                              <span>Retainer</span>
-                                              {hasMultipleRows && (
-                                                <span style={{ fontSize: "10px", color: "#15803d" }}>
-                                                  {isRetainerExpanded ? "▲" : `(${getRetainerDurationMonths(job)}m)`}
-                                                </span>
-                                              )}
-                                            </button>
-                                          ) : (
-                                            <span
-                                              style={{
-                                                display: "inline-block",
-                                                padding: "2px 8px",
-                                                borderRadius: "12px",
-                                                background: "#eff6ff",
-                                                color: "#1d4ed8",
-                                                border: "1px solid #bfdbfe",
-                                                fontSize: "11px",
-                                                fontWeight: "600"
-                                              }}
-                                            >
-                                              Project
-                                            </span>
-                                          )
-                                        ) : (
-                                          <span style={{ fontSize: "10px", color: "#64748b", fontWeight: "500" }}>
-                                            {isRetainer ? getRetainerRowMonthLabel(jr, rIdx, job) : ""}
-                                          </span>
-                                        )}
-                                      </td>
-
-                                      {/* Revenue */}
-                                      <td style={{ padding: "8px 10px", verticalAlign: "top" }}>
-                                        {rIdx === 0 ? (
-                                          <div>
-                                            <div style={{ fontWeight: "600", color: "#0f172a" }}>{formatCurrency(jr.revenue) || jr.revenue}</div>
-                                            {jobRecharged > 0 && (
-                                              <div style={{ fontSize: "10.5px", color: "#475569", marginTop: "2px" }}>
-                                                + {formatCurrency(jobRecharged)} recharged
-                                              </div>
-                                            )}
-                                            {uninvoiced > 0 && (
-                                              <div style={{ display: "inline-block", marginTop: "3px", padding: "1px 6px", borderRadius: "4px", background: "#fef2f2", color: "#b91c1c", border: "1px solid #fecaca", fontSize: "10px", fontWeight: "600" }}>
-                                                £{uninvoiced.toLocaleString("en-GB", { minimumFractionDigits: 2 })} left
-                                              </div>
-                                            )}
-                                          </div>
-                                        ) : (
-                                          <div style={{ color: "#94a3b8", fontSize: "11px" }}>-</div>
-                                        )}
-                                      </td>
-
-                                      {/* Direct Costs */}
-                                      <td style={{ padding: "8px 10px", verticalAlign: "top", color: "#475569" }}>
-                                        {rIdx === 0 ? (formatCurrency(jr.directCosts) || jr.directCosts || "-") : ""}
-                                      </td>
-
-                                      {/* Dates */}
-                                      <td style={{ padding: "8px 10px", verticalAlign: "top", fontSize: "11px", color: "#475569", whiteSpace: "nowrap" }}>
-                                        <div>{jr.startDate || "-"}</div>
-                                        <div style={{ color: "#94a3b8" }}>{jr.endDate ? `to ${jr.endDate}` : ""}</div>
-                                      </td>
-
-                                      {/* Invoices Column */}
-                                      <td style={{ padding: "8px 10px", verticalAlign: "top" }}>
-                                        {(() => {
-                                          const rawRowInvoices = (isRetainer && isRetainerExpanded)
-                                            ? (jr.invoiceSlots || [])
-                                              .filter(s => (s.ref && String(s.ref).trim() !== "") || (s.amount && parseFloat(String(s.amount).replace(/[£$€,\s]/g, "")) > 0))
-                                              .map(s => ({ ...s, rowNum: jr.rowNum, slotNum: s.slotNum, client: job.client, jobName: job.jobName, isRetainer: true }))
-                                            : getJobInvoiceItems(job, false);
-                                          const displayInvoiceItems = groupSlotItemsForDisplay(rawRowInvoices, "invoice");
-                                          const isNewRowPlacing = invoicesSavingCell === `newrow-${job.client}|||${job.jobName}`;
-                                          const isAnyRowPlacing = isNewRowPlacing || (job.rows || []).some(r => String(invoicesSavingCell || "").startsWith(`${r.rowNum}-`));
-                                          const isSavingIntoEmptyOrNewSlot = isAnyRowPlacing && !displayInvoiceItems.some(item => `${item.rowNum}-${item.slotNum}` === invoicesSavingCell);
-
-                                          if (displayInvoiceItems.length === 0) {
-                                            if (isAnyRowPlacing) {
-                                              return (
-                                                <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", padding: "5px 10px", borderRadius: "6px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1d4ed8", fontSize: "11px", fontWeight: 600 }}>
-                                                  <Spinner size={11} color="#2563eb" /> Placing invoice...
-                                                </div>
-                                              );
+                                        key={jr.rowNum}
+                                        onClick={() => {
+                                          if (activePlaceList.length > 0) {
+                                            if (isRetainer && !isRetainerExpanded && hasMultipleRows) {
+                                              toggleRetainerExpand(jobKey);
+                                              return;
                                             }
-                                            return (
-                                              <span style={{ color: "#94a3b8", fontSize: "11px", fontStyle: "italic" }}>
-                                                No invoices found.
-                                              </span>
-                                            );
+                                            const monthLabel = isRetainer ? getRetainerRowMonthLabel(jr, rIdx, job) : null;
+                                            handleInitiateJobPlacement(job, isRetainer ? jr.rowNum : null, activePlaceList, monthLabel || "");
                                           }
+                                        }}
+                                        style={{
+                                          borderBottom: (isLastRowOfJob) ? "1px solid #e2e8f0" : "1px solid #f1f5f9",
+                                          backgroundColor: isChildRow ? "#f8fafc" : "#ffffff",
+                                          cursor: isPlacing ? "pointer" : "default",
+                                          transition: "background-color 0.1s ease",
+                                        }}
+                                        onMouseEnter={(e) => {
+                                          if (isPlacing) {
+                                            e.currentTarget.style.backgroundColor = "#eff6ff";
+                                          }
+                                        }}
+                                        onMouseLeave={(e) => {
+                                          if (isPlacing) {
+                                            e.currentTarget.style.backgroundColor = isChildRow ? "#f8fafc" : "#ffffff";
+                                          }
+                                        }}
+                                        title={isPlacing ? (activePlaceList.length > 1 ? `Click to place ${activePlaceList.length} invoices against ${job.jobName}${isRetainer ? ` (${getRetainerRowMonthLabel(jr, rIdx, job)})` : ""}` : `Click to place invoice #${activePlaceList[0]?.invoiceNo} against ${job.jobName}${isRetainer ? ` (${getRetainerRowMonthLabel(jr, rIdx, job)})` : ""}`) : undefined}
+                                      >
+                                        {/* Expand/Collapse Chevron (for Retainers) */}
+                                        <td style={{ padding: "8px 6px", textAlign: "center", verticalAlign: "top" }}>
+                                          {rIdx === 0 && isRetainer && hasMultipleRows && (
+                                            <button
+                                              type="button"
+                                              onClick={(e) => { e.stopPropagation(); toggleRetainerExpand(jobKey); }}
+                                              style={{
+                                                background: "none",
+                                                border: "none",
+                                                color: "#64748b",
+                                                cursor: "pointer",
+                                                padding: "2px 4px",
+                                                fontSize: "11px",
+                                                lineHeight: 1
+                                              }}
+                                              title={isRetainerExpanded ? "Collapse retainer months" : `Expand all ${job.rows.length} retainer months`}
+                                            >
+                                              {isRetainerExpanded ? "▼" : "▶"}
+                                            </button>
+                                          )}
+                                        </td>
 
-                                          return (
-                                            <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "6px", width: "100%" }}>
-                                              {displayInvoiceItems.map((invItem, itemIdx) => {
-                                                const isPlhdr = isPlaceholderInvoice(invItem.ref, invItem.status) ||
-                                                  String(invItem.ref || "").toUpperCase().startsWith("PLACE") ||
-                                                  String(invItem.ref || "").toUpperCase().startsWith("MANUAL") ||
-                                                  (!invItem.ref && !!invItem.amount);
-                                                const cellSavingKey = `${invItem.rowNum}-${invItem.slotNum}`;
-                                                const isSaving = invoicesSavingCell === cellSavingKey;
+                                        {/* Client */}
+                                        <td style={{ padding: "8px 12px", verticalAlign: "top", fontWeight: "600", color: "#0f172a" }}>
+                                          {rIdx === 0 ? jr.client : ""}
+                                        </td>
 
+                                        {/* Job Name */}
+                                        <td style={{ padding: "8px 12px", verticalAlign: "top" }}>
+                                          {rIdx === 0 ? (
+                                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
+                                              <div style={{ fontWeight: "600", color: "#1e293b" }}>{jr.jobName}</div>
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  const rawCode = String(job.projectCode || jr.projectCode || "").trim();
+                                                  const cleanCode = ["-", "n/a", "none"].includes(rawCode.toLowerCase()) ? "" : rawCode;
+                                                  setSelectedJobForDetail({
+                                                    client: job.client,
+                                                    endClientName: job.client,
+                                                    jobName: job.jobName,
+                                                    projectCode: cleanCode,
+                                                    rowNum: jr.rowNum,
+                                                    tabName: "Confirmed",
+                                                    clientSheetId: invoicesClient?.clientSheetId,
+                                                    masterSheetId: invoicesClient?.masterSheetId,
+                                                    clientName: invoicesClient?.clientName,
+                                                    crmTool: invoicesClient?.crmTool,
+                                                    crmDrives: invoicesClient?.crmDrives
+                                                  });
+                                                }}
+                                                style={{
+                                                  background: "#ffffff",
+                                                  border: "1px solid #cbd5e1",
+                                                  borderRadius: "4px",
+                                                  padding: "2px 7px",
+                                                  fontSize: "11px",
+                                                  color: "#475569",
+                                                  cursor: "pointer",
+                                                  fontWeight: "600",
+                                                  whiteSpace: "nowrap"
+                                                }}
+                                                title="Edit job details"
+                                              >
+                                                Edit job
+                                              </button>
+                                            </div>
+                                          ) : (
+                                            <div style={{ fontSize: "11px", color: "#64748b", paddingLeft: "8px" }}>
+                                              {isRetainer ? `↳ ${getRetainerRowMonthLabel(jr, rIdx, job)}` : ""}
+                                            </div>
+                                          )}
+                                        </td>
+
+                                        {/* Project Code */}
+                                        <td style={{ padding: "8px 10px", verticalAlign: "top", color: "#64748b", fontSize: "11px" }}>
+                                          {rIdx === 0 ? (jr.projectCode || "-") : ""}
+                                        </td>
+
+                                        {/* Type */}
+                                        <td style={{ padding: "8px 10px", verticalAlign: "top" }}>
+                                          {rIdx === 0 ? (
+                                            isRetainer ? (
+                                              <button
+                                                type="button"
+                                                onClick={(e) => { e.stopPropagation(); hasMultipleRows && toggleRetainerExpand(jobKey); }}
+                                                style={{
+                                                  display: "inline-flex",
+                                                  alignItems: "center",
+                                                  gap: "4px",
+                                                  padding: "2px 8px",
+                                                  borderRadius: "12px",
+                                                  background: "#f0fdf4",
+                                                  color: "#166534",
+                                                  border: "1px solid #bbf7d0",
+                                                  fontSize: "11px",
+                                                  fontWeight: "600",
+                                                  cursor: hasMultipleRows ? "pointer" : "default"
+                                                }}
+                                                title={hasMultipleRows ? (isRetainerExpanded ? "Collapse" : "Expand all months") : undefined}
+                                              >
+                                                <span>Retainer</span>
+                                                {hasMultipleRows && (
+                                                  <span style={{ fontSize: "10px", color: "#15803d" }}>
+                                                    {isRetainerExpanded ? "▲" : `(${getRetainerDurationMonths(job)}m)`}
+                                                  </span>
+                                                )}
+                                              </button>
+                                            ) : (
+                                              <span
+                                                style={{
+                                                  display: "inline-block",
+                                                  padding: "2px 8px",
+                                                  borderRadius: "12px",
+                                                  background: "#eff6ff",
+                                                  color: "#1d4ed8",
+                                                  border: "1px solid #bfdbfe",
+                                                  fontSize: "11px",
+                                                  fontWeight: "600"
+                                                }}
+                                              >
+                                                Project
+                                              </span>
+                                            )
+                                          ) : (
+                                            <span style={{ fontSize: "10px", color: "#64748b", fontWeight: "500" }}>
+                                              {isRetainer ? getRetainerRowMonthLabel(jr, rIdx, job) : ""}
+                                            </span>
+                                          )}
+                                        </td>
+
+                                        {/* Revenue */}
+                                        <td style={{ padding: "8px 10px", verticalAlign: "top" }}>
+                                          {rIdx === 0 ? (
+                                            <div>
+                                              <div style={{ fontWeight: "600", color: "#0f172a" }}>{formatCurrency(jr.revenue) || jr.revenue}</div>
+                                              {jobRecharged > 0 && (
+                                                <div style={{ fontSize: "10.5px", color: "#475569", marginTop: "2px" }}>
+                                                  + {formatCurrency(jobRecharged)} recharged
+                                                </div>
+                                              )}
+                                              {uninvoiced > 0 && (
+                                                <div style={{ display: "inline-block", marginTop: "3px", padding: "1px 6px", borderRadius: "4px", background: "#fef2f2", color: "#b91c1c", border: "1px solid #fecaca", fontSize: "10px", fontWeight: "600" }}>
+                                                  £{uninvoiced.toLocaleString("en-GB", { minimumFractionDigits: 2 })} left
+                                                </div>
+                                              )}
+                                            </div>
+                                          ) : (
+                                            <div style={{ color: "#94a3b8", fontSize: "11px" }}>-</div>
+                                          )}
+                                        </td>
+
+                                        {/* Direct Costs */}
+                                        <td style={{ padding: "8px 10px", verticalAlign: "top", color: "#475569" }}>
+                                          {rIdx === 0 ? (formatCurrency(jr.directCosts) || jr.directCosts || "-") : ""}
+                                        </td>
+
+                                        {/* Dates */}
+                                        <td style={{ padding: "8px 10px", verticalAlign: "top", fontSize: "11px", color: "#475569", whiteSpace: "nowrap" }}>
+                                          <div>{jr.startDate || "-"}</div>
+                                          <div style={{ color: "#94a3b8" }}>{jr.endDate ? `to ${jr.endDate}` : ""}</div>
+                                        </td>
+
+                                        {/* Invoices Column */}
+                                        <td style={{ padding: "8px 10px", verticalAlign: "top" }}>
+                                          {(() => {
+                                            const rawRowInvoices = (isRetainer && isRetainerExpanded)
+                                              ? (jr.invoiceSlots || [])
+                                                .filter(s => (s.ref && String(s.ref).trim() !== "") || (s.amount && parseFloat(String(s.amount).replace(/[£$€,\s]/g, "")) > 0))
+                                                .map(s => ({ ...s, rowNum: jr.rowNum, slotNum: s.slotNum, client: job.client, jobName: job.jobName, isRetainer: true }))
+                                              : getJobInvoiceItems(job, false);
+                                            const displayInvoiceItems = groupSlotItemsForDisplay(rawRowInvoices, "invoice");
+                                            const isNewRowPlacing = invoicesSavingCell === `newrow-${job.client}|||${job.jobName}`;
+                                            const isAnyRowPlacing = isNewRowPlacing || (job.rows || []).some(r => String(invoicesSavingCell || "").startsWith(`${r.rowNum}-`));
+                                            const isSavingIntoEmptyOrNewSlot = isAnyRowPlacing && !displayInvoiceItems.some(item => `${item.rowNum}-${item.slotNum}` === invoicesSavingCell);
+
+                                            if (displayInvoiceItems.length === 0) {
+                                              if (isAnyRowPlacing) {
                                                 return (
-                                                  <div
-                                                    key={itemIdx}
-                                                    onClick={(e) => {
-                                                      e.stopPropagation();
-                                                      if (isSaving) return;
-                                                      setInvoicesEditSlot({
-                                                        rowNum: invItem.rowNum,
-                                                        slotNum: invItem.slotNum,
-                                                        slot: invItem,
-                                                        jobClient: job.client,
-                                                        jobName: job.jobName,
-                                                        job,
-                                                      });
-                                                    }}
-                                                    style={{
-                                                      padding: "6px 8px",
-                                                      borderRadius: "6px",
-                                                      border: isPlhdr ? "1px dashed #c084fc" : "1px solid #e2e8f0",
-                                                      background: isPlhdr ? "#faf5ff" : "#ffffff",
-                                                      boxShadow: "0 1px 2px rgba(0,0,0,0.03)",
-                                                      cursor: isSaving ? "default" : "pointer",
-                                                      width: "100%",
-                                                      boxSizing: "border-box",
-                                                      display: "flex",
-                                                      flexDirection: "column",
-                                                      gap: "3px",
-                                                      transition: "border-color 0.15s ease",
-                                                    }}
-                                                    onMouseEnter={(e) => { if (!isSaving) e.currentTarget.style.borderColor = isPlhdr ? "#9333ea" : "#94a3b8"; }}
-                                                    onMouseLeave={(e) => { if (!isSaving) e.currentTarget.style.borderColor = isPlhdr ? "#c084fc" : "#e2e8f0"; }}
-                                                    title="Click to edit invoice details"
-                                                  >
-                                                    {isSaving ? (
-                                                      <div style={{ display: "flex", alignItems: "center", gap: "4px", color: "#64748b", fontSize: "10px" }}>
-                                                        <Spinner size={10} color="#2563eb" /> Saving...
-                                                      </div>
-                                                    ) : (
-                                                      <>
-                                                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "4px" }}>
-                                                          <span
-                                                            title={invItem.ref || "Placeholder"}
-                                                            style={{
-                                                              fontWeight: "700",
-                                                              fontSize: "11px",
-                                                              color: isPlhdr ? "#9333ea" : "#0f172a",
-                                                              overflow: "hidden",
-                                                              textOverflow: "ellipsis",
-                                                              whiteSpace: "nowrap",
-                                                            }}
-                                                          >
-                                                            {isPlhdr
-                                                              ? (isAutoPlaceholder(invItem.ref) ? "Placeholder (A)" : "Placeholder (M)")
-                                                              : (invItem.ref?.startsWith("#") ? invItem.ref : `#${invItem.ref}`)}
-                                                          </span>
-                                                          <span style={{ fontWeight: "700", fontSize: "11px", color: "#0f172a", flexShrink: 0 }}>
-                                                            {formatCurrency(invItem.amount)}
-                                                          </span>
-                                                        </div>
-                                                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "4px", fontSize: "10px", color: "#64748b" }}>
-                                                          <span>{invItem.sentDate || "-"}</span>
-                                                          {invItem.status && (
-                                                            <span style={{ ...getStatusPill(invItem.status), padding: "1px 5px", borderRadius: "3px", fontSize: "9px", fontWeight: "600" }}>
-                                                              {invItem.status}
-                                                            </span>
-                                                          )}
-                                                        </div>
-                                                        {invItem.isGroupedTranche && (
-                                                          <div style={{ display: "flex", flexWrap: "wrap", gap: "3px", marginTop: "2px" }}>
-                                                            <span style={{ background: "#dcfce7", color: "#166534", padding: "1px 4px", borderRadius: "3px", fontSize: "9px", fontWeight: "600" }}>
-                                                              Rec: {formatCurrency(invItem.receivedAmount)}
-                                                            </span>
-                                                            <span style={{ background: "#fef3c7", color: "#92400e", padding: "1px 4px", borderRadius: "3px", fontSize: "9px", fontWeight: "600" }}>
-                                                              Bal: {formatCurrency(invItem.balanceAmount)}
-                                                            </span>
-                                                          </div>
-                                                        )}
-                                                      </>
-                                                    )}
+                                                  <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", padding: "5px 10px", borderRadius: "6px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1d4ed8", fontSize: "11px", fontWeight: 600 }}>
+                                                    <Spinner size={11} color="#2563eb" /> Placing invoice...
                                                   </div>
                                                 );
-                                              })}
-                                              {isSavingIntoEmptyOrNewSlot && (
-                                                <div style={{ display: "flex", alignItems: "center", gap: "6px", padding: "6px 8px", borderRadius: "6px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1d4ed8", fontSize: "11px", fontWeight: 600 }}>
-                                                  <Spinner size={11} color="#2563eb" /> Placing invoice...
-                                                </div>
-                                              )}
-                                            </div>
-                                          );
-                                        })()}
-                                      </td>
+                                              }
+                                              return (
+                                                <span style={{ color: "#94a3b8", fontSize: "11px", fontStyle: "italic" }}>
+                                                  No invoices found.
+                                                </span>
+                                              );
+                                            }
 
-                                      {/* Actions Column */}
-                                      <td style={{ padding: "8px 10px", verticalAlign: "top", textAlign: "center" }}>
-                                        <div style={{ display: "flex", flexDirection: "column", gap: "6px", alignItems: "stretch", width: "100%", maxWidth: "160px", margin: "0 auto" }}>
-                                          {(invoicesSavingCell === `newrow-${job.client}|||${job.jobName}` || (job.rows || []).some(r => String(invoicesSavingCell || "").startsWith(`${r.rowNum}-`))) && (
-                                            <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "6px", padding: "5px 10px", borderRadius: "6px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1d4ed8", fontSize: "11px", fontWeight: 600 }}>
-                                              <Spinner size={11} color="#2563eb" /> Saving...
-                                            </div>
-                                          )}
-                                          {/* Option A: Prominent button when inbox item(s) are currently selected for placing */}
-                                          {isPlacing && (
-                                            <button
-                                              type="button"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                if (isRetainer && !isRetainerExpanded && hasMultipleRows) {
-                                                  toggleRetainerExpand(jobKey);
-                                                  return;
-                                                }
-                                                const monthLabel = isRetainer ? getRetainerRowMonthLabel(jr, rIdx, job) : null;
-                                                handleInitiateJobPlacement(job, isRetainer ? jr.rowNum : null, activePlaceList, monthLabel || "");
-                                              }}
-                                              style={{
-                                                padding: "5px 10px",
-                                                borderRadius: "6px",
-                                                border: "1px solid #2563eb",
-                                                background: "#2563eb",
-                                                color: "#ffffff",
-                                                fontSize: "11px",
-                                                fontWeight: "600",
-                                                cursor: "pointer",
-                                                whiteSpace: "nowrap",
-                                                boxShadow: "0 1px 2px rgba(37,99,235,0.2)",
-                                                transition: "background 0.15s ease",
-                                              }}
-                                              onMouseEnter={(e) => { e.currentTarget.style.background = "#1d4ed8"; }}
-                                              onMouseLeave={(e) => { e.currentTarget.style.background = "#2563eb"; }}
-                                            >
-                                              {activePlaceList.length > 1 ? `+ Place ${activePlaceList.length} invoices` : "+ Place invoice"}
-                                            </button>
-                                          )}
+                                            return (
+                                              <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "6px", width: "100%" }}>
+                                                {displayInvoiceItems.map((invItem, itemIdx) => {
+                                                  const isPlhdr = isPlaceholderInvoice(invItem.ref, invItem.status) ||
+                                                    String(invItem.ref || "").toUpperCase().startsWith("PLACE") ||
+                                                    String(invItem.ref || "").toUpperCase().startsWith("MANUAL") ||
+                                                    (!invItem.ref && !!invItem.amount);
+                                                  const cellSavingKey = `${invItem.rowNum}-${invItem.slotNum}`;
+                                                  const isSaving = invoicesSavingCell === cellSavingKey;
 
-                                          {/* Option B: Assign from inbox dropdown */}
-                                          {!isPlacing && invoicesInbox && invoicesInbox.length > 0 && (
-                                            <select
-                                              onChange={(e) => {
-                                                const selectedInvNo = e.target.value;
-                                                if (!selectedInvNo) return;
-                                                const chosenInv = invoicesInbox.find((i) => i.invoiceNo === selectedInvNo);
-                                                if (chosenInv) {
+                                                  return (
+                                                    <div
+                                                      key={itemIdx}
+                                                      onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        if (isSaving) return;
+                                                        setInvoicesEditSlot({
+                                                          rowNum: invItem.rowNum,
+                                                          slotNum: invItem.slotNum,
+                                                          slot: invItem,
+                                                          jobClient: job.client,
+                                                          jobName: job.jobName,
+                                                          job,
+                                                        });
+                                                      }}
+                                                      style={{
+                                                        padding: "6px 8px",
+                                                        borderRadius: "6px",
+                                                        border: isPlhdr ? "1px dashed #c084fc" : "1px solid #e2e8f0",
+                                                        background: isPlhdr ? "#faf5ff" : "#ffffff",
+                                                        boxShadow: "0 1px 2px rgba(0,0,0,0.03)",
+                                                        cursor: isSaving ? "default" : "pointer",
+                                                        width: "100%",
+                                                        boxSizing: "border-box",
+                                                        display: "flex",
+                                                        flexDirection: "column",
+                                                        gap: "3px",
+                                                        transition: "border-color 0.15s ease",
+                                                      }}
+                                                      onMouseEnter={(e) => { if (!isSaving) e.currentTarget.style.borderColor = isPlhdr ? "#9333ea" : "#94a3b8"; }}
+                                                      onMouseLeave={(e) => { if (!isSaving) e.currentTarget.style.borderColor = isPlhdr ? "#c084fc" : "#e2e8f0"; }}
+                                                      title="Click to edit invoice details"
+                                                    >
+                                                      {isSaving ? (
+                                                        <div style={{ display: "flex", alignItems: "center", gap: "4px", color: "#64748b", fontSize: "10px" }}>
+                                                          <Spinner size={10} color="#2563eb" /> Saving...
+                                                        </div>
+                                                      ) : (
+                                                        <>
+                                                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "4px" }}>
+                                                            <span
+                                                              title={invItem.ref || "Placeholder"}
+                                                              style={{
+                                                                fontWeight: "700",
+                                                                fontSize: "11px",
+                                                                color: isPlhdr ? "#9333ea" : "#0f172a",
+                                                                overflow: "hidden",
+                                                                textOverflow: "ellipsis",
+                                                                whiteSpace: "nowrap",
+                                                              }}
+                                                            >
+                                                              {isPlhdr
+                                                                ? (isAutoPlaceholder(invItem.ref) ? "Placeholder (A)" : "Placeholder (M)")
+                                                                : (invItem.ref?.startsWith("#") ? invItem.ref : `#${invItem.ref}`)}
+                                                            </span>
+                                                            <span style={{ fontWeight: "700", fontSize: "11px", color: "#0f172a", flexShrink: 0 }}>
+                                                              {formatCurrency(invItem.amount)}
+                                                            </span>
+                                                          </div>
+                                                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "4px", fontSize: "10px", color: "#64748b" }}>
+                                                            <span>{invItem.sentDate || "-"}</span>
+                                                            {invItem.status && (
+                                                              <span style={{ ...getStatusPill(invItem.status), padding: "1px 5px", borderRadius: "3px", fontSize: "9px", fontWeight: "600" }}>
+                                                                {invItem.status}
+                                                              </span>
+                                                            )}
+                                                          </div>
+                                                          {invItem.isGroupedTranche && (
+                                                            <div style={{ display: "flex", flexWrap: "wrap", gap: "3px", marginTop: "2px" }}>
+                                                              <span style={{ background: "#dcfce7", color: "#166534", padding: "1px 4px", borderRadius: "3px", fontSize: "9px", fontWeight: "600" }}>
+                                                                Rec: {formatCurrency(invItem.receivedAmount)}
+                                                              </span>
+                                                              <span style={{ background: "#fef3c7", color: "#92400e", padding: "1px 4px", borderRadius: "3px", fontSize: "9px", fontWeight: "600" }}>
+                                                                Bal: {formatCurrency(invItem.balanceAmount)}
+                                                              </span>
+                                                            </div>
+                                                          )}
+                                                        </>
+                                                      )}
+                                                    </div>
+                                                  );
+                                                })}
+                                                {isSavingIntoEmptyOrNewSlot && (
+                                                  <div style={{ display: "flex", alignItems: "center", gap: "6px", padding: "6px 8px", borderRadius: "6px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1d4ed8", fontSize: "11px", fontWeight: 600 }}>
+                                                    <Spinner size={11} color="#2563eb" /> Placing invoice...
+                                                  </div>
+                                                )}
+                                              </div>
+                                            );
+                                          })()}
+                                        </td>
+
+                                        {/* Actions Column */}
+                                        <td style={{ padding: "8px 10px", verticalAlign: "top", textAlign: "center" }}>
+                                          <div style={{ display: "flex", flexDirection: "column", gap: "6px", alignItems: "stretch", width: "100%", maxWidth: "160px", margin: "0 auto" }}>
+                                            {(invoicesSavingCell === `newrow-${job.client}|||${job.jobName}` || (job.rows || []).some(r => String(invoicesSavingCell || "").startsWith(`${r.rowNum}-`))) && (
+                                              <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "6px", padding: "5px 10px", borderRadius: "6px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1d4ed8", fontSize: "11px", fontWeight: 600 }}>
+                                                <Spinner size={11} color="#2563eb" /> Saving...
+                                              </div>
+                                            )}
+                                            {/* Option A: Prominent button when inbox item(s) are currently selected for placing */}
+                                            {isPlacing && (
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
                                                   if (isRetainer && !isRetainerExpanded && hasMultipleRows) {
                                                     toggleRetainerExpand(jobKey);
                                                     return;
                                                   }
                                                   const monthLabel = isRetainer ? getRetainerRowMonthLabel(jr, rIdx, job) : null;
-                                                  handleInitiateJobPlacement(job, isRetainer ? jr.rowNum : null, chosenInv, monthLabel || "");
-                                                }
-                                                e.target.value = "";
-                                              }}
-                                              defaultValue=""
-                                              style={{
-                                                padding: "4px 6px",
-                                                borderRadius: "5px",
-                                                border: "1px solid #cbd5e1",
-                                                background: "#ffffff",
-                                                color: "#475569",
-                                                fontSize: "11px",
-                                                cursor: "pointer",
-                                                width: "100%",
-                                                textOverflow: "ellipsis",
-                                              }}
-                                            >
-                                              <option value="" disabled>Select invoice to place...</option>
-                                              {invoicesInbox.map((inv) => (
-                                                <option key={inv.invoiceNo} value={inv.invoiceNo}>
-                                                  #{inv.invoiceNo} - {inv.client} ({formatCurrency(inv.amount)})
-                                                </option>
-                                              ))}
-                                            </select>
-                                          )}
-                                        </div>
-                                      </td>
-                                    </tr>
-                                  );
-                                });
-                              })
-                            )}
-                          </tbody>
-                        </table>
-                      </div>
+                                                  handleInitiateJobPlacement(job, isRetainer ? jr.rowNum : null, activePlaceList, monthLabel || "");
+                                                }}
+                                                style={{
+                                                  padding: "5px 10px",
+                                                  borderRadius: "6px",
+                                                  border: "1px solid #2563eb",
+                                                  background: "#2563eb",
+                                                  color: "#ffffff",
+                                                  fontSize: "11px",
+                                                  fontWeight: "600",
+                                                  cursor: "pointer",
+                                                  whiteSpace: "nowrap",
+                                                  boxShadow: "0 1px 2px rgba(37,99,235,0.2)",
+                                                  transition: "background 0.15s ease",
+                                                }}
+                                                onMouseEnter={(e) => { e.currentTarget.style.background = "#1d4ed8"; }}
+                                                onMouseLeave={(e) => { e.currentTarget.style.background = "#2563eb"; }}
+                                              >
+                                                {activePlaceList.length > 1 ? `+ Place ${activePlaceList.length} invoices` : "+ Place invoice"}
+                                              </button>
+                                            )}
 
-                      {/* Mobile portrait job cards */}
-                      <div className="pma-invoices-mobile-cards">
-                        {filteredInvoicesJobs.length === 0 ? (
-                          <div style={{ background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", padding: "28px 16px", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
-                            No matching jobs found.
-                          </div>
-                        ) : (
-                          filteredInvoicesJobs.map((job) => {
-                            const jobKey = `${job.client}|||${job.jobName}`;
-                            const isRetainer = String(job.rows?.[0]?.projectRetainer || "").toLowerCase().includes("retainer");
-                            const hasMultipleRows = job.rows && job.rows.length > 1;
-                            const isRetainerExpanded = expandedRetainerKeys.has(jobKey);
-                            const activePlaceList = selectedInvoices.length > 0 ? selectedInvoices : (invoicesPlacing ? [invoicesPlacing] : []);
-                            const isPlacing = activePlaceList.length > 0;
-                            const visibleRows = isRetainer
-                              ? (!isRetainerExpanded ? [job.rows[0]] : job.rows)
-                              : [job.rows[0]];
+                                            {/* Option B: Assign from inbox dropdown */}
+                                            {!isPlacing && invoicesInbox && invoicesInbox.length > 0 && (
+                                              <select
+                                                onChange={(e) => {
+                                                  const selectedInvNo = e.target.value;
+                                                  if (!selectedInvNo) return;
+                                                  const chosenInv = invoicesInbox.find((i) => i.invoiceNo === selectedInvNo);
+                                                  if (chosenInv) {
+                                                    if (isRetainer && !isRetainerExpanded && hasMultipleRows) {
+                                                      toggleRetainerExpand(jobKey);
+                                                      return;
+                                                    }
+                                                    const monthLabel = isRetainer ? getRetainerRowMonthLabel(jr, rIdx, job) : null;
+                                                    handleInitiateJobPlacement(job, isRetainer ? jr.rowNum : null, chosenInv, monthLabel || "");
+                                                  }
+                                                  e.target.value = "";
+                                                }}
+                                                defaultValue=""
+                                                style={{
+                                                  padding: "4px 6px",
+                                                  borderRadius: "5px",
+                                                  border: "1px solid #cbd5e1",
+                                                  background: "#ffffff",
+                                                  color: "#475569",
+                                                  fontSize: "11px",
+                                                  cursor: "pointer",
+                                                  width: "100%",
+                                                  textOverflow: "ellipsis",
+                                                }}
+                                              >
+                                                <option value="" disabled>Select invoice to place...</option>
+                                                {invoicesInbox.map((inv) => (
+                                                  <option key={inv.invoiceNo} value={inv.invoiceNo}>
+                                                    #{inv.invoiceNo} - {inv.client} ({formatCurrency(inv.amount)})
+                                                  </option>
+                                                ))}
+                                              </select>
+                                            )}
+                                          </div>
+                                        </td>
+                                      </tr>
+                                    );
+                                  });
+                                })
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
 
-                            const jobTotalInvoiced = job.rows.reduce((sum, r) => sum + r.invoiceSlots.reduce((s, slot) => {
-                              const isReal = slot.ref && !isPlaceholderInvoice(slot.ref, slot.status) && !isDraftInvoice(slot.ref, slot.status);
-                              return s + (isReal ? (parseFloat(String(slot.amount).replace(/[£$€,\s]/g, "")) || 0) : 0);
-                            }, 0), 0);
-                            const jobRevenue = parseFloat(String(job.rows[0]?.revenue || "").replace(/[£$€,\s]/g, "")) || 0;
-                            const jobRecharged = parseFloat(String(job.rows[0]?.rechargedExpenses || "").replace(/[£$€,\s]/g, "")) || 0;
-                            const uninvoiced = (jobRevenue + jobRecharged) - jobTotalInvoiced;
+                        {/* Mobile portrait job cards */}
+                        <div className="pma-invoices-mobile-cards">
+                          {filteredInvoicesJobs.length === 0 ? (
+                            <div style={{ background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", padding: "28px 16px", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+                              No matching jobs found.
+                            </div>
+                          ) : (
+                            filteredInvoicesJobs.map((job) => {
+                              const jobKey = `${job.client}|||${job.jobName}`;
+                              const isRetainer = String(job.rows?.[0]?.projectRetainer || "").toLowerCase().includes("retainer");
+                              const hasMultipleRows = job.rows && job.rows.length > 1;
+                              const isRetainerExpanded = expandedRetainerKeys.has(jobKey);
+                              const activePlaceList = selectedInvoices.length > 0 ? selectedInvoices : (invoicesPlacing ? [invoicesPlacing] : []);
+                              const isPlacing = activePlaceList.length > 0;
+                              const visibleRows = isRetainer
+                                ? (!isRetainerExpanded ? [job.rows[0]] : job.rows)
+                                : [job.rows[0]];
 
-                            return (
-                              <div
-                                key={jobKey}
-                                style={{
-                                  background: "#ffffff",
-                                  border: "1px solid #e2e8f0",
-                                  borderRadius: "10px",
-                                  padding: "12px 14px",
-                                  boxShadow: "0 1px 2px rgba(0,0,0,0.04)",
-                                  display: "flex",
-                                  flexDirection: "column",
-                                  gap: "8px",
-                                }}
-                              >
-                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
-                                  <div style={{ minWidth: 0 }}>
-                                    <div style={{ fontSize: "11px", fontWeight: "700", color: "#64748b", textTransform: "uppercase", letterSpacing: "0.02em" }}>
-                                      {job.client}
-                                      {job.projectCode ? ` · ${job.projectCode}` : ""}
+                              const jobTotalInvoiced = job.rows.reduce((sum, r) => sum + r.invoiceSlots.reduce((s, slot) => {
+                                const isReal = slot.ref && !isPlaceholderInvoice(slot.ref, slot.status) && !isDraftInvoice(slot.ref, slot.status);
+                                return s + (isReal ? (parseFloat(String(slot.amount).replace(/[£$€,\s]/g, "")) || 0) : 0);
+                              }, 0), 0);
+                              const jobRevenue = parseFloat(String(job.rows[0]?.revenue || "").replace(/[£$€,\s]/g, "")) || 0;
+                              const jobRecharged = parseFloat(String(job.rows[0]?.rechargedExpenses || "").replace(/[£$€,\s]/g, "")) || 0;
+                              const uninvoiced = (jobRevenue + jobRecharged) - jobTotalInvoiced;
+
+                              return (
+                                <div
+                                  key={jobKey}
+                                  style={{
+                                    background: "#ffffff",
+                                    border: "1px solid #e2e8f0",
+                                    borderRadius: "10px",
+                                    padding: "12px 14px",
+                                    boxShadow: "0 1px 2px rgba(0,0,0,0.04)",
+                                    display: "flex",
+                                    flexDirection: "column",
+                                    gap: "8px",
+                                  }}
+                                >
+                                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
+                                    <div style={{ minWidth: 0 }}>
+                                      <div style={{ fontSize: "11px", fontWeight: "700", color: "#64748b", textTransform: "uppercase", letterSpacing: "0.02em" }}>
+                                        {job.client}
+                                        {job.projectCode ? ` · ${job.projectCode}` : ""}
+                                      </div>
+                                      <div style={{ fontSize: "14px", fontWeight: "700", color: "#0f172a", marginTop: "2px", wordBreak: "break-word" }}>
+                                        {job.jobName}
+                                      </div>
                                     </div>
-                                    <div style={{ fontSize: "14px", fontWeight: "700", color: "#0f172a", marginTop: "2px", wordBreak: "break-word" }}>
-                                      {job.jobName}
+                                    <div style={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
+                                      <span
+                                        style={{
+                                          padding: "2px 8px",
+                                          borderRadius: "12px",
+                                          background: isRetainer ? "#f0fdf4" : "#eff6ff",
+                                          color: isRetainer ? "#166534" : "#1d4ed8",
+                                          border: `1px solid ${isRetainer ? "#bbf7d0" : "#bfdbfe"}`,
+                                          fontSize: "11px",
+                                          fontWeight: "600",
+                                        }}
+                                      >
+                                        {isRetainer ? (hasMultipleRows ? `Retainer (${getRetainerDurationMonths(job)}m)` : "Retainer") : "Project"}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const jr0 = job.rows?.[0];
+                                          const rawCode = String(job.projectCode || jr0?.projectCode || "").trim();
+                                          const cleanCode = ["-", "n/a", "none"].includes(rawCode.toLowerCase()) ? "" : rawCode;
+                                          setSelectedJobForDetail({
+                                            client: job.client,
+                                            endClientName: job.client,
+                                            jobName: job.jobName,
+                                            projectCode: cleanCode,
+                                            rowNum: jr0?.rowNum,
+                                            tabName: "Confirmed",
+                                            clientSheetId: invoicesClient?.clientSheetId,
+                                            masterSheetId: invoicesClient?.masterSheetId,
+                                            clientName: invoicesClient?.clientName,
+                                            crmTool: invoicesClient?.crmTool,
+                                            crmDrives: invoicesClient?.crmDrives,
+                                          });
+                                        }}
+                                        style={{
+                                          background: "#ffffff",
+                                          border: "1px solid #cbd5e1",
+                                          borderRadius: "5px",
+                                          padding: "3px 8px",
+                                          fontSize: "11px",
+                                          color: "#475569",
+                                          cursor: "pointer",
+                                          fontWeight: "600",
+                                        }}
+                                      >
+                                        Edit job
+                                      </button>
                                     </div>
                                   </div>
-                                  <div style={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
-                                    <span
-                                      style={{
-                                        padding: "2px 8px",
-                                        borderRadius: "12px",
-                                        background: isRetainer ? "#f0fdf4" : "#eff6ff",
-                                        color: isRetainer ? "#166534" : "#1d4ed8",
-                                        border: `1px solid ${isRetainer ? "#bbf7d0" : "#bfdbfe"}`,
-                                        fontSize: "11px",
-                                        fontWeight: "600",
-                                      }}
-                                    >
-                                      {isRetainer ? (hasMultipleRows ? `Retainer (${getRetainerDurationMonths(job)}m)` : "Retainer") : "Project"}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        const jr0 = job.rows?.[0];
-                                        const rawCode = String(job.projectCode || jr0?.projectCode || "").trim();
-                                        const cleanCode = ["-", "n/a", "none"].includes(rawCode.toLowerCase()) ? "" : rawCode;
-                                        setSelectedJobForDetail({
-                                          client: job.client,
-                                          endClientName: job.client,
-                                          jobName: job.jobName,
-                                          projectCode: cleanCode,
-                                          rowNum: jr0?.rowNum,
-                                          tabName: "Confirmed",
-                                          clientSheetId: invoicesClient?.clientSheetId,
-                                          masterSheetId: invoicesClient?.masterSheetId,
-                                          clientName: invoicesClient?.clientName,
-                                          crmTool: invoicesClient?.crmTool,
-                                          crmDrives: invoicesClient?.crmDrives,
-                                        });
-                                      }}
-                                      style={{
-                                        background: "#ffffff",
-                                        border: "1px solid #cbd5e1",
-                                        borderRadius: "5px",
-                                        padding: "3px 8px",
-                                        fontSize: "11px",
-                                        color: "#475569",
-                                        cursor: "pointer",
-                                        fontWeight: "600",
-                                      }}
-                                    >
-                                      Edit job
-                                    </button>
-                                  </div>
-                                </div>
 
-                                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", fontSize: "12px" }}>
-                                  <div style={{ color: "#334155" }}>
-                                    <span style={{ color: "#64748b" }}>Revenue: </span>
-                                    <strong>{formatCurrency(job.rows?.[0]?.revenue) || job.rows?.[0]?.revenue || "£0.00"}</strong>
-                                    {jobRecharged > 0 && (
-                                      <span style={{ color: "#475569", marginLeft: "4px" }}>
-                                        + {formatCurrency(jobRecharged)} recharged
+                                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", fontSize: "12px" }}>
+                                    <div style={{ color: "#334155" }}>
+                                      <span style={{ color: "#64748b" }}>Revenue: </span>
+                                      <strong>{formatCurrency(job.rows?.[0]?.revenue) || job.rows?.[0]?.revenue || "£0.00"}</strong>
+                                      {jobRecharged > 0 && (
+                                        <span style={{ color: "#475569", marginLeft: "4px" }}>
+                                          + {formatCurrency(jobRecharged)} recharged
+                                        </span>
+                                      )}
+                                    </div>
+                                    {uninvoiced > 0 && (
+                                      <span style={{ padding: "2px 7px", borderRadius: "4px", background: "#fef2f2", color: "#b91c1c", border: "1px solid #fecaca", fontSize: "11px", fontWeight: "600" }}>
+                                        £{uninvoiced.toLocaleString("en-GB", { minimumFractionDigits: 2 })} left
                                       </span>
                                     )}
                                   </div>
-                                  {uninvoiced > 0 && (
-                                    <span style={{ padding: "2px 7px", borderRadius: "4px", background: "#fef2f2", color: "#b91c1c", border: "1px solid #fecaca", fontSize: "11px", fontWeight: "600" }}>
-                                      £{uninvoiced.toLocaleString("en-GB", { minimumFractionDigits: 2 })} left
-                                    </span>
-                                  )}
-                                </div>
 
-                                {isRetainer && hasMultipleRows && (
-                                  <button
-                                    type="button"
-                                    onClick={() => toggleRetainerExpand(jobKey)}
-                                    style={{
-                                      alignSelf: "flex-start",
-                                      background: "#f8fafc",
-                                      border: "1px solid #cbd5e1",
-                                      borderRadius: "6px",
-                                      padding: "4px 10px",
-                                      fontSize: "11.5px",
-                                      fontWeight: "600",
-                                      color: "#334155",
-                                      cursor: "pointer",
-                                    }}
-                                  >
-                                    {isRetainerExpanded ? "▲ Hide retainer months" : `▼ Show all ${job.rows.length} retainer months`}
-                                  </button>
-                                )}
-
-                                {visibleRows.map((jr, rIdx) => {
-                                  const rawRowInvoices = (isRetainer && isRetainerExpanded)
-                                    ? (jr.invoiceSlots || [])
-                                      .filter(s => (s.ref && String(s.ref).trim() !== "") || (s.amount && parseFloat(String(s.amount).replace(/[£$€,\s]/g, "")) > 0))
-                                      .map(s => ({ ...s, rowNum: jr.rowNum, slotNum: s.slotNum, client: job.client, jobName: job.jobName, isRetainer: true }))
-                                    : getJobInvoiceItems(job, false);
-                                  const displayInvoiceItems = groupSlotItemsForDisplay(rawRowInvoices, "invoice");
-                                  const monthLbl = isRetainer ? getRetainerRowMonthLabel(jr, rIdx, job) : "";
-                                  const isAnyRowPlacing =
-                                    invoicesSavingCell === `newrow-${job.client}|||${job.jobName}` ||
-                                    (job.rows || []).some(r => String(invoicesSavingCell || "").startsWith(`${r.rowNum}-`));
-
-                                  return (
-                                    <div
-                                      key={jr.rowNum}
+                                  {isRetainer && hasMultipleRows && (
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleRetainerExpand(jobKey)}
                                       style={{
-                                        borderTop: "1px solid #f1f5f9",
-                                        paddingTop: "8px",
-                                        display: "flex",
-                                        flexDirection: "column",
-                                        gap: "6px",
+                                        alignSelf: "flex-start",
+                                        background: "#f8fafc",
+                                        border: "1px solid #cbd5e1",
+                                        borderRadius: "6px",
+                                        padding: "4px 10px",
+                                        fontSize: "11.5px",
+                                        fontWeight: "600",
+                                        color: "#334155",
+                                        cursor: "pointer",
                                       }}
                                     >
-                                      {isRetainer && isRetainerExpanded && monthLbl && (
-                                        <div style={{ fontSize: "11.5px", fontWeight: "700", color: "#475569" }}>
-                                          {monthLbl}
-                                        </div>
-                                      )}
+                                      {isRetainerExpanded ? "▲ Hide retainer months" : `▼ Show all ${job.rows.length} retainer months`}
+                                    </button>
+                                  )}
 
-                                      {displayInvoiceItems.length > 0 && (
-                                        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: "6px" }}>
-                                          {displayInvoiceItems.map((invItem, itemIdx) => {
-                                            const isPlhdr = isPlaceholderInvoice(invItem.ref, invItem.status) ||
-                                              String(invItem.ref || "").toUpperCase().startsWith("PLACE") ||
-                                              String(invItem.ref || "").toUpperCase().startsWith("MANUAL") ||
-                                              (!invItem.ref && !!invItem.amount);
-                                            return (
-                                              <div
-                                                key={itemIdx}
-                                                onClick={() => {
-                                                  setInvoicesEditSlot({
-                                                    rowNum: invItem.rowNum,
-                                                    slotNum: invItem.slotNum,
-                                                    slot: invItem,
-                                                    jobClient: job.client,
-                                                    jobName: job.jobName,
-                                                    job,
-                                                  });
-                                                }}
-                                                style={{
-                                                  padding: "6px 8px",
-                                                  borderRadius: "6px",
-                                                  border: isPlhdr ? "1px dashed #c084fc" : "1px solid #e2e8f0",
-                                                  background: isPlhdr ? "#faf5ff" : "#f8fafc",
-                                                  fontSize: "11px",
-                                                  cursor: "pointer",
-                                                }}
-                                              >
-                                                <div style={{ display: "flex", justifyContent: "space-between", gap: "4px", fontWeight: "700", color: isPlhdr ? "#9333ea" : "#0f172a" }}>
-                                                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                                    {isPlhdr ? (isAutoPlaceholder(invItem.ref) ? "Placeholder (A)" : "Placeholder (M)") : (invItem.ref?.startsWith("#") ? invItem.ref : `#${invItem.ref}`)}
-                                                  </span>
-                                                  <span>{formatCurrency(invItem.amount)}</span>
-                                                </div>
-                                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "4px", marginTop: "2px", fontSize: "10px", color: "#64748b" }}>
-                                                  <span>{invItem.sentDate || "-"}</span>
-                                                  {invItem.status && (
-                                                    <span style={{ ...getStatusPill(invItem.status), padding: "1px 5px", borderRadius: "3px", fontSize: "9px", fontWeight: "600" }}>
-                                                      {invItem.status}
+                                  {visibleRows.map((jr, rIdx) => {
+                                    const rawRowInvoices = (isRetainer && isRetainerExpanded)
+                                      ? (jr.invoiceSlots || [])
+                                        .filter(s => (s.ref && String(s.ref).trim() !== "") || (s.amount && parseFloat(String(s.amount).replace(/[£$€,\s]/g, "")) > 0))
+                                        .map(s => ({ ...s, rowNum: jr.rowNum, slotNum: s.slotNum, client: job.client, jobName: job.jobName, isRetainer: true }))
+                                      : getJobInvoiceItems(job, false);
+                                    const displayInvoiceItems = groupSlotItemsForDisplay(rawRowInvoices, "invoice");
+                                    const monthLbl = isRetainer ? getRetainerRowMonthLabel(jr, rIdx, job) : "";
+                                    const isAnyRowPlacing =
+                                      invoicesSavingCell === `newrow-${job.client}|||${job.jobName}` ||
+                                      (job.rows || []).some(r => String(invoicesSavingCell || "").startsWith(`${r.rowNum}-`));
+
+                                    return (
+                                      <div
+                                        key={jr.rowNum}
+                                        style={{
+                                          borderTop: "1px solid #f1f5f9",
+                                          paddingTop: "8px",
+                                          display: "flex",
+                                          flexDirection: "column",
+                                          gap: "6px",
+                                        }}
+                                      >
+                                        {isRetainer && isRetainerExpanded && monthLbl && (
+                                          <div style={{ fontSize: "11.5px", fontWeight: "700", color: "#475569" }}>
+                                            {monthLbl}
+                                          </div>
+                                        )}
+
+                                        {displayInvoiceItems.length > 0 && (
+                                          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: "6px" }}>
+                                            {displayInvoiceItems.map((invItem, itemIdx) => {
+                                              const isPlhdr = isPlaceholderInvoice(invItem.ref, invItem.status) ||
+                                                String(invItem.ref || "").toUpperCase().startsWith("PLACE") ||
+                                                String(invItem.ref || "").toUpperCase().startsWith("MANUAL") ||
+                                                (!invItem.ref && !!invItem.amount);
+                                              return (
+                                                <div
+                                                  key={itemIdx}
+                                                  onClick={() => {
+                                                    setInvoicesEditSlot({
+                                                      rowNum: invItem.rowNum,
+                                                      slotNum: invItem.slotNum,
+                                                      slot: invItem,
+                                                      jobClient: job.client,
+                                                      jobName: job.jobName,
+                                                      job,
+                                                    });
+                                                  }}
+                                                  style={{
+                                                    padding: "6px 8px",
+                                                    borderRadius: "6px",
+                                                    border: isPlhdr ? "1px dashed #c084fc" : "1px solid #e2e8f0",
+                                                    background: isPlhdr ? "#faf5ff" : "#f8fafc",
+                                                    fontSize: "11px",
+                                                    cursor: "pointer",
+                                                  }}
+                                                >
+                                                  <div style={{ display: "flex", justifyContent: "space-between", gap: "4px", fontWeight: "700", color: isPlhdr ? "#9333ea" : "#0f172a" }}>
+                                                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                                      {isPlhdr ? (isAutoPlaceholder(invItem.ref) ? "Placeholder (A)" : "Placeholder (M)") : (invItem.ref?.startsWith("#") ? invItem.ref : `#${invItem.ref}`)}
                                                     </span>
-                                                  )}
+                                                    <span>{formatCurrency(invItem.amount)}</span>
+                                                  </div>
+                                                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "4px", marginTop: "2px", fontSize: "10px", color: "#64748b" }}>
+                                                    <span>{invItem.sentDate || "-"}</span>
+                                                    {invItem.status && (
+                                                      <span style={{ ...getStatusPill(invItem.status), padding: "1px 5px", borderRadius: "3px", fontSize: "9px", fontWeight: "600" }}>
+                                                        {invItem.status}
+                                                      </span>
+                                                    )}
+                                                  </div>
                                                 </div>
-                                              </div>
-                                            );
-                                          })}
-                                        </div>
-                                      )}
+                                              );
+                                            })}
+                                          </div>
+                                        )}
 
-                                      {isAnyRowPlacing ? (
-                                        <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "6px", padding: "7px 10px", borderRadius: "6px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1d4ed8", fontSize: "12px", fontWeight: "600" }}>
-                                          <Spinner size={12} color="#2563eb" /> Saving...
-                                        </div>
-                                      ) : isPlacing ? (
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            if (isRetainer && !isRetainerExpanded && hasMultipleRows) {
-                                              toggleRetainerExpand(jobKey);
-                                              return;
-                                            }
-                                            handleInitiateJobPlacement(job, isRetainer ? jr.rowNum : null, activePlaceList, monthLbl || "");
-                                          }}
-                                          style={{
-                                            width: "100%",
-                                            padding: "8px 12px",
-                                            borderRadius: "7px",
-                                            border: "1px solid #2563eb",
-                                            background: "#2563eb",
-                                            color: "#ffffff",
-                                            fontSize: "12.5px",
-                                            fontWeight: "600",
-                                            cursor: "pointer",
-                                          }}
-                                        >
-                                          {activePlaceList.length > 1
-                                            ? `+ Place ${activePlaceList.length} invoices${isRetainer && monthLbl ? ` (${monthLbl})` : ""}`
-                                            : `+ Place invoice${isRetainer && monthLbl ? ` (${monthLbl})` : ""}`}
-                                        </button>
-                                      ) : invoicesInbox && invoicesInbox.length > 0 ? (
-                                        <select
-                                          onChange={(e) => {
-                                            const selectedInvNo = e.target.value;
-                                            if (!selectedInvNo) return;
-                                            const chosenInv = invoicesInbox.find((i) => i.invoiceNo === selectedInvNo);
-                                            if (chosenInv) {
+                                        {isAnyRowPlacing ? (
+                                          <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "6px", padding: "7px 10px", borderRadius: "6px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1d4ed8", fontSize: "12px", fontWeight: "600" }}>
+                                            <Spinner size={12} color="#2563eb" /> Saving...
+                                          </div>
+                                        ) : isPlacing ? (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
                                               if (isRetainer && !isRetainerExpanded && hasMultipleRows) {
                                                 toggleRetainerExpand(jobKey);
                                                 return;
                                               }
-                                              handleInitiateJobPlacement(job, isRetainer ? jr.rowNum : null, [chosenInv], monthLbl || "");
-                                            }
-                                            e.target.value = "";
-                                          }}
-                                          defaultValue=""
-                                          style={{
-                                            width: "100%",
-                                            padding: "7px 10px",
-                                            borderRadius: "6px",
-                                            border: "1px solid #cbd5e1",
-                                            background: "#ffffff",
-                                            color: "#475569",
-                                            fontSize: "12px",
-                                            cursor: "pointer",
-                                          }}
-                                        >
-                                          <option value="" disabled>Select invoice to place...</option>
-                                          {invoicesInbox.map((inv) => (
-                                            <option key={inv.invoiceNo} value={inv.invoiceNo}>
-                                              #{inv.invoiceNo} - {inv.client} ({formatCurrency(inv.amount)})
-                                            </option>
-                                          ))}
-                                        </select>
-                                      ) : null}
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            );
-                          })
-                        )}
-                      </div>
+                                              handleInitiateJobPlacement(job, isRetainer ? jr.rowNum : null, activePlaceList, monthLbl || "");
+                                            }}
+                                            style={{
+                                              width: "100%",
+                                              padding: "8px 12px",
+                                              borderRadius: "7px",
+                                              border: "1px solid #2563eb",
+                                              background: "#2563eb",
+                                              color: "#ffffff",
+                                              fontSize: "12.5px",
+                                              fontWeight: "600",
+                                              cursor: "pointer",
+                                            }}
+                                          >
+                                            {activePlaceList.length > 1
+                                              ? `+ Place ${activePlaceList.length} invoices${isRetainer && monthLbl ? ` (${monthLbl})` : ""}`
+                                              : `+ Place invoice${isRetainer && monthLbl ? ` (${monthLbl})` : ""}`}
+                                          </button>
+                                        ) : invoicesInbox && invoicesInbox.length > 0 ? (
+                                          <select
+                                            onChange={(e) => {
+                                              const selectedInvNo = e.target.value;
+                                              if (!selectedInvNo) return;
+                                              const chosenInv = invoicesInbox.find((i) => i.invoiceNo === selectedInvNo);
+                                              if (chosenInv) {
+                                                if (isRetainer && !isRetainerExpanded && hasMultipleRows) {
+                                                  toggleRetainerExpand(jobKey);
+                                                  return;
+                                                }
+                                                handleInitiateJobPlacement(job, isRetainer ? jr.rowNum : null, [chosenInv], monthLbl || "");
+                                              }
+                                              e.target.value = "";
+                                            }}
+                                            defaultValue=""
+                                            style={{
+                                              width: "100%",
+                                              padding: "7px 10px",
+                                              borderRadius: "6px",
+                                              border: "1px solid #cbd5e1",
+                                              background: "#ffffff",
+                                              color: "#475569",
+                                              fontSize: "12px",
+                                              cursor: "pointer",
+                                            }}
+                                          >
+                                            <option value="" disabled>Select invoice to place...</option>
+                                            {invoicesInbox.map((inv) => (
+                                              <option key={inv.invoiceNo} value={inv.invoiceNo}>
+                                                #{inv.invoiceNo} - {inv.client} ({formatCurrency(inv.amount)})
+                                              </option>
+                                            ))}
+                                          </select>
+                                        ) : null}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
                       </>
                     )}
 

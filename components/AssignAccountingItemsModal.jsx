@@ -3,6 +3,7 @@ import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import InvoiceDetailsModal from "./InvoiceDetailsModal";
 import { getStatusPill, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -72,6 +73,7 @@ export default function AssignAccountingItemsModal({
   onCompleted,
   isAdmin = false,
 }) {
+  const { removeAssignedAppId, invalidateCachedClientData } = useOptionalAppGlobals();
   const isInvoice = itemType === "invoice";
   const [activeTab, setActiveTab] = useState("unassigned"); // "unassigned" | "reassign"
   const [lookbackMonths, setLookbackMonths] = useState(3);
@@ -500,6 +502,12 @@ export default function AssignAccountingItemsModal({
       };
       const res = await callMutationEndpoint("batch_assign", payload);
       if (!mountedRef.current) return;
+      if (isInvoice && pendingStats.unassignKeys.length > 0) {
+        if (removeAssignedAppId) removeAssignedAppId(pendingStats.unassignKeys, clientName);
+        if (clientSheetId && invalidateCachedClientData) {
+          invalidateCachedClientData(clientSheetId, "invoices_inbox");
+        }
+      }
       onCompleted?.(res);
       onClose?.();
     } catch (err) {

@@ -446,6 +446,108 @@ export async function restoreAlertToCacheAndSession(alert, category, sessionId) 
   }
 }
 
+function matchMemoryInvoiceRow_(r, cleanInvNos) {
+  let snapObj = {};
+  try { snapObj = r.dataSnapshot ? JSON.parse(r.dataSnapshot) : {}; } catch { }
+  const payloadInv = String(
+    snapObj?.summary?.invoiceNo ||
+    snapObj?.data?.accounting?.[5] ||
+    snapObj?.data?.accounting?.[10] ||
+    snapObj?.data?.accounting?.[1] ||
+    snapObj?.data?.accounting?.[0] ||
+    ""
+  ).trim().replace(/^#/, "").toLowerCase();
+  if (payloadInv && cleanInvNos.has(payloadInv)) {
+    return { matched: true, snapObj };
+  }
+  const sumStr = String(r.alertSummary || snapObj?.summary?.summary || "").trim().toLowerCase();
+  for (const invNo of cleanInvNos) {
+    if (sumStr.startsWith(`invoice ${invNo} `) || sumStr.includes(`invoice ${invNo} •`)) {
+      return { matched: true, snapObj };
+    }
+  }
+  return { matched: false, snapObj };
+}
+
+/**
+ * Reopens previously-accepted missing-invoice alerts (only those with status === "accepted"
+ * and no ignoreReason) when a real invoice is removed/unassigned from all jobs in PMA,
+ * setting them to "auto_resolved" so the next triage sweep revives them cleanly if still unassigned.
+ */
+export async function reopenUnassignedInvoiceAlertsInMemory(sheets, {
+  acSheetId = DEFAULT_AC_SHEET_ID,
+  clientName = "",
+  clientSheetId = "",
+  invoiceNos = [],
+  confirmedRows = null,
+} = {}) {
+  try {
+    const rawNos = (Array.isArray(invoiceNos) ? invoiceNos : [invoiceNos])
+      .map((no) => String(no || "").trim().replace(/^#/, "").toLowerCase())
+      .filter(Boolean);
+    if (rawNos.length === 0 || !sheets || !acSheetId) return;
+
+    let rowsToCheck = Array.isArray(confirmedRows) ? confirmedRows : null;
+    if (!rowsToCheck && clientSheetId) {
+      const resp = await sheets.spreadsheets.values.get({
+        spreadsheetId: clientSheetId,
+        range: "Confirmed!A1:CR5000",
+        valueRenderOption: "UNFORMATTED_VALUE",
+      }).catch(() => null);
+      rowsToCheck = resp?.data?.values || null;
+    }
+
+    const stillAssigned = new Set();
+    if (Array.isArray(rowsToCheck)) {
+      const targetSet = new Set(rawNos);
+      for (let i = 1; i < rowsToCheck.length; i++) {
+        const r = rowsToCheck[i] || [];
+        for (const refIdx of [42, 49, 56]) {
+          const refClean = String(r[refIdx] || "").trim().replace(/^#/, "").toLowerCase();
+          if (refClean && targetSet.has(refClean)) {
+            stillAssigned.add(refClean);
+          }
+        }
+      }
+    }
+
+    const cleanInvNos = new Set(rawNos.filter((n) => !stillAssigned.has(n)));
+    if (cleanInvNos.size === 0) return;
+
+    const memoryRows = await queryAlertMemoryTargeted(sheets, acSheetId, {
+      ...(clientName ? { clientName } : {}),
+      alertTypes: ["invoiceDashboardDiscr", "invoice"],
+      statuses: ["accepted"],
+    });
+    const nowIso = new Date().toISOString();
+    const batchUpdates = [];
+    const targetAlertIds = new Set();
+
+    for (const r of (memoryRows || [])) {
+      if (r.status !== "accepted" || String(r.ignoreReason || "").trim()) continue;
+      if (clientName && !matchesClientName(r.clientName, clientName)) continue;
+      const { matched, snapObj } = matchMemoryInvoiceRow_(r, cleanInvNos);
+      if (!matched) continue;
+      if (r.fingerprintHash) targetAlertIds.add(r.fingerprintHash);
+      if (snapObj?.sheetName && snapObj?.rowNumber != null) {
+        targetAlertIds.add(`${snapObj.sheetName}-${snapObj.rowNumber}`);
+      }
+      batchUpdates.push({
+        rowIndex: r.rowIndex,
+        updates: { ...r, status: "auto_resolved", lastSeen: nowIso },
+      });
+    }
+
+    if (batchUpdates.length > 0) {
+      await updateAlertMemoryRowsBatch(sheets, acSheetId, batchUpdates);
+      invalidatePrecomputedMemoryCache();
+      console.log(`  🔄 Reopened ${batchUpdates.length} unassigned invoice alert(s) in AlertMemory for ${clientName}`);
+    }
+  } catch (err) {
+    console.warn("reopenUnassignedInvoiceAlertsInMemory error:", err?.message || err);
+  }
+}
+
 /**
  * Resolves any active missing-expense or missing-invoice alerts in AlertMemory,
  * triage_precomputed, and triage_alerts:{sessionId} when an expense or invoice
@@ -498,10 +600,9 @@ export async function resolveAssignedAlertsInMemoryAndCache(sheets, {
           if (!isExpAlert && !isInvAlert) continue;
 
           let snapObj = {};
-          try { snapObj = r.dataSnapshot ? JSON.parse(r.dataSnapshot) : {}; } catch { }
-
           let matched = false;
           if (isExpAlert && cleanExpIds.size > 0) {
+            try { snapObj = r.dataSnapshot ? JSON.parse(r.dataSnapshot) : {}; } catch { }
             const payloadTx = String(
               snapObj?.summary?.transactionId ||
               snapObj?.summary?.appId ||
@@ -515,25 +616,9 @@ export async function resolveAssignedAlertsInMemoryAndCache(sheets, {
               matched = true;
             }
           } else if (isInvAlert && cleanInvNos.size > 0) {
-            const payloadInv = String(
-              snapObj?.summary?.invoiceNo ||
-              snapObj?.data?.accounting?.[5] ||
-              snapObj?.data?.accounting?.[10] ||
-              snapObj?.data?.accounting?.[1] ||
-              snapObj?.data?.accounting?.[0] ||
-              ""
-            ).trim().replace(/^#/, "").toLowerCase();
-            if (payloadInv && cleanInvNos.has(payloadInv)) {
-              matched = true;
-            } else {
-              const sumStr = String(r.alertSummary || snapObj?.summary?.summary || "").trim().toLowerCase();
-              for (const invNo of cleanInvNos) {
-                if (sumStr.startsWith(`invoice ${invNo} `) || sumStr.includes(`invoice ${invNo} •`)) {
-                  matched = true;
-                  break;
-                }
-              }
-            }
+            const invMatch = matchMemoryInvoiceRow_(r, cleanInvNos);
+            matched = invMatch.matched;
+            snapObj = invMatch.snapObj;
           }
 
           if (matched) {

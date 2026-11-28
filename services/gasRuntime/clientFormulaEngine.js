@@ -4054,7 +4054,7 @@ function ensureJobRowFormulasPopulated_(grids) {
 
     const srcTab = tab === "ConfCalcs" ? "Confirmed" : tab === "PipeCalcs" ? "Pipeline" : tab;
     const maxR = Math.min(findLastActiveJobRow_(grids[srcTab]?.values) + 1, t.formulas.length - 1);
-    const startCol = isJobTab ? 40 : 0; // On Confirmed/Pipeline, never overwrite or inject A..AN (0..39) on existing rows
+    const startCol = isJobTab ? 40 : 108; // On Confirmed/Pipeline, never overwrite A..AN (0..39); on ConfCalcs/PipeCalcs, never inject into A..DD (0..107) spill range
     const jcFormulaCols = [10, 12, 13, 14, 20, 24, 32, 33, 37, 38, 39];
     for (let r = 2; r <= maxR; r++) {
       if (!t.formulas[r]) t.formulas[r] = [];

@@ -846,7 +846,6 @@ function compactFormulasGrid2D_(fGrid, { hasSkippedMiddleRows = false } = {}) {
     delete cleanNotes.__compact_meta;
 
     const vGrid = Array.isArray(valuesGrid) ? valuesGrid : [];
-    const fGrid = Array.isArray(formulasGrid) && formulasGrid.length > 0 ? formulasGrid : vGrid;
     let fGrid = Array.isArray(formulasGrid) && formulasGrid.length > 0 ? formulasGrid : vGrid;
     if (tabName === "ConfCalcs" || tabName === "PipeCalcs") {
       // Strip any stray formulas inside A2:DD (c < 108, excluding A1) so the A1 spill formula cannot be blocked by #REF!
@@ -931,7 +930,6 @@ function compactFormulasGrid2D_(fGrid, { hasSkippedMiddleRows = false } = {}) {
     if (meta && meta.totalRows > storedVals.length && storedVals.length >= 2) {
       const totalRows = Math.min(Math.max(0, Math.trunc(Number(meta.totalRows) || 0)), 50000);
       const templateRowIdx = Math.max(0, Math.min(storedVals.length - 1, Math.trunc(Number(meta.templateRowIdx) || 0)));
-      const uncompactedForms = valuesOnly ? null : expandFormulasGrid2D_(storedForms, storedVals, minCols);
       const uncompactedForms = valuesOnly ? null : expandFormulasGrid2D_(storedForms, storedVals, minCols, tabName);
       const expandedVals = [];
       const expandedForms = valuesOnly ? expandedVals : [];
@@ -988,7 +986,6 @@ function compactFormulasGrid2D_(fGrid, { hasSkippedMiddleRows = false } = {}) {
       }
       return copy;
     });
-    const expandedForms = valuesOnly ? expandedVals : expandFormulasGrid2D_(storedForms, expandedVals, minCols);
     const expandedForms = valuesOnly ? expandedVals : expandFormulasGrid2D_(storedForms, expandedVals, minCols, tabName);
 
     data.values_grid = expandedVals;

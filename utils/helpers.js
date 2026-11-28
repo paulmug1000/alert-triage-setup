@@ -2525,7 +2525,7 @@ export function computeInclusiveRetainerMonths(startInput, endInput) {
   if (isNoEndDateSentinel(dEnd) || dEnd.getFullYear() >= 2035) return 1;
   const rawSpan = (dEnd.getFullYear() * 12 + dEnd.getMonth()) - (dStart.getFullYear() * 12 + dStart.getMonth()) + 1;
   const daysInEndMonth = new Date(dEnd.getFullYear(), dEnd.getMonth() + 1, 0).getDate();
-  if (rawSpan > 1 && dStart.getDate() > 1 && dEnd.getDate() < dStart.getDate() && dEnd.getDate() < daysInEndMonth) {
+  if (rawSpan > 1 && dEnd.getDate() <= dStart.getDate() && dEnd.getDate() < daysInEndMonth) {
     return Math.max(1, rawSpan - 1);
   }
   return Math.max(1, rawSpan);

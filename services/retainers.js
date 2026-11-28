@@ -1010,13 +1010,18 @@ export async function executeChangeRetainerEndDate(sheets, params = {}) {
 
     const isJobCosting = isJobCostingStyle({ headers: rows[0] || [] });
     const endDateCol = isJobCosting ? "G" : "AM";
-    const isNewFiniteEnd = !isNoEndDateSentinel(newEndDate);
-    const newEndYmCheck = newEnd.getFullYear() * 12 + newEnd.getMonth();
-    const hasChildBeyondNewEnd = isNewFiniteEnd && childDates.some(d => (d.getFullYear() * 12 + d.getMonth() + timingMonthAdjust) > newEndYmCheck);
+    const isNewFiniteEnd = !isNoEndDateSentinel(newEndDate) && newEnd.getFullYear() < 2035;
+    const durationMonths = (isNewFiniteEnd && startDate) ? computeInclusiveRetainerMonths(startDate, newEnd) : 1;
+    const effectiveEndVal = isNewFiniteEnd
+      ? (startDate
+        ? (startDate.getFullYear() * 12 + startDate.getMonth() + durationMonths - 1)
+        : (newEnd.getFullYear() * 12 + newEnd.getMonth()))
+      : (2050 * 12 + 11);
+    const hasChildBeyondNewEnd = isNewFiniteEnd && childDates.some(d => (d.getFullYear() * 12 + d.getMonth() + timingMonthAdjust) > effectiveEndVal);
     const isGrowing = !hasChildBeyondNewEnd && (!oldEndDate || newEnd > oldEndDate);
 
     if (!isGrowing) {
-      const newEndVal = newEnd.getFullYear() * 12 + newEnd.getMonth();
+      const newEndVal = effectiveEndVal;
       // Anchor to infer scheduled period month if any trailing empty child row has blank AR
       let anchorIdx = -1;
       let anchorPeriodMonthVal = null;
@@ -1243,12 +1248,6 @@ export async function executeChangeRetainerEndDate(sheets, params = {}) {
       const maxFuturePeriods = Math.ceil(18 / intervalMonths);
       const targetCount = pastCount + maxFuturePeriods;
 
-      const durationMonths = startDate ? computeInclusiveRetainerMonths(startDate, newEnd) : 1;
-      const effectiveEndVal = isNoEndDateSentinel(newEndDate)
-        ? (2050 * 12 + 11)
-        : startDate
-          ? (startDate.getFullYear() * 12 + startDate.getMonth() + durationMonths - 1)
-          : (newEnd.getFullYear() * 12 + newEnd.getMonth());
       const lastChildDate = childDates.length > 0 ? childDates[childDates.length - 1] : null;
       const lastChildVal = lastChildDate
         ? (lastChildDate.getFullYear() * 12 + lastChildDate.getMonth() + timingMonthAdjust)

@@ -10900,6 +10900,7 @@ async function processInstantConfirmedJobs_(ss) {
  * ----------------------------------------------------------------
  * 5_AGENT_RECEIVER
  * 
+ * v3.45 (Treat anniversary end dates where end.getDate() <= start.getDate() && end.getDate() < daysInEndMonth as complete elapsed periods rather than adding an extra month in computeInclusiveRetainerMonths_)
  * v3.44 (Add past-ended retainer guard, amount-ratio + calendar-month interval detection, covered-months/duration row cap, safe serial date parsing, childCount===0 check, end<start guard, and pre-moveRows rangesToClear order in runRetainerSheetAudit_)
  * v3.43 (Use inclusive calendar months instead of 30.4375 rounding, remove totalContractValue variance cap from runRetainerSheetAudit_, use Math.ceil(18 / intervalMonths) runway, and multiply quarterly/multi-month retainer placeholders by intervalMonths)
  * v3.42 (Add isRetiredLegacyMasterSheet_ Node-safe guard to doPost and seal SUPABASE_ENGINE_RETIRED on trigger removal)
@@ -14281,7 +14282,7 @@ function computeInclusiveRetainerMonths_(start, end) {
     if (end < start || end.getFullYear() >= 2035) return 1;
     const rawSpan = (end.getFullYear() * 12 + end.getMonth()) - (start.getFullYear() * 12 + start.getMonth()) + 1;
     const daysInEndMonth = new Date(end.getFullYear(), end.getMonth() + 1, 0).getDate();
-    if (rawSpan > 1 && start.getDate() > 1 && end.getDate() < start.getDate() && end.getDate() < daysInEndMonth) {
+    if (rawSpan > 1 && end.getDate() <= start.getDate() && end.getDate() < daysInEndMonth) {
         return Math.max(1, rawSpan - 1);
     }
     return Math.max(1, rawSpan);

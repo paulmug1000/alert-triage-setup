@@ -16,7 +16,7 @@ import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useTriage } from "../contexts/TriageContext";
 import { useAuth } from "../hooks/useAuth";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
-import { isPlaceholderInvoice, isDraftInvoice, groupSlotItemsForDisplay, getRetainerRowMonthLabel, getRetainerDurationMonths } from "../utils/helpers";
+import { isPlaceholderInvoice, isDraftInvoice, groupSlotItemsForDisplay, getRetainerRowMonthLabel, getRetainerDurationMonths, formatJobEndDateDisplay } from "../utils/helpers";
 
 const formatCurrency = (val) => {
   const s = String(val || "").trim();
@@ -2331,6 +2331,9 @@ export default function InvoicesView({
                               const jobRevenue = parseFloat(String(job.rows[0]?.revenue || "").replace(/[£$€,\s]/g, "")) || 0;
                               const jobRecharged = parseFloat(String(job.rows[0]?.rechargedExpenses || "").replace(/[£$€,\s]/g, "")) || 0;
                               const uninvoiced = (jobRevenue + jobRecharged) - jobTotalInvoiced;
+                              const jobStartDate = String(job.rows?.[0]?.startDate || job.startDate || "").trim();
+                              const jobEndDate = String(job.rows?.[0]?.endDate || job.endDate || "").trim();
+                              const formattedJobEndDate = formatJobEndDateDisplay(jobEndDate, "-");
 
                               return (
                                 <div
@@ -2421,6 +2424,17 @@ export default function InvoicesView({
                                         £{uninvoiced.toLocaleString("en-GB", { minimumFractionDigits: 2 })} left
                                       </span>
                                     )}
+                                  </div>
+
+                                  <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px 12px", fontSize: "11.5px", color: "#475569" }}>
+                                    <div>
+                                      <span style={{ color: "#64748b" }}>Start: </span>
+                                      <span style={{ fontWeight: "600", color: "#334155" }}>{jobStartDate || "-"}</span>
+                                    </div>
+                                    <div>
+                                      <span style={{ color: "#64748b" }}>End: </span>
+                                      <span style={{ fontWeight: "600", color: "#334155" }}>{formattedJobEndDate}</span>
+                                    </div>
                                   </div>
 
                                   {isRetainer && hasMultipleRows && (

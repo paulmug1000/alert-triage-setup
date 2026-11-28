@@ -410,19 +410,38 @@ export async function fetchXeroAccountTransactions({ accessToken, tenantId, acco
     console.warn("⚠️ Error fetching Xero BankTransactions:", err.message);
   }
 
-  // 2. Fetch Invoice & Bill Payments tied to this Bank Account
+  // 2. Fetch Invoice & Bill Payments (and Credit Note / Overpayment / Prepayment Refunds) tied to this Bank Account
   try {
-    const payUrl = `https://api.xero.com/api.xro/2.0/Payments?where=Account.AccountID%3D%3Dguid(%22${accountId}%22)%20AND%20${encodeURIComponent(dateClause)}`;
+    const payUrl = `https://api.xero.com/api.xro/2.0/Payments?where=Account.AccountID%3D%3Dguid(%22${cleanAccountId}%22)%20AND%20${encodeURIComponent(dateClause)}`;
     const payRes = await fetchXeroWithRetry_(payUrl, { method: "GET", headers }, "Xero Payments");
     if (payRes.ok) {
       const payData = await payRes.json();
       (payData?.Payments || []).forEach(p => {
         if (p.Status === "DELETED") return;
         const rawDate = parseXeroDate(p.Date, p.DateString);
-        const isReceive = p.PaymentType === "ACCRECPAYMENT"; // Customer paid invoice
-        const contactName = p.Invoice?.Contact?.Name || "";
-        const invoiceNum = p.Invoice?.InvoiceNumber || p.Reference || "";
-        const particulars = p.Invoice ? `${p.Invoice.Type === "ACCREC" ? "Invoice" : "Bill"} ${invoiceNum} payment` : (p.Reference || "Payment");
+        const payType = String(p.PaymentType || "").toUpperCase();
+        // Money IN: customer invoice payments AND refunds received on supplier credit notes/overpayments/prepayments.
+        // Money OUT: supplier bill payments AND refunds paid out on customer credit notes/overpayments/prepayments.
+        const isCustomerInvoicePayment = payType === "ACCRECPAYMENT";
+        const isSupplierRefund = payType === "APCREDITPAYMENT" || payType === "APOVERPAYMENTPAYMENT" || payType === "APPREPAYMENTPAYMENT";
+        const isCustomerRefund = payType === "ARCREDITPAYMENT" || payType === "AROVERPAYMENTPAYMENT" || payType === "ARPREPAYMENTPAYMENT";
+        const isReceive = isCustomerInvoicePayment || isSupplierRefund;
+
+        const docObj = p.CreditNote || p.Invoice || p.Prepayment || p.Overpayment || null;
+        const contactName = docObj?.Contact?.Name || "";
+        const invoiceNum = p.CreditNote?.CreditNoteNumber || p.Invoice?.InvoiceNumber || p.Reference || "";
+        let particulars = p.Reference || "Payment";
+        if (isSupplierRefund) {
+          const kindLabel = payType === "APOVERPAYMENTPAYMENT" ? "overpayment" : (payType === "APPREPAYMENTPAYMENT" ? "prepayment" : "credit");
+          particulars = invoiceNum ? `Supplier ${kindLabel} ${invoiceNum} refund` : `Supplier ${kindLabel} refund`;
+        } else if (isCustomerRefund) {
+          const kindLabel = payType === "AROVERPAYMENTPAYMENT" ? "overpayment" : (payType === "ARPREPAYMENTPAYMENT" ? "prepayment" : "credit");
+          particulars = invoiceNum ? `Customer ${kindLabel} ${invoiceNum} refund` : `Customer ${kindLabel} refund`;
+        } else if (p.Invoice) {
+          particulars = `${p.Invoice.Type === "ACCREC" ? "Invoice" : "Bill"} ${invoiceNum} payment`;
+        } else if (p.CreditNote) {
+          particulars = `Credit note ${invoiceNum} payment`;
+        }
 
         // Convert multi-currency payments to correct equivalent GBP amount:
         // 1. In Xero, p.BankAmount is the actual monetary impact in the bank account's currency (read-only).
@@ -449,9 +468,14 @@ export async function fetchXeroAccountTransactions({ accessToken, tenantId, acco
           total = Math.abs(rawInvAmt);
         }
 
+        let sourceType = "xero_supplier_payment";
+        if (isCustomerInvoicePayment) sourceType = "xero_customer_payment";
+        else if (isSupplierRefund) sourceType = "xero_supplier_refund";
+        else if (isCustomerRefund) sourceType = "xero_customer_refund";
+
         results.push({
           sourceId: p.PaymentID,
-          sourceType: isReceive ? "xero_customer_payment" : "xero_supplier_payment",
+          sourceType,
           date: rawDate,
           payee: contactName,
           particulars,
@@ -461,8 +485,8 @@ export async function fetchXeroAccountTransactions({ accessToken, tenantId, acco
           rawType: p.PaymentType,
           invoiceNumber: invoiceNum,
           isReconciled: true,
-          // If customer paid sales invoice, category is definitively Revenue
-          suggestedCategory: isReceive ? "Revenue" : null
+          // Customer invoice payments are Revenue; supplier credit-note refunds offset Outgoings (never Revenue)
+          suggestedCategory: isCustomerInvoicePayment ? "Revenue" : (isSupplierRefund ? "Outgoings" : null)
         });
       });
     }
@@ -479,8 +503,8 @@ export async function fetchXeroAccountTransactions({ accessToken, tenantId, acco
       (xferData?.BankTransfers || []).forEach(xf => {
         const fromId = xf.FromBankAccount?.AccountID;
         const toId = xf.ToBankAccount?.AccountID;
-        const isFrom = fromId === accountId;
-        const isTo = toId === accountId;
+        const isFrom = fromId === cleanAccountId;
+        const isTo = toId === cleanAccountId;
         if (!isFrom && !isTo) return;
 
         const fromName = (xf.FromBankAccount?.Name || "").trim();

@@ -1574,7 +1574,7 @@ export function recomputeReconTabFormulasSync_(grid) {
     const cat = origCat.toLowerCase();
     const rawAmtStr = String(row[86] ?? "").trim();
     if (!cat && !rawAmtStr) continue;
-    const rawAmt = parseFloat(rawAmtStr.replace(/[£,\s]/g, "")) || 0;
+    const rawAmt = parseNumericVal_(row[86]);
     const vatApplies = String(row[91] || "").trim().toLowerCase() === "yes";
     const cpVal = -(vatApplies ? rawAmt / 1.2 : rawAmt);
     while (row.length < 94) row.push("");

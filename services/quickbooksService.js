@@ -485,7 +485,7 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
     console.warn("⚠️ Error fetching QB Transfers:", err.message);
   }
 
-  // 5. Purchases (Money Out)
+  // 5. Purchases (Money Out, or Money In when Credit === true e.g. CreditCardCredit refunds)
   try {
     const purQuery = `select * from Purchase where TxnDate >= '${startDate}' and TxnDate <= '${endDate}' maxresults 1000`;
     const purUrl = `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/query?query=${encodeURIComponent(purQuery)}&minorversion=73`;
@@ -493,22 +493,24 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
     if (purRes.ok) {
       const purData = await purRes.json();
       (purData?.QueryResponse?.Purchase || []).forEach(pur => {
-        if (pur.AccountRef?.value !== String(accountId)) return;
+        if (pur.AccountRef?.value !== String(cleanAccountId)) return;
         const total = Math.abs(parseFloat(pur.HomeTotalAmt != null && pur.HomeTotalAmt !== "" ? pur.HomeTotalAmt : pur.TotalAmt) || 0);
         const payee = pur.EntityRef?.name || "";
         const memo = pur.PrivateNote || pur.Line?.[0]?.Description || payee;
+        const isCreditRefund = Boolean(pur.Credit === true || String(pur.Credit || "").toLowerCase() === "true");
 
         results.push({
           sourceId: pur.Id,
-          sourceType: "qb_purchase",
+          sourceType: isCreditRefund ? "qb_purchase_credit" : "qb_purchase",
           date: pur.TxnDate,
           payee,
           particulars: memo,
           reference: pur.DocNumber || "",
-          outAmount: total,
-          inAmount: 0,
-          rawType: pur.PaymentType || "Expense",
-          isReconciled: true
+          outAmount: isCreditRefund ? 0 : total,
+          inAmount: isCreditRefund ? total : 0,
+          rawType: isCreditRefund ? "CreditCardCredit" : (pur.PaymentType || "Expense"),
+          isReconciled: true,
+          suggestedCategory: isCreditRefund ? "Outgoings" : null
         });
       });
     }

@@ -1157,8 +1157,15 @@ export function autoCategorizeTransaction(tx, learningMap = new Map()) {
   const isOutflow = outAmount > 0 && inAmount === 0;
   const isInflow = inAmount > 0 && outAmount === 0;
 
-  // If already tagged with high confidence (e.g. Sales invoice payment or Transfer), verify direction safety
-  if (tx.suggestedCategory && (tx.suggestedCategory === "Revenue" || tx.suggestedCategory === "Transfer")) {
+  // If already tagged with high confidence (e.g. Sales invoice payment, Transfer, or explicit supplier refund), verify direction safety
+  if (
+    tx.suggestedCategory &&
+    (
+      tx.suggestedCategory === "Revenue" ||
+      tx.suggestedCategory === "Transfer" ||
+      (tx.suggestedCategory === "Outgoings" && (tx.sourceType === "xero_supplier_refund" || tx.sourceType === "qb_purchase_credit"))
+    )
+  ) {
     if (!(isOutflow && tx.suggestedCategory === "Revenue")) {
       return { category: tx.suggestedCategory, confidence: 1.0, reason: "GL Mapped" };
     }
@@ -1650,7 +1657,7 @@ export async function enrichUnreconciledItemPredictions({
         let totalScore = 0;
         for (const [cat, score] of matchedMap.entries()) {
           // Ensure direction compatibility (don't categorize an outflow as Revenue, or inflow as Salaries)
-          if (isInflow && !["Revenue", "Transfer", "Other"].includes(cat)) continue;
+          if (isInflow && !["Revenue", "Transfer", "Non-operating income", "Other"].includes(cat)) continue;
           if (isOutflow && cat === "Revenue") continue;
           totalScore += score;
           if (score > bestScore) {
@@ -1673,7 +1680,7 @@ export async function enrichUnreconciledItemPredictions({
     if (ruleOrWordPred.confidence >= 0.70) {
       const cat = ruleOrWordPred.category;
       if (
-        (!isInflow || ["Revenue", "Transfer", "Other"].includes(cat)) &&
+        (!isInflow || ["Revenue", "Transfer", "Non-operating income", "Other"].includes(cat)) &&
         !(isOutflow && cat === "Revenue")
       ) {
         return {

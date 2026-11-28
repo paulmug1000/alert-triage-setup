@@ -16516,6 +16516,7 @@ async function getBrokerExcelAccessToken_() {
 /**
  * ----------------------------------------------------------------
  * 7_COST_SYNC
+ * v3.60 (Preserve DA1-aware inflow/refund sign in syncExpenseTransactionBreakdownToClientSheet_ unreconciled items and skip unreconciled items during actuals/split deduplication)
  * v3.59 (Replace diffDays / 30.4375 rounding with computeInclusiveRetainerMonths_ and clamp retainerDay to month length in calculateProjectSplit_)
  * v3.58 (Preserve existing UNRECON-GAP ID, status, and future pay date in updateOutgoingsExpense_, roll overdue gap pay dates using active pay-run cutoff, and include Status tag to prevent 2-hour overdue-audit ping-pong)
  * v3.57 (Support [VarRetainer] monthly series: route through Project parent+overflow-child branch and auto-bump Col AH upward when real bills exceed forecast, formula-safe, never auto-lowering)
@@ -21147,24 +21148,40 @@ async function syncExpenseTransactionBreakdownToClientSheet_(isHeadless = false,
             if (sheet.getLastColumn() >= 92) {
               const lastR = Math.min(sheet.getLastRow(), 60);
               if (lastR >= 4) {
+                let isQbDa1 = false;
+                try {
+                  const da1Val = String(sheet.getRange(1, 105).getValue() || "").trim().toLowerCase();
+                  isQbDa1 = da1Val.includes("quick");
+                } catch (e) { }
+
                 const unreconRange = sheet.getRange(4, 82, lastR - 3, 11).getValues();
                 unreconRange.forEach(r => {
                   const dateVal = r[2]; // CF (Col 84)
                   const payee = String(r[3] || "").trim();
-                  const rawAmt = parseFloat(String(r[5] || "0").replace(/[£$€,\s]/g, "")) || 0;
-                  const amt = Math.abs(rawAmt);
+                  const amtStr = String(r[5] || "0").trim();
+                  const isParenNeg = /^\(.*\)$/.test(amtStr);
+                  let rawAmt = parseFloat(amtStr.replace(/[()£$€,\s]/g, "")) || 0;
+                  if (isParenNeg) rawAmt = -Math.abs(rawAmt);
+                  const absAmt = Math.abs(rawAmt);
                   const cat = String(r[9] || "").trim();
                   const vatApplies = String(r[10] || "").trim().toLowerCase() === "yes";
 
-                  if (amt > 0 && cat) {
+                  if (absAmt > 0 && cat) {
                     const cleanCat = cat.replace(/^\d+\s*[-–]\s*/, "").trim();
                     const normCat = cleanCat.toLowerCase();
 
                     // STRICT REQUIREMENT: Only accept unreconciled items whose category is in PLComp!
                     if (validCategoriesMap.has(normCat)) {
-                      const grossAmt = amt;
-                      const vatAmt = vatApplies ? Math.round(grossAmt * (20 / 120) * 100) / 100 : 0;
-                      const netAmt = Math.round((grossAmt - vatAmt) * 100) / 100;
+                      // Respect Recon Sheet DA1 sign convention (matching CP4 & DA3 formulas):
+                      // Xero: negative CI = outflow (+expense), positive CI = inflow/refund (-expense)
+                      // QuickBooks: positive CI = outflow (+expense), negative CI = inflow/refund (-expense)
+                      const isExpenseOutflow = isQbDa1 ? (rawAmt > 0) : (rawAmt < 0);
+                      const expSign = isExpenseOutflow ? 1 : -1;
+                      const absVat = vatApplies ? Math.round(absAmt * (20 / 120) * 100) / 100 : 0;
+                      const absNet = Math.round((absAmt - absVat) * 100) / 100;
+                      const grossAmt = Math.round(absAmt * expSign * 100) / 100;
+                      const vatAmt = Math.round(absVat * expSign * 100) / 100;
+                      const netAmt = Math.round(absNet * expSign * 100) / 100;
                       const desc = payee || "Unreconciled item";
 
                       let dStr = "";
@@ -21439,7 +21456,7 @@ async function syncExpenseTransactionBreakdownToClientSheet_(isHeadless = false,
         for (let bIdx = 0; bIdx < monthTxns.length; bIdx++) {
           if (matchedBillIndices.has(bIdx)) continue;
           const bill = monthTxns[bIdx];
-          if (bill.r === "P&L") continue;
+          if (bill.r === "P&L" || bill.u) continue;
           const bGross = Math.round((bill.g || 0) * 100) / 100;
           const bNet = Math.round((bill.n || 0) * 100) / 100;
           const bDescClean = String(bill.s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -21478,12 +21495,13 @@ async function syncExpenseTransactionBreakdownToClientSheet_(isHeadless = false,
         }
 
         // Multi-line split check: check if uGross matches the sum of 2 or more reconciled bill items from same date/vendor
-        if (!isAlreadyReconciledInActuals && uGross > 0) {
+        if (!isAlreadyReconciledInActuals && Math.abs(uGross) > 0) {
           const candidateBills = [];
           for (let bIdx = 0; bIdx < monthTxns.length; bIdx++) {
             if (matchedBillIndices.has(bIdx)) continue;
             const b = monthTxns[bIdx];
-            if (b.r === "P&L") continue;
+            if (b.r === "P&L" || b.u) continue;
+            if ((uGross > 0 && (b.g || 0) <= 0) || (uGross < 0 && (b.g || 0) >= 0)) continue;
             if (!matchesPayeeForSplit(b.s)) continue;
             const bDate = parseDateSafe_(b.d);
             const diffDays = (uDate && bDate) ? Math.abs(uDate.getTime() - bDate.getTime()) / (1000 * 60 * 60 * 24) : 0;

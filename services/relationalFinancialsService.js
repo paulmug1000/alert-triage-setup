@@ -30,6 +30,7 @@ import {
   buildPortalPayloadFromGrids,
   buildPortalPerformanceFromGrids,
 } from "./portalDataService.js";
+import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
 
 export const PHASE5_FINANCIAL_TABS = [
   "Calcs",
@@ -1395,30 +1396,35 @@ export async function verifyRelationalFinancialsParity({
   clientName = null,
   source = "auto",
   onlyFinancialsEnabled = false,
+  onlyActive = false,
 } = {}) {
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
 
   const schema = await checkPhase5FinancialsSchemaStatus();
   const cols = schema.schemaReady
-    ? "id, client_name, financials_mode, client_compute_mode, metadata"
-    : "id, client_name, metadata";
+    ? "id, client_name, status, financials_mode, client_compute_mode, metadata"
+    : "id, client_name, status, metadata";
   let query = supabase.from("clients").select(cols).order("client_name");
   if (clientName) query = query.eq("client_name", clientName);
   let { data: clients, error } = await query;
   if (error && String(error.message || "").includes("client_compute_mode")) {
     let fbQuery = supabase
       .from("clients")
-      .select(schema.schemaReady ? "id, client_name, financials_mode, metadata" : "id, client_name, metadata")
+      .select(schema.schemaReady ? "id, client_name, status, financials_mode, metadata" : "id, client_name, status, metadata")
       .order("client_name");
     if (clientName) fbQuery = fbQuery.eq("client_name", clientName);
     ({ data: clients, error } = await fbQuery);
   }
   if (error) throw new Error(`Failed loading clients: ${error.message}`);
 
-  const results = [];
-  for (const cl of clients || []) {
-    if (onlyFinancialsEnabled && cl.financials_mode !== "relational") continue;
+  const targetClients = (clients || []).filter((cl) => {
+    if (onlyActive && !clientName && !isActiveClientRow(cl)) return false;
+    if (onlyFinancialsEnabled && cl.financials_mode !== "relational") return false;
+    return true;
+  });
+
+  const results = await mapWithConcurrency(targetClients, 4, async (cl) => {
     try {
       const ctx = { clientId: cl.id, clientName: cl.client_name };
       const canUseDb =
@@ -1493,7 +1499,7 @@ export async function verifyRelationalFinancialsParity({
         }
       }
 
-      results.push({
+      return {
         clientName: cl.client_name,
         source: bundle?.source || "unknown",
         financialsMode: cl.financials_mode || "grid",
@@ -1507,18 +1513,18 @@ export async function verifyRelationalFinancialsParity({
         matched: totalMismatchCount === 0,
         sampleMismatches: sampleMismatches.slice(0, 10),
         error: null,
-      });
+      };
     } catch (err) {
-      results.push({
+      return {
         clientName: cl.client_name,
         source: "error",
         totalMismatchCount: 0,
         matched: false,
         sampleMismatches: [],
         error: err.message,
-      });
+      };
     }
-  }
+  });
 
   return {
     success: true,
@@ -1536,14 +1542,15 @@ export async function verifyRelationalFinancialsReadParity({
   clientName = null,
   source = "auto",
   onlyReadEnabled = false,
+  onlyActive = false,
 } = {}) {
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
 
   const schema = await checkPhase5FinancialsSchemaStatus();
   const cols = schema.schemaReady
-    ? "id, client_name, financials_mode, financials_read_mode, client_compute_mode, metadata"
-    : "id, client_name, metadata";
+    ? "id, client_name, status, financials_mode, financials_read_mode, client_compute_mode, metadata"
+    : "id, client_name, status, metadata";
   let query = supabase.from("clients").select(cols).order("client_name");
   if (clientName) query = query.eq("client_name", clientName);
   let { data: clients, error } = await query;
@@ -1552,8 +1559,8 @@ export async function verifyRelationalFinancialsReadParity({
       .from("clients")
       .select(
         schema.schemaReady
-          ? "id, client_name, financials_mode, financials_read_mode, metadata"
-          : "id, client_name, metadata"
+          ? "id, client_name, status, financials_mode, financials_read_mode, metadata"
+          : "id, client_name, status, metadata"
       )
       .order("client_name");
     if (clientName) fbQuery = fbQuery.eq("client_name", clientName);
@@ -1572,9 +1579,13 @@ export async function verifyRelationalFinancialsReadParity({
     { tab: "Calcs", range: "Calcs!A1:AZ37" },
   ];
 
-  const results = [];
-  for (const cl of clients || []) {
-    if (onlyReadEnabled && cl.financials_read_mode !== "relational") continue;
+  const targetClients = (clients || []).filter((cl) => {
+    if (onlyActive && !clientName && !isActiveClientRow(cl)) return false;
+    if (onlyReadEnabled && cl.financials_read_mode !== "relational") return false;
+    return true;
+  });
+
+  const results = await mapWithConcurrency(targetClients, 4, async (cl) => {
     try {
       const ctx = { clientId: cl.id, clientName: cl.client_name };
       const canUseDb =
@@ -1714,7 +1725,7 @@ export async function verifyRelationalFinancialsReadParity({
         }
       }
 
-      results.push({
+      return {
         clientName: cl.client_name,
         source: bundle?.source || "unknown",
         financialsMode: cl.financials_mode || "grid",
@@ -1726,18 +1737,18 @@ export async function verifyRelationalFinancialsReadParity({
         mismatchCount,
         sampleMismatches: sampleMismatches.slice(0, 10),
         error: null,
-      });
+      };
     } catch (err) {
-      results.push({
+      return {
         clientName: cl.client_name,
         source: "error",
         matched: false,
         mismatchCount: 0,
         sampleMismatches: [],
         error: err.message,
-      });
+      };
     }
-  }
+  });
 
   return {
     success: true,

@@ -39,7 +39,7 @@ import { redisClient } from "./redisClient.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { verifyRelationalJobsParity } from "./relationalJobsService.js";
 import { verifyRelationalInputsParity } from "./relationalInputsService.js";
-import { isJobCostingStyle, toSheetDateFormat } from "../utils/helpers.js";
+import { isJobCostingStyle, mapWithConcurrency, toSheetDateFormat } from "../utils/helpers.js";
 
 export const BRIDGE_BIDIRECTIONAL_TABS = [
   "Confirmed",
@@ -3390,16 +3390,17 @@ export async function runScheduledSheetBridgeSweep() {
     return { checked: 0, synced: 0 };
   }
 
-  let synced = 0;
   const errors = [];
-  for (const c of activeBridgeClients) {
+  const outcomes = await mapWithConcurrency(activeBridgeClients, 3, async (c) => {
     try {
       const res = await checkAndSyncClientSheetBridge(c.client_name, { direction: "both" });
-      if (res?.inboundChanged || res?.outboundChanged) synced++;
+      return Boolean(res?.inboundChanged || res?.outboundChanged);
     } catch (err) {
       errors.push({ clientName: c.client_name, error: err.message });
+      return false;
     }
-  }
+  });
+  const synced = outcomes.filter(Boolean).length;
 
   return {
     checked: activeBridgeClients.length,

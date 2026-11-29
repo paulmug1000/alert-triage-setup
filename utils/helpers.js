@@ -3908,6 +3908,46 @@ export function isContiguousJobChildRow({
   return rRev === "" && rDc === "" && rStart === "" && rechEmptyOrZero;
 }
 
+/**
+ * Determine whether a `clients` table row represents an active (non-archived, non-inactive, non-suspended) tenant.
+ * Respects `metadata.statusOverride` and treats empty/missing status as `"live"` to match existing parity checks.
+ * @param {object} clientRow
+ * @returns {boolean}
+ */
+export function isActiveClientRow(clientRow) {
+  const effStatus = String(clientRow?.metadata?.statusOverride || clientRow?.status || "live")
+    .trim()
+    .toLowerCase();
+  return !["inactive", "archived", "suspended"].includes(effStatus);
+}
+
+/**
+ * Execute an async mapper over `items` with bounded concurrency, preserving index order.
+ * @template T, R
+ * @param {T[]} items
+ * @param {number} concurrency
+ * @param {(item: T, index: number) => Promise<R>} fn
+ * @returns {Promise<R[]>}
+ */
+export async function mapWithConcurrency(items, concurrency, fn) {
+  const list = Array.isArray(items) ? items : [];
+  if (list.length === 0) return [];
+  const workerCount = Math.max(1, Math.min(Number(concurrency) || 1, list.length));
+  const results = new Array(list.length);
+  let nextIndex = 0;
+
+  async function worker() {
+    while (true) {
+      const idx = nextIndex++;
+      if (idx >= list.length) return;
+      results[idx] = await fn(list[idx], idx);
+    }
+  }
+
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return results;
+}
+
 
 
 

@@ -33,6 +33,7 @@ import {
   evaluateTimeComp,
   compactGrid2D,
 } from "./gasRuntime/masterFormulaEngine.js";
+import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
 
 export const PHASE4_RAW_INGESTION_TABS = [
   "InvFromApp",
@@ -2372,30 +2373,34 @@ export async function verifyRelationalMasterParity({
   clientName = null,
   source = "auto",
   onlyIngestionEnabled = false,
+  onlyActive = false,
 } = {}) {
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
 
   const schema = await checkPhase4MasterSchemaStatus();
   const cols = schema.schemaReady
-    ? "id, client_name, master_ingestion_mode, connector_pull_mode, metadata"
-    : "id, client_name, metadata";
+    ? "id, client_name, status, master_ingestion_mode, connector_pull_mode, metadata"
+    : "id, client_name, status, metadata";
   let query = supabase.from("clients").select(cols).order("client_name");
   if (clientName) query = query.eq("client_name", clientName);
   let { data: clients, error } = await query;
   if (error && /connector_pull_mode|42703/i.test(String(error.message || ""))) {
     let fb = supabase
       .from("clients")
-      .select(schema.schemaReady ? "id, client_name, master_ingestion_mode, metadata" : "id, client_name, metadata")
+      .select(schema.schemaReady ? "id, client_name, status, master_ingestion_mode, metadata" : "id, client_name, status, metadata")
       .order("client_name");
     if (clientName) fb = fb.eq("client_name", clientName);
     ({ data: clients, error } = await fb);
   }
   if (error) throw new Error(`Failed loading clients: ${error.message}`);
 
-  const results = [];
-  for (const cl of clients || []) {
-    if (onlyIngestionEnabled && cl.master_ingestion_mode !== "relational") continue;
+  const targetClients = (clients || []).filter((cl) => {
+    if (onlyActive && !clientName && !isActiveClientRow(cl)) return false;
+    if (onlyIngestionEnabled && cl.master_ingestion_mode !== "relational") return false;
+    return true;
+  });
+  const results = await mapWithConcurrency(targetClients, 4, async (cl) => {
     try {
       const ctx = { clientId: cl.id, clientName: cl.client_name };
       const connMode = String(cl.connector_pull_mode || cl.metadata?.connector_pull_mode || "grid_gas").toLowerCase();
@@ -2440,7 +2445,7 @@ export async function verifyRelationalMasterParity({
         if (sampleMismatches.length < 10) sampleMismatches.push(...diffs);
       }
 
-      results.push({
+      return {
         clientName: cl.client_name,
         source: bundle.source,
         masterIngestionMode: cl.master_ingestion_mode || "grid",
@@ -2453,18 +2458,18 @@ export async function verifyRelationalMasterParity({
         matched: totalMismatchCount === 0,
         sampleMismatches: sampleMismatches.slice(0, 10),
         error: null,
-      });
+      };
     } catch (err) {
-      results.push({
+      return {
         clientName: cl.client_name,
         source: "error",
         totalMismatchCount: 0,
         matched: false,
         sampleMismatches: [],
         error: err.message,
-      });
+      };
     }
-  }
+  });
 
   return {
     success: true,
@@ -2482,14 +2487,15 @@ export async function verifyRelationalMasterReadParity({
   clientName = null,
   source = "auto",
   onlyReadEnabled = false,
+  onlyActive = false,
 } = {}) {
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
 
   const schema = await checkPhase4MasterSchemaStatus();
   const cols = schema.schemaReady
-    ? "id, client_name, master_ingestion_mode, master_read_mode, master_compute_mode, recon_sheet_id, metadata"
-    : "id, client_name, recon_sheet_id, metadata";
+    ? "id, client_name, status, master_ingestion_mode, master_read_mode, master_compute_mode, recon_sheet_id, metadata"
+    : "id, client_name, status, recon_sheet_id, metadata";
   let query = supabase.from("clients").select(cols).order("client_name");
   if (clientName) query = query.eq("client_name", clientName);
   let { data: clients, error } = await query;
@@ -2498,8 +2504,8 @@ export async function verifyRelationalMasterReadParity({
       .from("clients")
       .select(
         schema.schemaReady
-          ? "id, client_name, master_ingestion_mode, master_read_mode, recon_sheet_id, metadata"
-          : "id, client_name, recon_sheet_id, metadata"
+          ? "id, client_name, status, master_ingestion_mode, master_read_mode, recon_sheet_id, metadata"
+          : "id, client_name, status, recon_sheet_id, metadata"
       )
       .order("client_name");
     if (clientName) fbQuery = fbQuery.eq("client_name", clientName);
@@ -2508,10 +2514,13 @@ export async function verifyRelationalMasterReadParity({
   if (error) throw new Error(`Failed loading clients: ${error.message}`);
 
   const READ_PARITY_TABS = ["InvComp", "DirComp", "PLComp", "CRMList", "CRMComp", "TimeComp"];
-  const results = [];
+  const targetClients = (clients || []).filter((cl) => {
+    if (onlyActive && !clientName && !isActiveClientRow(cl)) return false;
+    if (onlyReadEnabled && cl.master_read_mode !== "relational") return false;
+    return true;
+  });
 
-  for (const cl of clients || []) {
-    if (onlyReadEnabled && cl.master_read_mode !== "relational") continue;
+  const results = await mapWithConcurrency(targetClients, 4, async (cl) => {
     try {
       const masterComputeMode = String(cl.master_compute_mode || cl.metadata?.master_compute_mode || "grid_gas");
       const ctx = {
@@ -2580,7 +2589,7 @@ export async function verifyRelationalMasterReadParity({
         if (sampleMismatches.length < 10) sampleMismatches.push(...diffs);
       }
 
-      results.push({
+      return {
         clientName: cl.client_name,
         source: bundle.source,
         masterIngestionMode: cl.master_ingestion_mode || "grid",
@@ -2589,18 +2598,18 @@ export async function verifyRelationalMasterReadParity({
         mismatchCount,
         sampleMismatches: sampleMismatches.slice(0, 10),
         error: null,
-      });
+      };
     } catch (err) {
-      results.push({
+      return {
         clientName: cl.client_name,
         source: "error",
         matched: false,
         mismatchCount: 0,
         sampleMismatches: [],
         error: err.message,
-      });
+      };
     }
-  }
+  });
 
   return {
     success: true,

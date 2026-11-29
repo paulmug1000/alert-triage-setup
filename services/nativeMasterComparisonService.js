@@ -17,6 +17,7 @@
  */
 
 import { getSupabaseAdmin } from "./supabaseClient.js";
+import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
 import {
   resolveSupabaseSheetContext,
   invalidateMasterEngineCache,
@@ -1213,23 +1214,29 @@ export async function verifyNativeMasterComparisonParity({
   source = "auto",
   onlyActiveOrShadow = false,
   compareFrozenGrids = false,
+  onlyActive = false,
 } = {}) {
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
 
   const schema = await checkPhase6NativeComputeSchemaStatus();
   const cols = schema.schemaReady
-    ? "id, client_name, master_compute_mode, recon_sheet_id, metadata"
-    : "id, client_name, recon_sheet_id, metadata";
+    ? "id, client_name, status, master_compute_mode, recon_sheet_id, metadata"
+    : "id, client_name, status, recon_sheet_id, metadata";
   let query = supabase.from("clients").select(cols).order("client_name");
   if (clientName) query = query.eq("client_name", clientName);
   const { data: clients, error } = await query;
   if (error) throw new Error(`Failed loading clients: ${error.message}`);
 
-  const results = [];
-  for (const cl of clients || []) {
+  const targetClients = (clients || []).filter((cl) => {
+    if (onlyActive && !clientName && !isActiveClientRow(cl)) return false;
     const mode = cl.master_compute_mode || "grid_gas";
-    if (onlyActiveOrShadow && mode !== "native" && mode !== "shadow") continue;
+    if (onlyActiveOrShadow && mode !== "native" && mode !== "shadow") return false;
+    return true;
+  });
+
+  const results = await mapWithConcurrency(targetClients, 4, async (cl) => {
+    const mode = cl.master_compute_mode || "grid_gas";
 
     try {
       const ctx = {
@@ -1306,7 +1313,7 @@ export async function verifyNativeMasterComparisonParity({
         }
       }
 
-      results.push({
+      return {
         clientName: cl.client_name,
         source: effectiveSource,
         masterComputeMode: mode,
@@ -1317,9 +1324,9 @@ export async function verifyNativeMasterComparisonParity({
         matched: totalMismatchCount === 0,
         sampleMismatches: sampleMismatches.slice(0, 10),
         error: null,
-      });
+      };
     } catch (err) {
-      results.push({
+      return {
         clientName: cl.client_name,
         source: "error",
         masterComputeMode: mode,
@@ -1327,9 +1334,9 @@ export async function verifyNativeMasterComparisonParity({
         matched: false,
         sampleMismatches: [],
         error: err.message,
-      });
+      };
     }
-  }
+  });
 
   return {
     success: true,

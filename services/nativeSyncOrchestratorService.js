@@ -20,6 +20,7 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
 import {
   resolveSupabaseSheetContext,
   invalidateMasterEngineCache,
@@ -829,6 +830,7 @@ function compareGridsSampled_(tabName, gridA = [], gridB = [], maxMismatches = 5
 export async function verifyNativeSyncStateParity({
   clientName = null,
   onlyActiveOrShadow = false,
+  onlyActive = false,
 } = {}) {
   const checkedAt = new Date().toISOString();
   const schema = await checkPhase6NativeSyncSchemaStatus();
@@ -846,19 +848,19 @@ export async function verifyNativeSyncStateParity({
   const supabase = getSupabaseAdmin();
   let query = supabase
     .from("clients")
-    .select("id, client_name, sync_orchestrator_mode, metadata")
+    .select("id, client_name, status, sync_orchestrator_mode, metadata")
     .order("client_name", { ascending: true });
   if (clientName) query = query.eq("client_name", clientName);
   const { data: clients, error } = await query;
   if (error) throw new Error(`verifyNativeSyncStateParity query failed: ${error.message}`);
 
   const targets = (clients || []).filter((c) => {
+    if (onlyActive && !clientName && !isActiveClientRow(c)) return false;
     const m = String(c.sync_orchestrator_mode || c.metadata?.sync_orchestrator_mode || "grid_gas").toLowerCase();
     return !onlyActiveOrShadow || m === "shadow" || m === "native";
   });
 
-  const results = [];
-  for (const c of targets) {
+  const results = await mapWithConcurrency(targets, 4, async (c) => {
     const mode = String(c.sync_orchestrator_mode || c.metadata?.sync_orchestrator_mode || "grid_gas").toLowerCase();
     try {
       const ctx = await resolveSupabaseSheetContext({ clientName: c.client_name });
@@ -873,7 +875,7 @@ export async function verifyNativeSyncStateParity({
         .maybeSingle();
 
       if (!cfg) {
-        results.push({
+        return {
           clientName: c.client_name,
           mode,
           matched: false,
@@ -881,8 +883,7 @@ export async function verifyNativeSyncStateParity({
           sampleMismatches: [
             { tab: "pulse_master_sync_configs", cell: "row", rowLabel: "Missing config", colLabel: "6D", sheetValue: "exists", supabaseValue: "missing" },
           ],
-        });
-        continue;
+        };
       }
 
       const mismatches = [];
@@ -967,23 +968,23 @@ export async function verifyNativeSyncStateParity({
         }
       }
 
-      results.push({
+      return {
         clientName: c.client_name,
         mode,
         matched: mismatches.length === 0,
         mismatchCount: mismatches.length,
         sampleMismatches: mismatches.slice(0, 8),
-      });
+      };
     } catch (err) {
-      results.push({
+      return {
         clientName: c.client_name,
         mode,
         matched: false,
         mismatchCount: 1,
         error: err.message,
-      });
+      };
     }
-  }
+  });
 
   return {
     checkedAt,

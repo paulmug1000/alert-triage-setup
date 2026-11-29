@@ -5,7 +5,7 @@ import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClien
 import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "./supabaseClient.js";
 import { redisClient } from "./redisClient.js";
 const PRECOMPUTED_KEY = "triage_precomputed";
-import { matchesClientName, stripRowInfo, ADMIN_ONLY_ALERT_TYPES, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
+import { isActiveClientRow, matchesClientName, stripRowInfo, ADMIN_ONLY_ALERT_TYPES, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getOpenClientNotesForDigest } from "./pulseNotesService.js";
 import { verifyBridgedClientsParity } from "./clientSheetBridgeService.js";
@@ -1115,10 +1115,7 @@ async function runFullActiveClientsParityCheck_() {
     checkPhase6NativeSyncSchemaStatus().catch(() => ({ schemaReady: false })),
   ]);
 
-  const activeClients = (clientsRes?.data || []).filter((c) => {
-    const effStatus = String(c?.metadata?.statusOverride || c?.status || "live").trim().toLowerCase();
-    return Boolean(c?.client_name) && !["inactive", "archived", "suspended"].includes(effStatus);
-  });
+  const activeClients = (clientsRes?.data || []).filter((c) => Boolean(c?.client_name) && isActiveClientRow(c));
   const hasUnretiredClients = activeClients.some((c) => !c.grid_storage_retired);
 
   const phase4Ready = Boolean(phase4Schema?.schemaReady);
@@ -1140,60 +1137,60 @@ async function runFullActiveClientsParityCheck_() {
       })
     ),
     hasUnretiredClients
-      ? runSuiteSafe_("Jobs DB", suiteFailures, () => verifyRelationalJobsParity({ source: "db" }))
+      ? runSuiteSafe_("Jobs DB", suiteFailures, () => verifyRelationalJobsParity({ source: "db", onlyActive: true }))
       : noopSuite,
     hasUnretiredClients
-      ? runSuiteSafe_("Inputs DB", suiteFailures, () => verifyRelationalInputsParity({ source: "db" }))
+      ? runSuiteSafe_("Inputs DB", suiteFailures, () => verifyRelationalInputsParity({ source: "db", onlyActive: true }))
       : noopSuite,
     hasUnretiredClients
-      ? runSuiteSafe_("Jobs API read", suiteFailures, () => verifyRelationalJobsReadParity())
+      ? runSuiteSafe_("Jobs API read", suiteFailures, () => verifyRelationalJobsReadParity({ onlyActive: true }))
       : noopSuite,
     hasUnretiredClients
-      ? runSuiteSafe_("Inputs API read", suiteFailures, () => verifyRelationalInputsReadParity())
+      ? runSuiteSafe_("Inputs API read", suiteFailures, () => verifyRelationalInputsReadParity({ onlyActive: true }))
       : noopSuite,
     phase4Ready
       ? runSuiteSafe_("Master DB", suiteFailures, () =>
-        verifyRelationalMasterParity({ source: "db", onlyIngestionEnabled: true })
+        verifyRelationalMasterParity({ source: "db", onlyIngestionEnabled: true, onlyActive: true })
       )
       : noopSuite,
     hasUnretiredClients && phase4Ready
       ? runSuiteSafe_("Master SQL read", suiteFailures, () =>
-        verifyRelationalMasterReadParity({ source: "db", onlyReadEnabled: true })
+        verifyRelationalMasterReadParity({ source: "db", onlyReadEnabled: true, onlyActive: true })
       )
       : noopSuite,
     phase4ReconReady
       ? runSuiteSafe_("Recon DB", suiteFailures, () =>
-        verifyRelationalReconParity({ source: "db", onlyReconEnabled: true })
+        verifyRelationalReconParity({ source: "db", onlyReconEnabled: true, onlyActive: true })
       )
       : noopSuite,
     hasUnretiredClients && phase4ReconReady
       ? runSuiteSafe_("Recon SQL read", suiteFailures, () =>
-        verifyRelationalReconReadParity({ source: "db", onlyReadEnabled: true })
+        verifyRelationalReconReadParity({ source: "db", onlyReadEnabled: true, onlyActive: true })
       )
       : noopSuite,
     hasUnretiredClients && phase5FinReady
       ? runSuiteSafe_("Financials DB", suiteFailures, () =>
-        verifyRelationalFinancialsParity({ source: "db", onlyFinancialsEnabled: true })
+        verifyRelationalFinancialsParity({ source: "db", onlyFinancialsEnabled: true, onlyActive: true })
       )
       : noopSuite,
     hasUnretiredClients && phase5FinReady
       ? runSuiteSafe_("Financials SQL read", suiteFailures, () =>
-        verifyRelationalFinancialsReadParity({ source: "db", onlyReadEnabled: true })
+        verifyRelationalFinancialsReadParity({ source: "db", onlyReadEnabled: true, onlyActive: true })
       )
       : noopSuite,
     phase6Ready
       ? runSuiteSafe_("Native master comp", suiteFailures, () =>
-        verifyNativeMasterComparisonParity({ source: "db", onlyActiveOrShadow: true })
+        verifyNativeMasterComparisonParity({ source: "db", onlyActiveOrShadow: true, onlyActive: true })
       )
       : noopSuite,
     phase6cReady
       ? runSuiteSafe_("Native connectors", suiteFailures, () =>
-        verifyNativeConnectorsStateParity({ onlyActiveOrShadow: true })
+        verifyNativeConnectorsStateParity({ onlyActiveOrShadow: true, onlyActive: true })
       )
       : noopSuite,
     phase6dReady
       ? runSuiteSafe_("Native sync & logs", suiteFailures, () =>
-        verifyNativeSyncStateParity({ onlyActiveOrShadow: true })
+        verifyNativeSyncStateParity({ onlyActiveOrShadow: true, onlyActive: true })
       )
       : noopSuite,
     phase6Ready
@@ -1646,6 +1643,39 @@ function buildParityAlertHtml_({ flaggedClients, checkedAt, clientsChecked, appU
     </div>`;
 }
 
+export const PARITY_MONITOR_TELEMETRY_KEY = "parity_monitor_telemetry";
+
+/**
+ * Best-effort persistence of parity monitor attempt/duration/error telemetry in a dedicated
+ * `system_config` key (never touching `client_parity_monitor_state.lastCheckedAt` on failure).
+ */
+export async function recordParityMonitorTelemetry_(sb, patch = {}) {
+  if (!sb) return null;
+  try {
+    const { data: existingRow } = await sb
+      .from("system_config")
+      .select("value")
+      .eq("key", PARITY_MONITOR_TELEMETRY_KEY)
+      .maybeSingle();
+    const prev = existingRow?.value && typeof existingRow.value === "object" ? existingRow.value : {};
+    const nextValue = {
+      ...prev,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    };
+    await sb.from("system_config").upsert({
+      key: PARITY_MONITOR_TELEMETRY_KEY,
+      value: nextValue,
+      description: "Hourly parity monitor run attempt, completion, duration, and error telemetry",
+      updated_by: "System (Cron)",
+    });
+    return nextValue;
+  } catch (err) {
+    console.warn("[recordParityMonitorTelemetry_] Non-fatal telemetry write failed:", err?.message || err);
+    return null;
+  }
+}
+
 /**
  * Runs the hourly Dashboard + Year0Data + Cashflow + Relational DB/API read parity check across all active clients
  * (both live Google Sheet bridge and pure-Supabase tenants) and emails Paul once per new disparity fingerprint.
@@ -1656,38 +1686,65 @@ export async function checkAndNotifyClientParity({
   parityReportOverride = null,
   resetBaselines = false,
   persistState = null,
+  persistTelemetry = null,
+  triggerSource = "cron",
 } = {}) {
   const sb = getSupabaseAdmin();
-  const report = parityReportOverride || await runFullActiveClientsParityCheck_();
+  const shouldPersistState = persistState !== null ? Boolean(persistState) : !dryRunEmail;
+  const shouldPersistTelemetry = persistTelemetry !== null ? Boolean(persistTelemetry) : shouldPersistState;
+  const attemptStartMs = Date.now();
+  const attemptStartedAt = new Date(attemptStartMs).toISOString();
 
-  const nowIso = report?.checkedAt || new Date().toISOString();
-  let prevState = { clients: {}, transientErrors: {}, baselines: {} };
-  if (sb) {
-    try {
-      const { data: cfgRow } = await sb
-        .from("system_config")
-        .select("value")
-        .eq("key", "client_parity_monitor_state")
-        .maybeSingle();
-      if (cfgRow?.value && typeof cfgRow.value === "object") {
-        prevState = {
-          ...cfgRow.value,
-          clients: { ...(cfgRow.value.clients || {}) },
-          transientErrors: { ...(cfgRow.value.transientErrors || {}) },
-          baselines: { ...(cfgRow.value.baselines || {}) },
-        };
-      }
-    } catch (err) {
-      console.warn("[checkAndNotifyClientParity] Failed reading state:", err.message);
-    }
+  if (sb && shouldPersistTelemetry) {
+    await recordParityMonitorTelemetry_(sb, {
+      lastAttemptStartedAt: attemptStartedAt,
+      lastStatus: "running",
+      lastError: null,
+      triggerSource,
+    });
   }
 
-  const nextClients = { ...(prevState.clients || {}) };
-  const nextTransientErrors = { ...(prevState.transientErrors || {}) };
-  const nextBaselines = { ...(prevState.baselines || {}) };
-  const newlyFlagged = [];
+  let report;
+  let prevState = { clients: {}, transientErrors: {}, baselines: {} };
+  let evalResults = [];
+  let finalMatchedClientsCount = 0;
+  let finalMismatchClientsCount = 0;
+  let finalErrorClientsCount = 0;
+  let newlyFlagged = [];
+  let nowIso = attemptStartedAt;
+  let emailed = false;
+  let emailSubject = "";
+  let emailHtml = "";
+  let emailText = "";
 
-  const evalResults = [];
+  try {
+    report = parityReportOverride || await runFullActiveClientsParityCheck_();
+    nowIso = report?.checkedAt || new Date().toISOString();
+    if (sb) {
+      try {
+        const { data: cfgRow } = await sb
+          .from("system_config")
+          .select("value")
+          .eq("key", "client_parity_monitor_state")
+          .maybeSingle();
+        if (cfgRow?.value && typeof cfgRow.value === "object") {
+          prevState = {
+            ...cfgRow.value,
+            clients: { ...(cfgRow.value.clients || {}) },
+            transientErrors: { ...(cfgRow.value.transientErrors || {}) },
+            baselines: { ...(cfgRow.value.baselines || {}) },
+          };
+        }
+      } catch (err) {
+        console.warn("[checkAndNotifyClientParity] Failed reading state:", err.message);
+      }
+    }
+
+    const nextClients = { ...(prevState.clients || {}) };
+    const nextTransientErrors = { ...(prevState.transientErrors || {}) };
+    const nextBaselines = { ...(prevState.baselines || {}) };
+    newlyFlagged = [];
+    evalResults = [];
   for (const row of report?.results || []) {
     const name = row?.clientName;
     if (!name) continue;
@@ -1804,88 +1861,111 @@ export async function checkAndNotifyClientParity({
     delete nextClients["System (platform health)"];
   }
 
-  const finalErrorClientsCount = evalResults.filter((r) => Boolean(r.error || r.lastError)).length;
-  const finalMismatchClientsCount = evalResults.filter((r) => !r.error && (r.totalMismatchCount || 0) > 0).length;
-  const finalMatchedClientsCount = evalResults.filter((r) => !r.error && !r.lastError && (r.totalMismatchCount || 0) === 0).length;
+    finalErrorClientsCount = evalResults.filter((r) => Boolean(r.error || r.lastError)).length;
+    finalMismatchClientsCount = evalResults.filter((r) => !r.error && (r.totalMismatchCount || 0) > 0).length;
+    finalMatchedClientsCount = evalResults.filter((r) => !r.error && !r.lastError && (r.totalMismatchCount || 0) === 0).length;
 
-  const shouldPersistState = persistState !== null ? Boolean(persistState) : !dryRunEmail;
-  if (sb && shouldPersistState) {
-    try {
-      await sb.from("system_config").upsert({
-        key: "client_parity_monitor_state",
-        value: {
-          lastCheckedAt: nowIso,
-          clientsChecked: evalResults.length,
-          matchedClientsCount: finalMatchedClientsCount,
-          mismatchClientsCount: finalMismatchClientsCount,
-          clients: nextClients,
-          transientErrors: nextTransientErrors,
-          baselines: nextBaselines,
-        },
-        description: "Hourly Dashboard, Cashflow, and zero-grid health/parity monitor state",
-        updated_by: "System (Cron)",
-      });
-    } catch (err) {
-      console.warn("[checkAndNotifyClientParity] Failed persisting state:", err.message);
+    if (sb && shouldPersistState) {
+      try {
+        await sb.from("system_config").upsert({
+          key: "client_parity_monitor_state",
+          value: {
+            lastCheckedAt: nowIso,
+            clientsChecked: evalResults.length,
+            matchedClientsCount: finalMatchedClientsCount,
+            mismatchClientsCount: finalMismatchClientsCount,
+            clients: nextClients,
+            transientErrors: nextTransientErrors,
+            baselines: nextBaselines,
+          },
+          description: "Hourly Dashboard, Cashflow, and zero-grid health/parity monitor state",
+          updated_by: "System (Cron)",
+        });
+      } catch (err) {
+        console.warn("[checkAndNotifyClientParity] Failed persisting state:", err.message);
+      }
     }
-  }
 
-  let emailed = false;
-  let emailSubject = "";
-  let emailHtml = "";
-  let emailText = "";
+    if (newlyFlagged.length > 0) {
+      const emailUser = process.env.PMA_EMAIL_USER || "pulse@pulsedashboard.co.uk";
+      const emailPass = process.env.PMA_EMAIL_APP_PASSWORD;
+      const appUrl = process.env.APP_BASE_URL || "https://app.pulsedashboard.co.uk";
+      const recipient = recipientOverride || process.env.DAILY_ALERTS_RECIPIENT || "paul@gothrive.uk";
 
-  if (newlyFlagged.length > 0) {
-    const emailUser = process.env.PMA_EMAIL_USER || "pulse@pulsedashboard.co.uk";
-    const emailPass = process.env.PMA_EMAIL_APP_PASSWORD;
-    const appUrl = process.env.APP_BASE_URL || "https://app.pulsedashboard.co.uk";
-    const recipient = recipientOverride || process.env.DAILY_ALERTS_RECIPIENT || "paul@gothrive.uk";
-
-    emailSubject = `Pulse parity check: disparities detected (${newlyFlagged.length} client${newlyFlagged.length === 1 ? "" : "s"})`;
-    emailHtml = buildParityAlertHtml_({
-      flaggedClients: newlyFlagged,
-      checkedAt: nowIso,
-      clientsChecked: report?.clientsChecked || 0,
-      appUrl,
-    });
-    emailText =
-      `Pulse parity check scanned ${report?.clientsChecked || 0} client(s) at ${nowIso} and detected disparities on ${newlyFlagged.length} client(s):\n\n` +
-      newlyFlagged
-        .map((c) => {
-          const header = `${c.clientName} (Dashboard: ${c.dashboardMismatchCount || 0}, Cashflow: ${c.cashMismatchCount || 0}, Relational: ${c.relationalMismatchCount || 0}${c.error ? `, Error: ${c.error}` : ""})`;
-          const lines = (c.sampleMismatches || [])
-            .slice(0, 10)
-            .map((m) => `  - ${m.tab} | ${m.rowLabel || m.cell} | ${m.colLabel || m.cell}: Expected=${m.sheetValue} vs Actual=${m.supabaseValue}`);
-          return [header, ...lines].join("\n");
-        })
-        .join("\n\n") +
-      `\n\nOpen Pulse Management Area: ${appUrl}/pma`;
-
-    if (!dryRunEmail && emailPass) {
-      const transporter = nodemailer.createTransport({
-        host: "smtp.gmail.com",
-        port: 465,
-        secure: true,
-        auth: { user: emailUser, pass: emailPass },
+      emailSubject = `Pulse parity check: disparities detected (${newlyFlagged.length} client${newlyFlagged.length === 1 ? "" : "s"})`;
+      emailHtml = buildParityAlertHtml_({
+        flaggedClients: newlyFlagged,
+        checkedAt: nowIso,
+        clientsChecked: report?.clientsChecked || 0,
+        appUrl,
       });
-      await transporter.sendMail({
-        from: `"Pulse" <${emailUser}>`,
-        to: recipient,
-        subject: emailSubject,
-        text: emailText,
-        html: emailHtml,
-      });
-      emailed = true;
-      console.log(`CRON: Sent parity alert "${emailSubject}" to ${recipient}`);
-      const sheets = await getSheetsClient().catch(() => null);
-      const acId = getCanonicalAcSheetId();
-      await logPmaActivity(sheets, {
-        automationCommanderSheetId: acId,
-        user: "Pulse System",
-        action: "Parity Disparity Alert Sent",
-        summary: `${emailSubject}: ${newlyFlagged.map((c) => c.clientName).join(", ")}`,
-      }).catch(() => { });
+      emailText =
+        `Pulse parity check scanned ${report?.clientsChecked || 0} client(s) at ${nowIso} and detected disparities on ${newlyFlagged.length} client(s):\n\n` +
+        newlyFlagged
+          .map((c) => {
+            const header = `${c.clientName} (Dashboard: ${c.dashboardMismatchCount || 0}, Cashflow: ${c.cashMismatchCount || 0}, Relational: ${c.relationalMismatchCount || 0}${c.error ? `, Error: ${c.error}` : ""})`;
+            const lines = (c.sampleMismatches || [])
+              .slice(0, 10)
+              .map((m) => `  - ${m.tab} | ${m.rowLabel || m.cell} | ${m.colLabel || m.cell}: Expected=${m.sheetValue} vs Actual=${m.supabaseValue}`);
+            return [header, ...lines].join("\n");
+          })
+          .join("\n\n") +
+        `\n\nOpen Pulse Management Area: ${appUrl}/pma`;
+
+      if (!dryRunEmail && emailPass) {
+        const transporter = nodemailer.createTransport({
+          host: "smtp.gmail.com",
+          port: 465,
+          secure: true,
+          auth: { user: emailUser, pass: emailPass },
+        });
+        await transporter.sendMail({
+          from: `"Pulse" <${emailUser}>`,
+          to: recipient,
+          subject: emailSubject,
+          text: emailText,
+          html: emailHtml,
+        });
+        emailed = true;
+        console.log(`CRON: Sent parity alert "${emailSubject}" to ${recipient}`);
+        const sheets = await getSheetsClient().catch(() => null);
+        const acId = getCanonicalAcSheetId();
+        await logPmaActivity(sheets, {
+          automationCommanderSheetId: acId,
+          user: "Pulse System",
+          action: "Parity Disparity Alert Sent",
+          summary: `${emailSubject}: ${newlyFlagged.map((c) => c.clientName).join(", ")}`,
+        }).catch(() => { });
+      }
     }
+
+    if (sb && shouldPersistTelemetry) {
+      await recordParityMonitorTelemetry_(sb, {
+        lastAttemptStartedAt: attemptStartedAt,
+        lastStatus: "success",
+        lastCompletedAt: new Date().toISOString(),
+        lastSuccessAt: nowIso,
+        lastDurationMs: Date.now() - attemptStartMs,
+        lastError: null,
+        clientsChecked: evalResults.length,
+        matchedClientsCount: finalMatchedClientsCount,
+        mismatchClientsCount: finalMismatchClientsCount,
+        errorClientsCount: finalErrorClientsCount,
+        triggerSource,
+      });
+    }
+  } catch (err) {
+    if (sb && shouldPersistTelemetry) {
+      await recordParityMonitorTelemetry_(sb, {
+        lastAttemptStartedAt: attemptStartedAt,
+        lastStatus: "error",
+        lastCompletedAt: new Date().toISOString(),
+        lastDurationMs: Date.now() - attemptStartMs,
+        lastError: String(err?.message || err).slice(0, 500),
+        triggerSource,
+      });
+    }
+    throw err;
   }
 
   return {

@@ -21,6 +21,7 @@ import {
 import { compactGrid2D } from "./gasRuntime/masterFormulaEngine.js";
 import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
 import { tokenizeText, VALID_RECON_CATEGORIES } from "./bankTransactionsService.js";
+import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
 
 export const RECON_CONFIG_TABS = ["PLAdds", "Data", "KeyInfo", "Template"];
 
@@ -1708,30 +1709,35 @@ export async function verifyRelationalReconParity({
   clientName = null,
   source = "auto",
   onlyReconEnabled = false,
+  onlyActive = false,
 } = {}) {
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
 
   const schema = await checkPhase4ReconSchemaStatus();
   const cols = schema.schemaReady
-    ? "id, client_name, recon_mode, sync_orchestrator_mode, metadata"
-    : "id, client_name, metadata";
+    ? "id, client_name, status, recon_mode, sync_orchestrator_mode, metadata"
+    : "id, client_name, status, metadata";
   let query = supabase.from("clients").select(cols).order("client_name");
   if (clientName) query = query.eq("client_name", clientName);
   let { data: clients, error } = await query;
   if (error && /sync_orchestrator_mode|42703/i.test(String(error.message || ""))) {
     let fb = supabase
       .from("clients")
-      .select(schema.schemaReady ? "id, client_name, recon_mode, metadata" : "id, client_name, metadata")
+      .select(schema.schemaReady ? "id, client_name, status, recon_mode, metadata" : "id, client_name, status, metadata")
       .order("client_name");
     if (clientName) fb = fb.eq("client_name", clientName);
     ({ data: clients, error } = await fb);
   }
   if (error) throw new Error(`Failed loading clients: ${error.message}`);
 
-  const results = [];
-  for (const cl of clients || []) {
-    if (onlyReconEnabled && cl.recon_mode !== "relational") continue;
+  const targetClients = (clients || []).filter((cl) => {
+    if (onlyActive && !clientName && !isActiveClientRow(cl)) return false;
+    if (onlyReconEnabled && cl.recon_mode !== "relational") return false;
+    return true;
+  });
+
+  const results = await mapWithConcurrency(targetClients, 4, async (cl) => {
     try {
       const ctx = { clientId: cl.id, clientName: cl.client_name };
       const syncMode = String(cl.sync_orchestrator_mode || cl.metadata?.sync_orchestrator_mode || "grid_gas").toLowerCase();
@@ -1861,7 +1867,7 @@ export async function verifyRelationalReconParity({
       }
 
       const allItems = [...(bundle?.itemsByMonth?.values() || [])].flat();
-      results.push({
+      return {
         clientName: cl.client_name,
         source: bundle?.source || "unknown",
         reconMode: cl.recon_mode || "grid",
@@ -1873,18 +1879,18 @@ export async function verifyRelationalReconParity({
         matched: totalMismatchCount === 0,
         sampleMismatches: sampleMismatches.slice(0, 10),
         error: null,
-      });
+      };
     } catch (err) {
-      results.push({
+      return {
         clientName: cl.client_name,
         source: "error",
         totalMismatchCount: 0,
         matched: false,
         sampleMismatches: [],
         error: err.message,
-      });
+      };
     }
-  }
+  });
 
   return {
     success: true,
@@ -1902,30 +1908,35 @@ export async function verifyRelationalReconReadParity({
   clientName = null,
   source = "auto",
   onlyReadEnabled = false,
+  onlyActive = false,
 } = {}) {
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
 
   const schema = await checkPhase4ReconSchemaStatus();
   const cols = schema.schemaReady
-    ? "id, client_name, recon_mode, recon_read_mode, sync_orchestrator_mode, metadata"
-    : "id, client_name, metadata";
+    ? "id, client_name, status, recon_mode, recon_read_mode, sync_orchestrator_mode, metadata"
+    : "id, client_name, status, metadata";
   let query = supabase.from("clients").select(cols).order("client_name");
   if (clientName) query = query.eq("client_name", clientName);
   let { data: clients, error } = await query;
   if (error && /sync_orchestrator_mode|42703/i.test(String(error.message || ""))) {
     let fb = supabase
       .from("clients")
-      .select(schema.schemaReady ? "id, client_name, recon_mode, recon_read_mode, metadata" : "id, client_name, metadata")
+      .select(schema.schemaReady ? "id, client_name, status, recon_mode, recon_read_mode, metadata" : "id, client_name, status, metadata")
       .order("client_name");
     if (clientName) fb = fb.eq("client_name", clientName);
     ({ data: clients, error } = await fb);
   }
   if (error) throw new Error(`Failed loading clients: ${error.message}`);
 
-  const results = [];
-  for (const cl of clients || []) {
-    if (onlyReadEnabled && cl.recon_read_mode !== "relational") continue;
+  const targetClients = (clients || []).filter((cl) => {
+    if (onlyActive && !clientName && !isActiveClientRow(cl)) return false;
+    if (onlyReadEnabled && cl.recon_read_mode !== "relational") return false;
+    return true;
+  });
+
+  const results = await mapWithConcurrency(targetClients, 4, async (cl) => {
     try {
       const ctx = { clientId: cl.id, clientName: cl.client_name };
       const syncMode = String(cl.sync_orchestrator_mode || cl.metadata?.sync_orchestrator_mode || "grid_gas").toLowerCase();
@@ -2061,7 +2072,7 @@ export async function verifyRelationalReconReadParity({
         if (sampleMismatches.length < 10) sampleMismatches.push(...learnCmp.diffs);
       }
 
-      results.push({
+      return {
         clientName: cl.client_name,
         source: relBundle?.source || "unknown",
         reconMode: cl.recon_mode || "grid",
@@ -2073,18 +2084,18 @@ export async function verifyRelationalReconReadParity({
         mismatchCount,
         sampleMismatches: sampleMismatches.slice(0, 10),
         error: null,
-      });
+      };
     } catch (err) {
-      results.push({
+      return {
         clientName: cl.client_name,
         source: "error",
         matched: false,
         mismatchCount: 0,
         sampleMismatches: [],
         error: err.message,
-      });
+      };
     }
-  }
+  });
 
   return {
     success: true,

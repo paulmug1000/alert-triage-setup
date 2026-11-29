@@ -28,7 +28,7 @@ import { getClientCashBankBreakdowns } from "./cashBankBreakdownService.js";
 import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient } from "./redisClient.js";
-import { isCashCellEditable, isPlaceholderExpense, toSheetDateFormat } from "../utils/helpers.js";
+import { isActiveClientRow, isCashCellEditable, isPlaceholderExpense, mapWithConcurrency, toSheetDateFormat } from "../utils/helpers.js";
 import {
   buildContractorBillNoteKey,
   buildContractorRowNoteKey,
@@ -2501,15 +2501,14 @@ export async function backfillAllClientsOperatingInputs() {
   const { data: clients, error } = await supabase.from("clients").select("client_name").order("client_name");
   if (error) throw new Error(`Failed loading clients: ${error.message}`);
 
-  const results = [];
-  for (const cl of clients || []) {
+  const results = await mapWithConcurrency(clients || [], 4, async (cl) => {
     try {
       const s = await backfillClientOperatingInputs(cl.client_name);
-      results.push({ ...s, error: null });
+      return { ...s, error: null };
     } catch (err) {
-      results.push({ clientName: cl.client_name, error: err.message });
+      return { clientName: cl.client_name, error: err.message };
     }
-  }
+  });
   return {
     checkedAt: new Date().toISOString(),
     totalClients: results.length,
@@ -2523,27 +2522,29 @@ export async function backfillAllClientsOperatingInputs() {
 // 10. 100% LOSSLESS PARITY VERIFIER (IN-MEMORY & DB MODES)
 // ============================================================================
 
-export async function verifyRelationalInputsParity({ clientName = null, source = "auto" } = {}) {
+export async function verifyRelationalInputsParity({ clientName = null, source = "auto", onlyActive = false } = {}) {
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
 
   const schema = await checkPhase3RelationalSchemaStatus();
-  const cols = schema.schemaReady ? "id, client_name, inputs_mode, client_compute_mode, metadata" : "id, client_name, metadata";
+  const cols = schema.schemaReady
+    ? "id, client_name, status, inputs_mode, client_compute_mode, metadata"
+    : "id, client_name, status, metadata";
   let query = supabase.from("clients").select(cols).order("client_name");
   if (clientName) query = query.eq("client_name", clientName);
   let { data: clients, error } = await query;
   if (error && String(error.message || "").includes("client_compute_mode")) {
     let fbQuery = supabase
       .from("clients")
-      .select(schema.schemaReady ? "id, client_name, inputs_mode, metadata" : "id, client_name, metadata")
+      .select(schema.schemaReady ? "id, client_name, status, inputs_mode, metadata" : "id, client_name, status, metadata")
       .order("client_name");
     if (clientName) fbQuery = fbQuery.eq("client_name", clientName);
     ({ data: clients, error } = await fbQuery);
   }
   if (error) throw new Error(`Failed loading clients: ${error.message}`);
 
-  const results = [];
-  for (const cl of clients || []) {
+  const targetClients = onlyActive && !clientName ? (clients || []).filter(isActiveClientRow) : (clients || []);
+  const results = await mapWithConcurrency(targetClients, 4, async (cl) => {
     try {
       const ctx = {
         clientId: cl.id,
@@ -2711,7 +2712,7 @@ export async function verifyRelationalInputsParity({ clientName = null, source =
         });
       }
 
-      results.push({
+      return {
         clientName: cl.client_name,
         source: usedSource,
         inputsMode: cl.inputs_mode || cl.metadata?.inputs_mode || "grid",
@@ -2725,18 +2726,18 @@ export async function verifyRelationalInputsParity({ clientName = null, source =
         matched: diffs.length === 0,
         sampleMismatches: diffs.slice(0, 6),
         error: null,
-      });
+      };
     } catch (err) {
-      results.push({
+      return {
         clientName: cl.client_name,
         source: "error",
         matched: false,
         totalMismatchCount: 0,
         sampleMismatches: [],
         error: err.message,
-      });
+      };
     }
-  }
+  });
 
   return {
     success: true,
@@ -3578,7 +3579,7 @@ function findFirstInputJsonDiff_(a, b, pathStr = "$") {
  * Verifies byte-for-byte JSON parity between legacy grid-read and Phase 3B pure-relational
  * read payloads across all 11 PMA + Portal operating input & bank-breakdown endpoints.
  */
-export async function verifyRelationalInputsReadParity({ clientName = null } = {}) {
+export async function verifyRelationalInputsReadParity({ clientName = null, onlyActive = false } = {}) {
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase not configured.");
   const schema = await checkPhase3RelationalSchemaStatus();
@@ -3588,7 +3589,7 @@ export async function verifyRelationalInputsReadParity({ clientName = null } = {
 
   let query = supabase
     .from("clients")
-    .select("id, client_name, inputs_mode, inputs_read_mode, client_sheet_id, master_sheet_id, metadata")
+    .select("id, client_name, status, inputs_mode, inputs_read_mode, client_sheet_id, master_sheet_id, metadata")
     .order("client_name", { ascending: true });
   if (clientName) query = query.eq("client_name", clientName);
   const { data: clients, error } = await query;
@@ -3628,8 +3629,8 @@ export async function verifyRelationalInputsReadParity({ clientName = null } = {
     return resObj.body;
   };
 
-  const results = [];
-  for (const cl of clients || []) {
+  const targetClients = onlyActive && !clientName ? (clients || []).filter(isActiveClientRow) : (clients || []);
+  const results = await mapWithConcurrency(targetClients, 4, async (cl) => {
     try {
       const ctx = await resolveSupabaseSheetContext({ clientName: cl.client_name });
       if (!ctx?.clientId) throw new Error("Missing Supabase client context");
@@ -3710,7 +3711,7 @@ export async function verifyRelationalInputsReadParity({ clientName = null } = {
         if (d) mismatches.push(d);
       }
 
-      results.push({
+      return {
         clientName: cl.client_name,
         inputsMode: cl.inputs_mode || cl.metadata?.inputs_mode || "grid",
         inputsReadMode: cl.inputs_read_mode || cl.metadata?.inputs_read_mode || "grid",
@@ -3718,17 +3719,17 @@ export async function verifyRelationalInputsReadParity({ clientName = null } = {
         mismatchCount: mismatches.length,
         sampleMismatches: mismatches.slice(0, 5),
         error: null,
-      });
+      };
     } catch (err) {
-      results.push({
+      return {
         clientName: cl.client_name,
         matched: false,
         mismatchCount: 0,
         sampleMismatches: [],
         error: err.message,
-      });
+      };
     }
-  }
+  });
 
   return {
     success: true,

@@ -14,6 +14,7 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import { getSupabaseAdmin } from "./supabaseClient.js";
+import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
 import {
   resolveSupabaseSheetContext,
   invalidateMasterEngineCache,
@@ -169,8 +170,8 @@ export async function backfillClientNativeConnectors(clientName) {
 
   const kiGrid =
     ctx.masterComputeMode === "native" &&
-    Array.isArray(existingCfg?.master_key_info_grid) &&
-    existingCfg.master_key_info_grid.length > 0
+      Array.isArray(existingCfg?.master_key_info_grid) &&
+      existingCfg.master_key_info_grid.length > 0
       ? compactGrid2D(existingCfg.master_key_info_grid)
       : (byTab.get("KeyInfo") || []);
   const coaList = [];
@@ -362,6 +363,7 @@ function normalizeCompareCell_(v) {
 export async function verifyNativeConnectorsStateParity({
   clientName = null,
   onlyActiveOrShadow = false,
+  onlyActive = false,
 } = {}) {
   const checkedAt = new Date().toISOString();
   const schema = await checkPhase6NativeConnectorsSchemaStatus();
@@ -372,19 +374,19 @@ export async function verifyNativeConnectorsStateParity({
   const supabase = getSupabaseAdmin();
   let query = supabase
     .from("clients")
-    .select("id, client_name, connector_pull_mode, metadata")
+    .select("id, client_name, status, connector_pull_mode, metadata")
     .order("client_name", { ascending: true });
   if (clientName) query = query.eq("client_name", clientName);
   const { data: clients, error } = await query;
   if (error) throw new Error(`verifyNativeConnectorsStateParity query failed: ${error.message}`);
 
   const targets = (clients || []).filter((c) => {
+    if (onlyActive && !clientName && !isActiveClientRow(c)) return false;
     const m = String(c.connector_pull_mode || c.metadata?.connector_pull_mode || "grid_gas").toLowerCase();
     return !onlyActiveOrShadow || m === "shadow" || m === "native";
   });
 
-  const results = [];
-  for (const c of targets) {
+  const results = await mapWithConcurrency(targets, 4, async (c) => {
     const mode = String(c.connector_pull_mode || c.metadata?.connector_pull_mode || "grid_gas").toLowerCase();
     try {
       const ctx = await resolveSupabaseSheetContext({ clientName: c.client_name });
@@ -399,14 +401,13 @@ export async function verifyNativeConnectorsStateParity({
         .maybeSingle();
 
       if (!cfg) {
-        results.push({
+        return {
           clientName: c.client_name,
           mode,
           matched: false,
           mismatchCount: 1,
           sampleMismatches: [{ tab: "pulse_master_sync_configs", cell: "row", rowLabel: "Missing config", colLabel: "6C", sheetValue: "exists", supabaseValue: "missing" }],
-        });
-        continue;
+        };
       }
 
       const mismatches = [];
@@ -475,23 +476,23 @@ export async function verifyNativeConnectorsStateParity({
         }
       }
 
-      results.push({
+      return {
         clientName: c.client_name,
         mode,
         matched: mismatches.length === 0,
         mismatchCount: mismatches.length,
         sampleMismatches: mismatches.slice(0, 8),
-      });
+      };
     } catch (err) {
-      results.push({
+      return {
         clientName: c.client_name,
         mode,
         matched: false,
         mismatchCount: 1,
         error: err.message,
-      });
+      };
     }
-  }
+  });
 
   return {
     checkedAt,

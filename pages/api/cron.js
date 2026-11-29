@@ -88,7 +88,7 @@ export default async function handler(req, res) {
   if (onlyParityMonitor) {
     const isolatedParityTask = (async () => {
       try {
-        const parityRes = await checkAndNotifyClientParity();
+        const parityRes = await checkAndNotifyClientParity({ triggerSource: "cron_isolated" });
         await ensureRedisConnected().catch(() => { });
         if (redisClient?.isOpen) {
           await redisClient
@@ -330,7 +330,7 @@ export default async function handler(req, res) {
             }
             if (!dispatchedIsolated) {
               try {
-                const parityRes = await checkAndNotifyClientParity();
+                const parityRes = await checkAndNotifyClientParity({ triggerSource: "cron_fallback" });
                 if (redisClient?.isOpen) {
                   await redisClient
                     .set(PARITY_MONITOR_CRON_LAST_KEY, new Date().toISOString(), { EX: 3300 })

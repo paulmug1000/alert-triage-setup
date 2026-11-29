@@ -31,6 +31,7 @@ if (typeof window !== "undefined") {
 const PRECOMPUTED_KEY = "triage_precomputed";
 const PMA_TRIAGE_REFRESH_STATUS_KEY = "pma:triage:refresh_status";
 const SWEEP_TELEMETRY_KEY = "system_watchdog_sweep_telemetry";
+const PARITY_TELEMETRY_KEY = "parity_monitor_telemetry";
 const WATCHDOG_STATE_KEY = "system_watchdog_state";
 const HEALTH_CACHE_TTL_MS = 25000;
 
@@ -166,38 +167,39 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
   }
 
   const sb = getSupabaseAdmin();
-  await ensureRedisConnected().catch(() => {});
+  await ensureRedisConnected().catch(() => { });
 
   const [preRawRes, statusRawRes, sysCfgRes, clientsRes, setupRes, schedRes, masterCfgRes, execLogRes] = await Promise.all([
     redisClient?.isOpen ? redisClient.get(PRECOMPUTED_KEY).catch(() => null) : Promise.resolve(null),
     redisClient?.isOpen ? redisClient.get(PMA_TRIAGE_REFRESH_STATUS_KEY).catch(() => null) : Promise.resolve(null),
     sb
       ? sb
-          .from("system_config")
-          .select("key, value, updated_at")
-          .in("key", [
-            "supabase_cron_clock",
-            "client_parity_monitor_state",
-            "daily_alerts_email_state",
-            "supabase_backup_policy",
-            SWEEP_TELEMETRY_KEY,
-          ])
+        .from("system_config")
+        .select("key, value, updated_at")
+        .in("key", [
+          "supabase_cron_clock",
+          "client_parity_monitor_state",
+          PARITY_TELEMETRY_KEY,
+          "daily_alerts_email_state",
+          "supabase_backup_policy",
+          SWEEP_TELEMETRY_KEY,
+        ])
       : Promise.resolve({ data: [] }),
     sb ? sb.from("clients").select("id, client_name, status, metadata") : Promise.resolve({ data: [] }),
     sb ? sb.from("client_setup_state").select("client_name, setup_status") : Promise.resolve({ data: [] }),
     sb
       ? sb
-          .from("sync_schedules")
-          .select("client_name, automation_enabled, inv_freq, crm_freq, exp_freq, last_inv_run, last_crm_run, last_exp_run")
+        .from("sync_schedules")
+        .select("client_name, automation_enabled, inv_freq, crm_freq, exp_freq, last_inv_run, last_crm_run, last_exp_run")
       : Promise.resolve({ data: [] }),
     sb ? sb.from("pulse_master_sync_configs").select("client_name, data_chg_alert_grid") : Promise.resolve({ data: [] }),
     sb
       ? sb
-          .from("pulse_execution_logs")
-          .select("client_name, func_name, status, error_message, started_at")
-          .gte("started_at", new Date(now - 2 * 3600 * 1000).toISOString())
-          .order("started_at", { ascending: false })
-          .limit(80)
+        .from("pulse_execution_logs")
+        .select("client_name, func_name, status, error_message, started_at")
+        .gte("started_at", new Date(now - 2 * 3600 * 1000).toISOString())
+        .order("started_at", { ascending: false })
+        .limit(80)
       : Promise.resolve({ data: [] }),
   ]);
 
@@ -398,19 +400,46 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
     });
   }
 
-  // 5. Hourly parity monitor freshness
+  // 5. Hourly parity monitor freshness & run telemetry
   const parityState = sysMap.get("client_parity_monitor_state") || null;
+  const parityTelemetry = sysMap.get(PARITY_TELEMETRY_KEY) || null;
   const lastParityCheckAt = parityState?.lastCheckedAt || null;
   const lastParityMs = parseTimestampMs_(lastParityCheckAt);
-  if (lastParityMs > 0 && (now - lastParityMs) > 180 * 60 * 1000) {
-    const minsAgo = Math.round((now - lastParityMs) / 60000);
+  const attemptMs = parseTimestampMs_(parityTelemetry?.lastAttemptStartedAt);
+  const attemptAgeMins = attemptMs > 0 ? Math.max(0, Math.round((now - attemptMs) / 60000)) : null;
+  const isOverdue = lastParityMs > 0 && (now - lastParityMs) > 180 * 60 * 1000;
+  const lastRunFailed =
+    parityTelemetry?.lastStatus === "error" && (!lastParityMs || attemptMs >= lastParityMs);
+  const lastRunStalled =
+    parityTelemetry?.lastStatus === "running" &&
+    attemptMs > 0 &&
+    (now - attemptMs) > 15 * 60 * 1000 &&
+    (!lastParityMs || attemptMs > lastParityMs);
+
+  if (isOverdue || lastRunFailed || lastRunStalled) {
+    const completedText =
+      lastParityMs > 0
+        ? `Data parity monitor last completed ${Math.round((now - lastParityMs) / 60000)} minutes ago (expected hourly).`
+        : "Data parity monitor has not recorded a completed run.";
+    let telemetryNote = "";
+    if (lastRunFailed) {
+      telemetryNote = ` Last attempt started ${attemptAgeMins ?? "?"} minutes ago and failed: ${parityTelemetry?.lastError || "unknown error"}.`;
+    } else if (lastRunStalled) {
+      telemetryNote = ` Last attempt started ${attemptAgeMins ?? "?"} minutes ago and did not finish (possible timeout or worker interruption).`;
+    } else if (attemptAgeMins !== null) {
+      telemetryNote = ` Last attempt started ${attemptAgeMins} minutes ago (status: ${parityTelemetry?.lastStatus || "unknown"}).`;
+    }
     issues.push({
       id: "parity_monitor_stale",
       severity: "warning",
       immediateEmail: true,
       needsEmail: true,
-      title: "Hourly parity monitor is overdue",
-      detail: `Data parity monitor last completed ${minsAgo} minutes ago (expected hourly).`,
+      title: isOverdue
+        ? "Hourly parity monitor is overdue"
+        : lastRunFailed
+          ? "Hourly parity monitor failed on last run"
+          : "Hourly parity monitor stalled mid-run",
+      detail: `${completedText}${telemetryNote}`,
     });
   }
 
@@ -495,8 +524,8 @@ function buildWatchdogEmailHtml_({ issues = [], resolvedIds = [], checkedAt = ""
       <div style="background:#f3f4f6;padding:20px 24px;border:1px solid #e5e7eb;border-top:none;">
         <p style="font-size:14px;color:#374151;line-height:1.5;margin-top:0;">
           ${isRecoveryOnly
-            ? "All previously flagged system health issues have now recovered."
-            : `The automated system monitor detected ${issues.length} active pipeline ${issues.length === 1 ? "issue" : "issues"} requiring attention:`}
+      ? "All previously flagged system health issues have now recovered."
+      : `The automated system monitor detected ${issues.length} active pipeline ${issues.length === 1 ? "issue" : "issues"} requiring attention:`}
         </p>
         ${issueCards}
         ${resolvedSection}
@@ -617,7 +646,7 @@ export async function checkAndNotifySystemHealth({
     emailText =
       (issuesToNotify.length > 0
         ? `Pulse system monitor detected ${issuesToNotify.length} issue(s) at ${nowIso}:\n\n` +
-          issuesToNotify.map((i) => `- [${i.severity}] ${i.title}: ${i.detail}`).join("\n")
+        issuesToNotify.map((i) => `- [${i.severity}] ${i.title}: ${i.detail}`).join("\n")
         : `Pulse system monitor: all previously notified issues resolved as of ${nowIso}.`) +
       (resolvedIncidents.length > 0 ? `\n\nResolved: ${resolvedIncidents.join(", ")}` : "") +
       `\n\nOpen Pulse Management Area: ${appUrl}/pma`;

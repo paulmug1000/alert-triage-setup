@@ -30,10 +30,12 @@ import {
   canonicalizeInvoiceStatus,
   canonicalizeExpenseStatus,
   formatLikelihood,
+  isActiveClientRow,
   isJobCostingStyle,
   isNoEndDateSentinel,
   isPlaceholderInvoice,
   isPlaceholderExpense,
+  mapWithConcurrency,
   parseVariableRetainerTag,
   toSheetDateFormat,
 } from "../utils/helpers.js";
@@ -2436,27 +2438,29 @@ export async function backfillAllClientsRelationalJobs() {
  * virtual grids and the Phase 2 relational model (from Supabase DB when backfilled,
  * or via lossless in-memory Grid -> Relational -> Grid round-trip otherwise).
  */
-export async function verifyRelationalJobsParity({ clientName = null, source = "auto" } = {}) {
+export async function verifyRelationalJobsParity({ clientName = null, source = "auto", onlyActive = false } = {}) {
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
 
   const schema = await checkPhase2RelationalSchemaStatus();
-  const cols = schema.schemaReady ? "id, client_name, jobs_mode, client_compute_mode, metadata" : "id, client_name, metadata";
+  const cols = schema.schemaReady
+    ? "id, client_name, status, jobs_mode, client_compute_mode, metadata"
+    : "id, client_name, status, metadata";
   let query = supabase.from("clients").select(cols).order("client_name");
   if (clientName) query = query.eq("client_name", clientName);
   let { data: clients, error } = await query;
   if (error && String(error.message || "").includes("client_compute_mode")) {
     let fbQuery = supabase
       .from("clients")
-      .select(schema.schemaReady ? "id, client_name, jobs_mode, metadata" : "id, client_name, metadata")
+      .select(schema.schemaReady ? "id, client_name, status, jobs_mode, metadata" : "id, client_name, status, metadata")
       .order("client_name");
     if (clientName) fbQuery = fbQuery.eq("client_name", clientName);
     ({ data: clients, error } = await fbQuery);
   }
   if (error) throw new Error(`Failed loading clients: ${error.message}`);
 
-  const results = [];
-  for (const cl of clients || []) {
+  const targetClients = onlyActive && !clientName ? (clients || []).filter(isActiveClientRow) : (clients || []);
+  const results = await mapWithConcurrency(targetClients, 4, async (cl) => {
     try {
       const ctx = {
         clientId: cl.id,
@@ -2587,7 +2591,7 @@ export async function verifyRelationalJobsParity({ clientName = null, source = "
       }
 
       const totalMismatchCount = confDiffs.length + pipeDiffs.length;
-      results.push({
+      return {
         clientName: cl.client_name,
         source: usedSource,
         jobsMode: cl.jobs_mode || cl.metadata?.jobs_mode || "grid",
@@ -2599,18 +2603,18 @@ export async function verifyRelationalJobsParity({ clientName = null, source = "
         matched: totalMismatchCount === 0,
         sampleMismatches: [...confDiffs, ...pipeDiffs].slice(0, 6),
         error: null,
-      });
+      };
     } catch (err) {
-      results.push({
+      return {
         clientName: cl.client_name,
         source: "error",
         matched: false,
         totalMismatchCount: 0,
         sampleMismatches: [],
         error: err.message,
-      });
+      };
     }
-  }
+  });
 
   return {
     success: true,
@@ -3544,13 +3548,118 @@ function findFirstJsonDiff_(a, b, pathStr = "$") {
  * Phase 2C pure-relational job payloads across both PMA (`handleGetAllClientJobs`,
  * `handleGetInvoiceJobs`, `handleGetDirectCostsJobs`) and Portal (`key-data` jobs).
  */
-export async function verifyRelationalJobsReadParity({ clientName = null } = {}) {
+function colLettersToIdx0_(letters) {
+  let idx = 0;
+  for (const ch of String(letters || "").toUpperCase()) {
+    idx = idx * 26 + (ch.charCodeAt(0) - 64);
+  }
+  return idx - 1;
+}
+
+/**
+ * Parse a mirror array formula on ConfCalcs!A1 / PipeCalcs!A1 such as `={Confirmed!A1:DD5003}`.
+ * Returns `{ sourceTab, endCol, endColIdx }` or `null` if not a direct source-tab mirror.
+ */
+export function parseCalcsMirrorFormula(formulaStr, expectedSourceTab) {
+  const raw = String(formulaStr || "").trim();
+  const m = raw.match(/^=\s*\{?\s*'?([A-Za-z0-9 _-]+)'?\s*!\s*A1:([A-Z]{1,3})\d*\s*\}?$/i);
+  if (!m) return null;
+  const sourceTab = m[1].trim();
+  if (expectedSourceTab && sourceTab.toLowerCase() !== expectedSourceTab.toLowerCase()) {
+    return null;
+  }
+  const endCol = m[2].toUpperCase();
+  const endColIdx = colLettersToIdx0_(endCol);
+  if (!Number.isInteger(endColIdx) || endColIdx < 0) return null;
+  return { sourceTab, endCol, endColIdx };
+}
+
+/**
+ * Overlay fresh live source-tab columns (`0..mirrorEndColIdx`) onto calcs-tab rows
+ * while preserving calculated formula columns (`> mirrorEndColIdx`, e.g. `DE:JF`).
+ */
+export function applyMirrorSourceColumnsOverlay(calcsRows = [], sourceRows = [], mirrorEndColIdx = -1) {
+  if (!Number.isInteger(mirrorEndColIdx) || mirrorEndColIdx < 0) return calcsRows;
+  const totalRows = Math.max(calcsRows.length, sourceRows.length);
+  const out = new Array(totalRows);
+  for (let r = 0; r < totalRows; r++) {
+    const baseRow = Array.isArray(calcsRows[r]) ? calcsRows[r].slice() : [];
+    const srcRow = Array.isArray(sourceRows[r]) ? sourceRows[r] : [];
+    const targetLen = Math.max(baseRow.length, Math.min(mirrorEndColIdx + 1, srcRow.length));
+    for (let c = 0; c <= mirrorEndColIdx && c < targetLen; c++) {
+      baseRow[c] = c < srcRow.length ? (srcRow[c] ?? "") : "";
+    }
+    out[r] = baseRow;
+  }
+  return out;
+}
+
+/**
+ * Cross-check a ConfCalcs/PipeCalcs Portal parity diff against the live underlying
+ * Confirmed/Pipeline tab when Sheets defers array-spill (`={Confirmed!A1:DD...}`) recalc.
+ * Still fails strictly if either live source cols (`0..endColIdx`) or calcs cols (`> endColIdx`) mismatch.
+ */
+async function crossCheckCalcsSpillMismatch_({
+  diff,
+  sheets,
+  clientSheetId,
+  clientName,
+  calcsTab,
+  sourceTab,
+  maxRows,
+  hasCalcsTab,
+  calcsGridRows,
+  jobType,
+  isJobCosting,
+  relLookup,
+  portalRel,
+  label,
+}) {
+  if (!diff || !hasCalcsTab) return diff;
+  try {
+    const a1Res = await sheets.spreadsheets.values.get({
+      spreadsheetId: clientSheetId,
+      range: `${calcsTab}!A1:A1`,
+      valueRenderOption: "FORMULA",
+    });
+    const a1Formula = a1Res?.data?.values?.[0]?.[0] || "";
+    const parsed = parseCalcsMirrorFormula(a1Formula, sourceTab);
+    if (!parsed) return diff;
+
+    const srcRes = await sheets.spreadsheets.values.get({
+      spreadsheetId: clientSheetId,
+      range: `${parsed.sourceTab}!A1:${parsed.endCol}${maxRows}`,
+      valueRenderOption: "FORMATTED_VALUE",
+    });
+    const sourceRows = srcRes?.data?.values || [];
+    const overlaidRows = applyMirrorSourceColumnsOverlay(calcsGridRows, sourceRows, parsed.endColIdx);
+    const recheckedPortal = parsePortalJobsFromFormattedRows({
+      rows: overlaidRows,
+      jobType,
+      isJobCosting,
+      relLookup,
+    });
+    const liveDiff = findFirstJsonDiff_(recheckedPortal, portalRel, label);
+    if (!liveDiff) {
+      console.log(
+        `[RelationalJobsReadParity] ${clientName} ${label}: cleared stale Sheets array-spill (${calcsTab}!A1=${a1Formula}); live ${parsed.sourceTab}!A:${parsed.endCol} + ${calcsTab} calculated cols match relational output.`
+      );
+      return null;
+    }
+    return liveDiff;
+  } catch (err) {
+    console.warn(`[RelationalJobsReadParity] ${clientName} ${calcsTab} spill cross-check error:`, err?.message || err);
+    return diff;
+  }
+}
+
+export async function verifyRelationalJobsReadParity({ clientName = null, onlyActive = false } = {}) {
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase not configured.");
 
   let query = supabase
     .from("clients")
-    .select("id, client_name, jobs_mode, client_sheet_id, master_sheet_id, metadata")
+    .select("id, client_name, status, jobs_mode, client_sheet_id, master_sheet_id, metadata")
     .order("client_name", { ascending: true });
   if (clientName) query = query.eq("client_name", clientName);
 
@@ -3658,9 +3767,46 @@ export async function verifyRelationalJobsReadParity({ clientName = null } = {})
       const portalGridPipe = parsePortalJobsFromFormattedRows({ rows: gridPipeDisp, jobType: "Pipeline", isJobCosting: isJC, relLookup: relBundle.relLookup });
       const portalRelPipe = parsePortalJobsFromFormattedRows({ rows: relPipeBuilt.rows, jobType: "Pipeline", isJobCosting: isJC, relLookup: relBundle.relLookup });
 
-      const dc = findFirstJsonDiff_(portalGridConf, portalRelConf, "portal.confirmed");
+      let dc = findFirstJsonDiff_(portalGridConf, portalRelConf, "portal.confirmed");
+      if (dc) {
+        dc = await crossCheckCalcsSpillMismatch_({
+          diff: dc,
+          sheets,
+          clientSheetId: ctx.clientSheetId,
+          clientName: cl.client_name,
+          calcsTab: "ConfCalcs",
+          sourceTab: "Confirmed",
+          maxRows: 2500,
+          hasCalcsTab: Boolean(confGridRec?.values_grid?.length),
+          calcsGridRows: gridConfDisp,
+          jobType: "Confirmed",
+          isJobCosting: isJC,
+          relLookup: relBundle.relLookup,
+          portalRel: portalRelConf,
+          label: "portal.confirmed",
+        });
+      }
       if (dc) mismatches.push(dc);
-      const dp = findFirstJsonDiff_(portalGridPipe, portalRelPipe, "portal.pipeline");
+
+      let dp = findFirstJsonDiff_(portalGridPipe, portalRelPipe, "portal.pipeline");
+      if (dp) {
+        dp = await crossCheckCalcsSpillMismatch_({
+          diff: dp,
+          sheets,
+          clientSheetId: ctx.clientSheetId,
+          clientName: cl.client_name,
+          calcsTab: "PipeCalcs",
+          sourceTab: "Pipeline",
+          maxRows: 1000,
+          hasCalcsTab: Boolean(pipeGridRec?.values_grid?.length),
+          calcsGridRows: gridPipeDisp,
+          jobType: "Pipeline",
+          isJobCosting: isJC,
+          relLookup: relBundle.relLookup,
+          portalRel: portalRelPipe,
+          label: "portal.pipeline",
+        });
+      }
       if (dp) mismatches.push(dp);
 
       return {
@@ -3683,13 +3829,8 @@ export async function verifyRelationalJobsReadParity({ clientName = null } = {})
     }
   };
 
-  const results = [];
-  const list = clients || [];
-  for (let i = 0; i < list.length; i += 4) {
-    const chunk = list.slice(i, i + 4);
-    const chunkRes = await Promise.all(chunk.map(evalClient));
-    results.push(...chunkRes);
-  }
+  const targetClients = onlyActive && !clientName ? (clients || []).filter(isActiveClientRow) : (clients || []);
+  const results = await mapWithConcurrency(targetClients, 4, evalClient);
 
   return {
     success: true,

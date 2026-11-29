@@ -60,6 +60,7 @@ import {
   reconstructRelationalReconTabFromBundle,
 } from "./relationalReconService.js";
 import { fetchVatData } from "./vatService.js";
+import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/nativeClientCalcService.js must never run in browser code.");
@@ -1632,10 +1633,7 @@ export async function verifyNativeClientCalcParity({
   const targetClients = (clients || []).filter((cl) => {
     const mode = cl.client_compute_mode || "grid_gas";
     if (onlyActiveOrShadow && mode !== "native" && mode !== "shadow") return false;
-    if (onlyActive) {
-      const effStatus = str_(cl.metadata?.statusOverride || cl.status || "live").toLowerCase();
-      if (effStatus === "inactive" || effStatus === "archived" || effStatus === "suspended") return false;
-    }
+    if (onlyActive && !isActiveClientRow(cl)) return false;
     return true;
   });
 
@@ -1770,12 +1768,7 @@ export async function verifyNativeClientCalcParity({
     }
   };
 
-  const results = [];
-  for (let i = 0; i < targetClients.length; i += 6) {
-    const chunk = targetClients.slice(i, i + 6);
-    const chunkRes = await Promise.all(chunk.map(evalOneClient));
-    results.push(...chunkRes);
-  }
+  const results = await mapWithConcurrency(targetClients, 6, evalOneClient);
 
   return {
     success: true,
@@ -2000,10 +1993,7 @@ export async function verifyRelationalAccountingInvariants({
 
   const targetClients = (clients || []).filter((cl) => {
     if (clientName && cl.client_name !== clientName) return false;
-    const effStatus = str_(cl.metadata?.statusOverride || cl.status || "live").toLowerCase();
-    if (onlyActive && (effStatus === "inactive" || effStatus === "archived" || effStatus === "suspended")) {
-      return false;
-    }
+    if (onlyActive && !isActiveClientRow(cl)) return false;
     return true;
   });
 
@@ -2215,12 +2205,7 @@ export async function verifyRelationalAccountingInvariants({
     }
   };
 
-  const results = [];
-  for (let i = 0; i < targetClients.length; i += 6) {
-    const chunk = targetClients.slice(i, i + 6);
-    const chunkRes = await Promise.all(chunk.map(evalInvariantClient));
-    results.push(...chunkRes);
-  }
+  const results = await mapWithConcurrency(targetClients, 6, evalInvariantClient);
 
   return {
     success: true,

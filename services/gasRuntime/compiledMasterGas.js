@@ -16751,6 +16751,7 @@ async function getBrokerExcelAccessToken_() {
 /**
  * ----------------------------------------------------------------
  * 7_COST_SYNC
+ * v3.64 (Define colRechargedBudget in runSheetAudit before passing it to cleanupEmptyTrailingProjectChildRows_ and replace undefined today fallback with new Date())
  * v3.63 (Anchor Even-split project direct cost placeholders after the latest real/manual expense month via latestRealDate)
  * v3.62 (Clear and ungroup trailing empty Project child rows in runSheetAudit after expense compaction/placeholder removal and sync in-memory row state across writeConfirmedManualEntry_/clearConfirmedSlot_)
  * v3.61 (Use computeCalendarSpanMonths_ in calculateProjectSplit_ so Project even-splits stay isolated from Retainer KeyInfo!F18 duration rules)
@@ -18838,6 +18839,7 @@ function runSheetAudit(targetSheet, alertSheet, sheetName) {
   // --- COLUMN MAPPING ---
   const colType = getIdx(["Project / retainer", "Type"]);
   const colDirectCostBudget = getIdx(["Direct costs (Proj total / Ongoing pm) - excl VAT", "Direct costs", "Est. direct costs"]);
+  const colRechargedBudget = sheetName === "Confirmed" ? getIdx(["Recharged expenses (excl VAT)"]) : -1;
   const colStart = getIdx("Start date");
   const colEnd = getIdx("End date");
   const colInv1Send = getIdx(["Inv 1 SEND date", "Inv 1 date", "Est. inv 1 date"]);
@@ -19720,7 +19722,7 @@ function runSheetAudit(targetSheet, alertSheet, sheetName) {
       const newChildRow = job.insertAfter + 2;
 
       // Calculate Expense anchor for Month 4
-      const pStart = job.startDate || today;
+      const pStart = job.startDate || new Date();
       const fourthMonthStart = new Date(pStart.getFullYear(), pStart.getMonth() + 3, retainerDayVal);
 
       if (colClient !== -1) targetSheet.getRange(newChildRow, colClient + 1).setValue(sanitizeSheetCell_(job.client));

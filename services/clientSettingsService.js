@@ -22,7 +22,11 @@ import { postGasWebAppLocked } from "../utils/helpers.js";
 import { assertExternalCrmSpreadsheet } from "./googleSheetService.js";
 import { clearAllClientsMemoryCache, getClientWebAppUrl } from "./workspaces.js";
 import { clearSsrClientsMemoryCache } from "./ssrSession.js";
-import { resolveSupabaseSheetContext, getOrLoadVirtualTabGrid_ } from "./masterEngineService.js";
+import {
+  resolveSupabaseSheetContext,
+  getOrLoadVirtualTabGrid_,
+  flushImmediateAndScheduleBackgroundClientRecomputes,
+} from "./masterEngineService.js";
 import { memoryCache, del2TierCache, invalidatePmaClientCache, invalidateAllClientsRedisKeys } from "./cacheService.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { clearPortalFeatureFlagsMemoryCache } from "./portalDataService.js";
@@ -1170,7 +1174,8 @@ export async function saveClientSettings({
   masterSheetId,
   clientSheetId,
   settings,
-  resetKpiToParent = false
+  resetKpiToParent = false,
+  deferMasterRecompute = true
 }) {
   if (!clientName || !masterSheetId || !settings) {
     throw new Error("Missing clientName, masterSheetId, or settings payload.");
@@ -1286,6 +1291,13 @@ export async function saveClientSettings({
         values: kpiBlock
       });
     }
+  } else if (resetKpiToParent) {
+    const clearBlankRows = Array.from({ length: 21 }, () => ["", ""]);
+    clearBlankRows[0] = ['=importrange(KeyInfo!$E$1,"KeyInfo!A120:B140")', ""];
+    masterUpdates.push({
+      range: "KeyInfo!A120:B140",
+      values: clearBlankRows
+    });
   }
 
   // 3. ACCOUNTING (KeyInfo)
@@ -1697,6 +1709,9 @@ export async function saveClientSettings({
   if (masterUpdates.length > 0) {
     await withRetry(() => sheets.spreadsheets.values.batchUpdate({
       spreadsheetId: masterSheetId,
+      _deferMasterRecompute: Boolean(deferMasterRecompute),
+      _deferBackgroundRecompute: true,
+      _skipClientMirrorFlush: clientUpdates.length > 0,
       requestBody: {
         valueInputOption: "USER_ENTERED",
         data: masterUpdates
@@ -1704,55 +1719,65 @@ export async function saveClientSettings({
     }));
   }
 
-  // Persist portal_feature_flags to Supabase tenant_key_info
+  // Run independent post-Master persistence & Client updates in parallel
+  const postMasterOps = [];
+
   if (updatedPulseFlags) {
-    try {
-      const sb = getSupabaseAdmin();
-      if (sb && clientName) {
-        const { data: existingTki, error: existingTkiErr } = await sb
-          .from("tenant_key_info")
-          .select("portal_feature_flags")
-          .eq("client_name", clientName)
-          .maybeSingle();
-        if (existingTkiErr) {
-          throw new Error(`Failed to load tenant_key_info portal_feature_flags for ${clientName}: ${existingTkiErr.message}`);
+    postMasterOps.push((async () => {
+      try {
+        const sb = getSupabaseAdmin();
+        if (sb && clientName) {
+          const { data: existingTki, error: existingTkiErr } = await sb
+            .from("tenant_key_info")
+            .select("portal_feature_flags")
+            .eq("client_name", clientName)
+            .maybeSingle();
+          if (existingTkiErr) {
+            throw new Error(`Failed to load tenant_key_info portal_feature_flags for ${clientName}: ${existingTkiErr.message}`);
+          }
+          const existingFlags = existingTki?.portal_feature_flags && typeof existingTki.portal_feature_flags === "object"
+            ? existingTki.portal_feature_flags
+            : {};
+          await sb
+            .from("tenant_key_info")
+            .update({
+              portal_feature_flags: {
+                ...existingFlags,
+                ...updatedPulseFlags,
+              },
+            })
+            .eq("client_name", clientName);
         }
-        const existingFlags = existingTki?.portal_feature_flags && typeof existingTki.portal_feature_flags === "object"
-          ? existingTki.portal_feature_flags
-          : {};
-        await sb
-          .from("tenant_key_info")
-          .update({
-            portal_feature_flags: {
-              ...existingFlags,
-              ...updatedPulseFlags,
-            },
-          })
-          .eq("client_name", clientName);
+      } catch (err) {
+        console.warn("⚠️ Failed to persist portal_feature_flags to tenant_key_info:", err.message);
       }
-    } catch (err) {
-      console.warn("⚠️ Failed to persist portal_feature_flags to tenant_key_info:", err.message);
-    }
+    })());
   }
 
-  // Mirror Automation frequencies (DataChgAlert!Y2:Y4) to Supabase sync_schedules
   if (settings.automation?.frequencies) {
-    await mirrorAutomationFrequenciesToSyncSchedules(clientName, settings.automation.frequencies);
+    postMasterOps.push(mirrorAutomationFrequenciesToSyncSchedules(clientName, settings.automation.frequencies));
   }
 
-  // Execute Client batchUpdate
   if (clientUpdates.length > 0 && clientSheetId) {
-    await withRetry(() => sheets.spreadsheets.values.batchUpdate({
-      spreadsheetId: clientSheetId,
-      _deferBackgroundRecompute: true,
-      requestBody: {
-        valueInputOption: "USER_ENTERED",
-        data: clientUpdates
-      }
-    }));
+    postMasterOps.push(
+      withRetry(() => sheets.spreadsheets.values.batchUpdate({
+        spreadsheetId: clientSheetId,
+        _deferBackgroundRecompute: true,
+        requestBody: {
+          valueInputOption: "USER_ENTERED",
+          data: clientUpdates
+        }
+      }))
+    );
   }
 
-  // Invalidate L1 & L2 caches so next GET loads fresh settings
+  if (postMasterOps.length > 0) {
+    await Promise.all(postMasterOps);
+  }
+
+  await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, clientName).catch(() => { });
+
+  // Invalidate L1 & L2 caches in parallel so next GET loads fresh settings
   const savedAt = new Date().toISOString();
   const redisKey = getSettingsRedisKey(clientName);
   const crmPreviewKey = getCrmPreviewRedisKey(clientName);
@@ -1791,12 +1816,9 @@ export async function saveClientSettings({
       invalidatePmaClientCache(cleanClientId || clientSheetId, masterSheetId, ["outgoings", "views", "cash", "jobs"]).catch(() => { })
     );
   }
-  if (invalidationOps.length > 0) {
-    await Promise.all(invalidationOps);
-  }
-  if (redisClient?.isOpen) {
-    try {
-      if (settings.customisation || settings.crm || settings.accounting) {
+  if (redisClient?.isOpen && (settings.customisation || settings.crm || settings.accounting)) {
+    invalidationOps.push((async () => {
+      try {
         const cleanKey = String(clientName || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
         const setupKey = `pulse:setup:${cleanKey}`;
         let existingSetup = {};
@@ -1817,10 +1839,13 @@ export async function saveClientSettings({
         ]);
         clearAllClientsMemoryCache();
         clearSsrClientsMemoryCache();
+      } catch (err) {
+        console.warn("⚠️ Failed to invalidate Redis settings cache after save:", err.message);
       }
-    } catch (err) {
-      console.warn("⚠️ Failed to invalidate Redis settings cache after save:", err.message);
-    }
+    })());
+  }
+  if (invalidationOps.length > 0) {
+    await Promise.all(invalidationOps);
   }
 
   return { success: true, savedAt };
@@ -1840,7 +1865,8 @@ export async function testCrmMappingsAndGetPreview({
     clientName,
     masterSheetId,
     clientSheetId,
-    settings
+    settings,
+    deferMasterRecompute: false
   });
 
   // Short pause only for live Google Sheets formula engine to recalculate array formulas in CRMList

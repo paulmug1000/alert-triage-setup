@@ -1358,11 +1358,47 @@ export default function ClientSettingsView({
 
     try {
       const cleanSettings = stripReadOnlySettingsForSnapshot(settings);
+      let settingsToSave = cleanSettings;
+      if (initialSettingsSnapshot) {
+        try {
+          const initialObj = JSON.parse(initialSettingsSnapshot);
+          if (initialObj && typeof initialObj === "object") {
+            const sectionKeys = [
+              "main",
+              "customisation",
+              "accounting",
+              "crm",
+              "crmStatusMapping",
+              "jobs",
+              "automation",
+              "pulse"
+            ];
+            const delta = {};
+            let hasDeltaSection = false;
+            for (const key of sectionKeys) {
+              if (cleanSettings[key] === undefined) continue;
+              if (
+                (key === "customisation" && options.resetKpiToParent) ||
+                JSON.stringify(cleanSettings[key]) !== JSON.stringify(initialObj[key])
+              ) {
+                delta[key] = cleanSettings[key];
+                hasDeltaSection = true;
+              }
+            }
+            if (hasDeltaSection) {
+              settingsToSave = delta;
+            }
+          }
+        } catch {
+          settingsToSave = cleanSettings;
+        }
+      }
+
       const payload = {
         clientName: activeClientObj.clientName,
         masterSheetId: activeClientObj.masterSheetId,
         clientSheetId: activeClientObj.clientSheetId || "",
-        settings: cleanSettings,
+        settings: settingsToSave,
         resetKpiToParent: Boolean(options.resetKpiToParent)
       };
 

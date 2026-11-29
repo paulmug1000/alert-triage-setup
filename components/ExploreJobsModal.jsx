@@ -345,7 +345,7 @@ export default function ExploreJobsModal({
           {loading && (
             <div style={{ padding: "40px", textAlign: "center", color: "#64748b" }}>
               <Spinner color="#3b82f6" />
-              <div style={{ marginTop: "12px", fontSize: "14px" }}>Loading Confirmed jobs...</div>
+              <div style={{ marginTop: "12px", fontSize: "14px" }}>Loading confirmed jobs...</div>
             </div>
           )}
 

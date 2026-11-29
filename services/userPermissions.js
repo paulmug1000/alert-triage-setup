@@ -724,29 +724,45 @@ export async function assertSetupClientSheetBinding(
   }
 
   let boundClient = clientName || "";
-  for (const rawId of [masterSheetId, clientSheetId]) {
-    if (!rawId) continue;
+  const rawIds = [masterSheetId, clientSheetId].filter(Boolean);
+  const cleanIds = [];
+  for (const rawId of rawIds) {
     const cleanId = unwrapSheetId(rawId);
     if (!cleanId || cleanId === "__INVALID_WS_TOKEN__" || cleanId === "__RAW_SHEET_ID_FORBIDDEN__") {
       return { authorized: false, status: 403, error: "Forbidden: Invalid or unauthorized workspace reference" };
     }
+    cleanIds.push(cleanId);
+  }
+
+  if (cleanIds.length > 0) {
     if (!isSysAdmin) {
-      const auth = await verifyUserAuthorizedForSheet(sessionUser, cleanId, boundClient, activeSheets);
-      if (!auth.authorized) {
-        return auth;
-      }
-      if (auth.clientName && auth.clientName !== "Admin") {
-        boundClient = auth.clientName;
+      const authResults = await Promise.all(
+        cleanIds.map((cleanId) => verifyUserAuthorizedForSheet(sessionUser, cleanId, boundClient, activeSheets))
+      );
+      for (const auth of authResults) {
+        if (!auth.authorized) {
+          return auth;
+        }
+        if (auth.clientName && auth.clientName !== "Admin") {
+          if (boundClient && !matchesClientName(boundClient, auth.clientName)) {
+            return { authorized: false, status: 403, error: "Forbidden: Client identifier mismatch for workspace" };
+          }
+          boundClient = auth.clientName;
+        }
       }
     } else {
-      const resolvedClient = await resolveClientNameBySheetId(activeSheets, cleanId);
-      if (!resolvedClient) {
-        return { authorized: false, status: 403, error: "Forbidden: Unrecognized or unmapped client spreadsheet" };
+      const resolvedClients = await Promise.all(
+        cleanIds.map((cleanId) => resolveClientNameBySheetId(activeSheets, cleanId))
+      );
+      for (const resolvedClient of resolvedClients) {
+        if (!resolvedClient) {
+          return { authorized: false, status: 403, error: "Forbidden: Unrecognized or unmapped client spreadsheet" };
+        }
+        if (boundClient && !matchesClientName(boundClient, resolvedClient)) {
+          return { authorized: false, status: 403, error: "Forbidden: Client identifier mismatch for workspace" };
+        }
+        boundClient = resolvedClient;
       }
-      if (boundClient && !matchesClientName(boundClient, resolvedClient)) {
-        return { authorized: false, status: 403, error: "Forbidden: Client identifier mismatch for workspace" };
-      }
-      boundClient = resolvedClient;
     }
   }
 

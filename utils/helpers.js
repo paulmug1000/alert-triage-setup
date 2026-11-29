@@ -1430,8 +1430,8 @@ export function parseInfoAlertDetail(flagType, detail = "") {
         startDate: startMatch ? startMatch[1].trim() : "",
         endDate: endMatch ? endMatch[1].trim() : "",
         highlight: clean.includes("Converted")
-          ? "Converted Pipeline job to Confirmed Retainer."
-          : "Pipeline project promoted to Confirmed jobs (Copied box checked)."
+          ? "Converted pipeline job to confirmed retainer."
+          : "Pipeline project promoted to confirmed jobs (copied box checked)."
       };
     }
     if (flagType === "crmCopiedConfChecked") {

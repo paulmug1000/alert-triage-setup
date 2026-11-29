@@ -1945,9 +1945,10 @@ function compactFormulasGrid2D_(fGrid, { hasSkippedMiddleRows = false } = {}) {
         }
         invalidateClientNativeMasterCompCache(ctx.clientName);
         if (
-          tabName === "KeyInfo" ||
-          tabName === "PLAdds" ||
-          Object.prototype.hasOwnProperty.call(MASTER_COMP_TYPE_BY_TAB, tabName)
+          !options.skipNativeComparisonRefresh &&
+          (tabName === "KeyInfo" ||
+            tabName === "PLAdds" ||
+            Object.prototype.hasOwnProperty.call(MASTER_COMP_TYPE_BY_TAB, tabName))
         ) {
           const masterTabDomainMap = {
             InvAppList: ["inv"],
@@ -2141,16 +2142,192 @@ function compactFormulasGrid2D_(fGrid, { hasSkippedMiddleRows = false } = {}) {
     });
   }
 
+  function areCellValuesEqual_(a, b) {
+    const na = a === undefined || a === null ? "" : a;
+    const nb = b === undefined || b === null ? "" : b;
+    if (na === nb) return true;
+    return String(na) === String(nb);
+  }
+
+  function collectChangedTabRanges_(prevVals, prevForms, nextVals, nextForms, updates) {
+    const changedUpdates = [];
+    const changedCells = [];
+    for (const u of updates) {
+      const p = u?.parsed;
+      if (!p) continue;
+      const rows = Array.isArray(u.values) ? u.values : [];
+      const startR0 = p.startRow0 ?? 0;
+      const startC0 = p.startCol0 ?? 0;
+      const numRows = Math.max(rows.length, p.endRow0 !== null && p.endRow0 !== undefined ? p.endRow0 - startR0 + 1 : 0);
+      let updateChanged = false;
+      for (let dr = 0; dr < numRows; dr++) {
+        const r0 = startR0 + dr;
+        const rowVals = Array.isArray(rows[dr]) ? rows[dr] : [];
+        const numCols = Math.max(rowVals.length, p.endCol0 !== null && p.endCol0 !== undefined ? p.endCol0 - startC0 + 1 : 0);
+        for (let dc = 0; dc < numCols; dc++) {
+          const c0 = startC0 + dc;
+          const vChanged = !areCellValuesEqual_(prevVals?.[r0]?.[c0], nextVals?.[r0]?.[c0]);
+          const fChanged = !areCellValuesEqual_(prevForms?.[r0]?.[c0], nextForms?.[r0]?.[c0]);
+          if (vChanged || fChanged) {
+            updateChanged = true;
+            changedCells.push({ r0, c0 });
+          }
+        }
+      }
+      if (updateChanged) {
+        changedUpdates.push(u);
+      }
+    }
+    return {
+      changed: changedUpdates.length > 0,
+      changedUpdates,
+      changedCells,
+    };
+  }
+
+  function getAffectedMasterDomainsFromChanges_(changedTabs, changedCellsByTab = new Map()) {
+    const tabsSet = new Set(changedTabs);
+    let needsCrm =
+      tabsSet.has("CRMComp") ||
+      tabsSet.has("DataFromCRM") ||
+      tabsSet.has("CRMList") ||
+      tabsSet.has("ConfCalcs") ||
+      tabsSet.has("PipeCalcs");
+    let needsPl =
+      tabsSet.has("PLComp") ||
+      tabsSet.has("PLFromApp") ||
+      tabsSet.has("Year0PLFromApp") ||
+      tabsSet.has("PLAdds") ||
+      tabsSet.has("Outgoings");
+    let needsInv =
+      tabsSet.has("InvFromApp") ||
+      tabsSet.has("InvAppList") ||
+      tabsSet.has("InvDashList") ||
+      tabsSet.has("InvComp") ||
+      tabsSet.has("ConfCalcs");
+    let needsDir =
+      tabsSet.has("JnlsFromApp") ||
+      tabsSet.has("JnlAppList") ||
+      tabsSet.has("DirDashList") ||
+      tabsSet.has("DirComp") ||
+      tabsSet.has("ConfCalcs") ||
+      tabsSet.has("Outgoings") ||
+      tabsSet.has("OutgNotes");
+    let needsYear0 =
+      tabsSet.has("Year0PLFromApp") ||
+      tabsSet.has("Year0Data");
+    let needsTime =
+      tabsSet.has("DataFromTime") ||
+      tabsSet.has("TimeComp");
+
+    if (tabsSet.has("DataChgAlert")) {
+      const dcaCells = changedCellsByTab.get("DataChgAlert");
+      if (!Array.isArray(dcaCells) || dcaCells.length === 0) {
+        needsCrm = true;
+      } else {
+        for (const { r0, c0 } of dcaCells) {
+          if (r0 >= 57 && r0 <= 81 && c0 <= 5) {
+            needsCrm = true;
+          }
+        }
+      }
+    }
+
+    if (tabsSet.has("KeyInfo")) {
+      const kiCells = changedCellsByTab.get("KeyInfo");
+      if (!Array.isArray(kiCells) || kiCells.length === 0) {
+        needsCrm = true;
+        needsPl = true;
+        needsInv = true;
+        needsDir = true;
+        needsYear0 = true;
+        needsTime = true;
+      } else {
+        for (const { r0, c0 } of kiCells) {
+          // B2: tracker start date
+          if (r0 === 1 && c0 === 1) {
+            needsPl = true;
+            needsInv = true;
+            needsDir = true;
+            needsYear0 = true;
+            needsTime = true;
+          } else if (r0 === 3 && c0 === 16) {
+            // Q4: accounting tool
+            needsInv = true;
+          } else if (r0 === 8 && c0 === 1) {
+            // B9: VAT rate
+            needsDir = true;
+          } else if ((r0 === 14 && c0 === 1) || (r0 === 7 && c0 === 3)) {
+            // B15 (revenue focus), D8 (direct costs mode)
+            needsDir = true;
+            needsPl = true;
+            needsYear0 = true;
+          } else if (c0 === 45 && r0 >= 3 && r0 <= 39) {
+            // AT4:AT40: contractors / pass-through manual categories
+            needsDir = true;
+          } else if (r0 >= 31 && r0 <= 74 && c0 >= 11 && c0 <= 13) {
+            // L32:N75: CRM status mappings
+            needsCrm = true;
+          } else if (r0 >= 31 && r0 <= 74 && (c0 === 8 || c0 === 9)) {
+            // I32:J75: Lead source mappings
+            needsCrm = true;
+            needsPl = true;
+          } else if (r0 >= 22 && r0 <= 74 && (c0 === 4 || c0 === 5)) {
+            // E23:F75: Product line mappings
+            needsCrm = true;
+            needsPl = true;
+          } else if (r0 === 10 && c0 === 3) {
+            // D11: Job costing style
+            needsCrm = true;
+          } else if (
+            (r0 === 5 && c0 === 1) || // B6: VAT quarters
+            (r0 === 15 && c0 === 1) || // B16
+            (r0 === 0 && c0 === 2) || // C1
+            (c0 === 6 && r0 >= 4 && r0 <= 103) // G5:G104
+          ) {
+            needsPl = true;
+            if (r0 === 15 && c0 === 1) needsYear0 = true;
+          } else if (c0 === 52 && r0 >= 1 && r0 <= 208) {
+            // BA2:BA209: P&L category mappings
+            needsPl = true;
+            if (r0 <= 77) needsYear0 = true;
+          } else if (r0 === 21 && c0 === 1) {
+            // B22: Work hours per day
+            needsTime = true;
+          }
+        }
+      }
+    }
+
+    const nativeDomains = [];
+    if (needsInv) nativeDomains.push("inv");
+    if (needsDir) nativeDomains.push("dir");
+    if (needsCrm) nativeDomains.push("crm");
+    if (needsPl) nativeDomains.push("pl");
+    if (needsTime) nativeDomains.push("time");
+
+    return {
+      needsCrm,
+      needsPl,
+      needsInv,
+      needsDir,
+      needsYear0,
+      needsTime,
+      anyAffected: needsCrm || needsPl || needsInv || needsDir || needsYear0 || needsTime,
+      nativeDomains,
+    };
+  }
+
   /**
    * Mirrors Master KeyInfo or Budget cell writes onto the Client Sheet (when client_mode = 'sheet')
    * AND into the virtual Client Sheet in Supabase (when seeded or client_mode = 'supabase').
    */
-  async function mirrorMasterWriteToClientSheetIfNeeded_(ctx, rawSheetsApi, rangeUpdates) {
+  async function mirrorMasterWriteToClientSheetIfNeeded_(ctx, rawSheetsApi, rangeUpdates, options = {}) {
     if (!ctx) return;
     const clientDataUpdates = [];
 
     for (const item of rangeUpdates) {
-      const parsed = parseA1Range(item.range);
+      const parsed = item?.parsed || parseA1Range(item.range);
       if (parsed.tabName === "KeyInfo") {
         // Only mirror cells inside KeyInfo!A1:AZ150 (skipping C1/D1/E1/G1 sheet URL pointers on row 1 cols C..G)
         const sRow = parsed.startRow0 ?? 0;
@@ -2191,43 +2368,69 @@ function compactFormulasGrid2D_(fGrid, { hasSkippedMiddleRows = false } = {}) {
     // Also mirror into virtual Client Sheet if client_mode === 'supabase'
     if (ctx.clientMode === "supabase") {
       try {
-        const updatedTabs = new Set();
+        const byTab = new Map();
         for (const u of clientDataUpdates) {
-          bumpTabWriteRevision_(ctx.clientName, "client", u.parsed.tabName);
-          const rec = await getOrLoadVirtualTabGrid_(ctx, "client", u.parsed.tabName, rawSheetsApi);
-          if (Array.isArray(rec.values_grid) && rec.values_grid.length > 0) {
-            const nextVals = applyWriteToGrid2D_(rec.values_grid, u.parsed, u.values, {
-              sheetRole: "client",
-              tabName: u.parsed.tabName,
-              valueInputOption: "USER_ENTERED",
-              notesGrid: rec.notes_grid,
-              isFormulaGrid: false,
-            });
-            const nextForms = applyWriteToGrid2D_(rec.formulas_grid || rec.values_grid, u.parsed, u.values, {
-              sheetRole: "client",
-              tabName: u.parsed.tabName,
-              valueInputOption: "USER_ENTERED",
-              notesGrid: rec.notes_grid,
-              isFormulaGrid: true,
-            });
-            await saveVirtualTabGrid_(ctx, "client", u.parsed.tabName, nextVals, nextForms, rec.notes_grid, {
-              memoryOnly:
-                !isNonFormulaKeyInfoOnlyUpdates_(clientDataUpdates) &&
-                !["Sessions", "AppLog", "Welcome", "OutgNotes"].includes(u.parsed.tabName),
-            });
-            updatedTabs.add(u.parsed.tabName);
-          }
+          if (!byTab.has(u.parsed.tabName)) byTab.set(u.parsed.tabName, []);
+          byTab.get(u.parsed.tabName).push(u);
         }
+
+        const updatedTabs = new Set();
+        const isNonFormulaOnly = isNonFormulaKeyInfoOnlyUpdates_(clientDataUpdates);
+        const deferBg = Boolean(options.deferBackgroundRecompute);
+        const skipImmediateFlush = Boolean(options.skipFormulaRecompute);
+
+        await Promise.all(
+          [...byTab.entries()].map(async ([tabName, tabUpdates]) => {
+            const rec = await getOrLoadVirtualTabGrid_(ctx, "client", tabName, rawSheetsApi);
+            if (!Array.isArray(rec.values_grid) || rec.values_grid.length === 0) return;
+            const prevValSnap = snapshotClientValuesForDiff_(tabName, rec.values_grid);
+            const prevFormSnap = snapshotClientValuesForDiff_(tabName, rec.formulas_grid || rec.values_grid);
+            let nextVals = rec.values_grid;
+            let nextForms = rec.formulas_grid || rec.values_grid;
+            for (const u of tabUpdates) {
+              nextVals = applyWriteToGrid2D_(nextVals, u.parsed, u.values, {
+                sheetRole: "client",
+                tabName,
+                valueInputOption: "USER_ENTERED",
+                notesGrid: rec.notes_grid,
+                isFormulaGrid: false,
+              });
+              nextForms = applyWriteToGrid2D_(nextForms, u.parsed, u.values, {
+                sheetRole: "client",
+                tabName,
+                valueInputOption: "USER_ENTERED",
+                notesGrid: rec.notes_grid,
+                isFormulaGrid: true,
+              });
+            }
+            if (
+              snapshotClientValuesForDiff_(tabName, nextVals) === prevValSnap &&
+              snapshotClientValuesForDiff_(tabName, nextForms) === prevFormSnap
+            ) {
+              return;
+            }
+            bumpTabWriteRevision_(ctx.clientName, "client", tabName);
+            await saveVirtualTabGrid_(ctx, "client", tabName, nextVals, nextForms, rec.notes_grid, {
+              memoryOnly:
+                !isNonFormulaOnly &&
+                !["Sessions", "AppLog", "Welcome", "OutgNotes"].includes(tabName),
+            });
+            updatedTabs.add(tabName);
+          })
+        );
+
         if (updatedTabs.size > 0) {
-          if (isNonFormulaKeyInfoOnlyUpdates_(clientDataUpdates)) {
+          if (isNonFormulaOnly) {
             await syncPhase5FinancialsIfEnabled_(ctx, ["KeyInfo"]);
             await import("./cacheService.js")
               .then(({ invalidatePmaClientCache }) => invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId))
               .catch(() => { });
+          } else if (skipImmediateFlush) {
+            queuePendingClientTabs_(ctx, [...updatedTabs], { isSkippedStep: true });
           } else {
             const clientCtx = { ...ctx, sheetRole: "client" };
             await recomputeAndPersistImmediateClientTabs_(clientCtx, [...updatedTabs], rawSheetsApi, {
-              deferBackgroundRecompute: false,
+              deferBackgroundRecompute: deferBg,
             });
           }
           if (ctx.sheetBridgeMode && ctx.sheetBridgeMode !== "off") {
@@ -2302,48 +2505,55 @@ function compactFormulasGrid2D_(fGrid, { hasSkippedMiddleRows = false } = {}) {
     return recomputeMasterFormulasAfterVirtualWrite_(ctx, updatedTabNames, rawSheetsApi);
   }
 
-  async function recomputeMasterFormulasAfterVirtualWrite_(ctx, updatedTabNames, rawSheetsApi) {
+  async function recomputeMasterFormulasAfterVirtualWrite_(ctx, updatedTabNames, rawSheetsApi, options = {}) {
     const tabsSet = new Set(updatedTabNames);
-    const needsCrm =
-      tabsSet.has("CRMComp") ||
-      tabsSet.has("DataFromCRM") ||
-      tabsSet.has("CRMList") ||
-      tabsSet.has("KeyInfo") ||
-      tabsSet.has("ConfCalcs") ||
-      tabsSet.has("PipeCalcs");
-    const needsPl =
-      tabsSet.has("PLComp") ||
-      tabsSet.has("PLFromApp") ||
-      tabsSet.has("Year0PLFromApp") ||
-      tabsSet.has("PLAdds") ||
-      tabsSet.has("KeyInfo") ||
-      tabsSet.has("Outgoings");
-    const needsInv =
-      tabsSet.has("InvFromApp") ||
-      tabsSet.has("InvAppList") ||
-      tabsSet.has("InvDashList") ||
-      tabsSet.has("InvComp") ||
-      tabsSet.has("ConfCalcs") ||
-      tabsSet.has("KeyInfo");
-    const needsDir =
-      tabsSet.has("JnlsFromApp") ||
-      tabsSet.has("JnlAppList") ||
-      tabsSet.has("DirDashList") ||
-      tabsSet.has("DirComp") ||
-      tabsSet.has("ConfCalcs") ||
-      tabsSet.has("Outgoings") ||
-      tabsSet.has("OutgNotes") ||
-      tabsSet.has("KeyInfo");
-    const needsYear0 =
-      tabsSet.has("Year0PLFromApp") ||
-      tabsSet.has("Year0Data") ||
-      tabsSet.has("KeyInfo");
-    const needsTime =
-      tabsSet.has("DataFromTime") ||
-      tabsSet.has("TimeComp") ||
-      tabsSet.has("KeyInfo");
+    const forced = options.forcedDomains || null;
+    const needsCrm = forced
+      ? Boolean(forced.needsCrm)
+      : (tabsSet.has("CRMComp") ||
+        tabsSet.has("DataFromCRM") ||
+        tabsSet.has("CRMList") ||
+        tabsSet.has("KeyInfo") ||
+        tabsSet.has("ConfCalcs") ||
+        tabsSet.has("PipeCalcs"));
+    const needsPl = forced
+      ? Boolean(forced.needsPl)
+      : (tabsSet.has("PLComp") ||
+        tabsSet.has("PLFromApp") ||
+        tabsSet.has("Year0PLFromApp") ||
+        tabsSet.has("PLAdds") ||
+        tabsSet.has("KeyInfo") ||
+        tabsSet.has("Outgoings"));
+    const needsInv = forced
+      ? Boolean(forced.needsInv)
+      : (tabsSet.has("InvFromApp") ||
+        tabsSet.has("InvAppList") ||
+        tabsSet.has("InvDashList") ||
+        tabsSet.has("InvComp") ||
+        tabsSet.has("ConfCalcs") ||
+        tabsSet.has("KeyInfo"));
+    const needsDir = forced
+      ? Boolean(forced.needsDir)
+      : (tabsSet.has("JnlsFromApp") ||
+        tabsSet.has("JnlAppList") ||
+        tabsSet.has("DirDashList") ||
+        tabsSet.has("DirComp") ||
+        tabsSet.has("ConfCalcs") ||
+        tabsSet.has("Outgoings") ||
+        tabsSet.has("OutgNotes") ||
+        tabsSet.has("KeyInfo"));
+    const needsYear0 = forced
+      ? Boolean(forced.needsYear0)
+      : (tabsSet.has("Year0PLFromApp") ||
+        tabsSet.has("Year0Data") ||
+        tabsSet.has("KeyInfo"));
+    const needsTime = forced
+      ? Boolean(forced.needsTime)
+      : (tabsSet.has("DataFromTime") ||
+        tabsSet.has("TimeComp") ||
+        tabsSet.has("KeyInfo"));
 
-    if (!needsCrm && !needsPl && !needsInv && !needsDir && !needsYear0 && !needsTime) return;
+    if (!needsCrm && !needsPl && !needsInv && !needsDir && !needsYear0 && !needsTime) return [];
 
     const masterTabsNeeded = new Set(["KeyInfo", "DataChgAlert"]);
     if (needsCrm) {
@@ -2414,17 +2624,24 @@ function compactFormulasGrid2D_(fGrid, { hasSkippedMiddleRows = false } = {}) {
         setGridMemoryCache_(`${clientKey}::master::${r.tab_name}`, r);
       }
     }
-    for (const t of masterTabsNeeded) {
-      const rec = recordsByTab[t] || (await getOrLoadVirtualTabGrid_(ctx, "master", t, rawSheetsApi));
+    const tabsToLoadList = [...masterTabsNeeded].filter((t) => !recordsByTab[t]);
+    const [loadedTabRecords, reconPlAdds] = await Promise.all([
+      Promise.all(
+        tabsToLoadList.map(async (t) => [t, await getOrLoadVirtualTabGrid_(ctx, "master", t, rawSheetsApi)])
+      ),
+      needsPl && ctx.reconSheetId
+        ? getOrLoadVirtualTabGrid_(ctx, "recon", "PLAdds", rawSheetsApi).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    for (const [t, rec] of loadedTabRecords) {
       recordsByTab[t] = rec;
-      grids[t] = Array.isArray(rec.values_grid) ? rec.values_grid.map((r) => (Array.isArray(r) ? [...r] : [])) : [];
     }
-
-    if (needsPl && ctx.reconSheetId) {
-      const reconPlAdds = await getOrLoadVirtualTabGrid_(ctx, "recon", "PLAdds", rawSheetsApi);
-      if (Array.isArray(reconPlAdds.values_grid) && reconPlAdds.values_grid.length > 0) {
-        grids.ReconPLAdds = reconPlAdds.values_grid;
-      }
+    for (const t of masterTabsNeeded) {
+      const rec = recordsByTab[t];
+      grids[t] = Array.isArray(rec?.values_grid) ? rec.values_grid.map((r) => (Array.isArray(r) ? [...r] : [])) : [];
+    }
+    if (Array.isArray(reconPlAdds?.values_grid) && reconPlAdds.values_grid.length > 0) {
+      grids.ReconPLAdds = reconPlAdds.values_grid;
     }
 
     const watchedKeyInfoCells = [
@@ -2510,10 +2727,14 @@ function compactFormulasGrid2D_(fGrid, { hasSkippedMiddleRows = false } = {}) {
       await Promise.all(
         changedMasterTabs.map((t) => {
           const origRec = recordsByTab[t] || {};
-          return saveVirtualTabGrid_(ctx, "master", t, grids[t] || [], origRec.formulas_grid, origRec.notes_grid);
+          return saveVirtualTabGrid_(ctx, "master", t, grids[t] || [], origRec.formulas_grid, origRec.notes_grid, {
+            skipNativeComparisonRefresh: Boolean(options.skipNativeComparisonRefresh),
+          });
         })
       );
-      await syncPhase4MasterIngestionIfEnabled_(ctx, changedMasterTabs);
+      if (!options.skipPhase4Sync) {
+        await syncPhase4MasterIngestionIfEnabled_(ctx, changedMasterTabs);
+      }
     }
 
     const mirrorUpdates = [];
@@ -2523,9 +2744,12 @@ function compactFormulasGrid2D_(fGrid, { hasSkippedMiddleRows = false } = {}) {
         mirrorUpdates.push({ range: cell.range, values: [[nextVal]] });
       }
     });
-    if (mirrorUpdates.length > 0) {
-      await mirrorMasterWriteToClientSheetIfNeeded_(ctx, rawSheetsApi, mirrorUpdates);
+    if (mirrorUpdates.length > 0 && !options.skipMirrorToClient) {
+      await mirrorMasterWriteToClientSheetIfNeeded_(ctx, rawSheetsApi, mirrorUpdates, {
+        deferBackgroundRecompute: Boolean(options.deferBackgroundRecompute),
+      });
     }
+    return changedMasterTabs;
   }
 
   const _pendingClientTabsByClient = new Map();
@@ -2641,29 +2865,44 @@ function compactFormulasGrid2D_(fGrid, { hasSkippedMiddleRows = false } = {}) {
     }
   }
 
+  const _scheduledBgClientRecomputeByClient = new Map();
+
   function scheduleBackgroundClientRecompute_(ctx, rawSheetsApi = null) {
+    const key = String(ctx?.clientName || "").toLowerCase();
+    if (key && (_scheduledBgClientRecomputeByClient.has(key) || _inFlightClientRecomputeByClient.has(key))) {
+      return _scheduledBgClientRecomputeByClient.get(key) || _inFlightClientRecomputeByClient.get(key);
+    }
     // Yield briefly so the active HTTP response flushes, then let any fast
     // debounced outbound Google Sheet push finish before CPU-bound HyperFormula runs.
     const bgPromise = (async () => {
-      await new Promise((resolve) => setTimeout(resolve, 75));
-      if (
-        ctx?.clientMode === "supabase" &&
-        !ctx._suppressBridgeOutbound &&
-        ctx?.sheetBridgeMode &&
-        ctx.sheetBridgeMode !== "off"
-      ) {
-        try {
-          const { waitForPendingOutboundSheetBridge } = await import("./clientSheetBridgeService.js");
-          await Promise.race([
-            waitForPendingOutboundSheetBridge(ctx.clientName),
-            new Promise((resolve) => setTimeout(resolve, 8000)),
-          ]);
-        } catch { }
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 75));
+        if (
+          ctx?.clientMode === "supabase" &&
+          !ctx._suppressBridgeOutbound &&
+          ctx?.sheetBridgeMode &&
+          ctx.sheetBridgeMode !== "off"
+        ) {
+          try {
+            const { waitForPendingOutboundSheetBridge } = await import("./clientSheetBridgeService.js");
+            await Promise.race([
+              waitForPendingOutboundSheetBridge(ctx.clientName),
+              new Promise((resolve) => setTimeout(resolve, 8000)),
+            ]);
+          } catch { }
+        }
+        await recomputeClientFormulasAfterVirtualWrite_(ctx, [], rawSheetsApi);
+      } finally {
+        if (key && _scheduledBgClientRecomputeByClient.get(key) === bgPromise) {
+          _scheduledBgClientRecomputeByClient.delete(key);
+        }
       }
-      await recomputeClientFormulasAfterVirtualWrite_(ctx, [], rawSheetsApi);
     })().catch((e) =>
       console.warn("[masterEngineService] Background client formula recompute warning:", e.message)
     );
+    if (key) {
+      _scheduledBgClientRecomputeByClient.set(key, bgPromise);
+    }
     try {
       waitUntil(bgPromise);
     } catch {
@@ -5080,6 +5319,9 @@ function compactFormulasGrid2D_(fGrid, { hasSkippedMiddleRows = false } = {}) {
 
       const actuallyChangedTabs = [];
       const formulasChangedTabs = new Set();
+      const changedMasterCellsByTab = new Map();
+      const changedMasterMirrorItems = [];
+      const masterSaveJobs = [];
       const tabEntries = [...byTabUpdates.entries()];
       const allBatchUpdates = [];
       for (const [, updates] of tabEntries) allBatchUpdates.push(...updates);
@@ -5115,7 +5357,22 @@ function compactFormulasGrid2D_(fGrid, { hasSkippedMiddleRows = false } = {}) {
             isFormulaGrid: true,
           });
         }
-        if (
+        if (sheetRole === "master") {
+          const diff = collectChangedTabRanges_(
+            rec.values_grid || [],
+            rec.formulas_grid || rec.values_grid || [],
+            nextVals,
+            nextForms,
+            updates
+          );
+          if (!diff.changed) {
+            continue;
+          }
+          changedMasterCellsByTab.set(tabName, diff.changedCells);
+          for (const cu of diff.changedUpdates) {
+            changedMasterMirrorItems.push({ range: cu.rawRange, values: cu.values, parsed: cu.parsed });
+          }
+        } else if (
           prevValSnap !== null &&
           snapshotClientValuesForDiff_(tabName, nextVals) === prevValSnap &&
           snapshotClientValuesForDiff_(tabName, nextForms) === prevFormSnap
@@ -5131,19 +5388,68 @@ function compactFormulasGrid2D_(fGrid, { hasSkippedMiddleRows = false } = {}) {
           sheetRole === "client" &&
           !isNonFormulaKeyInfoOnlyBatch &&
           !["Sessions", "AppLog", "Welcome"].includes(tabName);
-        await saveVirtualTabGrid_(ctx, sheetRole, tabName, nextVals, nextForms, rec.notes_grid, {
+        const savePromise = saveVirtualTabGrid_(ctx, sheetRole, tabName, nextVals, nextForms, rec.notes_grid, {
           memoryOnly: isDeferredClientSave,
+          ...(sheetRole === "master" ? { skipNativeComparisonRefresh: true } : {}),
         });
+        if (sheetRole === "master") {
+          masterSaveJobs.push(savePromise);
+        } else {
+          await savePromise;
+        }
+      }
+      if (masterSaveJobs.length > 0) {
+        await Promise.all(masterSaveJobs);
       }
 
       if (sheetRole === "master" && actuallyChangedTabs.length > 0) {
-        if (!params._skipMasterFormulaRecompute && !isNonFormulaKeyInfoOnlyBatch) {
-          await recomputeMasterFormulasAfterVirtualWrite_(ctx, actuallyChangedTabs, rawSheetsApi).catch((e) =>
-            console.warn("[masterEngineService] Formula recompute warning:", e.message)
+        const affected = getAffectedMasterDomainsFromChanges_(actuallyChangedTabs, changedMasterCellsByTab);
+        const needsMasterRecompute = !params._skipMasterFormulaRecompute && !isNonFormulaKeyInfoOnlyBatch && affected.anyAffected;
+        const runMasterRecomputeAndSync_ = async () => {
+          let recomputedTabs = [];
+          if (needsMasterRecompute) {
+            recomputedTabs = await recomputeMasterFormulasAfterVirtualWrite_(ctx, actuallyChangedTabs, rawSheetsApi, {
+              forcedDomains: affected,
+              skipNativeComparisonRefresh: true,
+              skipPhase4Sync: true,
+              deferBackgroundRecompute: params._deferMasterRecompute ? false : Boolean(params._deferBackgroundRecompute),
+            }).catch((e) => {
+              console.warn("[masterEngineService] Formula recompute warning:", e.message);
+              return [];
+            });
+          }
+          if (ctx.masterComputeMode === "native" && affected.nativeDomains.length > 0) {
+            const { computeAndPersistNativeMasterComparisons } = await import("./nativeMasterComparisonService.js");
+            await computeAndPersistNativeMasterComparisons(ctx, {
+              source: "db",
+              domains: affected.nativeDomains,
+            }).catch((e) =>
+              console.warn(`[masterEngineService] Native comparison refresh warning (${ctx.clientName}):`, e?.message)
+            );
+          }
+          const phase4Tabs = [...new Set([...actuallyChangedTabs, ...recomputedTabs])];
+          await syncPhase4MasterIngestionIfEnabled_(ctx, phase4Tabs);
+        };
+
+        if (params._deferMasterRecompute) {
+          const bgMasterPromise = runMasterRecomputeAndSync_().catch((e) =>
+            console.warn("[masterEngineService] Background master recompute warning:", e?.message)
           );
+          try {
+            waitUntil(bgMasterPromise);
+          } catch {
+            // Outside Vercel runtime, allow background promise to settle
+          }
+        } else {
+          await runMasterRecomputeAndSync_();
         }
-        await syncPhase4MasterIngestionIfEnabled_(ctx, actuallyChangedTabs);
-        await mirrorMasterWriteToClientSheetIfNeeded_(ctx, rawSheetsApi, dataItems);
+
+        if (changedMasterMirrorItems.length > 0) {
+          await mirrorMasterWriteToClientSheetIfNeeded_(ctx, rawSheetsApi, changedMasterMirrorItems, {
+            deferBackgroundRecompute: Boolean(params._deferBackgroundRecompute),
+            skipFormulaRecompute: Boolean(params._skipClientMirrorFlush),
+          });
+        }
       } else if (sheetRole === "recon" && actuallyChangedTabs.length > 0) {
         await syncPhase4ReconIfEnabled_(ctx, actuallyChangedTabs);
       } else if (sheetRole === "client") {

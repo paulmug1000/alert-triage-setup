@@ -140,19 +140,6 @@ function getCoreClientTabSet_() {
   return _coreClientTabSet;
 }
 
-function getLastNonEmptyRowCount_(grid = []) {
-  if (!Array.isArray(grid) || grid.length === 0) return 0;
-  for (let r = grid.length - 1; r >= 0; r--) {
-    const row = grid[r];
-    if (!Array.isArray(row)) continue;
-    for (let c = 0; c < row.length; c++) {
-      const v = row[c];
-      if (v !== "" && v !== null && v !== undefined) return r + 1;
-    }
-  }
-  return 0;
-}
-
 const CURRENT_NOTE_BOUNDS_VERSION = 3;
 
 function isNewlyAddedNoteCoordForMigration_(tabName, r0, c0, fromVer = 1) {
@@ -649,10 +636,9 @@ export function computeThreeWayTabMerge({
       : false;
 
   const maxRows = Math.max(baselineValues.length, sheetValues.length, supaValues.length);
-  const supaActiveRows = getLastNonEmptyRowCount_(supaValues);
-  const effectiveBound =
-    Number.isInteger(maxRowBound) && maxRowBound > 0 ? Math.max(maxRowBound, supaActiveRows) : maxRows;
-  const scanRows = Number.isInteger(effectiveBound) && effectiveBound > 0 ? Math.min(maxRows, effectiveBound) : maxRows;
+  // Never scan past maxRowBound when Google Sheets only fetched a bounded prefix (`Confirmed`/`Pipeline`),
+  // otherwise unfetched rows (`sheetValues[r] === undefined`) ping-pong between Supabase and Sheets.
+  const scanRows = Number.isInteger(maxRowBound) && maxRowBound > 0 ? Math.min(maxRows, maxRowBound) : maxRows;
   const mergedValues = clone2DGrid_(supaValues);
   const mergedFormulas = clone2DGrid_(supaFormulas?.length ? supaFormulas : supaValues);
   while (mergedValues.length < scanRows) mergedValues.push([]);
@@ -675,6 +661,15 @@ export function computeThreeWayTabMerge({
     if (!mergedValues[r]) mergedValues[r] = [];
     if (!mergedFormulas[r]) mergedFormulas[r] = [];
     const nextBaseRow = new Array(maxCols).fill("");
+    const isUnoccupiedTailTemplateRow =
+      (tabName === "Confirmed" || tabName === "Pipeline") &&
+      r >= 298 &&
+      !sRow[0] &&
+      !sRow[1] &&
+      !sRow[2] &&
+      !uRow[0] &&
+      !uRow[1] &&
+      !uRow[2];
 
     for (let c = 0; c < maxCols; c++) {
       const baseVal = bRow[c] ?? "";
@@ -731,6 +726,11 @@ export function computeThreeWayTabMerge({
         String(sheetForm) === String(supaForm || "") &&
         areBridgeCellsEquivalent(sheetVal, baseVal);
 
+      const isHarmlessTailFormulaDrift =
+        isUnoccupiedTailTemplateRow &&
+        areBridgeCellsEquivalent(sheetVal, supaVal) &&
+        areBridgeCellsEquivalent(sheetVal, baseVal);
+
       const editableSheetFormulaNeedsPull =
         !isOutboundOnly &&
         isEditablePos &&
@@ -740,6 +740,7 @@ export function computeThreeWayTabMerge({
         !didSupaOverrideDefaultFormula &&
         !didSupaOverrideEditableFormula &&
         !isIdenticalLocalFormulaRecalc &&
+        !isHarmlessTailFormulaDrift &&
         (!areBridgeCellsEquivalent(sheetVal, supaVal) || String(sheetForm) !== String(supaForm || ""));
 
       const editableSheetClearedFormula =

@@ -1081,6 +1081,7 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
 }
 
 async function runFullActiveClientsParityCheck_() {
+  const checkStartMs = Date.now();
   const sb = getSupabaseAdmin();
   const [
     clientsRes,
@@ -1130,23 +1131,7 @@ async function runFullActiveClientsParityCheck_() {
   const suiteFailures = [];
   const noopSuite = Promise.resolve({ results: [] });
 
-  const [
-    sheetReport,
-    jobsDbRep,
-    inputsDbRep,
-    jobsReadRep,
-    inputsReadRep,
-    masterDbRep,
-    masterReadRep,
-    reconDbRep,
-    reconReadRep,
-    finDbRep,
-    finReadRep,
-    natMasterRep,
-    natConnRep,
-    natSyncRep,
-    zeroGridHealth,
-  ] = await Promise.all([
+  const waveResults = await Promise.all([
     runSuiteSafe_("Bridged & headline parity", suiteFailures, () =>
       verifyBridgedClientsParity({
         includePureSupabase: true,
@@ -1211,20 +1196,38 @@ async function runFullActiveClientsParityCheck_() {
         verifyNativeSyncStateParity({ onlyActiveOrShadow: true })
       )
       : noopSuite,
+    phase6Ready
+      ? runSuiteSafe_("Native client calc", suiteFailures, () =>
+        verifyNativeClientCalcParity({ source: "db", onlyActiveOrShadow: true, onlyActive: true })
+      )
+      : noopSuite,
+    runSuiteSafe_("Accounting invariants", suiteFailures, () =>
+      verifyRelationalAccountingInvariants({ onlyActive: true })
+    ),
     collectZeroGridHealthAndMetrics_(sb, activeClients, suiteFailures),
   ]);
 
-  const natClientRep = phase6Ready
-    ? await runSuiteSafe_("Native client calc", suiteFailures, () =>
-      verifyNativeClientCalcParity({ source: "db", onlyActiveOrShadow: true, onlyActive: true })
-    )
-    : await noopSuite;
+  const [
+    sheetReport,
+    jobsDbRep,
+    inputsDbRep,
+    jobsReadRep,
+    inputsReadRep,
+    masterDbRep,
+    masterReadRep,
+    reconDbRep,
+    reconReadRep,
+    finDbRep,
+    finReadRep,
+    natMasterRep,
+    natConnRep,
+    natSyncRep,
+    natClientRep,
+    invariantsRep,
+    zeroGridHealth,
+  ] = waveResults;
 
-  const invariantsRep = await runSuiteSafe_("Accounting invariants", suiteFailures, () =>
-    verifyRelationalAccountingInvariants({ onlyActive: true })
-  );
-
-  // Re-attach any Wave 2 suite errors caught after Wave 1 telemetry ran
+  // Re-attach any suite errors caught during parallel execution
   if (suiteFailures.length > 0 && zeroGridHealth?.platformIssues) {
     const existingLabels = new Set(zeroGridHealth.platformIssues.map((p) => p.rowLabel));
     for (const sf of suiteFailures) {
@@ -1296,137 +1299,145 @@ async function runFullActiveClientsParityCheck_() {
     }
   }
 
-  if (clientsNeedingSettle.length > 0) {
+  const RETRY_BUDGET_CUTOFF_MS = 210_000;
+  if (clientsNeedingSettle.length > 0 && Date.now() - checkStartMs < RETRY_BUDGET_CUTOFF_MS) {
     await Promise.all(
       clientsNeedingSettle.map((name) => flushPendingClientRecomputes(null, name).catch(() => { }))
     );
     await new Promise((resolve) => setTimeout(resolve, 2500));
 
-    for (const name of clientsNeedingSettle) {
-      const retries = [];
-      const jDb = jobsDbMap.get(name);
-      const iDb = inputsDbMap.get(name);
-      const jRead = jobsReadMap.get(name);
-      const iRead = inputsReadMap.get(name);
-      const mDb = masterDbMap.get(name);
-      const mRead = masterReadMap.get(name);
-      const rDb = reconDbMap.get(name);
-      const rRead = reconReadMap.get(name);
-      const fDb = finDbMap.get(name);
-      const fRead = finReadMap.get(name);
-      const nClient = natClientMap.get(name);
-      const nMaster = natMasterMap.get(name);
-      const nConn = natConnMap.get(name);
-      const nSync = natSyncMap.get(name);
-      const inv = invariantsMap.get(name);
+    await Promise.all(
+      clientsNeedingSettle.map(async (name) => {
+        if (Date.now() - checkStartMs >= RETRY_BUDGET_CUTOFF_MS) return;
+        const retries = [];
+        const jDb = jobsDbMap.get(name);
+        const iDb = inputsDbMap.get(name);
+        const jRead = jobsReadMap.get(name);
+        const iRead = inputsReadMap.get(name);
+        const mDb = masterDbMap.get(name);
+        const mRead = masterReadMap.get(name);
+        const rDb = reconDbMap.get(name);
+        const rRead = reconReadMap.get(name);
+        const fDb = finDbMap.get(name);
+        const fRead = finReadMap.get(name);
+        const nClient = natClientMap.get(name);
+        const nMaster = natMasterMap.get(name);
+        const nConn = natConnMap.get(name);
+        const nSync = natSyncMap.get(name);
+        const inv = invariantsMap.get(name);
 
-      if (jDb && (jDb.error || !jDb.matched)) {
-        retries.push(
-          verifyRelationalJobsParity({ clientName: name, source: "db" })
-            .then((r) => { if (r?.results?.[0]) jobsDbMap.set(name, r.results[0]); })
-            .catch(() => { })
-        );
-      }
-      if (iDb && (iDb.error || !iDb.matched)) {
-        retries.push(
-          verifyRelationalInputsParity({ clientName: name, source: "db" })
-            .then((r) => { if (r?.results?.[0]) inputsDbMap.set(name, r.results[0]); })
-            .catch(() => { })
-        );
-      }
-      if (jRead && (jRead.error || !jRead.matched)) {
-        retries.push(
-          verifyRelationalJobsReadParity({ clientName: name })
-            .then((r) => { if (r?.results?.[0]) jobsReadMap.set(name, r.results[0]); })
-            .catch(() => { })
-        );
-      }
-      if (iRead && (iRead.error || !iRead.matched)) {
-        retries.push(
-          verifyRelationalInputsReadParity({ clientName: name })
-            .then((r) => { if (r?.results?.[0]) inputsReadMap.set(name, r.results[0]); })
-            .catch(() => { })
-        );
-      }
-      if (mDb && (mDb.error || !mDb.matched)) {
-        retries.push(
-          verifyRelationalMasterParity({ clientName: name, source: "db", onlyIngestionEnabled: true })
-            .then((r) => { if (r?.results?.[0]) masterDbMap.set(name, r.results[0]); })
-            .catch(() => { })
-        );
-      }
-      if (mRead && (mRead.error || !mRead.matched)) {
-        retries.push(
-          verifyRelationalMasterReadParity({ clientName: name, source: "db", onlyReadEnabled: true })
-            .then((r) => { if (r?.results?.[0]) masterReadMap.set(name, r.results[0]); })
-            .catch(() => { })
-        );
-      }
-      if (rDb && (rDb.error || !rDb.matched)) {
-        retries.push(
-          verifyRelationalReconParity({ clientName: name, source: "db", onlyReconEnabled: true })
-            .then((r) => { if (r?.results?.[0]) reconDbMap.set(name, r.results[0]); })
-            .catch(() => { })
-        );
-      }
-      if (rRead && (rRead.error || !rRead.matched)) {
-        retries.push(
-          verifyRelationalReconReadParity({ clientName: name, source: "db", onlyReadEnabled: true })
-            .then((r) => { if (r?.results?.[0]) reconReadMap.set(name, r.results[0]); })
-            .catch(() => { })
-        );
-      }
-      if (fDb && (fDb.error || !fDb.matched)) {
-        retries.push(
-          verifyRelationalFinancialsParity({ clientName: name, source: "db", onlyFinancialsEnabled: true })
-            .then((r) => { if (r?.results?.[0]) finDbMap.set(name, r.results[0]); })
-            .catch(() => { })
-        );
-      }
-      if (fRead && (fRead.error || !fRead.matched)) {
-        retries.push(
-          verifyRelationalFinancialsReadParity({ clientName: name, source: "db", onlyReadEnabled: true })
-            .then((r) => { if (r?.results?.[0]) finReadMap.set(name, r.results[0]); })
-            .catch(() => { })
-        );
-      }
-      if (nClient && (nClient.error || !nClient.matched)) {
-        retries.push(
-          verifyNativeClientCalcParity({ clientName: name, source: "db", onlyActiveOrShadow: true })
-            .then((r) => { if (r?.results?.[0]) natClientMap.set(name, r.results[0]); })
-            .catch(() => { })
-        );
-      }
-      if (nMaster && (nMaster.error || !nMaster.matched)) {
-        retries.push(
-          verifyNativeMasterComparisonParity({ clientName: name, source: "db", onlyActiveOrShadow: true })
-            .then((r) => { if (r?.results?.[0]) natMasterMap.set(name, r.results[0]); })
-            .catch(() => { })
-        );
-      }
-      if (nConn && (nConn.error || !nConn.matched)) {
-        retries.push(
-          verifyNativeConnectorsStateParity({ clientName: name, onlyActiveOrShadow: true })
-            .then((r) => { if (r?.results?.[0]) natConnMap.set(name, r.results[0]); })
-            .catch(() => { })
-        );
-      }
-      if (nSync && (nSync.error || !nSync.matched)) {
-        retries.push(
-          verifyNativeSyncStateParity({ clientName: name, onlyActiveOrShadow: true })
-            .then((r) => { if (r?.results?.[0]) natSyncMap.set(name, r.results[0]); })
-            .catch(() => { })
-        );
-      }
-      if (inv && (inv.error || !inv.matched)) {
-        retries.push(
-          verifyRelationalAccountingInvariants({ clientName: name, onlyActive: true })
-            .then((r) => { if (r?.results?.[0]) invariantsMap.set(name, r.results[0]); })
-            .catch(() => { })
-        );
-      }
-      if (retries.length > 0) await Promise.all(retries);
-    }
+        if (jDb && (jDb.error || !jDb.matched)) {
+          retries.push(
+            verifyRelationalJobsParity({ clientName: name, source: "db" })
+              .then((r) => { if (r?.results?.[0]) jobsDbMap.set(name, r.results[0]); })
+              .catch(() => { })
+          );
+        }
+        if (iDb && (iDb.error || !iDb.matched)) {
+          retries.push(
+            verifyRelationalInputsParity({ clientName: name, source: "db" })
+              .then((r) => { if (r?.results?.[0]) inputsDbMap.set(name, r.results[0]); })
+              .catch(() => { })
+          );
+        }
+        if (jRead && (jRead.error || !jRead.matched)) {
+          retries.push(
+            verifyRelationalJobsReadParity({ clientName: name })
+              .then((r) => { if (r?.results?.[0]) jobsReadMap.set(name, r.results[0]); })
+              .catch(() => { })
+          );
+        }
+        if (iRead && (iRead.error || !iRead.matched)) {
+          retries.push(
+            verifyRelationalInputsReadParity({ clientName: name })
+              .then((r) => { if (r?.results?.[0]) inputsReadMap.set(name, r.results[0]); })
+              .catch(() => { })
+          );
+        }
+        if (mDb && (mDb.error || !mDb.matched)) {
+          retries.push(
+            verifyRelationalMasterParity({ clientName: name, source: "db", onlyIngestionEnabled: true })
+              .then((r) => { if (r?.results?.[0]) masterDbMap.set(name, r.results[0]); })
+              .catch(() => { })
+          );
+        }
+        if (mRead && (mRead.error || !mRead.matched)) {
+          retries.push(
+            verifyRelationalMasterReadParity({ clientName: name, source: "db", onlyReadEnabled: true })
+              .then((r) => { if (r?.results?.[0]) masterReadMap.set(name, r.results[0]); })
+              .catch(() => { })
+          );
+        }
+        if (rDb && (rDb.error || !rDb.matched)) {
+          retries.push(
+            verifyRelationalReconParity({ clientName: name, source: "db", onlyReconEnabled: true })
+              .then((r) => { if (r?.results?.[0]) reconDbMap.set(name, r.results[0]); })
+              .catch(() => { })
+          );
+        }
+        if (rRead && (rRead.error || !rRead.matched)) {
+          retries.push(
+            verifyRelationalReconReadParity({ clientName: name, source: "db", onlyReadEnabled: true })
+              .then((r) => { if (r?.results?.[0]) reconReadMap.set(name, r.results[0]); })
+              .catch(() => { })
+          );
+        }
+        if (fDb && (fDb.error || !fDb.matched)) {
+          retries.push(
+            verifyRelationalFinancialsParity({ clientName: name, source: "db", onlyFinancialsEnabled: true })
+              .then((r) => { if (r?.results?.[0]) finDbMap.set(name, r.results[0]); })
+              .catch(() => { })
+          );
+        }
+        if (fRead && (fRead.error || !fRead.matched)) {
+          retries.push(
+            verifyRelationalFinancialsReadParity({ clientName: name, source: "db", onlyReadEnabled: true })
+              .then((r) => { if (r?.results?.[0]) finReadMap.set(name, r.results[0]); })
+              .catch(() => { })
+          );
+        }
+        if (nClient && (nClient.error || !nClient.matched)) {
+          retries.push(
+            verifyNativeClientCalcParity({ clientName: name, source: "db", onlyActiveOrShadow: true })
+              .then((r) => { if (r?.results?.[0]) natClientMap.set(name, r.results[0]); })
+              .catch(() => { })
+          );
+        }
+        if (nMaster && (nMaster.error || !nMaster.matched)) {
+          retries.push(
+            verifyNativeMasterComparisonParity({ clientName: name, source: "db", onlyActiveOrShadow: true })
+              .then((r) => { if (r?.results?.[0]) natMasterMap.set(name, r.results[0]); })
+              .catch(() => { })
+          );
+        }
+        if (nConn && (nConn.error || !nConn.matched)) {
+          retries.push(
+            verifyNativeConnectorsStateParity({ clientName: name, onlyActiveOrShadow: true })
+              .then((r) => { if (r?.results?.[0]) natConnMap.set(name, r.results[0]); })
+              .catch(() => { })
+          );
+        }
+        if (nSync && (nSync.error || !nSync.matched)) {
+          retries.push(
+            verifyNativeSyncStateParity({ clientName: name, onlyActiveOrShadow: true })
+              .then((r) => { if (r?.results?.[0]) natSyncMap.set(name, r.results[0]); })
+              .catch(() => { })
+          );
+        }
+        if (inv && (inv.error || !inv.matched)) {
+          retries.push(
+            verifyRelationalAccountingInvariants({ clientName: name, onlyActive: true })
+              .then((r) => { if (r?.results?.[0]) invariantsMap.set(name, r.results[0]); })
+              .catch(() => { })
+          );
+        }
+        if (retries.length > 0) await Promise.all(retries);
+      })
+    );
+  } else if (clientsNeedingSettle.length > 0) {
+    console.warn(
+      `[checkAndNotifyClientParity] Skipping settle retries for ${clientsNeedingSettle.length} client(s) due to ${Date.now() - checkStartMs}ms elapsed time budget.`
+    );
   }
 
   const mergedResults = (sheetReport?.results || []).map((row) => {

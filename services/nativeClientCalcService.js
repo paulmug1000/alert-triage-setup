@@ -1771,8 +1771,8 @@ export async function verifyNativeClientCalcParity({
   };
 
   const results = [];
-  for (let i = 0; i < targetClients.length; i += 4) {
-    const chunk = targetClients.slice(i, i + 4);
+  for (let i = 0; i < targetClients.length; i += 6) {
+    const chunk = targetClients.slice(i, i + 6);
     const chunkRes = await Promise.all(chunk.map(evalOneClient));
     results.push(...chunkRes);
   }
@@ -2216,8 +2216,8 @@ export async function verifyRelationalAccountingInvariants({
   };
 
   const results = [];
-  for (let i = 0; i < targetClients.length; i += 4) {
-    const chunk = targetClients.slice(i, i + 4);
+  for (let i = 0; i < targetClients.length; i += 6) {
+    const chunk = targetClients.slice(i, i + 6);
     const chunkRes = await Promise.all(chunk.map(evalInvariantClient));
     results.push(...chunkRes);
   }

@@ -3577,8 +3577,7 @@ export async function verifyRelationalJobsReadParity({ clientName = null } = {})
     return resObj.body;
   };
 
-  const results = [];
-  for (const cl of clients || []) {
+  const evalClient = async (cl) => {
     try {
       const ctx = await resolveSupabaseSheetContext({ clientName: cl.client_name });
       if (!ctx?.clientId) throw new Error("Missing Supabase client context");
@@ -3664,7 +3663,7 @@ export async function verifyRelationalJobsReadParity({ clientName = null } = {})
       const dp = findFirstJsonDiff_(portalGridPipe, portalRelPipe, "portal.pipeline");
       if (dp) mismatches.push(dp);
 
-      results.push({
+      return {
         clientName: cl.client_name,
         jobsMode: cl.jobs_mode || "grid",
         jobsReadMode: cl.metadata?.jobs_read_mode || "grid",
@@ -3672,16 +3671,24 @@ export async function verifyRelationalJobsReadParity({ clientName = null } = {})
         mismatchCount: mismatches.length,
         sampleMismatches: mismatches.slice(0, 5),
         error: null,
-      });
+      };
     } catch (err) {
-      results.push({
+      return {
         clientName: cl.client_name,
         matched: false,
         mismatchCount: 0,
         sampleMismatches: [],
         error: err.message,
-      });
+      };
     }
+  };
+
+  const results = [];
+  const list = clients || [];
+  for (let i = 0; i < list.length; i += 4) {
+    const chunk = list.slice(i, i + 4);
+    const chunkRes = await Promise.all(chunk.map(evalClient));
+    results.push(...chunkRes);
   }
 
   return {

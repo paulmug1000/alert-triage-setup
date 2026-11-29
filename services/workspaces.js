@@ -5376,9 +5376,9 @@ export function mergeSlotUpdates_(...slotUpdateLists) {
 }
 
 export async function runAdjustAndNormalizeJobSlots_(sheets, sheetIdClean, targetTab, group, kind, options = {}) {
-  const { jobBudgetOrRevenue = undefined, masterSheetId = "", preloadedTolerances = null } = options;
+  const { jobBudgetOrRevenue = undefined, masterSheetId = "", preloadedTolerances = null, skipUngroup = false } = options;
   if (!group || !Array.isArray(group.allRowNums) || group.allRowNums.length === 0 || !Array.isArray(group.allRows)) {
-    return { placeholderAdjustment: null, batchData: [], relocations: [], normalizedSlots: [] };
+    return { placeholderAdjustment: null, batchData: [], relocations: [], normalizedSlots: [], clearedEmptyChildRows: [] };
   }
 
   const normBefore = normalizeJobSlotsInMemory_(group, targetTab, kind);
@@ -5413,11 +5413,18 @@ export async function runAdjustAndNormalizeJobSlots_(sheets, sheetIdClean, targe
   }
 
   const normAfter = normalizeJobSlotsInMemory_(group, targetTab, kind);
+  const { trailingEmptyChildRows: clearedEmptyChildRows, clearWrites: emptyChildClearWrites } =
+    buildEmptyProjectChildRowClearWrites_(group, targetTab);
+
+  if (clearedEmptyChildRows.length > 0 && !skipUngroup) {
+    await ungroupClearedProjectRowsIfNeeded_(sheets, sheetIdClean, targetTab, clearedEmptyChildRows);
+  }
 
   const batchData = mergeSlotBatchWrites_(
     normBefore.batchData,
     placeholderAdjustment?.batchData,
-    normAfter.batchData
+    normAfter.batchData,
+    emptyChildClearWrites
   );
   const isConfTab = targetTab === "Confirmed";
   const slotCols = getSlotColumnLayout_(kind, isConfTab);
@@ -5472,7 +5479,8 @@ export async function runAdjustAndNormalizeJobSlots_(sheets, sheetIdClean, targe
     batchData,
     relocations,
     normalizedSlots,
-    changed: Boolean(normBefore.changed || normAfter.changed || (placeholderAdjustment?.batchData?.length > 0))
+    clearedEmptyChildRows,
+    changed: Boolean(normBefore.changed || normAfter.changed || (placeholderAdjustment?.batchData?.length > 0) || emptyChildClearWrites.length > 0)
   };
 }
 
@@ -8712,6 +8720,12 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
         placeholderAdjustment = normRes.placeholderAdjustment;
         normalizedSlots = normRes.normalizedSlots;
         invRelocations = normRes.relocations;
+        if (liveGroup && Array.isArray(normRes.clearedEmptyChildRows) && normRes.clearedEmptyChildRows.length > 0) {
+          const clearedSet = new Set(normRes.clearedEmptyChildRows);
+          liveGroup.allRowNums = liveGroup.allRowNums.filter(n => !clearedSet.has(n));
+          liveGroup.lastRowNum = liveGroup.allRowNums.length > 0 ? Math.max(...liveGroup.allRowNums) : liveGroup.parentRowNum;
+          resolvedInvoiceJobRows = [...liveGroup.allRowNums];
+        }
         mergedWriteData = mergeSlotBatchWrites_(allWriteData, normRes.batchData);
       } else {
         placeholderAdjustment = await adjustJobInvoicePlaceholders_(
@@ -11344,16 +11358,26 @@ export function findTrailingEmptyProjectChildRows_(group, targetTab) {
   const sortedRows = [...group.allRowNums].map(Number).sort((a, b) => a - b);
   const trailingEmpty = [];
 
+  const isJC = isJobCostingStyle({ headers: group.allRows[0] || [] });
   for (let i = sortedRows.length - 1; i >= 0; i--) {
     const rNum = sortedRows[i];
     if (rNum === group.parentRowNum) break;
     const rowArr = group.allRows[rNum - 1] || [];
 
     if (
+      String(rowArr[2] ?? "").trim() !== "" ||
+      String(rowArr[35] ?? "").trim() !== "" ||
+      String(rowArr[37] ?? "").trim() !== "" ||
+      String(rowArr[38] ?? "").trim() !== "" ||
       hasNonZeroMoney_(rowArr[32]) ||
       hasNonZeroMoney_(rowArr[33]) ||
       (isConfTab && hasNonZeroMoney_(rowArr[17])) ||
-      String(rowArr[37] ?? "").trim() !== ""
+      (isJC && (
+        hasNonZeroMoney_(rowArr[8]) ||
+        hasNonZeroMoney_(rowArr[10]) ||
+        String(rowArr[5] ?? "").trim() !== "" ||
+        String(rowArr[6] ?? "").trim() !== ""
+      ))
     ) {
       break;
     }
@@ -11382,6 +11406,62 @@ export function findTrailingEmptyProjectChildRows_(group, targetTab) {
   }
 
   return trailingEmpty.sort((a, b) => a - b);
+}
+
+/**
+ * Builds A:B and AI clear writes for trailing empty Project child rows,
+ * updates group.allRows and prunes cleared rows from group.allRowNums in-place.
+ */
+export function buildEmptyProjectChildRowClearWrites_(group, targetTab) {
+  const trailingEmptyChildRows = findTrailingEmptyProjectChildRows_(group, targetTab);
+  if (trailingEmptyChildRows.length === 0) {
+    return { trailingEmptyChildRows: [], clearWrites: [] };
+  }
+
+  const clearWrites = [];
+  const clearedSet = new Set(trailingEmptyChildRows);
+  for (const rNum of trailingEmptyChildRows) {
+    const rowArr = group.allRows[rNum - 1] || [];
+    if (String(rowArr[0] ?? "").trim() !== "" || String(rowArr[1] ?? "").trim() !== "") {
+      clearWrites.push({ range: `${targetTab}!A${rNum}:B${rNum}`, values: [["", ""]] });
+      rowArr[0] = "";
+      rowArr[1] = "";
+    }
+    if (String(rowArr[34] ?? "").trim() !== "") {
+      clearWrites.push({ range: `${targetTab}!AI${rNum}`, values: [[""]] });
+      rowArr[34] = "";
+    }
+  }
+  group.allRowNums = group.allRowNums.filter((n) => !clearedSet.has(Number(n)));
+  group.lastRowNum = group.allRowNums.length > 0 ? Math.max(...group.allRowNums) : group.parentRowNum;
+
+  return { trailingEmptyChildRows, clearWrites };
+}
+
+/**
+ * Ungroups freed trailing empty project child rows on either legacy Google Sheets
+ * directly or the backing Google Sheet when running in Supabase live-bridge mode.
+ */
+export async function ungroupClearedProjectRowsIfNeeded_(sheets, sheetIdClean, targetTab, trailingEmptyChildRows) {
+  if (!Array.isArray(trailingEmptyChildRows) || trailingEmptyChildRows.length === 0) return;
+  try {
+    const supaCtx = await resolveSupabaseSheetContext({ clientSheetId: sheetIdClean }).catch(() => null);
+    const isSupabaseClient = supaCtx?.clientMode === "supabase";
+    if (!isSupabaseClient) {
+      await ungroupTrailingEmptyProjectRows_(sheets, sheetIdClean, targetTab, trailingEmptyChildRows);
+    } else if (
+      supaCtx?.sheetBridgeMode === "live" &&
+      supaCtx?.clientSheetId &&
+      !isVirtualSupabaseSheetId(supaCtx.clientSheetId)
+    ) {
+      const { rawSheets } = getPrimaryRawGoogleClients();
+      if (rawSheets) {
+        await ungroupTrailingEmptyProjectRows_(rawSheets, supaCtx.clientSheetId, targetTab, trailingEmptyChildRows);
+      }
+    }
+  } catch (err) {
+    console.warn("⚠️ ungroupClearedProjectRowsIfNeeded_ warning:", err.message);
+  }
 }
 
 /**
@@ -11645,28 +11725,19 @@ export async function handleTidyJobLayout(req, res, sheets) {
     const invNorm = await runAdjustAndNormalizeJobSlots_(sheets, sheetIdClean, targetTab, group, "invoice", {
       masterSheetId: resolvedMasterId,
       preloadedTolerances,
+      skipUngroup: true,
     });
     const expNorm = await runAdjustAndNormalizeJobSlots_(sheets, sheetIdClean, targetTab, group, "expense", {
       masterSheetId: resolvedMasterId,
       preloadedTolerances,
+      skipUngroup: true,
     });
 
-    const trailingEmptyChildRows = findTrailingEmptyProjectChildRows_(group, targetTab);
-    const identityClearWrites = [];
-    for (const rNum of trailingEmptyChildRows) {
-      const rowArr = group.allRows[rNum - 1] || [];
-      if (String(rowArr[0] ?? "").trim() !== "" || String(rowArr[1] ?? "").trim() !== "") {
-        identityClearWrites.push({ range: `${targetTab}!A${rNum}:B${rNum}`, values: [["", ""]] });
-        rowArr[0] = "";
-        rowArr[1] = "";
-      }
-      if (String(rowArr[34] ?? "").trim() !== "") {
-        identityClearWrites.push({ range: `${targetTab}!AI${rNum}`, values: [[""]] });
-        rowArr[34] = "";
-      }
-    }
+    const trailingEmptyChildRows = Array.from(
+      new Set([...(invNorm.clearedEmptyChildRows || []), ...(expNorm.clearedEmptyChildRows || [])])
+    ).sort((a, b) => a - b);
 
-    const allWriteData = mergeSlotBatchWrites_(invNorm.batchData, expNorm.batchData, identityClearWrites);
+    const allWriteData = mergeSlotBatchWrites_(invNorm.batchData, expNorm.batchData);
     const hasTrailingRowCleanup = trailingEmptyChildRows.length > 0;
     const changed = Boolean(allWriteData.length > 0 || invNorm.changed || expNorm.changed);
 
@@ -11697,17 +11768,8 @@ export async function handleTidyJobLayout(req, res, sheets) {
       : `Job layout for "${resolvedJobLabel || "Job"}" is already tidy`;
 
     const bgTasks = (async () => {
-      if (
-        hasTrailingRowCleanup &&
-        isSupabaseClient &&
-        supaCtx?.sheetBridgeMode === "live" &&
-        supaCtx?.clientSheetId &&
-        !isVirtualSupabaseSheetId(supaCtx.clientSheetId)
-      ) {
-        const { rawSheets } = getPrimaryRawGoogleClients();
-        if (rawSheets) {
-          await ungroupTrailingEmptyProjectRows_(rawSheets, supaCtx.clientSheetId, targetTab, trailingEmptyChildRows);
-        }
+      if (hasTrailingRowCleanup && isSupabaseClient) {
+        await ungroupClearedProjectRowsIfNeeded_(sheets, sheetIdClean, targetTab, trailingEmptyChildRows);
       }
       if (invNorm.relocations.length > 0 || expNorm.relocations.length > 0) {
         await Promise.all([

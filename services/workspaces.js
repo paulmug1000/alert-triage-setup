@@ -4334,21 +4334,48 @@ export function generateAutoPlaceholderRef_(prefix = "PLACE-INV") {
   return `${prefix}-${dateStr}-${rand}`;
 }
 
-export function calculateRevenueSplit(amount, mode, start, end, retainerDay = 28, xeroCount = 0) {
+export function computeCalendarSpanMonths(start, end) {
+  const startDate = start instanceof Date && !isNaN(start.getTime()) ? start : parseSheetDate(start);
+  const endDate = end instanceof Date && !isNaN(end.getTime()) ? end : parseSheetDate(end);
+  if (!(startDate instanceof Date) || isNaN(startDate.getTime()) || !(endDate instanceof Date) || isNaN(endDate.getTime())) return 1;
+  if (endDate < startDate || endDate.getFullYear() >= 2035) return 1;
+  const rawSpan = (endDate.getFullYear() * 12 + endDate.getMonth()) - (startDate.getFullYear() * 12 + startDate.getMonth()) + 1;
+  const daysInEndMonth = new Date(endDate.getFullYear(), endDate.getMonth() + 1, 0).getDate();
+  if (rawSpan > 1 && endDate.getDate() <= startDate.getDate() && endDate.getDate() < daysInEndMonth) {
+    return Math.max(1, rawSpan - 1);
+  }
+  return Math.max(1, rawSpan);
+}
+
+export function calculateRevenueSplit(amount, mode, start, end, retainerDay = 28, xeroCount = 0, latestRealDate = null) {
   const startDate = start instanceof Date && !isNaN(start.getTime()) ? start : new Date();
   const endDate = end instanceof Date && !isNaN(end.getTime()) ? end : startDate;
   const midDate = new Date(startDate.getTime() + (endDate.getTime() - startDate.getTime()) / 2);
   const modeClean = String(mode || "50-50").trim().toLowerCase();
 
   if (modeClean === "even-split") {
-    const totalMonths = computeInclusiveRetainerMonths(startDate, endDate);
-    const slotsNeeded = Math.max(1, totalMonths - xeroCount);
+    const totalMonths = computeCalendarSpanMonths(startDate, endDate);
+    const startYm = startDate.getFullYear() * 12 + startDate.getMonth();
+    const effectiveEndYm = startYm + totalMonths - 1;
+    const countBasedYm = startYm + xeroCount;
+
+    const parsedLatest = latestRealDate instanceof Date && !isNaN(latestRealDate.getTime())
+      ? latestRealDate
+      : (latestRealDate ? parseSheetDate(latestRealDate) : null);
+    const dateBasedYm = (parsedLatest instanceof Date && !isNaN(parsedLatest.getTime()))
+      ? (parsedLatest.getFullYear() * 12 + parsedLatest.getMonth() + 1)
+      : startYm;
+
+    const firstTargetYm = Math.min(effectiveEndYm, Math.max(countBasedYm, dateBasedYm));
+    const slotsNeeded = Math.max(1, effectiveEndYm - firstTargetYm + 1);
     const amtPerMonth = amount / slotsNeeded;
     const allocations = [];
     for (let m = 0; m < slotsNeeded; m++) {
-      const targetMonth = startDate.getMonth() + xeroCount + m;
-      const maxDays = new Date(startDate.getFullYear(), targetMonth + 1, 0).getDate();
-      const invDate = new Date(startDate.getFullYear(), targetMonth, Math.min(retainerDay || 28, maxDays));
+      const ym = firstTargetYm + m;
+      const yr = Math.floor(ym / 12);
+      const mo = ((ym % 12) + 12) % 12;
+      const maxDays = new Date(yr, mo + 1, 0).getDate();
+      const invDate = new Date(yr, mo, Math.min(retainerDay || 28, maxDays));
       allocations.push({ amt: Math.round(amtPerMonth * 100) / 100, date: invDate });
     }
     return allocations;
@@ -5577,6 +5604,7 @@ export async function adjustJobInvoicePlaceholders_(sheets, sheetIdClean, target
     let realCount = 0;
     let manualPlaceholdersTotal = 0;
     let manualCount = 0;
+    let latestRealDate = null;
     let allocatedRechgdOnNonAuto = 0;
     const autoPlaceholders = [];
     const emptySlots = [];
@@ -5609,10 +5637,18 @@ export async function adjustJobInvoicePlaceholders_(sheets, sheetIdClean, target
           manualPlaceholdersTotal += amt;
           allocatedRechgdOnNonAuto += rech;
           manualCount++;
+          const slotDate = sent ? parseSheetDate(sent) : null;
+          if (slotDate instanceof Date && !isNaN(slotDate.getTime()) && (!latestRealDate || slotDate.getTime() > latestRealDate.getTime())) {
+            latestRealDate = slotDate;
+          }
         } else {
           realInvoicedTotal += amt;
           allocatedRechgdOnNonAuto += rech;
           realCount++;
+          const slotDate = sent ? parseSheetDate(sent) : null;
+          if (slotDate instanceof Date && !isNaN(slotDate.getTime()) && (!latestRealDate || slotDate.getTime() > latestRealDate.getTime())) {
+            latestRealDate = slotDate;
+          }
         }
       }
     }
@@ -5654,7 +5690,8 @@ export async function adjustJobInvoicePlaceholders_(sheets, sheetIdClean, target
             startDate,
             endDate,
             tols.retainerInvoiceDay || 28,
-            occupiedNonAutoCount
+            occupiedNonAutoCount,
+            latestRealDate
           )
           : [{ date: endDate || startDate, amt: 0 }];
 
@@ -5981,6 +6018,7 @@ export async function adjustJobExpensePlaceholders_(sheets, sheetIdClean, target
     let realCount = 0;
     let manualExpensesTotal = 0;
     let manualCount = 0;
+    let latestRealDate = null;
     const autoPlaceholders = [];
     const emptySlots = [];
     let parentEmptyCount = 0;
@@ -6010,9 +6048,17 @@ export async function adjustJobExpensePlaceholders_(sheets, sheetIdClean, target
           // Manual placeholders (amt > 0, blank App ID) are preserved untouched; their amounts and count reduce the remaining automatic gap
           manualExpensesTotal += amt;
           manualCount++;
+          const slotDate = dtVal ? parseSheetDate(dtVal) : null;
+          if (slotDate instanceof Date && !isNaN(slotDate.getTime()) && (!latestRealDate || slotDate.getTime() > latestRealDate.getTime())) {
+            latestRealDate = slotDate;
+          }
         } else if ((id || desc) && Math.abs(amt) >= 0.005) {
           realExpensesTotal += amt;
           realCount++;
+          const slotDate = dtVal ? parseSheetDate(dtVal) : null;
+          if (slotDate instanceof Date && !isNaN(slotDate.getTime()) && (!latestRealDate || slotDate.getTime() > latestRealDate.getTime())) {
+            latestRealDate = slotDate;
+          }
         }
       }
     }
@@ -6048,7 +6094,8 @@ export async function adjustJobExpensePlaceholders_(sheets, sheetIdClean, target
           startDate,
           endDate,
           tols.retainerExpenseDay || 28,
-          occupiedNonAutoCount
+          occupiedNonAutoCount,
+          latestRealDate
         );
 
         // Bump past calculated placeholder dates to the 5th of the current month to match GAS runSheetAudit

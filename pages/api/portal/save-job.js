@@ -1220,6 +1220,10 @@ export default async function handler(req, res) {
           ? Math.max(0, Math.min(remainingToInvoice, Math.round((jobRechNum - allocatedRechgdOnNonAuto) * 100) / 100))
           : 0;
         const remainingNonRechgd = Math.max(0, Math.round((remainingToInvoice - remainingRechgdToAllocate) * 100) / 100);
+        const latestRealInvDate = nonAutoInvoices.reduce((maxDate, inv) => {
+          const d = inv?.sendDate ? parseSheetDate(inv.sendDate) : null;
+          return (d instanceof Date && !isNaN(d.getTime()) && (!maxDate || d.getTime() > maxDate.getTime())) ? d : maxDate;
+        }, null);
         const allocations = remainingNonRechgd > 0
           ? calculateRevenueSplit(
             remainingNonRechgd,
@@ -1227,7 +1231,8 @@ export default async function handler(req, res) {
             startDate,
             endDate,
             tols?.retainerInvoiceDay || 28,
-            nonAutoInvoices.length
+            nonAutoInvoices.length,
+            latestRealInvDate
           )
           : [{ date: endDate || startDate, amt: 0 }];
 
@@ -1283,13 +1288,18 @@ export default async function handler(req, res) {
         const tols = await loadJobTolerances_();
         const startDate = (job.startDate && parseSheetDate(job.startDate)) || new Date();
         const endDate = (job.endDate && !isNoEndDateSentinel(job.endDate) && parseSheetDate(job.endDate)) || startDate;
+        const latestRealExpDate = nonAutoExpenses.reduce((maxDate, exp) => {
+          const d = exp?.recDate ? parseSheetDate(exp.recDate) : null;
+          return (d instanceof Date && !isNaN(d.getTime()) && (!maxDate || d.getTime() > maxDate.getTime())) ? d : maxDate;
+        }, null);
         const allocations = calculateRevenueSplit(
           remainingDC,
           tols?.expenseLogicMode || "100 at start",
           startDate,
           endDate,
           tols?.retainerExpenseDay || 28,
-          nonAutoExpenses.length
+          nonAutoExpenses.length,
+          latestRealExpDate
         );
 
         const now = new Date();

@@ -2168,6 +2168,89 @@ export async function ensureClientSheetBridgeFreshOnRead(
 }
 
 /**
+ * Selects which Google Sheet tabs need fetching for a bridge pass so outbound-only tabs
+ * (e.g. `Delivered`) are always loaded whenever `wantsOutbound` is enabled.
+ */
+export function selectBridgeTabsToLoad({
+  canScopeToDirtyTabsOnly,
+  scopedDirtyTabs = [],
+  canPullInbound,
+  wantsOutbound,
+}) {
+  if (canScopeToDirtyTabsOnly) {
+    return [...scopedDirtyTabs, ...(scopedDirtyTabs.includes("Outgoings") ? ["OutgNotes"] : [])];
+  }
+  if (canPullInbound && !wantsOutbound) {
+    return [...BRIDGE_BIDIRECTIONAL_TABS, "KeyInfo", "OutgNotes"];
+  }
+  return [...BRIDGE_ALL_SYNCED_TABS, "OutgNotes"];
+}
+
+/**
+ * Splits processed tabs into cleanly synced vs. dirtied mid-flight without treating
+ * unmerged/absent tabs (`mergedRevByTab[t] === undefined`) as mid-flight edits.
+ */
+export function resolvePostMergeDirtyTabSyncState({
+  tabsToProcess = [],
+  seqChangedMidFlight = false,
+  mergedRevByTab = {},
+  redisDirtyTabs = [],
+  getCurrentRev,
+}) {
+  if (seqChangedMidFlight) {
+    return {
+      cleanSyncedTabs: [],
+      dirtiedMidFlightTabs: [
+        ...new Set([...tabsToProcess, ...(Array.isArray(redisDirtyTabs) ? redisDirtyTabs : [])]),
+      ],
+    };
+  }
+  const cleanSyncedTabs = [];
+  const dirtiedMidFlightTabs = [];
+  for (const t of tabsToProcess) {
+    if (!Object.prototype.hasOwnProperty.call(mergedRevByTab, t)) {
+      // Absent tabs (not on this Sheet or no virtual grid) have nothing left to flush.
+      cleanSyncedTabs.push(t);
+      continue;
+    }
+    if (getCurrentRev(t) === mergedRevByTab[t]) {
+      cleanSyncedTabs.push(t);
+    } else {
+      dirtiedMidFlightTabs.push(t);
+    }
+  }
+  return { cleanSyncedTabs, dirtiedMidFlightTabs };
+}
+
+const DIRTY_KEY_TTL_SECONDS = 3600;
+const RERUN_KEY_TTL_SECONDS = 120;
+
+/**
+ * Records dirty bridge tabs in Redis with a bounded TTL so stranded keys never lose expiration.
+ */
+function markBridgeDirtyTabsInRedis_(key, tabs, { bumpSeq = false, markRerun = false } = {}) {
+  if (!redisClient?.isOpen || !key) return;
+  const list = Array.isArray(tabs) ? [...new Set(tabs)].filter(Boolean) : [];
+  if (list.length > 0) {
+    redisClient
+      .sAdd(`pulse:sheet_bridge_dirty:${key}`, list)
+      .then(() => redisClient.expire(`pulse:sheet_bridge_dirty:${key}`, DIRTY_KEY_TTL_SECONDS))
+      .catch(() => { });
+  }
+  if (bumpSeq) {
+    redisClient
+      .incr(`pulse:sheet_bridge_seq:${key}`)
+      .then(() => redisClient.expire(`pulse:sheet_bridge_seq:${key}`, DIRTY_KEY_TTL_SECONDS))
+      .catch(() => { });
+  }
+  if (markRerun) {
+    redisClient
+      .set(`pulse:sheet_bridge_rerun:${key}`, "1", { EX: RERUN_KEY_TTL_SECONDS })
+      .catch(() => { });
+  }
+}
+
+/**
  * Schedules a 3-second debounced outbound bridge flush using Vercel `waitUntil`
  * so rapid edits (e.g. multiple triage placements) coalesce into one minimal
  * Google Sheets batchUpdate without blocking interactive HTTP responses.
@@ -2182,12 +2265,7 @@ export function scheduleOutboundSheetBridgeSync(clientName, dirtyTabs = []) {
   );
   if (relevantTabs.length === 0) return null;
 
-  if (redisClient?.isOpen) {
-    redisClient.sAdd(`pulse:sheet_bridge_dirty:${key}`, relevantTabs).catch(() => { });
-    redisClient.expire(`pulse:sheet_bridge_dirty:${key}`, 3600).catch(() => { });
-    redisClient.incr(`pulse:sheet_bridge_seq:${key}`).catch(() => { });
-    redisClient.expire(`pulse:sheet_bridge_seq:${key}`, 3600).catch(() => { });
-  }
+  markBridgeDirtyTabsInRedis_(key, relevantTabs, { bumpSeq: true });
 
   let entry = _pendingOutboundByClient.get(key);
   if (!entry) {
@@ -2362,13 +2440,7 @@ export async function checkAndSyncClientSheetBridge(
           Array.isArray(dirtyTabsHint) && dirtyTabsHint.length > 0
             ? dirtyTabsHint.filter((t) => BRIDGE_ALL_SYNCED_TABS.includes(t))
             : BRIDGE_ALL_SYNCED_TABS;
-        if (dirtyToPreserve.length > 0) {
-          redisClient.sAdd(`pulse:sheet_bridge_dirty:${key}`, dirtyToPreserve).catch(() => { });
-          redisClient.expire(`pulse:sheet_bridge_dirty:${key}`, 3600).catch(() => { });
-        }
-        redisClient.incr(`pulse:sheet_bridge_seq:${key}`).catch(() => { });
-        redisClient.expire(`pulse:sheet_bridge_seq:${key}`, 3600).catch(() => { });
-        redisClient.set(`pulse:sheet_bridge_rerun:${key}`, "1", { EX: 120 }).catch(() => { });
+        markBridgeDirtyTabsInRedis_(key, dirtyToPreserve, { bumpSeq: true, markRerun: true });
       }
       return { skipped: true, reason: "Another bridge sync is already in progress." };
     }
@@ -2600,11 +2672,12 @@ export async function checkAndSyncClientSheetBridge(
       const preloadedSupaByTab = createSafeMap_();
       const preloadedRevByTab = createSafeMap_();
       if (needRealSheetFetch) {
-        const tabsToLoad = canScopeToDirtyTabsOnly
-          ? [...scopedDirtyTabs, ...(scopedDirtyTabs.includes("Outgoings") ? ["OutgNotes"] : [])]
-          : canPullInbound
-            ? [...BRIDGE_BIDIRECTIONAL_TABS, "KeyInfo", "OutgNotes"]
-            : [...BRIDGE_ALL_SYNCED_TABS, "OutgNotes"];
+        const tabsToLoad = selectBridgeTabsToLoad({
+          canScopeToDirtyTabsOnly,
+          scopedDirtyTabs,
+          canPullInbound,
+          wantsOutbound,
+        });
         const minRowHorizonByTab = createSafeMap_();
         await Promise.all(
           ["Confirmed", "Pipeline"].map(async (tName) => {
@@ -2961,16 +3034,13 @@ export async function checkAndSyncClientSheetBridge(
         } catch { }
       }
       const seqChangedMidFlight = Boolean(endSeq !== startSeq);
-      const cleanSyncedTabs = seqChangedMidFlight
-        ? []
-        : tabsToProcess.filter(
-            (t) => getTabWriteRevision_(ctx.clientName, "client", t) === mergedRevByTab[t]
-          );
-      const dirtiedMidFlightTabs = seqChangedMidFlight
-        ? [...new Set([...tabsToProcess, ...(Array.isArray(redisDirtyTabs) ? redisDirtyTabs : [])])]
-        : tabsToProcess.filter(
-            (t) => getTabWriteRevision_(ctx.clientName, "client", t) !== mergedRevByTab[t]
-          );
+      const { cleanSyncedTabs, dirtiedMidFlightTabs } = resolvePostMergeDirtyTabSyncState({
+        tabsToProcess,
+        seqChangedMidFlight,
+        mergedRevByTab,
+        redisDirtyTabs,
+        getCurrentRev: (t) => getTabWriteRevision_(ctx.clientName, "client", t),
+      });
 
       if (redisClient?.isOpen && wantsOutbound && (effectiveMode === "live" || !hasOutboundWork) && cleanSyncedTabs.length > 0 && !rerunRequested) {
         redisClient.sRem(`pulse:sheet_bridge_dirty:${key}`, cleanSyncedTabs).catch(() => { });
@@ -3090,19 +3160,16 @@ export async function checkAndSyncClientSheetBridge(
       let followUpSync = null;
       if (wantsOutbound && effectiveMode === "live" && (dirtiedMidFlightTabs.length > 0 || rerunRequested)) {
         const nextTabs = dirtiedMidFlightTabs.length > 0 ? dirtiedMidFlightTabs : tabsToProcess;
-        if (redisClient?.isOpen && nextTabs.length > 0) {
-          redisClient.sAdd(`pulse:sheet_bridge_dirty:${key}`, nextTabs).catch(() => { });
-        }
+        markBridgeDirtyTabsInRedis_(key, nextTabs);
         followUpSync = { dirtyTabs: nextTabs };
       } else if (
         direction === "inbound_check" &&
         effectiveMode === "live" &&
         (allOutboundDiffs.length > 0 || effectiveStructuralCount > 0)
       ) {
-        const strandedTabs = outboundTabsChanged.length > 0 ? outboundTabsChanged : BRIDGE_ALL_SYNCED_TABS;
-        if (redisClient?.isOpen && strandedTabs.length > 0) {
-          redisClient.sAdd(`pulse:sheet_bridge_dirty:${key}`, strandedTabs).catch(() => { });
-        }
+        const specificStranded = [...new Set([...outboundTabsChanged, ...structDirtyTabs])];
+        const strandedTabs = specificStranded.length > 0 ? specificStranded : BRIDGE_ALL_SYNCED_TABS;
+        markBridgeDirtyTabsInRedis_(key, strandedTabs);
         followUpSync = { dirtyTabs: strandedTabs };
       }
 

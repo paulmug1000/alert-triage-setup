@@ -120,6 +120,16 @@ import {
   retireClientGridStorage,
   retireAllClientsGridStorage,
 } from "../../../services/gridRetirementService.js";
+import {
+  backfillRelationalDiscrepancies,
+  verifyRelationalDiscrepanciesParity,
+  setClientComparisonExecMode,
+  pruneLegacyComparisonGridBlobs,
+} from "../../../services/relationalComparisonEngine.js";
+import {
+  verifyDirectRelationalWriteParity,
+  setClientJobsWriteMode,
+} from "../../../services/relationalWorkspaceService.js";
 
 async function refreshPrecomputedAlerts_(sheets, acId) {
   invalidatePrecomputedMemoryCache();
@@ -988,6 +998,112 @@ export default async function handler(req, res) {
       }
       const status = await getStage2Status(cleanClient);
       return res.status(200).json({ success: true, result, status });
+    }
+
+    if (action === "backfill_relational_discrepancies") {
+      const targetFilter = req.body?.allClients ? null : cleanClient;
+      const result = await backfillRelationalDiscrepancies({
+        clientName: targetFilter,
+        onlyActive: Boolean(req.body?.onlyActive),
+      });
+      const sheets = await getSheetsClient();
+      await logPmaActivity(sheets, {
+        automationCommanderSheetId: acId,
+        clientName: req.body?.allClients ? "ALL CLIENTS" : cleanClient,
+        category: "SYSTEM",
+        action: "PHASE7A_DISCREPANCIES_BACKFILLED",
+        summary: req.body?.allClients
+          ? `Backfilled Phase 7A relational discrepancies across ${result.clientsProcessed || 0} client(s)`
+          : `Backfilled Phase 7A relational discrepancies for ${cleanClient}`,
+        details: result,
+        userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
+      }).catch(() => { });
+      const status = await getStage2Status(cleanClient);
+      return res.status(200).json({ success: true, result, status });
+    }
+
+    if (action === "verify_relational_discrepancies_parity") {
+      const parityReport = await verifyRelationalDiscrepanciesParity({
+        clientName: req.body?.allClients ? null : cleanClient,
+        onlyActive: Boolean(req.body?.onlyActive),
+      });
+      return res.status(200).json({ success: true, parityReport });
+    }
+
+    if (action === "set_client_comparison_exec_mode") {
+      const comparisonExecMode = String(req.body?.comparisonExecMode || "").trim().toLowerCase();
+      if (comparisonExecMode !== "grid_virtual" && comparisonExecMode !== "shadow" && comparisonExecMode !== "relational") {
+        return res.status(400).json({
+          success: false,
+          error: "Invalid comparisonExecMode. Expected 'grid_virtual', 'shadow', or 'relational'.",
+        });
+      }
+      const updated = await setClientComparisonExecMode(cleanClient, comparisonExecMode);
+      const sheets = await getSheetsClient();
+      await logPmaActivity(sheets, {
+        automationCommanderSheetId: acId,
+        clientName: cleanClient,
+        category: "SYSTEM",
+        action: "CLIENT_COMPARISON_EXEC_MODE_CHANGED",
+        summary: `Switched ${cleanClient} comparison execution mode to "${comparisonExecMode}"`,
+        details: updated,
+        userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
+      }).catch(() => { });
+      const status = await getStage2Status(cleanClient);
+      return res.status(200).json({ success: true, updated, status });
+    }
+
+    if (action === "prune_legacy_comparison_grids") {
+      const dryRun = req.body?.dryRun !== false;
+      const result = await pruneLegacyComparisonGridBlobs({
+        clientName: req.body?.allClients ? null : cleanClient,
+        dryRun,
+      });
+      if (!dryRun) {
+        const sheets = await getSheetsClient();
+        await logPmaActivity(sheets, {
+          automationCommanderSheetId: acId,
+          clientName: req.body?.allClients ? "ALL CLIENTS" : cleanClient,
+          category: "SYSTEM",
+          action: "PHASE7A_LEGACY_GRIDS_PRUNED",
+          summary: `Pruned ${result.prunedCount || 0} legacy comparison grid row(s)`,
+          details: result,
+          userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
+        }).catch(() => { });
+      }
+      const status = await getStage2Status(cleanClient);
+      return res.status(200).json({ success: true, result, status });
+    }
+
+    if (action === "verify_direct_writes_parity") {
+      const parityReport = await verifyDirectRelationalWriteParity({
+        clientName: req.body?.allClients ? null : cleanClient,
+        onlyActive: Boolean(req.body?.onlyActive),
+      });
+      return res.status(200).json({ success: true, parityReport });
+    }
+
+    if (action === "set_client_jobs_write_mode") {
+      const jobsWriteMode = String(req.body?.jobsWriteMode || "").trim().toLowerCase();
+      if (jobsWriteMode !== "grid_virtual" && jobsWriteMode !== "relational_direct") {
+        return res.status(400).json({
+          success: false,
+          error: "Invalid jobsWriteMode. Expected 'grid_virtual' or 'relational_direct'.",
+        });
+      }
+      const updated = await setClientJobsWriteMode(cleanClient, jobsWriteMode);
+      const sheets = await getSheetsClient();
+      await logPmaActivity(sheets, {
+        automationCommanderSheetId: acId,
+        clientName: cleanClient,
+        category: "SYSTEM",
+        action: "CLIENT_JOBS_WRITE_MODE_CHANGED",
+        summary: `Switched ${cleanClient} Phase 7B direct write mode to "${jobsWriteMode}"`,
+        details: updated,
+        userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
+      }).catch(() => { });
+      const status = await getStage2Status(cleanClient);
+      return res.status(200).json({ success: true, updated, status });
     }
 
     if (action === "sync_sheet_bridge_outbound") {

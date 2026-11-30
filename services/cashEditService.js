@@ -31,6 +31,11 @@ import {
   sanitizeBreakdownAccounts,
   buildRow36FormulaFromAccounts,
 } from "./cashBankBreakdownService.js";
+import {
+  saveCashBatchDirect,
+  saveCashBankBreakdownDirect,
+  saveCashCellNoteDirect,
+} from "./relationalWorkspaceService.js";
 
 export function colIdxToLetter(colIdx) {
   let temp = colIdx + 1;
@@ -334,6 +339,47 @@ export async function saveCashBatch({
 }) {
   if (!clientSheetId) throw new Error("Client Sheet ID is required");
   const cleanId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || String(clientSheetId).trim());
+
+  const directRes = await saveCashBatchDirect({
+    clientName,
+    clientSheetId: cleanId,
+    updates,
+    cellNotes,
+    isAdmin,
+  });
+  if (directRes?.handled) {
+    try {
+      const cacheKey = `pma_cash_${cleanId}`;
+      memoryCache.del(cacheKey);
+      if (redisClient?.isOpen) await redisClient.del(cacheKey);
+      await invalidatePmaClientCache(cleanId, directRes.masterSheetId || null, ["cash"]);
+    } catch { }
+    if (directRes.savedValuesCount > 0 || directRes.savedNotesCount > 0) {
+      const changeSummary = [];
+      if (directRes.savedValuesCount > 0) {
+        changeSummary.push(`${directRes.savedValuesCount} cell${directRes.savedValuesCount > 1 ? "s" : ""}`);
+      }
+      if (directRes.savedNotesCount > 0) {
+        changeSummary.push(`${directRes.savedNotesCount} note${directRes.savedNotesCount > 1 ? "s" : ""}`);
+      }
+      scheduleWaitUntil_(() =>
+        logPmaActivity({
+          userEmail: userEmail || "system",
+          action: "UPDATE_CASH_CELLS",
+          clientName: directRes.clientName || clientName || "Client",
+          details: `Updated ${changeSummary.join(" and ")} on Cash tab`,
+          automationCommanderSheetId,
+        }),
+        25
+      );
+    }
+    return {
+      success: true,
+      savedValuesCount: directRes.savedValuesCount,
+      savedNotesCount: directRes.savedNotesCount,
+    };
+  }
+
   const sheets = await getSheetsClient();
 
   let resolvedClientName = String(clientName || "").trim();
@@ -518,6 +564,46 @@ export async function saveCashBankBreakdown({
   }
 
   const cleanId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || String(clientSheetId).trim());
+
+  const directRes = await saveCashBankBreakdownDirect({
+    clientName,
+    clientSheetId: cleanId,
+    monthKey: cleanMonth,
+    accounts,
+    clear,
+    userEmail,
+  });
+  if (directRes?.handled) {
+    try {
+      const cacheKey = `pma_cash_${cleanId}`;
+      memoryCache.del(cacheKey);
+      if (redisClient?.isOpen) await redisClient.del(cacheKey);
+      await invalidatePmaClientCache(cleanId, directRes.masterSheetId || null, ["cash", "dashboard", "views"]);
+    } catch { }
+    scheduleWaitUntil_(() =>
+      logPmaActivity({
+        userEmail: userEmail || "system",
+        action: "UPDATE_CASH_BANK_BREAKDOWN",
+        clientName: directRes.clientName || clientName || "Client",
+        details: directRes.cleared
+          ? `Cleared actual closing balance and bank breakdown for ${cleanMonth}`
+          : `Updated actual closing balance (${directRes.total}) with ${(directRes.bankBreakdown?.accounts || []).length} bank account(s) for ${cleanMonth}`,
+        automationCommanderSheetId,
+      }),
+      25
+    );
+    return {
+      success: true,
+      cleared: directRes.cleared,
+      monthKey: directRes.monthKey,
+      colIdx: directRes.colIdx,
+      total: directRes.total,
+      numericValue: directRes.numericValue,
+      formattedValue: directRes.formattedValue,
+      bankBreakdown: directRes.bankBreakdown,
+    };
+  }
+
   const sheets = await getSheetsClient();
 
   let resolvedClientName = String(clientName || "").trim();
@@ -692,6 +778,40 @@ export async function saveCashCellNote({
     throw new Error("Notes can only be added between Column B and Column AO (column index 1 to 40).");
   }
   const finalColLetter = colIdxToLetter(finalColIdx);
+
+  const directRes = await saveCashCellNoteDirect({
+    clientName,
+    clientSheetId: cleanId,
+    sheetRow: rowNum,
+    colIdx: finalColIdx,
+    colLetter: finalColLetter,
+    note,
+  });
+  if (directRes?.handled) {
+    try {
+      const cacheKey = `pma_cash_${cleanId}`;
+      memoryCache.del(cacheKey);
+      if (redisClient?.isOpen) await redisClient.del(cacheKey);
+      await invalidatePmaClientCache(cleanId, directRes.masterSheetId || null, ["cash"]);
+    } catch { }
+    scheduleWaitUntil_(() =>
+      logPmaActivity({
+        userEmail: userEmail || "system",
+        action: "UPDATE_CASH_NOTE",
+        clientName: directRes.clientName || clientName || "Client",
+        details: `${directRes.note ? "Updated" : "Cleared"} note on Cash!${directRes.cellRef}`,
+        automationCommanderSheetId,
+      }).catch(() => { }),
+      25
+    );
+    return {
+      success: true,
+      cellRef: directRes.cellRef,
+      sheetRow: directRes.sheetRow,
+      colIdx: directRes.colIdx,
+      note: directRes.note,
+    };
+  }
 
   const sheets = await getSheetsClient();
   const gid = await getSheetGid(sheets, cleanId, "Cash");

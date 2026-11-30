@@ -157,6 +157,9 @@ export default function DbView({
   const [gridReadinessReport, setGridReadinessReport] = useState(null);
   const [gridRetirementResult, setGridRetirementResult] = useState(null);
   const [accountingInvariantsReport, setAccountingInvariantsReport] = useState(null);
+  const [phase7aParityReport, setPhase7aParityReport] = useState(null);
+  const [phase7bParityReport, setPhase7bParityReport] = useState(null);
+  const [phase7PruneResult, setPhase7PruneResult] = useState(null);
   const [copied0012Sql, setCopied0012Sql] = useState(false);
   const [copied0013Sql, setCopied0013Sql] = useState(false);
   const [copied0014Sql, setCopied0014Sql] = useState(false);
@@ -166,6 +169,8 @@ export default function DbView({
   const [copied0018Sql, setCopied0018Sql] = useState(false);
   const [copied0019Sql, setCopied0019Sql] = useState(false);
   const [copied0020Sql, setCopied0020Sql] = useState(false);
+  const [copied0023Sql, setCopied0023Sql] = useState(false);
+  const [copied0024Sql, setCopied0024Sql] = useState(false);
 
   // Live operation progress & feedback state
   const [activeOp, setActiveOp] = useState(null); // { key, label, startedAt }
@@ -1771,6 +1776,185 @@ export default function DbView({
           text: allClients
             ? `Retired legacy grid storage across ${r.retiredCount || 0} client(s) (${r.totalPurgedOrEligibleRows || 0} rows purged).`
             : `Retired legacy grid storage for ${targetClient} (${r.purgedGridRows || 0} rows purged).`,
+        };
+      }
+    );
+  };
+
+  const handleBackfillRelationalDiscrepancies = (allClients = false, clientOverride = null) => {
+    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
+    runTrackedOperation(
+      allClients ? "backfill_phase7a_all" : `backfill_phase7a_${targetClient}`,
+      allClients
+        ? "Backfilling Phase 7A relational discrepancies across all clients..."
+        : `Backfilling Phase 7A relational discrepancies for ${targetClient}...`,
+      async () => {
+        const res = await fetch("/api/pma/master-engine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "backfill_relational_discrepancies",
+            allClients,
+            clientName: targetClient,
+            automationCommanderSheetId,
+          }),
+        });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Phase 7A discrepancy backfill failed.");
+        if (data.status) setStage2Data(data.status);
+        const r = data.result || {};
+        return {
+          type: "success",
+          text: allClients
+            ? `Backfilled Phase 7A discrepancies across ${r.clientsProcessed || 0} client(s).`
+            : `Backfilled Phase 7A discrepancies for ${targetClient}.`,
+        };
+      }
+    );
+  };
+
+  const handleVerifyRelationalDiscrepanciesParity = (allClients = true) => {
+    runTrackedOperation(
+      "verify_phase7a_parity",
+      "Verifying Phase 7A relational discrepancy parity against master formula grids...",
+      async () => {
+        const res = await fetch("/api/pma/master-engine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "verify_relational_discrepancies_parity",
+            allClients,
+            onlyActive: Boolean(allClients),
+            clientName: activeClientName,
+            automationCommanderSheetId,
+          }),
+        });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Phase 7A parity check failed.");
+        const r = data.parityReport || {};
+        setPhase7aParityReport(r);
+        return {
+          type: (r.errorClientsCount || 0) > 0 || (r.mismatchClientsCount || 0) > 0 ? "info" : "success",
+          text: `Phase 7A parity checked across ${r.clientsChecked || 0} client(s): ${r.matchedClientsCount || 0} matched 100%, ${r.mismatchClientsCount || 0} mismatch(es).`,
+        };
+      }
+    );
+  };
+
+  const handleSetClientComparisonExecMode = (nextMode, clientOverride = null) => {
+    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
+    runTrackedOperation(
+      `set_comparison_exec_mode_${nextMode}`,
+      `Switching ${targetClient} comparison execution mode to ${nextMode}...`,
+      async () => {
+        const res = await fetch("/api/pma/master-engine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "set_client_comparison_exec_mode",
+            clientName: targetClient,
+            comparisonExecMode: nextMode,
+            automationCommanderSheetId,
+          }),
+        });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Could not update comparison execution mode.");
+        if (data.status) setStage2Data(data.status);
+        return {
+          type: "success",
+          text: `Switched ${targetClient} comparison execution mode to ${nextMode}.`,
+        };
+      }
+    );
+  };
+
+  const handlePruneLegacyComparisonGrids = (allClients = false, dryRun = true) => {
+    if (!dryRun) {
+      const msg = allClients
+        ? "Prune the 8 legacy comparison JSONB grid rows for all clients running in relational mode?"
+        : `Prune the 8 legacy comparison JSONB grid rows for ${activeClientName}?`;
+      if (typeof window !== "undefined" && !window.confirm(msg)) return;
+    }
+    runTrackedOperation(
+      dryRun ? "prune_7a_dry_run" : "prune_7a_apply",
+      dryRun ? "Previewing legacy comparison grid pruning..." : "Pruning legacy comparison JSONB grids...",
+      async () => {
+        const res = await fetch("/api/pma/master-engine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "prune_legacy_comparison_grids",
+            allClients,
+            clientName: activeClientName,
+            dryRun,
+            automationCommanderSheetId,
+          }),
+        });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Comparison grid pruning failed.");
+        if (data.status) setStage2Data(data.status);
+        const r = data.result || {};
+        setPhase7PruneResult(r);
+        return {
+          type: "success",
+          text: dryRun
+            ? `Dry run: ${r.eligibleCount || 0} legacy comparison row(s) eligible for pruning.`
+            : `Pruned ${r.prunedCount || 0} legacy comparison row(s).`,
+        };
+      }
+    );
+  };
+
+  const handleVerifyDirectWritesParity = (allClients = true) => {
+    runTrackedOperation(
+      "verify_phase7b_parity",
+      "Verifying Phase 7B direct write parity and coordinate uniqueness...",
+      async () => {
+        const res = await fetch("/api/pma/master-engine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "verify_direct_writes_parity",
+            allClients,
+            onlyActive: Boolean(allClients),
+            clientName: activeClientName,
+            automationCommanderSheetId,
+          }),
+        });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Phase 7B parity check failed.");
+        const r = data.parityReport || {};
+        setPhase7bParityReport(r);
+        return {
+          type: (r.failedClients || 0) > 0 ? "info" : "success",
+          text: `Phase 7B direct write readiness checked across ${r.checkedClients || 0} client(s): ${r.passedClients || 0} passed, ${r.failedClients || 0} failed.`,
+        };
+      }
+    );
+  };
+
+  const handleSetClientJobsWriteMode = (nextMode, clientOverride = null) => {
+    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
+    runTrackedOperation(
+      `set_jobs_write_mode_${nextMode}`,
+      `Switching ${targetClient} direct write mode to ${nextMode}...`,
+      async () => {
+        const res = await fetch("/api/pma/master-engine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "set_client_jobs_write_mode",
+            clientName: targetClient,
+            jobsWriteMode: nextMode,
+            automationCommanderSheetId,
+          }),
+        });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Could not update Phase 7B direct write mode.");
+        if (data.status) setStage2Data(data.status);
+        return {
+          type: "success",
+          text: `Switched ${targetClient} direct write mode to ${nextMode}.`,
         };
       }
     );
@@ -7274,6 +7458,271 @@ export default function DbView({
                     ))}
                   </div>
                 )}
+              </div>
+            )}
+          </div>
+
+          {/* SECTION 4f: Phase 7 relational discrepancies & direct writes */}
+          <div style={cardStyle}>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "flex-start",
+                gap: "12px",
+                flexWrap: "wrap",
+                marginBottom: "10px",
+              }}
+            >
+              <div>
+                <h2 style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#0f172a" }}>
+                  Phase 7 relational discrepancies and direct writes
+                </h2>
+                <p style={{ margin: "2px 0 0", fontSize: "12px", color: "#64748b" }}>
+                  Runs InvComp, DirComp, and CRMComp discrepancy detection in Postgres and executes interactive PMA and Portal mutations directly in relational tables.
+                </p>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                <span
+                  style={{
+                    padding: "3px 9px",
+                    borderRadius: "999px",
+                    fontSize: "11px",
+                    fontWeight: 600,
+                    background: stage2Data?.phase7aDiscrepancies?.schemaReady ? "#dcfce7" : "#fef3c7",
+                    color: stage2Data?.phase7aDiscrepancies?.schemaReady ? "#166534" : "#92400e",
+                  }}
+                >
+                  {stage2Data?.phase7aDiscrepancies?.schemaReady ? "Schema ready (0023)" : "Migration 0023 required"}
+                </span>
+                <span
+                  style={{
+                    padding: "3px 9px",
+                    borderRadius: "999px",
+                    fontSize: "11px",
+                    fontWeight: 600,
+                    background: stage2Data?.phase7bDirectWrites?.schemaReady ? "#dcfce7" : "#fef3c7",
+                    color: stage2Data?.phase7bDirectWrites?.schemaReady ? "#166534" : "#92400e",
+                  }}
+                >
+                  {stage2Data?.phase7bDirectWrites?.schemaReady ? "Schema ready (0024)" : "Migration 0024 required"}
+                </span>
+              </div>
+            </div>
+
+            {!stage2Data?.phase7aDiscrepancies?.schemaReady && stage2Data?.phase7aDiscrepancies?.migrationSql && (
+              <div
+                style={{
+                  padding: "8px 10px",
+                  borderRadius: "6px",
+                  background: "#fffbeb",
+                  border: "1px solid #fde68a",
+                  marginBottom: "10px",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: "10px",
+                  flexWrap: "wrap",
+                }}
+              >
+                <span style={{ fontSize: "12px", color: "#92400e" }}>
+                  Run migration 0023 in the Supabase SQL editor to create pulse_discrepancies and comparison_exec_mode.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (typeof navigator !== "undefined" && navigator.clipboard) {
+                      navigator.clipboard.writeText(stage2Data.phase7aDiscrepancies.migrationSql);
+                      setCopied0023Sql(true);
+                      setTimeout(() => setCopied0023Sql(false), 3000);
+                    }
+                  }}
+                  style={{ ...actionBtnBase, background: "#ffffff", borderColor: "#f59e0b", color: "#92400e" }}
+                >
+                  {copied0023Sql ? "Copied 0023 SQL" : "Copy 0023 SQL"}
+                </button>
+              </div>
+            )}
+
+            {!stage2Data?.phase7bDirectWrites?.schemaReady && stage2Data?.phase7bDirectWrites?.migrationSql && (
+              <div
+                style={{
+                  padding: "8px 10px",
+                  borderRadius: "6px",
+                  background: "#fffbeb",
+                  border: "1px solid #fde68a",
+                  marginBottom: "10px",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: "10px",
+                  flexWrap: "wrap",
+                }}
+              >
+                <span style={{ fontSize: "12px", color: "#92400e" }}>
+                  Run migration 0024 in the Supabase SQL editor to add jobs_write_mode and pulse_allocate_sheet_rows.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (typeof navigator !== "undefined" && navigator.clipboard) {
+                      navigator.clipboard.writeText(stage2Data.phase7bDirectWrites.migrationSql);
+                      setCopied0024Sql(true);
+                      setTimeout(() => setCopied0024Sql(false), 3000);
+                    }
+                  }}
+                  style={{ ...actionBtnBase, background: "#ffffff", borderColor: "#f59e0b", color: "#92400e" }}
+                >
+                  {copied0024Sql ? "Copied 0024 SQL" : "Copy 0024 SQL"}
+                </button>
+              </div>
+            )}
+
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginBottom: "8px" }}>
+              <button
+                type="button"
+                disabled={!stage2Data?.phase7aDiscrepancies?.schemaReady || isBusy}
+                onClick={() => handleBackfillRelationalDiscrepancies(true)}
+                style={{
+                  ...actionBtnBase,
+                  background: !stage2Data?.phase7aDiscrepancies?.schemaReady ? "#f3f4f6" : "#eff6ff",
+                  borderColor: !stage2Data?.phase7aDiscrepancies?.schemaReady ? "#cbd5e1" : "#93c5fd",
+                  color: !stage2Data?.phase7aDiscrepancies?.schemaReady ? "#9ca3af" : "#1e40af",
+                  cursor: !stage2Data?.phase7aDiscrepancies?.schemaReady ? "not-allowed" : isBusy ? "wait" : "pointer",
+                }}
+              >
+                <span>{`Backfill 7A discrepancies (${allClients.length})`}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!s2Ready || isBusy}
+                onClick={() => handleVerifyRelationalDiscrepanciesParity(true)}
+                style={{
+                  ...actionBtnBase,
+                  background: "#ffffff",
+                  borderColor: "#cbd5e1",
+                  color: "#1e293b",
+                  cursor: !s2Ready ? "not-allowed" : isBusy ? "wait" : "pointer",
+                }}
+              >
+                <span>Verify 7A discrepancy parity</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!stage2Data?.phase7aDiscrepancies?.schemaReady || isBusy}
+                onClick={() => {
+                  const cur = activeClientObj?.comparisonExecMode || "grid_virtual";
+                  const next = cur === "grid_virtual" ? "shadow" : cur === "shadow" ? "relational" : "grid_virtual";
+                  handleSetClientComparisonExecMode(next, activeClientName);
+                }}
+                style={{
+                  ...actionBtnBase,
+                  background: !stage2Data?.phase7aDiscrepancies?.schemaReady
+                    ? "#f3f4f6"
+                    : activeClientObj?.comparisonExecMode === "relational"
+                      ? "#dcfce7"
+                      : activeClientObj?.comparisonExecMode === "shadow"
+                        ? "#fef3c7"
+                        : "#ffffff",
+                  borderColor: !stage2Data?.phase7aDiscrepancies?.schemaReady
+                    ? "#cbd5e1"
+                    : activeClientObj?.comparisonExecMode === "relational"
+                      ? "#86efac"
+                      : activeClientObj?.comparisonExecMode === "shadow"
+                        ? "#fcd34d"
+                        : "#cbd5e1",
+                  color: !stage2Data?.phase7aDiscrepancies?.schemaReady ? "#9ca3af" : "#1e293b",
+                  cursor: !stage2Data?.phase7aDiscrepancies?.schemaReady ? "not-allowed" : isBusy ? "wait" : "pointer",
+                }}
+              >
+                <span>
+                  {activeClientObj?.comparisonExecMode === "relational"
+                    ? `Switch ${activeClientName} 7A to grid virtual`
+                    : activeClientObj?.comparisonExecMode === "shadow"
+                      ? `Cut over ${activeClientName} 7A to relational`
+                      : `Switch ${activeClientName} 7A to shadow`}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!stage2Data?.phase7aDiscrepancies?.schemaReady || isBusy}
+                onClick={() => handlePruneLegacyComparisonGrids(false, false)}
+                style={{
+                  ...actionBtnBase,
+                  background: "#ffffff",
+                  borderColor: "#cbd5e1",
+                  color: "#1e293b",
+                  cursor: !stage2Data?.phase7aDiscrepancies?.schemaReady ? "not-allowed" : isBusy ? "wait" : "pointer",
+                }}
+              >
+                <span>{`Prune legacy comparison blobs (${activeClientName})`}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!s2Ready || isBusy}
+                onClick={() => handleVerifyDirectWritesParity(true)}
+                style={{
+                  ...actionBtnBase,
+                  background: "#ffffff",
+                  borderColor: "#cbd5e1",
+                  color: "#1e293b",
+                  cursor: !s2Ready ? "not-allowed" : isBusy ? "wait" : "pointer",
+                }}
+              >
+                <span>Verify 7B direct write readiness</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!stage2Data?.phase7bDirectWrites?.schemaReady || isBusy}
+                onClick={() => {
+                  const cur = activeClientObj?.jobsWriteMode || "grid_virtual";
+                  const next = cur === "grid_virtual" ? "relational_direct" : "grid_virtual";
+                  handleSetClientJobsWriteMode(next, activeClientName);
+                }}
+                style={{
+                  ...actionBtnBase,
+                  background: !stage2Data?.phase7bDirectWrites?.schemaReady
+                    ? "#f3f4f6"
+                    : activeClientObj?.jobsWriteMode === "relational_direct"
+                      ? "#dcfce7"
+                      : "#ffffff",
+                  borderColor: !stage2Data?.phase7bDirectWrites?.schemaReady
+                    ? "#cbd5e1"
+                    : activeClientObj?.jobsWriteMode === "relational_direct"
+                      ? "#86efac"
+                      : "#cbd5e1",
+                  color: !stage2Data?.phase7bDirectWrites?.schemaReady ? "#9ca3af" : "#1e293b",
+                  cursor: !stage2Data?.phase7bDirectWrites?.schemaReady ? "not-allowed" : isBusy ? "wait" : "pointer",
+                }}
+              >
+                <span>
+                  {activeClientObj?.jobsWriteMode === "relational_direct"
+                    ? `Revert ${activeClientName} 7B to grid virtual`
+                    : `Enable ${activeClientName} 7B direct writes`}
+                </span>
+              </button>
+            </div>
+
+            {phase7aParityReport && (
+              <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #e2e8f0", marginTop: "6px", fontSize: "12px" }}>
+                <strong>{`Phase 7A discrepancy parity — ${phase7aParityReport.matchedClientsCount || 0} of ${phase7aParityReport.clientsChecked || 0} matched (${phase7aParityReport.mismatchClientsCount || 0} mismatch)`}</strong>
+              </div>
+            )}
+
+            {phase7PruneResult && (
+              <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #e2e8f0", marginTop: "6px", fontSize: "12px" }}>
+                <span>{`Legacy comparison grid pruning (${phase7PruneResult.dryRun ? "dry run" : "applied"}): ${phase7PruneResult.prunedCount || phase7PruneResult.eligibleCount || 0} row(s).`}</span>
+              </div>
+            )}
+
+            {phase7bParityReport && (
+              <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #e2e8f0", marginTop: "6px", fontSize: "12px" }}>
+                <strong>{`Phase 7B direct write readiness — ${phase7bParityReport.passedClients || 0} of ${phase7bParityReport.checkedClients || 0} passed (${phase7bParityReport.failedClients || 0} failed)`}</strong>
               </div>
             )}
           </div>

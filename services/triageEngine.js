@@ -49,6 +49,7 @@ import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId } from "./masterE
 import { runNativeMasterSync, ensureFreshMasterComparisons, isClientRecordInSetupMode } from "./masterSyncEngine.js";
 import { logClaudeUsage_ } from "./systemConfig.js";
 export { logClaudeUsage_ };
+import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
 
 function hasNonZeroMoney_(val) {
   if (val === undefined || val === null || val === "") return false;
@@ -1521,6 +1522,137 @@ export async function readRecentAutoLogEntries_(sheets, masterSheetId, limit = 3
 export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null, cachedInvFromApp = null, cachedInvFormatRule = "", cachedTrackerStart = undefined) {
   try {
     console.log(`\n📖 Reading InvComp alerts from ${spreadsheetId}...`);
+    const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId }).catch(() => null);
+    if (!cachedData && sbCtx?.clientId && sbCtx.masterMode === "supabase" && sbCtx.comparisonExecMode === "relational") {
+      try {
+        const supabase = getSupabaseAdmin();
+        if (supabase) {
+          const [invDisc, cfgRes, dbInvRes] = await Promise.all([
+            loadRelationalDiscrepancies(sbCtx, { domain: "inv", side: "app_vs_pulse", onlyFlagged: true }),
+            supabase
+              .from("pulse_master_sync_configs")
+              .select("master_key_info_grid, inv_app_list_meta, inv_comp_controls")
+              .eq("client_id", sbCtx.clientId)
+              .maybeSingle(),
+            !Array.isArray(cachedInvFromApp)
+              ? supabase
+                  .from("accounting_invoices")
+                  .select("invoice_number, currency_code, currency_rate, recharged_amount, line_items, raw_row")
+                  .eq("client_id", sbCtx.clientId)
+                  .eq("record_kind", "invoice")
+                  .order("sheet_row_num", { ascending: true })
+              : Promise.resolve({ data: null }),
+          ]);
+          const invFormatRuleRel = String(cachedInvFormatRule || cfgRes?.data?.inv_app_list_meta?.headerRows?.[0]?.[5] || "").trim();
+          const trackerStartRawRel = cachedTrackerStart !== undefined
+            ? cachedTrackerStart
+            : (cfgRes?.data?.master_key_info_grid?.[1]?.[1] ?? "");
+          const trackerStartSerRel = toSerialOrNull(trackerStartRawRel);
+          const preStartCut = trackerStartSerRel !== null ? edateSerial(trackerStartSerRel, -3) : null;
+          const flagCols = cfgRes?.data?.inv_comp_controls?.headerRows?.[4]?.slice(18, 25) || [
+            "Missing invoice?",
+            "Client mismatch?",
+            "Amount mismatch?",
+            "Sent date mismatch?",
+            "Duplicate inv no?",
+            "Pay date mismatch?",
+            "Status mismatch?",
+          ];
+
+          const invMetaIndexRel = Array.isArray(cachedInvFromApp)
+            ? buildInvFromAppMetaMap(cachedInvFromApp, invFormatRuleRel)
+            : null;
+          const exactDbInvMap = new Map();
+          if (!invMetaIndexRel && Array.isArray(dbInvRes?.data)) {
+            for (const dbRow of dbInvRes.data) {
+              const rawNo = String(dbRow?.invoice_number ?? "").replace(/^'/, "").trim().toLowerCase();
+              if (!rawNo) continue;
+              if (!exactDbInvMap.has(rawNo)) exactDbInvMap.set(rawNo, dbRow);
+              const noHash = rawNo.replace(/^#/, "");
+              if (noHash && !exactDbInvMap.has(noHash)) exactDbInvMap.set(noHash, dbRow);
+            }
+          }
+
+          const relAlerts = [];
+          for (const dRow of invDisc?.rows || []) {
+            const f = dRow.discrepancy_flags || {};
+            if (!f.missing && !f.clientMismatch && !f.amountMismatch && !f.sentDateMismatch && !f.payDateMismatch && !f.statusMismatch) {
+              continue;
+            }
+            const app = dRow.app_snapshot || {};
+            const p = dRow.pulse_snapshot || {};
+            if (typeof preStartCut === "number") {
+              const sentSer = toSerialOrNull(app.sentDate);
+              if (sentSer !== null && sentSer < preStartCut) continue;
+            }
+            const accounting = [
+              app.client ?? "", app.job ?? "", app.gross ?? "", app.net ?? "", app.vat ?? "",
+              app.invNo ?? "", app.sentDate ?? "", app.dueDate ?? "", app.paidDate ?? "", app.status ?? "", app.type ?? "",
+            ];
+            const confirmed = [p.invNo ?? "", p.client ?? "", p.gross ?? "", p.sentDate ?? "", p.paidDate ?? "", p.status ?? ""];
+            const flags = [
+              f.missing ? "1" : "", f.clientMismatch ? "1" : "", f.amountMismatch ? "1" : "",
+              f.sentDateMismatch ? "1" : "", f.duplicateInvNo ? "1" : "", f.payDateMismatch ? "1" : "", f.statusMismatch ? "1" : "",
+            ];
+            const alert = {
+              type: "invoice",
+              sheetName: "InvComp",
+              rowNumber: 6 + (Number(dRow.row_index) || 0),
+              data: { accounting, confirmed, flags },
+              flagColumns: flagCols,
+            };
+            alert.summary = buildInvCompSummary(alert);
+            const invNo = String(alert.summary?.invoiceNo || accounting[5] || confirmed[0] || "").trim();
+            const items = Array.isArray(p.matchedDashRows)
+              ? p.matchedDashRows.map((mr) => ({
+                  invCompRow: 6 + (Number(dRow.row_index) || 0),
+                  client: String(mr.client || "").trim(),
+                  job: String(mr.job || "").trim(),
+                  grossAmount: parseFloat(String(mr.gross || "0").replace(/,/g, "")) || 0,
+                  netAmount: parseFloat(String(mr.net || "0").replace(/,/g, "")) || 0,
+                  vatAmount: parseFloat(String(mr.vat || "0").replace(/,/g, "")) || 0,
+                  invoiceNo: String(mr.invNo || invNo).trim(),
+                  sentDate: String(mr.sentDate || "").trim(),
+                  payDate: String(mr.paidDate || "").trim(),
+                  status: String(mr.status || "").trim(),
+                  invSeq: "",
+                  cellRef: "",
+                }))
+              : [];
+            alert.spreadsheetItems = items;
+            if (items.length > 0) {
+              alert.pulseAmounts = {
+                gross: items.reduce((s, it) => s + (Number(it.grossAmount) || 0), 0),
+                net: items.reduce((s, it) => s + (Number(it.netAmount) || 0), 0),
+                vat: items.reduce((s, it) => s + (Number(it.vatAmount) || 0), 0),
+              };
+            }
+            alert.isDuplicateInvoice = Boolean(f.duplicateInvNo) || items.length > 1;
+            let invMeta = invMetaIndexRel ? lookupInvFromAppMeta(invMetaIndexRel, invNo) : null;
+            if (!invMeta && exactDbInvMap.size > 0) {
+              const cleanK = invNo.toLowerCase().replace(/^#/, "");
+              const matchedDb = exactDbInvMap.get(cleanK) || exactDbInvMap.get(invNo.toLowerCase());
+              if (matchedDb) {
+                const rate = parseFloat(String(matchedDb.currency_rate || "1").replace(/,/g, "")) || 1;
+                const rech = parseFloat(String(matchedDb.recharged_amount || "0").replace(/,/g, "")) || 0;
+                invMeta = {
+                  rechargedAmountGbp: rate > 0 ? Math.round((rech / rate) * 100) / 100 : rech,
+                  lineItems: Array.isArray(matchedDb.line_items) ? matchedDb.line_items : [],
+                };
+              }
+            }
+            alert.summary.rechargedAmount = invMeta?.rechargedAmountGbp || 0;
+            alert.summary.lineItems = invMeta?.lineItems || [];
+            alert.detectedRechargedAmount = invMeta?.rechargedAmountGbp || 0;
+            alert.invoiceLineItems = invMeta?.lineItems || [];
+            relAlerts.push(alert);
+          }
+          return relAlerts;
+        }
+      } catch (relInvErr) {
+        console.warn(`readInvCompAlerts Phase7A fallback (${sbCtx.clientName}):`, relInvErr?.message);
+      }
+    }
     if (!cachedData) {
       await ensureFreshMasterComparisons(sheets, { spreadsheetId });
     }
@@ -1693,6 +1825,98 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
 export async function readDirCompAlerts(sheets, spreadsheetId, cachedData = null, categoryConfig = null) {
   try {
     console.log(`\n📖 Reading DirComp alerts from ${spreadsheetId}...`);
+    const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId }).catch(() => null);
+    if (!cachedData && sbCtx?.clientId && sbCtx.masterMode === "supabase" && sbCtx.comparisonExecMode === "relational") {
+      try {
+        const supabase = getSupabaseAdmin();
+        if (supabase) {
+          const [dirDisc, cfgRes] = await Promise.all([
+            loadRelationalDiscrepancies(sbCtx, { domain: "dir", side: "app_vs_pulse", onlyFlagged: true }),
+            supabase
+              .from("pulse_master_sync_configs")
+              .select("master_key_info_grid, dir_comp_controls")
+              .eq("client_id", sbCtx.clientId)
+              .maybeSingle(),
+          ]);
+          const ki = cfgRes?.data?.master_key_info_grid || [];
+          let cfgRel = categoryConfig;
+          if (!cfgRel) {
+            const revFocus = String(ki[14]?.[1] || "Revenue").trim();
+            const rawDcMode = String(ki[7]?.[3] || "Contractors").trim();
+            cfgRel = {
+              directCostsMode: revFocus.toLowerCase() === "income" ? "Pass-through" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors"),
+              contractorsList: ki.slice(3, 22).map((r) => String(r?.[45] || "").trim()).filter(Boolean),
+              passThroughList: ki.slice(23, 40).map((r) => String(r?.[45] || "").trim()).filter(Boolean),
+              trackerStartRaw: ki[1]?.[1] ?? "",
+            };
+          } else if (cfgRel.trackerStartRaw === undefined) {
+            cfgRel = { ...cfgRel, trackerStartRaw: ki[1]?.[1] ?? "" };
+          }
+          const dirTrackerStartSerial = toSerialOrNull(cfgRel?.trackerStartRaw);
+          const dirPassThroughCutoff = dirTrackerStartSerial !== null ? edateSerial(dirTrackerStartSerial, -3) : null;
+          const flagCols = cfgRes?.data?.dir_comp_controls?.headerRows?.[4]?.slice(40, 48) || [
+            "Missing cost?", "Duplicate app ID?", "Description mismatch?", "Net mismatch?",
+            "VAT mismatch?", "Rec date mismatch?", "Pay date mismatch?", "Status mismatch?",
+          ];
+
+          const relAlerts = [];
+          for (const dRow of dirDisc?.rows || []) {
+            const f = dRow.discrepancy_flags || {};
+            if (!f.missing && !f.descMismatch && !f.netMismatch && !f.vatMismatch && !f.recDateMismatch && !f.payDateMismatch && !f.statusMismatch) {
+              continue;
+            }
+            const app = dRow.app_snapshot || {};
+            const p = dRow.pulse_snapshot || {};
+            const accounting = [
+              app.recDate ?? "", app.desc ?? "", app.net ?? "", app.ref ?? "", app.account ?? "",
+              app.status ?? "", app.txId ?? "", app.paidDate ?? "", app.vat ?? "", app.gross ?? "",
+            ];
+            const { flagType, expenseCategoryType } = classifyExpenseCategory(
+              accounting[4],
+              cfgRel?.contractorsList || [],
+              cfgRel?.passThroughList || [],
+              cfgRel?.directCostsMode || "Contractors"
+            );
+            if (dirTrackerStartSerial !== null) {
+              const expSerial = toSerialOrNull(accounting[0]);
+              const matchedAppId = String(p.appId || "").trim();
+              const matchedSource = String(p.source || "").trim().toUpperCase();
+              const isMatchedConfirmedSlot = Boolean(matchedAppId && matchedSource && !matchedSource.startsWith("OG-"));
+              const usePassThroughWindow =
+                (expenseCategoryType === "passthrough" || isMatchedConfirmedSlot) &&
+                typeof dirPassThroughCutoff === "number";
+              const rowCutoff = usePassThroughWindow ? dirPassThroughCutoff : dirTrackerStartSerial;
+              if (expSerial !== null && expSerial < rowCutoff) continue;
+            }
+            const confirmed = [
+              p.appId ?? "", p.client ?? "", p.job ?? "", p.desc ?? "", p.gross ?? "",
+              p.net ?? "", p.vat ?? "", p.recDate ?? "", p.paidDate ?? "", p.status ?? "", p.source ?? "",
+            ];
+            const flags = [
+              f.missing ? "1" : "", f.duplicateAppId ? "1" : "", f.descMismatch ? "1" : "", f.netMismatch ? "1" : "",
+              f.vatMismatch ? "1" : "", f.recDateMismatch ? "1" : "", f.payDateMismatch ? "1" : "", f.statusMismatch ? "1" : "",
+            ];
+            const alert = {
+              type: "expense",
+              flagType,
+              alertType: flagType,
+              expenseCategoryType,
+              directCostsMode: cfgRel?.directCostsMode || "Contractors",
+              sheetName: "DirComp",
+              rowNumber: 7 + (Number(dRow.row_index) || 0),
+              data: { accounting, confirmed, flags },
+              flagColumns: flagCols,
+            };
+            alert.isDuplicateExpense = Boolean(f.duplicateAppId);
+            alert.summary = buildDirCompSummary(alert);
+            relAlerts.push(alert);
+          }
+          return relAlerts;
+        }
+      } catch (relDirErr) {
+        console.warn(`readDirCompAlerts Phase7A fallback (${sbCtx.clientName}):`, relDirErr?.message);
+      }
+    }
     if (!cachedData) {
       await ensureFreshMasterComparisons(sheets, { spreadsheetId });
     }
@@ -1808,6 +2032,189 @@ export async function readDirCompAlerts(sheets, spreadsheetId, cachedData = null
 export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes, masterSheetId) {
   try {
     console.log(`\n📖 Reading CRMComp alerts (${mode} mode) for ${alertTypes.join(", ")}...`);
+    const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: masterSheetId || spreadsheetId }).catch(() => null);
+    if (sbCtx?.clientId && sbCtx.masterMode === "supabase" && sbCtx.comparisonExecMode === "relational") {
+      try {
+        const supabase = getSupabaseAdmin();
+        if (supabase) {
+          const { data: cfgRow } = await supabase
+            .from("pulse_master_sync_configs")
+            .select("master_key_info_grid, data_chg_alert_grid")
+            .eq("client_id", sbCtx.clientId)
+            .maybeSingle();
+          const ki = cfgRow?.master_key_info_grid || [];
+          const dca = cfgRow?.data_chg_alert_grid || [];
+          const crmToolVal = String(ki[7]?.[16] || "").trim();
+          const crmModeVal = String(ki[8]?.[16] || "").trim();
+          if (!hasActiveCrmIntegration(crmToolVal)) return [];
+          if (mode === "Confirmed" && crmModeVal.toLowerCase() !== "pipeandconf" && crmModeVal.toLowerCase() !== "confirmed") {
+            return [];
+          }
+          const liveLocks = await checkAllGASLocks(sheets, masterSheetId || spreadsheetId, dca?.[3]?.slice(1, 9) || []);
+          if (liveLocks.crm?.locked) return [];
+
+          const SETTING_ROWS = ["missing_job", "client_mismatch", "job_name_mismatch", "revenue_mismatch",
+            "direct_costs_mismatch", "start_date_mismatch", "end_date_mismatch", "likelihood_mismatch"];
+          const parseSettingsRowSlice = (startR0, col0) => {
+            const s = {};
+            SETTING_ROWS.forEach((k, i) => {
+              const v = String(dca?.[startR0 + i]?.[col0] || "").trim().toLowerCase();
+              s[k] = v !== "ignore";
+            });
+            return s;
+          };
+          const triageSettingsRel = {
+            dashPipe: parseSettingsRowSlice(58, 2),
+            dashConf: parseSettingsRowSlice(58, 5),
+            crmPipe: parseSettingsRowSlice(71, 2),
+            crmConf: parseSettingsRowSlice(71, 5),
+          };
+
+          const [crmDisc, auxRes] = await Promise.all([
+            loadRelationalDiscrepancies(sbCtx, { domain: "crm", crmMode: mode, onlyFlagged: true }),
+            mode === "Pipeline"
+              ? supabase
+                  .from("pulse_jobs")
+                  .select("customer_name, job_name, project_code, likelihood_pct, copied_to_confirmed")
+                  .eq("client_id", sbCtx.clientId)
+                  .eq("tab_type", "pipeline")
+              : Promise.all([
+                  supabase
+                    .from("pulse_jobs")
+                    .select("id, customer_name, job_name, project_code")
+                    .eq("client_id", sbCtx.clientId)
+                    .eq("tab_type", "confirmed"),
+                  supabase
+                    .from("pulse_job_invoices")
+                    .select("job_id, invoice_ref")
+                    .eq("client_id", sbCtx.clientId),
+                ]),
+          ]);
+
+          const pipelineJobMapRel = new Map();
+          const confirmedInvoicedJobsRel = new Set();
+          if (mode === "Pipeline") {
+            for (const j of auxRes?.data || []) {
+              const code = String(j.project_code || "").trim().toLowerCase();
+              const client = String(j.customer_name || "").trim().toLowerCase();
+              const job = String(j.job_name || "").trim().toLowerCase();
+              const info = { likely: j.likelihood_pct, copiedToConf: j.copied_to_confirmed };
+              if (code) pipelineJobMapRel.set(`code:${code}`, info);
+              if (client && job) pipelineJobMapRel.set(`name:${client}|${job}`, info);
+            }
+          } else if (Array.isArray(auxRes)) {
+            const jobById = new Map((auxRes[0]?.data || []).map((j) => [j.id, j]));
+            for (const inv of auxRes[1]?.data || []) {
+              const ref = String(inv.invoice_ref || "").trim();
+              if (!ref || ref === "0" || /PLACE-INV|MANUAL-INV/i.test(ref)) continue;
+              const j = jobById.get(inv.job_id);
+              if (!j) continue;
+              const cCode = String(j.project_code || "").trim().toLowerCase();
+              const cClient = String(j.customer_name || "").trim().toLowerCase();
+              const cJob = String(j.job_name || "").trim().toLowerCase();
+              if (cCode) confirmedInvoicedJobsRel.add(`code:${cCode}`);
+              if (cClient && cJob) confirmedInvoicedJobsRel.add(`name:${cClient}|${cJob}`);
+            }
+          }
+
+          const relAlerts = [];
+          const SETTING_KEYS = ["missing_job", "client_mismatch", "job_name_mismatch", "revenue_mismatch", "direct_costs_mismatch", "start_date_mismatch", "end_date_mismatch", "likelihood_mismatch"];
+          const MISMATCH_FIELD_NAMES = ["Client name", "Job name", "Revenue", "Direct costs", "Start date", "End date", "% Likelihood"];
+
+          for (const alertType of alertTypes) {
+            const isDash = alertType === "crmPipeDashDiscr" || alertType === "crmConfDashDiscr";
+            const isPipe = alertType === "crmPipeDashDiscr" || alertType === "crmPipeAppDiscr";
+            if ((mode === "Pipeline") !== isPipe) continue;
+            const targetSide = isDash ? "app_vs_pulse" : "pulse_vs_app";
+            const settingsBlock = isDash ? (isPipe ? triageSettingsRel.dashPipe : triageSettingsRel.dashConf) : (isPipe ? triageSettingsRel.crmPipe : triageSettingsRel.crmConf);
+
+            for (const dRow of crmDisc?.rows || []) {
+              if (dRow.side !== targetSide) continue;
+              const f = dRow.discrepancy_flags || {};
+              const app = dRow.app_snapshot || {};
+              const p = dRow.pulse_snapshot || {};
+              const flagValues = isDash
+                ? [f.missingInDash, f.clientMismatch, f.jobNameMismatch, f.revenueMismatch, f.directCostsMismatch, f.startDateMismatch, f.endDateMismatch, f.likelihoodMismatch].map((b) => (b ? "1" : ""))
+                : [f.missingInCrm, f.clientMismatch, f.jobNameMismatch, f.revenueMismatch, f.directCostsMismatch, f.startDateMismatch, f.endDateMismatch, f.statusOrLikelMismatch].map((b) => (b ? "1" : ""));
+
+              if (!flagValues.some((v) => v === "1")) continue;
+              const filteredFlags = settingsBlock
+                ? flagValues.map((v, fi) => (v === "1" && settingsBlock[SETTING_KEYS[fi]] === false ? "0" : v))
+                : flagValues;
+
+              if (mode === "Confirmed") {
+                filteredFlags[7] = "0";
+                if (filteredFlags[1] === "1" && confirmedInvoicedJobsRel.size > 0) {
+                  const shtCode = String(p.projectCode || "").trim().toLowerCase();
+                  const shtClient = String(p.client || "").trim().toLowerCase();
+                  const shtJob = String(p.job || "").trim().toLowerCase();
+                  const crmCode = String(app.projectCode || "").trim().toLowerCase();
+                  const crmClient = String(app.client || "").trim().toLowerCase();
+                  const crmJob = String(app.job || "").trim().toLowerCase();
+                  const isInvoiced =
+                    (shtCode && confirmedInvoicedJobsRel.has(`code:${shtCode}`)) ||
+                    (crmCode && confirmedInvoicedJobsRel.has(`code:${crmCode}`)) ||
+                    (shtClient && shtJob && confirmedInvoicedJobsRel.has(`name:${shtClient}|${shtJob}`)) ||
+                    (crmClient && crmJob && confirmedInvoicedJobsRel.has(`name:${crmClient}|${crmJob}`));
+                  if (isInvoiced) filteredFlags[1] = "0";
+                }
+              }
+              if (!filteredFlags.some((v) => v === "1")) continue;
+
+              if (mode === "Pipeline") {
+                const shtCode = String(p.projectCode || "").trim().toLowerCase();
+                const shtClient = String(p.client || "").trim().toLowerCase();
+                const shtJob = String(p.job || "").trim().toLowerCase();
+                const crmCode = String(app.projectCode || "").trim().toLowerCase();
+                const crmClient = String(app.client || "").trim().toLowerCase();
+                const crmJob = String(app.job || "").trim().toLowerCase();
+                const meta =
+                  (shtCode ? pipelineJobMapRel.get(`code:${shtCode}`) : null) ||
+                  (shtClient && shtJob ? pipelineJobMapRel.get(`name:${shtClient}|${shtJob}`) : null) ||
+                  (!isDash ? null : (crmCode ? pipelineJobMapRel.get(`code:${crmCode}`) : null) || (crmClient && crmJob ? pipelineJobMapRel.get(`name:${crmClient}|${crmJob}`) : null));
+                const shtLikely = p.likelihood !== undefined && String(p.likelihood).trim() !== "" ? p.likelihood : meta?.likely;
+                const shtCopied = p.copiedToConfirmed !== undefined && String(p.copiedToConfirmed).trim() !== "" ? p.copiedToConfirmed : meta?.copiedToConf;
+                if (isPipelineJobSuppressed(shtLikely, shtCopied)) continue;
+              }
+
+              const isNotFound = filteredFlags[0] === "1";
+              const subType = isNotFound ? "not_found" : "field_mismatch";
+              const mismatchFields = filteredFlags.slice(1).map((v, i) => (v === "1" ? MISMATCH_FIELD_NAMES[i] : null)).filter(Boolean);
+              const crmData = isDash
+                ? [app.client ?? "", app.job ?? "", app.projectCode ?? "", app.revenue ?? "", app.directCosts ?? "", app.startDate ?? "", app.endDate ?? "", app.likelihood ?? "", app.status ?? "", app.projOrRet ?? "", app.leadSource ?? "", app.dateAdded ?? "", app.productLine ?? ""]
+                : [app.projectCode ?? "", app.client ?? "", app.job ?? "", app.revenue ?? "", app.directCosts ?? "", app.startDate ?? "", app.endDate ?? "", app.likelihood ?? "", app.status ?? "", app.projOrRet ?? ""];
+              const sheetData = isDash
+                ? [p.projectCode ?? "", p.client ?? "", p.job ?? "", p.revenue ?? "", p.directCosts ?? "", p.startDate ?? "", p.endDate ?? "", p.likelihood ?? "", p.copiedToConfirmed ?? ""]
+                : [p.client ?? "", p.job ?? "", p.projectCode ?? "", p.revenue ?? "", p.directCosts ?? "", p.startDate ?? "", p.endDate ?? "", p.likelihood ?? "", p.copiedToConfirmed ?? "", p.dateAdded ?? "", p.leadSource ?? "", p.productLine ?? "", p.vat ?? ""];
+
+              relAlerts.push({
+                type: "crm",
+                alertType,
+                subType,
+                mismatchFields,
+                mode,
+                sheetName: "CRMComp",
+                rowNumber: 7 + (Number(dRow.row_index) || 0),
+                data: { crmData, sheetData, flags: filteredFlags },
+              });
+            }
+          }
+
+          const dashAlerts = relAlerts.filter((a) => a.alertType.endsWith("DashDiscr"));
+          const getIdentityKey = (a) => {
+            const isDashA = a.alertType.endsWith("DashDiscr");
+            const code = String((isDashA ? a.data?.crmData?.[2] || a.data?.sheetData?.[0] : a.data?.crmData?.[0] || a.data?.sheetData?.[2]) || "").trim().toLowerCase();
+            const client = String((isDashA ? a.data?.crmData?.[0] || a.data?.sheetData?.[1] : a.data?.crmData?.[1] || a.data?.sheetData?.[0]) || "").trim().toLowerCase();
+            const job = String((isDashA ? a.data?.crmData?.[1] || a.data?.sheetData?.[2] : a.data?.crmData?.[2] || a.data?.sheetData?.[1]) || "").trim().toLowerCase();
+            return code ? `code:${code}` : `name:${client}|${job}`;
+          };
+          const dashMismatchKeys = new Set(dashAlerts.filter((a) => a.subType === "field_mismatch").map(getIdentityKey));
+          return relAlerts.filter((a) => !(a.alertType.endsWith("AppDiscr") && a.subType === "field_mismatch" && dashMismatchKeys.has(getIdentityKey(a))));
+        }
+      } catch (relCrmErr) {
+        console.warn(`readCRMCompAlerts Phase7A fallback (${sbCtx.clientName}):`, relCrmErr?.message);
+      }
+    }
     await ensureFreshMasterComparisons(sheets, { spreadsheetId: masterSheetId || spreadsheetId });
     let triageSettings = null;
     let currentB2 = null;

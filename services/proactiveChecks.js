@@ -22,6 +22,7 @@ import {
   colIdxToLetter,
 } from "./salariesService.js";
 import { pushOutgoingsAndExpenseBreakdownNative } from "./masterSyncEngine.js";
+import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
 
 export function parseConfirmedDate_(val) {
   if (!val) return null;
@@ -1397,18 +1398,34 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
 export async function checkDeletedInvoices_(clientName, clientSheetId, masterSheetId, sharedData, sheets) {
   const alerts = [];
   try {
-    let rightData = [];
-    try {
-      const invCompResp = await sheets.spreadsheets.values.get({ spreadsheetId: masterSheetId, range: "InvComp!AT6:BS5000" });
-      rightData = invCompResp.data.values || [];
-    } catch (e) { return alerts; }
+    let candidateRefs = [];
+    const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: clientSheetId || masterSheetId }).catch(() => null);
+    if (sbCtx?.clientId && sbCtx.masterMode === "supabase" && sbCtx.comparisonExecMode === "relational") {
+      try {
+        const disc = await loadRelationalDiscrepancies(sbCtx, { domain: "inv", side: "pulse_vs_app", onlyFlagged: true });
+        for (const dRow of disc?.rows || []) {
+          const ref = String(dRow.pulse_snapshot?.invNo || dRow.entity_key || "").trim();
+          if (!ref || isPlaceholderInvoice(ref) || !dRow.discrepancy_flags?.missing) continue;
+          candidateRefs.push(ref);
+        }
+      } catch (relErr) {
+        console.warn(`[checkDeletedInvoices_] Phase 7A fallback (${clientName}):`, relErr?.message);
+        candidateRefs = [];
+      }
+    }
+    if (candidateRefs.length === 0 && sbCtx?.comparisonExecMode !== "relational") {
+      let rightData = [];
+      try {
+        const invCompResp = await sheets.spreadsheets.values.get({ spreadsheetId: masterSheetId, range: "InvComp!AT6:BS5000" });
+        rightData = invCompResp.data.values || [];
+      } catch (e) { return alerts; }
 
-    const candidateRefs = [];
-    for (let r = 0; r < rightData.length; r++) {
-      const ref = String(rightData[r][5] || "").trim();
-      const missingFlag = String(rightData[r][21] || "").trim();
-      if (!ref || isPlaceholderInvoice(ref) || missingFlag !== "1") continue;
-      candidateRefs.push(ref);
+      for (let r = 0; r < rightData.length; r++) {
+        const ref = String(rightData[r][5] || "").trim();
+        const missingFlag = String(rightData[r][21] || "").trim();
+        if (!ref || isPlaceholderInvoice(ref) || missingFlag !== "1") continue;
+        candidateRefs.push(ref);
+      }
     }
     if (candidateRefs.length === 0) return alerts;
 
@@ -1666,11 +1683,51 @@ export async function checkJobStructureErrors_(clientName, clientSheetId, shared
 export async function checkDeletedExpenses_(clientName, clientSheetId, masterSheetId, sharedData, sheets) {
   const alerts = [];
   try {
-    let wideData = [];
-    try {
-      const dirCompResp = await sheets.spreadsheets.values.get({ spreadsheetId: masterSheetId, range: "DirComp!DG6:FQ5000" });
-      wideData = dirCompResp.data.values || [];
-    } catch (e) { return alerts; }
+    let candidateExpenses = [];
+    const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: clientSheetId || masterSheetId }).catch(() => null);
+    if (sbCtx?.clientId && sbCtx.masterMode === "supabase" && sbCtx.comparisonExecMode === "relational") {
+      try {
+        const disc = await loadRelationalDiscrepancies(sbCtx, { domain: "dir", side: "pulse_vs_app", onlyFlagged: true });
+        for (const dRow of disc?.rows || []) {
+          if (!dRow.discrepancy_flags?.missing) continue;
+          const p = dRow.pulse_snapshot || {};
+          const appId = String(p.appId || dRow.entity_key || "").trim();
+          if (!appId || isPlaceholderExpense(appId)) continue;
+          candidateExpenses.push({
+            appId,
+            recDateRaw: p.recDate,
+            jobClientD: String(p.client || "").trim(),
+            jobNameD: String(p.job || "").trim(),
+            description: String(p.desc || "").trim(),
+            grossAmount: parseFloat(String(p.gross || "0").replace(/[£$€,\s]/g, "")) || 0,
+          });
+        }
+      } catch (relErr) {
+        console.warn(`[checkDeletedExpenses_] Phase 7A fallback (${clientName}):`, relErr?.message);
+        candidateExpenses = [];
+      }
+    }
+    if (sbCtx?.comparisonExecMode !== "relational") {
+      let wideData = [];
+      try {
+        const dirCompResp = await sheets.spreadsheets.values.get({ spreadsheetId: masterSheetId, range: "DirComp!DG6:FQ5000" });
+        wideData = dirCompResp.data.values || [];
+      } catch (e) { return alerts; }
+      for (let r = 0; r < wideData.length; r++) {
+        const row = wideData[r];
+        const appId = String(row[9] || "").trim();
+        const missingFlag = String(row[55] || "").trim();
+        if (!appId || isPlaceholderExpense(appId) || missingFlag !== "1") continue;
+        candidateExpenses.push({
+          appId,
+          recDateRaw: row[6],
+          jobClientD: String(row[0] || "").trim(),
+          jobNameD: String(row[1] || "").trim(),
+          description: String(row[2] || "").trim(),
+          grossAmount: parseFloat(String(row[3] || "0").replace(/[£$€,\s]/g, "")) || 0,
+        });
+      }
+    }
 
     const now = new Date();
     const bufferMs = 2 * 24 * 60 * 60 * 1000;
@@ -1679,19 +1736,13 @@ export async function checkDeletedExpenses_(clientName, clientSheetId, masterShe
 
     const expSlotDefs = [{ ref: 81, amt: 76 }, { ref: 88, amt: 83 }, { ref: 95, amt: 90 }];
 
-    for (let r = 0; r < wideData.length; r++) {
-      const row = wideData[r];
-      const appId = String(row[9] || "").trim();
-      const missingFlag = String(row[55] || "").trim();
-      if (!appId || isPlaceholderExpense(appId) || missingFlag !== "1") continue;
+    for (const item of candidateExpenses) {
+      const { appId, recDateRaw, jobClientD, jobNameD, description, grossAmount } = item;
 
-      const recDateRaw = row[6];
       const recDateObj = recDateRaw instanceof Date ? recDateRaw : new Date(recDateRaw);
       const recDateValid = !isNaN(recDateObj.getTime());
       if (recDateValid && (now.getTime() - recDateObj.getTime() < bufferMs)) continue;
 
-      const jobClientD = String(row[0] || "").trim(), jobNameD = String(row[1] || "").trim(), description = String(row[2] || "").trim();
-      const grossAmount = parseFloat(String(row[3] || "0").replace(/[£$€,\s]/g, "")) || 0;
       const recDateStr = recDateValid ? `${String(recDateObj.getDate()).padStart(2, '0')}-${months[recDateObj.getMonth()]}-${String(recDateObj.getFullYear()).slice(-2)}` : String(recDateRaw || "(unknown)");
 
       let foundRow = null, foundSlot = null;

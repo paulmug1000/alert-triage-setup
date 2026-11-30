@@ -42,6 +42,10 @@ import {
   checkPhase6NativeSyncSchemaStatus,
   verifyNativeSyncStateParity,
 } from "./nativeSyncOrchestratorService.js";
+import {
+  checkPhase7aDiscrepanciesSchemaStatus,
+  verifyRelationalDiscrepanciesParity,
+} from "./relationalComparisonEngine.js";
 import { flushPendingClientRecomputes } from "./masterEngineService.js";
 import { listClientSnapshots } from "./supabaseBackupService.js";
 
@@ -1091,6 +1095,7 @@ async function runFullActiveClientsParityCheck_() {
     phase6Schema,
     phase6cSchema,
     phase6dSchema,
+    phase7aSchema,
   ] = await Promise.all([
     sb
       ? sb
@@ -1113,6 +1118,7 @@ async function runFullActiveClientsParityCheck_() {
     checkPhase6NativeComputeSchemaStatus().catch(() => ({ schemaReady: false })),
     checkPhase6NativeConnectorsSchemaStatus().catch(() => ({ schemaReady: false })),
     checkPhase6NativeSyncSchemaStatus().catch(() => ({ schemaReady: false })),
+    checkPhase7aDiscrepanciesSchemaStatus().catch(() => ({ schemaReady: false })),
   ]);
 
   const activeClients = (clientsRes?.data || []).filter((c) => Boolean(c?.client_name) && isActiveClientRow(c));
@@ -1124,6 +1130,7 @@ async function runFullActiveClientsParityCheck_() {
   const phase6Ready = Boolean(phase6Schema?.schemaReady);
   const phase6cReady = Boolean(phase6cSchema?.schemaReady);
   const phase6dReady = Boolean(phase6dSchema?.schemaReady);
+  const phase7aReady = Boolean(phase7aSchema?.schemaReady);
 
   const suiteFailures = [];
   const noopSuite = Promise.resolve({ results: [] });
@@ -1201,6 +1208,11 @@ async function runFullActiveClientsParityCheck_() {
     runSuiteSafe_("Accounting invariants", suiteFailures, () =>
       verifyRelationalAccountingInvariants({ onlyActive: true })
     ),
+    phase7aReady
+      ? runSuiteSafe_("Phase 7A discrepancies", suiteFailures, () =>
+        verifyRelationalDiscrepanciesParity({ onlyActive: true, onlyActiveOrShadow: true })
+      )
+      : noopSuite,
     collectZeroGridHealthAndMetrics_(sb, activeClients, suiteFailures),
   ]);
 
@@ -1221,6 +1233,7 @@ async function runFullActiveClientsParityCheck_() {
     natSyncRep,
     natClientRep,
     invariantsRep,
+    phase7aDiscRep,
     zeroGridHealth,
   ] = waveResults;
 
@@ -1256,6 +1269,7 @@ async function runFullActiveClientsParityCheck_() {
   const natConnMap = indexSuiteResultsByClient_(natConnRep);
   const natSyncMap = indexSuiteResultsByClient_(natSyncRep);
   const invariantsMap = indexSuiteResultsByClient_(invariantsRep);
+  const phase7aDiscMap = indexSuiteResultsByClient_(phase7aDiscRep);
 
   const activeNames = (sheetReport?.results || []).map((r) => r?.clientName).filter(Boolean);
   const clientsNeedingSettle = [];
@@ -1275,6 +1289,7 @@ async function runFullActiveClientsParityCheck_() {
     const nConn = natConnMap.get(name);
     const nSync = natSyncMap.get(name);
     const inv = invariantsMap.get(name);
+    const p7a = phase7aDiscMap.get(name);
     const hasRelIssue =
       (jDb && (jDb.error || !jDb.matched)) ||
       (iDb && (iDb.error || !iDb.matched)) ||
@@ -1290,7 +1305,8 @@ async function runFullActiveClientsParityCheck_() {
       (nMaster && (nMaster.error || !nMaster.matched)) ||
       (nConn && (nConn.error || !nConn.matched)) ||
       (nSync && (nSync.error || !nSync.matched)) ||
-      (inv && (inv.error || !inv.matched));
+      (inv && (inv.error || !inv.matched)) ||
+      (p7a && (p7a.error || !p7a.matched));
     if (hasRelIssue) {
       clientsNeedingSettle.push(name);
     }
@@ -1322,6 +1338,7 @@ async function runFullActiveClientsParityCheck_() {
         const nConn = natConnMap.get(name);
         const nSync = natSyncMap.get(name);
         const inv = invariantsMap.get(name);
+        const p7a = phase7aDiscMap.get(name);
 
         if (jDb && (jDb.error || !jDb.matched)) {
           retries.push(
@@ -1428,6 +1445,13 @@ async function runFullActiveClientsParityCheck_() {
               .catch(() => { })
           );
         }
+        if (p7a && (p7a.error || !p7a.matched)) {
+          retries.push(
+            verifyRelationalDiscrepanciesParity({ clientName: name, onlyActive: true, onlyActiveOrShadow: true })
+              .then((r) => { if (r?.results?.[0]) phase7aDiscMap.set(name, r.results[0]); })
+              .catch(() => { })
+          );
+        }
         if (retries.length > 0) await Promise.all(retries);
       })
     );
@@ -1456,6 +1480,7 @@ async function runFullActiveClientsParityCheck_() {
     const nConn = natConnMap.get(name) || null;
     const nSync = natSyncMap.get(name) || null;
     const inv = invariantsMap.get(name) || null;
+    const p7a = phase7aDiscMap.get(name) || null;
 
     const suites = [
       { label: "Jobs DB", rec: jDb, isRead: false },
@@ -1473,6 +1498,7 @@ async function runFullActiveClientsParityCheck_() {
       { label: "Native connectors", rec: nConn, isRead: false },
       { label: "Native sync & logs", rec: nSync, isRead: false },
       { label: "Accounting invariants", rec: inv, isRead: false },
+      { label: "Phase 7A discrepancies", rec: p7a, isRead: false },
     ];
 
     const relDiffs = [];

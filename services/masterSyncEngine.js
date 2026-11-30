@@ -36,6 +36,7 @@ import {
   evaluateScheduledAccountingPreflight,
   captureAccountingPreflightBaseline,
 } from "./accountingPreflightService.js";
+import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
 import {
   pullNativeAccountingInvoices,
   pullNativeAccountingDirectCosts,
@@ -2327,15 +2328,26 @@ export async function runNativeMasterAmdAction({
       }
       case "expenses_gap_check": {
         rawResult = await gas.runManualEntryAndGapScan(false);
-        const dirComp = env.masterSS.getSheetByName("DirComp")?.valuesGrid || [];
-        metrics.unreconciledGaps = dirComp[1]?.[1] ?? 0;
-        metrics.placeholderEntries = dirComp[1]?.[2] ?? 0;
+        if (String(ctx?.comparisonExecMode || "").toLowerCase() === "relational") {
+          const disc = await loadRelationalDiscrepancies(ctx, { domain: "dir", side: "meta" }).catch(() => null);
+          metrics.unreconciledGaps = disc?.meta?.app_snapshot?.unreconGapCount ?? 0;
+          metrics.placeholderEntries = disc?.meta?.app_snapshot?.manualEntryCount ?? 0;
+        } else {
+          const dirComp = env.masterSS.getSheetByName("DirComp")?.valuesGrid || [];
+          metrics.unreconciledGaps = dirComp[1]?.[1] ?? 0;
+          metrics.placeholderEntries = dirComp[1]?.[2] ?? 0;
+        }
         break;
       }
       case "invoices_gap_check": {
         rawResult = await gas.runManualInvoiceGapScan();
-        const invComp = env.masterSS.getSheetByName("InvComp")?.valuesGrid || [];
-        metrics.staleUnsentCount = invComp[1]?.[2] ?? 0;
+        if (String(ctx?.comparisonExecMode || "").toLowerCase() === "relational") {
+          const disc = await loadRelationalDiscrepancies(ctx, { domain: "inv", side: "meta" }).catch(() => null);
+          metrics.staleUnsentCount = disc?.meta?.app_snapshot?.staleUnsentCount ?? 0;
+        } else {
+          const invComp = env.masterSS.getSheetByName("InvComp")?.valuesGrid || [];
+          metrics.staleUnsentCount = invComp[1]?.[2] ?? 0;
+        }
         break;
       }
       case "retainer_fix": {

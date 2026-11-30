@@ -30,6 +30,10 @@ import {
   sliceRelationalTabValues,
   buildRelationalSheetRowData,
 } from "./relationalInputsService.js";
+import {
+  saveNBToFindSettingsDirect,
+  saveNBToFindMonthlyValuesDirect,
+} from "./relationalWorkspaceService.js";
 
 export function colIdxToLetter(colIdx) {
   let temp = colIdx + 1;
@@ -363,6 +367,36 @@ export async function saveNBToFindSettings({
 }) {
   if (!clientSheetId) throw new Error("Client identifier is required.");
 
+  const directRes = await saveNBToFindSettingsDirect({
+    clientName,
+    clientSheetId,
+    useTargets,
+    useBudgetForIncomeTargets,
+    directCostsPercentage,
+  });
+  if (directRes?.handled) {
+    if (directRes.updated > 0) {
+      const cleanId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
+      const cacheKeys = new Set([`pma_nbtofind_${cleanId}`, `pma_nbtofind_${clientSheetId}`]);
+      try {
+        for (const k of cacheKeys) {
+          memoryCache.del(k);
+          if (redisClient?.isOpen) await redisClient.del(k);
+        }
+        await invalidatePmaClientCache(cleanId, null, ["views", "jobs"]);
+      } catch { }
+      waitUntil(
+        logPmaActivity({
+          userEmail: userEmail || "system",
+          action: "UPDATE_NBTOFIND_SETTINGS",
+          clientName,
+          details: `Updated NB to find settings (Targets: ${useTargets}, Budget: ${useBudgetForIncomeTargets}, Direct costs: ${directCostsPercentage})`,
+        }).catch(() => { })
+      );
+    }
+    return { success: true, updated: directRes.updated };
+  }
+
   const updates = [];
 
   if (useTargets !== undefined) {
@@ -443,6 +477,40 @@ export async function saveNBToFindMonthlyValues({
   const rowNum = parseInt(sheetRow, 10);
   if (![3, 5, 10, 25].includes(rowNum)) {
     throw new Error("Invalid NB to find entry specified.");
+  }
+
+  const directRes = await saveNBToFindMonthlyValuesDirect({
+    clientName,
+    clientSheetId,
+    sheetRow: rowNum,
+    monthlyValues,
+    cellNotes,
+  });
+  if (directRes?.handled) {
+    if (directRes.updated > 0 || (cellNotes && Object.keys(cellNotes).length > 0)) {
+      const cleanId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
+      const cacheKeys = new Set([`pma_nbtofind_${cleanId}`, `pma_nbtofind_${clientSheetId}`]);
+      try {
+        for (const k of cacheKeys) {
+          memoryCache.del(k);
+          if (redisClient?.isOpen) await redisClient.del(k);
+        }
+        await invalidatePmaClientCache(cleanId, null, ["views", "jobs"]);
+      } catch { }
+      waitUntil(
+        logPmaActivity({
+          userEmail: userEmail || "system",
+          action: "UPDATE_NBTOFIND_VALUES",
+          clientName,
+          details: `Updated ${directRes.updated} monthly NB to find value(s)`,
+        }).catch(() => { })
+      );
+    }
+    return {
+      success: true,
+      ...(directRes.sheetRow ? { sheetRow: directRes.sheetRow } : {}),
+      updated: directRes.updated,
+    };
   }
 
   const isNbMonthlyCol = (colIdx) =>

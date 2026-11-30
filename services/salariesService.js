@@ -34,6 +34,11 @@ import {
   buildRelationalSheetRowData,
   resolveAuthoritativeInputAnchor,
 } from "./relationalInputsService.js";
+import {
+  saveEmployeeDataDirect,
+  saveSalaryAmountOverrideDirect,
+  saveDividendsDataDirect,
+} from "./relationalWorkspaceService.js";
 
 export function colIdxToLetter(colIdx) {
   let temp = colIdx + 1;
@@ -601,6 +606,31 @@ export async function saveEmployeeData({
   if ((!masterSheetId && !clientSheetId) || !employeeData) {
     throw new Error("masterSheetId or clientSheetId and employeeData are required.");
   }
+
+  const directRes = await saveEmployeeDataDirect({
+    masterSheetId,
+    clientSheetId,
+    clientName,
+    sheetRow,
+    employeeUuid,
+    employeeData,
+  });
+  if (directRes?.handled) {
+    await invalidateSalariesCache(masterSheetId, clientSheetId);
+    const effRow = directRes.sheetRow || sheetRow;
+    scheduleWaitUntil_(() =>
+      logPmaActivity({
+        clientName: clientName || "Client",
+        category: "SALARIES",
+        userEmail: sessionUser?.email || "unknown",
+        action: "UPDATE_EMPLOYEE",
+        summary: `Updated employee "${employeeData.name || "Unnamed"}" for ${clientName || "Client"}`,
+        details: `Updated employee row ${effRow} (${employeeData.name || "Unnamed"}) for client ${clientName}`,
+      })
+      , 25);
+    return { success: true, message: directRes.message || "Employee updated successfully." };
+  }
+
   const anchor = await resolveAuthoritativeInputAnchor({
     spreadsheetId: clientSheetId || masterSheetId,
     clientName,
@@ -710,6 +740,31 @@ export async function saveSalaryAmountOverride({
   if ((!masterSheetId && !clientSheetId) || !colLetterStart || !Array.isArray(amounts)) {
     throw new Error("masterSheetId or clientSheetId, colLetterStart, and amounts array are required.");
   }
+
+  const directRes = await saveSalaryAmountOverrideDirect({
+    masterSheetId,
+    clientSheetId,
+    clientName,
+    sheetRow,
+    employeeUuid,
+    colLetterStart,
+    amounts,
+  });
+  if (directRes?.handled) {
+    await invalidateSalariesCache(masterSheetId, clientSheetId);
+    scheduleWaitUntil_(() =>
+      logPmaActivity({
+        clientName: clientName || "Client",
+        category: "SALARIES",
+        userEmail: sessionUser?.email || "unknown",
+        action: "UPDATE_SALARY_OVERRIDE",
+        summary: `Updated salary amount override for ${clientName || "Client"}`,
+        details: `Updated salary override row ${sheetRow} col ${colLetterStart} for client ${clientName}`,
+      })
+      , 25);
+    return { success: true, message: "Salary amount override saved." };
+  }
+
   const anchor = await resolveAuthoritativeInputAnchor({
     spreadsheetId: clientSheetId || masterSheetId,
     clientName,
@@ -774,6 +829,31 @@ export async function saveDividendsData({
   if (!clientSheetId) {
     throw new Error("clientSheetId is required.");
   }
+
+  const directRes = await saveDividendsDataDirect({
+    clientSheetId,
+    clientName,
+    sheetRow,
+    outgoingItemUuid,
+    deliveryPct,
+    monthlyAmounts,
+    description,
+  });
+  if (directRes?.handled) {
+    await invalidateSalariesCache(masterSheetId, clientSheetId);
+    scheduleWaitUntil_(() =>
+      logPmaActivity({
+        clientName: clientName || "Client",
+        category: "DIVIDENDS",
+        userEmail: sessionUser?.email || "unknown",
+        action: "UPDATE_DIVIDENDS",
+        summary: `Updated dividends for ${clientName || "Client"}`,
+        details: `Updated dividends row ${sheetRow} for client ${clientName}`,
+      }).catch(() => { })
+      , 25);
+    return { success: true, message: "Dividends updated successfully." };
+  }
+
   const anchor = await resolveAuthoritativeInputAnchor({
     spreadsheetId: clientSheetId,
     clientName,

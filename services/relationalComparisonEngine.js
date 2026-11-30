@@ -1,0 +1,3422 @@
+/**
+ * ============================================================================
+ * PULSE PHASE 7A: RELATIONAL DISCREPANCY ENGINE (InvComp, DirComp, CRMComp)
+ * ============================================================================
+ * Computes InvComp, DirComp, and CRMComp discrepancy flags, action payloads,
+ * and summary counters directly from normalized Postgres tables with 100%
+ * verbatim logic parity vs `masterFormulaEngine.js`, eliminating ~17 MB of
+ * persisted 2D helper & comparison JSONB grids in `pulse_master_comparisons`.
+ *
+ * Retained virtual-compatible layers:
+ *   - `serializeRelationalComparisonToGrid`: synthesizes any of the 8 replaced
+ *     2D tabs dynamically in-memory for Admin modal inspection & parity gates.
+ *   - `clients.comparison_exec_mode`: `'grid_virtual' | 'shadow' | 'relational'`
+ *     for instant, zero-loss per-tenant rollback.
+ * ============================================================================
+ */
+
+import fs from "fs";
+import path from "path";
+import { getSupabaseAdmin } from "./supabaseClient.js";
+import {
+  resolveSupabaseSheetContext,
+  invalidateSheetContextCache,
+  getLastClientEditTimestamp,
+  trimMasterCalcsGrid_,
+  getOrLoadVirtualTabGrid_,
+} from "./masterEngineService.js";
+import {
+  preloadClientRelationalMasterBundle,
+  buildBaseRawMasterTabsFromBundle,
+  buildMasterComparisonSeedGridsFromBundle,
+} from "./relationalMasterService.js";
+import {
+  preloadClientRelationalInputsBundle,
+  reconstructRelationalTabFromBundle,
+} from "./relationalInputsService.js";
+import { loadNativeClientTabRecordsBatch } from "./nativeClientCalcService.js";
+import {
+  todaySerial,
+  serialToYMD,
+  ymdToSerial,
+  edateSerial,
+  eomonthSerial,
+  toSerialOrNull,
+  formatSerialDMMMYY,
+  isBlankCell,
+  gsN,
+  toNumOrNull,
+  toNumOrZero,
+  gsRound,
+  gsEq,
+  gsValEq,
+  gsProper,
+  getCell,
+  setCell,
+  clearRect,
+  writeRect,
+  compactGrid2D,
+  compactGridInPlace,
+  matchInRow0,
+  gsSortCompare,
+  buildSafeCommaOrRegex_,
+  getTrackerStartSerial_,
+  classifyExpenseCategory_,
+  getExpenseCategoryConfig_,
+  evaluateOutgoingsMasterTab,
+} from "./gasRuntime/masterFormulaEngine.js";
+import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
+
+if (typeof window !== "undefined") {
+  throw new Error("SECURITY VIOLATION: services/relationalComparisonEngine.js must never run in browser code.");
+}
+
+const EPOCH_OFFSET_DAYS = 25569;
+
+export const PHASE7A_REPLACED_COMP_TABS = Object.freeze([
+  "InvAppList",
+  "InvDashList",
+  "InvComp",
+  "JnlAppList",
+  "DirDashList",
+  "DirComp",
+  "CRMList",
+  "CRMComp",
+]);
+
+export const PHASE7A_REPLACED_COMP_TYPES = Object.freeze([
+  "inv_app_list",
+  "inv_dash_list",
+  "inv_comp",
+  "jnl_app_list",
+  "dir_dash_list",
+  "dir_comp",
+  "crm_list",
+  "crm_comp",
+]);
+
+export const VALID_COMPARISON_EXEC_MODES = Object.freeze(["grid_virtual", "shadow", "relational"]);
+
+let _cachedMigration0023Sql = null;
+let _phase7aSchemaCache = { value: null, expiresAt: 0 };
+const _discrepancyCache = new Map();
+const DISCREPANCY_CACHE_TTL_MS = 15000;
+const _clientDiscrepancyQueues = new Map();
+
+export function readMigration0023Sql() {
+  if (_cachedMigration0023Sql !== null) return _cachedMigration0023Sql;
+  try {
+    const p = path.join(process.cwd(), "supabase", "migrations", "0023_phase7a_relational_discrepancies.sql");
+    _cachedMigration0023Sql = fs.existsSync(p) ? fs.readFileSync(p, "utf8") : "";
+  } catch {
+    _cachedMigration0023Sql = "";
+  }
+  return _cachedMigration0023Sql;
+}
+
+export function invalidateClientRelationalDiscrepanciesCache(clientName) {
+  const key = String(clientName || "").trim().toLowerCase();
+  if (!key) {
+    _discrepancyCache.clear();
+    return;
+  }
+  for (const cacheKey of _discrepancyCache.keys()) {
+    if (cacheKey.startsWith(`${key}::`)) {
+      _discrepancyCache.delete(cacheKey);
+    }
+  }
+}
+
+export async function checkPhase7aDiscrepanciesSchemaStatus({ forceRefresh = false } = {}) {
+  const now = Date.now();
+  if (!forceRefresh && _phase7aSchemaCache.value && now < _phase7aSchemaCache.expiresAt) {
+    return _phase7aSchemaCache.value;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    return { schemaReady: false, modeColReady: false, migrationSql: readMigration0023Sql() };
+  }
+
+  const [tblRes, colRes] = await Promise.all([
+    supabase.from("pulse_discrepancies").select("id", { count: "exact", head: true }),
+    supabase.from("clients").select("comparison_exec_mode").limit(1),
+  ]);
+
+  const status = {
+    schemaReady: !tblRes.error && !colRes.error,
+    tableReady: !tblRes.error,
+    modeColReady: !colRes.error,
+    migrationSql: readMigration0023Sql(),
+  };
+  _phase7aSchemaCache = { value: status, expiresAt: now + 30000 };
+  return status;
+}
+
+function clone2D_(grid) {
+  if (!Array.isArray(grid)) return [];
+  return grid.map((r) => (Array.isArray(r) ? [...r] : []));
+}
+
+async function runSerializedForClient_(clientId, fn) {
+  const key = String(clientId || "default");
+  const prev = _clientDiscrepancyQueues.get(key) || Promise.resolve();
+  let result;
+  let caughtErr = null;
+  const next = prev
+    .catch(() => { })
+    .then(async () => {
+      try {
+        result = await fn();
+      } catch (err) {
+        caughtErr = err;
+      }
+    });
+  _clientDiscrepancyQueues.set(key, next);
+  await next;
+  if (_clientDiscrepancyQueues.get(key) === next) {
+    _clientDiscrepancyQueues.delete(key);
+  }
+  if (caughtErr) throw caughtErr;
+  return result;
+}
+
+// ============================================================================
+// 1. TYPED RELATIONAL EVALUATORS (100% VERBATIM FORMULA FIDELITY)
+// ============================================================================
+
+function normalizeInvNumberRaw_(rawN) {
+  if (typeof rawN !== "number") return rawN;
+  if (Number.isInteger(rawN) && rawN >= 36526 && rawN <= 55153) {
+    const { year, month1, day } = serialToYMD(rawN);
+    if (day === 1 && year >= 2000 && year <= 2050) return `${year}-${month1}`;
+  }
+  return String(rawN);
+}
+
+function formatInvNumber_(rawN, f1Format) {
+  if (isBlankCell(rawN)) return "";
+  const nText = String(rawN);
+  if (gsEq(f1Format, "Full")) return nText;
+  if (gsEq(f1Format, "StripPre")) return nText.replace(/^[^-]+-/, "");
+  if (gsEq(f1Format, "Right4")) {
+    const m = nText.match(/(\d+)/);
+    return m ? m[1].slice(-4) : "";
+  }
+  if (gsEq(f1Format, "Right5")) return nText.slice(-5);
+  const m = nText.match(/(\d+)/);
+  return m ? m[1].slice(-3) : "";
+}
+
+function parsePaidDateCell_(rawO, accountingSystem) {
+  if (isBlankCell(rawO)) return "";
+  if (!gsEq(accountingSystem, "Xero")) return rawO;
+  if (typeof rawO === "number" && Number.isFinite(rawO)) return rawO;
+  const oStr = String(rawO).trim();
+  if (oStr.includes("/Date(")) {
+    const m = oStr.match(/\/Date\((-?\d+)/);
+    const msNum = m ? Number(m[1]) : Number(oStr.slice(6, 16)) * 1000;
+    return Number.isFinite(msNum) ? msNum / 86400000 + EPOCH_OFFSET_DAYS : "";
+  }
+  const ser = toSerialOrNull(oStr);
+  if (/^\d{4}-\d{2}-\d{2}/.test(oStr)) {
+    return ser !== null ? ser : "";
+  }
+  return ser !== null ? ser : oStr;
+}
+
+function normalizeAppInvoiceStatus_(rawStatus, sentToContact, accountingSystem) {
+  if (isBlankCell(rawStatus)) return "";
+  const pStr = String(rawStatus);
+  const qBool = sentToContact === true || gsEq(sentToContact, "TRUE");
+  const qFalse = sentToContact === false || gsEq(sentToContact, "FALSE");
+  if (gsEq(accountingSystem, "Xero")) {
+    if (gsEq(pStr, "Paid")) return "Paid";
+    if (
+      (gsEq(pStr, "AUTHORISED") || gsEq(pStr, "AWAITING_PAYMENT") || gsEq(pStr, "OVERDUE")) &&
+      qBool
+    ) {
+      return "Sent";
+    }
+    if (gsEq(pStr, "AUTHORISED")) return "Draft";
+    return gsProper(pStr);
+  }
+  if (gsEq(pStr, "Paid")) return "Paid";
+  if (
+    (gsEq(pStr, "AWAITING_PAYMENT") || gsEq(pStr, "OVERDUE") || gsEq(pStr, "AUTHORISED")) &&
+    qFalse
+  ) {
+    return qBool ? "Sent" : "Draft";
+  }
+  return "Sent";
+}
+
+/**
+ * Evaluates InvAppList -> InvDashList -> InvComp directly from typed relational inputs
+ * (`accounting_invoices`, `ConfCalcs`, `pulse_master_sync_configs`, `pulse_jobs`).
+ */
+export function evaluateRelationalInvDomain({
+  clientId = null,
+  clientName = "",
+  masterBundle,
+  confCalcsGrid = [],
+  keyInfoGrid = [],
+  invAppListSeed = [],
+  invDashListSeed = [],
+  invCompSeed = [],
+  confirmedJobsByRow = new Map(),
+} = {}) {
+  const f1Format = String(getCell(invAppListSeed, 0, 5) || "Full").trim();
+  const ca1Excl = String(getCell(invAppListSeed, 0, 78) || "").trim();
+  const accountingSystem = String(getCell(keyInfoGrid, 3, 16) || "Xero").trim();
+
+  const sortHeader = getCell(invCompSeed, 1, 1) || "Sent date";
+  const bu3Headers = (invAppListSeed[2] || []).slice(72, 85);
+  const bz2Match0 = matchInRow0(sortHeader, bu3Headers);
+  const bz2Col1 = bz2Match0 >= 0 ? bz2Match0 + 1 : 7;
+
+  const by2Headers = (invDashListSeed[1] || []).slice(76, 90);
+  const cd1Match0 = matchInRow0(sortHeader, by2Headers);
+  const cd1Col1 = cd1Match0 >= 0 ? cd1Match0 + 1 : 7;
+
+  const today = todaySerial();
+  const a2Months = getCell(invCompSeed, 1, 0);
+  const monthsOffset = gsEq(a2Months, "All") ? -720 : -toNumOrZero(a2Months);
+  const d2Start = edateSerial(today, monthsOffset);
+  const trackerStart = getTrackerStartSerial_(keyInfoGrid);
+  const preStartFloor = trackerStart !== null ? edateSerial(trackerStart, -3) : null;
+  const effectiveStart = typeof preStartFloor === "number" ? Math.max(d2Start, preStartFloor) : d2Start;
+
+  const e2On = getCell(invCompSeed, 1, 4);
+  const isOff = e2On === false || gsEq(e2On, "FALSE");
+
+  const controls = {
+    sortHeader,
+    bz2Col1,
+    cd1Col1,
+    d2EffectiveStart: effectiveStart,
+    isOff,
+    f1Format,
+    ca1Excl,
+    accountingSystem,
+  };
+
+  if (isOff) {
+    const meta = {
+      client_id: clientId,
+      client_name: clientName,
+      domain: "inv",
+      crm_mode: "",
+      side: "meta",
+      row_index: 0,
+      entity_key: "__meta__",
+      is_flagged: false,
+      discrepancy_flags: {},
+      app_snapshot: {
+        isOff: true,
+        d2EffectiveStart: effectiveStart,
+        staleUnsentCount: 0,
+        invDiscrepancyCount: 0,
+        rightDiscrepancyCount: 0,
+        confirmedInvoicesScanned: 0,
+        leftScannedCount: 0,
+        rightScannedCount: 0,
+      },
+      pulse_snapshot: {},
+      action_payload: {},
+    };
+    return {
+      controls,
+      invAppLeftRows: [],
+      invAppSortedRows: [],
+      invDashSlot1: [],
+      invDashSlot2: [],
+      invDashSlot3: [],
+      invDashSorted: [],
+      leftBaseRows: [],
+      rightBaseRows: [],
+      leftEvalRows: [],
+      rightEvalRows: [],
+      flaggedRows: [],
+      meta,
+    };
+  }
+
+  // Build InvFromApp index-aligned rows from relational records (using raw_row + header mapping verbatim)
+  const rawInvHeaders = masterBundle?.config?.inv_headers || [];
+  const invRecords = (masterBundle?.accountingInvoices || [])
+    .filter((r) => (r.record_kind || "invoice") === "invoice")
+    .sort((a, b) => (a.sheet_row_num || 0) - (b.sheet_row_num || 0));
+
+  const idxA2 = matchInRow0(getCell(invAppListSeed, 1, 0), rawInvHeaders);
+  const idxB2 = matchInRow0(getCell(invAppListSeed, 1, 1), rawInvHeaders);
+  const idxF2 = matchInRow0(getCell(invAppListSeed, 1, 5), rawInvHeaders);
+  const idxG2 = matchInRow0(getCell(invAppListSeed, 1, 6), rawInvHeaders);
+  const idxH2 = matchInRow0(getCell(invAppListSeed, 1, 7), rawInvHeaders);
+  const idxK2 = matchInRow0(getCell(invAppListSeed, 1, 10), rawInvHeaders);
+  const idxL2 = matchInRow0(getCell(invAppListSeed, 1, 11), rawInvHeaders);
+  const idxM2 = matchInRow0(getCell(invAppListSeed, 1, 12), rawInvHeaders);
+  const idxO2 = matchInRow0(getCell(invAppListSeed, 1, 14), rawInvHeaders);
+  const idxP2 = matchInRow0(getCell(invAppListSeed, 1, 15), rawInvHeaders);
+  const idxQ2 = matchInRow0(getCell(invAppListSeed, 1, 16), rawInvHeaders);
+  const idxR2 = matchInRow0(getCell(invAppListSeed, 1, 17), rawInvHeaders);
+  const idxS2 = matchInRow0(getCell(invAppListSeed, 1, 18), rawInvHeaders);
+  const idxT2 = matchInRow0(getCell(invAppListSeed, 1, 19), rawInvHeaders);
+
+  const invAppLeftRows = [];
+  const buSourceObjects = [];
+  let invAppRowLimitCount = 0;
+
+  for (const rec of invRecords) {
+    const rNum = Number(rec.sheet_row_num) || 0;
+    if (rNum >= 5289) continue; // matches r < 5289 (sheet rows 2..5289)
+    invAppRowLimitCount++;
+    if (invAppRowLimitCount > 5288) break;
+    const srcRow = Array.isArray(rec.raw_row) ? rec.raw_row : [];
+    if (srcRow.length === 0 || srcRow.every(isBlankCell)) continue;
+    const getVal = (idx) => (idx >= 0 ? (srcRow[idx] ?? "") : "");
+
+    const A = getVal(idxA2);
+    const B = getVal(idxB2);
+    const G = getVal(idxG2);
+    const H = getVal(idxH2);
+    const K = getVal(idxK2);
+    const L = getVal(idxL2);
+    const M = getVal(idxM2);
+    const rawN = getVal(idxF2);
+    if (isBlankCell(A) && isBlankCell(rawN) && isBlankCell(K)) continue;
+
+    const N = normalizeInvNumberRaw_(rawN);
+    const O = getVal(idxO2);
+    const P = getVal(idxP2);
+    const Q = getVal(idxQ2);
+    const R = getVal(idxR2);
+    const S = getVal(idxS2);
+    const T = getVal(idxT2);
+
+    const rate = isBlankCell(M) ? 1 : (toNumOrNull(M) || 1);
+    const C = isBlankCell(R) ? "" : gsRound(toNumOrZero(R) / rate, 2);
+    const D = isBlankCell(S) ? "" : gsRound(toNumOrZero(S) / rate, 2);
+    const E = isBlankCell(T) ? "" : gsRound(toNumOrZero(T) / rate, 2);
+    const F = formatInvNumber_(N, f1Format);
+    const I = parsePaidDateCell_(O, accountingSystem);
+    const J = normalizeAppInvoiceStatus_(P, Q, accountingSystem);
+
+    const row20 = [A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T];
+    invAppLeftRows.push(row20);
+
+    const keepForBU = !isBlankCell(K) && (!gsEq(ca1Excl, "Yes") || (!gsEq(J, "DELETED") && !gsEq(J, "VOIDED")));
+    if (keepForBU) {
+      buSourceObjects.push({
+        cells: row20.slice(0, 13),
+        accountingId: rec.id || null,
+        externalId: rec.external_id || null,
+        rawInvoiceNo: N,
+      });
+    }
+  }
+
+  const buSortIdx0 = Math.max(0, bz2Col1 - 1);
+  buSourceObjects.sort((oA, oB) => {
+    const cmp1 = gsSortCompare(oA.cells[buSortIdx0], oB.cells[buSortIdx0], true);
+    if (cmp1 !== 0) return cmp1;
+    return gsSortCompare(oA.cells[6], oB.cells[6], true);
+  });
+
+  // Build ConfCalcs Slots 1..3 (rows 2..5001)
+  const slot1 = [];
+  const slot2 = [];
+  const slot3 = [];
+  const maxConfRow = Math.min(confCalcsGrid.length, 5001);
+  for (let r = 1; r < maxConfRow; r++) {
+    const row = confCalcsGrid[r];
+    if (!Array.isArray(row)) continue;
+    const A = row[0] ?? "";
+    const B = row[1] ?? "";
+    const jobRec = confirmedJobsByRow.get(r + 1) || null;
+    const pushSlot = (target, arr, slotIdx) => {
+      target.push({
+        cells: arr,
+        jobId: jobRec?.id || null,
+        sheetRowNum: r + 1,
+        slotIndex: slotIdx,
+      });
+    };
+
+    if (!isBlankCell(row[41])) {
+      pushSlot(
+        slot1,
+        [A, B, row[173] ?? "", row[41], row[186] ?? "", String(row[42] ?? ""), row[43] ?? "", row[174] ?? "", row[45] ?? "", !isBlankCell(A) ? 1 : "", "", "", "", ""],
+        0
+      );
+    }
+    if (!isBlankCell(row[48])) {
+      pushSlot(
+        slot2,
+        [A, B, row[177] ?? "", row[48], row[189] ?? "", String(row[49] ?? ""), row[50] ?? "", row[178] ?? "", row[52] ?? "", !isBlankCell(A) ? 2 : "", "", "", "", ""],
+        1
+      );
+    }
+    if (!isBlankCell(row[55])) {
+      pushSlot(
+        slot3,
+        [A, B, row[181] ?? "", row[55], row[192] ?? "", String(row[56] ?? ""), row[57] ?? "", row[182] ?? "", row[59] ?? "", !isBlankCell(A) ? 3 : "", "", "", "", ""],
+        2
+      );
+    }
+  }
+
+  const combinedDash = [...slot1, ...slot2, ...slot3]
+    .filter((item) => !isBlankCell(item.cells[0]) || !isBlankCell(item.cells[1]))
+    .map((item) => {
+      const r = item.cells;
+      return {
+        ...item,
+        cells: [
+          r[0],
+          r[1],
+          gsRound(r[2], 2),
+          gsRound(r[3], 2),
+          gsRound(r[4], 2),
+          r[5],
+          typeof r[6] === "number" ? r[6] : "",
+          typeof r[7] === "number" ? r[7] : "",
+          r[8],
+          r[9],
+          r[10],
+          r[11],
+          r[12],
+          r[13],
+        ],
+      };
+    });
+
+  const bySortIdx0 = Math.max(0, cd1Col1 - 1);
+  const invDashSortedObjs = [...combinedDash].sort((a, b) =>
+    gsSortCompare(a.cells[bySortIdx0], b.cells[bySortIdx0], false)
+  );
+
+  // Left & right filtered InvComp bases
+  const buHeaders = (invAppListSeed[2] || []).slice(72, 84);
+  const leftHeaderRow = (invCompSeed[4] || []).slice(0, 11);
+  const leftColMap = leftHeaderRow.map((h) => matchInRow0(h, buHeaders));
+
+  const leftBaseObjs = [];
+  for (let i = 0; i < buSourceObjects.length && i < 5001; i++) {
+    const obj = buSourceObjects[i];
+    const caDate = toSerialOrNull(obj.cells[6]);
+    if (caDate === null || caDate < effectiveStart) continue;
+    const mapped = leftColMap.map((idx) => (idx >= 0 ? (obj.cells[idx] ?? "") : ""));
+    if (mapped.every(isBlankCell)) continue;
+    leftBaseObjs.push({
+      mapped,
+      accountingId: obj.accountingId,
+      externalId: obj.externalId,
+    });
+  }
+
+  const byHeaders = (invDashListSeed[1] || []).slice(76, 90);
+  const rightHeaderRow = (invCompSeed[4] || []).slice(45, 56);
+  const rightColMap = rightHeaderRow.map((h) => matchInRow0(h, byHeaders));
+
+  const rightBaseObjs = [];
+  for (let i = 0; i < invDashSortedObjs.length && i < 3003; i++) {
+    const obj = invDashSortedObjs[i];
+    const ceDate = toSerialOrNull(obj.cells[6]);
+    if (ceDate === null || ceDate < effectiveStart) continue;
+    const mapped = rightColMap.map((idx) => (idx >= 0 ? (obj.cells[idx] ?? "") : ""));
+    if (mapped.every(isBlankCell)) continue;
+    rightBaseObjs.push({
+      mapped,
+      jobId: obj.jobId,
+      sheetRowNum: obj.sheetRowNum,
+      slotIndex: obj.slotIndex,
+    });
+  }
+
+  let c2Count = 0;
+  for (const rObj of rightBaseObjs) {
+    const rRow = rObj.mapped;
+    const az = toSerialOrNull(rRow[6]);
+    if (isBlankCell(rRow[5]) && az !== null && az <= today) {
+      c2Count++;
+    }
+  }
+
+  const rightByInvNo = new Map();
+  const rightAllByInvNo = new Map();
+  const rightInvCounts = new Map();
+  for (const rObj of rightBaseObjs) {
+    const key = String(rObj.mapped[5] ?? "");
+    if (!key) continue;
+    const lowerKey = key.toLowerCase();
+    if (!rightByInvNo.has(lowerKey)) rightByInvNo.set(lowerKey, rObj);
+    if (!rightAllByInvNo.has(lowerKey)) rightAllByInvNo.set(lowerKey, []);
+    rightAllByInvNo.get(lowerKey).push(rObj.mapped);
+    rightInvCounts.set(lowerKey, (rightInvCounts.get(lowerKey) || 0) + 1);
+  }
+
+  const leftEvalRows = [];
+  const flaggedRows = [];
+  let invDiscrepancyCount = 0;
+
+  for (let i = 0; i < leftBaseObjs.length; i++) {
+    const lObj = leftBaseObjs[i];
+    const lRow = lObj.mapped;
+    const A = lRow[0], B = lRow[1], C = lRow[2], D = lRow[3], E = lRow[4], F = lRow[5];
+    const G = lRow[6], H = lRow[7], I = lRow[8], J = lRow[9], K = lRow[10];
+
+    const fKey = String(F ?? "").toLowerCase();
+    const matchedRightObj = fKey ? rightByInvNo.get(fKey) : null;
+    const matchedRight = matchedRightObj ? matchedRightObj.mapped : null;
+
+    const M = matchedRight ? matchedRight[5] : "";
+    const S = !isBlankCell(F) && isBlankCell(M) ? 1 : "";
+    const mKey = String(M ?? "").toLowerCase();
+    const W = S === 1 || isBlankCell(M) ? "" : (rightInvCounts.get(mKey) || 0) > 1 ? 1 : "";
+
+    const N = matchedRight ? matchedRight[0] : "";
+    let O = "";
+    if (!isBlankCell(F)) {
+      if (W !== 1) {
+        O = matchedRight ? matchedRight[2] : "";
+      } else {
+        let sum = 0;
+        for (const rObj of rightBaseObjs) {
+          if (String(rObj.mapped[5] ?? "").toLowerCase() === mKey) {
+            sum += toNumOrZero(rObj.mapped[2]);
+          }
+        }
+        O = sum;
+      }
+    }
+
+    const P = matchedRight ? matchedRight[6] : "";
+    let Q = "";
+    if (!isBlankCell(F)) {
+      if (W !== 1) {
+        Q = matchedRight ? matchedRight[7] : "";
+      } else {
+        let maxPaid = 0;
+        for (const rObj of rightBaseObjs) {
+          if (String(rObj.mapped[5] ?? "").toLowerCase() === mKey) {
+            const baNum = toNumOrZero(rObj.mapped[7]);
+            if (baNum > maxPaid) maxPaid = baNum;
+          }
+        }
+        Q = maxPaid === 0 ? "" : maxPaid;
+      }
+    }
+    const R = matchedRight ? matchedRight[8] : "";
+
+    const T = S === 1 ? "" : !gsEq(A, N) ? 1 : "";
+    const U = S === 1 ? "" : Math.abs(toNumOrZero(C) - toNumOrZero(O)) > 0.02 ? 1 : "";
+    const V = S === 1 ? "" : Math.floor(gsN(toSerialOrNull(G) ?? G)) !== Math.floor(gsN(toSerialOrNull(P) ?? P)) ? 1 : "";
+
+    let X = "";
+    if (S !== 1 && !isBlankCell(F) && !isBlankCell(I)) {
+      const iInt = Math.floor(gsN(toSerialOrNull(I) ?? I));
+      if (W === 1) {
+        let foundMatch = false;
+        for (const rObj of rightBaseObjs) {
+          if (
+            String(rObj.mapped[5] ?? "").toLowerCase() === fKey &&
+            Math.floor(gsN(toSerialOrNull(rObj.mapped[7]) ?? rObj.mapped[7])) === iInt
+          ) {
+            foundMatch = true;
+            break;
+          }
+        }
+        X = foundMatch ? "" : 1;
+      } else {
+        const qInt = Math.floor(gsN(toSerialOrNull(Q) ?? Q));
+        X = iInt !== qInt ? 1 : "";
+      }
+    }
+
+    const rPartPaid = String(R ?? "").toLowerCase().includes("part-paid");
+    const Y = S === 1 ? "" : !gsEq(J, R) && !(gsEq(J, "Sent") && rPartPaid) ? 1 : "";
+
+    const flagSum = toNumOrZero(S) + toNumOrZero(T) + toNumOrZero(U) + toNumOrZero(V) + toNumOrZero(W) + toNumOrZero(X) + toNumOrZero(Y);
+    const AD = flagSum === 0 ? "" : A;
+    const AE = flagSum === 0 ? "" : B;
+    const AF = flagSum === 0 ? "" : F;
+    if (AD || AE || AF) invDiscrepancyCount++;
+
+    leftEvalRows.push({
+      compareCells: [M, N, O, P, Q, R, S, T, U, V, W, X, Y],
+      summaryCells: [AD, AE, AF],
+    });
+
+    if (flagSum > 0) {
+      const matchedDashList = fKey ? (rightAllByInvNo.get(fKey) || []) : [];
+      flaggedRows.push({
+        client_id: clientId,
+        client_name: clientName,
+        domain: "inv",
+        crm_mode: "",
+        side: "app_vs_pulse",
+        row_index: i,
+        entity_key: String(F ?? ""),
+        job_id: matchedRightObj?.jobId || null,
+        accounting_id: lObj.accountingId || null,
+        crm_deal_id: null,
+        is_flagged: true,
+        discrepancy_flags: {
+          missing: S === 1,
+          clientMismatch: T === 1,
+          amountMismatch: U === 1,
+          sentDateMismatch: V === 1,
+          duplicateInvNo: W === 1,
+          payDateMismatch: X === 1,
+          statusMismatch: Y === 1,
+        },
+        app_snapshot: {
+          client: A,
+          job: B,
+          gross: C,
+          net: D,
+          vat: E,
+          invNo: F,
+          sentDate: G,
+          dueDate: H,
+          paidDate: I,
+          status: J,
+          type: K,
+        },
+        pulse_snapshot: {
+          invNo: M,
+          client: N,
+          gross: O,
+          sentDate: P,
+          paidDate: Q,
+          status: R,
+          matchedDashRows: matchedDashList.map((mr) => ({
+            client: mr[0],
+            job: mr[1],
+            gross: mr[2],
+            net: mr[3],
+            vat: mr[4],
+            invNo: mr[5],
+            sentDate: mr[6],
+            paidDate: mr[7],
+            status: mr[8],
+          })),
+        },
+        action_payload: {
+          summaryClient: AD,
+          summaryJob: AE,
+          summaryInvNo: AF,
+        },
+        ignored: false,
+      });
+    }
+  }
+
+  const leftByInvNo = new Map();
+  for (const lObj of leftBaseObjs) {
+    const key = String(lObj.mapped[5] ?? "").toLowerCase();
+    if (key && !leftByInvNo.has(key)) leftByInvNo.set(key, lObj);
+  }
+
+  const rightEvalRows = [];
+  let rightDiscrepancyCount = 0;
+
+  for (let i = 0; i < rightBaseObjs.length; i++) {
+    const rObj = rightBaseObjs[i];
+    const rRow = rObj.mapped;
+    const AT = rRow[0], AU = rRow[1], AV = rRow[2], AW = rRow[3], AX = rRow[4], AY = rRow[5];
+    const AZ = rRow[6], BA = rRow[7], BB = rRow[8], BC = rRow[9], BD = rRow[10];
+
+    const ayKey = String(AY ?? "").toLowerCase();
+    const matchedLeftObj = ayKey ? leftByInvNo.get(ayKey) : null;
+    const matchedLeft = matchedLeftObj ? matchedLeftObj.mapped : null;
+
+    const BH = matchedLeft ? matchedLeft[5] : "";
+    const BI = matchedLeft ? matchedLeft[2] : "";
+    const BJ = matchedLeft ? matchedLeft[3] : "";
+    const BK = matchedLeft ? matchedLeft[4] : "";
+    const BL = matchedLeft ? matchedLeft[6] : "";
+    const BM = matchedLeft ? matchedLeft[8] : "";
+    const BN = matchedLeft ? matchedLeft[9] : "";
+
+    const BO = !isBlankCell(AT) && isBlankCell(BH) ? 1 : "";
+    const BP = BO === 1 ? "" : Math.abs(toNumOrZero(AV) - toNumOrZero(BI)) > 0.02 ? 1 : "";
+    const BQ = BO === 1 ? "" : Math.floor(gsN(toSerialOrNull(AZ) ?? AZ)) !== Math.floor(gsN(toSerialOrNull(BL) ?? BL)) ? 1 : "";
+    const BR =
+      BO === 1 || !gsEq(BN, "Paid") || gsEq(BN, "Draft")
+        ? ""
+        : Math.floor(gsN(toSerialOrNull(BA) ?? BA)) !== Math.floor(gsN(toSerialOrNull(BM) ?? BM))
+          ? 1
+          : "";
+    const BS = BO === 1 ? "" : !gsEq(BN, BB) ? 1 : "";
+
+    const rFlagSum = toNumOrZero(BO) + toNumOrZero(BP) + toNumOrZero(BQ) + toNumOrZero(BR) + toNumOrZero(BS);
+    const BW = rFlagSum === 0 ? "" : AT;
+    const BX = rFlagSum === 0 ? "" : AU;
+    const BY = rFlagSum === 0 ? "" : AY;
+    if (rFlagSum > 0) rightDiscrepancyCount++;
+
+    rightEvalRows.push({
+      compareCells: [BH, BI, BJ, BK, BL, BM, BN, BO, BP, BQ, BR, BS],
+      summaryCells: [BW, BX, BY],
+    });
+
+    if (rFlagSum > 0) {
+      flaggedRows.push({
+        client_id: clientId,
+        client_name: clientName,
+        domain: "inv",
+        crm_mode: "",
+        side: "pulse_vs_app",
+        row_index: i,
+        entity_key: String(AY ?? ""),
+        job_id: rObj.jobId || null,
+        accounting_id: matchedLeftObj?.accountingId || null,
+        crm_deal_id: null,
+        is_flagged: true,
+        discrepancy_flags: {
+          missing: BO === 1,
+          amountMismatch: BP === 1,
+          sentDateMismatch: BQ === 1,
+          payDateMismatch: BR === 1,
+          statusMismatch: BS === 1,
+        },
+        app_snapshot: {
+          invNo: BH,
+          gross: BI,
+          net: BJ,
+          vat: BK,
+          sentDate: BL,
+          paidDate: BM,
+          status: BN,
+        },
+        pulse_snapshot: {
+          client: AT,
+          job: AU,
+          gross: AV,
+          net: AW,
+          vat: AX,
+          invNo: AY,
+          sentDate: AZ,
+          paidDate: BA,
+          status: BB,
+          invSeq: BC,
+          cellRef: BD,
+        },
+        action_payload: {
+          summaryClient: BW,
+          summaryJob: BX,
+          summaryInvNo: BY,
+        },
+        ignored: false,
+      });
+    }
+  }
+
+  const meta = {
+    client_id: clientId,
+    client_name: clientName,
+    domain: "inv",
+    crm_mode: "",
+    side: "meta",
+    row_index: 0,
+    entity_key: "__meta__",
+    is_flagged: false,
+    discrepancy_flags: {},
+    app_snapshot: {
+      isOff: false,
+      d2EffectiveStart: effectiveStart,
+      staleUnsentCount: c2Count,
+      missingInvNumCount: c2Count,
+      invDiscrepancyCount,
+      rightDiscrepancyCount,
+      confirmedInvoicesScanned: invDashSortedObjs.length,
+      leftScannedCount: leftBaseObjs.length,
+      rightScannedCount: rightBaseObjs.length,
+      f1Format,
+    },
+    pulse_snapshot: {},
+    action_payload: {},
+  };
+
+  return {
+    controls,
+    invAppLeftRows,
+    invAppSortedRows: buSourceObjects.map((o) => o.cells),
+    invDashSlot1: slot1.map((o) => o.cells),
+    invDashSlot2: slot2.map((o) => o.cells),
+    invDashSlot3: slot3.map((o) => o.cells),
+    invDashSorted: invDashSortedObjs.map((o) => o.cells),
+    leftBaseRows: leftBaseObjs.map((o) => o.mapped),
+    rightBaseRows: rightBaseObjs.map((o) => o.mapped),
+    leftEvalRows,
+    rightEvalRows,
+    flaggedRows,
+    meta,
+  };
+}
+
+// ============================================================================
+// 1B. DIRECT COSTS EVALUATOR (JnlAppList -> DirDashList -> DirComp)
+// ============================================================================
+
+export function evaluateRelationalDirDomain({
+  clientId = null,
+  clientName = "",
+  masterBundle,
+  confCalcsGrid = [],
+  outgoingsGrid = [],
+  outgNotesGrid = [],
+  keyInfoGrid = [],
+  jnlAppListSeed = [],
+  dirDashListSeed = [],
+  dirCompSeed = [],
+  confirmedJobsByRow = new Map(),
+} = {}) {
+  // Ensure Master Outgoings Row 1 date header formula evaluation matches evaluateOutgoingsMasterTab
+  const outgoingsClone = clone2D_(outgoingsGrid);
+  evaluateOutgoingsMasterTab({ Outgoings: outgoingsClone });
+
+  const today = todaySerial();
+  const a2Months = getCell(dirCompSeed, 1, 0);
+  const monthsOffset = gsEq(a2Months, "All") ? -720 : -toNumOrZero(a2Months);
+  const d2Start = edateSerial(today, monthsOffset);
+  const trackerStart = getTrackerStartSerial_(keyInfoGrid);
+  const expCfg = getExpenseCategoryConfig_(keyInfoGrid);
+  const ptFloor = trackerStart !== null ? edateSerial(trackerStart, -3) : null;
+  const contractorCutoff = trackerStart !== null ? Math.max(d2Start, trackerStart) : d2Start;
+  const passThroughCutoff = typeof ptFloor === "number" ? Math.max(d2Start, ptFloor) : d2Start;
+
+  const e2On = getCell(dirCompSeed, 1, 4);
+  const isOff = e2On === false || gsEq(e2On, "FALSE");
+
+  const vatRate = toNumOrZero(getCell(keyInfoGrid, 8, 1));
+  const ha1SortHeader = String(getCell(dirDashListSeed, 0, 208) || "Rec date").trim();
+  const et2Headers = (dirDashListSeed[1] || []).slice(149, 163);
+  const hc1Match0 = matchInRow0(ha1SortHeader, et2Headers);
+  const hc1Col1 = hc1Match0 >= 0 ? hc1Match0 + 1 : 7;
+
+  const f2Mode = String(getCell(jnlAppListSeed, 1, 5) || "Xero conv").trim();
+  const cb2SortHeader = String(getCell(jnlAppListSeed, 1, 79) || "Date").trim();
+
+  // Always compute DirDashList slots/outgoings (matches masterFormulaEngine behavior where DirDashList does not exit on DirComp!E2=FALSE)
+  const slot1 = [];
+  const slot2 = [];
+  const slot3 = [];
+  if (Array.isArray(confCalcsGrid)) {
+    for (let r = 1; r < confCalcsGrid.length && r < 5000; r++) {
+      const row = confCalcsGrid[r];
+      if (!Array.isArray(row)) continue;
+      const A = row[0] ?? "";
+      const B = row[1] ?? "";
+      const C = row[2] ?? "";
+      const jobRec = confirmedJobsByRow.get(r + 1) || null;
+      const pushSlot = (target, cells) =>
+        target.push({ cells, jobId: jobRec?.id || null, sheetRowNum: r + 1 });
+
+      if (!isBlankCell(row[76])) {
+        const desc = row[75] ?? "";
+        const tag = isBlankCell(A) && isBlankCell(B) && isBlankCell(desc) ? "" : "Slot1";
+        pushSlot(slot1, [
+          A, B, desc,
+          row[196] ?? "", row[76] ?? "", row[197] ?? "", row[78] ?? "", row[200] ?? "", row[80] ?? "", row[81] ?? "",
+          tag, C, "", "",
+        ]);
+      }
+      if (!isBlankCell(row[83])) {
+        const desc = row[82] ?? "";
+        const tag = isBlankCell(A) && isBlankCell(B) && isBlankCell(desc) ? "" : "Slot2";
+        pushSlot(slot2, [
+          A, B, desc,
+          row[203] ?? "", row[83] ?? "", row[204] ?? "", row[85] ?? "", row[207] ?? "", row[87] ?? "", row[88] ?? "",
+          tag, C, "", "",
+        ]);
+      }
+      if (!isBlankCell(row[90])) {
+        const desc = row[89] ?? "";
+        const tag = isBlankCell(A) && isBlankCell(B) && isBlankCell(desc) ? "" : "Slot3";
+        pushSlot(slot3, [
+          A, B, desc,
+          row[210] ?? "", row[90] ?? "", row[211] ?? "", row[92] ?? "", row[214] ?? "", row[94] ?? "", row[95] ?? "",
+          tag, C, "", "",
+        ]);
+      }
+    }
+  }
+
+  const ogRows = [];
+  if (Array.isArray(outgoingsClone)) {
+    const blocks = [
+      { startC: 6, endC: 17 },
+      { startC: 21, endC: 32 },
+      { startC: 36, endC: 47 },
+    ];
+    for (const blk of blocks) {
+      for (let r = 12; r <= 110 && r < outgoingsClone.length; r++) {
+        const row = outgoingsClone[r] || [];
+        const notesRow = Array.isArray(outgNotesGrid) && outgNotesGrid[r] ? outgNotesGrid[r] : [];
+        for (let c = blk.startC; c <= blk.endC; c++) {
+          const val = row[c];
+          if (isBlankCell(val)) continue;
+          ogRows.push([
+            getCell(outgoingsClone, 0, c),
+            row[0] ?? "",
+            val,
+            row[1] ?? "",
+            row[2] ?? "",
+            row[3] ?? "",
+            row[4] ?? "",
+            notesRow[c] ?? "",
+          ]);
+        }
+      }
+    }
+  }
+
+  const cwRows = [];
+  const dmRows = [];
+  const deRows = [];
+
+  for (const og of ogRows) {
+    const [CH, CI, CJ, CK, CL, , , CO] = og;
+    const coStr = String(CO ?? "");
+    let CW = "", CX = "", CY = "", CZ = "", DA = "", DB = "";
+    if (coStr) {
+      const appIdMatches = coStr.match(/\{App ID:/gi) || [];
+      if (appIdMatches.length > 1) {
+        CW = "Multiple";
+      } else {
+        const mId = coStr.match(/\{App ID:\s*([^}]+)\s*\}/);
+        CW = mId ? mId[1] : "";
+      }
+      const mStat = coStr.match(/\{Status:\s*([^}]+)\s*\}/);
+      CX = mStat ? mStat[1] : "";
+      const mRec = coStr.match(/\{Rec date:\s*([^}]+)\s*\}/);
+      CY = mRec ? mRec[1] : "";
+      const mPay = coStr.match(/\{Pay date:\s*([^}]+)\s*\}/);
+      CZ = mPay ? mPay[1] : "";
+      const mDesc = coStr.match(/\{Description:\s*([^}]+)\s*\}/);
+      DA = mDesc ? mDesc[1] : "";
+      const mAmt = coStr.match(/\{Amt:\s*([^}]+)\s*\}/);
+      if (mAmt) {
+        const nAmt = toNumOrNull(mAmt[1]);
+        DB = nAmt !== null ? nAmt : "";
+      }
+      if (appIdMatches.length >= 2) {
+        const segments = coStr.split(/(?=\{App ID:)/i).filter((s) => /\{App ID:/i.test(s));
+        for (const seg of segments) {
+          const sId = (seg.match(/\{App ID:\s*([^}]+)\}/i) || [])[1] ?? "";
+          const sStat = (seg.match(/\{Status:\s*([^}]+)\}/i) || [])[1] ?? "";
+          const rawRDate = (seg.match(/\{Rec date:\s*([^}]+)\}/i) || [])[1] ?? "";
+          const sRDate = rawRDate ? (toSerialOrNull(rawRDate) ?? rawRDate) : "";
+          const rawPDate = (seg.match(/\{Pay date:\s*([^}]+)\}/i) || [])[1] ?? "";
+          const sPDate = rawPDate ? (toSerialOrNull(rawPDate) ?? rawPDate) : "";
+          const sDesc = (seg.match(/\{Description:\s*([^}]+)\}/i) || [])[1] ?? "";
+          const rawAmt = (seg.match(/\{Amt:\s*([^}]+)\}/i) || [])[1] ?? "";
+          const sAmt = rawAmt ? (toNumOrNull(rawAmt) ?? rawAmt) : "";
+          if (sId) deRows.push([sId, sStat, sRDate, sPDate, sDesc, sAmt]);
+        }
+      }
+    }
+    cwRows.push([CW, CX, CY, CZ, DA, DB]);
+
+    if (isBlankCell(CJ) || CW === "Multiple") {
+      dmRows.push({ cells: ["", "", "", "", "", "", "", "", "", "", "", "", "", ""], jobId: null });
+    } else {
+      const DO = isBlankCell(DA) ? CI : DA;
+      const DQ = isBlankCell(DB) ? toNumOrZero(CJ) : toNumOrZero(DB);
+      const DP = isBlankCell(DQ) ? "" : gsEq(CK, "Yes") ? DQ * (1 + vatRate) : DQ;
+      const DR = isBlankCell(DQ) ? "" : DP - DQ;
+      let DS = "";
+      if (!isBlankCell(CI) && CW !== "Multiple") {
+        if (isBlankCell(CY)) {
+          const eom = eomonthSerial(CH, 0);
+          DS = eom !== "" ? (gsEq(CL, "Curr") ? eom : eom + 5) : "";
+        } else {
+          DS = toSerialOrNull(CY) ?? CY;
+        }
+      }
+      let DT = "";
+      if (!isBlankCell(DS) && String(CZ ?? "").trim() !== "") {
+        DT = toSerialOrNull(CZ) ?? CZ;
+      }
+      const DU = isBlankCell(CX) || CW === "Multiple" ? "" : CX;
+      const DV = isBlankCell(CW) || CW === "Multiple" ? "" : CW;
+      const DW = isBlankCell(DO) && isBlankCell(DP) ? "" : `OG-${formatSerialDMMMYY(CH)}`;
+      dmRows.push({ cells: ["", "", DO, DP, DQ, DR, DS, DT, DU, DV, DW, "", "", ""], jobId: null });
+    }
+  }
+
+  const ecRows = [];
+  for (const de of deRows) {
+    const [DE, DF, DG, DH, DI, DJ] = de;
+    if (isBlankCell(DE)) continue;
+    const EL = DE;
+    const EE = DI;
+    const EG = toNumOrZero(DJ);
+    const matchedOg = ogRows.find((r) => String(r[7] ?? "").toLowerCase().includes(String(EL).toLowerCase()));
+    const ckMatch = matchedOg ? matchedOg[3] : "Not Found";
+    const chMatch = matchedOg ? matchedOg[0] : "";
+    const EF = EG * (gsEq(ckMatch, "Yes") ? 1 + vatRate : 1);
+    const EH = EF - EG;
+    const EM = chMatch !== "" ? `OG-${formatSerialDMMMYY(chMatch)}` : "OG-Not Found";
+    ecRows.push({ cells: ["", "", EE, EF, EG, EH, DG, DH, DF, EL, EM, "", "", ""], jobId: null });
+  }
+
+  const etObjs = [...slot1, ...slot2, ...slot3, ...dmRows, ...ecRows]
+    .filter((item) => !isBlankCell(item.cells[3]))
+    .map((item) => {
+      const r = item.cells;
+      const c4 = toNumOrNull(r[3]);
+      const c5 = toNumOrNull(r[4]);
+      const c6 = toNumOrNull(r[5]);
+      const c7 = toSerialOrNull(r[6]);
+      const c8 = toSerialOrNull(r[7]);
+      return {
+        ...item,
+        cells: [
+          String(r[0] ?? ""),
+          String(r[1] ?? ""),
+          String(r[2] ?? ""),
+          c4 !== null ? gsRound(c4, 2) : String(r[3] ?? ""),
+          c5 !== null ? gsRound(c5, 2) : String(r[4] ?? ""),
+          c6 !== null ? gsRound(c6, 2) : String(r[5] ?? ""),
+          c7 !== null ? Math.floor(c7) : String(r[6] ?? ""),
+          c8 !== null ? Math.floor(c8) : String(r[7] ?? ""),
+          String(r[8] ?? ""),
+          String(r[9] ?? ""),
+          String(r[10] ?? ""),
+          String(r[11] ?? ""),
+          String(r[12] ?? ""),
+          String(r[13] ?? ""),
+        ],
+      };
+    });
+
+  const gwSortIdx0 = Math.max(0, hc1Col1 - 1);
+  const gwObjs = [...etObjs].sort((a, b) => gsSortCompare(a.cells[gwSortIdx0], b.cells[gwSortIdx0], true));
+
+  const controls = {
+    hc1Col1,
+    d2EffectiveOff: expCfg.directCostsMode === "Pass-through" ? passThroughCutoff : contractorCutoff,
+    isOff,
+    f2Mode,
+    cb2SortHeader,
+    contractorCutoff,
+    passThroughCutoff,
+  };
+
+  if (isOff) {
+    const meta = {
+      client_id: clientId,
+      client_name: clientName,
+      domain: "dir",
+      crm_mode: "",
+      side: "meta",
+      row_index: 0,
+      entity_key: "__meta__",
+      is_flagged: false,
+      discrepancy_flags: {},
+      app_snapshot: {
+        isOff: true,
+        d2EffectiveStart: controls.d2EffectiveOff,
+        unreconGapCount: 0,
+        manualEntryCount: 0,
+        dirDiscrepancyCount: 0,
+        rightDiscrepancyCount: 0,
+        confirmedDirectCostsScanned: etObjs.length,
+        leftScannedCount: 0,
+        rightScannedCount: 0,
+      },
+      pulse_snapshot: {},
+      action_payload: {},
+    };
+    return {
+      controls,
+      outgoingsEvaluatedGrid: outgoingsClone,
+      jnlAbRows: [],
+      jnlAoRows: [],
+      jnlSortedRows: [],
+      dirDashState: { slot1, slot2, slot3, ogRows, cwRows, deRows, dmRows, ecRows, etObjs, gwObjs },
+      leftBaseRows: [],
+      rightBaseRows: [],
+      leftEvalRows: [],
+      rightEvalRows: [],
+      flaggedRows: [],
+      meta,
+    };
+  }
+
+  // JnlAppList
+  const rawJnlHeaders = masterBundle?.config?.jnl_headers || [];
+  const abColMap = [];
+  for (let c = 27; c <= 41; c++) {
+    const h = getCell(jnlAppListSeed, 1, c);
+    abColMap.push(matchInRow0(h, rawJnlHeaders));
+  }
+  const jnlRecords = [...(masterBundle?.accountingDirectCosts || [])].sort(
+    (a, b) => (a.sheet_row_num || 0) - (b.sheet_row_num || 0)
+  );
+  const jnlAbRows = [];
+  const jnlAoObjs = [];
+  let jnlCount = 0;
+
+  for (const rec of jnlRecords) {
+    const rNum = Number(rec.sheet_row_num) || 0;
+    if (rNum >= 5002) continue;
+    jnlCount++;
+    if (jnlCount > 5001) break;
+    const srcRow = Array.isArray(rec.raw_row) ? rec.raw_row : [];
+    if (srcRow.length === 0 || srcRow.every(isBlankCell)) continue;
+    const abRow = abColMap.map((idx) => (idx >= 0 ? (srcRow[idx] ?? "") : ""));
+    jnlAbRows.push(abRow);
+
+    const [AB, AC, AD, AE, AF, AG, AH, AI, AJ, AK, AL, AM, AN, AO, AP] = abRow;
+    if (isBlankCell(AB)) continue;
+
+    const rate = isBlankCell(AM) ? 1 : (toNumOrNull(AM) || 1);
+    const C = isBlankCell(AD) ? "" : gsRound(toNumOrZero(AD) / rate, 2);
+    let F = "";
+    if (gsEq(f2Mode, "Actual")) F = AG;
+    else if (gsEq(f2Mode, "Xero conv")) F = gsEq(AG, "PAID") ? "Paid" : gsEq(AG, "AUTHORISED") ? "Received" : "";
+    else F = gsEq(AG, "PAID") ? "Paid" : gsEq(AG, "UNPAID") ? "Received" : "";
+
+    const I = isBlankCell(AJ) ? "" : gsRound(toNumOrZero(AJ) / rate, 2);
+    const J = isBlankCell(AK) ? "" : gsRound(toNumOrZero(AK) / rate, 2);
+
+    jnlAoObjs.push({
+      cells: [AB, AC, C, AE, AF, F, String(AH ?? ""), AI, I, J, AL, AM, AN, AO, AP],
+      accountingId: rec.id || null,
+    });
+  }
+
+  const a3Headers = (jnlAppListSeed[2] || []).slice(0, 15);
+  const jnlSortCol0 = Math.max(0, matchInRow0(cb2SortHeader, a3Headers));
+  const jnlSortedObjs = [...jnlAoObjs].sort((a, b) =>
+    gsSortCompare(a.cells[jnlSortCol0], b.cells[jnlSortCol0], true)
+  );
+
+  // DirComp right base first
+  const gwHeaders = (dirDashListSeed[1] || []).slice(204, 218);
+  const rightHeaders = (dirCompSeed[4] || []).slice(110, 121);
+  const rightColMap = rightHeaders.map((h) => matchInRow0(h, gwHeaders));
+
+  const rightBaseObjs = [];
+  const confirmedSlotAppIds = new Set();
+  let hasPreStartConfirmedSlot = false;
+
+  for (let i = 0; i < gwObjs.length && i < 1007; i++) {
+    const obj = gwObjs[i];
+    const row = obj.cells;
+    const hcDate = toSerialOrNull(row[6]); // HC = Rec date (col idx 6 in GW..HJ)
+    const gzGross = toNumOrNull(row[3]);  // GZ = Gross Amount (col idx 3)
+    if (hcDate === null || gzGross === null || gzGross === 0) continue;
+    const mapped = rightColMap.map((idx) => (idx >= 0 ? (row[idx] ?? "") : ""));
+    if (mapped.every(isBlankCell)) continue;
+    const srcStr = String(mapped[10] ?? "").trim().toUpperCase();
+    const isOutgoingsRow = srcStr.startsWith("OG-") || (!srcStr && isBlankCell(mapped[0]) && isBlankCell(mapped[1]));
+    const rowCutoff = isOutgoingsRow ? contractorCutoff : passThroughCutoff;
+    if (hcDate < rowCutoff) continue;
+    rightBaseObjs.push({ mapped, jobId: obj.jobId });
+    if (!isOutgoingsRow) {
+      const dpKey = String(mapped[9] ?? "").trim().toLowerCase();
+      if (dpKey) confirmedSlotAppIds.add(dpKey);
+      if (hcDate < contractorCutoff) hasPreStartConfirmedSlot = true;
+    }
+  }
+
+  const d2Effective =
+    expCfg.directCostsMode === "Pass-through" || hasPreStartConfirmedSlot
+      ? passThroughCutoff
+      : contractorCutoff;
+  controls.d2Effective = d2Effective;
+
+  // DirComp left base
+  const caHeaders = (jnlAppListSeed[2] || []).slice(78, 92);
+  const leftHeaders = (dirCompSeed[4] || []).slice(0, 14);
+  const leftColMap = leftHeaders.map((h) => matchInRow0(h, caHeaders));
+
+  const leftBaseObjs = [];
+  for (let i = 0; i < jnlSortedObjs.length && i < 997; i++) {
+    const obj = jnlSortedObjs[i];
+    const caDate = toSerialOrNull(obj.cells[0]);
+    if (caDate === null) continue;
+    const mapped = leftColMap.map((idx) => (idx >= 0 ? (obj.cells[idx] ?? "") : ""));
+    if (mapped.every(isBlankCell)) continue;
+    const isPassThrough = classifyExpenseCategory_(mapped[4], expCfg) === "passthrough";
+    const txKey = String(mapped[6] ?? "").trim().toLowerCase();
+    const isLinkedConfirmedSlot = Boolean(txKey && confirmedSlotAppIds.has(txKey));
+    const rowCutoff = isPassThrough || isLinkedConfirmedSlot ? passThroughCutoff : contractorCutoff;
+    if (caDate < rowCutoff) continue;
+    leftBaseObjs.push({ mapped, accountingId: obj.accountingId });
+  }
+
+  let b2Count = 0;
+  let c2Count = 0;
+  for (const rObj of rightBaseObjs) {
+    const rRow = rObj.mapped;
+    const dpStr = String(rRow[9] ?? "").toUpperCase();
+    const dmDate = toSerialOrNull(rRow[6]);
+    if (dmDate !== null && dmDate <= today) {
+      if (dpStr.includes("UNRECON-GAP")) b2Count++;
+      if (dpStr.includes("MANUAL-ENTRY") || dpStr.includes("PLACE-EXP")) c2Count++;
+    }
+  }
+
+  const rightByAppId = new Map();
+  const rightAppIdCounts = new Map();
+  for (const rObj of rightBaseObjs) {
+    const key = String(rObj.mapped[9] ?? "").toLowerCase();
+    if (!key) continue;
+    if (!rightByAppId.has(key)) rightByAppId.set(key, rObj);
+    rightAppIdCounts.set(key, (rightAppIdCounts.get(key) || 0) + 1);
+  }
+
+  const leftEvalRows = [];
+  const flaggedRows = [];
+  let dirDiscrepancyCount = 0;
+
+  for (let i = 0; i < leftBaseObjs.length; i++) {
+    const lObj = leftBaseObjs[i];
+    const lRow = lObj.mapped;
+    const A = lRow[0], B = lRow[1], C = lRow[2], D = lRow[3], E = lRow[4], F = lRow[5];
+    const G = lRow[6], H = lRow[7], I = lRow[8], J = lRow[9];
+
+    const gKey = String(G ?? "").toLowerCase();
+    const matchedRightObj = gKey ? rightByAppId.get(gKey) : null;
+    const matchedRight = matchedRightObj ? matchedRightObj.mapped : null;
+
+    const X = matchedRight ? matchedRight[9] : "";
+    const AO = !isBlankCell(G) && isBlankCell(X) ? 1 : "";
+    const xKey = String(X ?? "").toLowerCase();
+    const AP = AO === 1 || isBlankCell(X) ? "" : (rightAppIdCounts.get(xKey) || 0) > 1 ? 1 : "";
+
+    const Y = matchedRight ? matchedRight[0] : "";
+    const Z = matchedRight ? matchedRight[1] : "";
+    const AA = matchedRight ? matchedRight[2] : "";
+
+    let AB = "", AC = "", AD = "";
+    if (!isBlankCell(G)) {
+      if (AP !== 1) {
+        AB = matchedRight ? matchedRight[3] : "";
+        AC = matchedRight ? matchedRight[4] : "";
+        AD = matchedRight ? matchedRight[5] : "";
+      } else {
+        let sumDJ = 0, sumDK = 0, sumDL = 0;
+        for (const rObj of rightBaseObjs) {
+          if (String(rObj.mapped[9] ?? "").toLowerCase() === xKey) {
+            sumDJ += toNumOrZero(rObj.mapped[3]);
+            sumDK += toNumOrZero(rObj.mapped[4]);
+            sumDL += toNumOrZero(rObj.mapped[5]);
+          }
+        }
+        AB = gsRound(sumDJ, 2);
+        AC = gsRound(sumDK, 2);
+        AD = gsRound(sumDL, 2);
+      }
+    }
+
+    const AE = matchedRight ? matchedRight[6] : "";
+    let AF = "";
+    if (!isBlankCell(G)) {
+      if (AP !== 1) {
+        AF = matchedRight ? matchedRight[7] : "";
+      } else {
+        let mx = 0;
+        for (const rObj of rightBaseObjs) {
+          if (String(rObj.mapped[9] ?? "").toLowerCase() === xKey) {
+            const dnVal = toNumOrZero(rObj.mapped[7]);
+            if (dnVal > mx) mx = dnVal;
+          }
+        }
+        AF = mx === 0 ? "" : mx;
+      }
+    }
+    const AG = matchedRight ? matchedRight[8] : "";
+    const AH = matchedRight ? matchedRight[10] : "";
+
+    const AQ = AO === 1 ? "" : !gsEq(B, AA) ? 1 : "";
+    const AR = AO === 1 ? "" : toNumOrZero(C) !== toNumOrZero(AC) ? 1 : "";
+    const AS = AO === 1 ? "" : Math.abs(toNumOrZero(I) - toNumOrZero(AD)) > 0.05 ? 1 : "";
+    const AT = AO === 1 ? "" : Math.floor(gsN(toSerialOrNull(A) ?? A)) !== Math.floor(gsN(toSerialOrNull(AE) ?? AE)) ? 1 : "";
+
+    let AU = "";
+    if (AO !== 1 && !isBlankCell(G) && !isBlankCell(H)) {
+      const hInt = Math.floor(gsN(toSerialOrNull(H) ?? H));
+      if (AP === 1) {
+        let hasMatch = false;
+        for (const rObj of rightBaseObjs) {
+          if (
+            String(rObj.mapped[9] ?? "").toLowerCase() === gKey &&
+            Math.floor(gsN(toSerialOrNull(rObj.mapped[7]) ?? rObj.mapped[7])) === hInt
+          ) {
+            hasMatch = true;
+            break;
+          }
+        }
+        AU = hasMatch ? "" : 1;
+      } else {
+        const afInt = Math.floor(gsN(toSerialOrNull(AF) ?? AF));
+        AU = hInt !== afInt ? 1 : "";
+      }
+    }
+
+    const agPartPaid = String(AG ?? "").toLowerCase().includes("part-paid");
+    const AV = AO === 1 ? "" : !gsEq(F, AG) && !(gsEq(F, "Received") && agPartPaid) ? 1 : "";
+
+    leftEvalRows.push({
+      compareCells: [X, Y, Z, AA, AB, AC, AD, AE, AF, AG, AH],
+      flagCells: [AO, AP, AQ, AR, AS, AT, AU, AV],
+    });
+
+    const anyLeftFlag = [AO, AP, AQ, AR, AS, AT, AU, AV].some((v) => v === 1);
+    if (anyLeftFlag) dirDiscrepancyCount++;
+    if (anyLeftFlag) {
+      flaggedRows.push({
+        client_id: clientId,
+        client_name: clientName,
+        domain: "dir",
+        crm_mode: "",
+        side: "app_vs_pulse",
+        row_index: i,
+        entity_key: String(G ?? ""),
+        job_id: matchedRightObj?.jobId || null,
+        accounting_id: lObj.accountingId || null,
+        crm_deal_id: null,
+        is_flagged: true,
+        discrepancy_flags: {
+          missing: AO === 1,
+          duplicateAppId: AP === 1,
+          descMismatch: AQ === 1,
+          netMismatch: AR === 1,
+          vatMismatch: AS === 1,
+          recDateMismatch: AT === 1,
+          payDateMismatch: AU === 1,
+          statusMismatch: AV === 1,
+        },
+        app_snapshot: {
+          recDate: A,
+          desc: B,
+          net: C,
+          ref: D,
+          account: E,
+          status: F,
+          txId: G,
+          paidDate: H,
+          vat: I,
+          gross: J,
+          contactName: lRow[11] ?? "",
+        },
+        pulse_snapshot: {
+          appId: X,
+          client: Y,
+          job: Z,
+          desc: AA,
+          gross: AB,
+          net: AC,
+          vat: AD,
+          recDate: AE,
+          paidDate: AF,
+          status: AG,
+          source: AH,
+        },
+        action_payload: {},
+        ignored: false,
+      });
+    }
+  }
+
+  const leftByTxId = new Map();
+  for (const lObj of leftBaseObjs) {
+    const key = String(lObj.mapped[6] ?? "").toLowerCase();
+    if (key && !leftByTxId.has(key)) leftByTxId.set(key, lObj);
+  }
+
+  const rightEvalRows = [];
+  let rightDiscrepancyCount = 0;
+
+  for (let i = 0; i < rightBaseObjs.length; i++) {
+    const rObj = rightBaseObjs[i];
+    const rRow = rObj.mapped;
+    const DG = rRow[0], DH = rRow[1], DI = rRow[2], DJ = rRow[3], DK = rRow[4], DL = rRow[5];
+    const DM = rRow[6], DN = rRow[7], DO = rRow[8], DP = rRow[9], DQ = rRow[10];
+
+    const dpKey = String(DP ?? "").toLowerCase();
+    const matchedLeftObj = dpKey ? leftByTxId.get(dpKey) : null;
+    const matchedLeft = matchedLeftObj ? matchedLeftObj.mapped : null;
+
+    const EP = matchedLeft ? matchedLeft[6] : "";
+    const EQ = matchedLeft ? matchedLeft[0] : "";
+    const ER = matchedLeft ? matchedLeft[1] : "";
+    const ES = matchedLeft ? matchedLeft[2] : "";
+    const ET = matchedLeft ? matchedLeft[3] : "";
+    const EU = matchedLeft ? matchedLeft[4] : "";
+    const EV = matchedLeft ? matchedLeft[5] : "";
+    const EW = matchedLeft ? matchedLeft[7] : "";
+    const EX = matchedLeft ? matchedLeft[8] : "";
+    const EY = matchedLeft ? matchedLeft[9] : "";
+
+    const FJ = !isBlankCell(DI) && isBlankCell(EP) ? 1 : "";
+    const epKey = String(EP ?? "").toLowerCase();
+    const FK = FJ === 1 || isBlankCell(EP) ? "" : (rightAppIdCounts.get(epKey) || 0) > 1 ? 1 : "";
+    const FL = FJ === 1 ? "" : !gsEq(DI, ER) ? 1 : "";
+    const FM = FJ === 1 || FK === 1 ? "" : toNumOrZero(DK) !== toNumOrZero(ES) ? 1 : "";
+    const FN = FJ === 1 || FK === 1 ? "" : toNumOrZero(DK) !== toNumOrZero(ES) ? 1 : "";
+    const FO = FJ === 1 ? "" : Math.floor(gsN(toSerialOrNull(DM) ?? DM)) !== Math.floor(gsN(toSerialOrNull(EQ) ?? EQ)) ? 1 : "";
+    const FP = FJ === 1 || FK === 1 ? "" : Math.floor(gsN(toSerialOrNull(DN) ?? DN)) !== Math.floor(gsN(toSerialOrNull(EW) ?? EW)) ? 1 : "";
+    const doPartPaid = String(DO ?? "").toLowerCase().includes("part-paid");
+    const FQ = FJ === 1 ? "" : !gsEq(DO, EV) && !(gsEq(EV, "Received") && doPartPaid) ? 1 : "";
+
+    rightEvalRows.push({
+      compareCells: [EP, EQ, ER, ES, ET, EU, EV, EW, EX, EY],
+      flagCells: [FJ, FK, FL, FM, FN, FO, FP, FQ],
+    });
+
+    const anyRightFlag = [FJ, FK, FL, FM, FN, FO, FP, FQ].some((v) => v === 1);
+    if (anyRightFlag) rightDiscrepancyCount++;
+    if (anyRightFlag) {
+      flaggedRows.push({
+        client_id: clientId,
+        client_name: clientName,
+        domain: "dir",
+        crm_mode: "",
+        side: "pulse_vs_app",
+        row_index: i,
+        entity_key: String(DP ?? ""),
+        job_id: rObj.jobId || null,
+        accounting_id: matchedLeftObj?.accountingId || null,
+        crm_deal_id: null,
+        is_flagged: true,
+        discrepancy_flags: {
+          missing: FJ === 1,
+          duplicateAppId: FK === 1,
+          descMismatch: FL === 1,
+          netMismatch: FM === 1,
+          fnDupNetMismatch: FN === 1,
+          recDateMismatch: FO === 1,
+          payDateMismatch: FP === 1,
+          statusMismatch: FQ === 1,
+        },
+        app_snapshot: {
+          txId: EP,
+          recDate: EQ,
+          desc: ER,
+          net: ES,
+          ref: ET,
+          account: EU,
+          status: EV,
+          paidDate: EW,
+          vat: EX,
+          gross: EY,
+        },
+        pulse_snapshot: {
+          client: DG,
+          job: DH,
+          desc: DI,
+          gross: DJ,
+          net: DK,
+          vat: DL,
+          recDate: DM,
+          paidDate: DN,
+          status: DO,
+          appId: DP,
+          source: DQ,
+        },
+        action_payload: {},
+        ignored: false,
+      });
+    }
+  }
+
+  const meta = {
+    client_id: clientId,
+    client_name: clientName,
+    domain: "dir",
+    crm_mode: "",
+    side: "meta",
+    row_index: 0,
+    entity_key: "__meta__",
+    is_flagged: false,
+    discrepancy_flags: {},
+    app_snapshot: {
+      isOff: false,
+      d2EffectiveStart: d2Effective,
+      unreconGapCount: b2Count,
+      manualEntryCount: c2Count,
+      dirDiscrepancyCount,
+      rightDiscrepancyCount,
+      confirmedDirectCostsScanned: etObjs.length,
+      leftScannedCount: leftBaseObjs.length,
+      rightScannedCount: rightBaseObjs.length,
+    },
+    pulse_snapshot: {},
+    action_payload: {},
+  };
+
+  return {
+    controls,
+    outgoingsEvaluatedGrid: outgoingsClone,
+    jnlAbRows,
+    jnlAoRows: jnlAoObjs.map((o) => o.cells),
+    jnlSortedRows: jnlSortedObjs.map((o) => o.cells),
+    dirDashState: { slot1, slot2, slot3, ogRows, cwRows, deRows, dmRows, ecRows, etObjs, gwObjs },
+    leftBaseRows: leftBaseObjs.map((o) => o.mapped),
+    rightBaseRows: rightBaseObjs.map((o) => o.mapped),
+    leftEvalRows,
+    rightEvalRows,
+    flaggedRows,
+    meta,
+  };
+}
+
+// ============================================================================
+// 1C. CRM EVALUATOR (CRMList -> CRMComp)
+// ============================================================================
+
+export function evaluateRelationalCrmDomain({
+  clientId = null,
+  clientName = "",
+  masterBundle,
+  confCalcsGrid = [],
+  pipeCalcsGrid = [],
+  dataChgAlertGrid = [],
+  keyInfoGrid = [],
+  crmListSeed = [],
+  crmCompSeed = [],
+  crmMode = null,
+  jobsByRow = new Map(),
+} = {}) {
+  const b2Mode = String(crmMode || getCell(crmCompSeed, 1, 1) || "Pipeline").trim();
+  const isConfMode = gsEq(b2Mode, "Confirmed");
+  const normalizedCrmMode = isConfMode ? "Confirmed" : "Pipeline";
+
+  const today = todaySerial();
+  const a2Months = getCell(crmCompSeed, 1, 0);
+  const monthsOffset = gsEq(a2Months, "All") ? -720 : -toNumOrZero(a2Months);
+  const c2Start = edateSerial(today, monthsOffset);
+
+  const currMonthStart = eomonthSerial(today, -1) + 1;
+  let l2Count = 0;
+  if (Array.isArray(pipeCalcsGrid)) {
+    for (let r = 1; r < pipeCalcsGrid.length && r < 1001; r++) {
+      const row = pipeCalcsGrid[r];
+      if (!Array.isArray(row)) continue;
+      const alStart = toSerialOrNull(row[37]);
+      const anLike = toNumOrNull(row[39]);
+      const ddCopied = String(row[107] ?? "");
+      if (alStart !== null && alStart > 0 && alStart < currMonthStart && anLike !== null && anLike > 0 && !gsEq(ddCopied, "Yes")) {
+        l2Count++;
+      }
+    }
+  }
+
+  // Clone mutable row 4/5 metadata in crmCompSeed slice cleanly for ignore & JobCosting header healing
+  const crmCompHeaderRow4 = [...(crmCompSeed[3] || [])];
+  const crmCompHeaderRow5 = [...(crmCompSeed[4] || [])];
+  const getH5 = (c) => crmCompHeaderRow5[c] ?? "";
+  const setH5 = (c, v) => { crmCompHeaderRow5[c] = v; };
+  const getH4 = (c) => crmCompHeaderRow4[c] ?? "";
+  const setH4 = (c, v) => { crmCompHeaderRow4[c] = v; };
+
+  const isJobCosting =
+    gsEq(String(getCell(keyInfoGrid, 10, 3) || "").trim(), "JobCosting") ||
+    !isBlankCell(getH5(66)) ||
+    !isBlankCell(getH5(175));
+
+  const dateHeader5 = isConfMode ? "Date conf" : "Date originally added to pipeline";
+  setH5(64, dateHeader5);
+  setH5(125, dateHeader5);
+  setH5(144, isConfMode ? "Date confirmed" : "Date originally added to pipeline");
+  setH5(173, dateHeader5);
+
+  if (isJobCosting) {
+    const needsJobCostingHeader = (v) => isBlankCell(v) || String(v ?? "").trim().startsWith("=");
+    if (needsJobCostingHeader(getH5(66))) setH5(66, "Date job will start");
+    if (needsJobCostingHeader(getH5(67))) setH5(67, "Date job will end");
+    if (needsJobCostingHeader(getH5(69))) setH5(69, "Job revenue");
+    if (needsJobCostingHeader(getH5(175))) setH5(175, "Date job will start");
+    if (needsJobCostingHeader(getH5(176))) setH5(176, "Date job will end");
+    if (needsJobCostingHeader(getH5(178))) setH5(178, "Job revenue");
+    if (needsJobCostingHeader(getH5(209))) setH5(209, "% likel.");
+    const hc5Val = String(getH5(210) ?? "").trim();
+    if (needsJobCostingHeader(hc5Val) || hc5Val === "Total direct costs check") {
+      setH5(210, "Copied to confirmed tab?");
+    }
+
+    if (isBlankCell(getH4(93))) setH4(93, "Ignore");
+    if (isBlankCell(getH4(98))) setH4(98, "Ignore");
+    if (isBlankCell(getH4(99))) setH4(99, "Ignore");
+    for (let offset = 0; offset < 8; offset++) {
+      setH4(202 + offset, getH4(93 + offset));
+    }
+  }
+
+  const ae4RemBlankEnd = String(getH4(30) || "No").trim();
+  const ai4RemBlankRev = String(getH4(34) || "No").trim();
+  const e2On = getCell(crmCompSeed, 1, 4);
+  const isOff = e2On === false || gsEq(e2On, "FALSE");
+
+  // CRMList config
+  const dd2ConfDef = String(getCell(crmListSeed, 1, 107) || "").trim();
+  const df2StatIncl = String(getCell(crmListSeed, 1, 109) || "").trim();
+  const dh2AndOr = String(getCell(crmListSeed, 1, 111) || "Or").trim();
+  const dy2PipeDef = gsEq(dd2ConfDef, "Likelihood 100%") ? "Likelihood < 100%" : "";
+  const ea2StatExcl = df2StatIncl;
+  const ec2AndOr = String(getCell(crmListSeed, 1, 132) || "And").trim();
+  const ee2AddExcl = String(getCell(crmListSeed, 1, 134) || "").trim();
+
+  const controls = {
+    b2Mode: normalizedCrmMode,
+    c2Start,
+    l2Count,
+    isJobCosting,
+    isOff,
+    crmCompHeaderRow4,
+    crmCompHeaderRow5,
+    dd2ConfDef,
+    df2StatIncl,
+    dh2AndOr,
+    dy2PipeDef,
+    ea2StatExcl,
+  };
+
+  if (isOff) {
+    const meta = {
+      client_id: clientId,
+      client_name: clientName,
+      domain: "crm",
+      crm_mode: normalizedCrmMode,
+      side: "meta",
+      row_index: 0,
+      entity_key: "__meta__",
+      is_flagged: false,
+      discrepancy_flags: {},
+      app_snapshot: {
+        isOff: true,
+        c2Start,
+        overduePipelineCount: l2Count,
+        crmDashDiscrepancyCount: 0,
+        crmAppDiscrepancyCount: 0,
+        crmDiscrepancyCount: 0,
+        crmDealsCount: (masterBundle?.crmDeals || []).length,
+        sheetJobsCount: 0,
+      },
+      pulse_snapshot: {},
+      action_payload: {},
+    };
+    return {
+      controls,
+      crmListState: { abRows: [], aoRows: [], caRows: [], czRows: [], duRows: [] },
+      aRows: [],
+      xRows: [],
+      dmRows: [],
+      efRows: [],
+      leftEvalRows: [],
+      rightEvalRows: [],
+      flaggedRows: [],
+      meta,
+    };
+  }
+
+  const a2Mode = String(getCell(crmListSeed, 1, 0) || "Other").trim();
+  const d2Mode = String(getCell(crmListSeed, 1, 3) || "Actual").trim();
+  const f2Mode = String(getCell(crmListSeed, 1, 5) || "Actual").trim();
+  const g2Mode = String(getCell(crmListSeed, 1, 6) || "Actual").trim();
+  const h2Mode = String(getCell(crmListSeed, 1, 7) || "Actual").trim();
+  const j2Mode = String(getCell(crmListSeed, 1, 9) || "From CRM").trim();
+  const k2Mode = String(getCell(crmListSeed, 1, 10) || "Actual").trim();
+  const m2Mode = String(getCell(crmListSeed, 1, 12) || "Actual").trim();
+  const cb2Sort = String(getCell(crmListSeed, 1, 79) || "Start date").trim();
+
+  const lookupKeyInfo = (needle, startR0, endR0, keyCol0, valCol0) => {
+    if (isBlankCell(needle) || !Array.isArray(keyInfoGrid)) return "";
+    for (let r = startR0; r <= endR0 && r < keyInfoGrid.length; r++) {
+      const k = getCell(keyInfoGrid, r, keyCol0);
+      if (gsValEq(k, needle)) return getCell(keyInfoGrid, r, valCol0);
+    }
+    return "";
+  };
+
+  const rawCrmHeaders = masterBundle?.config?.crm_raw_headers || [];
+  const abColMap = [];
+  for (let c = 27; c <= 41; c++) {
+    const h = getCell(crmListSeed, 1, c);
+    abColMap.push(matchInRow0(h, rawCrmHeaders));
+  }
+
+  const crmRecords = [...(masterBundle?.crmDeals || [])].sort(
+    (a, b) => (a.sheet_row_num || 0) - (b.sheet_row_num || 0)
+  );
+  const date2050 = ymdToSerial(2050, 12, 31);
+  const abRows = [];
+  const aoObjs = [];
+  let crmLimitCount = 0;
+
+  for (const rec of crmRecords) {
+    const rNum = Number(rec.sheet_row_num) || 0;
+    if (rNum >= 5002) continue;
+    crmLimitCount++;
+    if (crmLimitCount > 5001) break;
+    const srcRow = Array.isArray(rec.raw_row) ? rec.raw_row : [];
+    if (srcRow.length === 0 || srcRow.every(isBlankCell)) continue;
+    const abRow = abColMap.map((idx) => (idx >= 0 ? (srcRow[idx] ?? "") : ""));
+    abRows.push(abRow);
+
+    const [AB, AC, AD, AE, AF, AG, AH, AI, AJ, AK, AL, AM, AN, AO, AP] = abRow;
+    if (isBlankCell(AB) && isBlankCell(AC)) {
+      aoObjs.push({
+        cells: ["", "", "", "", "", "", "", "", "", "", "", "", "", "", ""],
+        crmDealId: rec.id || null,
+        matchedJobId: rec.matched_job_id || null,
+      });
+      continue;
+    }
+
+    let A = AB;
+    if (!isBlankCell(AB) && gsEq(a2Mode, "String")) {
+      const parts = String(AB).split('"');
+      A = parts[7] ?? AB;
+    }
+    const B = AC;
+    const C = AD;
+
+    let D = "";
+    if (!isBlankCell(AE)) {
+      if (gsEq(d2Mode, "Actual")) {
+        D = toNumOrNull(AE) ?? AE;
+      } else {
+        const n = toNumOrNull(AE);
+        if (n !== null) D = n;
+        else {
+          const m = String(AE).match(/(\d*\.?\d+)/);
+          D = m ? Number(m[1]) : "";
+        }
+      }
+    }
+    const E = isBlankCell(D) ? "" : isBlankCell(AF) ? 0 : (toNumOrNull(AF) ?? AF);
+
+    let J = "";
+    const akStr = String(AK ?? "");
+    const isRet = /retain/i.test(akStr);
+    const isProj = /proj/i.test(akStr);
+    if (gsEq(j2Mode, "From CRM")) J = AK;
+    else if (gsEq(j2Mode, "All project")) J = "Project";
+    else if (gsEq(j2Mode, "FromCRMOrAllProject")) J = isBlankCell(AK) ? "Project" : AK;
+    else if (gsEq(j2Mode, "FromCRMOrAllRetainer")) J = isBlankCell(AK) ? "Retainer" : AK;
+    else if (gsEq(j2Mode, "FromCRMConvertOrAllProject")) J = isBlankCell(AK) ? "Project" : isRet ? "Retainer" : isProj ? "Project" : AK;
+    else if (gsEq(j2Mode, "FromCRMConvertOrAllRetainer")) J = isBlankCell(AK) ? "Retainer" : isRet ? "Retainer" : isProj ? "Project" : AK;
+    else J = "Retainer";
+
+    let F = "";
+    if (!isBlankCell(AG) || gsEq(f2Mode, "Actual OR by Status")) {
+      if (gsEq(f2Mode, "Actual")) {
+        const s = toSerialOrNull(AG);
+        F = s !== null ? Math.floor(s) : "";
+      } else if (gsEq(f2Mode, "Convert US")) {
+        const parts = String(AG).split(/[\/,]/).map((x) => Number(x.trim()));
+        if (parts.length >= 3) F = ymdToSerial(parts[2], parts[0], parts[1]);
+      } else if (gsEq(f2Mode, "Actual OR by Status")) {
+        if (isBlankCell(AG)) {
+          const mOff = toNumOrNull(lookupKeyInfo(AJ, 31, 74, 11, 13));
+          if (mOff !== null) {
+            const ed = edateSerial(today, mOff);
+            const eom = eomonthSerial(ed, -1);
+            F = eom !== "" ? eom + 1 : "";
+          }
+        } else {
+          F = toSerialOrNull(AG) ?? AG;
+        }
+      } else {
+        F = toSerialOrNull(AG) ?? AG;
+      }
+    }
+
+    let G = "";
+    if (!isBlankCell(F)) {
+      const fInt = Math.floor(toSerialOrNull(F) ?? 0);
+      const ahSerial = toSerialOrNull(AH);
+      const ahInt = ahSerial !== null ? Math.floor(ahSerial) : null;
+      const ahBlank = isBlankCell(AH);
+
+      if (gsEq(g2Mode, "Actual")) G = ahBlank ? "" : (ahInt ?? "");
+      else if (gsEq(g2Mode, "Months")) G = ahBlank ? "" : edateSerial(fInt, toNumOrZero(AH)) - 1;
+      else if (gsEq(g2Mode, "AddRetEnd")) G = ahBlank && gsEq(J, "Retainer") ? date2050 : ahBlank ? "" : (ahInt ?? "");
+      else if (gsEq(g2Mode, "2MonthsForAll")) G = Math.floor(edateSerial(fInt, 2));
+      else if (gsEq(g2Mode, "3MonthsForAll")) G = Math.floor(edateSerial(fInt, 3));
+      else if (gsEq(g2Mode, "4MonthsForAll")) G = Math.floor(edateSerial(fInt, 4));
+      else if (gsEq(g2Mode, "ActualOr2MonthsForAll")) G = ahBlank ? Math.floor(edateSerial(fInt, 2)) : (ahInt ?? "");
+      else if (gsEq(g2Mode, "ActualOr3MonthsForAll")) G = ahBlank ? Math.floor(edateSerial(fInt, 3)) : (ahInt ?? "");
+      else if (gsEq(g2Mode, "ActualOr4MonthsForAll")) G = ahBlank ? Math.floor(edateSerial(fInt, 4)) : (ahInt ?? "");
+      else if (gsEq(g2Mode, "MonthsOr2MonthsForAll")) G = ahBlank ? Math.floor(edateSerial(fInt, 2)) : edateSerial(fInt, toNumOrZero(AH)) - 1;
+      else if (gsEq(g2Mode, "MonthsOr3MonthsForAll")) G = ahBlank ? Math.floor(edateSerial(fInt, 3)) : edateSerial(fInt, toNumOrZero(AH)) - 1;
+      else if (gsEq(g2Mode, "MonthsOr4MonthsForAll")) G = ahBlank ? Math.floor(edateSerial(fInt, 4)) : edateSerial(fInt, toNumOrZero(AH)) - 1;
+      else if (gsEq(g2Mode, "ActualOrAddRetEndOr2MonthsProj")) G = ahBlank ? (gsEq(J, "Retainer") ? date2050 : Math.floor(edateSerial(fInt, 2))) : (ahInt ?? "");
+      else if (gsEq(g2Mode, "ActualOrAddRetEndOr3MonthsProj")) G = ahBlank ? (gsEq(J, "Retainer") ? date2050 : Math.floor(edateSerial(fInt, 3))) : (ahInt ?? "");
+      else if (gsEq(g2Mode, "ActualOrAddRetEndOr4MonthsProj")) G = ahBlank ? (gsEq(J, "Retainer") ? date2050 : Math.floor(edateSerial(fInt, 4))) : (ahInt ?? "");
+    }
+
+    let H = "";
+    if (gsEq(h2Mode, "Mapped")) H = lookupKeyInfo(AI, 31, 74, 11, 12);
+    else if (gsEq(h2Mode, "Divide by 100")) {
+      const n = toNumOrNull(AI);
+      H = n !== null ? n / 100 : "";
+    } else if (gsEq(h2Mode, "ActualOrMappedByStatus")) {
+      H = isBlankCell(AI) ? lookupKeyInfo(AJ, 31, 74, 11, 12) : (toNumOrNull(AI) ?? AI);
+    } else {
+      H = toNumOrNull(AI) ?? AI;
+    }
+
+    const I = AJ;
+    const K = gsEq(k2Mode, "Mapped") ? lookupKeyInfo(AL, 31, 74, 8, 9) : AL;
+    const L = toSerialOrNull(AM) ?? AM;
+    const M = gsEq(m2Mode, "Mapped") ? lookupKeyInfo(AN, 22, 36, 4, 5) : AN;
+    const N = AO;
+
+    aoObjs.push({
+      cells: [A, B, C, D, E, F, G, H, I, J, K, L, M, N, AP],
+      crmDealId: rec.id || null,
+      matchedJobId: rec.matched_job_id || null,
+    });
+  }
+
+  const a3Headers = (crmListSeed[2] || []).slice(0, 15);
+  const sortCol0 = Math.max(0, matchInRow0(cb2Sort, a3Headers));
+  const caObjs = aoObjs
+    .filter((o) => !isBlankCell(o.cells[5]) && !isBlankCell(o.cells[6]))
+    .sort((a, b) => gsSortCompare(a.cells[sortCol0], b.cells[sortCol0], true));
+
+  const inclRegex = buildSafeCommaOrRegex_(df2StatIncl);
+  const czObjs = caObjs.filter((o) => {
+    const r = o.cells;
+    const chLike = toNumOrNull(r[7]);
+    const ciStat = String(r[8] ?? "");
+    const c1 = gsEq(dd2ConfDef, "Likelihood 100%") ? chLike === 1 : true;
+    const c2 = inclRegex ? inclRegex.test(ciStat) : true;
+    if (gsEq(dh2AndOr, "And")) return c1 && c2;
+    return (gsEq(dd2ConfDef, "Likelihood 100%") && chLike === 1) || (inclRegex ? inclRegex.test(ciStat) : false);
+  });
+
+  const exclRegex = buildSafeCommaOrRegex_(ea2StatExcl);
+  const addExclRegex = buildSafeCommaOrRegex_(ee2AddExcl);
+  const duObjs = caObjs.filter((o) => {
+    const r = o.cells;
+    const chLike = toNumOrNull(r[7]);
+    const ciStat = String(r[8] ?? "");
+    let mainCond = false;
+    if (gsEq(ec2AndOr, "And")) {
+      const p1 = gsEq(dy2PipeDef, "Likelihood < 100%") ? (chLike !== null && chLike < 1) : true;
+      const p2 = exclRegex ? !exclRegex.test(ciStat) : true;
+      mainCond = p1 && p2;
+    } else {
+      const p1 = gsEq(dy2PipeDef, "Likelihood < 100%") && chLike !== null && chLike < 1;
+      const p2 = exclRegex ? !exclRegex.test(ciStat) : false;
+      mainCond = p1 || p2;
+    }
+    const addCond = addExclRegex ? !addExclRegex.test(ciStat) : true;
+    return mainCond && addCond;
+  });
+
+  // 1. A6:M from CA4:CM2003
+  const aBaseObjs = [];
+  for (let i = 0; i < caObjs.length && i < 2000; i++) {
+    const o = caObjs[i];
+    const slice = o.cells.slice(0, 13);
+    if (slice.every(isBlankCell)) continue;
+    const A = slice[0] ?? "";
+    const B = slice[1] ?? "";
+    const D = slice[3] ?? "";
+    const CE = slice[4] ?? "";
+    const E = isBlankCell(A) && isBlankCell(B) ? "" : !isBlankCell(D) && isBlankCell(CE) ? 0 : CE;
+    aBaseObjs.push({
+      cells: [A, B, slice[2] ?? "", D, E, ...slice.slice(5, 13)],
+      crmDealId: o.crmDealId,
+      matchedJobId: o.matchedJobId,
+    });
+  }
+
+  // 2. X6:AL filtered from CZ (Confirmed) or DU (Pipeline)
+  const srcListObjs = isConfMode ? czObjs : duObjs;
+  const srcStartCol = isConfMode ? 103 : 124;
+  const srcHeaders = (crmListSeed[2] || []).slice(srcStartCol, srcStartCol + 15);
+  const xHeaders = crmCompHeaderRow5.slice(23, 38);
+  const xColMap = xHeaders.map((h) => matchInRow0(h, srcHeaders));
+
+  const xBaseObjs = [];
+  for (let i = 0; i < srcListObjs.length && i < 5001; i++) {
+    const o = srcListObjs[i];
+    const r = o.cells;
+    const rev = r[3];
+    const startDate = toSerialOrNull(r[5]);
+    const endDate = r[6];
+    if (startDate === null || startDate < c2Start) continue;
+    if (gsEq(ae4RemBlankEnd, "Yes") && isBlankCell(endDate)) continue;
+    if (gsEq(ai4RemBlankRev, "Yes") && toNumOrZero(rev) === 0) continue;
+    const mapped = xColMap.map((idx) => (idx >= 0 ? (r[idx] ?? "") : ""));
+    if (mapped.every(isBlankCell)) continue;
+    xBaseObjs.push({
+      mapped,
+      crmDealId: o.crmDealId,
+      matchedJobId: o.matchedJobId,
+    });
+  }
+
+  // 3. DM6:DY & 4. EF6:ER from ConfCalcs / PipeCalcs
+  const dashGrid = isConfMode ? confCalcsGrid : pipeCalcsGrid;
+  const dashHeaders = Array.isArray(dashGrid) && dashGrid[0] ? dashGrid[0] : [];
+  const dmHeaders = crmCompHeaderRow5.slice(116, 129);
+  const dmColMap = dmHeaders.map((h) => matchInRow0(h, dashHeaders));
+
+  const dmObjs = [];
+  if (Array.isArray(dashGrid)) {
+    const limitR = isConfMode ? 5001 : 1002;
+    for (let r = 1; r < dashGrid.length && r < limitR; r++) {
+      const row = dashGrid[r];
+      if (!Array.isArray(row) || (isBlankCell(row[0]) && isBlankCell(row[1]))) continue;
+      const mapped = dmColMap.map((idx, cIdx) => {
+        if (isConfMode && (cIdx === 7 || cIdx === 8)) return "";
+        return idx >= 0 ? (row[idx] ?? "") : "";
+      });
+      const jobKey = `${isConfMode ? "confirmed" : "pipeline"}:${r + 1}`;
+      dmObjs.push({ mapped, jobId: jobsByRow.get(jobKey)?.id || null, sheetRowNum: r + 1 });
+    }
+  }
+
+  const efHeaders = crmCompHeaderRow5.slice(135, 148);
+  const efColMap = efHeaders.map((h) => matchInRow0(h, dashHeaders));
+  const efObjs = [];
+  if (Array.isArray(dashGrid)) {
+    const limitR = isConfMode ? 1001 : 1002;
+    for (let r = 1; r < dashGrid.length && r < limitR; r++) {
+      const row = dashGrid[r];
+      if (!Array.isArray(row)) continue;
+      const alStart = toSerialOrNull(row[37]);
+      if (alStart === null || alStart < c2Start) continue;
+      const mapped = efColMap.map((idx, cIdx) => {
+        if (isConfMode && cIdx >= 7 && cIdx <= 11) return "";
+        return idx >= 0 ? (row[idx] ?? "") : "";
+      });
+      const jobKey = `${isConfMode ? "confirmed" : "pipeline"}:${r + 1}`;
+      efObjs.push({ mapped, jobId: jobsByRow.get(jobKey)?.id || null, sheetRowNum: r + 1 });
+    }
+  }
+
+  const dmByProjCode = new Map();
+  for (const dObj of dmObjs) {
+    const key = String(dObj.mapped[2] ?? "").toLowerCase();
+    if (key && !dmByProjCode.has(key)) dmByProjCode.set(key, dObj);
+  }
+
+  const isAlertIgnore = (r0, c0) => gsEq(getCell(dataChgAlertGrid, r0, c0), "Ignore");
+  const colIgnore4 = (c0) => gsEq(getH4(c0), "Ignore");
+
+  const aoHeaders = crmCompHeaderRow5.slice(40, 50);
+  const aoToDmMap = aoHeaders.map((h) => matchInRow0(h, dmHeaders));
+
+  const pipelineNumEq = (pulseVal, crmVal) => {
+    if (gsValEq(pulseVal, crmVal)) return true;
+    const pNum = isBlankCell(pulseVal) ? 0 : toNumOrNull(pulseVal);
+    const cNum = isBlankCell(crmVal) ? 0 : toNumOrNull(crmVal);
+    if (pNum !== null && cNum !== null) return Math.abs(pNum - cNum) < 1e-9;
+    return false;
+  };
+
+  const leftEvalRows = [];
+  const flaggedRows = [];
+  let crmDashDiscrepancyCount = 0;
+
+  for (let i = 0; i < xBaseObjs.length; i++) {
+    const xObj = xBaseObjs[i];
+    const [X, Y, Z, AA, AB, AC, AD, AE, AF, AG, AH, AI, AJ, AK, AL] = xObj.mapped;
+    const zKey = String(Z ?? "").toLowerCase();
+    const matchedDmObj = zKey ? dmByProjCode.get(zKey) : null;
+    const matchedDm = matchedDmObj ? matchedDmObj.mapped : null;
+
+    const aoRow = aoToDmMap.map((idx) => (matchedDm && idx >= 0 ? (matchedDm[idx] ?? "") : ""));
+    const [AO, AP, AQ, AR, AS, AT, AU, AV, AW, AX] = aoRow;
+
+    const AY = !isBlankCell(Z) && isBlankCell(AO) ? 1 : "";
+    const hasAO = !isBlankCell(AO);
+    const AZ = hasAO && !gsValEq(AP, X) ? 1 : "";
+    const BA = String(AO ?? "").trim() !== "" && !gsEq(String(AQ ?? "").trim(), String(Y ?? "").trim()) ? 1 : "";
+    const BB = hasAO && !(isConfMode ? gsValEq(AR, AA) : pipelineNumEq(AR, AA)) ? 1 : "";
+    const BC = hasAO && !gsValEq(AS, AB) ? 1 : "";
+    const BD = hasAO && !gsValEq(AT, AC) ? 1 : "";
+    const BE = hasAO && !gsValEq(AU, AD) ? 1 : "";
+    const BF = isConfMode ? "" : hasAO && !pipelineNumEq(AV, AE) ? 1 : "";
+
+    const flagCheck = `${AY}${AZ}${BA}${BB}${BC}${BD}${BE}${BF}`;
+    const alertCol0 = isConfMode ? 4 : 1;
+
+    let actionLeft = null;
+    let actionJC = null;
+    let actionRight = null;
+    let cxDeleteOnly = false;
+
+    if (flagCheck !== "") {
+      const BJ = isAlertIgnore(59, alertCol0) ? "<IGNORE>" : X;
+      const BK = isAlertIgnore(60, alertCol0) ? "<IGNORE>" : Y;
+      const BL = Z;
+      const BM = isConfMode ? "" : AI;
+      const BN = AH;
+
+      const CP = colIgnore4(93) ? "<IGNORE>" : AA;
+      const CQ = (isAlertIgnore(62, alertCol0) || colIgnore4(94)) ? "<IGNORE>" : AB;
+      const CR = isBlankCell(CP) ? "" : isBlankCell(AX) ? "Yes" : colIgnore4(95) ? "<IGNORE>" : AX;
+      const CS = isBlankCell(CP) ? "" : colIgnore4(96) ? "<IGNORE>" : AG;
+      const CT = isBlankCell(CQ) ? "" : colIgnore4(97) ? "<IGNORE>" : AJ;
+      const CU = (isAlertIgnore(63, alertCol0) || colIgnore4(98)) ? "<IGNORE>" : AC;
+      const CV = (isAlertIgnore(64, alertCol0) || colIgnore4(99)) ? "<IGNORE>" : AD;
+      const CW = isConfMode ? "" : (isAlertIgnore(65, alertCol0) || colIgnore4(100)) ? "<IGNORE>" : AE;
+      const CX = isConfMode ? (BF === 1 ? "DELETE" : "") : (toNumOrZero(AE) === 1 ? "Yes" : "No");
+
+      actionLeft = [BJ, BK, BL, BM, BN];
+      if (isJobCosting || !isBlankCell(getH5(66))) {
+        const BO = (isAlertIgnore(63, alertCol0) || colIgnore4(66)) ? "<IGNORE>" : AC;
+        const BP = (isAlertIgnore(64, alertCol0) || colIgnore4(67)) ? "<IGNORE>" : AD;
+        const BR = colIgnore4(69) ? "<IGNORE>" : AA;
+        actionJC = { BO, BP, BR };
+      }
+      actionRight = [CP, CQ, CR, CS, CT, CU, CV, CW, CX];
+    } else if (isConfMode && BF === 1) {
+      cxDeleteOnly = true;
+    }
+
+    const isDashTriggerFlagged = [AY, AZ, BA, BB, BD, BE, BF].some((v) => v === 1);
+    if (isDashTriggerFlagged) crmDashDiscrepancyCount++;
+
+    leftEvalRows.push({
+      aoRow,
+      flagCells: [AY, AZ, BA, BB, BC, BD, BE, BF],
+      actionLeft,
+      actionJC,
+      actionRight,
+      cxDeleteOnly,
+    });
+
+    if (flagCheck !== "") {
+      flaggedRows.push({
+        client_id: clientId,
+        client_name: clientName,
+        domain: "crm",
+        crm_mode: normalizedCrmMode,
+        side: "app_vs_pulse",
+        row_index: i,
+        entity_key: String(Z ?? ""),
+        job_id: matchedDmObj?.jobId || xObj.matchedJobId || null,
+        accounting_id: null,
+        crm_deal_id: xObj.crmDealId || null,
+        is_flagged: true,
+        discrepancy_flags: {
+          missingInDash: AY === 1,
+          clientMismatch: AZ === 1,
+          jobNameMismatch: BA === 1,
+          revenueMismatch: BB === 1,
+          directCostsMismatch: BC === 1,
+          startDateMismatch: BD === 1,
+          endDateMismatch: BE === 1,
+          likelihoodMismatch: BF === 1,
+        },
+        app_snapshot: {
+          client: X,
+          job: Y,
+          projectCode: Z,
+          revenue: AA,
+          directCosts: AB,
+          startDate: AC,
+          endDate: AD,
+          likelihood: AE,
+          status: AF,
+          projOrRet: AG,
+          leadSource: AH,
+          dateAdded: AI,
+          productLine: AJ,
+          extraN: AK,
+          extraO: AL,
+        },
+        pulse_snapshot: {
+          projectCode: AO,
+          client: AP,
+          job: AQ,
+          revenue: AR,
+          directCosts: AS,
+          startDate: AT,
+          endDate: AU,
+          likelihood: AV,
+          copiedToConfirmed: AW,
+          vat: AX,
+        },
+        action_payload: {
+          BJ: actionLeft?.[0] ?? "",
+          BK: actionLeft?.[1] ?? "",
+          BL: actionLeft?.[2] ?? "",
+          BM: actionLeft?.[3] ?? "",
+          BN: actionLeft?.[4] ?? "",
+          BO: actionJC?.BO ?? "",
+          BP: actionJC?.BP ?? "",
+          BR: actionJC?.BR ?? "",
+          CP: actionRight?.[0] ?? "",
+          CQ: actionRight?.[1] ?? "",
+          CR: actionRight?.[2] ?? "",
+          CS: actionRight?.[3] ?? "",
+          CT: actionRight?.[4] ?? "",
+          CU: actionRight?.[5] ?? "",
+          CV: actionRight?.[6] ?? "",
+          CW: actionRight?.[7] ?? "",
+          CX: actionRight?.[8] ?? (cxDeleteOnly ? "DELETE" : ""),
+        },
+        ignored: false,
+      });
+    }
+  }
+
+  // 6. Right compare EU6:FD, FE6:FL, FO6:HC
+  const aByProjCode = new Map();
+  for (const aObj of aBaseObjs) {
+    const key = String(aObj.cells[2] ?? "").toLowerCase();
+    if (key && !aByProjCode.has(key)) aByProjCode.set(key, aObj);
+  }
+
+  const a5Headers = crmCompHeaderRow5.slice(0, 10);
+  const euHeaders = crmCompHeaderRow5.slice(150, 160);
+  const euToAMap = euHeaders.map((h) => matchInRow0(h, a5Headers));
+
+  const rawLike = String(dd2ConfDef || "");
+  const rawIncl = String(df2StatIncl || "");
+  const logicType = String(dh2AndOr || "Or").trim().toLowerCase();
+  const opMatch = (rawLike.match(/[<>=]+/) || [])[0] || "=";
+  const rawValMatch = (rawLike.match(/[\d.]+/) || [])[0];
+  const hasLikeRule = Boolean(rawLike.trim() && rawValMatch);
+  const likeTargetVal = rawValMatch ? Number(rawValMatch) / (rawLike.includes("%") ? 100 : 1) : 0;
+  const flInclRegex = buildSafeCommaOrRegex_(rawIncl);
+
+  const rightEvalRows = [];
+  let crmAppDiscrepancyCount = 0;
+
+  for (let i = 0; i < efObjs.length; i++) {
+    const efObj = efObjs[i];
+    const [EF, EG, EH, EI, EJ, EK, EL, EM, EN, EO, EP, EQ, ER] = efObj.mapped;
+    const ehKey = String(EH ?? "").toLowerCase();
+    const matchedAObj = ehKey ? aByProjCode.get(ehKey) : null;
+    const matchedA = matchedAObj ? matchedAObj.cells : null;
+
+    const euRow = euToAMap.map((idx) => (matchedA && idx >= 0 ? (matchedA[idx] ?? "") : ""));
+    const [EU, EV, EW, EX, EY, EZ, FA, FB, FC, FD] = euRow;
+
+    const FE = !isBlankCell(EG) && isBlankCell(EU) ? 1 : "";
+    const FF = FE === 1 ? "" : !gsValEq(EF, EV) ? 1 : "";
+    const FG = FE === 1 ? "" : !gsEq(String(EG ?? "").trim(), String(EW ?? "").trim()) ? 1 : "";
+    const FH = FE === 1 ? "" : !(isConfMode ? gsValEq(EI, EX) : pipelineNumEq(EI, EX)) ? 1 : "";
+    const FI = FE === 1 ? "" : !gsValEq(EJ, EY) ? 1 : "";
+    const FJ = FE === 1 ? "" : !gsValEq(EK, EZ) ? 1 : "";
+    const FK = FE === 1 ? "" : !gsValEq(EL, FA) ? 1 : "";
+
+    let FL = "";
+    let rowIsConf = false;
+    if (!isBlankCell(EU)) {
+      const fbNum = gsN(toNumOrNull(FB) ?? FB);
+      let likeCond = false;
+      if (hasLikeRule) {
+        if (opMatch === "<") likeCond = fbNum < likeTargetVal;
+        else if (opMatch === "<=") likeCond = fbNum <= likeTargetVal;
+        else if (opMatch === ">") likeCond = fbNum > likeTargetVal;
+        else if (opMatch === ">=") likeCond = fbNum >= likeTargetVal;
+        else if (opMatch === "=") likeCond = fbNum === likeTargetVal;
+      } else if (logicType === "and" && flInclRegex) {
+        likeCond = true;
+      }
+      const statCond = flInclRegex
+        ? flInclRegex.test(String(FC ?? "").toLowerCase())
+        : (logicType === "and" && hasLikeRule);
+      rowIsConf = (hasLikeRule || flInclRegex)
+        ? (logicType === "or" ? (likeCond || statCond) : (likeCond && statCond))
+        : false;
+
+      if (isConfMode) {
+        FL = rowIsConf ? "" : 1;
+      } else {
+        if (FE === 1) FL = "";
+        else if (rowIsConf && !gsEq(EN, "Yes")) FL = 1;
+        else if (!rowIsConf && !pipelineNumEq(EM, FB)) FL = 1;
+      }
+    }
+
+    const rFlagCheck = `${FF}${FG}${FH}${FI}${FJ}${FK}${FL}`;
+    const alertCol0 = isConfMode ? 4 : 1;
+
+    let actionFO = null;
+    let actionJC = null;
+    let actionGU = null;
+    let actionHB = null;
+    let hasHB = false;
+    let actionHC = null;
+    let hasHC = false;
+
+    if (rFlagCheck !== "") {
+      const FO = isAlertIgnore(72, alertCol0) ? "<IGNORE>" : EV;
+      const FP = isAlertIgnore(73, alertCol0) ? "<IGNORE>" : EW;
+      const FQ = EU;
+      const FR = isConfMode ? "" : EO;
+      const FS = EP;
+
+      const GU = (isAlertIgnore(74, alertCol0) || colIgnore4(202)) ? "<IGNORE>" : EX;
+      const GV = (isAlertIgnore(75, alertCol0) || colIgnore4(203)) ? "<IGNORE>" : EY;
+      const GW = isBlankCell(GU) ? "" : isBlankCell(ER) ? "Yes" : colIgnore4(204) ? "<IGNORE>" : ER;
+      const GX = isBlankCell(GU) ? "" : colIgnore4(205) ? "<IGNORE>" : FD;
+      const GY = isBlankCell(GU) ? "" : colIgnore4(206) ? "<IGNORE>" : EQ;
+      const GZ = (isAlertIgnore(76, alertCol0) || colIgnore4(207)) ? "<IGNORE>" : EZ;
+      const HA = (isAlertIgnore(76, alertCol0) || colIgnore4(208)) ? "<IGNORE>" : FA;
+
+      actionFO = [FO, FP, FQ, FR, FS];
+      if (isJobCosting || !isBlankCell(getH5(175))) {
+        const FT = (isAlertIgnore(76, alertCol0) || colIgnore4(175)) ? "<IGNORE>" : EZ;
+        const FU = (isAlertIgnore(76, alertCol0) || colIgnore4(176)) ? "<IGNORE>" : FA;
+        const FW = (isAlertIgnore(74, alertCol0) || colIgnore4(178)) ? "<IGNORE>" : EX;
+        actionJC = { FT, FU, FW };
+      }
+      actionGU = [GU, GV, GW, GX, GY, GZ, HA];
+      if (isJobCosting || !isBlankCell(getH5(209))) {
+        hasHB = true;
+        actionHB = isConfMode ? "" : (isAlertIgnore(78, alertCol0) || colIgnore4(209)) ? "<IGNORE>" : FB;
+      }
+      if (isJobCosting || !isBlankCell(getH5(210))) {
+        hasHC = true;
+        actionHC = isConfMode ? (FL === 1 ? "DELETE" : "") : (isBlankCell(FB) ? "" : (rowIsConf ? "Yes" : "No"));
+      }
+    } else if (isConfMode && FL === 1 && (isJobCosting || !isBlankCell(getH5(210)))) {
+      hasHC = true;
+      actionHC = "DELETE";
+    }
+
+    const isAppTriggerFlagged = [FF, FG, FH, FJ, FK, FL].some((v) => v === 1);
+    if (isAppTriggerFlagged) crmAppDiscrepancyCount++;
+
+    rightEvalRows.push({
+      euRow,
+      flagCells: [FE, FF, FG, FH, FI, FJ, FK, FL],
+      actionFO,
+      actionJC,
+      actionGU,
+      hasHB,
+      actionHB,
+      hasHC,
+      actionHC,
+    });
+
+    if (rFlagCheck !== "" || FE === 1 || actionHC === "DELETE") {
+      flaggedRows.push({
+        client_id: clientId,
+        client_name: clientName,
+        domain: "crm",
+        crm_mode: normalizedCrmMode,
+        side: "pulse_vs_app",
+        row_index: i,
+        entity_key: String(EH ?? ""),
+        job_id: efObj.jobId || null,
+        accounting_id: null,
+        crm_deal_id: matchedAObj?.crmDealId || null,
+        is_flagged: rFlagCheck !== "" || FE === 1 || actionHC === "DELETE",
+        discrepancy_flags: {
+          missingInCrm: FE === 1,
+          clientMismatch: FF === 1,
+          jobNameMismatch: FG === 1,
+          revenueMismatch: FH === 1,
+          directCostsMismatch: FI === 1,
+          startDateMismatch: FJ === 1,
+          endDateMismatch: FK === 1,
+          statusOrLikelMismatch: FL === 1,
+        },
+        app_snapshot: {
+          projectCode: EU,
+          client: EV,
+          job: EW,
+          revenue: EX,
+          directCosts: EY,
+          startDate: EZ,
+          endDate: FA,
+          likelihood: FB,
+          status: FC,
+          projOrRet: FD,
+        },
+        pulse_snapshot: {
+          client: EF,
+          job: EG,
+          projectCode: EH,
+          revenue: EI,
+          directCosts: EJ,
+          startDate: EK,
+          endDate: EL,
+          likelihood: EM,
+          copiedToConfirmed: EN,
+          dateAdded: EO,
+          leadSource: EP,
+          productLine: EQ,
+          vat: ER,
+        },
+        action_payload: {
+          FO: actionFO?.[0] ?? "",
+          FP: actionFO?.[1] ?? "",
+          FQ: actionFO?.[2] ?? "",
+          FR: actionFO?.[3] ?? "",
+          FS: actionFO?.[4] ?? "",
+          FT: actionJC?.FT ?? "",
+          FU: actionJC?.FU ?? "",
+          FW: actionJC?.FW ?? "",
+          GU: actionGU?.[0] ?? "",
+          GV: actionGU?.[1] ?? "",
+          GW: actionGU?.[2] ?? "",
+          GX: actionGU?.[3] ?? "",
+          GY: actionGU?.[4] ?? "",
+          GZ: actionGU?.[5] ?? "",
+          HA: actionGU?.[6] ?? "",
+          HB: hasHB ? actionHB : "",
+          HC: hasHC ? actionHC : "",
+        },
+        ignored: false,
+      });
+    }
+  }
+
+  const meta = {
+    client_id: clientId,
+    client_name: clientName,
+    domain: "crm",
+    crm_mode: normalizedCrmMode,
+    side: "meta",
+    row_index: 0,
+    entity_key: "__meta__",
+    is_flagged: false,
+    discrepancy_flags: {},
+    app_snapshot: {
+      isOff: false,
+      c2Start,
+      overduePipelineCount: l2Count,
+      crmDashDiscrepancyCount,
+      crmAppDiscrepancyCount,
+      crmDiscrepancyCount: crmDashDiscrepancyCount + crmAppDiscrepancyCount,
+      crmDealsCount: crmRecords.length,
+      sheetJobsCount: Math.max(aBaseObjs.length, xBaseObjs.length, dmObjs.length, efObjs.length),
+      isJobCosting,
+    },
+    pulse_snapshot: {},
+    action_payload: {},
+  };
+
+  return {
+    controls,
+    crmListState: {
+      abRows,
+      aoRows: aoObjs.map((o) => o.cells),
+      caRows: caObjs.map((o) => o.cells),
+      czRows: czObjs.map((o) => o.cells),
+      duRows: duObjs.map((o) => o.cells),
+    },
+    aRows: aBaseObjs.map((o) => o.cells),
+    xRows: xBaseObjs.map((o) => o.mapped),
+    dmRows: dmObjs.map((o) => o.mapped),
+    efRows: efObjs.map((o) => o.mapped),
+    leftEvalRows,
+    rightEvalRows,
+    flaggedRows,
+    meta,
+  };
+}
+
+// ============================================================================
+// 2. ON-DEMAND 2D GRID SERIALIZER (ADMIN INSPECTION & PARITY VERIFICATION)
+// ============================================================================
+
+function serializeInvTab_(domainRes, tabName, seedTabs) {
+  if (tabName === "InvAppList") {
+    const g = clone2D_(seedTabs.InvAppList || []);
+    setCell(g, 1, 75, domainRes.controls.sortHeader);
+    setCell(g, 1, 77, domainRes.controls.bz2Col1);
+    const maxExisting = Math.max(g.length - 1, 3);
+    clearRect(g, 3, maxExisting, 0, 23);
+    clearRect(g, 3, maxExisting, 72, 84);
+    if (!domainRes.controls.isOff) {
+      writeRect(g, 3, 0, domainRes.invAppLeftRows, 20);
+      writeRect(g, 3, 72, domainRes.invAppSortedRows, 13);
+      compactGridInPlace(g);
+    }
+    return g;
+  }
+  if (tabName === "InvDashList") {
+    const g = clone2D_(seedTabs.InvDashList || []);
+    setCell(g, 0, 79, domainRes.controls.sortHeader);
+    setCell(g, 0, 81, domainRes.controls.cd1Col1);
+    const maxExisting = Math.max(g.length - 1, 2);
+    clearRect(g, 2, maxExisting, 0, 90);
+    if (!domainRes.controls.isOff) {
+      writeRect(g, 2, 0, domainRes.invDashSlot1, 14);
+      writeRect(g, 2, 15, domainRes.invDashSlot2, 14);
+      writeRect(g, 2, 30, domainRes.invDashSlot3, 14);
+      writeRect(g, 2, 76, domainRes.invDashSorted, 14);
+      compactGridInPlace(g);
+    }
+    return g;
+  }
+  const g = clone2D_(seedTabs.InvComp || []);
+  setCell(g, 1, 3, domainRes.controls.d2EffectiveStart);
+  const maxR = Math.max(g.length - 1, 5);
+  clearRect(g, 5, maxR, 0, 24);
+  clearRect(g, 5, maxR, 29, 31);
+  clearRect(g, 5, maxR, 45, 70);
+  clearRect(g, 5, maxR, 74, 76);
+  if (domainRes.controls.isOff) {
+    setCell(g, 1, 2, 0);
+    return g;
+  }
+  writeRect(g, 5, 0, domainRes.leftBaseRows, 11);
+  writeRect(g, 5, 45, domainRes.rightBaseRows, 11);
+  setCell(g, 1, 2, domainRes.meta.app_snapshot.staleUnsentCount);
+  for (let i = 0; i < domainRes.leftEvalRows.length; i++) {
+    const r0 = 5 + i;
+    writeRect(g, r0, 12, [domainRes.leftEvalRows[i].compareCells], 13);
+    writeRect(g, r0, 29, [domainRes.leftEvalRows[i].summaryCells], 3);
+  }
+  for (let i = 0; i < domainRes.rightEvalRows.length; i++) {
+    const r0 = 5 + i;
+    writeRect(g, r0, 59, [domainRes.rightEvalRows[i].compareCells], 12);
+    writeRect(g, r0, 74, [domainRes.rightEvalRows[i].summaryCells], 3);
+  }
+  const activeInvRows = Math.max(5, 5 + domainRes.leftBaseRows.length, 5 + domainRes.rightBaseRows.length);
+  if (g.length > activeInvRows) g.length = activeInvRows;
+  compactGridInPlace(g);
+  return g;
+}
+
+function serializeDirTab_(domainRes, tabName, seedTabs) {
+  if (tabName === "JnlAppList") {
+    const g = clone2D_(seedTabs.JnlAppList || []);
+    const maxR = Math.max(g.length - 1, 3);
+    clearRect(g, 3, maxR, 0, 14);
+    clearRect(g, 3, maxR, 27, 41);
+    clearRect(g, 3, maxR, 78, 92);
+    if (!domainRes.controls.isOff) {
+      writeRect(g, 3, 27, domainRes.jnlAbRows, 15);
+      writeRect(g, 3, 0, domainRes.jnlAoRows, 15);
+      writeRect(g, 3, 78, domainRes.jnlSortedRows, 15);
+      compactGridInPlace(g);
+    }
+    return g;
+  }
+  if (tabName === "DirDashList") {
+    const g = clone2D_(seedTabs.DirDashList || []);
+    const ds = domainRes.dirDashState;
+    setCell(g, 0, 210, domainRes.controls.hc1Col1);
+    const maxR = Math.max(g.length - 1, 2);
+    clearRect(g, 2, maxR, 0, 220);
+    writeRect(g, 2, 0, ds.slot1.map((o) => o.cells), 14);
+    writeRect(g, 2, 24, ds.slot2.map((o) => o.cells), 14);
+    writeRect(g, 2, 48, ds.slot3.map((o) => o.cells), 14);
+    writeRect(g, 2, 85, ds.ogRows, 8);
+    writeRect(g, 2, 100, ds.cwRows, 6);
+    writeRect(g, 2, 108, ds.deRows, 6);
+    writeRect(g, 2, 116, ds.dmRows.map((o) => o.cells), 14);
+    writeRect(g, 2, 132, ds.ecRows.map((o) => o.cells), 14);
+    writeRect(g, 2, 149, ds.etObjs.map((o) => o.cells), 14);
+    writeRect(g, 2, 204, ds.gwObjs.map((o) => o.cells), 14);
+    compactGridInPlace(g);
+    return g;
+  }
+  const g = clone2D_(seedTabs.DirComp || []);
+  const maxR = Math.max(g.length - 1, 5);
+  clearRect(g, 5, maxR, 0, 13);
+  clearRect(g, 5, maxR, 23, 33);
+  clearRect(g, 5, maxR, 40, 47);
+  clearRect(g, 5, maxR, 110, 120);
+  clearRect(g, 5, maxR, 145, 154);
+  clearRect(g, 5, maxR, 165, 172);
+  if (domainRes.controls.isOff) {
+    setCell(g, 1, 3, domainRes.controls.d2EffectiveOff);
+    setCell(g, 1, 1, 0);
+    setCell(g, 1, 2, 0);
+    return g;
+  }
+  setCell(g, 1, 3, domainRes.controls.d2Effective);
+  writeRect(g, 5, 0, domainRes.leftBaseRows, 14);
+  writeRect(g, 5, 110, domainRes.rightBaseRows, 11);
+  setCell(g, 1, 1, domainRes.meta.app_snapshot.unreconGapCount);
+  setCell(g, 1, 2, domainRes.meta.app_snapshot.manualEntryCount);
+  for (let i = 0; i < domainRes.leftEvalRows.length; i++) {
+    const r0 = 5 + i;
+    writeRect(g, r0, 23, [domainRes.leftEvalRows[i].compareCells], 11);
+    writeRect(g, r0, 40, [domainRes.leftEvalRows[i].flagCells], 8);
+  }
+  for (let i = 0; i < domainRes.rightEvalRows.length; i++) {
+    const r0 = 5 + i;
+    writeRect(g, r0, 145, [domainRes.rightEvalRows[i].compareCells], 10);
+    writeRect(g, r0, 165, [domainRes.rightEvalRows[i].flagCells], 8);
+  }
+  const activeDirRows = Math.max(5, 5 + domainRes.leftBaseRows.length, 5 + domainRes.rightBaseRows.length);
+  if (g.length > activeDirRows) g.length = activeDirRows;
+  compactGridInPlace(g);
+  return g;
+}
+
+function serializeCrmTab_(domainRes, tabName, seedTabs) {
+  if (tabName === "CRMList") {
+    const g = clone2D_(seedTabs.CRMList || []);
+    const st = domainRes.crmListState;
+    const maxR = Math.max(g.length - 1, 3);
+    clearRect(g, 3, maxR, 0, 14);
+    clearRect(g, 3, maxR, 27, 41);
+    clearRect(g, 3, maxR, 78, 92);
+    clearRect(g, 3, maxR, 103, 117);
+    clearRect(g, 3, maxR, 124, 138);
+    if (!domainRes.controls.isOff) {
+      writeRect(g, 3, 27, st.abRows, 15);
+      writeRect(g, 3, 0, st.aoRows, 15);
+      writeRect(g, 3, 78, st.caRows, 15);
+      writeRect(g, 3, 103, st.czRows, 15);
+      setCell(g, 1, 128, domainRes.controls.dy2PipeDef);
+      setCell(g, 1, 130, domainRes.controls.ea2StatExcl);
+      writeRect(g, 3, 124, st.duRows, 15);
+      compactGridInPlace(g);
+    }
+    return g;
+  }
+  const g = clone2D_(seedTabs.CRMComp || []);
+  setCell(g, 1, 1, domainRes.controls.b2Mode);
+  setCell(g, 1, 2, domainRes.controls.c2Start);
+  setCell(g, 1, 11, domainRes.controls.l2Count);
+  while (g.length <= 4) g.push([]);
+  g[3] = [...domainRes.controls.crmCompHeaderRow4];
+  g[4] = [...domainRes.controls.crmCompHeaderRow5];
+
+  const maxR = Math.max(g.length - 1, 5);
+  clearRect(g, 5, maxR, 0, 57);
+  clearRect(g, 5, maxR, 61, 101);
+  clearRect(g, 5, maxR, 116, 167);
+  clearRect(g, 5, maxR, 170, 210);
+  if (domainRes.controls.isOff) return g;
+
+  writeRect(g, 5, 0, domainRes.aRows, 13);
+  writeRect(g, 5, 23, domainRes.xRows, 15);
+  writeRect(g, 5, 116, domainRes.dmRows, 13);
+  writeRect(g, 5, 135, domainRes.efRows, 13);
+
+  for (let i = 0; i < domainRes.leftEvalRows.length; i++) {
+    const r0 = 5 + i;
+    const rowEval = domainRes.leftEvalRows[i];
+    writeRect(g, r0, 40, [rowEval.aoRow], 10);
+    writeRect(g, r0, 50, [rowEval.flagCells], 8);
+    if (rowEval.actionLeft) {
+      writeRect(g, r0, 61, [rowEval.actionLeft], 5);
+    }
+    if (rowEval.actionJC) {
+      setCell(g, r0, 66, rowEval.actionJC.BO);
+      setCell(g, r0, 67, rowEval.actionJC.BP);
+      setCell(g, r0, 69, rowEval.actionJC.BR);
+    }
+    if (rowEval.actionRight) {
+      writeRect(g, r0, 93, [rowEval.actionRight], 9);
+    } else if (rowEval.cxDeleteOnly) {
+      setCell(g, r0, 101, "DELETE");
+    }
+  }
+
+  for (let i = 0; i < domainRes.rightEvalRows.length; i++) {
+    const r0 = 5 + i;
+    const rowEval = domainRes.rightEvalRows[i];
+    writeRect(g, r0, 150, [rowEval.euRow], 10);
+    writeRect(g, r0, 160, [rowEval.flagCells], 8);
+    if (rowEval.actionFO) {
+      writeRect(g, r0, 170, [rowEval.actionFO], 5);
+    }
+    if (rowEval.actionJC) {
+      setCell(g, r0, 175, rowEval.actionJC.FT);
+      setCell(g, r0, 176, rowEval.actionJC.FU);
+      setCell(g, r0, 178, rowEval.actionJC.FW);
+    }
+    if (rowEval.actionGU) {
+      writeRect(g, r0, 202, [rowEval.actionGU], 7);
+    }
+    if (rowEval.hasHB) setCell(g, r0, 209, rowEval.actionHB);
+    if (rowEval.hasHC) setCell(g, r0, 210, rowEval.actionHC);
+  }
+
+  const activeCrmRows = Math.max(
+    5,
+    5 + domainRes.aRows.length,
+    5 + domainRes.xRows.length,
+    5 + domainRes.dmRows.length,
+    5 + domainRes.efRows.length
+  );
+  if (g.length > activeCrmRows) g.length = activeCrmRows;
+  compactGridInPlace(g);
+  return g;
+}
+
+async function loadDomainContextData_(ctx, domainsSet, source = "db") {
+  const needInv = domainsSet.has("inv");
+  const needDir = domainsSet.has("dir");
+  const needCrm = domainsSet.has("crm");
+
+  const masterTables = [];
+  if (needInv) masterTables.push("invoices");
+  if (needDir) masterTables.push("directCosts");
+  if (needCrm) masterTables.push("crmDeals");
+
+  const clientCalcTabs = [];
+  if (needInv || needDir || needCrm) clientCalcTabs.push("ConfCalcs");
+  if (needCrm) clientCalcTabs.push("PipeCalcs");
+
+  const supabase = getSupabaseAdmin();
+  const [masterBundle, clientCalcsMap, inputsBundle, jobRowsRes] = await Promise.all([
+    preloadClientRelationalMasterBundle(ctx, { source, tables: masterTables }),
+    loadNativeClientTabRecordsBatch(ctx, clientCalcTabs, {
+      source,
+      valuesOnly: true,
+      includeNotes: false,
+    }),
+    needDir
+      ? preloadClientRelationalInputsBundle(ctx, {
+          includeSalaries: false,
+          includeOutgoings: true,
+          includeOutgNotes: true,
+          includeNbToFind: false,
+          includeBudget: false,
+          includeCash: false,
+        })
+      : Promise.resolve(null),
+    supabase
+      ? supabase
+          .from("pulse_jobs")
+          .select("id, tab_type, sheet_row_num")
+          .eq("client_id", ctx.clientId)
+      : Promise.resolve({ data: [] }),
+  ]);
+
+  const confirmedJobsByRow = new Map();
+  const jobsByRow = new Map();
+  for (const jr of jobRowsRes?.data || []) {
+    const key = `${String(jr.tab_type || "").toLowerCase()}:${jr.sheet_row_num}`;
+    jobsByRow.set(key, jr);
+    if (String(jr.tab_type || "").toLowerCase() === "confirmed") {
+      confirmedJobsByRow.set(Number(jr.sheet_row_num), jr);
+    }
+  }
+
+  const seedTabs = buildMasterComparisonSeedGridsFromBundle(masterBundle);
+  const cfg = masterBundle?.config || {};
+  let keyInfoGrid = clone2D_(cfg.master_key_info_grid || []);
+  let dataChgAlertGrid = clone2D_(needCrm ? cfg.data_chg_alert_grid || [] : []);
+  if (keyInfoGrid.length === 0) {
+    const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "KeyInfo", null, { valuesOnly: true }).catch(() => null);
+    keyInfoGrid = clone2D_(rec?.values_grid || []);
+  }
+  if (needCrm && dataChgAlertGrid.length === 0) {
+    const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "DataChgAlert", null, { valuesOnly: true }).catch(() => null);
+    dataChgAlertGrid = clone2D_(rec?.values_grid || []);
+  }
+
+  const confCalcsGrid = clientCalcsMap.ConfCalcs
+    ? trimMasterCalcsGrid_((clientCalcsMap.ConfCalcs.values_grid || []).slice(0, 5001).map((r) => (r || []).slice(0, 267)))
+    : [];
+  const pipeCalcsGrid = clientCalcsMap.PipeCalcs
+    ? trimMasterCalcsGrid_((clientCalcsMap.PipeCalcs.values_grid || []).slice(0, 1000).map((r) => (r || []).slice(0, 267)))
+    : [];
+
+  const outRecon = inputsBundle ? reconstructRelationalTabFromBundle(inputsBundle, "Outgoings") : null;
+  const outNotesRecon = inputsBundle ? reconstructRelationalTabFromBundle(inputsBundle, "OutgNotes") : null;
+  const outgoingsGrid = outRecon ? compactGrid2D((outRecon.valuesGrid || []).slice(0, 295).map((r) => (r || []).slice(0, 50))) : [];
+  const outgNotesGrid = outNotesRecon ? compactGrid2D((outNotesRecon.valuesGrid || []).slice(0, 112).map((r) => (r || []).slice(0, 48))) : [];
+
+  return {
+    masterBundle,
+    seedTabs,
+    keyInfoGrid,
+    dataChgAlertGrid,
+    confCalcsGrid,
+    pipeCalcsGrid,
+    outgoingsGrid,
+    outgNotesGrid,
+    confirmedJobsByRow,
+    jobsByRow,
+  };
+}
+
+/**
+ * Synthesizes any Phase 7A tab dynamically as a 2D `values_grid` without reading
+ * or storing helper/comparison JSONB blobs in `pulse_master_comparisons`.
+ */
+export async function serializeRelationalComparisonToGrid(
+  ctxOrClientName,
+  tabName,
+  { requestedCrmMode = null, source = "db" } = {}
+) {
+  const ctx =
+    ctxOrClientName && typeof ctxOrClientName === "object" && ctxOrClientName.clientId
+      ? ctxOrClientName
+      : await resolveSupabaseSheetContext({ clientName: String(ctxOrClientName || "") });
+  if (!ctx?.clientId) throw new Error("Valid client context is required.");
+  if (!PHASE7A_REPLACED_COMP_TABS.includes(tabName)) {
+    throw new Error(`Tab "${tabName}" is not managed by Phase 7A relational comparison engine.`);
+  }
+
+  const domain =
+    tabName.startsWith("Inv") ? "inv" : tabName.startsWith("Jnl") || tabName.startsWith("Dir") ? "dir" : "crm";
+  const loaded = await loadDomainContextData_(ctx, new Set([domain]), source);
+
+  let grid = [];
+  if (domain === "inv") {
+    const res = evaluateRelationalInvDomain({
+      clientId: ctx.clientId,
+      clientName: ctx.clientName,
+      masterBundle: loaded.masterBundle,
+      confCalcsGrid: loaded.confCalcsGrid,
+      keyInfoGrid: loaded.keyInfoGrid,
+      invAppListSeed: loaded.seedTabs.InvAppList || [],
+      invDashListSeed: loaded.seedTabs.InvDashList || [],
+      invCompSeed: loaded.seedTabs.InvComp || [],
+      confirmedJobsByRow: loaded.confirmedJobsByRow,
+    });
+    grid = serializeInvTab_(res, tabName, loaded.seedTabs);
+  } else if (domain === "dir") {
+    const res = evaluateRelationalDirDomain({
+      clientId: ctx.clientId,
+      clientName: ctx.clientName,
+      masterBundle: loaded.masterBundle,
+      confCalcsGrid: loaded.confCalcsGrid,
+      outgoingsGrid: loaded.outgoingsGrid,
+      outgNotesGrid: loaded.outgNotesGrid,
+      keyInfoGrid: loaded.keyInfoGrid,
+      jnlAppListSeed: loaded.seedTabs.JnlAppList || [],
+      dirDashListSeed: loaded.seedTabs.DirDashList || [],
+      dirCompSeed: loaded.seedTabs.DirComp || [],
+      confirmedJobsByRow: loaded.confirmedJobsByRow,
+    });
+    grid = serializeDirTab_(res, tabName, loaded.seedTabs);
+  } else {
+    const res = evaluateRelationalCrmDomain({
+      clientId: ctx.clientId,
+      clientName: ctx.clientName,
+      masterBundle: loaded.masterBundle,
+      confCalcsGrid: loaded.confCalcsGrid,
+      pipeCalcsGrid: loaded.pipeCalcsGrid,
+      dataChgAlertGrid: loaded.dataChgAlertGrid,
+      keyInfoGrid: loaded.keyInfoGrid,
+      crmListSeed: loaded.seedTabs.CRMList || [],
+      crmCompSeed: loaded.seedTabs.CRMComp || [],
+      crmMode: requestedCrmMode,
+      jobsByRow: loaded.jobsByRow,
+    });
+    grid = serializeCrmTab_(res, tabName, loaded.seedTabs);
+  }
+
+  return compactGrid2D(grid);
+}
+
+// ============================================================================
+// 3. PERSISTENCE, FAST QUERIES, PARITY VERIFIER & CUTOVER CONTROLS
+// ============================================================================
+
+async function replaceDomainDiscrepanciesRows_(supabase, clientId, domain, crmMode, rows) {
+  let delQuery = supabase
+    .from("pulse_discrepancies")
+    .delete()
+    .eq("client_id", clientId)
+    .eq("domain", domain);
+  if (crmMode !== null && crmMode !== undefined) {
+    delQuery = delQuery.eq("crm_mode", crmMode);
+  }
+  const { error: delErr } = await delQuery;
+  if (delErr) throw new Error(`Failed clearing pulse_discrepancies (${domain}/${crmMode}): ${delErr.message}`);
+
+  if (!Array.isArray(rows) || rows.length === 0) return;
+  for (let i = 0; i < rows.length; i += 250) {
+    const chunk = rows.slice(i, i + 250);
+    const { error: insErr } = await supabase.from("pulse_discrepancies").insert(chunk);
+    if (insErr) throw new Error(`Failed inserting pulse_discrepancies (${domain}/${crmMode}): ${insErr.message}`);
+  }
+}
+
+export async function computeAndPersistRelationalDiscrepancies(
+  ctxOrClientName,
+  { domains = ["inv", "dir", "crm"], crmModes = ["Pipeline", "Confirmed"], source = "db" } = {}
+) {
+  const ctx =
+    ctxOrClientName && typeof ctxOrClientName === "object" && ctxOrClientName.clientId
+      ? ctxOrClientName
+      : await resolveSupabaseSheetContext({ clientName: String(ctxOrClientName || "") });
+  if (!ctx?.clientId) throw new Error("Valid client context is required.");
+
+  const schema = await checkPhase7aDiscrepanciesSchemaStatus();
+  if (!schema.schemaReady) {
+    return { skipped: true, reason: "migration_0023_not_applied" };
+  }
+
+  const domainSet = new Set(
+    (Array.isArray(domains) && domains.length > 0 ? domains : ["inv", "dir", "crm"])
+      .map((d) => String(d || "").trim().toLowerCase())
+      .filter((d) => ["inv", "dir", "crm"].includes(d))
+  );
+  if (domainSet.size === 0) return { skipped: true, reason: "no_phase7a_domains" };
+
+  return runSerializedForClient_(ctx.clientId, async () => {
+    const supabase = getSupabaseAdmin();
+    const computedAt = new Date().toISOString();
+    const loaded = await loadDomainContextData_(ctx, domainSet, source);
+
+    const summaryStats = {};
+
+    if (domainSet.has("inv")) {
+      const invRes = evaluateRelationalInvDomain({
+        clientId: ctx.clientId,
+        clientName: ctx.clientName,
+        masterBundle: loaded.masterBundle,
+        confCalcsGrid: loaded.confCalcsGrid,
+        keyInfoGrid: loaded.keyInfoGrid,
+        invAppListSeed: loaded.seedTabs.InvAppList || [],
+        invDashListSeed: loaded.seedTabs.InvDashList || [],
+        invCompSeed: loaded.seedTabs.InvComp || [],
+        confirmedJobsByRow: loaded.confirmedJobsByRow,
+      });
+      const rowsToWrite = [invRes.meta, ...invRes.flaggedRows].map((r) => ({ ...r, computed_at: computedAt }));
+      await replaceDomainDiscrepanciesRows_(supabase, ctx.clientId, "inv", "", rowsToWrite);
+      summaryStats.inv = invRes.meta.app_snapshot;
+    }
+
+    if (domainSet.has("dir")) {
+      const dirRes = evaluateRelationalDirDomain({
+        clientId: ctx.clientId,
+        clientName: ctx.clientName,
+        masterBundle: loaded.masterBundle,
+        confCalcsGrid: loaded.confCalcsGrid,
+        outgoingsGrid: loaded.outgoingsGrid,
+        outgNotesGrid: loaded.outgNotesGrid,
+        keyInfoGrid: loaded.keyInfoGrid,
+        jnlAppListSeed: loaded.seedTabs.JnlAppList || [],
+        dirDashListSeed: loaded.seedTabs.DirDashList || [],
+        dirCompSeed: loaded.seedTabs.DirComp || [],
+        confirmedJobsByRow: loaded.confirmedJobsByRow,
+      });
+      const rowsToWrite = [dirRes.meta, ...dirRes.flaggedRows].map((r) => ({ ...r, computed_at: computedAt }));
+      await replaceDomainDiscrepanciesRows_(supabase, ctx.clientId, "dir", "", rowsToWrite);
+      summaryStats.dir = dirRes.meta.app_snapshot;
+    }
+
+    if (domainSet.has("crm")) {
+      for (const modeLabel of crmModes) {
+        const cleanMode = gsEq(modeLabel, "Confirmed") ? "Confirmed" : "Pipeline";
+        const crmRes = evaluateRelationalCrmDomain({
+          clientId: ctx.clientId,
+          clientName: ctx.clientName,
+          masterBundle: loaded.masterBundle,
+          confCalcsGrid: loaded.confCalcsGrid,
+          pipeCalcsGrid: loaded.pipeCalcsGrid,
+          dataChgAlertGrid: loaded.dataChgAlertGrid,
+          keyInfoGrid: loaded.keyInfoGrid,
+          crmListSeed: loaded.seedTabs.CRMList || [],
+          crmCompSeed: loaded.seedTabs.CRMComp || [],
+          crmMode: cleanMode,
+          jobsByRow: loaded.jobsByRow,
+        });
+        const rowsToWrite = [crmRes.meta, ...crmRes.flaggedRows].map((r) => ({ ...r, computed_at: computedAt }));
+        await replaceDomainDiscrepanciesRows_(supabase, ctx.clientId, "crm", cleanMode, rowsToWrite);
+        summaryStats[`crm_${cleanMode.toLowerCase()}`] = crmRes.meta.app_snapshot;
+      }
+    }
+
+    // Stamp client metadata state
+    const { data: clRow } = await supabase
+      .from("clients")
+      .select("metadata")
+      .eq("id", ctx.clientId)
+      .maybeSingle();
+    const prevMeta = clRow?.metadata && typeof clRow.metadata === "object" ? clRow.metadata : {};
+    const prev7a = prevMeta.phase7a_discrepancies_state && typeof prevMeta.phase7a_discrepancies_state === "object"
+      ? prevMeta.phase7a_discrepancies_state
+      : {};
+    await supabase
+      .from("clients")
+      .update({
+        metadata: {
+          ...prevMeta,
+          phase7a_discrepancies_state: {
+            ...prev7a,
+            lastComputedAt: computedAt,
+            domains: [...domainSet],
+            stats: { ...(prev7a.stats || {}), ...summaryStats },
+          },
+        },
+      })
+      .eq("id", ctx.clientId);
+
+    invalidateClientRelationalDiscrepanciesCache(ctx.clientName);
+    return { success: true, computedAt, clientName: ctx.clientName, stats: summaryStats };
+  });
+}
+
+/**
+ * Fast indexed loader for relational discrepancies (`~5ms` per domain read).
+ */
+export async function loadRelationalDiscrepancies(
+  ctxOrClientName,
+  { domain, crmMode = "", side = null, onlyFlagged = true, bypassCache = false } = {}
+) {
+  const ctx =
+    ctxOrClientName && typeof ctxOrClientName === "object" && ctxOrClientName.clientId
+      ? ctxOrClientName
+      : await resolveSupabaseSheetContext({ clientName: String(ctxOrClientName || "") });
+  if (!ctx?.clientId) throw new Error("Valid client context is required.");
+
+  const clientKey = String(ctx.clientName || "").trim().toLowerCase();
+  const cacheKey = `${clientKey}::${domain}::${crmMode}::${side || "*"}::${onlyFlagged ? "1" : "0"}`;
+  const lastEditMs = getLastClientEditTimestamp(clientKey);
+  const now = Date.now();
+  const cached = _discrepancyCache.get(cacheKey);
+  if (!bypassCache && cached && now < cached.expiresAt && (!lastEditMs || cached.cachedAtMs >= lastEditMs)) {
+    return cached.value;
+  }
+
+  const supabase = getSupabaseAdmin();
+  let query = supabase
+    .from("pulse_discrepancies")
+    .select("*")
+    .eq("client_id", ctx.clientId)
+    .eq("domain", domain)
+    .eq("crm_mode", crmMode || "")
+    .order("row_index", { ascending: true });
+
+  if (side) {
+    query = query.in("side", [side, "meta"]);
+  }
+  if (onlyFlagged && side !== "meta") {
+    query = query.or("is_flagged.eq.true,side.eq.meta");
+  }
+
+  const { data, error } = await query;
+  if (error) throw new Error(`Failed loading pulse_discrepancies: ${error.message}`);
+
+  let metaRow = null;
+  const rows = [];
+  for (const r of data || []) {
+    if (r.side === "meta") metaRow = r;
+    else if (!side || r.side === side) rows.push(r);
+  }
+
+  // Fallback self-heal if table is empty for this domain/crmMode yet
+  if (!metaRow) {
+    await computeAndPersistRelationalDiscrepancies(ctx, {
+      domains: [domain],
+      ...(domain === "crm" ? { crmModes: [crmMode || "Pipeline"] } : {}),
+    });
+    return loadRelationalDiscrepancies(ctx, { domain, crmMode, side, onlyFlagged, bypassCache: true });
+  }
+
+  const value = {
+    meta: metaRow,
+    rows,
+    computedAt: metaRow.computed_at || null,
+  };
+  _discrepancyCache.set(cacheKey, { value, cachedAtMs: now, expiresAt: now + DISCREPANCY_CACHE_TTL_MS });
+  return value;
+}
+
+export async function backfillRelationalDiscrepancies({ clientName = null, onlyActive = false } = {}) {
+  const schema = await checkPhase7aDiscrepanciesSchemaStatus({ forceRefresh: true });
+  if (!schema.schemaReady) {
+    throw new Error("Migration 0023 must be applied in Supabase SQL Editor before backfilling Phase 7A discrepancies.");
+  }
+
+  const supabase = getSupabaseAdmin();
+  let query = supabase.from("clients").select("id, client_name, status, metadata").order("client_name");
+  if (clientName) query = query.eq("client_name", clientName);
+  const { data: clients, error } = await query;
+  if (error) throw new Error(`Failed listing clients: ${error.message}`);
+
+  const targets = onlyActive && !clientName ? (clients || []).filter(isActiveClientRow) : (clients || []);
+  const results = await mapWithConcurrency(targets, 4, async (cl) => {
+    try {
+      const ctx = await resolveSupabaseSheetContext({ clientName: cl.client_name });
+      const res = await computeAndPersistRelationalDiscrepancies(ctx);
+      return { clientName: cl.client_name, success: true, stats: res.stats || {}, error: null };
+    } catch (err) {
+      return { clientName: cl.client_name, success: false, stats: {}, error: err.message };
+    }
+  });
+
+  return {
+    success: true,
+    checkedAt: new Date().toISOString(),
+    clientsProcessed: results.length,
+    succeededCount: results.filter((r) => r.success).length,
+    errorCount: results.filter((r) => !r.success).length,
+    results,
+  };
+}
+
+function diff2DGridsLocal_(tabName, gridA = [], gridB = [], maxDiffs = 6) {
+  const a = compactGrid2D(gridA);
+  const b = compactGrid2D(gridB);
+  const maxR = Math.max(a.length, b.length);
+  let mismatchCount = 0;
+  const diffs = [];
+  for (let r = 0; r < maxR; r++) {
+    const rA = a[r] || [];
+    const rB = b[r] || [];
+    const maxC = Math.max(rA.length, rB.length);
+    for (let c = 0; c < maxC; c++) {
+      const va = rA[c] ?? "";
+      const vb = rB[c] ?? "";
+      if (va === vb) continue;
+      if (typeof va === "number" && typeof vb === "number" && Math.abs(va - vb) <= 0.005) continue;
+      const sa = va === null || va === undefined ? "" : String(va).trim();
+      const sb = vb === null || vb === undefined ? "" : String(vb).trim();
+      if (sa === sb) continue;
+      mismatchCount++;
+      if (diffs.length < maxDiffs) {
+        diffs.push({
+          tab: tabName,
+          tabName,
+          cellKey: `R${r + 1}C${c + 1}`,
+          rowLabel: `Row ${r + 1}`,
+          colLabel: `Col ${c + 1}`,
+          sheetValue: sa === "" ? "(blank)" : sa.slice(0, 80),
+          supabaseValue: sb === "" ? "(blank)" : sb.slice(0, 80),
+        });
+      }
+    }
+  }
+  return { mismatchCount, diffs };
+}
+
+/**
+ * Verifies 100% parity between Phase 7A relational discrepancy evaluators +
+ * on-demand grid serializer and `masterFormulaEngine.js` across `InvComp`,
+ * `DirComp`, and `CRMComp` (in BOTH `"Pipeline"` and `"Confirmed"` CRM modes).
+ */
+export async function verifyRelationalDiscrepanciesParity({
+  clientName = null,
+  onlyActive = false,
+  onlyActiveOrShadow = false,
+} = {}) {
+  const supabase = getSupabaseAdmin();
+  if (!supabase) throw new Error("Supabase is not configured.");
+
+  const schema = await checkPhase7aDiscrepanciesSchemaStatus();
+  let query = supabase
+    .from("clients")
+    .select(
+      schema.modeColReady
+        ? "id, client_name, status, comparison_exec_mode, master_compute_mode, metadata"
+        : "id, client_name, status, master_compute_mode, metadata"
+    )
+    .order("client_name");
+  if (clientName) query = query.eq("client_name", clientName);
+  let { data: clients, error } = await query;
+  if (error && /comparison_exec_mode|42703/i.test(String(error.message || ""))) {
+    let fb = supabase
+      .from("clients")
+      .select("id, client_name, status, metadata")
+      .order("client_name");
+    if (clientName) fb = fb.eq("client_name", clientName);
+    ({ data: clients, error } = await fb);
+  }
+  if (error) throw new Error(`Failed loading clients: ${error.message}`);
+
+  const targetClients = (clients || []).filter((cl) => {
+    if (onlyActive && !clientName && !isActiveClientRow(cl)) return false;
+    const mode = String(cl.comparison_exec_mode || cl.metadata?.comparison_exec_mode || "grid_virtual").toLowerCase();
+    if (onlyActiveOrShadow && mode !== "shadow" && mode !== "relational") return false;
+    return true;
+  });
+
+  const { evaluateNativeMasterComparisonsInMemory } = await import("./nativeMasterComparisonService.js");
+
+  const results = await mapWithConcurrency(targetClients, 4, async (cl) => {
+    const mode = String(cl.comparison_exec_mode || cl.metadata?.comparison_exec_mode || "grid_virtual").toLowerCase();
+    try {
+      const ctx = await resolveSupabaseSheetContext({ clientName: cl.client_name });
+      const loaded = await loadDomainContextData_(ctx, new Set(["inv", "dir", "crm"]), "db");
+
+      const invRes = evaluateRelationalInvDomain({
+        clientId: ctx.clientId,
+        clientName: ctx.clientName,
+        masterBundle: loaded.masterBundle,
+        confCalcsGrid: loaded.confCalcsGrid,
+        keyInfoGrid: loaded.keyInfoGrid,
+        invAppListSeed: loaded.seedTabs.InvAppList || [],
+        invDashListSeed: loaded.seedTabs.InvDashList || [],
+        invCompSeed: loaded.seedTabs.InvComp || [],
+        confirmedJobsByRow: loaded.confirmedJobsByRow,
+      });
+      const dirRes = evaluateRelationalDirDomain({
+        clientId: ctx.clientId,
+        clientName: ctx.clientName,
+        masterBundle: loaded.masterBundle,
+        confCalcsGrid: loaded.confCalcsGrid,
+        outgoingsGrid: loaded.outgoingsGrid,
+        outgNotesGrid: loaded.outgNotesGrid,
+        keyInfoGrid: loaded.keyInfoGrid,
+        jnlAppListSeed: loaded.seedTabs.JnlAppList || [],
+        dirDashListSeed: loaded.seedTabs.DirDashList || [],
+        dirCompSeed: loaded.seedTabs.DirComp || [],
+        confirmedJobsByRow: loaded.confirmedJobsByRow,
+      });
+      const crmPipeRes = evaluateRelationalCrmDomain({
+        clientId: ctx.clientId,
+        clientName: ctx.clientName,
+        masterBundle: loaded.masterBundle,
+        confCalcsGrid: loaded.confCalcsGrid,
+        pipeCalcsGrid: loaded.pipeCalcsGrid,
+        dataChgAlertGrid: loaded.dataChgAlertGrid,
+        keyInfoGrid: loaded.keyInfoGrid,
+        crmListSeed: loaded.seedTabs.CRMList || [],
+        crmCompSeed: loaded.seedTabs.CRMComp || [],
+        crmMode: "Pipeline",
+        jobsByRow: loaded.jobsByRow,
+      });
+      const crmConfRes = evaluateRelationalCrmDomain({
+        clientId: ctx.clientId,
+        clientName: ctx.clientName,
+        masterBundle: loaded.masterBundle,
+        confCalcsGrid: loaded.confCalcsGrid,
+        pipeCalcsGrid: loaded.pipeCalcsGrid,
+        dataChgAlertGrid: loaded.dataChgAlertGrid,
+        keyInfoGrid: loaded.keyInfoGrid,
+        crmListSeed: loaded.seedTabs.CRMList || [],
+        crmCompSeed: loaded.seedTabs.CRMComp || [],
+        crmMode: "Confirmed",
+        jobsByRow: loaded.jobsByRow,
+      });
+
+      const [refPipe, refConf] = await Promise.all([
+        evaluateNativeMasterComparisonsInMemory(ctx, {
+          source: "db",
+          domains: ["inv", "dir", "crm"],
+          requestedCrmMode: "Pipeline",
+        }),
+        evaluateNativeMasterComparisonsInMemory(ctx, {
+          source: "db",
+          domains: ["crm"],
+          requestedCrmMode: "Confirmed",
+        }),
+      ]);
+
+      const relInvApp = serializeInvTab_(invRes, "InvAppList", loaded.seedTabs);
+      const relInvDash = serializeInvTab_(invRes, "InvDashList", loaded.seedTabs);
+      const relInvComp = serializeInvTab_(invRes, "InvComp", loaded.seedTabs);
+      const relJnlApp = serializeDirTab_(dirRes, "JnlAppList", loaded.seedTabs);
+      const relDirDash = serializeDirTab_(dirRes, "DirDashList", loaded.seedTabs);
+      const relDirComp = serializeDirTab_(dirRes, "DirComp", loaded.seedTabs);
+      const relCrmList = serializeCrmTab_(crmPipeRes, "CRMList", loaded.seedTabs);
+      const relCrmPipeComp = serializeCrmTab_(crmPipeRes, "CRMComp", loaded.seedTabs);
+      const relCrmConfComp = serializeCrmTab_(crmConfRes, "CRMComp", loaded.seedTabs);
+
+      const gridPairs = [
+        ["InvAppList", refPipe.grids.InvAppList, relInvApp],
+        ["InvDashList", refPipe.grids.InvDashList, relInvDash],
+        ["InvComp", refPipe.grids.InvComp, relInvComp],
+        ["JnlAppList", refPipe.grids.JnlAppList, relJnlApp],
+        ["DirDashList", refPipe.grids.DirDashList, relDirDash],
+        ["DirComp", refPipe.grids.DirComp, relDirComp],
+        ["CRMList", refPipe.grids.CRMList, relCrmList],
+        ["CRMComp(Pipeline)", refPipe.grids.CRMComp, relCrmPipeComp],
+        ["CRMComp(Confirmed)", refConf.grids.CRMComp, relCrmConfComp],
+      ];
+
+      let totalMismatchCount = 0;
+      const sampleMismatches = [];
+      for (const [tabLabel, refG, relG] of gridPairs) {
+        const { mismatchCount, diffs } = diff2DGridsLocal_(tabLabel, refG, relG, 4);
+        totalMismatchCount += mismatchCount;
+        if (sampleMismatches.length < 10) sampleMismatches.push(...diffs);
+      }
+
+      // Check persisted pulse_discrepancies table if schema is ready and mode is shadow/relational
+      if (schema.schemaReady && (mode === "shadow" || mode === "relational")) {
+        const [dbInv, dbDir, dbCrmPipe, dbCrmConf] = await Promise.all([
+          loadRelationalDiscrepancies(ctx, { domain: "inv", crmMode: "", onlyFlagged: true, bypassCache: true }),
+          loadRelationalDiscrepancies(ctx, { domain: "dir", crmMode: "", onlyFlagged: true, bypassCache: true }),
+          loadRelationalDiscrepancies(ctx, { domain: "crm", crmMode: "Pipeline", onlyFlagged: true, bypassCache: true }),
+          loadRelationalDiscrepancies(ctx, { domain: "crm", crmMode: "Confirmed", onlyFlagged: true, bypassCache: true }),
+        ]);
+        const pairs = [
+          ["db_inv", invRes.meta.app_snapshot, dbInv.meta?.app_snapshot, invRes.flaggedRows.length, dbInv.rows.length],
+          ["db_dir", dirRes.meta.app_snapshot, dbDir.meta?.app_snapshot, dirRes.flaggedRows.length, dbDir.rows.length],
+          ["db_crm_pipeline", crmPipeRes.meta.app_snapshot, dbCrmPipe.meta?.app_snapshot, crmPipeRes.flaggedRows.length, dbCrmPipe.rows.length],
+          ["db_crm_confirmed", crmConfRes.meta.app_snapshot, dbCrmConf.meta?.app_snapshot, crmConfRes.flaggedRows.length, dbCrmConf.rows.length],
+        ];
+        for (const [lbl, expMeta, actMeta, expCnt, actCnt] of pairs) {
+          if (expCnt !== actCnt || Number(expMeta?.invDiscrepancyCount ?? expMeta?.dirDiscrepancyCount ?? expMeta?.crmDiscrepancyCount ?? 0) !== Number(actMeta?.invDiscrepancyCount ?? actMeta?.dirDiscrepancyCount ?? actMeta?.crmDiscrepancyCount ?? 0)) {
+            totalMismatchCount++;
+            if (sampleMismatches.length < 10) {
+              sampleMismatches.push({
+                tab: lbl,
+                rowLabel: "Persisted count",
+                colLabel: "Rows",
+                sheetValue: String(expCnt),
+                supabaseValue: String(actCnt),
+              });
+            }
+          }
+        }
+      }
+
+      return {
+        clientName: cl.client_name,
+        comparisonExecMode: mode,
+        invDiscrepancyCount: invRes.meta.app_snapshot.invDiscrepancyCount,
+        dirDiscrepancyCount: dirRes.meta.app_snapshot.dirDiscrepancyCount,
+        crmPipelineDiscrepancyCount: crmPipeRes.meta.app_snapshot.crmDiscrepancyCount,
+        crmConfirmedDiscrepancyCount: crmConfRes.meta.app_snapshot.crmDiscrepancyCount,
+        totalMismatchCount,
+        matched: totalMismatchCount === 0,
+        sampleMismatches: sampleMismatches.slice(0, 10),
+        error: null,
+      };
+    } catch (err) {
+      return {
+        clientName: cl.client_name,
+        comparisonExecMode: mode,
+        totalMismatchCount: 0,
+        matched: false,
+        sampleMismatches: [],
+        error: err.message,
+      };
+    }
+  });
+
+  return {
+    success: true,
+    checkedAt: new Date().toISOString(),
+    schemaReady: schema.schemaReady,
+    clientsChecked: results.length,
+    matchedClientsCount: results.filter((r) => !r.error && r.matched).length,
+    mismatchClientsCount: results.filter((r) => !r.error && !r.matched).length,
+    errorClientsCount: results.filter((r) => Boolean(r.error)).length,
+    results,
+  };
+}
+
+export async function setClientComparisonExecMode(clientName, mode) {
+  if (!VALID_COMPARISON_EXEC_MODES.includes(mode)) {
+    throw new Error(`Invalid comparison_exec_mode "${mode}". Expected one of ${VALID_COMPARISON_EXEC_MODES.join(", ")}.`);
+  }
+
+  const schema = await checkPhase7aDiscrepanciesSchemaStatus({ forceRefresh: true });
+  if (!schema.schemaReady) {
+    throw new Error("Migration 0023 must be applied in Supabase SQL Editor before enabling Phase 7A comparison_exec_mode.");
+  }
+
+  const supabase = getSupabaseAdmin();
+  const { data: cl, error: clErr } = await supabase
+    .from("clients")
+    .select("id, client_name, master_compute_mode, metadata")
+    .eq("client_name", clientName)
+    .maybeSingle();
+  if (clErr || !cl) throw new Error(`Client "${clientName}" not found.`);
+
+  if (mode === "relational") {
+    const mComp = String(cl.master_compute_mode || cl.metadata?.master_compute_mode || "grid_gas").toLowerCase();
+    if (mComp !== "native") {
+      throw new Error(`Client "${cl.client_name}" must have master_compute_mode = 'native' before switching Phase 7A to 'relational'.`);
+    }
+    const ctx = await resolveSupabaseSheetContext({ clientName: cl.client_name });
+    await computeAndPersistRelationalDiscrepancies(ctx);
+    const parity = await verifyRelationalDiscrepanciesParity({ clientName: cl.client_name });
+    const rec = parity.results?.[0];
+    if (!rec || rec.error || !rec.matched) {
+      throw new Error(
+        `Phase 7A parity gate failed for ${cl.client_name}: ${rec?.error || JSON.stringify(rec?.sampleMismatches || [])}`
+      );
+    }
+  } else if (mode === "shadow") {
+    const ctx = await resolveSupabaseSheetContext({ clientName: cl.client_name });
+    await computeAndPersistRelationalDiscrepancies(ctx);
+  }
+
+  const prevMeta = cl.metadata && typeof cl.metadata === "object" ? cl.metadata : {};
+  const { error: updErr } = await supabase
+    .from("clients")
+    .update({
+      comparison_exec_mode: mode,
+      metadata: {
+        ...prevMeta,
+        comparison_exec_mode: mode,
+      },
+    })
+    .eq("id", cl.id);
+  if (updErr) throw new Error(`Failed updating comparison_exec_mode: ${updErr.message}`);
+
+  invalidateSheetContextCache();
+  invalidateClientRelationalDiscrepanciesCache(cl.client_name);
+  return { success: true, clientName: cl.client_name, comparisonExecMode: mode };
+}
+
+/**
+ * Deletes the 8 legacy Inv/Dir/CRM 2D JSONB rows from `pulse_master_comparisons`
+ * ONLY for clients already switched to `comparison_exec_mode = 'relational'`,
+ * leaving `pl_comp`, `time_comp`, and `master_outgoings` untouched.
+ */
+export async function pruneLegacyComparisonGridBlobs(clientNameOrOpts = null) {
+  const isOpts = clientNameOrOpts && typeof clientNameOrOpts === "object";
+  const clientName = isOpts
+    ? (clientNameOrOpts.allClients ? null : clientNameOrOpts.clientName || null)
+    : clientNameOrOpts;
+  const dryRun = isOpts ? Boolean(clientNameOrOpts.dryRun) : false;
+
+  const schema = await checkPhase7aDiscrepanciesSchemaStatus();
+  if (!schema.schemaReady) {
+    throw new Error("Migration 0023 must be applied before pruning legacy comparison blobs.");
+  }
+
+  const supabase = getSupabaseAdmin();
+  let query = supabase
+    .from("clients")
+    .select("id, client_name, comparison_exec_mode")
+    .order("client_name");
+  if (clientName) query = query.eq("client_name", clientName);
+  const { data: clients, error } = await query;
+  if (error) throw new Error(`Failed listing clients: ${error.message}`);
+
+  const eligible = (clients || []).filter(
+    (c) => String(c.comparison_exec_mode || "").toLowerCase() === "relational"
+  );
+  if (clientName && eligible.length === 0) {
+    throw new Error(`Client "${clientName}" must be in comparison_exec_mode = 'relational' before pruning legacy comparison blobs.`);
+  }
+
+  let eligibleCount = 0;
+  let deletedRowsTotal = 0;
+  const prunedClients = [];
+  for (const cl of eligible) {
+    if (dryRun) {
+      const { count, error: cntErr } = await supabase
+        .from("pulse_master_comparisons")
+        .select("id", { count: "exact", head: true })
+        .eq("client_id", cl.id)
+        .in("comparison_type", PHASE7A_REPLACED_COMP_TYPES);
+      if (cntErr) throw new Error(`Failed counting legacy blobs for ${cl.client_name}: ${cntErr.message}`);
+      const c = count || 0;
+      eligibleCount += c;
+      prunedClients.push({ clientName: cl.client_name, eligibleRows: c, deletedRows: 0 });
+    } else {
+      const { data: deleted, error: delErr } = await supabase
+        .from("pulse_master_comparisons")
+        .delete()
+        .eq("client_id", cl.id)
+        .in("comparison_type", PHASE7A_REPLACED_COMP_TYPES)
+        .select("comparison_type");
+      if (delErr) throw new Error(`Failed pruning ${cl.client_name}: ${delErr.message}`);
+      const count = (deleted || []).length;
+      deletedRowsTotal += count;
+      eligibleCount += count;
+      prunedClients.push({ clientName: cl.client_name, deletedRows: count });
+    }
+  }
+
+  return {
+    success: true,
+    dryRun,
+    clientsPruned: dryRun ? 0 : prunedClients.length,
+    eligibleCount,
+    prunedCount: deletedRowsTotal,
+    deletedRowsTotal,
+    prunedClients,
+  };
+}

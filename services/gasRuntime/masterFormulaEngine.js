@@ -272,7 +272,7 @@ export function setCell(grid, r0, c0, val) {
   grid[r0][c0] = val === null || val === undefined ? "" : val;
 }
 
-function buildSafeCommaOrRegex_(rawStr) {
+export function buildSafeCommaOrRegex_(rawStr) {
   const parts = String(rawStr || "")
     .split(",")
     .map((s) => s.trim())
@@ -728,12 +728,12 @@ export function evaluateInvDashList(grids) {
   compactGridInPlace(invDashList);
 }
 
-function getTrackerStartSerial_(keyInfo) {
+export function getTrackerStartSerial_(keyInfo) {
   const raw = getCell(keyInfo, 1, 1); // KeyInfo!B2
   return toSerialOrNull(raw);
 }
 
-function matchesExpenseCategoryEntry_(rawAcct, categoryEntry) {
+export function matchesExpenseCategoryEntry_(rawAcct, categoryEntry) {
   const acct = String(rawAcct || "").trim().toLowerCase();
   const entry = String(categoryEntry || "").trim().toLowerCase();
   if (!acct || !entry) return false;
@@ -749,7 +749,7 @@ function matchesExpenseCategoryEntry_(rawAcct, categoryEntry) {
   return false;
 }
 
-function getExpenseCategoryConfig_(keyInfo) {
+export function getExpenseCategoryConfig_(keyInfo) {
   const revFocus = String(getCell(keyInfo, 14, 1) || "Revenue").trim(); // KeyInfo!B15
   const rawDcMode = String(getCell(keyInfo, 7, 3) || "Contractors").trim(); // KeyInfo!D8
   const directCostsMode =
@@ -773,7 +773,7 @@ function getExpenseCategoryConfig_(keyInfo) {
   };
 }
 
-function classifyExpenseCategory_(accountName, cfg) {
+export function classifyExpenseCategory_(accountName, cfg) {
   if (!cfg || cfg.directCostsMode !== "Pass-through") return "contractor";
   if (cfg.passThroughList.some((entry) => matchesExpenseCategoryEntry_(accountName, entry))) {
     return "passthrough";

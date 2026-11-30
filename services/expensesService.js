@@ -30,6 +30,12 @@ import {
   buildRelationalSheetRowData,
   resolveAuthoritativeInputAnchor,
 } from "./relationalInputsService.js";
+import {
+  saveExpenseMetadataDirect,
+  toggleExpenseDeliveryDirect,
+  saveExpenseAmountDirect,
+  saveExpenseBatchDirect,
+} from "./relationalWorkspaceService.js";
 
 export function colIdxToLetter(colIdx) {
   let temp = colIdx + 1;
@@ -399,6 +405,29 @@ export async function saveExpenseMetadata({
   _skipFormulaRecompute = false,
 }) {
   if (!clientSheetId) throw new Error("Client identifier is required.");
+
+  const directRes = await saveExpenseMetadataDirect({
+    clientName,
+    clientSheetId,
+    sheetRow,
+    outgoingItemUuid,
+    category,
+    vat,
+    deliveryPct,
+  });
+  if (directRes?.handled) {
+    await invalidateExpensesCaches(clientSheetId);
+    waitUntil(
+      logPmaActivity({
+        userEmail: userEmail || "system",
+        action: "UPDATE_EXPENSE_ROW",
+        clientName,
+        details: `Updated expense entry "${directRes.cleanCategory}" (VAT: ${directRes.cleanVat}, Del: ${directRes.cleanDelPct})`,
+      }).catch(() => { })
+    );
+    return { success: true, sheetRow: directRes.sheetRow };
+  }
+
   const anchor = await resolveAuthoritativeInputAnchor({
     spreadsheetId: clientSheetId,
     clientName,
@@ -467,6 +496,28 @@ export async function toggleExpenseDelivery({
   userEmail,
 }) {
   if (!clientSheetId) throw new Error("Client identifier is required.");
+
+  const directRes = await toggleExpenseDeliveryDirect({
+    clientName,
+    clientSheetId,
+    sheetRow,
+    outgoingItemUuid,
+    targetDelivery,
+  });
+  if (directRes?.handled) {
+    const isDel = directRes.deliveryPct === "100%";
+    await invalidateExpensesCaches(clientSheetId);
+    waitUntil(
+      logPmaActivity({
+        userEmail: userEmail || "system",
+        action: "MOVE_EXPENSE_CATEGORY",
+        clientName,
+        details: `Moved expense entry to ${isDel ? "Delivery" : "Non-delivery"} (${directRes.deliveryPct})`,
+      }).catch(() => { })
+    );
+    return { success: true, sheetRow: directRes.sheetRow, deliveryPct: directRes.deliveryPct };
+  }
+
   const anchor = await resolveAuthoritativeInputAnchor({
     spreadsheetId: clientSheetId,
     clientName,
@@ -573,6 +624,34 @@ export async function saveExpenseAmount({
     if (reconciledColLetters.has(c)) {
       throw new Error("Cannot modify expenses for a reconciled month.");
     }
+  }
+
+  const directRes = await saveExpenseAmountDirect({
+    clientName,
+    clientSheetId,
+    sheetRow: rowNum,
+    outgoingItemUuid,
+    monthlyAmounts,
+    cellNotes,
+    reconciledColLetters,
+  });
+  if (directRes?.handled) {
+    if (directRes.updated > 0 || (cellNotes && Object.keys(cellNotes).length > 0)) {
+      await invalidateExpensesCaches(clientSheetId);
+      waitUntil(
+        logPmaActivity({
+          userEmail: userEmail || "system",
+          action: "UPDATE_EXPENSE_AMOUNTS",
+          clientName,
+          details: `Updated ${directRes.updated} monthly expense amount(s)`,
+        }).catch(() => { })
+      );
+    }
+    return {
+      success: true,
+      ...(directRes.sheetRow ? { sheetRow: directRes.sheetRow } : {}),
+      updated: directRes.updated,
+    };
   }
 
   const dataUpdates = [];
@@ -696,6 +775,41 @@ export async function saveExpenseBatch({
   (currentData?.expenses || []).forEach((exp) => {
     if (exp.isSystemRow) systemRowSet.add(exp.sheetRow);
   });
+
+  const filteredBatchUpdates = (updates || []).filter((up) => !systemRowSet.has(parseInt(up?.sheetRow, 10)));
+  const filteredBatchNotes = (cellNotes || []).filter((cn) => !systemRowSet.has(parseInt(cn?.sheetRow, 10)));
+  const directBatchRes = await saveExpenseBatchDirect({
+    clientName,
+    clientSheetId,
+    updates: filteredBatchUpdates,
+    cellNotes: filteredBatchNotes,
+    reconciledColLetters,
+  });
+  if (directBatchRes?.handled) {
+    if (directBatchRes.savedValuesCount > 0 || directBatchRes.savedNotesCount > 0) {
+      await invalidateExpensesCaches(clientSheetId);
+      const summary = [];
+      if (directBatchRes.savedValuesCount > 0) {
+        summary.push(`${directBatchRes.savedValuesCount} amount${directBatchRes.savedValuesCount > 1 ? "s" : ""}`);
+      }
+      if (directBatchRes.savedNotesCount > 0) {
+        summary.push(`${directBatchRes.savedNotesCount} note${directBatchRes.savedNotesCount > 1 ? "s" : ""}`);
+      }
+      waitUntil(
+        logPmaActivity({
+          userEmail: userEmail || "system",
+          action: "UPDATE_EXPENSE_AMOUNTS",
+          clientName,
+          details: `Batch updated ${summary.join(" and ")} in expenses`,
+        }).catch(() => { })
+      );
+    }
+    return {
+      success: true,
+      savedValuesCount: directBatchRes.savedValuesCount,
+      savedNotesCount: directBatchRes.savedNotesCount,
+    };
+  }
 
   // Deduplicate by cell coordinate (last update wins)
   const dedupedValues = new Map();

@@ -56,6 +56,19 @@ import {
   reconstructRelationalTabFromBundle,
   buildRelationalSheetRowData,
 } from "./relationalInputsService.js";
+import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
+import {
+  createOutgoingsVendorDirect,
+  updateOutgoingsVendorDirect,
+  setMakingUpCosZeroDirect,
+  setMakingUpCosTargetDirect,
+  markPipelineCopiedDirect,
+  updateJobFieldDirect,
+  updateJobFieldsDirect,
+  addNewJobDirect,
+  updateInvoiceSlotDirect,
+  updateExpenseSlotDirect,
+} from "./relationalWorkspaceService.js";
 import { recomputeClientComparisonsInSupabase } from "./masterSyncEngine.js";
 import { memoryCache, get2TierCache, set2TierCache, resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
 import { resolveAssignedAlertsInMemoryAndCache, reopenUnassignedInvoiceAlertsInMemory } from "./alertState.js";
@@ -733,8 +746,61 @@ export async function handleGetOutgoingsInbox(req, res, sheets) {
       return { success: true, inbox, directCostsMode };
     };
 
-    // Fast Path: Supabase-native master compute mode skips GAS switch writes and fetches DirComp + KeyInfo in parallel
+    // Fast Path: Supabase-native master compute / Phase 7A relational discrepancies
     const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: sheetIdClean }).catch(() => null);
+    if (sbCtx?.clientId && sbCtx.masterMode === "supabase" && sbCtx.comparisonExecMode === "relational") {
+      try {
+        const supabase = getSupabaseAdmin();
+        if (supabase) {
+          const [cfgRes, dirDisc] = await Promise.all([
+            supabase
+              .from("pulse_master_sync_configs")
+              .select("data_chg_alert_grid, master_key_info_grid")
+              .eq("client_id", sbCtx.clientId)
+              .maybeSingle(),
+            loadRelationalDiscrepancies(sbCtx, { domain: "dir", side: "app_vs_pulse", onlyFlagged: true }),
+          ]);
+
+          const cachedLockRow = cfgRes?.data?.data_chg_alert_grid?.[3]?.slice(1, 9) || [];
+          const allLocks = await checkAllGASLocks(sheets, sheetIdClean, [cachedLockRow]);
+          if (allLocks.expense.locked) {
+            return res.status(200).json({ success: true, inbox: [], locked: true, lockMessage: "Expense automation is currently running - try again in a moment" });
+          }
+
+          const keyInfoGrid = cfgRes?.data?.master_key_info_grid;
+          if (Array.isArray(keyInfoGrid) && keyInfoGrid.length > 0) {
+            const revFocus = String(keyInfoGrid[14]?.[1] || "Revenue").trim();
+            const rawDcMode = String(keyInfoGrid[7]?.[3] || "Contractors").trim();
+            const directCostsMode = revFocus.toLowerCase() === "income" ? "Pass-through" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors");
+            const contractorsList = keyInfoGrid.slice(3, 22).map(r => String(r?.[45] || "").trim()).filter(Boolean);
+            const passThroughList = keyInfoGrid.slice(23, 40).map(r => String(r?.[45] || "").trim()).filter(Boolean);
+            const inbox = [];
+            for (const dRow of dirDisc?.rows || []) {
+              if (!dRow?.discrepancy_flags?.missing) continue;
+              const snap = dRow.app_snapshot || {};
+              const appId = String(snap.txId || dRow.entity_key || "").trim();
+              if (!appId) continue;
+              const date = snap.recDate !== undefined && snap.recDate !== null && String(snap.recDate).trim() !== "" ? toSheetDateFormat(snap.recDate) : "";
+              const description = String(snap.desc || "").trim();
+              const amount = parseFloat(String(snap.net || "0").replace(/,/g, "")) || 0;
+              const reference = String(snap.ref || "").trim();
+              const accountName = String(snap.account || "").trim();
+              const status = String(snap.status || "").trim();
+              const datePaid = snap.paidDate !== undefined && snap.paidDate !== null && String(snap.paidDate).trim() !== "" ? toSheetDateFormat(snap.paidDate) : "";
+              const vatAmount = parseFloat(String(snap.vat || "0").replace(/[£$€,]/g, "")) || 0;
+              const contactName = String(snap.contactName || "").trim();
+              const { flagType, expenseCategoryType } = classifyExpenseCategory(accountName, contractorsList, passThroughList, directCostsMode);
+              inbox.push({ appId, amount, date, description, reference, accountName, status, datePaid, vatAmount, contactName, expenseCategoryType, flagType });
+            }
+            const payload = { success: true, inbox, directCostsMode };
+            await set2TierCache(cacheKey, payload, 60);
+            return res.status(200).json(payload);
+          }
+        }
+      } catch (relOutgoingsErr) {
+        console.warn(`handleGetOutgoingsInbox Phase7A fast-path fallback (${sbCtx.clientName}):`, relOutgoingsErr?.message);
+      }
+    }
     if (sbCtx?.clientId && sbCtx.masterMode === "supabase" && sbCtx.masterComputeMode === "native") {
       try {
         const supabase = getSupabaseAdmin();
@@ -862,8 +928,86 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
       };
     };
 
-    // Fast Path: Supabase-native master compute mode skips GAS switch writes and loads only InvComp + accounting_invoices
+    // Fast Path: Supabase-native master compute / Phase 7A relational discrepancies
     const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: sheetIdClean }).catch(() => null);
+    if (sbCtx?.clientId && sbCtx.masterMode === "supabase" && sbCtx.comparisonExecMode === "relational") {
+      try {
+        const supabase = getSupabaseAdmin();
+        if (supabase) {
+          const [cfgRes, invDisc, dbInvRes] = await Promise.all([
+            supabase
+              .from("pulse_master_sync_configs")
+              .select("data_chg_alert_grid, inv_app_list_meta")
+              .eq("client_id", sbCtx.clientId)
+              .maybeSingle(),
+            loadRelationalDiscrepancies(sbCtx, { domain: "inv", side: "app_vs_pulse", onlyFlagged: true }),
+            supabase
+              .from("accounting_invoices")
+              .select("invoice_number, currency_code, currency_rate, recharged_amount, line_items")
+              .eq("client_id", sbCtx.clientId)
+              .eq("record_kind", "invoice"),
+          ]);
+
+          const cachedLockRow = cfgRes?.data?.data_chg_alert_grid?.[3]?.slice(1, 9) || [];
+          const allLocks = await checkAllGASLocks(sheets, sheetIdClean, [cachedLockRow]);
+          if (allLocks.invoice.locked) {
+            return res.status(200).json({ success: true, inbox: [], locked: true, lockMessage: "Invoice automation is currently running - try again in a moment" });
+          }
+
+          if (!dbInvRes?.error) {
+            const dbInvRows = dbInvRes.data || [];
+            const invFormatRule = String(cfgRes?.data?.inv_app_list_meta?.headerRows?.[0]?.[5] || "").trim();
+            const exactInvMap = new Map();
+            for (const dbRow of dbInvRows) {
+              const rawNo = String(dbRow?.invoice_number ?? "").replace(/^'/, "").trim().toLowerCase();
+              if (!rawNo) continue;
+              if (!exactInvMap.has(rawNo)) exactInvMap.set(rawNo, dbRow);
+              const noHash = rawNo.replace(/^#/, "");
+              if (noHash && !exactInvMap.has(noHash)) exactInvMap.set(noHash, dbRow);
+            }
+            const lookupNativeMeta = (invoiceNo) => {
+              const clean = String(invoiceNo || "").trim().toLowerCase().replace(/^#/, "");
+              const matched = exactInvMap.get(clean) || matchInvoiceRowByNumberAndRule(dbInvRows, invFormatRule, invoiceNo);
+              if (!matched) return null;
+              const detail = normalizeAccountingInvoiceDbRow(matched);
+              return detail ? { rechargedAmountGbp: detail.rechargedAmountGbp || 0, lineItems: detail.lineItems || [] } : null;
+            };
+
+            const inbox = [];
+            for (const dRow of invDisc?.rows || []) {
+              if (!dRow?.discrepancy_flags?.missing) continue;
+              const snap = dRow.app_snapshot || {};
+              const invoiceNo = String(snap.invNo || dRow.entity_key || "").trim();
+              if (!invoiceNo) continue;
+              const client = String(snap.client || "").trim();
+              const job = String(snap.job || "").trim();
+              const invoiceAmt = parseFloat(String(snap.gross || "0").replace(/,/g, "")) || 0;
+              const totalExclVAT = parseFloat(String(snap.net || "0").replace(/,/g, "")) || 0;
+              const vatIncluded = parseFloat(String(snap.vat || "0").replace(/,/g, "")) || 0;
+              const sentDate = fmtDate(snap.sentDate);
+              const dueDate = fmtDate(snap.dueDate);
+              const fullyPaidOn = fmtDate(snap.paidDate);
+              const status = String(snap.status || "").trim();
+              const currency = String(snap.type || "").trim() || "GBP";
+              const meta = lookupNativeMeta(invoiceNo);
+              inbox.push({
+                invoiceNo, client, job, currency, sentDate, dueDate, fullyPaidOn, status,
+                amount: totalExclVAT !== 0 ? totalExclVAT : invoiceAmt,
+                grossAmount: invoiceAmt, vatAmount: vatIncluded,
+                isMissing: true,
+                detectedRechargedAmount: meta?.rechargedAmountGbp || 0,
+                lineItems: meta?.lineItems || [],
+              });
+            }
+            const payload = { success: true, inbox };
+            await set2TierCache(cacheKey, payload, 60);
+            return res.status(200).json(payload);
+          }
+        }
+      } catch (relInboxErr) {
+        console.warn(`handleGetInvoicesInbox Phase7A fast-path fallback (${sbCtx.clientName}):`, relInboxErr?.message);
+      }
+    }
     if (sbCtx?.clientId && sbCtx.masterMode === "supabase" && sbCtx.masterComputeMode === "native") {
       try {
         const supabase = getSupabaseAdmin();
@@ -1197,6 +1341,46 @@ export async function handleCreateOutgoingsVendor(req, res, sheets) {
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
     const cleanVendorName = String(vendorName || "").trim();
+
+    const directVendorRes = await createOutgoingsVendorDirect({
+      clientSheetId: sheetIdClean,
+      clientName: req.body.clientName || "",
+      vendorName: cleanVendorName,
+      vatFlag,
+      invTiming,
+      payTiming,
+      deliveryPct,
+    });
+    if (directVendorRes?.handled) {
+      if (directVendorRes.alreadyExisted) {
+        return res.status(200).json({
+          success: true,
+          sheetRow: directVendorRes.sheetRow,
+          vendor: directVendorRes.vendor,
+          alreadyExisted: true,
+        });
+      }
+      const cleanMasterId = masterSheetId ? (extractSheetIdFromUrl(masterSheetId) || masterSheetId) : null;
+      await invalidatePmaClientCache(sheetIdClean, cleanMasterId, ["outgoings"]).catch(e => console.warn("Cache invalidate failed:", e.message));
+      logPmaActivity(sheets, {
+        automationCommanderSheetId: req.body.automationCommanderSheetId,
+        clientName: directVendorRes.tenantClient,
+        category: "EXPENSES",
+        action: "Vendor Created",
+        summary: `Created new contractor/vendor '${cleanVendorName}' for ${directVendorRes.tenantClient || "Client"} (Row ${directVendorRes.sheetRow})`,
+        details: {
+          vendorName: cleanVendorName,
+          vatFlag: vatFlag || "Yes",
+          invTiming: invTiming || "Next",
+          payTiming: payTiming || "Next",
+          deliveryPct: directVendorRes.vendor.deliveryPct,
+          row: directVendorRes.sheetRow,
+          clientName: directVendorRes.tenantClient,
+        },
+      }).catch(e => console.error("PMA log failed:", e));
+      return res.status(200).json({ success: true, sheetRow: directVendorRes.sheetRow, vendor: directVendorRes.vendor });
+    }
+
     const checkResp = await sheets.spreadsheets.values.get({
       spreadsheetId: sheetIdClean,
       range: "Outgoings!A13:E110",
@@ -1321,6 +1505,39 @@ export async function handleUpdateOutgoingsVendor(req, res, sheets) {
 
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const directVendorUpd = await updateOutgoingsVendorDirect({
+      clientSheetId: sheetIdClean,
+      clientName: req.body?.clientName || "",
+      sheetRow: rowNum,
+      outgoingItemUuid,
+      vendorName,
+      vatFlag,
+      invTiming,
+      payTiming,
+      deliveryPct,
+    });
+    if (directVendorUpd?.handled) {
+      const cleanMasterId = masterSheetId ? (extractSheetIdFromUrl(masterSheetId) || masterSheetId) : null;
+      await invalidatePmaClientCache(sheetIdClean, cleanMasterId, ["outgoings"]).catch(e => console.warn("Cache invalidate failed:", e.message));
+      logPmaActivity(sheets, {
+        automationCommanderSheetId: req.body.automationCommanderSheetId,
+        clientName: directVendorUpd.tenantClient,
+        category: "EXPENSES",
+        action: "Vendor Updated",
+        summary: `Updated contractor '${directVendorUpd.vendor.name}' in Outgoings (Row ${directVendorUpd.sheetRow})`,
+        details: {
+          vendorName: directVendorUpd.vendor.name,
+          vatFlag: directVendorUpd.vendor.vatFlag,
+          invTiming: directVendorUpd.vendor.invTiming,
+          payTiming: directVendorUpd.vendor.payTiming,
+          deliveryPct: directVendorUpd.vendor.deliveryPct,
+          row: directVendorUpd.sheetRow,
+          clientName: directVendorUpd.tenantClient,
+        },
+      }).catch(e => console.error("PMA log failed:", e));
+      return res.status(200).json({ success: true, sheetRow: directVendorUpd.sheetRow, vendor: directVendorUpd.vendor });
+    }
+
     const cleanVendorName = String(vendorName || "").trim();
     if (!cleanVendorName) {
       return res.status(400).json({ success: false, error: "Contractor name cannot be blank" });
@@ -3020,6 +3237,60 @@ export async function handleUpdateJobField(req, res, sheets) {
       }
     }
 
+    // Fast direct relational update for simple non-formula scalar job fields (Phase 7B)
+    const directFieldRes = await updateJobFieldDirect({
+      clientSheetId: sheetIdClean,
+      clientName: req.body.clientName || "",
+      tabName,
+      targetCol,
+      targetRow,
+      jobUuid,
+      safeValue,
+    });
+    if (directFieldRes?.handled) {
+      const FIELD_NAMES = {
+        A: "Client",
+        B: "Job Name",
+        C: "Project Code",
+        D: "Date Confirmed",
+        E: "Lead Source",
+        AI: "VAT",
+        AK: "Product Line",
+        AN: "Likelihood",
+        DD: "Copied to Confirmed",
+      };
+      const resolvedFieldName = fieldName || FIELD_NAMES[targetCol] || `Field ${targetCol}`;
+      const resolvedClient = directFieldRes.resolvedClient || req.body.clientName || "";
+      const resolvedEndClient = targetCol === "A" && value ? value : (endClientName || directFieldRes.resolvedEndClient || "");
+      const resolvedJobName = targetCol === "B" && value ? value : (jobName || directFieldRes.resolvedJobName || "");
+      const jobIdentifier = (resolvedEndClient && resolvedJobName)
+        ? `"${resolvedEndClient} - ${resolvedJobName}"`
+        : `"${resolvedJobName || resolvedEndClient || `Row ${targetRow}`}"`;
+      const valStr = directFieldRes.normalizedVal !== "" && directFieldRes.normalizedVal !== null && directFieldRes.normalizedVal !== undefined
+        ? ` to "${directFieldRes.normalizedVal}"`
+        : " (cleared)";
+      await invalidatePmaClientCache(sheetIdClean, req.body.masterSheetId, ["jobs", "invoices", "outgoings", "retainers", "cash"]).catch(() => { });
+      waitUntil(
+        logPmaActivity(sheets, {
+          automationCommanderSheetId: req.body.automationCommanderSheetId,
+          clientName: resolvedClient,
+          category: "JOB",
+          action: `Job ${resolvedFieldName} Updated`,
+          summary: `Updated ${resolvedFieldName} for ${jobIdentifier}${valStr}`,
+          details: {
+            tabName,
+            cellRef: validatedCellRef,
+            field: resolvedFieldName,
+            endClient: resolvedEndClient,
+            jobName: resolvedJobName,
+            newValue: value,
+            clientName: resolvedClient,
+          },
+        }).catch(e => console.error("PMA log failed:", e))
+      );
+      return res.status(200).json({ success: true, backgroundProvisioning: false, invoiceSlotUpdates: null, expenseSlotUpdates: null });
+    }
+
     // If Revenue (AG/I), Direct Costs (AH/K), Dates (AL/F, AM/G), or Type (AJ) change, synchronize placeholders or provision retainer rows
     let backgroundProvisioning = false;
     let invoiceSlotUpdates = [];
@@ -3337,6 +3608,57 @@ export async function handleUpdateJobFields(req, res, sheets) {
           error: "Uneven revenue splits are not enabled for this client.",
         });
       }
+    }
+
+    const directFieldsRes = await updateJobFieldsDirect({
+      clientSheetId: sheetIdClean,
+      clientName: req.body.clientName || "",
+      tabName,
+      jobUuid,
+      normalizedUpdates,
+      hasInvoices,
+      isRetainer: Boolean(req.body.isRetainer),
+    });
+    if (directFieldsRes?.handled) {
+      const resolvedClient = directFieldsRes.resolvedClient || req.body.clientName || "";
+      const resolvedEndClient = directFieldsRes.effectiveClient || endClientName || "";
+      const resolvedJobName = directFieldsRes.effectiveJobName || jobName || "";
+      const jobIdentifier = resolvedEndClient && resolvedJobName ? `"${resolvedEndClient} - ${resolvedJobName}"` : `Row ${rowNum}`;
+      const fieldSummary = updates.map(u => u.fieldName || u.colLetter).join(", ");
+      await invalidatePmaClientCache(sheetIdClean, req.body.masterSheetId, ["jobs", "invoices", "outgoings", "retainers", "cash"]).catch(() => { });
+      waitUntil(
+        logPmaActivity(sheets, {
+          automationCommanderSheetId: req.body.automationCommanderSheetId,
+          clientName: resolvedClient,
+          category: "JOB",
+          action: "Job Fields Updated",
+          summary: `Updated ${fieldSummary} for ${jobIdentifier}`,
+          details: {
+            tabName,
+            rowNum,
+            updates,
+            endClient: resolvedEndClient,
+            jobName: resolvedJobName,
+            clientName: resolvedClient,
+            isRetainer: false,
+            trimmed: false,
+            grown: false,
+          },
+        }).catch(e => console.error("PMA log failed:", e))
+      );
+      return res.status(200).json({
+        success: true,
+        deferredSheetWrite: false,
+        backgroundProvisioning: false,
+        invoiceSlotUpdates: null,
+        expenseSlotUpdates: null,
+        trimmed: false,
+        grown: false,
+        trimmedRowNums: [],
+        addedChildRows: 0,
+        shiftedExistingRows: false,
+        isRetainer: false,
+      });
     }
     if (jobUuid) {
       const anchor = await resolveAuthoritativeJobAnchor({
@@ -6666,6 +6988,52 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
     }
     let actualSlotNum = parseInt(slotNum, 10);
 
+    const directExpRes = await updateExpenseSlotDirect({
+      clientSheetId: sheetIdClean,
+      clientName: req.body.clientName || "",
+      targetTab,
+      rowNum: actualRowNum,
+      slotNum: actualSlotNum,
+      jobUuid: req.body.jobUuid || null,
+      expense,
+      deleteSlot: Boolean(deleteSlot),
+      createNewRow: Boolean(createNewRow),
+    });
+    if (directExpRes?.handled) {
+      const bgExpLog = (async () => {
+        await invalidatePmaClientCache(sheetIdClean, masterSheetId || directExpRes.masterSheetId, ["outgoings", "jobs"]).catch(() => { });
+        const endClient = req.body.endClientName || directExpRes.endClient || "";
+        const job = req.body.jobName || directExpRes.jobName || "";
+        const jobIdentifier = (endClient && job) ? `"${endClient} - ${job}"` : `"${job || endClient || `Row ${directExpRes.rowNum}`}"`;
+        await logPmaActivity(sheets, {
+          automationCommanderSheetId: req.body.automationCommanderSheetId,
+          clientName: directExpRes.clientName || req.body.clientName || "",
+          category: "EXPENSES",
+          action: "Expense Slot Updated",
+          summary: `Updated expense slot #${directExpRes.slotNum} on ${targetTab} Row ${directExpRes.rowNum} for ${jobIdentifier} (${expense?.description || "Expense"}, £${expense?.amount || 0})`,
+          details: {
+            slotNum: directExpRes.slotNum,
+            rowNum: directExpRes.rowNum,
+            endClient,
+            jobName: job,
+            clientName: directExpRes.clientName || req.body.clientName || "",
+            deleteSlot: false,
+            description: expense?.description,
+            amount: expense?.amount,
+            status: expense?.status,
+          },
+        }).catch(e => console.error("PMA log failed:", e));
+      })();
+      try { waitUntil(bgExpLog); } catch (_) { }
+      return res.status(200).json({
+        success: true,
+        rowNum: directExpRes.rowNum,
+        slotNum: directExpRes.slotNum,
+        placeholderAdjustment: null,
+        normalizedSlots: [],
+      });
+    }
+
     let resolvedExpenseJobRows = Array.isArray(req.body.jobRowNums) && req.body.jobRowNums.length > 0
       ? req.body.jobRowNums
       : [actualRowNum];
@@ -8284,6 +8652,68 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
     }
     let actualSlotNum = parseInt(slotNum, 10);
 
+    const directInvRes = await updateInvoiceSlotDirect({
+      clientSheetId: sheetIdClean,
+      clientName: req.body.clientName || "",
+      targetTab,
+      rowNum: actualRowNum,
+      slotNum: actualSlotNum,
+      jobUuid: req.body.jobUuid || null,
+      invoice,
+      deleteSlot: Boolean(deleteSlot),
+      createNewRow: Boolean(createNewRow),
+      updateJobRevenue: Boolean(req.body.updateJobRevenue),
+      updateJobRecharged: Boolean(req.body.updateJobRecharged),
+      invoiceRef: req.body.invoiceRef || "",
+    });
+    if (directInvRes?.handled) {
+      await invalidatePmaClientCache(
+        sheetIdClean,
+        masterSheetId || directInvRes.masterSheetId,
+        ["jobs", "invoices", "retainers", "cash"]
+      ).catch(() => { });
+      if (targetTab === "Confirmed" && invoice?.invoiceNo && !isPlaceholderInvoice(invoice.invoiceNo, invoice.status)) {
+        await resolveAssignedAlertsInMemoryAndCache(sheets, {
+          acSheetId: req.body.automationCommanderSheetId,
+          clientName: directInvRes.clientName || req.body.clientName || "",
+          invoiceNos: [invoice.invoiceNo],
+          sessionId: req.body.sessionId || null,
+        }).catch(() => { });
+      }
+      const bgInvLog = (async () => {
+        const endClient = req.body.endClientName || directInvRes.endClient || "";
+        const job = req.body.jobName || directInvRes.jobName || "";
+        const jobIdentifier = (endClient && job) ? `"${endClient} - ${job}"` : `"${job || endClient || `Row ${directInvRes.rowNum}`}"`;
+        await logPmaActivity(sheets, {
+          automationCommanderSheetId: req.body.automationCommanderSheetId,
+          clientName: directInvRes.clientName || req.body.clientName || "",
+          category: "INVOICES",
+          action: "Invoice Slot Updated",
+          summary: `Updated invoice slot #${directInvRes.slotNum} on ${targetTab} Row ${directInvRes.rowNum} for ${jobIdentifier} (Inv #${invoice?.invoiceNo || ""}, £${invoice?.amount || 0})`,
+          details: {
+            slotNum: directInvRes.slotNum,
+            rowNum: directInvRes.rowNum,
+            endClient,
+            jobName: job,
+            clientName: directInvRes.clientName || req.body.clientName || "",
+            deleteSlot: false,
+            invoiceNumber: invoice?.invoiceNo,
+            amount: invoice?.amount,
+            status: invoice?.status,
+          },
+        }).catch(e => console.error("PMA log failed:", e));
+      })();
+      try { waitUntil(bgInvLog); } catch (_) { }
+      return res.status(200).json({
+        success: true,
+        rowNum: directInvRes.rowNum,
+        slotNum: directInvRes.slotNum,
+        restoredPlaceholderSlot: null,
+        placeholderAdjustment: null,
+        normalizedSlots: [],
+      });
+    }
+
     let resolvedInvoiceJobRows = Array.isArray(req.body.jobRowNums) && req.body.jobRowNums.length > 0
       ? req.body.jobRowNums.map(n => parseInt(n, 10)).filter(n => !isNaN(n) && n >= 2)
       : [actualRowNum];
@@ -9284,6 +9714,80 @@ export async function handleAddNewJob(req, res, sheets) {
     let targetMasterId = (jobData.masterSheetId || req.body.masterSheetId)
       ? (extractSheetIdFromUrl(jobData.masterSheetId || req.body.masterSheetId) || jobData.masterSheetId || req.body.masterSheetId)
       : null;
+
+    if (
+      !isConfirmedRetainer &&
+      !isVarRetainerMode &&
+      !jobData?.unevenSplit &&
+      !jobData?.splitStr &&
+      (!Array.isArray(jobData?.invoices) || jobData.invoices.length <= 3) &&
+      (!Array.isArray(jobData?.expenses) || jobData.expenses.length <= 3)
+    ) {
+      let fastTols = null;
+      try {
+        if (!targetMasterId && sheetIdClean) {
+          targetMasterId = await resolveMasterSheetIdForClient_(sheets, sheetIdClean, req.body.clientName || jobData.client);
+        }
+        fastTols = await getToleranceValues(sheets, targetMasterId || sheetIdClean);
+      } catch { }
+      const directNewJob = await addNewJobDirect({
+        clientSheetId: sheetIdClean,
+        clientName: req.body.clientName || "",
+        targetTab,
+        jobData,
+        defaultDaysToPay: parseInt(fastTols?.defaultDaysToPay, 10) || 30,
+      });
+      if (directNewJob?.handled) {
+        const endClient = jobData.client || "";
+        const createdJob = jobData.jobName || "Job";
+        const jobIdentifier = endClient ? `"${endClient} - ${createdJob}"` : `"${createdJob}"`;
+        const summaryAdditions = [];
+        if (directNewJob.writtenInvoicesCount > 0) summaryAdditions.push(`${directNewJob.writtenInvoicesCount} invoice(s)`);
+        if (directNewJob.writtenExpensesCount > 0) summaryAdditions.push(`${directNewJob.writtenExpensesCount} expense(s)`);
+        const detailsExtra = summaryAdditions.length > 0 ? ` with ${summaryAdditions.join(" and ")}` : "";
+        const bgNewJobLog = logPmaActivity(sheets, {
+          automationCommanderSheetId: req.body.automationCommanderSheetId,
+          clientName: directNewJob.clientName || req.body.clientName || "",
+          category: "JOB",
+          action: "Job Created",
+          summary: `Created new ${targetTab} job ${jobIdentifier} (£${parseFloat(jobData.revenue) || 0})${detailsExtra} (Row ${directNewJob.targetRow})`,
+          details: {
+            tabName: targetTab,
+            row: directNewJob.targetRow,
+            client: endClient,
+            jobName: createdJob,
+            projectCode: jobData.projectCode,
+            revenue: jobData.revenue,
+            directCosts: jobData.directCosts,
+            vat: jobData.vat,
+            projectRetainer: jobData.projectRetainer,
+            productLine: jobData.productLine,
+            leadSource: jobData.leadSource,
+            startDate: jobData.startDate,
+            endDate: jobData.endDate,
+            likelihood: jobData.likelihood,
+            invoicesCount: directNewJob.writtenInvoicesCount,
+            expensesCount: directNewJob.writtenExpensesCount,
+            clientName: directNewJob.clientName || req.body.clientName || "",
+          },
+        }).catch(e => console.error("PMA log failed:", e));
+        try { waitUntil(bgNewJobLog); } catch (_) { }
+        memoryCache.del(`deleted_job_rows:${sheetIdClean}:${targetTab.toLowerCase()}`);
+        invalidatePmaClientCache(
+          sheetIdClean,
+          targetMasterId || directNewJob.masterSheetId,
+          ["jobs", "invoices", "retainers", "cash"]
+        ).catch(() => { });
+        return res.status(200).json({
+          success: true,
+          targetRow: directNewJob.targetRow,
+          targetTab: directNewJob.targetTab,
+          childRowCount: 0,
+          backgroundProvisioning: false,
+          newJob: directNewJob.newJob,
+        });
+      }
+    }
 
     const [resp, metaResp, tols] = await Promise.all([
       withRetry(() =>
@@ -10648,6 +11152,41 @@ export async function handleSetMakingUpCosZero(req, res, sheets) {
   }
 
   try {
+    const directCosZero = await setMakingUpCosZeroDirect({
+      clientSheetId: sheetIdClean,
+      clientName: clientName || "",
+      colLetter: cleanColLetter,
+      zero: Boolean(zero),
+    });
+    if (directCosZero?.handled) {
+      await invalidatePmaClientCache(sheetIdClean, null, ["outgoings", "views", "cash"]).catch(() => { });
+      const bgZeroLog = logPmaActivity(sheets, {
+        automationCommanderSheetId,
+        clientName: directCosZero.clientName || clientName || "",
+        category: "EXPENSES",
+        action: zero ? "Making up CoS zeroed" : "Making up CoS restored",
+        summary: zero
+          ? `Zeroed Making up CoS for ${directCosZero.colLetter} (row 112)`
+          : `Restored Making up CoS for ${directCosZero.colLetter} (cleared row 112)`,
+        details: {
+          cellRef: `Outgoings!${directCosZero.colLetter}112`,
+          colLetter: directCosZero.colLetter,
+          zero: directCosZero.isZero,
+          amount: directCosZero.amount,
+        },
+        user: sessionUser?.email || "Unknown user",
+      }).catch(e => console.error("PMA log failed:", e));
+      try { waitUntil(bgZeroLog); } catch (_) { }
+      return res.status(200).json({
+        success: true,
+        colLetter: directCosZero.colLetter,
+        isZero: directCosZero.isZero,
+        overrideValue: directCosZero.overrideValue,
+        amount: directCosZero.amount,
+        formatted: directCosZero.formatted,
+      });
+    }
+
     const cellRange = `Outgoings!${cleanColLetter}112`;
     const writeValue = zero ? "Zero" : "";
 
@@ -10742,6 +11281,49 @@ export async function handleSetMakingUpCosTarget(req, res, sheets) {
   }
 
   try {
+    const directCosTarget = await setMakingUpCosTargetDirect({
+      clientSheetId: sheetIdClean,
+      clientName: clientName || "",
+      targetPct: formattedPct,
+    });
+    if (directCosTarget?.handled) {
+      if (redisClient?.isOpen) {
+        try {
+          const effName = directCosTarget.clientName || clientName;
+          if (effName) await redisClient.del(getSettingsRedisKey(effName));
+          await redisClient.del(`pulse:client_settings:${sheetIdClean}`);
+          const outgoingsCacheKey = `pulse:pma:outgoings:${sheetIdClean}`;
+          const cachedRaw = await redisClient.get(outgoingsCacheKey);
+          if (cachedRaw) {
+            const parsed = JSON.parse(cachedRaw);
+            parsed.makingUpCos = directCosTarget.makingUpCos;
+            await redisClient.set(outgoingsCacheKey, JSON.stringify(parsed), { EX: 120 });
+          } else {
+            await redisClient.del(outgoingsCacheKey);
+          }
+        } catch { }
+      }
+      await invalidatePmaClientCache(sheetIdClean, null, ["views"]).catch(() => { });
+      const bgTargetLog = logPmaActivity(sheets, {
+        automationCommanderSheetId,
+        clientName: directCosTarget.clientName || clientName || "",
+        category: "EXPENSES",
+        action: "Making up Cos target updated",
+        summary: `Updated Making up Cos target to ${directCosTarget.targetPct} in Outgoings!A112`,
+        details: {
+          cellRef: "Outgoings!A112",
+          targetPct: directCosTarget.targetPct,
+        },
+        user: sessionUser?.email || "Unknown user",
+      }).catch(e => console.error("PMA log failed:", e));
+      try { waitUntil(bgTargetLog); } catch (_) { }
+      return res.status(200).json({
+        success: true,
+        targetPct: directCosTarget.targetPct,
+        makingUpCos: directCosTarget.makingUpCos,
+      });
+    }
+
     // 1. Update Outgoings!A112 in Client Sheet
     await withRetry(() =>
       sheets.spreadsheets.values.update({
@@ -10943,6 +11525,16 @@ export async function handleMarkPipelineCopied(req, res, sheets) {
   }
 
   try {
+    const directPipeRes = await markPipelineCopiedDirect({
+      clientSheetId: pipeClientSheetId,
+      pipelineRow: parsedPipeRow,
+      clientName: req.body?.clientName || "",
+    });
+    if (directPipeRes?.handled) {
+      await invalidatePmaClientCache(pipeClientSheetId, null, ["jobs", "retainers", "cash"]);
+      return res.status(200).json({ success: true });
+    }
+
     await sheets.spreadsheets.values.update({
       spreadsheetId: pipeClientSheetId,
       range: `Pipeline!DD${parsedPipeRow}`,

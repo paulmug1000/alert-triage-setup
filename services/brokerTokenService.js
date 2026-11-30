@@ -1,0 +1,171 @@
+/**
+ * ============================================================================
+ * IN-PROCESS PULSE TOKEN BROKER SERVICE (services/brokerTokenService.js)
+ * ============================================================================
+ * Extracted from `gasEnvironment.js` (Phase 7E-1) so native connectors,
+ * preflight checks, and automator flows resolve & refresh OAuth tokens
+ * without importing the legacy GAS runtime environment.
+ * ============================================================================
+ */
+
+import {
+  getIntegrationTokens,
+  updateRefreshedTokens,
+  markIntegrationReconnectRequired,
+  getSharedXeroGrant,
+  updateSharedXeroGrantTokens,
+  refreshWithConcurrencyLock,
+  isOAuthReconnectError,
+} from "./vaultService.js";
+import { refreshXeroTokens } from "./xeroService.js";
+import { refreshQBTokens } from "./quickbooksService.js";
+import { refreshMondayTokens } from "./mondayService.js";
+import { refreshPipedriveTokens } from "./pipedriveService.js";
+import { refreshCapsuleTokens } from "./capsuleService.js";
+import { refreshCloseTokens } from "./closeService.js";
+import { refreshHubSpotTokens } from "./hubspotService.js";
+import { refreshGoogleSheetTokens } from "./googleSheetService.js";
+import { refreshExcelTokens } from "./excelIntegrationService.js";
+
+if (typeof window !== "undefined") {
+  throw new Error("SECURITY VIOLATION: services/brokerTokenService.js must never run in browser code.");
+}
+
+/**
+ * Resolves a fresh OAuth access token in-process for integration API calls.
+ */
+export async function resolveBrokerTokenInProcess(ctx, toolRaw) {
+  const tool = String(toolRaw || "xero").trim().toLowerCase();
+  const normalizedTool = tool === "qb" ? "quickbooks" : tool === "google_sheet" ? "googlesheet" : tool;
+
+  const record = await getIntegrationTokens({
+    clientKey: ctx.clientName,
+    masterSheetId: ctx.masterSheetId,
+    tool: normalizedTool,
+  });
+
+  if (!record || !record.tokens || !record.tokens.accessToken) {
+    return {
+      status: 404,
+      body: {
+        success: false,
+        error: `No active ${normalizedTool} connection found for this client.`,
+        reconnectRequired: true,
+      },
+    };
+  }
+
+  let accessToken = record.tokens.accessToken;
+  let expiresIn = Math.max(0, Math.round(((record.expiresAt || 0) - Date.now()) / 1000));
+  const isExpiringSoon = expiresIn < 300;
+
+  if (isExpiringSoon) {
+    const OAUTH_REFRESHERS = {
+      quickbooks: refreshQBTokens,
+      pipedrive: refreshPipedriveTokens,
+      monday: refreshMondayTokens,
+      capsule: refreshCapsuleTokens,
+      close: refreshCloseTokens,
+      hubspot: refreshHubSpotTokens,
+      googlesheet: refreshGoogleSheetTokens,
+      excel: refreshExcelTokens,
+    };
+
+    if (normalizedTool === "xero" || OAUTH_REFRESHERS[normalizedTool]) {
+      const lockKey = (normalizedTool === "xero" && record.isSharedGrant)
+        ? "xero:shared"
+        : `${normalizedTool}:${record.clientKey}`;
+
+      const getLatestTokenFn = async () => {
+        const latest = (normalizedTool === "xero" && record.isSharedGrant)
+          ? await getSharedXeroGrant({ bypassL1: true })
+          : await getIntegrationTokens({
+            clientKey: record.clientKey,
+            masterSheetId: ctx.masterSheetId,
+            tool: normalizedTool,
+            bypassL1: true,
+          });
+        if (!latest?.tokens?.accessToken) return null;
+        const latestExpiresIn = Math.max(0, Math.round(((latest.expiresAt || 0) - Date.now()) / 1000));
+        return {
+          accessToken: latest.tokens.accessToken,
+          expiresIn: latestExpiresIn,
+          refreshToken: latest.tokens.refreshToken,
+          metadata: latest.metadata || {},
+        };
+      };
+
+      try {
+        const refreshResult = await refreshWithConcurrencyLock(
+          lockKey,
+          async () => {
+            const latest = await getLatestTokenFn();
+            if (latest && latest.expiresIn >= 300) {
+              return { accessToken: latest.accessToken, expiresIn: latest.expiresIn };
+            }
+            const refreshTokenToUse = latest?.refreshToken || record.tokens.refreshToken;
+            if (!refreshTokenToUse) {
+              return { accessToken, expiresIn };
+            }
+            if (normalizedTool === "xero" && record.isSharedGrant) {
+              const refreshed = await refreshXeroTokens(refreshTokenToUse);
+              await updateSharedXeroGrantTokens(refreshed);
+              return { accessToken: refreshed.accessToken, expiresIn: refreshed.expiresIn || 1800 };
+            }
+            const refreshFn = normalizedTool === "xero" ? refreshXeroTokens : OAUTH_REFRESHERS[normalizedTool];
+            const refreshed = normalizedTool === "excel"
+              ? await refreshExcelTokens(refreshTokenToUse, latest?.metadata?.azureTenantId || record.metadata?.azureTenantId)
+              : await refreshFn(refreshTokenToUse);
+            await updateRefreshedTokens({ clientKey: record.clientKey, tool: normalizedTool, tokens: refreshed });
+            const defaultExp = normalizedTool === "xero" || normalizedTool === "hubspot" ? 1800 : 3600;
+            return { accessToken: refreshed.accessToken, expiresIn: refreshed.expiresIn || defaultExp };
+          },
+          async () => {
+            const latest = await getLatestTokenFn();
+            return latest ? { accessToken: latest.accessToken, expiresIn: latest.expiresIn } : null;
+          }
+        );
+        if (refreshResult?.accessToken) {
+          accessToken = refreshResult.accessToken;
+          expiresIn = refreshResult.expiresIn ?? expiresIn;
+        }
+      } catch (refreshErr) {
+        if (isOAuthReconnectError(refreshErr)) {
+          try {
+            await markIntegrationReconnectRequired({
+              clientKey: record.clientKey,
+              masterSheetId: ctx.masterSheetId,
+              tool: normalizedTool,
+              error: refreshErr.message,
+              isSharedGrant: Boolean(normalizedTool === "xero" && record.isSharedGrant),
+            });
+          } catch (_) { }
+        }
+        return {
+          status: 401,
+          body: {
+            success: false,
+            error: `Failed to refresh ${normalizedTool} connection (${refreshErr.message}).`,
+            reconnectRequired: true,
+          },
+        };
+      }
+    }
+  }
+
+  return {
+    status: 200,
+    body: {
+      success: true,
+      tool: normalizedTool,
+      clientKey: record.clientKey,
+      clientName: record.clientName,
+      accessToken,
+      tenantId: record.tenantId || record.realmId || "",
+      tenantName: record.tenantName || record.companyName || "",
+      realmId: record.realmId || record.tenantId || "",
+      companyName: record.companyName || record.tenantName || "",
+      expiresIn,
+    },
+  };
+}

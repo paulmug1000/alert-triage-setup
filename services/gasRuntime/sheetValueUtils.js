@@ -699,3 +699,116 @@ export function normalizeCellForStorage(
   }
   return val;
 }
+
+/**
+ * Formats a Date object according to Java SimpleDateFormat pattern (used by Utilities.formatDate).
+ */
+export function formatGasDate(dateObj, timeZone = "Europe/London", pattern = "yyyy-MM-dd") {
+  const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
+  if (isNaN(d.getTime())) return "";
+
+  let year, month1, day, hour24, minute, second;
+  const tzClean = String(timeZone || "UTC").trim();
+  const isUtc = /^(utc|gmt|etc\/utc|etc\/gmt)$/i.test(tzClean);
+
+  if (isUtc) {
+    year = d.getUTCFullYear();
+    month1 = d.getUTCMonth() + 1;
+    day = d.getUTCDate();
+    hour24 = d.getUTCHours();
+    minute = d.getUTCMinutes();
+    second = d.getUTCSeconds();
+  } else {
+    try {
+      const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone: tzClean,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      }).formatToParts(d);
+      const map = {};
+      for (const p of parts) map[p.type] = p.value;
+      year = parseInt(map.year, 10);
+      month1 = parseInt(map.month, 10);
+      day = parseInt(map.day, 10);
+      hour24 = parseInt(map.hour, 10) % 24;
+      minute = parseInt(map.minute, 10);
+      second = parseInt(map.second, 10);
+    } catch {
+      year = d.getUTCFullYear();
+      month1 = d.getUTCMonth() + 1;
+      day = d.getUTCDate();
+      hour24 = d.getUTCHours();
+      minute = d.getUTCMinutes();
+      second = d.getUTCSeconds();
+    }
+  }
+
+  const yy = String(year).slice(-2);
+  const mFull = MONTHS_FULL[month1 - 1] || "January";
+  const mShort = MONTHS_SHORT[month1 - 1] || "Jan";
+  const MM = String(month1).padStart(2, "0");
+  const M = String(month1);
+  const dd = String(day).padStart(2, "0");
+  const dStr = String(day);
+  const HH = String(hour24).padStart(2, "0");
+  const H = String(hour24);
+  const hour12 = hour24 % 12 || 12;
+  const hh = String(hour12).padStart(2, "0");
+  const h = String(hour12);
+  const mm = String(minute).padStart(2, "0");
+  const m = String(minute);
+  const ss = String(second).padStart(2, "0");
+  const s = String(second);
+  const ampm = hour24 >= 12 ? "PM" : "AM";
+
+  // Replace quoted literals and pattern tokens in a single pass
+  return String(pattern).replace(
+    /'([^']*)'|yyyy|yy|MMMM|MMM|MM|M|dd|d|HH|H|hh|h|mm|m|ss|s|a/g,
+    (match, quoted) => {
+      if (quoted !== undefined) return quoted;
+      switch (match) {
+        case "yyyy":
+          return String(year);
+        case "yy":
+          return yy;
+        case "MMMM":
+          return mFull;
+        case "MMM":
+          return mShort;
+        case "MM":
+          return MM;
+        case "M":
+          return M;
+        case "dd":
+          return dd;
+        case "d":
+          return dStr;
+        case "HH":
+          return HH;
+        case "H":
+          return H;
+        case "hh":
+          return hh;
+        case "h":
+          return h;
+        case "mm":
+          return mm;
+        case "m":
+          return m;
+        case "ss":
+          return ss;
+        case "s":
+          return s;
+        case "a":
+          return ampm;
+        default:
+          return match;
+      }
+    }
+  );
+}

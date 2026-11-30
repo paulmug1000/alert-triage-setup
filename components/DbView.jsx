@@ -163,6 +163,7 @@ export default function DbView({
   const [phase7cParityReport, setPhase7cParityReport] = useState(null);
   const [phase7dParityReport, setPhase7dParityReport] = useState(null);
   const [phase7dCompactResult, setPhase7dCompactResult] = useState(null);
+  const [phase7eParityReport, setPhase7eParityReport] = useState(null);
   const [phase7PruneResult, setPhase7PruneResult] = useState(null);
   const [copied0012Sql, setCopied0012Sql] = useState(false);
   const [copied0013Sql, setCopied0013Sql] = useState(false);
@@ -177,6 +178,7 @@ export default function DbView({
   const [copied0024Sql, setCopied0024Sql] = useState(false);
   const [copied0025Sql, setCopied0025Sql] = useState(false);
   const [copied0026Sql, setCopied0026Sql] = useState(false);
+  const [copied0027Sql, setCopied0027Sql] = useState(false);
 
   // Live operation progress & feedback state
   const [activeOp, setActiveOp] = useState(null); // { key, label, startedAt }
@@ -2083,6 +2085,62 @@ export default function DbView({
         return {
           type: "success",
           text: `Switched ${targetClient} incremental calculation mode to ${nextMode}.`,
+        };
+      }
+    );
+  };
+
+  const handleVerifyPhase7eParity = (allClients = true) => {
+    runTrackedOperation(
+      "verify_phase7e_parity",
+      allClients
+        ? "Verifying Phase 7E native automator and outgoings parity across all clients..."
+        : `Verifying Phase 7E native automator and outgoings parity for ${activeClientName}...`,
+      async () => {
+        const res = await fetch("/api/pma/master-engine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "verify_phase7e_parity",
+            allClients,
+            clientName: activeClientName,
+            automationCommanderSheetId,
+          }),
+        });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Phase 7E parity check failed.");
+        const r = data.parityReport || {};
+        setPhase7eParityReport(r);
+        return {
+          type: (r.mismatchClientsCount || 0) > 0 || (r.errorClientsCount || 0) > 0 ? "info" : "success",
+          text: `Phase 7E parity verified across ${r.clientsChecked || 0} client(s): ${r.matchedClientsCount || 0} matched, ${r.mismatchClientsCount || 0} mismatch(es).`,
+        };
+      }
+    );
+  };
+
+  const handleSetClientAutomatorExecMode = (nextMode, clientOverride = null) => {
+    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
+    runTrackedOperation(
+      `set_automator_exec_mode_${nextMode}`,
+      `Switching ${targetClient} Phase 7E automator mode to ${nextMode}...`,
+      async () => {
+        const res = await fetch("/api/pma/master-engine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "set_client_automator_exec_mode",
+            clientName: targetClient,
+            automatorExecMode: nextMode,
+            automationCommanderSheetId,
+          }),
+        });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Could not update Phase 7E automator mode.");
+        if (data.status) setStage2Data(data.status);
+        return {
+          type: "success",
+          text: `Switched ${targetClient} automator execution mode to ${nextMode}.`,
         };
       }
     );
@@ -8273,6 +8331,152 @@ export default function DbView({
               {phase7dCompactResult && (
                 <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #e2e8f0", marginTop: "6px", fontSize: "12px" }}>
                   <span>{`V2 blueprint compaction (${phase7dCompactResult.dryRun ? "dry run" : "applied"}): ${phase7dCompactResult.origMB || 0} MB -> ${phase7dCompactResult.compactedMB || 0} MB (-${phase7dCompactResult.savedPct || 0}% across ${phase7dCompactResult.tabsProcessed || 0} tabs, ${phase7dCompactResult.roundTripErrors || 0} round-trip error(s)).`}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Phase 7E: Native automator and GAS VM retirement */}
+            <div style={{ borderTop: "1px solid #e2e8f0", marginTop: "12px", paddingTop: "12px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "8px" }}>
+                <div>
+                  <strong style={{ fontSize: "12.5px", color: "#0f172a" }}>
+                    Phase 7E: Native automator and GAS VM retirement
+                  </strong>
+                  <p style={{ margin: "2px 0 0", fontSize: "12px", color: "#64748b" }}>
+                    Executes Outgoings pushes, notes pull, expense transaction breakdown, and connector pulls natively without booting the legacy GAS runtime.
+                  </p>
+                </div>
+                <span
+                  style={{
+                    padding: "2px 8px",
+                    borderRadius: "999px",
+                    fontSize: "11px",
+                    fontWeight: 600,
+                    background:
+                      activeClientObj?.automatorExecMode === "native"
+                        ? "#dcfce7"
+                        : activeClientObj?.automatorExecMode === "shadow"
+                          ? "#fef3c7"
+                          : "#f1f5f9",
+                    color:
+                      activeClientObj?.automatorExecMode === "native"
+                        ? "#166534"
+                        : activeClientObj?.automatorExecMode === "shadow"
+                          ? "#92400e"
+                          : "#475569",
+                    border: "1px solid #cbd5e1",
+                  }}
+                >
+                  {`Phase 7E: ${activeClientObj?.automatorExecMode || "gas_vm"} · ${stage2Data?.phase7eAutomator?.clientsOnNative || 0}/${allClients.length} native`}
+                </span>
+              </div>
+
+              {stage2Data?.phase7eAutomator && !stage2Data.phase7eAutomator.schemaReady && (
+                <div
+                  style={{
+                    padding: "8px 10px",
+                    borderRadius: "6px",
+                    background: "#fffbeb",
+                    border: "1px solid #fde68a",
+                    marginBottom: "10px",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "10px",
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <span style={{ fontSize: "12px", color: "#92400e" }}>
+                    Run migration 0027 in the Supabase SQL editor to add automator_exec_mode for Phase 7E native cutover.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (typeof navigator !== "undefined" && navigator.clipboard) {
+                        navigator.clipboard.writeText(stage2Data.phase7eAutomator.migrationSql);
+                        setCopied0027Sql(true);
+                        setTimeout(() => setCopied0027Sql(false), 3000);
+                      }
+                    }}
+                    style={{ ...actionBtnBase, background: "#ffffff", borderColor: "#f59e0b", color: "#92400e" }}
+                  >
+                    {copied0027Sql ? "Copied 0027 SQL" : "Copy 0027 SQL"}
+                  </button>
+                </div>
+              )}
+
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                <button
+                  type="button"
+                  disabled={!s2Ready || isBusy}
+                  onClick={() => handleVerifyPhase7eParity(true)}
+                  style={{
+                    ...actionBtnBase,
+                    background: "#ffffff",
+                    borderColor: "#cbd5e1",
+                    color: "#1e293b",
+                    cursor: !s2Ready ? "not-allowed" : isBusy ? "wait" : "pointer",
+                  }}
+                >
+                  <span>Verify 7E parity (all clients)</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!s2Ready || isBusy}
+                  onClick={() => handleVerifyPhase7eParity(false)}
+                  style={{
+                    ...actionBtnBase,
+                    background: "#ffffff",
+                    borderColor: "#cbd5e1",
+                    color: "#1e293b",
+                    cursor: !s2Ready ? "not-allowed" : isBusy ? "wait" : "pointer",
+                  }}
+                >
+                  <span>{`Verify 7E (${activeClientName})`}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!stage2Data?.phase7eAutomator?.schemaReady || isBusy}
+                  onClick={() => {
+                    const cur = activeClientObj?.automatorExecMode || "gas_vm";
+                    const next = cur === "gas_vm" ? "shadow" : cur === "shadow" ? "native" : "gas_vm";
+                    handleSetClientAutomatorExecMode(next, activeClientName);
+                  }}
+                  style={{
+                    ...actionBtnBase,
+                    background: !stage2Data?.phase7eAutomator?.schemaReady
+                      ? "#f3f4f6"
+                      : activeClientObj?.automatorExecMode === "native"
+                        ? "#dcfce7"
+                        : activeClientObj?.automatorExecMode === "shadow"
+                          ? "#fef3c7"
+                          : "#ffffff",
+                    borderColor: !stage2Data?.phase7eAutomator?.schemaReady
+                      ? "#cbd5e1"
+                      : activeClientObj?.automatorExecMode === "native"
+                        ? "#86efac"
+                        : activeClientObj?.automatorExecMode === "shadow"
+                          ? "#fcd34d"
+                          : "#cbd5e1",
+                    color: !stage2Data?.phase7eAutomator?.schemaReady ? "#9ca3af" : "#1e293b",
+                    cursor: !stage2Data?.phase7eAutomator?.schemaReady ? "not-allowed" : isBusy ? "wait" : "pointer",
+                  }}
+                >
+                  <span>
+                    {activeClientObj?.automatorExecMode === "native"
+                      ? `Switch ${activeClientName} 7E to gas VM`
+                      : activeClientObj?.automatorExecMode === "shadow"
+                        ? `Cut over ${activeClientName} 7E to native`
+                        : `Switch ${activeClientName} 7E to shadow`}
+                  </span>
+                </button>
+              </div>
+
+              {phase7eParityReport && (
+                <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #e2e8f0", marginTop: "8px", fontSize: "12px" }}>
+                  <strong>{`Phase 7E parity — ${phase7eParityReport.matchedClientsCount || 0} of ${phase7eParityReport.clientsChecked || 0} matched (${phase7eParityReport.mismatchClientsCount || 0} mismatch)`}</strong>
                 </div>
               )}
             </div>

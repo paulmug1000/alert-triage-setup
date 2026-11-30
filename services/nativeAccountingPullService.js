@@ -13,8 +13,8 @@
  */
 
 import { getSupabaseAdmin } from "./supabaseClient.js";
-import { resolveBrokerTokenInProcess, formatGasDate } from "./gasRuntime/gasEnvironment.js";
-import { dateToSerial, serialToDate } from "./gasRuntime/sheetValueUtils.js";
+import { resolveBrokerTokenInProcess } from "./brokerTokenService.js";
+import { dateToSerial, serialToDate, formatGasDate } from "./gasRuntime/sheetValueUtils.js";
 import { compactGrid2D } from "./gasRuntime/masterFormulaEngine.js";
 import {
   parseInvFromAppGrid,
@@ -2416,6 +2416,77 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
     nextGrid,
     lastError: "",
   };
+}
+
+/**
+ * Fetches all raw expense rows (unfiltered across all nominal accounts) from Xero or QuickBooks
+ * for use by Phase 7E native expense transaction breakdown & VAT sync.
+ */
+export async function fetchNativeAllCostTransactions(ctx, options = {}) {
+  const {
+    tokenOverride = null,
+    fetchImpl = null,
+    sleepImpl = null,
+    keyInfoOverride = null,
+    nowDate = new Date(),
+  } = options;
+
+  const state = await loadConnectorContextState(ctx, keyInfoOverride);
+  const keyInfoGrid = state.keyInfoGrid;
+  const rawToolName = readKeyInfoCellRaw(keyInfoGrid, "Q4", "");
+  const tool = normalizeAccountingToolName_(rawToolName);
+  if (tool !== "xero" && tool !== "quickbooks") {
+    return { success: false, rows: [], error: `Unsupported accounting tool: ${rawToolName}` };
+  }
+
+  let auth;
+  try {
+    auth = await resolveAccountingAuth_(ctx, keyInfoGrid, tool, tokenOverride);
+  } catch (err) {
+    return {
+      success: false,
+      rows: [],
+      error: err.message || String(err),
+      reconnectRequired: Boolean(err.reconnectRequired),
+    };
+  }
+
+  if (!auth?.tenantOrRealmId) {
+    return {
+      success: false,
+      rows: [],
+      error: `Missing ${tool === "quickbooks" ? "Realm ID (KeyInfo!X3)" : "Tenant ID (KeyInfo!X2)"}.`,
+    };
+  }
+
+  try {
+    const costCutoffDate = new Date(
+      nowDate.getFullYear(),
+      nowDate.getMonth() - NATIVE_COST_CONFIG.HISTORY_MONTHS,
+      1
+    );
+    const rows =
+      tool === "quickbooks"
+        ? await fetchQBCostTransactions_({
+          targetCodes: [],
+          accessToken: auth.accessToken,
+          realmId: auth.tenantOrRealmId,
+          cutoffDate: costCutoffDate,
+          fetchImpl,
+          sleepImpl,
+        })
+        : await fetchXeroCostTransactions_({
+          targetCodes: [],
+          accessToken: auth.accessToken,
+          tenantId: auth.tenantOrRealmId,
+          timeZone: state.timeZone,
+          fetchImpl,
+          sleepImpl,
+        });
+    return { success: true, rows: Array.isArray(rows) ? rows : [] };
+  } catch (err) {
+    return { success: false, rows: [], error: err.message || String(err) };
+  }
 }
 
 // ============================================================================

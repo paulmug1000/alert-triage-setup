@@ -458,7 +458,12 @@ export async function resolveSupabaseSheetContext({ spreadsheetId = "", clientNa
         try {
           let { data, error } = await supabase
             .from("clients")
-            .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata");
+            .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, automator_exec_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata");
+          if (error && String(error.message || "").includes("automator_exec_mode")) {
+            ({ data, error } = await supabase
+              .from("clients")
+              .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata"));
+          }
           if (error && String(error.message || "").includes("calc_exec_mode")) {
             ({ data, error } = await supabase
               .from("clients")
@@ -578,6 +583,7 @@ export async function resolveSupabaseSheetContext({ spreadsheetId = "", clientNa
                 jobsWriteMode: String(row.jobs_write_mode || row.metadata?.jobs_write_mode || "grid_virtual").trim().toLowerCase(),
                 proactiveExecMode: String(row.proactive_exec_mode || row.metadata?.proactive_exec_mode || "grid_virtual").trim().toLowerCase(),
                 calcExecMode: String(row.calc_exec_mode || row.metadata?.calc_exec_mode || "grid_virtual").trim().toLowerCase(),
+                automatorExecMode: String(row.automator_exec_mode || row.metadata?.automator_exec_mode || "gas_vm").trim().toLowerCase(),
                 sheetBridgeMode: String(row.metadata?.sheet_bridge_mode || "off").trim().toLowerCase(),
                 metadata: row.metadata && typeof row.metadata === "object" ? row.metadata : {},
                 clientSheetId: cId,
@@ -9407,6 +9413,7 @@ export function expandFormulasGridV2_(storedForms, storedVals, minCols = 0, tabN
       phase7bSchemaStats,
       phase7cSchemaStats,
       phase7dSchemaStats,
+      phase7eSchemaStats,
       execLogClientsResp,
       bpTabRowsResp,
     ] = await Promise.all([
@@ -9432,9 +9439,15 @@ export function expandFormulasGridV2_(storedForms, storedVals, minCols = 0, tabN
       (() =>
         supabase
           .from("clients")
-          .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, grid_retired_at, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
+          .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, grid_retired_at, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, automator_exec_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
           .order("client_name", { ascending: true })
           .then(async (res) => {
+            if (res.error && String(res.error.message || "").includes("automator_exec_mode")) {
+              res = await supabase
+                .from("clients")
+                .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, grid_retired_at, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
+                .order("client_name", { ascending: true });
+            }
             if (res.error && String(res.error.message || "").includes("calc_exec_mode")) {
               res = await supabase
                 .from("clients")
@@ -9603,6 +9616,11 @@ export function expandFormulasGridV2_(storedForms, storedVals, minCols = 0, tabN
       import("./relationalCalcService.js")
         .then(({ getPhase7dCalcOverviewStats }) =>
           getPhase7dCalcOverviewStats()
+        )
+        .catch(() => null),
+      import("./nativeOutgoingsSyncService.js")
+        .then(({ getPhase7eAutomatorOverviewStats }) =>
+          getPhase7eAutomatorOverviewStats()
         )
         .catch(() => null),
       (async () => {
@@ -9833,6 +9851,7 @@ export function expandFormulasGridV2_(storedForms, storedVals, minCols = 0, tabN
           jobsWriteMode: String(c.jobs_write_mode || c.metadata?.jobs_write_mode || "grid_virtual").trim().toLowerCase(),
           proactiveExecMode: String(c.proactive_exec_mode || c.metadata?.proactive_exec_mode || "grid_virtual").trim().toLowerCase(),
           calcExecMode: String(c.calc_exec_mode || c.metadata?.calc_exec_mode || "grid_virtual").trim().toLowerCase(),
+          automatorExecMode: String(c.automator_exec_mode || c.metadata?.automator_exec_mode || "gas_vm").trim().toLowerCase(),
           phase7aDiscrepanciesState: c.metadata?.phase7a_discrepancies_state || null,
           nativeClientCalcState: c.metadata?.native_client_calc_state || null,
           nativeMasterCompState: c.metadata?.native_master_comp_state || null,
@@ -10125,6 +10144,9 @@ export function expandFormulasGridV2_(storedForms, storedVals, minCols = 0, tabN
       },
       phase7dCalc: {
         ...(phase7dSchemaStats || { schemaReady: false, migrationSql: "", clientsOnRelational: 0, clientsOnShadow: 0, totalBlueprints: 0, v2Blueprints: 0 }),
+      },
+      phase7eAutomator: {
+        ...(phase7eSchemaStats || { schemaReady: false, migrationSql: "", clientsOnNative: 0, clientsOnShadow: 0, clientsOnGasVm: 0, phase7eModulesReady: [] }),
       },
     };
   }

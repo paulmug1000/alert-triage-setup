@@ -24,9 +24,9 @@ import { getIntegrationTokens } from "./vaultService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { invalidateClientActivityCache } from "./activityService.js";
 import { autoReconcileClientBankTransactions } from "./bankTransactionsService.js";
-import { createGasEnvironment, formatGasDate } from "./gasRuntime/gasEnvironment.js";
+import { createGasEnvironment } from "./gasRuntime/gasEnvironment.js";
 import { createMasterGasInstance } from "./gasRuntime/compiledMasterGas.js";
-import { toNumber } from "./gasRuntime/sheetValueUtils.js";
+import { toNumber, formatGasDate, dateToSerial } from "./gasRuntime/sheetValueUtils.js";
 import { computeNativeMgmtRepForClient } from "./mgmtRepEngine.js";
 import {
   evaluateScheduledCrmPreflight,
@@ -48,7 +48,13 @@ import {
   runNativeRevenueComparisonDirect,
 } from "./nativeAccountingPullService.js";
 import { pullNativeCrmDeals } from "./nativeCrmPullService.js";
-import { dateToSerial } from "./gasRuntime/sheetValueUtils.js";
+import {
+  pushOutgoingsToClientSheetDirect,
+  pullOutgoingsNotesDirect,
+  syncExpenseTransactionBreakdownDirect,
+  pushOutgoingsAndExpenseBreakdownDirect,
+} from "./nativeOutgoingsSyncService.js";
+import { insertExecutionLogEntry } from "./nativeSyncOrchestratorService.js";
 
 function syncNativePullGridToVirtualSheet_(env, tabName, nextGrid, markDirty = false) {
   if (!env?.masterSS || !tabName || !Array.isArray(nextGrid)) return;
@@ -171,7 +177,15 @@ function attachNativeConnectorHooksToEnv_(env, ctx, dryRun = false) {
           }
           if (res.nextGrid) syncNativePullGridToVirtualSheet_(env, "JnlsFromApp", res.nextGrid, dryRun);
           env.recomputeMasterFormulasSync?.();
-          if (typeof rt?.syncExpenseTransactionBreakdownToClientSheet_ === "function" && Array.isArray(res.allExpenseData)) {
+          if (ctx.automatorExecMode === "native") {
+            try {
+              await syncExpenseTransactionBreakdownDirect(ctx, {
+                sheets: env.sheets || null,
+                injectedExpenseRows: Array.isArray(res.allExpenseData) ? res.allExpenseData : null,
+                dryRun,
+              });
+            } catch (_) { }
+          } else if (typeof rt?.syncExpenseTransactionBreakdownToClientSheet_ === "function" && Array.isArray(res.allExpenseData)) {
             try {
               await rt.syncExpenseTransactionBreakdownToClientSheet_(isHeadless, res.allExpenseData);
             } catch (_) { }
@@ -434,6 +448,66 @@ function summarizeComparisonsFromMasterSS_(masterSS, clientName) {
     crmDashDiscrepancyCount,
     crmAppDiscrepancyCount,
   };
+}
+
+async function recordNativeExecutionLogSafe_(ctx, { fnName, triggerSource, startMs, summary, status = "Completed" }) {
+  if (!ctx?.clientId || ctx.syncOrchestratorMode !== "native") return;
+  try {
+    const nowIso = new Date().toISOString();
+    const durationText = `${((Date.now() - startMs) / 1000).toFixed(2)}s`;
+    await insertExecutionLogEntry(ctx, {
+      timestampDisplay: nowIso,
+      executedAt: nowIso,
+      functionName: fnName,
+      triggerSource,
+      durationText,
+      status,
+      summary,
+      transcript: `[${nowIso.slice(11, 23)}] [INFO] ${summary}`,
+    });
+  } catch (err) {
+    console.warn(`[Phase7E ExecLog] Warning (${ctx.clientName}):`, err?.message);
+  }
+}
+
+async function summarizeComparisonsDirect_(ctx) {
+  if (String(ctx?.comparisonExecMode || "").toLowerCase() === "relational") {
+    const [invMeta, dirMeta, crmMeta] = await Promise.all([
+      loadRelationalDiscrepancies(ctx, { domain: "inv", side: "meta" }).catch(() => null),
+      loadRelationalDiscrepancies(ctx, { domain: "dir", side: "meta" }).catch(() => null),
+      loadRelationalDiscrepancies(ctx, { domain: "crm", crmMode: "Pipeline", side: "meta" }).catch(() => null),
+    ]);
+    const invSnap = invMeta?.meta?.app_snapshot || {};
+    const dirSnap = dirMeta?.meta?.app_snapshot || {};
+    const crmSnap = crmMeta?.meta?.app_snapshot || {};
+    const crmDashDiscrepancyCount = Number(crmSnap.crmDashDiscrepancyCount || 0);
+    const crmAppDiscrepancyCount = Number(crmSnap.crmAppDiscrepancyCount || 0);
+    return {
+      success: true,
+      clientName: ctx.clientName,
+      confirmedInvoicesScanned: Number(invSnap.confirmedInvoicesScanned || 0),
+      confirmedDirectCostsScanned: Number(dirSnap.confirmedDirectCostsScanned || 0),
+      invDiscrepancyCount: Number(invSnap.invDiscrepancyCount || 0),
+      dirDiscrepancyCount: Number(dirSnap.dirDiscrepancyCount || 0),
+      crmDiscrepancyCount: crmDashDiscrepancyCount + crmAppDiscrepancyCount,
+      crmDashDiscrepancyCount,
+      crmAppDiscrepancyCount,
+    };
+  }
+  const { loadPersistedOrEvaluateMasterComparisonTab, summarizeMasterComparisonsFromGrids } = await import(
+    "./nativeMasterComparisonService.js"
+  );
+  const [invDash, dirDash, invComp, dirComp, crmComp] = await Promise.all([
+    loadPersistedOrEvaluateMasterComparisonTab(ctx, "InvDashList").catch(() => []),
+    loadPersistedOrEvaluateMasterComparisonTab(ctx, "DirDashList").catch(() => []),
+    loadPersistedOrEvaluateMasterComparisonTab(ctx, "InvComp").catch(() => []),
+    loadPersistedOrEvaluateMasterComparisonTab(ctx, "DirComp").catch(() => []),
+    loadPersistedOrEvaluateMasterComparisonTab(ctx, "CRMComp").catch(() => []),
+  ]);
+  return summarizeMasterComparisonsFromGrids(
+    { InvDashList: invDash, DirDashList: dirDash, InvComp: invComp, DirComp: dirComp, CRMComp: crmComp },
+    ctx.clientName
+  );
 }
 
 const _lastComparisonRecomputeMap = new Map();
@@ -808,6 +882,19 @@ export async function pushOutgoingsToClientSheetNative(
   if (!ctx) throw new Error(`Client "${clientName}" not found.`);
 
   const fnName = includeUnreconciled ? "pushOutgoingsWithPLAddsToClientSheet" : "pushOutgoingsToClientSheet";
+  if (ctx.automatorExecMode === "native") {
+    const startMs = Date.now();
+    const res = await pushOutgoingsToClientSheetDirect(ctx, { sheets, includeUnreconciled });
+    await recordNativeExecutionLogSafe_(ctx, {
+      fnName,
+      triggerSource: "Manual (PMA)",
+      startMs,
+      summary: res?.message || "Pushed Outgoings to Client Sheet",
+    });
+    await invalidateClientActivityCache(ctx.clientName);
+    return res || { success: true };
+  }
+
   const env = await createGasEnvironment({
     ctx,
     sheets,
@@ -832,6 +919,19 @@ export async function pushOutgoingsToClientSheetNative(
 export async function syncExpenseBreakdownToClientSheetNative(sheets, clientName) {
   const ctx = await resolveSupabaseSheetContext({ clientName });
   if (!ctx) throw new Error(`Client "${clientName}" not found.`);
+
+  if (ctx.automatorExecMode === "native") {
+    const startMs = Date.now();
+    const res = await syncExpenseTransactionBreakdownDirect(ctx, { sheets });
+    await recordNativeExecutionLogSafe_(ctx, {
+      fnName: "syncExpenseTransactionBreakdownToClientSheet_",
+      triggerSource: "Manual (PMA)",
+      startMs,
+      summary: "Synced expense breakdown to Client Sheet",
+    });
+    await invalidateClientActivityCache(ctx.clientName).catch(() => { });
+    return res || { success: true };
+  }
 
   const env = await createGasEnvironment({
     ctx,
@@ -860,6 +960,22 @@ export async function pushOutgoingsAndExpenseBreakdownNative(
   if (!ctx) throw new Error(`Client "${clientName}" not found.`);
 
   const fnName = includeUnreconciled ? "pushOutgoingsWithPLAddsToClientSheet" : "pushOutgoingsToClientSheet";
+  if (ctx.automatorExecMode === "native") {
+    const startMs = Date.now();
+    const { pushRes, breakdownRes } = await pushOutgoingsAndExpenseBreakdownDirect(ctx, {
+      sheets,
+      includeUnreconciled,
+    });
+    await recordNativeExecutionLogSafe_(ctx, {
+      fnName: `${fnName} + syncExpenseBreakdown`,
+      triggerSource: "Manual (PMA)",
+      startMs,
+      summary: pushRes?.message || "Pushed Outgoings & synced expense breakdown to Client Sheet",
+    });
+    await invalidateClientActivityCache(ctx.clientName);
+    return { success: true, pushRes, breakdownRes };
+  }
+
   const env = await createGasEnvironment({
     ctx,
     sheets,
@@ -2280,6 +2396,91 @@ export async function runNativeMasterAmdAction({
   if (!ctx) throw new Error(`Client "${clientName}" not found.`);
 
   const startMs = Date.now();
+  const PHASE7E_NATIVE_AMD_ACTIONS = new Set([
+    "pull_invoices",
+    "pull_expenses",
+    "pull_crm",
+    "pull_pl",
+    "pull_outgoings_notes",
+  ]);
+  if (ctx.automatorExecMode === "native" && PHASE7E_NATIVE_AMD_ACTIONS.has(amdAction)) {
+    const metrics = {};
+    let rawResult = null;
+    try {
+      const persistToDb = !dryRun;
+      if (amdAction === "pull_invoices") {
+        rawResult = await pullNativeAccountingInvoices(ctx, { persistToDb });
+        if (!rawResult?.success) throw new Error(rawResult?.lastError || "Native invoice pull failed");
+        metrics.rowsCount = rawResult?.rowsCount ?? 0;
+      } else if (amdAction === "pull_expenses") {
+        rawResult = await pullNativeAccountingDirectCosts(ctx, { persistToDb });
+        if (!rawResult?.success) throw new Error(rawResult?.lastError || "Native direct cost pull failed");
+        metrics.rowsCount = rawResult?.rowsCount ?? 0;
+        if (!dryRun && Array.isArray(rawResult.allExpenseData)) {
+          await syncExpenseTransactionBreakdownDirect(ctx, {
+            sheets,
+            injectedExpenseRows: rawResult.allExpenseData,
+            dryRun,
+          }).catch(() => { });
+        }
+      } else if (amdAction === "pull_crm") {
+        rawResult = await pullNativeCrmDeals(ctx, { persistToDb });
+        if (!rawResult?.success && !rawResult?.blocked) {
+          throw new Error(rawResult?.lastError || "Native CRM pull failed");
+        }
+        metrics.rowsCount = rawResult?.rowsCount ?? Math.max(0, (rawResult?.nextGrid?.length || 1) - 1);
+      } else if (amdAction === "pull_pl") {
+        rawResult = await pullNativeProfitAndLoss(ctx, { persistToDb });
+        metrics.categoriesCount = rawResult?.rowsCount ?? 0;
+      } else if (amdAction === "pull_outgoings_notes") {
+        rawResult = await pullOutgoingsNotesDirect(ctx, { sheets, dryRun });
+        if (!rawResult?.success) throw new Error(rawResult?.error || "Pull outgoings notes failed");
+        metrics.notesCount = rawResult?.notesCount ?? 0;
+      }
+
+      const durationMs = Date.now() - startMs;
+      const summaryText = `${cfg.label} completed in ${(durationMs / 1000).toFixed(1)}s`;
+      if (!dryRun) {
+        await recordNativeExecutionLogSafe_(ctx, {
+          fnName: cfg.fnName,
+          triggerSource: `Manual (${userEmail})`,
+          startMs,
+          summary: summaryText,
+        });
+        if (amdAction === "pull_crm" && ctx.clientName === "Beyond the Blueprint") {
+          await syncBeyondTheBlueprintConversations_({ ctx, sheets });
+        }
+        markMasterComparisonsFresh(ctx.clientName);
+        await invalidateClientActivityCache(ctx.clientName).catch(() => { });
+      }
+      const comparisons = await summarizeComparisonsDirect_(ctx);
+      return {
+        success: true,
+        clientName: ctx.clientName,
+        amdAction,
+        fnName: cfg.fnName,
+        actionLabel: cfg.label,
+        durationMs,
+        uiAlerts: [],
+        metrics,
+        comparisons,
+        rawResult: rawResult && typeof rawResult === "object" ? rawResult : null,
+      };
+    } catch (nativeErr) {
+      if (!dryRun) {
+        await recordNativeExecutionLogSafe_(ctx, {
+          fnName: cfg.fnName,
+          triggerSource: `Manual (${userEmail})`,
+          startMs,
+          status: "Failed",
+          summary: `Error: ${nativeErr.message}`,
+        });
+        await invalidateClientActivityCache(ctx.clientName).catch(() => { });
+      }
+      throw nativeErr;
+    }
+  }
+
   const env = await createGasEnvironment({
     ctx,
     sheets,

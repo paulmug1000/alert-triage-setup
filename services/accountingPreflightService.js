@@ -7,7 +7,7 @@
  */
 
 import crypto from "crypto";
-import { resolveBrokerTokenInProcess } from "./gasRuntime/gasEnvironment.js";
+import { resolveBrokerTokenInProcess } from "./brokerTokenService.js";
 
 const PREFLIGHT_TIMEOUT_MS = 8000;
 const MAX_SKIP_WINDOW_MS = 6 * 3600 * 1000;
@@ -514,10 +514,10 @@ export async function captureAccountingPreflightBaseline({
     },
     autoLogError: shouldWriteAutoLog
       ? {
-          category: isInv ? "INVOICES" : "EXPENSES",
-          summary: `Error: ${seqTitle} Preflight Check`,
-          details: `Error: ${seqTitle} Preflight Check - Pre-pull change detection failed ${consecutiveFailures} consecutive times: ${humanReason}. Full ${sequence} sync still succeeded, so accounting data is up to date, but fast-skip optimization is inactive until resolved.`,
-        }
+        category: isInv ? "INVOICES" : "EXPENSES",
+        summary: `Error: ${seqTitle} Preflight Check`,
+        details: `Error: ${seqTitle} Preflight Check - Pre-pull change detection failed ${consecutiveFailures} consecutive times: ${humanReason}. Full ${sequence} sync still succeeded, so accounting data is up to date, but fast-skip optimization is inactive until resolved.`,
+      }
       : null,
   };
 }

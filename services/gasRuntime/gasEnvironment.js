@@ -34,9 +34,10 @@ import {
   toSerialOrNull,
   formatCellForDisplay,
   normalizeCellForStorage,
+  formatGasDate,
   MONTHS_SHORT,
-  MONTHS_FULL,
 } from "./sheetValueUtils.js";
+import { resolveBrokerTokenInProcess } from "../brokerTokenService.js";
 import {
   evaluateAllMasterFormulas,
   evaluateOutgoingsMasterTab,
@@ -53,24 +54,8 @@ import {
   evaluateYear0Data,
   compactGrid2D,
 } from "./masterFormulaEngine.js";
-import {
-  getIntegrationTokens,
-  updateRefreshedTokens,
-  markIntegrationReconnectRequired,
-  getSharedXeroGrant,
-  updateSharedXeroGrantTokens,
-  refreshWithConcurrencyLock,
-  isOAuthReconnectError,
-} from "../vaultService.js";
-import { refreshXeroTokens } from "../xeroService.js";
-import { refreshQBTokens } from "../quickbooksService.js";
-import { refreshMondayTokens } from "../mondayService.js";
-import { refreshPipedriveTokens } from "../pipedriveService.js";
-import { refreshCapsuleTokens } from "../capsuleService.js";
-import { refreshCloseTokens } from "../closeService.js";
-import { refreshHubSpotTokens } from "../hubspotService.js";
-import { refreshGoogleSheetTokens } from "../googleSheetService.js";
-import { refreshExcelTokens } from "../excelIntegrationService.js";
+
+export { formatGasDate, resolveBrokerTokenInProcess };
 
 const FORMULA_DEPENDENT_MASTER_TABS = new Set([
   "Outgoings",
@@ -239,119 +224,6 @@ function formatDateForUserEntered_(val) {
 }
 
 /**
- * Formats a Date object according to Java SimpleDateFormat pattern (used by Utilities.formatDate)
- */
-export function formatGasDate(dateObj, timeZone = "Europe/London", pattern = "yyyy-MM-dd") {
-  const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
-  if (isNaN(d.getTime())) return "";
-
-  let year, month1, day, hour24, minute, second;
-  const tzClean = String(timeZone || "UTC").trim();
-  const isUtc = /^(utc|gmt|etc\/utc|etc\/gmt)$/i.test(tzClean);
-
-  if (isUtc) {
-    year = d.getUTCFullYear();
-    month1 = d.getUTCMonth() + 1;
-    day = d.getUTCDate();
-    hour24 = d.getUTCHours();
-    minute = d.getUTCMinutes();
-    second = d.getUTCSeconds();
-  } else {
-    try {
-      const parts = new Intl.DateTimeFormat("en-GB", {
-        timeZone: tzClean,
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-        hour12: false,
-      }).formatToParts(d);
-      const map = {};
-      for (const p of parts) map[p.type] = p.value;
-      year = parseInt(map.year, 10);
-      month1 = parseInt(map.month, 10);
-      day = parseInt(map.day, 10);
-      hour24 = parseInt(map.hour, 10) % 24;
-      minute = parseInt(map.minute, 10);
-      second = parseInt(map.second, 10);
-    } catch {
-      year = d.getUTCFullYear();
-      month1 = d.getUTCMonth() + 1;
-      day = d.getUTCDate();
-      hour24 = d.getUTCHours();
-      minute = d.getUTCMinutes();
-      second = d.getUTCSeconds();
-    }
-  }
-
-  const yy = String(year).slice(-2);
-  const mFull = MONTHS_FULL[month1 - 1] || "January";
-  const mShort = MONTHS_SHORT[month1 - 1] || "Jan";
-  const MM = String(month1).padStart(2, "0");
-  const M = String(month1);
-  const dd = String(day).padStart(2, "0");
-  const dStr = String(day);
-  const HH = String(hour24).padStart(2, "0");
-  const H = String(hour24);
-  const hour12 = hour24 % 12 || 12;
-  const hh = String(hour12).padStart(2, "0");
-  const h = String(hour12);
-  const mm = String(minute).padStart(2, "0");
-  const m = String(minute);
-  const ss = String(second).padStart(2, "0");
-  const s = String(second);
-  const ampm = hour24 >= 12 ? "PM" : "AM";
-
-  // Replace quoted literals and pattern tokens in a single pass
-  return String(pattern).replace(
-    /'([^']*)'|yyyy|yy|MMMM|MMM|MM|M|dd|d|HH|H|hh|h|mm|m|ss|s|a/g,
-    (match, quoted) => {
-      if (quoted !== undefined) return quoted;
-      switch (match) {
-        case "yyyy":
-          return String(year);
-        case "yy":
-          return yy;
-        case "MMMM":
-          return mFull;
-        case "MMM":
-          return mShort;
-        case "MM":
-          return MM;
-        case "M":
-          return M;
-        case "dd":
-          return dd;
-        case "d":
-          return dStr;
-        case "HH":
-          return HH;
-        case "H":
-          return H;
-        case "hh":
-          return hh;
-        case "h":
-          return h;
-        case "mm":
-          return mm;
-        case "m":
-          return m;
-        case "ss":
-          return ss;
-        case "s":
-          return s;
-        case "a":
-          return ampm;
-        default:
-          return match;
-      }
-    }
-  );
-}
-
-/**
  * Retries transient Google Sheets API errors (429 rate limits, 5xx, network blips)
  * with exponential backoff + jitter.
  */
@@ -385,145 +257,6 @@ async function withSheetsRetry_(fn, label = "Sheets API", maxRetries = 4) {
     }
   }
   throw lastErr;
-}
-
-/**
- * Resolves a fresh OAuth access token in-process for `/api/integrations/token` requests
- */
-export async function resolveBrokerTokenInProcess(ctx, toolRaw) {
-  const tool = String(toolRaw || "xero").trim().toLowerCase();
-  const normalizedTool = tool === "qb" ? "quickbooks" : tool === "google_sheet" ? "googlesheet" : tool;
-
-  const record = await getIntegrationTokens({
-    clientKey: ctx.clientName,
-    masterSheetId: ctx.masterSheetId,
-    tool: normalizedTool,
-  });
-
-  if (!record || !record.tokens || !record.tokens.accessToken) {
-    return {
-      status: 404,
-      body: {
-        success: false,
-        error: `No active ${normalizedTool} connection found for this client.`,
-        reconnectRequired: true,
-      },
-    };
-  }
-
-  let accessToken = record.tokens.accessToken;
-  let expiresIn = Math.max(0, Math.round(((record.expiresAt || 0) - Date.now()) / 1000));
-  const isExpiringSoon = expiresIn < 300;
-
-  if (isExpiringSoon) {
-    const OAUTH_REFRESHERS = {
-      quickbooks: refreshQBTokens,
-      pipedrive: refreshPipedriveTokens,
-      monday: refreshMondayTokens,
-      capsule: refreshCapsuleTokens,
-      close: refreshCloseTokens,
-      hubspot: refreshHubSpotTokens,
-      googlesheet: refreshGoogleSheetTokens,
-      excel: refreshExcelTokens,
-    };
-
-    if (normalizedTool === "xero" || OAUTH_REFRESHERS[normalizedTool]) {
-      const lockKey = (normalizedTool === "xero" && record.isSharedGrant)
-        ? "xero:shared"
-        : `${normalizedTool}:${record.clientKey}`;
-
-      const getLatestTokenFn = async () => {
-        const latest = (normalizedTool === "xero" && record.isSharedGrant)
-          ? await getSharedXeroGrant({ bypassL1: true })
-          : await getIntegrationTokens({
-            clientKey: record.clientKey,
-            masterSheetId: ctx.masterSheetId,
-            tool: normalizedTool,
-            bypassL1: true,
-          });
-        if (!latest?.tokens?.accessToken) return null;
-        const latestExpiresIn = Math.max(0, Math.round(((latest.expiresAt || 0) - Date.now()) / 1000));
-        return {
-          accessToken: latest.tokens.accessToken,
-          expiresIn: latestExpiresIn,
-          refreshToken: latest.tokens.refreshToken,
-          metadata: latest.metadata || {},
-        };
-      };
-
-      try {
-        const refreshResult = await refreshWithConcurrencyLock(
-          lockKey,
-          async () => {
-            const latest = await getLatestTokenFn();
-            if (latest && latest.expiresIn >= 300) {
-              return { accessToken: latest.accessToken, expiresIn: latest.expiresIn };
-            }
-            const refreshTokenToUse = latest?.refreshToken || record.tokens.refreshToken;
-            if (!refreshTokenToUse) {
-              return { accessToken, expiresIn };
-            }
-            if (normalizedTool === "xero" && record.isSharedGrant) {
-              const refreshed = await refreshXeroTokens(refreshTokenToUse);
-              await updateSharedXeroGrantTokens(refreshed);
-              return { accessToken: refreshed.accessToken, expiresIn: refreshed.expiresIn || 1800 };
-            }
-            const refreshFn = normalizedTool === "xero" ? refreshXeroTokens : OAUTH_REFRESHERS[normalizedTool];
-            const refreshed = normalizedTool === "excel"
-              ? await refreshExcelTokens(refreshTokenToUse, latest?.metadata?.azureTenantId || record.metadata?.azureTenantId)
-              : await refreshFn(refreshTokenToUse);
-            await updateRefreshedTokens({ clientKey: record.clientKey, tool: normalizedTool, tokens: refreshed });
-            const defaultExp = normalizedTool === "xero" || normalizedTool === "hubspot" ? 1800 : 3600;
-            return { accessToken: refreshed.accessToken, expiresIn: refreshed.expiresIn || defaultExp };
-          },
-          async () => {
-            const latest = await getLatestTokenFn();
-            return latest ? { accessToken: latest.accessToken, expiresIn: latest.expiresIn } : null;
-          }
-        );
-        if (refreshResult?.accessToken) {
-          accessToken = refreshResult.accessToken;
-          expiresIn = refreshResult.expiresIn ?? expiresIn;
-        }
-      } catch (refreshErr) {
-        if (isOAuthReconnectError(refreshErr)) {
-          try {
-            await markIntegrationReconnectRequired({
-              clientKey: record.clientKey,
-              masterSheetId: ctx.masterSheetId,
-              tool: normalizedTool,
-              error: refreshErr.message,
-              isSharedGrant: Boolean(normalizedTool === "xero" && record.isSharedGrant),
-            });
-          } catch (_) { }
-        }
-        return {
-          status: 401,
-          body: {
-            success: false,
-            error: `Failed to refresh ${normalizedTool} connection (${refreshErr.message}).`,
-            reconnectRequired: true,
-          },
-        };
-      }
-    }
-  }
-
-  return {
-    status: 200,
-    body: {
-      success: true,
-      tool: normalizedTool,
-      clientKey: record.clientKey,
-      clientName: record.clientName,
-      accessToken,
-      tenantId: record.tenantId || record.realmId || "",
-      tenantName: record.tenantName || record.companyName || "",
-      realmId: record.realmId || record.tenantId || "",
-      companyName: record.companyName || record.tenantName || "",
-      expiresIn,
-    },
-  };
 }
 
 function hexToGoogleRgb_(hex) {

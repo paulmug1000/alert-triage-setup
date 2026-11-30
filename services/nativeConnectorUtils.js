@@ -9,7 +9,7 @@
  */
 
 import { getSupabaseAdmin } from "./supabaseClient.js";
-import { formatGasDate } from "./gasRuntime/gasEnvironment.js";
+import { formatGasDate } from "./gasRuntime/sheetValueUtils.js";
 import {
   normalizeCellForStorage,
   dateToSerial,

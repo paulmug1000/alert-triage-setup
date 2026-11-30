@@ -35,9 +35,9 @@ import {
   invalidateClientRelationalReconCache,
 } from "./relationalReconService.js";
 import { createMasterGasInstance } from "./gasRuntime/compiledMasterGas.js";
-import { VirtualSpreadsheet, VirtualSheet, formatGasDate } from "./gasRuntime/gasEnvironment.js";
+import { VirtualSpreadsheet, VirtualSheet } from "./gasRuntime/gasEnvironment.js";
 import { compactGrid2D } from "./gasRuntime/masterFormulaEngine.js";
-import { normalizeCellForStorage, dateToSerial } from "./gasRuntime/sheetValueUtils.js";
+import { normalizeCellForStorage, dateToSerial, formatGasDate } from "./gasRuntime/sheetValueUtils.js";
 import { sanitizeSheetCell_ } from "./nativeConnectorUtils.js";
 import { runNativeRevenueComparisonDirect } from "./nativeAccountingPullService.js";
 

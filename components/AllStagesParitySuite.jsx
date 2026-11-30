@@ -279,6 +279,20 @@ export const PARITY_STAGES = [
       clientName,
     }),
   },
+  {
+    id: "p7e",
+    phase: "Phase 7E",
+    label: "Native automator and outgoings",
+    description: "Verifies Phase 7E native Outgoings push, notes pull, and expense transaction breakdown parity against legacy GAS.",
+    action: "verify_phase7e_parity",
+    group: "phase7",
+    perClientBatch: true,
+    buildPayload: ({ clientName, scope }) => ({
+      allClients: scope !== "selected",
+      onlyActive: scope === "active",
+      clientName,
+    }),
+  },
 ];
 
 function normalizeStageResponse(stage, data) {
@@ -909,9 +923,9 @@ export default function AllStagesParitySuite({
                 Preset:
               </span>
               {[
-                { key: "all", label: "All stages (21)" },
-                { key: "core", label: "Core live (11)" },
-                { key: "phase7", label: "Phase 7 only (4)" },
+                { key: "all", label: `All stages (${PARITY_STAGES.length})` },
+                { key: "core", label: `Core live (${PARITY_STAGES.filter((s) => s.group === "core").length})` },
+                { key: "phase7", label: `Phase 7 only (${PARITY_STAGES.filter((s) => s.group === "phase7").length})` },
               ].map((p) => (
                 <button
                   key={p.key}

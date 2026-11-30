@@ -139,6 +139,10 @@ import {
   setClientCalcExecMode,
   compactClientTabBlueprints,
 } from "../../../services/relationalCalcService.js";
+import {
+  verifyPhase7eAutomatorParity,
+  setClientAutomatorExecMode,
+} from "../../../services/nativeOutgoingsSyncService.js";
 
 async function refreshPrecomputedAlerts_(sheets, acId) {
   invalidatePrecomputedMemoryCache();
@@ -1170,6 +1174,37 @@ export default async function handler(req, res) {
         category: "SYSTEM",
         action: "CLIENT_CALC_EXEC_MODE_CHANGED",
         summary: `Switched ${cleanClient} Phase 7D calc mode to "${calcExecMode}"`,
+        details: updated,
+        userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
+      }).catch(() => { });
+      const status = await getStage2Status(cleanClient);
+      return res.status(200).json({ success: true, updated, status });
+    }
+
+    if (action === "verify_phase7e_parity") {
+      const parityReport = await verifyPhase7eAutomatorParity({
+        clientName: req.body?.allClients ? null : cleanClient,
+        onlyActive: Boolean(req.body?.onlyActive),
+      });
+      return res.status(200).json({ success: true, parityReport });
+    }
+
+    if (action === "set_client_automator_exec_mode") {
+      const automatorExecMode = String(req.body?.automatorExecMode || "").trim().toLowerCase();
+      if (!["gas_vm", "shadow", "native"].includes(automatorExecMode)) {
+        return res.status(400).json({
+          success: false,
+          error: "Invalid automatorExecMode. Expected 'gas_vm', 'shadow', or 'native'.",
+        });
+      }
+      const updated = await setClientAutomatorExecMode(cleanClient, automatorExecMode);
+      const sheets = await getSheetsClient();
+      await logPmaActivity(sheets, {
+        automationCommanderSheetId: acId,
+        clientName: cleanClient,
+        category: "SYSTEM",
+        action: "CLIENT_AUTOMATOR_EXEC_MODE_CHANGED",
+        summary: `Switched ${cleanClient} Phase 7E automator mode to "${automatorExecMode}"`,
         details: updated,
         userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
       }).catch(() => { });

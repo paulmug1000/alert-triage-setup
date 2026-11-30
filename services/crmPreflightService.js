@@ -8,7 +8,7 @@
  */
 
 import crypto from "crypto";
-import { resolveBrokerTokenInProcess } from "./gasRuntime/gasEnvironment.js";
+import { resolveBrokerTokenInProcess } from "./brokerTokenService.js";
 import { extractSheetIdFromUrl } from "./sheetsClient.js";
 import { assertSafeGraphId } from "./excelIntegrationService.js";
 

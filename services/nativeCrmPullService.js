@@ -13,7 +13,7 @@
 
 import crypto from "crypto";
 import { getSupabaseAdmin } from "./supabaseClient.js";
-import { resolveBrokerTokenInProcess } from "./gasRuntime/gasEnvironment.js";
+import { resolveBrokerTokenInProcess } from "./brokerTokenService.js";
 import {
   parseCrmDealsFromGrids,
   projectCrmDealsToDataFromCrmGrid,

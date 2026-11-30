@@ -1,0 +1,1527 @@
+/**
+ * ============================================================================
+ * PULSE PHASE 7C: TYPED RELATIONAL TRIAGE & PROACTIVE CHECKS ENGINE
+ * ============================================================================
+ * Eliminates virtual 2D Sheets grid reconstruction (`Confirmed!A1:CR5000`,
+ * `Pipeline!A1:DD5000`, `Outgoings!A1:AZ350`, `Salaries!A1:JC203`, `InvComp`,
+ * `PLComp`, `PLFromApp`, `AutoLog!A2:D200`, `KeyInfo`) on triage sweeps,
+ * proactive checks, AutoLog placeholder filters, and cached option builders.
+ *
+ * Preloads typed normalized Postgres rows directly per client with strict
+ * `client_id` isolation, 1000-row pagination, and 100% verbatim logic parity
+ * gated behind `clients.proactive_exec_mode` (`grid_virtual | shadow | relational`).
+ * ============================================================================
+ */
+
+import fs from "fs";
+import path from "path";
+import { createHash } from "crypto";
+import { getSupabaseAdmin } from "./supabaseClient.js";
+import { resolveSupabaseSheetContext, invalidateSheetContextCache } from "./masterEngineService.js";
+import { getSheetsClient } from "./sheetsClient.js";
+import { checkAllGASLocks } from "./sharedHelpers.js";
+import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
+import { buildInvCompLeftRows } from "./relationalComparisonEngine.js";
+import { loadPersistedOrEvaluateMasterComparisonTab } from "./nativeMasterComparisonService.js";
+import {
+  checkRetainerInvoices_,
+  checkCRMWipe_,
+  checkCrmSyncBlocked_,
+  checkRevenueMismatch_,
+  checkDirectCostsMismatch_,
+  checkPipelineConfirmedOverlap_,
+  checkRetainerShrinkBlocked_,
+  checkUninvoicedNewJobs_,
+  checkUninvoicedRevenue_,
+  checkDeletedInvoices_,
+  checkJobStructureErrors_,
+  checkDeletedExpenses_,
+  checkUnreceivedExpenses_,
+  checkAutoLogErrors_,
+  checkAutoLogInfiniteLoops_,
+  checkStaleUnreconGapExpenses_,
+  checkRetroactiveOutgoingsChanges_,
+  checkQuarantinedPLCategories_,
+  checkPartPaidBalances_,
+  checkSalaryForecastInActualMonth_,
+} from "./proactiveChecks.js";
+import { hasActiveCrmIntegration, isActiveClientRow, isPlaceholderInvoice, isPlaceholderExpense } from "../utils/helpers.js";
+
+if (typeof window !== "undefined") {
+  throw new Error("SECURITY VIOLATION: services/relationalProactiveService.js must never run in browser code.");
+}
+
+export const VALID_PROACTIVE_EXEC_MODES = Object.freeze(["grid_virtual", "shadow", "relational"]);
+
+const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const INV_SLOT_DEFS = Object.freeze({
+  Confirmed: [
+    { startCol: 41, colCount: 7 },
+    { startCol: 48, colCount: 7 },
+    { startCol: 55, colCount: 7 },
+  ],
+  Pipeline: [
+    { startCol: 41, colCount: 7 },
+    { startCol: 48, colCount: 7 },
+    { startCol: 55, colCount: 5 },
+  ],
+});
+const EXP_SLOT_DEFS = Object.freeze([
+  { startCol: 75, colCount: 7 },
+  { startCol: 82, colCount: 7 },
+  { startCol: 89, colCount: 7 },
+]);
+const OUTGOINGS_MONTHLY_COLS = Object.freeze([
+  6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+  21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+  36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+]);
+
+let _cachedMigration0025Sql = null;
+let _phase7cSchemaCache = { value: null, expiresAt: 0 };
+
+export function readMigration0025Sql() {
+  if (_cachedMigration0025Sql !== null) return _cachedMigration0025Sql;
+  try {
+    const p = path.join(process.cwd(), "supabase", "migrations", "0025_phase7c_relational_proactive.sql");
+    _cachedMigration0025Sql = fs.existsSync(p) ? fs.readFileSync(p, "utf8") : "";
+  } catch {
+    _cachedMigration0025Sql = "";
+  }
+  return _cachedMigration0025Sql;
+}
+
+export async function checkPhase7cProactiveSchemaStatus({ forceRefresh = false } = {}) {
+  const now = Date.now();
+  if (!forceRefresh && _phase7cSchemaCache.value && now < _phase7cSchemaCache.expiresAt) {
+    return _phase7cSchemaCache.value;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    return { schemaReady: false, modeColReady: false, migrationSql: readMigration0025Sql() };
+  }
+
+  const colRes = await supabase.from("clients").select("proactive_exec_mode").limit(1);
+  const status = {
+    schemaReady: !colRes.error,
+    modeColReady: !colRes.error,
+    migrationSql: readMigration0025Sql(),
+  };
+  _phase7cSchemaCache = { value: status, expiresAt: now + 30000 };
+  return status;
+}
+
+export async function getPhase7cProactiveStatus() {
+  const schema = await checkPhase7cProactiveSchemaStatus();
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    return {
+      schemaReady: false,
+      migrationSql: schema.migrationSql,
+      totalClients: 0,
+      relationalCount: 0,
+      shadowCount: 0,
+      gridVirtualCount: 0,
+    };
+  }
+
+  const { data: clients } = await supabase
+    .from("clients")
+    .select(schema.schemaReady ? "client_name, proactive_exec_mode, metadata" : "client_name, metadata");
+
+  let relationalCount = 0;
+  let shadowCount = 0;
+  let gridVirtualCount = 0;
+  for (const c of clients || []) {
+    const mode = String(c?.proactive_exec_mode || c?.metadata?.proactive_exec_mode || "grid_virtual")
+      .trim()
+      .toLowerCase();
+    if (mode === "relational") relationalCount++;
+    else if (mode === "shadow") shadowCount++;
+    else gridVirtualCount++;
+  }
+
+  return {
+    schemaReady: schema.schemaReady,
+    migrationSql: schema.migrationSql,
+    totalClients: (clients || []).length,
+    relationalCount,
+    shadowCount,
+    gridVirtualCount,
+  };
+}
+
+async function fetchAllPages_(buildQuery, pageSize = 1000) {
+  const all = [];
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await buildQuery().range(offset, offset + pageSize - 1);
+    if (error) throw new Error(error.message || "Paginated query failed");
+    const rows = Array.isArray(data) ? data : [];
+    all.push(...rows);
+    if (rows.length < pageSize) break;
+  }
+  return all;
+}
+
+function getGridCell_(grid, r0, c0) {
+  if (!Array.isArray(grid) || !Array.isArray(grid[r0])) return "";
+  const v = grid[r0][c0];
+  return v === null || v === undefined ? "" : v;
+}
+
+function isNonEmptyCell_(v) {
+  return v !== "" && v !== null && v !== undefined;
+}
+
+function setSparseCell_(grid, r0, c0, val) {
+  if (r0 < 0 || c0 < 0) return;
+  while (grid.length <= r0) grid.push([]);
+  if (!Array.isArray(grid[r0])) grid[r0] = [];
+  while (grid[r0].length <= c0) grid[r0].push("");
+  grid[r0][c0] = val === null || val === undefined ? "" : val;
+}
+
+function trimGridRows_(grid) {
+  for (let r = 0; r < grid.length; r++) {
+    const row = grid[r];
+    if (!Array.isArray(row)) {
+      grid[r] = [];
+      continue;
+    }
+    let end = row.length;
+    while (end > 0 && (row[end - 1] === "" || row[end - 1] === null || row[end - 1] === undefined)) {
+      end--;
+    }
+    if (end !== row.length) grid[r] = row.slice(0, end);
+  }
+  while (
+    grid.length > 0 &&
+    (!Array.isArray(grid[grid.length - 1]) || grid[grid.length - 1].length === 0)
+  ) {
+    grid.pop();
+  }
+  return grid;
+}
+
+function buildJobsSparseGrid_({ tabName, headerRow, jobs = [], invoicesByJobId, expensesByJobId }) {
+  const grid = [];
+  if (Array.isArray(headerRow) && headerRow.length > 0) {
+    grid[0] = headerRow.slice(0, tabName === "Pipeline" ? 108 : 96).map((v) => (v === null || v === undefined ? "" : v));
+  } else {
+    grid[0] = ["Client", "Job name", "Project code"];
+  }
+
+  const invDefs = INV_SLOT_DEFS[tabName] || INV_SLOT_DEFS.Confirmed;
+  const maxColLimit = tabName === "Pipeline" ? 107 : 95;
+
+  for (const job of jobs || []) {
+    const baseRow0 = Number(job.sheet_row_num) - 1;
+    if (!Number.isInteger(baseRow0) || baseRow0 < 1) continue;
+
+    const rawScalars = job.raw_scalars && typeof job.raw_scalars === "object" ? job.raw_scalars : {};
+    const extraFields = job.extra_fields && typeof job.extra_fields === "object" ? job.extra_fields : {};
+
+    const scalarFallback = {
+      0: job.customer_name || "",
+      1: job.job_name || "",
+      2: job.project_code || "",
+      3: job.date_confirmed || "",
+      4: job.lead_source || "",
+      17: job.recharged_expenses ?? "",
+      30: job.uneven_split || "",
+      32: job.revenue ?? "",
+      33: job.direct_costs ?? "",
+      34: job.vat_applicable || "",
+      35: job.job_type || "",
+      36: job.product_line || "",
+      37: job.start_date || "",
+      38: job.end_date || "",
+      39: job.likelihood_pct ?? "",
+      107: job.copied_to_confirmed || "",
+    };
+    if (job.is_job_costing) {
+      scalarFallback[5] = job.jc_start_date || "";
+      scalarFallback[6] = job.jc_end_date || "";
+      scalarFallback[7] = job.jc_fixed_variable || "";
+      scalarFallback[8] = job.jc_job_revenue ?? "";
+      scalarFallback[9] = job.jc_likelihood_input ?? "";
+      scalarFallback[10] = job.jc_contractor_costs ?? "";
+      scalarFallback[16] = job.jc_external_costs ?? "";
+      scalarFallback[19] = job.jc_prop_succ_fee_pct ?? "";
+      scalarFallback[21] = job.jc_prop_succ_fee_rec || "";
+      scalarFallback[27] = job.jc_inv_no || "";
+    }
+
+    const childCount = Math.max(0, Number(job.sheet_child_row_count) || 0);
+    for (let off = 0; off <= childCount; off++) {
+      const r0 = baseRow0 + off;
+      for (let c = 0; c <= 39; c++) {
+        if (off === 0) {
+          const k = String(c);
+          let val = "";
+          if (Object.prototype.hasOwnProperty.call(rawScalars, k) && !PROTOTYPE_KEYS.has(k)) {
+            val = rawScalars[k];
+          } else if (
+            Object.prototype.hasOwnProperty.call(scalarFallback, c) &&
+            isNonEmptyCell_(scalarFallback[c]) &&
+            !((c === 17 || c === 32 || c === 33) && Number(scalarFallback[c]) === 0)
+          ) {
+            val = scalarFallback[c];
+          }
+          if (isNonEmptyCell_(val)) setSparseCell_(grid, r0, c, val);
+        } else {
+          const ek = `${off}:${c}`;
+          if (Object.prototype.hasOwnProperty.call(extraFields, ek) && isNonEmptyCell_(extraFields[ek])) {
+            setSparseCell_(grid, r0, c, extraFields[ek]);
+          }
+        }
+      }
+      if (tabName === "Pipeline") {
+        if (off === 0) {
+          const val107 = Object.prototype.hasOwnProperty.call(rawScalars, "107")
+            ? rawScalars["107"]
+            : scalarFallback[107];
+          if (isNonEmptyCell_(val107)) setSparseCell_(grid, r0, 107, val107);
+        } else {
+          const ek107 = `${off}:107`;
+          if (Object.prototype.hasOwnProperty.call(extraFields, ek107) && isNonEmptyCell_(extraFields[ek107])) {
+            setSparseCell_(grid, r0, 107, extraFields[ek107]);
+          }
+        }
+      }
+    }
+
+    const invList = invoicesByJobId.get(job.id) || [];
+    for (const inv of invList) {
+      const r0 = baseRow0 + (Number(inv.row_offset) || 0);
+      const def = invDefs[Number(inv.slot_index) || 0];
+      if (!def) continue;
+      const rawCells = Array.isArray(inv.raw_cells) ? inv.raw_cells : [];
+      const fallback = [
+        inv.amount ?? "",
+        inv.invoice_ref || "",
+        inv.send_date || "",
+        inv.days_to_pay ?? "",
+        inv.status || "",
+        inv.of_which_recharged ?? "",
+        inv.cost_month || "",
+      ];
+      for (let rel = 0; rel < def.colCount; rel++) {
+        const c = def.startCol + rel;
+        if (c > maxColLimit) break;
+        const val = rawCells.length > 0 ? (rawCells[rel] ?? "") : (fallback[rel] ?? "");
+        if (isNonEmptyCell_(val)) setSparseCell_(grid, r0, c, val);
+      }
+    }
+
+    const expList = expensesByJobId.get(job.id) || [];
+    for (const exp of expList) {
+      const r0 = baseRow0 + (Number(exp.row_offset) || 0);
+      const def = EXP_SLOT_DEFS[Number(exp.slot_index) || 0];
+      if (!def) continue;
+      const rawCells = Array.isArray(exp.raw_cells) ? exp.raw_cells : [];
+      const fallback = [
+        exp.description || "",
+        exp.amount ?? "",
+        exp.vat_applicable || "",
+        exp.received_date || "",
+        exp.days_to_pay ?? "",
+        exp.status || "",
+        exp.external_app_id || "",
+      ];
+      for (let rel = 0; rel < def.colCount; rel++) {
+        const c = def.startCol + rel;
+        if (c > maxColLimit) break;
+        const val = rawCells.length > 0 ? (rawCells[rel] ?? "") : (fallback[rel] ?? "");
+        if (isNonEmptyCell_(val)) setSparseCell_(grid, r0, c, val);
+      }
+    }
+  }
+
+  return trimGridRows_(grid);
+}
+
+function buildSeedMetaGrid_(headerRows = [], minRows = 0, extraCells = []) {
+  const grid = Array.from({ length: Math.max(minRows, headerRows.length) }, () => []);
+  for (let r = 0; r < headerRows.length; r++) {
+    grid[r] = Array.isArray(headerRows[r]) ? [...headerRows[r]] : [];
+  }
+  for (const item of extraCells || []) {
+    if (!item || typeof item.r !== "number" || typeof item.c !== "number") continue;
+    while (grid.length <= item.r) grid.push([]);
+    while (grid[item.r].length <= item.c) grid[item.r].push("");
+    grid[item.r][item.c] = item.v;
+  }
+  return grid;
+}
+
+function buildInvCompCandidateRows_(syncCfg, accountingInvoices = []) {
+  if (!syncCfg || !Array.isArray(accountingInvoices) || accountingInvoices.length === 0) {
+    return [];
+  }
+  const keyInfoGrid = Array.isArray(syncCfg.master_key_info_grid) ? syncCfg.master_key_info_grid : [];
+  const invAppMeta = syncCfg.inv_app_list_meta || {};
+  const invCompCtrl = syncCfg.inv_comp_controls || {};
+  const invAppListSeed = buildSeedMetaGrid_(invAppMeta.headerRows, invAppMeta.rowCount || 3, invAppMeta.extraCells);
+  const invCompSeed = buildSeedMetaGrid_(invCompCtrl.headerRows, invCompCtrl.rowCount || 5, invCompCtrl.extraCells);
+
+  const leftSide = buildInvCompLeftRows({
+    masterBundle: {
+      config: { inv_headers: Array.isArray(syncCfg.inv_headers) ? syncCfg.inv_headers : [] },
+      accountingInvoices,
+    },
+    keyInfoGrid,
+    invAppListSeed,
+    invCompSeed,
+  });
+
+  if (leftSide.isOff || !Array.isArray(leftSide.leftBaseObjs)) return [];
+  return leftSide.leftBaseObjs.map((obj, rIdx) => {
+    const row0 = 5 + rIdx;
+    return (obj.mapped || []).map((v, cIdx) => {
+      const formatted = formatCellForDisplay("master", "InvComp", row0, cIdx, v);
+      return formatted === null || formatted === undefined ? "" : String(formatted);
+    });
+  });
+}
+
+function buildOutgoingsRowData_(headerRow = [], outgoingItems = []) {
+  const rowCount = Math.max(2, outgoingItems.reduce((m, it) => Math.max(m, Number(it.sheet_row_num) || 0), 0));
+  const rowData = Array.from({ length: Math.min(350, rowCount) }, () => ({ values: [] }));
+
+  const setOutgCell = (r0, c0, formattedVal, noteVal = "") => {
+    if (r0 < 0 || r0 >= 350 || c0 < 0 || c0 >= 52) return;
+    while (rowData.length <= r0) rowData.push({ values: [] });
+    const rowVals = rowData[r0].values;
+    while (rowVals.length <= c0) rowVals.push({});
+    const cellObj = {};
+    if (formattedVal !== "" && formattedVal !== null && formattedVal !== undefined) {
+      cellObj.formattedValue = String(formattedVal);
+    }
+    if (noteVal) cellObj.note = String(noteVal);
+    rowVals[c0] = cellObj;
+  };
+
+  for (let c = 0; c < Math.min(52, (headerRow || []).length); c++) {
+    const fVal = formatCellForDisplay("client", "Outgoings", 0, c, headerRow[c]);
+    if (isNonEmptyCell_(fVal)) setOutgCell(0, c, fVal, "");
+  }
+
+  for (const it of outgoingItems || []) {
+    const r0 = Number(it.sheet_row_num) - 1;
+    if (!Number.isInteger(r0) || r0 < 1 || r0 >= 350) continue;
+    const rawScalars = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
+    const monthlyAmounts = it.monthly_amounts && typeof it.monthly_amounts === "object" ? it.monthly_amounts : {};
+    const cellNotes = it.cell_notes && typeof it.cell_notes === "object" ? it.cell_notes : {};
+
+    const nameRaw = Object.prototype.hasOwnProperty.call(rawScalars, "0") ? rawScalars["0"] : it.name;
+    if (isNonEmptyCell_(nameRaw) || cellNotes["0"]) {
+      setOutgCell(r0, 0, nameRaw, cellNotes["0"] || "");
+    }
+
+    for (const c of OUTGOINGS_MONTHLY_COLS) {
+      const k = String(c);
+      if (PROTOTYPE_KEYS.has(k)) continue;
+      const val = Object.prototype.hasOwnProperty.call(monthlyAmounts, k) ? monthlyAmounts[k] : "";
+      const note = Object.prototype.hasOwnProperty.call(cellNotes, k) ? cellNotes[k] : "";
+      if (!isNonEmptyCell_(val) && !note) continue;
+      const fmtVal = isNonEmptyCell_(val) ? formatCellForDisplay("client", "Outgoings", r0, c, val) : "";
+      setOutgCell(r0, c, fmtVal, note);
+    }
+  }
+
+  return rowData;
+}
+
+function buildSalaryCheckData_({
+  salHeaderRow = [],
+  outgHeaderRow = [],
+  employees = [],
+  perfRows = [],
+  outgoingItems = [],
+}) {
+  const employeesRows = Array.from({ length: 50 }, () => []);
+  const actualsRows = Array.from({ length: 50 }, () => []);
+  const salForecast = Array.from({ length: 50 }, () => []);
+
+  for (const emp of employees || []) {
+    const idx = Number(emp.sheet_row_num) - 4;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= 50) continue;
+
+    const rawScalars = emp.raw_scalars && typeof emp.raw_scalars === "object" ? emp.raw_scalars : {};
+    const monthlyOverrides = emp.monthly_overrides && typeof emp.monthly_overrides === "object" ? emp.monthly_overrides : {};
+    const monthlyForecasts = emp.monthly_forecasts && typeof emp.monthly_forecasts === "object" ? emp.monthly_forecasts : {};
+    const useScalarFallback = Object.keys(rawScalars).length === 0 && Object.keys(monthlyOverrides).length === 0;
+
+    const scalarFallback = {
+      0: emp.employee_name || "",
+      1: emp.role_title || "",
+      2: emp.fte_salary ?? "",
+      3: emp.fte ?? "",
+      4: emp.start_date || "",
+      5: emp.end_date || "",
+      6: emp.delivery_pct ?? "",
+      7: emp.student_loan_plan || "",
+      8: emp.pension_pct || "",
+    };
+
+    const eRow = employeesRows[idx];
+    for (let c = 0; c <= 8; c++) {
+      const k = String(c);
+      const val = Object.prototype.hasOwnProperty.call(rawScalars, k)
+        ? rawScalars[k]
+        : useScalarFallback
+          ? scalarFallback[c]
+          : "";
+      eRow[c] = val === null || val === undefined ? "" : val;
+    }
+
+    const aRow = actualsRows[idx];
+    for (const [k, v] of Object.entries(monthlyOverrides)) {
+      if (PROTOTYPE_KEYS.has(k)) continue;
+      const c = parseInt(k, 10);
+      if (Number.isInteger(c) && c >= 11 && isNonEmptyCell_(v)) {
+        aRow[c - 11] = v;
+      }
+    }
+
+    const fRow = salForecast[idx];
+    for (const [k, v] of Object.entries(monthlyForecasts)) {
+      if (PROTOTYPE_KEYS.has(k)) continue;
+      const c = parseInt(k, 10);
+      if (Number.isInteger(c) && c >= 11 && isNonEmptyCell_(v)) {
+        fRow[c - 11] = v;
+      }
+    }
+  }
+
+  const contractorsRows = Array.from({ length: 101 }, () => []);
+  for (const it of outgoingItems || []) {
+    const rIdx = Number(it.sheet_row_num) - 12;
+    if (!Number.isInteger(rIdx) || rIdx < 0 || rIdx >= 101) continue;
+    const rawScalars = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
+    const monthlyAmounts = it.monthly_amounts && typeof it.monthly_amounts === "object" ? it.monthly_amounts : {};
+    const rowArr = contractorsRows[rIdx];
+    rowArr[0] = Object.prototype.hasOwnProperty.call(rawScalars, "0") ? rawScalars["0"] : (it.name || "");
+    for (const [k, v] of Object.entries(monthlyAmounts)) {
+      if (PROTOTYPE_KEYS.has(k)) continue;
+      const c = parseInt(k, 10);
+      if (Number.isInteger(c) && c >= 0 && c < 52 && isNonEmptyCell_(v)) {
+        rowArr[c] = v;
+      }
+    }
+  }
+
+  const row1 = perfRows.find((r) => Number(r.row_index) === 1);
+  const row2 = perfRows.find((r) => Number(r.row_index) === 2);
+
+  return {
+    salHeaderRow: Array.isArray(salHeaderRow) ? salHeaderRow : [],
+    employeesRows,
+    actualsRows,
+    salForecast,
+    perfHeaderRow: Array.isArray(row1?.raw_row) ? row1.raw_row : [],
+    perfStatusRow: Array.isArray(row2?.raw_row) ? row2.raw_row : [],
+    outgHeaderRow: Array.isArray(outgHeaderRow) ? outgHeaderRow : [],
+    contractorsRows,
+  };
+}
+
+/**
+ * Preloads typed relational data for a single client across all proactive/triage
+ * domains with zero full-tab blueprint downloads and zero virtual Sheets calls.
+ */
+export async function preloadClientRelationalProactiveBundle(
+  ctxOrClientName,
+  {
+    includeMasterMeta = true,
+    includeJobs = true,
+    includeInputs = true,
+    includeFinancials = true,
+    includeInvoices = true,
+    includePl = true,
+  } = {}
+) {
+  const ctx =
+    ctxOrClientName && typeof ctxOrClientName === "object" && ctxOrClientName.clientId
+      ? ctxOrClientName
+      : await resolveSupabaseSheetContext({ clientName: String(ctxOrClientName || "") });
+
+  if (!ctx?.clientId) {
+    throw new Error(`Client "${String(ctxOrClientName || "")}" could not be resolved in Supabase.`);
+  }
+  const supabase = getSupabaseAdmin();
+  if (!supabase) throw new Error("Supabase is not configured.");
+
+  const needBlueprints = includeJobs || includeInputs || includeFinancials;
+  const blueprintTabs = [];
+  if (includeJobs) blueprintTabs.push("Confirmed", "Pipeline");
+  if (includeInputs) blueprintTabs.push("Outgoings");
+  if (includeFinancials) blueprintTabs.push("Salaries");
+
+  const [
+    syncCfgRes,
+    autoLogRes,
+    jobsRows,
+    invRows,
+    expRows,
+    empRows,
+    outgRows,
+    bpHeadersRes,
+    perfRowsRes,
+    accInvRows,
+    plCompGrid,
+    plLinesRows,
+  ] = await Promise.all([
+    includeMasterMeta || includeInvoices
+      ? supabase
+          .from("pulse_master_sync_configs")
+          .select("master_key_info_grid, data_chg_alert_grid, script_properties, inv_headers, inv_app_list_meta, inv_comp_controls")
+          .eq("client_id", ctx.clientId)
+          .maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
+    includeMasterMeta
+      ? supabase
+          .from("pulse_automation_logs")
+          .select("raw_timestamp_cell, timestamp_display, category, summary, details")
+          .eq("client_id", ctx.clientId)
+          .order("sort_seq", { ascending: false })
+          .order("id", { ascending: false })
+          .limit(199)
+      : Promise.resolve({ data: [], error: null }),
+    includeJobs
+      ? fetchAllPages_(() =>
+          supabase
+            .from("pulse_jobs")
+            .select("id, tab_type, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, date_confirmed, lead_source, recharged_expenses, uneven_split, revenue, direct_costs, vat_applicable, job_type, product_line, start_date, end_date, likelihood_pct, copied_to_confirmed, is_job_costing, jc_start_date, jc_end_date, jc_fixed_variable, jc_job_revenue, jc_likelihood_input, jc_contractor_costs, jc_external_costs, jc_prop_succ_fee_pct, jc_prop_succ_fee_rec, jc_inv_no, raw_scalars, extra_fields")
+            .eq("client_id", ctx.clientId)
+            .order("sheet_row_num", { ascending: true })
+        )
+      : Promise.resolve([]),
+    includeJobs
+      ? fetchAllPages_(() =>
+          supabase
+            .from("pulse_job_invoices")
+            .select("job_id, row_offset, slot_index, amount, invoice_ref, send_date, days_to_pay, status, of_which_recharged, cost_month, raw_cells")
+            .eq("client_id", ctx.clientId)
+            .order("slot_order", { ascending: true })
+        )
+      : Promise.resolve([]),
+    includeJobs
+      ? fetchAllPages_(() =>
+          supabase
+            .from("pulse_job_expenses")
+            .select("job_id, row_offset, slot_index, description, amount, vat_applicable, received_date, days_to_pay, status, external_app_id, raw_cells")
+            .eq("client_id", ctx.clientId)
+            .order("slot_order", { ascending: true })
+        )
+      : Promise.resolve([]),
+    includeFinancials
+      ? supabase
+          .from("pulse_employees")
+          .select("sheet_row_num, employee_name, role_title, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_forecasts, raw_scalars")
+          .eq("client_id", ctx.clientId)
+          .order("sheet_row_num", { ascending: true })
+      : Promise.resolve({ data: [], error: null }),
+    includeInputs || includeFinancials
+      ? supabase
+          .from("pulse_outgoing_items")
+          .select("sheet_row_num, section, name, raw_scalars, monthly_amounts, cell_notes")
+          .eq("client_id", ctx.clientId)
+          .order("sheet_row_num", { ascending: true })
+      : Promise.resolve({ data: [], error: null }),
+    needBlueprints && blueprintTabs.length > 0
+      ? supabase
+          .from("pulse_client_tab_blueprints")
+          .select("tab_name, row0:base_values_grid->0")
+          .eq("client_id", ctx.clientId)
+          .in("tab_name", [...new Set(blueprintTabs)])
+      : Promise.resolve({ data: [], error: null }),
+    includeFinancials
+      ? supabase
+          .from("pulse_financial_statements")
+          .select("row_index, raw_row")
+          .eq("client_id", ctx.clientId)
+          .eq("statement_type", "performance")
+          .in("row_index", [1, 2])
+      : Promise.resolve({ data: [], error: null }),
+    includeInvoices
+      ? fetchAllPages_(() =>
+          supabase
+            .from("accounting_invoices")
+            .select("id, external_id, sheet_row_num, record_kind, raw_row")
+            .eq("client_id", ctx.clientId)
+            .eq("record_kind", "invoice")
+            .order("sheet_row_num", { ascending: true })
+        )
+      : Promise.resolve([]),
+    includePl
+      ? loadPersistedOrEvaluateMasterComparisonTab(ctx, "PLComp").catch(() => [])
+      : Promise.resolve([]),
+    includePl
+      ? fetchAllPages_(() =>
+          supabase
+            .from("accounting_pl_lines")
+            .select("sheet_row_num, account_name, raw_row")
+            .eq("client_id", ctx.clientId)
+            .eq("source_tab", "PLFromApp")
+            .order("sheet_row_num", { ascending: true })
+        )
+      : Promise.resolve([]),
+  ]);
+
+  if (syncCfgRes?.error) throw new Error(`Failed loading pulse_master_sync_configs: ${syncCfgRes.error.message}`);
+  if (autoLogRes?.error) throw new Error(`Failed loading pulse_automation_logs: ${autoLogRes.error.message}`);
+  if (empRows?.error) throw new Error(`Failed loading pulse_employees: ${empRows.error.message}`);
+  if (outgRows?.error) throw new Error(`Failed loading pulse_outgoing_items: ${outgRows.error.message}`);
+  if (bpHeadersRes?.error) throw new Error(`Failed loading blueprint headers: ${bpHeadersRes.error.message}`);
+  if (perfRowsRes?.error) throw new Error(`Failed loading performance header rows: ${perfRowsRes.error.message}`);
+
+  const syncCfg = syncCfgRes?.data || null;
+  let masterMeta = null;
+  if (includeMasterMeta) {
+    const dcaGrid = Array.isArray(syncCfg?.data_chg_alert_grid) ? syncCfg.data_chg_alert_grid : [];
+    const keyInfoGrid = Array.isArray(syncCfg?.master_key_info_grid) ? syncCfg.master_key_info_grid : [];
+    const gasLocksRow = [];
+    for (let i = 0; i < 8; i++) {
+      const rawLock = getGridCell_(dcaGrid, 3, 1 + i);
+      const fmtLock = formatCellForDisplay("master", "DataChgAlert", 3, 1 + i, rawLock);
+      gasLocksRow.push(fmtLock === null || fmtLock === undefined ? "" : String(fmtLock));
+    }
+    const crmTool = String(getGridCell_(keyInfoGrid, 7, 16) || "").trim();
+    const crmMode = String(getGridCell_(keyInfoGrid, 8, 16) || "").trim();
+    const revFocus = String(getGridCell_(keyInfoGrid, 14, 1) || "Revenue").trim() || "Revenue";
+    const rawDcMode = String(getGridCell_(keyInfoGrid, 7, 3) || "Contractors").trim() || "Contractors";
+    const trackerRawCell = getGridCell_(keyInfoGrid, 1, 1);
+    const trackerStartRaw = String(formatCellForDisplay("master", "KeyInfo", 1, 1, trackerRawCell) ?? "");
+    const contractorsList = [];
+    for (let r = 3; r <= 21; r++) {
+      const v = String(getGridCell_(keyInfoGrid, r, 45) || "").trim();
+      if (v) contractorsList.push(v);
+    }
+    const passThroughList = [];
+    for (let r = 23; r <= 39; r++) {
+      const v = String(getGridCell_(keyInfoGrid, r, 45) || "").trim();
+      if (v) passThroughList.push(v);
+    }
+    const spObj = syncCfg?.script_properties && typeof syncCfg.script_properties === "object"
+      ? syncCfg.script_properties
+      : {};
+    const gasScriptProps = [["Key", "Value"], ...Object.entries(spObj).map(([k, v]) => [k, String(v ?? "")])];
+    const retMode = String(getGridCell_(keyInfoGrid, 17, 5) || "Raw date rounding").trim() || "Raw date rounding";
+    const autoLog = (autoLogRes?.data || []).map((row) => {
+      const rawTs = row.raw_timestamp_cell;
+      let tsVal = "";
+      if (typeof rawTs === "number" && Number.isFinite(rawTs)) {
+        tsVal = String(formatCellForDisplay("master", "AutoLog", 1, 0, rawTs) ?? "");
+      } else if (rawTs !== null && rawTs !== undefined && String(rawTs).trim() !== "") {
+        const numTs = Number(rawTs);
+        tsVal = !Number.isNaN(numTs) && /^\d+(\.\d+)?$/.test(String(rawTs).trim())
+          ? String(formatCellForDisplay("master", "AutoLog", 1, 0, numTs) ?? "")
+          : String(rawTs);
+      } else {
+        tsVal = String(row.timestamp_display || "");
+      }
+      return [tsVal, row.category || "", row.summary || "", row.details || ""];
+    });
+
+    masterMeta = {
+      gasLocks: [gasLocksRow],
+      crmTool,
+      crmMode,
+      trackerStartRaw,
+      expenseCategoryConfig: {
+        directCostsMode: revFocus.toLowerCase() === "income"
+          ? "Pass-through"
+          : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors"),
+        contractorsList,
+        passThroughList,
+        trackerStartRaw,
+      },
+      scriptProperties: spObj,
+      gasScriptProps,
+      retainerDurationMode: retMode,
+      autoLog,
+    };
+  }
+
+  const headerByTab = new Map();
+  for (const r of bpHeadersRes?.data || []) {
+    if (r?.tab_name) headerByTab.set(r.tab_name, Array.isArray(r.row0) ? r.row0 : []);
+  }
+
+  let confirmedData = [];
+  let pipelineData = [];
+  if (includeJobs) {
+    const invoicesByJobId = new Map();
+    for (const inv of invRows || []) {
+      if (!inv?.job_id) continue;
+      if (!invoicesByJobId.has(inv.job_id)) invoicesByJobId.set(inv.job_id, []);
+      invoicesByJobId.get(inv.job_id).push(inv);
+    }
+    const expensesByJobId = new Map();
+    for (const exp of expRows || []) {
+      if (!exp?.job_id) continue;
+      if (!expensesByJobId.has(exp.job_id)) expensesByJobId.set(exp.job_id, []);
+      expensesByJobId.get(exp.job_id).push(exp);
+    }
+    const confJobs = (jobsRows || []).filter((j) => String(j.tab_type || "").toLowerCase() !== "pipeline");
+    const pipeJobs = (jobsRows || []).filter((j) => String(j.tab_type || "").toLowerCase() === "pipeline");
+
+    confirmedData = buildJobsSparseGrid_({
+      tabName: "Confirmed",
+      headerRow: headerByTab.get("Confirmed") || [],
+      jobs: confJobs,
+      invoicesByJobId,
+      expensesByJobId,
+    });
+    pipelineData = buildJobsSparseGrid_({
+      tabName: "Pipeline",
+      headerRow: headerByTab.get("Pipeline") || [],
+      jobs: pipeJobs,
+      invoicesByJobId,
+      expensesByJobId,
+    });
+  }
+
+  const outgoingItems = outgRows?.data || [];
+  const outgoingsData = includeInputs
+    ? buildOutgoingsRowData_(headerByTab.get("Outgoings") || [], outgoingItems)
+    : null;
+
+  const salaryCheckData = includeFinancials
+    ? buildSalaryCheckData_({
+        salHeaderRow: headerByTab.get("Salaries") || [],
+        outgHeaderRow: headerByTab.get("Outgoings") || [],
+        employees: empRows?.data || [],
+        perfRows: perfRowsRes?.data || [],
+        outgoingItems,
+      })
+    : null;
+
+  const invCompCandidateRows = includeInvoices
+    ? buildInvCompCandidateRows_(syncCfg, accInvRows || [])
+    : null;
+
+  let plCompQuarantineRows = null;
+  let plFromAppColA = null;
+  if (includePl) {
+    const pGrid = Array.isArray(plCompGrid) ? plCompGrid : [];
+    plCompQuarantineRows = [];
+    for (let r0 = 179; r0 <= 228; r0++) {
+      const val = Array.isArray(pGrid[r0]) ? pGrid[r0][1] : "";
+      plCompQuarantineRows.push([val === null || val === undefined ? "" : val]);
+    }
+    plFromAppColA = [];
+    for (const row of plLinesRows || []) {
+      const r0 = Number(row.sheet_row_num) - 1;
+      if (!Number.isInteger(r0) || r0 < 0 || r0 >= 350) continue;
+      while (plFromAppColA.length <= r0) plFromAppColA.push([]);
+      const col0Val = Array.isArray(row.raw_row) && row.raw_row.length > 0
+        ? row.raw_row[0]
+        : (row.account_name || "");
+      plFromAppColA[r0] = [col0Val === null || col0Val === undefined ? "" : col0Val];
+    }
+  }
+
+  return {
+    clientId: ctx.clientId,
+    clientName: ctx.clientName,
+    masterSheetId: ctx.masterSheetId,
+    clientSheetId: ctx.clientSheetId,
+    masterMeta,
+    confirmedData,
+    pipelineData,
+    outgoingsData,
+    salaryCheckData,
+    invCompCandidateRows,
+    plCompQuarantineRows,
+    plFromAppColA,
+  };
+}
+
+/**
+ * 100% verbatim zero-Sheets port of `isInvoicePlaceholderStillActive_` operating on
+ * the preloaded relational proactive bundle.
+ */
+export function isInvoicePlaceholderActiveFromBundle(line, bundle) {
+  if (!line || !bundle?.clientSheetId) return true;
+  if (!line.includes("[Confirmed]")) return true;
+
+  const cMatch = line.match(/\[Confirmed\]\s*(?:Stale Invoice\s*[-–]\s*)?(?:Row\s*(\d+),\s*)?([^|]+)\|\s*(.+?),\s*Slot\s*(\d+)/i);
+  if (!cMatch) return true;
+  const rowNum = cMatch[1] ? parseInt(cMatch[1], 10) : 0;
+  const clientName = cMatch[2].trim().toLowerCase();
+  const jobName = cMatch[3].trim().toLowerCase();
+  const slotNum = parseInt(cMatch[4], 10);
+  if (!slotNum || slotNum < 1 || slotNum > 3) return true;
+
+  const confirmedRows = bundle.confirmedData || [];
+  if (confirmedRows.length < 2) return true;
+
+  let targetRow = null;
+  if (rowNum > 0 && rowNum <= confirmedRows.length) {
+    const r = confirmedRows[rowNum - 1] || [];
+    if (String(r[0] || "").trim().toLowerCase() === clientName && (String(r[1] || "").trim().toLowerCase() === jobName || String(r[1] || "").trim().toLowerCase().includes(jobName))) {
+      targetRow = r;
+    }
+  }
+  if (!targetRow) {
+    for (let i = 1; i < confirmedRows.length; i++) {
+      const r = confirmedRows[i] || [];
+      if (String(r[0] || "").trim().toLowerCase() === clientName && (String(r[1] || "").trim().toLowerCase() === jobName || String(r[1] || "").trim().toLowerCase().includes(jobName))) {
+        targetRow = r;
+        break;
+      }
+    }
+  }
+  if (!targetRow) return false;
+
+  const headers = (confirmedRows[0] || []).map((h) => String(h || "").toLowerCase().trim());
+  const findHeaderIdx = (patterns) => {
+    for (const pat of patterns) {
+      const idx = headers.indexOf(pat.toLowerCase().trim());
+      if (idx !== -1) return idx;
+    }
+    return -1;
+  };
+
+  let colInvNo = findHeaderIdx([`inv ${slotNum} no`, `inv. ${slotNum} no`, `inv ${slotNum} ref`, `inv. ${slotNum} ref`, `invoice ${slotNum} no`, `invoice ${slotNum} ref`]);
+  let colAmt = findHeaderIdx([`inv ${slotNum} amt`, `inv. ${slotNum} amt`, `inv ${slotNum} amount`, `invoice ${slotNum} amt`, `invoice ${slotNum} amount`]);
+  let colStat = findHeaderIdx([`inv ${slotNum} status`, `inv. ${slotNum} status`, `invoice ${slotNum} status`]);
+
+  const defaultCols = {
+    1: { amt: 41, ref: 42, stat: 45 },
+    2: { amt: 48, ref: 49, stat: 52 },
+    3: { amt: 55, ref: 56, stat: 59 },
+  }[slotNum];
+
+  if (colInvNo === -1 && defaultCols) colInvNo = defaultCols.ref;
+  if (colAmt === -1 && defaultCols) colAmt = defaultCols.amt;
+  if (colStat === -1 && defaultCols) colStat = defaultCols.stat;
+
+  const currentRef = colInvNo !== -1 ? String(targetRow[colInvNo] || "").trim() : "";
+  const currentAmt = colAmt !== -1 ? String(targetRow[colAmt] || "").trim() : "";
+  const currentStatus = colStat !== -1 ? String(targetRow[colStat] || "").trim().toLowerCase() : "";
+
+  if (currentRef && !isPlaceholderInvoice(currentRef)) return false;
+  if (currentStatus === "paid" || currentStatus === "sent") return false;
+  if (!currentRef && (!currentAmt || currentAmt === "0" || currentAmt === "£0.00")) return false;
+
+  return true;
+}
+
+/**
+ * 100% verbatim zero-Sheets port of `isExpensePlaceholderStillActive_` operating on
+ * the preloaded relational proactive bundle.
+ */
+export function isExpensePlaceholderActiveFromBundle(line, bundle) {
+  if (!line || !bundle?.clientSheetId) return true;
+
+  if (line.includes("[Confirmed]")) {
+    const cMatch = line.match(/\[Confirmed\]\s*(?:Stale Expense\s*[-–]\s*)?(?:Row\s*(\d+),\s*)?([^|]+)\|\s*(.+?),\s*Slot\s*(\d+)/i);
+    if (!cMatch) return true;
+    const rowNum = cMatch[1] ? parseInt(cMatch[1], 10) : 0;
+    const clientName = cMatch[2].trim().toLowerCase();
+    const jobName = cMatch[3].trim().toLowerCase();
+    const slotNum = parseInt(cMatch[4], 10);
+    if (!slotNum || slotNum < 1 || slotNum > 3) return true;
+
+    const confirmedRows = bundle.confirmedData || [];
+    if (confirmedRows.length < 2) return true;
+
+    let targetRow = null;
+    if (rowNum > 0 && rowNum <= confirmedRows.length) {
+      const r = confirmedRows[rowNum - 1] || [];
+      if (String(r[0] || "").trim().toLowerCase() === clientName && String(r[1] || "").trim().toLowerCase() === jobName) {
+        targetRow = r;
+      }
+    }
+    if (!targetRow) {
+      for (let i = 1; i < confirmedRows.length; i++) {
+        const r = confirmedRows[i] || [];
+        if (String(r[0] || "").trim().toLowerCase() === clientName && String(r[1] || "").trim().toLowerCase() === jobName) {
+          targetRow = r;
+          break;
+        }
+      }
+    }
+    if (!targetRow) return false;
+
+    const headers = (confirmedRows[0] || []).map((h) => String(h || "").toLowerCase().trim());
+    const findHeaderIdx = (patterns) => {
+      for (const pat of patterns) {
+        const idx = headers.indexOf(pat.toLowerCase().trim());
+        if (idx !== -1) return idx;
+      }
+      return -1;
+    };
+
+    const colAppId = findHeaderIdx([`dir inv ${slotNum} app id`, `dir inv. ${slotNum} app id`, `direct inv ${slotNum} app id`]);
+    const colAmt = findHeaderIdx([`direct inv ${slotNum} amt`, `direct inv ${slotNum} amount`, `dir inv ${slotNum} amt`]);
+    const colStat = findHeaderIdx([`dir inv ${slotNum} status`, `direct inv ${slotNum} status`]);
+
+    const currentId = colAppId !== -1 ? String(targetRow[colAppId] || "").trim() : "";
+    const currentAmt = colAmt !== -1 ? String(targetRow[colAmt] || "").trim() : "";
+    const currentStatus = colStat !== -1 ? String(targetRow[colStat] || "").trim().toLowerCase() : "";
+
+    if (currentId && !isPlaceholderExpense(currentId)) return false;
+    if (currentStatus === "received" || currentStatus === "paid") return false;
+    if (!currentId && (!currentAmt || currentAmt === "0")) return false;
+
+    return true;
+  }
+
+  if (line.includes("[Outgoings]")) {
+    const oMatch = line.match(/\[Outgoings\]\s*(?:(?:([A-Za-z]{3}\s*\d{2,4})\s*[-–]\s*)?(.+?)(?:\s*\((?:Row\s*)?(\d+)\))?:\s*(?:£[0-9.,]+\s*[-–]\s*)?Updated stale placeholder date|(?:Row\s*(\d+),\s*)?([^:]+):\s*Updated stale Placeholder\/Gap date)/i);
+    if (!oMatch) return true;
+    const monthLabel = (oMatch[1] || "").trim();
+    const contractor = (oMatch[2] || oMatch[5] || "").trim().toLowerCase();
+    const rowNum = parseInt(oMatch[3] || oMatch[4] || "0", 10);
+    if (!contractor) return true;
+
+    const hasPriorRec = /Rec:\s*[\d\-A-Za-z]+\s*->/i.test(line);
+    const hasPriorPay = /Pay:\s*[\d\-A-Za-z]+\s*->/i.test(line);
+    if ((/Rec:\s*->/i.test(line) || /Pay:\s*->/i.test(line)) && !hasPriorRec && !hasPriorPay) {
+      return false;
+    }
+
+    const normMonthKey = (mStr) => {
+      const m = String(mStr || "").trim().match(/^([A-Za-z]{3})[\s\-]*(\d{2,4})$/);
+      if (!m) return String(mStr || "").replace(/[^a-zA-Z0-9]/g, "").toLowerCase();
+      return `${m[1].toLowerCase()}${m[2].slice(-2)}`;
+    };
+
+    const outgoingsData = bundle.outgoingsData || [];
+    let actualRowNum = rowNum;
+    if (!actualRowNum) {
+      for (let i = 0; i < outgoingsData.length; i++) {
+        const c0 = String(outgoingsData[i]?.values?.[0]?.formattedValue || "").trim().toLowerCase();
+        if (c0 === contractor) {
+          actualRowNum = i + 1;
+          break;
+        }
+      }
+    }
+    if (!actualRowNum || actualRowNum > outgoingsData.length) return false;
+
+    const headerCells = outgoingsData[0]?.values || [];
+    const rowCells = outgoingsData[actualRowNum - 1]?.values || [];
+
+    let targetColIdx = -1;
+    if (monthLabel) {
+      const targetKey = normMonthKey(monthLabel);
+      for (let c = 0; c < headerCells.length; c++) {
+        const hVal = String(headerCells[c]?.formattedValue || "").trim();
+        if (hVal && normMonthKey(hVal) === targetKey) {
+          targetColIdx = c;
+          break;
+        }
+      }
+    }
+
+    const cellsToInspect = targetColIdx !== -1 ? [rowCells[targetColIdx] || {}] : rowCells;
+    let hasUnresolved = false;
+    for (const cell of cellsToInspect) {
+      const valNum = parseFloat(String(cell?.formattedValue || "").replace(/[^0-9.-]/g, ""));
+      if (isNaN(valNum) || Math.abs(valNum) < 0.001) continue;
+      const note = String(cell?.note || "");
+      if (
+        note.includes("PLACE-EXP") ||
+        note.includes("MANUAL-ENTRY") ||
+        note.includes("UNRECON-GAP") ||
+        note.includes("PLACE-GAP") ||
+        note.includes("MANUAL-GAP")
+      ) {
+        const rawBlocks = note.split(/(?=\{App ID:)/i);
+        for (const blk of rawBlocks) {
+          if (
+            blk.includes("PLACE-EXP") ||
+            blk.includes("MANUAL-ENTRY") ||
+            blk.includes("UNRECON-GAP") ||
+            blk.includes("PLACE-GAP") ||
+            blk.includes("MANUAL-GAP")
+          ) {
+            const statusMatch = blk.match(/\{Status:\s*(.*?)\}/i);
+            const st = statusMatch ? statusMatch[1].trim().toLowerCase() : "";
+            if (st !== "paid" && st !== "complete") {
+              hasUnresolved = true;
+              break;
+            }
+          }
+        }
+        if (hasUnresolved) break;
+      }
+    }
+    return hasUnresolved;
+  }
+
+  return true;
+}
+
+export function buildRelationalSharedDataFromBundle(bundle, gasLocks) {
+  return {
+    confirmedData: bundle.confirmedData || [],
+    confirmedDataWide: bundle.confirmedData || [],
+    pipelineData: bundle.pipelineData || [],
+    autoLogData: bundle.masterMeta?.autoLog || [],
+    gasScriptProps: bundle.masterMeta?.gasScriptProps || [],
+    scriptProperties: bundle.masterMeta?.scriptProperties || {},
+    gasLocks,
+    retainerDurationMode: bundle.masterMeta?.retainerDurationMode || "Raw date rounding",
+    outgoingsData: bundle.outgoingsData || [],
+    relationalBundle: bundle,
+  };
+}
+
+/**
+ * Runs all 3 fast proactive checks + all 17 standard proactive checks for a client
+ * against a preloaded relational bundle with ZERO virtual Sheets API round-trips.
+ */
+export async function runRelationalProactiveChecksForClient(
+  ctx,
+  { hasCRM = true, hasInvoice = true, hasExpense = true, gasLocks = null, bundle = null, sheets = null } = {}
+) {
+  const relBundle = bundle || (await preloadClientRelationalProactiveBundle(ctx));
+  const resolvedLocks =
+    gasLocks || (await checkAllGASLocks(sheets, ctx.masterSheetId, relBundle.masterMeta?.gasLocks || []));
+  const sharedData = buildRelationalSharedDataFromBundle(relBundle, resolvedLocks);
+
+  const clientName = ctx.clientName;
+  const clientSheetId = ctx.clientSheetId;
+  const masterSheetId = ctx.masterSheetId;
+
+  const [
+    autoLogErrAlerts,
+    infiniteLoopAlerts,
+    crmSyncBlockedAlerts,
+    retainerInvAlerts,
+    crmWipeAlerts,
+    revMismatchAlerts,
+    dirMismatchAlerts,
+    overlapAlerts,
+    shrinkAlerts,
+    uninvoicedNewAlerts,
+    uninvoicedRevAlerts,
+    deletedInvAlerts,
+    structureAlerts,
+    deletedExpAlerts,
+    unreceivedExpAlerts,
+    staleGapAlerts,
+    retroOutgAlerts,
+    quarantinePlAlerts,
+    partPaidAlerts,
+    salForecastAlerts,
+  ] = await Promise.all([
+    checkAutoLogErrors_(clientName, masterSheetId, sharedData),
+    checkAutoLogInfiniteLoops_(clientName, masterSheetId, sharedData),
+    hasCRM ? checkCrmSyncBlocked_(clientName, masterSheetId, sharedData) : Promise.resolve([]),
+    checkRetainerInvoices_(clientName, clientSheetId, masterSheetId, sharedData, sheets),
+    hasCRM ? checkCRMWipe_(clientName, masterSheetId, sharedData) : Promise.resolve([]),
+    checkRevenueMismatch_(clientName, clientSheetId, sharedData),
+    checkDirectCostsMismatch_(clientName, clientSheetId, sharedData),
+    checkPipelineConfirmedOverlap_(clientName, clientSheetId, sharedData),
+    checkRetainerShrinkBlocked_(clientName, masterSheetId, sharedData),
+    checkUninvoicedNewJobs_(clientName, clientSheetId, sharedData),
+    checkUninvoicedRevenue_(clientName, clientSheetId, sharedData),
+    hasInvoice ? checkDeletedInvoices_(clientName, clientSheetId, masterSheetId, sharedData, sheets) : Promise.resolve([]),
+    checkJobStructureErrors_(clientName, clientSheetId, sharedData),
+    hasExpense ? checkDeletedExpenses_(clientName, clientSheetId, masterSheetId, sharedData, sheets) : Promise.resolve([]),
+    checkUnreceivedExpenses_(clientName, clientSheetId, sharedData),
+    hasExpense ? checkStaleUnreconGapExpenses_(clientName, clientSheetId, sharedData, sheets) : Promise.resolve([]),
+    checkRetroactiveOutgoingsChanges_(clientName, masterSheetId, sharedData),
+    checkQuarantinedPLCategories_(clientName, masterSheetId, sharedData, sheets),
+    hasInvoice ? checkPartPaidBalances_(clientName, clientSheetId, masterSheetId, sharedData, sheets) : Promise.resolve([]),
+    checkSalaryForecastInActualMonth_(clientName, clientSheetId, masterSheetId, sharedData, sheets),
+  ]);
+
+  const rawStandardAlerts = [
+    ...retainerInvAlerts,
+    ...crmWipeAlerts,
+    ...revMismatchAlerts,
+    ...dirMismatchAlerts,
+    ...overlapAlerts,
+    ...shrinkAlerts,
+    ...uninvoicedNewAlerts,
+    ...uninvoicedRevAlerts,
+    ...deletedInvAlerts,
+    ...structureAlerts,
+    ...deletedExpAlerts,
+    ...unreceivedExpAlerts,
+    ...staleGapAlerts,
+    ...retroOutgAlerts,
+    ...quarantinePlAlerts,
+    ...partPaidAlerts,
+    ...salForecastAlerts,
+  ];
+
+  // Precedence rule: "uninvoiced_revenue" takes precedence over "uninvoiced_new_job" for the same job
+  const completedJobKeys = new Set(
+    rawStandardAlerts
+      .filter((a) => a.alertType === "uninvoiced_revenue" && a.stableJobKey)
+      .map((a) => a.stableJobKey)
+  );
+  const standardAlerts =
+    completedJobKeys.size > 0
+      ? rawStandardAlerts.filter(
+          (a) => !(a.alertType === "uninvoiced_new_job" && a.stableJobKey && completedJobKeys.has(a.stableJobKey))
+        )
+      : rawStandardAlerts;
+
+  const fastByType = {
+    autolog_error: autoLogErrAlerts || [],
+    infinite_loop: infiniteLoopAlerts || [],
+    crm_sync_blocked: crmSyncBlockedAlerts || [],
+  };
+
+  return {
+    masterMeta: relBundle.masterMeta,
+    gasLocks: resolvedLocks,
+    sharedData,
+    fastByType,
+    standardAlerts,
+    allAlerts: [...autoLogErrAlerts, ...infiniteLoopAlerts, ...crmSyncBlockedAlerts, ...standardAlerts],
+  };
+}
+
+function stampAndNormalizeAlertsForParity_(alerts = []) {
+  return (alerts || [])
+    .map((raw) => {
+      const a = { ...raw };
+      const fp = createHash("sha256").update(String(a.alertKey || "")).digest("hex").substring(0, 16);
+      const legFp = a.legacyAlertKey
+        ? createHash("sha256").update(String(a.legacyAlertKey)).digest("hex").substring(0, 16)
+        : null;
+      // Only unmapped_pl_category without an AutoLog entry synthesizes new Date().toISOString()
+      const meta = a.metadata && typeof a.metadata === "object" ? { ...a.metadata } : {};
+      if (a.alertType === "unmapped_pl_category" && !meta.logDetails) {
+        delete a.timestamp;
+        delete meta.timestamp;
+      }
+      if (meta && typeof meta === "object") {
+        a.metadata = meta;
+      }
+      a._fingerprint = fp;
+      if (legFp) a._legacyFingerprint = legFp;
+      return a;
+    })
+    .sort((x, y) => {
+      const k1 = `${x.alertType}|${x.alertKey}|${x._fingerprint}`;
+      const k2 = `${y.alertType}|${y.alertKey}|${y._fingerprint}`;
+      return k1 < k2 ? -1 : k1 > k2 ? 1 : 0;
+    });
+}
+
+async function evaluateLegacyProactiveForClient_(sheets, ctx, { hasCRM, hasInvoice, hasExpense }) {
+  const clientName = ctx.clientName;
+  const masterSheetId = ctx.masterSheetId;
+  const clientSheetId = ctx.clientSheetId;
+
+  const [masterBatchResp, clientBatchResp] = await Promise.all([
+    sheets.spreadsheets.values.batchGet({
+      spreadsheetId: masterSheetId,
+      ranges: [
+        "DataChgAlert!B4:I4",
+        "KeyInfo!Q8:Q9",
+        "AutoLog!A2:D200",
+        "KeyInfo!B15",
+        "KeyInfo!D8",
+        "KeyInfo!AT4:AT22",
+        "KeyInfo!AT24:AT40",
+        "KeyInfo!B2",
+        "GasScriptProps!A1:B100",
+        "KeyInfo!F18",
+      ],
+    }),
+    sheets.spreadsheets.values.batchGet({
+      spreadsheetId: clientSheetId,
+      ranges: ["Confirmed!A1:CR5000", "Pipeline!A1:DD5000"],
+      valueRenderOption: "UNFORMATTED_VALUE",
+    }),
+  ]);
+
+  const mr = masterBatchResp.data.valueRanges || [];
+  const gasLocksRaw = mr[0]?.values || [];
+  const crmTool = String(mr[1]?.values?.[0]?.[0] || "").trim();
+  const crmMode = String(mr[1]?.values?.[1]?.[0] || "").trim();
+  const autoLog = mr[2]?.values || [];
+  const revFocus = String(mr[3]?.values?.[0]?.[0] || "Revenue").trim();
+  const rawDcMode = String(mr[4]?.values?.[0]?.[0] || "Contractors").trim();
+  const contractorsList = (mr[5]?.values || []).map((r) => String(r?.[0] || "").trim()).filter(Boolean);
+  const passThroughList = (mr[6]?.values || []).map((r) => String(r?.[0] || "").trim()).filter(Boolean);
+  const trackerStartRaw = mr[7]?.values?.[0]?.[0] ?? "";
+  const gasScriptProps = mr[8]?.values || [];
+  const retainerDurationMode = String(mr[9]?.values?.[0]?.[0] || "Raw date rounding").trim() || "Raw date rounding";
+
+  const expenseCategoryConfig = {
+    directCostsMode:
+      revFocus.toLowerCase() === "income"
+        ? "Pass-through"
+        : rawDcMode === "Pass-through"
+          ? "Pass-through"
+          : "Contractors",
+    contractorsList,
+    passThroughList,
+    trackerStartRaw,
+  };
+
+  const effHasCrm = hasCRM && hasActiveCrmIntegration(crmTool);
+  const gasLocks = await checkAllGASLocks(sheets, masterSheetId, gasLocksRaw);
+
+  const cr = clientBatchResp.data.valueRanges || [];
+  const sharedData = {
+    confirmedData: cr[0]?.values || [],
+    pipelineData: cr[1]?.values || [],
+    autoLogData: autoLog,
+    gasScriptProps,
+    gasLocks,
+    retainerDurationMode,
+  };
+
+  const results = await Promise.all([
+    checkAutoLogErrors_(clientName, masterSheetId, sharedData),
+    checkAutoLogInfiniteLoops_(clientName, masterSheetId, sharedData),
+    effHasCrm ? checkCrmSyncBlocked_(clientName, masterSheetId, sharedData) : Promise.resolve([]),
+    checkRetainerInvoices_(clientName, clientSheetId, masterSheetId, sharedData, sheets),
+    effHasCrm ? checkCRMWipe_(clientName, masterSheetId, sharedData) : Promise.resolve([]),
+    checkRevenueMismatch_(clientName, clientSheetId, sharedData),
+    checkDirectCostsMismatch_(clientName, clientSheetId, sharedData),
+    checkPipelineConfirmedOverlap_(clientName, clientSheetId, sharedData),
+    checkRetainerShrinkBlocked_(clientName, masterSheetId, sharedData),
+    checkUninvoicedNewJobs_(clientName, clientSheetId, sharedData),
+    checkUninvoicedRevenue_(clientName, clientSheetId, sharedData),
+    hasInvoice ? checkDeletedInvoices_(clientName, clientSheetId, masterSheetId, sharedData, sheets) : Promise.resolve([]),
+    checkJobStructureErrors_(clientName, clientSheetId, sharedData),
+    hasExpense ? checkDeletedExpenses_(clientName, clientSheetId, masterSheetId, sharedData, sheets) : Promise.resolve([]),
+    checkUnreceivedExpenses_(clientName, clientSheetId, sharedData),
+    hasExpense ? checkStaleUnreconGapExpenses_(clientName, clientSheetId, sharedData, sheets) : Promise.resolve([]),
+    checkRetroactiveOutgoingsChanges_(clientName, masterSheetId, sharedData),
+    checkQuarantinedPLCategories_(clientName, masterSheetId, sharedData, sheets),
+    hasInvoice ? checkPartPaidBalances_(clientName, clientSheetId, masterSheetId, sharedData, sheets) : Promise.resolve([]),
+    checkSalaryForecastInActualMonth_(clientName, clientSheetId, masterSheetId, sharedData, sheets),
+  ]);
+
+  const rawAll = results.flat();
+  const completedKeys = new Set(
+    rawAll.filter((a) => a.alertType === "uninvoiced_revenue" && a.stableJobKey).map((a) => a.stableJobKey)
+  );
+  const filtered =
+    completedKeys.size > 0
+      ? rawAll.filter((a) => !(a.alertType === "uninvoiced_new_job" && a.stableJobKey && completedKeys.has(a.stableJobKey)))
+      : rawAll;
+
+  return {
+    metaSummary: {
+      crmTool,
+      crmMode,
+      retainerDurationMode,
+      expenseCategoryConfig,
+      autoLogLen: autoLog.length,
+      locks: {
+        invoice: Boolean(gasLocks.invoice?.locked),
+        expense: Boolean(gasLocks.expense?.locked),
+        crm: Boolean(gasLocks.crm?.locked),
+      },
+    },
+    alerts: stampAndNormalizeAlertsForParity_(filtered),
+  };
+}
+
+/**
+ * Compares the legacy virtual-Sheets sweep + all 20 proactive checks against Phase 7C
+ * direct relational queries across 1 or all clients. Works even pre-migration 0025.
+ */
+export async function verifyRelationalProactiveParity({ clientName = null, onlyActive = false } = {}) {
+  const supabase = getSupabaseAdmin();
+  if (!supabase) throw new Error("Supabase is not configured.");
+  const sheets = await getSheetsClient();
+
+  let clQuery = supabase
+    .from("clients")
+    .select("id, client_name, status, master_mode, client_mode, metadata")
+    .order("client_name", { ascending: true });
+  if (clientName) clQuery = clQuery.eq("client_name", clientName);
+  const { data: clients, error: clErr } = await clQuery;
+  if (clErr) throw new Error(`Failed loading clients: ${clErr.message}`);
+
+  const { data: schedules } = await supabase
+    .from("sync_schedules")
+    .select("client_name, inv_freq, crm_freq, exp_freq");
+  const schedByName = new Map();
+  for (const s of schedules || []) {
+    if (s?.client_name) schedByName.set(String(s.client_name).trim().toLowerCase(), s);
+  }
+
+  const targets = onlyActive && !clientName ? (clients || []).filter(isActiveClientRow) : (clients || []);
+  const results = [];
+
+  for (const cl of targets) {
+    try {
+      const ctx = await resolveSupabaseSheetContext({ clientName: cl.client_name });
+      if (!ctx?.clientId) throw new Error("Missing client context");
+
+      const sched = schedByName.get(cl.client_name.trim().toLowerCase()) || {};
+      const invFreq = String(sched.inv_freq || "15m").trim().toLowerCase();
+      const crmFreq = String(sched.crm_freq || "15m").trim().toLowerCase();
+      const expFreq = String(sched.exp_freq || "15m").trim().toLowerCase();
+      const hasInvoice = !["none", "off", "disabled"].includes(invFreq);
+      const hasCRM = !["none", "off", "disabled"].includes(crmFreq);
+      const hasExpense = !["none", "off", "disabled"].includes(expFreq);
+
+      const t0Leg = Date.now();
+      const legacy = await evaluateLegacyProactiveForClient_(sheets, ctx, { hasCRM, hasInvoice, hasExpense });
+      const legacyMs = Date.now() - t0Leg;
+
+      const t0Rel = Date.now();
+      const relBundle = await preloadClientRelationalProactiveBundle(ctx);
+      const effHasCrmRel = hasCRM && hasActiveCrmIntegration(relBundle.masterMeta?.crmTool || "");
+      const relLocks = await checkAllGASLocks(sheets, ctx.masterSheetId, relBundle.masterMeta?.gasLocks || []);
+      const relOut = await runRelationalProactiveChecksForClient(ctx, {
+        hasCRM: effHasCrmRel,
+        hasInvoice,
+        hasExpense,
+        gasLocks: relLocks,
+        bundle: relBundle,
+        sheets,
+      });
+      const relationalMs = Date.now() - t0Rel;
+
+      const relMetaSummary = {
+        crmTool: relOut.masterMeta?.crmTool || "",
+        crmMode: relOut.masterMeta?.crmMode || "",
+        retainerDurationMode: relOut.masterMeta?.retainerDurationMode || "Raw date rounding",
+        expenseCategoryConfig: relOut.masterMeta?.expenseCategoryConfig || {},
+        autoLogLen: (relOut.masterMeta?.autoLog || []).length,
+        locks: {
+          invoice: Boolean(relOut.gasLocks?.invoice?.locked),
+          expense: Boolean(relOut.gasLocks?.expense?.locked),
+          crm: Boolean(relOut.gasLocks?.crm?.locked),
+        },
+      };
+      const relAlerts = stampAndNormalizeAlertsForParity_(relOut.allAlerts);
+
+      const diffs = [];
+      if (JSON.stringify(legacy.metaSummary) !== JSON.stringify(relMetaSummary)) {
+        diffs.push({ kind: "masterMeta", legacy: legacy.metaSummary, relational: relMetaSummary });
+      }
+      if (legacy.alerts.length !== relAlerts.length) {
+        const legKeys = new Set(legacy.alerts.map((a) => `${a.alertType}|${a.alertKey}`));
+        const relKeys = new Set(relAlerts.map((a) => `${a.alertType}|${a.alertKey}`));
+        diffs.push({
+          kind: "alertCountMismatch",
+          legacyCount: legacy.alerts.length,
+          relationalCount: relAlerts.length,
+          onlyInLegacy: [...legKeys].filter((k) => !relKeys.has(k)).slice(0, 5),
+          onlyInRelational: [...relKeys].filter((k) => !legKeys.has(k)).slice(0, 5),
+        });
+      }
+      const maxLen = Math.min(legacy.alerts.length, relAlerts.length);
+      for (let i = 0; i < maxLen; i++) {
+        const lStr = JSON.stringify(legacy.alerts[i]);
+        const rStr = JSON.stringify(relAlerts[i]);
+        if (lStr !== rStr && diffs.length < 10) {
+          diffs.push({
+            kind: "alertPayloadDiff",
+            index: i,
+            alertType: legacy.alerts[i].alertType,
+            legacy: lStr.slice(0, 350),
+            relational: rStr.slice(0, 350),
+          });
+        }
+      }
+
+      results.push({
+        clientName: cl.client_name,
+        matched: diffs.length === 0,
+        legacyAlertCount: legacy.alerts.length,
+        relationalAlertCount: relAlerts.length,
+        legacyMs,
+        relationalMs,
+        mismatchCount: diffs.length,
+        sampleMismatches: diffs.slice(0, 5),
+        error: null,
+      });
+    } catch (err) {
+      results.push({
+        clientName: cl.client_name,
+        matched: false,
+        legacyAlertCount: 0,
+        relationalAlertCount: 0,
+        legacyMs: 0,
+        relationalMs: 0,
+        mismatchCount: 1,
+        sampleMismatches: [],
+        error: err?.message || String(err),
+      });
+    }
+  }
+
+  const matchedClientsCount = results.filter((r) => r.matched && !r.error).length;
+  const mismatchClientsCount = results.filter((r) => !r.matched && !r.error).length;
+  const errorClientsCount = results.filter((r) => Boolean(r.error)).length;
+
+  return {
+    success: errorClientsCount === 0,
+    clientsChecked: results.length,
+    matchedClientsCount,
+    mismatchClientsCount,
+    errorClientsCount,
+    results,
+  };
+}
+
+export async function setClientProactiveExecMode(clientName, mode) {
+  if (!VALID_PROACTIVE_EXEC_MODES.includes(mode)) {
+    throw new Error(`Invalid proactive_exec_mode "${mode}". Expected one of ${VALID_PROACTIVE_EXEC_MODES.join(", ")}.`);
+  }
+
+  const schema = await checkPhase7cProactiveSchemaStatus({ forceRefresh: true });
+  if (!schema.schemaReady) {
+    throw new Error("Migration 0025 must be applied in Supabase SQL Editor before enabling Phase 7C proactive_exec_mode.");
+  }
+
+  const supabase = getSupabaseAdmin();
+  const { data: cl, error: clErr } = await supabase
+    .from("clients")
+    .select("id, client_name, master_mode, client_mode, jobs_mode, inputs_mode, comparison_exec_mode, metadata")
+    .eq("client_name", clientName)
+    .maybeSingle();
+  if (clErr || !cl) throw new Error(`Client "${clientName}" not found.`);
+
+  if (mode === "relational") {
+    if (cl.master_mode !== "supabase" || cl.client_mode !== "supabase") {
+      throw new Error(`Client "${cl.client_name}" must run on Supabase master and client modes before enabling Phase 7C relational.`);
+    }
+    const jobsMode = String(cl.jobs_mode || cl.metadata?.jobs_mode || "grid").toLowerCase();
+    const inputsMode = String(cl.inputs_mode || cl.metadata?.inputs_mode || "grid").toLowerCase();
+    const compMode = String(cl.comparison_exec_mode || cl.metadata?.comparison_exec_mode || "grid_virtual").toLowerCase();
+    if (jobsMode !== "relational" || inputsMode !== "relational" || compMode !== "relational") {
+      throw new Error(`Client "${cl.client_name}" must have jobs_mode, inputs_mode, and comparison_exec_mode in 'relational' before switching Phase 7C to 'relational'.`);
+    }
+
+    const parity = await verifyRelationalProactiveParity({ clientName: cl.client_name });
+    const rec = parity.results?.[0];
+    if (!rec || rec.error || !rec.matched) {
+      throw new Error(
+        `Phase 7C proactive parity gate failed for ${cl.client_name}: ${rec?.error || JSON.stringify(rec?.sampleMismatches || [])}`
+      );
+    }
+  }
+
+  const prevMeta = cl.metadata && typeof cl.metadata === "object" ? cl.metadata : {};
+  const { error: updErr } = await supabase
+    .from("clients")
+    .update({
+      proactive_exec_mode: mode,
+      metadata: {
+        ...prevMeta,
+        proactive_exec_mode: mode,
+      },
+    })
+    .eq("id", cl.id);
+  if (updErr) throw new Error(`Failed updating proactive_exec_mode: ${updErr.message}`);
+
+  invalidateSheetContextCache();
+  return { success: true, clientName: cl.client_name, proactiveExecMode: mode };
+}

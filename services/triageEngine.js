@@ -52,6 +52,12 @@ import { runNativeMasterSync, ensureFreshMasterComparisons, isClientRecordInSetu
 import { logClaudeUsage_ } from "./systemConfig.js";
 export { logClaudeUsage_ };
 import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
+import {
+  preloadClientRelationalProactiveBundle,
+  isInvoicePlaceholderActiveFromBundle,
+  isExpensePlaceholderActiveFromBundle,
+  runRelationalProactiveChecksForClient,
+} from "./relationalProactiveService.js";
 
 function hasNonZeroMoney_(val) {
   if (val === undefined || val === null || val === "") return false;
@@ -4055,12 +4061,14 @@ export async function handleRunFlagSweep(req, res, sheets) {
         let hasExpense = isValidFrequency(freqRow[2]);
 
         // If client is on the Supabase engine (Stage 2), evaluate sync_schedules and run due native sequences
+        let sbCtx = null;
         try {
-          const supaCtx = await resolveSupabaseSheetContext({
+          sbCtx = await resolveSupabaseSheetContext({
             clientName: client.clientName,
             spreadsheetId: client.masterSheetId,
           });
-          if (supaCtx && supaCtx.masterMode === "supabase") {
+          if (sbCtx && sbCtx.masterMode === "supabase") {
+            const supaCtx = sbCtx;
             const sb = getSupabaseAdmin();
             const [{ data: sched }, { data: dcaRow }] = sb
               ? await Promise.all([
@@ -4133,62 +4141,109 @@ export async function handleRunFlagSweep(req, res, sheets) {
           console.warn(`  ⚠️ Native Supabase sync warning for ${client.clientName}: ${syncErr.message}`);
         }
 
-        console.log(`  📦 Batch fetching static data for ${client.clientName}...`);
+        const isPhase7aRelSweep = Boolean(
+          sbCtx?.clientId &&
+          sbCtx.masterMode === "supabase" &&
+          sbCtx.comparisonExecMode === "relational"
+        );
+        const isPhase7cRelSweep = Boolean(
+          sbCtx?.clientId &&
+          sbCtx.masterMode === "supabase" &&
+          sbCtx.clientMode === "supabase" &&
+          sbCtx.jobsMode === "relational" &&
+          sbCtx.inputsMode === "relational" &&
+          sbCtx.proactiveExecMode === "relational"
+        );
+
+        let relProactiveBundle = null;
         let batchData = {};
         let masterBatchSuccess = false;
-        try {
-          const batchResp = await sheets.spreadsheets.values.batchGet({
-            spreadsheetId: client.masterSheetId,
-            ranges: [
-              "DataChgAlert!B4:I4",
-              "KeyInfo!Q8:Q9",
-              (hasInvoice && actionableDue) ? "InvComp!A5:BD1000" : "DataChgAlert!A1",
-              (hasExpense && actionableDue) ? "DirComp!A5:AV1000" : "DataChgAlert!A1",
-              (actionableDue || infoDue || proactiveDue) ? "AutoLog!A2:D200" : "DataChgAlert!A1",
-              "KeyInfo!B15",
-              "KeyInfo!D8",
-              (hasExpense && actionableDue) ? "KeyInfo!AT4:AT22" : "DataChgAlert!A1",
-              (hasExpense && actionableDue) ? "KeyInfo!AT24:AT40" : "DataChgAlert!A1",
-              (hasInvoice && actionableDue) ? "InvFromApp!A1:S5000" : "DataChgAlert!A1",
-              (hasInvoice && actionableDue) ? "InvAppList!F1" : "DataChgAlert!A1",
-              (actionableDue && (hasInvoice || hasExpense)) ? "KeyInfo!B2" : "DataChgAlert!A1",
-              ((actionableDue || infoDue || proactiveDue) && (client.masterMode === "supabase" || isVirtualSupabaseSheetId(client.masterSheetId))) ? "GasScriptProps!A1:B100" : "DataChgAlert!A1",
-              proactiveDue ? "KeyInfo!F18" : "DataChgAlert!A1"
-            ]
-          });
-          const ranges = batchResp.data.valueRanges || [];
-          batchData.gasLocks = ranges[0]?.values || [];
-          batchData.crmTool = String(ranges[1]?.values?.[0]?.[0] || "").trim();
-          batchData.crmMode = String(ranges[1]?.values?.[1]?.[0] || "").trim();
-          batchData.invComp = ranges[2]?.values || [];
-          batchData.dirComp = ranges[3]?.values || [];
-          batchData.autoLog = ranges[4]?.values || [];
-          const revFocus = String(ranges[5]?.values?.[0]?.[0] || "Revenue").trim();
-          const rawDcMode = String(ranges[6]?.values?.[0]?.[0] || "Contractors").trim();
-          batchData.trackerStartRaw = (actionableDue && (hasInvoice || hasExpense))
-            ? (ranges[11]?.values?.[0]?.[0] ?? "")
-            : undefined;
-          batchData.expenseCategoryConfig = {
-            directCostsMode: revFocus.toLowerCase() === "income" ? "Pass-through" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors"),
-            contractorsList: (ranges[7]?.values || []).map(r => String(r?.[0] || "").trim()).filter(Boolean),
-            passThroughList: (ranges[8]?.values || []).map(r => String(r?.[0] || "").trim()).filter(Boolean),
-            trackerStartRaw: batchData.trackerStartRaw,
-          };
-          batchData.invFromApp = ranges[9]?.values || [];
-          batchData.invFormatRule = String(ranges[10]?.values?.[0]?.[0] || "").trim();
-          batchData.gasScriptProps = (client.masterMode === "supabase" || isVirtualSupabaseSheetId(client.masterSheetId)) ? (ranges[12]?.values || []) : [];
-          batchData.retainerDurationMode = proactiveDue ? (String(ranges[13]?.values?.[0]?.[0] || "Raw date rounding").trim() || "Raw date rounding") : "Raw date rounding";
-          masterBatchSuccess = true;
-        } catch (e) {
-          console.error(`  ❌ Batch fetch failed for ${client.clientName}: ${e.message}`);
-          client._sweepFetchFailed = true;
-          errors++;
-          sweepErrorDetails.push({
-            clientName: client.clientName,
-            step: "master_batch_get",
-            error: String(e.message || "Batch fetch failed").slice(0, 200),
-          });
-          continue;
+        if (isPhase7cRelSweep) {
+          console.log(`  ⚡ Preloading Phase 7C relational proactive bundle for ${client.clientName}...`);
+          try {
+            relProactiveBundle = await preloadClientRelationalProactiveBundle(sbCtx, {
+              includeMasterMeta: true,
+              includeJobs: Boolean(proactiveDue || infoDue),
+              includeInputs: Boolean(proactiveDue || infoDue),
+              includeFinancials: Boolean(proactiveDue),
+              includeInvoices: Boolean(proactiveDue),
+              includePl: Boolean(proactiveDue),
+            });
+            batchData = {
+              ...(relProactiveBundle.masterMeta || {}),
+              invComp: [],
+              dirComp: [],
+              invFromApp: [],
+              invFormatRule: "",
+            };
+            masterBatchSuccess = true;
+          } catch (relLoadErr) {
+            console.error(`  ❌ Phase 7C preload failed for ${client.clientName}: ${relLoadErr.message}`);
+            client._sweepFetchFailed = true;
+            errors++;
+            sweepErrorDetails.push({
+              clientName: client.clientName,
+              step: "phase7c_relational_preload",
+              error: String(relLoadErr.message || "Relational preload failed").slice(0, 200),
+            });
+            continue;
+          }
+        } else {
+          console.log(`  📦 Batch fetching static data for ${client.clientName}...`);
+          try {
+            const batchResp = await sheets.spreadsheets.values.batchGet({
+              spreadsheetId: client.masterSheetId,
+              ranges: [
+                "DataChgAlert!B4:I4",
+                "KeyInfo!Q8:Q9",
+                (hasInvoice && actionableDue && !isPhase7aRelSweep) ? "InvComp!A5:BD1000" : "DataChgAlert!A1",
+                (hasExpense && actionableDue && !isPhase7aRelSweep) ? "DirComp!A5:AV1000" : "DataChgAlert!A1",
+                (actionableDue || infoDue || proactiveDue) ? "AutoLog!A2:D200" : "DataChgAlert!A1",
+                "KeyInfo!B15",
+                "KeyInfo!D8",
+                (hasExpense && actionableDue) ? "KeyInfo!AT4:AT22" : "DataChgAlert!A1",
+                (hasExpense && actionableDue) ? "KeyInfo!AT24:AT40" : "DataChgAlert!A1",
+                (hasInvoice && actionableDue && !isPhase7aRelSweep) ? "InvFromApp!A1:S5000" : "DataChgAlert!A1",
+                (hasInvoice && actionableDue && !isPhase7aRelSweep) ? "InvAppList!F1" : "DataChgAlert!A1",
+                (actionableDue && (hasInvoice || hasExpense)) ? "KeyInfo!B2" : "DataChgAlert!A1",
+                ((actionableDue || infoDue || proactiveDue) && (client.masterMode === "supabase" || isVirtualSupabaseSheetId(client.masterSheetId))) ? "GasScriptProps!A1:B100" : "DataChgAlert!A1",
+                proactiveDue ? "KeyInfo!F18" : "DataChgAlert!A1"
+              ]
+            });
+            const ranges = batchResp.data.valueRanges || [];
+            batchData.gasLocks = ranges[0]?.values || [];
+            batchData.crmTool = String(ranges[1]?.values?.[0]?.[0] || "").trim();
+            batchData.crmMode = String(ranges[1]?.values?.[1]?.[0] || "").trim();
+            batchData.invComp = isPhase7aRelSweep ? [] : (ranges[2]?.values || []);
+            batchData.dirComp = isPhase7aRelSweep ? [] : (ranges[3]?.values || []);
+            batchData.autoLog = ranges[4]?.values || [];
+            const revFocus = String(ranges[5]?.values?.[0]?.[0] || "Revenue").trim();
+            const rawDcMode = String(ranges[6]?.values?.[0]?.[0] || "Contractors").trim();
+            batchData.trackerStartRaw = (actionableDue && (hasInvoice || hasExpense))
+              ? (ranges[11]?.values?.[0]?.[0] ?? "")
+              : undefined;
+            batchData.expenseCategoryConfig = {
+              directCostsMode: revFocus.toLowerCase() === "income" ? "Pass-through" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors"),
+              contractorsList: (ranges[7]?.values || []).map(r => String(r?.[0] || "").trim()).filter(Boolean),
+              passThroughList: (ranges[8]?.values || []).map(r => String(r?.[0] || "").trim()).filter(Boolean),
+              trackerStartRaw: batchData.trackerStartRaw,
+            };
+            batchData.invFromApp = isPhase7aRelSweep ? [] : (ranges[9]?.values || []);
+            batchData.invFormatRule = isPhase7aRelSweep ? "" : String(ranges[10]?.values?.[0]?.[0] || "").trim();
+            batchData.gasScriptProps = (client.masterMode === "supabase" || isVirtualSupabaseSheetId(client.masterSheetId)) ? (ranges[12]?.values || []) : [];
+            batchData.retainerDurationMode = proactiveDue ? (String(ranges[13]?.values?.[0]?.[0] || "Raw date rounding").trim() || "Raw date rounding") : "Raw date rounding";
+            masterBatchSuccess = true;
+          } catch (e) {
+            console.error(`  ❌ Batch fetch failed for ${client.clientName}: ${e.message}`);
+            client._sweepFetchFailed = true;
+            errors++;
+            sweepErrorDetails.push({
+              clientName: client.clientName,
+              step: "master_batch_get",
+              error: String(e.message || "Batch fetch failed").slice(0, 200),
+            });
+            continue;
+          }
         }
 
         const hasActiveCrm = hasActiveCrmIntegration(batchData.crmTool);
@@ -4203,9 +4258,9 @@ export async function handleRunFlagSweep(req, res, sheets) {
             const invAlerts = await readInvCompAlerts(
               sheets,
               client.masterSheetId,
-              batchData.invComp,
-              batchData.invFromApp,
-              batchData.invFormatRule,
+              isPhase7aRelSweep ? null : batchData.invComp,
+              isPhase7aRelSweep ? null : batchData.invFromApp,
+              isPhase7aRelSweep ? null : batchData.invFormatRule,
               batchData.trackerStartRaw
             );
             invAlerts.forEach(a => {
@@ -4231,7 +4286,12 @@ export async function handleRunFlagSweep(req, res, sheets) {
           const expLock = gasLocks.expense;
           if (!expLock.locked) {
             console.log(`  -> Passing to readDirCompAlerts for ${client.clientName}`);
-            const expAlerts = await readDirCompAlerts(sheets, client.masterSheetId, batchData.dirComp, batchData.expenseCategoryConfig);
+            const expAlerts = await readDirCompAlerts(
+              sheets,
+              client.masterSheetId,
+              isPhase7aRelSweep ? null : batchData.dirComp,
+              batchData.expenseCategoryConfig
+            );
             expAlerts.forEach(a => {
               a.clientName = client.clientName;
               a.clientId = client.clientSheetId;
@@ -4299,11 +4359,15 @@ export async function handleRunFlagSweep(req, res, sheets) {
                   if (line.includes("Skipped Copy: Job with Project Code") || line.includes("already exists in Confirmed")) continue;
                 }
                 if (autoLogType === "expenseUnreconGaps") {
-                  const isActive = await isExpensePlaceholderStillActive_(line, client.clientSheetId, null, sheets);
+                  const isActive = relProactiveBundle
+                    ? isExpensePlaceholderActiveFromBundle(line, relProactiveBundle)
+                    : await isExpensePlaceholderStillActive_(line, client.clientSheetId, null, sheets);
                   if (!isActive) continue; // Skip: underlying expense already resolved in sheet
                 }
                 if (autoLogType === "invoiceStaleUnsentChanges") {
-                  const isActive = await isInvoicePlaceholderStillActive_(line, client.clientSheetId, null, sheets);
+                  const isActive = relProactiveBundle
+                    ? isInvoicePlaceholderActiveFromBundle(line, relProactiveBundle)
+                    : await isInvoicePlaceholderStillActive_(line, client.clientSheetId, null, sheets);
                   if (!isActive) continue; // Skip: underlying invoice already resolved in sheet
                 }
                 const legacyFingerprintInput = `${client.clientName}|${autoLogType}|${line}`;
@@ -4333,6 +4397,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
           const autoLogSharedData = {
             autoLogData: batchData.autoLog || [],
             gasScriptProps: batchData.gasScriptProps || [],
+            scriptProperties: batchData.scriptProperties || undefined,
             gasLocks,
           };
           const [autoLogErrAlerts, infiniteLoopAlerts, crmSyncBlockedAlerts] = await Promise.all([
@@ -4365,72 +4430,118 @@ export async function handleRunFlagSweep(req, res, sheets) {
         }
 
         if (proactiveDue) {
-          console.log(`  🔍 Running proactive checks for ${client.clientName}...`);
-          let sharedData = { confirmedData: null, pipelineData: null, autoLogData: batchData.autoLog || null, gasLocks, retainerDurationMode: batchData.retainerDurationMode || "Raw date rounding" };
+          let activeProAlerts = [];
           let fetchSuccess = false;
 
-          try {
-            const clientBatchResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
-              spreadsheetId: client.clientSheetId,
-              ranges: [
-                "Confirmed!A1:CR5000",
-                "Pipeline!A1:DD5000"
-              ],
-              valueRenderOption: "UNFORMATTED_VALUE"
-            }));
-            sharedData.confirmedData = clientBatchResp.data.valueRanges[0]?.values || [];
-            sharedData.pipelineData = clientBatchResp.data.valueRanges[1]?.values || [];
-            fetchSuccess = true;
-          } catch (e) {
-            console.error(`  ❌ Failed to fetch Confirmed/Pipeline for proactive checks (${client.clientName}): ${e.message}`);
-            errors++;
-            sweepErrorDetails.push({
-              clientName: client.clientName,
-              step: "proactive_batch_get",
-              error: String(e.message || "Client tabs fetch failed").slice(0, 200),
-            });
+          if (isPhase7cRelSweep && relProactiveBundle) {
+            console.log(`  ⚡ Running Phase 7C relational proactive checks for ${client.clientName}...`);
+            try {
+              const relProRes = await runRelationalProactiveChecksForClient(sbCtx, {
+                hasCRM,
+                hasInvoice,
+                hasExpense,
+                gasLocks,
+                bundle: relProactiveBundle,
+                sheets,
+              });
+              activeProAlerts = relProRes.standardAlerts || [];
+              fetchSuccess = true;
+            } catch (relProErr) {
+              console.error(`  ❌ Phase 7C proactive checks failed (${client.clientName}): ${relProErr.message}`);
+              errors++;
+              sweepErrorDetails.push({
+                clientName: client.clientName,
+                step: "phase7c_proactive_checks",
+                error: String(relProErr.message || "Phase 7C proactive checks failed").slice(0, 200),
+              });
+            }
+          } else {
+            console.log(`  🔍 Running proactive checks for ${client.clientName}...`);
+            let sharedData = { confirmedData: null, pipelineData: null, autoLogData: batchData.autoLog || null, gasLocks, retainerDurationMode: batchData.retainerDurationMode || "Raw date rounding" };
+
+            try {
+              const clientBatchResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
+                spreadsheetId: client.clientSheetId,
+                ranges: [
+                  "Confirmed!A1:CR5000",
+                  "Pipeline!A1:DD5000"
+                ],
+                valueRenderOption: "UNFORMATTED_VALUE"
+              }));
+              sharedData.confirmedData = clientBatchResp.data.valueRanges[0]?.values || [];
+              sharedData.pipelineData = clientBatchResp.data.valueRanges[1]?.values || [];
+              fetchSuccess = true;
+            } catch (e) {
+              console.error(`  ❌ Failed to fetch Confirmed/Pipeline for proactive checks (${client.clientName}): ${e.message}`);
+              errors++;
+              sweepErrorDetails.push({
+                clientName: client.clientName,
+                step: "proactive_batch_get",
+                error: String(e.message || "Client tabs fetch failed").slice(0, 200),
+              });
+            }
+
+            if (fetchSuccess) {
+              const proChecks = [
+                checkRetainerInvoices_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets),
+                hasCRM ? checkCRMWipe_(client.clientName, client.masterSheetId, sharedData) : Promise.resolve([]),
+                checkRevenueMismatch_(client.clientName, client.clientSheetId, sharedData),
+                checkDirectCostsMismatch_(client.clientName, client.clientSheetId, sharedData),
+                checkPipelineConfirmedOverlap_(client.clientName, client.clientSheetId, sharedData),
+                checkRetainerShrinkBlocked_(client.clientName, client.masterSheetId, sharedData),
+                checkUninvoicedNewJobs_(client.clientName, client.clientSheetId, sharedData),
+                checkUninvoicedRevenue_(client.clientName, client.clientSheetId, sharedData),
+                hasInvoice ? checkDeletedInvoices_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets) : Promise.resolve([]),
+                checkJobStructureErrors_(client.clientName, client.clientSheetId, sharedData),
+                hasExpense ? checkDeletedExpenses_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets) : Promise.resolve([]),
+                checkUnreceivedExpenses_(client.clientName, client.clientSheetId, sharedData),
+                hasExpense ? checkStaleUnreconGapExpenses_(client.clientName, client.clientSheetId, sharedData, sheets) : Promise.resolve([]),
+                checkRetroactiveOutgoingsChanges_(client.clientName, client.masterSheetId, sharedData),
+                checkQuarantinedPLCategories_(client.clientName, client.masterSheetId, sharedData, sheets),
+                hasInvoice ? checkPartPaidBalances_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets) : Promise.resolve([]),
+                checkSalaryForecastInActualMonth_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets)
+              ];
+
+              const proResults = await Promise.all(proChecks);
+              const proAlerts = proResults.flat();
+
+              // Precedence rule: "uninvoiced_revenue" takes precedence over "uninvoiced_new_job" for the same job
+              const completedJobKeys = new Set(
+                proAlerts
+                  .filter(a => a.alertType === "uninvoiced_revenue" && a.stableJobKey)
+                  .map(a => a.stableJobKey)
+              );
+              activeProAlerts = completedJobKeys.size > 0
+                ? proAlerts.filter(a => {
+                  if (a.alertType === "uninvoiced_new_job" && a.stableJobKey && completedJobKeys.has(a.stableJobKey)) {
+                    console.log(`  Superseding uninvoiced_new_job alert for ${client.clientName} [${a.stableJobKey}] in favour of uninvoiced_revenue`);
+                    return false;
+                  }
+                  return true;
+                })
+                : proAlerts;
+
+              if (sbCtx?.proactiveExecMode === "shadow") {
+                try {
+                  const shadowRes = await runRelationalProactiveChecksForClient(sbCtx, {
+                    hasCRM,
+                    hasInvoice,
+                    hasExpense,
+                    gasLocks,
+                    sheets,
+                  });
+                  const sCount = (shadowRes.standardAlerts || []).length;
+                  if (sCount !== activeProAlerts.length) {
+                    console.warn(`  ⚠️ [Phase 7C Shadow] ${client.clientName}: legacy=${activeProAlerts.length} vs relational=${sCount}`);
+                  }
+                } catch (shadowErr) {
+                  console.warn(`  ⚠️ [Phase 7C Shadow] ${client.clientName} check skipped:`, shadowErr?.message);
+                }
+              }
+            }
           }
 
           if (fetchSuccess) {
-            const proChecks = [
-              checkRetainerInvoices_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets),
-              hasCRM ? checkCRMWipe_(client.clientName, client.masterSheetId, sharedData) : Promise.resolve([]),
-              checkRevenueMismatch_(client.clientName, client.clientSheetId, sharedData),
-              checkDirectCostsMismatch_(client.clientName, client.clientSheetId, sharedData),
-              checkPipelineConfirmedOverlap_(client.clientName, client.clientSheetId, sharedData),
-              checkRetainerShrinkBlocked_(client.clientName, client.masterSheetId, sharedData),
-              checkUninvoicedNewJobs_(client.clientName, client.clientSheetId, sharedData),
-              checkUninvoicedRevenue_(client.clientName, client.clientSheetId, sharedData),
-              hasInvoice ? checkDeletedInvoices_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets) : Promise.resolve([]),
-              checkJobStructureErrors_(client.clientName, client.clientSheetId, sharedData),
-              hasExpense ? checkDeletedExpenses_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets) : Promise.resolve([]),
-              checkUnreceivedExpenses_(client.clientName, client.clientSheetId, sharedData),
-              hasExpense ? checkStaleUnreconGapExpenses_(client.clientName, client.clientSheetId, sharedData, sheets) : Promise.resolve([]),
-              checkRetroactiveOutgoingsChanges_(client.clientName, client.masterSheetId, sharedData),
-              checkQuarantinedPLCategories_(client.clientName, client.masterSheetId, sharedData, sheets),
-              hasInvoice ? checkPartPaidBalances_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets) : Promise.resolve([]),
-              checkSalaryForecastInActualMonth_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets)
-            ];
-
-            const proResults = await Promise.all(proChecks);
-            const proAlerts = proResults.flat();
-
-            // Precedence rule: "uninvoiced_revenue" takes precedence over "uninvoiced_new_job" for the same job
-            const completedJobKeys = new Set(
-              proAlerts
-                .filter(a => a.alertType === "uninvoiced_revenue" && a.stableJobKey)
-                .map(a => a.stableJobKey)
-            );
-            const activeProAlerts = completedJobKeys.size > 0
-              ? proAlerts.filter(a => {
-                if (a.alertType === "uninvoiced_new_job" && a.stableJobKey && completedJobKeys.has(a.stableJobKey)) {
-                  console.log(`  Superseding uninvoiced_new_job alert for ${client.clientName} [${a.stableJobKey}] in favour of uninvoiced_revenue`);
-                  return false;
-                }
-                return true;
-              })
-              : proAlerts;
-
             const proactiveTypes = [
               "retainer_invoice", "crm_wipe", "revenue_mismatch", "direct_costs_mismatch",
               "pipeline_confirmed_overlap", "retainer_shrink_blocked", "uninvoiced_new_job", "uninvoiced_revenue",
@@ -5394,13 +5505,36 @@ export async function handleBuildCachedAlertOptions(req, res, sheets) {
         console.log(`  📊 Fetching shared sheet data for ${clientName} to prevent 429 errors...`);
         let sharedData = {};
         try {
-          const [confResp, pipeResp] = await Promise.all([
-            withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: client.clientSheetId, range: "Confirmed!A1:CR5000", valueRenderOption: "FORMATTED_VALUE" })).catch(() => null),
-            withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: client.clientSheetId, range: "Pipeline!A1:DD5000", valueRenderOption: "FORMATTED_VALUE" })).catch(() => null)
-          ]);
-          if (confResp) sharedData.confirmedDataWide = confResp.data.values || [];
-          if (pipeResp) sharedData.pipelineData = pipeResp.data.values || [];
-          console.log(`  ✓ Shared data loaded for ${clientName}`);
+          const optSbCtx = await resolveSupabaseSheetContext({
+            clientName,
+            spreadsheetId: client.clientSheetId || client.masterSheetId,
+          }).catch(() => null);
+          if (
+            optSbCtx?.clientId &&
+            optSbCtx.clientMode === "supabase" &&
+            optSbCtx.jobsMode === "relational" &&
+            optSbCtx.proactiveExecMode === "relational"
+          ) {
+            const relJobsBundle = await preloadClientRelationalProactiveBundle(optSbCtx, {
+              includeMasterMeta: false,
+              includeJobs: true,
+              includeInputs: false,
+              includeFinancials: false,
+              includeInvoices: false,
+              includePl: false,
+            });
+            sharedData.confirmedDataWide = relJobsBundle.confirmedData || [];
+            sharedData.pipelineData = relJobsBundle.pipelineData || [];
+            console.log(`  ⚡ Loaded Phase 7C relational job options data for ${clientName}`);
+          } else {
+            const [confResp, pipeResp] = await Promise.all([
+              withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: client.clientSheetId, range: "Confirmed!A1:CR5000", valueRenderOption: "FORMATTED_VALUE" })).catch(() => null),
+              withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: client.clientSheetId, range: "Pipeline!A1:DD5000", valueRenderOption: "FORMATTED_VALUE" })).catch(() => null)
+            ]);
+            if (confResp) sharedData.confirmedDataWide = confResp.data.values || [];
+            if (pipeResp) sharedData.pipelineData = pipeResp.data.values || [];
+            console.log(`  ✓ Shared data loaded for ${clientName}`);
+          }
         } catch (e) {
           console.log(`  ⚠️ Failed to fetch shared data for ${clientName}: ${e.message}`);
         }

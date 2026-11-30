@@ -130,6 +130,10 @@ import {
   verifyDirectRelationalWriteParity,
   setClientJobsWriteMode,
 } from "../../../services/relationalWorkspaceService.js";
+import {
+  verifyRelationalProactiveParity,
+  setClientProactiveExecMode,
+} from "../../../services/relationalProactiveService.js";
 
 async function refreshPrecomputedAlerts_(sheets, acId) {
   invalidatePrecomputedMemoryCache();
@@ -1099,6 +1103,37 @@ export default async function handler(req, res) {
         category: "SYSTEM",
         action: "CLIENT_JOBS_WRITE_MODE_CHANGED",
         summary: `Switched ${cleanClient} Phase 7B direct write mode to "${jobsWriteMode}"`,
+        details: updated,
+        userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
+      }).catch(() => { });
+      const status = await getStage2Status(cleanClient);
+      return res.status(200).json({ success: true, updated, status });
+    }
+
+    if (action === "verify_relational_proactive_parity") {
+      const parityReport = await verifyRelationalProactiveParity({
+        clientName: req.body?.allClients ? null : cleanClient,
+        onlyActive: Boolean(req.body?.onlyActive),
+      });
+      return res.status(200).json({ success: true, parityReport });
+    }
+
+    if (action === "set_client_proactive_exec_mode") {
+      const proactiveExecMode = String(req.body?.proactiveExecMode || "").trim().toLowerCase();
+      if (!["grid_virtual", "shadow", "relational"].includes(proactiveExecMode)) {
+        return res.status(400).json({
+          success: false,
+          error: "Invalid proactiveExecMode. Expected 'grid_virtual', 'shadow', or 'relational'.",
+        });
+      }
+      const updated = await setClientProactiveExecMode(cleanClient, proactiveExecMode);
+      const sheets = await getSheetsClient();
+      await logPmaActivity(sheets, {
+        automationCommanderSheetId: acId,
+        clientName: cleanClient,
+        category: "SYSTEM",
+        action: "CLIENT_PROACTIVE_EXEC_MODE_CHANGED",
+        summary: `Switched ${cleanClient} Phase 7C proactive mode to "${proactiveExecMode}"`,
         details: updated,
         userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
       }).catch(() => { });

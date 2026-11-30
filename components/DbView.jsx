@@ -159,6 +159,7 @@ export default function DbView({
   const [accountingInvariantsReport, setAccountingInvariantsReport] = useState(null);
   const [phase7aParityReport, setPhase7aParityReport] = useState(null);
   const [phase7bParityReport, setPhase7bParityReport] = useState(null);
+  const [phase7cParityReport, setPhase7cParityReport] = useState(null);
   const [phase7PruneResult, setPhase7PruneResult] = useState(null);
   const [copied0012Sql, setCopied0012Sql] = useState(false);
   const [copied0013Sql, setCopied0013Sql] = useState(false);
@@ -171,6 +172,7 @@ export default function DbView({
   const [copied0020Sql, setCopied0020Sql] = useState(false);
   const [copied0023Sql, setCopied0023Sql] = useState(false);
   const [copied0024Sql, setCopied0024Sql] = useState(false);
+  const [copied0025Sql, setCopied0025Sql] = useState(false);
 
   // Live operation progress & feedback state
   const [activeOp, setActiveOp] = useState(null); // { key, label, startedAt }
@@ -1966,6 +1968,61 @@ export default function DbView({
         return {
           type: "success",
           text: `Switched ${targetClient} direct write mode to ${nextMode}.`,
+        };
+      }
+    );
+  };
+
+  const handleVerifyRelationalProactiveParity = (allClients = true) => {
+    runTrackedOperation(
+      "verify_phase7c_parity",
+      "Verifying Phase 7C relational proactive check parity across sweeps and inputs...",
+      async () => {
+        const res = await fetch("/api/pma/master-engine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "verify_relational_proactive_parity",
+            allClients,
+            onlyActive: Boolean(allClients),
+            clientName: activeClientName,
+            automationCommanderSheetId,
+          }),
+        });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Phase 7C proactive parity check failed.");
+        const r = data.parityReport || {};
+        setPhase7cParityReport(r);
+        return {
+          type: (r.mismatchClientsCount || 0) > 0 || (r.errorClientsCount || 0) > 0 ? "info" : "success",
+          text: `Phase 7C proactive parity verified across ${r.clientsChecked || 0} client(s): ${r.matchedClientsCount || 0} matched 100%, ${r.mismatchClientsCount || 0} mismatch(es).`,
+        };
+      }
+    );
+  };
+
+  const handleSetClientProactiveExecMode = (nextMode, clientOverride = null) => {
+    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
+    runTrackedOperation(
+      `set_proactive_exec_mode_${nextMode}`,
+      `Switching ${targetClient} Phase 7C proactive mode to ${nextMode}...`,
+      async () => {
+        const res = await fetch("/api/pma/master-engine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "set_client_proactive_exec_mode",
+            clientName: targetClient,
+            proactiveExecMode: nextMode,
+            automationCommanderSheetId,
+          }),
+        });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Could not update Phase 7C proactive mode.");
+        if (data.status) setStage2Data(data.status);
+        return {
+          type: "success",
+          text: `Switched ${targetClient} proactive execution mode to ${nextMode}.`,
         };
       }
     );
@@ -7589,9 +7646,44 @@ export default function DbView({
               </div>
             )}
 
+            {stage2Data?.phase7cProactive && !stage2Data.phase7cProactive.schemaReady && (
+              <div
+                style={{
+                  padding: "8px 10px",
+                  borderRadius: "6px",
+                  background: "#fffbeb",
+                  border: "1px solid #fde68a",
+                  marginBottom: "10px",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: "10px",
+                  flexWrap: "wrap",
+                }}
+              >
+                <span style={{ fontSize: "12px", color: "#92400e" }}>
+                  Run migration 0025 in the Supabase SQL editor to add proactive_exec_mode and Phase 7C indexes.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (typeof navigator !== "undefined" && navigator.clipboard) {
+                      navigator.clipboard.writeText(stage2Data.phase7cProactive.migrationSql);
+                      setCopied0025Sql(true);
+                      setTimeout(() => setCopied0025Sql(false), 3000);
+                    }
+                  }}
+                  style={{ ...actionBtnBase, background: "#ffffff", borderColor: "#f59e0b", color: "#92400e" }}
+                >
+                  {copied0025Sql ? "Copied 0025 SQL" : "Copy 0025 SQL"}
+                </button>
+              </div>
+            )}
+
             {(() => {
               const active7aMode = activeClientObj?.comparisonExecMode || "grid_virtual";
               const active7bMode = activeClientObj?.jobsWriteMode || "grid_virtual";
+              const active7cMode = activeClientObj?.proactiveExecMode || "grid_virtual";
               const label7a =
                 active7aMode === "relational"
                   ? "Relational"
@@ -7609,9 +7701,23 @@ export default function DbView({
                 active7bMode === "relational_direct"
                   ? { background: "#dcfce7", color: "#166534", border: "1px solid #86efac" }
                   : { background: "#f1f5f9", color: "#475569", border: "1px solid #cbd5e1" };
+              const label7c =
+                active7cMode === "relational"
+                  ? "Relational"
+                  : active7cMode === "shadow"
+                    ? "Shadow"
+                    : "Grid virtual";
+              const style7c =
+                active7cMode === "relational"
+                  ? { background: "#dcfce7", color: "#166534", border: "1px solid #86efac" }
+                  : active7cMode === "shadow"
+                    ? { background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d" }
+                    : { background: "#f1f5f9", color: "#475569", border: "1px solid #cbd5e1" };
               const rel7aCount = allClients.filter((c) => c?.comparisonExecMode === "relational").length;
               const shadow7aCount = allClients.filter((c) => c?.comparisonExecMode === "shadow").length;
               const direct7bCount = allClients.filter((c) => c?.jobsWriteMode === "relational_direct").length;
+              const rel7cCount = allClients.filter((c) => c?.proactiveExecMode === "relational").length;
+              const shadow7cCount = allClients.filter((c) => c?.proactiveExecMode === "shadow").length;
               return (
                 <div
                   style={{
@@ -7653,9 +7759,20 @@ export default function DbView({
                     >
                       {`Phase 7B: ${label7b}`}
                     </span>
+                    <span
+                      style={{
+                        padding: "2px 8px",
+                        borderRadius: "999px",
+                        fontSize: "11px",
+                        fontWeight: 600,
+                        ...style7c,
+                      }}
+                    >
+                      {`Phase 7C: ${label7c}`}
+                    </span>
                   </div>
                   <span style={{ fontSize: "11.5px", color: "#64748b" }}>
-                    {`All clients: ${rel7aCount}/${allClients.length} on 7A relational${shadow7aCount > 0 ? ` (${shadow7aCount} shadow)` : ""} · ${direct7bCount}/${allClients.length} on 7B direct`}
+                    {`All clients: ${rel7aCount}/${allClients.length} on 7A relational${shadow7aCount > 0 ? ` (${shadow7aCount} shadow)` : ""} · ${direct7bCount}/${allClients.length} on 7B direct · ${rel7cCount}/${allClients.length} on 7C relational${shadow7cCount > 0 ? ` (${shadow7cCount} shadow)` : ""}`}
                   </span>
                 </div>
               );
@@ -7789,6 +7906,58 @@ export default function DbView({
                     : `Enable ${activeClientName} 7B direct writes`}
                 </span>
               </button>
+
+              <button
+                type="button"
+                disabled={!s2Ready || isBusy}
+                onClick={() => handleVerifyRelationalProactiveParity(true)}
+                style={{
+                  ...actionBtnBase,
+                  background: "#ffffff",
+                  borderColor: "#cbd5e1",
+                  color: "#1e293b",
+                  cursor: !s2Ready ? "not-allowed" : isBusy ? "wait" : "pointer",
+                }}
+              >
+                <span>Verify 7C proactive parity</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!stage2Data?.phase7cProactive?.schemaReady || isBusy}
+                onClick={() => {
+                  const cur = activeClientObj?.proactiveExecMode || "grid_virtual";
+                  const next = cur === "grid_virtual" ? "shadow" : cur === "shadow" ? "relational" : "grid_virtual";
+                  handleSetClientProactiveExecMode(next, activeClientName);
+                }}
+                style={{
+                  ...actionBtnBase,
+                  background: !stage2Data?.phase7cProactive?.schemaReady
+                    ? "#f3f4f6"
+                    : activeClientObj?.proactiveExecMode === "relational"
+                      ? "#dcfce7"
+                      : activeClientObj?.proactiveExecMode === "shadow"
+                        ? "#fef3c7"
+                        : "#ffffff",
+                  borderColor: !stage2Data?.phase7cProactive?.schemaReady
+                    ? "#cbd5e1"
+                    : activeClientObj?.proactiveExecMode === "relational"
+                      ? "#86efac"
+                      : activeClientObj?.proactiveExecMode === "shadow"
+                        ? "#fcd34d"
+                        : "#cbd5e1",
+                  color: !stage2Data?.phase7cProactive?.schemaReady ? "#9ca3af" : "#1e293b",
+                  cursor: !stage2Data?.phase7cProactive?.schemaReady ? "not-allowed" : isBusy ? "wait" : "pointer",
+                }}
+              >
+                <span>
+                  {activeClientObj?.proactiveExecMode === "relational"
+                    ? `Switch ${activeClientName} 7C to grid virtual`
+                    : activeClientObj?.proactiveExecMode === "shadow"
+                      ? `Cut over ${activeClientName} 7C to relational`
+                      : `Switch ${activeClientName} 7C to shadow`}
+                </span>
+              </button>
             </div>
 
             {phase7aParityReport && (
@@ -7806,6 +7975,12 @@ export default function DbView({
             {phase7bParityReport && (
               <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #e2e8f0", marginTop: "6px", fontSize: "12px" }}>
                 <strong>{`Phase 7B direct write readiness — ${phase7bParityReport.passedClients || 0} of ${phase7bParityReport.checkedClients || 0} passed (${phase7bParityReport.failedClients || 0} failed)`}</strong>
+              </div>
+            )}
+
+            {phase7cParityReport && (
+              <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #e2e8f0", marginTop: "6px", fontSize: "12px" }}>
+                <strong>{`Phase 7C proactive parity — ${phase7cParityReport.matchedClientsCount || 0} of ${phase7cParityReport.clientsChecked || 0} matched (${phase7cParityReport.mismatchClientsCount || 0} mismatch)`}</strong>
               </div>
             )}
           </div>

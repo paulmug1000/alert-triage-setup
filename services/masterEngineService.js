@@ -458,7 +458,12 @@ export async function resolveSupabaseSheetContext({ spreadsheetId = "", clientNa
         try {
           let { data, error } = await supabase
             .from("clients")
-            .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, comparison_exec_mode, jobs_write_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata");
+            .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata");
+          if (error && String(error.message || "").includes("proactive_exec_mode")) {
+            ({ data, error } = await supabase
+              .from("clients")
+              .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, comparison_exec_mode, jobs_write_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata"));
+          }
           if (error && (String(error.message || "").includes("comparison_exec_mode") || String(error.message || "").includes("jobs_write_mode"))) {
             ({ data, error } = await supabase
               .from("clients")
@@ -566,6 +571,7 @@ export async function resolveSupabaseSheetContext({ spreadsheetId = "", clientNa
                 gridStorageRetired: Boolean(row.grid_storage_retired),
                 comparisonExecMode: String(row.comparison_exec_mode || row.metadata?.comparison_exec_mode || "grid_virtual").trim().toLowerCase(),
                 jobsWriteMode: String(row.jobs_write_mode || row.metadata?.jobs_write_mode || "grid_virtual").trim().toLowerCase(),
+                proactiveExecMode: String(row.proactive_exec_mode || row.metadata?.proactive_exec_mode || "grid_virtual").trim().toLowerCase(),
                 sheetBridgeMode: String(row.metadata?.sheet_bridge_mode || "off").trim().toLowerCase(),
                 metadata: row.metadata && typeof row.metadata === "object" ? row.metadata : {},
                 clientSheetId: cId,
@@ -8776,6 +8782,7 @@ function compactFormulasGrid2D_(fGrid, { hasSkippedMiddleRows = false } = {}) {
       phase6RetirementStats,
       phase7aSchemaStats,
       phase7bSchemaStats,
+      phase7cSchemaStats,
       execLogClientsResp,
       bpTabRowsResp,
     ] = await Promise.all([
@@ -8801,9 +8808,15 @@ function compactFormulasGrid2D_(fGrid, { hasSkippedMiddleRows = false } = {}) {
       (() =>
         supabase
           .from("clients")
-          .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, grid_retired_at, comparison_exec_mode, jobs_write_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
+          .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, grid_retired_at, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
           .order("client_name", { ascending: true })
           .then(async (res) => {
+            if (res.error && String(res.error.message || "").includes("proactive_exec_mode")) {
+              res = await supabase
+                .from("clients")
+                .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, grid_retired_at, comparison_exec_mode, jobs_write_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
+                .order("client_name", { ascending: true });
+            }
             if (res.error && (String(res.error.message || "").includes("comparison_exec_mode") || String(res.error.message || "").includes("jobs_write_mode"))) {
               res = await supabase
                 .from("clients")
@@ -8950,6 +8963,11 @@ function compactFormulasGrid2D_(fGrid, { hasSkippedMiddleRows = false } = {}) {
       import("./relationalWorkspaceService.js")
         .then(({ checkPhase7bDirectWritesSchemaStatus }) =>
           checkPhase7bDirectWritesSchemaStatus()
+        )
+        .catch(() => null),
+      import("./relationalProactiveService.js")
+        .then(({ checkPhase7cProactiveSchemaStatus }) =>
+          checkPhase7cProactiveSchemaStatus()
         )
         .catch(() => null),
       (async () => {
@@ -9178,6 +9196,7 @@ function compactFormulasGrid2D_(fGrid, { hasSkippedMiddleRows = false } = {}) {
           gridRetiredAt: c.grid_retired_at || null,
           comparisonExecMode: String(c.comparison_exec_mode || c.metadata?.comparison_exec_mode || "grid_virtual").trim().toLowerCase(),
           jobsWriteMode: String(c.jobs_write_mode || c.metadata?.jobs_write_mode || "grid_virtual").trim().toLowerCase(),
+          proactiveExecMode: String(c.proactive_exec_mode || c.metadata?.proactive_exec_mode || "grid_virtual").trim().toLowerCase(),
           phase7aDiscrepanciesState: c.metadata?.phase7a_discrepancies_state || null,
           nativeClientCalcState: c.metadata?.native_client_calc_state || null,
           nativeMasterCompState: c.metadata?.native_master_comp_state || null,
@@ -9234,12 +9253,17 @@ function compactFormulasGrid2D_(fGrid, { hasSkippedMiddleRows = false } = {}) {
     let phase7aRelationalCount = 0;
     let phase7aShadowCount = 0;
     let phase7bDirectCount = 0;
+    let phase7cRelationalCount = 0;
+    let phase7cShadowCount = 0;
     for (const c of clientsData || []) {
       const p7a = String(c?.comparison_exec_mode || c?.metadata?.comparison_exec_mode || "grid_virtual").trim().toLowerCase();
       if (p7a === "relational") phase7aRelationalCount++;
       else if (p7a === "shadow") phase7aShadowCount++;
       const p7b = String(c?.jobs_write_mode || c?.metadata?.jobs_write_mode || "grid_virtual").trim().toLowerCase();
       if (p7b === "relational_direct") phase7bDirectCount++;
+      const p7c = String(c?.proactive_exec_mode || c?.metadata?.proactive_exec_mode || "grid_virtual").trim().toLowerCase();
+      if (p7c === "relational") phase7cRelationalCount++;
+      else if (p7c === "shadow") phase7cShadowCount++;
       if (c?.metadata?.relational_jobs_state?.lastBackfilledAt) backfilledClientsCount++;
       if (String(c?.jobs_mode || c?.metadata?.jobs_mode || "").trim().toLowerCase() === "relational") relationalModeClientsCount++;
       if (String(c?.jobs_read_mode || c?.metadata?.jobs_read_mode || "").trim().toLowerCase() === "relational") relationalReadModeClientsCount++;
@@ -9457,6 +9481,11 @@ function compactFormulasGrid2D_(fGrid, { hasSkippedMiddleRows = false } = {}) {
       phase7bDirectWrites: {
         ...(phase7bSchemaStats || { schemaReady: false, migrationSql: "" }),
         relationalDirectClientsCount: phase7bDirectCount,
+      },
+      phase7cProactive: {
+        ...(phase7cSchemaStats || { schemaReady: false, migrationSql: "" }),
+        relationalClientsCount: phase7cRelationalCount,
+        shadowClientsCount: phase7cShadowCount,
       },
     };
   }

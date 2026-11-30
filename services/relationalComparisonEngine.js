@@ -252,19 +252,14 @@ function normalizeAppInvoiceStatus_(rawStatus, sentToContact, accountingSystem) 
 }
 
 /**
- * Evaluates InvAppList -> InvDashList -> InvComp directly from typed relational inputs
- * (`accounting_invoices`, `ConfCalcs`, `pulse_master_sync_configs`, `pulse_jobs`).
+ * Evaluates InvAppList and left-side InvComp (`InvComp!A6:K`) directly from
+ * relational `accounting_invoices` + `pulse_master_sync_configs` metadata.
  */
-export function evaluateRelationalInvDomain({
-  clientId = null,
-  clientName = "",
+export function buildInvCompLeftRows({
   masterBundle,
-  confCalcsGrid = [],
   keyInfoGrid = [],
   invAppListSeed = [],
-  invDashListSeed = [],
   invCompSeed = [],
-  confirmedJobsByRow = new Map(),
 } = {}) {
   const f1Format = String(getCell(invAppListSeed, 0, 5) || "Full").trim();
   const ca1Excl = String(getCell(invAppListSeed, 0, 78) || "").trim();
@@ -274,10 +269,6 @@ export function evaluateRelationalInvDomain({
   const bu3Headers = (invAppListSeed[2] || []).slice(72, 85);
   const bz2Match0 = matchInRow0(sortHeader, bu3Headers);
   const bz2Col1 = bz2Match0 >= 0 ? bz2Match0 + 1 : 7;
-
-  const by2Headers = (invDashListSeed[1] || []).slice(76, 90);
-  const cd1Match0 = matchInRow0(sortHeader, by2Headers);
-  const cd1Col1 = cd1Match0 >= 0 ? cd1Match0 + 1 : 7;
 
   const today = todaySerial();
   const a2Months = getCell(invCompSeed, 1, 0);
@@ -290,63 +281,22 @@ export function evaluateRelationalInvDomain({
   const e2On = getCell(invCompSeed, 1, 4);
   const isOff = e2On === false || gsEq(e2On, "FALSE");
 
-  const controls = {
-    sortHeader,
-    bz2Col1,
-    cd1Col1,
-    d2EffectiveStart: effectiveStart,
-    isOff,
-    f1Format,
-    ca1Excl,
-    accountingSystem,
-  };
-
   if (isOff) {
-    const meta = {
-      client_id: clientId,
-      client_name: clientName,
-      domain: "inv",
-      crm_mode: "",
-      side: "meta",
-      row_index: 0,
-      entity_key: "__meta__",
-      job_id: null,
-      accounting_id: null,
-      crm_deal_id: null,
-      is_flagged: false,
-      discrepancy_flags: {},
-      app_snapshot: {
-        isOff: true,
-        d2EffectiveStart: effectiveStart,
-        staleUnsentCount: 0,
-        invDiscrepancyCount: 0,
-        rightDiscrepancyCount: 0,
-        confirmedInvoicesScanned: 0,
-        leftScannedCount: 0,
-        rightScannedCount: 0,
-      },
-      pulse_snapshot: {},
-      action_payload: {},
-      ignored: false,
-    };
     return {
-      controls,
+      f1Format,
+      ca1Excl,
+      accountingSystem,
+      sortHeader,
+      bz2Col1,
+      today,
+      effectiveStart,
+      isOff: true,
       invAppLeftRows: [],
-      invAppSortedRows: [],
-      invDashSlot1: [],
-      invDashSlot2: [],
-      invDashSlot3: [],
-      invDashSorted: [],
-      leftBaseRows: [],
-      rightBaseRows: [],
-      leftEvalRows: [],
-      rightEvalRows: [],
-      flaggedRows: [],
-      meta,
+      buSourceObjects: [],
+      leftBaseObjs: [],
     };
   }
 
-  // Build InvFromApp index-aligned rows from relational records (using raw_row + header mapping verbatim)
   const rawInvHeaders = masterBundle?.config?.inv_headers || [];
   const invRecords = (masterBundle?.accountingInvoices || [])
     .filter((r) => (r.record_kind || "invoice") === "invoice")
@@ -427,6 +377,134 @@ export function evaluateRelationalInvDomain({
     return gsSortCompare(oA.cells[6], oB.cells[6], true);
   });
 
+  const buHeaders = (invAppListSeed[2] || []).slice(72, 84);
+  const leftHeaderRow = (invCompSeed[4] || []).slice(0, 11);
+  const leftColMap = leftHeaderRow.map((h) => matchInRow0(h, buHeaders));
+
+  const leftBaseObjs = [];
+  for (let i = 0; i < buSourceObjects.length && i < 5001; i++) {
+    const obj = buSourceObjects[i];
+    const caDate = toSerialOrNull(obj.cells[6]);
+    if (caDate === null || caDate < effectiveStart) continue;
+    const mapped = leftColMap.map((idx) => (idx >= 0 ? (obj.cells[idx] ?? "") : ""));
+    if (mapped.every(isBlankCell)) continue;
+    leftBaseObjs.push({
+      mapped,
+      accountingId: obj.accountingId,
+      externalId: obj.externalId,
+    });
+  }
+
+  return {
+    f1Format,
+    ca1Excl,
+    accountingSystem,
+    sortHeader,
+    bz2Col1,
+    today,
+    effectiveStart,
+    isOff: false,
+    invAppLeftRows,
+    buSourceObjects,
+    leftBaseObjs,
+  };
+}
+
+/**
+ * Evaluates InvAppList -> InvDashList -> InvComp directly from typed relational inputs
+ * (`accounting_invoices`, `ConfCalcs`, `pulse_master_sync_configs`, `pulse_jobs`).
+ */
+export function evaluateRelationalInvDomain({
+  clientId = null,
+  clientName = "",
+  masterBundle,
+  confCalcsGrid = [],
+  keyInfoGrid = [],
+  invAppListSeed = [],
+  invDashListSeed = [],
+  invCompSeed = [],
+  confirmedJobsByRow = new Map(),
+} = {}) {
+  const leftSide = buildInvCompLeftRows({
+    masterBundle,
+    keyInfoGrid,
+    invAppListSeed,
+    invCompSeed,
+  });
+  const {
+    f1Format,
+    ca1Excl,
+    accountingSystem,
+    sortHeader,
+    bz2Col1,
+    today,
+    effectiveStart,
+    isOff,
+    invAppLeftRows,
+    buSourceObjects,
+    leftBaseObjs,
+  } = leftSide;
+
+  const by2Headers = (invDashListSeed[1] || []).slice(76, 90);
+  const cd1Match0 = matchInRow0(sortHeader, by2Headers);
+  const cd1Col1 = cd1Match0 >= 0 ? cd1Match0 + 1 : 7;
+
+  const controls = {
+    sortHeader,
+    bz2Col1,
+    cd1Col1,
+    d2EffectiveStart: effectiveStart,
+    isOff,
+    f1Format,
+    ca1Excl,
+    accountingSystem,
+  };
+
+  if (isOff) {
+    const meta = {
+      client_id: clientId,
+      client_name: clientName,
+      domain: "inv",
+      crm_mode: "",
+      side: "meta",
+      row_index: 0,
+      entity_key: "__meta__",
+      job_id: null,
+      accounting_id: null,
+      crm_deal_id: null,
+      is_flagged: false,
+      discrepancy_flags: {},
+      app_snapshot: {
+        isOff: true,
+        d2EffectiveStart: effectiveStart,
+        staleUnsentCount: 0,
+        invDiscrepancyCount: 0,
+        rightDiscrepancyCount: 0,
+        confirmedInvoicesScanned: 0,
+        leftScannedCount: 0,
+        rightScannedCount: 0,
+      },
+      pulse_snapshot: {},
+      action_payload: {},
+      ignored: false,
+    };
+    return {
+      controls,
+      invAppLeftRows: [],
+      invAppSortedRows: [],
+      invDashSlot1: [],
+      invDashSlot2: [],
+      invDashSlot3: [],
+      invDashSorted: [],
+      leftBaseRows: [],
+      rightBaseRows: [],
+      leftEvalRows: [],
+      rightEvalRows: [],
+      flaggedRows: [],
+      meta,
+    };
+  }
+
   // Build ConfCalcs Slots 1..3 (rows 2..5001)
   const slot1 = [];
   const slot2 = [];
@@ -500,25 +578,7 @@ export function evaluateRelationalInvDomain({
     gsSortCompare(a.cells[bySortIdx0], b.cells[bySortIdx0], false)
   );
 
-  // Left & right filtered InvComp bases
-  const buHeaders = (invAppListSeed[2] || []).slice(72, 84);
-  const leftHeaderRow = (invCompSeed[4] || []).slice(0, 11);
-  const leftColMap = leftHeaderRow.map((h) => matchInRow0(h, buHeaders));
-
-  const leftBaseObjs = [];
-  for (let i = 0; i < buSourceObjects.length && i < 5001; i++) {
-    const obj = buSourceObjects[i];
-    const caDate = toSerialOrNull(obj.cells[6]);
-    if (caDate === null || caDate < effectiveStart) continue;
-    const mapped = leftColMap.map((idx) => (idx >= 0 ? (obj.cells[idx] ?? "") : ""));
-    if (mapped.every(isBlankCell)) continue;
-    leftBaseObjs.push({
-      mapped,
-      accountingId: obj.accountingId,
-      externalId: obj.externalId,
-    });
-  }
-
+  // Right filtered InvComp base (leftBaseObjs already computed in buildInvCompLeftRows)
   const byHeaders = (invDashListSeed[1] || []).slice(76, 90);
   const rightHeaderRow = (invCompSeed[4] || []).slice(45, 56);
   const rightColMap = rightHeaderRow.map((h) => matchInRow0(h, byHeaders));

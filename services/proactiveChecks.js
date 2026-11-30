@@ -212,10 +212,14 @@ export function inferFrequency_(sortedDates) {
 export async function findPossibleRetainerInvoice_(masterSheetId, clientSheetId, endClientName, expectedDate, sharedData, sheets, currentRetainerParentIdx = -1) {
   try {
     let invData = [];
-    try {
-      const resp = await sheets.spreadsheets.values.get({ spreadsheetId: masterSheetId, range: "InvComp!A6:K5000" });
-      invData = resp.data.values || [];
-    } catch (e) { return null; }
+    if (Array.isArray(sharedData?.relationalBundle?.invCompCandidateRows)) {
+      invData = sharedData.relationalBundle.invCompCandidateRows;
+    } else {
+      try {
+        const resp = await sheets.spreadsheets.values.get({ spreadsheetId: masterSheetId, range: "InvComp!A6:K5000" });
+        invData = resp.data.values || [];
+      } catch (e) { return null; }
+    }
 
     let confData = sharedData?.confirmedData;
     if (!confData) {
@@ -2600,32 +2604,39 @@ export function detectPLSectionForAccount(plRows, targetName) {
 export async function checkQuarantinedPLCategories_(clientName, masterSheetId, sharedData, sheets) {
   const alerts = [];
   try {
-    if (!masterSheetId || !sheets) return alerts;
-
-    let compResp = null;
     let plFromAppRows = [];
-    try {
-      compResp = await withRetry(() =>
-        sheets.spreadsheets.values.batchGet({
-          spreadsheetId: masterSheetId,
-          ranges: [
-            "PLComp!B180:B229",
-            "PLFromApp!A1:A350"
-          ]
-        })
-      );
-      plFromAppRows = compResp.data.valueRanges?.[1]?.values || [];
-    } catch (_) {
-      // Fallback to PLComp alone if PLFromApp is not found on master sheet
-      compResp = await withRetry(() =>
-        sheets.spreadsheets.values.get({
-          spreadsheetId: masterSheetId,
-          range: "PLComp!B180:B229"
-        })
-      );
-    }
+    let rows = [];
+    const relBundle = sharedData?.relationalBundle;
+    if (relBundle && Array.isArray(relBundle.plCompQuarantineRows)) {
+      rows = relBundle.plCompQuarantineRows;
+      plFromAppRows = Array.isArray(relBundle.plFromAppColA) ? relBundle.plFromAppColA : [];
+    } else {
+      if (!masterSheetId || !sheets) return alerts;
 
-    const rows = compResp.data.valueRanges ? (compResp.data.valueRanges[0]?.values || []) : (compResp.data.values || []);
+      let compResp = null;
+      try {
+        compResp = await withRetry(() =>
+          sheets.spreadsheets.values.batchGet({
+            spreadsheetId: masterSheetId,
+            ranges: [
+              "PLComp!B180:B229",
+              "PLFromApp!A1:A350"
+            ]
+          })
+        );
+        plFromAppRows = compResp.data.valueRanges?.[1]?.values || [];
+      } catch (_) {
+        // Fallback to PLComp alone if PLFromApp is not found on master sheet
+        compResp = await withRetry(() =>
+          sheets.spreadsheets.values.get({
+            spreadsheetId: masterSheetId,
+            range: "PLComp!B180:B229"
+          })
+        );
+      }
+
+      rows = compResp.data.valueRanges ? (compResp.data.valueRanges[0]?.values || []) : (compResp.data.values || []);
+    }
     const quarantinedCats = [];
     rows.forEach((r, idx) => {
       const val = String(r[0] || "").trim();
@@ -4313,37 +4324,61 @@ export async function handleUpdatePartPaidDate(sheets, {
  */
 export async function checkSalaryForecastInActualMonth_(clientName, clientSheetId, masterSheetId, sharedData, sheets) {
   const alerts = [];
-  if (!clientSheetId || !sheets) return alerts;
+  const relSalaryData = sharedData?.relationalBundle?.salaryCheckData || null;
+  if (!relSalaryData && (!clientSheetId || !sheets)) return alerts;
 
   try {
-    const resp = await withRetry(() =>
-      sheets.spreadsheets.values.batchGet({
-        spreadsheetId: clientSheetId,
-        ranges: [
-          "Salaries!A1:JC53",
-          "Salaries!L154:JC203",
-          "Performance!A1:AZ2",
-          "Outgoings!A1:AZ112",
-        ],
-        valueRenderOption: "UNFORMATTED_VALUE",
-      })
-    );
+    let salHeaderRow = [];
+    let employeesRows = [];
+    let actualsRows = [];
+    let salForecast = [];
+    let perfHeaderRow = [];
+    let perfStatusRow = [];
+    let outgHeaderRow = [];
+    let contractorsRows = [];
 
-    const ranges = resp.data?.valueRanges || [];
-    const salTop = ranges[0]?.values || [];
-    const salForecast = ranges[1]?.values || [];
-    const perfGrid = ranges[2]?.values || [];
-    const outgoingsGrid = ranges[3]?.values || [];
+    if (relSalaryData) {
+      salHeaderRow = relSalaryData.salHeaderRow || [];
+      employeesRows = relSalaryData.employeesRows || [];
+      actualsRows = relSalaryData.actualsRows || [];
+      salForecast = relSalaryData.salForecast || [];
+      perfHeaderRow = relSalaryData.perfHeaderRow || [];
+      perfStatusRow = relSalaryData.perfStatusRow || [];
+      outgHeaderRow = relSalaryData.outgHeaderRow || [];
+      contractorsRows = relSalaryData.contractorsRows || [];
+      if (employeesRows.length === 0) return alerts;
+    } else {
+      const resp = await withRetry(() =>
+        sheets.spreadsheets.values.batchGet({
+          spreadsheetId: clientSheetId,
+          ranges: [
+            "Salaries!A1:JC53",
+            "Salaries!L154:JC203",
+            "Performance!A1:AZ2",
+            "Outgoings!A1:AZ112",
+          ],
+          valueRenderOption: "UNFORMATTED_VALUE",
+        })
+      );
 
-    if (salTop.length < 4) return alerts;
+      const ranges = resp.data?.valueRanges || [];
+      const salTop = ranges[0]?.values || [];
+      salForecast = ranges[1]?.values || [];
+      const perfGrid = ranges[2]?.values || [];
+      const outgoingsGrid = ranges[3]?.values || [];
 
-    const salHeaderRow = salTop[0] || [];
-    const employeesRows = salTop.slice(3, 53); // Rows 4..53
-    const actualsRows = employeesRows.map((r) => (r || []).slice(11)); // Col L onwards
+      if (salTop.length < 4) return alerts;
+
+      salHeaderRow = salTop[0] || [];
+      employeesRows = salTop.slice(3, 53); // Rows 4..53
+      actualsRows = employeesRows.map((r) => (r || []).slice(11)); // Col L onwards
+      perfHeaderRow = perfGrid[0] || [];
+      perfStatusRow = perfGrid[1] || [];
+      outgHeaderRow = outgoingsGrid[0] || [];
+      contractorsRows = outgoingsGrid.slice(11, 112); // Outgoings rows 12..112
+    }
 
     // Build month -> colIndex maps for Performance & Outgoings
-    const perfHeaderRow = perfGrid[0] || [];
-    const perfStatusRow = perfGrid[1] || [];
     const perfStatusByKey = new Map();
     for (let c = 6; c < perfHeaderRow.length; c++) {
       const m = parseHeaderMonthMeta_(perfHeaderRow[c]);
@@ -4352,7 +4387,6 @@ export async function checkSalaryForecastInActualMonth_(clientName, clientSheetI
       }
     }
 
-    const outgHeaderRow = outgoingsGrid[0] || [];
     const outgColByKey = new Map();
     for (let c = 6; c < outgHeaderRow.length; c++) {
       const m = parseHeaderMonthMeta_(outgHeaderRow[c]);
@@ -4360,7 +4394,6 @@ export async function checkSalaryForecastInActualMonth_(clientName, clientSheetI
         outgColByKey.set(`${m.year}-${m.monthIdx}`, c);
       }
     }
-    const contractorsRows = outgoingsGrid.slice(11, 112); // Outgoings rows 12..112
 
     const now = new Date();
     const currentMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);

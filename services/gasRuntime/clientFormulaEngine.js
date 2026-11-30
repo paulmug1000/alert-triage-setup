@@ -1291,6 +1291,9 @@ export function recalculateClientGrids(grids, options = {}) {
   }
 
   function isMonthlyColUnaffected_(c) {
+    if (options.monthlyContractorOnly && !(c <= 5 || (c >= 132 && c <= 140) || (c >= 175 && c <= 185))) {
+      return true;
+    }
     if (!unaffectedTabs || !unaffectedTabs.has("KeyInfo")) return false;
     if (c >= 175 && c <= 185 && unaffectedTabs.has("OutgNotes")) return true;
     if ((c === 10 || (c >= 41 && c <= 57) || (c >= 83 && c <= 105)) && unaffectedTabs.has("PipeCalcs")) return true;

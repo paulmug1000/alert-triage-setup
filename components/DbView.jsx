@@ -15,6 +15,7 @@ import {
 import { CLIENT_SHEET_TABS, CLIENT_SHEET_SPECS } from "../utils/clientSheetSpecs";
 import { sortReconMonthTabsDescending } from "../utils/reconSheetSpecs";
 import SupabaseBackupManagerPanel from "./SupabaseBackupManagerPanel";
+import AllStagesParitySuite from "./AllStagesParitySuite";
 
 const AdminWorkbookInspectorModal = dynamic(() => import("./AdminWorkbookInspectorModal"), { ssr: false });
 const MasterComparisonSheetModal = dynamic(() => import("./MasterComparisonSheetModal"), { ssr: false });
@@ -160,6 +161,8 @@ export default function DbView({
   const [phase7aParityReport, setPhase7aParityReport] = useState(null);
   const [phase7bParityReport, setPhase7bParityReport] = useState(null);
   const [phase7cParityReport, setPhase7cParityReport] = useState(null);
+  const [phase7dParityReport, setPhase7dParityReport] = useState(null);
+  const [phase7dCompactResult, setPhase7dCompactResult] = useState(null);
   const [phase7PruneResult, setPhase7PruneResult] = useState(null);
   const [copied0012Sql, setCopied0012Sql] = useState(false);
   const [copied0013Sql, setCopied0013Sql] = useState(false);
@@ -173,6 +176,7 @@ export default function DbView({
   const [copied0023Sql, setCopied0023Sql] = useState(false);
   const [copied0024Sql, setCopied0024Sql] = useState(false);
   const [copied0025Sql, setCopied0025Sql] = useState(false);
+  const [copied0026Sql, setCopied0026Sql] = useState(false);
 
   // Live operation progress & feedback state
   const [activeOp, setActiveOp] = useState(null); // { key, label, startedAt }
@@ -2028,6 +2032,106 @@ export default function DbView({
     );
   };
 
+  const handleVerifyRelationalCalcParity = (allClients = true) => {
+    runTrackedOperation(
+      "rel_calc_parity_7d",
+      allClients
+        ? "Verifying Phase 7D incremental financial engine parity across all clients..."
+        : `Verifying Phase 7D incremental financial engine parity for ${activeClientName}...`,
+      async () => {
+        const res = await fetch("/api/pma/master-engine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "verify_relational_calc_parity",
+            allClients,
+            clientName: activeClientName,
+            automationCommanderSheetId,
+          }),
+        });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Phase 7D parity verification failed.");
+        const r = data.parityReport || {};
+        setPhase7dParityReport(r);
+        return {
+          type: (r.mismatchClientsCount || 0) > 0 || (r.errorClientsCount || 0) > 0 ? "info" : "success",
+          text: `Phase 7D parity verified across ${r.clientsChecked || 0} client(s): ${r.matchedClientsCount || 0} matched (${r.totalBaselineMs || 0}ms -> ${r.totalIncrementalMs || 0}ms · blueprints -${r.fleetSavedPct || 0}%).`,
+        };
+      }
+    );
+  };
+
+  const handleSetClientCalcExecMode = (nextMode, clientOverride = null) => {
+    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
+    runTrackedOperation(
+      `set_calc_exec_mode_${nextMode}`,
+      `Switching ${targetClient} Phase 7D calc mode to ${nextMode}...`,
+      async () => {
+        const res = await fetch("/api/pma/master-engine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "set_client_calc_exec_mode",
+            clientName: targetClient,
+            calcExecMode: nextMode,
+            automationCommanderSheetId,
+          }),
+        });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Could not update Phase 7D calc mode.");
+        if (data.status) setStage2Data(data.status);
+        return {
+          type: "success",
+          text: `Switched ${targetClient} incremental calculation mode to ${nextMode}.`,
+        };
+      }
+    );
+  };
+
+  const handleCompactClientTabBlueprints = (allClients = true, dryRun = true) => {
+    if (
+      !dryRun &&
+      typeof window !== "undefined" &&
+      !window.confirm(
+        allClients
+          ? "Compact all client tab blueprints to V2 format and strip redundant calculated value blobs across all clients?"
+          : `Compact tab blueprints to V2 format and strip redundant calculated value blobs for ${activeClientName}?`
+      )
+    ) {
+      return;
+    }
+    runTrackedOperation(
+      dryRun ? "compact_blueprints_dry" : "compact_blueprints_apply",
+      dryRun
+        ? "Previewing V2 blueprint compaction and storage savings..."
+        : "Compacting client tab blueprints to V2 format...",
+      async () => {
+        const res = await fetch("/api/pma/master-engine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "compact_client_tab_blueprints",
+            allClients,
+            clientName: activeClientName,
+            dryRun,
+            automationCommanderSheetId,
+          }),
+        });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Blueprint compaction failed.");
+        if (data.status) setStage2Data(data.status);
+        const r = data.result || {};
+        setPhase7dCompactResult(r);
+        return {
+          type: (r.roundTripErrors || 0) > 0 ? "error" : "success",
+          text: dryRun
+            ? `Compaction preview: ${r.tabsProcessed || 0} blueprint(s) would shrink ${r.origMB || 0} MB -> ${r.compactedMB || 0} MB (-${r.savedPct || 0}%), ${r.roundTripErrors || 0} round-trip error(s).`
+            : `Compacted ${r.tabsUpdated || 0} blueprint(s) to V2: ${r.origMB || 0} MB -> ${r.compactedMB || 0} MB (-${r.savedPct || 0}%).`,
+        };
+      }
+    );
+  };
+
   const handleNativeSync = (syncType, label, clientOverride) => {
     const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : selectedClient;
     runTrackedOperation(`sync_${syncType}`, `Running "${label}" on ${targetClient}...`, async () => {
@@ -2637,6 +2741,12 @@ export default function DbView({
             </div>
           )}
         </div>
+
+        <AllStagesParitySuite
+          activeClientName={activeClientName}
+          automationCommanderSheetId={automationCommanderSheetId}
+          disabled={!effectiveIsAdmin}
+        />
 
         {/* Live Operation Progress Banner */}
         {activeOp && (
@@ -7983,6 +8093,188 @@ export default function DbView({
                 <strong>{`Phase 7C proactive parity — ${phase7cParityReport.matchedClientsCount || 0} of ${phase7cParityReport.clientsChecked || 0} matched (${phase7cParityReport.mismatchClientsCount || 0} mismatch)`}</strong>
               </div>
             )}
+
+            {/* Phase 7D: Incremental relational calc & V2 blueprint compaction */}
+            <div style={{ borderTop: "1px solid #e2e8f0", marginTop: "12px", paddingTop: "12px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "8px" }}>
+                <div>
+                  <strong style={{ fontSize: "12.5px", color: "#0f172a" }}>
+                    Phase 7D: Incremental financial calc and blueprint compaction
+                  </strong>
+                  <p style={{ margin: "2px 0 0", fontSize: "12px", color: "#64748b" }}>
+                    Evaluates only the Financial Core tabs cleanly, hydrates derived sheet tabs lazily, and compacts blueprints to V2 format.
+                  </p>
+                </div>
+                <span
+                  style={{
+                    padding: "2px 8px",
+                    borderRadius: "999px",
+                    fontSize: "11px",
+                    fontWeight: 600,
+                    background:
+                      activeClientObj?.calcExecMode === "relational"
+                        ? "#dcfce7"
+                        : activeClientObj?.calcExecMode === "shadow"
+                          ? "#fef3c7"
+                          : "#f1f5f9",
+                    color:
+                      activeClientObj?.calcExecMode === "relational"
+                        ? "#166534"
+                        : activeClientObj?.calcExecMode === "shadow"
+                          ? "#92400e"
+                          : "#475569",
+                    border: "1px solid #cbd5e1",
+                  }}
+                >
+                  {`Phase 7D: ${activeClientObj?.calcExecMode || "grid_virtual"} · ${stage2Data?.phase7dCalc?.clientsOnRelational || 0}/${allClients.length} relational · ${stage2Data?.phase7dCalc?.v2Blueprints || 0}/${stage2Data?.phase7dCalc?.totalBlueprints || 0} V2 blueprints`}
+                </span>
+              </div>
+
+              {stage2Data?.phase7dCalc && !stage2Data.phase7dCalc.schemaReady && (
+                <div
+                  style={{
+                    padding: "8px 10px",
+                    borderRadius: "6px",
+                    background: "#fffbeb",
+                    border: "1px solid #fde68a",
+                    marginBottom: "10px",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "10px",
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <span style={{ fontSize: "12px", color: "#92400e" }}>
+                    Run migration 0026 in the Supabase SQL editor to add calc_exec_mode, V2 blueprint tracking columns, and Phase 7D indexes.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (typeof navigator !== "undefined" && navigator.clipboard) {
+                        navigator.clipboard.writeText(stage2Data.phase7dCalc.migrationSql);
+                        setCopied0026Sql(true);
+                        setTimeout(() => setCopied0026Sql(false), 3000);
+                      }
+                    }}
+                    style={{ ...actionBtnBase, background: "#ffffff", borderColor: "#f59e0b", color: "#92400e" }}
+                  >
+                    {copied0026Sql ? "Copied 0026 SQL" : "Copy 0026 SQL"}
+                  </button>
+                </div>
+              )}
+
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                <button
+                  type="button"
+                  disabled={!s2Ready || isBusy}
+                  onClick={() => handleVerifyRelationalCalcParity(true)}
+                  style={{
+                    ...actionBtnBase,
+                    background: "#ffffff",
+                    borderColor: "#cbd5e1",
+                    color: "#1e293b",
+                    cursor: !s2Ready ? "not-allowed" : isBusy ? "wait" : "pointer",
+                  }}
+                >
+                  <span>Verify 7D parity (all clients)</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!s2Ready || isBusy}
+                  onClick={() => handleVerifyRelationalCalcParity(false)}
+                  style={{
+                    ...actionBtnBase,
+                    background: "#ffffff",
+                    borderColor: "#cbd5e1",
+                    color: "#1e293b",
+                    cursor: !s2Ready ? "not-allowed" : isBusy ? "wait" : "pointer",
+                  }}
+                >
+                  <span>{`Verify 7D (${activeClientName})`}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!stage2Data?.phase7dCalc?.schemaReady || isBusy}
+                  onClick={() => {
+                    const cur = activeClientObj?.calcExecMode || "grid_virtual";
+                    const next = cur === "grid_virtual" ? "shadow" : cur === "shadow" ? "relational" : "grid_virtual";
+                    handleSetClientCalcExecMode(next, activeClientName);
+                  }}
+                  style={{
+                    ...actionBtnBase,
+                    background: !stage2Data?.phase7dCalc?.schemaReady
+                      ? "#f3f4f6"
+                      : activeClientObj?.calcExecMode === "relational"
+                        ? "#dcfce7"
+                        : activeClientObj?.calcExecMode === "shadow"
+                          ? "#fef3c7"
+                          : "#ffffff",
+                    borderColor: !stage2Data?.phase7dCalc?.schemaReady
+                      ? "#cbd5e1"
+                      : activeClientObj?.calcExecMode === "relational"
+                        ? "#86efac"
+                        : activeClientObj?.calcExecMode === "shadow"
+                          ? "#fcd34d"
+                          : "#cbd5e1",
+                    color: !stage2Data?.phase7dCalc?.schemaReady ? "#9ca3af" : "#1e293b",
+                    cursor: !stage2Data?.phase7dCalc?.schemaReady ? "not-allowed" : isBusy ? "wait" : "pointer",
+                  }}
+                >
+                  <span>
+                    {activeClientObj?.calcExecMode === "relational"
+                      ? `Switch ${activeClientName} 7D to grid virtual`
+                      : activeClientObj?.calcExecMode === "shadow"
+                        ? `Cut over ${activeClientName} 7D to relational`
+                        : `Switch ${activeClientName} 7D to shadow`}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!s2Ready || isBusy}
+                  onClick={() => handleCompactClientTabBlueprints(true, true)}
+                  style={{
+                    ...actionBtnBase,
+                    background: "#ffffff",
+                    borderColor: "#cbd5e1",
+                    color: "#1e293b",
+                    cursor: !s2Ready ? "not-allowed" : isBusy ? "wait" : "pointer",
+                  }}
+                >
+                  <span>Preview V2 compaction (dry run)</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!stage2Data?.phase7dCalc?.schemaReady || isBusy}
+                  onClick={() => handleCompactClientTabBlueprints(true, false)}
+                  style={{
+                    ...actionBtnBase,
+                    background: !stage2Data?.phase7dCalc?.schemaReady ? "#f3f4f6" : "#eff6ff",
+                    borderColor: !stage2Data?.phase7dCalc?.schemaReady ? "#cbd5e1" : "#93c5fd",
+                    color: !stage2Data?.phase7dCalc?.schemaReady ? "#9ca3af" : "#1e40af",
+                    cursor: !stage2Data?.phase7dCalc?.schemaReady ? "not-allowed" : isBusy ? "wait" : "pointer",
+                  }}
+                >
+                  <span>Apply V2 blueprint compaction (all clients)</span>
+                </button>
+              </div>
+
+              {phase7dParityReport && (
+                <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #e2e8f0", marginTop: "8px", fontSize: "12px" }}>
+                  <strong>{`Phase 7D parity — ${phase7dParityReport.matchedClientsCount || 0} of ${phase7dParityReport.clientsChecked || 0} matched (${phase7dParityReport.totalBaselineMs || 0}ms -> ${phase7dParityReport.totalIncrementalMs || 0}ms · blueprints ${phase7dParityReport.fleetOrigBlueprintMB || 0} MB -> ${phase7dParityReport.fleetCompactedBlueprintMB || 0} MB, -${phase7dParityReport.fleetSavedPct || 0}%)`}</strong>
+                </div>
+              )}
+
+              {phase7dCompactResult && (
+                <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #e2e8f0", marginTop: "6px", fontSize: "12px" }}>
+                  <span>{`V2 blueprint compaction (${phase7dCompactResult.dryRun ? "dry run" : "applied"}): ${phase7dCompactResult.origMB || 0} MB -> ${phase7dCompactResult.compactedMB || 0} MB (-${phase7dCompactResult.savedPct || 0}% across ${phase7dCompactResult.tabsProcessed || 0} tabs, ${phase7dCompactResult.roundTripErrors || 0} round-trip error(s)).`}</span>
+                </div>
+              )}
+            </div>
           </div>
 
           {/* SECTION 5: Client workbook backups & granular restore (permanently visible) */}

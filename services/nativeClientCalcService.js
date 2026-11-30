@@ -503,11 +503,21 @@ export async function saveNativeClientTabBlueprint(
     fullValues.reduce((acc, r) => Math.max(acc, Array.isArray(r) ? r.length : 0), 0),
     fullFormulas.reduce((acc, r) => Math.max(acc, Array.isArray(r) ? r.length : 0), 0)
   );
+  const useV2 = Boolean((ctx.calcExecMode === "relational" || options.useBlueprintV2) && !options.preserveLegacyFormat);
+  let targetValsForCompact = fullValues;
+  let targetNotesForCompact = baseNotes;
+  if (useV2 && !options.preserveFullBaseValues) {
+    const { stripRedundantBlueprintBaseValues_ } = await import("./relationalCalcService.js");
+    const stripped = stripRedundantBlueprintBaseValues_(tabName, fullValues, fullFormulas, baseNotes);
+    targetValsForCompact = stripped.strippedValues;
+    targetNotesForCompact = stripped.notesGrid;
+  }
   const { storedValues, storedFormulas, storedNotes, totalRows } = compactClientTabForStorage_(
     tabName,
-    fullValues,
+    targetValsForCompact,
     fullFormulas,
-    baseNotes
+    targetNotesForCompact,
+    { useV2Formulas: useV2 }
   );
   const cleanNotesMeta = storedNotes && typeof storedNotes === "object" ? storedNotes : {};
   const nowIso = new Date().toISOString();
@@ -516,11 +526,12 @@ export async function saveNativeClientTabBlueprint(
     client_id: ctx.clientId,
     client_name: ctx.clientName,
     tab_name: tabName,
-    row_count: totalRows,
+    row_count: Math.max(totalRows, fullValues.length, fullFormulas.length),
     col_count: maxCols,
     base_values_grid: storedValues,
     formulas_blueprint: storedFormulas,
     notes_meta: cleanNotesMeta,
+    ...(useV2 ? { blueprint_format_version: 2, compacted_at: nowIso } : {}),
     updated_at: nowIso,
   };
 
@@ -874,6 +885,7 @@ export async function loadNativeClientTabRecordsBatch(
     jobsBundleOverride = null,
     inputsBundleOverride = null,
     financialsBundleOverride = null,
+    skipDerivedHydration = false,
   } = {}
 ) {
   const ctx =
@@ -1346,6 +1358,28 @@ export async function loadNativeClientTabRecordsBatch(
         notes_grid: includeNotes ? baseNotes : extractMetaOnlyNotes_(baseNotes),
         updated_at: bpExpanded.updated_at || null,
       };
+    }
+  }
+
+  if (!skipDerivedHydration && source === "db") {
+    const strippedDerivedTabs = reqTabs.filter((t) =>
+      Boolean(bpByTab.get(t)?.notes_meta?.__derived_values_stripped)
+    );
+    if (strippedDerivedTabs.length > 0) {
+      const { hydrateDerivedClientTabsOnDemand } = await import("./relationalCalcService.js");
+      const hydrated = await hydrateDerivedClientTabsOnDemand(ctx, strippedDerivedTabs, {
+        jobsBundleOverride: jobsBundle,
+        inputsBundleOverride: inputsBundle,
+        financialsBundleOverride: finBundle,
+        source,
+      });
+      for (const [t, rec] of Object.entries(hydrated || {})) {
+        outByTab[t] = {
+          ...rec,
+          formulas_grid: !valuesOnly ? rec.formulas_grid : [],
+          notes_grid: includeNotes ? rec.notes_grid : extractMetaOnlyNotes_(rec.notes_grid),
+        };
+      }
     }
   }
 

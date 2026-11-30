@@ -134,6 +134,11 @@ import {
   verifyRelationalProactiveParity,
   setClientProactiveExecMode,
 } from "../../../services/relationalProactiveService.js";
+import {
+  verifyRelationalCalcParity,
+  setClientCalcExecMode,
+  compactClientTabBlueprints,
+} from "../../../services/relationalCalcService.js";
 
 async function refreshPrecomputedAlerts_(sheets, acId) {
   invalidatePrecomputedMemoryCache();
@@ -1139,6 +1144,60 @@ export default async function handler(req, res) {
       }).catch(() => { });
       const status = await getStage2Status(cleanClient);
       return res.status(200).json({ success: true, updated, status });
+    }
+
+    if (action === "verify_relational_calc_parity") {
+      const parityReport = await verifyRelationalCalcParity({
+        clientName: req.body?.allClients ? null : cleanClient,
+        onlyActive: Boolean(req.body?.onlyActive),
+      });
+      return res.status(200).json({ success: true, parityReport });
+    }
+
+    if (action === "set_client_calc_exec_mode") {
+      const calcExecMode = String(req.body?.calcExecMode || "").trim().toLowerCase();
+      if (!["grid_virtual", "shadow", "relational"].includes(calcExecMode)) {
+        return res.status(400).json({
+          success: false,
+          error: "Invalid calcExecMode. Expected 'grid_virtual', 'shadow', or 'relational'.",
+        });
+      }
+      const updated = await setClientCalcExecMode(cleanClient, calcExecMode);
+      const sheets = await getSheetsClient();
+      await logPmaActivity(sheets, {
+        automationCommanderSheetId: acId,
+        clientName: cleanClient,
+        category: "SYSTEM",
+        action: "CLIENT_CALC_EXEC_MODE_CHANGED",
+        summary: `Switched ${cleanClient} Phase 7D calc mode to "${calcExecMode}"`,
+        details: updated,
+        userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
+      }).catch(() => { });
+      const status = await getStage2Status(cleanClient);
+      return res.status(200).json({ success: true, updated, status });
+    }
+
+    if (action === "compact_client_tab_blueprints") {
+      const dryRun = req.body?.dryRun !== false;
+      const result = await compactClientTabBlueprints({
+        clientName: req.body?.allClients ? null : cleanClient,
+        onlyActive: Boolean(req.body?.onlyActive),
+        dryRun,
+      });
+      if (!dryRun) {
+        const sheets = await getSheetsClient();
+        await logPmaActivity(sheets, {
+          automationCommanderSheetId: acId,
+          clientName: req.body?.allClients ? "ALL CLIENTS" : cleanClient,
+          category: "SYSTEM",
+          action: "PHASE7D_BLUEPRINTS_COMPACTED",
+          summary: `Compacted ${result.tabsUpdated || 0} client tab blueprint(s) to V2 (${result.origMB} MB -> ${result.compactedMB} MB, -${result.savedPct}%)`,
+          details: result,
+          userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
+        }).catch(() => { });
+      }
+      const status = await getStage2Status(cleanClient);
+      return res.status(200).json({ success: true, result, status });
     }
 
     if (action === "sync_sheet_bridge_outbound") {

@@ -2058,8 +2058,13 @@ export async function updateJobFieldDirect({
   }
 
   let job = null;
-  if (anchor?.resolved && anchor.jobId) {
-    const { data } = await supabase.from("pulse_jobs").select("*").eq("id", anchor.jobId).maybeSingle();
+  if (anchor?.resolved && anchor.jobUuid) {
+    const { data } = await supabase
+      .from("pulse_jobs")
+      .select("*")
+      .eq("id", anchor.jobUuid)
+      .eq("client_id", sbCtx.clientId)
+      .maybeSingle();
     job = data;
   } else {
     const { data: candidates } = await supabase
@@ -2156,8 +2161,13 @@ export async function updateJobFieldsDirect({
       expectedTabName: tabName,
       fallbackRowNum: firstRow,
     });
-    if (anchor?.resolved && anchor.jobId) {
-      const { data } = await supabase.from("pulse_jobs").select("*").eq("id", anchor.jobId).maybeSingle();
+    if (anchor?.resolved && anchor.jobUuid) {
+      const { data } = await supabase
+        .from("pulse_jobs")
+        .select("*")
+        .eq("id", anchor.jobUuid)
+        .eq("client_id", sbCtx.clientId)
+        .maybeSingle();
       job = data;
     }
   } else {
@@ -2573,8 +2583,13 @@ export async function updateInvoiceSlotDirect({
       expectedTabName: targetTab,
       fallbackRowNum: parsedRow,
     });
-    if (anchor?.resolved && anchor.jobId) {
-      const { data } = await supabase.from("pulse_jobs").select("*").eq("id", anchor.jobId).maybeSingle();
+    if (anchor?.resolved && anchor.jobUuid) {
+      const { data } = await supabase
+        .from("pulse_jobs")
+        .select("*")
+        .eq("id", anchor.jobUuid)
+        .eq("client_id", sbCtx.clientId)
+        .maybeSingle();
       job = data;
     }
   } else {
@@ -2702,8 +2717,13 @@ export async function updateExpenseSlotDirect({
       expectedTabName: targetTab,
       fallbackRowNum: parsedRow,
     });
-    if (anchor?.resolved && anchor.jobId) {
-      const { data } = await supabase.from("pulse_jobs").select("*").eq("id", anchor.jobId).maybeSingle();
+    if (anchor?.resolved && anchor.jobUuid) {
+      const { data } = await supabase
+        .from("pulse_jobs")
+        .select("*")
+        .eq("id", anchor.jobUuid)
+        .eq("client_id", sbCtx.clientId)
+        .maybeSingle();
       job = data;
     }
   } else {

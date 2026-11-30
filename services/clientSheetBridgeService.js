@@ -731,6 +731,16 @@ export function computeThreeWayTabMerge({
         areBridgeCellsEquivalent(sheetVal, supaVal) &&
         areBridgeCellsEquivalent(sheetVal, baseVal);
 
+      const isHarmlessJobCostingTailDefault =
+        isUnoccupiedTailTemplateRow &&
+        isJobCosting &&
+        (c === 10 || c === 16 || c === 17 || c === 19) &&
+        !uRow[32] &&
+        !uRow[33] &&
+        !uRow[41] &&
+        sheetVal === "" &&
+        baseVal === "";
+
       const editableSheetFormulaNeedsPull =
         !isOutboundOnly &&
         isEditablePos &&
@@ -749,6 +759,7 @@ export function computeThreeWayTabMerge({
         !isSheetFormula &&
         isSupaFormula &&
         !didSupaEditFormula &&
+        !isHarmlessTailFormulaDrift &&
         areBridgeCellsEquivalent(sheetVal, baseVal);
 
       const inChanged =
@@ -768,6 +779,7 @@ export function computeThreeWayTabMerge({
       const outChanged =
         !isPureFormulaRecalcDrift &&
         !unpulledHumanSheetEdit &&
+        !isHarmlessJobCostingTailDefault &&
         !(
           isEditablePos &&
           isSheetFormula &&

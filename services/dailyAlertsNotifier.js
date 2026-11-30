@@ -32,6 +32,7 @@ import {
   verifyRelationalAccountingInvariants,
 } from "./nativeClientCalcService.js";
 import {
+  computeAndPersistNativeMasterComparisons,
   verifyNativeMasterComparisonParity,
 } from "./nativeMasterComparisonService.js";
 import {
@@ -1084,6 +1085,69 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
   return { perClientMetrics, perClientIssues, platformIssues };
 }
 
+export function selectDateRolledMasterComparisonClients({
+  activeClients = [],
+  compRows = [],
+  discMetaRows = [],
+  todayUtcPrefix = new Date().toISOString().slice(0, 10),
+  phase7aReady = false,
+} = {}) {
+  const compByClient = new Map();
+  for (const row of compRows || []) {
+    if (!row?.client_id) continue;
+    let map = compByClient.get(row.client_id);
+    if (!map) {
+      map = new Map();
+      compByClient.set(row.client_id, map);
+    }
+    map.set(row.comparison_type, String(row.updated_at || ""));
+  }
+
+  const discByClient = new Map();
+  for (const row of discMetaRows || []) {
+    if (!row?.client_id) continue;
+    const prev = discByClient.get(row.client_id);
+    const ts = String(row.computed_at || "");
+    if (!prev || (ts && ts < prev)) {
+      discByClient.set(row.client_id, ts);
+    }
+  }
+
+  const stale = [];
+  for (const cl of activeClients || []) {
+    const mode = cl?.master_compute_mode || "grid_gas";
+    if (mode !== "native" && mode !== "shadow") continue;
+    const compExec = String(cl?.comparison_exec_mode || "grid_virtual").toLowerCase();
+    if (compExec === "relational" && phase7aReady) {
+      const oldestDisc = discByClient.get(cl.id) || "";
+      if ((!oldestDisc && mode === "native") || (oldestDisc && oldestDisc.slice(0, 10) < todayUtcPrefix)) {
+        stale.push(cl);
+      }
+      continue;
+    }
+    const cMap = compByClient.get(cl.id);
+    if (!cMap || cMap.size === 0) {
+      if (mode === "native" || Boolean(cl?.metadata?.native_master_comp_state?.lastBackfilledAt)) {
+        stale.push(cl);
+      }
+      continue;
+    }
+    let needsRefresh = mode === "native" && (
+      !cMap.has("inv_comp") || !cMap.has("dir_comp") || !cMap.has("crm_comp")
+    );
+    if (!needsRefresh) {
+      for (const ts of cMap.values()) {
+        if (!ts || ts.slice(0, 10) < todayUtcPrefix) {
+          needsRefresh = true;
+          break;
+        }
+      }
+    }
+    if (needsRefresh) stale.push(cl);
+  }
+  return stale;
+}
+
 async function runFullActiveClientsParityCheck_() {
   const checkStartMs = Date.now();
   const sb = getSupabaseAdmin();
@@ -1100,13 +1164,13 @@ async function runFullActiveClientsParityCheck_() {
     sb
       ? sb
         .from("clients")
-        .select("id, client_name, status, grid_storage_retired, metadata")
+        .select("id, client_name, status, grid_storage_retired, master_compute_mode, recon_sheet_id, comparison_exec_mode, metadata")
         .order("client_name", { ascending: true })
         .then(async (res) => {
-          if (res.error && String(res.error.message || "").includes("grid_storage_retired")) {
+          if (res.error && /grid_storage_retired|comparison_exec_mode|master_compute_mode/i.test(String(res.error.message || ""))) {
             return sb
               .from("clients")
-              .select("id, client_name, status, metadata")
+              .select("id, client_name, status, master_compute_mode, recon_sheet_id, metadata")
               .order("client_name", { ascending: true });
           }
           return res;
@@ -1131,6 +1195,66 @@ async function runFullActiveClientsParityCheck_() {
   const phase6cReady = Boolean(phase6cSchema?.schemaReady);
   const phase6dReady = Boolean(phase6dSchema?.schemaReady);
   const phase7aReady = Boolean(phase7aSchema?.schemaReady);
+
+  // Refresh TODAY()-dependent stored master comparisons (InvComp/DirComp/CRMComp) when UTC date has rolled over
+  if (sb && phase6Ready) {
+    try {
+      const targetIds = activeClients
+        .filter((c) => c.master_compute_mode === "native" || c.master_compute_mode === "shadow")
+        .map((c) => c.id);
+      if (targetIds.length > 0) {
+        const [compRes, discRes] = await Promise.all([
+          sb
+            .from("pulse_master_comparisons")
+            .select("client_id, comparison_type, updated_at")
+            .in("client_id", targetIds)
+            .in("comparison_type", ["inv_comp", "dir_comp", "crm_comp"]),
+          phase7aReady
+            ? sb
+              .from("pulse_discrepancies")
+              .select("client_id, computed_at")
+              .in("client_id", targetIds)
+              .eq("side", "meta")
+            : Promise.resolve({ data: [] }),
+        ]);
+        const todayUtcPrefix = new Date().toISOString().slice(0, 10);
+        const dateRolledClients = selectDateRolledMasterComparisonClients({
+          activeClients,
+          compRows: compRes?.data || [],
+          discMetaRows: discRes?.data || [],
+          todayUtcPrefix,
+          phase7aReady,
+        });
+        if (dateRolledClients.length > 0) {
+          const CONCURRENCY = 3;
+          for (let i = 0; i < dateRolledClients.length; i += CONCURRENCY) {
+            const batch = dateRolledClients.slice(i, i + CONCURRENCY);
+            await Promise.all(
+              batch.map((cl) =>
+                computeAndPersistNativeMasterComparisons(
+                  {
+                    clientId: cl.id,
+                    clientName: cl.client_name,
+                    masterComputeMode: cl.master_compute_mode || "grid_gas",
+                    comparisonExecMode: cl.comparison_exec_mode || "grid_virtual",
+                    reconSheetId: cl.recon_sheet_id || `sb-recon-${String(cl.client_name).toLowerCase()}`,
+                  },
+                  { source: "db" }
+                ).catch((err) => {
+                  console.warn(
+                    `[checkAndNotifyClientParity] Daily comparison rollover refresh warning (${cl.client_name}):`,
+                    err?.message || err
+                  );
+                })
+              )
+            );
+          }
+        }
+      }
+    } catch (rollErr) {
+      console.warn("[checkAndNotifyClientParity] Daily comparison rollover pre-refresh warning:", rollErr?.message || rollErr);
+    }
+  }
 
   const suiteFailures = [];
   const noopSuite = Promise.resolve({ results: [] });

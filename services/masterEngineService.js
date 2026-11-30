@@ -4156,6 +4156,7 @@ export function expandFormulasGridV2_(storedForms, storedVals, minCols = 0, tabN
 
     // Wipe self-contained formula cells on each target tab so recalculateClientGrids computes fresh values
     const preservedFormulaValues = new Map();
+    const refsMissingPreserved = new Map();
     for (const tabName of allImmediateTabs) {
       const entry = localGrids[tabName];
       if (!entry) continue;
@@ -4189,6 +4190,14 @@ export function expandFormulasGridV2_(storedForms, storedVals, minCols = 0, tabN
               preservedFormulaValues.set(`${tabName}!${r},${c}`, curV);
             }
             if (refsMissing) {
+              if (
+                curV !== "" &&
+                curV !== null &&
+                curV !== undefined &&
+                !(typeof curV === "string" && curV.startsWith("#VALUE! (Cannot coerce 'Symbol("))
+              ) {
+                refsMissingPreserved.set(`${tabName}!${r},${c}`, curV);
+              }
               continue;
             }
             if (vGrid[r]) vGrid[r][c] = "";
@@ -4207,6 +4216,18 @@ export function expandFormulasGridV2_(storedForms, storedVals, minCols = 0, tabN
       reconGrids,
       preservedFormulaValues,
     });
+
+    for (const [key, prevVal] of refsMissingPreserved.entries()) {
+      const bangIdx = key.lastIndexOf("!");
+      if (bangIdx <= 0) continue;
+      const tName = key.slice(0, bangIdx);
+      const [rStr, cStr] = key.slice(bangIdx + 1).split(",");
+      const rIdx = Number(rStr);
+      const cIdx = Number(cStr);
+      if (localGrids[tName]?.values?.[rIdx]) {
+        localGrids[tName].values[rIdx][cIdx] = prevVal;
+      }
+    }
 
     // Reconcile primary relational tables BEFORE committing blueprints so a DB error never leaves blueprints shifted/out-of-sync
     try {
@@ -4692,6 +4713,7 @@ export function expandFormulasGridV2_(storedForms, storedVals, minCols = 0, tabN
         }
 
         const phaseSyncTabs7d = [...new Set([...allUpdatedTabs, ...dirtyTabs7d])];
+        const valueChanged7dSet = new Set(incRes.valueChangedTabs || []);
         await syncPhase2RelationalJobsIfEnabled_(
           ctx,
           phaseSyncTabs7d.filter((t) => !wasPersistedToDbImmediate7d.has(t)),
@@ -4699,7 +4721,7 @@ export function expandFormulasGridV2_(storedForms, storedVals, minCols = 0, tabN
         );
         await syncPhase3OperatingInputsIfEnabled_(
           ctx,
-          phaseSyncTabs7d.filter((t) => !wasPersistedToDbImmediate7d.has(t)),
+          phaseSyncTabs7d.filter((t) => !wasPersistedToDbImmediate7d.has(t) || valueChanged7dSet.has(t)),
           incRes.grids,
           { allowClearAllNotes: Boolean(ctx._suppressBridgeOutbound) }
         );

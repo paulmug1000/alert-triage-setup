@@ -1,5 +1,6 @@
 import React, { useState, useRef, useMemo } from "react";
 import Spinner from "./Spinner";
+import { isActiveClientRow } from "../utils/helpers";
 
 export const PARITY_STAGES = [
   {
@@ -34,6 +35,7 @@ export const PARITY_STAGES = [
     description: "Checks Confirmed and Pipeline relational projection against live engine reads.",
     action: "verify_relational_jobs_read_parity",
     group: "legacy_layers",
+    perClientBatch: true,
     buildPayload: ({ clientName, scope }) => ({
       allClients: scope !== "selected",
       clientName,
@@ -59,6 +61,7 @@ export const PARITY_STAGES = [
     description: "Checks relational operating input tab reconstruction parity.",
     action: "verify_relational_inputs_read_parity",
     group: "legacy_layers",
+    perClientBatch: true,
     buildPayload: ({ clientName, scope }) => ({
       allClients: scope !== "selected",
       clientName,
@@ -84,6 +87,7 @@ export const PARITY_STAGES = [
     description: "Checks relational reconstruction of Master comparison and configuration tabs.",
     action: "verify_relational_master_read_parity",
     group: "legacy_layers",
+    perClientBatch: true,
     buildPayload: ({ clientName, scope }) => ({
       allClients: scope !== "selected",
       clientName,
@@ -149,6 +153,7 @@ export const PARITY_STAGES = [
     description: "Replays Client formula calculations purely from relational tables and blueprints.",
     action: "verify_native_client_calc_parity",
     group: "core",
+    perClientBatch: true,
     buildPayload: ({ clientName, scope }) => ({
       allClients: scope !== "selected",
       clientName,
@@ -162,6 +167,7 @@ export const PARITY_STAGES = [
     description: "Replays Master comparisons purely from relational tables without Master grid rows.",
     action: "verify_native_master_comparisons_parity",
     group: "core",
+    perClientBatch: true,
     buildPayload: ({ clientName, scope }) => ({
       allClients: scope !== "selected",
       clientName,
@@ -225,6 +231,7 @@ export const PARITY_STAGES = [
     description: "Verifies typed SQL discrepancy rows against InvComp, DirComp, and CRMComp rules.",
     action: "verify_relational_discrepancies_parity",
     group: "phase7",
+    perClientBatch: true,
     buildPayload: ({ clientName, scope }) => ({
       allClients: scope !== "selected",
       onlyActive: scope === "active",
@@ -251,6 +258,7 @@ export const PARITY_STAGES = [
     description: "Verifies all 20 proactive checks, AutoLog filters, and option loaders in relational mode.",
     action: "verify_relational_proactive_parity",
     group: "phase7",
+    perClientBatch: true,
     buildPayload: ({ clientName, scope }) => ({
       allClients: scope !== "selected",
       onlyActive: scope === "active",
@@ -264,6 +272,7 @@ export const PARITY_STAGES = [
     description: "Verifies Phase 7D financial core evaluation, OutgNotes contractor slice, Portal KPIs, and V2 lazy hydration.",
     action: "verify_relational_calc_parity",
     group: "phase7",
+    perClientBatch: true,
     buildPayload: ({ clientName, scope }) => ({
       allClients: scope !== "selected",
       onlyActive: scope === "active",
@@ -394,8 +403,23 @@ function normalizeStageResponse(stage, data) {
   };
 }
 
+async function parseSafeJsonResponse_(res) {
+  const rawText = await res.text();
+  try {
+    return JSON.parse(rawText);
+  } catch {
+    return {
+      success: false,
+      error: res.ok
+        ? rawText.slice(0, 200) || "Invalid JSON response."
+        : `HTTP ${res.status}: ${rawText.slice(0, 200) || "Server error"}`,
+    };
+  }
+}
+
 export default function AllStagesParitySuite({
   activeClientName = "APPTEST",
+  clients = [],
   automationCommanderSheetId = "",
   disabled = false,
 }) {
@@ -434,6 +458,130 @@ export default function AllStagesParitySuite({
     const t0 = Date.now();
 
     try {
+      const targetClients =
+        stage.perClientBatch && scope !== "selected" && Array.isArray(clients)
+          ? (scope === "active" ? clients.filter(isActiveClientRow) : clients)
+              .map((c) => c?.client_name)
+              .filter(Boolean)
+          : [];
+
+      if (stage.perClientBatch && scope !== "selected" && targetClients.length > 0) {
+        let checked = 0;
+        let matched = 0;
+        let mismatched = 0;
+        let errored = 0;
+        const clientResults = [];
+        let suiteResults = [];
+        let totalBaselineMs = 0;
+        let totalIncrementalMs = 0;
+        let totalOrigMB = 0;
+        let totalCompMB = 0;
+
+        for (let idx = 0; idx < targetClients.length; idx++) {
+          if (cancelRef.current) {
+            setStageOutcomes((prev) => ({
+              ...prev,
+              [stage.id]: {
+                status: "cancelled",
+                checked,
+                matched,
+                mismatched,
+                errored,
+                summaryText: `Stopped by user (${idx}/${targetClients.length}).`,
+                clientResults,
+                suiteResults,
+                durationMs: Date.now() - t0,
+              },
+            }));
+            return "cancelled";
+          }
+
+          const clName = targetClients[idx];
+          setStageOutcomes((prev) => ({
+            ...prev,
+            [stage.id]: {
+              ...(prev[stage.id] || {}),
+              status: "running",
+              summaryText: `Running ${idx + 1}/${targetClients.length} (${clName})...`,
+            },
+          }));
+
+          const singlePayload = {
+            action: stage.action,
+            automationCommanderSheetId,
+            ...stage.buildPayload({ clientName: clName, scope: "selected" }),
+          };
+          const res = await fetch("/api/pma/master-engine", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(singlePayload),
+            signal: controller.signal,
+          });
+          const data = await parseSafeJsonResponse_(res);
+          const norm = normalizeStageResponse(stage, data);
+
+          if (norm.clientResults.length > 0) {
+            checked += norm.checked || norm.clientResults.length;
+            matched += norm.matched;
+            mismatched += norm.mismatched;
+            errored += norm.errored;
+            clientResults.push(...norm.clientResults);
+          } else {
+            checked += 1;
+            errored += 1;
+            clientResults.push({
+              clientName: clName,
+              matched: false,
+              mismatchCount: 0,
+              error: norm.summaryText || "Verification request failed.",
+              sampleMismatches: [],
+            });
+          }
+          if (suiteResults.length === 0 && norm.suiteResults.length > 0) {
+            suiteResults = norm.suiteResults;
+          }
+          if (stage.id === "p7d" && data?.parityReport) {
+            const pr = data.parityReport;
+            totalBaselineMs += Number(pr.totalBaselineMs) || 0;
+            totalIncrementalMs += Number(pr.totalIncrementalMs) || 0;
+            const r0 = pr.results?.[0];
+            if (r0) {
+              totalOrigMB += Number(r0.origMB) || 0;
+              totalCompMB += Number(r0.compactedMB) || 0;
+            }
+          }
+        }
+
+        let status = "pass";
+        if (errored > 0) status = "error";
+        else if (mismatched > 0) status = "mismatch";
+
+        const parts = [`${matched}/${checked} client(s) matched`];
+        if (mismatched > 0) parts.push(`${mismatched} mismatch(es)`);
+        if (errored > 0) parts.push(`${errored} error(s)`);
+        if (stage.id === "p7d") {
+          const savedPct =
+            totalOrigMB > 0 ? +((1 - totalCompMB / totalOrigMB) * 100).toFixed(1) : 0;
+          parts.push(`${totalBaselineMs}ms -> ${totalIncrementalMs}ms · blueprints -${savedPct}%`);
+        }
+
+        setStageOutcomes((prev) => ({
+          ...prev,
+          [stage.id]: {
+            status,
+            checked,
+            matched,
+            mismatched,
+            errored,
+            summaryText: parts.join(" · "),
+            clientResults,
+            suiteResults,
+            durationMs: Date.now() - t0,
+          },
+        }));
+        return status;
+      }
+
       const payload = {
         action: stage.action,
         automationCommanderSheetId,
@@ -445,7 +593,7 @@ export default function AllStagesParitySuite({
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
-      const data = await res.json();
+      const data = await parseSafeJsonResponse_(res);
       const normalized = normalizeStageResponse(stage, data);
       setStageOutcomes((prev) => ({
         ...prev,

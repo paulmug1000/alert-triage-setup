@@ -690,10 +690,13 @@ export async function evaluateIncrementalFinancialCore(
   });
 
   const evaluatedTabs = [];
+  const valueChangedTabs = [];
   const changedPhase5Tabs = [];
   for (const t of activeScopeTabs) {
     if (unaffectedTabs.has(t) || !grids[t]?.values?.length) continue;
-    const changed = changedSet.has(t) || snapshotTabValuesForDiff_(t, grids[t].values) !== prevSnapshots[t];
+    const valsChanged = snapshotTabValuesForDiff_(t, grids[t].values) !== prevSnapshots[t];
+    if (valsChanged) valueChangedTabs.push(t);
+    const changed = changedSet.has(t) || valsChanged;
     if (changed) {
       evaluatedTabs.push(t);
       if (PHASE5_OUTPUT_SET.has(t)) changedPhase5Tabs.push(t);
@@ -712,6 +715,7 @@ export async function evaluateIncrementalFinancialCore(
   return {
     grids,
     evaluatedTabs,
+    valueChangedTabs,
     changedPhase5Tabs,
     unaffectedTabs,
     prevSnapshots,

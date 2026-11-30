@@ -2494,12 +2494,12 @@ export async function verifyRelationalMasterReadParity({
 
   const schema = await checkPhase4MasterSchemaStatus();
   const cols = schema.schemaReady
-    ? "id, client_name, status, master_ingestion_mode, master_read_mode, master_compute_mode, recon_sheet_id, metadata"
+    ? "id, client_name, status, master_ingestion_mode, master_read_mode, master_compute_mode, comparison_exec_mode, recon_sheet_id, metadata"
     : "id, client_name, status, recon_sheet_id, metadata";
   let query = supabase.from("clients").select(cols).order("client_name");
   if (clientName) query = query.eq("client_name", clientName);
   let { data: clients, error } = await query;
-  if (error && String(error.message || "").includes("master_compute_mode")) {
+  if (error && (String(error.message || "").includes("master_compute_mode") || String(error.message || "").includes("comparison_exec_mode"))) {
     let fbQuery = supabase
       .from("clients")
       .select(
@@ -2523,10 +2523,12 @@ export async function verifyRelationalMasterReadParity({
   const results = await mapWithConcurrency(targetClients, 4, async (cl) => {
     try {
       const masterComputeMode = String(cl.master_compute_mode || cl.metadata?.master_compute_mode || "grid_gas");
+      const comparisonExecMode = String(cl.comparison_exec_mode || cl.metadata?.comparison_exec_mode || "grid_virtual").toLowerCase();
       const ctx = {
         clientId: cl.id,
         clientName: cl.client_name,
         masterComputeMode,
+        comparisonExecMode,
         reconSheetId: cl.recon_sheet_id || `sb-recon-${String(cl.client_name).toLowerCase()}`,
       };
       const canUseDb =

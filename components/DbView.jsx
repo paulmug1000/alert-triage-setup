@@ -2744,6 +2744,7 @@ export default function DbView({
 
         <AllStagesParitySuite
           activeClientName={activeClientName}
+          clients={allClients}
           automationCommanderSheetId={automationCommanderSheetId}
           disabled={!effectiveIsAdmin}
         />

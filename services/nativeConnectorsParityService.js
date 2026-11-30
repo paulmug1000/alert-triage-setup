@@ -936,7 +936,7 @@ export async function verifyNativeConnectorsMockReplayParity() {
       { match: "FROM%20Item", body: { QueryResponse: { Item: [{ Id: "it1", Name: "Subcontractor", ExpenseAccountRef: { value: "a400", name: "Direct Costs" } }] } } },
       { match: "FROM%20TaxCode", body: { QueryResponse: { TaxCode: [] } } },
       {
-        match: "FROM%20Bill%20MAXRESULTS",
+        match: "FROM%20Bill%20",
         body: {
           QueryResponse: {
             Bill: [{

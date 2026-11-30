@@ -886,6 +886,7 @@ function overlaySparseReconForValuesOnly_(projectedVals = [], projectedForms = [
       const isFormulaCell = typeof fStr === "string" && fStr.startsWith("=");
       const isCurEmpty = cur === "" || cur === null || cur === undefined;
       if (isFormulaCell || isCurEmpty) {
+        while (out[r].length < c) out[r].push("");
         out[r][c] = rv;
       }
     }

@@ -1013,8 +1013,8 @@ export default async function handler(req, res) {
         category: "SYSTEM",
         action: "PHASE7A_DISCREPANCIES_BACKFILLED",
         summary: req.body?.allClients
-          ? `Backfilled Phase 7A relational discrepancies across ${result.clientsProcessed || 0} client(s)`
-          : `Backfilled Phase 7A relational discrepancies for ${cleanClient}`,
+          ? `Backfilled Phase 7A relational discrepancies for ${result.succeededCount || 0} of ${result.clientsProcessed || 0} client(s)${result.errorCount ? ` (${result.errorCount} error(s))` : ""}`
+          : `Backfilled Phase 7A relational discrepancies for ${cleanClient}${result.errorCount ? ` (${result.errorCount} error(s))` : ""}`,
         details: result,
         userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
       }).catch(() => { });

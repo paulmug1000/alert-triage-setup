@@ -3885,6 +3885,19 @@ export function recalculateClientGrids(grids, options = {}) {
         if (!hasTabValuesChanged_("Budget", snap)) break;
       }
     }
+    if (
+      tab === "Outgoings" &&
+      !(unaffectedTabs && unaffectedTabs.has("Outgoings")) &&
+      onlyTabs &&
+      !onlyTabs.has("Dashboard")
+    ) {
+      // Single-tab immediate Outgoings pass (Dashboard skipped): converge intra-tab Row 111 CoS top-up <-> Row 235 Profit share loop
+      for (let iter = 0; iter < 10; iter++) {
+        const snapOut = snapshotTabValues_("Outgoings");
+        evaluateTabFormulasPass("Outgoings", true);
+        if (!hasTabValuesChanged_("Outgoings", snapOut)) break;
+      }
+    }
     if (tab === "Dashboard" && !(unaffectedTabs && unaffectedTabs.has("Dashboard"))) {
       // Outgoings <-> Performance <-> Dashboard form an iterative feedback loop (Outgoings Row 111 CoS top-up & Row 235 Bonus)
       let anyOutgoingsChange = false;

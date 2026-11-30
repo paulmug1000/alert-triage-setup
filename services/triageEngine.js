@@ -44,6 +44,7 @@ import { isPlaceholderInvoice, isDraftInvoice, isPlaceholderExpense, parseYearMo
 import { getSessionUser, safeCompareSecret } from "./authService.js";
 import { matchesClientName, getClientManagerClientMap, isUserAuthorizedForClient, verifyUserAuthorizedForSheet, getCanonicalAcSheetId, canViewSalariesAndDividends } from "./userPermissions.js";
 import { toSerialOrNull, edateSerial } from "./gasRuntime/masterFormulaEngine.js";
+import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
 import { getSupabaseAdmin, isSupabaseControlPlaneActive, shouldDualWriteLegacyControlPlaneSheets } from "./supabaseClient.js";
 import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId } from "./masterEngineService.js";
 import { runNativeMasterSync, ensureFreshMasterComparisons, isClientRecordInSetupMode } from "./masterSyncEngine.js";
@@ -1581,6 +1582,7 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
             }
             const app = dRow.app_snapshot || {};
             const p = dRow.pulse_snapshot || {};
+            const row0 = 5 + (Number(dRow.row_index) || 0);
             if (typeof preStartCut === "number") {
               const sentSer = toSerialOrNull(app.sentDate);
               if (sentSer !== null && sentSer < preStartCut) continue;
@@ -1588,8 +1590,9 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
             const accounting = [
               app.client ?? "", app.job ?? "", app.gross ?? "", app.net ?? "", app.vat ?? "",
               app.invNo ?? "", app.sentDate ?? "", app.dueDate ?? "", app.paidDate ?? "", app.status ?? "", app.type ?? "",
-            ];
-            const confirmed = [p.invNo ?? "", p.client ?? "", p.gross ?? "", p.sentDate ?? "", p.paidDate ?? "", p.status ?? ""];
+            ].map((val, colIdx) => String(formatCellForDisplay("master", "InvComp", row0, colIdx, val) ?? ""));
+            const confirmed = [p.invNo ?? "", p.client ?? "", p.gross ?? "", p.sentDate ?? "", p.paidDate ?? "", p.status ?? ""]
+              .map((val, idx) => String(formatCellForDisplay("master", "InvComp", row0, 12 + idx, val) ?? ""));
             const flags = [
               f.missing ? "1" : "", f.clientMismatch ? "1" : "", f.amountMismatch ? "1" : "",
               f.sentDateMismatch ? "1" : "", f.duplicateInvNo ? "1" : "", f.payDateMismatch ? "1" : "", f.statusMismatch ? "1" : "",
@@ -1597,7 +1600,7 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
             const alert = {
               type: "invoice",
               sheetName: "InvComp",
-              rowNumber: 6 + (Number(dRow.row_index) || 0),
+              rowNumber: row0 + 1,
               data: { accounting, confirmed, flags },
               flagColumns: flagCols,
             };
@@ -1605,15 +1608,15 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
             const invNo = String(alert.summary?.invoiceNo || accounting[5] || confirmed[0] || "").trim();
             const items = Array.isArray(p.matchedDashRows)
               ? p.matchedDashRows.map((mr) => ({
-                  invCompRow: 6 + (Number(dRow.row_index) || 0),
+                  invCompRow: row0 + 1,
                   client: String(mr.client || "").trim(),
                   job: String(mr.job || "").trim(),
                   grossAmount: parseFloat(String(mr.gross || "0").replace(/,/g, "")) || 0,
                   netAmount: parseFloat(String(mr.net || "0").replace(/,/g, "")) || 0,
                   vatAmount: parseFloat(String(mr.vat || "0").replace(/,/g, "")) || 0,
                   invoiceNo: String(mr.invNo || invNo).trim(),
-                  sentDate: String(mr.sentDate || "").trim(),
-                  payDate: String(mr.paidDate || "").trim(),
+                  sentDate: String(formatCellForDisplay("master", "InvComp", row0, 51, mr.sentDate ?? "") ?? "").trim(),
+                  payDate: String(formatCellForDisplay("master", "InvComp", row0, 52, mr.paidDate ?? "") ?? "").trim(),
                   status: String(mr.status || "").trim(),
                   invSeq: "",
                   cellRef: "",
@@ -1867,10 +1870,11 @@ export async function readDirCompAlerts(sheets, spreadsheetId, cachedData = null
             }
             const app = dRow.app_snapshot || {};
             const p = dRow.pulse_snapshot || {};
+            const row0 = 6 + (Number(dRow.row_index) || 0);
             const accounting = [
               app.recDate ?? "", app.desc ?? "", app.net ?? "", app.ref ?? "", app.account ?? "",
               app.status ?? "", app.txId ?? "", app.paidDate ?? "", app.vat ?? "", app.gross ?? "",
-            ];
+            ].map((val, colIdx) => String(formatCellForDisplay("master", "DirComp", row0, colIdx, val) ?? ""));
             const { flagType, expenseCategoryType } = classifyExpenseCategory(
               accounting[4],
               cfgRel?.contractorsList || [],
@@ -1891,7 +1895,7 @@ export async function readDirCompAlerts(sheets, spreadsheetId, cachedData = null
             const confirmed = [
               p.appId ?? "", p.client ?? "", p.job ?? "", p.desc ?? "", p.gross ?? "",
               p.net ?? "", p.vat ?? "", p.recDate ?? "", p.paidDate ?? "", p.status ?? "", p.source ?? "",
-            ];
+            ].map((val, idx) => String(formatCellForDisplay("master", "DirComp", row0, 23 + idx, val) ?? ""));
             const flags = [
               f.missing ? "1" : "", f.duplicateAppId ? "1" : "", f.descMismatch ? "1" : "", f.netMismatch ? "1" : "",
               f.vatMismatch ? "1" : "", f.recDateMismatch ? "1" : "", f.payDateMismatch ? "1" : "", f.statusMismatch ? "1" : "",
@@ -2180,12 +2184,15 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
               const isNotFound = filteredFlags[0] === "1";
               const subType = isNotFound ? "not_found" : "field_mismatch";
               const mismatchFields = filteredFlags.slice(1).map((v, i) => (v === "1" ? MISMATCH_FIELD_NAMES[i] : null)).filter(Boolean);
-              const crmData = isDash
+              const row0 = Math.max(6, 6 + (Number(dRow.row_index) || 0));
+              const crmData = (isDash
                 ? [app.client ?? "", app.job ?? "", app.projectCode ?? "", app.revenue ?? "", app.directCosts ?? "", app.startDate ?? "", app.endDate ?? "", app.likelihood ?? "", app.status ?? "", app.projOrRet ?? "", app.leadSource ?? "", app.dateAdded ?? "", app.productLine ?? ""]
-                : [app.projectCode ?? "", app.client ?? "", app.job ?? "", app.revenue ?? "", app.directCosts ?? "", app.startDate ?? "", app.endDate ?? "", app.likelihood ?? "", app.status ?? "", app.projOrRet ?? ""];
-              const sheetData = isDash
+                : [app.projectCode ?? "", app.client ?? "", app.job ?? "", app.revenue ?? "", app.directCosts ?? "", app.startDate ?? "", app.endDate ?? "", app.likelihood ?? "", app.status ?? "", app.projOrRet ?? ""]
+              ).map((val, idx) => String(formatCellForDisplay("master", "CRMComp", row0, (isDash ? 23 : 150) + idx, val) ?? ""));
+              const sheetData = (isDash
                 ? [p.projectCode ?? "", p.client ?? "", p.job ?? "", p.revenue ?? "", p.directCosts ?? "", p.startDate ?? "", p.endDate ?? "", p.likelihood ?? "", p.copiedToConfirmed ?? ""]
-                : [p.client ?? "", p.job ?? "", p.projectCode ?? "", p.revenue ?? "", p.directCosts ?? "", p.startDate ?? "", p.endDate ?? "", p.likelihood ?? "", p.copiedToConfirmed ?? "", p.dateAdded ?? "", p.leadSource ?? "", p.productLine ?? "", p.vat ?? ""];
+                : [p.client ?? "", p.job ?? "", p.projectCode ?? "", p.revenue ?? "", p.directCosts ?? "", p.startDate ?? "", p.endDate ?? "", p.likelihood ?? "", p.copiedToConfirmed ?? "", p.dateAdded ?? "", p.leadSource ?? "", p.productLine ?? "", p.vat ?? ""]
+              ).map((val, idx) => String(formatCellForDisplay("master", "CRMComp", row0, (isDash ? 40 : 135) + idx, val) ?? ""));
 
               relAlerts.push({
                 type: "crm",

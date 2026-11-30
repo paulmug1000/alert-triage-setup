@@ -310,6 +310,9 @@ export function evaluateRelationalInvDomain({
       side: "meta",
       row_index: 0,
       entity_key: "__meta__",
+      job_id: null,
+      accounting_id: null,
+      crm_deal_id: null,
       is_flagged: false,
       discrepancy_flags: {},
       app_snapshot: {
@@ -324,6 +327,7 @@ export function evaluateRelationalInvDomain({
       },
       pulse_snapshot: {},
       action_payload: {},
+      ignored: false,
     };
     return {
       controls,
@@ -822,6 +826,9 @@ export function evaluateRelationalInvDomain({
     side: "meta",
     row_index: 0,
     entity_key: "__meta__",
+    job_id: null,
+    accounting_id: null,
+    crm_deal_id: null,
     is_flagged: false,
     discrepancy_flags: {},
     app_snapshot: {
@@ -838,6 +845,7 @@ export function evaluateRelationalInvDomain({
     },
     pulse_snapshot: {},
     action_payload: {},
+    ignored: false,
   };
 
   return {
@@ -1116,6 +1124,9 @@ export function evaluateRelationalDirDomain({
       side: "meta",
       row_index: 0,
       entity_key: "__meta__",
+      job_id: null,
+      accounting_id: null,
+      crm_deal_id: null,
       is_flagged: false,
       discrepancy_flags: {},
       app_snapshot: {
@@ -1131,6 +1142,7 @@ export function evaluateRelationalDirDomain({
       },
       pulse_snapshot: {},
       action_payload: {},
+      ignored: false,
     };
     return {
       controls,
@@ -1537,6 +1549,9 @@ export function evaluateRelationalDirDomain({
     side: "meta",
     row_index: 0,
     entity_key: "__meta__",
+    job_id: null,
+    accounting_id: null,
+    crm_deal_id: null,
     is_flagged: false,
     discrepancy_flags: {},
     app_snapshot: {
@@ -1552,6 +1567,7 @@ export function evaluateRelationalDirDomain({
     },
     pulse_snapshot: {},
     action_payload: {},
+    ignored: false,
   };
 
   return {
@@ -1690,6 +1706,9 @@ export function evaluateRelationalCrmDomain({
       side: "meta",
       row_index: 0,
       entity_key: "__meta__",
+      job_id: null,
+      accounting_id: null,
+      crm_deal_id: null,
       is_flagged: false,
       discrepancy_flags: {},
       app_snapshot: {
@@ -1704,6 +1723,7 @@ export function evaluateRelationalCrmDomain({
       },
       pulse_snapshot: {},
       action_payload: {},
+      ignored: false,
     };
     return {
       controls,
@@ -2385,6 +2405,9 @@ export function evaluateRelationalCrmDomain({
     side: "meta",
     row_index: 0,
     entity_key: "__meta__",
+    job_id: null,
+    accounting_id: null,
+    crm_deal_id: null,
     is_flagged: false,
     discrepancy_flags: {},
     app_snapshot: {
@@ -2400,6 +2423,7 @@ export function evaluateRelationalCrmDomain({
     },
     pulse_snapshot: {},
     action_payload: {},
+    ignored: false,
   };
 
   return {
@@ -2813,6 +2837,28 @@ export async function serializeRelationalComparisonToGrid(
 // 3. PERSISTENCE, FAST QUERIES, PARITY VERIFIER & CUTOVER CONTROLS
 // ============================================================================
 
+function normalizeDiscrepancyRowForInsert_(r = {}, defaultComputedAt = new Date().toISOString()) {
+  return {
+    client_id: r.client_id ?? null,
+    client_name: String(r.client_name ?? ""),
+    domain: String(r.domain ?? ""),
+    crm_mode: String(r.crm_mode ?? ""),
+    side: String(r.side ?? "meta"),
+    row_index: Number(r.row_index ?? 0),
+    entity_key: String(r.entity_key ?? ""),
+    job_id: r.job_id ?? null,
+    accounting_id: r.accounting_id ?? null,
+    crm_deal_id: r.crm_deal_id ?? null,
+    is_flagged: Boolean(r.is_flagged),
+    discrepancy_flags: r.discrepancy_flags && typeof r.discrepancy_flags === "object" ? r.discrepancy_flags : {},
+    app_snapshot: r.app_snapshot && typeof r.app_snapshot === "object" ? r.app_snapshot : {},
+    pulse_snapshot: r.pulse_snapshot && typeof r.pulse_snapshot === "object" ? r.pulse_snapshot : {},
+    action_payload: r.action_payload && typeof r.action_payload === "object" ? r.action_payload : {},
+    ignored: Boolean(r.ignored),
+    computed_at: r.computed_at || defaultComputedAt,
+  };
+}
+
 async function replaceDomainDiscrepanciesRows_(supabase, clientId, domain, crmMode, rows) {
   let delQuery = supabase
     .from("pulse_discrepancies")
@@ -2826,8 +2872,9 @@ async function replaceDomainDiscrepanciesRows_(supabase, clientId, domain, crmMo
   if (delErr) throw new Error(`Failed clearing pulse_discrepancies (${domain}/${crmMode}): ${delErr.message}`);
 
   if (!Array.isArray(rows) || rows.length === 0) return;
+  const fallbackComputedAt = new Date().toISOString();
   for (let i = 0; i < rows.length; i += 250) {
-    const chunk = rows.slice(i, i + 250);
+    const chunk = rows.slice(i, i + 250).map((r) => normalizeDiscrepancyRowForInsert_(r, fallbackComputedAt));
     const { error: insErr } = await supabase.from("pulse_discrepancies").insert(chunk);
     if (insErr) throw new Error(`Failed inserting pulse_discrepancies (${domain}/${crmMode}): ${insErr.message}`);
   }
@@ -2955,7 +3002,7 @@ export async function computeAndPersistRelationalDiscrepancies(
  */
 export async function loadRelationalDiscrepancies(
   ctxOrClientName,
-  { domain, crmMode = "", side = null, onlyFlagged = true, bypassCache = false } = {}
+  { domain, crmMode = "", side = null, onlyFlagged = true, bypassCache = false, _didSelfHeal = false } = {}
 ) {
   const ctx =
     ctxOrClientName && typeof ctxOrClientName === "object" && ctxOrClientName.clientId
@@ -2973,44 +3020,62 @@ export async function loadRelationalDiscrepancies(
   }
 
   const supabase = getSupabaseAdmin();
-  let query = supabase
-    .from("pulse_discrepancies")
-    .select("*")
-    .eq("client_id", ctx.clientId)
-    .eq("domain", domain)
-    .eq("crm_mode", crmMode || "")
-    .order("row_index", { ascending: true });
+  const PAGE_SIZE = 1000;
+  const allRows = [];
+  for (let offset = 0; ; offset += PAGE_SIZE) {
+    let query = supabase
+      .from("pulse_discrepancies")
+      .select("*")
+      .eq("client_id", ctx.clientId)
+      .eq("domain", domain)
+      .eq("crm_mode", crmMode || "")
+      .order("row_index", { ascending: true })
+      .order("id", { ascending: true })
+      .range(offset, offset + PAGE_SIZE - 1);
 
-  if (side) {
-    query = query.in("side", [side, "meta"]);
-  }
-  if (onlyFlagged && side !== "meta") {
-    query = query.or("is_flagged.eq.true,side.eq.meta");
-  }
+    if (side) {
+      query = query.in("side", [side, "meta"]);
+    }
+    if (onlyFlagged && side !== "meta") {
+      query = query.or("is_flagged.eq.true,side.eq.meta");
+    }
 
-  const { data, error } = await query;
-  if (error) throw new Error(`Failed loading pulse_discrepancies: ${error.message}`);
+    const { data, error } = await query;
+    if (error) throw new Error(`Failed loading pulse_discrepancies: ${error.message}`);
+    const page = Array.isArray(data) ? data : [];
+    allRows.push(...page);
+    if (page.length < PAGE_SIZE) break;
+  }
 
   let metaRow = null;
   const rows = [];
-  for (const r of data || []) {
+  for (const r of allRows) {
     if (r.side === "meta") metaRow = r;
     else if (!side || r.side === side) rows.push(r);
   }
 
   // Fallback self-heal if table is empty for this domain/crmMode yet
-  if (!metaRow) {
-    await computeAndPersistRelationalDiscrepancies(ctx, {
+  if (!metaRow && !_didSelfHeal) {
+    const computeRes = await computeAndPersistRelationalDiscrepancies(ctx, {
       domains: [domain],
       ...(domain === "crm" ? { crmModes: [crmMode || "Pipeline"] } : {}),
     });
-    return loadRelationalDiscrepancies(ctx, { domain, crmMode, side, onlyFlagged, bypassCache: true });
+    if (!computeRes?.skipped) {
+      return loadRelationalDiscrepancies(ctx, {
+        domain,
+        crmMode,
+        side,
+        onlyFlagged,
+        bypassCache: true,
+        _didSelfHeal: true,
+      });
+    }
   }
 
   const value = {
     meta: metaRow,
     rows,
-    computedAt: metaRow.computed_at || null,
+    computedAt: metaRow?.computed_at || null,
   };
   _discrepancyCache.set(cacheKey, { value, cachedAtMs: now, expiresAt: now + DISCREPANCY_CACHE_TTL_MS });
   return value;

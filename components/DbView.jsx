@@ -1803,10 +1803,21 @@ export default function DbView({
         if (!data.success) throw new Error(data.error || "Phase 7A discrepancy backfill failed.");
         if (data.status) setStage2Data(data.status);
         const r = data.result || {};
+        const errorCount = Number(r.errorCount || 0);
+        const succeededCount = Number(r.succeededCount || 0);
+        const firstErr = (r.results || []).find((entry) => entry?.error)?.error || "";
+        if (errorCount > 0) {
+          return {
+            type: succeededCount > 0 ? "info" : "error",
+            text: allClients
+              ? `Backfilled Phase 7A discrepancies for ${succeededCount} of ${r.clientsProcessed || 0} client(s) (${errorCount} error(s)${firstErr ? `: ${firstErr}` : ""}).`
+              : `Phase 7A discrepancy backfill failed for ${targetClient}${firstErr ? `: ${firstErr}` : "."}`,
+          };
+        }
         return {
           type: "success",
           text: allClients
-            ? `Backfilled Phase 7A discrepancies across ${r.clientsProcessed || 0} client(s).`
+            ? `Backfilled Phase 7A discrepancies for ${succeededCount} of ${r.clientsProcessed || 0} client(s).`
             : `Backfilled Phase 7A discrepancies for ${targetClient}.`,
         };
       }

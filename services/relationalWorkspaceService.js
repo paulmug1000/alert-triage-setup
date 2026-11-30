@@ -1339,7 +1339,9 @@ export async function setMakingUpCosZeroDirect({
       .maybeSingle();
     const raw111 = bp?.values_grid?.[110]?.[colIdx];
     recalculatedAmount = parseNumericOrDefault_(raw111, 0);
-    recalculatedFormatted = formatCellForDisplay(raw111) || (recalculatedAmount ? `£${recalculatedAmount.toLocaleString("en-GB")}` : "£0");
+    recalculatedFormatted =
+      formatCellForDisplay("client", "Outgoings", 110, colIdx, raw111) ||
+      (recalculatedAmount ? `£${recalculatedAmount.toLocaleString("en-GB")}` : "£0");
   } catch { }
 
   return {
@@ -1694,17 +1696,17 @@ export async function saveCashBatchDirect({
     const entry = ex
       ? { ...ex }
       : {
-          client_id: sbCtx.clientId,
-          client_name: sbCtx.clientName,
-          sheet_row_num: rowNum,
-          sheet_col_idx: colIdx,
-          period_ym: parseHeaderYearMonth_(headerRow[colIdx]),
-          line_key: String(cashVGrid[rowNum - 1]?.[0] ?? "").trim(),
-          numeric_value: null,
-          raw_value: null,
-          formula: "",
-          cell_note: "",
-        };
+        client_id: sbCtx.clientId,
+        client_name: sbCtx.clientName,
+        sheet_row_num: rowNum,
+        sheet_col_idx: colIdx,
+        period_ym: parseHeaderYearMonth_(headerRow[colIdx]),
+        line_key: String(cashVGrid[rowNum - 1]?.[0] ?? "").trim(),
+        numeric_value: null,
+        raw_value: null,
+        formula: "",
+        cell_note: "",
+      };
     pendingByKey.set(key, entry);
     return entry;
   };
@@ -2286,7 +2288,7 @@ export async function addNewJobDirect({
     client_id: sbCtx.clientId,
     client_name: sbCtx.clientName,
     tab_type: tabType,
-    series_key: "",
+    retainer_series_id: null,
     retainer_period_ym: "",
     sort_order: targetRow,
     sheet_row_num: targetRow,
@@ -2354,6 +2356,7 @@ export async function addNewJobDirect({
     invoiceRows.push({
       job_id: insertedJob.id,
       client_id: sbCtx.clientId,
+      client_name: sbCtx.clientName,
       row_offset: 0,
       slot_index: def.slotIndex,
       slot_order: idx,
@@ -2411,6 +2414,7 @@ export async function addNewJobDirect({
     expenseRows.push({
       job_id: insertedJob.id,
       client_id: sbCtx.clientId,
+      client_name: sbCtx.clientName,
       row_offset: 0,
       slot_index: def.slotIndex,
       slot_order: idx,
@@ -2594,7 +2598,7 @@ export async function updateInvoiceSlotDirect({
     }
   }
   if (!job?.id) return { handled: false };
-  if (job.series_key || String(job.job_type || "").toLowerCase().includes("retainer")) {
+  if (job.retainer_series_id || String(job.job_type || "").toLowerCase().includes("retainer")) {
     return { handled: false };
   }
 
@@ -2723,7 +2727,7 @@ export async function updateExpenseSlotDirect({
     }
   }
   if (!job?.id) return { handled: false };
-  if (job.series_key || String(job.job_type || "").toLowerCase().includes("retainer")) {
+  if (job.retainer_series_id || String(job.job_type || "").toLowerCase().includes("retainer")) {
     return { handled: false };
   }
 

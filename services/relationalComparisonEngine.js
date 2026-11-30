@@ -550,13 +550,20 @@ export function evaluateRelationalInvDomain({
   const rightByInvNo = new Map();
   const rightAllByInvNo = new Map();
   const rightInvCounts = new Map();
-  for (const rObj of rightBaseObjs) {
+  for (let rIdx = 0; rIdx < rightBaseObjs.length; rIdx++) {
+    const rObj = rightBaseObjs[rIdx];
     const key = String(rObj.mapped[5] ?? "");
     if (!key) continue;
     const lowerKey = key.toLowerCase();
+    const strippedKey = lowerKey.replace(/^#/, "");
+    const dashEntry = { invCompRow: 6 + rIdx, mapped: rObj.mapped };
     if (!rightByInvNo.has(lowerKey)) rightByInvNo.set(lowerKey, rObj);
     if (!rightAllByInvNo.has(lowerKey)) rightAllByInvNo.set(lowerKey, []);
-    rightAllByInvNo.get(lowerKey).push(rObj.mapped);
+    rightAllByInvNo.get(lowerKey).push(dashEntry);
+    if (strippedKey !== lowerKey) {
+      if (!rightAllByInvNo.has(strippedKey)) rightAllByInvNo.set(strippedKey, []);
+      rightAllByInvNo.get(strippedKey).push(dashEntry);
+    }
     rightInvCounts.set(lowerKey, (rightInvCounts.get(lowerKey) || 0) + 1);
   }
 
@@ -653,7 +660,8 @@ export function evaluateRelationalInvDomain({
     });
 
     if (flagSum > 0) {
-      const matchedDashList = fKey ? (rightAllByInvNo.get(fKey) || []) : [];
+      const strippedFKey = fKey.replace(/^#/, "");
+      const matchedDashList = fKey ? (rightAllByInvNo.get(fKey) || rightAllByInvNo.get(strippedFKey) || []) : [];
       flaggedRows.push({
         client_id: clientId,
         client_name: clientName,
@@ -695,7 +703,8 @@ export function evaluateRelationalInvDomain({
           sentDate: P,
           paidDate: Q,
           status: R,
-          matchedDashRows: matchedDashList.map((mr) => ({
+          matchedDashRows: matchedDashList.map(({ invCompRow, mapped: mr }) => ({
+            invCompRow,
             client: mr[0],
             job: mr[1],
             gross: mr[2],
@@ -705,6 +714,8 @@ export function evaluateRelationalInvDomain({
             sentDate: mr[6],
             paidDate: mr[7],
             status: mr[8],
+            invSeq: mr[9] ?? "",
+            cellRef: mr[10] ?? "",
           })),
         },
         action_payload: {
@@ -2697,19 +2708,19 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
     }),
     needDir
       ? preloadClientRelationalInputsBundle(ctx, {
-          includeSalaries: false,
-          includeOutgoings: true,
-          includeOutgNotes: true,
-          includeNbToFind: false,
-          includeBudget: false,
-          includeCash: false,
-        })
+        includeSalaries: false,
+        includeOutgoings: true,
+        includeOutgNotes: true,
+        includeNbToFind: false,
+        includeBudget: false,
+        includeCash: false,
+      })
       : Promise.resolve(null),
     supabase
       ? supabase
-          .from("pulse_jobs")
-          .select("id, tab_type, sheet_row_num")
-          .eq("client_id", ctx.clientId)
+        .from("pulse_jobs")
+        .select("id, tab_type, sheet_row_num")
+        .eq("client_id", ctx.clientId)
       : Promise.resolve({ data: [] }),
   ]);
 

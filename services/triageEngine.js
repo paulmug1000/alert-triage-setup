@@ -33,7 +33,8 @@ import {
 import {
   checkAllGASLocks, setCRMMode, getToleranceValues,
   getCRMMatchingMode, fetchJobRowsForDisplay,
-  buildInvFromAppMetaMap, lookupInvFromAppMeta
+  buildInvFromAppMetaMap, lookupInvFromAppMeta,
+  matchInvoiceRowByNumberAndRule, normalizeAccountingInvoiceDbRow
 } from "./sharedHelpers.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { anthropic } from "./claudeClient.js";
@@ -1538,7 +1539,7 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
             !Array.isArray(cachedInvFromApp)
               ? supabase
                   .from("accounting_invoices")
-                  .select("invoice_number, currency_code, currency_rate, recharged_amount, line_items, raw_row")
+                  .select("id, invoice_number, currency_code, currency_rate, recharged_amount, line_items, raw_row")
                   .eq("client_id", sbCtx.clientId)
                   .eq("record_kind", "invoice")
                   .order("sheet_row_num", { ascending: true })
@@ -1563,9 +1564,11 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
           const invMetaIndexRel = Array.isArray(cachedInvFromApp)
             ? buildInvFromAppMetaMap(cachedInvFromApp, invFormatRuleRel)
             : null;
+          const dbInvById = new Map();
           const exactDbInvMap = new Map();
           if (!invMetaIndexRel && Array.isArray(dbInvRes?.data)) {
             for (const dbRow of dbInvRes.data) {
+              if (dbRow?.id) dbInvById.set(dbRow.id, dbRow);
               const rawNo = String(dbRow?.invoice_number ?? "").replace(/^'/, "").trim().toLowerCase();
               if (!rawNo) continue;
               if (!exactDbInvMap.has(rawNo)) exactDbInvMap.set(rawNo, dbRow);
@@ -1608,7 +1611,7 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
             const invNo = String(alert.summary?.invoiceNo || accounting[5] || confirmed[0] || "").trim();
             const items = Array.isArray(p.matchedDashRows)
               ? p.matchedDashRows.map((mr) => ({
-                  invCompRow: row0 + 1,
+                  invCompRow: Number(mr.invCompRow) || (row0 + 1),
                   client: String(mr.client || "").trim(),
                   job: String(mr.job || "").trim(),
                   grossAmount: parseFloat(String(mr.gross || "0").replace(/,/g, "")) || 0,
@@ -1618,8 +1621,8 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
                   sentDate: String(formatCellForDisplay("master", "InvComp", row0, 51, mr.sentDate ?? "") ?? "").trim(),
                   payDate: String(formatCellForDisplay("master", "InvComp", row0, 52, mr.paidDate ?? "") ?? "").trim(),
                   status: String(mr.status || "").trim(),
-                  invSeq: "",
-                  cellRef: "",
+                  invSeq: String(mr.invSeq ?? "").trim(),
+                  cellRef: String(mr.cellRef ?? "").trim(),
                 }))
               : [];
             alert.spreadsheetItems = items;
@@ -1632,15 +1635,25 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
             }
             alert.isDuplicateInvoice = Boolean(f.duplicateInvNo) || items.length > 1;
             let invMeta = invMetaIndexRel ? lookupInvFromAppMeta(invMetaIndexRel, invNo) : null;
-            if (!invMeta && exactDbInvMap.size > 0) {
+            if (!invMeta && Array.isArray(dbInvRes?.data)) {
               const cleanK = invNo.toLowerCase().replace(/^#/, "");
-              const matchedDb = exactDbInvMap.get(cleanK) || exactDbInvMap.get(invNo.toLowerCase());
+              const matchedDb =
+                (dRow.accounting_id ? dbInvById.get(dRow.accounting_id) : null) ||
+                exactDbInvMap.get(cleanK) ||
+                exactDbInvMap.get(invNo.toLowerCase()) ||
+                matchInvoiceRowByNumberAndRule(dbInvRes.data, invFormatRuleRel, invNo);
               if (matchedDb) {
-                const rate = parseFloat(String(matchedDb.currency_rate || "1").replace(/,/g, "")) || 1;
-                const rech = parseFloat(String(matchedDb.recharged_amount || "0").replace(/,/g, "")) || 0;
+                const detail = normalizeAccountingInvoiceDbRow(matchedDb);
                 invMeta = {
-                  rechargedAmountGbp: rate > 0 ? Math.round((rech / rate) * 100) / 100 : rech,
-                  lineItems: Array.isArray(matchedDb.line_items) ? matchedDb.line_items : [],
+                  rechargedAmountGbp: detail?.rechargedAmountGbp || 0,
+                  lineItems: (detail?.lineItems || []).map((li) => ({
+                    description: li.description,
+                    amountGbp: li.amountGbp,
+                    accountCode: li.accountCode,
+                    accountName: li.accountName,
+                    isRecharged: li.isRecharged,
+                    reason: li.reason,
+                  })),
                 };
               }
             }

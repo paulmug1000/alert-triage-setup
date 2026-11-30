@@ -47,7 +47,12 @@ import {
 } from "../utils/helpers.js";
 import { resolveAuthoritativeJobAnchor, verifyRelationalJobsParity } from "./relationalJobsService.js";
 import { resolveAuthoritativeInputAnchor, verifyRelationalInputsParity } from "./relationalInputsService.js";
-import { commitDirectRelationalProjectionToEngine_, resolveSupabaseSheetContext } from "./masterEngineService.js";
+import {
+  commitDirectRelationalProjectionToEngine_,
+  getOrLoadVirtualTabGrid_,
+  invalidateSheetContextCache,
+  resolveSupabaseSheetContext,
+} from "./masterEngineService.js";
 
 const MIGRATION_0024_PATH = path.join(
   process.cwd(),
@@ -219,13 +224,12 @@ function applyNormalizedCellWrite_(targetObj, formulaObj, key, tabName, r0, c0, 
   return { value: finalVal, formula: "" };
 }
 
-function getHeaderRowFromBlueprint_(supabase, clientId, tabName) {
-  return supabase
-    .from("pulse_client_tab_blueprints")
-    .select("values_grid")
-    .eq("client_id", clientId)
-    .eq("tab_name", tabName)
-    .maybeSingle();
+async function getLiveClientTabGrid_(sbCtx, tabName, { includeNotes = false } = {}) {
+  const rec = await getOrLoadVirtualTabGrid_(sbCtx, "client", tabName, null, {
+    valuesOnly: true,
+    includeNotes,
+  }).catch(() => null);
+  return { data: rec || null };
 }
 
 function parseMonthlyHeaderColMap_(headerRow = [], allowedColSet = null) {
@@ -1331,12 +1335,7 @@ export async function setMakingUpCosZeroDirect({
   let recalculatedAmount = 0;
   let recalculatedFormatted = "£0";
   try {
-    const { data: bp } = await supabase
-      .from("pulse_client_tab_blueprints")
-      .select("values_grid")
-      .eq("client_id", sbCtx.clientId)
-      .eq("tab_name", "Outgoings")
-      .maybeSingle();
+    const { data: bp } = await getLiveClientTabGrid_(sbCtx, "Outgoings");
     const raw111 = bp?.values_grid?.[110]?.[colIdx];
     recalculatedAmount = parseNumericOrDefault_(raw111, 0);
     recalculatedFormatted =
@@ -1410,12 +1409,7 @@ export async function setMakingUpCosTargetDirect({
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"]);
 
   // Read recalculated rows 111 & 112 directly from Outgoings blueprint
-  const { data: bp } = await supabase
-    .from("pulse_client_tab_blueprints")
-    .select("values_grid, notes_grid")
-    .eq("client_id", sbCtx.clientId)
-    .eq("tab_name", "Outgoings")
-    .maybeSingle();
+  const { data: bp } = await getLiveClientTabGrid_(sbCtx, "Outgoings", { includeNotes: true });
 
   const vGrid = Array.isArray(bp?.values_grid) ? bp.values_grid : [];
   const notesGrid = bp?.notes_grid && typeof bp.notes_grid === "object" ? bp.notes_grid : {};
@@ -1675,7 +1669,7 @@ export async function saveCashBatchDirect({
 
   const supabase = getSupabaseAdmin();
   const [bpResp, adjResp] = await Promise.all([
-    getHeaderRowFromBlueprint_(supabase, sbCtx.clientId, "Cash"),
+    getLiveClientTabGrid_(sbCtx, "Cash"),
     supabase.from("pulse_cash_adjustments").select("*").eq("client_id", sbCtx.clientId),
   ]);
   if (adjResp.error) throw new Error(`Failed loading Cash adjustments: ${adjResp.error.message}`);
@@ -1814,8 +1808,8 @@ export async function saveCashBankBreakdownDirect({
 
   const supabase = getSupabaseAdmin();
   const [cashBpResp, kiBpResp] = await Promise.all([
-    getHeaderRowFromBlueprint_(supabase, sbCtx.clientId, "Cash"),
-    getHeaderRowFromBlueprint_(supabase, sbCtx.clientId, "KeyInfo"),
+    getLiveClientTabGrid_(sbCtx, "Cash"),
+    getLiveClientTabGrid_(sbCtx, "KeyInfo"),
   ]);
 
   const cashVGrid = Array.isArray(cashBpResp?.data?.values_grid) ? cashBpResp.data.values_grid : [];
@@ -2238,7 +2232,7 @@ export async function addNewJobDirect({
   }
 
   const supabase = getSupabaseAdmin();
-  const { data: bp } = await getHeaderRowFromBlueprint_(supabase, sbCtx.clientId, targetTab);
+  const { data: bp } = await getLiveClientTabGrid_(sbCtx, targetTab);
   const headerRow = Array.isArray(bp?.values_grid?.[0]) ? bp.values_grid[0] : [];
   if (headerRow.length === 0 || isJobCostingStyle({ headers: headerRow })) {
     return { handled: false };
@@ -2901,5 +2895,6 @@ export async function setClientJobsWriteMode(clientName, jobsWriteMode) {
     .eq("id", clRow.id);
   if (error) throw new Error(`Failed updating jobs_write_mode for ${clientName}: ${error.message}`);
 
+  invalidateSheetContextCache();
   return { clientName: clRow.client_name, jobsWriteMode };
 }

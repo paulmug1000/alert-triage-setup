@@ -7589,6 +7589,78 @@ export default function DbView({
               </div>
             )}
 
+            {(() => {
+              const active7aMode = activeClientObj?.comparisonExecMode || "grid_virtual";
+              const active7bMode = activeClientObj?.jobsWriteMode || "grid_virtual";
+              const label7a =
+                active7aMode === "relational"
+                  ? "Relational"
+                  : active7aMode === "shadow"
+                    ? "Shadow"
+                    : "Grid virtual";
+              const style7a =
+                active7aMode === "relational"
+                  ? { background: "#dcfce7", color: "#166534", border: "1px solid #86efac" }
+                  : active7aMode === "shadow"
+                    ? { background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d" }
+                    : { background: "#f1f5f9", color: "#475569", border: "1px solid #cbd5e1" };
+              const label7b = active7bMode === "relational_direct" ? "Direct writes" : "Grid virtual";
+              const style7b =
+                active7bMode === "relational_direct"
+                  ? { background: "#dcfce7", color: "#166534", border: "1px solid #86efac" }
+                  : { background: "#f1f5f9", color: "#475569", border: "1px solid #cbd5e1" };
+              const rel7aCount = allClients.filter((c) => c?.comparisonExecMode === "relational").length;
+              const shadow7aCount = allClients.filter((c) => c?.comparisonExecMode === "shadow").length;
+              const direct7bCount = allClients.filter((c) => c?.jobsWriteMode === "relational_direct").length;
+              return (
+                <div
+                  style={{
+                    padding: "8px 10px",
+                    borderRadius: "6px",
+                    background: "#f8fafc",
+                    border: "1px solid #e2e8f0",
+                    marginBottom: "10px",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "8px",
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    <span style={{ fontSize: "12px", fontWeight: 600, color: "#0f172a" }}>
+                      {`Selected client: ${activeClientName || "None"}`}
+                    </span>
+                    <span
+                      style={{
+                        padding: "2px 8px",
+                        borderRadius: "999px",
+                        fontSize: "11px",
+                        fontWeight: 600,
+                        ...style7a,
+                      }}
+                    >
+                      {`Phase 7A: ${label7a}`}
+                    </span>
+                    <span
+                      style={{
+                        padding: "2px 8px",
+                        borderRadius: "999px",
+                        fontSize: "11px",
+                        fontWeight: 600,
+                        ...style7b,
+                      }}
+                    >
+                      {`Phase 7B: ${label7b}`}
+                    </span>
+                  </div>
+                  <span style={{ fontSize: "11.5px", color: "#64748b" }}>
+                    {`All clients: ${rel7aCount}/${allClients.length} on 7A relational${shadow7aCount > 0 ? ` (${shadow7aCount} shadow)` : ""} · ${direct7bCount}/${allClients.length} on 7B direct`}
+                  </span>
+                </div>
+              );
+            })()}
+
             <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginBottom: "8px" }}>
               <button
                 type="button"

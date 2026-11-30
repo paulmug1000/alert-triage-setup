@@ -646,7 +646,7 @@ export async function getAllCachedSupabaseSheetContexts() {
 
 let _useClientRoleFallback = false;
 
-function findLastActiveClientJobRow_(values, minDefault = 50) {
+export function findLastActiveClientJobRow_(values, minDefault = 50) {
   if (!Array.isArray(values)) return minDefault;
   let last = 1;
   for (let r = 1; r < values.length; r++) {
@@ -4320,12 +4320,13 @@ export function expandFormulasGridV2_(storedForms, storedVals, minCols = 0, tabN
     if (metaTouchTabsImmediate.length > 0 && ctx.clientId) {
       const sbTouch = getSupabaseAdmin();
       if (sbTouch) {
-        await sbTouch
-          .from("pulse_client_tab_blueprints")
-          .update({ updated_at: new Date().toISOString() })
-          .eq("client_id", ctx.clientId)
-          .in("tab_name", metaTouchTabsImmediate)
-          .catch(() => { });
+        try {
+          await sbTouch
+            .from("pulse_client_tab_blueprints")
+            .update({ updated_at: new Date().toISOString() })
+            .eq("client_id", ctx.clientId)
+            .in("tab_name", metaTouchTabsImmediate);
+        } catch { }
       }
     }
 
@@ -4724,12 +4725,13 @@ export function expandFormulasGridV2_(storedForms, storedVals, minCols = 0, tabN
           t === "Confirmed" || t === "Pipeline" || t === "Outgoings" || t === "OutgNotes"
         );
         if (supabase7d && ctx.clientId && touchInputTabs.length > 0) {
-          await supabase7d
-            .from("pulse_client_tab_blueprints")
-            .update({ updated_at: new Date().toISOString() })
-            .eq("client_id", ctx.clientId)
-            .in("tab_name", touchInputTabs)
-            .catch(() => { });
+          try {
+            await supabase7d
+              .from("pulse_client_tab_blueprints")
+              .update({ updated_at: new Date().toISOString() })
+              .eq("client_id", ctx.clientId)
+              .in("tab_name", touchInputTabs);
+          } catch { }
         }
 
         // Persist any non-Phase5, non-pure-derived, non-already-persisted dirty tab (e.g. non-relational notes)

@@ -327,7 +327,7 @@ function snapshotTabValuesForDiff_(tabName, vGrid) {
   if (!Array.isArray(vGrid)) return "";
   const limit =
     (tabName === "Confirmed" || tabName === "ConfCalcs" || tabName === "Pipeline" || tabName === "PipeCalcs") &&
-    vGrid.length > 350
+      vGrid.length > 350
       ? Math.min(vGrid.length, findLastActiveJobRow_(vGrid, tabName.startsWith("Conf") ? 295 : 105) + 4)
       : vGrid.length;
   return JSON.stringify(vGrid.slice(0, limit));
@@ -612,7 +612,7 @@ export async function evaluateIncrementalFinancialCore(
 
     const maxWipeR =
       (tabName === "Confirmed" || tabName === "ConfCalcs" || tabName === "Pipeline" || tabName === "PipeCalcs") &&
-      fGrid.length > 350
+        fGrid.length > 350
         ? Math.min(fGrid.length, findLastActiveJobRow_(vGrid, tabName.startsWith("Conf") ? 295 : 105) + 4)
         : fGrid.length;
 
@@ -1080,29 +1080,10 @@ export function stripRedundantBlueprintBaseValues_(tabName, expandedVals, expand
     return { strippedValues: headerRows, notesGrid: nextNotes };
   }
 
-  if (tabName === "Confirmed" || tabName === "Pipeline") {
-    delete nextNotes.__derived_values_stripped;
-    // Keep only rows 0..1 static headers (`relationalProactiveService` reads `row0:base_values_grid->0`)
-    const headerOnly = clearFormulaCellsFromValues_(vals.slice(0, 2), forms.slice(0, 2));
-    return { strippedValues: headerOnly, notesGrid: nextNotes };
-  }
-
-  if (tabName === "OutgNotes") {
-    delete nextNotes.__derived_values_stripped;
-    return {
-      strippedValues: stripOutgNotesContractorArea_(vals, forms),
-      notesGrid: nextNotes,
-    };
-  }
-
-  if (tabName === "Salaries" || tabName === "Outgoings" || tabName === "Budget" || tabName === "NBtoFind") {
-    delete nextNotes.__derived_values_stripped;
-    return {
-      strippedValues: clearFormulaCellsFromValues_(vals, forms),
-      notesGrid: nextNotes,
-    };
-  }
-
+  // Keep full base_values_grid on all 7 bridge-synced relational input tabs
+  // (`Confirmed`, `Pipeline`, `Salaries`, `Outgoings`, `OutgNotes`, `Budget`, `NBtoFind`)
+  // so non-job static cells, template-tail cells, and evaluated formula totals stay 100% intact.
+  delete nextNotes.__derived_values_stripped;
   return {
     strippedValues: vals.map((r) => trimTrailingEmptyCells_(r)),
     notesGrid: nextNotes,
@@ -1246,9 +1227,9 @@ export async function compactClientTabBlueprints({
           useV2Formulas: true,
           compactMeta: origCompactMeta
             ? {
-                totalRows: Math.max(Number(bp.row_count) || 0, origExpanded.formulas_grid.length),
-                templateRowIdx: origCompactMeta.templateRowIdx,
-              }
+              totalRows: Math.max(Number(bp.row_count) || 0, origExpanded.formulas_grid.length),
+              templateRowIdx: origCompactMeta.templateRowIdx,
+            }
             : null,
         }
       );
@@ -1387,7 +1368,7 @@ function wipeGridEntryFormulasFull_(entry, tabName, fullCoreSet) {
   const preserved = new Map();
   const maxWipeR =
     (tabName === "Confirmed" || tabName === "ConfCalcs" || tabName === "Pipeline" || tabName === "PipeCalcs") &&
-    fGrid.length > 350
+      fGrid.length > 350
       ? Math.min(fGrid.length, findLastActiveJobRow_(vGrid, tabName.startsWith("Conf") ? 295 : 105) + 4)
       : fGrid.length;
 
@@ -1513,11 +1494,11 @@ export async function verifyRelationalCalcParity({ clientName = null, onlyActive
         const baseRecValues =
           tabName === "Monthly"
             ? stripRedundantBlueprintBaseValues_(
-                "Monthly",
-                rec.values_grid || [],
-                rec.formulas_grid || [],
-                rec.notes_grid || {}
-              ).strippedValues
+              "Monthly",
+              rec.values_grid || [],
+              rec.formulas_grid || [],
+              rec.notes_grid || {}
+            ).strippedValues
             : rec.values_grid || [];
         const wiped = wipeGridEntryFormulasFull_(
           { values: baseRecValues, formulas: rec.formulas_grid || [] },
@@ -1660,9 +1641,9 @@ export async function verifyRelationalCalcParity({ clientName = null, onlyActive
             useV2Formulas: true,
             compactMeta: origCompactMeta
               ? {
-                  totalRows: Math.max(Number(bp.row_count) || 0, origExpanded.formulas_grid.length),
-                  templateRowIdx: origCompactMeta.templateRowIdx,
-                }
+                totalRows: Math.max(Number(bp.row_count) || 0, origExpanded.formulas_grid.length),
+                templateRowIdx: origCompactMeta.templateRowIdx,
+              }
               : null,
           }
         );

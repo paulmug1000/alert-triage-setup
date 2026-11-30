@@ -26,6 +26,7 @@ import {
   invalidateMasterEngineCache,
   compactClientTabForStorage_,
   expandClientTabFromStorage_,
+  findLastActiveClientJobRow_,
 } from "./masterEngineService.js";
 import { recalculateClientGrids } from "./gasRuntime/clientFormulaEngine.js";
 import { compactGrid2D } from "./gasRuntime/masterFormulaEngine.js";
@@ -504,6 +505,24 @@ export async function saveNativeClientTabBlueprint(
     fullFormulas.reduce((acc, r) => Math.max(acc, Array.isArray(r) ? r.length : 0), 0)
   );
   const useV2 = Boolean((ctx.calcExecMode === "relational" || options.useBlueprintV2) && !options.preserveLegacyFormat);
+  let compactMetaForStorage =
+    baseNotes.__compact_meta && typeof baseNotes.__compact_meta === "object" ? baseNotes.__compact_meta : null;
+  if (tabName === "Confirmed" || tabName === "ConfCalcs" || tabName === "Pipeline" || tabName === "PipeCalcs") {
+    const totalRowsForMeta = Math.max(fullValues.length, fullFormulas.length);
+    if (fullValues.length > 350 && totalRowsForMeta > 350) {
+      const minDef = tabName === "Confirmed" || tabName === "ConfCalcs" ? 295 : 105;
+      const activeRow = findLastActiveClientJobRow_(fullValues, minDef);
+      const tplIdx = Math.min(totalRowsForMeta - 2, activeRow + 2);
+      if (totalRowsForMeta > tplIdx + 3) {
+        compactMetaForStorage = { totalRows: totalRowsForMeta, templateRowIdx: tplIdx };
+      }
+    } else if (!compactMetaForStorage && totalRowsForMeta > 350) {
+      const cachedBpRow = _blueprintCache.get(cacheKey)?.row;
+      if (cachedBpRow?.notes_meta?.__compact_meta) {
+        compactMetaForStorage = cachedBpRow.notes_meta.__compact_meta;
+      }
+    }
+  }
   let targetValsForCompact = fullValues;
   let targetNotesForCompact = baseNotes;
   if (useV2 && !options.preserveFullBaseValues) {
@@ -517,7 +536,7 @@ export async function saveNativeClientTabBlueprint(
     targetValsForCompact,
     fullFormulas,
     targetNotesForCompact,
-    { useV2Formulas: useV2 }
+    { useV2Formulas: useV2, compactMeta: compactMetaForStorage }
   );
   const cleanNotesMeta = storedNotes && typeof storedNotes === "object" ? storedNotes : {};
   const nowIso = new Date().toISOString();
@@ -864,9 +883,9 @@ function overlaySparseReconForValuesOnly_(projectedVals = [], projectedForms = [
       if (rv === "" || rv === null || rv === undefined) continue;
       const cur = out[r][c];
       const fStr = pFormRow[c];
-      const hasStaticUserFormula =
-        typeof fStr === "string" && fStr !== "" && !fStr.startsWith("=") && cur !== "" && cur !== null && cur !== undefined;
-      if (!hasStaticUserFormula) {
+      const isFormulaCell = typeof fStr === "string" && fStr.startsWith("=");
+      const isCurEmpty = cur === "" || cur === null || cur === undefined;
+      if (isFormulaCell || isCurEmpty) {
         out[r][c] = rv;
       }
     }
@@ -1137,8 +1156,8 @@ export async function loadNativeClientTabRecordsBatch(
         baseFormulasGrid: baseForms,
         baseNotesGrid: baseNotes,
       });
-      const recon = valuesOnly ? reconstructRelationalTabFromBundle(inputsBundle, "Salaries") : null;
-      const finalVals = valuesOnly && recon?.valuesGrid?.length > 0
+      const recon = reconstructRelationalTabFromBundle(inputsBundle, "Salaries");
+      const finalVals = recon?.valuesGrid?.length > 0
         ? overlaySparseReconForValuesOnly_(projected.valuesGrid, projected.formulasGrid, recon.valuesGrid)
         : projected.valuesGrid;
       const finalNotes = {
@@ -1172,8 +1191,8 @@ export async function loadNativeClientTabRecordsBatch(
         baseFormulasGrid: baseForms,
         baseNotesGrid: baseNotes,
       });
-      const recon = valuesOnly ? reconstructRelationalTabFromBundle(inputsBundle, "Outgoings") : null;
-      const finalVals = valuesOnly && recon?.valuesGrid?.length > 0
+      const recon = reconstructRelationalTabFromBundle(inputsBundle, "Outgoings");
+      const finalVals = recon?.valuesGrid?.length > 0
         ? overlaySparseReconForValuesOnly_(projected.valuesGrid, projected.formulasGrid, recon.valuesGrid)
         : projected.valuesGrid;
       const finalNotes = {
@@ -1228,8 +1247,8 @@ export async function loadNativeClientTabRecordsBatch(
         baseFormulasGrid: baseForms,
         baseNotesGrid: baseNotes,
       });
-      const recon = valuesOnly ? reconstructRelationalTabFromBundle(inputsBundle, "NBtoFind") : null;
-      const finalVals = valuesOnly && recon?.valuesGrid?.length > 0
+      const recon = reconstructRelationalTabFromBundle(inputsBundle, "NBtoFind");
+      const finalVals = recon?.valuesGrid?.length > 0
         ? overlaySparseReconForValuesOnly_(projected.valuesGrid, projected.formulasGrid, recon.valuesGrid)
         : projected.valuesGrid;
       const finalNotes = {
@@ -1283,8 +1302,8 @@ export async function loadNativeClientTabRecordsBatch(
         baseFormulasGrid: cleanBaseForms,
         baseNotesGrid: cleanBaseNotes,
       });
-      const recon = valuesOnly ? reconstructRelationalTabFromBundle(inputsBundle, "Budget") : null;
-      const finalVals = valuesOnly && recon?.valuesGrid?.length > 0
+      const recon = reconstructRelationalTabFromBundle(inputsBundle, "Budget");
+      const finalVals = recon?.valuesGrid?.length > 0
         ? overlaySparseReconForValuesOnly_(projected.valuesGrid, projected.formulasGrid, recon.valuesGrid)
         : projected.valuesGrid;
       const finalNotes = {

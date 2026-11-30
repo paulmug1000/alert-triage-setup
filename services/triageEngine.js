@@ -2197,7 +2197,7 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
               const isNotFound = filteredFlags[0] === "1";
               const subType = isNotFound ? "not_found" : "field_mismatch";
               const mismatchFields = filteredFlags.slice(1).map((v, i) => (v === "1" ? MISMATCH_FIELD_NAMES[i] : null)).filter(Boolean);
-              const row0 = Math.max(6, 6 + (Number(dRow.row_index) || 0));
+              const row0 = 5 + (Number(dRow.row_index) || 0);
               const crmData = (isDash
                 ? [app.client ?? "", app.job ?? "", app.projectCode ?? "", app.revenue ?? "", app.directCosts ?? "", app.startDate ?? "", app.endDate ?? "", app.likelihood ?? "", app.status ?? "", app.projOrRet ?? "", app.leadSource ?? "", app.dateAdded ?? "", app.productLine ?? ""]
                 : [app.projectCode ?? "", app.client ?? "", app.job ?? "", app.revenue ?? "", app.directCosts ?? "", app.startDate ?? "", app.endDate ?? "", app.likelihood ?? "", app.status ?? "", app.projOrRet ?? ""]

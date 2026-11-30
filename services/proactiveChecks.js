@@ -1,6 +1,6 @@
 import { createHash } from "crypto";
 import { isPlaceholderInvoice, isPlaceholderExpense, toSheetDateFormat, toInputDateFormat, postGasWebAppLocked, isVariableRetainerRow, isFixedScheduleRetainer, parseVariableRetainerTag, computeInclusiveRetainerMonths } from "../utils/helpers.js";
-import { serialToDate } from "./gasRuntime/sheetValueUtils.js";
+import { serialToDate, formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
 import { withRetry, colIndexToLetter, applySheetFontFormat, getSheetGid, sanitizeFormulaInput } from "./sheetsClient.js";
 import { getClientWebAppUrl, getAllClients } from "./workspaces.js";
 import { redisClient, scanRedisKeys } from "./redisClient.js";
@@ -1693,9 +1693,10 @@ export async function checkDeletedExpenses_(clientName, clientSheetId, masterShe
           const p = dRow.pulse_snapshot || {};
           const appId = String(p.appId || dRow.entity_key || "").trim();
           if (!appId || isPlaceholderExpense(appId)) continue;
+          const row0 = 5 + (Number(dRow.row_index) || 0);
           candidateExpenses.push({
             appId,
-            recDateRaw: p.recDate,
+            recDateRaw: formatCellForDisplay("master", "DirComp", row0, 116, p.recDate ?? ""),
             jobClientD: String(p.client || "").trim(),
             jobNameD: String(p.job || "").trim(),
             description: String(p.desc || "").trim(),

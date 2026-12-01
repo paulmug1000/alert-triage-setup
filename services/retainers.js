@@ -505,7 +505,7 @@ export function buildRetainerChildPlaceholderSlot({
   };
 }
 
-function buildRetainerUiChildRow_({ rowNum, client, jobName, vat, isJobCosting = false, amount, sentDate, daysToPay }) {
+export function buildRetainerUiChildRow_({ rowNum, client, jobName, vat, isJobCosting = false, amount, sentDate, daysToPay }) {
   return {
     rowNum,
     isParent: false,
@@ -558,7 +558,7 @@ function buildRetainerUiChildRow_({ rowNum, client, jobName, vat, isJobCosting =
   };
 }
 
-function resolveRetainerParentRow_(rows, parentRowNum, client, jobName) {
+export function resolveRetainerParentRow_(rows, parentRowNum, client, jobName) {
   const norm = (s) => String(s || "").trim().toLowerCase();
   const targetClient = norm(client);
   const targetJob = norm(jobName);

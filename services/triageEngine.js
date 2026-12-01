@@ -4142,6 +4142,8 @@ export async function handleRunFlagSweep(req, res, sheets) {
           updatedAt: Date.now(),
         }).catch(() => { });
       }
+      let relProactiveBundle = null;
+      let batchData = {};
       try {
         const freqRow = Array.isArray(freqRows)
           ? (freqRows[client.rowIndex] || [])
@@ -4245,8 +4247,8 @@ export async function handleRunFlagSweep(req, res, sheets) {
           sbCtx.proactiveExecMode === "relational"
         );
 
-        let relProactiveBundle = null;
-        let batchData = {};
+        relProactiveBundle = null;
+        batchData = {};
         let masterBatchSuccess = false;
         if (isPhase7cRelSweep) {
           console.log(`  ⚡ Preloading Phase 7C relational proactive bundle for ${client.clientName}...`);

@@ -230,7 +230,7 @@ function formatExcelSerialOrDateText_(val) {
   return String(val ?? "").trim();
 }
 
-function applyNormalizedCellWrite_(targetObj, formulaObj, key, tabName, r0, c0, rawInput) {
+export function applyNormalizedCellWrite_(targetObj, formulaObj, key, tabName, r0, c0, rawInput) {
   const strRaw = rawInput === null || rawInput === undefined ? "" : rawInput;
   if (typeof strRaw === "string" && strRaw.startsWith("=")) {
     const cleanF = sanitizeFormulaInput(strRaw);
@@ -258,7 +258,7 @@ function applyNormalizedCellWrite_(targetObj, formulaObj, key, tabName, r0, c0, 
   return { value: finalVal, formula: "" };
 }
 
-async function getLiveClientTabGrid_(sbCtx, tabName, { includeNotes = false } = {}) {
+export async function getLiveClientTabGrid_(sbCtx, tabName, { includeNotes = false } = {}) {
   const rec = await getOrLoadVirtualTabGrid_(sbCtx, "client", tabName, null, {
     valuesOnly: true,
     includeNotes,
@@ -290,7 +290,7 @@ function parseMonthlyHeaderColMap_(headerRow = [], allowedColSet = null) {
   return { byMonthKey, byColIdx };
 }
 
-async function resolveDirectWriteContext_({ spreadsheetId, clientName }) {
+export async function resolveDirectWriteContext_({ spreadsheetId, clientName }) {
   if (!isSupabaseConfigured()) return null;
   const cleanId = unwrapSheetId(extractSheetIdFromUrl(spreadsheetId) || String(spreadsheetId || "").trim());
   if (!cleanId && !clientName) return null;
@@ -4429,7 +4429,7 @@ export async function updateJobFieldsDirect({
 // PHASE 8C: IN-MEMORY JOB SLOT RECONCILER & SHARED HELPERS
 // ============================================================================
 
-function writeVirtualGridCell_(valuesGrid, formulasGrid, tabName, r0, c0, rawInput) {
+export function writeVirtualGridCell_(valuesGrid, formulasGrid, tabName, r0, c0, rawInput) {
   while (valuesGrid.length <= r0) valuesGrid.push([]);
   while (formulasGrid.length <= r0) formulasGrid.push([]);
   if (!Array.isArray(valuesGrid[r0])) valuesGrid[r0] = [];
@@ -4457,7 +4457,7 @@ function writeVirtualGridCell_(valuesGrid, formulasGrid, tabName, r0, c0, rawInp
   formulasGrid[r0][c0] = finalVal;
 }
 
-function applyA1BatchToVirtualGrid_(valuesGrid, formulasGrid, batchData, tabName) {
+export function applyA1BatchToVirtualGrid_(valuesGrid, formulasGrid, batchData, tabName) {
   if (!Array.isArray(batchData) || batchData.length === 0) return;
   for (const item of batchData) {
     const rangeStr = String(item?.range || "").trim();
@@ -4510,7 +4510,7 @@ function relocateVirtualGridNotes_(notesGrid, relocations, slotKind, tabName) {
   }
 }
 
-async function resolveSlotFkMapsDirect_(supabase, clientId, { invoiceRefs = [], expenseIds = [] } = {}) {
+export async function resolveSlotFkMapsDirect_(supabase, clientId, { invoiceRefs = [], expenseIds = [] } = {}) {
   const invFkByRef = new Map();
   const expFkByExtId = new Map();
   const cleanRefs = [...new Set((invoiceRefs || []).map((r) => String(r || "").trim()).filter(Boolean))];
@@ -4551,7 +4551,7 @@ async function resolveSlotFkMapsDirect_(supabase, clientId, { invoiceRefs = [], 
   return { invFkByRef, expFkByExtId };
 }
 
-async function resolveJobAndSlotDirect_({
+export async function resolveJobAndSlotDirect_({
   sbCtx,
   supabase,
   tabName = "Confirmed",
@@ -4662,7 +4662,7 @@ function remapVirtualRowInObject_(obj, rowDelta) {
   return next;
 }
 
-function remapNormResForResponse_(normRes, realParentRowNum, virtualParentRowNum = 2) {
+export function remapNormResForResponse_(normRes, realParentRowNum, virtualParentRowNum = 2) {
   const rowDelta = Number(realParentRowNum) - Number(virtualParentRowNum);
   const placeholderAdjustment = normRes?.placeholderAdjustment
     ? remapVirtualRowInObject_(normRes.placeholderAdjustment, rowDelta)
@@ -4673,7 +4673,7 @@ function remapNormResForResponse_(normRes, realParentRowNum, virtualParentRowNum
   return { placeholderAdjustment, normalizedSlots };
 }
 
-async function reconcileAndPersistJobSlotsDirect_({
+export async function reconcileAndPersistJobSlotsDirect_({
   sbCtx,
   supabase,
   tabName = "Confirmed",
@@ -4684,6 +4684,7 @@ async function reconcileAndPersistJobSlotsDirect_({
   tolerances = null,
   repackSlots = true,
   skipCommit = false,
+  skipBridgeSync = false,
   mutateProjectedGridFn,
 }) {
   const { data: bp } = await getLiveClientTabGrid_(sbCtx, tabName);
@@ -5171,7 +5172,9 @@ async function reconcileAndPersistJobSlotsDirect_({
     if (Array.isArray(insData)) persistedExps.push(...insData);
   }
 
-  await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName, jobId: job.id, repackSlots });
+  if (!skipBridgeSync) {
+    await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName, jobId: job.id, repackSlots });
+  }
   const { data: refreshedJob } = await supabase
     .from("pulse_jobs")
     .select("*")

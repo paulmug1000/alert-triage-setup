@@ -95,6 +95,7 @@ import {
   createVariableRetainerSeries_,
   retDetectIntervalMonths,
 } from "./retainers.js";
+import { createFixedRetainerJobDirect } from "./relationalRetainersService.js";
 
 let _allClientsMemoryCache = null;
 let _allClientsCachedAt = 0;
@@ -2162,6 +2163,25 @@ function enrichJobRowsWithRelLookup_(jobRows, relJob, relLookup, parentRowNum) {
   }
 }
 
+export function sortAssignmentJobsByRelevance_(jobs = [], parseDateFn = parseSheetDate) {
+  const now = new Date();
+  const endOfCurrentMonthMs = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999).getTime();
+  return [...jobs].sort((a, b) => {
+    const da = parseDateFn(a.rows?.[0]?.startDate || a.startDate);
+    const db = parseDateFn(b.rows?.[0]?.startDate || b.startDate);
+    if (!da && !db) return 0;
+    if (!da) return 1;
+    if (!db) return -1;
+    const ta = da.getTime();
+    const tb = db.getTime();
+    const aFuture = ta > endOfCurrentMonthMs;
+    const bFuture = tb > endOfCurrentMonthMs;
+    if (aFuture !== bFuture) return aFuture ? 1 : -1;
+    // Active / past jobs: most recent first; future forecast jobs: nearest future first
+    return aFuture ? (ta - tb) : (tb - ta);
+  });
+}
+
 export async function handleGetDirectCostsJobs(req, res, sheets) {
   const { clientSheetId, showAll, bypassCache, _forceJobsReadMode } = req.body;
   if (!clientSheetId) return res.status(400).json({ success: false, error: "Missing clientSheetId" });
@@ -2183,11 +2203,15 @@ export async function handleGetDirectCostsJobs(req, res, sheets) {
       bypassCache: Boolean(bypassCache || _forceJobsReadMode),
       l1TtlSecs: 120,
       redisTtlSecs: _forceJobsReadMode ? 10 : 86400,
-      isValidPayload: (c) => c && Array.isArray(c.jobs) && c.directCostsMode !== undefined,
+      isValidPayload: (c) => c && Array.isArray(c.jobs) && c.directCostsMode !== undefined && c.schemaV === 2,
       fetchFreshFn: async () => {
         let rows = [];
         let directCostsMode = "Contractors";
         let relLookup = null;
+        const extLinksPromise = sbCtx?.clientId
+          ? getExternalSheetLinksMapForClient(sbCtx.clientId).catch(() => ({ byJobId: {}, byTabRow: {} }))
+          : Promise.resolve({ byJobId: {}, byTabRow: {} });
+
         if (useRelationalReads && sbCtx?.clientId) {
           const [sharedKi, relBundle] = await Promise.all([
             getSharedClientConfirmedAndKeyInfo(sheets, sheetIdClean, {
@@ -2221,8 +2245,9 @@ export async function handleGetDirectCostsJobs(req, res, sheets) {
           directCostsMode = shared.directCostsMode || "Contractors";
           relLookup = fetchedLookup;
         }
+        const extLinksMap = await extLinksPromise.catch(() => ({ byJobId: {}, byTabRow: {} }));
 
-        const parseSheetDate = (d) => {
+        const parseSheetDateLocal = (d) => {
           if (!d) return null;
           const m = String(d).match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})$/);
           if (!m) return null;
@@ -2240,6 +2265,7 @@ export async function handleGetDirectCostsJobs(req, res, sheets) {
           rowNum, isParent,
           client: colVal(row, 0), jobName: colVal(row, 1), projectCode: colVal(row, 2),
           rechargedExpenses: colVal(row, 17),
+          splitStr: colVal(row, 30),
           revenue: colVal(row, 32), directCosts: colVal(row, 33), vat: colVal(row, 34),
           projectRetainer: colVal(row, 35), startDate: colVal(row, 37), endDate: colVal(row, 38),
           leftToInvoice: colVal(row, 74),
@@ -2306,19 +2332,19 @@ export async function handleGetDirectCostsJobs(req, res, sheets) {
           const unreceivedCosts = budgetNum - realCostsTotal;
 
           const hasDirectCosts = budgetNum > 0 || hasAnyExpenses;
-          const parentStart = parseSheetDate(row[37]);
-          const parentEnd = parseSheetDate(row[38]);
+          const parentStart = parseSheetDateLocal(row[37]);
+          const parentEnd = parseSheetDateLocal(row[38]);
           let hasRecentDate = (parentStart && parentStart >= sixMonthsAgo) || (parentEnd && parentEnd >= sixMonthsAgo);
           if (!hasRecentDate) {
             for (const jr of jobRows) {
-              const rStart = parseSheetDate(jr.startDate);
-              const rEnd = parseSheetDate(jr.endDate);
+              const rStart = parseSheetDateLocal(jr.startDate);
+              const rEnd = parseSheetDateLocal(jr.endDate);
               if ((rStart && rStart >= sixMonthsAgo) || (rEnd && rEnd >= sixMonthsAgo)) {
                 hasRecentDate = true;
                 break;
               }
               for (const slot of jr.expenseSlots) {
-                const sDate = parseSheetDate(slot.date);
+                const sDate = parseSheetDateLocal(slot.date);
                 if (sDate && sDate >= sixMonthsAgo) {
                   hasRecentDate = true;
                   break;
@@ -2330,29 +2356,33 @@ export async function handleGetDirectCostsJobs(req, res, sheets) {
 
           const passesFilter = showAll ? true : (hasDirectCosts && hasRecentDate);
           if (passesFilter) {
+            const vrMeta = parseVariableRetainerTag(colVal(row, 30));
+            const isVarRet = String(colVal(row, 35) || "").toLowerCase().includes("retainer") && Boolean(vrMeta);
             const relJob = relLookup?.jobsByTabAndRow?.get(`confirmed:${parentRowNum}`) || null;
+            const extLinks = (relJob?.id && extLinksMap?.byJobId?.[relJob.id]) || extLinksMap?.byTabRow?.[`Confirmed:${parentRowNum}`] || null;
             if (relJob) enrichJobRowsWithRelLookup_(jobRows, relJob, relLookup, parentRowNum);
+            if (extLinks && jobRows[0]) jobRows[0].externalSheetLinks = extLinks;
+            if (isVarRet && jobRows[0]) {
+              jobRows[0].isVariableRetainer = true;
+              if (vrMeta) jobRows[0].varRetainerMeta = vrMeta;
+            }
             jobs.push({
               client,
               jobName,
               projectCode: row[2] || "",
               ...(relJob ? { jobUuid: relJob.id, retainerSeriesId: relJob.retainer_series_id || null } : {}),
+              isVariableRetainer: isVarRet,
+              ...(vrMeta ? { varRetainerMeta: vrMeta } : {}),
+              ...(extLinks ? { externalSheetLinks: extLinks } : {}),
               rows: jobRows,
               unreceivedCosts,
             });
           }
         }
 
-        jobs.sort((a, b) => {
-          const da = parseSheetDate(a.rows[0]?.startDate);
-          const db = parseSheetDate(b.rows[0]?.startDate);
-          if (!da && !db) return 0;
-          if (!da) return 1;
-          if (!db) return -1;
-          return db - da;
-        });
+        const sortedJobs = sortAssignmentJobsByRelevance_(jobs, parseSheetDateLocal);
 
-        return { success: true, jobs, directCostsMode };
+        return { success: true, schemaV: 2, jobs: sortedJobs, directCostsMode };
       },
     });
 
@@ -2384,11 +2414,15 @@ export async function handleGetInvoiceJobs(req, res, sheets) {
       bypassCache: Boolean(bypassCache || _forceJobsReadMode),
       l1TtlSecs: 120,
       redisTtlSecs: _forceJobsReadMode ? 10 : 86400,
-      isValidPayload: (c) => c && Array.isArray(c.jobs) && c.hasAccountingIntegration !== undefined,
+      isValidPayload: (c) => c && Array.isArray(c.jobs) && c.hasAccountingIntegration !== undefined && c.schemaV === 2,
       fetchFreshFn: async () => {
         let shared = null;
         let rows = [];
         let relLookup = null;
+        const extLinksPromise = sbCtx?.clientId
+          ? getExternalSheetLinksMapForClient(sbCtx.clientId).catch(() => ({ byJobId: {}, byTabRow: {} }))
+          : Promise.resolve({ byJobId: {}, byTabRow: {} });
+
         if (useRelationalReads && sbCtx?.clientId) {
           const [sharedKi, relBundle] = await Promise.all([
             getSharedClientConfirmedAndKeyInfo(sheets, sheetIdClean, {
@@ -2421,12 +2455,14 @@ export async function handleGetInvoiceJobs(req, res, sheets) {
           rows = shared.confRows || [];
           relLookup = fetchedLookup;
         }
+        const extLinksMap = await extLinksPromise.catch(() => ({ byJobId: {}, byTabRow: {} }));
+
         const accountingTool = shared.accountingTool || "None";
         const crmTool = shared.crmTool || "None";
         const crmDrives = shared.crmDrives || "NA";
         const hasAccountingIntegration = ["xero", "quickbooks", "qb"].some(t => accountingTool.toLowerCase().includes(t));
 
-        const parseSheetDate = (d) => {
+        const parseSheetDateLocal = (d) => {
           if (!d) return null;
           const m = String(d).match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})$/);
           if (!m) return null;
@@ -2442,6 +2478,7 @@ export async function handleGetInvoiceJobs(req, res, sheets) {
           rowNum, isParent,
           client: colVal(row, 0), jobName: colVal(row, 1), projectCode: colVal(row, 2),
           rechargedExpenses: colVal(row, 17),
+          splitStr: colVal(row, 30),
           revenue: colVal(row, 32), directCosts: colVal(row, 33), vat: colVal(row, 34),
           projectRetainer: colVal(row, 35), startDate: colVal(row, 37), endDate: colVal(row, 38),
           leftToInvoice: colVal(row, 74),
@@ -2505,29 +2542,33 @@ export async function handleGetInvoiceJobs(req, res, sheets) {
           const uninvoicedAmount = (revenueNum + rechargedNum) - realInvoicedTotal;
           const passesFilter = showAll || uninvoicedAmount > 0;
           if (passesFilter) {
+            const vrMeta = parseVariableRetainerTag(colVal(row, 30));
+            const isVarRet = String(colVal(row, 35) || "").toLowerCase().includes("retainer") && Boolean(vrMeta);
             const relJob = relLookup?.jobsByTabAndRow?.get(`confirmed:${parentRowNum}`) || null;
+            const extLinks = (relJob?.id && extLinksMap?.byJobId?.[relJob.id]) || extLinksMap?.byTabRow?.[`Confirmed:${parentRowNum}`] || null;
             if (relJob) enrichJobRowsWithRelLookup_(jobRows, relJob, relLookup, parentRowNum);
+            if (extLinks && jobRows[0]) jobRows[0].externalSheetLinks = extLinks;
+            if (isVarRet && jobRows[0]) {
+              jobRows[0].isVariableRetainer = true;
+              if (vrMeta) jobRows[0].varRetainerMeta = vrMeta;
+            }
             jobs.push({
               client,
               jobName,
               projectCode: row[2] || "",
               ...(relJob ? { jobUuid: relJob.id, retainerSeriesId: relJob.retainer_series_id || null } : {}),
+              isVariableRetainer: isVarRet,
+              ...(vrMeta ? { varRetainerMeta: vrMeta } : {}),
+              ...(extLinks ? { externalSheetLinks: extLinks } : {}),
               rows: jobRows,
               uninvoicedAmount,
             });
           }
         }
 
-        jobs.sort((a, b) => {
-          const da = parseSheetDate(a.rows[0]?.startDate);
-          const db = parseSheetDate(b.rows[0]?.startDate);
-          if (!da && !db) return 0;
-          if (!da) return 1;
-          if (!db) return -1;
-          return db - da;
-        });
+        const sortedJobs = sortAssignmentJobsByRelevance_(jobs, parseSheetDateLocal);
 
-        return { success: true, jobs, accountingTool, crmTool, crmDrives, hasAccountingIntegration };
+        return { success: true, schemaV: 2, jobs: sortedJobs, accountingTool, crmTool, crmDrives, hasAccountingIntegration };
       },
     });
 
@@ -3289,102 +3330,44 @@ export async function handleUpdateJobField(req, res, sheets) {
       : (targetCol === "AN" ? normalizeLikelihoodInput(value) : value);
     const safeValue = sanitizeFormulaInput(normalizedVal);
 
-    const isFormulaDateStr_ = (v) => typeof v === "string" && v.trim().startsWith("=");
-    if (["AL", "AM", "F", "G"].includes(targetCol) && targetRow && !isFormulaDateStr_(safeValue)) {
-      let existingStart = "";
-      let existingEnd = "";
-      try {
-        const dateResp = await withRetry(() =>
-          sheets.spreadsheets.values.batchGet({
-            spreadsheetId: sheetIdClean,
-            ranges: [`${tabName}!F${targetRow}:G${targetRow}`, `${tabName}!AL${targetRow}:AM${targetRow}`],
-            valueRenderOption: "UNFORMATTED_VALUE",
-          })
-        );
-        const fgRow = dateResp.data?.valueRanges?.[0]?.values?.[0] || [];
-        const alAmRow = dateResp.data?.valueRanges?.[1]?.values?.[0] || [];
-        existingStart = alAmRow[0] !== undefined && alAmRow[0] !== "" ? alAmRow[0] : (fgRow[0] ?? "");
-        existingEnd = alAmRow[1] !== undefined && alAmRow[1] !== "" ? alAmRow[1] : (fgRow[1] ?? "");
-      } catch (_) { }
-      const effStart = (targetCol === "AL" || targetCol === "F") ? safeValue : existingStart;
-      const effEnd = (targetCol === "AM" || targetCol === "G") ? safeValue : existingEnd;
-      if (!isFormulaDateStr_(effStart) && !isFormulaDateStr_(effEnd)) {
-        const dateCheck = validateDateRange(effStart, effEnd, {
-          allowNoEndDate: isNoEndDateSentinel(effEnd),
-          requireStart: false,
-          requireEnd: false,
-        });
-        if (!dateCheck.valid) {
-          return res.status(400).json({
-            success: false,
-            error: dateCheck.error || "End date cannot be earlier than start date.",
-          });
-        }
-      }
-    }
-
-    if (targetCol === "AG" || targetCol === "AH" || (targetCol === "AE" && String(safeValue || "").trim().toLowerCase().startsWith("[split]"))) {
-      const sbCtx = await resolveSupabaseSheetContext({
-        spreadsheetId: sheetIdClean,
-        clientName: req.body.clientName || "",
-      }).catch(() => null);
-      if (sbCtx?.clientId) {
-        const extLinks = await getJobExternalSheetLinks({
-          clientId: sbCtx.clientId,
-          jobUuid: jobUuid || null,
-          tabName,
-          rowNum: targetRow,
-        }).catch(() => null);
-        if (targetCol === "AG" && extLinks?.revenue) {
-          return res.status(400).json({
-            success: false,
-            error: "Revenue is synced with a Google Sheet. Update or remove the link to edit it manually.",
-          });
-        }
-        if (targetCol === "AH" && extLinks?.directCosts) {
-          return res.status(400).json({
-            success: false,
-            error: "Direct costs is synced with a Google Sheet. Update or remove the link to edit it manually.",
-          });
-        }
-        if (targetCol === "AE" && (extLinks?.revenue || extLinks?.directCosts)) {
-          return res.status(400).json({
-            success: false,
-            error: "Remove external Google Sheet links before enabling an uneven revenue split.",
-          });
-        }
-      }
-    }
-
-    if (targetCol === "AE" && String(safeValue || "").trim().toLowerCase().startsWith("[split]")) {
-      const splitAllowed = await isClientUnevenSplitEnabled_(sheets, sheetIdClean);
-      if (!splitAllowed) {
-        return res.status(400).json({
-          success: false,
-          error: "Uneven revenue splits are not enabled for this client.",
-        });
-      }
-    }
-
-    // Fast direct relational update for simple non-formula scalar job fields (Phase 7B)
     const directFieldRes = await updateJobFieldDirect({
       clientSheetId: sheetIdClean,
+      masterSheetId: req.body.masterSheetId || "",
       clientName: req.body.clientName || "",
       tabName,
       targetCol,
       targetRow,
       jobUuid,
       safeValue,
+      endClientName: endClientName || "",
+      jobName: jobName || "",
     });
     if (directFieldRes?.handled) {
+      if (!directFieldRes.success) {
+        return res.status(directFieldRes.statusCode || 400).json({
+          success: false,
+          error: directFieldRes.error || "Failed updating job field.",
+        });
+      }
       const FIELD_NAMES = {
         A: "Client",
         B: "Job Name",
         C: "Project Code",
         D: "Date Confirmed",
         E: "Lead Source",
+        F: "Start Date",
+        G: "End Date",
+        I: "Revenue",
+        K: "Direct Costs",
+        R: "Recharged Expenses",
+        AE: "Revenue Split",
+        AG: "Revenue",
+        AH: "Direct Costs",
         AI: "VAT",
+        AJ: "Type",
         AK: "Product Line",
+        AL: "Start Date",
+        AM: "End Date",
         AN: "Likelihood",
         DD: "Copied to Confirmed",
       };
@@ -3395,8 +3378,11 @@ export async function handleUpdateJobField(req, res, sheets) {
       const jobIdentifier = (resolvedEndClient && resolvedJobName)
         ? `"${resolvedEndClient} - ${resolvedJobName}"`
         : `"${resolvedJobName || resolvedEndClient || `Row ${targetRow}`}"`;
-      const valStr = directFieldRes.normalizedVal !== "" && directFieldRes.normalizedVal !== null && directFieldRes.normalizedVal !== undefined
-        ? ` to "${directFieldRes.normalizedVal}"`
+      const displayLogVal = targetCol === "AM" || targetCol === "G"
+        ? formatJobEndDateDisplay(directFieldRes.normalizedVal, "")
+        : directFieldRes.normalizedVal;
+      const valStr = displayLogVal !== "" && displayLogVal !== null && displayLogVal !== undefined
+        ? ` to "${displayLogVal}"`
         : " (cleared)";
       await invalidatePmaClientCache(sheetIdClean, req.body.masterSheetId, ["jobs", "invoices", "outgoings", "retainers", "cash"]).catch(() => { });
       waitUntil(
@@ -3417,7 +3403,46 @@ export async function handleUpdateJobField(req, res, sheets) {
           },
         }).catch(e => console.error("PMA log failed:", e))
       );
-      return res.status(200).json({ success: true, backgroundProvisioning: false, invoiceSlotUpdates: null, expenseSlotUpdates: null });
+      return res.status(200).json({
+        success: true,
+        backgroundProvisioning: Boolean(directFieldRes.backgroundProvisioning),
+        invoiceSlotUpdates: directFieldRes.invoiceSlotUpdates ?? null,
+        expenseSlotUpdates: directFieldRes.expenseSlotUpdates ?? null,
+      });
+    }
+
+    const isFormulaDateStr_Fallback = (v) => typeof v === "string" && v.trim().startsWith("=");
+    if (["AL", "AM", "F", "G"].includes(targetCol) && targetRow && !isFormulaDateStr_Fallback(safeValue)) {
+      let existingStart = "";
+      let existingEnd = "";
+      try {
+        const dateResp = await withRetry(() =>
+          sheets.spreadsheets.values.batchGet({
+            spreadsheetId: sheetIdClean,
+            ranges: [`${tabName}!F${targetRow}:G${targetRow}`, `${tabName}!AL${targetRow}:AM${targetRow}`],
+            valueRenderOption: "UNFORMATTED_VALUE",
+          })
+        );
+        const fgRow = dateResp.data?.valueRanges?.[0]?.values?.[0] || [];
+        const alAmRow = dateResp.data?.valueRanges?.[1]?.values?.[0] || [];
+        existingStart = alAmRow[0] !== undefined && alAmRow[0] !== "" ? alAmRow[0] : (fgRow[0] ?? "");
+        existingEnd = alAmRow[1] !== undefined && alAmRow[1] !== "" ? alAmRow[1] : (fgRow[1] ?? "");
+      } catch (_) { }
+      const effStart = (targetCol === "AL" || targetCol === "F") ? safeValue : existingStart;
+      const effEnd = (targetCol === "AM" || targetCol === "G") ? safeValue : existingEnd;
+      if (!isFormulaDateStr_Fallback(effStart) && !isFormulaDateStr_Fallback(effEnd)) {
+        const dateCheck = validateDateRange(effStart, effEnd, {
+          allowNoEndDate: isNoEndDateSentinel(effEnd),
+          requireStart: false,
+          requireEnd: false,
+        });
+        if (!dateCheck.valid) {
+          return res.status(400).json({
+            success: false,
+            error: dateCheck.error || "End date cannot be earlier than start date.",
+          });
+        }
+      }
     }
 
     // If Revenue (AG/I), Direct Costs (AH/K), Dates (AL/F, AM/G), or Type (AJ) change, synchronize placeholders or provision retainer rows
@@ -3775,16 +3800,43 @@ export async function handleUpdateJobFields(req, res, sheets) {
       }
     }
 
+    const isSysAdmin = Boolean(!req._liveSessionUser?.isReadOnly && (req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin"));
     const directFieldsRes = await updateJobFieldsDirect({
       clientSheetId: sheetIdClean,
+      masterSheetId: req.body.masterSheetId || "",
       clientName: req.body.clientName || "",
       tabName,
+      rowNum: targetRowNum,
       jobUuid,
       normalizedUpdates,
       hasInvoices,
-      isRetainer: Boolean(req.body.isRetainer),
+      invoices: hasInvoices ? invoices : [],
+      isRetainer: req.body.isRetainer,
+      endClientName: endClientName || "",
+      jobName: jobName || "",
+      isSysAdmin,
     });
     if (directFieldsRes?.handled) {
+      if (directFieldsRes.noOp) {
+        return res.status(200).json({
+          success: true,
+          noOp: true,
+          invoiceSlotUpdates: [],
+          expenseSlotUpdates: [],
+          trimmed: 0,
+          grown: 0,
+          trimmedRowNums: [],
+          addedChildRows: [],
+          isRetainer: Boolean(directFieldsRes.isRetainer),
+        });
+      }
+      if (!directFieldsRes.success) {
+        return res.status(directFieldsRes.statusCode || 400).json({
+          success: false,
+          ...(directFieldsRes.blocked ? { blocked: true } : {}),
+          error: directFieldsRes.error || "Failed updating job fields.",
+        });
+      }
       const resolvedClient = directFieldsRes.resolvedClient || req.body.clientName || "";
       const resolvedEndClient = directFieldsRes.effectiveClient || endClientName || "";
       const resolvedJobName = directFieldsRes.effectiveJobName || jobName || "";
@@ -3805,9 +3857,9 @@ export async function handleUpdateJobFields(req, res, sheets) {
             endClient: resolvedEndClient,
             jobName: resolvedJobName,
             clientName: resolvedClient,
-            isRetainer: false,
-            trimmed: false,
-            grown: false,
+            isRetainer: Boolean(directFieldsRes.isRetainer),
+            trimmed: directFieldsRes.trimmed ?? false,
+            grown: directFieldsRes.grown ?? false,
           },
         }).catch(e => console.error("PMA log failed:", e))
       );
@@ -3815,14 +3867,14 @@ export async function handleUpdateJobFields(req, res, sheets) {
         success: true,
         deferredSheetWrite: false,
         backgroundProvisioning: false,
-        invoiceSlotUpdates: null,
-        expenseSlotUpdates: null,
-        trimmed: false,
-        grown: false,
-        trimmedRowNums: [],
-        addedChildRows: 0,
-        shiftedExistingRows: false,
-        isRetainer: false,
+        invoiceSlotUpdates: directFieldsRes.invoiceSlotUpdates ?? null,
+        expenseSlotUpdates: directFieldsRes.expenseSlotUpdates ?? null,
+        trimmed: directFieldsRes.trimmed ?? false,
+        grown: directFieldsRes.grown ?? false,
+        trimmedRowNums: directFieldsRes.trimmedRowNums || [],
+        addedChildRows: directFieldsRes.addedChildRows ?? 0,
+        shiftedExistingRows: Boolean(directFieldsRes.shiftedExistingRows),
+        isRetainer: Boolean(directFieldsRes.isRetainer),
       });
     }
     if (jobUuid) {
@@ -3855,7 +3907,6 @@ export async function handleUpdateJobFields(req, res, sheets) {
       }
     }
 
-    const isSysAdmin = Boolean(!req._liveSessionUser?.isReadOnly && (req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin"));
     const findUpdateByCol = (cols) => normalizedUpdates.find(u => cols.includes(u._coord.colLetters));
     const typeUpdate = findUpdateByCol(["AJ"]);
     const revUpdate = findUpdateByCol(["AG", "I"]);
@@ -8128,8 +8179,13 @@ export async function handleAssignInvoiceToJob(req, res, sheets) {
       newJobName: newJobName || "",
       updateJobRevenue: Boolean(req.body.updateJobRevenue),
       newJobRevenue: req.body.newJobRevenue,
+      keepJobRevenue: Boolean(req.body.keepJobRevenue),
+      unlinkExternalRevenue: Boolean(req.body.unlinkExternalRevenue),
       updateJobRecharged: Boolean(req.body.updateJobRecharged),
       newJobRecharged: req.body.newJobRecharged,
+      explicitSlotSelection: Boolean(req.body.explicitSlotSelection),
+      keepManualPlaceholders: req.body.keepManualPlaceholders !== undefined ? Boolean(req.body.keepManualPlaceholders) : undefined,
+      allowReplaceBlankStatusRef: Boolean(req.body.allowReplaceBlankStatusRef),
       jobUuid: jobUuid || null,
       invoiceUuid: invoiceUuid || null,
     });
@@ -8190,6 +8246,7 @@ export async function handleAssignInvoiceToJob(req, res, sheets) {
         normalizedSlots: directAssignInv.normalizedSlots,
         updatedRevenue: directAssignInv.updatedRevenue,
         updatedRechargedExpenses: directAssignInv.updatedRechargedExpenses,
+        unlinkedExternalRevenue: Boolean(directAssignInv.unlinkedExternalRevenue),
       });
     }
     const slotCols = {
@@ -8730,7 +8787,7 @@ export async function handleAssignInvoiceToJob(req, res, sheets) {
     // For Variable Retainers: auto-update monthly revenue (AG) to the sum of real fee invoices
     // on this month row (unless AG holds a custom sheet formula or updateJobRevenue was already set).
     let varRetUpdatedRev = undefined;
-    if (isVariableRetainerRow(invGroup.parentRow) && effectiveRevenue === undefined) {
+    if (isVariableRetainerRow(invGroup.parentRow) && effectiveRevenue === undefined && !req.body.keepJobRevenue) {
       let realFeeTotal = 0;
       let realInvCount = 0;
       for (const rNum of invGroup.allRowNums) {
@@ -9732,6 +9789,8 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
       createNewRow: Boolean(createNewRow),
       updateJobRevenue: Boolean(req.body.updateJobRevenue),
       newJobRevenue: req.body.newJobRevenue,
+      keepJobRevenue: Boolean(req.body.keepJobRevenue),
+      unlinkExternalRevenue: Boolean(req.body.unlinkExternalRevenue),
       updateJobRecharged: Boolean(req.body.updateJobRecharged),
       newJobRecharged: req.body.newJobRecharged,
       updateClientName: Boolean(req.body.updateClientName),
@@ -9810,6 +9869,7 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
         normalizedSlots: directInvRes.normalizedSlots || [],
         updatedRevenue: directInvRes.updatedRevenue,
         updatedRechargedExpenses: directInvRes.updatedRechargedExpenses,
+        unlinkedExternalRevenue: Boolean(directInvRes.unlinkedExternalRevenue),
       });
     }
 
@@ -10220,6 +10280,7 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
       !deleteSlot &&
       !isInvPlaceholder &&
       !req.body.updateJobRevenue &&
+      !req.body.keepJobRevenue &&
       cachedAllRows &&
       (resolvedParentRowNum || actualRowNum)
     ) {
@@ -10500,6 +10561,92 @@ export async function handleCreateJobFromInvoice(req, res, sheets) {
           success: true,
           newRowNum: directCreateRes.newRowNum,
           jobUuid: directCreateRes.jobUuid,
+          backgroundProvisioning: false,
+        });
+      }
+    } else {
+      const formatSheetDatePre = (dStr) => toSheetDateFormat(dStr);
+      const rawInvRech = Math.round((parseFloat(invoice.ofWhichRechgd ?? 0) || 0) * 100) / 100;
+      const rawJobRech = Math.round((parseFloat(req.body.rechargedExpenses ?? invoice.ofWhichRechgd) || 0) * 100) / 100;
+      const parsedRevPre = (revenue !== undefined && revenue !== null && String(revenue).trim() !== "")
+        ? (parseFloat(revenue) || 0)
+        : Math.max(0, Math.round(((parseFloat(invoice.amount) || 0) - rawInvRech) * 100) / 100);
+      const directFixedCreate = await createFixedRetainerJobDirect({
+        clientSheetId: sheetIdClean,
+        masterSheetId: targetMasterId || "",
+        clientName: req.body.clientName || "",
+        client: invoice.client || "",
+        jobName: jobName || invoice.job || "",
+        projectCode: projectCode || "",
+        monthlyRevenue: parsedRevPre,
+        monthlyDirectCosts: parseFloat(directCosts) || 0,
+        rechargedExpenses: rawJobRech,
+        vat: vatYesNo || (invoice.vatAmount > 0 ? "Yes" : "No"),
+        startDate: formatSheetDatePre(startDate || invoice.sentDate),
+        endDate: (endDate && !req.body.noEndDate && !isNoEndDateSentinel(endDate))
+          ? formatSheetDatePre(endDate)
+          : NO_END_DATE_SHEET_VALUE,
+        noEndDate: Boolean(!endDate || req.body.noEndDate || isNoEndDateSentinel(endDate)),
+        invoiceSendDay: undefined,
+        initialInvoices: [
+          {
+            amount: parseFloat(invoice.amount) || 0,
+            ref: invoice.invoiceNo || "",
+            sentDate: formatSheetDatePre(invoice.sentDate),
+            daysToPay: req.body.daysToPay !== undefined ? req.body.daysToPay : invoice.daysToPay,
+            status: canonicalizeInvoiceStatus(invoice.status) || "",
+            ofWhichRechgd: rawInvRech > 0 ? rawInvRech : "",
+            costMonth: rawInvRech > 0 ? sanitizeFormulaInput(String(invoice.costMonth || "").trim()) : "",
+          },
+        ],
+        useJobCostingCols: true,
+      });
+      if (directFixedCreate?.handled) {
+        if (!directFixedCreate.success) {
+          return res.status(directFixedCreate.statusCode || 400).json({ success: false, error: directFixedCreate.error || "Failed creating retainer job from invoice" });
+        }
+        const endClient = invoice?.client || "";
+        const createdJob = jobName || invoice?.job || "Job";
+        const jobIdentifier = endClient ? `"${endClient} - ${createdJob}"` : `"${createdJob}"`;
+        const tenantClient = directFixedCreate.clientName || req.body.clientName || "";
+        if (invoice?.invoiceNo) {
+          await resolveAssignedAlertsInMemoryAndCache(sheets, {
+            acSheetId: req.body.automationCommanderSheetId,
+            clientName: tenantClient,
+            invoiceNos: [invoice.invoiceNo],
+            sessionId: req.body.sessionId || null,
+          }).catch(() => { });
+        }
+        const logPromise = logPmaActivity(sheets, {
+          automationCommanderSheetId: req.body.automationCommanderSheetId,
+          clientName: tenantClient,
+          category: "INVOICES",
+          action: "Job Created from Invoice",
+          summary: `Created new job ${jobIdentifier} from invoice #${invoice?.invoiceNo} (£${invoice?.amount || 0}) (Row ${directFixedCreate.parentRowNum})`,
+          details: {
+            jobName: createdJob,
+            endClient,
+            clientName: tenantClient,
+            invoiceNumber: invoice?.invoiceNo,
+            amount: invoice?.amount,
+            projectCode,
+            revenue,
+            row: directFixedCreate.parentRowNum,
+          },
+        }).catch(e => console.error("PMA log failed:", e));
+        if (typeof waitUntil === "function") {
+          try { waitUntil(logPromise); } catch (_) { }
+        }
+        memoryCache.del(`deleted_job_rows:${sheetIdClean}:confirmed`);
+        invalidatePmaClientCache(
+          sheetIdClean,
+          targetMasterId || directFixedCreate.masterSheetId,
+          ["jobs", "invoices", "retainers", "cash"]
+        ).catch(() => { });
+        return res.status(200).json({
+          success: true,
+          newRowNum: directFixedCreate.parentRowNum,
+          jobUuid: directFixedCreate.jobUuid || null,
           backgroundProvisioning: false,
         });
       }
@@ -10945,6 +11092,120 @@ export async function handleAddNewJob(req, res, sheets) {
           jobUuid: directNewJob.jobUuid || null,
           backgroundProvisioning: false,
           newJob: directNewJob.newJob,
+        });
+      }
+    } else if (isConfirmedRetainer && !isVarRetainerMode) {
+      const revPre = parseFloat(jobData.revenue) || 0;
+      const dcPre = parseFloat(jobData.directCosts) || 0;
+      const directFixedNew = await createFixedRetainerJobDirect({
+        clientSheetId: sheetIdClean,
+        masterSheetId: targetMasterId || "",
+        clientName: req.body.clientName || "",
+        client: jobData.client || "",
+        jobName: jobData.jobName || "",
+        projectCode: jobData.projectCode || "",
+        leadSource: jobData.leadSource || "",
+        productLine: jobData.productLine || "",
+        dateConfirmed: jobData.dateConfirmed || new Date(),
+        monthlyRevenue: revPre,
+        monthlyDirectCosts: dcPre,
+        rechargedExpenses: parseFloat(jobData.rechargedExpenses) || 0,
+        vat: jobData.vat || "Yes",
+        startDate: toSheetDateFormat(jobData.startDate),
+        endDate: (jobData.endDate && !jobData.noEndDate && !isNoEndDateSentinel(jobData.endDate))
+          ? toSheetDateFormat(jobData.endDate)
+          : NO_END_DATE_SHEET_VALUE,
+        noEndDate: Boolean(!jobData.endDate || jobData.noEndDate || isNoEndDateSentinel(jobData.endDate)),
+        invoiceSendDay: jobData.invoiceSendDay ?? null,
+        initialInvoices: Array.isArray(jobData.invoices) ? jobData.invoices : [],
+        initialExpenses: Array.isArray(jobData.directExpenses) ? jobData.directExpenses : [],
+        useJobCostingCols: true,
+      });
+      if (directFixedNew?.handled) {
+        if (!directFixedNew.success) {
+          return res.status(directFixedNew.statusCode || 400).json({ success: false, error: directFixedNew.error || "Failed creating retainer job" });
+        }
+        const endClient = jobData.client || "";
+        const createdJob = jobData.jobName || "Job";
+        const jobIdentifier = endClient ? `"${endClient} - ${createdJob}"` : `"${createdJob}"`;
+        const tenantClient = directFixedNew.clientName || req.body.clientName || "";
+        const bgNewJobLog = logPmaActivity(sheets, {
+          automationCommanderSheetId: req.body.automationCommanderSheetId,
+          clientName: tenantClient,
+          category: "JOB",
+          action: "Job Created",
+          summary: `Created new Confirmed job ${jobIdentifier} (£${revPre}) (Row ${directFixedNew.parentRowNum})`,
+          details: {
+            tabName: "Confirmed",
+            row: directFixedNew.parentRowNum,
+            client: endClient,
+            jobName: createdJob,
+            projectCode: jobData.projectCode,
+            revenue: jobData.revenue,
+            directCosts: jobData.directCosts,
+            vat: jobData.vat,
+            projectRetainer: jobData.projectRetainer,
+            productLine: jobData.productLine,
+            leadSource: jobData.leadSource,
+            startDate: jobData.startDate,
+            endDate: jobData.endDate,
+            likelihood: "100%",
+            clientName: tenantClient,
+          },
+        }).catch(e => console.error("PMA log failed:", e));
+        try { waitUntil(bgNewJobLog); } catch (_) { }
+        memoryCache.del(`deleted_job_rows:${sheetIdClean}:confirmed`);
+        invalidatePmaClientCache(
+          sheetIdClean,
+          targetMasterId || directFixedNew.masterSheetId,
+          ["jobs", "invoices", "retainers", "cash"]
+        ).catch(() => { });
+        const parentUiRow = {
+          rowNum: directFixedNew.parentRowNum,
+          isParent: true,
+          tabName: "Confirmed",
+          note: "",
+          client: sanitizeFormulaInput(jobData.client || ""),
+          jobName: sanitizeFormulaInput(jobData.jobName || ""),
+          projectCode: sanitizeFormulaInput(jobData.projectCode || ""),
+          dateConf: toSheetDateFormat(jobData.dateConfirmed || new Date()),
+          leadSrc: sanitizeFormulaInput(jobData.leadSource || ""),
+          unevenSplit: sanitizeFormulaInput(jobData.unevenSplit || jobData.splitStr || ""),
+          revenue: `£${revPre.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+          directCosts: `£${dcPre.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+          vat: sanitizeFormulaInput(jobData.vat || "Yes"),
+          projectRetainer: "Retainer",
+          prodLine: sanitizeFormulaInput(jobData.productLine || ""),
+          startDate: toSheetDateFormat(jobData.startDate),
+          endDate: (jobData.endDate && !jobData.noEndDate && !isNoEndDateSentinel(jobData.endDate))
+            ? toSheetDateFormat(jobData.endDate)
+            : NO_END_DATE_SHEET_VALUE,
+          likelihood: "100%",
+          copiedToConf: null,
+          leftToInvoice: "",
+          costsOutstanding: "",
+          invoiceSlots: [1, 2, 3].map(n => ({ slotNum: n, amount: "", ref: "", sentDate: "", daysToPay: "", status: "", highlighted: false, note: "" })),
+          expenseSlots: [1, 2, 3].map(n => ({ slotNum: n, description: "", amount: "", vat: "", date: "", daysToPay: "", status: "", transactionId: "", highlighted: false, note: "" })),
+        };
+        return res.status(200).json({
+          success: true,
+          targetRow: directFixedNew.parentRowNum,
+          targetTab: "Confirmed",
+          childRowCount: directFixedNew.childRowCount || 0,
+          jobUuid: directFixedNew.jobUuid || null,
+          backgroundProvisioning: false,
+          newJob: {
+            id: `confirmed_${directFixedNew.parentRowNum}`,
+            jobUuid: directFixedNew.jobUuid || null,
+            tabName: "Confirmed",
+            status: "Confirmed",
+            client: parentUiRow.client,
+            jobName: parentUiRow.jobName,
+            projectCode: parentUiRow.projectCode,
+            copiedToConf: null,
+            note: "",
+            rows: [parentUiRow, ...(directFixedNew.childRowsForUi || [])],
+          },
         });
       }
     }

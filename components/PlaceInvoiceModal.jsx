@@ -2,7 +2,22 @@ import React, { useState, useEffect, useMemo } from "react";
 import Spinner from "./Spinner";
 import InvoiceCostMonthControl from "./InvoiceCostMonthControl";
 import { extractSplitMonths } from "../services/splitHelper";
-import { isPlaceholderInvoice, isDraftInvoice } from "../utils/helpers";
+import { isPlaceholderInvoice, isDraftInvoice, isVariableRetainerRow, parseSheetDate, isNoEndDateSentinel } from "../utils/helpers";
+
+const parseAnyDate = (val) => {
+  if (!val) return null;
+  if (val instanceof Date) return isNaN(val.getTime()) ? null : val;
+  const parsed = parseSheetDate(val);
+  if (parsed && !isNaN(parsed.getTime())) return parsed;
+  const d = new Date(val);
+  return isNaN(d.getTime()) ? null : d;
+};
+
+const formatDateShort = (d) => {
+  if (!d || isNaN(d.getTime())) return "";
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${d.getDate()}-${months[d.getMonth()]}-${d.getFullYear()}`;
+};
 
 const parseMoney = (v) => {
   const n = parseFloat(String(v ?? "").replace(/[£$€,\s]/g, ""));
@@ -70,8 +85,9 @@ export default function PlaceInvoiceModal({
     (slot._isBlankStatusRef || isPlaceholderInvoice(slot.ref, slot.status))
   );
 
-  const { currentRealInvoiced, otherNonAutoRechgd } = useMemo(() => {
+  const { currentRealInvoiced, currentRealFeeInvoiced, otherNonAutoRechgd } = useMemo(() => {
     let realInv = 0;
+    let realFee = 0;
     let otherRech = 0;
     const rows = Array.isArray(job?.rows) ? job.rows : [];
     for (const r of rows) {
@@ -90,6 +106,7 @@ export default function PlaceInvoiceModal({
         const rech = parseMoney(sl.ofWhichRechgd);
         if (refStr && !isPlaceholderInvoice(refStr, sl.status) && !isDraftInvoice(refStr, sl.status)) {
           realInv += amt;
+          realFee += Math.max(0, amt - rech);
         }
         const isAuto = refStr.toUpperCase().startsWith("PLACE-INV-");
         if (!isAuto && (refStr || Math.abs(amt) >= 0.005 || Math.abs(rech) >= 0.005)) {
@@ -99,6 +116,7 @@ export default function PlaceInvoiceModal({
     }
     return {
       currentRealInvoiced: round2(realInv),
+      currentRealFeeInvoiced: round2(realFee),
       otherNonAutoRechgd: round2(otherRech),
     };
   }, [job, isMulti, isReplacingManualChosenSlot, createNewRow, targetRowNum, targetSlotNum]);
@@ -129,10 +147,89 @@ export default function PlaceInvoiceModal({
   const invoiceClientName = String(mismatchInv?.client || invoiceList[0]?.client || "").trim();
   const hasClientMismatch = Boolean(mismatchInv);
 
+  const isVarRetainer = useMemo(() => {
+    const parentRow = job?.rows?.[0] || null;
+    return Boolean(
+      job?.isVariableRetainer ||
+      parentRow?.isVariableRetainer ||
+      isVariableRetainerRow(parentRow || job)
+    );
+  }, [job]);
+
+  const extRevLink = job?.externalSheetLinks?.revenue || job?.rows?.[0]?.externalSheetLinks?.revenue || null;
+  const hasExtRevLink = Boolean(extRevLink?.spreadsheetId);
+
+  const dateMismatch = useMemo(() => {
+    const rawStart = job?.rows?.[0]?.startDate || job?.startDate || "";
+    const rawEnd = job?.rows?.[0]?.endDate || job?.endDate || "";
+    const jobStart = parseAnyDate(rawStart);
+    const jobEnd = isNoEndDateSentinel(rawEnd) ? null : parseAnyDate(rawEnd);
+    if (!jobStart && !jobEnd) return null;
+
+    const isSingleMonthWindow = Boolean(
+      isVarRetainer ||
+      (jobStart && jobEnd && jobStart.getFullYear() === jobEnd.getFullYear() && jobStart.getMonth() === jobEnd.getMonth())
+    );
+
+    let worst = null;
+    for (const inv of invoiceList) {
+      const invDate = parseAnyDate(inv?.sentDate);
+      if (!invDate) continue;
+      if (isSingleMonthWindow && jobStart) {
+        const monthDiff = (invDate.getFullYear() - jobStart.getFullYear()) * 12 + (invDate.getMonth() - jobStart.getMonth());
+        const absMonths = Math.abs(monthDiff);
+        if (absMonths >= 2) {
+          const diffYear = invDate.getFullYear() !== jobStart.getFullYear();
+          const requireAck = absMonths >= 3 || diffYear;
+          const candidate = {
+            invNo: inv?.invoiceNo || "",
+            invDateStr: formatDateShort(invDate),
+            jobWindowStr: rawEnd ? `${rawStart} to ${rawEnd}` : rawStart,
+            absMonths,
+            diffYear,
+            requireAck,
+            message: `Invoice #${inv?.invoiceNo || "N/A"} is dated ${formatDateShort(invDate)}, which is ${absMonths} month${absMonths === 1 ? "" : "s"} ${monthDiff > 0 ? "after" : "before"} this retainer month (${rawStart}${rawEnd ? ` to ${rawEnd}` : ""}).`,
+          };
+          if (!worst || candidate.absMonths > worst.absMonths) worst = candidate;
+        }
+      } else {
+        const msPerDay = 86400000;
+        if (jobStart && invDate.getTime() < jobStart.getTime() - 60 * msPerDay) {
+          const daysBefore = Math.round((jobStart.getTime() - invDate.getTime()) / msPerDay);
+          const requireAck = daysBefore > 90;
+          const candidate = {
+            invNo: inv?.invoiceNo || "",
+            invDateStr: formatDateShort(invDate),
+            jobWindowStr: rawEnd ? `${rawStart} to ${rawEnd}` : rawStart,
+            absMonths: Math.max(2, Math.round(daysBefore / 30)),
+            requireAck,
+            message: `Invoice #${inv?.invoiceNo || "N/A"} is dated ${formatDateShort(invDate)}, which is ${daysBefore} days before the job start date (${rawStart}).`,
+          };
+          if (!worst || candidate.absMonths > worst.absMonths) worst = candidate;
+        } else if (jobEnd && invDate.getTime() > jobEnd.getTime() + 90 * msPerDay) {
+          const daysAfter = Math.round((invDate.getTime() - jobEnd.getTime()) / msPerDay);
+          const requireAck = daysAfter > 120;
+          const candidate = {
+            invNo: inv?.invoiceNo || "",
+            invDateStr: formatDateShort(invDate),
+            jobWindowStr: rawStart ? `${rawStart} to ${rawEnd}` : rawEnd,
+            absMonths: Math.max(3, Math.round(daysAfter / 30)),
+            requireAck,
+            message: `Invoice #${inv?.invoiceNo || "N/A"} is dated ${formatDateShort(invDate)}, which is ${daysAfter} days after the job end date (${rawEnd}).`,
+          };
+          if (!worst || candidate.absMonths > worst.absMonths) worst = candidate;
+        }
+      }
+    }
+    return worst;
+  }, [invoiceList, job, isVarRetainer]);
+
   const [perInvoiceRech, setPerInvoiceRech] = useState(() => ({}));
   const [excessChoice, setExcessChoice] = useState("increase_revenue");
   const [rechargedUpdateMode, setRechargedUpdateMode] = useState("increase_recharged");
   const [remainingExcessChoice, setRemainingExcessChoice] = useState("increase_revenue");
+  const [varRetRevenueChoice, setVarRetRevenueChoice] = useState("update_to_invoiced");
+  const [confirmDateMismatch, setConfirmDateMismatch] = useState(false);
   const [updateClientName, setUpdateClientName] = useState(hasClientMismatch);
   const [updateJobName, setUpdateJobName] = useState(false);
   const [newJobName, setNewJobName] = useState(String(job?.jobName || ""));
@@ -178,6 +275,8 @@ export default function PlaceInvoiceModal({
     setExcessChoice("increase_revenue");
     setRechargedUpdateMode("increase_recharged");
     setRemainingExcessChoice("increase_revenue");
+    setVarRetRevenueChoice("update_to_invoiced");
+    setConfirmDateMismatch(false);
     setUpdateClientName(hasClientMismatch);
     setUpdateJobName(false);
     setNewJobName(String(invoiceList[0]?.job || job?.jobName || ""));
@@ -247,9 +346,20 @@ export default function PlaceInvoiceModal({
       : jobRecharged;
   const effectiveBillable = round2(effectiveJobFee + effectiveJobRecharged);
 
+  const incomingFeeTotal = Math.max(0, round2(invoiceAmount - ofWhichNum));
+  const projectedFeeTotal = round2(currentRealFeeInvoiced + incomingFeeTotal);
+  const showVarRetRevenuePrompt = Boolean(
+    isVarRetainer &&
+    projectedFeeTotal > 0.005 &&
+    Math.abs(projectedFeeTotal - effectiveJobFee) > 0.01
+  );
+  const varRetFeeDelta = round2(projectedFeeTotal - effectiveJobFee);
+
   const hasInitialExcessWithoutRecharged =
+    !showVarRetRevenuePrompt &&
     ofWhichNum <= 0.005 && jobBillable > 0 && projectedTotalInvoiced > jobBillable + 0.01;
   const hasRemainingExcessWithRecharged =
+    !showVarRetRevenuePrompt &&
     ofWhichNum > 0.005 && jobBillable > 0 && projectedTotalInvoiced > effectiveBillable + 0.01;
   const remainingExcessAmt = Math.max(0, round2(projectedTotalInvoiced - effectiveBillable));
   const newFeeAfterRemainingExcess = round2(effectiveJobFee + remainingExcessAmt);
@@ -318,6 +428,11 @@ export default function PlaceInvoiceModal({
       }
     }
 
+    if (dateMismatch?.requireAck && !confirmDateMismatch) {
+      setValidationError("Please confirm that you want to place this invoice despite the date mismatch.");
+      return;
+    }
+
     if (allowJobNameEdit && updateJobName && !String(newJobName || "").trim()) {
       setValidationError("Please enter a job name or untick the option to update it.");
       return;
@@ -327,18 +442,28 @@ export default function PlaceInvoiceModal({
     let newJobRecharged = undefined;
     let updateJobRevenue = false;
     let newJobRevenue = undefined;
+    let keepJobRevenue = false;
+    let unlinkExternalRevenue = false;
 
-    if (ofWhichNum <= 0.005) {
+    if (ofWhichNum > 0.005 && rechargedNeedsIncrease && rechargedUpdateMode !== "keep_recharged") {
+      updateJobRecharged = true;
+      newJobRecharged = totalNonAutoRechgd;
+    }
+
+    if (showVarRetRevenuePrompt) {
+      if (varRetRevenueChoice === "update_to_invoiced") {
+        updateJobRevenue = true;
+        newJobRevenue = round2(projectedFeeTotal + effectiveJobRecharged);
+        unlinkExternalRevenue = hasExtRevLink;
+      } else if (varRetRevenueChoice === "keep_unchanged") {
+        keepJobRevenue = true;
+      }
+    } else if (ofWhichNum <= 0.005) {
       if (hasInitialExcessWithoutRecharged && excessChoice === "increase_revenue") {
         updateJobRevenue = true;
         newJobRevenue = projectedTotalInvoiced;
       }
     } else {
-      if (rechargedNeedsIncrease && rechargedUpdateMode !== "keep_recharged") {
-        updateJobRecharged = true;
-        newJobRecharged = totalNonAutoRechgd;
-      }
-
       let targetFee = jobFeeRevenue;
       let feeChanged = false;
       if (hasRemainingExcessWithRecharged && remainingExcessChoice === "increase_revenue") {
@@ -376,6 +501,8 @@ export default function PlaceInvoiceModal({
       newJobRecharged,
       updateJobRevenue,
       newJobRevenue,
+      keepJobRevenue,
+      unlinkExternalRevenue,
       updateClientName: Boolean(hasClientMismatch && updateClientName),
       newClientName: hasClientMismatch && updateClientName ? invoiceClientName : undefined,
       updateJobName: Boolean(allowJobNameEdit && updateJobName && String(newJobName || "").trim()),
@@ -787,6 +914,32 @@ export default function PlaceInvoiceModal({
           </div>
         </div>
 
+        {/* Date mismatch warning */}
+        {dateMismatch && (
+          <div style={{ background: "#fffbeb", border: "1px solid #f59e0b", borderRadius: "8px", padding: "11px 14px", marginBottom: "14px", fontSize: "12.5px", color: "#92400e" }}>
+            <div style={{ fontWeight: "700", marginBottom: "4px", color: "#78350f" }}>
+              Date mismatch warning
+            </div>
+            <div style={{ lineHeight: 1.45 }}>
+              {dateMismatch.message} Please double-check you are placing this invoice on the intended {isVarRetainer ? "retainer month" : "job"}.
+            </div>
+            {dateMismatch.requireAck && (
+              <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", marginTop: "8px", paddingTop: "8px", borderTop: "1px solid #fde68a", cursor: "pointer", fontWeight: "600", color: "#78350f" }}>
+                <input
+                  type="checkbox"
+                  checked={confirmDateMismatch}
+                  onChange={(e) => {
+                    setConfirmDateMismatch(e.target.checked);
+                    setValidationError("");
+                  }}
+                  style={{ marginTop: "2px", accentColor: "#d97706", cursor: "pointer" }}
+                />
+                <span>I have checked the target job dates and want to place this invoice anyway</span>
+              </label>
+            )}
+          </div>
+        )}
+
         {/* Client / job name mismatch */}
         {hasClientMismatch && (
           <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "8px", padding: "10px 12px", marginBottom: "14px", fontSize: "12.5px", color: "#1e3a8a" }}>
@@ -845,6 +998,79 @@ export default function PlaceInvoiceModal({
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: "10px", marginBottom: "14px", maxHeight: "340px", overflowY: "auto", paddingRight: "2px" }}>
             {invoiceList.map((inv, idx) => renderInvoiceRechargedSection(inv, idx, true))}
+          </div>
+        )}
+
+        {/* Variable retainer revenue update alert */}
+        {showVarRetRevenuePrompt && (
+          <div style={{ background: hasExtRevLink ? "#fffbeb" : "#eff6ff", border: `1px solid ${hasExtRevLink ? "#fcd34d" : "#bfdbfe"}`, borderRadius: "8px", padding: "12px 14px", marginBottom: "14px", fontSize: "12.5px" }}>
+            <div style={{ fontWeight: "700", color: hasExtRevLink ? "#92400e" : "#1e3a8a", marginBottom: "6px" }}>
+              Update variable retainer revenue?
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "3px", color: "#475569" }}>
+              <span>Current month revenue:</span>
+              <strong style={{ color: "#0f172a" }}>{fmtGBP(effectiveJobFee)}</strong>
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "8px", color: hasExtRevLink ? "#b45309" : "#1d4ed8" }}>
+              <span>Invoiced fee total:</span>
+              <strong>
+                {fmtGBP(projectedFeeTotal)} ({varRetFeeDelta >= 0 ? `+${fmtGBP(varRetFeeDelta)}` : fmtGBP(varRetFeeDelta)})
+              </strong>
+            </div>
+
+            {hasExtRevLink && (
+              <div style={{ marginBottom: "10px", padding: "7px 10px", borderRadius: "6px", background: "#fef3c7", border: "1px solid #fde68a", color: "#92400e", fontSize: "12px", lineHeight: 1.45 }}>
+                {isAdmin
+                  ? `This month's revenue is currently synced from an external Google Sheet${extRevLink?.sheetName && extRevLink?.cellRef ? ` (${extRevLink.sheetName}!${extRevLink.cellRef})` : ""}.`
+                  : "This month's revenue is currently synced from a linked external data source."}{" "}
+                Updating revenue to the invoiced amount will unlink the external revenue sync for this month so it is not overwritten later.
+              </div>
+            )}
+
+            <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+              <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", cursor: "pointer", color: "#0f172a" }}>
+                <input
+                  type="radio"
+                  name="place_inv_var_ret_rev"
+                  checked={varRetRevenueChoice === "update_to_invoiced"}
+                  onChange={() => setVarRetRevenueChoice("update_to_invoiced")}
+                  style={{ marginTop: "2px", accentColor: "#2563eb" }}
+                />
+                <span>
+                  Update month revenue from {fmtGBP(effectiveJobFee)} to <strong>{fmtGBP(projectedFeeTotal)}</strong>
+                  {hasExtRevLink ? " and unlink external revenue sync" : ""}
+                </span>
+              </label>
+
+              {!isMulti && ofWhichNum <= 0.005 && initialExcessOverBillable > 0.01 && initialExcessOverBillable <= invoiceAmount + 0.01 && (
+                <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", cursor: "pointer", color: "#0f172a" }}>
+                  <input
+                    type="radio"
+                    name="place_inv_var_ret_rev"
+                    checked={false}
+                    onChange={handleSelectTreatExcessAsRecharged}
+                    style={{ marginTop: "2px", accentColor: "#2563eb" }}
+                  />
+                  <span>
+                    Treat <strong>{fmtGBP(initialExcessOverBillable)}</strong> excess as recharged expenses
+                  </span>
+                </label>
+              )}
+
+              <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", cursor: "pointer", color: "#475569" }}>
+                <input
+                  type="radio"
+                  name="place_inv_var_ret_rev"
+                  checked={varRetRevenueChoice === "keep_unchanged"}
+                  onChange={() => setVarRetRevenueChoice("keep_unchanged")}
+                  style={{ marginTop: "2px", accentColor: "#2563eb" }}
+                />
+                <span>
+                  Keep month revenue as {fmtGBP(effectiveJobFee)}
+                  {hasExtRevLink ? " (keeps external sync active)" : ""}
+                </span>
+              </label>
+            </div>
           </div>
         )}
 
@@ -1025,7 +1251,7 @@ export default function PlaceInvoiceModal({
           <button
             type="button"
             onClick={handleConfirmClick}
-            disabled={isSaving}
+            disabled={isSaving || (Boolean(dateMismatch?.requireAck) && !confirmDateMismatch)}
             style={{
               padding: "8px 18px",
               borderRadius: "6px",
@@ -1034,8 +1260,8 @@ export default function PlaceInvoiceModal({
               color: "#ffffff",
               fontSize: "13px",
               fontWeight: "600",
-              cursor: isSaving ? "default" : "pointer",
-              opacity: isSaving ? 0.7 : 1,
+              cursor: (isSaving || (Boolean(dateMismatch?.requireAck) && !confirmDateMismatch)) ? "not-allowed" : "pointer",
+              opacity: (isSaving || (Boolean(dateMismatch?.requireAck) && !confirmDateMismatch)) ? 0.6 : 1,
               display: "inline-flex",
               alignItems: "center",
               gap: "6px",

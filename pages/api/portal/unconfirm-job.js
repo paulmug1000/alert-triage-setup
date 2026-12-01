@@ -22,6 +22,7 @@ import {
 import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import { resolveAuthoritativeJobAnchor, getClientRelationalJobsLookup, getRecentReconciledJobUuid } from "../../../services/relationalJobsService.js";
 import { relinkNotesForJobChange } from "../../../services/pulseNotesService.js";
+import { unconfirmPortalJobDirect } from "../../../services/relationalPortalJobsService.js";
 import { buildJobNoteKey, buildJobNoteLabel } from "../../../utils/pulseNotesKeys.js";
 
 function colToLetter(colIndex) {
@@ -77,6 +78,50 @@ export default async function handler(req, res) {
     const verifiedClientName = auth.clientName;
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
     if (!liveGate.allowed) return;
+
+    const directUnconfRes = await unconfirmPortalJobDirect({
+      clientSheetId,
+      clientName: verifiedClientName || clientName || "",
+      confirmedRow: !isNaN(parsedCRow) && parsedCRow >= 2 ? parsedCRow : null,
+      jobUuid: jobUuid || null,
+      likelihood: req.body?.likelihood,
+    });
+    if (directUnconfRes?.handled) {
+      if (!directUnconfRes.success) {
+        const rawErr = directUnconfRes.error || "Failed to unconfirm job";
+        return res.status(directUnconfRes.statusCode || 400).json({
+          success: false,
+          error: sessionUser?.isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
+        });
+      }
+      didFlushImmediate = true;
+      await invalidatePmaClientCache(
+        clientSheetId,
+        directUnconfRes.masterSheetId || null,
+        ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+      ).catch(() => { });
+      logPulseActivity(sheets, {
+        clientName: directUnconfRes.clientName || verifiedClientName || clientName || directUnconfRes.parentClient || "Client",
+        category: "JOB",
+        action: "JOB_UNCONFIRMED",
+        summary: `Unconfirmed job: "${directUnconfRes.parentJobName || "Job"}" (Confirmed row ${directUnconfRes.confirmedRow} → Pipeline row ${directUnconfRes.pipelineRow})`,
+        details: {
+          jobName: directUnconfRes.parentJobName,
+          client: directUnconfRes.parentClient,
+          confirmedRow: directUnconfRes.confirmedRow,
+          pipelineRow: directUnconfRes.pipelineRow,
+          childRowsCount: (directUnconfRes.childRows || []).length,
+        },
+        user: sessionUser.name || sessionUser.email,
+      }).catch((logErr) => console.warn("⚠️ Failed to log unconfirm-job activity:", logErr.message));
+      return res.status(200).json({
+        success: true,
+        pipelineRow: directUnconfRes.pipelineRow,
+        ...(directUnconfRes.pipelineJobUuid ? { pipelineJobUuid: directUnconfRes.pipelineJobUuid } : {}),
+        childRows: directUnconfRes.childRows || [],
+        message: directUnconfRes.message || "Successfully moved job to pipeline",
+      });
+    }
 
     const [relationalAnchor, metaResp] = await Promise.all([
       resolveAuthoritativeJobAnchor({

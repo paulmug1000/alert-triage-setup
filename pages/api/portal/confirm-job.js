@@ -27,6 +27,7 @@ import { resolveMasterSheetIdForClient_ } from "../../../services/workspaces.js"
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
 import { resolveAuthoritativeJobAnchor, getClientRelationalJobsLookup, getRecentReconciledJobUuid } from "../../../services/relationalJobsService.js";
 import { relinkNotesForJobChange } from "../../../services/pulseNotesService.js";
+import { confirmPortalJobDirect } from "../../../services/relationalPortalJobsService.js";
 import { buildJobNoteKey, buildJobNoteLabel } from "../../../utils/pulseNotesKeys.js";
 
 function colToLetter(colIndex) {
@@ -82,6 +83,54 @@ export default async function handler(req, res) {
     const verifiedClientName = auth.clientName;
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
     if (!liveGate.allowed) return;
+
+    const directConfRes = await confirmPortalJobDirect({
+      clientSheetId,
+      clientName: verifiedClientName || clientName || "",
+      pipelineRow: !isNaN(parsedPRow) && parsedPRow >= 2 ? parsedPRow : null,
+      jobUuid: jobUuid || null,
+      isAdmin: Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")),
+    });
+    if (directConfRes?.handled) {
+      if (!directConfRes.success) {
+        const rawErr = directConfRes.error || "Failed to confirm job";
+        return res.status(directConfRes.statusCode || 400).json({
+          success: false,
+          error: sessionUser?.isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
+        });
+      }
+      didFlushImmediate = true;
+      await invalidatePmaClientCache(
+        clientSheetId,
+        directConfRes.masterSheetId || null,
+        ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+      ).catch(() => { });
+      if (!directConfRes.isVariableRetainer) {
+        logPulseActivity(sheets, {
+          clientName: directConfRes.clientName || verifiedClientName || clientName || directConfRes.parentClient || "Client",
+          category: "JOB",
+          action: "JOB_CONFIRMED",
+          summary: `Confirmed job: "${directConfRes.parentJobName || "Job"}" (Pipeline row ${directConfRes.pipelineRow} → Confirmed row ${directConfRes.confirmedRow})`,
+          details: {
+            jobName: directConfRes.parentJobName,
+            client: directConfRes.parentClient,
+            pipelineRow: directConfRes.pipelineRow,
+            confirmedRow: directConfRes.confirmedRow,
+            childRowsCount: (directConfRes.childRows || []).length,
+          },
+          user: sessionUser.name || sessionUser.email,
+        }).catch((logErr) => console.warn("⚠️ Failed to log confirm-job activity:", logErr.message));
+      }
+      return res.status(200).json({
+        success: true,
+        confirmedRow: directConfRes.confirmedRow,
+        ...(directConfRes.confirmedJobUuid ? { confirmedJobUuid: directConfRes.confirmedJobUuid } : {}),
+        childRows: directConfRes.childRows || [],
+        ...(directConfRes.isVariableRetainer ? { isVariableRetainer: true } : {}),
+        backgroundProvisioning: false,
+        message: directConfRes.message || "Successfully confirmed job",
+      });
+    }
 
     const [relationalAnchor, metaResp] = await Promise.all([
       resolveAuthoritativeJobAnchor({

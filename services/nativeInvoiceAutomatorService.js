@@ -4817,9 +4817,25 @@ export function detectCollapsedConfirmedInvoiceFormulas_(confirmedTab, opts = {}
     const agForm = String(fGrid[r]?.[32] ?? "").trim();
     const agVal = vGrid[r]?.[32];
     const hasIdentity = String(vGrid[r]?.[0] ?? "").trim() !== "" || String(vGrid[r]?.[1] ?? "").trim() !== "";
+    const isExpectedBlankJobCostingAg = (() => {
+      if (!agForm.startsWith("=") || isSheetErrorToken_(agVal)) return false;
+      const rowNum1 = r + 1;
+      const ifZeroMatch = /^=\s*IF\s*\(\s*\$?I\$?(\d+)\s*=\s*(?:0|""|'')\s*,\s*""\s*,/i.exec(agForm);
+      const directIMatch = /^=\s*\$?I\$?(\d+)\s*$/i.exec(agForm);
+      const refRow = ifZeroMatch ? Number(ifZeroMatch[1]) : directIMatch ? Number(directIMatch[1]) : 0;
+      if (refRow !== rowNum1) return false;
+      const colIVal = vGrid[r]?.[8];
+      if (isSheetErrorToken_(colIVal)) return false;
+      if (colIVal === "" || colIVal === null || colIVal === undefined) return true;
+      const colINum = parseMoneyLocal(colIVal);
+      return Number.isFinite(colINum) && Math.abs(colINum) <= 0.01;
+    })();
     if (
       hasIdentity &&
-      (isSheetErrorToken_(agVal) || (agForm.startsWith("=") && (agVal === "" || agVal === null || agVal === undefined)))
+      (isSheetErrorToken_(agVal) ||
+        (agForm.startsWith("=") &&
+          (agVal === "" || agVal === null || agVal === undefined) &&
+          !isExpectedBlankJobCostingAg))
     ) {
       sampleRows.push(r + 1);
       continue;

@@ -1381,4 +1381,236 @@ test("Stage 1 DeepInvestigator & Watchdog Guards: moveAccountingItemToJob Outgoi
     497,
     "Compact template error multiplicity matches expanded 500-row count (rows 3..499)"
   );
+
+  // 5. Tightened watchdog detectors:
+  //    (a) multi-row fixed retainer parent with blank AP and populated child AP is NOT flagged
+  //    (b) >1,000 multi-entity layout rows with <=1,000 jobs and <200 orphans is NOT flagged as bloat
+  //    (c) non-core legacy tabs (DataForReport/Report/Monthly/Welcome) go to legacyFormulaErrorClients, not criticalErrorClients
+  //    (d) fail-closed DB error guard throws instead of writing clientsEvaluated: 0
+  const okClientId = makeSyntheticUuid(6210);
+  const okClientName = "Client Watchdog Clean Retainer";
+  const multiEntityLayout = [
+    ...Array.from({ length: 100 }, (_, i) => ({
+      id: makeSyntheticUuid(71000 + i),
+      client_id: okClientId,
+      tab_name: "Confirmed",
+      entity_type: "job",
+      entity_id: makeSyntheticUuid(72000 + i),
+      sheet_row_num: i + 3,
+    })),
+    ...Array.from({ length: 600 }, (_, i) => ({
+      id: makeSyntheticUuid(73000 + i),
+      client_id: okClientId,
+      tab_name: "Confirmed",
+      entity_type: "job_invoice",
+      entity_id: makeSyntheticUuid(74000 + i),
+      sheet_row_num: 3,
+    })),
+    ...Array.from({ length: 500 }, (_, i) => ({
+      id: makeSyntheticUuid(75000 + i),
+      client_id: okClientId,
+      tab_name: "Confirmed",
+      entity_type: "retainer_period",
+      entity_id: makeSyntheticUuid(76000 + i),
+      sheet_row_num: 4,
+    })),
+  ];
+  const okJobs = Array.from({ length: 100 }, (_, i) => ({
+    id: makeSyntheticUuid(72000 + i),
+    client_id: okClientId,
+    client_name: okClientName,
+    tab_type: "confirmed",
+    retainer_series_id: i === 0 ? makeSyntheticUuid(77001) : null,
+    sheet_row_num: i === 0 ? 3 : i + 10,
+    sheet_child_row_count: i === 0 ? 2 : 0,
+    customer_name: `Client ${i}`,
+    job_name: `Job ${i}`,
+    revenue: 1300,
+    direct_costs: 0,
+    recharged_expenses: 0,
+  }));
+  const fixedRetParent = new Array(45).fill("");
+  fixedRetParent[0] = "Client 0";
+  fixedRetParent[1] = "Retainer 0";
+  fixedRetParent[32] = 1300; // AG fee on parent
+  fixedRetParent[41] = "";   // AP intentionally blank on multi-row parent
+  const fixedRetChild = new Array(45).fill("");
+  fixedRetChild[0] = "Client 0";
+  fixedRetChild[1] = "Retainer 0";
+  fixedRetChild[41] = 1300; // AP sits on child row
+  const invoicedRetRow = new Array(48).fill("");
+  invoicedRetRow[0] = "Client 1";
+  invoicedRetRow[1] = "Retainer 1";
+  invoicedRetRow[32] = 3246;
+  invoicedRetRow[41] = 3246;
+  invoicedRetRow[42] = "9586"; // AQ invoice 1 no
+  invoicedRetRow[45] = "Sent"; // AT invoice 1 status
+  const okConfVals = [
+    new Array(48).fill(""),
+    new Array(48).fill(""),
+    fixedRetParent,
+    fixedRetChild,
+    fixedRetChild,
+    invoicedRetRow,
+  ];
+  const okConfForms = [
+    new Array(48).fill(""),
+    new Array(48).fill(""),
+    new Array(48).fill(""),
+    new Array(48).fill(""),
+    new Array(48).fill(""),
+    new Array(48).fill(""),
+  ];
+  okJobs[1] = {
+    ...okJobs[1],
+    retainer_series_id: makeSyntheticUuid(77002),
+    sheet_row_num: 6,
+    sheet_child_row_count: 0,
+    revenue: 3246,
+  };
+
+  const orphanBloatId = makeSyntheticUuid(6211);
+  const orphanBloatName = "Client Watchdog Orphan Layout";
+  const orphanLayout = Array.from({ length: 250 }, (_, i) => ({
+    id: makeSyntheticUuid(78000 + i),
+    client_id: orphanBloatId,
+    tab_name: "Confirmed",
+    entity_type: "job",
+    entity_id: makeSyntheticUuid(79000 + i), // missing from pulse_jobs
+    sheet_row_num: i + 3,
+  }));
+
+  const { supabase: tightSb } = resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        makeClientRowRecord({
+          clientId: okClientId,
+          clientName: okClientName,
+          clientSheetId: "sheet-ok-client",
+          masterSheetId: "sheet-ok-master",
+        }),
+        makeClientRowRecord({
+          clientId: orphanBloatId,
+          clientName: orphanBloatName,
+          clientSheetId: "sheet-orph-client",
+          masterSheetId: "sheet-orph-master",
+        }),
+      ],
+      client_setup_state: [
+        { client_name: okClientName, setup_status: "live" },
+        { client_name: orphanBloatName, setup_status: "live" },
+      ],
+      pulse_jobs: okJobs,
+      pulse_sheet_bridge_layout_map: [...multiEntityLayout, ...orphanLayout],
+      pulse_client_tab_blueprints: [
+        {
+          client_id: okClientId,
+          client_name: okClientName,
+          tab_name: "Confirmed",
+          row_count: 6,
+          col_count: 48,
+          base_values_grid: okConfVals,
+          formulas_blueprint: okConfForms,
+          notes_meta: { __confirmedApFormulaRows: { "6": true } },
+        },
+        {
+          client_id: okClientId,
+          client_name: okClientName,
+          tab_name: "DataForReport",
+          row_count: 2,
+          col_count: 2,
+          base_values_grid: [["#REF!", ""]],
+          formulas_blueprint: [["", ""]],
+          notes_meta: {},
+        },
+        {
+          client_id: okClientId,
+          client_name: okClientName,
+          tab_name: "Report",
+          row_count: 2,
+          col_count: 2,
+          base_values_grid: [["#REF!", ""]],
+          formulas_blueprint: [["", ""]],
+          notes_meta: {},
+        },
+        {
+          client_id: okClientId,
+          client_name: okClientName,
+          tab_name: "Monthly",
+          row_count: 1,
+          col_count: 13,
+          base_values_grid: [[...new Array(12).fill(""), "#REF! (Reference does not exist.)"]],
+          formulas_blueprint: [[...new Array(13).fill("")]],
+          notes_meta: {},
+        },
+        {
+          client_id: okClientId,
+          client_name: okClientName,
+          tab_name: "Welcome",
+          row_count: 3,
+          col_count: 2,
+          base_values_grid: [[""], [""], ["", "#REF!"]],
+          formulas_blueprint: [[""], [""], ["", ""]],
+          notes_meta: {},
+        },
+      ],
+      system_config: [],
+      pulse_execution_logs: [],
+      parity_check_runs: [],
+      pulse_audit_logs: [],
+    },
+  });
+  invalidateSystemHealthCache();
+  const tightTelemetry = await collectAndPersistSystemIntegrityTelemetry({ sb: tightSb });
+  assert.equal(
+    tightTelemetry.wipedFormulaIssues.some((w) => w.kind === "confirmed_ap_formula_regression"),
+    false,
+    "Multi-row fixed retainer parent with child AP is NOT flagged as confirmed_ap_formula_regression"
+  );
+  assert.equal(
+    tightTelemetry.bloatedClients.some((b) => b.clientName === okClientName),
+    false,
+    "Healthy 1,200-entry multi-entity layout map (100 jobs, 0 orphans) is NOT flagged as pulse_jobs_bloat"
+  );
+  assert.equal(
+    tightTelemetry.bloatedClients.some((b) => b.clientName === orphanBloatName && b.orphanJobLayout === 250),
+    true,
+    "Orphaned job layout rows (>=200) ARE still flagged in bloatedClients"
+  );
+  assert.equal(
+    tightTelemetry.criticalErrorClients.length,
+    0,
+    "Non-core legacy tabs (DataForReport/Report/Monthly/Welcome) do NOT populate criticalErrorClients"
+  );
+  assert.equal(
+    tightTelemetry.legacyFormulaErrorClients?.find((e) => e.clientName === okClientName)?.criticalCount,
+    4,
+    "Non-core legacy tab errors are tracked cleanly in legacyFormulaErrorClients"
+  );
+
+  const tightSummary = await getSystemHealthSummary({ bypassCache: true });
+  const tightIds = new Set(tightSummary.issues.map((i) => i.id));
+  assert.equal(tightIds.has("critical_formula_errors"), false, "Legacy-tab errors do NOT fire critical_formula_errors issue");
+  assert.equal(tightIds.has("wiped_formulas_and_hydration"), false);
+
+  // Fail-closed DB error guard does not overwrite cached integrity telemetry with clientsEvaluated: 0
+  const failingSb = {
+    from(table) {
+      if (table === "clients") {
+        return {
+          select: async () => ({ data: null, error: { message: "521 Cloudflare" } }),
+        };
+      }
+      if (table === "client_setup_state") {
+        return {
+          select: async () => ({ data: [], error: null }),
+        };
+      }
+      throw new Error(`Unexpected write to ${table} on failed query`);
+    },
+  };
+  await assert.rejects(
+    () => collectAndPersistSystemIntegrityTelemetry({ sb: failingSb }),
+    /clients query failed: 521 Cloudflare/
+  );
 });

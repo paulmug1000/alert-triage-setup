@@ -4404,7 +4404,7 @@ export async function updateVariableRetainerBaseDirect({
       if (!hasRealInv && !m.vrMeta?.overrideRev && !revFormula.startsWith("=")) {
         const revColKey = isJobCosting ? "8" : "32";
         jobUpdates.revenue = newBaseRev;
-        if (isJobCosting) jobUpdates.jc_fixed_price = newBaseRev;
+        if (isJobCosting) jobUpdates.jc_job_revenue = newBaseRev;
         jobUpdates.raw_scalars[revColKey] = String(newBaseRev);
 
         const s1Ref = String(m.row[42] ?? "").trim();
@@ -4506,7 +4506,7 @@ export async function updateVariableRetainerBaseDirect({
 
     if (targetLastVal > lastKeptVal) {
       const toGrow = targetLastVal - lastKeptVal;
-      const startAlloc = await allocateSheetRowsAtomic(sbCtx.clientId, "Confirmed", toGrow);
+      const allocatedGrowRows = await allocateSheetRowsAtomic(sbCtx, "confirmed", toGrow, 2, 5000);
       const aeTagNew = formatVariableRetainerTag({
         seriesName: targetSeries.seriesName,
         baseRev: newBaseRev,
@@ -4525,7 +4525,7 @@ export async function updateVariableRetainerBaseDirect({
         const mo = ((mVal % 12) + 12) % 12;
         const mStart = new Date(yr, mo, 1);
         const mEnd = new Date(yr, mo + 1, 0);
-        const rNum = startAlloc + (k - 1);
+        const rNum = allocatedGrowRows[k - 1];
         const mJobName = formatVarRetainerMonthJobName(targetSeries.seriesName, mStart);
         const mStartStr = retMod.retFmtDate(mStart);
         const mEndStr = retMod.retFmtDate(mEnd);
@@ -4584,7 +4584,7 @@ export async function updateVariableRetainerBaseDirect({
           retainer_series_id: targetSeries.retainerSeriesId,
           retainer_period_ym: parseYmKeyFromDateObj_(mStart),
           is_job_costing: isJobCosting,
-          ...(isJobCosting ? { jc_start_date: mStartStr, jc_end_date: mEndStr, jc_fixed_price: newBaseRev, jc_contractor_costs: newBaseDC > 0 ? newBaseDC : 0 } : {}),
+          ...(isJobCosting ? { jc_start_date: mStartStr, jc_end_date: mEndStr, jc_job_revenue: newBaseRev, jc_contractor_costs: newBaseDC > 0 ? newBaseDC : null } : {}),
           raw_scalars: rawScalars,
           custom_formulas: customFormulas,
           extra_fields: {},
@@ -4626,7 +4626,7 @@ export async function updateVariableRetainerBaseDirect({
           const yShort = String(yr).slice(-2);
           const rand4 = Math.floor(1000 + Math.random() * 9000);
           const phId = `PLACE-EXP-${mShort}-${yShort}-${rand4}`;
-          await supabase.from("pulse_job_expenses").insert({
+          const { error: growExpErr } = await supabase.from("pulse_job_expenses").insert({
             job_id: insertedJ.id,
             client_id: sbCtx.clientId,
             client_name: sbCtx.clientName,
@@ -4635,11 +4635,11 @@ export async function updateVariableRetainerBaseDirect({
             slot_order: 0,
             description: "Placeholder - Direct cost",
             amount: newBaseDC,
-            vat: vatClean,
-            rec_date: expDateStr,
+            vat_applicable: vatClean,
+            received_date: expDateStr,
             days_to_pay: defaultDaysToPay,
             status: "",
-            transaction_id: phId,
+            external_app_id: phId,
             is_placeholder: true,
             raw_cells: ["Placeholder - Direct cost", newBaseDC, vatClean, expDateStr, defaultDaysToPay, "", phId],
             custom_formulas: {},
@@ -4647,6 +4647,7 @@ export async function updateVariableRetainerBaseDirect({
             cell_notes: {},
             field_notes: {},
           });
+          if (growExpErr) throw new Error(`Failed inserting grown variable retainer expense: ${growExpErr.message}`);
         }
       }
     }
@@ -4817,7 +4818,7 @@ export async function updateVariableRetainerMonthDirect({
   const revFormula = String(fRow[isJobCosting ? 8 : 32] ?? "").trim();
   if (!extLinksForRow?.revenue && !revFormula.startsWith("=")) {
     nextJobPatch.revenue = targetRev;
-    if (isJobCosting) nextJobPatch.jc_fixed_price = targetRev;
+    if (isJobCosting) nextJobPatch.jc_job_revenue = targetRev;
     nextScalars[isJobCosting ? "8" : "32"] = String(targetRev);
   }
   const dcFormula = String(fRow[isJobCosting ? 10 : 33] ?? "").trim();
@@ -5170,9 +5171,9 @@ export async function saveVariableRetainerSeriesDirect({
     return { m, nextInvs, nextExps, invsChanged, expsChanged, curInvs, curExps };
   });
 
-  const { invFkByRef, expFkByTxn } = await resolveSlotFkMapsDirect_(supabase, sbCtx.clientId, {
+  const { invFkByRef, expFkByExtId } = await resolveSlotFkMapsDirect_(supabase, sbCtx.clientId, {
     invoiceRefs: allMonthInvs.map((r) => formatInvoiceRefForSheet(r)).filter(Boolean),
-    expenseTxnIds: allMonthExps.filter(Boolean),
+    expenseIds: allMonthExps.filter(Boolean),
   });
 
   for (let idx = 0; idx < monthPlans.length; idx++) {
@@ -5318,7 +5319,7 @@ export async function saveVariableRetainerSeriesDirect({
 
     if (!rowExtLinks?.revenue && !revFormula.startsWith("=") && Math.abs(targetRev - curRev) > 0.01) {
       nextJobPatch.revenue = targetRev;
-      if (isJobCosting) nextJobPatch.jc_fixed_price = targetRev;
+      if (isJobCosting) nextJobPatch.jc_job_revenue = targetRev;
       nextScalars[isJobCosting ? "8" : "32"] = String(targetRev);
     }
     if (!rowExtLinks?.directCosts && !dcFormula.startsWith("=") && Math.abs(targetDC - curDC) > 0.01) {
@@ -5430,17 +5431,17 @@ export async function saveVariableRetainerSeriesDirect({
       workingExpenses = nextExps.map((item, slotIdx) => {
         const isPh = isPlaceholderExpense(item.appId, item.desc, item.status);
         return {
-          accounting_expense_id: !isPh && item.appId ? (expFkByTxn.get(String(item.appId).toLowerCase()) || null) : null,
+          accounting_direct_cost_id: !isPh && item.appId ? (expFkByExtId.get(String(item.appId).toLowerCase()) || null) : null,
           row_offset: Math.floor(slotIdx / 3),
           slot_index: slotIdx % 3,
           slot_order: slotIdx,
           description: sanitizeFormulaInput(item.desc),
           amount: item.amount,
-          vat: sanitizeFormulaInput(item.vat || "Yes"),
-          rec_date: sanitizeFormulaInput(item.recDate),
+          vat_applicable: sanitizeFormulaInput(item.vat || "Yes"),
+          received_date: sanitizeFormulaInput(item.recDate),
           days_to_pay: parseFloat(item.days || defaultDaysToPay || "30") || defaultDaysToPay,
           status: sanitizeFormulaInput(item.status),
-          transaction_id: sanitizeFormulaInput(item.appId),
+          external_app_id: sanitizeFormulaInput(item.appId),
           is_placeholder: isPh,
           raw_cells: [
             sanitizeFormulaInput(item.desc),
@@ -5459,16 +5460,52 @@ export async function saveVariableRetainerSeriesDirect({
       });
     }
 
-    if (invsChanged || expsChanged) {
-      await reconcileAndPersistJobSlotsDirect_(sbCtx, {
-        supabase,
-        tabName: "Confirmed",
-        job: savedJobRow,
-        invoices: workingInvoices,
-        expenses: workingExpenses,
-        skipBridgeSync: true,
-        skipCommit: true,
-      });
+    if (invsChanged) {
+      const { error: delInvErr } = await supabase
+        .from("pulse_job_invoices")
+        .delete()
+        .eq("client_id", sbCtx.clientId)
+        .eq("job_id", savedJobRow.id);
+      if (delInvErr) throw new Error(`Failed clearing variable retainer month invoices: ${delInvErr.message}`);
+      if (workingInvoices.length > 0) {
+        const invRowsToInsert = workingInvoices.map((inv) => {
+          const sp = splitEntityFormulasAndNotes({ entityType: "job_invoice", record: inv, tabName: "Confirmed" });
+          return {
+            ...inv,
+            job_id: savedJobRow.id,
+            client_id: sbCtx.clientId,
+            client_name: sbCtx.clientName,
+            field_formulas: sp.fieldFormulas,
+            field_notes: sp.fieldNotes,
+          };
+        });
+        const { error: insInvErr } = await supabase.from("pulse_job_invoices").insert(invRowsToInsert);
+        if (insInvErr) throw new Error(`Failed inserting variable retainer month invoices: ${insInvErr.message}`);
+      }
+    }
+
+    if (expsChanged) {
+      const { error: delExpErr } = await supabase
+        .from("pulse_job_expenses")
+        .delete()
+        .eq("client_id", sbCtx.clientId)
+        .eq("job_id", savedJobRow.id);
+      if (delExpErr) throw new Error(`Failed clearing variable retainer month expenses: ${delExpErr.message}`);
+      if (workingExpenses.length > 0) {
+        const expRowsToInsert = workingExpenses.map((exp) => {
+          const sp = splitEntityFormulasAndNotes({ entityType: "job_expense", record: exp, tabName: "Confirmed" });
+          return {
+            ...exp,
+            job_id: savedJobRow.id,
+            client_id: sbCtx.clientId,
+            client_name: sbCtx.clientName,
+            field_formulas: sp.fieldFormulas,
+            field_notes: sp.fieldNotes,
+          };
+        });
+        const { error: insExpErr } = await supabase.from("pulse_job_expenses").insert(expRowsToInsert);
+        if (insExpErr) throw new Error(`Failed inserting variable retainer month expenses: ${insExpErr.message}`);
+      }
     }
   }
 
@@ -5490,7 +5527,7 @@ export async function saveVariableRetainerSeriesDirect({
     const lastKeptVal = lastKept.m.mMonthVal;
     if (targetLastVal > lastKeptVal) {
       const toGrow = targetLastVal - lastKeptVal;
-      const startAlloc = await allocateSheetRowsAtomic(sbCtx.clientId, "Confirmed", toGrow);
+      const allocatedGrowRows = await allocateSheetRowsAtomic(sbCtx, "confirmed", toGrow, 2, 5000);
       const aeTagNew = formatVariableRetainerTag({
         seriesName: newSeriesName,
         baseRev: newBaseRev,
@@ -5506,7 +5543,7 @@ export async function saveVariableRetainerSeriesDirect({
         const mo = ((mVal % 12) + 12) % 12;
         const mStart = new Date(yr, mo, 1);
         const mEnd = new Date(yr, mo + 1, 0);
-        const rNum = startAlloc + (k - 1);
+        const rNum = allocatedGrowRows[k - 1];
         const mJobName = formatVarRetainerMonthJobName(newSeriesName, mStart);
         const mStartStr = retMod.retFmtDate(mStart);
         const mEndStr = retMod.retFmtDate(mEnd);
@@ -5566,7 +5603,7 @@ export async function saveVariableRetainerSeriesDirect({
           retainer_series_id: targetSeries.retainerSeriesId,
           retainer_period_ym: parseYmKeyFromDateObj_(mStart),
           is_job_costing: isJobCosting,
-          ...(isJobCosting ? { jc_start_date: mStartStr, jc_end_date: mEndStr, jc_fixed_price: newBaseRev, jc_contractor_costs: newBaseDC > 0 ? newBaseDC : 0 } : {}),
+          ...(isJobCosting ? { jc_start_date: mStartStr, jc_end_date: mEndStr, jc_job_revenue: newBaseRev, jc_contractor_costs: newBaseDC > 0 ? newBaseDC : null } : {}),
           raw_scalars: rawScalars,
           custom_formulas: customFormulas,
           extra_fields: {},
@@ -5607,7 +5644,7 @@ export async function saveVariableRetainerSeriesDirect({
           const mShort = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][mo];
           const rand4 = Math.floor(1000 + Math.random() * 9000);
           const phId = `PLACE-EXP-${mShort}-${String(yr).slice(-2)}-${rand4}`;
-          await supabase.from("pulse_job_expenses").insert({
+          const { error: growExpErr } = await supabase.from("pulse_job_expenses").insert({
             job_id: insertedJ.id,
             client_id: sbCtx.clientId,
             client_name: sbCtx.clientName,
@@ -5616,11 +5653,11 @@ export async function saveVariableRetainerSeriesDirect({
             slot_order: 0,
             description: "Placeholder - Direct cost",
             amount: newBaseDC,
-            vat: cleanVat,
-            rec_date: expDateStr,
+            vat_applicable: cleanVat,
+            received_date: expDateStr,
             days_to_pay: defaultDaysToPay,
             status: "",
-            transaction_id: phId,
+            external_app_id: phId,
             is_placeholder: true,
             raw_cells: ["Placeholder - Direct cost", newBaseDC, cleanVat, expDateStr, defaultDaysToPay, "", phId],
             custom_formulas: {},
@@ -5628,6 +5665,7 @@ export async function saveVariableRetainerSeriesDirect({
             cell_notes: {},
             field_notes: {},
           });
+          if (growExpErr) throw new Error(`Failed inserting grown variable retainer expense: ${growExpErr.message}`);
         }
       }
     }

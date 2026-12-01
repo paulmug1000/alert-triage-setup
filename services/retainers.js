@@ -33,6 +33,22 @@ import {
 } from "./relationalJobsService.js";
 import { getExternalSheetLinksMapForClient, getJobExternalSheetLinks } from "./externalSheetLinksService.js";
 import { deleteJobDirect, deleteVariableRetainerSeriesDirect } from "./relationalWorkspaceService.js";
+import {
+  renameRetainerJobDirect,
+  changeRetainerEndDateDirect,
+  changeRetainerStartDateDirect,
+  changeRetainerSendDatesDirect,
+  changeRetainerMonthlyAmountDirect,
+  provisionRetainerChildRowsDirect,
+  createFixedRetainerJobDirect,
+  computeRetainerAlertResolutionDirect,
+  computeRetainerSplitInvoicePreviewDirect,
+  applyRetainerSplitInvoiceDirect,
+  createVariableRetainerSeriesDirect,
+  updateVariableRetainerBaseDirect,
+  updateVariableRetainerMonthDirect,
+  saveVariableRetainerSeriesDirect,
+} from "./relationalRetainersService.js";
 import { redisClient, scanRedisKeys } from "./redisClient.js";
 
 const RET_MONTHS_MAP = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
@@ -886,6 +902,37 @@ export async function handleRenameRetainerJob(req, res, sheets) {
   }
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const directRename = await renameRetainerJobDirect({
+      clientSheetId: sheetIdClean,
+      clientName: clientName || "",
+      oldClient: oldClient || "",
+      oldJobName: oldJobName || "",
+      newJobName,
+      parentRowNum,
+      jobUuid: jobUuid || null,
+      retainerSeriesId: retainerSeriesId || null,
+    });
+    if (directRename?.handled) {
+      await flushAndInvalidateRetainerCache_(sheets, sheetIdClean, null, ["jobs", "invoices", "retainers", "cash"], directRename.clientName || clientName || "");
+      const tenantClient = directRename.clientName || clientName || "";
+      const endClient = directRename.resolvedClient || oldClient || "";
+      const prevJobName = directRename.resolvedOldJobName || oldJobName || "";
+      const jobIdentifier = endClient ? `"${endClient} - ${prevJobName}"` : `"${prevJobName}"`;
+      const newJobIdentifier = endClient ? `"${endClient} - ${newJobName}"` : `"${newJobName}"`;
+      logPmaActivity(sheets, {
+        automationCommanderSheetId: req.body.automationCommanderSheetId,
+        clientName: tenantClient,
+        category: "RETAINER",
+        action: "Retainer Renamed",
+        summary: `Renamed retainer ${jobIdentifier} to ${newJobIdentifier}`,
+        details: { oldJobName: prevJobName, newJobName, endClient, clientName: tenantClient, rowsUpdated: directRename.rowsUpdated },
+      }).catch(e => console.error("PMA log failed:", e));
+      return res.status(200).json({
+        success: true,
+        rowsUpdated: directRename.rowsUpdated,
+        ...(directRename.isVariableRetainer ? { isVariableRetainer: true } : {}),
+      });
+    }
     if (jobUuid || retainerSeriesId) {
       const anchor = await resolveRetainerAnchor_(sheetIdClean, {
         clientName: clientName || "",
@@ -1051,6 +1098,56 @@ export async function executeChangeRetainerEndDate(sheets, params = {}) {
   }
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const directEnd = await changeRetainerEndDateDirect({
+      clientSheetId: sheetIdClean,
+      masterSheetId: masterSheetId || "",
+      client: client || "",
+      jobName: jobName || "",
+      parentRowNum,
+      newEndDate,
+      noEndDate: Boolean(noEndDate),
+      clientName: clientName || "",
+      preloadedTolerances: preloadedTolerances || null,
+      previousEndDate: previousEndDate || null,
+      isAdmin: Boolean(isAdmin),
+      jobUuid: jobUuid || null,
+      retainerSeriesId: retainerSeriesId || null,
+    });
+    if (directEnd?.handled) {
+      if (!directEnd.success) {
+        return {
+          success: false,
+          ...(directEnd.blocked ? { blocked: true } : {}),
+          error: directEnd.error || "Failed changing retainer end date",
+        };
+      }
+      const tenantClient = directEnd.clientName || clientName || "";
+      const endClient = directEnd.resolvedClient || client || "";
+      const effJobName = directEnd.resolvedJobName || jobName || "";
+      const jobIdentifier = endClient ? `"${endClient} - ${effJobName}"` : `"${effJobName}"`;
+      const dispNewEnd = formatJobEndDateDisplay(directEnd.formattedNewEndDate || newEndDate);
+      const summary = directEnd.trimmed > 0
+        ? `Shortened end date for ${jobIdentifier} to ${dispNewEnd} (${directEnd.trimmed} rows trimmed)`
+        : directEnd.grown > 0
+          ? `Extended end date for ${jobIdentifier} to ${dispNewEnd} (${directEnd.grown} rows added)`
+          : `Updated end date for ${jobIdentifier} to ${dispNewEnd}`;
+      logPmaActivity(sheets, {
+        automationCommanderSheetId,
+        clientName: tenantClient,
+        category: "RETAINER",
+        action: "Retainer End Date Changed",
+        summary,
+        details: { jobName: effJobName, newEndDate: dispNewEnd, endClient, clientName: tenantClient, trimmed: directEnd.trimmed, grown: directEnd.grown },
+      }).catch(e => console.error("PMA log failed:", e));
+      await flushAndInvalidateRetainerCache_(sheets, sheetIdClean, masterSheetId || directEnd.masterSheetId, ["jobs", "invoices", "retainers", "cash"], tenantClient);
+      return {
+        success: true,
+        trimmed: directEnd.trimmed,
+        grown: directEnd.grown,
+        trimmedRowNums: directEnd.trimmedRowNums || [],
+        addedChildRows: directEnd.addedChildRows || [],
+      };
+    }
     if (jobUuid || retainerSeriesId) {
       const anchor = await resolveRetainerAnchor_(sheetIdClean, {
         clientName: clientName || "",
@@ -1660,6 +1757,60 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
   }
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const directStart = await changeRetainerStartDateDirect({
+      clientSheetId: sheetIdClean,
+      masterSheetId: masterSheetId || "",
+      client: client || "",
+      jobName: jobName || "",
+      parentRowNum,
+      newStartDate,
+      newEndDate,
+      noEndDate: Boolean(noEndDate),
+      newMonthlyAmount,
+      clientName: clientName || "",
+      preloadedTolerances: preloadedTolerances || null,
+      isAdmin: Boolean(isAdmin),
+      jobUuid: jobUuid || null,
+      retainerSeriesId: retainerSeriesId || null,
+    });
+    if (directStart?.handled) {
+      if (!directStart.success) {
+        return {
+          success: false,
+          ...(directStart.blocked ? { blocked: true } : {}),
+          error: directStart.error || "Failed changing retainer start date",
+        };
+      }
+      const tenantClient = directStart.clientName || clientName || "";
+      const endClient = directStart.resolvedClient || client || "";
+      const effJobName = directStart.resolvedJobName || jobName || "";
+      const jobIdentifier = endClient ? `"${endClient} - ${effJobName}"` : `"${effJobName}"`;
+      logPmaActivity(sheets, {
+        automationCommanderSheetId,
+        clientName: tenantClient,
+        category: "RETAINER",
+        action: "Retainer Start Date Changed",
+        summary: `Changed start date for ${jobIdentifier} to ${directStart.formattedNewStart || newStartDate}`,
+        details: {
+          jobName: effJobName,
+          newStartDate: directStart.formattedNewStart || newStartDate,
+          newEndDate: directStart.formattedFinalEnd || newEndDate,
+          newMonthlyAmount,
+          endClient,
+          clientName: tenantClient,
+        },
+      }).catch(e => console.error("PMA log failed:", e));
+      await flushAndInvalidateRetainerCache_(sheets, sheetIdClean, masterSheetId || directStart.masterSheetId, ["jobs", "invoices", "retainers", "cash"], tenantClient);
+      return {
+        success: true,
+        trimmed: directStart.trimmed,
+        grown: directStart.grown,
+        trimmedRowNums: directStart.trimmedRowNums || [],
+        addedChildRows: directStart.addedChildRows || [],
+        updatedChildSlots: directStart.updatedChildSlots || [],
+        shiftedExistingRows: Boolean(directStart.shiftedExistingRows),
+      };
+    }
     if (jobUuid || retainerSeriesId) {
       const anchor = await resolveRetainerAnchor_(sheetIdClean, {
         clientName: clientName || "",
@@ -2720,6 +2871,54 @@ export async function handleChangeRetainerSendDates(req, res, sheets) {
 
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const directSend = await changeRetainerSendDatesDirect({
+      clientSheetId: sheetIdClean,
+      masterSheetId: masterSheetId || "",
+      client: client || "",
+      clientName: clientName || "",
+      jobName: jobName || "",
+      parentRowNum,
+      newSendDay,
+      applyTo,
+      expectedByDate,
+      jobUuid: jobUuid || null,
+      retainerSeriesId: retainerSeriesId || null,
+      retainerPeriodId: retainerPeriodId || null,
+    });
+    if (directSend?.handled) {
+      if (!directSend.success) {
+        return res.status(directSend.statusCode || 400).json({ success: false, error: directSend.error || "Failed changing retainer send dates" });
+      }
+      const tenantClient = directSend.clientName || clientName || "";
+      const endClient = directSend.resolvedClient || client || "";
+      const effJobName = directSend.resolvedJobName || jobName || "";
+      const jobIdentifier = endClient ? `"${endClient} - ${effJobName}"` : `"${effJobName}"`;
+      logPmaActivity(sheets, {
+        automationCommanderSheetId: req.body.automationCommanderSheetId,
+        clientName: tenantClient,
+        category: "RETAINER",
+        action: "Retainer Send Dates Changed",
+        summary: `Changed expected retainer invoice send dates for ${jobIdentifier} to day ${newSendDay} (${directSend.updatedCount} rows updated)`,
+        details: {
+          jobName: effJobName,
+          endClient,
+          clientName: tenantClient,
+          newSendDay,
+          applyTo,
+          updatedCount: directSend.updatedCount,
+          movedIntoFuture: directSend.movedIntoFuture,
+          updatedExpectedDate: directSend.updatedExpectedDate,
+        },
+      }).catch(e => console.error("PMA log failed:", e));
+      await flushAndInvalidateRetainerCache_(sheets, sheetIdClean, masterSheetId || directSend.masterSheetId, ["jobs", "invoices", "retainers"], tenantClient);
+      return res.status(200).json({
+        success: true,
+        updatedCount: directSend.updatedCount,
+        slotUpdates: directSend.slotUpdates || [],
+        movedIntoFuture: directSend.movedIntoFuture,
+        updatedExpectedDate: directSend.updatedExpectedDate,
+      });
+    }
     if (jobUuid || retainerSeriesId || retainerPeriodId) {
       const anchor = await resolveRetainerAnchor_(sheetIdClean, {
         clientName: clientName || "",
@@ -2904,6 +3103,53 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
   }
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const directAmt = await changeRetainerMonthlyAmountDirect({
+      clientSheetId: sheetIdClean,
+      client: client || "",
+      clientName: clientName || "",
+      jobName: jobName || "",
+      parentRowNum,
+      changeMonth,
+      changeYear,
+      newMonthlyAmount,
+      changeWholeRetainer: Boolean(changeWholeRetainer),
+      sourceInvoiceRef,
+      sourceInvoiceSentDate,
+      sourceInvoiceDaysToPay,
+      sourceInvoiceStatus,
+      sourceConfirmedRow,
+      jobUuid: jobUuid || null,
+      retainerSeriesId: retainerSeriesId || null,
+      retainerPeriodId: retainerPeriodId || null,
+    });
+    if (directAmt?.handled) {
+      if (!directAmt.success) {
+        return res.status(directAmt.statusCode || 400).json({
+          success: false,
+          ...(directAmt.blocked ? { blocked: true } : {}),
+          error: directAmt.error || "Failed changing retainer monthly amount",
+        });
+      }
+      const tenantClient = directAmt.clientName || clientName || "";
+      await flushAndInvalidateRetainerCache_(sheets, sheetIdClean, directAmt.masterSheetId || null, ["jobs", "invoices", "retainers", "cash"], tenantClient);
+      const endClient = client || "";
+      const effJobName = jobName || "";
+      const jobIdentifier = endClient ? `"${endClient} - ${effJobName}"` : `"${effJobName}"`;
+      logPmaActivity(sheets, {
+        automationCommanderSheetId: req.body.automationCommanderSheetId,
+        clientName: tenantClient,
+        category: "RETAINER",
+        action: "Retainer Monthly Amount Changed",
+        summary: `Changed monthly amount for ${jobIdentifier} to £${newMonthlyAmount}`,
+        details: { jobName: effJobName, newMonthlyAmount, endClient, clientName: tenantClient, changeMonth, changeYear, changeWholeRetainer: !!changeWholeRetainer },
+      }).catch(e => console.error("PMA log failed:", e));
+      return res.status(200).json({
+        success: true,
+        newParentRowNum: directAmt.newParentRowNum,
+        newJobName: directAmt.newJobName,
+        relabelledRows: directAmt.relabelledRows,
+      });
+    }
     if (jobUuid || retainerSeriesId || retainerPeriodId) {
       const anchor = await resolveRetainerAnchor_(sheetIdClean, {
         clientName: clientName || "",
@@ -3387,6 +3633,25 @@ export async function provisionRetainerChildRows_(sheets, params = {}) {
 
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const directProv = await provisionRetainerChildRowsDirect(params);
+    if (directProv?.handled) {
+      if (directProv.success) {
+        memoryCache.del(`deleted_job_rows:${sheetIdClean}:confirmed`);
+        await flushAndInvalidateRetainerCache_(
+          sheets,
+          sheetIdClean,
+          masterSheetId || directProv.masterSheetId,
+          ["retainers", "jobs", "invoices", "cash"],
+          directProv.clientName || clientName || ""
+        ).catch(() => { });
+      }
+      return {
+        success: Boolean(directProv.success),
+        ...(directProv.parentRowNum ? { parentRowNum: directProv.parentRowNum } : {}),
+        ...(directProv.childRowCount !== undefined ? { childRowCount: directProv.childRowCount } : {}),
+        ...(directProv.error ? { error: directProv.error } : {}),
+      };
+    }
     const resolvedMasterId =
       (masterSheetId ? (extractSheetIdFromUrl(masterSheetId) || masterSheetId) : null) ||
       (await resolveMasterSheetIdForClient_(sheets, sheetIdClean, clientName));
@@ -4556,6 +4821,22 @@ export async function createVariableRetainerSeries_(sheets, params = {}) {
     return { success: false, error: "Base monthly revenue must be greater than zero" };
   }
 
+  const directVar = await createVariableRetainerSeriesDirect(params);
+  if (directVar?.handled) {
+    if (directVar.success) {
+      memoryCache.del(`deleted_job_rows:${sheetIdClean}:confirmed`);
+      await flushAndInvalidateRetainerCache_(
+        sheets,
+        sheetIdClean,
+        masterSheetId || directVar.masterSheetId,
+        ["retainers", "jobs", "invoices", "outgoings", "cash", "views"],
+        directVar.clientName || clientName || ""
+      ).catch(() => { });
+    }
+    const { handled: _h, ...varPayload } = directVar;
+    return varPayload;
+  }
+
   const resolvedMasterId =
     (masterSheetId ? (extractSheetIdFromUrl(masterSheetId) || masterSheetId) : null) ||
     (await resolveMasterSheetIdForClient_(sheets, sheetIdClean, clientName));
@@ -4913,6 +5194,49 @@ export async function handleCreateRetainerJob(req, res, sheets) {
 
     const revenue = parseFloat(monthlyRevenue) || 0;
     const directCosts = parseFloat(monthlyDirectCosts) || 0;
+
+    const directFixed = await createFixedRetainerJobDirect({
+      clientSheetId: sheetIdClean,
+      masterSheetId: masterSheetId || "",
+      clientName: req.body.clientName || "",
+      client,
+      jobName,
+      monthlyRevenue: revenue,
+      monthlyDirectCosts: directCosts,
+      vat: vat || "No",
+      startDate: retFmtDate(start),
+      endDate: formattedEnd,
+      noEndDate: Boolean(noEndDate),
+      invoiceFrequency,
+      invoiceSendDay: sendDay,
+    });
+    if (directFixed?.handled) {
+      if (!directFixed.success) {
+        return res.status(directFixed.statusCode || 400).json({ success: false, error: directFixed.error || "Failed to create retainer job" });
+      }
+      const tenantClient = directFixed.clientName || req.body.clientName || "";
+      memoryCache.del(`deleted_job_rows:${sheetIdClean}:confirmed`);
+      await flushAndInvalidateRetainerCache_(sheets, sheetIdClean, masterSheetId || directFixed.masterSheetId, ["retainers", "jobs", "invoices", "cash"], tenantClient);
+      const endClient = client || "";
+      const jobIdentifier = endClient ? `"${endClient} - ${jobName}"` : `"${jobName}"`;
+      logPmaActivity(sheets, {
+        automationCommanderSheetId: req.body.automationCommanderSheetId,
+        clientName: tenantClient,
+        category: "RETAINER",
+        action: "Retainer Created",
+        summary: `Created new retainer ${jobIdentifier} at £${monthlyRevenue}/month (${directFixed.childRowCount} child rows)`,
+        details: { jobName, endClient, clientName: tenantClient, monthlyRevenue, monthlyDirectCosts, startDate, endDate: formatJobEndDateDisplay(formattedEnd), invoiceFrequency, childRowCount: directFixed.childRowCount },
+      }).catch(e => console.error("PMA log failed:", e));
+      const sessionUser = getSessionUser(req);
+      const isAdminUser = !sessionUser?.isReadOnly && Boolean(sessionUser?.isAdmin || sessionUser?.role === "Admin");
+      return res.status(200).json({
+        success: true,
+        ...(isAdminUser ? { parentRowNum: directFixed.parentRowNum } : {}),
+        childRowCount: directFixed.childRowCount,
+        backgroundProvisioning: false,
+      });
+    }
+
     const resolvedMasterId =
       (masterSheetId ? (extractSheetIdFromUrl(masterSheetId) || masterSheetId) : null) ||
       (await resolveMasterSheetIdForClient_(sheets, sheetIdClean, req.body.clientName || ""));
@@ -5025,6 +5349,18 @@ export async function handleTidyUpRetainers(req, res, sheets) {
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
     const masterIdClean = extractSheetIdFromUrl(masterSheetId) || masterSheetId;
+
+    const tidySbCtx = await resolveSupabaseSheetContext({
+      spreadsheetId: sheetIdClean,
+      clientName: req.body.clientName || "",
+    }).catch(() => null);
+    if (tidySbCtx?.clientMode === "supabase" && tidySbCtx?.sheetBridgeMode === "off") {
+      return res.status(200).json({
+        success: true,
+        message: "No spreadsheet tidy required when sheet bridge is off.",
+        skippedBridgeOff: true,
+      });
+    }
 
     const allLocks = await checkAllGASLocks(sheets, masterIdClean);
     if (allLocks.invoice.locked) return res.status(400).json({ success: false, error: allLocks.invoice.message });
@@ -5444,6 +5780,39 @@ export async function handleComputeRetainerAlertResolution(req, res, sheets) {
     lastInvoiceDate, possibleMatchSentDate, possibleMatchAmount, possibleMatchInvoiceNo, possibleMatchConfirmedRow,
     jobUuid, retainerSeriesId, retainerPeriodId } = req.body;
 
+  if (resolutionType && (clientSheetId || clientName)) {
+    try {
+      const sheetPre = clientSheetId ? (extractSheetIdFromUrl(clientSheetId) || clientSheetId) : "";
+      const directAlertRes = await computeRetainerAlertResolutionDirect({
+        clientSheetId: sheetPre,
+        masterSheetId: masterSheetId || "",
+        client: client || "",
+        clientName: clientName || "",
+        jobName: jobName || "",
+        parentRowNum,
+        resolutionType,
+        lastInvoiceDate,
+        possibleMatchSentDate,
+        possibleMatchAmount,
+        possibleMatchInvoiceNo,
+        possibleMatchConfirmedRow,
+        jobUuid: jobUuid || null,
+        retainerSeriesId: retainerSeriesId || null,
+        retainerPeriodId: retainerPeriodId || null,
+      });
+      if (directAlertRes?.handled) {
+        if (!directAlertRes.success) {
+          return res.status(directAlertRes.statusCode || 400).json({ success: false, error: directAlertRes.error || "Failed computing retainer resolution" });
+        }
+        const { handled: _h, statusCode: _s, ...payload } = directAlertRes;
+        return res.status(200).json(payload);
+      }
+    } catch (directErr) {
+      console.error("❌ compute_retainer_alert_resolution direct error:", directErr);
+      return res.status(500).json({ success: false, error: directErr.message });
+    }
+  }
+
   if (!clientSheetId && clientName) {
     try {
       const { clientsArray } = await getAllClients(sheets, { isAdmin: true }, false);
@@ -5642,6 +6011,40 @@ export async function handleComputeRetainerSplitInvoicePreview(req, res, sheets)
     lastInvoiceDate, possibleMatchSentDate, possibleMatchAmount, possibleMatchInvoiceNo,
     possibleMatchVatAmount, possibleMatchStatus, possibleMatchConfirmedRow,
     jobUuid, retainerSeriesId, retainerPeriodId } = req.body;
+
+  if ((clientSheetId || clientName) && lastInvoiceDate && possibleMatchSentDate && possibleMatchAmount !== undefined && possibleMatchAmount !== null && possibleMatchAmount !== "") {
+    try {
+      const sheetPre = clientSheetId ? (extractSheetIdFromUrl(clientSheetId) || clientSheetId) : "";
+      const directPreview = await computeRetainerSplitInvoicePreviewDirect({
+        clientSheetId: sheetPre,
+        masterSheetId: masterSheetId || "",
+        client: client || "",
+        clientName: clientName || "",
+        jobName: jobName || "",
+        parentRowNum,
+        lastInvoiceDate,
+        possibleMatchSentDate,
+        possibleMatchAmount,
+        possibleMatchInvoiceNo,
+        possibleMatchVatAmount,
+        possibleMatchStatus,
+        possibleMatchConfirmedRow,
+        jobUuid: jobUuid || null,
+        retainerSeriesId: retainerSeriesId || null,
+        retainerPeriodId: retainerPeriodId || null,
+      });
+      if (directPreview?.handled) {
+        if (!directPreview.success) {
+          return res.status(directPreview.statusCode || 400).json({ success: false, error: directPreview.error || "Failed computing retainer split preview" });
+        }
+        const { handled: _h, statusCode: _s, ...payload } = directPreview;
+        return res.status(200).json(payload);
+      }
+    } catch (directErr) {
+      console.error("❌ compute_retainer_split_invoice_preview direct error:", directErr);
+      return res.status(500).json({ success: false, error: directErr.message });
+    }
+  }
 
   if (!clientSheetId && clientName) {
     try {
@@ -5852,6 +6255,73 @@ export async function handleApplyRetainerSplitInvoice(req, res, sheets) {
 
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const directSplit = await applyRetainerSplitInvoiceDirect({
+      clientSheetId: sheetIdClean,
+      masterSheetId: masterSheetId || "",
+      client: client || "",
+      clientName: clientName || "",
+      jobName: jobName || "",
+      parentRowNum,
+      missingRowNum,
+      standardMonthlyAmount,
+      altAmount,
+      altSentDate,
+      altInvoiceNo,
+      altStatus,
+      vatAmount,
+      difference,
+      extraJobName,
+      extraJobMonth,
+      extraJobYear,
+      existingConfirmedRow,
+      splitMode,
+      costMonth,
+      jobUuid: jobUuid || null,
+      retainerSeriesId: retainerSeriesId || null,
+      retainerPeriodId: retainerPeriodId || null,
+    });
+    if (directSplit?.handled) {
+      if (!directSplit.success) {
+        return res.status(directSplit.statusCode || 400).json({ success: false, error: directSplit.error || "Failed applying retainer split invoice" });
+      }
+      const tenantClient = directSplit.clientName || clientName || "";
+      await flushAndInvalidateRetainerCache_(sheets, sheetIdClean, masterSheetId || directSplit.masterSheetId, ["jobs", "invoices", "retainers", "cash"], tenantClient);
+      const endClient = directSplit.effClient || client || "";
+      const effJobName = directSplit.effJobName || jobName || extraJobName || "Retainer";
+      const jobIdentifier = endClient ? `"${endClient} - ${effJobName}"` : `"${effJobName}"`;
+      if (directSplit.mode === "recharged_expense") {
+        const diffNumLog = Math.round((parseFloat(String(difference ?? "").replace(/[£$€,\s]/g, "")) || 0) * 100) / 100;
+        logPmaActivity(sheets, {
+          automationCommanderSheetId: req.body.automationCommanderSheetId,
+          clientName: tenantClient,
+          category: "RETAINER",
+          action: "Retainer Recharged Expenses Recorded",
+          summary: `Recorded #${altInvoiceNo || "Invoice"} on ${jobIdentifier} with £${diffNumLog.toFixed(2)} as recharged expenses`,
+          details: { clientName: tenantClient, endClient, altInvoiceNo, difference: diffNumLog, fullInvoiceAmt: altAmount, costMonth },
+        }).catch(e => console.error("PMA log failed:", e));
+        return res.status(200).json({
+          success: true,
+          mode: "recharged_expense",
+          ...(isAdminUser ? { parentRowNum: directSplit.parentRowNum, missingRowNum: directSplit.missingRowNum } : {}),
+        });
+      }
+      if (directSplit.mode === "created") {
+        const diffNumLog = Math.round((parseFloat(String(difference ?? "").replace(/[£$€,\s]/g, "")) || 0) * 100) / 100;
+        logPmaActivity(sheets, {
+          automationCommanderSheetId: req.body.automationCommanderSheetId,
+          clientName: tenantClient,
+          category: "RETAINER",
+          action: "Retainer Split Invoice Applied",
+          summary: `Applied retainer invoice split for #${altInvoiceNo || "Invoice"} on ${jobIdentifier}`,
+          details: { clientName: tenantClient, endClient, altInvoiceNo, difference: diffNumLog, extraJobName },
+        }).catch(e => console.error("PMA log failed:", e));
+      }
+      return res.status(200).json({
+        success: true,
+        mode: directSplit.mode,
+        ...(isAdminUser ? { extraJobRow: directSplit.extraJobRow } : {}),
+      });
+    }
     const resp = await sheets.spreadsheets.values.get({
       spreadsheetId: sheetIdClean,
       range: "Confirmed!A1:CR5000",
@@ -6418,6 +6888,44 @@ export async function handleUpdateVariableRetainerBase(req, res, sheets) {
 
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const directBase = await updateVariableRetainerBaseDirect({
+      clientSheetId: sheetIdClean,
+      masterSheetId: masterSheetId || "",
+      client: client || "",
+      clientName: req.body.clientName || "",
+      seriesName: seriesName || "",
+      effectiveMonth,
+      effectiveYear,
+      baseRevenue,
+      baseDirectCosts,
+      sendDay: rawSendDay,
+      endDate: rawEndDate,
+      noEndDate: Boolean(noEndDate),
+      jobUuid: jobUuid || null,
+      retainerSeriesId: retainerSeriesId || null,
+    });
+    if (directBase?.handled) {
+      if (!directBase.success) {
+        return res.status(directBase.statusCode || 400).json({
+          success: false,
+          ...(directBase.blocked ? { blocked: true } : {}),
+          error: directBase.error || "Failed updating variable retainer base",
+        });
+      }
+      await flushAndInvalidateRetainerCache_(
+        sheets,
+        sheetIdClean,
+        masterSheetId || directBase.masterSheetId,
+        ["retainers", "jobs", "invoices", "outgoings", "cash", "views"],
+        directBase.clientName || req.body.clientName || ""
+      );
+      return res.status(200).json({
+        success: true,
+        updatedCount: directBase.updatedCount,
+        trimmedCount: directBase.trimmedCount,
+        grownCount: directBase.grownCount,
+      });
+    }
     let anchorRowNum = null;
     if (jobUuid || retainerSeriesId) {
       const anchor = await resolveRetainerAnchor_(sheetIdClean, {
@@ -6744,6 +7252,32 @@ export async function handleUpdateVariableRetainerMonth(req, res, sheets) {
 
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const directMonth = await updateVariableRetainerMonthDirect({
+      clientSheetId: sheetIdClean,
+      masterSheetId: masterSheetId || "",
+      clientName: req.body?.clientName || "",
+      rowNum: rNum,
+      revenue,
+      directCosts,
+      resetToBase: Boolean(resetToBase),
+      jobUuid: jobUuid || null,
+      retainerSeriesId: retainerSeriesId || null,
+      retainerPeriodId: retainerPeriodId || null,
+    });
+    if (directMonth?.handled) {
+      if (!directMonth.success) {
+        return res.status(directMonth.statusCode || 400).json({ success: false, error: directMonth.error || "Failed updating variable retainer month" });
+      }
+      await flushAndInvalidateRetainerCache_(sheets, sheetIdClean, masterSheetId || directMonth.masterSheetId, ["retainers", "jobs", "invoices", "outgoings", "cash", "views"], directMonth.clientName || req.body?.clientName || "").catch(() => { });
+      return res.status(200).json({
+        success: true,
+        rowNum: directMonth.rowNum,
+        revenue: directMonth.revenue,
+        directCosts: directMonth.directCosts,
+        overrideRev: directMonth.overrideRev,
+        overrideDc: directMonth.overrideDc,
+      });
+    }
     if (jobUuid || retainerSeriesId || retainerPeriodId) {
       const anchor = await resolveRetainerAnchor_(sheetIdClean, {
         clientName: req.body?.clientName || "",
@@ -6887,6 +7421,39 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
 
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const directSave = await saveVariableRetainerSeriesDirect({
+      clientSheetId: sheetIdClean,
+      masterSheetId: masterSheetId || "",
+      clientName: verifiedClientName || clientName || "",
+      job,
+    });
+    if (directSave?.handled) {
+      if (!directSave.success) {
+        return res.status(directSave.statusCode || 400).json({
+          success: false,
+          ...(directSave.blocked ? { blocked: true } : {}),
+          error: directSave.error || "Failed saving variable retainer series",
+        });
+      }
+      const tenantClient = directSave.clientName || verifiedClientName || clientName || "Client";
+      await flushAndInvalidateRetainerCache_(
+        sheets,
+        sheetIdClean,
+        masterSheetId || directSave.masterSheetId,
+        ["jobs", "invoices", "outgoings", "retainers", "cash", "views"],
+        tenantClient
+      );
+      logPmaActivity(sheets, {
+        automationCommanderSheetId: req.body.automationCommanderSheetId,
+        clientName: tenantClient,
+        category: "JOB",
+        action: "JOB_MODIFIED",
+        summary: `Updated variable retainer series "${newSeriesName}" for ${newClient}`,
+        details: { client: newClient, jobName: newSeriesName, baseRevenue: newBaseRev, baseDirectCosts: newBaseDC },
+        user: sessionUser?.name || sessionUser?.email || "",
+      }).catch(() => { });
+      return res.status(200).json({ success: true, sheetName: "Confirmed", childRowNumbers: [] });
+    }
     const resolvedMasterId =
       (masterSheetId ? (extractSheetIdFromUrl(masterSheetId) || masterSheetId) : null) ||
       (await resolveMasterSheetIdForClient_(sheets, sheetIdClean, verifiedClientName || clientName || ""));

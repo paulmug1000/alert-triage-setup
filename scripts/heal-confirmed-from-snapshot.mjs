@@ -249,7 +249,7 @@ function buildIncredibbleHealedConfirmed(snapGrid) {
   // Shift notes according to rowMap1
   for (const [k, v] of Object.entries(srcNotes)) {
     if (k.startsWith("__")) continue;
-    const m = /^(\d+),(\d+)$/.exec(k);
+    const m = /^(\d+)[:,](\d+)$/.exec(k);
     if (!m) {
       outNotes[k] = v;
       continue;
@@ -257,7 +257,7 @@ function buildIncredibbleHealedConfirmed(snapGrid) {
     const oldR1 = Number(m[1]) + 1;
     const col0 = Number(m[2]);
     const newR1 = rowMap1.get(oldR1);
-    if (newR1) outNotes[`${newR1 - 1},${col0}`] = v;
+    if (newR1) outNotes[`${newR1 - 1}:${col0}`] = v;
   }
 
   // Construct clean Jan 2028 .. Jun 2028 on rows 67..72 using Dec 2027 (row 66) pattern
@@ -668,7 +668,7 @@ async function applyHealedToClient({
   ];
   for (const [key, noteText] of Object.entries(healed.notesGrid || {})) {
     if (key.startsWith("__") || !String(noteText ?? "").trim()) continue;
-    const m = /^(\d+),(\d+)$/.exec(key);
+    const m = /^(\d+)[:,](\d+)$/.exec(key);
     if (!m) continue;
     const r0 = Number(m[1]);
     const c0 = Number(m[2]);

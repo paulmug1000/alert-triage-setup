@@ -2,7 +2,135 @@ import {
   isPlaceholderInvoice,
   isPlaceholderExpense,
   getRetainerRowMonthLabel,
-} from "./helpers";
+  parseSheetDate,
+  parseVariableRetainerTag,
+  isNoEndDateSentinel,
+} from "./helpers.js";
+
+export const toAssignmentMonthKey = (val) => {
+  if (!val) return "";
+  const d = val instanceof Date ? val : parseSheetDate(val) || new Date(val);
+  if (!d || isNaN(d.getTime())) return "";
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+};
+
+export const formatAssignmentMonthYear = (val) => {
+  if (!val) return "";
+  const d = val instanceof Date ? val : parseSheetDate(val) || new Date(val);
+  if (!d || isNaN(d.getTime())) return "";
+  const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${names[d.getMonth()]} ${d.getFullYear()}`;
+};
+
+export const groupAssignmentJobsForDisplay = (jobs = []) => {
+  const output = [];
+  const seriesSlotIdxByKey = Object.create(null);
+
+  for (const job of jobs || []) {
+    if (!job) continue;
+    const parentRow = job.rows?.[0] || {};
+    const tag =
+      job.varRetainerMeta ||
+      parentRow.varRetainerMeta ||
+      parseVariableRetainerTag(parentRow.splitStr ?? job.splitStr ?? "");
+    const isVar = Boolean(
+      job.isVariableRetainer ||
+      parentRow.isVariableRetainer ||
+      (String(parentRow.projectRetainer || "").toLowerCase().includes("retainer") && tag)
+    );
+    if (!isVar) {
+      output.push(job);
+      continue;
+    }
+
+    const client = String(job.client || parentRow.client || "").trim();
+    const seriesName =
+      tag?.seriesName ||
+      String(job.jobName || parentRow.jobName || "").replace(/\s*-\s*[A-Za-z]{3}\s+\d{4}$/, "").trim();
+    const cKey = client.toLowerCase();
+    const sKey = seriesName.toLowerCase();
+    if (!cKey || !sKey || cKey === "__proto__" || sKey === "__proto__") {
+      output.push(job);
+      continue;
+    }
+
+    const seriesKey = `varseries|||${cKey}|||${sKey}`;
+    if (!Object.prototype.hasOwnProperty.call(seriesSlotIdxByKey, seriesKey)) {
+      seriesSlotIdxByKey[seriesKey] = output.length;
+      output.push({
+        isVariableRetainerSeries: true,
+        seriesKey,
+        client,
+        seriesName,
+        projectCode: job.projectCode || parentRow.projectCode || "",
+        varRetainerMeta: tag || null,
+        varSeriesMonths: [job],
+      });
+    } else {
+      output[seriesSlotIdxByKey[seriesKey]].varSeriesMonths.push(job);
+    }
+  }
+
+  return output.map((entry) => {
+    if (!entry.isVariableRetainerSeries) return entry;
+    const months = [...entry.varSeriesMonths].sort((a, b) => {
+      const da = parseSheetDate(a.rows?.[0]?.startDate || a.startDate);
+      const db = parseSheetDate(b.rows?.[0]?.startDate || b.startDate);
+      const ta = da ? da.getTime() : 0;
+      const tb = db ? db.getTime() : 0;
+      if (ta !== tb) return ta - tb;
+      return (a.rows?.[0]?.rowNum || a.rowNum || 0) - (b.rows?.[0]?.rowNum || b.rowNum || 0);
+    });
+    if (months.length === 1) {
+      return months[0];
+    }
+    const first = months[0];
+    const last = months[months.length - 1];
+    const meta = last.varRetainerMeta || entry.varRetainerMeta || {};
+    const endDate = meta.noEndDate ? "Ongoing" : (meta.endDate || last.rows?.[0]?.endDate || "");
+    return {
+      ...entry,
+      jobName: entry.seriesName,
+      startDate: first.rows?.[0]?.startDate || first.startDate || "",
+      endDate: isNoEndDateSentinel(endDate) ? "Ongoing" : endDate,
+      baseRev: meta.baseRev ?? parseFloat(String(first.rows?.[0]?.revenue || "0").replace(/[£$€,\s]/g, "")) ?? 0,
+      baseDC: meta.baseDC ?? parseFloat(String(first.rows?.[0]?.directCosts || "0").replace(/[£$€,\s]/g, "")) ?? 0,
+      varSeriesMonths: months,
+    };
+  });
+};
+
+export const getVisibleVarSeriesMonths = (
+  seriesMonths = [],
+  { showAllFuture = false, searchTerm = "", matchingMonthKeys = null, futureLimit = 6 } = {}
+) => {
+  const now = new Date();
+  const endOfCurrentMonthMs = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999).getTime();
+  const hasSearch = Boolean(String(searchTerm || "").trim());
+
+  let futureShown = 0;
+  let hiddenFutureCount = 0;
+  const visibleMonths = [];
+
+  for (const m of seriesMonths) {
+    const startStr = m?.rows?.[0]?.startDate || m?.startDate || "";
+    const d = parseSheetDate(startStr);
+    const mKey = d ? toAssignmentMonthKey(d) : "";
+    const isFuture = Boolean(d && d.getTime() > endOfCurrentMonthMs);
+    const isMatch = Boolean(mKey && matchingMonthKeys && matchingMonthKeys.has(mKey));
+
+    if (!isFuture || showAllFuture || hasSearch || isMatch) {
+      visibleMonths.push(m);
+    } else if (futureShown < futureLimit) {
+      visibleMonths.push(m);
+      futureShown++;
+    } else {
+      hiddenFutureCount++;
+    }
+  }
+
+  return { visibleMonths, hiddenFutureCount };
+};
 
 export const getJobInvoiceItems = (job, isRetainer) => {
   if (!job || !job.rows || job.rows.length === 0) return [];

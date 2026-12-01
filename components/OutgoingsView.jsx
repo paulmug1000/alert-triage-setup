@@ -12,7 +12,13 @@ import CellNoteIndicator from "./CellNoteIndicator";
 import EditClientSelector from "./EditClientSelector";
 import PlaceholderChoiceModal from "./PlaceholderChoiceModal";
 import PlaceholderPill, { isAutoPlaceholder } from "./PlaceholderPill";
-import { getJobExpenseItems } from "../utils/jobItemsHelpers";
+import {
+  getJobExpenseItems,
+  groupAssignmentJobsForDisplay,
+  getVisibleVarSeriesMonths,
+  toAssignmentMonthKey,
+  formatAssignmentMonthYear,
+} from "../utils/jobItemsHelpers";
 import { useOutgoings } from "../hooks/useOutgoings";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import PmaClientNoteBadge from "./PmaClientNoteBadge";
@@ -471,6 +477,8 @@ export default function OutgoingsView({
 
   const viewMode = "modern";
   const [expandedRetainerKeys, setExpandedRetainerKeys] = useState(() => new Set());
+  const [expandedAllFutureSeriesKeys, setExpandedAllFutureSeriesKeys] = useState(() => new Set());
+  const [dcPlacementToast, setDcPlacementToast] = useState(null);
   const toggleRetainerExpand = (key) => {
     setExpandedRetainerKeys(prev => {
       const next = new Set(prev);
@@ -563,6 +571,29 @@ export default function OutgoingsView({
       (j.projectCode || "").toLowerCase().includes(q)
     );
   }, [directCostsJobs, directCostsJobSearch]);
+
+  const groupedFilteredDirectCostsJobs = React.useMemo(
+    () => groupAssignmentJobsForDisplay(filteredDirectCostsJobs),
+    [filteredDirectCostsJobs]
+  );
+
+  const selectedExpenseMonthKeys = React.useMemo(() => {
+    const active = selectedInboxAppIds.size > 0
+      ? displayedInbox.filter(e => selectedInboxAppIds.has(e.appId))
+      : (outgoingsPlacing ? [outgoingsPlacing] : []);
+    const keys = new Set();
+    for (const exp of active) {
+      const mk = toAssignmentMonthKey(exp?.date);
+      if (mk) keys.add(mk);
+    }
+    return keys;
+  }, [selectedInboxAppIds, displayedInbox, outgoingsPlacing]);
+
+  useEffect(() => {
+    if (!dcPlacementToast) return;
+    const t = window.setTimeout(() => setDcPlacementToast(null), 9000);
+    return () => window.clearTimeout(t);
+  }, [dcPlacementToast]);
 
   const markClientCleared = useCallback((clientName) => {
     if (!clientName) return;
@@ -709,12 +740,20 @@ export default function OutgoingsView({
           ? data.placeholderAdjustment.slotUpdates
           : [];
         setDirectCostsJobs(prev => prev && prev.map(j => {
-          if (j.client !== job.client || j.jobName !== job.jobName) return j;
+          const sameJob = (job.jobUuid && j.jobUuid && j.jobUuid === job.jobUuid) ||
+            (j.client === job.client && j.jobName === job.jobName);
+          if (!sameJob) return j;
           return {
             ...j,
             rows: applyExpenseUpdatesToJobRows(j.rows, data.placed, placeholderUpdates, j.client, j.jobName)
           };
         }));
+        const targetDesc = `${job.client ? `${job.client} — ` : ""}${job.jobName}`;
+        setDcPlacementToast({
+          message: toPlace.length === 1
+            ? `Placed direct cost "${toPlace[0]?.description || toPlace[0]?.appId || "expense"}" on ${targetDesc}`
+            : `Placed ${toPlace.length} direct costs on ${targetDesc}`,
+        });
         const clientToReload = effectiveClientObj || outgoingsClient;
         if (clientToReload?.clientSheetId && typeof invalidateCachedClientData === "function") {
           invalidateCachedClientData(clientToReload.clientSheetId, "direct_costs_jobs_active");
@@ -766,8 +805,10 @@ export default function OutgoingsView({
     }
 
     // 3. If no auto-placeholders and no empty slots:
-    const isRetainer = String(job.rows?.[0]?.projectRetainer || "").toLowerCase().includes("retainer");
-    if (!isRetainer) {
+    const isFixedRetainer =
+      String(job.rows?.[0]?.projectRetainer || "").toLowerCase().includes("retainer") &&
+      !job.rows?.[0]?.isVariableRetainer;
+    if (!isFixedRetainer) {
       executeExpensePlacement(job, toPlace, null, null, true);
       return;
     } else {
@@ -4070,6 +4111,44 @@ export default function OutgoingsView({
                   </div>
                 </div>
 
+                {dcPlacementToast && (
+                  <div
+                    role="status"
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: "12px",
+                      padding: "10px 14px",
+                      marginBottom: "12px",
+                      borderRadius: "8px",
+                      background: "#f0fdf4",
+                      border: "1px solid #86efac",
+                      color: "#166534",
+                      fontSize: "13px",
+                      fontWeight: "600",
+                    }}
+                  >
+                    <span>{dcPlacementToast.message}</span>
+                    <button
+                      type="button"
+                      onClick={() => setDcPlacementToast(null)}
+                      aria-label="Dismiss confirmation"
+                      style={{
+                        background: "none",
+                        border: "none",
+                        color: "#166534",
+                        cursor: "pointer",
+                        fontSize: "16px",
+                        lineHeight: 1,
+                        padding: "2px 4px",
+                      }}
+                    >
+                      ×
+                    </button>
+                  </div>
+                )}
+
                 {/* ========================================================================= */}
                 {/* MODERN VIEW                                                               */}
                 {/* ========================================================================= */}
@@ -4091,14 +4170,320 @@ export default function OutgoingsView({
                         </tr>
                       </thead>
                       <tbody>
-                        {filteredDirectCostsJobs.length === 0 ? (
+                        {groupedFilteredDirectCostsJobs.length === 0 ? (
                           <tr>
                             <td colSpan={9} style={{ padding: "36px", textAlign: "center", color: "#64748b" }}>
                               No matching jobs found.
                             </td>
                           </tr>
                         ) : (
-                          filteredDirectCostsJobs.map((job) => {
+                          groupedFilteredDirectCostsJobs.map((job) => {
+                            if (job.isVariableRetainerSeries) {
+                              const seriesKey = job.seriesKey;
+                              const isSeriesExpanded = expandedRetainerKeys.has(seriesKey) || Boolean(directCostsJobSearch.trim());
+                              const isPlacing = selectedInboxAppIds.size > 0 || !!outgoingsPlacing;
+                              const matchingMonthsCount = (job.varSeriesMonths || []).filter((m) =>
+                                selectedExpenseMonthKeys.has(toAssignmentMonthKey(m.rows?.[0]?.startDate))
+                              ).length;
+                              const { visibleMonths, hiddenFutureCount } = getVisibleVarSeriesMonths(job.varSeriesMonths || [], {
+                                showAllFuture: expandedAllFutureSeriesKeys.has(seriesKey),
+                                searchTerm: directCostsJobSearch,
+                                matchingMonthKeys: selectedExpenseMonthKeys,
+                              });
+                              const totalSeriesUnreceived = (job.varSeriesMonths || []).reduce((sum, m) => sum + Math.max(0, Number(m.unreceivedCosts) || 0), 0);
+
+                              return (
+                                <React.Fragment key={seriesKey}>
+                                  <tr
+                                    onClick={() => toggleRetainerExpand(seriesKey)}
+                                    style={{
+                                      borderBottom: isSeriesExpanded ? "1px solid #f1f5f9" : "1px solid #e2e8f0",
+                                      backgroundColor: matchingMonthsCount > 0 && !isSeriesExpanded ? "#f0fdf4" : "#ffffff",
+                                      cursor: "pointer",
+                                      transition: "background-color 0.1s ease",
+                                    }}
+                                    onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = "#f8fafc"; }}
+                                    onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = matchingMonthsCount > 0 && !isSeriesExpanded ? "#f0fdf4" : "#ffffff"; }}
+                                    title={isSeriesExpanded ? "Collapse monthly schedule" : "Expand to choose a retainer month"}
+                                  >
+                                    <td style={{ padding: "8px 12px", verticalAlign: "top", fontWeight: "600", color: "#0f172a" }}>
+                                      {job.client}
+                                    </td>
+                                    <td style={{ padding: "8px 12px", verticalAlign: "top" }}>
+                                      <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                                        <span style={{ fontSize: "11px", color: "#64748b" }}>{isSeriesExpanded ? "▼" : "▶"}</span>
+                                        <div style={{ fontWeight: "600", color: "#1e293b" }}>{job.seriesName}</div>
+                                      </div>
+                                      {matchingMonthsCount > 0 && (
+                                        <span style={{ display: "inline-block", marginTop: "3px", padding: "1px 6px", borderRadius: "999px", background: "#dcfce7", color: "#166534", border: "1px solid #86efac", fontSize: "10px", fontWeight: "600" }}>
+                                          Includes matching expense month
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td style={{ padding: "8px 10px", verticalAlign: "top", color: "#64748b", fontSize: "11px" }}>
+                                      {job.projectCode || "-"}
+                                    </td>
+                                    <td style={{ padding: "8px 10px", verticalAlign: "top" }}>
+                                      <span style={{ display: "inline-block", padding: "2px 8px", borderRadius: "12px", background: "#f0fdf4", color: "#166534", border: "1px solid #bbf7d0", fontSize: "11px", fontWeight: "600" }}>
+                                        Retainer (variable · {job.varSeriesMonths.length}m)
+                                      </span>
+                                    </td>
+                                    <td style={{ padding: "8px 10px", verticalAlign: "top" }}>
+                                      <div style={{ fontWeight: "600", color: "#0f172a" }}>{formatCurrency(job.baseDC)}/m</div>
+                                      {totalSeriesUnreceived > 0 && (
+                                        <div style={{ display: "inline-block", marginTop: "3px", padding: "1px 6px", borderRadius: "4px", background: "#fef2f2", color: "#b91c1c", border: "1px solid #fecaca", fontSize: "10px", fontWeight: "600" }}>
+                                          £{totalSeriesUnreceived.toLocaleString("en-GB", { minimumFractionDigits: 2 })} left
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td style={{ padding: "8px 10px", verticalAlign: "top", color: "#475569" }}>
+                                      {formatCurrency(job.baseRev)}/m
+                                    </td>
+                                    <td style={{ padding: "8px 10px", verticalAlign: "top", fontSize: "11px", color: "#475569", whiteSpace: "nowrap" }}>
+                                      <div>{job.startDate || "-"}</div>
+                                      <div style={{ color: "#94a3b8" }}>{job.endDate && job.endDate !== "-" ? `to ${job.endDate}` : ""}</div>
+                                    </td>
+                                    <td style={{ padding: "8px 10px", verticalAlign: "top", color: "#475569", fontSize: "11.5px" }}>
+                                      {isSeriesExpanded ? "Select a specific month row below" : `${job.varSeriesMonths.length} months — click to expand`}
+                                    </td>
+                                    <td style={{ padding: "8px 10px", verticalAlign: "top", textAlign: "center" }}>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => { e.stopPropagation(); toggleRetainerExpand(seriesKey); }}
+                                        style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#1e293b", fontSize: "11px", fontWeight: "600", cursor: "pointer", whiteSpace: "nowrap" }}
+                                      >
+                                        {isSeriesExpanded ? "Hide months" : "Choose month"}
+                                      </button>
+                                    </td>
+                                  </tr>
+
+                                  {isSeriesExpanded && visibleMonths.map((mrJob, mIdx) => {
+                                    const jr = mrJob.rows?.[0] || {};
+                                    const mLabel = formatAssignmentMonthYear(jr.startDate) || getRetainerRowMonthLabel(jr, mIdx, mrJob);
+                                    const mKey = toAssignmentMonthKey(jr.startDate);
+                                    const isMatchingMonth = Boolean(mKey && selectedExpenseMonthKeys.has(mKey));
+                                    const jobTotalExpenses = (mrJob.rows || []).reduce((sum, r) => sum + (r.expenseSlots || []).reduce((s, slot) => {
+                                      const isReal = (slot.transactionId || slot.description) && !isPlaceholderExpense(slot.transactionId, slot.description, slot.status);
+                                      return s + (isReal ? (parseFloat(String(slot.amount).replace(/[£$€,\s]/g, "")) || 0) : 0);
+                                    }, 0), 0);
+                                    const jobBudget = parseFloat(String(jr.directCosts || "").replace(/[£$€,\s]/g, "")) || 0;
+                                    const unreceived = jobBudget - jobTotalExpenses;
+                                    const rawJobExpenses = getJobExpenseItems(mrJob, false);
+                                    const displayExpenseItems = groupSlotItemsForDisplay(rawJobExpenses, "expense");
+                                    const isNewRowPlacing = directCostsSavingCell === `newrow-${mrJob.client}|||${mrJob.jobName}`;
+                                    const isAnyRowPlacing = isNewRowPlacing || (mrJob.rows || []).some(r => String(directCostsSavingCell || "").startsWith(`${r.rowNum}-`));
+                                    const isSavingIntoEmptyOrNewSlot = isAnyRowPlacing && !displayExpenseItems.some(item => `${item.rowNum}-${item.slotNum}` === directCostsSavingCell);
+                                    const isLastMonthRow = mIdx === visibleMonths.length - 1 && hiddenFutureCount === 0;
+
+                                    return (
+                                      <tr
+                                        key={mrJob.jobUuid || jr.rowNum || `${seriesKey}_${mIdx}`}
+                                        onClick={() => {
+                                          if (isPlacing) handleInitiateExpensePlacement(mrJob, jr.rowNum || null);
+                                        }}
+                                        style={{
+                                          borderBottom: isLastMonthRow ? "1px solid #e2e8f0" : "1px solid #f1f5f9",
+                                          backgroundColor: isMatchingMonth ? "#f0fdf4" : "#f8fafc",
+                                          cursor: isPlacing ? "pointer" : "default",
+                                          transition: "background-color 0.1s ease",
+                                        }}
+                                        onMouseEnter={(e) => {
+                                          if (isPlacing) e.currentTarget.style.backgroundColor = isMatchingMonth ? "#dcfce7" : "#eff6ff";
+                                        }}
+                                        onMouseLeave={(e) => {
+                                          if (isPlacing) e.currentTarget.style.backgroundColor = isMatchingMonth ? "#f0fdf4" : "#f8fafc";
+                                        }}
+                                        title={isPlacing ? `Click to place direct cost against ${mrJob.jobName}` : undefined}
+                                      >
+                                        <td style={{ padding: "8px 12px", verticalAlign: "top", fontSize: "11px", color: "#64748b" }}>
+                                          {isMatchingMonth && (
+                                            <span style={{ display: "inline-block", padding: "1px 6px", borderRadius: "999px", background: "#dcfce7", color: "#166534", border: "1px solid #86efac", fontSize: "10px", fontWeight: "700" }}>
+                                              Matches expense
+                                            </span>
+                                          )}
+                                        </td>
+                                        <td style={{ padding: "8px 12px", verticalAlign: "top" }}>
+                                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", paddingLeft: "10px" }}>
+                                            <div>
+                                              <div style={{ fontWeight: "700", color: "#0f172a", fontSize: "12px" }}>↳ {mLabel}</div>
+                                              <div style={{ fontSize: "11px", color: "#64748b" }}>{mrJob.jobName}</div>
+                                            </div>
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                const rawCode = mrJob.projectCode || jr.projectCode || "";
+                                                const cleanCode = (rawCode === "-" || rawCode.toLowerCase() === "n/a" || rawCode.toLowerCase() === "none") ? "" : rawCode;
+                                                setSelectedJobForDetail({
+                                                  client: mrJob.client,
+                                                  endClientName: mrJob.client,
+                                                  jobName: mrJob.jobName,
+                                                  projectCode: cleanCode,
+                                                  rowNum: jr.rowNum,
+                                                  tabName: "Confirmed",
+                                                  clientSheetId: effectiveSheetId,
+                                                  masterSheetId: effectiveClientObj?.masterSheetId,
+                                                  clientName: effectiveClientName,
+                                                  crmTool: effectiveClientObj?.crmTool,
+                                                  crmDrives: effectiveClientObj?.crmDrives
+                                                });
+                                              }}
+                                              style={{ background: "#ffffff", border: "1px solid #cbd5e1", borderRadius: "4px", padding: "2px 7px", fontSize: "11px", color: "#475569", cursor: "pointer", fontWeight: "600", whiteSpace: "nowrap" }}
+                                            >
+                                              Edit job
+                                            </button>
+                                          </div>
+                                        </td>
+                                        <td style={{ padding: "8px 10px", verticalAlign: "top", color: "#64748b", fontSize: "11px" }}>
+                                          {jr.projectCode || "-"}
+                                        </td>
+                                        <td style={{ padding: "8px 10px", verticalAlign: "top", fontSize: "10.5px", color: "#475569", fontWeight: "600" }}>
+                                          {mLabel}
+                                        </td>
+                                        <td style={{ padding: "8px 10px", verticalAlign: "top" }}>
+                                          <div style={{ fontWeight: "600", color: "#0f172a" }}>{formatCurrency(jobBudget)}</div>
+                                          {unreceived > 0 && (
+                                            <div style={{ display: "inline-block", marginTop: "3px", padding: "1px 6px", borderRadius: "4px", background: "#fef2f2", color: "#b91c1c", border: "1px solid #fecaca", fontSize: "10px", fontWeight: "600" }}>
+                                              £{unreceived.toLocaleString("en-GB", { minimumFractionDigits: 2 })} left
+                                            </div>
+                                          )}
+                                        </td>
+                                        <td style={{ padding: "8px 10px", verticalAlign: "top", color: "#475569" }}>
+                                          {formatCurrency(jr.revenue) || jr.revenue || "-"}
+                                        </td>
+                                        <td style={{ padding: "8px 10px", verticalAlign: "top", fontSize: "11px", color: "#475569", whiteSpace: "nowrap" }}>
+                                          <div>{jr.startDate || "-"}</div>
+                                          <div style={{ color: "#94a3b8" }}>{jr.endDate ? `to ${jr.endDate}` : ""}</div>
+                                        </td>
+                                        <td style={{ padding: "8px 10px", verticalAlign: "top" }}>
+                                          {displayExpenseItems.length === 0 ? (
+                                            isAnyRowPlacing ? (
+                                              <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", padding: "5px 10px", borderRadius: "6px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1d4ed8", fontSize: "11px", fontWeight: 600 }}>
+                                                <Spinner size={11} color="#2563eb" /> Placing cost...
+                                              </div>
+                                            ) : (
+                                              <span style={{ color: "#94a3b8", fontSize: "11px", fontStyle: "italic" }}>No direct costs found.</span>
+                                            )
+                                          ) : (
+                                            <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "6px", width: "100%" }}>
+                                              {displayExpenseItems.map((expItem, itemIdx) => {
+                                                const isPlhdr = isPlaceholderExpense(expItem) ||
+                                                  String(expItem.description || "").toUpperCase().startsWith("PLACE") ||
+                                                  String(expItem.description || "").toUpperCase().startsWith("MANUAL") ||
+                                                  (!expItem.description && !!expItem.amount);
+                                                const cellSavingKey = `${expItem.rowNum}-${expItem.slotNum}`;
+                                                const isSaving = directCostsSavingCell === cellSavingKey;
+                                                return (
+                                                  <div
+                                                    key={itemIdx}
+                                                    onClick={(e) => {
+                                                      e.stopPropagation();
+                                                      if (isSaving) return;
+                                                      setDirectCostsEditSlot({ rowNum: expItem.rowNum, slotNum: expItem.slotNum, slot: expItem, jobClient: mrJob.client, jobName: mrJob.jobName, job: mrJob });
+                                                    }}
+                                                    style={{ padding: "6px 8px", borderRadius: "6px", border: isPlhdr ? "1px dashed #c084fc" : "1px solid #e2e8f0", background: isPlhdr ? "#faf5ff" : "#ffffff", boxShadow: "0 1px 2px rgba(0,0,0,0.03)", cursor: isSaving ? "default" : "pointer", width: "100%", boxSizing: "border-box", display: "flex", flexDirection: "column", gap: "3px" }}
+                                                    title="Click to edit direct cost details"
+                                                  >
+                                                    {isSaving ? (
+                                                      <div style={{ display: "flex", alignItems: "center", gap: "4px", color: "#64748b", fontSize: "10px" }}>
+                                                        <Spinner size={10} color="#2563eb" /> Saving...
+                                                      </div>
+                                                    ) : (
+                                                      <>
+                                                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "4px" }}>
+                                                          <span style={{ fontWeight: "700", fontSize: "11px", color: isPlhdr ? "#9333ea" : "#0f172a", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                                            {isPlhdr ? (isAutoPlaceholder(expItem.transactionId || expItem.description) ? "Placeholder (A)" : "Placeholder (M)") : (expItem.description || (expItem.transactionId ? `#${expItem.transactionId}` : "Expense"))}
+                                                          </span>
+                                                          <span style={{ fontWeight: "700", fontSize: "11px", color: "#0f172a", flexShrink: 0 }}>
+                                                            {formatCurrency(expItem.amount)}
+                                                          </span>
+                                                        </div>
+                                                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "4px", fontSize: "10px", color: "#64748b" }}>
+                                                          <span>{expItem.date ? toSheetDateFormat(expItem.date) : "-"}</span>
+                                                          {expItem.status && (
+                                                            <span style={{ ...getStatusPill(expItem.status), padding: "1px 5px", borderRadius: "3px", fontSize: "9px", fontWeight: "600" }}>
+                                                              {expItem.status}
+                                                            </span>
+                                                          )}
+                                                        </div>
+                                                      </>
+                                                    )}
+                                                  </div>
+                                                );
+                                              })}
+                                              {isSavingIntoEmptyOrNewSlot && (
+                                                <div style={{ display: "flex", alignItems: "center", gap: "6px", padding: "6px 8px", borderRadius: "6px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1d4ed8", fontSize: "11px", fontWeight: 600 }}>
+                                                  <Spinner size={11} color="#2563eb" /> Placing cost...
+                                                </div>
+                                              )}
+                                            </div>
+                                          )}
+                                        </td>
+                                        <td style={{ padding: "8px 10px", verticalAlign: "top", textAlign: "center" }}>
+                                          <div style={{ display: "flex", flexDirection: "column", gap: "6px", alignItems: "stretch", width: "100%", maxWidth: "160px", margin: "0 auto" }}>
+                                            {isAnyRowPlacing && (
+                                              <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "6px", padding: "5px 10px", borderRadius: "6px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1d4ed8", fontSize: "11px", fontWeight: 600 }}>
+                                                <Spinner size={11} color="#2563eb" /> Saving...
+                                              </div>
+                                            )}
+                                            {isPlacing && (
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  handleInitiateExpensePlacement(mrJob, jr.rowNum || null);
+                                                }}
+                                                style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #2563eb", background: "#2563eb", color: "#ffffff", fontSize: "11px", fontWeight: "600", cursor: "pointer", whiteSpace: "nowrap" }}
+                                              >
+                                                + Place expense
+                                              </button>
+                                            )}
+                                            {!isPlacing && outgoingsInbox && outgoingsInbox.length > 0 && (
+                                              <select
+                                                onChange={(e) => {
+                                                  const selectedAppId = e.target.value;
+                                                  if (!selectedAppId) return;
+                                                  const chosenExp = outgoingsInbox.find((i) => i.appId === selectedAppId);
+                                                  if (chosenExp) handleInitiateExpensePlacement(mrJob, jr.rowNum || null, chosenExp);
+                                                  e.target.value = "";
+                                                }}
+                                                defaultValue=""
+                                                style={{ padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "11px", cursor: "pointer", width: "100%" }}
+                                              >
+                                                <option value="" disabled>Select expense to place...</option>
+                                                {outgoingsInbox.map((exp) => (
+                                                  <option key={exp.appId} value={exp.appId}>
+                                                    {exp.description} - {exp.vendor} ({formatCurrency(exp.amount)})
+                                                  </option>
+                                                ))}
+                                              </select>
+                                            )}
+                                          </div>
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+
+                                  {isSeriesExpanded && hiddenFutureCount > 0 && (
+                                    <tr style={{ backgroundColor: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
+                                      <td colSpan={9} style={{ padding: "8px 16px" }}>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setExpandedAllFutureSeriesKeys((prev) => new Set(prev).add(seriesKey));
+                                          }}
+                                          style={{ padding: "4px 12px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
+                                        >
+                                          Show {hiddenFutureCount} more future {hiddenFutureCount === 1 ? "month" : "months"}
+                                        </button>
+                                      </td>
+                                    </tr>
+                                  )}
+                                </React.Fragment>
+                              );
+                            }
+
                             const isRetainer = String(job.rows?.[0]?.projectRetainer || "").toLowerCase().includes("retainer");
                             const isPlacing = selectedInboxAppIds.size > 0 || !!outgoingsPlacing;
                             const jr = job.rows[0] || {};

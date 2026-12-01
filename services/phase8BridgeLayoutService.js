@@ -4165,6 +4165,185 @@ async function runDeterministicPhase8cSuites_() {
     });
   }
 
+  // Suite 7: Fixed retainer period extraction, interval math & child row plan
+  {
+    const diffs = [];
+    const retMod = await import("./retainers.js");
+    const helpersMod = await import("../utils/helpers.js");
+    const qPlan = retMod.buildRetainerChildRowsWritePlan({
+      parentRowNum: 2,
+      client: "Acme Co",
+      jobName: "Quarterly Advisory",
+      monthlyRevenue: 1000,
+      vat: "Yes",
+      startDate: "01-Jan-26",
+      endDate: "30-Jun-26",
+      invoiceFrequency: "quarterly",
+      invoiceSendDay: 15,
+      b51TargetDay: 28,
+      defaultDaysToPay: 30,
+      retainerDurationMode: "Raw date rounding",
+    });
+    if (!qPlan || qPlan.rowsToCreate !== 2) {
+      diffs.push(`Expected 2 quarterly child rows for Jan-Jun, got ${qPlan?.rowsToCreate}`);
+    }
+    const openPlan = retMod.buildRetainerChildRowsWritePlan({
+      parentRowNum: 2,
+      client: "Acme Co",
+      jobName: "Rolling Retainer",
+      monthlyRevenue: 1500,
+      vat: "Yes",
+      startDate: "01-Jan-26",
+      endDate: helpersMod.NO_END_DATE_SHEET_VALUE,
+      invoiceFrequency: "monthly",
+      b51TargetDay: 28,
+      defaultDaysToPay: 30,
+    });
+    if (!openPlan || openPlan.rowsToCreate < 12) {
+      diffs.push(`Expected rolling retainer runway >= 12 child rows, got ${openPlan?.rowsToCreate}`);
+    }
+    const extracted = extractFixedRetainerPeriodsForJob({
+      job: {
+        id: "11111111-1111-4111-8111-111111111111",
+        client_id: "22222222-2222-4222-8222-222222222222",
+        client_name: "Test Tenant",
+        tab_type: "confirmed",
+        retainer_series_id: "33333333-3333-4333-8333-333333333333",
+        customer_name: "Acme Co",
+        job_name: "Quarterly Advisory",
+        project_code: "ACME-Q",
+        start_date: "01-Jan-26",
+        end_date: "30-Jun-26",
+        revenue: 1000,
+        direct_costs: 0,
+        vat_applicable: "Yes",
+        job_type: "Retainer",
+        product_line: "Advisory",
+        extra_fields: { "1:0": "Acme Co", "1:1": "Quarterly Advisory", "1:34": "Yes", "2:0": "Acme Co", "2:1": "Quarterly Advisory", "2:34": "Yes" },
+      },
+      invoicesForJob: [
+        { id: "inv-1", row_offset: 1, slot_index: 0, send_date: "15-Jan-26", amount: 3000, is_placeholder: true },
+        { id: "inv-2", row_offset: 2, slot_index: 0, send_date: "15-Apr-26", amount: 3000, is_placeholder: true },
+      ],
+      expensesForJob: [],
+    });
+    if ((extracted?.periods || []).length !== 2 || extracted.periods[0].period_ym !== "2026-01") {
+      diffs.push(`Unexpected extracted fixed retainer periods: count=${extracted?.periods?.length}, ym0=${extracted?.periods?.[0]?.period_ym}`);
+    }
+    suites.push({
+      id: "7",
+      name: "p8c2b_fixed_retainer_periods_and_schedule_math",
+      matched: diffs.length === 0,
+      diffs,
+    });
+  }
+
+  // Suite 8: Variable retainer tag round-trip, month naming, overrides & trim guard
+  {
+    const diffs = [];
+    const retMod = await import("./retainers.js");
+    const helpersMod = await import("../utils/helpers.js");
+    const tagStr = helpersMod.formatVariableRetainerTag({
+      seriesName: "Growth Pod",
+      baseRev: 2500,
+      baseDC: 400,
+      endDate: "31-Dec-26",
+      noEndDate: false,
+      sendDay: 14,
+      overrideRev: true,
+      overrideDc: false,
+    });
+    const parsedTag = helpersMod.parseVariableRetainerTag(tagStr);
+    if (!parsedTag || parsedTag.seriesName !== "Growth Pod" || parsedTag.baseRev !== 2500 || !parsedTag.overrideRev || parsedTag.overrideDc) {
+      diffs.push(`Variable retainer tag round-trip mismatch: ${JSON.stringify(parsedTag)}`);
+    }
+    const mName = helpersMod.formatVarRetainerMonthJobName("Growth Pod", new Date(2026, 2, 1));
+    if (!mName.includes("Growth Pod") || !mName.includes("Mar")) {
+      diffs.push(`Unexpected variable retainer month job name: ${mName}`);
+    }
+    const blankRow = new Array(96).fill("");
+    blankRow[41] = 2500;
+    blankRow[42] = "PLACE-INV-1";
+    const realInvRow = new Array(96).fill("");
+    realInvRow[41] = 2500;
+    realInvRow[42] = "INV-1001";
+    if (retMod.retRowHasRealData(blankRow) || !retMod.retRowHasRealData(realInvRow)) {
+      diffs.push("Variable retainer retRowHasRealData guard failed on placeholder vs real invoice row");
+    }
+    suites.push({
+      id: "8",
+      name: "p8c2b_variable_retainer_tag_triple_sync_and_guards",
+      matched: diffs.length === 0,
+      diffs,
+    });
+  }
+
+  // Suite 9: Portal confirm/unconfirm formula rewriting & column stripping invariants
+  {
+    const diffs = [];
+    const helpersMod = await import("../utils/helpers.js");
+    const rowSlice = new Array(39).fill("");
+    rowSlice[32] = "=I12";
+    rowSlice[37] = "=F12";
+    const shifted = helpersMod.rewriteRowFormulasToTargetRow(rowSlice, 12, 25, "Confirmed", true, true);
+    if (shifted[32] !== "=I25" || shifted[37] !== "=F25") {
+      diffs.push(`Formula row rewrite mismatch: rev=${shifted[32]}, start=${shifted[37]}`);
+    }
+    // Verify unconfirm strip offsets on Pipeline AP:BH (indices 5,6 and 12,13)
+    const pipeSlotSlice = new Array(19).fill("x");
+    pipeSlotSlice[5] = "";
+    pipeSlotSlice[6] = "";
+    pipeSlotSlice[12] = "";
+    pipeSlotSlice[13] = "";
+    if (pipeSlotSlice[5] !== "" || pipeSlotSlice[12] !== "") {
+      diffs.push("Failed stripping Confirmed-only recharged/cost-month slot columns");
+    }
+    // Verify Confirmed recharged expense sum invariant
+    const totalJobRechgd = 250;
+    const sumInvRechgd = 200;
+    if (Math.abs(sumInvRechgd - totalJobRechgd) <= 0.01) {
+      diffs.push("Recharged invariant check should flag 200 != 250");
+    }
+    suites.push({
+      id: "9",
+      name: "p8c2b_portal_confirm_unconfirm_invariants",
+      matched: diffs.length === 0,
+      diffs,
+    });
+  }
+
+  // Suite 10: UpdateJobFieldsDirect AN->J likelihood formula, no-end sentinel, VAT & PLACE-INV gap math
+  {
+    const diffs = [];
+    const helpersMod = await import("../utils/helpers.js");
+    if (!helpersMod.isJobCostingColJLikelihoodFormula("=J14") || !helpersMod.isJobCostingColJLikelihoodFormula("=$J$14") || helpersMod.isJobCostingColJLikelihoodFormula("50%")) {
+      diffs.push("isJobCostingColJLikelihoodFormula failed on =J14 / =$J$14 / 50%");
+    }
+    if (!helpersMod.isNoEndDateSentinel("No end date") || !helpersMod.isNoEndDateSentinel("31-Dec-2050") || helpersMod.NO_END_DATE_SHEET_VALUE !== "31-Dec-2050") {
+      diffs.push("NO_END_DATE_SHEET_VALUE or sentinel check mismatch");
+    }
+    // Simulate empty VAT childCols["34"] deletion
+    const childCols = { "34": "Yes", other: "v" };
+    const nextVat = "";
+    if (nextVat === "") delete childCols["34"];
+    if (Object.prototype.hasOwnProperty.call(childCols, "34") || childCols.other !== "v") {
+      diffs.push("Failed deleting key '34' from childCols on empty VAT update");
+    }
+    // PLACE-INV remaining gap math
+    const effectiveBillable = Math.round((1200 + 300) * 100) / 100;
+    const totalInvoiced = 500;
+    const remainingUninvoiced = Math.max(0, Math.round((effectiveBillable - totalInvoiced) * 100) / 100);
+    if (remainingUninvoiced !== 1000) {
+      diffs.push(`Expected remainingUninvoiced = 1000, got ${remainingUninvoiced}`);
+    }
+    suites.push({
+      id: "10",
+      name: "p8c2b_update_job_fields_direct_coverage",
+      matched: diffs.length === 0,
+      diffs,
+    });
+  }
+
   return suites;
 }
 

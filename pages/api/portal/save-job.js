@@ -27,6 +27,7 @@ import { resolveSupabaseSheetContext, flushImmediateAndScheduleBackgroundClientR
 import { getJobExternalSheetLinks } from "../../../services/externalSheetLinksService.js";
 import { resolveAuthoritativeJobAnchor, getClientRelationalJobsLookup, getRecentReconciledJobUuid } from "../../../services/relationalJobsService.js";
 import { relinkNotesForJobChange } from "../../../services/pulseNotesService.js";
+import { savePortalJobDirect } from "../../../services/relationalPortalJobsService.js";
 import { buildJobNoteKey, buildJobNoteLabel } from "../../../utils/pulseNotesKeys.js";
 import {
   canonicalizeInvoiceStatus,
@@ -658,6 +659,54 @@ export default async function handler(req, res) {
         verifiedClientName,
         sessionUser,
       });
+    }
+
+    const canEnterFormulasDirect = Boolean(
+      !sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")
+    );
+    const directSaveRes = await savePortalJobDirect({
+      clientSheetId,
+      masterSheetId: req.body?.masterSheetId || "",
+      clientName: verifiedClientName || clientName || "",
+      job,
+      canEnterFormulas: canEnterFormulasDirect,
+      isAdmin: Boolean(sessionUser?.isAdmin),
+    });
+    if (directSaveRes?.handled) {
+      if (!directSaveRes.success) {
+        const rawErr = directSaveRes.error || "Failed to save job";
+        return res.status(directSaveRes.statusCode || 400).json({
+          success: false,
+          error: sessionUser?.isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
+        });
+      }
+      didFlushImmediate = true;
+      await invalidatePmaClientCache(
+        clientSheetId,
+        directSaveRes.masterSheetId || null,
+        ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+      ).catch(() => { });
+      const jobNameLog = job.jobName || "Untitled Job";
+      logPulseActivity(sheets, {
+        clientName: directSaveRes.clientName || verifiedClientName || clientName || "Client",
+        category: "JOB",
+        action: directSaveRes.isNewJob ? "JOB_CREATED" : "JOB_MODIFIED",
+        summary: directSaveRes.isNewJob
+          ? `Created new job: "${jobNameLog}" (${directSaveRes.sheetName})`
+          : `Updated job: "${jobNameLog}" (${directSaveRes.sheetName})`,
+        details: {
+          jobName: jobNameLog,
+          client: job.client,
+          sheetName: directSaveRes.sheetName,
+          revenue: job.revenue,
+          isNewJob: directSaveRes.isNewJob,
+          rowNumber: directSaveRes.rowNumber,
+          childRows: (directSaveRes.childRowNumbers || []).length,
+        },
+        user: sessionUser.name || sessionUser.email,
+      }).catch((logErr) => console.warn("⚠️ Failed to log job activity:", logErr.message));
+      const { handled: _h, statusCode: _s, clientName: _cn, masterSheetId: _m, isNewJob: _inj, ...savePayload } = directSaveRes;
+      return res.status(200).json(savePayload);
     }
 
     const incomingSplitStr = String(job.splitStr ?? job.unevenSplit ?? "").trim();

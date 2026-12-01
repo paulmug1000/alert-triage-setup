@@ -2471,6 +2471,32 @@ export function getAlertJobTarget(alertOrNa, isInfo = false, clientInfo = null) 
 const RET_MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const RET_MONTH_INDEX = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
 
+function formatSingleDateToMonYy_(val) {
+  if (!val) return "";
+  const s = String(val).trim();
+  const m = s.match(/^(\d{1,2})[-/ ]([A-Za-z]{3})[-/ ](\d{2,4})$/);
+  if (m) {
+    const monStr = m[2];
+    const yrStr = m[3].length === 4 ? m[3].slice(-2) : m[3];
+    return `${monStr.charAt(0).toUpperCase() + monStr.slice(1).toLowerCase()}-${yrStr}`;
+  }
+  const d = parseSheetDate(s);
+  if (d && !isNaN(d.getTime())) {
+    const monStr = RET_MONTH_NAMES[d.getMonth()];
+    const yrStr = String(d.getFullYear()).slice(-2);
+    return `${monStr}-${yrStr}`;
+  }
+  return "";
+}
+
+function isSameMonthSinglePeriodRow_(r) {
+  if (!r?.startDate || !r?.endDate) return false;
+  const ds = parseSheetDate(r.startDate);
+  const de = parseSheetDate(r.endDate);
+  if (!ds || !de || isNaN(ds.getTime()) || isNaN(de.getTime())) return false;
+  return ds.getFullYear() === de.getFullYear() && ds.getMonth() === de.getMonth();
+}
+
 export function getRetainerRowMonthLabel(r, rIdx = 0, job = null) {
   // Defensive swap if called as (job, r, rIdx) or (job, r)
   if (r && typeof rIdx === "object" && rIdx !== null) {
@@ -2481,23 +2507,26 @@ export function getRetainerRowMonthLabel(r, rIdx = 0, job = null) {
   }
   const safeRIdx = typeof rIdx === "number" ? rIdx : (parseInt(rIdx, 10) || 0);
 
+  // For variable retainer monthly rows and single-month retainer rows, derive period identity
+  // from the row's own startDate first so stale-date shifts or mismatched invoices never relabel it.
+  const preferStartDateFirst = Boolean(
+    r?.startDate && (
+      isVariableRetainerRow(r) ||
+      Boolean(job?.isVariableRetainerSeries) ||
+      Boolean(job?.isVariableRetainer) ||
+      Boolean(r?.varRetainerMeta) ||
+      isSameMonthSinglePeriodRow_(r)
+    )
+  );
+  if (preferStartDateFirst) {
+    const fromStart = formatSingleDateToMonYy_(r.startDate);
+    if (fromStart) return fromStart;
+  }
+
   // 1. Check if the row has an explicit date in slots or row fields
   const slotDate = r?.invoiceSlots?.[0]?.sentDate || r?.expenseSlots?.[0]?.date || r?.startDate || r?.date;
-  if (slotDate) {
-    const s = String(slotDate).trim();
-    const m = s.match(/^(\d{1,2})[-/ ]([A-Za-z]{3})[-/ ](\d{2,4})$/);
-    if (m) {
-      const monStr = m[2];
-      const yrStr = m[3].length === 4 ? m[3].slice(-2) : m[3];
-      return `${monStr.charAt(0).toUpperCase() + monStr.slice(1).toLowerCase()}-${yrStr}`;
-    }
-    const d = new Date(s);
-    if (!isNaN(d.getTime())) {
-      const monStr = RET_MONTH_NAMES[d.getMonth()];
-      const yrStr = String(d.getFullYear()).slice(-2);
-      return `${monStr}-${yrStr}`;
-    }
-  }
+  const fromSlot = formatSingleDateToMonYy_(slotDate);
+  if (fromSlot) return fromSlot;
 
   // 2. Derive by projecting from the retainer job's startDate + safeRIdx months
   const parentStart = job?.startDate || job?.rows?.[0]?.startDate || r?.startDate;

@@ -475,6 +475,8 @@ export default function TriageAnalysisView({
             newClientName: confirmObj.newClientName || placementPrompt.invoiceClient || "",
             updateJobRevenue: Boolean(confirmObj.updateJobRevenue),
             newJobRevenue: confirmObj.newJobRevenue,
+            keepJobRevenue: Boolean(confirmObj.keepJobRevenue),
+            unlinkExternalRevenue: Boolean(confirmObj.unlinkExternalRevenue),
             updateJobRecharged: Boolean(confirmObj.updateJobRecharged),
             newJobRecharged: confirmObj.newJobRecharged,
             invoice: {

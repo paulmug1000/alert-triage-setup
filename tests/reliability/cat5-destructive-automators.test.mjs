@@ -304,6 +304,42 @@ test("F5.3 (Guarded): detectCollapsedConfirmedInvoiceFormulas_ catches 1-row col
   assert.equal(det1.count, 1);
   assert.equal(det1.collapsed, true, "F5.3: 1 collapsed Confirmed!AP row trips collapsed=true");
 
+  // 1b. Job-costing AG formulas (=if(I{r}=0,"",I{r}) / =I{r}) evaluating to "" when I{r} is 0/blank are NOT collapsed
+  const jcConfVals = [makeConfirmedHeaders(60), new Array(60).fill("")];
+  const jcConfForms = [new Array(60).fill(""), new Array(60).fill("")];
+  const jcZeroRowV = new Array(60).fill("");
+  jcZeroRowV[0] = "Client JC";
+  jcZeroRowV[1] = "Child £0 Row";
+  jcZeroRowV[8] = 0; // I3 = 0
+  jcZeroRowV[32] = ""; // AG3 = ""
+  const jcZeroRowF = new Array(60).fill("");
+  jcZeroRowF[32] = '=if(I3=0,"",I3)';
+  const jcBlankPipeV = new Array(60).fill("");
+  jcBlankPipeV[0] = "Client Pipe";
+  jcBlankPipeV[1] = "Pipe Child";
+  jcBlankPipeV[8] = ""; // I4 = ""
+  jcBlankPipeV[32] = ""; // AG4 = ""
+  const jcBlankPipeF = new Array(60).fill("");
+  jcBlankPipeF[32] = "=I4";
+  jcConfVals.push(jcZeroRowV, jcBlankPipeV);
+  jcConfForms.push(jcZeroRowF, jcBlankPipeF);
+  const detJcOk = detectCollapsedConfirmedInvoiceFormulas_(
+    new NativeGridTab({ sheetRole: "client", name: "Confirmed", valuesGrid: jcConfVals, formulasGrid: jcConfForms })
+  );
+  assert.equal(detJcOk.collapsed, false, "F5.3: Job-costing =if(I=0,\"\",I) and =I rows with I=0/blank do NOT trip circuit breaker");
+  assert.equal(detJcOk.count, 0);
+
+  // Non-zero I{r} with blank AG3 OR external =Yondr!F184 with blank AG4 STILL trip collapsed=true
+  const jcBrokenVals = [makeConfirmedHeaders(60), new Array(60).fill(""), [...jcZeroRowV], [...jcBlankPipeV]];
+  const jcBrokenForms = [new Array(60).fill(""), new Array(60).fill(""), [...jcZeroRowF], [...jcBlankPipeF]];
+  jcBrokenVals[2][8] = 2500; // I3=2500 while AG3=""
+  jcBrokenForms[3][32] = "=Yondr!F184"; // external formula collapsed to ""
+  const detJcBroken = detectCollapsedConfirmedInvoiceFormulas_(
+    new NativeGridTab({ sheetRole: "client", name: "Confirmed", valuesGrid: jcBrokenVals, formulasGrid: jcBrokenForms })
+  );
+  assert.equal(detJcBroken.collapsed, true, "F5.3: Non-zero I or external AG formula collapsed to blank STILL trips circuit breaker");
+  assert.equal(detJcBroken.count, 2);
+
   // 2. detectCollapsedInvoiceInputs_ blocks collapsed Confirmed!AP=0 before evaluateProcessRetainerAudit_ runs
   const keyInfoTab = makeKeyInfoTab("Client Cat5 F53");
   const alertTab = makeAlertTab();

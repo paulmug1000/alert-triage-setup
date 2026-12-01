@@ -8,6 +8,7 @@ import { DEFAULT_AC_SHEET_ID, isUserAuthorizedForClient, resolveClientNameByShee
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { getAllClients } from "./workspaces";
 import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseSheetContext } from "./masterEngineService.js";
+import { importPayrollMonthDirect } from "./relationalViewsService.js";
 import {
   findForecastOnlyEmployeesInMonth_,
   applySalaryForecastResolution_,
@@ -238,7 +239,26 @@ function normalizePayrollEmployee_(emp) {
   };
 }
 
-async function writePayrollDataToSheet_(sheets, clientSheetId, extractedData, targetMonthStr, allEmployeeNames) {
+async function writePayrollDataToSheet_(sheets, clientSheetId, extractedData, targetMonthStr, allEmployeeNames, clientName = "") {
+  const directRes = await importPayrollMonthDirect({
+    clientSheetId,
+    clientName,
+    extractedData,
+    targetMonthStr,
+    allEmployeeNames,
+    helpers: {
+      normalizePayrollEmployee_,
+      isDateMatchJs_,
+      parseHeaderMonthMeta_,
+      findForecastOnlyEmployeesInMonth_,
+      monthStrToEomKey_,
+    },
+  });
+  if (directRes?.handled) {
+    const { handled: _handled, ...rest } = directRes;
+    return rest;
+  }
+
   const preReadResp = await withRetry(() =>
     sheets.spreadsheets.values.batchGet({
       spreadsheetId: clientSheetId,
@@ -889,10 +909,10 @@ Return ONLY valid JSON matching this exact structure:
       return res.status(200).json({ success: true, status: "CONFIRM_PERIOD", extractedData, fallback: `${months[d.getMonth()]} ${d.getFullYear()}` });
     }
 
-    const writeResult = await writePayrollDataToSheet_(sheets, payrollClientSheetId, extractedData, targetMonthStr, allEmployeeNames);
+    const resolvedClientName = targetClient || String(payrollClientName || "").trim();
+    const writeResult = await writePayrollDataToSheet_(sheets, payrollClientSheetId, extractedData, targetMonthStr, allEmployeeNames, resolvedClientName);
     await redisClient.del(scopedKey).catch(() => { });
 
-    const resolvedClientName = targetClient || String(payrollClientName || "").trim();
     const targetMonthKey = writeResult.targetMonthKey || monthStrToEomKey_(targetMonthStr);
 
     if (writeResult.writeSuccess && writeResult.updateCount > 0 && resolvedClientName && targetMonthKey) {

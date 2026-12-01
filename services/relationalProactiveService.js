@@ -785,13 +785,15 @@ export async function preloadClientRelationalProactiveBundle(
   let pipelineData = [];
   const confirmedJobsByRow = new Map();
   const retainerPeriodsByJobId = new Map();
+  let invoicesByJobId = new Map();
+  let outgoingItems = Array.isArray(outgRows) ? outgRows : outgRows?.data || [];
   if (includeJobs) {
     for (const rp of retainerPeriodRows || []) {
       if (!rp?.job_id) continue;
       if (!retainerPeriodsByJobId.has(rp.job_id)) retainerPeriodsByJobId.set(rp.job_id, []);
       retainerPeriodsByJobId.get(rp.job_id).push(rp);
     }
-    const invoicesByJobId = new Map();
+    invoicesByJobId = new Map();
     for (const inv of invRows || []) {
       if (!inv?.job_id) continue;
       if (!invoicesByJobId.has(inv.job_id)) invoicesByJobId.set(inv.job_id, []);
@@ -826,7 +828,6 @@ export async function preloadClientRelationalProactiveBundle(
     });
   }
 
-  const outgoingItems = Array.isArray(outgRows) ? outgRows : outgRows?.data || [];
   const outgoingsData = includeInputs
     ? buildOutgoingsRowData_(headerByTab.get("Outgoings") || [], outgoingItems)
     : null;
@@ -880,7 +881,9 @@ export async function preloadClientRelationalProactiveBundle(
     confirmedData,
     pipelineData,
     confirmedJobsByRow,
+    invoicesByJobId,
     retainerPeriodsByJobId,
+    outgoingItems,
     outgoingsData,
     salaryCheckData,
     invCompCandidateRows,
@@ -1122,7 +1125,9 @@ export function buildRelationalSharedDataFromBundle(bundle, gasLocks) {
     relationalBundle: bundle,
     _phase8Meta: bundle._phase8Meta || null,
     confirmedJobsByRow: bundle.confirmedJobsByRow || null,
+    invoicesByJobId: bundle.invoicesByJobId || null,
     retainerPeriodsByJobId: bundle.retainerPeriodsByJobId || null,
+    outgoingItems: bundle.outgoingItems || null,
   };
 }
 
@@ -1239,7 +1244,7 @@ export async function runRelationalProactiveChecksForClient(
   };
 }
 
-function stampAndNormalizeAlertsForParity_(alerts = []) {
+export function stampAndNormalizeAlertsForParity_(alerts = []) {
   return (alerts || [])
     .map((raw) => {
       const a = { ...raw };
@@ -1256,6 +1261,20 @@ function stampAndNormalizeAlertsForParity_(alerts = []) {
       if (a.alertType === "job_structure_error") {
         delete a.jobUuid;
         delete meta.jobUuid;
+        delete a.scope;
+        delete meta.scope;
+        delete a.sheetBridgeMode;
+        delete meta.sheetBridgeMode;
+      }
+      if (a.alertType === "part_paid_balance") {
+        delete a.jobUuid;
+        delete meta.jobUuid;
+        delete a.invoiceUuid;
+        delete meta.invoiceUuid;
+        delete a.outgoingItemUuid;
+        delete meta.outgoingItemUuid;
+        delete a.periodYm;
+        delete meta.periodYm;
       }
       if (meta && typeof meta === "object") {
         a.metadata = meta;

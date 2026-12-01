@@ -11,6 +11,7 @@ import { updateClientChecklistTask } from "./setupService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { resolveMasterSheetIdByClientName } from "./userPermissions.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
+import { applyBlankCodePipelineMatchesDirect } from "./relationalViewsService.js";
 import { sanitizeFormulaInput } from "../utils/helpers.js";
 import {
   findBlankCodePipelineMatches,
@@ -280,104 +281,120 @@ export async function applyBlankCodePipelineMatches({
   if (!cleanMasterId) {
     cleanMasterId = await resolveMasterSheetIdByClientName(sheets, cleanClientName);
   }
-  const kiResp = await withRetry(() =>
-    sheets.spreadsheets.values.get({
-      spreadsheetId: cleanMasterId,
-      range: "KeyInfo!X28",
-    })
-  );
-  const cleanClientId =
-    supaCtx?.clientSheetId ||
-    extractSheetIdFromUrl(kiResp.data?.values?.[0]?.[0] || "") ||
-    String(kiResp.data?.values?.[0]?.[0] || "").trim();
+  let cleanClientId = supaCtx?.clientSheetId || "";
+  if (!cleanClientId) {
+    const kiResp = await withRetry(() =>
+      sheets.spreadsheets.values.get({
+        spreadsheetId: cleanMasterId,
+        range: "KeyInfo!X28",
+      })
+    );
+    cleanClientId =
+      extractSheetIdFromUrl(kiResp.data?.values?.[0]?.[0] || "") ||
+      String(kiResp.data?.values?.[0]?.[0] || "").trim();
+  }
 
   if (!cleanClientId) {
     throw new Error(`Could not resolve Client sheet ID for "${cleanClientName}".`);
   }
 
-  const pipeCheckResp = await withRetry(() =>
-    sheets.spreadsheets.values.get({
-      spreadsheetId: cleanClientId,
-      range: "Pipeline!A1:F2000",
-      valueRenderOption: "UNFORMATTED_VALUE",
-    })
-  );
-  const pipeVals = pipeCheckResp.data?.values || [];
-  const pipeHeaders = pipeVals[0] || [];
-  const codeColIdx = findHeaderCol(pipeHeaders, ["Project code", "Code", "Job ID"], 2);
-  const codeColLetter = colIndexToLetter(codeColIdx);
+  let appliedCount = 0;
+  let skipped = [];
 
-  const updates = [];
-  const skipped = [];
-  const seenRows = new Set();
-  const seenCodes = new Set();
+  const directRes = await applyBlankCodePipelineMatchesDirect({
+    clientSheetId: cleanClientId,
+    clientName: cleanClientName,
+    matches,
+  });
 
-  const maxAllowedRow = Math.min(5000, Math.max(pipeVals.length + 50, 200));
-
-  for (const item of matches) {
-    const rowNum = parseInt(item?.pipelineRow, 10);
-    const projectCode = String(item?.projectCode || "").trim();
-    if (!Number.isInteger(rowNum) || rowNum < 2 || rowNum > maxAllowedRow || !projectCode) continue;
-    if (seenRows.has(rowNum) || seenCodes.has(projectCode.toUpperCase())) {
-      skipped.push({ rowNum, projectCode, reason: "Duplicate selection in request" });
-      continue;
-    }
-
-    const existingCode = String(pipeVals[rowNum - 1]?.[codeColIdx] ?? "").trim();
-    if (existingCode) {
-      skipped.push({ rowNum, projectCode, reason: `Row already has code "${existingCode}"` });
-      continue;
-    }
-
-    seenRows.add(rowNum);
-    seenCodes.add(projectCode.toUpperCase());
-    updates.push({
-      range: `Pipeline!${codeColLetter}${rowNum}`,
-      values: [[sanitizeFormulaInput(projectCode)]],
-    });
-  }
-
-  if (updates.length > 0) {
-    await withRetry(() =>
-      sheets.spreadsheets.values.batchUpdate({
+  if (directRes?.handled) {
+    appliedCount = directRes.appliedCount || 0;
+    skipped = directRes.skipped || [];
+  } else {
+    const pipeCheckResp = await withRetry(() =>
+      sheets.spreadsheets.values.get({
         spreadsheetId: cleanClientId,
-        requestBody: {
-          valueInputOption: "RAW",
-          data: updates,
-        },
+        range: "Pipeline!A1:F2000",
+        valueRenderOption: "UNFORMATTED_VALUE",
       })
     );
+    const pipeVals = pipeCheckResp.data?.values || [];
+    const pipeHeaders = pipeVals[0] || [];
+    const codeColIdx = findHeaderCol(pipeHeaders, ["Project code", "Code", "Job ID"], 2);
+    const codeColLetter = colIndexToLetter(codeColIdx);
+
+    const updates = [];
+    const seenRows = new Set();
+    const seenCodes = new Set();
+
+    const maxAllowedRow = Math.min(5000, Math.max(pipeVals.length + 50, 200));
+
+    for (const item of matches) {
+      const rowNum = parseInt(item?.pipelineRow, 10);
+      const projectCode = String(item?.projectCode || "").trim();
+      if (!Number.isInteger(rowNum) || rowNum < 2 || rowNum > maxAllowedRow || !projectCode) continue;
+      if (seenRows.has(rowNum) || seenCodes.has(projectCode.toUpperCase())) {
+        skipped.push({ rowNum, projectCode, reason: "Duplicate selection in request" });
+        continue;
+      }
+
+      const existingCode = String(pipeVals[rowNum - 1]?.[codeColIdx] ?? "").trim();
+      if (existingCode) {
+        skipped.push({ rowNum, projectCode, reason: `Row already has code "${existingCode}"` });
+        continue;
+      }
+
+      seenRows.add(rowNum);
+      seenCodes.add(projectCode.toUpperCase());
+      updates.push({
+        range: `Pipeline!${codeColLetter}${rowNum}`,
+        values: [[sanitizeFormulaInput(projectCode)]],
+      });
+    }
+
+    appliedCount = updates.length;
+    if (updates.length > 0) {
+      await withRetry(() =>
+        sheets.spreadsheets.values.batchUpdate({
+          spreadsheetId: cleanClientId,
+          requestBody: {
+            valueInputOption: "RAW",
+            data: updates,
+          },
+        })
+      );
+    }
+
+    if (supaCtx?.masterMode === "supabase") {
+      await recomputeClientComparisonsInSupabase(sheets, cleanClientName).catch((err) => {
+        console.warn(`[crmPipelineMatchService] Supabase recompute warning for ${cleanClientName}:`, err.message);
+      });
+    }
   }
 
-  if (supaCtx?.masterMode === "supabase") {
-    await recomputeClientComparisonsInSupabase(sheets, cleanClientName).catch((err) => {
-      console.warn(`[crmPipelineMatchService] Supabase recompute warning for ${cleanClientName}:`, err.message);
-    });
-  }
-
-  await invalidatePmaClientCache(cleanClientId, supaCtx?.masterSheetId || cleanMasterId || null, ["jobs", "views"]).catch(() => {});
+  await invalidatePmaClientCache(cleanClientId, supaCtx?.masterSheetId || cleanMasterId || null, ["jobs", "views"]).catch(() => { });
 
   await updateClientChecklistTask(sheets, {
     clientName: cleanClientName,
     taskId: "p4_review_crm",
     isCompleted: true,
-    metadata: `Linked ${updates.length} existing Pipeline job(s)`,
+    metadata: `Linked ${appliedCount} existing Pipeline job(s)`,
     userEmail,
-  }).catch(() => {});
+  }).catch(() => { });
 
   await logPmaActivity(sheets, {
     clientName: cleanClientName,
     category: "SETUP",
     action: "CRM_PIPELINE_CODES_LINKED",
-    summary: `Linked ${updates.length} existing Pipeline job(s) to CRM Project codes for ${cleanClientName}`,
-    details: { appliedCount: updates.length, skipped },
+    summary: `Linked ${appliedCount} existing Pipeline job(s) to CRM Project codes for ${cleanClientName}`,
+    details: { appliedCount, skipped },
     userEmail,
-  }).catch(() => {});
+  }).catch(() => { });
 
   return {
     success: true,
     clientName: cleanClientName,
-    appliedCount: updates.length,
+    appliedCount,
     skipped,
   };
 }

@@ -34,6 +34,7 @@ import {
 } from "./nativeClientCalcService.js";
 import { resolveAuthoritativeJobAnchor } from "./relationalJobsService.js";
 import { checkAndSyncClientSheetBridge } from "./clientSheetBridgeService.js";
+import { applyExternalSheetJobUpdatesDirect } from "./relationalViewsService.js";
 import { isCrmDeal } from "../utils/helpers.js";
 
 export const SERVICE_ACCOUNT_EMAIL = "alert-triage-backend@automation-commander.iam.gserviceaccount.com";
@@ -623,16 +624,37 @@ export async function linkJobFieldToExternalSheet({
 
   const resolvedTab = String(job.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
   const targetCol = fieldType === "revenue" ? "AG" : "AH";
-  await withRetry(() =>
-    sheetsApi.spreadsheets.values.update({
-      spreadsheetId: ctx.clientSheetId,
-      range: `${resolvedTab}!${targetCol}${job.sheet_row_num}`,
-      valueInputOption: "USER_ENTERED",
-      requestBody: { values: [[preview.numericValue]] },
-    })
-  );
+  const directRes = await applyExternalSheetJobUpdatesDirect({
+    clientSheetId: ctx.clientSheetId,
+    clientName: ctx.clientName,
+    jobUpdates: [{ jobId: job.id, [fieldType]: preview.numericValue }],
+  });
 
-  await invalidateClientAfterExternalSync_(sheetsApi, ctx, [resolvedTab]);
+  if (directRes?.handled) {
+    invalidateMasterEngineCache(
+      ctx.clientName,
+      "client",
+      ["Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs", "Calcs", "Dashboard", "VAT", "Cash"],
+      { invalidateSheetContext: false }
+    );
+    invalidateClientNativeCalcCache(ctx.clientName);
+    await invalidatePmaClientCache(
+      ctx.clientSheetId,
+      ctx.masterSheetId || null,
+      ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+    ).catch(() => { });
+  } else {
+    await withRetry(() =>
+      sheetsApi.spreadsheets.values.update({
+        spreadsheetId: ctx.clientSheetId,
+        range: `${resolvedTab}!${targetCol}${job.sheet_row_num}`,
+        valueInputOption: "USER_ENTERED",
+        requestBody: { values: [[preview.numericValue]] },
+      })
+    );
+
+    await invalidateClientAfterExternalSync_(sheetsApi, ctx, [resolvedTab]);
+  }
 
   return {
     success: true,
@@ -969,6 +991,7 @@ export async function syncAllExternalSheetLinks({
   const details = [];
   const dirtyValueClients = new Map();
   const dirtyMetaClients = new Map();
+  const pendingValueUpdatesByClient = new Map();
   const nowIso = new Date().toISOString();
 
   for (const job of linkedJobs) {
@@ -983,6 +1006,8 @@ export async function syncAllExternalSheetLinks({
     const nextLinks = { ...prevLinks };
     let metaChanged = false;
     const cellUpdates = [];
+    const directJobPatch = { jobId: job.id };
+    let hasDirectPatch = false;
     const resolvedTab = String(job.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
 
     for (const fType of ["revenue", "directCosts"]) {
@@ -1032,6 +1057,8 @@ export async function syncAllExternalSheetLinks({
           range: `${resolvedTab}!${colLetter}${job.sheet_row_num}`,
           values: [[res.value]],
         });
+        directJobPatch[fType] = res.value;
+        hasDirectPatch = true;
         updated++;
         details.push({
           clientName: cl.client_name,
@@ -1062,6 +1089,40 @@ export async function syncAllExternalSheetLinks({
     }
 
     if (cellUpdates.length > 0 && cl.client_sheet_id) {
+      if (!pendingValueUpdatesByClient.has(cl.id)) {
+        pendingValueUpdatesByClient.set(cl.id, { cl, jobUpdates: [], cellUpdates: [] });
+      }
+      const bucket = pendingValueUpdatesByClient.get(cl.id);
+      if (hasDirectPatch) bucket.jobUpdates.push(directJobPatch);
+      bucket.cellUpdates.push(...cellUpdates);
+    }
+  }
+
+  for (const bucket of pendingValueUpdatesByClient.values()) {
+    const { cl, jobUpdates, cellUpdates } = bucket;
+    const directRes = jobUpdates.length > 0
+      ? await applyExternalSheetJobUpdatesDirect({
+          clientSheetId: cl.client_sheet_id,
+          clientName: cl.client_name,
+          jobUpdates,
+        })
+      : { handled: false };
+
+    if (directRes?.handled) {
+      invalidateMasterEngineCache(
+        cl.client_name,
+        "client",
+        ["Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs", "Calcs", "Dashboard", "VAT", "Cash"],
+        { invalidateSheetContext: false }
+      );
+      invalidateClientNativeCalcCache(cl.client_name);
+      await invalidatePmaClientCache(
+        cl.client_sheet_id,
+        cl.master_sheet_id || null,
+        ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+      ).catch(() => { });
+      dirtyMetaClients.delete(cl.id);
+    } else if (cellUpdates.length > 0 && cl.client_sheet_id) {
       await withRetry(() =>
         sheetsApi.spreadsheets.values.batchUpdate({
           spreadsheetId: cl.client_sheet_id,

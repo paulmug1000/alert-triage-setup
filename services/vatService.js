@@ -11,10 +11,11 @@
  * ============================================================================
  */
 
-import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
+import { getSheetsClient, withRetry, extractSheetIdFromUrl, colLetterToNum } from "./sheetsClient.js";
 import { unwrapSheetId } from "./userPermissions.js";
 import { resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "./masterEngineService.js";
+import { updatePerformanceInputCellDirect } from "./relationalWorkspaceService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 
 const MONTH_NAMES = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -751,18 +752,29 @@ export async function saveCorpTaxRate({
   const cleanClientId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
   if (!cleanClientId) throw new Error("Client Sheet ID is required.");
 
-  const sheets = await getSheetsClient();
-  const range = `Performance!${colLetter}${rowNum}`;
-  await withRetry(() =>
-    sheets.spreadsheets.values.update({
-      spreadsheetId: cleanClientId,
-      range,
-      valueInputOption: "USER_ENTERED",
-      requestBody: { values: [[decimalRate]] },
-      _deferBackgroundRecompute: true,
-    })
-  );
-  await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, cleanClientId).catch(() => { });
+  const directPerfRes = await updatePerformanceInputCellDirect({
+    clientSheetId: cleanClientId,
+    clientName: clientName || "",
+    rowNum,
+    colIdx: colLetterToNum(colLetter) - 1,
+    value: decimalRate,
+    deferBackgroundRecompute: true,
+  });
+
+  if (!directPerfRes?.handled) {
+    const sheets = await getSheetsClient();
+    const range = `Performance!${colLetter}${rowNum}`;
+    await withRetry(() =>
+      sheets.spreadsheets.values.update({
+        spreadsheetId: cleanClientId,
+        range,
+        valueInputOption: "USER_ENTERED",
+        requestBody: { values: [[decimalRate]] },
+        _deferBackgroundRecompute: true,
+      })
+    );
+    await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, clientName || cleanClientId).catch(() => { });
+  }
 
   await invalidatePmaClientCache(cleanClientId, null, ["performance", "cash", "views"]);
 

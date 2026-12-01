@@ -261,10 +261,16 @@ export default function NonAdminAlertListView({
           itemType: m.itemType || alert.itemType || "invoice",
           rowNumber: m.confirmedRow || alert.confirmedRow,
           slot: m.slot || alert.slot,
+          jobUuid: m.jobUuid || alert.jobUuid || undefined,
+          invoiceUuid: m.invoiceUuid || alert.invoiceUuid || undefined,
+          outgoingItemUuid: m.outgoingItemUuid || alert.outgoingItemUuid || undefined,
+          periodYm: m.periodYm || alert.periodYm || undefined,
           sendDate: m.sendDate || alert.sendDate,
           cellCoord: m.cellCoord || alert.cellCoord,
           appId: m.appId || alert.appId,
           newDate: chosenDate,
+          alertKey: alert.alertKey || undefined,
+          fingerprintHash: alert.fingerprintHash || undefined,
         })
       });
 

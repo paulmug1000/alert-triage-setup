@@ -2408,6 +2408,30 @@ async function releaseRedisBridgeLock_(normKey, token) {
 }
 
 /**
+ * Acquires the per-tenant Redis bridge lock (`pulse:sheet_bridge_lock:<key>`)
+ * around atomic relational + structural-op persistence so a concurrent
+ * `checkAndSyncClientSheetBridge` Lambda cannot observe shifted `pulse_jobs`
+ * before `__pending_structural_ops` has been persisted to `pulse_sheet_bridge_baselines`.
+ */
+export async function withClientSheetBridgeLock(clientName, fn, { ttlSecs = 45, maxWaitMs = 5000 } = {}) {
+  const key = normalizeKey_(clientName);
+  if (!key) return await fn();
+  const deadline = Date.now() + Math.max(0, Number(maxWaitMs) || 0);
+  let token = null;
+  while (true) {
+    token = await acquireRedisBridgeLock_(key, ttlSecs, { failClosed: false });
+    if (token) break;
+    if (Date.now() >= deadline) break;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  try {
+    return await fn();
+  } finally {
+    await releaseRedisBridgeLock_(key, token);
+  }
+}
+
+/**
  * Throttled read-time check: if `sheet_bridge_mode === 'live'`, runs a ~60 ms Drive
  * `version` check (at most once per 10s per tenant) and pulls any human sheet edits
  * into Supabase before returning data to PMA / Portal / Proactive checks.

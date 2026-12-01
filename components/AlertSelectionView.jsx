@@ -496,10 +496,16 @@ export default function AlertSelectionView({
           itemType: m.itemType || alert.itemType || "invoice",
           rowNumber: m.confirmedRow || alert.confirmedRow,
           slot: m.slot || alert.slot,
+          jobUuid: m.jobUuid || alert.jobUuid || undefined,
+          invoiceUuid: m.invoiceUuid || alert.invoiceUuid || undefined,
+          outgoingItemUuid: m.outgoingItemUuid || alert.outgoingItemUuid || undefined,
+          periodYm: m.periodYm || alert.periodYm || undefined,
           sendDate: m.sendDate || alert.sendDate,
           cellCoord: m.cellCoord || alert.cellCoord,
           appId: m.appId || alert.appId,
           newDate: chosenDate,
+          alertKey: alert.alertKey || undefined,
+          fingerprintHash: alert.fingerprintHash || undefined,
         })
       });
 
@@ -3766,7 +3772,12 @@ export default function AlertSelectionView({
                                                   Delete expense from Pulse
                                                 </button>
                                               )}
-                                              {isAdmin && alert.alertType === "job_structure_error" && (m.canAutoTidy || alert.canAutoTidy || /slot\s+[123]|empty.*slot|after an automatic placeholder/i.test(alert.detail || "")) && (
+                                              {isAdmin &&
+                                                alert.alertType === "job_structure_error" &&
+                                                !(clientInfo?.clientMode === "supabase" && clientInfo?.sheetBridgeMode === "off") &&
+                                                (m.sheetBridgeMode || alert.sheetBridgeMode) !== "off" &&
+                                                (m.scope || alert.scope) !== "domain" &&
+                                                (m.canAutoTidy || alert.canAutoTidy || /slot\s+[123]|empty.*slot|after an automatic placeholder/i.test(alert.detail || "")) && (
                                                 <button
                                                   className="triage-btn"
                                                   disabled={tidyingAlertKey === (alert.alertKey || `row-${alert.rowIndex}`)}

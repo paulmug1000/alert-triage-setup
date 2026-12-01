@@ -24,7 +24,11 @@ import {
 import { getEomPayrollRunTargetMonthsForClient_ } from "./eomTools.js";
 import { pushOutgoingsAndExpenseBreakdownNative } from "./masterSyncEngine.js";
 import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
-import { provisionPlCategoryInOutgoingsDirect, updatePartPaidDateDirect } from "./relationalWorkspaceService.js";
+import {
+  isDirectRelationalWriteEnabled,
+  provisionPlCategoryInOutgoingsDirect,
+  updatePartPaidDateDirect,
+} from "./relationalWorkspaceService.js";
 
 export function parseConfirmedDate_(val) {
   if (!val) return null;
@@ -1545,6 +1549,8 @@ export async function checkJobStructureErrors_(clientName, clientSheetId, shared
       const hasChildren = jobRows.length > 1;
       const problems = [];
       let hasAutoFixableLayoutIssue = false;
+      let hasDomainIssue = false;
+      let hasSheetLayoutIssue = false;
 
       const parsedStart = parseConfirmedDate_(startVal);
       const parsedEnd = parseConfirmedDate_(endVal);
@@ -1557,6 +1563,7 @@ export async function checkJobStructureErrors_(clientName, clientSheetId, shared
           console.log(`  - startVal: ${startVal} -> parsed: ${parsedStart}`);
           console.log(`  - endVal:   ${endVal} -> parsed: ${parsedEnd}`);
           problems.push(`Row ${r + 1} (parent): end date (${fmtDate(parsedEnd)}) is before start date (${fmtDate(parsedStart)})`);
+          hasDomainIssue = true;
         } else {
           const monthsDiff = computeInclusiveRetainerMonths(parsedStart, parsedEnd, sharedData?.retainerDurationMode || "Raw date rounding");
           isSingleMonth = (monthsDiff === 1);
@@ -1569,133 +1576,151 @@ export async function checkJobStructureErrors_(clientName, clientSheetId, shared
 
       if (isFixedRetainer && !hasChildren && periodCount === 0 && !isSingleMonth) {
         problems.push(`Row ${r + 1} (parent): retainer job has no child rows (single-row retainers are not allowed)`);
+        hasDomainIssue = true;
       }
 
       if (enforceSheetSlotLayout) {
         for (let jr = 0; jr < jobRows.length; jr++) {
-        const jRow = jobRows[jr].row, jSheetRow = jobRows[jr].sheetRow;
-        const rowLabel = `Row ${jSheetRow} (${jobRows[jr].isParent ? "parent" : "child"})`;
-
-        if (isFixedRetainer && (hasVal(jRow[invAmtIdx[1]]) || hasVal(jRow[invAmtIdx[2]]))) {
-          const s1Ref = String(jRow[42] || "").trim();
-          const s2Ref = String(jRow[49] || "").trim();
-          const s3Ref = String(jRow[56] || "").trim();
-          const s1Stat = String(jRow[45] || "").toLowerCase();
-          const s2Stat = String(jRow[52] || "").toLowerCase();
-          const s3Stat = String(jRow[59] || "").toLowerCase();
-
-          const isPartPayment = s1Stat.includes("part") || s2Stat.includes("part") || s3Stat.includes("part") ||
-            (s2Ref && s1Ref && (s2Ref === s1Ref || s2Ref.startsWith(s1Ref) || s1Ref.startsWith(s2Ref))) ||
-            (s3Ref && s1Ref && (s3Ref === s1Ref || s3Ref.startsWith(s1Ref) || s1Ref.startsWith(s3Ref)));
-
-          if (!isPartPayment) {
-            problems.push(`${rowLabel}: retainer has data in invoice slot 2 or 3 - retainers should only ever use slot 1 per row (unless tracking part-payment installments)`);
-          }
-        }
-        if (isFixedRetainer && hasChildren && jobRows[jr].isParent) {
-          if (hasInvSlotData(jRow, 0) || hasInvSlotData(jRow, 1) || hasInvSlotData(jRow, 2)) {
-            problems.push(`${rowLabel}: retainer has child rows but the parent row also holds an invoice - once child rows exist, the parent should stay empty`);
-          }
-          if (hasExpSlotData(jRow, 0) || hasExpSlotData(jRow, 1) || hasExpSlotData(jRow, 2)) {
-            problems.push(`${rowLabel}: retainer has child rows but the parent row also holds a direct cost / expense - once child rows exist, the parent should stay empty`);
-          }
-        }
-        if (hasInvSlotData(jRow, 1) && !hasInvSlotData(jRow, 0)) {
-          problems.push(`${rowLabel}: invoice slot 2 has data but slot 1 is empty`);
-          hasAutoFixableLayoutIssue = true;
-        }
-        if (hasInvSlotData(jRow, 2) && (!hasInvSlotData(jRow, 0) || !hasInvSlotData(jRow, 1))) {
-          problems.push(`${rowLabel}: invoice slot 3 has data but slot 1 or 2 is empty`);
-          hasAutoFixableLayoutIssue = true;
-        }
-        if (hasExpSlotData(jRow, 1) && !hasExpSlotData(jRow, 0)) {
-          problems.push(`${rowLabel}: expense slot 2 has data but slot 1 is empty`);
-          hasAutoFixableLayoutIssue = true;
-        }
-        if (hasExpSlotData(jRow, 2) && (!hasExpSlotData(jRow, 0) || !hasExpSlotData(jRow, 1))) {
-          problems.push(`${rowLabel}: expense slot 3 has data but slot 1 or 2 is empty`);
-          hasAutoFixableLayoutIssue = true;
-        }
-      }
-
-      if (!isFixedRetainer) {
-        let firstEmptyInv = null;
-        let firstAutoInv = null;
-        let reportedInvGap = false;
-        let reportedInvOrder = false;
-
-        let firstEmptyExp = null;
-        let firstAutoExp = null;
-        let reportedExpGap = false;
-        let reportedExpOrder = false;
-
-        for (let jr = 0; jr < jobRows.length; jr++) {
-          const jRow = jobRows[jr].row;
-          const jSheetRow = jobRows[jr].sheetRow;
+          const jRow = jobRows[jr].row, jSheetRow = jobRows[jr].sheetRow;
           const rowLabel = `Row ${jSheetRow} (${jobRows[jr].isParent ? "parent" : "child"})`;
 
-          for (let sIdx = 0; sIdx < 3; sIdx++) {
-            const invBase = sIdx === 0 ? 41 : sIdx === 1 ? 48 : 55;
-            const invOccupied = hasInvSlotData(jRow, sIdx);
-            const invRef = String(jRow[invBase + 1] || "").trim();
-            const isAutoInv = invRef !== "" && /^(PLACE|MANUAL-INV|UNRECON-GAP)/i.test(invRef);
-            const isRealInv = invRef !== "" && !isAutoInv && !isPlaceholderInvoice(invRef, jRow[invBase + 4]);
+          if (isFixedRetainer && (hasVal(jRow[invAmtIdx[1]]) || hasVal(jRow[invAmtIdx[2]]))) {
+            const s1Ref = String(jRow[42] || "").trim();
+            const s2Ref = String(jRow[49] || "").trim();
+            const s3Ref = String(jRow[56] || "").trim();
+            const s1Stat = String(jRow[45] || "").toLowerCase();
+            const s2Stat = String(jRow[52] || "").toLowerCase();
+            const s3Stat = String(jRow[59] || "").toLowerCase();
 
-            if (!invOccupied) {
-              if (!firstEmptyInv) firstEmptyInv = { jr, rowLabel, slotNum: sIdx + 1 };
-            } else {
-              if (firstEmptyInv && firstEmptyInv.jr !== jr && !reportedInvGap) {
-                problems.push(`${firstEmptyInv.rowLabel}: empty invoice slot ${firstEmptyInv.slotNum} ahead of populated invoice on ${rowLabel}`);
-                reportedInvGap = true;
-                hasAutoFixableLayoutIssue = true;
-              }
-              if (isAutoInv && !firstAutoInv) {
-                firstAutoInv = { rowLabel, slotNum: sIdx + 1 };
-              } else if (isRealInv && firstAutoInv && !reportedInvOrder) {
-                problems.push(`${rowLabel}: real invoice (slot ${sIdx + 1}) placed after an automatic placeholder (${firstAutoInv.rowLabel})`);
-                reportedInvOrder = true;
-                hasAutoFixableLayoutIssue = true;
-              }
+            const isPartPayment = s1Stat.includes("part") || s2Stat.includes("part") || s3Stat.includes("part") ||
+              (s2Ref && s1Ref && (s2Ref === s1Ref || s2Ref.startsWith(s1Ref) || s1Ref.startsWith(s2Ref))) ||
+              (s3Ref && s1Ref && (s3Ref === s1Ref || s3Ref.startsWith(s1Ref) || s1Ref.startsWith(s3Ref)));
+
+            if (!isPartPayment) {
+              problems.push(`${rowLabel}: retainer has data in invoice slot 2 or 3 - retainers should only ever use slot 1 per row (unless tracking part-payment installments)`);
+              hasSheetLayoutIssue = true;
             }
+          }
+          if (isFixedRetainer && hasChildren && jobRows[jr].isParent) {
+            if (hasInvSlotData(jRow, 0) || hasInvSlotData(jRow, 1) || hasInvSlotData(jRow, 2)) {
+              problems.push(`${rowLabel}: retainer has child rows but the parent row also holds an invoice - once child rows exist, the parent should stay empty`);
+              hasSheetLayoutIssue = true;
+            }
+            if (hasExpSlotData(jRow, 0) || hasExpSlotData(jRow, 1) || hasExpSlotData(jRow, 2)) {
+              problems.push(`${rowLabel}: retainer has child rows but the parent row also holds a direct cost / expense - once child rows exist, the parent should stay empty`);
+              hasSheetLayoutIssue = true;
+            }
+          }
+          if (hasInvSlotData(jRow, 1) && !hasInvSlotData(jRow, 0)) {
+            problems.push(`${rowLabel}: invoice slot 2 has data but slot 1 is empty`);
+            hasAutoFixableLayoutIssue = true;
+            hasSheetLayoutIssue = true;
+          }
+          if (hasInvSlotData(jRow, 2) && (!hasInvSlotData(jRow, 0) || !hasInvSlotData(jRow, 1))) {
+            problems.push(`${rowLabel}: invoice slot 3 has data but slot 1 or 2 is empty`);
+            hasAutoFixableLayoutIssue = true;
+            hasSheetLayoutIssue = true;
+          }
+          if (hasExpSlotData(jRow, 1) && !hasExpSlotData(jRow, 0)) {
+            problems.push(`${rowLabel}: expense slot 2 has data but slot 1 is empty`);
+            hasAutoFixableLayoutIssue = true;
+            hasSheetLayoutIssue = true;
+          }
+          if (hasExpSlotData(jRow, 2) && (!hasExpSlotData(jRow, 0) || !hasExpSlotData(jRow, 1))) {
+            problems.push(`${rowLabel}: expense slot 3 has data but slot 1 or 2 is empty`);
+            hasAutoFixableLayoutIssue = true;
+            hasSheetLayoutIssue = true;
+          }
+        }
 
-            const expBase = sIdx === 0 ? 75 : sIdx === 1 ? 82 : 89;
-            const expOccupied = hasExpSlotData(jRow, sIdx);
-            const expDesc = String(jRow[expBase] || "").trim();
-            const expSt = String(jRow[expBase + 5] || "").trim().toLowerCase();
-            const expId = String(jRow[expBase + 6] || "").trim();
-            const isPaidExp = ["paid", "complete", "part-paid (paid)"].includes(expSt);
-            const isAutoExp = !isPaidExp && (/^(PLACE-EXP|PLACE-GAP|MANUAL-ENTRY|MANUAL-GAP|UNRECON-GAP)/i.test(expId) || (!expId && /^placeholder/i.test(expDesc)));
-            const isRealExp = Boolean((expId && !isAutoExp && !isPlaceholderExpense(expId, expDesc, expSt)) || isPaidExp);
+        if (!isFixedRetainer) {
+          let firstEmptyInv = null;
+          let firstAutoInv = null;
+          let reportedInvGap = false;
+          let reportedInvOrder = false;
 
-            if (!expOccupied) {
-              if (!firstEmptyExp) firstEmptyExp = { jr, rowLabel, slotNum: sIdx + 1 };
-            } else {
-              if (firstEmptyExp && firstEmptyExp.jr !== jr && !reportedExpGap) {
-                problems.push(`${firstEmptyExp.rowLabel}: empty expense slot ${firstEmptyExp.slotNum} ahead of populated expense on ${rowLabel}`);
-                reportedExpGap = true;
-                hasAutoFixableLayoutIssue = true;
+          let firstEmptyExp = null;
+          let firstAutoExp = null;
+          let reportedExpGap = false;
+          let reportedExpOrder = false;
+
+          for (let jr = 0; jr < jobRows.length; jr++) {
+            const jRow = jobRows[jr].row;
+            const jSheetRow = jobRows[jr].sheetRow;
+            const rowLabel = `Row ${jSheetRow} (${jobRows[jr].isParent ? "parent" : "child"})`;
+
+            for (let sIdx = 0; sIdx < 3; sIdx++) {
+              const invBase = sIdx === 0 ? 41 : sIdx === 1 ? 48 : 55;
+              const invOccupied = hasInvSlotData(jRow, sIdx);
+              const invRef = String(jRow[invBase + 1] || "").trim();
+              const isAutoInv = invRef !== "" && /^(PLACE|MANUAL-INV|UNRECON-GAP)/i.test(invRef);
+              const isRealInv = invRef !== "" && !isAutoInv && !isPlaceholderInvoice(invRef, jRow[invBase + 4]);
+
+              if (!invOccupied) {
+                if (!firstEmptyInv) firstEmptyInv = { jr, rowLabel, slotNum: sIdx + 1 };
+              } else {
+                if (firstEmptyInv && firstEmptyInv.jr !== jr && !reportedInvGap) {
+                  problems.push(`${firstEmptyInv.rowLabel}: empty invoice slot ${firstEmptyInv.slotNum} ahead of populated invoice on ${rowLabel}`);
+                  reportedInvGap = true;
+                  hasAutoFixableLayoutIssue = true;
+                  hasSheetLayoutIssue = true;
+                }
+                if (isAutoInv && !firstAutoInv) {
+                  firstAutoInv = { rowLabel, slotNum: sIdx + 1 };
+                } else if (isRealInv && firstAutoInv && !reportedInvOrder) {
+                  problems.push(`${rowLabel}: real invoice (slot ${sIdx + 1}) placed after an automatic placeholder (${firstAutoInv.rowLabel})`);
+                  reportedInvOrder = true;
+                  hasAutoFixableLayoutIssue = true;
+                  hasSheetLayoutIssue = true;
+                }
               }
-              if (isAutoExp && !firstAutoExp) {
-                firstAutoExp = { rowLabel, slotNum: sIdx + 1 };
-              } else if (isRealExp && firstAutoExp && !reportedExpOrder) {
-                problems.push(`${rowLabel}: real expense (slot ${sIdx + 1}) placed after an automatic placeholder (${firstAutoExp.rowLabel})`);
-                reportedExpOrder = true;
-                hasAutoFixableLayoutIssue = true;
+
+              const expBase = sIdx === 0 ? 75 : sIdx === 1 ? 82 : 89;
+              const expOccupied = hasExpSlotData(jRow, sIdx);
+              const expDesc = String(jRow[expBase] || "").trim();
+              const expSt = String(jRow[expBase + 5] || "").trim().toLowerCase();
+              const expId = String(jRow[expBase + 6] || "").trim();
+              const isPaidExp = ["paid", "complete", "part-paid (paid)"].includes(expSt);
+              const isAutoExp = !isPaidExp && (/^(PLACE-EXP|PLACE-GAP|MANUAL-ENTRY|MANUAL-GAP|UNRECON-GAP)/i.test(expId) || (!expId && /^placeholder/i.test(expDesc)));
+              const isRealExp = Boolean((expId && !isAutoExp && !isPlaceholderExpense(expId, expDesc, expSt)) || isPaidExp);
+
+              if (!expOccupied) {
+                if (!firstEmptyExp) firstEmptyExp = { jr, rowLabel, slotNum: sIdx + 1 };
+              } else {
+                if (firstEmptyExp && firstEmptyExp.jr !== jr && !reportedExpGap) {
+                  problems.push(`${firstEmptyExp.rowLabel}: empty expense slot ${firstEmptyExp.slotNum} ahead of populated expense on ${rowLabel}`);
+                  reportedExpGap = true;
+                  hasAutoFixableLayoutIssue = true;
+                  hasSheetLayoutIssue = true;
+                }
+                if (isAutoExp && !firstAutoExp) {
+                  firstAutoExp = { rowLabel, slotNum: sIdx + 1 };
+                } else if (isRealExp && firstAutoExp && !reportedExpOrder) {
+                  problems.push(`${rowLabel}: real expense (slot ${sIdx + 1}) placed after an automatic placeholder (${firstAutoExp.rowLabel})`);
+                  reportedExpOrder = true;
+                  hasAutoFixableLayoutIssue = true;
+                  hasSheetLayoutIssue = true;
+                }
               }
             }
           }
         }
-      }
       }
 
       if (problems.length > 0) {
         const problemFootprint = Buffer.from(problems.join("; ")).toString("base64");
         const typeLabel = isVarRetainer ? "Variable Retainer" : (isRetainer ? "Retainer" : "Project");
+        const scope = hasSheetLayoutIssue ? (hasDomainIssue ? "mixed" : "sheet") : "domain";
+        const sheetBridgeMode = phase8Meta?.sheetBridgeMode || null;
+        const heading =
+          !hasSheetLayoutIssue && hasDomainIssue
+            ? "Job dates or retainer schedule need review"
+            : "Job structure doesn't match expected invoice/expense layout";
 
         alerts.push({
           alertType: "job_structure_error",
           alertKey: `job_structure_error|${clientName}|${jobClient}|${jobNameV}${projectCode ? `|${projectCode}` : ""}|${problemFootprint}`,
-          heading: "Job structure doesn't match expected invoice/expense layout",
+          heading,
           detail: `${jobClient} | ${jobNameV}${projectCode ? ` [${projectCode}]` : ""} (${typeLabel}): ${problems.join("; ")}`,
           jobName: jobNameV,
           endClientName: jobClient,
@@ -1705,6 +1730,8 @@ export async function checkJobStructureErrors_(clientName, clientSheetId, shared
           isRetainer: isFixedRetainer,
           isVariableRetainer: isVarRetainer,
           canAutoTidy: hasAutoFixableLayoutIssue,
+          scope,
+          sheetBridgeMode,
           metadata: {
             jobName: jobNameV,
             endClientName: jobClient,
@@ -1715,6 +1742,8 @@ export async function checkJobStructureErrors_(clientName, clientSheetId, shared
             isVariableRetainer: isVarRetainer,
             clientName,
             canAutoTidy: hasAutoFixableLayoutIssue,
+            scope,
+            sheetBridgeMode,
           },
         });
       }
@@ -3391,11 +3420,13 @@ export async function handleClassifyPLCategory(sheets, {
     masterRanges.push("JnlsFromApp!A2:G500", "PLFromApp!A1:AZ100", "PLComp!A1:AZ200");
   }
 
+  const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId }).catch(() => null);
+  const directOutgoingsReady = needsOutgoingsProvision && isDirectRelationalWriteEnabled(supaCtx, "inputs");
+
   const [
     masterBatchRes,
     clientBatchRes,
     clientTmplRes,
-    supaCtx,
     supabaseActive,
     prefetchedMemoryRows,
     callerSessionRaw,
@@ -3404,20 +3435,19 @@ export async function handleClassifyPLCategory(sheets, {
       spreadsheetId: masterSheetId,
       ranges: masterRanges,
     })),
-    needsOutgoingsProvision
+    needsOutgoingsProvision && !directOutgoingsReady
       ? withRetry(() => sheets.spreadsheets.values.batchGet({
         spreadsheetId: targetClientSheetId,
         ranges: ["Outgoings!A124:A225", "Outgoings!1:1"],
       }))
       : Promise.resolve(null),
-    needsOutgoingsProvision
+    needsOutgoingsProvision && !directOutgoingsReady
       ? withRetry(() => sheets.spreadsheets.values.get({
         spreadsheetId: targetClientSheetId,
         range: "Outgoings!126:126",
         valueRenderOption: "FORMULA",
       })).catch(() => null)
       : Promise.resolve(null),
-    resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId }),
     acId && sheets ? isSupabaseControlPlaneActive() : Promise.resolve(false),
     acId && sheets
       ? queryAlertMemoryTargeted(sheets, acId, {
@@ -3448,9 +3478,11 @@ export async function handleClassifyPLCategory(sheets, {
   const clientValueRanges = clientBatchRes?.data?.valueRanges || [];
   const outgoingsPrefetched = needsOutgoingsProvision
     ? {
-      outRows: clientValueRanges[0]?.values || [],
-      outHeaders: clientValueRanges[1]?.values?.[0] || [],
-      templateRow: clientTmplRes?.data?.values?.[0] || [],
+      ...(clientBatchRes ? {
+        outRows: clientValueRanges[0]?.values || [],
+        outHeaders: clientValueRanges[1]?.values?.[0] || [],
+        templateRow: clientTmplRes?.data?.values?.[0] || [],
+      } : {}),
       jnlsRows,
       plAppRows,
       plCompRows,
@@ -3575,7 +3607,7 @@ export async function handleClassifyPLCategory(sheets, {
       cleanName,
       classification === "delivery_expense",
       masterSheetId,
-      { prefetched: outgoingsPrefetched, deferredFormattingTasks }
+      { clientName, prefetched: outgoingsPrefetched, deferredFormattingTasks }
     )
     : Promise.resolve();
 
@@ -3947,6 +3979,34 @@ export async function checkPartPaidBalances_(clientName, clientSheetId, masterSh
 
           const explanation = `Pulse has projected the remaining balance of £${balanceAmt.toFixed(2)} to be collected on ${projectedDateStr} based on the overdue mid-month collection rule (${daysToPay} days from send date). You can adjust this expected collection date below if agreed otherwise.`;
 
+          let resolvedJobUuid = null;
+          let resolvedInvoiceUuid = null;
+          const confRowNum = r + 1;
+          const jobsByRowMap = sharedData?.confirmedJobsByRow;
+          const invsByJobMap = sharedData?.invoicesByJobId;
+          if (jobsByRowMap instanceof Map) {
+            let matchedJob = jobsByRowMap.get(confRowNum) || null;
+            if (!matchedJob) {
+              for (const candJob of jobsByRowMap.values()) {
+                const startR = Number(candJob?.sheet_row_num);
+                const endR = startR + Math.max(0, Number(candJob?.sheet_child_row_count) || 0);
+                if (Number.isInteger(startR) && confRowNum >= startR && confRowNum <= endR) {
+                  matchedJob = candJob;
+                  break;
+                }
+              }
+            }
+            if (matchedJob?.id) {
+              resolvedJobUuid = matchedJob.id;
+              const offset = confRowNum - Number(matchedJob.sheet_row_num);
+              const invList = invsByJobMap instanceof Map ? (invsByJobMap.get(matchedJob.id) || []) : [];
+              const matchedInv = invList.find(
+                (inv) => Number(inv.row_offset || 0) === offset && Number(inv.slot_index) === s - 1
+              );
+              if (matchedInv?.id) resolvedInvoiceUuid = matchedInv.id;
+            }
+          }
+
           alerts.push({
             alertType: "part_paid_balance",
             alertKey: `part_paid_balance|${clientName}|invoice|${r + 1}|${s}|${refVal || "noref"}`,
@@ -3959,6 +4019,8 @@ export async function checkPartPaidBalances_(clientName, clientSheetId, masterSh
             jobName: rowJob,
             confirmedRow: r + 1,
             slot: s,
+            ...(resolvedJobUuid ? { jobUuid: resolvedJobUuid } : {}),
+            ...(resolvedInvoiceUuid ? { invoiceUuid: resolvedInvoiceUuid } : {}),
             ref: displayRef,
             rawRef: refVal,
             balanceAmount: balanceAmt.toFixed(2),
@@ -3976,6 +4038,8 @@ export async function checkPartPaidBalances_(clientName, clientSheetId, masterSh
               jobName: rowJob,
               confirmedRow: r + 1,
               slot: s,
+              ...(resolvedJobUuid ? { jobUuid: resolvedJobUuid } : {}),
+              ...(resolvedInvoiceUuid ? { invoiceUuid: resolvedInvoiceUuid } : {}),
               ref: displayRef,
               rawRef: refVal,
               balanceAmount: balanceAmt.toFixed(2),
@@ -4081,6 +4145,23 @@ export async function checkPartPaidBalances_(clientName, clientSheetId, masterSh
             const colLetter = colIndexToLetter(cIdx + 1);
             const cellCoord = `${colLetter}${rIdx + 1}`;
 
+            let outgoingItemUuid = null;
+            let periodYm = "";
+            const relOutgoingItems = sharedData?.outgoingItems || sharedData?.relationalBundle?.outgoingItems || null;
+            if (Array.isArray(relOutgoingItems)) {
+              const matchedOutg = relOutgoingItems.find((it) => Number(it.sheet_row_num) === rIdx + 1);
+              if (matchedOutg?.id) outgoingItemUuid = matchedOutg.id;
+            }
+            const hdrCell = outgoingsData?.[0]?.values?.[cIdx]?.formattedValue || "";
+            if (hdrCell) {
+              const mHdr = String(hdrCell).trim().match(/^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s'-]*(\d{2,4})$/i);
+              if (mHdr) {
+                const mIdx = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"].indexOf(mHdr[1].toLowerCase().slice(0, 3));
+                const yr = mHdr[2].length === 2 ? `20${mHdr[2]}` : mHdr[2];
+                if (mIdx >= 0) periodYm = `${yr}-${String(mIdx + 1).padStart(2, "0")}`;
+              }
+            }
+
             const explanation = `Pulse has projected this remaining expense balance of £${amount.toFixed(2)} to be paid on ${payDateRaw || "the estimated date"} based on the contractor monthly pay run rule (28th of the month, cutoff 20th). You can adjust this expected payment date below if agreed otherwise.`;
 
             alerts.push({
@@ -4096,6 +4177,8 @@ export async function checkPartPaidBalances_(clientName, clientSheetId, masterSh
               contractor,
               cellCoord,
               rowNum: rIdx + 1,
+              ...(outgoingItemUuid ? { outgoingItemUuid } : {}),
+              ...(periodYm ? { periodYm } : {}),
               appId,
               balanceAmount: amount.toFixed(2),
               ...(totalAmountStr ? { totalAmount: totalAmountStr } : {}),
@@ -4112,6 +4195,8 @@ export async function checkPartPaidBalances_(clientName, clientSheetId, masterSh
                 contractor,
                 cellCoord,
                 rowNum: rIdx + 1,
+                ...(outgoingItemUuid ? { outgoingItemUuid } : {}),
+                ...(periodYm ? { periodYm } : {}),
                 appId,
                 balanceAmount: amount.toFixed(2),
                 ...(totalAmountStr ? { totalAmount: totalAmountStr } : {}),

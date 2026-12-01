@@ -21,6 +21,14 @@ import { getAllClients, DEFAULT_AC_SHEET_ID } from "./workspaces.js";
 import { matchesClientName, sanitizeSpreadsheetTerms, isPlaceholderInvoice, parseSheetDate, postGasWebAppLocked } from "../utils/helpers.js";
 import { resolveSupabaseSheetContext, resolveClientSheetIdFromMaster, flushImmediateAndScheduleBackgroundClientRecomputes } from "./masterEngineService.js";
 import {
+  saveCashBatchDirect,
+  saveNBToFindMonthlyValuesDirect,
+  updatePerformanceInputCellDirect,
+  isDirectRelationalWriteEnabled,
+  getLiveClientTabGrid_,
+} from "./relationalWorkspaceService.js";
+import { addZeroBudgetCategoriesDirect } from "./relationalViewsService.js";
+import {
   pullLivePLToSupabaseNative,
   pushOutgoingsToClientSheetNative,
   runNativeRevenueComparison,
@@ -2393,17 +2401,36 @@ export async function handleEomSaveCashBalance(req, res, sheets) {
   }
   try {
     const monthLabel = eomKeyToMonthStr_(cashTargetMonthKey);
-    const [headerResp, colAResp] = await Promise.all([
-      sheets.spreadsheets.values.get({ spreadsheetId: cashClientSheetId, range: "Cash!1:1" }),
-      sheets.spreadsheets.values.get({ spreadsheetId: cashClientSheetId, range: "Cash!A1:A200" }),
-    ]);
-    const headers = headerResp.data.values?.[0] || [];
+    const cashCtx = await resolveSupabaseSheetContext({
+      clientName: cashClientName,
+      spreadsheetId: cashClientSheetId,
+    }).catch(() => null);
+    const useDirectCash = isDirectRelationalWriteEnabled(cashCtx, "inputs");
+
+    let headers = [];
+    let colAValues = [];
+    if (useDirectCash) {
+      const cashBp = await getLiveClientTabGrid_(cashCtx, "Cash").catch(() => null);
+      const grid = cashBp?.data?.values_grid;
+      if (Array.isArray(grid) && grid.length > 0) {
+        headers = grid[0] || [];
+        colAValues = grid.map((r) => [r?.[0]]);
+      }
+    }
+    if (!headers.length || !colAValues.length) {
+      const [headerResp, colAResp] = await Promise.all([
+        sheets.spreadsheets.values.get({ spreadsheetId: cashClientSheetId, range: "Cash!1:1" }),
+        sheets.spreadsheets.values.get({ spreadsheetId: cashClientSheetId, range: "Cash!A1:A200" }),
+      ]);
+      headers = headerResp.data.values?.[0] || [];
+      colAValues = colAResp.data.values || [];
+    }
+
     let targetColIdx0 = -1;
     for (let i = 0; i < headers.length; i++) {
       if (headers[i] && isDateMatchJs_(headers[i], monthLabel)) { targetColIdx0 = i; break; }
     }
     if (targetColIdx0 === -1) return res.status(400).json({ success: false, error: `Could not find period ${monthLabel} in Cashflow.` });
-    const colAValues = colAResp.data.values || [];
     const targetRowIdx = colAValues.findIndex(r => String(r[0] || "").trim().toLowerCase() === "actual closing balance");
     if (targetRowIdx === -1) return res.status(400).json({ success: false, error: `Could not find the "Actual closing balance" line in Cashflow.` });
     const targetColLetter = columnIndexToLetter_(targetColIdx0 + 1);
@@ -2416,10 +2443,28 @@ export async function handleEomSaveCashBalance(req, res, sheets) {
       formula = "=" + numericAmounts.map((n, idx) => (idx === 0 ? String(n) : (n < 0 ? `-${Math.abs(n)}` : `+${n}`))).join("").replace(/^\+/, "");
     }
 
-    await sheets.spreadsheets.values.update({
-      spreadsheetId: cashClientSheetId, range: `Cash!${targetColLetter}${targetRow}`,
-      valueInputOption: "USER_ENTERED", requestBody: { values: [[formula]] },
-    });
+    let directRes = { handled: false };
+    if (useDirectCash) {
+      directRes = await saveCashBatchDirect({
+        clientName: cashClientName,
+        clientSheetId: cashClientSheetId,
+        updates: [{
+          sheetRow: targetRow,
+          colIdx: targetColIdx0,
+          colLetter: targetColLetter,
+          value: formula,
+        }],
+        isAdmin: true,
+        preserveBankBreakdown: true,
+      });
+    }
+
+    if (!directRes?.handled) {
+      await sheets.spreadsheets.values.update({
+        spreadsheetId: cashClientSheetId, range: `Cash!${targetColLetter}${targetRow}`,
+        valueInputOption: "USER_ENTERED", requestBody: { values: [[formula]] },
+      });
+    }
 
     if (cleanBreakdown.length > 0 && /^\d{4}-\d{2}$/.test(String(cashTargetMonthKey || "").trim())) {
       const total = Math.round(cleanBreakdown.reduce((s, a) => s + a.amount, 0) * 100) / 100;
@@ -2434,11 +2479,9 @@ export async function handleEomSaveCashBalance(req, res, sheets) {
       }).catch((err) => console.warn("Failed to persist EoM bank breakdown:", err.message));
     }
 
-    const cashCtx = await resolveSupabaseSheetContext({
-      clientName: cashClientName,
-      spreadsheetId: cashClientSheetId,
-    }).catch(() => null);
-    await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, cashCtx?.clientName || cashClientName).catch(() => { });
+    if (!directRes?.handled) {
+      await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, cashCtx?.clientName || cashClientName).catch(() => { });
+    }
     await invalidatePmaClientCache(
       cashClientSheetId,
       cashCtx?.masterSheetId || req.body?.masterSheetId || null,
@@ -2594,9 +2637,24 @@ export async function handleEomMarkMonthActual(req, res, sheets) {
   try {
     const targetMonthKey = eomWorkMonthToTargetMonth_(perfWorkMonthKey);
     const monthLabel = eomKeyToMonthStr_(targetMonthKey);
+    const perfCtx = await resolveSupabaseSheetContext({
+      clientName: perfClientName,
+      spreadsheetId: perfClientSheetId,
+    }).catch(() => null);
+    const useDirectPerf = isDirectRelationalWriteEnabled(perfCtx, "inputs");
 
-    const headerResp = await sheets.spreadsheets.values.get({ spreadsheetId: perfClientSheetId, range: "Performance!1:1" });
-    const headers = headerResp.data.values?.[0] || [];
+    let headers = [];
+    if (useDirectPerf) {
+      const perfBp = await getLiveClientTabGrid_(perfCtx, "Performance").catch(() => null);
+      if (Array.isArray(perfBp?.data?.values_grid?.[0]) && perfBp.data.values_grid[0].length > 0) {
+        headers = perfBp.data.values_grid[0];
+      }
+    }
+    if (!headers.length) {
+      const headerResp = await sheets.spreadsheets.values.get({ spreadsheetId: perfClientSheetId, range: "Performance!1:1" });
+      headers = headerResp.data.values?.[0] || [];
+    }
+
     let targetColIdx0 = -1;
     for (let i = 0; i < headers.length; i++) {
       if (headers[i] && isDateMatchJs_(headers[i], monthLabel)) { targetColIdx0 = i; break; }
@@ -2604,12 +2662,25 @@ export async function handleEomMarkMonthActual(req, res, sheets) {
     if (targetColIdx0 === -1) return res.status(400).json({ success: false, error: `Could not find period ${monthLabel} in Performance.` });
     const targetColLetter = columnIndexToLetter_(targetColIdx0 + 1);
 
-    await sheets.spreadsheets.values.update({
-      spreadsheetId: perfClientSheetId, range: `Performance!${targetColLetter}2`,
-      valueInputOption: "USER_ENTERED", requestBody: { values: [["Actual"]] },
-    });
+    let directRes = { handled: false };
+    if (useDirectPerf) {
+      directRes = await updatePerformanceInputCellDirect({
+        clientSheetId: perfClientSheetId,
+        clientName: perfClientName,
+        rowNum: 2,
+        colIdx: targetColIdx0,
+        value: "Actual",
+      });
+    }
+    if (!directRes?.handled) {
+      await sheets.spreadsheets.values.update({
+        spreadsheetId: perfClientSheetId, range: `Performance!${targetColLetter}2`,
+        valueInputOption: "USER_ENTERED", requestBody: { values: [["Actual"]] },
+      });
+      await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, perfCtx?.clientName || perfClientName).catch(() => { });
+    }
 
-    await invalidatePmaClientCache(perfClientSheetId, null, ["views", "dashboard", "jobs"]).catch(() => { });
+    await invalidatePmaClientCache(perfClientSheetId, perfCtx?.masterSheetId || null, ["views", "dashboard", "jobs"]).catch(() => { });
 
     await autoCompleteLinkedEomTask_(sheets, automationCommanderSheetId, perfClientName, "mark_actual", perfWorkMonthKey);
 
@@ -2681,12 +2752,27 @@ export async function handleEomMarkNbExclude(req, res, sheets) {
     const currentMonthKey = workMonthKey;
     const currentMonthLabel = eomKeyToMonthStr_(currentMonthKey);
 
-    const headerResp = await sheets.spreadsheets.values.get({
+    const nbCtx = await resolveSupabaseSheetContext({
+      clientName,
       spreadsheetId: clientSheetId,
-      range: "NBtoFind!1:1",
-      valueRenderOption: "FORMATTED_VALUE"
-    });
-    const headers = headerResp.data.values?.[0] || [];
+    }).catch(() => null);
+    const useDirectNb = isDirectRelationalWriteEnabled(nbCtx, "inputs");
+
+    let headers = [];
+    if (useDirectNb) {
+      const nbBp = await getLiveClientTabGrid_(nbCtx, "NBtoFind").catch(() => null);
+      if (Array.isArray(nbBp?.data?.values_grid?.[0]) && nbBp.data.values_grid[0].length > 0) {
+        headers = nbBp.data.values_grid[0];
+      }
+    }
+    if (!headers.length) {
+      const headerResp = await sheets.spreadsheets.values.get({
+        spreadsheetId: clientSheetId,
+        range: "NBtoFind!1:1",
+        valueRenderOption: "FORMATTED_VALUE"
+      });
+      headers = headerResp.data.values?.[0] || [];
+    }
     if (!headers.length) {
       return res.status(400).json({ success: false, error: "Could not read new business target headers." });
     }
@@ -2700,6 +2786,7 @@ export async function handleEomMarkNbExclude(req, res, sheets) {
     }
 
     const updates = [];
+    const directMonthlyValues = { [String(targetColIdx0)]: "No" };
     const markedMonths = [];
     const targetColLetter = columnIndexToLetter_(targetColIdx0 + 1);
     updates.push({
@@ -2722,16 +2809,28 @@ export async function handleEomMarkNbExclude(req, res, sheets) {
         range: `NBtoFind!${currentColLetter}25`,
         values: [["No"]]
       });
+      directMonthlyValues[String(currentColIdx0)] = "No";
       markedMonths.push(currentMonthLabel);
     }
 
-    await sheets.spreadsheets.values.batchUpdate({
-      spreadsheetId: clientSheetId,
-      requestBody: {
-        valueInputOption: "USER_ENTERED",
-        data: updates
-      }
-    });
+    let directRes = { handled: false };
+    if (useDirectNb) {
+      directRes = await saveNBToFindMonthlyValuesDirect({
+        clientName,
+        clientSheetId,
+        sheetRow: 25,
+        monthlyValues: directMonthlyValues,
+      });
+    }
+    if (!directRes?.handled) {
+      await sheets.spreadsheets.values.batchUpdate({
+        spreadsheetId: clientSheetId,
+        requestBody: {
+          valueInputOption: "USER_ENTERED",
+          data: updates
+        }
+      });
+    }
 
     // Invalidate NBtoFind cache so the UI reflects the change immediately
     const cleanNbClientId = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
@@ -6891,98 +6990,111 @@ export async function handleEomAddZeroBudgetCategory(req, res, sheets) {
       return res.status(400).json({ success: false, error: "At least one category name is required." });
     }
 
-    // Read Budget!A150:AV250 from Client Sheet with FORMULA render option so existing formulas are preserved
-    const budgetResp = await withRetry(() => sheets.spreadsheets.values.get({
-      spreadsheetId: targetBudgetSheetId,
-      range: "Budget!A150:AV250",
-      valueRenderOption: "FORMULA"
-    }));
-    const budgetRows = budgetResp.data.values || [];
+    let addedRowsInfo = [];
+    const directRes = await addZeroBudgetCategoriesDirect({
+      clientSheetId: targetBudgetSheetId,
+      clientName: clientName || "",
+      categories: catsToAdd,
+    });
 
-    const isMonthColIdx = (cIdx) =>
-      (cIdx >= 6 && cIdx <= 17) ||
-      (cIdx >= 21 && cIdx <= 32) ||
-      (cIdx >= 36 && cIdx <= 47);
-
-    let lastPopulatedSheetRow = 149; // So if completely empty, first blank row is 150
-    const existingCategoryRowMap = new Map(); // lowercase category -> first matching sheetRow in 150..250
-
-    for (let i = 0; i <= 100; i++) {
-      const sRow = 150 + i;
-      const r = budgetRows[i] || [];
-      const catCell = String(r[0] ?? "").trim();
-      if (catCell && !existingCategoryRowMap.has(catCell.toLowerCase())) {
-        existingCategoryRowMap.set(catCell.toLowerCase(), sRow);
+    if (directRes?.handled) {
+      if (directRes.statusCode && directRes.error) {
+        return res.status(directRes.statusCode).json({ success: false, error: directRes.error });
       }
+      addedRowsInfo = directRes.addedRowsInfo || [];
+    } else {
+      // Read Budget!A150:AV250 from Client Sheet with FORMULA render option so existing formulas are preserved
+      const budgetResp = await withRetry(() => sheets.spreadsheets.values.get({
+        spreadsheetId: targetBudgetSheetId,
+        range: "Budget!A150:AV250",
+        valueRenderOption: "FORMULA"
+      }));
+      const budgetRows = budgetResp.data.values || [];
 
-      let hasMonthData = false;
-      for (let c = 6; c <= 47; c++) {
-        if (!isMonthColIdx(c)) continue;
-        if (r[c] !== "" && r[c] !== undefined && r[c] !== null) {
-          hasMonthData = true;
-          break;
+      const isMonthColIdx = (cIdx) =>
+        (cIdx >= 6 && cIdx <= 17) ||
+        (cIdx >= 21 && cIdx <= 32) ||
+        (cIdx >= 36 && cIdx <= 47);
+
+      let lastPopulatedSheetRow = 149; // So if completely empty, first blank row is 150
+      const existingCategoryRowMap = new Map(); // lowercase category -> first matching sheetRow in 150..250
+
+      for (let i = 0; i <= 100; i++) {
+        const sRow = 150 + i;
+        const r = budgetRows[i] || [];
+        const catCell = String(r[0] ?? "").trim();
+        if (catCell && !existingCategoryRowMap.has(catCell.toLowerCase())) {
+          existingCategoryRowMap.set(catCell.toLowerCase(), sRow);
         }
-      }
 
-      if (catCell !== "" || hasMonthData) {
-        lastPopulatedSheetRow = sRow;
-      }
-    }
-
-    let nextTargetRow = lastPopulatedSheetRow + 1;
-    const zeroTwelve = new Array(12).fill(0);
-    const batchData = [];
-    const addedRowsInfo = [];
-
-    for (const catName of catsToAdd) {
-      const existingRow = existingCategoryRowMap.get(catName.toLowerCase());
-      let targetRow = existingRow;
-
-      if (!targetRow) {
-        if (nextTargetRow > 250) {
-          return res.status(400).json({
-            success: false,
-            error: "The budget category list is full — no blank slots remain."
-          });
-        }
-        targetRow = nextTargetRow;
-        nextTargetRow++;
-
-        batchData.push(
-          { range: `Budget!A${targetRow}`, values: [[sanitizeFormulaInput(catName)]] },
-          { range: `Budget!E${targetRow}`, values: [[0]] },
-          { range: `Budget!G${targetRow}:R${targetRow}`, values: [zeroTwelve] },
-          { range: `Budget!V${targetRow}:AG${targetRow}`, values: [zeroTwelve] },
-          { range: `Budget!AK${targetRow}:AV${targetRow}`, values: [zeroTwelve] }
-        );
-        addedRowsInfo.push({ category: catName, sheetRow: targetRow, mode: "inserted_after_all" });
-      } else {
-        // Category already exists in Budget!A150:A250 -> populate ONLY blank month cells with £0 (preserving existing values/formulas untouched)
-        const r = budgetRows[targetRow - 150] || [];
-        for (const startIdx of [6, 21, 36]) {
-          for (let k = 0; k < 12; k++) {
-            const cIdx = startIdx + k;
-            const cur = r[cIdx];
-            if (cur === "" || cur === undefined || cur === null) {
-              batchData.push({
-                range: `Budget!${colIdxToLetter_(cIdx)}${targetRow}`,
-                values: [[0]],
-              });
-            }
+        let hasMonthData = false;
+        for (let c = 6; c <= 47; c++) {
+          if (!isMonthColIdx(c)) continue;
+          if (r[c] !== "" && r[c] !== undefined && r[c] !== null) {
+            hasMonthData = true;
+            break;
           }
         }
-        addedRowsInfo.push({ category: catName, sheetRow: targetRow, mode: "filled_existing_blank_months" });
-      }
-    }
 
-    if (batchData.length > 0) {
-      await withRetry(() => sheets.spreadsheets.values.batchUpdate({
-        spreadsheetId: targetBudgetSheetId,
-        requestBody: {
-          valueInputOption: "USER_ENTERED",
-          data: batchData
+        if (catCell !== "" || hasMonthData) {
+          lastPopulatedSheetRow = sRow;
         }
-      }));
+      }
+
+      let nextTargetRow = lastPopulatedSheetRow + 1;
+      const zeroTwelve = new Array(12).fill(0);
+      const batchData = [];
+
+      for (const catName of catsToAdd) {
+        const existingRow = existingCategoryRowMap.get(catName.toLowerCase());
+        let targetRow = existingRow;
+
+        if (!targetRow) {
+          if (nextTargetRow > 250) {
+            return res.status(400).json({
+              success: false,
+              error: "The budget category list is full — no blank slots remain."
+            });
+          }
+          targetRow = nextTargetRow;
+          nextTargetRow++;
+
+          batchData.push(
+            { range: `Budget!A${targetRow}`, values: [[sanitizeFormulaInput(catName)]] },
+            { range: `Budget!E${targetRow}`, values: [[0]] },
+            { range: `Budget!G${targetRow}:R${targetRow}`, values: [zeroTwelve] },
+            { range: `Budget!V${targetRow}:AG${targetRow}`, values: [zeroTwelve] },
+            { range: `Budget!AK${targetRow}:AV${targetRow}`, values: [zeroTwelve] }
+          );
+          addedRowsInfo.push({ category: catName, sheetRow: targetRow, mode: "inserted_after_all" });
+        } else {
+          // Category already exists in Budget!A150:A250 -> populate ONLY blank month cells with £0 (preserving existing values/formulas untouched)
+          const r = budgetRows[targetRow - 150] || [];
+          for (const startIdx of [6, 21, 36]) {
+            for (let k = 0; k < 12; k++) {
+              const cIdx = startIdx + k;
+              const cur = r[cIdx];
+              if (cur === "" || cur === undefined || cur === null) {
+                batchData.push({
+                  range: `Budget!${colIdxToLetter_(cIdx)}${targetRow}`,
+                  values: [[0]],
+                });
+              }
+            }
+          }
+          addedRowsInfo.push({ category: catName, sheetRow: targetRow, mode: "filled_existing_blank_months" });
+        }
+      }
+
+      if (batchData.length > 0) {
+        await withRetry(() => sheets.spreadsheets.values.batchUpdate({
+          spreadsheetId: targetBudgetSheetId,
+          requestBody: {
+            valueInputOption: "USER_ENTERED",
+            data: batchData
+          }
+        }));
+      }
     }
 
     // Re-read MgmtRep!A371:F493 so VLOOKUP in Col C picks up the new £0 budget categories

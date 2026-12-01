@@ -7,6 +7,7 @@ import { invalidatePmaClientCache } from "./cacheService.js";
 import { matchesClientName } from "./userPermissions.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "./supabaseClient.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
+import { saveCashflowReconCellsDirect } from "./relationalViewsService.js";
 import { evaluateSafeArithmetic } from "../utils/helpers.js";
 
 
@@ -149,7 +150,7 @@ export function sanitizeCashAdjustmentInput(val) {
   return str;
 }
 
-function isAllowedNonAdminReconFormula_(str) {
+export function isAllowedNonAdminReconFormula_(str) {
   const s = String(str || "").trim();
   if (/^=IMPORTRANGE\(\s*KeyInfo!\$G\$1\s*,\s*"'[0-9]{4}'!X[0-9]+"\s*\)\s*-\s*\$?[A-Z]{1,2}\$?[0-9]+$/i.test(s)) {
     return true;
@@ -1019,12 +1020,20 @@ export async function getCashflowReconData({
  */
 async function ensureClientReconSheetUrl_(sheets, cleanClientSheetId, automationCommanderSheetId, clientName) {
   try {
-    const res = await withRetry(() => sheets.spreadsheets.values.get({
+    const sbCtx = await resolveSupabaseSheetContext({
       spreadsheetId: cleanClientSheetId,
-      range: "KeyInfo!G1"
-    }));
-    const curVal = res.data?.values?.[0]?.[0];
-    if (curVal && String(curVal).trim().startsWith("http")) return curVal;
+      clientName: clientName || "",
+    }).catch(() => null);
+    const skipSheetIo = sbCtx?.clientMode === "supabase" && sbCtx?.sheetBridgeMode === "off";
+
+    if (!skipSheetIo) {
+      const res = await withRetry(() => sheets.spreadsheets.values.get({
+        spreadsheetId: cleanClientSheetId,
+        range: "KeyInfo!G1"
+      }));
+      const curVal = res.data?.values?.[0]?.[0];
+      if (curVal && String(curVal).trim().startsWith("http")) return curVal;
+    }
 
     let reconUrl = "";
     if (isSupabaseConfigured() && await isSupabaseControlPlaneActive()) {
@@ -1059,7 +1068,7 @@ async function ensureClientReconSheetUrl_(sheets, cleanClientSheetId, automation
       }
     }
 
-    if (reconUrl) {
+    if (reconUrl && !skipSheetIo) {
       await withRetry(() => sheets.spreadsheets.values.update({
         spreadsheetId: cleanClientSheetId,
         range: "KeyInfo!G1",
@@ -1717,47 +1726,73 @@ export async function updateCashAdjustment({
     await ensureClientReconSheetUrl_(sheets, cleanClientSheetId, automationCommanderSheetId, clientName);
   }
 
-  // Update cell note first (if provided) so formatting/notes do not wait on formula recalculation
-  if (note !== undefined && cashTabSheetId !== undefined && cashTabSheetId !== null && colIdx !== undefined) {
-    const tColIdx = parseInt(colIdx, 10);
-    if (!isNaN(tColIdx) && tColIdx >= 1 && tColIdx <= 50) {
-      await withRetry(() => sheets.spreadsheets.batchUpdate({
-        spreadsheetId: cleanClientSheetId,
-        requestBody: {
-          requests: [{
-            updateCells: {
-              range: {
-                sheetId: cashTabSheetId,
-                startRowIndex: rowNum - 1,
-                endRowIndex: rowNum,
-                startColumnIndex: tColIdx,
-                endColumnIndex: tColIdx + 1
-              },
-              rows: [{ values: [{ note: String(note || "") }] }],
-              fields: "note"
-            }
-          }]
-        },
-        _skipFormulaRecompute: true
-      }));
+  const resolvedColIdx =
+    colIdx !== undefined && colIdx !== null && colIdx !== ""
+      ? parseInt(colIdx, 10)
+      : colLetterToNum(cleanCol) - 1;
+
+  const directRes = await saveCashflowReconCellsDirect({
+    clientSheetId: cleanClientSheetId,
+    clientName: clientName || "",
+    updates: [{
+      rowNum,
+      colIdx: resolvedColIdx,
+      colLetter: cleanCol,
+      value: cleanValue ?? "",
+    }],
+    notes:
+      note !== undefined && !isNaN(resolvedColIdx) && resolvedColIdx >= 1 && resolvedColIdx <= 50
+        ? [{ rowNum, colIdx: resolvedColIdx, colLetter: cleanCol, note: String(note || "") }]
+        : [],
+    isAdmin,
+    cashTabSheetId: cashTabSheetId || 0,
+  });
+
+  let formattedValue = directRes?.handled ? (directRes.formattedValue ?? (value ?? "")) : (value ?? "");
+
+  if (!directRes?.handled) {
+    // Update cell note first (if provided) so formatting/notes do not wait on formula recalculation
+    if (note !== undefined && cashTabSheetId !== undefined && cashTabSheetId !== null && colIdx !== undefined) {
+      const tColIdx = parseInt(colIdx, 10);
+      if (!isNaN(tColIdx) && tColIdx >= 1 && tColIdx <= 50) {
+        await withRetry(() => sheets.spreadsheets.batchUpdate({
+          spreadsheetId: cleanClientSheetId,
+          requestBody: {
+            requests: [{
+              updateCells: {
+                range: {
+                  sheetId: cashTabSheetId,
+                  startRowIndex: rowNum - 1,
+                  endRowIndex: rowNum,
+                  startColumnIndex: tColIdx,
+                  endColumnIndex: tColIdx + 1
+                },
+                rows: [{ values: [{ note: String(note || "") }] }],
+                fields: "note"
+              }
+            }]
+          },
+          _skipFormulaRecompute: true
+        }));
+      }
     }
+
+    const updateRes = await withRetry(() => sheets.spreadsheets.values.update({
+      spreadsheetId: cleanClientSheetId,
+      range: cellRange,
+      valueInputOption: "USER_ENTERED",
+      includeValuesInResponse: true,
+      responseValueRenderOption: "FORMATTED_VALUE",
+      requestBody: { values: [[safeValue]] }
+    }));
+
+    formattedValue = updateRes.data?.updatedData?.values?.[0]?.[0] ?? (value ?? "");
   }
 
-  const updateRes = await withRetry(() => sheets.spreadsheets.values.update({
-    spreadsheetId: cleanClientSheetId,
-    range: cellRange,
-    valueInputOption: "USER_ENTERED",
-    includeValuesInResponse: true,
-    responseValueRenderOption: "FORMATTED_VALUE",
-    requestBody: { values: [[safeValue]] }
-  }));
-
-  const formattedValue = updateRes.data?.updatedData?.values?.[0]?.[0] ?? (value ?? "");
-
-  await invalidatePmaClientCache(cleanClientSheetId, null, ["cash"]).catch(() => { });
+  await invalidatePmaClientCache(cleanClientSheetId, directRes?.masterSheetId || null, ["cash"]).catch(() => { });
 
   (async () => {
-    let resolvedClient = clientName || "";
+    let resolvedClient = directRes?.clientName || clientName || "";
     if (!resolvedClient) {
       resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
     }
@@ -1806,34 +1841,44 @@ export async function toggleCashCellResolved({
   }
   const targetBg = resolved ? RESOLVED_GREEN_RGB : WHITE_RGB;
 
-  await withRetry(() => sheets.spreadsheets.batchUpdate({
-    spreadsheetId: cleanClientSheetId,
-    requestBody: {
-      requests: [{
-        repeatCell: {
-          range: {
-            sheetId: cashTabSheetId,
-            startRowIndex: rowNum - 1,
-            endRowIndex: rowNum,
-            startColumnIndex: colIndex,
-            endColumnIndex: colIndex + 1,
-          },
-          cell: {
-            userEnteredFormat: {
-              backgroundColor: targetBg
-            }
-          },
-          fields: "userEnteredFormat.backgroundColor"
-        }
-      }]
-    }
-  }));
+  const directRes = await saveCashflowReconCellsDirect({
+    clientSheetId: cleanClientSheetId,
+    clientName: clientName || "",
+    bgChanges: [{ rowNum, colIdx: colIndex, backgroundColor: targetBg, resolved: Boolean(resolved) }],
+    isAdmin: true,
+    cashTabSheetId: cashTabSheetId || 0,
+  });
 
-  await invalidatePmaClientCache(cleanClientSheetId, null, ["cash"]).catch(() => { });
+  if (!directRes?.handled) {
+    await withRetry(() => sheets.spreadsheets.batchUpdate({
+      spreadsheetId: cleanClientSheetId,
+      requestBody: {
+        requests: [{
+          repeatCell: {
+            range: {
+              sheetId: cashTabSheetId,
+              startRowIndex: rowNum - 1,
+              endRowIndex: rowNum,
+              startColumnIndex: colIndex,
+              endColumnIndex: colIndex + 1,
+            },
+            cell: {
+              userEnteredFormat: {
+                backgroundColor: targetBg
+              }
+            },
+            fields: "userEnteredFormat.backgroundColor"
+          }
+        }]
+      }
+    }));
+  }
+
+  await invalidatePmaClientCache(cleanClientSheetId, directRes?.masterSheetId || null, ["cash"]).catch(() => { });
 
   const colLetter = colIndexToLetter(colIndex + 1);
   (async () => {
-    let resolvedClient = clientName || "";
+    let resolvedClient = directRes?.clientName || clientName || "";
     if (!resolvedClient) {
       resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
     }
@@ -1881,34 +1926,44 @@ export async function updateCashCellNote({
     throw new Error("Invalid Cash row or column index");
   }
 
-  await withRetry(() => sheets.spreadsheets.batchUpdate({
-    spreadsheetId: cleanClientSheetId,
-    requestBody: {
-      requests: [{
-        updateCells: {
-          range: {
-            sheetId: cashTabSheetId,
-            startRowIndex: rowNum - 1,
-            endRowIndex: rowNum,
-            startColumnIndex: colIndex,
-            endColumnIndex: colIndex + 1,
-          },
-          rows: [{
-            values: [{
-              note: note || ""
-            }]
-          }],
-          fields: "note"
-        }
-      }]
-    }
-  }));
-
-  await invalidatePmaClientCache(cleanClientSheetId, null, ["cash"]).catch(() => { });
-
   const colLetter = colIndexToLetter(colIndex + 1);
+  const directRes = await saveCashflowReconCellsDirect({
+    clientSheetId: cleanClientSheetId,
+    clientName: clientName || "",
+    notes: [{ rowNum, colIdx: colIndex, colLetter, note: note || "" }],
+    isAdmin: true,
+    cashTabSheetId: cashTabSheetId || 0,
+  });
+
+  if (!directRes?.handled) {
+    await withRetry(() => sheets.spreadsheets.batchUpdate({
+      spreadsheetId: cleanClientSheetId,
+      requestBody: {
+        requests: [{
+          updateCells: {
+            range: {
+              sheetId: cashTabSheetId,
+              startRowIndex: rowNum - 1,
+              endRowIndex: rowNum,
+              startColumnIndex: colIndex,
+              endColumnIndex: colIndex + 1,
+            },
+            rows: [{
+              values: [{
+                note: note || ""
+              }]
+            }],
+            fields: "note"
+          }
+        }]
+      }
+    }));
+  }
+
+  await invalidatePmaClientCache(cleanClientSheetId, directRes?.masterSheetId || null, ["cash"]).catch(() => { });
+
   (async () => {
-    let resolvedClient = clientName || "";
+    let resolvedClient = directRes?.clientName || clientName || "";
     if (!resolvedClient) {
       resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
     }
@@ -1967,73 +2022,6 @@ export async function applyCashFutureOffset({
     throw new Error("Invalid adjustment row or column");
   }
 
-  // 1. Update cell notes first (if provided) via spreadsheets.batchUpdate
-  const noteRequests = [];
-  if (targetNote !== undefined && targetColIdx !== undefined && cashTabSheetId !== undefined) {
-    const tColIdx = parseInt(targetColIdx, 10);
-    if (!isNaN(tColIdx) && tColIdx >= 1 && tColIdx <= 50) {
-      noteRequests.push({
-        updateCells: {
-          range: {
-            sheetId: cashTabSheetId,
-            startRowIndex: rowNum - 1,
-            endRowIndex: rowNum,
-            startColumnIndex: tColIdx,
-            endColumnIndex: tColIdx + 1
-          },
-          rows: [{ values: [{ note: targetNote || "" }] }],
-          fields: "note"
-        }
-      });
-    }
-  }
-
-  if (nextNote !== undefined && nextColIdx !== undefined && cashTabSheetId !== undefined) {
-    const nColIdx = parseInt(nextColIdx, 10);
-    if (!isNaN(nColIdx) && nColIdx >= 1 && nColIdx <= 50) {
-      noteRequests.push({
-        updateCells: {
-          range: {
-            sheetId: cashTabSheetId,
-            startRowIndex: rowNum - 1,
-            endRowIndex: rowNum,
-            startColumnIndex: nColIdx,
-            endColumnIndex: nColIdx + 1
-          },
-          rows: [{ values: [{ note: nextNote || "" }] }],
-          fields: "note"
-        }
-      });
-    }
-  }
-
-  if (noteRequests.length > 0) {
-    await withRetry(() => sheets.spreadsheets.batchUpdate({
-      spreadsheetId: cleanClientSheetId,
-      requestBody: { requests: noteRequests },
-      _skipFormulaRecompute: true,
-    }));
-  }
-
-  // 2. Update value(s) / formula(s)
-  const valueData = [];
-  if (targetValue !== undefined && cleanTargetCol && /^[B-Z]$|^A[A-K]$/.test(cleanTargetCol)) {
-    const cleanTargetVal = typeof targetValue === "string" ? targetValue.trim().replace(/^['’]=/, "=") : targetValue;
-    let safeTargetVal = sanitizeCashAdjustmentInput(cleanTargetVal ?? "");
-    if (!isAdmin && typeof safeTargetVal === "string" && safeTargetVal.startsWith("=")) {
-      const evT = evaluateSafeArithmetic(safeTargetVal);
-      const resolvedTarget =
-        typeof evT === "number" && isFinite(evT)
-          ? Math.round(evT * 100) / 100
-          : null;
-      safeTargetVal = resolvedTarget !== null ? resolvedTarget : sanitizeFormulaInput(safeTargetVal.replace(/^=+/, ""));
-    }
-    valueData.push({
-      range: `Cash!${cleanTargetCol}${rowNum}`,
-      values: [[safeTargetVal]]
-    });
-  }
-
   const cleanNextVal = typeof nextValue === "string" ? nextValue.trim().replace(/^['’]=/, "=") : nextValue;
   let safeNextVal = sanitizeCashAdjustmentInput(cleanNextVal ?? "");
   if (!isAdmin && typeof safeNextVal === "string" && safeNextVal.startsWith("=")) {
@@ -2045,23 +2033,130 @@ export async function applyCashFutureOffset({
     safeNextVal = resolvedNext !== null ? resolvedNext : sanitizeFormulaInput(safeNextVal.replace(/^=+/, ""));
   }
 
-  valueData.push({
-    range: `Cash!${cleanNextCol}${rowNum}`,
-    values: [[safeNextVal]]
+  const directUpdates = [];
+  const directNotes = [];
+  if (targetValue !== undefined && cleanTargetCol && /^[B-Z]$|^A[A-K]$/.test(cleanTargetCol)) {
+    directUpdates.push({
+      rowNum,
+      colIdx: targetColIdx !== undefined ? parseInt(targetColIdx, 10) : colLetterToNum(cleanTargetCol) - 1,
+      colLetter: cleanTargetCol,
+      value: typeof targetValue === "string" ? targetValue.trim().replace(/^['’]=/, "=") : targetValue,
+    });
+  }
+  directUpdates.push({
+    rowNum,
+    colIdx: nextColIdx !== undefined ? parseInt(nextColIdx, 10) : colLetterToNum(cleanNextCol) - 1,
+    colLetter: cleanNextCol,
+    value: cleanNextVal ?? "",
+  });
+  if (targetNote !== undefined && targetColIdx !== undefined) {
+    const tColIdx = parseInt(targetColIdx, 10);
+    if (!isNaN(tColIdx) && tColIdx >= 1 && tColIdx <= 50) {
+      directNotes.push({ rowNum, colIdx: tColIdx, colLetter: cleanTargetCol || colIndexToLetter(tColIdx + 1), note: targetNote || "" });
+    }
+  }
+  if (nextNote !== undefined && nextColIdx !== undefined) {
+    const nColIdx = parseInt(nextColIdx, 10);
+    if (!isNaN(nColIdx) && nColIdx >= 1 && nColIdx <= 50) {
+      directNotes.push({ rowNum, colIdx: nColIdx, colLetter: cleanNextCol, note: nextNote || "" });
+    }
+  }
+
+  const directRes = await saveCashflowReconCellsDirect({
+    clientSheetId: cleanClientSheetId,
+    clientName: clientName || "",
+    updates: directUpdates,
+    notes: directNotes,
+    isAdmin,
+    cashTabSheetId: cashTabSheetId || 0,
   });
 
-  await withRetry(() => sheets.spreadsheets.values.batchUpdate({
-    spreadsheetId: cleanClientSheetId,
-    requestBody: {
-      valueInputOption: "USER_ENTERED",
-      data: valueData
+  if (!directRes?.handled) {
+    // 1. Update cell notes first (if provided) via spreadsheets.batchUpdate
+    const noteRequests = [];
+    if (targetNote !== undefined && targetColIdx !== undefined && cashTabSheetId !== undefined) {
+      const tColIdx = parseInt(targetColIdx, 10);
+      if (!isNaN(tColIdx) && tColIdx >= 1 && tColIdx <= 50) {
+        noteRequests.push({
+          updateCells: {
+            range: {
+              sheetId: cashTabSheetId,
+              startRowIndex: rowNum - 1,
+              endRowIndex: rowNum,
+              startColumnIndex: tColIdx,
+              endColumnIndex: tColIdx + 1
+            },
+            rows: [{ values: [{ note: targetNote || "" }] }],
+            fields: "note"
+          }
+        });
+      }
     }
-  }));
 
-  await invalidatePmaClientCache(cleanClientSheetId, null, ["cash"]).catch(() => { });
+    if (nextNote !== undefined && nextColIdx !== undefined && cashTabSheetId !== undefined) {
+      const nColIdx = parseInt(nextColIdx, 10);
+      if (!isNaN(nColIdx) && nColIdx >= 1 && nColIdx <= 50) {
+        noteRequests.push({
+          updateCells: {
+            range: {
+              sheetId: cashTabSheetId,
+              startRowIndex: rowNum - 1,
+              endRowIndex: rowNum,
+              startColumnIndex: nColIdx,
+              endColumnIndex: nColIdx + 1
+            },
+            rows: [{ values: [{ note: nextNote || "" }] }],
+            fields: "note"
+          }
+        });
+      }
+    }
+
+    if (noteRequests.length > 0) {
+      await withRetry(() => sheets.spreadsheets.batchUpdate({
+        spreadsheetId: cleanClientSheetId,
+        requestBody: { requests: noteRequests },
+        _skipFormulaRecompute: true,
+      }));
+    }
+
+    // 2. Update value(s) / formula(s)
+    const valueData = [];
+    if (targetValue !== undefined && cleanTargetCol && /^[B-Z]$|^A[A-K]$/.test(cleanTargetCol)) {
+      const cleanTargetVal = typeof targetValue === "string" ? targetValue.trim().replace(/^['’]=/, "=") : targetValue;
+      let safeTargetVal = sanitizeCashAdjustmentInput(cleanTargetVal ?? "");
+      if (!isAdmin && typeof safeTargetVal === "string" && safeTargetVal.startsWith("=")) {
+        const evT = evaluateSafeArithmetic(safeTargetVal);
+        const resolvedTarget =
+          typeof evT === "number" && isFinite(evT)
+            ? Math.round(evT * 100) / 100
+            : null;
+        safeTargetVal = resolvedTarget !== null ? resolvedTarget : sanitizeFormulaInput(safeTargetVal.replace(/^=+/, ""));
+      }
+      valueData.push({
+        range: `Cash!${cleanTargetCol}${rowNum}`,
+        values: [[safeTargetVal]]
+      });
+    }
+
+    valueData.push({
+      range: `Cash!${cleanNextCol}${rowNum}`,
+      values: [[safeNextVal]]
+    });
+
+    await withRetry(() => sheets.spreadsheets.values.batchUpdate({
+      spreadsheetId: cleanClientSheetId,
+      requestBody: {
+        valueInputOption: "USER_ENTERED",
+        data: valueData
+      }
+    }));
+  }
+
+  await invalidatePmaClientCache(cleanClientSheetId, directRes?.masterSheetId || null, ["cash"]).catch(() => { });
 
   (async () => {
-    let resolvedClient = clientName || "";
+    let resolvedClient = directRes?.clientName || clientName || "";
     if (!resolvedClient) {
       resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
     }
@@ -2118,97 +2213,135 @@ export async function batchMatchCashflowActuals({
     throw new Error("Invalid Cash column");
   }
 
-  // 1. Batch update resolved background colors and optional cell notes FIRST while the sheet is idle (<1s)
   const validResolvedRows = (resolvedRows || []).map(r => parseInt(r, 10)).filter(r => !isNaN(r) && r >= 3 && r <= 80);
-  const formatRequests = validResolvedRows.map(rowNum => ({
-    repeatCell: {
-      range: {
-        sheetId: cashTabSheetId,
-        startRowIndex: rowNum - 1,
-        endRowIndex: rowNum,
-        startColumnIndex: colIndex,
-        endColumnIndex: colIndex + 1
-      },
-      cell: {
-        userEnteredFormat: {
-          backgroundColor: RESOLVED_GREEN_RGB
-        }
-      },
-      fields: "userEnteredFormat.backgroundColor"
-    }
-  }));
 
-  const noteRequests = (adjustments || [])
-    .filter(adj => adj?.note !== undefined && ALLOWED_ADJUSTMENT_ROWS.has(parseInt(adj?.sheetRow, 10)))
-    .map(adj => {
-      const rowNum = parseInt(adj.sheetRow, 10);
-      return {
-        updateCells: {
-          range: {
-            sheetId: cashTabSheetId,
-            startRowIndex: rowNum - 1,
-            endRowIndex: rowNum,
-            startColumnIndex: colIndex,
-            endColumnIndex: colIndex + 1
-          },
-          rows: [{ values: [{ note: String(adj.note || "") }] }],
-          fields: "note"
-        }
-      };
-    });
-
-  const cellRequests = [...formatRequests, ...noteRequests];
-  if (cellRequests.length > 0 && cashTabSheetId !== undefined && cashTabSheetId !== null) {
-    await withRetry(() => sheets.spreadsheets.batchUpdate({
-      spreadsheetId: cleanClientSheetId,
-      requestBody: {
-        requests: cellRequests
-      }
-    }));
-  }
-
-  // 2. Batch update adjustment formulas SECOND so formatting never waits on formula recalculation
   if (adjustments.length > 0) {
     const hasG1 = adjustments.some(a => typeof a?.formula === "string" && a.formula.includes("KeyInfo!$G$1"));
     if (hasG1) {
       await ensureClientReconSheetUrl_(sheets, cleanClientSheetId, automationCommanderSheetId, clientName);
     }
+  }
 
-    const dataUpdates = adjustments
-      .filter(adj => ALLOWED_ADJUSTMENT_ROWS.has(parseInt(adj?.sheetRow, 10)))
-      .map(adj => {
-        const cleanFormula = typeof adj.formula === "string" ? adj.formula.trim().replace(/^['’]=/, "=") : adj.formula;
-        let finalVal = sanitizeCashAdjustmentInput(cleanFormula);
-        if (!isAdmin && typeof finalVal === "string" && finalVal.startsWith("=")) {
-          if (/^=[0-9+\-*/().\s]+$/.test(finalVal)) {
-            const evaluated = evaluateSafeArithmetic(finalVal);
-            const resolved = typeof evaluated === "number" && isFinite(evaluated) ? Math.round(evaluated * 100) / 100 : null;
-            finalVal = resolved !== null ? resolved : sanitizeFormulaInput(finalVal.replace(/^=+/, ""));
-          } else if (!isAllowedNonAdminReconFormula_(finalVal)) {
-            finalVal = sanitizeFormulaInput(finalVal.replace(/^=+/, ""));
+  const directUpdates = (adjustments || [])
+    .filter(adj => ALLOWED_ADJUSTMENT_ROWS.has(parseInt(adj?.sheetRow, 10)))
+    .map(adj => ({
+      rowNum: parseInt(adj.sheetRow, 10),
+      colIdx: colIndex,
+      colLetter: cleanCol,
+      value: adj.formula,
+    }));
+  const directNotes = (adjustments || [])
+    .filter(adj => adj?.note !== undefined && ALLOWED_ADJUSTMENT_ROWS.has(parseInt(adj?.sheetRow, 10)))
+    .map(adj => ({
+      rowNum: parseInt(adj.sheetRow, 10),
+      colIdx: colIndex,
+      colLetter: cleanCol,
+      note: String(adj.note || ""),
+    }));
+  const directBgChanges = validResolvedRows.map(rowNum => ({
+    rowNum,
+    colIdx: colIndex,
+    backgroundColor: RESOLVED_GREEN_RGB,
+    resolved: true,
+  }));
+
+  const directRes = await saveCashflowReconCellsDirect({
+    clientSheetId: cleanClientSheetId,
+    clientName: clientName || "",
+    updates: directUpdates,
+    notes: directNotes,
+    bgChanges: directBgChanges,
+    isAdmin,
+    cashTabSheetId: cashTabSheetId || 0,
+  });
+
+  if (!directRes?.handled) {
+    // 1. Batch update resolved background colors and optional cell notes FIRST while the sheet is idle (<1s)
+    const formatRequests = validResolvedRows.map(rowNum => ({
+      repeatCell: {
+        range: {
+          sheetId: cashTabSheetId,
+          startRowIndex: rowNum - 1,
+          endRowIndex: rowNum,
+          startColumnIndex: colIndex,
+          endColumnIndex: colIndex + 1
+        },
+        cell: {
+          userEnteredFormat: {
+            backgroundColor: RESOLVED_GREEN_RGB
           }
-        }
+        },
+        fields: "userEnteredFormat.backgroundColor"
+      }
+    }));
+
+    const noteRequests = (adjustments || [])
+      .filter(adj => adj?.note !== undefined && ALLOWED_ADJUSTMENT_ROWS.has(parseInt(adj?.sheetRow, 10)))
+      .map(adj => {
+        const rowNum = parseInt(adj.sheetRow, 10);
         return {
-          range: `Cash!${cleanCol}${parseInt(adj.sheetRow, 10)}`,
-          values: [[finalVal]]
+          updateCells: {
+            range: {
+              sheetId: cashTabSheetId,
+              startRowIndex: rowNum - 1,
+              endRowIndex: rowNum,
+              startColumnIndex: colIndex,
+              endColumnIndex: colIndex + 1
+            },
+            rows: [{ values: [{ note: String(adj.note || "") }] }],
+            fields: "note"
+          }
         };
       });
 
-    if (dataUpdates.length > 0) {
-      await withRetry(() => sheets.spreadsheets.values.batchUpdate({
+    const cellRequests = [...formatRequests, ...noteRequests];
+    if (cellRequests.length > 0 && cashTabSheetId !== undefined && cashTabSheetId !== null) {
+      await withRetry(() => sheets.spreadsheets.batchUpdate({
         spreadsheetId: cleanClientSheetId,
         requestBody: {
-          valueInputOption: "USER_ENTERED",
-          data: dataUpdates
+          requests: cellRequests
         }
       }));
     }
+
+    // 2. Batch update adjustment formulas SECOND so formatting never waits on formula recalculation
+    if (adjustments.length > 0) {
+      const dataUpdates = adjustments
+        .filter(adj => ALLOWED_ADJUSTMENT_ROWS.has(parseInt(adj?.sheetRow, 10)))
+        .map(adj => {
+          const cleanFormula = typeof adj.formula === "string" ? adj.formula.trim().replace(/^['’]=/, "=") : adj.formula;
+          let finalVal = sanitizeCashAdjustmentInput(cleanFormula);
+          if (!isAdmin && typeof finalVal === "string" && finalVal.startsWith("=")) {
+            if (/^=[0-9+\-*/().\s]+$/.test(finalVal)) {
+              const evaluated = evaluateSafeArithmetic(finalVal);
+              const resolved = typeof evaluated === "number" && isFinite(evaluated) ? Math.round(evaluated * 100) / 100 : null;
+              finalVal = resolved !== null ? resolved : sanitizeFormulaInput(finalVal.replace(/^=+/, ""));
+            } else if (!isAllowedNonAdminReconFormula_(finalVal)) {
+              finalVal = sanitizeFormulaInput(finalVal.replace(/^=+/, ""));
+            }
+          }
+          return {
+            range: `Cash!${cleanCol}${parseInt(adj.sheetRow, 10)}`,
+            values: [[finalVal]]
+          };
+        });
+
+      if (dataUpdates.length > 0) {
+        await withRetry(() => sheets.spreadsheets.values.batchUpdate({
+          spreadsheetId: cleanClientSheetId,
+          requestBody: {
+            valueInputOption: "USER_ENTERED",
+            data: dataUpdates
+          }
+        }));
+      }
+    }
   }
 
-  await invalidatePmaClientCache(cleanClientSheetId, null, ["cash"]).catch(() => { });
+  await invalidatePmaClientCache(cleanClientSheetId, directRes?.masterSheetId || null, ["cash"]).catch(() => { });
 
   (async () => {
-    let resolvedClient = clientName || "";
+    let resolvedClient = directRes?.clientName || clientName || "";
     if (!resolvedClient) {
       resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
     }

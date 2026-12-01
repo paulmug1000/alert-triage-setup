@@ -607,3 +607,124 @@ test("Invariant (Cat 1): relational-before-blueprint ordering aborts blueprint w
     "Blueprint must NOT be overwritten when relational pulse_jobs sync fails"
   );
 });
+
+test("Invariant (Cat 1): flushPendingClientImmediatePersists holds Redis bridge lock across relational pulse_jobs & __pending_structural_ops commit", async () => {
+  const clientName = "Client Cat1 Struct Lock";
+  const clientId = makeSyntheticUuid(1199);
+  const clientSheetId = "sheet-cat1-lock-client";
+  const masterSheetId = "sheet-cat1-lock-master";
+  const normKey = clientName.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_");
+  const lockRedisKey = `pulse:sheet_bridge_lock:${normKey}`;
+
+  const { supabase, rawSheets, redis } = resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        makeClientRowRecord({
+          clientId,
+          clientName,
+          clientSheetId,
+          masterSheetId,
+          modes: { jobs_mode: "relational", jobs_read_mode: "relational", sheet_bridge_mode: "live" },
+        }),
+      ],
+      pulse_client_tab_blueprints: [makeConfirmedBlueprint(clientId, clientName, 8)],
+      pulse_sheet_bridge_baselines: [
+        {
+          client_id: clientId,
+          client_name: clientName,
+          drive_version: "1",
+          note_bounds_version: 2,
+          tabs: {},
+          updated_at: "2026-12-01T00:00:00.000Z",
+        },
+      ],
+    },
+    sheetsBooks: {
+      [clientSheetId]: {
+        tabs: {
+          Confirmed: { sheetId: 1, values: makeConfirmedBlueprint(clientId, clientName, 8).base_values_grid, rowCount: 20, colCount: 50 },
+        },
+      },
+    },
+  });
+  invalidateMasterEngineCache();
+  invalidateClientNativeCalcCache();
+
+  const ctx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: clientSheetId });
+  const metaRes = await handleVirtualSheetsCall({
+    namespace: "spreadsheets",
+    method: "get",
+    ctx,
+    rawSheetsApi: rawSheets,
+    params: { spreadsheetId: clientSheetId, fields: "sheets(properties)" },
+  });
+  const confGid = metaRes.data.sheets.find((s) => s.properties.title === "Confirmed")?.properties?.sheetId;
+  assert.ok(Number.isInteger(confGid));
+
+  await handleVirtualSheetsCall({
+    namespace: "spreadsheets",
+    method: "batchUpdate",
+    ctx,
+    rawSheetsApi: rawSheets,
+    params: {
+      spreadsheetId: clientSheetId,
+      _skipFormulaRecompute: true,
+      requestBody: {
+        requests: [
+          {
+            insertDimension: {
+              range: { sheetId: confGid, dimension: "ROWS", startIndex: 3, endIndex: 4 },
+              inheritFromBefore: true,
+            },
+          },
+        ],
+      },
+    },
+  });
+
+  await handleVirtualSheetsCall({
+    namespace: "values",
+    method: "update",
+    ctx,
+    rawSheetsApi: rawSheets,
+    params: {
+      spreadsheetId: clientSheetId,
+      range: "Confirmed!AP4",
+      _skipFormulaRecompute: true,
+      requestBody: { values: [[1250]] },
+    },
+  });
+
+  // Spy on pulse_jobs and pulse_sheet_bridge_baselines writes to verify Redis lock is held during both
+  let lockHeldDuringJobsWrite = false;
+  let lockHeldDuringBaselineWrite = false;
+  const origFrom = supabase.from.bind(supabase);
+  supabase.from = (table) => {
+    const q = origFrom(table);
+    if (table === "pulse_jobs") {
+      const origInsert = q.insert.bind(q);
+      const origUpsert = q.upsert.bind(q);
+      q.insert = (...args) => {
+        if (redis.__store.has(lockRedisKey)) lockHeldDuringJobsWrite = true;
+        return origInsert(...args);
+      };
+      q.upsert = (...args) => {
+        if (redis.__store.has(lockRedisKey)) lockHeldDuringJobsWrite = true;
+        return origUpsert(...args);
+      };
+    } else if (table === "pulse_sheet_bridge_baselines") {
+      const origUpsert = q.upsert.bind(q);
+      q.upsert = (...args) => {
+        if (redis.__store.has(lockRedisKey)) lockHeldDuringBaselineWrite = true;
+        return origUpsert(...args);
+      };
+    }
+    return q;
+  };
+
+  await flushPendingClientImmediatePersists(rawSheets, clientName);
+
+  assert.equal(lockHeldDuringJobsWrite, true, "Redis bridge lock must be held during pulse_jobs commit");
+  assert.equal(lockHeldDuringBaselineWrite, true, "Redis bridge lock must stay held until __pending_structural_ops commits");
+  assert.equal(redis.__store.has(lockRedisKey), false, "Redis bridge lock must be released in finally after atomic commit");
+});

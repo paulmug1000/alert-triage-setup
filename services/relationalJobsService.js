@@ -3407,12 +3407,12 @@ export async function verifyRelationalJobsParity({ clientName = null, source = "
 
   const schema = await checkPhase2RelationalSchemaStatus();
   const cols = schema.schemaReady
-    ? "id, client_name, status, jobs_mode, client_compute_mode, metadata"
+    ? "id, client_name, status, jobs_mode, jobs_write_mode, client_compute_mode, metadata"
     : "id, client_name, status, metadata";
   let query = supabase.from("clients").select(cols).order("client_name");
   if (clientName) query = query.eq("client_name", clientName);
   let { data: clients, error } = await query;
-  if (error && String(error.message || "").includes("client_compute_mode")) {
+  if (error && (String(error.message || "").includes("client_compute_mode") || String(error.message || "").includes("jobs_write_mode"))) {
     let fbQuery = supabase
       .from("clients")
       .select(schema.schemaReady ? "id, client_name, status, jobs_mode, metadata" : "id, client_name, status, metadata")
@@ -3429,6 +3429,7 @@ export async function verifyRelationalJobsParity({ clientName = null, source = "
         clientId: cl.id,
         clientName: cl.client_name,
         clientComputeMode: String(cl.client_compute_mode || cl.metadata?.client_compute_mode || "grid_gas").trim().toLowerCase(),
+        jobsWriteMode: String(cl.jobs_write_mode || cl.metadata?.jobs_write_mode || "grid").trim().toLowerCase(),
       };
       const [confGrid, pipeGrid] = await Promise.all([
         getOrLoadVirtualTabGrid_(ctx, "client", "Confirmed", null, { includeNotes: true }),
@@ -3521,36 +3522,68 @@ export async function verifyRelationalJobsParity({ clientName = null, source = "
         pipeProj.notesGrid
       );
 
-      // Verify raw blueprint row alignment directly against pulse_jobs so projected overlays never mask a row shift
+      // Verify raw blueprint row alignment for grid-backed jobs, or authoritative Phase 8 layout-map alignment for direct relational writes
       if (canUseDb && ctx.clientComputeMode === "native") {
-        const { data: rawBps } = await supabase
-          .from("pulse_client_tab_blueprints")
-          .select("tab_name, base_values_grid")
-          .eq("client_id", cl.id)
-          .in("tab_name", ["Confirmed", "Pipeline"]);
-        const rawBpMap = new Map((rawBps || []).map((b) => [b.tab_name, b.base_values_grid || []]));
-        const checkRawAlignment = (tabLabel, jobsList, targetDiffs) => {
-          const bGrid = rawBpMap.get(tabLabel) || [];
-          if (!bGrid.length) return;
-          for (const j of jobsList) {
-            const r0 = (Number(j.sheet_row_num) || 1) - 1;
-            const gRow = bGrid[r0] || [];
-            const gA = String(gRow[0] ?? "").trim();
-            const gB = String(gRow[1] ?? "").trim();
-            const jA = String(j.customer_name ?? "").trim();
-            const jB = String(j.job_name ?? "").trim();
-            if ((gA || gB) && (gA !== jA || gB !== jB)) {
-              targetDiffs.push({
-                cell: `${tabLabel}!A${j.sheet_row_num}`,
-                kind: "blueprint_row_alignment",
-                expected: `${jA} | ${jB}`,
-                actual: `${gA} | ${gB}`,
-              });
+        if (ctx.jobsWriteMode === "relational_direct") {
+          const { data: layoutJobRows } = await supabase
+            .from("pulse_sheet_bridge_layout_map")
+            .select("tab_name, entity_id, sheet_row_num, child_row_count")
+            .eq("client_id", cl.id)
+            .eq("entity_type", "job")
+            .in("tab_name", ["Confirmed", "Pipeline"]);
+          const layoutByTabAndId = new Map(
+            (layoutJobRows || []).map((lm) => [`${lm.tab_name}:${lm.entity_id}`, lm])
+          );
+          const checkLayoutAlignment = (tabLabel, jobsList, targetDiffs) => {
+            for (const j of jobsList) {
+              const lm = layoutByTabAndId.get(`${tabLabel}:${j.id}`);
+              if (!lm) continue;
+              const jRow = Number(j.sheet_row_num || 0);
+              const lRow = Number(lm.sheet_row_num || 0);
+              const jChild = Math.max(0, Number(j.sheet_child_row_count || 0));
+              const lChild = Math.max(0, Number(lm.child_row_count || 0));
+              if (jRow !== lRow || jChild !== lChild) {
+                targetDiffs.push({
+                  cell: `${tabLabel}!A${j.sheet_row_num}`,
+                  kind: "bridge_layout_row_alignment",
+                  expected: `row=${jRow}, child=${jChild}`,
+                  actual: `row=${lRow}, child=${lChild}`,
+                });
+              }
             }
-          }
-        };
-        checkRawAlignment("Confirmed", confJobs, confDiffs);
-        checkRawAlignment("Pipeline", pipeJobs, pipeDiffs);
+          };
+          checkLayoutAlignment("Confirmed", confJobs, confDiffs);
+          checkLayoutAlignment("Pipeline", pipeJobs, pipeDiffs);
+        } else {
+          const { data: rawBps } = await supabase
+            .from("pulse_client_tab_blueprints")
+            .select("tab_name, base_values_grid")
+            .eq("client_id", cl.id)
+            .in("tab_name", ["Confirmed", "Pipeline"]);
+          const rawBpMap = new Map((rawBps || []).map((b) => [b.tab_name, b.base_values_grid || []]));
+          const checkRawAlignment = (tabLabel, jobsList, targetDiffs) => {
+            const bGrid = rawBpMap.get(tabLabel) || [];
+            if (!bGrid.length) return;
+            for (const j of jobsList) {
+              const r0 = (Number(j.sheet_row_num) || 1) - 1;
+              const gRow = bGrid[r0] || [];
+              const gA = String(gRow[0] ?? "").trim();
+              const gB = String(gRow[1] ?? "").trim();
+              const jA = String(j.customer_name ?? "").trim();
+              const jB = String(j.job_name ?? "").trim();
+              if ((gA || gB) && (gA !== jA || gB !== jB)) {
+                targetDiffs.push({
+                  cell: `${tabLabel}!A${j.sheet_row_num}`,
+                  kind: "blueprint_row_alignment",
+                  expected: `${jA} | ${jB}`,
+                  actual: `${gA} | ${gB}`,
+                });
+              }
+            }
+          };
+          checkRawAlignment("Confirmed", confJobs, confDiffs);
+          checkRawAlignment("Pipeline", pipeJobs, pipeDiffs);
+        }
       }
 
       const totalMismatchCount = confDiffs.length + pipeDiffs.length;

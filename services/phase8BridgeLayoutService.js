@@ -3445,6 +3445,23 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
   const staleLayoutIds = existingLayoutRows
     .filter((l) => !desiredKeys.has(`${l.entity_type}:${l.entity_id}`))
     .map((l) => l.id);
+  let layoutChanged = staleLayoutIds.length > 0;
+  if (!layoutChanged) {
+    for (const d of desiredLayoutRows) {
+      const prev = layoutByKey.get(`${d.entity_type}:${d.entity_id}`);
+      if (
+        !prev ||
+        Number(prev.sheet_row_num || 0) !== Number(d.sheet_row_num || 0) ||
+        Number(prev.child_row_count || 0) !== Number(d.child_row_count || 0) ||
+        Number(prev.row_offset || 0) !== Number(d.row_offset || 0) ||
+        (prev.slot_index ?? null) !== (d.slot_index ?? null) ||
+        Boolean(prev.needs_repack) !== Boolean(d.needs_repack)
+      ) {
+        layoutChanged = true;
+        break;
+      }
+    }
+  }
   if (staleLayoutIds.length > 0) {
     await supabase
       .from("pulse_sheet_bridge_layout_map")
@@ -3459,7 +3476,8 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
       });
   }
 
-  return { synced: true, fullTabRepacked: false, childRowCount: newChildCount };
+  const changed = Boolean(jobChanged || invUpdates.length > 0 || expUpdates.length > 0 || layoutChanged);
+  return { synced: true, fullTabRepacked: false, childRowCount: newChildCount, changed };
 }
 
 /**
@@ -3486,11 +3504,15 @@ export async function repackClientBridgeLayoutMap(
       repackSlots: true,
     });
     if (fast?.synced && !fast.fullTabRepacked) {
-      if (recompute) {
+      if (recompute && fast.changed) {
         const { commitDirectRelationalProjectionToEngine_ } = await import("./masterEngineService.js");
         await commitDirectRelationalProjectionToEngine_(ctx, targetTabs).catch(() => { });
       }
-      return { success: true, repackedJobs: 1, changedTabs: targetTabs };
+      return {
+        success: true,
+        repackedJobs: fast.changed ? 1 : 0,
+        changedTabs: fast.changed ? targetTabs : [],
+      };
     }
   }
 
@@ -4339,6 +4361,335 @@ async function runDeterministicPhase8cSuites_() {
     suites.push({
       id: "10",
       name: "p8c2b_update_job_fields_direct_coverage",
+      matched: diffs.length === 0,
+      diffs,
+    });
+  }
+
+  // Suite 11: Stage 8C-2c triage direct write helpers, formula preservation & guards
+  {
+    const diffs = [];
+    const triageMod = await import("./relationalTriageService.js");
+    const preserved = triageMod.applyFormulaPreservingUpdates_({
+      updates: [
+        { cell: "R5", sanitisedValue: 300 },
+        { cell: "AP5", sanitisedValue: 1300 },
+        { cell: "AW5", sanitisedValue: 600 },
+        { cell: "B5", sanitisedValue: "Updated Job" },
+      ],
+      liveFormulasByCell: {
+        R5: "=100+100",
+        AP5: "=1000+R5",
+        AW5: "=500",
+      },
+      liveValuesByCell: {
+        R5: 200,
+        AP5: 1200,
+        AW5: 500,
+      },
+    });
+    const byCell = new Map(preserved.map((u) => [u.cell, u]));
+    if (byCell.get("R5")?.writeValue !== "=100+100+100") {
+      diffs.push(`Expected R5 additive formula preserve '=100+100+100', got ${byCell.get("R5")?.writeValue}`);
+    }
+    if (!byCell.get("AP5")?.skipWrite || byCell.get("AP5")?.preservedReason !== "recalculates_via_R") {
+      diffs.push(`Expected AP5 to skipWrite via R5 recalc, got ${JSON.stringify(byCell.get("AP5"))}`);
+    }
+    if (byCell.get("AW5")?.writeValue !== "=500+100") {
+      diffs.push(`Expected AW5 additive formula preserve '=500+100', got ${byCell.get("AW5")?.writeValue}`);
+    }
+    if (byCell.get("B5")?.writeValue !== "Updated Job" || byCell.get("B5")?.isFormulaWrite !== false) {
+      diffs.push(`Expected B5 plain write preserved, got ${JSON.stringify(byCell.get("B5"))}`);
+    }
+
+    if (!triageMod.isProtectedTriageJobCol_("AO", "Confirmed", false) || !triageMod.isProtectedTriageJobCol_("R", "Pipeline", false)) {
+      diffs.push("Protected triage column check failed for Confirmed col AO or Pipeline col R");
+    }
+    if (triageMod.isProtectedTriageJobCol_("R", "Confirmed", false)) {
+      diffs.push("Confirmed col R should be editable in standard mode");
+    }
+
+    const filteredOutg = triageMod.filterOutgoingsTriageUpdates_(
+      [
+        { cell: "G15", sanitisedValue: 250 },
+        { cell: "G118", sanitisedValue: 999 },
+        { cell: "G12", sanitisedValue: 100 },
+        { cell: "S15", sanitisedValue: 50 },
+      ],
+      { protectedOutgoingsRows: new Set([15]), callerCanViewSalaries: false }
+    );
+    if (filteredOutg.length !== 0) {
+      diffs.push(`Expected all protected/restricted/spacer Outgoings cells filtered out, got ${filteredOutg.length}`);
+    }
+    const allowedOutg = triageMod.filterOutgoingsTriageUpdates_(
+      [
+        { cell: "G16", sanitisedValue: 400 },
+        { cell: "G118", sanitisedValue: 1000 },
+      ],
+      { protectedOutgoingsRows: new Set([15]), callerCanViewSalaries: true }
+    );
+    if (allowedOutg.length !== 2) {
+      diffs.push(`Expected 2 allowed Outgoings updates with salary ACL, got ${allowedOutg.length}`);
+    }
+
+    const sampleInvs = [
+      { id: "11111111-1111-4111-8111-111111111111", job_id: "extra-job", invoice_ref: "INV-100", row_offset: 0, slot_index: 0 },
+      { id: "22222222-2222-4222-8222-222222222222", job_id: "kept-job", invoice_ref: "INV-100", row_offset: 0, slot_index: 0 },
+    ];
+    const keptBlocked = triageMod.verifyKeptInvoiceOutsideDeletedJob_(sampleInvs, "extra-job", {
+      invoiceUuid: "11111111-1111-4111-8111-111111111111",
+    });
+    const keptOk = triageMod.verifyKeptInvoiceOutsideDeletedJob_(sampleInvs, "extra-job", {
+      invoiceUuid: "22222222-2222-4222-8222-222222222222",
+      invoiceNo: "#INV-100",
+    });
+    if (keptBlocked !== null || keptOk?.job_id !== "kept-job") {
+      diffs.push("verifyKeptInvoiceOutsideDeletedJob_ failed extra-job exclusion check");
+    }
+
+    suites.push({
+      id: "11",
+      name: "p8c2c_triage_direct_write_and_formula_preservation",
+      matched: diffs.length === 0,
+      diffs,
+    });
+  }
+
+  // Suite 12: Stage 8C-2c Outgoings move payload args & delete/variable-retainer contracts
+  {
+    const diffs = [];
+    const rwMod = await import("./relationalWorkspaceService.js");
+    const helpersMod = await import("../utils/helpers.js");
+
+    const parsedNote = rwMod.parseOutgoingsNotePartsLocal_(
+      "Contractor X\n{App ID: EXP-9}{Amt: 500}{Status: Authorised}{Rec date: 05-Mar-26}"
+    );
+    if (!parsedNote || parsedNote.blocks.length !== 1 || parsedNote.blocks[0].appId !== "EXP-9" || parsedNote.blocks[0].amount !== 500) {
+      diffs.push(`parseOutgoingsNotePartsLocal_ mismatch: ${JSON.stringify(parsedNote)}`);
+    }
+
+    const vrRow = new Array(40).fill("");
+    vrRow[0] = "Acme";
+    vrRow[1] = "Growth Pod - Mar 2026";
+    vrRow[30] = helpersMod.formatVariableRetainerTag({
+      seriesName: "Growth Pod",
+      baseRev: 2500,
+      baseDC: 400,
+      endDate: "31-Dec-26",
+      noEndDate: false,
+      sendDay: 14,
+      overrideRev: false,
+      overrideDc: false,
+    });
+    vrRow[35] = "Retainer";
+    if (!helpersMod.isVariableRetainerRow(vrRow)) {
+      diffs.push("isVariableRetainerRow failed on valid variable retainer tag row");
+    }
+
+    for (const fnName of [
+      "moveAccountingItemToJobDirect",
+      "deleteJobDirect",
+      "writeOutgoingsExpenseDirect",
+      "updatePartPaidDateDirect",
+      "updatePerformanceInputCellDirect",
+    ]) {
+      if (typeof rwMod[fnName] !== "function") {
+        diffs.push(`Expected exported direct handler '${fnName}' in relationalWorkspaceService.js`);
+      }
+    }
+
+    suites.push({
+      id: "12",
+      name: "p8c2c_outgoings_move_args_and_delete_recovery",
+      matched: diffs.length === 0,
+      diffs,
+    });
+  }
+
+  // Suite 13: Stage 8C-2c Views spread security guard, £0 budget planning & Cash resolved bg
+  {
+    const diffs = [];
+    const viewsRelMod = await import("./relationalViewsService.js");
+
+    const badTab = viewsRelMod.validateSpreadViewRowRequest_({
+      screenTab: "outgoings",
+      rowNum: 5,
+      startColLetter: "G",
+      endColLetter: "R",
+    });
+    const badRow = viewsRelMod.validateSpreadViewRowRequest_({
+      screenTab: "budget",
+      rowNum: 58,
+      startColLetter: "G",
+      endColLetter: "R",
+    });
+    const badCol = viewsRelMod.validateSpreadViewRowRequest_({
+      screenTab: "budget",
+      rowNum: 5,
+      startColLetter: "1A",
+      endColLetter: "R",
+    });
+    const goodReq = viewsRelMod.validateSpreadViewRowRequest_({
+      screenTab: "budget",
+      rowNum: 13,
+      startColLetter: "g",
+      endColLetter: "r",
+    });
+    if (badTab.allowed || badTab.statusCode !== 403 || badRow.allowed || badRow.statusCode !== 403 || badCol.allowed || !goodReq.allowed || goodReq.startColLetter !== "G" || goodReq.endColLetter !== "R") {
+      diffs.push("validateSpreadViewRowRequest_ failed boundary/security checks");
+    }
+
+    const planRes = viewsRelMod.planZeroBudgetCategoryWrites_({
+      existingRows: [
+        {
+          sheet_row_num: 150,
+          name: "Software",
+          monthly_values: { "6": 120 },
+          custom_formulas: { "7": "=G150" },
+        },
+        {
+          sheet_row_num: 151,
+          name: "Travel",
+          monthly_values: {},
+          custom_formulas: {},
+        },
+      ],
+      categories: ["Software", "Training"],
+    });
+    if (
+      planRes.error ||
+      planRes.ops.length !== 2 ||
+      planRes.ops[0].mode !== "fill_blank" ||
+      planRes.ops[0].fillCols.includes(6) ||
+      planRes.ops[0].fillCols.includes(7) ||
+      planRes.ops[0].fillCols.length !== 34 ||
+      planRes.ops[1].mode !== "insert" ||
+      planRes.ops[1].sheetRow !== 152
+    ) {
+      diffs.push(`planZeroBudgetCategoryWrites_ mismatch: ${JSON.stringify(planRes.addedRowsInfo)}`);
+    }
+
+    const fullPlanErr = viewsRelMod.planZeroBudgetCategoryWrites_({
+      existingRows: [{ sheet_row_num: 250, name: "Last Row", monthly_values: {}, custom_formulas: {} }],
+      categories: ["Overflow Cat"],
+    });
+    if (!fullPlanErr.error) {
+      diffs.push("Expected planZeroBudgetCategoryWrites_ to reject when row 250 is occupied");
+    }
+
+    const nextNotes = viewsRelMod.applyCashResolvedBgToNotesGrid_(
+      {
+        __bg_colors: {
+          "4:6": { red: 0.85, green: 0.92, blue: 0.83 },
+          __proto__: { polluted: true },
+        },
+      },
+      [
+        { rowNum: 5, colIdx: 6, backgroundColor: { red: 1, green: 1, blue: 1 } },
+        { rowNum: 7, colIdx: 8, backgroundColor: { red: 0.8509804, green: 0.91764706, blue: 0.827451 } },
+      ]
+    );
+    if (
+      nextNotes.__bg_colors["4:6"] !== undefined ||
+      !nextNotes.__bg_colors["6:8"] ||
+      Object.getPrototypeOf(nextNotes.__bg_colors) !== null
+    ) {
+      diffs.push("applyCashResolvedBgToNotesGrid_ failed green set, white reset, or prototype-null guard");
+    }
+
+    suites.push({
+      id: "13",
+      name: "p8c2c_views_budget_cash_recon_and_security_guards",
+      matched: diffs.length === 0,
+      diffs,
+    });
+  }
+
+  // Suite 14: Stage 8C-2c job_structure_error scoping & part_paid_balance UUID normalization
+  {
+    const diffs = [];
+    const proChecksMod = await import("./proactiveChecks.js");
+    const relProMod = await import("./relationalProactiveService.js");
+
+    const buildConfGrid = (rowOverride = {}) => {
+      const r = new Array(96).fill("");
+      r[0] = "EndClient";
+      r[1] = "Sample Job";
+      r[32] = 5000;
+      r[35] = "Project";
+      r[37] = "10-Mar-26";
+      r[38] = "20-Mar-26";
+      for (const [k, v] of Object.entries(rowOverride)) r[Number(k)] = v;
+      return [new Array(96).fill(""), r];
+    };
+
+    const domainAlerts = await proChecksMod.checkJobStructureErrors_("TestClient", "sb-client-test", {
+      confirmedDataWide: buildConfGrid({ 37: "20-Mar-26", 38: "10-Mar-26" }),
+      _phase8Meta: { clientMode: "supabase", sheetBridgeMode: "off" },
+    });
+    if (
+      domainAlerts.length !== 1 ||
+      domainAlerts[0].scope !== "domain" ||
+      domainAlerts[0].sheetBridgeMode !== "off" ||
+      domainAlerts[0].heading !== "Job dates or retainer schedule need review"
+    ) {
+      diffs.push(`Domain-only job_structure_error mismatch: ${JSON.stringify(domainAlerts[0])}`);
+    }
+
+    const sheetAlerts = await proChecksMod.checkJobStructureErrors_("TestClient", "sb-client-test", {
+      confirmedDataWide: buildConfGrid({ 48: 1000, 49: "INV-2", 52: "Issued" }),
+      _phase8Meta: { clientMode: "supabase", sheetBridgeMode: "live" },
+    });
+    if (
+      sheetAlerts.length !== 1 ||
+      sheetAlerts[0].scope !== "sheet" ||
+      sheetAlerts[0].canAutoTidy !== true ||
+      sheetAlerts[0].heading !== "Job structure doesn't match expected invoice/expense layout"
+    ) {
+      diffs.push(`Sheet-only job_structure_error mismatch: ${JSON.stringify(sheetAlerts[0])}`);
+    }
+
+    const mixedAlerts = await proChecksMod.checkJobStructureErrors_("TestClient", "sb-client-test", {
+      confirmedDataWide: buildConfGrid({ 37: "20-Mar-26", 38: "10-Mar-26", 48: 1000, 49: "INV-2", 52: "Issued" }),
+      _phase8Meta: { clientMode: "supabase", sheetBridgeMode: "live" },
+    });
+    if (mixedAlerts.length !== 1 || mixedAlerts[0].scope !== "mixed") {
+      diffs.push(`Mixed job_structure_error mismatch: ${JSON.stringify(mixedAlerts[0])}`);
+    }
+
+    const normalized = relProMod.stampAndNormalizeAlertsForParity_([
+      mixedAlerts[0],
+      {
+        alertType: "part_paid_balance",
+        alertKey: "part_paid_balance|TestClient|invoice|2|1|INV-1",
+        jobUuid: "11111111-1111-4111-8111-111111111111",
+        invoiceUuid: "22222222-2222-4222-8222-222222222222",
+        outgoingItemUuid: "33333333-3333-4333-8333-333333333333",
+        periodYm: "2026-03",
+        metadata: {
+          jobUuid: "11111111-1111-4111-8111-111111111111",
+          invoiceUuid: "22222222-2222-4222-8222-222222222222",
+          outgoingItemUuid: "33333333-3333-4333-8333-333333333333",
+          periodYm: "2026-03",
+        },
+      },
+    ]);
+    if (
+      "scope" in normalized[0] ||
+      "sheetBridgeMode" in normalized[0] ||
+      "scope" in normalized[0].metadata ||
+      "jobUuid" in normalized[1] ||
+      "invoiceUuid" in normalized[1] ||
+      "outgoingItemUuid" in normalized[1] ||
+      "periodYm" in normalized[1] ||
+      "invoiceUuid" in normalized[1].metadata
+    ) {
+      diffs.push(`stampAndNormalizeAlertsForParity_ leaked extra UUID/scope fields: ${JSON.stringify(normalized)}`);
+    }
+
+    suites.push({
+      id: "14",
+      name: "p8c2c_job_structure_error_scope_and_part_paid_uuids",
       matched: diffs.length === 0,
       diffs,
     });

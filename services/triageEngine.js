@@ -59,6 +59,14 @@ import {
   runRelationalProactiveChecksForClient,
 } from "./relationalProactiveService.js";
 import { deleteJobDirect, checkOutgoingsCellDirect, writeOutgoingsExpenseDirect } from "./relationalWorkspaceService.js";
+import {
+  deleteExtraJobAndAdjustInvoiceDirect,
+  createTriageJobDirect,
+  applyTriageCellUpdatesDirect,
+  formulaAddsCellRef_,
+  applyFormulaPreservingUpdates_,
+} from "./relationalTriageService.js";
+export { formulaAddsCellRef_, applyFormulaPreservingUpdates_ };
 
 function hasNonZeroMoney_(val) {
   if (val === undefined || val === null || val === "") return false;
@@ -6952,131 +6960,9 @@ export function analyzeRechargedExpenseDiscrepancy_({
 }
 
 /**
- * Checks whether a spreadsheet formula includes the given A1 cell reference
- * (e.g. "R144") strictly as a positive additive term (e.g. "=55000+R144",
- * "=AG144+$R$144", "=SUM(AG144,R144)").
+ * Formula preservation helpers moved to `services/relationalTriageService.js`
+ * and re-exported at top of this module to eliminate duplicate logic.
  */
-export function formulaAddsCellRef_(formulaStr, targetCellA1) {
-  if (typeof formulaStr !== "string" || typeof targetCellA1 !== "string") return false;
-  const f = formulaStr.trim();
-  if (!f.startsWith("=")) return false;
-  const cellMatch = targetCellA1.trim().toUpperCase().match(/^([A-Z]{1,3})(\d+)$/);
-  if (!cellMatch) return false;
-  const [, col, row] = cellMatch;
-  const stripped = f.replace(/"(?:""|[^"])*"/g, "").replace(/\s+/g, "");
-  const refRe = new RegExp(`\\$?${col}\\$?${row}(?![0-9A-Za-z_:])`, "gi");
-  let match;
-  let foundAdditive = false;
-  while ((match = refRe.exec(stripped)) !== null) {
-    const idx = match.index;
-    const prevChar = idx > 0 ? stripped[idx - 1] : "";
-    const afterIdx = idx + match[0].length;
-    const nextChar = afterIdx < stripped.length ? stripped[afterIdx] : "";
-    if (!/[=+(,]/.test(prevChar)) return false;
-    if (/[*/^><=]/.test(nextChar)) return false;
-    foundAdditive = true;
-  }
-  return foundAdditive;
-}
-
-/**
- * Transforms cell updates targeting Confirmed recharged/invoice money columns so
- * existing user-entered arithmetic formulas (e.g. R144="=178.64+26.24+...") preserve
- * their formula structure by appending +/-delta, while invoice amount formulas that
- * directly add R<parentRow> (e.g. AP144="=55000+R144") are preserved untouched.
- */
-export function applyFormulaPreservingUpdates_({ updates, liveFormulasByCell = {}, liveValuesByCell = {} }) {
-  const FORMULA_MONEY_COLS = new Set(["R", "AP", "AW", "BD", "AU", "BB", "BI"]);
-  const INVOICE_MONEY_COLS = new Set(["AP", "AW", "BD", "AU", "BB", "BI"]);
-  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
-  const parseNum = (v) => {
-    const s = String(v ?? "").replace(/[£$€,\s]/g, "").trim();
-    if (!s) return NaN;
-    return parseFloat(s);
-  };
-  const formatDelta = (absVal) => absVal.toFixed(2).replace(/\.00$/, "");
-
-  let updatedRInfo = null;
-  for (const u of updates || []) {
-    const cellUpper = String(u?.cell || "").trim().toUpperCase();
-    const rMatch = cellUpper.match(/^R(\d+)$/);
-    if (!rMatch) continue;
-    const targetNum = parseNum(u.sanitisedValue ?? u.value);
-    const oldRVal = parseNum(liveValuesByCell[cellUpper]);
-    if (Number.isFinite(targetNum) && Number.isFinite(oldRVal)) {
-      updatedRInfo = {
-        rCell: cellUpper,
-        rRowNum: parseInt(rMatch[1], 10),
-        oldRVal,
-        newRVal: targetNum,
-        rDelta: round2(targetNum - oldRVal),
-      };
-      break;
-    }
-  }
-
-  return (updates || []).map((u) => {
-    const cellUpper = String(u?.cell || "").trim().toUpperCase();
-    const colMatch = cellUpper.match(/^([A-Z]{1,3})(\d+)$/);
-    const colLetters = colMatch ? colMatch[1] : "";
-    const fallbackVal = u.sanitisedValue ?? u.value;
-    const targetNum = parseNum(fallbackVal);
-    const numericValue = Number.isFinite(targetNum) ? targetNum : null;
-
-    if (!FORMULA_MONEY_COLS.has(colLetters)) {
-      return { ...u, writeValue: fallbackVal, numericValue, isFormulaWrite: false, skipWrite: false };
-    }
-
-    const existingFormula = String(liveFormulasByCell[cellUpper] ?? "").trim();
-    const existingVal = parseNum(liveValuesByCell[cellUpper]);
-    if (!existingFormula.startsWith("=") || !Number.isFinite(targetNum) || !Number.isFinite(existingVal)) {
-      return { ...u, writeValue: fallbackVal, numericValue, isFormulaWrite: false, skipWrite: false };
-    }
-
-    const delta = round2(targetNum - existingVal);
-    if (INVOICE_MONEY_COLS.has(colLetters) && updatedRInfo && formulaAddsCellRef_(existingFormula, updatedRInfo.rCell)) {
-      const residualDelta = round2(delta - updatedRInfo.rDelta);
-      if (Math.abs(residualDelta) < 0.005) {
-        return {
-          ...u,
-          writeValue: existingFormula,
-          numericValue: targetNum,
-          isFormulaWrite: false,
-          skipWrite: true,
-          preservedReason: "recalculates_via_R",
-        };
-      }
-      const sign = residualDelta >= 0 ? "+" : "-";
-      return {
-        ...u,
-        writeValue: `${existingFormula}${sign}${formatDelta(Math.abs(residualDelta))}`,
-        numericValue: targetNum,
-        isFormulaWrite: true,
-        skipWrite: false,
-      };
-    }
-
-    if (Math.abs(delta) < 0.005) {
-      return {
-        ...u,
-        writeValue: existingFormula,
-        numericValue: targetNum,
-        isFormulaWrite: false,
-        skipWrite: true,
-        preservedReason: "already_matches",
-      };
-    }
-
-    const sign = delta >= 0 ? "+" : "-";
-    return {
-      ...u,
-      writeValue: `${existingFormula}${sign}${formatDelta(Math.abs(delta))}`,
-      numericValue: targetNum,
-      isFormulaWrite: true,
-      skipWrite: false,
-    };
-  });
-}
 
 export async function handleAnalyzeAlert(req, res, sheets) {
   // Generate matching options for an alert
@@ -10196,6 +10082,95 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
     const invMonthsTol = Number(tolerances.invoiceMonthsTolerance) || 2;
     const invSentDateParsed = parseSheetOrJsDate_(sentDate);
     const dateWithinTolerance = (slotDateStr) => {
+          recommendedActions: [
+            "Mark this discrepancy as ignored - no changes will be made to either system",
+          ],
+        },
+      ];
+
+      const fallbackSummary = alert.summary?.summary || `Invoice ${invoiceNo} (£${grossAmount.toFixed(2)})`;
+      if (memoryRow) {
+        await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, {
+          ...memoryRow, cachedOptionsJSON: JSON.stringify(fallbackOptions),
+        });
+      } else {
+        await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
+          fingerprintHash, alertType: "invoice", clientName: alert.clientName || "",
+          alertSummary: fallbackSummary, cachedOptionsJSON: JSON.stringify(fallbackOptions), status: "cached",
+        });
+      }
+      return res.status(200).json({ success: true, options: fallbackOptions, alertId: alert.rowNumber, previousIgnoreReason });
+    }
+
+    // ── Missing invoice - existing Claude path ─────────────────────────
+    console.log(`  Fetching Confirmed tab from CLIENT sheet ${alert.clientId.substring(0, 16)}...`);
+
+    let confirmedData = [];
+    if (sharedData && sharedData.confirmedDataWide) {
+      confirmedData = sharedData.confirmedDataWide;
+      console.log(`  ✓ Used cached Confirmed data (${confirmedData.length} rows)`);
+    } else {
+      const confirmedResponse = await withRetry(() => sheets.spreadsheets.values.get({
+        spreadsheetId: alert.clientId,
+        range: "Confirmed!A1:CR5000",
+      }));
+      confirmedData = confirmedResponse.data.values || [];
+    }
+
+    console.log(`  📊 Loaded ${confirmedData.length} rows of job data`);
+
+    // Find last non-blank row
+    let lastDataRow = 1;
+    for (let row = confirmedData.length - 1; row > 0; row--) {
+      const rowData = confirmedData[row] || [];
+      // A:G (0-6), R (17), AG:AM (32-38), AP:BJ (41-61), BX:CR (75-94)
+      const colsToCheck = [
+        0, 1, 2, 3, 4, 5, 6, 17,
+        32, 33, 34, 35, 36, 37, 38,
+        41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
+        75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94
+      ];
+      const hasData = colsToCheck.some(col => rowData[col]);
+
+      if (hasData) {
+        lastDataRow = row;
+        break;
+      }
+    }
+
+    const activeData = confirmedData.slice(0, lastDataRow + 1);
+    console.log(`  📊 Using ${activeData.length} non-blank rows for Claude analysis`);
+
+    // Fetch tolerances here - needed by both the pre-check and the prompt builder below
+    const tolerances = await getToleranceValues(sheets, alert.masterSheetId || alert.clientId);
+
+    // Extract invoice details - declared here so they're available to both the
+    // pre-check block and the prompt builder below (avoids temporal dead zone in prod build)
+    const invoiceAmount = parseFloat(alert.summary?.amount) || 0;
+    const invoiceRef = alert.summary?.invoiceNo || '(unmatched)';
+    const invoiceClient = alert.summary?.client || '';
+    const invoiceJob = alert.summary?.job || '';
+    const sentDate = alert.summary?.sentDate || '';
+    const invoiceStatus = alert.summary?.status || '';
+    // invoiceAmtForMatch declared here (uses totalExclVAT from Confirmed pre-check
+    // if available, else falls back to invoiceAmount) so Tier 1/Tier 2 can access it
+    // regardless of whether isMissingInvoice's block executes.
+    let invoiceAmtForMatch = invoiceAmount;
+    const datePaid = alert.summary?.datePaid || '';
+
+    // Date tolerance: ±invoiceMonthsTolerance months from invoice sent date.
+    // Same reasoning as invoiceAmtForMatch above - moved here 20 Aug 2026 from
+    // inside the isMissingInvoice block below, which Tier 1/2 (further down,
+    // a SIBLING scope, not a child of that block) also needs this for. The
+    // original placement meant every accept-option call touching the
+    // "name match" Tier 2 path threw a ReferenceError at runtime (confirmed via
+    // Babel's own scope resolution during a full-codebase sweep, not just an
+    // ESLint guess) - a plain syntax check can't catch an undefined-reference
+    // error since it's runtime-only, so this had been silently broken since it
+    // was first added.
+    const invMonthsTol = Number(tolerances.invoiceMonthsTolerance) || 2;
+    const invSentDateParsed = parseSheetOrJsDate_(sentDate);
+    const dateWithinTolerance = (slotDateStr) => {
       if (!invSentDateParsed || !slotDateStr) return null; // null = unknown (no date to compare)
       const slotDate = parseSheetOrJsDate_(slotDateStr);
       if (!slotDate) return null;
@@ -11505,6 +11480,73 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         ""
       ).trim();
 
+      const directDelRes = await deleteJobDirect({
+        clientSheetId: alert.clientId,
+        clientName: alert.clientName || "",
+        targetTab: tabName,
+        jobUuid: option.jobUuid || alert.jobUuid || alert.meta?.jobUuid || null,
+        rowNum: !isNaN(optJobRow) && optJobRow >= 2 ? optJobRow : null,
+        checkCrmGuard: false,
+        expectedEndClientName: targetClient,
+        expectedJobName: targetJob,
+        expectedProjectCode: targetCode,
+      }).catch((directErr) => {
+        if (directErr?.statusCode === 409) return { handled: false };
+        throw directErr;
+      });
+      if (directDelRes?.handled) {
+        const rowsToClear = directDelRes.rowsToClear || [];
+        await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
+        const fp2 = alert.fingerprintHash || buildAlertFingerprint(alert);
+        const memRows2 = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, { hashes: [fp2] });
+        const mr2 = findMemoryRow(memRows2, fp2);
+        const summary2 = `CRM ${alert.alertType} ${alert.clientName} - ${option.jobName || ""}`.trim();
+        if (mr2) {
+          await updateAlertMemoryRow(sheets, automationCommanderSheetId, mr2.rowIndex, { ...mr2, status: "accepted" });
+        } else {
+          await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
+            fingerprintHash: fp2, alertType: alert.type || alert.flagType || "crm",
+            clientName: alert.clientName || "", alertSummary: summary2,
+            cachedOptionsJSON: "", status: "accepted", ignoreReason: "", dataSnapshot: "",
+          });
+        }
+        appendTriageLogBackground_(sheets, automationCommanderSheetId, [
+          new Date().toISOString(),
+          sanitizeFormulaInput(String(alert.type || alert.flagType || "")),
+          sanitizeFormulaInput(`${alert.sheetName}-${alert.rowNumber}`),
+          sanitizeFormulaInput(String(alert.clientName || "")),
+          "",
+          sanitizeFormulaInput(JSON.stringify({ jobName: option.jobName, rowsCleared: rowsToClear })),
+          "ACCEPTED",
+          sanitizeFormulaInput(String(option.title || ""))
+        ]);
+        try {
+          const sessionUser = getSessionUser(req);
+          const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
+          const targetIds = [fp2, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
+          invalidatePrecomputedMemoryCache();
+          prunePrecomputedInBackground_({
+            targetIds,
+            canRemoveClient,
+            label: "handleAcceptOption(delete:direct)",
+          });
+        } catch (rErr) { }
+        if (tabName === "Confirmed" && alert?.clientName) {
+          scheduleWaitUntil_(
+            import("./masterSyncEngine.js")
+              .then(({ recomputeClientComparisonsInSupabase }) => recomputeClientComparisonsInSupabase(sheets, alert.clientName))
+              .catch(() => { }),
+            25
+          );
+        }
+        await invalidatePmaClientCache(
+          alert.clientId,
+          directDelRes.masterSheetId || alert.masterSheetId || alert.masterId || null,
+          ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+        ).catch(() => { });
+        return res.status(200).json({ success: true, message: `Cleared ${rowsToClear.length} row(s) from ${tabName} tab`, cellsWritten: directDelRes.clearedRowsCount || rowsToClear.length });
+      }
+
       const tabResp = await sheets.spreadsheets.values.get({
         spreadsheetId: alert.clientId,
         range: `${tabName}!A1:AM5000`,
@@ -11633,6 +11675,63 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
     if (option.matchType === "delete_and_update" && option.deleteExtraJob && option.keepInvoiceTarget) {
       const delExtra = option.deleteExtraJob;
       const keepInv = option.keepInvoiceTarget;
+      const directDelUpd = await deleteExtraJobAndAdjustInvoiceDirect({
+        clientSheetId: alert.clientId,
+        clientName: alert.clientName || "",
+        delExtra,
+        keepInv,
+      });
+      if (directDelUpd?.handled) {
+        if (directDelUpd.notFound || directDelUpd.statusCode === 404) {
+          return res.status(404).json({ success: false, error: directDelUpd.error });
+        }
+        await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
+        const fp2 = alert.fingerprintHash || buildAlertFingerprint(alert);
+        const memRows2 = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, { hashes: [fp2] });
+        const mr2 = findMemoryRow(memRows2, fp2);
+        const summary2 = alert.summary?.summary || `Invoice ${keepInv.invoiceNo} (Deleted extra job and adjusted amount)`;
+        if (mr2) {
+          await updateAlertMemoryRow(sheets, automationCommanderSheetId, mr2.rowIndex, { ...mr2, status: "accepted" });
+        } else {
+          await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
+            fingerprintHash: fp2, alertType: alert.type || alert.flagType || "invoice",
+            clientName: alert.clientName || "", alertSummary: summary2,
+            cachedOptionsJSON: "", status: "accepted", ignoreReason: "", dataSnapshot: "",
+          });
+        }
+        appendTriageLogBackground_(sheets, automationCommanderSheetId, [
+          new Date().toISOString(),
+          sanitizeFormulaInput(String(alert.type || alert.flagType || "")),
+          sanitizeFormulaInput(`${alert.sheetName}-${alert.rowNumber}`),
+          sanitizeFormulaInput(String(alert.clientName || "")),
+          "",
+          sanitizeFormulaInput(JSON.stringify({ deletedExtraJob: delExtra.jobName, rowsCleared: directDelUpd.rowsToClear, adjustedCell: directDelUpd.verifiedAmtCell, newAmount: directDelUpd.newAmountNum })),
+          "ACCEPTED",
+          sanitizeFormulaInput(String(option.title || ""))
+        ]);
+        try {
+          const sessionUser = getSessionUser(req);
+          const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
+          const targetIds = [fp2, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
+          invalidatePrecomputedMemoryCache();
+          prunePrecomputedInBackground_({
+            targetIds,
+            canRemoveClient,
+            label: "handleAcceptOption(delete_and_update:direct)",
+          });
+        } catch (rErr) { }
+        await invalidatePmaClientCache(
+          alert.clientId,
+          directDelUpd.masterSheetId || alert.masterSheetId || alert.masterId || null,
+          ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+        ).catch(() => { });
+        return res.status(200).json({
+          success: true,
+          message: `Deleted extra job "${delExtra.jobName || 'Row ' + directDelUpd.rowsToClear[0]}" and adjusted invoice #${keepInv.invoiceNo} to £${directDelUpd.newAmountNum.toFixed(2)}`,
+          cellsWritten: (directDelUpd.rowsToClear?.length || 1) + 1,
+        });
+      }
+
       const tabResp = await sheets.spreadsheets.values.get({
         spreadsheetId: alert.clientId,
         range: "Confirmed!A1:BJ5000",
@@ -11999,6 +12098,81 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
 
       if (option.newJobData && (!option.newJobData.inv1DaysToPay || option.newJobData.inv1DaysToPay === "30")) {
         option.newJobData.inv1DaysToPay = String(clientDefaultDays);
+      }
+
+      const directCreateTriage = await createTriageJobDirect({
+        clientSheetId: alert.clientId,
+        masterSheetId: targetMasterId || alert.masterSheetId || alert.masterId || "",
+        clientName: alert.clientName || "",
+        option,
+        alert,
+        clientDefaultDays,
+      });
+      if (directCreateTriage?.handled) {
+        if (directCreateTriage.statusCode && !directCreateTriage.success) {
+          return res.status(directCreateTriage.statusCode).json({ success: false, error: directCreateTriage.error });
+        }
+        const fingerprintHash2 = alert.fingerprintHash || buildAlertFingerprint(alert);
+        await updateHandledAlertHash(automationCommanderSheetId, fingerprintHash2, "accepted").catch(() => { });
+        try {
+          const sessionUser = getSessionUser(req);
+          const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
+          const targetIds = [fingerprintHash2, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
+          invalidatePrecomputedMemoryCache();
+          prunePrecomputedInBackground_({
+            targetIds,
+            canRemoveClient,
+            label: "handleAcceptOption(isCreateNew:direct)",
+          });
+        } catch (rErr) { }
+        await invalidatePmaClientCache(
+          alert.clientId,
+          directCreateTriage.masterSheetId || alert.masterSheetId || alert.masterId || null,
+          ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+        ).catch(() => { });
+        appendTriageLogBackground_(sheets, automationCommanderSheetId, [
+          new Date().toISOString(),
+          sanitizeFormulaInput(String(alert.type || alert.flagType || "")),
+          sanitizeFormulaInput(`${alert.sheetName}-${alert.rowNumber}`),
+          sanitizeFormulaInput(String(alert.clientName || "")),
+          sanitizeFormulaInput(String(alert.summary?.amount || "")),
+          sanitizeFormulaInput(JSON.stringify({ matchAnalysis: option.matchAnalysis })),
+          "ACCEPTED",
+          sanitizeFormulaInput(`Created new job at row ${directCreateTriage.newRow}: ${option.title}`),
+        ]);
+        const postLogPromise = (async () => {
+          try {
+            await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
+            const memoryRows2 = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, {
+              hashes: [fingerprintHash2],
+              clientName: alert.clientName || "",
+            });
+            const memoryRow2 = findMemoryRow(memoryRows2, fingerprintHash2);
+            const alertSummary2 = alert.summary?.summary || `${alert.type} ${fingerprintHash2}`;
+            if (memoryRow2 && (!memoryRow2.clientName || !alert.clientName || matchesClientName(alert.clientName, memoryRow2.clientName))) {
+              await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow2.rowIndex, { ...memoryRow2, status: "accepted" });
+            } else {
+              await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
+                fingerprintHash: fingerprintHash2, alertType: alert.type || alert.flagType || "unknown",
+                clientName: alert.clientName || "", alertSummary: alertSummary2,
+                cachedOptionsJSON: "", status: "accepted", ignoreReason: "",
+              });
+            }
+          } catch (postWriteErr) {
+            console.log(`  ⚠️ Post-write logging failed (job was still created): ${postWriteErr.message}`);
+          }
+        })();
+        if (typeof waitUntil === "function") waitUntil(postLogPromise);
+        else await postLogPromise;
+        const isAdminCallerCreate = Boolean(req.isSystemAuthorized || getSessionUser(req)?.isAdmin);
+        return res.status(200).json({
+          success: true,
+          message: isAdminCallerCreate
+            ? `Created new job at row ${directCreateTriage.newRow} in ${directCreateTriage.writeTab} tab`
+            : `Created new job "${option.jobName || option.clientName || "Job"}"`,
+          cellsWritten: directCreateTriage.cellsWritten,
+          ...(isAdminCallerCreate ? { newRow: directCreateTriage.newRow } : {}),
+        });
       }
 
       const writeTab = (alert.type === "crm" || alert.sheetName === "CRMComp")
@@ -12377,6 +12551,112 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         ...(isAdminCallerCreate ? { newRow } : {}),
       });
     }
+    const acceptDirectSessionUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
+    const directCellRes = await applyTriageCellUpdatesDirect({
+      clientSheetId: alert.clientId,
+      masterSheetId: alert.masterSheetId || alert.masterId || "",
+      clientName: alert.clientName || "",
+      option,
+      alert,
+      sessionUser: acceptDirectSessionUser,
+      isSystemAuthorized: Boolean(req?.isSystemAuthorized),
+    });
+    if (directCellRes?.handled) {
+      if (directCellRes.statusCode && !directCellRes.success) {
+        return res.status(directCellRes.statusCode).json({ success: false, error: directCellRes.error });
+      }
+      if (directCellRes.writeTab === "Outgoings" && alert.masterSheetId) {
+        const pullPromise = handleFireOutgoingsPull({
+          body: {
+            clientSheetId: alert.clientId,
+            masterSheetId: alert.masterSheetId,
+            clientName: alert.clientName,
+          }
+        }, { status: () => ({ json: () => { } }) }, sheets).catch(() => { });
+        try { waitUntil(pullPromise); } catch (_) { }
+      }
+      const timestamp = new Date().toISOString();
+      const alertAmount = alert.summary?.amount || alert.data?.amount || alert.data?.revenue || "";
+      appendTriageLogBackground_(sheets, automationCommanderSheetId, [
+        timestamp,
+        sanitizeFormulaInput(String(alert.type || alert.flagType || "")),
+        sanitizeFormulaInput(`${alert.sheetName}-${alert.rowNumber}`),
+        sanitizeFormulaInput(String(alert.clientName || "")),
+        sanitizeFormulaInput(String(alertAmount)),
+        sanitizeFormulaInput(JSON.stringify({
+          matchAnalysis: option.matchAnalysis,
+          allocationBreakdown: option.allocationBreakdown,
+        })),
+        "ACCEPTED",
+        sanitizeFormulaInput(`Option: ${option.title}`),
+      ]);
+      const fpHashFinal = alert.fingerprintHash || buildAlertFingerprint(alert);
+      try {
+        await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
+        const memoryRowsFinal = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, { hashes: [fpHashFinal] });
+        const memRowFinal = findMemoryRow(memoryRowsFinal, fpHashFinal);
+        const alertSummaryFinal = alert.summary?.summary || `${alert.type || alert.flagType} ${fpHashFinal}`;
+        if (memRowFinal && (!memRowFinal.clientName || !alert.clientName || matchesClientName(alert.clientName, memRowFinal.clientName))) {
+          await updateAlertMemoryRow(sheets, automationCommanderSheetId, memRowFinal.rowIndex, {
+            ...memRowFinal, status: "accepted",
+          });
+        } else {
+          await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
+            fingerprintHash: fpHashFinal,
+            alertType: alert.type || alert.flagType || "unknown",
+            clientName: alert.clientName || "",
+            alertSummary: alertSummaryFinal,
+            cachedOptionsJSON: "", status: "accepted", ignoreReason: "",
+          });
+        }
+      } catch (memErr) {
+        console.log(`  ⚠ AlertMemory update failed (non-fatal): ${memErr.message}`);
+      }
+      try {
+        const canRemoveClient = (cName) => req.isSystemAuthorized || !acceptDirectSessionUser || acceptDirectSessionUser.isAdmin || isUserAuthorizedForClient(acceptDirectSessionUser, cName);
+        const targetIds = [fpHashFinal, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
+        invalidatePrecomputedMemoryCache();
+        prunePrecomputedInBackground_({
+          targetIds,
+          canRemoveClient,
+          label: "handleAcceptOption(final:direct)",
+        });
+      } catch (rErr) { }
+      const alertCat = (() => {
+        const t = String(alert.type || alert.alertType || alert.flagType || "").toLowerCase();
+        if (t.includes("inv")) return "INVOICES";
+        if (t.includes("exp") || t.includes("dir") || t.includes("cost") || t.includes("vendor")) return "EXPENSES";
+        if (t.includes("crm")) return "CRM";
+        if (t.includes("ret")) return "RETAINER";
+        return "TRIAGE";
+      })();
+      logPmaActivity(sheets, {
+        automationCommanderSheetId,
+        clientName: alert.clientName || "",
+        category: alertCat,
+        action: "Alert Option Accepted",
+        summary: `Accepted option for ${alert.clientName || "Client"} (${alert.type || alert.flagType || "alert"}): "${option.title || option.label || "Option"}"`,
+        details: {
+          alertType: alert.type || alert.alertType || alert.flagType,
+          optionTitle: option.title || option.label,
+          matchType: option.matchType,
+          clientName: alert.clientName,
+          cellsWritten: directCellRes.cellsWritten,
+        }
+      }).catch(e => console.error("PMA log failed:", e));
+      await invalidatePmaClientCache(
+        alert?.clientId || alert?.clientSheetId || null,
+        directCellRes.masterSheetId || alert?.masterSheetId || alert?.masterId || null,
+        ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+      ).catch(() => { });
+      const isAdminCallerFinal = Boolean(req.isSystemAuthorized || acceptDirectSessionUser?.isAdmin);
+      return res.status(200).json({
+        success: true,
+        message: isAdminCallerFinal ? "Option accepted and applied" : "Option accepted and applied",
+        cellsWritten: directCellRes.cellsWritten,
+      });
+    }
+
     const cellUpdates = [];
     if (option.recommendedActions && Array.isArray(option.recommendedActions)) {
       for (const actionString of option.recommendedActions) {
@@ -13327,7 +13607,7 @@ export async function handleDeleteJob(req, res, sheets) {
     const optJobRow = parseInt(option.jobRow, 10);
     const candJobUuid = option.jobUuid || alert.jobUuid || alert.meta?.jobUuid || null;
 
-    if (candJobUuid || (!isNaN(optJobRow) && optJobRow >= 2 && (targetClient || targetJob || targetCode)) || (!isNaN(optJobRow) === false && targetCode)) {
+    if (candJobUuid || (!isNaN(optJobRow) && optJobRow >= 2 && (targetClient || targetJob || targetCode)) || (targetClient && targetJob) || targetCode) {
       let directDel = { handled: false };
       try {
         directDel = await deleteJobDirect({

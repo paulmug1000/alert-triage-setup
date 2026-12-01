@@ -623,6 +623,7 @@ export async function saveExpenseMetadata({
     category,
     vat,
     deliveryPct,
+    _skipProjection: Boolean(_skipFormulaRecompute),
   });
   if (directRes?.handled) {
     await invalidateExpensesCaches(clientSheetId);

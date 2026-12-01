@@ -13,6 +13,12 @@ import {
   buildRelationalSheetRowData,
   resolveAuthoritativeInputAnchor,
 } from "./relationalInputsService.js";
+import {
+  updateViewCellDirect,
+  spreadViewRowDirect,
+  updateCellNoteDirect,
+  validateSpreadViewRowRequest_,
+} from "./relationalViewsService.js";
 
 
 const MONTH_NAMES = {
@@ -43,7 +49,7 @@ function formatBudgetSerialMonth_(val) {
   return `${mShort}-${yy}`;
 }
 
-function normalizeBudgetSalaryDatesInMatrix_(matrix) {
+export function normalizeBudgetSalaryDatesInMatrix_(matrix) {
   if (!Array.isArray(matrix)) return matrix;
   for (let rIdx = 57; rIdx <= 111 && rIdx < matrix.length; rIdx++) {
     const row = matrix[rIdx];
@@ -717,55 +723,80 @@ export async function handleUpdateViewCell(req, res, sheets) {
     // Sanitize user inputs to prevent CSV / Spreadsheet formula injection (CWE-1236)
     const safeValue = sanitizeFormulaInput(value ?? "");
 
-    const updateRes = await withRetry(() =>
-      sheets.spreadsheets.values.update({
-        spreadsheetId: sheetIdClean,
-        range: cellRange,
-        valueInputOption: "USER_ENTERED",
-        includeValuesInResponse: true,
-        responseValueRenderOption: "FORMATTED_VALUE",
-        _deferBackgroundRecompute: true,
-        requestBody: { values: [[safeValue]] }
-      })
-    );
-
     let formattedValue = value ?? "";
-    const returnedCellVal = updateRes?.data?.updatedData?.values?.[0]?.[0];
-    if (returnedCellVal !== undefined) {
-      formattedValue = returnedCellVal;
-    }
-    if (screenTab === "budget" && rowNum >= 58 && rowNum <= 112 && (colIndex === 2 || colIndex === 3)) {
-      formattedValue = formatBudgetSerialMonth_(formattedValue);
-    }
-
     let rawHeader = req.body.headerLabel || req.body.monthLabel || "";
-    const monthText = colIndex >= 6 && rawHeader ? getFullMonthYear(rawHeader) : "";
-
     let updatedMatrix = null;
-    if (screenTab === "budget") {
-      try {
-        const getBudgetRes = await withRetry(() =>
-          sheets.spreadsheets.get({
-            spreadsheetId: sheetIdClean,
-            ranges: ["Budget!A1:AX253"],
-            fields: FIELDS,
-          })
-        );
-        const rData = getBudgetRes.data.sheets[0]?.data[0]?.rowData || [];
-        updatedMatrix = normalizeBudgetSalaryDatesInMatrix_(rData.map(r => (r.values || []).map(parseCell)));
-      } catch (e) {
-        console.warn("Could not fetch updated budget matrix:", e);
+
+    const directRes = await updateViewCellDirect({
+      clientSheetId: sheetIdClean,
+      clientName: req.body.clientName || "",
+      screenTab,
+      rowNum,
+      colIdx: colIndex,
+      value: safeValue,
+      outgoingItemUuid: req.body.outgoingItemUuid || null,
+      budgetItemUuid: req.body.budgetItemUuid || null,
+    });
+
+    if (directRes?.handled) {
+      if (directRes.formattedValue !== undefined) {
+        formattedValue = directRes.formattedValue;
+      }
+      if (directRes.headerLabel && !rawHeader) {
+        rawHeader = directRes.headerLabel;
+      }
+      updatedMatrix = directRes.updatedMatrix || null;
+      if (screenTab === "budget" && rowNum >= 58 && rowNum <= 112 && (colIndex === 2 || colIndex === 3)) {
+        formattedValue = formatBudgetSerialMonth_(formattedValue);
+      }
+    } else {
+      const updateRes = await withRetry(() =>
+        sheets.spreadsheets.values.update({
+          spreadsheetId: sheetIdClean,
+          range: cellRange,
+          valueInputOption: "USER_ENTERED",
+          includeValuesInResponse: true,
+          responseValueRenderOption: "FORMATTED_VALUE",
+          _deferBackgroundRecompute: true,
+          requestBody: { values: [[safeValue]] }
+        })
+      );
+
+      const returnedCellVal = updateRes?.data?.updatedData?.values?.[0]?.[0];
+      if (returnedCellVal !== undefined) {
+        formattedValue = returnedCellVal;
+      }
+      if (screenTab === "budget" && rowNum >= 58 && rowNum <= 112 && (colIndex === 2 || colIndex === 3)) {
+        formattedValue = formatBudgetSerialMonth_(formattedValue);
+      }
+
+      if (screenTab === "budget") {
+        try {
+          const getBudgetRes = await withRetry(() =>
+            sheets.spreadsheets.get({
+              spreadsheetId: sheetIdClean,
+              ranges: ["Budget!A1:AX253"],
+              fields: FIELDS,
+            })
+          );
+          const rData = getBudgetRes.data.sheets[0]?.data[0]?.rowData || [];
+          updatedMatrix = normalizeBudgetSalaryDatesInMatrix_(rData.map(r => (r.values || []).map(parseCell)));
+        } catch (e) {
+          console.warn("Could not fetch updated budget matrix:", e);
+        }
       }
     }
 
+    const monthText = colIndex >= 6 && rawHeader ? getFullMonthYear(rawHeader) : "";
+
     (async () => {
       try {
-        let resolvedClient = req.body.clientName || "";
+        let resolvedClient = directRes?.clientName || req.body.clientName || "";
         if (!resolvedClient) {
           resolvedClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId);
         }
         let headerForLog = rawHeader;
-        if (!headerForLog && colIndex >= 6) {
+        if (!headerForLog && colIndex >= 6 && !directRes?.handled) {
           try {
             const hRes = await sheets.spreadsheets.values.get({
               spreadsheetId: sheetIdClean,
@@ -930,13 +961,19 @@ export async function handleSpreadViewRow(req, res, sheets) {
     }
   }
 
-  const rowNum = parseInt(sheetRow, 10);
-  if (screenTab === "budget" && rowNum !== 5 && rowNum !== 13) {
-    return res.status(403).json({ success: false, error: "Spread is not supported for this line item." });
+  const spreadValidation = validateSpreadViewRowRequest_({
+    screenTab,
+    rowNum: sheetRow,
+    startColLetter,
+    endColLetter,
+  });
+  if (!spreadValidation.allowed) {
+    return res.status(spreadValidation.statusCode).json({ success: false, error: spreadValidation.error });
   }
+  const { rowNum, startColLetter: cleanStartCol, endColLetter: cleanEndCol } = spreadValidation;
 
-  const startColIdx = colLetterToNum(String(startColLetter).trim().toUpperCase()) - 1;
-  const endColIdx = colLetterToNum(String(endColLetter).trim().toUpperCase()) - 1;
+  const startColIdx = colLetterToNum(cleanStartCol) - 1;
+  const endColIdx = colLetterToNum(cleanEndCol) - 1;
   if (
     isNaN(startColIdx) ||
     isNaN(endColIdx) ||
@@ -971,34 +1008,48 @@ export async function handleSpreadViewRow(req, res, sheets) {
 
     const sheetIdClean = extractSheetIdFromUrl(targetSpreadsheetId) || targetSpreadsheetId;
     const targetTab = "Budget";
-    const range = `${targetTab}!${startColLetter}${rowNum}:${endColLetter}${rowNum}`;
+    const range = `${targetTab}!${cleanStartCol}${rowNum}:${cleanEndCol}${rowNum}`;
 
     const safeValues = values.map((v) => sanitizeFormulaInput(v ?? ""));
 
-    await withRetry(() =>
-      sheets.spreadsheets.values.update({
-        spreadsheetId: sheetIdClean,
-        range,
-        valueInputOption: "USER_ENTERED",
-        _deferBackgroundRecompute: true,
-        requestBody: { values: [safeValues] },
-      })
-    );
-
-    // Fetch updated budget matrix
     let updatedMatrix = null;
-    try {
-      const getBudgetRes = await withRetry(() =>
-        sheets.spreadsheets.get({
+    const directRes = await spreadViewRowDirect({
+      clientSheetId: sheetIdClean,
+      clientName: resolvedClient || req.body.clientName || "",
+      rowNum,
+      startColIdx,
+      endColIdx,
+      values: safeValues,
+    });
+
+    if (directRes?.handled) {
+      updatedMatrix = directRes.updatedMatrix || null;
+      if (!resolvedClient && directRes.clientName) resolvedClient = directRes.clientName;
+    } else {
+      await withRetry(() =>
+        sheets.spreadsheets.values.update({
           spreadsheetId: sheetIdClean,
-          ranges: ["Budget!A1:AX253"],
-          fields: FIELDS,
+          range,
+          valueInputOption: "USER_ENTERED",
+          _deferBackgroundRecompute: true,
+          requestBody: { values: [safeValues] },
         })
       );
-      const rData = getBudgetRes.data.sheets[0]?.data[0]?.rowData || [];
-      updatedMatrix = normalizeBudgetSalaryDatesInMatrix_(rData.map((r) => (r.values || []).map(parseCell)));
-    } catch (e) {
-      console.warn("Could not fetch updated budget matrix after spread:", e);
+
+      // Fetch updated budget matrix
+      try {
+        const getBudgetRes = await withRetry(() =>
+          sheets.spreadsheets.get({
+            spreadsheetId: sheetIdClean,
+            ranges: ["Budget!A1:AX253"],
+            fields: FIELDS,
+          })
+        );
+        const rData = getBudgetRes.data.sheets[0]?.data[0]?.rowData || [];
+        updatedMatrix = normalizeBudgetSalaryDatesInMatrix_(rData.map((r) => (r.values || []).map(parseCell)));
+      } catch (e) {
+        console.warn("Could not fetch updated budget matrix after spread:", e);
+      }
     }
 
     (async () => {
@@ -1015,7 +1066,7 @@ export async function handleSpreadViewRow(req, res, sheets) {
           clientName: resolvedClient,
           category: "BUDGET",
           action: "Budget Row Spread",
-          summary: `Spread ${rowDescription || `Row ${rowNum}`} across ${startColLetter}-${endColLetter}`,
+          summary: `Spread ${rowDescription || `Row ${rowNum}`} across ${cleanStartCol}-${cleanEndCol}`,
           details: {
             tab: targetTab,
             range,
@@ -1170,92 +1221,107 @@ export async function handleUpdateCellNote(req, res, sheets) {
 
   try {
     const sheetIdClean = extractSheetIdFromUrl(targetSpreadsheetId) || targetSpreadsheetId;
-    const gid = await getSheetGid(sheets, sheetIdClean, targetTab);
     let cleanNote = String(note ?? "");
 
-    if (targetTab === "Outgoings" || targetTab === "OutgNotes") {
-      const sanitizedUserText = cleanNote.replace(/[{}]/g, "").trim();
-      let existingNote = "";
-      try {
-        const existingResp = await withRetry(() =>
-          sheets.spreadsheets.get({
-            spreadsheetId: sheetIdClean,
-            ranges: [`${targetTab}!${finalColLetter}${rowNum}`],
-            includeGridData: true,
-            fields: "sheets.data.rowData.values.note",
-          })
-        );
-        existingNote = String(existingResp?.data?.sheets?.[0]?.data?.[0]?.rowData?.[0]?.values?.[0]?.note || "");
-      } catch (readNoteErr) {
-        console.warn(`[handleUpdateCellNote] Existing note lookup skipped for ${targetTab}!${finalColLetter}${rowNum}:`, readNoteErr.message);
+    const directRes = await updateCellNoteDirect({
+      clientSheetId: clientSheetId ? (extractSheetIdFromUrl(clientSheetId) || clientSheetId) : sheetIdClean,
+      masterSheetId: masterSheetId ? (extractSheetIdFromUrl(masterSheetId) || masterSheetId) : "",
+      clientName: clientName || "",
+      targetTab,
+      rowNum,
+      colIdx: colIndex,
+      note: cleanNote,
+    });
+
+    if (directRes?.handled) {
+      cleanNote = directRes.cleanNote ?? cleanNote;
+    } else {
+      const gid = await getSheetGid(sheets, sheetIdClean, targetTab);
+
+      if (targetTab === "Outgoings" || targetTab === "OutgNotes") {
+        const sanitizedUserText = cleanNote.replace(/[{}]/g, "").trim();
+        let existingNote = "";
+        try {
+          const existingResp = await withRetry(() =>
+            sheets.spreadsheets.get({
+              spreadsheetId: sheetIdClean,
+              ranges: [`${targetTab}!${finalColLetter}${rowNum}`],
+              includeGridData: true,
+              fields: "sheets.data.rowData.values.note",
+            })
+          );
+          existingNote = String(existingResp?.data?.sheets?.[0]?.data?.[0]?.rowData?.[0]?.values?.[0]?.note || "");
+        } catch (readNoteErr) {
+          console.warn(`[handleUpdateCellNote] Existing note lookup skipped for ${targetTab}!${finalColLetter}${rowNum}:`, readNoteErr.message);
+        }
+        const preservedMetaLines = existingNote
+          .split(/\r?\n/)
+          .filter((line) => /\{App ID:/i.test(line));
+        cleanNote = [sanitizedUserText, ...preservedMetaLines].filter(Boolean).join("\n\n");
       }
-      const preservedMetaLines = existingNote
-        .split(/\r?\n/)
-        .filter((line) => /\{App ID:/i.test(line));
-      cleanNote = [sanitizedUserText, ...preservedMetaLines].filter(Boolean).join("\n\n");
-    }
 
-    const hasOutgMirror = targetTab === "Outgoings" && rowNum >= 1 && rowNum <= 111 && colIndex < 48;
+      const hasOutgMirror = targetTab === "Outgoings" && rowNum >= 1 && rowNum <= 111 && colIndex < 48;
 
-    await withRetry(() =>
-      sheets.spreadsheets.batchUpdate({
-        spreadsheetId: sheetIdClean,
-        ...(hasOutgMirror ? { _skipFormulaRecompute: true } : { _deferBackgroundRecompute: true }),
-        requestBody: {
-          requests: [
-            {
-              updateCells: {
-                range: {
-                  sheetId: gid,
-                  startRowIndex: rowNum - 1,
-                  endRowIndex: rowNum,
-                  startColumnIndex: colIndex,
-                  endColumnIndex: colIndex + 1,
+      await withRetry(() =>
+        sheets.spreadsheets.batchUpdate({
+          spreadsheetId: sheetIdClean,
+          ...(hasOutgMirror ? { _skipFormulaRecompute: true } : { _deferBackgroundRecompute: true }),
+          requestBody: {
+            requests: [
+              {
+                updateCells: {
+                  range: {
+                    sheetId: gid,
+                    startRowIndex: rowNum - 1,
+                    endRowIndex: rowNum,
+                    startColumnIndex: colIndex,
+                    endColumnIndex: colIndex + 1,
+                  },
+                  rows: [{ values: [{ note: cleanNote }] }],
+                  fields: "note",
                 },
-                rows: [{ values: [{ note: cleanNote }] }],
-                fields: "note",
               },
-            },
-          ],
-        },
-      })
-    );
+            ],
+          },
+        })
+      );
 
-    if (hasOutgMirror) {
-      const safeOutgNote = /^[\s'’]*[=+\-@]/.test(cleanNote)
-        ? "'" + cleanNote.replace(/^[\s'’]+/, "")
-        : cleanNote;
-      const outgCellRange = `OutgNotes!${finalColLetter}${rowNum}`;
-      const cIdClean = clientSheetId ? unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId) : null;
-      const mIdClean = masterSheetId ? unwrapSheetId(extractSheetIdFromUrl(masterSheetId) || masterSheetId) : null;
-      const sbCtx = mIdClean
-        ? await resolveSupabaseSheetContext({ spreadsheetId: sheetIdClean, clientName }).catch(() => null)
-        : null;
-      const shouldMirrorMasterOutgNotes = Boolean(mIdClean) && sbCtx?.masterComputeMode !== "native";
-      const outgWrites = [];
-      if (cIdClean) {
-        outgWrites.push(
-          sheets.spreadsheets.values.update({
-            spreadsheetId: cIdClean,
-            range: outgCellRange,
-            valueInputOption: "RAW",
-            _deferBackgroundRecompute: true,
-            requestBody: { values: [[safeOutgNote]] }
-          }).catch(() => { })
-        );
+      if (hasOutgMirror) {
+        const safeOutgNote = /^[\s'’]*[=+\-@]/.test(cleanNote)
+          ? "'" + cleanNote.replace(/^[\s'’]+/, "")
+          : cleanNote;
+        const outgCellRange = `OutgNotes!${finalColLetter}${rowNum}`;
+        const cIdClean = clientSheetId ? unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId) : null;
+        const mIdClean = masterSheetId ? unwrapSheetId(extractSheetIdFromUrl(masterSheetId) || masterSheetId) : null;
+        const sbCtx = mIdClean
+          ? await resolveSupabaseSheetContext({ spreadsheetId: sheetIdClean, clientName }).catch(() => null)
+          : null;
+        const shouldMirrorMasterOutgNotes = Boolean(mIdClean) && sbCtx?.masterComputeMode !== "native";
+        const outgWrites = [];
+        if (cIdClean) {
+          outgWrites.push(
+            sheets.spreadsheets.values.update({
+              spreadsheetId: cIdClean,
+              range: outgCellRange,
+              valueInputOption: "RAW",
+              _deferBackgroundRecompute: true,
+              requestBody: { values: [[safeOutgNote]] }
+            }).catch(() => { })
+          );
+        }
+        if (shouldMirrorMasterOutgNotes) {
+          outgWrites.push(
+            sheets.spreadsheets.values.update({
+              spreadsheetId: mIdClean,
+              range: outgCellRange,
+              valueInputOption: "RAW",
+              _deferBackgroundRecompute: true,
+              requestBody: { values: [[safeOutgNote]] }
+            }).catch(() => { })
+          );
+        }
+        if (outgWrites.length > 0) await Promise.allSettled(outgWrites);
       }
-      if (shouldMirrorMasterOutgNotes) {
-        outgWrites.push(
-          sheets.spreadsheets.values.update({
-            spreadsheetId: mIdClean,
-            range: outgCellRange,
-            valueInputOption: "RAW",
-            _deferBackgroundRecompute: true,
-            requestBody: { values: [[safeOutgNote]] }
-          }).catch(() => { })
-        );
-      }
-      if (outgWrites.length > 0) await Promise.allSettled(outgWrites);
     }
 
     // Invalidate caches
@@ -1270,7 +1336,7 @@ export async function handleUpdateCellNote(req, res, sheets) {
     }
     await invalidatePmaClientCache(cleanId, cleanMasterArg, ["outgoings", "views"]).catch(() => { });
 
-    let resolvedClient = clientName || "";
+    let resolvedClient = directRes?.clientName || clientName || "";
     if (!resolvedClient) {
       resolvedClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId);
     }

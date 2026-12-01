@@ -301,6 +301,7 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
               hasAccountingIntegration,
               clientMode: c.client_mode || "sheet",
               masterMode: c.master_mode || "sheet",
+              sheetBridgeMode: c.sheet_bridge_mode || "off",
             };
             clientsArray.push(item);
             clientsObj[clientName] = { ...item };
@@ -422,13 +423,18 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
   const isAdminUser = !sessionUser || sessionUser.isAdmin || sessionUser.role === "Admin";
   if (!isAdminUser) {
     const assignedList = Array.isArray(sessionUser?.assignedClients) ? sessionUser.assignedClients : [];
-    finalClientsArray = clientsArray.filter(c =>
-      assignedList.some(assigned => matchesClientName(assigned, c.clientName))
-    );
+    const stripAdminBridgeFields = (entry) => {
+      if (!entry || typeof entry !== "object") return entry;
+      const { sheetBridgeMode: _sbm, ...rest } = entry;
+      return rest;
+    };
+    finalClientsArray = clientsArray
+      .filter(c => assignedList.some(assigned => matchesClientName(assigned, c.clientName)))
+      .map(stripAdminBridgeFields);
     finalClientsObj = Object.fromEntries(
-      Object.entries(clientsObj).filter(([k]) =>
-        assignedList.some(assigned => matchesClientName(assigned, k))
-      )
+      Object.entries(clientsObj)
+        .filter(([k]) => assignedList.some(assigned => matchesClientName(assigned, k)))
+        .map(([k, v]) => [k, stripAdminBridgeFields(v)])
     );
   }
 
@@ -11337,13 +11343,6 @@ export async function handleAddNewJob(req, res, sheets) {
         updateData.push({ range: `${targetTab}!Q${targetRow}`, values: [[parseFloat(jobData.externalCosts) || 0]] });
       }
       if (jobData.propSuccFeePct !== undefined && String(jobData.propSuccFeePct).trim() !== "") {
-        let pVal = parseFloat(String(jobData.propSuccFeePct).replace(/%/g, ""));
-        if (!isNaN(pVal)) {
-          if (pVal > 1) pVal = pVal / 100;
-          updateData.push({ range: `${targetTab}!T${targetRow}`, values: [[pVal]] });
-        }
-      }
-      if (jobData.propSuccFeeRec !== undefined && String(jobData.propSuccFeeRec).trim() !== "") {
         let rVal = parseFloat(String(jobData.propSuccFeeRec).replace(/%/g, ""));
         if (!isNaN(rVal)) {
           if (rVal > 1) rVal = rVal / 100;
@@ -12396,6 +12395,8 @@ export async function handleUpdateOutgoingNotesBatch(req, res, sheets) {
       sheetRow: parsedRow,
       colLetter: cleanColLetter,
       colIdx0,
+      outgoingItemUuid: item?.outgoingItemUuid || item?.outgoingItemId || null,
+      periodYm: item?.periodYm || item?.monthKey || "",
       contractorName: String(item?.contractorName || "").trim(),
       blocks: Array.isArray(item?.blocks) ? item.blocks : [],
       topNote: typeof item?.topNote === "string" ? item.topNote.trim() : "",
@@ -13089,6 +13090,9 @@ export async function handleMarkPipelineCopied(req, res, sheets) {
       pipelineRow: parsedPipeRow,
       jobUuid: jobUuid || null,
       clientName: req.body?.clientName || "",
+      endClientName: req.body?.endClientName || "",
+      jobName: req.body?.jobName || "",
+      projectCode: req.body?.projectCode || "",
     });
     if (directPipeRes?.handled) {
       await invalidatePmaClientCache(sheetIdClean, null, ["jobs", "retainers", "cash"]);
@@ -13413,6 +13417,8 @@ export async function handleMarkPipelineAlreadyConfirmed(req, res, sheets) {
       clientName: clientName || "",
       rowNum: pRow,
       jobUuid: jobUuid || null,
+      endClientName: endClientName || "",
+      jobName: jobName || "",
       updates,
     });
     if (directMarkConfRes?.handled) {
@@ -13960,6 +13966,14 @@ export async function handleTidyJobLayout(req, res, sheets) {
       tidySbCtx.jobsMode === "relational" &&
       tidySbCtx.jobsReadMode === "relational"
     ) {
+      if (tidySbCtx.sheetBridgeMode === "off") {
+        return res.status(200).json({
+          success: true,
+          skippedBridgeOff: true,
+          changed: false,
+          message: "Sheet layout tidy skipped — Google Sheet Bridge is off for this client.",
+        });
+      }
       const [{ repackClientBridgeLayoutMap }, { pushSupabaseClientToSheet }, { getSupabaseAdmin }] =
         await Promise.all([
           import("./phase8BridgeLayoutService.js"),
@@ -14004,12 +14018,12 @@ export async function handleTidyJobLayout(req, res, sheets) {
         targetJobId: matchedJob.id,
         recompute: true,
       });
-      if (tidySbCtx.sheetBridgeMode === "live") {
+      const changed = Number(repackRes?.repackedJobs || 0) > 0;
+      if (tidySbCtx.sheetBridgeMode === "live" && changed) {
         await pushSupabaseClientToSheet(tidySbCtx.clientName);
       }
 
       const resolvedJobLabel = `${String(matchedJob.customer_name || endClientName || "").trim()} - ${String(matchedJob.job_name || jobName || "").trim()}`.replace(/^ - | - $/g, "");
-      const changed = Number(repackRes?.repackedJobs || 0) > 0;
       const summary = changed
         ? `Tidied sheet layout for "${resolvedJobLabel || "Job"}"`
         : `Sheet layout for "${resolvedJobLabel || "Job"}" is already tidy`;

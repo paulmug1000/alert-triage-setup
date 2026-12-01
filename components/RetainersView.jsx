@@ -103,10 +103,6 @@ export default function RetainersView({
     retainersClient, setRetainersClient,
     retainersJobs, setRetainersJobs,
     retainersJobsLoading, setRetainersJobsLoading,
-    isTidying,
-    showTidyConfirm, setShowTidyConfirm,
-    tidyResult, setTidyResult,
-    handleTidyRetainers,
     loadRetainersJobs
   } = useRetainers(managedClient || initialClient);
 
@@ -196,9 +192,6 @@ export default function RetainersView({
     resetKey: retainersClient?.clientSheetId || "",
     canRevalidate: () =>
       !retainersJobsLoading &&
-      !isTidying &&
-      !showTidyConfirm &&
-      !tidyResult &&
       !showCreateRetainerModal &&
       !retainersEditJob &&
       !invoicesEditSlot,
@@ -211,42 +204,6 @@ export default function RetainersView({
 
   return (
     <div className="pma-page-container" style={{ width: "100%", maxWidth: "100%", margin: "0 auto", padding: "20px 32px 60px", boxSizing: "border-box" }}>
-      {showTidyConfirm && (
-        <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget) setShowTidyConfirm(false); }}>
-          <div style={styles.modalCard}>
-            <h3 style={styles.modalTitle}>Tidy up retainers?</h3>
-            <p style={styles.modalSubtitle}>
-              This will rearrange rows in the Confirmed tab to group and alphabetize all finished and active retainers into two distinct blocks.
-            </p>
-            <div style={{ display: "flex", gap: "10px", marginTop: "14px" }}>
-              <button onClick={handleTidyRetainers}
-                style={{ padding: "8px 16px", background: "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}>
-                Proceed
-              </button>
-              <button onClick={() => setShowTidyConfirm(false)}
-                style={{ padding: "8px 16px", background: "none", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-      {tidyResult && (
-        <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget) setTidyResult(null); }}>
-          <div style={styles.modalCard}>
-            <h3 style={styles.modalTitle}>{tidyResult.success ? "Tidy up complete" : "Error"}</h3>
-            <p style={styles.modalSubtitle}>
-              {tidyResult.success ? `Success! ${tidyResult.moves} moves executed.` : `Failed: ${tidyResult.error}`}
-            </p>
-            <div style={{ display: "flex", gap: "10px", marginTop: "14px" }}>
-              <button onClick={() => setTidyResult(null)}
-                style={{ padding: "8px 16px", background: tidyResult.success ? "#16a34a" : "#dc2626", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}>
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
       {retainersEditJob && (
         <RetainersEditModal
           key={retainersEditJob.parentRowNum}

@@ -3306,6 +3306,21 @@ function stageDeferredBridgeStructOps_(clientName, requests, metaBySheetId, tabs
   });
 }
 
+function hasDeferredBridgeStructOps_(ctx) {
+  const key = String(ctx?.clientName || "").trim().toLowerCase();
+  if (!key) return false;
+  if (
+    ctx.clientMode !== "supabase" ||
+    ctx._suppressBridgeOutbound ||
+    !ctx.sheetBridgeMode ||
+    ctx.sheetBridgeMode === "off"
+  ) {
+    return false;
+  }
+  const queue = _deferredBridgeStructOpsByClient.get(key);
+  return Boolean(queue && queue.length > 0);
+}
+
 async function drainAndRecordDeferredBridgeStructOps_(ctx) {
   const key = String(ctx?.clientName || "").trim().toLowerCase();
   if (!key) return;
@@ -4603,63 +4618,6 @@ async function runSingleImmediateClientTabsPass_(
     }
   }
 
-  // Reconcile primary relational tables BEFORE committing blueprints so a DB error never leaves blueprints shifted/out-of-sync
-  try {
-    if (skipPrimaryRelationalJobsSync) {
-      if (ctx?.clientId && allImmediateTabs.some((t) => t === "Confirmed" || t === "Pipeline")) {
-        const supabase = getSupabaseAdmin();
-        if (supabase) {
-          const stampPromise = supabase
-            .from("clients")
-            .select("metadata")
-            .eq("id", ctx.clientId)
-            .maybeSingle()
-            .then(({ data }) => {
-              if (!data) return null;
-              const prevMeta = data.metadata && typeof data.metadata === "object" ? data.metadata : {};
-              const prevState =
-                prevMeta.relational_jobs_state && typeof prevMeta.relational_jobs_state === "object"
-                  ? prevMeta.relational_jobs_state
-                  : {};
-              return supabase
-                .from("clients")
-                .update({
-                  metadata: {
-                    ...prevMeta,
-                    relational_jobs_state: {
-                      ...prevState,
-                      lastReconciledAt: new Date().toISOString(),
-                      lastDirectWriteAt: new Date().toISOString(),
-                    },
-                  },
-                })
-                .eq("id", ctx.clientId);
-            })
-            .catch(() => { });
-          try {
-            waitUntil(stampPromise);
-          } catch {
-            await stampPromise;
-          }
-        }
-      }
-    } else {
-      await syncPhase2RelationalJobsIfEnabled_(ctx, allImmediateTabs, localGrids, {
-        throwOnError: ctx.jobsReadMode === "relational",
-      });
-    }
-    await syncPhase3OperatingInputsIfEnabled_(ctx, allImmediateTabs, localGrids, {
-      allowClearAllNotes: mergedAllowClearNotes.size > 0,
-      throwOnError: ctx.inputsReadMode === "relational",
-      preloadedInputsBundle,
-      skipNotesFkSync,
-      deferClientMetadataUpdate,
-    });
-  } catch (relSyncErr) {
-    invalidateMasterEngineCache(ctx.clientName, "client", allImmediateTabs);
-    throw relSyncErr;
-  }
-
   const isPhase7dRelational = ctx.clientComputeMode === "native" && ctx.calcExecMode === "relational";
   const metaTouchTabsImmediate = [];
   const immediateWriteTabs = [];
@@ -4679,71 +4637,143 @@ async function runSingleImmediateClientTabsPass_(
     }
   }
 
-  await Promise.all([
-    ...immediateWriteTabs.map((t) => {
-      const isFullySelfContained = FULLY_SELF_CONTAINED_CLIENT_TABS.has(t);
-      return saveVirtualTabGrid_(
-        ctx,
-        "client",
-        t,
-        localGrids[t].values,
-        localGrids[t].formulas,
-        records[t]?.notes_grid || {},
-        {
-          valuesOnly: !mergedNotesChanged.has(t),
-          allowClearAllNotes: mergedAllowClearNotes.has(t),
-          markPersistedImmediate: isFullySelfContained,
-          markPersistedToDbImmediate: true,
+  // Reconcile primary relational tables, blueprints, and any deferred structural ops
+  // under the per-tenant Redis bridge lock so a concurrent bridge Lambda cannot see
+  // shifted pulse_jobs before __pending_structural_ops reaches pulse_sheet_bridge_baselines.
+  const commitImmediateAndStructOps = async () => {
+    try {
+      if (skipPrimaryRelationalJobsSync) {
+        if (ctx?.clientId && allImmediateTabs.some((t) => t === "Confirmed" || t === "Pipeline")) {
+          const supabase = getSupabaseAdmin();
+          if (supabase) {
+            const stampPromise = supabase
+              .from("clients")
+              .select("metadata")
+              .eq("id", ctx.clientId)
+              .maybeSingle()
+              .then(({ data }) => {
+                if (!data) return null;
+                const prevMeta = data.metadata && typeof data.metadata === "object" ? data.metadata : {};
+                const prevState =
+                  prevMeta.relational_jobs_state && typeof prevMeta.relational_jobs_state === "object"
+                    ? prevMeta.relational_jobs_state
+                    : {};
+                return supabase
+                  .from("clients")
+                  .update({
+                    metadata: {
+                      ...prevMeta,
+                      relational_jobs_state: {
+                        ...prevState,
+                        lastReconciledAt: new Date().toISOString(),
+                        lastDirectWriteAt: new Date().toISOString(),
+                      },
+                    },
+                  })
+                  .eq("id", ctx.clientId);
+              })
+              .catch(() => { });
+            try {
+              waitUntil(stampPromise);
+            } catch {
+              await stampPromise;
+            }
+          }
         }
-      );
-    }),
-    ...metaTouchTabsImmediate.map((t) =>
-      saveVirtualTabGrid_(
-        ctx,
-        "client",
-        t,
-        localGrids[t].values,
-        localGrids[t].formulas,
-        records[t]?.notes_grid || {},
-        {
-          valuesOnly: true,
-          memoryOnly: true,
-          markPersistedImmediate: FULLY_SELF_CONTAINED_CLIENT_TABS.has(t),
-          markPersistedToDbImmediate: true,
-        }
-      )
-    ),
-    ...(autoDerivedDashboard && localGrids.Dashboard
-      ? [
+      } else {
+        await syncPhase2RelationalJobsIfEnabled_(ctx, allImmediateTabs, localGrids, {
+          throwOnError: ctx.jobsReadMode === "relational",
+        });
+      }
+      await syncPhase3OperatingInputsIfEnabled_(ctx, allImmediateTabs, localGrids, {
+        allowClearAllNotes: mergedAllowClearNotes.size > 0,
+        throwOnError: ctx.inputsReadMode === "relational",
+        preloadedInputsBundle,
+        skipNotesFkSync,
+        deferClientMetadataUpdate,
+      });
+    } catch (relSyncErr) {
+      invalidateMasterEngineCache(ctx.clientName, "client", allImmediateTabs);
+      throw relSyncErr;
+    }
+
+    await Promise.all([
+      ...immediateWriteTabs.map((t) => {
+        const isFullySelfContained = FULLY_SELF_CONTAINED_CLIENT_TABS.has(t);
+        return saveVirtualTabGrid_(
+          ctx,
+          "client",
+          t,
+          localGrids[t].values,
+          localGrids[t].formulas,
+          records[t]?.notes_grid || {},
+          {
+            valuesOnly: !mergedNotesChanged.has(t),
+            allowClearAllNotes: mergedAllowClearNotes.has(t),
+            markPersistedImmediate: isFullySelfContained,
+            markPersistedToDbImmediate: true,
+          }
+        );
+      }),
+      ...metaTouchTabsImmediate.map((t) =>
         saveVirtualTabGrid_(
           ctx,
           "client",
-          "Dashboard",
-          localGrids.Dashboard.values,
-          localGrids.Dashboard.formulas,
-          records.Dashboard?.notes_grid || {},
+          t,
+          localGrids[t].values,
+          localGrids[t].formulas,
+          records[t]?.notes_grid || {},
           {
             valuesOnly: true,
-            ...(isPhase7dRelational ? { memoryOnly: true } : {}),
-            markPersistedImmediate: false,
+            memoryOnly: true,
+            markPersistedImmediate: FULLY_SELF_CONTAINED_CLIENT_TABS.has(t),
             markPersistedToDbImmediate: true,
           }
-        ),
-      ]
-      : []),
-  ]);
+        )
+      ),
+      ...(autoDerivedDashboard && localGrids.Dashboard
+        ? [
+          saveVirtualTabGrid_(
+            ctx,
+            "client",
+            "Dashboard",
+            localGrids.Dashboard.values,
+            localGrids.Dashboard.formulas,
+            records.Dashboard?.notes_grid || {},
+            {
+              valuesOnly: true,
+              ...(isPhase7dRelational ? { memoryOnly: true } : {}),
+              markPersistedImmediate: false,
+              markPersistedToDbImmediate: true,
+            }
+          ),
+        ]
+        : []),
+    ]);
 
-  if (metaTouchTabsImmediate.length > 0 && ctx.clientId) {
-    const sbTouch = getSupabaseAdmin();
-    if (sbTouch) {
-      try {
-        await sbTouch
-          .from("pulse_client_tab_blueprints")
-          .update({ updated_at: new Date().toISOString() })
-          .eq("client_id", ctx.clientId)
-          .in("tab_name", metaTouchTabsImmediate);
-      } catch { }
+    if (metaTouchTabsImmediate.length > 0 && ctx.clientId) {
+      const sbTouch = getSupabaseAdmin();
+      if (sbTouch) {
+        try {
+          await sbTouch
+            .from("pulse_client_tab_blueprints")
+            .update({ updated_at: new Date().toISOString() })
+            .eq("client_id", ctx.clientId)
+            .in("tab_name", metaTouchTabsImmediate);
+        } catch { }
+      }
     }
+
+    if (hasDeferredBridgeStructOps_(ctx)) {
+      await drainAndRecordDeferredBridgeStructOps_(ctx);
+    }
+  };
+
+  if (hasDeferredBridgeStructOps_(ctx)) {
+    const { withClientSheetBridgeLock } = await import("./clientSheetBridgeService.js");
+    await withClientSheetBridgeLock(ctx.clientName, commitImmediateAndStructOps);
+  } else {
+    await commitImmediateAndStructOps();
   }
 
   const immediateWrittenSet = new Set(immediateWriteTabs);
@@ -5292,7 +5322,15 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
         }
       }
       if (fullPhase2Tabs7d.length > 0) {
-        await syncPhase2RelationalJobsIfEnabled_(ctx, fullPhase2Tabs7d, incRes.grids);
+        if (hasDeferredBridgeStructOps_(ctx)) {
+          const { withClientSheetBridgeLock } = await import("./clientSheetBridgeService.js");
+          await withClientSheetBridgeLock(ctx.clientName, async () => {
+            await syncPhase2RelationalJobsIfEnabled_(ctx, fullPhase2Tabs7d, incRes.grids);
+            await drainAndRecordDeferredBridgeStructOps_(ctx);
+          });
+        } else {
+          await syncPhase2RelationalJobsIfEnabled_(ctx, fullPhase2Tabs7d, incRes.grids);
+        }
       }
       if (calcsOnlyPhase2Tabs7d.length > 0) {
         await syncPhase2RelationalJobCalcsOnlyIfEnabled_(ctx, calcsOnlyPhase2Tabs7d, incRes.grids);
@@ -5832,7 +5870,15 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
     }
   }
   if (fullPhase2Tabs.length > 0) {
-    await syncPhase2RelationalJobsIfEnabled_(ctx, fullPhase2Tabs, grids);
+    if (hasDeferredBridgeStructOps_(ctx)) {
+      const { withClientSheetBridgeLock } = await import("./clientSheetBridgeService.js");
+      await withClientSheetBridgeLock(ctx.clientName, async () => {
+        await syncPhase2RelationalJobsIfEnabled_(ctx, fullPhase2Tabs, grids);
+        await drainAndRecordDeferredBridgeStructOps_(ctx);
+      });
+    } else {
+      await syncPhase2RelationalJobsIfEnabled_(ctx, fullPhase2Tabs, grids);
+    }
   }
   if (calcsOnlyPhase2Tabs.length > 0) {
     await syncPhase2RelationalJobCalcsOnlyIfEnabled_(ctx, calcsOnlyPhase2Tabs, grids);

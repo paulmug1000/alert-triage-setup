@@ -1776,12 +1776,18 @@ export default async function handler(req, res) {
     } else if (action === "update_part_paid_date") {
       const {
         clientName, clientSheetId, masterSheetId, itemType,
-        rowNumber, slot, sendDate, cellCoord, appId, newDate
+        rowNumber, slot, jobUuid, invoiceUuid, outgoingItemUuid, periodYm,
+        sendDate, cellCoord, appId, newDate, sessionId, alertKey, fingerprintHash
       } = req.body;
       const userEmail = sessionUser?.email || "user";
       const result = await handleUpdatePartPaidDate(sheets, {
         clientName, clientSheetId, masterSheetId, itemType,
-        rowNumber, slot, sendDate, cellCoord, appId, newDate, userEmail
+        rowNumber, slot, jobUuid, invoiceUuid, outgoingItemUuid, periodYm,
+        sendDate, cellCoord, appId, newDate, userEmail,
+        isAdmin: Boolean(sessionUser?.isAdmin),
+        sessionId,
+        alertKey,
+        fingerprintHash,
       });
       return res.status(200).json(result);
     } else if (action === "resolve_salary_forecast_mismatch") {

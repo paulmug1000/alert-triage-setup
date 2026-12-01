@@ -20,6 +20,7 @@ import { warmAllClientsPortalHomeCache } from "../../services/portalDataService"
 import { compactAlertMemory } from "../../services/alertMemory";
 import { runScheduledSheetBridgeSweep } from "../../services/clientSheetBridgeService";
 import { checkAndNotifySystemHealth } from "../../services/systemHealthWatchdog";
+import { syncAllExternalSheetLinks } from "../../services/externalSheetLinksService";
 
 export const config = {
   maxDuration: 300,
@@ -30,6 +31,8 @@ const TEN_MIN_HOUSEKEEPING_KEY = "pulse:cron:ten_min_housekeeping_last";
 const PARITY_MONITOR_CRON_LAST_KEY = "pulse:cron:parity_monitor_last";
 const PARITY_MONITOR_INFLIGHT_KEY = "pulse:cron:parity_monitor_inflight";
 const PARITY_MONITOR_RETRY_COOLDOWN_KEY = "pulse:cron:parity_monitor_retry_cooldown";
+const EXTERNAL_SHEET_LINKS_CRON_LAST_KEY = "pulse:cron:external_sheet_links_last";
+const EXTERNAL_SHEET_LINKS_INFLIGHT_KEY = "pulse:cron:external_sheet_links_inflight";
 
 export default async function handler(req, res) {
   if (req.method !== "POST" && req.method !== "GET") {
@@ -707,6 +710,50 @@ export default async function handler(req, res) {
         }
       } catch (retErr) {
         console.warn("⚠️ CRON: Non-fatal error in daily retention sweep:", retErr.message);
+      }
+
+      // Run hourly External Google Sheet links sync across active clients (once per 55m)
+      try {
+        await ensureRedisConnected().catch(() => { });
+        let shouldRunExtSheetSync = Boolean(forceAll);
+        if (!shouldRunExtSheetSync) {
+          if (redisClient?.isOpen) {
+            const lastExtRun = await redisClient.get(EXTERNAL_SHEET_LINKS_CRON_LAST_KEY).catch(() => null);
+            shouldRunExtSheetSync = !lastExtRun;
+          } else {
+            shouldRunExtSheetSync = true;
+          }
+        }
+        if (shouldRunExtSheetSync) {
+          let extLockAcquired = true;
+          if (redisClient?.isOpen && !forceAll) {
+            const locked = await redisClient
+              .set(EXTERNAL_SHEET_LINKS_INFLIGHT_KEY, triggerSource, { NX: true, EX: 240 })
+              .catch(() => null);
+            extLockAcquired = locked === "OK";
+          }
+          if (extLockAcquired) {
+            try {
+              const extRes = await syncAllExternalSheetLinks();
+              if (redisClient?.isOpen) {
+                await redisClient
+                  .set(EXTERNAL_SHEET_LINKS_CRON_LAST_KEY, new Date().toISOString(), { EX: 3300 })
+                  .catch(() => { });
+              }
+              if ((extRes?.checked || 0) > 0) {
+                console.log(
+                  `CRON: External Google Sheet links sync checked ${extRes.checked} field(s) (updated=${extRes.updated || 0}, errors=${extRes.errors || 0}).`
+                );
+              }
+            } finally {
+              if (redisClient?.isOpen) {
+                await redisClient.del(EXTERNAL_SHEET_LINKS_INFLIGHT_KEY).catch(() => { });
+              }
+            }
+          }
+        }
+      } catch (extErr) {
+        console.warn("⚠️ CRON: Non-fatal error in external Google Sheet links sync:", extErr.message);
       }
 
       console.log(`✅ CRON: Pipeline complete`);

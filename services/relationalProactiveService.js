@@ -44,6 +44,7 @@ import {
   checkQuarantinedPLCategories_,
   checkPartPaidBalances_,
   checkSalaryForecastInActualMonth_,
+  checkExternalSheetSyncErrors_,
 } from "./proactiveChecks.js";
 import { hasActiveCrmIntegration, isActiveClientRow, isPlaceholderInvoice, isPlaceholderExpense } from "../utils/helpers.js";
 
@@ -1113,6 +1114,7 @@ export async function runRelationalProactiveChecksForClient(
     quarantinePlAlerts,
     partPaidAlerts,
     salForecastAlerts,
+    extSheetSyncAlerts,
   ] = await Promise.all([
     checkAutoLogErrors_(clientName, masterSheetId, sharedData),
     checkAutoLogInfiniteLoops_(clientName, masterSheetId, sharedData),
@@ -1134,6 +1136,7 @@ export async function runRelationalProactiveChecksForClient(
     checkQuarantinedPLCategories_(clientName, masterSheetId, sharedData, sheets),
     hasInvoice ? checkPartPaidBalances_(clientName, clientSheetId, masterSheetId, sharedData, sheets) : Promise.resolve([]),
     checkSalaryForecastInActualMonth_(clientName, clientSheetId, masterSheetId, sharedData, sheets),
+    checkExternalSheetSyncErrors_(ctx?.clientId, clientName, clientSheetId, masterSheetId),
   ]);
 
   const rawStandardAlerts = [
@@ -1154,6 +1157,7 @@ export async function runRelationalProactiveChecksForClient(
     ...quarantinePlAlerts,
     ...partPaidAlerts,
     ...salForecastAlerts,
+    ...extSheetSyncAlerts,
   ];
 
   // Precedence rule: "uninvoiced_revenue" takes precedence over "uninvoiced_new_job" for the same job

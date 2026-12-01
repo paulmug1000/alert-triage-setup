@@ -1,0 +1,748 @@
+import React, { useState, useEffect } from "react";
+
+const SERVICE_ACCOUNT_EMAIL = "alert-triage-backend@automation-commander.iam.gserviceaccount.com";
+
+export function ExternalSheetSyncIcon({ size = 13, status = "unlinked", title = "" }) {
+  let color = "#64748b";
+  let bg = "#f1f5f9";
+  let border = "#cbd5e1";
+  if (status === "ok") {
+    color = "#0369a1";
+    bg = "#e0f2fe";
+    border = "#7dd3fc";
+  } else if (status === "error") {
+    color = "#dc2626";
+    bg = "#fef2f2";
+    border = "#fca5a5";
+  }
+  return (
+    <span
+      title={title}
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        width: `${size + 9}px`,
+        height: `${size + 9}px`,
+        borderRadius: "5px",
+        background: bg,
+        border: `1px solid ${border}`,
+        color,
+        flexShrink: 0,
+      }}
+    >
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+        <path d="M3 3v5h5" />
+        <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+        <path d="M16 16h5v5" />
+      </svg>
+    </span>
+  );
+}
+
+export default function ExternalSheetLinkModal({
+  isOpen,
+  onClose,
+  clientName,
+  clientSheetId,
+  masterSheetId,
+  jobUuid,
+  tabName = "Confirmed",
+  rowNum,
+  jobLabel = "",
+  fieldType = "revenue",
+  currentLink = null,
+  currencySymbol = "£",
+  onSaved,
+}) {
+  const [spreadsheetUrl, setSpreadsheetUrl] = useState("");
+  const [sheetName, setSheetName] = useState("");
+  const [cellRef, setCellRef] = useState("");
+  const [availableTabs, setAvailableTabs] = useState([]);
+  const [sheetTitle, setSheetTitle] = useState("");
+  const [manualTabEntry, setManualTabEntry] = useState(false);
+
+  const [inspecting, setInspecting] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [syncingNow, setSyncingNow] = useState(false);
+  const [unlinking, setUnlinking] = useState(false);
+  const [copiedEmail, setCopiedEmail] = useState(false);
+
+  const [previewResult, setPreviewResult] = useState(null);
+  const [errorMsg, setErrorMsg] = useState("");
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setSpreadsheetUrl(currentLink?.spreadsheetUrl || "");
+    setSheetName(currentLink?.sheetName || "");
+    setCellRef(currentLink?.cellRef || "");
+    setAvailableTabs([]);
+    setSheetTitle("");
+    setManualTabEntry(false);
+    setPreviewResult(null);
+    setErrorMsg("");
+    setCopiedEmail(false);
+    if (currentLink?.spreadsheetUrl) {
+      handleInspectUrl(currentLink.spreadsheetUrl, { preserveSheetName: currentLink.sheetName });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, fieldType, rowNum, jobUuid]);
+
+  if (!isOpen) return null;
+
+  const isLinked = Boolean(currentLink?.spreadsheetId);
+  const fieldLabel = fieldType === "directCosts" ? "direct costs" : "revenue";
+
+  const formatAmt = (val) => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return "";
+    const absFmt = Math.abs(n).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return n < 0 ? `-${currencySymbol}${absFmt}` : `${currencySymbol}${absFmt}`;
+  };
+
+  async function handleInspectUrl(urlOverride = null, { preserveSheetName = "" } = {}) {
+    const urlToUse = String(urlOverride ?? spreadsheetUrl).trim();
+    if (!urlToUse) {
+      setErrorMsg("Please enter a Google Sheet URL first.");
+      return;
+    }
+    setInspecting(true);
+    setErrorMsg("");
+    try {
+      const resp = await fetch("/api/pma/external-sheet-link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "inspect",
+          clientName,
+          clientSheetId,
+          masterSheetId,
+          spreadsheetUrl: urlToUse,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data?.success) {
+        setErrorMsg(data?.error || "Failed to load tabs from that Google Sheet.");
+        setAvailableTabs([]);
+        return;
+      }
+      const tabs = Array.isArray(data.tabs) ? data.tabs : [];
+      setAvailableTabs(tabs);
+      setSheetTitle(data.title || "");
+      if (data.spreadsheetUrl) setSpreadsheetUrl(data.spreadsheetUrl);
+
+      const keepName = preserveSheetName || sheetName;
+      if (keepName && tabs.some((t) => t.title === keepName)) {
+        setSheetName(keepName);
+      } else if (data.defaultTabName) {
+        setSheetName(data.defaultTabName);
+      }
+      setManualTabEntry(tabs.length === 0);
+    } catch (e) {
+      setErrorMsg(e?.message || "Network error while inspecting spreadsheet.");
+    } finally {
+      setInspecting(false);
+    }
+  }
+
+  async function handlePreview() {
+    setPreviewing(true);
+    setErrorMsg("");
+    setPreviewResult(null);
+    try {
+      const resp = await fetch("/api/pma/external-sheet-link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "preview",
+          clientName,
+          clientSheetId,
+          masterSheetId,
+          spreadsheetUrl,
+          sheetName,
+          cellRef,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data?.success) {
+        setErrorMsg(data?.error || "Could not preview that cell.");
+        return;
+      }
+      setPreviewResult(data);
+    } catch (e) {
+      setErrorMsg(e?.message || "Network error while previewing cell.");
+    } finally {
+      setPreviewing(false);
+    }
+  }
+
+  async function handleConfirm() {
+    setSubmitting(true);
+    setErrorMsg("");
+    try {
+      const resp = await fetch("/api/pma/external-sheet-link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "link",
+          clientName,
+          clientSheetId,
+          masterSheetId,
+          jobUuid,
+          tabName,
+          rowNum,
+          jobLabel,
+          fieldType,
+          spreadsheetUrl,
+          sheetName,
+          cellRef,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data?.success) {
+        setErrorMsg(data?.error || "Failed to save external sheet link.");
+        return;
+      }
+      if (onSaved) onSaved(data);
+      onClose();
+    } catch (e) {
+      setErrorMsg(e?.message || "Network error while saving external sheet link.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleSyncNow() {
+    setSyncingNow(true);
+    setErrorMsg("");
+    try {
+      const resp = await fetch("/api/pma/external-sheet-link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "sync_now",
+          clientName,
+          clientSheetId,
+          masterSheetId,
+          jobUuid,
+          tabName,
+          rowNum,
+          fieldType,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data?.success) {
+        setErrorMsg(data?.error || "Failed to sync external sheet.");
+        return;
+      }
+      const updatedFieldLink = data?.externalSheetLinks?.[fieldType] || null;
+      if (updatedFieldLink?.lastStatus === "error" && updatedFieldLink?.lastError) {
+        setErrorMsg(updatedFieldLink.lastError);
+      } else {
+        setPreviewResult({
+          numericValue: fieldType === "directCosts" ? data.directCosts : data.revenue,
+          sheetName,
+          cellRef,
+        });
+      }
+      if (onSaved) {
+        onSaved({
+          ...data,
+          fieldType,
+          value: fieldType === "directCosts" ? data.directCosts : data.revenue,
+        });
+      }
+    } catch (e) {
+      setErrorMsg(e?.message || "Network error while syncing.");
+    } finally {
+      setSyncingNow(false);
+    }
+  }
+
+  async function handleRemoveLink() {
+    setUnlinking(true);
+    setErrorMsg("");
+    try {
+      const resp = await fetch("/api/pma/external-sheet-link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "unlink",
+          clientName,
+          clientSheetId,
+          masterSheetId,
+          jobUuid,
+          tabName,
+          rowNum,
+          jobLabel,
+          fieldType,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data?.success) {
+        setErrorMsg(data?.error || "Failed to remove external sheet link.");
+        return;
+      }
+      if (onSaved) onSaved({ ...data, unlinked: true, fieldType });
+      onClose();
+    } catch (e) {
+      setErrorMsg(e?.message || "Network error while removing link.");
+    } finally {
+      setUnlinking(false);
+    }
+  }
+
+  const busy = inspecting || previewing || submitting || syncingNow || unlinking;
+
+  return (
+    <div
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 10050,
+        backgroundColor: "rgba(15, 23, 42, 0.55)",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        padding: "16px",
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) onClose();
+      }}
+    >
+      <div
+        style={{
+          background: "#ffffff",
+          borderRadius: "12px",
+          width: "100%",
+          maxWidth: "520px",
+          boxShadow: "0 20px 45px rgba(15, 23, 42, 0.25)",
+          border: "1px solid #e2e8f0",
+          overflow: "hidden",
+        }}
+      >
+        <div
+          style={{
+            padding: "14px 18px",
+            borderBottom: "1px solid #e2e8f0",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            background: "#f8fafc",
+          }}
+        >
+          <div>
+            <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700", color: "#0f172a" }}>
+              Link {fieldLabel} to external Google Sheet
+            </h3>
+            {jobLabel && (
+              <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>
+                {jobLabel}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onClose}
+            aria-label="Close"
+            style={{
+              background: "transparent",
+              border: "none",
+              fontSize: "18px",
+              color: "#64748b",
+              cursor: busy ? "default" : "pointer",
+              padding: "4px",
+              lineHeight: 1,
+            }}
+          >
+            ✕
+          </button>
+        </div>
+
+        <div style={{ padding: "16px 18px", display: "flex", flexDirection: "column", gap: "12px" }}>
+          <div
+            style={{
+              padding: "9px 11px",
+              borderRadius: "8px",
+              background: "#f0f9ff",
+              border: "1px solid #bae6fd",
+              fontSize: "11.5px",
+              color: "#0369a1",
+              lineHeight: 1.4,
+              display: "flex",
+              flexDirection: "column",
+              gap: "4px",
+            }}
+          >
+            <div>
+              Ensure the external Google Sheet grants at least <strong>Viewer</strong> access to the Pulse service account:
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+              <code
+                style={{
+                  fontSize: "11px",
+                  background: "#ffffff",
+                  padding: "2px 6px",
+                  borderRadius: "4px",
+                  border: "1px solid #bae6fd",
+                  color: "#0c4a6e",
+                  wordBreak: "break-all",
+                }}
+              >
+                {SERVICE_ACCOUNT_EMAIL}
+              </code>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(SERVICE_ACCOUNT_EMAIL);
+                  setCopiedEmail(true);
+                  setTimeout(() => setCopiedEmail(false), 2000);
+                }}
+                style={{
+                  fontSize: "11px",
+                  padding: "2px 8px",
+                  borderRadius: "4px",
+                  border: "1px solid #7dd3fc",
+                  background: "#ffffff",
+                  color: "#0369a1",
+                  fontWeight: "600",
+                  cursor: "pointer",
+                }}
+              >
+                {copiedEmail ? "Copied" : "Copy"}
+              </button>
+            </div>
+          </div>
+
+          {isLinked && (
+            <div
+              style={{
+                padding: "8px 10px",
+                borderRadius: "6px",
+                background: currentLink.lastStatus === "error" ? "#fef2f2" : "#f8fafc",
+                border: `1px solid ${currentLink.lastStatus === "error" ? "#fecaca" : "#e2e8f0"}`,
+                fontSize: "11.5px",
+                color: currentLink.lastStatus === "error" ? "#991b1b" : "#475569",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <span>
+                  Current value: <strong>{formatAmt(currentLink.lastValue)}</strong>
+                  {currentLink.lastSyncedAt && (
+                    <> · Last synced {new Date(currentLink.lastSyncedAt).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</>
+                  )}
+                </span>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleSyncNow}
+                  style={{
+                    fontSize: "11px",
+                    fontWeight: "600",
+                    padding: "3px 9px",
+                    borderRadius: "5px",
+                    border: "1px solid #0284c7",
+                    background: "#ffffff",
+                    color: "#0284c7",
+                    cursor: busy ? "default" : "pointer",
+                  }}
+                >
+                  {syncingNow ? "Syncing..." : "Sync now"}
+                </button>
+              </div>
+              {currentLink.lastStatus === "error" && currentLink.lastError && (
+                <div style={{ marginTop: "4px", fontWeight: "600" }}>
+                  Last sync error: {currentLink.lastError}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div>
+            <label style={{ display: "block", fontSize: "12px", fontWeight: "600", color: "#334155", marginBottom: "4px" }}>
+              Google Sheet URL
+            </label>
+            <div style={{ display: "flex", gap: "6px" }}>
+              <input
+                type="url"
+                value={spreadsheetUrl}
+                onChange={(e) => {
+                  setSpreadsheetUrl(e.target.value);
+                  setPreviewResult(null);
+                }}
+                onBlur={() => {
+                  if (spreadsheetUrl.includes("docs.google.com/spreadsheets/d/") && availableTabs.length === 0) {
+                    handleInspectUrl();
+                  }
+                }}
+                placeholder="https://docs.google.com/spreadsheets/d/..."
+                style={{
+                  flex: 1,
+                  padding: "7px 10px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  fontSize: "12.5px",
+                  boxSizing: "border-box",
+                }}
+              />
+              <button
+                type="button"
+                disabled={busy || !spreadsheetUrl.trim()}
+                onClick={() => handleInspectUrl()}
+                style={{
+                  padding: "7px 11px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  background: "#f8fafc",
+                  color: "#334155",
+                  fontSize: "12px",
+                  fontWeight: "600",
+                  cursor: busy || !spreadsheetUrl.trim() ? "default" : "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {inspecting ? "Loading..." : "Load tabs"}
+              </button>
+            </div>
+            {sheetTitle && (
+              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
+                Spreadsheet: <strong>{sheetTitle}</strong>
+              </div>
+            )}
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: "10px" }}>
+            <div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
+                <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", margin: 0 }}>
+                  Tab name
+                </label>
+                {availableTabs.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setManualTabEntry((v) => !v)}
+                    style={{
+                      border: "none",
+                      background: "transparent",
+                      color: "#0284c7",
+                      fontSize: "11px",
+                      fontWeight: "600",
+                      cursor: "pointer",
+                      padding: 0,
+                    }}
+                  >
+                    {manualTabEntry ? "Choose from list" : "Enter manually"}
+                  </button>
+                )}
+              </div>
+              {availableTabs.length > 0 && !manualTabEntry ? (
+                <select
+                  value={sheetName}
+                  onChange={(e) => {
+                    setSheetName(e.target.value);
+                    setPreviewResult(null);
+                  }}
+                  style={{
+                    width: "100%",
+                    padding: "7px 10px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    fontSize: "12.5px",
+                    background: "#ffffff",
+                    boxSizing: "border-box",
+                  }}
+                >
+                  <option value="">Select tab...</option>
+                  {availableTabs.map((t) => (
+                    <option key={t.sheetId || t.title} value={t.title}>
+                      {t.title}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  value={sheetName}
+                  onChange={(e) => {
+                    setSheetName(e.target.value);
+                    setPreviewResult(null);
+                  }}
+                  placeholder="e.g. Yondr"
+                  style={{
+                    width: "100%",
+                    padding: "7px 10px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    fontSize: "12.5px",
+                    boxSizing: "border-box",
+                  }}
+                />
+              )}
+            </div>
+
+            <div>
+              <label style={{ display: "block", fontSize: "12px", fontWeight: "600", color: "#334155", marginBottom: "4px" }}>
+                Cell coordinates
+              </label>
+              <input
+                type="text"
+                value={cellRef}
+                onChange={(e) => {
+                  setCellRef(e.target.value.toUpperCase());
+                  setPreviewResult(null);
+                }}
+                placeholder="e.g. H14"
+                style={{
+                  width: "100%",
+                  padding: "7px 10px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  fontSize: "12.5px",
+                  boxSizing: "border-box",
+                  textTransform: "uppercase",
+                }}
+              />
+            </div>
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              disabled={busy || !spreadsheetUrl.trim() || !sheetName.trim() || !cellRef.trim()}
+              onClick={handlePreview}
+              style={{
+                padding: "6px 12px",
+                borderRadius: "6px",
+                border: "1px solid #cbd5e1",
+                background: "#f8fafc",
+                color: "#0f172a",
+                fontSize: "12px",
+                fontWeight: "600",
+                cursor: busy || !spreadsheetUrl.trim() || !sheetName.trim() || !cellRef.trim() ? "default" : "pointer",
+              }}
+            >
+              {previewing ? "Previewing..." : "Preview value"}
+            </button>
+
+            {previewResult && (
+              <div
+                style={{
+                  padding: "5px 10px",
+                  borderRadius: "6px",
+                  background: "#dcfce7",
+                  border: "1px solid #bbf7d0",
+                  color: "#166534",
+                  fontSize: "12px",
+                  fontWeight: "600",
+                }}
+              >
+                Preview: {formatAmt(previewResult.numericValue)}
+                {previewResult.formattedValue && ` (${previewResult.formattedValue})`}
+              </div>
+            )}
+          </div>
+
+          {errorMsg && (
+            <div
+              style={{
+                padding: "8px 10px",
+                borderRadius: "6px",
+                background: "#fef2f2",
+                border: "1px solid #fecaca",
+                color: "#b91c1c",
+                fontSize: "12px",
+                lineHeight: 1.4,
+              }}
+            >
+              {errorMsg}
+            </div>
+          )}
+        </div>
+
+        <div
+          style={{
+            padding: "12px 18px",
+            borderTop: "1px solid #e2e8f0",
+            background: "#f8fafc",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "8px",
+          }}
+        >
+          <div>
+            {isLinked && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleRemoveLink}
+                style={{
+                  padding: "7px 12px",
+                  borderRadius: "6px",
+                  border: "1px solid #fecaca",
+                  background: "#ffffff",
+                  color: "#dc2626",
+                  fontSize: "12px",
+                  fontWeight: "600",
+                  cursor: busy ? "default" : "pointer",
+                }}
+              >
+                {unlinking ? "Removing..." : "Remove link"}
+              </button>
+            )}
+          </div>
+          <div style={{ display: "flex", gap: "8px" }}>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onClose}
+              style={{
+                padding: "7px 14px",
+                borderRadius: "6px",
+                border: "1px solid #cbd5e1",
+                background: "#ffffff",
+                color: "#475569",
+                fontSize: "12.5px",
+                fontWeight: "600",
+                cursor: busy ? "default" : "pointer",
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={busy || !spreadsheetUrl.trim() || !sheetName.trim() || !cellRef.trim()}
+              onClick={handleConfirm}
+              style={{
+                padding: "7px 16px",
+                borderRadius: "6px",
+                border: "none",
+                background: "#0284c7",
+                color: "#ffffff",
+                fontSize: "12.5px",
+                fontWeight: "600",
+                cursor: busy || !spreadsheetUrl.trim() || !sheetName.trim() || !cellRef.trim() ? "not-allowed" : "pointer",
+                opacity: busy || !spreadsheetUrl.trim() || !sheetName.trim() || !cellRef.trim() ? 0.6 : 1,
+              }}
+            >
+              {submitting ? "Saving..." : "Confirm"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

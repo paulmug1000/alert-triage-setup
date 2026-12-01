@@ -740,6 +740,7 @@ export async function checkRetainerInvoices_(clientName, clientSheetId, masterSh
   return alerts;
 }
 
+
 export async function checkCRMWipe_(clientName, masterSheetId, sharedData) {
   const alerts = [];
   try {
@@ -767,6 +768,7 @@ export async function checkCRMWipe_(clientName, masterSheetId, sharedData) {
   } catch (e) { }
   return alerts;
 }
+
 
 export async function checkCrmSyncBlocked_(clientName, masterSheetId, sharedData) {
   const alerts = [];
@@ -866,6 +868,7 @@ export async function checkCrmSyncBlocked_(clientName, masterSheetId, sharedData
   } catch (e) { }
   return alerts;
 }
+
 
 export async function checkRevenueMismatch_(clientName, clientSheetId, sharedData) {
   const alerts = [];
@@ -1006,6 +1009,7 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
   return alerts;
 }
 
+
 export async function checkDirectCostsMismatch_(clientName, clientSheetId, sharedData) {
   const alerts = [];
   const tabName = "Confirmed";
@@ -1118,6 +1122,7 @@ export async function checkDirectCostsMismatch_(clientName, clientSheetId, share
   return alerts;
 }
 
+
 export async function checkPipelineConfirmedOverlap_(clientName, clientSheetId, sharedData) {
   const alerts = [];
   try {
@@ -1176,6 +1181,7 @@ export async function checkPipelineConfirmedOverlap_(clientName, clientSheetId, 
   return alerts;
 }
 
+
 export async function checkRetainerShrinkBlocked_(clientName, masterSheetId, sharedData) {
   const alerts = [];
   try {
@@ -1216,6 +1222,7 @@ export async function checkRetainerShrinkBlocked_(clientName, masterSheetId, sha
   } catch (e) { }
   return alerts;
 }
+
 
 export async function checkUninvoicedNewJobs_(clientName, clientSheetId, sharedData) {
   const alerts = [];
@@ -1318,6 +1325,7 @@ export async function checkUninvoicedNewJobs_(clientName, clientSheetId, sharedD
   return alerts;
 }
 
+
 export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedData) {
   const alerts = [];
   try {
@@ -1399,6 +1407,7 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
   } catch (e) { }
   return alerts;
 }
+
 
 export async function checkDeletedInvoices_(clientName, clientSheetId, masterSheetId, sharedData, sheets) {
   const alerts = [];
@@ -1484,6 +1493,7 @@ export async function checkDeletedInvoices_(clientName, clientSheetId, masterShe
   } catch (e) { }
   return alerts;
 }
+
 
 export async function checkJobStructureErrors_(clientName, clientSheetId, sharedData) {
   const alerts = [];
@@ -1685,6 +1695,7 @@ export async function checkJobStructureErrors_(clientName, clientSheetId, shared
   return alerts;
 }
 
+
 export async function checkDeletedExpenses_(clientName, clientSheetId, masterSheetId, sharedData, sheets) {
   const alerts = [];
   try {
@@ -1791,6 +1802,7 @@ export async function checkDeletedExpenses_(clientName, clientSheetId, masterShe
   return alerts;
 }
 
+
 export async function checkUnreceivedExpenses_(clientName, clientSheetId, sharedData) {
   const alerts = [];
   try {
@@ -1857,6 +1869,7 @@ export async function checkUnreceivedExpenses_(clientName, clientSheetId, shared
   } catch (e) { }
   return alerts;
 }
+
 
 function cleanAutoLogVal_(v) {
   if (!v) return "";
@@ -2081,6 +2094,7 @@ export async function checkAutoLogErrors_(clientName, masterSheetId, sharedData)
   return alerts;
 }
 
+
 export async function checkRetroactiveOutgoingsChanges_(clientName, masterSheetId, sharedData) {
   const alerts = [];
   try {
@@ -2137,6 +2151,7 @@ export async function checkRetroactiveOutgoingsChanges_(clientName, masterSheetI
   }
   return alerts;
 }
+
 
 export function parseAutoLogTimestampMs_(ts) {
   if (!ts) return null;
@@ -2406,6 +2421,7 @@ export async function checkAutoLogInfiniteLoops_(clientName, masterSheetId, shar
   return alerts;
 }
 
+
 export async function checkStaleUnreconGapExpenses_(clientName, clientSheetId, sharedData, sheets) {
   const alerts = [];
   try {
@@ -2519,6 +2535,7 @@ export async function checkStaleUnreconGapExpenses_(clientName, clientSheetId, s
   }
   return alerts;
 }
+
 
 /**
  * Detects the enclosing section for an account name in PLFromApp!A:A
@@ -2720,6 +2737,7 @@ export async function checkQuarantinedPLCategories_(clientName, masterSheetId, s
   }
   return alerts;
 }
+
 
 /**
  * Pushes historical and forecast P&L amounts for a category directly from Master Sheet (PLFromApp / PLComp)
@@ -4076,6 +4094,7 @@ export async function checkPartPaidBalances_(clientName, clientSheetId, masterSh
   return alerts;
 }
 
+
 export async function handleUpdatePartPaidDate(sheets, {
   clientName,
   clientSheetId,
@@ -4536,4 +4555,73 @@ export async function handleResolveSalaryForecastMismatch(sheets, {
     newStartDate,
     sessionUser,
   });
+}
+
+/**
+ * Proactive check: raises alerts whenever an external Google Sheet cell link
+ * failed to sync (missing permissions, renamed tab, invalid/blank/formula error cell).
+ * Last synced values on the job remain preserved until resolved.
+ */
+export async function checkExternalSheetSyncErrors_(clientId, clientName, clientSheetId, masterSheetId) {
+  const alerts = [];
+  if (!clientId) return alerts;
+  try {
+    const { getExternalSheetLinkErrorsForClient } = await import("./externalSheetLinksService.js");
+    const linkErrors = await getExternalSheetLinkErrorsForClient(clientId);
+    for (const err of linkErrors) {
+      const lastValNum = Number(err.lastValue) || 0;
+      const lastValFmt = `£${lastValNum.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      const jobLabel = [err.customerName, err.jobName].filter(Boolean).join(" — ");
+      const sourceLoc = err.sheetName && err.cellRef ? `${err.sheetName}!${err.cellRef}` : err.cellRef || "";
+      const detail = `Failed to sync ${err.fieldLabel.toLowerCase()} for ${jobLabel || "job"}${sourceLoc ? ` from external Google Sheet (${sourceLoc})` : ""}: ${err.lastError} Last synced value (${lastValFmt}) has been preserved.`;
+
+      alerts.push({
+        alertType: "external_sheet_sync_error",
+        alertKey: `external_sheet_sync_error|${clientName}|${err.jobId}|${err.fieldType}`,
+        heading: `External Google Sheet sync failed — ${jobLabel || "Job"} (${err.fieldLabel})`,
+        detail,
+        explanation: detail,
+        severity: "warning",
+        clientName,
+        endClientName: err.customerName || "",
+        customerName: err.customerName || "",
+        jobName: err.jobName || "",
+        tabName: err.tabName,
+        rowNum: err.rowNum,
+        jobUuid: err.jobId,
+        fieldType: err.fieldType,
+        fieldLabel: err.fieldLabel,
+        externalSheetName: err.sheetName,
+        externalCellRef: err.cellRef,
+        externalUrl: err.spreadsheetUrl,
+        lastError: err.lastError,
+        lastValue: lastValNum,
+        lastSyncedAt: err.lastSyncedAt,
+        lastCheckedAt: err.lastCheckedAt,
+        metadata: {
+          clientName,
+          clientSheetId,
+          masterSheetId,
+          endClientName: err.customerName || "",
+          customerName: err.customerName || "",
+          jobName: err.jobName || "",
+          tabName: err.tabName,
+          rowNum: err.rowNum,
+          jobUuid: err.jobId,
+          fieldType: err.fieldType,
+          fieldLabel: err.fieldLabel,
+          externalSheetName: err.sheetName,
+          externalCellRef: err.cellRef,
+          externalUrl: err.spreadsheetUrl,
+          lastError: err.lastError,
+          lastValue: lastValNum,
+          lastSyncedAt: err.lastSyncedAt,
+          lastCheckedAt: err.lastCheckedAt,
+        },
+      });
+    }
+  } catch (e) {
+    console.warn(`Error in checkExternalSheetSyncErrors_ for ${clientName}:`, e?.message || e);
+  }
+  return alerts;
 }

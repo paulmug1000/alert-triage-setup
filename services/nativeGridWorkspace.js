@@ -24,6 +24,7 @@ import {
   colIdx0ToLetter,
   deriveVirtualSheetRowGroups_,
   findLastActiveClientJobRow_,
+  flushPendingClientImmediatePersists,
   flushPendingClientRecomputes,
   hashTabNameToSheetId_,
   invalidateMasterEngineCache,
@@ -1117,9 +1118,14 @@ export async function flushClientNativeTabs(sheetsApi, ctx, nativeTabs = [], { d
   }
 
   if (ctx.clientMode === "supabase") {
-    if (!skipRecompute) {
-      await flushPendingClientRecomputes(sheetsApi, ctx.clientName).catch((err) => {
-        console.warn(`[nativeGridWorkspace] flushPendingClientRecomputes warning for ${ctx.clientName}:`, err.message);
+    const hadStructuralOps = phases.some((p) => p.type === "structural");
+    if (skipRecompute) {
+      // Persist immediate input tables (pulse_jobs, Outgoings, blueprints) and flush staged bridge
+      // structural ops BEFORE invalidating memory caches, without triggering full Dashboard recompute.
+      await flushPendingClientImmediatePersists(sheetsApi, ctx.clientName);
+    } else {
+      await flushPendingClientRecomputes(sheetsApi, ctx.clientName, {
+        throwOnError: hadStructuralOps,
       });
     }
     const dirtyTabs = nativeTabs.filter((t) => t && t.dirty).map((t) => t.name);

@@ -1773,7 +1773,9 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
         jc_inv_no: j.jc_inv_no,
         raw_scalars: j.raw_scalars,
         custom_formulas: j.custom_formulas,
-        extra_fields: j.extra_fields,
+        extra_fields: matched?.extra_fields?._externalLinks
+          ? { ...(j.extra_fields || {}), _externalLinks: matched.extra_fields._externalLinks }
+          : j.extra_fields,
         cell_notes: j.cell_notes,
       };
 
@@ -1831,7 +1833,7 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
     const { data: insData, error: insErr } = await supabase
       .from("pulse_jobs")
       .insert(insertJobPayloads.slice(i, i + 200))
-      .select("id, tab_type, sheet_row_num, project_code, customer_name, job_name");
+      .select("id, tab_type, sheet_row_num, project_code, customer_name, job_name, extra_fields");
     if (insErr) throw new Error(`Failed inserting pulse_jobs: ${insErr.message}`);
     for (const r of insData || []) {
       jobIdByTabAndRow.set(`${r.tab_type}:${r.sheet_row_num}`, r.id);
@@ -1862,17 +1864,31 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
                 (c) => `${normalizeTextKey_(c.customer_name)}|${normalizeTextKey_(c.job_name)}` === nmK
               ));
           if (newConf?.id && newConf.id !== oldPipe.id) {
-            promoRemap.push({ oldId: oldPipe.id, newId: newConf.id });
+            promoRemap.push({
+              oldId: oldPipe.id,
+              newId: newConf.id,
+              oldExternalLinks: oldPipe.extra_fields?._externalLinks || null,
+              newExtraFields: newConf.extra_fields || {},
+            });
           }
         }
         await Promise.all(
-          promoRemap.map(({ oldId, newId }) =>
+          promoRemap.flatMap(({ oldId, newId, oldExternalLinks, newExtraFields }) => [
             supabase
               .from("pulse_notes")
               .update({ job_id: newId })
               .eq("client_id", ctx.clientId)
-              .eq("job_id", oldId)
-          )
+              .eq("job_id", oldId),
+            ...(oldExternalLinks
+              ? [
+                supabase
+                  .from("pulse_jobs")
+                  .update({ extra_fields: { ...(newExtraFields || {}), _externalLinks: oldExternalLinks } })
+                  .eq("client_id", ctx.clientId)
+                  .eq("id", newId),
+              ]
+              : []),
+          ])
         ).catch(() => { });
       }
     }

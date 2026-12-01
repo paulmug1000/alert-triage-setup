@@ -12,6 +12,7 @@ import EditClientSelector from "./EditClientSelector";
 import CellNoteModal from "./CellNoteModal";
 import NoteIndicatorButton from "./NoteIndicatorButton";
 import CrmSyncBadge, { CrmSyncIcon } from "./CrmSyncBadge";
+import ExternalSheetLinkModal, { ExternalSheetSyncIcon } from "./ExternalSheetLinkModal";
 import PlaceholderPill, { isAutoPlaceholder, generatePlaceholderInvoiceRef, generateManualPlaceholderInvoiceRef } from "./PlaceholderPill";
 import { useJobs } from "../hooks/useJobs";
 import { useAuth } from "../hooks/useAuth";
@@ -1498,6 +1499,7 @@ export default function JobsView({
     crmDrives,
     clientMode,
     splitEnabled,
+    externalSheetLinkingEnabled,
     jobsLastUpdatedAt,
     noEndDateRetainerMonths,
     loadJobsData
@@ -1630,6 +1632,9 @@ export default function JobsView({
   const draftEditsRef = useRef(draftEdits);
   draftEditsRef.current = draftEdits;
   const [rechargedToggleByKey, setRechargedToggleByKey] = useState({});
+  const [externalLinkToggleByKey, setExternalLinkToggleByKey] = useState({});
+  const [extLinkModalTarget, setExtLinkModalTarget] = useState(null);
+  const [unlinkingExtKeys, setUnlinkingExtKeys] = useState(() => new Set());
 
   // Loading / saving states
   const [savingJobKeys, setSavingJobKeys] = useState(() => new Set());
@@ -3166,6 +3171,8 @@ export default function JobsView({
         const p = m.rows?.[0] || {};
         return {
           ...p,
+          jobUuid: m.jobUuid || p.jobUuid || null,
+          externalSheetLinks: m.externalSheetLinks || p.externalSheetLinks || null,
           isRevOverridden: Boolean(m.varRetainerMeta?.overrideRev),
           isDcOverridden: Boolean(m.varRetainerMeta?.overrideDc),
           varRetainerMeta: m.varRetainerMeta,
@@ -5451,42 +5458,97 @@ export default function JobsView({
 
                                 {/* Revenue */}
                                 <td style={{ padding: "9px 10px", verticalAlign: "middle" }}>
-                                  <div style={{ position: "relative", display: "flex", alignItems: "center" }}>
-                                    <input
-                                      type="text"
-                                      value={revVal}
-                                      onChange={(e) => handleDraftFieldChange(job, "revenue", e.target.value)}
-                                      onKeyDown={(e) => handleFieldKeyDown(e, job, "revenue")}
-                                      placeholder="0.00"
-                                      title={isJobFromCrm ? `Synced with ${crmDisplayName}: Changes to data will be overwritten by CRM data at the next sync.` : undefined}
-                                      style={{
-                                        width: "100%",
-                                        padding: "4px 6px",
-                                        borderRadius: "5px",
-                                        border: isDirty && draftEdits[jobKey]?.revenue !== undefined ? "1px solid #f59e0b" : "1px solid transparent",
-                                        background: "transparent",
-                                        fontSize: "13px",
-                                        fontWeight: "600",
-                                        color: "#0f172a",
-                                        outline: "none",
-                                        boxSizing: "border-box"
-                                      }}
-                                      onFocus={(e) => {
-                                        e.target.style.background = "#ffffff";
-                                        e.target.style.borderColor = "#3b82f6";
-                                      }}
-                                      onBlur={(e) => {
-                                        e.target.style.background = "transparent";
-                                        e.target.style.borderColor = isDirty && draftEdits[jobKey]?.revenue !== undefined ? "#f59e0b" : "transparent";
-                                        if (draftEdits[jobKey]?.revenue !== undefined) {
-                                          const fmt = formatCurrency(e.target.value);
-                                          if (fmt && fmt !== draftEdits[jobKey].revenue) {
-                                            handleDraftFieldChange(job, "revenue", fmt);
-                                          }
-                                        }
-                                      }}
-                                    />
-                                  </div>
+                                  {(() => {
+                                    const isVarSeries = Boolean(job.isVariableRetainerSeries);
+                                    const extLinks = job.externalSheetLinks || parentRow.externalSheetLinks || null;
+                                    const revExtLink = !isVarSeries ? (extLinks?.revenue || null) : null;
+                                    const revExtLinked = Boolean(revExtLink?.spreadsheetId);
+                                    const dcExtLinked = !isVarSeries && Boolean(extLinks?.directCosts?.spreadsheetId);
+                                    const hasSplit = String(unevenSplitVal || "").trim().toLowerCase().startsWith("[split]");
+                                    const canShowSync = Boolean(!isVarSeries && externalSheetLinkingEnabled && !auth?.user?.isReadOnly && !isJobFromCrm && !job.isJobCosting && !hasSplit);
+                                    const showRevSync = canShowSync && (Boolean(externalLinkToggleByKey[jobKey]) || revExtLinked || dcExtLinked);
+                                    const revTitle = revExtLinked
+                                      ? "Synced with Google Sheet — click the sync icon to edit or remove"
+                                      : (isJobFromCrm ? `Synced with ${crmDisplayName}: Changes to data will be overwritten by CRM data at the next sync.` : undefined);
+                                    return (
+                                      <div style={{ position: "relative", display: "flex", alignItems: "center", gap: "4px" }}>
+                                        <input
+                                          type="text"
+                                          value={revVal}
+                                          onChange={(e) => {
+                                            if (revExtLinked) return;
+                                            handleDraftFieldChange(job, "revenue", e.target.value);
+                                          }}
+                                          onKeyDown={(e) => {
+                                            if (!revExtLinked) handleFieldKeyDown(e, job, "revenue");
+                                          }}
+                                          disabled={revExtLinked}
+                                          readOnly={revExtLinked}
+                                          placeholder="0.00"
+                                          title={revTitle}
+                                          style={{
+                                            flex: 1,
+                                            width: "100%",
+                                            padding: "4px 6px",
+                                            borderRadius: "5px",
+                                            border: isDirty && draftEdits[jobKey]?.revenue !== undefined ? "1px solid #f59e0b" : "1px solid transparent",
+                                            background: revExtLinked ? "#f8fafc" : "transparent",
+                                            fontSize: "13px",
+                                            fontWeight: "600",
+                                            color: revExtLinked ? "#64748b" : "#0f172a",
+                                            cursor: revExtLinked ? "not-allowed" : "text",
+                                            outline: "none",
+                                            boxSizing: "border-box"
+                                          }}
+                                          onFocus={(e) => {
+                                            if (revExtLinked) return;
+                                            e.target.style.background = "#ffffff";
+                                            e.target.style.borderColor = "#3b82f6";
+                                          }}
+                                          onBlur={(e) => {
+                                            if (revExtLinked) return;
+                                            e.target.style.background = "transparent";
+                                            e.target.style.borderColor = isDirty && draftEdits[jobKey]?.revenue !== undefined ? "#f59e0b" : "transparent";
+                                            if (draftEdits[jobKey]?.revenue !== undefined) {
+                                              const fmt = formatCurrency(e.target.value);
+                                              if (fmt && fmt !== draftEdits[jobKey].revenue) {
+                                                handleDraftFieldChange(job, "revenue", fmt);
+                                              }
+                                            }
+                                          }}
+                                        />
+                                        {showRevSync && (
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setExtLinkModalTarget({
+                                                jobUuid: job.jobUuid || parentRow.jobUuid || null,
+                                                tabName,
+                                                rowNum: parentRow.rowNum || job.rowNum,
+                                                jobLabel: `${clientVal || job.client || ""} — ${jobNameVal || job.jobName || ""}`,
+                                                fieldType: "revenue",
+                                                currentLink: revExtLink,
+                                              });
+                                            }}
+                                            style={{ padding: 0, border: "none", background: "transparent", cursor: "pointer", display: "inline-flex" }}
+                                            title={
+                                              revExtLinked
+                                                ? (revExtLink.lastStatus === "error"
+                                                  ? `Google Sheet sync failed (${revExtLink.sheetName}!${revExtLink.cellRef}): ${revExtLink.lastError}`
+                                                  : `Synced with Google Sheet (${revExtLink.sheetName}!${revExtLink.cellRef}) — click to edit or remove`)
+                                                : "Link revenue to external Google Sheet"
+                                            }
+                                          >
+                                            <ExternalSheetSyncIcon
+                                              size={12}
+                                              status={revExtLinked ? (revExtLink.lastStatus === "error" ? "error" : "ok") : "unlinked"}
+                                            />
+                                          </button>
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
                                   {isConfirmed && metrics.rechargedExpenses > 0 && (
                                     <div style={{ fontSize: "10.5px", fontWeight: "600", color: "#0369a1", marginTop: "2px", paddingLeft: "4px" }}>
                                       + {formatCurrency(metrics.rechargedExpenses)} recharged
@@ -5543,39 +5605,96 @@ export default function JobsView({
 
                                 {/* Direct Costs */}
                                 <td style={{ padding: "9px 10px", verticalAlign: "middle" }}>
-                                  <input
-                                    type="text"
-                                    value={directCostsVal}
-                                    onChange={(e) => handleDraftFieldChange(job, "directCosts", e.target.value)}
-                                    onKeyDown={(e) => handleFieldKeyDown(e, job, "directCosts")}
-                                    placeholder="0.00"
-                                    title={isJobFromCrm ? `Synced with ${crmDisplayName}: Changes to data will be overwritten by CRM data at the next sync.` : undefined}
-                                    style={{
-                                      width: "100%",
-                                      padding: "4px 6px",
-                                      borderRadius: "5px",
-                                      border: isDirty && draftEdits[jobKey]?.directCosts !== undefined ? "1px solid #f59e0b" : "1px solid transparent",
-                                      background: "transparent",
-                                      fontSize: "13px",
-                                      color: "#475569",
-                                      outline: "none",
-                                      boxSizing: "border-box"
-                                    }}
-                                    onFocus={(e) => {
-                                      e.target.style.background = "#ffffff";
-                                      e.target.style.borderColor = "#3b82f6";
-                                    }}
-                                    onBlur={(e) => {
-                                      e.target.style.background = "transparent";
-                                      e.target.style.borderColor = isDirty && draftEdits[jobKey]?.directCosts !== undefined ? "#f59e0b" : "transparent";
-                                      if (draftEdits[jobKey]?.directCosts !== undefined) {
-                                        const fmt = formatCurrency(e.target.value);
-                                        if (fmt && fmt !== draftEdits[jobKey].directCosts) {
-                                          handleDraftFieldChange(job, "directCosts", fmt);
-                                        }
-                                      }
-                                    }}
-                                  />
+                                  {(() => {
+                                    const isVarSeries = Boolean(job.isVariableRetainerSeries);
+                                    const extLinks = job.externalSheetLinks || parentRow.externalSheetLinks || null;
+                                    const dcExtLink = !isVarSeries ? (extLinks?.directCosts || null) : null;
+                                    const dcExtLinked = Boolean(dcExtLink?.spreadsheetId);
+                                    const revExtLinked = !isVarSeries && Boolean(extLinks?.revenue?.spreadsheetId);
+                                    const hasSplit = String(unevenSplitVal || "").trim().toLowerCase().startsWith("[split]");
+                                    const canShowSync = Boolean(!isVarSeries && externalSheetLinkingEnabled && !auth?.user?.isReadOnly && !isJobFromCrm && !job.isJobCosting && !hasSplit);
+                                    const showDcSync = canShowSync && (Boolean(externalLinkToggleByKey[jobKey]) || revExtLinked || dcExtLinked);
+                                    const dcTitle = dcExtLinked
+                                      ? "Synced with Google Sheet — click the sync icon to edit or remove"
+                                      : (isJobFromCrm ? `Synced with ${crmDisplayName}: Changes to data will be overwritten by CRM data at the next sync.` : undefined);
+                                    return (
+                                      <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                                        <input
+                                          type="text"
+                                          value={directCostsVal}
+                                          onChange={(e) => {
+                                            if (dcExtLinked) return;
+                                            handleDraftFieldChange(job, "directCosts", e.target.value);
+                                          }}
+                                          onKeyDown={(e) => {
+                                            if (!dcExtLinked) handleFieldKeyDown(e, job, "directCosts");
+                                          }}
+                                          disabled={dcExtLinked}
+                                          readOnly={dcExtLinked}
+                                          placeholder="0.00"
+                                          title={dcTitle}
+                                          style={{
+                                            flex: 1,
+                                            width: "100%",
+                                            padding: "4px 6px",
+                                            borderRadius: "5px",
+                                            border: isDirty && draftEdits[jobKey]?.directCosts !== undefined ? "1px solid #f59e0b" : "1px solid transparent",
+                                            background: dcExtLinked ? "#f8fafc" : "transparent",
+                                            fontSize: "13px",
+                                            color: dcExtLinked ? "#64748b" : "#475569",
+                                            cursor: dcExtLinked ? "not-allowed" : "text",
+                                            outline: "none",
+                                            boxSizing: "border-box"
+                                          }}
+                                          onFocus={(e) => {
+                                            if (dcExtLinked) return;
+                                            e.target.style.background = "#ffffff";
+                                            e.target.style.borderColor = "#3b82f6";
+                                          }}
+                                          onBlur={(e) => {
+                                            if (dcExtLinked) return;
+                                            e.target.style.background = "transparent";
+                                            e.target.style.borderColor = isDirty && draftEdits[jobKey]?.directCosts !== undefined ? "#f59e0b" : "transparent";
+                                            if (draftEdits[jobKey]?.directCosts !== undefined) {
+                                              const fmt = formatCurrency(e.target.value);
+                                              if (fmt && fmt !== draftEdits[jobKey].directCosts) {
+                                                handleDraftFieldChange(job, "directCosts", fmt);
+                                              }
+                                            }
+                                          }}
+                                        />
+                                        {showDcSync && (
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setExtLinkModalTarget({
+                                                jobUuid: job.jobUuid || parentRow.jobUuid || null,
+                                                tabName,
+                                                rowNum: parentRow.rowNum || job.rowNum,
+                                                jobLabel: `${clientVal || job.client || ""} — ${jobNameVal || job.jobName || ""}`,
+                                                fieldType: "directCosts",
+                                                currentLink: dcExtLink,
+                                              });
+                                            }}
+                                            style={{ padding: 0, border: "none", background: "transparent", cursor: "pointer", display: "inline-flex" }}
+                                            title={
+                                              dcExtLinked
+                                                ? (dcExtLink.lastStatus === "error"
+                                                  ? `Google Sheet sync failed (${dcExtLink.sheetName}!${dcExtLink.cellRef}): ${dcExtLink.lastError}`
+                                                  : `Synced with Google Sheet (${dcExtLink.sheetName}!${dcExtLink.cellRef}) — click to edit or remove`)
+                                                : "Link direct costs to external Google Sheet"
+                                            }
+                                          >
+                                            <ExternalSheetSyncIcon
+                                              size={12}
+                                              status={dcExtLinked ? (dcExtLink.lastStatus === "error" ? "error" : "ok") : "unlinked"}
+                                            />
+                                          </button>
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
                                   {isConfirmed && metrics.directCosts > 0 && (
                                     metrics.costsLeftToReceive > 0 ? (
                                       <div style={{ marginTop: "3px" }}>
@@ -5856,28 +5975,113 @@ export default function JobsView({
                                               Base forecast: {job.revenue}/month revenue · {job.directCosts}/month direct costs
                                             </span>
                                           </div>
-                                          <button
-                                            type="button"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              setRetainersEditJob({
-                                                ...job,
-                                                rows: job.varSeriesMonths || [],
-                                              });
-                                            }}
-                                            style={{
-                                              padding: "5px 12px",
-                                              borderRadius: "6px",
-                                              border: "1px solid #0284c7",
-                                              background: "#f0f9ff",
-                                              color: "#0369a1",
-                                              fontSize: "12px",
-                                              fontWeight: "600",
-                                              cursor: "pointer"
-                                            }}
-                                          >
-                                            Manage base &amp; overrides
-                                          </button>
+                                          <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                                            {externalSheetLinkingEnabled && !job.isJobCosting && (() => {
+                                              const varLinkedUuids = (job.varSeriesMonths || [])
+                                                .filter((m) => Boolean(m.externalSheetLinks?.revenue?.spreadsheetId || m.externalSheetLinks?.directCosts?.spreadsheetId))
+                                                .map((m) => m.jobUuid)
+                                                .filter(Boolean);
+                                              const varHasAnyExtLink = varLinkedUuids.length > 0;
+                                              const varExtChecked = varHasAnyExtLink || Boolean(externalLinkToggleByKey[jobKey]);
+                                              const varExtDisabled = Boolean(auth?.user?.isReadOnly || isJobFromCrm || unlinkingExtKeys.has(jobKey));
+                                              const varExtTitle = isJobFromCrm
+                                                ? `External sheet linking is disabled for CRM-synced jobs (${crmDisplayName})`
+                                                : auth?.user?.isReadOnly
+                                                  ? "Read-only session"
+                                                  : "Show sync icons next to each month row to link external Google Sheet cells";
+                                              return (
+                                                <label
+                                                  title={varExtTitle}
+                                                  onClick={(e) => e.stopPropagation()}
+                                                  style={{
+                                                    display: "inline-flex",
+                                                    alignItems: "center",
+                                                    gap: "5px",
+                                                    fontSize: "11.5px",
+                                                    fontWeight: "600",
+                                                    color: varExtDisabled ? "#94a3b8" : "#334155",
+                                                    cursor: varExtDisabled ? "not-allowed" : "pointer",
+                                                    margin: 0,
+                                                  }}
+                                                >
+                                                  <input
+                                                    type="checkbox"
+                                                    checked={varExtChecked}
+                                                    disabled={varExtDisabled}
+                                                    onChange={async (e) => {
+                                                      const checked = e.target.checked;
+                                                      if (!checked && varHasAnyExtLink) {
+                                                        const ok = window.confirm("Remove external Google Sheet link(s) from all months in this variable retainer? The current numeric amounts will be kept.");
+                                                        if (!ok) return;
+                                                        setUnlinkingExtKeys((prev) => new Set(prev).add(jobKey));
+                                                        try {
+                                                          const resp = await fetch("/api/pma/external-sheet-link", {
+                                                            method: "POST",
+                                                            headers: { "Content-Type": "application/json" },
+                                                            body: JSON.stringify({
+                                                              action: "unlink",
+                                                              clientName: jobsClient?.clientName || "",
+                                                              clientSheetId: jobsClient?.clientSheetId || "",
+                                                              masterSheetId: jobsClient?.masterSheetId || "",
+                                                              jobUuid: varLinkedUuids[0] || job.jobUuid || parentRow.jobUuid || null,
+                                                              jobUuids: varLinkedUuids,
+                                                              tabName,
+                                                              rowNum: parentRow.rowNum || job.rowNum,
+                                                              jobLabel: `${parentRow.client || job.client || ""} — ${parentRow.jobName || job.jobName || ""}`,
+                                                              fieldType: "all",
+                                                            }),
+                                                          });
+                                                          const resData = await resp.json();
+                                                          if (!resp.ok || !resData?.success) {
+                                                            alert(resData?.error || "Failed to remove external sheet links.");
+                                                            return;
+                                                          }
+                                                          setExternalLinkToggleByKey((prev) => ({ ...prev, [jobKey]: false }));
+                                                          if (jobsClient?.masterSheetId) {
+                                                            outgoingsPullPendingRef.current = jobsClient.masterSheetId;
+                                                          }
+                                                          await loadJobsData(jobsClient, effectiveViewMode === "legacy" ? (jobsTab || "Confirmed") : "All", true);
+                                                        } catch (err) {
+                                                          alert(err?.message || "Failed to remove external sheet links.");
+                                                        } finally {
+                                                          setUnlinkingExtKeys((prev) => {
+                                                            const next = new Set(prev);
+                                                            next.delete(jobKey);
+                                                            return next;
+                                                          });
+                                                        }
+                                                        return;
+                                                      }
+                                                      setExternalLinkToggleByKey((prev) => ({ ...prev, [jobKey]: checked }));
+                                                    }}
+                                                  />
+                                                  Link to external sheet
+                                                </label>
+                                              );
+                                            })()}
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                setRetainersEditJob({
+                                                  ...job,
+                                                  rows: job.varSeriesMonths || [],
+                                                });
+                                              }}
+                                              style={{
+                                                padding: "5px 12px",
+                                                borderRadius: "6px",
+                                                border: "1px solid #0284c7",
+                                                background: "#f0f9ff",
+                                                color: "#0369a1",
+                                                fontSize: "12px",
+                                                fontWeight: "600",
+                                                cursor: "pointer"
+                                              }}
+                                            >
+                                              Manage base &amp; overrides
+                                            </button>
+                                          </div>
                                         </div>
 
                                         {/* Shared Job Details Strip */}
@@ -5942,6 +6146,20 @@ export default function JobsView({
                                                   : isOverridden
                                                     ? { background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a" }
                                                     : { background: "#f1f5f9", color: "#475569", border: "1px solid #e2e8f0" };
+                                                const mrRevLink = mr.externalSheetLinks?.revenue || null;
+                                                const mrDcLink = mr.externalSheetLinks?.directCosts || null;
+                                                const mrRevLinked = Boolean(mrRevLink?.spreadsheetId);
+                                                const mrDcLinked = Boolean(mrDcLink?.spreadsheetId);
+                                                const varSeriesAnyLinked = (job.varSeriesMonths || []).some((m) =>
+                                                  Boolean(m.externalSheetLinks?.revenue?.spreadsheetId || m.externalSheetLinks?.directCosts?.spreadsheetId)
+                                                );
+                                                const showMrSync = Boolean(
+                                                  externalSheetLinkingEnabled &&
+                                                  !job.isJobCosting &&
+                                                  !auth?.user?.isReadOnly &&
+                                                  !isJobFromCrm &&
+                                                  (Boolean(externalLinkToggleByKey[jobKey]) || varSeriesAnyLinked)
+                                                );
                                                 return (
                                                   <tr key={mr.rowNum || mIdx} style={{ borderBottom: "1px solid #f1f5f9" }}>
                                                     <td style={{ padding: "7px 8px", fontWeight: "600", color: "#1e293b", whiteSpace: "nowrap" }}>
@@ -5954,10 +6172,74 @@ export default function JobsView({
                                                       </span>
                                                     </td>
                                                     <td style={{ padding: "7px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: "600" }}>
-                                                      {formatCurrency(mr.revenue) || "£0.00"}
+                                                      <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", gap: "5px" }}>
+                                                        <span>{formatCurrency(mr.revenue) || "£0.00"}</span>
+                                                        {showMrSync && (
+                                                          <button
+                                                            type="button"
+                                                            onClick={(e) => {
+                                                              e.stopPropagation();
+                                                              setExtLinkModalTarget({
+                                                                jobUuid: mr.jobUuid || null,
+                                                                tabName,
+                                                                rowNum: mr.rowNum,
+                                                                jobLabel: `${parentRow.client || job.client || ""} — ${parentRow.jobName || job.jobName || ""} (${mLabel})`,
+                                                                fieldType: "revenue",
+                                                                currentLink: mrRevLink,
+                                                                jobKey,
+                                                              });
+                                                            }}
+                                                            style={{ background: "none", border: "none", padding: 0, cursor: "pointer", display: "inline-flex" }}
+                                                            title={
+                                                              mrRevLinked
+                                                                ? (mrRevLink.lastStatus === "error"
+                                                                  ? `External sheet sync error: ${mrRevLink.lastError || "Unable to read cell"}`
+                                                                  : `Synced with Google Sheet (${mrRevLink.sheetName}!${mrRevLink.cellRef})`)
+                                                                : "Link revenue to external Google Sheet"
+                                                            }
+                                                          >
+                                                            <ExternalSheetSyncIcon
+                                                              size={11}
+                                                              status={mrRevLinked ? (mrRevLink.lastStatus === "error" ? "error" : "ok") : "unlinked"}
+                                                            />
+                                                          </button>
+                                                        )}
+                                                      </div>
                                                     </td>
                                                     <td style={{ padding: "7px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#475569" }}>
-                                                      {formatCurrency(mr.directCosts) || "£0.00"}
+                                                      <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", gap: "5px" }}>
+                                                        <span>{formatCurrency(mr.directCosts) || "£0.00"}</span>
+                                                        {showMrSync && (
+                                                          <button
+                                                            type="button"
+                                                            onClick={(e) => {
+                                                              e.stopPropagation();
+                                                              setExtLinkModalTarget({
+                                                                jobUuid: mr.jobUuid || null,
+                                                                tabName,
+                                                                rowNum: mr.rowNum,
+                                                                jobLabel: `${parentRow.client || job.client || ""} — ${parentRow.jobName || job.jobName || ""} (${mLabel})`,
+                                                                fieldType: "directCosts",
+                                                                currentLink: mrDcLink,
+                                                                jobKey,
+                                                              });
+                                                            }}
+                                                            style={{ background: "none", border: "none", padding: 0, cursor: "pointer", display: "inline-flex" }}
+                                                            title={
+                                                              mrDcLinked
+                                                                ? (mrDcLink.lastStatus === "error"
+                                                                  ? `External sheet sync error: ${mrDcLink.lastError || "Unable to read cell"}`
+                                                                  : `Synced with Google Sheet (${mrDcLink.sheetName}!${mrDcLink.cellRef})`)
+                                                                : "Link direct costs to external Google Sheet"
+                                                            }
+                                                          >
+                                                            <ExternalSheetSyncIcon
+                                                              size={11}
+                                                              status={mrDcLinked ? (mrDcLink.lastStatus === "error" ? "error" : "ok") : "unlinked"}
+                                                            />
+                                                          </button>
+                                                        )}
+                                                      </div>
                                                     </td>
                                                     <td style={{ padding: "7px 8px" }}>
                                                       <div style={{ display: "flex", flexWrap: "wrap", gap: "4px" }}>
@@ -6327,56 +6609,156 @@ export default function JobsView({
                                               );
                                             })()}
 
-                                            {/* Uneven Revenue Split */}
-                                            {(splitEnabled || String(unevenSplitVal).toLowerCase().startsWith("[split]")) && (
-                                              <div style={{ gridColumn: "span 2", marginTop: "4px", padding: "8px 10px", background: "#f8fafc", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
-                                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                                                  <div>
-                                                    <div style={{ fontSize: "11px", fontWeight: "700", color: "#334155" }}>Revenue split</div>
-                                                    <div style={{ fontSize: "11px", color: "#64748b" }}>
-                                                      {isRetainer
-                                                        ? "Even monthly (Retainer)"
-                                                        : String(unevenSplitVal).toLowerCase().startsWith("[split]")
-                                                          ? "Custom uneven split active"
-                                                          : "Even monthly distribution"}
-                                                    </div>
-                                                  </div>
-                                                  {!isRetainer && (
-                                                    <button
-                                                      type="button"
-                                                      onClick={() => {
-                                                        const currentDraft = draftEdits[jobKey] || {};
-                                                        const mergedJobRow = {
-                                                          ...parentRow,
-                                                          ...currentDraft,
-                                                          startDate: currentDraft.startDate !== undefined ? currentDraft.startDate : parentRow.startDate,
-                                                          endDate: currentDraft.endDate !== undefined ? currentDraft.endDate : parentRow.endDate,
-                                                          revenue: currentDraft.revenue !== undefined ? currentDraft.revenue : parentRow.revenue,
-                                                          client: currentDraft.client !== undefined ? currentDraft.client : parentRow.client,
-                                                          jobName: currentDraft.jobName !== undefined ? currentDraft.jobName : parentRow.jobName,
-                                                          hasDraftDates: Boolean(currentDraft.startDate !== undefined || currentDraft.endDate !== undefined),
-                                                          hasDraftRevenue: Boolean(currentDraft.revenue !== undefined),
-                                                          jobKey
-                                                        };
-                                                        setJobsEditSplit({ jobRow: mergedJobRow, tabName });
-                                                      }}
+                                            {/* Link to external Google Sheet (Confirmed & Pipeline when enabled in client settings) */}
+                                            {externalSheetLinkingEnabled && !job.isJobCosting && (() => {
+                                              const extLinks = job.externalSheetLinks || parentRow.externalSheetLinks || null;
+                                              const hasAnyExtLink = Boolean(extLinks?.revenue?.spreadsheetId || extLinks?.directCosts?.spreadsheetId);
+                                              const hasSplit = String(unevenSplitVal || "").trim().toLowerCase().startsWith("[split]");
+                                              const extLinkDisabled = Boolean(auth?.user?.isReadOnly || isJobFromCrm || hasSplit || unlinkingExtKeys.has(jobKey));
+                                              const extChecked = hasAnyExtLink || Boolean(externalLinkToggleByKey[jobKey]);
+                                              const extDisableReason = isJobFromCrm
+                                                ? `External sheet linking is disabled for CRM-synced jobs (${crmDisplayName})`
+                                                : hasSplit
+                                                  ? "External sheet linking is disabled when uneven revenue split is active"
+                                                  : auth?.user?.isReadOnly
+                                                    ? "Read-only session"
+                                                    : "Show sync icons next to revenue and direct costs to link external Google Sheet cells";
+
+                                              return (
+                                                <div style={{ gridColumn: "span 2", marginTop: "4px", padding: "8px 10px", background: "#f8fafc", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
+                                                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                                    <label
+                                                      title={extDisableReason}
                                                       style={{
-                                                        padding: "4px 9px",
-                                                        borderRadius: "5px",
-                                                        border: "1px solid #cbd5e1",
-                                                        background: String(unevenSplitVal).toLowerCase().startsWith("[split]") ? "#0284c7" : "#ffffff",
-                                                        color: String(unevenSplitVal).toLowerCase().startsWith("[split]") ? "#ffffff" : "#0284c7",
+                                                        display: "inline-flex",
+                                                        alignItems: "center",
+                                                        gap: "6px",
                                                         fontSize: "11px",
-                                                        fontWeight: "600",
-                                                        cursor: "pointer"
+                                                        fontWeight: "700",
+                                                        color: extLinkDisabled ? "#94a3b8" : "#334155",
+                                                        cursor: extLinkDisabled ? "not-allowed" : "pointer",
+                                                        margin: 0,
                                                       }}
                                                     >
-                                                      Configure split
-                                                    </button>
-                                                  )}
+                                                      <input
+                                                        type="checkbox"
+                                                        checked={extChecked}
+                                                        disabled={extLinkDisabled}
+                                                        onChange={async (e) => {
+                                                          const checked = e.target.checked;
+                                                          if (!checked && hasAnyExtLink) {
+                                                            const ok = window.confirm("Remove external Google Sheet link(s) from this job? The current numeric amounts will be kept.");
+                                                            if (!ok) return;
+                                                            setUnlinkingExtKeys((prev) => new Set(prev).add(jobKey));
+                                                            try {
+                                                              const resp = await fetch("/api/pma/external-sheet-link", {
+                                                                method: "POST",
+                                                                headers: { "Content-Type": "application/json" },
+                                                                body: JSON.stringify({
+                                                                  action: "unlink",
+                                                                  clientName: jobsClient?.clientName || "",
+                                                                  clientSheetId: jobsClient?.clientSheetId || "",
+                                                                  masterSheetId: jobsClient?.masterSheetId || "",
+                                                                  jobUuid: job.jobUuid || parentRow.jobUuid || null,
+                                                                  tabName,
+                                                                  rowNum: parentRow.rowNum || job.rowNum,
+                                                                  jobLabel: `${parentRow.client || job.client || ""} — ${parentRow.jobName || job.jobName || ""}`,
+                                                                  fieldType: "all",
+                                                                }),
+                                                              });
+                                                              const resData = await resp.json();
+                                                              if (!resp.ok || !resData?.success) {
+                                                                alert(resData?.error || "Failed to remove external sheet links.");
+                                                                return;
+                                                              }
+                                                              setExternalLinkToggleByKey((prev) => ({ ...prev, [jobKey]: false }));
+                                                              if (jobsClient?.masterSheetId) {
+                                                                outgoingsPullPendingRef.current = jobsClient.masterSheetId;
+                                                              }
+                                                              await loadJobsData(jobsClient, effectiveViewMode === "legacy" ? (jobsTab || "Confirmed") : "All", true);
+                                                            } catch (err) {
+                                                              alert(err?.message || "Failed to remove external sheet links.");
+                                                            } finally {
+                                                              setUnlinkingExtKeys((prev) => {
+                                                                const next = new Set(prev);
+                                                                next.delete(jobKey);
+                                                                return next;
+                                                              });
+                                                            }
+                                                            return;
+                                                          }
+                                                          setExternalLinkToggleByKey((prev) => ({ ...prev, [jobKey]: checked }));
+                                                        }}
+                                                      />
+                                                      Link to external sheet
+                                                    </label>
+                                                    {hasAnyExtLink && (
+                                                      <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: "600" }}>
+                                                        Synced with Google Sheet
+                                                      </span>
+                                                    )}
+                                                  </div>
                                                 </div>
-                                              </div>
-                                            )}
+                                              );
+                                            })()}
+
+                                            {/* Uneven Revenue Split */}
+                                            {(splitEnabled || String(unevenSplitVal).toLowerCase().startsWith("[split]")) && (() => {
+                                              const extLinksForSplit = job.externalSheetLinks || parentRow.externalSheetLinks || null;
+                                              const hasAnyExtLinkForSplit = Boolean(extLinksForSplit?.revenue?.spreadsheetId || extLinksForSplit?.directCosts?.spreadsheetId);
+                                              return (
+                                                <div style={{ gridColumn: "span 2", marginTop: "4px", padding: "8px 10px", background: "#f8fafc", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
+                                                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                                                    <div>
+                                                      <div style={{ fontSize: "11px", fontWeight: "700", color: "#334155" }}>Revenue split</div>
+                                                      <div style={{ fontSize: "11px", color: "#64748b" }}>
+                                                        {isRetainer
+                                                          ? "Even monthly (Retainer)"
+                                                          : String(unevenSplitVal).toLowerCase().startsWith("[split]")
+                                                            ? "Custom uneven split active"
+                                                            : "Even monthly distribution"}
+                                                      </div>
+                                                    </div>
+                                                    {!isRetainer && (
+                                                      <button
+                                                        type="button"
+                                                        disabled={hasAnyExtLinkForSplit}
+                                                        title={hasAnyExtLinkForSplit ? "Remove external Google Sheet links before configuring an uneven split" : undefined}
+                                                        onClick={() => {
+                                                          if (hasAnyExtLinkForSplit) return;
+                                                          const currentDraft = draftEdits[jobKey] || {};
+                                                          const mergedJobRow = {
+                                                            ...parentRow,
+                                                            ...currentDraft,
+                                                            startDate: currentDraft.startDate !== undefined ? currentDraft.startDate : parentRow.startDate,
+                                                            endDate: currentDraft.endDate !== undefined ? currentDraft.endDate : parentRow.endDate,
+                                                            revenue: currentDraft.revenue !== undefined ? currentDraft.revenue : parentRow.revenue,
+                                                            client: currentDraft.client !== undefined ? currentDraft.client : parentRow.client,
+                                                            jobName: currentDraft.jobName !== undefined ? currentDraft.jobName : parentRow.jobName,
+                                                            hasDraftDates: Boolean(currentDraft.startDate !== undefined || currentDraft.endDate !== undefined),
+                                                            hasDraftRevenue: Boolean(currentDraft.revenue !== undefined),
+                                                            jobKey
+                                                          };
+                                                          setJobsEditSplit({ jobRow: mergedJobRow, tabName });
+                                                        }}
+                                                        style={{
+                                                          padding: "4px 9px",
+                                                          borderRadius: "5px",
+                                                          border: "1px solid #cbd5e1",
+                                                          background: hasAnyExtLinkForSplit ? "#f1f5f9" : (String(unevenSplitVal).toLowerCase().startsWith("[split]") ? "#0284c7" : "#ffffff"),
+                                                          color: hasAnyExtLinkForSplit ? "#94a3b8" : (String(unevenSplitVal).toLowerCase().startsWith("[split]") ? "#ffffff" : "#0284c7"),
+                                                          fontSize: "11px",
+                                                          fontWeight: "600",
+                                                          cursor: hasAnyExtLinkForSplit ? "not-allowed" : "pointer"
+                                                        }}
+                                                      >
+                                                        Configure split
+                                                      </button>
+                                                    )}
+                                                  </div>
+                                                </div>
+                                              );
+                                            })()}
                                           </div>
                                         </div>
 
@@ -7967,6 +8349,42 @@ export default function JobsView({
           onClose={() => setRetainersEditJob(null)}
           onRenamedInPlace={() => setRetainersEditJob(null)}
           onNeedsReload={() => {
+            if (jobsClient?.masterSheetId) {
+              outgoingsPullPendingRef.current = jobsClient.masterSheetId;
+            }
+            loadJobsData(jobsClient, effectiveViewMode === "legacy" ? (jobsTab || "Confirmed") : "All", true);
+          }}
+        />
+      )}
+      {extLinkModalTarget && jobsClient && (
+        <ExternalSheetLinkModal
+          isOpen={Boolean(extLinkModalTarget)}
+          onClose={() => setExtLinkModalTarget(null)}
+          clientName={jobsClient.clientName || ""}
+          clientSheetId={jobsClient.clientSheetId || ""}
+          masterSheetId={jobsClient.masterSheetId || ""}
+          jobUuid={extLinkModalTarget.jobUuid || null}
+          tabName={extLinkModalTarget.tabName || "Confirmed"}
+          rowNum={extLinkModalTarget.rowNum}
+          jobLabel={extLinkModalTarget.jobLabel || ""}
+          fieldType={extLinkModalTarget.fieldType || "revenue"}
+          currentLink={extLinkModalTarget.currentLink || null}
+          onSaved={(savedData) => {
+            if (savedData && !savedData.unlinked && savedData.fieldType && extLinkModalTarget.jobKey) {
+              setDraftEdits((prev) => {
+                const jobDraft = prev[extLinkModalTarget.jobKey];
+                if (!jobDraft || jobDraft[savedData.fieldType] === undefined) return prev;
+                const nextJobDraft = { ...jobDraft };
+                delete nextJobDraft[savedData.fieldType];
+                const next = { ...prev };
+                if (Object.keys(nextJobDraft).length === 0) {
+                  delete next[extLinkModalTarget.jobKey];
+                } else {
+                  next[extLinkModalTarget.jobKey] = nextJobDraft;
+                }
+                return next;
+              });
+            }
             if (jobsClient?.masterSheetId) {
               outgoingsPullPendingRef.current = jobsClient.masterSheetId;
             }

@@ -28,7 +28,7 @@ import {
   checkUninvoicedRevenue_, checkDeletedInvoices_, checkJobStructureErrors_,
   checkDeletedExpenses_, checkUnreceivedExpenses_, checkAutoLogErrors_, checkAutoLogInfiniteLoops_,
   checkStaleUnreconGapExpenses_, checkRetroactiveOutgoingsChanges_, checkQuarantinedPLCategories_,
-  checkPartPaidBalances_, checkSalaryForecastInActualMonth_, isAutoLogTimestampNewer_
+  checkPartPaidBalances_, checkSalaryForecastInActualMonth_, checkExternalSheetSyncErrors_, isAutoLogTimestampNewer_
 } from "./proactiveChecks.js";
 import {
   checkAllGASLocks, setCRMMode, getToleranceValues,
@@ -4530,7 +4530,8 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 checkRetroactiveOutgoingsChanges_(client.clientName, client.masterSheetId, sharedData),
                 checkQuarantinedPLCategories_(client.clientName, client.masterSheetId, sharedData, sheets),
                 hasInvoice ? checkPartPaidBalances_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets) : Promise.resolve([]),
-                checkSalaryForecastInActualMonth_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets)
+                checkSalaryForecastInActualMonth_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets),
+                checkExternalSheetSyncErrors_(sbCtx?.clientId || null, client.clientName, client.clientSheetId, client.masterSheetId)
               ];
 
               const proResults = await Promise.all(proChecks);
@@ -4579,7 +4580,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
               "deleted_invoice", "job_structure_error", "deleted_expense", "unreceived_expenses",
               "stale_unrecon_gap", "retroactive_outgoings_update",
               "unmapped_pl_category", "part_paid_balance",
-              "salary_forecast_in_actual_month"
+              "salary_forecast_in_actual_month", "external_sheet_sync_error"
             ];
 
             const groupedProactive = {};

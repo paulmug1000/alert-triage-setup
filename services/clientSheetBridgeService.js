@@ -71,6 +71,10 @@ const READ_CHECK_THROTTLE_MS = 15000;
 const RECENT_LOG_LIMIT = 15;
 const TEXT_ONLY_SLOT_COLS = new Set([42, 49, 56, 81, 88, 95]); // AQ, AX, BE, CD, CK, CR
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const STRUCT_OPS_BASELINE_KEY = "__pending_structural_ops";
+const EXECUTED_STRUCT_IDS_BASELINE_KEY = "__executed_struct_op_ids";
+const EXECUTED_STRUCT_IDS_LIMIT = 200;
+const _clientNameByBridgeKey = new Map();
 let _baselinesTableCache = { checkedAt: 0, ready: null };
 const _clearedLegacyBaselineClients = new Set();
 
@@ -1357,7 +1361,7 @@ export async function loadBaselineRecord_(supabase, ctx, retryOpts = {}) {
   const tabsOut = createSafeMap_();
   if (ng.tabs && typeof ng.tabs === "object") {
     for (const [k, v] of Object.entries(ng.tabs)) {
-      if (PROTOTYPE_KEYS.has(k) || !v || typeof v !== "object") continue;
+      if (PROTOTYPE_KEYS.has(k) || k.startsWith("__") || !v || typeof v !== "object") continue;
       tabsOut[k] = {
         values: Array.isArray(v.values) ? v.values : [],
         notes: cloneSafeNotes_(v.notes),
@@ -1365,24 +1369,38 @@ export async function loadBaselineRecord_(supabase, ctx, retryOpts = {}) {
       };
     }
   }
+  const pendingStructuralOps = Array.isArray(ng.tabs?.[STRUCT_OPS_BASELINE_KEY])
+    ? ng.tabs[STRUCT_OPS_BASELINE_KEY]
+    : [];
+  const executedStructOpIds = Array.isArray(ng.tabs?.[EXECUTED_STRUCT_IDS_BASELINE_KEY])
+    ? ng.tabs[EXECUTED_STRUCT_IDS_BASELINE_KEY]
+    : [];
   return {
     driveVersion: String(ng.driveVersion || ""),
     updatedAt: ng.updatedAt || updatedAt || null,
     noteBoundsVersion: topNoteBoundsVer,
     tabs: tabsOut,
+    pendingStructuralOps,
+    executedStructOpIds,
   };
 }
 
 export async function saveBaselineRecord_(
   supabase,
   ctx,
-  { driveVersion = "", tabs = {}, noteBoundsVersion = CURRENT_NOTE_BOUNDS_VERSION },
+  {
+    driveVersion = "",
+    tabs = {},
+    noteBoundsVersion = CURRENT_NOTE_BOUNDS_VERSION,
+    pendingStructuralOps = undefined,
+    executedStructOpIds = undefined,
+  },
   retryOpts = {}
 ) {
   if (!supabase || !ctx?.clientName) return;
   const compactedTabs = createSafeMap_();
   for (const [tName, tObj] of Object.entries(tabs || {})) {
-    if (PROTOTYPE_KEYS.has(tName) || !tObj) continue;
+    if (PROTOTYPE_KEYS.has(tName) || tName.startsWith("__") || !tObj) continue;
     const compacted = compactBaselineTab_(tObj.values || [], tObj.notes || {});
     compacted.noteBoundsVersion = Number(tObj.noteBoundsVersion || noteBoundsVersion || CURRENT_NOTE_BOUNDS_VERSION);
     compactedTabs[tName] = compacted;
@@ -1393,6 +1411,30 @@ export async function saveBaselineRecord_(
   const cleanBoundsVer = Number(noteBoundsVersion || CURRENT_NOTE_BOUNDS_VERSION);
 
   if (ctx.clientId && (await isSheetBridgeBaselinesTableReady_(supabase, retryOpts))) {
+    let finalPendingOps = pendingStructuralOps;
+    let finalExecutedIds = executedStructOpIds;
+    if (finalPendingOps === undefined || finalExecutedIds === undefined) {
+      const { data: existingRow } = await supabase
+        .from("pulse_sheet_bridge_baselines")
+        .select("tabs")
+        .eq("client_id", ctx.clientId)
+        .maybeSingle()
+        .catch(() => ({ data: null }));
+      const existingTabs = existingRow?.tabs && typeof existingRow.tabs === "object" ? existingRow.tabs : {};
+      if (finalPendingOps === undefined && Array.isArray(existingTabs[STRUCT_OPS_BASELINE_KEY])) {
+        finalPendingOps = existingTabs[STRUCT_OPS_BASELINE_KEY];
+      }
+      if (finalExecutedIds === undefined && Array.isArray(existingTabs[EXECUTED_STRUCT_IDS_BASELINE_KEY])) {
+        finalExecutedIds = existingTabs[EXECUTED_STRUCT_IDS_BASELINE_KEY];
+      }
+    }
+    if (Array.isArray(finalPendingOps) && finalPendingOps.length > 0) {
+      compactedTabs[STRUCT_OPS_BASELINE_KEY] = finalPendingOps.slice(-STRUCT_OPS_MAX_QUEUE);
+    }
+    if (Array.isArray(finalExecutedIds) && finalExecutedIds.length > 0) {
+      compactedTabs[EXECUTED_STRUCT_IDS_BASELINE_KEY] = finalExecutedIds.slice(-EXECUTED_STRUCT_IDS_LIMIT);
+    }
+
     const { error: dedErr } = await withSupabaseBaselineRetry_(
       () =>
         supabase
@@ -1826,15 +1868,83 @@ export async function seedSheetBridgeBaselineFromSheetSeed(ctx, gridsByTab = {})
   }
 }
 
+async function mutateDurableStructuralOpsInBaseline_(clientName, mutatorFn) {
+  const cleanName = String(clientName || "").trim();
+  if (!cleanName || typeof mutatorFn !== "function") return null;
+  const supabase = getSupabaseAdmin();
+  if (!supabase) return null;
+  try {
+    const ctx = await resolveSupabaseSheetContext({ clientName: cleanName }).catch(() => null);
+    if (!ctx?.clientId) return null;
+    if (!(await isSheetBridgeBaselinesTableReady_(supabase))) return null;
+
+    const { data: curRow, error: readErr } = await supabase
+      .from("pulse_sheet_bridge_baselines")
+      .select("drive_version, note_bounds_version, tabs")
+      .eq("client_id", ctx.clientId)
+      .maybeSingle();
+    if (readErr && !isMissingRelationErr_(readErr)) {
+      console.warn(`[clientSheetBridge] Durable struct ops read warning (${cleanName}):`, readErr.message);
+      return null;
+    }
+
+    const curTabs = curRow?.tabs && typeof curRow.tabs === "object" ? { ...curRow.tabs } : {};
+    const curPending = Array.isArray(curTabs[STRUCT_OPS_BASELINE_KEY]) ? curTabs[STRUCT_OPS_BASELINE_KEY] : [];
+    const curExecuted = Array.isArray(curTabs[EXECUTED_STRUCT_IDS_BASELINE_KEY])
+      ? curTabs[EXECUTED_STRUCT_IDS_BASELINE_KEY]
+      : [];
+
+    const mutated = await mutatorFn({ pendingOps: curPending, executedIds: curExecuted });
+    if (!mutated) return null;
+
+    const nextPending = Array.isArray(mutated.pendingOps)
+      ? mutated.pendingOps.slice(-STRUCT_OPS_MAX_QUEUE)
+      : curPending;
+    const nextExecuted = Array.isArray(mutated.executedIds)
+      ? mutated.executedIds.slice(-EXECUTED_STRUCT_IDS_LIMIT)
+      : curExecuted;
+
+    if (nextPending.length > 0) curTabs[STRUCT_OPS_BASELINE_KEY] = nextPending;
+    else delete curTabs[STRUCT_OPS_BASELINE_KEY];
+
+    if (nextExecuted.length > 0) curTabs[EXECUTED_STRUCT_IDS_BASELINE_KEY] = nextExecuted;
+    else delete curTabs[EXECUTED_STRUCT_IDS_BASELINE_KEY];
+
+    const { error: upErr } = await supabase
+      .from("pulse_sheet_bridge_baselines")
+      .upsert(
+        {
+          client_id: ctx.clientId,
+          client_name: ctx.clientName,
+          drive_version: String(curRow?.drive_version || ""),
+          note_bounds_version: Number(curRow?.note_bounds_version || CURRENT_NOTE_BOUNDS_VERSION),
+          tabs: curTabs,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "client_id" }
+      );
+    if (upErr) {
+      console.warn(`[clientSheetBridge] Durable struct ops write warning (${cleanName}):`, upErr.message);
+      return null;
+    }
+    return { pendingOps: nextPending, executedIds: nextExecuted };
+  } catch (err) {
+    console.warn(`[clientSheetBridge] Durable struct ops sync warning (${cleanName}):`, err?.message || err);
+    return null;
+  }
+}
+
 /**
  * Records structural row/group batchUpdate requests executed on virtual client tabs
- * in process memory + Redis so cross-instance bridge flushes can replay them reliably.
+ * in process memory, Redis, and durable Supabase baseline storage so cross-instance
+ * bridge flushes replay them reliably and never double-apply.
  */
 export async function recordBridgeStructuralRequests(clientName, requests = [], metaBySheetId = new Map()) {
   const key = normalizeKey_(clientName);
   if (!key || _suppressOutboundByClient.has(key) || !Array.isArray(requests) || requests.length === 0) {
     return;
   }
+  _clientNameByBridgeKey.set(key, String(clientName || "").trim());
   const structuralOps = [];
   for (const req of requests) {
     if (!req || typeof req !== "object") continue;
@@ -1882,10 +1992,20 @@ export async function recordBridgeStructuralRequests(clientName, requests = [], 
         for (const op of memOps) op.persistedToRedis = true;
       } catch { }
     }
+    await mutateDurableStructuralOpsInBaseline_(clientName, ({ pendingOps, executedIds }) => {
+      const execSet = new Set(executedIds || []);
+      const seenDbIds = new Set((pendingOps || []).map((op) => op?.opId).filter(Boolean));
+      const toAdd = structuralOps.filter((op) => op?.opId && !seenDbIds.has(op.opId) && !execSet.has(op.opId));
+      if (toAdd.length === 0) return null;
+      return {
+        pendingOps: [...(pendingOps || []), ...toAdd],
+        executedIds,
+      };
+    });
   }
 }
 
-export async function loadPendingStructuralOps_(key) {
+export async function loadPendingStructuralOps_(key, { clientName = null, baseline = null } = {}) {
   let mem = _pendingStructuralOpsByClient.get(key) || [];
   let redisOps = [];
   let redisReadOk = false;
@@ -1905,11 +2025,34 @@ export async function loadPendingStructuralOps_(key) {
     if (mem.length > 0) _pendingStructuralOpsByClient.set(key, mem);
     else _pendingStructuralOpsByClient.delete(key);
   }
+
+  let dbOps = [];
+  let executedIds = [];
+  if (baseline && (Array.isArray(baseline.pendingStructuralOps) || Array.isArray(baseline.executedStructOpIds))) {
+    dbOps = Array.isArray(baseline.pendingStructuralOps) ? baseline.pendingStructuralOps : [];
+    executedIds = Array.isArray(baseline.executedStructOpIds) ? baseline.executedStructOpIds : [];
+  } else {
+    const resolvedName = clientName || _clientNameByBridgeKey.get(key) || null;
+    if (resolvedName) {
+      const supabase = getSupabaseAdmin();
+      const ctx = supabase ? await resolveSupabaseSheetContext({ clientName: resolvedName }).catch(() => null) : null;
+      if (ctx) {
+        const loaded = await loadBaselineRecord_(supabase, ctx).catch(() => null);
+        if (loaded) {
+          dbOps = loaded.pendingStructuralOps || [];
+          executedIds = loaded.executedStructOpIds || [];
+        }
+      }
+    }
+  }
+
+  const executedSet = new Set(executedIds.filter(Boolean));
   const seen = new Set();
   const combined = [];
-  for (const op of [...redisOps, ...mem]) {
+  for (const op of [...dbOps, ...redisOps, ...mem]) {
     if (!op || !op.req) continue;
     if (op.opId) {
+      if (executedSet.has(op.opId)) continue;
       if (seen.has(op.opId)) continue;
       seen.add(op.opId);
     }
@@ -1918,11 +2061,21 @@ export async function loadPendingStructuralOps_(key) {
   return combined.slice(-STRUCT_OPS_MAX_QUEUE);
 }
 
-export async function clearPendingStructuralOpsById_(key, idsToRemove = null) {
+export async function clearPendingStructuralOpsById_(key, idsToRemove = null, { clientName = null } = {}) {
+  const resolvedName = clientName || _clientNameByBridgeKey.get(key) || null;
   if (!idsToRemove) {
     _pendingStructuralOpsByClient.delete(key);
     if (redisClient?.isOpen) {
       await redisClient.del(`${STRUCT_OPS_REDIS_PREFIX}${key}`).catch(() => { });
+    }
+    if (resolvedName) {
+      await mutateDurableStructuralOpsInBaseline_(resolvedName, ({ pendingOps, executedIds }) => {
+        const nextExec = [...(executedIds || [])];
+        for (const op of pendingOps || []) {
+          if (op?.opId && !nextExec.includes(op.opId)) nextExec.push(op.opId);
+        }
+        return { pendingOps: [], executedIds: nextExec };
+      });
     }
     return;
   }
@@ -1947,6 +2100,23 @@ export async function clearPendingStructuralOpsById_(key, idsToRemove = null) {
         }
       }
     } catch { }
+  }
+
+  if (resolvedName) {
+    await mutateDurableStructuralOpsInBaseline_(resolvedName, ({ pendingOps, executedIds }) => {
+      const nextExec = [...(executedIds || [])];
+      const execSet = new Set(nextExec);
+      for (const id of removeSet) {
+        if (id && !execSet.has(id)) {
+          nextExec.push(id);
+          execSet.add(id);
+        }
+      }
+      return {
+        pendingOps: filterFn(pendingOps),
+        executedIds: nextExec,
+      };
+    });
   }
 }
 
@@ -2433,6 +2603,84 @@ export function applyCoreRowShiftOpsToTabBaseline_(baseTab, opsForTab = []) {
   };
 }
 
+export function detectOutboundRowShiftHazard_(
+  tabName,
+  {
+    outboundCellChanges = [],
+    formulaCellsProtectedCount = 0,
+    supaValues = [],
+    sheetValues = [],
+    executedPreDiffCoreCount = 0,
+  } = {}
+) {
+  if (tabName !== "Confirmed" && tabName !== "Pipeline") {
+    return {
+      tripped: false,
+      reason: "",
+      dominantOffset: null,
+      shiftedMatchCount: 0,
+      affectedRowCount: 0,
+      formulaCellsProtectedCount: Number(formulaCellsProtectedCount || 0),
+    };
+  }
+  const affectedRows = new Set();
+  let clientOrJobOverwrites = 0;
+  for (const ch of outboundCellChanges || []) {
+    if (!ch || !Number.isInteger(ch.row0) || ch.row0 < 1) continue;
+    affectedRows.add(ch.row0);
+    if (ch.col0 === 0 || ch.col0 === 1) clientOrJobOverwrites++;
+  }
+
+  const normPair = (row) => {
+    if (!Array.isArray(row)) return "";
+    const c = String(row[0] ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+    const j = String(row[1] ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+    if (!c && !j) return "";
+    return `${c}|${j}`;
+  };
+
+  const offsetCounts = new Map();
+  for (const r0 of affectedRows) {
+    const supaKey = normPair(supaValues?.[r0]);
+    if (!supaKey) continue;
+    const sheetSameKey = normPair(sheetValues?.[r0]);
+    if (sheetSameKey === supaKey) continue;
+    for (const d of [-5, -4, -3, -2, -1, 1, 2, 3, 4, 5]) {
+      const targetR0 = r0 + d;
+      if (targetR0 < 1) continue;
+      if (normPair(sheetValues?.[targetR0]) === supaKey) {
+        offsetCounts.set(d, (offsetCounts.get(d) || 0) + 1);
+      }
+    }
+  }
+
+  let dominantOffset = null;
+  let shiftedMatchCount = 0;
+  for (const [d, cnt] of offsetCounts.entries()) {
+    if (cnt > shiftedMatchCount) {
+      shiftedMatchCount = cnt;
+      dominantOffset = d;
+    }
+  }
+
+  const protCount = Number(formulaCellsProtectedCount || 0);
+  const tripA = affectedRows.size >= 5 && protCount >= 2 && shiftedMatchCount >= 3;
+  const tripB = executedPreDiffCoreCount === 0 && clientOrJobOverwrites >= 8 && shiftedMatchCount >= 5;
+  const tripped = tripA || tripB;
+  const reason = tripped
+    ? `Row-shift circuit breaker tripped on ${tabName}: ${affectedRows.size} affected row(s), ${protCount} protected formula cell(s), ${shiftedMatchCount} row(s) shifted by offset ${dominantOffset > 0 ? `+${dominantOffset}` : dominantOffset} (preDiffShifts=${executedPreDiffCoreCount}).`
+    : "";
+
+  return {
+    tripped,
+    reason,
+    dominantOffset,
+    shiftedMatchCount,
+    affectedRowCount: affectedRows.size,
+    formulaCellsProtectedCount: protCount,
+  };
+}
+
 /**
  * Main bidirectional synchronization routine for a single client.
  * - `direction`: `"inbound_check"` | `"inbound"` | `"outbound"` | `"both"`
@@ -2555,7 +2803,8 @@ export async function checkAndSyncClientSheetBridge(
         } catch { }
       }
 
-      const queuedStructOps = await loadPendingStructuralOps_(key);
+      _clientNameByBridgeKey.set(key, ctx.clientName);
+      const queuedStructOps = await loadPendingStructuralOps_(key, { clientName: ctx.clientName, baseline });
       const isCoreRowShift_ = (req) =>
         Boolean(
           req?.moveDimension?.source?.dimension === "ROWS" ||
@@ -2663,7 +2912,7 @@ export async function checkAndSyncClientSheetBridge(
             })
           );
           if (executedPreDiffIds.size > 0) {
-            await clearPendingStructuralOpsById_(key, executedPreDiffIds);
+            await clearPendingStructuralOpsById_(key, executedPreDiffIds, { clientName: ctx.clientName });
           }
           for (const [tName, tOps] of Object.entries(opsByTabForBaseline)) {
             if (PROTOTYPE_KEYS.has(tName)) continue;
@@ -2923,6 +3172,18 @@ export async function checkAndSyncClientSheetBridge(
       const hasOutboundWork = outboundValueRanges.length > 0 || outboundNoteRequests.length > 0 || effectiveStructuralCount > 0;
 
       if (wantsOutbound && effectiveMode === "live" && hasOutboundWork) {
+        for (const mr of mergeResults) {
+          const hazard = detectOutboundRowShiftHazard_(mr.tabName, {
+            outboundCellChanges: mr.merge.outboundCellChanges,
+            formulaCellsProtectedCount: mr.merge.formulaCellsProtectedCount,
+            supaValues: mr.supaRec?.values_grid || [],
+            sheetValues: mr.sheetTab?.values || [],
+            executedPreDiffCoreCount,
+          });
+          if (hazard.tripped) {
+            throw new Error(hazard.reason);
+          }
+        }
         const resolveRealGid_ = async (tabName) => {
           const cached = sheetBundle?.sheetPropsByTitle?.[tabName]?.sheetId;
           if (cached !== null && cached !== undefined) return cached;
@@ -3056,7 +3317,7 @@ export async function checkAndSyncClientSheetBridge(
             );
           } finally {
             if (executedCosIds.size > 0) {
-              await clearPendingStructuralOpsById_(key, executedCosIds);
+              await clearPendingStructuralOpsById_(key, executedCosIds, { clientName: ctx.clientName });
             }
           }
         }
@@ -3653,7 +3914,7 @@ export async function pushSupabaseClientToSheet(clientName) {
       );
     }
 
-    await clearPendingStructuralOpsById_(key, null);
+    await clearPendingStructuralOpsById_(key, null, { clientName: ctx.clientName });
 
     const finalDriveMeta = await fetchDriveVersionMeta_(rawDrive, ctx.clientSheetId).catch(() => ({
       version: "",

@@ -3229,6 +3229,22 @@ export default function ClientSettingsView({
                         />
                         {renderCellRef("KeyInfo!B19")}
                       </div>
+
+                      <div>
+                        <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "block", marginBottom: "4px" }}>
+                          Revenue / direct costs external sheet linking
+                        </label>
+                        <select
+                          value={settings.main?.externalSheetLinking || "No"}
+                          onChange={(e) => updateSettingsField(prev => ({ ...prev, main: { ...prev.main, externalSheetLinking: e.target.value } }))}
+                          style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
+                        >
+                          {YES_NO_OPTIONS.map(opt => (
+                            <option key={opt} value={opt}>{opt}</option>
+                          ))}
+                        </select>
+                        {renderCellRef("KeyInfo!I3")}
+                      </div>
                     </div>
                   </div>
 

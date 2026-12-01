@@ -2934,7 +2934,9 @@ function rollVariableRetainerRunways_(confirmedTab, targetDay, defaultDays, logs
   const colStart = getIdx("Start date");
   const colEnd = getIdx("End date");
   const colRevenue = getIdx("Revenue (Proj total / Ongoing pm) - excl VAT");
-  const colDirectCost = getIdx("Direct costs - excl VAT");
+  let colDirectCost = getIdx("Direct costs (Proj total / Ongoing pm) - excl VAT");
+  if (colDirectCost === -1) colDirectCost = getIdx("Direct costs - excl VAT");
+  if (colDirectCost === -1 && headers.length > 33) colDirectCost = 33;
   const colInv1Amt = getIdx("Project invoice 1 / monthly retainer (excl VAT)");
   const colInv1SendDate = getIdx("Inv 1 SEND date");
   const colInv1Days = getIdx("Inv 1 days to pay");
@@ -3015,7 +3017,8 @@ function rollVariableRetainerRunways_(confirmedTab, targetDay, defaultDays, logs
   const now = new Date(nowDate);
   const currentYm = now.getFullYear() * 12 + now.getMonth();
   const maxRunwayYm = currentYm + 18;
-  const rowsToCreate = [];
+  const seriesGroupsToCreate = [];
+  let totalRowsToCreate = 0;
 
   Object.keys(seriesMap).forEach((k) => {
     const entry = seriesMap[k];
@@ -3028,20 +3031,57 @@ function rollVariableRetainerRunways_(confirmedTab, targetDay, defaultDays, logs
     }
     if (endYm <= entry.latestMonthYm) return;
 
-    const templateRow = freshData[entry.latestRowIdx];
+    const monthsToAdd = [];
     const startBuildYm = Math.max(entry.latestMonthYm + 1, currentYm);
     for (let ym = startBuildYm; ym <= endYm; ym++) {
       if (entry.monthSet.has(ym)) continue;
-      rowsToCreate.push({ entry, templateRow, latestRowNum: entry.latestRowIdx + 1, ym });
+      monthsToAdd.push(ym);
     }
+    if (monthsToAdd.length === 0) return;
+
+    // Advance past any contiguous overflow/child rows belonging to the latest month row
+    let insertAfterIdx = entry.latestRowIdx;
+    const anchorClient = String(freshData[insertAfterIdx]?.[colClient] || "").trim().toLowerCase();
+    const anchorJob = String(freshData[insertAfterIdx]?.[colJob] || "").trim().toLowerCase();
+    while (insertAfterIdx + 1 < freshData.length) {
+      const nextR = freshData[insertAfterIdx + 1] || [];
+      const nClient = String(nextR[colClient] || "").trim().toLowerCase();
+      const nJob = String(nextR[colJob] || "").trim().toLowerCase();
+      const nType = String(nextR[colType] || "").trim();
+      const nStart = nextR[colStart];
+      const nVarTag = String(nextR[30] || "").trim();
+      if (
+        nClient === anchorClient &&
+        nJob === anchorJob &&
+        !nType &&
+        (nStart === "" || nStart === null || nStart === undefined) &&
+        nVarTag.indexOf("[VarRetainer]") !== 0
+      ) {
+        insertAfterIdx++;
+      } else {
+        break;
+      }
+    }
+
+    seriesGroupsToCreate.push({
+      entry,
+      templateRow: freshData[entry.latestRowIdx],
+      latestRowNum: entry.latestRowIdx + 1,
+      insertAfterRow1: insertAfterIdx + 1,
+      months: monthsToAdd,
+    });
+    totalRowsToCreate += monthsToAdd.length;
   });
 
-  if (rowsToCreate.length === 0) return 0;
+  if (totalRowsToCreate === 0) return 0;
+
+  // Insert bottom-most series first so row movements do not shift earlier insertAfterRow1 targets
+  seriesGroupsToCreate.sort((a, b) => b.insertAfterRow1 - a.insertAfterRow1);
 
   const currentMax = confirmedTab.getMaxRows();
   const availableEmpty = currentMax - (trueLastRow + 1);
-  if (availableEmpty < rowsToCreate.length) {
-    confirmedTab.insertRowsAfter(currentMax, rowsToCreate.length - availableEmpty + 5);
+  if (availableEmpty < totalRowsToCreate) {
+    confirmedTab.insertRowsAfter(currentMax, totalRowsToCreate - availableEmpty + 5);
   }
 
   const lastColCount = confirmedTab.getLastColumn();
@@ -3055,76 +3095,97 @@ function rollVariableRetainerRunways_(confirmedTab, targetDay, defaultDays, logs
   };
 
   let created = 0;
-  for (let idx = 0; idx < rowsToCreate.length; idx++) {
-    const item = rowsToCreate[idx];
-    const { entry, templateRow, latestRowNum, ym } = item;
-    const writeRow = trueLastRow + 1;
-    const destVals = confirmedTab.getValues(writeRow, 1, 1, zoneScanCols)[0];
-    if (isRowPopulatedInZones_(destVals)) {
-      trueLastRow++;
-      idx--;
-      continue;
-    }
-
-    const y = Math.floor(ym / 12);
-    const m = ym % 12;
-    const maxDay = new Date(y, m + 1, 0).getDate();
-    const startDate = new Date(y, m, 1);
-    const endDate = new Date(y, m + 1, 0);
-    const sendDate = new Date(y, m, Math.min(entry.sendDay || 28, maxDay));
-    const mName = `${MONTHS_SHORT_3[m]} ${y}`;
-    const jobTitle = `${entry.series} - ${mName}`;
-    const endTag = entry.endStr || "31-Dec-2050";
-    const cleanTagSeries = String(entry.series || "").replace(/[\r\n\t]+/g, " ").replace(/\|/g, "-").trim();
-    const aeTag = `[VarRetainer] ${cleanTagSeries} | baseRev:${entry.baseRev} | baseDC:${entry.baseDc} | end:${endTag} | day:${entry.sendDay}`;
-
+  for (const group of seriesGroupsToCreate) {
+    const { entry, templateRow, latestRowNum, insertAfterRow1, months } = group;
+    const count = months.length;
     const tFormulas = getTemplateFormulas(latestRowNum);
     const revHasFormula = colRevenue !== -1 && Boolean(tFormulas[colRevenue]);
     const dcHasFormula = colDirectCost !== -1 && Boolean(tFormulas[colDirectCost]);
     const invAmtHasFormula = colInv1Amt !== -1 && Boolean(tFormulas[colInv1Amt]);
 
-    const setSafe = (colIdx0, val, isText = false) => {
-      if (colIdx0 === -1) return;
-      const safe = sanitizeSheetCell_(val);
-      confirmedTab.setCell(writeRow, colIdx0 + 1, safe, { isRef: isText });
-    };
-
-    setSafe(colClient, entry.client);
-    setSafe(colJob, jobTitle);
-    if (colCode !== -1 && templateRow[colCode]) setSafe(colCode, templateRow[colCode]);
-    if (colConfDate !== -1) setSafe(colConfDate, "");
-    if (colLead !== -1 && templateRow[colLead]) setSafe(colLead, templateRow[colLead]);
-    if (colVAT !== -1 && templateRow[colVAT]) setSafe(colVAT, templateRow[colVAT]);
-    setSafe(30, aeTag, true);
-    setSafe(colType, "Retainer");
-    setSafe(colStart, startDate);
-    setSafe(colEnd, endDate);
-
-    if (revHasFormula && colRevenue === 32) {
-      if (!confirmedTab.getFormula(writeRow, 9)) setSafe(8, entry.baseRev);
-    } else if (colRevenue !== -1 && !confirmedTab.getFormula(writeRow, colRevenue + 1)) {
-      setSafe(colRevenue, entry.baseRev);
+    let destStartRow1 = insertAfterRow1 + 1;
+    if (destStartRow1 <= trueLastRow) {
+      let sourceStartRow = trueLastRow + 2;
+      while (sourceStartRow + count - 1 <= confirmedTab.getMaxRows()) {
+        const blockVals = confirmedTab.getValues(sourceStartRow, 1, count, zoneScanCols);
+        if (!blockVals.some((r) => isRowPopulatedInZones_(r))) break;
+        sourceStartRow++;
+      }
+      if (sourceStartRow + count - 1 > confirmedTab.getMaxRows()) {
+        confirmedTab.insertRowsAfter(confirmedTab.getMaxRows(), count + 5);
+      }
+      confirmedTab.moveRows(sourceStartRow, count, destStartRow1);
+      confirmedTab.unhideRow(destStartRow1, count);
+      trueLastRow += count;
+    } else {
+      while (destStartRow1 <= confirmedTab.getMaxRows()) {
+        const destVals = confirmedTab.getValues(destStartRow1, 1, count, zoneScanCols);
+        if (!destVals.some((r) => isRowPopulatedInZones_(r))) break;
+        destStartRow1++;
+      }
+      if (destStartRow1 + count - 1 > confirmedTab.getMaxRows()) {
+        confirmedTab.insertRowsAfter(confirmedTab.getMaxRows(), count + 5);
+      }
     }
 
-    if (dcHasFormula && colDirectCost === 33) {
-      if (!confirmedTab.getFormula(writeRow, 11)) setSafe(10, entry.baseDc);
-    } else if (colDirectCost !== -1 && !confirmedTab.getFormula(writeRow, colDirectCost + 1)) {
-      setSafe(colDirectCost, entry.baseDc);
-    }
+    for (let mIdx = 0; mIdx < count; mIdx++) {
+      const ym = months[mIdx];
+      const writeRow = destStartRow1 + mIdx;
+      const y = Math.floor(ym / 12);
+      const m = ym % 12;
+      const maxDay = new Date(y, m + 1, 0).getDate();
+      const startDate = new Date(y, m, 1);
+      const endDate = new Date(y, m + 1, 0);
+      const sendDate = new Date(y, m, Math.min(entry.sendDay || 28, maxDay));
+      const mName = `${MONTHS_SHORT_3[m]} ${y}`;
+      const jobTitle = `${entry.series} - ${mName}`;
+      const endTag = entry.endStr || "31-Dec-2050";
+      const cleanTagSeries = String(entry.series || "").replace(/[\r\n\t]+/g, " ").replace(/\|/g, "-").trim();
+      const aeTag = `[VarRetainer] ${cleanTagSeries} | baseRev:${entry.baseRev} | baseDC:${entry.baseDc} | end:${endTag} | day:${entry.sendDay}`;
 
-    if (colInv1Amt !== -1 && !invAmtHasFormula && !confirmedTab.getFormula(writeRow, colInv1Amt + 1)) {
-      setSafe(colInv1Amt, entry.baseRev);
-    }
-    if (colInv1SendDate !== -1) setSafe(colInv1SendDate, sendDate);
-    if (colInv1Days !== -1) setSafe(colInv1Days, defaultDays || 30);
-    if (colInv1Ref !== -1) {
-      const rand = Math.floor(1000 + Math.random() * 9000);
-      setSafe(colInv1Ref, `PLACE-INV-${MONTHS_SHORT_3[m]}-${String(y).slice(-2)}-${rand}`, true);
-    }
+      const setSafe = (colIdx0, val, isText = false) => {
+        if (colIdx0 === -1) return;
+        const safe = sanitizeSheetCell_(val);
+        confirmedTab.setCell(writeRow, colIdx0 + 1, safe, { isRef: isText });
+      };
 
-    trueLastRow++;
-    created++;
-    logs.push(`[Variable Retainers - Confirmed] Rolled runway row ${writeRow}: ${entry.client} | ${jobTitle}`);
+      setSafe(colClient, entry.client);
+      setSafe(colJob, jobTitle);
+      if (colCode !== -1 && templateRow[colCode]) setSafe(colCode, templateRow[colCode]);
+      if (colConfDate !== -1) setSafe(colConfDate, "");
+      if (colLead !== -1 && templateRow[colLead]) setSafe(colLead, templateRow[colLead]);
+      if (colVAT !== -1 && templateRow[colVAT]) setSafe(colVAT, templateRow[colVAT]);
+      setSafe(30, aeTag, true);
+      setSafe(colType, "Retainer");
+      setSafe(colStart, startDate);
+      setSafe(colEnd, endDate);
+
+      if (revHasFormula && colRevenue === 32) {
+        if (!confirmedTab.getFormula(writeRow, 9)) setSafe(8, entry.baseRev);
+      } else if (colRevenue !== -1 && !confirmedTab.getFormula(writeRow, colRevenue + 1)) {
+        setSafe(colRevenue, entry.baseRev);
+      }
+
+      if (dcHasFormula && colDirectCost === 33) {
+        if (!confirmedTab.getFormula(writeRow, 11)) setSafe(10, entry.baseDc);
+      } else if (colDirectCost !== -1 && !confirmedTab.getFormula(writeRow, colDirectCost + 1)) {
+        setSafe(colDirectCost, entry.baseDc);
+      }
+
+      if (colInv1Amt !== -1 && !invAmtHasFormula && !confirmedTab.getFormula(writeRow, colInv1Amt + 1)) {
+        setSafe(colInv1Amt, entry.baseRev);
+      }
+      if (colInv1SendDate !== -1) setSafe(colInv1SendDate, sendDate);
+      if (colInv1Days !== -1) setSafe(colInv1Days, defaultDays || 30);
+      if (colInv1Ref !== -1) {
+        const rand = Math.floor(1000 + Math.random() * 9000);
+        setSafe(colInv1Ref, `PLACE-INV-${MONTHS_SHORT_3[m]}-${String(y).slice(-2)}-${rand}`, true);
+      }
+
+      if (writeRow > trueLastRow) trueLastRow = writeRow;
+      created++;
+      logs.push(`[Variable Retainers - Confirmed] Rolled runway row ${writeRow}: ${entry.client} | ${jobTitle}`);
+    }
   }
 
   return created;
@@ -4682,6 +4743,38 @@ export function runInvoiceSheetAudit_({
   return { count: updates, logs };
 }
 
+export function detectCollapsedConfirmedInvoiceFormulas_(confirmedTab) {
+  if (!confirmedTab) return { collapsed: false, count: 0, sampleRows: [] };
+  const vGrid = Array.isArray(confirmedTab.valuesGrid) ? confirmedTab.valuesGrid : [];
+  const fGrid = Array.isArray(confirmedTab.formulasGrid) ? confirmedTab.formulasGrid : [];
+  const parseMoneyLocal = (v) => {
+    if (typeof v === "number") return Number.isFinite(v) ? v : NaN;
+    if (v === "" || v === null || v === undefined) return NaN;
+    const cleaned = String(v).replace(/[£$€,\s]/g, "").trim();
+    if (!cleaned) return NaN;
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : NaN;
+  };
+  const maxR = Math.max(vGrid.length, fGrid.length);
+  const sampleRows = [];
+  for (let r = 1; r < maxR; r++) {
+    const agNum = parseMoneyLocal(vGrid[r]?.[32]);
+    if (!Number.isFinite(agNum) || agNum <= 0.05) continue;
+    const apForm = String(fGrid[r]?.[41] ?? "").trim();
+    if (!apForm.startsWith("=") || apForm.includes("!") || !/\$?AG\$?\d+/i.test(apForm)) continue;
+    const apVal = vGrid[r]?.[41];
+    const apNum = parseMoneyLocal(apVal);
+    if (apVal === "" || apVal === null || apVal === undefined || !Number.isFinite(apNum) || Math.abs(apNum) <= 0.01) {
+      sampleRows.push(r + 1);
+    }
+  }
+  return {
+    collapsed: sampleRows.length >= 2,
+    count: sampleRows.length,
+    sampleRows: sampleRows.slice(0, 15),
+  };
+}
+
 export function evaluateAuditInvoiceGaps_({
   keyInfoTab,
   alertTab,
@@ -5111,24 +5204,32 @@ export async function runNativeInvoiceSequenceDirect(
 
     // Step 3: Invoice Gap Audit
     await progress("Auditing invoice gaps across pipeline and confirmed jobs...");
-    const gapRes = evaluateAuditInvoiceGaps_({
-      keyInfoTab,
-      alertTab,
-      confirmedTab: clientTabs.Confirmed,
-      pipelineTab: clientTabs.Pipeline,
-      confCalcsTab: clientTabs.ConfCalcs,
-      pipeCalcsTab: clientTabs.PipeCalcs,
-      nowDate,
-    });
-    if (gapRes.hasError || gapRes.error) {
-      logs.push(`Error: Audit Invoice Gaps - ${gapRes.error}`);
+    const preGapFormulaCheck = detectCollapsedConfirmedInvoiceFormulas_(clientTabs.Confirmed);
+    if (preGapFormulaCheck.collapsed) {
+      const collapseMsg = `Error: Audit Invoice Gaps aborted — ${preGapFormulaCheck.count} Confirmed invoice formula cell(s) (Col AP) evaluated to blank/0 while Col AG > 0 (rows: ${preGapFormulaCheck.sampleRows.join(", ")}).`;
+      logs.push(collapseMsg);
       hasInvErrors = true;
-      if (!firstError) firstError = `Error: Audit Invoice Gaps - ${gapRes.error}`;
+      if (!firstError) firstError = collapseMsg;
     } else {
-      updateCount += gapRes.count;
-      if (gapRes.count > 0) {
-        msg += ` | Gaps: ${gapRes.count}`;
-        logs.push(`Created/Adjusted ${gapRes.count} Invoice Gaps:\n` + gapRes.logs.join("\n"));
+      const gapRes = evaluateAuditInvoiceGaps_({
+        keyInfoTab,
+        alertTab,
+        confirmedTab: clientTabs.Confirmed,
+        pipelineTab: clientTabs.Pipeline,
+        confCalcsTab: clientTabs.ConfCalcs,
+        pipeCalcsTab: clientTabs.PipeCalcs,
+        nowDate,
+      });
+      if (gapRes.hasError || gapRes.error) {
+        logs.push(`Error: Audit Invoice Gaps - ${gapRes.error}`);
+        hasInvErrors = true;
+        if (!firstError) firstError = `Error: Audit Invoice Gaps - ${gapRes.error}`;
+      } else {
+        updateCount += gapRes.count;
+        if (gapRes.count > 0) {
+          msg += ` | Gaps: ${gapRes.count}`;
+          logs.push(`Created/Adjusted ${gapRes.count} Invoice Gaps:\n` + gapRes.logs.join("\n"));
+        }
       }
     }
 
@@ -5333,23 +5434,31 @@ export async function runNativeInvoiceSequenceDirect(
       if (clientTabs.Confirmed?.dirty) {
         await refreshClientCalcTabsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
       }
-      const postGapRes = evaluateAuditInvoiceGaps_({
-        keyInfoTab,
-        alertTab,
-        confirmedTab: clientTabs.Confirmed,
-        pipelineTab: clientTabs.Pipeline,
-        confCalcsTab: clientTabs.ConfCalcs,
-        pipeCalcsTab: clientTabs.PipeCalcs,
-        nowDate,
-      });
-      if (postGapRes.hasError || postGapRes.error) {
-        logs.push(`Error: Post-Match Invoice Gaps - ${postGapRes.error}`);
+      const postGapFormulaCheck = detectCollapsedConfirmedInvoiceFormulas_(clientTabs.Confirmed);
+      if (postGapFormulaCheck.collapsed) {
+        const collapseMsg = `Error: Post-Match Invoice Gaps aborted — ${postGapFormulaCheck.count} Confirmed invoice formula cell(s) (Col AP) evaluated to blank/0 while Col AG > 0 (rows: ${postGapFormulaCheck.sampleRows.join(", ")}).`;
+        logs.push(collapseMsg);
         hasInvErrors = true;
-        if (!firstError) firstError = `Error: Post-Match Invoice Gaps - ${postGapRes.error}`;
-      } else if (postGapRes.count > 0) {
-        updateCount += postGapRes.count;
-        msg += ` | Re-gap: ${postGapRes.count}`;
-        logs.push(`Post-Match Re-Audited ${postGapRes.count} Invoice Gaps:\n` + postGapRes.logs.join("\n"));
+        if (!firstError) firstError = collapseMsg;
+      } else {
+        const postGapRes = evaluateAuditInvoiceGaps_({
+          keyInfoTab,
+          alertTab,
+          confirmedTab: clientTabs.Confirmed,
+          pipelineTab: clientTabs.Pipeline,
+          confCalcsTab: clientTabs.ConfCalcs,
+          pipeCalcsTab: clientTabs.PipeCalcs,
+          nowDate,
+        });
+        if (postGapRes.hasError || postGapRes.error) {
+          logs.push(`Error: Post-Match Invoice Gaps - ${postGapRes.error}`);
+          hasInvErrors = true;
+          if (!firstError) firstError = `Error: Post-Match Invoice Gaps - ${postGapRes.error}`;
+        } else if (postGapRes.count > 0) {
+          updateCount += postGapRes.count;
+          msg += ` | Re-gap: ${postGapRes.count}`;
+          logs.push(`Post-Match Re-Audited ${postGapRes.count} Invoice Gaps:\n` + postGapRes.logs.join("\n"));
+        }
       }
     }
 

@@ -3114,6 +3114,38 @@ const _unpersistedSkippedClientTabsByClient = new Map();
 const _pendingNotesChangedTabsByClient = new Map();
 const _pendingAllowClearAllNotesTabsByClient = new Map();
 const _activeRecomputeSourceTabsByClient = new Map();
+const _deferredBridgeStructOpsByClient = new Map();
+
+function stageDeferredBridgeStructOps_(clientName, requests, metaBySheetId, tabs = []) {
+  const key = String(clientName || "").trim().toLowerCase();
+  if (!key || !Array.isArray(requests) || requests.length === 0) return;
+  let queue = _deferredBridgeStructOpsByClient.get(key);
+  if (!queue) {
+    queue = [];
+    _deferredBridgeStructOpsByClient.set(key, queue);
+  }
+  queue.push({
+    requests: structuredClone(requests),
+    metaBySheetId: metaBySheetId instanceof Map ? new Map(metaBySheetId) : metaBySheetId,
+    tabs: Array.isArray(tabs) ? [...tabs] : [],
+  });
+}
+
+async function drainAndRecordDeferredBridgeStructOps_(ctx) {
+  const key = String(ctx?.clientName || "").trim().toLowerCase();
+  if (!key) return;
+  const queue = _deferredBridgeStructOpsByClient.get(key);
+  if (!queue || queue.length === 0) return;
+  const items = queue.splice(0, queue.length);
+  _deferredBridgeStructOpsByClient.delete(key);
+  if (ctx.clientMode !== "supabase" || ctx._suppressBridgeOutbound || !ctx.sheetBridgeMode || ctx.sheetBridgeMode === "off") {
+    return;
+  }
+  const { recordBridgeStructuralRequests } = await import("./clientSheetBridgeService.js");
+  for (const item of items) {
+    await recordBridgeStructuralRequests(ctx.clientName, item.requests, item.metaBySheetId);
+  }
+}
 
 function hasPendingOrInFlightClientRecompute_(clientNameOrKey) {
   const key = String(clientNameOrKey || "").toLowerCase();
@@ -3266,7 +3298,7 @@ function scheduleBackgroundClientRecompute_(ctx, rawSheetsApi = null) {
   return bgPromise;
 }
 
-export async function flushPendingClientRecomputes(rawSheetsApi = null, clientName = null) {
+export async function flushPendingClientRecomputes(rawSheetsApi = null, clientName = null, { throwOnError = false } = {}) {
   const keys = clientName
     ? [String(clientName).toLowerCase()]
     : [
@@ -3279,9 +3311,42 @@ export async function flushPendingClientRecomputes(rawSheetsApi = null, clientNa
   for (const key of keys) {
     const ctx = _pendingClientCtxByClient.get(key);
     if (hasPendingOrInFlightClientRecompute_(key) && ctx) {
-      await recomputeClientFormulasAfterVirtualWrite_(ctx, [], rawSheetsApi).catch((e) =>
-        console.warn("[masterEngineService] Deferred client formula recompute warning:", e.message)
-      );
+      try {
+        await recomputeClientFormulasAfterVirtualWrite_(ctx, [], rawSheetsApi);
+      } catch (e) {
+        console.warn("[masterEngineService] Deferred client formula recompute warning:", e.message);
+        if (throwOnError) throw e;
+      }
+    }
+  }
+}
+
+/**
+ * Persists any immediate input tab mutations (_unpersistedSkippedClientTabsByClient)
+ * and drains staged bridge structural ops WITHOUT running a full Dashboard recompute.
+ * Used when callers flush intermediate steps with `skipRecompute: true`.
+ */
+export async function flushPendingClientImmediatePersists(rawSheetsApi = null, clientName = null) {
+  const keys = clientName
+    ? [String(clientName).toLowerCase()]
+    : [
+      ...new Set([
+        ..._unpersistedSkippedClientTabsByClient.keys(),
+        ..._inFlightImmediateClientFlushByClient.keys(),
+      ]),
+    ];
+  for (const key of keys) {
+    const inFlight = _inFlightImmediateClientFlushByClient.get(key);
+    const ctx = _pendingClientCtxByClient.get(key);
+    const unpersistedSet = _unpersistedSkippedClientTabsByClient.get(key);
+    if (inFlight || (unpersistedSet && unpersistedSet.size > 0)) {
+      if (ctx) {
+        await recomputeAndPersistImmediateClientTabs_(ctx, [], rawSheetsApi, {
+          deferBackgroundRecompute: true,
+        });
+      } else if (inFlight) {
+        await inFlight;
+      }
     }
   }
 }
@@ -4405,6 +4470,7 @@ async function runSingleImmediateClientTabsPass_(
     ctx.sheetBridgeMode !== "off"
   ) {
     try {
+      await drainAndRecordDeferredBridgeStructOps_(ctx);
       const { scheduleOutboundSheetBridgeSync } = await import("./clientSheetBridgeService.js");
       scheduleOutboundSheetBridgeSync(ctx.clientName, allImmediateTabs);
     } catch { }
@@ -4905,6 +4971,9 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
         ctx.sheetBridgeMode !== "off"
       ) {
         const bridgeTabs7d = [...new Set([...allUpdatedTabs, ...dirtyTabs7d])];
+        await drainAndRecordDeferredBridgeStructOps_(ctx).catch((err) =>
+          console.warn(`[masterEngineService] Deferred bridge structural op drain warning (${ctx.clientName}):`, err?.message)
+        );
         if (bridgeTabs7d.length > 0) {
           import("./clientSheetBridgeService.js")
             .then(({ scheduleOutboundSheetBridgeSync }) =>
@@ -5390,6 +5459,9 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
     ctx.sheetBridgeMode !== "off"
   ) {
     const bridgeTabs = [...new Set([...allUpdatedTabs, ...dirtyTabs])];
+    await drainAndRecordDeferredBridgeStructOps_(ctx).catch((err) =>
+      console.warn(`[masterEngineService] Deferred bridge structural op drain warning (${ctx.clientName}):`, err?.message)
+    );
     if (bridgeTabs.length > 0) {
       import("./clientSheetBridgeService.js")
         .then(({ scheduleOutboundSheetBridgeSync }) =>
@@ -7092,12 +7164,16 @@ export async function handleVirtualSheetsCall({
               );
             }
           }
-          const { recordBridgeStructuralRequests, scheduleOutboundSheetBridgeSync } = await import(
-            "./clientSheetBridgeService.js"
-          );
-          await recordBridgeStructuralRequests(ctx.clientName, requests, visualMetaBySheetId);
-          if (visualTabs.size > 0) {
-            scheduleOutboundSheetBridgeSync(ctx.clientName, [...visualTabs]);
+          if (params._skipFormulaRecompute) {
+            stageDeferredBridgeStructOps_(ctx.clientName, requests, visualMetaBySheetId, [...visualTabs]);
+          } else {
+            const { recordBridgeStructuralRequests, scheduleOutboundSheetBridgeSync } = await import(
+              "./clientSheetBridgeService.js"
+            );
+            await recordBridgeStructuralRequests(ctx.clientName, requests, visualMetaBySheetId);
+            if (visualTabs.size > 0) {
+              scheduleOutboundSheetBridgeSync(ctx.clientName, [...visualTabs]);
+            }
           }
         }
       }
@@ -7629,12 +7705,16 @@ export async function handleVirtualSheetsCall({
       }
 
       if (ctx.sheetBridgeMode && ctx.sheetBridgeMode !== "off") {
-        const { recordBridgeStructuralRequests, scheduleOutboundSheetBridgeSync } = await import(
-          "./clientSheetBridgeService.js"
-        );
-        await recordBridgeStructuralRequests(ctx.clientName, requests, metaBySheetId);
-        if (dirtyTargets.size > 0) {
-          scheduleOutboundSheetBridgeSync(ctx.clientName, [...dirtyTargets.keys()]);
+        if (params._skipFormulaRecompute) {
+          stageDeferredBridgeStructOps_(ctx.clientName, requests, metaBySheetId, [...dirtyTargets.keys()]);
+        } else {
+          const { recordBridgeStructuralRequests, scheduleOutboundSheetBridgeSync } = await import(
+            "./clientSheetBridgeService.js"
+          );
+          await recordBridgeStructuralRequests(ctx.clientName, requests, metaBySheetId);
+          if (dirtyTargets.size > 0) {
+            scheduleOutboundSheetBridgeSync(ctx.clientName, [...dirtyTargets.keys()]);
+          }
         }
       }
     } else if (sheetRole === "master") {

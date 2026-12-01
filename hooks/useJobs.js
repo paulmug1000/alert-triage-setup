@@ -91,6 +91,15 @@ export function useJobs(initialClient = null) {
     }
     return false;
   });
+  const [externalSheetLinkingEnabled, setExternalSheetLinkingEnabled] = useState(() => {
+    if (initialClient?.externalSheetLinkingEnabled !== undefined) return Boolean(initialClient.externalSheetLinkingEnabled);
+    if (initialClient?.clientSheetId) {
+      const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
+      const cached = getCachedClientData(cleanId, "jobs_All");
+      if (cached?.data?.externalSheetLinkingEnabled !== undefined) return Boolean(cached.data.externalSheetLinkingEnabled);
+    }
+    return false;
+  });
   const [jobsLastUpdatedAt, setJobsLastUpdatedAt] = useState(() => {
     if (initialClient?.clientSheetId) {
       const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
@@ -143,6 +152,8 @@ export function useJobs(initialClient = null) {
       else if (client.hasAccountingIntegration !== undefined) setHasAccountingIntegration(Boolean(client.hasAccountingIntegration));
       if (cached.data.splitEnabled !== undefined) setSplitEnabled(Boolean(cached.data.splitEnabled));
       else if (client.splitEnabled !== undefined) setSplitEnabled(Boolean(client.splitEnabled));
+      if (cached.data.externalSheetLinkingEnabled !== undefined) setExternalSheetLinkingEnabled(Boolean(cached.data.externalSheetLinkingEnabled));
+      else setExternalSheetLinkingEnabled(false);
       setJobsLastUpdatedAt(cached.timestamp || Date.now());
       setJobsLoading(false);
       // If cached data is fresh (< 120s), return immediately
@@ -171,6 +182,8 @@ export function useJobs(initialClient = null) {
             else if (client.hasAccountingIntegration !== undefined) setHasAccountingIntegration(Boolean(client.hasAccountingIntegration));
             if (fresh.data.splitEnabled !== undefined) setSplitEnabled(Boolean(fresh.data.splitEnabled));
             else if (client.splitEnabled !== undefined) setSplitEnabled(Boolean(client.splitEnabled));
+            if (fresh.data.externalSheetLinkingEnabled !== undefined) setExternalSheetLinkingEnabled(Boolean(fresh.data.externalSheetLinkingEnabled));
+            else setExternalSheetLinkingEnabled(false);
             setJobsLastUpdatedAt(fresh.timestamp || Date.now());
             setJobsLoading(false);
             return;
@@ -219,6 +232,8 @@ export function useJobs(initialClient = null) {
         else if (client.hasAccountingIntegration !== undefined) setHasAccountingIntegration(Boolean(client.hasAccountingIntegration));
         if (data.splitEnabled !== undefined) setSplitEnabled(Boolean(data.splitEnabled));
         else if (client.splitEnabled !== undefined) setSplitEnabled(Boolean(client.splitEnabled));
+        if (data.externalSheetLinkingEnabled !== undefined) setExternalSheetLinkingEnabled(Boolean(data.externalSheetLinkingEnabled));
+        else setExternalSheetLinkingEnabled(false);
         setJobsLastUpdatedAt(Date.now());
         setCachedClientData(client.clientSheetId, cacheKey, data);
       }
@@ -247,6 +262,7 @@ export function useJobs(initialClient = null) {
     crmDrives, setCrmDrives,
     clientMode,
     splitEnabled,
+    externalSheetLinkingEnabled,
     jobsLastUpdatedAt,
     noEndDateRetainerMonths,
     loadJobsData

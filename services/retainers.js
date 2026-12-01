@@ -25,6 +25,7 @@ import { get2TierCache, set2TierCache, resolvePortalCache, invalidatePmaClientCa
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { resolveSupabaseSheetContext, flushImmediateAndScheduleBackgroundClientRecomputes } from "./masterEngineService.js";
 import { preloadClientRelationalJobsBundle, buildRelationalFormattedTabRowsFromBundle } from "./relationalJobsService.js";
+import { getExternalSheetLinksMapForClient, getJobExternalSheetLinks } from "./externalSheetLinksService.js";
 import { redisClient, scanRedisKeys } from "./redisClient.js";
 
 const RET_MONTHS_MAP = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
@@ -328,13 +329,13 @@ export function retFindVariableRetainerSeries(rows) {
 
   return Object.values(seriesMap).map((group) => {
     group.months.sort((a, b) => {
-      const ta = a.startDate ? a.startDate.getTime() : 0;
-      const tb = b.startDate ? b.startDate.getTime() : 0;
+      const ta = a.startDate ? a.startDate.getTime() : Number.POSITIVE_INFINITY;
+      const tb = b.startDate ? b.startDate.getTime() : Number.POSITIVE_INFINITY;
       if (ta !== tb) return ta - tb;
       return a.rowNum - b.rowNum;
     });
-    const first = group.months[0];
-    const latest = group.months[group.months.length - 1];
+    const first = group.months.find((m) => m.startDate) || group.months[0];
+    const latest = [...group.months].reverse().find((m) => m.startDate) || group.months[group.months.length - 1];
     const meta = latest?.vrMeta || {};
     return {
       client: group.client,
@@ -711,7 +712,7 @@ export async function handleGetRetainerJobs(req, res, sheets) {
         const varSeriesList = retFindVariableRetainerSeries(rows);
         for (const series of varSeriesList) {
           const isCompleted = Boolean(!series.noEndDate && series.endDateObj && series.endDateObj < todayStart);
-          const firstMonth = series.months[0];
+          const firstMonth = series.months.find((m) => m.startDate) || series.months[0];
           const monthRows = series.months.map((m) => {
             const baseData = buildRowData(m.rowNum, m.row, true);
             const extraExpSlots = [];
@@ -6426,19 +6427,30 @@ export async function handleUpdateVariableRetainerMonth(req, res, sheets) {
       return res.status(400).json({ success: false, error: "Target row is not a variable retainer month." });
     }
 
-    const targetRev = resetToBase
-      ? vrMeta.baseRev
-      : Math.round((parseFloat(String(revenue ?? row[32] ?? 0).replace(/[£$€,\s]/g, "")) || 0) * 100) / 100;
-    const targetDC = resetToBase
-      ? vrMeta.baseDC
-      : Math.round((parseFloat(String(directCosts ?? row[33] ?? 0).replace(/[£$€,\s]/g, "")) || 0) * 100) / 100;
+    const sbCtxForExt = await resolveSupabaseSheetContext({ spreadsheetId: sheetIdClean, clientName: req.body?.clientName || "" }).catch(() => null);
+    const extLinksForRow = sbCtxForExt?.clientId
+      ? await getJobExternalSheetLinks({ clientId: sbCtxForExt.clientId, tabName: "Confirmed", rowNum: rNum }).catch(() => null)
+      : null;
+
+    const curRevNum = Math.round(retParseMoney(row[32]) * 100) / 100;
+    const curDCNum = Math.round(retParseMoney(row[33]) * 100) / 100;
+    const targetRev = extLinksForRow?.revenue
+      ? curRevNum
+      : (resetToBase
+        ? vrMeta.baseRev
+        : Math.round((parseFloat(String(revenue ?? row[32] ?? 0).replace(/[£$€,\s]/g, "")) || 0) * 100) / 100);
+    const targetDC = extLinksForRow?.directCosts
+      ? curDCNum
+      : (resetToBase
+        ? vrMeta.baseDC
+        : Math.round((parseFloat(String(directCosts ?? row[33] ?? 0).replace(/[£$€,\s]/g, "")) || 0) * 100) / 100);
 
     if (targetRev < 0 || targetDC < 0) {
       return res.status(400).json({ success: false, error: "Revenue and direct costs cannot be negative." });
     }
 
-    const newOverrideRev = resetToBase ? false : Math.abs(targetRev - vrMeta.baseRev) > 0.005;
-    const newOverrideDc = resetToBase ? false : Math.abs(targetDC - vrMeta.baseDC) > 0.005;
+    const newOverrideRev = extLinksForRow?.revenue ? Boolean(vrMeta.overrideRev) : (resetToBase ? false : Math.abs(targetRev - vrMeta.baseRev) > 0.005);
+    const newOverrideDc = extLinksForRow?.directCosts ? Boolean(vrMeta.overrideDc) : (resetToBase ? false : Math.abs(targetDC - vrMeta.baseDC) > 0.005);
     const newTag = formatVariableRetainerTag({
       ...vrMeta,
       overrideRev: newOverrideRev,
@@ -6450,11 +6462,11 @@ export async function handleUpdateVariableRetainerMonth(req, res, sheets) {
     ];
 
     const revFormula = String(fRow[isJobCosting ? 8 : 32] ?? "").trim();
-    if (!revFormula.startsWith("=")) {
+    if (!extLinksForRow?.revenue && !revFormula.startsWith("=")) {
       batchData.push({ range: `Confirmed!${isJobCosting ? "I" : "AG"}${rNum}`, values: [[targetRev]] });
     }
     const dcFormula = String(fRow[isJobCosting ? 10 : 33] ?? "").trim();
-    if (!dcFormula.startsWith("=")) {
+    if (!extLinksForRow?.directCosts && !dcFormula.startsWith("=")) {
       batchData.push({ range: `Confirmed!${isJobCosting ? "K" : "AH"}${rNum}`, values: [[targetDC]] });
     }
 
@@ -6832,6 +6844,14 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
     const formattedDateConf = parsedDateConf ? retFmtDate(parsedDateConf) : "";
     const hasAnyExistingDateConf = keptMonthsRaw.some(km => String(km.row[3] ?? "").trim() !== "");
 
+    const sbCtxForSeriesExt = await resolveSupabaseSheetContext({
+      spreadsheetId: sheetIdClean,
+      clientName: verifiedClientName || clientName || "",
+    }).catch(() => null);
+    const extLinksSeriesMap = sbCtxForSeriesExt?.clientId
+      ? await getExternalSheetLinksMapForClient(sbCtxForSeriesExt.clientId).catch(() => ({ byTabRow: {} }))
+      : { byTabRow: {} };
+
     const batchData = [];
     const safeClientCell = sanitizeFormulaInput(newClient);
 
@@ -6839,6 +6859,7 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
       const plan = monthPlan[idx];
       const { origRowNum, m, nextInvs, nextExps, invsChanged, expsChanged } = plan;
       const rNum = m.rowNum;
+      const rowExtLinks = extLinksSeriesMap?.byTabRow?.[`Confirmed:${origRowNum}`] || extLinksSeriesMap?.byTabRow?.[`Confirmed:${rNum}`] || null;
       const fRow = formRows[rNum - 1] || [];
       const mJobName = formatVarRetainerMonthJobName(newSeriesName, m.mStart);
       const safeJobCell = sanitizeFormulaInput(mJobName);
@@ -6928,10 +6949,19 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
       const dcFormula = String(fRow[isJobCosting ? 10 : 33] ?? "").trim();
       const apFormula = String(fRow[41] ?? "").trim();
 
-      if (!revFormula.startsWith("=") && Math.abs(targetRev - curRev) > 0.01) {
+      if (rowExtLinks?.revenue) {
+        targetRev = curRev;
+        nextOverrideRev = Boolean(m.vrMeta?.overrideRev);
+      }
+      if (rowExtLinks?.directCosts) {
+        targetDC = curDC;
+        nextOverrideDc = Boolean(m.vrMeta?.overrideDc);
+      }
+
+      if (!rowExtLinks?.revenue && !revFormula.startsWith("=") && Math.abs(targetRev - curRev) > 0.01) {
         batchData.push({ range: `Confirmed!${isJobCosting ? "I" : "AG"}${rNum}`, values: [[targetRev]] });
       }
-      if (!dcFormula.startsWith("=") && Math.abs(targetDC - curDC) > 0.01) {
+      if (!rowExtLinks?.directCosts && !dcFormula.startsWith("=") && Math.abs(targetDC - curDC) > 0.01) {
         batchData.push({ range: `Confirmed!${isJobCosting ? "K" : "AH"}${rNum}`, values: [[targetDC]] });
       }
 

@@ -57,6 +57,7 @@ import {
   buildRelationalSheetRowData,
 } from "./relationalInputsService.js";
 import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
+import { getExternalSheetLinksMapForClient, getJobExternalSheetLinks } from "./externalSheetLinksService.js";
 import {
   createOutgoingsVendorDirect,
   updateOutgoingsVendorDirect,
@@ -1916,8 +1917,8 @@ export async function getSharedClientConfirmedAndKeyInfo(
   if (!bypassCache) {
     const cached = memoryCache.get(sharedKey);
     if (keyInfoOnly) {
-      if (cached && cached.accountingTool !== undefined) return cached;
-    } else if (cached && Array.isArray(cached.confRows) && (!includePipeline || cached.hasPipeline)) {
+      if (cached && cached.accountingTool !== undefined && cached.externalSheetLinkingEnabled !== undefined) return cached;
+    } else if (cached && Array.isArray(cached.confRows) && cached.externalSheetLinkingEnabled !== undefined && (!includePipeline || cached.hasPipeline)) {
       return cached;
     }
   }
@@ -1948,6 +1949,7 @@ export async function getSharedClientConfirmedAndKeyInfo(
       "KeyInfo!D11:D13",
       "KeyInfo!D15:D16",
       "KeyInfo!F18",
+      "KeyInfo!I3",
     ];
 
     let confRows = [];
@@ -1966,6 +1968,7 @@ export async function getSharedClientConfirmedAndKeyInfo(
     let splitMethod = "EvenByMonth";
     let splitEnabled = false;
     let retainerDur = "Raw date rounding";
+    let externalSheetLinkingEnabled = false;
 
     const offset = keyInfoOnly ? 0 : (includePipeline ? 2 : 1);
 
@@ -1995,6 +1998,7 @@ export async function getSharedClientConfirmedAndKeyInfo(
       if (d15Data?.[0]?.[0]) splitMethod = String(d15Data[0][0]).trim();
       splitEnabled = String(d15Data?.[1]?.[0] || "").trim().toLowerCase() === "yes";
       if (vRanges[offset + 9]?.values?.[0]?.[0]) retainerDur = String(vRanges[offset + 9].values[0][0]).trim();
+      externalSheetLinkingEnabled = String(vRanges[offset + 10]?.values?.[0]?.[0] || "").trim().toLowerCase() === "yes";
     } catch (_) {
       if (!keyInfoOnly) {
         try {
@@ -2078,6 +2082,7 @@ export async function getSharedClientConfirmedAndKeyInfo(
       splitMethod,
       splitEnabled,
       retainerDur,
+      externalSheetLinkingEnabled,
     };
 
     memoryCache.set(sharedKey, sharedPayload, 120);
@@ -2646,7 +2651,7 @@ export async function handleGetAllClientJobs(req, res, sheets) {
       bypassCache: Boolean(bypassCache || _forceJobsReadMode),
       l1TtlSecs: 120,
       redisTtlSecs: _forceJobsReadMode ? 10 : 1800,
-      isValidPayload: (c) => c && Array.isArray(c.jobs) && c.hasAccountingIntegration !== undefined && c.splitEnabled !== undefined,
+      isValidPayload: (c) => c && Array.isArray(c.jobs) && c.hasAccountingIntegration !== undefined && c.splitEnabled !== undefined && c.externalSheetLinkingEnabled !== undefined,
       fetchFreshFn: async () => {
         const NOTE_COL_INDICES = [0, 41, 48, 55, 75, 82, 89];
         const notesMap = { Confirmed: {}, Pipeline: {} };
@@ -2679,6 +2684,10 @@ export async function handleGetAllClientJobs(req, res, sheets) {
         const initialConfNoteCap = 600;
         const initialPipeNoteCap = 300;
         let usedRelationalReadPath = false;
+
+        const extLinksPromise = sbCtx?.clientId
+          ? getExternalSheetLinksMapForClient(sbCtx.clientId).catch(() => ({ byJobId: {}, byTabRow: {} }))
+          : Promise.resolve({ byJobId: {}, byTabRow: {} });
 
         if (useRelationalReads && sbCtx?.clientId) {
           const [sharedKi, relBundle] = await Promise.all([
@@ -2753,6 +2762,11 @@ export async function handleGetAllClientJobs(req, res, sheets) {
           confRows = tabName === "Pipeline" ? [] : (shared.confRows || []);
           pipeRows = tabName === "Confirmed" ? [] : (shared.pipeRows || []);
         }
+
+        let extLinksMap = { byJobId: {}, byTabRow: {} };
+        try {
+          extLinksMap = await extLinksPromise;
+        } catch (_) { }
 
         let productLines = [...(shared.productLines || [])];
         let leadSources = [...(shared.leadSources || [])];
@@ -2944,12 +2958,14 @@ export async function handleGetAllClientJobs(req, res, sheets) {
             const vrMeta = parseVariableRetainerTag(colVal(row, 30));
             const isVarRet = String(colVal(row, 35) || "").toLowerCase().includes("retainer") && Boolean(vrMeta);
             const relJob = relLookup?.jobsByTabAndRow?.get(`${currentTab.toLowerCase()}:${parentRowNum}`) || null;
+            const extLinks = (relJob?.id && extLinksMap?.byJobId?.[relJob.id]) || extLinksMap?.byTabRow?.[`${currentTab}:${parentRowNum}`] || null;
             if (relJob) {
               jobRows.forEach((r) => {
                 const rowOffset = Number(r.rowNum) - parentRowNum;
                 if (r.isParent) {
                   r.jobUuid = relJob.id;
                   r.retainerSeriesId = relJob.retainer_series_id || null;
+                  if (extLinks) r.externalSheetLinks = extLinks;
                 }
                 if (Array.isArray(r.invoiceSlots)) {
                   r.invoiceSlots = r.invoiceSlots.map((slot) => {
@@ -2968,6 +2984,10 @@ export async function handleGetAllClientJobs(req, res, sheets) {
                   });
                 }
               });
+            } else if (extLinks) {
+              jobRows.forEach((r) => {
+                if (r.isParent) r.externalSheetLinks = extLinks;
+              });
             }
             tabJobs.push({
               id: `${currentTab.toLowerCase()}_${parentRowNum}`,
@@ -2982,6 +3002,7 @@ export async function handleGetAllClientJobs(req, res, sheets) {
               note: getNote(currentTab, parentRowNum, 0),
               isVariableRetainer: isVarRet,
               ...(vrMeta ? { varRetainerMeta: vrMeta } : {}),
+              ...(extLinks ? { externalSheetLinks: extLinks } : {}),
               rows: jobRows
             });
           }
@@ -3055,6 +3076,7 @@ export async function handleGetAllClientJobs(req, res, sheets) {
           contractorDayRate,
           splitEnabled,
           splitMethod,
+          externalSheetLinkingEnabled: Boolean(shared?.externalSheetLinkingEnabled),
         };
       },
     });
@@ -3222,6 +3244,39 @@ export async function handleUpdateJobField(req, res, sheets) {
           return res.status(400).json({
             success: false,
             error: dateCheck.error || "End date cannot be earlier than start date.",
+          });
+        }
+      }
+    }
+
+    if (targetCol === "AG" || targetCol === "AH" || (targetCol === "AE" && String(safeValue || "").trim().toLowerCase().startsWith("[split]"))) {
+      const sbCtx = await resolveSupabaseSheetContext({
+        spreadsheetId: sheetIdClean,
+        clientName: req.body.clientName || "",
+      }).catch(() => null);
+      if (sbCtx?.clientId) {
+        const extLinks = await getJobExternalSheetLinks({
+          clientId: sbCtx.clientId,
+          jobUuid: jobUuid || null,
+          tabName,
+          rowNum: targetRow,
+        }).catch(() => null);
+        if (targetCol === "AG" && extLinks?.revenue) {
+          return res.status(400).json({
+            success: false,
+            error: "Revenue is synced with a Google Sheet. Update or remove the link to edit it manually.",
+          });
+        }
+        if (targetCol === "AH" && extLinks?.directCosts) {
+          return res.status(400).json({
+            success: false,
+            error: "Direct costs is synced with a Google Sheet. Update or remove the link to edit it manually.",
+          });
+        }
+        if (targetCol === "AE" && (extLinks?.revenue || extLinks?.directCosts)) {
+          return res.status(400).json({
+            success: false,
+            error: "Remove external Google Sheet links before enabling an uneven revenue split.",
           });
         }
       }
@@ -3600,6 +3655,42 @@ export async function handleUpdateJobFields(req, res, sheets) {
     const hasSplitWrite = normalizedUpdates.some(
       (u) => u._coord.colLetters === "AE" && String(u.value || "").trim().toLowerCase().startsWith("[split]")
     );
+    const touchesRevOrDc = normalizedUpdates.some((u) => u._coord.colLetters === "AG" || u._coord.colLetters === "AH");
+    if (touchesRevOrDc || hasSplitWrite) {
+      const sbCtx = await resolveSupabaseSheetContext({
+        spreadsheetId: sheetIdClean,
+        clientName: req.body.clientName || "",
+      }).catch(() => null);
+      if (sbCtx?.clientId) {
+        const checkRow = targetRowNum || normalizedUpdates[0]?._coord?.rowNum || null;
+        const extLinks = await getJobExternalSheetLinks({
+          clientId: sbCtx.clientId,
+          jobUuid: jobUuid || null,
+          tabName,
+          rowNum: checkRow,
+        }).catch(() => null);
+        if (extLinks) {
+          if (extLinks.revenue && normalizedUpdates.some((u) => u._coord.colLetters === "AG")) {
+            return res.status(400).json({
+              success: false,
+              error: "Revenue is synced with a Google Sheet. Update or remove the link to edit it manually.",
+            });
+          }
+          if (extLinks.directCosts && normalizedUpdates.some((u) => u._coord.colLetters === "AH")) {
+            return res.status(400).json({
+              success: false,
+              error: "Direct costs is synced with a Google Sheet. Update or remove the link to edit it manually.",
+            });
+          }
+          if (hasSplitWrite && (extLinks.revenue || extLinks.directCosts)) {
+            return res.status(400).json({
+              success: false,
+              error: "Remove external Google Sheet links before enabling an uneven revenue split.",
+            });
+          }
+        }
+      }
+    }
     if (hasSplitWrite) {
       const splitAllowed = await isClientUnevenSplitEnabled_(sheets, sheetIdClean);
       if (!splitAllowed) {

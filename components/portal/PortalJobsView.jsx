@@ -1159,6 +1159,7 @@ export default function PortalJobsView({
           origDirectCosts: String(dcN),
           isRevOverridden: Boolean(mr.varRetainerMeta?.overrideRev),
           isDcOverridden: Boolean(mr.varRetainerMeta?.overrideDc),
+          externalSheetLinks: mr.externalSheetLinks || null,
           invoiced: mRealInvs.length > 0,
           resetToBase: false,
         };
@@ -2559,6 +2560,28 @@ export default function PortalJobsView({
                             {job.type}
                           </span>
                           {isJobFromCrm && <CrmSyncBadge crmDisplayName={crmDisplayName} size={18} iconSize={10} />}
+                          {Boolean(
+                            job.externalSheetLinks?.revenue?.linked ||
+                            job.externalSheetLinks?.directCosts?.linked ||
+                            (job.isVariableRetainerSeries && (job.varSeriesMonths || []).some((m) => m.externalSheetLinks?.revenue?.linked || m.externalSheetLinks?.directCosts?.linked))
+                          ) && (
+                            <span
+                              title="Synced with Google Sheet"
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                width: "18px",
+                                height: "18px",
+                                borderRadius: "999px",
+                                background: "#e0f2fe",
+                                border: "1px solid #bae6fd",
+                                flexShrink: 0,
+                              }}
+                            >
+                              <CrmSyncIcon size={10} color="#0369a1" strokeWidth={2.2} />
+                            </span>
+                          )}
                         </div>
                       </td>
 
@@ -3173,29 +3196,46 @@ export default function PortalJobsView({
                     const jcTotals = computeJobCostingTotals(editingJob);
                     const rechActive = isRechargedActiveForJob(editingJob);
                     const showRechRow = editingJob.type === "Confirmed" && rechActive;
+                    const jcRevExtLinked = Boolean(editingJob?.externalSheetLinks?.revenue?.linked);
+                    const jcRevLockedTitle = jcRevExtLinked ? "Synced with Google Sheet" : crmLockedTooltip;
                     return (
                       <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "0.85rem" }}>
                         <div className="modal-form-row modal-form-row-3" style={{ display: "grid", gridTemplateColumns: showRechRow ? "2fr 2fr 2fr 1fr 2fr" : "2fr 1fr 2fr", gap: "0.75rem" }}>
-                          <div title={crmLockedTooltip}>
+                          <div title={jcRevLockedTitle}>
                             <label style={formLabelStyle}>Job revenue (excl. VAT) *</label>
                             <input
                               type="text"
                               required
-                              disabled={isReadOnly || isEditingCrmDeal}
-                              title={crmLockedTooltip}
+                              disabled={isReadOnly || isEditingCrmDeal || jcRevExtLinked}
+                              readOnly={jcRevExtLinked}
+                              title={jcRevLockedTitle}
                               value={editingJob.jobRevenue ?? editingJob.revenue ?? ""}
-                              onChange={(e) => updateJobCostingField({ jobRevenue: e.target.value })}
+                              onChange={(e) => {
+                                if (jcRevExtLinked) return;
+                                updateJobCostingField({ jobRevenue: e.target.value });
+                              }}
                               onBlur={(e) => {
+                                if (jcRevExtLinked) return;
                                 const fmt = normalizeAmount(e.target.value);
                                 if (fmt) updateJobCostingField({ jobRevenue: fmt });
                               }}
-                              style={getCrmInputStyle(false)}
+                              style={{
+                                ...getCrmInputStyle(false),
+                                ...(jcRevExtLinked ? { backgroundColor: "#f0f9ff", color: "#0369a1", borderColor: "#bae6fd", cursor: "not-allowed", fontWeight: 600 } : {}),
+                              }}
                             />
-                            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
-                              {editingJob.projectRetainer === "Retainer" && editingJob.isVariableRetainer
-                                ? "Enter the base monthly forecast (each month can vary)"
-                                : "For retainers, enter the monthly amount"}
-                            </div>
+                            {jcRevExtLinked ? (
+                              <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11px", color: "#0369a1", fontWeight: 600, marginTop: "4px" }}>
+                                <CrmSyncIcon size={11} color="#0369a1" strokeWidth={2.2} />
+                                <span>Synced with Google Sheet</span>
+                              </div>
+                            ) : (
+                              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
+                                {editingJob.projectRetainer === "Retainer" && editingJob.isVariableRetainer
+                                  ? "Enter the base monthly forecast (each month can vary)"
+                                  : "For retainers, enter the monthly amount"}
+                              </div>
+                            )}
                           </div>
                           {showRechRow && (
                             <>
@@ -3334,30 +3374,49 @@ export default function PortalJobsView({
                     const stdRevNum = parseMoney(editingJob.revenue, thousandsSeparator) || 0;
                     const stdRechNum = stdRechActive ? (parseMoney(editingJob.rechargedExpenses, thousandsSeparator) || 0) : 0;
                     const stdTotalBillable = formatMoney(stdRevNum + stdRechNum, 2, currencySymbol, thousandsSeparator);
+                    const stdRevExtLinked = Boolean(!editingJob.isVariableRetainerSeries && editingJob?.externalSheetLinks?.revenue?.linked);
+                    const stdDcExtLinked = Boolean(!editingJob.isVariableRetainerSeries && editingJob?.externalSheetLinks?.directCosts?.linked);
+                    const stdRevTitle = stdRevExtLinked ? "Synced with Google Sheet" : crmLockedTooltip;
+                    const stdDcTitle = stdDcExtLinked ? "Synced with Google Sheet" : crmLockedTooltip;
                     return (
                     <div className="modal-form-row modal-form-row-3" style={{ display: "grid", gridTemplateColumns: stdRechActive ? "2fr 2fr 2fr 2fr 1fr 2fr" : "2fr 2fr 1fr 2fr", gap: "0.75rem" }}>
-                      <div title={crmLockedTooltip}>
+                      <div title={stdRevTitle}>
                         <label style={formLabelStyle}>
                           {editingJob.isVariableRetainerSeries ? "Base monthly revenue (excl. VAT) *" : "Revenue (excl. VAT) *"}
                         </label>
                         <input
                           type="text"
                           required
-                          disabled={isReadOnly || isEditingCrmDeal}
-                          title={crmLockedTooltip}
+                          disabled={isReadOnly || isEditingCrmDeal || stdRevExtLinked}
+                          readOnly={stdRevExtLinked}
+                          title={stdRevTitle}
                           value={editingJob.revenue || ""}
-                          onChange={(e) => setEditingJob({ ...editingJob, revenue: e.target.value })}
+                          onChange={(e) => {
+                            if (stdRevExtLinked) return;
+                            setEditingJob({ ...editingJob, revenue: e.target.value });
+                          }}
                           onBlur={(e) => {
+                            if (stdRevExtLinked) return;
                             const fmt = normalizeAmount(e.target.value);
                             if (fmt) setEditingJob((prev) => prev ? { ...prev, revenue: fmt } : prev);
                           }}
-                          style={getCrmInputStyle(false)}
+                          style={{
+                            ...getCrmInputStyle(false),
+                            ...(stdRevExtLinked ? { backgroundColor: "#f0f9ff", color: "#0369a1", borderColor: "#bae6fd", cursor: "not-allowed", fontWeight: 600 } : {}),
+                          }}
                         />
-                        <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
-                          {editingJob.isVariableRetainerSeries
-                            ? "Base monthly forecast for uninvoiced future months"
-                            : "For retainers, enter the monthly amount"}
-                        </div>
+                        {stdRevExtLinked ? (
+                          <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11px", color: "#0369a1", fontWeight: 600, marginTop: "4px" }}>
+                            <CrmSyncIcon size={11} color="#0369a1" strokeWidth={2.2} />
+                            <span>Synced with Google Sheet</span>
+                          </div>
+                        ) : (
+                          <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
+                            {editingJob.isVariableRetainerSeries
+                              ? "Base monthly forecast for uninvoiced future months"
+                              : "For retainers, enter the monthly amount"}
+                          </div>
+                        )}
                       </div>
                       {stdRechActive && (
                         <>
@@ -3385,23 +3444,37 @@ export default function PortalJobsView({
                           </div>
                         </>
                       )}
-                      <div title={crmLockedTooltip}>
+                      <div title={stdDcTitle}>
                         <label style={formLabelStyle}>
                           {editingJob.isVariableRetainerSeries ? "Base monthly direct costs (excl. VAT) *" : "Direct costs (excl. VAT) *"}
                         </label>
                         <input
                           type="text"
                           required
-                          disabled={isReadOnly || isEditingCrmDeal}
-                          title={crmLockedTooltip}
+                          disabled={isReadOnly || isEditingCrmDeal || stdDcExtLinked}
+                          readOnly={stdDcExtLinked}
+                          title={stdDcTitle}
                           value={editingJob.directCosts || ""}
-                          onChange={(e) => setEditingJob({ ...editingJob, directCosts: e.target.value })}
+                          onChange={(e) => {
+                            if (stdDcExtLinked) return;
+                            setEditingJob({ ...editingJob, directCosts: e.target.value });
+                          }}
                           onBlur={(e) => {
+                            if (stdDcExtLinked) return;
                             const fmt = normalizeAmount(e.target.value);
                             if (fmt) setEditingJob((prev) => prev ? { ...prev, directCosts: fmt } : prev);
                           }}
-                          style={getCrmInputStyle(false)}
+                          style={{
+                            ...getCrmInputStyle(false),
+                            ...(stdDcExtLinked ? { backgroundColor: "#f0f9ff", color: "#0369a1", borderColor: "#bae6fd", cursor: "not-allowed", fontWeight: 600 } : {}),
+                          }}
                         />
+                        {stdDcExtLinked && (
+                          <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11px", color: "#0369a1", fontWeight: 600, marginTop: "4px" }}>
+                            <CrmSyncIcon size={11} color="#0369a1" strokeWidth={2.2} />
+                            <span>Synced with Google Sheet</span>
+                          </div>
+                        )}
                       </div>
                       <div title={crmLockedTooltip}>
                         <label style={formLabelStyle}>VAT? *</label>
@@ -3659,66 +3732,112 @@ export default function PortalJobsView({
                                         </span>
                                       </td>
                                       <td style={{ padding: "5px 8px" }}>
-                                        <input
-                                          type="number"
-                                          step="0.01"
-                                          disabled={isReadOnly}
-                                          value={mf.revenue}
-                                          onChange={(e) => {
-                                            const v = e.target.value;
-                                            const vNum = parseFloat(v);
-                                            updateMonthForecastField(mf.rowNumber, {
-                                              revenue: v,
-                                              resetToBase: false,
-                                              isRevOverridden: !isNaN(vNum) && Math.abs(vNum - baseRevVal) > 0.005,
-                                            });
-                                          }}
-                                          style={{ ...formInputStyle, padding: "4px 6px", fontSize: "12px" }}
-                                        />
+                                        {(() => {
+                                          const isRevExtLinked = Boolean(mf.externalSheetLinks?.revenue?.linked);
+                                          return (
+                                            <>
+                                              <input
+                                                type="number"
+                                                step="0.01"
+                                                disabled={isReadOnly || isRevExtLinked}
+                                                readOnly={isRevExtLinked}
+                                                title={isRevExtLinked ? "Synced with Google Sheet" : undefined}
+                                                value={mf.revenue}
+                                                onChange={(e) => {
+                                                  if (isRevExtLinked) return;
+                                                  const v = e.target.value;
+                                                  const vNum = parseFloat(v);
+                                                  updateMonthForecastField(mf.rowNumber, {
+                                                    revenue: v,
+                                                    resetToBase: false,
+                                                    isRevOverridden: !isNaN(vNum) && Math.abs(vNum - baseRevVal) > 0.005,
+                                                  });
+                                                }}
+                                                style={{
+                                                  ...formInputStyle,
+                                                  padding: "4px 6px",
+                                                  fontSize: "12px",
+                                                  ...(isRevExtLinked ? { backgroundColor: "#f0f9ff", color: "#0369a1", borderColor: "#bae6fd", cursor: "not-allowed", fontWeight: 600 } : {}),
+                                                }}
+                                              />
+                                              {isRevExtLinked && (
+                                                <div style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "10px", color: "#0369a1", fontWeight: 600, marginTop: "2px", whiteSpace: "nowrap" }}>
+                                                  <CrmSyncIcon size={9} color="#0369a1" strokeWidth={2.2} />
+                                                  <span>Synced with Google Sheet</span>
+                                                </div>
+                                              )}
+                                            </>
+                                          );
+                                        })()}
                                       </td>
                                       <td style={{ padding: "5px 8px" }}>
-                                        <input
-                                          type="number"
-                                          step="0.01"
-                                          disabled={isReadOnly}
-                                          value={mf.directCosts}
-                                          onChange={(e) => {
-                                            const v = e.target.value;
-                                            const vNum = parseFloat(v);
-                                            updateMonthForecastField(mf.rowNumber, {
-                                              directCosts: v,
-                                              resetToBase: false,
-                                              isDcOverridden: !isNaN(vNum) && Math.abs(vNum - baseDcVal) > 0.005,
-                                            });
-                                          }}
-                                          style={{ ...formInputStyle, padding: "4px 6px", fontSize: "12px" }}
-                                        />
+                                        {(() => {
+                                          const isDcExtLinked = Boolean(mf.externalSheetLinks?.directCosts?.linked);
+                                          return (
+                                            <>
+                                              <input
+                                                type="number"
+                                                step="0.01"
+                                                disabled={isReadOnly || isDcExtLinked}
+                                                readOnly={isDcExtLinked}
+                                                title={isDcExtLinked ? "Synced with Google Sheet" : undefined}
+                                                value={mf.directCosts}
+                                                onChange={(e) => {
+                                                  if (isDcExtLinked) return;
+                                                  const v = e.target.value;
+                                                  const vNum = parseFloat(v);
+                                                  updateMonthForecastField(mf.rowNumber, {
+                                                    directCosts: v,
+                                                    resetToBase: false,
+                                                    isDcOverridden: !isNaN(vNum) && Math.abs(vNum - baseDcVal) > 0.005,
+                                                  });
+                                                }}
+                                                style={{
+                                                  ...formInputStyle,
+                                                  padding: "4px 6px",
+                                                  fontSize: "12px",
+                                                  ...(isDcExtLinked ? { backgroundColor: "#f0f9ff", color: "#0369a1", borderColor: "#bae6fd", cursor: "not-allowed", fontWeight: 600 } : {}),
+                                                }}
+                                              />
+                                              {isDcExtLinked && (
+                                                <div style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "10px", color: "#0369a1", fontWeight: 600, marginTop: "2px", whiteSpace: "nowrap" }}>
+                                                  <CrmSyncIcon size={9} color="#0369a1" strokeWidth={2.2} />
+                                                  <span>Synced with Google Sheet</span>
+                                                </div>
+                                              )}
+                                            </>
+                                          );
+                                        })()}
                                       </td>
                                       <td style={{ padding: "6px 8px", textAlign: "right", whiteSpace: "nowrap" }}>
-                                        {!isReadOnly && isOverridden && (
-                                          <button
-                                            type="button"
-                                            onClick={() => updateMonthForecastField(mf.rowNumber, {
-                                              revenue: String(baseRevVal),
-                                              directCosts: String(baseDcVal),
-                                              isRevOverridden: false,
-                                              isDcOverridden: false,
-                                              resetToBase: true,
-                                            })}
-                                            style={{
-                                              padding: "3px 8px",
-                                              borderRadius: "5px",
-                                              border: "1px solid #cbd5e1",
-                                              background: "#ffffff",
-                                              color: "#475569",
-                                              fontSize: "10.5px",
-                                              fontWeight: 600,
-                                              cursor: "pointer",
-                                            }}
-                                          >
-                                            Reset to base
-                                          </button>
-                                        )}
+                                        {(() => {
+                                          const isRevExtLinked = Boolean(mf.externalSheetLinks?.revenue?.linked);
+                                          const isDcExtLinked = Boolean(mf.externalSheetLinks?.directCosts?.linked);
+                                          const canResetSome = (!isRevExtLinked && mf.isRevOverridden) || (!isDcExtLinked && mf.isDcOverridden);
+                                          if (isReadOnly || !isOverridden || !canResetSome) return null;
+                                          return (
+                                            <button
+                                              type="button"
+                                              onClick={() => updateMonthForecastField(mf.rowNumber, {
+                                                ...(!isRevExtLinked ? { revenue: String(baseRevVal), isRevOverridden: false } : {}),
+                                                ...(!isDcExtLinked ? { directCosts: String(baseDcVal), isDcOverridden: false } : {}),
+                                                resetToBase: !isRevExtLinked && !isDcExtLinked,
+                                              })}
+                                              style={{
+                                                padding: "3px 8px",
+                                                borderRadius: "5px",
+                                                border: "1px solid #cbd5e1",
+                                                background: "#ffffff",
+                                                color: "#475569",
+                                                fontSize: "10.5px",
+                                                fontWeight: 600,
+                                                cursor: "pointer",
+                                              }}
+                                            >
+                                              Reset to base
+                                            </button>
+                                          );
+                                        })()}
                                       </td>
                                     </tr>
                                   );
@@ -3732,10 +3851,19 @@ export default function PortalJobsView({
                   })()}
 
                   {/* Uneven Revenue Split Section */}
-                  {isSplitSectionVisible && (
+                  {isSplitSectionVisible && (() => {
+                    const hasExternalSheetLinks = Boolean(
+                      editingJob?.externalSheetLinks?.revenue?.linked ||
+                      editingJob?.externalSheetLinks?.directCosts?.linked
+                    );
+                    const isSplitLocked = isEditingCrmDeal || hasExternalSheetLinks;
+                    const splitTooltip = hasExternalSheetLinks
+                      ? "External Google Sheet linking cannot be combined with an uneven revenue split"
+                      : crmLockedTooltip;
+                    return (
                     <div
                       id="split-revenue-section"
-                      title={crmLockedTooltip}
+                      title={splitTooltip}
                       style={{
                         marginTop: "1rem",
                         marginBottom: "0.75rem",
@@ -3746,16 +3874,16 @@ export default function PortalJobsView({
                         transition: "border-color 0.2s ease",
                       }}
                     >
-                      <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }} title={crmLockedTooltip}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }} title={splitTooltip}>
                         <input
                           type="checkbox"
                           id="enable-split"
                           name="enableSplit"
                           checked={enableSplit}
-                          disabled={isReadOnly || isEditingCrmDeal}
-                          title={crmLockedTooltip}
+                          disabled={isReadOnly || isSplitLocked}
+                          title={splitTooltip}
                           onChange={(e) => {
-                            if (isEditingCrmDeal) return;
+                            if (isSplitLocked) return;
                             const checked = e.target.checked;
                             setEnableSplit(checked);
                             if (!checked) {
@@ -3763,14 +3891,14 @@ export default function PortalJobsView({
                               lockedMonthsRef.current = {};
                             }
                           }}
-                          style={{ width: "18px", height: "18px", cursor: isEditingCrmDeal ? "not-allowed" : "pointer" }}
+                          style={{ width: "18px", height: "18px", cursor: isSplitLocked ? "not-allowed" : "pointer" }}
                         />
                         <label
                           htmlFor="enable-split"
                           style={{
                             fontWeight: 600,
-                            color: isEditingCrmDeal ? "#64748b" : "#0047AB",
-                            cursor: isEditingCrmDeal ? "not-allowed" : "pointer",
+                            color: isSplitLocked ? "#64748b" : "#0047AB",
+                            cursor: isSplitLocked ? "not-allowed" : "pointer",
                             userSelect: "none",
                             fontSize: "14px",
                           }}
@@ -3908,7 +4036,8 @@ export default function PortalJobsView({
                         </div>
                       )}
                     </div>
-                  )}
+                    );
+                  })()}
 
                   {/* Invoices Section */}
                   <div

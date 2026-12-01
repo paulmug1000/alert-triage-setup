@@ -25,6 +25,7 @@ const KNOWN_PROACTIVE_TYPES = new Set([
   "job_structure_error",
   "part_paid_balance",
   "salary_forecast_in_actual_month",
+  "external_sheet_sync_error",
 ]);
 
 export default function NonAdminAlertListView({
@@ -1846,6 +1847,20 @@ export default function NonAdminAlertListView({
                             </div>
                           );
                         })()}
+
+                        {alert.alertType === "external_sheet_sync_error" && (
+                          <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "4px", marginTop: "2px", marginBottom: "4px" }}>
+                            {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
+                            {(m.jobName || alert.jobName) && <div><strong>Job:</strong> {m.jobName || alert.jobName}</div>}
+                            {(m.fieldLabel || alert.fieldLabel) && <div><strong>Linked field:</strong> {m.fieldLabel || alert.fieldLabel}</div>}
+                            {(m.externalSheetName || alert.externalSheetName) && (m.externalCellRef || alert.externalCellRef) && (
+                              <div><strong>Source reference:</strong> {m.externalSheetName || alert.externalSheetName}!{m.externalCellRef || alert.externalCellRef}</div>
+                            )}
+                            <div style={{ marginTop: "2px", padding: "6px 9px", backgroundColor: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#991b1b", lineHeight: "1.4" }}>
+                              {sanitizeSpreadsheetTerms(m.lastError || alert.detail || "Failed to read linked Google Sheet cell.")}
+                            </div>
+                          </div>
+                        )}
 
                         {!KNOWN_PROACTIVE_TYPES.has(alert.alertType) && (
                           <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>

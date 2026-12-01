@@ -635,7 +635,7 @@ export async function evaluateIncrementalFinancialCore(
     const rec = loadedRecords[tabName];
     if (!rec) continue;
     const origVals = Array.isArray(rec.values_grid) ? rec.values_grid : [];
-    const isUnaff = unaffectedTabs.has(tabName);
+    const isUnaff = unaffectedTabs.has(tabName) || Boolean(effectiveAlreadyEvaluated?.has(tabName));
 
     if (isUnaff) {
       grids[tabName] = {

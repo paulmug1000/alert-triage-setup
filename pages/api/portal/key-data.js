@@ -19,6 +19,7 @@ import {
   reconstructRelationalTabFromBundle,
   sliceRelationalTabValues,
 } from "../../../services/relationalInputsService.js";
+import { getExternalSheetLinksMapForClient, sanitizeExternalLinksForPortal } from "../../../services/externalSheetLinksService.js";
 
 const KEYDATA_CACHE_TTL_SECS = 60; // 60s L1 fresh window
 const KEYDATA_REDIS_TTL_SECS = 86400; // 24h Redis SWR retention
@@ -367,7 +368,7 @@ export async function buildPortalKeyDataPayload({
   batchRanges.push("KeyInfo!Q8:Q9");   // CRM tool (Q8) & CRM mode (Q9)
   batchRanges.push("KeyInfo!D11:D13"); // Job table style (D11), standard charge-out rate (D12), contractor day rate (D13)
 
-  const [batchResp, outgoingsRawResp, relBundle, relInputsBundle, relInputsLookupDirect] = await Promise.all([
+  const [batchResp, outgoingsRawResp, relBundle, relInputsBundle, relInputsLookupDirect, extLinksMap] = await Promise.all([
     withRetry(() =>
       sheets.spreadsheets.values.batchGet({
         spreadsheetId: clientSheetId,
@@ -402,6 +403,9 @@ export async function buildPortalKeyDataPayload({
         includeEntries: hasOutgNotes,
       }).catch(() => null)
       : Promise.resolve(null),
+    sbCtx?.clientId && (hasConfirmed || hasPipeline)
+      ? getExternalSheetLinksMapForClient(sbCtx.clientId).catch(() => ({ byJobId: {}, byTabRow: {} }))
+      : Promise.resolve({ byJobId: {}, byTabRow: {} }),
   ]);
 
   let relLookup = relBundle?.relLookup || null;
@@ -633,18 +637,33 @@ export async function buildPortalKeyDataPayload({
   const isNotesMode = contractorSource.toLowerCase().includes("notes");
   const reconUrlFromClientKeyInfo = String(reconUrlRows[0]?.[0] || "").trim();
 
-  const confirmedJobs = parsePortalJobsFromFormattedRows({
-    rows: confirmedRows,
-    jobType: "Confirmed",
-    isJobCosting,
-    relLookup,
-  });
-  const pipelineJobs = parsePortalJobsFromFormattedRows({
-    rows: pipelineRows,
-    jobType: "Pipeline",
-    isJobCosting,
-    relLookup,
-  });
+  const attachPortalExtLinks_ = (list = [], tabTitle = "Confirmed") => {
+    const byId = extLinksMap?.byJobId || {};
+    const byTabRow = extLinksMap?.byTabRow || {};
+    return (list || []).map((j) => {
+      const raw = (j.jobUuid && byId[j.jobUuid]) || byTabRow[`${tabTitle}:${j.rowNumber}`] || null;
+      const clean = sanitizeExternalLinksForPortal(raw);
+      return clean ? { ...j, externalSheetLinks: clean } : j;
+    });
+  };
+  const confirmedJobs = attachPortalExtLinks_(
+    parsePortalJobsFromFormattedRows({
+      rows: confirmedRows,
+      jobType: "Confirmed",
+      isJobCosting,
+      relLookup,
+    }),
+    "Confirmed"
+  );
+  const pipelineJobs = attachPortalExtLinks_(
+    parsePortalJobsFromFormattedRows({
+      rows: pipelineRows,
+      jobType: "Pipeline",
+      isJobCosting,
+      relLookup,
+    }),
+    "Pipeline"
+  );
   const allJobs = [...confirmedJobs, ...pipelineJobs];
 
   const formatMoneyVal = (v) => {

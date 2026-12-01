@@ -23,7 +23,8 @@ import {
   isAutoInvoicePlaceholderRef_,
   isAutoExpensePlaceholderId_,
 } from "../../../services/workspaces.js";
-import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
+import { resolveSupabaseSheetContext, flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
+import { getJobExternalSheetLinks } from "../../../services/externalSheetLinksService.js";
 import { resolveAuthoritativeJobAnchor, getClientRelationalJobsLookup, getRecentReconciledJobUuid } from "../../../services/relationalJobsService.js";
 import { relinkNotesForJobChange } from "../../../services/pulseNotesService.js";
 import { buildJobNoteKey, buildJobNoteLabel } from "../../../utils/pulseNotesKeys.js";
@@ -1641,6 +1642,37 @@ export default async function handler(req, res) {
       rowNum: parentRow,
       canEnterFormulas,
     });
+    if (!isNewJob) {
+      const sbCtxForLinks = await resolveSupabaseSheetContext({
+        spreadsheetId: clientSheetId,
+        clientName: verifiedClientName || clientName || "",
+      }).catch(() => null);
+      if (sbCtxForLinks?.clientId) {
+        const extLinks = await getJobExternalSheetLinks({
+          clientId: sbCtxForLinks.clientId,
+          jobUuid: job.jobUuid || initialRelationalAnchor?.jobUuid || null,
+          tabName: sheetName,
+          rowNum: parentRow,
+        }).catch(() => null);
+        if (extLinks) {
+          if (
+            (extLinks.revenue || extLinks.directCosts) &&
+            String(job.unevenSplit || job.splitStr || "").trim().toLowerCase().startsWith("[split]")
+          ) {
+            return res.status(400).json({
+              success: false,
+              error: "Remove external Google Sheet links before enabling an uneven revenue split.",
+            });
+          }
+          if (extLinks.revenue && cols.revenue !== -1 && existingParentRow[cols.revenue] !== undefined) {
+            updatedParentRow[cols.revenue] = existingParentRow[cols.revenue];
+          }
+          if (extLinks.directCosts && cols.directCosts !== -1 && existingParentRow[cols.directCosts] !== undefined) {
+            updatedParentRow[cols.directCosts] = existingParentRow[cols.directCosts];
+          }
+        }
+      }
+    }
     if (didPortalRetainerStartChange && cols.startDate !== -1 && existingParentRow[cols.startDate] !== undefined) {
       updatedParentRow[cols.startDate] = existingParentRow[cols.startDate];
     }

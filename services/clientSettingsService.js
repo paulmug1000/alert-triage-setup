@@ -491,7 +491,7 @@ export async function getClientSettings({
 
   // Indices 0..23 correspond to KeyInfo and DataChgAlert ranges only (fast & lightweight)
   const coreMasterRanges = [
-    "KeyInfo!A1:F21",         // [0] Main, Customisation, Date Adjust, Recharged expenses delivery % (C21:D21)
+    "KeyInfo!A1:I21",         // [0] Main (incl. external sheet linking H3:I3), Customisation, Date Adjust, Recharged expenses delivery % (C21:D21)
     "KeyInfo!Q1:Q10",         // [1] Q4 tool, Q8 CRM, Q9 drives
     "KeyInfo!X11:X41",        // [2] CRM connection parameters
     "KeyInfo!A120:B148",      // [3] KPI Colouring rules (120..140) & Pulse portal settings (142..148)
@@ -824,7 +824,8 @@ export async function getClientSettings({
       payeCycle: String(keyA1F20[11]?.[1] || "").trim(),     // B12
       employmentAllowanceEligible: String(keyA1F20[17]?.[1] || "").trim(), // B18
       employmentAllowanceAmount: String(keyA1F20[18]?.[1] || "").trim(),   // B19
-      primaryCurrency: String(keyA1F20[16]?.[1] || "").trim() // B17
+      primaryCurrency: String(keyA1F20[16]?.[1] || "").trim(), // B17
+      externalSheetLinking: String(keyA1F20[2]?.[8] || "No").trim().toLowerCase() === "yes" ? "Yes" : "No" // I3
     },
 
     // 2. CUSTOMISATION
@@ -1221,6 +1222,15 @@ export async function saveClientSettings({
     addMasterCell("KeyInfo!B18", settings.main.employmentAllowanceEligible);
     if (settings.main.employmentAllowanceAmount) {
       addMasterCell("KeyInfo!B19", settings.main.employmentAllowanceAmount);
+    }
+    if (settings.main.externalSheetLinking !== undefined) {
+      const normExtLink = String(settings.main.externalSheetLinking || "No").trim().toLowerCase() === "yes" ? "Yes" : "No";
+      addMasterCell("KeyInfo!H3", "Revenue / direct costs external sheet linking");
+      addMasterCell("KeyInfo!I3", normExtLink);
+      if (clientSheetId) {
+        addClientCell("KeyInfo!H3", "Revenue / direct costs external sheet linking");
+        addClientCell("KeyInfo!I3", normExtLink);
+      }
     }
   }
 

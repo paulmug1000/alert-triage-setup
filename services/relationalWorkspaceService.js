@@ -3981,11 +3981,25 @@ export async function saveCashBatchDirect({
   }
 
   const supabase = getSupabaseAdmin();
-  const [bpResp, adjResp] = await Promise.all([
+  const [bpResp, adjRows] = await Promise.all([
     getLiveClientTabGrid_(sbCtx, "Cash"),
-    supabase.from("pulse_cash_adjustments").select("*").eq("client_id", sbCtx.clientId),
+    (async () => {
+      const all = [];
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await supabase
+          .from("pulse_cash_adjustments")
+          .select("*")
+          .eq("client_id", sbCtx.clientId)
+          .order("id", { ascending: true })
+          .range(from, from + 999);
+        if (error) throw new Error(`Failed loading Cash adjustments: ${error.message}`);
+        if (Array.isArray(data) && data.length > 0) all.push(...data);
+        if (!Array.isArray(data) || data.length < 1000) break;
+      }
+      return all;
+    })(),
   ]);
-  if (adjResp.error) throw new Error(`Failed loading Cash adjustments: ${adjResp.error.message}`);
+  const adjResp = { data: adjRows, error: null };
 
   const cashVGrid = Array.isArray(bpResp?.data?.values_grid) ? bpResp.data.values_grid : [];
   const headerRow = Array.isArray(cashVGrid[0]) ? cashVGrid[0] : [];
@@ -8637,7 +8651,7 @@ async function loadAccountingInvoicesDirect_(sbCtx, supabase) {
       .select("external_id, invoice_number, contact_name, reference, description, invoice_type, issue_date, due_date, fully_paid_date, status, sub_total, tax_total, total, currency_code, currency_rate, recharged_amount, line_items")
       .eq("client_id", sbCtx.clientId)
       .eq("record_kind", "invoice")
-      .order("sheet_row_num", { ascending: true })
+      .order("sort_order", { ascending: true })
       .order("id", { ascending: true })
       .range(from, from + PAGE_SIZE - 1);
     if (error) throw new Error(`Failed loading accounting invoices: ${error.message}`);
@@ -8753,7 +8767,7 @@ async function loadAccountingDirectCostsDirect_(sbCtx, supabase, buildExpenseDes
       .from("accounting_direct_costs")
       .select("external_id, cost_type, supplier_name, description, account_name, txn_date, due_date, paid_date, net_amount, vat_amount, gross_amount, status, reference, currency_code, currency_rate")
       .eq("client_id", sbCtx.clientId)
-      .order("sheet_row_num", { ascending: true })
+      .order("sort_order", { ascending: true })
       .order("id", { ascending: true })
       .range(from, from + PAGE_SIZE - 1);
     if (error) throw new Error(`Failed loading accounting direct costs: ${error.message}`);
@@ -8830,14 +8844,15 @@ async function scanOutgoingsContractorsMapDirect_(sbCtx, supabase, parseOutgNote
   const { Outgoings: ogLookup } = await loadClientYmLookups_(sbCtx, supabase);
 
   for (const og of ogRows || []) {
-    const contractorName = String(og.category_name || og.section_label || "").trim() || "Contractor";
+    const contractorName = String(og.name || "").trim() || "Contractor";
+    const fieldNotes = og.field_notes && typeof og.field_notes === "object" ? og.field_notes : {};
     const cellNotes = og.cell_notes && typeof og.cell_notes === "object" ? og.cell_notes : {};
     for (const colIdx of OUTGOINGS_MONTHLY_COL_SET) {
-      const noteStr = cellNotes[String(colIdx)] || "";
+      const ym = ogLookup.colToYm.get(colIdx) || "";
+      const noteStr = (ym && fieldNotes[ym]) || cellNotes[String(colIdx)] || "";
       if (!noteStr || !noteStr.includes("{App ID:")) continue;
       const parsed = parseOutgNoteFn(noteStr);
       const colLetter = colIdxToLetter_(colIdx);
-      const ym = ogLookup.colToYm.get(String(colIdx)) || "";
       for (const blk of parsed.blocks || []) {
         const idKey = String(blk.appId || "").trim().toLowerCase();
         if (!idKey) continue;
@@ -8906,11 +8921,15 @@ async function buildGlobalSlotPlacementsDirect_(sbCtx, supabase, itemType) {
         : (isPlaceholderExpense(row.external_app_id, row.description, row.status) ? "" : String(row.external_app_id || "").trim().toLowerCase());
       if (!rawKey) continue;
       if (!slotMap.has(rawKey)) slotMap.set(rawKey, []);
+      const rawRowOff = row.row_offset !== null && row.row_offset !== undefined && row.row_offset !== "" ? Number(row.row_offset) : 0;
+      const rawSlotIdx = row.slot_index !== null && row.slot_index !== undefined && row.slot_index !== "" ? Number(row.slot_index) : 0;
+      const effectiveOff = rawSlotIdx >= 3 ? rawRowOff + Math.floor(rawSlotIdx / 3) : rawRowOff;
+      const effectiveSlotNum = (rawSlotIdx >= 0 ? rawSlotIdx % 3 : 0) + 1;
       slotMap.get(rawKey).push({
         job: pj,
         slotRow: row,
-        rowOffset: Number(row.row_offset) || 0,
-        slotNum: Number(row.slot_index) + 1,
+        rowOffset: Number.isInteger(effectiveOff) && effectiveOff >= 0 ? effectiveOff : 0,
+        slotNum: effectiveSlotNum,
       });
     }
     if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
@@ -8937,17 +8956,42 @@ export async function batchAssignOrUnassignJobItemsDirect({
   if (masterSheetId && !sbCtx.masterSheetId) sbCtx.masterSheetId = masterSheetId;
 
   const supabase = getSupabaseAdmin();
-  const [{ data: confJobs, error: jobsErr }, slotMap, tolerances] = await Promise.all([
-    supabase
-      .from("pulse_jobs")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .eq("tab_type", "confirmed")
-      .order("sheet_row_num", { ascending: true }),
+  const targetJobUuid = targetJob?.jobUuid && UUID_REGEX.test(String(targetJob.jobUuid)) ? String(targetJob.jobUuid) : "";
+  const [confJobs, slotMap, tolerances] = await Promise.all([
+    targetJobUuid
+      ? supabase
+          .from("pulse_jobs")
+          .select("*")
+          .eq("client_id", sbCtx.clientId)
+          .eq("tab_type", "confirmed")
+          .eq("id", targetJobUuid)
+          .maybeSingle()
+          .then((r) => {
+            if (r.error) throw new Error(`Failed loading Confirmed job: ${r.error.message}`);
+            return r.data ? [r.data] : [];
+          })
+      : (async () => {
+          const rows = [];
+          for (let from = 0; ; from += 1000) {
+            const { data, error } = await supabase
+              .from("pulse_jobs")
+              .select("*")
+              .eq("client_id", sbCtx.clientId)
+              .eq("tab_type", "confirmed")
+              .order("id", { ascending: true })
+              .range(from, from + 999);
+            if (error) throw new Error(`Failed loading Confirmed jobs: ${error.message}`);
+            if (Array.isArray(data) && data.length > 0) rows.push(...data);
+            if (!Array.isArray(data) || data.length < 1000) break;
+          }
+          return rows;
+        })(),
     buildGlobalSlotPlacementsDirect_(sbCtx, supabase, itemType),
-    getToleranceValues(null, sbCtx.masterSheetId || clientSheetId).catch(() => null),
+    getToleranceValues(null, sbCtx.masterSheetId || "", {
+      clientName: sbCtx.clientName,
+      clientId: sbCtx.clientId,
+    }).catch(() => null),
   ]);
-  if (jobsErr) throw new Error(`Failed loading Confirmed jobs: ${jobsErr.message}`);
 
   const matchedJob = matchCatalogTargetJobDirect_(confJobs || [], targetJob);
   if (!matchedJob) {
@@ -9109,10 +9153,15 @@ export async function batchAssignOrUnassignJobItemsDirect({
 
   if (!reconcRes?.handled) return { handled: false };
 
-  const realParent = Number(reconcRes.job.sheet_row_num);
-  const realChildNums = Array.from({ length: Math.max(0, Number(reconcRes.job.sheet_child_row_count) || 0) }, (_, i) => realParent + 1 + i);
-  const allRealRows = [realParent, ...realChildNums];
+  const rawJobRow = reconcRes.job.sheet_row_num;
+  const realParent =
+    rawJobRow !== null && rawJobRow !== undefined && Number.isInteger(Number(rawJobRow)) && Number(rawJobRow) >= 2
+      ? Number(rawJobRow)
+      : 2;
   const virtualRowsGrid = reconcRes.mutRes?.valuesGridRef || [];
+  const childSpan = Math.max(0, Number(reconcRes.job.sheet_child_row_count) || 0, Math.max(0, virtualRowsGrid.length - 2));
+  const realChildNums = Array.from({ length: childSpan }, (_, i) => realParent + 1 + i);
+  const allRealRows = [realParent, ...realChildNums];
   const allRowsMapped = [];
   for (let i = 0; i < allRealRows.length; i++) {
     allRowsMapped[allRealRows[i] - 1] = virtualRowsGrid[1 + i] || [];
@@ -9182,17 +9231,42 @@ export async function moveAccountingItemToJobDirect({
   } = catalogMod;
   const { parseOutgoingsNoteParts_, buildUpdatedCosNote_ } = workspacesMod;
 
-  const [{ data: confJobs, error: jobsErr }, slotMap, tolerances] = await Promise.all([
-    supabase
-      .from("pulse_jobs")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .eq("tab_type", "confirmed")
-      .order("sheet_row_num", { ascending: true }),
+  const targetMoveJobUuid = targetJob?.jobUuid && UUID_REGEX.test(String(targetJob.jobUuid)) ? String(targetJob.jobUuid) : "";
+  const [confJobs, slotMap, tolerances] = await Promise.all([
+    targetMoveJobUuid
+      ? supabase
+          .from("pulse_jobs")
+          .select("*")
+          .eq("client_id", sbCtx.clientId)
+          .eq("tab_type", "confirmed")
+          .eq("id", targetMoveJobUuid)
+          .maybeSingle()
+          .then((r) => {
+            if (r.error) throw new Error(`Failed loading Confirmed job: ${r.error.message}`);
+            return r.data ? [r.data] : [];
+          })
+      : (async () => {
+          const rows = [];
+          for (let from = 0; ; from += 1000) {
+            const { data, error } = await supabase
+              .from("pulse_jobs")
+              .select("*")
+              .eq("client_id", sbCtx.clientId)
+              .eq("tab_type", "confirmed")
+              .order("id", { ascending: true })
+              .range(from, from + 999);
+            if (error) throw new Error(`Failed loading Confirmed jobs: ${error.message}`);
+            if (Array.isArray(data) && data.length > 0) rows.push(...data);
+            if (!Array.isArray(data) || data.length < 1000) break;
+          }
+          return rows;
+        })(),
     buildGlobalSlotPlacementsDirect_(sbCtx, supabase, itemType),
-    getToleranceValues(null, sbCtx.masterSheetId || clientSheetId).catch(() => null),
+    getToleranceValues(null, sbCtx.masterSheetId || "", {
+      clientName: sbCtx.clientName,
+      clientId: sbCtx.clientId,
+    }).catch(() => null),
   ]);
-  if (jobsErr) throw new Error(`Failed loading Confirmed jobs: ${jobsErr.message}`);
 
   const matchedTargetJob = matchCatalogTargetJobDirect_(confJobs || [], targetJob);
   if (!matchedTargetJob) {
@@ -9317,10 +9391,15 @@ export async function moveAccountingItemToJobDirect({
 
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
 
-    const realParent = Number(tgtReconcRes.job.sheet_row_num);
-    const realChildNums = Array.from({ length: Math.max(0, Number(tgtReconcRes.job.sheet_child_row_count) || 0) }, (_, i) => realParent + 1 + i);
-    const allRealRows = [realParent, ...realChildNums];
+    const rawTgtRow = tgtReconcRes.job.sheet_row_num;
+    const realParent =
+      rawTgtRow !== null && rawTgtRow !== undefined && Number.isInteger(Number(rawTgtRow)) && Number(rawTgtRow) >= 2
+        ? Number(rawTgtRow)
+        : 2;
     const virtualRowsGrid = tgtReconcRes.mutRes?.valuesGridRef || [];
+    const tgtSpan = Math.max(0, Number(tgtReconcRes.job.sheet_child_row_count) || 0, Math.max(0, virtualRowsGrid.length - 2));
+    const realChildNums = Array.from({ length: tgtSpan }, (_, i) => realParent + 1 + i);
+    const allRealRows = [realParent, ...realChildNums];
     const allRowsMapped = [];
     for (let i = 0; i < allRealRows.length; i++) {
       allRowsMapped[allRealRows[i] - 1] = virtualRowsGrid[1 + i] || [];
@@ -9511,10 +9590,15 @@ export async function moveAccountingItemToJobDirect({
       allowClearAllNotesTabs: ["Outgoings"],
     });
 
-    const realParent = Number(tgtReconcRes.job.sheet_row_num);
-    const realChildNums = Array.from({ length: Math.max(0, Number(tgtReconcRes.job.sheet_child_row_count) || 0) }, (_, i) => realParent + 1 + i);
-    const allRealRows = [realParent, ...realChildNums];
+    const rawTgtRow = tgtReconcRes.job.sheet_row_num;
+    const realParent =
+      rawTgtRow !== null && rawTgtRow !== undefined && Number.isInteger(Number(rawTgtRow)) && Number(rawTgtRow) >= 2
+        ? Number(rawTgtRow)
+        : 2;
     const virtualRowsGrid = tgtReconcRes.mutRes?.valuesGridRef || [];
+    const tgtSpan = Math.max(0, Number(tgtReconcRes.job.sheet_child_row_count) || 0, Math.max(0, virtualRowsGrid.length - 2));
+    const realChildNums = Array.from({ length: tgtSpan }, (_, i) => realParent + 1 + i);
+    const allRealRows = [realParent, ...realChildNums];
     const allRowsMapped = [];
     for (let i = 0; i < allRealRows.length; i++) {
       allRowsMapped[allRealRows[i] - 1] = virtualRowsGrid[1 + i] || [];
@@ -9607,13 +9691,19 @@ export async function deleteJobDirect({
 
   // Identity fallback by project code / client + job name when rowNum shifted or was omitted
   if (!job?.id && !hasExplicitUuid && (cleanExpectedCode || expectedJobName || expectedEndClientName)) {
-    const { data: tabJobs, error: tabErr } = await supabase
-      .from("pulse_jobs")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .eq("tab_type", tabType)
-      .order("sheet_row_num", { ascending: true });
-    if (tabErr) throw new Error(`Failed searching ${effectiveTab} jobs: ${tabErr.message}`);
+    const tabJobs = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error: tabErr } = await supabase
+        .from("pulse_jobs")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .eq("tab_type", tabType)
+        .order("id", { ascending: true })
+        .range(from, from + 999);
+      if (tabErr) throw new Error(`Failed searching ${effectiveTab} jobs: ${tabErr.message}`);
+      if (Array.isArray(data) && data.length > 0) tabJobs.push(...data);
+      if (!Array.isArray(data) || data.length < 1000) break;
+    }
     if (cleanExpectedCode) {
       job = (tabJobs || []).find((j) => norm(j.project_code) === cleanExpectedCode) || null;
     }
@@ -9642,7 +9732,13 @@ export async function deleteJobDirect({
 
   if (checkCrmGuard) {
     if (job.extra_fields?._externalLinks?.crmDealId) {
-      return { handled: false };
+      return {
+        handled: true,
+        blockedByCrmGuard: true,
+        statusCode: 409,
+        success: false,
+        error: "Cannot delete a job synced from your CRM. Update or remove the deal in your CRM instead.",
+      };
     }
     const { data: linkedDeal } = await supabase
       .from("crm_deals_raw")
@@ -9652,7 +9748,13 @@ export async function deleteJobDirect({
       .limit(1)
       .maybeSingle();
     if (linkedDeal?.id) {
-      return { handled: false };
+      return {
+        handled: true,
+        blockedByCrmGuard: true,
+        statusCode: 409,
+        success: false,
+        error: "Cannot delete a job linked to a CRM deal. Update or remove the deal in your CRM instead.",
+      };
     }
   }
 
@@ -9694,45 +9796,50 @@ export async function deleteJobDirect({
   }
 
   const childCount = Math.max(0, Number(job.sheet_child_row_count) || 0);
-  const rowsToClear = Array.from({ length: childCount + 1 }, (_, i) => Number(job.sheet_row_num) + i);
+  const validJobRow =
+    job.sheet_row_num !== null && job.sheet_row_num !== undefined && Number.isInteger(Number(job.sheet_row_num)) && Number(job.sheet_row_num) >= 2
+      ? Number(job.sheet_row_num)
+      : null;
+  const rowsToClear = validJobRow ? Array.from({ length: childCount + 1 }, (_, i) => validJobRow + i) : [];
 
-  await supabase
-    .from("pulse_sheet_bridge_layout_map")
-    .delete()
-    .eq("client_id", sbCtx.clientId)
-    .eq("tab_name", jobEffectiveTab)
-    .eq("entity_id", job.id);
-  await supabase
-    .from("pulse_sheet_bridge_layout_map")
-    .delete()
-    .eq("client_id", sbCtx.clientId)
-    .eq("tab_name", jobEffectiveTab)
-    .eq("parent_entity_id", job.id);
-  await supabase
-    .from("pulse_retainer_periods")
-    .delete()
-    .eq("client_id", sbCtx.clientId)
-    .eq("job_id", job.id);
-
-  const { error: delInvErr } = await supabase
-    .from("pulse_job_invoices")
-    .delete()
-    .eq("client_id", sbCtx.clientId)
-    .eq("job_id", job.id);
-  if (delInvErr) throw new Error(`Failed deleting job invoices: ${delInvErr.message}`);
-
-  const { error: delExpErr } = await supabase
-    .from("pulse_job_expenses")
-    .delete()
-    .eq("client_id", sbCtx.clientId)
-    .eq("job_id", job.id);
-  if (delExpErr) throw new Error(`Failed deleting job expenses: ${delExpErr.message}`);
-
-  await supabase
-    .from("pulse_notes")
-    .delete()
-    .eq("client_id", sbCtx.clientId)
-    .eq("job_id", job.id);
+  const childDelResults = await Promise.all([
+    supabase
+      .from("pulse_sheet_bridge_layout_map")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .eq("tab_name", jobEffectiveTab)
+      .eq("entity_id", job.id),
+    supabase
+      .from("pulse_sheet_bridge_layout_map")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .eq("tab_name", jobEffectiveTab)
+      .eq("parent_entity_id", job.id),
+    supabase
+      .from("pulse_retainer_periods")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .eq("job_id", job.id),
+    supabase
+      .from("pulse_job_invoices")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .eq("job_id", job.id),
+    supabase
+      .from("pulse_job_expenses")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .eq("job_id", job.id),
+    supabase
+      .from("pulse_notes")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .eq("job_id", job.id),
+  ]);
+  const invDelErr = childDelResults[3]?.error;
+  if (invDelErr) throw new Error(`Failed deleting job invoices: ${invDelErr.message}`);
+  const expDelErr = childDelResults[4]?.error;
+  if (expDelErr) throw new Error(`Failed deleting job expenses: ${expDelErr.message}`);
 
   const { error: delJobErr } = await supabase
     .from("pulse_jobs")
@@ -9789,13 +9896,19 @@ export async function deleteVariableRetainerSeriesDirect({
   const norm = (v) => String(v ?? "").trim().toLowerCase();
   const parsedRow = parseInt(rowNum, 10);
 
-  const { data: confirmedJobs, error: jobsErr } = await supabase
-    .from("pulse_jobs")
-    .select("*")
-    .eq("client_id", sbCtx.clientId)
-    .eq("tab_type", "confirmed")
-    .order("sheet_row_num", { ascending: true });
-  if (jobsErr) throw new Error(`Failed loading Confirmed jobs: ${jobsErr.message}`);
+  const confirmedJobs = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error: jobsErr } = await supabase
+      .from("pulse_jobs")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .eq("tab_type", "confirmed")
+      .order("id", { ascending: true })
+      .range(from, from + 999);
+    if (jobsErr) throw new Error(`Failed loading Confirmed jobs: ${jobsErr.message}`);
+    if (Array.isArray(data) && data.length > 0) confirmedJobs.push(...data);
+    if (!Array.isArray(data) || data.length < 1000) break;
+  }
 
   let anchorJob = null;
   if (jobUuid && UUID_REGEX.test(String(jobUuid))) {
@@ -9876,43 +9989,44 @@ export async function deleteVariableRetainerSeriesDirect({
     }
   }
 
-  await supabase
-    .from("pulse_sheet_bridge_layout_map")
-    .delete()
-    .eq("client_id", sbCtx.clientId)
-    .eq("tab_name", "Confirmed")
-    .in("entity_id", seriesJobIds);
-  await supabase
-    .from("pulse_sheet_bridge_layout_map")
-    .delete()
-    .eq("client_id", sbCtx.clientId)
-    .eq("tab_name", "Confirmed")
-    .in("parent_entity_id", seriesJobIds);
-  await supabase
-    .from("pulse_retainer_periods")
-    .delete()
-    .eq("client_id", sbCtx.clientId)
-    .in("job_id", seriesJobIds);
-
-  const { error: delInvErr } = await supabase
-    .from("pulse_job_invoices")
-    .delete()
-    .eq("client_id", sbCtx.clientId)
-    .in("job_id", seriesJobIds);
+  const childDelResults = await Promise.all([
+    supabase
+      .from("pulse_sheet_bridge_layout_map")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .eq("tab_name", "Confirmed")
+      .in("entity_id", seriesJobIds),
+    supabase
+      .from("pulse_sheet_bridge_layout_map")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .eq("tab_name", "Confirmed")
+      .in("parent_entity_id", seriesJobIds),
+    supabase
+      .from("pulse_retainer_periods")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .in("job_id", seriesJobIds),
+    supabase
+      .from("pulse_job_invoices")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .in("job_id", seriesJobIds),
+    supabase
+      .from("pulse_job_expenses")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .in("job_id", seriesJobIds),
+    supabase
+      .from("pulse_notes")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .in("job_id", seriesJobIds),
+  ]);
+  const delInvErr = childDelResults[3]?.error;
   if (delInvErr) throw new Error(`Failed deleting variable retainer invoices: ${delInvErr.message}`);
-
-  const { error: delExpErr } = await supabase
-    .from("pulse_job_expenses")
-    .delete()
-    .eq("client_id", sbCtx.clientId)
-    .in("job_id", seriesJobIds);
+  const delExpErr = childDelResults[4]?.error;
   if (delExpErr) throw new Error(`Failed deleting variable retainer expenses: ${delExpErr.message}`);
-
-  await supabase
-    .from("pulse_notes")
-    .delete()
-    .eq("client_id", sbCtx.clientId)
-    .in("job_id", seriesJobIds);
 
   const { error: delJobsErr } = await supabase
     .from("pulse_jobs")
@@ -10160,10 +10274,11 @@ export async function saveTableDataDirect({
 
     const rawCells = nbRec.raw_cells && typeof nbRec.raw_cells === "object" ? { ...nbRec.raw_cells } : {};
     const customFormulas = nbRec.custom_formulas && typeof nbRec.custom_formulas === "object" ? { ...nbRec.custom_formulas } : {};
-    const revTargets = nbRec.manual_revenue_targets && typeof nbRec.manual_revenue_targets === "object" ? { ...nbRec.manual_revenue_targets } : {};
-    const manualDirectCosts = nbRec.manual_direct_costs && typeof nbRec.manual_direct_costs === "object" ? { ...nbRec.manual_direct_costs } : {};
-    const totalIncomeTargets = nbRec.total_income_targets && typeof nbRec.total_income_targets === "object" ? { ...nbRec.total_income_targets } : {};
-    const useNbFlags = nbRec.use_nb_flags && typeof nbRec.use_nb_flags === "object" ? { ...nbRec.use_nb_flags } : {};
+    const nbYmToCol = ymLookups?.NBtoFind?.ymToCol;
+    const revTargets = resolveSemanticMonthlyColMap_(nbRec, "ym_manual_revenue_targets", "manual_revenue_targets", nbYmToCol);
+    const manualDirectCosts = resolveSemanticMonthlyColMap_(nbRec, "ym_manual_direct_costs", "manual_direct_costs", nbYmToCol);
+    const totalIncomeTargets = resolveSemanticMonthlyColMap_(nbRec, "ym_total_income_targets", "total_income_targets", nbYmToCol);
+    const useNbFlags = resolveSemanticMonthlyColMap_(nbRec, "ym_use_nb_flags", "use_nb_flags", nbYmToCol);
     let useTargets = nbRec.use_targets || "No";
     let useBudget = nbRec.use_budget_for_targets || "No";
     let dcPct = nbRec.direct_costs_pct || "0%";

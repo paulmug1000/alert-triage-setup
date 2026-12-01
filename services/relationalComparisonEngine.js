@@ -300,7 +300,7 @@ export function buildInvCompLeftRows({
   const rawInvHeaders = masterBundle?.config?.inv_headers || [];
   const invRecords = (masterBundle?.accountingInvoices || [])
     .filter((r) => (r.record_kind || "invoice") === "invoice")
-    .sort((a, b) => (a.sheet_row_num || 0) - (b.sheet_row_num || 0));
+    .sort((a, b) => ((a.sort_order ?? a.sheet_row_num ?? 0) - (b.sort_order ?? b.sheet_row_num ?? 0)));
 
   const idxA2 = matchInRow0(getCell(invAppListSeed, 1, 0), rawInvHeaders);
   const idxB2 = matchInRow0(getCell(invAppListSeed, 1, 1), rawInvHeaders);
@@ -322,7 +322,7 @@ export function buildInvCompLeftRows({
   let invAppRowLimitCount = 0;
 
   for (const rec of invRecords) {
-    const rNum = Number(rec.sheet_row_num) || 0;
+    const rNum = Number(rec.sort_order ?? rec.sheet_row_num ?? 0) || 0;
     if (rNum >= 5289) continue; // matches r < 5289 (sheet rows 2..5289)
     invAppRowLimitCount++;
     if (invAppRowLimitCount > 5288) break;
@@ -1239,14 +1239,14 @@ export function evaluateRelationalDirDomain({
     abColMap.push(matchInRow0(h, rawJnlHeaders));
   }
   const jnlRecords = [...(masterBundle?.accountingDirectCosts || [])].sort(
-    (a, b) => (a.sheet_row_num || 0) - (b.sheet_row_num || 0)
+    (a, b) => (a.sort_order ?? a.sheet_row_num ?? 0) - (b.sort_order ?? b.sheet_row_num ?? 0)
   );
   const jnlAbRows = [];
   const jnlAoObjs = [];
   let jnlCount = 0;
 
   for (const rec of jnlRecords) {
-    const rNum = Number(rec.sheet_row_num) || 0;
+    const rNum = Number(rec.sort_order ?? rec.sheet_row_num ?? 0) || 0;
     if (rNum >= 5002) continue;
     jnlCount++;
     if (jnlCount > 5001) break;
@@ -1837,7 +1837,7 @@ export function evaluateRelationalCrmDomain({
   }
 
   const crmRecords = [...(masterBundle?.crmDeals || [])].sort(
-    (a, b) => (a.sheet_row_num || 0) - (b.sheet_row_num || 0)
+    (a, b) => (a.sort_order ?? a.sheet_row_num ?? 0) - (b.sort_order ?? b.sheet_row_num ?? 0)
   );
   const date2050 = ymdToSerial(2050, 12, 31);
   const abRows = [];
@@ -1845,7 +1845,7 @@ export function evaluateRelationalCrmDomain({
   let crmLimitCount = 0;
 
   for (const rec of crmRecords) {
-    const rNum = Number(rec.sheet_row_num) || 0;
+    const rNum = Number(rec.sort_order ?? rec.sheet_row_num ?? 0) || 0;
     if (rNum >= 5002) continue;
     crmLimitCount++;
     if (crmLimitCount > 5001) break;
@@ -2748,6 +2748,7 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
   const needInv = domainsSet.has("inv");
   const needDir = domainsSet.has("dir");
   const needCrm = domainsSet.has("crm");
+  const needJobs = needInv || needDir || needCrm;
 
   const masterTables = [];
   if (needInv) masterTables.push("invoices");
@@ -2759,7 +2760,7 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
   if (needCrm) clientCalcTabs.push("PipeCalcs");
 
   const supabase = getSupabaseAdmin();
-  const [masterBundle, clientCalcsMap, inputsBundle, jobRowsRes] = await Promise.all([
+  const [masterBundle, clientCalcsMap, inputsBundle, jobRowsRes, layoutJobRowsRes] = await Promise.all([
     preloadClientRelationalMasterBundle(ctx, { source, tables: masterTables }),
     loadNativeClientTabRecordsBatch(ctx, clientCalcTabs, {
       source,
@@ -2776,7 +2777,7 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
         includeCash: false,
       })
       : Promise.resolve(null),
-    supabase
+    needJobs
       ? (async () => {
         const rows = [];
         const PAGE_SIZE = 1000;
@@ -2794,15 +2795,45 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
         return { data: rows };
       })()
       : Promise.resolve({ data: [] }),
+    needJobs
+      ? (async () => {
+        const rows = [];
+        const PAGE_SIZE = 1000;
+        for (let from = 0; ; from += PAGE_SIZE) {
+          const { data, error } = await supabase
+            .from("pulse_sheet_bridge_layout_map")
+            .select("tab_name, entity_id, sheet_row_num")
+            .eq("client_id", ctx.clientId)
+            .eq("entity_type", "job")
+            .in("tab_name", ["Confirmed", "Pipeline"])
+            .order("id", { ascending: true })
+            .range(from, from + PAGE_SIZE - 1);
+          if (error) return { data: [] };
+          if (Array.isArray(data) && data.length > 0) rows.push(...data);
+          if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
+        }
+        return { data: rows };
+      })().catch(() => ({ data: [] }))
+      : Promise.resolve({ data: [] }),
   ]);
 
+  const layoutRowByJobId = new Map();
+  for (const lm of layoutJobRowsRes?.data || []) {
+    if (lm?.entity_id && Number.isInteger(Number(lm.sheet_row_num)) && Number(lm.sheet_row_num) >= 2) {
+      layoutRowByJobId.set(lm.entity_id, Number(lm.sheet_row_num));
+    }
+  }
   const confirmedJobsByRow = new Map();
   const jobsByRow = new Map();
   for (const jr of jobRowsRes?.data || []) {
-    const key = `${String(jr.tab_type || "").toLowerCase()}:${jr.sheet_row_num}`;
+    const rawR = jr.sheet_row_num !== null && jr.sheet_row_num !== undefined ? Number(jr.sheet_row_num) : null;
+    const effR = (rawR !== null && Number.isInteger(rawR) && rawR >= 2) ? rawR : (layoutRowByJobId.get(jr.id) ?? null);
+    if (effR === null) continue;
+    const tabLower = String(jr.tab_type || "").toLowerCase();
+    const key = `${tabLower}:${effR}`;
     jobsByRow.set(key, jr);
-    if (String(jr.tab_type || "").toLowerCase() === "confirmed") {
-      confirmedJobsByRow.set(Number(jr.sheet_row_num), jr);
+    if (tabLower === "confirmed") {
+      confirmedJobsByRow.set(effR, jr);
     }
   }
 
@@ -2984,6 +3015,11 @@ function normalizeDiscrepancyRowForInsert_(r = {}, defaultComputedAt = new Date(
     row_index: Number(r.row_index ?? 0),
     entity_key: String(r.entity_key ?? ""),
     job_id: r.job_id ?? null,
+    job_invoice_id: r.job_invoice_id ?? null,
+    job_expense_id: r.job_expense_id ?? null,
+    outgoing_item_id: r.outgoing_item_id ?? null,
+    contractor_entry_id: r.contractor_entry_id ?? null,
+    retainer_period_id: r.retainer_period_id ?? null,
     accounting_id: r.accounting_id ?? null,
     crm_deal_id: r.crm_deal_id ?? null,
     is_flagged: Boolean(r.is_flagged),

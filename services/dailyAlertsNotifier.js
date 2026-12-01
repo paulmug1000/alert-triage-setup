@@ -832,7 +832,7 @@ async function runSuiteSafe_(label, suiteFailures, fn) {
   }
 }
 
-async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFailures = []) {
+async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFailures = [], { phase7aReady = false } = {}) {
   const perClientMetrics = new Map();
   const perClientIssues = new Map();
   const platformIssues = [];
@@ -873,6 +873,13 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
     perClientIssues.get(clientName).push(issue);
   };
 
+  const allClientsRelComp =
+    phase7aReady &&
+    (activeClients || []).length > 0 &&
+    (activeClients || []).every(
+      (c) => String(c?.comparison_exec_mode || c?.metadata?.comparison_exec_mode || "").toLowerCase() === "relational"
+    );
+
   try {
     const [
       outgRows,
@@ -888,17 +895,19 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
       cronCfgRes,
       snapshotsRes,
     ] = await Promise.all([
-      fetchAllRowsForHealth_(sb, "pulse_outgoing_items", "client_id, cell_notes"),
+      fetchAllRowsForHealth_(sb, "pulse_outgoing_items", "client_id, cell_notes, field_notes"),
       sb
         .from("pulse_client_tab_blueprints")
         .select("client_id, notes_meta")
         .eq("tab_name", "Confirmed"),
       fetchAllRowsForHealth_(sb, "pulse_contractor_entries", "client_id"),
       fetchAllRowsForHealth_(sb, "pulse_jobs", "client_id", (q) => q.eq("tab_type", "confirmed")),
-      sb
-        .from("pulse_master_comparisons")
-        .select("client_id, comparison_type, discrepancy_count")
-        .in("comparison_type", ["dir_comp", "inv_comp"]),
+      allClientsRelComp
+        ? Promise.resolve({ data: [], error: null })
+        : sb
+          .from("pulse_master_comparisons")
+          .select("client_id, comparison_type, discrepancy_count")
+          .in("comparison_type", ["dir_comp", "inv_comp"]),
       sb
         .from("pulse_discrepancies")
         .select("client_id, domain, app_snapshot")
@@ -925,8 +934,10 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
       const cl = activeById.get(r.client_id);
       if (!cl) continue;
       const cn = r.cell_notes && typeof r.cell_notes === "object" ? r.cell_notes : {};
-      const cnt = Object.keys(cn).filter((k) => String(cn[k] ?? "").trim() !== "").length;
-      perClientMetrics.get(cl.client_name).outgoingsNotesCount += cnt;
+      const fn = r.field_notes && typeof r.field_notes === "object" ? r.field_notes : {};
+      const cnCnt = Object.keys(cn).filter((k) => String(cn[k] ?? "").trim() !== "").length;
+      const fnCnt = Object.keys(fn).filter((k) => String(fn[k] ?? "").trim() !== "").length;
+      perClientMetrics.get(cl.client_name).outgoingsNotesCount += Math.max(cnCnt, fnCnt);
     }
 
     if (bpConfRes.error) throw new Error(`Confirmed blueprints query failed: ${bpConfRes.error.message}`);
@@ -1047,7 +1058,7 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
 
     // Zero-grid drift check on retired tenants
     const driftCounts = new Map();
-    for (const g of gridDriftRes.data || []) {
+    for (const g of gridDriftRes || []) {
       const cl = activeByName.get(String(g.client_name || "").trim().toLowerCase());
       if (cl && cl.grid_storage_retired) {
         driftCounts.set(cl.client_name, (driftCounts.get(cl.client_name) || 0) + 1);
@@ -1265,7 +1276,7 @@ export async function runParityMonitorWorkerSuite({
           skipRelationalSummary: true,
         })
       ),
-      collectZeroGridHealthAndMetrics_(sb, activeClients, suiteFailures),
+      collectZeroGridHealthAndMetrics_(sb, activeClients, suiteFailures, { phase7aReady }),
     ]);
     return {
       suiteGroup,
@@ -1533,8 +1544,17 @@ async function runFullActiveClientsParityCheck_({
                   {
                     clientId: cl.id,
                     clientName: cl.client_name,
+                    masterSheetId: cl.master_sheet_id || "",
+                    clientSheetId: cl.client_sheet_id || "",
+                    masterMode: cl.master_mode || "supabase",
+                    clientMode: cl.client_mode || "supabase",
+                    jobsMode: cl.jobs_mode || cl.metadata?.jobs_mode || "relational",
+                    inputsMode: cl.inputs_mode || cl.metadata?.inputs_mode || "relational",
+                    phase8Mode: cl.phase8_mode || cl.metadata?.phase8_mode || "pure_relational",
                     masterComputeMode: cl.master_compute_mode || "grid_gas",
                     comparisonExecMode: cl.comparison_exec_mode || "grid_virtual",
+                    masterReadMode: cl.master_read_mode || cl.metadata?.master_read_mode || "relational",
+                    reconReadMode: cl.recon_read_mode || cl.metadata?.recon_read_mode || "relational",
                     reconSheetId: cl.recon_sheet_id || `sb-recon-${String(cl.client_name).toLowerCase()}`,
                   },
                   { source: "db" }
@@ -1856,7 +1876,12 @@ async function runFullActiveClientsParityCheck_({
         }
         if (nMaster && (nMaster.error || !nMaster.matched)) {
           retries.push(
-            verifyNativeMasterComparisonParity({ clientName: name, source: "db", onlyActiveOrShadow: true })
+            verifyNativeMasterComparisonParity({
+              clientName: name,
+              source: "db",
+              onlyActiveOrShadow: true,
+              skipPhase7aTabs: phase7aReady,
+            })
               .then((r) => { if (r?.results?.[0]) natMasterMap.set(name, r.results[0]); })
               .catch(() => { })
           );

@@ -20,7 +20,7 @@ import { scheduleWaitUntil_ } from "./alertState.js";
 import { evaluateSafeArithmetic, isCashCellEditable } from "../utils/helpers.js";
 export { isCashCellEditable };
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
-import { preloadClientRelationalInputsBundle } from "./relationalInputsService.js";
+import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
 import { formatMoney as universalFormatMoney } from "./deepDiveHelper.js";
 import {
@@ -109,7 +109,7 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
       : Boolean(sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational" && sbCtx?.clientId);
 
     // Fetch Cash!A1:AK76 and KeyInfo!A1:I21 with values, formulas, notes, and effective formats (shading)
-    const [res, storedBreakdowns, relInputsBundle] = await Promise.all([
+    const [res, storedBreakdowns, relCashAdjustments] = await Promise.all([
       withRetry(async () => {
         return await sheets.spreadsheets.get({
           spreadsheetId: cleanId,
@@ -118,21 +118,39 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
         });
       }),
       getClientCashBankBreakdowns(resolvedClientName, forceMode ? { _forceInputsReadMode: forceMode } : {}),
-      useRelReads && sbCtx?.clientId
-        ? preloadClientRelationalInputsBundle(sbCtx, { includeCash: true }).catch(() => null)
+      useRelReads && sbCtx?.clientId && isSupabaseConfigured()
+        ? (async () => {
+          const sb = getSupabaseAdmin();
+          const rows = [];
+          for (let from = 0; ; from += 1000) {
+            const { data, error } = await sb
+              .from("pulse_cash_adjustments")
+              .select("sheet_row_num, sheet_col_idx, section_key, semantic_line_key, line_key, period_ym, raw_value, numeric_value, formula, cell_note")
+              .eq("client_id", sbCtx.clientId)
+              .order("id", { ascending: true })
+              .range(from, from + 999);
+            if (error) return null;
+            if (Array.isArray(data) && data.length > 0) rows.push(...data);
+            if (!Array.isArray(data) || data.length < 1000) break;
+          }
+          return rows;
+        })().catch(() => null)
         : Promise.resolve(null),
     ]);
 
-    const usedRelReads = Boolean(useRelReads && relInputsBundle);
+    const usedRelReads = Boolean(useRelReads && Array.isArray(relCashAdjustments));
     const cashAdjByCoord = new Map();
     const cashAdjByKey = new Map();
     if (usedRelReads) {
-      for (const adj of relInputsBundle.cashAdjustments || []) {
+      for (const adj of relCashAdjustments) {
         if (adj.sheet_row_num && adj.sheet_col_idx !== undefined && adj.sheet_col_idx !== null) {
           cashAdjByCoord.set(`${adj.sheet_row_num}:${adj.sheet_col_idx}`, adj);
         }
-        const tblPrefix = Number(adj.sheet_row_num) >= 40 ? "t2:" : "t1:";
-        const lk = String(adj.line_key || "").trim().toLowerCase().replace(/^t[12]:/, "");
+        const isSecondary = adj.section_key
+          ? String(adj.section_key).toLowerCase() === "secondary"
+          : Number(adj.sheet_row_num) >= 40;
+        const tblPrefix = isSecondary ? "t2:" : "t1:";
+        const lk = String(adj.semantic_line_key || adj.line_key || "").trim().toLowerCase().replace(/^t[12]:/, "");
         const ym = String(adj.period_ym || "").trim();
         if (lk && ym) {
           cashAdjByKey.set(`${tblPrefix}${lk}:${ym}`, adj);

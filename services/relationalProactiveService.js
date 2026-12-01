@@ -23,6 +23,12 @@ import { checkAllGASLocks } from "./sharedHelpers.js";
 import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
 import { buildInvCompLeftRows } from "./relationalComparisonEngine.js";
 import { loadPersistedOrEvaluateMasterComparisonTab } from "./nativeMasterComparisonService.js";
+import { projectPhase8ModelToTabGrid } from "./relationalJobsService.js";
+import {
+  buildClientHeaderYmLookups,
+  convertYmMapToColMap,
+  convertSalariesSemanticMapToColMap,
+} from "./phase8BridgeLayoutService.js";
 import {
   checkRetainerInvoices_,
   checkCRMWipe_,
@@ -212,142 +218,39 @@ function trimGridRows_(grid) {
   return grid;
 }
 
-function buildJobsSparseGrid_({ tabName, headerRow, jobs = [], invoicesByJobId, expensesByJobId }) {
-  const grid = [];
-  if (Array.isArray(headerRow) && headerRow.length > 0) {
-    grid[0] = headerRow.slice(0, tabName === "Pipeline" ? 108 : 96).map((v) => (v === null || v === undefined ? "" : v));
+function buildJobsSparseGrid_({
+  tabName,
+  headerRow,
+  jobs = [],
+  invoicesByJobId,
+  expensesByJobId,
+  retainerPeriodsByJobId = null,
+  seriesById = null,
+  bridgeLayoutByEntityKey = null,
+}) {
+  const maxCols = tabName === "Pipeline" ? 108 : 96;
+  const cleanHeader =
+    Array.isArray(headerRow) && headerRow.length > 0
+      ? headerRow.slice(0, maxCols).map((v) => (v === null || v === undefined ? "" : v))
+      : ["Client", "Job name", "Project code"];
+
+  const { valuesGrid } = projectPhase8ModelToTabGrid({
+    tabName,
+    jobs,
+    invoicesByJobId,
+    expensesByJobId,
+    retainerPeriodsByJobId,
+    seriesById,
+    bridgeLayoutByEntityKey,
+    baseValuesGrid: [cleanHeader],
+  });
+
+  if (!Array.isArray(valuesGrid[0]) || valuesGrid[0].length === 0) {
+    valuesGrid[0] = cleanHeader;
   } else {
-    grid[0] = ["Client", "Job name", "Project code"];
+    valuesGrid[0] = valuesGrid[0].slice(0, maxCols);
   }
-
-  const invDefs = INV_SLOT_DEFS[tabName] || INV_SLOT_DEFS.Confirmed;
-  const maxColLimit = tabName === "Pipeline" ? 107 : 95;
-
-  for (const job of jobs || []) {
-    const baseRow0 = Number(job.sheet_row_num) - 1;
-    if (!Number.isInteger(baseRow0) || baseRow0 < 1) continue;
-
-    const rawScalars = job.raw_scalars && typeof job.raw_scalars === "object" ? job.raw_scalars : {};
-    const extraFields = job.extra_fields && typeof job.extra_fields === "object" ? job.extra_fields : {};
-
-    const scalarFallback = {
-      0: job.customer_name || "",
-      1: job.job_name || "",
-      2: job.project_code || "",
-      3: job.date_confirmed || "",
-      4: job.lead_source || "",
-      17: job.recharged_expenses ?? "",
-      30: job.uneven_split || "",
-      32: job.revenue ?? "",
-      33: job.direct_costs ?? "",
-      34: job.vat_applicable || "",
-      35: job.job_type || "",
-      36: job.product_line || "",
-      37: job.start_date || "",
-      38: job.end_date || "",
-      39: job.likelihood_pct ?? "",
-      107: job.copied_to_confirmed || "",
-    };
-    if (job.is_job_costing) {
-      scalarFallback[5] = job.jc_start_date || "";
-      scalarFallback[6] = job.jc_end_date || "";
-      scalarFallback[7] = job.jc_fixed_variable || "";
-      scalarFallback[8] = job.jc_job_revenue ?? "";
-      scalarFallback[9] = job.jc_likelihood_input ?? "";
-      scalarFallback[10] = job.jc_contractor_costs ?? "";
-      scalarFallback[16] = job.jc_external_costs ?? "";
-      scalarFallback[19] = job.jc_prop_succ_fee_pct ?? "";
-      scalarFallback[21] = job.jc_prop_succ_fee_rec || "";
-      scalarFallback[27] = job.jc_inv_no || "";
-    }
-
-    const childCount = Math.max(0, Number(job.sheet_child_row_count) || 0);
-    for (let off = 0; off <= childCount; off++) {
-      const r0 = baseRow0 + off;
-      for (let c = 0; c <= 39; c++) {
-        if (off === 0) {
-          const k = String(c);
-          let val = "";
-          if (Object.prototype.hasOwnProperty.call(rawScalars, k) && !PROTOTYPE_KEYS.has(k)) {
-            val = rawScalars[k];
-          } else if (
-            Object.prototype.hasOwnProperty.call(scalarFallback, c) &&
-            isNonEmptyCell_(scalarFallback[c]) &&
-            !((c === 17 || c === 32 || c === 33) && Number(scalarFallback[c]) === 0)
-          ) {
-            val = scalarFallback[c];
-          }
-          if (isNonEmptyCell_(val)) setSparseCell_(grid, r0, c, val);
-        } else {
-          const ek = `${off}:${c}`;
-          if (Object.prototype.hasOwnProperty.call(extraFields, ek) && isNonEmptyCell_(extraFields[ek])) {
-            setSparseCell_(grid, r0, c, extraFields[ek]);
-          }
-        }
-      }
-      if (tabName === "Pipeline") {
-        if (off === 0) {
-          const val107 = Object.prototype.hasOwnProperty.call(rawScalars, "107")
-            ? rawScalars["107"]
-            : scalarFallback[107];
-          if (isNonEmptyCell_(val107)) setSparseCell_(grid, r0, 107, val107);
-        } else {
-          const ek107 = `${off}:107`;
-          if (Object.prototype.hasOwnProperty.call(extraFields, ek107) && isNonEmptyCell_(extraFields[ek107])) {
-            setSparseCell_(grid, r0, 107, extraFields[ek107]);
-          }
-        }
-      }
-    }
-
-    const invList = invoicesByJobId.get(job.id) || [];
-    for (const inv of invList) {
-      const r0 = baseRow0 + (Number(inv.row_offset) || 0);
-      const def = invDefs[Number(inv.slot_index) || 0];
-      if (!def) continue;
-      const rawCells = Array.isArray(inv.raw_cells) ? inv.raw_cells : [];
-      const fallback = [
-        inv.amount ?? "",
-        inv.invoice_ref || "",
-        inv.send_date || "",
-        inv.days_to_pay ?? "",
-        inv.status || "",
-        inv.of_which_recharged ?? "",
-        inv.cost_month || "",
-      ];
-      for (let rel = 0; rel < def.colCount; rel++) {
-        const c = def.startCol + rel;
-        if (c > maxColLimit) break;
-        const val = rawCells.length > 0 ? (rawCells[rel] ?? "") : (fallback[rel] ?? "");
-        if (isNonEmptyCell_(val)) setSparseCell_(grid, r0, c, val);
-      }
-    }
-
-    const expList = expensesByJobId.get(job.id) || [];
-    for (const exp of expList) {
-      const r0 = baseRow0 + (Number(exp.row_offset) || 0);
-      const def = EXP_SLOT_DEFS[Number(exp.slot_index) || 0];
-      if (!def) continue;
-      const rawCells = Array.isArray(exp.raw_cells) ? exp.raw_cells : [];
-      const fallback = [
-        exp.description || "",
-        exp.amount ?? "",
-        exp.vat_applicable || "",
-        exp.received_date || "",
-        exp.days_to_pay ?? "",
-        exp.status || "",
-        exp.external_app_id || "",
-      ];
-      for (let rel = 0; rel < def.colCount; rel++) {
-        const c = def.startCol + rel;
-        if (c > maxColLimit) break;
-        const val = rawCells.length > 0 ? (rawCells[rel] ?? "") : (fallback[rel] ?? "");
-        if (isNonEmptyCell_(val)) setSparseCell_(grid, r0, c, val);
-      }
-    }
-  }
-
-  return trimGridRows_(grid);
+  return trimGridRows_(valuesGrid);
 }
 
 function buildSeedMetaGrid_(headerRows = [], minRows = 0, extraCells = []) {
@@ -394,7 +297,7 @@ function buildInvCompCandidateRows_(syncCfg, accountingInvoices = []) {
   });
 }
 
-function buildOutgoingsRowData_(headerRow = [], outgoingItems = []) {
+function buildOutgoingsRowData_(headerRow = [], outgoingItems = [], outLookup = null) {
   const rowCount = Math.max(2, outgoingItems.reduce((m, it) => Math.max(m, Number(it.sheet_row_num) || 0), 0));
   const rowData = Array.from({ length: Math.min(350, rowCount) }, () => ({ values: [] }));
 
@@ -420,8 +323,31 @@ function buildOutgoingsRowData_(headerRow = [], outgoingItems = []) {
     const r0 = Number(it.sheet_row_num) - 1;
     if (!Number.isInteger(r0) || r0 < 1 || r0 >= 350) continue;
     const rawScalars = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
-    const monthlyAmounts = it.monthly_amounts && typeof it.monthly_amounts === "object" ? it.monthly_amounts : {};
-    const cellNotes = it.cell_notes && typeof it.cell_notes === "object" ? it.cell_notes : {};
+    const semMonthly =
+      it.monthly_ym_amounts &&
+        typeof it.monthly_ym_amounts === "object" &&
+        Object.keys(it.monthly_ym_amounts).length > 0 &&
+        outLookup?.ymToCol
+        ? convertYmMapToColMap(it.monthly_ym_amounts, outLookup.ymToCol)
+        : null;
+    const monthlyAmounts = {
+      ...(it.monthly_amounts && typeof it.monthly_amounts === "object" ? it.monthly_amounts : {}),
+      ...(semMonthly || {}),
+    };
+    const cellNotes = { ...(it.cell_notes && typeof it.cell_notes === "object" ? it.cell_notes : {}) };
+    if (it.field_notes && typeof it.field_notes === "object") {
+      if (it.field_notes.name && !cellNotes["0"]) cellNotes["0"] = String(it.field_notes.name);
+      if (outLookup?.ymToCol) {
+        for (const [fnKey, fnVal] of Object.entries(it.field_notes)) {
+          if (!fnVal || PROTOTYPE_KEYS.has(fnKey)) continue;
+          const ymKey = fnKey.startsWith("ym:") ? fnKey.slice(3) : null;
+          const colIdx = ymKey ? outLookup.ymToCol.get(ymKey) : undefined;
+          if (Number.isInteger(colIdx) && !cellNotes[String(colIdx)]) {
+            cellNotes[String(colIdx)] = String(fnVal);
+          }
+        }
+      }
+    }
 
     const nameRaw = Object.prototype.hasOwnProperty.call(rawScalars, "0") ? rawScalars["0"] : it.name;
     if (isNonEmptyCell_(nameRaw) || cellNotes["0"]) {
@@ -448,6 +374,8 @@ function buildSalaryCheckData_({
   employees = [],
   perfRows = [],
   outgoingItems = [],
+  salLookup = null,
+  outLookup = null,
 }) {
   const employeesRows = Array.from({ length: 50 }, () => []);
   const actualsRows = Array.from({ length: 50 }, () => []);
@@ -458,8 +386,28 @@ function buildSalaryCheckData_({
     if (!Number.isInteger(idx) || idx < 0 || idx >= 50) continue;
 
     const rawScalars = emp.raw_scalars && typeof emp.raw_scalars === "object" ? emp.raw_scalars : {};
-    const monthlyOverrides = emp.monthly_overrides && typeof emp.monthly_overrides === "object" ? emp.monthly_overrides : {};
-    const monthlyForecasts = emp.monthly_forecasts && typeof emp.monthly_forecasts === "object" ? emp.monthly_forecasts : {};
+    const semOverrides =
+      emp.monthly_ym_overrides &&
+        typeof emp.monthly_ym_overrides === "object" &&
+        Object.keys(emp.monthly_ym_overrides).length > 0 &&
+        salLookup
+        ? convertSalariesSemanticMapToColMap(emp.monthly_ym_overrides, salLookup)
+        : null;
+    const semForecasts =
+      emp.monthly_ym_forecasts &&
+        typeof emp.monthly_ym_forecasts === "object" &&
+        Object.keys(emp.monthly_ym_forecasts).length > 0 &&
+        salLookup
+        ? convertSalariesSemanticMapToColMap(emp.monthly_ym_forecasts, salLookup)
+        : null;
+    const monthlyOverrides = {
+      ...(emp.monthly_overrides && typeof emp.monthly_overrides === "object" ? emp.monthly_overrides : {}),
+      ...(semOverrides || {}),
+    };
+    const monthlyForecasts = {
+      ...(emp.monthly_forecasts && typeof emp.monthly_forecasts === "object" ? emp.monthly_forecasts : {}),
+      ...(semForecasts || {}),
+    };
     const useScalarFallback = Object.keys(rawScalars).length === 0 && Object.keys(monthlyOverrides).length === 0;
 
     const scalarFallback = {
@@ -509,7 +457,17 @@ function buildSalaryCheckData_({
     const rIdx = Number(it.sheet_row_num) - 12;
     if (!Number.isInteger(rIdx) || rIdx < 0 || rIdx >= 101) continue;
     const rawScalars = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
-    const monthlyAmounts = it.monthly_amounts && typeof it.monthly_amounts === "object" ? it.monthly_amounts : {};
+    const semMonthly =
+      it.monthly_ym_amounts &&
+        typeof it.monthly_ym_amounts === "object" &&
+        Object.keys(it.monthly_ym_amounts).length > 0 &&
+        outLookup?.ymToCol
+        ? convertYmMapToColMap(it.monthly_ym_amounts, outLookup.ymToCol)
+        : null;
+    const monthlyAmounts = {
+      ...(it.monthly_amounts && typeof it.monthly_amounts === "object" ? it.monthly_amounts : {}),
+      ...(semMonthly || {}),
+    };
     const rowArr = contractorsRows[rIdx];
     rowArr[0] = Object.prototype.hasOwnProperty.call(rawScalars, "0") ? rawScalars["0"] : (it.name || "");
     for (const [k, v] of Object.entries(monthlyAmounts)) {
@@ -575,8 +533,11 @@ export async function preloadClientRelationalProactiveBundle(
     invRows,
     expRows,
     retainerPeriodRows,
+    seriesRowsRes,
+    bridgeLayoutRows,
     empRows,
     outgRows,
+    nbRollupsRes,
     bpHeadersRes,
     perfRowsRes,
     accInvRows,
@@ -603,9 +564,10 @@ export async function preloadClientRelationalProactiveBundle(
       ? fetchAllPages_(() =>
         supabase
           .from("pulse_jobs")
-          .select("id, tab_type, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, date_confirmed, lead_source, recharged_expenses, uneven_split, revenue, direct_costs, vat_applicable, job_type, product_line, start_date, end_date, likelihood_pct, copied_to_confirmed, is_job_costing, jc_start_date, jc_end_date, jc_fixed_variable, jc_job_revenue, jc_likelihood_input, jc_contractor_costs, jc_external_costs, jc_prop_succ_fee_pct, jc_prop_succ_fee_rec, jc_inv_no, raw_scalars, extra_fields")
+          .select("id, tab_type, sort_order, retainer_series_id, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, date_confirmed, lead_source, recharged_expenses, uneven_split, revenue, direct_costs, vat_applicable, job_type, product_line, start_date, end_date, likelihood_pct, copied_to_confirmed, is_job_costing, jc_start_date, jc_end_date, jc_fixed_variable, jc_job_revenue, jc_likelihood_input, jc_contractor_costs, jc_external_costs, jc_prop_succ_fee_pct, jc_prop_succ_fee_rec, jc_inv_no, raw_scalars, extra_fields, custom_formulas, field_formulas, cell_notes, field_notes")
           .eq("client_id", ctx.clientId)
-          .order("sheet_row_num", { ascending: true })
+          .order("sort_order", { ascending: true })
+          .order("sheet_row_num", { ascending: true, nullsFirst: false })
           .order("id", { ascending: true })
       )
       : Promise.resolve([]),
@@ -613,7 +575,7 @@ export async function preloadClientRelationalProactiveBundle(
       ? fetchAllPages_(() =>
         supabase
           .from("pulse_job_invoices")
-          .select("id, job_id, row_offset, slot_index, amount, invoice_ref, send_date, days_to_pay, status, of_which_recharged, cost_month, raw_cells")
+          .select("id, job_id, retainer_period_id, row_offset, slot_index, slot_order, amount, invoice_ref, send_date, days_to_pay, status, of_which_recharged, cost_month, raw_cells, custom_formulas, field_formulas, cell_notes, field_notes")
           .eq("client_id", ctx.clientId)
           .order("slot_order", { ascending: true })
           .order("id", { ascending: true })
@@ -623,7 +585,7 @@ export async function preloadClientRelationalProactiveBundle(
       ? fetchAllPages_(() =>
         supabase
           .from("pulse_job_expenses")
-          .select("id, job_id, row_offset, slot_index, description, amount, vat_applicable, received_date, days_to_pay, status, external_app_id, raw_cells")
+          .select("id, job_id, retainer_period_id, row_offset, slot_index, slot_order, description, amount, vat_applicable, received_date, days_to_pay, status, external_app_id, raw_cells, custom_formulas, field_formulas, cell_notes, field_notes")
           .eq("client_id", ctx.clientId)
           .order("slot_order", { ascending: true })
           .order("id", { ascending: true })
@@ -633,17 +595,32 @@ export async function preloadClientRelationalProactiveBundle(
       ? fetchAllPages_(() =>
         supabase
           .from("pulse_retainer_periods")
-          .select("id, job_id, period_index, tab_type")
+          .select("*")
           .eq("client_id", ctx.clientId)
           .order("period_index", { ascending: true })
           .order("id", { ascending: true })
       )
       : Promise.resolve([]),
+    includeJobs
+      ? supabase
+        .from("pulse_retainer_series")
+        .select("*")
+        .eq("client_id", ctx.clientId)
+      : Promise.resolve({ data: [], error: null }),
+    includeJobs
+      ? fetchAllPages_(() =>
+        supabase
+          .from("pulse_sheet_bridge_layout_map")
+          .select("tab_name, entity_type, entity_id, sheet_row_num, row_offset, slot_index, sheet_child_row_count, sheet_cell_formulas, sheet_cell_notes")
+          .eq("client_id", ctx.clientId)
+          .order("id", { ascending: true })
+      ).catch(() => [])
+      : Promise.resolve([]),
     includeFinancials
       ? fetchAllPages_(() =>
         supabase
           .from("pulse_employees")
-          .select("id, sheet_row_num, employee_name, role_title, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_forecasts, raw_scalars")
+          .select("id, sheet_row_num, employee_name, role_title, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, monthly_forecasts, monthly_ym_forecasts, field_notes, raw_scalars")
           .eq("client_id", ctx.clientId)
           .order("sheet_row_num", { ascending: true })
           .order("id", { ascending: true })
@@ -653,12 +630,19 @@ export async function preloadClientRelationalProactiveBundle(
       ? fetchAllPages_(() =>
         supabase
           .from("pulse_outgoing_items")
-          .select("id, sheet_row_num, section, name, raw_scalars, monthly_amounts, cell_notes")
+          .select("id, sheet_row_num, section, name, raw_scalars, monthly_amounts, monthly_ym_amounts, cell_notes, field_notes")
           .eq("client_id", ctx.clientId)
           .order("sheet_row_num", { ascending: true })
           .order("id", { ascending: true })
       )
       : Promise.resolve([]),
+    includeInputs || includeFinancials
+      ? supabase
+        .from("pulse_nb_to_find")
+        .select("reconciled_rollups, salaries_rollups, outgoings_rollups, budget_rollups")
+        .eq("client_id", ctx.clientId)
+        .maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
     needBlueprints && blueprintTabs.length > 0
       ? supabase
         .from("pulse_client_tab_blueprints")
@@ -681,6 +665,7 @@ export async function preloadClientRelationalProactiveBundle(
           .select("id, external_id, sheet_row_num, record_kind, raw_row")
           .eq("client_id", ctx.clientId)
           .eq("record_kind", "invoice")
+          .order("sort_order", { ascending: true, nullsFirst: false })
           .order("sheet_row_num", { ascending: true })
           .order("id", { ascending: true })
       )
@@ -695,6 +680,7 @@ export async function preloadClientRelationalProactiveBundle(
           .select("id, sheet_row_num, account_name, raw_row")
           .eq("client_id", ctx.clientId)
           .eq("source_tab", "PLFromApp")
+          .order("sort_order", { ascending: true, nullsFirst: false })
           .order("sheet_row_num", { ascending: true })
           .order("id", { ascending: true })
       )
@@ -786,6 +772,7 @@ export async function preloadClientRelationalProactiveBundle(
   const confirmedJobsByRow = new Map();
   const retainerPeriodsByJobId = new Map();
   let invoicesByJobId = new Map();
+  const expensesByJobId = new Map();
   let outgoingItems = Array.isArray(outgRows) ? outgRows : outgRows?.data || [];
   if (includeJobs) {
     for (const rp of retainerPeriodRows || []) {
@@ -799,16 +786,33 @@ export async function preloadClientRelationalProactiveBundle(
       if (!invoicesByJobId.has(inv.job_id)) invoicesByJobId.set(inv.job_id, []);
       invoicesByJobId.get(inv.job_id).push(inv);
     }
-    const expensesByJobId = new Map();
     for (const exp of expRows || []) {
       if (!exp?.job_id) continue;
       if (!expensesByJobId.has(exp.job_id)) expensesByJobId.set(exp.job_id, []);
       expensesByJobId.get(exp.job_id).push(exp);
     }
+    const seriesById = new Map();
+    for (const ser of seriesRowsRes?.data || []) {
+      if (ser?.id) seriesById.set(ser.id, ser);
+    }
+    const bridgeByTab = { Confirmed: new Map(), Pipeline: new Map() };
+    for (const pin of bridgeLayoutRows || []) {
+      const t = pin?.tab_name === "Pipeline" ? "Pipeline" : "Confirmed";
+      if (pin?.entity_type && pin?.entity_id) {
+        bridgeByTab[t].set(`${pin.entity_type}:${pin.entity_id}`, pin);
+      }
+    }
+
     const confJobs = (jobsRows || []).filter((j) => String(j.tab_type || "").toLowerCase() !== "pipeline");
     for (const j of confJobs) {
       const rNum = Number(j.sheet_row_num);
-      if (Number.isInteger(rNum) && rNum >= 2) confirmedJobsByRow.set(rNum, j);
+      if (Number.isInteger(rNum) && rNum >= 2) {
+        confirmedJobsByRow.set(rNum, j);
+      } else if (j?.id) {
+        const pin = bridgeByTab.Confirmed.get(`job:${j.id}`);
+        const pinRow = Number(pin?.sheet_row_num);
+        if (Number.isInteger(pinRow) && pinRow >= 2) confirmedJobsByRow.set(pinRow, j);
+      }
     }
     const pipeJobs = (jobsRows || []).filter((j) => String(j.tab_type || "").toLowerCase() === "pipeline");
 
@@ -818,6 +822,9 @@ export async function preloadClientRelationalProactiveBundle(
       jobs: confJobs,
       invoicesByJobId,
       expensesByJobId,
+      retainerPeriodsByJobId,
+      seriesById,
+      bridgeLayoutByEntityKey: bridgeByTab.Confirmed,
     });
     pipelineData = buildJobsSparseGrid_({
       tabName: "Pipeline",
@@ -825,11 +832,47 @@ export async function preloadClientRelationalProactiveBundle(
       jobs: pipeJobs,
       invoicesByJobId,
       expensesByJobId,
+      retainerPeriodsByJobId,
+      seriesById,
+      bridgeLayoutByEntityKey: bridgeByTab.Pipeline,
     });
+
+    // Hydrate confirmedJobsByRow for any pure-relational null-row jobs that have no layout pin yet
+    for (const j of confJobs) {
+      if (!j?.id) continue;
+      if (Number.isInteger(Number(j.sheet_row_num)) && Number(j.sheet_row_num) >= 2) continue;
+      if (bridgeByTab.Confirmed.has(`job:${j.id}`)) continue;
+      const cTarget = String(j.customer_name || j.raw_scalars?.["0"] || "").trim().toLowerCase();
+      const jTarget = String(j.job_name || j.raw_scalars?.["1"] || "").trim().toLowerCase();
+      for (let r0 = 1; r0 < confirmedData.length; r0++) {
+        if (confirmedJobsByRow.has(r0 + 1)) continue;
+        const r = confirmedData[r0] || [];
+        if (String(r[0] || "").trim().toLowerCase() === cTarget && String(r[1] || "").trim().toLowerCase() === jTarget) {
+          confirmedJobsByRow.set(r0 + 1, j);
+          break;
+        }
+      }
+    }
+  }
+
+  let ymLookups = null;
+  if (includeInputs || includeFinancials) {
+    const nbRec = nbRollupsRes?.data || null;
+    const baseRollups =
+      nbRec?.reconciled_rollups && typeof nbRec.reconciled_rollups === "object"
+        ? nbRec.reconciled_rollups
+        : {};
+    const combinedRollups = {
+      ...baseRollups,
+      ...(nbRec?.salaries_rollups && Object.keys(nbRec.salaries_rollups).length > 0 ? { _salariesRollups: nbRec.salaries_rollups } : {}),
+      ...(nbRec?.outgoings_rollups && Object.keys(nbRec.outgoings_rollups).length > 0 ? { _outgoingsRollups: nbRec.outgoings_rollups } : {}),
+      ...(nbRec?.budget_rollups && Object.keys(nbRec.budget_rollups).length > 0 ? { _budgetRollups: nbRec.budget_rollups } : {}),
+    };
+    ymLookups = buildClientHeaderYmLookups({ rollups: combinedRollups });
   }
 
   const outgoingsData = includeInputs
-    ? buildOutgoingsRowData_(headerByTab.get("Outgoings") || [], outgoingItems)
+    ? buildOutgoingsRowData_(headerByTab.get("Outgoings") || [], outgoingItems, ymLookups?.Outgoings || null)
     : null;
 
   const salaryCheckData = includeFinancials
@@ -839,6 +882,8 @@ export async function preloadClientRelationalProactiveBundle(
       employees: Array.isArray(empRows) ? empRows : empRows?.data || [],
       perfRows: perfRowsRes?.data || [],
       outgoingItems,
+      salLookup: ymLookups?.Salaries || null,
+      outLookup: ymLookups?.Outgoings || null,
     })
     : null;
 
@@ -882,6 +927,7 @@ export async function preloadClientRelationalProactiveBundle(
     pipelineData,
     confirmedJobsByRow,
     invoicesByJobId,
+    expensesByJobId,
     retainerPeriodsByJobId,
     outgoingItems,
     outgoingsData,
@@ -906,28 +952,34 @@ export function isInvoicePlaceholderActiveFromBundle(line, bundle) {
   const clientName = cMatch[2].trim().toLowerCase();
   const jobName = cMatch[3].trim().toLowerCase();
   const slotNum = parseInt(cMatch[4], 10);
-  if (!slotNum || slotNum < 1 || slotNum > 3) return true;
+  if (!slotNum || slotNum < 1) return true;
 
   const confirmedRows = bundle.confirmedData || [];
   if (confirmedRows.length < 2) return true;
 
-  let targetRow = null;
+  let targetRowIdx = -1;
   if (rowNum > 0 && rowNum <= confirmedRows.length) {
     const r = confirmedRows[rowNum - 1] || [];
     if (String(r[0] || "").trim().toLowerCase() === clientName && (String(r[1] || "").trim().toLowerCase() === jobName || String(r[1] || "").trim().toLowerCase().includes(jobName))) {
-      targetRow = r;
+      targetRowIdx = rowNum - 1;
     }
   }
-  if (!targetRow) {
+  if (targetRowIdx === -1) {
     for (let i = 1; i < confirmedRows.length; i++) {
       const r = confirmedRows[i] || [];
       if (String(r[0] || "").trim().toLowerCase() === clientName && (String(r[1] || "").trim().toLowerCase() === jobName || String(r[1] || "").trim().toLowerCase().includes(jobName))) {
-        targetRow = r;
+        targetRowIdx = i;
         break;
       }
     }
   }
-  if (!targetRow) return false;
+  if (targetRowIdx === -1) return false;
+
+  // For overflow slots (> 3), resolve wrapped child row and 1..3 visual slot column block
+  const wrapOff = Math.floor((slotNum - 1) / 3);
+  const effectiveRowIdx = wrapOff > 0 && targetRowIdx + wrapOff < confirmedRows.length ? targetRowIdx + wrapOff : targetRowIdx;
+  const effectiveSlotNum = wrapOff > 0 ? ((slotNum - 1) % 3) + 1 : slotNum;
+  const targetRow = confirmedRows[effectiveRowIdx] || [];
 
   const headers = (confirmedRows[0] || []).map((h) => String(h || "").toLowerCase().trim());
   const findHeaderIdx = (patterns) => {
@@ -938,15 +990,15 @@ export function isInvoicePlaceholderActiveFromBundle(line, bundle) {
     return -1;
   };
 
-  let colInvNo = findHeaderIdx([`inv ${slotNum} no`, `inv. ${slotNum} no`, `inv ${slotNum} ref`, `inv. ${slotNum} ref`, `invoice ${slotNum} no`, `invoice ${slotNum} ref`]);
-  let colAmt = findHeaderIdx([`inv ${slotNum} amt`, `inv. ${slotNum} amt`, `inv ${slotNum} amount`, `invoice ${slotNum} amt`, `invoice ${slotNum} amount`]);
-  let colStat = findHeaderIdx([`inv ${slotNum} status`, `inv. ${slotNum} status`, `invoice ${slotNum} status`]);
+  let colInvNo = findHeaderIdx([`inv ${effectiveSlotNum} no`, `inv. ${effectiveSlotNum} no`, `inv ${effectiveSlotNum} ref`, `inv. ${effectiveSlotNum} ref`, `invoice ${effectiveSlotNum} no`, `invoice ${effectiveSlotNum} ref`]);
+  let colAmt = findHeaderIdx([`inv ${effectiveSlotNum} amt`, `inv. ${effectiveSlotNum} amt`, `inv ${effectiveSlotNum} amount`, `invoice ${effectiveSlotNum} amt`, `invoice ${effectiveSlotNum} amount`]);
+  let colStat = findHeaderIdx([`inv ${effectiveSlotNum} status`, `inv. ${effectiveSlotNum} status`, `invoice ${effectiveSlotNum} status`]);
 
   const defaultCols = {
     1: { amt: 41, ref: 42, stat: 45 },
     2: { amt: 48, ref: 49, stat: 52 },
     3: { amt: 55, ref: 56, stat: 59 },
-  }[slotNum];
+  }[effectiveSlotNum];
 
   if (colInvNo === -1 && defaultCols) colInvNo = defaultCols.ref;
   if (colAmt === -1 && defaultCols) colAmt = defaultCols.amt;
@@ -977,28 +1029,33 @@ export function isExpensePlaceholderActiveFromBundle(line, bundle) {
     const clientName = cMatch[2].trim().toLowerCase();
     const jobName = cMatch[3].trim().toLowerCase();
     const slotNum = parseInt(cMatch[4], 10);
-    if (!slotNum || slotNum < 1 || slotNum > 3) return true;
+    if (!slotNum || slotNum < 1) return true;
 
     const confirmedRows = bundle.confirmedData || [];
     if (confirmedRows.length < 2) return true;
 
-    let targetRow = null;
+    let targetRowIdx = -1;
     if (rowNum > 0 && rowNum <= confirmedRows.length) {
       const r = confirmedRows[rowNum - 1] || [];
       if (String(r[0] || "").trim().toLowerCase() === clientName && String(r[1] || "").trim().toLowerCase() === jobName) {
-        targetRow = r;
+        targetRowIdx = rowNum - 1;
       }
     }
-    if (!targetRow) {
+    if (targetRowIdx === -1) {
       for (let i = 1; i < confirmedRows.length; i++) {
         const r = confirmedRows[i] || [];
         if (String(r[0] || "").trim().toLowerCase() === clientName && String(r[1] || "").trim().toLowerCase() === jobName) {
-          targetRow = r;
+          targetRowIdx = i;
           break;
         }
       }
     }
-    if (!targetRow) return false;
+    if (targetRowIdx === -1) return false;
+
+    const wrapOff = Math.floor((slotNum - 1) / 3);
+    const effectiveRowIdx = wrapOff > 0 && targetRowIdx + wrapOff < confirmedRows.length ? targetRowIdx + wrapOff : targetRowIdx;
+    const effectiveSlotNum = wrapOff > 0 ? ((slotNum - 1) % 3) + 1 : slotNum;
+    const targetRow = confirmedRows[effectiveRowIdx] || [];
 
     const headers = (confirmedRows[0] || []).map((h) => String(h || "").toLowerCase().trim());
     const findHeaderIdx = (patterns) => {
@@ -1009,9 +1066,9 @@ export function isExpensePlaceholderActiveFromBundle(line, bundle) {
       return -1;
     };
 
-    const colAppId = findHeaderIdx([`dir inv ${slotNum} app id`, `dir inv. ${slotNum} app id`, `direct inv ${slotNum} app id`]);
-    const colAmt = findHeaderIdx([`direct inv ${slotNum} amt`, `direct inv ${slotNum} amount`, `dir inv ${slotNum} amt`]);
-    const colStat = findHeaderIdx([`dir inv ${slotNum} status`, `direct inv ${slotNum} status`]);
+    const colAppId = findHeaderIdx([`dir inv ${effectiveSlotNum} app id`, `dir inv. ${effectiveSlotNum} app id`, `direct inv ${effectiveSlotNum} app id`]);
+    const colAmt = findHeaderIdx([`direct inv ${effectiveSlotNum} amt`, `direct inv ${effectiveSlotNum} amount`, `dir inv ${effectiveSlotNum} amt`]);
+    const colStat = findHeaderIdx([`dir inv ${effectiveSlotNum} status`, `direct inv ${effectiveSlotNum} status`]);
 
     const currentId = colAppId !== -1 ? String(targetRow[colAppId] || "").trim() : "";
     const currentAmt = colAmt !== -1 ? String(targetRow[colAmt] || "").trim() : "";
@@ -1126,6 +1183,7 @@ export function buildRelationalSharedDataFromBundle(bundle, gasLocks) {
     _phase8Meta: bundle._phase8Meta || null,
     confirmedJobsByRow: bundle.confirmedJobsByRow || null,
     invoicesByJobId: bundle.invoicesByJobId || null,
+    expensesByJobId: bundle.expensesByJobId || null,
     retainerPeriodsByJobId: bundle.retainerPeriodsByJobId || null,
     outgoingItems: bundle.outgoingItems || null,
   };
@@ -1382,6 +1440,7 @@ async function evaluateLegacyProactiveForClient_(sheets, ctx, { hasCRM, hasInvoi
     checkQuarantinedPLCategories_(clientName, masterSheetId, sharedData, sheets),
     hasInvoice ? checkPartPaidBalances_(clientName, clientSheetId, masterSheetId, sharedData, sheets) : Promise.resolve([]),
     checkSalaryForecastInActualMonth_(clientName, clientSheetId, masterSheetId, sharedData, sheets),
+    checkExternalSheetSyncErrors_(ctx?.clientId, clientName, clientSheetId, masterSheetId),
   ]);
 
   const rawAll = results.flat();

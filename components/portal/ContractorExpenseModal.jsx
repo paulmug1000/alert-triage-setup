@@ -124,6 +124,18 @@ export default function ContractorExpenseModal({
 
   const isSameBlock = (b) => (item?.appId ? b.appId === item.appId : b === item);
 
+  const resolvedPeriodYm = (() => {
+    const raw = String(monthLabel || "").trim();
+    if (/^\d{4}-\d{2}$/.test(raw)) return raw;
+    const m = raw.match(/([a-zA-Z]{3})[\s'\-]*(\d{2,4})/);
+    if (!m) return "";
+    const mIdx = MONTH_NAMES.findIndex((x) => x.toLowerCase() === m[1].toLowerCase());
+    if (mIdx === -1) return "";
+    let yr = parseInt(m[2], 10);
+    if (yr < 100) yr += 2000;
+    return `${yr}-${String(mIdx + 1).padStart(2, "0")}`;
+  })();
+
   const handleSave = async (e) => {
     if (e && typeof e.preventDefault === "function") e.preventDefault();
     if (isSaving || isDeleting || isSaveBlocked) return;
@@ -190,6 +202,8 @@ export default function ContractorExpenseModal({
           clientName,
           contractorName: contractor.name,
           sheetRow: contractor.rowNumber || contractor.sheetRow,
+          ...(contractor.outgoingItemUuid ? { outgoingItemUuid: contractor.outgoingItemUuid } : {}),
+          ...(resolvedPeriodYm ? { periodYm: resolvedPeriodYm } : {}),
           colLetter,
           blocks: updatedBlocks,
         }),
@@ -229,6 +243,8 @@ export default function ContractorExpenseModal({
           clientName,
           contractorName: contractor.name,
           sheetRow: contractor.rowNumber || contractor.sheetRow,
+          ...(contractor.outgoingItemUuid ? { outgoingItemUuid: contractor.outgoingItemUuid } : {}),
+          ...(resolvedPeriodYm ? { periodYm: resolvedPeriodYm } : {}),
           colLetter,
           blocks: updatedBlocks,
         }),

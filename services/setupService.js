@@ -552,7 +552,7 @@ export async function saveClientSetupConfig({
       const norm = normalizeKey(clientName);
       const { data: existingClient } = await sb
         .from("clients")
-        .select("id, metadata")
+        .select("id, client_mode, master_mode, phase8_mode, metadata")
         .eq("normalized_key", norm)
         .maybeSingle();
       if (existingClient?.id) {
@@ -575,6 +575,18 @@ export async function saveClientSetupConfig({
             updated_at: now,
           })
           .eq("client_id", existingClient.id);
+
+        if (
+          !record.setupMode &&
+          existingClient.client_mode === "supabase" &&
+          existingClient.master_mode === "supabase" &&
+          String(existingClient.phase8_mode || "").toLowerCase() !== "pure_relational"
+        ) {
+          const { promoteClientThroughPhase7And8 } = await import("./masterEngineService.js");
+          await promoteClientThroughPhase7And8(clientName, { triggeredBy: "SetupExit" }).catch((promoErr) => {
+            console.warn(`[saveClientSetupConfig] Deferred Phase 7/8 promotion warning for ${clientName}:`, promoErr?.message);
+          });
+        }
       }
     } catch (sbSyncErr) {
       console.warn("Supabase saveClientSetupConfig metadata sync notice:", sbSyncErr.message);
@@ -2498,7 +2510,11 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
         const { resolveClientSheetIdFromMaster } = await import("./masterEngineService.js");
         clientSheetId = await resolveClientSheetIdFromMaster(sheets, masterSheetId, clientName).catch(() => "");
       }
-      if (clientSheetId && !(ctx?.masterMode === "sheet" && ctx?.clientMode === "supabase")) {
+      if (
+        clientSheetId &&
+        !(ctx?.masterMode === "sheet" && ctx?.clientMode === "supabase") &&
+        !(ctx?.masterMode === "supabase" && ctx?.clientMode === "supabase")
+      ) {
         await withRetry(() =>
           sheets.spreadsheets.values.batchUpdate({
             spreadsheetId: clientSheetId,
@@ -3309,6 +3325,7 @@ export async function provisionNewClientSystem({
           status: "live",
           client_mode: clientMode,
           master_mode: masterMode,
+          automator_exec_mode: "native",
           client_sheet_id: clientSheetId,
           client_sheet_url: clientUrl,
           master_sheet_id: masterSheetId,

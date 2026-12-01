@@ -1449,17 +1449,47 @@ export async function checkDeletedInvoices_(clientName, clientSheetId, masterShe
     if (candidateRefs.length === 0) return alerts;
 
     let confData = sharedData?.confirmedData;
-    if (!confData) {
+    if (!confData && sheets) {
       try {
         const confResp = await sheets.spreadsheets.values.get({ spreadsheetId: clientSheetId, range: "Confirmed!A1:BJ5000" });
         confData = confResp.data.values || [];
       } catch (e) { return alerts; }
     }
+    confData = confData || [];
 
     const slotDefs = [{ ref: 42, amt: 41, sent: 43 }, { ref: 49, amt: 48, sent: 50 }, { ref: 56, amt: 55, sent: 57 }];
     const now = new Date();
     const bufferMs = 2 * 24 * 60 * 60 * 1000;
     const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+    // Fallback index over relational invoices (covers slots >= 4 & unpositioned jobs without 3-slot cap)
+    let relInvByRef = null;
+    if (sharedData?.invoicesByJobId instanceof Map && sharedData?.confirmedJobsByRow instanceof Map) {
+      relInvByRef = new Map();
+      const jobById = new Map();
+      for (const j of sharedData.confirmedJobsByRow.values()) {
+        if (j?.id) jobById.set(j.id, j);
+      }
+      for (const [jId, invs] of sharedData.invoicesByJobId.entries()) {
+        const j = jobById.get(jId);
+        if (!j) continue;
+        for (const inv of invs || []) {
+          const refStr = String(inv?.invoice_ref || inv?.raw_cells?.[1] || "").trim();
+          if (!refStr || relInvByRef.has(refStr)) continue;
+          const slotIdxNum = Number(inv?.slot_index);
+          const rowOff = Number(inv?.row_offset) || 0;
+          relInvByRef.set(refStr, {
+            rowNum: Number.isInteger(Number(j.sheet_row_num)) ? Number(j.sheet_row_num) + rowOff : null,
+            foundClientName: String(j.customer_name || j.raw_scalars?.["0"] || "").trim(),
+            jobName: String(j.job_name || j.raw_scalars?.["1"] || "").trim(),
+            projectCode: String(j.project_code || j.raw_scalars?.["2"] || "").trim(),
+            amount: inv?.amount ?? inv?.raw_cells?.[0] ?? 0,
+            sentDate: inv?.send_date ?? inv?.raw_cells?.[2] ?? "",
+            slotNum: Number.isInteger(slotIdxNum) ? slotIdxNum + 1 : 1,
+          });
+        }
+      }
+    }
 
     for (let c = 0; c < candidateRefs.length; c++) {
       const candidateRef = candidateRefs[c];
@@ -1473,6 +1503,9 @@ export async function checkDeletedInvoices_(clientName, clientSheetId, masterShe
           }
         }
       }
+      if (!found && relInvByRef) {
+        found = relInvByRef.get(candidateRef) || null;
+      }
       if (!found) continue;
 
       const sentDateObj = parseConfirmedDate_(found.sentDate);
@@ -1485,11 +1518,11 @@ export async function checkDeletedInvoices_(clientName, clientSheetId, masterShe
       alerts.push({
         alertType: "deleted_invoice", alertKey: `deleted_invoice|${clientName}|${candidateRef}`,
         heading: "Invoice reference no longer found in accounting system",
-        detail: `Invoice ${candidateRef} (${found.foundClientName}${found.jobName ? ` - ${found.jobName}` : ""}), sent ${sentDateStr}${amountNum > 0 ? `, £${amountNum.toFixed(2)}` : ""}, has a real reference on the Confirmed tab (row ${found.rowNum}, invoice slot ${found.slotNum}) but no longer appears in the accounting system. It may have been deleted or voided - check Xero directly.`,
-        jobName: found.jobName, endClientName: found.foundClientName, projectCode: found.projectCode, confirmedRow: found.rowNum, stableJobKey: candidateRef,
+        detail: `Invoice ${candidateRef} (${found.foundClientName}${found.jobName ? ` - ${found.jobName}` : ""}), sent ${sentDateStr}${amountNum > 0 ? `, £${amountNum.toFixed(2)}` : ""}, has a real reference on the Confirmed tab (${found.rowNum ? `row ${found.rowNum}, ` : ""}invoice slot ${found.slotNum}) but no longer appears in the accounting system. It may have been deleted or voided - check Xero directly.`,
+        jobName: found.jobName, endClientName: found.foundClientName, projectCode: found.projectCode, confirmedRow: found.rowNum || "", stableJobKey: candidateRef,
         slotNum: found.slotNum, invoiceRef: candidateRef, amount: amountNum > 0 ? String(amountNum.toFixed(2)) : "", sentDate: sentDateStr,
         metadata: {
-          jobName: found.jobName, endClientName: found.foundClientName, projectCode: found.projectCode, confirmedRow: found.rowNum,
+          jobName: found.jobName, endClientName: found.foundClientName, projectCode: found.projectCode, confirmedRow: found.rowNum || "",
           stableJobKey: candidateRef, slotNum: found.slotNum, invoiceRef: candidateRef, amount: amountNum > 0 ? String(amountNum.toFixed(2)) : "", sentDate: sentDateStr,
           clientName
         }
@@ -1811,6 +1844,31 @@ export async function checkDeletedExpenses_(clientName, clientSheetId, masterShe
 
     const expSlotDefs = [{ ref: 81, amt: 76 }, { ref: 88, amt: 83 }, { ref: 95, amt: 90 }];
 
+    // Fallback index over relational expenses (covers slots >= 4 & unpositioned jobs)
+    let relExpByAppId = null;
+    if (sharedData?.expensesByJobId instanceof Map && sharedData?.confirmedJobsByRow instanceof Map) {
+      relExpByAppId = new Map();
+      const jobRowById = new Map();
+      for (const j of sharedData.confirmedJobsByRow.values()) {
+        if (j?.id && Number.isInteger(Number(j.sheet_row_num))) {
+          jobRowById.set(j.id, Number(j.sheet_row_num));
+        }
+      }
+      for (const [jId, exps] of sharedData.expensesByJobId.entries()) {
+        const baseR = jobRowById.get(jId);
+        for (const exp of exps || []) {
+          const eid = String(exp?.external_app_id || exp?.raw_cells?.[6] || "").trim();
+          if (!eid || relExpByAppId.has(eid)) continue;
+          const slotIdxNum = Number(exp?.slot_index);
+          const rowOff = Number(exp?.row_offset) || 0;
+          relExpByAppId.set(eid, {
+            foundRow: Number.isInteger(baseR) ? baseR + rowOff : null,
+            foundSlot: Number.isInteger(slotIdxNum) ? slotIdxNum + 1 : 1,
+          });
+        }
+      }
+    }
+
     for (const item of candidateExpenses) {
       const { appId, recDateRaw, jobClientD, jobNameD, description, grossAmount } = item;
 
@@ -1822,10 +1880,14 @@ export async function checkDeletedExpenses_(clientName, clientSheetId, masterShe
 
       let foundRow = null, foundSlot = null;
       if (confData === null) {
-        try {
-          const confResp = await sheets.spreadsheets.values.get({ spreadsheetId: clientSheetId, range: "Confirmed!A1:CR5000" });
-          confData = confResp.data.values || [];
-        } catch (e) { confData = []; }
+        if (sheets) {
+          try {
+            const confResp = await sheets.spreadsheets.values.get({ spreadsheetId: clientSheetId, range: "Confirmed!A1:CR5000" });
+            confData = confResp.data.values || [];
+          } catch (e) { confData = []; }
+        } else {
+          confData = [];
+        }
       }
       for (let cr = 1; cr < confData.length && !foundRow; cr++) {
         const crow = confData[cr];
@@ -1834,6 +1896,11 @@ export async function checkDeletedExpenses_(clientName, clientSheetId, masterShe
             foundRow = cr + 1; foundSlot = s + 1; break;
           }
         }
+      }
+      if (!foundRow && relExpByAppId?.has(appId)) {
+        const relMatch = relExpByAppId.get(appId);
+        foundRow = relMatch.foundRow;
+        foundSlot = relMatch.foundSlot;
       }
 
       const isOutgoings = !foundRow && jobClientD.toLowerCase() === "outgoings";
@@ -3860,7 +3927,7 @@ export async function handleClassifyPLCategory(sheets, {
  */
 export async function checkPartPaidBalances_(clientName, clientSheetId, masterSheetId, sharedData, sheets) {
   const alerts = [];
-  if (!clientSheetId || !sheets) return alerts;
+  if (!clientSheetId) return alerts;
 
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const fmtDate = (d) => {
@@ -3881,7 +3948,7 @@ export async function checkPartPaidBalances_(clientName, clientSheetId, masterSh
   try {
     // 1. INVOICE PART-PAID BALANCES (in Confirmed tab)
     let confirmedData = sharedData?.confirmedData || null;
-    if (!confirmedData) {
+    if (!confirmedData && sheets) {
       try {
         const resp = await withRetry(() => sheets.spreadsheets.values.get({
           spreadsheetId: clientSheetId,
@@ -4059,7 +4126,7 @@ export async function checkPartPaidBalances_(clientName, clientSheetId, masterSh
 
     // 2. EXPENSE PART-PAID BALANCES (in Outgoings tab)
     let outgoingsData = sharedData?.outgoingsData || null;
-    if (!outgoingsData && clientSheetId) {
+    if (!outgoingsData && clientSheetId && sheets) {
       try {
         const resp = await withRetry(() => sheets.spreadsheets.get({
           spreadsheetId: clientSheetId,

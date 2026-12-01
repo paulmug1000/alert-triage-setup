@@ -7676,47 +7676,58 @@ async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId, monthK
   let accountingItems = [];
   const pulseItems = [];
 
-  // 1. Read RevFromApp (strictly matching target monthKey)
-  try {
-    const rfaResp = await withRetry(() => sheets.spreadsheets.values.get({
-      spreadsheetId: masterSheetId,
-      range: "RevFromApp!A2:H5000",
-      valueRenderOption: "FORMATTED_VALUE"
-    }));
-    const rfaRows = rfaResp.data.values || [];
-    accountingItems = parseRevFromAppRowsToAccountingItems_(rfaRows, monthKey);
-  } catch (rfaErr) {
-    console.warn("Could not read RevFromApp:", rfaErr.message);
-  }
-
-  // 2. Read Monthly tab directly from Client Sheet (falling back to MthlyClient on Master Sheet)
   const [yStr, mStr] = String(monthKey || "").split("-");
   const targetYear = parseInt(yStr, 10);
   const targetMonth = parseInt(mStr, 10) - 1; // 0-indexed
+  const hasValidMonth = !isNaN(targetYear) && !isNaN(targetMonth);
 
-  if (!isNaN(targetYear) && !isNaN(targetMonth)) {
+  let resolvedClientSheetId = clientSheetId || "";
+  if (hasValidMonth && !resolvedClientSheetId && masterSheetId) {
+    resolvedClientSheetId = await resolveClientSheetIdFromMaster(sheets, masterSheetId).catch(() => "");
+  }
+
+  const [rfaResp, monthlyResp, confResp] = await Promise.all([
+    withRetry(() => sheets.spreadsheets.values.get({
+      spreadsheetId: masterSheetId,
+      range: "RevFromApp!A2:H5000",
+      valueRenderOption: "FORMATTED_VALUE"
+    })).catch((rfaErr) => {
+      console.warn("Could not read RevFromApp:", rfaErr.message);
+      return null;
+    }),
+    hasValidMonth
+      ? withRetry(() => sheets.spreadsheets.values.get({
+        spreadsheetId: resolvedClientSheetId || masterSheetId,
+        range: resolvedClientSheetId ? "Monthly!A1:H2850" : "MthlyClient!A1:H2850",
+        valueRenderOption: "UNFORMATTED_VALUE",
+        dateTimeRenderOption: "SERIAL_NUMBER"
+      })).catch((mErr) => {
+        console.warn("Could not read Monthly tab:", mErr.message);
+        return null;
+      })
+      : Promise.resolve(null),
+    hasValidMonth && resolvedClientSheetId
+      ? withRetry(() => sheets.spreadsheets.values.get({
+        spreadsheetId: resolvedClientSheetId,
+        range: "Confirmed!A2:BJ5000",
+        valueRenderOption: "UNFORMATTED_VALUE",
+        dateTimeRenderOption: "SERIAL_NUMBER"
+      })).catch((cErr) => {
+        console.warn("Could not check recharged expenses from Confirmed:", cErr.message);
+        return null;
+      })
+      : Promise.resolve(null),
+  ]);
+
+  // 1. Parse RevFromApp (strictly matching target monthKey)
+  if (rfaResp) {
+    const rfaRows = rfaResp.data?.values || [];
+    accountingItems = parseRevFromAppRowsToAccountingItems_(rfaRows, monthKey);
+  }
+
+  // 2. Parse Monthly tab directly from Client Sheet (falling back to MthlyClient on Master Sheet)
+  if (hasValidMonth && monthlyResp) {
     try {
-      let targetClientSheetId = clientSheetId;
-      if (!targetClientSheetId && masterSheetId) {
-        targetClientSheetId = await resolveClientSheetIdFromMaster(sheets, masterSheetId).catch(() => "");
-      }
-
-      let monthlyResp = null;
-      if (targetClientSheetId) {
-        monthlyResp = await withRetry(() => sheets.spreadsheets.values.get({
-          spreadsheetId: targetClientSheetId,
-          range: "Monthly!A1:H2850",
-          valueRenderOption: "UNFORMATTED_VALUE",
-          dateTimeRenderOption: "SERIAL_NUMBER"
-        }));
-      } else {
-        monthlyResp = await withRetry(() => sheets.spreadsheets.values.get({
-          spreadsheetId: masterSheetId,
-          range: "MthlyClient!A1:H2850",
-          valueRenderOption: "UNFORMATTED_VALUE",
-          dateTimeRenderOption: "SERIAL_NUMBER"
-        }));
-      }
       const monthlyRows = monthlyResp?.data?.values || [];
 
       const isMatchDate = (val) => {
@@ -7768,20 +7779,9 @@ async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId, monthK
   }
 
   // 2b. Add invoiced Confirmed recharged expenses (AU/BB/BI) for target monthKey so gross accounting totals reconcile
-  if (!isNaN(targetYear) && !isNaN(targetMonth)) {
+  if (hasValidMonth && resolvedClientSheetId && confResp) {
     try {
-      let rechClientSheetId = clientSheetId;
-      if (!rechClientSheetId && masterSheetId) {
-        rechClientSheetId = await resolveClientSheetIdFromMaster(sheets, masterSheetId).catch(() => "");
-      }
-
-      if (rechClientSheetId) {
-        const confResp = await withRetry(() => sheets.spreadsheets.values.get({
-          spreadsheetId: rechClientSheetId,
-          range: "Confirmed!A2:BJ5000",
-          valueRenderOption: "UNFORMATTED_VALUE",
-          dateTimeRenderOption: "SERIAL_NUMBER"
-        }));
+      if (resolvedClientSheetId) {
         const confRows = confResp?.data?.values || [];
         const rechSlots = [
           { ref: 42, sent: 43, status: 45, rech: 46 },

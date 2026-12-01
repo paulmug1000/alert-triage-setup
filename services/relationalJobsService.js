@@ -1023,42 +1023,49 @@ export function projectRelationalModelToTabGrid({
  * onto virtual `Confirmed` or `Pipeline` grids, falling back cleanly to
  * deterministic slotless 3-per-row packing when no Bridge layout pin is supplied.
  */
-export function projectPhase8ModelToTabGrid({
-  tabName = "Confirmed",
+function parseValidSheetRow_(v) {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 2 ? n : null;
+}
+
+function parseValidNonNegInt_(v) {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 0 ? n : null;
+}
+
+/**
+ * Shared Phase 8 placement engine computing deterministic `(baseRow, mappedInvMeta,
+ * mappedExpMeta, periodBaseOffByIdx, periods, maxChild)` while preserving existing
+ * bridge pins and wrapping slotless / `slot_index >= 3` items cleanly across child rows.
+ */
+function buildPhase8PlacedJobsList_({
   jobs = [],
   invoicesByJobId = null,
   expensesByJobId = null,
   retainerPeriodsByJobId = null,
+  seriesById = null,
   bridgeLayoutByEntityKey = null,
-  baseValuesGrid = [],
-  baseFormulasGrid = [],
-  baseNotesGrid = {},
-  occupiedRowRangesToClear = [],
 } = {}) {
-  const layoutByEntity =
-    bridgeLayoutByEntityKey instanceof Map ? bridgeLayoutByEntityKey : new Map();
-
+  const layoutByEntity = bridgeLayoutByEntityKey instanceof Map ? bridgeLayoutByEntityKey : new Map();
   let cursorRow = 2;
-  const enrichedJobs = [];
-  const enrichedInvMap = new Map();
-  const enrichedExpMap = new Map();
 
   const sortedJobs = [...(jobs || [])].sort((a, b) => {
-    const la = layoutByEntity.get(`job:${a.id}`)?.sheet_row_num ?? a.sheet_row_num;
-    const lb = layoutByEntity.get(`job:${b.id}`)?.sheet_row_num ?? b.sheet_row_num;
-    if (Number.isInteger(Number(la)) && Number.isInteger(Number(lb)) && Number(la) !== Number(lb)) {
-      return Number(la) - Number(lb);
-    }
+    const la = parseValidSheetRow_(layoutByEntity.get(`job:${a.id}`)?.sheet_row_num ?? a.sheet_row_num);
+    const lb = parseValidSheetRow_(layoutByEntity.get(`job:${b.id}`)?.sheet_row_num ?? b.sheet_row_num);
+    if (la !== null && lb !== null && la !== lb) return la - lb;
+    if (la !== null && lb === null) return -1;
+    if (la === null && lb !== null) return 1;
     return (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0);
   });
 
+  const placed = [];
   for (const job of sortedJobs) {
     const jobPin = layoutByEntity.get(`job:${job.id}`);
-    const baseRow = Number.isInteger(Number(jobPin?.sheet_row_num))
-      ? Number(jobPin.sheet_row_num)
-      : Number.isInteger(Number(job.sheet_row_num))
-        ? Number(job.sheet_row_num)
-        : cursorRow;
+    const pinnedRow = parseValidSheetRow_(jobPin?.sheet_row_num);
+    const jobRow = parseValidSheetRow_(job.sheet_row_num);
+    const baseRow = pinnedRow !== null ? pinnedRow : jobRow !== null ? jobRow : cursorRow;
 
     const periods =
       retainerPeriodsByJobId instanceof Map && retainerPeriodsByJobId.has(job.id)
@@ -1080,8 +1087,181 @@ export function projectPhase8ModelToTabGrid({
           ? job.expenses
           : [];
 
-    const periodIdxById = new Map(periods.map((p) => [p.id, p.period_index]));
-    let maxChild = periods.length > 0 ? periods.length : Number(jobPin?.child_row_count ?? job.sheet_child_row_count ?? 0);
+    const periodIdxById = new Map(periods.map((p) => [p.id, Number(p.period_index)]));
+    const seriesRec = seriesById instanceof Map && job.retainer_series_id ? seriesById.get(job.retainer_series_id) : null;
+    const isFixedRet =
+      periods.length > 0 &&
+      (String(job.job_type || "").trim().toLowerCase() === "retainer" ||
+        String(seriesRec?.series_type || "").toLowerCase() === "fixed_schedule") &&
+      String(job.uneven_split || "").trim() === "";
+
+    const periodBaseOffByIdx = new Map();
+    if (periods.length > 0) {
+      const invCountByPeriodIdx = new Map();
+      for (const inv of rawInvs) {
+        const pIdx = inv.retainer_period_id ? periodIdxById.get(inv.retainer_period_id) : undefined;
+        if (Number.isInteger(pIdx)) invCountByPeriodIdx.set(pIdx, (invCountByPeriodIdx.get(pIdx) || 0) + 1);
+      }
+      const expCountByPeriodIdx = new Map();
+      for (const exp of rawExps) {
+        const pIdx = exp.retainer_period_id ? periodIdxById.get(exp.retainer_period_id) : undefined;
+        if (Number.isInteger(pIdx)) expCountByPeriodIdx.set(pIdx, (expCountByPeriodIdx.get(pIdx) || 0) + 1);
+      }
+      let nextPeriodOff = 1;
+      for (const p of periods) {
+        const pIdx = Number(p.period_index);
+        if (!Number.isInteger(pIdx)) continue;
+        const maxItemsInPeriod = Math.max(invCountByPeriodIdx.get(pIdx) || 0, expCountByPeriodIdx.get(pIdx) || 0);
+        const rowSpan = Math.max(1, Math.ceil(maxItemsInPeriod / 3));
+        const baseOff = Math.max(nextPeriodOff, pIdx + 1);
+        periodBaseOffByIdx.set(pIdx, baseOff);
+        nextPeriodOff = baseOff + rowSpan;
+      }
+    }
+
+    const pinChild = parseValidNonNegInt_(jobPin?.child_row_count);
+    const jobChild = parseValidNonNegInt_(job.sheet_child_row_count);
+    let maxChild = Math.max(
+      periods.length > 0 ? Math.max(periods.length, ...(periodBaseOffByIdx.size ? [...periodBaseOffByIdx.values()] : [0])) : 0,
+      pinChild ?? jobChild ?? 0
+    );
+
+    const sortSlotItems_ = (list) =>
+      [...list].sort(
+        (a, b) =>
+          (a.is_placeholder ? 1 : 0) - (b.is_placeholder ? 1 : 0) ||
+          (parseValidNonNegInt_(a.row_offset) ?? 999999) - (parseValidNonNegInt_(b.row_offset) ?? 999999) ||
+          (parseValidNonNegInt_(a.slot_index) ?? 999999) - (parseValidNonNegInt_(b.slot_index) ?? 999999) ||
+          (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0)
+      );
+
+    const placeSlotItems_ = (rawList, entityType) => {
+      const sorted = sortSlotItems_(rawList);
+      const occupied = new Set();
+      const prelim = new Array(sorted.length).fill(null);
+      sorted.forEach((item, idx) => {
+        const pin = layoutByEntity.get(`${entityType}:${item.id}`);
+        const pinOff = parseValidNonNegInt_(pin?.row_offset);
+        const pinSlot = parseValidNonNegInt_(pin?.slot_index);
+        if (pinOff !== null && pinSlot !== null && pinSlot < 3) {
+          occupied.add(`${pinOff}:${pinSlot}`);
+          prelim[idx] = { pin, rowOffset: pinOff, slotIndex: pinSlot };
+          return;
+        }
+        const rawOff = parseValidNonNegInt_(item.row_offset);
+        const rawSlot = parseValidNonNegInt_(item.slot_index);
+        if (!isFixedRet && rawOff !== null && rawSlot !== null && rawSlot < 3 && !occupied.has(`${rawOff}:${rawSlot}`)) {
+          occupied.add(`${rawOff}:${rawSlot}`);
+          prelim[idx] = { pin, rowOffset: rawOff, slotIndex: rawSlot };
+        }
+      });
+
+      const periodCounter = new Map();
+      let stdSearchRow = 0;
+      let stdSearchSlot = 0;
+      const mapped = [];
+      sorted.forEach((item, idx) => {
+        const pre = prelim[idx];
+        const pin = pre?.pin || layoutByEntity.get(`${entityType}:${item.id}`);
+        let rowOffset;
+        let slotIndex;
+        if (pre) {
+          rowOffset = pre.rowOffset;
+          slotIndex = pre.slotIndex;
+        } else {
+          const pIdx = item.retainer_period_id ? periodIdxById.get(item.retainer_period_id) : undefined;
+          const periodBase = Number.isInteger(pIdx) && periodBaseOffByIdx.has(pIdx) ? periodBaseOffByIdx.get(pIdx) : null;
+          if (periodBase !== null) {
+            let cnt = periodCounter.get(pIdx) || 0;
+            while (occupied.has(`${periodBase + Math.floor(cnt / 3)}:${cnt % 3}`)) cnt++;
+            rowOffset = periodBase + Math.floor(cnt / 3);
+            slotIndex = cnt % 3;
+            occupied.add(`${rowOffset}:${slotIndex}`);
+            periodCounter.set(pIdx, cnt + 1);
+          } else {
+            const rawOff = parseValidNonNegInt_(item.row_offset);
+            const rawSlot = parseValidNonNegInt_(item.slot_index);
+            if (rawOff !== null && rawSlot !== null && rawSlot < 3 && !occupied.has(`${rawOff}:${rawSlot}`)) {
+              rowOffset = rawOff;
+              slotIndex = rawSlot;
+              occupied.add(`${rowOffset}:${slotIndex}`);
+            } else {
+              const startRow = rawOff !== null ? rawOff : stdSearchRow;
+              let rProbe = startRow;
+              let sProbe = rawOff !== null ? 0 : stdSearchSlot;
+              while (occupied.has(`${rProbe}:${sProbe}`)) {
+                sProbe++;
+                if (sProbe >= 3) {
+                  sProbe = 0;
+                  rProbe++;
+                }
+              }
+              rowOffset = rProbe;
+              slotIndex = sProbe;
+              occupied.add(`${rowOffset}:${slotIndex}`);
+              if (rawOff === null) {
+                stdSearchRow = rProbe;
+                stdSearchSlot = sProbe;
+              }
+            }
+          }
+        }
+        maxChild = Math.max(maxChild, rowOffset);
+        mapped.push({ item, pin, rowOffset, slotIndex });
+      });
+      return mapped;
+    };
+
+    const mappedInvMeta = placeSlotItems_(rawInvs, "job_invoice");
+    const mappedExpMeta = placeSlotItems_(rawExps, "job_expense");
+    maxChild = Math.max(0, maxChild);
+    cursorRow = Math.max(cursorRow + maxChild + 1, baseRow + maxChild + 1);
+
+    placed.push({
+      job,
+      jobPin,
+      baseRow,
+      maxChild,
+      periods,
+      periodBaseOffByIdx,
+      mappedInvMeta,
+      mappedExpMeta,
+    });
+  }
+  return placed;
+}
+
+export function projectPhase8ModelToTabGrid({
+  tabName = "Confirmed",
+  jobs = [],
+  invoicesByJobId = null,
+  expensesByJobId = null,
+  retainerPeriodsByJobId = null,
+  seriesById = null,
+  bridgeLayoutByEntityKey = null,
+  baseValuesGrid = [],
+  baseFormulasGrid = [],
+  baseNotesGrid = {},
+  occupiedRowRangesToClear = [],
+} = {}) {
+  const layoutByEntity =
+    bridgeLayoutByEntityKey instanceof Map ? bridgeLayoutByEntityKey : new Map();
+
+  const placedJobs = buildPhase8PlacedJobsList_({
+    jobs,
+    invoicesByJobId,
+    expensesByJobId,
+    retainerPeriodsByJobId,
+    seriesById,
+    bridgeLayoutByEntityKey: layoutByEntity,
+  });
+
+  const enrichedJobs = [];
+  const enrichedInvMap = new Map();
+  const enrichedExpMap = new Map();
+
+  for (const pj of placedJobs) {
+    const { job, jobPin, baseRow, maxChild, periods, periodBaseOffByIdx, mappedInvMeta, mappedExpMeta } = pj;
 
     const mergedJobFormulas = { ...(jobPin?.sheet_cell_formulas || {}), ...(job.custom_formulas || {}) };
     for (const [fName, expr] of Object.entries(job.field_formulas || {})) {
@@ -1091,7 +1271,10 @@ export function projectPhase8ModelToTabGrid({
     const mergedJobNotes = { ...(jobPin?.sheet_cell_notes || {}), ...(job.cell_notes || {}) };
     const synthExtra = job.extra_fields && typeof job.extra_fields === "object" ? { ...job.extra_fields } : {};
     for (const p of periods) {
-      const off = Number(p.period_index || 0) + 1;
+      const pIdx = Number(p.period_index);
+      const off = Number.isInteger(pIdx) && periodBaseOffByIdx.has(pIdx)
+        ? periodBaseOffByIdx.get(pIdx)
+        : (Number(p.period_index || 0) + 1);
       const origCols = p.metadata?.childCols || {};
       for (const [cStr, val] of Object.entries(origCols)) {
         const key = `${off}:${cStr}`;
@@ -1115,69 +1298,35 @@ export function projectPhase8ModelToTabGrid({
       }
     }
 
-    const mappedInvs = [...rawInvs]
-      .sort((a, b) => (a.is_placeholder ? 1 : 0) - (b.is_placeholder ? 1 : 0) || (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0))
-      .map((inv, idx) => {
-        const pin = layoutByEntity.get(`job_invoice:${inv.id}`);
-        const pIdx = inv.retainer_period_id ? periodIdxById.get(inv.retainer_period_id) : undefined;
-        const rowOffset = Number.isInteger(Number(pin?.row_offset))
-          ? Number(pin.row_offset)
-          : Number.isInteger(pIdx)
-            ? pIdx + 1
-            : Number.isInteger(Number(inv.row_offset))
-              ? Number(inv.row_offset)
-              : Math.floor(idx / 3);
-        const slotIndex = Number.isInteger(Number(pin?.slot_index))
-          ? Number(pin.slot_index)
-          : Number.isInteger(Number(inv.slot_index))
-            ? Number(inv.slot_index)
-            : idx % 3;
-        maxChild = Math.max(maxChild, rowOffset);
-        const mergedInvFormulas = { ...(pin?.sheet_cell_formulas || {}), ...(inv.custom_formulas || {}) };
-        for (const [fName, expr] of Object.entries(inv.field_formulas || {})) {
-          const entry = [...INVOICE_REL_TO_FIELD.entries()].find(([, v]) => v === fName);
-          if (entry) mergedInvFormulas[String(entry[0])] = expr;
-        }
-        return {
-          ...inv,
-          row_offset: rowOffset,
-          slot_index: slotIndex,
-          custom_formulas: mergedInvFormulas,
-          cell_notes: { ...(pin?.sheet_cell_notes || {}), ...(inv.cell_notes || {}) },
-        };
-      });
+    const mappedInvs = mappedInvMeta.map(({ item: inv, pin, rowOffset, slotIndex }) => {
+      const mergedInvFormulas = { ...(pin?.sheet_cell_formulas || {}), ...(inv.custom_formulas || {}) };
+      for (const [fName, expr] of Object.entries(inv.field_formulas || {})) {
+        const entry = [...INVOICE_REL_TO_FIELD.entries()].find(([, v]) => v === fName);
+        if (entry) mergedInvFormulas[String(entry[0])] = expr;
+      }
+      return {
+        ...inv,
+        row_offset: rowOffset,
+        slot_index: slotIndex,
+        custom_formulas: mergedInvFormulas,
+        cell_notes: { ...(pin?.sheet_cell_notes || {}), ...(inv.cell_notes || {}) },
+      };
+    });
 
-    const mappedExps = [...rawExps]
-      .sort((a, b) => (a.is_placeholder ? 1 : 0) - (b.is_placeholder ? 1 : 0) || (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0))
-      .map((exp, idx) => {
-        const pin = layoutByEntity.get(`job_expense:${exp.id}`);
-        const pIdx = exp.retainer_period_id ? periodIdxById.get(exp.retainer_period_id) : undefined;
-        const rowOffset = Number.isInteger(Number(pin?.row_offset))
-          ? Number(pin.row_offset)
-          : Number.isInteger(pIdx)
-            ? pIdx + 1
-            : Number.isInteger(Number(exp.row_offset))
-              ? Number(exp.row_offset)
-              : Math.floor(idx / 3);
-        const slotIndex = Number.isInteger(Number(pin?.slot_index))
-          ? Number(pin.slot_index)
-          : Number.isInteger(Number(exp.slot_index))
-            ? Number(exp.slot_index)
-            : idx % 3;
-        maxChild = Math.max(maxChild, rowOffset);
-        const mergedExpFormulas = { ...(pin?.sheet_cell_formulas || {}), ...(exp.custom_formulas || {}) };
-        for (const [fName, expr] of Object.entries(exp.field_formulas || {})) {
-          const entry = [...EXPENSE_REL_TO_FIELD.entries()].find(([, v]) => v === fName);
-          if (entry) mergedExpFormulas[String(entry[0])] = expr;
-        }
-        return {
-          ...exp,
-          row_offset: rowOffset,
-          slot_index: slotIndex,
-          custom_formulas: mergedExpFormulas,
-          cell_notes: { ...(pin?.sheet_cell_notes || {}), ...(exp.cell_notes || {}) },
-        };
-      });
+    const mappedExps = mappedExpMeta.map(({ item: exp, pin, rowOffset, slotIndex }) => {
+      const mergedExpFormulas = { ...(pin?.sheet_cell_formulas || {}), ...(exp.custom_formulas || {}) };
+      for (const [fName, expr] of Object.entries(exp.field_formulas || {})) {
+        const entry = [...EXPENSE_REL_TO_FIELD.entries()].find(([, v]) => v === fName);
+        if (entry) mergedExpFormulas[String(entry[0])] = expr;
+      }
+      return {
+        ...exp,
+        row_offset: rowOffset,
+        slot_index: slotIndex,
+        custom_formulas: mergedExpFormulas,
+        cell_notes: { ...(pin?.sheet_cell_notes || {}), ...(exp.cell_notes || {}) },
+      };
+    });
 
     enrichedJobs.push({
       ...job,
@@ -1191,7 +1340,6 @@ export function projectPhase8ModelToTabGrid({
       enrichedInvMap.set(job.id, mappedInvs);
       enrichedExpMap.set(job.id, mappedExps);
     }
-    cursorRow = Math.max(cursorRow + maxChild + 1, baseRow + maxChild + 1);
   }
 
   return projectRelationalModelToTabGrid({
@@ -3081,10 +3229,24 @@ export async function resolveAuthoritativeJobAnchor({
     throw err;
   }
 
+  let effectiveJobRow = parseValidSheetRow_(dbJob.sheet_row_num);
+  if (effectiveJobRow === null) {
+    const { data: lmJob } = await supabase
+      .from("pulse_sheet_bridge_layout_map")
+      .select("sheet_row_num, child_row_count")
+      .eq("client_id", ctx.clientId)
+      .eq("entity_type", "job")
+      .eq("entity_id", dbJob.id)
+      .maybeSingle()
+      .catch(() => ({ data: null }));
+    effectiveJobRow = parseValidSheetRow_(lmJob?.sheet_row_num);
+  }
   const childCount = Math.max(0, Number(dbJob.sheet_child_row_count) || 0);
   const rowNums = [];
-  for (let off = 0; off <= childCount; off++) {
-    rowNums.push(dbJob.sheet_row_num + off);
+  if (effectiveJobRow !== null) {
+    for (let off = 0; off <= childCount; off++) {
+      rowNums.push(effectiveJobRow + off);
+    }
   }
 
   return {
@@ -3092,9 +3254,9 @@ export async function resolveAuthoritativeJobAnchor({
     resolved: true,
     jobUuid: dbJob.id,
     retainerSeriesId: dbJob.retainer_series_id || null,
-    rowNum: dbJob.sheet_row_num,
-    parentRowNum: dbJob.sheet_row_num,
-    lastRowNum: rowNums.length > 0 ? rowNums[rowNums.length - 1] : dbJob.sheet_row_num,
+    rowNum: effectiveJobRow,
+    parentRowNum: effectiveJobRow,
+    lastRowNum: rowNums.length > 0 ? rowNums[rowNums.length - 1] : effectiveJobRow,
     childRowCount: childCount,
     rowNums,
     tabName: actualTabName,
@@ -3207,20 +3369,16 @@ export async function resolveAuthoritativeSlotItemAnchor({
 
     const itemLm = await resolveBridgeRowForEntity(entityType, item.id).catch(() => null);
     const parentLm = itemLm ? null : await resolveBridgeRowForEntity("job", parentJob.id).catch(() => null);
-    const parentRowNum = Number.isInteger(Number(parentJob.sheet_row_num))
-      ? Number(parentJob.sheet_row_num)
-      : Number(parentLm?.sheet_row_num || 0);
-    const rowOffset = itemLm ? Number(itemLm.row_offset || 0) : Number(item.row_offset || 0);
-    const slotIndex = itemLm && Number.isInteger(Number(itemLm.slot_index))
-      ? Number(itemLm.slot_index)
-      : Number.isInteger(Number(item.slot_index))
-        ? Number(item.slot_index)
-        : 0;
-    const resolvedRowNum = itemLm?.sheet_row_num
-      ? Number(itemLm.sheet_row_num)
-      : parentRowNum > 0
-        ? parentRowNum + rowOffset
-        : fallbackRow;
+    const parentRowNum = parseValidSheetRow_(parentJob.sheet_row_num) ?? parseValidSheetRow_(parentLm?.sheet_row_num);
+    const rowOffset = itemLm
+      ? (parseValidNonNegInt_(itemLm.row_offset) ?? 0)
+      : (parseValidNonNegInt_(item.row_offset) ?? 0);
+    const slotIndex =
+      parseValidNonNegInt_(itemLm?.slot_index) ??
+      parseValidNonNegInt_(item.slot_index) ??
+      0;
+    const resolvedRowNum = parseValidSheetRow_(itemLm?.sheet_row_num)
+      ?? (parentRowNum !== null ? parentRowNum + rowOffset : fallbackRow);
 
     return {
       isRelational: true,
@@ -3261,14 +3419,16 @@ export async function resolveAuthoritativeSlotItemAnchor({
       .eq("id", period.job_id)
       .maybeSingle();
     const lm = await resolveBridgeRowForEntity("retainer_period", period.id).catch(() => null);
-    const parentRowNum = Number.isInteger(Number(parentJob?.sheet_row_num))
-      ? Number(parentJob.sheet_row_num)
-      : fallbackRow;
-    const resolvedRowNum = lm?.sheet_row_num
-      ? Number(lm.sheet_row_num)
-      : Number.isInteger(parentRowNum)
-        ? parentRowNum + Number(period.period_index || 0) + 1
-        : fallbackRow;
+    const parentLm = parseValidSheetRow_(parentJob?.sheet_row_num) === null
+      ? await resolveBridgeRowForEntity("job", period.job_id).catch(() => null)
+      : null;
+    const parentRowNum =
+      parseValidSheetRow_(parentJob?.sheet_row_num) ??
+      parseValidSheetRow_(parentLm?.sheet_row_num) ??
+      parseValidSheetRow_(fallbackRow);
+    const resolvedRowNum =
+      parseValidSheetRow_(lm?.sheet_row_num) ??
+      (parentRowNum !== null ? parentRowNum + Number(period.period_index || 0) + 1 : fallbackRow);
     return {
       isRelational: true,
       resolved: true,
@@ -3304,9 +3464,10 @@ export async function resolveAuthoritativeSlotItemAnchor({
       .eq("retainer_series_id", series.id)
       .order("sheet_row_num", { ascending: true });
     const firstJob = (linkedJobs || [])[0] || null;
-    const parentRowNum = Number.isInteger(Number(firstJob?.sheet_row_num))
-      ? Number(firstJob.sheet_row_num)
-      : Number(series.metadata?.sheetRowNum || fallbackRow || 0) || null;
+    const parentRowNum =
+      parseValidSheetRow_(firstJob?.sheet_row_num) ??
+      parseValidSheetRow_(series.metadata?.sheetRowNum) ??
+      parseValidSheetRow_(fallbackRow);
     return {
       isRelational: true,
       resolved: true,
@@ -3525,12 +3686,10 @@ export async function verifyRelationalJobsParity({ clientName = null, source = "
       // Verify raw blueprint row alignment for grid-backed jobs, or authoritative Phase 8 layout-map alignment for direct relational writes
       if (canUseDb && ctx.clientComputeMode === "native") {
         if (ctx.jobsWriteMode === "relational_direct") {
-          const { data: layoutJobRows } = await supabase
-            .from("pulse_sheet_bridge_layout_map")
-            .select("tab_name, entity_id, sheet_row_num, child_row_count")
-            .eq("client_id", cl.id)
-            .eq("entity_type", "job")
-            .in("tab_name", ["Confirmed", "Pipeline"]);
+          const layoutJobRows = await fetchAllRowsForClient_(supabase, "pulse_sheet_bridge_layout_map", ctx.clientId, {
+            selectCols: "tab_name, entity_id, sheet_row_num, child_row_count",
+            extraFilter: (q) => q.eq("entity_type", "job").in("tab_name", ["Confirmed", "Pipeline"]),
+          });
           const layoutByTabAndId = new Map(
             (layoutJobRows || []).map((lm) => [`${lm.tab_name}:${lm.entity_id}`, lm])
           );
@@ -3883,28 +4042,65 @@ export function buildRelationalFormattedTabRowsFromBundle(
   const headerStubGrid = [headerRow];
 
   const jobsList = isPipeline ? (bundle.jobsByTab?.Pipeline || []) : (bundle.jobsByTab?.Confirmed || []);
+  const tabTypeKey = isPipeline ? "pipeline" : "confirmed";
+  const bridgeLayoutMap = bundle.bridgeLayoutByTab?.[tabName] || null;
   const invDefs = getInvoiceSlotDefs_(tabName);
   const expDefs = getExpenseSlotDefs_();
+
+  const placedJobs = buildPhase8PlacedJobsList_({
+    jobs: jobsList,
+    invoicesByJobId: bundle.invoicesByJobId,
+    expensesByJobId: bundle.expensesByJobId,
+    retainerPeriodsByJobId: bundle.retainerPeriodsByJobId,
+    seriesById: bundle.relLookup?.seriesById,
+    bridgeLayoutByEntityKey: bridgeLayoutMap,
+  });
 
   const rows = [trimmedHeader];
   const notesByRowCol = {};
 
-  for (const job of jobsList) {
-    const baseRow0 = Number(job.sheet_row_num) - 1;
+  for (const pj of placedJobs) {
+    const { job, jobPin, baseRow, maxChild: maxOff, periods, periodBaseOffByIdx, mappedInvMeta, mappedExpMeta } = pj;
+    const baseRow0 = baseRow - 1;
     if (!Number.isInteger(baseRow0) || baseRow0 < 1) continue;
 
-    const invList = bundle.invoicesByJobId?.get(job.id) || [];
-    const expList = bundle.expensesByJobId?.get(job.id) || [];
-    const maxOff = Math.max(
-      0,
-      Number(job.sheet_child_row_count) || 0,
-      ...invList.map((i) => Number(i.row_offset) || 0),
-      ...expList.map((e) => Number(e.row_offset) || 0)
-    );
+    // Ensure relLookup resolves projected row/offset/slot coordinates even when Postgres holds NULL positional columns
+    if (bundle.relLookup) {
+      if (bundle.relLookup.jobsByTabAndRow && job.id) {
+        bundle.relLookup.jobsByTabAndRow.set(`${tabTypeKey}:${baseRow}`, job);
+      }
+      for (const { item: inv, rowOffset, slotIndex } of mappedInvMeta) {
+        if (bundle.relLookup.invoicesByJobRowSlot && inv.id) {
+          bundle.relLookup.invoicesByJobRowSlot.set(`${job.id}:${rowOffset}:${slotIndex}`, inv);
+        }
+      }
+      for (const { item: exp, rowOffset, slotIndex } of mappedExpMeta) {
+        if (bundle.relLookup.expensesByJobRowSlot && exp.id) {
+          bundle.relLookup.expensesByJobRowSlot.set(`${job.id}:${rowOffset}:${slotIndex}`, exp);
+        }
+      }
+    }
 
     const rawScalars = job.raw_scalars && typeof job.raw_scalars === "object" ? job.raw_scalars : {};
-    const extraFields = job.extra_fields && typeof job.extra_fields === "object" ? job.extra_fields : {};
-    const cellNotes = job.cell_notes && typeof job.cell_notes === "object" ? job.cell_notes : {};
+    const rawExtraFields = job.extra_fields && typeof job.extra_fields === "object" ? job.extra_fields : {};
+    const extraFields = { ...rawExtraFields };
+    for (const p of periods) {
+      const pIdx = Number(p.period_index);
+      const off = Number.isInteger(pIdx) && periodBaseOffByIdx.has(pIdx)
+        ? periodBaseOffByIdx.get(pIdx)
+        : (Number(p.period_index || 0) + 1);
+      const origCols = p.metadata?.childCols || {};
+      for (const [cStr, val] of Object.entries(origCols)) {
+        const key = `${off}:${cStr}`;
+        if (!Object.prototype.hasOwnProperty.call(extraFields, key)) {
+          extraFields[key] = val;
+        }
+      }
+    }
+    const cellNotes = {
+      ...(jobPin?.sheet_cell_notes || {}),
+      ...(job.cell_notes && typeof job.cell_notes === "object" ? job.cell_notes : {}),
+    };
     const calcsObj = extraFields._calcs && typeof extraFields._calcs === "object" ? extraFields._calcs : {};
     const dateCellsRaw = extraFields._dateCells && typeof extraFields._dateCells === "object" ? extraFields._dateCells : {};
 
@@ -3990,9 +4186,9 @@ export function buildRelationalFormattedTabRowsFromBundle(
       }
 
       // 2. Invoice slots for this row offset
-      for (const inv of invList) {
-        if ((Number(inv.row_offset) || 0) !== off) continue;
-        const def = invDefs[Number(inv.slot_index) || 0];
+      for (const { item: inv, pin, rowOffset, slotIndex } of mappedInvMeta) {
+        if (rowOffset !== off) continue;
+        const def = invDefs[slotIndex];
         if (!def) continue;
         const rawCells = Array.isArray(inv.raw_cells) ? inv.raw_cells : [];
         const fallback = [
@@ -4010,15 +4206,16 @@ export function buildRelationalFormattedTabRowsFromBundle(
           const v = rawCells.length > 0 ? (rawCells[rel] ?? "") : (fallback[rel] ?? "");
           if (v !== "" && v !== undefined && v !== null) rawRow[c] = v;
         }
-        if (inv.cell_notes?.["0"]) {
-          notesByRowCol[`${rowNum}:${def.startCol}`] = inv.cell_notes["0"];
+        const invNote0 = inv.cell_notes?.["0"] || pin?.sheet_cell_notes?.["0"];
+        if (invNote0) {
+          notesByRowCol[`${rowNum}:${def.startCol}`] = invNote0;
         }
       }
 
       // 3. Expense slots for this row offset
-      for (const exp of expList) {
-        if ((Number(exp.row_offset) || 0) !== off) continue;
-        const def = expDefs[Number(exp.slot_index) || 0];
+      for (const { item: exp, pin, rowOffset, slotIndex } of mappedExpMeta) {
+        if (rowOffset !== off) continue;
+        const def = expDefs[slotIndex];
         if (!def) continue;
         const rawCells = Array.isArray(exp.raw_cells) ? exp.raw_cells : [];
         const fallback = [
@@ -4036,8 +4233,9 @@ export function buildRelationalFormattedTabRowsFromBundle(
           const v = rawCells.length > 0 ? (rawCells[rel] ?? "") : (fallback[rel] ?? "");
           if (v !== "" && v !== undefined && v !== null) rawRow[c] = v;
         }
-        if (exp.cell_notes?.["0"]) {
-          notesByRowCol[`${rowNum}:${def.startCol}`] = exp.cell_notes["0"];
+        const expNote0 = exp.cell_notes?.["0"] || pin?.sheet_cell_notes?.["0"];
+        if (expNote0) {
+          notesByRowCol[`${rowNum}:${def.startCol}`] = expNote0;
         }
       }
 

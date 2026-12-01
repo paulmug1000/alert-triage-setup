@@ -578,7 +578,10 @@ export default async function handler(req, res) {
     // Universal Fail-Closed Authorization Guard: binds sheetId to tenant identity
     const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
     if (!auth.authorized) {
-      return res.status(auth.status || 403).json({ success: false, error: auth.error });
+      return res.status(auth.status || 403).json({
+        success: false,
+        error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
+      });
     }
     const verifiedClientName = auth.clientName;
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
@@ -666,7 +669,6 @@ export default async function handler(req, res) {
     );
     const directSaveRes = await savePortalJobDirect({
       clientSheetId,
-      masterSheetId: req.body?.masterSheetId || "",
       clientName: verifiedClientName || clientName || "",
       job,
       canEnterFormulas: canEnterFormulasDirect,

@@ -63,7 +63,10 @@ export default async function handler(req, res) {
 
   const parsedCRow = parseInt(confirmedRow, 10);
   if (!clientSheetId || (!jobUuid && (isNaN(parsedCRow) || parsedCRow < 2))) {
-    return res.status(400).json({ success: false, error: "Valid clientSheetId and confirmedRow (>= 2) are required" });
+    return res.status(400).json({
+      success: false,
+      error: sessionUser?.isAdmin ? "Valid clientSheetId and confirmedRow (>= 2) are required" : "Missing required job identifier.",
+    });
   }
 
   let didFlushImmediate = false;
@@ -73,7 +76,10 @@ export default async function handler(req, res) {
     // Universal Fail-Closed Authorization Guard: binds sheetId to tenant identity
     const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
     if (!auth.authorized) {
-      return res.status(auth.status || 403).json({ success: false, error: auth.error });
+      return res.status(auth.status || 403).json({
+        success: false,
+        error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
+      });
     }
     const verifiedClientName = auth.clientName;
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
@@ -104,7 +110,7 @@ export default async function handler(req, res) {
         clientName: directUnconfRes.clientName || verifiedClientName || clientName || directUnconfRes.parentClient || "Client",
         category: "JOB",
         action: "JOB_UNCONFIRMED",
-        summary: `Unconfirmed job: "${directUnconfRes.parentJobName || "Job"}" (Confirmed row ${directUnconfRes.confirmedRow} → Pipeline row ${directUnconfRes.pipelineRow})`,
+        summary: `Unconfirmed job: "${directUnconfRes.parentJobName || "Job"}"${directUnconfRes.confirmedRow && directUnconfRes.pipelineRow ? ` (Confirmed row ${directUnconfRes.confirmedRow} → Pipeline row ${directUnconfRes.pipelineRow})` : ""}`,
         details: {
           jobName: directUnconfRes.parentJobName,
           client: directUnconfRes.parentClient,
@@ -140,7 +146,10 @@ export default async function handler(req, res) {
     ]);
     const cRow = relationalAnchor?.rowNum;
     if (isNaN(cRow) || cRow < 2) {
-      return res.status(400).json({ success: false, error: "Valid clientSheetId and confirmedRow (>= 2) are required" });
+      return res.status(400).json({
+        success: false,
+        error: sessionUser?.isAdmin ? "Valid clientSheetId and confirmedRow (>= 2) are required" : "Missing required job identifier.",
+      });
     }
 
     // 1. Get sheet metadata

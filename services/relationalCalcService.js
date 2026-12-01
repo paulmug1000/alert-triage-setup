@@ -101,6 +101,16 @@ export const PURE_FORMULA_DERIVED_TABS = new Set([
 ]);
 
 const NON_FORMULA_TABS = new Set(["Sessions", "AppLog", "Welcome"]);
+const RELATIONAL_OVERLAY_TABS = new Set([
+  "Confirmed",
+  "Pipeline",
+  "Salaries",
+  "Outgoings",
+  "OutgNotes",
+  "Budget",
+  "NBtoFind",
+  "Cash",
+]);
 const PHASE5_OUTPUT_SET = new Set(PHASE5_FINANCIAL_TABS);
 const CORE_FINANCIAL_SET = new Set(CORE_FINANCIAL_CALC_TABS);
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -1757,6 +1767,18 @@ export async function verifyRelationalCalcParity({ clientName = null, onlyActive
               ...expandedV2,
               values_grid: clone2D_(expandedV2.values_grid),
               formulas_grid: clone2D_(expandedV2.formulas_grid),
+            };
+          } else if (RELATIONAL_OVERLAY_TABS.has(bp.tab_name)) {
+            // `assertFormulaGridsMatchExact_` above already verified lossless V2 blueprint round-trip.
+            // Preserve the Phase 2/3 relational-overlaid formulas & notes (mirroring `loadNativeClientTabRecordsBatch`),
+            // so stale pre-relational blueprint formulas (e.g. replaced cells in `OutgNotes`) cannot clobber live relational rows.
+            compactedSimulatedRecs[bp.tab_name] = {
+              ...evaluatedAsStoredRecs[bp.tab_name],
+              formulas_grid: clone2D_(evaluatedAsStoredRecs[bp.tab_name].formulas_grid),
+              notes_grid: {
+                ...(expandedV2.notes_grid || {}),
+                ...(evaluatedAsStoredRecs[bp.tab_name].notes_grid || {}),
+              },
             };
           } else {
             compactedSimulatedRecs[bp.tab_name] = {

@@ -216,11 +216,13 @@ async function loadExternallyLinkedCellsByTab_(supabase, clientId) {
   const empty = { Confirmed: new Set(), Pipeline: new Set() };
   if (!supabase || !clientId) return empty;
   try {
+    const layoutRowByJobId = new Map();
     const PAGE_SIZE = 1000;
+    const rawLinked = [];
     for (let from = 0; ; from += PAGE_SIZE) {
       const { data, error } = await supabase
         .from("pulse_jobs")
-        .select("tab_type, sheet_row_num, extra_fields")
+        .select("id, tab_type, sheet_row_num, extra_fields")
         .eq("client_id", clientId)
         .not("extra_fields->_externalLinks", "is", null)
         .order("id", { ascending: true })
@@ -229,17 +231,39 @@ async function loadExternallyLinkedCellsByTab_(supabase, clientId) {
         if (from === 0) return empty;
         break;
       }
-      for (const row of data) {
-        const links = row?.extra_fields?._externalLinks;
-        if (!links || typeof links !== "object") continue;
-        const r1 = Number(row.sheet_row_num);
-        if (!Number.isInteger(r1) || r1 < 2) continue;
-        const tab = String(row.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
-        const r0 = r1 - 1;
-        if (links.revenue?.spreadsheetId) empty[tab].add(`${r0}:32`);
-        if (links.directCosts?.spreadsheetId) empty[tab].add(`${r0}:33`);
-      }
+      rawLinked.push(...data);
       if (data.length < PAGE_SIZE) break;
+    }
+
+    const nullRowJobIds = rawLinked
+      .filter((r) => !(Number.isInteger(Number(r.sheet_row_num)) && Number(r.sheet_row_num) >= 2) && r.id)
+      .map((r) => r.id);
+    if (nullRowJobIds.length > 0) {
+      for (let i = 0; i < nullRowJobIds.length; i += 200) {
+        const { data: lmRows } = await supabase
+          .from("pulse_sheet_bridge_layout_map")
+          .select("entity_id, sheet_row_num")
+          .eq("client_id", clientId)
+          .eq("entity_type", "job")
+          .in("entity_id", nullRowJobIds.slice(i, i + 200));
+        for (const lm of lmRows || []) {
+          if (lm?.entity_id && Number.isInteger(Number(lm.sheet_row_num)) && Number(lm.sheet_row_num) >= 2) {
+            layoutRowByJobId.set(lm.entity_id, Number(lm.sheet_row_num));
+          }
+        }
+      }
+    }
+
+    for (const row of rawLinked) {
+      const links = row?.extra_fields?._externalLinks;
+      if (!links || typeof links !== "object") continue;
+      const rawRow = row.sheet_row_num ?? layoutRowByJobId.get(row.id) ?? null;
+      const r1 = rawRow !== null && rawRow !== undefined && rawRow !== "" ? Number(rawRow) : NaN;
+      if (!Number.isInteger(r1) || r1 < 2) continue;
+      const tab = String(row.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
+      const r0 = r1 - 1;
+      if (links.revenue?.spreadsheetId) empty[tab].add(`${r0}:32`);
+      if (links.directCosts?.spreadsheetId) empty[tab].add(`${r0}:33`);
     }
     return empty;
   } catch {
@@ -3197,7 +3221,48 @@ export async function checkAndSyncClientSheetBridge(
             driveVersion: driveMeta.version || baseline.driveVersion,
             tabs: baseline.tabs,
             noteBoundsVersion: baseline.noteBoundsVersion || 1,
+            pendingStructuralOps: baseline.pendingStructuralOps,
+            executedStructOpIds: baseline.executedStructOpIds,
           });
+        }
+      }
+
+      const canSkipIdleRealSheetFetch =
+        !canPullInbound &&
+        !force &&
+        !dirtyTabsHint &&
+        redisClient?.isOpen &&
+        redisDirtyTabs.length === 0 &&
+        queuedStructOps.length === 0 &&
+        !hasUnmigratedNoteTabs &&
+        Boolean(baseline.driveVersion) &&
+        String(baseline.driveVersion) === String(driveMeta.version || "") &&
+        BRIDGE_ALL_SYNCED_TABS.every((t) => Array.isArray(baseline.tabs?.[t]?.values) && baseline.tabs[t].values.length > 0);
+
+      if (canSkipIdleRealSheetFetch && ctx.clientId && baseline.updatedAt) {
+        try {
+          const { data: latestBp } = await supabase
+            .from("pulse_client_tab_blueprints")
+            .select("updated_at")
+            .eq("client_id", ctx.clientId)
+            .in("tab_name", BRIDGE_ALL_SYNCED_TABS)
+            .order("updated_at", { ascending: false })
+            .limit(1);
+          const latestBpMs = latestBp?.[0]?.updated_at ? Date.parse(latestBp[0].updated_at) : NaN;
+          const baseMs = Date.parse(baseline.updatedAt);
+          if (Number.isFinite(latestBpMs) && Number.isFinite(baseMs) && latestBpMs <= baseMs - 2000) {
+            return {
+              success: true,
+              mode: effectiveMode,
+              checked: true,
+              skippedIdle: true,
+              driveVersion: driveMeta.version,
+              inboundChanged: false,
+              outboundChanged: false,
+            };
+          }
+        } catch {
+          // Fall through to full check on DB error
         }
       }
 
@@ -3676,12 +3741,16 @@ export async function checkAndSyncClientSheetBridge(
             driveVersion: baseline.driveVersion || finalDriveVersion,
             tabs: baseline.tabs,
             noteBoundsVersion: baseline.noteBoundsVersion || 1,
+            pendingStructuralOps: baseline.pendingStructuralOps,
+            executedStructOpIds: baseline.executedStructOpIds,
           });
         } else {
           await saveBaselineRecord_(supabase, ctx, {
             driveVersion: finalDriveVersion,
             tabs: nextBaselineTabs,
             noteBoundsVersion: nextNoteBoundsVer,
+            pendingStructuralOps: baseline.pendingStructuralOps,
+            executedStructOpIds: baseline.executedStructOpIds,
           });
         }
       }
@@ -4077,14 +4146,38 @@ export async function repackIdleBridgedClientSheetsIfDue({
         results.push({ clientName: target.clientName, repacked: false, error: "Client context unavailable for repack; preserving needs_repack." });
         continue;
       }
-      const { repackClientBridgeLayoutMap } = await import("./phase8BridgeLayoutService.js");
-      const repackRes = await repackClientBridgeLayoutMap(targetCtx, {
-        tabNames: ["Confirmed", "Pipeline"],
-        recompute: true,
-      });
-      if (repackRes && repackRes.success === false) {
-        results.push({ clientName: target.clientName, repacked: false, error: "Repack returned success=false; preserving needs_repack." });
+      const isLiveBridged =
+        String(targetCtx.sheetBridgeMode || "").trim().toLowerCase() === "live" &&
+        Boolean(targetCtx.clientSheetId) &&
+        !isVirtualSupabaseSheetId(targetCtx.clientSheetId);
+      if (!isLiveBridged) {
+        await supabase
+          .from("pulse_sheet_bridge_layout_map")
+          .update({ needs_repack: false })
+          .eq("client_id", targetCtx.clientId)
+          .eq("needs_repack", true);
+        results.push({ clientName: target.clientName, repacked: false, clearedStaleRepack: true });
         continue;
+      }
+
+      const bridgeKey = normalizeKey_(targetCtx.clientName);
+      const lockOk = await acquireRedisBridgeLock_(bridgeKey, 90, { failClosed: true });
+      if (!lockOk) {
+        results.push({ clientName: target.clientName, repacked: false, skippedLocked: true });
+        continue;
+      }
+      try {
+        const { repackClientBridgeLayoutMap } = await import("./phase8BridgeLayoutService.js");
+        const repackRes = await repackClientBridgeLayoutMap(targetCtx, {
+          tabNames: ["Confirmed", "Pipeline"],
+          recompute: true,
+        });
+        if (repackRes && repackRes.success === false) {
+          results.push({ clientName: target.clientName, repacked: false, error: "Repack returned success=false; preserving needs_repack." });
+          continue;
+        }
+      } finally {
+        await releaseRedisBridgeLock_(bridgeKey, lockOk);
       }
       await pushSupabaseClientToSheet(target.clientName);
       await supabase

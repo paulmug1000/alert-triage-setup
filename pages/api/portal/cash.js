@@ -149,7 +149,10 @@ export default async function handler(req, res) {
   // Universal Fail-Closed Authorization Guard: binds sheetId to tenant identity
   const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
   if (!auth.authorized) {
-    return res.status(auth.status || 403).json({ success: false, error: auth.error });
+    return res.status(auth.status || 403).json({
+      success: false,
+      error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
+    });
   }
   const liveGate = await assertClientPortalLive(sessionUser, auth.clientName || clientName, res);
   if (!liveGate.allowed) return;
@@ -212,7 +215,7 @@ export default async function handler(req, res) {
                 b146Val = String(flag).trim().toLowerCase();
               }
             }
-          } catch (_) {}
+          } catch (_) { }
         }
         const showChart = (b146Val || "yes") === "yes";
         const isTransfersMode = b10Val.includes("transfer");

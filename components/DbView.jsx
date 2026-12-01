@@ -302,15 +302,22 @@ export default function DbView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveIsAdmin]);
 
-  // Keep synced when managedClient or deep-linked client changes
+  // Keep synced only when managedClient prop changes, without snapping back on local switcher changes
+  const lastManagedClientRef = useRef("");
   useEffect(() => {
     if (!effectiveIsAdmin) return;
     const ext = String(managedClient?.clientName || "").trim();
-    if (ext && ext.toUpperCase() !== String(selectedClient || "").trim().toUpperCase()) {
+    if (!ext) {
+      lastManagedClientRef.current = "";
+      return;
+    }
+    if (ext.toUpperCase() !== lastManagedClientRef.current.toUpperCase()) {
+      lastManagedClientRef.current = ext;
       setSelectedClient(ext);
       loadStage2Status(ext);
     }
-  }, [effectiveIsAdmin, managedClient?.clientName, selectedClient, loadStage2Status]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveIsAdmin, managedClient?.clientName]);
 
   const runTrackedOperation = async (key, label, fn) => {
     const startedAt = Date.now();
@@ -2348,7 +2355,11 @@ export default function DbView({
         });
         const data = await res.json();
         if (!data.success) throw new Error(data.error || "Failed updating Phase 8 mode.");
-        await loadStage2Status(activeClientName, { silent: true });
+        if (data.status) {
+          setStage2Data(data.status);
+        } else {
+          await loadStage2Status(activeClientName, { silent: true });
+        }
         return {
           type: "success",
           text: `Updated ${activeClientName} Phase 8 mode to ${targetMode}.`,
@@ -8568,7 +8579,7 @@ export default function DbView({
                     border: "1px solid #86efac",
                   }}
                 >
-                  {`Phase 7E: native · GAS VM retired · ${stage2Data?.phase7eAutomator?.clientsOnNative || 0}/${allClients.length} native`}
+                  {`Phase 7E: ${activeClientObj?.automatorExecMode || "native"} · GAS VM retired · ${stage2Data?.phase7eAutomator?.clientsOnNative || 0}/${allClients.length} native`}
                 </span>
               </div>
 

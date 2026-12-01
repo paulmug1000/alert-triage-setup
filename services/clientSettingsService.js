@@ -201,51 +201,115 @@ async function readSparseTabsFromSupabase_({ clientName, masterSheetId, clientSh
 
     if (useNativeOrRelMaster) {
       tasks.push(
-        Promise.all([
-          getOrLoadVirtualTabGrid_(supaCtx, "master", "InvAppList", null, { valuesOnly: true }).catch(() => null),
-          getOrLoadVirtualTabGrid_(supaCtx, "master", "JnlAppList", null, { valuesOnly: true }).catch(() => null),
-          getOrLoadVirtualTabGrid_(supaCtx, "master", "CRMList", null, { valuesOnly: true }).catch(() => null),
-          getOrLoadVirtualTabGrid_(supaCtx, "master", "DataFromCRM", null, { valuesOnly: true }).catch(() => null),
-        ]).then(([invRec, jnlRec, crmListRec, dfcRec]) => {
-          const invG = invRec?.values_grid;
-          if (Array.isArray(invG) && invG.length > 0) {
-            const invF1 = String(formatCellForDisplay("master", "InvAppList", 0, 5, invG?.[0]?.[5]) || "StripPre").trim();
-            const rawInvRows = [];
-            for (let r = 3; r <= 19; r++) {
-              rawInvRows.push([formatCellForDisplay("master", "InvAppList", r, 13, invG?.[r]?.[13])]);
+        (async () => {
+          try {
+            const { data: syncCfg } = await sb
+              .from("pulse_master_sync_configs")
+              .select("inv_app_list_meta, jnl_app_list_meta, crm_list_config, crm_raw_headers")
+              .eq("client_id", supaCtx.clientId)
+              .maybeSingle();
+            if (syncCfg) {
+              const invMeta = syncCfg.inv_app_list_meta;
+              if (invMeta && Array.isArray(invMeta.headerRows) && invMeta.headerRows.length > 0) {
+                const invF1 = String(formatCellForDisplay("master", "InvAppList", 0, 5, invMeta.headerRows?.[0]?.[5]) || "StripPre").trim();
+                const extraMap = new Map();
+                for (const cell of invMeta.extraCells || []) {
+                  if (cell && Number(cell.c) === 13 && Number(cell.r) >= 3 && Number(cell.r) <= 19) {
+                    extraMap.set(Number(cell.r), cell.v);
+                  }
+                }
+                const rawInvRows = [];
+                for (let r = 3; r <= 19; r++) {
+                  rawInvRows.push([formatCellForDisplay("master", "InvAppList", r, 13, extraMap.get(r))]);
+                }
+                result.invAppList = { invF1, rawInvRows };
+              }
+              const jnlMeta = syncCfg.jnl_app_list_meta;
+              if (jnlMeta && Array.isArray(jnlMeta.headerRows) && jnlMeta.headerRows.length > 0) {
+                result.jnlAppList = String(formatCellForDisplay("master", "JnlAppList", 1, 5, jnlMeta.headerRows?.[1]?.[5]) || "Actual").trim() || "Actual";
+              }
+              const crmRow2 = syncCfg.crm_list_config?.headerRows?.[1];
+              if (Array.isArray(crmRow2)) {
+                const crmFormatRules = [];
+                for (let c = 0; c <= 12; c++) {
+                  crmFormatRules.push(String(formatCellForDisplay("master", "CRMList", 1, c, crmRow2[c]) || "").trim());
+                }
+                const crmMappedCols = [];
+                for (let c = 27; c <= 39; c++) {
+                  crmMappedCols.push(String(formatCellForDisplay("master", "CRMList", 1, c, crmRow2[c]) || "").trim());
+                }
+                result.crmListRow2 = {
+                  crmFormatRules,
+                  crmMappedCols,
+                  confirmedLikelihood: String(formatCellForDisplay("master", "CRMList", 1, 107, crmRow2[107]) || "").trim(),
+                  confirmedStatus: String(formatCellForDisplay("master", "CRMList", 1, 109, crmRow2[109]) || "").trim(),
+                  confirmedOperator: String(formatCellForDisplay("master", "CRMList", 1, 111, crmRow2[111]) || "Or").trim(),
+                  pipelineExcludedStatuses: String(formatCellForDisplay("master", "CRMList", 1, 134, crmRow2[134]) || "").trim(),
+                };
+              }
+              if (Array.isArray(syncCfg.crm_raw_headers)) {
+                result.dataFromCrmRow1 = syncCfg.crm_raw_headers.map((h) => String(h ?? "").trim()).filter(Boolean);
+              }
             }
-            result.invAppList = { invF1, rawInvRows };
+          } catch { }
+
+          const fallbackPromises = [];
+          if (!result.invAppList) {
+            fallbackPromises.push(
+              getOrLoadVirtualTabGrid_(supaCtx, "master", "InvAppList", null, { valuesOnly: true }).catch(() => null).then((invRec) => {
+                const invG = invRec?.values_grid;
+                if (Array.isArray(invG) && invG.length > 0) {
+                  const invF1 = String(formatCellForDisplay("master", "InvAppList", 0, 5, invG?.[0]?.[5]) || "StripPre").trim();
+                  const rawInvRows = [];
+                  for (let r = 3; r <= 19; r++) rawInvRows.push([formatCellForDisplay("master", "InvAppList", r, 13, invG?.[r]?.[13])]);
+                  result.invAppList = { invF1, rawInvRows };
+                }
+              })
+            );
           }
-          const jnlG = jnlRec?.values_grid;
-          if (Array.isArray(jnlG) && jnlG.length > 0) {
-            result.jnlAppList = String(formatCellForDisplay("master", "JnlAppList", 1, 5, jnlG?.[1]?.[5]) || "Actual").trim() || "Actual";
+          if (!result.jnlAppList) {
+            fallbackPromises.push(
+              getOrLoadVirtualTabGrid_(supaCtx, "master", "JnlAppList", null, { valuesOnly: true }).catch(() => null).then((jnlRec) => {
+                const jnlG = jnlRec?.values_grid;
+                if (Array.isArray(jnlG) && jnlG.length > 0) {
+                  result.jnlAppList = String(formatCellForDisplay("master", "JnlAppList", 1, 5, jnlG?.[1]?.[5]) || "Actual").trim() || "Actual";
+                }
+              })
+            );
           }
-          const crmRow2 = crmListRec?.values_grid?.[1];
-          if (Array.isArray(crmRow2)) {
-            const crmFormatRules = [];
-            for (let c = 0; c <= 12; c++) {
-              crmFormatRules.push(String(formatCellForDisplay("master", "CRMList", 1, c, crmRow2[c]) || "").trim());
-            }
-            const crmMappedCols = [];
-            for (let c = 27; c <= 39; c++) {
-              crmMappedCols.push(String(formatCellForDisplay("master", "CRMList", 1, c, crmRow2[c]) || "").trim());
-            }
-            result.crmListRow2 = {
-              crmFormatRules,
-              crmMappedCols,
-              confirmedLikelihood: String(formatCellForDisplay("master", "CRMList", 1, 107, crmRow2[107]) || "").trim(),
-              confirmedStatus: String(formatCellForDisplay("master", "CRMList", 1, 109, crmRow2[109]) || "").trim(),
-              confirmedOperator: String(formatCellForDisplay("master", "CRMList", 1, 111, crmRow2[111]) || "Or").trim(),
-              pipelineExcludedStatuses: String(formatCellForDisplay("master", "CRMList", 1, 134, crmRow2[134]) || "").trim(),
-            };
+          if (!result.crmListRow2) {
+            fallbackPromises.push(
+              getOrLoadVirtualTabGrid_(supaCtx, "master", "CRMList", null, { valuesOnly: true }).catch(() => null).then((crmListRec) => {
+                const crmRow2 = crmListRec?.values_grid?.[1];
+                if (Array.isArray(crmRow2)) {
+                  const crmFormatRules = [];
+                  for (let c = 0; c <= 12; c++) crmFormatRules.push(String(formatCellForDisplay("master", "CRMList", 1, c, crmRow2[c]) || "").trim());
+                  const crmMappedCols = [];
+                  for (let c = 27; c <= 39; c++) crmMappedCols.push(String(formatCellForDisplay("master", "CRMList", 1, c, crmRow2[c]) || "").trim());
+                  result.crmListRow2 = {
+                    crmFormatRules,
+                    crmMappedCols,
+                    confirmedLikelihood: String(formatCellForDisplay("master", "CRMList", 1, 107, crmRow2[107]) || "").trim(),
+                    confirmedStatus: String(formatCellForDisplay("master", "CRMList", 1, 109, crmRow2[109]) || "").trim(),
+                    confirmedOperator: String(formatCellForDisplay("master", "CRMList", 1, 111, crmRow2[111]) || "Or").trim(),
+                    pipelineExcludedStatuses: String(formatCellForDisplay("master", "CRMList", 1, 134, crmRow2[134]) || "").trim(),
+                  };
+                }
+              })
+            );
           }
-          const dfcRow1 = dfcRec?.values_grid?.[0];
-          if (Array.isArray(dfcRow1)) {
-            result.dataFromCrmRow1 = dfcRow1.map((h) => String(h ?? "").trim()).filter(Boolean);
+          if (!result.dataFromCrmRow1) {
+            fallbackPromises.push(
+              getOrLoadVirtualTabGrid_(supaCtx, "master", "DataFromCRM", null, { valuesOnly: true }).catch(() => null).then((dfcRec) => {
+                const dfcRow1 = dfcRec?.values_grid?.[0];
+                if (Array.isArray(dfcRow1)) result.dataFromCrmRow1 = dfcRow1.map((h) => String(h ?? "").trim()).filter(Boolean);
+              })
+            );
           }
-        })
+          if (fallbackPromises.length > 0) await Promise.all(fallbackPromises);
+        })()
       );
-    } else {
+    } else if (!supaCtx?.gridStorageRetired) {
       // InvAppList: F1 (row 0, col 5) and N4:N20 (rows 3..19, col 13)
       const invCols = ["tab_name", "f1:values_grid->0->5"];
       for (let r = 3; r <= 19; r++) {
@@ -356,6 +420,8 @@ async function readSparseTabsFromSupabase_({ clientName, masterSheetId, clientSh
               return;
             }
           }
+
+          if (clientSupaCtx.gridStorageRetired) return;
 
           let { data, error } = await sb
             .from("master_sheet_grids")

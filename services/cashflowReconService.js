@@ -540,18 +540,18 @@ export async function getCashflowReconData({
           })),
           cleanMasterSheetId
             ? withRetry(() => sheets.spreadsheets.values.batchGet({
-                spreadsheetId: cleanMasterSheetId,
-                ranges: ["PLComp!E89:E596", "PLComp!E30:E49"],
-                valueRenderOption: "FORMATTED_VALUE"
-              })).catch(() => null)
+              spreadsheetId: cleanMasterSheetId,
+              ranges: ["PLComp!E89:E596", "PLComp!E30:E49"],
+              valueRenderOption: "FORMATTED_VALUE"
+            })).catch(() => null)
             : Promise.resolve(null)
         ]);
 
         const activePlCompCategories = plCompRes?.data?.valueRanges
           ? extractActivePlCompCategories(
-              plCompRes.data.valueRanges[0]?.values || [],
-              plCompRes.data.valueRanges[1]?.values || []
-            )
+            plCompRes.data.valueRanges[0]?.values || [],
+            plCompRes.data.valueRanges[1]?.values || []
+          )
           : [];
 
         const vRanges = reconBatchRes.data.valueRanges || [];
@@ -1025,15 +1025,22 @@ async function ensureClientReconSheetUrl_(sheets, cleanClientSheetId, automation
       clientName: clientName || "",
     }).catch(() => null);
     const skipSheetIo = sbCtx?.clientMode === "supabase" && sbCtx?.sheetBridgeMode === "off";
-
-    if (!skipSheetIo) {
-      const res = await withRetry(() => sheets.spreadsheets.values.get({
-        spreadsheetId: cleanClientSheetId,
-        range: "KeyInfo!G1"
-      }));
-      const curVal = res.data?.values?.[0]?.[0];
-      if (curVal && String(curVal).trim().startsWith("http")) return curVal;
+    if (skipSheetIo) {
+      const rawRecon = String(sbCtx?.reconSheetId || "").trim();
+      if (rawRecon && !rawRecon.startsWith("sb-")) {
+        return rawRecon.startsWith("http")
+          ? rawRecon
+          : `https://docs.google.com/spreadsheets/d/${rawRecon}/edit`;
+      }
+      return "";
     }
+
+    const res = await withRetry(() => sheets.spreadsheets.values.get({
+      spreadsheetId: cleanClientSheetId,
+      range: "KeyInfo!G1"
+    }));
+    const curVal = res.data?.values?.[0]?.[0];
+    if (curVal && String(curVal).trim().startsWith("http")) return curVal;
 
     let reconUrl = "";
     if (isSupabaseConfigured() && await isSupabaseControlPlaneActive()) {

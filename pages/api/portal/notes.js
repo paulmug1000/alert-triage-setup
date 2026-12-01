@@ -74,7 +74,10 @@ export default async function handler(req, res) {
       }
     }
     if (!auth.authorized) {
-      return res.status(auth.status || 403).json({ success: false, error: auth.error });
+      return res.status(auth.status || 403).json({
+        success: false,
+        error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
+      });
     }
     const verifiedClientName = auth.clientName || clientName;
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);

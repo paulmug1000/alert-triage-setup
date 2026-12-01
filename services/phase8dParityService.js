@@ -568,7 +568,12 @@ export async function verifyPhase8dAutomatorParity({ clientName = null, onlyActi
       const [ws, jobsBundle, inputsBundle, masterBundle, rawRecs, invCompGrid, dirCompGrid, plCompGrid] = await Promise.all([
         loadRelationalAutomatorWorkspace(ctx, ["Confirmed", "Pipeline", "Outgoings", "ConfCalcs", "PipeCalcs"]),
         preloadClientRelationalJobsBundle(ctx, { source: "db" }),
-        preloadClientRelationalInputsBundle(ctx, { source: "db" }),
+        preloadClientRelationalInputsBundle(ctx, {
+          source: "db",
+          includeOutgoings: true,
+          includeOutgNotes: true,
+          includeNbToFind: true,
+        }),
         preloadClientRelationalMasterBundle(ctx, { source: "db" }),
         loadNativeClientTabRecordsBatch(ctx, ["Confirmed", "Pipeline", "Outgoings"], { source: "db", valuesOnly: false, includeNotes: true }),
         loadPersistedOrEvaluateMasterComparisonTab(ctx, "InvComp"),

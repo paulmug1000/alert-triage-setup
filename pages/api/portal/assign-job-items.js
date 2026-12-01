@@ -94,7 +94,10 @@ export default async function handler(req, res) {
   const sheets = await getSheetsClient();
   const auth = await verifyUserAuthorizedForSheet(sessionUser, unwrapped, clientName, sheets);
   if (!auth.authorized) {
-    return res.status(auth.status || 403).json({ success: false, error: auth.error });
+    return res.status(auth.status || 403).json({
+      success: false,
+      error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
+    });
   }
 
   const verifiedClientName = auth.clientName;

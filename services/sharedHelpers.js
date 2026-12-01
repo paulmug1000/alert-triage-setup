@@ -14,11 +14,11 @@ function hasNonZeroMoney_(val) {
   return !isNaN(n) && Math.abs(n) > 0.001;
 }
 
-export async function getToleranceValues(sheets, masterSheetId) {
+export async function getToleranceValues(sheets, masterSheetId, { clientName = "", clientId = "" } = {}) {
   const cleanId = masterSheetId
     ? String(masterSheetId).replace(/.*\/d\/([a-zA-Z0-9-_]+).*/, "$1")
     : "";
-  const cacheKey = cleanId ? `pulse:tolerance:${cleanId}` : "";
+  const cacheKey = cleanId ? `pulse:tolerance:${cleanId}` : clientName ? `pulse:tolerance:c:${clientName.toLowerCase()}` : "";
   if (cacheKey) {
     const cached = memoryCache.get(cacheKey);
     if (cached) return cached;
@@ -34,8 +34,12 @@ export async function getToleranceValues(sheets, masterSheetId) {
     retainerDurationMode: "Raw date rounding",
   };
   try {
-    const sbCtx = cleanId
-      ? await resolveSupabaseSheetContext({ spreadsheetId: cleanId }).catch(() => null)
+    const sbCtx = (cleanId || clientName || clientId)
+      ? await resolveSupabaseSheetContext({
+          spreadsheetId: cleanId || "",
+          clientName: clientName || "",
+          clientId: clientId || "",
+        }).catch(() => null)
       : null;
     if (sbCtx?.clientId && sbCtx.masterMode === "supabase" && isSupabaseConfigured()) {
       const supabase = getSupabaseAdmin();

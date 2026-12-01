@@ -365,15 +365,24 @@ function buildTrackingEntryFromJobsBundle_(tabName, jobsBundle, layoutRows = [])
         ? [...jobsBundle.bridgeLayoutByTab[tabName].values()]
         : [];
 
+  const parseValidRow_ = (v) => {
+    if (v === null || v === undefined || v === "") return null;
+    const n = Number(v);
+    return Number.isInteger(n) && n >= 2 ? n : null;
+  };
+
   const rowToJobId = new Map();
-  for (const j of allJobs) {
-    if (Number.isInteger(Number(j.sheet_row_num)) && j.id) {
-      rowToJobId.set(Number(j.sheet_row_num), j.id);
+  // Prioritize authoritative Bridge layout_map rows first (Phase 8), then pulse_jobs.sheet_row_num
+  for (const l of tabLayoutRows) {
+    const lRow = parseValidRow_(l.sheet_row_num);
+    if (l.entity_type === "job" && l.entity_id && lRow !== null && !rowToJobId.has(lRow)) {
+      rowToJobId.set(lRow, l.entity_id);
     }
   }
-  for (const l of tabLayoutRows) {
-    if (l.entity_type === "job" && l.entity_id && Number.isInteger(Number(l.sheet_row_num)) && !rowToJobId.has(Number(l.sheet_row_num))) {
-      rowToJobId.set(Number(l.sheet_row_num), l.entity_id);
+  for (const j of allJobs) {
+    const jRow = parseValidRow_(j.sheet_row_num);
+    if (jRow !== null && j.id && !rowToJobId.has(jRow)) {
+      rowToJobId.set(jRow, j.id);
     }
   }
 
@@ -402,9 +411,9 @@ function buildTrackingOutgoings_(inputsBundle, outValuesGrid, outNotesGrid) {
   const originalEntries = [...(inputsBundle?.contractorEntries || [])];
   const originalEntriesByCell = new Map();
   for (const ce of originalEntries) {
-    const r1 = Number(ce.sheet_row_num);
-    const c0 = Number(ce.sheet_col_idx);
-    if (!Number.isInteger(r1) || !Number.isInteger(c0)) continue;
+    const r1 = ce.sheet_row_num !== null && ce.sheet_row_num !== undefined && ce.sheet_row_num !== "" ? Number(ce.sheet_row_num) : NaN;
+    const c0 = ce.sheet_col_idx !== null && ce.sheet_col_idx !== undefined && ce.sheet_col_idx !== "" ? Number(ce.sheet_col_idx) : NaN;
+    if (!Number.isInteger(r1) || r1 < 13 || !Number.isInteger(c0) || c0 < 1) continue;
     const ck = `${r1}:${c0}`;
     if (!originalEntriesByCell.has(ck)) originalEntriesByCell.set(ck, []);
     originalEntriesByCell.get(ck).push(ce);
@@ -466,26 +475,15 @@ export async function loadRelationalAutomatorWorkspace(
   const needOutgoings = reqTabs.some((t) => t === "Outgoings" || t === "OutgNotes");
   const loadTabNames = [...new Set([...reqTabs, "KeyInfo"])];
 
+  const bundleOut = {};
   const supabase = getSupabaseAdmin();
-  const [jobsBundle, inputsBundle, loadedMap, layoutRowsRes, clientMetaRes] = await Promise.all([
-    needJobs ? preloadClientRelationalJobsBundle(ctx, { source: "db" }) : Promise.resolve(null),
-    needOutgoings ? preloadClientRelationalInputsBundle(ctx, { source: "db" }) : Promise.resolve(null),
+  const [loadedMap, clientMetaRes] = await Promise.all([
     loadNativeClientTabRecordsBatch(ctx, loadTabNames, {
       source: "db",
       valuesOnly: false,
       includeNotes: true,
+      bundleOut,
     }),
-    needJobs && supabase
-      ? Promise.resolve(
-        supabase
-          .from("pulse_sheet_bridge_layout_map")
-          .select("*")
-          .eq("client_id", ctx.clientId)
-          .in("tab_name", ["Confirmed", "Pipeline"])
-      )
-        .then((r) => (r?.error ? [] : r.data || []))
-        .catch(() => [])
-      : Promise.resolve([]),
     supabase
       ? Promise.resolve(
         supabase
@@ -498,6 +496,26 @@ export async function loadRelationalAutomatorWorkspace(
         .catch(() => ({}))
       : Promise.resolve({}),
   ]);
+
+  let jobsBundle = bundleOut.jobsBundle || null;
+  let inputsBundle = bundleOut.inputsBundle || null;
+  if (needJobs && !jobsBundle) {
+    jobsBundle = await preloadClientRelationalJobsBundle(ctx, { source: "db" });
+  }
+  if (needOutgoings && !inputsBundle) {
+    inputsBundle = await preloadClientRelationalInputsBundle(ctx, {
+      source: "db",
+      includeOutgoings: true,
+      includeOutgNotes: true,
+      includeNbToFind: true,
+    });
+  }
+  const layoutRowsRes = jobsBundle
+    ? [
+      ...(jobsBundle.bridgeLayoutByTab?.Confirmed instanceof Map ? jobsBundle.bridgeLayoutByTab.Confirmed.values() : []),
+      ...(jobsBundle.bridgeLayoutByTab?.Pipeline instanceof Map ? jobsBundle.bridgeLayoutByTab.Pipeline.values() : []),
+    ]
+    : [];
 
   const rawGids = clientMetaRes?.sheet_bridge_tab_gids || clientMetaRes?.tab_gids || {};
   const sheetGidByTabName = new Map();
@@ -1220,33 +1238,51 @@ async function attachAccountingFksToJobDeltas_(supabase, clientId, invRecs = [],
   }
   if (refSet.size === 0 && extSet.size === 0) return;
 
-  const [accInvsRes, accCostsRes] = await Promise.all([
-    refSet.size > 0
-      ? supabase
-        .from("accounting_invoices")
-        .select("id, invoice_ref")
-        .eq("client_id", clientId)
-        .in("invoice_ref", [...refSet].slice(0, 500))
-      : Promise.resolve({ data: [] }),
-    extSet.size > 0
-      ? supabase
-        .from("accounting_direct_costs")
-        .select("id, external_id")
-        .eq("client_id", clientId)
-        .in("external_id", [...extSet].slice(0, 500))
-      : Promise.resolve({ data: [] }),
-  ]);
-
+  const refArr = [...refSet];
+  const extArr = [...extSet];
   const invByRef = new Map();
-  for (const ai of accInvsRes?.data || []) {
-    const k = normalizeTextKey_(ai.invoice_ref);
-    if (k && !invByRef.has(k)) invByRef.set(k, ai.id);
-  }
   const costByExt = new Map();
-  for (const ac of accCostsRes?.data || []) {
-    const k = normalizeTextKey_(ac.external_id);
-    if (k && !costByExt.has(k)) costByExt.set(k, ac.id);
-  }
+  await Promise.all([
+    (async () => {
+      for (let i = 0; i < refArr.length; i += 200) {
+        const chunk = refArr.slice(i, i + 200);
+        for (let from = 0; ; from += 1000) {
+          const { data } = await supabase
+            .from("accounting_invoices")
+            .select("id, invoice_ref")
+            .eq("client_id", clientId)
+            .eq("record_kind", "invoice")
+            .in("invoice_ref", chunk)
+            .order("id", { ascending: true })
+            .range(from, from + 999);
+          for (const ai of data || []) {
+            const k = normalizeTextKey_(ai.invoice_ref);
+            if (k && !invByRef.has(k)) invByRef.set(k, ai.id);
+          }
+          if (!Array.isArray(data) || data.length < 1000) break;
+        }
+      }
+    })(),
+    (async () => {
+      for (let i = 0; i < extArr.length; i += 200) {
+        const chunk = extArr.slice(i, i + 200);
+        for (let from = 0; ; from += 1000) {
+          const { data } = await supabase
+            .from("accounting_direct_costs")
+            .select("id, external_id")
+            .eq("client_id", clientId)
+            .in("external_id", chunk)
+            .order("id", { ascending: true })
+            .range(from, from + 999);
+          for (const ac of data || []) {
+            const k = normalizeTextKey_(ac.external_id);
+            if (k && !costByExt.has(k)) costByExt.set(k, ac.id);
+          }
+          if (!Array.isArray(data) || data.length < 1000) break;
+        }
+      }
+    })(),
+  ]);
 
   for (const r of invRecs) {
     if (!r.accounting_invoice_id && !r.is_placeholder) {
@@ -1412,20 +1448,22 @@ async function applyRelationalJobsTabDeltasDirectSQL_(supabase, ctx, deltas = []
     try {
       if (delta.layoutDeleteIds.length > 0) {
         for (let i = 0; i < delta.layoutDeleteIds.length; i += 200) {
-          await supabase
+          const { error: delLmErr } = await supabase
             .from("pulse_sheet_bridge_layout_map")
             .delete()
             .eq("client_id", ctx.clientId)
             .in("id", delta.layoutDeleteIds.slice(i, i + 200));
+          if (delLmErr) throw delLmErr;
         }
       }
       if (delta.layoutUpserts.length > 0) {
         for (let i = 0; i < delta.layoutUpserts.length; i += 250) {
-          await supabase
+          const { error: upLmErr } = await supabase
             .from("pulse_sheet_bridge_layout_map")
             .upsert(delta.layoutUpserts.slice(i, i + 250), {
               onConflict: "client_id,tab_name,entity_type,entity_id",
             });
+          if (upLmErr) throw upLmErr;
         }
       }
     } catch (layoutErr) {
@@ -1636,7 +1674,7 @@ export function computeRelationalOutgoingsTabDelta_(
     const newStr = String(v || "");
     const oldStr = origNoteByCell.get(cellKey) || "";
     const noDbEntries = (trackingOutgoings?.originalEntries?.length || 0) === 0;
-    if ((syncNotes && (forceAllNotes || (noDbEntries && newStr !== "") || newStr !== oldStr)) || newStr !== oldStr) {
+    if (syncNotes && (forceAllNotes || (noDbEntries && newStr !== "") || newStr !== oldStr)) {
       const fVal = fGrid?.[r0]?.[c0];
       changedNoteCells.push({
         rowNum,
@@ -1647,18 +1685,20 @@ export function computeRelationalOutgoingsTabDelta_(
       });
     }
   }
-  for (const [cellKey, oldStr] of origNoteByCell.entries()) {
-    if (seenKeys.has(cellKey) || !oldStr) continue;
-    const [rStr, cStr] = cellKey.split(":");
-    const rowNum = parseInt(rStr, 10);
-    const c0 = parseInt(cStr, 10);
-    changedNoteCells.push({
-      rowNum,
-      colIdx: c0,
-      noteStr: "",
-      customFormula: null,
-      outgoingItemId: itemByRowNum.get(rowNum)?.id || null,
-    });
+  if (syncNotes) {
+    for (const [cellKey, oldStr] of origNoteByCell.entries()) {
+      if (seenKeys.has(cellKey) || !oldStr) continue;
+      const [rStr, cStr] = cellKey.split(":");
+      const rowNum = parseInt(rStr, 10);
+      const c0 = parseInt(cStr, 10);
+      changedNoteCells.push({
+        rowNum,
+        colIdx: c0,
+        noteStr: "",
+        customFormula: null,
+        outgoingItemId: itemByRowNum.get(rowNum)?.id || null,
+      });
+    }
   }
 
   const headerRow = Array.isArray(vGrid?.[0]) ? vGrid[0] : trackingOutgoings?.headerRow || [];
@@ -1747,15 +1787,24 @@ async function applyRelationalOutgoingsTabDeltaDirectSQL_(supabase, ctx, outDelt
       if (ext && !r.accounting_direct_cost_id) extIds.add(ext);
     }
     if (extIds.size > 0) {
-      const { data: accRows } = await supabase
-        .from("accounting_direct_costs")
-        .select("id, external_id")
-        .eq("client_id", ctx.clientId)
-        .in("external_id", [...extIds].slice(0, 500));
+      const extArr = [...extIds];
       const fkByExt = new Map();
-      for (const r of accRows || []) {
-        const k = normalizeTextKey_(r.external_id);
-        if (k && !fkByExt.has(k)) fkByExt.set(k, r.id);
+      for (let i = 0; i < extArr.length; i += 200) {
+        const chunk = extArr.slice(i, i + 200);
+        for (let from = 0; ; from += 1000) {
+          const { data: accRows } = await supabase
+            .from("accounting_direct_costs")
+            .select("id, external_id")
+            .eq("client_id", ctx.clientId)
+            .in("external_id", chunk)
+            .order("id", { ascending: true })
+            .range(from, from + 999);
+          for (const r of accRows || []) {
+            const k = normalizeTextKey_(r.external_id);
+            if (k && !fkByExt.has(k)) fkByExt.set(k, r.id);
+          }
+          if (!Array.isArray(accRows) || accRows.length < 1000) break;
+        }
       }
       for (const r of [...cd.inserts, ...cd.updates]) {
         if (!r.accounting_direct_cost_id) {
@@ -1846,6 +1895,7 @@ export async function commitRelationalAutomatorWorkspace(
     sheetsApi = null,
     dryRun = false,
     skipRecompute = false,
+    skipPostCommitReload = false,
     syncOutgNotes = false,
     notesChangedTabs = null,
     allowClearAllNotesTabs = null,
@@ -1989,25 +2039,25 @@ export async function commitRelationalAutomatorWorkspace(
   }
 
   // Refresh tracking baseline in case subsequent steps run against the same workspace instance
-  if (jobsDeltas.length > 0 && dedupTabs.some((t) => t === "Confirmed" || t === "Pipeline")) {
-    const [freshJobsBundle, freshLayoutRes] = await Promise.all([
-      preloadClientRelationalJobsBundle(ctx, { source: "db" }),
-      Promise.resolve(
-        supabase
-          .from("pulse_sheet_bridge_layout_map")
-          .select("*")
-          .eq("client_id", ctx.clientId)
-          .in("tab_name", jobsDeltas.map((d) => d.tabName))
-      )
-        .then((r) => (r?.error ? [] : r.data || []))
-        .catch(() => []),
-    ]);
+  if (!skipPostCommitReload && jobsDeltas.length > 0 && dedupTabs.some((t) => t === "Confirmed" || t === "Pipeline")) {
+    const freshJobsBundle = await preloadClientRelationalJobsBundle(ctx, { source: "db" });
+    const freshLayoutRes = freshJobsBundle
+      ? [
+        ...(freshJobsBundle.bridgeLayoutByTab?.Confirmed instanceof Map ? freshJobsBundle.bridgeLayoutByTab.Confirmed.values() : []),
+        ...(freshJobsBundle.bridgeLayoutByTab?.Pipeline instanceof Map ? freshJobsBundle.bridgeLayoutByTab.Pipeline.values() : []),
+      ]
+      : [];
     for (const d of jobsDeltas) {
       tracking.jobsByTab[d.tabName] = buildTrackingEntryFromJobsBundle_(d.tabName, freshJobsBundle, freshLayoutRes);
     }
   }
-  if (outDelta && outTab) {
-    const freshInputs = await preloadClientRelationalInputsBundle(ctx, { source: "db" });
+  if (!skipPostCommitReload && outDelta && outTab) {
+    const freshInputs = await preloadClientRelationalInputsBundle(ctx, {
+      source: "db",
+      includeOutgoings: true,
+      includeOutgNotes: true,
+      includeNbToFind: true,
+    });
     tracking.outgoings = buildTrackingOutgoings_(freshInputs, outTab.valuesGrid, outTab.notesGrid);
   }
 
@@ -2035,7 +2085,12 @@ export async function applyOutgoingsEditsDirectSQL_(
     throw new Error("Supabase not configured for direct Outgoings SQL write.");
   }
 
-  const inputsBundle = await preloadClientRelationalInputsBundle(ctx, { source: "db" });
+  const inputsBundle = await preloadClientRelationalInputsBundle(ctx, {
+    source: "db",
+    includeOutgoings: true,
+    includeOutgNotes: true,
+    includeNbToFind: true,
+  });
   const tracking = buildTrackingOutgoings_(inputsBundle, nextValues, nextNotes);
   const fakeTab = { valuesGrid: nextValues, formulasGrid: nextFormulas, notesGrid: nextNotes };
   const outDelta = computeRelationalOutgoingsTabDelta_(ctx, fakeTab, tracking, { syncNotes: false });
@@ -2062,12 +2117,16 @@ export async function syncOutgNotesFromOutgoingsDirectSQL_(
 ) {
   if (!ctx?.clientId) return { success: false, error: `Missing Client ID for "${ctx?.clientName}".` };
 
-  const [inputsBundle, loadedOut] = await Promise.all([
-    preloadClientRelationalInputsBundle(ctx, { source: "db" }),
-    outgoingsRec
-      ? Promise.resolve({ Outgoings: outgoingsRec })
-      : loadNativeClientTabRecordsBatch(ctx, ["Outgoings"], { source: "db", valuesOnly: false, includeNotes: true }),
-  ]);
+  const bundleOut = {};
+  const loadedOut = outgoingsRec
+    ? { Outgoings: outgoingsRec }
+    : await loadNativeClientTabRecordsBatch(ctx, ["Outgoings"], { source: "db", valuesOnly: false, includeNotes: true, bundleOut });
+  const inputsBundle = bundleOut.inputsBundle || await preloadClientRelationalInputsBundle(ctx, {
+    source: "db",
+    includeOutgoings: true,
+    includeOutgNotes: true,
+    includeNbToFind: true,
+  });
 
   const outRec = outgoingsRec || loadedOut?.Outgoings;
   if (!outRec?.values_grid?.length) {

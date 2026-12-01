@@ -101,7 +101,10 @@ export default async function handler(req, res) {
   // Universal Fail-Closed Authorization Guard: binds sheetId to tenant identity
   const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
   if (!auth.authorized) {
-    return res.status(auth.status || 403).json({ success: false, error: auth.error });
+    return res.status(auth.status || 403).json({
+      success: false,
+      error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
+    });
   }
   const liveGate = await assertClientPortalLive(sessionUser, auth.clientName || clientName, res);
   if (!liveGate.allowed) return;
@@ -294,32 +297,20 @@ export async function buildPortalKeyDataPayload({
   initialReconSheetId = null,
   _forceInputsReadMode = null,
 }) {
-  // Resolve reconSheetId upfront from cached client registry if available so we can fetch Recon titles in parallel
-  if (!initialReconSheetId) {
-    try {
-      const allClients = await getClients();
-      const found = (allClients || []).find(
-        (c) =>
-          (c.clientSheetId && (extractSheetIdFromUrl(c.clientSheetId) || c.clientSheetId) === clientSheetId) ||
-          (clientName && c.clientName?.toLowerCase().trim() === clientName.toLowerCase().trim())
-      );
-      if (found?.reconSheetId) {
-        initialReconSheetId = extractSheetIdFromUrl(found.reconSheetId) || found.reconSheetId;
-      }
-    } catch (_) { }
-  }
-
-  // Check what sheets exist and resolve relational mode in parallel
-  const [existingSheetTitles, preloadedReconTitles, sbCtx] = await Promise.all([
+  // Resolve relational mode and client sheet titles in parallel; fetch Recon titles only when needed
+  const [existingSheetTitles, sbCtx] = await Promise.all([
     getSheetTitles(sheets, clientSheetId),
-    initialReconSheetId
-      ? getSheetTitles(sheets, initialReconSheetId).catch(() => null)
-      : Promise.resolve(null),
     resolveSupabaseSheetContext({
       spreadsheetId: clientSheetId,
       clientName,
     }).catch(() => null),
   ]);
+  if (!initialReconSheetId && sbCtx?.reconSheetId) {
+    initialReconSheetId = extractSheetIdFromUrl(sbCtx.reconSheetId) || sbCtx.reconSheetId;
+  }
+  const preloadedReconTitles = initialReconSheetId
+    ? await getSheetTitles(sheets, initialReconSheetId).catch(() => null)
+    : null;
 
   const hasConfirmed = existingSheetTitles.has("Confirmed") || existingSheetTitles.has("ConfCalcs");
   const confirmedTitle = existingSheetTitles.has("ConfCalcs") ? "ConfCalcs" : "Confirmed";

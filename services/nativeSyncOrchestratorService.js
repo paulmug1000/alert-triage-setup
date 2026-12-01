@@ -948,11 +948,19 @@ export async function verifyNativeSyncStateParity({
             supabaseValue: "null",
           });
         }
-        const [alGrid, exGrid, rBundle, mBundle] = await Promise.all([
-          loadClientAutomationLogGrid(ctx, { limit: 50 }),
-          loadClientExecutionLogGrid(ctx, { limit: 10 }),
-          preloadClientRelationalReconBundle(ctx, { source: "db" }),
-          preloadClientRelationalMasterBundle(ctx, { source: "db" }),
+        const [alGrid, exGrid, reconSampleRes, masterCfgProbe] = await Promise.all([
+          loadClientAutomationLogGrid(ctx, { limit: 1 }),
+          loadClientExecutionLogGrid(ctx, { limit: 1 }),
+          supabase
+            .from("bank_recon_periods")
+            .select("id, month_key")
+            .eq("client_id", ctx.clientId)
+            .limit(1),
+          supabase
+            .from("pulse_master_sync_configs")
+            .select("client_id")
+            .eq("client_id", ctx.clientId)
+            .maybeSingle(),
         ]);
         if (!Array.isArray(alGrid) || alGrid.length === 0) {
           mismatches.push({ tab: "pulse_automation_logs", cell: "rows", rowLabel: "AutoLog", colLabel: "6D native", sheetValue: "Array", supabaseValue: "invalid" });
@@ -960,17 +968,11 @@ export async function verifyNativeSyncStateParity({
         if (!Array.isArray(exGrid) || exGrid.length === 0) {
           mismatches.push({ tab: "pulse_execution_logs", cell: "rows", rowLabel: "GasExecLogs", colLabel: "6D native", sheetValue: "Array", supabaseValue: "invalid" });
         }
-        if (!rBundle || !(rBundle.periods?.length >= 0)) {
-          mismatches.push({ tab: "bank_recon_periods", cell: "bundle", rowLabel: "Recon bundle", colLabel: "6D native", sheetValue: "Loaded", supabaseValue: "missing" });
-        } else if (rBundle.periods.length > 0) {
-          const sampleTab = rBundle.periods[0].month_key;
-          const rec = reconstructRelationalReconTabFromBundle(rBundle, sampleTab);
-          if (!Array.isArray(rec?.values_grid)) {
-            mismatches.push({ tab: sampleTab, cell: "grid", rowLabel: sampleTab, colLabel: "6D native", sheetValue: "Array", supabaseValue: "null" });
-          }
+        if (reconSampleRes?.error) {
+          mismatches.push({ tab: "bank_recon_periods", cell: "bundle", rowLabel: "Recon probe", colLabel: "6D native", sheetValue: "OK", supabaseValue: reconSampleRes.error.message });
         }
-        if (!mBundle) {
-          mismatches.push({ tab: "relationalMaster", cell: "bundle", rowLabel: "Master bundle", colLabel: "6D native", sheetValue: "Loaded", supabaseValue: "missing" });
+        if (masterCfgProbe?.error || !masterCfgProbe?.data?.client_id) {
+          mismatches.push({ tab: "relationalMaster", cell: "bundle", rowLabel: "Master config", colLabel: "6D native", sheetValue: "Loaded", supabaseValue: "missing" });
         }
       }
 

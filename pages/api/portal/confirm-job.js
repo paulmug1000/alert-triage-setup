@@ -68,7 +68,10 @@ export default async function handler(req, res) {
 
   const parsedPRow = parseInt(pipelineRow, 10);
   if (!clientSheetId || (!jobUuid && (isNaN(parsedPRow) || parsedPRow < 2))) {
-    return res.status(400).json({ success: false, error: "Valid clientSheetId and pipelineRow (>= 2) are required" });
+    return res.status(400).json({
+      success: false,
+      error: sessionUser?.isAdmin ? "Valid clientSheetId and pipelineRow (>= 2) are required" : "Missing required job identifier.",
+    });
   }
 
   let didFlushImmediate = false;
@@ -78,7 +81,10 @@ export default async function handler(req, res) {
     // Universal Fail-Closed Authorization Guard: binds sheetId to tenant identity
     const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
     if (!auth.authorized) {
-      return res.status(auth.status || 403).json({ success: false, error: auth.error });
+      return res.status(auth.status || 403).json({
+        success: false,
+        error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
+      });
     }
     const verifiedClientName = auth.clientName;
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
@@ -110,7 +116,7 @@ export default async function handler(req, res) {
           clientName: directConfRes.clientName || verifiedClientName || clientName || directConfRes.parentClient || "Client",
           category: "JOB",
           action: "JOB_CONFIRMED",
-          summary: `Confirmed job: "${directConfRes.parentJobName || "Job"}" (Pipeline row ${directConfRes.pipelineRow} → Confirmed row ${directConfRes.confirmedRow})`,
+          summary: `Confirmed job: "${directConfRes.parentJobName || "Job"}"${directConfRes.pipelineRow && directConfRes.confirmedRow ? ` (Pipeline row ${directConfRes.pipelineRow} → Confirmed row ${directConfRes.confirmedRow})` : ""}`,
           details: {
             jobName: directConfRes.parentJobName,
             client: directConfRes.parentClient,
@@ -149,7 +155,10 @@ export default async function handler(req, res) {
     ]);
     const pRow = relationalAnchor?.rowNum;
     if (isNaN(pRow) || pRow < 2) {
-      return res.status(400).json({ success: false, error: "Valid clientSheetId and pipelineRow (>= 2) are required" });
+      return res.status(400).json({
+        success: false,
+        error: sessionUser?.isAdmin ? "Valid clientSheetId and pipelineRow (>= 2) are required" : "Missing required job identifier.",
+      });
     }
 
     // 1. Get sheet metadata

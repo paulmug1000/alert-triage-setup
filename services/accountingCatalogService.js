@@ -661,7 +661,7 @@ async function loadAccountingDirectCosts_(sheets, cleanMasterSheetId) {
     sheets.spreadsheets.values.batchGet({
       spreadsheetId: cleanMasterSheetId,
       ranges: [
-        "JnlAppList!CA3:CO1000",
+        "JnlAppList!CA3:CO50000",
         "KeyInfo!B15",
         "KeyInfo!D8",
         "KeyInfo!Q4",

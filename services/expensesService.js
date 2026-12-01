@@ -22,6 +22,7 @@ import { memoryCache, resolvePortalCache, invalidatePmaClientCache } from "./cac
 import { redisClient } from "./redisClient.js";
 import { getClients } from "./workspaces.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
+import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import {
   getClientRelationalInputsLookup,
   preloadClientRelationalInputsBundle,
@@ -97,6 +98,79 @@ export function parseNum(val) {
 }
 
 /**
+ * Fast helper returning the set of reconciled Outgoings column letters ("G", "H", ...)
+ * for a client. Uses relational `bank_recon_periods` + Outgoings Row 0 headers directly
+ * when `reconReadMode === "relational"` to avoid downloading/parsing all Outgoings items.
+ */
+export async function fetchOutgoingsReconciledColLetters(clientName, clientSheetId) {
+  const reconciledColLetters = new Set();
+  if (!clientSheetId) return reconciledColLetters;
+  const cleanClientId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
+  try {
+    const sbCtx = await resolveSupabaseSheetContext({
+      spreadsheetId: cleanClientId,
+      clientName: clientName && clientName !== "Client" ? clientName : "",
+    }).catch(() => null);
+
+    if (sbCtx?.clientId && sbCtx?.inputsMode === "relational" && sbCtx?.reconReadMode === "relational" && isSupabaseConfigured()) {
+      const sb = getSupabaseAdmin();
+      const [reconRes, outBpRes] = await Promise.all([
+        sb
+          .from("bank_recon_periods")
+          .select("month_key, is_complete, raw_cr2")
+          .eq("client_id", sbCtx.clientId),
+        sb
+          .from("pulse_client_tab_blueprints")
+          .select("headerRow:base_values_grid->0")
+          .eq("client_id", sbCtx.clientId)
+          .eq("tab_name", "Outgoings")
+          .maybeSingle(),
+      ]);
+      const headerRow = Array.isArray(outBpRes?.data?.headerRow) ? outBpRes.data.headerRow : [];
+      if (!reconRes?.error && Array.isArray(reconRes?.data) && !outBpRes?.error && headerRow.length > 0) {
+        const reconMap = Object.create(null);
+        for (const r of reconRes.data) {
+          const tab = String(r.month_key || "").trim();
+          if (!/^\d{4}$/.test(tab)) continue;
+          const isRecon = Boolean(
+            r.is_complete === true || String(r.raw_cr2 || "").trim().toUpperCase() === "TRUE"
+          );
+          reconMap[tab] = isRecon;
+          const yy = parseInt(tab.slice(0, 2), 10);
+          const mm = tab.slice(2, 4);
+          reconMap[`${yy < 50 ? 2000 + yy : 1900 + yy}-${mm}`] = isRecon;
+        }
+        for (const startCol of [6, 21, 36]) {
+          for (let j = 0; j < 12; j++) {
+            const colIdx = startCol + j;
+            const parsed = parseMonthYearHeader(String(headerRow[colIdx] || "").trim());
+            if (!parsed) continue;
+            const tabName = `${String(parsed.year).slice(-2)}${String(parsed.monthIdx + 1).padStart(2, "0")}`;
+            const isoMonth = `${parsed.year}-${String(parsed.monthIdx + 1).padStart(2, "0")}`;
+            if (reconMap[tabName] || reconMap[isoMonth]) {
+              reconciledColLetters.add(colIdxToLetter(colIdx).toUpperCase().trim());
+            }
+          }
+        }
+        return reconciledColLetters;
+      }
+    }
+  } catch (err) {
+    console.warn("Fast relational Outgoings reconciled columns lookup fallback:", err?.message);
+  }
+
+  const currentExpenses = await fetchExpensesData(clientName, cleanClientId, false).catch(() => null);
+  (currentExpenses?.fyConfigs || []).forEach((fy) => {
+    (fy.monthCols || []).forEach((m) => {
+      if (m.isReconciled && m.colLetter) {
+        reconciledColLetters.add(String(m.colLetter).toUpperCase().trim());
+      }
+    });
+  });
+  return reconciledColLetters;
+}
+
+/**
  * Fetch and parse expenses data from Client Sheet Outgoings tab
  */
 export async function fetchExpensesData(clientName, clientSheetId, bypassCache = false, options = {}) {
@@ -120,8 +194,11 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
       : Boolean(sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational" && sbCtx?.clientId);
 
     // Resolve client reconSheetId to inspect CR2 reconciliation status per month in parallel with Outgoings read
-    let reconSheetId = sbCtx?.reconSheetId || null;
-    if (!reconSheetId) {
+    const useRelRecon = Boolean(
+      sbCtx?.clientId && sbCtx?.reconReadMode === "relational" && isSupabaseConfigured()
+    );
+    let reconSheetId = useRelRecon ? null : (sbCtx?.reconSheetId || null);
+    if (!reconSheetId && !useRelRecon) {
       try {
         const clients = await getClients();
         const match = (clients || []).find(
@@ -139,6 +216,33 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
 
     const fetchReconMap = async () => {
       const map = {};
+      if (useRelRecon && sbCtx?.clientId) {
+        try {
+          const sb = getSupabaseAdmin();
+          const { data: reconRows, error: reconErr } = await sb
+            .from("bank_recon_periods")
+            .select("month_key, is_complete, raw_cr2")
+            .eq("client_id", sbCtx.clientId);
+          if (!reconErr && Array.isArray(reconRows)) {
+            for (const row of reconRows) {
+              const tab = String(row.month_key || "").trim();
+              if (!/^\d{4}$/.test(tab)) continue;
+              const isRecon = Boolean(
+                row.is_complete === true ||
+                String(row.raw_cr2 || "").trim().toUpperCase() === "TRUE"
+              );
+              map[tab] = isRecon;
+              const yy = parseInt(tab.slice(0, 2), 10);
+              const mm = tab.slice(2, 4);
+              const fullYear = yy < 50 ? 2000 + yy : 1900 + yy;
+              map[`${fullYear}-${mm}`] = isRecon;
+            }
+            return map;
+          }
+        } catch (e) {
+          console.warn("Failed to fetch relational CR2 reconciliation status:", e?.message);
+        }
+      }
       if (!reconSheetId) return map;
       try {
         const reconTitleSet = await getSheetTitles(sheets, reconSheetId);
@@ -218,182 +322,182 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
       relLookup = fetchedLookup;
     }
 
-      // Define the 3 Financial Year configurations
-      const fyConfigs = [
-        {
-          index: 0,
-          id: "fy1",
-          startCol: 6,  // Col G
-          count: 12,    // G to R
-          totalCol: 19, // Col T
-          totalColLetter: "T",
-          label: String(row1[19] || "").trim() || "FY1",
-        },
-        {
-          index: 1,
-          id: "fy2",
-          startCol: 21, // Col V
-          count: 12,    // V to AG
-          totalCol: 34, // Col AI
-          totalColLetter: "AI",
-          label: String(row1[34] || "").trim() || "FY2",
-        },
-        {
-          index: 2,
-          id: "fy3",
-          startCol: 36, // Col AK
-          count: 12,    // AK to AV
-          totalCol: 49, // Col AX
-          totalColLetter: "AX",
-          label: String(row1[49] || "").trim() || "FY3",
-        },
-      ];
+    // Define the 3 Financial Year configurations
+    const fyConfigs = [
+      {
+        index: 0,
+        id: "fy1",
+        startCol: 6,  // Col G
+        count: 12,    // G to R
+        totalCol: 19, // Col T
+        totalColLetter: "T",
+        label: String(row1[19] || "").trim() || "FY1",
+      },
+      {
+        index: 1,
+        id: "fy2",
+        startCol: 21, // Col V
+        count: 12,    // V to AG
+        totalCol: 34, // Col AI
+        totalColLetter: "AI",
+        label: String(row1[34] || "").trim() || "FY2",
+      },
+      {
+        index: 2,
+        id: "fy3",
+        startCol: 36, // Col AK
+        count: 12,    // AK to AV
+        totalCol: 49, // Col AX
+        totalColLetter: "AX",
+        label: String(row1[49] || "").trim() || "FY3",
+      },
+    ];
 
-      // Resolve month columns for each FY
-      const now = new Date();
-      let defaultFyIndex = 0;
+    // Resolve month columns for each FY
+    const now = new Date();
+    let defaultFyIndex = 0;
 
-      fyConfigs.forEach((fy, fIdx) => {
-        const monthCols = [];
-        for (let j = 0; j < fy.count; j++) {
-          const colIdx = fy.startCol + j;
-          const rawHdr = String(row1[colIdx] || "").trim();
-          const colLetter = colIdxToLetter(colIdx);
-          const parsed = parseMonthYearHeader(rawHdr);
+    fyConfigs.forEach((fy, fIdx) => {
+      const monthCols = [];
+      for (let j = 0; j < fy.count; j++) {
+        const colIdx = fy.startCol + j;
+        const rawHdr = String(row1[colIdx] || "").trim();
+        const colLetter = colIdxToLetter(colIdx);
+        const parsed = parseMonthYearHeader(rawHdr);
 
-          let isReconciled = false;
-          let tabName = null;
-          let isoMonth = null;
-          if (parsed) {
-            tabName = `${String(parsed.year).slice(-2)}${String(parsed.monthIdx + 1).padStart(2, "0")}`;
-            isoMonth = `${parsed.year}-${String(parsed.monthIdx + 1).padStart(2, "0")}`;
-            isReconciled = Boolean(reconStatusMap[tabName] || reconStatusMap[isoMonth]);
-          }
-
-          monthCols.push({
-            colIdx,
-            colLetter,
-            label: rawHdr || `M${j + 1}`,
-            isReconciled,
-            tabName,
-            isoMonth,
-          });
-
-          // Check if current date falls in this FY
-          if (parsed) {
-            const mDate = new Date(parsed.year, parsed.monthIdx, 1);
-            const mEnd = new Date(parsed.year, parsed.monthIdx + 1, 0, 23, 59, 59);
-            if (now >= mDate && now <= mEnd) {
-              defaultFyIndex = fIdx;
-            }
-          }
-        }
-        fy.monthCols = monthCols;
-      });
-
-      // Parse Expense Rows (Rows 126 to 226, i.e. indices 0 to 100 in rowData; 225 & 226 are non-editable system rows)
-      const expenses = [];
-      let firstEmptyRow = null;
-
-      for (let i = 0; i < 101; i++) {
-        const sheetRow = 126 + i;
-        const rValues = rowData[i]?.values || [];
-        const category = String(rValues[0]?.formattedValue || "").trim();
-        const vat = String(rValues[1]?.formattedValue || "").trim() || "No";
-        const deliveryPct = String(rValues[4]?.formattedValue || "").trim() || "0%";
-        const isHidden = category.toLowerCase() === "hide";
-        const isSystemRow =
-          sheetRow === 225 ||
-          sheetRow === 226 ||
-          /^recharged expenses\s*\((forecast|recovery)\)$/i.test(category) ||
-          category.toLowerCase() === "recharged expenses recovery";
-        const isPopulated = category !== "" && !isHidden;
-
-        if (category === "" && !isSystemRow && sheetRow <= 224 && firstEmptyRow === null) {
-          firstEmptyRow = sheetRow;
+        let isReconciled = false;
+        let tabName = null;
+        let isoMonth = null;
+        if (parsed) {
+          tabName = `${String(parsed.year).slice(-2)}${String(parsed.monthIdx + 1).padStart(2, "0")}`;
+          isoMonth = `${parsed.year}-${String(parsed.monthIdx + 1).padStart(2, "0")}`;
+          isReconciled = Boolean(reconStatusMap[tabName] || reconStatusMap[isoMonth]);
         }
 
-        // Determine delivery vs non-delivery based on column E %
-        const numDelPct = parseNum(deliveryPct);
-        const isDelivery = numDelPct > 0 || deliveryPct.toLowerCase() === "100%";
-
-        // Monthly data across all 3 FYs
-        const fyData = {};
-        fyConfigs.forEach((fy) => {
-          const months = fy.monthCols.map((m) => {
-            const cell = rValues[m.colIdx];
-            return {
-              colLetter: m.colLetter,
-              monthLabel: m.label,
-              isoMonth: m.isoMonth || null,
-              isReconciled: Boolean(m.isReconciled),
-              value: cell?.formattedValue || "£0",
-              note: cell?.note || "",
-            };
-          });
-          const total = rValues[fy.totalCol]?.formattedValue || "£0";
-          fyData[fy.id] = { months, total };
+        monthCols.push({
+          colIdx,
+          colLetter,
+          label: rawHdr || `M${j + 1}`,
+          isReconciled,
+          tabName,
+          isoMonth,
         });
 
-        const relOut = relLookup?.outgoingsByRow?.get(sheetRow) || null;
-        expenses.push({
-          sheetRow,
-          outgoingItemUuid: relOut?.id || null,
-          index: i,
-          category,
-          vat: vat.toLowerCase() === "yes" ? "Yes" : "No",
-          deliveryPct: deliveryPct || "0%",
-          isDelivery,
-          isPopulated,
-          isSystemRow,
-          fyData,
-        });
+        // Check if current date falls in this FY
+        if (parsed) {
+          const mDate = new Date(parsed.year, parsed.monthIdx, 1);
+          const mEnd = new Date(parsed.year, parsed.monthIdx + 1, 0, 23, 59, 59);
+          if (now >= mDate && now <= mEnd) {
+            defaultFyIndex = fIdx;
+          }
+        }
+      }
+      fy.monthCols = monthCols;
+    });
+
+    // Parse Expense Rows (Rows 126 to 226, i.e. indices 0 to 100 in rowData; 225 & 226 are non-editable system rows)
+    const expenses = [];
+    let firstEmptyRow = null;
+
+    for (let i = 0; i < 101; i++) {
+      const sheetRow = 126 + i;
+      const rValues = rowData[i]?.values || [];
+      const category = String(rValues[0]?.formattedValue || "").trim();
+      const vat = String(rValues[1]?.formattedValue || "").trim() || "No";
+      const deliveryPct = String(rValues[4]?.formattedValue || "").trim() || "0%";
+      const isHidden = category.toLowerCase() === "hide";
+      const isSystemRow =
+        sheetRow === 225 ||
+        sheetRow === 226 ||
+        /^recharged expenses\s*\((forecast|recovery)\)$/i.test(category) ||
+        category.toLowerCase() === "recharged expenses recovery";
+      const isPopulated = category !== "" && !isHidden;
+
+      if (category === "" && !isSystemRow && sheetRow <= 224 && firstEmptyRow === null) {
+        firstEmptyRow = sheetRow;
       }
 
-      // Parse Totals Rows (Row 227 and Row 228)
-      // Row 227 is at index (227 - 126) = 101
-      // Row 228 is at index (228 - 126) = 102
-      const row227Values = rowData[101]?.values || [];
-      const row228Values = rowData[102]?.values || [];
+      // Determine delivery vs non-delivery based on column E %
+      const numDelPct = parseNum(deliveryPct);
+      const isDelivery = numDelPct > 0 || deliveryPct.toLowerCase() === "100%";
 
-      const totals = {};
+      // Monthly data across all 3 FYs
+      const fyData = {};
       fyConfigs.forEach((fy) => {
-        const deliveryMonths = fy.monthCols.map((m) => row227Values[m.colIdx]?.formattedValue || "£0");
-        const deliveryTotal = row227Values[fy.totalCol]?.formattedValue || "£0";
-
-        const nonDeliveryMonths = fy.monthCols.map((m) => row228Values[m.colIdx]?.formattedValue || "£0");
-        const nonDeliveryTotal = row228Values[fy.totalCol]?.formattedValue || "£0";
-
-        totals[fy.id] = {
-          delivery: {
-            label: String(row227Values[0]?.formattedValue || "Total other expenses - delivery").trim(),
-            months: deliveryMonths,
-            total: deliveryTotal,
-          },
-          nonDelivery: {
-            label: String(row228Values[0]?.formattedValue || "Total other expenses - non-del").trim(),
-            months: nonDeliveryMonths,
-            total: nonDeliveryTotal,
-          },
-        };
+        const months = fy.monthCols.map((m) => {
+          const cell = rValues[m.colIdx];
+          return {
+            colLetter: m.colLetter,
+            monthLabel: m.label,
+            isoMonth: m.isoMonth || null,
+            isReconciled: Boolean(m.isReconciled),
+            value: cell?.formattedValue || "£0",
+            note: cell?.note || "",
+          };
+        });
+        const total = rValues[fy.totalCol]?.formattedValue || "£0";
+        fyData[fy.id] = { months, total };
       });
 
-      const result = {
-        success: true,
-        clientName,
-        clientSheetId,
-        reconSheetId: reconSheetId || null,
-        reconStatusMap,
-        defaultFyIndex,
-        fyConfigs,
-        expenses,
-        totals,
-        firstAvailableRow: firstEmptyRow || null,
-        inputsReadMode: usedRelReads ? "relational" : "grid",
-        lastUpdated: new Date().toISOString(),
-      };
+      const relOut = relLookup?.outgoingsByRow?.get(sheetRow) || null;
+      expenses.push({
+        sheetRow,
+        outgoingItemUuid: relOut?.id || null,
+        index: i,
+        category,
+        vat: vat.toLowerCase() === "yes" ? "Yes" : "No",
+        deliveryPct: deliveryPct || "0%",
+        isDelivery,
+        isPopulated,
+        isSystemRow,
+        fyData,
+      });
+    }
 
-      return result;
+    // Parse Totals Rows (Row 227 and Row 228)
+    // Row 227 is at index (227 - 126) = 101
+    // Row 228 is at index (228 - 126) = 102
+    const row227Values = rowData[101]?.values || [];
+    const row228Values = rowData[102]?.values || [];
+
+    const totals = {};
+    fyConfigs.forEach((fy) => {
+      const deliveryMonths = fy.monthCols.map((m) => row227Values[m.colIdx]?.formattedValue || "£0");
+      const deliveryTotal = row227Values[fy.totalCol]?.formattedValue || "£0";
+
+      const nonDeliveryMonths = fy.monthCols.map((m) => row228Values[m.colIdx]?.formattedValue || "£0");
+      const nonDeliveryTotal = row228Values[fy.totalCol]?.formattedValue || "£0";
+
+      totals[fy.id] = {
+        delivery: {
+          label: String(row227Values[0]?.formattedValue || "Total other expenses - delivery").trim(),
+          months: deliveryMonths,
+          total: deliveryTotal,
+        },
+        nonDelivery: {
+          label: String(row228Values[0]?.formattedValue || "Total other expenses - non-del").trim(),
+          months: nonDeliveryMonths,
+          total: nonDeliveryTotal,
+        },
+      };
+    });
+
+    const result = {
+      success: true,
+      clientName,
+      clientSheetId,
+      reconSheetId: reconSheetId || null,
+      reconStatusMap,
+      defaultFyIndex,
+      fyConfigs,
+      expenses,
+      totals,
+      firstAvailableRow: firstEmptyRow || null,
+      inputsReadMode: usedRelReads ? "relational" : "grid",
+      lastUpdated: new Date().toISOString(),
+    };
+
+    return result;
   };
 
   if (forceMode) {

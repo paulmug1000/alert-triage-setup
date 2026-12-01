@@ -10,7 +10,7 @@ import {
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { handleUpdateOutgoingNote, parseOutgoingsNoteParts_ } from "../../../services/workspaces.js";
 import { getOutgoingsCellDirect } from "../../../services/relationalWorkspaceService.js";
-import { fetchExpensesData } from "../../../services/expensesService.js";
+import { fetchOutgoingsReconciledColLetters } from "../../../services/expensesService.js";
 import { logPulseActivity } from "../../../services/pulseLogger.js";
 import { assertTrustedOrigin, isPlaceholderExpense, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
@@ -75,7 +75,10 @@ export default async function handler(req, res) {
     const sheets = await getSheetsClient();
     const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
     if (!auth.authorized) {
-      return res.status(auth.status || 403).json({ success: false, error: auth.error });
+      return res.status(auth.status || 403).json({
+        success: false,
+        error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
+      });
     }
     verifiedClientName = auth.clientName;
 
@@ -101,7 +104,10 @@ export default async function handler(req, res) {
     const cleanColLetter = resolvedColLetter;
 
     if (isNaN(parsedRow) || parsedRow < 13 || parsedRow > 110 || !/^[E-Z]$|^A[A-Z]$/.test(cleanColLetter)) {
-      return res.status(400).json({ success: false, error: "Invalid contractor row or column" });
+      return res.status(400).json({
+        success: false,
+        error: sessionUser?.isAdmin ? "Invalid contractor row or column" : "Invalid contractor entry.",
+      });
     }
     const colIdx0 = colLetterToIdx0_(cleanColLetter);
     const isMonthlyCol =
@@ -109,20 +115,15 @@ export default async function handler(req, res) {
       (colIdx0 >= 21 && colIdx0 <= 32) ||
       (colIdx0 >= 36 && colIdx0 <= 47);
     if (!isMonthlyCol) {
-      return res.status(400).json({ success: false, error: "Invalid monthly column" });
+      return res.status(400).json({
+        success: false,
+        error: sessionUser?.isAdmin ? "Invalid monthly column" : "Invalid month selection.",
+      });
     }
 
     if (!sessionUser.isAdmin) {
-      const currentExpenses = await fetchExpensesData(verifiedClientName, cleanSheetId, false).catch(() => null);
-      let isReconciledMonth = false;
-      (currentExpenses?.fyConfigs || []).forEach((fy) => {
-        (fy.monthCols || []).forEach((m) => {
-          if (m.isReconciled && String(m.colLetter || "").toUpperCase().trim() === cleanColLetter) {
-            isReconciledMonth = true;
-          }
-        });
-      });
-      if (isReconciledMonth) {
+      const reconciledCols = await fetchOutgoingsReconciledColLetters(verifiedClientName, cleanSheetId);
+      if (reconciledCols.has(cleanColLetter)) {
         return res.status(403).json({
           success: false,
           error: "Forbidden: Cannot modify contractor expenses in a reconciled month.",

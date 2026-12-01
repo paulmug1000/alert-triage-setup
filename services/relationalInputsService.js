@@ -3403,13 +3403,18 @@ function buildInputsRelLookupFromArrays_({
   const entriesByAppId = new Map();
   const entriesByUuid = new Map();
   const sortedEntries = [...(contractorEntries || [])].sort((a, b) =>
-    (Number(a.sheet_row_num) - Number(b.sheet_row_num)) ||
-    (Number(a.sheet_col_idx) - Number(b.sheet_col_idx)) ||
-    (Number(a.block_order) - Number(b.block_order)) ||
+    (Number(a.sheet_row_num || 0) - Number(b.sheet_row_num || 0)) ||
+    (Number(a.sheet_col_idx || 0) - Number(b.sheet_col_idx || 0)) ||
+    (Number(a.block_order || 0) - Number(b.block_order || 0)) ||
     String(a.id || "").localeCompare(String(b.id || ""))
   );
   for (const ce of sortedEntries) {
-    entriesByRowColOrder.set(`${ce.sheet_row_num}:${ce.sheet_col_idx}:${ce.block_order}`, ce);
+    if (ce.sheet_row_num !== null && ce.sheet_row_num !== undefined && ce.sheet_col_idx !== null && ce.sheet_col_idx !== undefined) {
+      entriesByRowColOrder.set(`${ce.sheet_row_num}:${ce.sheet_col_idx}:${ce.block_order}`, ce);
+    }
+    if (ce.outgoing_item_id && ce.period_ym) {
+      entriesByRowColOrder.set(`sem:${ce.outgoing_item_id}:${ce.period_ym}:${ce.block_order ?? 0}`, ce);
+    }
     const ak = normalizeTextKey_(ce.external_app_id);
     if (ak && !ce.is_placeholder && !entriesByAppId.has(ak)) entriesByAppId.set(ak, ce);
     if (ce.id) entriesByUuid.set(ce.id, ce);

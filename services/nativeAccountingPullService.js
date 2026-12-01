@@ -3450,8 +3450,9 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
   clientKeyInfoGrid = loadedKeyInfo || [];
 
   const confirmedJobs = jobsBundle?.jobsByTab?.Confirmed || [];
-  const invoicesByJobRowSlot = jobsBundle?.relLookup?.invoicesByJobRowSlot || new Map();
-  const expensesByJobRowSlot = jobsBundle?.relLookup?.expensesByJobRowSlot || new Map();
+  const retainerPeriodsByJobId = jobsBundle?.retainerPeriodsByJobId || new Map();
+  const seriesById = jobsBundle?.relLookup?.seriesById || new Map();
+  const bridgeLayoutConf = jobsBundle?.bridgeLayoutByTab?.Confirmed || new Map();
   const invoicesByJobId = jobsBundle?.invoicesByJobId || new Map();
   const expensesByJobId = jobsBundle?.expensesByJobId || new Map();
 
@@ -3470,19 +3471,109 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
 
   for (const job of confirmedJobs) {
     const rawScalars = job.raw_scalars && typeof job.raw_scalars === "object" ? job.raw_scalars : {};
-    const extraFields = job.extra_fields && typeof job.extra_fields === "object" ? job.extra_fields : {};
-    const jobInvs = invoicesByJobId.get(job.id) || [];
-    const jobExps = expensesByJobId.get(job.id) || [];
+    const rawExtraFields = job.extra_fields && typeof job.extra_fields === "object" ? job.extra_fields : {};
+    const extraFields = { ...rawExtraFields };
+    const jobInvs = [...(invoicesByJobId.get(job.id) || [])].sort(
+      (a, b) => (a.is_placeholder ? 1 : 0) - (b.is_placeholder ? 1 : 0) || (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0)
+    );
+    const jobExps = [...(expensesByJobId.get(job.id) || [])].sort(
+      (a, b) => (a.is_placeholder ? 1 : 0) - (b.is_placeholder ? 1 : 0) || (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0)
+    );
+    const jobPeriods = [...(retainerPeriodsByJobId.get(job.id) || [])].sort(
+      (a, b) => (Number(a.period_index) || 0) - (Number(b.period_index) || 0)
+    );
 
-    let maxOff = Math.max(0, Number(job.sheet_child_row_count) || 0);
-    for (const inv of jobInvs) {
-      const off = Number(inv.row_offset) || 0;
-      if (off > maxOff) maxOff = off;
+    const periodIdxById = new Map(jobPeriods.map((p) => [p.id, Number(p.period_index)]));
+    const periodBaseOffByIdx = new Map();
+    if (jobPeriods.length > 0) {
+      const invC = new Map();
+      for (const inv of jobInvs) {
+        const pIdx = inv.retainer_period_id ? periodIdxById.get(inv.retainer_period_id) : undefined;
+        if (Number.isInteger(pIdx)) invC.set(pIdx, (invC.get(pIdx) || 0) + 1);
+      }
+      const expC = new Map();
+      for (const exp of jobExps) {
+        const pIdx = exp.retainer_period_id ? periodIdxById.get(exp.retainer_period_id) : undefined;
+        if (Number.isInteger(pIdx)) expC.set(pIdx, (expC.get(pIdx) || 0) + 1);
+      }
+      let nextPOff = 1;
+      for (const p of jobPeriods) {
+        const pIdx = Number(p.period_index);
+        if (!Number.isInteger(pIdx)) continue;
+        const span = Math.max(1, Math.ceil(Math.max(invC.get(pIdx) || 0, expC.get(pIdx) || 0) / 3));
+        const bOff = Math.max(nextPOff, pIdx + 1);
+        periodBaseOffByIdx.set(pIdx, bOff);
+        nextPOff = bOff + span;
+      }
+      for (const p of jobPeriods) {
+        const pIdx = Number(p.period_index);
+        const off = periodBaseOffByIdx.has(pIdx) ? periodBaseOffByIdx.get(pIdx) : pIdx + 1;
+        for (const [cStr, val] of Object.entries(p.metadata?.childCols || {})) {
+          const ek = `${off}:${cStr}`;
+          if (!Object.prototype.hasOwnProperty.call(extraFields, ek)) extraFields[ek] = val;
+        }
+      }
     }
-    for (const exp of jobExps) {
-      const off = Number(exp.row_offset) || 0;
-      if (off > maxOff) maxOff = off;
-    }
+
+    const sRec = seriesById.get(job.retainer_series_id);
+    const isFixedRet =
+      jobPeriods.length > 0 &&
+      (String(job.job_type || "").trim().toLowerCase() === "retainer" ||
+        String(sRec?.series_type || "").toLowerCase() === "fixed_schedule") &&
+      String(job.uneven_split || "").trim() === "";
+
+    const placeUncapped_ = (items, eType) => {
+      const occ = new Set();
+      const periodCnt = new Map();
+      let rPtr = 0;
+      let sPtr = 0;
+      const byRowSlot = new Map();
+      const byOff = new Map();
+      for (const item of items) {
+        const pin = bridgeLayoutConf.get(`${eType}:${item.id}`);
+        const rawOff = pin?.row_offset ?? item.row_offset;
+        const rawSlot = pin?.slot_index ?? item.slot_index;
+        let off = rawOff !== null && rawOff !== undefined && rawOff !== "" && Number.isInteger(Number(rawOff)) && Number(rawOff) >= 0 ? Number(rawOff) : null;
+        let slot = rawSlot !== null && rawSlot !== undefined && rawSlot !== "" && Number.isInteger(Number(rawSlot)) && Number(rawSlot) >= 0 ? Number(rawSlot) : null;
+        const pIdx = item.retainer_period_id ? periodIdxById.get(item.retainer_period_id) : undefined;
+        if (isFixedRet && Number.isInteger(pIdx) && periodBaseOffByIdx.has(pIdx) && !(pin && slot !== null && slot < 3)) {
+          let cnt = periodCnt.get(pIdx) || 0;
+          const bOff = periodBaseOffByIdx.get(pIdx);
+          while (occ.has(`${bOff + Math.floor(cnt / 3)}:${cnt % 3}`)) cnt++;
+          off = bOff + Math.floor(cnt / 3);
+          slot = cnt % 3;
+          periodCnt.set(pIdx, cnt + 1);
+        } else if (off === null || slot === null || slot >= 3 || occ.has(`${off}:${slot}`)) {
+          let rProbe = off !== null ? off : rPtr;
+          let sProbe = off !== null ? 0 : sPtr;
+          while (occ.has(`${rProbe}:${sProbe}`)) {
+            sProbe++;
+            if (sProbe >= 3) {
+              sProbe = 0;
+              rProbe++;
+            }
+          }
+          off = rProbe;
+          slot = sProbe;
+          if (rawOff === null || rawOff === undefined) {
+            rPtr = rProbe;
+            sPtr = sProbe;
+          }
+        }
+        occ.add(`${off}:${slot}`);
+        byRowSlot.set(`${off}:${slot}`, item);
+        if (!byOff.has(off)) byOff.set(off, []);
+        byOff.get(off).push({ item, slot });
+      }
+      return { byRowSlot, byOff };
+    };
+
+    const placedInvs = placeUncapped_(jobInvs, "job_invoice");
+    const placedExps = placeUncapped_(jobExps, "job_expense");
+
+    let maxOff = Math.max(0, Number(job.sheet_child_row_count) || 0, ...periodBaseOffByIdx.values());
+    for (const o of placedInvs.byOff.keys()) if (o > maxOff) maxOff = o;
+    for (const o of placedExps.byOff.keys()) if (o > maxOff) maxOff = o;
     for (const k of Object.keys(extraFields)) {
       const m = k.match(/^(\d+):(\d+)$/);
       if (m) {
@@ -3523,18 +3614,18 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
           : extraFields[`${off}:38`]
       );
 
-      const inv0 = invoicesByJobRowSlot.get(`${job.id}:${off}:0`);
+      const inv0 = placedInvs.byRowSlot.get(`${off}:0`);
       const AP = revToNumOrZero_(inv0 ? (inv0.raw_cells?.[0] ?? inv0.amount) : 0);
       const AU = revToNumOrZero_(inv0 ? (inv0.raw_cells?.[5] ?? inv0.of_which_recharged) : 0);
 
-      const exp0 = expensesByJobRowSlot.get(`${job.id}:${off}:0`);
-      const exp1 = expensesByJobRowSlot.get(`${job.id}:${off}:1`);
-      const exp2 = expensesByJobRowSlot.get(`${job.id}:${off}:2`);
+      const exp0 = placedExps.byRowSlot.get(`${off}:0`);
+      const exp1 = placedExps.byRowSlot.get(`${off}:1`);
+      const exp2 = placedExps.byRowSlot.get(`${off}:2`);
       const BY = revToNumOrZero_(exp0 ? (exp0.raw_cells?.[0] ?? exp0.amount) : 0);
       const CF = revToNumOrZero_(exp1 ? (exp1.raw_cells?.[0] ?? exp1.amount) : 0);
       const CM = revToNumOrZero_(exp2 ? (exp2.raw_cells?.[0] ?? exp2.amount) : 0);
 
-      // Recharged expenses extraction (verbatim eomTools Step 2b)
+      // Recharged expenses extraction (verbatim eomTools Step 2b, uncapped slots)
       const cStr = String(A ?? "").trim();
       const jStr = String(B ?? "").trim();
       if (cStr) curRechClient = cStr;
@@ -3542,8 +3633,7 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
       else if (cStr && !jStr) curRechJob = "";
 
       if (curRechClient) {
-        for (let sIdx = 0; sIdx < 3; sIdx++) {
-          const invSlot = invoicesByJobRowSlot.get(`${job.id}:${off}:${sIdx}`);
+        for (const { item: invSlot, slot: sIdx } of placedInvs.byOff.get(off) || []) {
           if (!invSlot) continue;
           const rechAmt = revToNumOrZero_(invSlot.raw_cells?.[5] ?? invSlot.of_which_recharged);
           if (rechAmt <= 0) continue;
@@ -3569,7 +3659,7 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
           if (!dateMatches) continue;
 
           rechargedExpenseItems.push({
-            id: `pulse-rech-${job.sheet_row_num}-${off}-${sIdx}`,
+            id: `pulse-rech-${invSlot.id || `${job.id}-${off}-${sIdx}`}`,
             clientName: curRechClient,
             jobName: curRechJob ? `${curRechJob} (recharged expenses)` : "Recharged expenses",
             type: "Recharged expenses",

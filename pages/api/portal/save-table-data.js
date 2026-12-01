@@ -8,7 +8,7 @@ import { logPulseActivity } from "../../../services/pulseLogger.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
 import { unwrapSheetId } from "../../../services/sheetTokenService.js";
-import { fetchExpensesData } from "../../../services/expensesService.js";
+import { fetchOutgoingsReconciledColLetters } from "../../../services/expensesService.js";
 import { saveTableDataDirect } from "../../../services/relationalWorkspaceService.js";
 
 function colIdxToLetter_(idx) {
@@ -84,7 +84,10 @@ export default async function handler(req, res) {
     // Universal Fail-Closed Authorization Guard: binds sheetId to tenant identity
     const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
     if (!auth.authorized) {
-      return res.status(auth.status || 403).json({ success: false, error: auth.error });
+      return res.status(auth.status || 403).json({
+        success: false,
+        error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
+      });
     }
     verifiedClientName = auth.clientName;
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
@@ -98,17 +101,10 @@ export default async function handler(req, res) {
       }
     }
 
-    const reconciledColLetters = new Set();
-    if (canonicalSheetName === "Outgoings" && !sessionUser.isAdmin) {
-      const currentExpenses = await fetchExpensesData(verifiedClientName, cleanClientSheetId, false);
-      (currentExpenses?.fyConfigs || []).forEach((fy) => {
-        (fy.monthCols || []).forEach((m) => {
-          if (m.isReconciled && m.colLetter) {
-            reconciledColLetters.add(String(m.colLetter).toUpperCase().trim());
-          }
-        });
-      });
-    }
+    const reconciledColLetters =
+      canonicalSheetName === "Outgoings" && !sessionUser.isAdmin
+        ? await fetchOutgoingsReconciledColLetters(verifiedClientName, cleanClientSheetId)
+        : new Set();
 
     function sanitizeCell(v) {
       if (Array.isArray(v)) return v.map(sanitizeCell);
@@ -124,12 +120,18 @@ export default async function handler(req, res) {
       if (rawCoord.includes("!")) {
         const prefixTab = rawCoord.split("!")[0].replace(/^'|'$/g, "").trim().toLowerCase();
         if (ALLOWED_SHEETS[prefixTab] !== canonicalSheetName) {
-          return res.status(400).json({ success: false, error: "Cross-sheet range override is not permitted." });
+          return res.status(400).json({
+            success: false,
+            error: sessionUser?.isAdmin ? "Cross-sheet range override is not permitted." : "Invalid update target.",
+          });
         }
       }
       const rangeMatch = coordPart.toUpperCase().match(/^([A-Z]{1,2})(\d{1,4})(?::([A-Z]{1,2})(\d{1,4}))?$/);
       if (!rangeMatch) {
-        return res.status(400).json({ success: false, error: `Invalid cell coordinate: ${coordPart}` });
+        return res.status(400).json({
+          success: false,
+          error: sessionUser?.isAdmin ? `Invalid cell coordinate: ${coordPart}` : "Invalid field coordinate.",
+        });
       }
       const startCol = rangeMatch[1];
       const startRow = parseInt(rangeMatch[2], 10);
@@ -152,20 +154,31 @@ export default async function handler(req, res) {
       }
 
       if (minRow < 2) {
-        return res.status(400).json({ success: false, error: "Header row cannot be modified." });
+        return res.status(400).json({
+          success: false,
+          error: sessionUser?.isAdmin ? "Header row cannot be modified." : "Header cannot be modified.",
+        });
       }
       if (canonicalSheetName === "Outgoings") {
         const overlapsDividends = minRow <= 123 && maxRow >= 115;
         const overlapsSalaries = (minRow <= 7 && maxRow >= 6) || (minRow <= 238 && maxRow >= 230);
         if (isSenior && (overlapsDividends || overlapsSalaries)) {
-          return res.status(403).json({ success: false, error: "Forbidden: Senior users cannot modify salary or dividend rows" });
+          return res.status(403).json({
+            success: false,
+            error: sessionUser?.isAdmin
+              ? "Forbidden: Senior users cannot modify salary or dividend rows"
+              : "Forbidden: Senior users cannot modify salaries or dividends.",
+          });
         }
         for (let r = minRow; r <= maxRow; r++) {
           const isContractorRow = r >= 13 && r <= 110;
           const isDividendRow = !isSenior && r >= 115 && r <= 123;
           const isExpenseRow = r >= 126 && r <= 224;
           if (!isContractorRow && !isDividendRow && !isExpenseRow) {
-            return res.status(403).json({ success: false, error: "This row is not within an editable section." });
+            return res.status(403).json({
+              success: false,
+              error: sessionUser?.isAdmin ? "This row is not within an editable section." : "This entry cannot be modified.",
+            });
           }
         }
         for (let cIdx = minColIdx; cIdx <= maxColIdx; cIdx++) {
@@ -175,7 +188,10 @@ export default async function handler(req, res) {
             (cIdx >= 21 && cIdx <= 32) ||
             (cIdx >= 36 && cIdx <= 47);
           if (!isEditableCol) {
-            return res.status(403).json({ success: false, error: "Formula and total columns cannot be modified." });
+            return res.status(403).json({
+              success: false,
+              error: sessionUser?.isAdmin ? "Formula and total columns cannot be modified." : "Calculated totals cannot be modified.",
+            });
           }
           if (!sessionUser.isAdmin && maxRow >= 126 && minRow <= 224 && reconciledColLetters.has(colIdxToLetter_(cIdx))) {
             return res.status(403).json({ success: false, error: "Cannot modify expenses for a reconciled month." });

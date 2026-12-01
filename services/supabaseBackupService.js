@@ -75,14 +75,17 @@ export const RELATIONAL_BACKUP_TABLES = Object.freeze([
   // Client domain (parent entities before child & cross-domain FK tables)
   { table: "pulse_retainer_series", domain: "client" },
   { table: "pulse_jobs", domain: "client" },
+  { table: "pulse_retainer_periods", domain: "client", optionalTable: true },
   { table: "pulse_job_invoices", domain: "client" },
   { table: "pulse_job_expenses", domain: "client" },
   { table: "pulse_employees", domain: "client" },
   { table: "pulse_outgoing_items", domain: "client" },
   { table: "pulse_contractor_entries", domain: "client" },
+  { table: "pulse_sheet_bridge_layout_map", domain: "client", optionalTable: true },
   // Master tables with nullable FKs into pulse_jobs / pulse_employees (must insert AFTER parents & delete BEFORE parents)
   { table: "crm_deals_raw", domain: "master" },
   { table: "time_entries_raw", domain: "master" },
+  { table: "pulse_discrepancies", domain: "master", optionalTable: true },
   { table: "pulse_nb_to_find", domain: "client" },
   { table: "pulse_budget_items", domain: "client" },
   { table: "pulse_cash_adjustments", domain: "client" },
@@ -134,12 +137,12 @@ function sortChronologicalLogs_(table, rows) {
   });
 }
 
-async function fetchPaginatedEq_(sb, table, col, val, orderCol = "id") {
+async function fetchPaginatedEq_(sb, table, col, val, orderCol = "id", selectCols = "*") {
   const rows = [];
   for (let from = 0; ; from += 1000) {
     const { data, error } = await sb
       .from(table)
-      .select("*")
+      .select(selectCols)
       .eq(col, val)
       .order(orderCol, { ascending: true })
       .range(from, from + 999);
@@ -926,17 +929,17 @@ export async function restoreClientSnapshot({
     let preservedContractorDcFks = [];
     if (allowedDomains.has("client") && !allowedDomains.has("master")) {
       const [crmSnap, timeSnap] = await Promise.all([
-        fetchPaginatedEq_(sb, "crm_deals_raw", "client_id", clientId, "id, matched_job_id").catch(() => []),
-        fetchPaginatedEq_(sb, "time_entries_raw", "client_id", clientId, "id, employee_id").catch(() => []),
+        fetchPaginatedEq_(sb, "crm_deals_raw", "client_id", clientId, "id", "id, matched_job_id").catch(() => []),
+        fetchPaginatedEq_(sb, "time_entries_raw", "client_id", clientId, "id", "id, employee_id").catch(() => []),
       ]);
       preservedCrmDealsJobFks = crmSnap.filter((r) => Boolean(r.matched_job_id));
       preservedTimeEntriesEmpFks = timeSnap.filter((r) => Boolean(r.employee_id));
     }
     if (allowedDomains.has("master") && !allowedDomains.has("client")) {
       const [jiSnap, jeSnap, ceSnap] = await Promise.all([
-        fetchPaginatedEq_(sb, "pulse_job_invoices", "client_id", clientId, "id, accounting_invoice_id").catch(() => []),
-        fetchPaginatedEq_(sb, "pulse_job_expenses", "client_id", clientId, "id, accounting_direct_cost_id").catch(() => []),
-        fetchPaginatedEq_(sb, "pulse_contractor_entries", "client_id", clientId, "id, accounting_direct_cost_id").catch(() => []),
+        fetchPaginatedEq_(sb, "pulse_job_invoices", "client_id", clientId, "id", "id, accounting_invoice_id").catch(() => []),
+        fetchPaginatedEq_(sb, "pulse_job_expenses", "client_id", clientId, "id", "id, accounting_direct_cost_id").catch(() => []),
+        fetchPaginatedEq_(sb, "pulse_contractor_entries", "client_id", clientId, "id", "id, accounting_direct_cost_id").catch(() => []),
       ]);
       preservedJobInvAccFks = jiSnap.filter((r) => Boolean(r.accounting_invoice_id));
       preservedJobExpDcFks = jeSnap.filter((r) => Boolean(r.accounting_direct_cost_id));
@@ -976,8 +979,11 @@ export async function restoreClientSnapshot({
     const uuidRemap = new Map();
     const fkCols = [
       "retainer_series_id",
+      "retainer_period_id",
       "job_id",
       "matched_job_id",
+      "job_invoice_id",
+      "job_expense_id",
       "employee_id",
       "outgoing_item_id",
       "contractor_entry_id",
@@ -1033,6 +1039,9 @@ export async function restoreClientSnapshot({
       if (shouldRemapUuids && clean.id) {
         clean.id = uuidRemap.get(clean.id) || randomUUID();
       }
+      if (shouldRemapUuids && tableName === "pulse_sheet_bridge_layout_map" && clean.entity_id && uuidRemap.has(clean.entity_id)) {
+        clean.entity_id = uuidRemap.get(clean.entity_id);
+      }
       if (shouldRemapUuids) {
         for (const fkCol of fkCols) {
           if (clean[fkCol]) {
@@ -1066,6 +1075,16 @@ export async function restoreClientSnapshot({
         }
         if (clean.employee_id && !liveCrossDomainIds.pulse_employees?.has(clean.employee_id)) {
           clean.employee_id = null;
+        }
+        if (tableName === "pulse_discrepancies") {
+          if (clean.job_id && !liveCrossDomainIds.pulse_jobs?.has(clean.job_id)) {
+            clean.job_id = null;
+          }
+          if ("job_invoice_id" in clean) clean.job_invoice_id = null;
+          if ("job_expense_id" in clean) clean.job_expense_id = null;
+          if ("outgoing_item_id" in clean) clean.outgoing_item_id = null;
+          if ("contractor_entry_id" in clean) clean.contractor_entry_id = null;
+          if ("retainer_period_id" in clean) clean.retainer_period_id = null;
         }
       }
       if (!allowedDomains.has("master")) {

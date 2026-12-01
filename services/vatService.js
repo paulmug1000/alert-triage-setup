@@ -761,8 +761,9 @@ export async function saveCorpTaxRate({
     deferBackgroundRecompute: true,
   });
 
+  let sheets = null;
   if (!directPerfRes?.handled) {
-    const sheets = await getSheetsClient();
+    sheets = await getSheetsClient();
     const range = `Performance!${colLetter}${rowNum}`;
     await withRetry(() =>
       sheets.spreadsheets.values.update({
@@ -773,8 +774,11 @@ export async function saveCorpTaxRate({
         _deferBackgroundRecompute: true,
       })
     );
-    await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, clientName || cleanClientId).catch(() => { });
   }
+  await flushImmediateAndScheduleBackgroundClientRecomputes(
+    directPerfRes?.handled ? null : sheets,
+    clientName || cleanClientId
+  ).catch(() => { });
 
   await invalidatePmaClientCache(cleanClientId, null, ["performance", "cash", "views"]);
 

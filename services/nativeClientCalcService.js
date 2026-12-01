@@ -896,13 +896,20 @@ async function loadDbBlueprintRowsMap_(supabase, ctx, tabNames, { valuesOnly = f
     const cols = valuesOnly
       ? "tab_name, row_count, col_count, base_values_grid, notes_meta, updated_at"
       : "tab_name, row_count, col_count, base_values_grid, formulas_blueprint, notes_meta, updated_at";
+    const chunks = [];
     for (let i = 0; i < missing.length; i += 12) {
-      const chunk = missing.slice(i, i + 12);
-      const { data, error } = await supabase
-        .from("pulse_client_tab_blueprints")
-        .select(cols)
-        .eq("client_id", ctx.clientId)
-        .in("tab_name", chunk);
+      chunks.push(missing.slice(i, i + 12));
+    }
+    const chunkResults = await Promise.all(
+      chunks.map((chunk) =>
+        supabase
+          .from("pulse_client_tab_blueprints")
+          .select(cols)
+          .eq("client_id", ctx.clientId)
+          .in("tab_name", chunk)
+      )
+    );
+    for (const { data, error } of chunkResults) {
       if (error) {
         throw new Error(`pulse_client_tab_blueprints query failed (${ctx.clientName}): ${error.message}`);
       }
@@ -981,19 +988,17 @@ export async function loadNativeClientTabRecordsBatch(
 
   let bpByTab;
   let inMemRawGrids = rawGridsOverride || null;
+  let jobsBundle = jobsBundleOverride || null;
+  let inputsBundle = inputsBundleOverride || null;
+  let finBundle = financialsBundleOverride || null;
+
   if (source === "in_memory") {
     const res = await loadInMemoryBlueprintRowsMap_(supabase, ctx.clientName, reqTabs, {
       rawGridsMap: inMemRawGrids,
     });
     bpByTab = res.bpByTab;
     inMemRawGrids = res.rawGridsMap;
-  } else {
-    bpByTab = await loadDbBlueprintRowsMap_(supabase, ctx, reqTabs, { valuesOnly });
   }
-
-  let jobsBundle = jobsBundleOverride || null;
-  let inputsBundle = inputsBundleOverride || null;
-  let finBundle = financialsBundleOverride || null;
 
   if (source === "in_memory") {
     if (needJobs && !jobsBundle) {
@@ -1121,7 +1126,8 @@ export async function loadNativeClientTabRecordsBatch(
       });
     }
   } else {
-    const [jB, iB, fB] = await Promise.all([
+    const [dbBpMap, jB, iB, fB] = await Promise.all([
+      loadDbBlueprintRowsMap_(supabase, ctx, reqTabs, { valuesOnly }),
       needJobs && !jobsBundle
         ? preloadClientRelationalJobsBundle(ctx, {
           includeConfirmed: reqSet.has("Confirmed"),
@@ -1142,6 +1148,7 @@ export async function loadNativeClientTabRecordsBatch(
         ? preloadClientRelationalFinancialsBundle(ctx, { source: "db", includeFormulas: false })
         : Promise.resolve(finBundle),
     ]);
+    bpByTab = dbBpMap;
     jobsBundle = jB;
     inputsBundle = iB;
     finBundle = fB;
@@ -1456,6 +1463,7 @@ export async function loadNativeClientTabRecordsBatch(
     if (strippedDerivedTabs.length > 0) {
       const { hydrateDerivedClientTabsOnDemand } = await import("./relationalCalcService.js");
       const hydrated = await hydrateDerivedClientTabsOnDemand(ctx, strippedDerivedTabs, {
+        rawRecordsOverride: !valuesOnly ? outByTab : null,
         jobsBundleOverride: jobsBundle,
         inputsBundleOverride: inputsBundle,
         financialsBundleOverride: finBundle,
@@ -1923,8 +1931,8 @@ export async function verifyNativeClientMutationMatrix({
 
   const schema = await checkPhase6NativeComputeSchemaStatus();
   const cols = schema.schemaReady
-    ? "id, client_name, client_compute_mode, recon_read_mode, financials_read_mode, recon_sheet_id, metadata"
-    : "id, client_name, recon_read_mode, financials_read_mode, recon_sheet_id, metadata";
+    ? "id, client_name, client_compute_mode, recon_read_mode, financials_read_mode, grid_storage_retired, recon_sheet_id, metadata"
+    : "id, client_name, recon_read_mode, financials_read_mode, grid_storage_retired, recon_sheet_id, metadata";
   const { data: clients, error } = await supabase
     .from("clients")
     .select(cols)
@@ -1956,6 +1964,7 @@ export async function verifyNativeClientMutationMatrix({
       includeNotes: true,
       rawGridsOverride: effectiveSource === "in_memory" ? rawTabs : null,
     });
+    const baselineTabs = effectiveSource === "in_memory" ? rawTabs : nativeBaseRecords;
     const reconGrids = await extractReferencedReconGrids_(
       ctx,
       [nativeBaseRecords.Cash?.formulas_grid || rawTabs.Cash?.formulas_grid || []],
@@ -2042,7 +2051,7 @@ export async function verifyNativeClientMutationMatrix({
     ];
 
     for (const sc of scenarios) {
-      const gA = cloneFormulaEntryMap_(rawTabs);
+      const gA = cloneFormulaEntryMap_(baselineTabs);
       const gB = cloneFormulaEntryMap_(nativeBaseRecords);
       sc.mutate(gA);
       sc.mutate(gB);

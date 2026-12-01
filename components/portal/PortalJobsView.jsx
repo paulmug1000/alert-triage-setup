@@ -484,7 +484,7 @@ export default function PortalJobsView({
       const updatedInvoices = (editingJob?.invoices || []).filter((_, i) => i !== promptInfo.idx);
       setEditingJob((prev) => ({ ...prev, invoices: updatedInvoices }));
 
-      if (editingJob?.rowNumber) {
+      if (editingJob?.jobUuid || editingJob?.rowNumber) {
         await fetch("/api/portal/save-job", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -521,13 +521,14 @@ export default function PortalJobsView({
   const editStartDate = editingJob?.startDate || "";
   const editEndDate = editingJob?.endDate || "";
   const editRowNumber = editingJob?.rowNumber;
+  const editJobUuid = editingJob?.jobUuid;
   const editType = editingJob?.type;
 
   // Background-prefetch accounting catalogs when an existing Confirmed job opens
   useEffect(() => {
     setPrefetchedCatalogByType({ invoice: null, directCost: null });
     if (
-      !editRowNumber ||
+      (!editJobUuid && !editRowNumber) ||
       editType !== "Confirmed" ||
       !hasAccounting ||
       isReadOnly ||
@@ -543,6 +544,7 @@ export default function PortalJobsView({
       isRetainer: Boolean(String(editProjectRetainer).toLowerCase().includes("retainer") && !editIsVariableRetainerSeries),
       startDate: editStartDate,
       endDate: editEndDate,
+      ...(editJobUuid ? { jobUuid: editJobUuid } : {}),
       rowNum: editRowNumber,
     };
     ["invoice", "directCost"].forEach((t) => {
@@ -569,7 +571,7 @@ export default function PortalJobsView({
     return () => {
       cancelled = true;
     };
-  }, [editRowNumber, editType, editJobName, editClient, editProjectCode, editProjectRetainer, editIsVariableRetainerSeries, editStartDate, editEndDate, hasAccounting, isReadOnly, clientSheetId, clientName]);
+  }, [editRowNumber, editJobUuid, editType, editJobName, editClient, editProjectCode, editProjectRetainer, editIsVariableRetainerSeries, editStartDate, editEndDate, hasAccounting, isReadOnly, clientSheetId, clientName]);
 
   const parseDate = (dateVal) => {
     if (!dateVal) return null;
@@ -1546,7 +1548,7 @@ export default function PortalJobsView({
   };
 
   const handleConfirmJob = async () => {
-    if (isReadOnly || !editingJob?.rowNumber) return;
+    if (isReadOnly || (!editingJob?.jobUuid && !editingJob?.rowNumber)) return;
     if (isEditingCrmPipelineDeal) {
       setSaveError(`CRM pipeline deals cannot be manually promoted to confirmed. This must be updated directly in ${crmDisplayName}.`);
       return;
@@ -1585,7 +1587,7 @@ export default function PortalJobsView({
   };
 
   const handleUnconfirmJob = async () => {
-    if (isReadOnly || !editingJob?.rowNumber) return;
+    if (isReadOnly || (!editingJob?.jobUuid && !editingJob?.rowNumber)) return;
     const hasActualInvoices = (editingJob.invoices || []).some(
       (inv) => Boolean(inv.ref && String(inv.ref).trim() !== "" && !isPlaceholderInvoice(inv.ref, inv.status))
     );
@@ -1629,7 +1631,7 @@ export default function PortalJobsView({
   };
 
   const handleDeleteJob = async (targetJob) => {
-    if (isReadOnly || !targetJob?.rowNumber || isDeleting) return;
+    if (isReadOnly || (!targetJob?.jobUuid && !targetJob?.rowNumber) || isDeleting) return;
     setIsDeleting(true);
     setSaveError(null);
     try {
@@ -6508,7 +6510,7 @@ export default function PortalJobsView({
           onSuccess={async () => {
             const updatedInvoices = (editingJob?.invoices || []).filter((_, i) => i !== newJobFromInvoice.idx);
             setEditingJob((prev) => ({ ...prev, invoices: updatedInvoices }));
-            if (editingJob?.rowNumber) {
+            if (editingJob?.jobUuid || editingJob?.rowNumber) {
               await fetch("/api/portal/save-job", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },

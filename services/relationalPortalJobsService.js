@@ -724,7 +724,6 @@ export async function savePortalJobDirect({
   if (!clientSheetId || !job) return { handled: false };
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
-  if (masterSheetId && !sbCtx.masterSheetId) sbCtx.masterSheetId = masterSheetId;
 
   const supabase = getSupabaseAdmin();
   const [keyInfoRes, confGridRes, pipeGridRes] = await Promise.all([
@@ -811,12 +810,22 @@ export async function savePortalJobDirect({
         sourceJob = data;
       }
     }
-    if (!sourceJob) return { handled: false };
+    if (!sourceJob) {
+      if (job.jobUuid) {
+        return {
+          handled: true,
+          statusCode: 404,
+          success: false,
+          error: "This job could not be found. Please refresh and try again.",
+        };
+      }
+      return { handled: false };
+    }
 
     const [invRes, expRes, perRes] = await Promise.all([
-      supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId).eq("job_id", sourceJob.id).order("row_offset").order("slot_index"),
-      supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId).eq("job_id", sourceJob.id).order("row_offset").order("slot_index"),
-      supabase.from("pulse_retainer_periods").select("*").eq("client_id", sbCtx.clientId).eq("job_id", sourceJob.id).order("period_index"),
+      supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId).eq("job_id", sourceJob.id).order("slot_order", { ascending: true }),
+      supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId).eq("job_id", sourceJob.id).order("slot_order", { ascending: true }),
+      supabase.from("pulse_retainer_periods").select("*").eq("client_id", sbCtx.clientId).eq("job_id", sourceJob.id).order("period_index", { ascending: true }),
     ]);
     sourceInvs = invRes.data || [];
     sourceExps = expRes.data || [];
@@ -873,7 +882,11 @@ export async function savePortalJobDirect({
       return out;
     };
     existingParentMixed = mergeRow(1);
-    const childCnt = Math.max(0, Number(sourceJob.sheet_child_row_count) || 0);
+    const childCnt = Math.max(
+      0,
+      Number(sourceJob.sheet_child_row_count) || 0,
+      Math.max(0, (srcProj.valuesGrid?.length || 2) - 2)
+    );
     for (let off = 1; off <= childCnt; off++) {
       existingChildMixed.push(mergeRow(1 + off));
     }
@@ -990,13 +1003,24 @@ export async function savePortalJobDirect({
     return !isPaid && (wsMod.isAutoExpensePlaceholderId_(id) || (!id && /^placeholder/i.test(desc)));
   };
 
-  const tols = await getToleranceValues(null, sbCtx.masterSheetId || clientSheetId).catch(() => ({
-    invoiceLogicMode: "50-50",
-    expenseLogicMode: "100 at start",
-    retainerInvoiceDay: 28,
-    retainerExpenseDay: 28,
-    defaultDaysToPay: 30,
-  }));
+  const tols = !isRetainer
+    ? await getToleranceValues(null, sbCtx.masterSheetId || "", {
+        clientName: sbCtx.clientName,
+        clientId: sbCtx.clientId,
+      }).catch(() => ({
+        invoiceLogicMode: "50-50",
+        expenseLogicMode: "100 at start",
+        retainerInvoiceDay: 28,
+        retainerExpenseDay: 28,
+        defaultDaysToPay: 30,
+      }))
+    : {
+        invoiceLogicMode: "50-50",
+        expenseLogicMode: "100 at start",
+        retainerInvoiceDay: 28,
+        retainerExpenseDay: 28,
+        defaultDaysToPay: 30,
+      };
 
   if (!isRetainer) {
     const nonAutoInvoices = validInvoices.filter((inv) => !isAutoInvItem(inv));
@@ -1346,8 +1370,16 @@ export async function savePortalJobDirect({
     }
   }
 
-  // Allocate target row(s) on target tab
-  let targetParentRow = sourceJob && !isSheetChange ? Number(sourceJob.sheet_row_num) : null;
+  // Allocate target row(s) on target tab (validate numeric row >= 2 before reusing)
+  const existingValidSourceRow =
+    sourceJob &&
+    sourceJob.sheet_row_num !== null &&
+    sourceJob.sheet_row_num !== undefined &&
+    Number.isInteger(Number(sourceJob.sheet_row_num)) &&
+    Number(sourceJob.sheet_row_num) >= 2
+      ? Number(sourceJob.sheet_row_num)
+      : null;
+  let targetParentRow = !isSheetChange && existingValidSourceRow ? existingValidSourceRow : null;
   if (!targetParentRow) {
     const allocated = await allocateSheetRowsAtomic(sbCtx, targetTabType, 1 + totalChildRowsNeeded, 2, 5000);
     targetParentRow = allocated[0];
@@ -1362,7 +1394,7 @@ export async function savePortalJobDirect({
       if (existingParentMixed[c] !== undefined) updatedParentRow[c] = existingParentMixed[c];
     }
     if (isSheetChange) {
-      const oldRowNum = Number(sourceJob.sheet_row_num);
+      const oldRowNum = existingValidSourceRow || 2;
       const rewritten = rewriteRowFormulasToTargetRow(
         updatedParentRow.slice(0, 39),
         oldRowNum,
@@ -1646,12 +1678,22 @@ export async function confirmPortalJobDirect({
       pipeJob = data;
     }
   }
-  if (!pipeJob?.id) return { handled: false };
+  if (!pipeJob?.id) {
+    if (pipelineJobUuid) {
+      return {
+        handled: true,
+        statusCode: 404,
+        success: false,
+        error: "Pipeline job could not be found. Please refresh and try again.",
+      };
+    }
+    return { handled: false };
+  }
 
   const [invRes, expRes, perRes, keyInfoRes, pipeGridRes, confGridRes] = await Promise.all([
-    supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId).eq("job_id", pipeJob.id).order("row_offset").order("slot_index"),
-    supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId).eq("job_id", pipeJob.id).order("row_offset").order("slot_index"),
-    supabase.from("pulse_retainer_periods").select("*").eq("client_id", sbCtx.clientId).eq("job_id", pipeJob.id).order("period_index"),
+    supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId).eq("job_id", pipeJob.id).order("slot_order", { ascending: true }),
+    supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId).eq("job_id", pipeJob.id).order("slot_order", { ascending: true }),
+    supabase.from("pulse_retainer_periods").select("*").eq("client_id", sbCtx.clientId).eq("job_id", pipeJob.id).order("period_index", { ascending: true }),
     getLiveClientTabGrid_(sbCtx, "KeyInfo"),
     getLiveClientTabGrid_(sbCtx, "Pipeline"),
     getLiveClientTabGrid_(sbCtx, "Confirmed"),
@@ -1660,7 +1702,13 @@ export async function confirmPortalJobDirect({
   const pipeHeaderRow = pipeGridRes?.data?.values_grid?.[0] || [];
   const confHeaderRow = confGridRes?.data?.values_grid?.[0] || pipeHeaderRow;
   const keyInfoGrid = keyInfoRes?.data?.values_grid || [];
-  const pRow = Number(pipeJob.sheet_row_num);
+  const pRow =
+    pipeJob.sheet_row_num !== null &&
+    pipeJob.sheet_row_num !== undefined &&
+    Number.isInteger(Number(pipeJob.sheet_row_num)) &&
+    Number(pipeJob.sheet_row_num) >= 2
+      ? Number(pipeJob.sheet_row_num)
+      : 2;
   const pipeInvs = invRes.data || [];
   const pipeExps = expRes.data || [];
   const pipePeriods = perRes.data || [];
@@ -1742,14 +1790,17 @@ export async function confirmPortalJobDirect({
   // BRANCH 1: Variable Retainer -> create confirmed series + mark pipeline 100% + DD="Yes"
   if (varRetMeta) {
     const initialInvoices = [];
-    for (const base of [41, 48, 55]) {
-      const amt = parentValRow[base];
-      const ref = String(parentValRow[base + 1] || "").trim();
-      const sent = parentValRow[base + 2];
-      const days = parentValRow[base + 3];
-      const st = String(parentValRow[base + 4] || "").trim();
-      if (ref && !isPlaceholderInvoice(ref, st)) {
-        initialInvoices.push({ amount: amt, ref, sendDate: sent, days, status: st });
+    for (const inv of pipeInvs) {
+      const ref = String(inv.invoice_ref || "").trim();
+      const st = String(inv.status || "").trim();
+      if (!inv.is_placeholder && ref && !isPlaceholderInvoice(ref, st)) {
+        initialInvoices.push({
+          amount: inv.amount,
+          ref,
+          sendDate: inv.send_date,
+          days: inv.days_to_pay,
+          status: st,
+        });
       }
     }
     const varRes = await createVariableRetainerSeriesDirect({
@@ -1798,7 +1849,11 @@ export async function confirmPortalJobDirect({
   }
 
   // BRANCHES 2 & 3: Fixed Retainer or Project copy from Pipeline -> Confirmed
-  const childCount = Math.max(0, Number(pipeJob.sheet_child_row_count) || 0);
+  const childCount = Math.max(
+    0,
+    Number(pipeJob.sheet_child_row_count) || 0,
+    Math.max(0, (pipeProj.valuesGrid?.length || 2) - 2)
+  );
   const childRowsData = [];
   for (let off = 1; off <= childCount; off++) {
     childRowsData.push(mergeProjRow_(1 + off));
@@ -1825,16 +1880,19 @@ export async function confirmPortalJobDirect({
 
   const initialRetainerInvoices = [];
   if (shouldProvisionRetainer) {
-    for (const base of [41, 48, 55]) {
-      const amt = parentValRow[base];
-      const ref = String(parentValRow[base + 1] || "").trim();
-      const sent = parentValRow[base + 2];
-      const days = parentValRow[base + 3];
-      const st = String(parentValRow[base + 4] || "").trim();
-      const rechgd = parentValRow[base + 5];
-      const costMonth = parentValRow[base + 6];
-      if (ref && !isPlaceholderInvoice(ref, st)) {
-        initialRetainerInvoices.push({ amount: amt, ref, sendDate: sent, days, status: st, ofWhichRechgd: rechgd, costMonth });
+    for (const inv of pipeInvs) {
+      const ref = String(inv.invoice_ref || "").trim();
+      const st = String(inv.status || "").trim();
+      if (!inv.is_placeholder && ref && !isPlaceholderInvoice(ref, st)) {
+        initialRetainerInvoices.push({
+          amount: inv.amount,
+          ref,
+          sendDate: inv.send_date,
+          days: inv.days_to_pay,
+          status: st,
+          ofWhichRechgd: inv.of_which_recharged,
+          costMonth: inv.cost_month,
+        });
       }
     }
   }
@@ -2008,15 +2066,40 @@ export async function unconfirmPortalJobDirect({
       confJob = data;
     }
   }
-  if (!confJob?.id) return { handled: false };
+  if (!confJob?.id) {
+    if (confirmedJobUuid) {
+      return {
+        handled: true,
+        statusCode: 404,
+        success: false,
+        error: "Confirmed job could not be found. Please refresh and try again.",
+      };
+    }
+    return { handled: false };
+  }
 
-  const [invRes, expRes, perRes, confGridRes, pipeGridRes, allPipeRes] = await Promise.all([
-    supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId).eq("job_id", confJob.id).order("row_offset").order("slot_index"),
-    supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId).eq("job_id", confJob.id).order("row_offset").order("slot_index"),
-    supabase.from("pulse_retainer_periods").select("*").eq("client_id", sbCtx.clientId).eq("job_id", confJob.id).order("period_index"),
+  const [invRes, expRes, perRes, confGridRes, pipeGridRes, allPipeJobs] = await Promise.all([
+    supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId).eq("job_id", confJob.id).order("slot_order", { ascending: true }),
+    supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId).eq("job_id", confJob.id).order("slot_order", { ascending: true }),
+    supabase.from("pulse_retainer_periods").select("*").eq("client_id", sbCtx.clientId).eq("job_id", confJob.id).order("period_index", { ascending: true }),
     getLiveClientTabGrid_(sbCtx, "Confirmed"),
     getLiveClientTabGrid_(sbCtx, "Pipeline"),
-    supabase.from("pulse_jobs").select("*").eq("client_id", sbCtx.clientId).eq("tab_type", "pipeline").order("sheet_row_num", { ascending: true }),
+    (async () => {
+      const rows = [];
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await supabase
+          .from("pulse_jobs")
+          .select("*")
+          .eq("client_id", sbCtx.clientId)
+          .eq("tab_type", "pipeline")
+          .order("id", { ascending: true })
+          .range(from, from + 999);
+        if (error || !Array.isArray(data) || data.length === 0) break;
+        rows.push(...data);
+        if (data.length < 1000) break;
+      }
+      return rows;
+    })(),
   ]);
 
   const confHeaderRow = confGridRes?.data?.values_grid?.[0] || [];
@@ -2024,8 +2107,13 @@ export async function unconfirmPortalJobDirect({
   const confInvs = invRes.data || [];
   const confExps = expRes.data || [];
   const confPeriods = perRes.data || [];
-  const cRow = Number(confJob.sheet_row_num);
-  const allPipeJobs = allPipeRes.data || [];
+  const cRow =
+    confJob.sheet_row_num !== null &&
+    confJob.sheet_row_num !== undefined &&
+    Number.isInteger(Number(confJob.sheet_row_num)) &&
+    Number(confJob.sheet_row_num) >= 2
+      ? Number(confJob.sheet_row_num)
+      : 2;
 
   const confProj = projectPhase8ModelToTabGrid({
     tabName: "Confirmed",
@@ -2080,6 +2168,32 @@ export async function unconfirmPortalJobDirect({
     return { hasActuals: false };
   };
 
+  for (const inv of confInvs) {
+    const ref = String(inv.invoice_ref || "").trim();
+    const st = String(inv.status || "").trim();
+    if (!inv.is_placeholder && ref && !isPlaceholderInvoice(ref, st)) {
+      return {
+        handled: true,
+        statusCode: 400,
+        success: false,
+        error: "Cannot unconfirm this job because it has actual invoices or expenses assigned to it. Please reassign or remove them before moving the job back to the pipeline.",
+      };
+    }
+  }
+  for (const exp of confExps) {
+    const desc = String(exp.description || "").trim();
+    const amt = Number(exp.amount || 0);
+    const st = String(exp.status || "").trim();
+    const appId = String(exp.external_app_id || "").trim();
+    if (!exp.is_placeholder && (Math.abs(amt) > 0 || desc || appId) && !isPlaceholderExpense(appId, desc, st)) {
+      return {
+        handled: true,
+        statusCode: 400,
+        success: false,
+        error: "Cannot unconfirm this job because it has actual invoices or expenses assigned to it. Please reassign or remove them before moving the job back to the pipeline.",
+      };
+    }
+  }
   if (checkRowHasActuals_(parentValRow).hasActuals) {
     return {
       handled: true,
@@ -2088,7 +2202,11 @@ export async function unconfirmPortalJobDirect({
       error: "Cannot unconfirm this job because it has actual invoices or expenses assigned to it. Please reassign or remove them before moving the job back to the pipeline.",
     };
   }
-  const childCount = Math.max(0, Number(confJob.sheet_child_row_count) || 0);
+  const childCount = Math.max(
+    0,
+    Number(confJob.sheet_child_row_count) || 0,
+    Math.max(0, (confProj.valuesGrid?.length || 2) - 2)
+  );
   const confirmedChildRowsData = [];
   for (let off = 1; off <= childCount; off++) {
     const childVals = confProj.valuesGrid[1 + off] || [];

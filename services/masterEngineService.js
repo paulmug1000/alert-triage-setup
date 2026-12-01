@@ -3140,7 +3140,7 @@ async function recomputeMasterFormulasAfterVirtualWrite_(ctx, updatedTabNames, r
     }
   }
   const supabase = getSupabaseAdmin();
-  if (missingMasterTabs.length > 0 && supabase) {
+  if (missingMasterTabs.length > 0 && supabase && !ctx.gridStorageRetired) {
     const { data: mRows } = await supabase
       .from("master_sheet_grids")
       .select("id, client_id, client_name, sheet_role, tab_name, values_grid, notes_grid, row_count, col_count")
@@ -6188,11 +6188,24 @@ export async function handleVirtualSheetsCall({
     const byTab = new Map();
     if (sheetRole === "client") {
       const clientKeyLower = ctx.clientName.toLowerCase();
+      const cachedHitTabs = new Set();
+      for (const t of uniqueTabs) {
+        const cKey = `${clientKeyLower}::client::${t}`;
+        const cached = _gridMemoryCache.get(cKey);
+        if (
+          cached &&
+          cached.expiresAt > Date.now() &&
+          doesCachedClientRecordSatisfy_(cached.record, { valuesOnly: useValuesOnly, includeNotes: false })
+        ) {
+          byTab.set(t, cached.record);
+          cachedHitTabs.add(t);
+        }
+      }
       const useRelFinancialsBatch =
         params._forceFinancialsReadMode === "relational" ||
         (params._forceFinancialsReadMode !== "grid" && ctx.financialsReadMode === "relational");
       const relFinTabs = useRelFinancialsBatch
-        ? uniqueTabs.filter((t) => PHASE5_FINANCIAL_TAB_SET_.has(t))
+        ? uniqueTabs.filter((t) => !cachedHitTabs.has(t) && PHASE5_FINANCIAL_TAB_SET_.has(t))
         : [];
       if (relFinTabs.length > 0) {
         try {
@@ -10019,7 +10032,6 @@ const ALL_PAUSED_MIRROR_TABLES = [
   "client_salaries",
   "client_budgets_and_targets",
   "client_cash_balances",
-  "pma_tasks",
 ];
 
 /**
@@ -10094,6 +10106,7 @@ export async function getStage2Status(targetClientName = "APPTEST") {
   }
   const supabase = getSupabaseAdmin();
 
+  let execLogClientsResp = { data: [] };
   const [
     tableResults,
     clientsResp,
@@ -10118,7 +10131,7 @@ export async function getStage2Status(targetClientName = "APPTEST") {
     phase7dSchemaStats,
     phase7eSchemaStats,
     phase8SchemaStats,
-    execLogClientsResp,
+    _execLogPlaceholder,
     bpTabRowsResp,
   ] = await Promise.all([
     Promise.all(
@@ -10338,24 +10351,7 @@ export async function getStage2Status(targetClientName = "APPTEST") {
         getPhase8FoundationOverviewStats([])
       )
       .catch(() => null),
-    (async () => {
-      try {
-        const all = [];
-        for (let from = 0; ; from += 1000) {
-          const { data, error } = await supabase
-            .from("pulse_execution_logs")
-            .select("client_id")
-            .order("id", { ascending: true })
-            .range(from, from + 999);
-          if (error || !Array.isArray(data) || data.length === 0) break;
-          all.push(...data);
-          if (data.length < 1000) break;
-        }
-        return { data: all };
-      } catch {
-        return { data: [] };
-      }
-    })(),
+    Promise.resolve({ data: [] }),
     (async () => {
       try {
         const all = [];
@@ -10385,6 +10381,23 @@ export async function getStage2Status(targetClientName = "APPTEST") {
   let enrichedClients = clientsData;
 
   if (schemaReady) {
+    // Probe execution log presence with 1 indexed row per client instead of scanning the entire table.
+    const probedExecLogs = await Promise.all(
+      (clientsData || []).map(async (c) => {
+        if (!c?.id) return null;
+        try {
+          const { data } = await supabase
+            .from("pulse_execution_logs")
+            .select("client_id")
+            .eq("client_id", c.id)
+            .limit(1);
+          return Array.isArray(data) && data.length > 0 ? { client_id: c.id } : null;
+        } catch {
+          return null;
+        }
+      })
+    );
+    execLogClientsResp = { data: probedExecLogs.filter(Boolean) };
     const allKi = allKiResp?.data || [];
     const allGrids = allGridsResp?.data || [];
     const allScheds = allSchedsResp?.data || [];
@@ -10869,15 +10882,20 @@ export async function getStage2Status(targetClientName = "APPTEST") {
       clientsOnPureRelational: enrichedClients.filter((c) => c.phase8Mode === "pure_relational").length,
       clientsOnShadow: enrichedClients.filter((c) => c.phase8Mode === "shadow").length,
       clientsOnLegacyHybrid: enrichedClients.filter((c) => c.phase8Mode === "legacy_hybrid").length,
+      pureRelationalClientsCount: enrichedClients.filter((c) => c.phase8Mode === "pure_relational").length,
+      totalClientsCount: enrichedClients.length,
     },
   };
 }
+
+let _clockSecretsSyncedAt = 0;
+const CLOCK_SECRETS_SYNC_TTL_MS = 60 * 60 * 1000;
 
 /**
  * Ensures the Supabase 30-minute clock config row exists in public.system_config
  * and queries pg_cron status via public.get_pulse_30m_clock_status().
  */
-export async function getSupabaseClockStatusAndSyncConfig(updatedBy = "System") {
+export async function getSupabaseClockStatusAndSyncConfig(updatedBy = "System", { forceSyncSecrets = false } = {}) {
   const supabase = getSupabaseAdmin();
   if (!supabase) return null;
 
@@ -10895,8 +10913,8 @@ export async function getSupabaseClockStatusAndSyncConfig(updatedBy = "System") 
 
   let cfgVal = cfgRow?.value && typeof cfgRow.value === "object" ? { ...cfgRow.value } : null;
 
-  let rpcSecretsSynced = false;
-  if (cronSecret || bypassToken) {
+  let rpcSecretsSynced = _clockSecretsSyncedAt > 0 && Date.now() - _clockSecretsSyncedAt < CLOCK_SECRETS_SYNC_TTL_MS;
+  if ((cronSecret || bypassToken) && (forceSyncSecrets || !rpcSecretsSynced)) {
     try {
       const { data: rpcSecRes, error: rpcSecErr } = await supabase.rpc("sync_pulse_clock_secrets", {
         p_target_url: cfgVal?.targetUrl || defaultUrl,
@@ -10905,6 +10923,7 @@ export async function getSupabaseClockStatusAndSyncConfig(updatedBy = "System") 
       });
       if (!rpcSecErr && rpcSecRes?.success) {
         rpcSecretsSynced = true;
+        _clockSecretsSyncedAt = Date.now();
       }
     } catch {
       // Migration 0010 not installed yet
@@ -12630,21 +12649,107 @@ export async function seedNewClientTemplatesToSupabase(
 
       if (allPromoted) {
         const { retireClientGridStorage } = await import("./gridRetirementService.js");
-        await retireClientGridStorage(clientName, {
+        const retRes = await retireClientGridStorage(clientName, {
           dryRun: false,
           createSafetyBackup: false,
           triggeredBy: "Onboarding",
         }).catch((retErr) => {
           console.warn(`[seedNewClientTemplatesToSupabase] Phase 6E retirement deferred for ${clientName}:`, retErr?.message);
+          return null;
         });
+        if (retRes?.success !== false) {
+          await promoteClientThroughPhase7And8(clientName, { triggeredBy: "Onboarding" }).catch((p78Err) => {
+            console.warn(`[seedNewClientTemplatesToSupabase] Phase 7/8 promotion deferred for ${clientName}:`, p78Err?.message);
+          });
+        }
       }
     } catch (autoErr) {
-      console.warn(`[seedNewClientTemplatesToSupabase] Phase 2-6D native promotion note for ${clientName}:`, autoErr?.message);
+      console.warn(`[seedNewClientTemplatesToSupabase] Phase 2-8 native promotion note for ${clientName}:`, autoErr?.message);
     }
   }
 
   invalidateMasterEngineCache(clientName);
   return { success: true };
+}
+
+/**
+ * Idempotently promotes a newly onboarded (or deferred) Supabase client
+ * through Phase 7E -> 7A -> 7B -> 7C -> 7D (with V2 blueprint compaction) ->
+ * Phase 8A backfill -> Phase 8F `pure_relational` in strict dependency order.
+ */
+export async function promoteClientThroughPhase7And8(clientName, { triggeredBy = "Onboarding" } = {}) {
+  const cleanName = String(clientName || "").trim();
+  if (!cleanName || !isSupabaseConfigured()) return { success: false, skipped: true };
+
+  const stepResults = {};
+  const runStep_ = async (label, fn) => {
+    try {
+      const res = await fn();
+      stepResults[label] = { success: true, result: res };
+      return true;
+    } catch (err) {
+      stepResults[label] = { success: false, error: err?.message || String(err) };
+      console.warn(`[promoteClientThroughPhase7And8:${triggeredBy}] ${label} deferred for ${cleanName}:`, err?.message);
+      return false;
+    }
+  };
+
+  // 1. Phase 7E: ensure native automator flag before Phase 8F check
+  await runStep_("phase7e_automator", async () => {
+    const { setClientAutomatorExecMode } = await import("./nativeOutgoingsSyncService.js");
+    return setClientAutomatorExecMode(cleanName, "native");
+  });
+
+  // 2. Phase 7A: relational discrepancies + prune 8 retired legacy comparison blobs
+  const ok7a = await runStep_("phase7a_discrepancies", async () => {
+    const { setClientComparisonExecMode, pruneLegacyComparisonGridBlobs } = await import("./relationalComparisonEngine.js");
+    const modeRes = await setClientComparisonExecMode(cleanName, "relational");
+    const pruneRes = await pruneLegacyComparisonGridBlobs({ clientName: cleanName, dryRun: false });
+    return { modeRes, pruneRes };
+  });
+
+  // 3. Phase 7B: direct relational writes (MUST run BEFORE Phase 7D V2 blueprint compaction)
+  const ok7b = await runStep_("phase7b_direct_writes", async () => {
+    const { setClientJobsWriteMode } = await import("./relationalWorkspaceService.js");
+    return setClientJobsWriteMode(cleanName, "relational_direct");
+  });
+
+  // 4. Phase 7C: relational proactive checks (requires Phase 7A comparison_exec_mode='relational')
+  if (ok7a) {
+    await runStep_("phase7c_proactive", async () => {
+      const { setClientProactiveExecMode } = await import("./relationalProactiveService.js");
+      return setClientProactiveExecMode(cleanName, "relational");
+    });
+  }
+
+  // 5. Phase 7D: incremental financial core + V2 blueprint compaction (runs AFTER 7B)
+  const ok7d = await runStep_("phase7d_calc_and_compact", async () => {
+    const { setClientCalcExecMode, compactClientTabBlueprints } = await import("./relationalCalcService.js");
+    const modeRes = await setClientCalcExecMode(cleanName, "relational");
+    const compactRes = await compactClientTabBlueprints({ clientName: cleanName, dryRun: false });
+    return { modeRes, compactRes };
+  });
+
+  // 6. Phase 8A: bridge layout map, retainer periods & semantic inputs backfill
+  const ok8a = await runStep_("phase8a_foundation", async () => {
+    const { backfillPhase8Foundation } = await import("./phase8BridgeLayoutService.js");
+    return backfillPhase8Foundation({ clientName: cleanName, dryRun: false });
+  });
+
+  // 7. Phase 8F: final readiness verify & promote to pure_relational
+  if (ok7a && ok7b && ok7d && ok8a) {
+    await runStep_("phase8f_pure_relational", async () => {
+      const { promoteClientsToPureRelational } = await import("./phase8BridgeLayoutService.js");
+      return promoteClientsToPureRelational({ clientName: cleanName, dryRun: false });
+    });
+  }
+
+  invalidateMasterEngineCache(cleanName);
+  return {
+    success: Object.values(stepResults).every((s) => s.success),
+    clientName: cleanName,
+    stepResults,
+  };
 }
 
 /**

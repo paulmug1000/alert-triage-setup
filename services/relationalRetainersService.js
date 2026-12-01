@@ -3612,13 +3612,23 @@ async function loadVariableRetainerSeriesDirect_(
   sbCtx,
   { jobUuid = null, retainerSeriesId = null, client = "", seriesName = "" }
 ) {
-  const [{ data: allConf }, headerRes] = await Promise.all([
-    supabase
-      .from("pulse_jobs")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .eq("tab_type", "confirmed")
-      .order("sheet_row_num", { ascending: true }),
+  const [allConf, headerRes] = await Promise.all([
+    (async () => {
+      const rows = [];
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await supabase
+          .from("pulse_jobs")
+          .select("*")
+          .eq("client_id", sbCtx.clientId)
+          .eq("tab_type", "confirmed")
+          .order("id", { ascending: true })
+          .range(from, from + 999);
+        if (error || !Array.isArray(data) || data.length === 0) break;
+        rows.push(...data);
+        if (data.length < 1000) break;
+      }
+      return rows;
+    })(),
     getLiveClientTabGrid_(sbCtx, "Confirmed"),
   ]);
 
@@ -3698,9 +3708,13 @@ async function loadVariableRetainerSeriesDirect_(
     .map((j) => {
       const invoices = invByJobId.get(j.id) || [];
       const expenses = expByJobId.get(j.id) || [];
+      const safeJobRow =
+        j.sheet_row_num !== null && j.sheet_row_num !== undefined && Number.isInteger(Number(j.sheet_row_num)) && Number(j.sheet_row_num) >= 2
+          ? Number(j.sheet_row_num)
+          : 2;
       const proj = projectSingleConfirmedRetainerGrid_(
         { job: j, invoices, expenses, periods: [], headerRow, isJobCosting },
-        Number(j.sheet_row_num)
+        safeJobRow
       );
       const vrMeta = parseVariableRetainerTag(j.uneven_split || j.raw_scalars?.["30"] || proj.parentRow[30]);
       const sRaw = isJobCosting ? (proj.parentRow[5] || proj.parentRow[37]) : proj.parentRow[37];
@@ -3709,16 +3723,16 @@ async function loadVariableRetainerSeriesDirect_(
         rowNum: cr.rowNum,
         rowOffset: cr.rowOffset,
         row: cr.row,
-        formRow: proj.formulasGrid?.[Number(j.sheet_row_num) - 1 + cr.rowOffset] || [],
+        formRow: proj.formulasGrid?.[safeJobRow - 1 + cr.rowOffset] || [],
         oIdx,
       }));
       return {
         job: j,
         invoices,
         expenses,
-        rowNum: Number(j.sheet_row_num),
+        rowNum: safeJobRow,
         row: proj.parentRow,
-        formRow: proj.formulasGrid?.[Number(j.sheet_row_num) - 1] || [],
+        formRow: proj.formulasGrid?.[safeJobRow - 1] || [],
         vrMeta,
         startDate: startDateObj,
         overflowRows,
@@ -4753,12 +4767,16 @@ export async function updateVariableRetainerMonthDirect({
   const isJobCosting = isJobCostingStyle({ headers: headerRow });
   const invoices = invRes.data || [];
   const expenses = expRes.data || [];
+  const safeJobRow =
+    job.sheet_row_num !== null && job.sheet_row_num !== undefined && Number.isInteger(Number(job.sheet_row_num)) && Number(job.sheet_row_num) >= 2
+      ? Number(job.sheet_row_num)
+      : 2;
   const proj = projectSingleConfirmedRetainerGrid_(
     { job, invoices, expenses, periods: [], headerRow, isJobCosting },
-    Number(job.sheet_row_num)
+    safeJobRow
   );
   const row = proj.parentRow;
-  const fRow = proj.formulasGrid?.[Number(job.sheet_row_num) - 1] || [];
+  const fRow = proj.formulasGrid?.[safeJobRow - 1] || [];
 
   const vrMeta = parseVariableRetainerTag(row[30]);
   if (!vrMeta || !String(row[35] || "").toLowerCase().includes("retainer")) {

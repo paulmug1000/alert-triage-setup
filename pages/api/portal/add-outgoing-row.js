@@ -60,7 +60,10 @@ export default async function handler(req, res) {
     // Universal Fail-Closed Authorization Guard: binds sheetId to tenant identity
     const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
     if (!auth.authorized) {
-      return res.status(auth.status || 403).json({ success: false, error: auth.error });
+      return res.status(auth.status || 403).json({
+        success: false,
+        error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
+      });
     }
     const verifiedClientName = auth.clientName;
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
@@ -178,7 +181,7 @@ export default async function handler(req, res) {
       clientName: verifiedClientName || clientName || "Client",
       category: isContractor ? "CONTRACTORS" : "EXPENSES",
       action: isContractor ? "CONTRACTOR_CREATED" : "EXPENSE_CREATED",
-      summary: `Added new ${isContractor ? "contractor" : "expense category"} '${nameClean}' (Row ${targetRow})`,
+      summary: `Added new ${isContractor ? "contractor" : "expense category"} '${nameClean}'${targetRow ? ` (Row ${targetRow})` : ""}`,
       details: {
         name: nameClean,
         vat: vatClean,

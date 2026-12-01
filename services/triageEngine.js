@@ -1568,6 +1568,7 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
                     .select("id, invoice_number, currency_code, currency_rate, recharged_amount, line_items, raw_row")
                     .eq("client_id", sbCtx.clientId)
                     .eq("record_kind", "invoice")
+                    .order("sort_order", { ascending: true, nullsFirst: false })
                     .order("sheet_row_num", { ascending: true })
                     .order("id", { ascending: true })
                     .range(from, from + PAGE_SIZE - 1);
@@ -4352,95 +4353,110 @@ export async function handleRunFlagSweep(req, res, sheets) {
 
         const gasLocks = await checkAllGASLocks(sheets, client.masterSheetId, batchData.gasLocks);
 
-        if (hasInvoice && actionableDue) {
-          const invLock = gasLocks.invoice;
-          if (!invLock.locked) {
-            const invAlerts = await readInvCompAlerts(
+        const invLock = gasLocks.invoice;
+        const expLock = gasLocks.expense;
+        const crmLock = gasLocks.crm;
+        const runInvSweep = Boolean(hasInvoice && actionableDue && !invLock.locked);
+        const runExpSweep = Boolean(hasExpense && actionableDue && !expLock.locked);
+        console.log(`\n🔍 DIRCOMP GATES FOR ${client.clientName}: hasExpense=${hasExpense}, actionableDue=${actionableDue}, expLock=${gasLocks.expense?.locked}`);
+        if (runExpSweep) {
+          console.log(`  -> Passing to readDirCompAlerts for ${client.clientName}`);
+        }
+        const runCrmSweep = Boolean(hasCRM && actionableDue && !crmLock.locked);
+        const crmScopeLower = String(batchData.crmMode || "Pipeline").trim().toLowerCase();
+        const includeConfirmedCrm = crmScopeLower === "pipeandconf" || crmScopeLower === "confirmed";
+
+        const [invAlertsRaw, expAlertsRaw, crmPipeAlertsRaw, crmConfAlertsRaw] = await Promise.all([
+          runInvSweep
+            ? readInvCompAlerts(
               sheets,
               client.masterSheetId,
               isPhase7aRelSweep ? null : batchData.invComp,
               isPhase7aRelSweep ? null : batchData.invFromApp,
               isPhase7aRelSweep ? null : batchData.invFormatRule,
               batchData.trackerStartRaw
-            );
-            invAlerts.forEach(a => {
-              a.clientName = client.clientName;
-              a.clientId = client.clientSheetId;
-              a.masterSheetId = client.masterSheetId;
-              a.flagType = "invoiceDashboardDiscr";
-              a._fingerprint = buildAlertFingerprint(a);
-              a._legacyFingerprint = buildAlertFingerprintLegacy(a);
-            });
-            sweepItems.push({
-              clientName: client.clientName, alertType: "invoiceDashboardDiscr",
-              alerts: invAlerts,
-              autoUpdatesRow: client.sheetRowNum,
-              category: "discrepancy",
-            });
-          }
-        }
-
-        console.log(`\n🔍 DIRCOMP GATES FOR ${client.clientName}: hasExpense=${hasExpense}, actionableDue=${actionableDue}, expLock=${gasLocks.expense?.locked}`);
-
-        if (hasExpense && actionableDue) {
-          const expLock = gasLocks.expense;
-          if (!expLock.locked) {
-            console.log(`  -> Passing to readDirCompAlerts for ${client.clientName}`);
-            const expAlerts = await readDirCompAlerts(
+            )
+            : Promise.resolve(null),
+          runExpSweep
+            ? readDirCompAlerts(
               sheets,
               client.masterSheetId,
               isPhase7aRelSweep ? null : batchData.dirComp,
               batchData.expenseCategoryConfig
-            );
-            expAlerts.forEach(a => {
+            )
+            : Promise.resolve(null),
+          runCrmSweep
+            ? readCRMCompAlerts(sheets, client.masterSheetId, "Pipeline", ["crmPipeDashDiscr", "crmPipeAppDiscr"], client.masterSheetId)
+            : Promise.resolve(null),
+          runCrmSweep && includeConfirmedCrm
+            ? readCRMCompAlerts(sheets, client.masterSheetId, "Confirmed", ["crmConfDashDiscr", "crmConfAppDiscr"], client.masterSheetId)
+            : Promise.resolve(null),
+        ]);
+
+        if (Array.isArray(invAlertsRaw)) {
+          invAlertsRaw.forEach(a => {
+            a.clientName = client.clientName;
+            a.clientId = client.clientSheetId;
+            a.masterSheetId = client.masterSheetId;
+            a.flagType = "invoiceDashboardDiscr";
+            a._fingerprint = buildAlertFingerprint(a);
+            a._legacyFingerprint = buildAlertFingerprintLegacy(a);
+          });
+          sweepItems.push({
+            clientName: client.clientName, alertType: "invoiceDashboardDiscr",
+            alerts: invAlertsRaw,
+            autoUpdatesRow: client.sheetRowNum,
+            category: "discrepancy",
+          });
+        }
+
+        if (Array.isArray(expAlertsRaw)) {
+          expAlertsRaw.forEach(a => {
+            a.clientName = client.clientName;
+            a.clientId = client.clientSheetId;
+            a.masterSheetId = client.masterSheetId;
+            a.flagType = a.flagType || "contractorsDashboardDiscr";
+            a._fingerprint = buildAlertFingerprint(a);
+            a._legacyFingerprint = buildAlertFingerprintLegacy(a);
+          });
+          const contractorAlerts = expAlertsRaw.filter(a => a.flagType !== "passThroughDashboardDiscr");
+          const passThroughAlerts = expAlertsRaw.filter(a => a.flagType === "passThroughDashboardDiscr");
+          sweepItems.push({
+            clientName: client.clientName, alertType: "contractorsDashboardDiscr",
+            alerts: contractorAlerts,
+            autoUpdatesRow: client.sheetRowNum,
+            category: "discrepancy",
+          });
+          sweepItems.push({
+            clientName: client.clientName, alertType: "passThroughDashboardDiscr",
+            alerts: passThroughAlerts,
+            autoUpdatesRow: client.sheetRowNum,
+            category: "discrepancy",
+          });
+        }
+
+        if (runCrmSweep) {
+          for (const [mode, dashKey, appKey, crmAlerts] of [
+            ["Pipeline", "crmPipeDashDiscr", "crmPipeAppDiscr", crmPipeAlertsRaw],
+            ["Confirmed", "crmConfDashDiscr", "crmConfAppDiscr", crmConfAlertsRaw],
+          ]) {
+            if (mode === "Confirmed" && !includeConfirmedCrm) {
+              sweepItems.push({ clientName: client.clientName, alertType: dashKey, alerts: [], autoUpdatesRow: client.sheetRowNum, category: "discrepancy" });
+              sweepItems.push({ clientName: client.clientName, alertType: appKey, alerts: [], autoUpdatesRow: client.sheetRowNum, category: "discrepancy" });
+              continue;
+            }
+            const safeCrmAlerts = Array.isArray(crmAlerts) ? crmAlerts : [];
+            safeCrmAlerts.forEach(a => {
               a.clientName = client.clientName;
               a.clientId = client.clientSheetId;
               a.masterSheetId = client.masterSheetId;
-              a.flagType = a.flagType || "contractorsDashboardDiscr";
               a._fingerprint = buildAlertFingerprint(a);
               a._legacyFingerprint = buildAlertFingerprintLegacy(a);
             });
-            const contractorAlerts = expAlerts.filter(a => a.flagType !== "passThroughDashboardDiscr");
-            const passThroughAlerts = expAlerts.filter(a => a.flagType === "passThroughDashboardDiscr");
-            sweepItems.push({
-              clientName: client.clientName, alertType: "contractorsDashboardDiscr",
-              alerts: contractorAlerts,
-              autoUpdatesRow: client.sheetRowNum,
-              category: "discrepancy",
-            });
-            sweepItems.push({
-              clientName: client.clientName, alertType: "passThroughDashboardDiscr",
-              alerts: passThroughAlerts,
-              autoUpdatesRow: client.sheetRowNum,
-              category: "discrepancy",
-            });
-          }
-        }
-
-        if (hasCRM && actionableDue) {
-          const crmLock = gasLocks.crm;
-          if (!crmLock.locked) {
-            const crmScopeLower = String(batchData.crmMode || "Pipeline").trim().toLowerCase();
-            const includeConfirmedCrm = crmScopeLower === "pipeandconf" || crmScopeLower === "confirmed";
-            for (const [mode, dashKey, appKey] of [["Pipeline", "crmPipeDashDiscr", "crmPipeAppDiscr"], ["Confirmed", "crmConfDashDiscr", "crmConfAppDiscr"]]) {
-              if (mode === "Confirmed" && !includeConfirmedCrm) {
-                sweepItems.push({ clientName: client.clientName, alertType: dashKey, alerts: [], autoUpdatesRow: client.sheetRowNum, category: "discrepancy" });
-                sweepItems.push({ clientName: client.clientName, alertType: appKey, alerts: [], autoUpdatesRow: client.sheetRowNum, category: "discrepancy" });
-                continue;
-              }
-              const crmAlerts = await readCRMCompAlerts(sheets, client.masterSheetId, mode, [dashKey, appKey], client.masterSheetId);
-              crmAlerts.forEach(a => {
-                a.clientName = client.clientName;
-                a.clientId = client.clientSheetId;
-                a.masterSheetId = client.masterSheetId;
-                a._fingerprint = buildAlertFingerprint(a);
-                a._legacyFingerprint = buildAlertFingerprintLegacy(a);
-              });
-              const dashAlerts = crmAlerts.filter(a => (a.flagType || a.alertType) === dashKey);
-              const appAlerts = crmAlerts.filter(a => (a.flagType || a.alertType) === appKey);
-              sweepItems.push({ clientName: client.clientName, alertType: dashKey, alerts: dashAlerts, autoUpdatesRow: client.sheetRowNum, category: "discrepancy" });
-              sweepItems.push({ clientName: client.clientName, alertType: appKey, alerts: appAlerts, autoUpdatesRow: client.sheetRowNum, category: "discrepancy" });
-            }
+            const dashAlerts = safeCrmAlerts.filter(a => (a.flagType || a.alertType) === dashKey);
+            const appAlerts = safeCrmAlerts.filter(a => (a.flagType || a.alertType) === appKey);
+            sweepItems.push({ clientName: client.clientName, alertType: dashKey, alerts: dashAlerts, autoUpdatesRow: client.sheetRowNum, category: "discrepancy" });
+            sweepItems.push({ clientName: client.clientName, alertType: appKey, alerts: appAlerts, autoUpdatesRow: client.sheetRowNum, category: "discrepancy" });
           }
         }
 
@@ -5604,6 +5620,7 @@ export async function handleBuildCachedAlertOptions(req, res, sheets) {
     let hasMore = false;
     let builtDetail = [];
     const gasLocksByClient = new Map();
+    const sharedDataByClient = new Map();
     const TIME_LIMIT_MS = Math.max(30000, Number(req.body?.maxDurationMs) || 150000);
     let lastHeartbeatMs = Date.now();
     let groupIdx = 0;
@@ -5648,41 +5665,45 @@ export async function handleBuildCachedAlertOptions(req, res, sheets) {
           continue;
         }
 
-        console.log(`  📊 Fetching shared sheet data for ${clientName} to prevent 429 errors...`);
-        let sharedData = {};
-        try {
-          const optSbCtx = await resolveSupabaseSheetContext({
-            clientName,
-            spreadsheetId: client.clientSheetId || client.masterSheetId,
-          }).catch(() => null);
-          if (
-            optSbCtx?.clientId &&
-            optSbCtx.clientMode === "supabase" &&
-            optSbCtx.jobsMode === "relational" &&
-            optSbCtx.proactiveExecMode === "relational"
-          ) {
-            const relJobsBundle = await preloadClientRelationalProactiveBundle(optSbCtx, {
-              includeMasterMeta: false,
-              includeJobs: true,
-              includeInputs: false,
-              includeFinancials: false,
-              includeInvoices: false,
-              includePl: false,
-            });
-            sharedData.confirmedDataWide = relJobsBundle.confirmedData || [];
-            sharedData.pipelineData = relJobsBundle.pipelineData || [];
-            console.log(`  ⚡ Loaded Phase 7C relational job options data for ${clientName}`);
-          } else {
-            const [confResp, pipeResp] = await Promise.all([
-              withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: client.clientSheetId, range: "Confirmed!A1:CR5000", valueRenderOption: "FORMATTED_VALUE" })).catch(() => null),
-              withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: client.clientSheetId, range: "Pipeline!A1:DD5000", valueRenderOption: "FORMATTED_VALUE" })).catch(() => null)
-            ]);
-            if (confResp) sharedData.confirmedDataWide = confResp.data.values || [];
-            if (pipeResp) sharedData.pipelineData = pipeResp.data.values || [];
-            console.log(`  ✓ Shared data loaded for ${clientName}`);
+        let sharedData = sharedDataByClient.get(clientName);
+        if (!sharedData) {
+          console.log(`  📊 Fetching shared sheet data for ${clientName} to prevent 429 errors...`);
+          sharedData = {};
+          try {
+            const optSbCtx = await resolveSupabaseSheetContext({
+              clientName,
+              spreadsheetId: client.clientSheetId || client.masterSheetId,
+            }).catch(() => null);
+            if (
+              optSbCtx?.clientId &&
+              optSbCtx.clientMode === "supabase" &&
+              optSbCtx.jobsMode === "relational" &&
+              optSbCtx.proactiveExecMode === "relational"
+            ) {
+              const relJobsBundle = await preloadClientRelationalProactiveBundle(optSbCtx, {
+                includeMasterMeta: false,
+                includeJobs: true,
+                includeInputs: false,
+                includeFinancials: false,
+                includeInvoices: false,
+                includePl: false,
+              });
+              sharedData.confirmedDataWide = relJobsBundle.confirmedData || [];
+              sharedData.pipelineData = relJobsBundle.pipelineData || [];
+              console.log(`  ⚡ Loaded Phase 7C relational job options data for ${clientName}`);
+            } else {
+              const [confResp, pipeResp] = await Promise.all([
+                withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: client.clientSheetId, range: "Confirmed!A1:CR5000", valueRenderOption: "FORMATTED_VALUE" })).catch(() => null),
+                withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: client.clientSheetId, range: "Pipeline!A1:DD5000", valueRenderOption: "FORMATTED_VALUE" })).catch(() => null)
+              ]);
+              if (confResp) sharedData.confirmedDataWide = confResp.data.values || [];
+              if (pipeResp) sharedData.pipelineData = pipeResp.data.values || [];
+              console.log(`  ✓ Shared data loaded for ${clientName}`);
+            }
+          } catch (e) {
+            console.log(`  ⚠️ Failed to fetch shared data for ${clientName}: ${e.message}`);
           }
-        } catch (e) {
-          console.log(`  ⚠️ Failed to fetch shared data for ${clientName}: ${e.message}`);
+          sharedDataByClient.set(clientName, sharedData);
         }
 
         let currentAlerts = [];
@@ -5709,8 +5730,10 @@ export async function handleBuildCachedAlertOptions(req, res, sheets) {
             continue;
           }
           if (alertType === "crm") {
-            const pipeAlerts = await readCRMCompAlerts(sheets, client.masterSheetId, "Pipeline", ["crmPipeDashDiscr", "crmPipeAppDiscr"], client.masterSheetId);
-            const confAlerts = await readCRMCompAlerts(sheets, client.masterSheetId, "Confirmed", ["crmConfDashDiscr", "crmConfAppDiscr"], client.masterSheetId);
+            const [pipeAlerts, confAlerts] = await Promise.all([
+              readCRMCompAlerts(sheets, client.masterSheetId, "Pipeline", ["crmPipeDashDiscr", "crmPipeAppDiscr"], client.masterSheetId),
+              readCRMCompAlerts(sheets, client.masterSheetId, "Confirmed", ["crmConfDashDiscr", "crmConfAppDiscr"], client.masterSheetId),
+            ]);
             currentAlerts = [...pipeAlerts, ...confAlerts];
             currentAlerts.forEach(a => {
               a.clientName = client.clientName;
@@ -7268,7 +7291,8 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           }
         }
 
-        let slotNum = source === "Slot1" ? 1 : source === "Slot2" ? 2 : source === "Slot3" ? 3 : null;
+        const slotMatch = String(source || "").trim().match(/^Slot(\d+)$/i);
+        let slotNum = slotMatch ? parseInt(slotMatch[1], 10) : null;
         const slotColMapExp = {
           1: { d: "BX", a: "BY", v: "BZ", dt: "CA", dp: "CB", st: "CC", id: "CD" },
           2: { d: "CE", a: "CF", v: "CG", dt: "CH", dp: "CI", st: "CJ", id: "CK" },
@@ -7276,8 +7300,8 @@ export async function handleAnalyzeAlert(req, res, sheets) {
         };
 
         // ── Branch 1: Confirmed tab Slot expense ──────────────────────────
-        if (slotNum) {
-          let cols = slotColMapExp[slotNum];
+        if (slotNum && slotNum >= 1) {
+          let cols = slotColMapExp[((slotNum - 1) % 3) + 1];
           let confirmedRow = -1;
 
           // 1. Search Confirmed tab across all 3 direct cost slots (BX:CR) so multi-tranche/part-paid expenses target the balance/latest slot
@@ -11356,6 +11380,32 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
           label: "handleAcceptOption(ignore)",
         });
       } catch (rErr) { }
+
+      const ignoreAlertCat = (() => {
+        const t = String(alert.type || alert.alertType || alert.flagType || "").toLowerCase();
+        if (t.includes("inv")) return "INVOICES";
+        if (t.includes("exp") || t.includes("dir") || t.includes("cost") || t.includes("vendor") || t.includes("out")) return "EXPENSES";
+        if (t.includes("crm")) return "CRM";
+        if (t.includes("ret")) return "RETAINER";
+        return "TRIAGE";
+      })();
+      await logPmaActivity(sheets, {
+        automationCommanderSheetId,
+        clientName: alert.clientName || "",
+        category: ignoreAlertCat,
+        action: "Alert ignored",
+        summary: `Ignored alert (${alert.clientName || "Client"}): ${ignoreReason}`,
+        details: {
+          alertType: alert.type || alert.alertType || alert.flagType || "",
+          flagType: alert.flagType || "",
+          ignoreReason,
+          optionTitle: option.title || "",
+          jobName: option.jobName || "",
+          clientName: alert.clientName || "",
+        },
+        userEmail: callerUser?.email || "",
+        fingerprintHash: fp,
+      }).catch((e) => console.error("PMA log failed:", e));
 
       return res.status(200).json({ success: true, message: "Alert marked as ignored", cellsWritten: 0 });
     }

@@ -77,7 +77,10 @@ export default async function handler(req, res) {
     // Universal Fail-Closed Authorization Guard: binds sheetId to tenant identity
     const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
     if (!auth.authorized) {
-      return res.status(auth.status || 403).json({ success: false, error: auth.error });
+      return res.status(auth.status || 403).json({
+        success: false,
+        error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
+      });
     }
     verifiedClientName = auth.clientName;
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
@@ -95,6 +98,12 @@ export default async function handler(req, res) {
         expectedEndClientName: endClientName || "",
         expectedJobName: jobName || "",
       });
+      if (directDel?.blockedByCrmGuard) {
+        return res.status(directDel.statusCode || 409).json({
+          success: false,
+          error: directDel.error || "Cannot delete a CRM-linked job directly.",
+        });
+      }
       if (directDel?.handled) {
         const delCacheKey = `deleted_job_rows:${clientSheetId}:${expectedTabCanonical.toLowerCase()}`;
         const prevDel = memoryCache.get(delCacheKey) || [];

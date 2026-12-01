@@ -1,5 +1,6 @@
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
 import { fetchVatData, saveCorpTaxRate } from "../../../services/vatService.js";
+import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
 import { getClients } from "../../../services/workspaces.js";
 import { assertSetupClientSheetBinding, canAccessPma, isReadOnlySession } from "../../../services/userPermissions.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
@@ -251,6 +252,8 @@ export default async function handler(req, res) {
           ? (err.message || "Failed to update corporation tax rate")
           : sanitizeSpreadsheetTerms(err.message || "Failed to update corporation tax rate"),
       });
+    } finally {
+      await flushImmediateAndScheduleBackgroundClientRecomputes(null, clientName || clientSheetId).catch(() => { });
     }
   }
 

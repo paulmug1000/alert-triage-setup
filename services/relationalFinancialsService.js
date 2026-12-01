@@ -1129,6 +1129,8 @@ async function loadInMemoryFinancialsBundleForClient_(ctx, { includeFormulas = t
   };
 }
 
+const _inFlightFinancialsBundleLoads = new Map();
+
 export async function preloadClientRelationalFinancialsBundle(
   ctxOrClientName,
   { source = "db", includeFormulas = false } = {}
@@ -1148,65 +1150,79 @@ export async function preloadClientRelationalFinancialsBundle(
   if (cached && cached.expiresAt > Date.now()) {
     return cached.bundle;
   }
+  if (_inFlightFinancialsBundleLoads.has(cacheKey)) {
+    return _inFlightFinancialsBundleLoads.get(cacheKey);
+  }
 
-  const schema = await checkPhase5FinancialsSchemaStatus();
-  if (!schema.schemaReady) {
-    if (source === "db") {
-      throw new Error("Migration 0016 schema not applied in Supabase.");
+  const loadPromise = (async () => {
+    const schema = await checkPhase5FinancialsSchemaStatus();
+    if (!schema.schemaReady) {
+      if (source === "db") {
+        throw new Error("Migration 0016 schema not applied in Supabase.");
+      }
+      return loadInMemoryFinancialsBundleForClient_(ctx, { includeFormulas: true });
     }
-    return loadInMemoryFinancialsBundleForClient_(ctx, { includeFormulas: true });
+
+    const supabase = getSupabaseAdmin();
+    const cfgSelect = includeFormulas
+      ? "client_id, client_name, client_key_info_grid, client_key_info_notes, error_check_grid, tab_meta, formula_blueprints, updated_at"
+      : "client_id, client_name, client_key_info_grid, client_key_info_notes, error_check_grid, tab_meta, updated_at";
+
+    const [rollupRows, year0Rows, statementRows, vatRows, cashflowRows, cfgRes] = await Promise.all([
+      fetchAllRowsByClientId_(supabase, "pulse_job_monthly_rollups", ctx.clientId, "month_index"),
+      fetchAllRowsByClientId_(supabase, "pulse_year0_lines", ctx.clientId, "row_index"),
+      fetchAllRowsByClientId_(supabase, "pulse_financial_statements", ctx.clientId, "row_index"),
+      fetchAllRowsByClientId_(supabase, "pulse_vat_schedules", ctx.clientId, "row_index"),
+      fetchAllRowsByClientId_(supabase, "pulse_cashflow_lines", ctx.clientId, "row_index"),
+      supabase.from("pulse_financial_configs").select(cfgSelect).eq("client_id", ctx.clientId).maybeSingle(),
+    ]);
+    if (cfgRes.error) throw new Error(`pulse_financial_configs query failed: ${cfgRes.error.message}`);
+
+    const statementRowsByType = new Map();
+    for (const r of statementRows) {
+      if (!statementRowsByType.has(r.statement_type)) statementRowsByType.set(r.statement_type, []);
+      statementRowsByType.get(r.statement_type).push(r);
+    }
+
+    const bundle = {
+      source: "db",
+      clientId: ctx.clientId,
+      clientName: ctx.clientName,
+      loadedAt: Date.now(),
+      rollupRows,
+      year0Rows,
+      statementRows,
+      statementRowsByType,
+      vatRows,
+      cashflowRows,
+      config: cfgRes.data || {
+        client_id: ctx.clientId,
+        client_name: ctx.clientName,
+        client_key_info_grid: [],
+        client_key_info_notes: {},
+        error_check_grid: [],
+        tab_meta: {},
+        formula_blueprints: {},
+      },
+      reconstructedTabCache: new Map(),
+    };
+
+    _financialsBundleCache.set(cacheKey, {
+      expiresAt: Date.now() + FINANCIALS_BUNDLE_TTL_MS,
+      bundle,
+    });
+
+    return bundle;
+  })();
+
+  _inFlightFinancialsBundleLoads.set(cacheKey, loadPromise);
+  try {
+    return await loadPromise;
+  } finally {
+    if (_inFlightFinancialsBundleLoads.get(cacheKey) === loadPromise) {
+      _inFlightFinancialsBundleLoads.delete(cacheKey);
+    }
   }
-
-  const supabase = getSupabaseAdmin();
-  const cfgSelect = includeFormulas
-    ? "client_id, client_name, client_key_info_grid, client_key_info_notes, error_check_grid, tab_meta, formula_blueprints, updated_at"
-    : "client_id, client_name, client_key_info_grid, client_key_info_notes, error_check_grid, tab_meta, updated_at";
-
-  const [rollupRows, year0Rows, statementRows, vatRows, cashflowRows, cfgRes] = await Promise.all([
-    fetchAllRowsByClientId_(supabase, "pulse_job_monthly_rollups", ctx.clientId, "month_index"),
-    fetchAllRowsByClientId_(supabase, "pulse_year0_lines", ctx.clientId, "row_index"),
-    fetchAllRowsByClientId_(supabase, "pulse_financial_statements", ctx.clientId, "row_index"),
-    fetchAllRowsByClientId_(supabase, "pulse_vat_schedules", ctx.clientId, "row_index"),
-    fetchAllRowsByClientId_(supabase, "pulse_cashflow_lines", ctx.clientId, "row_index"),
-    supabase.from("pulse_financial_configs").select(cfgSelect).eq("client_id", ctx.clientId).maybeSingle(),
-  ]);
-  if (cfgRes.error) throw new Error(`pulse_financial_configs query failed: ${cfgRes.error.message}`);
-
-  const statementRowsByType = new Map();
-  for (const r of statementRows) {
-    if (!statementRowsByType.has(r.statement_type)) statementRowsByType.set(r.statement_type, []);
-    statementRowsByType.get(r.statement_type).push(r);
-  }
-
-  const bundle = {
-    source: "db",
-    clientId: ctx.clientId,
-    clientName: ctx.clientName,
-    loadedAt: Date.now(),
-    rollupRows,
-    year0Rows,
-    statementRows,
-    statementRowsByType,
-    vatRows,
-    cashflowRows,
-    config: cfgRes.data || {
-      client_id: ctx.clientId,
-      client_name: ctx.clientName,
-      client_key_info_grid: [],
-      client_key_info_notes: {},
-      error_check_grid: [],
-      tab_meta: {},
-      formula_blueprints: {},
-    },
-    reconstructedTabCache: new Map(),
-  };
-
-  _financialsBundleCache.set(cacheKey, {
-    expiresAt: Date.now() + FINANCIALS_BUNDLE_TTL_MS,
-    bundle,
-  });
-
-  return bundle;
 }
 
 // ============================================================================

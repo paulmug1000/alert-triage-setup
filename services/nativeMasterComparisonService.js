@@ -599,7 +599,7 @@ export async function computeAndPersistNativeMasterComparisons(
           source,
         });
       }
-      if (non7aRequestedDomains.length === 0 && !requestedCrmMode) {
+      if (non7aRequestedDomains.length === 0) {
         return {
           source: "relational_discrepancies",
           domains: phase7aRequestedDomains,
@@ -607,7 +607,10 @@ export async function computeAndPersistNativeMasterComparisons(
           summary: {
             invDiscrepancyCount: phase7aRes?.stats?.inv?.invDiscrepancyCount || 0,
             dirDiscrepancyCount: phase7aRes?.stats?.dir?.dirDiscrepancyCount || 0,
-            crmDiscrepancyCount: phase7aRes?.stats?.crm_pipeline?.crmDiscrepancyCount || 0,
+            crmDiscrepancyCount:
+              requestedCrmMode === "Confirmed"
+                ? (phase7aRes?.stats?.crm_confirmed?.crmDiscrepancyCount || 0)
+                : (phase7aRes?.stats?.crm_pipeline?.crmDiscrepancyCount || 0),
           },
           persistedRowsCount: 0,
           computedAt: phase7aRes?.computedAt || new Date().toISOString(),
@@ -831,7 +834,8 @@ export async function computeAndPersistNativeMasterComparisons(
       });
     } else {
       const prevCache = _masterCompCache.get(clientKey);
-      if (prevCache && prevCache.byTab && Object.keys(prevCache.byTab).length >= MASTER_COMP_TABS.length) {
+      const expectedCacheLen = ctx.comparisonExecMode === "relational" ? 3 : MASTER_COMP_TABS.length;
+      if (prevCache && prevCache.byTab && Object.keys(prevCache.byTab).length >= expectedCacheLen) {
         const mergedByTab = { ...prevCache.byTab };
         for (const tabName of targetTabs) {
           mergedByTab[tabName] = evalRes.grids[tabName] || [];
@@ -1063,7 +1067,18 @@ export async function loadPersistedOrEvaluateMasterComparisonTab(
       }
     }
 
-    const persisted = await computeAndPersistNativeMasterComparisons(ctx, { source: "db" });
+    const scopedDomains =
+      tabName === "PLComp"
+        ? ["pl"]
+        : tabName === "TimeComp"
+          ? ["time"]
+          : tabName === "Outgoings"
+            ? ["dir"]
+            : null;
+    const persisted = await computeAndPersistNativeMasterComparisons(ctx, {
+      source: "db",
+      ...(scopedDomains ? { domains: scopedDomains } : {}),
+    });
     return persisted.grids || {};
   })();
 

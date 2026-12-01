@@ -22,6 +22,7 @@ import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
 import {
   applyNormalizedCellWrite_,
   colIdxToLetter_,
+  createCashAdjustmentBatchWriter_,
   getLiveClientTabGrid_,
   isDirectRelationalWriteEnabled,
   loadClientYmLookups_,
@@ -32,6 +33,8 @@ import {
   parseNumericOrDefault_,
   resolveDirectWriteContext_,
   resolveMonthlyColIdx_,
+  resolveSemanticMonthlyColMap_,
+  resolveSemanticSalariesColMap_,
 } from "./relationalWorkspaceService.js";
 import { buildRelationalSheetRowData, resolveAuthoritativeInputAnchor } from "./relationalInputsService.js";
 import {
@@ -91,7 +94,7 @@ export function validateSpreadViewRowRequest_({ screenTab, rowNum, startColLette
  * Pure planner reproducing `eomTools.js:6907-6976` verbatim for Budget £0 category inserts
  * and blank-month fills (preserving existing formulas & values untouched).
  */
-export function planZeroBudgetCategoryWrites_({ existingRows = [], categories = [] }) {
+export function planZeroBudgetCategoryWrites_({ existingRows = [], categories = [], ymToCol = null }) {
   const byRow = new Map();
   const existingCategoryRowMap = new Map();
   let lastPopulatedSheetRow = 149;
@@ -104,7 +107,7 @@ export function planZeroBudgetCategoryWrites_({ existingRows = [], categories = 
     if (catName && !existingCategoryRowMap.has(catName.toLowerCase())) {
       existingCategoryRowMap.set(catName.toLowerCase(), sRow);
     }
-    const mv = row.monthly_values && typeof row.monthly_values === "object" ? row.monthly_values : {};
+    const mv = resolveSemanticMonthlyColMap_(row, "monthly_ym_values", "monthly_values", ymToCol);
     const cf = row.custom_formulas && typeof row.custom_formulas === "object" ? row.custom_formulas : {};
     const hasMonthData = MONTHLY_48_COLS.some((cIdx) => {
       const k = String(cIdx);
@@ -134,7 +137,7 @@ export function planZeroBudgetCategoryWrites_({ existingRows = [], categories = 
       addedRowsInfo.push({ category: catName, sheetRow: targetRow, mode: "inserted_after_all" });
     } else {
       const row = byRow.get(existingRowNum) || {};
-      const mv = row.monthly_values && typeof row.monthly_values === "object" ? row.monthly_values : {};
+      const mv = resolveSemanticMonthlyColMap_(row, "monthly_ym_values", "monthly_values", ymToCol);
       const cf = row.custom_formulas && typeof row.custom_formulas === "object" ? row.custom_formulas : {};
       const fillCols = [];
       for (const cIdx of MONTHLY_48_COLS) {
@@ -316,7 +319,7 @@ export async function updateViewCellDirect({
     if (!existing?.id) return { handled: false };
 
     const rawScalars = existing.raw_scalars && typeof existing.raw_scalars === "object" ? { ...existing.raw_scalars } : {};
-    const monthlyAmounts = existing.monthly_amounts && typeof existing.monthly_amounts === "object" ? { ...existing.monthly_amounts } : {};
+    const monthlyAmounts = resolveSemanticMonthlyColMap_(existing, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
     const customFormulas = existing.custom_formulas && typeof existing.custom_formulas === "object" ? { ...existing.custom_formulas } : {};
     const r0 = rowNum - 1;
     const updatePatch = {};
@@ -410,7 +413,7 @@ export async function updateViewCellDirect({
     }
 
     const rawScalars = existing.raw_scalars && typeof existing.raw_scalars === "object" ? { ...existing.raw_scalars } : {};
-    const monthlyValues = existing.monthly_values && typeof existing.monthly_values === "object" ? { ...existing.monthly_values } : {};
+    const monthlyValues = resolveSemanticMonthlyColMap_(existing, "monthly_ym_values", "monthly_values", ymLookups.Budget.ymToCol);
     const customFormulas = existing.custom_formulas && typeof existing.custom_formulas === "object" ? { ...existing.custom_formulas } : {};
     const r0 = rowNum - 1;
     const updatePatch = {};
@@ -514,7 +517,7 @@ export async function spreadViewRowDirect({
   if (fErr) throw new Error(`Failed loading Budget row ${rowNum}: ${fErr.message}`);
   if (!existing?.id) existing = await ensureBudgetRowDirect_(supabase, sbCtx, rowNum);
 
-  const monthlyValues = existing.monthly_values && typeof existing.monthly_values === "object" ? { ...existing.monthly_values } : {};
+  const monthlyValues = resolveSemanticMonthlyColMap_(existing, "monthly_ym_values", "monthly_values", ymLookups.Budget.ymToCol);
   const customFormulas = existing.custom_formulas && typeof existing.custom_formulas === "object" ? { ...existing.custom_formulas } : {};
   const safeValues = (values || []).map((v) => sanitizeFormulaInput(v ?? ""));
 
@@ -863,6 +866,7 @@ export async function addZeroBudgetCategoriesDirect({
   const { error: planErr, ops, addedRowsInfo } = planZeroBudgetCategoryWrites_({
     existingRows: rows150 || [],
     categories,
+    ymToCol: ymLookups.Budget.ymToCol,
   });
   if (planErr) {
     return { handled: true, statusCode: 400, error: planErr };
@@ -902,10 +906,12 @@ export async function addZeroBudgetCategoriesDirect({
       });
       if (insErr) throw new Error(`Failed inserting Budget £0 category row ${op.sheetRow}: ${insErr.message}`);
     } else if (op.fillCols.length > 0 && op.existingRow?.id) {
-      const monthlyValues =
-        op.existingRow.monthly_values && typeof op.existingRow.monthly_values === "object"
-          ? { ...op.existingRow.monthly_values }
-          : {};
+      const monthlyValues = resolveSemanticMonthlyColMap_(
+        op.existingRow,
+        "monthly_ym_values",
+        "monthly_values",
+        ymLookups.Budget.ymToCol
+      );
       for (const cIdx of op.fillCols) monthlyValues[String(cIdx)] = 0;
       const { error: updErr } = await supabase
         .from("pulse_budget_items")
@@ -958,38 +964,12 @@ export async function saveCashflowReconCellsDirect({
     : cashValuesGrid.map((r) => [...r]);
   const headerRow = Array.isArray(cashValuesGrid[0]) ? cashValuesGrid[0] : [];
 
-  const existingByKey = new Map();
-  for (const row of adjRows || []) {
-    existingByKey.set(`${row.sheet_row_num}:${row.sheet_col_idx}`, row);
-  }
-  const pendingByKey = new Map();
-  const getOrInitAdj = (rowNum, colIdx) => {
-    const key = `${rowNum}:${colIdx}`;
-    if (pendingByKey.has(key)) return pendingByKey.get(key);
-    const ex = existingByKey.get(key);
-    const derivedYm = parseHeaderYearMonth_(headerRow[colIdx]);
-    const derivedLineKey = String(cashValuesGrid[rowNum - 1]?.[0] ?? "").trim();
-    const entry = ex
-      ? {
-        ...ex,
-        ...(derivedYm ? { period_ym: derivedYm } : {}),
-        ...(derivedLineKey ? { line_key: derivedLineKey } : {}),
-      }
-      : {
-        client_id: sbCtx.clientId,
-        client_name: sbCtx.clientName,
-        sheet_row_num: rowNum,
-        sheet_col_idx: colIdx,
-        period_ym: derivedYm,
-        line_key: derivedLineKey,
-        numeric_value: null,
-        raw_value: null,
-        formula: "",
-        cell_note: "",
-      };
-    pendingByKey.set(key, entry);
-    return entry;
-  };
+  const { getOrInitAdj, flush } = await createCashAdjustmentBatchWriter_({
+    supabase,
+    sbCtx,
+    existingRows: adjRows || [],
+    cashValuesGrid,
+  });
 
   for (const u of updates || []) {
     const rowNum = parseInt(u?.rowNum ?? u?.sheetRow, 10);
@@ -1038,34 +1018,7 @@ export async function saveCashflowReconCellsDirect({
     rec.cell_note = String(n?.note ?? "");
   }
 
-  const toDeleteIds = [];
-  const toUpsert = [];
-  const toInsert = [];
-  for (const rec of pendingByKey.values()) {
-    const hasVal = rec.raw_value !== null && rec.raw_value !== "" && rec.raw_value !== undefined;
-    const hasForm = Boolean(rec.formula);
-    const hasNote = Boolean(rec.cell_note);
-    if (!hasVal && !hasForm && !hasNote) {
-      if (rec.id) toDeleteIds.push(rec.id);
-    } else if (rec.id) {
-      toUpsert.push(rec);
-    } else {
-      toInsert.push(rec);
-    }
-  }
-
-  if (toDeleteIds.length > 0) {
-    const { error } = await supabase.from("pulse_cash_adjustments").delete().in("id", toDeleteIds);
-    if (error) throw new Error(`Failed deleting cleared Cash rows: ${error.message}`);
-  }
-  if (toUpsert.length > 0) {
-    const { error } = await supabase.from("pulse_cash_adjustments").upsert(toUpsert, { onConflict: "id" });
-    if (error) throw new Error(`Failed upserting Cash adjustments: ${error.message}`);
-  }
-  if (toInsert.length > 0) {
-    const { error } = await supabase.from("pulse_cash_adjustments").insert(toInsert);
-    if (error) throw new Error(`Failed inserting Cash adjustments: ${error.message}`);
-  }
+  await flush();
 
   const structuralRequests = [];
   if (Array.isArray(bgChanges) && bgChanges.length > 0) {
@@ -1333,7 +1286,12 @@ export async function importPayrollMonthDirect({
       empByRow.set(sheetRow, existing);
     }
 
-    const monthlyOverrides = existing.monthly_overrides && typeof existing.monthly_overrides === "object" ? { ...existing.monthly_overrides } : {};
+    const monthlyOverrides = resolveSemanticSalariesColMap_(
+      existing,
+      "monthly_ym_overrides",
+      "monthly_overrides",
+      ymLookups.Salaries
+    );
     const customFormulas = existing.custom_formulas && typeof existing.custom_formulas === "object" ? { ...existing.custom_formulas } : {};
     const ymSalaries = await import("./phase8BridgeLayoutService.js");
     for (let k = 0; k < 7; k++) {

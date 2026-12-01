@@ -20,6 +20,7 @@ import {
   preloadClientRelationalMasterBundle,
   reconstructRelationalMasterTabFromBundle,
   invalidateClientRelationalMasterCache,
+  syncMasterIngestionRowsAdaptive_,
 } from "./relationalMasterService.js";
 import {
   saveVirtualTabGrid_,
@@ -300,35 +301,17 @@ async function resolveCrmAccessToken_(ctx, tool, tokenOverride = null) {
 }
 
 async function upsertCrmRowsInChunks_(supabase, clientId, parsedRows) {
-  for (let i = 0; i < parsedRows.length; i += 250) {
-    const chunk = parsedRows.slice(i, i + 250);
-    const { error } = await supabase
-      .from("crm_deals_raw")
-      .upsert(chunk, { onConflict: "client_id,sheet_row_num" });
-    if (error) throw new Error(`crm_deals_raw upsert failed: ${error.message}`);
-  }
-
-  const keepNums = new Set(parsedRows.map((r) => Number(r.sheet_row_num)));
-  const existing = [];
-  let from = 0;
-  while (true) {
-    const { data, error } = await supabase
-      .from("crm_deals_raw")
-      .select("id, sheet_row_num")
-      .eq("client_id", clientId)
-      .order("id", { ascending: true })
-      .range(from, from + 999);
-    if (error) throw new Error(`crm_deals_raw select failed: ${error.message}`);
-    const batch = Array.isArray(data) ? data : [];
-    existing.push(...batch);
-    if (batch.length < 1000) break;
-    from += 1000;
-  }
-  const staleIds = existing.filter((r) => !keepNums.has(Number(r.sheet_row_num))).map((r) => r.id);
-  for (let i = 0; i < staleIds.length; i += 200) {
-    const { error: delErr } = await supabase.from("crm_deals_raw").delete().in("id", staleIds.slice(i, i + 200));
-    if (delErr) throw new Error(`crm_deals_raw delete failed: ${delErr.message}`);
-  }
+  await syncMasterIngestionRowsAdaptive_(supabase, {
+    table: "crm_deals_raw",
+    clientId,
+    rows: parsedRows,
+    semanticOnConflict: "client_id,source_record_key",
+    legacyOnConflict: "client_id,sheet_row_num",
+    staleKeyFnSemantic: (r) => r.source_record_key,
+    staleKeyFnLegacy: (r) => String(r.sheet_row_num),
+    selectColsSemantic: "id, source_record_key",
+    selectColsLegacy: "id, sheet_row_num",
+  });
 }
 
 async function stampCrmChangeAlert_(ctx, nowDate = new Date()) {

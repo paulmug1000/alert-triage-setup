@@ -264,6 +264,138 @@ function resolveOutgoingsFyInfo_(colIdx) {
   return { fyIndex: 1, monthIndex: 0 };
 }
 
+const SALARIES_SUBCOL_KEYS_INPUTS = [
+  "salary",
+  "ee_nic",
+  "er_nic",
+  "student_loan",
+  "ee_pension",
+  "er_pension",
+  "paye",
+];
+const SALARIES_FIELD_TO_COL = new Map([
+  ["employee_name", 0],
+  ["role_title", 1],
+  ["fte_salary", 2],
+  ["fte", 3],
+  ["start_date", 4],
+  ["end_date", 5],
+  ["delivery_pct", 6],
+  ["student_loan_plan", 7],
+  ["pension_pct", 8],
+]);
+const OUTGOING_FIELD_TO_COL = new Map([
+  ["name", 0],
+  ["vat_applicable", 1],
+  ["invoice_timing", 2],
+  ["payment_timing", 3],
+  ["delivery_pct", 4],
+  ["extra_col_5", 5],
+]);
+const BUDGET_FIELD_TO_COL = new Map([
+  ["name", 0],
+  ["equiv_or_pct", 1],
+  ["start_date", 2],
+  ["end_date", 3],
+  ["delivery_pct", 4],
+]);
+
+export function buildCashSemanticKeys_({ rowNum, colIdx, lineKey = "", periodYm = "" }) {
+  const rn = Number(rowNum || 0);
+  const sectionKey = rn > 44 ? "secondary" : "primary";
+  const trimmedLine = String(lineKey ?? "").trim();
+  const semanticLineKey = trimmedLine || `row_${rn || 0}`;
+  const cleanYm = String(periodYm ?? "").trim() || `col_${colIdx ?? 0}`;
+  return {
+    section_key: sectionKey,
+    semantic_line_key: semanticLineKey,
+    period_ym: cleanYm,
+  };
+}
+
+function buildHeaderYmLookupFromGrid_(tabName, valuesGrid = []) {
+  const row0 = Array.isArray(valuesGrid?.[0]) ? valuesGrid[0] : [];
+  if (tabName === "Salaries") {
+    const colToKey = new Map();
+    const keyToCol = new Map();
+    const baseColToYm = new Map();
+    const baseYmToCol = new Map();
+    for (let c = 11; c < row0.length; c += 7) {
+      const ym = parseHeaderYearMonth_(row0[c]);
+      if (!ym) continue;
+      baseColToYm.set(c, ym);
+      if (!baseYmToCol.has(ym)) baseYmToCol.set(ym, c);
+      for (let sub = 0; sub < 7; sub++) {
+        const subName = SALARIES_SUBCOL_KEYS_INPUTS[sub] || `col${sub}`;
+        const semKey = `${ym}:${subName}`;
+        colToKey.set(c + sub, semKey);
+        if (!keyToCol.has(semKey)) keyToCol.set(semKey, c + sub);
+      }
+    }
+    return { colToKey, keyToCol, baseColToYm, baseYmToCol };
+  }
+  const colToYm = new Map();
+  const ymToCol = new Map();
+  const cols = tabName === "Cash" ? Array.from({ length: 36 }, (_, i) => i + 1) : MONTHLY_48_COLS;
+  for (const c of cols) {
+    const ym = parseHeaderYearMonth_(row0[c]);
+    if (ym) {
+      colToYm.set(c, ym);
+      if (!ymToCol.has(ym)) ymToCol.set(ym, c);
+    }
+  }
+  return { colToYm, ymToCol };
+}
+
+function resolveEntityColFormulasAndNotesSemanticFirst_(record, { tabName, fieldToCol, ymLookup }) {
+  const customFormulas = {
+    ...(record?.custom_formulas && typeof record.custom_formulas === "object" ? record.custom_formulas : {}),
+  };
+  const cellNotes = {
+    ...(record?.cell_notes && typeof record.cell_notes === "object" ? record.cell_notes : {}),
+  };
+
+  const mapSemanticKeyToCol = (semKey) => {
+    if (!semKey || PROTOTYPE_KEYS.has(semKey)) return null;
+    if (fieldToCol instanceof Map && fieldToCol.has(semKey)) {
+      return fieldToCol.get(semKey);
+    }
+    if (semKey.startsWith("ym:")) {
+      const rest = semKey.slice(3);
+      if (tabName === "Salaries") {
+        if (ymLookup?.keyToCol instanceof Map && ymLookup.keyToCol.has(rest)) {
+          return ymLookup.keyToCol.get(rest);
+        }
+        const colon = rest.indexOf(":");
+        if (colon > 0 && ymLookup?.baseYmToCol instanceof Map) {
+          const baseCol = ymLookup.baseYmToCol.get(rest.slice(0, colon));
+          const subIdx = SALARIES_SUBCOL_KEYS_INPUTS.indexOf(rest.slice(colon + 1));
+          if (Number.isInteger(baseCol) && subIdx >= 0) return baseCol + subIdx;
+        }
+      } else if (ymLookup?.ymToCol instanceof Map && ymLookup.ymToCol.has(rest)) {
+        return ymLookup.ymToCol.get(rest);
+      }
+    }
+    return null;
+  };
+
+  const ff = record?.field_formulas && typeof record.field_formulas === "object" ? record.field_formulas : {};
+  for (const [semKey, fVal] of Object.entries(ff)) {
+    const colIdx = mapSemanticKeyToCol(semKey);
+    if (Number.isInteger(colIdx) && isFormulaStr_(fVal)) {
+      customFormulas[String(colIdx)] = fVal;
+    }
+  }
+  const fn = record?.field_notes && typeof record.field_notes === "object" ? record.field_notes : {};
+  for (const [semKey, nVal] of Object.entries(fn)) {
+    const colIdx = mapSemanticKeyToCol(semKey);
+    if (Number.isInteger(colIdx) && nVal) {
+      cellNotes[String(colIdx)] = String(nVal);
+    }
+  }
+  return { customFormulas, cellNotes };
+}
+
 function stableJson_(val) {
   if (val === null || val === undefined) return "null";
   if (Array.isArray(val)) return `[${val.map(stableJson_).join(",")}]`;
@@ -435,6 +567,7 @@ export function projectEmployeesToSalariesGrid({
   baseValuesGrid = [],
   baseFormulasGrid = [],
   baseNotesGrid = {},
+  ymLookups = null,
 }) {
   const valuesGrid = (Array.isArray(baseValuesGrid) ? baseValuesGrid : []).map((r) => (Array.isArray(r) ? [...r] : []));
   const formulasGrid = (Array.isArray(baseFormulasGrid) && baseFormulasGrid.length ? baseFormulasGrid : valuesGrid).map((r) =>
@@ -446,6 +579,7 @@ export function projectEmployeesToSalariesGrid({
       if (!PROTOTYPE_KEYS.has(k) && v !== undefined && v !== null && v !== "") notesGrid[k] = v;
     }
   }
+  const salLookup = ymLookups?.Salaries || buildHeaderYmLookupFromGrid_("Salaries", valuesGrid);
 
   // Clear editable Salaries bands (rows 4..53 cols A..I and L..end) & notes in rows 4..53
   for (let r0 = 3; r0 <= 52; r0++) {
@@ -472,9 +606,21 @@ export function projectEmployeesToSalariesGrid({
     if (!Number.isInteger(r0) || r0 < 3 || r0 > 52) continue;
 
     const rawScalars = emp.raw_scalars && typeof emp.raw_scalars === "object" ? emp.raw_scalars : {};
-    const monthlyOverrides = emp.monthly_overrides && typeof emp.monthly_overrides === "object" ? emp.monthly_overrides : {};
-    const customFormulas = emp.custom_formulas && typeof emp.custom_formulas === "object" ? emp.custom_formulas : {};
-    const cellNotes = emp.cell_notes && typeof emp.cell_notes === "object" ? emp.cell_notes : {};
+    const semOverrides =
+      emp.monthly_ym_overrides &&
+        typeof emp.monthly_ym_overrides === "object" &&
+        Object.keys(emp.monthly_ym_overrides).length > 0
+        ? convertSalariesSemanticMapToColMap(emp.monthly_ym_overrides, salLookup)
+        : null;
+    const monthlyOverrides = {
+      ...(emp.monthly_overrides && typeof emp.monthly_overrides === "object" ? emp.monthly_overrides : {}),
+      ...(semOverrides || {}),
+    };
+    const { customFormulas, cellNotes } = resolveEntityColFormulasAndNotesSemanticFirst_(emp, {
+      tabName: "Salaries",
+      fieldToCol: SALARIES_FIELD_TO_COL,
+      ymLookup: salLookup,
+    });
 
     const useScalarFallback =
       Object.keys(rawScalars).length === 0 &&
@@ -673,6 +819,7 @@ export function projectOutgoingItemsToGrid({
   baseValuesGrid = [],
   baseFormulasGrid = [],
   baseNotesGrid = {},
+  ymLookups = null,
 }) {
   const valuesGrid = (Array.isArray(baseValuesGrid) ? baseValuesGrid : []).map((r) => (Array.isArray(r) ? [...r] : []));
   const formulasGrid = (Array.isArray(baseFormulasGrid) && baseFormulasGrid.length ? baseFormulasGrid : valuesGrid).map((r) =>
@@ -684,6 +831,7 @@ export function projectOutgoingItemsToGrid({
       if (!PROTOTYPE_KEYS.has(k) && v !== undefined && v !== null && v !== "") notesGrid[k] = v;
     }
   }
+  const outLookup = ymLookups?.Outgoings || buildHeaderYmLookupFromGrid_("Outgoings", valuesGrid);
 
   const occupiedRows = new Set(items.map((it) => Number(it.sheet_row_num)).filter(Number.isInteger));
 
@@ -720,9 +868,21 @@ export function projectOutgoingItemsToGrid({
     if (!resolveOutgoingsSection_(rowNum)) continue;
 
     const rawScalars = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
-    const monthlyAmounts = it.monthly_amounts && typeof it.monthly_amounts === "object" ? it.monthly_amounts : {};
-    const customFormulas = it.custom_formulas && typeof it.custom_formulas === "object" ? it.custom_formulas : {};
-    const cellNotes = it.cell_notes && typeof it.cell_notes === "object" ? it.cell_notes : {};
+    const semMonthly =
+      it.monthly_ym_amounts &&
+        typeof it.monthly_ym_amounts === "object" &&
+        Object.keys(it.monthly_ym_amounts).length > 0
+        ? convertYmMapToColMap(it.monthly_ym_amounts, outLookup?.ymToCol)
+        : null;
+    const monthlyAmounts = {
+      ...(it.monthly_amounts && typeof it.monthly_amounts === "object" ? it.monthly_amounts : {}),
+      ...(semMonthly || {}),
+    };
+    const { customFormulas, cellNotes } = resolveEntityColFormulasAndNotesSemanticFirst_(it, {
+      tabName: "Outgoings",
+      fieldToCol: OUTGOING_FIELD_TO_COL,
+      ymLookup: outLookup,
+    });
 
     const useScalarFallback =
       Object.keys(rawScalars).length === 0 &&
@@ -910,9 +1070,12 @@ export function parseOutgNotesTabToContractorEntries({
 
 export function projectContractorEntriesToOutgNotesGrid({
   entries = [],
+  outgoingItems = [],
+  outgoingRowById = null,
   baseValuesGrid = [],
   baseFormulasGrid = [],
   baseNotesGrid = {},
+  ymLookups = null,
 }) {
   const valuesGrid = (Array.isArray(baseValuesGrid) ? baseValuesGrid : []).map((r) => (Array.isArray(r) ? [...r] : []));
   const formulasGrid = (Array.isArray(baseFormulasGrid) && baseFormulasGrid.length ? baseFormulasGrid : valuesGrid).map((r) =>
@@ -924,6 +1087,14 @@ export function projectContractorEntriesToOutgNotesGrid({
       if (!PROTOTYPE_KEYS.has(k) && v !== undefined && v !== null && v !== "") notesGrid[k] = v;
     }
   }
+
+  const rowByItemId = outgoingRowById instanceof Map ? new Map(outgoingRowById) : new Map();
+  for (const it of outgoingItems || []) {
+    if (it?.id && Number.isInteger(Number(it.sheet_row_num))) {
+      rowByItemId.set(it.id, Number(it.sheet_row_num));
+    }
+  }
+  const ymToCol = ymLookups?.Outgoings?.ymToCol || buildHeaderYmLookupFromGrid_("OutgNotes", valuesGrid).ymToCol;
 
   // Clear monthly cells in rows 13..111
   for (let r0 = 12; r0 <= 110; r0++) {
@@ -939,19 +1110,29 @@ export function projectContractorEntriesToOutgNotesGrid({
     }
   }
 
-  // Group entries by (sheet_row_num, sheet_col_idx) ordered by block_order
+  // Group entries semantic-first by (outgoing_item_id -> sheet_row_num, period_ym -> sheet_col_idx)
   const byCell = new Map();
   for (const e of entries || []) {
-    const k = `${e.sheet_row_num}:${e.sheet_col_idx}`;
+    const resolvedRow =
+      e.outgoing_item_id && rowByItemId.has(e.outgoing_item_id)
+        ? rowByItemId.get(e.outgoing_item_id)
+        : Number(e.sheet_row_num);
+    const cleanYm = String(e.period_ym || "").trim();
+    const resolvedCol =
+      cleanYm && ymToCol instanceof Map && ymToCol.has(cleanYm)
+        ? ymToCol.get(cleanYm)
+        : Number(e.sheet_col_idx);
+    if (!Number.isInteger(resolvedRow) || !Number.isInteger(resolvedCol)) continue;
+    const k = `${resolvedRow}:${resolvedCol}`;
     if (!byCell.has(k)) byCell.set(k, []);
-    byCell.get(k).push(e);
+    byCell.get(k).push({ ...e, _resolvedRow: resolvedRow, _resolvedCol: resolvedCol });
   }
 
   for (const list of byCell.values()) {
     list.sort((a, b) => (Number(a.block_order) || 0) - (Number(b.block_order) || 0));
     const first = list[0];
-    const r0 = Number(first.sheet_row_num) - 1;
-    const c0 = Number(first.sheet_col_idx);
+    const r0 = Number(first._resolvedRow) - 1;
+    const c0 = Number(first._resolvedCol);
     if (r0 < 12 || r0 > 110 || !MONTHLY_48_COL_SET.has(c0)) continue;
 
     const formulaMeta = String(first.custom_formula || "");
@@ -1061,12 +1242,14 @@ export function projectNbToFindRecordToGrid({
   baseValuesGrid = [],
   baseFormulasGrid = [],
   baseNotesGrid = {},
+  ymLookups = null,
 }) {
   const valuesGrid = (Array.isArray(baseValuesGrid) ? baseValuesGrid : []).map((r) => (Array.isArray(r) ? [...r] : []));
   const formulasGrid = (Array.isArray(baseFormulasGrid) && baseFormulasGrid.length ? baseFormulasGrid : valuesGrid).map((r) =>
     Array.isArray(r) ? [...r] : []
   );
   const notesGrid = {};
+  const nbLookup = ymLookups?.NBtoFind || buildHeaderYmLookupFromGrid_("NBtoFind", valuesGrid);
 
   for (const r0 of NBTF_SETTING_ROWS0) {
     if (Array.isArray(valuesGrid[r0]) && valuesGrid[r0].length > 0) valuesGrid[r0][0] = "";
@@ -1098,6 +1281,27 @@ export function projectNbToFindRecordToGrid({
       const fStr = Object.prototype.hasOwnProperty.call(customFormulas, k) ? customFormulas[k] : undefined;
       const fgOverride = Object.prototype.hasOwnProperty.call(customFormulas, `fg:${k}`) ? customFormulas[`fg:${k}`] : undefined;
       writeCellToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, c0, val, fStr, fgOverride, "");
+    }
+
+    // Semantic YYYY-MM overlays on top of raw_cells while preserving existing formulas at each (r0, c0)
+    const ymOverlayRows = [
+      [2, record.ym_manual_revenue_targets],
+      [4, record.ym_manual_direct_costs],
+      [9, record.ym_total_income_targets],
+      [11, record.ym_budget_targets],
+      [24, record.ym_use_nb_flags],
+    ];
+    for (const [r0, ymMap] of ymOverlayRows) {
+      if (!ymMap || typeof ymMap !== "object" || Object.keys(ymMap).length === 0) continue;
+      const colMap = convertYmMapToColMap(ymMap, nbLookup?.ymToCol);
+      for (const [cKey, val] of Object.entries(colMap)) {
+        const c0 = parseInt(cKey, 10);
+        if (!Number.isInteger(c0) || !isNonEmptyCell_(val)) continue;
+        const k = `${r0}:${c0}`;
+        const fStr = Object.prototype.hasOwnProperty.call(customFormulas, k) ? customFormulas[k] : undefined;
+        const fgOverride = Object.prototype.hasOwnProperty.call(customFormulas, `fg:${k}`) ? customFormulas[`fg:${k}`] : undefined;
+        writeCellToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, c0, val, fStr, fgOverride, "");
+      }
     }
 
     for (const [k, nStr] of Object.entries(cellNotes)) {
@@ -1246,6 +1450,7 @@ export function projectBudgetItemsToGrid({
   baseValuesGrid = [],
   baseFormulasGrid = [],
   baseNotesGrid = {},
+  ymLookups = null,
 }) {
   const valuesGrid = (Array.isArray(baseValuesGrid) ? baseValuesGrid : []).map((r) => (Array.isArray(r) ? [...r] : []));
   const formulasGrid = (Array.isArray(baseFormulasGrid) && baseFormulasGrid.length ? baseFormulasGrid : valuesGrid).map((r) =>
@@ -1257,6 +1462,7 @@ export function projectBudgetItemsToGrid({
       if (!PROTOTYPE_KEYS.has(k) && v !== undefined && v !== null && v !== "") notesGrid[k] = v;
     }
   }
+  const budLookup = ymLookups?.Budget || buildHeaderYmLookupFromGrid_("Budget", valuesGrid);
 
   const occupiedRows = new Set(items.map((it) => Number(it.sheet_row_num)).filter(Number.isInteger));
   for (const rowNum of occupiedRows) {
@@ -1286,9 +1492,21 @@ export function projectBudgetItemsToGrid({
     if (!BUDGET_SECTION_BY_ROW.has(rowNum)) continue;
 
     const rawScalars = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
-    const monthlyValues = it.monthly_values && typeof it.monthly_values === "object" ? it.monthly_values : {};
-    const customFormulas = it.custom_formulas && typeof it.custom_formulas === "object" ? it.custom_formulas : {};
-    const cellNotes = it.cell_notes && typeof it.cell_notes === "object" ? it.cell_notes : {};
+    const semMonthly =
+      it.monthly_ym_values &&
+        typeof it.monthly_ym_values === "object" &&
+        Object.keys(it.monthly_ym_values).length > 0
+        ? convertYmMapToColMap(it.monthly_ym_values, budLookup?.ymToCol)
+        : null;
+    const monthlyValues = {
+      ...(it.monthly_values && typeof it.monthly_values === "object" ? it.monthly_values : {}),
+      ...(semMonthly || {}),
+    };
+    const { customFormulas, cellNotes } = resolveEntityColFormulasAndNotesSemanticFirst_(it, {
+      tabName: "Budget",
+      fieldToCol: BUDGET_FIELD_TO_COL,
+      ymLookup: budLookup,
+    });
 
     const useScalarFallback =
       Object.keys(rawScalars).length === 0 &&
@@ -1355,6 +1573,7 @@ export function parseCashTabToAdjustments({
   const headerRow = Array.isArray(valuesGrid[0]) ? valuesGrid[0] : [];
   const rows = [];
   const maxR = Math.min(76, Math.max(valuesGrid.length, formulasGrid.length, 76));
+  const seenKeys = new Map();
 
   for (let r0 = 0; r0 < maxR; r0++) {
     const rowNum = r0 + 1;
@@ -1371,12 +1590,20 @@ export function parseCashTabToAdjustments({
       const hasValOrForm = editable && (isNonEmptyCell_(val) || isFormulaStr_(f));
       if (!hasValOrForm && !noteStr) continue;
 
+      const parsedYm = parseHeaderYearMonth_(headerRow[c]);
+      const sem = buildCashSemanticKeys_({ rowNum, colIdx: c, lineKey, periodYm: parsedYm });
+      const composite = `${sem.section_key}\u0000${sem.period_ym}\u0000${sem.semantic_line_key}`;
+      const dupCount = (seenKeys.get(composite) || 0) + 1;
+      seenKeys.set(composite, dupCount);
+
       rows.push({
         client_id: clientId,
         client_name: clientName,
         sheet_row_num: rowNum,
         sheet_col_idx: c,
-        period_ym: parseHeaderYearMonth_(headerRow[c]),
+        section_key: sem.section_key,
+        semantic_line_key: dupCount === 1 ? sem.semantic_line_key : `${sem.semantic_line_key}#${dupCount}`,
+        period_ym: sem.period_ym,
         line_key: lineKey,
         numeric_value: hasValOrForm ? parseNullableNumeric_(val) : null,
         raw_value: hasValOrForm ? (val !== undefined ? val : null) : null,
@@ -1406,6 +1633,21 @@ export function projectCashAdjustmentsToGrid({
     }
   }
 
+  const cashLookup = buildHeaderYmLookupFromGrid_("Cash", valuesGrid);
+  const rowBySectionLineKey = new Map();
+  const seenRowLabelCount = new Map();
+  for (let r0 = 0; r0 < 76; r0++) {
+    const rowNum = r0 + 1;
+    const sectionKey = rowNum > 44 ? "secondary" : "primary";
+    const lineLabel = String(valuesGrid[r0]?.[0] ?? "").trim();
+    const baseLineKey = lineLabel || `row_${rowNum}`;
+    const sk = `${sectionKey}\u0000${baseLineKey}`;
+    const n = (seenRowLabelCount.get(sk) || 0) + 1;
+    seenRowLabelCount.set(sk, n);
+    const disambigKey = n === 1 ? baseLineKey : `${baseLineKey}#${n}`;
+    rowBySectionLineKey.set(`${sectionKey}\u0000${disambigKey}`, rowNum);
+  }
+
   for (let r0 = 0; r0 < 76; r0++) {
     const rowNum = r0 + 1;
     for (let c = 1; c <= 36; c++) {
@@ -1418,9 +1660,16 @@ export function projectCashAdjustmentsToGrid({
   }
 
   for (const adj of adjustments || []) {
-    const rowNum = Number(adj.sheet_row_num);
+    const rawSecKey =
+      adj.section_key || (Number(adj.sheet_row_num) > 44 ? "secondary" : "primary");
+    const rawLineKey = String(adj.semantic_line_key || adj.line_key || "").trim();
+    const semRow = rawLineKey ? rowBySectionLineKey.get(`${rawSecKey}\u0000${rawLineKey}`) : null;
+    const rowNum = Number.isInteger(semRow) ? semRow : Number(adj.sheet_row_num);
     const r0 = rowNum - 1;
-    const c = Number(adj.sheet_col_idx);
+
+    const cleanYm = String(adj.period_ym || "").trim();
+    const semCol = cleanYm && cashLookup.ymToCol.has(cleanYm) ? cashLookup.ymToCol.get(cleanYm) : null;
+    const c = Number.isInteger(semCol) ? semCol : Number(adj.sheet_col_idx);
     if (!Number.isInteger(r0) || r0 < 0 || r0 >= 76 || !Number.isInteger(c) || c < 1 || c > 36) continue;
 
     if (isCashCellEditable(rowNum, c)) {
@@ -2479,10 +2728,14 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
   if (tabSet.has("Cash") || options.includeBankBreakdowns) {
     if (tabSet.has("Cash")) {
       const g = loadedGrids.Cash || {};
-      const existingCash =
+      const { checkPhase8efSchemaStatus } = await import("./phase8BridgeLayoutService.js");
+      const [existingCash, schema8ef] = await Promise.all([
         preloadedFlags.includeCash && Array.isArray(preloadedBundle?.cashAdjustments)
           ? preloadedBundle.cashAdjustments
-          : await fetchAllRowsForClient_(supabase, "pulse_cash_adjustments", ctx.clientId);
+          : fetchAllRowsForClient_(supabase, "pulse_cash_adjustments", ctx.clientId),
+        checkPhase8efSchemaStatus(),
+      ]);
+      const cashReady = Boolean(schema8ef?.cashReady);
       const desiredCash = parseCashTabToAdjustments({
         clientId: ctx.clientId,
         clientName: ctx.clientName,
@@ -2491,27 +2744,63 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         notesGrid: g.notes_grid,
       });
 
-      const byCoord = new Map(existingCash.map((r) => [`${r.sheet_row_num}:${r.sheet_col_idx}`, r]));
-      const usedCoords = new Set();
+      const semKeyOf = (r) => {
+        const sk = r.section_key || (Number(r.sheet_row_num || 0) > 44 ? "secondary" : "primary");
+        const ym = String(r.period_ym || "").trim() || `col_${r.sheet_col_idx ?? 0}`;
+        const slk = String(r.semantic_line_key || r.line_key || "").trim() || `row_${r.sheet_row_num ?? r.id ?? 0}`;
+        return `${sk}::${ym}::${slk}`;
+      };
+      const bySem = new Map();
+      const byCoord = new Map();
+      for (const r of existingCash) {
+        bySem.set(semKeyOf(r), r);
+        if (r.sheet_row_num != null && r.sheet_col_idx != null) {
+          byCoord.set(`${r.sheet_row_num}:${r.sheet_col_idx}`, r);
+        }
+      }
+      const usedIds = new Set();
       const cashToUpdate = [];
-      const cashToInsertByCoord = new Map();
+      const cashToInsertByKey = new Map();
+      const sanitizeCashPayload = (obj) => {
+        if (cashReady) return obj;
+        const { section_key: _sk, semantic_line_key: _slk, ...legacyObj } = obj;
+        return legacyObj;
+      };
       for (const adj of desiredCash) {
+        const sk = semKeyOf(adj);
         const ck = `${adj.sheet_row_num}:${adj.sheet_col_idx}`;
-        usedCoords.add(ck);
-        const prev = byCoord.get(ck);
+        let prev = bySem.get(sk);
+        if (prev && usedIds.has(prev.id)) prev = null;
+        if (!prev) {
+          const coordCand = byCoord.get(ck);
+          if (coordCand && !usedIds.has(coordCand.id)) prev = coordCand;
+        }
         if (prev?.id) {
-          const payload = { id: prev.id, ...adj };
-          if (forceFullUpsert || hasRecordChanged_(prev, payload, ["sheet_row_num", "sheet_col_idx", "numeric_value"], ["raw_value"])) {
+          usedIds.add(prev.id);
+          const payload = sanitizeCashPayload({ id: prev.id, ...adj });
+          if (
+            forceFullUpsert ||
+            hasRecordChanged_(
+              prev,
+              payload,
+              ["sheet_row_num", "sheet_col_idx", "numeric_value"],
+              ["raw_value"]
+            )
+          ) {
             cashToUpdate.push(payload);
           }
         } else {
-          cashToInsertByCoord.set(ck, { ...adj });
+          cashToInsertByKey.set(cashReady ? sk : ck, sanitizeCashPayload({ ...adj }));
         }
       }
-      const cashToInsert = [...cashToInsertByCoord.values()];
-      const obsIds = existingCash.filter((r) => !usedCoords.has(`${r.sheet_row_num}:${r.sheet_col_idx}`)).map((r) => r.id);
+      const cashToInsert = [...cashToInsertByKey.values()];
+      const obsIds = existingCash.filter((r) => !usedIds.has(r.id)).map((r) => r.id);
       for (let i = 0; i < obsIds.length; i += 200) {
-        const { error } = await supabase.from("pulse_cash_adjustments").delete().in("id", obsIds.slice(i, i + 200));
+        const { error } = await supabase
+          .from("pulse_cash_adjustments")
+          .delete()
+          .eq("client_id", ctx.clientId)
+          .in("id", obsIds.slice(i, i + 200));
         if (error) throw new Error(`Failed deleting pulse_cash_adjustments: ${error.message}`);
       }
       for (let i = 0; i < cashToUpdate.length; i += 200) {

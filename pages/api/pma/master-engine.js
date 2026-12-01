@@ -151,6 +151,8 @@ import {
   verifyPhase8bUuidReadiness,
   verifyPhase8cBridgeAndProactiveParity,
   verifyPhase8eInputsSemanticParity,
+  verifyPhase8fFinalCutoverReadiness,
+  promoteClientsToPureRelational,
   setClientPhase8Mode,
 } from "../../../services/phase8BridgeLayoutService.js";
 import { verifyPhase8dAutomatorParity } from "../../../services/phase8dParityService.js";
@@ -1292,6 +1294,38 @@ export default async function handler(req, res) {
         onlyActive: Boolean(req.body?.onlyActive),
       });
       return res.status(200).json({ success: true, parityReport });
+    }
+
+    if (action === "verify_phase8f_parity") {
+      const parityReport = await verifyPhase8fFinalCutoverReadiness({
+        clientName: req.body?.allClients ? null : cleanClient,
+        onlyActive: Boolean(req.body?.onlyActive),
+      });
+      return res.status(200).json({ success: true, parityReport });
+    }
+
+    if (action === "promote_phase8_pure_relational") {
+      const dryRun = req.body?.dryRun !== false;
+      const result = await promoteClientsToPureRelational({
+        clientName: req.body?.allClients ? null : cleanClient,
+        allClients: Boolean(req.body?.allClients),
+        onlyActive: Boolean(req.body?.onlyActive),
+        dryRun,
+      });
+      if (!dryRun) {
+        const sheets = await getSheetsClient();
+        await logPmaActivity(sheets, {
+          automationCommanderSheetId: acId,
+          clientName: req.body?.allClients ? "ALL CLIENTS" : cleanClient,
+          category: "SYSTEM",
+          action: "PHASE8F_PURE_RELATIONAL_PROMOTED",
+          summary: `Promoted ${result.promotedCount || 0} client(s) to pure_relational Phase 8 mode`,
+          details: result,
+          userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
+        }).catch(() => { });
+      }
+      const status = await getStage2Status(cleanClient);
+      return res.status(200).json({ success: true, result, status });
     }
 
     if (action === "set_client_phase8_mode") {

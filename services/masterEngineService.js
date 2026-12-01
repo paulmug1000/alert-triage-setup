@@ -8820,11 +8820,21 @@ async function syncInvoicesTableFromGrid_(ctx, grid) {
     });
   }
 
+  const { checkPhase8efSchemaStatus } = await import("./phase8BridgeLayoutService.js");
+  const { assignSourceRecordKeys_, buildMasterRowSourceKeyFns } = await import("./relationalMasterService.js");
+  const schema8ef = await checkPhase8efSchemaStatus();
+  const keyFns = buildMasterRowSourceKeyFns("accounting_invoices");
+  const preparedRows = assignSourceRecordKeys_(rows, keyFns.baseKeyFn, keyFns.partitionFn).map((row) => {
+    if (schema8ef?.masterReady) return row;
+    const { source_record_key: _srk, sort_order: _so, ...legacy } = row;
+    return legacy;
+  });
+
   await supabase.from("accounting_invoices").delete().eq("client_name", ctx.clientName);
-  for (let i = 0; i < rows.length; i += 200) {
-    await supabase.from("accounting_invoices").insert(rows.slice(i, i + 200));
+  for (let i = 0; i < preparedRows.length; i += 200) {
+    await supabase.from("accounting_invoices").insert(preparedRows.slice(i, i + 200));
   }
-  return rows.length;
+  return preparedRows.length;
 }
 
 async function syncDirectCostsTableFromGrid_(ctx, grid) {
@@ -8876,11 +8886,21 @@ async function syncDirectCostsTableFromGrid_(ctx, grid) {
     });
   }
 
+  const { checkPhase8efSchemaStatus } = await import("./phase8BridgeLayoutService.js");
+  const { assignSourceRecordKeys_, buildMasterRowSourceKeyFns } = await import("./relationalMasterService.js");
+  const schema8ef = await checkPhase8efSchemaStatus();
+  const keyFns = buildMasterRowSourceKeyFns("accounting_direct_costs");
+  const preparedRows = assignSourceRecordKeys_(rows, keyFns.baseKeyFn, keyFns.partitionFn).map((row) => {
+    if (schema8ef?.masterReady) return row;
+    const { source_record_key: _srk, sort_order: _so, ...legacy } = row;
+    return legacy;
+  });
+
   await supabase.from("accounting_direct_costs").delete().eq("client_name", ctx.clientName);
-  for (let i = 0; i < rows.length; i += 200) {
-    await supabase.from("accounting_direct_costs").insert(rows.slice(i, i + 200));
+  for (let i = 0; i < preparedRows.length; i += 200) {
+    await supabase.from("accounting_direct_costs").insert(preparedRows.slice(i, i + 200));
   }
-  return rows.length;
+  return preparedRows.length;
 }
 
 async function syncPLLinesTableFromGrid_(ctx, grid) {
@@ -8922,12 +8942,20 @@ async function syncPLLinesTableFromGrid_(ctx, grid) {
     }
   }
 
+  const { checkPhase8efSchemaStatus } = await import("./phase8BridgeLayoutService.js");
+  const { assignSourceRecordKeys_, buildMasterRowSourceKeyFns } = await import("./relationalMasterService.js");
+  const schema8ef = await checkPhase8efSchemaStatus();
   await supabase.from("accounting_pl_lines").delete().eq("client_name", ctx.clientName);
   const dedup = new Map();
   for (const item of rows) {
     dedup.set(`${item.month_date}:::${item.account_name}:::${item.basis}`, item);
   }
-  const uniqueRows = [...dedup.values()];
+  const keyFns = buildMasterRowSourceKeyFns("accounting_pl_lines");
+  const uniqueRows = assignSourceRecordKeys_([...dedup.values()], keyFns.baseKeyFn, keyFns.partitionFn).map((row) => {
+    if (schema8ef?.masterReady) return row;
+    const { source_record_key: _srk, sort_order: _so, ...legacy } = row;
+    return legacy;
+  });
   for (let i = 0; i < uniqueRows.length; i += 200) {
     await supabase.from("accounting_pl_lines").insert(uniqueRows.slice(i, i + 200));
   }
@@ -8961,10 +8989,18 @@ async function syncCrmDealsTableFromGrid_(ctx, grid) {
     });
   }
 
+  const { checkPhase8efSchemaStatus } = await import("./phase8BridgeLayoutService.js");
+  const { assignSourceRecordKeys_, buildMasterRowSourceKeyFns } = await import("./relationalMasterService.js");
+  const schema8ef = await checkPhase8efSchemaStatus();
   await supabase.from("crm_deals_raw").delete().eq("client_name", ctx.clientName);
   const dedup = new Map();
   for (const item of rows) dedup.set(item.external_id, item);
-  const uniqueRows = [...dedup.values()];
+  const keyFns = buildMasterRowSourceKeyFns("crm_deals_raw");
+  const uniqueRows = assignSourceRecordKeys_([...dedup.values()], keyFns.baseKeyFn, keyFns.partitionFn).map((row) => {
+    if (schema8ef?.masterReady) return row;
+    const { source_record_key: _srk, sort_order: _so, ...legacy } = row;
+    return legacy;
+  });
   for (let i = 0; i < uniqueRows.length; i += 200) {
     await supabase.from("crm_deals_raw").insert(uniqueRows.slice(i, i + 200));
   }
@@ -8999,10 +9035,18 @@ async function syncTimeEntriesTableFromGrid_(ctx, grid) {
     }
   }
 
+  const { checkPhase8efSchemaStatus } = await import("./phase8BridgeLayoutService.js");
+  const { assignSourceRecordKeys_, buildMasterRowSourceKeyFns } = await import("./relationalMasterService.js");
+  const schema8ef = await checkPhase8efSchemaStatus();
   await supabase.from("time_entries_raw").delete().eq("client_name", ctx.clientName);
   const dedup = new Map();
   for (const item of rows) dedup.set(`${item.month_date}:::${item.staff_name}:::${item.job_label}`, item);
-  const uniqueRows = [...dedup.values()];
+  const keyFns = buildMasterRowSourceKeyFns("time_entries_raw");
+  const uniqueRows = assignSourceRecordKeys_([...dedup.values()], keyFns.baseKeyFn, keyFns.partitionFn).map((row) => {
+    if (schema8ef?.masterReady) return row;
+    const { source_record_key: _srk, sort_order: _so, ...legacy } = row;
+    return legacy;
+  });
   for (let i = 0; i < uniqueRows.length; i += 200) {
     await supabase.from("time_entries_raw").insert(uniqueRows.slice(i, i + 200));
   }

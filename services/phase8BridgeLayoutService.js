@@ -39,6 +39,13 @@ import {
   parseOutgoingsTabToItems,
   parseNbToFindTabToRecord,
   parseBudgetTabToItems,
+  projectEmployeesToSalariesGrid,
+  projectOutgoingItemsToGrid,
+  projectContractorEntriesToOutgNotesGrid,
+  projectNbToFindRecordToGrid,
+  projectBudgetItemsToGrid,
+  projectCashAdjustmentsToGrid,
+  buildCashSemanticKeys_,
 } from "./relationalInputsService.js";
 import {
   evaluateSafeArithmetic,
@@ -79,6 +86,10 @@ export function sortPackableSlots3Tier_(a, b, kind) {
 const MIGRATION_0028_PATH = path.join(
   process.cwd(),
   "supabase/migrations/0028_phase8a_pure_relational_foundation.sql"
+);
+const MIGRATION_0029_PATH = path.join(
+  process.cwd(),
+  "supabase/migrations/0029_phase8ef_semantic_keys_and_decommission.sql"
 );
 
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -195,6 +206,19 @@ const NBTF_ROW_TO_KEY = new Map([
 
 let _cachedMigration0028Sql = null;
 let _schemaStatusCache = { checkedAt: 0, status: null };
+let _cachedMigration0029Sql = null;
+let _schema8efStatusCache = { checkedAt: 0, status: null };
+
+const PHASE7A_REPLACED_COMP_TYPES_LOCAL = [
+  "inv_app_list",
+  "inv_dash_list",
+  "inv_comp",
+  "jnl_app_list",
+  "dir_dash_list",
+  "dir_comp",
+  "crm_list",
+  "crm_comp",
+];
 
 function isMissingRelationOrColErr_(err) {
   const msg = String(err?.message || err || "");
@@ -386,11 +410,99 @@ export async function checkPhase8SchemaStatus({ forceRefresh = false } = {}) {
 }
 
 /**
- * Returns compact Phase 8A fleet status for `getMasterEngineStatus` (`DbView.jsx`).
+ * Reads migration 0029 SQL from disk once for PMA > Database 1-click copy.
+ */
+export function readMigration0029Sql() {
+  if (_cachedMigration0029Sql !== null) return _cachedMigration0029Sql;
+  try {
+    _cachedMigration0029Sql = fs.existsSync(MIGRATION_0029_PATH)
+      ? fs.readFileSync(MIGRATION_0029_PATH, "utf8")
+      : "";
+  } catch {
+    _cachedMigration0029Sql = "";
+  }
+  return _cachedMigration0029Sql;
+}
+
+/**
+ * Invalidates the cached Migration 0029 schema probe status.
+ */
+export function invalidatePhase8efSchemaCache() {
+  _schema8efStatusCache = { checkedAt: 0, status: null };
+}
+
+/**
+ * Checks whether Migration 0029 semantic key columns and constraints exist in Supabase.
+ */
+export async function checkPhase8efSchemaStatus({ forceRefresh = false } = {}) {
+  const migrationSql = readMigration0029Sql();
+  if (!isSupabaseConfigured()) {
+    return {
+      configured: false,
+      schemaReady: false,
+      cashReady: false,
+      masterReady: false,
+      reason: "Supabase is not configured.",
+      migrationSql,
+    };
+  }
+  const now = Date.now();
+  if (!forceRefresh && _schema8efStatusCache.status && now - _schema8efStatusCache.checkedAt < 60000) {
+    return _schema8efStatusCache.status;
+  }
+
+  const supabase = getSupabaseAdmin();
+  try {
+    const [cashProbe, invProbe, dirProbe, plProbe, crmProbe, timeProbe] = await Promise.all([
+      supabase.from("pulse_cash_adjustments").select("section_key, semantic_line_key").limit(1),
+      supabase.from("accounting_invoices").select("source_record_key, sort_order").limit(1),
+      supabase.from("accounting_direct_costs").select("source_record_key, sort_order").limit(1),
+      supabase.from("accounting_pl_lines").select("source_record_key, sort_order").limit(1),
+      supabase.from("crm_deals_raw").select("source_record_key, sort_order").limit(1),
+      supabase.from("time_entries_raw").select("source_record_key, sort_order").limit(1),
+    ]);
+
+    const cashReady = !cashProbe?.error;
+    const masterProbes = [invProbe, dirProbe, plProbe, crmProbe, timeProbe];
+    const masterErr = masterProbes.find((p) => p?.error);
+    const masterReady = !masterErr;
+    const errProbe = cashProbe?.error ? cashProbe : masterErr;
+    const schemaReady = cashReady && masterReady;
+    const reason = schemaReady
+      ? null
+      : (errProbe?.error?.message || "Migration 0029 required for Phase 8E+8F semantic keys.");
+    const status = {
+      configured: true,
+      schemaReady,
+      cashReady,
+      masterReady,
+      reason,
+      migrationSql,
+    };
+    _schema8efStatusCache = { checkedAt: now, status };
+    return status;
+  } catch (err) {
+    return {
+      configured: true,
+      schemaReady: false,
+      cashReady: false,
+      masterReady: false,
+      reason: err.message,
+      migrationSql,
+    };
+  }
+}
+
+/**
+ * Returns compact Phase 8A/8F fleet status for `getMasterEngineStatus` (`DbView.jsx`).
  */
 export async function getPhase8FoundationOverviewStats(clientsData = []) {
-  const schema = await checkPhase8SchemaStatus();
+  const [schema, schema8ef] = await Promise.all([
+    checkPhase8SchemaStatus(),
+    checkPhase8efSchemaStatus(),
+  ]);
   const migrationSql = schema.migrationSql || readMigration0028Sql();
+  const migration0029Sql = schema8ef.migrationSql || readMigration0029Sql();
 
   let clientsOnLegacyHybrid = 0;
   let clientsOnShadow = 0;
@@ -401,23 +513,31 @@ export async function getPhase8FoundationOverviewStats(clientsData = []) {
     else if (m === "shadow") clientsOnShadow++;
     else clientsOnLegacyHybrid++;
   }
+  const totalClientsCount = (clientsData || []).length;
 
   if (!schema.schemaReady || !isSupabaseConfigured()) {
     return {
       schemaReady: false,
+      phase8efSchemaReady: Boolean(schema8ef.schemaReady),
+      cashSemanticReady: Boolean(schema8ef.cashReady),
+      masterSemanticReady: Boolean(schema8ef.masterReady),
       migrationSql,
+      migration0029Sql,
       clientsOnLegacyHybrid,
       clientsOnShadow,
       clientsOnPureRelational,
+      pureRelationalClientsCount: clientsOnPureRelational,
+      totalClientsCount,
       bridgeLayoutRowsCount: 0,
       retainerPeriodsCount: 0,
       pendingRepackClientsCount: 0,
+      legacyComparisonBlobsCount: 0,
     };
   }
 
   const supabase = getSupabaseAdmin();
   try {
-    const [layoutCountRes, periodCountRes, pendingRepackRes] = await Promise.all([
+    const [layoutCountRes, periodCountRes, pendingRepackRes, legacyBlobCountRes] = await Promise.all([
       supabase.from("pulse_sheet_bridge_layout_map").select("id", { count: "exact", head: true }),
       supabase.from("pulse_retainer_periods").select("id", { count: "exact", head: true }),
       supabase
@@ -425,28 +545,46 @@ export async function getPhase8FoundationOverviewStats(clientsData = []) {
         .select("client_id")
         .eq("needs_repack", true)
         .limit(500),
+      supabase
+        .from("pulse_master_comparisons")
+        .select("id", { count: "exact", head: true })
+        .in("comparison_type", PHASE7A_REPLACED_COMP_TYPES_LOCAL),
     ]);
     const pendingClients = new Set((pendingRepackRes?.data || []).map((r) => r.client_id).filter(Boolean));
     return {
       schemaReady: true,
+      phase8efSchemaReady: Boolean(schema8ef.schemaReady),
+      cashSemanticReady: Boolean(schema8ef.cashReady),
+      masterSemanticReady: Boolean(schema8ef.masterReady),
       migrationSql,
+      migration0029Sql,
       clientsOnLegacyHybrid,
       clientsOnShadow,
       clientsOnPureRelational,
+      pureRelationalClientsCount: clientsOnPureRelational,
+      totalClientsCount,
       bridgeLayoutRowsCount: Number(layoutCountRes?.count || 0),
       retainerPeriodsCount: Number(periodCountRes?.count || 0),
       pendingRepackClientsCount: pendingClients.size,
+      legacyComparisonBlobsCount: Number(legacyBlobCountRes?.count || 0),
     };
   } catch {
     return {
       schemaReady: Boolean(schema.schemaReady),
+      phase8efSchemaReady: Boolean(schema8ef.schemaReady),
+      cashSemanticReady: Boolean(schema8ef.cashReady),
+      masterSemanticReady: Boolean(schema8ef.masterReady),
       migrationSql,
+      migration0029Sql,
       clientsOnLegacyHybrid,
       clientsOnShadow,
       clientsOnPureRelational,
+      pureRelationalClientsCount: clientsOnPureRelational,
+      totalClientsCount,
       bridgeLayoutRowsCount: 0,
       retainerPeriodsCount: 0,
       pendingRepackClientsCount: 0,
+      legacyComparisonBlobsCount: 0,
     };
   }
 }
@@ -3005,6 +3143,85 @@ export async function verifyPhase8eInputsSemanticParity({ clientName = null, onl
         },
       };
 
+      const schema8ef = await checkPhase8efSchemaStatus();
+      const { assignSourceRecordKeys_, buildMasterRowSourceKeyFns } = await import("./relationalMasterService.js");
+      const ymLookupsFull = buildClientHeaderYmLookups({ rollups: bundle.rollups || {}, inputsBundle: bundle });
+
+      // Cash semantic uniqueness invariant + semantic projection (stripped coords) parity
+      const seenCashSem = new Map();
+      const seenCashCellSem = new Map();
+      const strippedCashAdjustments = [];
+      for (const adj of bundle.cashAdjustments || []) {
+        const sem = buildCashSemanticKeys_({
+          rowNum: adj.sheet_row_num,
+          colIdx: adj.sheet_col_idx,
+          lineKey: adj.line_key,
+          periodYm: adj.period_ym,
+        });
+        const effSec = adj.section_key || sem.section_key;
+        const effYm = String(adj.period_ym || "").trim() || sem.period_ym;
+        const effBaseLine = String(adj.semantic_line_key || "").trim() || sem.semantic_line_key;
+        const composite = `${effSec}::${effYm}::${effBaseLine}`;
+        const n = (seenCashCellSem.get(composite) || 0) + 1;
+        seenCashCellSem.set(composite, n);
+        const effLine = adj.semantic_line_key ? effBaseLine : (n === 1 ? effBaseLine : `${effBaseLine}#${n}`);
+        const exactSem = `${effSec}::${effYm}::${effLine}`;
+        if (seenCashSem.has(exactSem) && diffs.length < 20) {
+          diffs.push(`pulse_cash_adjustments duplicate semantic key ${exactSem}`);
+        }
+        seenCashSem.set(exactSem, true);
+        if (schema8ef.cashReady && (!adj.semantic_line_key || !adj.section_key) && diffs.length < 20) {
+          diffs.push(`pulse_cash_adjustments ${adj.id || "(unknown)"} missing semantic key columns after 0029`);
+        }
+        strippedCashAdjustments.push({
+          ...adj,
+          section_key: effSec,
+          semantic_line_key: effLine,
+          period_ym: effYm,
+          sheet_row_num: null,
+          sheet_col_idx: null,
+        });
+      }
+
+      // Master ingestion tables semantic key uniqueness check (all 5 tables)
+      const masterTablesToCheck = [
+        { table: "accounting_invoices", selectCols: "id, record_kind, sheet_row_num, external_id, source_record_key" },
+        { table: "accounting_direct_costs", selectCols: "id, sheet_row_num, external_id, txn_date, account_name, net_amount, source_record_key" },
+        { table: "accounting_pl_lines", selectCols: "id, source_tab, sheet_row_num, row_kind, section, account_name, source_record_key" },
+        { table: "crm_deals_raw", selectCols: "id, sheet_row_num, external_id, company_name, deal_name, source_record_key" },
+        { table: "time_entries_raw", selectCols: "id, entry_kind, sheet_row_num, month_date, staff_name, client_label, job_label, source_record_key" },
+      ];
+      const masterCounts = {};
+      await Promise.all(
+        masterTablesToCheck.map(async ({ table, selectCols }) => {
+          const cols = schema8ef.masterReady ? selectCols : selectCols.replace(", source_record_key", "");
+          const rows = await fetchAllRowsByClientId_(supabase, table, ctx.clientId, { selectCols: cols, orderCol: "id" });
+          masterCounts[table] = rows.length;
+          const keyFns = buildMasterRowSourceKeyFns(table);
+          const ordered = [...rows].sort((a, b) => (Number(a.sheet_row_num || 0) - Number(b.sheet_row_num || 0)) || String(a.id || "").localeCompare(String(b.id || "")));
+          const keyed = assignSourceRecordKeys_(ordered, keyFns.baseKeyFn, keyFns.partitionFn);
+          const seenKeys = new Set();
+          for (let i = 0; i < keyed.length; i++) {
+            const pk = String(keyFns.partitionFn(keyed[i]) || "");
+            const rk = `${pk}\u0000${keyed[i].source_record_key}`;
+            if (seenKeys.has(rk) && diffs.length < 20) {
+              diffs.push(`${table} duplicate source_record_key ${rk}`);
+            }
+            seenKeys.add(rk);
+            if (schema8ef.masterReady && !String(ordered[i].source_record_key || "").trim() && diffs.length < 20) {
+              diffs.push(`${table} row ${ordered[i].id} missing source_record_key after 0029`);
+            }
+          }
+        })
+      );
+
+      // Load input tab blueprints once to verify project*ToGrid semantic-first parity across all 6 operating tabs
+      const inputBpRows = await fetchAllRowsByClientId_(supabase, "pulse_client_tab_blueprints", ctx.clientId, {
+        selectCols: "*",
+        orderCol: "tab_name",
+      });
+      const inputBpByTab = new Map((inputBpRows || []).map((r) => [r.tab_name, r]));
+
       const tabsToVerify = ["Salaries", "Outgoings", "OutgNotes", "NBtoFind", "Budget"];
       const tabSummaries = {};
       for (const tabName of tabsToVerify) {
@@ -3050,6 +3267,102 @@ export async function verifyPhase8eInputsSemanticParity({ clientName = null, onl
           }
         }
         tabSummaries[tabName] = { rows: maxRows, diffs: tabDiffCount };
+      }
+
+      // Compare project*ToGrid semantic-first output against baseline across Salaries, Outgoings, OutgNotes, NBtoFind, Budget, and Cash
+      const compareProjections = (label, baseProj, semProj) => {
+        const bv = baseProj?.valuesGrid || [];
+        const sv = semProj?.valuesGrid || [];
+        const bf = baseProj?.formulasGrid || [];
+        const sf = semProj?.formulasGrid || [];
+        const bn = baseProj?.notesGrid || {};
+        const sn = semProj?.notesGrid || {};
+        let pDiffs = 0;
+        const maxR = Math.max(bv.length, sv.length, bf.length, sf.length);
+        for (let r = 0; r < maxR; r++) {
+          const maxC = Math.max(bv[r]?.length || 0, sv[r]?.length || 0, bf[r]?.length || 0, sf[r]?.length || 0);
+          for (let c = 0; c < maxC; c++) {
+            if (String(bv[r]?.[c] ?? "") !== String(sv[r]?.[c] ?? "")) {
+              pDiffs++;
+              if (diffs.length < 20) diffs.push(`${label} project value r${r + 1}:c${c + 1} diff`);
+            }
+            if (String(bf[r]?.[c] ?? "") !== String(sf[r]?.[c] ?? "")) {
+              pDiffs++;
+              if (diffs.length < 20) diffs.push(`${label} project formula r${r + 1}:c${c + 1} diff`);
+            }
+          }
+        }
+        const nKeys = new Set([...Object.keys(bn).filter((k) => !k.startsWith("__")), ...Object.keys(sn).filter((k) => !k.startsWith("__"))]);
+        for (const k of nKeys) {
+          if (String(bn[k] ?? "") !== String(sn[k] ?? "")) {
+            pDiffs++;
+            if (diffs.length < 20) diffs.push(`${label} project note[${k}] diff`);
+          }
+        }
+        return { rows: maxR, diffs: pDiffs };
+      };
+
+      const expandInputBp = (tName) => {
+        const bp = inputBpByTab.get(tName);
+        if (!bp) return null;
+        const copy = { ...bp };
+        expandClientTabFromStorage_(copy, tName, { valuesOnly: false });
+        return copy;
+      };
+
+      const salBp = expandInputBp("Salaries");
+      if (salBp) {
+        const bP = projectEmployeesToSalariesGrid({ employees: bundle.employees || [], baseValuesGrid: salBp.values_grid, baseFormulasGrid: salBp.formulas_grid, baseNotesGrid: salBp.notes_grid, ymLookups: ymLookupsFull });
+        const sP = projectEmployeesToSalariesGrid({ employees: strippedBundle.employees || [], baseValuesGrid: salBp.values_grid, baseFormulasGrid: salBp.formulas_grid, baseNotesGrid: salBp.notes_grid, ymLookups: ymLookupsFull });
+        tabSummaries.SalariesProject = compareProjections("Salaries", bP, sP);
+      }
+      const outBp = expandInputBp("Outgoings");
+      if (outBp) {
+        const bP = projectOutgoingItemsToGrid({ items: bundle.outgoingItems || [], baseValuesGrid: outBp.values_grid, baseFormulasGrid: outBp.formulas_grid, baseNotesGrid: outBp.notes_grid, ymLookups: ymLookupsFull });
+        const sP = projectOutgoingItemsToGrid({ items: strippedBundle.outgoingItems || [], baseValuesGrid: outBp.values_grid, baseFormulasGrid: outBp.formulas_grid, baseNotesGrid: outBp.notes_grid, ymLookups: ymLookupsFull });
+        tabSummaries.OutgoingsProject = compareProjections("Outgoings", bP, sP);
+      }
+      const onBp = expandInputBp("OutgNotes");
+      if (onBp) {
+        const bP = projectContractorEntriesToOutgNotesGrid({ entries: bundle.contractorEntries || [], outgoingItems: bundle.outgoingItems || [], baseValuesGrid: onBp.values_grid, baseFormulasGrid: onBp.formulas_grid, baseNotesGrid: onBp.notes_grid, ymLookups: ymLookupsFull });
+        const sP = projectContractorEntriesToOutgNotesGrid({ entries: strippedBundle.contractorEntries || [], outgoingItems: bundle.outgoingItems || [], baseValuesGrid: onBp.values_grid, baseFormulasGrid: onBp.formulas_grid, baseNotesGrid: onBp.notes_grid, ymLookups: ymLookupsFull });
+        tabSummaries.OutgNotesProject = compareProjections("OutgNotes", bP, sP);
+      }
+      const nbBp = expandInputBp("NBtoFind");
+      if (nbBp) {
+        const bP = projectNbToFindRecordToGrid({ record: bundle.nbRecord || null, baseValuesGrid: nbBp.values_grid, baseFormulasGrid: nbBp.formulas_grid, baseNotesGrid: nbBp.notes_grid, ymLookups: ymLookupsFull });
+        const sP = projectNbToFindRecordToGrid({ record: strippedBundle.nbRecord || null, baseValuesGrid: nbBp.values_grid, baseFormulasGrid: nbBp.formulas_grid, baseNotesGrid: nbBp.notes_grid, ymLookups: ymLookupsFull });
+        tabSummaries.NBtoFindProject = compareProjections("NBtoFind", bP, sP);
+      }
+      const budBp = expandInputBp("Budget");
+      if (budBp) {
+        const bP = projectBudgetItemsToGrid({ items: bundle.budgetItems || [], baseValuesGrid: budBp.values_grid, baseFormulasGrid: budBp.formulas_grid, baseNotesGrid: budBp.notes_grid, ymLookups: ymLookupsFull });
+        const sP = projectBudgetItemsToGrid({ items: strippedBundle.budgetItems || [], baseValuesGrid: budBp.values_grid, baseFormulasGrid: budBp.formulas_grid, baseNotesGrid: budBp.notes_grid, ymLookups: ymLookupsFull });
+        tabSummaries.BudgetProject = compareProjections("Budget", bP, sP);
+      }
+      const cashBp = expandInputBp("Cash");
+      const { preloadClientRelationalFinancialsBundle, reconstructRelationalFinancialTabFromBundle } = await import(
+        "./relationalFinancialsService.js"
+      );
+      const finBundle = await preloadClientRelationalFinancialsBundle(ctx, { source: "db", includeFormulas: false });
+      const cashFinRec = finBundle ? reconstructRelationalFinancialTabFromBundle(finBundle, "Cash", { includeFormulas: false }) : null;
+      const cashBaseVals = cashFinRec?.values_grid?.length ? cashFinRec.values_grid : (cashBp?.values_grid || []);
+      const cashBaseForms = cashBp?.formulas_grid?.length ? cashBp.formulas_grid : cashBaseVals;
+      const cashBaseNotes = { ...(cashBp?.notes_grid || {}), ...(cashFinRec?.notes_grid || {}) };
+      if (cashBaseVals.length > 0) {
+        const bP = projectCashAdjustmentsToGrid({
+          adjustments: bundle.cashAdjustments || [],
+          baseValuesGrid: cashBaseVals,
+          baseFormulasGrid: cashBaseForms,
+          baseNotesGrid: cashBaseNotes,
+        });
+        const sP = projectCashAdjustmentsToGrid({
+          adjustments: strippedCashAdjustments,
+          baseValuesGrid: cashBaseVals,
+          baseFormulasGrid: cashBaseForms,
+          baseNotesGrid: cashBaseNotes,
+        });
+        tabSummaries.CashProject = compareProjections("Cash", bP, sP);
       }
 
       const sampleEmp = (bundle.employees || []).find((e) => e?.id && Number(e.sheet_row_num) >= 4) || null;
@@ -4909,5 +5222,296 @@ export async function verifyPhase8cBridgeAndProactiveParity({ clientName = null,
     mismatchClientsCount,
     errorClientsCount,
     results,
+  };
+}
+
+// ============================================================================
+// 11. PHASE 8F: FINAL CUTOVER READINESS, LEGACY CLEANUP & PURE RELATIONAL MODE
+// ============================================================================
+
+/**
+ * Verifies every Phase 8F final cutover invariant across all (or a single) client:
+ *   1. Migration 0028 schema, Bridge layout map completeness, and fixed retainer periods.
+ *   2. Native runtime modes (`comparison_exec_mode === 'relational'`, `jobs_write_mode === 'relational_direct'`,
+ *      `client_compute_mode === 'native'`, `master_compute_mode === 'native'`, `automator_exec_mode === 'native'`).
+ *   3. Typed `pulse_discrepancies` (`side = 'meta'`, domains `inv`, `dir`, `crm`) present so pruning
+ *      the 8 retired `pulse_master_comparisons` blobs is 100% safe for daily alerts & comparisons.
+ *   4. Migration 0029 semantic key status (`schema0029Ready`, zero blank `source_record_key` on
+ *      all 5 Master tables and zero blank `semantic_line_key` on `pulse_cash_adjustments`).
+ */
+export async function verifyPhase8fFinalCutoverReadiness({ clientName = null, onlyActive = false } = {}) {
+  if (!isSupabaseConfigured()) {
+    throw new Error("Supabase is not configured.");
+  }
+
+  const [schema0028, schema0029] = await Promise.all([
+    checkPhase8SchemaStatus({ forceRefresh: true }),
+    checkPhase8efSchemaStatus({ forceRefresh: true }),
+  ]);
+
+  if (!schema0028.schemaReady) {
+    return {
+      success: false,
+      schemaReady: false,
+      schema0029Ready: Boolean(schema0029.schemaReady),
+      checked: 0,
+      matched: 0,
+      mismatch: 0,
+      error: 1,
+      clientsChecked: 0,
+      matchedClientsCount: 0,
+      mismatchClientsCount: 0,
+      errorClientsCount: 1,
+      legacyComparisonBlobsTotal: 0,
+      pureRelationalClientsCount: 0,
+      results: [
+        {
+          clientName: clientName || "SYSTEM",
+          matched: false,
+          mismatchCount: 1,
+          error: schema0028.reason || "Migration 0028 is required.",
+        },
+      ],
+    };
+  }
+
+  const supabase = getSupabaseAdmin();
+  const [clientsRes, metaDiscRes, legacyMcRes] = await Promise.all([
+    supabase
+      .from("clients")
+      .select(
+        "id, client_name, status, client_mode, master_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, automator_exec_mode, phase8_mode, metadata"
+      )
+      .order("client_name", { ascending: true }),
+    supabase
+      .from("pulse_discrepancies")
+      .select("client_id, domain")
+      .eq("side", "meta"),
+    supabase
+      .from("pulse_master_comparisons")
+      .select("client_id, comparison_type")
+      .in("comparison_type", PHASE7A_REPLACED_COMP_TYPES_LOCAL),
+  ]);
+
+  if (clientsRes.error) throw new Error(`Failed loading clients: ${clientsRes.error.message}`);
+  if (metaDiscRes.error) throw new Error(`Failed loading discrepancy meta rows: ${metaDiscRes.error.message}`);
+  if (legacyMcRes.error) throw new Error(`Failed loading master comparison blobs: ${legacyMcRes.error.message}`);
+
+  const metaDomainsByClient = new Map();
+  for (const d of metaDiscRes.data || []) {
+    if (!d?.client_id) continue;
+    if (!metaDomainsByClient.has(d.client_id)) metaDomainsByClient.set(d.client_id, new Set());
+    metaDomainsByClient.get(d.client_id).add(d.domain);
+  }
+  const legacyBlobCountByClient = new Map();
+  for (const mc of legacyMcRes.data || []) {
+    if (!mc?.client_id) continue;
+    legacyBlobCountByClient.set(mc.client_id, (legacyBlobCountByClient.get(mc.client_id) || 0) + 1);
+  }
+
+  const targets = (clientsRes.data || []).filter((c) => {
+    if (clientName && normalizeTextKey_(c.client_name) !== normalizeTextKey_(clientName)) return false;
+    if (onlyActive && !isActiveClientRow(c)) return false;
+    return true;
+  });
+
+  const layoutCountEntries = await Promise.all(
+    targets.map(async (cl) => {
+      const { count, error: lmErr } = await supabase
+        .from("pulse_sheet_bridge_layout_map")
+        .select("id", { count: "exact", head: true })
+        .eq("client_id", cl.id);
+      if (lmErr) throw new Error(`Failed counting bridge layout rows for ${cl.client_name}: ${lmErr.message}`);
+      return [cl.id, Number(count || 0)];
+    })
+  );
+  const layoutCountByClient = new Map(layoutCountEntries);
+
+  const masterCheckTables = [
+    "accounting_invoices",
+    "accounting_direct_costs",
+    "accounting_pl_lines",
+    "crm_deals_raw",
+    "time_entries_raw",
+  ];
+
+  const results = [];
+  let legacyComparisonBlobsTotal = 0;
+  let pureRelationalClientsCount = 0;
+
+  for (const cl of targets) {
+    try {
+      const diffs = [];
+      const phase8Mode = String(cl.phase8_mode || cl.metadata?.phase8_mode || "legacy_hybrid").trim().toLowerCase();
+      if (phase8Mode === "pure_relational") pureRelationalClientsCount++;
+
+      const blobCount = legacyBlobCountByClient.get(cl.id) || 0;
+      legacyComparisonBlobsTotal += blobCount;
+
+      if (!cl.grid_storage_retired) diffs.push("grid_storage_retired is false");
+      if (String(cl.comparison_exec_mode || "").toLowerCase() !== "relational") {
+        diffs.push(`comparison_exec_mode=${cl.comparison_exec_mode} (expected relational)`);
+      }
+      if (String(cl.jobs_write_mode || "").toLowerCase() !== "relational_direct") {
+        diffs.push(`jobs_write_mode=${cl.jobs_write_mode} (expected relational_direct)`);
+      }
+      if (String(cl.client_compute_mode || "").toLowerCase() !== "native") {
+        diffs.push(`client_compute_mode=${cl.client_compute_mode} (expected native)`);
+      }
+      if (String(cl.master_compute_mode || "").toLowerCase() !== "native") {
+        diffs.push(`master_compute_mode=${cl.master_compute_mode} (expected native)`);
+      }
+      if (String(cl.automator_exec_mode || "native").toLowerCase() !== "native") {
+        diffs.push(`automator_exec_mode=${cl.automator_exec_mode} (expected native)`);
+      }
+
+      const discDomains = metaDomainsByClient.get(cl.id) || new Set();
+      for (const reqDom of ["inv", "dir", "crm"]) {
+        if (!discDomains.has(reqDom)) {
+          diffs.push(`pulse_discrepancies side=meta missing domain "${reqDom}"`);
+        }
+      }
+
+      const bridgeMode = String(cl.metadata?.sheet_bridge_mode || "off").trim().toLowerCase();
+      const layoutCount = layoutCountByClient.get(cl.id) || 0;
+      if (bridgeMode === "live" && layoutCount === 0) {
+        diffs.push("Live bridged client has 0 pulse_sheet_bridge_layout_map rows");
+      }
+
+      if (schema0029.schemaReady) {
+        const [blankCashRes, ...blankMasterRes] = await Promise.all([
+          supabase
+            .from("pulse_cash_adjustments")
+            .select("id", { count: "exact", head: true })
+            .eq("client_id", cl.id)
+            .or("semantic_line_key.eq.,section_key.not.in.(primary,secondary)"),
+          ...masterCheckTables.map((tbl) =>
+            supabase
+              .from(tbl)
+              .select("id", { count: "exact", head: true })
+              .eq("client_id", cl.id)
+              .eq("source_record_key", "")
+          ),
+        ]);
+        if ((blankCashRes?.count || 0) > 0) {
+          diffs.push(`pulse_cash_adjustments has ${blankCashRes.count} row(s) missing semantic keys`);
+        }
+        blankMasterRes.forEach((res, idx) => {
+          if ((res?.count || 0) > 0) {
+            diffs.push(`${masterCheckTables[idx]} has ${res.count} row(s) missing source_record_key`);
+          }
+        });
+      }
+
+      results.push({
+        clientName: cl.client_name,
+        matched: diffs.length === 0,
+        mismatchCount: diffs.length,
+        phase8Mode,
+        sheetBridgeMode: bridgeMode,
+        bridgeLayoutRows: layoutCount,
+        legacyComparisonBlobsCount: blobCount,
+        schema0029Ready: Boolean(schema0029.schemaReady),
+        sampleMismatches: diffs.slice(0, 10),
+      });
+    } catch (err) {
+      results.push({
+        clientName: cl.client_name,
+        matched: false,
+        mismatchCount: 1,
+        error: err.message,
+      });
+    }
+  }
+
+  const matchedClientsCount = results.filter((r) => r.matched && !r.error).length;
+  const errorClientsCount = results.filter((r) => Boolean(r.error)).length;
+  const mismatchClientsCount = results.length - matchedClientsCount - errorClientsCount;
+
+  return {
+    success: mismatchClientsCount === 0 && errorClientsCount === 0,
+    schemaReady: true,
+    schema0029Ready: Boolean(schema0029.schemaReady),
+    checked: results.length,
+    matched: matchedClientsCount,
+    mismatch: mismatchClientsCount,
+    error: errorClientsCount,
+    clientsChecked: results.length,
+    matchedClientsCount,
+    mismatchClientsCount,
+    errorClientsCount,
+    legacyComparisonBlobsTotal,
+    pureRelationalClientsCount,
+    results,
+  };
+}
+
+/**
+ * Promotes eligible client(s) to `phase8_mode = 'pure_relational'` after verifying
+ * Migration 0029 semantic keys and Phase 8F cutover readiness. Defaults `dryRun = true`.
+ */
+export async function promoteClientsToPureRelational({
+  clientName = null,
+  allClients = false,
+  onlyActive = false,
+  dryRun = true,
+} = {}) {
+  const targetClient = allClients ? null : (clientName || null);
+  const schema0029 = await checkPhase8efSchemaStatus({ forceRefresh: true });
+  const readiness = await verifyPhase8fFinalCutoverReadiness({
+    clientName: targetClient,
+    onlyActive,
+  });
+
+  if (!dryRun && !schema0029.schemaReady) {
+    throw new Error("Apply Migration 0029 in Supabase SQL Editor before promoting clients to pure_relational.");
+  }
+  if (!dryRun && (readiness.mismatchClientsCount > 0 || readiness.errorClientsCount > 0)) {
+    throw new Error(
+      `Phase 8F readiness verification failed (${readiness.mismatchClientsCount} mismatch, ${readiness.errorClientsCount} error). Fix readiness issues before promoting.`
+    );
+  }
+
+  const eligibleNames = (readiness.results || [])
+    .filter((r) => r.matched && r.phase8Mode !== "pure_relational")
+    .map((r) => r.clientName);
+
+  if (dryRun) {
+    return {
+      success: readiness.success,
+      dryRun: true,
+      schema0029Ready: Boolean(schema0029.schemaReady),
+      eligibleCount: eligibleNames.length,
+      promotedCount: 0,
+      alreadyPureRelationalCount: readiness.pureRelationalClientsCount,
+      legacyComparisonBlobsTotal: readiness.legacyComparisonBlobsTotal,
+      eligibleClients: eligibleNames,
+      readiness,
+    };
+  }
+
+  const supabase = getSupabaseAdmin();
+  const promoted = [];
+  for (const cName of eligibleNames) {
+    const out = await setClientPhase8Mode(cName, "pure_relational");
+    promoted.push(out.clientName);
+  }
+  invalidateSheetContextCache();
+
+  const { count: remainingPurCount } = await supabase
+    .from("clients")
+    .select("id", { count: "exact", head: true })
+    .eq("phase8_mode", "pure_relational");
+
+  return {
+    success: true,
+    dryRun: false,
+    schema0029Ready: true,
+    eligibleCount: eligibleNames.length,
+    promotedCount: promoted.length,
+    promotedClients: promoted,
+    pureRelationalClientsCount: Number(remainingPurCount || promoted.length),
+    legacyComparisonBlobsTotal: readiness.legacyComparisonBlobsTotal,
+    readiness,
   };
 }

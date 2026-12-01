@@ -66,7 +66,12 @@ import {
   parseTabGridToRelationalModel,
   projectPhase8ModelToTabGrid,
 } from "./relationalJobsService.js";
-import { resolveAuthoritativeInputAnchor, verifyRelationalInputsParity } from "./relationalInputsService.js";
+import {
+  resolveAuthoritativeInputAnchor,
+  verifyRelationalInputsParity,
+  buildCashSemanticKeys_,
+  parseOutgNotesTabToContractorEntries,
+} from "./relationalInputsService.js";
 import {
   getToleranceValues,
   matchInvoiceRowByNumberAndRule,
@@ -76,7 +81,9 @@ import {
 import {
   buildClientHeaderYmLookups,
   convertColMapToYmMap,
+  convertYmMapToColMap,
   convertSalariesColMapToSemanticMap,
+  convertSalariesSemanticMapToColMap,
   splitEntityFormulasAndNotes,
   syncJobBridgeLayoutAfterDirectWrite,
 } from "./phase8BridgeLayoutService.js";
@@ -87,7 +94,6 @@ import {
   resolveSupabaseSheetContext,
   saveVirtualTabGrid_,
 } from "./masterEngineService.js";
-import { parseOutgNotesTabToContractorEntries } from "./relationalInputsService.js";
 
 const MIGRATION_0024_PATH = path.join(
   process.cwd(),
@@ -516,6 +522,28 @@ export function resolveMonthlyColIdx_(keyOrLetter, ymToColMap) {
   return NaN;
 }
 
+/**
+ * Resolves a monthly col-index map semantic-first (`monthly_ym_*` preferred over legacy positional map).
+ */
+export function resolveSemanticMonthlyColMap_(record, semanticField, legacyField, ymToColMap) {
+  const leg = record?.[legacyField] && typeof record[legacyField] === "object" ? { ...record[legacyField] } : {};
+  const semRaw = record?.[semanticField];
+  if (!semRaw || typeof semRaw !== "object" || Object.keys(semRaw).length === 0) return leg;
+  const converted = convertYmMapToColMap(semRaw, ymToColMap);
+  return { ...leg, ...converted };
+}
+
+/**
+ * Resolves a Salaries monthly col-index map semantic-first (`monthly_ym_*` preferred over legacy positional map).
+ */
+export function resolveSemanticSalariesColMap_(record, semanticField, legacyField, salariesLookup) {
+  const leg = record?.[legacyField] && typeof record[legacyField] === "object" ? { ...record[legacyField] } : {};
+  const semRaw = record?.[semanticField];
+  if (!semRaw || typeof semRaw !== "object" || Object.keys(semRaw).length === 0) return leg;
+  const converted = convertSalariesSemanticMapToColMap(semRaw, salariesLookup);
+  return { ...leg, ...converted };
+}
+
 export async function saveEmployeeDataDirect({
   masterSheetId,
   clientSheetId,
@@ -748,8 +776,7 @@ export async function saveSalaryAmountOverrideDirect({
   }
   if (!existing?.id) return { handled: false };
 
-  const monthlyOverrides =
-    existing.monthly_overrides && typeof existing.monthly_overrides === "object" ? { ...existing.monthly_overrides } : {};
+  const monthlyOverrides = resolveSemanticSalariesColMap_(existing, "monthly_ym_overrides", "monthly_overrides", ymLookups.Salaries);
   const customFormulas =
     existing.custom_formulas && typeof existing.custom_formulas === "object" ? { ...existing.custom_formulas } : {};
   const r0 = rowNum - 1;
@@ -845,7 +872,7 @@ export async function saveDividendsDataDirect({
   }
 
   const rawScalars = existing?.raw_scalars && typeof existing.raw_scalars === "object" ? { ...existing.raw_scalars } : {};
-  const monthlyMap = existing?.monthly_amounts && typeof existing.monthly_amounts === "object" ? { ...existing.monthly_amounts } : {};
+  const monthlyMap = resolveSemanticMonthlyColMap_(existing, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
   const customFormulas = existing?.custom_formulas && typeof existing.custom_formulas === "object" ? { ...existing.custom_formulas } : {};
   const r0 = rowNum - 1;
 
@@ -1258,7 +1285,7 @@ export async function saveExpenseAmountDirect({
   }
   if (!existing?.id) return { handled: false };
 
-  const monthlyMap = existing.monthly_amounts && typeof existing.monthly_amounts === "object" ? { ...existing.monthly_amounts } : {};
+  const monthlyMap = resolveSemanticMonthlyColMap_(existing, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
   const customFormulas = existing.custom_formulas && typeof existing.custom_formulas === "object" ? { ...existing.custom_formulas } : {};
   const notesMap = existing.cell_notes && typeof existing.cell_notes === "object" ? { ...existing.cell_notes } : {};
   const r0 = rowNum - 1;
@@ -1445,7 +1472,7 @@ export async function saveExpenseBatchDirect({
     if (!ex) return null;
     const state = {
       id: ex.id,
-      monthly_amounts: ex.monthly_amounts && typeof ex.monthly_amounts === "object" ? { ...ex.monthly_amounts } : {},
+      monthly_amounts: resolveSemanticMonthlyColMap_(ex, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol),
       custom_formulas: ex.custom_formulas && typeof ex.custom_formulas === "object" ? { ...ex.custom_formulas } : {},
       cell_notes: ex.cell_notes && typeof ex.cell_notes === "object" ? { ...ex.cell_notes } : {},
     };
@@ -1782,7 +1809,7 @@ export async function setMakingUpCosZeroDirect({
     .maybeSingle();
   if (fetchErr) throw new Error(`Failed loading Making up CoS row 112: ${fetchErr.message}`);
 
-  const monthlyMap = existing?.monthly_amounts && typeof existing.monthly_amounts === "object" ? { ...existing.monthly_amounts } : {};
+  const monthlyMap = resolveSemanticMonthlyColMap_(existing, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
   const customFormulas = existing?.custom_formulas && typeof existing.custom_formulas === "object" ? { ...existing.custom_formulas } : {};
   const writeValue = zero ? "Zero" : "";
   applyNormalizedCellWrite_(monthlyMap, customFormulas, String(colIdx), "Outgoings", 111, colIdx, writeValue);
@@ -2240,7 +2267,8 @@ export async function getOutgoingsCellDirect({
   if (error) throw new Error(`Failed reading Outgoings cell: ${error.message}`);
 
   const noteStr = String(item?.cell_notes?.[String(colIdx)] || "");
-  const existingValue = parseNumericOrDefault_(item?.monthly_amounts?.[String(colIdx)], 0);
+  const itemMonthly = resolveSemanticMonthlyColMap_(item, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
+  const existingValue = parseNumericOrDefault_(itemMonthly?.[String(colIdx)], 0);
   const { topNote, blocks } = parseOutgoingsNotePartsLocal_(noteStr);
 
   return {
@@ -2308,7 +2336,8 @@ export async function checkOutgoingsCellDirect({
   }
 
   const sheetRow = Number(matched.sheet_row_num);
-  const existingValue = parseNumericOrDefault_(matched.monthly_amounts?.[String(colIdx)], 0);
+  const matchedMonthly = resolveSemanticMonthlyColMap_(matched, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
+  const existingValue = parseNumericOrDefault_(matchedMonthly?.[String(colIdx)], 0);
   const existingNote = String(matched.cell_notes?.[String(colIdx)] || "");
   const { topNote, blocks } = parseOutgoingsNotePartsLocal_(existingNote);
   const placeholderBlocks = blocks.filter((b) => isPlaceholderExpense(b.appId, b.description, b.status));
@@ -2463,7 +2492,7 @@ export async function updateOutgoingNoteDirect({
   if (noteStr) notesMap[String(colIdx)] = noteStr;
   else delete notesMap[String(colIdx)];
 
-  const monthlyMap = existing.monthly_amounts && typeof existing.monthly_amounts === "object" ? { ...existing.monthly_amounts } : {};
+  const monthlyMap = resolveSemanticMonthlyColMap_(existing, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
   const customFormulas = existing.custom_formulas && typeof existing.custom_formulas === "object" ? { ...existing.custom_formulas } : {};
 
   if (blocks !== undefined) {
@@ -2477,7 +2506,7 @@ export async function updateOutgoingNoteDirect({
           .eq("sheet_row_num", 112)
           .maybeSingle();
         if (row112?.id) {
-          const m112 = row112.monthly_amounts && typeof row112.monthly_amounts === "object" ? { ...row112.monthly_amounts } : {};
+          const m112 = resolveSemanticMonthlyColMap_(row112, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
           const f112 = row112.custom_formulas && typeof row112.custom_formulas === "object" ? { ...row112.custom_formulas } : {};
           applyNormalizedCellWrite_(m112, f112, String(colIdx), "Outgoings", 111, colIdx, "ZERO");
           const s112 = splitEntityFormulasAndNotes({
@@ -2622,7 +2651,7 @@ export async function updateOutgoingNotesBatchDirect({
     if (!st) {
       st = {
         rec,
-        monthly_amounts: rec.monthly_amounts && typeof rec.monthly_amounts === "object" ? { ...rec.monthly_amounts } : {},
+        monthly_amounts: resolveSemanticMonthlyColMap_(rec, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol),
         custom_formulas: rec.custom_formulas && typeof rec.custom_formulas === "object" ? { ...rec.custom_formulas } : {},
         cell_notes: rec.cell_notes && typeof rec.cell_notes === "object" ? { ...rec.cell_notes } : {},
       };
@@ -2818,7 +2847,8 @@ export async function writeOutgoingsExpenseDirect({
     }
   }
 
-  const existingValue = parseNumericOrDefault_(matchedItem.monthly_amounts?.[String(colIdx)], 0);
+  const matchedMonthly = resolveSemanticMonthlyColMap_(matchedItem, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
+  const existingValue = parseNumericOrDefault_(matchedMonthly?.[String(colIdx)], 0);
   const existingNote = String(matchedItem.cell_notes?.[String(colIdx)] || "");
   const { topNote, blocks: existingBlocks } = parseOutgoingsNotePartsLocal_(existingNote);
   const placeholderBlocks = existingBlocks.filter((b) => isPlaceholderExpense(b.appId, b.description, b.status));
@@ -2864,7 +2894,7 @@ export async function writeOutgoingsExpenseDirect({
   const newValue = Math.round(resultingBlocks.reduce((sum, b) => sum + (parseFloat(b.amount) || 0), 0) * 100) / 100;
   const newNote = formatOutgoingsNoteBlocksLocal_(topNote, resultingBlocks, { blankLineBeforeBlocks: true, normalizeDates: false });
 
-  const monthlyMap = matchedItem.monthly_amounts && typeof matchedItem.monthly_amounts === "object" ? { ...matchedItem.monthly_amounts } : {};
+  const monthlyMap = resolveSemanticMonthlyColMap_(matchedItem, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
   const customFormulas = matchedItem.custom_formulas && typeof matchedItem.custom_formulas === "object" ? { ...matchedItem.custom_formulas } : {};
   const notesMap = matchedItem.cell_notes && typeof matchedItem.cell_notes === "object" ? { ...matchedItem.cell_notes } : {};
   applyNormalizedCellWrite_(monthlyMap, customFormulas, String(colIdx), "Outgoings", sheetRow - 1, colIdx, newValue);
@@ -3827,6 +3857,114 @@ export async function saveNBToFindMonthlyValuesDirect({
 // CASH & BANK BREAKDOWNS DIRECT WRITERS
 // ============================================================================
 
+/**
+ * Shared helper for `saveCashBatchDirect` & `saveCashflowReconCellsDirect` that indexes
+ * `pulse_cash_adjustments` semantic-first (`section_key` + `period_ym` + `semantic_line_key`)
+ * and flushes deletes/upserts/inserts safely both before and after Migration 0029.
+ */
+export async function createCashAdjustmentBatchWriter_({
+  supabase,
+  sbCtx,
+  existingRows = [],
+  cashValuesGrid = [],
+}) {
+  const { checkPhase8efSchemaStatus } = await import("./phase8BridgeLayoutService.js");
+  const schema8ef = await checkPhase8efSchemaStatus();
+  const cashReady = Boolean(schema8ef?.cashReady);
+  const headerRow = Array.isArray(cashValuesGrid?.[0]) ? cashValuesGrid[0] : [];
+
+  const semKeyOf = (r) => {
+    const sk = r.section_key || (Number(r.sheet_row_num || 0) > 44 ? "secondary" : "primary");
+    const ym = String(r.period_ym || "").trim() || `col_${r.sheet_col_idx ?? 0}`;
+    const slk = String(r.semantic_line_key || r.line_key || "").trim() || `row_${r.sheet_row_num ?? r.id ?? 0}`;
+    return `${sk}::${ym}::${slk}`;
+  };
+
+  const existingBySem = new Map();
+  const existingByCoord = new Map();
+  for (const row of existingRows || []) {
+    existingBySem.set(semKeyOf(row), row);
+    if (row.sheet_row_num != null && row.sheet_col_idx != null) {
+      existingByCoord.set(`${row.sheet_row_num}:${row.sheet_col_idx}`, row);
+    }
+  }
+
+  const pendingByKey = new Map();
+  const getOrInitAdj = (rowNum, colIdx) => {
+    const key = `${rowNum}:${colIdx}`;
+    if (pendingByKey.has(key)) return pendingByKey.get(key);
+    const derivedYm = parseHeaderYearMonth_(headerRow[colIdx]);
+    const derivedLineKey = String(cashValuesGrid[rowNum - 1]?.[0] ?? "").trim();
+    const sem = buildCashSemanticKeys_({ rowNum, colIdx, lineKey: derivedLineKey, periodYm: derivedYm });
+    const sk = `${sem.section_key}::${sem.period_ym}::${sem.semantic_line_key}`;
+    const ex = existingBySem.get(sk) || existingByCoord.get(key);
+    const entry = ex
+      ? {
+        ...ex,
+        sheet_row_num: rowNum,
+        sheet_col_idx: colIdx,
+        period_ym: sem.period_ym,
+        ...(derivedLineKey ? { line_key: derivedLineKey } : {}),
+        ...(cashReady ? { section_key: sem.section_key, semantic_line_key: ex.semantic_line_key || sem.semantic_line_key } : {}),
+      }
+      : {
+        client_id: sbCtx.clientId,
+        client_name: sbCtx.clientName,
+        sheet_row_num: rowNum,
+        sheet_col_idx: colIdx,
+        period_ym: sem.period_ym,
+        line_key: derivedLineKey,
+        ...(cashReady ? { section_key: sem.section_key, semantic_line_key: sem.semantic_line_key } : {}),
+        numeric_value: null,
+        raw_value: null,
+        formula: "",
+        cell_note: "",
+      };
+    if (!cashReady) {
+      delete entry.section_key;
+      delete entry.semantic_line_key;
+    }
+    pendingByKey.set(key, entry);
+    return entry;
+  };
+
+  const flush = async () => {
+    const toDeleteIds = [];
+    const toUpsert = [];
+    const toInsert = [];
+    for (const rec of pendingByKey.values()) {
+      const hasVal = rec.raw_value !== null && rec.raw_value !== "" && rec.raw_value !== undefined;
+      const hasForm = Boolean(rec.formula);
+      const hasNote = Boolean(rec.cell_note);
+      if (!hasVal && !hasForm && !hasNote) {
+        if (rec.id) toDeleteIds.push(rec.id);
+      } else if (rec.id) {
+        toUpsert.push(rec);
+      } else {
+        toInsert.push(rec);
+      }
+    }
+    if (toDeleteIds.length > 0) {
+      const { error } = await supabase
+        .from("pulse_cash_adjustments")
+        .delete()
+        .eq("client_id", sbCtx.clientId)
+        .in("id", toDeleteIds);
+      if (error) throw new Error(`Failed deleting cleared Cash rows: ${error.message}`);
+    }
+    if (toUpsert.length > 0) {
+      const { error } = await supabase.from("pulse_cash_adjustments").upsert(toUpsert, { onConflict: "id" });
+      if (error) throw new Error(`Failed upserting Cash adjustments: ${error.message}`);
+    }
+    if (toInsert.length > 0) {
+      const { error } = await supabase.from("pulse_cash_adjustments").insert(toInsert);
+      if (error) throw new Error(`Failed inserting Cash adjustments: ${error.message}`);
+    }
+  };
+
+  return { getOrInitAdj, flush };
+}
+
 export async function saveCashBatchDirect({
   clientName,
   clientSheetId,
@@ -3916,39 +4054,12 @@ export async function saveCashBatchDirect({
     return { handled: true, success: true, savedValuesCount: 0, savedNotesCount: 0, clientName: sbCtx.clientName };
   }
 
-  const existingByKey = new Map();
-  for (const row of adjResp.data || []) {
-    existingByKey.set(`${row.sheet_row_num}:${row.sheet_col_idx}`, row);
-  }
-
-  const pendingByKey = new Map();
-  const getOrInitAdj = (rowNum, colIdx) => {
-    const key = `${rowNum}:${colIdx}`;
-    if (pendingByKey.has(key)) return pendingByKey.get(key);
-    const ex = existingByKey.get(key);
-    const derivedYm = parseHeaderYearMonth_(headerRow[colIdx]);
-    const derivedLineKey = String(cashVGrid[rowNum - 1]?.[0] ?? "").trim();
-    const entry = ex
-      ? {
-        ...ex,
-        ...(derivedYm ? { period_ym: derivedYm } : {}),
-        ...(derivedLineKey ? { line_key: derivedLineKey } : {}),
-      }
-      : {
-        client_id: sbCtx.clientId,
-        client_name: sbCtx.clientName,
-        sheet_row_num: rowNum,
-        sheet_col_idx: colIdx,
-        period_ym: derivedYm,
-        line_key: derivedLineKey,
-        numeric_value: null,
-        raw_value: null,
-        formula: "",
-        cell_note: "",
-      };
-    pendingByKey.set(key, entry);
-    return entry;
-  };
+  const { getOrInitAdj, flush } = await createCashAdjustmentBatchWriter_({
+    supabase,
+    sbCtx,
+    existingRows: adjResp.data || [],
+    cashValuesGrid: cashVGrid,
+  });
 
   for (const vItem of validValues) {
     const rec = getOrInitAdj(vItem.rowNum, vItem.colIdx);
@@ -3978,34 +4089,7 @@ export async function saveCashBatchDirect({
     rec.cell_note = nItem.note;
   }
 
-  const toDeleteIds = [];
-  const toUpsert = [];
-  const toInsert = [];
-  for (const rec of pendingByKey.values()) {
-    const hasVal = rec.raw_value !== null && rec.raw_value !== "" && rec.raw_value !== undefined;
-    const hasForm = Boolean(rec.formula);
-    const hasNote = Boolean(rec.cell_note);
-    if (!hasVal && !hasForm && !hasNote) {
-      if (rec.id) toDeleteIds.push(rec.id);
-    } else if (rec.id) {
-      toUpsert.push(rec);
-    } else {
-      toInsert.push(rec);
-    }
-  }
-
-  if (toDeleteIds.length > 0) {
-    const { error } = await supabase.from("pulse_cash_adjustments").delete().in("id", toDeleteIds);
-    if (error) throw new Error(`Failed deleting cleared Cash rows: ${error.message}`);
-  }
-  if (toUpsert.length > 0) {
-    const { error } = await supabase.from("pulse_cash_adjustments").upsert(toUpsert, { onConflict: "id" });
-    if (error) throw new Error(`Failed upserting Cash adjustments: ${error.message}`);
-  }
-  if (toInsert.length > 0) {
-    const { error } = await supabase.from("pulse_cash_adjustments").insert(toInsert);
-    if (error) throw new Error(`Failed inserting Cash adjustments: ${error.message}`);
-  }
+  await flush();
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Cash"], {
     notesChangedTabs: validNotes.length > 0 ? ["Cash"] : [],
@@ -9340,6 +9424,12 @@ export async function moveAccountingItemToJobDirect({
       if (!cellMap.has(ck)) cellMap.set(ck, m);
     }
 
+    const [ymLookups, { data: ogBp }] = await Promise.all([
+      loadClientYmLookups_(sbCtx, supabase),
+      getLiveClientTabGrid_(sbCtx, "Outgoings"),
+    ]);
+    const ogHeaderRow = Array.isArray(ogBp?.values_grid?.[0]) ? ogBp.values_grid[0] : [];
+
     const rowUpdatesByRow = new Map();
     const updatedCellsForEntries = [];
     const touchedCols = new Set();
@@ -9350,7 +9440,7 @@ export async function moveAccountingItemToJobDirect({
       if (!rowUpdatesByRow.has(ogId)) {
         rowUpdatesByRow.set(ogId, {
           og: cm.ogRow,
-          monthlyAmounts: { ...(cm.ogRow.monthly_amounts || {}) },
+          monthlyAmounts: resolveSemanticMonthlyColMap_(cm.ogRow, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol),
           cellNotes: { ...(cm.ogRow.cell_notes || {}) },
         });
       }
@@ -9391,12 +9481,6 @@ export async function moveAccountingItemToJobDirect({
         customFormula: cm.ogRow.custom_formulas?.[String(cm.colIdx)] || "",
       });
     }
-
-    const [ymLookups, { data: ogBp }] = await Promise.all([
-      loadClientYmLookups_(sbCtx, supabase),
-      getLiveClientTabGrid_(sbCtx, "Outgoings"),
-    ]);
-    const ogHeaderRow = Array.isArray(ogBp?.values_grid?.[0]) ? ogBp.values_grid[0] : [];
 
     for (const rec of rowUpdatesByRow.values()) {
       const fakeOg = { ...rec.og, monthly_amounts: rec.monthlyAmounts, cell_notes: rec.cellNotes };
@@ -10013,7 +10097,7 @@ export async function saveTableDataDirect({
           outByRow.set(r, item);
         }
         const rawScalars = item.raw_scalars && typeof item.raw_scalars === "object" ? { ...item.raw_scalars } : {};
-        const monthlyAmounts = item.monthly_amounts && typeof item.monthly_amounts === "object" ? { ...item.monthly_amounts } : {};
+        const monthlyAmounts = resolveSemanticMonthlyColMap_(item, "monthly_ym_amounts", "monthly_amounts", ymLookups?.Outgoings?.ymToCol);
         const customFormulas = item.custom_formulas && typeof item.custom_formulas === "object" ? { ...item.custom_formulas } : {};
         const rowOffset = r - w.minRow;
         for (let c = w.minColIdx; c <= w.maxColIdx; c++) {

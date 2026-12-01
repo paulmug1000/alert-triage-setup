@@ -620,15 +620,31 @@ export async function computeAndPersistNativeMasterComparisons(
         ? non7aRequestedDomains
         : initialDomains;
     let existingByType = new Map();
+    let metaByDomain = new Map();
 
     if (effectiveDomains) {
-      const { data: exRows, error: exErr } = await supabase
-        .from("pulse_master_comparisons")
-        .select("comparison_type, discrepancy_count, secondary_discrepancy_count, scanned_count")
-        .eq("client_id", ctx.clientId);
-      if (!exErr && Array.isArray(exRows) && exRows.length >= MASTER_COMP_TABS.length) {
-        existingByType = new Map(exRows.map((r) => [r.comparison_type, r]));
-      } else if (compExecMode !== "relational") {
+      const [compExRes, discMetaRes] = await Promise.all([
+        supabase
+          .from("pulse_master_comparisons")
+          .select("comparison_type, discrepancy_count, secondary_discrepancy_count, scanned_count")
+          .eq("client_id", ctx.clientId),
+        compExecMode === "relational"
+          ? supabase
+            .from("pulse_discrepancies")
+            .select("domain, app_snapshot")
+            .eq("client_id", ctx.clientId)
+            .eq("side", "meta")
+          : Promise.resolve({ data: [], error: null }),
+      ]);
+      if (!compExRes.error && Array.isArray(compExRes.data)) {
+        existingByType = new Map(compExRes.data.map((r) => [r.comparison_type, r]));
+      }
+      if (!discMetaRes?.error && Array.isArray(discMetaRes?.data)) {
+        metaByDomain = new Map(
+          discMetaRes.data.map((r) => [r.domain, r.app_snapshot && typeof r.app_snapshot === "object" ? r.app_snapshot : {}])
+        );
+      }
+      if (compExecMode !== "relational" && existingByType.size < MASTER_COMP_TABS.length) {
         // Bootstrap all 11 comparison rows when the client does not yet have a full persisted set
         effectiveDomains = null;
       }
@@ -648,6 +664,9 @@ export async function computeAndPersistNativeMasterComparisons(
     const prevInv = existingByType.get("inv_comp");
     const prevDir = existingByType.get("dir_comp");
     const prevCrm = existingByType.get("crm_comp");
+    const prevInvMeta = metaByDomain.get("inv");
+    const prevDirMeta = metaByDomain.get("dir");
+    const prevCrmMeta = metaByDomain.get("crm");
 
     const invStat = phase7aRes?.stats?.inv;
     const dirStat = phase7aRes?.stats?.dir;
@@ -658,49 +677,52 @@ export async function computeAndPersistNativeMasterComparisons(
       confirmedInvoicesScanned: invStat
         ? invStat.confirmedInvoicesScanned
         : compExecMode === "relational"
-          ? Number(prevInv?.scanned_count || 0)
+          ? Number(prevInvMeta?.confirmedInvoicesScanned ?? prevInv?.scanned_count ?? 0)
           : ranDomain("inv")
             ? rawSummary.confirmedInvoicesScanned
             : Number(prevInv?.scanned_count || 0),
       confirmedDirectCostsScanned: dirStat
         ? dirStat.confirmedDirectCostsScanned
         : compExecMode === "relational"
-          ? Number(prevDir?.scanned_count || 0)
+          ? Number(prevDirMeta?.confirmedDirectCostsScanned ?? prevDir?.scanned_count ?? 0)
           : ranDomain("dir")
             ? rawSummary.confirmedDirectCostsScanned
             : Number(prevDir?.scanned_count || 0),
       invDiscrepancyCount: invStat
         ? invStat.invDiscrepancyCount
         : compExecMode === "relational"
-          ? Number(prevInv?.discrepancy_count || 0)
+          ? Number(prevInvMeta?.invDiscrepancyCount ?? prevInv?.discrepancy_count ?? 0)
           : ranDomain("inv")
             ? rawSummary.invDiscrepancyCount
             : Number(prevInv?.discrepancy_count || 0),
       dirDiscrepancyCount: dirStat
         ? dirStat.dirDiscrepancyCount
         : compExecMode === "relational"
-          ? Number(prevDir?.discrepancy_count || 0)
+          ? Number(prevDirMeta?.dirDiscrepancyCount ?? prevDir?.discrepancy_count ?? 0)
           : ranDomain("dir")
             ? rawSummary.dirDiscrepancyCount
             : Number(prevDir?.discrepancy_count || 0),
       crmDashDiscrepancyCount: crmStat
         ? crmStat.crmDashDiscrepancyCount
         : compExecMode === "relational"
-          ? Number(prevCrm?.discrepancy_count || 0)
+          ? Number(prevCrmMeta?.crmDashDiscrepancyCount ?? prevCrm?.discrepancy_count ?? 0)
           : ranDomain("crm")
             ? rawSummary.crmDashDiscrepancyCount
             : Number(prevCrm?.discrepancy_count || 0),
       crmAppDiscrepancyCount: crmStat
         ? crmStat.crmAppDiscrepancyCount
         : compExecMode === "relational"
-          ? Number(prevCrm?.secondary_discrepancy_count || 0)
+          ? Number(prevCrmMeta?.crmAppDiscrepancyCount ?? prevCrm?.secondary_discrepancy_count ?? 0)
           : ranDomain("crm")
             ? rawSummary.crmAppDiscrepancyCount
             : Number(prevCrm?.secondary_discrepancy_count || 0),
       crmDiscrepancyCount: crmStat
         ? crmStat.crmDiscrepancyCount
         : compExecMode === "relational"
-          ? Number(prevCrm?.discrepancy_count || 0) + Number(prevCrm?.secondary_discrepancy_count || 0)
+          ? Number(
+              prevCrmMeta?.crmDiscrepancyCount ??
+                (Number(prevCrm?.discrepancy_count || 0) + Number(prevCrm?.secondary_discrepancy_count || 0))
+            )
           : ranDomain("crm")
             ? rawSummary.crmDiscrepancyCount
             : Number(prevCrm?.discrepancy_count || 0) + Number(prevCrm?.secondary_discrepancy_count || 0),

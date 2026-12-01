@@ -51,6 +51,7 @@ import {
   projectCashAdjustmentsToGrid,
   reconstructRelationalTabFromBundle,
 } from "./relationalInputsService.js";
+import { buildClientHeaderYmLookups } from "./phase8BridgeLayoutService.js";
 import {
   PHASE5_FINANCIAL_TABS,
   preloadClientRelationalFinancialsBundle,
@@ -1152,6 +1153,10 @@ export async function loadNativeClientTabRecordsBatch(
     bundleOut.finBundle = finBundle || null;
   }
 
+  const inputsYmLookups = inputsBundle
+    ? buildClientHeaderYmLookups({ rollups: inputsBundle.rollups, inputsBundle })
+    : null;
+
   const outByTab = {};
   for (const tabName of reqTabs) {
     const bpExpanded = expandBlueprintRow_(bpByTab.get(tabName), tabName, { valuesOnly });
@@ -1213,6 +1218,7 @@ export async function loadNativeClientTabRecordsBatch(
         baseValuesGrid: baseVals,
         baseFormulasGrid: baseForms,
         baseNotesGrid: baseNotes,
+        ymLookups: inputsYmLookups,
       });
       const recon = reconstructRelationalTabFromBundle(inputsBundle, "Salaries");
       const finalVals = recon?.valuesGrid?.length > 0
@@ -1248,6 +1254,7 @@ export async function loadNativeClientTabRecordsBatch(
         baseValuesGrid: baseVals,
         baseFormulasGrid: baseForms,
         baseNotesGrid: baseNotes,
+        ymLookups: inputsYmLookups,
       });
       const recon = reconstructRelationalTabFromBundle(inputsBundle, "Outgoings");
       const finalVals = recon?.valuesGrid?.length > 0
@@ -1280,9 +1287,11 @@ export async function loadNativeClientTabRecordsBatch(
     if (tabName === "OutgNotes" && inputsBundle) {
       const projected = projectContractorEntriesToOutgNotesGrid({
         entries: inputsBundle.contractorEntries || [],
+        outgoingItems: inputsBundle.outgoingItems || [],
         baseValuesGrid: baseVals,
         baseFormulasGrid: baseForms,
         baseNotesGrid: baseNotes,
+        ymLookups: inputsYmLookups,
       });
       const finalOutgNotes = { ...baseNotes, ...(projected.notesGrid || {}) };
       outByTab[tabName] = {
@@ -1304,6 +1313,7 @@ export async function loadNativeClientTabRecordsBatch(
         baseValuesGrid: baseVals,
         baseFormulasGrid: baseForms,
         baseNotesGrid: baseNotes,
+        ymLookups: inputsYmLookups,
       });
       const recon = reconstructRelationalTabFromBundle(inputsBundle, "NBtoFind");
       const finalVals = recon?.valuesGrid?.length > 0
@@ -1359,6 +1369,7 @@ export async function loadNativeClientTabRecordsBatch(
         baseValuesGrid: cleanBaseVals,
         baseFormulasGrid: cleanBaseForms,
         baseNotesGrid: cleanBaseNotes,
+        ymLookups: inputsYmLookups,
       });
       const recon = reconstructRelationalTabFromBundle(inputsBundle, "Budget");
       const finalVals = recon?.valuesGrid?.length > 0

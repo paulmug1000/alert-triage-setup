@@ -293,7 +293,179 @@ async function upsertInChunks_(supabase, table, rows, onConflict) {
   for (let i = 0; i < rows.length; i += 250) {
     const chunk = rows.slice(i, i + 250);
     const { error } = await supabase.from(table).upsert(chunk, { onConflict });
-    if (error) throw new Error(`${table} upsert failed: ${error.message}`);
+    if (error) {
+      const err = new Error(`${table} upsert failed: ${error.message}`);
+      err.code = error.code;
+      throw err;
+    }
+  }
+}
+
+function assignSourceRecordKeys_(rows, baseKeyFn, partitionKeyFn = () => "") {
+  const counts = new Map();
+  return (rows || []).map((row, idx) => {
+    const pKey = String(partitionKeyFn(row) ?? "");
+    const baseKey = String(baseKeyFn(row, idx) ?? "");
+    const composite = `${pKey}\u0000${baseKey}`;
+    const nextCount = (counts.get(composite) || 0) + 1;
+    counts.set(composite, nextCount);
+    const sortOrder =
+      row.sheet_row_num !== null && row.sheet_row_num !== undefined && Number.isFinite(Number(row.sheet_row_num))
+        ? Number(row.sheet_row_num)
+        : idx + 2;
+    return {
+      ...row,
+      sort_order: sortOrder,
+      source_record_key: nextCount === 1 ? baseKey : `${baseKey}#${nextCount}`,
+    };
+  });
+}
+
+function sortMasterRecordsSemanticFirst_(records = []) {
+  return [...(records || [])].sort((a, b) => {
+    const sa = Number.isFinite(Number(a?.sort_order)) && Number(a.sort_order) > 0
+      ? Number(a.sort_order)
+      : (Number.isFinite(Number(a?.sheet_row_num)) ? Number(a.sheet_row_num) : 0);
+    const sb = Number.isFinite(Number(b?.sort_order)) && Number(b.sort_order) > 0
+      ? Number(b.sort_order)
+      : (Number.isFinite(Number(b?.sheet_row_num)) ? Number(b.sheet_row_num) : 0);
+    if (sa !== sb) return sa - sb;
+    return String(a?.id || "").localeCompare(String(b?.id || ""));
+  });
+}
+
+function projectRawRowsToGrid_({ headers = [], records = [], minRows = 0 }) {
+  const sorted = sortMasterRecordsSemanticFirst_(records);
+  let maxRow = Math.max(minRows, headers.length > 0 ? 1 : 0);
+  for (const r of sorted) {
+    const rn = Number(r?.sheet_row_num);
+    if (Number.isInteger(rn) && rn > maxRow) maxRow = rn;
+  }
+  const grid = Array.from({ length: maxRow }, () => []);
+  if (headers.length > 0) grid[0] = [...headers];
+
+  let nextAppendR0 = 1;
+  for (const rec of sorted) {
+    const rn = Number(rec?.sheet_row_num);
+    const rawRow = Array.isArray(rec?.raw_row) ? [...rec.raw_row] : [];
+    if (Number.isInteger(rn) && rn >= 2) {
+      const r0 = rn - 1;
+      grid[r0] = rawRow;
+      if (r0 + 1 > nextAppendR0) nextAppendR0 = r0 + 1;
+    } else {
+      while (nextAppendR0 < grid.length && Array.isArray(grid[nextAppendR0]) && grid[nextAppendR0].length > 0) {
+        nextAppendR0++;
+      }
+      while (grid.length <= nextAppendR0) grid.push([]);
+      grid[nextAppendR0] = rawRow;
+      nextAppendR0++;
+    }
+  }
+  if (grid.length === 0 && headers.length === 0) return [];
+  return compactGrid2D(grid);
+}
+
+export function buildMasterRowSourceKeyFns(table) {
+  switch (table) {
+    case "accounting_invoices":
+      return {
+        partitionFn: (r) => r.record_kind || "invoice",
+        baseKeyFn: (r) =>
+          String(r.external_id || "").trim() ||
+          `${(r.record_kind || "invoice") === "revenue_line" ? "rev_" : "row_"}${r.sheet_row_num || 0}`,
+      };
+    case "accounting_direct_costs":
+      return {
+        partitionFn: () => "",
+        baseKeyFn: (r) =>
+          `${String(r.external_id || "").trim() || "no_id"}|${String(r.txn_date || "").trim()}|${String(r.account_name || "").trim().toLowerCase()}|${(Math.round((Number(r.net_amount) || 0) * 100) / 100).toFixed(2)}`,
+      };
+    case "accounting_pl_lines":
+      return {
+        partitionFn: (r) => r.source_tab || "PLFromApp",
+        baseKeyFn: (r) =>
+          `${String(r.row_kind || "").trim() || "account"}|${String(r.section || "").trim().toLowerCase()}|${String(r.account_name || "").trim().toLowerCase()}`,
+      };
+    case "crm_deals_raw":
+      return {
+        partitionFn: () => "",
+        baseKeyFn: (r) =>
+          `${String(r.external_id || "").trim() || "no_id"}|${String(r.company_name || "").trim().toLowerCase()}|${String(r.deal_name || "").trim().toLowerCase()}`,
+      };
+    case "time_entries_raw":
+      return {
+        partitionFn: (r) => r.entry_kind || "staff_month",
+        baseKeyFn: (r) =>
+          `${String(r.month_date || "").trim()}|${String(r.staff_name || "").trim().toLowerCase()}|${String(r.client_label || "").trim().toLowerCase()}|${String(r.job_label || "").trim().toLowerCase()}`,
+      };
+    default:
+      return null;
+  }
+}
+
+export { assignSourceRecordKeys_ };
+
+/**
+ * Adaptive upsert + stale prune for Master Ingestion tables (`0014` -> `0029`).
+ * Uses semantic `source_record_key` once Migration 0029 is live, while degrading
+ * cleanly to legacy `sheet_row_num` keys before Migration 0029 is applied.
+ */
+export async function syncMasterIngestionRowsAdaptive_(
+  supabase,
+  {
+    table,
+    clientId,
+    rows = [],
+    partitionFilter = null,
+    semanticOnConflict,
+    legacyOnConflict,
+    staleKeyFnSemantic,
+    staleKeyFnLegacy,
+    selectColsSemantic,
+    selectColsLegacy,
+  }
+) {
+  if (!supabase || !clientId) return;
+  const { checkPhase8efSchemaStatus } = await import("./phase8BridgeLayoutService.js");
+  const status = await checkPhase8efSchemaStatus();
+
+  const runWithMode = async (useSemantic) => {
+    const payload = (rows || []).map((row) => {
+      if (useSemantic) return row;
+      const { source_record_key: _srk, sort_order: _so, ...legacyRow } = row;
+      return legacyRow;
+    });
+    const onConflict = useSemantic ? semanticOnConflict : legacyOnConflict;
+    await upsertInChunks_(supabase, table, payload, onConflict);
+
+    const selectCols = useSemantic ? selectColsSemantic : selectColsLegacy;
+    const keyFn = useSemantic ? staleKeyFnSemantic : staleKeyFnLegacy;
+    const keepKeys = new Set(payload.map(keyFn));
+    const existing = await fetchAllSelectByClientId_(supabase, table, selectCols, clientId, partitionFilter || {});
+    const staleIds = existing.filter((r) => !keepKeys.has(keyFn(r))).map((r) => r.id);
+    for (let i = 0; i < staleIds.length; i += 200) {
+      const { error: delErr } = await supabase
+        .from(table)
+        .delete()
+        .eq("client_id", clientId)
+        .in("id", staleIds.slice(i, i + 200));
+      if (delErr) throw new Error(`${table} delete failed: ${delErr.message}`);
+    }
+  };
+
+  try {
+    await runWithMode(Boolean(status?.masterReady));
+  } catch (err) {
+    const msg = String(err?.message || "");
+    const code = String(err?.code || "");
+    const isSchemaMismatch =
+      code === "42P10" ||
+      code === "42703" ||
+      code === "PGRST204" ||
+      /on conflict|constraint|source_record_key|sort_order/i.test(msg);
+    if (!isSchemaMismatch) throw err;
+    const refreshed = await checkPhase8efSchemaStatus({ forceRefresh: true });
+    await runWithMode(Boolean(refreshed?.masterReady));
   }
 }
 
@@ -364,7 +536,12 @@ export function parseInvFromAppGrid({ clientId, clientName, grid = [] }) {
       synced_at: nowIso,
     });
   }
-  return { headers, rowCount: grid.length, rows };
+  const invKeyFns = buildMasterRowSourceKeyFns("accounting_invoices");
+  return {
+    headers,
+    rowCount: grid.length,
+    rows: assignSourceRecordKeys_(rows, invKeyFns.baseKeyFn, invKeyFns.partitionFn),
+  };
 }
 
 export function parseRevFromAppGrid({ clientId, clientName, grid = [] }) {
@@ -417,7 +594,12 @@ export function parseRevFromAppGrid({ clientId, clientName, grid = [] }) {
       synced_at: nowIso,
     });
   }
-  return { headers, rowCount: grid.length, rows };
+  const invKeyFns = buildMasterRowSourceKeyFns("accounting_invoices");
+  return {
+    headers,
+    rowCount: grid.length,
+    rows: assignSourceRecordKeys_(rows, invKeyFns.baseKeyFn, invKeyFns.partitionFn),
+  };
 }
 
 export function projectAccountingInvoicesToGrid({
@@ -427,20 +609,7 @@ export function projectAccountingInvoicesToGrid({
   minRows = 0,
 }) {
   const filtered = (records || []).filter((r) => (r.record_kind || "invoice") === recordKind);
-  let maxRow = Math.max(minRows, headers.length > 0 ? 1 : 0);
-  for (const r of filtered) {
-    if (Number(r.sheet_row_num) > maxRow) maxRow = Number(r.sheet_row_num);
-  }
-  if (maxRow === 0 && headers.length === 0) return [];
-  const grid = Array.from({ length: maxRow }, () => []);
-  if (headers.length > 0) grid[0] = [...headers];
-  for (const rec of filtered) {
-    const r0 = Number(rec.sheet_row_num) - 1;
-    if (r0 >= 1) {
-      grid[r0] = Array.isArray(rec.raw_row) ? [...rec.raw_row] : [];
-    }
-  }
-  return compactGrid2D(grid);
+  return projectRawRowsToGrid_({ headers, records: filtered, minRows });
 }
 
 export function parseJnlsFromAppGrid({
@@ -512,24 +681,16 @@ export function parseJnlsFromAppGrid({
       synced_at: nowIso,
     });
   }
-  return { headers, rowCount: grid.length, rows };
+  const dirKeyFns = buildMasterRowSourceKeyFns("accounting_direct_costs");
+  return {
+    headers,
+    rowCount: grid.length,
+    rows: assignSourceRecordKeys_(rows, dirKeyFns.baseKeyFn, dirKeyFns.partitionFn),
+  };
 }
 
 export function projectDirectCostsToGrid({ headers = [], records = [], minRows = 0 }) {
-  let maxRow = Math.max(minRows, headers.length > 0 ? 1 : 0);
-  for (const r of records || []) {
-    if (Number(r.sheet_row_num) > maxRow) maxRow = Number(r.sheet_row_num);
-  }
-  if (maxRow === 0 && headers.length === 0) return [];
-  const grid = Array.from({ length: maxRow }, () => []);
-  if (headers.length > 0) grid[0] = [...headers];
-  for (const rec of records || []) {
-    const r0 = Number(rec.sheet_row_num) - 1;
-    if (r0 >= 1) {
-      grid[r0] = Array.isArray(rec.raw_row) ? [...rec.raw_row] : [];
-    }
-  }
-  return compactGrid2D(grid);
+  return projectRawRowsToGrid_({ headers, records, minRows });
 }
 
 export function parsePLTabGrid({
@@ -582,7 +743,12 @@ export function parsePLTabGrid({
       synced_at: nowIso,
     });
   }
-  return { headers, rowCount: grid.length, rows };
+  const plKeyFns = buildMasterRowSourceKeyFns("accounting_pl_lines");
+  return {
+    headers,
+    rowCount: grid.length,
+    rows: assignSourceRecordKeys_(rows, plKeyFns.baseKeyFn, plKeyFns.partitionFn),
+  };
 }
 
 export function projectPLLinesToGrid({
@@ -592,20 +758,7 @@ export function projectPLLinesToGrid({
   minRows = 0,
 }) {
   const filtered = (records || []).filter((r) => (r.source_tab || "PLFromApp") === sourceTab);
-  let maxRow = Math.max(minRows, headers.length > 0 ? 1 : 0);
-  for (const r of filtered) {
-    if (Number(r.sheet_row_num) > maxRow) maxRow = Number(r.sheet_row_num);
-  }
-  if (maxRow === 0 && headers.length === 0) return [];
-  const grid = Array.from({ length: maxRow }, () => []);
-  if (headers.length > 0) grid[0] = [...headers];
-  for (const rec of filtered) {
-    const r0 = Number(rec.sheet_row_num) - 1;
-    if (r0 >= 1) {
-      grid[r0] = Array.isArray(rec.raw_row) ? [...rec.raw_row] : [];
-    }
-  }
-  return compactGrid2D(grid);
+  return projectRawRowsToGrid_({ headers, records: filtered, minRows });
 }
 
 // ============================================================================
@@ -682,24 +835,16 @@ export function parseCrmDealsFromGrids({
     });
   }
 
-  return { rawHeaders, rowCount: dataFromCrmGrid.length, rows };
+  const crmKeyFns = buildMasterRowSourceKeyFns("crm_deals_raw");
+  return {
+    rawHeaders,
+    rowCount: dataFromCrmGrid.length,
+    rows: assignSourceRecordKeys_(rows, crmKeyFns.baseKeyFn, crmKeyFns.partitionFn),
+  };
 }
 
 export function projectCrmDealsToDataFromCrmGrid({ headers = [], records = [], minRows = 0 }) {
-  let maxRow = Math.max(minRows, headers.length > 0 ? 1 : 0);
-  for (const r of records || []) {
-    if (Number(r.sheet_row_num) > maxRow) maxRow = Number(r.sheet_row_num);
-  }
-  if (maxRow === 0 && headers.length === 0) return [];
-  const grid = Array.from({ length: maxRow }, () => []);
-  if (headers.length > 0) grid[0] = [...headers];
-  for (const rec of records || []) {
-    const r0 = Number(rec.sheet_row_num) - 1;
-    if (r0 >= 1) {
-      grid[r0] = Array.isArray(rec.raw_row) ? [...rec.raw_row] : [];
-    }
-  }
-  return compactGrid2D(grid);
+  return projectRawRowsToGrid_({ headers, records, minRows });
 }
 
 export function parseTimeTablesFromGrids({
@@ -835,12 +980,13 @@ export function parseTimeTablesFromGrids({
     });
   }
 
+  const timeKeyFns = buildMasterRowSourceKeyFns("time_entries_raw");
   return {
     dataHeaders,
     projHeaders,
     dataRowCount: dataFromTimeGrid.length,
     projRowCount: projectsFromTimeGrid.length,
-    rows,
+    rows: assignSourceRecordKeys_(rows, timeKeyFns.baseKeyFn, timeKeyFns.partitionFn),
   };
 }
 
@@ -851,20 +997,7 @@ export function projectTimeDataToGrid({
   minRows = 0,
 }) {
   const filtered = (records || []).filter((r) => r.entry_kind === entryKind);
-  let maxRow = Math.max(minRows, headers.length > 0 ? 1 : 0);
-  for (const r of filtered) {
-    if (Number(r.sheet_row_num) > maxRow) maxRow = Number(r.sheet_row_num);
-  }
-  if (maxRow === 0 && headers.length === 0) return [];
-  const grid = Array.from({ length: maxRow }, () => []);
-  if (headers.length > 0) grid[0] = [...headers];
-  for (const rec of filtered) {
-    const r0 = Number(rec.sheet_row_num) - 1;
-    if (r0 >= 1) {
-      grid[r0] = Array.isArray(rec.raw_row) ? [...rec.raw_row] : [];
-    }
-  }
-  return compactGrid2D(grid);
+  return projectRawRowsToGrid_({ headers, records: filtered, minRows });
 }
 
 // ============================================================================
@@ -1381,30 +1514,18 @@ async function runSingleMasterReconcilePass_(ctx, tabNames = ALL_PHASE4_MASTER_T
       clientName: ctx.clientName,
       grid: gridsMap.InvFromApp || [],
     });
-    await upsertInChunks_(
-      supabase,
-      "accounting_invoices",
-      parsedInv.rows,
-      "client_id,record_kind,sheet_row_num"
-    );
-    const keepInvNums = new Set(parsedInv.rows.map((r) => r.sheet_row_num));
-    const existingInv = await fetchAllSelectByClientId_(
-      supabase,
-      "accounting_invoices",
-      "id, sheet_row_num",
-      ctx.clientId,
-      { record_kind: "invoice" }
-    );
-    const staleIds = existingInv
-      .filter((r) => !keepInvNums.has(Number(r.sheet_row_num)))
-      .map((r) => r.id);
-    for (let i = 0; i < staleIds.length; i += 200) {
-      const { error: delErr } = await supabase
-        .from("accounting_invoices")
-        .delete()
-        .in("id", staleIds.slice(i, i + 200));
-      if (delErr) throw new Error(`accounting_invoices delete failed: ${delErr.message}`);
-    }
+    await syncMasterIngestionRowsAdaptive_(supabase, {
+      table: "accounting_invoices",
+      clientId: ctx.clientId,
+      rows: parsedInv.rows,
+      partitionFilter: { record_kind: "invoice" },
+      semanticOnConflict: "client_id,record_kind,source_record_key",
+      legacyOnConflict: "client_id,record_kind,sheet_row_num",
+      staleKeyFnSemantic: (r) => r.source_record_key,
+      staleKeyFnLegacy: (r) => String(r.sheet_row_num),
+      selectColsSemantic: "id, source_record_key",
+      selectColsLegacy: "id, sheet_row_num",
+    });
     summary.invoicesCount = parsedInv.rows.length;
   }
 
@@ -1414,30 +1535,18 @@ async function runSingleMasterReconcilePass_(ctx, tabNames = ALL_PHASE4_MASTER_T
       clientName: ctx.clientName,
       grid: gridsMap.RevFromApp || [],
     });
-    await upsertInChunks_(
-      supabase,
-      "accounting_invoices",
-      parsedRev.rows,
-      "client_id,record_kind,sheet_row_num"
-    );
-    const keepRevNums = new Set(parsedRev.rows.map((r) => r.sheet_row_num));
-    const existingRev = await fetchAllSelectByClientId_(
-      supabase,
-      "accounting_invoices",
-      "id, sheet_row_num",
-      clientIdOrCtx_(ctx),
-      { record_kind: "revenue_line" }
-    );
-    const staleRevIds = existingRev
-      .filter((r) => !keepRevNums.has(Number(r.sheet_row_num)))
-      .map((r) => r.id);
-    for (let i = 0; i < staleRevIds.length; i += 200) {
-      const { error: delErr } = await supabase
-        .from("accounting_invoices")
-        .delete()
-        .in("id", staleRevIds.slice(i, i + 200));
-      if (delErr) throw new Error(`accounting_invoices revenue_line delete failed: ${delErr.message}`);
-    }
+    await syncMasterIngestionRowsAdaptive_(supabase, {
+      table: "accounting_invoices",
+      clientId: ctx.clientId,
+      rows: parsedRev.rows,
+      partitionFilter: { record_kind: "revenue_line" },
+      semanticOnConflict: "client_id,record_kind,source_record_key",
+      legacyOnConflict: "client_id,record_kind,sheet_row_num",
+      staleKeyFnSemantic: (r) => r.source_record_key,
+      staleKeyFnLegacy: (r) => String(r.sheet_row_num),
+      selectColsSemantic: "id, source_record_key",
+      selectColsLegacy: "id, sheet_row_num",
+    });
     summary.revenueLinesCount = parsedRev.rows.length;
   }
 
@@ -1448,29 +1557,17 @@ async function runSingleMasterReconcilePass_(ctx, tabNames = ALL_PHASE4_MASTER_T
       grid: gridsMap.JnlsFromApp || [],
       keyInfoGrid: gridsMap.KeyInfo || [],
     });
-    await upsertInChunks_(
-      supabase,
-      "accounting_direct_costs",
-      parsedDir.rows,
-      "client_id,sheet_row_num"
-    );
-    const keepDirNums = new Set(parsedDir.rows.map((r) => r.sheet_row_num));
-    const existingDir = await fetchAllSelectByClientId_(
-      supabase,
-      "accounting_direct_costs",
-      "id, sheet_row_num",
-      ctx.clientId
-    );
-    const staleDirIds = existingDir
-      .filter((r) => !keepDirNums.has(Number(r.sheet_row_num)))
-      .map((r) => r.id);
-    for (let i = 0; i < staleDirIds.length; i += 200) {
-      const { error: delErr } = await supabase
-        .from("accounting_direct_costs")
-        .delete()
-        .in("id", staleDirIds.slice(i, i + 200));
-      if (delErr) throw new Error(`accounting_direct_costs delete failed: ${delErr.message}`);
-    }
+    await syncMasterIngestionRowsAdaptive_(supabase, {
+      table: "accounting_direct_costs",
+      clientId: ctx.clientId,
+      rows: parsedDir.rows,
+      semanticOnConflict: "client_id,source_record_key",
+      legacyOnConflict: "client_id,sheet_row_num",
+      staleKeyFnSemantic: (r) => r.source_record_key,
+      staleKeyFnLegacy: (r) => String(r.sheet_row_num),
+      selectColsSemantic: "id, source_record_key",
+      selectColsLegacy: "id, sheet_row_num",
+    });
     summary.directCostsCount = parsedDir.rows.length;
   }
 
@@ -1488,29 +1585,17 @@ async function runSingleMasterReconcilePass_(ctx, tabNames = ALL_PHASE4_MASTER_T
       grid: gridsMap.Year0PLFromApp || [],
     });
     const allPlRows = [...plMain.rows, ...plYear0.rows];
-    await upsertInChunks_(
-      supabase,
-      "accounting_pl_lines",
-      allPlRows,
-      "client_id,source_tab,sheet_row_num"
-    );
-    const keepPlKeys = new Set(allPlRows.map((r) => `${r.source_tab}::${r.sheet_row_num}`));
-    const existingPl = await fetchAllSelectByClientId_(
-      supabase,
-      "accounting_pl_lines",
-      "id, source_tab, sheet_row_num",
-      ctx.clientId
-    );
-    const stalePlIds = existingPl
-      .filter((r) => !keepPlKeys.has(`${r.source_tab}::${r.sheet_row_num}`))
-      .map((r) => r.id);
-    for (let i = 0; i < stalePlIds.length; i += 200) {
-      const { error: delErr } = await supabase
-        .from("accounting_pl_lines")
-        .delete()
-        .in("id", stalePlIds.slice(i, i + 200));
-      if (delErr) throw new Error(`accounting_pl_lines delete failed: ${delErr.message}`);
-    }
+    await syncMasterIngestionRowsAdaptive_(supabase, {
+      table: "accounting_pl_lines",
+      clientId: ctx.clientId,
+      rows: allPlRows,
+      semanticOnConflict: "client_id,source_tab,source_record_key",
+      legacyOnConflict: "client_id,source_tab,sheet_row_num",
+      staleKeyFnSemantic: (r) => `${r.source_tab}::${r.source_record_key}`,
+      staleKeyFnLegacy: (r) => `${r.source_tab}::${r.sheet_row_num}`,
+      selectColsSemantic: "id, source_tab, source_record_key",
+      selectColsLegacy: "id, source_tab, sheet_row_num",
+    });
     summary.plLinesCount = allPlRows.length;
   }
 
@@ -1521,29 +1606,17 @@ async function runSingleMasterReconcilePass_(ctx, tabNames = ALL_PHASE4_MASTER_T
       dataFromCrmGrid: gridsMap.DataFromCRM || [],
       crmListGrid: gridsMap.CRMList || [],
     });
-    await upsertInChunks_(
-      supabase,
-      "crm_deals_raw",
-      parsedCrm.rows,
-      "client_id,sheet_row_num"
-    );
-    const keepCrmNums = new Set(parsedCrm.rows.map((r) => r.sheet_row_num));
-    const existingCrm = await fetchAllSelectByClientId_(
-      supabase,
-      "crm_deals_raw",
-      "id, sheet_row_num",
-      ctx.clientId
-    );
-    const staleCrmIds = existingCrm
-      .filter((r) => !keepCrmNums.has(Number(r.sheet_row_num)))
-      .map((r) => r.id);
-    for (let i = 0; i < staleCrmIds.length; i += 200) {
-      const { error: delErr } = await supabase
-        .from("crm_deals_raw")
-        .delete()
-        .in("id", staleCrmIds.slice(i, i + 200));
-      if (delErr) throw new Error(`crm_deals_raw delete failed: ${delErr.message}`);
-    }
+    await syncMasterIngestionRowsAdaptive_(supabase, {
+      table: "crm_deals_raw",
+      clientId: ctx.clientId,
+      rows: parsedCrm.rows,
+      semanticOnConflict: "client_id,source_record_key",
+      legacyOnConflict: "client_id,sheet_row_num",
+      staleKeyFnSemantic: (r) => r.source_record_key,
+      staleKeyFnLegacy: (r) => String(r.sheet_row_num),
+      selectColsSemantic: "id, source_record_key",
+      selectColsLegacy: "id, sheet_row_num",
+    });
     summary.crmDealsCount = parsedCrm.rows.length;
   }
 
@@ -1555,29 +1628,17 @@ async function runSingleMasterReconcilePass_(ctx, tabNames = ALL_PHASE4_MASTER_T
       projectsFromTimeGrid: gridsMap.ProjectsFromTime || [],
       timeCompGrid: gridsMap.TimeComp || [],
     });
-    await upsertInChunks_(
-      supabase,
-      "time_entries_raw",
-      parsedTime.rows,
-      "client_id,entry_kind,sheet_row_num"
-    );
-    const keepTimeKeys = new Set(parsedTime.rows.map((r) => `${r.entry_kind}::${r.sheet_row_num}`));
-    const existingTime = await fetchAllSelectByClientId_(
-      supabase,
-      "time_entries_raw",
-      "id, entry_kind, sheet_row_num",
-      ctx.clientId
-    );
-    const staleTimeIds = existingTime
-      .filter((r) => !keepTimeKeys.has(`${r.entry_kind}::${r.sheet_row_num}`))
-      .map((r) => r.id);
-    for (let i = 0; i < staleTimeIds.length; i += 200) {
-      const { error: delErr } = await supabase
-        .from("time_entries_raw")
-        .delete()
-        .in("id", staleTimeIds.slice(i, i + 200));
-      if (delErr) throw new Error(`time_entries_raw delete failed: ${delErr.message}`);
-    }
+    await syncMasterIngestionRowsAdaptive_(supabase, {
+      table: "time_entries_raw",
+      clientId: ctx.clientId,
+      rows: parsedTime.rows,
+      semanticOnConflict: "client_id,entry_kind,source_record_key",
+      legacyOnConflict: "client_id,entry_kind,sheet_row_num",
+      staleKeyFnSemantic: (r) => `${r.entry_kind}::${r.source_record_key}`,
+      staleKeyFnLegacy: (r) => `${r.entry_kind}::${r.sheet_row_num}`,
+      selectColsSemantic: "id, entry_kind, source_record_key",
+      selectColsLegacy: "id, entry_kind, sheet_row_num",
+    });
     summary.timeEntriesCount = parsedTime.rows.length;
   }
 
@@ -1842,20 +1903,28 @@ function resolveRequestedMasterBundleTables_({ tables = null, tabs = null } = {}
 }
 
 async function fetchMasterBundleTable_(supabase, clientId, tableKey) {
+  let table = null;
   switch (tableKey) {
     case "invoices":
-      return fetchAllRowsByClientId_(supabase, "accounting_invoices", clientId, "sheet_row_num");
+      table = "accounting_invoices";
+      break;
     case "directCosts":
-      return fetchAllRowsByClientId_(supabase, "accounting_direct_costs", clientId, "sheet_row_num");
+      table = "accounting_direct_costs";
+      break;
     case "plLines":
-      return fetchAllRowsByClientId_(supabase, "accounting_pl_lines", clientId, "sheet_row_num");
+      table = "accounting_pl_lines";
+      break;
     case "crmDeals":
-      return fetchAllRowsByClientId_(supabase, "crm_deals_raw", clientId, "sheet_row_num");
+      table = "crm_deals_raw";
+      break;
     case "timeEntries":
-      return fetchAllRowsByClientId_(supabase, "time_entries_raw", clientId, "sheet_row_num");
+      table = "time_entries_raw";
+      break;
     default:
       return [];
   }
+  const rows = await fetchAllRowsByClientId_(supabase, table, clientId, null);
+  return sortMasterRecordsSemanticFirst_(rows);
 }
 
 export async function preloadClientRelationalMasterBundle(

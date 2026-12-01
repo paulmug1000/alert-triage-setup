@@ -167,6 +167,9 @@ export default function DbView({
   const [phase8aBackfillResult, setPhase8aBackfillResult] = useState(null);
   const [phase8aParityReport, setPhase8aParityReport] = useState(null);
   const [phase8dParityReport, setPhase8dParityReport] = useState(null);
+  const [phase8eParityReport, setPhase8eParityReport] = useState(null);
+  const [phase8fParityReport, setPhase8fParityReport] = useState(null);
+  const [phase8PromoteResult, setPhase8PromoteResult] = useState(null);
   const [phase7PruneResult, setPhase7PruneResult] = useState(null);
   const [copied0012Sql, setCopied0012Sql] = useState(false);
   const [copied0013Sql, setCopied0013Sql] = useState(false);
@@ -183,6 +186,7 @@ export default function DbView({
   const [copied0026Sql, setCopied0026Sql] = useState(false);
   const [copied0027Sql, setCopied0027Sql] = useState(false);
   const [copied0028Sql, setCopied0028Sql] = useState(false);
+  const [copied0029Sql, setCopied0029Sql] = useState(false);
 
   // Live operation progress & feedback state
   const [activeOp, setActiveOp] = useState(null); // { key, label, startedAt }
@@ -2220,6 +2224,108 @@ export default function DbView({
         return {
           type: (r.mismatchClientsCount || 0) > 0 || (r.errorClientsCount || 0) > 0 || (rep.suitesFailed || 0) > 0 ? "info" : "success",
           text: `Phase 8D parity verified: ${r.matchedClientsCount || 0}/${r.clientsChecked || 0} client(s) matched, ${rep.suitesPassed || 0}/${rep.suitesTotal || 0} suites passed.`,
+        };
+      }
+    );
+  };
+
+  const handleVerifyPhase8eParity = (allClients = true) => {
+    runTrackedOperation(
+      "verify_phase8e_parity",
+      allClients
+        ? "Verifying Phase 8E semantic YYYY-MM inputs and Master keys across all clients..."
+        : `Verifying Phase 8E semantic parity for ${activeClientName}...`,
+      async () => {
+        const res = await fetch("/api/pma/master-engine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "verify_phase8e_parity",
+            allClients,
+            clientName: activeClientName,
+            automationCommanderSheetId,
+          }),
+        });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Phase 8E parity check failed.");
+        const r = data.parityReport || {};
+        setPhase8eParityReport(r);
+        return {
+          type: (r.mismatchClientsCount || 0) > 0 || (r.errorClientsCount || 0) > 0 ? "info" : "success",
+          text: `Phase 8E semantic parity verified: ${r.matchedClientsCount || 0}/${r.clientsChecked || 0} client(s) matched.`,
+        };
+      }
+    );
+  };
+
+  const handleVerifyPhase8fParity = (allClients = true) => {
+    runTrackedOperation(
+      "verify_phase8f_parity",
+      allClients
+        ? "Verifying Phase 8F pure relational cutover readiness across all clients..."
+        : `Verifying Phase 8F cutover readiness for ${activeClientName}...`,
+      async () => {
+        const res = await fetch("/api/pma/master-engine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "verify_phase8f_parity",
+            allClients,
+            clientName: activeClientName,
+            automationCommanderSheetId,
+          }),
+        });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Phase 8F readiness check failed.");
+        const r = data.parityReport || {};
+        setPhase8fParityReport(r);
+        return {
+          type: (r.mismatchClientsCount || 0) > 0 || (r.errorClientsCount || 0) > 0 || !r.schema0029Ready ? "info" : "success",
+          text: `Phase 8F readiness verified: ${r.matchedClientsCount || 0}/${r.clientsChecked || 0} client(s) ready · Migration 0029 ${r.schema0029Ready ? "applied" : "pending"} · ${r.legacyComparisonBlobsTotal || 0} retired blob(s).`,
+        };
+      }
+    );
+  };
+
+  const handlePromotePhase8PureRelational = (allClients = true, dryRun = true) => {
+    if (
+      !dryRun &&
+      typeof window !== "undefined" &&
+      !window.confirm(
+        allClients
+          ? "Promote all verified clients to pure_relational Phase 8 mode?"
+          : `Promote ${activeClientName} to pure_relational Phase 8 mode?`
+      )
+    ) {
+      return;
+    }
+    runTrackedOperation(
+      dryRun ? "promote_phase8_dry" : "promote_phase8_apply",
+      dryRun
+        ? "Previewing Phase 8 pure relational cutover..."
+        : `Promoting ${allClients ? "all clients" : activeClientName} to pure_relational...`,
+      async () => {
+        const res = await fetch("/api/pma/master-engine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "promote_phase8_pure_relational",
+            allClients,
+            clientName: activeClientName,
+            dryRun,
+            automationCommanderSheetId,
+          }),
+        });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Phase 8 promotion failed.");
+        const r = data.result || {};
+        setPhase8PromoteResult(r);
+        if (data.status) setStage2Data(data.status);
+        return {
+          type: "success",
+          text: dryRun
+            ? `Pure relational preview: ${r.eligibleCount || 0} client(s) eligible, ${r.alreadyPureRelationalCount || 0} already promoted.`
+            : `Promoted ${r.promotedCount || 0} client(s) to pure relational (${r.pureRelationalClientsCount || 0} total).`,
         };
       }
     );
@@ -8539,12 +8645,12 @@ export default function DbView({
               )}
             </div>
 
-            {/* Phase 8A: Pure relational foundation and Bridge layout map */}
+            {/* Phase 8: Pure relational core and Sheet Bridge */}
             <div style={{ borderTop: "1px solid #e2e8f0", marginTop: "12px", paddingTop: "12px" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "8px" }}>
                 <div>
                   <strong style={{ fontSize: "12.5px", color: "#0f172a" }}>
-                    Phase 8A: Pure relational foundation and Bridge layout map
+                    Phase 8: Pure relational core and Sheet Bridge
                   </strong>
                   <p style={{ margin: "2px 0 0", fontSize: "12px", color: "#64748b" }}>
                     Separates unlimited domain entities, typed fixed-retainer periods, arithmetic formulas, and YYYY-MM operating inputs from two-way Google Sheet row/slot coordinates and quiet-window auto-repack metadata.
@@ -8562,7 +8668,7 @@ export default function DbView({
                   }}
                 >
                   {stage2Data?.phase8Foundation?.schemaReady
-                    ? `${stage2Data.phase8Foundation.bridgeLayoutRowsCount || 0} layout rows · ${stage2Data.phase8Foundation.retainerPeriodsCount || 0} retainer periods`
+                    ? `${stage2Data.phase8Foundation.pureRelationalClientsCount || 0}/${stage2Data.phase8Foundation.totalClientsCount || 0} pure relational · ${stage2Data.phase8Foundation.bridgeLayoutRowsCount || 0} layout rows · ${stage2Data.phase8Foundation.retainerPeriodsCount || 0} retainer periods${(stage2Data.phase8Foundation.legacyComparisonBlobsCount || 0) > 0 ? ` · ${stage2Data.phase8Foundation.legacyComparisonBlobsCount} retired blobs` : ""}`
                     : "Migration 0028 pending"}
                 </span>
               </div>
@@ -8597,6 +8703,40 @@ export default function DbView({
                     style={{ ...actionBtnBase, background: "#ffffff", borderColor: "#f59e0b", color: "#92400e" }}
                   >
                     {copied0028Sql ? "Copied 0028 SQL" : "Copy 0028 SQL"}
+                  </button>
+                </div>
+              )}
+
+              {stage2Data?.phase8Foundation?.schemaReady && !stage2Data.phase8Foundation.phase8efSchemaReady && (
+                <div
+                  style={{
+                    padding: "8px 10px",
+                    borderRadius: "6px",
+                    background: "#fffbeb",
+                    border: "1px solid #fde68a",
+                    marginBottom: "10px",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "10px",
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <span style={{ fontSize: "12px", color: "#92400e" }}>
+                    Run migration 0029 in the Supabase SQL editor to enable semantic keys on Cash adjustments and Master ingestion tables.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (typeof navigator !== "undefined" && navigator.clipboard) {
+                        navigator.clipboard.writeText(stage2Data.phase8Foundation.migration0029Sql || "");
+                        setCopied0029Sql(true);
+                        setTimeout(() => setCopied0029Sql(false), 3000);
+                      }
+                    }}
+                    style={{ ...actionBtnBase, background: "#ffffff", borderColor: "#f59e0b", color: "#92400e" }}
+                  >
+                    {copied0029Sql ? "Copied migration 0029 SQL" : "Copy migration 0029 SQL"}
                   </button>
                 </div>
               )}
@@ -8693,25 +8833,122 @@ export default function DbView({
                   <span>{`Verify 8D (${activeClientName})`}</span>
                 </button>
 
+                <button
+                  type="button"
+                  disabled={!s2Ready || isBusy}
+                  onClick={() => handleVerifyPhase8eParity(true)}
+                  style={{
+                    ...actionBtnBase,
+                    background: "#ffffff",
+                    borderColor: "#cbd5e1",
+                    color: "#1e293b",
+                    cursor: !s2Ready ? "not-allowed" : isBusy ? "wait" : "pointer",
+                  }}
+                >
+                  <span>Verify Phase 8E parity (all clients)</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!s2Ready || isBusy}
+                  onClick={() => handleVerifyPhase8fParity(true)}
+                  style={{
+                    ...actionBtnBase,
+                    background: "#ffffff",
+                    borderColor: "#cbd5e1",
+                    color: "#1e293b",
+                    cursor: !s2Ready ? "not-allowed" : isBusy ? "wait" : "pointer",
+                  }}
+                >
+                  <span>Verify Phase 8F readiness (all clients)</span>
+                </button>
+
+                {(stage2Data?.phase8Foundation?.legacyComparisonBlobsCount || 0) > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={!s2Ready || isBusy}
+                      onClick={() => handlePruneLegacyComparisonGrids(true, true)}
+                      style={{
+                        ...actionBtnBase,
+                        background: "#ffffff",
+                        borderColor: "#cbd5e1",
+                        color: "#1e293b",
+                        cursor: !s2Ready ? "not-allowed" : isBusy ? "wait" : "pointer",
+                      }}
+                    >
+                      <span>Prune retired comparison blobs (dry run)</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!s2Ready || isBusy}
+                      onClick={() => handlePruneLegacyComparisonGrids(true, false)}
+                      style={{
+                        ...actionBtnBase,
+                        background: "#ffffff",
+                        borderColor: "#f59e0b",
+                        color: "#92400e",
+                        cursor: !s2Ready ? "not-allowed" : isBusy ? "wait" : "pointer",
+                      }}
+                    >
+                      <span>Prune retired comparison blobs</span>
+                    </button>
+                  </>
+                )}
+
                 {stage2Data?.phase8Foundation?.schemaReady && (
-                  <button
-                    type="button"
-                    disabled={!s2Ready || isBusy}
-                    onClick={() => {
-                      const cur = activeClientObj?.phase8Mode || "legacy_hybrid";
-                      const next = cur === "legacy_hybrid" ? "shadow" : cur === "shadow" ? "pure_relational" : "legacy_hybrid";
-                      handleSetClientPhase8Mode(next);
-                    }}
-                    style={{
-                      ...actionBtnBase,
-                      background: "#f8fafc",
-                      borderColor: "#94a3b8",
-                      color: "#0f172a",
-                      cursor: !s2Ready ? "not-allowed" : isBusy ? "wait" : "pointer",
-                    }}
-                  >
-                    <span>{`Phase 8 mode (${activeClientName}): ${activeClientObj?.phase8Mode || "legacy_hybrid"}`}</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      disabled={!s2Ready || isBusy}
+                      onClick={() => handlePromotePhase8PureRelational(true, true)}
+                      style={{
+                        ...actionBtnBase,
+                        background: "#ffffff",
+                        borderColor: "#cbd5e1",
+                        color: "#1e293b",
+                        cursor: !s2Ready ? "not-allowed" : isBusy ? "wait" : "pointer",
+                      }}
+                    >
+                      <span>Preview pure relational cutover</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!s2Ready || isBusy || !stage2Data?.phase8Foundation?.phase8efSchemaReady}
+                      onClick={() => handlePromotePhase8PureRelational(true, false)}
+                      style={{
+                        ...actionBtnBase,
+                        background: "#16a34a",
+                        borderColor: "#16a34a",
+                        color: "#ffffff",
+                        cursor: !s2Ready || !stage2Data?.phase8Foundation?.phase8efSchemaReady ? "not-allowed" : isBusy ? "wait" : "pointer",
+                        opacity: !s2Ready || !stage2Data?.phase8Foundation?.phase8efSchemaReady ? 0.55 : 1,
+                      }}
+                    >
+                      <span>Promote all clients to pure relational</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!s2Ready || isBusy}
+                      onClick={() => {
+                        const cur = activeClientObj?.phase8Mode || "legacy_hybrid";
+                        const next = cur === "legacy_hybrid" ? "shadow" : cur === "shadow" ? "pure_relational" : "legacy_hybrid";
+                        handleSetClientPhase8Mode(next);
+                      }}
+                      style={{
+                        ...actionBtnBase,
+                        background: "#f8fafc",
+                        borderColor: "#94a3b8",
+                        color: "#0f172a",
+                        cursor: !s2Ready ? "not-allowed" : isBusy ? "wait" : "pointer",
+                      }}
+                    >
+                      <span>{`Phase 8 mode (${activeClientName}): ${activeClientObj?.phase8Mode || "legacy_hybrid"}`}</span>
+                    </button>
+                  </>
                 )}
               </div>
 
@@ -8730,6 +8967,24 @@ export default function DbView({
               {phase8dParityReport && (
                 <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #e2e8f0", marginTop: "6px", fontSize: "12px" }}>
                   <strong>{`Phase 8D parity — ${phase8dParityReport.matchedClientsCount || 0} of ${phase8dParityReport.clientsChecked || 0} matched (${phase8dParityReport.mismatchClientsCount || 0} mismatch)${phase8dParityReport.mockReplayReport?.suitesTotal ? ` · ${phase8dParityReport.mockReplayReport.suitesPassed || 0}/${phase8dParityReport.mockReplayReport.suitesTotal} suites` : ""}`}</strong>
+                </div>
+              )}
+
+              {phase8eParityReport && (
+                <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #e2e8f0", marginTop: "6px", fontSize: "12px" }}>
+                  <strong>{`Phase 8E parity — ${phase8eParityReport.matchedClientsCount || 0} of ${phase8eParityReport.clientsChecked || 0} matched (${phase8eParityReport.mismatchClientsCount || 0} mismatch)`}</strong>
+                </div>
+              )}
+
+              {phase8fParityReport && (
+                <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #e2e8f0", marginTop: "6px", fontSize: "12px" }}>
+                  <strong>{`Phase 8F readiness — ${phase8fParityReport.matchedClientsCount || 0} of ${phase8fParityReport.clientsChecked || 0} ready · Migration 0029 ${phase8fParityReport.schema0029Ready ? "applied" : "pending"} · ${phase8fParityReport.legacyComparisonBlobsTotal || 0} retired blob(s)`}</strong>
+                </div>
+              )}
+
+              {phase8PromoteResult && (
+                <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #e2e8f0", marginTop: "6px", fontSize: "12px" }}>
+                  <span>{`Phase 8 cutover (${phase8PromoteResult.dryRun ? "dry run" : "applied"}): ${phase8PromoteResult.dryRun ? `${phase8PromoteResult.eligibleCount || 0} eligible, ${phase8PromoteResult.alreadyPureRelationalCount || 0} already pure relational` : `promoted ${phase8PromoteResult.promotedCount || 0} client(s) (${phase8PromoteResult.pureRelationalClientsCount || 0} total pure relational)`}.`}</span>
                 </div>
               )}
             </div>

@@ -880,6 +880,7 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
       contrRows,
       jobRows,
       mcRowsRes,
+      discMetaRes,
       schedRes,
       execLogsRes,
       intRes,
@@ -898,6 +899,11 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
         .from("pulse_master_comparisons")
         .select("client_id, comparison_type, discrepancy_count")
         .in("comparison_type", ["dir_comp", "inv_comp"]),
+      sb
+        .from("pulse_discrepancies")
+        .select("client_id, domain, app_snapshot")
+        .eq("side", "meta")
+        .in("domain", ["dir", "inv"]),
       sb.from("sync_schedules").select("client_name, flags"),
       sb
         .from("pulse_execution_logs")
@@ -944,13 +950,33 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
       perClientMetrics.get(cl.client_name).confirmedJobsCount += 1;
     }
 
+    const seenDiscMetric = new Set();
+    if (!discMetaRes?.error) {
+      for (const r of discMetaRes?.data || []) {
+        const cl = activeById.get(r.client_id);
+        if (!cl) continue;
+        const m = perClientMetrics.get(cl.client_name);
+        const snap = r.app_snapshot && typeof r.app_snapshot === "object" ? r.app_snapshot : {};
+        if (r.domain === "dir" && snap.dirDiscrepancyCount !== undefined) {
+          m.dirDiscrepancies = Number(snap.dirDiscrepancyCount) || 0;
+          seenDiscMetric.add(`${r.client_id}:dir`);
+        } else if (r.domain === "inv" && snap.invDiscrepancyCount !== undefined) {
+          m.invDiscrepancies = Number(snap.invDiscrepancyCount) || 0;
+          seenDiscMetric.add(`${r.client_id}:inv`);
+        }
+      }
+    }
+
     if (mcRowsRes.error) throw new Error(`Master comparisons health query failed: ${mcRowsRes.error.message}`);
     for (const r of mcRowsRes.data || []) {
       const cl = activeById.get(r.client_id);
       if (!cl) continue;
       const m = perClientMetrics.get(cl.client_name);
-      if (r.comparison_type === "dir_comp") m.dirDiscrepancies = Number(r.discrepancy_count) || 0;
-      else if (r.comparison_type === "inv_comp") m.invDiscrepancies = Number(r.discrepancy_count) || 0;
+      if (r.comparison_type === "dir_comp" && !seenDiscMetric.has(`${r.client_id}:dir`)) {
+        m.dirDiscrepancies = Number(r.discrepancy_count) || 0;
+      } else if (r.comparison_type === "inv_comp" && !seenDiscMetric.has(`${r.client_id}:inv`)) {
+        m.invDiscrepancies = Number(r.discrepancy_count) || 0;
+      }
     }
 
     const nowMs = Date.now();

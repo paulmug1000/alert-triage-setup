@@ -363,6 +363,20 @@ export const PARITY_STAGES = [
       clientName,
     }),
   },
+  {
+    id: "p8f",
+    phase: "Phase 8F",
+    label: "Pure relational cutover and cleanup readiness",
+    description: "Verifies Migration 0029 semantic keys, discrepancy metadata safety for legacy blob pruning, and pure relational cutover readiness.",
+    action: "verify_phase8f_parity",
+    group: "phase8",
+    perClientBatch: true,
+    buildPayload: ({ clientName, scope }) => ({
+      allClients: scope !== "selected",
+      onlyActive: scope === "active",
+      clientName,
+    }),
+  },
 ];
 
 function normalizeStageResponse(stage, data) {

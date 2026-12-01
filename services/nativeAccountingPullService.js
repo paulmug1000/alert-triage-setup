@@ -35,6 +35,7 @@ import {
   preloadClientRelationalMasterBundle,
   invalidateClientRelationalMasterCache,
   reconcileClientMasterIngestionFromGrids,
+  syncMasterIngestionRowsAdaptive_,
 } from "./relationalMasterService.js";
 import { preloadClientRelationalJobsBundle } from "./relationalJobsService.js";
 import {
@@ -1400,27 +1401,18 @@ export async function pullNativeAccountingInvoices(ctx, options = {}) {
         clientName: ctx.clientName,
         grid: nextGrid,
       });
-      await upsertRowsInChunks_(
-        supabase,
-        "accounting_invoices",
-        parsedInv.rows,
-        "client_id,record_kind,sheet_row_num"
-      );
-      const keepNums = new Set(parsedInv.rows.map((r) => Number(r.sheet_row_num)));
-      const existingRows = await fetchAllClientIdsRows_(
-        supabase,
-        "accounting_invoices",
-        "id, sheet_row_num",
-        ctx.clientId,
-        { record_kind: "invoice" }
-      );
-      const staleIds = existingRows
-        .filter((r) => !keepNums.has(Number(r.sheet_row_num)))
-        .map((r) => r.id);
-      for (let i = 0; i < staleIds.length; i += 200) {
-        const { error: delErr } = await supabase.from("accounting_invoices").delete().in("id", staleIds.slice(i, i + 200));
-        if (delErr) throw new Error(`accounting_invoices delete failed: ${delErr.message}`);
-      }
+      await syncMasterIngestionRowsAdaptive_(supabase, {
+        table: "accounting_invoices",
+        clientId: ctx.clientId,
+        rows: parsedInv.rows,
+        partitionFilter: { record_kind: "invoice" },
+        semanticOnConflict: "client_id,record_kind,source_record_key",
+        legacyOnConflict: "client_id,record_kind,sheet_row_num",
+        staleKeyFnSemantic: (r) => r.source_record_key,
+        staleKeyFnLegacy: (r) => String(r.sheet_row_num),
+        selectColsSemantic: "id, source_record_key",
+        selectColsLegacy: "id, sheet_row_num",
+      });
       await saveConnectorConfigPatch(ctx, {
         inv_headers: nextGrid[0] || NATIVE_INVOICE_DEFAULT_HEADERS,
       });
@@ -2484,26 +2476,17 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
         grid: nextGrid,
         keyInfoGrid,
       });
-      await upsertRowsInChunks_(
-        supabase,
-        "accounting_direct_costs",
-        parsedDir.rows,
-        "client_id,sheet_row_num"
-      );
-      const keepNums = new Set(parsedDir.rows.map((r) => Number(r.sheet_row_num)));
-      const existingRows = await fetchAllClientIdsRows_(
-        supabase,
-        "accounting_direct_costs",
-        "id, sheet_row_num",
-        ctx.clientId
-      );
-      const staleIds = existingRows
-        .filter((r) => !keepNums.has(Number(r.sheet_row_num)))
-        .map((r) => r.id);
-      for (let i = 0; i < staleIds.length; i += 200) {
-        const { error: delErr } = await supabase.from("accounting_direct_costs").delete().in("id", staleIds.slice(i, i + 200));
-        if (delErr) throw new Error(`accounting_direct_costs delete failed: ${delErr.message}`);
-      }
+      await syncMasterIngestionRowsAdaptive_(supabase, {
+        table: "accounting_direct_costs",
+        clientId: ctx.clientId,
+        rows: parsedDir.rows,
+        semanticOnConflict: "client_id,source_record_key",
+        legacyOnConflict: "client_id,sheet_row_num",
+        staleKeyFnSemantic: (r) => r.source_record_key,
+        staleKeyFnLegacy: (r) => String(r.sheet_row_num),
+        selectColsSemantic: "id, source_record_key",
+        selectColsLegacy: "id, sheet_row_num",
+      });
     }
 
     await stampMasterCompTimestamp(ctx, "DirComp", "K2", nowDate);
@@ -2813,28 +2796,18 @@ async function persistPlGridToRelationalTable_(ctx, sourceTab, nextGrid) {
     grid: nextGrid,
   });
 
-  await upsertRowsInChunks_(
-    supabase,
-    "accounting_pl_lines",
-    parsedPl.rows,
-    "client_id,source_tab,sheet_row_num"
-  );
-
-  const keepNums = new Set(parsedPl.rows.map((r) => Number(r.sheet_row_num)));
-  const existingRows = await fetchAllClientIdsRows_(
-    supabase,
-    "accounting_pl_lines",
-    "id, sheet_row_num",
-    ctx.clientId,
-    { source_tab: sourceTab }
-  );
-  const staleIds = existingRows
-    .filter((r) => !keepNums.has(Number(r.sheet_row_num)))
-    .map((r) => r.id);
-  for (let i = 0; i < staleIds.length; i += 200) {
-    const { error: delErr } = await supabase.from("accounting_pl_lines").delete().in("id", staleIds.slice(i, i + 200));
-    if (delErr) throw new Error(`accounting_pl_lines delete failed: ${delErr.message}`);
-  }
+  await syncMasterIngestionRowsAdaptive_(supabase, {
+    table: "accounting_pl_lines",
+    clientId: ctx.clientId,
+    rows: parsedPl.rows,
+    partitionFilter: { source_tab: sourceTab },
+    semanticOnConflict: "client_id,source_tab,source_record_key",
+    legacyOnConflict: "client_id,source_tab,sheet_row_num",
+    staleKeyFnSemantic: (r) => r.source_record_key,
+    staleKeyFnLegacy: (r) => String(r.sheet_row_num),
+    selectColsSemantic: "id, source_record_key",
+    selectColsLegacy: "id, sheet_row_num",
+  });
 
   if (sourceTab === "PLFromApp") {
     await saveConnectorConfigPatch(ctx, { pl_headers: nextGrid[0] || [] });

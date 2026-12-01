@@ -1101,6 +1101,12 @@ export async function restoreClientSnapshot({
       accounting_direct_costs: new Set(),
     };
 
+    const [{ checkPhase8efSchemaStatus }, { assignSourceRecordKeys_, buildMasterRowSourceKeyFns }] = await Promise.all([
+      import("./phase8BridgeLayoutService.js"),
+      import("./relationalMasterService.js"),
+    ]);
+    const schema8ef = await checkPhase8efSchemaStatus();
+
     for (const { table, optionalTable } of targetTables) {
       if (table === "pulse_notes" && !hasNotesInSnapshot) continue;
       let srcRows = Array.isArray(payload.tables[table]) ? payload.tables[table] : [];
@@ -1108,11 +1114,47 @@ export async function restoreClientSnapshot({
       if (table === "pulse_automation_logs" || table === "pulse_execution_logs") {
         srcRows = sortChronologicalLogs_(table, srcRows);
       }
-      const stamped = srcRows.map((row, idx) => {
+      let stamped = srcRows.map((row, idx) => {
         const clean = sanitizeAndStampRow_(row, table, idx);
         if (restoredParentIds[table] && clean.id) restoredParentIds[table].add(clean.id);
         return clean;
       });
+      const masterKeyFns = buildMasterRowSourceKeyFns(table);
+      if (masterKeyFns) {
+        if (schema8ef?.masterReady) {
+          if (stamped.some((r) => !String(r.source_record_key || "").trim())) {
+            stamped = assignSourceRecordKeys_(stamped, masterKeyFns.baseKeyFn, masterKeyFns.partitionFn);
+          } else {
+            stamped = stamped.map((r, idx) => ({
+              ...r,
+              sort_order: Number.isFinite(Number(r.sort_order)) ? Number(r.sort_order) : (Number(r.sheet_row_num) || idx + 2),
+            }));
+          }
+        } else {
+          stamped = stamped.map(({ source_record_key: _srk, sort_order: _so, ...rest }) => rest);
+        }
+      } else if (table === "pulse_cash_adjustments") {
+        if (schema8ef?.cashReady) {
+          const seenCashKeys = new Map();
+          stamped = stamped.map((r, idx) => {
+            const rn = Number(r.sheet_row_num || 0);
+            const sec = r.section_key === "secondary" || rn > 44 ? "secondary" : "primary";
+            const ym = String(r.period_ym || "").trim() || `col_${r.sheet_col_idx ?? idx}`;
+            const baseLine = String(r.semantic_line_key || r.line_key || "").trim() || `row_${rn || idx + 1}`;
+            const ck = `${sec}\u0000${ym}\u0000${baseLine}`;
+            const n = (seenCashKeys.get(ck) || 0) + 1;
+            seenCashKeys.set(ck, n);
+            return {
+              ...r,
+              section_key: sec,
+              period_ym: ym,
+              semantic_line_key: n === 1 ? baseLine : `${baseLine}#${n}`,
+            };
+          });
+        } else {
+          stamped = stamped.map(({ section_key: _sk, semantic_line_key: _slk, ...rest }) => rest);
+        }
+      }
       for (let i = 0; i < stamped.length; i += 200) {
         const chunk = stamped.slice(i, i + 200);
         const { error: insErr } = await sb.from(table).insert(chunk);

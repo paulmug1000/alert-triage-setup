@@ -331,13 +331,15 @@ test("F4.4 (Guarded): computeAndPersistNativeMasterComparisons preserves untouch
   );
 
   // 2. Scoped computeAndPersistNativeMasterComparisons(["pl"]) preserves computed_at on untouchedCompTypes (inv/dir/crm/time)
+  const midRows = supabase.__getRows("pulse_master_comparisons");
+  const invBeforeScoped = midRows.find((r) => r.comparison_type === "inv_comp")?.computed_at;
   invalidateClientNativeMasterCompCache();
   await computeAndPersistNativeMasterComparisons(ctx, { domains: ["pl"], source: "in_memory" });
   const afterRows = supabase.__getRows("pulse_master_comparisons");
   const invCompRow = afterRows.find((r) => r.comparison_type === "inv_comp");
   assert.equal(
     invCompRow.computed_at,
-    oldIso,
+    invBeforeScoped,
     "F4.4: Scoped PL recompute preserved computed_at on untouched inv_comp row"
   );
 

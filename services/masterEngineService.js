@@ -3325,9 +3325,11 @@ function hasPendingOrInFlightClientRecompute_(clientNameOrKey) {
   if (!key) return false;
   const pendingSet = _pendingClientTabsByClient.get(key);
   const unpersistedSet = _unpersistedSkippedClientTabsByClient.get(key);
+  const deferredOps = _deferredBridgeStructOpsByClient.get(key);
   return Boolean(
     (pendingSet && pendingSet.size > 0) ||
     (unpersistedSet && unpersistedSet.size > 0) ||
+    (deferredOps && deferredOps.length > 0) ||
     _inFlightClientRecomputeByClient.has(key)
   );
 }
@@ -3479,6 +3481,7 @@ export async function flushPendingClientRecomputes(rawSheetsApi = null, clientNa
         ..._pendingClientTabsByClient.keys(),
         ..._unpersistedSkippedClientTabsByClient.keys(),
         ..._inFlightClientRecomputeByClient.keys(),
+        ..._deferredBridgeStructOpsByClient.keys(),
       ]),
     ];
   for (const key of keys) {
@@ -3506,13 +3509,15 @@ export async function flushPendingClientImmediatePersists(rawSheetsApi = null, c
       ...new Set([
         ..._unpersistedSkippedClientTabsByClient.keys(),
         ..._inFlightImmediateClientFlushByClient.keys(),
+        ..._deferredBridgeStructOpsByClient.keys(),
       ]),
     ];
   for (const key of keys) {
     const inFlight = _inFlightImmediateClientFlushByClient.get(key);
     const ctx = _pendingClientCtxByClient.get(key);
     const unpersistedSet = _unpersistedSkippedClientTabsByClient.get(key);
-    if (inFlight || (unpersistedSet && unpersistedSet.size > 0)) {
+    const deferredOps = _deferredBridgeStructOpsByClient.get(key);
+    if (inFlight || (unpersistedSet && unpersistedSet.size > 0) || (deferredOps && deferredOps.length > 0)) {
       if (ctx) {
         await recomputeAndPersistImmediateClientTabs_(ctx, [], rawSheetsApi, {
           deferBackgroundRecompute: true,
@@ -3540,13 +3545,15 @@ export async function flushImmediateAndScheduleBackgroundClientRecomputes(rawShe
         ..._unpersistedSkippedClientTabsByClient.keys(),
         ..._inFlightImmediateClientFlushByClient.keys(),
         ..._pendingClientTabsByClient.keys(),
+        ..._deferredBridgeStructOpsByClient.keys(),
       ]),
     ];
   for (const key of keys) {
     const inFlight = _inFlightImmediateClientFlushByClient.get(key);
     const ctx = _pendingClientCtxByClient.get(key);
     const unpersistedSet = _unpersistedSkippedClientTabsByClient.get(key);
-    if (inFlight || (unpersistedSet && unpersistedSet.size > 0)) {
+    const deferredOps = _deferredBridgeStructOpsByClient.get(key);
+    if (inFlight || (unpersistedSet && unpersistedSet.size > 0) || (deferredOps && deferredOps.length > 0)) {
       if (ctx) {
         await recomputeAndPersistImmediateClientTabs_(ctx, [], rawSheetsApi);
       } else if (inFlight) {
@@ -4244,7 +4251,8 @@ async function recomputeAndPersistImmediateClientTabs_(
   const runLoop = (async () => {
     while (true) {
       const skippedSet = _unpersistedSkippedClientTabsByClient.get(clientKey);
-      if (!skippedSet || skippedSet.size === 0) break;
+      const deferredOps = _deferredBridgeStructOpsByClient.get(clientKey);
+      if ((!skippedSet || skippedSet.size === 0) && (!deferredOps || deferredOps.length === 0)) break;
       await runSingleImmediateClientTabsPass_(ctx, [], rawSheetsApi, { deferBackgroundRecompute });
     }
   })();
@@ -4301,6 +4309,7 @@ async function runSingleImmediateClientTabsPass_(
   if (pendingClearSet) pendingClearSet.clear();
 
   if (allImmediateTabs.length === 0) {
+    await drainAndRecordDeferredBridgeStructOps_(ctx);
     if (hasPendingOrInFlightClientRecompute_(clientKey)) {
       scheduleBackgroundClientRecompute_(ctx, rawSheetsApi);
     }
@@ -4801,6 +4810,7 @@ async function recomputeClientFormulasAfterVirtualWrite_(ctx, updatedTabNames, r
 
   const pendingSetCheck = _pendingClientTabsByClient.get(clientKey);
   if (!pendingSetCheck || pendingSetCheck.size === 0) {
+    await drainAndRecordDeferredBridgeStructOps_(ctx);
     _activeRecomputeSourceTabsByClient.delete(clientKey);
     return;
   }

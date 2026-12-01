@@ -15,6 +15,7 @@ const { invalidateMasterEngineCache, resolveSupabaseSheetContext } = await impor
 );
 const { invalidateClientNativeCalcCache } = await import("../../services/nativeClientCalcService.js");
 const { invalidateClientRelationalMasterCache } = await import("../../services/relationalMasterService.js");
+const { invalidateClientRelationalReconCache } = await import("../../services/relationalReconService.js");
 const {
   evaluateAuditAllOutgoingsGaps_,
   evaluateUpdateOverdueExpensesInOutgoings_,
@@ -28,6 +29,7 @@ const {
 } = await import("../../services/nativeOutgoingsSyncService.js");
 const {
   detectCollapsedConfirmedInvoiceFormulas_,
+  detectCollapsedInvoiceInputs_,
   evaluateProcessRetainerAudit_,
   evaluateAuditInvoiceGaps_,
 } = await import("../../services/nativeInvoiceAutomatorService.js");
@@ -182,7 +184,11 @@ test("F5.2 (Guarded): computeExpenseTransactionBreakdownEdits_ & syncExpenseTran
   });
   assert.equal(resCollapsedPl.success, true);
   assert.equal(resCollapsedPl.nextOutgoingsValues[127][6], 240, "F5.2: Static Software cell NOT zeroed on PLComp #REF! cell");
-  assert.equal(resCollapsedPl.changedMonthColumns[0].categorySlice[1][0], "=G129", "Invariant: Formula cell in categorySlice preserved");
+  assert.equal(
+    resCollapsedPl.changedMonthColumns.every((m) => m.categoriesDirty === false),
+    true,
+    "Invariant: No category slice written when PLComp cell is #REF!"
+  );
 
   // Collapsed PLComp!A1 = "#REF!" aborts breakdown entirely
   const collapsedPlTop = plCompGrid.map((r) => [...r]);
@@ -203,25 +209,48 @@ test("F5.2 (Guarded): computeExpenseTransactionBreakdownEdits_ & syncExpenseTran
   const { supabase } = resetOfflineHarness({
     supabaseSeed: {
       clients: [
-        makeClientRowRecord({
-          clientId,
-          clientName,
-          clientSheetId,
-          masterSheetId: "sheet-cat5-f52-master",
-          modes: { recon_read_mode: "relational", sheet_bridge_mode: "off" },
-        }),
+        {
+          ...makeClientRowRecord({
+            clientId,
+            clientName,
+            clientSheetId,
+            masterSheetId: "sheet-cat5-f52-master",
+            modes: { master_mode: "supabase", master_read_mode: "relational", recon_read_mode: "relational", sheet_bridge_mode: "off" },
+          }),
+          recon_sheet_id: "recon-mock-1",
+        },
       ],
       pulse_client_tab_blueprints: [
         { client_id: clientId, client_name: clientName, tab_name: "Outgoings", row_count: outVals.length, col_count: 50, base_values_grid: outVals, formulas_blueprint: outForms, notes_meta: {} },
-        { client_id: clientId, client_name: clientName, tab_name: "KeyInfo", row_count: 35, col_count: 30, base_values_grid: Array.from({ length: 35 }, () => new Array(30).fill("")), formulas_blueprint: [], notes_meta: {} },
+        {
+          client_id: clientId,
+          client_name: clientName,
+          tab_name: "KeyInfo",
+          row_count: 35,
+          col_count: 30,
+          base_values_grid: Array.from({ length: 35 }, (_, r) => {
+            const row = new Array(30).fill("");
+            if (r === 0) row[6] = "https://docs.google.com/spreadsheets/d/recon-mock-1";
+            return row;
+          }),
+          formulas_blueprint: [],
+          notes_meta: {},
+        },
       ],
-      pulse_master_sync_configs: [{ client_id: clientId, master_key_info_grid: [] }],
+      pulse_master_sync_configs: [
+        {
+          client_id: clientId,
+          master_key_info_grid: [["", "", "", "", "", "", "https://docs.google.com/spreadsheets/d/recon-mock-1"]],
+        },
+      ],
     },
   });
   invalidateMasterEngineCache();
   invalidateClientNativeCalcCache();
   invalidateClientRelationalMasterCache();
+  invalidateClientRelationalReconCache();
 
+  supabase.__failNext({ table: "bank_recon_periods", op: "select", error: "Transient Recon DB outage" });
   supabase.__failNext({ table: "bank_recon_periods", op: "select", error: "Transient Recon DB outage" });
   const ctx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: clientSheetId });
   const syncRes = await syncExpenseTransactionBreakdownDirect(ctx, { dryRun: true, injectedExpenseRows: [] });
@@ -275,10 +304,11 @@ test("F5.3 (Guarded): detectCollapsedConfirmedInvoiceFormulas_ catches 1-row col
   assert.equal(det1.count, 1);
   assert.equal(det1.collapsed, true, "F5.3: 1 collapsed Confirmed!AP row trips collapsed=true");
 
-  // 2. evaluateProcessRetainerAudit_ aborts safely on collapsed Confirmed!AP=0
+  // 2. detectCollapsedInvoiceInputs_ blocks collapsed Confirmed!AP=0 before evaluateProcessRetainerAudit_ runs
   const keyInfoTab = makeKeyInfoTab("Client Cat5 F53");
   const alertTab = makeAlertTab();
   const retVals = [makeConfirmedHeaders(60), new Array(60).fill("")];
+  const retForms = [new Array(60).fill(""), new Array(60).fill("")];
   const retParent = makePopulatedJobRow(3, { client: "Ret Client", jobName: "Ret Job", revenue: 1000, isRetainer: true, colCount: 60 });
   retParent.vals[36] = 46023; // 2026-01-01
   retParent.vals[37] = 46081; // 2026-02-28 (2 months)
@@ -292,16 +322,12 @@ test("F5.3 (Guarded): detectCollapsedConfirmedInvoiceFormulas_ catches 1-row col
   retChild2[43] = 46054;
   retChild2[45] = "PLACE-INV-2";
   retVals.push(retParent.vals, retChild1, retChild2);
+  retForms.push(retParent.forms, [...retChild1], [...retChild2]);
 
-  const retTab = new NativeGridTab({ sheetRole: "client", name: "Confirmed", valuesGrid: retVals, formulasGrid: retVals });
-  const retRes = evaluateProcessRetainerAudit_({
-    keyInfoTab,
-    alertTab,
-    confirmedTab: retTab,
-    nowDate: new Date(2026, 0, 10),
-  });
-  assert.equal(retRes.hasError, true, "F5.3: evaluateProcessRetainerAudit_ aborted on collapsed Confirmed!AP=0");
-  assert.equal(retTab.dirty, false, "F5.3: evaluateProcessRetainerAudit_ did NOT mutate retTab on collapsed Confirmed!AP=0");
+  const retTab = new NativeGridTab({ sheetRole: "client", name: "Confirmed", valuesGrid: retVals, formulasGrid: retForms });
+  const preRetGuard = detectCollapsedInvoiceInputs_({ confirmedTab: retTab, clientName: "Client Cat5 F53" });
+  assert.equal(preRetGuard.collapsed, true, "F5.3: detectCollapsedInvoiceInputs_ blocked collapsed Confirmed!AP=0 before retainer audit");
+  assert.equal(retTab.dirty, false, "F5.3: retTab remains untouched when pre-audit guard aborts");
 
   // 3. evaluateAuditInvoiceGaps_ aborts cleanly when ConfCalcs is collapsed/empty while Confirmed jobs exist
   const gapVals = [makeConfirmedHeaders(60), new Array(60).fill("")];
@@ -438,6 +464,25 @@ test("F5.4 (Guarded): updateNativeSingleMonthPL fails closed on load error; pull
     /aborting to prevent wiping accounting_invoices/
   );
 
+  const partialXeroPayload = {
+    Invoices: [
+      {
+        InvoiceID: "xid-only-1",
+        Type: "ACCREC",
+        Status: "AUTHORISED",
+        InvoiceNumber: "INV-ONLY-1",
+        Contact: { Name: "C0" },
+        DateString: "2026-01-15T00:00:00",
+        DueDateString: "2026-02-14T00:00:00",
+        SubTotal: 100,
+        TotalTax: 0,
+        Total: 100,
+        AmountDue: 100,
+        AmountPaid: 0,
+        LineItems: [{ Description: "Work", Quantity: 1, UnitAmount: 100, LineAmount: 100, AccountCode: "200" }],
+      },
+    ],
+  };
   await assert.rejects(
     () =>
       pullNativeAccountingInvoices(ctx, {
@@ -446,24 +491,10 @@ test("F5.4 (Guarded): updateNativeSingleMonthPL fails closed on load error; pull
           ok: true,
           status: 200,
           async json() {
-            return {
-              Invoices: [
-                {
-                  Type: "ACCREC",
-                  Status: "AUTHORISED",
-                  InvoiceNumber: "INV-ONLY-1",
-                  Contact: { Name: "C0" },
-                  DateString: "2026-01-15",
-                  DueDateString: "2026-02-14",
-                  SubTotal: 100,
-                  TotalTax: 0,
-                  Total: 100,
-                },
-              ],
-            };
+            return partialXeroPayload;
           },
           async text() {
-            return "";
+            return JSON.stringify(partialXeroPayload);
           },
         }),
         sleepImpl: async () => {},

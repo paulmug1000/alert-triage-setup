@@ -1006,6 +1006,10 @@ export async function hydrateDerivedClientTabsOnDemand(
     if (isBlockedRef) {
       console.warn(`[relationalCalcService] Post-hydration check flagged collapsed/blocked ${t} on ${ctx?.clientName || "unknown"} (A1="${topLeftVal.slice(0, 60)}").`);
     }
+    const hydratedNotes = {
+      ...(baseRec.notes_grid || g.notes || {}),
+      _derivedHydrated: !isBlockedRef,
+    };
     out[t] = {
       sheet_role: "client",
       tab_name: t,
@@ -1016,9 +1020,9 @@ export async function hydrateDerivedClientTabsOnDemand(
       ),
       values_grid: g.values,
       formulas_grid: g.formulas,
-      notes_grid: baseRec.notes_grid || g.notes || {},
+      notes_grid: hydratedNotes,
       updated_at: baseRec.updated_at || null,
-      _derivedHydrated: true,
+      _derivedHydrated: !isBlockedRef,
       ...(isBlockedRef ? { _hydrationBlockedRef: true } : {}),
     };
   }

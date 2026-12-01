@@ -155,10 +155,11 @@ test("F1.1 (Guarded): drainAndRecordDeferredBridgeStructOps_ preserves staged st
   });
   assert.equal(batchRes.status, 200);
 
-  // Step 2: Inject transient failure on pulse_sheet_bridge_baselines during flushPendingClientImmediatePersists
+  // Step 2: Inject persistent transient failure across withSupabaseBaselineRetry_ attempts
   supabase.__failNext({
     table: "pulse_sheet_bridge_baselines",
     op: "upsert",
+    remaining: 5,
     error: new Error("Simulated transient baseline write failure"),
   });
 
@@ -166,6 +167,7 @@ test("F1.1 (Guarded): drainAndRecordDeferredBridgeStructOps_ preserves staged st
     () => flushPendingClientImmediatePersists(rawSheets, clientName),
     /Simulated transient baseline write failure/
   );
+  supabase.__clearFailures();
 
   // Step 3: Retry flush after DB recovers — staged op was NOT spliced before failure and is durably persisted!
   await flushPendingClientImmediatePersists(rawSheets, clientName);
@@ -227,6 +229,7 @@ test("F1.2 (Guarded): values.append and flushClientNativeTabs(skipRecompute:fals
   const clientName2 = "Client Cat1 F12b";
   const clientId2 = makeSyntheticUuid(1103);
   const clientSheetId2 = "sheet-cat1-f12b-client";
+  const budGrid = Array.from({ length: 10 }, () => new Array(15).fill(""));
   const { supabase: sb2, rawSheets: rs2 } = resetOfflineHarness({
     supabaseSeed: {
       clients: [
@@ -235,10 +238,21 @@ test("F1.2 (Guarded): values.append and flushClientNativeTabs(skipRecompute:fals
           clientName: clientName2,
           clientSheetId: clientSheetId2,
           masterSheetId: "sheet-cat1-f12b-master",
-          modes: { sheet_bridge_mode: "off" },
+          modes: { sheet_bridge_mode: "off", jobs_mode: "grid", jobs_read_mode: "grid" },
         }),
       ],
-      pulse_client_tab_blueprints: [makeConfirmedBlueprint(clientId2, clientName2, 6)],
+      pulse_client_tab_blueprints: [
+        {
+          client_id: clientId2,
+          client_name: clientName2,
+          tab_name: "Budget",
+          row_count: 10,
+          col_count: 15,
+          base_values_grid: budGrid.map((r) => [...r]),
+          formulas_blueprint: budGrid.map((r) => [...r]),
+          notes_meta: {},
+        },
+      ],
     },
   });
   invalidateMasterEngineCache();
@@ -246,15 +260,20 @@ test("F1.2 (Guarded): values.append and flushClientNativeTabs(skipRecompute:fals
 
   const ctx2 = await resolveSupabaseSheetContext({ clientName: clientName2, spreadsheetId: clientSheetId2 });
   const sheetsProxy2 = makeVirtualSheetsProxy(ctx2, rs2);
-  const nativeConfirmed = new NativeGridTab({
+  const nativeBudget = new NativeGridTab({
     sheetRole: "client",
-    name: "Confirmed",
-    valuesGrid: makeConfirmedBlueprint(clientId2, clientName2, 6).base_values_grid,
-    formulasGrid: makeConfirmedBlueprint(clientId2, clientName2, 6).formulas_blueprint,
+    name: "Budget",
+    valuesGrid: budGrid.map((r) => [...r]),
+    formulasGrid: budGrid.map((r) => [...r]),
     notesGrid: {},
   });
-  nativeConfirmed.setCell(2, 1, "Dirty Unpersisted Job");
+  nativeBudget.setCell(3, 2, "Dirty Budget Line");
 
+  sb2.__failNext({
+    table: "pulse_client_tab_blueprints",
+    op: "upsert",
+    error: "Simulated DB failure during flushPendingClientRecomputes",
+  });
   sb2.__failNext({
     table: "pulse_client_tab_blueprints",
     op: "upsert",
@@ -262,7 +281,7 @@ test("F1.2 (Guarded): values.append and flushClientNativeTabs(skipRecompute:fals
   });
   await assert.rejects(
     () =>
-      flushClientNativeTabs(sheetsProxy2, ctx2, [nativeConfirmed], {
+      flushClientNativeTabs(sheetsProxy2, ctx2, [nativeBudget], {
         skipRecompute: false,
       }),
     /Simulated DB failure during flushPendingClientRecomputes/

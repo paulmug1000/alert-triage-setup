@@ -799,7 +799,10 @@ export async function loadClientNativeTabs(sheetsApi, ctx, tabNames = ["Confirme
       const vGrid = Array.isArray(rec.values_grid) ? rec.values_grid : [];
       const fGrid =
         Array.isArray(rec.formulas_grid) && rec.formulas_grid.length > 0 ? rec.formulas_grid : vGrid;
-      const nGrid = rec.notes_grid && typeof rec.notes_grid === "object" ? rec.notes_grid : {};
+      const nGrid = rec.notes_grid && typeof rec.notes_grid === "object" ? { ...rec.notes_grid } : {};
+      if (rec._derivedHydrated && !rec._hydrationBlockedRef) {
+        nGrid._derivedHydrated = true;
+      }
       const sheetId = hashTabNameToSheetId_(tName);
       const maxCols = Math.max(
         50,
@@ -1069,10 +1072,18 @@ export async function refreshClientCalcTabsInMemory(
   if (doConf) {
     clientTabs.ConfCalcs.valuesGrid = grids.ConfCalcs.values;
     clientTabs.Confirmed.valuesGrid = grids.Confirmed.values;
+    const confA1 = String(grids.ConfCalcs.values?.[0]?.[0] ?? "").trim();
+    if (clientTabs.ConfCalcs.notesGrid?.__derived_values_stripped && !/^#(REF!|ERROR!|NAME\?|VALUE!|N\/A)/i.test(confA1)) {
+      clientTabs.ConfCalcs.notesGrid = { ...clientTabs.ConfCalcs.notesGrid, _derivedHydrated: true };
+    }
   }
   if (doPipe) {
     clientTabs.PipeCalcs.valuesGrid = grids.PipeCalcs.values;
     clientTabs.Pipeline.valuesGrid = grids.Pipeline.values;
+    const pipeA1 = String(grids.PipeCalcs.values?.[0]?.[0] ?? "").trim();
+    if (clientTabs.PipeCalcs.notesGrid?.__derived_values_stripped && !/^#(REF!|ERROR!|NAME\?|VALUE!|N\/A)/i.test(pipeA1)) {
+      clientTabs.PipeCalcs.notesGrid = { ...clientTabs.PipeCalcs.notesGrid, _derivedHydrated: true };
+    }
   }
 }
 

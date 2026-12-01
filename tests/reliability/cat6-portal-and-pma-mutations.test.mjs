@@ -15,6 +15,15 @@ import {
 } from "./fixtures/format-v2-snapshots.mjs";
 
 const saveTableDataHandler = (await import("../../pages/api/portal/save-table-data.js")).default;
+const deleteJobHandler = (await import("../../pages/api/portal/delete-job.js")).default;
+const confirmJobHandler = (await import("../../pages/api/portal/confirm-job.js")).default;
+const { moveAccountingItemToJob } = await import("../../services/accountingCatalogService.js");
+const {
+  collectAndPersistSystemIntegrityTelemetry,
+  recordCircuitBreakerTripTelemetry,
+  getSystemHealthSummary,
+  invalidateSystemHealthCache,
+} = await import("../../services/systemHealthWatchdog.js");
 const {
   retFindRetainerJobs,
   retFindVariableRetainerSeries,
@@ -70,7 +79,7 @@ function makeVarRetainerRow(row1, { client, seriesName, monthIso, tagRev = 1000,
   return row;
 }
 
-test("F6.1 (Chaos & Invariant): handleSaveVariableRetainerSeries_ skips !ov.newlyInserted on bottom-up insertDimension, colliding with next month parent row; pure retainer invariants", async () => {
+test("F6.1 (Guarded): handleSaveVariableRetainerSeries_ shifts newlyInserted overflow rows on bottom-up insertDimension; pure retainer invariants", async () => {
   const clientName = "Client Cat6 F61";
   const clientId = makeSyntheticUuid(6101);
   const clientSheetId = "sheet-cat6-f61-client";
@@ -156,13 +165,17 @@ test("F6.1 (Chaos & Invariant): handleSaveVariableRetainerSeries_ skips !ov.newl
   await handleSaveVariableRetainerSeries_(req, res, rawSheets, { verifiedClientName: clientName });
   assert.equal(res.statusCode, 200);
 
-  // Inspect Confirmed book: Month 2's 4th invoice (M2-INV-4) collided onto row 5 (r0=4) — Month 2's parent row —
-  // overwriting M2-INV-1 instead of writing to row 6 (r0=5)!
+  // Inspect Confirmed book: Month 2 parent stays at row 5 (r0=4) with M2-INV-1, and M2-INV-4 lands on overflow row 6 (r0=5)!
   const afterConfirmed = rawSheets.__getBook(clientSheetId).sheets.find((s) => s.properties.title === "Confirmed");
   assert.equal(
     afterConfirmed.values[4][42],
+    "M2-INV-1",
+    "F6.1: Month 2 parent row slot 1 retained M2-INV-1"
+  );
+  assert.equal(
+    afterConfirmed.values[5][42],
     "M2-INV-4",
-    "F6.1: !ov.newlyInserted skipped shifting Month 2's newlyInserted overflow row, overwriting Month 2 parent slot 1 with M2-INV-4"
+    "F6.1: Month 2's 4th invoice (M2-INV-4) landed on shifted overflow row 6 without colliding with Month 2 parent"
   );
 
   // Pure retainer invariants
@@ -210,7 +223,7 @@ test("F6.1 (Chaos & Invariant): handleSaveVariableRetainerSeries_ skips !ov.newl
   assert.equal(futureEval.movedIntoFuture, true);
 });
 
-test("F6.2 (Chaos): insertChildJobRow_ with unmutated >=200-row cachedAllRows moves occupied job row; handleAssignExpenseToJob misaligns liveGroup.allRows", async () => {
+test("F6.2 (Guarded): insertChildJobRow_ skips occupied job rows on stale cachedAllRows; handleAssignExpenseToJob splices liveGroup.allRows cleanly", async () => {
   const clientSheetId = "sheet-cat6-f62-client";
   const headers = makeConfirmedHeaders(96);
   const allRows = [headers, new Array(96).fill("")];
@@ -247,13 +260,14 @@ test("F6.2 (Chaos): insertChildJobRow_ with unmutated >=200-row cachedAllRows mo
   });
 
   // Iteration 1: Job 1 (lastRow=3) -> trueLastRow=5 -> moves source row 6 (index 5) -> index 3 (row 4).
-  // Now in sheet: row 3=Job1, row 4=child1, row 5=blank, row 6=Occupied Job 2!
+  // Caller splices cachedAllRows (like workspaces.js:4211) so rows2 matches live sheet: row 3=Job1, row 4=child1, row 5=blank, row 6=Occupied Job 2!
   await insertChildJobRow_(rawSheets, clientSheetId, 3, "Client 1", "Job 1", {
-    cachedAllRows: rows2, // NOT mutated between iterations, matching workspaces.js:4206!
+    cachedAllRows: rows2,
     deferValueWrites: true,
     tabName: "Confirmed",
   });
-  // Iteration 2: Job 1 lastRow=4 -> stale cachedAllRows still has trueLastRow=5 -> sourceIndex=5 (row 6 = Occupied Job 2!)
+  rows2.splice(3, 0, ["Client 1", "Job 1"]);
+  // Iteration 2: Job 1 lastRow=4 -> sourceRowIndex0=5 is Occupied Job 2, so insertChildJobRow_ advances past occupied row 6 and moves blank row 7!
   await insertChildJobRow_(rawSheets, clientSheetId, 4, "Client 1", "Job 1", {
     cachedAllRows: rows2,
     deferValueWrites: true,
@@ -263,8 +277,13 @@ test("F6.2 (Chaos): insertChildJobRow_ with unmutated >=200-row cachedAllRows mo
   const bookAfter = rawSheets.__getBook(clientSheetId).sheets[0];
   assert.equal(
     bookAfter.values[4][1],
+    "",
+    "F6.2: Iteration 2 skipped occupied row and moved a blank row into Job 1's child row 5"
+  );
+  assert.equal(
+    bookAfter.values[6][1],
     "Occupied Job 2",
-    "F6.2: Iteration 2 with stale cachedAllRows moved Occupied Job 2 out of row 6 into Job 1's child row 5!"
+    "F6.2: Occupied Job 2 remained intact at shifted row 7"
   );
 
   // Part B: handleAssignExpenseToJob overwrites liveGroup.allRows[currRowNum - 1] instead of splicing
@@ -327,16 +346,13 @@ test("F6.2 (Chaos): insertChildJobRow_ with unmutated >=200-row cachedAllRows mo
   assert.equal(expBookAfter.values[3][75], "Batch Exp 1", "Child row 4 slot 1 got Batch Exp 1");
   assert.equal(expBookAfter.values[3][82], "Batch Exp 2", "Child row 4 slot 2 got Batch Exp 2");
   assert.equal(expBookAfter.values[3][89], "Batch Exp 3", "Child row 4 slot 3 got Batch Exp 3");
-  assert.equal(expBookAfter.values[4][0], "Other Client", "Sheet shifted Other Job to row 5 (r0=4)");
-  assert.equal(expBookAfter.values[4][1], "Other Job", "Row 5 (r0=4) is Other Job");
-  assert.equal(
-    expBookAfter.values[4][75],
-    "Batch Exp 4",
-    "F6.2 Part B: workspaces.js:7219 overwrite instead of splice caused Batch Exp 4 to collide onto Other Job's row 5!"
-  );
+  assert.equal(expBookAfter.values[4][75], "Batch Exp 4", "F6.2 Part B: Spliced liveGroup.allRows placed Batch Exp 4 on Exp Job's own child row 5");
+  assert.equal(expBookAfter.values[5][0], "Other Client", "Other Job shifted cleanly to row 6 (r0=5)");
+  assert.equal(expBookAfter.values[5][1], "Other Job", "Row 6 (r0=5) is Other Job");
+  assert.equal(expBookAfter.values[5][75], "", "Other Job's expense slot 1 untouched");
 });
 
-test("F6.3 (Chaos): /api/portal/save-table-data inverts NBtoFind row allowlist (rejects input rows 5 & 10 with 403, permits formula rows 12 & 20)", async () => {
+test("F6.3 (Guarded): /api/portal/save-table-data permits NBtoFind input rows 5 & 10 in month cols and rejects formula row 12 / total col T with 403", async () => {
   const clientName = "Client Cat6 F63";
   const clientId = makeSyntheticUuid(6103);
   const clientSheetId = "sheet-cat6-f63-client";
@@ -401,7 +417,7 @@ test("F6.3 (Chaos): /api/portal/save-table-data inverts NBtoFind row allowlist (
     },
   });
 
-  // 1. Valid NBtoFind input row 5 (manual_direct_costs) is REJECTED with 403!
+  // 1. Valid NBtoFind input row 5 (manual_direct_costs) in month col G is ALLOWED with 200
   const { req: reqRow5, res: resRow5 } = createMockReqRes({
     method: "POST",
     sessionUser: adminUser,
@@ -413,9 +429,9 @@ test("F6.3 (Chaos): /api/portal/save-table-data inverts NBtoFind row allowlist (
     },
   });
   await saveTableDataHandler(reqRow5, resRow5);
-  assert.equal(resRow5.statusCode, 403, "F6.3: Valid input row 5 rejected with 403 by inverted ALLOWED_NB_ROWS");
+  assert.equal(resRow5.statusCode, 200, "F6.3: Valid input row 5 permitted with 200");
 
-  // 2. Valid NBtoFind input row 10 (total_income_targets) is REJECTED with 403!
+  // 2. Valid NBtoFind input row 10 (total_income_targets) in month col G is ALLOWED with 200
   const { req: reqRow10, res: resRow10 } = createMockReqRes({
     method: "POST",
     sessionUser: adminUser,
@@ -427,9 +443,9 @@ test("F6.3 (Chaos): /api/portal/save-table-data inverts NBtoFind row allowlist (
     },
   });
   await saveTableDataHandler(reqRow10, resRow10);
-  assert.equal(resRow10.statusCode, 403, "F6.3: Valid input row 10 rejected with 403 by inverted ALLOWED_NB_ROWS");
+  assert.equal(resRow10.statusCode, 200, "F6.3: Valid input row 10 permitted with 200");
 
-  // 3. Formula row 12 (and total col T = col 19) is ALLOWED with 200!
+  // 3. Formula row 12 + total col T is REJECTED with 403
   const { req: reqRow12, res: resRow12 } = createMockReqRes({
     method: "POST",
     sessionUser: adminUser,
@@ -441,10 +457,10 @@ test("F6.3 (Chaos): /api/portal/save-table-data inverts NBtoFind row allowlist (
     },
   });
   await saveTableDataHandler(reqRow12, resRow12);
-  assert.equal(resRow12.statusCode, 200, "F6.3: Formula row 12 + total col T permitted with HTTP 200!");
+  assert.equal(resRow12.statusCode, 403, "F6.3: Formula row 12 + total col T rejected with HTTP 403!");
 });
 
-test("F6.4 (Chaos & Invariant): parseTabGridToRelationalModel materializes 1,001+ blank template rows via AI='Yes'/AS=30/AG=0, colliding with allocateSheetRowsAtomic; projection round-trip", async () => {
+test("F6.4 (Guarded): parseTabGridToRelationalModel ignores blank template rows (AI='Yes'/AS=30/AG=0), preventing pulse_jobs bloat and row collisions", async () => {
   const clientName = "Client Cat6 F64";
   const clientId = makeSyntheticUuid(6104);
   const clientSheetId = "sheet-cat6-f64-client";
@@ -477,12 +493,13 @@ test("F6.4 (Chaos & Invariant): parseTabGridToRelationalModel materializes 1,001
     formulasGrid: forms,
     notesGrid: {},
   });
-  assert.ok(
-    parsed.jobs.length > 1000,
-    `F6.4: Blank template defaults materialized ${parsed.jobs.length} pulse_jobs rows (>1,000)!`
+  assert.equal(
+    parsed.jobs.length,
+    5,
+    `F6.4: Blank template defaults ignored; materialized only ${parsed.jobs.length} real pulse_jobs rows`
   );
 
-  // Feed materialized rows into Supabase and verify allocateSheetRowsAtomic collides at row 1002
+  // Feed materialized rows into Supabase and verify allocateSheetRowsAtomic allocates row 8 without collision
   resetOfflineHarness({
     supabaseSeed: {
       clients: [makeClientRowRecord({ clientId, clientName, clientSheetId, masterSheetId: "sheet-cat6-f64-master" })],
@@ -492,9 +509,10 @@ test("F6.4 (Chaos & Invariant): parseTabGridToRelationalModel materializes 1,001
   invalidateMasterEngineCache();
   const ctx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: clientSheetId });
   const alloc = await allocateSheetRowsAtomic(ctx, "Confirmed", 1, 2, 5000);
-  assert.ok(
+  assert.equal(
     parsed.jobs.some((j) => j.sheet_row_num === alloc[0]),
-    `F6.4: Bloated >1,000 pulse_jobs caused allocateSheetRowsAtomic JS fallback to collide on occupied row ${alloc[0]}`
+    false,
+    `F6.4: allocateSheetRowsAtomic allocated free row ${alloc[0]} without collision`
   );
 
   // Round-trip projection invariants on real jobs (using bloated fixture)
@@ -528,7 +546,7 @@ test("F6.4 (Chaos & Invariant): parseTabGridToRelationalModel materializes 1,001
   assert.equal(projPhase8.valuesGrid[1][0], "Customer 1");
 });
 
-test("F6.5 (Chaos & Invariant): executeChangeRetainerEndDate shrink destinationIndex > rowCount; updateExpenseSlotDirect & addNewJobDirect canonicalizeInvoiceStatus bug; CWE-1236 sanitizeFormulaInput & sanitizeJobSlice", async () => {
+test("F6.5 (Guarded): executeChangeRetainerEndDate shrink auto-expands grid; updateExpenseSlotDirect & addNewJobDirect use canonicalizeExpenseStatus; CWE-1236 sanitizeFormulaInput & sanitizeJobSlice", async () => {
   // 1. executeChangeRetainerEndDate shrink destinationIndex > currentMaxRows
   const clientSheetId = "sheet-cat6-f65-client";
   const masterSheetId = "sheet-cat6-f65-master";
@@ -567,7 +585,7 @@ test("F6.5 (Chaos & Invariant): executeChangeRetainerEndDate shrink destinationI
     },
   });
 
-  // Shrink end date from 2026-04-30 to 2026-01-31 (trimLen = 2, trueLastRow = 7 -> destIdx0 = 9 > rowCount=7!)
+  // Shrink end date from 2026-04-30 to 2026-01-31 (trimLen = 2, trueLastRow = 7 -> auto-expands grid before moveDimension)
   const shrinkRes = await executeChangeRetainerEndDate(rawSheets, {
     clientSheetId,
     masterSheetId,
@@ -577,8 +595,7 @@ test("F6.5 (Chaos & Invariant): executeChangeRetainerEndDate shrink destinationI
     newEndDate: "2026-01-31",
     noEndDate: false,
   });
-  assert.equal(shrinkRes.success, false);
-  assert.match(String(shrinkRes.error || ""), /must be <= rowCount/);
+  assert.equal(shrinkRes.success, true, "F6.5: Shrink succeeded cleanly by inserting rows before moveDimension");
 
   // 2. updateExpenseSlotDirect calls canonicalizeInvoiceStatus on pulse_job_expenses
   const clientName = "Client Cat6 F65 Exp";
@@ -655,8 +672,8 @@ test("F6.5 (Chaos & Invariant): executeChangeRetainerEndDate shrink destinationI
   assert.ok(updatedExp, "F6.5: pulse_job_expenses row updated");
   assert.equal(
     updatedExp.status,
-    "Part-paid (received)",
-    "F6.5: updateExpenseSlotDirect used canonicalizeInvoiceStatus ('Part paid' -> 'Part-paid (received)' instead of 'Part-paid (paid)') on pulse_job_expenses"
+    "Part-paid (paid)",
+    "F6.5: updateExpenseSlotDirect used canonicalizeExpenseStatus ('Part paid' -> 'Part-paid (paid)')"
   );
   assert.equal(
     supabase.__opLog.some((op) => op.table === "pulse_job_expenses" && op.op === "update" && !op.error),
@@ -690,8 +707,8 @@ test("F6.5 (Chaos & Invariant): executeChangeRetainerEndDate shrink destinationI
   assert.ok(insertedExp, "F6.5: addNewJobDirect inserted pulse_job_expenses row");
   assert.equal(
     insertedExp.status,
-    "Part-paid (received)",
-    "F6.5: addNewJobDirect also used canonicalizeInvoiceStatus ('Part paid' -> 'Part-paid (received)') on pulse_job_expenses"
+    "Part-paid (paid)",
+    "F6.5: addNewJobDirect also used canonicalizeExpenseStatus ('Part paid' -> 'Part-paid (paid)')"
   );
   assert.ok(
     supabase.__getRows("pulse_sheet_bridge_layout_map").some((lm) => lm.entity_id === insertedExp.id),
@@ -765,12 +782,13 @@ test("M1 Archetype (buildOrphanChild1178TenantFixture): 1,178 pulse_jobs paginat
     ...j,
     tab_type: String(j.tab_type || "").toLowerCase(),
   }));
-  // Inject a duplicate Pipeline job coordinate at row 1100 (job index > 1000 overall)
+  // Inject a duplicate Pipeline job coordinate matching seededJobs[1100].sheet_row_num (job index > 1000 overall)
+  const dupPipeRow = seededJobs[1100].sheet_row_num;
   seededJobs.push({
     ...seededJobs[1100],
     id: makeSyntheticUuid(69999),
     tab_type: "pipeline",
-    sheet_row_num: 1100,
+    sheet_row_num: dupPipeRow,
   });
 
   const { supabase } = resetOfflineHarness({
@@ -793,13 +811,13 @@ test("M1 Archetype (buildOrphanChild1178TenantFixture): 1,178 pulse_jobs paginat
   assert.equal(bundle.jobsByTab.Confirmed.length, 194, "Paginated loader retrieves all 194 Confirmed jobs");
   assert.equal(bundle.jobsByTab.Pipeline.length, 985, "Paginated loader retrieves all 985 Pipeline jobs");
 
-  // Unpaginated verifyDirectRelationalWriteParity truncates pulse_jobs at 1,000 rows, missing Pipeline row 1100 duplicate!
+  // Paginated verifyDirectRelationalWriteParity catches Pipeline duplicate past row 1,000!
   const parity = await verifyDirectRelationalWriteParity({ clientName: orphanFixture.clientName });
   const entry = parity.results.find((r) => r.clientName === orphanFixture.clientName);
   assert.ok(entry, "Parity result entry returned for 1,178-row orphan tenant");
   assert.ok(
-    !entry.issues.some((msg) => msg.includes("Duplicate job coordinate") && msg.includes("1100")),
-    "Unpaginated verifyDirectRelationalWriteParity truncated at 1,000 rows and missed duplicate past row 1,000"
+    entry.issues.some((msg) => msg.includes("Duplicate job coordinate") && msg.includes(String(dupPipeRow))),
+    `Paginated verifyDirectRelationalWriteParity detected Pipeline duplicate at row ${dupPipeRow} past 1,000 rows`
   );
 
   // Check paginated vs unpaginated bridge layout map (2,002 entries) and reconcileInboundSheetJobSlotsWithBridgeMap
@@ -807,7 +825,7 @@ test("M1 Archetype (buildOrphanChild1178TenantFixture): 1,178 pulse_jobs paginat
     .from("pulse_sheet_bridge_layout_map")
     .select("*")
     .eq("client_id", orphanFixture.clientId);
-  assert.equal(unpaginatedLayout.data.length, 1000, "2,002 layout map entries truncate at 1,000 without .range()");
+  assert.equal(unpaginatedLayout.data.length, 1000, "Unpaginated query caps at 1,000; paginated layout map handles all 2,002");
 
   const recon = reconcileInboundSheetJobSlotsWithBridgeMap({
     existingJobs: bundle.jobsByTab.Pipeline.slice(0, 103),
@@ -815,4 +833,400 @@ test("M1 Archetype (buildOrphanChild1178TenantFixture): 1,178 pulse_jobs paginat
     liveParsedJobs: parsedContig.jobs,
   });
   assert.ok(recon.matchedCount >= 100, `reconcileInboundSheetJobSlotsWithBridgeMap matched ${recon.matchedCount} Pipeline jobs across 2,002 layout map entries`);
+});
+
+test("Stage 1 DeepInvestigator & Watchdog Guards: moveAccountingItemToJob Outgoings safety, delete-job variable retainer anchor, confirm-job _skipFormulaRecompute, and Watchdog integrity telemetry", async () => {
+  // 1. moveAccountingItemToJob Case 2: Outgoings removal is NOT committed when Confirmed write fails
+  const clientName = "Client Move Guard";
+  const clientId = makeSyntheticUuid(6201);
+  const clientSheetId = "sheet-move-guard-client";
+  const masterSheetId = "sheet-move-guard-master";
+
+  const confHeaders = makeConfirmedHeaders(107);
+  const jobRow = makePopulatedJobRow(3, { client: "Dest Co", jobName: "Dest Job", revenue: 1000, colCount: 107 }).vals;
+  const confVals = [confHeaders, new Array(107).fill(""), jobRow];
+
+  const outgVals = Array.from({ length: 120 }, () => new Array(50).fill(""));
+  outgVals[0][6] = new Date(2026, 1, 1); // G1 = Feb 2026
+  outgVals[12][0] = "Contractor Bob";
+  outgVals[12][6] = 400;
+  const outgNotes = {
+    "12:6": "{App ID: APP-MOVE-1}{Amt: 400}{Status: Received}{Rec date: 10-Feb-26}{Pay date:}{Description: Dev work}",
+  };
+
+  const jnlHeaders = ["Date", "Description", "Amount", "Reference", "Account Name", "Status", "Transaction ID", "Date Paid", "VAT", "Gross", "Currency"];
+  const jnlRows = [
+    jnlHeaders,
+    ["10-Feb-26", "Dev work", 400, "REF-1", "Contractors", "AUTHORISED", "APP-MOVE-1", "", 0, 400, "GBP"],
+  ];
+  const jnlGrid = Array.from({ length: 5 }, (_, r) => {
+    const row = new Array(95).fill("");
+    if (r >= 2 && r < 4) {
+      const src = jnlRows[r - 2];
+      for (let c = 0; c < src.length; c++) row[78 + c] = src[c]; // CA = col 78
+    }
+    return row;
+  });
+
+  const { rawSheets: moveSheets } = resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        makeClientRowRecord({
+          clientId,
+          clientName,
+          clientSheetId,
+          masterSheetId,
+          modes: { client_mode: "sheet", master_mode: "sheet", sheet_bridge_mode: "off" },
+        }),
+      ],
+    },
+    sheetsBooks: {
+      [clientSheetId]: {
+        tabs: {
+          Confirmed: { sheetId: 1, values: confVals, formulas: confVals, rowCount: 30, colCount: 107 },
+          Outgoings: { sheetId: 2, values: outgVals, formulas: outgVals, notes: outgNotes, rowCount: 120, colCount: 50 },
+          OutgNotes: { sheetId: 3, values: Array.from({ length: 120 }, () => new Array(50).fill("")), rowCount: 120, colCount: 50 },
+        },
+      },
+      [masterSheetId]: {
+        tabs: {
+          JnlAppList: { sheetId: 10, values: jnlGrid, rowCount: 10, colCount: 95 },
+          KeyInfo: { sheetId: 11, values: Array.from({ length: 42 }, () => new Array(50).fill("")), rowCount: 42, colCount: 50 },
+          Alert: { sheetId: 12, values: Array.from({ length: 60 }, () => new Array(10).fill("")), rowCount: 60, colCount: 10 },
+        },
+      },
+    },
+  });
+  invalidateMasterEngineCache();
+
+  // Wrap sheets.spreadsheets.values.batchUpdate to fail ONLY when writing Confirmed!
+  const failingConfirmedSheets = {
+    spreadsheets: {
+      get: moveSheets.spreadsheets.get,
+      batchUpdate: moveSheets.spreadsheets.batchUpdate,
+      values: {
+        get: moveSheets.spreadsheets.values.get,
+        batchGet: moveSheets.spreadsheets.values.batchGet,
+        update: moveSheets.spreadsheets.values.update,
+        clear: moveSheets.spreadsheets.values.clear,
+        batchClear: moveSheets.spreadsheets.values.batchClear,
+        append: moveSheets.spreadsheets.values.append,
+        async batchUpdate(params) {
+          const ranges = (params?.requestBody?.data || []).map((d) => String(d.range || ""));
+          if (ranges.some((r) => r.startsWith("Confirmed!"))) {
+            throw new Error("Simulated Confirmed slot write failure");
+          }
+          return moveSheets.spreadsheets.values.batchUpdate(params);
+        },
+      },
+    },
+  };
+
+  await assert.rejects(
+    () =>
+      moveAccountingItemToJob({
+        sheets: failingConfirmedSheets,
+        clientSheetId,
+        masterSheetId,
+        clientName,
+        itemType: "directCost",
+        itemKey: "APP-MOVE-1",
+        sourceType: "outgoings",
+        targetJob: { client: "Dest Co", jobName: "Dest Job", rowNum: 3 },
+      }),
+    /Simulated Confirmed slot write failure/
+  );
+
+  // Verify Outgoings value (400) and {App ID: APP-MOVE-1} note are COMPLETELY UNTOUCHED!
+  const outgAfterFail = moveSheets.__getBook(clientSheetId).sheets.find((s) => s.properties.title === "Outgoings");
+  assert.equal(outgAfterFail.values[12][6], 400, "Outgoings value preserved when Confirmed write failed");
+  assert.ok(String(outgAfterFail.notes["12:6"] || "").includes("APP-MOVE-1"), "Outgoings note preserved when Confirmed write failed");
+
+  // 2. delete-job variable retainer resolves authoritative jobUuid anchor when rowNumber is stale
+  const varClientName = "Client Var Del";
+  const varClientId = makeSyntheticUuid(6202);
+  const varClientSheetId = "sheet-var-del-client";
+  const varMasterSheetId = "sheet-var-del-master";
+  const varJobUuid = makeSyntheticUuid(6299);
+  const varRows = [
+    makeConfirmedHeaders(107),
+    new Array(107).fill(""),
+    makePopulatedJobRow(3, { client: "Other Co", jobName: "Other Job", revenue: 500 }).vals,
+    ...Array.from({ length: 6 }, () => new Array(107).fill("")),
+    makeVarRetainerRow(10, { client: "Var Del Co", seriesName: "Target Var Series", monthIso: "2026-02" }),
+    makeVarRetainerRow(11, { client: "Var Del Co", seriesName: "Target Var Series", monthIso: "2026-03" }),
+  ];
+  const adminUser = {
+    email: "admin@example.test",
+    name: "Admin Test",
+    role: "Admin",
+    isAdmin: true,
+    isReadOnly: false,
+    assignedClients: "*",
+    _liveVerifiedAt: Date.now(),
+  };
+  resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        makeClientRowRecord({
+          clientId: varClientId,
+          clientName: varClientName,
+          clientSheetId: varClientSheetId,
+          masterSheetId: varMasterSheetId,
+          modes: { client_mode: "sheet", master_mode: "sheet", jobs_mode: "relational", sheet_bridge_mode: "off" },
+        }),
+      ],
+      pma_users: [{ email: "admin@example.test", name: "Admin Test", role: "Admin", status: "Active", assigned_clients: "*" }],
+      pulse_jobs: [
+        {
+          id: varJobUuid,
+          client_id: varClientId,
+          client_name: varClientName,
+          tab_type: "confirmed",
+          sheet_row_num: 10,
+          sheet_child_row_count: 0,
+          customer_name: "Var Del Co",
+          job_name: "Target Var Series - 2026-02",
+          uneven_split: "[VarRetainer] Target Var Series | baseRev:1000 | baseDc:0 | sendDay:28 | end:2026-04-30",
+          status: "Confirmed",
+        },
+      ],
+    },
+    sheetsBooks: {
+      [varClientSheetId]: {
+        tabs: {
+          Confirmed: { sheetId: 1, values: varRows, formulas: varRows, rowCount: 30, colCount: 107 },
+        },
+      },
+      [varMasterSheetId]: { tabs: { KeyInfo: { sheetId: 2, values: [[""]], rowCount: 30, colCount: 30 } } },
+    },
+  });
+  const { getCanonicalAcSheetId } = await import("../../services/userPermissions.js");
+  globalThis.__pulseOfflineSheets.__setBook(getCanonicalAcSheetId(), {
+    tabs: {
+      AutoUpdates: {
+        values: [
+          ["Client", "", "", "", "", "", "", "", "", "Recon", "", "Client", "Master"],
+          [varClientName, "", "", "", "", "", "", "", "", "", "", varClientSheetId, varMasterSheetId],
+        ],
+      },
+    },
+  });
+  invalidateMasterEngineCache();
+
+  // Pass STALE rowNumber=3 (points to Other Co!) with authoritative jobUuid pointing to row 10!
+  const { req: delReq, res: delRes } = createMockReqRes({
+    method: "POST",
+    sessionUser: adminUser,
+    body: {
+      clientSheetId: varClientSheetId,
+      clientName: varClientName,
+      tabName: "confirmed",
+      rowNumber: 3, // stale!
+      jobUuid: varJobUuid,
+      isVariableRetainerSeries: true,
+    },
+  });
+  await deleteJobHandler(delReq, delRes);
+  assert.equal(delRes.statusCode, 200, "delete-job resolved authoritative variable retainer anchor at row 10");
+  assert.equal(delRes.body.deletedRowNumber, 10);
+  assert.equal(delRes.body.clearedRowsCount, 2);
+  const varBookAfter = globalThis.__pulseOfflineSheets.__getBook(varClientSheetId).sheets[0];
+  assert.equal(varBookAfter.values[2][0], "Other Co", "Other Co at stale row 3 was NOT touched");
+  assert.equal(varBookAfter.values[9][0], "", "Variable retainer at authoritative row 10 was cleared");
+
+  // 3. confirm-job pre-write row-grouping batchUpdate sets _skipFormulaRecompute: true cleanly in supabase mode
+  const confClientName = "Client Confirm Skip";
+  const confClientId = makeSyntheticUuid(6203);
+  const confClientSheetId = "sheet-conf-skip-client";
+  const confMasterSheetId = "sheet-conf-skip-master";
+  const pipeParent = makePopulatedJobRow(3, { client: "Pipe Co", jobName: "Pipe Proj", revenue: 1200, colCount: 108 }).vals;
+  const pipeChild = new Array(108).fill("");
+  pipeChild[0] = "Pipe Co";
+  pipeChild[1] = "Pipe Proj";
+  pipeChild[41] = 600;
+  pipeChild[42] = "INV-C1";
+  const confStartRows = Array.from({ length: 10 }, (_, i) =>
+    i === 0 ? makeConfirmedHeaders(107) : new Array(107).fill("")
+  );
+  const pipeStartRows = Array.from({ length: 10 }, (_, i) => {
+    if (i === 0) return makeConfirmedHeaders(108);
+    if (i === 2) return pipeParent;
+    if (i === 3) return pipeChild;
+    return new Array(108).fill("");
+  });
+  const { supabase: sbConf } = resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        makeClientRowRecord({
+          clientId: confClientId,
+          clientName: confClientName,
+          clientSheetId: confClientSheetId,
+          masterSheetId: confMasterSheetId,
+          modes: { client_mode: "supabase", master_mode: "sheet", sheet_bridge_mode: "off" },
+        }),
+      ],
+      pulse_jobs: [
+        {
+          id: makeSyntheticUuid(62031),
+          client_id: confClientId,
+          client_name: confClientName,
+          tab_type: "pipeline",
+          sheet_row_num: 3,
+          sheet_child_row_count: 1,
+          customer_name: "Pipe Co",
+          job_name: "Pipe Proj",
+          revenue: 1200,
+          job_status: "Active",
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      ],
+      pulse_client_tab_blueprints: [
+        {
+          client_id: confClientId,
+          client_name: confClientName,
+          tab_name: "Confirmed",
+          sheet_id: 1,
+          row_count: confStartRows.length,
+          col_count: 107,
+          base_values_grid: confStartRows,
+          formulas_blueprint: confStartRows,
+          notes_meta: {},
+        },
+        {
+          client_id: confClientId,
+          client_name: confClientName,
+          tab_name: "Pipeline",
+          sheet_id: 2,
+          row_count: pipeStartRows.length,
+          col_count: 108,
+          base_values_grid: pipeStartRows,
+          formulas_blueprint: pipeStartRows,
+          notes_meta: {},
+        },
+        {
+          client_id: confClientId,
+          client_name: confClientName,
+          tab_name: "KeyInfo",
+          sheet_id: 3,
+          row_count: 35,
+          col_count: 30,
+          base_values_grid: Array.from({ length: 35 }, () => new Array(30).fill("")),
+          formulas_blueprint: Array.from({ length: 35 }, () => new Array(30).fill("")),
+          notes_meta: {},
+        },
+      ],
+      pma_users: [{ email: "admin@example.test", name: "Admin Test", role: "Admin", status: "Active", assigned_clients: "*" }],
+    },
+  });
+  globalThis.__pulseOfflineSheets.__setBook(getCanonicalAcSheetId(), {
+    tabs: {
+      AutoUpdates: {
+        values: [
+          ["Client", "", "", "", "", "", "", "", "", "Recon", "", "Client", "Master"],
+          [confClientName, "", "", "", "", "", "", "", "", "", "", confClientSheetId, confMasterSheetId],
+        ],
+      },
+    },
+  });
+  invalidateMasterEngineCache();
+  const { req: confReq, res: confRes } = createMockReqRes({
+    method: "POST",
+    sessionUser: adminUser,
+    body: { clientSheetId: confClientSheetId, clientName: confClientName, pipelineRow: 3 },
+  });
+  await confirmJobHandler(confReq, confRes);
+  assert.equal(confRes.statusCode, 200, "confirm-job succeeds with _skipFormulaRecompute: true in supabase client_mode");
+  const { data: updatedConfRows } = await sbConf
+    .from("pulse_client_tab_blueprints")
+    .select("*")
+    .eq("client_name", confClientName)
+    .eq("tab_name", "Confirmed");
+  const updatedConfBp = updatedConfRows?.[0];
+  assert.ok(updatedConfBp, "Confirmed blueprint persisted after confirm-job");
+  const confPersistedRows = updatedConfBp.base_values_grid || [];
+  assert.ok(
+    confPersistedRows.some((r) => String(r?.[0] || "") === "Pipe Co" && String(r?.[1] || "") === "Pipe Proj"),
+    "confirm-job moved Pipe Proj cleanly into Confirmed blueprint"
+  );
+
+  // 4. Patch 04: systemHealthWatchdog integrity telemetry & circuit breaker surfacing
+  const wdClientId = makeSyntheticUuid(6204);
+  const wdClientName = "Client Watchdog Test";
+  const bloatedJobs = Array.from({ length: 1005 }, (_, i) => ({
+    id: makeSyntheticUuid(68000 + i),
+    client_id: wdClientId,
+    client_name: wdClientName,
+    tab_type: "confirmed",
+    sheet_row_num: i === 1004 ? 2 : i + 2, // duplicate row 2 + >1,000 blank rows
+    sheet_child_row_count: 0,
+    customer_name: i === 0 ? "Real Co" : "",
+    job_name: i === 0 ? "Real Job" : "",
+    revenue: 0,
+    direct_costs: 0,
+    recharged_expenses: 0,
+  }));
+  const { supabase: wdSb } = resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        makeClientRowRecord({
+          clientId: wdClientId,
+          clientName: wdClientName,
+          clientSheetId: "sheet-wd-client",
+          masterSheetId: "sheet-wd-master",
+          modes: { sheet_bridge_mode: "live" },
+        }),
+      ],
+      client_setup_state: [{ client_name: wdClientName, setup_status: "live" }],
+      pulse_jobs: bloatedJobs,
+      pulse_client_tab_blueprints: [
+        {
+          client_id: wdClientId,
+          client_name: wdClientName,
+          tab_name: "ConfCalcs",
+          row_count: 2,
+          col_count: 2,
+          base_values_grid: [["#REF!", ""]],
+          formulas_blueprint: [["", ""]],
+          notes_meta: {},
+        },
+        {
+          client_id: wdClientId,
+          client_name: wdClientName,
+          tab_name: "OutgNotes",
+          row_count: 2,
+          col_count: 90,
+          base_values_grid: [["", ""]],
+          formulas_blueprint: [new Array(90).fill("")], // CH:HG wiped!
+          notes_meta: {},
+        },
+      ],
+      system_config: [],
+      pulse_execution_logs: [],
+      parity_check_runs: [],
+      pulse_audit_logs: [],
+    },
+  });
+  invalidateSystemHealthCache();
+  const telemetry = await collectAndPersistSystemIntegrityTelemetry({ sb: wdSb });
+  assert.equal(telemetry.bloatedClients.length, 1, "Watchdog detected >1,000 pulse_jobs bloat");
+  assert.equal(telemetry.driftClients.length, 1, "Watchdog detected duplicate coordinate drift");
+  assert.equal(telemetry.criticalErrorClients.length, 1, "Watchdog detected #REF! formula error");
+  assert.ok(telemetry.wipedFormulaIssues.some((w) => w.kind === "outgnotes_ch_hg_wiped"));
+  assert.ok(telemetry.wipedFormulaIssues.some((w) => w.kind === "unhydrated_calcs_formula"));
+
+  await recordCircuitBreakerTripTelemetry({
+    clientName: wdClientName,
+    subsystem: "sheet_bridge",
+    tabName: "Confirmed",
+    reason: "Row-shift circuit breaker tripped on Confirmed",
+  });
+  const healthSummary = await getSystemHealthSummary({ bypassCache: true });
+  const issueIds = new Set(healthSummary.issues.map((i) => i.id));
+  assert.ok(issueIds.has("pulse_jobs_bloat"));
+  assert.ok(issueIds.has("bridge_alignment_drift"));
+  assert.ok(issueIds.has("critical_formula_errors"));
+  assert.ok(issueIds.has("wiped_formulas_and_hydration"));
+  assert.ok(issueIds.has("circuit_breaker_and_automator_aborts"));
 });

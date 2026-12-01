@@ -40,11 +40,11 @@ test("F2.1 (Guarded): checkAndSyncClientSheetBridge preserves _externalLinks pro
   const clientSheetId = "sheet-cat2-f21-client";
   const masterSheetId = "sheet-cat2-f21-master";
 
-  // Seed 1,005 Confirmed pulse_jobs; row 1006 (index 1004) has _externalLinks on col 32 (AG)
+  // Seed 1,005 Confirmed pulse_jobs matching vals[2..1006] (rows 3..1007); row 1006 (index 1004, r0=1005) has _externalLinks on col 32 (AG)
   const pulseJobs = [];
   for (let i = 0; i < 1005; i++) {
-    const rowNum = i + 2;
-    const isLinkedTarget = i === 1004;
+    const rowNum = i + 3;
+    const isLinkedTarget = i === 1003;
     pulseJobs.push({
       id: makeSyntheticUuid(21000 + i),
       client_id: clientId,
@@ -54,7 +54,7 @@ test("F2.1 (Guarded): checkAndSyncClientSheetBridge preserves _externalLinks pro
       sheet_child_row_count: 0,
       customer_name: `Cust ${i}`,
       job_name: `Job ${i}`,
-      revenue: i === 1004 ? 9999 : 1000,
+      revenue: isLinkedTarget ? 9999 : 1000,
       status: "Confirmed",
       extra_fields: isLinkedTarget
         ? { _externalLinks: { revenue: { spreadsheetId: "ext-sheet-1", cell: "A1" } } }
@@ -62,14 +62,15 @@ test("F2.1 (Guarded): checkAndSyncClientSheetBridge preserves _externalLinks pro
     });
   }
 
-  // Confirmed blueprint has 1,007 rows, with row 1006 having revenue 9999 in Supabase
+  // Confirmed blueprint has 1,007 rows, with row 1006 (r0=1005, i=1003) having revenue 9999 in Supabase
   const vals = [makeConfirmedHeaders(50), new Array(50).fill("")];
   const forms = [new Array(50).fill(""), new Array(50).fill("")];
-  for (let r = 2; r <= 1005; r++) {
+  for (let r = 2; r <= 1006; r++) {
+    const idx = r - 2;
     const p = makePopulatedJobRow(r + 1, {
-      client: `Cust ${r - 2}`,
-      jobName: `Job ${r - 2}`,
-      revenue: r === 1005 ? 9999 : 1000,
+      client: `Cust ${idx}`,
+      jobName: `Job ${idx}`,
+      revenue: idx === 1003 ? 9999 : 1000,
       colCount: 50,
     });
     vals.push(p.vals);
@@ -392,7 +393,7 @@ test("F2.3 (Chaos): loadDomainContextData_, handleGetInvoicesInbox, and getExter
   });
   await handleGetInvoicesInbox(req, res, rawSheets);
   assert.equal(res.statusCode, 200);
-  const inboxRows = res.body?.invoices || res.body?.data || [];
+  const inboxRows = res.body?.inbox || res.body?.invoices || res.body?.data || [];
   assert.equal(
     inboxRows.length,
     1005,

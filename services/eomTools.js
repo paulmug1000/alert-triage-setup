@@ -223,11 +223,12 @@ function isDateMatchJs_(sheetHeader, aiDate) {
 
 export function monthStrToEomKey_(monthStr) {
   const monthAbbrs = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
-  const parts = String(monthStr || "").trim().split(/\s+/);
-  if (parts.length !== 2) return null;
-  const monthNum = monthAbbrs[parts[0].slice(0, 3).toLowerCase()];
-  const year = parseInt(parts[1], 10);
-  if (!monthNum || !year) return null;
+  const match = String(monthStr || "").trim().match(/^([A-Za-z]{3})[A-Za-z]*[\s\-]+'?(\d{2,4})$/);
+  if (!match) return null;
+  const monthNum = monthAbbrs[match[1].toLowerCase()];
+  let year = parseInt(match[2], 10);
+  if (!monthNum || !Number.isFinite(year) || year <= 0) return null;
+  if (year < 100) year += 2000;
   return `${year}-${String(monthNum).padStart(2, "0")}`;
 }
 
@@ -349,6 +350,8 @@ async function getEomSupabaseState_(sheets, acSheetId, monthKeys = [], options =
 
   const definitionsByClient = {};
   const statusesByMonth = {};
+  const payrollImportsByMonth = Object.create(null);
+  const protoKeys = new Set(["__proto__", "constructor", "prototype"]);
 
   (rows || []).forEach((r) => {
     if (r.record_type !== "client_tasks") return;
@@ -359,10 +362,23 @@ async function getEomSupabaseState_(sheets, acSheetId, monthKeys = [], options =
       if (!statusesByMonth[r.work_month_key]) statusesByMonth[r.work_month_key] = {};
       statusesByMonth[r.work_month_key][r.client_name] =
         (r.tasks_payload?.statuses && typeof r.tasks_payload.statuses === "object") ? r.tasks_payload.statuses : {};
+      const payrollImport = r.tasks_payload?.payrollImport;
+      if (
+        payrollImport &&
+        typeof payrollImport === "object" &&
+        payrollImport.importedAt &&
+        !protoKeys.has(r.work_month_key) &&
+        !protoKeys.has(r.client_name)
+      ) {
+        if (!payrollImportsByMonth[r.work_month_key]) {
+          payrollImportsByMonth[r.work_month_key] = Object.create(null);
+        }
+        payrollImportsByMonth[r.work_month_key][r.client_name] = payrollImport;
+      }
     }
   });
 
-  const state = { globalPayload, definitionsByClient, statusesByMonth };
+  const state = { globalPayload, definitionsByClient, statusesByMonth, payrollImportsByMonth };
   memoryCache.set(cacheKey, state, EOM_SB_CACHE_TTL_SECONDS);
   return state;
 }
@@ -605,6 +621,248 @@ export async function autoCompleteLinkedEomTask_(sheets, automationCommanderShee
   } catch (e) {
     return false;
   }
+}
+
+const EOM_PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function findEomClientEntry_(mapObj, targetClientName) {
+  if (!mapObj || typeof mapObj !== "object" || !targetClientName) return null;
+  if (!EOM_PROTO_KEYS.has(targetClientName) && Object.prototype.hasOwnProperty.call(mapObj, targetClientName)) {
+    return mapObj[targetClientName];
+  }
+  for (const [k, v] of Object.entries(mapObj)) {
+    if (EOM_PROTO_KEYS.has(k)) continue;
+    if (matchesClientName(k, targetClientName)) return v;
+  }
+  return null;
+}
+
+/**
+ * Records that EoM "Import payroll" has run for a given client and target salary month (`YYYY-MM`).
+ * Stored alongside `statuses` inside `eom_cycles_and_tasks.tasks_payload.payrollImport` (or Redis fallback)
+ * without polluting `tasks_payload.statuses`.
+ */
+export async function recordEomPayrollImport_(
+  sheets,
+  automationCommanderSheetId,
+  clientName,
+  targetMonthKey,
+  { updateCount = 0, updatedBy = "System" } = {}
+) {
+  const cleanClientName = String(clientName || "").trim();
+  const cleanTargetMonthKey = String(targetMonthKey || "").trim();
+  if (!cleanClientName || !/^\d{4}-\d{2}$/.test(cleanTargetMonthKey)) return false;
+
+  const workMonthKey = eomTargetMonthToWorkMonth_(cleanTargetMonthKey);
+  if (!workMonthKey) return false;
+
+  const acId = automationCommanderSheetId || getCanonicalAcSheetId() || DEFAULT_AC_SHEET_ID;
+  const payrollImport = {
+    importedAt: new Date().toISOString(),
+    targetMonthKey: cleanTargetMonthKey,
+    updateCount: Number(updateCount) || 0,
+    importedBy: String(updatedBy || "System"),
+  };
+
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin();
+    if (sb) {
+      await getEomSupabaseState_(sheets, acId, [workMonthKey], { bypassCache: true });
+
+      const { data: existing, error } = await sb
+        .from("eom_cycles_and_tasks")
+        .select("tasks_payload")
+        .eq("work_month_key", workMonthKey)
+        .eq("client_name", cleanClientName)
+        .eq("record_type", "client_tasks")
+        .maybeSingle();
+
+      if (error) throw new Error(error.message);
+
+      const currentPayload =
+        existing?.tasks_payload && typeof existing.tasks_payload === "object"
+          ? { ...existing.tasks_payload }
+          : { statuses: {} };
+      if (!currentPayload.statuses || typeof currentPayload.statuses !== "object") {
+        currentPayload.statuses = {};
+      }
+      currentPayload.payrollImport = payrollImport;
+
+      const { error: upsertErr } = await sb.from("eom_cycles_and_tasks").upsert(
+        {
+          work_month_key: workMonthKey,
+          client_name: cleanClientName,
+          record_type: "client_tasks",
+          tasks_payload: currentPayload,
+          updated_by: payrollImport.importedBy,
+        },
+        { onConflict: "work_month_key,client_name,record_type" }
+      );
+
+      if (upsertErr) throw new Error(upsertErr.message);
+      invalidateEomMemoryCache_();
+      return true;
+    }
+  }
+
+  try {
+    if (redisClient?.isOpen) {
+      const redisKey = `eom_payroll_import:${workMonthKey}:${cleanClientName.toLowerCase()}`;
+      await redisClient.set(redisKey, JSON.stringify(payrollImport), { EX: 15552000 });
+      return true;
+    }
+  } catch (err) {
+    console.warn("[recordEomPayrollImport_] Redis fallback warning:", err?.message || err);
+  }
+  return false;
+}
+
+/**
+ * Returns a fresh Set of `"YYYY-MM"` target salary month keys for which EoM "Import payroll"
+ * has run for `clientName` (either via a recorded `payrollImport` event or a completed
+ * active EoM task with `linkedFunction === "salaries"` for the corresponding EoM cycle).
+ */
+export async function getEomPayrollRunTargetMonthsForClient_(
+  sheets,
+  clientName,
+  targetMonthKeys = [],
+  { automationCommanderSheetId = DEFAULT_AC_SHEET_ID } = {}
+) {
+  const runMonths = new Set();
+  const cleanClientName = String(clientName || "").trim();
+  if (!cleanClientName || !Array.isArray(targetMonthKeys) || targetMonthKeys.length === 0) {
+    return runMonths;
+  }
+
+  const pairs = [];
+  const seenTargets = new Set();
+  for (const rawKey of targetMonthKeys) {
+    const tk = String(rawKey || "").trim();
+    if (!/^\d{4}-\d{2}$/.test(tk) || seenTargets.has(tk)) continue;
+    const wk = eomTargetMonthToWorkMonth_(tk);
+    if (!wk) continue;
+    seenTargets.add(tk);
+    pairs.push({ targetMonthKey: tk, workMonthKey: wk });
+  }
+  if (pairs.length === 0) return runMonths;
+
+  const workMonthKeys = Array.from(new Set(pairs.map((p) => p.workMonthKey)));
+  const acId = automationCommanderSheetId || getCanonicalAcSheetId() || DEFAULT_AC_SHEET_ID;
+
+  try {
+    const sbState = await getEomSupabaseState_(sheets, acId, workMonthKeys);
+    if (sbState) {
+      const linkedSalaryTemplateIds = new Set(
+        (sbState.globalPayload?.templates || [])
+          .filter((t) => t?.templateId && t.linkedFunction === "salaries")
+          .map((t) => t.templateId)
+      );
+      const clientDefs = findEomClientEntry_(sbState.definitionsByClient, cleanClientName) || [];
+      const salaryTaskIds = clientDefs
+        .filter(
+          (t) =>
+            t?.taskId &&
+            t.active !== false &&
+            (linkedSalaryTemplateIds.has(t.templateId) || t.linkedFunction === "salaries")
+        )
+        .map((t) => t.taskId);
+
+      for (const { targetMonthKey, workMonthKey } of pairs) {
+        const importMonthMap = sbState.payrollImportsByMonth?.[workMonthKey];
+        const importEntry = findEomClientEntry_(importMonthMap, cleanClientName);
+        if (importEntry?.importedAt) {
+          runMonths.add(targetMonthKey);
+          continue;
+        }
+
+        if (salaryTaskIds.length > 0) {
+          const statusMonthMap = sbState.statusesByMonth?.[workMonthKey];
+          const clientStatuses = findEomClientEntry_(statusMonthMap, cleanClientName);
+          if (
+            clientStatuses &&
+            salaryTaskIds.some((tid) => String(clientStatuses[tid]?.status || "").trim().toLowerCase() === "done")
+          ) {
+            runMonths.add(targetMonthKey);
+          }
+        }
+      }
+      return runMonths;
+    }
+
+    for (const { targetMonthKey, workMonthKey } of pairs) {
+      try {
+        if (redisClient?.isOpen) {
+          const redisKey = `eom_payroll_import:${workMonthKey}:${cleanClientName.toLowerCase()}`;
+          const raw = await redisClient.get(redisKey);
+          if (raw) {
+            runMonths.add(targetMonthKey);
+          }
+        }
+      } catch (_) { }
+    }
+
+    if (sheets && acId) {
+      const sheetCacheKey = `eom_sheet_payroll_state_${acId}`;
+      let sheetState = memoryCache.get(sheetCacheKey);
+      if (!sheetState) {
+        const [tmplR, tasksR, statusR] = await Promise.all([
+          withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: acId, range: "EomTemplates!A2:H1000" })),
+          withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: acId, range: "EomClientTasks!A2:H5000" })),
+          withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: acId, range: "EomMonthlyStatus!A2:E200000" })),
+        ]);
+        sheetState = {
+          tmplRows: tmplR.data?.values || [],
+          taskRows: tasksR.data?.values || [],
+          statusRows: statusR.data?.values || [],
+        };
+        memoryCache.set(sheetCacheKey, sheetState, EOM_SB_CACHE_TTL_SECONDS);
+      }
+
+      const linkedSalaryTemplateIds = new Set(
+        sheetState.tmplRows.filter((r) => r[0] && r[3] === "salaries").map((r) => r[0])
+      );
+      const salaryTaskIds = new Set(
+        sheetState.taskRows
+          .filter(
+            (r) =>
+              r[0] &&
+              r[1] &&
+              matchesClientName(r[1], cleanClientName) &&
+              (linkedSalaryTemplateIds.has(r[2]) || r[7] === "salaries") &&
+              r[5] !== "FALSE" &&
+              r[5] !== false
+          )
+          .map((r) => r[0])
+      );
+
+      if (salaryTaskIds.size > 0) {
+        const workMonthSet = new Set(workMonthKeys);
+        const doneWorkMonths = new Set();
+        for (const r of sheetState.statusRows) {
+          if (
+            r[0] &&
+            r[1] &&
+            r[2] &&
+            workMonthSet.has(r[2]) &&
+            salaryTaskIds.has(r[1]) &&
+            matchesClientName(r[0], cleanClientName) &&
+            String(r[3] || "").trim().toLowerCase() === "done"
+          ) {
+            doneWorkMonths.add(r[2]);
+          }
+        }
+        for (const { targetMonthKey, workMonthKey } of pairs) {
+          if (doneWorkMonths.has(workMonthKey)) {
+            runMonths.add(targetMonthKey);
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.warn(`[getEomPayrollRunTargetMonthsForClient_] Non-fatal lookup failure for ${cleanClientName}:`, err?.message || err);
+  }
+
+  return runMonths;
 }
 
 export async function ensureEomTabs_(sheets, spreadsheetId) {

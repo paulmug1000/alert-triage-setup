@@ -31,9 +31,11 @@ export async function logProactiveCheckRun(sheets, automationCommanderSheetId, {
       if (sheetMeta) {
         await withRetry(() => sheets.spreadsheets.batchUpdate({
           spreadsheetId: automationCommanderSheetId,
-          requestBody: { requests: [{
-            deleteDimension: { range: { sheetId: sheetMeta.properties.sheetId, dimension: "ROWS", startIndex: 1, endIndex: 1 + deleteCount } },
-          }] },
+          requestBody: {
+            requests: [{
+              deleteDimension: { range: { sheetId: sheetMeta.properties.sheetId, dimension: "ROWS", startIndex: 1, endIndex: 1 + deleteCount } },
+            }]
+          },
         }));
       }
     }
@@ -87,8 +89,8 @@ export async function logFlagSweepRun(sheets, automationCommanderSheetId, { clie
         const prevErrors = parseInt(lastRow[3], 10) || 0;
         const prevElapsed = parseInt(lastRow[4], 10) || 0;
         let prevDetail = [];
-        try { prevDetail = JSON.parse(lastRow[5] || "[]"); } catch (e) {}
-        
+        try { prevDetail = JSON.parse(lastRow[5] || "[]"); } catch (e) { }
+
         const prevDelayed = parseInt(lastRow[7], 10) || 0;
         const prevWoken = parseInt(lastRow[8], 10) || 0;
 
@@ -96,16 +98,18 @@ export async function logFlagSweepRun(sheets, automationCommanderSheetId, { clie
           spreadsheetId: automationCommanderSheetId,
           range: `${FLAG_SWEEP_LOG_TAB}!B${lastRowIdx}:I${lastRowIdx}`,
           valueInputOption: "RAW",
-          requestBody: { values: [[
-            prevChecked + (clientsChecked || 0),
-            prevRaised + (flagsRaised || 0),
-            prevErrors + (errors || 0),
-            prevElapsed + (elapsedSeconds || 0),
-            JSON.stringify(prevDetail.concat(raisedDetail || [])),
-            categoriesRun || lastRow[6] || "",
-            prevDelayed + (alertsDelayed || 0),
-            prevWoken + (alertsWoken || 0)
-          ]] },
+          requestBody: {
+            values: [[
+              prevChecked + (clientsChecked || 0),
+              prevRaised + (flagsRaised || 0),
+              prevErrors + (errors || 0),
+              prevElapsed + (elapsedSeconds || 0),
+              JSON.stringify(prevDetail.concat(raisedDetail || [])),
+              categoriesRun || lastRow[6] || "",
+              prevDelayed + (alertsDelayed || 0),
+              prevWoken + (alertsWoken || 0)
+            ]]
+          },
         }));
         return;
       }
@@ -116,27 +120,31 @@ export async function logFlagSweepRun(sheets, automationCommanderSheetId, { clie
       spreadsheetId: automationCommanderSheetId,
       range: `${FLAG_SWEEP_LOG_TAB}!A:I`,
       valueInputOption: "RAW",
-      requestBody: { values: [[
-        nowISO, clientsChecked || 0, flagsRaised || 0, errors || 0, elapsedSeconds || 0,
-        JSON.stringify(raisedDetail || []), categoriesRun || "", alertsDelayed || 0, alertsWoken || 0
-      ]] },
+      requestBody: {
+        values: [[
+          nowISO, clientsChecked || 0, flagsRaised || 0, errors || 0, elapsedSeconds || 0,
+          JSON.stringify(raisedDetail || []), categoriesRun || "", alertsDelayed || 0, alertsWoken || 0
+        ]]
+      },
     }));
-    
+
     const resp = await sheets.spreadsheets.values.get({
       spreadsheetId: automationCommanderSheetId,
       range: `${FLAG_SWEEP_LOG_TAB}!A:A`,
     });
     const rowCount = (resp.data.values || []).length;
-    if (rowCount > 201) {
+    if (rowCount > 250) {
       const deleteCount = rowCount - 201;
       const meta = await sheets.spreadsheets.get({ spreadsheetId: automationCommanderSheetId, fields: "sheets.properties" });
       const sheetMeta = meta.data.sheets.find(s => s.properties.title === FLAG_SWEEP_LOG_TAB);
       if (sheetMeta) {
         await withRetry(() => sheets.spreadsheets.batchUpdate({
           spreadsheetId: automationCommanderSheetId,
-          requestBody: { requests: [{
-            deleteDimension: { range: { sheetId: sheetMeta.properties.sheetId, dimension: "ROWS", startIndex: 1, endIndex: 1 + deleteCount } },
-          }] },
+          requestBody: {
+            requests: [{
+              deleteDimension: { range: { sheetId: sheetMeta.properties.sheetId, dimension: "ROWS", startIndex: 1, endIndex: 1 + deleteCount } },
+            }]
+          },
         }));
       }
     }
@@ -156,7 +164,7 @@ export async function readFlagSweepLog(sheets, automationCommanderSheetId, limit
     if (rows.length < 2) return [];
     return rows.slice(1).map(row => {
       let raisedDetail = [];
-      try { raisedDetail = JSON.parse(row[5] || "[]"); } catch (e) {}
+      try { raisedDetail = JSON.parse(row[5] || "[]"); } catch (e) { }
       return {
         runAt: row[0] || "",
         clientsChecked: parseInt(row[1]) || 0,
@@ -187,27 +195,31 @@ export async function logPrecomputeRun(sheets, automationCommanderSheetId, { cli
       spreadsheetId: automationCommanderSheetId,
       range: `${PRECOMPUTE_LOG_TAB}!A:G`,
       valueInputOption: "RAW",
-      requestBody: { values: [[
-        nowISO, clientsWithFlags || 0, totalAlerts || 0, noActionCount || 0, analysisCount || 0, proactiveCount || 0,
-        JSON.stringify(clientDetail || []),
-      ]] },
+      requestBody: {
+        values: [[
+          nowISO, clientsWithFlags || 0, totalAlerts || 0, noActionCount || 0, analysisCount || 0, proactiveCount || 0,
+          JSON.stringify(clientDetail || []),
+        ]]
+      },
     }));
-    
+
     const resp = await withRetry(() => sheets.spreadsheets.values.get({
       spreadsheetId: automationCommanderSheetId,
       range: `${PRECOMPUTE_LOG_TAB}!A:A`,
     }));
     const rowCount = (resp.data.values || []).length;
-    if (rowCount > 201) {
+    if (rowCount > 250) {
       const deleteCount = rowCount - 201;
       const meta = await sheets.spreadsheets.get({ spreadsheetId: automationCommanderSheetId, fields: "sheets.properties" });
       const sheetMeta = meta.data.sheets.find(s => s.properties.title === PRECOMPUTE_LOG_TAB);
       if (sheetMeta) {
         await withRetry(() => sheets.spreadsheets.batchUpdate({
           spreadsheetId: automationCommanderSheetId,
-          requestBody: { requests: [{
-            deleteDimension: { range: { sheetId: sheetMeta.properties.sheetId, dimension: "ROWS", startIndex: 1, endIndex: 1 + deleteCount } },
-          }] },
+          requestBody: {
+            requests: [{
+              deleteDimension: { range: { sheetId: sheetMeta.properties.sheetId, dimension: "ROWS", startIndex: 1, endIndex: 1 + deleteCount } },
+            }]
+          },
         }));
       }
     }
@@ -227,11 +239,11 @@ export async function readPrecomputeLog(sheets, automationCommanderSheetId, limi
     if (rows.length < 2) return [];
     return rows.slice(1).map(row => {
       let isOldFormat = false;
-      try { if (row[5] && (row[5].startsWith("[") || row[5].startsWith("{"))) isOldFormat = true; } catch(e){}
-      
+      try { if (row[5] && (row[5].startsWith("[") || row[5].startsWith("{"))) isOldFormat = true; } catch (e) { }
+
       let clientDetail = [];
-      try { clientDetail = JSON.parse(isOldFormat ? (row[5] || "[]") : (row[6] || "[]")); } catch (e) {}
-      
+      try { clientDetail = JSON.parse(isOldFormat ? (row[5] || "[]") : (row[6] || "[]")); } catch (e) { }
+
       return {
         runAt: row[0] || "",
         clientsWithFlags: parseInt(row[1]) || 0,
@@ -272,20 +284,22 @@ export async function logBuildOptionsRun(sheets, automationCommanderSheetId, { p
         const prevErrors = parseInt(lastRow[4], 10) || 0;
         const prevElapsed = parseInt(lastRow[5], 10) || 0;
         let prevDetail = [];
-        try { prevDetail = JSON.parse(lastRow[6] || "[]"); } catch (e) {}
+        try { prevDetail = JSON.parse(lastRow[6] || "[]"); } catch (e) { }
 
         await withRetry(() => sheets.spreadsheets.values.update({
           spreadsheetId: automationCommanderSheetId,
           range: `${BUILD_OPTIONS_LOG_TAB}!B${lastRowIdx}:G${lastRowIdx}`,
           valueInputOption: "RAW",
-          requestBody: { values: [[
-            Math.max(prevProcessed, processed || 0),
-            prevBuilt + (built || 0),
-            prevNotFound + (notFound || 0),
-            prevErrors + (errors || 0),
-            prevElapsed + (elapsedSeconds || 0),
-            JSON.stringify(prevDetail.concat(builtDetail || []))
-          ]] },
+          requestBody: {
+            values: [[
+              Math.max(prevProcessed, processed || 0),
+              prevBuilt + (built || 0),
+              prevNotFound + (notFound || 0),
+              prevErrors + (errors || 0),
+              prevElapsed + (elapsedSeconds || 0),
+              JSON.stringify(prevDetail.concat(builtDetail || []))
+            ]]
+          },
         }));
         return;
       }
@@ -296,26 +310,30 @@ export async function logBuildOptionsRun(sheets, automationCommanderSheetId, { p
       spreadsheetId: automationCommanderSheetId,
       range: `${BUILD_OPTIONS_LOG_TAB}!A:G`,
       valueInputOption: "RAW",
-      requestBody: { values: [[
-        nowISO, processed || 0, built || 0, notFound || 0, errors || 0, elapsedSeconds || 0, JSON.stringify(builtDetail || [])
-      ]] },
+      requestBody: {
+        values: [[
+          nowISO, processed || 0, built || 0, notFound || 0, errors || 0, elapsedSeconds || 0, JSON.stringify(builtDetail || [])
+        ]]
+      },
     }));
-    
+
     const resp = await withRetry(() => sheets.spreadsheets.values.get({
       spreadsheetId: automationCommanderSheetId,
       range: `${BUILD_OPTIONS_LOG_TAB}!A:A`,
     }));
     const rowCount = (resp.data.values || []).length;
-    if (rowCount > 201) {
+    if (rowCount > 250) {
       const deleteCount = rowCount - 201;
       const meta = await sheets.spreadsheets.get({ spreadsheetId: automationCommanderSheetId, fields: "sheets.properties" });
       const sheetMeta = meta.data.sheets.find(s => s.properties.title === BUILD_OPTIONS_LOG_TAB);
       if (sheetMeta) {
         await withRetry(() => sheets.spreadsheets.batchUpdate({
           spreadsheetId: automationCommanderSheetId,
-          requestBody: { requests: [{
-            deleteDimension: { range: { sheetId: sheetMeta.properties.sheetId, dimension: "ROWS", startIndex: 1, endIndex: 1 + deleteCount } },
-          }] },
+          requestBody: {
+            requests: [{
+              deleteDimension: { range: { sheetId: sheetMeta.properties.sheetId, dimension: "ROWS", startIndex: 1, endIndex: 1 + deleteCount } },
+            }]
+          },
         }));
       }
     }

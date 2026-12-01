@@ -2,7 +2,7 @@ import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClien
 import { redisClient } from "./redisClient";
 import { anthropic } from "./claudeClient";
 import { logClaudeUsage_ } from "./systemConfig";
-import { monthStrToEomKey_, eomTargetMonthToWorkMonth_, autoCompleteLinkedEomTask_ } from "./eomTools";
+import { monthStrToEomKey_, eomTargetMonthToWorkMonth_, autoCompleteLinkedEomTask_, recordEomPayrollImport_ } from "./eomTools";
 import { getSessionUser } from "./authService";
 import { DEFAULT_AC_SHEET_ID, isUserAuthorizedForClient, resolveClientNameBySheetId, verifyUserAuthorizedForSheet, isReadOnlySession, canViewSalariesAndDividends } from "./userPermissions";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
@@ -524,10 +524,15 @@ async function writePayrollDataToSheet_(sheets, clientSheetId, extractedData, ta
   const salCtx = await resolveSupabaseSheetContext({ spreadsheetId: clientSheetId }).catch(() => null);
   await invalidateSalariesCache(salCtx?.masterSheetId || null, clientSheetId);
 
+  const targetMonthKey = monthMeta
+    ? `${monthMeta.year}-${String(monthMeta.monthIdx + 1).padStart(2, "0")}`
+    : monthStrToEomKey_(targetMonthStr);
+
   return {
     writeSuccess: true,
     updateCount,
     targetMonthStr,
+    targetMonthKey,
     startCol: startColLetter,
     missingFromDoc,
     inactiveMissingFromDoc,
@@ -887,6 +892,16 @@ Return ONLY valid JSON matching this exact structure:
     const writeResult = await writePayrollDataToSheet_(sheets, payrollClientSheetId, extractedData, targetMonthStr, allEmployeeNames);
     await redisClient.del(scopedKey).catch(() => { });
 
+    const resolvedClientName = targetClient || String(payrollClientName || "").trim();
+    const targetMonthKey = writeResult.targetMonthKey || monthStrToEomKey_(targetMonthStr);
+
+    if (writeResult.writeSuccess && writeResult.updateCount > 0 && resolvedClientName && targetMonthKey) {
+      await recordEomPayrollImport_(sheets, automationCommanderSheetId, resolvedClientName, targetMonthKey, {
+        updateCount: writeResult.updateCount,
+        updatedBy: sessionUser?.email || "System",
+      }).catch((e) => console.warn("[Payroll Import] Non-fatal recordEomPayrollImport_ warning:", e?.message));
+    }
+
     if (writeResult.writeSuccess && writeResult.requiresForecastResolution) {
       return res.status(200).json({
         success: true,
@@ -897,8 +912,8 @@ Return ONLY valid JSON matching this exact structure:
     }
 
     if (writeResult.writeSuccess && automationCommanderSheetId) {
-      const payrollWorkMonthKey = eomTargetMonthToWorkMonth_(monthStrToEomKey_(targetMonthStr));
-      await autoCompleteLinkedEomTask_(sheets, automationCommanderSheetId, payrollClientName, "salaries", payrollWorkMonthKey);
+      const payrollWorkMonthKey = eomTargetMonthToWorkMonth_(targetMonthKey);
+      await autoCompleteLinkedEomTask_(sheets, automationCommanderSheetId, resolvedClientName, "salaries", payrollWorkMonthKey);
     }
     return res.status(200).json({ success: true, status: "COMPLETE", extractedData, ...writeResult });
   } catch (err) {

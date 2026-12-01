@@ -1176,7 +1176,206 @@ export function selectDateRolledClientFinancials({
   return stale;
 }
 
-async function runFullActiveClientsParityCheck_() {
+export async function runParityMonitorWorkerSuite({
+  suiteGroup,
+  clientNames = null,
+  hasUnretiredClients = false,
+  phaseFlags = {},
+} = {}) {
+  const ALLOWED_GROUPS = new Set(["client_calc_part", "bridged_and_health", "relational_and_master"]);
+  if (!ALLOWED_GROUPS.has(suiteGroup)) {
+    throw new Error(`Invalid parity worker suiteGroup: ${String(suiteGroup)}`);
+  }
+
+  const suiteFailures = [];
+  const noopSuite = Promise.resolve({ results: [] });
+  const {
+    phase4Ready = false,
+    phase4ReconReady = false,
+    phase5FinReady = false,
+    phase6Ready = false,
+    phase6cReady = false,
+    phase6dReady = false,
+    phase7aReady = false,
+  } = phaseFlags || {};
+
+  if (suiteGroup === "client_calc_part") {
+    const report = phase6Ready
+      ? await runSuiteSafe_("Native client calc", suiteFailures, () =>
+        verifyNativeClientCalcParity({
+          source: "db",
+          onlyActiveOrShadow: true,
+          onlyActive: true,
+          clientNames: Array.isArray(clientNames) && clientNames.length > 0 ? clientNames : null,
+        })
+      )
+      : { results: [] };
+    return { suiteGroup, suiteFailures, report };
+  }
+
+  if (suiteGroup === "bridged_and_health") {
+    const sb = getSupabaseAdmin();
+    const clientsRes = sb
+      ? await sb
+        .from("clients")
+        .select("id, client_name, status, grid_storage_retired, client_mode, client_compute_mode, master_compute_mode, recon_sheet_id, comparison_exec_mode, metadata")
+        .order("client_name", { ascending: true })
+        .then(async (res) => {
+          if (res.error && /grid_storage_retired|comparison_exec_mode|master_compute_mode|client_compute_mode|client_mode/i.test(String(res.error.message || ""))) {
+            return sb
+              .from("clients")
+              .select("id, client_name, status, master_compute_mode, recon_sheet_id, metadata")
+              .order("client_name", { ascending: true });
+          }
+          return res;
+        })
+      : { data: [] };
+    const activeClients = (clientsRes?.data || []).filter((c) => Boolean(c?.client_name) && isActiveClientRow(c));
+    const [sheetReport, zeroGridHealth] = await Promise.all([
+      runSuiteSafe_("Bridged & headline parity", suiteFailures, () =>
+        verifyBridgedClientsParity({
+          includePureSupabase: true,
+          settleOnMismatch: true,
+          skipRelationalSummary: true,
+        })
+      ),
+      collectZeroGridHealthAndMetrics_(sb, activeClients, suiteFailures),
+    ]);
+    return {
+      suiteGroup,
+      suiteFailures,
+      sheetReport,
+      zeroGridHealth: {
+        perClientMetrics:
+          zeroGridHealth?.perClientMetrics instanceof Map
+            ? Object.fromEntries(zeroGridHealth.perClientMetrics)
+            : (zeroGridHealth?.perClientMetrics || {}),
+        perClientIssues:
+          zeroGridHealth?.perClientIssues instanceof Map
+            ? Object.fromEntries(zeroGridHealth.perClientIssues)
+            : (zeroGridHealth?.perClientIssues || {}),
+        platformIssues: Array.isArray(zeroGridHealth?.platformIssues) ? zeroGridHealth.platformIssues : [],
+      },
+    };
+  }
+
+  // "relational_and_master": run Wave 1 (Master/Recon/Comp/Phase 7A) then Wave 2 (Connectors/Sync/Invariants/Unretired)
+  const [masterDbRep, reconDbRep, natMasterRep, phase7aDiscRep] = await Promise.all([
+    phase4Ready
+      ? runSuiteSafe_("Master DB", suiteFailures, () =>
+        verifyRelationalMasterParity({ source: "db", onlyIngestionEnabled: true, onlyActive: true })
+      )
+      : noopSuite,
+    phase4ReconReady
+      ? runSuiteSafe_("Recon DB", suiteFailures, () =>
+        verifyRelationalReconParity({ source: "db", onlyReconEnabled: true, onlyActive: true })
+      )
+      : noopSuite,
+    phase6Ready
+      ? runSuiteSafe_("Native master comp", suiteFailures, () =>
+        verifyNativeMasterComparisonParity({
+          source: "db",
+          onlyActiveOrShadow: true,
+          onlyActive: true,
+          skipPhase7aTabs: phase7aReady,
+        })
+      )
+      : noopSuite,
+    phase7aReady
+      ? runSuiteSafe_("Phase 7A discrepancies", suiteFailures, () =>
+        verifyRelationalDiscrepanciesParity({ onlyActive: true, onlyActiveOrShadow: true })
+      )
+      : noopSuite,
+  ]);
+
+  const [
+    natConnRep,
+    natSyncRep,
+    invariantsRep,
+    jobsDbRep,
+    inputsDbRep,
+    jobsReadRep,
+    inputsReadRep,
+    masterReadRep,
+    reconReadRep,
+    finDbRep,
+    finReadRep,
+  ] = await Promise.all([
+    phase6cReady
+      ? runSuiteSafe_("Native connectors", suiteFailures, () =>
+        verifyNativeConnectorsStateParity({ onlyActiveOrShadow: true, onlyActive: true })
+      )
+      : noopSuite,
+    phase6dReady
+      ? runSuiteSafe_("Native sync & logs", suiteFailures, () =>
+        verifyNativeSyncStateParity({ onlyActiveOrShadow: true, onlyActive: true })
+      )
+      : noopSuite,
+    runSuiteSafe_("Accounting invariants", suiteFailures, () =>
+      verifyRelationalAccountingInvariants({ onlyActive: true })
+    ),
+    hasUnretiredClients
+      ? runSuiteSafe_("Jobs DB", suiteFailures, () => verifyRelationalJobsParity({ source: "db", onlyActive: true }))
+      : noopSuite,
+    hasUnretiredClients
+      ? runSuiteSafe_("Inputs DB", suiteFailures, () => verifyRelationalInputsParity({ source: "db", onlyActive: true }))
+      : noopSuite,
+    hasUnretiredClients
+      ? runSuiteSafe_("Jobs API read", suiteFailures, () => verifyRelationalJobsReadParity({ onlyActive: true }))
+      : noopSuite,
+    hasUnretiredClients
+      ? runSuiteSafe_("Inputs API read", suiteFailures, () => verifyRelationalInputsReadParity({ onlyActive: true }))
+      : noopSuite,
+    hasUnretiredClients && phase4Ready
+      ? runSuiteSafe_("Master SQL read", suiteFailures, () =>
+        verifyRelationalMasterReadParity({ source: "db", onlyReadEnabled: true, onlyActive: true })
+      )
+      : noopSuite,
+    hasUnretiredClients && phase4ReconReady
+      ? runSuiteSafe_("Recon SQL read", suiteFailures, () =>
+        verifyRelationalReconReadParity({ source: "db", onlyReadEnabled: true, onlyActive: true })
+      )
+      : noopSuite,
+    hasUnretiredClients && phase5FinReady
+      ? runSuiteSafe_("Financials DB", suiteFailures, () =>
+        verifyRelationalFinancialsParity({ source: "db", onlyFinancialsEnabled: true, onlyActive: true })
+      )
+      : noopSuite,
+    hasUnretiredClients && phase5FinReady
+      ? runSuiteSafe_("Financials SQL read", suiteFailures, () =>
+        verifyRelationalFinancialsReadParity({ source: "db", onlyReadEnabled: true, onlyActive: true })
+      )
+      : noopSuite,
+  ]);
+
+  return {
+    suiteGroup,
+    suiteFailures,
+    reports: {
+      jobsDbRep,
+      inputsDbRep,
+      jobsReadRep,
+      inputsReadRep,
+      masterDbRep,
+      masterReadRep,
+      reconDbRep,
+      reconReadRep,
+      finDbRep,
+      finReadRep,
+      natMasterRep,
+      natConnRep,
+      natSyncRep,
+      invariantsRep,
+      phase7aDiscRep,
+    },
+  };
+}
+
+async function runFullActiveClientsParityCheck_({
+  baseUrl = "",
+  cronSecret = "",
+  bypassToken = "",
+} = {}) {
   const checkStartMs = Date.now();
   const sb = getSupabaseAdmin();
   const [
@@ -1330,114 +1529,124 @@ async function runFullActiveClientsParityCheck_() {
   }
 
   const suiteFailures = [];
-  const noopSuite = Promise.resolve({ results: [] });
+  const phaseFlags = {
+    phase4Ready,
+    phase4ReconReady,
+    phase5FinReady,
+    phase6Ready,
+    phase6cReady,
+    phase6dReady,
+    phase7aReady,
+  };
 
-  const waveResults = await Promise.all([
-    runSuiteSafe_("Bridged & headline parity", suiteFailures, () =>
-      verifyBridgedClientsParity({
-        includePureSupabase: true,
-        settleOnMismatch: true,
-        skipRelationalSummary: true,
-      })
-    ),
-    hasUnretiredClients
-      ? runSuiteSafe_("Jobs DB", suiteFailures, () => verifyRelationalJobsParity({ source: "db", onlyActive: true }))
-      : noopSuite,
-    hasUnretiredClients
-      ? runSuiteSafe_("Inputs DB", suiteFailures, () => verifyRelationalInputsParity({ source: "db", onlyActive: true }))
-      : noopSuite,
-    hasUnretiredClients
-      ? runSuiteSafe_("Jobs API read", suiteFailures, () => verifyRelationalJobsReadParity({ onlyActive: true }))
-      : noopSuite,
-    hasUnretiredClients
-      ? runSuiteSafe_("Inputs API read", suiteFailures, () => verifyRelationalInputsReadParity({ onlyActive: true }))
-      : noopSuite,
-    phase4Ready
-      ? runSuiteSafe_("Master DB", suiteFailures, () =>
-        verifyRelationalMasterParity({ source: "db", onlyIngestionEnabled: true, onlyActive: true })
-      )
-      : noopSuite,
-    hasUnretiredClients && phase4Ready
-      ? runSuiteSafe_("Master SQL read", suiteFailures, () =>
-        verifyRelationalMasterReadParity({ source: "db", onlyReadEnabled: true, onlyActive: true })
-      )
-      : noopSuite,
-    phase4ReconReady
-      ? runSuiteSafe_("Recon DB", suiteFailures, () =>
-        verifyRelationalReconParity({ source: "db", onlyReconEnabled: true, onlyActive: true })
-      )
-      : noopSuite,
-    hasUnretiredClients && phase4ReconReady
-      ? runSuiteSafe_("Recon SQL read", suiteFailures, () =>
-        verifyRelationalReconReadParity({ source: "db", onlyReadEnabled: true, onlyActive: true })
-      )
-      : noopSuite,
-    hasUnretiredClients && phase5FinReady
-      ? runSuiteSafe_("Financials DB", suiteFailures, () =>
-        verifyRelationalFinancialsParity({ source: "db", onlyFinancialsEnabled: true, onlyActive: true })
-      )
-      : noopSuite,
-    hasUnretiredClients && phase5FinReady
-      ? runSuiteSafe_("Financials SQL read", suiteFailures, () =>
-        verifyRelationalFinancialsReadParity({ source: "db", onlyReadEnabled: true, onlyActive: true })
-      )
-      : noopSuite,
-    phase6Ready
-      ? runSuiteSafe_("Native master comp", suiteFailures, () =>
-        verifyNativeMasterComparisonParity({
-          source: "db",
-          onlyActiveOrShadow: true,
-          onlyActive: true,
-          skipPhase7aTabs: phase7aReady,
-        })
-      )
-      : noopSuite,
-    phase6cReady
-      ? runSuiteSafe_("Native connectors", suiteFailures, () =>
-        verifyNativeConnectorsStateParity({ onlyActiveOrShadow: true, onlyActive: true })
-      )
-      : noopSuite,
-    phase6dReady
-      ? runSuiteSafe_("Native sync & logs", suiteFailures, () =>
-        verifyNativeSyncStateParity({ onlyActiveOrShadow: true, onlyActive: true })
-      )
-      : noopSuite,
-    phase6Ready
-      ? runSuiteSafe_("Native client calc", suiteFailures, () =>
-        verifyNativeClientCalcParity({ source: "db", onlyActiveOrShadow: true, onlyActive: true })
-      )
-      : noopSuite,
-    runSuiteSafe_("Accounting invariants", suiteFailures, () =>
-      verifyRelationalAccountingInvariants({ onlyActive: true })
-    ),
-    phase7aReady
-      ? runSuiteSafe_("Phase 7A discrepancies", suiteFailures, () =>
-        verifyRelationalDiscrepanciesParity({ onlyActive: true, onlyActiveOrShadow: true })
-      )
-      : noopSuite,
-    collectZeroGridHealthAndMetrics_(sb, activeClients, suiteFailures),
+  // Shard Native client calc into 2 balanced workers (Get Better in the smaller 5-client shard)
+  const calcCandidateNames = activeClients
+    .filter((c) => {
+      const mode = String(c?.client_compute_mode || "grid_gas").toLowerCase();
+      return mode === "native" || mode === "shadow";
+    })
+    .map((c) => c.client_name);
+  const shardBSet = new Set(["Get Better"]);
+  for (const name of calcCandidateNames) {
+    if (shardBSet.size >= 5) break;
+    if (!shardBSet.has(name)) shardBSet.add(name);
+  }
+  const calcShardB = calcCandidateNames.filter((n) => shardBSet.has(n));
+  const calcShardA = calcCandidateNames.filter((n) => !shardBSet.has(n));
+
+  const invokeParityWorker_ = async (payload) => {
+    const canDispatchHttp = Boolean(baseUrl && cronSecret);
+    if (canDispatchHttp) {
+      const headers = {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${cronSecret}`,
+        "x-cron-secret": cronSecret,
+        ...(bypassToken ? { "x-vercel-protection-bypass": bypassToken } : {}),
+      };
+      try {
+        const resp = await fetch(`${baseUrl}/api/cron?onlyParityWorker=true`, {
+          method: "POST",
+          headers,
+          redirect: "manual",
+          body: JSON.stringify({
+            ...payload,
+            onlyParityWorker: true,
+            secret: cronSecret,
+          }),
+        });
+        if (resp.ok) {
+          const json = await resp.json().catch(() => null);
+          if (json?.success && json?.data) {
+            for (const sf of json.data.suiteFailures || []) {
+              suiteFailures.push(sf);
+            }
+            return json.data;
+          }
+        }
+        console.warn(
+          `[checkAndNotifyClientParity] Parity worker (${payload.suiteGroup}) returned HTTP ${resp.status}; falling back inline.`
+        );
+      } catch (err) {
+        console.warn(
+          `[checkAndNotifyClientParity] Parity worker (${payload.suiteGroup}) fetch failed (${err?.message || err}); falling back inline.`
+        );
+      }
+    }
+    const inlineRes = await runParityMonitorWorkerSuite(payload);
+    for (const sf of inlineRes?.suiteFailures || []) {
+      suiteFailures.push(sf);
+    }
+    return inlineRes;
+  };
+
+  const [bridgedHealthRes, calcPartARes, calcPartBRes, relMasterRes] = await Promise.all([
+    invokeParityWorker_({ suiteGroup: "bridged_and_health" }),
+    calcShardA.length > 0
+      ? invokeParityWorker_({ suiteGroup: "client_calc_part", clientNames: calcShardA, phaseFlags })
+      : Promise.resolve({ report: { results: [] }, suiteFailures: [] }),
+    calcShardB.length > 0
+      ? invokeParityWorker_({ suiteGroup: "client_calc_part", clientNames: calcShardB, phaseFlags })
+      : Promise.resolve({ report: { results: [] }, suiteFailures: [] }),
+    invokeParityWorker_({ suiteGroup: "relational_and_master", hasUnretiredClients, phaseFlags }),
   ]);
 
-  const [
-    sheetReport,
-    jobsDbRep,
-    inputsDbRep,
-    jobsReadRep,
-    inputsReadRep,
-    masterDbRep,
-    masterReadRep,
-    reconDbRep,
-    reconReadRep,
-    finDbRep,
-    finReadRep,
-    natMasterRep,
-    natConnRep,
-    natSyncRep,
-    natClientRep,
-    invariantsRep,
-    phase7aDiscRep,
-    zeroGridHealth,
-  ] = waveResults;
+  const sheetReport = bridgedHealthRes?.sheetReport || { results: [] };
+  const rawHealth = bridgedHealthRes?.zeroGridHealth || {};
+  const zeroGridHealth = {
+    perClientMetrics:
+      rawHealth.perClientMetrics instanceof Map
+        ? rawHealth.perClientMetrics
+        : new Map(Object.entries(rawHealth.perClientMetrics || {})),
+    perClientIssues:
+      rawHealth.perClientIssues instanceof Map
+        ? rawHealth.perClientIssues
+        : new Map(Object.entries(rawHealth.perClientIssues || {})),
+    platformIssues: Array.isArray(rawHealth.platformIssues) ? [...rawHealth.platformIssues] : [],
+  };
+  const natClientRep = {
+    results: [
+      ...(calcPartARes?.report?.results || []),
+      ...(calcPartBRes?.report?.results || []),
+    ],
+  };
+  const relReports = relMasterRes?.reports || {};
+  const {
+    jobsDbRep = { results: [] },
+    inputsDbRep = { results: [] },
+    jobsReadRep = { results: [] },
+    inputsReadRep = { results: [] },
+    masterDbRep = { results: [] },
+    masterReadRep = { results: [] },
+    reconDbRep = { results: [] },
+    reconReadRep = { results: [] },
+    finDbRep = { results: [] },
+    finReadRep = { results: [] },
+    natMasterRep = { results: [] },
+    natConnRep = { results: [] },
+    natSyncRep = { results: [] },
+    invariantsRep = { results: [] },
+    phase7aDiscRep = { results: [] },
+  } = relReports;
 
   // Re-attach any suite errors caught during parallel execution
   if (suiteFailures.length > 0 && zeroGridHealth?.platformIssues) {
@@ -1916,6 +2125,9 @@ export async function checkAndNotifyClientParity({
   persistState = null,
   persistTelemetry = null,
   triggerSource = "cron",
+  baseUrl = "",
+  cronSecret = "",
+  bypassToken = "",
 } = {}) {
   const sb = getSupabaseAdmin();
   const shouldPersistState = persistState !== null ? Boolean(persistState) : !dryRunEmail;
@@ -1946,7 +2158,7 @@ export async function checkAndNotifyClientParity({
   let emailText = "";
 
   try {
-    report = parityReportOverride || await runFullActiveClientsParityCheck_();
+    report = parityReportOverride || await runFullActiveClientsParityCheck_({ baseUrl, cronSecret, bypassToken });
     nowIso = report?.checkedAt || new Date().toISOString();
     if (sb) {
       try {
@@ -1973,121 +2185,121 @@ export async function checkAndNotifyClientParity({
     const nextBaselines = { ...(prevState.baselines || {}) };
     newlyFlagged = [];
     evalResults = [];
-  for (const row of report?.results || []) {
-    const name = row?.clientName;
-    if (!name) continue;
+    for (const row of report?.results || []) {
+      const name = row?.clientName;
+      if (!name) continue;
 
-    // Anomaly guard: compare live counts against stored per-client baselines
-    const curMetrics = row.liveMetrics || null;
-    const prevBase = prevState.baselines?.[name] || null;
-    const anomalyDiffs = [];
-    const nextClientBase = curMetrics ? { ...curMetrics } : prevBase ? { ...prevBase } : null;
+      // Anomaly guard: compare live counts against stored per-client baselines
+      const curMetrics = row.liveMetrics || null;
+      const prevBase = prevState.baselines?.[name] || null;
+      const anomalyDiffs = [];
+      const nextClientBase = curMetrics ? { ...curMetrics } : prevBase ? { ...prevBase } : null;
 
-    if (curMetrics && prevBase && !resetBaselines && !row.error) {
-      const checkDrop = (field, label, minRatioDrop, minAbsDrop) => {
-        const prevVal = Number(prevBase[field]) || 0;
-        const curVal = Number(curMetrics[field]) || 0;
-        if (prevVal <= 0) return false;
-        const drop = prevVal - curVal;
-        const wipedToZero = prevVal >= 5 && curVal === 0;
-        const largeDrop = drop >= minAbsDrop && drop / prevVal >= minRatioDrop;
-        if (wipedToZero || largeDrop) {
-          anomalyDiffs.push({
-            tab: "Anomaly guard",
-            cell: field,
-            rowLabel: label,
-            colLabel: "Previous vs current",
-            sheetValue: String(prevVal),
-            supabaseValue: String(curVal),
-          });
-          // Keep higher baseline latched until restored or reset
-          nextClientBase[field] = prevVal;
-          return true;
-        }
-        return false;
-      };
+      if (curMetrics && prevBase && !resetBaselines && !row.error) {
+        const checkDrop = (field, label, minRatioDrop, minAbsDrop) => {
+          const prevVal = Number(prevBase[field]) || 0;
+          const curVal = Number(curMetrics[field]) || 0;
+          if (prevVal <= 0) return false;
+          const drop = prevVal - curVal;
+          const wipedToZero = prevVal >= 5 && curVal === 0;
+          const largeDrop = drop >= minAbsDrop && drop / prevVal >= minRatioDrop;
+          if (wipedToZero || largeDrop) {
+            anomalyDiffs.push({
+              tab: "Anomaly guard",
+              cell: field,
+              rowLabel: label,
+              colLabel: "Previous vs current",
+              sheetValue: String(prevVal),
+              supabaseValue: String(curVal),
+            });
+            // Keep higher baseline latched until restored or reset
+            nextClientBase[field] = prevVal;
+            return true;
+          }
+          return false;
+        };
 
-      checkDrop("outgoingsNotesCount", "Outgoings notes count", 0.5, 5);
-      checkDrop("confirmedNotesCount", "Confirmed notes count", 0.5, 5);
-      checkDrop("contractorEntriesCount", "Contractor entries count", 0.5, 5);
-      checkDrop("confirmedJobsCount", "Confirmed jobs count", 0.25, 5);
+        checkDrop("outgoingsNotesCount", "Outgoings notes count", 0.5, 5);
+        checkDrop("confirmedNotesCount", "Confirmed notes count", 0.5, 5);
+        checkDrop("contractorEntriesCount", "Contractor entries count", 0.5, 5);
+        checkDrop("confirmedJobsCount", "Confirmed jobs count", 0.25, 5);
 
-      for (const [discField, discLabel] of [
-        ["dirDiscrepancies", "Contractor cost discrepancies"],
-        ["invDiscrepancies", "Invoice discrepancies"],
-      ]) {
-        const prevVal = Number(prevBase[discField]) || 0;
-        const curVal = Number(curMetrics[discField]) || 0;
-        if (curVal - prevVal >= 15) {
-          anomalyDiffs.push({
-            tab: "Anomaly guard",
-            cell: discField,
-            rowLabel: discLabel,
-            colLabel: "Previous vs current",
-            sheetValue: String(prevVal),
-            supabaseValue: String(curVal),
-          });
+        for (const [discField, discLabel] of [
+          ["dirDiscrepancies", "Contractor cost discrepancies"],
+          ["invDiscrepancies", "Invoice discrepancies"],
+        ]) {
+          const prevVal = Number(prevBase[discField]) || 0;
+          const curVal = Number(curMetrics[discField]) || 0;
+          if (curVal - prevVal >= 15) {
+            anomalyDiffs.push({
+              tab: "Anomaly guard",
+              cell: discField,
+              rowLabel: discLabel,
+              colLabel: "Previous vs current",
+              sheetValue: String(prevVal),
+              supabaseValue: String(curVal),
+            });
+          }
         }
       }
-    }
 
-    if (nextClientBase) {
-      nextBaselines[name] = nextClientBase;
-    }
-
-    const enrichedRow = anomalyDiffs.length > 0
-      ? {
-        ...row,
-        relationalMismatchCount: (row.relationalMismatchCount || 0) + anomalyDiffs.length,
-        totalMismatchCount: (row.totalMismatchCount || 0) + anomalyDiffs.length,
-        sampleMismatches: [...anomalyDiffs, ...(row.sampleMismatches || [])].slice(0, 12),
+      if (nextClientBase) {
+        nextBaselines[name] = nextClientBase;
       }
-      : row;
-    evalResults.push(enrichedRow);
 
-    if (enrichedRow.error) {
-      const failCount = (Number(nextTransientErrors[name]) || 0) + 1;
-      nextTransientErrors[name] = failCount;
-      // Only notify on persistent read failures (2+ consecutive hourly runs) to avoid single transient API blips
-      if (failCount >= 2) {
+      const enrichedRow = anomalyDiffs.length > 0
+        ? {
+          ...row,
+          relationalMismatchCount: (row.relationalMismatchCount || 0) + anomalyDiffs.length,
+          totalMismatchCount: (row.totalMismatchCount || 0) + anomalyDiffs.length,
+          sampleMismatches: [...anomalyDiffs, ...(row.sampleMismatches || [])].slice(0, 12),
+        }
+        : row;
+      evalResults.push(enrichedRow);
+
+      if (enrichedRow.error) {
+        const failCount = (Number(nextTransientErrors[name]) || 0) + 1;
+        nextTransientErrors[name] = failCount;
+        // Only notify on persistent read failures (2+ consecutive hourly runs) to avoid single transient API blips
+        if (failCount >= 2) {
+          const fp = buildParityFingerprint_(enrichedRow);
+          if (nextClients[name]?.fingerprint !== fp) {
+            newlyFlagged.push(enrichedRow);
+            nextClients[name] = {
+              fingerprint: fp,
+              notifiedAt: nowIso,
+              error: enrichedRow.error,
+            };
+          }
+        }
+        continue;
+      }
+
+      delete nextTransientErrors[name];
+
+      if ((enrichedRow.totalMismatchCount || 0) > 0) {
         const fp = buildParityFingerprint_(enrichedRow);
         if (nextClients[name]?.fingerprint !== fp) {
           newlyFlagged.push(enrichedRow);
           nextClients[name] = {
             fingerprint: fp,
             notifiedAt: nowIso,
-            error: enrichedRow.error,
+            totalMismatchCount: enrichedRow.totalMismatchCount,
+            dashboardMismatchCount: enrichedRow.dashboardMismatchCount,
+            cashMismatchCount: enrichedRow.cashMismatchCount,
+            relationalMismatchCount: enrichedRow.relationalMismatchCount || 0,
+            sampleMismatches: enrichedRow.sampleMismatches || [],
           };
         }
+      } else if (nextClients[name]) {
+        delete nextClients[name];
       }
-      continue;
     }
 
-    delete nextTransientErrors[name];
-
-    if ((enrichedRow.totalMismatchCount || 0) > 0) {
-      const fp = buildParityFingerprint_(enrichedRow);
-      if (nextClients[name]?.fingerprint !== fp) {
-        newlyFlagged.push(enrichedRow);
-        nextClients[name] = {
-          fingerprint: fp,
-          notifiedAt: nowIso,
-          totalMismatchCount: enrichedRow.totalMismatchCount,
-          dashboardMismatchCount: enrichedRow.dashboardMismatchCount,
-          cashMismatchCount: enrichedRow.cashMismatchCount,
-          relationalMismatchCount: enrichedRow.relationalMismatchCount || 0,
-          sampleMismatches: enrichedRow.sampleMismatches || [],
-        };
-      }
-    } else if (nextClients[name]) {
-      delete nextClients[name];
+    const hasPlatformRow = evalResults.some((r) => r?.clientName === "System (platform health)");
+    if (!hasPlatformRow && nextClients["System (platform health)"]) {
+      delete nextClients["System (platform health)"];
     }
-  }
-
-  const hasPlatformRow = evalResults.some((r) => r?.clientName === "System (platform health)");
-  if (!hasPlatformRow && nextClients["System (platform health)"]) {
-    delete nextClients["System (platform health)"];
-  }
 
     finalErrorClientsCount = evalResults.filter((r) => Boolean(r.error || r.lastError)).length;
     finalMismatchClientsCount = evalResults.filter((r) => !r.error && (r.totalMismatchCount || 0) > 0).length;

@@ -3990,8 +3990,8 @@ export async function verifyBridgedClientsParity({
   });
 
   const results = [];
-  for (let i = 0; i < targets.length; i += 4) {
-    const batch = targets.slice(i, i + 4);
+  for (let i = 0; i < targets.length; i += 3) {
+    const batch = targets.slice(i, i + 3);
     const batchRes = await Promise.all(
       batch.map(async (c) => {
         const bridgeMode = String(c.metadata?.sheet_bridge_mode || "off").toLowerCase();

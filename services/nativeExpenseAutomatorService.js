@@ -22,11 +22,12 @@
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { getSheetsClient } from "./sheetsClient.js";
 import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
-import { resolveSupabaseSheetContext, colIdx0ToLetter } from "./masterEngineService.js";
+import { resolveSupabaseSheetContext, flushPendingClientRecomputes, colIdx0ToLetter } from "./masterEngineService.js";
 import {
   NativeGridTab,
   loadClientNativeTabs,
   flushClientNativeTabs,
+  refreshClientCalcTabsInMemory,
   parseA1RangeLocal_,
 } from "./nativeGridWorkspace.js";
 import {
@@ -701,8 +702,8 @@ function updateConfirmedExpense_(
           isDiff = Number.isNaN(existingDate.getTime())
             ? true
             : val.getFullYear() !== existingDate.getFullYear() ||
-              val.getMonth() !== existingDate.getMonth() ||
-              val.getDate() !== existingDate.getDate();
+            val.getMonth() !== existingDate.getMonth() ||
+            val.getDate() !== existingDate.getDate();
         }
       } else {
         isDiff = String(val) != String(existingVal);
@@ -2569,14 +2570,14 @@ export function runExpenseSheetAudit_({ targetTab, calcsTab, alertTab, sheetName
         Array.isArray(job.overflowRules) && job.overflowRules.length > 0
           ? job.overflowRules
           : calculateProjectSplit_(
-              job.gapAmount,
-              expenseLogicMode,
-              fourthMonthStart,
-              job.date,
-              retainerDayVal,
-              0,
-              job.latestRealDate || null
-            );
+            job.gapAmount,
+            expenseLogicMode,
+            fourthMonthStart,
+            job.date,
+            retainerDayVal,
+            0,
+            job.latestRealDate || null
+          );
       const todayMonthStart = new Date(nowDate);
       todayMonthStart.setDate(1);
       todayMonthStart.setHours(0, 0, 0, 0);
@@ -4233,8 +4234,7 @@ export async function runNativeExpenseSequenceDirect(
           }
         }
         if (clientTabs.Confirmed?.dirty) {
-          await flushClientNativeTabs(sheetsApi, ctx, [clientTabs.Confirmed], { dryRun });
-          if (!dryRun) clientTabs = await loadFreshClientTabs();
+          await refreshClientCalcTabsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
         }
       }
     }
@@ -4272,12 +4272,13 @@ export async function runNativeExpenseSequenceDirect(
 
     const prePullDirty = [clientTabs.Outgoings, clientTabs.Confirmed, clientTabs.Pipeline].filter((t) => t && t.dirty);
     if (prePullDirty.length > 0 && !dryRun) {
-      await flushClientNativeTabs(sheetsApi, ctx, prePullDirty, { dryRun: false });
-      clientTabs = await loadFreshClientTabs();
+      // Flush edits before syncExpenseTransactionBreakdownDirect reads Outgoings from DB, without full Dashboard recompute yet
+      await flushClientNativeTabs(sheetsApi, ctx, prePullDirty, { dryRun: false, skipRecompute: true });
     }
 
     // Step 3: Fresh Accounting Cost Download + Breakdown
     await progress("Downloading fresh expenses from accounting software...");
+    let breakdownRes = null;
     try {
       const pullRes = await pullNativeAccountingDirectCosts(ctx, { persistToDb: !dryRun });
       if (pullRes?.success) {
@@ -4286,11 +4287,11 @@ export async function runNativeExpenseSequenceDirect(
           updatedExpenses: pullRes.updatedExpenses || [],
         };
         if (Array.isArray(pullRes.allExpenseData)) {
-          await syncExpenseTransactionBreakdownDirect(ctx, {
+          breakdownRes = await syncExpenseTransactionBreakdownDirect(ctx, {
             sheets: sheetsApi,
             injectedExpenseRows: pullRes.allExpenseData,
             dryRun,
-          }).catch(() => { });
+          }).catch(() => null);
         }
       } else {
         expPullError = pullRes?.lastError || "Expense pull returned failure.";
@@ -4306,7 +4307,12 @@ export async function runNativeExpenseSequenceDirect(
     if (!dryRun && expPullResult) {
       invalidateClientRelationalMasterCache(ctx.clientName);
       ({ masterBundle, keyInfoGrid, alertGrid, jnlsFromAppGrid } = await loadExpenseContextBundle_(ctx));
-      clientTabs = await loadFreshClientTabs();
+      if (Number(breakdownRes?.updated || 0) > 0) {
+        const reloadedOut = await loadClientNativeTabs(sheetsApi, ctx, ["Outgoings"]);
+        if (reloadedOut?.Outgoings) {
+          clientTabs.Outgoings = reloadedOut.Outgoings;
+        }
+      }
     }
 
     // Step 4: Pre-match Part-Paid Expenses (catch warn-only)
@@ -4324,36 +4330,21 @@ export async function runNativeExpenseSequenceDirect(
         msg += ` | Part-paid: ${prePartPaidExpRes.count}`;
         logs.push(
           `Updated ${prePartPaidExpRes.count} part-paid expenses:\n` +
-            (prePartPaidExpRes.logs ? prePartPaidExpRes.logs.join("\n") : "")
+          (prePartPaidExpRes.logs ? prePartPaidExpRes.logs.join("\n") : "")
         );
       }
     } catch (prePpExpErr) {
       console.warn("Pre-match Part-Paid Expenses warning: " + prePpExpErr.message);
     }
 
-    const preMatchDirty = [clientTabs.Outgoings, clientTabs.Confirmed].filter((t) => t && t.dirty);
-    if (preMatchDirty.length > 0 && !dryRun) {
-      await flushClientNativeTabs(sheetsApi, ctx, preMatchDirty, { dryRun: false });
-      clientTabs = await loadFreshClientTabs();
+    if (clientTabs.Confirmed?.dirty) {
+      await refreshClientCalcTabsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
     }
 
-    // Step 5: Pull Outgoings Notes (#1)
-    let outgNotesValues = null;
-    try {
-      if (!dryRun) {
-        const pullNotesRes = await pullOutgoingsNotesDirect(ctx, { sheets: sheetsApi, dryRun: false });
-        if (!pullNotesRes?.success) throw new Error(pullNotesRes?.error || "Pull outgoings notes failed.");
-      }
-      const notesOutGrid = clientTabs.Outgoings?.notesGrid || {};
-      outgNotesValues = computePullOutgoingsNotesGrid_({ outgoingsNotesGrid: notesOutGrid }).safeNotes;
-    } catch (notesErr) {
-      logs.push(`Error: Pull Outgoings Notes - ${notesErr.message}`);
-      hasExpErrors = true;
-      if (!firstError) firstError = `Error: Pull Outgoings Notes - ${notesErr.message}`;
-      outgNotesValues = computePullOutgoingsNotesGrid_({
-        outgoingsNotesGrid: clientTabs.Outgoings?.notesGrid || {},
-      }).safeNotes;
-    }
+    // Step 5: Compute Outgoings Notes (#1) in memory (Step 13 persists final OutgNotes to DB)
+    let outgNotesValues = computePullOutgoingsNotesGrid_({
+      outgoingsNotesGrid: clientTabs.Outgoings?.notesGrid || {},
+    }).safeNotes;
 
     // Step 6 & 7: Activate DirComp (B101) -> AutoTick -> PushExpDetails
     await progress("Matching and pushing expenses to Confirmed and Outgoings...");
@@ -4391,10 +4382,8 @@ export async function runNativeExpenseSequenceDirect(
       }
     }
 
-    const postPushDirty = [clientTabs.Confirmed, clientTabs.Outgoings].filter((t) => t && t.dirty);
-    if (postPushDirty.length > 0 && !dryRun) {
-      await flushClientNativeTabs(sheetsApi, ctx, postPushDirty, { dryRun: false });
-      clientTabs = await loadFreshClientTabs();
+    if (clientTabs.Confirmed?.dirty) {
+      await refreshClientCalcTabsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
     }
 
     // Step 8: Post-Match Gaps + BD2
@@ -4509,18 +4498,23 @@ export async function runNativeExpenseSequenceDirect(
       }
     }
 
-    // Flush remaining dirty client tabs before Pull Outgoings Notes #2 and B102 report view
+    // Flush remaining dirty client tabs once, then Pull Outgoings Notes (#2) triggers single recompute
     const remainingDirty = [clientTabs.Outgoings, clientTabs.Confirmed, clientTabs.Pipeline].filter((t) => t && t.dirty);
+    const hadConfirmedDirty = Boolean(clientTabs.Confirmed?.dirty);
     if (remainingDirty.length > 0 && !dryRun) {
-      await flushClientNativeTabs(sheetsApi, ctx, remainingDirty, { dryRun: false });
-      clientTabs = await loadFreshClientTabs();
+      await flushClientNativeTabs(sheetsApi, ctx, remainingDirty, { dryRun: false, skipRecompute: true });
+    }
+    if (hadConfirmedDirty) {
+      await refreshClientCalcTabsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
     }
 
-    // Step 13: Pull Outgoings Notes (#2)
+    // Step 13: Pull Outgoings Notes (#2) — also flushes single pending recompute when !dryRun
+    let pulledNotesOk = false;
     try {
       if (!dryRun) {
         const pullNotesRes2 = await pullOutgoingsNotesDirect(ctx, { sheets: sheetsApi, dryRun: false });
         if (!pullNotesRes2?.success) throw new Error(pullNotesRes2?.error || "Pull outgoings notes failed.");
+        pulledNotesOk = true;
       }
       outgNotesValues = computePullOutgoingsNotesGrid_({
         outgoingsNotesGrid: clientTabs.Outgoings?.notesGrid || {},
@@ -4529,6 +4523,10 @@ export async function runNativeExpenseSequenceDirect(
       logs.push(`Error: Pull Outgoings Notes - ${notesErr2.message}`);
       hasExpErrors = true;
       if (!firstError) firstError = `Error: Pull Outgoings Notes - ${notesErr2.message}`;
+    } finally {
+      if (!dryRun && remainingDirty.length > 0 && !pulledNotesOk) {
+        await flushPendingClientRecomputes(sheetsApi, ctx.clientName).catch(() => { });
+      }
     }
 
     // Step 14: Switch DirComp to Report View B102 & calculate final discrepancies

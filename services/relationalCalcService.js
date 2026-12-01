@@ -562,18 +562,61 @@ export async function evaluateIncrementalFinancialCore(
     includeMonthlyContractorSlice: needMonthlyContractorSlice,
     alreadyEvaluatedTabs,
   });
+  const effectiveAlreadyEvaluated =
+    alreadyEvaluatedTabs instanceof Set ? new Set(alreadyEvaluatedTabs) : null;
 
-  // If Calcs/ErrorCheck need recomputation and ConfCalcs/PipeCalcs had derived values stripped,
-  // re-spill ConfCalcs/PipeCalcs from Confirmed/Pipeline so SUMIFs never see empty arrays.
-  if (
-    (!unaffectedTabs.has("Calcs") || !unaffectedTabs.has("ErrorCheck")) &&
-    (loadedRecords.ConfCalcs?.notes_grid?.__derived_values_stripped ||
-      loadedRecords.PipeCalcs?.notes_grid?.__derived_values_stripped)
-  ) {
+  // If ANY tab that reads ConfCalcs/PipeCalcs (directly or transitively) needs recomputation
+  // and ConfCalcs/PipeCalcs had derived values stripped (or lacks row-0 headers), re-spill them
+  // from Confirmed/Pipeline so downstream tabs never evaluate against empty derived grids.
+  const DOWNSTREAM_OF_JOB_CALCS = [
+    "Calcs",
+    "ErrorCheck",
+    "Outgoings",
+    "Performance",
+    "Dashboard",
+    "VAT",
+    "Cash",
+    "Monthly",
+    "GPbyPL",
+    "Year0Data",
+    "Report",
+    "DataForReport",
+    "InvoicesSent",
+    "CashIncomingConf",
+    "CashIncomingPipe",
+    "ContrPayments",
+  ];
+  const confCalcsUnhydrated = Boolean(
+    loadedRecords.ConfCalcs?.notes_grid?.__derived_values_stripped ||
+    !loadedRecords.ConfCalcs?.values_grid?.[0]?.[0]
+  );
+  const pipeCalcsUnhydrated = Boolean(
+    loadedRecords.PipeCalcs?.notes_grid?.__derived_values_stripped ||
+    !loadedRecords.PipeCalcs?.values_grid?.[0]?.[0]
+  );
+  const anyDownstreamAffected = DOWNSTREAM_OF_JOB_CALCS.some((t) => !unaffectedTabs.has(t));
+  if (anyDownstreamAffected) {
+    if (confCalcsUnhydrated) {
+      unaffectedTabs.delete("Confirmed");
+      unaffectedTabs.delete("ConfCalcs");
+    }
+    if (pipeCalcsUnhydrated) {
+      unaffectedTabs.delete("Pipeline");
+      unaffectedTabs.delete("PipeCalcs");
+    }
+  }
+  // Whenever ConfCalcs/PipeCalcs will be evaluated, Confirmed/Pipeline MUST also evaluate
+  // their own formula columns (e.g. col AG `=if(I25=0,"",I25)`) before ConfCalcs/PipeCalcs spill,
+  // even if Confirmed/Pipeline were marked `alreadyEvaluatedTabs` via `markPersistedImmediate`.
+  if (!unaffectedTabs.has("ConfCalcs")) {
     unaffectedTabs.delete("Confirmed");
-    unaffectedTabs.delete("ConfCalcs");
+    effectiveAlreadyEvaluated?.delete("Confirmed");
+    effectiveAlreadyEvaluated?.delete("ConfCalcs");
+  }
+  if (!unaffectedTabs.has("PipeCalcs")) {
     unaffectedTabs.delete("Pipeline");
-    unaffectedTabs.delete("PipeCalcs");
+    effectiveAlreadyEvaluated?.delete("Pipeline");
+    effectiveAlreadyEvaluated?.delete("PipeCalcs");
   }
 
   const activeScopeTabs = needMonthlyContractorSlice && loadedRecords.Monthly
@@ -610,10 +653,18 @@ export async function evaluateIncrementalFinancialCore(
         ? clone2D_(rec.formulas_grid)
         : vGrid.map((r) => [...r]);
 
+    const parentTabForWipe = tabName === "ConfCalcs" ? "Confirmed" : tabName === "PipeCalcs" ? "Pipeline" : tabName;
+    const defaultMinRow = tabName.startsWith("Conf") ? 295 : 105;
     const maxWipeR =
       (tabName === "Confirmed" || tabName === "ConfCalcs" || tabName === "Pipeline" || tabName === "PipeCalcs") &&
         fGrid.length > 350
-        ? Math.min(fGrid.length, findLastActiveJobRow_(vGrid, tabName.startsWith("Conf") ? 295 : 105) + 4)
+        ? Math.min(
+          fGrid.length,
+          Math.max(
+            findLastActiveJobRow_(vGrid, defaultMinRow),
+            findLastActiveJobRow_(loadedRecords[parentTabForWipe]?.values_grid, defaultMinRow)
+          ) + 4
+        )
         : fGrid.length;
 
     for (let r = 0; r < maxWipeR; r++) {
@@ -681,7 +732,7 @@ export async function evaluateIncrementalFinancialCore(
   recalculateClientGrids(grids, {
     changedTabs: rawChanged,
     unaffectedTabs,
-    alreadyEvaluatedTabs: alreadyEvaluatedTabs instanceof Set ? alreadyEvaluatedTabs : undefined,
+    alreadyEvaluatedTabs: effectiveAlreadyEvaluated || undefined,
     onlyTabs: activeScopeSet,
     monthlyContractorOnly: !changedSet.has("Monthly"),
     reconGrids,

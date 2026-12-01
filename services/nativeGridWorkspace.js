@@ -22,11 +22,18 @@ import {
 } from "./gasRuntime/sheetValueUtils.js";
 import {
   colIdx0ToLetter,
+  deriveVirtualSheetRowGroups_,
+  findLastActiveClientJobRow_,
   flushPendingClientRecomputes,
+  hashTabNameToSheetId_,
   invalidateMasterEngineCache,
 } from "./masterEngineService.js";
 import { sanitizeSheetCell_ } from "./nativeConnectorUtils.js";
-import { invalidateClientNativeCalcCache } from "./nativeClientCalcService.js";
+import {
+  invalidateClientNativeCalcCache,
+  loadNativeClientTabRecordsBatch,
+} from "./nativeClientCalcService.js";
+import { recalculateClientGrids } from "./gasRuntime/clientFormulaEngine.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/nativeGridWorkspace.js must never run in browser code.");
@@ -365,11 +372,11 @@ export class NativeGridTab {
     return out;
   }
 
-  setCell(row1, col1, rawVal, { isRef = false, valueInputOption = "USER_ENTERED", recordRemote = true } = {}) {
-    return this.setRangeValues(row1, col1, [[rawVal]], { isRef, valueInputOption, recordRemote });
+  setCell(row1, col1, rawVal, { isRef = false, isFormula = false, valueInputOption = "USER_ENTERED", recordRemote = true } = {}) {
+    return this.setRangeValues(row1, col1, [[rawVal]], { isRef, isFormula, valueInputOption, recordRemote });
   }
 
-  setRangeValues(startRow1, startCol1, values, { isRef = false, valueInputOption = "USER_ENTERED", recordRemote = true } = {}) {
+  setRangeValues(startRow1, startCol1, values, { isRef = false, isFormula = false, valueInputOption = "USER_ENTERED", recordRemote = true } = {}) {
     if (!Array.isArray(values) || values.length === 0) return this;
     const remoteRows = [];
     for (let r = 0; r < values.length; r++) {
@@ -410,7 +417,9 @@ export class NativeGridTab {
           this.formulasGrid[r0][c0] = normVal;
         }
         let remoteVal = rawVal;
-        if (isRef && typeof rawVal === "string" && rawVal !== "" && !rawVal.startsWith("'")) {
+        if (isFormula && typeof rawVal === "string" && rawVal.trim().startsWith("=")) {
+          remoteVal = rawVal.trim();
+        } else if (isRef && typeof rawVal === "string" && rawVal !== "" && !rawVal.startsWith("'")) {
           remoteVal = `'${rawVal}`;
         } else if (typeof rawVal === "string" && !isRef) {
           remoteVal = sanitizeSheetCell_(rawVal);
@@ -717,6 +726,11 @@ export class NativeGridTab {
     return this;
   }
 
+  collapseRowGroup(_rowPosition1, _depth = 1) {
+    // Matches VirtualSheet.getRowGroup().collapse() in gasEnvironment.js verbatim.
+    return this;
+  }
+
   setBackground(startRow1, startCol1, numRows = 1, numCols = 1, hexColor = null) {
     if (this.isRemote) {
       const rgb = hexToGoogleRgb_(hexColor);
@@ -765,6 +779,52 @@ export function hexToGoogleRgb_(hex) {
 export async function loadClientNativeTabs(sheetsApi, ctx, tabNames = ["Confirmed"]) {
   const cleanId = String(ctx?.clientSheetId || "").trim();
   if (!cleanId) throw new Error(`Missing Client Sheet ID for "${ctx?.clientName || ""}".`);
+
+  // Fast single-pass path for Supabase native client engine: loads values, formulas,
+  // notes, and hydrates stripped derived tabs ONCE instead of triggering spreadsheets.get
+  // + dual values.batchGet (which caused 3x full formula recalculations).
+  if (ctx.clientMode === "supabase" && ctx.clientComputeMode === "native" && ctx.clientId) {
+    const reqTabs = [...new Set((Array.isArray(tabNames) ? tabNames : ["Confirmed"]).filter(Boolean))];
+    if (reqTabs.length === 0) return {};
+    const loadedMap = await loadNativeClientTabRecordsBatch(ctx, reqTabs, {
+      source: "db",
+      valuesOnly: false,
+      includeNotes: true,
+    });
+    const out = {};
+    for (const tName of reqTabs) {
+      const rec = loadedMap?.[tName];
+      if (!rec) continue;
+      const vGrid = Array.isArray(rec.values_grid) ? rec.values_grid : [];
+      const fGrid =
+        Array.isArray(rec.formulas_grid) && rec.formulas_grid.length > 0 ? rec.formulas_grid : vGrid;
+      const nGrid = rec.notes_grid && typeof rec.notes_grid === "object" ? rec.notes_grid : {};
+      const sheetId = hashTabNameToSheetId_(tName);
+      const maxCols = Math.max(
+        50,
+        Number(rec.col_count) || 0,
+        vGrid.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0)
+      );
+      const rowGroups =
+        tName === "Confirmed" || tName === "Pipeline"
+          ? deriveVirtualSheetRowGroups_(tName, sheetId, vGrid, nGrid)
+          : [];
+      out[tName] = new NativeGridTab({
+        sheetRole: "client",
+        name: tName,
+        valuesGrid: vGrid,
+        formulasGrid: fGrid,
+        notesGrid: nGrid,
+        sheetId,
+        maxRows: rec.row_count > 0 ? Math.max(rec.row_count, vGrid.length) : Math.max(1000, vGrid.length),
+        maxCols,
+        rowGroups,
+        isRemote: true,
+      });
+    }
+    return out;
+  }
+
   const bypassVirtual = ctx.clientMode !== "supabase";
 
   const metaResp = await withSheetsRetry_(
@@ -883,9 +943,122 @@ export async function loadClientNativeTabs(sheetsApi, ctx, tabNames = ["Confirme
 }
 
 /**
+ * Re-evaluates `Confirmed`/`ConfCalcs` and/or `Pipeline`/`PipeCalcs` strictly in memory
+ * so multi-step Phase 7E automator sequences see fresh `ConfCalcs`/`PipeCalcs` without
+ * flushing intermediate writes to Postgres or recomputing `Dashboard`/`Cash`/`VAT`.
+ * Preserves pending `mutationPhases`, `dirty` flags, and `formulasGrid`.
+ */
+export async function refreshClientCalcTabsInMemory(
+  ctx,
+  clientTabs,
+  { includeConf = true, includePipe = true } = {}
+) {
+  if (!ctx?.clientId || !clientTabs) return;
+  const doConf = Boolean(includeConf && clientTabs.Confirmed && clientTabs.ConfCalcs);
+  const doPipe = Boolean(includePipe && clientTabs.Pipeline && clientTabs.PipeCalcs);
+  if (!doConf && !doPipe) return;
+
+  if (!clientTabs._keyInfoRec) {
+    const kiBatch = await loadNativeClientTabRecordsBatch(ctx, ["KeyInfo"], {
+      source: "db",
+      valuesOnly: false,
+      includeNotes: false,
+      skipDerivedHydration: true,
+    });
+    clientTabs._keyInfoRec = kiBatch?.KeyInfo || { values_grid: [], formulas_grid: [], notes_grid: {} };
+  }
+
+  const kiRec = clientTabs._keyInfoRec;
+  const grids = Object.create(null);
+  grids.KeyInfo = {
+    values: Array.isArray(kiRec.values_grid) ? kiRec.values_grid : [],
+    formulas: Array.isArray(kiRec.formulas_grid) ? kiRec.formulas_grid : kiRec.values_grid || [],
+    notes: kiRec.notes_grid || {},
+  };
+
+  const evalTabs = [];
+  const coreCheckSet = new Set(["KeyInfo", "Confirmed", "ConfCalcs", "Pipeline", "PipeCalcs", "REF", "AppData", "FormCheck"]);
+  const preservedFormulaValues = new Map();
+
+  const preparePair = (srcTab, calcTab, minDefault) => {
+    const activeMax = Math.max(
+      findLastActiveClientJobRow_(srcTab.valuesGrid, minDefault),
+      findLastActiveClientJobRow_(calcTab.valuesGrid, minDefault)
+    );
+    for (const [tName, tabObj] of [
+      [srcTab.name, srcTab],
+      [calcTab.name, calcTab],
+    ]) {
+      const vGrid = cloneGrid2D_(tabObj.valuesGrid || []);
+      const fGrid =
+        Array.isArray(tabObj.formulasGrid) && tabObj.formulasGrid.length > 0
+          ? cloneGrid2D_(tabObj.formulasGrid)
+          : cloneGrid2D_(vGrid);
+      const limitR = Math.min(fGrid.length, activeMax + 4);
+      for (let r = 0; r < limitR; r++) {
+        const fRow = fGrid[r] || [];
+        for (let c = 0; c < fRow.length; c++) {
+          const f = fRow[c];
+          if (typeof f !== "string" || !f.startsWith("=")) continue;
+          const curV = vGrid[r]?.[c];
+          if (typeof curV === "string" && curV.startsWith("#REF! (Array result was not expanded")) continue;
+          let refsExternal = false;
+          if (f.includes("!")) {
+            const stripped = f.replace(/"(?:""|[^"])*"/g, "");
+            const matches = stripped.matchAll(/(?:'([^']+)'|([A-Za-z0-9_]+))!/g);
+            for (const m of matches) {
+              const refTab = m[1] || m[2];
+              if (refTab && refTab !== tName && !coreCheckSet.has(refTab)) {
+                refsExternal = true;
+                break;
+              }
+            }
+          }
+          if (
+            (refsExternal || /IMPORTRANGE\s*\(/i.test(f)) &&
+            curV !== "" &&
+            curV !== null &&
+            curV !== undefined &&
+            !(typeof curV === "string" && curV.startsWith("#VALUE! (Cannot coerce 'Symbol("))
+          ) {
+            preservedFormulaValues.set(`${tName}!${r},${c}`, curV);
+          }
+          if (refsExternal) continue;
+          if (vGrid[r]) vGrid[r][c] = "";
+        }
+      }
+      grids[tName] = {
+        values: vGrid,
+        formulas: fGrid,
+        notes: tabObj.notesGrid || {},
+      };
+      evalTabs.push(tName);
+    }
+  };
+
+  if (doConf) preparePair(clientTabs.Confirmed, clientTabs.ConfCalcs, 295);
+  if (doPipe) preparePair(clientTabs.Pipeline, clientTabs.PipeCalcs, 105);
+
+  recalculateClientGrids(grids, {
+    onlyTabs: new Set(evalTabs),
+    unaffectedTabs: new Set(["KeyInfo"]),
+    preservedFormulaValues,
+  });
+
+  if (doConf) {
+    clientTabs.ConfCalcs.valuesGrid = grids.ConfCalcs.values;
+    clientTabs.Confirmed.valuesGrid = grids.Confirmed.values;
+  }
+  if (doPipe) {
+    clientTabs.PipeCalcs.valuesGrid = grids.PipeCalcs.values;
+    clientTabs.Pipeline.valuesGrid = grids.Pipeline.values;
+  }
+}
+
+/**
  * Flushes ordered mutation phases from NativeGridTabs to Google Sheets / Supabase bridge.
  */
-export async function flushClientNativeTabs(sheetsApi, ctx, nativeTabs = [], { dryRun = false } = {}) {
+export async function flushClientNativeTabs(sheetsApi, ctx, nativeTabs = [], { dryRun = false, skipRecompute = false } = {}) {
   const cleanId = String(ctx?.clientSheetId || "").trim();
   if (!cleanId) return { flushedPhases: 0 };
   const bypassVirtual = ctx.clientMode !== "supabase";
@@ -902,7 +1075,7 @@ export async function flushClientNativeTabs(sheetsApi, ctx, nativeTabs = [], { d
 
   for (let pIdx = 0; pIdx < phases.length; pIdx++) {
     const phase = phases[pIdx];
-    const skipRecompute = !bypassVirtual && pIdx < phases.length - 1;
+    const skipPhaseRecompute = !bypassVirtual;
     if (phase.type === "clear" && phase.ranges.length > 0) {
       await withSheetsRetry_(
         () =>
@@ -910,7 +1083,7 @@ export async function flushClientNativeTabs(sheetsApi, ctx, nativeTabs = [], { d
             spreadsheetId: cleanId,
             requestBody: { ranges: phase.ranges },
             _bypassSupabaseVirtualSheet: bypassVirtual,
-            _skipFormulaRecompute: skipRecompute,
+            _skipFormulaRecompute: skipPhaseRecompute,
           }),
         `values.batchClear(${cleanId})`
       );
@@ -924,7 +1097,7 @@ export async function flushClientNativeTabs(sheetsApi, ctx, nativeTabs = [], { d
               data: phase.data,
             },
             _bypassSupabaseVirtualSheet: bypassVirtual,
-            _skipFormulaRecompute: skipRecompute,
+            _skipFormulaRecompute: skipPhaseRecompute,
           }),
         `values.batchUpdate(${cleanId})`
       );
@@ -935,8 +1108,8 @@ export async function flushClientNativeTabs(sheetsApi, ctx, nativeTabs = [], { d
             spreadsheetId: cleanId,
             requestBody: { requests: phase.requests },
             _bypassSupabaseVirtualSheet: bypassVirtual,
-            _skipFormulaRecompute: skipRecompute,
-            _flushPendingRecompute: !skipRecompute,
+            _skipFormulaRecompute: skipPhaseRecompute,
+            _flushPendingRecompute: false,
           }),
         `spreadsheets.batchUpdate(${cleanId})`
       );
@@ -944,9 +1117,11 @@ export async function flushClientNativeTabs(sheetsApi, ctx, nativeTabs = [], { d
   }
 
   if (ctx.clientMode === "supabase") {
-    await flushPendingClientRecomputes(sheetsApi, ctx.clientName).catch((err) => {
-      console.warn(`[nativeGridWorkspace] flushPendingClientRecomputes warning for ${ctx.clientName}:`, err.message);
-    });
+    if (!skipRecompute) {
+      await flushPendingClientRecomputes(sheetsApi, ctx.clientName).catch((err) => {
+        console.warn(`[nativeGridWorkspace] flushPendingClientRecomputes warning for ${ctx.clientName}:`, err.message);
+      });
+    }
     const dirtyTabs = nativeTabs.filter((t) => t && t.dirty).map((t) => t.name);
     if (dirtyTabs.length > 0) {
       invalidateMasterEngineCache(ctx.clientName, "client", dirtyTabs, { invalidateSheetContext: false });

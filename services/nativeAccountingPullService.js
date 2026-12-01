@@ -1566,6 +1566,7 @@ async function fetchXeroCostTransactions_({
   accessToken,
   tenantId,
   timeZone,
+  cutoffDate = null,
   fetchImpl,
   sleepImpl,
 }) {
@@ -1585,6 +1586,11 @@ async function fetchXeroCostTransactions_({
     "xero-tenant-id": tenantId,
     Accept: "application/json",
   };
+
+  const xeroCutoffDtExpr =
+    cutoffDate instanceof Date && !Number.isNaN(cutoffDate.getTime())
+      ? `DateTime(${cutoffDate.getFullYear()},${cutoffDate.getMonth() + 1},${cutoffDate.getDate()})`
+      : null;
 
   const parseXeroAmounts = (line, typeString) => {
     const rawAmt = line.LineAmount || 0;
@@ -1608,9 +1614,12 @@ async function fetchXeroCostTransactions_({
   // 1. ACCPAY Bills
   let page = 1;
   let keepFetching = true;
+  const billsWhere = xeroCutoffDtExpr
+    ? `Type=="ACCPAY" AND Status!="DELETED" AND (Date>=${xeroCutoffDtExpr} OR FullyPaidOnDate>=${xeroCutoffDtExpr})`
+    : `Type=="ACCPAY" AND Status!="DELETED"`;
   while (keepFetching) {
-    const invUrl = `https://api.xero.com/api.xro/2.0/Invoices?where=Type%3d%3d%22ACCPAY%22%20AND%20Status!%3d%22DELETED%22&statuses=AUTHORISED,PAID,SUBMITTED&page=${page}`;
-    await sleeper(350);
+    const invUrl = `https://api.xero.com/api.xro/2.0/Invoices?where=${encodeURIComponent(billsWhere)}&statuses=AUTHORISED,PAID,SUBMITTED&page=${page}`;
+    if (page > 1) await sleeper(350);
     const invResp = await fetchXeroWithRetry_(
       invUrl,
       { headers },
@@ -1726,9 +1735,12 @@ async function fetchXeroCostTransactions_({
   // 2. SPEND BankTransactions
   page = 1;
   keepFetching = true;
+  const bankWhere = xeroCutoffDtExpr
+    ? `Type=="SPEND" AND Status!="DELETED" AND Date>=${xeroCutoffDtExpr}`
+    : `Type=="SPEND" AND Status!="DELETED"`;
   while (keepFetching) {
-    const bankUrl = `https://api.xero.com/api.xro/2.0/BankTransactions?where=Type%3d%3d%22SPEND%22%20AND%20Status!%3d%22DELETED%22&page=${page}`;
-    await sleeper(350);
+    const bankUrl = `https://api.xero.com/api.xro/2.0/BankTransactions?where=${encodeURIComponent(bankWhere)}&page=${page}`;
+    if (page > 1) await sleeper(350);
     const bankResp = await fetchXeroWithRetry_(
       bankUrl,
       { headers },
@@ -1796,9 +1808,12 @@ async function fetchXeroCostTransactions_({
   // 3. POSTED ManualJournals (401/403-safe)
   page = 1;
   keepFetching = true;
+  const jnlWhere = xeroCutoffDtExpr
+    ? `Status=="POSTED" AND Date>=${xeroCutoffDtExpr}`
+    : `Status=="POSTED"`;
   while (keepFetching) {
-    const jnlUrl = `https://api.xero.com/api.xro/2.0/ManualJournals?where=Status%3d%3d%22POSTED%22&page=${page}`;
-    await sleeper(350);
+    const jnlUrl = `https://api.xero.com/api.xro/2.0/ManualJournals?where=${encodeURIComponent(jnlWhere)}&page=${page}`;
+    if (page > 1) await sleeper(350);
     const jnlResp = await fetchXeroWithRetry_(
       jnlUrl,
       { headers },
@@ -2251,6 +2266,11 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
     nowDate.getMonth() - NATIVE_COST_CONFIG.HISTORY_MONTHS,
     1
   );
+  const xeroCostCutoffDate = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth() - (NATIVE_COST_CONFIG.HISTORY_MONTHS + 1),
+    1
+  );
   const allExpenseData =
     tool === "quickbooks"
       ? await fetchQBCostTransactions_({
@@ -2266,6 +2286,7 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
         accessToken: auth.accessToken,
         tenantId: auth.tenantOrRealmId,
         timeZone: state.timeZone,
+        cutoffDate: xeroCostCutoffDate,
         fetchImpl,
         sleepImpl,
       });
@@ -2465,6 +2486,11 @@ export async function fetchNativeAllCostTransactions(ctx, options = {}) {
       nowDate.getMonth() - NATIVE_COST_CONFIG.HISTORY_MONTHS,
       1
     );
+    const xeroCostCutoffDate = new Date(
+      nowDate.getFullYear(),
+      nowDate.getMonth() - (NATIVE_COST_CONFIG.HISTORY_MONTHS + 1),
+      1
+    );
     const rows =
       tool === "quickbooks"
         ? await fetchQBCostTransactions_({
@@ -2480,6 +2506,7 @@ export async function fetchNativeAllCostTransactions(ctx, options = {}) {
           accessToken: auth.accessToken,
           tenantId: auth.tenantOrRealmId,
           timeZone: state.timeZone,
+          cutoffDate: xeroCostCutoffDate,
           fetchImpl,
           sleepImpl,
         });

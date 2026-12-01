@@ -282,8 +282,8 @@ export const PARITY_STAGES = [
   {
     id: "p7e",
     phase: "Phase 7E",
-    label: "Native automator, outgoings, invoices, and expenses",
-    description: "Verifies Phase 7E native Outgoings, notes, expense breakdown, retainer audit, invoice engine, and expense engine parity (16 suites) against legacy GAS.",
+    label: "Native automator, outgoings, invoices, CRM, and expenses",
+    description: "Verifies Phase 7E native Outgoings, notes, expense breakdown, retainer audit, invoice engine, CRM workflow, and expense engine parity (20 suites) against legacy GAS.",
     action: "verify_phase7e_parity",
     group: "phase7",
     perClientBatch: true,

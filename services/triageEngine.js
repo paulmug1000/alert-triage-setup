@@ -485,10 +485,16 @@ export function dispatchAsyncChainStep(baseUrl, payload, bypassToken = "") {
     ...(effectiveBypass ? { "x-vercel-protection-bypass": effectiveBypass } : {}),
   };
 
+  const effectivePayload =
+    (payload?.action === "run_flag_sweep" || payload?.action === "build_cached_alert_options") &&
+      payload.asyncChainAck === undefined
+      ? { ...payload, asyncChainAck: true }
+      : payload;
+
   const dispatchPromise = fetch(url, {
     method: "POST",
     headers,
-    body: JSON.stringify(payload),
+    body: JSON.stringify(effectivePayload),
     redirect: "manual",
   })
     .then(async (res) => {
@@ -500,7 +506,7 @@ export function dispatchAsyncChainStep(baseUrl, payload, bypassToken = "") {
             const redirRes = await fetch(redirUrl.toString(), {
               method: "POST",
               headers,
-              body: JSON.stringify(payload),
+              body: JSON.stringify(effectivePayload),
               redirect: "manual",
             });
             if (!redirRes.ok) {
@@ -548,7 +554,7 @@ async function flushAsyncChainDispatch_(dispatchPromise, waitMs = 1500) {
   ]);
 }
 
-async function invokeInProcessHandler_(handlerFn, sheets, body) {
+async function invokeInProcessHandler_(handlerFn, sheets, body, sweepShared = null) {
   let statusCode = 200;
   let responsePayload = null;
   const mockReq = {
@@ -557,6 +563,7 @@ async function invokeInProcessHandler_(handlerFn, sheets, body) {
     query: {},
     headers: {},
     isSystemAuthorized: true,
+    _sweepShared: sweepShared,
   };
   const mockRes = {
     statusCode: 200,
@@ -1544,11 +1551,11 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
               .maybeSingle(),
             !Array.isArray(cachedInvFromApp)
               ? supabase
-                  .from("accounting_invoices")
-                  .select("id, invoice_number, currency_code, currency_rate, recharged_amount, line_items, raw_row")
-                  .eq("client_id", sbCtx.clientId)
-                  .eq("record_kind", "invoice")
-                  .order("sheet_row_num", { ascending: true })
+                .from("accounting_invoices")
+                .select("id, invoice_number, currency_code, currency_rate, recharged_amount, line_items, raw_row")
+                .eq("client_id", sbCtx.clientId)
+                .eq("record_kind", "invoice")
+                .order("sheet_row_num", { ascending: true })
               : Promise.resolve({ data: null }),
           ]);
           const invFormatRuleRel = String(cachedInvFormatRule || cfgRes?.data?.inv_app_list_meta?.headerRows?.[0]?.[5] || "").trim();
@@ -1617,19 +1624,19 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
             const invNo = String(alert.summary?.invoiceNo || accounting[5] || confirmed[0] || "").trim();
             const items = Array.isArray(p.matchedDashRows)
               ? p.matchedDashRows.map((mr) => ({
-                  invCompRow: Number(mr.invCompRow) || (row0 + 1),
-                  client: String(mr.client || "").trim(),
-                  job: String(mr.job || "").trim(),
-                  grossAmount: parseFloat(String(mr.gross || "0").replace(/,/g, "")) || 0,
-                  netAmount: parseFloat(String(mr.net || "0").replace(/,/g, "")) || 0,
-                  vatAmount: parseFloat(String(mr.vat || "0").replace(/,/g, "")) || 0,
-                  invoiceNo: String(mr.invNo || invNo).trim(),
-                  sentDate: String(formatCellForDisplay("master", "InvComp", row0, 51, mr.sentDate ?? "") ?? "").trim(),
-                  payDate: String(formatCellForDisplay("master", "InvComp", row0, 52, mr.paidDate ?? "") ?? "").trim(),
-                  status: String(mr.status || "").trim(),
-                  invSeq: String(mr.invSeq ?? "").trim(),
-                  cellRef: String(mr.cellRef ?? "").trim(),
-                }))
+                invCompRow: Number(mr.invCompRow) || (row0 + 1),
+                client: String(mr.client || "").trim(),
+                job: String(mr.job || "").trim(),
+                grossAmount: parseFloat(String(mr.gross || "0").replace(/,/g, "")) || 0,
+                netAmount: parseFloat(String(mr.net || "0").replace(/,/g, "")) || 0,
+                vatAmount: parseFloat(String(mr.vat || "0").replace(/,/g, "")) || 0,
+                invoiceNo: String(mr.invNo || invNo).trim(),
+                sentDate: String(formatCellForDisplay("master", "InvComp", row0, 51, mr.sentDate ?? "") ?? "").trim(),
+                payDate: String(formatCellForDisplay("master", "InvComp", row0, 52, mr.paidDate ?? "") ?? "").trim(),
+                status: String(mr.status || "").trim(),
+                invSeq: String(mr.invSeq ?? "").trim(),
+                cellRef: String(mr.cellRef ?? "").trim(),
+              }))
               : [];
             alert.spreadsheetItems = items;
             if (items.length > 0) {
@@ -2097,21 +2104,21 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
             loadRelationalDiscrepancies(sbCtx, { domain: "crm", crmMode: mode, onlyFlagged: true }),
             mode === "Pipeline"
               ? supabase
-                  .from("pulse_jobs")
-                  .select("customer_name, job_name, project_code, likelihood_pct, copied_to_confirmed")
-                  .eq("client_id", sbCtx.clientId)
-                  .eq("tab_type", "pipeline")
+                .from("pulse_jobs")
+                .select("customer_name, job_name, project_code, likelihood_pct, copied_to_confirmed")
+                .eq("client_id", sbCtx.clientId)
+                .eq("tab_type", "pipeline")
               : Promise.all([
-                  supabase
-                    .from("pulse_jobs")
-                    .select("id, customer_name, job_name, project_code")
-                    .eq("client_id", sbCtx.clientId)
-                    .eq("tab_type", "confirmed"),
-                  supabase
-                    .from("pulse_job_invoices")
-                    .select("job_id, invoice_ref")
-                    .eq("client_id", sbCtx.clientId),
-                ]),
+                supabase
+                  .from("pulse_jobs")
+                  .select("id, customer_name, job_name, project_code")
+                  .eq("client_id", sbCtx.clientId)
+                  .eq("tab_type", "confirmed"),
+                supabase
+                  .from("pulse_job_invoices")
+                  .select("job_id, invoice_ref")
+                  .eq("client_id", sbCtx.clientId),
+              ]),
           ]);
 
           const pipelineJobMapRel = new Map();
@@ -4006,12 +4013,32 @@ export async function handleRunFlagSweep(req, res, sheets) {
   const priorClientsChecked = Number(req.body?.priorClientsChecked) || 0;
   let activeLiveClientCount = 0;
   let categoriesRunStr = "";
+  const sweepShared = req._sweepShared || {
+    clientRows: null,
+    activeLiveClientCount: 0,
+    schedule: null,
+    scheduleEnsured: false,
+    freqRows: undefined,
+    memoryEnsured: false,
+    memoryRows: null,
+  };
   try {
-    const { clientRows } = await readAutoUpdatesClientRows_(sheets, acIdSweep);
-    activeLiveClientCount = clientRows.filter(c => !c.setupMode).length;
+    if (!sweepShared.clientRows) {
+      const readRes = await readAutoUpdatesClientRows_(sheets, acIdSweep);
+      sweepShared.clientRows = readRes.clientRows;
+      sweepShared.activeLiveClientCount = readRes.clientRows.filter(c => !c.setupMode).length;
+    }
+    const clientRows = sweepShared.clientRows;
+    activeLiveClientCount = sweepShared.activeLiveClientCount;
 
-    await ensureSweepScheduleTab(sheets, acIdSweep);
-    const schedule = await readSweepSchedule_(sheets, acIdSweep);
+    if (!sweepShared.scheduleEnsured) {
+      await ensureSweepScheduleTab(sheets, acIdSweep);
+      sweepShared.scheduleEnsured = true;
+    }
+    if (!sweepShared.schedule) {
+      sweepShared.schedule = await readSweepSchedule_(sheets, acIdSweep);
+    }
+    const schedule = sweepShared.schedule;
     const isForced = req.body.forceProactive === true || req.body.forceAll === true;
     const actionableDue = isForced || req.body.actionableDue === true || isCategoryDue_(schedule.actionable);
     const infoDue = isForced || req.body.infoDue === true || isCategoryDue_(schedule.info);
@@ -4026,15 +4053,19 @@ export async function handleRunFlagSweep(req, res, sheets) {
 
     console.log(`run_flag_sweep: processing clients ${startIdx + 1} to ${Math.min(startIdx + CHUNK_SIZE, clientRows.length)} of ${clientRows.length}`);
 
-    const supaControlPlaneSweep = await isSupabaseControlPlaneActive().catch(() => false);
-    let freqRows = null;
-    if (!supaControlPlaneSweep && sheets && acIdSweep) {
-      const freqResponse = await sheets.spreadsheets.values.get({
-        spreadsheetId: acIdSweep,
-        range: "AutoUpdates!O2:Q1000",
-      });
-      freqRows = freqResponse.data.values || [];
+    if (sweepShared.freqRows === undefined) {
+      const supaControlPlaneSweep = await isSupabaseControlPlaneActive().catch(() => false);
+      let loadedFreqRows = null;
+      if (!supaControlPlaneSweep && sheets && acIdSweep) {
+        const freqResponse = await sheets.spreadsheets.values.get({
+          spreadsheetId: acIdSweep,
+          range: "AutoUpdates!O2:Q1000",
+        });
+        loadedFreqRows = freqResponse.data.values || [];
+      }
+      sweepShared.freqRows = loadedFreqRows;
     }
+    const freqRows = sweepShared.freqRows;
 
     const sweepItems = [];
 
@@ -4600,8 +4631,14 @@ export async function handleRunFlagSweep(req, res, sheets) {
     }
 
     if (sweepItems.length > 0) {
-      await ensureAlertMemoryTab(sheets, acIdSweep);
-      const memoryRows = await readAlertMemory(sheets, acIdSweep, { bypassCache: true });
+      if (!sweepShared.memoryEnsured) {
+        await ensureAlertMemoryTab(sheets, acIdSweep);
+        sweepShared.memoryEnsured = true;
+      }
+      if (!sweepShared.memoryRows) {
+        sweepShared.memoryRows = await readAlertMemory(sheets, acIdSweep, { bypassCache: true });
+      }
+      const memoryRows = sweepShared.memoryRows;
       const handledHashes = getHandledFingerprintHashes_(memoryRows);
       const existingHashes = new Set(memoryRows.map(r => r.fingerprintHash).filter(Boolean));
       console.log(`  run_flag_sweep: ${sweepItems.length} fingerprint items to resolve, ${handledHashes.size} handled hashes, ${existingHashes.size} existing hashes`);
@@ -5286,7 +5323,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
           const nextRes = await invokeInProcessHandler_(handleRunFlagSweep, sheets, {
             ...nextSweepPayload,
             _lambdaStartMs: lambdaStartMs,
-          });
+          }, sweepShared);
           if (!nextRes.data?.success) {
             return res.status(nextRes.statusCode || 500).json(nextRes.data || { success: false, error: `Sweep continuation failed at index ${nextIdx}` });
           }

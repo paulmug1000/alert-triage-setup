@@ -1639,6 +1639,27 @@ export default async function handler(req, res) {
     } else if (action === "store_precomputed") {
       return await handleStorePrecomputed(req, res, sheets);
     } else if (action === "run_flag_sweep") {
+      if (isCronAuthorized && req.body?.asyncChainAck === true) {
+        const bgReq = {
+          method: req.method,
+          body: { ...(req.body || {}), asyncChainAck: false },
+          query: { ...(req.query || {}) },
+          headers: { ...(req.headers || {}) },
+          isSystemAuthorized: true,
+        };
+        const bgRes = {
+          statusCode: 200,
+          setHeader() { },
+          status(code) { this.statusCode = code; return this; },
+          json() { return this; },
+          end() { return this; },
+        };
+        const task = handleRunFlagSweep(bgReq, bgRes, sheets).catch((bgErr) => {
+          console.error("❌ [Triage API] Background run_flag_sweep error:", bgErr?.message || bgErr);
+        });
+        waitUntil(task);
+        return res.status(202).json({ success: true, accepted: true, action });
+      }
       return await handleRunFlagSweep(req, res, sheets);
     } else if (action === "send_daily_alerts_summary") {
       const cronSecret = (process.env.CRON_SECRET || "").trim();
@@ -1665,6 +1686,27 @@ export default async function handler(req, res) {
       });
       return res.status(200).json({ success: true, watchdogResult });
     } else if (action === "build_cached_alert_options") {
+      if (isCronAuthorized && req.body?.asyncChainAck === true) {
+        const bgReq = {
+          method: req.method,
+          body: { ...(req.body || {}), asyncChainAck: false },
+          query: { ...(req.query || {}) },
+          headers: { ...(req.headers || {}) },
+          isSystemAuthorized: true,
+        };
+        const bgRes = {
+          statusCode: 200,
+          setHeader() { },
+          status(code) { this.statusCode = code; return this; },
+          json() { return this; },
+          end() { return this; },
+        };
+        const task = handleBuildCachedAlertOptions(bgReq, bgRes, sheets).catch((bgErr) => {
+          console.error("❌ [Triage API] Background build_cached_alert_options error:", bgErr?.message || bgErr);
+        });
+        waitUntil(task);
+        return res.status(202).json({ success: true, accepted: true, action });
+      }
       return await handleBuildCachedAlertOptions(req, res, sheets);
     } else if (action === "get_alerts") {
       return await handleGetAlerts(req, res);

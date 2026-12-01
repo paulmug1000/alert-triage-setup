@@ -15,7 +15,7 @@ import { getCanonicalAcSheetId } from "../../services/userPermissions";
 import { runDailyAutoBackupSweep } from "../../services/supabaseBackupService";
 import { dispatchDueNativeMasterSyncs } from "../../services/masterSyncEngine";
 import { getSheetsClient } from "../../services/sheetsClient";
-import { sendDailyAlertsSummary, checkAndNotifyTabErrors, checkAndNotifyClientParity } from "../../services/dailyAlertsNotifier";
+import { sendDailyAlertsSummary, checkAndNotifyTabErrors, checkAndNotifyClientParity, runParityMonitorWorkerSuite } from "../../services/dailyAlertsNotifier";
 import { warmAllClientsPortalHomeCache } from "../../services/portalDataService";
 import { compactAlertMemory } from "../../services/alertMemory";
 import { runScheduledSheetBridgeSweep } from "../../services/clientSheetBridgeService";
@@ -29,6 +29,7 @@ const ACTIVITY_CRON_LAST_KEY = "pulse:activity_feed:last_cron_refresh";
 const TEN_MIN_HOUSEKEEPING_KEY = "pulse:cron:ten_min_housekeeping_last";
 const PARITY_MONITOR_CRON_LAST_KEY = "pulse:cron:parity_monitor_last";
 const PARITY_MONITOR_INFLIGHT_KEY = "pulse:cron:parity_monitor_inflight";
+const PARITY_MONITOR_RETRY_COOLDOWN_KEY = "pulse:cron:parity_monitor_retry_cooldown";
 
 export default async function handler(req, res) {
   if (req.method !== "POST" && req.method !== "GET") {
@@ -67,6 +68,41 @@ export default async function handler(req, res) {
     ""
   ).trim();
 
+  const onlyParityWorker = Boolean(
+    req.body?.onlyParityWorker === true || req.query?.onlyParityWorker === "true"
+  );
+  if (onlyParityWorker) {
+    const ALLOWED_GROUPS = new Set(["client_calc_part", "bridged_and_health", "relational_and_master"]);
+    const suiteGroup = String(req.body?.suiteGroup || req.query?.suiteGroup || "").trim();
+    if (!ALLOWED_GROUPS.has(suiteGroup)) {
+      return res.status(400).json({ success: false, error: "Invalid parity suiteGroup" });
+    }
+    const rawClientNames = req.body?.clientNames ?? null;
+    if (
+      rawClientNames !== null &&
+      (!Array.isArray(rawClientNames) ||
+        rawClientNames.length > 50 ||
+        rawClientNames.some((n) => typeof n !== "string" || n.length > 150))
+    ) {
+      return res.status(400).json({ success: false, error: "Invalid clientNames parameter" });
+    }
+    try {
+      const data = await runParityMonitorWorkerSuite({
+        suiteGroup,
+        clientNames: rawClientNames,
+        hasUnretiredClients: Boolean(req.body?.hasUnretiredClients),
+        phaseFlags:
+          req.body?.phaseFlags && typeof req.body.phaseFlags === "object" && !Array.isArray(req.body.phaseFlags)
+            ? req.body.phaseFlags
+            : {},
+      });
+      return res.status(200).json({ success: true, data });
+    } catch (workerErr) {
+      console.error(`❌ CRON (parity worker ${suiteGroup}) failed:`, workerErr?.message || workerErr);
+      return res.status(500).json({ success: false, error: workerErr?.message || "Parity worker failed" });
+    }
+  }
+
   // Respond immediately so pg_net / cron never times out
   res.status(200).json({
     success: true,
@@ -91,7 +127,12 @@ export default async function handler(req, res) {
   if (onlyParityMonitor) {
     const isolatedParityTask = (async () => {
       try {
-        const parityRes = await checkAndNotifyClientParity({ triggerSource: "cron_isolated" });
+        const parityRes = await checkAndNotifyClientParity({
+          triggerSource: "cron_isolated",
+          baseUrl,
+          cronSecret,
+          bypassToken,
+        });
         await ensureRedisConnected().catch(() => { });
         if (redisClient?.isOpen) {
           await redisClient
@@ -103,6 +144,12 @@ export default async function handler(req, res) {
         );
       } catch (err) {
         console.error("❌ CRON (isolated parity monitor) failed:", err.message);
+        await ensureRedisConnected().catch(() => { });
+        if (redisClient?.isOpen) {
+          await redisClient
+            .set(PARITY_MONITOR_RETRY_COOLDOWN_KEY, new Date().toISOString(), { EX: 900 })
+            .catch(() => { });
+        }
       } finally {
         await ensureRedisConnected().catch(() => { });
         if (redisClient?.isOpen) {
@@ -122,7 +169,7 @@ export default async function handler(req, res) {
           baseUrl,
           cronSecret,
           bypassToken,
-          maxConcurrency: 5,
+          maxConcurrency: 3,
         });
         console.log(`CRON (isolated): Completed dispatch of ${syncDispatchRes.dispatched} native sync sequence(s).`);
       } catch (syncErr) {
@@ -221,7 +268,7 @@ export default async function handler(req, res) {
             baseUrl,
             cronSecret,
             bypassToken,
-            maxConcurrency: 5,
+            maxConcurrency: 3,
           });
           console.log(`CRON: Completed inline dispatch of ${syncDispatchRes.dispatched} native sync sequence(s).`);
         }
@@ -343,8 +390,11 @@ export default async function handler(req, res) {
         let shouldRunParityCheck = forceParityCheck;
         if (!shouldRunParityCheck) {
           if (redisClient?.isOpen) {
-            const lastParityRun = await redisClient.get(PARITY_MONITOR_CRON_LAST_KEY).catch(() => null);
-            shouldRunParityCheck = !lastParityRun;
+            const [lastParityRun, retryCooldown] = await Promise.all([
+              redisClient.get(PARITY_MONITOR_CRON_LAST_KEY).catch(() => null),
+              redisClient.get(PARITY_MONITOR_RETRY_COOLDOWN_KEY).catch(() => null),
+            ]);
+            shouldRunParityCheck = !lastParityRun && !retryCooldown;
           } else {
             shouldRunParityCheck = true;
           }
@@ -353,7 +403,7 @@ export default async function handler(req, res) {
           let inflightAcquired = true;
           if (redisClient?.isOpen && !forceParityCheck) {
             const lockRes = await redisClient
-              .set(PARITY_MONITOR_INFLIGHT_KEY, new Date().toISOString(), { NX: true, EX: 270 })
+              .set(PARITY_MONITOR_INFLIGHT_KEY, new Date().toISOString(), { NX: true, EX: 300 })
               .catch(() => null);
             inflightAcquired = lockRes === "OK";
           }
@@ -377,7 +427,12 @@ export default async function handler(req, res) {
             }
             if (!dispatchedIsolated) {
               try {
-                const parityRes = await checkAndNotifyClientParity({ triggerSource: "cron_fallback" });
+                const parityRes = await checkAndNotifyClientParity({
+                  triggerSource: "cron_fallback",
+                  baseUrl,
+                  cronSecret,
+                  bypassToken,
+                });
                 if (redisClient?.isOpen) {
                   await redisClient
                     .set(PARITY_MONITOR_CRON_LAST_KEY, new Date().toISOString(), { EX: 3300 })
@@ -386,6 +441,13 @@ export default async function handler(req, res) {
                 console.log(
                   `CRON: Parity monitor checked ${parityRes?.clientsChecked || 0} client(s) (mismatches=${parityRes?.mismatchClientsCount || 0}, errors=${parityRes?.errorClientsCount || 0}, emailed=${Boolean(parityRes?.emailed)}).`
                 );
+              } catch (inlineErr) {
+                if (redisClient?.isOpen) {
+                  await redisClient
+                    .set(PARITY_MONITOR_RETRY_COOLDOWN_KEY, new Date().toISOString(), { EX: 900 })
+                    .catch(() => { });
+                }
+                throw inlineErr;
               } finally {
                 if (redisClient?.isOpen) {
                   await redisClient.del(PARITY_MONITOR_INFLIGHT_KEY).catch(() => { });

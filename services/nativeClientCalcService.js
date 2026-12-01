@@ -1667,6 +1667,7 @@ const RECOMPUTE_CHANGED_ROOTS = [
 
 export async function verifyNativeClientCalcParity({
   clientName = null,
+  clientNames = null,
   source = "auto",
   onlyActiveOrShadow = false,
   onlyActive = false,
@@ -1684,10 +1685,16 @@ export async function verifyNativeClientCalcParity({
   const { data: clients, error } = await query;
   if (error) throw new Error(`Failed loading clients: ${error.message}`);
 
+  const nameAllowSet =
+    Array.isArray(clientNames) && clientNames.length > 0
+      ? new Set(clientNames.map((n) => String(n || "").trim()).filter(Boolean))
+      : null;
+
   const targetClients = (clients || []).filter((cl) => {
     const mode = cl.client_compute_mode || "grid_gas";
     if (onlyActiveOrShadow && mode !== "native" && mode !== "shadow") return false;
     if (onlyActive && !isActiveClientRow(cl)) return false;
+    if (nameAllowSet && !nameAllowSet.has(cl.client_name)) return false;
     return true;
   });
 
@@ -1824,7 +1831,8 @@ export async function verifyNativeClientCalcParity({
     }
   };
 
-  const results = await mapWithConcurrency(targetClients, 6, evalOneClient);
+  const concurrency = targetClients.length > 6 ? 4 : 6;
+  const results = await mapWithConcurrency(targetClients, concurrency, evalOneClient);
 
   return {
     success: true,

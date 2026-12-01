@@ -21,6 +21,7 @@ import {
   parseHeaderMonthMeta_,
   colIdxToLetter,
 } from "./salariesService.js";
+import { getEomPayrollRunTargetMonthsForClient_ } from "./eomTools.js";
 import { pushOutgoingsAndExpenseBreakdownNative } from "./masterSyncEngine.js";
 import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
 
@@ -4318,9 +4319,12 @@ export async function handleUpdatePartPaidDate(sheets, {
 }
 
 /**
- * Checks the Client Sheet "Salaries" tab for recent months where salary actuals have been
- * captured for some staff, but one or more employees still have blank actuals (rows 4..53)
- * and are therefore silently pulling non-zero forecast costs (rows 154..203).
+ * Checks the Client Sheet "Salaries" tab for recent months where salary actuals/overrides
+ * have been captured for at least one employee, one or more employees still have blank
+ * actuals (rows 4..53) and are therefore silently pulling non-zero forecast costs
+ * (rows 154..203), AND either:
+ *   a) the relevant month's payroll has been run via the EoM "Import payroll" flow, or
+ *   b) today is on or after the 15th of the subsequent month.
  */
 export async function checkSalaryForecastInActualMonth_(clientName, clientSheetId, masterSheetId, sharedData, sheets) {
   const alerts = [];
@@ -4332,8 +4336,6 @@ export async function checkSalaryForecastInActualMonth_(clientName, clientSheetI
     let employeesRows = [];
     let actualsRows = [];
     let salForecast = [];
-    let perfHeaderRow = [];
-    let perfStatusRow = [];
     let outgHeaderRow = [];
     let contractorsRows = [];
 
@@ -4342,8 +4344,6 @@ export async function checkSalaryForecastInActualMonth_(clientName, clientSheetI
       employeesRows = relSalaryData.employeesRows || [];
       actualsRows = relSalaryData.actualsRows || [];
       salForecast = relSalaryData.salForecast || [];
-      perfHeaderRow = relSalaryData.perfHeaderRow || [];
-      perfStatusRow = relSalaryData.perfStatusRow || [];
       outgHeaderRow = relSalaryData.outgHeaderRow || [];
       contractorsRows = relSalaryData.contractorsRows || [];
       if (employeesRows.length === 0) return alerts;
@@ -4354,7 +4354,6 @@ export async function checkSalaryForecastInActualMonth_(clientName, clientSheetI
           ranges: [
             "Salaries!A1:JC53",
             "Salaries!L154:JC203",
-            "Performance!A1:AZ2",
             "Outgoings!A1:AZ112",
           ],
           valueRenderOption: "UNFORMATTED_VALUE",
@@ -4364,29 +4363,18 @@ export async function checkSalaryForecastInActualMonth_(clientName, clientSheetI
       const ranges = resp.data?.valueRanges || [];
       const salTop = ranges[0]?.values || [];
       salForecast = ranges[1]?.values || [];
-      const perfGrid = ranges[2]?.values || [];
-      const outgoingsGrid = ranges[3]?.values || [];
+      const outgoingsGrid = ranges[2]?.values || [];
 
       if (salTop.length < 4) return alerts;
 
       salHeaderRow = salTop[0] || [];
       employeesRows = salTop.slice(3, 53); // Rows 4..53
       actualsRows = employeesRows.map((r) => (r || []).slice(11)); // Col L onwards
-      perfHeaderRow = perfGrid[0] || [];
-      perfStatusRow = perfGrid[1] || [];
       outgHeaderRow = outgoingsGrid[0] || [];
       contractorsRows = outgoingsGrid.slice(11, 112); // Outgoings rows 12..112
     }
 
-    // Build month -> colIndex maps for Performance & Outgoings
-    const perfStatusByKey = new Map();
-    for (let c = 6; c < perfHeaderRow.length; c++) {
-      const m = parseHeaderMonthMeta_(perfHeaderRow[c]);
-      if (m) {
-        perfStatusByKey.set(`${m.year}-${m.monthIdx}`, String(perfStatusRow[c] || "").trim().toLowerCase());
-      }
-    }
-
+    // Build month -> colIndex map for Outgoings
     const outgColByKey = new Map();
     for (let c = 6; c < outgHeaderRow.length; c++) {
       const m = parseHeaderMonthMeta_(outgHeaderRow[c]);
@@ -4395,10 +4383,11 @@ export async function checkSalaryForecastInActualMonth_(clientName, clientSheetI
       }
     }
 
-    const now = new Date();
-    const currentMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const now = sharedData?.now instanceof Date ? sharedData.now : new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const minCheckMonthStart = new Date(now.getFullYear(), now.getMonth() - 3, 1);
 
+    const candidateMonths = [];
     for (let c = 11; c < salHeaderRow.length; c += 7) {
       const mMeta = parseHeaderMonthMeta_(salHeaderRow[c]);
       if (!mMeta) continue;
@@ -4406,7 +4395,6 @@ export async function checkSalaryForecastInActualMonth_(clientName, clientSheetI
       const monthKey = `${mMeta.year}-${mMeta.monthIdx}`;
       const monthStart = new Date(mMeta.year, mMeta.monthIdx, 1);
       if (monthStart < minCheckMonthStart) continue;
-      const perfStatus = perfStatusByKey.get(monthKey) || "";
 
       const colOffset = c - 11;
       const outgoingsMonthColIdx = outgColByKey.has(monthKey) ? outgColByKey.get(monthKey) : -1;
@@ -4421,11 +4409,47 @@ export async function checkSalaryForecastInActualMonth_(clientName, clientSheetI
         outgoingsMonthColIdx,
       });
 
-      // Only alert on months where actuals have been captured AND the month is closed/actual
       if (actualEmployeeCount < 1) continue;
-      if (perfStatus !== "actual" && monthStart >= currentMonthStart) continue;
       if (forecastOnlyEmployees.length === 0) continue;
 
+      const targetMonthKey = `${mMeta.year}-${String(mMeta.monthIdx + 1).padStart(2, "0")}`;
+      const subsequentMonth15th = new Date(mMeta.year, mMeta.monthIdx + 1, 15);
+      const isOnOrAfter15thOfNextMonth = todayStart >= subsequentMonth15th;
+
+      candidateMonths.push({
+        c,
+        mMeta,
+        targetMonthKey,
+        actualEmployeeCount,
+        forecastOnlyEmployees,
+        isOnOrAfter15thOfNextMonth,
+      });
+    }
+
+    if (candidateMonths.length === 0) return alerts;
+
+    const monthsNeedingEomCheck = candidateMonths
+      .filter((cm) => !cm.isOnOrAfter15thOfNextMonth)
+      .map((cm) => cm.targetMonthKey);
+
+    let payrollRunTargetMonths = new Set();
+    if (monthsNeedingEomCheck.length > 0) {
+      if (sharedData?.eomPayrollRunTargetMonths instanceof Set) {
+        payrollRunTargetMonths = sharedData.eomPayrollRunTargetMonths;
+      } else {
+        payrollRunTargetMonths = await getEomPayrollRunTargetMonthsForClient_(
+          sheets,
+          clientName,
+          monthsNeedingEomCheck
+        );
+      }
+    }
+
+    for (const cm of candidateMonths) {
+      const hasPayrollBeenRun = payrollRunTargetMonths.has(cm.targetMonthKey);
+      if (!hasPayrollBeenRun && !cm.isOnOrAfter15thOfNextMonth) continue;
+
+      const { c, mMeta, actualEmployeeCount, forecastOnlyEmployees } = cm;
       const colStartLetter = colIdxToLetter(c);
 
       for (const emp of forecastOnlyEmployees) {

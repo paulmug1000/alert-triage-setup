@@ -30,6 +30,7 @@ import {
   NativeGridTab,
   loadClientNativeTabs,
   flushClientNativeTabs,
+  refreshClientCalcTabsInMemory,
   parseA1RangeLocal_,
 } from "./nativeGridWorkspace.js";
 import {
@@ -232,10 +233,10 @@ export function parseVariableRetainerTag_(cellVal) {
 export function isVariableRetainerRow_(row) {
   return Boolean(
     row &&
-      row.length > 30 &&
-      String(row[30] === null || row[30] === undefined ? "" : row[30])
-        .trim()
-        .indexOf("[VarRetainer]") === 0
+    row.length > 30 &&
+    String(row[30] === null || row[30] === undefined ? "" : row[30])
+      .trim()
+      .indexOf("[VarRetainer]") === 0
   );
 }
 
@@ -957,8 +958,8 @@ function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, tolerance
               const truePeriodYm =
                 !Number.isNaN(effectiveJobStart.getTime()) && ctx.childOffset >= 0
                   ? effectiveJobStart.getFullYear() * 12 +
-                    effectiveJobStart.getMonth() +
-                    ctx.childOffset * ctx.intervalMonths
+                  effectiveJobStart.getMonth() +
+                  ctx.childOffset * ctx.intervalMonths
                   : targetYm;
               const minAllowedYm = Math.min(targetYm, truePeriodYm) - toleranceMonths;
               const maxAllowedYm = targetYm + Math.max(1, toleranceMonths);
@@ -2461,9 +2462,9 @@ export function evaluateProcessPartPaidInvoices_({
 
     const candidateRows = group
       ? group.allRows.filter((rNum) => {
-          if (group.childRows.length > 0 && rNum === group.parentRow) return false;
-          return rNum !== primaryRowNum;
-        })
+        if (group.childRows.length > 0 && rNum === group.parentRow) return false;
+        return rNum !== primaryRowNum;
+      })
       : [];
 
     for (let i = 0; i < candidateRows.length; i++) {
@@ -4489,14 +4490,14 @@ export function runInvoiceSheetAudit_({
         const allocations =
           remainingNonRechgd > 0
             ? calculateRevenueSplit_(
-                remainingNonRechgd,
-                logicMode,
-                parentStartDate,
-                parentEndDate,
-                retainerDay,
-                groupXeroCount,
-                groupLatestRealDate
-              )
+              remainingNonRechgd,
+              logicMode,
+              parentStartDate,
+              parentEndDate,
+              retainerDay,
+              groupXeroCount,
+              groupLatestRealDate
+            )
             : [{ date: parentEndDate, amt: 0 }];
         if (remainingRechgdToAllocate > 0 && allocations.length > 0) {
           allocations[allocations.length - 1].amt =
@@ -5101,8 +5102,7 @@ export async function runNativeInvoiceSequenceDirect(
           }
         }
         if (clientTabs.Confirmed?.dirty) {
-          await flushClientNativeTabs(sheetsApi, ctx, [clientTabs.Confirmed], { dryRun });
-          if (!dryRun) clientTabs = await loadFreshClientTabs();
+          await refreshClientCalcTabsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
         }
       }
     } else {
@@ -5151,11 +5151,12 @@ export async function runNativeInvoiceSequenceDirect(
       console.warn("Pre-match Part-Paid Invoices warning: " + prePpErr.message);
     }
 
-    // Flush client changes before evaluating InvComp so ConfCalcs reflects Steps 2, 3, 3b
-    const preMatchDirty = [clientTabs.Confirmed, clientTabs.Pipeline].filter((t) => t && t.dirty);
-    if (preMatchDirty.length > 0 && !dryRun) {
-      await flushClientNativeTabs(sheetsApi, ctx, preMatchDirty, { dryRun: false });
-      clientTabs = await loadFreshClientTabs();
+    // Refresh ConfCalcs/PipeCalcs in memory before evaluating InvComp so ConfCalcs reflects Steps 2, 3, 3b
+    if (clientTabs.Confirmed?.dirty || clientTabs.Pipeline?.dirty) {
+      await refreshClientCalcTabsInMemory(ctx, clientTabs, {
+        includeConf: Boolean(clientTabs.Confirmed?.dirty),
+        includePipe: Boolean(clientTabs.Pipeline?.dirty),
+      });
     }
 
     // Step 4: Invoice Matching (`processInvoices`)
@@ -5235,10 +5236,9 @@ export async function runNativeInvoiceSequenceDirect(
         invStats.logs = pushRes.logs || [];
       }
 
-      // Flush Confirmed after PushInv so ConfCalcs updates for B33 discrepancy count
-      if (clientTabs.Confirmed?.dirty && !dryRun) {
-        await flushClientNativeTabs(sheetsApi, ctx, [clientTabs.Confirmed], { dryRun: false });
-        clientTabs = await loadFreshClientTabs();
+      // Refresh ConfCalcs in memory after PushInv so B33 discrepancy count reflects updates
+      if (clientTabs.Confirmed?.dirty) {
+        await refreshClientCalcTabsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
       }
 
       const evalB33 = buildInvCompGridWithControls_(
@@ -5330,9 +5330,8 @@ export async function runNativeInvoiceSequenceDirect(
       (invStats.updated || 0) > 0 || (prePartPaidRes?.count || 0) > 0 || (partPaidRes?.count || 0) > 0;
     if (shouldReAuditInvGaps) {
       await progress("Re-auditing invoice gaps to balance placeholders...");
-      if (clientTabs.Confirmed?.dirty && !dryRun) {
-        await flushClientNativeTabs(sheetsApi, ctx, [clientTabs.Confirmed], { dryRun: false });
-        clientTabs = await loadFreshClientTabs();
+      if (clientTabs.Confirmed?.dirty) {
+        await refreshClientCalcTabsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
       }
       const postGapRes = evaluateAuditInvoiceGaps_({
         keyInfoTab,

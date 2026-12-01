@@ -94,6 +94,12 @@ export const PHASE7E_MODULES_READY = Object.freeze([
   "stale_overdue_expenses",
   "expense_discrepancies",
   "expense_sequence",
+  "crm_workflow",
+  "crm_push_left",
+  "crm_push_right",
+  "crm_copy_to_confirmed",
+  "crm_instant_confirmed",
+  "crm_sequence",
 ]);
 
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -3307,21 +3313,35 @@ export async function verifyPhase7eAutomatorParity({ clientName = null, onlyActi
     }
   });
 
-  const [{ verifyPhase7eInvoicesParity }, { verifyPhase7eExpensesParity }] = await Promise.all([
-    import("./nativeInvoiceAutomatorService.js"),
-    import("./nativeExpenseAutomatorService.js"),
-  ]);
-  const [invRes, expRes] = await Promise.all([
-    verifyPhase7eInvoicesParity({ clientName, onlyActive }),
-    verifyPhase7eExpensesParity({ clientName, onlyActive }),
-  ]);
+  const [{ verifyPhase7eInvoicesParity }, { verifyPhase7eExpensesParity }, { verifyPhase7eCrmParity }] =
+    await Promise.all([
+      import("./nativeInvoiceAutomatorService.js"),
+      import("./nativeExpenseAutomatorService.js"),
+      import("./nativeCrmAutomatorService.js"),
+    ]);
+  let invRes;
+  let expRes;
+  let crmRes;
+  if (clientName) {
+    [invRes, expRes, crmRes] = await Promise.all([
+      verifyPhase7eInvoicesParity({ clientName, onlyActive }),
+      verifyPhase7eExpensesParity({ clientName, onlyActive }),
+      verifyPhase7eCrmParity({ clientName, onlyActive }),
+    ]);
+  } else {
+    invRes = await verifyPhase7eInvoicesParity({ clientName, onlyActive });
+    expRes = await verifyPhase7eExpensesParity({ clientName, onlyActive });
+    crmRes = await verifyPhase7eCrmParity({ clientName, onlyActive });
+  }
   const invByClient = new Map((invRes?.results || []).map((r) => [r.clientName, r]));
   const expByClient = new Map((expRes?.results || []).map((r) => [r.clientName, r]));
+  const crmByClient = new Map((crmRes?.results || []).map((r) => [r.clientName, r]));
 
   const mergedResults = results.map((outR) => {
     const invR = invByClient.get(outR.clientName);
     const expR = expByClient.get(outR.clientName);
-    const parts = [outR, invR, expR].filter(Boolean);
+    const crmR = crmByClient.get(outR.clientName);
+    const parts = [outR, invR, expR, crmR].filter(Boolean);
     const err = parts.map((p) => p.error).find(Boolean) || null;
     const mismatchCount = parts.reduce((sum, p) => sum + (p.mismatchCount || 0), 0);
     const sampleMismatches = parts.flatMap((p) => p.sampleMismatches || []).slice(0, 10);

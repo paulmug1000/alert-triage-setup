@@ -49,6 +49,7 @@ export const BRIDGE_BIDIRECTIONAL_TABS = [
   "Budget",
   "NBtoFind",
   "Cash",
+  "Performance",
 ];
 export const BRIDGE_OUTBOUND_ONLY_TABS = ["KeyInfo", "Delivered"];
 export const BRIDGE_ALL_SYNCED_TABS = [...BRIDGE_BIDIRECTIONAL_TABS, ...BRIDGE_OUTBOUND_ONLY_TABS];
@@ -485,6 +486,16 @@ export function isCellInEditableBridgePosition(tabName, row0, col0, options = {}
 
   if (tabName === "Delivered") {
     return row0 === 80 && col0 === 3;
+  }
+
+  if (tabName === "Performance") {
+    // Row 2 (row0 === 1): Actual / Forecast status across FY1..FY3 month columns (G2:R2, V2:AG2, AK2:AV2)
+    if (row0 === 1) return isThreeYearMonthCol;
+    // Rows 55 & 72 (row0 === 54, 71): Corporation tax rates per FY (G55/V55/AK55, G72/V72/AK72)
+    if ((row0 === 54 || row0 === 71) && (col0 === 6 || col0 === 21 || col0 === 36)) {
+      return true;
+    }
+    return false;
   }
 
   return false;
@@ -1035,6 +1046,16 @@ function getRowContextLabel_(tabName, row0, supaValues = [], sheetValues = []) {
   if (tabName === "KeyInfo") {
     const lbl = String(sRow[0] || gRow[0] || "").trim();
     return lbl ? `Row ${row0 + 1} (${lbl})` : `Row ${row0 + 1}`;
+  }
+  if (tabName === "Performance") {
+    if (row0 === 1) return "Row 2 (Month status)";
+    for (let c = 0; c <= 4; c++) {
+      const v = String(sRow[c] || gRow[c] || "").trim();
+      if (v && Number.isNaN(Number(v))) {
+        return `Row ${row0 + 1} (${v.length > 34 ? `${v.slice(0, 32)}…` : v})`;
+      }
+    }
+    return `Row ${row0 + 1}`;
   }
   return `Row ${row0 + 1}`;
 }
@@ -2731,6 +2752,8 @@ export async function checkAndSyncClientSheetBridge(
           ? BRIDGE_ALL_SYNCED_TABS
           : BRIDGE_BIDIRECTIONAL_TABS;
 
+      let bootstrappedBaselineTab = false;
+
       for (const tabName of tabsToProcess) {
         const sheetTab = sheetBundle?.resultByTab?.[tabName];
         if (!sheetTab) continue;
@@ -2752,7 +2775,21 @@ export async function checkAndSyncClientSheetBridge(
           sheetValues: sheetTab.values || [],
         };
 
-        const baseTab = baseline.tabs?.[tabName] || { values: [], notes: createSafeMap_(), noteBoundsVersion: baseline.noteBoundsVersion || 1 };
+        const hasExistingBaselineTab = Boolean(
+          baseline.tabs &&
+          Object.prototype.hasOwnProperty.call(baseline.tabs, tabName) &&
+          Array.isArray(baseline.tabs[tabName]?.values)
+        );
+        if (!hasExistingBaselineTab) {
+          bootstrappedBaselineTab = true;
+        }
+        const baseTab = hasExistingBaselineTab
+          ? baseline.tabs[tabName]
+          : {
+              values: sheetTab.values || [],
+              notes: cloneSafeNotes_(sheetTab.notes),
+              noteBoundsVersion: CURRENT_NOTE_BOUNDS_VERSION,
+            };
         const tabNoteBoundsVer = Number(baseTab.noteBoundsVersion || baseline.noteBoundsVersion || 1);
         const merge = computeThreeWayTabMerge({
           tabName,
@@ -2765,7 +2802,7 @@ export async function checkAndSyncClientSheetBridge(
           supaFormulas: supaRec.formulas_grid || supaRec.values_grid || [],
           supaNotes: supaRec.notes_grid || {},
           applyOutboundToBaseline: Boolean(wantsOutbound && effectiveMode === "live"),
-          allowInbound: canPullInbound,
+          allowInbound: hasExistingBaselineTab ? canPullInbound : false,
           supportsNotesOverride: sheetBundle?.notesFetchFailed ? false : null,
           fetchedNoteBounds: sheetBundle?.fetchedNoteBoundsByTab || null,
           maxRowBound: sheetTab.scannedRowLimit || null,
@@ -3069,12 +3106,12 @@ export async function checkAndSyncClientSheetBridge(
             Number(nextBaselineTabs[t]?.noteBoundsVersion || 1) >= CURRENT_NOTE_BOUNDS_VERSION
         );
 
-      // Persist updated baseline whenever inbound applied in live/manual mode, outbound committed in live mode, note bounds migrated, or baseline was missing
+      // Persist updated baseline whenever inbound applied in live/manual mode, outbound committed in live mode, note bounds migrated, baseline tab was bootstrapped, or baseline was missing
       const shouldSaveBaseline =
         !baseline.driveVersion ||
         shouldApplyInboundNow ||
         (wantsOutbound && effectiveMode === "live" && hasOutboundWork) ||
-        (effectiveMode === "live" && (driveVersionChanged || tabsMigratedNotesThisPass));
+        (effectiveMode === "live" && (driveVersionChanged || tabsMigratedNotesThisPass || bootstrappedBaselineTab));
 
       if (shouldSaveBaseline) {
         const minBidirectionalNoteVer = Math.min(

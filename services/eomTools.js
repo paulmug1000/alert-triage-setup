@@ -468,11 +468,29 @@ async function mutateEomClientDefinitions_(sheets, acSheetId, clientName, mutato
   return true;
 }
 
-async function mutateEomClientMonthStatuses_(sheets, acSheetId, monthKey, clientName, mutatorFn, updatedBy = "System") {
+async function isEomSupabaseSeededV2_(sb) {
+  if (!sb) return null;
+  const { data: globalRow, error } = await sb
+    .from("eom_cycles_and_tasks")
+    .select("tasks_payload")
+    .eq("work_month_key", "__global__")
+    .eq("client_name", "__system__")
+    .eq("record_type", "template")
+    .maybeSingle();
+  if (error || globalRow?.tasks_payload?.schemaVersion !== 2) return null;
+  return globalRow;
+}
+
+async function mutateEomClientMonthStatuses_(sheets, acSheetId, monthKey, clientName, mutatorFn, updatedBy = "System", options = {}) {
   if (!isSupabaseConfigured() || !clientName || !monthKey) return false;
   const sb = getSupabaseAdmin();
   if (!sb) return false;
-  await getEomSupabaseState_(sheets, acSheetId, [monthKey], { bypassCache: true });
+  if (!options?.skipSeedCheck) {
+    const seededGlobal = await isEomSupabaseSeededV2_(sb);
+    if (!seededGlobal) {
+      await getEomSupabaseState_(sheets, acSheetId, [monthKey], { bypassCache: true });
+    }
+  }
 
   const { data: existing, error } = await sb
     .from("eom_cycles_and_tasks")
@@ -564,6 +582,64 @@ function mirrorEomStatusSheetUpdate_(sheets, automationCommanderSheetId, clientN
 export async function autoCompleteLinkedEomTask_(sheets, automationCommanderSheetId, clientName, linkedFunctionValue, workMonthKey) {
   try {
     if (!workMonthKey || !automationCommanderSheetId) return false;
+    if (isSupabaseConfigured()) {
+      const sb = getSupabaseAdmin();
+      if (sb) {
+        const [globalRes, defRes] = await Promise.all([
+          sb
+            .from("eom_cycles_and_tasks")
+            .select("tasks_payload")
+            .eq("work_month_key", "__global__")
+            .eq("client_name", "__system__")
+            .eq("record_type", "template")
+            .maybeSingle(),
+          sb
+            .from("eom_cycles_and_tasks")
+            .select("tasks_payload")
+            .eq("work_month_key", "__definitions__")
+            .eq("client_name", clientName)
+            .eq("record_type", "client_tasks")
+            .maybeSingle(),
+        ]);
+        const globalRow = !globalRes.error ? globalRes.data : null;
+        if (globalRow?.tasks_payload?.schemaVersion === 2) {
+          const templates = Array.isArray(globalRow.tasks_payload.templates) ? globalRow.tasks_payload.templates : [];
+          const linkedTemplateIds = new Set(
+            templates
+              .filter((t) => t.templateId && t.linkedFunction === linkedFunctionValue)
+              .map((t) => t.templateId)
+          );
+          const clientList = !defRes.error && Array.isArray(defRes.data?.tasks_payload?.tasks)
+            ? defRes.data.tasks_payload.tasks
+            : [];
+          const linkedTask = clientList.find((t) =>
+            t.taskId &&
+            (linkedTemplateIds.has(t.templateId) || t.linkedFunction === linkedFunctionValue) &&
+            t.active !== false
+          );
+          if (!linkedTask) return false;
+          const nowDoneIso = new Date().toISOString();
+          await mutateEomClientMonthStatuses_(
+            sheets,
+            automationCommanderSheetId,
+            workMonthKey,
+            clientName,
+            (statuses) => {
+              statuses[linkedTask.taskId] = {
+                ...(statuses[linkedTask.taskId] || {}),
+                status: "done",
+                completedAt: nowDoneIso,
+              };
+              return statuses;
+            },
+            "System",
+            { skipSeedCheck: true }
+          );
+          mirrorEomStatusSheetUpdate_(sheets, automationCommanderSheetId, clientName, linkedTask.taskId, workMonthKey, "done", nowDoneIso);
+          return linkedTask.taskId || true;
+        }
+      }
+    }
     const sbState = await getEomSupabaseState_(sheets, automationCommanderSheetId, [workMonthKey]);
     if (sbState) {
       const linkedTemplateIds = new Set(
@@ -5019,6 +5095,120 @@ export async function handleEomGetReportingData(req, res, sheets) {
   }
 }
 
+const FORBIDDEN_ALLOWLIST_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function normalizeClientAllowlistKey_(name) {
+  const key = String(name || "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (!key || FORBIDDEN_ALLOWLIST_KEYS.has(key)) return "";
+  return key;
+}
+
+function extractRealDriveId_(urlOrId) {
+  const id = extractDriveResourceIdLocal_(urlOrId);
+  if (!id || /^sb-/i.test(id)) return "";
+  return id;
+}
+
+function addEmailsToSet_(rawEmails, targetSet) {
+  if (!rawEmails) return;
+  String(rawEmails)
+    .split(/[,;\n]/)
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s))
+    .forEach((email) => targetSet.add(email));
+}
+
+/**
+ * Returns authoritative per-client reporting allowlists from Supabase (`clients` + `eom_reporting_control_state`)
+ * for the Reporting Control Apps Script Web App (`EMAIL`, `COPY_DECK`, `APPLY_NARRATIVE`, `GENERATE`, `UPDATE`).
+ */
+export async function handleEomGetReportingAllowlists(req, res, sheets) {
+  const sessionUser = getSessionUser(req);
+  if (!req.isReportingAuthorized && !req.isCronAuthorized && !sessionUser?.isAdmin) {
+    return res.status(403).json({ success: false, error: "Forbidden." });
+  }
+
+  try {
+    const [clientsData, state] = await Promise.all([
+      getAllClients(sheets, { isAdmin: true }, false),
+      getEomReportingControlState(sheets),
+    ]);
+
+    const byClient = Object.create(null);
+    const getOrCreate_ = (clientName) => {
+      const key = normalizeClientAllowlistKey_(clientName);
+      if (!key) return null;
+      if (!byClient[key]) {
+        byClient[key] = {
+          masterIds: new Set(),
+          reconIds: new Set(),
+          folderIds: new Set(),
+          presentationIds: new Set(),
+          allowedEmails: new Set(),
+        };
+      }
+      return byClient[key];
+    };
+
+    for (const c of clientsData?.clientsArray || []) {
+      const entry = getOrCreate_(c?.clientName);
+      if (!entry) continue;
+      const mId = extractRealDriveId_(c.masterSheetId);
+      if (mId) entry.masterIds.add(mId);
+      const rId = extractRealDriveId_(c.reconSheetId);
+      if (rId) entry.reconIds.add(rId);
+      const fId = extractRealDriveId_(c.mgmtReportsFolderUrl);
+      if (fId) entry.folderIds.add(fId);
+    }
+
+    for (const [cName, conf] of Object.entries(state?.configsByClient || {})) {
+      if (cName === "__SYSTEM__" || !conf || typeof conf !== "object") continue;
+      const entry = getOrCreate_(cName);
+      if (!entry) continue;
+      addEmailsToSet_(conf.emailTo, entry.allowedEmails);
+      const fId = extractRealDriveId_(conf.folderUrl);
+      if (fId) entry.folderIds.add(fId);
+      const rId = extractRealDriveId_(conf.reconSheetId);
+      if (rId) entry.reconIds.add(rId);
+    }
+
+    for (const [cName, history] of Object.entries(state?.reportsLogByClient || {})) {
+      const entry = getOrCreate_(cName);
+      if (!entry) continue;
+      for (const item of Array.isArray(history) ? history : []) {
+        const pId = extractRealDriveId_(item?.reportUrl);
+        if (pId) entry.presentationIds.add(pId);
+      }
+    }
+
+    for (const draft of Object.values(state?.narrativeDrafts || {})) {
+      if (!draft?.clientName) continue;
+      const entry = getOrCreate_(draft.clientName);
+      if (!entry) continue;
+      const pId = extractRealDriveId_(draft.presentationId);
+      if (pId) entry.presentationIds.add(pId);
+    }
+
+    const serialized = Object.create(null);
+    for (const key of Object.keys(byClient)) {
+      if (FORBIDDEN_ALLOWLIST_KEYS.has(key)) continue;
+      const e = byClient[key];
+      serialized[key] = {
+        masterIds: Array.from(e.masterIds),
+        reconIds: Array.from(e.reconIds),
+        folderIds: Array.from(e.folderIds),
+        presentationIds: Array.from(e.presentationIds),
+        allowedEmails: Array.from(e.allowedEmails),
+      };
+    }
+
+    return res.status(200).json({ success: true, byClient: serialized });
+  } catch (err) {
+    console.error("❌ handleEomGetReportingAllowlists error:", err);
+    return res.status(500).json({ success: false, error: "Failed to load reporting allowlists." });
+  }
+}
+
 /**
  * Saves reporting email template, folder, or system web app URL to Supabase `eom_reporting_control_state`
  */
@@ -7288,7 +7478,28 @@ export function buildRevenueComparison_(accountingItems = [], pulseItems = [], e
 
 function matchesRevenueMonthKey_(dateVal, monthKey) {
   if (!dateVal || !monthKey) return false;
+  if (typeof dateVal === "number" && dateVal > 20000 && dateVal < 70000) {
+    const d = new Date(Math.round((dateVal - 25569) * 86400 * 1000));
+    if (!isNaN(d.getTime())) {
+      const y = d.getUTCFullYear();
+      const mo = String(d.getUTCMonth() + 1).padStart(2, "0");
+      if (`${y}-${mo}` === monthKey) return true;
+    }
+    return false;
+  }
   const str = String(dateVal).trim();
+  if (/^\d{5}(\.\d+)?$/.test(str)) {
+    const ser = parseFloat(str);
+    if (ser > 20000 && ser < 70000) {
+      const d = new Date(Math.round((ser - 25569) * 86400 * 1000));
+      if (!isNaN(d.getTime())) {
+        const y = d.getUTCFullYear();
+        const mo = String(d.getUTCMonth() + 1).padStart(2, "0");
+        if (`${y}-${mo}` === monthKey) return true;
+      }
+      return false;
+    }
+  }
   if (str.startsWith(monthKey)) return true;
 
   const m = str.match(/^(\d{4})[-/](\d{1,2})/);
@@ -7312,43 +7523,56 @@ function matchesRevenueMonthKey_(dateVal, monthKey) {
   return false;
 }
 
-async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId, monthKey, clientSheetId = null) {
+function parseRevFromAppRowsToAccountingItems_(rfaRows = [], monthKey) {
   const accountingItems = [];
+  (rfaRows || []).forEach((r, idx) => {
+    const rawDate = r?.[5];
+    if (!matchesRevenueMonthKey_(rawDate, monthKey)) {
+      return;
+    }
+    const dateStr =
+      typeof rawDate === "number" && rawDate > 20000 && rawDate < 70000
+        ? new Date(Math.round((rawDate - 25569) * 86400 * 1000)).toISOString().slice(0, 10)
+        : String(rawDate || "").trim();
+    const amt = parseFloat(String(r[4] || "").replace(/[£,\s]/g, "")) || 0;
+    const rawStatus = String(r[6] || (amt > 0 ? "Authorised" : "")).trim();
+    const draftAmt = parseFloat(String(r[7] || "").replace(/[£,\s]/g, "")) || 0;
+    const isDraft =
+      rawStatus.toLowerCase().includes("draft") ||
+      rawStatus.toLowerCase().includes("awaiting") ||
+      rawStatus.toLowerCase().includes("submitted") ||
+      (amt === 0 && draftAmt > 0);
+
+    if (r[1] || r[2]) {
+      accountingItems.push({
+        id: String(r[0] || `acct-${idx}`),
+        clientName: String(r[1] || "Unknown Client").trim(),
+        invoiceNumber: String(r[2] || "").trim() || (isDraft ? "[Draft]" : ""),
+        description: String(r[3] || "").trim(),
+        amount: isDraft ? 0 : amt, // Strictly 0 recognized revenue for drafts
+        draftAmount: isDraft ? (draftAmt || amt) : 0,
+        isDraft,
+        status: isDraft ? (rawStatus || "Draft") : "Authorised",
+        date: dateStr
+      });
+    }
+  });
+  return accountingItems;
+}
+
+async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId, monthKey, clientSheetId = null) {
+  let accountingItems = [];
   const pulseItems = [];
 
   // 1. Read RevFromApp (strictly matching target monthKey)
   try {
     const rfaResp = await withRetry(() => sheets.spreadsheets.values.get({
       spreadsheetId: masterSheetId,
-      range: "RevFromApp!A2:H1000",
+      range: "RevFromApp!A2:H5000",
       valueRenderOption: "FORMATTED_VALUE"
     }));
     const rfaRows = rfaResp.data.values || [];
-    rfaRows.forEach((r, idx) => {
-      const dateStr = String(r[5] || "").trim();
-      // Exclude invoices not belonging to target monthKey
-      if (!matchesRevenueMonthKey_(dateStr, monthKey)) {
-        return;
-      }
-      const amt = parseFloat(String(r[4] || "").replace(/[£,\s]/g, "")) || 0;
-      const rawStatus = String(r[6] || (amt > 0 ? "Authorised" : "")).trim();
-      const draftAmt = parseFloat(String(r[7] || "").replace(/[£,\s]/g, "")) || 0;
-      const isDraft = rawStatus.toLowerCase().includes("draft") || rawStatus.toLowerCase().includes("awaiting") || rawStatus.toLowerCase().includes("submitted") || (amt === 0 && draftAmt > 0);
-
-      if (r[1] || r[2]) {
-        accountingItems.push({
-          id: String(r[0] || `acct-${idx}`),
-          clientName: String(r[1] || "Unknown Client").trim(),
-          invoiceNumber: String(r[2] || "").trim() || (isDraft ? "[Draft]" : ""),
-          description: String(r[3] || "").trim(),
-          amount: isDraft ? 0 : amt, // Strictly 0 recognized revenue for drafts
-          draftAmount: isDraft ? (draftAmt || amt) : 0,
-          isDraft,
-          status: isDraft ? (rawStatus || "Draft") : "Authorised",
-          date: dateStr
-        });
-      }
-    });
+    accountingItems = parseRevFromAppRowsToAccountingItems_(rfaRows, monthKey);
   } catch (rfaErr) {
     console.warn("Could not read RevFromApp:", rfaErr.message);
   }
@@ -8022,8 +8246,34 @@ export async function handleEomRunRevenueComparison(req, res, sheets) {
       return res.status(502).json({ success: false, error: sanitizeSpreadsheetTerms(lastError || "Failed to run revenue comparison") });
     }
 
-    // Extract fresh data from Client Sheet (Monthly) & Master Sheet (RevFromApp)
-    const { accountingItems, pulseItems } = await extractRevenueItemsFromMasterSheet_(sheets, masterSheetId, monthKey, clientSheetId);
+    let accountingItems = [];
+    let pulseItems = [];
+    if (isSupabaseMaster && Array.isArray(gasData.revFromAppGrid) && Array.isArray(gasData.dashboardData)) {
+      accountingItems = parseRevFromAppRowsToAccountingItems_(gasData.revFromAppGrid.slice(1), monthKey);
+      gasData.dashboardData.forEach((row, i) => {
+        const client = row?.[0];
+        const job = row?.[1];
+        const type = row?.[2];
+        const sales = parseFloat(String(row?.[3] ?? "").replace(/[£,\s]/g, "")) || 0;
+        if (client && String(client).trim() !== "" && sales > 0) {
+          pulseItems.push({
+            id: `pulse-${i}`,
+            clientName: String(client).trim(),
+            jobName: String(job || "").trim(),
+            type: String(type || "").trim(),
+            amount: sales
+          });
+        }
+      });
+      if (Array.isArray(gasData.rechargedExpenseItems) && gasData.rechargedExpenseItems.length > 0) {
+        pulseItems.push(...gasData.rechargedExpenseItems);
+      }
+    } else {
+      // Extract fresh data from Client Sheet (Monthly) & Master Sheet (RevFromApp)
+      const extracted = await extractRevenueItemsFromMasterSheet_(sheets, masterSheetId, monthKey, clientSheetId);
+      accountingItems = extracted.accountingItems;
+      pulseItems = extracted.pulseItems;
+    }
 
     const [y, m] = monthKey.split("-").map(Number);
     const targetMonthLabel = new Date(y, m - 1, 1).toLocaleDateString("en-GB", { month: "long", year: "numeric" });

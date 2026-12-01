@@ -1416,6 +1416,9 @@ export async function runNativeRevenueComparison(sheets, clientName, customTarge
       dashboardTotal: res?.dashboardTotal ?? 0,
       accountingTotal: res?.accountingTotal ?? 0,
       variance: res?.variance ?? 0,
+      revFromAppGrid: res?.revFromAppGrid,
+      dashboardData: res?.dashboardData,
+      rechargedExpenseItems: res?.rechargedExpenseItems,
       ...(res?.error ? { error: res.error } : {}),
     };
   }

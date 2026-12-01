@@ -17,6 +17,15 @@ import { resolveBrokerTokenInProcess } from "./brokerTokenService.js";
 import { dateToSerial, serialToDate, formatGasDate } from "./gasRuntime/sheetValueUtils.js";
 import { compactGrid2D } from "./gasRuntime/masterFormulaEngine.js";
 import {
+  utcDateToSerial,
+  serialToYMD,
+  eomonthSerial,
+  edateSerial,
+  datedifSerial,
+  roundHalfAwayFromZero,
+  parseDateValueString,
+} from "./gasRuntime/clientFormulaEngine.js";
+import {
   parseInvFromAppGrid,
   parseJnlsFromAppGrid,
   parsePLTabGrid,
@@ -27,10 +36,12 @@ import {
   invalidateClientRelationalMasterCache,
   reconcileClientMasterIngestionFromGrids,
 } from "./relationalMasterService.js";
+import { preloadClientRelationalJobsBundle } from "./relationalJobsService.js";
 import {
   saveVirtualTabGrid_,
   getOrLoadVirtualTabGrid_,
 } from "./masterEngineService.js";
+import { isPlaceholderInvoice, parseSheetDate } from "../utils/helpers.js";
 import { computeAndPersistNativeMasterComparisons } from "./nativeMasterComparisonService.js";
 import {
   sanitizeSheetCell_,
@@ -3251,6 +3262,417 @@ function extractDashboardRevenueDataFromMonthlyGrid_(monthlyGrid = [], targetDat
   return extractedBlock;
 }
 
+const RELATIONAL_REV_MONTH_NAMES_SHORT_ = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function revToNumOrZero_(v) {
+  if (typeof v === "number") return Number.isFinite(v) ? v : 0;
+  if (v === null || v === undefined || v === "" || v === false) return 0;
+  if (v === true) return 1;
+  const n = parseFloat(String(v).replace(/[£$€,\s]/g, ""));
+  return Number.isFinite(n) ? n : 0;
+}
+
+function revToSerialOrBlank_(v) {
+  if (v === null || v === undefined || v === "") return "";
+  if (typeof v === "number") return Number.isFinite(v) ? v : "";
+  if (v instanceof Date) return isNaN(v.getTime()) ? "" : dateToSerial(v);
+  const s = String(v).trim();
+  if (!s) return "";
+  if (/^-?\d+(\.\d+)?$/.test(s)) {
+    const n = Number(s);
+    return Number.isFinite(n) ? n : "";
+  }
+  try {
+    return parseDateValueString(s);
+  } catch {
+    return "";
+  }
+}
+
+function revMatchesMonthKeyStr_(dateVal, monthKey) {
+  if (!dateVal || !monthKey) return false;
+  const str = String(dateVal).trim();
+  if (str.startsWith(monthKey)) return true;
+  const m = str.match(/^(\d{4})[-/](\d{1,2})/);
+  if (m && `${m[1]}-${String(m[2]).padStart(2, "0")}` === monthKey) return true;
+  const m2 = str.match(/(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+  if (m2 && `${m2[3]}-${String(m2[2]).padStart(2, "0")}` === monthKey) return true;
+  const d = new Date(str);
+  if (!isNaN(d.getTime())) {
+    if (`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}` === monthKey) return true;
+  }
+  return false;
+}
+
+/**
+ * Computes Confirmed monthly dashboard revenue rows (`[Client, Job, Type, Sales, Income, Costs]`)
+ * and invoiced Confirmed recharged expenses directly from relational job tables (`pulse_jobs`,
+ * `pulse_job_invoices`, `pulse_job_expenses`) + Client `KeyInfo`, with 100% verbatim parity to
+ * `ConfCalcs` + `Monthly` without hydrating full client workbooks or hitting fixed-row `#REF!` spills.
+ */
+export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetDate, options = {}) {
+  if (!ctx?.clientId) throw new Error("Valid client context is required.");
+  const targetYear = targetDate.getFullYear();
+  const targetMonth = targetDate.getMonth();
+  const targetMonthKey = `${targetYear}-${String(targetMonth + 1).padStart(2, "0")}`;
+
+  let jobsBundle = options.jobsBundle || null;
+  let clientKeyInfoGrid = Array.isArray(options.clientKeyInfoGrid) ? options.clientKeyInfoGrid : null;
+
+  const [loadedJobs, loadedKeyInfo] = await Promise.all([
+    jobsBundle
+      ? Promise.resolve(jobsBundle)
+      : preloadClientRelationalJobsBundle(ctx, { includeConfirmed: true, includePipeline: false }),
+    clientKeyInfoGrid
+      ? Promise.resolve(clientKeyInfoGrid)
+      : (async () => {
+        try {
+          const { loadNativeClientTabRecordsBatch } = await import("./nativeClientCalcService.js");
+          const kiMap = await loadNativeClientTabRecordsBatch(ctx, ["KeyInfo"], {
+            source: "db",
+            valuesOnly: true,
+            skipDerivedHydration: true,
+          });
+          if (Array.isArray(kiMap?.KeyInfo?.values_grid)) {
+            return kiMap.KeyInfo.values_grid;
+          }
+        } catch (_) { }
+        const kiRec = await getOrLoadVirtualTabGrid_(ctx, "client", "KeyInfo", null, { valuesOnly: true }).catch(() => null);
+        return Array.isArray(kiRec?.values_grid) ? kiRec.values_grid : [];
+      })(),
+  ]);
+
+  jobsBundle = loadedJobs;
+  clientKeyInfoGrid = loadedKeyInfo || [];
+
+  const confirmedJobs = jobsBundle?.jobsByTab?.Confirmed || [];
+  const invoicesByJobRowSlot = jobsBundle?.relLookup?.invoicesByJobRowSlot || new Map();
+  const expensesByJobRowSlot = jobsBundle?.relLookup?.expensesByJobRowSlot || new Map();
+  const invoicesByJobId = jobsBundle?.invoicesByJobId || new Map();
+  const expensesByJobId = jobsBundle?.expensesByJobId || new Map();
+
+  // Client KeyInfo settings controlling ConfCalcs + Monthly
+  const splitEnabled = String(clientKeyInfoGrid[15]?.[3] ?? "").trim().toLowerCase() === "yes"; // D16
+  const projStartAdj = String(clientKeyInfoGrid[14]?.[5] ?? "").trim(); // F15
+  const projEndAdj = String(clientKeyInfoGrid[15]?.[5] ?? "").trim(); // F16
+  const retStartAdj = String(clientKeyInfoGrid[16]?.[5] ?? "").trim(); // F17
+  const retDurBias = String(clientKeyInfoGrid[17]?.[5] ?? "").trim(); // F18
+
+  const calcRows = [];
+  const lastRetainerByKey = new Map();
+  const rechargedExpenseItems = [];
+  let curRechClient = "";
+  let curRechJob = "";
+
+  for (const job of confirmedJobs) {
+    const rawScalars = job.raw_scalars && typeof job.raw_scalars === "object" ? job.raw_scalars : {};
+    const extraFields = job.extra_fields && typeof job.extra_fields === "object" ? job.extra_fields : {};
+    const jobInvs = invoicesByJobId.get(job.id) || [];
+    const jobExps = expensesByJobId.get(job.id) || [];
+
+    let maxOff = Math.max(0, Number(job.sheet_child_row_count) || 0);
+    for (const inv of jobInvs) {
+      const off = Number(inv.row_offset) || 0;
+      if (off > maxOff) maxOff = off;
+    }
+    for (const exp of jobExps) {
+      const off = Number(exp.row_offset) || 0;
+      if (off > maxOff) maxOff = off;
+    }
+    for (const k of Object.keys(extraFields)) {
+      const m = k.match(/^(\d+):(\d+)$/);
+      if (m) {
+        const off = parseInt(m[1], 10);
+        if (off > maxOff) maxOff = off;
+      }
+    }
+
+    for (let off = 0; off <= maxOff; off++) {
+      const A = off === 0
+        ? (Object.prototype.hasOwnProperty.call(rawScalars, "0") ? rawScalars["0"] : (job.customer_name ?? ""))
+        : (extraFields[`${off}:0`] ?? "");
+      const B = off === 0
+        ? (Object.prototype.hasOwnProperty.call(rawScalars, "1") ? rawScalars["1"] : (job.job_name ?? ""))
+        : (extraFields[`${off}:1`] ?? "");
+      const AE = off === 0
+        ? (Object.prototype.hasOwnProperty.call(rawScalars, "30") ? rawScalars["30"] : (job.uneven_split ?? ""))
+        : (extraFields[`${off}:30`] ?? "");
+      const AG = off === 0
+        ? revToNumOrZero_(Object.prototype.hasOwnProperty.call(rawScalars, "32") ? rawScalars["32"] : job.revenue)
+        : revToNumOrZero_(extraFields[`${off}:32`]);
+      const AH = off === 0
+        ? revToNumOrZero_(Object.prototype.hasOwnProperty.call(rawScalars, "33") ? rawScalars["33"] : job.direct_costs)
+        : revToNumOrZero_(extraFields[`${off}:33`]);
+      const AJ = String(
+        off === 0
+          ? (Object.prototype.hasOwnProperty.call(rawScalars, "35") ? rawScalars["35"] : (job.job_type ?? ""))
+          : (extraFields[`${off}:35`] ?? "")
+      ).trim();
+      const AL = revToSerialOrBlank_(
+        off === 0
+          ? (Object.prototype.hasOwnProperty.call(rawScalars, "37") ? rawScalars["37"] : job.start_date)
+          : extraFields[`${off}:37`]
+      );
+      const AM = revToSerialOrBlank_(
+        off === 0
+          ? (Object.prototype.hasOwnProperty.call(rawScalars, "38") ? rawScalars["38"] : job.end_date)
+          : extraFields[`${off}:38`]
+      );
+
+      const inv0 = invoicesByJobRowSlot.get(`${job.id}:${off}:0`);
+      const AP = revToNumOrZero_(inv0 ? (inv0.raw_cells?.[0] ?? inv0.amount) : 0);
+      const AU = revToNumOrZero_(inv0 ? (inv0.raw_cells?.[5] ?? inv0.of_which_recharged) : 0);
+
+      const exp0 = expensesByJobRowSlot.get(`${job.id}:${off}:0`);
+      const exp1 = expensesByJobRowSlot.get(`${job.id}:${off}:1`);
+      const exp2 = expensesByJobRowSlot.get(`${job.id}:${off}:2`);
+      const BY = revToNumOrZero_(exp0 ? (exp0.raw_cells?.[0] ?? exp0.amount) : 0);
+      const CF = revToNumOrZero_(exp1 ? (exp1.raw_cells?.[0] ?? exp1.amount) : 0);
+      const CM = revToNumOrZero_(exp2 ? (exp2.raw_cells?.[0] ?? exp2.amount) : 0);
+
+      // Recharged expenses extraction (verbatim eomTools Step 2b)
+      const cStr = String(A ?? "").trim();
+      const jStr = String(B ?? "").trim();
+      if (cStr) curRechClient = cStr;
+      if (jStr) curRechJob = jStr;
+      else if (cStr && !jStr) curRechJob = "";
+
+      if (curRechClient) {
+        for (let sIdx = 0; sIdx < 3; sIdx++) {
+          const invSlot = invoicesByJobRowSlot.get(`${job.id}:${off}:${sIdx}`);
+          if (!invSlot) continue;
+          const rechAmt = revToNumOrZero_(invSlot.raw_cells?.[5] ?? invSlot.of_which_recharged);
+          if (rechAmt <= 0) continue;
+          const refStr = String(invSlot.raw_cells?.[1] ?? invSlot.invoice_ref ?? "").trim();
+          const rawStatus = invSlot.raw_cells?.[4] ?? invSlot.status ?? "";
+          const stLower = String(rawStatus || "").trim().toLowerCase();
+          if (!refStr || invSlot.is_placeholder || isPlaceholderInvoice(refStr, rawStatus)) continue;
+          if (stLower.includes("draft") || stLower.includes("unsent") || stLower.includes("placeholder")) continue;
+
+          const sentVal = invSlot.raw_cells?.[2] ?? invSlot.send_date;
+          let dateMatches = false;
+          if (typeof sentVal === "number" && sentVal > 30000 && sentVal < 60000) {
+            const d = new Date(Math.round((sentVal - 25569) * 86400 * 1000));
+            dateMatches = d.getUTCFullYear() === targetYear && d.getUTCMonth() === targetMonth;
+          } else if (sentVal) {
+            const parsedD = parseSheetDate(sentVal);
+            if (parsedD && parsedD.getFullYear() === targetYear && parsedD.getMonth() === targetMonth) {
+              dateMatches = true;
+            } else if (revMatchesMonthKeyStr_(sentVal, targetMonthKey)) {
+              dateMatches = true;
+            }
+          }
+          if (!dateMatches) continue;
+
+          rechargedExpenseItems.push({
+            id: `pulse-rech-${job.sheet_row_num}-${off}-${sIdx}`,
+            clientName: curRechClient,
+            jobName: curRechJob ? `${curRechJob} (recharged expenses)` : "Recharged expenses",
+            type: "Recharged expenses",
+            amount: Math.round(rechAmt * 100) / 100,
+          });
+        }
+      }
+
+      const key = `${String(A ?? "").toLowerCase()}\0${String(B ?? "").toLowerCase()}`;
+      let EQ = "";
+      let ER = "";
+      let ES = 0;
+      let ET = 0;
+      let EU = 0;
+      let EW = 0;
+      let IT = false;
+
+      if (AJ === "") {
+        const entry = lastRetainerByKey.get(key);
+        const netAp = AP - AU;
+        if (netAp > 0 && entry && typeof entry.pStart === "number" && entry.pStart > 0) {
+          const prevAp = entry.prevApSum - entry.prevAuSum;
+          const prevM = entry.pRev > 0 ? roundHalfAwayFromZero(prevAp / entry.pRev, 0) : 0;
+          EQ = edateSerial(entry.pStart, prevM);
+        }
+        if (netAp > 0 && EQ !== "") {
+          ES = entry && entry.pRev > 0 ? Math.max(1, roundHalfAwayFromZero(netAp / entry.pRev, 0)) : 1;
+        }
+        if (EQ !== "" && ES > 0) {
+          ER = eomonthSerial(edateSerial(EQ, ES - 1), 0);
+        }
+        if (netAp > 0 && EQ !== "") {
+          ET = netAp / Math.max(1, ES);
+        }
+        if (EQ !== "") {
+          EU = ET - ((BY + CF + CM) / Math.max(1, ES));
+        }
+        EW = ET - EU;
+
+        if (entry) {
+          entry.prevApSum += AP;
+          entry.prevAuSum += AU;
+        }
+      } else {
+        const ajLower = AJ.toLowerCase();
+        const isProject = ajLower === "project";
+        const isRetainer = ajLower === "retainer";
+        const EO = AG;
+        const EP = AG - AH;
+
+        if (typeof AL === "number") {
+          const currMStart = eomonthSerial(AL, -1) + 1;
+          const nextMStart = eomonthSerial(AL, 0) + 1;
+          const dayVal = serialToYMD(AL)[2];
+          const daysLeft = nextMStart - AL;
+          const lastDayCurrMonth = serialToYMD(nextMStart - 1)[2];
+
+          if (isProject) {
+            if (projStartAdj === "5-day adjust") EQ = dayVal > (lastDayCurrMonth - 5) ? nextMStart : currMStart;
+            else if (projStartAdj === "10-day adjust") EQ = dayVal > (lastDayCurrMonth - 10) ? nextMStart : currMStart;
+            else if (projStartAdj === "15-day adjust") EQ = dayVal > (lastDayCurrMonth - 15) ? nextMStart : currMStart;
+            else EQ = currMStart;
+          } else {
+            if (retStartAdj === "10-day min") EQ = daysLeft >= 10 ? currMStart : nextMStart;
+            else if (retStartAdj === "15-day min") EQ = daysLeft >= 15 ? currMStart : nextMStart;
+            else if (retStartAdj === "20-day min") EQ = daysLeft >= 20 ? currMStart : nextMStart;
+            else EQ = currMStart;
+          }
+        }
+
+        if (isProject) {
+          if (typeof AM === "number" && EQ !== "") {
+            const mEnd = eomonthSerial(AM, 0);
+            const prevMEnd = eomonthSerial(AM, -1);
+            const dayVal = serialToYMD(AM)[2];
+            let calcEnd = mEnd;
+            if (projEndAdj === "5-day adjust") calcEnd = dayVal <= 5 ? prevMEnd : mEnd;
+            else if (projEndAdj === "10-day adjust") calcEnd = dayVal <= 10 ? prevMEnd : mEnd;
+            else if (projEndAdj === "15-day adjust") calcEnd = dayVal <= 15 ? prevMEnd : mEnd;
+            ER = calcEnd < EQ ? eomonthSerial(EQ, 0) : calcEnd;
+          } else if (typeof AM === "number") {
+            // If EQ is "", ER would evaluate calcEnd < "" (true in Sheets), producing EOMONTH(EQ,0) -> #VALUE!; safe blank fallback
+            ER = "";
+          }
+          if (EQ !== "" && ER !== "") {
+            const s = EQ;
+            const e = ER < s ? edateSerial(s, 1) : ER;
+            const m = datedifSerial(s, e, "m");
+            const d = datedifSerial(s, e, "md");
+            ES = Math.max(1, roundHalfAwayFromZero(m + d / 30.4167, 0));
+          }
+        } else {
+          if (EQ !== "" && typeof AM === "number" && typeof AL === "number") {
+            const s = AL;
+            const e = AM < s ? edateSerial(s, 1) : AM;
+            const m = datedifSerial(s, e, "m");
+            const d = datedifSerial(s, e, "md");
+            let calcVal = m;
+            if (retDurBias === "Raw date rounding") calcVal = roundHalfAwayFromZero(m + d / 30.4167, 0);
+            else if (retDurBias === "Any day down bias") calcVal = m;
+            else if (retDurBias === "25-day down bias") calcVal = m + (d > 25 ? 1 : 0);
+            else if (retDurBias === "20-day down bias") calcVal = m + (d > 20 ? 1 : 0);
+            else if (retDurBias === "10-day up bias") calcVal = m + (d >= 10 ? 1 : 0);
+            else if (retDurBias === "5-day up bias") calcVal = m + (d >= 5 ? 1 : 0);
+            else if (retDurBias === "Any day up bias") calcVal = m + (d > 0 ? 1 : 0);
+            ES = Math.max(1, calcVal);
+          }
+          if (typeof AM === "number" && EQ !== "" && ES > 0) {
+            const calcEnd = eomonthSerial(edateSerial(eomonthSerial(EQ, -1) + 1, ES - 1), 0);
+            ER = calcEnd < EQ ? eomonthSerial(EQ, 0) : calcEnd;
+          }
+          if (isRetainer) {
+            lastRetainerByKey.set(key, {
+              pStart: EQ,
+              pRev: AG,
+              prevApSum: 0,
+              prevAuSum: 0,
+            });
+          }
+        }
+
+        ET = isProject ? (ES > 0 ? EO / ES : 0) : EO;
+        EU = isProject ? (ES > 0 ? EP / ES : 0) : EP;
+        EW = ET - EU;
+        IT = /^\[split\]/i.test(String(AE ?? "").trim());
+      }
+
+      calcRows.push({
+        A,
+        B,
+        AE,
+        AG,
+        AH,
+        AJ,
+        AP,
+        EQ,
+        ER,
+        ET,
+        EU,
+        EW,
+        IT,
+        rowKey: `${String(A ?? "").toLowerCase()}|${String(B ?? "").toLowerCase()}`,
+      });
+    }
+  }
+
+  // Monthly!C LET filter for target month
+  const mStart = utcDateToSerial(targetYear, targetMonth + 1, 1);
+  const mEnd = eomonthSerial(mStart, 0);
+  const mStrLower = `${RELATIONAL_REV_MONTH_NAMES_SHORT_[targetMonth].toLowerCase()}-${String(targetYear).slice(-2)}`;
+  const splitMatchRe = new RegExp(`${mStrLower}\\s*:\\s*(\\-?[0-9\\.]+)`);
+
+  const childKeys = new Set();
+  for (const r of calcRows) {
+    const isChild =
+      r.AJ === "" &&
+      r.AP > 0 &&
+      r.EQ !== "" &&
+      typeof r.EQ === "number" &&
+      r.EQ <= mEnd &&
+      (r.ER === "" || (typeof r.ER === "number" && r.ER >= mStart));
+    if (isChild) {
+      childKeys.add(r.rowKey);
+    }
+  }
+
+  const dashboardData = [];
+  for (const r of calcRows) {
+    const ajLower = r.AJ.toLowerCase();
+    const dateInMonth =
+      typeof r.EQ === "number" &&
+      r.EQ <= mEnd &&
+      (r.ER === "" || (typeof r.ER === "number" && r.ER >= mStart));
+    if (!dateInMonth) continue;
+
+    const childMask = r.AJ === "" && r.AP > 0 && r.EQ !== "";
+    const parentMask = ajLower === "retainer" && !childKeys.has(r.rowKey);
+    const projMask = r.AJ !== "" && ajLower !== "retainer";
+
+    if (!childMask && !parentMask && !projMask) continue;
+
+    const cType = r.AJ === "" ? "Retainer" : r.AJ;
+    const isSplit = cType.toLowerCase() !== "retainer" && r.IT === true && splitEnabled;
+
+    let finalRev = r.ET;
+    let finalInc = r.EU;
+    let finalCost = r.EW;
+
+    if (isSplit) {
+      const m = String(r.AE ?? "").toLowerCase().match(splitMatchRe);
+      const splitRevVal = m ? (parseFloat(m[1]) || 0) : 0;
+      const splitCostVal = r.AG !== 0 ? r.AH * (splitRevVal / r.AG) : 0;
+      const splitIncVal = splitRevVal - splitCostVal;
+      finalRev = splitRevVal;
+      finalInc = splitIncVal;
+      finalCost = splitCostVal;
+    }
+
+    const rowSlice = [r.A ?? "", r.B ?? "", cType, finalRev, finalInc, finalCost];
+    if (rowSlice.some((cell) => String(cell).trim() !== "")) {
+      dashboardData.push(rowSlice);
+    }
+  }
+
+  return { dashboardData, rechargedExpenseItems };
+}
+
 async function fetchXeroRevenueByDateDirect_({
   accessToken,
   xeroTenantId,
@@ -3593,38 +4015,30 @@ export async function runNativeRevenueComparisonDirect(ctx, options = {}) {
   targetDate = new Date(targetDate.getFullYear(), targetDate.getMonth(), 1);
   const endOfMonth = new Date(targetDate.getFullYear(), targetDate.getMonth() + 1, 0);
 
-  let monthlyGrid = Array.isArray(monthlyGridOverride) ? monthlyGridOverride : null;
-  if (!Array.isArray(monthlyGrid)) {
-    if (ctx?.clientComputeMode === "native") {
-      try {
-        const { loadNativeClientTabRecordsBatch } = await import("./nativeClientCalcService.js");
-        const loaded = await loadNativeClientTabRecordsBatch(ctx, ["Monthly"], { source: "db", valuesOnly: true });
-        if (Array.isArray(loaded?.Monthly?.values_grid)) {
-          monthlyGrid = loaded.Monthly.values_grid;
-        }
-      } catch (_) { }
+  let dashboardData = null;
+  let rechargedExpenseItems = [];
+  if (Array.isArray(monthlyGridOverride)) {
+    dashboardData = extractDashboardRevenueDataFromMonthlyGrid_(monthlyGridOverride, targetDate);
+  } else if (ctx?.clientId && ctx?.clientMode === "supabase") {
+    const relRev = await extractDashboardRevenueDataFromRelationalJobs(ctx, targetDate);
+    dashboardData = relRev.dashboardData;
+    rechargedExpenseItems = relRev.rechargedExpenseItems;
+  } else {
+    let monthlyGrid = null;
+    if (sheets && ctx?.clientSheetId) {
+      const mResp = await sheets.spreadsheets.values.get({
+        spreadsheetId: ctx.clientSheetId,
+        range: "Monthly!A1:H3000",
+        valueRenderOption: "UNFORMATTED_VALUE",
+        _bypassSupabaseVirtualSheet: ctx.clientMode !== "supabase",
+      });
+      monthlyGrid = mResp?.data?.values || [];
     }
     if (!Array.isArray(monthlyGrid)) {
-      if (ctx?.clientMode === "supabase") {
-        const mRec = await getOrLoadVirtualTabGrid_(ctx, "client", "Monthly", sheets, { valuesOnly: true }).catch(() => null);
-        monthlyGrid = Array.isArray(mRec?.values_grid) ? mRec.values_grid : null;
-      }
-      if (!Array.isArray(monthlyGrid) && sheets && ctx?.clientSheetId) {
-        const mResp = await sheets.spreadsheets.values.get({
-          spreadsheetId: ctx.clientSheetId,
-          range: "Monthly!A1:H3000",
-          valueRenderOption: "UNFORMATTED_VALUE",
-          _bypassSupabaseVirtualSheet: ctx.clientMode !== "supabase",
-        });
-        monthlyGrid = mResp?.data?.values || [];
-      }
+      throw new Error("Sheet 'Monthly' not found on Client Sheet.");
     }
+    dashboardData = extractDashboardRevenueDataFromMonthlyGrid_(monthlyGrid, targetDate);
   }
-  if (!Array.isArray(monthlyGrid)) {
-    throw new Error("Sheet 'Monthly' not found on Client Sheet.");
-  }
-
-  const dashboardData = extractDashboardRevenueDataFromMonthlyGrid_(monthlyGrid, targetDate);
 
   const rawToolName = readKeyInfoCellRaw(keyInfoGrid, "Q4"); // Q4
   const tool = normalizeAccountingToolName_(rawToolName);
@@ -3704,6 +4118,8 @@ export async function runNativeRevenueComparisonDirect(ctx, options = {}) {
     variance,
     revFromAppGrid,
     revCompGrid: nextRevCompGrid,
+    dashboardData,
+    rechargedExpenseItems,
     appRowsCount: appData.length,
   };
 }

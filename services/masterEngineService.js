@@ -3415,6 +3415,14 @@ function doesClientRangeNeedFormulaFlush_(parsed, clientName = "") {
   }
 
   if (parsed.tabName === "Performance") {
+    const isHeaderRowOnly =
+      parsed.startRow0 === 0 &&
+      parsed.endRow0 !== null &&
+      parsed.endRow0 !== undefined &&
+      parsed.endRow0 === 0;
+    if (isHeaderRowOnly && (!sourceTabs || !sourceTabs.has("KeyInfo"))) {
+      return false;
+    }
     if (sourceTabs && sourceTabs.size === 1 && sourceTabs.has("Performance")) {
       return false;
     }
@@ -4072,11 +4080,17 @@ async function runSingleImmediateClientTabsPass_(
     }
   }
 
-  // If Performance is updated directly (e.g. Corp Tax rate), include values-only KeyInfo/Calcs/NBtoFind/Outgoings
-  // so Performance formulas evaluate immediately in <200ms instead of blocking on all 18 tabs.
+  const autoDerivedDashboard =
+    allImmediateTabs.includes("Performance") && !allImmediateTabs.includes("Dashboard");
+  const immediateEvalTabs = autoDerivedDashboard
+    ? [...allImmediateTabs, "Dashboard"]
+    : allImmediateTabs;
+
+  // If Performance is updated directly (e.g. Month Actual/Forecast or Corp Tax rate), include values-only
+  // KeyInfo/Calcs/NBtoFind/Outgoings/ErrorCheck so Performance & Dashboard evaluate immediately in Step 1.
   if (allImmediateTabs.includes("Performance")) {
-    const perfDeps = ["KeyInfo", "Calcs", "NBtoFind", "Outgoings"].filter(
-      (depTab) => !allImmediateTabs.includes(depTab) && !localGrids[depTab]
+    const perfDeps = ["KeyInfo", "Calcs", "NBtoFind", "Outgoings", "ErrorCheck"].filter(
+      (depTab) => !immediateEvalTabs.includes(depTab) && !localGrids[depTab]
     );
     if (perfDeps.length > 0) {
       await Promise.all(
@@ -4135,7 +4149,7 @@ async function runSingleImmediateClientTabsPass_(
     }
   }
 
-  for (const tabName of allImmediateTabs) {
+  for (const tabName of immediateEvalTabs) {
     const cacheKey = `${clientKey}::client::${tabName}`;
     const entry = _gridMemoryCache.get(cacheKey);
     let rec =
@@ -4163,7 +4177,7 @@ async function runSingleImmediateClientTabsPass_(
   // Wipe self-contained formula cells on each target tab so recalculateClientGrids computes fresh values
   const preservedFormulaValues = new Map();
   const refsMissingPreserved = new Map();
-  for (const tabName of allImmediateTabs) {
+  for (const tabName of immediateEvalTabs) {
     const entry = localGrids[tabName];
     if (!entry) continue;
     const { values: vGrid, formulas: fGrid } = entry;
@@ -4217,8 +4231,8 @@ async function runSingleImmediateClientTabsPass_(
     : null;
 
   recalculateClientGrids(localGrids, {
-    changedTabs: allImmediateTabs,
-    onlyTabs: new Set(allImmediateTabs),
+    changedTabs: immediateEvalTabs,
+    onlyTabs: new Set(immediateEvalTabs),
     reconGrids,
     preservedFormulaValues,
   });
@@ -4342,6 +4356,24 @@ async function runSingleImmediateClientTabsPass_(
         }
       )
     ),
+    ...(autoDerivedDashboard && localGrids.Dashboard
+      ? [
+          saveVirtualTabGrid_(
+            ctx,
+            "client",
+            "Dashboard",
+            localGrids.Dashboard.values,
+            localGrids.Dashboard.formulas,
+            records.Dashboard?.notes_grid || {},
+            {
+              valuesOnly: true,
+              ...(isPhase7dRelational ? { memoryOnly: true } : {}),
+              markPersistedImmediate: false,
+              markPersistedToDbImmediate: true,
+            }
+          ),
+        ]
+      : []),
   ]);
 
   if (metaTouchTabsImmediate.length > 0 && ctx.clientId) {
@@ -4357,7 +4389,7 @@ async function runSingleImmediateClientTabsPass_(
     }
   }
 
-  await syncPhase5FinancialsIfEnabled_(ctx, allImmediateTabs, localGrids);
+  await syncPhase5FinancialsIfEnabled_(ctx, immediateEvalTabs, localGrids);
 
   let activeSourceSet = _activeRecomputeSourceTabsByClient.get(clientKey);
   if (!activeSourceSet) {

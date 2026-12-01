@@ -68,7 +68,7 @@ import {
   handleEomGetPlCompData, handleEomPullFreshPl, handleEomPushOutgoings,
   handleEomGetDefaultTasks, handleEomSaveDefaultTask, handleEomDeleteDefaultTask,
   handleEomReorderDefaultTasks, handleEomSeedDefaultTasksFromTemplates, handleEomApplyDefaultTasks,
-  handleEomGetReportingData, handleEomSaveReportingConfig, handleEomRunReportingAction,
+  handleEomGetReportingData, handleEomGetReportingAllowlists, handleEomSaveReportingConfig, handleEomRunReportingAction,
   handleEomTestReportingWebApp, handleEomSaveChartRef, handleEomDeleteChartRef,
   handleEomGetOverheadExpenses, handleEomPreviewOverheadExpenses,
   handleEomAddZeroBudgetCategory, handleEomConfirmOverheadExpenses,
@@ -429,6 +429,7 @@ export default async function handler(req, res) {
       "get_cash_inbox",
       "get_cash_adjustments",
       "eom_get_reporting_data",
+      "get_reporting_allowlists",
       "eom_get_revenue_check"
     ]);
 

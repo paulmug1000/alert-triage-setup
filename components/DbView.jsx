@@ -164,6 +164,8 @@ export default function DbView({
   const [phase7dParityReport, setPhase7dParityReport] = useState(null);
   const [phase7dCompactResult, setPhase7dCompactResult] = useState(null);
   const [phase7eParityReport, setPhase7eParityReport] = useState(null);
+  const [phase8aBackfillResult, setPhase8aBackfillResult] = useState(null);
+  const [phase8aParityReport, setPhase8aParityReport] = useState(null);
   const [phase7PruneResult, setPhase7PruneResult] = useState(null);
   const [copied0012Sql, setCopied0012Sql] = useState(false);
   const [copied0013Sql, setCopied0013Sql] = useState(false);
@@ -179,6 +181,7 @@ export default function DbView({
   const [copied0025Sql, setCopied0025Sql] = useState(false);
   const [copied0026Sql, setCopied0026Sql] = useState(false);
   const [copied0027Sql, setCopied0027Sql] = useState(false);
+  const [copied0028Sql, setCopied0028Sql] = useState(false);
 
   // Live operation progress & feedback state
   const [activeOp, setActiveOp] = useState(null); // { key, label, startedAt }
@@ -2114,6 +2117,77 @@ export default function DbView({
         return {
           type: (r.mismatchClientsCount || 0) > 0 || (r.errorClientsCount || 0) > 0 ? "info" : "success",
           text: `Phase 7E parity verified across ${r.clientsChecked || 0} client(s): ${r.matchedClientsCount || 0} matched, ${r.mismatchClientsCount || 0} mismatch(es).`,
+        };
+      }
+    );
+  };
+
+  const handleBackfillPhase8Foundation = (allClients = true, dryRun = true) => {
+    if (
+      !dryRun &&
+      typeof window !== "undefined" &&
+      !window.confirm(
+        allClients
+          ? "Backfill Phase 8A Bridge layout map, typed retainer periods, semantic field formulas, and YYYY-MM operating input maps across all clients?"
+          : `Backfill Phase 8A pure relational foundation for ${activeClientName}?`
+      )
+    ) {
+      return;
+    }
+    runTrackedOperation(
+      dryRun ? "backfill_phase8_dry" : "backfill_phase8_apply",
+      dryRun
+        ? "Previewing Phase 8A foundation backfill..."
+        : `Applying Phase 8A foundation backfill${allClients ? " across all clients" : ` for ${activeClientName}`}...`,
+      async () => {
+        const res = await fetch("/api/pma/master-engine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "backfill_phase8_foundation",
+            allClients,
+            clientName: activeClientName,
+            dryRun,
+            automationCommanderSheetId,
+          }),
+        });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Phase 8A backfill failed.");
+        const r = data.result || {};
+        setPhase8aBackfillResult(r);
+        if (data.status) setStage2Data(data.status);
+        return {
+          type: (r.errorCount || 0) > 0 ? "info" : "success",
+          text: `Phase 8A backfill (${r.dryRun ? "dry run" : "applied"}): ${r.totals?.layoutMapRows || 0} layout rows, ${r.totals?.retainerPeriodRows || 0} retainer periods across ${r.succeededCount || 0}/${r.clientsProcessed || 0} client(s).`,
+        };
+      }
+    );
+  };
+
+  const handleVerifyPhase8aParity = (allClients = true) => {
+    runTrackedOperation(
+      "verify_phase8a_parity",
+      allClients
+        ? "Verifying Phase 8A foundation and Bridge layout parity across all clients..."
+        : `Verifying Phase 8A foundation parity for ${activeClientName}...`,
+      async () => {
+        const res = await fetch("/api/pma/master-engine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "verify_phase8a_parity",
+            allClients,
+            clientName: activeClientName,
+            automationCommanderSheetId,
+          }),
+        });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Phase 8A parity check failed.");
+        const r = data.parityReport || {};
+        setPhase8aParityReport(r);
+        return {
+          type: (r.mismatchClientsCount || 0) > 0 || (r.errorClientsCount || 0) > 0 || (r.suitesFailed || 0) > 0 ? "info" : "success",
+          text: `Phase 8A parity verified: ${r.matchedClientsCount || 0}/${r.clientsChecked || 0} client(s) matched${r.suitesTotal ? `, ${r.suitesPassed || 0}/${r.suitesTotal} suites passed` : ""}.`,
         };
       }
     );
@@ -8403,6 +8477,144 @@ export default function DbView({
               {phase7eParityReport && (
                 <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #e2e8f0", marginTop: "8px", fontSize: "12px" }}>
                   <strong>{`Phase 7E parity — ${phase7eParityReport.matchedClientsCount || 0} of ${phase7eParityReport.clientsChecked || 0} matched (${phase7eParityReport.mismatchClientsCount || 0} mismatch)`}</strong>
+                </div>
+              )}
+            </div>
+
+            {/* Phase 8A: Pure relational foundation and Bridge layout map */}
+            <div style={{ borderTop: "1px solid #e2e8f0", marginTop: "12px", paddingTop: "12px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "8px" }}>
+                <div>
+                  <strong style={{ fontSize: "12.5px", color: "#0f172a" }}>
+                    Phase 8A: Pure relational foundation and Bridge layout map
+                  </strong>
+                  <p style={{ margin: "2px 0 0", fontSize: "12px", color: "#64748b" }}>
+                    Separates unlimited domain entities, typed fixed-retainer periods, arithmetic formulas, and YYYY-MM operating inputs from two-way Google Sheet row/slot coordinates and quiet-window auto-repack metadata.
+                  </p>
+                </div>
+                <span
+                  style={{
+                    padding: "2px 8px",
+                    borderRadius: "999px",
+                    fontSize: "11px",
+                    fontWeight: 600,
+                    background: stage2Data?.phase8Foundation?.schemaReady ? "#dcfce7" : "#fef3c7",
+                    color: stage2Data?.phase8Foundation?.schemaReady ? "#166534" : "#92400e",
+                    border: `1px solid ${stage2Data?.phase8Foundation?.schemaReady ? "#86efac" : "#fcd34d"}`,
+                  }}
+                >
+                  {stage2Data?.phase8Foundation?.schemaReady
+                    ? `${stage2Data.phase8Foundation.bridgeLayoutRowsCount || 0} layout rows · ${stage2Data.phase8Foundation.retainerPeriodsCount || 0} retainer periods`
+                    : "Migration 0028 pending"}
+                </span>
+              </div>
+
+              {stage2Data?.phase8Foundation && !stage2Data.phase8Foundation.schemaReady && (
+                <div
+                  style={{
+                    padding: "8px 10px",
+                    borderRadius: "6px",
+                    background: "#fffbeb",
+                    border: "1px solid #fde68a",
+                    marginBottom: "10px",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "10px",
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <span style={{ fontSize: "12px", color: "#92400e" }}>
+                    Run migration 0028 in the Supabase SQL editor to create the Bridge layout map, typed retainer periods, and Phase 8 semantic columns.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (typeof navigator !== "undefined" && navigator.clipboard) {
+                        navigator.clipboard.writeText(stage2Data.phase8Foundation.migrationSql || "");
+                        setCopied0028Sql(true);
+                        setTimeout(() => setCopied0028Sql(false), 3000);
+                      }
+                    }}
+                    style={{ ...actionBtnBase, background: "#ffffff", borderColor: "#f59e0b", color: "#92400e" }}
+                  >
+                    {copied0028Sql ? "Copied 0028 SQL" : "Copy 0028 SQL"}
+                  </button>
+                </div>
+              )}
+
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                <button
+                  type="button"
+                  disabled={!s2Ready || isBusy}
+                  onClick={() => handleBackfillPhase8Foundation(true, true)}
+                  style={{
+                    ...actionBtnBase,
+                    background: "#ffffff",
+                    borderColor: "#cbd5e1",
+                    color: "#1e293b",
+                    cursor: !s2Ready ? "not-allowed" : isBusy ? "wait" : "pointer",
+                  }}
+                >
+                  <span>Preview backfill (dry run)</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!s2Ready || isBusy || !stage2Data?.phase8Foundation?.schemaReady}
+                  onClick={() => handleBackfillPhase8Foundation(true, false)}
+                  style={{
+                    ...actionBtnBase,
+                    background: "#2563eb",
+                    borderColor: "#2563eb",
+                    color: "#ffffff",
+                    cursor: !s2Ready || !stage2Data?.phase8Foundation?.schemaReady ? "not-allowed" : isBusy ? "wait" : "pointer",
+                    opacity: !s2Ready || !stage2Data?.phase8Foundation?.schemaReady ? 0.55 : 1,
+                  }}
+                >
+                  <span>Apply Phase 8A backfill</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!s2Ready || isBusy}
+                  onClick={() => handleVerifyPhase8aParity(true)}
+                  style={{
+                    ...actionBtnBase,
+                    background: "#ffffff",
+                    borderColor: "#cbd5e1",
+                    color: "#1e293b",
+                    cursor: !s2Ready ? "not-allowed" : isBusy ? "wait" : "pointer",
+                  }}
+                >
+                  <span>Verify Phase 8A parity (all clients)</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!s2Ready || isBusy}
+                  onClick={() => handleVerifyPhase8aParity(false)}
+                  style={{
+                    ...actionBtnBase,
+                    background: "#ffffff",
+                    borderColor: "#cbd5e1",
+                    color: "#1e293b",
+                    cursor: !s2Ready ? "not-allowed" : isBusy ? "wait" : "pointer",
+                  }}
+                >
+                  <span>{`Verify 8A (${activeClientName})`}</span>
+                </button>
+              </div>
+
+              {phase8aBackfillResult && (
+                <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #e2e8f0", marginTop: "8px", fontSize: "12px" }}>
+                  <span>{`Phase 8A backfill (${phase8aBackfillResult.dryRun ? "dry run" : "applied"}): ${phase8aBackfillResult.totals?.layoutMapRows || 0} Bridge layout rows, ${phase8aBackfillResult.totals?.retainerPeriodRows || 0} retainer periods across ${phase8aBackfillResult.succeededCount || 0}/${phase8aBackfillResult.clientsProcessed || 0} client(s).`}</span>
+                </div>
+              )}
+
+              {phase8aParityReport && (
+                <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #e2e8f0", marginTop: "6px", fontSize: "12px" }}>
+                  <strong>{`Phase 8A parity — ${phase8aParityReport.matchedClientsCount || 0} of ${phase8aParityReport.clientsChecked || 0} matched (${phase8aParityReport.mismatchClientsCount || 0} mismatch)${phase8aParityReport.suitesTotal ? ` · ${phase8aParityReport.suitesPassed || 0}/${phase8aParityReport.suitesTotal} suites` : ""}`}</strong>
                 </div>
               )}
             </div>

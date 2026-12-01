@@ -1,6 +1,6 @@
 import zlib from "node:zlib";
 import { createClient } from "@supabase/supabase-js";
-import { getSheetsClient } from "../services/sheetsClient.js";
+import { getPrimaryRawGoogleClients, withRetry } from "../services/sheetsClient.js";
 import {
   resolveSupabaseSheetContext,
   invalidateMasterEngineCache,
@@ -13,7 +13,6 @@ import {
 import { saveNativeClientTabBlueprint } from "../services/nativeClientCalcService.js";
 import {
   setClientSheetBridgeMode,
-  seedSheetBridgeBaselineFromSheetSeed,
   clearPendingStructuralOpsById_,
   loadPendingStructuralOps_,
 } from "../services/clientSheetBridgeService.js";
@@ -417,15 +416,16 @@ function buildBtbHealedConfirmed(snapGrid) {
     auditLogs.push(`Updated DC Thomson Al Robson (Row ${r37}): Exp Slot 1 rec date -> 5-Dec-26 (46361).`);
   }
 
-  // 2) R97: Transform UK | Continuing dialogue with Domains team -> CB (col 79) 159 -> 188
-  const r97 = findJobRow1(
+  // 2) R97: Transform UK | Continuing dialogue with Domains team child row (parent is R96) -> CB (col 79) 159 -> 188
+  const r96Parent = findJobRow1(
     outVals,
     "Transform UK",
     'Continuing dialogue with Domains team ("Additional Prophet reports and debriefs as part of DD team coaching work")'
   );
-  if (r97 > 0) {
-    setCell(outVals, outForms, r97, 79, 188);
-    auditLogs.push(`Updated Transform UK Continuing dialogue (Row ${r97}): Exp Slot 1 overdue days -> 188.`);
+  if (r96Parent > 0) {
+    const r97Child = r96Parent + 1;
+    setCell(outVals, outForms, r97Child, 79, 188);
+    auditLogs.push(`Updated Transform UK Continuing dialogue child (Row ${r97Child}): Exp Slot 1 overdue days -> 188.`);
   }
 
   // 3) R102: Transform UK | Domains team way forward -> AZ (col 51) 37 -> 66 (#0093)
@@ -571,7 +571,7 @@ async function applyHealedToClient({
   // Build USER_ENTERED matrix (preserve formulas on formula cells + canonical row-check formulas on AO/BW/DC)
   const liveTemplateRes = await sheets.spreadsheets.values.get({
     spreadsheetId: sid,
-    range: `Confirmed!A1:${colIdxToLetter(Math.max(107, (healed.valuesGrid[0]?.length || 98) - 1))}${Math.max(maxRow1, currentMaxRows)}`,
+    range: `Confirmed!A1:${colIdxToLetter(Math.max(107, (healed.valuesGrid[0]?.length || 98) - 1))}${maxRow1}`,
     valueRenderOption: "FORMULA",
   });
   const liveTemplateForms = liveTemplateRes.data.values || [];
@@ -616,23 +616,30 @@ async function applyHealedToClient({
     writeMatrix.push(rowOut);
   }
 
-  // Clear stale rows beyond maxRow1 up to currentMaxRows
+  // Clear stale rows beyond maxRow1 up to populated+500 (never 5000+ blank rows if not needed, or bounded)
   if (currentMaxRows > maxRow1) {
-    await sheets.spreadsheets.values.clear({
-      spreadsheetId: sid,
-      range: `Confirmed!A${maxRow1 + 1}:${colIdxToLetter(colCount - 1)}${currentMaxRows}`,
-    });
+    const clearEndRow = Math.min(currentMaxRows, Math.max(maxRow1 + 500, 600));
+    await withRetry(() =>
+      sheets.spreadsheets.values.clear({
+        spreadsheetId: sid,
+        range: `Confirmed!A${maxRow1 + 1}:${colIdxToLetter(colCount - 1)}${clearEndRow}`,
+      })
+    );
   }
 
-  console.log(`[APPLY] 3. Writing ${writeMatrix.length} rows x 98 cols to Confirmed!A1...`);
-  await sheets.spreadsheets.values.update({
-    spreadsheetId: sid,
-    range: `Confirmed!A1`,
-    valueInputOption: "USER_ENTERED",
-    requestBody: { values: writeMatrix },
-  });
+  console.log(`[APPLY] 3. Writing ${writeMatrix.length} rows x ${colCount} cols to Confirmed!A1...`);
+  await withRetry(() =>
+    sheets.spreadsheets.values.update({
+      spreadsheetId: sid,
+      range: `Confirmed!A1`,
+      valueInputOption: "USER_ENTERED",
+      requestBody: { values: writeMatrix },
+    })
+  );
 
-  // Unhide job rows 25..maxRow1 and update cell notes in Confirmed
+  // Unhide job rows 25..maxRow1 and update cell notes in Confirmed (keep range tight so Sheets never 503s)
+  const noteClearEndRow = Math.min(currentMaxRows, maxRow1 + 60);
+  const noteCols = Math.min(colCount, 98);
   const batchRequests = [
     {
       updateDimensionProperties: {
@@ -651,9 +658,9 @@ async function applyHealedToClient({
         range: {
           sheetId: confSheetId,
           startRowIndex: 1,
-          endRowIndex: Math.max(maxRow1, currentMaxRows),
+          endRowIndex: noteClearEndRow,
           startColumnIndex: 0,
-          endColumnIndex: colCount,
+          endColumnIndex: noteCols,
         },
         fields: "note",
       },
@@ -665,7 +672,7 @@ async function applyHealedToClient({
     if (!m) continue;
     const r0 = Number(m[1]);
     const c0 = Number(m[2]);
-    if (r0 < 1 || c0 < 0 || c0 >= colCount) continue;
+    if (r0 < 1 || r0 >= noteClearEndRow || c0 < 0 || c0 >= noteCols) continue;
     batchRequests.push({
       updateCells: {
         range: {
@@ -680,10 +687,12 @@ async function applyHealedToClient({
       },
     });
   }
-  await sheets.spreadsheets.batchUpdate({
-    spreadsheetId: sid,
-    requestBody: { requests: batchRequests },
-  });
+  await withRetry(() =>
+    sheets.spreadsheets.batchUpdate({
+      spreadsheetId: sid,
+      requestBody: { requests: batchRequests },
+    })
+  );
 
   console.log(`[APPLY] 4. Reading back live Confirmed tab to verify Google Sheets evaluation...`);
   const [rbValsRes, rbFormsRes] = await Promise.all([
@@ -739,14 +748,7 @@ async function applyHealedToClient({
     console.warn(`[APPLY] Warning during master comparison recompute: ${err?.message || err}`);
   });
 
-  console.log(`[APPLY] 7. Re-seeding bridge baseline & restoring sheet_bridge_mode='live'...`);
-  await seedSheetBridgeBaselineFromSheetSeed(ctx, {
-    Confirmed: {
-      values: rbVals,
-      formulas: rbForms,
-      notes: healed.notesGrid,
-    },
-  });
+  console.log(`[APPLY] 7. Restoring sheet_bridge_mode='live' (capturing full multi-tab bridge baseline)...`);
   await setClientSheetBridgeMode(sheets, ctx.clientName, "live");
   console.log(`[APPLY] Completed full heal & verification for ${ctx.clientName}!`);
 }
@@ -796,8 +798,9 @@ async function main() {
   console.log("\nHeal Transformations Applied:");
   for (const l of healed.auditLogs) console.log(`  - ${l}`);
 
-  // Read live Google Sheet Confirmed for diff preview
-  const sheets = await getSheetsClient();
+  // Read real live Google Sheet Confirmed via rawSheets (bypasses Supabase virtual sheets proxy)
+  const { rawSheets: sheets } = getPrimaryRawGoogleClients();
+  if (!sheets) throw new Error("Failed to acquire raw Google Sheets client.");
   const [liveValRes, liveFormRes] = await Promise.all([
     sheets.spreadsheets.values.get({
       spreadsheetId: ctx.clientSheetId,

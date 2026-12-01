@@ -997,6 +997,151 @@ export function projectRelationalModelToTabGrid({
   return { valuesGrid, formulasGrid, notesGrid };
 }
 
+/**
+ * Projects a Phase 8 pure-relational job/invoice/expense/retainer-period bundle
+ * onto virtual `Confirmed` or `Pipeline` grids, falling back cleanly to
+ * deterministic slotless 3-per-row packing when no Bridge layout pin is supplied.
+ */
+export function projectPhase8ModelToTabGrid({
+  tabName = "Confirmed",
+  jobs = [],
+  invoicesByJobId = null,
+  expensesByJobId = null,
+  retainerPeriodsByJobId = null,
+  bridgeLayoutByEntityKey = null,
+  baseValuesGrid = [],
+  baseFormulasGrid = [],
+  baseNotesGrid = {},
+  occupiedRowRangesToClear = [],
+} = {}) {
+  const layoutByEntity =
+    bridgeLayoutByEntityKey instanceof Map ? bridgeLayoutByEntityKey : new Map();
+
+  let cursorRow = 2;
+  const enrichedJobs = [];
+  const enrichedInvMap = new Map();
+  const enrichedExpMap = new Map();
+
+  const sortedJobs = [...(jobs || [])].sort((a, b) => {
+    const la = layoutByEntity.get(`job:${a.id}`)?.sheet_row_num ?? a.sheet_row_num;
+    const lb = layoutByEntity.get(`job:${b.id}`)?.sheet_row_num ?? b.sheet_row_num;
+    if (Number.isInteger(Number(la)) && Number.isInteger(Number(lb)) && Number(la) !== Number(lb)) {
+      return Number(la) - Number(lb);
+    }
+    return (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0);
+  });
+
+  for (const job of sortedJobs) {
+    const jobPin = layoutByEntity.get(`job:${job.id}`);
+    const baseRow = Number.isInteger(Number(jobPin?.sheet_row_num))
+      ? Number(jobPin.sheet_row_num)
+      : Number.isInteger(Number(job.sheet_row_num))
+        ? Number(job.sheet_row_num)
+        : cursorRow;
+
+    const periods =
+      retainerPeriodsByJobId instanceof Map && retainerPeriodsByJobId.has(job.id)
+        ? [...(retainerPeriodsByJobId.get(job.id) || [])].sort(
+          (a, b) => (Number(a.period_index) || 0) - (Number(b.period_index) || 0)
+        )
+        : [];
+
+    const rawInvs =
+      invoicesByJobId instanceof Map && job.id && invoicesByJobId.has(job.id)
+        ? invoicesByJobId.get(job.id)
+        : Array.isArray(job.invoices)
+          ? job.invoices
+          : [];
+    const rawExps =
+      expensesByJobId instanceof Map && job.id && expensesByJobId.has(job.id)
+        ? expensesByJobId.get(job.id)
+        : Array.isArray(job.expenses)
+          ? job.expenses
+          : [];
+
+    const periodIdxById = new Map(periods.map((p) => [p.id, p.period_index]));
+    let maxChild = periods.length > 0 ? periods.length : Number(jobPin?.child_row_count ?? job.sheet_child_row_count ?? 0);
+
+    const mappedInvs = [...rawInvs]
+      .sort((a, b) => (a.is_placeholder ? 1 : 0) - (b.is_placeholder ? 1 : 0) || (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0))
+      .map((inv, idx) => {
+        const pin = layoutByEntity.get(`job_invoice:${inv.id}`);
+        const pIdx = inv.retainer_period_id ? periodIdxById.get(inv.retainer_period_id) : undefined;
+        const rowOffset = Number.isInteger(Number(pin?.row_offset))
+          ? Number(pin.row_offset)
+          : Number.isInteger(pIdx)
+            ? pIdx + 1
+            : Number.isInteger(Number(inv.row_offset))
+              ? Number(inv.row_offset)
+              : Math.floor(idx / 3);
+        const slotIndex = Number.isInteger(Number(pin?.slot_index))
+          ? Number(pin.slot_index)
+          : Number.isInteger(Number(inv.slot_index))
+            ? Number(inv.slot_index)
+            : idx % 3;
+        maxChild = Math.max(maxChild, rowOffset);
+        return {
+          ...inv,
+          row_offset: rowOffset,
+          slot_index: slotIndex,
+          custom_formulas: { ...(pin?.sheet_cell_formulas || {}), ...(inv.custom_formulas || {}) },
+          cell_notes: { ...(pin?.sheet_cell_notes || {}), ...(inv.cell_notes || {}) },
+        };
+      });
+
+    const mappedExps = [...rawExps]
+      .sort((a, b) => (a.is_placeholder ? 1 : 0) - (b.is_placeholder ? 1 : 0) || (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0))
+      .map((exp, idx) => {
+        const pin = layoutByEntity.get(`job_expense:${exp.id}`);
+        const pIdx = exp.retainer_period_id ? periodIdxById.get(exp.retainer_period_id) : undefined;
+        const rowOffset = Number.isInteger(Number(pin?.row_offset))
+          ? Number(pin.row_offset)
+          : Number.isInteger(pIdx)
+            ? pIdx + 1
+            : Number.isInteger(Number(exp.row_offset))
+              ? Number(exp.row_offset)
+              : Math.floor(idx / 3);
+        const slotIndex = Number.isInteger(Number(pin?.slot_index))
+          ? Number(pin.slot_index)
+          : Number.isInteger(Number(exp.slot_index))
+            ? Number(exp.slot_index)
+            : idx % 3;
+        maxChild = Math.max(maxChild, rowOffset);
+        return {
+          ...exp,
+          row_offset: rowOffset,
+          slot_index: slotIndex,
+          custom_formulas: { ...(pin?.sheet_cell_formulas || {}), ...(exp.custom_formulas || {}) },
+          cell_notes: { ...(pin?.sheet_cell_notes || {}), ...(exp.cell_notes || {}) },
+        };
+      });
+
+    enrichedJobs.push({
+      ...job,
+      sheet_row_num: baseRow,
+      sheet_child_row_count: Math.max(0, maxChild),
+      custom_formulas: { ...(jobPin?.sheet_cell_formulas || {}), ...(job.custom_formulas || {}) },
+      cell_notes: { ...(jobPin?.sheet_cell_notes || {}), ...(job.cell_notes || {}) },
+    });
+    if (job.id) {
+      enrichedInvMap.set(job.id, mappedInvs);
+      enrichedExpMap.set(job.id, mappedExps);
+    }
+    cursorRow = Math.max(cursorRow + maxChild + 1, baseRow + maxChild + 1);
+  }
+
+  return projectRelationalModelToTabGrid({
+    tabName,
+    jobs: enrichedJobs,
+    invoicesByJobId: enrichedInvMap,
+    expensesByJobId: enrichedExpMap,
+    baseValuesGrid,
+    baseFormulasGrid,
+    baseNotesGrid,
+    occupiedRowRangesToClear,
+  });
+}
+
 function compareGridsStrict_(tabName, actualVals = [], actualForms = [], actualNotes = {}, projVals = [], projForms = [], projNotes = {}) {
   const diffs = [];
   const maxR = Math.max(actualVals.length, projVals.length);

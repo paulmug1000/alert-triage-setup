@@ -145,6 +145,11 @@ import {
   verifyPhase7eAutomatorParity,
   setClientAutomatorExecMode,
 } from "../../../services/nativeOutgoingsSyncService.js";
+import {
+  backfillPhase8Foundation,
+  verifyPhase8aFoundationParity,
+  setClientPhase8Mode,
+} from "../../../services/phase8BridgeLayoutService.js";
 
 async function refreshPrecomputedAlerts_(sheets, acId) {
   invalidatePrecomputedMemoryCache();
@@ -1207,6 +1212,60 @@ export default async function handler(req, res) {
         category: "SYSTEM",
         action: "CLIENT_AUTOMATOR_EXEC_MODE_CHANGED",
         summary: `Switched ${cleanClient} Phase 7E automator mode to "${automatorExecMode}"`,
+        details: updated,
+        userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
+      }).catch(() => { });
+      const status = await getStage2Status(cleanClient);
+      return res.status(200).json({ success: true, updated, status });
+    }
+
+    if (action === "backfill_phase8_foundation") {
+      const dryRun = req.body?.dryRun !== false;
+      const result = await backfillPhase8Foundation({
+        clientName: req.body?.allClients ? null : cleanClient,
+        onlyActive: Boolean(req.body?.onlyActive),
+        dryRun,
+      });
+      if (!dryRun) {
+        const sheets = await getSheetsClient();
+        await logPmaActivity(sheets, {
+          automationCommanderSheetId: acId,
+          clientName: req.body?.allClients ? "ALL CLIENTS" : cleanClient,
+          category: "SYSTEM",
+          action: "PHASE8A_FOUNDATION_BACKFILLED",
+          summary: `Backfilled Phase 8A foundation (${result.totals?.layoutMapRows || 0} layout rows, ${result.totals?.retainerPeriodRows || 0} retainer periods across ${result.succeededCount || 0} client(s))`,
+          details: result,
+          userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
+        }).catch(() => { });
+      }
+      const status = await getStage2Status(cleanClient);
+      return res.status(200).json({ success: true, result, status });
+    }
+
+    if (action === "verify_phase8a_parity") {
+      const parityReport = await verifyPhase8aFoundationParity({
+        clientName: req.body?.allClients ? null : cleanClient,
+        onlyActive: Boolean(req.body?.onlyActive),
+      });
+      return res.status(200).json({ success: true, parityReport });
+    }
+
+    if (action === "set_client_phase8_mode") {
+      const phase8Mode = String(req.body?.phase8Mode || "").trim().toLowerCase();
+      if (!["legacy_hybrid", "shadow", "pure_relational"].includes(phase8Mode)) {
+        return res.status(400).json({
+          success: false,
+          error: "Invalid phase8Mode. Expected 'legacy_hybrid', 'shadow', or 'pure_relational'.",
+        });
+      }
+      const updated = await setClientPhase8Mode(cleanClient, phase8Mode);
+      const sheets = await getSheetsClient();
+      await logPmaActivity(sheets, {
+        automationCommanderSheetId: acId,
+        clientName: cleanClient,
+        category: "SYSTEM",
+        action: "CLIENT_PHASE8_MODE_CHANGED",
+        summary: `Switched ${cleanClient} Phase 8 mode to "${phase8Mode}"`,
         details: updated,
         userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
       }).catch(() => { });

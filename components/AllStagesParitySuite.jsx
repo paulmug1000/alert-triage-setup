@@ -293,6 +293,20 @@ export const PARITY_STAGES = [
       clientName,
     }),
   },
+  {
+    id: "p8a",
+    phase: "Phase 8A",
+    label: "Pure relational foundation and Bridge layout",
+    description: "Verifies Bridge layout map, typed fixed-retainer periods, formula classification, inbound row alignment, and YYYY-MM operating input round-trips.",
+    action: "verify_phase8a_parity",
+    group: "phase8",
+    perClientBatch: true,
+    buildPayload: ({ clientName, scope }) => ({
+      allClients: scope !== "selected",
+      onlyActive: scope === "active",
+      clientName,
+    }),
+  },
 ];
 
 function normalizeStageResponse(stage, data) {
@@ -451,8 +465,9 @@ export default function AllStagesParitySuite({
   const abortControllerRef = useRef(null);
 
   const visibleStages = useMemo(() => {
+    if (preset === "phase8") return PARITY_STAGES.filter((s) => s.group === "phase8");
     if (preset === "phase7") return PARITY_STAGES.filter((s) => s.group === "phase7");
-    if (preset === "core") return PARITY_STAGES.filter((s) => s.group === "core" || s.group === "phase7");
+    if (preset === "core") return PARITY_STAGES.filter((s) => s.group === "core" || s.group === "phase7" || s.group === "phase8");
     return PARITY_STAGES;
   }, [preset]);
 
@@ -823,7 +838,7 @@ export default function AllStagesParitySuite({
               cursor: isRunning || disabled ? "not-allowed" : "pointer",
             }}
           >
-            {isRunning ? `Running (${stats.completed}/${stats.total})...` : `Run ${preset === "all" ? "all 21" : visibleStages.length} stages`}
+            {isRunning ? `Running (${stats.completed}/${stats.total})...` : `Run ${preset === "all" ? `all ${PARITY_STAGES.length}` : visibleStages.length} stages`}
           </button>
 
           {isRunning && (
@@ -926,6 +941,7 @@ export default function AllStagesParitySuite({
                 { key: "all", label: `All stages (${PARITY_STAGES.length})` },
                 { key: "core", label: `Core live (${PARITY_STAGES.filter((s) => s.group === "core").length})` },
                 { key: "phase7", label: `Phase 7 only (${PARITY_STAGES.filter((s) => s.group === "phase7").length})` },
+                { key: "phase8", label: `Phase 8 only (${PARITY_STAGES.filter((s) => s.group === "phase8").length})` },
               ].map((p) => (
                 <button
                   key={p.key}

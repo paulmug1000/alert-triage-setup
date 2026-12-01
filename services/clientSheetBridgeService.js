@@ -1414,12 +1414,17 @@ export async function saveBaselineRecord_(
     let finalPendingOps = pendingStructuralOps;
     let finalExecutedIds = executedStructOpIds;
     if (finalPendingOps === undefined || finalExecutedIds === undefined) {
-      const { data: existingRow } = await supabase
-        .from("pulse_sheet_bridge_baselines")
-        .select("tabs")
-        .eq("client_id", ctx.clientId)
-        .maybeSingle()
-        .catch(() => ({ data: null }));
+      let existingRow = null;
+      try {
+        const res = await supabase
+          .from("pulse_sheet_bridge_baselines")
+          .select("tabs")
+          .eq("client_id", ctx.clientId)
+          .maybeSingle();
+        existingRow = res?.data || null;
+      } catch {
+        existingRow = null;
+      }
       const existingTabs = existingRow?.tabs && typeof existingRow.tabs === "object" ? existingRow.tabs : {};
       if (finalPendingOps === undefined && Array.isArray(existingTabs[STRUCT_OPS_BASELINE_KEY])) {
         finalPendingOps = existingTabs[STRUCT_OPS_BASELINE_KEY];
@@ -3712,10 +3717,89 @@ export async function runScheduledSheetBridgeSweep() {
   });
   const synced = outcomes.filter(Boolean).length;
 
+  let quietRepackResult = null;
+  try {
+    quietRepackResult = await repackIdleBridgedClientSheetsIfDue();
+  } catch (err) {
+    errors.push({ clientName: "bridge_repack", error: err.message });
+  }
+
   return {
     checked: activeBridgeClients.length,
     synced,
+    quietRepacked: quietRepackResult?.repacked || 0,
     errors,
+  };
+}
+
+/**
+ * Checks `pulse_sheet_bridge_layout_map` for bridged clients with
+ * `needs_repack = true` whose Google Sheet has been quiet for at least
+ * `quietWindowMs` (default 10 minutes), re-syncs their packed Google Sheet
+ * layout safely, and clears `needs_repack`.
+ */
+export async function repackIdleBridgedClientSheetsIfDue({
+  quietWindowMs = 10 * 60 * 1000,
+  dryRun = false,
+} = {}) {
+  if (!isSupabaseConfigured()) return { checked: 0, repacked: 0, results: [] };
+  const supabase = getSupabaseAdmin();
+  if (!supabase) return { checked: 0, repacked: 0, results: [] };
+
+  const { data: dirtyRows, error } = await supabase
+    .from("pulse_sheet_bridge_layout_map")
+    .select("client_id, client_name, last_human_edit_at")
+    .eq("needs_repack", true)
+    .limit(1000);
+
+  if (error) {
+    if (isMissingRelationErr_(error) || /column .* does not exist/i.test(String(error.message || ""))) {
+      return { checked: 0, repacked: 0, results: [], skippedPreMigration: true };
+    }
+    throw new Error(`Quiet-window repack query failed: ${error.message}`);
+  }
+  if (!Array.isArray(dirtyRows) || dirtyRows.length === 0) {
+    return { checked: 0, repacked: 0, results: [] };
+  }
+
+  const latestEditByClient = new Map();
+  for (const r of dirtyRows) {
+    if (!r.client_name) continue;
+    const prev = latestEditByClient.get(r.client_name);
+    const ts = r.last_human_edit_at ? Date.parse(r.last_human_edit_at) : 0;
+    if (!prev || ts > prev.ts) {
+      latestEditByClient.set(r.client_name, { clientId: r.client_id, ts: Number.isFinite(ts) ? ts : 0 });
+    }
+  }
+
+  const now = Date.now();
+  const dueClients = [...latestEditByClient.entries()]
+    .filter(([, info]) => !info.ts || now - info.ts >= quietWindowMs)
+    .map(([name, info]) => ({ clientName: name, clientId: info.clientId }));
+
+  const results = [];
+  for (const target of dueClients) {
+    if (dryRun) {
+      results.push({ clientName: target.clientName, due: true, repacked: false });
+      continue;
+    }
+    try {
+      await pushSupabaseClientToSheet(target.clientName);
+      await supabase
+        .from("pulse_sheet_bridge_layout_map")
+        .update({ needs_repack: false })
+        .eq("client_id", target.clientId)
+        .eq("needs_repack", true);
+      results.push({ clientName: target.clientName, repacked: true });
+    } catch (err) {
+      results.push({ clientName: target.clientName, repacked: false, error: err.message });
+    }
+  }
+
+  return {
+    checked: latestEditByClient.size,
+    repacked: results.filter((r) => r.repacked).length,
+    results,
   };
 }
 

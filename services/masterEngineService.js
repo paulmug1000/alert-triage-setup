@@ -458,7 +458,12 @@ export async function resolveSupabaseSheetContext({ spreadsheetId = "", clientNa
         try {
           let { data, error } = await supabase
             .from("clients")
-            .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, automator_exec_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata");
+            .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, automator_exec_mode, phase8_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata");
+          if (error && String(error.message || "").includes("phase8_mode")) {
+            ({ data, error } = await supabase
+              .from("clients")
+              .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, automator_exec_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata"));
+          }
           if (error && String(error.message || "").includes("automator_exec_mode")) {
             ({ data, error } = await supabase
               .from("clients")
@@ -584,6 +589,7 @@ export async function resolveSupabaseSheetContext({ spreadsheetId = "", clientNa
                 proactiveExecMode: String(row.proactive_exec_mode || row.metadata?.proactive_exec_mode || "grid_virtual").trim().toLowerCase(),
                 calcExecMode: String(row.calc_exec_mode || row.metadata?.calc_exec_mode || "grid_virtual").trim().toLowerCase(),
                 automatorExecMode: String(row.automator_exec_mode || row.metadata?.automator_exec_mode || "native").trim().toLowerCase(),
+                phase8Mode: String(row.phase8_mode || row.metadata?.phase8_mode || "legacy_hybrid").trim().toLowerCase(),
                 sheetBridgeMode: String(row.metadata?.sheet_bridge_mode || "off").trim().toLowerCase(),
                 metadata: row.metadata && typeof row.metadata === "object" ? row.metadata : {},
                 clientSheetId: cId,
@@ -9572,6 +9578,7 @@ export async function getStage2Status(targetClientName = "APPTEST") {
     phase7cSchemaStats,
     phase7dSchemaStats,
     phase7eSchemaStats,
+    phase8SchemaStats,
     execLogClientsResp,
     bpTabRowsResp,
   ] = await Promise.all([
@@ -9597,9 +9604,15 @@ export async function getStage2Status(targetClientName = "APPTEST") {
     (() =>
       supabase
         .from("clients")
-        .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, grid_retired_at, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, automator_exec_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
+        .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, grid_retired_at, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, automator_exec_mode, phase8_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
         .order("client_name", { ascending: true })
         .then(async (res) => {
+          if (res.error && String(res.error.message || "").includes("phase8_mode")) {
+            res = await supabase
+              .from("clients")
+              .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, grid_retired_at, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, automator_exec_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
+              .order("client_name", { ascending: true });
+          }
           if (res.error && String(res.error.message || "").includes("automator_exec_mode")) {
             res = await supabase
               .from("clients")
@@ -9779,6 +9792,11 @@ export async function getStage2Status(targetClientName = "APPTEST") {
     import("./nativeOutgoingsSyncService.js")
       .then(({ getPhase7eAutomatorOverviewStats }) =>
         getPhase7eAutomatorOverviewStats()
+      )
+      .catch(() => null),
+    import("./phase8BridgeLayoutService.js")
+      .then(({ getPhase8FoundationOverviewStats }) =>
+        getPhase8FoundationOverviewStats([])
       )
       .catch(() => null),
     (async () => {
@@ -10010,6 +10028,7 @@ export async function getStage2Status(targetClientName = "APPTEST") {
         proactiveExecMode: String(c.proactive_exec_mode || c.metadata?.proactive_exec_mode || "grid_virtual").trim().toLowerCase(),
         calcExecMode: String(c.calc_exec_mode || c.metadata?.calc_exec_mode || "grid_virtual").trim().toLowerCase(),
         automatorExecMode: String(c.automator_exec_mode || c.metadata?.automator_exec_mode || "native").trim().toLowerCase(),
+        phase8Mode: String(c.phase8_mode || c.metadata?.phase8_mode || "legacy_hybrid").trim().toLowerCase(),
         phase7aDiscrepanciesState: c.metadata?.phase7a_discrepancies_state || null,
         nativeClientCalcState: c.metadata?.native_client_calc_state || null,
         nativeMasterCompState: c.metadata?.native_master_comp_state || null,
@@ -10305,6 +10324,12 @@ export async function getStage2Status(targetClientName = "APPTEST") {
     },
     phase7eAutomator: {
       ...(phase7eSchemaStats || { schemaReady: false, migrationSql: "", clientsOnNative: 0, clientsOnShadow: 0, clientsOnGasVm: 0, phase7eModulesReady: [] }),
+    },
+    phase8Foundation: {
+      ...(phase8SchemaStats || { schemaReady: false, migrationSql: "", clientsOnLegacyHybrid: enrichedClients.length, clientsOnShadow: 0, clientsOnPureRelational: 0, bridgeLayoutRowsCount: 0, retainerPeriodsCount: 0, pendingRepackClientsCount: 0 }),
+      clientsOnPureRelational: enrichedClients.filter((c) => c.phase8Mode === "pure_relational").length,
+      clientsOnShadow: enrichedClients.filter((c) => c.phase8Mode === "shadow").length,
+      clientsOnLegacyHybrid: enrichedClients.filter((c) => c.phase8Mode === "legacy_hybrid").length,
     },
   };
 }

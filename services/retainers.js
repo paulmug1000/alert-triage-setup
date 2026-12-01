@@ -32,6 +32,7 @@ import {
   resolveAuthoritativeSlotItemAnchor,
 } from "./relationalJobsService.js";
 import { getExternalSheetLinksMapForClient, getJobExternalSheetLinks } from "./externalSheetLinksService.js";
+import { deleteJobDirect, deleteVariableRetainerSeriesDirect } from "./relationalWorkspaceService.js";
 import { redisClient, scanRedisKeys } from "./redisClient.js";
 
 const RET_MONTHS_MAP = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
@@ -5067,7 +5068,8 @@ export async function handleTidyUpRetainers(req, res, sheets) {
           requests: [{
             insertDimension: { range: { sheetId: gridSheetId, dimension: "ROWS", startIndex: currentMaxRows, endIndex: currentMaxRows + toAdd }, inheritFromBefore: true }
           }]
-        }
+        },
+        _skipFormulaRecompute: true,
       });
       currentMaxRows += toAdd;
     }
@@ -6049,6 +6051,8 @@ export async function handleDeleteRetainer(req, res, sheets) {
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
     const masterIdClean = extractSheetIdFromUrl(masterSheetId) || masterSheetId;
+    let resolvedJobUuid = jobUuid || null;
+    let resolvedSeriesId = retainerSeriesId || null;
     if (jobUuid || retainerSeriesId) {
       const anchor = await resolveRetainerAnchor_(sheetIdClean, {
         clientName: clientName || "",
@@ -6059,13 +6063,56 @@ export async function handleDeleteRetainer(req, res, sheets) {
       });
       if (!parentRowNum && anchor.parentRowNum) parentRowNum = anchor.parentRowNum;
       if (!jobName && anchor.jobName) jobName = anchor.jobName;
+      if (!resolvedJobUuid && anchor.jobUuid) resolvedJobUuid = anchor.jobUuid;
+      if (!resolvedSeriesId && anchor.seriesId) resolvedSeriesId = anchor.seriesId;
     }
-    if (!parentRowNum) {
+    if (!parentRowNum && !resolvedJobUuid && !resolvedSeriesId) {
       return res.status(400).json({ success: false, error: "Missing required parameters: clientSheetId, masterSheetId, or parentRowNum" });
     }
 
+    const allLocksPre = await checkAllGASLocks(sheets, masterIdClean);
+    if (allLocksPre.invoice.locked) return res.status(400).json({ success: false, error: allLocksPre.invoice.message });
+    if (allLocksPre.expense.locked) return res.status(400).json({ success: false, error: allLocksPre.expense.message });
+    if (allLocksPre.crm.locked) return res.status(400).json({ success: false, error: allLocksPre.crm.message });
+
+    try {
+      const directVarRes = await deleteVariableRetainerSeriesDirect({
+        clientSheetId: sheetIdClean,
+        clientName: clientName || "",
+        jobUuid: resolvedJobUuid,
+        retainerSeriesId: resolvedSeriesId,
+        rowNum: parentRowNum || null,
+        seriesName: jobName || "",
+      });
+      if (directVarRes?.handled && !directVarRes.notFound && !directVarRes.invalidSeries) {
+        await flushAndInvalidateRetainerCache_(sheets, sheetIdClean, masterIdClean, ["jobs", "invoices", "retainers", "cash", "views"], directVarRes.clientName || clientName || "");
+        return res.status(200).json({ success: true, clearedRows: directVarRes.clearedRowsCount, isVariableRetainer: true });
+      }
+      const directFixedRes = await deleteJobDirect({
+        clientSheetId: sheetIdClean,
+        clientName: clientName || "",
+        targetTab: "Confirmed",
+        jobUuid: resolvedJobUuid,
+        rowNum: parentRowNum || null,
+        expectedJobName: jobName || "",
+        allowFixedRetainerWithGuard: true,
+      });
+      if (directFixedRes?.handled) {
+        await flushAndInvalidateRetainerCache_(sheets, sheetIdClean, masterIdClean, ["jobs", "invoices", "retainers", "cash", "views"], directFixedRes.clientName || clientName || "");
+        return res.status(200).json({ success: true, clearedRows: directFixedRes.clearedRowsCount });
+      }
+    } catch (directErr) {
+      if (directErr?.statusCode === 400) {
+        return res.status(400).json({ success: false, error: directErr.detailError || directErr.message });
+      }
+      if (directErr?.statusCode === 409) {
+        return res.status(400).json({ success: false, error: directErr.message });
+      }
+      throw directErr;
+    }
+
     const [allLocks, metaResp, resp] = await Promise.all([
-      checkAllGASLocks(sheets, masterIdClean),
+      Promise.resolve(allLocksPre),
       sheets.spreadsheets.get({
         spreadsheetId: sheetIdClean,
         fields: "sheets(properties.sheetId,properties.title,properties.gridProperties,rowGroups)"

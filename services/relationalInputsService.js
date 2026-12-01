@@ -18,6 +18,7 @@
 
 import fs from "fs";
 import path from "path";
+import { waitUntil } from "@vercel/functions";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import {
   getOrLoadVirtualTabGrid_,
@@ -1876,6 +1877,7 @@ async function reconcileRowBasedTable_(supabase, tableName, desiredRows, existin
   const toUpsert = [];
   const toInsert = [];
   const resolvedRows = [];
+  let identityChangedCount = 0;
 
   for (const row of desiredRows) {
     const ik = matchKeyFn(row);
@@ -1891,6 +1893,14 @@ async function reconcileRowBasedTable_(supabase, tableName, desiredRows, existin
 
     if (prev) {
       usedIds.add(prev.id);
+      if (
+        Number(prev.sheet_row_num) !== Number(row.sheet_row_num) ||
+        String(prev.name ?? "") !== String(row.name ?? "") ||
+        String(prev.employee_name ?? "") !== String(row.employee_name ?? "") ||
+        String(prev.section ?? "") !== String(row.section ?? "")
+      ) {
+        identityChangedCount++;
+      }
       const payload = { id: prev.id, ...row };
       resolvedRows.push(payload);
       if (forceFullUpsert || hasRecordChanged_(prev, payload, numericCols, jsonCols)) {
@@ -1928,6 +1938,7 @@ async function reconcileRowBasedTable_(supabase, tableName, desiredRows, existin
   return {
     resolvedRows,
     mutatedCount: toUpsert.length + toInsert.length + obsoleteIds.length,
+    structuralChangeCount: toInsert.length + obsoleteIds.length + identityChangedCount,
   };
 }
 
@@ -1938,6 +1949,9 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
   if (!supabase || !ctx?.clientId) return null;
 
   const forceFullUpsert = Boolean(options.forceFullUpsert);
+  const deferClientMetadataUpdate = Boolean(options.deferClientMetadataUpdate && !options.updateBackfillTimestamp);
+  const preloadedBundle = options.preloadedInputsBundle || null;
+  const preloadedFlags = preloadedBundle?._loadedFlags || {};
   const preloaded = options.preloadedGrids || {};
   const tabSet = new Set(targetTabs);
   const needOutgoings = tabSet.has("Outgoings") || tabSet.has("OutgNotes");
@@ -1970,17 +1984,20 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
     })
   );
 
-  const clMetaResp = await supabase.from("clients").select("metadata").eq("id", ctx.clientId).maybeSingle();
-  const hasValidClMeta = !clMetaResp?.error && Boolean(clMetaResp?.data);
+  const clMetaResp = deferClientMetadataUpdate
+    ? null
+    : await supabase.from("clients").select("metadata").eq("id", ctx.clientId).maybeSingle();
+  const hasValidClMeta = !deferClientMetadataUpdate && !clMetaResp?.error && Boolean(clMetaResp?.data);
   const prevMeta = hasValidClMeta && clMetaResp.data.metadata && typeof clMetaResp.data.metadata === "object" ? clMetaResp.data.metadata : {};
   const prevState = prevMeta.relational_inputs_state && typeof prevMeta.relational_inputs_state === "object" ? prevMeta.relational_inputs_state : {};
   const prevTabHeaders = prevState.tabHeaders && typeof prevState.tabHeaders === "object" ? prevState.tabHeaders : {};
-  const nextTabHeaders = { ...prevTabHeaders };
+  const updatedTabHeaders = {};
   for (const tName of tabsToLoad) {
     if (Array.isArray(loadedGrids[tName]?.values_grid?.[0])) {
-      nextTabHeaders[tName] = loadedGrids[tName].values_grid[0].map((v) => (v === undefined || v === null ? "" : String(v)));
+      updatedTabHeaders[tName] = loadedGrids[tName].values_grid[0].map((v) => (v === undefined || v === null ? "" : String(v)));
     }
   }
+  const nextTabHeaders = { ...prevTabHeaders, ...updatedTabHeaders };
 
   let employeesCount = Number(prevState.employeesCount || 0);
   let outgoingItemsCount = Number(prevState.outgoingItemsCount || 0);
@@ -1988,6 +2005,7 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
   let budgetItemsCount = Number(prevState.budgetItemsCount || 0);
   let cashAdjustmentsCount = Number(prevState.cashAdjustmentsCount || 0);
   let cashBankBalancesCount = Number(prevState.cashBankBalancesCount || 0);
+  let totalStructuralChanges = 0;
   const deltaStats = {
     employeesMutated: 0,
     outgoingItemsMutated: 0,
@@ -2001,11 +2019,14 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
   let salRollups = null;
   let outRollups = null;
   let budRollups = null;
-  const cachedNbRowResp =
-    tabSet.has("Salaries") || tabSet.has("Outgoings") || tabSet.has("OutgNotes") || tabSet.has("Budget") || tabSet.has("NBtoFind")
-      ? await supabase.from("pulse_nb_to_find").select("*").eq("client_id", ctx.clientId).maybeSingle()
-      : { data: null };
-  const existingNbSnapshot = cachedNbRowResp?.data || null;
+  const needNbSnapshot =
+    tabSet.has("Salaries") || tabSet.has("Outgoings") || tabSet.has("OutgNotes") || tabSet.has("Budget") || tabSet.has("NBtoFind");
+  const existingNbSnapshot =
+    needNbSnapshot && preloadedFlags.needNbRollups && preloadedBundle?.nbRecord !== undefined
+      ? preloadedBundle.nbRecord || null
+      : needNbSnapshot
+        ? (await supabase.from("pulse_nb_to_find").select("*").eq("client_id", ctx.clientId).maybeSingle())?.data || null
+        : null;
   const fallbackRollupsSnapshot = {
     ...(existingNbSnapshot?.reconciled_rollups && typeof existingNbSnapshot.reconciled_rollups === "object"
       ? existingNbSnapshot.reconciled_rollups
@@ -2023,7 +2044,10 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
 
   if (tabSet.has("Salaries")) {
     const g = loadedGrids.Salaries || {};
-    const existing = await fetchAllRowsForClient_(supabase, "pulse_employees", ctx.clientId);
+    const existing =
+      preloadedFlags.includeSalaries && Array.isArray(preloadedBundle?.employees)
+        ? preloadedBundle.employees
+        : await fetchAllRowsForClient_(supabase, "pulse_employees", ctx.clientId);
     const desired = parseSalariesTabToEmployees({
       clientId: ctx.clientId,
       clientName: ctx.clientName,
@@ -2076,11 +2100,15 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
     );
     employeesCount = desired.length;
     deltaStats.employeesMutated = r.mutatedCount;
+    totalStructuralChanges += r.structuralChangeCount || 0;
   }
 
   let outgoingItemByRow = new Map();
   if (needOutgoings) {
-    const existingOuts = await fetchAllRowsForClient_(supabase, "pulse_outgoing_items", ctx.clientId);
+    const existingOuts =
+      preloadedFlags.includeOutgoings && Array.isArray(preloadedBundle?.outgoingItems)
+        ? preloadedBundle.outgoingItems
+        : await fetchAllRowsForClient_(supabase, "pulse_outgoing_items", ctx.clientId);
     if (tabSet.has("Outgoings")) {
       const g = loadedGrids.Outgoings || {};
       const desiredOuts = parseOutgoingsTabToItems({
@@ -2163,6 +2191,7 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       );
       outgoingItemsCount = desiredOuts.length;
       deltaStats.outgoingItemsMutated = r.mutatedCount;
+      totalStructuralChanges += r.structuralChangeCount || 0;
       for (const item of r.resolvedRows) {
         if (item.sheet_row_num) outgoingItemByRow.set(Number(item.sheet_row_num), item);
       }
@@ -2255,7 +2284,10 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
 
   if (tabSet.has("Budget")) {
     const g = loadedGrids.Budget || {};
-    const existingBudget = await fetchAllRowsForClient_(supabase, "pulse_budget_items", ctx.clientId);
+    const existingBudget =
+      preloadedFlags.includeBudget && Array.isArray(preloadedBundle?.budgetItems)
+        ? preloadedBundle.budgetItems
+        : await fetchAllRowsForClient_(supabase, "pulse_budget_items", ctx.clientId);
     const desiredBudget = parseBudgetTabToItems({
       clientId: ctx.clientId,
       clientName: ctx.clientName,
@@ -2304,6 +2336,7 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
     );
     budgetItemsCount = desiredBudget.length;
     deltaStats.budgetItemsMutated = r.mutatedCount;
+    totalStructuralChanges += r.structuralChangeCount || 0;
   }
 
   if (tabSet.has("NBtoFind") || salRollups || outRollups || budRollups) {
@@ -2320,109 +2353,136 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       existingNb = nbFresh || null;
     }
 
-    let baseNbRecord = existingNb;
-    if (tabSet.has("NBtoFind") || !existingNb) {
-      let nbG = loadedGrids.NBtoFind;
-      if (!nbG) {
-        const strictNative = Boolean(ctx.gridStorageRetired || ctx.clientComputeMode === "native");
-        try {
-          nbG = await getOrLoadVirtualTabGrid_(ctx, "client", "NBtoFind", null, { includeNotes: true });
-        } catch (err) {
-          if (strictNative) throw err;
-          nbG = null;
-        }
-        nbG = nbG || { values_grid: [], formulas_grid: [], notes_grid: {} };
-      }
-      baseNbRecord = parseNbToFindTabToRecord({
-        clientId: ctx.clientId,
-        clientName: ctx.clientName,
-        valuesGrid: nbG.values_grid,
-        formulasGrid: nbG.formulas_grid,
-        notesGrid: nbG.notes_grid,
-      });
-    }
-
     const prevRollups = existingNb?.reconciled_rollups && typeof existingNb.reconciled_rollups === "object"
       ? existingNb.reconciled_rollups
       : {};
-    const nextRollups = {
-      ...prevRollups,
-      ...(tabSet.has("NBtoFind") || !existingNb ? baseNbRecord.reconciled_rollups : {}),
-      ...(salRollups ? { _salariesRollups: salRollups } : {}),
-      ...(outRollups ? { _outgoingsRollups: outRollups } : {}),
-      ...(budRollups ? { _budgetRollups: budRollups } : {}),
-    };
-    const nbLookups = buildClientHeaderYmLookups({
-      rollups: { ...fallbackRollupsSnapshot, ...nextRollups },
-    });
-    const mergedBaseNb = tabSet.has("NBtoFind") || !existingNb ? baseNbRecord : existingNb;
-    const nbSplit = splitEntityFormulasAndNotes({
-      entityType: "nb_to_find",
-      record: mergedBaseNb,
-      tabName: "NBtoFind",
-      colToYm: nbLookups.NBtoFind.colToYm,
-    });
-    const nbPayload = {
-      ...(existingNb?.id ? { id: existingNb.id } : {}),
-      ...mergedBaseNb,
-      client_id: ctx.clientId,
-      client_name: ctx.clientName,
-      reconciled_rollups: nextRollups,
-      ym_manual_revenue_targets: convertColMapToYmMap(mergedBaseNb.manual_revenue_targets, nbLookups.NBtoFind.colToYm),
-      ym_manual_direct_costs: convertColMapToYmMap(mergedBaseNb.manual_direct_costs, nbLookups.NBtoFind.colToYm),
-      ym_total_income_targets: convertColMapToYmMap(mergedBaseNb.total_income_targets, nbLookups.NBtoFind.colToYm),
-      ym_budget_targets: convertColMapToYmMap(mergedBaseNb.budget_targets, nbLookups.NBtoFind.colToYm),
-      ym_use_nb_flags: convertColMapToYmMap(mergedBaseNb.use_nb_flags, nbLookups.NBtoFind.colToYm),
-      salaries_rollups: nextRollups._salariesRollups || {},
-      outgoings_rollups: nextRollups._outgoingsRollups || {},
-      budget_rollups: nextRollups._budgetRollups || {},
-      field_formulas: nbSplit.fieldFormulas,
-      field_notes: nbSplit.fieldNotes,
-    };
-    delete nbPayload.created_at;
-    delete nbPayload.updated_at;
 
-    const changed =
-      forceFullUpsert ||
-      !existingNb ||
-      hasRecordChanged_(
-        existingNb,
-        nbPayload,
-        [],
-        [
-          "manual_revenue_targets",
-          "manual_direct_costs",
-          "total_income_targets",
-          "budget_targets",
-          "dc_calc_row",
-          "use_nb_flags",
-          "ym_manual_revenue_targets",
-          "ym_manual_direct_costs",
-          "ym_total_income_targets",
-          "ym_budget_targets",
-          "ym_use_nb_flags",
-          "salaries_rollups",
-          "outgoings_rollups",
-          "budget_rollups",
-          "reconciled_rollups",
-          "raw_cells",
-          "custom_formulas",
-          "cell_notes",
-          "field_formulas",
-          "field_notes",
-        ]
-      );
-    if (changed) {
-      const { error } = await supabase.from("pulse_nb_to_find").upsert(nbPayload, { onConflict: "client_id" });
-      if (error) throw new Error(`Failed upserting pulse_nb_to_find: ${error.message}`);
-      deltaStats.nbToFindMutated = 1;
+    if (!tabSet.has("NBtoFind") && existingNb?.id && !forceFullUpsert) {
+      const nextRollups = {
+        ...prevRollups,
+        ...(salRollups ? { _salariesRollups: salRollups } : {}),
+        ...(outRollups ? { _outgoingsRollups: outRollups } : {}),
+        ...(budRollups ? { _budgetRollups: budRollups } : {}),
+      };
+      const rollupPatch = {
+        reconciled_rollups: nextRollups,
+        ...(salRollups ? { salaries_rollups: salRollups } : {}),
+        ...(outRollups ? { outgoings_rollups: outRollups } : {}),
+        ...(budRollups ? { budget_rollups: budRollups } : {}),
+      };
+      if (hasRecordChanged_(existingNb, rollupPatch, [], Object.keys(rollupPatch))) {
+        const { error } = await supabase
+          .from("pulse_nb_to_find")
+          .update(rollupPatch)
+          .eq("id", existingNb.id);
+        if (error) throw new Error(`Failed updating pulse_nb_to_find rollups: ${error.message}`);
+        deltaStats.nbToFindMutated = 1;
+      }
+    } else {
+      let baseNbRecord = existingNb;
+      if (tabSet.has("NBtoFind") || !existingNb) {
+        let nbG = loadedGrids.NBtoFind;
+        if (!nbG) {
+          const strictNative = Boolean(ctx.gridStorageRetired || ctx.clientComputeMode === "native");
+          try {
+            nbG = await getOrLoadVirtualTabGrid_(ctx, "client", "NBtoFind", null, { includeNotes: true });
+          } catch (err) {
+            if (strictNative) throw err;
+            nbG = null;
+          }
+          nbG = nbG || { values_grid: [], formulas_grid: [], notes_grid: {} };
+        }
+        baseNbRecord = parseNbToFindTabToRecord({
+          clientId: ctx.clientId,
+          clientName: ctx.clientName,
+          valuesGrid: nbG.values_grid,
+          formulasGrid: nbG.formulas_grid,
+          notesGrid: nbG.notes_grid,
+        });
+      }
+
+      const nextRollups = {
+        ...prevRollups,
+        ...(tabSet.has("NBtoFind") || !existingNb ? baseNbRecord.reconciled_rollups : {}),
+        ...(salRollups ? { _salariesRollups: salRollups } : {}),
+        ...(outRollups ? { _outgoingsRollups: outRollups } : {}),
+        ...(budRollups ? { _budgetRollups: budRollups } : {}),
+      };
+      const nbLookups = buildClientHeaderYmLookups({
+        rollups: { ...fallbackRollupsSnapshot, ...nextRollups },
+      });
+      const mergedBaseNb = tabSet.has("NBtoFind") || !existingNb ? baseNbRecord : existingNb;
+      const nbSplit = splitEntityFormulasAndNotes({
+        entityType: "nb_to_find",
+        record: mergedBaseNb,
+        tabName: "NBtoFind",
+        colToYm: nbLookups.NBtoFind.colToYm,
+      });
+      const nbPayload = {
+        ...(existingNb?.id ? { id: existingNb.id } : {}),
+        ...mergedBaseNb,
+        client_id: ctx.clientId,
+        client_name: ctx.clientName,
+        reconciled_rollups: nextRollups,
+        ym_manual_revenue_targets: convertColMapToYmMap(mergedBaseNb.manual_revenue_targets, nbLookups.NBtoFind.colToYm),
+        ym_manual_direct_costs: convertColMapToYmMap(mergedBaseNb.manual_direct_costs, nbLookups.NBtoFind.colToYm),
+        ym_total_income_targets: convertColMapToYmMap(mergedBaseNb.total_income_targets, nbLookups.NBtoFind.colToYm),
+        ym_budget_targets: convertColMapToYmMap(mergedBaseNb.budget_targets, nbLookups.NBtoFind.colToYm),
+        ym_use_nb_flags: convertColMapToYmMap(mergedBaseNb.use_nb_flags, nbLookups.NBtoFind.colToYm),
+        salaries_rollups: nextRollups._salariesRollups || {},
+        outgoings_rollups: nextRollups._outgoingsRollups || {},
+        budget_rollups: nextRollups._budgetRollups || {},
+        field_formulas: nbSplit.fieldFormulas,
+        field_notes: nbSplit.fieldNotes,
+      };
+      delete nbPayload.created_at;
+      delete nbPayload.updated_at;
+
+      const changed =
+        forceFullUpsert ||
+        !existingNb ||
+        hasRecordChanged_(
+          existingNb,
+          nbPayload,
+          [],
+          [
+            "manual_revenue_targets",
+            "manual_direct_costs",
+            "total_income_targets",
+            "budget_targets",
+            "dc_calc_row",
+            "use_nb_flags",
+            "ym_manual_revenue_targets",
+            "ym_manual_direct_costs",
+            "ym_total_income_targets",
+            "ym_budget_targets",
+            "ym_use_nb_flags",
+            "salaries_rollups",
+            "outgoings_rollups",
+            "budget_rollups",
+            "reconciled_rollups",
+            "raw_cells",
+            "custom_formulas",
+            "cell_notes",
+            "field_formulas",
+            "field_notes",
+          ]
+        );
+      if (changed) {
+        const { error } = await supabase.from("pulse_nb_to_find").upsert(nbPayload, { onConflict: "client_id" });
+        if (error) throw new Error(`Failed upserting pulse_nb_to_find: ${error.message}`);
+        deltaStats.nbToFindMutated = 1;
+      }
     }
   }
 
   if (tabSet.has("Cash") || options.includeBankBreakdowns) {
     if (tabSet.has("Cash")) {
       const g = loadedGrids.Cash || {};
-      const existingCash = await fetchAllRowsForClient_(supabase, "pulse_cash_adjustments", ctx.clientId);
+      const existingCash =
+        preloadedFlags.includeCash && Array.isArray(preloadedBundle?.cashAdjustments)
+          ? preloadedBundle.cashAdjustments
+          : await fetchAllRowsForClient_(supabase, "pulse_cash_adjustments", ctx.clientId);
       const desiredCash = parseCashTabToAdjustments({
         clientId: ctx.clientId,
         clientName: ctx.clientName,
@@ -2521,7 +2581,9 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
     }
   }
 
-  await syncPulseNotesInputIdsForClient_(supabase, ctx.clientId).catch(() => { });
+  if (!options.skipNotesFkSync || totalStructuralChanges > 0 || tabSet.has("OutgNotes")) {
+    await syncPulseNotesInputIdsForClient_(supabase, ctx.clientId).catch(() => { });
+  }
 
   const nowIso = new Date().toISOString();
   const summary = {
@@ -2538,7 +2600,46 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
     deltaStats,
   };
 
-  if (hasValidClMeta) {
+  if (deferClientMetadataUpdate) {
+    const bgMetaPromise = (async () => {
+      const { data: clRow, error: clErr } = await supabase
+        .from("clients")
+        .select("metadata")
+        .eq("id", ctx.clientId)
+        .maybeSingle();
+      if (clErr || !clRow) return;
+      const liveMeta = clRow.metadata && typeof clRow.metadata === "object" ? clRow.metadata : {};
+      const liveState = liveMeta.relational_inputs_state && typeof liveMeta.relational_inputs_state === "object" ? liveMeta.relational_inputs_state : {};
+      const liveHeaders = liveState.tabHeaders && typeof liveState.tabHeaders === "object" ? liveState.tabHeaders : {};
+      const mergedSummary = {
+        clientName: ctx.clientName,
+        lastBackfilledAt: liveState.lastBackfilledAt || nowIso,
+        lastReconciledAt: nowIso,
+        employeesCount: tabSet.has("Salaries") ? employeesCount : Number(liveState.employeesCount || 0),
+        outgoingItemsCount: tabSet.has("Outgoings") ? outgoingItemsCount : Number(liveState.outgoingItemsCount || 0),
+        contractorEntriesCount: tabSet.has("OutgNotes") ? contractorEntriesCount : Number(liveState.contractorEntriesCount || 0),
+        budgetItemsCount: tabSet.has("Budget") ? budgetItemsCount : Number(liveState.budgetItemsCount || 0),
+        cashAdjustmentsCount: tabSet.has("Cash") ? cashAdjustmentsCount : Number(liveState.cashAdjustmentsCount || 0),
+        cashBankBalancesCount: (options.includeBankBreakdowns || tabSet.has("Cash")) ? cashBankBalancesCount : Number(liveState.cashBankBalancesCount || 0),
+        tabHeaders: { ...liveHeaders, ...updatedTabHeaders },
+        deltaStats,
+      };
+      await supabase
+        .from("clients")
+        .update({
+          metadata: {
+            ...liveMeta,
+            relational_inputs_state: mergedSummary,
+          },
+        })
+        .eq("id", ctx.clientId);
+    })().catch(() => { });
+    try {
+      waitUntil(bgMetaPromise);
+    } catch {
+      await bgMetaPromise;
+    }
+  } else if (hasValidClMeta) {
     await supabase
       .from("clients")
       .update({
@@ -2568,6 +2669,7 @@ export async function reconcileClientOperatingInputsFromGrids(
   if (targetTabs.length === 0) return null;
 
   const key = String(ctx.clientName || ctx.clientId).trim().toLowerCase();
+  const hasPrevPending = _pendingInputReconcileByClient.has(key);
   const pendingEntry = _pendingInputReconcileByClient.get(key) || { tabs: new Set(), opts: {} };
   for (const t of targetTabs) pendingEntry.tabs.add(t);
   const prevOpts = pendingEntry.opts || {};
@@ -2575,13 +2677,23 @@ export async function reconcileClientOperatingInputsFromGrids(
     prevOpts.preloadedGrids || options?.preloadedGrids
       ? { ...(prevOpts.preloadedGrids || {}), ...(options?.preloadedGrids || {}) }
       : undefined;
+  const mergedUpdateBackfill = Boolean(prevOpts.updateBackfillTimestamp || options?.updateBackfillTimestamp);
   pendingEntry.opts = {
     ...prevOpts,
     ...options,
     forceFullUpsert: Boolean(prevOpts.forceFullUpsert || options?.forceFullUpsert),
-    updateBackfillTimestamp: Boolean(prevOpts.updateBackfillTimestamp || options?.updateBackfillTimestamp),
+    updateBackfillTimestamp: mergedUpdateBackfill,
     includeBankBreakdowns: Boolean(prevOpts.includeBankBreakdowns || options?.includeBankBreakdowns),
     allowClearAllNotes: Boolean(prevOpts.allowClearAllNotes || options?.allowClearAllNotes),
+    skipNotesFkSync: hasPrevPending
+      ? Boolean(prevOpts.skipNotesFkSync && options?.skipNotesFkSync)
+      : Boolean(options?.skipNotesFkSync),
+    deferClientMetadataUpdate: mergedUpdateBackfill
+      ? false
+      : hasPrevPending
+        ? Boolean(prevOpts.deferClientMetadataUpdate && options?.deferClientMetadataUpdate)
+        : Boolean(options?.deferClientMetadataUpdate),
+    preloadedInputsBundle: hasPrevPending ? null : (options?.preloadedInputsBundle || null),
     ...(mergedPreloaded ? { preloadedGrids: mergedPreloaded } : {}),
   };
   _pendingInputReconcileByClient.set(key, pendingEntry);
@@ -3228,6 +3340,16 @@ export async function preloadClientRelationalInputsBundle(
     cashAdjustments,
     bankBalances,
     rollups,
+    _loadedFlags: {
+      includeSalaries,
+      includeOutgoings,
+      includeOutgNotes,
+      includeNbToFind,
+      includeBudget,
+      includeCash,
+      includeBankBalances,
+      needNbRollups,
+    },
     relLookup: buildInputsRelLookupFromArrays_({
       clientId: ctx.clientId,
       employees,

@@ -458,6 +458,18 @@ export function invalidateMasterEngineCache(clientName = null, sheetRole = null,
       .then(({ invalidateClientNativeMasterCompCache }) => invalidateClientNativeMasterCompCache(clientName))
       .catch(() => { });
   }
+  const shouldInvalidateYmLookups =
+    !tabNames ||
+    (Array.isArray(tabNames)
+      ? tabNames.includes("KeyInfo")
+      : tabNames instanceof Set
+        ? tabNames.has("KeyInfo")
+        : false);
+  if (shouldInvalidateYmLookups) {
+    import("./relationalWorkspaceService.js")
+      .then(({ invalidateClientYmLookupsCache }) => invalidateClientYmLookupsCache())
+      .catch(() => { });
+  }
   if (!clientName) {
     _gridMemoryCache.clear();
     return;
@@ -3427,18 +3439,61 @@ function queuePendingClientTabs_(
   }
 }
 
+const BG_CLIENT_RECOMPUTE_DEBOUNCE_MS = 1500;
 const _scheduledBgClientRecomputeByClient = new Map();
+const _bgClientRecomputeDeadlineByClient = new Map();
+const _bgClientRecomputeWakeByClient = new Map();
+
+function wakeBackgroundClientRecomputeSleep_(key) {
+  if (!key) return;
+  const wake = _bgClientRecomputeWakeByClient.get(key);
+  if (typeof wake === "function") {
+    _bgClientRecomputeWakeByClient.delete(key);
+    wake();
+  }
+}
 
 function scheduleBackgroundClientRecompute_(ctx, rawSheetsApi = null) {
   const key = String(ctx?.clientName || "").toLowerCase();
-  if (key && (_scheduledBgClientRecomputeByClient.has(key) || _inFlightClientRecomputeByClient.has(key))) {
-    return _scheduledBgClientRecomputeByClient.get(key) || _inFlightClientRecomputeByClient.get(key);
+  if (key) {
+    _bgClientRecomputeDeadlineByClient.set(key, Date.now() + BG_CLIENT_RECOMPUTE_DEBOUNCE_MS);
   }
-  // Yield briefly so the active HTTP response flushes, then let any fast
-  // debounced outbound Google Sheet push finish before CPU-bound HyperFormula runs.
+  if (key && _inFlightClientRecomputeByClient.has(key)) {
+    return _inFlightClientRecomputeByClient.get(key);
+  }
+  if (key && _scheduledBgClientRecomputeByClient.has(key)) {
+    const existingBg = _scheduledBgClientRecomputeByClient.get(key);
+    try {
+      waitUntil(existingBg);
+    } catch {
+      // Outside Vercel request context, existingBg continues running asynchronously
+    }
+    return existingBg;
+  }
+  // Debounce rapid back-to-back edits so the HTTP response flushes cleanly and
+  // CPU-bound HyperFormula runs once after any burst + outbound Google Sheet push.
   const bgPromise = (async () => {
     try {
-      await new Promise((resolve) => setTimeout(resolve, 75));
+      while (key) {
+        const deadline = _bgClientRecomputeDeadlineByClient.get(key) || 0;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        await new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            _bgClientRecomputeWakeByClient.delete(key);
+            resolve();
+          }, Math.min(remaining, BG_CLIENT_RECOMPUTE_DEBOUNCE_MS));
+          _bgClientRecomputeWakeByClient.set(key, () => {
+            clearTimeout(timer);
+            _bgClientRecomputeWakeByClient.delete(key);
+            resolve();
+          });
+        });
+      }
+      if (key) {
+        _bgClientRecomputeDeadlineByClient.delete(key);
+        _bgClientRecomputeWakeByClient.delete(key);
+      }
       if (
         ctx?.clientMode === "supabase" &&
         !ctx._suppressBridgeOutbound &&
@@ -3455,6 +3510,10 @@ function scheduleBackgroundClientRecompute_(ctx, rawSheetsApi = null) {
       }
       await recomputeClientFormulasAfterVirtualWrite_(ctx, [], rawSheetsApi);
     } finally {
+      if (key) {
+        _bgClientRecomputeDeadlineByClient.delete(key);
+        _bgClientRecomputeWakeByClient.delete(key);
+      }
       if (key && _scheduledBgClientRecomputeByClient.get(key) === bgPromise) {
         _scheduledBgClientRecomputeByClient.delete(key);
       }
@@ -4098,7 +4157,13 @@ async function syncPhase3OperatingInputsIfEnabled_(
   ctx,
   tabNames = [],
   preloadedGrids = null,
-  { allowClearAllNotes = false, throwOnError = false } = {}
+  {
+    allowClearAllNotes = false,
+    throwOnError = false,
+    preloadedInputsBundle = null,
+    skipNotesFkSync = false,
+    deferClientMetadataUpdate = false,
+  } = {}
 ) {
   if (!ctx || ctx.inputsMode !== "relational") return;
   const relevant = [...new Set((Array.isArray(tabNames) ? tabNames : []).filter((t) => PHASE3_INPUT_TAB_SET_.has(t)))];
@@ -4111,6 +4176,9 @@ async function syncPhase3OperatingInputsIfEnabled_(
       {
         ...(preloadedGrids ? { preloadedGrids } : {}),
         ...(allowClearAllNotes ? { allowClearAllNotes: true } : {}),
+        ...(preloadedInputsBundle ? { preloadedInputsBundle } : {}),
+        ...(skipNotesFkSync ? { skipNotesFkSync: true } : {}),
+        ...(deferClientMetadataUpdate ? { deferClientMetadataUpdate: true } : {}),
       }
     );
     const { invalidateClientRelationalMasterCache } = await import("./relationalMasterService.js");
@@ -4276,6 +4344,9 @@ async function runSingleImmediateClientTabsPass_(
     allowClearAllNotesTabs = new Set(),
     deferBackgroundRecompute = false,
     skipPrimaryRelationalJobsSync = false,
+    preloadedInputsBundle = null,
+    skipNotesFkSync = false,
+    deferClientMetadataUpdate = false,
   } = {}
 ) {
   const clientKey = String(ctx.clientName || "").toLowerCase();
@@ -4320,15 +4391,28 @@ async function runSingleImmediateClientTabsPass_(
   const records = {};
 
   // Always include KeyInfo in localGrids if cached (or load it if a tab besides Confirmed/Pipeline needs it)
+  // and if Outgoings is updated, include values-only Dashboard so Row 111 ("Making up CoS") evaluates immediately.
+  const needKeyInfo = allImmediateTabs.some((t) => t !== "Confirmed" && t !== "Pipeline");
+  const needDashboard = allImmediateTabs.includes("Outgoings") && !allImmediateTabs.includes("Dashboard");
+
   const keyInfoCacheKey = `${clientKey}::client::KeyInfo`;
   const keyInfoEntry = _gridMemoryCache.get(keyInfoCacheKey);
   let keyInfoRec = keyInfoEntry && keyInfoEntry.expiresAt > Date.now() ? keyInfoEntry.record : null;
-  if (
-    !keyInfoRec &&
-    allImmediateTabs.some((t) => t !== "Confirmed" && t !== "Pipeline")
-  ) {
-    keyInfoRec = await getOrLoadVirtualTabGrid_(ctx, "client", "KeyInfo", rawSheetsApi, { valuesOnly: true });
-  }
+
+  const dashEntry = needDashboard ? _gridMemoryCache.get(`${clientKey}::client::Dashboard`) : null;
+  let dashRec = dashEntry && dashEntry.expiresAt > Date.now() ? dashEntry.record : null;
+
+  const [loadedKeyInfoRec, loadedDashRec] = await Promise.all([
+    !keyInfoRec && needKeyInfo
+      ? getOrLoadVirtualTabGrid_(ctx, "client", "KeyInfo", rawSheetsApi, { valuesOnly: true })
+      : Promise.resolve(null),
+    !dashRec && needDashboard
+      ? getOrLoadVirtualTabGrid_(ctx, "client", "Dashboard", rawSheetsApi, { valuesOnly: true }).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+  if (!keyInfoRec && loadedKeyInfoRec) keyInfoRec = loadedKeyInfoRec;
+  if (!dashRec && loadedDashRec) dashRec = loadedDashRec;
+
   if (keyInfoRec && !allImmediateTabs.includes("KeyInfo")) {
     localGrids.KeyInfo = {
       values: Array.isArray(keyInfoRec.values_grid) ? keyInfoRec.values_grid : [],
@@ -4337,20 +4421,12 @@ async function runSingleImmediateClientTabsPass_(
     };
   }
 
-  // If Outgoings is updated, include values-only Dashboard so Row 111 ("Making up CoS") evaluates immediately
-  if (allImmediateTabs.includes("Outgoings") && !allImmediateTabs.includes("Dashboard")) {
-    const dashEntry = _gridMemoryCache.get(`${clientKey}::client::Dashboard`);
-    let dashRec = dashEntry && dashEntry.expiresAt > Date.now() ? dashEntry.record : null;
-    if (!dashRec) {
-      dashRec = await getOrLoadVirtualTabGrid_(ctx, "client", "Dashboard", rawSheetsApi, { valuesOnly: true }).catch(() => null);
-    }
-    if (dashRec) {
-      localGrids.Dashboard = {
-        values: Array.isArray(dashRec.values_grid) ? dashRec.values_grid : [],
-        formulas: [],
-        notes: {},
-      };
-    }
+  if (dashRec) {
+    localGrids.Dashboard = {
+      values: Array.isArray(dashRec.values_grid) ? dashRec.values_grid : [],
+      formulas: [],
+      notes: {},
+    };
   }
 
   const autoDerivedDashboard =
@@ -4422,16 +4498,21 @@ async function runSingleImmediateClientTabsPass_(
     }
   }
 
-  for (const tabName of immediateEvalTabs) {
-    const cacheKey = `${clientKey}::client::${tabName}`;
-    const entry = _gridMemoryCache.get(cacheKey);
-    let rec =
-      entry && entry.expiresAt > Date.now() && !entry.record?._valuesOnlyLoaded
-        ? entry.record
-        : null;
-    if (!rec) {
-      rec = await getOrLoadVirtualTabGrid_(ctx, "client", tabName, rawSheetsApi);
-    }
+  const loadedImmediateRecs = await Promise.all(
+    immediateEvalTabs.map(async (tabName) => {
+      const cacheKey = `${clientKey}::client::${tabName}`;
+      const entry = _gridMemoryCache.get(cacheKey);
+      let rec =
+        entry && entry.expiresAt > Date.now() && !entry.record?._valuesOnlyLoaded
+          ? entry.record
+          : null;
+      if (!rec) {
+        rec = await getOrLoadVirtualTabGrid_(ctx, "client", tabName, rawSheetsApi);
+      }
+      return [tabName, rec];
+    })
+  );
+  for (const [tabName, rec] of loadedImmediateRecs) {
     if (!rec) continue;
     records[tabName] = rec;
     const origVals = Array.isArray(rec.values_grid) ? rec.values_grid : [];
@@ -4570,6 +4651,9 @@ async function runSingleImmediateClientTabsPass_(
     await syncPhase3OperatingInputsIfEnabled_(ctx, allImmediateTabs, localGrids, {
       allowClearAllNotes: mergedAllowClearNotes.size > 0,
       throwOnError: ctx.inputsReadMode === "relational",
+      preloadedInputsBundle,
+      skipNotesFkSync,
+      deferClientMetadataUpdate,
     });
   } catch (relSyncErr) {
     invalidateMasterEngineCache(ctx.clientName, "client", allImmediateTabs);
@@ -4701,6 +4785,7 @@ async function runSingleImmediateClientTabsPass_(
   if (!deferBackgroundRecompute) {
     scheduleBackgroundClientRecompute_(ctx, rawSheetsApi);
   }
+  return { localGrids };
 }
 
 export async function commitDirectRelationalProjectionToEngine_(
@@ -4714,9 +4799,9 @@ export async function commitDirectRelationalProjectionToEngine_(
     deferBackgroundRecompute = false,
   } = {}
 ) {
-  if (!ctx?.clientName) return;
+  if (!ctx?.clientName) return null;
   const tabs = [...new Set((Array.isArray(targetTabNames) ? targetTabNames : [targetTabNames]).filter(Boolean))];
-  if (tabs.length === 0) return;
+  if (tabs.length === 0) return null;
 
   const clientKeyLower = String(ctx.clientName || "").trim().toLowerCase();
   invalidateMasterEngineCache(ctx.clientName, "client", tabs);
@@ -4729,13 +4814,30 @@ export async function commitDirectRelationalProjectionToEngine_(
     invalidateClientRelationalMasterCache(ctx.clientName);
   } catch { }
 
+  const bundleOut = {};
+  const needKeyInfoWarm = tabs.some((t) => t !== "Confirmed" && t !== "Pipeline");
+  const needDashboardWarm = tabs.includes("Outgoings") && !tabs.includes("Dashboard");
+  const keyInfoEntry = needKeyInfoWarm ? _gridMemoryCache.get(`${clientKeyLower}::client::KeyInfo`) : null;
+  const dashEntry = needDashboardWarm ? _gridMemoryCache.get(`${clientKeyLower}::client::Dashboard`) : null;
+  const shouldWarmKeyInfo = needKeyInfoWarm && !(keyInfoEntry && keyInfoEntry.expiresAt > Date.now());
+  const shouldWarmDash = needDashboardWarm && !(dashEntry && dashEntry.expiresAt > Date.now());
+
   try {
     const { loadNativeClientTabRecordsBatch } = await import("./nativeClientCalcService.js");
-    const loadedMap = await loadNativeClientTabRecordsBatch(ctx, tabs, {
-      source: "db",
-      valuesOnly: false,
-      includeNotes: true,
-    });
+    const [loadedMap] = await Promise.all([
+      loadNativeClientTabRecordsBatch(ctx, tabs, {
+        source: "db",
+        valuesOnly: false,
+        includeNotes: true,
+        bundleOut,
+      }),
+      shouldWarmKeyInfo
+        ? getOrLoadVirtualTabGrid_(ctx, "client", "KeyInfo", null, { valuesOnly: true }).catch(() => null)
+        : Promise.resolve(null),
+      shouldWarmDash
+        ? getOrLoadVirtualTabGrid_(ctx, "client", "Dashboard", null, { valuesOnly: true }).catch(() => null)
+        : Promise.resolve(null),
+    ]);
     for (const t of tabs) {
       const rec = loadedMap?.[t];
       if (!rec || !Array.isArray(rec.values_grid) || rec.values_grid.length === 0) continue;
@@ -4786,14 +4888,31 @@ export async function commitDirectRelationalProjectionToEngine_(
     notesChangedTabs,
     allowClearAllNotesTabs,
   });
-  await runSingleImmediateClientTabsPass_(ctx, [], null, {
+  const notesChangedLen = notesChangedTabs instanceof Set ? notesChangedTabs.size : Array.isArray(notesChangedTabs) ? notesChangedTabs.length : 0;
+  const allowClearLen = allowClearAllNotesTabs instanceof Set ? allowClearAllNotesTabs.size : Array.isArray(allowClearAllNotesTabs) ? allowClearAllNotesTabs.length : 0;
+  const canSkipNotesFkSync =
+    notesChangedLen === 0 &&
+    allowClearLen === 0 &&
+    (!Array.isArray(structuralRequests) || structuralRequests.length === 0);
+  const passRes = await runSingleImmediateClientTabsPass_(ctx, [], null, {
     deferBackgroundRecompute,
     skipPrimaryRelationalJobsSync: true,
+    preloadedInputsBundle: bundleOut.inputsBundle || null,
+    skipNotesFkSync: canSkipNotesFkSync,
+    deferClientMetadataUpdate: true,
   });
+  return {
+    grids: passRes?.localGrids || {},
+    inputsBundle: bundleOut.inputsBundle || null,
+  };
 }
 
 async function recomputeClientFormulasAfterVirtualWrite_(ctx, updatedTabNames, rawSheetsApi) {
   const clientKey = String(ctx.clientName || "").toLowerCase();
+  if (clientKey) {
+    _bgClientRecomputeDeadlineByClient.delete(clientKey);
+    wakeBackgroundClientRecomputeSleep_(clientKey);
+  }
   _lastClientEditTimestampMap.set(clientKey, Date.now());
   if (Array.isArray(updatedTabNames) && updatedTabNames.length > 0) {
     queuePendingClientTabs_(ctx, updatedTabNames);

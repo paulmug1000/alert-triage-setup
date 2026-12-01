@@ -640,19 +640,25 @@ export async function preloadClientRelationalProactiveBundle(
       )
       : Promise.resolve([]),
     includeFinancials
-      ? supabase
-        .from("pulse_employees")
-        .select("sheet_row_num, employee_name, role_title, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_forecasts, raw_scalars")
-        .eq("client_id", ctx.clientId)
-        .order("sheet_row_num", { ascending: true })
-      : Promise.resolve({ data: [], error: null }),
+      ? fetchAllPages_(() =>
+        supabase
+          .from("pulse_employees")
+          .select("id, sheet_row_num, employee_name, role_title, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_forecasts, raw_scalars")
+          .eq("client_id", ctx.clientId)
+          .order("sheet_row_num", { ascending: true })
+          .order("id", { ascending: true })
+      )
+      : Promise.resolve([]),
     includeInputs || includeFinancials
-      ? supabase
-        .from("pulse_outgoing_items")
-        .select("sheet_row_num, section, name, raw_scalars, monthly_amounts, cell_notes")
-        .eq("client_id", ctx.clientId)
-        .order("sheet_row_num", { ascending: true })
-      : Promise.resolve({ data: [], error: null }),
+      ? fetchAllPages_(() =>
+        supabase
+          .from("pulse_outgoing_items")
+          .select("id, sheet_row_num, section, name, raw_scalars, monthly_amounts, cell_notes")
+          .eq("client_id", ctx.clientId)
+          .order("sheet_row_num", { ascending: true })
+          .order("id", { ascending: true })
+      )
+      : Promise.resolve([]),
     needBlueprints && blueprintTabs.length > 0
       ? supabase
         .from("pulse_client_tab_blueprints")
@@ -820,7 +826,7 @@ export async function preloadClientRelationalProactiveBundle(
     });
   }
 
-  const outgoingItems = outgRows?.data || [];
+  const outgoingItems = Array.isArray(outgRows) ? outgRows : outgRows?.data || [];
   const outgoingsData = includeInputs
     ? buildOutgoingsRowData_(headerByTab.get("Outgoings") || [], outgoingItems)
     : null;
@@ -829,7 +835,7 @@ export async function preloadClientRelationalProactiveBundle(
     ? buildSalaryCheckData_({
       salHeaderRow: headerByTab.get("Salaries") || [],
       outgHeaderRow: headerByTab.get("Outgoings") || [],
-      employees: empRows?.data || [],
+      employees: Array.isArray(empRows) ? empRows : empRows?.data || [],
       perfRows: perfRowsRes?.data || [],
       outgoingItems,
     })

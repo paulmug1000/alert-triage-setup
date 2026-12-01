@@ -104,6 +104,128 @@ const parseNum = (val) => {
   return isNeg ? -Math.abs(num) : num;
 };
 
+const detectDividendCurrencySymbol = (dividends) => {
+  for (const fy of dividends?.fyConfigs || []) {
+    const candidates = [
+      fy?.row118?.total,
+      ...(fy?.row118?.months || []).map((m) => m?.value),
+      fy?.row119?.total,
+    ];
+    for (const v of candidates) {
+      const s = String(v || "").trim();
+      if (s.includes("$")) return "$";
+      if (s.includes("€")) return "€";
+      if (s.includes("£")) return "£";
+    }
+  }
+  return "£";
+};
+
+const formatDividendWholeCurrency = (val, sym = "£") => {
+  if (typeof val === "string" && val.trim().startsWith("=")) {
+    return val.trim();
+  }
+  const num = parseNum(val);
+  const rounded = Math.round(num);
+  if (rounded < 0) {
+    return `-${sym}${Math.abs(rounded).toLocaleString("en-GB")}`;
+  }
+  return `${sym}${rounded.toLocaleString("en-GB")}`;
+};
+
+const parseDeliveryFraction = (val) => {
+  if (val === null || val === undefined || val === "") return 0;
+  if (typeof val === "number") {
+    if (isNaN(val)) return 0;
+    return Math.max(0, Math.min(1, val > 1 ? val / 100 : val));
+  }
+  const s = String(val).trim();
+  if (!s) return 0;
+  const num = parseNum(s.replace(/%/g, ""));
+  if (s.includes("%") || num > 1) {
+    return Math.max(0, Math.min(1, num / 100));
+  }
+  return Math.max(0, Math.min(1, num));
+};
+
+const applyOptimisticDividendUpdate = (prevData, { sheetRow = 118, monthlyAmounts = null, deliveryPct = undefined } = {}) => {
+  if (!prevData?.dividends?.fyConfigs) return prevData;
+  const sym = detectDividendCurrencySymbol(prevData.dividends);
+  const nextFyConfigs = prevData.dividends.fyConfigs.map((fy) => {
+    const prev118 = fy.row118 || { months: [], deliveryPct: "0%", total: `${sym}0` };
+    const prev119 = fy.row119 || { months: [], deliveryPct: "", total: "", hasData: false };
+    const next118Months = (prev118.months || []).map((m) =>
+      sheetRow === 118 && monthlyAmounts && Object.prototype.hasOwnProperty.call(monthlyAmounts, m.colLetter)
+        ? { ...m, value: formatDividendWholeCurrency(monthlyAmounts[m.colLetter], sym) }
+        : m
+    );
+    const next119Months = (prev119.months || []).map((m) =>
+      sheetRow === 119 && monthlyAmounts && Object.prototype.hasOwnProperty.call(monthlyAmounts, m.colLetter)
+        ? { ...m, value: formatDividendWholeCurrency(monthlyAmounts[m.colLetter], sym) }
+        : m
+    );
+    const next118Pct = deliveryPct !== undefined && deliveryPct !== null ? String(deliveryPct) : prev118.deliveryPct;
+    const sum118 = next118Months.reduce((acc, m) => acc + parseNum(m?.value), 0);
+    const sum119 = next119Months.reduce((acc, m) => acc + parseNum(m?.value), 0);
+    const next119HasData = Boolean(
+      prev119.hasData || (sheetRow === 119 && monthlyAmounts && Object.keys(monthlyAmounts).length > 0)
+    );
+    const frac118 = parseDeliveryFraction(next118Pct);
+    const frac119 = parseDeliveryFraction(prev119.deliveryPct || next118Pct);
+
+    const monthCount = Math.max(next118Months.length, fy.totalsDelivery?.months?.length || 0);
+    const nextDelMonths = [];
+    const nextNonDelMonths = [];
+    let delTotal = 0;
+    let nonDelTotal = 0;
+    for (let i = 0; i < monthCount; i += 1) {
+      const v118 = parseNum(next118Months[i]?.value);
+      const v119 = next119HasData ? parseNum(next119Months[i]?.value) : 0;
+      const dVal = v118 * frac118 + v119 * frac119;
+      const ndVal = v118 * (1 - frac118) + v119 * (1 - frac119);
+      delTotal += dVal;
+      nonDelTotal += ndVal;
+      const baseDel = fy.totalsDelivery?.months?.[i] || { colLetter: next118Months[i]?.colLetter, label: next118Months[i]?.label, isoMonth: next118Months[i]?.isoMonth || null };
+      const baseNonDel = fy.totalsNonDelivery?.months?.[i] || { colLetter: next118Months[i]?.colLetter, label: next118Months[i]?.label, isoMonth: next118Months[i]?.isoMonth || null };
+      nextDelMonths.push({ ...baseDel, value: formatDividendWholeCurrency(dVal, sym) });
+      nextNonDelMonths.push({ ...baseNonDel, value: formatDividendWholeCurrency(ndVal, sym) });
+    }
+
+    return {
+      ...fy,
+      row118: {
+        ...prev118,
+        deliveryPct: next118Pct,
+        months: next118Months,
+        total: formatDividendWholeCurrency(sum118, sym),
+      },
+      row119: {
+        ...prev119,
+        months: next119Months,
+        hasData: next119HasData,
+        total: next119HasData ? formatDividendWholeCurrency(sum119, sym) : prev119.total,
+      },
+      totalsDelivery: {
+        ...(fy.totalsDelivery || {}),
+        months: nextDelMonths,
+        total: formatDividendWholeCurrency(delTotal, sym),
+      },
+      totalsNonDelivery: {
+        ...(fy.totalsNonDelivery || {}),
+        months: nextNonDelMonths,
+        total: formatDividendWholeCurrency(nonDelTotal, sym),
+      },
+    };
+  });
+  return {
+    ...prevData,
+    dividends: {
+      ...prevData.dividends,
+      fyConfigs: nextFyConfigs,
+    },
+  };
+};
+
 const hasMonthAmounts = (ea) => {
   if (!ea.name || !ea.name.trim()) return false;
   return (
@@ -177,10 +299,54 @@ export default function SalariesView({
   const [hoveredDividendCell, setHoveredDividendCell] = useState(null); // { sheetRow, colIdx }
   const [zeroingRow, setZeroingRow] = useState(null);
   const [dividendDragState, setDividendDragState] = useState(null); // { sheetRow, startIdx, currentIdx, sourceValue, colLetters }
+  const [dividendSaveStatus, setDividendSaveStatus] = useState("idle"); // "idle" | "saving" | "saved" | "error"
+  const [dividendSaveError, setDividendSaveError] = useState("");
+  const [pendingDividendCells, setPendingDividendCells] = useState(() => new Set());
+  const [recentlySavedDividendCells, setRecentlySavedDividendCells] = useState(() => new Set());
   const dividendDragRef = useRef(null);
   const suppressDividendClickRef = useRef(false);
   const saveDividendsBatchRef = useRef(null);
   const dividendRowRefs = useRef({});
+  const salariesDataRef = useRef(salariesData);
+  const selectedClientKeyRef = useRef(selectedClient?.clientSheetId || "");
+  const fetchSalariesSeqRef = useRef(0);
+  const dividendSaveSeqRef = useRef(0);
+  const activeDividendSavesRef = useRef(0);
+  const dividendSaveChainRef = useRef(Promise.resolve());
+  const pendingDividendCountByKeyRef = useRef(new Map());
+  const lastFailedDividendActionRef = useRef(null);
+  const dividendSavedTimerRef = useRef(null);
+  const recentlySavedTimerRef = useRef(null);
+
+  useEffect(() => {
+    salariesDataRef.current = salariesData;
+  }, [salariesData]);
+
+  useEffect(() => {
+    selectedClientKeyRef.current = selectedClient?.clientSheetId || "";
+    activeDividendSavesRef.current = 0;
+    pendingDividendCountByKeyRef.current.clear();
+    lastFailedDividendActionRef.current = null;
+    if (dividendSavedTimerRef.current) {
+      clearTimeout(dividendSavedTimerRef.current);
+      dividendSavedTimerRef.current = null;
+    }
+    if (recentlySavedTimerRef.current) {
+      clearTimeout(recentlySavedTimerRef.current);
+      recentlySavedTimerRef.current = null;
+    }
+    setDividendSaveStatus("idle");
+    setDividendSaveError("");
+    setPendingDividendCells(new Set());
+    setRecentlySavedDividendCells(new Set());
+  }, [selectedClient?.clientSheetId]);
+
+  useEffect(() => {
+    return () => {
+      if (dividendSavedTimerRef.current) clearTimeout(dividendSavedTimerRef.current);
+      if (recentlySavedTimerRef.current) clearTimeout(recentlySavedTimerRef.current);
+    };
+  }, []);
 
   // Resolve active client from managedClient or initialClient
   useEffect(() => {
@@ -232,9 +398,11 @@ export default function SalariesView({
   const fetchSalaries = useCallback(async (client, bypassCache = false, silent = false) => {
     if (!client || !client.masterSheetId || !client.clientSheetId) return;
     const cleanId = cleanSheetId ? cleanSheetId(client.clientSheetId) : client.clientSheetId;
+    const reqSeq = ++fetchSalariesSeqRef.current;
 
     const cached = !bypassCache ? getCachedClientData(client.clientSheetId, "salaries") : null;
     if (cached?.data) {
+      salariesDataRef.current = cached.data;
       setSalariesData(cached.data);
       setSelectedMonthIdx(cached.data.defaultMonthIndex ?? 0);
       setSelectedFyIdx(cached.data.dividends?.defaultFyIndex ?? 0);
@@ -250,8 +418,10 @@ export default function SalariesView({
       if (inFlight) {
         try {
           await inFlight;
+          if (reqSeq !== fetchSalariesSeqRef.current) return;
           const fresh = getCachedClientData(client.clientSheetId, "salaries");
           if (fresh?.data) {
+            salariesDataRef.current = fresh.data;
             setSalariesData(fresh.data);
             setSelectedMonthIdx(fresh.data.defaultMonthIndex ?? 0);
             setSelectedFyIdx(fresh.data.dividends?.defaultFyIndex ?? 0);
@@ -274,6 +444,8 @@ export default function SalariesView({
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to load salaries data");
       }
+      if (reqSeq !== fetchSalariesSeqRef.current) return;
+      salariesDataRef.current = data;
       setSalariesData(data);
       if (!silent) {
         setSelectedMonthIdx(data.defaultMonthIndex ?? 0);
@@ -283,7 +455,9 @@ export default function SalariesView({
       setCachedClientData(client.clientSheetId, "salaries", data);
     } catch (err) {
       console.error("Failed to fetch salaries:", err);
-      if (!silent) setError(err.message || "Failed to load salaries data");
+      if (!silent && reqSeq === fetchSalariesSeqRef.current) {
+        setError(err.message || "Failed to load salaries data");
+      }
     } finally {
       if (!silent) setLoading(false);
     }
@@ -305,6 +479,7 @@ export default function SalariesView({
       !loading &&
       !saving &&
       !savingDividendPct &&
+      dividendSaveStatus !== "saving" &&
       !editingEmployee &&
       !editingDividendMonth &&
       !editingDividendPct &&
@@ -391,95 +566,176 @@ export default function SalariesView({
   };
 
   // ── SAVE DIVIDEND PERCENTAGE HANDLER ───────────────────────────────────────
-  const handleSaveDividendPct = async () => {
-    if (!selectedClient) return;
-    setSaving(true);
+  const handleSaveDividendPct = async (pctOverride = undefined) => {
+    const clientSnapshot = selectedClient;
+    if (!clientSnapshot) return;
+    const nextPct = typeof pctOverride === "string" || typeof pctOverride === "number" ? pctOverride : dividendPctInput;
+    const clientKeyAtStart = clientSnapshot.clientSheetId || "";
+    const curData = salariesDataRef.current;
+    const prevDividends = curData?.dividends || null;
+    const row118Uuid =
+      curData?.dividends?.fyConfigs?.[selectedFyIdx]?.row118?.outgoingItemUuid ||
+      curData?.dividends?.fyConfigs?.[0]?.row118?.outgoingItemUuid ||
+      null;
+
+    const mySeq = ++dividendSaveSeqRef.current;
+    fetchSalariesSeqRef.current += 1;
+    if (dividendSavedTimerRef.current) {
+      clearTimeout(dividendSavedTimerRef.current);
+      dividendSavedTimerRef.current = null;
+    }
+
+    const optimisticData = applyOptimisticDividendUpdate(curData, { sheetRow: 118, deliveryPct: nextPct });
+    if (optimisticData && optimisticData !== curData) {
+      salariesDataRef.current = optimisticData;
+      setSalariesData(optimisticData);
+      setCachedClientData(clientSnapshot.clientSheetId, "salaries", optimisticData);
+    }
+
+    setEditingDividendPct(false);
     setSavingDividendPct(true);
+    setDividendSaveError("");
     setError(null);
-    try {
-      const row118Uuid =
-        salariesData?.dividends?.fyConfigs?.[selectedFyIdx]?.row118?.outgoingItemUuid ||
-        salariesData?.dividends?.fyConfigs?.[0]?.row118?.outgoingItemUuid ||
-        null;
+    lastFailedDividendActionRef.current = null;
+    setDividendSaveStatus("saving");
+    activeDividendSavesRef.current += 1;
+
+    const runSave = async () => {
       const res = await fetch("/api/pma/salaries", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "save_dividends",
-          clientName: selectedClient.clientName,
-          masterSheetId: selectedClient.masterSheetId,
-          clientSheetId: selectedClient.clientSheetId,
+          clientName: clientSnapshot.clientName,
+          masterSheetId: clientSnapshot.masterSheetId,
+          clientSheetId: clientSnapshot.clientSheetId,
           sheetRow: 118,
           ...(row118Uuid ? { outgoingItemUuid: row118Uuid } : {}),
-          deliveryPct: dividendPctInput,
+          deliveryPct: nextPct,
         }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to save delivery %");
       }
-      setSalariesData((prev) => {
-        if (!prev?.dividends?.fyConfigs) return prev;
-        const nextFyConfigs = prev.dividends.fyConfigs.map((fy, idx) => {
-          if (idx !== selectedFyIdx) return fy;
-          return {
-            ...fy,
-            row118: {
-              ...fy.row118,
-              deliveryPct: dividendPctInput,
-            },
-          };
-        });
-        return {
-          ...prev,
-          dividends: {
-            ...prev.dividends,
-            fyConfigs: nextFyConfigs,
-          },
-        };
-      });
-      setEditingDividendPct(false);
-      showSuccess("Updated Dividends Delivery % successfully.");
-      fetchSalaries(selectedClient, true, true);
+      return data;
+    };
+
+    const queued = dividendSaveChainRef.current.then(runSave, runSave);
+    dividendSaveChainRef.current = queued.catch(() => { });
+
+    try {
+      const data = await queued;
+      if (selectedClientKeyRef.current !== clientKeyAtStart) return;
+
+      if (mySeq === dividendSaveSeqRef.current) {
+        if (data.dividends) {
+          const base = salariesDataRef.current;
+          if (base) {
+            const nextData = { ...base, dividends: data.dividends };
+            salariesDataRef.current = nextData;
+            setSalariesData(nextData);
+            setCachedClientData(clientSnapshot.clientSheetId, "salaries", nextData);
+          }
+        } else {
+          fetchSalaries(clientSnapshot, true, true);
+        }
+      }
+
+      activeDividendSavesRef.current = Math.max(0, activeDividendSavesRef.current - 1);
+      if (activeDividendSavesRef.current === 0) {
+        setDividendSaveStatus("saved");
+        dividendSavedTimerRef.current = setTimeout(() => {
+          setDividendSaveStatus((prev) => (prev === "saved" ? "idle" : prev));
+        }, 2500);
+      }
+      showSuccess("Updated dividends delivery % successfully.");
     } catch (err) {
       console.error("Save dividend pct error:", err);
-      setError(err.message || "Error saving delivery %");
+      if (selectedClientKeyRef.current !== clientKeyAtStart) return;
+      activeDividendSavesRef.current = Math.max(0, activeDividendSavesRef.current - 1);
+      if (mySeq === dividendSaveSeqRef.current && prevDividends) {
+        const base = salariesDataRef.current;
+        if (base) {
+          const rolledBack = { ...base, dividends: prevDividends };
+          salariesDataRef.current = rolledBack;
+          setSalariesData(rolledBack);
+          setCachedClientData(clientSnapshot.clientSheetId, "salaries", rolledBack);
+        }
+      }
+      lastFailedDividendActionRef.current = { type: "pct", deliveryPct: nextPct };
+      const errMsg = err.message || "Error saving delivery %";
+      setDividendSaveError(errMsg);
+      setDividendSaveStatus("error");
+      setError(errMsg);
     } finally {
-      setSaving(false);
-      setSavingDividendPct(false);
+      if (selectedClientKeyRef.current === clientKeyAtStart) {
+        setSavingDividendPct(false);
+      }
     }
   };
 
   // ── SAVE DIVIDEND MONTHLY AMOUNTS (SINGLE OR DRAG BATCH) ───────────────────
   const saveDividendsBatch = async (targetRow, monthlyAmounts, successMsg) => {
-    if (!selectedClient || !monthlyAmounts || Object.keys(monthlyAmounts).length === 0) return;
-    setSaving(true);
-    setError(null);
-    try {
-      const rowProp = targetRow === 119 ? "row119" : "row118";
-      const outgoingItemUuid =
-        salariesData?.dividends?.fyConfigs?.[selectedFyIdx]?.[rowProp]?.outgoingItemUuid ||
-        salariesData?.dividends?.fyConfigs?.[0]?.[rowProp]?.outgoingItemUuid ||
-        null;
-      const colToIso = new Map();
-      (salariesData?.dividends?.fyConfigs || []).forEach((fy) => {
-        (fy.monthCols || []).forEach((mc) => {
-          if (mc.colLetter && mc.isoMonth) colToIso.set(mc.colLetter, mc.isoMonth);
-        });
+    const clientSnapshot = selectedClient;
+    if (!clientSnapshot || !monthlyAmounts || Object.keys(monthlyAmounts).length === 0) return;
+    const clientKeyAtStart = clientSnapshot.clientSheetId || "";
+    const curData = salariesDataRef.current;
+    const prevDividends = curData?.dividends || null;
+    const rowProp = targetRow === 119 ? "row119" : "row118";
+    const outgoingItemUuid =
+      curData?.dividends?.fyConfigs?.[selectedFyIdx]?.[rowProp]?.outgoingItemUuid ||
+      curData?.dividends?.fyConfigs?.[0]?.[rowProp]?.outgoingItemUuid ||
+      null;
+
+    const colToIso = new Map();
+    (curData?.dividends?.fyConfigs || []).forEach((fy) => {
+      (fy.monthCols || []).forEach((mc) => {
+        if (mc.colLetter && mc.isoMonth) colToIso.set(mc.colLetter, mc.isoMonth);
       });
-      const semanticMonthlyAmounts = {};
-      for (const [colLetter, val] of Object.entries(monthlyAmounts)) {
-        const key = colToIso.get(colLetter) || colLetter;
-        semanticMonthlyAmounts[key] = val;
-      }
+    });
+    const semanticMonthlyAmounts = {};
+    for (const [colLetter, val] of Object.entries(monthlyAmounts)) {
+      const key = colToIso.get(colLetter) || colLetter;
+      semanticMonthlyAmounts[key] = val;
+    }
+
+    const mySeq = ++dividendSaveSeqRef.current;
+    fetchSalariesSeqRef.current += 1;
+    if (dividendSavedTimerRef.current) {
+      clearTimeout(dividendSavedTimerRef.current);
+      dividendSavedTimerRef.current = null;
+    }
+
+    const cellKeys = Object.keys(monthlyAmounts).map((colLetter) => `${targetRow}:${colLetter}`);
+    cellKeys.forEach((ck) => {
+      pendingDividendCountByKeyRef.current.set(ck, (pendingDividendCountByKeyRef.current.get(ck) || 0) + 1);
+    });
+    setPendingDividendCells(new Set(pendingDividendCountByKeyRef.current.keys()));
+
+    const optimisticData = applyOptimisticDividendUpdate(curData, { sheetRow: targetRow, monthlyAmounts });
+    if (optimisticData && optimisticData !== curData) {
+      salariesDataRef.current = optimisticData;
+      setSalariesData(optimisticData);
+      setCachedClientData(clientSnapshot.clientSheetId, "salaries", optimisticData);
+    }
+
+    setEditingDividendMonth(null);
+    setDividendSaveError("");
+    setError(null);
+    lastFailedDividendActionRef.current = null;
+    setDividendSaveStatus("saving");
+    activeDividendSavesRef.current += 1;
+
+    const runSave = async () => {
       const res = await fetch("/api/pma/salaries", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "save_dividends",
-          clientName: selectedClient.clientName,
-          masterSheetId: selectedClient.masterSheetId,
-          clientSheetId: selectedClient.clientSheetId,
+          clientName: clientSnapshot.clientName,
+          masterSheetId: clientSnapshot.masterSheetId,
+          clientSheetId: clientSnapshot.clientSheetId,
           sheetRow: targetRow,
           ...(outgoingItemUuid ? { outgoingItemUuid } : {}),
           monthlyAmounts: semanticMonthlyAmounts,
@@ -489,44 +745,95 @@ export default function SalariesView({
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to save dividend amount");
       }
-      setSalariesData((prev) => {
-        if (!prev?.dividends?.fyConfigs) return prev;
-        const rowProp = targetRow === 119 ? "row119" : "row118";
-        const nextFyConfigs = prev.dividends.fyConfigs.map((fy) => {
-          const rowObj = fy[rowProp];
-          if (!rowObj?.months) return fy;
-          const updatedMonths = rowObj.months.map((m) =>
-            Object.prototype.hasOwnProperty.call(monthlyAmounts, m.colLetter)
-              ? { ...m, value: monthlyAmounts[m.colLetter] }
-              : m
-          );
-          return {
-            ...fy,
-            [rowProp]: {
-              ...rowObj,
-              months: updatedMonths,
-            },
-          };
-        });
-        return {
-          ...prev,
-          dividends: {
-            ...prev.dividends,
-            fyConfigs: nextFyConfigs,
-          },
-        };
+      return data;
+    };
+
+    const queued = dividendSaveChainRef.current.then(runSave, runSave);
+    dividendSaveChainRef.current = queued.catch(() => { });
+
+    const releasePendingKeys = () => {
+      cellKeys.forEach((ck) => {
+        const nextCount = (pendingDividendCountByKeyRef.current.get(ck) || 1) - 1;
+        if (nextCount > 0) pendingDividendCountByKeyRef.current.set(ck, nextCount);
+        else pendingDividendCountByKeyRef.current.delete(ck);
       });
-      setEditingDividendMonth(null);
+      setPendingDividendCells(new Set(pendingDividendCountByKeyRef.current.keys()));
+    };
+
+    try {
+      const data = await queued;
+      if (selectedClientKeyRef.current !== clientKeyAtStart) return;
+
+      releasePendingKeys();
+      if (mySeq === dividendSaveSeqRef.current) {
+        if (data.dividends) {
+          const base = salariesDataRef.current;
+          if (base) {
+            const nextData = { ...base, dividends: data.dividends };
+            salariesDataRef.current = nextData;
+            setSalariesData(nextData);
+            setCachedClientData(clientSnapshot.clientSheetId, "salaries", nextData);
+          }
+        } else {
+          fetchSalaries(clientSnapshot, true, true);
+        }
+      }
+
+      if (recentlySavedTimerRef.current) clearTimeout(recentlySavedTimerRef.current);
+      setRecentlySavedDividendCells((prev) => {
+        const next = new Set(prev);
+        cellKeys.forEach((ck) => next.add(ck));
+        return next;
+      });
+      recentlySavedTimerRef.current = setTimeout(() => {
+        setRecentlySavedDividendCells(new Set());
+      }, 1200);
+
+      activeDividendSavesRef.current = Math.max(0, activeDividendSavesRef.current - 1);
+      if (activeDividendSavesRef.current === 0) {
+        setDividendSaveStatus("saved");
+        dividendSavedTimerRef.current = setTimeout(() => {
+          setDividendSaveStatus((prev) => (prev === "saved" ? "idle" : prev));
+        }, 2500);
+      }
       showSuccess(successMsg);
-      fetchSalaries(selectedClient, true, true);
     } catch (err) {
       console.error("Save dividend amount error:", err);
-      setError(err.message || "Error saving dividend amount");
-    } finally {
-      setSaving(false);
+      if (selectedClientKeyRef.current !== clientKeyAtStart) return;
+      releasePendingKeys();
+      activeDividendSavesRef.current = Math.max(0, activeDividendSavesRef.current - 1);
+      if (mySeq === dividendSaveSeqRef.current && prevDividends) {
+        const base = salariesDataRef.current;
+        if (base) {
+          const rolledBack = { ...base, dividends: prevDividends };
+          salariesDataRef.current = rolledBack;
+          setSalariesData(rolledBack);
+          setCachedClientData(clientSnapshot.clientSheetId, "salaries", rolledBack);
+        }
+      }
+      lastFailedDividendActionRef.current = {
+        type: "batch",
+        targetRow,
+        monthlyAmounts,
+        successMsg,
+      };
+      const errMsg = err.message || "Error saving dividend amount";
+      setDividendSaveError(errMsg);
+      setDividendSaveStatus("error");
+      setError(errMsg);
     }
   };
   saveDividendsBatchRef.current = saveDividendsBatch;
+
+  const handleRetryDividendSave = () => {
+    const failed = lastFailedDividendActionRef.current;
+    if (!failed) return;
+    if (failed.type === "pct") {
+      handleSaveDividendPct(failed.deliveryPct);
+    } else if (failed.type === "batch") {
+      saveDividendsBatch(failed.targetRow, failed.monthlyAmounts, failed.successMsg);
+    }
+  };
 
   const handleSaveDividendAmount = async (colLetter, newVal) => {
     if (!selectedClient || !colLetter) return;
@@ -911,7 +1218,7 @@ export default function SalariesView({
             <button
               type="button"
               onClick={() => selectedClient && fetchSalaries(selectedClient, true)}
-              disabled={loading || saving}
+              disabled={loading || saving || dividendSaveStatus === "saving"}
               style={{
                 padding: "7px 14px",
                 background: "#f8fafc",
@@ -920,7 +1227,7 @@ export default function SalariesView({
                 fontSize: "13px",
                 fontWeight: 600,
                 color: "#334155",
-                cursor: loading ? "not-allowed" : "pointer",
+                cursor: loading || dividendSaveStatus === "saving" ? "not-allowed" : "pointer",
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "6px",
@@ -1652,14 +1959,82 @@ export default function SalariesView({
                   gap: "14px",
                 }}
               >
-                <div>
-                  <span style={{ fontSize: "15px", fontWeight: 700, color: "#1e293b" }}>
-                    Dividends in lieu of salary
-                  </span>
-                  {isSysAdmin && (
-                    <span style={{ fontSize: "12px", color: "#64748b", marginLeft: "8px" }}>
-                      (Outgoings Tab · Client Sheet · Rows 118:121)
+                <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+                  <div>
+                    <span style={{ fontSize: "15px", fontWeight: 700, color: "#1e293b" }}>
+                      Dividends in lieu of salary
                     </span>
+                    {isSysAdmin && (
+                      <span style={{ fontSize: "12px", color: "#64748b", marginLeft: "8px" }}>
+                        (Outgoings Tab · Client Sheet · Rows 118:121)
+                      </span>
+                    )}
+                  </div>
+                  {dividendSaveStatus === "saving" && (
+                    <span
+                      role="status"
+                      aria-live="polite"
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "6px",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        color: "#0047AB",
+                        background: "#eff6ff",
+                        border: "1px solid #bfdbfe",
+                        padding: "3px 10px",
+                        borderRadius: "12px",
+                      }}
+                    >
+                      <Spinner size={12} color="#0047AB" />
+                      <span>Saving changes...</span>
+                    </span>
+                  )}
+                  {dividendSaveStatus === "saved" && (
+                    <span
+                      role="status"
+                      aria-live="polite"
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "4px",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        color: "#15803d",
+                        background: "#f0fdf4",
+                        border: "1px solid #bbf7d0",
+                        padding: "3px 10px",
+                        borderRadius: "12px",
+                      }}
+                    >
+                      <span>Saved</span>
+                    </span>
+                  )}
+                  {dividendSaveStatus === "error" && (
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                      <span style={{ fontSize: "12px", fontWeight: 600, color: "#b91c1c" }}>
+                        {dividendSaveError || "Failed to save changes"}
+                      </span>
+                      {lastFailedDividendActionRef.current && (
+                        <button
+                          type="button"
+                          onClick={handleRetryDividendSave}
+                          style={{
+                            background: "#fee2e2",
+                            border: "1px solid #fca5a5",
+                            color: "#dc2626",
+                            borderRadius: "6px",
+                            padding: "3px 9px",
+                            fontSize: "11px",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                          }}
+                        >
+                          Retry save
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
 
@@ -1703,7 +2078,7 @@ export default function SalariesView({
                         />
                         <button
                           type="button"
-                          onClick={handleSaveDividendPct}
+                          onClick={() => handleSaveDividendPct()}
                           disabled={saving || savingDividendPct}
                           style={{
                             padding: "3px 8px",
@@ -1828,6 +2203,9 @@ export default function SalariesView({
                       const isDraggingThisRow = dividendDragState && dividendDragState.sheetRow === sheetRow;
                       const dragMin = isDraggingThisRow ? Math.min(dividendDragState.startIdx, dividendDragState.currentIdx) : -1;
                       const dragMax = isDraggingThisRow ? Math.max(dividendDragState.startIdx, dividendDragState.currentIdx) : -1;
+                      const hasRowPending = (row.months || []).some((m) =>
+                        pendingDividendCells.has(`${sheetRow}:${m.colLetter}`)
+                      );
                       return (
                         <tr
                           key={sheetRow}
@@ -1840,6 +2218,9 @@ export default function SalariesView({
                             {rowLabel}
                           </td>
                           {row.months.map((m, colIdx) => {
+                            const cellKey = `${sheetRow}:${m.colLetter}`;
+                            const isCellPending = pendingDividendCells.has(cellKey);
+                            const isCellRecentlySaved = !isCellPending && recentlySavedDividendCells.has(cellKey);
                             const isInDragRange = isDraggingThisRow && colIdx >= dragMin && colIdx <= dragMax;
                             const isDragTarget = isInDragRange && colIdx !== dividendDragState.startIdx;
                             const isHovered =
@@ -1890,19 +2271,34 @@ export default function SalariesView({
                                 style={{
                                   position: "relative",
                                   padding: "9px 10px",
-                                  color: isDragTarget ? "#1d4ed8" : "#0f172a",
+                                  color: isDragTarget || isCellPending ? "#1d4ed8" : "#0f172a",
                                   fontWeight: 600,
                                   cursor: isDraggingThisRow ? "ew-resize" : canEditDividends ? "pointer" : "default",
                                   background: isDragTarget
                                     ? "#dbeafe"
-                                    : isInDragRange || isHovered
+                                    : isInDragRange || isHovered || isCellPending
                                     ? "#eff6ff"
+                                    : isCellRecentlySaved
+                                    ? "#f0fdf4"
                                     : "transparent",
-                                  boxShadow: isInDragRange ? "inset 0 0 0 1.5px #0066cc" : undefined,
+                                  boxShadow: isInDragRange
+                                    ? "inset 0 0 0 1.5px #0066cc"
+                                    : isCellPending
+                                    ? "inset 0 0 0 1px #93c5fd"
+                                    : isCellRecentlySaved
+                                    ? "inset 0 0 0 1px #86efac"
+                                    : undefined,
+                                  opacity: isCellPending ? 0.8 : 1,
                                   userSelect: dividendDragState ? "none" : undefined,
-                                  transition: "background 0.1s",
+                                  transition: "background 0.2s, box-shadow 0.2s, opacity 0.2s",
                                 }}
-                                title={canEditDividends ? `Click to edit ${m.label} amount, or drag corner handle across months` : undefined}
+                                title={
+                                  isCellPending
+                                    ? `Saving ${m.label} amount...`
+                                    : canEditDividends
+                                    ? `Click to edit ${m.label} amount, or drag corner handle across months`
+                                    : undefined
+                                }
                               >
                                 {isDragTarget ? dividendDragState.sourceValue : m.value}
                                 {showHandle && (
@@ -1939,7 +2335,16 @@ export default function SalariesView({
                               </td>
                             );
                           })}
-                          <td style={{ padding: "9px 12px", fontWeight: 800, color: "#0047AB", background: "#f0f7ff" }}>
+                          <td
+                            style={{
+                              padding: "9px 12px",
+                              fontWeight: 800,
+                              color: "#0047AB",
+                              background: "#f0f7ff",
+                              opacity: hasRowPending ? 0.85 : 1,
+                              transition: "opacity 0.2s",
+                            }}
+                          >
                             {row.total}
                           </td>
                         </tr>
@@ -1963,6 +2368,8 @@ export default function SalariesView({
                         color: "#475569",
                         fontSize: "11px",
                         fontWeight: 600,
+                        opacity: dividendSaveStatus === "saving" ? 0.85 : 1,
+                        transition: "opacity 0.2s",
                       }}
                     >
                       <td style={{ padding: "6px 12px", textAlign: "left", background: "#f8fafc" }}>
@@ -1986,6 +2393,8 @@ export default function SalariesView({
                         color: "#475569",
                         fontSize: "11px",
                         fontWeight: 600,
+                        opacity: dividendSaveStatus === "saving" ? 0.85 : 1,
+                        transition: "opacity 0.2s",
                       }}
                     >
                       <td style={{ padding: "6px 12px", textAlign: "left", background: "#f8fafc" }}>

@@ -71,6 +71,10 @@ import {
   updateInvoiceSlotDirect,
   updateExpenseSlotDirect,
   deleteJobDirect,
+  updateOutgoingNoteDirect,
+  updateOutgoingNotesBatchDirect,
+  verifyInvoiceSlotDirect,
+  verifyExpenseInPulseDirect,
 } from "./relationalWorkspaceService.js";
 import { recomputeClientComparisonsInSupabase } from "./masterSyncEngine.js";
 import { memoryCache, get2TierCache, set2TierCache, resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
@@ -4631,8 +4635,18 @@ export async function resetExpenseSlotFormatting_(sheets, spreadsheetId, tabName
 }
 
 export async function insertChildJobRow_(sheets, sheetIdClean, jobLastRow, jobClient, jobName, options = {}) {
-  const { cachedAllRows = null, deferValueWrites = false, tabName = "Confirmed" } = options;
+  const { cachedAllRows = null, deferValueWrites = false, tabName = "Confirmed", inMemoryOnly = false } = options;
   const targetTab = tabName || "Confirmed";
+  if (inMemoryOnly || !sheets) {
+    const targetRowNum = Number(jobLastRow) + 1;
+    const jobVAT = Array.isArray(cachedAllRows) ? (cachedAllRows[jobLastRow - 1]?.[34] ?? "") : "";
+    const valueUpdates = [
+      { range: `${targetTab}!A${targetRowNum}`, values: [[sanitizeFormulaInput(jobClient || "")]] },
+      { range: `${targetTab}!B${targetRowNum}`, values: [[sanitizeFormulaInput(jobName || "")]] },
+      ...(jobVAT !== "" ? [{ range: `${targetTab}!AI${targetRowNum}`, values: [[sanitizeFormulaInput(jobVAT)]] }] : []),
+    ];
+    return deferValueWrites ? { targetRowNum, valueUpdates } : targetRowNum;
+  }
   const canReuseCachedRows = Array.isArray(cachedAllRows) && cachedAllRows.length >= 200;
 
   const [metaResp, fullResp] = await Promise.all([
@@ -5186,6 +5200,7 @@ export async function resolveLiveInvoiceSlot_(sheets, sheetIdClean, targetTab, s
     cachedAllRows = null,
     jobClient = "",
     jobName = "",
+    inMemoryOnly = false,
   } = options;
   const group = await resolveFullJobRowGroup_(sheets, sheetIdClean, targetTab, seedRowNums, cachedAllRows);
   if (!group) {
@@ -5306,7 +5321,11 @@ export async function resolveLiveInvoiceSlot_(sheets, sheetIdClean, targetTab, s
   // Priority 5: All existing slots across parent + child rows are occupied by real invoices -> insert new child row
   const resolvedClient = jobClient || parentClient;
   const resolvedJob = jobName || String(group.parentRow[1] || "").trim();
-  const newRowNum = await insertChildJobRow_(sheets, sheetIdClean, group.lastRowNum, resolvedClient, resolvedJob);
+  const newRowNum = await insertChildJobRow_(sheets, sheetIdClean, group.lastRowNum, resolvedClient, resolvedJob, {
+    cachedAllRows: group.allRows,
+    tabName: targetTab,
+    inMemoryOnly,
+  });
   const updatedRowNums = [...group.allRowNums, newRowNum];
   return { rowNum: newRowNum, slotNum: 1, createdNewRow: true, allRowNums: updatedRowNums, parentRowNum: group.parentRowNum, explicitClientRowNums: [...explicitClientRowNums, newRowNum], parentClient, group: null };
 }
@@ -5322,7 +5341,7 @@ export async function resolveLiveInvoiceSlot_(sheets, sheetIdClean, targetTab, s
  *  6. Overflow: insert new child row at end of job group
  */
 export async function resolveLiveExpenseSlot_(sheets, sheetIdClean, targetTab, seedRowNums, requestedRowNum, requestedSlotNum, expense, options = {}) {
-  const { preferRequestedIfValid = false, cachedAllRows = null, jobClient = "", jobName = "" } = options;
+  const { preferRequestedIfValid = false, cachedAllRows = null, jobClient = "", jobName = "", inMemoryOnly = false } = options;
   const group = await resolveFullJobRowGroup_(sheets, sheetIdClean, targetTab, seedRowNums, cachedAllRows);
   if (!group) {
     return { rowNum: requestedRowNum, slotNum: requestedSlotNum || 1, createdNewRow: false, allRowNums: seedRowNums };
@@ -5441,7 +5460,11 @@ export async function resolveLiveExpenseSlot_(sheets, sheetIdClean, targetTab, s
   // Priority 5: All existing slots across parent + child rows are occupied by real expenses -> insert new child row
   const resolvedClient = jobClient || String(group.parentRow[0] || "").trim();
   const resolvedJob = jobName || String(group.parentRow[1] || "").trim();
-  const newRowNum = await insertChildJobRow_(sheets, sheetIdClean, group.lastRowNum, resolvedClient, resolvedJob);
+  const newRowNum = await insertChildJobRow_(sheets, sheetIdClean, group.lastRowNum, resolvedClient, resolvedJob, {
+    cachedAllRows: group.allRows,
+    tabName: targetTab,
+    inMemoryOnly,
+  });
   const updatedRowNums = [...group.allRowNums, newRowNum];
   return { rowNum: newRowNum, slotNum: 1, createdNewRow: true, allRowNums: updatedRowNums, parentRowNum: group.parentRowNum, group: null };
 }
@@ -5896,11 +5919,18 @@ export function mergeSlotUpdates_(...slotUpdateLists) {
 }
 
 export async function runAdjustAndNormalizeJobSlots_(sheets, sheetIdClean, targetTab, group, kind, options = {}) {
-  const { jobBudgetOrRevenue = undefined, masterSheetId = "", preloadedTolerances = null, skipUngroup = false } = options;
+  const {
+    jobBudgetOrRevenue = undefined,
+    masterSheetId = "",
+    preloadedTolerances = null,
+    skipUngroup = false,
+    inMemoryOnly = false,
+  } = options;
   if (!group || !Array.isArray(group.allRowNums) || group.allRowNums.length === 0 || !Array.isArray(group.allRows)) {
     return { placeholderAdjustment: null, batchData: [], relocations: [], normalizedSlots: [], clearedEmptyChildRows: [] };
   }
 
+  const effectiveSkipUngroup = Boolean(skipUngroup || inMemoryOnly);
   const normBefore = normalizeJobSlotsInMemory_(group, targetTab, kind);
 
   let placeholderAdjustment = null;
@@ -5914,7 +5944,7 @@ export async function runAdjustAndNormalizeJobSlots_(sheets, sheetIdClean, targe
         jobBudgetOrRevenue,
         masterSheetId,
         group.allRows,
-        { preloadedGroup: group, preloadedTolerances, returnBatchDataOnly: true }
+        { preloadedGroup: group, preloadedTolerances, returnBatchDataOnly: true, inMemoryOnly }
       );
     } else {
       placeholderAdjustment = await adjustJobExpensePlaceholders_(
@@ -5925,7 +5955,7 @@ export async function runAdjustAndNormalizeJobSlots_(sheets, sheetIdClean, targe
         jobBudgetOrRevenue,
         masterSheetId,
         group.allRows,
-        { preloadedGroup: group, preloadedTolerances, returnBatchDataOnly: true }
+        { preloadedGroup: group, preloadedTolerances, returnBatchDataOnly: true, inMemoryOnly }
       );
     }
   } catch (adjErr) {
@@ -5936,7 +5966,7 @@ export async function runAdjustAndNormalizeJobSlots_(sheets, sheetIdClean, targe
   const { trailingEmptyChildRows: clearedEmptyChildRows, clearWrites: emptyChildClearWrites } =
     buildEmptyProjectChildRowClearWrites_(group, targetTab);
 
-  if (clearedEmptyChildRows.length > 0 && !skipUngroup) {
+  if (clearedEmptyChildRows.length > 0 && !effectiveSkipUngroup) {
     await ungroupClearedProjectRowsIfNeeded_(sheets, sheetIdClean, targetTab, clearedEmptyChildRows);
   }
 
@@ -6010,7 +6040,7 @@ export async function adjustJobInvoicePlaceholders_(sheets, sheetIdClean, target
       ? { ...cachedAllRows, ...options }
       : options || {};
   const effectiveCachedRows = Array.isArray(cachedAllRows) ? cachedAllRows : null;
-  const { preloadedGroup = null, preloadedTolerances = null, returnBatchDataOnly = false } = resolvedOptions;
+  const { preloadedGroup = null, preloadedTolerances = null, returnBatchDataOnly = false, inMemoryOnly = false } = resolvedOptions;
   try {
     const group =
       preloadedGroup || (await resolveFullJobRowGroup_(sheets, sheetIdClean, targetTab, rowNums, effectiveCachedRows));
@@ -6366,7 +6396,7 @@ export async function adjustJobInvoicePlaceholders_(sheets, sheetIdClean, target
               group.lastRowNum,
               String(parentRow[0] || "").trim(),
               String(parentRow[1] || "").trim(),
-              { cachedAllRows: allRows, deferValueWrites: true, tabName: targetTab }
+              { cachedAllRows: allRows, deferValueWrites: true, tabName: targetTab, inMemoryOnly }
             );
             newChildRowNum = typeof childResult === "object" ? childResult.targetRowNum : childResult;
             if (typeof childResult === "object" && Array.isArray(childResult.valueUpdates)) {
@@ -6543,7 +6573,7 @@ export async function adjustJobExpensePlaceholders_(sheets, sheetIdClean, target
       ? { ...cachedAllRows, ...options }
       : options || {};
   const effectiveCachedRows = Array.isArray(cachedAllRows) ? cachedAllRows : null;
-  const { preloadedGroup = null, preloadedTolerances = null, returnBatchDataOnly = false } = resolvedOptions;
+  const { preloadedGroup = null, preloadedTolerances = null, returnBatchDataOnly = false, inMemoryOnly = false } = resolvedOptions;
   try {
     const group =
       preloadedGroup || (await resolveFullJobRowGroup_(sheets, sheetIdClean, targetTab, rowNums, effectiveCachedRows));
@@ -7017,7 +7047,7 @@ export async function adjustJobExpensePlaceholders_(sheets, sheetIdClean, target
               group.lastRowNum,
               String(parentRow[0] || "").trim(),
               String(parentRow[1] || "").trim(),
-              { cachedAllRows: allRows, deferValueWrites: true }
+              { cachedAllRows: allRows, deferValueWrites: true, tabName: targetTab, inMemoryOnly }
             );
             newChildRow = typeof inserted === "object" ? inserted.targetRowNum : inserted;
             newChildRowCreated = Boolean(newChildRow);
@@ -9143,6 +9173,19 @@ export async function handleVerifyInvoiceSlot(req, res, sheets) {
 
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const directVerifyInv = await verifyInvoiceSlotDirect({
+      clientSheetId: sheetIdClean,
+      clientName: req.body?.clientName || "",
+      rowNum,
+      jobUuid: req.body?.jobUuid || null,
+      invoiceUuid: req.body?.invoiceUuid || null,
+      invoiceRef,
+      tabName: tabName || "Confirmed",
+    }).catch(() => ({ handled: false }));
+    if (directVerifyInv?.handled && directVerifyInv.payload) {
+      return res.status(200).json(directVerifyInv.payload);
+    }
+
     const targetTab = tabName ? String(tabName).trim() : "Confirmed";
     if (targetTab !== "Confirmed" && targetTab !== "Pipeline") {
       return res.status(400).json({ success: false, error: "Invalid tabName" });
@@ -9239,6 +9282,18 @@ export async function handleVerifyExpenseInPulse(req, res, sheets) {
 
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const directVerifyExp = await verifyExpenseInPulseDirect({
+      clientSheetId: sheetIdClean,
+      clientName: req.body?.clientName || "",
+      expRef,
+      rowNum,
+      endClientName,
+      jobName,
+    }).catch(() => ({ handled: false }));
+    if (directVerifyExp?.handled && directVerifyExp.payload) {
+      return res.status(200).json(directVerifyExp.payload);
+    }
+
     const cleanTargetRef = String(expRef).trim().toLowerCase();
     const parsedRowNum = rowNum ? parseInt(rowNum, 10) : null;
     const expectOutgoingsOnly = String(endClientName || "").trim().toLowerCase() === "outgoings" && !parsedRowNum;
@@ -11248,7 +11303,7 @@ export async function handleAddNewJob(req, res, sheets) {
   }
 }
 
-function computeOutgoingsDefaultDates_(headerStr, recTimingStr, payTimingStr) {
+export function computeOutgoingsDefaultDates_(headerStr, recTimingStr, payTimingStr) {
   const mNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const mMatch = String(headerStr || "").trim().match(/([A-Za-z]{3})[\s\-]*(\d{2,4})/);
   if (!mMatch) return { rec: "", pay: "", monthTag: "" };
@@ -11431,6 +11486,65 @@ export async function handleUpdateOutgoingNote(req, res, sheets) {
   }
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const directOut = await updateOutgoingNoteDirect({
+      clientSheetId: sheetIdClean,
+      clientName: req.body.clientName || "",
+      contractorName: req.body.contractorName || "",
+      sheetRow: parsedRow,
+      outgoingItemUuid: req.body.outgoingItemUuid || req.body.outgoingItemId || null,
+      colLetter: cleanColLetter,
+      periodYm: req.body.periodYm || req.body.monthKey || "",
+      blocks,
+      topNote,
+      isAdmin: Boolean(sessionUser?.isAdmin),
+    });
+    if (directOut?.handled) {
+      const contractorIdentifier = directOut.contractorName
+        ? `"${directOut.contractorName}" (${directOut.cellRef})`
+        : directOut.cellRef;
+      const noteAssignedAppIds = (blocks || []).map((b) => b?.appId || b?.transactionId).filter(Boolean);
+      const bgDirectNoteLog = logPmaActivity(sheets, {
+        automationCommanderSheetId: req.body.automationCommanderSheetId,
+        clientName: directOut.clientName,
+        category: "EXPENSES",
+        action: "Outgoing Note Updated",
+        summary: `Updated outgoings note for ${contractorIdentifier} (${directOut.blockCount} item${directOut.blockCount !== 1 ? "s" : ""}, Total: £${Number(directOut.cellTotal || 0).toFixed(2)})`,
+        details: {
+          vendor: directOut.contractorName,
+          cellRef: directOut.cellRef,
+          sheetRow: directOut.sheetRow,
+          colLetter: directOut.colLetter,
+          itemCount: directOut.blockCount,
+          total: directOut.cellTotal,
+          clientName: directOut.clientName,
+        },
+      }).catch((e) => console.error("PMA log failed:", e));
+      try { waitUntil(bgDirectNoteLog); } catch (_) { }
+
+      await Promise.all([
+        noteAssignedAppIds.length > 0
+          ? resolveAssignedAlertsInMemoryAndCache(sheets, {
+              acSheetId: req.body.automationCommanderSheetId,
+              clientName: directOut.clientName,
+              expenseIds: noteAssignedAppIds,
+              sessionId: req.body.sessionId || null,
+            }).catch(() => { })
+          : Promise.resolve(),
+        invalidatePmaClientCache(
+          sheetIdClean,
+          req.body.masterSheetId || directOut.masterSheetId || null,
+          ["outgoings", "views", "cash"]
+        ).catch(() => { }),
+      ]);
+
+      return res.status(200).json({
+        success: true,
+        ...(sessionUser?.isAdmin ? { cellRef: directOut.cellRef } : {}),
+        blockCount: directOut.blockCount,
+        cellTotal: directOut.cellTotal,
+        ...(directOut.updatedCosCell ? { updatedCosCell: directOut.updatedCosCell } : {}),
+      });
+    }
 
     let finalTopNote = typeof topNote === "string" ? topNote.trim() : "";
     if (topNote === undefined) {
@@ -11726,6 +11840,37 @@ export async function handleUpdateOutgoingNotesBatch(req, res, sheets) {
 
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const directBatchOut = await updateOutgoingNotesBatchDirect({
+      clientSheetId: sheetIdClean,
+      clientName: clientName || "",
+      validUpdates,
+    });
+    if (directBatchOut?.handled) {
+      const bgBatchTasks = logPmaActivity(sheets, {
+        automationCommanderSheetId,
+        clientName: directBatchOut.clientName,
+        category: "EXPENSES",
+        action: "Outgoing Notes Batch Updated",
+        summary: `Batch updated ${directBatchOut.updatedCount} contractor cell${directBatchOut.updatedCount !== 1 ? "s" : ""}`,
+        details: {
+          updatedCount: directBatchOut.updatedCount,
+          clientName: directBatchOut.clientName,
+        },
+      }).catch((e) => console.error("PMA log failed:", e));
+      try { waitUntil(bgBatchTasks); } catch (_) { }
+
+      await invalidatePmaClientCache(
+        sheetIdClean,
+        masterSheetId || directBatchOut.masterSheetId || null,
+        ["outgoings", "views", "cash"]
+      ).catch(() => { });
+
+      return res.status(200).json({
+        success: true,
+        updatedCount: directBatchOut.updatedCount,
+        updatedCosCells: directBatchOut.updatedCosCells || {},
+      });
+    }
 
     // Resolve default placeholder dates in a single read if any block is missing dates
     const needsDateBackfill = validUpdates.some((u) =>

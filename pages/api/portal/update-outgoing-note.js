@@ -9,6 +9,7 @@ import {
 } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { handleUpdateOutgoingNote, parseOutgoingsNoteParts_ } from "../../../services/workspaces.js";
+import { getOutgoingsCellDirect } from "../../../services/relationalWorkspaceService.js";
 import { fetchExpensesData } from "../../../services/expensesService.js";
 import { logPulseActivity } from "../../../services/pulseLogger.js";
 import { assertTrustedOrigin, isPlaceholderExpense, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
@@ -52,29 +53,21 @@ export default async function handler(req, res) {
     clientName,
     contractorName,
     sheetRow,
+    outgoingItemId,
+    outgoingItemUuid,
     colLetter,
+    periodYm,
+    monthKey,
     blocks,
   } = req.body || {};
 
-  if (!clientSheetId || !sheetRow || !colLetter) {
+  const effItemUuid = outgoingItemUuid || outgoingItemId || null;
+  const effPeriodYm = periodYm || monthKey || "";
+  if (!clientSheetId || (!sheetRow && !effItemUuid) || (!colLetter && !effPeriodYm)) {
     return res.status(400).json({ success: false, error: "Missing required fields" });
   }
   if (blocks !== undefined && (!Array.isArray(blocks) || blocks.length > 200)) {
     return res.status(400).json({ success: false, error: "Invalid contractor expense items payload (max 200)." });
-  }
-
-  const parsedRow = parseInt(sheetRow, 10);
-  const cleanColLetter = String(colLetter).trim().toUpperCase();
-  if (isNaN(parsedRow) || parsedRow < 13 || parsedRow > 110 || !/^[E-Z]$|^A[A-Z]$/.test(cleanColLetter)) {
-    return res.status(400).json({ success: false, error: "Invalid contractor row or column" });
-  }
-  const colIdx0 = colLetterToIdx0_(cleanColLetter);
-  const isMonthlyCol =
-    (colIdx0 >= 6 && colIdx0 <= 17) ||
-    (colIdx0 >= 21 && colIdx0 <= 32) ||
-    (colIdx0 >= 36 && colIdx0 <= 47);
-  if (!isMonthlyCol) {
-    return res.status(400).json({ success: false, error: "Invalid monthly column" });
   }
 
   let verifiedClientName = String(clientName || "").trim();
@@ -90,6 +83,34 @@ export default async function handler(req, res) {
     if (!liveGate.allowed) return;
 
     const cleanSheetId = unwrapSheetId(clientSheetId) || clientSheetId;
+    const directCellInfo = await getOutgoingsCellDirect({
+      clientSheetId: cleanSheetId,
+      clientName: verifiedClientName,
+      sheetRow,
+      outgoingItemUuid: effItemUuid,
+      colLetter,
+      periodYm: effPeriodYm,
+    }).catch(() => ({ handled: false }));
+
+    const resolvedRow = directCellInfo?.handled && directCellInfo.sheetRow ? directCellInfo.sheetRow : parseInt(sheetRow, 10);
+    const resolvedColLetter =
+      directCellInfo?.handled && directCellInfo.colLetter
+        ? directCellInfo.colLetter
+        : String(colLetter || "").trim().toUpperCase();
+    const parsedRow = resolvedRow;
+    const cleanColLetter = resolvedColLetter;
+
+    if (isNaN(parsedRow) || parsedRow < 13 || parsedRow > 110 || !/^[E-Z]$|^A[A-Z]$/.test(cleanColLetter)) {
+      return res.status(400).json({ success: false, error: "Invalid contractor row or column" });
+    }
+    const colIdx0 = colLetterToIdx0_(cleanColLetter);
+    const isMonthlyCol =
+      (colIdx0 >= 6 && colIdx0 <= 17) ||
+      (colIdx0 >= 21 && colIdx0 <= 32) ||
+      (colIdx0 >= 36 && colIdx0 <= 47);
+    if (!isMonthlyCol) {
+      return res.status(400).json({ success: false, error: "Invalid monthly column" });
+    }
 
     if (!sessionUser.isAdmin) {
       const currentExpenses = await fetchExpensesData(verifiedClientName, cleanSheetId, false).catch(() => null);
@@ -111,17 +132,22 @@ export default async function handler(req, res) {
 
     let validatedBlocks = blocks;
     if (Array.isArray(blocks)) {
-      const existingNoteResp = await sheets.spreadsheets
-        .get({
-          spreadsheetId: cleanSheetId,
-          ranges: [`Outgoings!${cleanColLetter}${parsedRow}`],
-          includeGridData: true,
-          fields: "sheets.data.rowData.values.note",
-        })
-        .catch(() => null);
-      const existingNoteStr =
-        existingNoteResp?.data?.sheets?.[0]?.data?.[0]?.rowData?.[0]?.values?.[0]?.note || "";
-      const { blocks: existingBlocks } = parseOutgoingsNoteParts_(existingNoteStr);
+      let existingBlocks = [];
+      if (directCellInfo?.handled) {
+        existingBlocks = Array.isArray(directCellInfo.blocks) ? directCellInfo.blocks : [];
+      } else {
+        const existingNoteResp = await sheets.spreadsheets
+          .get({
+            spreadsheetId: cleanSheetId,
+            ranges: [`Outgoings!${cleanColLetter}${parsedRow}`],
+            includeGridData: true,
+            fields: "sheets.data.rowData.values.note",
+          })
+          .catch(() => null);
+        const existingNoteStr =
+          existingNoteResp?.data?.sheets?.[0]?.data?.[0]?.rowData?.[0]?.values?.[0]?.note || "";
+        existingBlocks = parseOutgoingsNoteParts_(existingNoteStr).blocks;
+      }
 
       const lockedExistingByAppId = new Map();
       for (const eb of existingBlocks) {
@@ -173,6 +199,8 @@ export default async function handler(req, res) {
       automationCommanderSheetId: getCanonicalAcSheetId(),
       sheetRow: parsedRow,
       colLetter: cleanColLetter,
+      ...(effItemUuid ? { outgoingItemUuid: effItemUuid } : {}),
+      ...(effPeriodYm ? { periodYm: effPeriodYm } : {}),
       ...(validatedBlocks !== undefined ? { blocks: validatedBlocks } : {}),
     };
 

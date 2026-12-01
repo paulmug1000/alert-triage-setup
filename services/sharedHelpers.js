@@ -3,6 +3,7 @@ import { memoryCache } from "./cacheService.js";
 import { canonicalizeInvoiceStatus, canonicalizeExpenseStatus } from "../utils/helpers.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { recomputeCrmComparisonInSupabase } from "./masterSyncEngine.js";
+import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 
 function hasNonZeroMoney_(val) {
   if (val === undefined || val === null || val === "") return false;
@@ -22,7 +23,54 @@ export async function getToleranceValues(sheets, masterSheetId) {
     const cached = memoryCache.get(cacheKey);
     if (cached) return cached;
   }
+  const defaultResult = {
+    invoiceMonthsTolerance: 2,
+    expenseMonthsTolerance: 1,
+    defaultDaysToPay: 30,
+    invoiceLogicMode: "50-50",
+    retainerInvoiceDay: 28,
+    expenseLogicMode: "100 at start",
+    retainerExpenseDay: 28,
+    retainerDurationMode: "Raw date rounding",
+  };
   try {
+    const sbCtx = cleanId
+      ? await resolveSupabaseSheetContext({ spreadsheetId: cleanId }).catch(() => null)
+      : null;
+    if (sbCtx?.clientId && sbCtx.masterMode === "supabase" && isSupabaseConfigured()) {
+      const supabase = getSupabaseAdmin();
+      if (supabase) {
+        const { data: cfg } = await supabase
+          .from("pulse_master_sync_configs")
+          .select("data_chg_alert_grid, master_key_info_grid")
+          .eq("client_id", sbCtx.clientId)
+          .maybeSingle();
+        const dca = Array.isArray(cfg?.data_chg_alert_grid) ? cfg.data_chg_alert_grid : [];
+        const ki = Array.isArray(cfg?.master_key_info_grid) ? cfg.master_key_info_grid : [];
+        if (dca.length > 0) {
+          const b52Val = parseInt(dca[51]?.[1], 10);
+          const b51Val = parseInt(dca[50]?.[1], 10);
+          const b106Val = parseInt(dca[105]?.[1], 10);
+          const retainerDurationMode = String(ki[17]?.[5] || "Raw date rounding").trim() || "Raw date rounding";
+          const relResult = {
+            invoiceMonthsTolerance: dca[38]?.[5] || 2,
+            expenseMonthsTolerance: dca[110]?.[9] || 1,
+            defaultDaysToPay: !isNaN(b52Val) && b52Val > 0 ? b52Val : 30,
+            invoiceLogicMode: String(dca[49]?.[1] || "50-50").trim(),
+            retainerInvoiceDay: !isNaN(b51Val) && b51Val > 0 ? b51Val : 28,
+            expenseLogicMode: String(dca[104]?.[1] || "100 at start").trim(),
+            retainerExpenseDay: !isNaN(b106Val) && b106Val > 0 ? b106Val : 28,
+            retainerDurationMode,
+          };
+          if (cacheKey) {
+            memoryCache.set(cacheKey, relResult, 300);
+          }
+          return relResult;
+        }
+      }
+    }
+    if (!sheets || !masterSheetId) return defaultResult;
+
     const response = await sheets.spreadsheets.values.batchGet(
       {
         spreadsheetId: masterSheetId,
@@ -61,16 +109,7 @@ export async function getToleranceValues(sheets, masterSheetId) {
     return result;
   } catch (err) {
     console.log("⚠️ Using default tolerance values");
-    return {
-      invoiceMonthsTolerance: 2,
-      expenseMonthsTolerance: 1,
-      defaultDaysToPay: 30,
-      invoiceLogicMode: "50-50",
-      retainerInvoiceDay: 28,
-      expenseLogicMode: "100 at start",
-      retainerExpenseDay: 28,
-      retainerDurationMode: "Raw date rounding",
-    };
+    return defaultResult;
   }
 }
 

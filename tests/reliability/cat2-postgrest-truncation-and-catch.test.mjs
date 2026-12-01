@@ -204,7 +204,7 @@ test("F2.2 (Guarded): allocateSheetRowsAtomic JS fallback paginates past row 1,0
   );
 });
 
-test("F2.3 (Chaos): loadDomainContextData_, handleGetInvoicesInbox, and getExternalSheetLinksMapForClient truncate at 1,000 rows", async () => {
+test("F2.3 (Guarded): loadDomainContextData_, handleGetInvoicesInbox, and getExternalSheetLinksMapForClient paginate past 1,000 rows", async () => {
   const clientName = "Client Cat2 F23";
   const clientId = makeSyntheticUuid(2103);
   const clientSheetId = "sheet-cat2-f23-client";
@@ -420,7 +420,7 @@ test("F2.3 (Chaos): loadDomainContextData_, handleGetInvoicesInbox, and getExter
   );
 });
 
-test("F2.4 (Chaos): reconcileClientRelationalJobsFromGrids swallows pulse_notes update failure before deleting obsolete Pipeline job", async () => {
+test("F2.4 (Guarded): reconcileClientRelationalJobsFromGrids aborts before deleting obsolete Pipeline job when pulse_notes update fails", async () => {
   const clientName = "Client Cat2 F24";
   const clientId = makeSyntheticUuid(2104);
   const clientSheetId = "sheet-cat2-f24-client";
@@ -535,7 +535,7 @@ test("F2.4 (Chaos): reconcileClientRelationalJobsFromGrids swallows pulse_notes 
   );
 });
 
-test("F2.5 (Chaos): backfillPhase8Foundation paginates pulse_retainer_periods with orderCol=null and preloadClientRelationalProactiveBundle truncates >1,000 employees/outgoings", async () => {
+test("F2.5 (Guarded): backfillPhase8Foundation paginates pulse_retainer_periods with orderCol='id' and preloadClientRelationalProactiveBundle paginates >1,000 employees/outgoings", async () => {
   const clientName = "Client Cat2 F25";
   const clientId = makeSyntheticUuid(2105);
   const clientSheetId = "sheet-cat2-f25-client";
@@ -555,8 +555,8 @@ test("F2.5 (Chaos): backfillPhase8Foundation paginates pulse_retainer_periods wi
       client_id: clientId,
       client_name: clientName,
       section: "overheads",
-      category_name: `Expense ${i + 1}`,
-      sheet_row_num: i + 13,
+      name: `Expense ${i + 1}`,
+      sheet_row_num: i === 1004 ? 105 : i + 1000,
     });
   }
 
@@ -608,7 +608,7 @@ test("F2.5 (Chaos): backfillPhase8Foundation paginates pulse_retainer_periods wi
   invalidateMasterEngineCache();
   invalidateClientNativeCalcCache();
 
-  // 1. preloadClientRelationalProactiveBundle truncates pulse_employees & pulse_outgoing_items at 1,000
+  // 1. preloadClientRelationalProactiveBundle paginates pulse_employees & pulse_outgoing_items past 1,000 rows
   const proactiveBundle = await preloadClientRelationalProactiveBundle(clientName, {
     includeMasterMeta: false,
     includeJobs: false,
@@ -617,16 +617,25 @@ test("F2.5 (Chaos): backfillPhase8Foundation paginates pulse_retainer_periods wi
     includeInvoices: false,
     includePl: false,
   });
-  const empSelectOp = supabase.__opLog.find((op) => op.table === "pulse_employees" && op.op === "select");
-  const outgSelectOp = supabase.__opLog.find((op) => op.table === "pulse_outgoing_items" && op.op === "select");
-  assert.equal(empSelectOp.hasRange, false, "F2.5: pulse_employees queried without .range() pagination");
-  assert.equal(outgSelectOp.hasRange, false, "F2.5: pulse_outgoing_items queried without .range() pagination");
+  const empSelectOps = supabase.__opLog.filter((op) => op.table === "pulse_employees" && op.op === "select");
+  const outgSelectOps = supabase.__opLog.filter((op) => op.table === "pulse_outgoing_items" && op.op === "select");
   assert.ok(
-    proactiveBundle.outgoingsData.length <= 1000,
-    `F2.5: outgoingsData truncated at <=1,000 rows (got ${proactiveBundle.outgoingsData.length})`
+    empSelectOps.some((op) => op.hasRange && op.rangeFrom === 0 && op.rangeTo === 999) &&
+      empSelectOps.some((op) => op.hasRange && op.rangeFrom >= 1000),
+    "F2.5: pulse_employees paginated past 1,000 rows via fetchAllPages_"
+  );
+  assert.ok(
+    outgSelectOps.some((op) => op.hasRange && op.rangeFrom === 0 && op.rangeTo === 999) &&
+      outgSelectOps.some((op) => op.hasRange && op.rangeFrom >= 1000),
+    "F2.5: pulse_outgoing_items paginated past 1,000 rows via fetchAllPages_"
+  );
+  assert.equal(
+    proactiveBundle.outgoingsData?.[104]?.values?.[0]?.formattedValue,
+    "Expense 1005",
+    "F2.5: Outgoing item at index 1004 (beyond 1,000-row page boundary) hydrated into outgoingsData"
   );
 
-  // 2. backfillPhase8Foundation with dryRun: false executes orderCol=null .range() loop on >1,000 pulse_retainer_periods
+  // 2. backfillPhase8Foundation with dryRun: false executes orderCol="id" .range() loop on >1,000 pulse_retainer_periods
   const backfillRes = await backfillPhase8Foundation({ clientName, dryRun: false });
   assert.equal(backfillRes.errorCount, 0, "backfillPhase8Foundation(dryRun: false) completed with zero errors");
   const periodSelectOps = supabase.__opLog.filter(
@@ -638,7 +647,7 @@ test("F2.5 (Chaos): backfillPhase8Foundation paginates pulse_retainer_periods wi
   );
   assert.ok(
     periodSelectOps.some((op) => op.rangeFrom >= 1000),
-    "F2.5: backfillPhase8Foundation executed multi-page orderCol=null .range() pagination past row 1,000"
+    "F2.5: backfillPhase8Foundation executed multi-page orderCol='id' .range() pagination past row 1,000"
   );
   assert.equal(
     supabase.__getRows("pulse_retainer_periods").length,

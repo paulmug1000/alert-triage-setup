@@ -52,6 +52,30 @@ if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/phase8BridgeLayoutService.js must never run in browser code.");
 }
 
+const EXP_AUTO_PREFIX_RE = /^PLACE-EXP/i;
+const INV_AUTO_PREFIX_RE = /^PLACE-INV/i;
+
+function getPackableSlotTier_(item, kind) {
+  if (!item?.is_placeholder) return 0; // Real item
+  if (kind === "invoice") {
+    const ref = String(item.invoice_ref || "").trim();
+    return INV_AUTO_PREFIX_RE.test(ref) ? 2 : 1; // 2 = auto placeholder, 1 = manual placeholder
+  }
+  const appId = String(item.external_app_id || "").trim();
+  const desc = String(item.description || "").trim();
+  const isAuto = EXP_AUTO_PREFIX_RE.test(appId) || (!appId && /^placeholder/i.test(desc));
+  return isAuto ? 2 : 1;
+}
+
+export function sortPackableSlots3Tier_(a, b, kind) {
+  const ta = getPackableSlotTier_(a, kind);
+  const tb = getPackableSlotTier_(b, kind);
+  if (ta !== tb) return ta - tb;
+  const soDiff = (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0);
+  if (soDiff !== 0) return soDiff;
+  return String(a.created_at || "").localeCompare(String(b.created_at || ""));
+}
+
 const MIGRATION_0028_PATH = path.join(
   process.cwd(),
   "supabase/migrations/0028_phase8a_pure_relational_foundation.sql"
@@ -1212,15 +1236,9 @@ export function packTabJobsToVirtualLayout({
         });
       }
     } else {
-      // Standard project or variable retainer: pack real items first, placeholders after, 3 per row
-      const sortPackable = (a, b) => {
-        const ap = a.is_placeholder ? 1 : 0;
-        const bp = b.is_placeholder ? 1 : 0;
-        if (ap !== bp) return ap - bp;
-        return (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0);
-      };
-      jobInvoices.sort(sortPackable);
-      jobExpenses.sort(sortPackable);
+      // Standard project or variable retainer: pack real -> manual placeholder -> auto placeholder, 3 per row
+      jobInvoices.sort((a, b) => sortPackableSlots3Tier_(a, b, "invoice"));
+      jobExpenses.sort((a, b) => sortPackableSlots3Tier_(a, b, "expense"));
 
       jobInvoices.forEach((inv, idx) => {
         const pin = honorPinnedBridgeLayout ? bridgeLayoutByEntityKey?.get(`job_invoice:${inv.id}`) : null;
@@ -3207,21 +3225,12 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
   const sortedPeriods = [...(periods || [])].sort((a, b) => (Number(a.period_index) || 0) - (Number(b.period_index) || 0));
   const isFixedRet = isFixedScheduleRetainerJob(job, seriesById) && sortedPeriods.length > 0;
 
-  const sortPackable = (a, b) => {
-    const ap = a.is_placeholder ? 1 : 0;
-    const bp = b.is_placeholder ? 1 : 0;
-    if (ap !== bp) return ap - bp;
-    const soDiff = (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0);
-    if (soDiff !== 0) return soDiff;
-    return String(a.created_at || "").localeCompare(String(b.created_at || ""));
-  };
-
   let newChildCount = isFixedRet ? sortedPeriods.length : 0;
   const invTargets = [];
   const expTargets = [];
 
   if (!isFixedRet && repackSlots) {
-    const sortedInvs = [...(invs || [])].sort(sortPackable);
+    const sortedInvs = [...(invs || [])].sort((a, b) => sortPackableSlots3Tier_(a, b, "invoice"));
     sortedInvs.forEach((inv, idx) => {
       const targetOff = Math.floor(idx / 3);
       const targetSlot = idx % 3;
@@ -3229,7 +3238,7 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
       invTargets.push({ inv, targetOff, targetSlot, targetOrder: idx });
     });
 
-    const sortedExps = [...(exps || [])].sort(sortPackable);
+    const sortedExps = [...(exps || [])].sort((a, b) => sortPackableSlots3Tier_(a, b, "expense"));
     sortedExps.forEach((exp, idx) => {
       const targetOff = Math.floor(idx / 3);
       const targetSlot = idx % 3;
@@ -3249,17 +3258,18 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
     }
   }
 
-  if (newChildCount > oldChildCount) {
+  if (newChildCount > 0) {
     const { data: nextJobs } = await supabase
       .from("pulse_jobs")
       .select("id, sheet_row_num")
       .eq("client_id", ctx.clientId)
       .eq("tab_type", tabType)
       .gt("sheet_row_num", oldRowNum)
+      .lte("sheet_row_num", oldRowNum + newChildCount)
       .order("sheet_row_num", { ascending: true })
       .limit(1);
     const nextJob = nextJobs?.[0];
-    if (nextJob && Number(nextJob.sheet_row_num) <= oldRowNum + newChildCount) {
+    if (nextJob) {
       await repackClientBridgeLayoutMap(ctx, { tabNames: [effectiveTab], recompute: false });
       return { synced: true, fullTabRepacked: true };
     }

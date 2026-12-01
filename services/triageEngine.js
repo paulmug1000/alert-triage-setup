@@ -58,7 +58,7 @@ import {
   isExpensePlaceholderActiveFromBundle,
   runRelationalProactiveChecksForClient,
 } from "./relationalProactiveService.js";
-import { deleteJobDirect } from "./relationalWorkspaceService.js";
+import { deleteJobDirect, checkOutgoingsCellDirect, writeOutgoingsExpenseDirect } from "./relationalWorkspaceService.js";
 
 function hasNonZeroMoney_(val) {
   if (val === undefined || val === null || val === "") return false;
@@ -2834,20 +2834,16 @@ export async function handleRehashAlertMemory(req, res, sheets) {
 
     let promoted = 0;
     if (promotions.length > 0) {
-      const acIdClean = extractSheetIdFromUrl(acId) || acId;
-      const batchData = promotions.map(({ row, ignoreReason }) => ({
-        range: `AlertMemory!A${row.rowIndex}:K${row.rowIndex}`,
-        values: [[
-          row.fingerprintHash, row.alertType, row.clientName, row.alertSummary,
-          row.cachedOptionsJSON, "ignored", ignoreReason,
-          row.firstSeen, now, row.lastRechecked || now, row.dataSnapshot || "",
-        ]],
-      }));
-      await sheets.spreadsheets.values.batchUpdate({
-        spreadsheetId: acIdClean,
-        requestBody: { valueInputOption: "RAW", data: batchData },
-      });
-      promoted = promotions.length;
+      for (const { row, ignoreReason } of promotions) {
+        await updateAlertMemoryRow(sheets, acId, row.rowIndex, {
+          ...row,
+          status: "ignored",
+          ignoreReason,
+          lastSeen: now,
+          lastRechecked: row.lastRechecked || now,
+        });
+        promoted++;
+      }
     }
 
     const priority = (status) => {
@@ -2957,7 +2953,6 @@ export async function handleRehashIgnoredAlerts(req, res, sheets) {
     }
 
     // Match ignored rows to fresh hashes and update
-    const writes = [];
     let updated = 0;
     for (const row of ignoredRows) {
       const invMatch = (row.alertSummary || "").match(/Invoice\s+#?(\S+)/i);
@@ -2966,16 +2961,12 @@ export async function handleRehashIgnoredAlerts(req, res, sheets) {
       const freshHash = freshHashByInvNo[key];
       if (freshHash && freshHash !== row.fingerprintHash) {
         console.log(`  Rehashing "${row.clientName}" inv ${invMatch[1]}: ${row.fingerprintHash} → ${freshHash}`);
-        writes.push({ range: `AlertMemory!A${row.rowIndex}`, values: [[freshHash]] });
+        await updateAlertMemoryRow(sheets, acId, row.rowIndex, {
+          ...row,
+          fingerprintHash: freshHash,
+        });
         updated++;
       }
-    }
-
-    if (writes.length > 0) {
-      await sheets.spreadsheets.values.batchUpdate({
-        spreadsheetId: acId,
-        requestBody: { data: writes, valueInputOption: "RAW" },
-      });
     }
     console.log(`  ✅ rehash_ignored_alerts: ${updated} updated of ${ignoredRows.length} ignored rows`);
     return res.status(200).json({ success: true, updated, total: ignoredRows.length });
@@ -5974,6 +5965,14 @@ async function applyBoldItalic(sheets, spreadsheetId, sheetId, startRowIndex, en
 
 async function writeOutgoingsExpense(sheets, clientSheetId, outgoingsData) {
   const { categoryName, expenseMonth, transactionId, amount, description, status, recDate, payDate, vatCharged, mode = "add_alongside" } = outgoingsData;
+  const directRes = await writeOutgoingsExpenseDirect({
+    clientSheetId,
+    clientName: outgoingsData?.clientName || "",
+    outgoingsData,
+  });
+  if (directRes?.handled) {
+    return directRes;
+  }
 
   console.log(`  📝 Writing Outgoings expense: ${categoryName} / ${expenseMonth} / £${amount} (mode: ${mode})`);
 
@@ -8871,6 +8870,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
               actionButtonText: `Delete job from ${tabName}`,
               matchType: "delete",
               jobRow: jobRow || null,
+              ...(alert.jobUuid || alert.meta?.jobUuid ? { jobUuid: alert.jobUuid || alert.meta?.jobUuid } : {}),
               jobName,
               explanation: `Remove "${jobDesc}" and all of its associated rows from the ${tabName} tab. Please verify that no real invoices or expenses are linked before accepting.`,
               matchingDetails: { unmatchedJobSummary: { clientName: displayClient, jobName, projectCode, revenue, startDate, endDate, likelihood } },
@@ -9548,6 +9548,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
                 title: `Delete entire job "${j.jobName || 'Row ' + j.parentRowNum}" (Row ${j.parentRowNum})`,
                 matchType: "delete",
                 jobRow: j.parentRowNum,
+                ...(j.jobUuid ? { jobUuid: j.jobUuid } : {}),
                 jobName: j.jobName,
                 clientName: j.clientName,
                 matchingDetails: { unmatchedJobSummary: { clientName: j.clientName, jobName: j.jobName } },
@@ -11776,6 +11777,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
 
       const outgoingsData = {
         ...option.outgoingsData,
+        clientName: alert.clientName || "",
         payDate: rawPayDate ? String(rawPayDate).trim() : "",
         transactionId: rawTxnId ? String(rawTxnId).trim() : "",
         mode: req.body.mode || option.outgoingsData.mode || "add_alongside",
@@ -13278,7 +13280,7 @@ export async function handleDeleteJob(req, res, sheets) {
     const optJobRow = parseInt(option.jobRow, 10);
     const candJobUuid = option.jobUuid || alert.jobUuid || alert.meta?.jobUuid || null;
 
-    if (candJobUuid || (!isNaN(optJobRow) && optJobRow >= 2 && (targetClient || targetJob))) {
+    if (candJobUuid || (!isNaN(optJobRow) && optJobRow >= 2 && (targetClient || targetJob || targetCode)) || (!isNaN(optJobRow) === false && targetCode)) {
       let directDel = { handled: false };
       try {
         directDel = await deleteJobDirect({
@@ -13290,6 +13292,7 @@ export async function handleDeleteJob(req, res, sheets) {
           checkCrmGuard: false,
           expectedEndClientName: candJobUuid ? "" : targetClient,
           expectedJobName: candJobUuid ? "" : targetJob,
+          expectedProjectCode: candJobUuid ? "" : targetCode,
         });
       } catch (directErr) {
         if (directErr?.statusCode !== 409) throw directErr;
@@ -13357,6 +13360,17 @@ export async function handleDeleteJob(req, res, sheets) {
           },
         }).catch((e) => console.error("PMA log failed:", e));
 
+        await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, alert?.clientName || "").catch(() => { });
+        if (tabName === "Confirmed" && alert?.clientName) {
+          scheduleWaitUntil_(
+            import("./masterSyncEngine.js")
+              .then(({ recomputeClientComparisonsInSupabase }) =>
+                recomputeClientComparisonsInSupabase(sheets, alert.clientName)
+              )
+              .catch(() => { }),
+            25
+          );
+        }
         await invalidatePmaClientCache(
           clientSheetId || null,
           directDel.masterSheetId || alert?.masterSheetId || alert?.masterId || null,
@@ -16510,6 +16524,22 @@ export async function handleCheckOutgoingsCell(req, res, sheets) {
 
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const directChk = await checkOutgoingsCellDirect({
+      clientSheetId: sheetIdClean,
+      clientName: req.body.clientName || "",
+      categoryName,
+      expenseMonth,
+      expenseDate,
+      amount,
+    });
+    if (directChk?.handled) {
+      if (directChk.success === false) {
+        return res.status(400).json({ success: false, error: directChk.error });
+      }
+      const { handled: _h, ...restChk } = directChk;
+      return res.status(200).json(restChk);
+    }
+
     const ym = parseYearMonth(expenseMonth || expenseDate);
     if (!ym) {
       return res.status(400).json({ success: false, error: `Could not parse expense month: "${expenseMonth || expenseDate}"` });

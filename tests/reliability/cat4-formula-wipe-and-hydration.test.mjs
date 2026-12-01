@@ -232,7 +232,7 @@ test("F4.2 (Guarded): saveNativeClientTabBlueprint preserves formulas_blueprint 
   );
 });
 
-test("F4.3 (Chaos): evaluateRelationalInvDomain & evaluateInvDashList produce mass false missing discrepancies on unhydrated or #REF! ConfCalcs", () => {
+test("F4.3 (Guarded): computeAndPersistRelationalDiscrepancies & evaluateNativeMasterComparisonsInMemory abort on collapsed or #REF! ConfCalcs", async () => {
   const clientId = makeSyntheticUuid(4103);
   const clientName = "Client Cat4 F43";
 
@@ -248,7 +248,79 @@ test("F4.3 (Chaos): evaluateRelationalInvDomain & evaluateInvDashList produce ma
     ],
   };
 
-  // Unhydrated / stripped ConfCalcs = []
+  // 1. Guarded loadDomainContextData_ (via computeAndPersistRelationalDiscrepancies) aborts on empty or #REF! ConfCalcs when Confirmed jobs exist
+  const { supabase } = resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        makeClientRowRecord({
+          clientId,
+          clientName,
+          clientSheetId: "sheet-cat4-f43-client",
+          masterSheetId: "sheet-cat4-f43-master",
+          modes: { comparison_exec_mode: "relational", sheet_bridge_mode: "off" },
+        }),
+      ],
+      pulse_jobs: [
+        {
+          id: makeSyntheticUuid(41301),
+          client_id: clientId,
+          client_name: clientName,
+          tab_type: "confirmed",
+          sheet_row_num: 3,
+          customer_name: "Alpha",
+          job_name: "Alpha Job",
+          status: "Confirmed",
+        },
+      ],
+      pulse_master_sync_configs: [{ client_id: clientId, master_key_info_grid: ki }],
+      pulse_client_tab_blueprints: [
+        {
+          client_id: clientId,
+          client_name: clientName,
+          tab_name: "ConfCalcs",
+          row_count: 1,
+          col_count: 1,
+          base_values_grid: [["#REF! (Array result was not expanded because it would overwrite data in A2.)"]],
+          formulas_blueprint: [[""]],
+          notes_meta: {},
+        },
+      ],
+      pulse_discrepancies: [],
+    },
+  });
+  invalidateMasterEngineCache();
+  invalidateClientNativeCalcCache();
+  invalidateClientNativeMasterCompCache();
+
+  await assert.rejects(
+    () => computeAndPersistRelationalDiscrepancies(clientName, { domains: ["inv"], source: "db" }),
+    /Collapsed\/unhydrated ConfCalcs/
+  );
+  assert.equal(
+    supabase.__getRows("pulse_discrepancies").length,
+    0,
+    "F4.3: Aborted discrepancy run did NOT persist false missing rows when ConfCalcs had #REF!"
+  );
+
+  // 2. Guarded evaluateNativeMasterComparisonsInMemory aborts on #REF! ConfCalcs when useDb=true
+  const ctxF43 = await resolveSupabaseSheetContext({ clientName, spreadsheetId: "sheet-cat4-f43-client" });
+  await assert.rejects(
+    () =>
+      evaluateNativeMasterComparisonsInMemory(ctxF43, {
+        source: "db",
+        domains: ["inv"],
+        masterBundleOverride: masterBundle,
+        clientCalcsMapOverride: {
+          ConfCalcs: {
+            values_grid: [["#REF! (Array result was not expanded because it would overwrite data in A2.)"]],
+          },
+        },
+        contextGridsOverride: { KeyInfo: ki },
+      }),
+    /Collapsed\/blocked ConfCalcs!A1/
+  );
+
+  // 3. Direct pure helper invariants (if called directly without loader guard)
   const invEmpty = evaluateRelationalInvDomain({
     clientId,
     clientName,
@@ -256,19 +328,8 @@ test("F4.3 (Chaos): evaluateRelationalInvDomain & evaluateInvDashList produce ma
     confCalcsGrid: [],
     keyInfoGrid: ki,
   });
-  assert.equal(invEmpty.meta.app_snapshot.confirmedInvoicesScanned, 0, "F4.3: Empty ConfCalcs scans 0 invoices");
+  assert.equal(invEmpty.meta.app_snapshot.confirmedInvoicesScanned, 0, "F4.3: Pure helper on empty ConfCalcs scans 0 invoices");
 
-  // Collapsed #REF! ConfCalcs
-  const invRef = evaluateRelationalInvDomain({
-    clientId,
-    clientName,
-    masterBundle,
-    confCalcsGrid: [["#REF! (Array result was not expanded because it would overwrite data in A2.)"]],
-    keyInfoGrid: ki,
-  });
-  assert.equal(invRef.meta.app_snapshot.confirmedInvoicesScanned, 0, "F4.3: #REF! ConfCalcs scans 0 invoices without tripping guard");
-
-  // GAS masterFormulaEngine evaluateInvDashList on empty ConfCalcs
   const grids = {
     ConfCalcs: [],
     InvDashList: [[""], [""]],

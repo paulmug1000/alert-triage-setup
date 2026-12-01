@@ -19,7 +19,7 @@ import {
 } from "../../../utils/helpers.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import { resolveAuthoritativeJobAnchor } from "../../../services/relationalJobsService.js";
-import { deleteJobDirect } from "../../../services/relationalWorkspaceService.js";
+import { deleteJobDirect, deleteVariableRetainerSeriesDirect } from "../../../services/relationalWorkspaceService.js";
 
 function normalizeNameKey(val) {
   return String(val ?? "").trim().toLowerCase();
@@ -139,6 +139,72 @@ export default async function handler(req, res) {
           clearedRowsCount: directDel.clearedRowsCount,
           unassignedInvoices: directDel.unassignedInvoices,
         });
+      }
+    } else if (Boolean(isVariableRetainerSeries) && requestedTab === "confirmed") {
+      try {
+        const directVarDel = await deleteVariableRetainerSeriesDirect({
+          clientSheetId,
+          clientName: verifiedClientName,
+          jobUuid: jobUuid || null,
+          rowNum: !isNaN(parsedRow) && parsedRow >= 2 ? parsedRow : null,
+          seriesName: seriesName || jobName || "",
+          endClientName: endClientName || "",
+        });
+        if (directVarDel?.handled) {
+          if (directVarDel.invalidSeries) {
+            return res.status(400).json({ success: false, error: "Could not identify variable retainer series to delete." });
+          }
+          if (directVarDel.notFound) {
+            return res.status(404).json({ success: false, error: "Variable retainer job not found." });
+          }
+          const delCacheKey = `deleted_job_rows:${clientSheetId}:${expectedTabCanonical.toLowerCase()}`;
+          const prevDel = memoryCache.get(delCacheKey) || [];
+          const newSigs = (directVarDel.rowsToClear || []).map(
+            (r) => `${Number(r)}:${normalizeNameKey(directVarDel.endClient || endClientName)}:${normalizeNameKey(directVarDel.seriesName || seriesName || jobName)}`
+          );
+          memoryCache.set(delCacheKey, Array.from(new Set([...prevDel, ...newSigs])), 15);
+
+          await invalidatePmaClientCache(
+            clientSheetId,
+            directVarDel.masterSheetId || null,
+            ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+          ).catch(() => { });
+
+          if (verifiedClientName || clientName) {
+            const compPromise = import("../../../services/masterSyncEngine.js")
+              .then(({ recomputeClientComparisonsInSupabase }) =>
+                recomputeClientComparisonsInSupabase(sheets, verifiedClientName || clientName)
+              )
+              .catch(() => { });
+            try { waitUntil(compPromise); } catch (_) { }
+          }
+
+          logPulseActivity(sheets, {
+            clientName: verifiedClientName || clientName || directVarDel.endClient || "Client",
+            category: "JOB",
+            action: "JOB_DELETED",
+            summary: `Deleted variable retainer "${directVarDel.seriesName || seriesName || jobName || "Job"}" (${directVarDel.clearedRowsCount} row(s))`,
+            details: {
+              jobName: directVarDel.seriesName || seriesName || jobName || "",
+              endClientName: directVarDel.endClient || endClientName || "",
+              tabName: "Confirmed",
+              clearedRows: directVarDel.rowsToClear,
+            },
+            user: sessionUser.name || sessionUser.email,
+          }).catch(() => { });
+
+          return res.status(200).json({
+            success: true,
+            deletedRowNumber: directVarDel.rowsToClear?.[0] || (!isNaN(parsedRow) ? parsedRow : 2),
+            clearedRowsCount: directVarDel.clearedRowsCount,
+            unassignedInvoices: [],
+          });
+        }
+      } catch (varErr) {
+        if (varErr?.statusCode === 400) {
+          return res.status(400).json({ success: false, error: varErr.message });
+        }
+        throw varErr;
       }
     }
 

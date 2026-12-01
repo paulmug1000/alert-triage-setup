@@ -100,6 +100,120 @@ export function getPreviousCalendarMonthLabel() {
   return `${capitalized} ${yStr}`;
 }
 
+export function buildDividendsSectionFromRaw_({
+  outgoingsHeaders = [],
+  outgoingsDividendsRaw = [],
+  row118Uuid = null,
+  row119Uuid = null,
+} = {}) {
+  // Outgoings FY1: cols 6..17 (G..R), Total col 19 (T)
+  // Outgoings FY2: cols 21..32 (V..AG), Total col 34 (AI)
+  // Outgoings FY3: cols 36..47 (AK..AV), Total col 49 (AX)
+  const buildDivMonthCol = (colIdx, fallbackIdx) => {
+    const lbl = String(outgoingsHeaders[colIdx] || `M${fallbackIdx + 1}`).trim();
+    const parsed = parseMonthYearHeader(lbl);
+    return {
+      colIdx,
+      colLetter: colIdxToLetter(colIdx),
+      label: lbl,
+      isoMonth: parsed ? `${parsed.year}-${String(parsed.monthIdx + 1).padStart(2, "0")}` : null,
+    };
+  };
+  const fyConfigs = [
+    {
+      fyIndex: 0,
+      label: String(outgoingsHeaders[19] || "FY1").replace(/total/i, "").trim() || "FY1",
+      totalColIdx: 19,
+      totalColLetter: "T",
+      monthCols: Array.from({ length: 12 }, (_, i) => buildDivMonthCol(6 + i, i)),
+    },
+    {
+      fyIndex: 1,
+      label: String(outgoingsHeaders[34] || "FY2").replace(/total/i, "").trim() || "FY2",
+      totalColIdx: 34,
+      totalColLetter: "AI",
+      monthCols: Array.from({ length: 12 }, (_, i) => buildDivMonthCol(21 + i, i)),
+    },
+    {
+      fyIndex: 2,
+      label: String(outgoingsHeaders[49] || "FY3").replace(/total/i, "").trim() || "FY3",
+      totalColIdx: 49,
+      totalColLetter: "AX",
+      monthCols: Array.from({ length: 12 }, (_, i) => buildDivMonthCol(36 + i, i)),
+    },
+  ];
+
+  // Find default FY matching current date
+  const now = new Date();
+  const curMonthIdx = now.getMonth();
+  const curYear = now.getFullYear();
+  let defaultFyIndex = 0;
+
+  fyConfigs.forEach((fy, fIdx) => {
+    const hasCur = fy.monthCols.some((m) => {
+      const parsed = parseMonthYearHeader(m.label);
+      return parsed && parsed.monthIdx === curMonthIdx && parsed.year === curYear;
+    });
+    if (hasCur) defaultFyIndex = fIdx;
+  });
+
+  // Outgoings Rows:
+  // outgoingsDividendsRaw[0] = Row 118 (Dividends in lieu of salary)
+  // outgoingsDividendsRaw[1] = Row 119 (Second row / slot)
+  // outgoingsDividendsRaw[2] = Row 120 (Total div in lieu of salary - delivery)
+  // outgoingsDividendsRaw[3] = Row 121 (Total div in lieu of salary - non-delivery)
+  const row118 = outgoingsDividendsRaw[0] || [];
+  const row119 = outgoingsDividendsRaw[1] || [];
+  const row120 = outgoingsDividendsRaw[2] || [];
+  const row121 = outgoingsDividendsRaw[3] || [];
+
+  return {
+    defaultFyIndex,
+    fyConfigs: fyConfigs.map((fy) => {
+      const getMonthVals = (rowArr) =>
+        fy.monthCols.map((m) => ({
+          colLetter: m.colLetter,
+          label: m.label,
+          isoMonth: m.isoMonth || null,
+          value: rowArr[m.colIdx] || "£0",
+        }));
+
+      return {
+        ...fy,
+        row118: {
+          sheetRow: 118,
+          outgoingItemUuid: row118Uuid || null,
+          description: row118[0] || "Dividends in lieu of salary",
+          deliveryPct: row118[4] || "0%", // Col E (idx 4)
+          months: getMonthVals(row118),
+          total: row118[fy.totalColIdx] || "£0",
+        },
+        row119: {
+          sheetRow: 119,
+          outgoingItemUuid: row119Uuid || null,
+          description: row119[0] || "",
+          deliveryPct: row119[4] || "",
+          months: getMonthVals(row119),
+          total: row119[fy.totalColIdx] || "",
+          hasData: Boolean(row119[0] || row119[fy.totalColIdx]),
+        },
+        totalsDelivery: {
+          sheetRow: 120,
+          label: row120[0] || "Total div in lieu of salary - delivery",
+          months: getMonthVals(row120),
+          total: row120[fy.totalColIdx] || "£0",
+        },
+        totalsNonDelivery: {
+          sheetRow: 121,
+          label: row121[0] || "Total div in lieu of salary - non-delivery",
+          months: getMonthVals(row121),
+          total: row121[fy.totalColIdx] || "£0",
+        },
+      };
+    }),
+  };
+}
+
 export async function getSalariesData({ clientName, masterSheetId, clientSheetId, bypassCache = false, minBypassAgeMs = 0, _forceInputsReadMode = null }) {
   if (!clientSheetId && !masterSheetId) {
     throw new Error("clientSheetId is required.");
@@ -434,112 +548,12 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
     // =========================================================================
     // PARSE CLIENT SHEET: "DIVIDENDS IN LIEU OF SALARY" (Outgoings Rows 118:121)
     // =========================================================================
-    // Outgoings FY1: cols 6..17 (G..R), Total col 19 (T)
-    // Outgoings FY2: cols 21..32 (V..AG), Total col 34 (AI)
-    // Outgoings FY3: cols 36..47 (AK..AV), Total col 49 (AX)
-    const buildDivMonthCol = (colIdx, fallbackIdx) => {
-      const lbl = String(outgoingsHeaders[colIdx] || `M${fallbackIdx + 1}`).trim();
-      const parsed = parseMonthYearHeader(lbl);
-      return {
-        colIdx,
-        colLetter: colIdxToLetter(colIdx),
-        label: lbl,
-        isoMonth: parsed ? `${parsed.year}-${String(parsed.monthIdx + 1).padStart(2, "0")}` : null,
-      };
-    };
-    const fyConfigs = [
-      {
-        fyIndex: 0,
-        label: String(outgoingsHeaders[19] || "FY1").replace(/total/i, "").trim() || "FY1",
-        totalColIdx: 19,
-        totalColLetter: "T",
-        monthCols: Array.from({ length: 12 }, (_, i) => buildDivMonthCol(6 + i, i)),
-      },
-      {
-        fyIndex: 1,
-        label: String(outgoingsHeaders[34] || "FY2").replace(/total/i, "").trim() || "FY2",
-        totalColIdx: 34,
-        totalColLetter: "AI",
-        monthCols: Array.from({ length: 12 }, (_, i) => buildDivMonthCol(21 + i, i)),
-      },
-      {
-        fyIndex: 2,
-        label: String(outgoingsHeaders[49] || "FY3").replace(/total/i, "").trim() || "FY3",
-        totalColIdx: 49,
-        totalColLetter: "AX",
-        monthCols: Array.from({ length: 12 }, (_, i) => buildDivMonthCol(36 + i, i)),
-      },
-    ];
-
-    // Find default FY matching current date
-    const now = new Date();
-    const curMonthIdx = now.getMonth();
-    const curYear = now.getFullYear();
-    let defaultFyIndex = 0;
-
-    fyConfigs.forEach((fy, fIdx) => {
-      const hasCur = fy.monthCols.some((m) => {
-        const parsed = parseMonthYearHeader(m.label);
-        return parsed && parsed.monthIdx === curMonthIdx && parsed.year === curYear;
-      });
-      if (hasCur) defaultFyIndex = fIdx;
+    const dividendsSection = buildDividendsSectionFromRaw_({
+      outgoingsHeaders,
+      outgoingsDividendsRaw,
+      row118Uuid: relLookup?.outgoingsByRow?.get(118)?.id || null,
+      row119Uuid: relLookup?.outgoingsByRow?.get(119)?.id || null,
     });
-
-    // Outgoings Rows:
-    // outgoingsDividendsRaw[0] = Row 118 (Dividends in lieu of salary)
-    // outgoingsDividendsRaw[1] = Row 119 (Second row / slot)
-    // outgoingsDividendsRaw[2] = Row 120 (Total div in lieu of salary - delivery)
-    // outgoingsDividendsRaw[3] = Row 121 (Total div in lieu of salary - non-delivery)
-    const row118 = outgoingsDividendsRaw[0] || [];
-    const row119 = outgoingsDividendsRaw[1] || [];
-    const row120 = outgoingsDividendsRaw[2] || [];
-    const row121 = outgoingsDividendsRaw[3] || [];
-
-    const dividendsSection = {
-      defaultFyIndex,
-      fyConfigs: fyConfigs.map((fy) => {
-        const getMonthVals = (rowArr) =>
-          fy.monthCols.map((m) => ({
-            colLetter: m.colLetter,
-            label: m.label,
-            isoMonth: m.isoMonth || null,
-            value: rowArr[m.colIdx] || "£0",
-          }));
-
-        return {
-          ...fy,
-          row118: {
-            sheetRow: 118,
-            outgoingItemUuid: relLookup?.outgoingsByRow?.get(118)?.id || null,
-            description: row118[0] || "Dividends in lieu of salary",
-            deliveryPct: row118[4] || "0%", // Col E (idx 4)
-            months: getMonthVals(row118),
-            total: row118[fy.totalColIdx] || "£0",
-          },
-          row119: {
-            sheetRow: 119,
-            outgoingItemUuid: relLookup?.outgoingsByRow?.get(119)?.id || null,
-            description: row119[0] || "",
-            deliveryPct: row119[4] || "",
-            months: getMonthVals(row119),
-            total: row119[fy.totalColIdx] || "",
-            hasData: Boolean(row119[0] || row119[fy.totalColIdx]),
-          },
-          totalsDelivery: {
-            sheetRow: 120,
-            label: row120[0] || "Total div in lieu of salary - delivery",
-            months: getMonthVals(row120),
-            total: row120[fy.totalColIdx] || "£0",
-          },
-          totalsNonDelivery: {
-            sheetRow: 121,
-            label: row121[0] || "Total div in lieu of salary - non-delivery",
-            months: getMonthVals(row121),
-            total: row121[fy.totalColIdx] || "£0",
-          },
-        };
-      }),
-    };
 
     const result = {
       success: true,
@@ -573,17 +587,25 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
   return cachedResult.data;
 }
 
-export async function invalidateSalariesCache(masterSheetId, clientSheetId) {
+export async function invalidateSalariesCache(
+  masterSheetId,
+  clientSheetId,
+  { skipRecomputeFlush = false, masterSheetIdFallback = null } = {}
+) {
   const cleanClientId = unwrapSheetId(
     extractSheetIdFromUrl(clientSheetId || masterSheetId) || clientSheetId || masterSheetId || ""
   );
   const cacheKey = `salaries_data:${cleanClientId}`;
   try {
-    const sbCtx = await resolveSupabaseSheetContext({
-      spreadsheetId: clientSheetId || masterSheetId,
-    }).catch(() => null);
-    if (sbCtx?.clientName) {
-      await flushImmediateAndScheduleBackgroundClientRecomputes(null, sbCtx.clientName).catch(() => { });
+    let resolvedMasterId = masterSheetId || masterSheetIdFallback || null;
+    if (!skipRecomputeFlush) {
+      const sbCtx = await resolveSupabaseSheetContext({
+        spreadsheetId: clientSheetId || masterSheetId,
+      }).catch(() => null);
+      if (sbCtx?.clientName) {
+        await flushImmediateAndScheduleBackgroundClientRecomputes(null, sbCtx.clientName).catch(() => { });
+      }
+      if (!resolvedMasterId) resolvedMasterId = sbCtx?.masterSheetId || null;
     }
     memoryCache.del(cacheKey);
     if (redisClient && redisClient.isOpen) {
@@ -591,7 +613,7 @@ export async function invalidateSalariesCache(masterSheetId, clientSheetId) {
     }
     await invalidatePmaClientCache(
       clientSheetId || cleanClientId,
-      masterSheetId || sbCtx?.masterSheetId || null,
+      resolvedMasterId,
       ["outgoings", "views", "cash"]
     );
   } catch (e) {
@@ -847,7 +869,29 @@ export async function saveDividendsData({
     description,
   });
   if (directRes?.handled) {
-    await invalidateSalariesCache(masterSheetId, clientSheetId);
+    let dividends = null;
+    if (directRes.outgoingsGrid?.values?.length) {
+      const outState = {
+        valuesGrid: directRes.outgoingsGrid.values,
+        notesGrid: directRes.outgoingsGrid.notes || {},
+      };
+      const outgoingsHeaders =
+        sliceRelationalTabValues(outState, "Outgoings", { startRow0: 0, endRow0: 0, startCol0: 0, endCol0: 52, formatted: true })[0] || [];
+      const outgoingsDividendsRaw = sliceRelationalTabValues(outState, "Outgoings", {
+        startRow0: 117,
+        endRow0: 120,
+        startCol0: 0,
+        endCol0: 52,
+        formatted: true,
+      });
+      dividends = buildDividendsSectionFromRaw_({
+        outgoingsHeaders,
+        outgoingsDividendsRaw,
+        row118Uuid: directRes.outgoingItemUuidsByRow?.[118] || null,
+        row119Uuid: directRes.outgoingItemUuidsByRow?.[119] || null,
+      });
+    }
+    await invalidateSalariesCache(masterSheetId, clientSheetId, { skipRecomputeFlush: true });
     scheduleWaitUntil_(() =>
       logPmaActivity({
         clientName: clientName || "Client",
@@ -858,7 +902,11 @@ export async function saveDividendsData({
         details: `Updated dividends row ${sheetRow} for client ${clientName}`,
       }).catch(() => { })
       , 25);
-    return { success: true, message: "Dividends updated successfully." };
+    return {
+      success: true,
+      message: "Dividends updated successfully.",
+      ...(dividends ? { dividends } : {}),
+    };
   }
 
   const anchor = await resolveAuthoritativeInputAnchor({
@@ -922,6 +970,29 @@ export async function saveDividendsData({
 
   await invalidateSalariesCache(masterSheetId, clientSheetId);
 
+  let dividends = null;
+  try {
+    const cleanClientId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
+    const divResp = await withRetry(() =>
+      sheets.spreadsheets.values.batchGet({
+        spreadsheetId: cleanClientId,
+        ranges: ["Outgoings!A1:BA1", "Outgoings!A118:BA121"],
+        valueRenderOption: "FORMATTED_VALUE",
+      })
+    );
+    const ranges = divResp.data?.valueRanges || [];
+    const outgoingsHeaders = ranges[0]?.values?.[0] || [];
+    const outgoingsDividendsRaw = ranges[1]?.values || [];
+    dividends = buildDividendsSectionFromRaw_({
+      outgoingsHeaders,
+      outgoingsDividendsRaw,
+      row118Uuid: sheetRow === 118 ? outgoingItemUuid || null : null,
+      row119Uuid: sheetRow === 119 ? outgoingItemUuid || null : null,
+    });
+  } catch (readErr) {
+    console.warn("Non-fatal warning refreshing dividends slice after save:", readErr?.message);
+  }
+
   scheduleWaitUntil_(() =>
     logPmaActivity({
       clientName: clientName || "Client",
@@ -933,7 +1004,11 @@ export async function saveDividendsData({
     }).catch(() => { })
     , 25);
 
-  return { success: true, message: "Dividends updated successfully." };
+  return {
+    success: true,
+    message: "Dividends updated successfully.",
+    ...(dividends ? { dividends } : {}),
+  };
 }
 
 function parseSalaryCellNum_(val) {

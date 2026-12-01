@@ -954,6 +954,7 @@ export async function loadNativeClientTabRecordsBatch(
     inputsBundleOverride = null,
     financialsBundleOverride = null,
     skipDerivedHydration = false,
+    bundleOut = null,
   } = {}
 ) {
   const ctx =
@@ -1143,6 +1144,12 @@ export async function loadNativeClientTabRecordsBatch(
     jobsBundle = jB;
     inputsBundle = iB;
     finBundle = fB;
+  }
+
+  if (bundleOut && typeof bundleOut === "object") {
+    bundleOut.inputsBundle = inputsBundle || null;
+    bundleOut.jobsBundle = jobsBundle || null;
+    bundleOut.finBundle = finBundle || null;
   }
 
   const outByTab = {};

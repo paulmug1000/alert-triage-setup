@@ -24,6 +24,7 @@ import {
 import { getEomPayrollRunTargetMonthsForClient_ } from "./eomTools.js";
 import { pushOutgoingsAndExpenseBreakdownNative } from "./masterSyncEngine.js";
 import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
+import { provisionPlCategoryInOutgoingsDirect, updatePartPaidDateDirect } from "./relationalWorkspaceService.js";
 
 export function parseConfirmedDate_(val) {
   if (!val) return null;
@@ -2820,7 +2821,7 @@ function colIndexToA1_(colIdx) {
 /**
  * Computes monthly P&L columns (G onwards) and currency formatting targets for an Outgoings row.
  */
-function computeOutgoingsPLRowValues_(categoryName, targetSheetRow, plAppRows, plCompRows, outHeaders, templateRow) {
+export function computeOutgoingsPLRowValues_(categoryName, targetSheetRow, plAppRows, plCompRows, outHeaders, templateRow) {
   const normClean = categoryName.replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
   if (!outHeaders || outHeaders.length <= 6) return null;
 
@@ -3050,6 +3051,17 @@ export async function pushCategoryPLAmountsToOutgoings_(sheets, masterSheetId, c
 
 export async function ensureCategoryInOutgoings_(sheets, clientSheetId, categoryName, isDeliveryExpense = false, masterSheetId = null, options = {}) {
   if (!clientSheetId || !categoryName) return null;
+  const directProv = await provisionPlCategoryInOutgoingsDirect({
+    clientSheetId,
+    clientName: options?.clientName || "",
+    categoryName,
+    isDeliveryExpense,
+    masterSheetId,
+    options,
+  });
+  if (directProv?.handled) {
+    return directProv.result;
+  }
   const cleanName = categoryName.replace(/^\d+\s*[-–]\s*/, "").trim();
   const normClean = cleanName.toLowerCase();
   if (normClean === "recharged expenses (forecast)" || normClean === "recharged expenses recovery") return null;
@@ -4130,6 +4142,10 @@ export async function handleUpdatePartPaidDate(sheets, {
   itemType,
   rowNumber,
   slot,
+  jobUuid,
+  invoiceUuid,
+  outgoingItemUuid,
+  periodYm,
   sendDate,
   cellCoord,
   appId,
@@ -4152,6 +4168,61 @@ export async function handleUpdatePartPaidDate(sheets, {
   const now = new Date();
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const timestamp = `${now.getDate()}-${months[now.getMonth()]} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+
+  const directPartPaid = await updatePartPaidDateDirect({
+    clientName,
+    clientSheetId,
+    itemType,
+    rowNumber,
+    slot,
+    jobUuid,
+    invoiceUuid,
+    outgoingItemUuid,
+    periodYm,
+    sendDate,
+    cellCoord,
+    appId,
+    formattedNewDate,
+    parsedNewDate,
+    timestamp,
+    userEmail,
+  });
+  if (directPartPaid?.handled) {
+    scheduleWaitUntil_(() =>
+      logPmaActivity({
+        userEmail: userEmail || "system",
+        sessionId,
+        alertKey: providedAlertKey,
+        fingerprintHash: providedFp,
+        action: itemType === "invoice" ? "UPDATE_PART_PAID_INVOICE_DATE" : "UPDATE_PART_PAID_EXPENSE_DATE",
+        clientName: clientName || directPartPaid.clientName || "Unknown",
+        details: itemType === "invoice"
+          ? `Updated part-paid invoice expected payment date to ${formattedNewDate} (${directPartPaid.newDaysToPay} days to pay) on Confirmed row ${directPartPaid.rowNumber} slot ${directPartPaid.slot}.`
+          : `Updated part-paid expense expected payment date to ${formattedNewDate} on Outgoings cell ${directPartPaid.cellCoord}.`,
+      }), 25);
+    await invalidatePmaClientCache(
+      clientSheetId || null,
+      masterSheetId || directPartPaid.masterSheetId || null,
+      ["jobs", "invoices", "outgoings", "cash", "views"]
+    ).catch(() => { });
+    if (itemType === "invoice") {
+      return {
+        success: true,
+        itemType: "invoice",
+        newDaysToPay: directPartPaid.newDaysToPay,
+        formattedNewDate,
+        isoDate: toInputDateFormat(parsedNewDate),
+        message: `Expected payment date updated to ${formattedNewDate} (${directPartPaid.newDaysToPay} days).`,
+      };
+    }
+    return {
+      success: true,
+      itemType: "expense",
+      formattedNewDate,
+      isoDate: toInputDateFormat(parsedNewDate),
+      message: `Expected payment date updated to ${formattedNewDate}.`,
+    };
+  }
 
   if (itemType === "invoice") {
     const parsedRowNum = parseInt(rowNumber, 10);

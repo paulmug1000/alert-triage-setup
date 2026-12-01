@@ -62,6 +62,28 @@ export function parseMonthYearHeader(label) {
   return { monthIdx, year, label: `${match[1]} ${String(year).slice(-2)}` };
 }
 
+/**
+ * Parse Budget tab month headers supporting both space and hyphen formats
+ * (e.g. "Apr 26", "Apr-26", "Apr 2026") into month/year + ISO YYYY-MM.
+ */
+export function parseBudgetMonthHeader(label) {
+  if (!label || typeof label !== "string") return null;
+  const match = label.trim().match(/^([A-Za-z]{3})[\s\-]*'?(\d{2,4})$/i);
+  if (!match) return null;
+  const mStr = match[1].toLowerCase();
+  const monthIdx = MONTH_NAMES.indexOf(mStr);
+  if (monthIdx === -1) return null;
+  let year = parseInt(match[2], 10);
+  if (year < 100) year += 2000;
+  const isoMonth = `${year}-${String(monthIdx + 1).padStart(2, "0")}`;
+  return {
+    monthIdx,
+    year,
+    label: `${match[1]} ${String(year).slice(-2)}`,
+    isoMonth,
+  };
+}
+
 export function parseNum(val) {
   if (val === null || val === undefined || val === "") return 0;
   if (typeof val === "number") return isNaN(val) ? 0 : val;
@@ -384,6 +406,192 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
     minBypassAgeMs: options?.minBypassAgeMs || 0,
     l1TtlSecs: 120,
     redisTtlSecs: 86400,
+    isValidPayload: (p) => Boolean(p && p.success && Array.isArray(p.expenses)),
+    fetchFreshFn,
+  });
+
+  return cachedResult.data;
+}
+
+/**
+ * Fetch and parse Other Expenses rows (Budget!149:251) from the Client's Budget tab
+ * (read-only reference source for copying Budget figures into Expenses).
+ * Strictly reads only row 1 headers and expense rows 149..251 (never salaries/dividends).
+ */
+export async function fetchBudgetExpensesData(clientName, clientSheetId, bypassCache = false, options = {}) {
+  if (!clientSheetId) throw new Error("Client Sheet ID is required");
+
+  const cleanClientId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
+  const cacheKey = `pma_expenses_budget_${cleanClientId}`;
+  const forceMode =
+    options?._forceInputsReadMode === "grid" || options?._forceInputsReadMode === "relational"
+      ? options._forceInputsReadMode
+      : null;
+
+  const fetchFreshFn = async () => {
+    const sheets = await getSheetsClient();
+    const sbCtx = await resolveSupabaseSheetContext({
+      spreadsheetId: cleanClientId,
+      clientName: clientName && clientName !== "Client" ? clientName : "",
+    }).catch(() => null);
+    const useRelReads = forceMode
+      ? forceMode === "relational"
+      : Boolean(sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational" && sbCtx?.clientId);
+
+    let row1 = [];
+    let expRows = [];
+    let usedRelReads = false;
+
+    if (useRelReads && sbCtx?.clientId) {
+      const relBundle = await preloadClientRelationalInputsBundle(sbCtx, { includeBudget: true }).catch(() => null);
+      if (relBundle?.rollups?._budgetRollups) {
+        usedRelReads = true;
+        const budState = reconstructRelationalTabFromBundle(relBundle, "Budget");
+        row1 = sliceRelationalTabValues(budState, "Budget", {
+          startRow0: 0,
+          endRow0: 0,
+          startCol0: 0,
+          endCol0: 49,
+          formatted: true,
+        })?.[0] || [];
+        expRows = sliceRelationalTabValues(budState, "Budget", {
+          startRow0: 148,
+          endRow0: 250,
+          startCol0: 0,
+          endCol0: 49,
+          formatted: true,
+        }) || [];
+      }
+    }
+
+    if (!usedRelReads) {
+      const titles = await getSheetTitles(sheets, cleanClientId);
+      if (!titles.has("Budget")) {
+        return {
+          success: true,
+          hasBudget: false,
+          fyConfigs: [],
+          expenses: [],
+          inputsReadMode: "grid",
+          lastUpdated: new Date().toISOString(),
+        };
+      }
+      const batchResp = await withRetry(() =>
+        sheets.spreadsheets.values.batchGet({
+          spreadsheetId: cleanClientId,
+          ranges: ["Budget!A1:AX1", "Budget!A149:AX251"],
+          valueRenderOption: "FORMATTED_VALUE",
+        })
+      );
+      const vRanges = batchResp.data?.valueRanges || [];
+      row1 = vRanges[0]?.values?.[0] || [];
+      expRows = vRanges[1]?.values || [];
+    }
+
+    const fyConfigs = [
+      {
+        index: 0,
+        id: "fy1",
+        startCol: 6,
+        count: 12,
+        totalCol: 19,
+        label: String(row1[19] || "").trim() || "FY1",
+      },
+      {
+        index: 1,
+        id: "fy2",
+        startCol: 21,
+        count: 12,
+        totalCol: 34,
+        label: String(row1[34] || "").trim() || "FY2",
+      },
+      {
+        index: 2,
+        id: "fy3",
+        startCol: 36,
+        count: 12,
+        totalCol: 49,
+        label: String(row1[49] || "").trim() || "FY3",
+      },
+    ];
+
+    fyConfigs.forEach((fy) => {
+      const monthCols = [];
+      for (let j = 0; j < fy.count; j++) {
+        const colIdx = fy.startCol + j;
+        const rawHdr = String(row1[colIdx] || "").trim();
+        const parsed = parseBudgetMonthHeader(rawHdr);
+        monthCols.push({
+          colIdx,
+          label: rawHdr || `M${j + 1}`,
+          isoMonth: parsed?.isoMonth || null,
+        });
+      }
+      fy.monthCols = monthCols;
+    });
+
+    const expenses = [];
+    for (let i = 0; i < Math.min(expRows.length, 103); i++) {
+      const row = Array.isArray(expRows[i]) ? expRows[i] : [];
+      const category = String(row[0] ?? "").trim();
+      if (!category) continue;
+      if (category.toLowerCase() === "hide") continue;
+      if (/^recharged expenses|^total\b|^other expenses\b/i.test(category)) continue;
+
+      const deliveryPct = String(row[4] ?? "").trim() || "0%";
+      const numDelPct = parseNum(deliveryPct);
+      const isDelivery = numDelPct > 0 || deliveryPct.toLowerCase() === "100%";
+
+      const fyData = {};
+      fyConfigs.forEach((fy) => {
+        const months = fy.monthCols.map((m) => {
+          const rawVal = row[m.colIdx];
+          const trimmed = String(rawVal ?? "").trim();
+          const isDash = !trimmed || trimmed === "-" || trimmed === "£-" || trimmed === "$-" || trimmed === "€-" || trimmed === "—";
+          const amount = isDash ? 0 : parseNum(trimmed);
+          const value = isDash ? "£0" : trimmed;
+          return {
+            isoMonth: m.isoMonth || null,
+            monthLabel: m.label,
+            value,
+            amount,
+          };
+        });
+        const totalRaw = String(row[fy.totalCol] ?? "").trim();
+        fyData[fy.id] = {
+          months,
+          total: totalRaw || "£0",
+        };
+      });
+
+      expenses.push({
+        category,
+        deliveryPct,
+        isDelivery,
+        fyData,
+      });
+    }
+
+    return {
+      success: true,
+      hasBudget: expenses.length > 0 || fyConfigs.some((fy) => fy.monthCols.some((m) => m.isoMonth)),
+      fyConfigs,
+      expenses,
+      inputsReadMode: usedRelReads ? "relational" : "grid",
+      lastUpdated: new Date().toISOString(),
+    };
+  };
+
+  if (forceMode) {
+    return await fetchFreshFn();
+  }
+
+  const cachedResult = await resolvePortalCache({
+    cacheKey,
+    bypassCache: Boolean(bypassCache),
+    minBypassAgeMs: options?.minBypassAgeMs || 0,
+    l1TtlSecs: 120,
+    redisTtlSecs: 3600,
     isValidPayload: (p) => Boolean(p && p.success && Array.isArray(p.expenses)),
     fetchFreshFn,
   });

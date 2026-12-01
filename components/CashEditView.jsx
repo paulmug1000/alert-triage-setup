@@ -255,6 +255,8 @@ export default function CashEditView({
             sheetRow: c.sheetRow,
             colIdx: c.colIdx,
             colLetter: c.colLetter,
+            lineKey: r.lineKey || r.label || "",
+            monthKey: c.monthKey || null,
             formattedValue: c.formattedValue || "",
             numericValue: c.numericValue ?? null,
             formula: c.formula || "",
@@ -538,6 +540,8 @@ export default function CashEditView({
             sheetRow,
             colIdx,
             colLetter: existing.colLetter || colIdxToLetter(colIdx),
+            ...(existing.lineKey ? { lineKey: existing.lineKey } : {}),
+            ...(existing.monthKey ? { monthKey: existing.monthKey } : {}),
             value: updatedVal,
           });
         }
@@ -549,6 +553,8 @@ export default function CashEditView({
             sheetRow,
             colIdx,
             colLetter: existing.colLetter || colIdxToLetter(colIdx),
+            ...(existing.lineKey ? { lineKey: existing.lineKey } : {}),
+            ...(existing.monthKey ? { monthKey: existing.monthKey } : {}),
             note: updatedNote,
           });
         }

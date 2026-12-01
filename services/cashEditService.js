@@ -131,10 +131,11 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
         if (adj.sheet_row_num && adj.sheet_col_idx !== undefined && adj.sheet_col_idx !== null) {
           cashAdjByCoord.set(`${adj.sheet_row_num}:${adj.sheet_col_idx}`, adj);
         }
-        const lk = String(adj.line_key || "").trim().toLowerCase();
+        const tblPrefix = Number(adj.sheet_row_num) >= 40 ? "t2:" : "t1:";
+        const lk = String(adj.line_key || "").trim().toLowerCase().replace(/^t[12]:/, "");
         const ym = String(adj.period_ym || "").trim();
         if (lk && ym) {
-          cashAdjByKey.set(`${lk}:${ym}`, adj);
+          cashAdjByKey.set(`${tblPrefix}${lk}:${ym}`, adj);
         }
       }
     }
@@ -216,6 +217,7 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
       for (let r = startRow; r <= endRow && r <= rowData.length; r++) {
         const rowCells = rowData[r - 1]?.values || [];
         const label = String(rowCells[0]?.formattedValue || "").trim();
+        const tblPrefix = r >= 40 ? "t2:" : "t1:";
         const labelBg = colorToCss(rowCells[0]?.effectiveFormat?.backgroundColor);
         const isBold = Boolean(rowCells[0]?.effectiveFormat?.textFormat?.bold);
 
@@ -237,7 +239,7 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
           if (usedRelReads) {
             const adj =
               cashAdjByCoord.get(`${r}:${m.colIdx}`) ||
-              (label && m.monthKey ? cashAdjByKey.get(`${label.toLowerCase()}:${m.monthKey}`) : null) ||
+              (label && m.monthKey ? cashAdjByKey.get(`${tblPrefix}${label.toLowerCase()}:${m.monthKey}`) : null) ||
               null;
             if (isEditable) {
               formula = adj?.formula || "";
@@ -288,7 +290,7 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
 
         list.push({
           sheetRow: r,
-          lineKey: label,
+          lineKey: label ? `${tblPrefix}${label}` : "",
           label,
           labelBg,
           isBold,

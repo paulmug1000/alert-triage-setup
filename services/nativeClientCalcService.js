@@ -33,7 +33,7 @@ import { compactGrid2D } from "./gasRuntime/masterFormulaEngine.js";
 import {
   preloadClientRelationalJobsBundle,
   parseTabGridToRelationalModel,
-  projectRelationalModelToTabGrid,
+  projectPhase8ModelToTabGrid,
 } from "./relationalJobsService.js";
 import {
   preloadClientRelationalInputsBundle,
@@ -440,63 +440,111 @@ export async function saveNativeClientTabBlueprint(
   const cacheKey = `${String(ctx.clientName).trim().toLowerCase()}::${tabName}`;
   const supabase = !options.memoryOnly ? getSupabaseAdmin() : null;
 
-  if (!options.memoryOnly) {
-    const incomingNoteKeys =
-      notesGrid && typeof notesGrid === "object"
-        ? Object.keys(baseNotes).filter((k) => !k.startsWith("__") && String(baseNotes[k] ?? "").trim() !== "")
-        : [];
-    const notesWereNotLoaded = notesGrid === null || notesGrid === undefined || Boolean(options.valuesOnly) || options.notesLoaded === false;
-    const needFormulaPreserve =
-      Boolean(options.valuesOnly) || !Array.isArray(formulasGrid) || formulasGrid.length === 0;
-    if (incomingNoteKeys.length === 0 || needFormulaPreserve) {
-      let existingRow = _blueprintCache.get(cacheKey)?.row || null;
-      if (!existingRow && supabase) {
-        try {
-          const selectCols = needFormulaPreserve
-            ? "row_count, col_count, base_values_grid, formulas_blueprint, notes_meta"
-            : "notes_meta";
-          const { data: bpDbRow } = await supabase
-            .from("pulse_client_tab_blueprints")
-            .select(selectCols)
-            .eq("client_id", ctx.clientId)
-            .eq("tab_name", tabName)
-            .maybeSingle();
-          existingRow = bpDbRow || null;
-        } catch {
-          existingRow = null;
-        }
+  const incomingNoteKeys =
+    notesGrid && typeof notesGrid === "object"
+      ? Object.keys(baseNotes).filter((k) => !k.startsWith("__") && String(baseNotes[k] ?? "").trim() !== "")
+      : [];
+  const notesWereNotLoaded = notesGrid === null || notesGrid === undefined || Boolean(options.valuesOnly) || options.notesLoaded === false;
+  const incomingHasFormulas =
+    Array.isArray(formulasGrid) &&
+    formulasGrid.some((row) => Array.isArray(row) && row.some((cell) => typeof cell === "string" && cell.trim().startsWith("=")));
+  const needFormulaPreserve =
+    Boolean(options.valuesOnly) ||
+    !Array.isArray(formulasGrid) ||
+    formulasGrid.length === 0 ||
+    (!incomingHasFormulas && !options.allowClearAllFormulas);
+
+  const needConfirmedApMeta = tabName === "Confirmed" && !baseNotes.__confirmedApFormulaRows;
+
+  if (incomingNoteKeys.length === 0 || needFormulaPreserve || needConfirmedApMeta) {
+    let existingRow = _blueprintCache.get(cacheKey)?.row || null;
+    if (!options.memoryOnly && !existingRow && supabase) {
+      const selectCols = needFormulaPreserve
+        ? "row_count, col_count, base_values_grid, formulas_blueprint, notes_meta"
+        : "notes_meta";
+      const { data: bpDbRow, error: bpReadErr } = await supabase
+        .from("pulse_client_tab_blueprints")
+        .select(selectCols)
+        .eq("client_id", ctx.clientId)
+        .eq("tab_name", tabName)
+        .maybeSingle();
+      if (bpReadErr) {
+        throw new Error(
+          `pulse_client_tab_blueprints read failed before save (${ctx.clientName}/${tabName}): ${bpReadErr.message}`
+        );
       }
-      if (existingRow) {
-        if (incomingNoteKeys.length === 0 && existingRow.notes_meta && typeof existingRow.notes_meta === "object") {
-          const existingNoteKeys = Object.keys(existingRow.notes_meta).filter(
-            (nk) => !nk.startsWith("__") && String(existingRow.notes_meta[nk] ?? "").trim() !== ""
+      existingRow = bpDbRow || null;
+    }
+    if (existingRow) {
+      if (
+        tabName === "Confirmed" &&
+        !baseNotes.__confirmedApFormulaRows &&
+        existingRow.notes_meta?.__confirmedApFormulaRows &&
+        typeof existingRow.notes_meta.__confirmedApFormulaRows === "object"
+      ) {
+        baseNotes.__confirmedApFormulaRows = { ...existingRow.notes_meta.__confirmedApFormulaRows };
+      }
+      if (incomingNoteKeys.length === 0 && existingRow.notes_meta && typeof existingRow.notes_meta === "object") {
+        const existingNoteKeys = Object.keys(existingRow.notes_meta).filter(
+          (nk) => !nk.startsWith("__") && String(existingRow.notes_meta[nk] ?? "").trim() !== ""
+        );
+        if (existingRow.notes_meta.__dateCells && !baseNotes.__dateCells) {
+          baseNotes.__dateCells = existingRow.notes_meta.__dateCells;
+        }
+        const shouldPreserveNotes =
+          !options.allowClearAllNotes && (notesWereNotLoaded || existingNoteKeys.length > 0);
+        if (shouldPreserveNotes && existingNoteKeys.length > 0) {
+          for (const nk of existingNoteKeys) {
+            baseNotes[nk] = existingRow.notes_meta[nk];
+          }
+          console.warn(
+            `[nativeClientCalcService] Preserved ${existingNoteKeys.length} existing user note(s) on ${ctx.clientName}/${tabName} against empty-notes save.`
           );
-          // Always preserve dateCells metadata if omitted; only resurrect cell notes when notes weren't loaded or bulk >= 5 notes wiped without allowClearAllNotes
-          if (existingRow.notes_meta.__dateCells && !baseNotes.__dateCells) {
-            baseNotes.__dateCells = existingRow.notes_meta.__dateCells;
-          }
-          const shouldPreserveNotes =
-            !options.allowClearAllNotes && (notesWereNotLoaded || existingNoteKeys.length >= 5);
-          if (shouldPreserveNotes && existingNoteKeys.length > 0) {
-            for (const nk of existingNoteKeys) {
-              baseNotes[nk] = existingRow.notes_meta[nk];
-            }
-            console.warn(
-              `[nativeClientCalcService] Preserved ${existingNoteKeys.length} existing user note(s) on ${ctx.clientName}/${tabName} against empty-notes save.`
-            );
-          }
-        }
-        if (
-          needFormulaPreserve &&
-          Array.isArray(existingRow.formulas_blueprint) &&
-          existingRow.formulas_blueprint.length > 0
-        ) {
-          const expandedExisting = expandBlueprintRow_(existingRow, tabName, { valuesOnly: false });
-          if (Array.isArray(expandedExisting?.formulas_grid) && expandedExisting.formulas_grid.length > 0) {
-            fullFormulas = expandedExisting.formulas_grid;
-          }
         }
       }
+      if (
+        needFormulaPreserve &&
+        Array.isArray(existingRow.formulas_blueprint) &&
+        existingRow.formulas_blueprint.length > 0
+      ) {
+        const expandedExisting = expandBlueprintRow_(existingRow, tabName, { valuesOnly: false });
+        if (Array.isArray(expandedExisting?.formulas_grid) && expandedExisting.formulas_grid.length > 0) {
+          fullFormulas = expandedExisting.formulas_grid;
+        }
+      }
+    }
+  }
+
+  if (tabName === "Confirmed") {
+    const prevApRows =
+      baseNotes.__confirmedApFormulaRows && typeof baseNotes.__confirmedApFormulaRows === "object"
+        ? baseNotes.__confirmedApFormulaRows
+        : {};
+    const nextApRows = {};
+    for (const [rk, rv] of Object.entries(prevApRows)) {
+      if (rv) nextApRows[rk] = true;
+    }
+    const maxApRows = Math.max(fullFormulas.length, fullValues.length);
+    for (let r0 = 1; r0 < maxApRows; r0++) {
+      const rowKey = String(r0 + 1);
+      const apF = String(fullFormulas[r0]?.[41] ?? "").trim();
+      if (apF.startsWith("=") && !apF.includes("!") && /\$?AG\$?\d+/i.test(apF)) {
+        nextApRows[rowKey] = true;
+      } else if (!needFormulaPreserve && !options.valuesOnly) {
+        const apV = fullValues[r0]?.[41];
+        const apVStr = String(apV ?? "").trim();
+        const isBlankOrErr = apV === "" || apV === null || apV === undefined || ERROR_CELL_RE.test(apVStr);
+        const apNum = toNumOrNull_(apV);
+        const isNonZeroStaticOverride = !isBlankOrErr && (apNum === null || Math.abs(apNum) > 0.01);
+        if (isNonZeroStaticOverride) {
+          delete nextApRows[rowKey];
+        }
+      }
+    }
+    if (Object.keys(nextApRows).length > 0) {
+      baseNotes.__confirmedApFormulaRows = nextApRows;
+    } else {
+      delete baseNotes.__confirmedApFormulaRows;
     }
   }
 
@@ -1118,11 +1166,13 @@ export async function loadNativeClientTabRecordsBatch(
         startRowNum: j.sheet_row_num,
         sheet_child_row_count: j.sheet_child_row_count || 0,
       }));
-      const projected = projectRelationalModelToTabGrid({
+      const projected = projectPhase8ModelToTabGrid({
         tabName,
         jobs,
         invoicesByJobId: jobsBundle.invoicesByJobId,
         expensesByJobId: jobsBundle.expensesByJobId,
+        retainerPeriodsByJobId: jobsBundle.retainerPeriodsByJobId,
+        bridgeLayoutByEntityKey: jobsBundle.bridgeLayoutByTab?.[tabName] || null,
         baseValuesGrid: baseVals,
         baseFormulasGrid: baseForms,
         baseNotesGrid: baseNotes,

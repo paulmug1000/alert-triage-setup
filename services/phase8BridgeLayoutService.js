@@ -27,12 +27,14 @@ import {
 import {
   preloadClientRelationalJobsBundle,
   projectRelationalModelToTabGrid,
+  projectPhase8ModelToTabGrid,
   resolveAuthoritativeJobAnchor,
   resolveAuthoritativeSlotItemAnchor,
 } from "./relationalJobsService.js";
 import {
   preloadClientRelationalInputsBundle,
   reconstructRelationalTabFromBundle,
+  resolveAuthoritativeInputAnchor,
   parseSalariesTabToEmployees,
   parseOutgoingsTabToItems,
   parseNbToFindTabToRecord,
@@ -56,6 +58,7 @@ const MIGRATION_0028_PATH = path.join(
 );
 
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ALLOWED_PHASE8_MODES = new Set(["legacy_hybrid", "shadow", "pure_relational"]);
 const MONTH_NAMES_3 = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
@@ -104,9 +107,9 @@ const JOB_COL_TO_FIELD = new Map([
   [39, "likelihood_pct"],
   [107, "copied_to_confirmed"],
 ]);
-const JOB_FIELD_TO_COL = new Map([...JOB_COL_TO_FIELD.entries()].map(([c, f]) => [f, c]));
+export const JOB_FIELD_TO_COL = new Map([...JOB_COL_TO_FIELD.entries()].map(([c, f]) => [f, c]));
 
-const INVOICE_REL_TO_FIELD = new Map([
+export const INVOICE_REL_TO_FIELD = new Map([
   [0, "amount"],
   [1, "invoice_ref"],
   [2, "send_date"],
@@ -116,7 +119,7 @@ const INVOICE_REL_TO_FIELD = new Map([
   [6, "cost_month"],
 ]);
 
-const EXPENSE_REL_TO_FIELD = new Map([
+export const EXPENSE_REL_TO_FIELD = new Map([
   [0, "description"],
   [1, "amount"],
   [2, "vat_applicable"],
@@ -283,6 +286,7 @@ async function fetchAllRowsByClientId_(supabase, tableName, clientId, { selectCo
   for (let from = 0; ; from += 1000) {
     let q = supabase.from(tableName).select(selectCols).eq("client_id", clientId);
     if (orderCol) q = q.order(orderCol, { ascending: true });
+    if (orderCol !== "id") q = q.order("id", { ascending: true });
     const { data, error } = await q.range(from, from + 999);
     if (error) throw new Error(`${tableName} fetch failed: ${error.message}`);
     const rows = data || [];
@@ -1117,7 +1121,7 @@ export function packTabJobsToVirtualLayout({
 
     const jobStartRow =
       pinnedJob && Number.isInteger(pinnedJob.sheet_row_num)
-        ? pinnedJob.sheet_row_num
+        ? Math.max(cursorRow, pinnedJob.sheet_row_num)
         : cursorRow;
 
     const isFixedRet = isFixedScheduleRetainerJob(job, seriesById) && periods.length > 0;
@@ -1126,16 +1130,48 @@ export function packTabJobsToVirtualLayout({
     let childCount = 0;
 
     if (isFixedRet) {
-      childCount = periods.length;
-      const periodIndexById = new Map(periods.map((p) => [p.id, p.period_index]));
+      const periodIndexById = new Map(periods.map((p) => [p.id, Number(p.period_index)]));
 
-      // Group invoices & expenses per period offset (period_index + 1), parent off = 0 if any
+      // Count items per period_index across both invoices & expenses so >3 items
+      // in period p expand its row span and push all subsequent periods > p down monotonically.
+      const invCountByPeriodIdx = new Map();
+      for (const inv of jobInvoices) {
+        const pIdx = inv.retainer_period_id ? periodIndexById.get(inv.retainer_period_id) : undefined;
+        if (Number.isInteger(pIdx)) {
+          invCountByPeriodIdx.set(pIdx, (invCountByPeriodIdx.get(pIdx) || 0) + 1);
+        }
+      }
+      const expCountByPeriodIdx = new Map();
+      for (const exp of jobExpenses) {
+        const pIdx = exp.retainer_period_id ? periodIndexById.get(exp.retainer_period_id) : undefined;
+        if (Number.isInteger(pIdx)) {
+          expCountByPeriodIdx.set(pIdx, (expCountByPeriodIdx.get(pIdx) || 0) + 1);
+        }
+      }
+
+      const periodBaseOffByIdx = new Map();
+      let nextPeriodOff = 1;
+      for (const p of periods) {
+        const pIdx = Number(p.period_index);
+        if (!Number.isInteger(pIdx)) continue;
+        const maxItemsInPeriod = Math.max(
+          invCountByPeriodIdx.get(pIdx) || 0,
+          expCountByPeriodIdx.get(pIdx) || 0
+        );
+        const rowSpan = Math.max(1, Math.ceil(maxItemsInPeriod / 3));
+        const baseOff = Math.max(nextPeriodOff, pIdx + 1);
+        periodBaseOffByIdx.set(pIdx, baseOff);
+        nextPeriodOff = baseOff + rowSpan;
+      }
+      childCount = Math.max(periods.length, nextPeriodOff - 1);
+
+      // Group invoices & expenses per cumulative period offset (or fallback row_offset if unlinked)
       const invByOff = new Map();
       for (const inv of jobInvoices) {
         const pIdx = inv.retainer_period_id ? periodIndexById.get(inv.retainer_period_id) : undefined;
         const off =
-          Number.isInteger(pIdx)
-            ? pIdx + 1
+          Number.isInteger(pIdx) && periodBaseOffByIdx.has(pIdx)
+            ? periodBaseOffByIdx.get(pIdx)
             : honorPinnedBridgeLayout && bridgeLayoutByEntityKey?.get(`job_invoice:${inv.id}`)
               ? bridgeLayoutByEntityKey.get(`job_invoice:${inv.id}`).row_offset
               : Math.max(0, Number(inv.row_offset) || 0);
@@ -1146,7 +1182,7 @@ export function packTabJobsToVirtualLayout({
         list.sort((a, b) => (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0));
         list.forEach((inv, i) => {
           const pin = honorPinnedBridgeLayout ? bridgeLayoutByEntityKey?.get(`job_invoice:${inv.id}`) : null;
-          const rowOff = pin ? pin.row_offset : off;
+          const rowOff = pin && Number.isInteger(pin.row_offset) ? pin.row_offset : off + Math.floor(i / 3);
           const slotIdx = pin && Number.isInteger(pin.slot_index) ? pin.slot_index : i % 3;
           childCount = Math.max(childCount, rowOff);
           invPlacements.push({ invoice: inv, rowOffset: rowOff, slotIndex: slotIdx });
@@ -1157,8 +1193,8 @@ export function packTabJobsToVirtualLayout({
       for (const exp of jobExpenses) {
         const pIdx = exp.retainer_period_id ? periodIndexById.get(exp.retainer_period_id) : undefined;
         const off =
-          Number.isInteger(pIdx)
-            ? pIdx + 1
+          Number.isInteger(pIdx) && periodBaseOffByIdx.has(pIdx)
+            ? periodBaseOffByIdx.get(pIdx)
             : honorPinnedBridgeLayout && bridgeLayoutByEntityKey?.get(`job_expense:${exp.id}`)
               ? bridgeLayoutByEntityKey.get(`job_expense:${exp.id}`).row_offset
               : Math.max(0, Number(exp.row_offset) || 0);
@@ -1169,7 +1205,7 @@ export function packTabJobsToVirtualLayout({
         list.sort((a, b) => (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0));
         list.forEach((exp, i) => {
           const pin = honorPinnedBridgeLayout ? bridgeLayoutByEntityKey?.get(`job_expense:${exp.id}`) : null;
-          const rowOff = pin ? pin.row_offset : off;
+          const rowOff = pin && Number.isInteger(pin.row_offset) ? pin.row_offset : off + Math.floor(i / 3);
           const slotIdx = pin && Number.isInteger(pin.slot_index) ? pin.slot_index : i % 3;
           childCount = Math.max(childCount, rowOff);
           expPlacements.push({ expense: exp, rowOffset: rowOff, slotIndex: slotIdx });
@@ -1237,6 +1273,7 @@ export function reconcileInboundSheetJobSlotsWithBridgeMap({
   existingExpenses = [],
   bridgeLayoutRows = [],
   liveParsedJobs = [],
+  seriesById = new Map(),
 } = {}) {
   const layoutByEntity = new Map();
   for (const row of bridgeLayoutRows || []) {
@@ -1289,6 +1326,14 @@ export function reconcileInboundSheetJobSlotsWithBridgeMap({
         const br = layoutByEntity.get(`job:${b.id}`)?.sheet_row_num ?? b.sheet_row_num ?? 0;
         return Math.abs(ar - parsedJob.sheet_row_num) - Math.abs(br - parsedJob.sheet_row_num);
       })[0];
+    }
+    if (!pc && Number.isInteger(parsedJob.sheet_row_num) && parsedJob.sheet_row_num >= 2) {
+      const rowHit = (existingJobs || []).find((j) => {
+        if (matchedJobIds.has(j.id)) return false;
+        const mappedRow = layoutByEntity.get(`job:${j.id}`)?.sheet_row_num ?? j.sheet_row_num;
+        return Number(mappedRow) === Number(parsedJob.sheet_row_num);
+      });
+      if (rowHit) return rowHit;
     }
     return null;
   };
@@ -1378,7 +1423,7 @@ export function reconcileInboundSheetJobSlotsWithBridgeMap({
       }
       return false;
     };
-    if (!isFixedScheduleRetainerJob(matchedJob) && (hasEmptyTrailingChild || hasSlotGap(invSlots) || hasSlotGap(expSlots))) {
+    if (!isFixedScheduleRetainerJob(matchedJob, seriesById) && (hasEmptyTrailingChild || hasSlotGap(invSlots) || hasSlotGap(expSlots))) {
       needsRepack = true;
     }
 
@@ -1603,6 +1648,20 @@ async function buildPhase8TransformForClient_(supabase, ctx) {
     }
   }
 
+  const outgoingByRow = new Map((inputsBundle?.outgoingItems || []).map((it) => [Number(it.sheet_row_num), it]));
+  const contractorEntryUpdates = [];
+  for (const ce of inputsBundle?.contractorEntries || []) {
+    const derivedYm = String(ce.period_ym || "").trim() || ymLookups.Outgoings.colToYm.get(Number(ce.sheet_col_idx)) || "";
+    const derivedOutId = ce.outgoing_item_id || outgoingByRow.get(Number(ce.sheet_row_num))?.id || null;
+    if (derivedYm !== (ce.period_ym || "") || derivedOutId !== (ce.outgoing_item_id || null)) {
+      contractorEntryUpdates.push({
+        id: ce.id,
+        period_ym: derivedYm,
+        outgoing_item_id: derivedOutId,
+      });
+    }
+  }
+
   const budgetUpdates = [];
   for (const bItem of inputsBundle?.budgetItems || []) {
     const budSplit = splitEntityFormulasAndNotes({
@@ -1689,6 +1748,7 @@ async function buildPhase8TransformForClient_(supabase, ctx) {
     expenseUpdates,
     employeeUpdates,
     outgoingUpdates,
+    contractorEntryUpdates,
     budgetUpdates,
     nbUpdate,
   };
@@ -1735,6 +1795,7 @@ export async function backfillPhase8Foundation({
     expenseUpdates: 0,
     employeeUpdates: 0,
     outgoingUpdates: 0,
+    contractorEntryUpdates: 0,
     budgetUpdates: 0,
     nbToFindUpdates: 0,
   };
@@ -1755,6 +1816,7 @@ export async function backfillPhase8Foundation({
       totals.expenseUpdates += plan.expenseUpdates.length;
       totals.employeeUpdates += plan.employeeUpdates.length;
       totals.outgoingUpdates += plan.outgoingUpdates.length;
+      totals.contractorEntryUpdates += plan.contractorEntryUpdates.length;
       totals.budgetUpdates += plan.budgetUpdates.length;
       totals.nbToFindUpdates += plan.nbUpdate ? 1 : 0;
 
@@ -1788,7 +1850,7 @@ export async function backfillPhase8Foundation({
         // Clean up any stale period rows if a fixed retainer shrank
         const existingPeriods = await fetchAllRowsByClientId_(supabase, "pulse_retainer_periods", ctx.clientId, {
           selectCols: "id, job_id, period_index",
-          orderCol: null,
+          orderCol: "id",
         });
         const desiredPeriodKeys = new Set(plan.retainerPeriodRows.map((p) => `${p.job_id}:${p.period_index}`));
         const stalePeriodIds = existingPeriods
@@ -1839,6 +1901,25 @@ export async function backfillPhase8Foundation({
           if (plErr) throw new Error(`retainer_period layout_map upsert failed: ${plErr.message}`);
         }
 
+        // Prune any stale `pulse_sheet_bridge_layout_map` entries from deleted entities
+        const existingLayout = await fetchAllRowsByClientId_(supabase, "pulse_sheet_bridge_layout_map", ctx.clientId, {
+          selectCols: "id, tab_name, entity_type, entity_id",
+          orderCol: "id",
+        });
+        const desiredLayoutKeys = new Set(
+          [...plan.layoutRows, ...periodLayoutRows].map((r) => `${r.tab_name}:${r.entity_type}:${r.entity_id}`)
+        );
+        const staleLayoutIds = existingLayout
+          .filter((el) => !desiredLayoutKeys.has(`${el.tab_name}:${el.entity_type}:${el.entity_id}`))
+          .map((el) => el.id);
+        for (let i = 0; i < staleLayoutIds.length; i += 200) {
+          const { error: dlErr } = await supabase
+            .from("pulse_sheet_bridge_layout_map")
+            .delete()
+            .in("id", staleLayoutIds.slice(i, i + 200));
+          if (dlErr) throw new Error(`layout_map stale delete failed: ${dlErr.message}`);
+        }
+
         // 3. Batch update semantic metadata columns on existing domain rows concurrently
         const applyRowPatch = async (table, rows, buildPatch) => {
           const BATCH = 20;
@@ -1884,6 +1965,10 @@ export async function backfillPhase8Foundation({
           field_formulas: u.field_formulas,
           field_notes: u.field_notes,
         }));
+        await applyRowPatch("pulse_contractor_entries", plan.contractorEntryUpdates, (u) => ({
+          period_ym: u.period_ym,
+          ...(u.outgoing_item_id ? { outgoing_item_id: u.outgoing_item_id } : {}),
+        }));
         await applyRowPatch("pulse_budget_items", plan.budgetUpdates, (u) => ({
           monthly_ym_values: u.monthly_ym_values,
           field_formulas: u.field_formulas,
@@ -1917,6 +2002,7 @@ export async function backfillPhase8Foundation({
         retainerPeriodRows: plan.retainerPeriodRows.length,
         employeeUpdates: plan.employeeUpdates.length,
         outgoingUpdates: plan.outgoingUpdates.length,
+        contractorEntryUpdates: plan.contractorEntryUpdates.length,
         budgetUpdates: plan.budgetUpdates.length,
       });
     } catch (err) {
@@ -2718,6 +2804,1390 @@ export async function verifyPhase8bUuidReadiness({ clientName = null, onlyActive
     mismatch: mismatchClientsCount,
     error: errorClientsCount,
     skipped: 0,
+    clientsChecked: results.length,
+    matchedClientsCount,
+    mismatchClientsCount,
+    errorClientsCount,
+    results,
+  };
+}
+
+/**
+ * Stage 8E verification: validates pure semantic `YYYY-MM` + UUID operating
+ * input completeness and zero-diff reconstruction across `Salaries`,
+ * `Outgoings`, `OutgNotes`, `NBtoFind`, `Budget`, and `Cash` when all
+ * positional column-letter maps and row/col coordinates are stripped.
+ */
+export async function verifyPhase8eInputsSemanticParity({ clientName = null, onlyActive = false } = {}) {
+  if (!isSupabaseConfigured()) {
+    throw new Error("Supabase is not configured.");
+  }
+
+  const schema = await checkPhase8SchemaStatus({ forceRefresh: true });
+  if (!schema.schemaReady) {
+    return {
+      success: false,
+      schemaReady: false,
+      checked: 0,
+      matched: 0,
+      mismatch: 0,
+      error: 1,
+      skipped: 0,
+      clientsChecked: 0,
+      matchedClientsCount: 0,
+      mismatchClientsCount: 0,
+      errorClientsCount: 1,
+      results: [{ clientName: clientName || "SYSTEM", matched: false, mismatchCount: 1, error: schema.reason || "Phase 8A schema is not ready." }],
+    };
+  }
+
+  const supabase = getSupabaseAdmin();
+  const { data: allClients, error: clErr } = await supabase
+    .from("clients")
+    .select("id, client_name, status, metadata")
+    .order("client_name", { ascending: true });
+  if (clErr) throw new Error(`Failed loading clients: ${clErr.message}`);
+
+  const targets = (allClients || []).filter((c) => {
+    if (clientName && normalizeTextKey_(c.client_name) !== normalizeTextKey_(clientName)) return false;
+    if (onlyActive && !isActiveClientRow(c)) return false;
+    return true;
+  });
+
+  const results = [];
+  for (const cl of targets) {
+    try {
+      const ctx = await resolveSupabaseSheetContext({ clientName: cl.client_name });
+      if (!ctx?.clientId || !ctx?.clientSheetId) {
+        results.push({
+          clientName: cl.client_name,
+          matched: false,
+          mismatchCount: 1,
+          error: "Missing Supabase client context or clientSheetId",
+        });
+        continue;
+      }
+
+      const bundle = await preloadClientRelationalInputsBundle(ctx, {
+        includeSalaries: true,
+        includeOutgoings: true,
+        includeOutgNotes: true,
+        includeNbToFind: true,
+        includeBudget: true,
+        includeCash: true,
+      });
+
+      if (!bundle) {
+        results.push({
+          clientName: cl.client_name,
+          matched: false,
+          mismatchCount: 1,
+          error: "Failed loading relational inputs bundle",
+        });
+        continue;
+      }
+
+      const diffs = [];
+      const outgoingById = new Map((bundle.outgoingItems || []).map((it) => [it.id, it]));
+
+      for (const ce of bundle.contractorEntries || []) {
+        if (!ce.outgoing_item_id || !outgoingById.has(ce.outgoing_item_id)) {
+          diffs.push(`pulse_contractor_entries ${ce.id || "(unknown)"} missing valid outgoing_item_id`);
+        }
+        if (!/^\d{4}-\d{2}$/.test(String(ce.period_ym || "").trim())) {
+          diffs.push(`pulse_contractor_entries ${ce.id || "(unknown)"} invalid period_ym=${ce.period_ym}`);
+        }
+      }
+
+      for (const adj of bundle.cashAdjustments || []) {
+        const colIdx = Number(adj.sheet_col_idx);
+        if (Number.isInteger(colIdx) && colIdx >= 1 && colIdx <= 36) {
+          if (!/^\d{4}-\d{2}$/.test(String(adj.period_ym || "").trim())) {
+            diffs.push(`pulse_cash_adjustments ${adj.id || "(unknown)"} col=${colIdx} invalid period_ym=${adj.period_ym}`);
+          }
+        }
+      }
+
+      const nbRec = bundle.nbRecord || null;
+      if (nbRec) {
+        const legacyRr = nbRec.reconciled_rollups && typeof nbRec.reconciled_rollups === "object" ? nbRec.reconciled_rollups : {};
+        if (
+          legacyRr._salariesRollups?.rows &&
+          Object.keys(legacyRr._salariesRollups.rows).length > 0 &&
+          (!nbRec.salaries_rollups || Object.keys(nbRec.salaries_rollups).length === 0)
+        ) {
+          diffs.push("pulse_nb_to_find missing dedicated salaries_rollups");
+        }
+        if (
+          legacyRr._outgoingsRollups?.rows &&
+          Object.keys(legacyRr._outgoingsRollups.rows).length > 0 &&
+          (!nbRec.outgoings_rollups || Object.keys(nbRec.outgoings_rollups).length === 0)
+        ) {
+          diffs.push("pulse_nb_to_find missing dedicated outgoings_rollups");
+        }
+        if (
+          legacyRr._budgetRollups?.rows &&
+          Object.keys(legacyRr._budgetRollups.rows).length > 0 &&
+          (!nbRec.budget_rollups || Object.keys(nbRec.budget_rollups).length === 0)
+        ) {
+          diffs.push("pulse_nb_to_find missing dedicated budget_rollups");
+        }
+      }
+
+      const strippedRollups = {};
+      if (nbRec?.reconciled_rollups?._nbMeta) {
+        strippedRollups._nbMeta = nbRec.reconciled_rollups._nbMeta;
+      }
+      if (nbRec?.salaries_rollups && Object.keys(nbRec.salaries_rollups).length > 0) {
+        strippedRollups._salariesRollups = nbRec.salaries_rollups;
+      }
+      if (nbRec?.outgoings_rollups && Object.keys(nbRec.outgoings_rollups).length > 0) {
+        strippedRollups._outgoingsRollups = nbRec.outgoings_rollups;
+      }
+      if (nbRec?.budget_rollups && Object.keys(nbRec.budget_rollups).length > 0) {
+        strippedRollups._budgetRollups = nbRec.budget_rollups;
+      }
+
+      const strippedBundle = {
+        ...bundle,
+        employees: (bundle.employees || []).map((emp) => ({
+          ...emp,
+          monthly_overrides: {},
+          monthly_forecasts: {},
+          monthly_effective: {},
+        })),
+        outgoingItems: (bundle.outgoingItems || []).map((it) => ({
+          ...it,
+          monthly_amounts: {},
+        })),
+        budgetItems: (bundle.budgetItems || []).map((it) => ({
+          ...it,
+          monthly_values: {},
+          monthly_amounts: {},
+        })),
+        contractorEntries: (bundle.contractorEntries || []).map((ce) => ({
+          ...ce,
+          sheet_row_num: null,
+          sheet_col_idx: null,
+          sheet_col_letter: "",
+        })),
+        nbRecord: nbRec
+          ? {
+            ...nbRec,
+            manual_revenue_targets: {},
+            manual_direct_costs: {},
+            total_income_targets: {},
+            use_nb_flags: {},
+          }
+          : null,
+        rollups: strippedRollups,
+        relLookup: {
+          ...(bundle.relLookup || {}),
+          outgoingsByUuid: outgoingById,
+        },
+      };
+
+      const tabsToVerify = ["Salaries", "Outgoings", "OutgNotes", "NBtoFind", "Budget"];
+      const tabSummaries = {};
+      for (const tabName of tabsToVerify) {
+        const baseTab = reconstructRelationalTabFromBundle(bundle, tabName);
+        const semTab = reconstructRelationalTabFromBundle(strippedBundle, tabName);
+        const baseGrid = Array.isArray(baseTab?.valuesGrid) ? baseTab.valuesGrid : [];
+        const semGrid = Array.isArray(semTab?.valuesGrid) ? semTab.valuesGrid : [];
+        const maxRows = Math.max(baseGrid.length, semGrid.length);
+        let tabDiffCount = 0;
+
+        for (let r = 0; r < maxRows; r++) {
+          const bRow = Array.isArray(baseGrid[r]) ? baseGrid[r] : [];
+          const sRow = Array.isArray(semGrid[r]) ? semGrid[r] : [];
+          const maxCols = Math.max(bRow.length, sRow.length);
+          for (let c = 0; c < maxCols; c++) {
+            const bVal = String(bRow[c] ?? "");
+            const sVal = String(sRow[c] ?? "");
+            if (bVal !== sVal) {
+              tabDiffCount++;
+              if (diffs.length < 20) {
+                diffs.push(`${tabName} r${r + 1}:c${c + 1} mismatch base=${JSON.stringify(bVal)} vs semantic=${JSON.stringify(sVal)}`);
+              }
+            }
+          }
+        }
+
+        const baseNotes = baseTab?.notesGrid && typeof baseTab.notesGrid === "object" ? baseTab.notesGrid : {};
+        const semNotes = semTab?.notesGrid && typeof semTab.notesGrid === "object" ? semTab.notesGrid : {};
+        const noteKeys = new Set([...Object.keys(baseNotes), ...Object.keys(semNotes)]);
+        for (const k of noteKeys) {
+          if (k.startsWith("__")) {
+            if (JSON.stringify(baseNotes[k] ?? null) !== JSON.stringify(semNotes[k] ?? null)) {
+              tabDiffCount++;
+              if (diffs.length < 20) {
+                diffs.push(`${tabName} notes[${k}] metadata mismatch`);
+              }
+            }
+          } else if (String(baseNotes[k] ?? "") !== String(semNotes[k] ?? "")) {
+            tabDiffCount++;
+            if (diffs.length < 20) {
+              diffs.push(`${tabName} note[${k}] mismatch`);
+            }
+          }
+        }
+        tabSummaries[tabName] = { rows: maxRows, diffs: tabDiffCount };
+      }
+
+      const sampleEmp = (bundle.employees || []).find((e) => e?.id && Number(e.sheet_row_num) >= 4) || null;
+      if (sampleEmp) {
+        const empAnchor = await resolveAuthoritativeInputAnchor({
+          spreadsheetId: ctx.clientSheetId,
+          clientName: ctx.clientName,
+          entityType: "employee",
+          entityUuid: sampleEmp.id,
+          fallbackRowNum: sampleEmp.sheet_row_num,
+        });
+        if (!empAnchor?.resolved || Number(empAnchor.rowNum) !== Number(sampleEmp.sheet_row_num)) {
+          diffs.push(`Employee UUID anchor mismatch for ${sampleEmp.id}: expected ${sampleEmp.sheet_row_num}, got ${empAnchor?.rowNum}`);
+        }
+      }
+
+      const sampleOut =
+        (bundle.outgoingItems || []).find((o) => o?.id && (o.section === "expense" || o.section === "contractor") && Number(o.sheet_row_num) >= 13) ||
+        null;
+      if (sampleOut) {
+        const outAnchor = await resolveAuthoritativeInputAnchor({
+          spreadsheetId: ctx.clientSheetId,
+          clientName: ctx.clientName,
+          entityType: "outgoing_item",
+          entityUuid: sampleOut.id,
+          expectedSection: sampleOut.section,
+          fallbackRowNum: sampleOut.sheet_row_num,
+        });
+        if (!outAnchor?.resolved || Number(outAnchor.rowNum) !== Number(sampleOut.sheet_row_num)) {
+          diffs.push(`Outgoing item UUID anchor mismatch for ${sampleOut.id}: expected ${sampleOut.sheet_row_num}, got ${outAnchor?.rowNum}`);
+        }
+      }
+
+      const sampleBud = (bundle.budgetItems || []).find((b) => b?.id && Number(b.sheet_row_num) >= 3) || null;
+      if (sampleBud) {
+        const budAnchor = await resolveAuthoritativeInputAnchor({
+          spreadsheetId: ctx.clientSheetId,
+          clientName: ctx.clientName,
+          entityType: "budget_item",
+          entityUuid: sampleBud.id,
+          fallbackRowNum: sampleBud.sheet_row_num,
+        });
+        if (!budAnchor?.resolved || Number(budAnchor.rowNum) !== Number(sampleBud.sheet_row_num)) {
+          diffs.push(`Budget item UUID anchor mismatch for ${sampleBud.id}: expected ${sampleBud.sheet_row_num}, got ${budAnchor?.rowNum}`);
+        }
+      }
+
+      results.push({
+        clientName: cl.client_name,
+        matched: diffs.length === 0,
+        mismatchCount: diffs.length,
+        counts: {
+          employees: bundle.employees?.length || 0,
+          outgoingItems: bundle.outgoingItems?.length || 0,
+          contractorEntries: bundle.contractorEntries?.length || 0,
+          budgetItems: bundle.budgetItems?.length || 0,
+          cashAdjustments: bundle.cashAdjustments?.length || 0,
+        },
+        tabs: tabSummaries,
+        sampleMismatches: diffs.slice(0, 10),
+      });
+    } catch (err) {
+      results.push({
+        clientName: cl.client_name,
+        matched: false,
+        mismatchCount: 1,
+        error: err.message,
+      });
+    }
+  }
+
+  const matchedClientsCount = results.filter((r) => r.matched && !r.error).length;
+  const errorClientsCount = results.filter((r) => Boolean(r.error)).length;
+  const mismatchClientsCount = results.length - matchedClientsCount - errorClientsCount;
+
+  return {
+    success: mismatchClientsCount === 0 && errorClientsCount === 0,
+    checked: results.length,
+    matched: matchedClientsCount,
+    mismatch: mismatchClientsCount,
+    error: errorClientsCount,
+    skipped: 0,
+    clientsChecked: results.length,
+    matchedClientsCount,
+    mismatchClientsCount,
+    errorClientsCount,
+    results,
+  };
+}
+
+const INV_SLOT_STARTS_0 = [41, 48, 55];
+const EXP_SLOT_STARTS_0 = [75, 82, 89];
+
+function rewriteFormulaMapForShift_(formulaMap, { oldRow1, newRow1, oldSlotStartCol0 = null, newSlotStartCol0 = null }) {
+  if (!formulaMap || typeof formulaMap !== "object") return { map: {}, changed: false };
+  let changed = false;
+  const next = {};
+  for (const [k, v] of Object.entries(formulaMap)) {
+    if (PROTOTYPE_KEYS.has(k)) continue;
+    if (isFormulaStr_(v)) {
+      const rw = rewriteSheetFormulaForRowAndSlotShift(v, {
+        oldRow1,
+        newRow1,
+        oldSlotStartCol0,
+        newSlotStartCol0,
+        slotColCount: 7,
+      });
+      if (rw !== v) changed = true;
+      next[k] = rw;
+    } else {
+      next[k] = v;
+    }
+  }
+  return { map: next, changed };
+}
+
+/**
+ * Synchronizes `pulse_sheet_bridge_layout_map`, `pulse_jobs.sheet_child_row_count`,
+ * packed `(row_offset, slot_index, slot_order)`, `field_formulas`, and `field_notes`
+ * immediately after a direct SQL job/invoice/expense write. If the job's child rows
+ * expand into the next job on the same tab, delegates to `repackClientBridgeLayoutMap`.
+ */
+export async function syncJobBridgeLayoutAfterDirectWrite(
+  supabase,
+  ctx,
+  { tabName = "Confirmed", jobId, repackSlots = true } = {}
+) {
+  if (!supabase || !ctx?.clientId || !jobId || !UUID_REGEX.test(String(jobId))) {
+    return { synced: false };
+  }
+
+  const effectiveTab = tabName === "Pipeline" ? "Pipeline" : "Confirmed";
+  const tabType = effectiveTab === "Pipeline" ? "pipeline" : "confirmed";
+
+  const [{ data: job, error: jErr }, { data: invs }, { data: exps }, { data: periods }, { data: seriesList }, { data: layoutParentRows }, { data: layoutJobRows }] =
+    await Promise.all([
+      supabase.from("pulse_jobs").select("*").eq("client_id", ctx.clientId).eq("id", jobId).maybeSingle(),
+      supabase.from("pulse_job_invoices").select("*").eq("client_id", ctx.clientId).eq("job_id", jobId),
+      supabase.from("pulse_job_expenses").select("*").eq("client_id", ctx.clientId).eq("job_id", jobId),
+      supabase
+        .from("pulse_retainer_periods")
+        .select("*")
+        .eq("client_id", ctx.clientId)
+        .eq("job_id", jobId)
+        .then((r) => (r.error ? { data: [] } : r))
+        .catch(() => ({ data: [] })),
+      supabase.from("pulse_retainer_series").select("id, series_type").eq("client_id", ctx.clientId).eq("tab_type", tabType),
+      supabase
+        .from("pulse_sheet_bridge_layout_map")
+        .select("*")
+        .eq("client_id", ctx.clientId)
+        .eq("tab_name", effectiveTab)
+        .eq("parent_entity_id", jobId)
+        .then((r) => (r.error ? { data: [] } : r))
+        .catch(() => ({ data: [] })),
+      supabase
+        .from("pulse_sheet_bridge_layout_map")
+        .select("*")
+        .eq("client_id", ctx.clientId)
+        .eq("tab_name", effectiveTab)
+        .eq("entity_id", jobId)
+        .then((r) => (r.error ? { data: [] } : r))
+        .catch(() => ({ data: [] })),
+    ]);
+
+  if (jErr || !job?.id) return { synced: false };
+
+  const seriesById = new Map((seriesList || []).map((s) => [s.id, s]));
+  const existingLayoutRows = [...(layoutJobRows || []), ...(layoutParentRows || [])];
+  const layoutByKey = new Map(existingLayoutRows.map((l) => [`${l.entity_type}:${l.entity_id}`, l]));
+  const oldRowNum = Number(job.sheet_row_num || layoutByKey.get(`job:${job.id}`)?.sheet_row_num || 2);
+  const oldChildCount = Math.max(0, Number(job.sheet_child_row_count ?? layoutByKey.get(`job:${job.id}`)?.child_row_count ?? 0));
+  const sortedPeriods = [...(periods || [])].sort((a, b) => (Number(a.period_index) || 0) - (Number(b.period_index) || 0));
+  const isFixedRet = isFixedScheduleRetainerJob(job, seriesById) && sortedPeriods.length > 0;
+
+  const sortPackable = (a, b) => {
+    const ap = a.is_placeholder ? 1 : 0;
+    const bp = b.is_placeholder ? 1 : 0;
+    if (ap !== bp) return ap - bp;
+    const soDiff = (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0);
+    if (soDiff !== 0) return soDiff;
+    return String(a.created_at || "").localeCompare(String(b.created_at || ""));
+  };
+
+  let newChildCount = isFixedRet ? sortedPeriods.length : 0;
+  const invTargets = [];
+  const expTargets = [];
+
+  if (!isFixedRet && repackSlots) {
+    const sortedInvs = [...(invs || [])].sort(sortPackable);
+    sortedInvs.forEach((inv, idx) => {
+      const targetOff = Math.floor(idx / 3);
+      const targetSlot = idx % 3;
+      newChildCount = Math.max(newChildCount, targetOff);
+      invTargets.push({ inv, targetOff, targetSlot, targetOrder: idx });
+    });
+
+    const sortedExps = [...(exps || [])].sort(sortPackable);
+    sortedExps.forEach((exp, idx) => {
+      const targetOff = Math.floor(idx / 3);
+      const targetSlot = idx % 3;
+      newChildCount = Math.max(newChildCount, targetOff);
+      expTargets.push({ exp, targetOff, targetSlot, targetOrder: idx });
+    });
+  } else {
+    for (const inv of invs || []) {
+      const off = Math.max(0, Number(inv.row_offset) || 0);
+      newChildCount = Math.max(newChildCount, off);
+      invTargets.push({ inv, targetOff: off, targetSlot: Number(inv.slot_index) || 0, targetOrder: Number(inv.slot_order) || 0 });
+    }
+    for (const exp of exps || []) {
+      const off = Math.max(0, Number(exp.row_offset) || 0);
+      newChildCount = Math.max(newChildCount, off);
+      expTargets.push({ exp, targetOff: off, targetSlot: Number(exp.slot_index) || 0, targetOrder: Number(exp.slot_order) || 0 });
+    }
+  }
+
+  if (newChildCount > oldChildCount) {
+    const { data: nextJobs } = await supabase
+      .from("pulse_jobs")
+      .select("id, sheet_row_num")
+      .eq("client_id", ctx.clientId)
+      .eq("tab_type", tabType)
+      .gt("sheet_row_num", oldRowNum)
+      .order("sheet_row_num", { ascending: true })
+      .limit(1);
+    const nextJob = nextJobs?.[0];
+    if (nextJob && Number(nextJob.sheet_row_num) <= oldRowNum + newChildCount) {
+      await repackClientBridgeLayoutMap(ctx, { tabNames: [effectiveTab], recompute: false });
+      return { synced: true, fullTabRepacked: true };
+    }
+  }
+
+  const jobSplit = splitEntityFormulasAndNotes({ entityType: "job", record: job, tabName: effectiveTab });
+  const jobChanged =
+    Number(job.sheet_child_row_count || 0) !== newChildCount ||
+    JSON.stringify(job.field_formulas || {}) !== JSON.stringify(jobSplit.fieldFormulas) ||
+    JSON.stringify(job.field_notes || {}) !== JSON.stringify(jobSplit.fieldNotes);
+  if (jobChanged) {
+    await supabase
+      .from("pulse_jobs")
+      .update({
+        sheet_child_row_count: newChildCount,
+        field_formulas: jobSplit.fieldFormulas,
+        field_notes: jobSplit.fieldNotes,
+      })
+      .eq("id", job.id)
+      .eq("client_id", ctx.clientId);
+  }
+
+  const desiredLayoutRows = [
+    {
+      client_id: ctx.clientId,
+      client_name: ctx.clientName,
+      tab_name: effectiveTab,
+      entity_type: "job",
+      entity_id: job.id,
+      parent_entity_id: null,
+      sheet_row_num: oldRowNum,
+      child_row_count: newChildCount,
+      row_offset: 0,
+      slot_index: null,
+      sheet_cell_formulas: jobSplit.sheetCellFormulas,
+      sheet_cell_notes: jobSplit.sheetCellNotes,
+      needs_repack: false,
+      layout_metadata: {},
+    },
+  ];
+
+  for (const p of sortedPeriods) {
+    const off = Number(p.period_index || 0) + 1;
+    desiredLayoutRows.push({
+      client_id: ctx.clientId,
+      client_name: ctx.clientName,
+      tab_name: effectiveTab,
+      entity_type: "retainer_period",
+      entity_id: p.id,
+      parent_entity_id: job.id,
+      sheet_row_num: oldRowNum + off,
+      child_row_count: 0,
+      row_offset: off,
+      slot_index: null,
+      sheet_cell_formulas: p.metadata?.sheetCellFormulas || {},
+      sheet_cell_notes: p.metadata?.sheetCellNotes || {},
+      needs_repack: false,
+      layout_metadata: {},
+    });
+  }
+
+  const invUpdates = [];
+  for (const { inv, targetOff, targetSlot, targetOrder } of invTargets) {
+    const lm = layoutByKey.get(`job_invoice:${inv.id}`);
+    const oldOff = lm ? Number(lm.row_offset) : Number(inv.row_offset || 0);
+    const oldSlot = lm ? Number(lm.slot_index) : Number(inv.slot_index || 0);
+    const rwCustom = rewriteFormulaMapForShift_(inv.custom_formulas, {
+      oldRow1: oldRowNum + oldOff,
+      newRow1: oldRowNum + targetOff,
+      oldSlotStartCol0: INV_SLOT_STARTS_0[oldSlot] ?? null,
+      newSlotStartCol0: INV_SLOT_STARTS_0[targetSlot] ?? null,
+    });
+    const invSplit = splitEntityFormulasAndNotes({
+      entityType: "job_invoice",
+      record: { ...inv, custom_formulas: rwCustom.map },
+      tabName: effectiveTab,
+    });
+    if (
+      Number(inv.row_offset) !== targetOff ||
+      Number(inv.slot_index) !== targetSlot ||
+      Number(inv.slot_order) !== targetOrder ||
+      rwCustom.changed ||
+      JSON.stringify(inv.field_formulas || {}) !== JSON.stringify(invSplit.fieldFormulas) ||
+      JSON.stringify(inv.field_notes || {}) !== JSON.stringify(invSplit.fieldNotes)
+    ) {
+      invUpdates.push({
+        ...inv,
+        row_offset: targetOff,
+        slot_index: targetSlot,
+        slot_order: targetOrder,
+        custom_formulas: rwCustom.map,
+        field_formulas: invSplit.fieldFormulas,
+        field_notes: invSplit.fieldNotes,
+      });
+    }
+    desiredLayoutRows.push({
+      client_id: ctx.clientId,
+      client_name: ctx.clientName,
+      tab_name: effectiveTab,
+      entity_type: "job_invoice",
+      entity_id: inv.id,
+      parent_entity_id: job.id,
+      sheet_row_num: oldRowNum + targetOff,
+      child_row_count: 0,
+      row_offset: targetOff,
+      slot_index: targetSlot,
+      sheet_cell_formulas: invSplit.sheetCellFormulas,
+      sheet_cell_notes: invSplit.sheetCellNotes,
+      needs_repack: false,
+      layout_metadata: {},
+    });
+  }
+  if (invUpdates.length > 0) {
+    await supabase.from("pulse_job_invoices").upsert(invUpdates, { onConflict: "id" });
+  }
+
+  const expUpdates = [];
+  for (const { exp, targetOff, targetSlot, targetOrder } of expTargets) {
+    const lm = layoutByKey.get(`job_expense:${exp.id}`);
+    const oldOff = lm ? Number(lm.row_offset) : Number(exp.row_offset || 0);
+    const oldSlot = lm ? Number(lm.slot_index) : Number(exp.slot_index || 0);
+    const rwCustom = rewriteFormulaMapForShift_(exp.custom_formulas, {
+      oldRow1: oldRowNum + oldOff,
+      newRow1: oldRowNum + targetOff,
+      oldSlotStartCol0: EXP_SLOT_STARTS_0[oldSlot] ?? null,
+      newSlotStartCol0: EXP_SLOT_STARTS_0[targetSlot] ?? null,
+    });
+    const expSplit = splitEntityFormulasAndNotes({
+      entityType: "job_expense",
+      record: { ...exp, custom_formulas: rwCustom.map },
+      tabName: effectiveTab,
+    });
+    if (
+      Number(exp.row_offset) !== targetOff ||
+      Number(exp.slot_index) !== targetSlot ||
+      Number(exp.slot_order) !== targetOrder ||
+      rwCustom.changed ||
+      JSON.stringify(exp.field_formulas || {}) !== JSON.stringify(expSplit.fieldFormulas) ||
+      JSON.stringify(exp.field_notes || {}) !== JSON.stringify(expSplit.fieldNotes)
+    ) {
+      expUpdates.push({
+        ...exp,
+        row_offset: targetOff,
+        slot_index: targetSlot,
+        slot_order: targetOrder,
+        custom_formulas: rwCustom.map,
+        field_formulas: expSplit.fieldFormulas,
+        field_notes: expSplit.fieldNotes,
+      });
+    }
+    desiredLayoutRows.push({
+      client_id: ctx.clientId,
+      client_name: ctx.clientName,
+      tab_name: effectiveTab,
+      entity_type: "job_expense",
+      entity_id: exp.id,
+      parent_entity_id: job.id,
+      sheet_row_num: oldRowNum + targetOff,
+      child_row_count: 0,
+      row_offset: targetOff,
+      slot_index: targetSlot,
+      sheet_cell_formulas: expSplit.sheetCellFormulas,
+      sheet_cell_notes: expSplit.sheetCellNotes,
+      needs_repack: false,
+      layout_metadata: {},
+    });
+  }
+  if (expUpdates.length > 0) {
+    await supabase.from("pulse_job_expenses").upsert(expUpdates, { onConflict: "id" });
+  }
+
+  const desiredKeys = new Set(desiredLayoutRows.map((d) => `${d.entity_type}:${d.entity_id}`));
+  const staleLayoutIds = existingLayoutRows
+    .filter((l) => !desiredKeys.has(`${l.entity_type}:${l.entity_id}`))
+    .map((l) => l.id);
+  if (staleLayoutIds.length > 0) {
+    await supabase
+      .from("pulse_sheet_bridge_layout_map")
+      .delete()
+      .in("id", staleLayoutIds);
+  }
+  for (let i = 0; i < desiredLayoutRows.length; i += 250) {
+    await supabase
+      .from("pulse_sheet_bridge_layout_map")
+      .upsert(desiredLayoutRows.slice(i, i + 250), {
+        onConflict: "client_id,tab_name,entity_type,entity_id",
+      });
+  }
+
+  return { synced: true, fullTabRepacked: false, childRowCount: newChildCount };
+}
+
+/**
+ * Compacts slot gaps and empty trailing child rows in SQL (`pulse_sheet_bridge_layout_map`
+ * plus mirrored `pulse_jobs` / `pulse_job_invoices` / `pulse_job_expenses`), rewrites
+ * relative sheet formulas, clears `needs_repack`, and refreshes virtual engine tabs.
+ */
+export async function repackClientBridgeLayoutMap(
+  ctx,
+  { tabNames = ["Confirmed", "Pipeline"], targetJobId = null, recompute = true } = {}
+) {
+  if (!isSupabaseConfigured() || !ctx?.clientId) {
+    return { success: false, repackedJobs: 0, changedTabs: [] };
+  }
+  const supabase = getSupabaseAdmin();
+  if (!supabase) return { success: false, repackedJobs: 0, changedTabs: [] };
+
+  const targetTabs = [...new Set((Array.isArray(tabNames) ? tabNames : [tabNames]).map((t) => (t === "Pipeline" ? "Pipeline" : "Confirmed")))];
+
+  if (targetJobId && targetTabs.length === 1) {
+    const fast = await syncJobBridgeLayoutAfterDirectWrite(supabase, ctx, {
+      tabName: targetTabs[0],
+      jobId: targetJobId,
+      repackSlots: true,
+    });
+    if (fast?.synced && !fast.fullTabRepacked) {
+      if (recompute) {
+        const { commitDirectRelationalProjectionToEngine_ } = await import("./masterEngineService.js");
+        await commitDirectRelationalProjectionToEngine_(ctx, targetTabs).catch(() => { });
+      }
+      return { success: true, repackedJobs: 1, changedTabs: targetTabs };
+    }
+  }
+
+  const jobsBundle = await preloadClientRelationalJobsBundle(ctx, {
+    includeConfirmed: targetTabs.includes("Confirmed"),
+    includePipeline: targetTabs.includes("Pipeline"),
+  });
+  if (!jobsBundle) return { success: false, repackedJobs: 0, changedTabs: [] };
+
+  const changedTabs = [];
+  let repackedJobs = 0;
+
+  for (const tabName of targetTabs) {
+    const jobs = jobsBundle.jobsByTab?.[tabName] || [];
+    const layoutByKey = jobsBundle.bridgeLayoutByTab?.[tabName] || new Map();
+    const packed = packTabJobsToVirtualLayout({
+      jobs,
+      invoicesByJobId: jobsBundle.invoicesByJobId,
+      expensesByJobId: jobsBundle.expensesByJobId,
+      retainerPeriodsByJobId: jobsBundle.retainerPeriodsByJobId,
+      seriesById: jobsBundle.relLookup?.seriesById || new Map(),
+      bridgeLayoutByEntityKey: layoutByKey,
+      honorPinnedBridgeLayout: false,
+      startRowNum: 2,
+    });
+
+    let cursorRow = 2;
+    const jobPatches = [];
+    const invPatches = [];
+    const expPatches = [];
+    const periodPatches = [];
+    const layoutUpserts = [];
+    const desiredEntityKeys = new Set();
+
+    for (const p of packed) {
+      const job = p.job;
+      const jobPin = layoutByKey.get(`job:${job.id}`);
+      const oldJobRow = Number(jobPin?.sheet_row_num ?? job.sheet_row_num ?? cursorRow);
+      const nextJobRow = Number.isInteger(oldJobRow) && oldJobRow >= cursorRow ? oldJobRow : cursorRow;
+      cursorRow = nextJobRow + p.childRowCount + 1;
+
+      const rwJobF = rewriteFormulaMapForShift_(job.custom_formulas, { oldRow1: oldJobRow, newRow1: nextJobRow });
+      const jobSplit = splitEntityFormulasAndNotes({
+        entityType: "job",
+        record: { ...job, custom_formulas: rwJobF.map },
+        tabName,
+      });
+
+      if (
+        Number(job.sheet_row_num) !== nextJobRow ||
+        Number(job.sheet_child_row_count || 0) !== p.childRowCount ||
+        rwJobF.changed ||
+        JSON.stringify(job.field_formulas || {}) !== JSON.stringify(jobSplit.fieldFormulas) ||
+        JSON.stringify(job.field_notes || {}) !== JSON.stringify(jobSplit.fieldNotes)
+      ) {
+        repackedJobs++;
+        jobPatches.push({
+          ...job,
+          sheet_row_num: nextJobRow,
+          sheet_child_row_count: p.childRowCount,
+          custom_formulas: rwJobF.map,
+          field_formulas: jobSplit.fieldFormulas,
+          field_notes: jobSplit.fieldNotes,
+        });
+      }
+
+      desiredEntityKeys.add(`job:${job.id}`);
+      layoutUpserts.push({
+        client_id: ctx.clientId,
+        client_name: ctx.clientName,
+        tab_name: tabName,
+        entity_type: "job",
+        entity_id: job.id,
+        parent_entity_id: null,
+        sheet_row_num: nextJobRow,
+        child_row_count: p.childRowCount,
+        row_offset: 0,
+        slot_index: null,
+        sheet_cell_formulas: jobSplit.sheetCellFormulas,
+        sheet_cell_notes: jobSplit.sheetCellNotes,
+        needs_repack: false,
+        layout_metadata: {},
+      });
+
+      for (const rp of p.periods || []) {
+        const off = Number(rp.period_index || 0) + 1;
+        const rpPin = layoutByKey.get(`retainer_period:${rp.id}`);
+        const prevRpForm = rpPin?.sheet_cell_formulas || rp.metadata?.sheetCellFormulas || {};
+        const rwRp = rewriteFormulaMapForShift_(prevRpForm, { oldRow1: oldJobRow + off, newRow1: nextJobRow + off });
+        if (rwRp.changed) {
+          periodPatches.push({
+            ...rp,
+            metadata: { ...(rp.metadata || {}), sheetCellFormulas: rwRp.map },
+          });
+        }
+        desiredEntityKeys.add(`retainer_period:${rp.id}`);
+        layoutUpserts.push({
+          client_id: ctx.clientId,
+          client_name: ctx.clientName,
+          tab_name: tabName,
+          entity_type: "retainer_period",
+          entity_id: rp.id,
+          parent_entity_id: job.id,
+          sheet_row_num: nextJobRow + off,
+          child_row_count: 0,
+          row_offset: off,
+          slot_index: null,
+          sheet_cell_formulas: rwRp.map,
+          sheet_cell_notes: rpPin?.sheet_cell_notes || rp.metadata?.sheetCellNotes || {},
+          needs_repack: false,
+          layout_metadata: {},
+        });
+      }
+
+      p.invPlacements.forEach((ip, orderIdx) => {
+        const inv = ip.invoice;
+        const lm = layoutByKey.get(`job_invoice:${inv.id}`);
+        const oldOff = lm ? Number(lm.row_offset) : Number(inv.row_offset || 0);
+        const oldSlot = lm ? Number(lm.slot_index) : Number(inv.slot_index || 0);
+        const rwInv = rewriteFormulaMapForShift_(inv.custom_formulas, {
+          oldRow1: oldJobRow + oldOff,
+          newRow1: nextJobRow + ip.rowOffset,
+          oldSlotStartCol0: INV_SLOT_STARTS_0[oldSlot] ?? null,
+          newSlotStartCol0: INV_SLOT_STARTS_0[ip.slotIndex] ?? null,
+        });
+        const invSplit = splitEntityFormulasAndNotes({
+          entityType: "job_invoice",
+          record: { ...inv, custom_formulas: rwInv.map },
+          tabName,
+        });
+        if (
+          Number(inv.row_offset) !== ip.rowOffset ||
+          Number(inv.slot_index) !== ip.slotIndex ||
+          Number(inv.slot_order) !== orderIdx ||
+          rwInv.changed ||
+          JSON.stringify(inv.field_formulas || {}) !== JSON.stringify(invSplit.fieldFormulas) ||
+          JSON.stringify(inv.field_notes || {}) !== JSON.stringify(invSplit.fieldNotes)
+        ) {
+          invPatches.push({
+            ...inv,
+            row_offset: ip.rowOffset,
+            slot_index: ip.slotIndex,
+            slot_order: orderIdx,
+            custom_formulas: rwInv.map,
+            field_formulas: invSplit.fieldFormulas,
+            field_notes: invSplit.fieldNotes,
+          });
+        }
+        desiredEntityKeys.add(`job_invoice:${inv.id}`);
+        layoutUpserts.push({
+          client_id: ctx.clientId,
+          client_name: ctx.clientName,
+          tab_name: tabName,
+          entity_type: "job_invoice",
+          entity_id: inv.id,
+          parent_entity_id: job.id,
+          sheet_row_num: nextJobRow + ip.rowOffset,
+          child_row_count: 0,
+          row_offset: ip.rowOffset,
+          slot_index: ip.slotIndex,
+          sheet_cell_formulas: invSplit.sheetCellFormulas,
+          sheet_cell_notes: invSplit.sheetCellNotes,
+          needs_repack: false,
+          layout_metadata: {},
+        });
+      });
+
+      p.expPlacements.forEach((ep, orderIdx) => {
+        const exp = ep.expense;
+        const lm = layoutByKey.get(`job_expense:${exp.id}`);
+        const oldOff = lm ? Number(lm.row_offset) : Number(exp.row_offset || 0);
+        const oldSlot = lm ? Number(lm.slot_index) : Number(exp.slot_index || 0);
+        const rwExp = rewriteFormulaMapForShift_(exp.custom_formulas, {
+          oldRow1: oldJobRow + oldOff,
+          newRow1: nextJobRow + ep.rowOffset,
+          oldSlotStartCol0: EXP_SLOT_STARTS_0[oldSlot] ?? null,
+          newSlotStartCol0: EXP_SLOT_STARTS_0[ep.slotIndex] ?? null,
+        });
+        const expSplit = splitEntityFormulasAndNotes({
+          entityType: "job_expense",
+          record: { ...exp, custom_formulas: rwExp.map },
+          tabName,
+        });
+        if (
+          Number(exp.row_offset) !== ep.rowOffset ||
+          Number(exp.slot_index) !== ep.slotIndex ||
+          Number(exp.slot_order) !== orderIdx ||
+          rwExp.changed ||
+          JSON.stringify(exp.field_formulas || {}) !== JSON.stringify(expSplit.fieldFormulas) ||
+          JSON.stringify(exp.field_notes || {}) !== JSON.stringify(expSplit.fieldNotes)
+        ) {
+          expPatches.push({
+            ...exp,
+            row_offset: ep.rowOffset,
+            slot_index: ep.slotIndex,
+            slot_order: orderIdx,
+            custom_formulas: rwExp.map,
+            field_formulas: expSplit.fieldFormulas,
+            field_notes: expSplit.fieldNotes,
+          });
+        }
+        desiredEntityKeys.add(`job_expense:${exp.id}`);
+        layoutUpserts.push({
+          client_id: ctx.clientId,
+          client_name: ctx.clientName,
+          tab_name: tabName,
+          entity_type: "job_expense",
+          entity_id: exp.id,
+          parent_entity_id: job.id,
+          sheet_row_num: nextJobRow + ep.rowOffset,
+          child_row_count: 0,
+          row_offset: ep.rowOffset,
+          slot_index: ep.slotIndex,
+          sheet_cell_formulas: expSplit.sheetCellFormulas,
+          sheet_cell_notes: expSplit.sheetCellNotes,
+          needs_repack: false,
+          layout_metadata: {},
+        });
+      });
+    }
+
+    for (let i = 0; i < jobPatches.length; i += 200) {
+      await supabase.from("pulse_jobs").upsert(jobPatches.slice(i, i + 200), { onConflict: "id" });
+    }
+    for (let i = 0; i < periodPatches.length; i += 200) {
+      await supabase.from("pulse_retainer_periods").upsert(periodPatches.slice(i, i + 200), { onConflict: "id" });
+    }
+    for (let i = 0; i < invPatches.length; i += 200) {
+      await supabase.from("pulse_job_invoices").upsert(invPatches.slice(i, i + 200), { onConflict: "id" });
+    }
+    for (let i = 0; i < expPatches.length; i += 200) {
+      await supabase.from("pulse_job_expenses").upsert(expPatches.slice(i, i + 200), { onConflict: "id" });
+    }
+
+    const staleIds = [...layoutByKey.entries()]
+      .filter(([k]) => !desiredEntityKeys.has(k))
+      .map(([, v]) => v?.id)
+      .filter(Boolean);
+    for (let i = 0; i < staleIds.length; i += 200) {
+      await supabase.from("pulse_sheet_bridge_layout_map").delete().in("id", staleIds.slice(i, i + 200));
+    }
+    for (let i = 0; i < layoutUpserts.length; i += 250) {
+      await supabase
+        .from("pulse_sheet_bridge_layout_map")
+        .upsert(layoutUpserts.slice(i, i + 250), {
+          onConflict: "client_id,tab_name,entity_type,entity_id",
+        });
+    }
+
+    if (jobPatches.length + periodPatches.length + invPatches.length + expPatches.length > 0 || staleIds.length > 0) {
+      changedTabs.push(tabName);
+    }
+  }
+
+  if (recompute && changedTabs.length > 0) {
+    const { commitDirectRelationalProjectionToEngine_ } = await import("./masterEngineService.js");
+    await commitDirectRelationalProjectionToEngine_(ctx, changedTabs).catch(() => { });
+  }
+
+  return { success: true, repackedJobs, changedTabs };
+}
+
+// ============================================================================
+// 8C-1: BRIDGE REPACK, FORMULA ISOLATION & SHEET-SCOPED PROACTIVE HARNESS
+// ============================================================================
+
+async function runDeterministicPhase8cSuites_() {
+  const suites = [];
+
+  // Suite 1: Slotless >3 packing (5 invoices + 4 expenses -> 1 child row) + formula rewrite
+  {
+    const diffs = [];
+    const jobId = "11111111-1111-4111-8111-111111111111";
+    const job = {
+      id: jobId,
+      tab_type: "confirmed",
+      sheet_row_num: 10,
+      sort_order: 1,
+      job_type: "Project",
+      uneven_split: "",
+    };
+    const invs = [0, 1, 2, 3, 4].map((i) => ({
+      id: `inv-${i}`,
+      job_id: jobId,
+      slot_order: i,
+      row_offset: Math.floor(i / 3),
+      slot_index: i % 3,
+      is_placeholder: i === 4,
+    }));
+    const exps = [0, 1, 2, 3].map((i) => ({
+      id: `exp-${i}`,
+      job_id: jobId,
+      slot_order: i,
+      row_offset: Math.floor(i / 3),
+      slot_index: i % 3,
+      is_placeholder: false,
+    }));
+    const placements = packTabJobsToVirtualLayout({
+      jobs: [job],
+      invoicesByJobId: new Map([[jobId, invs]]),
+      expensesByJobId: new Map([[jobId, exps]]),
+      retainerPeriodsByJobId: new Map(),
+      seriesById: new Map(),
+      honorPinnedBridgeLayout: false,
+      startRowNum: 10,
+    });
+    const p = placements[0];
+    if (!p || p.childRowCount !== 1) {
+      diffs.push(`Expected childRowCount=1 for 5 invs + 4 exps, got ${p?.childRowCount}`);
+    }
+    if (p?.invPlacements?.length !== 5 || p.invPlacements[4].rowOffset !== 1 || p.invPlacements[4].slotIndex !== 1) {
+      diffs.push(`Unexpected 5th invoice placement: ${JSON.stringify(p?.invPlacements?.[4])}`);
+    }
+    if (p?.expPlacements?.length !== 4 || p.expPlacements[3].rowOffset !== 1 || p.expPlacements[3].slotIndex !== 0) {
+      diffs.push(`Unexpected 4th expense placement: ${JSON.stringify(p?.expPlacements?.[3])}`);
+    }
+    const pureMath = rewriteSheetFormulaForRowAndSlotShift("=12*3750", {
+      oldRow1: 11,
+      newRow1: 10,
+      oldSlotStartCol0: 48,
+      newSlotStartCol0: 41,
+    });
+    if (pureMath !== "=12*3750") {
+      diffs.push(`Arithmetic formula shifted unexpectedly: ${pureMath}`);
+    }
+    const shiftedSheetFormula = rewriteSheetFormulaForRowAndSlotShift("=AW11*KeyInfo!$D$13", {
+      oldRow1: 11,
+      newRow1: 10,
+      oldSlotStartCol0: 48,
+      newSlotStartCol0: 41,
+    });
+    if (shiftedSheetFormula !== "=AP10*KeyInfo!$D$13") {
+      diffs.push(`Expected '=AP10*KeyInfo!$D$13', got '${shiftedSheetFormula}'`);
+    }
+    suites.push({
+      id: "1",
+      name: "Slotless multi-row packing and Bridge formula shift",
+      matched: diffs.length === 0,
+      diffs,
+    });
+  }
+
+  // Suite 2: Inbound mid-row delete of Invoice 2 of 4 -> UUIDs preserved + repack compaction
+  {
+    const diffs = [];
+    const jobId = "22222222-2222-4222-8222-222222222222";
+    const invIds = ["uuid-inv-1", "uuid-inv-2", "uuid-inv-3", "uuid-inv-4"];
+    const existingJobs = [
+      {
+        id: jobId,
+        tab_type: "confirmed",
+        sheet_row_num: 20,
+        sheet_child_row_count: 1,
+        customer_name: "Acme Ltd",
+        job_name: "Two Row Project",
+        project_code: "ACME-01",
+        start_date: "01-Jan-26",
+        job_type: "Project",
+        uneven_split: "",
+      },
+    ];
+    const existingInvoices = invIds.map((id, i) => ({
+      id,
+      job_id: jobId,
+      row_offset: Math.floor(i / 3),
+      slot_index: i % 3,
+      slot_order: i,
+      invoice_ref: `INV-10${i + 1}`,
+      is_placeholder: false,
+    }));
+    const bridgeLayoutRows = [
+      { entity_type: "job", entity_id: jobId, parent_entity_id: null, sheet_row_num: 20, child_row_count: 1, row_offset: 0, slot_index: null },
+      ...existingInvoices.map((inv) => ({
+        entity_type: "job_invoice",
+        entity_id: inv.id,
+        parent_entity_id: jobId,
+        sheet_row_num: 20 + inv.row_offset,
+        row_offset: inv.row_offset,
+        slot_index: inv.slot_index,
+      })),
+    ];
+    // Human deleted Invoice 2 (row_offset=0, slot_index=1) in Google Sheets
+    const liveParsedJobs = [
+      {
+        ...existingJobs[0],
+        sheet_row_num: 20,
+        sheet_child_row_count: 1,
+        invoices: [
+          { row_offset: 0, slot_index: 0, invoice_ref: "INV-101", is_placeholder: false },
+          { row_offset: 0, slot_index: 2, invoice_ref: "INV-103", is_placeholder: false },
+          { row_offset: 1, slot_index: 0, invoice_ref: "INV-104", is_placeholder: false },
+        ],
+        expenses: [],
+      },
+    ];
+    const rec = reconcileInboundSheetJobSlotsWithBridgeMap({
+      existingJobs,
+      existingInvoices,
+      existingExpenses: [],
+      bridgeLayoutRows,
+      liveParsedJobs,
+    });
+    const m = rec.jobMatches?.[0];
+    const keptIds = (m?.invoices?.kept || []).map((k) => k.existingId);
+    if (!rec.needsRepack) {
+      diffs.push("Expected needsRepack=true after mid-row Invoice 2 deletion.");
+    }
+    if (
+      keptIds.length !== 3 ||
+      keptIds[0] !== "uuid-inv-1" ||
+      keptIds[1] !== "uuid-inv-3" ||
+      keptIds[2] !== "uuid-inv-4"
+    ) {
+      diffs.push(`Unexpected kept invoice UUIDs: ${JSON.stringify(keptIds)}`);
+    }
+    if ((m?.invoices?.deletedIds || []).join(",") !== "uuid-inv-2") {
+      diffs.push(`Expected only uuid-inv-2 deleted, got ${JSON.stringify(m?.invoices?.deletedIds)}`);
+    }
+
+    const remainingInvs = existingInvoices.filter((x) => x.id !== "uuid-inv-2");
+    const repacked = packTabJobsToVirtualLayout({
+      jobs: existingJobs,
+      invoicesByJobId: new Map([[jobId, remainingInvs]]),
+      expensesByJobId: new Map(),
+      retainerPeriodsByJobId: new Map(),
+      seriesById: new Map(),
+      honorPinnedBridgeLayout: false,
+      startRowNum: 20,
+    })[0];
+    if (
+      !repacked ||
+      repacked.childRowCount !== 0 ||
+      repacked.invPlacements.map((ip) => `${ip.invoice.id}@${ip.rowOffset}:${ip.slotIndex}`).join(",") !==
+        "uuid-inv-1@0:0,uuid-inv-3@0:1,uuid-inv-4@0:2"
+    ) {
+      diffs.push(`Repack compaction failed: ${JSON.stringify(repacked)}`);
+    }
+    suites.push({
+      id: "2",
+      name: "Inbound mid-row invoice deletion preserves UUIDs & repacks",
+      matched: diffs.length === 0,
+      diffs,
+    });
+  }
+
+  // Suite 3: Sheet-scoped job_structure_error suppresses 3-slot gap alerts when bridge is off
+  {
+    const diffs = [];
+    const { checkJobStructureErrors_ } = await import("./proactiveChecks.js");
+    const headerRow = new Array(96).fill("");
+    headerRow[0] = "Customer";
+    headerRow[1] = "Job";
+
+    const slotGapRow = new Array(96).fill("");
+    slotGapRow[0] = "Client A";
+    slotGapRow[1] = "Gap Project";
+    slotGapRow[32] = 3000;
+    slotGapRow[35] = "Project";
+    slotGapRow[37] = "01-Jan-26";
+    slotGapRow[38] = "31-Mar-26";
+    // Empty slot 1 (41..47), populated slot 2 (48..54)
+    slotGapRow[48] = 1500;
+    slotGapRow[49] = "INV-2";
+    slotGapRow[52] = "Sent";
+
+    const badDateRow = new Array(96).fill("");
+    badDateRow[0] = "Client B";
+    badDateRow[1] = "Date Error Project";
+    badDateRow[32] = 2000;
+    badDateRow[35] = "Project";
+    badDateRow[37] = "31-Mar-26";
+    badDateRow[38] = "01-Jan-26";
+
+    const offAlerts = await checkJobStructureErrors_("SYNTH", "synth-sheet", {
+      confirmedData: [headerRow, slotGapRow, badDateRow],
+      _phase8Meta: { clientMode: "supabase", sheetBridgeMode: "off", phase8Mode: "pure_relational" },
+    });
+    if (offAlerts.length !== 1 || offAlerts[0].jobName !== "Date Error Project") {
+      diffs.push(`Expected only 'Date Error Project' when sheetBridgeMode=off, got ${JSON.stringify(offAlerts.map((a) => a.jobName))}`);
+    }
+
+    const liveAlerts = await checkJobStructureErrors_("SYNTH", "synth-sheet", {
+      confirmedData: [headerRow, slotGapRow, badDateRow],
+      _phase8Meta: { clientMode: "supabase", sheetBridgeMode: "live", phase8Mode: "pure_relational" },
+    });
+    const gapAlert = liveAlerts.find((a) => a.jobName === "Gap Project");
+    const dateAlert = liveAlerts.find((a) => a.jobName === "Date Error Project");
+    if (!gapAlert || !gapAlert.canAutoTidy || !dateAlert) {
+      diffs.push(`Expected both Gap Project (canAutoTidy=true) & Date Error Project when sheetBridgeMode=live, got ${JSON.stringify(liveAlerts.map((a) => ({ job: a.jobName, tidy: a.canAutoTidy })))}`);
+    }
+    suites.push({
+      id: "3",
+      name: "Sheet-scoped job_structure_error suppresses 3-slot gaps off-bridge",
+      matched: diffs.length === 0,
+      diffs,
+    });
+  }
+
+  return suites;
+}
+
+/**
+ * Stage 8C-1 verification: validates Phase 8C-1 deterministic packing/UUID/proactive
+ * scenarios plus 16-client live Phase 8 projection parity, typed retainer period
+ * completeness, and zero orphan Bridge layout rows.
+ */
+export async function verifyPhase8cBridgeAndProactiveParity({ clientName = null, onlyActive = false } = {}) {
+  if (!isSupabaseConfigured()) {
+    throw new Error("Supabase is not configured.");
+  }
+
+  const schema = await checkPhase8SchemaStatus({ forceRefresh: true });
+  const suites = clientName ? [] : await runDeterministicPhase8cSuites_();
+  const suitesPassed = suites.filter((s) => s.matched).length;
+  const suitesFailed = suites.length - suitesPassed;
+  const mockReplayReport =
+    suites.length > 0
+      ? { suitesPassed, suitesFailed, suitesTotal: suites.length, suites }
+      : null;
+
+  if (!schema.schemaReady) {
+    return {
+      success: false,
+      schemaReady: false,
+      suitesPassed,
+      suitesTotal: suites.length,
+      suitesFailed,
+      suites,
+      mockReplayReport,
+      clientsChecked: 0,
+      matchedClientsCount: 0,
+      mismatchClientsCount: 0,
+      errorClientsCount: 1,
+      results: [
+        {
+          clientName: clientName || "SYSTEM",
+          matched: false,
+          mismatchCount: 1,
+          error: schema.reason || "Phase 8A schema is not ready.",
+        },
+      ],
+    };
+  }
+
+  const supabase = getSupabaseAdmin();
+  const { data: allClients, error: clErr } = await supabase
+    .from("clients")
+    .select("id, client_name, status, metadata")
+    .order("client_name", { ascending: true });
+  if (clErr) throw new Error(`Failed loading clients: ${clErr.message}`);
+
+  const targets = (allClients || []).filter((c) => {
+    if (clientName && normalizeTextKey_(c.client_name) !== normalizeTextKey_(clientName)) return false;
+    if (onlyActive && !isActiveClientRow(c)) return false;
+    return true;
+  });
+
+  const results = [];
+  for (const cl of targets) {
+    try {
+      const ctx = await resolveSupabaseSheetContext({ clientName: cl.client_name });
+      if (!ctx?.clientId) {
+        results.push({
+          clientName: cl.client_name,
+          matched: false,
+          mismatchCount: 1,
+          error: "Missing client context",
+        });
+        continue;
+      }
+
+      const bundle = await preloadClientRelationalJobsBundle(ctx);
+      const diffs = [];
+
+      // 1. Compare projectPhase8ModelToTabGrid vs projectRelationalModelToTabGrid across Confirmed & Pipeline
+      for (const tabName of ["Confirmed", "Pipeline"]) {
+        const jobs = bundle.jobsByTab?.[tabName] || [];
+        const headerRow = bundle.tabHeaders?.[tabName] || [];
+        const legacyProj = projectRelationalModelToTabGrid({
+          tabName,
+          jobs,
+          invoicesByJobId: bundle.invoicesByJobId,
+          expensesByJobId: bundle.expensesByJobId,
+          baseValuesGrid: headerRow.length ? [headerRow] : [],
+          baseFormulasGrid: headerRow.length ? [headerRow] : [],
+          baseNotesGrid: {},
+          tabHeaderRow: headerRow,
+        });
+        const phase8Proj = projectPhase8ModelToTabGrid({
+          tabName,
+          jobs,
+          invoicesByJobId: bundle.invoicesByJobId,
+          expensesByJobId: bundle.expensesByJobId,
+          retainerPeriodsByJobId: bundle.retainerPeriodsByJobId,
+          bridgeLayoutByEntityKey: bundle.bridgeLayoutByTab?.[tabName] || null,
+          baseValuesGrid: headerRow.length ? [headerRow] : [],
+          baseFormulasGrid: headerRow.length ? [headerRow] : [],
+          baseNotesGrid: {},
+          tabHeaderRow: headerRow,
+        });
+        const lv = legacyProj?.valuesGrid || [];
+        const pv = phase8Proj?.valuesGrid || [];
+        const maxRows = Math.max(lv.length, pv.length);
+        for (let r = 0; r < maxRows; r++) {
+          const lr = lv[r] || [];
+          const pr = pv[r] || [];
+          const maxCols = Math.max(lr.length, pr.length);
+          for (let c = 0; c < maxCols; c++) {
+            const a = lr[c] ?? "";
+            const b = pr[c] ?? "";
+            if (String(a) !== String(b) && diffs.length < 10) {
+              diffs.push(`${tabName} R${r + 1}C${c + 1} value diff: legacy=${JSON.stringify(a)} vs phase8=${JSON.stringify(b)}`);
+            }
+            const fa = legacyProj?.formulasGrid?.[r]?.[c] ?? "";
+            const fb = phase8Proj?.formulasGrid?.[r]?.[c] ?? "";
+            if (String(fa) !== String(fb) && diffs.length < 10) {
+              diffs.push(`${tabName} R${r + 1}C${c + 1} formula diff: legacy=${JSON.stringify(fa)} vs phase8=${JSON.stringify(fb)}`);
+            }
+          }
+        }
+        const ln = legacyProj?.notesGrid || {};
+        const pn = phase8Proj?.notesGrid || {};
+        const noteKeys = new Set([...Object.keys(ln), ...Object.keys(pn)]);
+        for (const nk of noteKeys) {
+          if (nk.startsWith("__")) continue;
+          if (String(ln[nk] ?? "") !== String(pn[nk] ?? "") && diffs.length < 10) {
+            diffs.push(`${tabName} note diff at ${nk}`);
+          }
+        }
+      }
+
+      // 2. Verify multi-month fixed-schedule retainers have typed pulse_retainer_periods
+      const seriesById = bundle.relLookup?.seriesById || new Map();
+      const jobIds = new Set();
+      for (const j of [...(bundle.jobsByTab?.Confirmed || []), ...(bundle.jobsByTab?.Pipeline || [])]) {
+        if (j?.id) jobIds.add(j.id);
+      }
+      const invIds = new Set();
+      for (const invs of (bundle.invoicesByJobId || new Map()).values()) {
+        for (const inv of invs || []) if (inv?.id) invIds.add(inv.id);
+      }
+      const expIds = new Set();
+      for (const exps of (bundle.expensesByJobId || new Map()).values()) {
+        for (const exp of exps || []) if (exp?.id) expIds.add(exp.id);
+      }
+      const periodIds = new Set();
+      for (const rpList of (bundle.retainerPeriodsByJobId || new Map()).values()) {
+        for (const rp of rpList || []) if (rp?.id) periodIds.add(rp.id);
+      }
+
+      for (const job of bundle.jobsByTab?.Confirmed || []) {
+        if (
+          isFixedScheduleRetainerJob(job, seriesById) &&
+          Number(job.sheet_child_row_count || 0) > 0 &&
+          ((bundle.retainerPeriodsByJobId?.get(job.id) || []).length === 0) &&
+          diffs.length < 10
+        ) {
+          diffs.push(`Fixed retainer Confirmed job '${job.job_name}' (${job.id}) missing pulse_retainer_periods rows`);
+        }
+      }
+
+      // 3. Verify zero orphan / cross-tenant rows in pulse_sheet_bridge_layout_map
+      const layoutRows = [
+        ...(bundle.bridgeLayoutByTab?.Confirmed instanceof Map ? bundle.bridgeLayoutByTab.Confirmed.values() : []),
+        ...(bundle.bridgeLayoutByTab?.Pipeline instanceof Map ? bundle.bridgeLayoutByTab.Pipeline.values() : []),
+      ];
+      for (const lm of layoutRows) {
+        if (lm.client_id !== ctx.clientId && diffs.length < 10) {
+          diffs.push(`Bridge layout row ${lm.id} mismatched client_id=${lm.client_id}`);
+          continue;
+        }
+        const ok =
+          (lm.entity_type === "job" && jobIds.has(lm.entity_id)) ||
+          (lm.entity_type === "job_invoice" && invIds.has(lm.entity_id)) ||
+          (lm.entity_type === "job_expense" && expIds.has(lm.entity_id)) ||
+          (lm.entity_type === "retainer_period" && periodIds.has(lm.entity_id));
+        if (!ok && diffs.length < 10) {
+          diffs.push(`Orphan Bridge layout row ${lm.entity_type}:${lm.entity_id} in ${lm.tab_name}`);
+        }
+      }
+
+      results.push({
+        clientName: cl.client_name,
+        matched: diffs.length === 0,
+        mismatchCount: diffs.length,
+        sampleMismatches: diffs.slice(0, 10),
+      });
+    } catch (err) {
+      results.push({
+        clientName: cl.client_name,
+        matched: false,
+        mismatchCount: 1,
+        error: err.message,
+      });
+    }
+  }
+
+  const matchedClientsCount = results.filter((r) => r.matched && !r.error).length;
+  const errorClientsCount = results.filter((r) => Boolean(r.error)).length;
+  const mismatchClientsCount = results.length - matchedClientsCount - errorClientsCount;
+
+  return {
+    suitesPassed,
+    suitesTotal: suites.length,
+    suitesFailed,
+    suites,
+    mockReplayReport,
     clientsChecked: results.length,
     matchedClientsCount,
     mismatchClientsCount,

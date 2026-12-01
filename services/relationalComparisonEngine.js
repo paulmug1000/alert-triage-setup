@@ -2777,10 +2777,22 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
       })
       : Promise.resolve(null),
     supabase
-      ? supabase
-        .from("pulse_jobs")
-        .select("id, tab_type, sheet_row_num")
-        .eq("client_id", ctx.clientId)
+      ? (async () => {
+        const rows = [];
+        const PAGE_SIZE = 1000;
+        for (let from = 0; ; from += PAGE_SIZE) {
+          const { data, error } = await supabase
+            .from("pulse_jobs")
+            .select("id, tab_type, sheet_row_num")
+            .eq("client_id", ctx.clientId)
+            .order("id", { ascending: true })
+            .range(from, from + PAGE_SIZE - 1);
+          if (error) throw new Error(`pulse_jobs paginated load failed: ${error.message}`);
+          if (Array.isArray(data) && data.length > 0) rows.push(...data);
+          if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
+        }
+        return { data: rows };
+      })()
       : Promise.resolve({ data: [] }),
   ]);
 
@@ -2813,6 +2825,22 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
   const pipeCalcsGrid = clientCalcsMap.PipeCalcs
     ? trimMasterCalcsGrid_((clientCalcsMap.PipeCalcs.values_grid || []).slice(0, 1000).map((r) => (r || []).slice(0, 267)))
     : [];
+
+  const isCollapsedCalcsGrid_ = (grid, tabLabel, hasJobs) => {
+    if (!hasJobs) return false;
+    if (!Array.isArray(grid) || grid.length === 0) return `${tabLabel} grid is empty while jobs exist`;
+    const a1 = String(grid[0]?.[0] ?? "").trim();
+    if (/^#(REF!|ERROR!|NAME\?|VALUE!)/i.test(a1)) return `${tabLabel}!A1 has error token ("${a1.slice(0, 40)}")`;
+    if (!(grid[0] || []).some((cell) => String(cell ?? "").trim() !== "")) return `${tabLabel} row-0 headers are empty`;
+    return false;
+  };
+  const hasConfJobs = confirmedJobsByRow.size > 0;
+  const hasPipeJobs = [...jobsByRow.keys()].some((k) => k.startsWith("pipeline:"));
+  const confCollapseErr = (needInv || needDir || needCrm) ? isCollapsedCalcsGrid_(confCalcsGrid, "ConfCalcs", hasConfJobs) : false;
+  const pipeCollapseErr = needCrm ? isCollapsedCalcsGrid_(pipeCalcsGrid, "PipeCalcs", hasPipeJobs) : false;
+  if (confCollapseErr || pipeCollapseErr) {
+    throw new Error(`Collapsed/unhydrated ${confCollapseErr || pipeCollapseErr} — aborting discrepancy evaluation to prevent false missing flags.`);
+  }
 
   const outRecon = inputsBundle ? reconstructRelationalTabFromBundle(inputsBundle, "Outgoings") : null;
   const outNotesRecon = inputsBundle ? reconstructRelationalTabFromBundle(inputsBundle, "OutgNotes") : null;

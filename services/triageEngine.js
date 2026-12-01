@@ -58,6 +58,7 @@ import {
   isExpensePlaceholderActiveFromBundle,
   runRelationalProactiveChecksForClient,
 } from "./relationalProactiveService.js";
+import { deleteJobDirect } from "./relationalWorkspaceService.js";
 
 function hasNonZeroMoney_(val) {
   if (val === undefined || val === null || val === "") return false;
@@ -1550,12 +1551,24 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
               .eq("client_id", sbCtx.clientId)
               .maybeSingle(),
             !Array.isArray(cachedInvFromApp)
-              ? supabase
-                .from("accounting_invoices")
-                .select("id, invoice_number, currency_code, currency_rate, recharged_amount, line_items, raw_row")
-                .eq("client_id", sbCtx.clientId)
-                .eq("record_kind", "invoice")
-                .order("sheet_row_num", { ascending: true })
+              ? (async () => {
+                const rows = [];
+                const PAGE_SIZE = 1000;
+                for (let from = 0; ; from += PAGE_SIZE) {
+                  const { data, error } = await supabase
+                    .from("accounting_invoices")
+                    .select("id, invoice_number, currency_code, currency_rate, recharged_amount, line_items, raw_row")
+                    .eq("client_id", sbCtx.clientId)
+                    .eq("record_kind", "invoice")
+                    .order("sheet_row_num", { ascending: true })
+                    .order("id", { ascending: true })
+                    .range(from, from + PAGE_SIZE - 1);
+                  if (error) return { data: rows, error };
+                  if (Array.isArray(data) && data.length > 0) rows.push(...data);
+                  if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
+                }
+                return { data: rows, error: null };
+              })()
               : Promise.resolve({ data: null }),
           ]);
           const invFormatRuleRel = String(cachedInvFormatRule || cfgRes?.data?.inv_app_list_meta?.headerRows?.[0]?.[5] || "").trim();
@@ -2103,21 +2116,57 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
           const [crmDisc, auxRes] = await Promise.all([
             loadRelationalDiscrepancies(sbCtx, { domain: "crm", crmMode: mode, onlyFlagged: true }),
             mode === "Pipeline"
-              ? supabase
-                .from("pulse_jobs")
-                .select("customer_name, job_name, project_code, likelihood_pct, copied_to_confirmed")
-                .eq("client_id", sbCtx.clientId)
-                .eq("tab_type", "pipeline")
+              ? (async () => {
+                const rows = [];
+                const PAGE_SIZE = 1000;
+                for (let from = 0; ; from += PAGE_SIZE) {
+                  const { data, error } = await supabase
+                    .from("pulse_jobs")
+                    .select("customer_name, job_name, project_code, likelihood_pct, copied_to_confirmed")
+                    .eq("client_id", sbCtx.clientId)
+                    .eq("tab_type", "pipeline")
+                    .order("id", { ascending: true })
+                    .range(from, from + PAGE_SIZE - 1);
+                  if (error) return { data: rows, error };
+                  if (Array.isArray(data) && data.length > 0) rows.push(...data);
+                  if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
+                }
+                return { data: rows, error: null };
+              })()
               : Promise.all([
-                supabase
-                  .from("pulse_jobs")
-                  .select("id, customer_name, job_name, project_code")
-                  .eq("client_id", sbCtx.clientId)
-                  .eq("tab_type", "confirmed"),
-                supabase
-                  .from("pulse_job_invoices")
-                  .select("job_id, invoice_ref")
-                  .eq("client_id", sbCtx.clientId),
+                (async () => {
+                  const rows = [];
+                  const PAGE_SIZE = 1000;
+                  for (let from = 0; ; from += PAGE_SIZE) {
+                    const { data, error } = await supabase
+                      .from("pulse_jobs")
+                      .select("id, customer_name, job_name, project_code")
+                      .eq("client_id", sbCtx.clientId)
+                      .eq("tab_type", "confirmed")
+                      .order("id", { ascending: true })
+                      .range(from, from + PAGE_SIZE - 1);
+                    if (error) return { data: rows, error };
+                    if (Array.isArray(data) && data.length > 0) rows.push(...data);
+                    if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
+                  }
+                  return { data: rows, error: null };
+                })(),
+                (async () => {
+                  const rows = [];
+                  const PAGE_SIZE = 1000;
+                  for (let from = 0; ; from += PAGE_SIZE) {
+                    const { data, error } = await supabase
+                      .from("pulse_job_invoices")
+                      .select("job_id, invoice_ref")
+                      .eq("client_id", sbCtx.clientId)
+                      .order("id", { ascending: true })
+                      .range(from, from + PAGE_SIZE - 1);
+                    if (error) return { data: rows, error };
+                    if (Array.isArray(data) && data.length > 0) rows.push(...data);
+                    if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
+                  }
+                  return { data: rows, error: null };
+                })(),
               ]),
           ]);
 
@@ -4488,7 +4537,20 @@ export async function handleRunFlagSweep(req, res, sheets) {
             }
           } else {
             console.log(`  🔍 Running proactive checks for ${client.clientName}...`);
-            let sharedData = { confirmedData: null, pipelineData: null, autoLogData: batchData.autoLog || null, gasLocks, retainerDurationMode: batchData.retainerDurationMode || "Raw date rounding" };
+            let sharedData = {
+              confirmedData: null,
+              pipelineData: null,
+              autoLogData: batchData.autoLog || null,
+              gasLocks,
+              retainerDurationMode: batchData.retainerDurationMode || "Raw date rounding",
+              _phase8Meta: sbCtx
+                ? {
+                    clientMode: sbCtx.clientMode,
+                    sheetBridgeMode: sbCtx.sheetBridgeMode,
+                    phase8Mode: sbCtx.phase8Mode,
+                  }
+                : null,
+            };
 
             try {
               const clientBatchResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
@@ -13192,15 +13254,6 @@ export async function handleDeleteJob(req, res, sheets) {
       return res.status(400).json({ success: false, error: "Cannot delete: clientSheetId missing from alert - please re-analyse this alert and try again." });
     }
 
-    // Read A1:AM5000 so rows beyond 2000 and moved rows are always found reliably
-    const tabResp = await sheets.spreadsheets.values.get({
-      spreadsheetId: clientSheetId,
-      range: `${tabName}!A1:AM5000`,
-      valueRenderOption: "UNFORMATTED_VALUE",
-    });
-    const tabRows = tabResp.data.values || [];
-    console.log(`  Tab read complete, ${tabRows.length} rows`);
-
     const sheetData = Array.isArray(alert.data?.sheetData) ? alert.data.sheetData : [];
     const isDashDiscr = String(alert.alertType || alert.flagType || "").endsWith("DashDiscr");
     const targetClient = (
@@ -13223,6 +13276,112 @@ export async function handleDeleteJob(req, res, sheets) {
 
     const minJobRow = 2;
     const optJobRow = parseInt(option.jobRow, 10);
+    const candJobUuid = option.jobUuid || alert.jobUuid || alert.meta?.jobUuid || null;
+
+    if (candJobUuid || (!isNaN(optJobRow) && optJobRow >= 2 && (targetClient || targetJob))) {
+      let directDel = { handled: false };
+      try {
+        directDel = await deleteJobDirect({
+          clientSheetId,
+          clientName: alert.clientName || "",
+          targetTab: tabName,
+          jobUuid: candJobUuid,
+          rowNum: !isNaN(optJobRow) && optJobRow >= 2 ? optJobRow : null,
+          checkCrmGuard: false,
+          expectedEndClientName: candJobUuid ? "" : targetClient,
+          expectedJobName: candJobUuid ? "" : targetJob,
+        });
+      } catch (directErr) {
+        if (directErr?.statusCode !== 409) throw directErr;
+      }
+      if (directDel?.handled) {
+        const deletedLabel = option.jobName || directDel.jobName || "Job";
+        appendTriageLogBackground_(sheets, automationCommanderSheetId, [
+          new Date().toISOString(),
+          sanitizeFormulaInput(String(alert.alertType || alert.type || "crm")),
+          sanitizeFormulaInput(`${alert.sheetName}-${alert.rowNumber}`),
+          sanitizeFormulaInput(String(alert.clientName || "")),
+          "",
+          sanitizeFormulaInput(JSON.stringify({ deletedJob: deletedLabel, tabName, rowsBlank: directDel.rowsToClear })),
+          "ACCEPTED",
+          sanitizeFormulaInput(`Deleted job: ${deletedLabel} from ${tabName} tab`),
+        ]);
+
+        const delFpHash = alert.fingerprintHash || buildAlertFingerprint(alert);
+        try {
+          await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
+          const memoryRows = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, { hashes: [delFpHash] });
+          const memoryRow = findMemoryRow(memoryRows, delFpHash);
+          if (memoryRow && (!memoryRow.clientName || !alert.clientName || matchesClientName(alert.clientName, memoryRow.clientName))) {
+            await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, {
+              ...memoryRow, status: "accepted",
+            });
+          } else {
+            await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
+              fingerprintHash: delFpHash,
+              alertType: alert.alertType || alert.type || "crm",
+              clientName: alert.clientName || "",
+              alertSummary: `Deleted: ${deletedLabel}`,
+              cachedOptionsJSON: "", status: "accepted", ignoreReason: "",
+            });
+          }
+        } catch (memErr) {
+          console.log(`  ⚠ AlertMemory update failed (non-fatal): ${memErr.message}`);
+        }
+
+        try {
+          const sessionUser = getSessionUser(req);
+          const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
+          const targetIds = [delFpHash, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
+          invalidatePrecomputedMemoryCache();
+          prunePrecomputedInBackground_({
+            targetIds,
+            canRemoveClient,
+            label: "handleDeleteJob",
+          });
+        } catch (rErr) { }
+
+        logPmaActivity(sheets, {
+          automationCommanderSheetId,
+          clientName: alert.clientName || "",
+          category: "JOB",
+          action: "Job Deleted via Triage",
+          summary: `Deleted job '${deletedLabel}' for ${alert.clientName || "Client"} from ${tabName}`,
+          details: {
+            jobName: deletedLabel,
+            tabName,
+            clientName: alert.clientName,
+            rowsBlanked: directDel.clearedRowsCount,
+            rowsBlank: directDel.rowsToClear,
+            jobUuid: directDel.jobUuid,
+          },
+        }).catch((e) => console.error("PMA log failed:", e));
+
+        await invalidatePmaClientCache(
+          clientSheetId || null,
+          directDel.masterSheetId || alert?.masterSheetId || alert?.masterId || null,
+          ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+        ).catch(() => { });
+
+        const isAdminCallerDelOk = Boolean(req.isSystemAuthorized || getSessionUser(req)?.isAdmin);
+        return res.status(200).json({
+          success: true,
+          message: isAdminCallerDelOk
+            ? `Job "${deletedLabel}" blanked across ${directDel.clearedRowsCount} row(s) in ${tabName} tab`
+            : `Removed job "${deletedLabel}"`,
+          ...(isAdminCallerDelOk ? { rowsBlank: directDel.rowsToClear } : {}),
+        });
+      }
+    }
+
+    // Read A1:AM5000 so rows beyond 2000 and moved rows are always found reliably
+    const tabResp = await sheets.spreadsheets.values.get({
+      spreadsheetId: clientSheetId,
+      range: `${tabName}!A1:AM5000`,
+      valueRenderOption: "UNFORMATTED_VALUE",
+    });
+    const tabRows = tabResp.data.values || [];
+    console.log(`  Tab read complete, ${tabRows.length} rows`);
     const parentRowIdx = resolveVerifiedDeleteParentRowIdx_(tabRows, {
       optJobRow,
       targetCode,

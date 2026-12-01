@@ -321,6 +321,34 @@ export const PARITY_STAGES = [
       clientName,
     }),
   },
+  {
+    id: "p8c",
+    phase: "Phase 8C-1",
+    label: "Two-way Sheet Bridge, formula isolation, and sheet-scoped layout",
+    description: "Verifies slotless multi-row packing, inbound UUID preservation, formula shift isolation, sheet-scoped job_structure_error, and 16-client live layout completeness.",
+    action: "verify_phase8c_parity",
+    group: "phase8",
+    perClientBatch: true,
+    buildPayload: ({ clientName, scope }) => ({
+      allClients: scope !== "selected",
+      onlyActive: scope === "active",
+      clientName,
+    }),
+  },
+  {
+    id: "p8e",
+    phase: "Phase 8E",
+    label: "Semantic YYYY-MM & UUID operating inputs",
+    description: "Verifies pure YYYY-MM + UUID operating input reconstruction across Salaries, Outgoings, OutgNotes, NBtoFind, Budget, and Cash.",
+    action: "verify_phase8e_parity",
+    group: "phase8",
+    perClientBatch: true,
+    buildPayload: ({ clientName, scope }) => ({
+      allClients: scope !== "selected",
+      onlyActive: scope === "active",
+      clientName,
+    }),
+  },
 ];
 
 function normalizeStageResponse(stage, data) {

@@ -1298,6 +1298,15 @@ export async function executeChangeRetainerEndDate(sheets, params = {}) {
       const movedToEnd = blockStartIdx0 <= trueLastRow;
       const destIdx0 = trueLastRow + trimLen;
       if (movedToEnd) {
+        if (destIdx0 > currentMaxRows) {
+          requests.push({
+            insertDimension: {
+              range: { sheetId: gridSheetId, dimension: "ROWS", startIndex: currentMaxRows, endIndex: destIdx0 + 5 },
+              inheritFromBefore: true,
+            },
+          });
+          currentMaxRows = destIdx0 + 5;
+        }
         requests.push({
           moveDimension: {
             source: { sheetId: gridSheetId, dimension: "ROWS", startIndex: blockStartIdx0, endIndex: blockEndIdx0 },
@@ -1520,6 +1529,7 @@ export async function executeChangeRetainerEndDate(sheets, params = {}) {
           await sheets.spreadsheets.batchUpdate({
             spreadsheetId: sheetIdClean,
             requestBody: { requests: groupReqs },
+            _skipFormulaRecompute: true,
           });
         } else {
           await sheets.spreadsheets.batchUpdate({
@@ -1548,6 +1558,7 @@ export async function executeChangeRetainerEndDate(sheets, params = {}) {
                 },
               ]
             },
+            _skipFormulaRecompute: true,
           });
         }
       } catch (groupErr) {
@@ -1921,11 +1932,21 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
           },
         }];
         const movedToEnd = blockStartIdx0 <= trueLastRow;
+        const leadDestIdx0 = trueLastRow + trimL;
         if (movedToEnd) {
+          if (leadDestIdx0 > currentMaxRows) {
+            leadReqs.push({
+              insertDimension: {
+                range: { sheetId: gridSheetId, dimension: "ROWS", startIndex: currentMaxRows, endIndex: leadDestIdx0 + 5 },
+                inheritFromBefore: true,
+              },
+            });
+            currentMaxRows = leadDestIdx0 + 5;
+          }
           leadReqs.push({
             moveDimension: {
               source: { sheetId: gridSheetId, dimension: "ROWS", startIndex: blockStartIdx0, endIndex: blockEndIdx0 },
-              destinationIndex: trueLastRow + trimL,
+              destinationIndex: leadDestIdx0,
             },
           });
         }
@@ -1985,9 +2006,7 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
         const trimT = T_have - T_want;
         const toTrimTrail = trailingPlaceholders.slice(T_want);
         const shiftedTrimNums = toTrimTrail.map(cr => cr.rowNum + rowShiftAfterLeading);
-        if (rowShiftAfterLeading === 0) {
-          trimmedRowNums.push(...toTrimTrail.map(cr => cr.rowNum));
-        }
+        trimmedRowNums.push(...shiftedTrimNums);
         const blockStartIdx0 = shiftedTrimNums[0] - 1;
         const blockEndIdx0 = shiftedTrimNums[shiftedTrimNums.length - 1];
         const trailReqs = [{
@@ -1998,11 +2017,21 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
           },
         }];
         const movedToEnd = blockStartIdx0 <= trueLastRow;
+        const trailDestIdx0 = trueLastRow + trimT;
         if (movedToEnd) {
+          if (trailDestIdx0 > currentMaxRows) {
+            trailReqs.push({
+              insertDimension: {
+                range: { sheetId: gridSheetId, dimension: "ROWS", startIndex: currentMaxRows, endIndex: trailDestIdx0 + 5 },
+                inheritFromBefore: true,
+              },
+            });
+            currentMaxRows = trailDestIdx0 + 5;
+          }
           trailReqs.push({
             moveDimension: {
               source: { sheetId: gridSheetId, dimension: "ROWS", startIndex: blockStartIdx0, endIndex: blockEndIdx0 },
-              destinationIndex: trueLastRow + trimT,
+              destinationIndex: trailDestIdx0,
             },
           });
         }
@@ -2101,6 +2130,7 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
             await sheets.spreadsheets.batchUpdate({
               spreadsheetId: sheetIdClean,
               requestBody: { requests: groupReqs },
+              _skipFormulaRecompute: true,
             });
           }
         } catch (groupErr) {
@@ -2319,6 +2349,15 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
       const movedToEnd = blockStartIdx0 <= trueLastRow;
       const destIdx0 = trueLastRow + trimLen;
       if (movedToEnd) {
+        if (destIdx0 > currentMaxRows) {
+          requests.push({
+            insertDimension: {
+              range: { sheetId: gridSheetId, dimension: "ROWS", startIndex: currentMaxRows, endIndex: destIdx0 + 5 },
+              inheritFromBefore: true,
+            },
+          });
+          currentMaxRows = destIdx0 + 5;
+        }
         requests.push({
           moveDimension: {
             source: { sheetId: gridSheetId, dimension: "ROWS", startIndex: blockStartIdx0, endIndex: blockEndIdx0 },
@@ -2452,6 +2491,7 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
           await sheets.spreadsheets.batchUpdate({
             spreadsheetId: sheetIdClean,
             requestBody: { requests: groupReqs },
+            _skipFormulaRecompute: true,
           });
         } else {
           await sheets.spreadsheets.batchUpdate({
@@ -2480,6 +2520,7 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
                 },
               ]
             },
+            _skipFormulaRecompute: true,
           });
         }
       } catch (groupErr) {
@@ -4421,6 +4462,7 @@ export async function groupAndCollapseRetainerChildRows_(
       {
         spreadsheetId,
         requestBody: { requests: groupRequests },
+        _skipFormulaRecompute: true,
       },
       { timeout: 10000, retry: false }
     );
@@ -6263,7 +6305,8 @@ export async function handleDeleteRetainer(req, res, sheets) {
       await withRetry(() =>
         sheets.spreadsheets.batchUpdate({
           spreadsheetId: sheetIdClean,
-          requestBody: { requests: cleanupRequests }
+          requestBody: { requests: cleanupRequests },
+          _skipFormulaRecompute: true,
         })
       ).catch(groupErr => console.warn("⚠️ Delete dimension group / unhide warning (non-fatal):", groupErr.message));
     }
@@ -7075,13 +7118,16 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
           ? ins.m.overflowRows[ins.m.overflowRows.length - 1].rowNum
           : ins.m.rowNum;
         const delta = ins.extraRowsToInsert;
+        const justInserted = new Set();
         for (let k = 0; k < delta; k++) {
-          ins.m.overflowRows.push({ rowNum: insertAfter + 1 + k, row: [], newlyInserted: true });
+          const rec = { rowNum: insertAfter + 1 + k, row: [], newlyInserted: true };
+          ins.m.overflowRows.push(rec);
+          justInserted.add(rec);
         }
         for (const other of monthPlan) {
           if (other.m.rowNum > insertAfter) other.m.rowNum += delta;
           for (const ov of other.m.overflowRows) {
-            if (!ov.newlyInserted && ov.rowNum > insertAfter) ov.rowNum += delta;
+            if (!justInserted.has(ov) && ov.rowNum > insertAfter) ov.rowNum += delta;
           }
         }
         for (const tm of rowsToTrim) {

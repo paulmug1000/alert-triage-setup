@@ -10,6 +10,7 @@ import {
   preloadClientRelationalInputsBundle,
   reconstructRelationalTabFromBundle,
   sliceRelationalTabValues,
+  getClientRelationalInputsLookup,
 } from "../../../services/relationalInputsService.js";
 
 const BUDGET_CACHE_TTL_SECS = 60; // 60s L1 fresh window
@@ -89,7 +90,7 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
   }
 
   if (!usedRelReads) {
-    const [formattedBatchResp, mathResp] = await Promise.all([
+    const [formattedBatchResp, mathResp, fetchedLookup] = await Promise.all([
       withRetry(() =>
         sheets.spreadsheets.values.batchGet({
           spreadsheetId: clientSheetId,
@@ -104,7 +105,14 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
           valueRenderOption: "UNFORMATTED_VALUE",
         })
       ),
+      sbCtx?.inputsMode === "relational" && sbCtx?.clientId && budgetUuidByRow.size === 0
+        ? getClientRelationalInputsLookup(sbCtx, { includeEmployees: false, includeOutgoing: false, includeBudget: true }).catch(() => null)
+        : Promise.resolve(null),
     ]);
+
+    for (const [rNum, b] of fetchedLookup?.budgetByRow?.entries() || []) {
+      if (b?.id) budgetUuidByRow.set(Number(rNum), b.id);
+    }
 
     budgetDisp = formattedBatchResp.data?.valueRanges?.[0]?.values || [];
     actualsDisp = formattedBatchResp.data?.valueRanges?.[1]?.values || [];

@@ -1308,7 +1308,17 @@ export function reconcileSpreadsheetBridgeRows_(opts) {
   const bridgeUuidIdx = bridgeHeaders.findIndex((h) => String(h).trim() === "System ID (Do Not Edit)");
   const bridgeHasAllKeys = bridgeUuidIdx !== -1 && brKeyIdx.client !== -1 && brKeyIdx.job !== -1;
 
-  if (bridgeData.length <= 1 || !bridgeHasAllKeys) {
+  if (bridgeData.length > 1 && !bridgeHasAllKeys) {
+    return {
+      bridgeRows: bridgeData.slice(1),
+      updatedCount: 0,
+      newCount: 0,
+      fullReset: false,
+      aborted: true,
+      error: "Bridge headers ('System ID (Do Not Edit)' / Client / Job) missing on non-empty CRM bridge sheet; aborting UUID reset.",
+    };
+  }
+  if (bridgeData.length <= 1) {
     let newCount = 0;
     incomingRows.forEach((r) => {
       if (!preserveExistingRowUuid || !r[uuidColIdx] || String(r[uuidColIdx]).trim() === "") {
@@ -2033,39 +2043,102 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
       };
   }
 
-  // Load existing DataFromCRM virtual grid & CRMList
+  // Load existing DataFromCRM virtual grid & CRMList (fail closed on load errors)
   let existingGrid = Array.isArray(existingGridOverride) ? existingGridOverride : null;
   let crmListGrid = [];
+  let loadErr = null;
   if (!existingGrid || ctx?.connectorPullMode === "native") {
-    const bundle = await preloadClientRelationalMasterBundle(ctx, {
-      source: "db",
-      tables: ["crmDeals"],
-    }).catch(() => null);
-    if (bundle) {
-      const reconCrmList = await reconstructRelationalMasterTabFromBundle(bundle, "CRMList", ctx).catch(() => null);
-      if (Array.isArray(reconCrmList)) {
-        crmListGrid = reconCrmList;
+    try {
+      const bundle = await preloadClientRelationalMasterBundle(ctx, {
+        source: "db",
+        tables: ["crmDeals"],
+      });
+      if (bundle) {
+        const reconCrmList = await reconstructRelationalMasterTabFromBundle(bundle, "CRMList", ctx).catch(() => null);
+        if (Array.isArray(reconCrmList)) {
+          crmListGrid = reconCrmList;
+        }
+        if (!existingGrid) {
+          const hdrs =
+            Array.isArray(bundle.config?.crm_raw_headers) &&
+              bundle.config.crm_raw_headers.length > 0
+              ? bundle.config.crm_raw_headers
+              : connectorOut.headers;
+          existingGrid = projectCrmDealsToDataFromCrmGrid({
+            headers: hdrs,
+            records: bundle.crmDeals || [],
+          });
+        }
       }
-      if (!existingGrid) {
-        const hdrs =
-          Array.isArray(bundle.config?.crm_raw_headers) &&
-            bundle.config.crm_raw_headers.length > 0
-            ? bundle.config.crm_raw_headers
-            : connectorOut.headers;
-        existingGrid = projectCrmDealsToDataFromCrmGrid({
-          headers: hdrs,
-          records: bundle.crmDeals || [],
-        });
+    } catch (err) {
+      loadErr = err?.message || String(err);
+    }
+  }
+  if (!existingGrid || existingGrid.length === 0) {
+    try {
+      const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "DataFromCRM", null);
+      if (Array.isArray(rec?.values_grid) && rec.values_grid.length > 0) {
+        existingGrid = rec.values_grid;
+      }
+    } catch (err) {
+      if (!loadErr) loadErr = err?.message || String(err);
+    }
+  }
+  if ((!existingGrid || existingGrid.length === 0) && loadErr) {
+    const errMsg = `Failed loading existing CRM baseline (${loadErr}); failing closed to preserve swing guard.`;
+    import("./systemHealthWatchdog.js")
+      .then(({ recordCircuitBreakerTripTelemetry }) =>
+        recordCircuitBreakerTripTelemetry({
+          clientName: ctx?.clientName || "",
+          subsystem: "crm_pull",
+          tabName: "DataFromCRM",
+          reason: errMsg,
+        })
+      )
+      .catch(() => {});
+    return {
+      success: false,
+      blocked: true,
+      syncBlocked: true,
+      tool,
+      dataChanged: false,
+      lastError: errMsg,
+    };
+  }
+  if (!existingGrid) existingGrid = [];
+
+  // Evaluate ±25% swing guard & field-collapse guard BEFORE persisting any changes
+  const existingCount = countExistingCrmDataRows_(existingGrid);
+  if (existingCount >= 4 && Array.isArray(connectorOut.rows) && connectorOut.rows.length > 0) {
+    const cIdx = connectorOut.headers.findIndex((h) => /client|company|org|account/i.test(String(h || "")));
+    const jIdx = connectorOut.headers.findIndex((h) => /deal|job|title|name|opp/i.test(String(h || "")));
+    if (cIdx !== -1 && jIdx !== -1) {
+      const blankKeyRows = connectorOut.rows.filter(
+        (r) => String(r?.[cIdx] ?? "").trim() === "" && String(r?.[jIdx] ?? "").trim() === ""
+      ).length;
+      if (blankKeyRows / connectorOut.rows.length >= 0.8) {
+        const errMsg = `CRM field-collapse circuit breaker tripped: ${blankKeyRows}/${connectorOut.rows.length} rows had blank client and job names.`;
+        import("./systemHealthWatchdog.js")
+          .then(({ recordCircuitBreakerTripTelemetry }) =>
+            recordCircuitBreakerTripTelemetry({
+              clientName: ctx?.clientName || "",
+              subsystem: "crm_pull",
+              tabName: "DataFromCRM",
+              reason: errMsg,
+            })
+          )
+          .catch(() => {});
+        return {
+          success: false,
+          blocked: true,
+          syncBlocked: true,
+          tool,
+          dataChanged: false,
+          lastError: errMsg,
+        };
       }
     }
   }
-  if (!existingGrid) {
-    const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "DataFromCRM", null).catch(() => null);
-    existingGrid = Array.isArray(rec?.values_grid) ? rec.values_grid : [];
-  }
-
-  // Evaluate ±25% swing guard BEFORE persisting any changes (`6_Routing_Logic.gs:135-208`)
-  const existingCount = countExistingCrmDataRows_(existingGrid);
   const guardResult = guardNativeCrmRowCountSwing({
     existingCount,
     incomingCount: connectorOut.incomingCount,

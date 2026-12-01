@@ -2400,6 +2400,7 @@ export async function moveAccountingItemToJob({
       if (!cellMap.has(ck)) cellMap.set(ck, m);
     }
 
+    // 1. Prepare Outgoings removal payloads in memory WITHOUT committing them yet
     const outgoingsGid = await getSheetGid(sheets, cleanClientSheetId, "Outgoings");
     const outgoingsValueWrites = [];
     const outgNotesData = [];
@@ -2454,87 +2455,7 @@ export async function moveAccountingItemToJob({
       }
     }
 
-    // Update Outgoings cell values FIRST (deferred downstream cascade; Row 111 evaluates in immediate pass)
-    await withRetry(() =>
-      sheets.spreadsheets.values.batchUpdate({
-        spreadsheetId: cleanClientSheetId,
-        _deferBackgroundRecompute: true,
-        requestBody: {
-          valueInputOption: "USER_ENTERED",
-          data: outgoingsValueWrites,
-        },
-      })
-    );
-
-    const uniqueColLetters = [...new Set(Array.from(cellMap.values()).map((c) => c.colLetter))];
-    try {
-      const cosRanges = [];
-      for (const cl of uniqueColLetters) {
-        cosRanges.push(`Outgoings!${cl}1`, `Outgoings!${cl}111`);
-      }
-      cosRanges.push("Outgoings!C111:D111");
-      const cosResp = await withRetry(() =>
-        sheets.spreadsheets.get({
-          spreadsheetId: cleanClientSheetId,
-          ranges: cosRanges,
-          includeGridData: true,
-          fields: "sheets.data.rowData.values(effectiveValue,formattedValue,note)",
-        })
-      );
-      const dataArr = cosResp.data?.sheets?.[0]?.data || [];
-      const timingsRow = dataArr[dataArr.length - 1]?.rowData?.[0]?.values || [];
-      const cosInvTiming = timingsRow[0]?.formattedValue || "Curr";
-      const cosPayTiming = timingsRow[1]?.formattedValue || "Curr";
-
-      for (let idx = 0; idx < uniqueColLetters.length; idx++) {
-        const cl = uniqueColLetters[idx];
-        const hCellStr = dataArr[idx * 2]?.rowData?.[0]?.values?.[0]?.formattedValue || "";
-        const cosCell = dataArr[idx * 2 + 1]?.rowData?.[0]?.values?.[0] || null;
-        const newCosNote = buildUpdatedCosNote_(
-          cosCell,
-          hCellStr,
-          cosInvTiming,
-          cosPayTiming,
-          cl
-        );
-        if (newCosNote !== null) {
-          const colIdx = outgoingsMatches.find((m) => m.colLetter === cl)?.colIdx;
-          if (colIdx !== undefined && outgoingsGid !== null && outgoingsGid !== undefined) {
-            noteRequests.push({
-              updateCells: {
-                range: {
-                  sheetId: outgoingsGid,
-                  startRowIndex: 110,
-                  endRowIndex: 111,
-                  startColumnIndex: colIdx,
-                  endColumnIndex: colIdx + 1,
-                },
-                rows: [{ values: [{ note: newCosNote }] }],
-                fields: "note",
-              },
-            });
-          }
-          outgNotesData.push({
-            range: `OutgNotes!${cl}111`,
-            values: [[sanitizeOutgNotesVal_(newCosNote)]],
-          });
-        }
-      }
-    } catch (cosErr) {
-      console.warn("[moveAccountingItemToJob] Could not read Row 111 CoS cells:", cosErr.message);
-    }
-
-    if (noteRequests.length > 0) {
-      await withRetry(() =>
-        sheets.spreadsheets.batchUpdate({
-          spreadsheetId: cleanClientSheetId,
-          _skipFormulaRecompute: true,
-          requestBody: { requests: noteRequests },
-        })
-      );
-    }
-
-    // Place direct cost onto target Confirmed job
+    // 2. Allocate & write destination Confirmed slot FIRST so Outgoings is never wiped if Confirmed allocation/write fails
     const firstMatch = outgoingsMatches[0];
     const expPayload = authItem || {
       appId: firstMatch.block.appId,
@@ -2591,17 +2512,135 @@ export async function moveAccountingItemToJob({
     const tenantClient =
       resolvedClientName ||
       (await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId));
-    await withRetry(() =>
-      sheets.spreadsheets.values.batchUpdate({
-        spreadsheetId: cleanClientSheetId,
-        _skipFormulaRecompute: Boolean(tenantClient),
-        _deferBackgroundRecompute: true,
-        requestBody: {
-          valueInputOption: "USER_ENTERED",
-          data: mergedConfWrites,
-        },
-      })
-    );
+
+    let confirmedWriteCommitted = false;
+    let didFlushImmediate = false;
+    try {
+      await withRetry(() =>
+        sheets.spreadsheets.values.batchUpdate({
+          spreadsheetId: cleanClientSheetId,
+          _skipFormulaRecompute: Boolean(tenantClient),
+          _deferBackgroundRecompute: true,
+          requestBody: {
+            valueInputOption: "USER_ENTERED",
+            data: mergedConfWrites,
+          },
+        })
+      );
+      confirmedWriteCommitted = true;
+
+      // 3. Commit Outgoings removal & notes ONLY after Confirmed slot allocation & write succeeded
+      await withRetry(() =>
+        sheets.spreadsheets.values.batchUpdate({
+          spreadsheetId: cleanClientSheetId,
+          _deferBackgroundRecompute: true,
+          requestBody: {
+            valueInputOption: "USER_ENTERED",
+            data: outgoingsValueWrites,
+          },
+        })
+      );
+
+      const uniqueColLetters = [...new Set(Array.from(cellMap.values()).map((c) => c.colLetter))];
+      try {
+        const cosRanges = [];
+        for (const cl of uniqueColLetters) {
+          cosRanges.push(`Outgoings!${cl}1`, `Outgoings!${cl}111`);
+        }
+        cosRanges.push("Outgoings!C111:D111");
+        const cosResp = await withRetry(() =>
+          sheets.spreadsheets.get({
+            spreadsheetId: cleanClientSheetId,
+            ranges: cosRanges,
+            includeGridData: true,
+            fields: "sheets.data.rowData.values(effectiveValue,formattedValue,note)",
+          })
+        );
+        const dataArr = cosResp.data?.sheets?.[0]?.data || [];
+        const timingsRow = dataArr[dataArr.length - 1]?.rowData?.[0]?.values || [];
+        const cosInvTiming = timingsRow[0]?.formattedValue || "Curr";
+        const cosPayTiming = timingsRow[1]?.formattedValue || "Curr";
+
+        for (let idx = 0; idx < uniqueColLetters.length; idx++) {
+          const cl = uniqueColLetters[idx];
+          const hCellStr = dataArr[idx * 2]?.rowData?.[0]?.values?.[0]?.formattedValue || "";
+          const cosCell = dataArr[idx * 2 + 1]?.rowData?.[0]?.values?.[0] || null;
+          const newCosNote = buildUpdatedCosNote_(
+            cosCell,
+            hCellStr,
+            cosInvTiming,
+            cosPayTiming,
+            cl
+          );
+          if (newCosNote !== null) {
+            const colIdx = outgoingsMatches.find((m) => m.colLetter === cl)?.colIdx;
+            if (colIdx !== undefined && outgoingsGid !== null && outgoingsGid !== undefined) {
+              noteRequests.push({
+                updateCells: {
+                  range: {
+                    sheetId: outgoingsGid,
+                    startRowIndex: 110,
+                    endRowIndex: 111,
+                    startColumnIndex: colIdx,
+                    endColumnIndex: colIdx + 1,
+                  },
+                  rows: [{ values: [{ note: newCosNote }] }],
+                  fields: "note",
+                },
+              });
+            }
+            outgNotesData.push({
+              range: `OutgNotes!${cl}111`,
+              values: [[sanitizeOutgNotesVal_(newCosNote)]],
+            });
+          }
+        }
+      } catch (cosErr) {
+        console.warn("[moveAccountingItemToJob] Could not read Row 111 CoS cells:", cosErr.message);
+      }
+
+      if (noteRequests.length > 0) {
+        await withRetry(() =>
+          sheets.spreadsheets.batchUpdate({
+            spreadsheetId: cleanClientSheetId,
+            _skipFormulaRecompute: true,
+            requestBody: { requests: noteRequests },
+          })
+        );
+      }
+
+      const targetMasterId = await resolveMasterIdForOutgoings_(
+        sheets,
+        cleanClientSheetId,
+        tenantClient,
+        cleanMasterSheetId
+      );
+      await syncOutgNotesAndTriggerRefresh_(sheets, {
+        sheetIdClean: cleanClientSheetId,
+        targetMasterId,
+        tenantClient,
+        outgNotesData,
+      });
+
+      if (normRes.relocations?.length > 0) {
+        await applySlotNoteAndFormattingRelocations_(
+          sheets,
+          cleanClientSheetId,
+          "Confirmed",
+          targetGroup,
+          "expense",
+          normRes.relocations
+        );
+      }
+      if (tenantClient) {
+        await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, tenantClient).catch(() => { });
+        didFlushImmediate = true;
+      }
+    } finally {
+      if (confirmedWriteCommitted && !didFlushImmediate && tenantClient) {
+        await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, tenantClient).catch(() => { });
+      }
+    }
 
     const updatedArrays = buildUpdatedJobArraysFromRows_(
       targetGroup.allRows,
@@ -2609,33 +2648,6 @@ export async function moveAccountingItemToJob({
       matchedTargetJob.isRetainer,
       isSysAdmin
     );
-
-    const targetMasterId = await resolveMasterIdForOutgoings_(
-      sheets,
-      cleanClientSheetId,
-      tenantClient,
-      cleanMasterSheetId
-    );
-    await syncOutgNotesAndTriggerRefresh_(sheets, {
-      sheetIdClean: cleanClientSheetId,
-      targetMasterId,
-      tenantClient,
-      outgNotesData,
-    });
-
-    if (normRes.relocations?.length > 0) {
-      await applySlotNoteAndFormattingRelocations_(
-        sheets,
-        cleanClientSheetId,
-        "Confirmed",
-        targetGroup,
-        "expense",
-        normRes.relocations
-      );
-    }
-    if (tenantClient) {
-      await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, tenantClient).catch(() => { });
-    }
     await invalidatePortalAndPmaCaches_(cleanClientSheetId, cleanMasterSheetId, [
       "outgoings",
       "jobs",

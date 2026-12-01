@@ -22,7 +22,6 @@ const KNOWN_PROACTIVE_TYPES = new Set([
   "infinite_loop",
   "deleted_invoice",
   "deleted_expense",
-  "job_structure_error",
   "part_paid_balance",
   "salary_forecast_in_actual_month",
   "external_sheet_sync_error",
@@ -67,9 +66,7 @@ export default function NonAdminAlertListView({
   onViewJob,
   onViewInvoiceDetails,
   onDeleteInvoice,
-  onDeleteExpense,
-  onTidyJobLayout,
-  tidyingAlertKey
+  onDeleteExpense
 }) {
   const [selectedClassifications, setSelectedClassifications] = React.useState({});
   const [applyingClassification, setApplyingClassification] = React.useState({});
@@ -1621,18 +1618,6 @@ export default function NonAdminAlertListView({
                           </div>
                         )}
 
-                        {alert.alertType === "job_structure_error" && (
-                          <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
-                            {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
-                            {(m.jobName || alert.jobName) && <div><strong>Job:</strong> {m.jobName || alert.jobName}{(m.projectCode || alert.projectCode) ? ` [${m.projectCode || alert.projectCode}]` : ""}</div>}
-                            {alert.detail && (
-                              <div style={{ marginTop: "4px", color: "#c62828" }}>
-                                {stripRowInfo(alert.detail)}
-                              </div>
-                            )}
-                          </div>
-                        )}
-
                         {alert.alertType === "part_paid_balance" && (() => {
                           const isExp = (m.itemType || alert.itemType) === "expense";
                           const clientName = m.endClientName || alert.endClientName || alert.clientName;
@@ -1953,17 +1938,6 @@ export default function NonAdminAlertListView({
                                       title="Delete this expense entry from Pulse"
                                     >
                                       Delete expense from Pulse
-                                    </button>
-                                  )}
-                                  {alert.alertType === "job_structure_error" && onTidyJobLayout && (m.canAutoTidy || alert.canAutoTidy || /slot\s+[123]|empty.*slot|after an automatic placeholder/i.test(alert.detail || "")) && (
-                                    <button
-                                      className="triage-btn"
-                                      disabled={tidyingAlertKey === (alert.alertKey || `row-${alert.rowIndex}`)}
-                                      onClick={() => onTidyJobLayout(alert, clientInfo, cName)}
-                                      style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#0f766e", borderColor: "#99f6e4", whiteSpace: "nowrap" }}
-                                      title="Reorganise invoice and expense entries on this job"
-                                    >
-                                      {tidyingAlertKey === (alert.alertKey || `row-${alert.rowIndex}`) ? "Tidying..." : "Tidy job layout"}
                                     </button>
                                   )}
                                   {(alert.alertType === "contractorsDashboardDiscr" || alert.alertType === "expenseDashboardDiscr") && clientInfo && (

@@ -1,6 +1,7 @@
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
 import {
   fetchExpensesData,
+  fetchBudgetExpensesData,
   saveExpenseMetadata,
   toggleExpenseDelivery,
   saveExpenseAmount,
@@ -65,6 +66,31 @@ export default async function handler(req, res) {
     clientName = bindAuth.clientName || clientName;
 
     try {
+      const mode = String(req.query.mode || "").trim().toLowerCase();
+      if (mode === "budget") {
+        const budgetData = await fetchBudgetExpensesData(
+          clientName || "Client",
+          clientSheetId,
+          bypassCache === "true" || bypassCache === true,
+          { minBypassAgeMs: sessionUser.isAdmin ? 0 : 15000 }
+        );
+        if (!sessionUser.isAdmin && budgetData) {
+          const cleanBudget = {
+            ...budgetData,
+            fyConfigs: Array.isArray(budgetData.fyConfigs)
+              ? budgetData.fyConfigs.map(({ totalCol, startCol, count, ...fyRest }) => ({
+                  ...fyRest,
+                  monthCols: Array.isArray(fyRest.monthCols)
+                    ? fyRest.monthCols.map(({ colIdx, colLetter, tabName, ...mRest }) => mRest)
+                    : fyRest.monthCols,
+                }))
+              : budgetData.fyConfigs,
+          };
+          return res.status(200).json(cleanBudget);
+        }
+        return res.status(200).json(budgetData);
+      }
+
       const data = await fetchExpensesData(
         clientName || "Client",
         clientSheetId,
@@ -189,8 +215,8 @@ export default async function handler(req, res) {
       if (action === "save_batch") {
         const updates = Array.isArray(req.body?.updates) ? req.body.updates : [];
         const cellNotes = Array.isArray(req.body?.cellNotes) ? req.body.cellNotes : [];
-        if (updates.length > 500 || cellNotes.length > 500) {
-          return res.status(400).json({ success: false, error: "Batch update size exceeds maximum limit (500)." });
+        if (updates.length > 1500 || cellNotes.length > 1500) {
+          return res.status(400).json({ success: false, error: "Batch update size exceeds maximum limit (1500)." });
         }
         const result = await saveExpenseBatch({
           clientName: clientName || "Client",

@@ -54,6 +54,7 @@ export default function OutgoingsEditVendorModal({
           masterSheetId: outgoingsClient?.masterSheetId,
           clientName: outgoingsClient?.clientName || outgoingsClient?.name || "",
           sheetRow: contractor.sheetRow,
+          ...(contractor?.outgoingItemUuid ? { outgoingItemUuid: contractor.outgoingItemUuid } : {}),
           vendorName: cleanName,
           vatFlag,
           invTiming,
@@ -71,6 +72,7 @@ export default function OutgoingsEditVendorModal({
 
       const updatedVendor = data.vendor || {
         sheetRow: contractor.sheetRow,
+        ...(contractor?.outgoingItemUuid ? { outgoingItemUuid: contractor.outgoingItemUuid } : {}),
         name: cleanName,
         vatFlag,
         invTiming,

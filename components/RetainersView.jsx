@@ -234,7 +234,7 @@ export default function RetainersView({
       {tidyResult && (
         <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget) setTidyResult(null); }}>
           <div style={styles.modalCard}>
-            <h3 style={styles.modalTitle}>{tidyResult.success ? "Tidy Up Complete" : "Error"}</h3>
+            <h3 style={styles.modalTitle}>{tidyResult.success ? "Tidy up complete" : "Error"}</h3>
             <p style={styles.modalSubtitle}>
               {tidyResult.success ? `Success! ${tidyResult.moves} moves executed.` : `Failed: ${tidyResult.error}`}
             </p>
@@ -412,17 +412,6 @@ export default function RetainersView({
             >
               {retainersJobsLoading ? <><Spinner size={12} color="#475569" /> Refreshing...</> : "↻ Refresh"}
             </button>
-            {isSysAdmin && (
-              <button
-                type="button"
-                className="triage-btn"
-                onClick={() => setShowTidyConfirm(true)}
-                disabled={isTidying}
-                style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 12px", color: "#1d4ed8", borderColor: "#93c5fd" }}
-              >
-                {isTidying ? <><Spinner size={12} color="#1d4ed8" />Tidying...</> : "Tidy up retainers"}
-              </button>
-            )}
             <button
               type="button"
               className="triage-btn"

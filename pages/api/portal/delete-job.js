@@ -19,6 +19,7 @@ import {
 } from "../../../utils/helpers.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import { resolveAuthoritativeJobAnchor } from "../../../services/relationalJobsService.js";
+import { deleteJobDirect } from "../../../services/relationalWorkspaceService.js";
 
 function normalizeNameKey(val) {
   return String(val ?? "").trim().toLowerCase();
@@ -82,6 +83,65 @@ export default async function handler(req, res) {
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
     if (!liveGate.allowed) return;
 
+    const expectedTabCanonical = requestedTab === "confirmed" ? "Confirmed" : "Pipeline";
+    if (!Boolean(isVariableRetainerSeries)) {
+      const directDel = await deleteJobDirect({
+        clientSheetId,
+        clientName: verifiedClientName,
+        targetTab: expectedTabCanonical,
+        jobUuid: jobUuid || null,
+        rowNum: !isNaN(parsedRow) && parsedRow >= 2 ? parsedRow : null,
+        checkCrmGuard: true,
+        expectedEndClientName: endClientName || "",
+        expectedJobName: jobName || "",
+      });
+      if (directDel?.handled) {
+        const delCacheKey = `deleted_job_rows:${clientSheetId}:${expectedTabCanonical.toLowerCase()}`;
+        const prevDel = memoryCache.get(delCacheKey) || [];
+        const newSigs = (directDel.rowsToClear || []).map(
+          (r) => `${Number(r)}:${normalizeNameKey(directDel.endClient)}:${normalizeNameKey(directDel.jobName)}`
+        );
+        memoryCache.set(delCacheKey, Array.from(new Set([...prevDel, ...newSigs])), 15);
+
+        await invalidatePmaClientCache(
+          clientSheetId,
+          directDel.masterSheetId || null,
+          ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+        ).catch(() => { });
+
+        if (expectedTabCanonical === "Confirmed" && (verifiedClientName || clientName)) {
+          const compPromise = import("../../../services/masterSyncEngine.js")
+            .then(({ recomputeClientComparisonsInSupabase }) =>
+              recomputeClientComparisonsInSupabase(sheets, verifiedClientName || clientName)
+            )
+            .catch(() => { });
+          try { waitUntil(compPromise); } catch (_) { }
+        }
+
+        logPulseActivity(sheets, {
+          clientName: verifiedClientName || clientName || directDel.endClient || "Client",
+          category: "JOB",
+          action: "JOB_DELETED",
+          summary: `Deleted job "${directDel.endClient ? `${directDel.endClient} - ` : ""}${directDel.jobName || "Job"}" from ${expectedTabCanonical} (${directDel.clearedRowsCount} row(s))`,
+          details: {
+            jobName: directDel.jobName,
+            endClientName: directDel.endClient,
+            tabName: expectedTabCanonical,
+            clearedRows: directDel.rowsToClear,
+            jobUuid: directDel.jobUuid,
+          },
+          user: sessionUser.name || sessionUser.email,
+        }).catch(() => { });
+
+        return res.status(200).json({
+          success: true,
+          deletedRowNumber: directDel.deletedRowNumber,
+          clearedRowsCount: directDel.clearedRowsCount,
+          unassignedInvoices: directDel.unassignedInvoices,
+        });
+      }
+    }
+
     const metaResp = await withRetry(() =>
       sheets.spreadsheets.get({
         spreadsheetId: clientSheetId,
@@ -97,23 +157,37 @@ export default async function handler(req, res) {
 
     const sheetName = targetSheetObj.properties.title;
     const sheetId = targetSheetObj.properties.sheetId;
-    const expectedTabCanonical = requestedTab === "confirmed" ? "Confirmed" : "Pipeline";
 
     // Branch A: Variable Retainer Series (clears all monthly series rows & children if no actuals exist)
     if (Boolean(isVariableRetainerSeries) && requestedTab === "confirmed") {
-      const resp = await withRetry(() =>
-        sheets.spreadsheets.values.get({
+      const [relationalAnchor, resp] = await Promise.all([
+        resolveAuthoritativeJobAnchor({
           spreadsheetId: clientSheetId,
-          range: `${sheetName}!A1:CR5000`,
-          valueRenderOption: "UNFORMATTED_VALUE",
-        })
-      );
+          clientName: verifiedClientName,
+          jobUuid,
+          expectedTabName: expectedTabCanonical,
+          fallbackRowNum: !isNaN(parsedRow) && parsedRow >= 2 ? parsedRow : null,
+        }),
+        withRetry(() =>
+          sheets.spreadsheets.values.get({
+            spreadsheetId: clientSheetId,
+            range: `${sheetName}!A1:CR5000`,
+            valueRenderOption: "UNFORMATTED_VALUE",
+          })
+        ),
+      ]);
       const allRows = resp.data?.values || [];
-      const anchorRowNum = !isNaN(parsedRow) && parsedRow >= 2 ? parsedRow : 2;
+      const resolvedAnchorNum = Number(relationalAnchor?.rowNum);
+      const anchorRowNum =
+        Number.isInteger(resolvedAnchorNum) && resolvedAnchorNum >= 2
+          ? resolvedAnchorNum
+          : !isNaN(parsedRow) && parsedRow >= 2
+            ? parsedRow
+            : 2;
       const anchorRow = allRows[anchorRowNum - 1] || [];
-      const anchorMeta = parseVariableRetainerTag(anchorRow[30]);
+      const anchorMeta = parseVariableRetainerTag(anchorRow[30] || relationalAnchor?.jobRecord?.uneven_split);
       const targetSeriesLower = normalizeNameKey(anchorMeta?.seriesName || seriesName || jobName);
-      const targetClientLower = normalizeNameKey(anchorRow[0] || endClientName);
+      const targetClientLower = normalizeNameKey(anchorRow[0] || relationalAnchor?.jobRecord?.customer_name || endClientName);
 
       if (!targetSeriesLower) {
         return res.status(400).json({ success: false, error: "Could not identify variable retainer series to delete." });

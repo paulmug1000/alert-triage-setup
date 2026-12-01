@@ -618,6 +618,7 @@ export default async function handler(req, res) {
         {
           spreadsheetId: clientSheetId,
           requestBody: { requests: preWriteStructReqs },
+          _skipFormulaRecompute: true,
         },
         { timeout: 10000, retry: false }
       );

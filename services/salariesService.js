@@ -1110,18 +1110,46 @@ export async function applySalaryForecastResolution_({
     if (!parsed) throw new Error("Invalid start date provided.");
     const formattedDate = toSheetDateFormat(parsed);
 
-    const rowResp = await withRetry(() =>
-      effectiveSheets.spreadsheets.values.get({
-        spreadsheetId: targetSheetId,
-        range: `Salaries!A${rowNum}:I${rowNum}`,
-        valueRenderOption: "FORMULA",
-      })
-    );
-    const existing = rowResp.data?.values?.[0] || [];
+    let existing = null;
+    let resolvedEmployeeUuid = null;
+    const sbCtx = await resolveSupabaseSheetContext({
+      spreadsheetId: targetSheetId,
+      clientName: clientName || "",
+    }).catch(() => null);
+    if (sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational") {
+      const relBundle = await preloadClientRelationalInputsBundle(sbCtx, { includeSalaries: true }).catch(() => null);
+      const matchedEmp = (relBundle?.employees || []).find((e) => Number(e.sheet_row_num) === rowNum);
+      if (matchedEmp) {
+        resolvedEmployeeUuid = matchedEmp.id;
+        const rs = matchedEmp.raw_scalars && typeof matchedEmp.raw_scalars === "object" ? matchedEmp.raw_scalars : {};
+        existing = [
+          rs["0"] ?? matchedEmp.employee_name ?? "",
+          rs["1"] ?? matchedEmp.role_title ?? "",
+          rs["2"] ?? matchedEmp.fte_salary ?? "",
+          rs["3"] ?? matchedEmp.fte ?? "",
+          rs["4"] ?? matchedEmp.start_date ?? "",
+          rs["5"] ?? matchedEmp.end_date ?? "",
+          rs["6"] ?? matchedEmp.delivery_pct ?? "",
+          rs["7"] ?? matchedEmp.student_loan_plan ?? "",
+          rs["8"] ?? matchedEmp.pension_pct ?? "",
+        ];
+      }
+    }
+    if (!existing) {
+      const rowResp = await withRetry(() =>
+        effectiveSheets.spreadsheets.values.get({
+          spreadsheetId: targetSheetId,
+          range: `Salaries!A${rowNum}:I${rowNum}`,
+          valueRenderOption: "FORMULA",
+        })
+      );
+      existing = rowResp.data?.values?.[0] || [];
+    }
     await saveEmployeeData({
       masterSheetId: masterSheetId || clientSheetId,
       clientSheetId,
       clientName: clientName || "Client",
+      employeeUuid: resolvedEmployeeUuid || undefined,
       sheetRow: rowNum,
       employeeData: {
         name: existing[0] || "",

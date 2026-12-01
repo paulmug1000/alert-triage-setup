@@ -149,6 +149,8 @@ import {
   backfillPhase8Foundation,
   verifyPhase8aFoundationParity,
   verifyPhase8bUuidReadiness,
+  verifyPhase8cBridgeAndProactiveParity,
+  verifyPhase8eInputsSemanticParity,
   setClientPhase8Mode,
 } from "../../../services/phase8BridgeLayoutService.js";
 
@@ -1253,6 +1255,26 @@ export default async function handler(req, res) {
 
     if (action === "verify_phase8b_parity") {
       const parityReport = await verifyPhase8bUuidReadiness({
+        clientName: req.body?.allClients ? null : cleanClient,
+        onlyActive: Boolean(req.body?.onlyActive),
+      });
+      return res.status(200).json({ success: true, parityReport });
+    }
+
+    if (action === "verify_phase8c_parity") {
+      const parityReport = await verifyPhase8cBridgeAndProactiveParity({
+        clientName: req.body?.allClients ? null : cleanClient,
+        onlyActive: Boolean(req.body?.onlyActive),
+      });
+      return res.status(200).json({
+        success: true,
+        parityReport,
+        mockReplayReport: parityReport?.mockReplayReport || null,
+      });
+    }
+
+    if (action === "verify_phase8e_parity") {
+      const parityReport = await verifyPhase8eInputsSemanticParity({
         clientName: req.body?.allClients ? null : cleanClient,
         onlyActive: Boolean(req.body?.onlyActive),
       });

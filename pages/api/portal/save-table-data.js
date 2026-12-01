@@ -7,7 +7,9 @@ import { memoryCache, invalidatePmaClientCache, del2TierCache } from "../../../s
 import { logPulseActivity } from "../../../services/pulseLogger.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
+import { unwrapSheetId } from "../../../services/sheetTokenService.js";
 import { fetchExpensesData } from "../../../services/expensesService.js";
+import { saveTableDataDirect } from "../../../services/relationalWorkspaceService.js";
 
 function colIdxToLetter_(idx) {
   let c = Number(idx) + 1;
@@ -72,15 +74,19 @@ export default async function handler(req, res) {
     });
   }
 
+  let sheets = null;
+  let verifiedClientName = "";
+  const cleanClientSheetId = unwrapSheetId(clientSheetId) || clientSheetId;
+
   try {
-    const sheets = await getSheetsClient();
+    sheets = await getSheetsClient();
 
     // Universal Fail-Closed Authorization Guard: binds sheetId to tenant identity
     const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
     if (!auth.authorized) {
       return res.status(auth.status || 403).json({ success: false, error: auth.error });
     }
-    const verifiedClientName = auth.clientName;
+    verifiedClientName = auth.clientName;
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
     if (!liveGate.allowed) return;
 
@@ -94,7 +100,7 @@ export default async function handler(req, res) {
 
     const reconciledColLetters = new Set();
     if (canonicalSheetName === "Outgoings" && !sessionUser.isAdmin) {
-      const currentExpenses = await fetchExpensesData(verifiedClientName, clientSheetId, false);
+      const currentExpenses = await fetchExpensesData(verifiedClientName, cleanClientSheetId, false);
       (currentExpenses?.fyConfigs || []).forEach((fy) => {
         (fy.monthCols || []).forEach((m) => {
           if (m.isReconciled && m.colLetter) {
@@ -111,6 +117,7 @@ export default async function handler(req, res) {
 
     // Prepare batch update data with formula injection neutralization and strict cell range validation
     const data = [];
+    const directCellWrites = [];
     for (const u of updates) {
       const rawCoord = String(u.range || "").trim();
       const coordPart = rawCoord.includes("!") ? rawCoord.split("!").pop().trim() : rawCoord;
@@ -184,49 +191,75 @@ export default async function handler(req, res) {
           }
         }
       } else if (canonicalSheetName === "NBtoFind") {
-        const ALLOWED_NB_ROWS = new Set([3, 12, 20, 21, 25]);
+        const ALLOWED_NB_MONTHLY_ROWS = new Set([3, 5, 10, 25]);
+        const ALLOWED_NB_SETTING_ROWS = new Set([9, 12, 21]);
+        const isThreeYearMonthCol = (cIdx) =>
+          (cIdx >= 6 && cIdx <= 17) ||
+          (cIdx >= 21 && cIdx <= 32) ||
+          (cIdx >= 36 && cIdx <= 47);
         for (let r = minRow; r <= maxRow; r++) {
-          if (!ALLOWED_NB_ROWS.has(r)) {
+          const isMonthlyRow = ALLOWED_NB_MONTHLY_ROWS.has(r);
+          const isSettingRow = ALLOWED_NB_SETTING_ROWS.has(r);
+          if (!isMonthlyRow && !isSettingRow) {
             return res.status(403).json({ success: false, error: "This entry is not within an editable NB to find range." });
           }
-        }
-        for (let cIdx = minColIdx; cIdx <= maxColIdx; cIdx++) {
-          if (cIdx < 0 || cIdx > 49) {
-            return res.status(403).json({ success: false, error: "Field is outside the editable NB to find range." });
+          for (let cIdx = minColIdx; cIdx <= maxColIdx; cIdx++) {
+            const validMonthly = isMonthlyRow && isThreeYearMonthCol(cIdx);
+            const validSetting = isSettingRow && cIdx === 0;
+            if (!validMonthly && !validSetting) {
+              return res.status(403).json({ success: false, error: "Field is outside the editable NB to find range." });
+            }
           }
         }
       }
       const boundedStartCol = colIdxToLetter_(minColIdx);
       const boundedEndCol = colIdxToLetter_(maxColIdx);
       const fullRange = `${canonicalSheetName}!${boundedStartCol}${minRow}:${boundedEndCol}${maxRow}`;
+      const sanitizedRows = normalizedRows.map((row) => row.map(sanitizeCell));
       data.push({
         range: fullRange,
-        values: normalizedRows.map((row) => row.map(sanitizeCell)),
+        values: sanitizedRows,
+      });
+      directCellWrites.push({
+        tabName: canonicalSheetName,
+        minRow,
+        maxRow,
+        minColIdx,
+        maxColIdx,
+        values: sanitizedRows,
       });
     }
 
-    await withRetry(() =>
-      sheets.spreadsheets.values.batchUpdate({
-        spreadsheetId: clientSheetId,
-        _deferBackgroundRecompute: true,
-        requestBody: {
-          valueInputOption: "USER_ENTERED",
-          data,
-        },
-      })
-    );
+    const directRes = await saveTableDataDirect({
+      clientSheetId: cleanClientSheetId,
+      clientName: verifiedClientName,
+      cellWrites: directCellWrites,
+    });
 
-    // Flush immediate recomputes BEFORE invalidating caches so subsequent reads see recalculated data
-    await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, verifiedClientName || clientName || "").catch(() => { });
+    if (!directRes?.handled) {
+      await withRetry(() =>
+        sheets.spreadsheets.values.batchUpdate({
+          spreadsheetId: clientSheetId,
+          _deferBackgroundRecompute: true,
+          requestBody: {
+            valueInputOption: "USER_ENTERED",
+            data,
+          },
+        })
+      );
+
+      // Flush immediate recomputes BEFORE invalidating caches so subsequent reads see recalculated data
+      await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, verifiedClientName);
+    }
 
     // Invalidate caches for this client across both Portal and PMA
     try {
       const sbCtx = await import("../../../services/masterEngineService.js")
         .then(({ resolveSupabaseSheetContext }) =>
-          resolveSupabaseSheetContext({ clientName: verifiedClientName || clientName || "", spreadsheetId: clientSheetId })
+          resolveSupabaseSheetContext({ clientName: verifiedClientName, spreadsheetId: cleanClientSheetId })
         )
         .catch(() => null);
-      await invalidatePmaClientCache(clientSheetId, sbCtx?.masterSheetId || null, [
+      await invalidatePmaClientCache(cleanClientSheetId, sbCtx?.masterSheetId || null, [
         "outgoings",
         "expenses",
         "salaries",
@@ -285,6 +318,8 @@ export default async function handler(req, res) {
       error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to save data")
     });
   } finally {
-    await flushImmediateAndScheduleBackgroundClientRecomputes().catch(() => { });
+    if (verifiedClientName) {
+      await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, verifiedClientName).catch(() => { });
+    }
   }
 }

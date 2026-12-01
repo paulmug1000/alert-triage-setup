@@ -96,6 +96,7 @@ function extractSheetIdFromCacheKey_(key) {
     const parts = s.split(":");
     return parts[3] || null;
   }
+  if (s.startsWith("pma_expenses_budget_")) return s.slice("pma_expenses_budget_".length);
   if (s.startsWith("pma_expenses_")) return s.slice("pma_expenses_".length);
   if (s.startsWith("pma_nbtofind_")) return s.slice("pma_nbtofind_".length);
   if (s.startsWith("pma_vat_")) return s.slice("pma_vat_".length);
@@ -130,6 +131,7 @@ export async function trackRedisKeyForClient(cacheKey) {
  */
 export async function invalidateAllClientsRedisKeys(extraAcIds = []) {
   try {
+    if (!redisClient?.isOpen) await ensureRedisConnected(500).catch(() => {});
     if (!redisClient?.isOpen) return;
     const defaultAc = process.env.AUTOMATION_COMMANDER_SHEET_ID || "12B2zv_2GVqFvjCECIPTF-CMzSwTAD3dZU-R5INy0X9M";
     const acIds = new Set([defaultAc, process.env.AUTOMATION_COMMANDER_SHEET_ID, ...extraAcIds].filter(Boolean));
@@ -200,6 +202,7 @@ export async function del2TierCache(keyOrPattern) {
   if (!keyOrPattern) return;
   memoryCache.del(keyOrPattern);
   try {
+    if (!redisClient?.isOpen) await ensureRedisConnected(500).catch(() => {});
     if (redisClient?.isOpen) {
       if (keyOrPattern.includes("*")) {
         const keys = await scanRedisKeys(keyOrPattern);
@@ -464,6 +467,7 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
         `pulse:portal:performance:${cleanClientId}*`,
         `pulse:portal:budget:${cleanClientId}*`,
         `pulse:view_data:${cleanClientId}:*`,
+        `pma_expenses_budget_${cleanClientId}*`,
         `pma_expenses_${cleanClientId}*`,
         `pma_nbtofind_${cleanClientId}*`,
         `pma_vat_${cleanClientId}*`,
@@ -475,6 +479,7 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
       exactKeys.add(`pulse:pma:jobs:${cleanClientId}:All`);
       exactKeys.add(`pulse:pma:jobs:${cleanClientId}:Confirmed`);
       exactKeys.add(`pulse:pma:jobs:${cleanClientId}:Pipeline`);
+      exactKeys.add(`pma_expenses_budget_${cleanClientId}`);
       exactKeys.add(`pma_expenses_${cleanClientId}`);
       exactKeys.add(`pma_nbtofind_${cleanClientId}`);
       exactKeys.add(`pma_vat_${cleanClientId}`);
@@ -508,11 +513,13 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
         `pulse:view_data:${cleanClientId}:*`,
         `pulse:portal:*:${cleanClientId}*`,
         `pulse:portal:budget:${cleanClientId}*`,
+        `pma_expenses_budget_${cleanClientId}*`,
         `pma_expenses_${cleanClientId}*`,
         `pma_nbtofind_${cleanClientId}*`,
         `pma_vat_${cleanClientId}*`,
         `salaries_data:${cleanClientId}*`
       );
+      exactKeys.add(`pma_expenses_budget_${cleanClientId}`);
       exactKeys.add(`pma_expenses_${cleanClientId}`);
       exactKeys.add(`pma_nbtofind_${cleanClientId}`);
       exactKeys.add(`pma_vat_${cleanClientId}`);
@@ -556,6 +563,7 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
     memoryCache.del(k);
   }
 
+  if (!redisClient?.isOpen) await ensureRedisConnected(500).catch(() => {});
   if (redisClient?.isOpen && (exactKeys.size > 0 || cleanClientId || cleanMasterId)) {
     try {
       const idxKeys = [];

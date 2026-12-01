@@ -35,7 +35,7 @@ import {
   CORE_CLIENT_TABS,
 } from "./masterEngineService.js";
 import { isCashCellEditable } from "./cashEditService.js";
-import { redisClient } from "./redisClient.js";
+import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { verifyRelationalJobsParity } from "./relationalJobsService.js";
 import { verifyRelationalInputsParity } from "./relationalInputsService.js";
@@ -216,21 +216,30 @@ async function loadExternallyLinkedCellsByTab_(supabase, clientId) {
   const empty = { Confirmed: new Set(), Pipeline: new Set() };
   if (!supabase || !clientId) return empty;
   try {
-    const { data, error } = await supabase
-      .from("pulse_jobs")
-      .select("tab_type, sheet_row_num, extra_fields")
-      .eq("client_id", clientId)
-      .not("extra_fields", "is", null);
-    if (error || !Array.isArray(data)) return empty;
-    for (const row of data) {
-      const links = row?.extra_fields?._externalLinks;
-      if (!links || typeof links !== "object") continue;
-      const r1 = Number(row.sheet_row_num);
-      if (!Number.isInteger(r1) || r1 < 2) continue;
-      const tab = String(row.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
-      const r0 = r1 - 1;
-      if (links.revenue?.spreadsheetId) empty[tab].add(`${r0}:32`);
-      if (links.directCosts?.spreadsheetId) empty[tab].add(`${r0}:33`);
+    const PAGE_SIZE = 1000;
+    for (let from = 0; ; from += PAGE_SIZE) {
+      const { data, error } = await supabase
+        .from("pulse_jobs")
+        .select("tab_type, sheet_row_num, extra_fields")
+        .eq("client_id", clientId)
+        .not("extra_fields->_externalLinks", "is", null)
+        .order("id", { ascending: true })
+        .range(from, from + PAGE_SIZE - 1);
+      if (error || !Array.isArray(data)) {
+        if (from === 0) return empty;
+        break;
+      }
+      for (const row of data) {
+        const links = row?.extra_fields?._externalLinks;
+        if (!links || typeof links !== "object") continue;
+        const r1 = Number(row.sheet_row_num);
+        if (!Number.isInteger(r1) || r1 < 2) continue;
+        const tab = String(row.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
+        const r0 = r1 - 1;
+        if (links.revenue?.spreadsheetId) empty[tab].add(`${r0}:32`);
+        if (links.directCosts?.spreadsheetId) empty[tab].add(`${r0}:33`);
+      }
+      if (data.length < PAGE_SIZE) break;
     }
     return empty;
   } catch {
@@ -1917,23 +1926,35 @@ export async function seedSheetBridgeBaselineFromSheetSeed(ctx, gridsByTab = {})
   }
 }
 
-async function mutateDurableStructuralOpsInBaseline_(clientName, mutatorFn) {
+async function mutateDurableStructuralOpsInBaseline_(clientName, mutatorFn, { throwOnError = false } = {}) {
   const cleanName = String(clientName || "").trim();
   if (!cleanName || typeof mutatorFn !== "function") return null;
   const supabase = getSupabaseAdmin();
-  if (!supabase) return null;
+  if (!supabase) {
+    if (throwOnError) throw new Error(`Supabase unavailable while persisting bridge structural ops for ${cleanName}`);
+    return null;
+  }
   try {
-    const ctx = await resolveSupabaseSheetContext({ clientName: cleanName }).catch(() => null);
-    if (!ctx?.clientId) return null;
+    const ctx = await resolveSupabaseSheetContext({ clientName: cleanName }).catch((err) => {
+      if (throwOnError) throw err;
+      return null;
+    });
+    if (!ctx?.clientId) {
+      if (throwOnError) throw new Error(`Client context unavailable while persisting bridge structural ops for ${cleanName}`);
+      return null;
+    }
     if (!(await isSheetBridgeBaselinesTableReady_(supabase))) return null;
 
-    const { data: curRow, error: readErr } = await supabase
-      .from("pulse_sheet_bridge_baselines")
-      .select("drive_version, note_bounds_version, tabs")
-      .eq("client_id", ctx.clientId)
-      .maybeSingle();
+    const { data: curRow, error: readErr } = await withSupabaseBaselineRetry_(() =>
+      supabase
+        .from("pulse_sheet_bridge_baselines")
+        .select("drive_version, note_bounds_version, tabs")
+        .eq("client_id", ctx.clientId)
+        .maybeSingle()
+    );
     if (readErr && !isMissingRelationErr_(readErr)) {
       console.warn(`[clientSheetBridge] Durable struct ops read warning (${cleanName}):`, readErr.message);
+      if (throwOnError) throw new Error(`Durable struct ops read failed (${cleanName}): ${readErr.message}`);
       return null;
     }
 
@@ -1959,28 +1980,55 @@ async function mutateDurableStructuralOpsInBaseline_(clientName, mutatorFn) {
     if (nextExecuted.length > 0) curTabs[EXECUTED_STRUCT_IDS_BASELINE_KEY] = nextExecuted;
     else delete curTabs[EXECUTED_STRUCT_IDS_BASELINE_KEY];
 
-    const { error: upErr } = await supabase
-      .from("pulse_sheet_bridge_baselines")
-      .upsert(
-        {
-          client_id: ctx.clientId,
-          client_name: ctx.clientName,
-          drive_version: String(curRow?.drive_version || ""),
-          note_bounds_version: Number(curRow?.note_bounds_version || CURRENT_NOTE_BOUNDS_VERSION),
-          tabs: curTabs,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "client_id" }
-      );
+    const { error: upErr } = await withSupabaseBaselineRetry_(() =>
+      supabase
+        .from("pulse_sheet_bridge_baselines")
+        .upsert(
+          {
+            client_id: ctx.clientId,
+            client_name: ctx.clientName,
+            drive_version: String(curRow?.drive_version || ""),
+            note_bounds_version: Number(curRow?.note_bounds_version || CURRENT_NOTE_BOUNDS_VERSION),
+            tabs: curTabs,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "client_id" }
+        )
+    );
     if (upErr) {
       console.warn(`[clientSheetBridge] Durable struct ops write warning (${cleanName}):`, upErr.message);
+      if (throwOnError) throw new Error(`Durable struct ops write failed (${cleanName}): ${upErr.message}`);
       return null;
     }
     return { pendingOps: nextPending, executedIds: nextExecuted };
   } catch (err) {
     console.warn(`[clientSheetBridge] Durable struct ops sync warning (${cleanName}):`, err?.message || err);
+    if (throwOnError) throw err;
     return null;
   }
+}
+
+function resolveBridgeSheetMeta_(metaBySheetId, srcSheetId) {
+  if (!metaBySheetId || srcSheetId === null || srcSheetId === undefined) return null;
+  if (metaBySheetId instanceof Map) {
+    return metaBySheetId.get(srcSheetId) ?? metaBySheetId.get(String(srcSheetId)) ?? null;
+  }
+  if (typeof metaBySheetId === "object") {
+    const direct = metaBySheetId[srcSheetId] ?? metaBySheetId[String(srcSheetId)];
+    if (direct && typeof direct === "object" && direct.tab_name) return direct;
+    if (typeof direct === "string") return { tab_name: direct };
+    // Support plain { [tabName]: numericGid } map passed by callers
+    for (const [k, v] of Object.entries(metaBySheetId)) {
+      if (PROTOTYPE_KEYS.has(k)) continue;
+      if (v === srcSheetId || String(v) === String(srcSheetId)) {
+        return { tab_name: k };
+      }
+      if (v && typeof v === "object" && (v.sheetId === srcSheetId || v.sheet_id === srcSheetId) && v.tab_name) {
+        return v;
+      }
+    }
+  }
+  return null;
 }
 
 /**
@@ -2009,7 +2057,7 @@ export async function recordBridgeStructuralRequests(clientName, requests = [], 
       srcSheetId = req.updateDimensionProperties.range.sheetId;
     }
     if (srcSheetId === null) continue;
-    const meta = metaBySheetId.get(srcSheetId);
+    const meta = resolveBridgeSheetMeta_(metaBySheetId, srcSheetId);
     const tabName = meta?.tab_name;
     if (!tabName || (!BRIDGE_BIDIRECTIONAL_TAB_SET.has(tabName) && tabName !== "OutgNotes")) continue;
     structuralOps.push({
@@ -2023,6 +2071,9 @@ export async function recordBridgeStructuralRequests(clientName, requests = [], 
     const prev = _pendingStructuralOpsByClient.get(key) || [];
     const merged = [...prev, ...memOps].slice(-STRUCT_OPS_MAX_QUEUE);
     _pendingStructuralOpsByClient.set(key, merged);
+    if (!redisClient?.isOpen) {
+      await ensureRedisConnected(500).catch(() => {});
+    }
     if (redisClient?.isOpen) {
       try {
         let redisPrev = [];
@@ -2041,16 +2092,20 @@ export async function recordBridgeStructuralRequests(clientName, requests = [], 
         for (const op of memOps) op.persistedToRedis = true;
       } catch { }
     }
-    await mutateDurableStructuralOpsInBaseline_(clientName, ({ pendingOps, executedIds }) => {
-      const execSet = new Set(executedIds || []);
-      const seenDbIds = new Set((pendingOps || []).map((op) => op?.opId).filter(Boolean));
-      const toAdd = structuralOps.filter((op) => op?.opId && !seenDbIds.has(op.opId) && !execSet.has(op.opId));
-      if (toAdd.length === 0) return null;
-      return {
-        pendingOps: [...(pendingOps || []), ...toAdd],
-        executedIds,
-      };
-    });
+    await mutateDurableStructuralOpsInBaseline_(
+      clientName,
+      ({ pendingOps, executedIds }) => {
+        const execSet = new Set(executedIds || []);
+        const seenDbIds = new Set((pendingOps || []).map((op) => op?.opId).filter(Boolean));
+        const toAdd = structuralOps.filter((op) => op?.opId && !seenDbIds.has(op.opId) && !execSet.has(op.opId));
+        if (toAdd.length === 0) return null;
+        return {
+          pendingOps: [...(pendingOps || []), ...toAdd],
+          executedIds,
+        };
+      },
+      { throwOnError: true }
+    );
   }
 }
 
@@ -2324,8 +2379,11 @@ function rewriteStructuralRequestSheetId_(req, realGid) {
   return cloned;
 }
 
-async function acquireRedisBridgeLock_(normKey, ttlSecs = 90) {
-  if (!redisClient?.isOpen) return "no-redis";
+async function acquireRedisBridgeLock_(normKey, ttlSecs = 90, { failClosed = false } = {}) {
+  if (!redisClient?.isOpen) {
+    await ensureRedisConnected(500).catch(() => {});
+  }
+  if (!redisClient?.isOpen) return failClosed ? null : "no-redis";
   try {
     const token = `${Date.now()}:${Math.random().toString(36).slice(2)}`;
     const res = await redisClient.set(`pulse:sheet_bridge_lock:${normKey}`, token, {
@@ -2334,7 +2392,7 @@ async function acquireRedisBridgeLock_(normKey, ttlSecs = 90) {
     });
     return res === "OK" ? token : null;
   } catch {
-    return "no-redis";
+    return failClosed ? null : "no-redis";
   }
 }
 
@@ -2652,6 +2710,112 @@ export function applyCoreRowShiftOpsToTabBaseline_(baseTab, opsForTab = []) {
   };
 }
 
+const SHIFT_GUARDED_TABS = new Set(["Confirmed", "Pipeline", "Outgoings", "Salaries", "Budget", "NBtoFind", "Cash"]);
+
+function normShiftCell_(v) {
+  return String(v ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function buildTabShiftKeyResolver_(tabName) {
+  const outgoingsSkipRows0 = new Set([110, 114, 115, 119, 120, 121, 122, 224, 225]);
+  const extractParentKeys = (grid) => {
+    const keys = [];
+    let lastParentKey = "";
+    for (let r0 = 0; r0 < (grid?.length || 0); r0++) {
+      const row = grid[r0];
+      if (!Array.isArray(row) || r0 < 1) {
+        keys.push("");
+        continue;
+      }
+      const c = normShiftCell_(row[0]);
+      const j = normShiftCell_(row[1]);
+      if (c || j) {
+        lastParentKey = `${c}|${j}`;
+        keys.push(lastParentKey);
+      } else {
+        const slotFingerprint = [42, 49, 56, 81, 88, 95]
+          .map((ci) => normShiftCell_(row[ci]))
+          .filter(Boolean)
+          .join(",");
+        keys.push(lastParentKey && slotFingerprint ? `child:${lastParentKey}|${slotFingerprint}` : "");
+      }
+    }
+    return keys;
+  };
+
+  if (tabName === "Confirmed" || tabName === "Pipeline") {
+    return { minRow0: 1, keyCols: new Set([0, 1]), extractAll: extractParentKeys };
+  }
+  if (tabName === "Outgoings") {
+    return {
+      minRow0: 12,
+      keyCols: new Set([0, 1]),
+      extractAll: (grid) =>
+        (grid || []).map((row, r0) => {
+          if (!Array.isArray(row) || r0 < 12 || r0 > 225 || outgoingsSkipRows0.has(r0)) return "";
+          const c = normShiftCell_(row[0]);
+          const t = normShiftCell_(row[1]);
+          if (!c) return "";
+          const sec = r0 < 110 ? "c" : r0 <= 122 ? "d" : "e";
+          return t ? `${sec}:${c}|${t}` : `${sec}:${c}`;
+        }),
+    };
+  }
+  if (tabName === "Salaries") {
+    return {
+      minRow0: 3,
+      keyCols: new Set([0, 1]),
+      extractAll: (grid) =>
+        (grid || []).map((row, r0) => {
+          if (!Array.isArray(row) || r0 < 3 || r0 > 52) return "";
+          const n = normShiftCell_(row[0]);
+          const role = normShiftCell_(row[1]);
+          if (!n && !role) return "";
+          return `${n}|${role}`;
+        }),
+    };
+  }
+  if (tabName === "Budget") {
+    return {
+      minRow0: 58,
+      keyCols: new Set([0, 1]),
+      extractAll: (grid) =>
+        (grid || []).map((row, r0) => {
+          if (!Array.isArray(row) || r0 < 58 || r0 > 250) return "";
+          const c = normShiftCell_(row[0]);
+          const t = normShiftCell_(row[1]);
+          if (!c || c.startsWith("total") || c.startsWith("---")) return "";
+          return `${c}|${t}`;
+        }),
+    };
+  }
+  if (tabName === "NBtoFind") {
+    return {
+      minRow0: 0,
+      keyCols: new Set([0]),
+      extractAll: (grid) =>
+        (grid || []).map((row, r0) => {
+          if (!Array.isArray(row) || r0 < 0 || r0 > 29) return "";
+          return normShiftCell_(row[0]);
+        }),
+    };
+  }
+  if (tabName === "Cash") {
+    return {
+      minRow0: 0,
+      keyCols: new Set([0]),
+      extractAll: (grid) =>
+        (grid || []).map((row, r0) => {
+          if (!Array.isArray(row) || r0 < 0 || r0 > 75) return "";
+          const label = normShiftCell_(row[0]);
+          if (!label) return "";
+          return `${r0 >= 39 ? "t2:" : "t1:"}${label}`;
+        }),
+    };
+  }
+  return null;
+}
+
 export function detectOutboundRowShiftHazard_(
   tabName,
   {
@@ -2662,7 +2826,8 @@ export function detectOutboundRowShiftHazard_(
     executedPreDiffCoreCount = 0,
   } = {}
 ) {
-  if (tabName !== "Confirmed" && tabName !== "Pipeline") {
+  const resolver = SHIFT_GUARDED_TABS.has(tabName) ? buildTabShiftKeyResolver_(tabName) : null;
+  if (!resolver) {
     return {
       tripped: false,
       reason: "",
@@ -2673,34 +2838,50 @@ export function detectOutboundRowShiftHazard_(
     };
   }
   const affectedRows = new Set();
-  let clientOrJobOverwrites = 0;
+  let keyColOverwrites = 0;
   for (const ch of outboundCellChanges || []) {
-    if (!ch || !Number.isInteger(ch.row0) || ch.row0 < 1) continue;
+    if (!ch || !Number.isInteger(ch.row0) || ch.row0 < resolver.minRow0) continue;
     affectedRows.add(ch.row0);
-    if (ch.col0 === 0 || ch.col0 === 1) clientOrJobOverwrites++;
+    if (resolver.keyCols.has(ch.col0)) keyColOverwrites++;
   }
 
-  const normPair = (row) => {
-    if (!Array.isArray(row)) return "";
-    const c = String(row[0] ?? "").trim().toLowerCase().replace(/\s+/g, " ");
-    const j = String(row[1] ?? "").trim().toLowerCase().replace(/\s+/g, " ");
-    if (!c && !j) return "";
-    return `${c}|${j}`;
-  };
+  const supaKeys = resolver.extractAll(supaValues);
+  const sheetKeys = resolver.extractAll(sheetValues);
+  const sheetRowsByKey = new Map();
+  for (let r0 = resolver.minRow0; r0 < sheetKeys.length; r0++) {
+    const k = sheetKeys[r0];
+    if (!k) continue;
+    if (!sheetRowsByKey.has(k)) sheetRowsByKey.set(k, []);
+    sheetRowsByKey.get(k).push(r0);
+  }
+
+  // Claim exact same-row matches 1-to-1 first so identical sibling rows do not look shifted
+  const usedSheetRows = new Set();
+  for (let r0 = resolver.minRow0; r0 < supaKeys.length; r0++) {
+    if (supaKeys[r0] && supaKeys[r0] === sheetKeys[r0]) {
+      usedSheetRows.add(r0);
+    }
+  }
 
   const offsetCounts = new Map();
   for (const r0 of affectedRows) {
-    const supaKey = normPair(supaValues?.[r0]);
+    const supaKey = supaKeys[r0] || "";
     if (!supaKey) continue;
-    const sheetSameKey = normPair(sheetValues?.[r0]);
-    if (sheetSameKey === supaKey) continue;
-    for (const d of [-5, -4, -3, -2, -1, 1, 2, 3, 4, 5]) {
-      const targetR0 = r0 + d;
-      if (targetR0 < 1) continue;
-      if (normPair(sheetValues?.[targetR0]) === supaKey) {
-        offsetCounts.set(d, (offsetCounts.get(d) || 0) + 1);
+    if (sheetKeys[r0] === supaKey) continue;
+    const candidates = (sheetRowsByKey.get(supaKey) || []).filter((candR0) => !usedSheetRows.has(candR0));
+    if (candidates.length === 0) continue;
+    let bestTarget = candidates[0];
+    let bestDist = Math.abs(bestTarget - r0);
+    for (let i = 1; i < candidates.length; i++) {
+      const dist = Math.abs(candidates[i] - r0);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestTarget = candidates[i];
       }
     }
+    usedSheetRows.add(bestTarget);
+    const offset = bestTarget - r0;
+    offsetCounts.set(offset, (offsetCounts.get(offset) || 0) + 1);
   }
 
   let dominantOffset = null;
@@ -2714,8 +2895,13 @@ export function detectOutboundRowShiftHazard_(
 
   const protCount = Number(formulaCellsProtectedCount || 0);
   const tripA = affectedRows.size >= 5 && protCount >= 2 && shiftedMatchCount >= 3;
-  const tripB = executedPreDiffCoreCount === 0 && clientOrJobOverwrites >= 8 && shiftedMatchCount >= 5;
-  const tripped = tripA || tripB;
+  const tripB = executedPreDiffCoreCount === 0 && keyColOverwrites >= 8 && shiftedMatchCount >= 5;
+  const tripSmallShift =
+    shiftedMatchCount >= 1 &&
+    (executedPreDiffCoreCount === 0
+      ? keyColOverwrites >= 1 || protCount >= 1 || shiftedMatchCount >= 2
+      : protCount >= 1 && affectedRows.size >= 2);
+  const tripped = tripA || tripB || tripSmallShift;
   const reason = tripped
     ? `Row-shift circuit breaker tripped on ${tabName}: ${affectedRows.size} affected row(s), ${protCount} protected formula cell(s), ${shiftedMatchCount} row(s) shifted by offset ${dominantOffset > 0 ? `+${dominantOffset}` : dominantOffset} (preDiffShifts=${executedPreDiffCoreCount}).`
     : "";
@@ -2762,8 +2948,16 @@ export async function checkAndSyncClientSheetBridge(
   const wantsOutboundOuter = direction === "outbound" || direction === "both";
 
   const runPromise = (async () => {
-    const lockToken = await acquireRedisBridgeLock_(key, 90);
+    const requireRedisLock = effectiveMode === "live" && wantsOutboundOuter;
+    const lockToken = await acquireRedisBridgeLock_(key, 90, { failClosed: requireRedisLock });
     if (!lockToken && !force) {
+      if (requireRedisLock && !redisClient?.isOpen) {
+        return {
+          skipped: true,
+          lockUnavailable: true,
+          reason: "Bridge lock unavailable (Redis offline) — failing closed to prevent concurrent sheet corruption.",
+        };
+      }
       // If an outbound edit arrived while another serverless instance holds the lock, preserve dirty markers
       // and signal the lock-holder to run a follow-up outbound flush once the lock releases.
       if (wantsOutboundOuter && effectiveMode === "live" && redisClient?.isOpen) {
@@ -3184,6 +3378,37 @@ export async function checkAndSyncClientSheetBridge(
         outboundValueRanges.push(...outgNotesRanges);
       }
 
+      let finalDriveVersion = driveMeta.version;
+      let finalModifiedTime = driveMeta.modifiedTime;
+      const effectiveStructuralCount = executedPreDiffCoreCount + cosmeticGroupOps.length;
+      const hasOutboundWork = outboundValueRanges.length > 0 || outboundNoteRequests.length > 0 || effectiveStructuralCount > 0;
+
+      // Pre-write row-shift circuit breaker MUST run BEFORE inbound Supabase writes commit
+      if (wantsOutbound && effectiveMode === "live" && hasOutboundWork) {
+        for (const mr of mergeResults) {
+          const hazard = detectOutboundRowShiftHazard_(mr.tabName, {
+            outboundCellChanges: mr.merge.outboundCellChanges,
+            formulaCellsProtectedCount: mr.merge.formulaCellsProtectedCount,
+            supaValues: mr.supaRec?.values_grid || [],
+            sheetValues: mr.sheetTab?.values || [],
+            executedPreDiffCoreCount,
+          });
+          if (hazard.tripped) {
+            import("./systemHealthWatchdog.js")
+              .then(({ recordCircuitBreakerTripTelemetry }) =>
+                recordCircuitBreakerTripTelemetry({
+                  clientName: ctx?.clientName || clientName,
+                  subsystem: "sheet_bridge",
+                  tabName: mr.tabName,
+                  reason: hazard.reason,
+                })
+              )
+              .catch(() => {});
+            throw new Error(hazard.reason);
+          }
+        }
+      }
+
       if (shouldApplyInboundNow) {
         _suppressOutboundByClient.add(key);
         try {
@@ -3221,24 +3446,7 @@ export async function checkAndSyncClientSheetBridge(
         }
       }
 
-      let finalDriveVersion = driveMeta.version;
-      let finalModifiedTime = driveMeta.modifiedTime;
-      const effectiveStructuralCount = executedPreDiffCoreCount + cosmeticGroupOps.length;
-      const hasOutboundWork = outboundValueRanges.length > 0 || outboundNoteRequests.length > 0 || effectiveStructuralCount > 0;
-
       if (wantsOutbound && effectiveMode === "live" && hasOutboundWork) {
-        for (const mr of mergeResults) {
-          const hazard = detectOutboundRowShiftHazard_(mr.tabName, {
-            outboundCellChanges: mr.merge.outboundCellChanges,
-            formulaCellsProtectedCount: mr.merge.formulaCellsProtectedCount,
-            supaValues: mr.supaRec?.values_grid || [],
-            sheetValues: mr.sheetTab?.values || [],
-            executedPreDiffCoreCount,
-          });
-          if (hazard.tripped) {
-            throw new Error(hazard.reason);
-          }
-        }
         const resolveRealGid_ = async (tabName) => {
           const cached = sheetBundle?.sheetPropsByTitle?.[tabName]?.sheetId;
           if (cached !== null && cached !== undefined) return cached;
@@ -3796,19 +4004,25 @@ export async function repackIdleBridgedClientSheetsIfDue({
   const supabase = getSupabaseAdmin();
   if (!supabase) return { checked: 0, repacked: 0, results: [] };
 
-  const { data: dirtyRows, error } = await supabase
-    .from("pulse_sheet_bridge_layout_map")
-    .select("client_id, client_name, last_human_edit_at")
-    .eq("needs_repack", true)
-    .limit(1000);
-
-  if (error) {
-    if (isMissingRelationErr_(error) || /column .* does not exist/i.test(String(error.message || ""))) {
-      return { checked: 0, repacked: 0, results: [], skippedPreMigration: true };
+  const dirtyRows = [];
+  const PAGE_SIZE = 1000;
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await supabase
+      .from("pulse_sheet_bridge_layout_map")
+      .select("client_id, client_name, last_human_edit_at")
+      .eq("needs_repack", true)
+      .order("id", { ascending: true })
+      .range(from, from + PAGE_SIZE - 1);
+    if (error) {
+      if (isMissingRelationErr_(error) || /column .* does not exist/i.test(String(error.message || ""))) {
+        return { checked: 0, repacked: 0, results: [], skippedPreMigration: true };
+      }
+      throw new Error(`Quiet-window repack query failed: ${error.message}`);
     }
-    throw new Error(`Quiet-window repack query failed: ${error.message}`);
+    if (Array.isArray(data) && data.length > 0) dirtyRows.push(...data);
+    if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
   }
-  if (!Array.isArray(dirtyRows) || dirtyRows.length === 0) {
+  if (dirtyRows.length === 0) {
     return { checked: 0, repacked: 0, results: [] };
   }
 
@@ -3834,6 +4048,20 @@ export async function repackIdleBridgedClientSheetsIfDue({
       continue;
     }
     try {
+      const targetCtx = await resolveSupabaseSheetContext({ clientName: target.clientName });
+      if (!targetCtx?.clientId) {
+        results.push({ clientName: target.clientName, repacked: false, error: "Client context unavailable for repack; preserving needs_repack." });
+        continue;
+      }
+      const { repackClientBridgeLayoutMap } = await import("./phase8BridgeLayoutService.js");
+      const repackRes = await repackClientBridgeLayoutMap(targetCtx, {
+        tabNames: ["Confirmed", "Pipeline"],
+        recompute: true,
+      });
+      if (repackRes && repackRes.success === false) {
+        results.push({ clientName: target.clientName, repacked: false, error: "Repack returned success=false; preserving needs_repack." });
+        continue;
+      }
       await pushSupabaseClientToSheet(target.clientName);
       await supabase
         .from("pulse_sheet_bridge_layout_map")
@@ -3870,7 +4098,7 @@ export async function pushSupabaseClientToSheet(clientName) {
 
   const key = normalizeKey_(ctx.clientName);
   const supabase = getSupabaseAdmin();
-  const lockOk = await acquireRedisBridgeLock_(key, 60);
+  const lockOk = await acquireRedisBridgeLock_(key, 60, { failClosed: true });
   if (!lockOk) {
     throw new Error(`Another sheet bridge operation is currently running for "${ctx.clientName}". Please retry in a moment.`);
   }

@@ -1236,7 +1236,7 @@ export async function restoreClientSnapshot({
       import("./relationalInputsService.js").then((m) => m.invalidateClientRelationalInputsCache?.(canonicalClient)).catch(() => { }),
       import("./relationalFinancialsService.js").then((m) => m.invalidateClientRelationalFinancialsCache?.(canonicalClient)).catch(() => { }),
       import("./nativeClientCalcService.js").then((m) => m.invalidateClientNativeCalcCache?.(canonicalClient)).catch(() => { }),
-      import("./nativeMasterComparisonService.js").then((m) => m.invalidateClientMasterCompCache?.(canonicalClient)).catch(() => { }),
+      import("./nativeMasterComparisonService.js").then((m) => m.invalidateClientNativeMasterCompCache?.(canonicalClient)).catch(() => { }),
       cfgRow?.client_sheet_id
         ? import("./cacheService.js").then((m) => m.invalidatePmaClientCache(cfgRow.client_sheet_id, cfgRow.master_sheet_id || null, ["all"])).catch(() => { })
         : Promise.resolve(),

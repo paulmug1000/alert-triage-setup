@@ -1268,39 +1268,86 @@ export async function pullNativeAccountingInvoices(ctx, options = {}) {
 
   // Load existing InvFromApp virtual grid from Postgres (or override / virtual sheet)
   let existingGrid = Array.isArray(existingGridOverride) ? existingGridOverride : null;
+  let invLoadErr = null;
   if (!existingGrid) {
     if (ctx?.connectorPullMode === "native") {
-      const bundle = await preloadClientRelationalMasterBundle(ctx, {
-        source: "db",
-        tables: ["invoices"],
-      }).catch(() => null);
-      if (bundle) {
-        const invRows = (bundle.accountingInvoices || []).filter(
-          (r) => String(r.record_kind || "invoice") === "invoice"
-        );
-        const savedHeaders =
-          Array.isArray(bundle.config?.inv_headers) &&
-            bundle.config.inv_headers.length > 0
-            ? bundle.config.inv_headers
-            : NATIVE_INVOICE_DEFAULT_HEADERS;
-        existingGrid = projectAccountingInvoicesToGrid({
-          headers: savedHeaders,
-          records: invRows,
-          recordKind: "invoice",
+      try {
+        const bundle = await preloadClientRelationalMasterBundle(ctx, {
+          source: "db",
+          tables: ["invoices"],
         });
+        if (bundle) {
+          const invRows = (bundle.accountingInvoices || []).filter(
+            (r) => String(r.record_kind || "invoice") === "invoice"
+          );
+          const savedHeaders =
+            Array.isArray(bundle.config?.inv_headers) &&
+              bundle.config.inv_headers.length > 0
+              ? bundle.config.inv_headers
+              : NATIVE_INVOICE_DEFAULT_HEADERS;
+          existingGrid = projectAccountingInvoicesToGrid({
+            headers: savedHeaders,
+            records: invRows,
+            recordKind: "invoice",
+          });
+        }
+      } catch (err) {
+        invLoadErr = err?.message || String(err);
       }
     }
-    if (!existingGrid) {
-      const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "InvFromApp", null).catch(() => null);
-      existingGrid = Array.isArray(rec?.values_grid) ? rec.values_grid : [];
+    if (!existingGrid || existingGrid.length === 0) {
+      try {
+        const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "InvFromApp", null);
+        if (Array.isArray(rec?.values_grid) && rec.values_grid.length > 0) existingGrid = rec.values_grid;
+      } catch (err) {
+        if (!invLoadErr) invLoadErr = err?.message || String(err);
+      }
     }
+    if ((!existingGrid || existingGrid.length === 0) && invLoadErr) {
+      const errMsg = `Failed loading existing InvFromApp baseline (${invLoadErr}); aborting invoice sync.`;
+      import("./systemHealthWatchdog.js")
+        .then(({ recordCircuitBreakerTripTelemetry }) =>
+          recordCircuitBreakerTripTelemetry({
+            clientName: ctx?.clientName || "",
+            subsystem: "accounting_invoices",
+            tabName: "InvFromApp",
+            reason: errMsg,
+          })
+        )
+        .catch(() => {});
+      throw new Error(errMsg);
+    }
+    if (!existingGrid) existingGrid = [];
   }
 
   const existingInvCount = Math.max(0, (Array.isArray(existingGrid) ? existingGrid.length : 0) - 1);
   if (existingInvCount >= 10 && finalData.length === 0 && !options.allowEmptyWipe) {
-    throw new Error(
-      `Accounting invoice pull returned 0 invoices against ${existingInvCount} existing rows; aborting to prevent wiping accounting_invoices.`
-    );
+    const errMsg = `Accounting invoice pull returned 0 invoices against ${existingInvCount} existing rows; aborting to prevent wiping accounting_invoices.`;
+    import("./systemHealthWatchdog.js")
+      .then(({ recordCircuitBreakerTripTelemetry }) =>
+        recordCircuitBreakerTripTelemetry({
+          clientName: ctx?.clientName || "",
+          subsystem: "accounting_invoices",
+          tabName: "InvFromApp",
+          reason: errMsg,
+        })
+      )
+      .catch(() => {});
+    throw new Error(errMsg);
+  }
+  if (existingInvCount >= 20 && finalData.length < existingInvCount * 0.25 && !options.allowEmptyWipe) {
+    const errMsg = `Accounting invoice pull returned only ${finalData.length} invoices vs ${existingInvCount} existing rows (<25%); aborting partial truncation.`;
+    import("./systemHealthWatchdog.js")
+      .then(({ recordCircuitBreakerTripTelemetry }) =>
+        recordCircuitBreakerTripTelemetry({
+          clientName: ctx?.clientName || "",
+          subsystem: "accounting_invoices",
+          tabName: "InvFromApp",
+          reason: errMsg,
+        })
+      )
+      .catch(() => {});
+    throw new Error(errMsg);
   }
 
   const lastMode = scriptProps.INV_LAST_IMPORT_MODE ?? null;
@@ -2334,23 +2381,63 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
 
   // Load existing JnlsFromApp grid for PRE-SYNC DELTA SNAPSHOT
   let existingGrid = Array.isArray(existingGridOverride) ? existingGridOverride : null;
+  let costLoadErr = null;
   if (!existingGrid) {
     if (ctx?.connectorPullMode === "native") {
-      const bundle = await preloadClientRelationalMasterBundle(ctx, {
-        source: "db",
-        tables: ["directCosts"],
-      }).catch(() => null);
-      if (bundle) {
-        existingGrid = projectDirectCostsToGrid({
-          headers: NATIVE_COST_CONFIG.HEADERS,
-          records: bundle.accountingDirectCosts || [],
+      try {
+        const bundle = await preloadClientRelationalMasterBundle(ctx, {
+          source: "db",
+          tables: ["directCosts"],
         });
+        if (bundle) {
+          existingGrid = projectDirectCostsToGrid({
+            headers: NATIVE_COST_CONFIG.HEADERS,
+            records: bundle.accountingDirectCosts || [],
+          });
+        }
+      } catch (err) {
+        costLoadErr = err?.message || String(err);
       }
     }
-    if (!existingGrid) {
-      const rec = await getOrLoadVirtualTabGrid_(ctx, "master", NATIVE_COST_CONFIG.TARGET_SHEET_NAME, null).catch(() => null);
-      existingGrid = Array.isArray(rec?.values_grid) ? rec.values_grid : [];
+    if (!existingGrid || existingGrid.length === 0) {
+      try {
+        const rec = await getOrLoadVirtualTabGrid_(ctx, "master", NATIVE_COST_CONFIG.TARGET_SHEET_NAME, null);
+        if (Array.isArray(rec?.values_grid) && rec.values_grid.length > 0) existingGrid = rec.values_grid;
+      } catch (err) {
+        if (!costLoadErr) costLoadErr = err?.message || String(err);
+      }
     }
+    if ((!existingGrid || existingGrid.length === 0) && costLoadErr) {
+      const errMsg = `Failed loading existing JnlsFromApp baseline (${costLoadErr}); aborting direct cost sync.`;
+      import("./systemHealthWatchdog.js")
+        .then(({ recordCircuitBreakerTripTelemetry }) =>
+          recordCircuitBreakerTripTelemetry({
+            clientName: ctx?.clientName || "",
+            subsystem: "accounting_direct_costs",
+            tabName: NATIVE_COST_CONFIG.TARGET_SHEET_NAME,
+            reason: errMsg,
+          })
+        )
+        .catch(() => {});
+      throw new Error(errMsg);
+    }
+    if (!existingGrid) existingGrid = [];
+  }
+
+  const existingCostCount = Math.max(0, (Array.isArray(existingGrid) ? existingGrid.length : 0) - 1);
+  if (existingCostCount >= 20 && recentData.length < existingCostCount * 0.25 && !options.allowEmptyWipe) {
+    const errMsg = `Accounting direct cost pull returned only ${recentData.length} rows vs ${existingCostCount} existing rows (<25%); aborting partial truncation.`;
+    import("./systemHealthWatchdog.js")
+      .then(({ recordCircuitBreakerTripTelemetry }) =>
+        recordCircuitBreakerTripTelemetry({
+          clientName: ctx?.clientName || "",
+          subsystem: "accounting_direct_costs",
+          tabName: NATIVE_COST_CONFIG.TARGET_SHEET_NAME,
+          reason: errMsg,
+        })
+      )
+      .catch(() => {});
+    throw new Error(errMsg);
   }
 
   const oldMap = new Map();
@@ -3002,32 +3089,61 @@ export async function updateNativeSingleMonthPL(ctx, targetYear, targetMonth, fr
   if (!freshPl || !freshPl.categories) return { success: false };
 
   let existingGrid = null;
+  let plLoadErr = null;
   if (ctx?.connectorPullMode === "native") {
-    const bundle = await preloadClientRelationalMasterBundle(ctx, {
-      source: "db",
-      tables: ["plLines"],
-    }).catch(() => null);
-    if (bundle) {
-      const plRows = (bundle.accountingPlLines || []).filter(
-        (r) => String(r.source_tab || "PLFromApp") === "PLFromApp"
-      );
-      let hdrs =
-        Array.isArray(bundle.config?.pl_headers) && bundle.config.pl_headers.length > 0
-          ? bundle.config.pl_headers
-          : [];
-      if (hdrs.length === 0 && plRows.length > 0) {
-        const sampleAmounts = plRows.find((r) => r?.monthly_amounts && typeof r.monthly_amounts === "object")?.monthly_amounts || {};
-        const monthKeys = Object.keys(sampleAmounts);
-        hdrs = monthKeys.length > 0 ? ["Description", ...monthKeys] : ["Description"];
-      } else if (hdrs.length === 0) {
-        hdrs = ["Description"];
+    try {
+      const bundle = await preloadClientRelationalMasterBundle(ctx, {
+        source: "db",
+        tables: ["plLines"],
+      });
+      if (bundle) {
+        const plRows = (bundle.accountingPlLines || []).filter(
+          (r) => String(r.source_tab || "PLFromApp") === "PLFromApp"
+        );
+        let hdrs =
+          Array.isArray(bundle.config?.pl_headers) && bundle.config.pl_headers.length > 0
+            ? bundle.config.pl_headers
+            : [];
+        if (hdrs.length === 0 && plRows.length > 0) {
+          const sampleAmounts = plRows.find((r) => r?.monthly_amounts && typeof r.monthly_amounts === "object")?.monthly_amounts || {};
+          const monthKeys = Object.keys(sampleAmounts);
+          hdrs = monthKeys.length > 0 ? ["Description", ...monthKeys] : ["Description"];
+        } else if (hdrs.length === 0) {
+          hdrs = ["Description"];
+        }
+        existingGrid = projectPLLinesToGrid({ headers: hdrs, records: plRows, sourceTab: "PLFromApp" });
       }
-      existingGrid = projectPLLinesToGrid({ headers: hdrs, records: plRows, sourceTab: "PLFromApp" });
+    } catch (err) {
+      plLoadErr = err?.message || String(err);
     }
   }
+  if (!existingGrid || existingGrid.length === 0) {
+    try {
+      const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "PLFromApp", null);
+      if (Array.isArray(rec?.values_grid) && rec.values_grid.length > 0) {
+        const compactedPl = compactGrid2D(rec.values_grid);
+        if (compactedPl.length > 0) existingGrid = compactedPl;
+      }
+    } catch (err) {
+      if (!plLoadErr) plLoadErr = err?.message || String(err);
+    }
+  }
+  if ((!existingGrid || existingGrid.length === 0) && plLoadErr) {
+    const errMsg = `Failed loading existing PLFromApp before single-month P&L update (${plLoadErr}); aborting to prevent wiping P&L history.`;
+    import("./systemHealthWatchdog.js")
+      .then(({ recordCircuitBreakerTripTelemetry }) =>
+        recordCircuitBreakerTripTelemetry({
+          clientName: ctx?.clientName || "",
+          subsystem: "accounting_pl",
+          tabName: "PLFromApp",
+          reason: errMsg,
+        })
+      )
+      .catch(() => {});
+    throw new Error(errMsg);
+  }
   if (!existingGrid) {
-    const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "PLFromApp", null).catch(() => null);
-    existingGrid = Array.isArray(rec?.values_grid) ? compactGrid2D(rec.values_grid) : [["Description"]];
+    existingGrid = [["Description"]];
   }
 
   const nextGrid = existingGrid.map((r) => [...(r || [])]);
@@ -3074,6 +3190,21 @@ export async function updateNativeSingleMonthPL(ctx, targetYear, targetMonth, fr
         break;
       }
     }
+  }
+
+  if (nextGrid.length < existingGrid.length) {
+    const errMsg = `Single-month P&L update shrank PLFromApp rows (${nextGrid.length} < ${existingGrid.length}); aborting persist.`;
+    import("./systemHealthWatchdog.js")
+      .then(({ recordCircuitBreakerTripTelemetry }) =>
+        recordCircuitBreakerTripTelemetry({
+          clientName: ctx?.clientName || "",
+          subsystem: "accounting_pl",
+          tabName: "PLFromApp",
+          reason: errMsg,
+        })
+      )
+      .catch(() => {});
+    throw new Error(errMsg);
   }
 
   if (options.persistToDb !== false) {

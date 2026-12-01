@@ -920,7 +920,6 @@ export async function hydrateDerivedClientTabsOnDemand(
     }
   }
 
-  const fullCoreSet = new Set([...CORE_CLIENT_TABS, "REF", "AppData", "FormCheck"]);
   const preservedFormulaValues = new Map();
   const grids = Object.create(null);
   for (const t of closureTabs) {
@@ -952,7 +951,7 @@ export async function hydrateDerivedClientTabsOnDemand(
             const curV = vGrid[r]?.[c];
             if (typeof curV === "string" && curV.startsWith("#REF! (Array result was not expanded")) continue;
             if (t === "DataForReport" && (c === 6 || r === 2)) continue;
-            const refsMissing = formulaRefsMissingSheetInSet_(f, t, fullCoreSet);
+            const refsMissing = formulaRefsMissingSheetInSet_(f, t, closureSet);
             const hasImportRange = /IMPORTRANGE\s*\(/i.test(f);
             if (
               (refsMissing || hasImportRange) &&
@@ -999,6 +998,14 @@ export async function hydrateDerivedClientTabsOnDemand(
     const g = grids[t];
     if (!g) continue;
     const baseRec = baseRecords[t] || {};
+    const topLeftVal = String(g.values?.[0]?.[0] ?? "").trim();
+    const isBlockedRef =
+      (t === "ConfCalcs" || t === "PipeCalcs") &&
+      (/^#(REF!|ERROR!|NAME\?|VALUE!)/i.test(topLeftVal) ||
+        !(g.values?.[0] || []).some((h) => String(h || "").trim().toLowerCase() === "start month"));
+    if (isBlockedRef) {
+      console.warn(`[relationalCalcService] Post-hydration check flagged collapsed/blocked ${t} on ${ctx?.clientName || "unknown"} (A1="${topLeftVal.slice(0, 60)}").`);
+    }
     out[t] = {
       sheet_role: "client",
       tab_name: t,
@@ -1012,6 +1019,7 @@ export async function hydrateDerivedClientTabsOnDemand(
       notes_grid: baseRec.notes_grid || g.notes || {},
       updated_at: baseRec.updated_at || null,
       _derivedHydrated: true,
+      ...(isBlockedRef ? { _hydrationBlockedRef: true } : {}),
     };
   }
   return out;
@@ -1058,7 +1066,7 @@ function stripOutgNotesContractorArea_(valuesGrid, formulasGrid) {
 /**
  * Returns the minimal `base_values_grid` required for lossless reconstruction:
  *   - Phase 5 tabs: `[]` (reconstructed 100% from Phase 5 SQL tables)
- *   - ConfCalcs / PipeCalcs: `[]` (A1 spills from Confirmed/Pipeline + formulas only)
+ *   - ConfCalcs / PipeCalcs: non-formula static headers in row 0 outside A1:DD spill (cols >= 108)
  *   - Monthly / InvoicesSent / CashIncoming* / ContrPayments / Revenue*: non-formula static labels in rows 0..3 only
  *   - Confirmed / Pipeline: static header rows 0..1 only (`relationalProactiveService` selects `row0:base_values_grid->0`)
  *   - OutgNotes: strips formula cells + rows 11..110 cols 6..47 (`pulse_contractor_entries`)
@@ -1077,7 +1085,17 @@ export function stripRedundantBlueprintBaseValues_(tabName, expandedVals, expand
 
   if (tabName === "ConfCalcs" || tabName === "PipeCalcs") {
     nextNotes.__derived_values_stripped = true;
-    return { strippedValues: [], notesGrid: nextNotes };
+    const r0Vals = Array.isArray(vals[0]) ? vals[0] : [];
+    const r0Forms = Array.isArray(forms[0]) ? forms[0] : [];
+    const headerRow = new Array(r0Vals.length).fill("");
+    for (let c = 108; c < r0Vals.length; c++) {
+      const f = r0Forms[c];
+      if (typeof f === "string" && f.startsWith("=")) continue;
+      const v = r0Vals[c];
+      if (v !== "" && v !== null && v !== undefined) headerRow[c] = v;
+    }
+    const trimmed = trimTrailingEmptyCells_(headerRow);
+    return { strippedValues: trimmed.length > 0 ? [trimmed] : [], notesGrid: nextNotes };
   }
 
   if (tabName === "Monthly") {

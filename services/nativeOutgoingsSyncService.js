@@ -425,7 +425,12 @@ function monthKeyFromDate_(d) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
+function isPlSheetErrorToken_(val) {
+  return typeof val === "string" && /^#(REF!|ERROR!|NAME\?|VALUE!|N\/A|NUM!|DIV\/0!|NULL!)(?:\b|\s|\(|$)/i.test(val.trim());
+}
+
 function safeParsePlNum_(val) {
+  if (isPlSheetErrorToken_(val)) return 0;
   return parseFloat(String(val || "0").replace(/[£$€,\s]/g, "")) || 0;
 }
 
@@ -451,8 +456,8 @@ export function computePushOutgoingsGridEdits_({
   const NON_OP_EXP_COUNT = 10;
   const OTHER_EXPENSES_START_ROW = 89;
 
-  if (!Array.isArray(plCompGrid) || plCompGrid.length === 0) {
-    return { success: false, error: 'Error: Source sheet "PLComp" not found.' };
+  if (!Array.isArray(plCompGrid) || plCompGrid.length < OTHER_EXPENSES_START_ROW || isPlSheetErrorToken_(plCompGrid[0]?.[0])) {
+    return { success: false, error: 'Error: Source sheet "PLComp" is missing, collapsed, or contains error tokens.' };
   }
   if (!Array.isArray(outgoingsValues) || outgoingsValues.length === 0) {
     return { success: false, error: 'Error: Target sheet "Outgoings" not found in client spreadsheet.' };
@@ -669,6 +674,10 @@ export function computePushOutgoingsGridEdits_({
     // A. Main CoS + Overheads
     const cosVals = getColSlice(COS_START_ROW, COS_ROW_COUNT, columnToProcess);
     const ovrVals = overheadHeight > 0 ? getColSlice(OTHER_EXPENSES_START_ROW, overheadHeight, columnToProcess) : [];
+    if (cosVals.some(isPlSheetErrorToken_) || ovrVals.some(isPlSheetErrorToken_)) {
+      warnings.push(`Warning: Month "${sourceMonth}" contains PLComp error tokens — skipped to prevent zeroing static cells.`);
+      return;
+    }
     const mainDataMap = new Map();
     cosCategories.forEach((c, ix) => {
       if (isValidExpenseCategory_(c)) mainDataMap.set(c.toString().trim(), cosVals[ix] || 0);
@@ -979,7 +988,14 @@ export function computeQuarantineUnmappedPLCategories_({
   outgoingsValues = [],
   knownNormCats = null,
 } = {}) {
-  if (!Array.isArray(plFromAppGrid) || plFromAppGrid.length === 0 || !Array.isArray(plCompGrid) || plCompGrid.length === 0) {
+  if (
+    !Array.isArray(plFromAppGrid) ||
+    plFromAppGrid.length <= 1 ||
+    !Array.isArray(plCompGrid) ||
+    plCompGrid.length < 180 ||
+    isPlSheetErrorToken_(plFromAppGrid[0]?.[0]) ||
+    isPlSheetErrorToken_(plCompGrid[0]?.[0])
+  ) {
     return { quarantined: [], nextPlCompB180To229: [], autoLogEntries: [] };
   }
 
@@ -1855,6 +1871,15 @@ export async function computeExpenseTransactionBreakdownEdits_({
     }
   }
 
+  if (Array.isArray(plCompData) && plCompData.length > 0 && (plCompData.length <= 88 || isPlSheetErrorToken_(plCompData[0]?.[0]))) {
+    return {
+      success: false,
+      error: "Error: Collapsed or errored PLComp grid detected; aborting breakdown sync to protect Outgoings actuals.",
+      updated: 0,
+      logs: [],
+    };
+  }
+
   if (plCompData && plCompData.length > 88) {
     const compHeaders = plCompData[0] || [];
     for (let c = 5; c <= 10 && c < compHeaders.length; c++) {
@@ -1862,12 +1887,15 @@ export async function computeExpenseTransactionBreakdownEdits_({
       if (!hDate) continue;
       const mKey = monthKeyFromDate_(hDate);
       const entry = getPlEntry(mKey);
-      if (plCompDepRowIdx !== -1) {
+      if (plCompDepRowIdx !== -1 && !isPlSheetErrorToken_(plCompData[plCompDepRowIdx]?.[c])) {
         entry.depreciation = safeParsePlNum_(plCompData[plCompDepRowIdx]?.[c]);
       }
       validCategoriesMap.forEach((info, norm) => {
         if (info.compRowIdx !== undefined && info.compRowIdx < plCompData.length) {
-          entry.categories.set(norm, safeParsePlNum_(plCompData[info.compRowIdx]?.[c]));
+          const rawCell = plCompData[info.compRowIdx]?.[c];
+          if (!isPlSheetErrorToken_(rawCell)) {
+            entry.categories.set(norm, safeParsePlNum_(rawCell));
+          }
         }
       });
     }
@@ -2043,7 +2071,9 @@ export async function computeExpenseTransactionBreakdownEdits_({
     const curAccrualVat = parseFloat(nextOutgoingsValues[304]?.[c]) || 0;
 
     if (!isMonthComplete) {
-      if (curJson !== "" || curCashVat !== 0 || curAccrualVat !== 0) {
+      if (reconReadyMonthsMap.size === 0 && (curJson !== "" || curCashVat !== 0 || curAccrualVat !== 0)) {
+        skippedMonthsCount++;
+      } else if (curJson !== "" || curCashVat !== 0 || curAccrualVat !== 0) {
         setGridCell_(nextOutgoingsValues, 299, c, "");
         setGridCell_(nextOutgoingsValues, 303, c, "");
         setGridCell_(nextOutgoingsValues, 304, c, "");
@@ -2518,7 +2548,19 @@ export async function pushOutgoingsToClientSheetDirect(
     outgoingsFormulas: outRec.formulas_grid || outRec.values_grid,
     includeUnreconciled,
   });
-  if (!evalRes.success) return evalRes;
+  if (!evalRes.success) {
+    import("./systemHealthWatchdog.js")
+      .then(({ recordCircuitBreakerTripTelemetry }) =>
+        recordCircuitBreakerTripTelemetry({
+          clientName: ctx?.clientName || "",
+          subsystem: "outgoings_push",
+          tabName: "Outgoings",
+          reason: evalRes.error || "Push Outgoings evaluation aborted.",
+        })
+      )
+      .catch(() => {});
+    return evalRes;
+  }
 
   if (!dryRun && ctx.clientMode === "supabase") {
     const batchData = [];
@@ -2681,6 +2723,7 @@ export async function syncExpenseTransactionBreakdownDirect(
   }
 
   const reconTabsMap = {};
+  let reconLoadError = null;
   if (rawReconUrl) {
     try {
       const reconBundle = await preloadClientRelationalReconBundle(ctx, { source: "db" });
@@ -2693,7 +2736,26 @@ export async function syncExpenseTransactionBreakdownDirect(
         }
       }
     } catch (recErr) {
-      console.warn(`[Phase7E Expense Breakdown] Recon bundle load warning (${ctx.clientName}):`, recErr?.message);
+      reconLoadError = recErr?.message || String(recErr);
+      console.warn(`[Phase7E Expense Breakdown] Recon bundle load error (${ctx.clientName}):`, reconLoadError);
+    }
+    if (reconLoadError) {
+      const errMsg = `Recon bundle load failed (${reconLoadError}); aborting to preserve Outgoings Row 300/304/305.`;
+      import("./systemHealthWatchdog.js")
+        .then(({ recordCircuitBreakerTripTelemetry }) =>
+          recordCircuitBreakerTripTelemetry({
+            clientName: ctx?.clientName || "",
+            subsystem: "outgoings_breakdown",
+            tabName: "Outgoings",
+            reason: errMsg,
+          })
+        )
+        .catch(() => {});
+      return {
+        success: false,
+        error: errMsg,
+        updated: 0,
+      };
     }
   }
 
@@ -2727,7 +2789,19 @@ export async function syncExpenseTransactionBreakdownDirect(
     },
   });
 
-  if (!evalRes.success) return evalRes;
+  if (!evalRes.success) {
+    import("./systemHealthWatchdog.js")
+      .then(({ recordCircuitBreakerTripTelemetry }) =>
+        recordCircuitBreakerTripTelemetry({
+          clientName: ctx?.clientName || "",
+          subsystem: "outgoings_breakdown",
+          tabName: "Outgoings",
+          reason: evalRes.error || "Expense breakdown evaluation aborted.",
+        })
+      )
+      .catch(() => {});
+    return evalRes;
+  }
 
   if (!dryRun) {
     // Persist quarantined categories into COA + PLComp!B180:B229 meta

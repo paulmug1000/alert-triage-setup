@@ -27,6 +27,15 @@ import { redisClient } from "./redisClient.js";
 import { buildJobNoteKey } from "../utils/pulseNotesKeys.js";
 import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
 import {
+  splitEntityFormulasAndNotes,
+  extractFixedRetainerPeriodsForJob,
+  isFixedScheduleRetainerJob,
+  reconcileInboundSheetJobSlotsWithBridgeMap,
+  JOB_FIELD_TO_COL,
+  INVOICE_REL_TO_FIELD,
+  EXPENSE_REL_TO_FIELD,
+} from "./phase8BridgeLayoutService.js";
+import {
   canonicalizeInvoiceStatus,
   canonicalizeExpenseStatus,
   formatLikelihood,
@@ -252,9 +261,27 @@ function isActiveJobOrChildRow_(r0, vRow, fRow, rowNotes, { tabName, isJobCostin
     return true;
   }
 
-  if (hasAnyPopulatedInRange_(vRow, fRow, rowNotes, 41, revCalcStart)) return true;
-  if (hasAnyPopulatedInRange_(vRow, fRow, rowNotes, 75, 96)) return true;
-  if (isNonEmptyCell_(vRow[107]) || isFormulaStr_(fRow[107])) return true;
+  // Ignore bare template-default slot cells (Days to pay = 30 / VAT? = Yes|No) when all slot content is empty
+  const isSlotBlockPopulated = (slotBase, isExpSlot) => {
+    for (let rel = 0; rel < 7; rel++) {
+      const c = slotBase + rel;
+      if (c >= (isExpSlot ? 96 : revCalcStart)) break;
+      if (rowNotes && rowNotes.has(c)) return true;
+      if (isFormulaStr_(fRow[c])) return true;
+      if (!isNonEmptyCell_(vRow[c])) continue;
+      if (!isExpSlot && rel === 3 && parseNumericOrDefault_(vRow[c], NaN) === 30) continue;
+      if (isExpSlot && rel === 4 && parseNumericOrDefault_(vRow[c], NaN) === 30) continue;
+      if (isExpSlot && rel === 2 && /^(yes|no)$/i.test(String(vRow[c]).trim())) continue;
+      return true;
+    }
+    return false;
+  };
+  for (const base of [41, 48, 55]) {
+    if (isSlotBlockPopulated(base, false)) return true;
+  }
+  for (const base of [75, 82, 89]) {
+    if (isSlotBlockPopulated(base, true)) return true;
+  }
 
   if (rowNotes) {
     for (const c0 of rowNotes.keys()) {
@@ -266,17 +293,10 @@ function isActiveJobOrChildRow_(r0, vRow, fRow, rowNotes, { tabName, isJobCostin
     ? (isNonEmptyCell_(vRow[8]) && parseNumericOrDefault_(vRow[8], 0) !== 0) ||
     isNonEmptyCell_(vRow[5]) ||
     isNonEmptyCell_(vRow[6]) ||
-    (isNonEmptyCell_(vRow[17]) && parseNumericOrDefault_(vRow[17], 0) !== 0) ||
-    isFormulaStr_(fRow[8]) ||
-    isFormulaStr_(fRow[5]) ||
-    isFormulaStr_(fRow[6]) ||
-    isFormulaStr_(fRow[17])
-    : isNonEmptyCell_(vRow[32]) ||
-    isNonEmptyCell_(vRow[33]) ||
-    (isNonEmptyCell_(vRow[17]) && parseNumericOrDefault_(vRow[17], 0) !== 0) ||
-    isFormulaStr_(fRow[32]) ||
-    isFormulaStr_(fRow[33]) ||
-    isFormulaStr_(fRow[17]);
+    (isNonEmptyCell_(vRow[17]) && parseNumericOrDefault_(vRow[17], 0) !== 0)
+    : (isNonEmptyCell_(vRow[32]) && parseNumericOrDefault_(vRow[32], 0) !== 0) ||
+    (isNonEmptyCell_(vRow[33]) && parseNumericOrDefault_(vRow[33], 0) !== 0) ||
+    (isNonEmptyCell_(vRow[17]) && parseNumericOrDefault_(vRow[17], 0) !== 0);
 
   if (hasNonZeroRevOrDc) {
     if (r0 === 1 && !isJobCosting) return true;
@@ -284,13 +304,14 @@ function isActiveJobOrChildRow_(r0, vRow, fRow, rowNotes, { tabName, isJobCostin
   }
 
   if (r0 >= 2) {
-    const checkCols = [3, 4, 30, 34, 36];
+    // Do NOT treat pre-filled template defaults (34=VAT?, 36=Product Line, 107=Copied No/Yes) as active rows alone
+    const checkCols = [3, 4, 30];
     for (const c of checkCols) {
       if (isNonEmptyCell_(vRow[c]) || isFormulaStr_(fRow[c])) return true;
     }
     if (!isJobCosting) {
       for (const c of [37, 38]) {
-        if (isNonEmptyCell_(vRow[c]) || isFormulaStr_(fRow[c])) return true;
+        if (isNonEmptyCell_(vRow[c]) && parseNumericOrDefault_(vRow[c], 0) !== 0) return true;
       }
     }
   }
@@ -1062,6 +1083,38 @@ export function projectPhase8ModelToTabGrid({
     const periodIdxById = new Map(periods.map((p) => [p.id, p.period_index]));
     let maxChild = periods.length > 0 ? periods.length : Number(jobPin?.child_row_count ?? job.sheet_child_row_count ?? 0);
 
+    const mergedJobFormulas = { ...(jobPin?.sheet_cell_formulas || {}), ...(job.custom_formulas || {}) };
+    for (const [fName, expr] of Object.entries(job.field_formulas || {})) {
+      const cIdx = JOB_FIELD_TO_COL.get(fName);
+      if (cIdx !== undefined) mergedJobFormulas[`0:${cIdx}`] = expr;
+    }
+    const mergedJobNotes = { ...(jobPin?.sheet_cell_notes || {}), ...(job.cell_notes || {}) };
+    const synthExtra = job.extra_fields && typeof job.extra_fields === "object" ? { ...job.extra_fields } : {};
+    for (const p of periods) {
+      const off = Number(p.period_index || 0) + 1;
+      const origCols = p.metadata?.childCols || {};
+      for (const [cStr, val] of Object.entries(origCols)) {
+        const key = `${off}:${cStr}`;
+        if (!Object.prototype.hasOwnProperty.call(synthExtra, key)) {
+          synthExtra[key] = val;
+        }
+      }
+      const pPin = layoutByEntity.get(`retainer_period:${p.id}`);
+      const pForms = pPin?.sheet_cell_formulas || p.metadata?.sheetCellFormulas || {};
+      for (const [fk, fv] of Object.entries(pForms)) {
+        if (fk.startsWith("fg:")) mergedJobFormulas[`fg:${off}:${fk.slice(3)}`] = fv;
+        else mergedJobFormulas[`${off}:${fk}`] = fv;
+      }
+      for (const [fn, fv] of Object.entries(p.field_formulas || {})) {
+        const cIdx = JOB_FIELD_TO_COL.get(fn);
+        if (cIdx !== undefined) mergedJobFormulas[`${off}:${cIdx}`] = fv;
+      }
+      const pNotes = pPin?.sheet_cell_notes || p.metadata?.sheetCellNotes || {};
+      for (const [nk, nv] of Object.entries(pNotes)) {
+        if (nv) mergedJobNotes[`${off}:${nk}`] = nv;
+      }
+    }
+
     const mappedInvs = [...rawInvs]
       .sort((a, b) => (a.is_placeholder ? 1 : 0) - (b.is_placeholder ? 1 : 0) || (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0))
       .map((inv, idx) => {
@@ -1080,11 +1133,16 @@ export function projectPhase8ModelToTabGrid({
             ? Number(inv.slot_index)
             : idx % 3;
         maxChild = Math.max(maxChild, rowOffset);
+        const mergedInvFormulas = { ...(pin?.sheet_cell_formulas || {}), ...(inv.custom_formulas || {}) };
+        for (const [fName, expr] of Object.entries(inv.field_formulas || {})) {
+          const entry = [...INVOICE_REL_TO_FIELD.entries()].find(([, v]) => v === fName);
+          if (entry) mergedInvFormulas[String(entry[0])] = expr;
+        }
         return {
           ...inv,
           row_offset: rowOffset,
           slot_index: slotIndex,
-          custom_formulas: { ...(pin?.sheet_cell_formulas || {}), ...(inv.custom_formulas || {}) },
+          custom_formulas: mergedInvFormulas,
           cell_notes: { ...(pin?.sheet_cell_notes || {}), ...(inv.cell_notes || {}) },
         };
       });
@@ -1107,11 +1165,16 @@ export function projectPhase8ModelToTabGrid({
             ? Number(exp.slot_index)
             : idx % 3;
         maxChild = Math.max(maxChild, rowOffset);
+        const mergedExpFormulas = { ...(pin?.sheet_cell_formulas || {}), ...(exp.custom_formulas || {}) };
+        for (const [fName, expr] of Object.entries(exp.field_formulas || {})) {
+          const entry = [...EXPENSE_REL_TO_FIELD.entries()].find(([, v]) => v === fName);
+          if (entry) mergedExpFormulas[String(entry[0])] = expr;
+        }
         return {
           ...exp,
           row_offset: rowOffset,
           slot_index: slotIndex,
-          custom_formulas: { ...(pin?.sheet_cell_formulas || {}), ...(exp.custom_formulas || {}) },
+          custom_formulas: mergedExpFormulas,
           cell_notes: { ...(pin?.sheet_cell_notes || {}), ...(exp.cell_notes || {}) },
         };
       });
@@ -1120,8 +1183,9 @@ export function projectPhase8ModelToTabGrid({
       ...job,
       sheet_row_num: baseRow,
       sheet_child_row_count: Math.max(0, maxChild),
-      custom_formulas: { ...(jobPin?.sheet_cell_formulas || {}), ...(job.custom_formulas || {}) },
-      cell_notes: { ...(jobPin?.sheet_cell_notes || {}), ...(job.cell_notes || {}) },
+      extra_fields: synthExtra,
+      custom_formulas: mergedJobFormulas,
+      cell_notes: mergedJobNotes,
     });
     if (job.id) {
       enrichedInvMap.set(job.id, mappedInvs);
@@ -1353,7 +1417,7 @@ function hasRecordChanged_(existing, desired, numericCols = [], jsonCols = []) {
   return false;
 }
 
-async function fetchAllRowsForClient_(supabase, tableName, clientId, { tabType = null, selectCols = "*" } = {}) {
+async function fetchAllRowsForClient_(supabase, tableName, clientId, { tabType = null, selectCols = "*", extraFilter = null } = {}) {
   const out = [];
   const seenIds = new Set();
   for (let from = 0; ; from += 1000) {
@@ -1362,6 +1426,7 @@ async function fetchAllRowsForClient_(supabase, tableName, clientId, { tabType =
       .select(selectCols)
       .eq("client_id", clientId);
     if (tabType) q = q.eq("tab_type", tabType);
+    if (typeof extraFilter === "function") q = extraFilter(q);
     const { data, error } = await q.order("id", { ascending: true }).range(from, from + 999);
     if (error) throw new Error(`${tableName} read failed: ${error.message}`);
     if (!Array.isArray(data) || data.length === 0) break;
@@ -1578,6 +1643,8 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
   const isBothTabs = targetTabs.includes("Confirmed") && targetTabs.includes("Pipeline");
   const singleTabType = !isBothTabs ? (targetTabs[0] === "Pipeline" ? "pipeline" : "confirmed") : null;
   const forceFullUpsert = Boolean(options.forceFullUpsert);
+  const fromInboundSheetBridge = Boolean(options.fromInboundSheetBridge);
+  const bridgeEditIso = new Date().toISOString();
 
   const preloaded = options.preloadedGrids || {};
   const gridPromises = targetTabs.map((tabName) =>
@@ -1599,11 +1666,15 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
       : getOrLoadVirtualTabGrid_(ctx, "client", calcsTab, null, { valuesOnly: true }).catch(() => null);
   });
 
-  const [gridsList, calcsGridsList, existingSeries, existingJobs, clMetaResp] = await Promise.all([
+  const [gridsList, calcsGridsList, existingSeries, existingJobs, existingPeriods, existingLayoutRows, clMetaResp] = await Promise.all([
     Promise.all(gridPromises),
     Promise.all(calcsGridPromises),
     fetchAllRowsForClient_(supabase, "pulse_retainer_series", ctx.clientId, { tabType: singleTabType }),
     fetchAllRowsForClient_(supabase, "pulse_jobs", ctx.clientId, { tabType: singleTabType }),
+    fetchAllRowsForClient_(supabase, "pulse_retainer_periods", ctx.clientId, { tabType: singleTabType }).catch(() => []),
+    fetchAllRowsForClient_(supabase, "pulse_sheet_bridge_layout_map", ctx.clientId, {
+      extraFilter: (q) => q.in("tab_name", targetTabs),
+    }).catch(() => []),
     supabase.from("clients").select("metadata").eq("id", ctx.clientId).maybeSingle(),
   ]);
 
@@ -1832,16 +1903,80 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
     }
   }
 
-  // 2. Reconcile Jobs (multi-tier UUID preservation)
+  // 2. Reconcile Jobs (multi-tier UUID preservation + Bridge layout alignment)
   const existingJobsByTab = {
     confirmed: existingJobs.filter((j) => j.tab_type === "confirmed"),
     pipeline: existingJobs.filter((j) => j.tab_type === "pipeline"),
   };
+  const existingLayoutByKey = new Map();
+  for (const lr of existingLayoutRows || []) {
+    if (lr?.tab_name && lr?.entity_type && lr?.entity_id) {
+      existingLayoutByKey.set(`${lr.tab_name}:${lr.entity_type}:${lr.entity_id}`, lr);
+    }
+  }
+
+  const inboundJobIdBySourceObj = new Map();
+  const inboundInvIdBySourceObj = new Map();
+  const inboundExpIdBySourceObj = new Map();
+  const dirtyBridgeJobIds = new Set();
+
+  if (fromInboundSheetBridge) {
+    const hasSlotGap_ = (items) => {
+      const occupied = new Set((items || []).map((x) => Number(x.row_offset) * 3 + Number(x.slot_index)));
+      for (let i = 0; i < (items || []).length; i++) {
+        if (!occupied.has(i)) return true;
+      }
+      return false;
+    };
+    for (const mod of models) {
+      const tabLayoutRows = (existingLayoutRows || []).filter((l) => l.tab_name === mod.tabName);
+      const tabExistingJobs = existingJobsByTab[mod.tabType] || [];
+      const tabExistingJobIdSet = new Set(tabExistingJobs.map((j) => j.id));
+      const tabExistingInvs = existingInvs.filter((inv) => tabExistingJobIdSet.has(inv.job_id));
+      const tabExistingExps = existingExps.filter((exp) => tabExistingJobIdSet.has(exp.job_id));
+      const aligned = reconcileInboundSheetJobSlotsWithBridgeMap({
+        existingJobs: tabExistingJobs,
+        existingInvoices: tabExistingInvs,
+        existingExpenses: tabExistingExps,
+        bridgeLayoutRows: tabLayoutRows,
+        liveParsedJobs: mod.jobs,
+      });
+      for (const jm of aligned.jobMatches || []) {
+        if (jm.existingJobId) {
+          inboundJobIdBySourceObj.set(jm.parsedJob, jm.existingJobId);
+          for (const k of jm.invoices?.kept || []) {
+            if (k.parsed && k.existingId) inboundInvIdBySourceObj.set(k.parsed, k.existingId);
+          }
+          for (const k of jm.expenses?.kept || []) {
+            if (k.parsed && k.existingId) inboundExpIdBySourceObj.set(k.parsed, k.existingId);
+          }
+          const pj = jm.parsedJob;
+          const invSlots = pj.invoices || [];
+          const expSlots = pj.expenses || [];
+          const maxNeeded = Math.max(
+            invSlots.length > 0 ? Math.floor((invSlots.length - 1) / 3) : 0,
+            expSlots.length > 0 ? Math.floor((expSlots.length - 1) / 3) : 0
+          );
+          const hasEmptyChild = Number(pj.sheet_child_row_count || 0) > maxNeeded;
+          const existingJobRec = existingJobs.find((ej) => ej.id === jm.existingJobId);
+          if (
+            existingJobRec &&
+            !isFixedScheduleRetainerJob(existingJobRec) &&
+            (hasEmptyChild || hasSlotGap_(invSlots) || hasSlotGap_(expSlots))
+          ) {
+            dirtyBridgeJobIds.add(jm.existingJobId);
+          }
+        }
+      }
+    }
+  }
+
   const usedExistingJobIds = new Set();
   const updateJobPayloads = [];
   const insertJobPayloads = [];
   const plannedJobsMeta = [];
   const jobIdByTabAndRow = new Map();
+  const jobRecordById = new Map();
 
   let didJobIdentityOrRowChange = false;
   for (const mod of models) {
@@ -1850,7 +1985,9 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
     const byExactRowIdentity = new Map();
     const byName = new Map();
     const byRowNum = new Map();
+    const existingByIdInTab = new Map();
     for (const ej of pool) {
+      existingByIdInTab.set(ej.id, ej);
       const pcK = normalizeTextKey_(ej.project_code);
       if (pcK) {
         if (!byProjectCode.has(pcK)) byProjectCode.set(pcK, []);
@@ -1870,12 +2007,24 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
     const indexes = { byProjectCode, byExactRowIdentity, byName, byRowNum };
 
     for (const j of mod.jobs) {
-      const matched = findMatchingExistingJob_(j, pool, indexes, usedExistingJobIds);
+      const bridgeCandidateId = inboundJobIdBySourceObj.get(j);
+      let matched =
+        bridgeCandidateId && !usedExistingJobIds.has(bridgeCandidateId)
+          ? existingByIdInTab.get(bridgeCandidateId) || null
+          : null;
+      if (!matched) {
+        matched = findMatchingExistingJob_(j, pool, indexes, usedExistingJobIds);
+      }
       if (matched) usedExistingJobIds.add(matched.id);
 
       const resolvedSeriesId = j.series_key
         ? seriesIdByTabAndKey.get(`${mod.tabType}::${j.series_key}`) || null
         : null;
+      const jobSplit = splitEntityFormulasAndNotes({
+        entityType: "job",
+        record: j,
+        tabName: mod.tabName,
+      });
 
       const rowPayload = {
         ...(matched?.id ? { id: matched.id } : {}),
@@ -1918,14 +2067,17 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
         jc_inv_no: j.jc_inv_no,
         raw_scalars: j.raw_scalars,
         custom_formulas: j.custom_formulas,
+        field_formulas: jobSplit.fieldFormulas,
         extra_fields: matched?.extra_fields?._externalLinks
           ? { ...(j.extra_fields || {}), _externalLinks: matched.extra_fields._externalLinks }
           : j.extra_fields,
         cell_notes: j.cell_notes,
+        field_notes: jobSplit.fieldNotes,
       };
 
       if (matched?.id) {
         jobIdByTabAndRow.set(`${j.tab_type}:${j.sheet_row_num}`, matched.id);
+        jobRecordById.set(matched.id, { ...rowPayload, _sheetCellFormulas: jobSplit.sheetCellFormulas, _sheetCellNotes: jobSplit.sheetCellNotes });
         if (
           forceFullUpsert ||
           hasRecordChanged_(
@@ -1945,7 +2097,7 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
               "jc_external_costs",
               "jc_prop_succ_fee_pct",
             ],
-            ["raw_scalars", "custom_formulas", "extra_fields", "cell_notes"]
+            ["raw_scalars", "custom_formulas", "field_formulas", "extra_fields", "cell_notes", "field_notes"]
           )
         ) {
           if (
@@ -1960,9 +2112,9 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
         }
       } else {
         didJobIdentityOrRowChange = true;
-        insertJobPayloads.push(rowPayload);
+        insertJobPayloads.push({ rowPayload, jobSplit });
       }
-      plannedJobsMeta.push({ sourceJob: j, matchedId: matched?.id || null });
+      plannedJobsMeta.push({ tabName: mod.tabName, sourceJob: j, matchedId: matched?.id || null });
     }
   }
 
@@ -1975,13 +2127,16 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
 
   const insertedJobsList = [];
   for (let i = 0; i < insertJobPayloads.length; i += 200) {
+    const slice = insertJobPayloads.slice(i, i + 200);
     const { data: insData, error: insErr } = await supabase
       .from("pulse_jobs")
-      .insert(insertJobPayloads.slice(i, i + 200))
-      .select("id, tab_type, sheet_row_num, project_code, customer_name, job_name, extra_fields");
+      .insert(slice.map((x) => x.rowPayload))
+      .select("*");
     if (insErr) throw new Error(`Failed inserting pulse_jobs: ${insErr.message}`);
     for (const r of insData || []) {
       jobIdByTabAndRow.set(`${r.tab_type}:${r.sheet_row_num}`, r.id);
+      const sp = splitEntityFormulasAndNotes({ entityType: "job", record: r, tabName: r.tab_type === "pipeline" ? "Pipeline" : "Confirmed" });
+      jobRecordById.set(r.id, { ...r, _sheetCellFormulas: sp.sheetCellFormulas, _sheetCellNotes: sp.sheetCellNotes });
       insertedJobsList.push(r);
     }
   }
@@ -2017,7 +2172,7 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
             });
           }
         }
-        await Promise.all(
+        const remapResults = await Promise.all(
           promoRemap.flatMap(({ oldId, newId, oldExternalLinks, newExtraFields }) => [
             supabase
               .from("pulse_notes")
@@ -2034,7 +2189,11 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
               ]
               : []),
           ])
-        ).catch(() => { });
+        );
+        const remapErr = remapResults.find((r) => r?.error)?.error;
+        if (remapErr) {
+          throw new Error(`Failed remapping promoted Pipeline notes/links before obsolete job deletion: ${remapErr.message}`);
+        }
       }
     }
   }
@@ -2047,7 +2206,66 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
     if (delJobErr) throw new Error(`Failed deleting obsolete pulse_jobs: ${delJobErr.message}`);
   }
 
-  // 3. Reconcile Invoices & Expenses for affected tabs (preserving UUIDs by real ref/appId first, then slot)
+  // 2b. Reconcile typed Fixed Retainer Periods (`pulse_retainer_periods`)
+  const seriesTypeById = new Map();
+  for (const s of existingSeries || []) {
+    if (s?.id) seriesTypeById.set(s.id, s);
+  }
+  for (const s of seriesToUpdate || []) {
+    if (s?.id) seriesTypeById.set(s.id, s);
+  }
+  for (const [k, sId] of seriesIdByTabAndKey.entries()) {
+    if (!seriesTypeById.has(sId)) {
+      const serMod = models.flatMap((m) => m.retainerSeries).find((x) => `${x.tab_type}::${x.series_key}` === k);
+      if (serMod) seriesTypeById.set(sId, serMod);
+    }
+  }
+
+  const desiredPeriods = [];
+  for (const { tabName, sourceJob } of plannedJobsMeta) {
+    const jobId = jobIdByTabAndRow.get(`${sourceJob.tab_type}:${sourceJob.sheet_row_num}`);
+    const jobRec = jobId ? jobRecordById.get(jobId) : null;
+    if (!jobRec) continue;
+    const { periods } = extractFixedRetainerPeriodsForJob({
+      job: jobRec,
+      seriesById: seriesTypeById,
+      invoicesForJob: sourceJob.invoices,
+      expensesForJob: sourceJob.expenses,
+    });
+    for (const p of periods) {
+      desiredPeriods.push({ ...p, _tabName: tabName, _parentRow: jobRec.sheet_row_num });
+    }
+  }
+
+  const periodIdByJobIdx = new Map();
+  const desiredPeriodLayoutMeta = [];
+  if (desiredPeriods.length > 0) {
+    const periodPayloads = desiredPeriods.map(({ _tabName, _parentRow, ...rest }) => rest);
+    for (let i = 0; i < periodPayloads.length; i += 200) {
+      const { data: upPeriods, error: pErr } = await supabase
+        .from("pulse_retainer_periods")
+        .upsert(periodPayloads.slice(i, i + 200), { onConflict: "job_id,period_index" })
+        .select("id, job_id, period_index, tab_type, metadata");
+      if (!pErr && Array.isArray(upPeriods)) {
+        for (const r of upPeriods) {
+          periodIdByJobIdx.set(`${r.job_id}:${r.period_index}`, r.id);
+          desiredPeriodLayoutMeta.push(r);
+        }
+      }
+    }
+  }
+  const desiredPeriodKeys = new Set(desiredPeriods.map((p) => `${p.job_id}:${p.period_index}`));
+  const obsoletePeriodIds = (existingPeriods || [])
+    .filter((ep) => !desiredPeriodKeys.has(`${ep.job_id}:${ep.period_index}`))
+    .map((ep) => ep.id);
+  for (let i = 0; i < obsoletePeriodIds.length; i += 200) {
+    await supabase
+      .from("pulse_retainer_periods")
+      .delete()
+      .in("id", obsoletePeriodIds.slice(i, i + 200));
+  }
+
+  // 3. Reconcile Invoices & Expenses for affected tabs (preserving UUIDs by Bridge layout -> ref/appId -> slot)
   const existingInvsByJobId = new Map();
   for (const inv of existingInvs) {
     if (!existingInvsByJobId.has(inv.job_id)) existingInvsByJobId.set(inv.job_id, []);
@@ -2062,22 +2280,33 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
   const usedInvIds = new Set();
   const invUpserts = [];
   const invInserts = [];
+  const keptOrUpdatedInvMeta = [];
+  const invTabAndParentRowById = new Map();
   const usedExpIds = new Set();
   const expUpserts = [];
   const expInserts = [];
+  const keptOrUpdatedExpMeta = [];
+  const expTabAndParentRowById = new Map();
   let totalInvsDesired = 0;
   let totalExpsDesired = 0;
 
-  for (const { sourceJob } of plannedJobsMeta) {
+  for (const { tabName, sourceJob } of plannedJobsMeta) {
     const jobId = jobIdByTabAndRow.get(`${sourceJob.tab_type}:${sourceJob.sheet_row_num}`);
     if (!jobId) continue;
+    const jobRec = jobRecordById.get(jobId);
+    const parentRow = Number(jobRec?.sheet_row_num ?? sourceJob.sheet_row_num);
+    const isFixedRet = jobRec ? isFixedScheduleRetainerJob(jobRec, seriesTypeById) : false;
 
     const jobExistingInvs = existingInvsByJobId.get(jobId) || [];
     for (const inv of sourceJob.invoices) {
       totalInvsDesired++;
       const refK = normalizeTextKey_(inv.invoice_ref);
-      let existingRec = null;
-      if (refK && !inv.is_placeholder) {
+      const bridgeInvId = inboundInvIdBySourceObj.get(inv);
+      let existingRec =
+        bridgeInvId && !usedInvIds.has(bridgeInvId)
+          ? jobExistingInvs.find((e) => e.id === bridgeInvId) || null
+          : null;
+      if (!existingRec && refK && !inv.is_placeholder) {
         existingRec =
           jobExistingInvs.find(
             (e) => !usedInvIds.has(e.id) && normalizeTextKey_(e.invoice_ref) === refK
@@ -2094,11 +2323,22 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
       }
       if (existingRec) usedInvIds.add(existingRec.id);
 
+      const invSplit = splitEntityFormulasAndNotes({
+        entityType: "job_invoice",
+        record: inv,
+        tabName,
+      });
+      const periodId =
+        isFixedRet && Number(inv.row_offset) >= 1
+          ? periodIdByJobIdx.get(`${jobId}:${Number(inv.row_offset) - 1}`) || null
+          : null;
+
       const rec = {
         ...(existingRec ? { id: existingRec.id } : {}),
         client_id: ctx.clientId,
         client_name: ctx.clientName,
         job_id: jobId,
+        retainer_period_id: periodId,
         accounting_invoice_id: refK ? accInvFkByRef.get(refK) || null : null,
         slot_order: inv.slot_order,
         row_offset: inv.row_offset,
@@ -2114,22 +2354,26 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
         is_placeholder: inv.is_placeholder,
         raw_cells: inv.raw_cells,
         custom_formulas: inv.custom_formulas,
+        field_formulas: invSplit.fieldFormulas,
         cell_notes: inv.cell_notes,
+        field_notes: invSplit.fieldNotes,
       };
       if (existingRec) {
+        keptOrUpdatedInvMeta.push({ rec, tabName, parentRow, split: invSplit });
         if (
           forceFullUpsert ||
+          (existingRec.retainer_period_id || null) !== (rec.retainer_period_id || null) ||
           hasRecordChanged_(
             existingRec,
             rec,
             ["slot_order", "row_offset", "slot_index", "amount", "days_to_pay", "of_which_recharged"],
-            ["raw_cells", "custom_formulas", "cell_notes"]
+            ["raw_cells", "custom_formulas", "field_formulas", "cell_notes", "field_notes"]
           )
         ) {
           invUpserts.push(rec);
         }
       } else {
-        invInserts.push(rec);
+        invInserts.push({ rec, tabName, parentRow, split: invSplit });
       }
     }
 
@@ -2137,8 +2381,12 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
     for (const exp of sourceJob.expenses) {
       totalExpsDesired++;
       const extK = normalizeTextKey_(exp.external_app_id);
-      let existingRec = null;
-      if (extK && !exp.is_placeholder) {
+      const bridgeExpId = inboundExpIdBySourceObj.get(exp);
+      let existingRec =
+        bridgeExpId && !usedExpIds.has(bridgeExpId)
+          ? jobExistingExps.find((e) => e.id === bridgeExpId) || null
+          : null;
+      if (!existingRec && extK && !exp.is_placeholder) {
         existingRec =
           jobExistingExps.find(
             (e) => !usedExpIds.has(e.id) && normalizeTextKey_(e.external_app_id) === extK
@@ -2155,11 +2403,22 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
       }
       if (existingRec) usedExpIds.add(existingRec.id);
 
+      const expSplit = splitEntityFormulasAndNotes({
+        entityType: "job_expense",
+        record: exp,
+        tabName,
+      });
+      const periodId =
+        isFixedRet && Number(exp.row_offset) >= 1
+          ? periodIdByJobIdx.get(`${jobId}:${Number(exp.row_offset) - 1}`) || null
+          : null;
+
       const rec = {
         ...(existingRec ? { id: existingRec.id } : {}),
         client_id: ctx.clientId,
         client_name: ctx.clientName,
         job_id: jobId,
+        retainer_period_id: periodId,
         accounting_direct_cost_id: extK ? accCostFkByExtId.get(extK) || null : null,
         slot_order: exp.slot_order,
         row_offset: exp.row_offset,
@@ -2174,22 +2433,26 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
         is_placeholder: exp.is_placeholder,
         raw_cells: exp.raw_cells,
         custom_formulas: exp.custom_formulas,
+        field_formulas: expSplit.fieldFormulas,
         cell_notes: exp.cell_notes,
+        field_notes: expSplit.fieldNotes,
       };
       if (existingRec) {
+        keptOrUpdatedExpMeta.push({ rec, tabName, parentRow, split: expSplit });
         if (
           forceFullUpsert ||
+          (existingRec.retainer_period_id || null) !== (rec.retainer_period_id || null) ||
           hasRecordChanged_(
             existingRec,
             rec,
             ["slot_order", "row_offset", "slot_index", "amount", "days_to_pay"],
-            ["raw_cells", "custom_formulas", "cell_notes"]
+            ["raw_cells", "custom_formulas", "field_formulas", "cell_notes", "field_notes"]
           )
         ) {
           expUpserts.push(rec);
         }
       } else {
-        expInserts.push(rec);
+        expInserts.push({ rec, tabName, parentRow, split: expSplit });
       }
     }
   }
@@ -2206,9 +2469,18 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
     const { error: e } = await supabase.from("pulse_job_invoices").upsert(invUpserts.slice(i, i + 200), { onConflict: "id" });
     if (e) throw new Error(`Failed updating pulse_job_invoices: ${e.message}`);
   }
+  const insertedInvMeta = [];
   for (let i = 0; i < invInserts.length; i += 200) {
-    const { error: e } = await supabase.from("pulse_job_invoices").insert(invInserts.slice(i, i + 200));
+    const slice = invInserts.slice(i, i + 200);
+    const { data: insInvs, error: e } = await supabase
+      .from("pulse_job_invoices")
+      .insert(slice.map((x) => x.rec))
+      .select("id, job_id, row_offset, slot_index");
     if (e) throw new Error(`Failed inserting pulse_job_invoices: ${e.message}`);
+    (insInvs || []).forEach((row, idx) => {
+      const meta = slice[idx];
+      if (meta) insertedInvMeta.push({ rec: { ...meta.rec, id: row.id }, tabName: meta.tabName, parentRow: meta.parentRow, split: meta.split });
+    });
   }
 
   const obsoleteExpIds = existingExps.filter((r) => !usedExpIds.has(r.id)).map((r) => r.id);
@@ -2223,9 +2495,146 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
     const { error: e } = await supabase.from("pulse_job_expenses").upsert(expUpserts.slice(i, i + 200), { onConflict: "id" });
     if (e) throw new Error(`Failed updating pulse_job_expenses: ${e.message}`);
   }
+  const insertedExpMeta = [];
   for (let i = 0; i < expInserts.length; i += 200) {
-    const { error: e } = await supabase.from("pulse_job_expenses").insert(expInserts.slice(i, i + 200));
+    const slice = expInserts.slice(i, i + 200);
+    const { data: insExps, error: e } = await supabase
+      .from("pulse_job_expenses")
+      .insert(slice.map((x) => x.rec))
+      .select("id, job_id, row_offset, slot_index");
     if (e) throw new Error(`Failed inserting pulse_job_expenses: ${e.message}`);
+    (insExps || []).forEach((row, idx) => {
+      const meta = slice[idx];
+      if (meta) insertedExpMeta.push({ rec: { ...meta.rec, id: row.id }, tabName: meta.tabName, parentRow: meta.parentRow, split: meta.split });
+    });
+  }
+
+  // 3b. Keep `pulse_sheet_bridge_layout_map` synchronized on affected tabs
+  try {
+    const desiredLayoutRows = [];
+    const desiredLayoutKeys = new Set();
+
+    for (const jobRec of jobRecordById.values()) {
+      const tName = jobRec.tab_type === "pipeline" ? "Pipeline" : "Confirmed";
+      const prevL = existingLayoutByKey.get(`${tName}:job:${jobRec.id}`);
+      const jobDirty = fromInboundSheetBridge ? dirtyBridgeJobIds.has(jobRec.id) : false;
+      const lastHumanAt = fromInboundSheetBridge ? bridgeEditIso : (prevL?.last_human_edit_at || null);
+      const lKey = `${tName}:job:${jobRec.id}`;
+      desiredLayoutKeys.add(lKey);
+      desiredLayoutRows.push({
+        client_id: ctx.clientId,
+        client_name: ctx.clientName,
+        tab_name: tName,
+        entity_type: "job",
+        entity_id: jobRec.id,
+        parent_entity_id: null,
+        sheet_row_num: Number(jobRec.sheet_row_num),
+        child_row_count: Math.max(0, Number(jobRec.sheet_child_row_count) || 0),
+        row_offset: 0,
+        slot_index: null,
+        sheet_cell_formulas: jobRec._sheetCellFormulas || {},
+        sheet_cell_notes: jobRec._sheetCellNotes || {},
+        needs_repack: jobDirty,
+        last_human_edit_at: lastHumanAt,
+        layout_metadata: {},
+      });
+    }
+
+    for (const pRec of desiredPeriodLayoutMeta) {
+      const parentJob = jobRecordById.get(pRec.job_id);
+      if (!parentJob) continue;
+      const tName = pRec.tab_type === "pipeline" ? "Pipeline" : "Confirmed";
+      const off = Number(pRec.period_index || 0) + 1;
+      const prevL = existingLayoutByKey.get(`${tName}:retainer_period:${pRec.id}`);
+      const lastHumanAt = fromInboundSheetBridge ? bridgeEditIso : (prevL?.last_human_edit_at || null);
+      desiredLayoutKeys.add(`${tName}:retainer_period:${pRec.id}`);
+      desiredLayoutRows.push({
+        client_id: ctx.clientId,
+        client_name: ctx.clientName,
+        tab_name: tName,
+        entity_type: "retainer_period",
+        entity_id: pRec.id,
+        parent_entity_id: pRec.job_id,
+        sheet_row_num: Number(parentJob.sheet_row_num) + off,
+        child_row_count: 0,
+        row_offset: off,
+        slot_index: null,
+        sheet_cell_formulas: pRec.metadata?.sheetCellFormulas || {},
+        sheet_cell_notes: pRec.metadata?.sheetCellNotes || {},
+        needs_repack: false,
+        last_human_edit_at: lastHumanAt,
+        layout_metadata: {},
+      });
+    }
+
+    for (const { rec, tabName, parentRow, split } of [...keptOrUpdatedInvMeta, ...insertedInvMeta]) {
+      if (!rec?.id) continue;
+      const prevL = existingLayoutByKey.get(`${tabName}:job_invoice:${rec.id}`);
+      const jobDirty = fromInboundSheetBridge ? dirtyBridgeJobIds.has(rec.job_id) : false;
+      const lastHumanAt = fromInboundSheetBridge ? bridgeEditIso : (prevL?.last_human_edit_at || null);
+      desiredLayoutKeys.add(`${tabName}:job_invoice:${rec.id}`);
+      desiredLayoutRows.push({
+        client_id: ctx.clientId,
+        client_name: ctx.clientName,
+        tab_name: tabName,
+        entity_type: "job_invoice",
+        entity_id: rec.id,
+        parent_entity_id: rec.job_id,
+        sheet_row_num: parentRow + Number(rec.row_offset || 0),
+        child_row_count: 0,
+        row_offset: Number(rec.row_offset || 0),
+        slot_index: Number(rec.slot_index || 0),
+        sheet_cell_formulas: split?.sheetCellFormulas || {},
+        sheet_cell_notes: split?.sheetCellNotes || {},
+        needs_repack: jobDirty,
+        last_human_edit_at: lastHumanAt,
+        layout_metadata: {},
+      });
+    }
+
+    for (const { rec, tabName, parentRow, split } of [...keptOrUpdatedExpMeta, ...insertedExpMeta]) {
+      if (!rec?.id) continue;
+      const prevL = existingLayoutByKey.get(`${tabName}:job_expense:${rec.id}`);
+      const jobDirty = fromInboundSheetBridge ? dirtyBridgeJobIds.has(rec.job_id) : false;
+      const lastHumanAt = fromInboundSheetBridge ? bridgeEditIso : (prevL?.last_human_edit_at || null);
+      desiredLayoutKeys.add(`${tabName}:job_expense:${rec.id}`);
+      desiredLayoutRows.push({
+        client_id: ctx.clientId,
+        client_name: ctx.clientName,
+        tab_name: tabName,
+        entity_type: "job_expense",
+        entity_id: rec.id,
+        parent_entity_id: rec.job_id,
+        sheet_row_num: parentRow + Number(rec.row_offset || 0),
+        child_row_count: 0,
+        row_offset: Number(rec.row_offset || 0),
+        slot_index: Number(rec.slot_index || 0),
+        sheet_cell_formulas: split?.sheetCellFormulas || {},
+        sheet_cell_notes: split?.sheetCellNotes || {},
+        needs_repack: jobDirty,
+        last_human_edit_at: lastHumanAt,
+        layout_metadata: {},
+      });
+    }
+
+    const staleLayoutIds = (existingLayoutRows || [])
+      .filter((lr) => !desiredLayoutKeys.has(`${lr.tab_name}:${lr.entity_type}:${lr.entity_id}`))
+      .map((lr) => lr.id);
+    for (let i = 0; i < staleLayoutIds.length; i += 200) {
+      await supabase.from("pulse_sheet_bridge_layout_map").delete().in("id", staleLayoutIds.slice(i, i + 200));
+    }
+    for (let i = 0; i < desiredLayoutRows.length; i += 250) {
+      await supabase
+        .from("pulse_sheet_bridge_layout_map")
+        .upsert(desiredLayoutRows.slice(i, i + 250), {
+          onConflict: "client_id,tab_name,entity_type,entity_id",
+        });
+    }
+  } catch (layoutErr) {
+    const msg = String(layoutErr?.message || "");
+    if (!/does not exist|schema cache|42P01/i.test(msg)) {
+      console.warn(`[relationalJobsService] Bridge layout_map sync warning (${ctx.clientName}):`, msg);
+    }
   }
 
   // Record reconciled UUIDs in short-lived memory cache for immediate post-save lookups
@@ -3303,13 +3712,17 @@ export async function preloadClientRelationalJobsBundle(
         ? "pipeline"
         : null;
 
-  let clMetaResp, jobs, invoices, expenses, series, retainerPeriods;
+  let clMetaResp, jobs, invoices, expenses, series, retainerPeriods, layoutRows;
   if (tabFilter) {
-    [clMetaResp, jobs, series, retainerPeriods] = await Promise.all([
+    const tabNameFilter = tabFilter === "pipeline" ? "Pipeline" : "Confirmed";
+    [clMetaResp, jobs, series, retainerPeriods, layoutRows] = await Promise.all([
       supabase.from("clients").select("metadata").eq("id", ctx.clientId).maybeSingle(),
       fetchAllRowsForClient_(supabase, "pulse_jobs", ctx.clientId, { tabType: tabFilter }),
       fetchAllRowsForClient_(supabase, "pulse_retainer_series", ctx.clientId, { tabType: tabFilter }),
       fetchAllRowsForClient_(supabase, "pulse_retainer_periods", ctx.clientId, { tabType: tabFilter }).catch(() => []),
+      fetchAllRowsForClient_(supabase, "pulse_sheet_bridge_layout_map", ctx.clientId, {
+        extraFilter: (q) => q.eq("tab_name", tabNameFilter),
+      }).catch(() => []),
     ]);
     const jobIds = jobs.map((j) => j.id);
     if (jobIds.length > 0) {
@@ -3322,14 +3735,24 @@ export async function preloadClientRelationalJobsBundle(
       expenses = [];
     }
   } else {
-    [clMetaResp, jobs, invoices, expenses, series, retainerPeriods] = await Promise.all([
+    [clMetaResp, jobs, invoices, expenses, series, retainerPeriods, layoutRows] = await Promise.all([
       supabase.from("clients").select("metadata").eq("id", ctx.clientId).maybeSingle(),
       fetchAllRowsForClient_(supabase, "pulse_jobs", ctx.clientId),
       fetchAllRowsForClient_(supabase, "pulse_job_invoices", ctx.clientId),
       fetchAllRowsForClient_(supabase, "pulse_job_expenses", ctx.clientId),
       fetchAllRowsForClient_(supabase, "pulse_retainer_series", ctx.clientId),
       fetchAllRowsForClient_(supabase, "pulse_retainer_periods", ctx.clientId).catch(() => []),
+      fetchAllRowsForClient_(supabase, "pulse_sheet_bridge_layout_map", ctx.clientId, {
+        extraFilter: (q) => q.in("tab_name", ["Confirmed", "Pipeline"]),
+      }).catch(() => []),
     ]);
+  }
+
+  const bridgeLayoutByTab = { Confirmed: new Map(), Pipeline: new Map() };
+  for (const l of layoutRows || []) {
+    if (!l?.entity_type || !l?.entity_id) continue;
+    const bucket = l.tab_name === "Pipeline" ? bridgeLayoutByTab.Pipeline : l.tab_name === "Confirmed" ? bridgeLayoutByTab.Confirmed : null;
+    if (bucket) bucket.set(`${l.entity_type}:${l.entity_id}`, l);
   }
 
   const jobsByTabAndRow = new Map();
@@ -3383,6 +3806,7 @@ export async function preloadClientRelationalJobsBundle(
     invoicesByJobId,
     expensesByJobId,
     retainerPeriodsByJobId,
+    bridgeLayoutByTab,
     relLookup: {
       clientId: ctx.clientId,
       jobsByTabAndRow,

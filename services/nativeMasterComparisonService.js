@@ -402,6 +402,21 @@ export async function evaluateNativeMasterComparisonsInMemory(
       (clientCalcsMap.PipeCalcs.values_grid || []).slice(0, 1000).map((r) => (r || []).slice(0, 267))
     )
     : [];
+
+  const checkMasterCalcIntegrity_ = (grid, tabLabel) => {
+    if (!Array.isArray(grid) || grid.length === 0) return;
+    const a1 = String(grid[0]?.[0] ?? "").trim();
+    if (/^#(REF!|ERROR!|NAME\?|VALUE!)/i.test(a1)) {
+      throw new Error(`Collapsed/blocked ${tabLabel}!A1 ("${a1.slice(0, 40)}") — aborting master comparison evaluation.`);
+    }
+    if (!(grid[0] || []).some((cell) => String(cell ?? "").trim() !== "")) {
+      throw new Error(`Collapsed ${tabLabel} row-0 headers — aborting master comparison evaluation.`);
+    }
+  };
+  if (useDb) {
+    checkMasterCalcIntegrity_(clientConfCalcs, "ConfCalcs");
+    checkMasterCalcIntegrity_(clientPipeCalcs, "PipeCalcs");
+  }
   const clientOutgoings = outRecon
     ? compactGrid2D((outRecon.valuesGrid || []).slice(0, 295).map((r) => (r || []).slice(0, 50)))
     : [];
@@ -779,16 +794,7 @@ export async function computeAndPersistNativeMasterComparisons(
       }
     }
 
-    if (untouchedCompTypes.length > 0) {
-      const { error: touchErr } = await supabase
-        .from("pulse_master_comparisons")
-        .update({ computed_at: nowIso })
-        .eq("client_id", ctx.clientId)
-        .in("comparison_type", untouchedCompTypes);
-      if (touchErr) {
-        throw new Error(`pulse_master_comparisons timestamp touch failed (${ctx.clientName}): ${touchErr.message}`);
-      }
-    }
+    // Do NOT bump computed_at on untouchedCompTypes — preserve true per-domain freshness.
 
     if (!effectiveDomains) {
       const byTab = {};
@@ -953,7 +959,21 @@ export async function loadPersistedOrEvaluateMasterComparisonTab(
         .from("pulse_client_tab_blueprints")
         .select("updated_at")
         .eq("client_id", ctx.clientId)
-        .in("tab_name", ["Confirmed", "Pipeline", "Outgoings", "OutgNotes"]),
+        .in("tab_name", [
+          "Confirmed",
+          "Pipeline",
+          "Outgoings",
+          "OutgNotes",
+          "KeyInfo",
+          "Salaries",
+          "Budget",
+          "NBtoFind",
+          "Cash",
+          "ConfCalcs",
+          "PipeCalcs",
+          "Dashboard",
+          "Year0Data",
+        ]),
     ]);
 
     const isRelationalComp =
@@ -962,21 +982,23 @@ export async function loadPersistedOrEvaluateMasterComparisonTab(
       ? MASTER_COMP_TABS.length - PHASE7A_REPLACED_COMP_TABS.length
       : MASTER_COMP_TABS.length;
     const metaRows = metaRes?.data;
-    const hasRequestedType = Array.isArray(metaRows) && metaRows.some((r) => r.comparison_type === compType);
+    const requestedMeta = Array.isArray(metaRows) ? metaRows.find((r) => r.comparison_type === compType) : null;
+    const hasRequestedType = Boolean(requestedMeta);
     if (!metaRes?.error && Array.isArray(metaRows) && metaRows.length >= expectedRowsCount && hasRequestedType) {
-      const newestMs = metaRows.reduce((m, r) => {
+      const oldestMs = metaRows.reduce((m, r) => {
         const t = r.computed_at ? Date.parse(r.computed_at) : 0;
-        return t > m ? t : m;
+        if (!t) return 0;
+        return m === 0 || t < m ? t : m;
       }, 0);
+      const requestedComputedMs = requestedMeta?.computed_at ? Date.parse(requestedMeta.computed_at) || 0 : oldestMs;
+      const newestMs = Math.min(oldestMs, requestedComputedMs);
 
       let effectiveMasterSyncUpdatedMs = 0;
       if (mSyncRes?.data?.updated_at) {
         const syncU = Date.parse(mSyncRes.data.updated_at) || 0;
         const baseU = mSyncRes.data.baseline_at ? (Date.parse(mSyncRes.data.baseline_at) || 0) : 0;
-        if (baseU > 0 && Math.abs(syncU - baseU) < 10000) {
-          effectiveMasterSyncUpdatedMs = mSyncRes.data.prev_master_at
-            ? (Date.parse(mSyncRes.data.prev_master_at) || 0)
-            : 0;
+        if (baseU > 0 && syncU === baseU && !mSyncRes.data.prev_master_at) {
+          effectiveMasterSyncUpdatedMs = 0;
         } else {
           effectiveMasterSyncUpdatedMs = syncU;
         }

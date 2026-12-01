@@ -789,6 +789,7 @@ export function parseOutgNotesTabToContractorEntries({
   formulasGrid = [],
   outgoingItemByRow = new Map(),
   accCostFkByExtId = new Map(),
+  colToYm = null,
 }) {
   const headerRow = Array.isArray(valuesGrid[0]) ? valuesGrid[0] : [];
   const entries = [];
@@ -806,7 +807,7 @@ export function parseOutgNotesTabToContractorEntries({
       if (!isNonEmptyCell_(rawVal) && !hasF) continue;
 
       const { fyIndex, monthIndex } = resolveOutgoingsFyInfo_(c);
-      const periodYm = parseHeaderYearMonth_(headerRow[c]);
+      const periodYm = parseHeaderYearMonth_(headerRow[c]) || (colToYm instanceof Map ? colToYm.get(c) || "" : "");
       const isNum = typeof rawVal === "number";
       const cellStr = isNonEmptyCell_(rawVal) ? String(rawVal) : "";
 
@@ -2001,7 +2002,7 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
   let outRollups = null;
   let budRollups = null;
   const cachedNbRowResp =
-    tabSet.has("Salaries") || tabSet.has("Outgoings") || tabSet.has("Budget") || tabSet.has("NBtoFind")
+    tabSet.has("Salaries") || tabSet.has("Outgoings") || tabSet.has("OutgNotes") || tabSet.has("Budget") || tabSet.has("NBtoFind")
       ? await supabase.from("pulse_nb_to_find").select("*").eq("client_id", ctx.clientId).maybeSingle()
       : { data: null };
   const existingNbSnapshot = cachedNbRowResp?.data || null;
@@ -2184,6 +2185,12 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       if (k) accCostFkByExtId.set(k, r.id);
     }
 
+    const outgNotesLookups = buildClientHeaderYmLookups({
+      rollups: {
+        ...fallbackRollupsSnapshot,
+        ...(outRollups ? { _outgoingsRollups: outRollups } : {}),
+      },
+    });
     const desiredEntries = parseOutgNotesTabToContractorEntries({
       clientId: ctx.clientId,
       clientName: ctx.clientName,
@@ -2191,6 +2198,7 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       formulasGrid: g.formulas_grid,
       outgoingItemByRow,
       accCostFkByExtId,
+      colToYm: outgNotesLookups.Outgoings.colToYm,
     });
 
     const byAppId = new Map();
@@ -2215,7 +2223,12 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       if (prev) {
         usedIds.add(prev.id);
         const payload = { id: prev.id, ...ce };
-        if (forceFullUpsert || hasRecordChanged_(prev, payload, ["sheet_row_num", "sheet_col_idx", "fy_index", "month_index", "block_order", "amount"])) {
+        if (
+          forceFullUpsert ||
+          prev.period_ym !== payload.period_ym ||
+          prev.outgoing_item_id !== payload.outgoing_item_id ||
+          hasRecordChanged_(prev, payload, ["sheet_row_num", "sheet_col_idx", "fy_index", "month_index", "block_order", "amount"])
+        ) {
           toUpsert.push(payload);
         }
       } else {

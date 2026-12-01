@@ -203,7 +203,7 @@ export default async function handler(req, res) {
         error: sessionUser.isAdmin ? (err.message || "Failed to save cash changes") : sanitizeSpreadsheetTerms(err.message || "Failed to save cash changes")
       });
     } finally {
-      await flushImmediateAndScheduleBackgroundClientRecomputes().catch(() => {});
+      await flushImmediateAndScheduleBackgroundClientRecomputes().catch(() => { });
     }
   }
 

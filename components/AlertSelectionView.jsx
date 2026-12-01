@@ -363,6 +363,7 @@ export default function AlertSelectionView({
           clientName: resolvedClientName,
           tabName: "Confirmed",
           confirmedRow: m.confirmedRow || alert.confirmedRow,
+          jobUuid: m.jobUuid || alert.jobUuid || undefined,
           endClientName: m.endClientName || alert.endClientName || "",
           jobName: m.jobName || alert.jobName || "",
           automationCommanderSheetId: automationCommanderSheetId || "",
@@ -370,7 +371,7 @@ export default function AlertSelectionView({
       });
       const data = await res.json();
       if (!data.success) {
-        throw new Error(data.error || "Failed to tidy job layout.");
+        throw new Error(data.error || "Failed to tidy sheet layout.");
       }
 
       if (alert.alertKey && automationCommanderSheetId) {
@@ -385,7 +386,7 @@ export default function AlertSelectionView({
             alertData: alert,
             clientName: cName || alert.clientName || "",
             sessionId: sessionId || "",
-            resolution: "Tidied job layout",
+            resolution: "Tidied sheet layout",
           }),
         }).catch((resolveErr) => {
           console.warn("Failed to mark proactive alert as resolved:", resolveErr);
@@ -394,8 +395,8 @@ export default function AlertSelectionView({
 
       removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex);
     } catch (err) {
-      console.error("Error tidying job layout:", err);
-      setAcceptError(isAdmin ? (err.message || "Failed to tidy job layout.") : sanitizeSpreadsheetTerms(err.message || "Failed to tidy job layout."));
+      console.error("Error tidying sheet layout:", err);
+      setAcceptError(isAdmin ? (err.message || "Failed to tidy sheet layout.") : sanitizeSpreadsheetTerms(err.message || "Failed to tidy sheet layout."));
     } finally {
       setTidyingAlertKey(null);
     }
@@ -1909,8 +1910,6 @@ export default function AlertSelectionView({
             onViewInvoiceDetails={openInvoiceDetailsFromAlert}
             onDeleteInvoice={setDeleteInvoiceTarget}
             onDeleteExpense={setDeleteExpenseTarget}
-            onTidyJobLayout={handleTidyJobLayout}
-            tidyingAlertKey={tidyingAlertKey}
           />
         ) : (
           <>
@@ -3767,15 +3766,15 @@ export default function AlertSelectionView({
                                                   Delete expense from Pulse
                                                 </button>
                                               )}
-                                              {alert.alertType === "job_structure_error" && (m.canAutoTidy || alert.canAutoTidy || /slot\s+[123]|empty.*slot|after an automatic placeholder/i.test(alert.detail || "")) && (
+                                              {isAdmin && alert.alertType === "job_structure_error" && (m.canAutoTidy || alert.canAutoTidy || /slot\s+[123]|empty.*slot|after an automatic placeholder/i.test(alert.detail || "")) && (
                                                 <button
                                                   className="triage-btn"
                                                   disabled={tidyingAlertKey === (alert.alertKey || `row-${alert.rowIndex}`)}
                                                   onClick={() => handleTidyJobLayout(alert, clientInfo, cName)}
                                                   style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#0f766e", borderColor: "#99f6e4", whiteSpace: "nowrap" }}
-                                                  title="Reorganise invoice and expense entries on this job"
+                                                  title="Compact and resync invoice and expense slots on the paired Google Sheet"
                                                 >
-                                                  {tidyingAlertKey === (alert.alertKey || `row-${alert.rowIndex}`) ? "Tidying..." : "Tidy job layout"}
+                                                  {tidyingAlertKey === (alert.alertKey || `row-${alert.rowIndex}`) ? "Tidying..." : "Tidy sheet layout"}
                                                 </button>
                                               )}
                                               {isAdmin && (clientInfo?.clientSheetId || clientInfo?.masterSheetId) && (

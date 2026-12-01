@@ -59,6 +59,9 @@ import {
   cleanupEmptyTrailingProjectChildRows_,
   evaluateProcessRetainerAudit_,
   computeUpdatedRollingLog_,
+  detectCollapsedCalcsTab_,
+  detectCollapsedInvoiceInputs_,
+  isSheetErrorToken_,
 } from "./nativeInvoiceAutomatorService.js";
 import { pullNativeAccountingDirectCosts } from "./nativeAccountingPullService.js";
 import { sanitizeSheetCell_ } from "./nativeConnectorUtils.js";
@@ -1628,19 +1631,35 @@ function clearConfirmedSlot_(targetTab, row, slotCols, rowArr) {
   }
 }
 
+function isCollapsedFormulaCellLocal_(tab, r1, c1, rawVal) {
+  if (isSheetErrorToken_(rawVal)) return true;
+  const f = typeof tab?.getFormula === "function" ? String(tab.getFormula(r1, c1) || "").trim() : "";
+  if (f.startsWith("=") && (rawVal === "" || rawVal === null || rawVal === undefined)) return true;
+  return false;
+}
+
 export function runExpenseSheetAudit_({ targetTab, calcsTab, alertTab, sheetName, nowDate = new Date() } = {}) {
   const expenseLogicMode = (alertTab ? getTabCellValue_(alertTab, "B105") : "") || "100 at start";
   const retainerDayVal = parseInt(alertTab ? getTabCellValue_(alertTab, "B106") : "", 10) || 28;
 
   const data = targetTab.getValues();
   if (data.length < 1) return { totalUpdates: 0, newGaps: 0, logs: [] };
+  if (calcsTab != null) {
+    const calcsCheck = detectCollapsedCalcsTab_(calcsTab, targetTab);
+    if (calcsCheck.collapsed) {
+      return { totalUpdates: 0, newGaps: 0, logs: [calcsCheck.reason], hasError: true, error: calcsCheck.reason };
+    }
+  }
   const headers = (data[0] || []).map((h) => String(h || "").trim().toLowerCase());
 
   const calcData = calcsTab ? calcsTab.getValues() : [];
   const calcHeaders = calcData.length > 0 ? (calcData[0] || []).map((h) => String(h || "").trim().toLowerCase()) : [];
 
-  const calcStartCol = calcHeaders.indexOf("start month");
-  const calcEndCol = calcHeaders.indexOf("end month");
+  const rawCalcStartCol = calcHeaders.indexOf("start month");
+  const rawCalcEndCol = calcHeaders.indexOf("end month");
+  const maxCalcCols = Math.max(calcHeaders.length, calcData[1]?.length || 0, calcData[2]?.length || 0);
+  const calcStartCol = rawCalcStartCol !== -1 ? rawCalcStartCol : (maxCalcCols > 147 ? 146 : -1);
+  const calcEndCol = rawCalcEndCol !== -1 ? rawCalcEndCol : (maxCalcCols > 147 ? 147 : -1);
   const localLogs = [];
 
   const getIdx = (input) => {
@@ -1938,7 +1957,14 @@ export function runExpenseSheetAudit_({ targetTab, calcsTab, alertTab, sheetName
     const rawType = String(row[colType] || "").toLowerCase();
     const jobName = String(row[colJobName] || "");
     const clientName = String(row[colClient] || "");
-    const rawBudget = parseMoney(row[colDirectCostBudget]);
+    const rawBudgetCell = row[colDirectCostBudget];
+    if (isCollapsedFormulaCellLocal_(targetTab, i + 1, colDirectCostBudget + 1, rawBudgetCell)) {
+      localLogs.push(`[${sheetName}] Skipped row ${i + 1}: collapsed/error Direct costs cell.`);
+      const childCount = isParentWithChildren_(i) ? countChildRows_(i) : 0;
+      i += 1 + childCount;
+      continue;
+    }
+    const rawBudget = parseMoney(rawBudgetCell);
 
     if (sheetName === "Pipeline") {
       const likelihood = parseFloat(String(row[colLikelihood]).replace(/[^0-9.-]/g, ""));
@@ -2688,7 +2714,15 @@ export function evaluateAuditAllOutgoingsGaps_({
         let note = notes[r]?.[c] || "";
         if (!note && !(inContractorZone && isTargetColumn(c))) continue;
 
-        const cellVal = parseFloat(values[r]?.[c]);
+        const rawCellVal = values[r]?.[c];
+        const cellVal = parseFloat(rawCellVal);
+        if (
+          isCollapsedFormulaCellLocal_(outgoingsTab, r + 1, c + 1, rawCellVal) ||
+          (Number.isNaN(cellVal) && String(rawCellVal ?? "").trim() !== "")
+        ) {
+          logDetails.push(`[Outgoings] Skipped collapsed/error cell at row ${r + 1}, col ${c + 1}`);
+          continue;
+        }
         const isZero = Number.isNaN(cellVal) || Math.abs(cellVal) < 0.001;
         const contractor = values[r]?.[0] || "Row " + (r + 1);
         const monthStr =
@@ -3142,7 +3176,14 @@ export function evaluateUpdateOverdueExpensesInOutgoings_({
           let cellChanged = false;
           const cellLogs = [];
 
-          const cellVal = parseFloat(values[r]?.[c]);
+          const rawCellVal = values[r]?.[c];
+          const cellVal = parseFloat(rawCellVal);
+          if (
+            isCollapsedFormulaCellLocal_(outgoingsTab, r + 1, c + 1, rawCellVal) ||
+            (Number.isNaN(cellVal) && String(rawCellVal ?? "").trim() !== "")
+          ) {
+            continue;
+          }
           const isZeroCell = Number.isNaN(cellVal) || Math.abs(cellVal) < 0.001;
           if (isZeroCell) {
             const hasNonPlaceholderOrPaid = rawBlocks.some((blk) => {
@@ -4213,13 +4254,23 @@ export async function runNativeExpenseSequenceDirect(
     // Step 1: Retainer Audit Pre-Check (does NOT write DataChgAlert!AQ2)
     const runRetainerFix = String(getTabCellValue_(alertTab, "B48")) === "Yes";
     if (runRetainerFix) {
-      await progress("Auditing retainer schedules for expenses...");
-      const retainerRes = evaluateProcessRetainerAudit_({
-        keyInfoTab,
-        alertTab,
+      const preRetGuard = detectCollapsedInvoiceInputs_({
         confirmedTab: clientTabs.Confirmed,
-        nowDate,
+        confCalcsTab: clientTabs.ConfCalcs,
+        clientName: ctx?.clientName || "",
       });
+      if (preRetGuard.collapsed) {
+        logs.push(preRetGuard.reason);
+        hasExpErrors = true;
+        if (!firstError) firstError = preRetGuard.reason;
+      } else {
+        await progress("Auditing retainer schedules for expenses...");
+        const retainerRes = evaluateProcessRetainerAudit_({
+          keyInfoTab,
+          alertTab,
+          confirmedTab: clientTabs.Confirmed,
+          nowDate,
+        });
       if (retainerRes.hasError || retainerRes.error) {
         logs.push(`Error: Retainer Audit - ${retainerRes.error}`);
         hasExpErrors = true;
@@ -4235,6 +4286,7 @@ export async function runNativeExpenseSequenceDirect(
         }
         if (clientTabs.Confirmed?.dirty) {
           await refreshClientCalcTabsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
+        }
         }
       }
     }
@@ -4287,11 +4339,24 @@ export async function runNativeExpenseSequenceDirect(
           updatedExpenses: pullRes.updatedExpenses || [],
         };
         if (Array.isArray(pullRes.allExpenseData)) {
-          breakdownRes = await syncExpenseTransactionBreakdownDirect(ctx, {
-            sheets: sheetsApi,
-            injectedExpenseRows: pullRes.allExpenseData,
-            dryRun,
-          }).catch(() => null);
+          try {
+            breakdownRes = await syncExpenseTransactionBreakdownDirect(ctx, {
+              sheets: sheetsApi,
+              injectedExpenseRows: pullRes.allExpenseData,
+              dryRun,
+            });
+            if (breakdownRes && breakdownRes.success === false) {
+              const bdErrMsg = `Error: Expense Breakdown - ${breakdownRes.error || "Failed or aborted"}`;
+              logs.push(bdErrMsg);
+              hasExpErrors = true;
+              if (!firstError) firstError = bdErrMsg;
+            }
+          } catch (bdErr) {
+            const bdErrMsg = `Error: Expense Breakdown - ${bdErr?.message || bdErr}`;
+            logs.push(bdErrMsg);
+            hasExpErrors = true;
+            if (!firstError) firstError = bdErrMsg;
+          }
         }
       } else {
         expPullError = pullRes?.lastError || "Expense pull returned failure.";
@@ -4347,6 +4412,10 @@ export async function runNativeExpenseSequenceDirect(
     }).safeNotes;
 
     // Step 6 & 7: Activate DirComp (B101) -> AutoTick -> PushExpDetails
+    const prePushCalcsGuard = detectCollapsedCalcsTab_(clientTabs.ConfCalcs, clientTabs.Confirmed);
+    if (prePushCalcsGuard.collapsed) {
+      throw new Error(prePushCalcsGuard.reason);
+    }
     await progress("Matching and pushing expenses to Confirmed and Outgoings...");
     const viewComparison = getTabCellValue_(alertTab, "B101");
     const evalB101 = buildDirCompGridWithControls_(
@@ -4525,7 +4594,14 @@ export async function runNativeExpenseSequenceDirect(
       if (!firstError) firstError = `Error: Pull Outgoings Notes - ${notesErr2.message}`;
     } finally {
       if (!dryRun && remainingDirty.length > 0 && !pulledNotesOk) {
-        await flushPendingClientRecomputes(sheetsApi, ctx.clientName).catch(() => { });
+        try {
+          await flushPendingClientRecomputes(sheetsApi, ctx.clientName, { throwOnError: true });
+        } catch (flushErr) {
+          const msgErr = `Error: Flush Client Recomputes - ${flushErr?.message || flushErr}`;
+          logs.push(msgErr);
+          hasExpErrors = true;
+          if (!firstError) firstError = msgErr;
+        }
       }
     }
 

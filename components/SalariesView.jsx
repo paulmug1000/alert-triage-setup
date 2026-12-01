@@ -337,6 +337,7 @@ export default function SalariesView({
           masterSheetId: selectedClient.masterSheetId,
           clientSheetId: selectedClient.clientSheetId,
           sheetRow: updatedEmp.sheetRow,
+          employeeUuid: updatedEmp.employeeUuid || null,
           employeeData: {
             name: updatedEmp.name,
             role: updatedEmp.role,
@@ -396,6 +397,10 @@ export default function SalariesView({
     setSavingDividendPct(true);
     setError(null);
     try {
+      const row118Uuid =
+        salariesData?.dividends?.fyConfigs?.[selectedFyIdx]?.row118?.outgoingItemUuid ||
+        salariesData?.dividends?.fyConfigs?.[0]?.row118?.outgoingItemUuid ||
+        null;
       const res = await fetch("/api/pma/salaries", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -405,6 +410,7 @@ export default function SalariesView({
           masterSheetId: selectedClient.masterSheetId,
           clientSheetId: selectedClient.clientSheetId,
           sheetRow: 118,
+          ...(row118Uuid ? { outgoingItemUuid: row118Uuid } : {}),
           deliveryPct: dividendPctInput,
         }),
       });
@@ -450,6 +456,22 @@ export default function SalariesView({
     setSaving(true);
     setError(null);
     try {
+      const rowProp = targetRow === 119 ? "row119" : "row118";
+      const outgoingItemUuid =
+        salariesData?.dividends?.fyConfigs?.[selectedFyIdx]?.[rowProp]?.outgoingItemUuid ||
+        salariesData?.dividends?.fyConfigs?.[0]?.[rowProp]?.outgoingItemUuid ||
+        null;
+      const colToIso = new Map();
+      (salariesData?.dividends?.fyConfigs || []).forEach((fy) => {
+        (fy.monthCols || []).forEach((mc) => {
+          if (mc.colLetter && mc.isoMonth) colToIso.set(mc.colLetter, mc.isoMonth);
+        });
+      });
+      const semanticMonthlyAmounts = {};
+      for (const [colLetter, val] of Object.entries(monthlyAmounts)) {
+        const key = colToIso.get(colLetter) || colLetter;
+        semanticMonthlyAmounts[key] = val;
+      }
       const res = await fetch("/api/pma/salaries", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -459,7 +481,8 @@ export default function SalariesView({
           masterSheetId: selectedClient.masterSheetId,
           clientSheetId: selectedClient.clientSheetId,
           sheetRow: targetRow,
-          monthlyAmounts,
+          ...(outgoingItemUuid ? { outgoingItemUuid } : {}),
+          monthlyAmounts: semanticMonthlyAmounts,
         }),
       });
       const data = await res.json();
@@ -687,7 +710,9 @@ export default function SalariesView({
           masterSheetId: selectedClient.masterSheetId,
           clientSheetId: selectedClient.clientSheetId,
           sheetRow: ea.sheetRow,
+          ...(ea.employeeUuid ? { employeeUuid: ea.employeeUuid } : {}),
           colLetterStart: currentMonth.colStartLetter,
+          ...(currentMonth.isoMonth ? { monthKey: currentMonth.isoMonth } : {}),
           amounts: [0, 0, 0, 0, 0, 0, 0],
         }),
       });

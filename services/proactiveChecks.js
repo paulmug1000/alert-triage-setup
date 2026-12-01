@@ -1501,6 +1501,12 @@ export async function checkJobStructureErrors_(clientName, clientSheetId, shared
     const data = sharedData?.confirmedDataWide || sharedData?.confirmedData || [];
     if (data.length < 2) return alerts;
 
+    const phase8Meta = sharedData?._phase8Meta || null;
+    const enforceSheetSlotLayout =
+      !phase8Meta ||
+      phase8Meta.clientMode === "sheet" ||
+      phase8Meta.sheetBridgeMode === "live";
+
     const invAmtIdx = [41, 48, 55], expAmtIdx = [76, 83, 90];
     const hasVal = (v) => v !== "" && v !== null && v !== undefined && String(v).trim() !== "";
     const hasInvSlotData = (row, sIdx) => {
@@ -1529,6 +1535,11 @@ export async function checkJobStructureErrors_(clientName, clientSheetId, shared
       const isRetainer = jobType.includes("retainer");
       const isVarRetainer = isVariableRetainerRow(row);
       const isFixedRetainer = isFixedScheduleRetainer(row);
+      const relJob = sharedData?.confirmedJobsByRow?.get(r + 1) || null;
+      const periodCount =
+        relJob?.id && sharedData?.retainerPeriodsByJobId
+          ? (sharedData.retainerPeriodsByJobId.get(relJob.id)?.length || 0)
+          : 0;
       const jobRows = collectJobRows_(data, r);
       const hasChildren = jobRows.length > 1;
       const problems = [];
@@ -1555,11 +1566,12 @@ export async function checkJobStructureErrors_(clientName, clientSheetId, shared
         console.log(`  - endVal:   "${endVal}" -> parsed: ${parsedEnd}`);
       }
 
-      if (isFixedRetainer && !hasChildren && !isSingleMonth) {
+      if (isFixedRetainer && !hasChildren && periodCount === 0 && !isSingleMonth) {
         problems.push(`Row ${r + 1} (parent): retainer job has no child rows (single-row retainers are not allowed)`);
       }
 
-      for (let jr = 0; jr < jobRows.length; jr++) {
+      if (enforceSheetSlotLayout) {
+        for (let jr = 0; jr < jobRows.length; jr++) {
         const jRow = jobRows[jr].row, jSheetRow = jobRows[jr].sheetRow;
         const rowLabel = `Row ${jSheetRow} (${jobRows[jr].isParent ? "parent" : "child"})`;
 
@@ -1673,6 +1685,7 @@ export async function checkJobStructureErrors_(clientName, clientSheetId, shared
           }
         }
       }
+      }
 
       if (problems.length > 0) {
         const problemFootprint = Buffer.from(problems.join("; ")).toString("base64");
@@ -1683,10 +1696,25 @@ export async function checkJobStructureErrors_(clientName, clientSheetId, shared
           alertKey: `job_structure_error|${clientName}|${jobClient}|${jobNameV}${projectCode ? `|${projectCode}` : ""}|${problemFootprint}`,
           heading: "Job structure doesn't match expected invoice/expense layout",
           detail: `${jobClient} | ${jobNameV}${projectCode ? ` [${projectCode}]` : ""} (${typeLabel}): ${problems.join("; ")}`,
-          jobName: jobNameV, endClientName: jobClient, projectCode, confirmedRow: r + 1, isRetainer: isFixedRetainer, isVariableRetainer: isVarRetainer, canAutoTidy: hasAutoFixableLayoutIssue,
+          jobName: jobNameV,
+          endClientName: jobClient,
+          projectCode,
+          confirmedRow: r + 1,
+          ...(relJob?.id ? { jobUuid: relJob.id } : {}),
+          isRetainer: isFixedRetainer,
+          isVariableRetainer: isVarRetainer,
+          canAutoTidy: hasAutoFixableLayoutIssue,
           metadata: {
-            jobName: jobNameV, endClientName: jobClient, projectCode, confirmedRow: r + 1, isRetainer: isFixedRetainer, isVariableRetainer: isVarRetainer, clientName, canAutoTidy: hasAutoFixableLayoutIssue
-          }
+            jobName: jobNameV,
+            endClientName: jobClient,
+            projectCode,
+            confirmedRow: r + 1,
+            ...(relJob?.id ? { jobUuid: relJob.id } : {}),
+            isRetainer: isFixedRetainer,
+            isVariableRetainer: isVarRetainer,
+            clientName,
+            canAutoTidy: hasAutoFixableLayoutIssue,
+          },
         });
       }
       r += jobRows.length;

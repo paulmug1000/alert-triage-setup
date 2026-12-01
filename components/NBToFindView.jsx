@@ -300,10 +300,28 @@ export default function NBToFindView({
     }
   };
 
+  // ── SEMANTIC FIELD / MONTH HELPERS ─────────────────────────────────────────
+  const nbFieldKeyForRow = (r) =>
+  ({
+    3: "manual_revenue_targets",
+    5: "manual_direct_costs",
+    10: "total_income_targets",
+    25: "use_nb_flags",
+  }[Number(r)] || null);
+
+  const resolveIsoMonthForCol = (data, colLetter) => {
+    for (const fy of data?.fyConfigs || []) {
+      const found = (fy?.monthCols || []).find((m) => m.colLetter === colLetter);
+      if (found?.isoMonth) return found.isoMonth;
+    }
+    return colLetter;
+  };
+
   // ── SAVE ROW 25 YES/NO DROPDOWN (Underneath Each Month) ───────────────────
   const handleToggleMonthActive = async (colLetter, currentVal) => {
     if (!selectedClient || !isAdmin) return;
     const nextVal = currentVal === "Yes" ? "No" : "Yes";
+    const monthKey = resolveIsoMonthForCol(nbData, colLetter);
     setSaving(true);
     setSavingAction(`month-${colLetter}`);
     setError(null);
@@ -316,8 +334,9 @@ export default function NBToFindView({
           clientName: selectedClient.clientName,
           clientSheetId: selectedClient.clientSheetId,
           sheetRow: 25,
+          fieldKey: "use_nb_flags",
           monthlyValues: {
-            [colLetter]: nextVal,
+            [monthKey]: nextVal,
           },
         }),
       });
@@ -366,6 +385,10 @@ export default function NBToFindView({
     setSavingAction("all-targets");
     setError(null);
     try {
+      const semanticTargetInputs = {};
+      for (const [colLetter, val] of Object.entries(targetInputs || {})) {
+        semanticTargetInputs[resolveIsoMonthForCol(nbData, colLetter)] = val;
+      }
       const res = await fetch("/api/pma/nbtofind", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -374,7 +397,8 @@ export default function NBToFindView({
           clientName: selectedClient.clientName,
           clientSheetId: selectedClient.clientSheetId,
           sheetRow: editingTargetsRow,
-          monthlyValues: targetInputs,
+          fieldKey: nbFieldKeyForRow(editingTargetsRow),
+          monthlyValues: semanticTargetInputs,
         }),
       });
       const data = await res.json();
@@ -426,6 +450,7 @@ export default function NBToFindView({
     setSavingAction("single-cell");
     setError(null);
     try {
+      const semanticCellKey = editingSingleCell.isoMonth || resolveIsoMonthForCol(nbData, editingSingleCell.colLetter);
       const res = await fetch("/api/pma/nbtofind", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -434,11 +459,12 @@ export default function NBToFindView({
           clientName: selectedClient.clientName,
           clientSheetId: selectedClient.clientSheetId,
           sheetRow: editingSingleCell.rowNum,
+          fieldKey: nbFieldKeyForRow(editingSingleCell.rowNum),
           monthlyValues: {
-            [editingSingleCell.colLetter]: singleCellValue,
+            [semanticCellKey]: singleCellValue,
           },
           cellNotes: {
-            [editingSingleCell.colLetter]: singleCellNoteValue,
+            [semanticCellKey]: singleCellNoteValue,
           },
         }),
       });

@@ -51,6 +51,8 @@ import {
   computeUpdatedRollingLog_,
   safeParseDays_,
   evaluateAuditInvoiceGaps_,
+  detectCollapsedCalcsTab_,
+  detectCollapsedInvoiceInputs_,
 } from "./nativeInvoiceAutomatorService.js";
 import { evaluateAuditAllOutgoingsGaps_ } from "./nativeExpenseAutomatorService.js";
 import { pullNativeCrmDeals } from "./nativeCrmPullService.js";
@@ -1583,6 +1585,7 @@ export function evaluateUpdateCheckedRows_({
   pipelineTab,
   expectedStageName = null,
   nowDate = new Date(),
+  allowMassDelete = false,
 } = {}) {
   const invoiceGenMode = alertTab ? getTabCellValue_(alertTab, "B50") : "None";
   const retainerDay = alertTab ? parseInt(getTabCellValue_(alertTab, "B51"), 10) || 0 : 0;
@@ -1738,6 +1741,26 @@ export function evaluateUpdateCheckedRows_({
         endDate: endDateCol > 0 ? discrepancyData[k][endDateCol - 1] : "",
         likelihood: likelColSrc > 0 ? discrepancyData[k][likelColSrc - 1] : "",
       });
+    }
+  }
+
+  if (sourceSheetName === "Confirmed") {
+    let checkedDeleteCount = 0;
+    for (let k = 0; k < discrepancyData.length; k++) {
+      if (discrepancyData[k][checkboxCol - 1] === true && String(discrepancyData[k][copiedStatusColSrc - 1]) === "DELETE") {
+        checkedDeleteCount++;
+      }
+    }
+    const activeSourceCount = sourceIds.filter(Boolean).length;
+    if (
+      !allowMassDelete &&
+      (checkedDeleteCount >= 10 || (checkedDeleteCount >= 5 && checkedDeleteCount / Math.max(1, activeSourceCount) >= 0.5))
+    ) {
+      return {
+        ...result,
+        hasError: true,
+        error: `CRM mass-DELETE circuit breaker tripped: ${checkedDeleteCount} DELETE rows out of ${activeSourceCount} active Confirmed jobs.`,
+      };
     }
   }
 
@@ -2113,6 +2136,7 @@ export function evaluateUpdateCheckedRowsRight_({
   pipelineTab,
   expectedStageName = null,
   nowDate = new Date(),
+  allowMassDelete = false,
 } = {}) {
   const invoiceGenMode = alertTab ? getTabCellValue_(alertTab, "B50") : "None";
   const retainerDay = alertTab ? parseInt(getTabCellValue_(alertTab, "B51"), 10) || 0 : 0;
@@ -2248,6 +2272,26 @@ export function evaluateUpdateCheckedRowsRight_({
   }
   // Verbatim divergence: Right uses `trueLastRow + 1` (not Math.max(3, ...)) (`4_CRM_Tasks.gs:1397`)
   let nextAvailableRow = trueLastRow + 1;
+
+  if (sourceSheetName === "Confirmed") {
+    let checkedDeleteCount = 0;
+    for (let k = 0; k < discrepancyData.length; k++) {
+      if (discrepancyData[k][checkboxCol - 1] === true && String(discrepancyData[k][copiedStatusColSrc - 1]) === "DELETE") {
+        checkedDeleteCount++;
+      }
+    }
+    const activeSourceCount = sourceIds.filter(Boolean).length;
+    if (
+      !allowMassDelete &&
+      (checkedDeleteCount >= 10 || (checkedDeleteCount >= 5 && checkedDeleteCount / Math.max(1, activeSourceCount) >= 0.5))
+    ) {
+      return {
+        ...result,
+        hasError: true,
+        error: `CRM mass-DELETE circuit breaker tripped: ${checkedDeleteCount} DELETE rows out of ${activeSourceCount} active Confirmed jobs.`,
+      };
+    }
+  }
 
   for (let i = 0; i < discrepancyData.length; i++) {
     const isChecked = discrepancyData[i][checkboxCol - 1];
@@ -3324,6 +3368,12 @@ export async function runNativeCrmSequenceDirect(
         }
       };
 
+      const confCalcsCheck = detectCollapsedCalcsTab_(clientTabs.ConfCalcs, clientTabs.Confirmed);
+      const pipeCalcsCheck = detectCollapsedCalcsTab_(clientTabs.PipeCalcs, clientTabs.Pipeline);
+      if (confCalcsCheck.collapsed || pipeCalcsCheck.collapsed) {
+        throw new Error(confCalcsCheck.reason || pipeCalcsCheck.reason);
+      }
+
       const evalCrmCompFn = ({ lookbackA2, stageB2, e2Value = true }) => {
         const res = buildCrmCompGridWithControls_({
           masterBundle,
@@ -3451,6 +3501,18 @@ export async function runNativeCrmSequenceDirect(
         await progress("Auditing invoice and expense gaps for updated jobs...");
         await flushAndReloadCalcs();
 
+        const preInstantGuard = detectCollapsedInvoiceInputs_({
+          confirmedTab: clientTabs.Confirmed,
+          pipelineTab: clientTabs.Pipeline,
+          confCalcsTab: clientTabs.ConfCalcs,
+          pipeCalcsTab: clientTabs.PipeCalcs,
+          clientName: ctx?.clientName || "",
+        });
+        if (preInstantGuard.collapsed) {
+          cleanSlateLogs.push(preInstantGuard.reason);
+          hasCrmErrors = true;
+          if (!firstCrmError) firstCrmError = preInstantGuard.reason;
+        } else {
         const invGapRes = evaluateAuditInvoiceGaps_({
           keyInfoTab,
           alertTab,
@@ -3467,6 +3529,7 @@ export async function runNativeCrmSequenceDirect(
         } else if (invGapRes.count > 0) {
           msg += ` | Inv Gaps: ${invGapRes.count}`;
           cleanSlateLogs.push(`[CRM Automation] Auto-generated ${invGapRes.count} new invoices for Clean Slate jobs.`);
+        }
         }
 
         const expGapRes = evaluateAuditAllOutgoingsGaps_({

@@ -20,6 +20,7 @@ import nodemailer from "nodemailer";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { isClientRecordInSetupMode } from "./masterSyncEngine.js";
+import { expandClientTabFromStorage_ } from "./masterEngineService.js";
 import { getCanonicalAcSheetId } from "./userPermissions.js";
 import { getSheetsClient } from "./sheetsClient.js";
 import { logPmaActivity } from "./pmaLogger.js";
@@ -33,7 +34,14 @@ const PMA_TRIAGE_REFRESH_STATUS_KEY = "pulse:triage_refresh_status";
 const SWEEP_TELEMETRY_KEY = "system_watchdog_sweep_telemetry";
 const PARITY_TELEMETRY_KEY = "parity_monitor_telemetry";
 const WATCHDOG_STATE_KEY = "system_watchdog_state";
+const INTEGRITY_TELEMETRY_KEY = "system_integrity_telemetry";
+const CIRCUIT_BREAKER_TELEMETRY_KEY = "system_circuit_breaker_telemetry";
 const HEALTH_CACHE_TTL_MS = 25000;
+const INTEGRITY_TELEMETRY_MAX_AGE_MS = 180 * 60 * 1000;
+const BLOAT_WARN_ROWS = 1000;
+const BLOAT_CRIT_ROWS = 4000;
+const CRITICAL_FORMULA_ERROR_RE = /^#(REF!|ERROR!|NAME\?|VALUE!|NUM!)(?:\b|\s|\(|$)/i;
+const CORE_NON_DERIVED_INPUT_TABS = ["Confirmed", "Pipeline", "Outgoings", "Salaries", "Budget", "NBtoFind"];
 
 let _healthSummaryCache = { value: null, expiresAt: 0 };
 
@@ -92,6 +100,388 @@ function parseScheduleIntervalMs_(freqStr) {
 
 export function invalidateSystemHealthCache() {
   _healthSummaryCache = { value: null, expiresAt: 0 };
+}
+
+async function fetchPagedWatchdogRows_(sb, table, columns, buildFilters = null) {
+  const PAGE_SIZE = 1000;
+  const rows = [];
+  for (let from = 0; ; from += PAGE_SIZE) {
+    let q = sb.from(table).select(columns);
+    if (typeof buildFilters === "function") q = buildFilters(q);
+    const { data, error } = await q.order("id", { ascending: true }).range(from, from + PAGE_SIZE - 1);
+    if (error) throw new Error(`${table} paginated query failed: ${error.message}`);
+    if (Array.isArray(data) && data.length > 0) rows.push(...data);
+    if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
+  }
+  return rows;
+}
+
+function expandWatchdogBlueprint_(bp) {
+  if (!bp) return null;
+  const tabName = bp.tab_name;
+  const hasFormulasPayload = Array.isArray(bp.formulas_blueprint) && bp.formulas_blueprint.length > 0;
+  const rec = {
+    tab_name: tabName,
+    sheet_role: "client",
+    row_count: Number(bp.row_count) || 0,
+    col_count: Number(bp.col_count) || 0,
+    values_grid: Array.isArray(bp.base_values_grid) ? bp.base_values_grid : [],
+    formulas_grid: hasFormulasPayload ? bp.formulas_blueprint : [],
+    notes_grid: bp.notes_meta && typeof bp.notes_meta === "object" ? { ...bp.notes_meta } : {},
+  };
+  expandClientTabFromStorage_(rec, tabName, { valuesOnly: !hasFormulasPayload });
+  return {
+    ...bp,
+    hasFormulasPayload,
+    expandedValues: Array.isArray(rec.values_grid) ? rec.values_grid : [],
+    expandedFormulas: hasFormulasPayload && Array.isArray(rec.formulas_grid) ? rec.formulas_grid : [],
+  };
+}
+
+function isBlankTemplatePulseJob_(j) {
+  if (!j) return false;
+  if (
+    String(j.customer_name || "").trim() ||
+    String(j.job_name || "").trim() ||
+    String(j.project_code || "").trim() ||
+    String(j.start_date || "").trim() ||
+    String(j.end_date || "").trim() ||
+    String(j.date_confirmed || "").trim() ||
+    j.retainer_series_id ||
+    Number(j.revenue || 0) !== 0 ||
+    Number(j.direct_costs || 0) !== 0 ||
+    Number(j.recharged_expenses || 0) !== 0 ||
+    j.jc_job_revenue != null
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Records a pre-write circuit-breaker trip or fail-closed abort into `system_config`
+ * so `systemHealthWatchdog` surfaces breaker trips without requiring log tailing.
+ */
+export async function recordCircuitBreakerTripTelemetry({
+  clientName = "",
+  subsystem = "",
+  tabName = "",
+  reason = "",
+} = {}) {
+  try {
+    const sb = getSupabaseAdmin();
+    if (!sb) return null;
+    const { data: existingRow } = await sb
+      .from("system_config")
+      .select("value")
+      .eq("key", CIRCUIT_BREAKER_TELEMETRY_KEY)
+      .maybeSingle();
+    const prev = existingRow?.value && typeof existingRow.value === "object" ? existingRow.value : {};
+    const prevEvents = Array.isArray(prev.recentTrips) ? prev.recentTrips : [];
+    const nowIso = new Date().toISOString();
+    const nextEvent = {
+      at: nowIso,
+      clientName: String(clientName || "").trim(),
+      subsystem: String(subsystem || "").trim(),
+      tabName: String(tabName || "").trim(),
+      reason: String(reason || "").trim().slice(0, 220),
+    };
+    const nextValue = {
+      lastTripAt: nowIso,
+      totalTrips: (Number(prev.totalTrips) || 0) + 1,
+      recentTrips: [nextEvent, ...prevEvents].slice(0, 25),
+    };
+    await sb.from("system_config").upsert({
+      key: CIRCUIT_BREAKER_TELEMETRY_KEY,
+      value: nextValue,
+      description: "Tracks pre-write circuit-breaker trips and fail-closed automator/bridge aborts",
+      updated_by: "System (Watchdog)",
+    });
+    invalidateSystemHealthCache();
+    return nextValue;
+  } catch (err) {
+    console.warn("[SystemHealthWatchdog] Failed recording circuit-breaker telemetry:", err?.message || err);
+    return null;
+  }
+}
+
+/**
+ * Evaluates the 5 structural & blueprint data-integrity checks across all active
+ * live clients using paginated Supabase queries (no live Google Sheets API calls)
+ * and persists cached telemetry to `system_config[key="system_integrity_telemetry"]`.
+ */
+export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = {}) {
+  const client = sb || getSupabaseAdmin();
+  if (!client) return null;
+
+  const [clientsRes, setupRes] = await Promise.all([
+    client.from("clients").select("id, client_name, status, metadata"),
+    client.from("client_setup_state").select("client_name, setup_status"),
+  ]);
+  const setupByName = new Map();
+  for (const row of setupRes?.data || []) {
+    if (row?.client_name) setupByName.set(String(row.client_name).trim().toLowerCase(), row);
+  }
+  const activeClients = (clientsRes?.data || []).filter((c) => {
+    const effStatus = String(c?.metadata?.statusOverride || c?.status || "live").trim().toLowerCase();
+    if (effStatus !== "live") return false;
+    const key = String(c.client_name || "").trim().toLowerCase();
+    return Boolean(key) && !isClientRecordInSetupMode(c, setupByName.get(key));
+  });
+  const activeIds = new Set(activeClients.map((c) => c.id));
+  const clientById = new Map(activeClients.map((c) => [c.id, c]));
+
+  const [jobsRows, layoutRows, baselineRows, blueprintRows, masterCompRows, masterCfgRows] = await Promise.all([
+    fetchPagedWatchdogRows_(
+      client,
+      "pulse_jobs",
+      "id, client_id, tab_type, retainer_series_id, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, revenue, direct_costs, recharged_expenses, jc_job_revenue, start_date, end_date, date_confirmed, is_job_costing, custom_formulas"
+    ),
+    fetchPagedWatchdogRows_(
+      client,
+      "pulse_sheet_bridge_layout_map",
+      "id, client_id, tab_name, entity_type, entity_id, sheet_row_num"
+    ).catch(() => []),
+    client.from("pulse_sheet_bridge_baselines").select("client_id, drive_version, updated_at").then((r) => r.data || []).catch(() => []),
+    fetchPagedWatchdogRows_(
+      client,
+      "pulse_client_tab_blueprints",
+      "id, client_id, tab_name, row_count, col_count, base_values_grid, formulas_blueprint, notes_meta, blueprint_format_version"
+    ).catch(() => []),
+    client.from("pulse_master_comparisons").select("client_id, comparison_type, grid_data").then((r) => r.data || []).catch(() => []),
+    client.from("pulse_master_sync_configs").select("client_id, master_key_info_grid, pl_comp_grid").then((r) => r.data || []).catch(() => []),
+  ]);
+
+  // 1 & 2. Bloat & Alignment Drift per client
+  const jobsByClient = new Map();
+  for (const j of jobsRows) {
+    if (!activeIds.has(j.client_id)) continue;
+    if (!jobsByClient.has(j.client_id)) jobsByClient.set(j.client_id, []);
+    jobsByClient.get(j.client_id).push(j);
+  }
+  const layoutByClient = new Map();
+  for (const lm of layoutRows) {
+    if (!activeIds.has(lm.client_id)) continue;
+    if (!layoutByClient.has(lm.client_id)) layoutByClient.set(lm.client_id, []);
+    layoutByClient.get(lm.client_id).push(lm);
+  }
+  const baselineByClient = new Map((baselineRows || []).map((b) => [b.client_id, b]));
+
+  const bloatedClients = [];
+  const driftClients = [];
+  for (const c of activeClients) {
+    const cJobs = jobsByClient.get(c.id) || [];
+    const cLayout = layoutByClient.get(c.id) || [];
+    const blankCount = cJobs.filter(isBlankTemplatePulseJob_).length;
+    if (cJobs.length > BLOAT_WARN_ROWS || cLayout.length > BLOAT_WARN_ROWS) {
+      bloatedClients.push({
+        clientName: c.client_name,
+        pulseJobsTotal: cJobs.length,
+        blankRows: blankCount,
+        layoutMapTotal: cLayout.length,
+        severity: cJobs.length >= BLOAT_CRIT_ROWS || blankCount >= 1000 ? "critical" : "warning",
+      });
+    }
+
+    const coordSeen = new Set();
+    let dupCoords = 0;
+    let orphanCount = 0;
+    const jobById = new Map();
+    const spansByTab = { confirmed: [], pipeline: [] };
+    for (const j of cJobs) {
+      jobById.set(j.id, j);
+      const tt = String(j.tab_type || "confirmed").toLowerCase() === "pipeline" ? "pipeline" : "confirmed";
+      const r1 = Number(j.sheet_row_num || 0);
+      if (r1 >= 2) {
+        const ck = `${tt}:${r1}`;
+        if (coordSeen.has(ck)) dupCoords++;
+        else coordSeen.add(ck);
+        if (String(j.customer_name || "").trim() || String(j.job_name || "").trim()) {
+          spansByTab[tt].push([r1, r1 + Math.max(0, Number(j.sheet_child_row_count || 0))]);
+        }
+      }
+    }
+    for (const j of cJobs) {
+      if (isBlankTemplatePulseJob_(j)) continue;
+      if (String(j.customer_name || "").trim() || String(j.job_name || "").trim() || String(j.project_code || "").trim()) continue;
+      const tt = String(j.tab_type || "confirmed").toLowerCase() === "pipeline" ? "pipeline" : "confirmed";
+      const r1 = Number(j.sheet_row_num || 0);
+      const inSpan = spansByTab[tt].some(([s, e]) => r1 >= s && r1 <= e);
+      if (!inSpan) orphanCount++;
+    }
+    let layoutMismatchCount = 0;
+    for (const lm of cLayout) {
+      if (lm.entity_type === "job" && jobById.has(lm.entity_id)) {
+        const job = jobById.get(lm.entity_id);
+        if (Number(lm.sheet_row_num) !== Number(job.sheet_row_num)) layoutMismatchCount++;
+      }
+    }
+    const bridgeState = c.metadata?.sheet_bridge_state || {};
+    const baseRec = baselineByClient.get(c.id);
+    const hasDriveLag =
+      Boolean(bridgeState.lastSyncedDriveVersion && baseRec?.drive_version) &&
+      String(bridgeState.lastSyncedDriveVersion) !== String(baseRec.drive_version);
+    if (dupCoords > 0 || orphanCount > 0 || layoutMismatchCount > 0 || hasDriveLag) {
+      driftClients.push({
+        clientName: c.client_name,
+        dupCoords,
+        orphanCount,
+        layoutMismatchCount,
+        hasDriveLag,
+      });
+    }
+  }
+
+  // 3 & 4. Critical Formula Errors Across All Tabs + Wiped Formulas / Unhydrated Derived Tabs
+  const errorClientsMap = new Map();
+  const addErrorSample = (clientName, loc) => {
+    const cur = errorClientsMap.get(clientName) || { clientName, criticalCount: 0, samples: [], hasCoreCalcOrSalary: false };
+    cur.criticalCount++;
+    if (cur.samples.length < 5) cur.samples.push(loc);
+    if (/^(Salaries|KeyInfo|Dashboard|ConfCalcs|PipeCalcs|Confirmed|Pipeline)!/i.test(loc)) {
+      cur.hasCoreCalcOrSalary = true;
+    }
+    errorClientsMap.set(clientName, cur);
+  };
+
+  const scanGridForCriticalErrors = (clientName, tabLabel, grid) => {
+    if (!Array.isArray(grid)) return;
+    for (let r = 0; r < grid.length; r++) {
+      const row = grid[r];
+      if (!Array.isArray(row)) continue;
+      for (let c = 0; c < row.length; c++) {
+        const v = row[c];
+        if (typeof v === "string" && CRITICAL_FORMULA_ERROR_RE.test(v.trim())) {
+          addErrorSample(clientName, `${tabLabel}!R${r + 1}C${c + 1}`);
+        }
+      }
+    }
+  };
+
+  const wipedFormulaIssues = [];
+  const bpByClientTab = new Map();
+  for (const rawBp of blueprintRows) {
+    if (!activeIds.has(rawBp.client_id)) continue;
+    const bp = expandWatchdogBlueprint_(rawBp);
+    if (!bp) continue;
+    const c = clientById.get(bp.client_id);
+    const cName = c.client_name;
+    bpByClientTab.set(`${bp.client_id}::${bp.tab_name}`, bp);
+    scanGridForCriticalErrors(cName, bp.tab_name, bp.expandedValues);
+
+    if (CORE_NON_DERIVED_INPUT_TABS.includes(bp.tab_name) && bp.notes_meta?.__derived_values_stripped) {
+      wipedFormulaIssues.push({ clientName: cName, kind: "core_tab_values_stripped", tab: bp.tab_name });
+    }
+    if (bp.tab_name === "OutgNotes" && bp.hasFormulasPayload && bp.expandedFormulas.length > 0) {
+      let chHgFormulas = 0;
+      for (let r = 0; r < Math.min(120, bp.expandedFormulas.length); r++) {
+        const row = bp.expandedFormulas[r];
+        if (!Array.isArray(row)) continue;
+        for (let col = 85; col <= 214 && col < row.length; col++) {
+          if (typeof row[col] === "string" && row[col].trim().startsWith("=")) chHgFormulas++;
+        }
+      }
+      if (chHgFormulas === 0) {
+        wipedFormulaIssues.push({ clientName: cName, kind: "outgnotes_ch_hg_wiped", tab: "OutgNotes" });
+      }
+    }
+  }
+
+  for (const c of activeClients) {
+    const cJobs = jobsByClient.get(c.id) || [];
+    const hasConfJobs = cJobs.some((j) => String(j.tab_type || "confirmed").toLowerCase() === "confirmed" && !isBlankTemplatePulseJob_(j));
+    const hasPipeJobs = cJobs.some((j) => String(j.tab_type || "").toLowerCase() === "pipeline" && !isBlankTemplatePulseJob_(j));
+    const confCalcsBp = bpByClientTab.get(`${c.id}::ConfCalcs`);
+    const pipeCalcsBp = bpByClientTab.get(`${c.id}::PipeCalcs`);
+    if (hasConfJobs && confCalcsBp) {
+      const f00 = String(confCalcsBp.expandedFormulas?.[0]?.[0] || "").trim();
+      if (!f00.startsWith("=")) {
+        wipedFormulaIssues.push({ clientName: c.client_name, kind: "unhydrated_calcs_formula", tab: "ConfCalcs" });
+      }
+    }
+    if (hasPipeJobs && pipeCalcsBp) {
+      const f00 = String(pipeCalcsBp.expandedFormulas?.[0]?.[0] || "").trim();
+      if (!f00.startsWith("=")) {
+        wipedFormulaIssues.push({ clientName: c.client_name, kind: "unhydrated_calcs_formula", tab: "PipeCalcs" });
+      }
+    }
+
+    // Distinguish Confirmed!AP regressions vs intentional manual static overrides:
+    // Flag when retainer_series_id != null AND AP formula does not start with "=" AND either:
+    //   (a) notes_meta.__confirmedApFormulaRows[row] was recorded as a formula, OR
+    //   (b) AG > 0.05 and AP value collapsed to blank/0/error (no non-zero static override).
+    const confBp = bpByClientTab.get(`${c.id}::Confirmed`);
+    if (confBp && confBp.hasFormulasPayload && confBp.expandedFormulas.length > 0) {
+      let apRegressions = 0;
+      let manualStaticOverrides = 0;
+      const parseLocalMoney_ = (v) => {
+        if (typeof v === "number") return v;
+        return parseFloat(String(v ?? "").replace(/[£$€,\s]/g, ""));
+      };
+      for (const j of cJobs) {
+        if (String(j.tab_type || "confirmed").toLowerCase() !== "confirmed" || !j.retainer_series_id) continue;
+        const r0 = Number(j.sheet_row_num || 0) - 1;
+        if (r0 < 1 || r0 >= confBp.expandedFormulas.length) continue;
+        const apF = String(confBp.expandedFormulas[r0]?.[41] ?? "").trim();
+        if (!apF.startsWith("=")) {
+          const prevWasFormula = Boolean(confBp.notes_meta?.__confirmedApFormulaRows?.[String(r0 + 1)]);
+          const agNum = parseLocalMoney_(confBp.expandedValues?.[r0]?.[32]);
+          const apVal = confBp.expandedValues?.[r0]?.[41];
+          const apStr = String(apVal ?? "").trim();
+          const apNum = parseLocalMoney_(apVal);
+          const collapsedBlankOrZero =
+            Number.isFinite(agNum) &&
+            agNum > 0.05 &&
+            (apVal === "" ||
+              apVal === null ||
+              apVal === undefined ||
+              CRITICAL_FORMULA_ERROR_RE.test(apStr) ||
+              !Number.isFinite(apNum) ||
+              Math.abs(apNum) <= 0.01);
+          if (prevWasFormula || collapsedBlankOrZero) apRegressions++;
+          else manualStaticOverrides++;
+        }
+      }
+      if (apRegressions > 0) {
+        wipedFormulaIssues.push({
+          clientName: c.client_name,
+          kind: "confirmed_ap_formula_regression",
+          tab: "Confirmed",
+          count: apRegressions,
+          manualStaticOverrides,
+        });
+      }
+    }
+  }
+
+  for (const mc of masterCompRows || []) {
+    if (!activeIds.has(mc.client_id)) continue;
+    scanGridForCriticalErrors(clientById.get(mc.client_id).client_name, mc.comparison_type || "MasterComp", mc.grid_data);
+  }
+  for (const mcfg of masterCfgRows || []) {
+    if (!activeIds.has(mcfg.client_id)) continue;
+    const cName = clientById.get(mcfg.client_id).client_name;
+    scanGridForCriticalErrors(cName, "MasterKeyInfo", mcfg.master_key_info_grid);
+    scanGridForCriticalErrors(cName, "PLComp", mcfg.pl_comp_grid);
+  }
+
+  const nextValue = {
+    checkedAt: new Date().toISOString(),
+    clientsEvaluated: activeClients.length,
+    bloatedClients,
+    driftClients,
+    criticalErrorClients: [...errorClientsMap.values()],
+    wipedFormulaIssues,
+  };
+
+  await client.from("system_config").upsert({
+    key: INTEGRITY_TELEMETRY_KEY,
+    value: nextValue,
+    description: "Cached structural/formula/bloat/drift integrity telemetry for systemHealthWatchdog",
+    updated_by: "System (Watchdog)",
+  });
+  invalidateSystemHealthCache();
+  return nextValue;
 }
 
 /**
@@ -183,6 +573,8 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
           "daily_alerts_email_state",
           "supabase_backup_policy",
           SWEEP_TELEMETRY_KEY,
+          INTEGRITY_TELEMETRY_KEY,
+          CIRCUIT_BREAKER_TELEMETRY_KEY,
         ])
       : Promise.resolve({ data: [] }),
     sb ? sb.from("clients").select("id, client_name, status, metadata") : Promise.resolve({ data: [] }),
@@ -469,12 +861,127 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
     });
   }
 
+  const integrityTelemetry = sysMap.get(INTEGRITY_TELEMETRY_KEY) || null;
+  const breakerTelemetry = sysMap.get(CIRCUIT_BREAKER_TELEMETRY_KEY) || null;
+  const integrityAgeMs = integrityTelemetry?.checkedAt ? now - parseTimestampMs_(integrityTelemetry.checkedAt) : Infinity;
+
+  // 7. pulse_jobs & layout_map blank-row bloat (>1,000 rows)
+  const bloatedClients = Array.isArray(integrityTelemetry?.bloatedClients) ? integrityTelemetry.bloatedClients : [];
+  if (bloatedClients.length > 0) {
+    const hasCritBloat = bloatedClients.some((b) => b.severity === "critical");
+    const maxRows = Math.max(...bloatedClients.map((b) => Number(b.pulseJobsTotal) || 0));
+    issues.push({
+      id: "pulse_jobs_bloat",
+      severity: hasCritBloat ? "critical" : "warning",
+      immediateEmail: maxRows >= BLOAT_CRIT_ROWS,
+      needsEmail: true,
+      title: `Database job table bloat (>1,000 rows) across ${bloatedClients.length} client(s)`,
+      detail: bloatedClients
+        .slice(0, 5)
+        .map((b) => `${b.clientName}: jobs=${b.pulseJobsTotal} (blank=${b.blankRows}), layout=${b.layoutMapTotal}`)
+        .join("; "),
+    });
+  }
+
+  // 8. Row-alignment drift, orphan child rows & Drive version lag
+  const driftClients = Array.isArray(integrityTelemetry?.driftClients) ? integrityTelemetry.driftClients : [];
+  const liveBridgeErrors = [];
+  for (const c of clientsRes?.data || []) {
+    const key = String(c?.client_name || "").trim().toLowerCase();
+    if (!key || !liveClientNames.has(key)) continue;
+    const lastErr = String(c?.metadata?.sheet_bridge_state?.lastError || "").trim();
+    if (lastErr) liveBridgeErrors.push(`${c.client_name}: ${lastErr.slice(0, 120)}`);
+  }
+  if (driftClients.length > 0 || liveBridgeErrors.length > 0) {
+    const hasCritDrift =
+      liveBridgeErrors.some((e) => /circuit breaker|row-shift/i.test(e)) ||
+      driftClients.some((d) => d.dupCoords > 0 || d.orphanCount > 0);
+    const parts = [];
+    if (driftClients.length > 0) {
+      parts.push(
+        driftClients
+          .slice(0, 4)
+          .map((d) => `${d.clientName} (dups=${d.dupCoords}, orphans=${d.orphanCount}, mapDiff=${d.layoutMismatchCount}, driveLag=${d.hasDriveLag ? "yes" : "no"})`)
+          .join("; ")
+      );
+    }
+    if (liveBridgeErrors.length > 0) {
+      parts.push(`Bridge errors: ${liveBridgeErrors.slice(0, 3).join("; ")}`);
+    }
+    issues.push({
+      id: "bridge_alignment_drift",
+      severity: hasCritDrift ? "critical" : "warning",
+      immediateEmail: hasCritDrift,
+      needsEmail: true,
+      title: "Row-alignment drift or sync bridge lag detected",
+      detail: parts.join(". "),
+    });
+  }
+
+  // 9. Critical formula errors (#REF!, #ERROR!, #NAME?, #VALUE!, #NUM!) across ALL tabs
+  const critErrClients = Array.isArray(integrityTelemetry?.criticalErrorClients) ? integrityTelemetry.criticalErrorClients : [];
+  if (critErrClients.length > 0) {
+    const hasCoreCalcOrSalary = critErrClients.some((e) => e.hasCoreCalcOrSalary);
+    const totalCrit = critErrClients.reduce((a, e) => a + (Number(e.criticalCount) || 0), 0);
+    issues.push({
+      id: "critical_formula_errors",
+      severity: "critical",
+      immediateEmail: hasCoreCalcOrSalary,
+      needsEmail: true,
+      title: `${totalCrit} critical formula error cell(s) detected across ${critErrClients.length} client(s)`,
+      detail: critErrClients
+        .slice(0, 4)
+        .map((e) => `${e.clientName}: ${e.criticalCount} (${(e.samples || []).slice(0, 2).join(", ")})`)
+        .join("; "),
+    });
+  }
+
+  // 10. Wiped formula definitions & unhydrated derived tabs
+  const wipedFormulaIssues = Array.isArray(integrityTelemetry?.wipedFormulaIssues) ? integrityTelemetry.wipedFormulaIssues : [];
+  if (wipedFormulaIssues.length > 0) {
+    issues.push({
+      id: "wiped_formulas_and_hydration",
+      severity: "critical",
+      immediateEmail: true,
+      needsEmail: true,
+      title: `Wiped formulas or unhydrated derived views on ${wipedFormulaIssues.length} tab(s)`,
+      detail: wipedFormulaIssues
+        .slice(0, 5)
+        .map((w) => `${w.clientName}/${w.tab}: ${w.kind}`)
+        .join("; "),
+    });
+  }
+
+  // 11. Pre-write circuit-breaker trips & fail-closed automator aborts
+  const recentTrips = (Array.isArray(breakerTelemetry?.recentTrips) ? breakerTelemetry.recentTrips : []).filter(
+    (t) => t?.at && now - parseTimestampMs_(t.at) <= 24 * 3600 * 1000
+  );
+  const abortedExecLogs = (execLogRes?.data || []).filter((log) =>
+    /circuit breaker|collapsed|aborted|fail-closed|row-shift/i.test(String(log?.summary || ""))
+  );
+  if (recentTrips.length > 0 || abortedExecLogs.length > 0) {
+    const samples = [
+      ...recentTrips.slice(0, 3).map((t) => `${t.clientName || "Global"} [${t.subsystem || "breaker"}]: ${t.reason}`),
+      ...abortedExecLogs.slice(0, 2).map((l) => `${l.client_name || "Unknown"} (${l.function_name}): ${String(l.summary || "").slice(0, 100)}`),
+    ];
+    issues.push({
+      id: "circuit_breaker_and_automator_aborts",
+      severity: "critical",
+      immediateEmail: true,
+      needsEmail: true,
+      title: "Pre-write circuit breaker tripped or automator aborted safely",
+      detail: samples.join("; "),
+    });
+  }
+
   const summary = {
     healthy: issues.length === 0,
     checkedAt: new Date(now).toISOString(),
     precomputedMinutesAgo,
     lastWebhookAt,
     lastParityCheckAt,
+    integrityCheckedAt: integrityTelemetry?.checkedAt || null,
+    integrityStale: !integrityTelemetry || integrityAgeMs > INTEGRITY_TELEMETRY_MAX_AGE_MS,
     issues: issues.map(({ id, severity, title, detail, immediateEmail, needsEmail }) => ({
       id,
       severity,
@@ -548,8 +1055,14 @@ export async function checkAndNotifySystemHealth({
   dryRunEmail = false,
   persistState = null,
 } = {}) {
-  const summary = await getSystemHealthSummary({ bypassCache: true });
   const sb = getSupabaseAdmin();
+  if (sb) {
+    await collectAndPersistSystemIntegrityTelemetry({ sb }).catch((err) => {
+      console.warn("[checkAndNotifySystemHealth] Integrity telemetry collection warning:", err?.message || err);
+      return null;
+    });
+  }
+  const summary = await getSystemHealthSummary({ bypassCache: true });
   const now = Date.now();
   const nowIso = summary.checkedAt || new Date(now).toISOString();
   const REMINDER_COOLDOWN_MS = 6 * 3600 * 1000;

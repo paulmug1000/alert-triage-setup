@@ -344,14 +344,22 @@ export async function getExternalSheetLinksMapForClient(clientId) {
   const sb = getSupabaseAdmin();
   if (!sb) return { byJobId, byTabRow };
 
-  const { data, error } = await sb
-    .from("pulse_jobs")
-    .select("id, tab_type, sheet_row_num, extra_fields")
-    .eq("client_id", clientId)
-    .not("extra_fields->_externalLinks", "is", null);
-
-  if (error || !Array.isArray(data)) {
-    return { byJobId, byTabRow };
+  const data = [];
+  const PAGE_SIZE = 1000;
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data: page, error } = await sb
+      .from("pulse_jobs")
+      .select("id, tab_type, sheet_row_num, extra_fields")
+      .eq("client_id", clientId)
+      .not("extra_fields->_externalLinks", "is", null)
+      .order("id", { ascending: true })
+      .range(from, from + PAGE_SIZE - 1);
+    if (error || !Array.isArray(page)) {
+      if (from === 0) return { byJobId, byTabRow };
+      break;
+    }
+    data.push(...page);
+    if (page.length < PAGE_SIZE) break;
   }
 
   for (const row of data) {
@@ -783,16 +791,22 @@ export async function syncAllExternalSheetLinks({
   const sb = getSupabaseAdmin();
   if (!sb) return { success: true, checked: 0, updated: 0, errors: 0, details: [] };
 
-  let query = sb
-    .from("pulse_jobs")
-    .select("id, client_id, client_name, tab_type, sheet_row_num, customer_name, job_name, project_code, uneven_split, is_job_costing, revenue, direct_costs, extra_fields")
-    .not("extra_fields->_externalLinks", "is", null);
-
-  if (clientName) query = query.eq("client_name", clientName);
-  if (jobUuid) query = query.eq("id", jobUuid);
-
-  const { data: linkedJobs, error: jobsErr } = await query;
-  if (jobsErr) throw new Error(`Failed loading externally linked jobs: ${jobsErr.message}`);
+  const linkedJobs = [];
+  const PAGE_SIZE = 1000;
+  for (let from = 0; ; from += PAGE_SIZE) {
+    let query = sb
+      .from("pulse_jobs")
+      .select("id, client_id, client_name, tab_type, sheet_row_num, customer_name, job_name, project_code, uneven_split, is_job_costing, revenue, direct_costs, extra_fields")
+      .not("extra_fields->_externalLinks", "is", null);
+    if (clientName) query = query.eq("client_name", clientName);
+    if (jobUuid) query = query.eq("id", jobUuid);
+    const { data: page, error: jobsErr } = await query
+      .order("id", { ascending: true })
+      .range(from, from + PAGE_SIZE - 1);
+    if (jobsErr) throw new Error(`Failed loading externally linked jobs: ${jobsErr.message}`);
+    if (Array.isArray(page) && page.length > 0) linkedJobs.push(...page);
+    if (!Array.isArray(page) || page.length < PAGE_SIZE) break;
+  }
   if (!Array.isArray(linkedJobs) || linkedJobs.length === 0) {
     return { success: true, checked: 0, updated: 0, errors: 0, details: [] };
   }
@@ -1088,13 +1102,23 @@ export async function getExternalSheetLinkErrorsForClient(clientId) {
   const sb = getSupabaseAdmin();
   if (!sb) return [];
 
-  const { data, error } = await sb
-    .from("pulse_jobs")
-    .select("id, tab_type, sheet_row_num, customer_name, job_name, revenue, direct_costs, extra_fields")
-    .eq("client_id", clientId)
-    .not("extra_fields->_externalLinks", "is", null);
-
-  if (error || !Array.isArray(data)) return [];
+  const data = [];
+  const PAGE_SIZE = 1000;
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data: page, error } = await sb
+      .from("pulse_jobs")
+      .select("id, tab_type, sheet_row_num, customer_name, job_name, revenue, direct_costs, extra_fields")
+      .eq("client_id", clientId)
+      .not("extra_fields->_externalLinks", "is", null)
+      .order("id", { ascending: true })
+      .range(from, from + PAGE_SIZE - 1);
+    if (error || !Array.isArray(page)) {
+      if (from === 0) return [];
+      break;
+    }
+    data.push(...page);
+    if (page.length < PAGE_SIZE) break;
+  }
 
   const out = [];
   for (const job of data) {

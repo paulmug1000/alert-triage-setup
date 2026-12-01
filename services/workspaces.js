@@ -70,6 +70,7 @@ import {
   addNewJobDirect,
   updateInvoiceSlotDirect,
   updateExpenseSlotDirect,
+  deleteJobDirect,
 } from "./relationalWorkspaceService.js";
 import { recomputeClientComparisonsInSupabase } from "./masterSyncEngine.js";
 import { memoryCache, get2TierCache, set2TierCache, resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
@@ -943,11 +944,23 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
               .eq("client_id", sbCtx.clientId)
               .maybeSingle(),
             loadRelationalDiscrepancies(sbCtx, { domain: "inv", side: "app_vs_pulse", onlyFlagged: true }),
-            supabase
-              .from("accounting_invoices")
-              .select("invoice_number, currency_code, currency_rate, recharged_amount, line_items")
-              .eq("client_id", sbCtx.clientId)
-              .eq("record_kind", "invoice"),
+            (async () => {
+              const rows = [];
+              const PAGE_SIZE = 1000;
+              for (let from = 0; ; from += PAGE_SIZE) {
+                const { data, error } = await supabase
+                  .from("accounting_invoices")
+                  .select("invoice_number, currency_code, currency_rate, recharged_amount, line_items")
+                  .eq("client_id", sbCtx.clientId)
+                  .eq("record_kind", "invoice")
+                  .order("id", { ascending: true })
+                  .range(from, from + PAGE_SIZE - 1);
+                if (error) return { data: rows, error };
+                if (Array.isArray(data) && data.length > 0) rows.push(...data);
+                if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
+              }
+              return { data: rows, error: null };
+            })(),
           ]);
 
           const cachedLockRow = cfgRes?.data?.data_chg_alert_grid?.[3]?.slice(1, 9) || [];
@@ -1022,11 +1035,23 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
               .eq("client_id", sbCtx.clientId)
               .maybeSingle(),
             loadPersistedOrEvaluateMasterComparisonTab(sbCtx, "InvComp"),
-            supabase
-              .from("accounting_invoices")
-              .select("invoice_number, currency_code, currency_rate, recharged_amount, line_items")
-              .eq("client_id", sbCtx.clientId)
-              .eq("record_kind", "invoice"),
+            (async () => {
+              const rows = [];
+              const PAGE_SIZE = 1000;
+              for (let from = 0; ; from += PAGE_SIZE) {
+                const { data, error } = await supabase
+                  .from("accounting_invoices")
+                  .select("invoice_number, currency_code, currency_rate, recharged_amount, line_items")
+                  .eq("client_id", sbCtx.clientId)
+                  .eq("record_kind", "invoice")
+                  .order("id", { ascending: true })
+                  .range(from, from + PAGE_SIZE - 1);
+                if (error) return { data: rows, error };
+                if (Array.isArray(data) && data.length > 0) rows.push(...data);
+                if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
+              }
+              return { data: rows, error: null };
+            })(),
           ]);
 
           const cachedLockRow = cfgRes?.data?.data_chg_alert_grid?.[3]?.slice(1, 9) || [];
@@ -4207,6 +4232,9 @@ export async function handleUpdateJobFields(req, res, sheets) {
             );
             const newRowNum = typeof childResult === "object" ? childResult.targetRowNum : childResult;
             if (childResult?.valueUpdates) combinedBatchData.push(...childResult.valueUpdates);
+            if (Array.isArray(preloadedGroup?.allRows) && Number.isInteger(newRowNum) && newRowNum >= 1) {
+              preloadedGroup.allRows.splice(newRowNum - 1, 0, [effectiveClient || "", effectiveJobName || ""]);
+            }
             allJobRowNums.push(newRowNum);
           }
         }
@@ -4641,12 +4669,24 @@ export async function insertChildJobRow_(sheets, sheetIdClean, jobLastRow, jobCl
 
   const jobVAT = allRows[jobLastRow - 1]?.[34] ?? "";
 
-  const sourceRowIndex0 = trueLastRow;
+  const isRowBlankForMove_ = (row) => {
+    if (!Array.isArray(row) || row.length === 0) return true;
+    const z1 = row.slice(0, 5).some(c => c !== "" && c != null);
+    const hasRech = targetTab === "Confirmed" && hasNonZeroMoney_(row[17]);
+    const z2 = row.slice(32, 39).some(c => c !== "" && c != null);
+    const z3 = row.slice(41, targetTab === "Confirmed" ? 62 : 60).some(c => c !== "" && c != null);
+    const z4 = row.slice(75, 96).some(c => c !== "" && c != null);
+    return !(z1 || z2 || z3 || z4 || hasRech);
+  };
+  let sourceRowIndex0 = trueLastRow;
+  while (sourceRowIndex0 < allRows.length && !isRowBlankForMove_(allRows[sourceRowIndex0])) {
+    sourceRowIndex0++;
+  }
   const destRowIndex0 = jobLastRow;
   const targetRowNum = jobLastRow + 1;
 
   const baseStructuralRequests = [];
-  if (currentMaxRows - (trueLastRow + 1) < 1) {
+  if (currentMaxRows - (sourceRowIndex0 + 1) < 1) {
     baseStructuralRequests.push({
       insertDimension: {
         range: { sheetId: gridSheetId, dimension: "ROWS", startIndex: currentMaxRows, endIndex: currentMaxRows + 5 },
@@ -6527,11 +6567,14 @@ export async function adjustJobExpensePlaceholders_(sheets, sheetIdClean, target
     if (targetTab === "Confirmed" && isRetainer) {
       const batchData = [];
       const slotUpdates = [];
+      let confirmedRetTols = preloadedTolerances;
+      const startDateParent = parentRow[37] ? parseSheetDate(parentRow[37]) : new Date();
       for (const rNum of allRowNums) {
         if (rNum === parentRowNum) continue;
         const rowArr = allRows[rNum - 1] || [];
         let rowRealAndManual = 0;
         const rowAutos = [];
+        const rowEmptySlots = [];
         for (let s = 1; s <= 3; s++) {
           const base = s === 1 ? 75 : s === 2 ? 82 : 89;
           const desc = String(rowArr[base] || "").trim();
@@ -6541,15 +6584,89 @@ export async function adjustJobExpensePlaceholders_(sheets, sheetIdClean, target
           const dpVal = String(rowArr[base + 4] || "").trim();
           const st = String(rowArr[base + 5] || "").trim();
           const id = String(rowArr[base + 6] || "").trim();
+          const isEmpty = !desc && !id && Math.abs(amt) < 0.005;
           const isAuto = isAutoExpensePlaceholderId_(id) || (!id && /^placeholder/i.test(desc));
           if (isAuto) {
             rowAutos.push({ rowNum: rNum, slotNum: s, desc, amt, vatVal, dtVal, dpVal, st, id });
+          } else if (isEmpty) {
+            rowEmptySlots.push({ rowNum: rNum, slotNum: s, vatVal, dpVal });
           } else if (Math.abs(amt) >= 0.005) {
             rowRealAndManual += amt;
           }
         }
-        if (rowAutos.length === 0) continue;
         const rowGap = Math.max(0, Math.round((effectiveBudget - rowRealAndManual) * 100) / 100);
+        if (rowAutos.length === 0) {
+          const rowInvAmt = parseFloat(String(rowArr[41] || "0").replace(/[£$€,\s]/g, "")) || 0;
+          if (effectiveBudget > 0 && rowInvAmt > 0 && rowGap > 0.01 && rowEmptySlots.length > 0) {
+            if (!confirmedRetTols) {
+              const masterId = passedMasterSheetId || await resolveMasterSheetIdForClient_(sheets, sheetIdClean);
+              confirmedRetTols = masterId ? await getToleranceValues(sheets, masterId) : {
+                retainerExpenseDay: 28,
+                defaultDaysToPay: 30,
+              };
+            }
+            const parsedExpDay = parseInt(confirmedRetTols?.retainerExpenseDay, 10);
+            const expDay = !isNaN(parsedExpDay) && parsedExpDay > 0 ? parsedExpDay : 28;
+            const parsedDefDays = parseInt(String(confirmedRetTols?.defaultDaysToPay ?? "").replace(/[^\d.-]/g, ""), 10);
+            const defDays = !isNaN(parsedDefDays) && parsedDefDays >= 0 && parsedDefDays <= 365 ? parsedDefDays : 30;
+
+            const rawInv1Send = rowArr[43];
+            const parsedInv1Send = rawInv1Send ? parseSheetDate(rawInv1Send) : null;
+            const isValidInv1Send = parsedInv1Send instanceof Date && !isNaN(parsedInv1Send.getTime());
+            const startYm = startDateParent instanceof Date && !isNaN(startDateParent.getTime())
+              ? startDateParent.getFullYear() * 12 + startDateParent.getMonth()
+              : -1;
+            const sendYm = isValidInv1Send ? parsedInv1Send.getFullYear() * 12 + parsedInv1Send.getMonth() : -1;
+
+            let invDateSource;
+            if (isValidInv1Send && (startYm === -1 || sendYm >= startYm)) {
+              invDateSource = new Date(parsedInv1Send.getTime());
+            } else {
+              const baseDate = startDateParent instanceof Date && !isNaN(startDateParent.getTime()) ? startDateParent : new Date();
+              invDateSource = new Date(baseDate.getFullYear(), baseDate.getMonth(), 1);
+            }
+            const maxDaysInMonth = new Date(invDateSource.getFullYear(), invDateSource.getMonth() + 1, 0).getDate();
+            invDateSource.setDate(Math.min(expDay, maxDaysInMonth));
+
+            const now = new Date();
+            const currentMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+            if (invDateSource < currentMonthStart) {
+              invDateSource = new Date(now.getFullYear(), now.getMonth(), 5);
+            }
+
+            const target = rowEmptySlots[0];
+            const cols = slotCols[target.slotNum];
+            const rowVat = String(rowArr[34] || "").trim() || parentVat;
+            const targetVat = (target.vatVal === "Yes" || target.vatVal === "No") ? target.vatVal : rowVat;
+            const targetDt = toSheetDateFormat(invDateSource);
+            const parsedExistingDp = parseInt(String(target.dpVal || "").replace(/[^\d-]/g, ""), 10);
+            const targetDp = !isNaN(parsedExistingDp) && parsedExistingDp > 0 && parsedExistingDp <= 365 ? parsedExistingDp : defDays;
+            const targetId = generateAutoPlaceholderRef_("PLACE-EXP");
+            const targetDesc = "Placeholder Entry - Retainer Direct Cost";
+            const rowVals = [targetDesc, rowGap, targetVat, targetDt, targetDp, "", targetId];
+            const expBase = target.slotNum === 1 ? 75 : target.slotNum === 2 ? 82 : 89;
+            if (!allRows[rNum - 1]) allRows[rNum - 1] = [];
+            for (let colOff = 0; colOff < rowVals.length; colOff++) {
+              allRows[rNum - 1][expBase + colOff] = rowVals[colOff];
+            }
+            batchData.push({
+              range: `${targetTab}!${cols.d}${rNum}:${cols.id}${rNum}`,
+              values: [rowVals],
+            });
+            slotUpdates.push({
+              rowNum: rNum,
+              slotNum: target.slotNum,
+              description: targetDesc,
+              amount: String(rowGap),
+              vat: targetVat,
+              date: targetDt,
+              daysToPay: String(targetDp),
+              status: "",
+              transactionId: targetId,
+            });
+          }
+          continue;
+        }
         for (let idx = 0; idx < rowAutos.length; idx++) {
           const autoSlot = rowAutos[idx];
           const cols = slotCols[autoSlot.slotNum];
@@ -7216,7 +7333,7 @@ export async function handleAssignExpenseToJob(req, res, sheets) {
         if (resolved.createdNewRow) {
           dynamicJobLastRow = currRowNum;
           if (!knownJobRows.includes(currRowNum)) knownJobRows.push(currRowNum);
-          liveGroup.allRows[currRowNum - 1] = [jobClient || "", jobName || ""];
+          liveGroup.allRows.splice(currRowNum - 1, 0, [jobClient || "", jobName || ""]);
         }
         // Mark slot as occupied in cachedAllRows so subsequent expenses in a multi-item batch pick the next priority slot
         const baseCol = currSlotNum === 1 ? 75 : currSlotNum === 2 ? 82 : 89;
@@ -7236,6 +7353,9 @@ export async function handleAssignExpenseToJob(req, res, sheets) {
           currSlotNum = 1;
           dynamicJobLastRow = newRowNum;
           knownJobRows.push(newRowNum);
+          if (Array.isArray(liveGroup?.allRows) && Number.isInteger(newRowNum) && newRowNum >= 1) {
+            liveGroup.allRows.splice(newRowNum - 1, 0, [jobClient || "", jobName || ""]);
+          }
         }
       }
 
@@ -12253,6 +12373,7 @@ export async function handleMarkPipelineCopied(req, res, sheets) {
     const directPipeRes = await markPipelineCopiedDirect({
       clientSheetId: sheetIdClean,
       pipelineRow: parsedPipeRow,
+      jobUuid: jobUuid || null,
       clientName: req.body?.clientName || "",
     });
     if (directPipeRes?.handled) {
@@ -12291,6 +12412,56 @@ export async function handleDeleteDirectJob(req, res, sheets) {
   const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
 
   try {
+    const directDel = await deleteJobDirect({
+      clientSheetId: sheetIdClean,
+      clientName: clientName || "",
+      targetTab,
+      jobUuid: jobUuid || null,
+      rowNum: Array.isArray(rowNums) && rowNums.length > 0 ? rowNums[0] : null,
+      checkCrmGuard: false,
+      expectedEndClientName: endClientName || "",
+      expectedJobName: jobName || "",
+    });
+    if (directDel?.handled) {
+      const delCacheKey = `deleted_job_rows:${sheetIdClean}:${targetTab.toLowerCase()}`;
+      const prevDel = memoryCache.get(delCacheKey) || [];
+      const delClientLower = String(directDel.endClient || endClientName || "").trim().toLowerCase();
+      const delJobLower = String(directDel.jobName || jobName || "").trim().toLowerCase();
+      const newSigs = (directDel.rowsToClear || []).map((r) => `${Number(r)}:${delClientLower}:${delJobLower}`);
+      memoryCache.set(delCacheKey, Array.from(new Set([...prevDel, ...newSigs])), 15);
+
+      await invalidatePmaClientCache(
+        sheetIdClean,
+        directDel.masterSheetId || null,
+        ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+      ).catch(() => { });
+
+      if (targetTab === "Confirmed" && (directDel.clientName || clientName)) {
+        try {
+          waitUntil(
+            recomputeClientComparisonsInSupabase(sheets, directDel.clientName || clientName).catch(() => { })
+          );
+        } catch (_) { }
+      }
+
+      logPmaActivity(sheets, {
+        automationCommanderSheetId: req.body.automationCommanderSheetId,
+        clientName: directDel.clientName || clientName || "",
+        category: "JOBS",
+        action: "JOB_DELETED",
+        summary: `Deleted job "${(directDel.endClient || endClientName) ? `${directDel.endClient || endClientName} - ` : ""}${directDel.jobName || jobName || "Job"}" from ${targetTab} (cleared ${directDel.clearedRowsCount} row${directDel.clearedRowsCount === 1 ? "" : "s"}: ${(directDel.rowsToClear || []).join(", ")})`,
+        details: {
+          jobName: directDel.jobName || jobName,
+          endClientName: directDel.endClient || endClientName,
+          tabName: targetTab,
+          clearedRows: directDel.rowsToClear,
+          jobUuid: directDel.jobUuid,
+        },
+      }).catch((e) => console.error("PMA log failed:", e));
+
+      return res.status(200).json({ success: true, unassignedInvoices: directDel.unassignedInvoices });
+    }
+
     const anchor = jobUuid
       ? await resolveAuthoritativeJobAnchor({
         spreadsheetId: sheetIdClean,
@@ -12809,20 +12980,9 @@ export function buildEmptyProjectChildRowClearWrites_(group, targetTab) {
 export async function ungroupClearedProjectRowsIfNeeded_(sheets, sheetIdClean, targetTab, trailingEmptyChildRows) {
   if (!Array.isArray(trailingEmptyChildRows) || trailingEmptyChildRows.length === 0) return;
   try {
-    const supaCtx = await resolveSupabaseSheetContext({ clientSheetId: sheetIdClean }).catch(() => null);
-    const isSupabaseClient = supaCtx?.clientMode === "supabase";
-    if (!isSupabaseClient) {
-      await ungroupTrailingEmptyProjectRows_(sheets, sheetIdClean, targetTab, trailingEmptyChildRows);
-    } else if (
-      supaCtx?.sheetBridgeMode === "live" &&
-      supaCtx?.clientSheetId &&
-      !isVirtualSupabaseSheetId(supaCtx.clientSheetId)
-    ) {
-      const { rawSheets } = getPrimaryRawGoogleClients();
-      if (rawSheets) {
-        await ungroupTrailingEmptyProjectRows_(rawSheets, supaCtx.clientSheetId, targetTab, trailingEmptyChildRows);
-      }
-    }
+    // Always route through the sheets proxy (virtual engine in supabase mode stages cosmetic
+    // row-group updates & clears under bridge locks instead of mutating rawSheets out-of-band).
+    await ungroupTrailingEmptyProjectRows_(sheets, sheetIdClean, targetTab, trailingEmptyChildRows);
   } catch (err) {
     console.warn("⚠️ ungroupClearedProjectRowsIfNeeded_ warning:", err.message);
   }
@@ -13010,6 +13170,12 @@ export async function handleTidyJobLayout(req, res, sheets) {
   }
 
   const sessionUser = req._liveSessionUser || getSessionUser(req);
+  if (!req.isSystemAuthorized && !sessionUser?.isAdmin) {
+    return res.status(403).json({
+      success: false,
+      error: "Forbidden: Admin privileges required for this action.",
+    });
+  }
   if (!req.isSystemAuthorized) {
     const binding = await assertSetupClientSheetBinding(sessionUser, {
       clientName: clientName || "",
@@ -13038,6 +13204,105 @@ export async function handleTidyJobLayout(req, res, sheets) {
 
     let seedRow = parseInt(confirmedRow, 10);
     if (isNaN(seedRow) || seedRow < 2) seedRow = 0;
+
+    const tidySbCtx = await resolveSupabaseSheetContext({
+      clientSheetId: sheetIdClean,
+      masterSheetId: resolvedMasterSheetId,
+      clientName: clientName || "",
+    }).catch(() => null);
+
+    if (
+      tidySbCtx?.clientId &&
+      tidySbCtx.clientMode === "supabase" &&
+      tidySbCtx.jobsMode === "relational" &&
+      tidySbCtx.jobsReadMode === "relational"
+    ) {
+      const [{ repackClientBridgeLayoutMap }, { pushSupabaseClientToSheet }, { getSupabaseAdmin }] =
+        await Promise.all([
+          import("./phase8BridgeLayoutService.js"),
+          import("./clientSheetBridgeService.js"),
+          import("./supabaseClient.js"),
+        ]);
+      const supabase = getSupabaseAdmin();
+      const tabType = targetTab === "Pipeline" ? "pipeline" : "confirmed";
+      const { data: tabJobs, error: jobsErr } = await supabase
+        .from("pulse_jobs")
+        .select("id, sheet_row_num, customer_name, job_name")
+        .eq("client_id", tidySbCtx.clientId)
+        .eq("tab_type", tabType);
+      if (jobsErr) throw new Error(`Failed loading ${targetTab} jobs: ${jobsErr.message}`);
+
+      const reqJobUuid = String(req.body?.jobUuid || "").trim();
+      let matchedJob = reqJobUuid ? (tabJobs || []).find((j) => j.id === reqJobUuid) : null;
+      if (!matchedJob && seedRow > 0) {
+        const atSeed = (tabJobs || []).find((j) => Number(j.sheet_row_num) === seedRow);
+        if (
+          atSeed &&
+          (!targetJob || norm(atSeed.job_name) === targetJob) &&
+          (!targetClient || norm(atSeed.customer_name) === targetClient)
+        ) {
+          matchedJob = atSeed;
+        }
+      }
+      if (!matchedJob && targetClient && targetJob) {
+        matchedJob = (tabJobs || []).find(
+          (j) => norm(j.customer_name) === targetClient && norm(j.job_name) === targetJob
+        );
+      }
+      if (!matchedJob && targetJob) {
+        matchedJob = (tabJobs || []).find((j) => norm(j.job_name) === targetJob);
+      }
+      if (!matchedJob) {
+        return res.status(404).json({ success: false, error: "Could not locate this job in Pulse." });
+      }
+
+      const repackRes = await repackClientBridgeLayoutMap(tidySbCtx, {
+        tabNames: [targetTab],
+        targetJobId: matchedJob.id,
+        recompute: true,
+      });
+      if (tidySbCtx.sheetBridgeMode === "live") {
+        await pushSupabaseClientToSheet(tidySbCtx.clientName);
+      }
+
+      const resolvedJobLabel = `${String(matchedJob.customer_name || endClientName || "").trim()} - ${String(matchedJob.job_name || jobName || "").trim()}`.replace(/^ - | - $/g, "");
+      const changed = Number(repackRes?.repackedJobs || 0) > 0;
+      const summary = changed
+        ? `Tidied sheet layout for "${resolvedJobLabel || "Job"}"`
+        : `Sheet layout for "${resolvedJobLabel || "Job"}" is already tidy`;
+
+      await invalidatePmaClientCache(
+        sheetIdClean,
+        resolvedMasterSheetId || tidySbCtx.masterSheetId || null,
+        ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+      ).catch(() => { });
+
+      if (changed) {
+        logPmaActivity(sheets, {
+          automationCommanderSheetId,
+          clientName: tidySbCtx.clientName || clientName || "",
+          category: "JOBS",
+          action: "Sheet layout tidied",
+          summary,
+          details: {
+            endClient: matchedJob.customer_name || endClientName || "",
+            jobName: matchedJob.job_name || jobName || "",
+            tabName: targetTab,
+            jobUuid: matchedJob.id,
+            sheetBridgePushed: tidySbCtx.sheetBridgeMode === "live",
+          },
+        }).catch((logErr) => console.error("PMA log failed:", logErr));
+      }
+
+      return res.status(200).json({
+        success: true,
+        changed,
+        summary,
+        normalizedInvoiceSlots: [],
+        normalizedExpenseSlots: [],
+        clearedEmptyChildRows: [],
+      });
+    }
 
     let group = seedRow
       ? await resolveFullJobRowGroup_(sheets, sheetIdClean, targetTab, [seedRow]).catch(() => null)

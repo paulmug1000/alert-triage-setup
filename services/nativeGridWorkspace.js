@@ -874,15 +874,35 @@ export async function loadClientNativeTabs(sheetsApi, ctx, tabNames = ["Confirme
 
   let notesByTab = new Map();
   if (ctx.clientMode === "supabase" && ctx.clientId) {
-    const supabase = getSupabaseAdmin();
-    if (supabase) {
-      const { data: noteRows } = await supabase
-        .from("client_tab_records")
-        .select("tab_name, notes_grid")
-        .eq("client_id", ctx.clientId)
-        .in("tab_name", wanted);
-      for (const nr of noteRows || []) {
-        if (nr.tab_name && nr.notes_grid) notesByTab.set(nr.tab_name, nr.notes_grid);
+    try {
+      const loadedMap = await loadNativeClientTabRecordsBatch(ctx, wanted, {
+        source: "db",
+        valuesOnly: false,
+        includeNotes: true,
+      });
+      for (const tName of wanted) {
+        const rec = loadedMap?.[tName];
+        if (rec?.notes_grid && typeof rec.notes_grid === "object" && Object.keys(rec.notes_grid).length > 0) {
+          notesByTab.set(tName, rec.notes_grid);
+        }
+      }
+    } catch {
+      // Fallback below queries pulse_client_tab_blueprints directly
+    }
+    const missingNoteTabs = wanted.filter((t) => !notesByTab.has(t));
+    if (missingNoteTabs.length > 0) {
+      const supabase = getSupabaseAdmin();
+      if (supabase) {
+        const { data: bpRows } = await supabase
+          .from("pulse_client_tab_blueprints")
+          .select("tab_name, notes_meta")
+          .eq("client_id", ctx.clientId)
+          .in("tab_name", missingNoteTabs);
+        for (const row of bpRows || []) {
+          if (row?.tab_name && row.notes_meta && typeof row.notes_meta === "object" && Object.keys(row.notes_meta).length > 0) {
+            notesByTab.set(row.tab_name, row.notes_meta);
+          }
+        }
       }
     }
   } else {
@@ -1074,65 +1094,72 @@ export async function flushClientNativeTabs(sheetsApi, ctx, nativeTabs = [], { d
     return { flushedPhases: 0 };
   }
 
-  for (let pIdx = 0; pIdx < phases.length; pIdx++) {
-    const phase = phases[pIdx];
-    const skipPhaseRecompute = !bypassVirtual;
-    if (phase.type === "clear" && phase.ranges.length > 0) {
-      await withSheetsRetry_(
-        () =>
-          sheetsApi.spreadsheets.values.batchClear({
-            spreadsheetId: cleanId,
-            requestBody: { ranges: phase.ranges },
-            _bypassSupabaseVirtualSheet: bypassVirtual,
-            _skipFormulaRecompute: skipPhaseRecompute,
-          }),
-        `values.batchClear(${cleanId})`
-      );
-    } else if (phase.type === "values" && phase.data.length > 0) {
-      await withSheetsRetry_(
-        () =>
-          sheetsApi.spreadsheets.values.batchUpdate({
-            spreadsheetId: cleanId,
-            requestBody: {
-              valueInputOption: "USER_ENTERED",
-              data: phase.data,
-            },
-            _bypassSupabaseVirtualSheet: bypassVirtual,
-            _skipFormulaRecompute: skipPhaseRecompute,
-          }),
-        `values.batchUpdate(${cleanId})`
-      );
-    } else if (phase.type === "structural" && phase.requests.length > 0) {
-      await withSheetsRetry_(
-        () =>
-          sheetsApi.spreadsheets.batchUpdate({
-            spreadsheetId: cleanId,
-            requestBody: { requests: phase.requests },
-            _bypassSupabaseVirtualSheet: bypassVirtual,
-            _skipFormulaRecompute: skipPhaseRecompute,
-            _flushPendingRecompute: false,
-          }),
-        `spreadsheets.batchUpdate(${cleanId})`
-      );
+  const dirtyTabs = nativeTabs.filter((t) => t && t.dirty).map((t) => t.name);
+  try {
+    for (let pIdx = 0; pIdx < phases.length; pIdx++) {
+      const phase = phases[pIdx];
+      const skipPhaseRecompute = !bypassVirtual;
+      if (phase.type === "clear" && phase.ranges.length > 0) {
+        await withSheetsRetry_(
+          () =>
+            sheetsApi.spreadsheets.values.batchClear({
+              spreadsheetId: cleanId,
+              requestBody: { ranges: phase.ranges },
+              _bypassSupabaseVirtualSheet: bypassVirtual,
+              _skipFormulaRecompute: skipPhaseRecompute,
+            }),
+          `values.batchClear(${cleanId})`
+        );
+      } else if (phase.type === "values" && phase.data.length > 0) {
+        await withSheetsRetry_(
+          () =>
+            sheetsApi.spreadsheets.values.batchUpdate({
+              spreadsheetId: cleanId,
+              requestBody: {
+                valueInputOption: "USER_ENTERED",
+                data: phase.data,
+              },
+              _bypassSupabaseVirtualSheet: bypassVirtual,
+              _skipFormulaRecompute: skipPhaseRecompute,
+            }),
+          `values.batchUpdate(${cleanId})`
+        );
+      } else if (phase.type === "structural" && phase.requests.length > 0) {
+        await withSheetsRetry_(
+          () =>
+            sheetsApi.spreadsheets.batchUpdate({
+              spreadsheetId: cleanId,
+              requestBody: { requests: phase.requests },
+              _bypassSupabaseVirtualSheet: bypassVirtual,
+              _skipFormulaRecompute: skipPhaseRecompute,
+              _flushPendingRecompute: false,
+            }),
+          `spreadsheets.batchUpdate(${cleanId})`
+        );
+      }
     }
-  }
 
-  if (ctx.clientMode === "supabase") {
-    const hadStructuralOps = phases.some((p) => p.type === "structural");
-    if (skipRecompute) {
-      // Persist immediate input tables (pulse_jobs, Outgoings, blueprints) and flush staged bridge
-      // structural ops BEFORE invalidating memory caches, without triggering full Dashboard recompute.
-      await flushPendingClientImmediatePersists(sheetsApi, ctx.clientName);
-    } else {
-      await flushPendingClientRecomputes(sheetsApi, ctx.clientName, {
-        throwOnError: hadStructuralOps,
-      });
+    if (ctx.clientMode === "supabase") {
+      if (skipRecompute) {
+        // Persist immediate input tables (pulse_jobs, Outgoings, blueprints) and flush staged bridge
+        // structural ops BEFORE invalidating memory caches, without triggering full Dashboard recompute.
+        await flushPendingClientImmediatePersists(sheetsApi, ctx.clientName);
+      } else {
+        await flushPendingClientRecomputes(sheetsApi, ctx.clientName, {
+          throwOnError: true,
+        });
+      }
+      if (dirtyTabs.length > 0) {
+        invalidateMasterEngineCache(ctx.clientName, "client", dirtyTabs, { invalidateSheetContext: false });
+        invalidateClientNativeCalcCache(ctx.clientName);
+      }
     }
-    const dirtyTabs = nativeTabs.filter((t) => t && t.dirty).map((t) => t.name);
-    if (dirtyTabs.length > 0) {
+  } catch (flushErr) {
+    if (ctx.clientMode === "supabase" && dirtyTabs.length > 0) {
       invalidateMasterEngineCache(ctx.clientName, "client", dirtyTabs, { invalidateSheetContext: false });
       invalidateClientNativeCalcCache(ctx.clientName);
     }
+    throw flushErr;
   }
 
   return { flushedPhases: phases.length };

@@ -3932,10 +3932,19 @@ export function runInvoiceSheetAudit_({
   const data = sheetTab.getValues();
   if (data.length < 1) return { count: 0, logs: [] };
   const headers = (data[0] || []).map((h) => String(h || "").trim().toLowerCase());
+  if (calcsTab != null) {
+    const calcsCheck = detectCollapsedCalcsTab_(calcsTab, sheetTab);
+    if (calcsCheck.collapsed) {
+      return { count: 0, logs: [calcsCheck.reason] };
+    }
+  }
   const calcData = calcsTab ? calcsTab.getValues() : [];
   const calcHeaders = calcData.length > 0 ? (calcData[0] || []).map((h) => String(h || "").trim().toLowerCase()) : [];
-  const calcStartCol = calcHeaders.indexOf("start month");
-  const calcEndCol = calcHeaders.indexOf("end month");
+  const rawCalcStartCol = calcHeaders.indexOf("start month");
+  const rawCalcEndCol = calcHeaders.indexOf("end month");
+  const maxCalcCols = Math.max(calcHeaders.length, calcData[1]?.length || 0, calcData[2]?.length || 0);
+  const calcStartCol = rawCalcStartCol !== -1 ? rawCalcStartCol : (maxCalcCols > 147 ? 146 : -1);
+  const calcEndCol = rawCalcEndCol !== -1 ? rawCalcEndCol : (maxCalcCols > 147 ? 147 : -1);
 
   let updates = 0;
   const logs = [];
@@ -4743,8 +4752,55 @@ export function runInvoiceSheetAudit_({
   return { count: updates, logs };
 }
 
-export function detectCollapsedConfirmedInvoiceFormulas_(confirmedTab) {
+const SHEET_ERR_TOKEN_RE_ = /^#(REF!|ERROR!|NAME\?|VALUE!|N\/A|NUM!|DIV\/0!|NULL!)(?:\b|\s|\(|$)/i;
+
+export function isSheetErrorToken_(v) {
+  return typeof v === "string" && SHEET_ERR_TOKEN_RE_.test(v.trim());
+}
+
+function hasAnyActiveJobRow_(jobTab) {
+  const vGrid = Array.isArray(jobTab?.valuesGrid) ? jobTab.valuesGrid : (typeof jobTab?.getValues === "function" ? jobTab.getValues() : []);
+  for (let r = 1; r < vGrid.length; r++) {
+    const row = vGrid[r];
+    if (!Array.isArray(row)) continue;
+    if (String(row[0] ?? "").trim() !== "" || String(row[1] ?? "").trim() !== "") return true;
+  }
+  return false;
+}
+
+export function detectCollapsedCalcsTab_(calcsTab, jobTab = null) {
+  const tabLabel = calcsTab?.name || "Calcs";
+  if (!calcsTab) {
+    if (jobTab && hasAnyActiveJobRow_(jobTab)) {
+      return { collapsed: true, reason: `Error: ${tabLabel} tab is missing while active jobs exist.` };
+    }
+    return { collapsed: false, reason: "" };
+  }
+  const vGrid = Array.isArray(calcsTab.valuesGrid) ? calcsTab.valuesGrid : (typeof calcsTab.getValues === "function" ? calcsTab.getValues() : []);
+  const notesGrid = calcsTab.notesGrid || {};
+  if (notesGrid.__derived_values_stripped && !notesGrid._derivedHydrated) {
+    return { collapsed: true, reason: `Error: ${tabLabel} derived values are stripped and unhydrated.` };
+  }
+  const hasJobs = jobTab ? hasAnyActiveJobRow_(jobTab) : true;
+  if (vGrid.length === 0) {
+    return hasJobs
+      ? { collapsed: true, reason: `Error: ${tabLabel} values grid is empty while active jobs exist.` }
+      : { collapsed: false, reason: "" };
+  }
+  if (isSheetErrorToken_(vGrid[0]?.[0])) {
+    return { collapsed: true, reason: `Error: ${tabLabel}!A1 has spreadsheet error token (${String(vGrid[0][0]).slice(0, 40)}).` };
+  }
+  const hdrs = (vGrid[0] || []).map((h) => String(h || "").trim().toLowerCase());
+  if (hasJobs && (hdrs.indexOf("start month") === -1 || hdrs.indexOf("end month") === -1)) {
+    return { collapsed: true, reason: `Error: ${tabLabel} missing required 'Start Month'/'End Month' headers.` };
+  }
+  return { collapsed: false, reason: "" };
+}
+
+export function detectCollapsedConfirmedInvoiceFormulas_(confirmedTab, opts = {}) {
   if (!confirmedTab) return { collapsed: false, count: 0, sampleRows: [] };
+  const minCollapsedRows = Number.isFinite(opts?.minCollapsedRows) ? Math.max(1, opts.minCollapsedRows) : 1;
+  const slotCols = Array.isArray(opts?.slotCols) && opts.slotCols.length > 0 ? opts.slotCols : [41, 48, 55];
   const vGrid = Array.isArray(confirmedTab.valuesGrid) ? confirmedTab.valuesGrid : [];
   const fGrid = Array.isArray(confirmedTab.formulasGrid) ? confirmedTab.formulasGrid : [];
   const parseMoneyLocal = (v) => {
@@ -4758,21 +4814,91 @@ export function detectCollapsedConfirmedInvoiceFormulas_(confirmedTab) {
   const maxR = Math.max(vGrid.length, fGrid.length);
   const sampleRows = [];
   for (let r = 1; r < maxR; r++) {
-    const agNum = parseMoneyLocal(vGrid[r]?.[32]);
-    if (!Number.isFinite(agNum) || agNum <= 0.05) continue;
-    const apForm = String(fGrid[r]?.[41] ?? "").trim();
-    if (!apForm.startsWith("=") || apForm.includes("!") || !/\$?AG\$?\d+/i.test(apForm)) continue;
-    const apVal = vGrid[r]?.[41];
-    const apNum = parseMoneyLocal(apVal);
-    if (apVal === "" || apVal === null || apVal === undefined || !Number.isFinite(apNum) || Math.abs(apNum) <= 0.01) {
+    const agForm = String(fGrid[r]?.[32] ?? "").trim();
+    const agVal = vGrid[r]?.[32];
+    const hasIdentity = String(vGrid[r]?.[0] ?? "").trim() !== "" || String(vGrid[r]?.[1] ?? "").trim() !== "";
+    if (
+      hasIdentity &&
+      (isSheetErrorToken_(agVal) || (agForm.startsWith("=") && (agVal === "" || agVal === null || agVal === undefined)))
+    ) {
       sampleRows.push(r + 1);
+      continue;
+    }
+    const agNum = parseMoneyLocal(agVal);
+    if (!Number.isFinite(agNum) || agNum <= 0.05) continue;
+    for (const colIdx of slotCols) {
+      const slotForm = String(fGrid[r]?.[colIdx] ?? "").trim();
+      // Intentional manual static overrides do NOT start with "=" in formulasGrid
+      if (!slotForm.startsWith("=") || slotForm.includes("!") || !/\$?AG\$?\d+/i.test(slotForm)) continue;
+      const slotVal = vGrid[r]?.[colIdx];
+      const slotNum = parseMoneyLocal(slotVal);
+      if (
+        slotVal === "" ||
+        slotVal === null ||
+        slotVal === undefined ||
+        isSheetErrorToken_(slotVal) ||
+        !Number.isFinite(slotNum) ||
+        Math.abs(slotNum) <= 0.01
+      ) {
+        sampleRows.push(r + 1);
+        break;
+      }
     }
   }
   return {
-    collapsed: sampleRows.length >= 2,
+    collapsed: sampleRows.length >= minCollapsedRows,
     count: sampleRows.length,
     sampleRows: sampleRows.slice(0, 15),
   };
+}
+
+export function detectCollapsedInvoiceInputs_({
+  confirmedTab = null,
+  pipelineTab = null,
+  confCalcsTab = null,
+  pipeCalcsTab = null,
+  clientName = "",
+} = {}) {
+  const reportCollapse = (tabName, reason) => {
+    import("./systemHealthWatchdog.js")
+      .then(({ recordCircuitBreakerTripTelemetry }) =>
+        recordCircuitBreakerTripTelemetry({
+          clientName,
+          subsystem: "invoice_inputs",
+          tabName,
+          reason,
+        })
+      )
+      .catch(() => {});
+    return { collapsed: true, reason };
+  };
+  if (confirmedTab) {
+    const fConf = detectCollapsedConfirmedInvoiceFormulas_(confirmedTab, { minCollapsedRows: 1 });
+    if (fConf.collapsed) {
+      return reportCollapse(
+        "Confirmed",
+        `Error: Confirmed invoice formula/AG cell(s) collapsed to blank/0/error (rows: ${fConf.sampleRows.join(", ")}).`
+      );
+    }
+    if (confCalcsTab !== undefined) {
+      const cConf = detectCollapsedCalcsTab_(confCalcsTab, confirmedTab);
+      if (cConf.collapsed) return reportCollapse("ConfCalcs", cConf.reason);
+    }
+  }
+  if (pipelineTab) {
+    const fPipe = detectCollapsedConfirmedInvoiceFormulas_(pipelineTab, { minCollapsedRows: 1 });
+    if (fPipe.collapsed) {
+      return reportCollapse(
+        "Pipeline",
+        `Error: Pipeline invoice formula/AG cell(s) collapsed to blank/0/error (rows: ${fPipe.sampleRows.join(", ")}).`
+      );
+    }
+    if (pipeCalcsTab !== undefined) {
+      const cPipe = detectCollapsedCalcsTab_(pipeCalcsTab, pipelineTab);
+      if (cPipe.collapsed) return reportCollapse("PipeCalcs", cPipe.reason);
+    }
+  }
+  return { collapsed: false, reason: "" };
 }
 
 export function evaluateAuditInvoiceGaps_({
@@ -4800,6 +4926,21 @@ export function evaluateAuditInvoiceGaps_({
       logs: ["Error: Audit Invoice Gaps - Neither 'Confirmed' nor 'Pipeline' sheet found in Client Spreadsheet."],
       hasError: true,
       error: "Neither 'Confirmed' nor 'Pipeline' sheet found in Client Spreadsheet.",
+    };
+  }
+
+  const inputGuard = detectCollapsedInvoiceInputs_({
+    confirmedTab,
+    pipelineTab,
+    confCalcsTab,
+    pipeCalcsTab,
+  });
+  if (inputGuard.collapsed) {
+    return {
+      count: 0,
+      logs: [inputGuard.reason],
+      hasError: true,
+      error: inputGuard.reason,
     };
   }
 
@@ -5076,6 +5217,17 @@ export async function runManualInvoiceGapScanDirect(ctx, { sheets = null, dryRun
     loadClientNativeTabs(sheetsApi, ctx, ["Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs"]),
   ]);
 
+  const preManualGuard = detectCollapsedInvoiceInputs_({
+    confirmedTab: clientTabs.Confirmed,
+    pipelineTab: clientTabs.Pipeline,
+    confCalcsTab: clientTabs.ConfCalcs,
+    pipeCalcsTab: clientTabs.PipeCalcs,
+    clientName: ctx?.clientName || "",
+  });
+  if (preManualGuard.collapsed) {
+    return { count: 0, logs: [preManualGuard.reason], hasError: true, error: preManualGuard.reason };
+  }
+
   const res = evaluateAuditInvoiceGaps_({
     keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoGrid),
     alertTab: makeMasterNativeTab_("DataChgAlert", alertGrid),
@@ -5170,16 +5322,26 @@ export async function runNativeInvoiceSequenceDirect(
     const loadFreshClientTabs = () => loadClientNativeTabs(sheetsApi, ctx, ["Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs"]);
     let clientTabs = await loadFreshClientTabs();
 
-    // Step 2: Retainer Audit
+    // Step 2: Retainer Audit (guarded against collapsed Confirmed invoice formulas & ConfCalcs)
     const runRetainerFix = String(getTabCellValue_(alertTab, "B48")) === "Yes";
     if (runRetainerFix) {
-      await progress("Auditing retainer schedules...");
-      const retRes = evaluateProcessRetainerAudit_({
-        keyInfoTab,
-        alertTab,
+      const preRetGuard = detectCollapsedInvoiceInputs_({
         confirmedTab: clientTabs.Confirmed,
-        nowDate,
+        confCalcsTab: clientTabs.ConfCalcs,
+        clientName: ctx?.clientName || "",
       });
+      if (preRetGuard.collapsed) {
+        logs.push(preRetGuard.reason);
+        hasInvErrors = true;
+        if (!firstError) firstError = preRetGuard.reason;
+      } else {
+        await progress("Auditing retainer schedules...");
+        const retRes = evaluateProcessRetainerAudit_({
+          keyInfoTab,
+          alertTab,
+          confirmedTab: clientTabs.Confirmed,
+          nowDate,
+        });
       if (retRes.hasError || retRes.error) {
         logs.push(`Error: Retainer Audit - ${retRes.error}`);
         hasInvErrors = true;
@@ -5197,6 +5359,7 @@ export async function runNativeInvoiceSequenceDirect(
         if (clientTabs.Confirmed?.dirty) {
           await refreshClientCalcTabsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
         }
+        }
       }
     } else {
       alertTab.setCell(2, 43, "No", { recordRemote: false }); // AQ2
@@ -5204,9 +5367,15 @@ export async function runNativeInvoiceSequenceDirect(
 
     // Step 3: Invoice Gap Audit
     await progress("Auditing invoice gaps across pipeline and confirmed jobs...");
-    const preGapFormulaCheck = detectCollapsedConfirmedInvoiceFormulas_(clientTabs.Confirmed);
+    const preGapFormulaCheck = detectCollapsedInvoiceInputs_({
+      confirmedTab: clientTabs.Confirmed,
+      pipelineTab: clientTabs.Pipeline,
+      confCalcsTab: clientTabs.ConfCalcs,
+      pipeCalcsTab: clientTabs.PipeCalcs,
+      clientName: ctx?.clientName || "",
+    });
     if (preGapFormulaCheck.collapsed) {
-      const collapseMsg = `Error: Audit Invoice Gaps aborted — ${preGapFormulaCheck.count} Confirmed invoice formula cell(s) (Col AP) evaluated to blank/0 while Col AG > 0 (rows: ${preGapFormulaCheck.sampleRows.join(", ")}).`;
+      const collapseMsg = preGapFormulaCheck.reason;
       logs.push(collapseMsg);
       hasInvErrors = true;
       if (!firstError) firstError = collapseMsg;
@@ -5434,9 +5603,15 @@ export async function runNativeInvoiceSequenceDirect(
       if (clientTabs.Confirmed?.dirty) {
         await refreshClientCalcTabsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
       }
-      const postGapFormulaCheck = detectCollapsedConfirmedInvoiceFormulas_(clientTabs.Confirmed);
+      const postGapFormulaCheck = detectCollapsedInvoiceInputs_({
+        confirmedTab: clientTabs.Confirmed,
+        pipelineTab: clientTabs.Pipeline,
+        confCalcsTab: clientTabs.ConfCalcs,
+        pipeCalcsTab: clientTabs.PipeCalcs,
+        clientName: ctx?.clientName || "",
+      });
       if (postGapFormulaCheck.collapsed) {
-        const collapseMsg = `Error: Post-Match Invoice Gaps aborted — ${postGapFormulaCheck.count} Confirmed invoice formula cell(s) (Col AP) evaluated to blank/0 while Col AG > 0 (rows: ${postGapFormulaCheck.sampleRows.join(", ")}).`;
+        const collapseMsg = postGapFormulaCheck.reason;
         logs.push(collapseMsg);
         hasInvErrors = true;
         if (!firstError) firstError = collapseMsg;

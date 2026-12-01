@@ -211,6 +211,7 @@ async function findAndMoveBlankRow(sheets, spreadsheetId, sheetId, sheetName, in
             },
           ],
         },
+        _skipFormulaRecompute: true,
       })
     );
     return targetRow;
@@ -1950,6 +1951,7 @@ export default async function handler(req, res) {
             requestBody: {
               requests: groupRequests,
             },
+            _skipFormulaRecompute: true,
           })
         );
       }

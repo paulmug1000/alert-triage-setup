@@ -2471,3 +2471,257 @@ export async function verifyPhase8aFoundationParity({ clientName = null, onlyAct
     results,
   };
 }
+
+/**
+ * Stage 8B-1 verification: validates pure UUID entity readiness across all
+ * relational clients (`pulse_jobs`, `pulse_job_invoices`, `pulse_job_expenses`,
+ * `pulse_retainer_periods`, and live authoritative UUID anchor resolution).
+ */
+export async function verifyPhase8bUuidReadiness({ clientName = null, onlyActive = false } = {}) {
+  if (!isSupabaseConfigured()) {
+    throw new Error("Supabase is not configured.");
+  }
+
+  const schema = await checkPhase8SchemaStatus({ forceRefresh: true });
+  if (!schema.schemaReady) {
+    return {
+      success: false,
+      schemaReady: false,
+      checked: 0,
+      matched: 0,
+      mismatch: 0,
+      error: 1,
+      skipped: 0,
+      clientsChecked: 0,
+      matchedClientsCount: 0,
+      mismatchClientsCount: 0,
+      errorClientsCount: 1,
+      results: [{ clientName: clientName || "SYSTEM", matched: false, mismatchCount: 1, error: schema.reason || "Phase 8A schema is not ready." }],
+    };
+  }
+
+  const supabase = getSupabaseAdmin();
+  const { data: allClients, error: clErr } = await supabase
+    .from("clients")
+    .select("id, client_name, status, metadata")
+    .order("client_name", { ascending: true });
+  if (clErr) throw new Error(`Failed loading clients: ${clErr.message}`);
+
+  const targets = (allClients || []).filter((c) => {
+    if (clientName && normalizeTextKey_(c.client_name) !== normalizeTextKey_(clientName)) return false;
+    if (onlyActive && !isActiveClientRow(c)) return false;
+    return true;
+  });
+
+  const results = [];
+  for (const cl of targets) {
+    try {
+      const ctx = await resolveSupabaseSheetContext({ clientName: cl.client_name });
+      if (!ctx?.clientId || !ctx?.clientSheetId) {
+        results.push({
+          clientName: cl.client_name,
+          matched: false,
+          mismatchCount: 1,
+          error: "Missing Supabase client context or clientSheetId",
+        });
+        continue;
+      }
+
+      const [jobs, invoices, expenses, periods] = await Promise.all([
+        fetchAllRowsByClientId_(supabase, "pulse_jobs", ctx.clientId, {
+          selectCols: "id, client_id, tab_type, sheet_row_num, sheet_child_row_count, customer_name, job_name, job_type, uneven_split, retainer_series_id",
+          orderCol: "sheet_row_num",
+        }),
+        fetchAllRowsByClientId_(supabase, "pulse_job_invoices", ctx.clientId, {
+          selectCols: "id, client_id, job_id, row_offset, slot_index, is_placeholder",
+          orderCol: "job_id",
+        }),
+        fetchAllRowsByClientId_(supabase, "pulse_job_expenses", ctx.clientId, {
+          selectCols: "id, client_id, job_id, row_offset, slot_index, is_placeholder",
+          orderCol: "job_id",
+        }),
+        fetchAllRowsByClientId_(supabase, "pulse_retainer_periods", ctx.clientId, {
+          selectCols: "id, client_id, job_id, retainer_series_id, period_index, period_ym, tab_type",
+          orderCol: "period_ym",
+        }),
+      ]);
+
+      const diffs = [];
+      const jobById = new Map();
+      for (const j of jobs || []) {
+        if (!j?.id) {
+          diffs.push("Found pulse_jobs row with null id");
+          continue;
+        }
+        if (j.client_id !== ctx.clientId) {
+          diffs.push(`pulse_jobs ${j.id} has mismatched client_id=${j.client_id}`);
+        }
+        jobById.set(j.id, j);
+      }
+
+      for (const inv of invoices || []) {
+        if (!inv?.id || !inv?.job_id) {
+          diffs.push(`Found pulse_job_invoices row missing id/job_id: ${inv?.id || "(null)"}`);
+          continue;
+        }
+        if (inv.client_id !== ctx.clientId) {
+          diffs.push(`pulse_job_invoices ${inv.id} has mismatched client_id=${inv.client_id}`);
+        }
+        if (!jobById.has(inv.job_id)) {
+          diffs.push(`Orphan pulse_job_invoices ${inv.id} referencing unknown job_id=${inv.job_id}`);
+        }
+        if (typeof inv.is_placeholder !== "boolean") {
+          diffs.push(`pulse_job_invoices ${inv.id} has null/non-boolean is_placeholder`);
+        }
+      }
+
+      for (const exp of expenses || []) {
+        if (!exp?.id || !exp?.job_id) {
+          diffs.push(`Found pulse_job_expenses row missing id/job_id: ${exp?.id || "(null)"}`);
+          continue;
+        }
+        if (exp.client_id !== ctx.clientId) {
+          diffs.push(`pulse_job_expenses ${exp.id} has mismatched client_id=${exp.client_id}`);
+        }
+        if (!jobById.has(exp.job_id)) {
+          diffs.push(`Orphan pulse_job_expenses ${exp.id} referencing unknown job_id=${exp.job_id}`);
+        }
+        if (typeof exp.is_placeholder !== "boolean") {
+          diffs.push(`pulse_job_expenses ${exp.id} has null/non-boolean is_placeholder`);
+        }
+      }
+
+      const periodsByJobId = new Map();
+      for (const p of periods || []) {
+        if (!p?.id || !p?.job_id) {
+          diffs.push(`Found pulse_retainer_periods row missing id/job_id: ${p?.id || "(null)"}`);
+          continue;
+        }
+        if (p.client_id !== ctx.clientId) {
+          diffs.push(`pulse_retainer_periods ${p.id} has mismatched client_id=${p.client_id}`);
+        }
+        if (!jobById.has(p.job_id)) {
+          diffs.push(`Orphan pulse_retainer_periods ${p.id} referencing unknown job_id=${p.job_id}`);
+        }
+        if (p.period_ym && !/^\d{4}-\d{2}$/.test(String(p.period_ym))) {
+          diffs.push(`pulse_retainer_periods ${p.id} invalid period_ym=${p.period_ym}`);
+        }
+        if (!periodsByJobId.has(p.job_id)) periodsByJobId.set(p.job_id, []);
+        periodsByJobId.get(p.job_id).push(p);
+      }
+
+      // Live anchor round-trip spot checks (1 job, 1 invoice, 1 expense, 1 retainer period)
+      const sampleJob = (jobs || []).find((j) => Number(j.sheet_row_num) >= 2) || null;
+      if (sampleJob) {
+        const expectedTab = sampleJob.tab_type === "pipeline" ? "Pipeline" : "Confirmed";
+        const jAnchor = await resolveAuthoritativeJobAnchor({
+          spreadsheetId: ctx.clientSheetId,
+          clientName: ctx.clientName,
+          jobUuid: sampleJob.id,
+          expectedTabName: expectedTab,
+          fallbackRowNum: sampleJob.sheet_row_num,
+        });
+        if (!jAnchor?.resolved || Number(jAnchor.parentRowNum) !== Number(sampleJob.sheet_row_num)) {
+          diffs.push(`Job anchor resolution mismatch for ${sampleJob.id}: expected row ${sampleJob.sheet_row_num}, got ${JSON.stringify(jAnchor)}`);
+        }
+      }
+
+      const sampleInv = (invoices || []).find((i) => jobById.has(i.job_id) && i.row_offset !== null && i.slot_index !== null) || null;
+      if (sampleInv) {
+        const parentJob = jobById.get(sampleInv.job_id);
+        const expectedTab = parentJob.tab_type === "pipeline" ? "Pipeline" : "Confirmed";
+        const expectedRow = Number(parentJob.sheet_row_num) + Number(sampleInv.row_offset || 0);
+        const expectedSlot = Number(sampleInv.slot_index) + 1;
+        const iAnchor = await resolveAuthoritativeSlotItemAnchor({
+          spreadsheetId: ctx.clientSheetId,
+          clientName: ctx.clientName,
+          entityType: "job_invoice",
+          itemUuid: sampleInv.id,
+          expectedTabName: expectedTab,
+          fallbackRowNum: expectedRow,
+          fallbackSlotNum: expectedSlot,
+        });
+        if (!iAnchor?.resolved || Number(iAnchor.rowNum) !== expectedRow || Number(iAnchor.slotNum) !== expectedSlot) {
+          diffs.push(`Invoice UUID anchor mismatch for ${sampleInv.id}: expected ${expectedRow}:${expectedSlot}, got ${iAnchor?.rowNum}:${iAnchor?.slotNum}`);
+        }
+      }
+
+      const sampleExp = (expenses || []).find((e) => jobById.has(e.job_id) && e.row_offset !== null && e.slot_index !== null) || null;
+      if (sampleExp) {
+        const parentJob = jobById.get(sampleExp.job_id);
+        const expectedTab = parentJob.tab_type === "pipeline" ? "Pipeline" : "Confirmed";
+        const expectedRow = Number(parentJob.sheet_row_num) + Number(sampleExp.row_offset || 0);
+        const expectedSlot = Number(sampleExp.slot_index) + 1;
+        const eAnchor = await resolveAuthoritativeSlotItemAnchor({
+          spreadsheetId: ctx.clientSheetId,
+          clientName: ctx.clientName,
+          entityType: "job_expense",
+          itemUuid: sampleExp.id,
+          expectedTabName: expectedTab,
+          fallbackRowNum: expectedRow,
+          fallbackSlotNum: expectedSlot,
+        });
+        if (!eAnchor?.resolved || Number(eAnchor.rowNum) !== expectedRow || Number(eAnchor.slotNum) !== expectedSlot) {
+          diffs.push(`Expense UUID anchor mismatch for ${sampleExp.id}: expected ${expectedRow}:${expectedSlot}, got ${eAnchor?.rowNum}:${eAnchor?.slotNum}`);
+        }
+      }
+
+      const samplePeriod = (periods || []).find((p) => jobById.has(p.job_id) && Number(jobById.get(p.job_id).sheet_row_num) >= 2) || null;
+      if (samplePeriod) {
+        const parentJob = jobById.get(samplePeriod.job_id);
+        const expectedTab = samplePeriod.tab_type === "pipeline" ? "Pipeline" : "Confirmed";
+        const expectedRow = Number(parentJob.sheet_row_num) + Number(samplePeriod.period_index || 0) + 1;
+        const pAnchor = await resolveAuthoritativeSlotItemAnchor({
+          spreadsheetId: ctx.clientSheetId,
+          clientName: ctx.clientName,
+          entityType: "retainer_period",
+          retainerPeriodId: samplePeriod.id,
+          retainerSeriesId: samplePeriod.retainer_series_id || parentJob.retainer_series_id || null,
+          expectedTabName: expectedTab,
+          fallbackRowNum: expectedRow,
+        });
+        if (!pAnchor?.resolved || Number(pAnchor.parentRowNum) !== Number(parentJob.sheet_row_num)) {
+          diffs.push(`Retainer period UUID anchor mismatch for ${samplePeriod.id}: expected parent=${parentJob.sheet_row_num}, got ${JSON.stringify(pAnchor)}`);
+        }
+      }
+
+      results.push({
+        clientName: cl.client_name,
+        matched: diffs.length === 0,
+        mismatchCount: diffs.length,
+        counts: {
+          jobs: jobs?.length || 0,
+          invoices: invoices?.length || 0,
+          expenses: expenses?.length || 0,
+          retainerPeriods: periods?.length || 0,
+        },
+        sampleMismatches: diffs.slice(0, 10),
+      });
+    } catch (err) {
+      results.push({
+        clientName: cl.client_name,
+        matched: false,
+        mismatchCount: 1,
+        error: err.message,
+      });
+    }
+  }
+
+  const matchedClientsCount = results.filter((r) => r.matched && !r.error).length;
+  const errorClientsCount = results.filter((r) => Boolean(r.error)).length;
+  const mismatchClientsCount = results.length - matchedClientsCount - errorClientsCount;
+
+  return {
+    success: mismatchClientsCount === 0 && errorClientsCount === 0,
+    checked: results.length,
+    matched: matchedClientsCount,
+    mismatch: mismatchClientsCount,
+    error: errorClientsCount,
+    skipped: 0,
+    clientsChecked: results.length,
+    matchedClientsCount,
+    mismatchClientsCount,
+    errorClientsCount,
+    results,
+  };
+}

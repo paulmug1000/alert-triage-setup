@@ -685,8 +685,8 @@ export async function handleGetRetainerJobs(req, res, sheets) {
             : null;
           return {
             rowNum, isParent,
-            ...(relJob ? { jobUuid: relJob.id, retainerSeriesId: relJob.retainer_series_id || period?.series_id || null } : {}),
-            ...(period ? { retainerPeriodId: period.id, ...(period.series_id ? { retainerSeriesId: period.series_id } : {}) } : {}),
+            ...(relJob ? { jobUuid: relJob.id, retainerSeriesId: relJob.retainer_series_id || period?.retainer_series_id || null } : {}),
+            ...(period ? { retainerPeriodId: period.id, ...(period.retainer_series_id ? { retainerSeriesId: period.retainer_series_id } : {}) } : {}),
             client: colVal(row, 0), jobName: colVal(row, 1), projectCode: colVal(row, 2),
             revenue: colVal(row, 32), directCosts: colVal(row, 33), vat: colVal(row, 34),
             projectRetainer: colVal(row, 35), startDate: colVal(row, 37), endDate: colVal(row, 38),
@@ -734,7 +734,7 @@ export async function handleGetRetainerJobs(req, res, sheets) {
             client: job.client, jobName: job.jobName, projectCode: job.projectCode,
             revenue: job.revenue, vat: job.vat, projectRetainer: job.projectRetainer,
             parentRowNum: job.parentRowNum,
-            ...(relJob ? { jobUuid: relJob.id, retainerSeriesId: relJob.retainer_series_id || parentPeriod?.series_id || null } : {}),
+            ...(relJob ? { jobUuid: relJob.id, retainerSeriesId: relJob.retainer_series_id || parentPeriod?.retainer_series_id || null } : {}),
             ...(parentPeriod ? { retainerPeriodId: parentPeriod.id } : {}),
             isCompleted,
             isVariableRetainer: false,

@@ -2537,9 +2537,13 @@ export async function resolveAuthoritativeJobAnchor({
     jobUuid: dbJob.id,
     retainerSeriesId: dbJob.retainer_series_id || null,
     rowNum: dbJob.sheet_row_num,
+    parentRowNum: dbJob.sheet_row_num,
+    lastRowNum: rowNums.length > 0 ? rowNums[rowNums.length - 1] : dbJob.sheet_row_num,
     childRowCount: childCount,
     rowNums,
     tabName: actualTabName,
+    customerName: dbJob.customer_name || "",
+    jobName: dbJob.job_name || "",
     jobRecord: dbJob,
   };
 }

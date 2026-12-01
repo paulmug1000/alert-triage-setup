@@ -307,6 +307,20 @@ export const PARITY_STAGES = [
       clientName,
     }),
   },
+  {
+    id: "p8b",
+    phase: "Phase 8B",
+    label: "Pure UUID entity cutover",
+    description: "Verifies jobs, invoices, expenses, and retainer period UUID anchors plus retired 3-slot view readiness.",
+    action: "verify_phase8b_parity",
+    group: "phase8",
+    perClientBatch: true,
+    buildPayload: ({ clientName, scope }) => ({
+      allClients: scope !== "selected",
+      onlyActive: scope === "active",
+      clientName,
+    }),
+  },
 ];
 
 function normalizeStageResponse(stage, data) {

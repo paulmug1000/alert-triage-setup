@@ -148,6 +148,7 @@ import {
 import {
   backfillPhase8Foundation,
   verifyPhase8aFoundationParity,
+  verifyPhase8bUuidReadiness,
   setClientPhase8Mode,
 } from "../../../services/phase8BridgeLayoutService.js";
 
@@ -1244,6 +1245,14 @@ export default async function handler(req, res) {
 
     if (action === "verify_phase8a_parity") {
       const parityReport = await verifyPhase8aFoundationParity({
+        clientName: req.body?.allClients ? null : cleanClient,
+        onlyActive: Boolean(req.body?.onlyActive),
+      });
+      return res.status(200).json({ success: true, parityReport });
+    }
+
+    if (action === "verify_phase8b_parity") {
+      const parityReport = await verifyPhase8bUuidReadiness({
         clientName: req.body?.allClients ? null : cleanClient,
         onlyActive: Boolean(req.body?.onlyActive),
       });

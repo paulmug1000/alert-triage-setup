@@ -1154,20 +1154,29 @@ test("Stage 1 DeepInvestigator & Watchdog Guards: moveAccountingItemToJob Outgoi
   // 4. Patch 04: systemHealthWatchdog integrity telemetry & circuit breaker surfacing
   const wdClientId = makeSyntheticUuid(6204);
   const wdClientName = "Client Watchdog Test";
+  const archivedClientId = makeSyntheticUuid(6205);
+  const archivedClientName = "Archived Watchdog Client";
+  const retainerSeriesId = makeSyntheticUuid(6206);
   const bloatedJobs = Array.from({ length: 1005 }, (_, i) => ({
     id: makeSyntheticUuid(68000 + i),
     client_id: wdClientId,
     client_name: wdClientName,
     tab_type: "confirmed",
+    retainer_series_id: i === 0 ? retainerSeriesId : null,
     sheet_row_num: i === 1004 ? 2 : i + 2, // duplicate row 2 + >1,000 blank rows
     sheet_child_row_count: 0,
     customer_name: i === 0 ? "Real Co" : "",
     job_name: i === 0 ? "Real Job" : "",
-    revenue: 0,
+    revenue: i === 0 ? 1000 : 0,
     direct_costs: 0,
     recharged_expenses: 0,
   }));
-  const { supabase: wdSb } = resetOfflineHarness({
+  const confRowValues = new Array(45).fill("");
+  confRowValues[32] = 1000; // AG > 0.05
+  confRowValues[41] = 0; // AP collapsed to 0
+  const confRowFormulas = new Array(45).fill("");
+  confRowFormulas[41] = ""; // AP lost formula
+  const { supabase: wdSb, redis: wdRedis } = resetOfflineHarness({
     supabaseSeed: {
       clients: [
         makeClientRowRecord({
@@ -1177,6 +1186,15 @@ test("Stage 1 DeepInvestigator & Watchdog Guards: moveAccountingItemToJob Outgoi
           masterSheetId: "sheet-wd-master",
           modes: { sheet_bridge_mode: "live" },
         }),
+        {
+          ...makeClientRowRecord({
+            clientId: archivedClientId,
+            clientName: archivedClientName,
+            clientSheetId: "sheet-arch-client",
+            masterSheetId: "sheet-arch-master",
+          }),
+          status: "archived",
+        },
       ],
       client_setup_state: [{ client_name: wdClientName, setup_status: "live" }],
       pulse_jobs: bloatedJobs,
@@ -1201,6 +1219,39 @@ test("Stage 1 DeepInvestigator & Watchdog Guards: moveAccountingItemToJob Outgoi
           formulas_blueprint: [new Array(90).fill("")], // CH:HG wiped!
           notes_meta: {},
         },
+        {
+          client_id: wdClientId,
+          client_name: wdClientName,
+          tab_name: "Confirmed",
+          row_count: 2,
+          col_count: 45,
+          base_values_grid: [new Array(45).fill(""), confRowValues],
+          formulas_blueprint: [new Array(45).fill(""), confRowFormulas],
+          notes_meta: { __confirmedApFormulaRows: { "2": true } },
+        },
+        {
+          client_id: archivedClientId,
+          client_name: archivedClientName,
+          tab_name: "ConfCalcs",
+          row_count: 2,
+          col_count: 2,
+          base_values_grid: [["#VALUE!", ""]],
+          formulas_blueprint: [["", ""]],
+          notes_meta: {},
+        },
+      ],
+      pulse_master_comparisons: [
+        {
+          client_id: wdClientId,
+          comparison_type: "pl_comp",
+          rows_grid: [["#NUM!", ""]],
+        },
+      ],
+      pulse_master_sync_configs: [
+        {
+          client_id: wdClientId,
+          master_key_info_grid: [["#NAME?", ""]],
+        },
       ],
       system_config: [],
       pulse_execution_logs: [],
@@ -1210,11 +1261,31 @@ test("Stage 1 DeepInvestigator & Watchdog Guards: moveAccountingItemToJob Outgoi
   });
   invalidateSystemHealthCache();
   const telemetry = await collectAndPersistSystemIntegrityTelemetry({ sb: wdSb });
+  assert.equal(telemetry.clientsEvaluated, 1, "Watchdog ignores archived clients");
   assert.equal(telemetry.bloatedClients.length, 1, "Watchdog detected >1,000 pulse_jobs bloat");
   assert.equal(telemetry.driftClients.length, 1, "Watchdog detected duplicate coordinate drift");
-  assert.equal(telemetry.criticalErrorClients.length, 1, "Watchdog detected #REF! formula error");
+  assert.equal(telemetry.criticalErrorClients.length, 1, "Watchdog detected #REF!/#NUM!/#NAME? formula errors on active client only");
+  assert.ok(
+    telemetry.criticalErrorClients[0].samples.some((s) => s.startsWith("pl_comp!")),
+    "Watchdog scans pulse_master_comparisons.rows_grid"
+  );
+  assert.ok(
+    telemetry.criticalErrorClients[0].samples.some((s) => s.startsWith("MasterKeyInfo!")),
+    "Watchdog scans pulse_master_sync_configs.master_key_info_grid"
+  );
   assert.ok(telemetry.wipedFormulaIssues.some((w) => w.kind === "outgnotes_ch_hg_wiped"));
   assert.ok(telemetry.wipedFormulaIssues.some((w) => w.kind === "unhydrated_calcs_formula"));
+  assert.ok(telemetry.wipedFormulaIssues.some((w) => w.kind === "confirmed_ap_formula_regression"));
+
+  await wdRedis.set(
+    "pulse:triage_refresh_status",
+    JSON.stringify({
+      status: "running",
+      step: "sweep",
+      progress: "Scanning ANRPR (2/13)...",
+      updatedAt: Date.now() - 240000,
+    })
+  );
 
   await recordCircuitBreakerTripTelemetry({
     clientName: wdClientName,
@@ -1229,4 +1300,85 @@ test("Stage 1 DeepInvestigator & Watchdog Guards: moveAccountingItemToJob Outgoi
   assert.ok(issueIds.has("critical_formula_errors"));
   assert.ok(issueIds.has("wiped_formulas_and_hydration"));
   assert.ok(issueIds.has("circuit_breaker_and_automator_aborts"));
+  const stalledIssue = healthSummary.issues.find((i) => i.id === "flag_sweep_health");
+  assert.equal(stalledIssue?.title, "Background alert refresh appears stalled");
+  assert.ok(stalledIssue?.detail.includes("sweep — Scanning ANRPR (2/13)..."));
+
+  // Compact V2 (__BP_V2__ + __compact_meta) watchdog parity without 5,000-row expansion
+  const cmpClientId = makeSyntheticUuid(6207);
+  const cmpClientName = "Client Watchdog Compact V2";
+  const cmpRetainerRow = new Array(45).fill("");
+  cmpRetainerRow[32] = 500;
+  cmpRetainerRow[41] = 0;
+  cmpRetainerRow[5] = "#ERROR!";
+  const { supabase: cmpSb } = resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        makeClientRowRecord({
+          clientId: cmpClientId,
+          clientName: cmpClientName,
+          clientSheetId: "sheet-cmp-client",
+          masterSheetId: "sheet-cmp-master",
+        }),
+      ],
+      client_setup_state: [{ client_name: cmpClientName, setup_status: "live" }],
+      pulse_jobs: [
+        {
+          id: makeSyntheticUuid(69001),
+          client_id: cmpClientId,
+          client_name: cmpClientName,
+          tab_type: "confirmed",
+          retainer_series_id: makeSyntheticUuid(69002),
+          sheet_row_num: 200,
+          sheet_child_row_count: 0,
+          customer_name: "Compact Co",
+          job_name: "Compact Retainer",
+          revenue: 500,
+          direct_costs: 0,
+          recharged_expenses: 0,
+        },
+      ],
+      pulse_client_tab_blueprints: [
+        {
+          client_id: cmpClientId,
+          client_name: cmpClientName,
+          tab_name: "ConfCalcs",
+          row_count: 500,
+          col_count: 10,
+          base_values_grid: [["", ""], ["", ""], ["", ""], ["", ""]],
+          formulas_blueprint: ["__BP_V2__", { rows: 4, cols: 10, lits: [[0, 0, "=MAP(A1:A2,LAMBDA(x,x))"]], vRuns: [], hRuns: [], b77: [] }],
+          notes_meta: { __compact_meta: { totalRows: 500, templateRowIdx: 2 } },
+        },
+        {
+          client_id: cmpClientId,
+          client_name: cmpClientName,
+          tab_name: "Confirmed",
+          row_count: 500,
+          col_count: 45,
+          base_values_grid: [new Array(45).fill(""), new Array(45).fill(""), cmpRetainerRow, new Array(45).fill("")],
+          formulas_blueprint: ["__BP_V2__", { rows: 4, cols: 45, lits: [], vRuns: [], hRuns: [], b77: [] }],
+          notes_meta: { __compact_meta: { totalRows: 500, templateRowIdx: 2 } },
+        },
+      ],
+      system_config: [],
+      pulse_execution_logs: [],
+      parity_check_runs: [],
+      pulse_audit_logs: [],
+    },
+  });
+  invalidateSystemHealthCache();
+  const cmpTelemetry = await collectAndPersistSystemIntegrityTelemetry({ sb: cmpSb });
+  assert.ok(
+    !cmpTelemetry.wipedFormulaIssues.some((w) => w.kind === "unhydrated_calcs_formula" && w.tab === "ConfCalcs"),
+    "Compact __BP_V2__ ConfCalcs A1 formula is recognized without full grid expansion"
+  );
+  assert.ok(
+    cmpTelemetry.wipedFormulaIssues.some((w) => w.kind === "confirmed_ap_formula_regression" && w.count === 1),
+    "Compact Confirmed!AP regression is detected for retainer rows inside compacted range"
+  );
+  assert.equal(
+    cmpTelemetry.criticalErrorClients[0]?.criticalCount,
+    497,
+    "Compact template error multiplicity matches expanded 500-row count (rows 3..499)"
+  );
 });

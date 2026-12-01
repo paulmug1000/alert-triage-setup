@@ -361,7 +361,7 @@ export async function getTriageRefreshStatus() {
   }
 }
 
-export async function setTriageRefreshStatus(statusObj, ttlSecs = 600) {
+export async function setTriageRefreshStatus(statusObj, ttlSecs = 300) {
   try {
     if (!redisClient?.isOpen) await redisClient.connect();
     await redisClient.set(PMA_TRIAGE_REFRESH_STATUS_KEY, JSON.stringify(statusObj), { EX: ttlSecs });
@@ -619,7 +619,7 @@ export async function runBackgroundTriageRefresh({
       secret: cronSecret,
       automationCommanderSheetId,
       startIdx: 0,
-      chunkSize: 4,
+      chunkSize: (forceProactive || forceAll) ? 2 : 4,
       forceProactive,
       forceAll,
       baseUrl,
@@ -3345,6 +3345,15 @@ export async function handleStorePrecomputed(req, res, sheets) {
         memoryRowsForMerge = currentMemoryRows;
       }
 
+      if (req.body?.chain) {
+        await setTriageRefreshStatus({
+          status: "running",
+          step: "store",
+          progress: "Finalising alert cache...",
+          updatedAt: Date.now(),
+        }).catch(() => { });
+      }
+
       const oldPathFingerprints = new Set(mergedAlerts.map(a => buildAlertFingerprint(a)));
       const oldPathNoActionKeys = new Set(mergedNoActionAlerts.map(na => `${na.clientId}|||${na.flagType}`));
 
@@ -3716,6 +3725,15 @@ export async function handleStorePrecomputed(req, res, sheets) {
       noActionAnalysisResults: aggregatedNoActionResults,
     };
 
+    if (req.body?.chain) {
+      await setTriageRefreshStatus({
+        status: "running",
+        step: "store",
+        progress: "Finalising alert cache...",
+        updatedAt: Date.now(),
+      }).catch(() => { });
+    }
+
     const serializedPrecomputed = JSON.stringify(precomputedData);
     await writePrecomputedCache(serializedPrecomputed);
 
@@ -4045,6 +4063,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
   const lambdaStartMs = Number(req.body?._lambdaStartMs) || sweepStart;
   const IN_LAMBDA_SWEEP_BUDGET_MS = 140000;
   const IN_LAMBDA_BUILD_HANDOFF_BUDGET_MS = 160000;
+  const IN_LAMBDA_MAX_RSS_BYTES = 550 * 1024 * 1024;
   let clientsChecked = 0, flagsRaised = 0, errors = 0;
   let alertsDelayed = 0, alertsWoken = 0;
   let raisedDetail = [];
@@ -4536,10 +4555,10 @@ export async function handleRunFlagSweep(req, res, sheets) {
               retainerDurationMode: batchData.retainerDurationMode || "Raw date rounding",
               _phase8Meta: sbCtx
                 ? {
-                    clientMode: sbCtx.clientMode,
-                    sheetBridgeMode: sbCtx.sheetBridgeMode,
-                    phase8Mode: sbCtx.phase8Mode,
-                  }
+                  clientMode: sbCtx.clientMode,
+                  sheetBridgeMode: sbCtx.sheetBridgeMode,
+                  phase8Mode: sbCtx.phase8Mode,
+                }
                 : null,
             };
 
@@ -4677,6 +4696,9 @@ export async function handleRunFlagSweep(req, res, sheets) {
           error: String(clientErr.message || "Sweep error").slice(0, 200),
         });
         console.error(`  run_flag_sweep: error for ${client.clientName}: ${clientErr.message}`);
+      } finally {
+        relProactiveBundle = null;
+        batchData = null;
       }
 
       if (client.masterMode !== "supabase" && !isVirtualSupabaseSheetId(client.masterSheetId)) {
@@ -4830,7 +4852,17 @@ export async function handleRunFlagSweep(req, res, sheets) {
         return true;
       };
 
+      let lastSweepHeartbeatMs = Date.now();
       for (const item of sweepItems) {
+        if (req.body?.chain && Date.now() - lastSweepHeartbeatMs > 20000) {
+          lastSweepHeartbeatMs = Date.now();
+          await setTriageRefreshStatus({
+            status: "running",
+            step: "sweep",
+            progress: `Reconciling alerts (${item.clientName})...`,
+            updatedAt: lastSweepHeartbeatMs,
+          }).catch(() => { });
+        }
         if (item.category === "discrepancy" || item.category === "proactive" || item.alertType === "expenseUnreconGaps" || item.alertType === "invoiceStaleUnsentChanges") {
           const freshHashes = new Set();
           (item.alerts || []).forEach(a => {
@@ -4946,6 +4978,15 @@ export async function handleRunFlagSweep(req, res, sheets) {
         const getMemoryClaimKey = (r) => r?.fingerprintHash || (r?.rowIndex != null ? `row:${r.rowIndex}` : null);
 
         for (const alert of item.alerts) {
+          if (req.body?.chain && Date.now() - lastSweepHeartbeatMs > 20000) {
+            lastSweepHeartbeatMs = Date.now();
+            await setTriageRefreshStatus({
+              status: "running",
+              step: "sweep",
+              progress: `Reconciling alerts (${item.clientName})...`,
+              updatedAt: lastSweepHeartbeatMs,
+            }).catch(() => { });
+          }
           try {
             let summary = alert.summary;
             if (typeof summary === "object" && summary !== null) {
@@ -5372,8 +5413,10 @@ export async function handleRunFlagSweep(req, res, sheets) {
           priorErrorDetails: sweepErrorDetails.slice(0, 15),
         };
 
-        if (lambdaElapsedMs < IN_LAMBDA_SWEEP_BUDGET_MS) {
-          console.log(`🔗 [Triage Chain] Sweep chunk finished (${Math.round(lambdaElapsedMs / 1000)}s elapsed in Lambda). Continuing batch ${nextBatchNum} at index ${nextIdx} in-process...`);
+        const currentRssBytes = process.memoryUsage().rss;
+        const currentRssMb = Math.round(currentRssBytes / (1024 * 1024));
+        if (lambdaElapsedMs < IN_LAMBDA_SWEEP_BUDGET_MS && currentRssBytes < IN_LAMBDA_MAX_RSS_BYTES) {
+          console.log(`🔗 [Triage Chain] Sweep chunk finished (${Math.round(lambdaElapsedMs / 1000)}s elapsed, rss=${currentRssMb}MB). Continuing batch ${nextBatchNum} at index ${nextIdx} in-process...`);
           const nextRes = await invokeInProcessHandler_(handleRunFlagSweep, sheets, {
             ...nextSweepPayload,
             _lambdaStartMs: lambdaStartMs,
@@ -5382,7 +5425,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
             return res.status(nextRes.statusCode || 500).json(nextRes.data || { success: false, error: `Sweep continuation failed at index ${nextIdx}` });
           }
         } else {
-          console.log(`🔗 [Triage Chain] Sweep chunk finished (${Math.round(lambdaElapsedMs / 1000)}s elapsed in Lambda). Chaining via HTTP to batch ${nextBatchNum} at index ${nextIdx}...`);
+          console.log(`🔗 [Triage Chain] Sweep chunk finished (${Math.round(lambdaElapsedMs / 1000)}s elapsed, rss=${currentRssMb}MB). Chaining via HTTP to batch ${nextBatchNum} at index ${nextIdx}...`);
           const stepPromise = dispatchAsyncChainStep(effectiveBaseUrl, nextSweepPayload, effectiveBypass);
           const dispatchOutcome = await flushAsyncChainDispatch_(stepPromise, 1500);
           if (dispatchOutcome.settled && dispatchOutcome.ok === false) {
@@ -5398,8 +5441,10 @@ export async function handleRunFlagSweep(req, res, sheets) {
         }
       } else {
         const lambdaElapsedMs = Date.now() - lambdaStartMs;
-        if (lambdaElapsedMs < IN_LAMBDA_BUILD_HANDOFF_BUDGET_MS) {
-          console.log(`🔗 [Triage Chain] Sweep complete across all clients (${Math.round(lambdaElapsedMs / 1000)}s elapsed in Lambda). Running Step 2 (build cached alert options) in-process...`);
+        const currentRssBytes = process.memoryUsage().rss;
+        const currentRssMb = Math.round(currentRssBytes / (1024 * 1024));
+        if (lambdaElapsedMs < IN_LAMBDA_BUILD_HANDOFF_BUDGET_MS && currentRssBytes < IN_LAMBDA_MAX_RSS_BYTES) {
+          console.log(`🔗 [Triage Chain] Sweep complete across all clients (${Math.round(lambdaElapsedMs / 1000)}s elapsed, rss=${currentRssMb}MB). Running Step 2 (build cached alert options) in-process...`);
           await setTriageRefreshStatus({
             status: "running",
             step: "build",
@@ -5421,7 +5466,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
             console.error(`❌ [Triage Chain] In-process build_cached_alert_options failed: ${buildRes.data?.error || "unknown error"}`);
           }
         } else {
-          console.log(`🔗 [Triage Chain] Sweep complete across all clients (${Math.round(lambdaElapsedMs / 1000)}s elapsed). Chaining to Step 2 (build cached alert options)...`);
+          console.log(`🔗 [Triage Chain] Sweep complete across all clients (${Math.round(lambdaElapsedMs / 1000)}s elapsed, rss=${currentRssMb}MB). Chaining to Step 2 (build cached alert options)...`);
           await setTriageRefreshStatus({
             status: "running",
             step: "build",

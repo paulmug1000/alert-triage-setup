@@ -3989,6 +3989,182 @@ async function runDeterministicPhase8cSuites_() {
     });
   }
 
+  // Suite 4 (p8c_3tier_slot_packing_and_auto_placeholders): 3-tier pack order + inMemoryOnly normalizer
+  {
+    const diffs = [];
+    const { runAdjustAndNormalizeJobSlots_ } = await import("./workspaces.js");
+    const jobs = [
+      {
+        id: "job-pack-3tier",
+        client_id: "00000000-0000-0000-0000-000000000000",
+        customer_name: "Pack Co",
+        job_name: "3-Tier Packing",
+        job_type: "Project",
+        sheet_row_num: 2,
+      },
+    ];
+    const invoicesByJobId = new Map([
+      [
+        "job-pack-3tier",
+        [
+          { id: "auto-1", job_id: "job-pack-3tier", is_placeholder: true, invoice_ref: "PLACE-INV-111", send_date: "01-Jan-26", slot_order: 0 },
+          { id: "manual-1", job_id: "job-pack-3tier", is_placeholder: true, invoice_ref: "", amount: 500, send_date: "05-Jan-26", slot_order: 1 },
+          { id: "real-1", job_id: "job-pack-3tier", is_placeholder: false, invoice_ref: "INV-001", send_date: "10-Jan-26", slot_order: 2 },
+          { id: "real-2", job_id: "job-pack-3tier", is_placeholder: false, invoice_ref: "INV-002", send_date: "15-Feb-26", slot_order: 3 },
+        ],
+      ],
+    ]);
+    const expensesByJobId = new Map([
+      [
+        "job-pack-3tier",
+        [
+          { id: "exp-auto", job_id: "job-pack-3tier", is_placeholder: true, external_app_id: "PLACE-EXP-999", description: "Placeholder - Direct cost", received_date: "01-Jan-26", slot_order: 0 },
+          { id: "exp-manual", job_id: "job-pack-3tier", is_placeholder: true, external_app_id: "", description: "Freelancer manual est", amount: 250, received_date: "03-Jan-26", slot_order: 1 },
+          { id: "exp-real", job_id: "job-pack-3tier", is_placeholder: false, external_app_id: "BILL-10", description: "Vendor A", amount: 400, received_date: "02-Jan-26", slot_order: 2 },
+        ],
+      ],
+    ]);
+    const packed = packTabJobsToVirtualLayout({
+      jobs,
+      invoicesByJobId,
+      expensesByJobId,
+      bridgeLayoutMap: new Map(),
+      honorPinnedBridgeLayout: false,
+      startRowNum: 2,
+    })[0];
+    const invOrder = packed?.invPlacements?.map((p) => p.invoice.id).join(",") || "";
+    const expOrder = packed?.expPlacements?.map((p) => p.expense.id).join(",") || "";
+    if (invOrder !== "real-1,real-2,manual-1,auto-1") {
+      diffs.push(`Expected 3-tier invoice pack order real-1,real-2,manual-1,auto-1, got ${invOrder}`);
+    }
+    if (expOrder !== "exp-real,exp-manual,exp-auto") {
+      diffs.push(`Expected 3-tier expense pack order exp-real,exp-manual,exp-auto, got ${expOrder}`);
+    }
+
+    const headerRow = new Array(108).fill("");
+    headerRow[0] = "Customer";
+    headerRow[1] = "Job";
+    const row2 = new Array(108).fill("");
+    row2[0] = "Pack Co";
+    row2[1] = "InMem Norm";
+    row2[32] = 1000;
+    row2[35] = "Project";
+    // Empty slot 1, real invoice in slot 2
+    row2[48] = 1000;
+    row2[49] = "INV-MEM";
+    row2[50] = "10-Feb-26";
+    row2[52] = "Sent";
+    const inMemGroup = { parentRowNum: 2, lastRowNum: 2, allRowNums: [2], parentRow: row2, allRows: [headerRow, row2] };
+    const normRes = await runAdjustAndNormalizeJobSlots_(null, "synth-sheet", "Confirmed", inMemGroup, "invoice", {
+      inMemoryOnly: true,
+      skipUngroup: true,
+    });
+    if (!normRes?.changed || row2[42] !== "INV-MEM" || row2[49] !== "") {
+      diffs.push(`inMemoryOnly normalization failed to move INV-MEM to Slot 1 cleanly`);
+    }
+
+    suites.push({
+      id: "4",
+      name: "p8c_3tier_slot_packing_and_auto_placeholders",
+      matched: diffs.length === 0,
+      diffs,
+    });
+  }
+
+  // Suite 5 (p8c_outgoings_contractor_entries_roundtrip): Multi-block note parse & Row 111 protection
+  {
+    const diffs = [];
+    const {
+      parseOutgNotesTabToContractorEntries,
+      projectContractorEntriesToOutgNotesGrid,
+    } = await import("./relationalInputsService.js");
+    const headerRow = new Array(12).fill("");
+    headerRow[6] = "Apr 26";
+    const row13 = new Array(12).fill("");
+    row13[0] = "Jane Contractor";
+    row13[6] = "Initial contractor note\n{App ID: BILL-1}{Amt: 400}{Status: Paid}{Rec date: 05-Apr-26}{Pay date: 20-Apr-26}{Description: Dev work}\n{App ID: UNRECON-GAP-1}{Amt: 100}{Status:}{Rec date: 05-Apr-26}{Pay date: 20-Apr-26}{Description: Placeholder}";
+    const outgNotesGrid = new Array(115).fill(null).map(() => []);
+    outgNotesGrid[0] = headerRow;
+    outgNotesGrid[12] = row13; // row 13 -> idx 12
+
+    const row111 = new Array(12).fill("");
+    row111[0] = "Making up CoS";
+    row111[6] = "CoS auto note";
+    outgNotesGrid[110] = row111; // row 111 must remain distinct from contractor entries 13..110
+
+    const colToYm = new Map([[6, "2026-04"]]);
+    const entries = parseOutgNotesTabToContractorEntries({
+      clientId: "00000000-0000-0000-0000-000000000000",
+      clientName: "SYNTH",
+      valuesGrid: outgNotesGrid,
+      colToYm,
+      outgoingItemByRow: new Map([[13, { id: "og-row-13" }]]),
+    });
+    const row13Entries = entries.filter((e) => e.sheet_row_num === 13);
+    const row111Entries = entries.filter((e) => e.sheet_row_num === 111);
+    if (
+      row13Entries.length !== 3 ||
+      row13Entries.some((e) => e.period_ym !== "2026-04" || e.outgoing_item_id !== "og-row-13")
+    ) {
+      diffs.push(`Expected 3 contractor entries for row 13 col 6 with period_ym=2026-04, got ${JSON.stringify(row13Entries)}`);
+    } else if (!row13Entries.some((e) => e.external_app_id === "BILL-1") || !row13Entries.some((e) => e.external_app_id === "UNRECON-GAP-1" && e.is_placeholder)) {
+      diffs.push(`Expected BILL-1 and placeholder UNRECON-GAP-1 block entries, got ${JSON.stringify(row13Entries)}`);
+    } else if (row111Entries.length !== 1 || row111Entries[0].description !== "CoS auto note") {
+      diffs.push(`Expected separate Row 111 Making up CoS entry, got ${JSON.stringify(row111Entries)}`);
+    }
+    const projected = projectContractorEntriesToOutgNotesGrid({ entries });
+    const projectedCell = String(projected?.valuesGrid?.[12]?.[6] || "");
+    if (!projectedCell.includes("{App ID: BILL-1}") || !projectedCell.includes("{App ID: UNRECON-GAP-1}") || !projectedCell.includes("Initial contractor note")) {
+      diffs.push(`Round-trip OutgNotes projection missing expected blocks/topNote: ${projectedCell}`);
+    }
+    suites.push({
+      id: "5",
+      name: "p8c_outgoings_contractor_entries_roundtrip",
+      matched: diffs.length === 0,
+      diffs,
+    });
+  }
+
+  // Suite 6 (p8c_var_retainer_uneven_split_guard): [VarRetainer] tag detection + Fixed Retainer real-invoice guard
+  {
+    const diffs = [];
+    const { isPlaceholderInvoice: isPhInvHelper, formatVariableRetainerTag } = await import("../utils/helpers.js");
+    const sampleTag = formatVariableRetainerTag({
+      seriesName: "Monthly Support",
+      baseRev: 2500,
+      baseDC: 500,
+      endDate: "31-Dec-26",
+      noEndDate: false,
+      sendDay: 28,
+    });
+    const parsedA = parseVariableRetainerTag(sampleTag);
+    const parsedB = parseVariableRetainerTag("");
+    if (!parsedA || parsedA.seriesName !== "Monthly Support" || parsedA.baseRev !== 2500) {
+      diffs.push(`parseVariableRetainerTag failed on serialized tag: ${sampleTag}`);
+    }
+    if (parsedB !== null) {
+      diffs.push(`parseVariableRetainerTag should return null on empty input`);
+    }
+    // Verify real invoice detection used in deleteJobDirect & deleteVariableRetainerSeriesDirect guard
+    const slots = [
+      { is_placeholder: true, invoice_ref: "PLACE-INV-1", status: "" },
+      { is_placeholder: false, invoice_ref: "INV-REAL-1", status: "Sent" },
+    ];
+    const hasReal = slots.some((s) => !s.is_placeholder && !isPhInvHelper(s.invoice_ref, s.status));
+    const onlyPh = [{ is_placeholder: true, invoice_ref: "PLACE-INV-2", status: "" }].some(
+      (s) => !s.is_placeholder && !isPhInvHelper(s.invoice_ref, s.status)
+    );
+    if (!hasReal || onlyPh) {
+      diffs.push(`Real invoice guard mismatch: hasReal=${hasReal}, onlyPh=${onlyPh}`);
+    }
+    suites.push({
+      id: "6",
+      name: "p8c_var_retainer_uneven_split_guard",
+      matched: diffs.length === 0,
+      diffs,
+    });
+  }
+
   return suites;
 }
 

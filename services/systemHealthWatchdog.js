@@ -20,7 +20,7 @@ import nodemailer from "nodemailer";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { isClientRecordInSetupMode } from "./masterSyncEngine.js";
-import { expandClientTabFromStorage_ } from "./masterEngineService.js";
+import { isBlueprintV2FormulasPayload, expandFormulasGridV2_ } from "./masterEngineService.js";
 import { getCanonicalAcSheetId } from "./userPermissions.js";
 import { getSheetsClient } from "./sheetsClient.js";
 import { logPmaActivity } from "./pmaLogger.js";
@@ -42,6 +42,7 @@ const BLOAT_WARN_ROWS = 1000;
 const BLOAT_CRIT_ROWS = 4000;
 const CRITICAL_FORMULA_ERROR_RE = /^#(REF!|ERROR!|NAME\?|VALUE!|NUM!)(?:\b|\s|\(|$)/i;
 const CORE_NON_DERIVED_INPUT_TABS = ["Confirmed", "Pipeline", "Outgoings", "Salaries", "Budget", "NBtoFind"];
+const FORMULA_INSPECTED_TABS = new Set(["Confirmed", "OutgNotes", "ConfCalcs", "PipeCalcs"]);
 
 let _healthSummaryCache = { value: null, expiresAt: 0 };
 
@@ -116,26 +117,129 @@ async function fetchPagedWatchdogRows_(sb, table, columns, buildFilters = null) 
   return rows;
 }
 
-function expandWatchdogBlueprint_(bp) {
-  if (!bp) return null;
-  const tabName = bp.tab_name;
-  const hasFormulasPayload = Array.isArray(bp.formulas_blueprint) && bp.formulas_blueprint.length > 0;
-  const rec = {
-    tab_name: tabName,
-    sheet_role: "client",
-    row_count: Number(bp.row_count) || 0,
-    col_count: Number(bp.col_count) || 0,
-    values_grid: Array.isArray(bp.base_values_grid) ? bp.base_values_grid : [],
-    formulas_grid: hasFormulasPayload ? bp.formulas_blueprint : [],
-    notes_grid: bp.notes_meta && typeof bp.notes_meta === "object" ? { ...bp.notes_meta } : {},
-  };
-  expandClientTabFromStorage_(rec, tabName, { valuesOnly: !hasFormulasPayload });
+function resolveWatchdogBlueprintMeta_(rawBp) {
+  if (!rawBp) return null;
+  const tabName = rawBp.tab_name;
+  const storedVals = Array.isArray(rawBp.base_values_grid) ? rawBp.base_values_grid : [];
+  const notesMeta = rawBp.notes_meta && typeof rawBp.notes_meta === "object" ? rawBp.notes_meta : {};
+  const storedForms =
+    Array.isArray(rawBp.formulas_blueprint) && rawBp.formulas_blueprint.length > 0
+      ? rawBp.formulas_blueprint
+      : Array.isArray(notesMeta.__formulas_grid) && notesMeta.__formulas_grid.length > 0
+        ? notesMeta.__formulas_grid
+        : null;
+  const hasFormulasPayload = Boolean(storedForms);
+  const rowCount = Number(rawBp.row_count) || 0;
+
+  let meta = notesMeta.__compact_meta;
+  if (
+    !meta &&
+    rowCount > storedVals.length &&
+    storedVals.length >= 2 &&
+    (tabName === "Confirmed" || tabName === "ConfCalcs" || tabName === "Pipeline" || tabName === "PipeCalcs")
+  ) {
+    meta = { totalRows: rowCount, templateRowIdx: storedVals.length - 2 };
+  }
+
+  const compactFormRowCount = isBlueprintV2FormulasPayload(storedForms)
+    ? Math.max(0, Math.trunc(Number(storedForms[1]?.rows) || 0))
+    : Array.isArray(storedForms)
+      ? storedForms.length
+      : 0;
+
+  const hasCompactExpansion = Boolean(
+    meta &&
+      meta.totalRows > Math.max(storedVals.length, compactFormRowCount) &&
+      (storedVals.length >= 2 || compactFormRowCount >= 2 || (meta.templateRowIdx >= 2 && storedVals.length === 0))
+  );
+
+  if (hasCompactExpansion) {
+    const totalRows = Math.min(Math.max(0, Math.trunc(Number(meta.totalRows) || 0)), 50000);
+    const upperBoundIdx =
+      hasFormulasPayload && compactFormRowCount > 0
+        ? compactFormRowCount - 1
+        : Math.max(storedVals.length - 1, Math.trunc(Number(meta.templateRowIdx) || 0));
+    const templateRowIdx = Math.max(0, Math.min(upperBoundIdx, Math.trunc(Number(meta.templateRowIdx) || 0)));
+    const tplValRow =
+      storedVals.length > templateRowIdx && Array.isArray(storedVals[templateRowIdx]) ? storedVals[templateRowIdx] : [];
+    const tailValRow =
+      storedVals.length > templateRowIdx + 1 && Array.isArray(storedVals[storedVals.length - 1])
+        ? storedVals[storedVals.length - 1]
+        : [];
+    return {
+      tabName,
+      storedVals,
+      storedForms,
+      hasFormulasPayload,
+      notesMeta,
+      hasCompactExpansion: true,
+      totalRows,
+      templateRowIdx,
+      tplValRow,
+      tailValRow,
+    };
+  }
+
   return {
-    ...bp,
+    tabName,
+    storedVals,
+    storedForms,
     hasFormulasPayload,
-    expandedValues: Array.isArray(rec.values_grid) ? rec.values_grid : [],
-    expandedFormulas: hasFormulasPayload && Array.isArray(rec.formulas_grid) ? rec.formulas_grid : [],
+    notesMeta,
+    hasCompactExpansion: false,
+    totalRows: storedVals.length,
+    templateRowIdx: -1,
+    tplValRow: [],
+    tailValRow: [],
   };
+}
+
+function hasWatchdogFormulaAtA1_(storedForms) {
+  if (!Array.isArray(storedForms) || storedForms.length === 0) return false;
+  if (isBlueprintV2FormulasPayload(storedForms)) {
+    const lits = Array.isArray(storedForms[1]?.lits) ? storedForms[1].lits : [];
+    for (const item of lits) {
+      if (Array.isArray(item) && item.length >= 3 && item[0] === 0 && item[1] === 0) {
+        return typeof item[2] === "string" && item[2].trim().startsWith("=");
+      }
+    }
+    return false;
+  }
+  const f00 = storedForms[0]?.[0];
+  return typeof f00 === "string" && f00.trim().startsWith("=");
+}
+
+function expandCompactStoredFormulasOnly_(storedForms, storedVals, tabName) {
+  if (!Array.isArray(storedForms) || storedForms.length === 0) return [];
+  if (isBlueprintV2FormulasPayload(storedForms)) {
+    return expandFormulasGridV2_(storedForms, storedVals, 0, tabName);
+  }
+  const rowCount = storedForms.length;
+  const isCalcsSpillTab = tabName === "ConfCalcs" || tabName === "PipeCalcs";
+  const out = new Array(rowCount);
+  for (let r = 0; r < rowCount; r++) {
+    const fRow = Array.isArray(storedForms[r]) ? storedForms[r] : [];
+    const outRow = new Array(fRow.length);
+    const prevRow = r > 0 ? out[r - 1] : null;
+    const prevBlockRow = r >= 77 ? out[r - 77] : null;
+    for (let c = 0; c < fRow.length; c++) {
+      const token = fRow[c];
+      let resolved = "";
+      if (token === "^" && prevRow && prevRow[c]) {
+        resolved = prevRow[c];
+      } else if (token === "^77" && prevBlockRow && prevBlockRow[c]) {
+        resolved = prevBlockRow[c];
+      } else if (typeof token === "string" && token.startsWith("=")) {
+        resolved = token;
+      }
+      if (isCalcsSpillTab && c < 108 && !(r === 0 && c === 0)) {
+        resolved = "";
+      }
+      outRow[c] = resolved;
+    }
+    out[r] = outRow;
+  }
+  return out;
 }
 
 function isBlankTemplatePulseJob_(j) {
@@ -228,54 +332,73 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     const key = String(c.client_name || "").trim().toLowerCase();
     return Boolean(key) && !isClientRecordInSetupMode(c, setupByName.get(key));
   });
-  const activeIds = new Set(activeClients.map((c) => c.id));
-  const clientById = new Map(activeClients.map((c) => [c.id, c]));
-
-  const [jobsRows, layoutRows, baselineRows, blueprintRows, masterCompRows, masterCfgRows] = await Promise.all([
-    fetchPagedWatchdogRows_(
-      client,
-      "pulse_jobs",
-      "id, client_id, tab_type, retainer_series_id, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, revenue, direct_costs, recharged_expenses, jc_job_revenue, start_date, end_date, date_confirmed, is_job_costing, custom_formulas"
-    ),
-    fetchPagedWatchdogRows_(
-      client,
-      "pulse_sheet_bridge_layout_map",
-      "id, client_id, tab_name, entity_type, entity_id, sheet_row_num"
-    ).catch(() => []),
-    client.from("pulse_sheet_bridge_baselines").select("client_id, drive_version, updated_at").then((r) => r.data || []).catch(() => []),
-    fetchPagedWatchdogRows_(
-      client,
-      "pulse_client_tab_blueprints",
-      "id, client_id, tab_name, row_count, col_count, base_values_grid, formulas_blueprint, notes_meta, blueprint_format_version"
-    ).catch(() => []),
-    client.from("pulse_master_comparisons").select("client_id, comparison_type, grid_data").then((r) => r.data || []).catch(() => []),
-    client.from("pulse_master_sync_configs").select("client_id, master_key_info_grid, pl_comp_grid").then((r) => r.data || []).catch(() => []),
-  ]);
-
-  // 1 & 2. Bloat & Alignment Drift per client
-  const jobsByClient = new Map();
-  for (const j of jobsRows) {
-    if (!activeIds.has(j.client_id)) continue;
-    if (!jobsByClient.has(j.client_id)) jobsByClient.set(j.client_id, []);
-    jobsByClient.get(j.client_id).push(j);
-  }
-  const layoutByClient = new Map();
-  for (const lm of layoutRows) {
-    if (!activeIds.has(lm.client_id)) continue;
-    if (!layoutByClient.has(lm.client_id)) layoutByClient.set(lm.client_id, []);
-    layoutByClient.get(lm.client_id).push(lm);
-  }
-  const baselineByClient = new Map((baselineRows || []).map((b) => [b.client_id, b]));
 
   const bloatedClients = [];
   const driftClients = [];
+  const errorClientsMap = new Map();
+  const wipedFormulaIssues = [];
+
+  const addErrorSample = (clientName, loc) => {
+    const cur = errorClientsMap.get(clientName) || { clientName, criticalCount: 0, samples: [], hasCoreCalcOrSalary: false };
+    cur.criticalCount++;
+    if (cur.samples.length < 5) cur.samples.push(loc);
+    if (/^(Salaries|KeyInfo|Dashboard|ConfCalcs|PipeCalcs|Confirmed|Pipeline)!/i.test(loc)) {
+      cur.hasCoreCalcOrSalary = true;
+    }
+    errorClientsMap.set(clientName, cur);
+  };
+
+  const scanGridForCriticalErrors = (clientName, tabLabel, grid) => {
+    if (!Array.isArray(grid)) return;
+    for (let r = 0; r < grid.length; r++) {
+      const row = grid[r];
+      if (!Array.isArray(row)) continue;
+      for (let c = 0; c < row.length; c++) {
+        const v = row[c];
+        if (typeof v === "string" && CRITICAL_FORMULA_ERROR_RE.test(v.trim())) {
+          addErrorSample(clientName, `${tabLabel}!R${r + 1}C${c + 1}`);
+        }
+      }
+    }
+  };
+
+  const parseLocalMoney_ = (v) => {
+    if (typeof v === "number") return v;
+    return parseFloat(String(v ?? "").replace(/[£$€,\s]/g, ""));
+  };
+
   for (const c of activeClients) {
-    const cJobs = jobsByClient.get(c.id) || [];
-    const cLayout = layoutByClient.get(c.id) || [];
+    const cName = c.client_name;
+
+    // 1 & 2. Bloat & Alignment Drift per client (scoped to c.id)
+    const cJobs = await fetchPagedWatchdogRows_(
+      client,
+      "pulse_jobs",
+      "id, client_id, tab_type, retainer_series_id, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, revenue, direct_costs, recharged_expenses, jc_job_revenue, start_date, end_date, date_confirmed, is_job_costing, custom_formulas",
+      (q) => q.eq("client_id", c.id)
+    );
+    const cLayout = await fetchPagedWatchdogRows_(
+      client,
+      "pulse_sheet_bridge_layout_map",
+      "id, client_id, tab_name, entity_type, entity_id, sheet_row_num",
+      (q) => q.eq("client_id", c.id)
+    ).catch(() => []);
+    let baseRec = null;
+    try {
+      const baseRes = await client
+        .from("pulse_sheet_bridge_baselines")
+        .select("client_id, drive_version, updated_at")
+        .eq("client_id", c.id)
+        .maybeSingle();
+      baseRec = baseRes?.data || null;
+    } catch (_) {
+      baseRec = null;
+    }
+
     const blankCount = cJobs.filter(isBlankTemplatePulseJob_).length;
     if (cJobs.length > BLOAT_WARN_ROWS || cLayout.length > BLOAT_WARN_ROWS) {
       bloatedClients.push({
-        clientName: c.client_name,
+        clientName: cName,
         pulseJobsTotal: cJobs.length,
         blankRows: blankCount,
         layoutMapTotal: cLayout.length,
@@ -317,152 +440,217 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
       }
     }
     const bridgeState = c.metadata?.sheet_bridge_state || {};
-    const baseRec = baselineByClient.get(c.id);
     const hasDriveLag =
       Boolean(bridgeState.lastSyncedDriveVersion && baseRec?.drive_version) &&
       String(bridgeState.lastSyncedDriveVersion) !== String(baseRec.drive_version);
     if (dupCoords > 0 || orphanCount > 0 || layoutMismatchCount > 0 || hasDriveLag) {
       driftClients.push({
-        clientName: c.client_name,
+        clientName: cName,
         dupCoords,
         orphanCount,
         layoutMismatchCount,
         hasDriveLag,
       });
     }
-  }
 
-  // 3 & 4. Critical Formula Errors Across All Tabs + Wiped Formulas / Unhydrated Derived Tabs
-  const errorClientsMap = new Map();
-  const addErrorSample = (clientName, loc) => {
-    const cur = errorClientsMap.get(clientName) || { clientName, criticalCount: 0, samples: [], hasCoreCalcOrSalary: false };
-    cur.criticalCount++;
-    if (cur.samples.length < 5) cur.samples.push(loc);
-    if (/^(Salaries|KeyInfo|Dashboard|ConfCalcs|PipeCalcs|Confirmed|Pipeline)!/i.test(loc)) {
-      cur.hasCoreCalcOrSalary = true;
+    const hasConfJobs = cJobs.some(
+      (j) => String(j.tab_type || "confirmed").toLowerCase() === "confirmed" && !isBlankTemplatePulseJob_(j)
+    );
+    const hasPipeJobs = cJobs.some(
+      (j) => String(j.tab_type || "").toLowerCase() === "pipeline" && !isBlankTemplatePulseJob_(j)
+    );
+    const confRetainerRowIndices = [];
+    for (const j of cJobs) {
+      if (String(j.tab_type || "confirmed").toLowerCase() !== "confirmed" || !j.retainer_series_id) continue;
+      const r0 = Number(j.sheet_row_num || 0) - 1;
+      if (r0 >= 1) confRetainerRowIndices.push(r0);
     }
-    errorClientsMap.set(clientName, cur);
-  };
 
-  const scanGridForCriticalErrors = (clientName, tabLabel, grid) => {
-    if (!Array.isArray(grid)) return;
-    for (let r = 0; r < grid.length; r++) {
-      const row = grid[r];
-      if (!Array.isArray(row)) continue;
-      for (let c = 0; c < row.length; c++) {
-        const v = row[c];
-        if (typeof v === "string" && CRITICAL_FORMULA_ERROR_RE.test(v.trim())) {
-          addErrorSample(clientName, `${tabLabel}!R${r + 1}C${c + 1}`);
+    // 3 & 4. Critical Formula Errors Across All Tabs + Wiped Formulas / Unhydrated Derived Tabs (one tab at a time)
+    let tabNames = [];
+    try {
+      const { data: bpTabRows } = await client
+        .from("pulse_client_tab_blueprints")
+        .select("tab_name")
+        .eq("client_id", c.id);
+      tabNames = [...new Set((bpTabRows || []).map((r) => r?.tab_name).filter(Boolean))];
+    } catch (_) {
+      tabNames = [];
+    }
+
+    for (const tabName of tabNames) {
+      const needsFormulas = FORMULA_INSPECTED_TABS.has(tabName);
+      const bpCols = needsFormulas
+        ? "client_id, tab_name, row_count, col_count, base_values_grid, formulas_blueprint, notes_meta, blueprint_format_version"
+        : "client_id, tab_name, row_count, col_count, base_values_grid, notes_meta, blueprint_format_version";
+      let tabBpRows = [];
+      try {
+        const res = await client
+          .from("pulse_client_tab_blueprints")
+          .select(bpCols)
+          .eq("client_id", c.id)
+          .eq("tab_name", tabName);
+        tabBpRows = res?.data || [];
+      } catch (_) {
+        tabBpRows = [];
+      }
+
+      for (const rawBp of tabBpRows) {
+        const bp = resolveWatchdogBlueprintMeta_(rawBp);
+        if (!bp) continue;
+
+        if (!bp.hasCompactExpansion) {
+          scanGridForCriticalErrors(cName, bp.tabName, bp.storedVals);
+        } else {
+          for (let r = 0; r <= bp.templateRowIdx; r++) {
+            const row = bp.storedVals[r];
+            if (!Array.isArray(row)) continue;
+            for (let col = 0; col < row.length; col++) {
+              const v = row[col];
+              if (typeof v === "string" && CRITICAL_FORMULA_ERROR_RE.test(v.trim())) {
+                addErrorSample(cName, `${bp.tabName}!R${r + 1}C${col + 1}`);
+              }
+            }
+          }
+          const tplErrCols = [];
+          for (let col = 0; col < bp.tplValRow.length; col++) {
+            const v = bp.tplValRow[col];
+            if (typeof v === "string" && CRITICAL_FORMULA_ERROR_RE.test(v.trim())) {
+              tplErrCols.push(col);
+            }
+          }
+          if (tplErrCols.length > 0 && bp.totalRows - 1 > bp.templateRowIdx + 1) {
+            let r = bp.templateRowIdx + 1;
+            for (; r < bp.totalRows - 1; r++) {
+              const cur = errorClientsMap.get(cName);
+              if (cur && cur.samples.length >= 5) break;
+              for (const col of tplErrCols) {
+                addErrorSample(cName, `${bp.tabName}!R${r + 1}C${col + 1}`);
+              }
+            }
+            const remainingRepeatRows = bp.totalRows - 1 - r;
+            if (remainingRepeatRows > 0) {
+              const cur = errorClientsMap.get(cName);
+              if (cur) cur.criticalCount += remainingRepeatRows * tplErrCols.length;
+            }
+          }
+          if (bp.totalRows > bp.templateRowIdx + 1 && Array.isArray(bp.tailValRow)) {
+            const tailRowIdx = bp.totalRows - 1;
+            for (let col = 0; col < bp.tailValRow.length; col++) {
+              const v = bp.tailValRow[col];
+              if (typeof v === "string" && CRITICAL_FORMULA_ERROR_RE.test(v.trim())) {
+                addErrorSample(cName, `${bp.tabName}!R${tailRowIdx + 1}C${col + 1}`);
+              }
+            }
+          }
+        }
+
+        if (CORE_NON_DERIVED_INPUT_TABS.includes(bp.tabName) && bp.notesMeta?.__derived_values_stripped) {
+          wipedFormulaIssues.push({ clientName: cName, kind: "core_tab_values_stripped", tab: bp.tabName });
+        }
+        if (bp.tabName === "OutgNotes" && bp.hasFormulasPayload) {
+          const outgFormulas = expandCompactStoredFormulasOnly_(bp.storedForms, bp.storedVals, "OutgNotes");
+          if (outgFormulas.length > 0) {
+            let chHgFormulas = 0;
+            for (let r = 0; r < Math.min(120, outgFormulas.length); r++) {
+              const row = outgFormulas[r];
+              if (!Array.isArray(row)) continue;
+              for (let col = 85; col <= 214 && col < row.length; col++) {
+                if (typeof row[col] === "string" && row[col].trim().startsWith("=")) chHgFormulas++;
+              }
+            }
+            if (chHgFormulas === 0) {
+              wipedFormulaIssues.push({ clientName: cName, kind: "outgnotes_ch_hg_wiped", tab: "OutgNotes" });
+            }
+          }
+        }
+        if (bp.tabName === "ConfCalcs" && hasConfJobs && !hasWatchdogFormulaAtA1_(bp.storedForms)) {
+          wipedFormulaIssues.push({ clientName: cName, kind: "unhydrated_calcs_formula", tab: "ConfCalcs" });
+        }
+        if (bp.tabName === "PipeCalcs" && hasPipeJobs && !hasWatchdogFormulaAtA1_(bp.storedForms)) {
+          wipedFormulaIssues.push({ clientName: cName, kind: "unhydrated_calcs_formula", tab: "PipeCalcs" });
+        }
+
+        // Distinguish Confirmed!AP regressions vs intentional manual static overrides:
+        // Flag when retainer_series_id != null AND AP formula does not start with "=" AND either:
+        //   (a) notes_meta.__confirmedApFormulaRows[row] was recorded as a formula, OR
+        //   (b) AG > 0.05 and AP value collapsed to blank/0/error (no non-zero static override).
+        if (bp.tabName === "Confirmed" && bp.hasFormulasPayload && confRetainerRowIndices.length > 0) {
+          const confFormulas = expandCompactStoredFormulasOnly_(bp.storedForms, bp.storedVals, "Confirmed");
+          if (confFormulas.length > 0) {
+            const effectiveTotalRows = bp.hasCompactExpansion
+              ? bp.totalRows
+              : Math.max(confFormulas.length, bp.storedVals.length);
+            let apRegressions = 0;
+            let manualStaticOverrides = 0;
+            for (const r0 of confRetainerRowIndices) {
+              if (r0 < 1 || r0 >= effectiveTotalRows) continue;
+              let fRow = null;
+              let vRow = null;
+              if (!bp.hasCompactExpansion || r0 <= bp.templateRowIdx) {
+                fRow = confFormulas[r0];
+                vRow = bp.storedVals[r0];
+              } else if (r0 < bp.totalRows - 1) {
+                fRow = confFormulas[bp.templateRowIdx];
+                vRow = bp.tplValRow;
+              } else {
+                fRow = confFormulas[confFormulas.length - 1];
+                vRow = bp.tailValRow;
+              }
+              const apF = String(fRow?.[41] ?? "").trim();
+              if (!apF.startsWith("=")) {
+                const prevWasFormula = Boolean(bp.notesMeta?.__confirmedApFormulaRows?.[String(r0 + 1)]);
+                const agNum = parseLocalMoney_(vRow?.[32]);
+                const apVal = vRow?.[41];
+                const apStr = String(apVal ?? "").trim();
+                const apNum = parseLocalMoney_(apVal);
+                const collapsedBlankOrZero =
+                  Number.isFinite(agNum) &&
+                  agNum > 0.05 &&
+                  (apVal === "" ||
+                    apVal === null ||
+                    apVal === undefined ||
+                    CRITICAL_FORMULA_ERROR_RE.test(apStr) ||
+                    !Number.isFinite(apNum) ||
+                    Math.abs(apNum) <= 0.01);
+                if (prevWasFormula || collapsedBlankOrZero) apRegressions++;
+                else manualStaticOverrides++;
+              }
+            }
+            if (apRegressions > 0) {
+              wipedFormulaIssues.push({
+                clientName: cName,
+                kind: "confirmed_ap_formula_regression",
+                tab: "Confirmed",
+                count: apRegressions,
+                manualStaticOverrides,
+              });
+            }
+          }
         }
       }
     }
-  };
 
-  const wipedFormulaIssues = [];
-  const bpByClientTab = new Map();
-  for (const rawBp of blueprintRows) {
-    if (!activeIds.has(rawBp.client_id)) continue;
-    const bp = expandWatchdogBlueprint_(rawBp);
-    if (!bp) continue;
-    const c = clientById.get(bp.client_id);
-    const cName = c.client_name;
-    bpByClientTab.set(`${bp.client_id}::${bp.tab_name}`, bp);
-    scanGridForCriticalErrors(cName, bp.tab_name, bp.expandedValues);
+    // Master comparisons (`rows_grid`) and master sync configs (`master_key_info_grid`)
+    try {
+      const { data: mcRows } = await client
+        .from("pulse_master_comparisons")
+        .select("client_id, comparison_type, rows_grid")
+        .eq("client_id", c.id);
+      for (const mc of mcRows || []) {
+        scanGridForCriticalErrors(cName, mc.comparison_type || "MasterComp", mc.rows_grid);
+      }
+    } catch (_) { }
 
-    if (CORE_NON_DERIVED_INPUT_TABS.includes(bp.tab_name) && bp.notes_meta?.__derived_values_stripped) {
-      wipedFormulaIssues.push({ clientName: cName, kind: "core_tab_values_stripped", tab: bp.tab_name });
-    }
-    if (bp.tab_name === "OutgNotes" && bp.hasFormulasPayload && bp.expandedFormulas.length > 0) {
-      let chHgFormulas = 0;
-      for (let r = 0; r < Math.min(120, bp.expandedFormulas.length); r++) {
-        const row = bp.expandedFormulas[r];
-        if (!Array.isArray(row)) continue;
-        for (let col = 85; col <= 214 && col < row.length; col++) {
-          if (typeof row[col] === "string" && row[col].trim().startsWith("=")) chHgFormulas++;
-        }
+    try {
+      const { data: mcfgRows } = await client
+        .from("pulse_master_sync_configs")
+        .select("client_id, master_key_info_grid")
+        .eq("client_id", c.id);
+      for (const mcfg of mcfgRows || []) {
+        scanGridForCriticalErrors(cName, "MasterKeyInfo", mcfg.master_key_info_grid);
       }
-      if (chHgFormulas === 0) {
-        wipedFormulaIssues.push({ clientName: cName, kind: "outgnotes_ch_hg_wiped", tab: "OutgNotes" });
-      }
-    }
-  }
-
-  for (const c of activeClients) {
-    const cJobs = jobsByClient.get(c.id) || [];
-    const hasConfJobs = cJobs.some((j) => String(j.tab_type || "confirmed").toLowerCase() === "confirmed" && !isBlankTemplatePulseJob_(j));
-    const hasPipeJobs = cJobs.some((j) => String(j.tab_type || "").toLowerCase() === "pipeline" && !isBlankTemplatePulseJob_(j));
-    const confCalcsBp = bpByClientTab.get(`${c.id}::ConfCalcs`);
-    const pipeCalcsBp = bpByClientTab.get(`${c.id}::PipeCalcs`);
-    if (hasConfJobs && confCalcsBp) {
-      const f00 = String(confCalcsBp.expandedFormulas?.[0]?.[0] || "").trim();
-      if (!f00.startsWith("=")) {
-        wipedFormulaIssues.push({ clientName: c.client_name, kind: "unhydrated_calcs_formula", tab: "ConfCalcs" });
-      }
-    }
-    if (hasPipeJobs && pipeCalcsBp) {
-      const f00 = String(pipeCalcsBp.expandedFormulas?.[0]?.[0] || "").trim();
-      if (!f00.startsWith("=")) {
-        wipedFormulaIssues.push({ clientName: c.client_name, kind: "unhydrated_calcs_formula", tab: "PipeCalcs" });
-      }
-    }
-
-    // Distinguish Confirmed!AP regressions vs intentional manual static overrides:
-    // Flag when retainer_series_id != null AND AP formula does not start with "=" AND either:
-    //   (a) notes_meta.__confirmedApFormulaRows[row] was recorded as a formula, OR
-    //   (b) AG > 0.05 and AP value collapsed to blank/0/error (no non-zero static override).
-    const confBp = bpByClientTab.get(`${c.id}::Confirmed`);
-    if (confBp && confBp.hasFormulasPayload && confBp.expandedFormulas.length > 0) {
-      let apRegressions = 0;
-      let manualStaticOverrides = 0;
-      const parseLocalMoney_ = (v) => {
-        if (typeof v === "number") return v;
-        return parseFloat(String(v ?? "").replace(/[£$€,\s]/g, ""));
-      };
-      for (const j of cJobs) {
-        if (String(j.tab_type || "confirmed").toLowerCase() !== "confirmed" || !j.retainer_series_id) continue;
-        const r0 = Number(j.sheet_row_num || 0) - 1;
-        if (r0 < 1 || r0 >= confBp.expandedFormulas.length) continue;
-        const apF = String(confBp.expandedFormulas[r0]?.[41] ?? "").trim();
-        if (!apF.startsWith("=")) {
-          const prevWasFormula = Boolean(confBp.notes_meta?.__confirmedApFormulaRows?.[String(r0 + 1)]);
-          const agNum = parseLocalMoney_(confBp.expandedValues?.[r0]?.[32]);
-          const apVal = confBp.expandedValues?.[r0]?.[41];
-          const apStr = String(apVal ?? "").trim();
-          const apNum = parseLocalMoney_(apVal);
-          const collapsedBlankOrZero =
-            Number.isFinite(agNum) &&
-            agNum > 0.05 &&
-            (apVal === "" ||
-              apVal === null ||
-              apVal === undefined ||
-              CRITICAL_FORMULA_ERROR_RE.test(apStr) ||
-              !Number.isFinite(apNum) ||
-              Math.abs(apNum) <= 0.01);
-          if (prevWasFormula || collapsedBlankOrZero) apRegressions++;
-          else manualStaticOverrides++;
-        }
-      }
-      if (apRegressions > 0) {
-        wipedFormulaIssues.push({
-          clientName: c.client_name,
-          kind: "confirmed_ap_formula_regression",
-          tab: "Confirmed",
-          count: apRegressions,
-          manualStaticOverrides,
-        });
-      }
-    }
-  }
-
-  for (const mc of masterCompRows || []) {
-    if (!activeIds.has(mc.client_id)) continue;
-    scanGridForCriticalErrors(clientById.get(mc.client_id).client_name, mc.comparison_type || "MasterComp", mc.grid_data);
-  }
-  for (const mcfg of masterCfgRows || []) {
-    if (!activeIds.has(mcfg.client_id)) continue;
-    const cName = clientById.get(mcfg.client_id).client_name;
-    scanGridForCriticalErrors(cName, "MasterKeyInfo", mcfg.master_key_info_grid);
-    scanGridForCriticalErrors(cName, "PLComp", mcfg.pl_comp_grid);
+    } catch (_) { }
   }
 
   const nextValue = {
@@ -704,13 +892,17 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
       detail: String(refreshStatus.error || "Alert refresh failed before completing."),
     });
   } else if (refreshStatus?.status === "running" && (now - parseTimestampMs_(refreshStatus.updatedAt)) > 180000) {
+    const stalledMins = Math.max(3, Math.round((now - parseTimestampMs_(refreshStatus.updatedAt)) / 60000));
+    const lastStage = [refreshStatus.step, refreshStatus.progress].filter(Boolean).join(" — ");
     issues.push({
       id: "flag_sweep_health",
       severity: "warning",
       immediateEmail: false,
       needsEmail: false,
       title: "Background alert refresh appears stalled",
-      detail: "An in-progress alert refresh has stopped sending progress updates for over 3 minutes.",
+      detail: lastStage
+        ? `An in-progress alert refresh stopped sending progress updates ${stalledMins} minutes ago (last stage: ${lastStage}).`
+        : `An in-progress alert refresh has stopped sending progress updates for ${stalledMins} minutes.`,
     });
   }
 
@@ -1054,9 +1246,10 @@ export async function checkAndNotifySystemHealth({
   recipientOverride = "",
   dryRunEmail = false,
   persistState = null,
+  includeIntegrityCollection = false,
 } = {}) {
   const sb = getSupabaseAdmin();
-  if (sb) {
+  if (sb && includeIntegrityCollection) {
     await collectAndPersistSystemIntegrityTelemetry({ sb }).catch((err) => {
       console.warn("[checkAndNotifySystemHealth] Integrity telemetry collection warning:", err?.message || err);
       return null;

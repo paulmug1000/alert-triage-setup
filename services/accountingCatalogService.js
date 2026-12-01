@@ -1,5 +1,9 @@
 import { waitUntil } from "@vercel/functions";
 import {
+  batchAssignOrUnassignJobItemsDirect,
+  moveAccountingItemToJobDirect,
+} from "./relationalWorkspaceService.js";
+import {
   withRetry,
   extractSheetIdFromUrl,
   colIndexToLetter,
@@ -302,7 +306,7 @@ function findHeaderCol_(headers, candidates, fallbackIdx) {
   return fallbackIdx;
 }
 
-function buildExpenseDescription_(exp) {
+export function buildExpenseDescription_(exp) {
   const rawVendor = normalizeStr_(exp?.contactName);
   const rawDesc = normalizeStr_(exp?.description);
   const rawAccount = normalizeStr_(exp?.accountName);
@@ -1352,7 +1356,7 @@ export async function refreshAccountingCatalogSource({
   }
 }
 
-function buildUpdatedJobArraysFromRows_(allRows = [], rowNums = [], isRetainer = false, isSysAdmin = false) {
+export function buildUpdatedJobArraysFromRows_(allRows = [], rowNums = [], isRetainer = false, isSysAdmin = false) {
   const invoices = [];
   const directExpenses = [];
   let invNum = 1;
@@ -1428,7 +1432,7 @@ function buildUpdatedJobArraysFromRows_(allRows = [], rowNums = [], isRetainer =
   return { invoices, directExpenses, isRetainer };
 }
 
-function findAvailableSlotInGroup_(group, kind, targetMonthKey = "") {
+export function findAvailableSlotInGroup_(group, kind, targetMonthKey = "") {
   const isInv = kind === "invoice";
   const slotCols = isInv ? INV_SLOT_COLS : EXP_SLOT_COLS;
   const parentRow = group.parentRow || group.allRows[group.parentRowNum - 1] || [];
@@ -1543,7 +1547,7 @@ async function allocateSlotWithSpill_(sheets, sheetIdClean, group, kind, targetM
   return { rowNum: newRowNum, slotNum: 1, deferredWrites, insertedRowNum: newRowNum };
 }
 
-function buildInvoiceWriteValues_(inv) {
+export function buildInvoiceWriteValues_(inv) {
   const formattedSent = inv.sentDate ? (toSheetDateFormat(inv.sentDate) || inv.sentDate) : "";
   const formattedRef = formatInvoiceRefForSheet(inv.invoiceNo || "");
   const daysToPay = parseInt(inv.daysToPay, 10) || 30;
@@ -1554,7 +1558,7 @@ function buildInvoiceWriteValues_(inv) {
   return [round2_(inv.amount), formattedRef, formattedSent, daysToPay, status, rechVal, cmVal];
 }
 
-function buildExpenseWriteValues_(exp) {
+export function buildExpenseWriteValues_(exp) {
   const desc = sanitizeFormulaInput(exp.displayDescription || buildExpenseDescription_(exp));
   const amt = round2_(exp.amount);
   const vat = exp.vatYesNo || (round2_(exp.vatAmount) > 0.005 ? "Yes" : "No");
@@ -1565,7 +1569,7 @@ function buildExpenseWriteValues_(exp) {
   return [desc, amt, vat, dt, days, status, id];
 }
 
-function applySlotWriteToGroup_(group, kind, rowNum, slotNum, values) {
+export function applySlotWriteToGroup_(group, kind, rowNum, slotNum, values) {
   const slotCols = (kind === "invoice" ? INV_SLOT_COLS : EXP_SLOT_COLS)[slotNum];
   if (!slotCols) return null;
   if (!group.allRows[rowNum - 1]) group.allRows[rowNum - 1] = [];
@@ -1579,7 +1583,7 @@ function applySlotWriteToGroup_(group, kind, rowNum, slotNum, values) {
   return { range, values: [values] };
 }
 
-function maybeRestoreRetainerSlot_(group, clearedRowNum, clearedSlotNum, primaryWrite, allWriteData, rowSnapshot, tolerances) {
+export function maybeRestoreRetainerSlot_(group, clearedRowNum, clearedSlotNum, primaryWrite, allWriteData, rowSnapshot, tolerances) {
   const parentRow = group.parentRow || group.allRows[group.parentRowNum - 1] || [];
   const isRetainer = isFixedScheduleRetainer(parentRow);
   if (!isRetainer || Number(clearedRowNum) === Number(group.parentRowNum)) return;
@@ -1619,7 +1623,7 @@ function maybeRestoreRetainerSlot_(group, clearedRowNum, clearedSlotNum, primary
   }
 }
 
-function buildRevenueOrBudgetWrites_(group, itemType, { updateJobRevenue, newJobRevenue, updateJobBudget, newJobBudget, formulaRow = null }) {
+export function buildRevenueOrBudgetWrites_(group, itemType, { updateJobRevenue, newJobRevenue, updateJobBudget, newJobBudget, formulaRow = null }) {
   const writes = [];
   const parentRowNum = group.parentRowNum;
   const parentRow = group.parentRow || group.allRows?.[parentRowNum - 1] || [];
@@ -1716,6 +1720,114 @@ export async function batchAssignOrUnassignJobItems({
     cleanMasterSheetId,
     resolvedClientName,
   } = await resolveSheetContextIds_(sheets, clientSheetId, masterSheetId, clientName);
+
+  if (!cleanClientSheetId) {
+    throw new Error("Missing workspace configuration for accounting assignment.");
+  }
+
+  const directBatchRes = await batchAssignOrUnassignJobItemsDirect({
+    clientSheetId: cleanClientSheetId,
+    masterSheetId: cleanMasterSheetId,
+    clientName: resolvedClientName,
+    itemType,
+    targetJob,
+    assignItems: assignList,
+    unassignKeys: unassignList,
+    updateJobRevenue,
+    newJobRevenue,
+    updateJobBudget,
+    newJobBudget,
+    isSysAdmin,
+  });
+  if (directBatchRes?.handled) {
+    const tenantClient =
+      directBatchRes.clientName ||
+      resolvedClientName ||
+      (await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId));
+    const effectiveMasterId = cleanMasterSheetId || directBatchRes.masterSheetId || "";
+
+    await invalidatePortalAndPmaCaches_(cleanClientSheetId, effectiveMasterId, [
+      "invoices",
+      "outgoings",
+      "jobs",
+      "retainers",
+      "cash",
+    ]);
+
+    await Promise.all([
+      directBatchRes.resolvedAlertKeys?.length > 0
+        ? resolveAssignedAlertsInMemoryAndCache(sheets, {
+          acSheetId: automationCommanderSheetId,
+          clientName: tenantClient,
+          ...(itemType === "invoice"
+            ? { invoiceNos: directBatchRes.resolvedAlertKeys }
+            : { expenseIds: directBatchRes.resolvedAlertKeys }),
+          sessionId,
+        }).catch(() => { })
+        : Promise.resolve(),
+      directBatchRes.unassignedInvoiceNos?.length > 0
+        ? reopenUnassignedInvoiceAlertsInMemory(sheets, {
+          acSheetId: automationCommanderSheetId,
+          clientName: tenantClient,
+          clientSheetId: cleanClientSheetId,
+          invoiceNos: directBatchRes.unassignedInvoiceNos,
+          confirmedRows: directBatchRes.allRowsMapped,
+        }).catch(() => { })
+        : Promise.resolve(),
+    ]);
+
+    const bgTasks = (async () => {
+      if (tenantClient) {
+        await import("./masterSyncEngine.js")
+          .then(({ recomputeClientComparisonsInSupabase }) =>
+            recomputeClientComparisonsInSupabase(sheets, tenantClient)
+          )
+          .catch(() => { });
+      }
+      const mClient = directBatchRes.matchedJobClient || targetJob?.client || "";
+      const mJobName = directBatchRes.matchedJobName || targetJob?.jobName || "";
+      const jobLabel = mClient ? `"${mClient} - ${mJobName}"` : `"${mJobName}"`;
+      const summaryText = `Updated ${itemType === "invoice" ? "invoices" : "direct costs"} on ${jobLabel} (${directBatchRes.assignedCount} assigned, ${directBatchRes.unassignedCount} unassigned)`;
+      await Promise.all([
+        logPmaActivity(sheets, {
+          automationCommanderSheetId,
+          clientName: tenantClient,
+          category: itemType === "invoice" ? "INVOICES" : "EXPENSES",
+          action: itemType === "invoice" ? "Invoices Batch Updated" : "Direct Costs Batch Updated",
+          summary: summaryText,
+          details: {
+            clientName: tenantClient,
+            jobName: mJobName,
+            endClient: mClient,
+            assignedCount: directBatchRes.assignedCount,
+            unassignedCount: directBatchRes.unassignedCount,
+            keys: directBatchRes.resolvedAlertKeys,
+          },
+        }).catch(() => { }),
+        logPulseActivity(sheets, {
+          automationCommanderSheetId,
+          clientName: tenantClient,
+          category: "JOBS",
+          action: itemType === "invoice" ? "INVOICES_ASSIGNED" : "DIRECT_COSTS_ASSIGNED",
+          summary: sanitizeSpreadsheetTerms(summaryText),
+          details: { jobName: mJobName, assignedCount: directBatchRes.assignedCount, unassignedCount: directBatchRes.unassignedCount },
+          user: userEmail,
+        }).catch(() => { }),
+      ]);
+    })();
+    try { waitUntil(bgTasks); } catch (_) { }
+
+    return {
+      success: true,
+      assignedCount: directBatchRes.assignedCount,
+      unassignedCount: directBatchRes.unassignedCount,
+      updatedInvoices: directBatchRes.updatedInvoices,
+      updatedDirectExpenses: directBatchRes.updatedDirectExpenses,
+      ...(directBatchRes.childRowNumbers ? { childRowNumbers: directBatchRes.childRowNumbers } : {}),
+      ...(directBatchRes.updatedRevenue !== undefined ? { updatedRevenue: directBatchRes.updatedRevenue } : {}),
+      ...(directBatchRes.updatedDirectCosts !== undefined ? { updatedDirectCosts: directBatchRes.updatedDirectCosts } : {}),
+    };
+  }
 
   if (!cleanClientSheetId || !cleanMasterSheetId) {
     throw new Error("Missing workspace configuration for accounting assignment.");
@@ -2075,6 +2187,110 @@ export async function moveAccountingItemToJob({
     cleanMasterSheetId,
     resolvedClientName,
   } = await resolveSheetContextIds_(sheets, clientSheetId, masterSheetId, clientName);
+
+  if (!cleanClientSheetId) {
+    throw new Error("Missing workspace configuration for move.");
+  }
+
+  const directMoveCat = await moveAccountingItemToJobDirect({
+    clientSheetId: cleanClientSheetId,
+    masterSheetId: cleanMasterSheetId,
+    clientName: resolvedClientName,
+    itemType,
+    itemKey: cleanKey,
+    sourceType,
+    targetJob,
+    updateJobRevenue,
+    newJobRevenue,
+    updateJobBudget,
+    newJobBudget,
+    isSysAdmin,
+  });
+  if (directMoveCat?.handled) {
+    const tenantClient =
+      directMoveCat.clientName ||
+      resolvedClientName ||
+      (await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId));
+    const effectiveMasterId = cleanMasterSheetId || directMoveCat.masterSheetId || "";
+    const cacheScopes = directMoveCat.movedFrom === "outgoings"
+      ? ["outgoings", "jobs", "views", "cash"]
+      : ["invoices", "outgoings", "jobs", "retainers", "cash"];
+    await invalidatePortalAndPmaCaches_(cleanClientSheetId, effectiveMasterId, cacheScopes);
+
+    const bgTasks = (async () => {
+      if (tenantClient) {
+        await import("./masterSyncEngine.js")
+          .then(({ recomputeClientComparisonsInSupabase }) =>
+            recomputeClientComparisonsInSupabase(sheets, tenantClient)
+          )
+          .catch(() => { });
+      }
+      if (directMoveCat.movedFrom === "outgoings") {
+        const expPayload = directMoveCat.expPayload || {};
+        const summary = `Moved direct cost "${expPayload.displayDescription || expPayload.description || expPayload.appId}" from Contractors (${directMoveCat.contractorName || "Contractors"}) to "${directMoveCat.targetJobName}"`;
+        await Promise.all([
+          logPmaActivity(sheets, {
+            automationCommanderSheetId,
+            clientName: tenantClient,
+            category: "EXPENSES",
+            action: "Direct Cost Moved from Contractors",
+            summary,
+            details: {
+              appId: expPayload.appId,
+              contractorName: directMoveCat.contractorName,
+              targetJobName: directMoveCat.targetJobName,
+            },
+          }).catch(() => { }),
+          logPulseActivity(sheets, {
+            automationCommanderSheetId,
+            clientName: tenantClient,
+            category: "JOBS",
+            action: "DIRECT_COST_MOVED_FROM_CONTRACTORS",
+            summary: sanitizeSpreadsheetTerms(summary),
+            details: { appId: expPayload.appId, targetJobName: directMoveCat.targetJobName },
+            user: userEmail,
+          }).catch(() => { }),
+        ]);
+      } else {
+        const summary = `Moved ${itemType === "invoice" ? `invoice #${itemKey}` : `direct cost ${itemKey}`} from "${directMoveCat.sourceJobName}" to "${directMoveCat.targetJobName}"`;
+        await Promise.all([
+          logPmaActivity(sheets, {
+            automationCommanderSheetId,
+            clientName: tenantClient,
+            category: itemType === "invoice" ? "INVOICES" : "EXPENSES",
+            action: itemType === "invoice" ? "Invoice Moved" : "Direct Cost Moved",
+            summary,
+            details: {
+              itemKey,
+              sourceJobName: directMoveCat.sourceJobName,
+              targetJobName: directMoveCat.targetJobName,
+              trancheCount: directMoveCat.movedTrancheCount,
+            },
+          }).catch(() => { }),
+          logPulseActivity(sheets, {
+            automationCommanderSheetId,
+            clientName: tenantClient,
+            category: "JOBS",
+            action: itemType === "invoice" ? "INVOICE_MOVED" : "DIRECT_COST_MOVED",
+            summary: sanitizeSpreadsheetTerms(summary),
+            details: { itemKey, sourceJobName: directMoveCat.sourceJobName, targetJobName: directMoveCat.targetJobName },
+            user: userEmail,
+          }).catch(() => { }),
+        ]);
+      }
+    })();
+    try { waitUntil(bgTasks); } catch (_) { }
+
+    return {
+      success: true,
+      movedFrom: directMoveCat.movedFrom,
+      movedTrancheCount: directMoveCat.movedTrancheCount,
+      ...(directMoveCat.updatedInvoices !== undefined ? { updatedInvoices: directMoveCat.updatedInvoices } : {}),
+      updatedDirectExpenses: directMoveCat.updatedDirectExpenses,
+      ...(directMoveCat.updatedRevenue !== undefined ? { updatedRevenue: directMoveCat.updatedRevenue } : {}),
+      ...(directMoveCat.updatedDirectCosts !== undefined ? { updatedDirectCosts: directMoveCat.updatedDirectCosts } : {}),
+    };
+  }
 
   if (!cleanClientSheetId || !cleanMasterSheetId) {
     throw new Error("Missing workspace configuration for move.");

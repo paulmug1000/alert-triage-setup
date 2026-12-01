@@ -19,7 +19,7 @@ import { sendDailyAlertsSummary, checkAndNotifyTabErrors, checkAndNotifyClientPa
 import { warmAllClientsPortalHomeCache } from "../../services/portalDataService";
 import { compactAlertMemory } from "../../services/alertMemory";
 import { runScheduledSheetBridgeSweep } from "../../services/clientSheetBridgeService";
-import { checkAndNotifySystemHealth } from "../../services/systemHealthWatchdog";
+import { checkAndNotifySystemHealth, collectAndPersistSystemIntegrityTelemetry } from "../../services/systemHealthWatchdog";
 import { syncAllExternalSheetLinks } from "../../services/externalSheetLinksService";
 
 export const config = {
@@ -31,6 +31,8 @@ const TEN_MIN_HOUSEKEEPING_KEY = "pulse:cron:ten_min_housekeeping_last";
 const PARITY_MONITOR_CRON_LAST_KEY = "pulse:cron:parity_monitor_last";
 const PARITY_MONITOR_INFLIGHT_KEY = "pulse:cron:parity_monitor_inflight";
 const PARITY_MONITOR_RETRY_COOLDOWN_KEY = "pulse:cron:parity_monitor_retry_cooldown";
+const INTEGRITY_CHECK_CRON_LAST_KEY = "pulse:cron:integrity_check_last";
+const INTEGRITY_CHECK_INFLIGHT_KEY = "pulse:cron:integrity_check_inflight";
 const EXTERNAL_SHEET_LINKS_CRON_LAST_KEY = "pulse:cron:external_sheet_links_last";
 const EXTERNAL_SHEET_LINKS_INFLIGHT_KEY = "pulse:cron:external_sheet_links_inflight";
 
@@ -126,6 +128,9 @@ export default async function handler(req, res) {
   const onlySheetBridge = Boolean(
     req.body?.onlySheetBridge === true || req.query?.onlySheetBridge === "true"
   );
+  const onlyIntegrityCheck = Boolean(
+    req.body?.onlyIntegrityCheck === true || req.query?.onlyIntegrityCheck === "true"
+  );
 
   if (onlyParityMonitor) {
     const isolatedParityTask = (async () => {
@@ -195,6 +200,32 @@ export default async function handler(req, res) {
       }
     })();
     waitUntil(isolatedBridgeTask);
+    return;
+  }
+
+  if (onlyIntegrityCheck) {
+    const isolatedIntegrityTask = (async () => {
+      try {
+        const integrityRes = await collectAndPersistSystemIntegrityTelemetry();
+        await ensureRedisConnected().catch(() => { });
+        if (redisClient?.isOpen) {
+          await redisClient
+            .set(INTEGRITY_CHECK_CRON_LAST_KEY, new Date().toISOString(), { EX: 3300 })
+            .catch(() => { });
+        }
+        console.log(
+          `CRON (isolated): Integrity check evaluated ${integrityRes?.clientsEvaluated || 0} client(s) (bloated=${integrityRes?.bloatedClients?.length || 0}, drift=${integrityRes?.driftClients?.length || 0}, formulaErrors=${integrityRes?.criticalErrorClients?.length || 0}, wiped=${integrityRes?.wipedFormulaIssues?.length || 0}).`
+        );
+      } catch (intErr) {
+        console.warn("⚠️ CRON (isolated integrity check) warning:", intErr?.message || intErr);
+      } finally {
+        await ensureRedisConnected().catch(() => { });
+        if (redisClient?.isOpen) {
+          await redisClient.del(INTEGRITY_CHECK_INFLIGHT_KEY).catch(() => { });
+        }
+      }
+    })();
+    waitUntil(isolatedIntegrityTask);
     return;
   }
 
@@ -463,6 +494,70 @@ export default async function handler(req, res) {
         }
       } catch (parityErr) {
         console.warn("⚠️ CRON: Non-fatal error in hourly parity monitor:", parityErr.message);
+      }
+
+      // Run hourly Supabase integrity telemetry check in an isolated Lambda (once per 55m)
+      try {
+        if (!redisClient?.isOpen) await redisClient.connect().catch(() => { });
+        const forceIntegrityCheck = Boolean(req.body?.forceIntegrityCheck === true || req.query?.forceIntegrityCheck === "true");
+        let shouldRunIntegrityCheck = forceIntegrityCheck;
+        if (!shouldRunIntegrityCheck) {
+          if (redisClient?.isOpen) {
+            const lastIntegrityRun = await redisClient.get(INTEGRITY_CHECK_CRON_LAST_KEY).catch(() => null);
+            shouldRunIntegrityCheck = !lastIntegrityRun;
+          } else {
+            shouldRunIntegrityCheck = true;
+          }
+        }
+        if (shouldRunIntegrityCheck) {
+          let integrityInflightAcquired = true;
+          if (redisClient?.isOpen && !forceIntegrityCheck) {
+            const lockRes = await redisClient
+              .set(INTEGRITY_CHECK_INFLIGHT_KEY, new Date().toISOString(), { NX: true, EX: 300 })
+              .catch(() => null);
+            integrityInflightAcquired = lockRes === "OK";
+          }
+          if (integrityInflightAcquired) {
+            let dispatchedIsolatedIntegrity = false;
+            try {
+              const dispRes = await fetch(`${baseUrl}/api/cron?onlyIntegrityCheck=true`, {
+                method: "POST",
+                headers: cronHeaders,
+                redirect: "manual",
+                body: JSON.stringify({ onlyIntegrityCheck: true, secret: cronSecret }),
+              });
+              if (dispRes && dispRes.ok) {
+                dispatchedIsolatedIntegrity = true;
+                console.log("CRON: Dispatched isolated hourly integrity check invocation.");
+              } else {
+                console.warn(`⚠️ CRON: Isolated integrity check dispatch returned HTTP ${dispRes?.status}; falling back inline.`);
+              }
+            } catch (dispErr) {
+              console.warn(`⚠️ CRON: Isolated integrity check self-dispatch failed (${dispErr.message}); falling back inline.`);
+            }
+            if (!dispatchedIsolatedIntegrity) {
+              try {
+                const integrityRes = await collectAndPersistSystemIntegrityTelemetry();
+                if (redisClient?.isOpen) {
+                  await redisClient
+                    .set(INTEGRITY_CHECK_CRON_LAST_KEY, new Date().toISOString(), { EX: 3300 })
+                    .catch(() => { });
+                }
+                console.log(
+                  `CRON: Integrity check evaluated ${integrityRes?.clientsEvaluated || 0} client(s) (bloated=${integrityRes?.bloatedClients?.length || 0}, drift=${integrityRes?.driftClients?.length || 0}, formulaErrors=${integrityRes?.criticalErrorClients?.length || 0}, wiped=${integrityRes?.wipedFormulaIssues?.length || 0}).`
+                );
+              } finally {
+                if (redisClient?.isOpen) {
+                  await redisClient.del(INTEGRITY_CHECK_INFLIGHT_KEY).catch(() => { });
+                }
+              }
+            }
+          } else {
+            console.log("⏭️ CRON: Hourly integrity check already in-flight; skipping overlapping trigger.");
+          }
+        }
+      } catch (integrityErr) {
+        console.warn("⚠️ CRON: Non-fatal error in hourly integrity check:", integrityErr.message);
       }
 
       // Auto-provision monthly Recon tabs once per day on or after 20th of the month (UK time)

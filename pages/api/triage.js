@@ -1698,6 +1698,7 @@ export default async function handler(req, res) {
       }
       const watchdogResult = await checkAndNotifySystemHealth({
         dryRunEmail: Boolean(req.body?.dryRunEmail),
+        includeIntegrityCollection: req.body?.includeIntegrityCollection !== false,
       });
       return res.status(200).json({ success: true, watchdogResult });
     } else if (action === "build_cached_alert_options") {

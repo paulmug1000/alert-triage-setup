@@ -3847,7 +3847,8 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
     return { handled: true, success: false, error: "No months generated in variable retainer date range" };
   }
 
-  const startRowNum = await allocateSheetRowsAtomic(sbCtx.clientId, "Confirmed", monthEntries.length);
+  const allocatedRows = await allocateSheetRowsAtomic(sbCtx, "confirmed", monthEntries.length, 2, 5000);
+  const startRowNum = allocatedRows[0];
 
   const cleanSeries = String(jobName || "").replace(/[\r\n\t]+/g, " ").replace(/\|/g, "-").trim();
   const aeTag = formatVariableRetainerTag({
@@ -3883,9 +3884,9 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
   // Pre-resolve accounting FK maps across initial Month 0 invoices/expenses if provided
   const initInvs = Array.isArray(initialInvoices) ? initialInvoices.slice(0, 3) : [];
   const initExps = Array.isArray(initialExpenses) ? initialExpenses.slice(0, 3) : [];
-  const { invFkByRef, expFkByTxn } = await resolveSlotFkMapsDirect_(supabase, sbCtx.clientId, {
+  const { invFkByRef, expFkByExtId } = await resolveSlotFkMapsDirect_(supabase, sbCtx.clientId, {
     invoiceRefs: initInvs.map((inv) => formatInvoiceRefForSheet(inv.ref || inv.invoiceNo || "")).filter(Boolean),
-    expenseTxnIds: initExps.map((exp) => sanitizeFormulaInput(exp.appId || exp.transactionId || "")).filter(Boolean),
+    expenseIds: initExps.map((exp) => sanitizeFormulaInput(exp.appId || exp.transactionId || "")).filter(Boolean),
   });
 
   const createdRowNums = [];
@@ -3895,7 +3896,7 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
   const expRowsPlan = [];
 
   for (let idx = 0; idx < monthEntries.length; idx++) {
-    const rowNum = startRowNum + idx;
+    const rowNum = allocatedRows[idx];
     createdRowNums.push(rowNum);
     const { mStart, mEnd } = monthEntries[idx];
     const mJobName = formatVarRetainerMonthJobName(cleanSeries, mStart);
@@ -3979,8 +3980,8 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
         ? {
           jc_start_date: mStartStr,
           jc_end_date: mEndStr,
-          jc_fixed_price: rowRev,
-          jc_contractor_costs: dcNum > 0 ? dcNum : 0,
+          jc_job_revenue: rowRev,
+          jc_contractor_costs: dcNum > 0 ? dcNum : null,
         }
         : {}),
       raw_scalars: rawScalars,
@@ -4100,17 +4101,17 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
         const eId = sanitizeFormulaInput(exp.appId || exp.transactionId || "");
         const isPh = isPlaceholderExpense(eId, desc, eSt);
         mExps.push({
-          accounting_expense_id: !isPh && eId ? (expFkByTxn.get(eId.toLowerCase()) || null) : null,
+          accounting_direct_cost_id: !isPh && eId ? (expFkByExtId.get(eId.toLowerCase()) || null) : null,
           row_offset: 0,
           slot_index: sIdx,
           slot_order: sIdx,
           description: desc,
           amount: amt,
-          vat: eVat,
-          rec_date: String(eDate),
+          vat_applicable: eVat,
+          received_date: String(eDate),
           days_to_pay: parseFloat(eDays) || defaultDaysToPay,
           status: eSt,
-          transaction_id: eId,
+          external_app_id: eId,
           is_placeholder: isPh,
           raw_cells: [desc, amt, eVat, eDate, eDays, eSt, eId],
           custom_formulas: {},
@@ -4137,17 +4138,17 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
       const rand4 = Math.floor(1000 + Math.random() * 9000);
       const phId = `PLACE-EXP-${mShort}-${yShort}-${rand4}`;
       mExps.push({
-        accounting_expense_id: null,
+        accounting_direct_cost_id: null,
         row_offset: 0,
         slot_index: 0,
         slot_order: 0,
         description: "Placeholder - Direct cost",
         amount: dcNum,
-        vat: vatClean,
-        rec_date: expDateStr,
+        vat_applicable: vatClean,
+        received_date: expDateStr,
         days_to_pay: defaultDaysToPay,
         status: "",
-        transaction_id: phId,
+        external_app_id: phId,
         is_placeholder: true,
         raw_cells: ["Placeholder - Direct cost", dcNum, vatClean, expDateStr, defaultDaysToPay, "", phId],
         custom_formulas: {},

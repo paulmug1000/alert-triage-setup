@@ -6053,6 +6053,155 @@ export async function adjustJobInvoicePlaceholders_(sheets, sheetIdClean, target
       return null;
     }
 
+    if (!isConfTab && isRetainer) {
+      const slotInfos = [];
+      const autoPlaceholders = [];
+      let nonAutoCount = 0;
+      for (let s = 1; s <= 3; s++) {
+        const base = s === 1 ? 41 : s === 2 ? 48 : 55;
+        const amt = parseFloat(String(parentRow[base] || "0").replace(/[£$€,\s]/g, "")) || 0;
+        const ref = String(parentRow[base + 1] || "").trim();
+        const sent = String(parentRow[base + 2] || "").trim();
+        const days = String(parentRow[base + 3] || "").trim();
+        const st = String(parentRow[base + 4] || "").trim();
+        const isEmpty = !ref && Math.abs(amt) < 0.005;
+        const isAuto = isAutoInvoicePlaceholderRef_(ref);
+        if (!isEmpty && !isAuto) nonAutoCount++;
+        const info = { rowNum: parentRowNum, slotNum: s, base, amt, ref, sent, days, st, isEmpty, isAuto };
+        slotInfos.push(info);
+        if (isAuto) autoPlaceholders.push(info);
+      }
+
+      const batchData = [];
+      const slotUpdates = [];
+      const clearPipeRetainerAutoSlot_ = (sl) => {
+        const cols = slotCols[sl.slotNum];
+        if (!allRows[sl.rowNum - 1]) allRows[sl.rowNum - 1] = [];
+        for (let colOff = 0; colOff < 5; colOff++) allRows[sl.rowNum - 1][sl.base + colOff] = "";
+        batchData.push({
+          range: `${targetTab}!${cols.a}${sl.rowNum}:${cols.st}${sl.rowNum}`,
+          values: [["", "", "", "", ""]]
+        });
+        slotUpdates.push({
+          rowNum: sl.rowNum,
+          slotNum: sl.slotNum,
+          amount: "",
+          ref: "",
+          sentDate: "",
+          daysToPay: "",
+          status: ""
+        });
+      };
+
+      if (nonAutoCount > 0 || effectiveRev <= 0.01) {
+        for (const p of autoPlaceholders) clearPipeRetainerAutoSlot_(p);
+        if (batchData.length > 0) {
+          if (!returnBatchDataOnly) {
+            await withRetry(() =>
+              sheets.spreadsheets.values.batchUpdate({
+                spreadsheetId: sheetIdClean,
+                requestBody: { valueInputOption: "RAW", data: batchData }
+              })
+            );
+          }
+          return { rowNum: autoPlaceholders[0].rowNum, slotNum: autoPlaceholders[0].slotNum, amount: 0, cleared: true, slotUpdates, batchData };
+        }
+        return null;
+      }
+
+      let tols = preloadedTolerances;
+      if (!tols) {
+        const masterId = passedMasterSheetId || await resolveMasterSheetIdForClient_(sheets, sheetIdClean);
+        tols = masterId ? await getToleranceValues(sheets, masterId) : {
+          retainerInvoiceDay: 28,
+          defaultDaysToPay: 30
+        };
+      }
+      const parsedRetDay = parseInt(tols?.retainerInvoiceDay, 10);
+      const retDay = !isNaN(parsedRetDay) && parsedRetDay > 0 ? parsedRetDay : 28;
+      const parsedDefDays = parseInt(String(tols?.defaultDaysToPay ?? "").replace(/[^\d.-]/g, ""), 10);
+      const defDays = !isNaN(parsedDefDays) && parsedDefDays >= 0 && parsedDefDays <= 365 ? parsedDefDays : 30;
+
+      const rawStartDate = parentRow[37];
+      const startDate = rawStartDate ? parseSheetDate(rawStartDate) : new Date();
+      const slot1 = slotInfos[0];
+      const parsedInvSend = slot1.sent ? parseSheetDate(slot1.sent) : null;
+      const isValidInvSend = parsedInvSend instanceof Date && !isNaN(parsedInvSend.getTime());
+      const startYm = startDate instanceof Date && !isNaN(startDate.getTime())
+        ? startDate.getFullYear() * 12 + startDate.getMonth()
+        : -1;
+      const sendYm = isValidInvSend ? parsedInvSend.getFullYear() * 12 + parsedInvSend.getMonth() : -1;
+
+      let anchorDate;
+      if (isValidInvSend && (!slot1.isAuto || (startYm !== -1 && sendYm >= startYm))) {
+        anchorDate = new Date(parsedInvSend.getTime());
+      } else {
+        const baseDate = startDate instanceof Date && !isNaN(startDate.getTime()) ? startDate : new Date();
+        const maxDaysInMonth = new Date(baseDate.getFullYear(), baseDate.getMonth() + 1, 0).getDate();
+        anchorDate = new Date(baseDate.getFullYear(), baseDate.getMonth(), Math.min(retDay, maxDaysInMonth));
+      }
+      const now = new Date();
+      const currentMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+      if (anchorDate < currentMonthStart) {
+        anchorDate = new Date(now.getFullYear(), now.getMonth(), 5);
+      }
+
+      const targetAmt = Math.round(effectiveRev * 100) / 100;
+      const targetRef = slot1.isAuto && slot1.ref ? slot1.ref : generateAutoPlaceholderRef_("PLACE-INV");
+      const targetSent = toSheetDateFormat(anchorDate);
+      const parsedSlotDays = parseInt(String(slot1.days || "").replace(/[^\d-]/g, ""), 10);
+      const targetDays = !isNaN(parsedSlotDays) && parsedSlotDays > 0 && parsedSlotDays <= 365 ? parsedSlotDays : defDays;
+      const currentSentNorm = slot1.sent ? toSheetDateFormat(slot1.sent) : "";
+
+      const slot1Changed =
+        Math.abs(slot1.amt - targetAmt) > 0.01 ||
+        slot1.ref !== targetRef ||
+        currentSentNorm !== targetSent ||
+        String(slot1.days) !== String(targetDays) ||
+        slot1.st !== "";
+
+      if (slot1Changed) {
+        const cols1 = slotCols[1];
+        const rowVals = [targetAmt, targetRef, targetSent, targetDays, ""];
+        if (!allRows[parentRowNum - 1]) allRows[parentRowNum - 1] = [];
+        for (let colOff = 0; colOff < rowVals.length; colOff++) {
+          allRows[parentRowNum - 1][41 + colOff] = rowVals[colOff];
+        }
+        batchData.push({
+          range: `${targetTab}!${cols1.a}${parentRowNum}:${cols1.st}${parentRowNum}`,
+          values: [rowVals]
+        });
+        slotUpdates.push({
+          rowNum: parentRowNum,
+          slotNum: 1,
+          amount: String(targetAmt),
+          ref: targetRef,
+          sentDate: targetSent,
+          daysToPay: String(targetDays),
+          status: ""
+        });
+      }
+
+      for (let idx = 1; idx < slotInfos.length; idx++) {
+        if (slotInfos[idx].isAuto) {
+          clearPipeRetainerAutoSlot_(slotInfos[idx]);
+        }
+      }
+
+      if (batchData.length > 0) {
+        if (!returnBatchDataOnly) {
+          await withRetry(() =>
+            sheets.spreadsheets.values.batchUpdate({
+              spreadsheetId: sheetIdClean,
+              requestBody: { valueInputOption: "RAW", data: batchData }
+            })
+          );
+        }
+        return { rowNum: parentRowNum, slotNum: 1, amount: targetAmt, cleared: false, slotUpdates, batchData };
+      }
+      return null;
+    }
+
     let realInvoicedTotal = 0;
     let realCount = 0;
     let manualPlaceholdersTotal = 0;
@@ -6460,6 +6609,182 @@ export async function adjustJobExpensePlaceholders_(sheets, sheetIdClean, target
           slotNum: slotUpdates[0].slotNum,
           amount: parseFloat(slotUpdates[0].amount) || 0,
           cleared: !slotUpdates[0].amount,
+          slotUpdates,
+          batchData
+        };
+      }
+      return null;
+    }
+
+    if (targetTab === "Pipeline" && isRetainer) {
+      const slotInfos = [];
+      const autoPlaceholders = [];
+      let nonAutoTotal = 0;
+      for (let s = 1; s <= 3; s++) {
+        const base = s === 1 ? 75 : s === 2 ? 82 : 89;
+        const desc = String(parentRow[base] || "").trim();
+        const amt = parseFloat(String(parentRow[base + 1] || "0").replace(/[£$€,\s]/g, "")) || 0;
+        const vatVal = String(parentRow[base + 2] || "").trim();
+        const dtVal = String(parentRow[base + 3] || "").trim();
+        const dpVal = String(parentRow[base + 4] || "").trim();
+        const st = String(parentRow[base + 5] || "").trim();
+        const id = String(parentRow[base + 6] || "").trim();
+        const isEmpty = !desc && !id && Math.abs(amt) < 0.005;
+        const isAuto = isAutoExpensePlaceholderId_(id) || (!id && /^placeholder/i.test(desc));
+        if (!isEmpty && !isAuto && Math.abs(amt) >= 0.005) {
+          nonAutoTotal += amt;
+        }
+        const info = { rowNum: parentRowNum, slotNum: s, base, desc, amt, vatVal, dtVal, dpVal, st, id, isEmpty, isAuto };
+        slotInfos.push(info);
+        if (isAuto) autoPlaceholders.push(info);
+      }
+
+      const batchData = [];
+      const slotUpdates = [];
+      const clearPipeRetainerExpAutoSlot_ = (sl) => {
+        const cols = slotCols[sl.slotNum];
+        if (!allRows[sl.rowNum - 1]) allRows[sl.rowNum - 1] = [];
+        for (let colOff = 0; colOff < 7; colOff++) allRows[sl.rowNum - 1][sl.base + colOff] = "";
+        batchData.push({
+          range: `${targetTab}!${cols.d}${sl.rowNum}:${cols.id}${sl.rowNum}`,
+          values: [["", "", "", "", "", "", ""]]
+        });
+        slotUpdates.push({
+          rowNum: sl.rowNum,
+          slotNum: sl.slotNum,
+          description: "",
+          amount: "",
+          vat: "",
+          date: "",
+          daysToPay: "",
+          status: "",
+          transactionId: ""
+        });
+      };
+
+      const gapNeeded = Math.max(0, Math.round((effectiveBudget - nonAutoTotal) * 100) / 100);
+      if (gapNeeded <= 0.01) {
+        for (const p of autoPlaceholders) clearPipeRetainerExpAutoSlot_(p);
+        if (batchData.length > 0) {
+          if (!returnBatchDataOnly) {
+            await withRetry(() =>
+              sheets.spreadsheets.values.batchUpdate({
+                spreadsheetId: sheetIdClean,
+                requestBody: { valueInputOption: "RAW", data: batchData }
+              })
+            );
+          }
+          return { rowNum: autoPlaceholders[0].rowNum, slotNum: autoPlaceholders[0].slotNum, amount: 0, cleared: true, slotUpdates, batchData };
+        }
+        return null;
+      }
+
+      const target = slotInfos.find((s) => s.isAuto) || slotInfos.find((s) => s.isEmpty);
+      if (!target) return null;
+
+      let tols = preloadedTolerances;
+      if (!tols) {
+        const masterId = passedMasterSheetId || await resolveMasterSheetIdForClient_(sheets, sheetIdClean);
+        tols = masterId ? await getToleranceValues(sheets, masterId) : {
+          retainerExpenseDay: 28,
+          defaultDaysToPay: 30
+        };
+      }
+      const parsedExpDay = parseInt(tols?.retainerExpenseDay, 10);
+      const expDay = !isNaN(parsedExpDay) && parsedExpDay > 0 ? parsedExpDay : 28;
+      const parsedDefDays = parseInt(String(tols?.defaultDaysToPay ?? "").replace(/[^\d.-]/g, ""), 10);
+      const defDays = !isNaN(parsedDefDays) && parsedDefDays >= 0 && parsedDefDays <= 365 ? parsedDefDays : 30;
+
+      const rawStartDate = parentRow[37];
+      const startDate = rawStartDate ? parseSheetDate(rawStartDate) : new Date();
+      const rawInv1Send = parentRow[43];
+      const parsedInv1Send = rawInv1Send ? parseSheetDate(rawInv1Send) : null;
+      const isValidInv1Send = parsedInv1Send instanceof Date && !isNaN(parsedInv1Send.getTime());
+      const startYm = startDate instanceof Date && !isNaN(startDate.getTime())
+        ? startDate.getFullYear() * 12 + startDate.getMonth()
+        : -1;
+      const sendYm = isValidInv1Send ? parsedInv1Send.getFullYear() * 12 + parsedInv1Send.getMonth() : -1;
+
+      let invDateSource;
+      if (isValidInv1Send && (startYm === -1 || sendYm >= startYm)) {
+        invDateSource = new Date(parsedInv1Send.getTime());
+      } else {
+        const baseDate = startDate instanceof Date && !isNaN(startDate.getTime()) ? startDate : new Date();
+        invDateSource = new Date(baseDate.getFullYear(), baseDate.getMonth(), 1);
+      }
+      const maxDaysInMonth = new Date(invDateSource.getFullYear(), invDateSource.getMonth() + 1, 0).getDate();
+      invDateSource.setDate(Math.min(expDay, maxDaysInMonth));
+
+      const now = new Date();
+      const currentMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+      if (invDateSource < currentMonthStart) {
+        invDateSource = new Date(now.getFullYear(), now.getMonth(), 5);
+      }
+
+      const targetDesc = "Placeholder Entry - Retainer Direct Cost";
+      const targetAmt = gapNeeded;
+      const targetVat = (target.vatVal === "Yes" || target.vatVal === "No") ? target.vatVal : parentVat;
+      const targetDt = toSheetDateFormat(invDateSource);
+      const parsedExistingDp = parseInt(String(target.dpVal || "").replace(/[^\d-]/g, ""), 10);
+      const targetDp = !isNaN(parsedExistingDp) && parsedExistingDp > 0 && parsedExistingDp <= 365 ? parsedExistingDp : defDays;
+      const targetId = target.isAuto && target.id && isAutoExpensePlaceholderId_(target.id)
+        ? target.id
+        : generateAutoPlaceholderRef_("PLACE-EXP");
+      const currentDtNorm = target.dtVal ? toSheetDateFormat(target.dtVal) : "";
+
+      const targetChanged =
+        target.desc !== targetDesc ||
+        Math.abs(target.amt - targetAmt) > 0.01 ||
+        target.vatVal !== targetVat ||
+        currentDtNorm !== targetDt ||
+        String(target.dpVal) !== String(targetDp) ||
+        target.st !== "" ||
+        target.id !== targetId;
+
+      if (targetChanged) {
+        const cols = slotCols[target.slotNum];
+        const rowVals = [targetDesc, targetAmt, targetVat, targetDt, targetDp, "", targetId];
+        if (!allRows[parentRowNum - 1]) allRows[parentRowNum - 1] = [];
+        for (let colOff = 0; colOff < rowVals.length; colOff++) {
+          allRows[parentRowNum - 1][target.base + colOff] = rowVals[colOff];
+        }
+        batchData.push({
+          range: `${targetTab}!${cols.d}${parentRowNum}:${cols.id}${parentRowNum}`,
+          values: [rowVals]
+        });
+        slotUpdates.push({
+          rowNum: parentRowNum,
+          slotNum: target.slotNum,
+          description: targetDesc,
+          amount: String(targetAmt),
+          vat: targetVat,
+          date: targetDt,
+          daysToPay: String(targetDp),
+          status: "",
+          transactionId: targetId
+        });
+      }
+
+      for (const s of slotInfos) {
+        if (s !== target && s.isAuto) {
+          clearPipeRetainerExpAutoSlot_(s);
+        }
+      }
+
+      if (batchData.length > 0) {
+        if (!returnBatchDataOnly) {
+          await withRetry(() =>
+            sheets.spreadsheets.values.batchUpdate({
+              spreadsheetId: sheetIdClean,
+              requestBody: { valueInputOption: "RAW", data: batchData }
+            })
+          );
+        }
+        return {
+          rowNum: parentRowNum,
+          slotNum: target.slotNum,
+          amount: targetAmt,
+          cleared: false,
           slotUpdates,
           batchData
         };
@@ -10360,14 +10685,31 @@ export async function handleAddNewJob(req, res, sheets) {
       });
     }
 
+    const isPipelineFixedRetainer =
+      !isConfTarget &&
+      isRetainerJob &&
+      !parseVariableRetainerTag(jobData.unevenSplit || jobData.splitStr);
+
     const billableRev = Math.round(((parseFloat(jobData.revenue ?? jobData.jobRevenue) || 0) + parsedRechgd) * 100) / 100;
     if (!isConfirmedRetainer && writtenInvoicesCount === 0 && billableRev > 0) {
       const feeRev = parseFloat(jobData.revenue ?? jobData.jobRevenue) || 0;
       const startDate = jobData.startDate ? parseSheetDate(jobData.startDate) : new Date();
       const endDate = jobData.endDate ? parseSheetDate(jobData.endDate) : startDate;
-      const allocations = feeRev > 0
-        ? calculateRevenueSplit(feeRev, tols?.invoiceLogicMode || "50-50", startDate, endDate, tols?.retainerInvoiceDay || 28, 0)
-        : [{ date: endDate || startDate, amt: 0 }];
+      let allocations;
+      if (isPipelineFixedRetainer) {
+        const retInvDay = parseInt(tols?.retainerInvoiceDay, 10) > 0 ? parseInt(tols.retainerInvoiceDay, 10) : 28;
+        const baseD = startDate instanceof Date && !isNaN(startDate.getTime()) ? startDate : new Date();
+        const maxD = new Date(baseD.getFullYear(), baseD.getMonth() + 1, 0).getDate();
+        let invDate = new Date(baseD.getFullYear(), baseD.getMonth(), Math.min(retInvDay, maxD));
+        const now = new Date();
+        const curMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+        if (invDate < curMonthStart) invDate = new Date(now.getFullYear(), now.getMonth(), 5);
+        allocations = [{ date: invDate, amt: feeRev }];
+      } else {
+        allocations = feeRev > 0
+          ? calculateRevenueSplit(feeRev, tols?.invoiceLogicMode || "50-50", startDate, endDate, tols?.retainerInvoiceDay || 28, 0)
+          : [{ date: endDate || startDate, amt: 0 }];
+      }
       if (parsedRechgd > 0 && allocations.length > 0) {
         allocations[allocations.length - 1].amt = Math.round(((allocations[allocations.length - 1].amt || 0) + parsedRechgd) * 100) / 100;
       }
@@ -10430,7 +10772,21 @@ export async function handleAddNewJob(req, res, sheets) {
       const dc = parseFloat(jobData.directCosts) || 0;
       const startDate = jobData.startDate ? parseSheetDate(jobData.startDate) : new Date();
       const endDate = jobData.endDate ? parseSheetDate(jobData.endDate) : startDate;
-      const allocations = calculateRevenueSplit(dc, tols?.expenseLogicMode || "100 at start", startDate, endDate, tols?.retainerExpenseDay || 28, 0);
+      let allocations;
+      let placeholderDesc = "Placeholder - Direct cost";
+      if (isPipelineFixedRetainer) {
+        const retExpDay = parseInt(tols?.retainerExpenseDay, 10) > 0 ? parseInt(tols.retainerExpenseDay, 10) : 28;
+        const baseD = startDate instanceof Date && !isNaN(startDate.getTime()) ? startDate : new Date();
+        const maxD = new Date(baseD.getFullYear(), baseD.getMonth() + 1, 0).getDate();
+        let expDate = new Date(baseD.getFullYear(), baseD.getMonth(), Math.min(retExpDay, maxD));
+        const now = new Date();
+        const curMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+        if (expDate < curMonthStart) expDate = new Date(now.getFullYear(), now.getMonth(), 5);
+        allocations = [{ date: expDate, amt: dc }];
+        placeholderDesc = "Placeholder Entry - Retainer Direct Cost";
+      } else {
+        allocations = calculateRevenueSplit(dc, tols?.expenseLogicMode || "100 at start", startDate, endDate, tols?.retainerExpenseDay || 28, 0);
+      }
 
       allocations.forEach((alloc, idx) => {
         writtenExpensesCount++;
@@ -10438,7 +10794,7 @@ export async function handleAddNewJob(req, res, sheets) {
         const dt = toSheetDateFormat(alloc.date);
         const rowOffset = Math.floor(idx / 3);
         const slotNum = (idx % 3) + 1;
-        finalExpensesList.push({ rowOffset, slotNum, desc: "Placeholder - Direct cost", amt: alloc.amt, vatVal: sanitizeFormulaInput(jobData.vat || "Yes"), dt, dp: clientDefaultDays, st: "", txId: autoId });
+        finalExpensesList.push({ rowOffset, slotNum, desc: placeholderDesc, amt: alloc.amt, vatVal: sanitizeFormulaInput(jobData.vat || "Yes"), dt, dp: clientDefaultDays, st: "", txId: autoId });
       });
     }
 

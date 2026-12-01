@@ -2380,6 +2380,153 @@ export async function reconcileClientRelationalJobsFromGrids(
 }
 
 /**
+ * Non-destructive background sync of `_calcs` rollup cells (`74`, `106` from
+ * `Confirmed`/`Pipeline` and `ROLLUP_CALCS_COLS` from `ConfCalcs`/`PipeCalcs`)
+ * onto existing `pulse_jobs` rows, verifying `(customer_name, job_name)` row
+ * identity first and performing zero inserts or deletes.
+ */
+export async function syncRelationalJobCalcsOnlyFromGrids(
+  ctxOrClientName,
+  targetTabs = [],
+  options = {}
+) {
+  const ctx =
+    ctxOrClientName && typeof ctxOrClientName === "object" && ctxOrClientName.clientId
+      ? ctxOrClientName
+      : await resolveSupabaseSheetContext({ clientName: String(ctxOrClientName || "") });
+  if (!ctx?.clientId) return { updatedCount: 0, skippedIdentityMismatchCount: 0, checkedCount: 0 };
+
+  const supabase = options?.supabase || getSupabaseAdmin();
+  if (!supabase) return { updatedCount: 0, skippedIdentityMismatchCount: 0, checkedCount: 0 };
+
+  const validTabs = [...new Set((Array.isArray(targetTabs) ? targetTabs : []).filter((t) => t === "Confirmed" || t === "Pipeline"))];
+  if (validTabs.length === 0) return { updatedCount: 0, skippedIdentityMismatchCount: 0, checkedCount: 0 };
+
+  const preloaded = options?.preloadedGrids || {};
+  const gridsByTab = new Map();
+  for (const tabName of validTabs) {
+    const calcsTab = tabName === "Pipeline" ? "PipeCalcs" : "ConfCalcs";
+    const tabRec = preloaded[tabName] || null;
+    const calcsRec = preloaded[calcsTab] || null;
+    const tabValues = tabRec ? (tabRec.values || tabRec.values_grid || null) : null;
+    const calcsValues = calcsRec ? (calcsRec.values || calcsRec.values_grid || null) : null;
+    if (!Array.isArray(tabValues) && !Array.isArray(calcsValues)) continue;
+    gridsByTab.set(tabName, {
+      tabValues: Array.isArray(tabValues) ? tabValues : null,
+      calcsValues: Array.isArray(calcsValues) ? calcsValues : null,
+    });
+  }
+  if (gridsByTab.size === 0) return { updatedCount: 0, skippedIdentityMismatchCount: 0, checkedCount: 0 };
+
+  const activeTabs = [...gridsByTab.keys()];
+  const isBothTabs = activeTabs.includes("Confirmed") && activeTabs.includes("Pipeline");
+  const singleTabType = !isBothTabs ? (activeTabs[0] === "Pipeline" ? "pipeline" : "confirmed") : null;
+
+  const existingJobs = await fetchAllRowsForClient_(supabase, "pulse_jobs", ctx.clientId, {
+    tabType: singleTabType,
+    selectCols: "id, tab_type, sheet_row_num, sheet_child_row_count, customer_name, job_name, extra_fields",
+  });
+
+  const updatesToApply = [];
+  let skippedIdentityMismatchCount = 0;
+
+  for (const job of existingJobs) {
+    const tabName = job.tab_type === "pipeline" ? "Pipeline" : "Confirmed";
+    const tabGrids = gridsByTab.get(tabName);
+    if (!tabGrids) continue;
+
+    const r0 = Number(job.sheet_row_num) - 1;
+    if (!Number.isInteger(r0) || r0 < 1) continue;
+
+    const { tabValues, calcsValues } = tabGrids;
+    const identityRow = tabValues ? (tabValues[r0] || []) : (calcsValues?.[r0] || []);
+    if (
+      normalizeTextKey_(identityRow[0]) !== normalizeTextKey_(job.customer_name) ||
+      normalizeTextKey_(identityRow[1]) !== normalizeTextKey_(job.job_name)
+    ) {
+      skippedIdentityMismatchCount++;
+      continue;
+    }
+
+    const prevExtra = job.extra_fields && typeof job.extra_fields === "object" ? job.extra_fields : {};
+    const prevCalcs = prevExtra._calcs && typeof prevExtra._calcs === "object" ? prevExtra._calcs : null;
+    const nextCalcs = {};
+    if (!tabValues && prevCalcs?.tab) {
+      nextCalcs.tab = prevCalcs.tab;
+    }
+    if (!calcsValues && prevCalcs?.calcs) {
+      nextCalcs.calcs = prevCalcs.calcs;
+    }
+
+    const childCount = Math.max(0, Number(job.sheet_child_row_count) || 0);
+    for (let rowOffset = 0; rowOffset <= childCount; rowOffset++) {
+      const vRow = tabValues ? (tabValues[r0 + rowOffset] || []) : null;
+      if (vRow) {
+        for (const c of [74, 106]) {
+          const tv = vRow[c];
+          if (isNonEmptyCell_(tv)) {
+            if (!nextCalcs.tab) nextCalcs.tab = {};
+            if (!nextCalcs.tab[String(rowOffset)]) nextCalcs.tab[String(rowOffset)] = {};
+            nextCalcs.tab[String(rowOffset)][String(c)] = tv;
+          }
+        }
+      }
+
+      if (calcsValues) {
+        const calcsRow = calcsValues[r0 + rowOffset];
+        const expectedRow = vRow || (rowOffset === 0 ? [job.customer_name, job.job_name] : null);
+        if (
+          Array.isArray(calcsRow) &&
+          calcsRow.length > 0 &&
+          (!expectedRow ||
+            (normalizeTextKey_(calcsRow[0]) === normalizeTextKey_(expectedRow[0]) &&
+              normalizeTextKey_(calcsRow[1]) === normalizeTextKey_(expectedRow[1])))
+        ) {
+          for (const c of ROLLUP_CALCS_COLS) {
+            const cv = calcsRow[c];
+            if (isNonEmptyCell_(cv)) {
+              if (!nextCalcs.calcs) nextCalcs.calcs = {};
+              if (!nextCalcs.calcs[String(rowOffset)]) nextCalcs.calcs[String(rowOffset)] = {};
+              nextCalcs.calcs[String(rowOffset)][String(c)] = cv;
+            }
+          }
+        }
+      }
+    }
+
+    const normalizedNextCalcs = Object.keys(nextCalcs).length > 0 ? nextCalcs : null;
+    if (JSON.stringify(prevCalcs) === JSON.stringify(normalizedNextCalcs)) continue;
+
+    const nextExtraFields = { ...prevExtra };
+    if (normalizedNextCalcs) {
+      nextExtraFields._calcs = normalizedNextCalcs;
+    } else {
+      delete nextExtraFields._calcs;
+    }
+    updatesToApply.push({ id: job.id, extra_fields: nextExtraFields });
+  }
+
+  if (updatesToApply.length > 0) {
+    await mapWithConcurrency(updatesToApply, 8, async (item) => {
+      const { error: updErr } = await supabase
+        .from("pulse_jobs")
+        .update({ extra_fields: item.extra_fields })
+        .eq("client_id", ctx.clientId)
+        .eq("id", item.id);
+      if (updErr) {
+        throw new Error(`Failed updating pulse_jobs _calcs (${item.id}): ${updErr.message}`);
+      }
+    });
+  }
+
+  return {
+    updatedCount: updatesToApply.length,
+    skippedIdentityMismatchCount,
+    checkedCount: existingJobs.length,
+  };
+}
+
+/**
  * Fast relational identity lookup map for hydrating PMA & Portal job payloads with canonical UUIDs.
  */
 export async function getClientRelationalJobsLookup(ctxOrClientName) {

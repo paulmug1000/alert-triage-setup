@@ -98,6 +98,7 @@ export default async function handler(req, res) {
       clientName,
       clientSheetId,
       sheetRow,
+      fieldKey,
       useTargets,
       useBudgetForIncomeTargets,
       directCostsPercentage,
@@ -145,7 +146,7 @@ export default async function handler(req, res) {
 
       // Action: save_monthly_values (Row 3, Row 5, Row 10, or Row 25)
       if (action === "save_monthly_values") {
-        if (!sheetRow) return res.status(400).json({ success: false, error: "sheetRow is required" });
+        if (!sheetRow && !fieldKey) return res.status(400).json({ success: false, error: "sheetRow or fieldKey is required" });
         const valCount = Array.isArray(monthlyValues)
           ? monthlyValues.length
           : (monthlyValues && typeof monthlyValues === "object" ? Object.keys(monthlyValues).length : 0);
@@ -159,6 +160,7 @@ export default async function handler(req, res) {
           clientName: clientName || "Client",
           clientSheetId,
           sheetRow,
+          fieldKey: fieldKey || null,
           monthlyValues,
           cellNotes: req.body?.cellNotes,
           userEmail: sessionUser.email,

@@ -138,7 +138,7 @@ export default async function handler(req, res) {
       }
 
       if (action === "save_amount_override") {
-        const { sheetRow, employeeUuid, colLetterStart, amounts } = req.body;
+        const { sheetRow, employeeUuid, colLetterStart, monthKey, amounts } = req.body;
         if (Array.isArray(amounts) && amounts.length > 500) {
           return res.status(400).json({ success: false, error: "Too many salary override entries (max 500)." });
         }
@@ -149,6 +149,7 @@ export default async function handler(req, res) {
           sheetRow: sheetRow !== undefined && sheetRow !== null ? parseInt(sheetRow, 10) : null,
           employeeUuid: employeeUuid || null,
           colLetterStart,
+          monthKey: monthKey || null,
           amounts,
           sessionUser,
         });

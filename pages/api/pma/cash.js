@@ -137,13 +137,16 @@ export default async function handler(req, res) {
 
     try {
       if (action === "save_note") {
-        if (!sheetRow) return res.status(400).json({ success: false, error: "sheetRow is required" });
+        const lineKey = req.body?.lineKey || null;
+        if (!sheetRow && !lineKey) return res.status(400).json({ success: false, error: "sheetRow or lineKey is required" });
         const result = await saveCashCellNote({
           clientName: clientName || "Client",
           clientSheetId,
           sheetRow,
           colIdx,
           colLetter,
+          lineKey,
+          monthKey: monthKey || null,
           note,
           userEmail: sessionUser.email,
           automationCommanderSheetId,

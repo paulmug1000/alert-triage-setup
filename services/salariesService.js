@@ -398,6 +398,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         employeeAmounts.push({
           employeeIndex: i,
           sheetRow: emp.sheetRow,
+          employeeUuid: emp.employeeUuid || null,
           name: emp.name,
           isActual: hasAct,
           type: hasAct ? "actual" : "forecast",
@@ -411,9 +412,14 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         });
       }
 
+      const isoMonth = parsedM
+        ? `${parsedM.year}-${String(parsedM.monthIdx + 1).padStart(2, "0")}`
+        : null;
+
       months.push({
         monthIndex: months.length,
         label: monthLabel,
+        isoMonth,
         rawHeader: rawMonthHeader,
         colStartIdx: c,
         colStartLetter: startColLetter,
@@ -431,39 +437,37 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
     // Outgoings FY1: cols 6..17 (G..R), Total col 19 (T)
     // Outgoings FY2: cols 21..32 (V..AG), Total col 34 (AI)
     // Outgoings FY3: cols 36..47 (AK..AV), Total col 49 (AX)
+    const buildDivMonthCol = (colIdx, fallbackIdx) => {
+      const lbl = String(outgoingsHeaders[colIdx] || `M${fallbackIdx + 1}`).trim();
+      const parsed = parseMonthYearHeader(lbl);
+      return {
+        colIdx,
+        colLetter: colIdxToLetter(colIdx),
+        label: lbl,
+        isoMonth: parsed ? `${parsed.year}-${String(parsed.monthIdx + 1).padStart(2, "0")}` : null,
+      };
+    };
     const fyConfigs = [
       {
         fyIndex: 0,
         label: String(outgoingsHeaders[19] || "FY1").replace(/total/i, "").trim() || "FY1",
         totalColIdx: 19,
         totalColLetter: "T",
-        monthCols: Array.from({ length: 12 }, (_, i) => ({
-          colIdx: 6 + i,
-          colLetter: colIdxToLetter(6 + i),
-          label: String(outgoingsHeaders[6 + i] || `M${i + 1}`).trim(),
-        })),
+        monthCols: Array.from({ length: 12 }, (_, i) => buildDivMonthCol(6 + i, i)),
       },
       {
         fyIndex: 1,
         label: String(outgoingsHeaders[34] || "FY2").replace(/total/i, "").trim() || "FY2",
         totalColIdx: 34,
         totalColLetter: "AI",
-        monthCols: Array.from({ length: 12 }, (_, i) => ({
-          colIdx: 21 + i,
-          colLetter: colIdxToLetter(21 + i),
-          label: String(outgoingsHeaders[21 + i] || `M${i + 1}`).trim(),
-        })),
+        monthCols: Array.from({ length: 12 }, (_, i) => buildDivMonthCol(21 + i, i)),
       },
       {
         fyIndex: 2,
         label: String(outgoingsHeaders[49] || "FY3").replace(/total/i, "").trim() || "FY3",
         totalColIdx: 49,
         totalColLetter: "AX",
-        monthCols: Array.from({ length: 12 }, (_, i) => ({
-          colIdx: 36 + i,
-          colLetter: colIdxToLetter(36 + i),
-          label: String(outgoingsHeaders[36 + i] || `M${i + 1}`).trim(),
-        })),
+        monthCols: Array.from({ length: 12 }, (_, i) => buildDivMonthCol(36 + i, i)),
       },
     ];
 
@@ -498,6 +502,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
           fy.monthCols.map((m) => ({
             colLetter: m.colLetter,
             label: m.label,
+            isoMonth: m.isoMonth || null,
             value: rowArr[m.colIdx] || "£0",
           }));
 
@@ -734,11 +739,12 @@ export async function saveSalaryAmountOverride({
   sheetRow,
   employeeUuid = null,
   colLetterStart,
+  monthKey = null,
   amounts,
   sessionUser,
 }) {
-  if ((!masterSheetId && !clientSheetId) || !colLetterStart || !Array.isArray(amounts)) {
-    throw new Error("masterSheetId or clientSheetId, colLetterStart, and amounts array are required.");
+  if ((!masterSheetId && !clientSheetId) || (!colLetterStart && !monthKey) || !Array.isArray(amounts)) {
+    throw new Error("masterSheetId or clientSheetId, colLetterStart or monthKey, and amounts array are required.");
   }
 
   const directRes = await saveSalaryAmountOverrideDirect({
@@ -748,6 +754,7 @@ export async function saveSalaryAmountOverride({
     sheetRow,
     employeeUuid,
     colLetterStart,
+    monthKey,
     amounts,
   });
   if (directRes?.handled) {

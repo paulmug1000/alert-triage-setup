@@ -303,6 +303,7 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
             return {
               colLetter: m.colLetter,
               monthLabel: m.label,
+              isoMonth: m.isoMonth || null,
               isReconciled: Boolean(m.isReconciled),
               value: cell?.formattedValue || "£0",
               note: cell?.note || "",
@@ -425,7 +426,11 @@ export async function saveExpenseMetadata({
         details: `Updated expense entry "${directRes.cleanCategory}" (VAT: ${directRes.cleanVat}, Del: ${directRes.cleanDelPct})`,
       }).catch(() => { })
     );
-    return { success: true, sheetRow: directRes.sheetRow };
+    return {
+      success: true,
+      sheetRow: directRes.sheetRow,
+      ...(directRes.outgoingItemUuid ? { outgoingItemUuid: directRes.outgoingItemUuid } : {}),
+    };
   }
 
   const anchor = await resolveAuthoritativeInputAnchor({
@@ -607,21 +612,23 @@ export async function saveExpenseAmount({
   // Verify CR2 gate: if any target column belongs to a reconciled month, reject modification
   const currentData = prefetchedData || (await fetchExpensesData(clientName, clientSheetId, false));
   const reconciledColLetters = new Set();
+  const reconciledMonths = new Set();
   (currentData?.fyConfigs || []).forEach((fy) => {
     (fy.monthCols || []).forEach((m) => {
-      if (m.isReconciled && m.colLetter) {
-        reconciledColLetters.add(m.colLetter.toUpperCase());
+      if (m.isReconciled) {
+        if (m.colLetter) reconciledColLetters.add(m.colLetter.toUpperCase());
+        if (m.isoMonth) reconciledMonths.add(m.isoMonth);
       }
     });
   });
 
-  const targetCols = [
+  const targetKeys = [
     ...Object.keys(monthlyAmounts || {}),
     ...Object.keys(cellNotes || {}),
-  ].map((c) => String(c).toUpperCase().trim());
+  ].map((c) => String(c).trim());
 
-  for (const c of targetCols) {
-    if (reconciledColLetters.has(c)) {
+  for (const k of targetKeys) {
+    if (reconciledColLetters.has(k.toUpperCase()) || reconciledMonths.has(k)) {
       throw new Error("Cannot modify expenses for a reconciled month.");
     }
   }
@@ -634,6 +641,7 @@ export async function saveExpenseAmount({
     monthlyAmounts,
     cellNotes,
     reconciledColLetters,
+    reconciledMonths,
   });
   if (directRes?.handled) {
     if (directRes.updated > 0 || (cellNotes && Object.keys(cellNotes).length > 0)) {
@@ -763,10 +771,12 @@ export async function saveExpenseBatch({
 
   const currentData = await fetchExpensesData(clientName, clientSheetId, false);
   const reconciledColLetters = new Set();
+  const reconciledMonths = new Set();
   (currentData?.fyConfigs || []).forEach((fy) => {
     (fy.monthCols || []).forEach((m) => {
-      if (m.isReconciled && m.colLetter) {
-        reconciledColLetters.add(m.colLetter.toUpperCase());
+      if (m.isReconciled) {
+        if (m.colLetter) reconciledColLetters.add(m.colLetter.toUpperCase());
+        if (m.isoMonth) reconciledMonths.add(m.isoMonth);
       }
     });
   });
@@ -784,6 +794,7 @@ export async function saveExpenseBatch({
     updates: filteredBatchUpdates,
     cellNotes: filteredBatchNotes,
     reconciledColLetters,
+    reconciledMonths,
   });
   if (directBatchRes?.handled) {
     if (directBatchRes.savedValuesCount > 0 || directBatchRes.savedNotesCount > 0) {
@@ -949,7 +960,7 @@ export async function addExpenseCategory({
   const hasMonthlyAmounts = Boolean(monthlyAmounts && Object.keys(monthlyAmounts).length > 0);
 
   // Save metadata
-  await saveExpenseMetadata({
+  const metaRes = await saveExpenseMetadata({
     clientName,
     clientSheetId,
     sheetRow: targetRow,
@@ -966,11 +977,17 @@ export async function addExpenseCategory({
       clientName,
       clientSheetId,
       sheetRow: targetRow,
+      outgoingItemUuid: metaRes?.outgoingItemUuid || null,
       monthlyAmounts,
       userEmail,
       prefetchedData: currentData,
     });
   }
 
-  return { success: true, sheetRow: targetRow, category: cleanCategory };
+  return {
+    success: true,
+    sheetRow: targetRow,
+    ...(metaRes?.outgoingItemUuid ? { outgoingItemUuid: metaRes.outgoingItemUuid } : {}),
+    category: cleanCategory,
+  };
 }

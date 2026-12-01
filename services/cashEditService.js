@@ -125,9 +125,17 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
 
     const usedRelReads = Boolean(useRelReads && relInputsBundle);
     const cashAdjByCoord = new Map();
+    const cashAdjByKey = new Map();
     if (usedRelReads) {
       for (const adj of relInputsBundle.cashAdjustments || []) {
-        cashAdjByCoord.set(`${adj.sheet_row_num}:${adj.sheet_col_idx}`, adj);
+        if (adj.sheet_row_num && adj.sheet_col_idx !== undefined && adj.sheet_col_idx !== null) {
+          cashAdjByCoord.set(`${adj.sheet_row_num}:${adj.sheet_col_idx}`, adj);
+        }
+        const lk = String(adj.line_key || "").trim().toLowerCase();
+        const ym = String(adj.period_ym || "").trim();
+        if (lk && ym) {
+          cashAdjByKey.set(`${lk}:${ym}`, adj);
+        }
       }
     }
 
@@ -227,7 +235,10 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
           const cellBold = Boolean(cellData?.effectiveFormat?.textFormat?.bold);
 
           if (usedRelReads) {
-            const adj = cashAdjByCoord.get(`${r}:${m.colIdx}`) || null;
+            const adj =
+              cashAdjByCoord.get(`${r}:${m.colIdx}`) ||
+              (label && m.monthKey ? cashAdjByKey.get(`${label.toLowerCase()}:${m.monthKey}`) : null) ||
+              null;
             if (isEditable) {
               formula = adj?.formula || "";
               const rawVal = adj && adj.raw_value !== undefined && adj.raw_value !== null ? adj.raw_value : "";
@@ -246,6 +257,7 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
             sheetRow: r,
             colIdx: m.colIdx,
             colLetter: m.colLetter,
+            monthKey: m.monthKey || null,
             cellRef: `${m.colLetter}${r}`,
             formattedValue,
             numericValue,
@@ -276,6 +288,7 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
 
         list.push({
           sheetRow: r,
+          lineKey: label,
           label,
           labelBg,
           isBold,
@@ -762,29 +775,23 @@ export async function saveCashCellNote({
   sheetRow,
   colIdx,
   colLetter,
+  lineKey = null,
+  monthKey = null,
   note = "",
   userEmail,
   automationCommanderSheetId,
 }) {
   if (!clientSheetId) throw new Error("Client Sheet ID is required");
   const cleanId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || String(clientSheetId).trim());
-  const rowNum = parseInt(sheetRow, 10);
-  const finalColIdx = colIdx !== undefined ? parseInt(colIdx, 10) : colLetterToNum(colLetter) - 1;
-
-  if (!Number.isInteger(rowNum) || rowNum < 1 || rowNum > 100) {
-    throw new Error("Invalid Cash row index: must be an integer between 1 and 100.");
-  }
-  if (!Number.isInteger(finalColIdx) || finalColIdx < 1 || finalColIdx > 40) {
-    throw new Error("Notes can only be added between Column B and Column AO (column index 1 to 40).");
-  }
-  const finalColLetter = colIdxToLetter(finalColIdx);
 
   const directRes = await saveCashCellNoteDirect({
     clientName,
     clientSheetId: cleanId,
-    sheetRow: rowNum,
-    colIdx: finalColIdx,
-    colLetter: finalColLetter,
+    sheetRow,
+    colIdx,
+    colLetter,
+    lineKey,
+    monthKey,
     note,
   });
   if (directRes?.handled) {
@@ -812,6 +819,17 @@ export async function saveCashCellNote({
       note: directRes.note,
     };
   }
+
+  const rowNum = parseInt(sheetRow, 10);
+  const finalColIdx = colIdx !== undefined ? parseInt(colIdx, 10) : colLetterToNum(colLetter) - 1;
+
+  if (!Number.isInteger(rowNum) || rowNum < 1 || rowNum > 100) {
+    throw new Error("Invalid Cash row index: must be an integer between 1 and 100.");
+  }
+  if (!Number.isInteger(finalColIdx) || finalColIdx < 1 || finalColIdx > 40) {
+    throw new Error("Notes can only be added between Column B and Column AO (column index 1 to 40).");
+  }
+  const finalColLetter = colIdxToLetter(finalColIdx);
 
   const sheets = await getSheetsClient();
   const gid = await getSheetGid(sheets, cleanId, "Cash");

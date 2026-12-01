@@ -209,13 +209,17 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
           const colIdx = fy.startCol + j;
           const rawHdr = String(row1[colIdx] || "").trim();
           const colLetter = colIdxToLetter(colIdx);
+          const parsed = parseMonthYearHeader(rawHdr);
+          const isoMonth = parsed
+            ? `${parsed.year}-${String(parsed.monthIdx + 1).padStart(2, "0")}`
+            : null;
           monthCols.push({
             colIdx,
             colLetter,
             label: rawHdr || `M${j + 1}`,
+            isoMonth,
           });
 
-          const parsed = parseMonthYearHeader(rawHdr);
           if (parsed) {
             const mDate = new Date(parsed.year, parsed.monthIdx, 1);
             const mEnd = new Date(parsed.year, parsed.monthIdx + 1, 0, 23, 59, 59);
@@ -247,6 +251,7 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
           const months = fy.monthCols.map((m) => ({
             colLetter: m.colLetter,
             monthLabel: m.label,
+            isoMonth: m.isoMonth || null,
             value: r[m.colIdx] || "",
             note: rGrid[m.colIdx]?.note || "",
           }));
@@ -293,6 +298,7 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
           return {
             colLetter: m.colLetter,
             monthLabel: m.label,
+            isoMonth: m.isoMonth || null,
             value: val.toLowerCase() === "no" ? "No" : "Yes",
             note: rGrid25[m.colIdx]?.note || "",
           };
@@ -469,12 +475,22 @@ export async function saveNBToFindMonthlyValues({
   clientName,
   clientSheetId,
   sheetRow, // 3, 5, 10, or 25
-  monthlyValues, // { [colLetter]: value }
-  cellNotes, // { [colLetter]: note }
+  fieldKey = null,
+  monthlyValues, // { [colLetter | YYYY-MM]: value }
+  cellNotes, // { [colLetter | YYYY-MM]: note }
   userEmail,
 }) {
   if (!clientSheetId) throw new Error("Client identifier is required.");
-  const rowNum = parseInt(sheetRow, 10);
+  const FIELD_TO_ROW = {
+    manual_revenue_targets: 3,
+    manual_direct_costs: 5,
+    total_income_targets: 10,
+    use_nb_flags: 25,
+  };
+  let rowNum = parseInt(sheetRow, 10);
+  if (![3, 5, 10, 25].includes(rowNum) && fieldKey && FIELD_TO_ROW[String(fieldKey).trim()]) {
+    rowNum = FIELD_TO_ROW[String(fieldKey).trim()];
+  }
   if (![3, 5, 10, 25].includes(rowNum)) {
     throw new Error("Invalid NB to find entry specified.");
   }
@@ -483,6 +499,7 @@ export async function saveNBToFindMonthlyValues({
     clientName,
     clientSheetId,
     sheetRow: rowNum,
+    fieldKey,
     monthlyValues,
     cellNotes,
   });

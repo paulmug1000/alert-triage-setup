@@ -59,6 +59,7 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
   let mode = "Revenue";
   let rawDirectCostsMode = "Contractors";
   let usedRelReads = false;
+  const budgetUuidByRow = new Map();
 
   if (useRelReads && sbCtx?.clientId) {
     const [formattedBatchResp, relBundle] = await Promise.all([
@@ -74,6 +75,10 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
     actualsDisp = formattedBatchResp.data?.valueRanges?.[0]?.values || [];
     mode = String(formattedBatchResp.data?.valueRanges?.[1]?.values?.[0]?.[0] || "Revenue").trim();
     rawDirectCostsMode = String(formattedBatchResp.data?.valueRanges?.[2]?.values?.[0]?.[0] || "Contractors").trim();
+
+    for (const b of relBundle?.budgetItems || []) {
+      if (b?.sheet_row_num && b?.id) budgetUuidByRow.set(Number(b.sheet_row_num), b.id);
+    }
 
     if (relBundle?.rollups?._budgetRollups) {
       usedRelReads = true;
@@ -159,6 +164,7 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
       months.push({
         index: m + 1,
         label: monthLabel,
+        isoMonth: dateObj ? `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, "0")}` : null,
         status: status,
         colIdx,
       });
@@ -193,6 +199,7 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
 
       rows.push({
         rowIndex: r + 1,
+        budgetItemUuid: budgetUuidByRow.get(r + 1) || null,
         label: rowLabel,
         values: rowValues,
         total: totalVal,

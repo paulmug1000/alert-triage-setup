@@ -7,6 +7,10 @@ import { memoryCache, invalidatePmaClientCache, del2TierCache } from "../../../s
 import { logPulseActivity } from "../../../services/pulseLogger.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
+import {
+  createOutgoingsVendorDirect,
+  createOutgoingExpenseCategoryDirect,
+} from "../../../services/relationalWorkspaceService.js";
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
@@ -74,38 +78,7 @@ export default async function handler(req, res) {
       });
     }
 
-    // Determine row range in Outgoings tab (rows 225 & 226 are reserved system rows)
     const isContractor = secLower.includes("contractor");
-    const startRow = isContractor ? 13 : 126;
-    const endRow = isContractor ? 110 : 224;
-    const range = `Outgoings!A${startRow}:A${endRow}`;
-
-    const checkResp = await withRetry(() =>
-      sheets.spreadsheets.values.get({
-        spreadsheetId: clientSheetId,
-        range,
-      })
-    );
-
-    const rows = checkResp.data.values || [];
-    let targetRow = null;
-    const maxRows = endRow - startRow + 1;
-
-    for (let i = 0; i < maxRows; i++) {
-      const cellVal = rows[i]?.[0];
-      if (!cellVal || String(cellVal).trim() === "") {
-        targetRow = startRow + i;
-        break;
-      }
-    }
-
-    if (!targetRow || targetRow > endRow) {
-      return res.status(400).json({
-        success: false,
-        error: `${isContractor ? "Contractors" : "Expenses"} list is full.`,
-      });
-    }
-
     const nameClean = sanitizeFormulaInput(String(name).trim());
     const vatClean = String(vat || "").toLowerCase() === "no" ? "No" : "Yes";
     const invClean = String(invoiceTiming || "").toLowerCase().startsWith("next") ? "Next" : "Curr";
@@ -119,21 +92,74 @@ export default async function handler(req, res) {
       pctClean = Number.isFinite(pctNum) ? `${Math.max(0, Math.min(100, pctNum))}%` : (isDelivery ? "100%" : "0%");
     }
 
-    // Write columns A to E in Outgoings tab
-    await withRetry(() =>
-      sheets.spreadsheets.values.update({
-        spreadsheetId: clientSheetId,
-        range: `Outgoings!A${targetRow}:E${targetRow}`,
-        valueInputOption: "USER_ENTERED",
-        _deferBackgroundRecompute: true,
-        requestBody: {
-          values: [[nameClean, vatClean, invClean, payClean, pctClean]],
-        },
+    const directRes = isContractor
+      ? await createOutgoingsVendorDirect({
+        clientSheetId,
+        clientName: verifiedClientName || clientName,
+        vendorName: nameClean,
+        vatFlag: vatClean,
+        invTiming: invClean,
+        payTiming: payClean,
+        deliveryPct: pctClean,
       })
-    );
+      : await createOutgoingExpenseCategoryDirect({
+        clientSheetId,
+        clientName: verifiedClientName || clientName,
+        category: nameClean,
+        vat: vatClean,
+        deliveryPct: pctClean,
+      });
 
-    // Flush immediate recomputes BEFORE invalidating caches so subsequent reads see recalculated data
-    await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, verifiedClientName || clientName || "").catch(() => { });
+    let targetRow = directRes?.handled ? directRes.sheetRow : null;
+    const outgoingItemUuid = directRes?.handled ? (directRes.outgoingItemUuid || null) : null;
+
+    if (!directRes?.handled) {
+      // Determine row range in Outgoings tab (rows 225 & 226 are reserved system rows)
+      const startRow = isContractor ? 13 : 126;
+      const endRow = isContractor ? 110 : 224;
+      const range = `Outgoings!A${startRow}:A${endRow}`;
+
+      const checkResp = await withRetry(() =>
+        sheets.spreadsheets.values.get({
+          spreadsheetId: clientSheetId,
+          range,
+        })
+      );
+
+      const rows = checkResp.data.values || [];
+      const maxRows = endRow - startRow + 1;
+
+      for (let i = 0; i < maxRows; i++) {
+        const cellVal = rows[i]?.[0];
+        if (!cellVal || String(cellVal).trim() === "") {
+          targetRow = startRow + i;
+          break;
+        }
+      }
+
+      if (!targetRow || targetRow > endRow) {
+        return res.status(400).json({
+          success: false,
+          error: `${isContractor ? "Contractors" : "Expenses"} list is full.`,
+        });
+      }
+
+      // Write columns A to E in Outgoings tab
+      await withRetry(() =>
+        sheets.spreadsheets.values.update({
+          spreadsheetId: clientSheetId,
+          range: `Outgoings!A${targetRow}:E${targetRow}`,
+          valueInputOption: "USER_ENTERED",
+          _deferBackgroundRecompute: true,
+          requestBody: {
+            values: [[nameClean, vatClean, invClean, payClean, pctClean]],
+          },
+        })
+      );
+
+      // Flush immediate recomputes BEFORE invalidating caches so subsequent reads see recalculated data
+      await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, verifiedClientName || clientName || "").catch(() => { });
+    }
 
     // Invalidate caches for this client across both Portal and PMA
     try {
@@ -172,8 +198,10 @@ export default async function handler(req, res) {
     return res.status(200).json({
       success: true,
       rowNumber: targetRow,
+      ...(outgoingItemUuid ? { outgoingItemUuid } : {}),
       item: {
         rowNumber: targetRow,
+        ...(outgoingItemUuid ? { outgoingItemUuid } : {}),
         name: nameClean,
         vat: vatClean,
         invoiceTiming: invClean,
@@ -192,7 +220,7 @@ export default async function handler(req, res) {
     });
   } catch (err) {
     console.error("❌ /api/portal/add-outgoing-row error:", err);
-    return res.status(500).json({ success: false, error: sessionUser?.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.") });
+    return res.status(err?.statusCode || 500).json({ success: false, error: sessionUser?.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.") });
   } finally {
     await flushImmediateAndScheduleBackgroundClientRecomputes().catch(() => { });
   }

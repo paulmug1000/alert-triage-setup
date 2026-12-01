@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import { waitUntil } from "@vercel/functions";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { redisClient } from "./redisClient.js";
 import { extractSheetIdFromUrl } from "./sheetsClient.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import {
@@ -158,6 +159,64 @@ function bumpTabWriteRevision_(clientName, sheetRole, tabName) {
 export function getTabWriteRevision_(clientName, sheetRole, tabName) {
   const key = `${String(clientName || "").trim().toLowerCase()}::${sheetRole}::${tabName}`;
   return _tabWriteRevisionMap.get(key) || 0;
+}
+
+const CROSS_INSTANCE_TAB_REV_TTL_SEC = 600;
+
+function buildCrossInstanceTabRevKey_(clientName, sheetRole, tabName) {
+  return `pulse:tab_rev:${normalizeClientKey_(clientName)}:${sheetRole}:${tabName}`;
+}
+
+export async function getCrossInstanceTabRevision_(clientName, sheetRole, tabName) {
+  if (!redisClient?.isOpen || !clientName || !tabName) return null;
+  try {
+    const val = await redisClient.get(buildCrossInstanceTabRevKey_(clientName, sheetRole, tabName));
+    return val === null || val === undefined ? "0" : String(val);
+  } catch {
+    return null;
+  }
+}
+
+async function getCrossInstanceTabRevisionsBatch_(clientName, sheetRole, tabNames = []) {
+  const result = new Map();
+  const list = Array.isArray(tabNames) ? [...new Set(tabNames.filter(Boolean))] : [];
+  if (!redisClient?.isOpen || !clientName || list.length === 0) {
+    for (const t of list) result.set(t, null);
+    return result;
+  }
+  try {
+    const keys = list.map((t) => buildCrossInstanceTabRevKey_(clientName, sheetRole, t));
+    const vals = await redisClient.mGet(keys);
+    list.forEach((t, idx) => {
+      const v = vals?.[idx];
+      result.set(t, v === null || v === undefined ? "0" : String(v));
+    });
+  } catch {
+    for (const t of list) result.set(t, null);
+  }
+  return result;
+}
+
+export async function bumpCrossInstanceTabRevision_(clientName, sheetRole, tabName) {
+  bumpTabWriteRevision_(clientName, sheetRole, tabName);
+  if (!redisClient?.isOpen || !clientName || !tabName) return null;
+  try {
+    const key = buildCrossInstanceTabRevKey_(clientName, sheetRole, tabName);
+    const next = await redisClient.incr(key);
+    redisClient.expire(key, CROSS_INSTANCE_TAB_REV_TTL_SEC).catch(() => { });
+    return String(next);
+  } catch {
+    return null;
+  }
+}
+
+function stampRecordCrossInstanceRev_(clientName, sheetRole, tabName, rev) {
+  if (rev === null || rev === undefined || !clientName || !tabName) return;
+  const cacheKey = `${String(clientName).trim().toLowerCase()}::${sheetRole}::${tabName}`;
+  const entry = _gridMemoryCache.get(cacheKey);
+  if (entry?.record) {
+    entry.record._crossInstanceRev = String(rev);
+  }
 }
 
 function setGridMemoryCache_(cacheKey, record, ttlMs = GRID_CACHE_TTL_MS) {
@@ -1440,6 +1499,7 @@ export async function getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, rawSheet
   const loadPromise = (async () => {
     let data = null;
     let error = null;
+    const revBeforeLoad = await getCrossInstanceTabRevision_(ctx.clientName, sheetRole, tabName);
 
     if (sheetRole === "client" && ctx.clientComputeMode === "native") {
       try {
@@ -1459,6 +1519,7 @@ export async function getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, rawSheet
             ...relRec,
             _valuesOnlyLoaded: valuesOnly,
             _notesLoaded: effectiveIncludeNotes,
+            _crossInstanceRev: revBeforeLoad,
           };
           const existing = _gridMemoryCache.get(cacheKey);
           if (shouldStoreClientRecordInCache_(existing, { valuesOnly, includeNotes: effectiveIncludeNotes })) {
@@ -1493,6 +1554,7 @@ export async function getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, rawSheet
               row_count: ctxGrid.length,
               col_count: ctxGrid.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
               updated_at: new Date().toISOString(),
+              _crossInstanceRev: revBeforeLoad,
             };
             setGridMemoryCache_(cacheKey, recOut);
             return recOut;
@@ -1511,6 +1573,7 @@ export async function getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, rawSheet
               row_count: compGrid.length,
               col_count: compGrid.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
               updated_at: new Date().toISOString(),
+              _crossInstanceRev: revBeforeLoad,
             };
             setGridMemoryCache_(cacheKey, recOut);
             return recOut;
@@ -1560,6 +1623,7 @@ export async function getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, rawSheet
               row_count: compacted.length,
               col_count: compacted.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
               updated_at: new Date().toISOString(),
+              _crossInstanceRev: revBeforeLoad,
             };
             setGridMemoryCache_(cacheKey, recOut);
             return recOut;
@@ -1587,6 +1651,7 @@ export async function getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, rawSheet
               row_count: compacted.length,
               col_count: compacted.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
               updated_at: new Date().toISOString(),
+              _crossInstanceRev: revBeforeLoad,
             };
             setGridMemoryCache_(cacheKey, recOut);
             return recOut;
@@ -1620,6 +1685,7 @@ export async function getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, rawSheet
             row_count: alGrid.length,
             col_count: 4,
             updated_at: new Date().toISOString(),
+            _crossInstanceRev: revBeforeLoad,
           };
           setGridMemoryCache_(cacheKey, recOut);
           return recOut;
@@ -1637,6 +1703,7 @@ export async function getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, rawSheet
             row_count: exGrid.length,
             col_count: 7,
             updated_at: new Date().toISOString(),
+            _crossInstanceRev: revBeforeLoad,
           };
           setGridMemoryCache_(cacheKey, recOut);
           return recOut;
@@ -1656,6 +1723,7 @@ export async function getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, rawSheet
               row_count: compacted.length,
               col_count: compacted.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
               updated_at: new Date().toISOString(),
+              _crossInstanceRev: revBeforeLoad,
             };
             setGridMemoryCache_(cacheKey, recOut);
             return recOut;
@@ -1679,6 +1747,7 @@ export async function getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, rawSheet
                 row_count: compacted.length,
                 col_count: compacted.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
                 updated_at: new Date().toISOString(),
+                _crossInstanceRev: revBeforeLoad,
               };
               setGridMemoryCache_(cacheKey, recOut);
               return recOut;
@@ -1713,6 +1782,7 @@ export async function getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, rawSheet
               row_count: rRec.row_count || rRec.values_grid.length,
               col_count: rRec.col_count || 0,
               updated_at: rRec.updated_at || new Date().toISOString(),
+              _crossInstanceRev: revBeforeLoad,
             };
             setGridMemoryCache_(cacheKey, recOut);
             return recOut;
@@ -1771,6 +1841,7 @@ export async function getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, rawSheet
         expandClientTabFromStorage_(data, tabName, { valuesOnly });
         data._valuesOnlyLoaded = valuesOnly;
         data._notesLoaded = !valuesOnly || includeNotes;
+        data._crossInstanceRev = revBeforeLoad;
         const existing = _gridMemoryCache.get(cacheKey);
         if (shouldStoreClientRecordInCache_(existing, { valuesOnly, includeNotes })) {
           setGridMemoryCache_(cacheKey, data);
@@ -1790,6 +1861,7 @@ export async function getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, rawSheet
       if (!error && data) {
         data.values_grid = compactGrid2D(data.values_grid || []);
         data.formulas_grid = data.values_grid;
+        data._crossInstanceRev = revBeforeLoad;
         setGridMemoryCache_(cacheKey, data);
         return data;
       }
@@ -1859,39 +1931,76 @@ export async function getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, rawSheet
   }
 }
 
-async function getVirtualTabGridForWrite_(ctx, sheetRole, tabName, rawSheetsApi = null, options = {}) {
+export async function getVirtualTabGridForWrite_(ctx, sheetRole, tabName, rawSheetsApi = null, options = {}) {
   const supabase = getSupabaseAdmin();
-  const cacheKey = `${ctx.clientName.toLowerCase()}::${sheetRole}::${tabName}`;
+  const clientKeyLower = String(ctx.clientName || "").trim().toLowerCase();
+  const cacheKey = `${clientKeyLower}::${sheetRole}::${tabName}`;
   const cached = _gridMemoryCache.get(cacheKey);
-  const skipGridStalenessCheck =
-    (sheetRole === "client" && ctx.clientComputeMode === "native") ||
-    (sheetRole === "master" && (ctx.masterComputeMode === "native" || ctx.syncOrchestratorMode === "native")) ||
-    (sheetRole === "recon" && ctx.syncOrchestratorMode === "native");
-  if (supabase && cached && !skipGridStalenessCheck && !hasPendingOrInFlightClientRecompute_(ctx.clientName)) {
-    try {
-      const q = supabase
-        .from("master_sheet_grids")
-        .select("updated_at")
-        .eq("client_name", ctx.clientName);
-      let metaRow = null;
-      if (sheetRole === "client") {
-        const { data: candidates } = await q
-          .in("sheet_role", ["client", "master"])
-          .in("tab_name", [String(tabName), `Client::${String(tabName)}`]);
-        metaRow =
-          (candidates || []).find((r) => r.sheet_role === "client" && r.tab_name === String(tabName)) ||
-          (candidates || []).find((r) => r.sheet_role === "master" && r.tab_name === `Client::${String(tabName)}`) ||
-          null;
-      } else {
-        const resSingle = await q.eq("sheet_role", sheetRole).eq("tab_name", tabName).maybeSingle();
-        metaRow = resSingle?.data || null;
-      }
-      const dbUpdatedMs = metaRow?.updated_at ? new Date(metaRow.updated_at).getTime() : 0;
-      const cachedUpdatedMs = cached.record?.updated_at ? new Date(cached.record.updated_at).getTime() : 0;
-      if (dbUpdatedMs > 0 && (!cachedUpdatedMs || dbUpdatedMs > cachedUpdatedMs)) {
+  const hasUnpersistedLocalWrite =
+    sheetRole === "client" &&
+    Boolean(_unpersistedSkippedClientTabsByClient.get(clientKeyLower)?.has(tabName));
+
+  if (cached && !hasUnpersistedLocalWrite) {
+    const liveCrossRev = await getCrossInstanceTabRevision_(ctx.clientName, sheetRole, tabName);
+    if (liveCrossRev !== null) {
+      if (
+        cached.record?._crossInstanceRev === undefined ||
+        String(cached.record._crossInstanceRev) !== String(liveCrossRev)
+      ) {
         _gridMemoryCache.delete(cacheKey);
       }
-    } catch (_) { }
+    } else if (sheetRole === "client" && ctx.clientComputeMode === "native") {
+      if (tabName === "Confirmed" || tabName === "Pipeline") {
+        // Relational jobs in pulse_jobs can change without rewriting blueprint JSONB; fail closed without Redis.
+        _gridMemoryCache.delete(cacheKey);
+      } else if (supabase && ctx.clientId) {
+        try {
+          const { data: bpMeta } = await supabase
+            .from("pulse_client_tab_blueprints")
+            .select("updated_at")
+            .eq("client_id", ctx.clientId)
+            .eq("tab_name", String(tabName))
+            .maybeSingle();
+          const dbUpdatedMs = bpMeta?.updated_at ? new Date(bpMeta.updated_at).getTime() : 0;
+          const cachedUpdatedMs = cached.record?.updated_at ? new Date(cached.record.updated_at).getTime() : 0;
+          if (!cachedUpdatedMs || (dbUpdatedMs > 0 && dbUpdatedMs > cachedUpdatedMs)) {
+            _gridMemoryCache.delete(cacheKey);
+          }
+        } catch (_) {
+          _gridMemoryCache.delete(cacheKey);
+        }
+      }
+    } else if (supabase) {
+      const skipGridStalenessCheck =
+        (sheetRole === "master" && (ctx.masterComputeMode === "native" || ctx.syncOrchestratorMode === "native")) ||
+        (sheetRole === "recon" && ctx.syncOrchestratorMode === "native");
+      if (!skipGridStalenessCheck) {
+        try {
+          const q = supabase
+            .from("master_sheet_grids")
+            .select("updated_at")
+            .eq("client_name", ctx.clientName);
+          let metaRow = null;
+          if (sheetRole === "client") {
+            const { data: candidates } = await q
+              .in("sheet_role", ["client", "master"])
+              .in("tab_name", [String(tabName), `Client::${String(tabName)}`]);
+            metaRow =
+              (candidates || []).find((r) => r.sheet_role === "client" && r.tab_name === String(tabName)) ||
+              (candidates || []).find((r) => r.sheet_role === "master" && r.tab_name === `Client::${String(tabName)}`) ||
+              null;
+          } else {
+            const resSingle = await q.eq("sheet_role", sheetRole).eq("tab_name", tabName).maybeSingle();
+            metaRow = resSingle?.data || null;
+          }
+          const dbUpdatedMs = metaRow?.updated_at ? new Date(metaRow.updated_at).getTime() : 0;
+          const cachedUpdatedMs = cached.record?.updated_at ? new Date(cached.record.updated_at).getTime() : 0;
+          if (dbUpdatedMs > 0 && (!cachedUpdatedMs || dbUpdatedMs > cachedUpdatedMs)) {
+            _gridMemoryCache.delete(cacheKey);
+          }
+        } catch (_) { }
+      }
+    }
   }
   const effectiveOpts =
     sheetRole === "client" && options.includeNotes === undefined
@@ -2059,6 +2168,7 @@ export async function saveVirtualTabGrid_(
         _dbNotesJson: existing._dbNotesJson,
         _dbFormulasJson: existing._dbFormulasJson,
         _notesLoaded: existing._notesLoaded !== false,
+        _crossInstanceRev: existing._crossInstanceRev ?? null,
         _persistedImmediate: false,
         _persistedToDbImmediate: false,
       };
@@ -2082,6 +2192,7 @@ export async function saveVirtualTabGrid_(
         updated_at: new Date().toISOString(),
         _hasMigratedFormulasCol: true,
         _notesLoaded: true,
+        _crossInstanceRev: existing._crossInstanceRev ?? null,
         _persistedImmediate: Boolean(options.markPersistedImmediate),
         _persistedToDbImmediate: Boolean(options.markPersistedToDbImmediate || options.markPersistedImmediate),
       };
@@ -2095,6 +2206,11 @@ export async function saveVirtualTabGrid_(
         ...options,
         notesLoaded: options.notesLoaded !== undefined ? options.notesLoaded : (notesGrid !== null ? true : existing._notesLoaded !== false),
       });
+      const nextCrossRev = await bumpCrossInstanceTabRevision_(ctx.clientName, "client", tabName);
+      if (nextCrossRev !== null) {
+        inMemoryRecord._crossInstanceRev = nextCrossRev;
+        stampRecordCrossInstanceRev_(ctx.clientName, "client", tabName, nextCrossRev);
+      }
       return;
     }
 
@@ -2160,7 +2276,14 @@ export async function saveVirtualTabGrid_(
           .eq("client_name", ctx.clientName)
           .eq("sheet_role", dbSheetRole)
           .eq("tab_name", dbTabName);
-        if (!updErr) return;
+        if (!updErr) {
+          const nextCrossRev = await bumpCrossInstanceTabRevision_(ctx.clientName, "client", tabName);
+          if (nextCrossRev !== null) {
+            inMemoryRecord._crossInstanceRev = nextCrossRev;
+            stampRecordCrossInstanceRev_(ctx.clientName, "client", tabName, nextCrossRev);
+          }
+          return;
+        }
       }
     }
 
@@ -2217,7 +2340,14 @@ export async function saveVirtualTabGrid_(
         .eq("client_name", ctx.clientName)
         .eq("sheet_role", dbSheetRole)
         .eq("tab_name", dbTabName);
-      if (!updErr) return;
+      if (!updErr) {
+        const nextCrossRev = await bumpCrossInstanceTabRevision_(ctx.clientName, "client", tabName);
+        if (nextCrossRev !== null) {
+          inMemoryRecord._crossInstanceRev = nextCrossRev;
+          stampRecordCrossInstanceRev_(ctx.clientName, "client", tabName, nextCrossRev);
+        }
+        return;
+      }
     }
 
     const payload = {
@@ -2250,6 +2380,11 @@ export async function saveVirtualTabGrid_(
     if (upsertErr) {
       throw new Error(`Supabase master_sheet_grids client upsert failed (${tabName}): ${upsertErr.message}`);
     }
+    const nextCrossRev = await bumpCrossInstanceTabRevision_(ctx.clientName, "client", tabName);
+    if (nextCrossRev !== null) {
+      inMemoryRecord._crossInstanceRev = nextCrossRev;
+      stampRecordCrossInstanceRev_(ctx.clientName, "client", tabName, nextCrossRev);
+    }
     return;
   }
 
@@ -2279,11 +2414,24 @@ export async function saveVirtualTabGrid_(
       : {}),
   };
 
-  setGridMemoryCache_(cacheKey, { ...payload, formulas_grid: formulasGrid || existing.formulas_grid || compactedValues });
+  const cachedRecordOut = {
+    ...payload,
+    formulas_grid: formulasGrid || existing.formulas_grid || compactedValues,
+    _crossInstanceRev: existing._crossInstanceRev ?? null,
+  };
+  setGridMemoryCache_(cacheKey, cachedRecordOut);
 
   if (options.memoryOnly) {
     return;
   }
+
+  const finishNonClientPersist_ = async () => {
+    const rev = await bumpCrossInstanceTabRevision_(ctx.clientName, sheetRole, tabName);
+    if (rev !== null) {
+      cachedRecordOut._crossInstanceRev = rev;
+      stampRecordCrossInstanceRev_(ctx.clientName, sheetRole, tabName, rev);
+    }
+  };
 
   if (sheetRole === "master" && ctx.masterComputeMode === "native") {
     const {
@@ -2333,6 +2481,7 @@ export async function saveVirtualTabGrid_(
           console.warn(`[masterEngineService] Native comparison refresh warning (${ctx.clientName}/${tabName}):`, e?.message)
         );
       }
+      await finishNonClientPersist_();
       return;
     }
   }
@@ -2367,6 +2516,7 @@ export async function saveVirtualTabGrid_(
           { onConflict: "client_id" }
         );
       if (p6cErr) throw new Error(`pulse_master_sync_configs upsert failed (${tabName}): ${p6cErr.message}`);
+      await finishNonClientPersist_();
       return;
     }
 
@@ -2405,6 +2555,7 @@ export async function saveVirtualTabGrid_(
       gridsOverride: { [tabName]: compactedValues },
       skipConfigUpsert: true,
     });
+    await finishNonClientPersist_();
     return;
   }
 
@@ -2418,16 +2569,19 @@ export async function saveVirtualTabGrid_(
     } = await import("./nativeSyncOrchestratorService.js");
     if (tabName === "AutoLog") {
       await replaceClientAutomationLogFromGrid(ctx, compactedValues);
+      await finishNonClientPersist_();
       return;
     }
     if (tabName === "GasExecLogs") {
       await replaceClientExecutionLogsFromGrid(ctx, compactedValues);
+      await finishNonClientPersist_();
       return;
     }
     if (Object.prototype.hasOwnProperty.call(MASTER_AUX_COL_BY_TAB, tabName)) {
       await saveMasterAuxTabsToConfig(ctx, {
         [tabName]: { values_grid: compactedValues, formulas_grid: formulasGrid },
       });
+      await finishNonClientPersist_();
       return;
     }
     if (MASTER_TRANSIENT_CLIENT_MIRROR_TABS.has(tabName)) {
@@ -2449,6 +2603,7 @@ export async function saveVirtualTabGrid_(
           },
         },
       });
+      await finishNonClientPersist_();
       return;
     }
   }
@@ -2463,6 +2618,7 @@ export async function saveVirtualTabGrid_(
   if (upsertErr) {
     throw new Error(`Supabase master_sheet_grids upsert failed (${tabName}): ${upsertErr.message}`);
   }
+  await finishNonClientPersist_();
 
   // Keep live tenant_key_info synchronized unconditionally; normalized recon/master ingestion uses Phase 4 lossless services
   if (sheetRole === "master" && tabName === "KeyInfo") {
@@ -3892,6 +4048,29 @@ async function syncPhase2RelationalJobsIfEnabled_(ctx, tabNames = [], preloadedG
   }
 }
 
+async function syncPhase2RelationalJobCalcsOnlyIfEnabled_(ctx, tabNames = [], preloadedGrids = null) {
+  if (!ctx || ctx.jobsMode !== "relational") return;
+  const mapped = [];
+  for (const t of Array.isArray(tabNames) ? tabNames : []) {
+    if (t === "Confirmed" || t === "ConfCalcs") mapped.push("Confirmed");
+    else if (t === "Pipeline" || t === "PipeCalcs") mapped.push("Pipeline");
+  }
+  const relevant = [...new Set(mapped)];
+  if (relevant.length === 0) return;
+  try {
+    const { syncRelationalJobCalcsOnlyFromGrids } = await import("./relationalJobsService.js");
+    await syncRelationalJobCalcsOnlyFromGrids(
+      ctx,
+      relevant,
+      preloadedGrids ? { preloadedGrids } : {}
+    );
+    const { invalidateClientRelationalMasterCache } = await import("./relationalMasterService.js");
+    invalidateClientRelationalMasterCache(ctx.clientName);
+  } catch (err) {
+    console.warn(`[masterEngineService] Phase 2 relational calcs-only sync warning (${ctx.clientName}):`, err?.message);
+  }
+}
+
 const PHASE3_INPUT_TAB_SET_ = new Set(["Salaries", "Outgoings", "OutgNotes", "NBtoFind", "Budget", "Cash"]);
 
 async function syncPhase3OperatingInputsIfEnabled_(
@@ -4460,6 +4639,17 @@ async function runSingleImmediateClientTabsPass_(
     }
   }
 
+  const immediateWrittenSet = new Set(immediateWriteTabs);
+  const extraTabsToBump = allImmediateTabs.filter((t) => !immediateWrittenSet.has(t));
+  if (extraTabsToBump.length > 0) {
+    await Promise.all(
+      extraTabsToBump.map(async (t) => {
+        const rev = await bumpCrossInstanceTabRevision_(ctx.clientName, "client", t);
+        stampRecordCrossInstanceRev_(ctx.clientName, "client", t, rev);
+      })
+    );
+  }
+
   await syncPhase5FinancialsIfEnabled_(ctx, immediateEvalTabs, localGrids);
 
   let activeSourceSet = _activeRecomputeSourceTabsByClient.get(clientKey);
@@ -4505,9 +4695,10 @@ export async function commitDirectRelationalProjectionToEngine_(
 
   const clientKeyLower = String(ctx.clientName || "").trim().toLowerCase();
   invalidateMasterEngineCache(ctx.clientName, "client", tabs);
-  for (const t of tabs) {
-    bumpTabWriteRevision_(ctx.clientName, "client", t);
-  }
+  const directRevs = await Promise.all(
+    tabs.map(async (t) => [t, await bumpCrossInstanceTabRevision_(ctx.clientName, "client", t)])
+  );
+  const directRevMap = new Map(directRevs);
   try {
     const { invalidateClientRelationalMasterCache } = await import("./relationalMasterService.js");
     invalidateClientRelationalMasterCache(ctx.clientName);
@@ -4531,6 +4722,7 @@ export async function commitDirectRelationalProjectionToEngine_(
         ...rec,
         _valuesOnlyLoaded: false,
         _notesLoaded: true,
+        _crossInstanceRev: directRevMap.get(t) ?? null,
       });
     }
   } catch (err) {
@@ -4798,10 +4990,26 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
         PHASE5_OUTPUT_TABS,
       } = await import("./relationalCalcService.js");
       const supabase7d = getSupabaseAdmin();
+      const trackedCrossRevTabs7d = [
+        "Confirmed",
+        "Pipeline",
+        "Salaries",
+        "Outgoings",
+        "OutgNotes",
+        "Budget",
+        "NBtoFind",
+        "Cash",
+        "KeyInfo",
+      ];
       const startRevByTab7d = {};
       for (const t of CORE_CLIENT_TABS) {
         startRevByTab7d[t] = getTabWriteRevision_(ctx.clientName, "client", t);
       }
+      const startCrossRevByTab7d = await getCrossInstanceTabRevisionsBatch_(
+        ctx.clientName,
+        "client",
+        trackedCrossRevTabs7d
+      );
 
       const cachedPreloaded = Object.create(null);
       const alreadyEvaluated7d = new Set();
@@ -4810,6 +5018,16 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
       for (const t of loadCheckTabs) {
         const entry = _gridMemoryCache.get(`${clientKey}::client::${t}`);
         if (entry && entry.expiresAt > Date.now() && !entry.record?._valuesOnlyLoaded) {
+          const liveCrossRev = startCrossRevByTab7d.get(t);
+          if (
+            liveCrossRev !== undefined &&
+            liveCrossRev !== null &&
+            entry.record?._crossInstanceRev !== undefined &&
+            String(entry.record._crossInstanceRev) !== String(liveCrossRev)
+          ) {
+            _gridMemoryCache.delete(`${clientKey}::client::${t}`);
+            continue;
+          }
           cachedPreloaded[t] = entry.record;
           if (entry.record._persistedImmediate) {
             entry.record._persistedImmediate = false;
@@ -4828,6 +5046,29 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
         source: "db",
       });
 
+      const endCrossRevByTab7d = await getCrossInstanceTabRevisionsBatch_(
+        ctx.clientName,
+        "client",
+        trackedCrossRevTabs7d
+      );
+      const crossInstanceConcurrentTabs7d = new Set();
+      for (const t of trackedCrossRevTabs7d) {
+        const startCross = startCrossRevByTab7d.get(t);
+        const endCross = endCrossRevByTab7d.get(t);
+        if (
+          startCross !== null &&
+          startCross !== undefined &&
+          endCross !== null &&
+          endCross !== undefined &&
+          String(endCross) !== String(startCross) &&
+          getTabWriteRevision_(ctx.clientName, "client", t) === startRevByTab7d[t]
+        ) {
+          crossInstanceConcurrentTabs7d.add(t);
+          if (t === "Confirmed") crossInstanceConcurrentTabs7d.add("ConfCalcs");
+          if (t === "Pipeline") crossInstanceConcurrentTabs7d.add("PipeCalcs");
+        }
+      }
+
       const phase5Set = new Set(PHASE5_OUTPUT_TABS);
       const concurrentTabs7d = [];
       const dirtyTabs7d = [];
@@ -4838,6 +5079,9 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
           concurrentTabs7d.push(t);
           continue;
         }
+        if (crossInstanceConcurrentTabs7d.has(t)) {
+          continue;
+        }
         if (incRes.evaluatedTabs.includes(t) || incRes.changedPhase5Tabs.includes(t) || (changedSet.has(t) && !wasPersistedToDbImmediate7d.has(t))) {
           dirtyTabs7d.push(t);
         }
@@ -4845,6 +5089,8 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
       if (concurrentTabs7d.length > 0) {
         queuePendingClientTabs_(ctx, concurrentTabs7d);
       }
+      const localConcurrentSet7d = new Set(concurrentTabs7d);
+      const anyConcurrent7d = (t) => localConcurrentSet7d.has(t) || crossInstanceConcurrentTabs7d.has(t);
 
       // Refresh in-memory cache with fresh Phase 5 / Financial Core grids
       for (const t of dirtyTabs7d) {
@@ -4865,24 +5111,38 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
           updated_at: new Date().toISOString(),
           _valuesOnlyLoaded: false,
           _notesLoaded: true,
+          _crossInstanceRev: endCrossRevByTab7d.get(t) ?? prevRec._crossInstanceRev ?? null,
         });
       }
 
       const phaseSyncTabs7d = [...new Set([...allUpdatedTabs, ...dirtyTabs7d])];
       const valueChanged7dSet = new Set(incRes.valueChangedTabs || []);
-      await syncPhase2RelationalJobsIfEnabled_(
-        ctx,
-        phaseSyncTabs7d.filter((t) => !wasPersistedToDbImmediate7d.has(t)),
-        incRes.grids
-      );
+      const fullPhase2Tabs7d = [];
+      const calcsOnlyPhase2Tabs7d = [];
+      for (const [baseTab, calcsTab] of [["Confirmed", "ConfCalcs"], ["Pipeline", "PipeCalcs"]]) {
+        if (anyConcurrent7d(baseTab) || anyConcurrent7d(calcsTab)) continue;
+        const baseInSync = phaseSyncTabs7d.includes(baseTab);
+        const calcsInSync = phaseSyncTabs7d.includes(calcsTab);
+        if (baseInSync && !wasPersistedToDbImmediate7d.has(baseTab)) {
+          fullPhase2Tabs7d.push(baseTab);
+        } else if (calcsInSync) {
+          calcsOnlyPhase2Tabs7d.push(baseTab);
+        }
+      }
+      if (fullPhase2Tabs7d.length > 0) {
+        await syncPhase2RelationalJobsIfEnabled_(ctx, fullPhase2Tabs7d, incRes.grids);
+      }
+      if (calcsOnlyPhase2Tabs7d.length > 0) {
+        await syncPhase2RelationalJobCalcsOnlyIfEnabled_(ctx, calcsOnlyPhase2Tabs7d, incRes.grids);
+      }
       await syncPhase3OperatingInputsIfEnabled_(
         ctx,
-        phaseSyncTabs7d.filter((t) => !wasPersistedToDbImmediate7d.has(t) || valueChanged7dSet.has(t)),
+        phaseSyncTabs7d.filter((t) => !anyConcurrent7d(t) && (!wasPersistedToDbImmediate7d.has(t) || valueChanged7dSet.has(t))),
         incRes.grids,
         { allowClearAllNotes: Boolean(ctx._suppressBridgeOutbound) }
       );
 
-      if (incRes.changedPhase5Tabs.length > 0) {
+      if (incRes.changedPhase5Tabs.length > 0 && crossInstanceConcurrentTabs7d.size === 0) {
         const preloadedPhase5 = {};
         for (const p5 of PHASE5_OUTPUT_TABS) {
           const g5 = incRes.grids[p5];
@@ -4899,10 +5159,12 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
       }
 
       // Metadata-only updated_at touch on master comparison input tabs (0 JSONB bytes written)
-      const touchInputTabs = phaseSyncTabs7d.filter((t) =>
-        t === "Confirmed" || t === "Pipeline" || t === "Outgoings" || t === "OutgNotes"
+      const touchInputTabs = phaseSyncTabs7d.filter(
+        (t) =>
+          !anyConcurrent7d(t) &&
+          (t === "Confirmed" || t === "Pipeline" || t === "Outgoings" || t === "OutgNotes")
       );
-      if (supabase7d && ctx.clientId && touchInputTabs.length > 0) {
+      if (supabase7d && ctx.clientId && touchInputTabs.length > 0 && crossInstanceConcurrentTabs7d.size === 0) {
         try {
           await supabase7d
             .from("pulse_client_tab_blueprints")
@@ -5155,6 +5417,7 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
           ...missingUnaffectedWithNotesTabs,
           ...missingUnaffectedTabs,
         ];
+        const missingCrossRevs = await getCrossInstanceTabRevisionsBatch_(ctx.clientName, "client", allMissingTabs);
         const loadedMap = await loadNativeClientTabRecordsBatch(ctx, allMissingTabs, {
           source: "db",
           valuesOnly: false,
@@ -5167,6 +5430,7 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
           const reqNotes = missingUnaffectedWithNotesTabs.includes(t);
           rec._valuesOnlyLoaded = !isAff;
           rec._notesLoaded = isAff || reqNotes;
+          rec._crossInstanceRev = missingCrossRevs.get(t) ?? null;
           recordsByTab[t] = rec;
           const existing = _gridMemoryCache.get(`${clientKey}::client::${t}`);
           if (shouldStoreClientRecordInCache_(existing, { valuesOnly: !isAff, includeNotes: rec._notesLoaded })) {
@@ -5385,10 +5649,31 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
   );
 
   const phaseSyncTabs = [...new Set([...allUpdatedTabs, ...dirtyTabs])];
-  await syncPhase2RelationalJobsIfEnabled_(ctx, phaseSyncTabs, grids);
-  await syncPhase3OperatingInputsIfEnabled_(ctx, phaseSyncTabs, grids, {
-    allowClearAllNotes: Boolean(ctx._suppressBridgeOutbound),
-  });
+  const localConcurrentSet = new Set(concurrentUpdatedTabs);
+  const fullPhase2Tabs = [];
+  const calcsOnlyPhase2Tabs = [];
+  for (const [baseTab, calcsTab] of [["Confirmed", "ConfCalcs"], ["Pipeline", "PipeCalcs"]]) {
+    if (localConcurrentSet.has(baseTab) || localConcurrentSet.has(calcsTab)) continue;
+    const baseInSync = phaseSyncTabs.includes(baseTab);
+    const calcsInSync = phaseSyncTabs.includes(calcsTab);
+    if (baseInSync && !wasPersistedToDbImmediate.has(baseTab)) {
+      fullPhase2Tabs.push(baseTab);
+    } else if (calcsInSync) {
+      calcsOnlyPhase2Tabs.push(baseTab);
+    }
+  }
+  if (fullPhase2Tabs.length > 0) {
+    await syncPhase2RelationalJobsIfEnabled_(ctx, fullPhase2Tabs, grids);
+  }
+  if (calcsOnlyPhase2Tabs.length > 0) {
+    await syncPhase2RelationalJobCalcsOnlyIfEnabled_(ctx, calcsOnlyPhase2Tabs, grids);
+  }
+  await syncPhase3OperatingInputsIfEnabled_(
+    ctx,
+    phaseSyncTabs.filter((t) => !localConcurrentSet.has(t)),
+    grids,
+    { allowClearAllNotes: Boolean(ctx._suppressBridgeOutbound) }
+  );
   await syncPhase5FinancialsIfEnabled_(ctx, phaseSyncTabs, grids);
   if (ctx.clientComputeMode === "shadow") {
     import("./nativeClientCalcService.js")

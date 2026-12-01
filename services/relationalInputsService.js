@@ -36,6 +36,14 @@ import {
   buildEmployeeNoteKey,
   buildOutgoingRowNoteKey,
 } from "../utils/pulseNotesKeys.js";
+import {
+  buildClientHeaderYmLookups,
+  convertColMapToYmMap,
+  convertYmMapToColMap,
+  convertSalariesColMapToSemanticMap,
+  convertSalariesSemanticMapToColMap,
+  splitEntityFormulasAndNotes,
+} from "./phase8BridgeLayoutService.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/relationalInputsService.js must never run in browser code.");
@@ -1992,6 +2000,25 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
   let salRollups = null;
   let outRollups = null;
   let budRollups = null;
+  const cachedNbRowResp =
+    tabSet.has("Salaries") || tabSet.has("Outgoings") || tabSet.has("Budget") || tabSet.has("NBtoFind")
+      ? await supabase.from("pulse_nb_to_find").select("*").eq("client_id", ctx.clientId).maybeSingle()
+      : { data: null };
+  const existingNbSnapshot = cachedNbRowResp?.data || null;
+  const fallbackRollupsSnapshot = {
+    ...(existingNbSnapshot?.reconciled_rollups && typeof existingNbSnapshot.reconciled_rollups === "object"
+      ? existingNbSnapshot.reconciled_rollups
+      : {}),
+    ...(existingNbSnapshot?.salaries_rollups && Object.keys(existingNbSnapshot.salaries_rollups).length > 0
+      ? { _salariesRollups: existingNbSnapshot.salaries_rollups }
+      : {}),
+    ...(existingNbSnapshot?.outgoings_rollups && Object.keys(existingNbSnapshot.outgoings_rollups).length > 0
+      ? { _outgoingsRollups: existingNbSnapshot.outgoings_rollups }
+      : {}),
+    ...(existingNbSnapshot?.budget_rollups && Object.keys(existingNbSnapshot.budget_rollups).length > 0
+      ? { _budgetRollups: existingNbSnapshot.budget_rollups }
+      : {}),
+  };
 
   if (tabSet.has("Salaries")) {
     const g = loadedGrids.Salaries || {};
@@ -2003,6 +2030,27 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       formulasGrid: g.formulas_grid,
       notesGrid: g.notes_grid,
     });
+    salRollups = extractSalariesRollups_(
+      g.values_grid,
+      g.notes_grid,
+      new Set(desired.map((e) => Number(e.sheet_row_num) - 1))
+    );
+    const salLookups = buildClientHeaderYmLookups({
+      rollups: { ...fallbackRollupsSnapshot, _salariesRollups: salRollups },
+    });
+    for (const emp of desired) {
+      emp.monthly_ym_overrides = convertSalariesColMapToSemanticMap(emp.monthly_overrides, salLookups.Salaries);
+      emp.monthly_ym_forecasts = convertSalariesColMapToSemanticMap(emp.monthly_forecasts, salLookups.Salaries);
+      emp.monthly_ym_effective = convertSalariesColMapToSemanticMap(emp.monthly_effective, salLookups.Salaries);
+      const split = splitEntityFormulasAndNotes({
+        entityType: "employee",
+        record: emp,
+        tabName: "Salaries",
+        colToYm: salLookups.Salaries.colToKey,
+      });
+      emp.field_formulas = split.fieldFormulas;
+      emp.field_notes = split.fieldNotes;
+    }
     const r = await reconcileRowBasedTable_(
       supabase,
       "pulse_employees",
@@ -2010,16 +2058,23 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       existing,
       (x) => (x.employee_name ? normalizeTextKey_(x.employee_name) : `row:${x.sheet_row_num}`),
       ["sort_order", "sheet_row_num", "fte_salary", "fte", "delivery_pct"],
-      ["monthly_overrides", "monthly_forecasts", "monthly_effective", "raw_scalars", "custom_formulas", "cell_notes"],
+      [
+        "monthly_overrides",
+        "monthly_forecasts",
+        "monthly_effective",
+        "monthly_ym_overrides",
+        "monthly_ym_forecasts",
+        "monthly_ym_effective",
+        "raw_scalars",
+        "custom_formulas",
+        "cell_notes",
+        "field_formulas",
+        "field_notes",
+      ],
       forceFullUpsert
     );
     employeesCount = desired.length;
     deltaStats.employeesMutated = r.mutatedCount;
-    salRollups = extractSalariesRollups_(
-      g.values_grid,
-      g.notes_grid,
-      new Set(desired.map((e) => Number(e.sheet_row_num) - 1))
-    );
   }
 
   let outgoingItemByRow = new Map();
@@ -2066,6 +2121,26 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
           }
         }
       }
+      outRollups = extractOutgoingsRollups_(
+        g.values_grid,
+        g.notes_grid,
+        new Set(desiredOuts.map((o) => Number(o.sheet_row_num))),
+        g.formulas_grid
+      );
+      const outLookups = buildClientHeaderYmLookups({
+        rollups: { ...fallbackRollupsSnapshot, _outgoingsRollups: outRollups },
+      });
+      for (const item of desiredOuts) {
+        item.monthly_ym_amounts = convertColMapToYmMap(item.monthly_amounts, outLookups.Outgoings.colToYm);
+        const split = splitEntityFormulasAndNotes({
+          entityType: "outgoing_item",
+          record: item,
+          tabName: "Outgoings",
+          colToYm: outLookups.Outgoings.colToYm,
+        });
+        item.field_formulas = split.fieldFormulas;
+        item.field_notes = split.fieldNotes;
+      }
       const r = await reconcileRowBasedTable_(
         supabase,
         "pulse_outgoing_items",
@@ -2073,7 +2148,16 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         existingOuts,
         (x) => (x.name ? `${x.section}::${normalizeTextKey_(x.name)}` : `${x.section}::row:${x.sheet_row_num}`),
         ["sort_order", "sheet_row_num", "delivery_pct"],
-        ["monthly_amounts", "fy_totals", "raw_scalars", "custom_formulas", "cell_notes"],
+        [
+          "monthly_amounts",
+          "monthly_ym_amounts",
+          "fy_totals",
+          "raw_scalars",
+          "custom_formulas",
+          "cell_notes",
+          "field_formulas",
+          "field_notes",
+        ],
         forceFullUpsert
       );
       outgoingItemsCount = desiredOuts.length;
@@ -2081,12 +2165,6 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       for (const item of r.resolvedRows) {
         if (item.sheet_row_num) outgoingItemByRow.set(Number(item.sheet_row_num), item);
       }
-      outRollups = extractOutgoingsRollups_(
-        g.values_grid,
-        g.notes_grid,
-        new Set(desiredOuts.map((o) => Number(o.sheet_row_num))),
-        g.formulas_grid
-      );
     } else {
       for (const item of existingOuts) {
         if (item.sheet_row_num) outgoingItemByRow.set(Number(item.sheet_row_num), item);
@@ -2172,6 +2250,26 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       formulasGrid: g.formulas_grid,
       notesGrid: g.notes_grid,
     });
+    budRollups = extractBudgetRollups_(
+      g.values_grid,
+      g.notes_grid,
+      new Set(desiredBudget.map((b) => Number(b.sheet_row_num))),
+      g.formulas_grid
+    );
+    const budLookups = buildClientHeaderYmLookups({
+      rollups: { ...fallbackRollupsSnapshot, _budgetRollups: budRollups },
+    });
+    for (const bItem of desiredBudget) {
+      bItem.monthly_ym_values = convertColMapToYmMap(bItem.monthly_values, budLookups.Budget.colToYm);
+      const split = splitEntityFormulasAndNotes({
+        entityType: "budget_item",
+        record: bItem,
+        tabName: "Budget",
+        colToYm: budLookups.Budget.colToYm,
+      });
+      bItem.field_formulas = split.fieldFormulas;
+      bItem.field_notes = split.fieldNotes;
+    }
     const r = await reconcileRowBasedTable_(
       supabase,
       "pulse_budget_items",
@@ -2179,27 +2277,34 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       existingBudget,
       (x) => (x.name ? `${x.section}::${x.sheet_row_num}::${normalizeTextKey_(x.name)}` : `${x.section}::row:${x.sheet_row_num}`),
       ["sort_order", "sheet_row_num", "equiv_salary", "delivery_pct", "making_up_cos_pct"],
-      ["monthly_values", "fy_totals", "raw_scalars", "custom_formulas", "cell_notes"],
+      [
+        "monthly_values",
+        "monthly_ym_values",
+        "fy_totals",
+        "raw_scalars",
+        "custom_formulas",
+        "cell_notes",
+        "field_formulas",
+        "field_notes",
+      ],
       forceFullUpsert
     );
     budgetItemsCount = desiredBudget.length;
     deltaStats.budgetItemsMutated = r.mutatedCount;
-    budRollups = extractBudgetRollups_(
-      g.values_grid,
-      g.notes_grid,
-      new Set(desiredBudget.map((b) => Number(b.sheet_row_num))),
-      g.formulas_grid
-    );
   }
 
   if (tabSet.has("NBtoFind") || salRollups || outRollups || budRollups) {
-    const { data: existingNb, error: nbErr } = await supabase
-      .from("pulse_nb_to_find")
-      .select("*")
-      .eq("client_id", ctx.clientId)
-      .maybeSingle();
-    if (nbErr) {
-      throw new Error(`pulse_nb_to_find load failed (${ctx.clientName}): ${nbErr.message}`);
+    let existingNb = existingNbSnapshot;
+    if (!existingNb) {
+      const { data: nbFresh, error: nbErr } = await supabase
+        .from("pulse_nb_to_find")
+        .select("*")
+        .eq("client_id", ctx.clientId)
+        .maybeSingle();
+      if (nbErr) {
+        throw new Error(`pulse_nb_to_find load failed (${ctx.clientName}): ${nbErr.message}`);
+      }
+      existingNb = nbFresh || null;
     }
 
     let baseNbRecord = existingNb;
@@ -2234,12 +2339,32 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       ...(outRollups ? { _outgoingsRollups: outRollups } : {}),
       ...(budRollups ? { _budgetRollups: budRollups } : {}),
     };
+    const nbLookups = buildClientHeaderYmLookups({
+      rollups: { ...fallbackRollupsSnapshot, ...nextRollups },
+    });
+    const mergedBaseNb = tabSet.has("NBtoFind") || !existingNb ? baseNbRecord : existingNb;
+    const nbSplit = splitEntityFormulasAndNotes({
+      entityType: "nb_to_find",
+      record: mergedBaseNb,
+      tabName: "NBtoFind",
+      colToYm: nbLookups.NBtoFind.colToYm,
+    });
     const nbPayload = {
       ...(existingNb?.id ? { id: existingNb.id } : {}),
-      ...(tabSet.has("NBtoFind") || !existingNb ? baseNbRecord : existingNb),
+      ...mergedBaseNb,
       client_id: ctx.clientId,
       client_name: ctx.clientName,
       reconciled_rollups: nextRollups,
+      ym_manual_revenue_targets: convertColMapToYmMap(mergedBaseNb.manual_revenue_targets, nbLookups.NBtoFind.colToYm),
+      ym_manual_direct_costs: convertColMapToYmMap(mergedBaseNb.manual_direct_costs, nbLookups.NBtoFind.colToYm),
+      ym_total_income_targets: convertColMapToYmMap(mergedBaseNb.total_income_targets, nbLookups.NBtoFind.colToYm),
+      ym_budget_targets: convertColMapToYmMap(mergedBaseNb.budget_targets, nbLookups.NBtoFind.colToYm),
+      ym_use_nb_flags: convertColMapToYmMap(mergedBaseNb.use_nb_flags, nbLookups.NBtoFind.colToYm),
+      salaries_rollups: nextRollups._salariesRollups || {},
+      outgoings_rollups: nextRollups._outgoingsRollups || {},
+      budget_rollups: nextRollups._budgetRollups || {},
+      field_formulas: nbSplit.fieldFormulas,
+      field_notes: nbSplit.fieldNotes,
     };
     delete nbPayload.created_at;
     delete nbPayload.updated_at;
@@ -2258,10 +2383,20 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
           "budget_targets",
           "dc_calc_row",
           "use_nb_flags",
+          "ym_manual_revenue_targets",
+          "ym_manual_direct_costs",
+          "ym_total_income_targets",
+          "ym_budget_targets",
+          "ym_use_nb_flags",
+          "salaries_rollups",
+          "outgoings_rollups",
+          "budget_rollups",
           "reconciled_rollups",
           "raw_cells",
           "custom_formulas",
           "cell_notes",
+          "field_formulas",
+          "field_notes",
         ]
       );
     if (changed) {
@@ -3055,9 +3190,19 @@ export async function preloadClientRelationalInputsBundle(
     ]);
 
   const nbRecord = nbResp?.data || null;
-  const rollups = nbRecord?.reconciled_rollups && typeof nbRecord.reconciled_rollups === "object"
+  const baseRollups = nbRecord?.reconciled_rollups && typeof nbRecord.reconciled_rollups === "object"
     ? nbRecord.reconciled_rollups
     : {};
+  const rollups = { ...baseRollups };
+  if (nbRecord?.salaries_rollups && typeof nbRecord.salaries_rollups === "object" && Object.keys(nbRecord.salaries_rollups).length > 0) {
+    rollups._salariesRollups = nbRecord.salaries_rollups;
+  }
+  if (nbRecord?.outgoings_rollups && typeof nbRecord.outgoings_rollups === "object" && Object.keys(nbRecord.outgoings_rollups).length > 0) {
+    rollups._outgoingsRollups = nbRecord.outgoings_rollups;
+  }
+  if (nbRecord?.budget_rollups && typeof nbRecord.budget_rollups === "object" && Object.keys(nbRecord.budget_rollups).length > 0) {
+    rollups._budgetRollups = nbRecord.budget_rollups;
+  }
 
   return {
     ctx,
@@ -3106,6 +3251,7 @@ function applySparseRollupsToGrid_(valuesGrid, sparseRows = {}) {
 export function reconstructRelationalTabFromBundle(bundle, tabName) {
   if (!bundle) return { valuesGrid: [], notesGrid: {} };
   const rollups = bundle.rollups && typeof bundle.rollups === "object" ? bundle.rollups : {};
+  const ymLookups = buildClientHeaderYmLookups({ rollups, inputsBundle: bundle });
 
   if (tabName === "Salaries") {
     const salR = rollups._salariesRollups && typeof rollups._salariesRollups === "object" ? rollups._salariesRollups : {};
@@ -3125,9 +3271,30 @@ export function reconstructRelationalTabFromBundle(bundle, tabName) {
       const r0 = Number(emp.sheet_row_num) - 1;
       if (!Number.isInteger(r0) || r0 < 3 || r0 > 52) continue;
       const rawScalars = emp.raw_scalars && typeof emp.raw_scalars === "object" ? emp.raw_scalars : {};
-      const monthlyOverrides = emp.monthly_overrides && typeof emp.monthly_overrides === "object" ? emp.monthly_overrides : {};
-      const monthlyForecasts = emp.monthly_forecasts && typeof emp.monthly_forecasts === "object" ? emp.monthly_forecasts : {};
-      const monthlyEffective = emp.monthly_effective && typeof emp.monthly_effective === "object" ? emp.monthly_effective : {};
+      const semOverrides =
+        emp.monthly_ym_overrides && typeof emp.monthly_ym_overrides === "object" && Object.keys(emp.monthly_ym_overrides).length > 0
+          ? convertSalariesSemanticMapToColMap(emp.monthly_ym_overrides, ymLookups.Salaries)
+          : null;
+      const monthlyOverrides = {
+        ...(emp.monthly_overrides && typeof emp.monthly_overrides === "object" ? emp.monthly_overrides : {}),
+        ...(semOverrides || {}),
+      };
+      const semForecasts =
+        emp.monthly_ym_forecasts && typeof emp.monthly_ym_forecasts === "object" && Object.keys(emp.monthly_ym_forecasts).length > 0
+          ? convertSalariesSemanticMapToColMap(emp.monthly_ym_forecasts, ymLookups.Salaries)
+          : null;
+      const monthlyForecasts = {
+        ...(emp.monthly_forecasts && typeof emp.monthly_forecasts === "object" ? emp.monthly_forecasts : {}),
+        ...(semForecasts || {}),
+      };
+      const semEffective =
+        emp.monthly_ym_effective && typeof emp.monthly_ym_effective === "object" && Object.keys(emp.monthly_ym_effective).length > 0
+          ? convertSalariesSemanticMapToColMap(emp.monthly_ym_effective, ymLookups.Salaries)
+          : null;
+      const monthlyEffective = {
+        ...(emp.monthly_effective && typeof emp.monthly_effective === "object" ? emp.monthly_effective : {}),
+        ...(semEffective || {}),
+      };
       const customFormulas = emp.custom_formulas && typeof emp.custom_formulas === "object" ? emp.custom_formulas : {};
       const cellNotes = emp.cell_notes && typeof emp.cell_notes === "object" ? emp.cell_notes : {};
 
@@ -3201,7 +3368,14 @@ export function reconstructRelationalTabFromBundle(bundle, tabName) {
       if (!resolveOutgoingsSection_(rowNum)) continue;
 
       const rawScalars = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
-      const monthlyAmounts = it.monthly_amounts && typeof it.monthly_amounts === "object" ? it.monthly_amounts : {};
+      const semMonthly =
+        it.monthly_ym_amounts && typeof it.monthly_ym_amounts === "object" && Object.keys(it.monthly_ym_amounts).length > 0
+          ? convertYmMapToColMap(it.monthly_ym_amounts, ymLookups.Outgoings.ymToCol)
+          : null;
+      const monthlyAmounts = {
+        ...(it.monthly_amounts && typeof it.monthly_amounts === "object" ? it.monthly_amounts : {}),
+        ...(semMonthly || {}),
+      };
       const fyTotals = it.fy_totals && typeof it.fy_totals === "object" ? it.fy_totals : {};
       const customFormulas = it.custom_formulas && typeof it.custom_formulas === "object" ? it.custom_formulas : {};
       const cellNotes = it.cell_notes && typeof it.cell_notes === "object" ? it.cell_notes : {};
@@ -3249,15 +3423,24 @@ export function reconstructRelationalTabFromBundle(bundle, tabName) {
     if (outHdr) applySparseRollupsToGrid_(valuesGrid, { 0: outHdr });
     const byCell = new Map();
     for (const e of bundle.contractorEntries || []) {
-      const k = `${e.sheet_row_num}:${e.sheet_col_idx}`;
+      const resolvedRow =
+        e.sheet_row_num !== null && e.sheet_row_num !== undefined
+          ? Number(e.sheet_row_num)
+          : Number(bundle.relLookup?.outgoingsByUuid?.get(e.outgoing_item_id)?.sheet_row_num || 0);
+      const resolvedCol =
+        e.sheet_col_idx !== null && e.sheet_col_idx !== undefined
+          ? Number(e.sheet_col_idx)
+          : ymLookups.Outgoings.ymToCol.get(String(e.period_ym || "").trim());
+      if (!Number.isInteger(resolvedRow) || !Number.isInteger(resolvedCol)) continue;
+      const k = `${resolvedRow}:${resolvedCol}`;
       if (!byCell.has(k)) byCell.set(k, []);
-      byCell.get(k).push(e);
+      byCell.get(k).push({ ...e, _resolvedRow: resolvedRow, _resolvedCol: resolvedCol });
     }
     for (const list of byCell.values()) {
       list.sort((a, b) => (Number(a.block_order) || 0) - (Number(b.block_order) || 0));
       const first = list[0];
-      const r0 = Number(first.sheet_row_num) - 1;
-      const c0 = Number(first.sheet_col_idx);
+      const r0 = Number(first._resolvedRow) - 1;
+      const c0 = Number(first._resolvedCol);
       if (r0 < 12 || r0 > 110 || !MONTHLY_48_COL_SET.has(c0)) continue;
       const formulaMeta = String(first.custom_formula || "");
       let combined = list.map((b) => String(b.raw_block ?? "")).join("");
@@ -3300,6 +3483,23 @@ export function reconstructRelationalTabFromBundle(bundle, tabName) {
           setGridCellDirect_(valuesGrid, r0, c0, val);
         }
       }
+      const ymOverlayRows = [
+        [2, rec.ym_manual_revenue_targets],
+        [4, rec.ym_manual_direct_costs],
+        [9, rec.ym_total_income_targets],
+        [11, rec.ym_budget_targets],
+        [24, rec.ym_use_nb_flags],
+      ];
+      for (const [r0, ymMap] of ymOverlayRows) {
+        if (!ymMap || typeof ymMap !== "object" || Object.keys(ymMap).length === 0) continue;
+        const colMap = convertYmMapToColMap(ymMap, ymLookups.NBtoFind.ymToCol);
+        for (const [cKey, val] of Object.entries(colMap)) {
+          const c0 = parseInt(cKey, 10);
+          if (Number.isInteger(c0) && isNonEmptyCell_(val)) {
+            setGridCellDirect_(valuesGrid, r0, c0, val);
+          }
+        }
+      }
       const cellNotes = rec.cell_notes && typeof rec.cell_notes === "object" ? rec.cell_notes : {};
       for (const [k, nStr] of Object.entries(cellNotes)) {
         if (!PROTOTYPE_KEYS.has(k) && nStr) notesGrid[k] = nStr;
@@ -3333,7 +3533,14 @@ export function reconstructRelationalTabFromBundle(bundle, tabName) {
       if (!BUDGET_SECTION_BY_ROW.has(rowNum)) continue;
 
       const rawScalars = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
-      const monthlyValues = it.monthly_values && typeof it.monthly_values === "object" ? it.monthly_values : {};
+      const semMonthly =
+        it.monthly_ym_values && typeof it.monthly_ym_values === "object" && Object.keys(it.monthly_ym_values).length > 0
+          ? convertYmMapToColMap(it.monthly_ym_values, ymLookups.Budget.ymToCol)
+          : null;
+      const monthlyValues = {
+        ...(it.monthly_values && typeof it.monthly_values === "object" ? it.monthly_values : {}),
+        ...(semMonthly || {}),
+      };
       const fyTotals = it.fy_totals && typeof it.fy_totals === "object" ? it.fy_totals : {};
       const customFormulas = it.custom_formulas && typeof it.custom_formulas === "object" ? it.custom_formulas : {};
       const cellNotes = it.cell_notes && typeof it.cell_notes === "object" ? it.cell_notes : {};

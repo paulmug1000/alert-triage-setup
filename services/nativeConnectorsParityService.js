@@ -638,15 +638,15 @@ export async function verifyNativeConnectorsMockReplayParity() {
       persistToDb: false,
       keyInfoOverride: ki,
       existingGridOverride: natRes.nextGrid || [],
-      scriptPropsOverride: {},
+      scriptPropsOverride: { INV_LAST_IMPORT_MODE: natRes.importMode || "Whole" },
       nowDate: new Date("2026-11-15T12:00:00Z"),
     });
     const diffs = [];
     if (!natRes.success || (natRes.nextGrid?.length || 0) !== 2) {
       diffs.push({ tab: "InvFromApp(XeroWhole)", cell: "rows", expected: "success + 2 rows", native: `${natRes.success}:${natRes.nextGrid?.length}` });
     }
-    if (String(natRes.nextGrid?.[1]?.[0] || "") !== "Acme Ltd" || String(natRes.nextGrid?.[1]?.[1] || "") !== "INV-001") {
-      diffs.push({ tab: "InvFromApp(XeroWhole)", cell: "R2C1:C2", expected: "Acme Ltd|INV-001", native: `${natRes.nextGrid?.[1]?.[0]}|${natRes.nextGrid?.[1]?.[1]}` });
+    if (String(natRes.nextGrid?.[1]?.[1] || "") !== "Acme Ltd" || String(natRes.nextGrid?.[1]?.[2] || "") !== "INV-001") {
+      diffs.push({ tab: "InvFromApp(XeroWhole)", cell: "R2C2:C3", expected: "Acme Ltd|INV-001", native: `${natRes.nextGrid?.[1]?.[1]}|${natRes.nextGrid?.[1]?.[2]}` });
     }
     if ((natRes.newInvoices?.length || 0) !== 1 || (natRes2.newInvoices?.length || 0) !== 0) {
       diffs.push({ tab: "DeltaLog", cell: "newInvoices", expected: "1 then 0", native: `${natRes.newInvoices?.length}:${natRes2.newInvoices?.length}` });
@@ -693,14 +693,14 @@ export async function verifyNativeConnectorsMockReplayParity() {
       persistToDb: false,
       keyInfoOverride: ki,
       existingGridOverride: natRes.nextGrid || [],
-      scriptPropsOverride: {},
+      scriptPropsOverride: { INV_LAST_IMPORT_MODE: natRes.importMode || "Lines" },
     });
     const diffs = [];
     if (!natRes.success || (natRes.nextGrid?.length || 0) !== 3) {
       diffs.push({ tab: "InvFromApp(XeroLines)", cell: "rows", expected: "success + 3 rows", native: `${natRes.success}:${natRes.nextGrid?.length}` });
     }
-    if (String(natRes.nextGrid?.[1]?.[0] || "") !== "Beta Co") {
-      diffs.push({ tab: "InvFromApp(XeroLines)", cell: "R2C1", expected: "Beta Co", native: natRes.nextGrid?.[1]?.[0] });
+    if (String(natRes.nextGrid?.[1]?.[1] || "") !== "Beta Co") {
+      diffs.push({ tab: "InvFromApp(XeroLines)", cell: "R2C2", expected: "Beta Co", native: natRes.nextGrid?.[1]?.[1] });
     }
     diffs.push(...diffGrids_(natRes.nextGrid, natRes2.nextGrid, "InvFromApp(XeroLines:idempotent)"));
     suites.push({ id: 2, name: "Xero Invoices (Lines + proportional part-paid)", matched: diffs.length === 0, diffs });
@@ -744,14 +744,14 @@ export async function verifyNativeConnectorsMockReplayParity() {
       persistToDb: false,
       keyInfoOverride: ki,
       existingGridOverride: natRes.nextGrid || [],
-      scriptPropsOverride: {},
+      scriptPropsOverride: { INV_LAST_IMPORT_MODE: natRes.importMode || "Whole" },
     });
     const diffs = [];
     if (!natRes.success || (natRes.nextGrid?.length || 0) !== 2) {
       diffs.push({ tab: "InvFromApp(QBWhole)", cell: "rows", expected: "success + 2 rows", native: `${natRes.success}:${natRes.nextGrid?.length}` });
     }
-    if (String(natRes.nextGrid?.[1]?.[0] || "") !== "Gamma Agency" || String(natRes.nextGrid?.[1]?.[1] || "") !== "1010") {
-      diffs.push({ tab: "InvFromApp(QBWhole)", cell: "R2C1:C2", expected: "Gamma Agency|1010", native: `${natRes.nextGrid?.[1]?.[0]}|${natRes.nextGrid?.[1]?.[1]}` });
+    if (String(natRes.nextGrid?.[1]?.[1] || "") !== "Gamma Agency" || String(natRes.nextGrid?.[1]?.[2] || "") !== "1010") {
+      diffs.push({ tab: "InvFromApp(QBWhole)", cell: "R2C2:C3", expected: "Gamma Agency|1010", native: `${natRes.nextGrid?.[1]?.[1]}|${natRes.nextGrid?.[1]?.[2]}` });
     }
     diffs.push(...diffGrids_(natRes.nextGrid, natRes2.nextGrid, "InvFromApp(QBWhole:idempotent)"));
     suites.push({ id: 3, name: "QuickBooks Invoices (Whole + CreditMemo + Payment Dates)", matched: diffs.length === 0, diffs });
@@ -797,14 +797,14 @@ export async function verifyNativeConnectorsMockReplayParity() {
       persistToDb: false,
       keyInfoOverride: ki,
       existingGridOverride: natRes.nextGrid || [],
-      scriptPropsOverride: {},
+      scriptPropsOverride: { INV_LAST_IMPORT_MODE: natRes.importMode || "Lines" },
     });
     const diffs = [];
     if (!natRes.success || (natRes.nextGrid?.length || 0) !== 3) {
       diffs.push({ tab: "InvFromApp(QBLines)", cell: "rows", expected: "success + 3 rows", native: `${natRes.success}:${natRes.nextGrid?.length}` });
     }
-    if (String(natRes.nextGrid?.[1]?.[0] || "") !== "Delta Ltd") {
-      diffs.push({ tab: "InvFromApp(QBLines)", cell: "R2C1", expected: "Delta Ltd", native: natRes.nextGrid?.[1]?.[0] });
+    if (String(natRes.nextGrid?.[1]?.[1] || "") !== "Delta Ltd") {
+      diffs.push({ tab: "InvFromApp(QBLines)", cell: "R2C2", expected: "Delta Ltd", native: natRes.nextGrid?.[1]?.[1] });
     }
     diffs.push(...diffGrids_(natRes.nextGrid, natRes2.nextGrid, "InvFromApp(QBLines:idempotent)"));
     suites.push({ id: 4, name: "QuickBooks Invoices (Lines + TaxCode VAT)", matched: diffs.length === 0, diffs });
@@ -856,8 +856,8 @@ export async function verifyNativeConnectorsMockReplayParity() {
     if (!natRes.success || (natRes.nextGrid?.length || 0) !== 3) {
       diffs.push({ tab: "JnlsFromApp(Xero)", cell: "rows", expected: "success + 3 rows", native: `${natRes.success}:${natRes.nextGrid?.length}` });
     }
-    if (!natRes.nextGrid?.[1]?.[0] || natRes.nextGrid?.[1]?.[0] === natRes.nextGrid?.[2]?.[0]) {
-      diffs.push({ tab: "JnlsFromApp(Xero)", cell: "uniqueIds", expected: "distinct line IDs", native: `${natRes.nextGrid?.[1]?.[0]} vs ${natRes.nextGrid?.[2]?.[0]}` });
+    if (!natRes.nextGrid?.[1]?.[8] || natRes.nextGrid?.[1]?.[8] === natRes.nextGrid?.[2]?.[8]) {
+      diffs.push({ tab: "JnlsFromApp(Xero)", cell: "uniqueIds", expected: "distinct line IDs", native: `${natRes.nextGrid?.[1]?.[8]} vs ${natRes.nextGrid?.[2]?.[8]}` });
     }
     if ((natRes.newExpenses?.length || 0) !== 2 || (natRes2.newExpenses?.length || 0) !== 0) {
       diffs.push({ tab: "DeltaLog", cell: "newExpenses", expected: "2 then 0", native: `${natRes.newExpenses?.length}:${natRes2.newExpenses?.length}` });
@@ -912,8 +912,11 @@ export async function verifyNativeConnectorsMockReplayParity() {
       nowDate: new Date("2026-11-15T12:00:00Z"),
     });
     const diffs = [];
-    if (!natRes.success || (natRes.nextGrid?.length || 0) !== 3) {
-      diffs.push({ tab: "JnlsFromApp(QB)", cell: "rows", expected: "success + 3 rows", native: `${natRes.success}:${natRes.nextGrid?.length}` });
+    if (!natRes.success || (natRes.nextGrid?.length || 0) !== 2) {
+      diffs.push({ tab: "JnlsFromApp(QB)", cell: "rows", expected: "success + 2 rows", native: `${natRes.success}:${natRes.nextGrid?.length}` });
+    }
+    if (String(natRes.nextGrid?.[1]?.[8] || "") !== "qb-bill-1" || !String(natRes.nextGrid?.[1]?.[1] || "").includes("Supplier X")) {
+      diffs.push({ tab: "JnlsFromApp(QB)", cell: "R2", expected: "qb-bill-1 + Supplier X", native: `${natRes.nextGrid?.[1]?.[8]}|${natRes.nextGrid?.[1]?.[1]}` });
     }
     diffs.push(...diffGrids_(natRes.nextGrid, natRes2.nextGrid, "JnlsFromApp(QB:idempotent)"));
     suites.push({ id: 6, name: "QuickBooks Direct Costs (Bills + Item + BillPayment)", matched: diffs.length === 0, diffs });

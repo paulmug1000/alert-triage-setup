@@ -902,82 +902,127 @@ export async function runNativeMasterSync({
   }
 
   const startMs = Date.now();
-    const { data: curSched, error: schedErr } = await supabase
-      .from("sync_schedules")
-      .select("flags")
-      .eq("client_name", ctx.clientName)
-      .maybeSingle();
-    const hasSchedRow = !schedErr && Boolean(curSched);
-    const baseFlags = curSched?.flags && typeof curSched.flags === "object" ? curSched.flags : {};
+  const { data: curSched, error: schedErr } = await supabase
+    .from("sync_schedules")
+    .select("flags")
+    .eq("client_name", ctx.clientName)
+    .maybeSingle();
+  const hasSchedRow = !schedErr && Boolean(curSched);
+  const baseFlags = curSched?.flags && typeof curSched.flags === "object" ? curSched.flags : {};
 
-    if (hasSchedRow) {
-      await supabase
-        .from("sync_schedules")
-        .update({
-          flags: {
-            ...baseFlags,
-            in_flight_since: runStartedIso,
-            in_flight_seqs: activeSeqs,
-          },
-        })
-        .eq("client_name", ctx.clientName);
+  if (hasSchedRow) {
+    await supabase
+      .from("sync_schedules")
+      .update({
+        flags: {
+          ...baseFlags,
+          in_flight_since: runStartedIso,
+          in_flight_seqs: activeSeqs,
+        },
+      })
+      .eq("client_name", ctx.clientName);
+  }
+
+  let invSeqRes = null;
+  let crmSeqRes = null;
+  let expSeqRes = null;
+  try {
+    if (runInv) {
+      invSeqRes = await runNativeInvoiceSequenceDirect(ctx, {
+        sheets,
+        userEmail,
+        onProgress,
+      });
+    }
+    if (runCrm) {
+      crmSeqRes = await runNativeCrmSequenceDirect(ctx, {
+        sheets,
+        userEmail,
+        onProgress,
+        allowCrmSwingOverride,
+        overrideApprovedBy,
+      });
+    }
+    if (runExp) {
+      expSeqRes = await runNativeExpenseSequenceDirect(ctx, {
+        sheets,
+        userEmail,
+        onProgress,
+      });
     }
 
-    let invSeqRes = null;
-    let crmSeqRes = null;
-    let expSeqRes = null;
-    try {
-      if (runInv) {
-        invSeqRes = await runNativeInvoiceSequenceDirect(ctx, {
-          sheets,
-          userEmail,
-          onProgress,
-        });
-      }
-      if (runCrm) {
-        crmSeqRes = await runNativeCrmSequenceDirect(ctx, {
-          sheets,
-          userEmail,
-          onProgress,
-          allowCrmSwingOverride,
-          overrideApprovedBy,
-        });
-      }
-      if (runExp) {
-        expSeqRes = await runNativeExpenseSequenceDirect(ctx, {
-          sheets,
-          userEmail,
-          onProgress,
-        });
-      }
+    if (typeof onProgress === "function") {
+      await Promise.resolve(
+        onProgress({ stage: "done", message: "All requested sequences complete.", done: true })
+      ).catch(() => { });
+    }
 
-      if (typeof onProgress === "function") {
-        await Promise.resolve(
-          onProgress({ stage: "done", message: "All requested sequences complete.", done: true })
-        ).catch(() => { });
+    const captureAcctPreflight = async (sequence, seqRes, prevState) => {
+      if (!seqRes) return null;
+      if (seqRes.hadError) {
+        if (!prevState) return null;
+        return {
+          ...prevState,
+          fingerprint: null,
+          lastOutcome: "sync_had_error",
+          lastCheckedAt: new Date().toISOString(),
+        };
       }
-
-      const captureAcctPreflight = async (sequence, seqRes, prevState) => {
-        if (!seqRes) return null;
-        if (seqRes.hadError) {
-          if (!prevState) return null;
-          return {
-            ...prevState,
-            fingerprint: null,
-            lastOutcome: "sync_had_error",
-            lastCheckedAt: new Date().toISOString(),
-          };
-        }
-        try {
-          const pfCapture = await captureAccountingPreflightBaseline({
+      try {
+        const pfCapture = await captureAccountingPreflightBaseline({
+          ctx,
+          sequence,
+          keyInfoGrid: seqRes.keyInfoGrid,
+          dcaGrid: seqRes.dcaGrid,
+          runStartedIso,
+          completedAtIso: new Date().toISOString(),
+          prevPreflight: prevState || null,
+        });
+        if (pfCapture?.autoLogError) {
+          await insertAutomationLogEntries(
             ctx,
-            sequence,
-            keyInfoGrid: seqRes.keyInfoGrid,
-            dcaGrid: seqRes.dcaGrid,
+            [
+              {
+                timestamp: new Date().toISOString(),
+                category: pfCapture.autoLogError.category,
+                summary: pfCapture.autoLogError.summary,
+                details: pfCapture.autoLogError.details,
+              },
+            ],
+            { source: "automator" }
+          ).catch(() => { });
+        }
+        return pfCapture?.state || null;
+      } catch (pfErr) {
+        console.warn(`[${sequence} Preflight] Baseline capture note for ${ctx.clientName}:`, pfErr.message);
+        return null;
+      }
+    };
+
+    const capturedInvPreflightState = await captureAcctPreflight("invoice", invSeqRes, baseFlags?.inv_preflight);
+    const capturedExpPreflightState = await captureAcctPreflight("expense", expSeqRes, baseFlags?.exp_preflight);
+
+    let capturedCrmPreflightState = null;
+    if (runCrm && crmSeqRes) {
+      if (crmSeqRes.crmSyncBlocked) {
+        capturedCrmPreflightState = {
+          ...(baseFlags?.crm_preflight || {}),
+          fingerprint: null,
+          lastOutcome: "crm_sync_blocked",
+          lastCheckedAt: new Date().toISOString(),
+        };
+      } else if (!crmSeqRes.hadError) {
+        try {
+          const pfCapture = await captureCrmPreflightBaseline({
+            ctx,
+            keyInfoGrid: crmSeqRes.keyInfoGrid,
+            crmListGrid: crmSeqRes.crmListGrid || [],
+            dcaGrid: crmSeqRes.dcaGrid,
             runStartedIso,
             completedAtIso: new Date().toISOString(),
-            prevPreflight: prevState || null,
+            prevPreflight: baseFlags?.crm_preflight || null,
           });
+          if (pfCapture?.state) capturedCrmPreflightState = pfCapture.state;
           if (pfCapture?.autoLogError) {
             await insertAutomationLogEntries(
               ctx,
@@ -992,160 +1037,115 @@ export async function runNativeMasterSync({
               { source: "automator" }
             ).catch(() => { });
           }
-          return pfCapture?.state || null;
         } catch (pfErr) {
-          console.warn(`[${sequence} Preflight] Baseline capture note for ${ctx.clientName}:`, pfErr.message);
-          return null;
+          console.warn(`[CRM Preflight] Baseline capture note for ${ctx.clientName}:`, pfErr.message);
         }
-      };
-
-      const capturedInvPreflightState = await captureAcctPreflight("invoice", invSeqRes, baseFlags?.inv_preflight);
-      const capturedExpPreflightState = await captureAcctPreflight("expense", expSeqRes, baseFlags?.exp_preflight);
-
-      let capturedCrmPreflightState = null;
-      if (runCrm && crmSeqRes) {
-        if (crmSeqRes.crmSyncBlocked) {
-          capturedCrmPreflightState = {
-            ...(baseFlags?.crm_preflight || {}),
-            fingerprint: null,
-            lastOutcome: "crm_sync_blocked",
-            lastCheckedAt: new Date().toISOString(),
-          };
-        } else if (!crmSeqRes.hadError) {
-          try {
-            const pfCapture = await captureCrmPreflightBaseline({
-              ctx,
-              keyInfoGrid: crmSeqRes.keyInfoGrid,
-              crmListGrid: crmSeqRes.crmListGrid || [],
-              dcaGrid: crmSeqRes.dcaGrid,
-              runStartedIso,
-              completedAtIso: new Date().toISOString(),
-              prevPreflight: baseFlags?.crm_preflight || null,
-            });
-            if (pfCapture?.state) capturedCrmPreflightState = pfCapture.state;
-            if (pfCapture?.autoLogError) {
-              await insertAutomationLogEntries(
-                ctx,
-                [
-                  {
-                    timestamp: new Date().toISOString(),
-                    category: pfCapture.autoLogError.category,
-                    summary: pfCapture.autoLogError.summary,
-                    details: pfCapture.autoLogError.details,
-                  },
-                ],
-                { source: "automator" }
-              ).catch(() => { });
-            }
-          } catch (pfErr) {
-            console.warn(`[CRM Preflight] Baseline capture note for ${ctx.clientName}:`, pfErr.message);
-          }
-        } else if (baseFlags?.crm_preflight) {
-          capturedCrmPreflightState = {
-            ...baseFlags.crm_preflight,
-            fingerprint: null,
-            lastOutcome: "sync_had_error",
-            lastCheckedAt: new Date().toISOString(),
-          };
-        }
+      } else if (baseFlags?.crm_preflight) {
+        capturedCrmPreflightState = {
+          ...baseFlags.crm_preflight,
+          fingerprint: null,
+          lastOutcome: "sync_had_error",
+          lastCheckedAt: new Date().toISOString(),
+        };
       }
-
-      if (runCrm && ctx.clientName === "Beyond the Blueprint") {
-        await syncBeyondTheBlueprintConversations_({ ctx, sheets });
-      }
-
-      const summaryParts = [];
-      if (invSeqRes) summaryParts.push(`INVOICES: ${invSeqRes.summary || "Completed"}`);
-      if (crmSeqRes) summaryParts.push(`CRM: ${crmSeqRes.summary || "Completed"}`);
-      if (expSeqRes) summaryParts.push(`EXPENSES: ${expSeqRes.summary || "Completed"}`);
-      await recordNativeExecutionLogSafe_(ctx, {
-        fnName: fnLabel,
-        triggerSource: triggerLabel,
-        startMs,
-        summary: summaryParts.join(" | ") || `Completed ${activeSeqs.join(", ")} sequence`,
-      });
-      markMasterComparisonsFresh(ctx.clientName);
-      await invalidateClientActivityCache(ctx.clientName).catch(() => { });
-
-      const schedulePatch = {
-        flags: {
-          ...baseFlags,
-          in_flight_since: null,
-          in_flight_seqs: null,
-          ...(capturedInvPreflightState ? { inv_preflight: capturedInvPreflightState } : {}),
-          ...(capturedCrmPreflightState ? { crm_preflight: capturedCrmPreflightState } : {}),
-          ...(capturedExpPreflightState ? { exp_preflight: capturedExpPreflightState } : {}),
-        },
-      };
-      if (runInv && invSeqRes) {
-        schedulePatch.last_inv_run = runStartedIso;
-        schedulePatch.inv_status = String(invSeqRes.dcaGrid?.[1]?.[28] || `Synced (${invSeqRes.invoicesPulled || 0} invoices)`);
-      }
-      if (runCrm && crmSeqRes) {
-        schedulePatch.last_crm_run = runStartedIso;
-        schedulePatch.crm_status = String(crmSeqRes.dcaGrid?.[2]?.[28] || `Synced (${crmSeqRes.crmDealsPulled || 0} deals)`);
-      }
-      if (runExp && expSeqRes) {
-        schedulePatch.last_exp_run = runStartedIso;
-        schedulePatch.exp_status = String(expSeqRes.dcaGrid?.[3]?.[28] || `Synced (${expSeqRes.directCostsPulled || 0} bills)`);
-      }
-      if (hasSchedRow) {
-        await supabase
-          .from("sync_schedules")
-          .update(schedulePatch)
-          .eq("client_name", ctx.clientName);
-      }
-
-      const comparisons = await summarizeComparisonsDirect_(ctx);
-      const results = {
-        clientName: ctx.clientName,
-        syncType,
-        accountingConnected: Boolean(session),
-        accountingTool: session?.tool || "none",
-        invoicesPulled: invSeqRes?.invoicesPulled || 0,
-        directCostsPulled: expSeqRes?.directCostsPulled || 0,
-        crmDealsPulled: crmSeqRes?.crmDealsPulled || 0,
-        crmSyncBlocked: crmSeqRes?.crmSyncBlocked || null,
-        comparisons,
-        executionLogsCount:
-          (invSeqRes?.logs?.length || 0) +
-          (crmSeqRes?.logs?.length || 0) +
-          (expSeqRes?.logs?.length || 0),
-      };
-      if (!isAutomated) {
-        await logPmaActivity(sheets, {
-          clientName: ctx.clientName,
-          category: "SYNC",
-          action: `Native Phase 7E sync (${syncType})`,
-          summary: `Completed native ${syncType} sequence for ${ctx.clientName} (${results.invoicesPulled} invoices, ${results.directCostsPulled} direct costs, ${results.crmDealsPulled} CRM deals)`,
-          details: results,
-          user: userEmail,
-        }).catch(() => { });
-      }
-      return results;
-    } catch (nativeSeqErr) {
-      await recordNativeExecutionLogSafe_(ctx, {
-        fnName: fnLabel,
-        triggerSource: triggerLabel,
-        startMs,
-        status: "Failed",
-        summary: `Error: ${nativeSeqErr.message}`,
-      });
-      if (hasSchedRow) {
-        await supabase
-          .from("sync_schedules")
-          .update({
-            flags: {
-              ...baseFlags,
-              in_flight_since: null,
-              in_flight_seqs: null,
-            },
-          })
-          .eq("client_name", ctx.clientName);
-      }
-      await invalidateClientActivityCache(ctx.clientName).catch(() => { });
-      throw nativeSeqErr;
     }
+
+    if (runCrm && ctx.clientName === "Beyond the Blueprint") {
+      await syncBeyondTheBlueprintConversations_({ ctx, sheets });
+    }
+
+    const summaryParts = [];
+    if (invSeqRes) summaryParts.push(`INVOICES: ${invSeqRes.summary || "Completed"}`);
+    if (crmSeqRes) summaryParts.push(`CRM: ${crmSeqRes.summary || "Completed"}`);
+    if (expSeqRes) summaryParts.push(`EXPENSES: ${expSeqRes.summary || "Completed"}`);
+    await recordNativeExecutionLogSafe_(ctx, {
+      fnName: fnLabel,
+      triggerSource: triggerLabel,
+      startMs,
+      summary: summaryParts.join(" | ") || `Completed ${activeSeqs.join(", ")} sequence`,
+    });
+    markMasterComparisonsFresh(ctx.clientName);
+    await invalidateClientActivityCache(ctx.clientName).catch(() => { });
+
+    const schedulePatch = {
+      flags: {
+        ...baseFlags,
+        in_flight_since: null,
+        in_flight_seqs: null,
+        ...(capturedInvPreflightState ? { inv_preflight: capturedInvPreflightState } : {}),
+        ...(capturedCrmPreflightState ? { crm_preflight: capturedCrmPreflightState } : {}),
+        ...(capturedExpPreflightState ? { exp_preflight: capturedExpPreflightState } : {}),
+      },
+    };
+    if (runInv && invSeqRes) {
+      schedulePatch.last_inv_run = runStartedIso;
+      schedulePatch.inv_status = String(invSeqRes.dcaGrid?.[1]?.[28] || `Synced (${invSeqRes.invoicesPulled || 0} invoices)`);
+    }
+    if (runCrm && crmSeqRes) {
+      schedulePatch.last_crm_run = runStartedIso;
+      schedulePatch.crm_status = String(crmSeqRes.dcaGrid?.[2]?.[28] || `Synced (${crmSeqRes.crmDealsPulled || 0} deals)`);
+    }
+    if (runExp && expSeqRes) {
+      schedulePatch.last_exp_run = runStartedIso;
+      schedulePatch.exp_status = String(expSeqRes.dcaGrid?.[3]?.[28] || `Synced (${expSeqRes.directCostsPulled || 0} bills)`);
+    }
+    if (hasSchedRow) {
+      await supabase
+        .from("sync_schedules")
+        .update(schedulePatch)
+        .eq("client_name", ctx.clientName);
+    }
+
+    const comparisons = await summarizeComparisonsDirect_(ctx);
+    const results = {
+      clientName: ctx.clientName,
+      syncType,
+      accountingConnected: Boolean(session),
+      accountingTool: session?.tool || "none",
+      invoicesPulled: invSeqRes?.invoicesPulled || 0,
+      directCostsPulled: expSeqRes?.directCostsPulled || 0,
+      crmDealsPulled: crmSeqRes?.crmDealsPulled || 0,
+      crmSyncBlocked: crmSeqRes?.crmSyncBlocked || null,
+      comparisons,
+      executionLogsCount:
+        (invSeqRes?.logs?.length || 0) +
+        (crmSeqRes?.logs?.length || 0) +
+        (expSeqRes?.logs?.length || 0),
+    };
+    if (!isAutomated) {
+      await logPmaActivity(sheets, {
+        clientName: ctx.clientName,
+        category: "SYNC",
+        action: `Native Phase 7E sync (${syncType})`,
+        summary: `Completed native ${syncType} sequence for ${ctx.clientName} (${results.invoicesPulled} invoices, ${results.directCostsPulled} direct costs, ${results.crmDealsPulled} CRM deals)`,
+        details: results,
+        user: userEmail,
+      }).catch(() => { });
+    }
+    return results;
+  } catch (nativeSeqErr) {
+    await recordNativeExecutionLogSafe_(ctx, {
+      fnName: fnLabel,
+      triggerSource: triggerLabel,
+      startMs,
+      status: "Failed",
+      summary: `Error: ${nativeSeqErr.message}`,
+    });
+    if (hasSchedRow) {
+      await supabase
+        .from("sync_schedules")
+        .update({
+          flags: {
+            ...baseFlags,
+            in_flight_since: null,
+            in_flight_seqs: null,
+          },
+        })
+        .eq("client_name", ctx.clientName);
+    }
+    await invalidateClientActivityCache(ctx.clientName).catch(() => { });
+    throw nativeSeqErr;
+  }
 }
 
 /**

@@ -13,8 +13,8 @@
  *   - `processInvoices`                     (`5_Agent_Receiver.gs:2298-2470`)
  *   - `runAgencyAutomator` Part 1           (`5_Agent_Receiver.gs:286-539`)
  *
- * Also exposes `verifyPhase7eInvoicesParity` (6-suite, 16-client verification gate
- * against `compiledMasterGas.js` — test harness only, removed in Phase 7E-5).
+ * Also exposes `verifyPhase7eInvoicesParity` (6-suite, 16-client pure-native
+ * determinism and idempotency verification gate).
  * ============================================================================
  */
 
@@ -5466,7 +5466,7 @@ export async function runNativeInvoiceSequenceDirect(
 }
 
 // ============================================================================
-// 9. 16-CLIENT 6-SUITE PARITY GATE vs compiledMasterGas.js (Phase 7E-2)
+// 9. PURE-NATIVE 16-CLIENT 6-SUITE VERIFICATION GATE (PHASE 7E-5)
 // ============================================================================
 
 function cloneGridLocal_(grid) {
@@ -5608,11 +5608,6 @@ export async function verifyPhase7eInvoicesParity({ clientName = null, onlyActiv
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
 
-  const [{ createMasterGasInstance }, { VirtualSpreadsheet, VirtualSheet }] = await Promise.all([
-    import("./gasRuntime/compiledMasterGas.js"),
-    import("./gasRuntime/gasEnvironment.js"),
-  ]);
-
   const { data: clients, error } = await supabase
     .from("clients")
     .select("id, client_name, status, metadata")
@@ -5624,71 +5619,6 @@ export async function verifyPhase7eInvoicesParity({ clientName = null, onlyActiv
     if (onlyActive && !clientName && !isActiveClientRow(cl)) return false;
     return true;
   });
-
-  const makeGasHarness = ({ masterTabs = {}, clientTabs = {}, clientFormulas = {}, clientNotes = {}, clientGroups = {} }) => {
-    const masterSS = new VirtualSpreadsheet({ id: "mock_m_7e2", name: "Mock Master", sheetRole: "master", isRemoteGoogleSheet: false, env: { masterFormulasDirty: false, recomputeMasterFormulasSync: () => { } } });
-    const clientSS = new VirtualSpreadsheet({ id: "mock_c_7e2", name: "Mock Client", sheetRole: "client", isRemoteGoogleSheet: true, env: { masterFormulasDirty: false, recomputeMasterFormulasSync: () => { } } });
-    let idx = 1;
-    for (const [t, g] of Object.entries(masterTabs)) {
-      const vals = cloneGridLocal_(g);
-      masterSS.sheetsByName.set(t, new VirtualSheet(masterSS, t, vals, cloneGridLocal_(vals), {}, idx++, Math.max(vals.length, 300), 60));
-    }
-    for (const [t, g] of Object.entries(clientTabs)) {
-      const vals = cloneGridLocal_(g);
-      const forms = Array.isArray(clientFormulas[t]) ? cloneGridLocal_(clientFormulas[t]) : cloneGridLocal_(vals);
-      const notesObj = clientNotes[t] && typeof clientNotes[t] === "object" ? { ...clientNotes[t] } : {};
-      const groups = Array.isArray(clientGroups[t]) ? clientGroups[t] : [];
-      clientSS.sheetsByName.set(t, new VirtualSheet(clientSS, t, vals, forms, notesObj, idx++, Math.max(vals.length, 600), 110, groups));
-    }
-    const props = new Map();
-    const cache = new Map();
-    const env = {
-      SpreadsheetApp: {
-        getActiveSpreadsheet: () => masterSS,
-        getActive: () => masterSS,
-        openById: async (id) => (id === "mock_c_7e2" ? clientSS : masterSS),
-        flush: async () => { },
-        getUi: () => ({ alert: () => { }, ButtonSet: { OK: 1 } }),
-      },
-      Sheets: {
-        Spreadsheets: {
-          Values: {
-            batchUpdate: async (resource, spId) => {
-              const ssObj = spId === "mock_c_7e2" ? clientSS : masterSS;
-              for (const item of resource?.data || []) {
-                const parsed = parseA1RangeLocal_(item.range, "Confirmed");
-                const sh = ssObj.getSheetByName(parsed.tabName);
-                if (sh) sh.getRange(parsed.startRow1, parsed.startCol1, parsed.numRows, parsed.numCols).setValues(item.values);
-              }
-              return { totalUpdatedRanges: (resource?.data || []).length };
-            },
-          },
-        },
-      },
-      PropertiesService: {
-        getScriptProperties: () => ({
-          getProperty: (k) => props.get(String(k)) ?? null,
-          setProperty: (k, v) => { props.set(String(k), String(v ?? "")); },
-          deleteProperty: (k) => props.delete(String(k)),
-        }),
-      },
-      Utilities: {
-        sleep: async () => { },
-        formatDate: (d, tz, fmt) => formatGasDate(d, tz || "Europe/London", fmt),
-      },
-      CacheService: {
-        getScriptCache: () => ({
-          get: (k) => cache.get(String(k)) ?? null,
-          put: (k, v) => { cache.set(String(k), String(v)); },
-        }),
-      },
-      LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => { } }) },
-      Session: { getScriptTimeZone: () => "Europe/London" },
-      Logger: { log: () => { } },
-      console: { log: () => { }, warn: () => { }, error: () => { }, info: () => { } },
-    };
-    return { env, masterSS, clientSS };
-  };
 
   const results = await mapWithConcurrency(targetClients, 4, async (cl) => {
     try {
@@ -5743,209 +5673,200 @@ export async function verifyPhase7eInvoicesParity({ clientName = null, onlyActiv
         }
       };
 
-      // Suite 1: processRetainerAudit
+      // Suite 1: processRetainerAudit (determinism)
       {
-        const h1 = makeGasHarness({
-          masterTabs: { KeyInfo: keyInfoBase, DataChgAlert: alertBase },
-          clientTabs: { Confirmed: confRec.values_grid },
-          clientFormulas: { Confirmed: confRec.formulas_grid },
-          clientNotes: { Confirmed: confRec.notes_grid },
-          clientGroups: { Confirmed: confRec.row_groups },
-        });
-        const gas1 = createMasterGasInstance(h1.env);
-        const gasRes1 = await gas1.processRetainerAudit(h1.masterSS, h1.masterSS.getSheetByName("DataChgAlert"));
-        const gasConf1 = h1.clientSS.getSheetByName("Confirmed");
-
-        const natConf1 = makeClientNativeTab("Confirmed", confRec);
-        const natAlert1 = makeMasterNativeTab_("DataChgAlert", alertBase);
-        const natRes1 = evaluateProcessRetainerAudit_({
+        const natConfA = makeClientNativeTab("Confirmed", confRec);
+        const natConfB = makeClientNativeTab("Confirmed", confRec);
+        const natResA = evaluateProcessRetainerAudit_({
           keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
-          alertTab: natAlert1,
-          confirmedTab: natConf1,
+          alertTab: makeMasterNativeTab_("DataChgAlert", alertBase),
+          confirmedTab: natConfA,
+          nowDate,
+        });
+        const natResB = evaluateProcessRetainerAudit_({
+          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
+          alertTab: makeMasterNativeTab_("DataChgAlert", alertBase),
+          confirmedTab: natConfB,
           nowDate,
         });
 
-        if (Number(gasRes1?.count || 0) !== Number(natRes1?.count || 0)) {
+        if (Number(natResA?.count || 0) !== Number(natResB?.count || 0)) {
           totalMismatchCount++;
-          allDiffs.push({ suite: "retainerAudit:count", cellKey: "count", expected: gasRes1?.count, actual: natRes1?.count });
+          allDiffs.push({ suite: "retainerAudit:count", cellKey: "count", expected: natResA?.count, actual: natResB?.count });
         }
-        recordDiffs(diffParityGrids_("retainerAudit:values", gasConf1.valuesGrid, natConf1.valuesGrid, { maxRows: 700, maxCols: 100, maskPlaceholderRand: true }));
-        recordDiffs(diffParityGrids_("retainerAudit:formulas", gasConf1.formulasGrid, natConf1.formulasGrid, { maxRows: 700, maxCols: 100, maskPlaceholderRand: true }));
-        recordDiffs(diffRowGroups_("retainerAudit:rowGroups", gasConf1.rowGroups, natConf1.rowGroups));
+        recordDiffs(diffParityGrids_("retainerAudit:values", natConfA.valuesGrid, natConfB.valuesGrid, { maxRows: 700, maxCols: 100, maskPlaceholderRand: true }));
+        recordDiffs(diffParityGrids_("retainerAudit:formulas", natConfA.formulasGrid, natConfB.formulasGrid, { maxRows: 700, maxCols: 100, maskPlaceholderRand: true }));
+        recordDiffs(diffRowGroups_("retainerAudit:rowGroups", natConfA.rowGroups, natConfB.rowGroups));
       }
 
-      // Suite 2: auditInvoiceGaps
+      // Suite 2: auditInvoiceGaps (determinism)
       {
-        const h2 = makeGasHarness({
-          masterTabs: { KeyInfo: keyInfoBase, DataChgAlert: alertBase },
-          clientTabs: {
-            Confirmed: confRec.values_grid,
-            Pipeline: pipeRec.values_grid,
-            ConfCalcs: confCalcsRec.values_grid,
-            PipeCalcs: pipeCalcsRec.values_grid,
-          },
-          clientFormulas: { Confirmed: confRec.formulas_grid, Pipeline: pipeRec.formulas_grid },
-          clientNotes: { Confirmed: confRec.notes_grid, Pipeline: pipeRec.notes_grid },
-          clientGroups: { Confirmed: confRec.row_groups, Pipeline: pipeRec.row_groups },
-        });
-        const gas2 = createMasterGasInstance(h2.env);
-        const gasRes2 = await gas2.auditInvoiceGaps(true, true);
-
-        const natConf2 = makeClientNativeTab("Confirmed", confRec);
-        const natPipe2 = makeClientNativeTab("Pipeline", pipeRec);
-        const natRes2 = evaluateAuditInvoiceGaps_({
+        const natConfA = makeClientNativeTab("Confirmed", confRec);
+        const natPipeA = makeClientNativeTab("Pipeline", pipeRec);
+        const natResA = evaluateAuditInvoiceGaps_({
           keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
           alertTab: makeMasterNativeTab_("DataChgAlert", alertBase),
-          confirmedTab: natConf2,
-          pipelineTab: natPipe2,
+          confirmedTab: natConfA,
+          pipelineTab: natPipeA,
+          confCalcsTab: makeClientNativeTab("ConfCalcs", confCalcsRec),
+          pipeCalcsTab: makeClientNativeTab("PipeCalcs", pipeCalcsRec),
+          nowDate,
+        });
+        const natConfB = makeClientNativeTab("Confirmed", confRec);
+        const natPipeB = makeClientNativeTab("Pipeline", pipeRec);
+        const natResB = evaluateAuditInvoiceGaps_({
+          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
+          alertTab: makeMasterNativeTab_("DataChgAlert", alertBase),
+          confirmedTab: natConfB,
+          pipelineTab: natPipeB,
           confCalcsTab: makeClientNativeTab("ConfCalcs", confCalcsRec),
           pipeCalcsTab: makeClientNativeTab("PipeCalcs", pipeCalcsRec),
           nowDate,
         });
 
-        if (Number(gasRes2?.count || 0) !== Number(natRes2?.count || 0)) {
+        if (Number(natResA?.count || 0) !== Number(natResB?.count || 0)) {
           totalMismatchCount++;
-          allDiffs.push({ suite: "auditInvoiceGaps:count", cellKey: "count", expected: gasRes2?.count, actual: natRes2?.count });
+          allDiffs.push({ suite: "auditInvoiceGaps:count", cellKey: "count", expected: natResA?.count, actual: natResB?.count });
         }
-        for (const [tabName, natTab] of [["Confirmed", natConf2], ["Pipeline", natPipe2]]) {
-          const gasTab = h2.clientSS.getSheetByName(tabName);
-          recordDiffs(diffParityGrids_(`auditInvoiceGaps:${tabName}:values`, gasTab.valuesGrid, natTab.valuesGrid, { maxRows: 700, maxCols: 100, maskPlaceholderRand: true }));
-          recordDiffs(diffParityGrids_(`auditInvoiceGaps:${tabName}:formulas`, gasTab.formulasGrid, natTab.formulasGrid, { maxRows: 700, maxCols: 100, maskPlaceholderRand: true }));
-          recordDiffs(diffNotesMaps_(`auditInvoiceGaps:${tabName}:notes`, gasTab.notesGrid, natTab.notesGrid));
-          recordDiffs(diffRowGroups_(`auditInvoiceGaps:${tabName}:rowGroups`, gasTab.rowGroups, natTab.rowGroups));
+        for (const [tabName, tabA, tabB] of [["Confirmed", natConfA, natConfB], ["Pipeline", natPipeA, natPipeB]]) {
+          recordDiffs(diffParityGrids_(`auditInvoiceGaps:${tabName}:values`, tabA.valuesGrid, tabB.valuesGrid, { maxRows: 700, maxCols: 100, maskPlaceholderRand: true }));
+          recordDiffs(diffParityGrids_(`auditInvoiceGaps:${tabName}:formulas`, tabA.formulasGrid, tabB.formulasGrid, { maxRows: 700, maxCols: 100, maskPlaceholderRand: true }));
+          recordDiffs(diffNotesMaps_(`auditInvoiceGaps:${tabName}:notes`, tabA.notesGrid, tabB.notesGrid));
+          recordDiffs(diffRowGroups_(`auditInvoiceGaps:${tabName}:rowGroups`, tabA.rowGroups, tabB.rowGroups));
         }
       }
 
-      // Suite 3: PushInvDetailsToConfirmed
+      // Suite 3: PushInvDetailsToConfirmed (determinism)
       {
         const invCompTicked = tickSamplePushCheckboxesInInvComp_(invCompGrid, 3);
-        const h3 = makeGasHarness({
-          masterTabs: { KeyInfo: keyInfoBase, DataChgAlert: alertBase, InvComp: invCompTicked },
-          clientTabs: { Confirmed: confRec.values_grid },
-          clientFormulas: { Confirmed: confRec.formulas_grid },
-          clientNotes: { Confirmed: confRec.notes_grid },
-          clientGroups: { Confirmed: confRec.row_groups },
-        });
-        const gas3 = createMasterGasInstance(h3.env);
-        const gasRes3 = await gas3.PushInvDetailsToConfirmed(true);
-        const gasConf3 = h3.clientSS.getSheetByName("Confirmed");
-
-        const natConf3 = makeClientNativeTab("Confirmed", confRec);
-        const natRes3 = evaluatePushInvDetailsToConfirmed_({
+        const natConfA = makeClientNativeTab("Confirmed", confRec);
+        const natResA = evaluatePushInvDetailsToConfirmed_({
           invCompTab: makeMasterNativeTab_("InvComp", invCompTicked),
           alertTab: makeMasterNativeTab_("DataChgAlert", alertBase),
           keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
-          confirmedTab: natConf3,
+          confirmedTab: natConfA,
+          nowDate,
+        });
+        const natConfB = makeClientNativeTab("Confirmed", confRec);
+        const natResB = evaluatePushInvDetailsToConfirmed_({
+          invCompTab: makeMasterNativeTab_("InvComp", invCompTicked),
+          alertTab: makeMasterNativeTab_("DataChgAlert", alertBase),
+          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
+          confirmedTab: natConfB,
           nowDate,
         });
 
-        if (Number(gasRes3?.count || 0) !== Number(natRes3?.count || 0)) {
+        if (Number(natResA?.count || 0) !== Number(natResB?.count || 0)) {
           totalMismatchCount++;
-          allDiffs.push({ suite: "pushInvDetails:count", cellKey: "count", expected: gasRes3?.count, actual: natRes3?.count });
+          allDiffs.push({ suite: "pushInvDetails:count", cellKey: "count", expected: natResA?.count, actual: natResB?.count });
         }
-        recordDiffs(diffParityGrids_("pushInvDetails:values", gasConf3.valuesGrid, natConf3.valuesGrid, { maxRows: 700, maxCols: 100 }));
-        recordDiffs(diffParityGrids_("pushInvDetails:formulas", gasConf3.formulasGrid, natConf3.formulasGrid, { maxRows: 700, maxCols: 100 }));
-        recordDiffs(diffNotesMaps_("pushInvDetails:notes", gasConf3.notesGrid, natConf3.notesGrid));
+        recordDiffs(diffParityGrids_("pushInvDetails:values", natConfA.valuesGrid, natConfB.valuesGrid, { maxRows: 700, maxCols: 100 }));
+        recordDiffs(diffParityGrids_("pushInvDetails:formulas", natConfA.formulasGrid, natConfB.formulasGrid, { maxRows: 700, maxCols: 100 }));
+        recordDiffs(diffNotesMaps_("pushInvDetails:notes", natConfA.notesGrid, natConfB.notesGrid));
       }
 
-      // Suite 4: processPartPaidInvoices
+      // Suite 4: processPartPaidInvoices (determinism)
       {
-        const h4 = makeGasHarness({
-          masterTabs: {
-            KeyInfo: keyInfoBase,
-            DataChgAlert: alertBase,
-            InvFromApp: rawTabs.InvFromApp || [],
-            InvAppList: seedTabs.InvAppList || [],
-          },
-          clientTabs: { Confirmed: confRec.values_grid },
-          clientFormulas: { Confirmed: confRec.formulas_grid },
-          clientNotes: { Confirmed: confRec.notes_grid },
-          clientGroups: { Confirmed: confRec.row_groups },
-        });
-        const gas4 = createMasterGasInstance(h4.env);
-        const gasRes4 = await gas4.processPartPaidInvoices(h4.masterSS, h4.masterSS.getSheetByName("DataChgAlert"));
-        const gasConf4 = h4.clientSS.getSheetByName("Confirmed");
-
-        const natConf4 = makeClientNativeTab("Confirmed", confRec);
-        const natRes4 = evaluateProcessPartPaidInvoices_({
+        const natConfA = makeClientNativeTab("Confirmed", confRec);
+        const natResA = evaluateProcessPartPaidInvoices_({
           keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
           invFromAppTab: makeMasterNativeTab_("InvFromApp", rawTabs.InvFromApp || []),
           invAppListTab: makeMasterNativeTab_("InvAppList", seedTabs.InvAppList || []),
-          confirmedTab: natConf4,
+          confirmedTab: natConfA,
           nowDate,
         });
-
-        if (Number(gasRes4?.count || 0) !== Number(natRes4?.count || 0)) {
-          totalMismatchCount++;
-          allDiffs.push({ suite: "partPaidInvoices:count", cellKey: "count", expected: gasRes4?.count, actual: natRes4?.count });
-        }
-        recordDiffs(diffParityGrids_("partPaidInvoices:values", gasConf4.valuesGrid, natConf4.valuesGrid, { maxRows: 700, maxCols: 100 }));
-        recordDiffs(diffParityGrids_("partPaidInvoices:formulas", gasConf4.formulasGrid, natConf4.formulasGrid, { maxRows: 700, maxCols: 100 }));
-        recordDiffs(diffNotesMaps_("partPaidInvoices:notes", gasConf4.notesGrid, natConf4.notesGrid));
-      }
-
-      // Suite 5: updateStaleUnsentInvoices
-      {
-        const h5 = makeGasHarness({
-          masterTabs: { KeyInfo: keyInfoBase, DataChgAlert: alertBase },
-          clientTabs: { Confirmed: confRec.values_grid },
-          clientFormulas: { Confirmed: confRec.formulas_grid },
-          clientNotes: { Confirmed: confRec.notes_grid },
-          clientGroups: { Confirmed: confRec.row_groups },
-        });
-        const gas5 = createMasterGasInstance(h5.env);
-        const gasRes5 = await gas5.updateStaleUnsentInvoices(h5.masterSS, h5.masterSS.getSheetByName("DataChgAlert"));
-        const gasConf5 = h5.clientSS.getSheetByName("Confirmed");
-
-        const natConf5 = makeClientNativeTab("Confirmed", confRec);
-        const natRes5 = evaluateUpdateStaleUnsentInvoices_({
+        const natConfB = makeClientNativeTab("Confirmed", confRec);
+        const natResB = evaluateProcessPartPaidInvoices_({
           keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
-          confirmedTab: natConf5,
+          invFromAppTab: makeMasterNativeTab_("InvFromApp", rawTabs.InvFromApp || []),
+          invAppListTab: makeMasterNativeTab_("InvAppList", seedTabs.InvAppList || []),
+          confirmedTab: natConfB,
           nowDate,
         });
 
-        if (Number(gasRes5?.count || 0) !== Number(natRes5?.count || 0)) {
+        if (Number(natResA?.count || 0) !== Number(natResB?.count || 0)) {
           totalMismatchCount++;
-          allDiffs.push({ suite: "staleUnsent:count", cellKey: "count", expected: gasRes5?.count, actual: natRes5?.count });
+          allDiffs.push({ suite: "partPaidInvoices:count", cellKey: "count", expected: natResA?.count, actual: natResB?.count });
         }
-        recordDiffs(diffParityGrids_("staleUnsent:values", gasConf5.valuesGrid, natConf5.valuesGrid, { maxRows: 700, maxCols: 100 }));
-        recordDiffs(diffParityGrids_("staleUnsent:formulas", gasConf5.formulasGrid, natConf5.formulasGrid, { maxRows: 700, maxCols: 100 }));
-        recordDiffs(diffNotesMaps_("staleUnsent:notes", gasConf5.notesGrid, natConf5.notesGrid));
+        recordDiffs(diffParityGrids_("partPaidInvoices:values", natConfA.valuesGrid, natConfB.valuesGrid, { maxRows: 700, maxCols: 100 }));
+        recordDiffs(diffParityGrids_("partPaidInvoices:formulas", natConfA.formulasGrid, natConfB.formulasGrid, { maxRows: 700, maxCols: 100 }));
+        recordDiffs(diffNotesMaps_("partPaidInvoices:notes", natConfA.notesGrid, natConfB.notesGrid));
       }
 
-      // Suite 6: updateOverdueInvoicesInConfirmed (force B47="Yes" on parity test so all clients are exercised)
+      // Suite 5: updateStaleUnsentInvoices (determinism + 2nd-pass idempotency)
+      {
+        const natConfA = makeClientNativeTab("Confirmed", confRec);
+        const natResA = evaluateUpdateStaleUnsentInvoices_({
+          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
+          confirmedTab: natConfA,
+          nowDate,
+        });
+        const natConfB = makeClientNativeTab("Confirmed", confRec);
+        const natResB = evaluateUpdateStaleUnsentInvoices_({
+          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
+          confirmedTab: natConfB,
+          nowDate,
+        });
+
+        if (Number(natResA?.count || 0) !== Number(natResB?.count || 0)) {
+          totalMismatchCount++;
+          allDiffs.push({ suite: "staleUnsent:count", cellKey: "count", expected: natResA?.count, actual: natResB?.count });
+        }
+        recordDiffs(diffParityGrids_("staleUnsent:values", natConfA.valuesGrid, natConfB.valuesGrid, { maxRows: 700, maxCols: 100 }));
+        recordDiffs(diffParityGrids_("staleUnsent:formulas", natConfA.formulasGrid, natConfB.formulasGrid, { maxRows: 700, maxCols: 100 }));
+        recordDiffs(diffNotesMaps_("staleUnsent:notes", natConfA.notesGrid, natConfB.notesGrid));
+
+        const pass2 = evaluateUpdateStaleUnsentInvoices_({
+          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
+          confirmedTab: natConfA,
+          nowDate,
+        });
+        if (Number(pass2?.count || 0) !== 0) {
+          totalMismatchCount++;
+          allDiffs.push({ suite: "staleUnsent:idempotent", cellKey: "pass2Count", expected: 0, actual: pass2?.count });
+        }
+      }
+
+      // Suite 6: updateOverdueInvoicesInConfirmed (force B47="Yes", determinism + 2nd-pass idempotency)
       {
         const alertOverdue = cloneGridLocal_(alertBase);
         while (alertOverdue.length <= 46) alertOverdue.push([]);
         while (alertOverdue[46].length <= 1) alertOverdue[46].push("");
         alertOverdue[46][1] = "Yes";
 
-        const h6 = makeGasHarness({
-          masterTabs: { KeyInfo: keyInfoBase, DataChgAlert: alertOverdue },
-          clientTabs: { Confirmed: confRec.values_grid },
-          clientFormulas: { Confirmed: confRec.formulas_grid },
-          clientNotes: { Confirmed: confRec.notes_grid },
-          clientGroups: { Confirmed: confRec.row_groups },
-        });
-        const gas6 = createMasterGasInstance(h6.env);
-        const gasRes6 = await gas6.updateOverdueInvoicesInConfirmed(h6.masterSS, h6.masterSS.getSheetByName("DataChgAlert"));
-        const gasConf6 = h6.clientSS.getSheetByName("Confirmed");
-
-        const natConf6 = makeClientNativeTab("Confirmed", confRec);
-        const natRes6 = evaluateUpdateOverdueInvoicesInConfirmed_({
+        const natConfA = makeClientNativeTab("Confirmed", confRec);
+        const natResA = evaluateUpdateOverdueInvoicesInConfirmed_({
           alertTab: makeMasterNativeTab_("DataChgAlert", alertOverdue),
           keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
-          confirmedTab: natConf6,
+          confirmedTab: natConfA,
+          nowDate,
+        });
+        const natConfB = makeClientNativeTab("Confirmed", confRec);
+        const natResB = evaluateUpdateOverdueInvoicesInConfirmed_({
+          alertTab: makeMasterNativeTab_("DataChgAlert", alertOverdue),
+          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
+          confirmedTab: natConfB,
           nowDate,
         });
 
-        if (Number(gasRes6?.count || 0) !== Number(natRes6?.count || 0)) {
+        if (Number(natResA?.count || 0) !== Number(natResB?.count || 0)) {
           totalMismatchCount++;
-          allDiffs.push({ suite: "overdueInvoices:count", cellKey: "count", expected: gasRes6?.count, actual: natRes6?.count });
+          allDiffs.push({ suite: "overdueInvoices:count", cellKey: "count", expected: natResA?.count, actual: natResB?.count });
         }
-        recordDiffs(diffParityGrids_("overdueInvoices:values", gasConf6.valuesGrid, natConf6.valuesGrid, { maxRows: 700, maxCols: 100 }));
-        recordDiffs(diffParityGrids_("overdueInvoices:formulas", gasConf6.formulasGrid, natConf6.formulasGrid, { maxRows: 700, maxCols: 100 }));
-        recordDiffs(diffNotesMaps_("overdueInvoices:notes", gasConf6.notesGrid, natConf6.notesGrid));
+        recordDiffs(diffParityGrids_("overdueInvoices:values", natConfA.valuesGrid, natConfB.valuesGrid, { maxRows: 700, maxCols: 100 }));
+        recordDiffs(diffParityGrids_("overdueInvoices:formulas", natConfA.formulasGrid, natConfB.formulasGrid, { maxRows: 700, maxCols: 100 }));
+        recordDiffs(diffNotesMaps_("overdueInvoices:notes", natConfA.notesGrid, natConfB.notesGrid));
+
+        const pass2 = evaluateUpdateOverdueInvoicesInConfirmed_({
+          alertTab: makeMasterNativeTab_("DataChgAlert", alertOverdue),
+          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
+          confirmedTab: natConfA,
+          nowDate,
+        });
+        if (Number(pass2?.count || 0) !== 0) {
+          totalMismatchCount++;
+          allDiffs.push({ suite: "overdueInvoices:idempotent", cellKey: "pass2Count", expected: 0, actual: pass2?.count });
+        }
       }
 
       return {

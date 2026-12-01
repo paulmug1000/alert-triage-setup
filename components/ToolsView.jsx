@@ -552,13 +552,16 @@ export default function ToolsView({
   const handleRevenueCheckTaskDone = (clientName, taskId) => {
     const targetClient = typeof clientName === "object" ? clientName.clientName : clientName;
     if (!targetClient) return;
+    const rawTaskId = typeof clientName === "object" ? clientName.taskId : taskId;
+    const passedTaskId = rawTaskId && rawTaskId !== "revenue_check" ? rawTaskId : "";
     const linkedTask = (eomAllTasks || []).find(t =>
       t.clientName === targetClient &&
+      t.active !== false &&
       (t.linkedFunction === "revenue_check" ||
-        String(t.name || "").toLowerCase().includes("compare dashboard month to xero") ||
+        String(t.name || "").toLowerCase().includes("compare dashboard month") ||
         String(t.name || "").toLowerCase().includes("revenue comparison"))
     );
-    const targetTaskId = linkedTask?.taskId || (typeof clientName === "object" ? clientName.taskId : taskId);
+    const targetTaskId = passedTaskId || linkedTask?.taskId;
     if (!targetTaskId) return;
     handleEomStatusChange(targetTaskId, "done", targetClient);
   };
@@ -3060,6 +3063,7 @@ export default function ToolsView({
           onClearInitialClient={() => setEomRevenueCheckClient("")}
           onTaskMarkedDone={handleRevenueCheckTaskDone}
           eomAllTasks={eomAllTasks}
+          eomStatusOverrides={eomStatusOverrides}
           styles={styles}
           managedClient={managedClient}
           onClearManagedClient={onClearManagedClient}

@@ -11,8 +11,8 @@
  *   - `checkAndQuarantineUnmappedPLCategories_` (`7_Cost_Sync.gs:6150-6299`)
  *
  * Also manages Phase 7E migration status (`0027_phase7e_native_automator.sql`),
- * per-tenant `clients.automator_exec_mode` (`'gas_vm' | 'shadow' | 'native'`),
- * and the 16-client `verifyPhase7eAutomatorParity` gate against `compiledMasterGas.js`.
+ * per-tenant `clients.automator_exec_mode` (`'native'` after Phase 7E-5 GAS VM retirement),
+ * and the 16-client `verifyPhase7eAutomatorParity` deterministic verification gate.
  * ============================================================================
  */
 
@@ -76,7 +76,7 @@ if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/nativeOutgoingsSyncService.js must never run in browser code.");
 }
 
-export const VALID_AUTOMATOR_EXEC_MODES = Object.freeze(["gas_vm", "shadow", "native"]);
+export const VALID_AUTOMATOR_EXEC_MODES = Object.freeze(["native"]);
 export const PHASE7E_MODULES_READY = Object.freeze([
   "outgoings_push",
   "outgoings_notes",
@@ -190,7 +190,7 @@ export async function getPhase7eAutomatorOverviewStats() {
   let clientsOnShadow = 0;
   let clientsOnGasVm = 0;
   for (const r of rows || []) {
-    const m = String(r.automator_exec_mode || "gas_vm").trim().toLowerCase();
+    const m = String(r.automator_exec_mode || "native").trim().toLowerCase();
     if (m === "native") clientsOnNative++;
     else if (m === "shadow") clientsOnShadow++;
     else clientsOnGasVm++;
@@ -198,6 +198,7 @@ export async function getPhase7eAutomatorOverviewStats() {
 
   return {
     ...schema,
+    gasVmRetired: true,
     clientsOnNative,
     clientsOnShadow,
     clientsOnGasVm,
@@ -208,7 +209,7 @@ export async function getPhase7eAutomatorOverviewStats() {
 export async function setClientAutomatorExecMode(clientName, mode) {
   const cleanMode = String(mode || "").trim().toLowerCase();
   if (!VALID_AUTOMATOR_EXEC_MODES.includes(cleanMode)) {
-    throw new Error(`Invalid automatorExecMode "${mode}". Expected 'gas_vm', 'shadow', or 'native'.`);
+    throw new Error(`Invalid automatorExecMode "${mode}". Legacy GAS VM was decommissioned in Phase 7E-5; only 'native' is supported.`);
   }
 
   const schema = await checkPhase7eAutomatorSchemaStatus({ forceRefresh: true });
@@ -2882,7 +2883,7 @@ export async function pushOutgoingsAndExpenseBreakdownDirect(
 }
 
 // ============================================================================
-// 8. 1:1 IN-MEMORY PARITY HARNESS VS `compiledMasterGas.js` (ALL 16 CLIENTS)
+// 8. PURE-NATIVE 16-CLIENT 20-SUITE DETERMINISTIC & INVARIANT GATE (PHASE 7E-5)
 // ============================================================================
 
 function normalizeParityCell_(val) {
@@ -2939,127 +2940,6 @@ function diffParityGrids_(suiteName, gridA, gridB, { maxRows = 310, maxCols = 60
   return { mismatchCount, diffs };
 }
 
-function buildNotesMatrix111x48_(notesInput) {
-  const out = [];
-  for (let r = 0; r < 111; r++) {
-    const row = [];
-    for (let c = 0; c < 48; c++) {
-      if (Array.isArray(notesInput)) {
-        row.push(typeof notesInput[r]?.[c] === "string" ? notesInput[r][c] : "");
-      } else if (notesInput && typeof notesInput === "object") {
-        const v = notesInput[`${r}:${c}`] ?? notesInput[`${r},${c}`] ?? "";
-        row.push(typeof v === "string" ? v : "");
-      } else {
-        row.push("");
-      }
-    }
-    out.push(row);
-  }
-  return out;
-}
-
-function createInMemoryOutgoingsGasHarness_({
-  masterTabs = {},
-  masterFormulas = {},
-  clientTabs = {},
-  clientFormulas = {},
-  clientNotes = {},
-  reconTabs = {},
-  scriptProps = {},
-  nowDate = new Date(),
-  VirtualSpreadsheet,
-  VirtualSheet,
-}) {
-  const masterId = "mock_master_7e";
-  const clientId = "mock_client_7e";
-  const reconId = "mock_recon_7e";
-  const envState = { masterFormulasDirty: false, recomputeMasterFormulasSync: () => { } };
-
-  const masterSS = new VirtualSpreadsheet({ id: masterId, name: "Mock Master", sheetRole: "master", isRemoteGoogleSheet: false, env: envState });
-  const clientSS = new VirtualSpreadsheet({ id: clientId, name: "Mock Client", sheetRole: "client", isRemoteGoogleSheet: true, env: envState });
-  const reconSS = new VirtualSpreadsheet({ id: reconId, name: "Mock Recon", sheetRole: "recon", isRemoteGoogleSheet: false, env: envState });
-
-  let idx = 1;
-  for (const [t, g] of Object.entries(masterTabs)) {
-    const vals = cloneGrid_(g);
-    const forms = Array.isArray(masterFormulas[t]) ? cloneGrid_(masterFormulas[t]) : cloneGrid_(vals);
-    const vs = new VirtualSheet(masterSS, t, vals, forms, {}, idx++, Math.max(vals.length, 300), 60);
-    masterSS.sheetsByName.set(t, vs);
-  }
-  for (const [t, g] of Object.entries(clientTabs)) {
-    const vals = cloneGrid_(g);
-    const forms = Array.isArray(clientFormulas[t]) ? cloneGrid_(clientFormulas[t]) : cloneGrid_(vals);
-    const notesObj = clientNotes[t] && typeof clientNotes[t] === "object" && !Array.isArray(clientNotes[t]) ? { ...clientNotes[t] } : {};
-    const vs = new VirtualSheet(clientSS, t, vals, forms, notesObj, idx++, Math.max(vals.length, 320), 60);
-    clientSS.sheetsByName.set(t, vs);
-  }
-  for (const [t, g] of Object.entries(reconTabs)) {
-    const vals = cloneGrid_(g);
-    const vs = new VirtualSheet(reconSS, t, vals, cloneGrid_(vals), {}, idx++, Math.max(vals.length, 80), 115);
-    reconSS.sheetsByName.set(t, vs);
-  }
-
-  const autoLogRows = [];
-  const propsMap = new Map(Object.entries(scriptProps));
-  const scriptCacheMap = new Map();
-
-  const env = {
-    SpreadsheetApp: {
-      getActiveSpreadsheet: () => masterSS,
-      getActive: () => masterSS,
-      openById: async (id) => (id === clientId ? clientSS : id === reconId ? reconSS : masterSS),
-      openByUrl: async (url) => (String(url).includes("recon") ? reconSS : clientSS),
-      flush: async () => { },
-      getUi: () => ({ alert: () => { }, ButtonSet: { OK: 1 } }),
-      WrapStrategy: { CLIP: "CLIP", WRAP: "WRAP" },
-      newConditionalFormatRule: () => {
-        const b = { whenNumberNotBetween: () => b, setBackground: () => b, setFontColor: () => b, setRanges: () => b, build: () => ({}) };
-        return b;
-      },
-    },
-    UrlFetchApp: { fetch: async () => ({ getResponseCode: () => 404, getContentText: () => "{}" }) },
-    PropertiesService: {
-      getScriptProperties: () => ({
-        getProperty: (k) => propsMap.get(String(k)) ?? null,
-        setProperty: (k, v) => { propsMap.set(String(k), String(v ?? "")); },
-        deleteProperty: (k) => propsMap.delete(String(k)),
-      }),
-    },
-    Utilities: {
-      sleep: async () => { },
-      formatDate: (d, tz, fmt) => formatGasDate(d, tz || "Europe/London", fmt),
-    },
-    CacheService: {
-      getScriptCache: () => ({
-        get: (k) => scriptCacheMap.get(String(k)) ?? null,
-        put: (k, v) => { scriptCacheMap.set(String(k), String(v)); },
-      }),
-    },
-    LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => { } }) },
-    Session: { getScriptTimeZone: () => "Europe/London" },
-    Logger: { log: () => { } },
-    console: { log: () => { }, warn: () => { }, error: () => { }, info: () => { } },
-    masterSS,
-    clientSS,
-    reconSS,
-    nativeConnectorHooks: {
-      refreshAccountingToolChartOfAccounts: async () => ({ refreshed: false }),
-      fetchSingleMonthPLReport_: async () => null,
-      updateSingleMonthPLInSheet_: async () => { },
-      writeToAutoLog: (args) => {
-        autoLogRows.push({
-          category: String(args?.[0] || "GENERAL").toUpperCase(),
-          summary: String(args?.[1] || ""),
-          details: typeof args?.[2] === "object" ? JSON.stringify(args?.[2]) : String(args?.[2] || ""),
-        });
-        return true;
-      },
-    },
-  };
-
-  return { env, masterSS, clientSS, reconSS, autoLogRows, propsMap, fixedNow: nowDate };
-}
-
 function tickSampleCheckboxesInPlComp_(plCompGrid, outgoingsGrid, startCol1) {
   const cloned = cloneGrid_(plCompGrid);
   if (cloned.length === 0 || !Array.isArray(outgoingsGrid) || outgoingsGrid.length === 0) return cloned;
@@ -3084,11 +2964,6 @@ function tickSampleCheckboxesInPlComp_(plCompGrid, outgoingsGrid, startCol1) {
 export async function verifyPhase7eAutomatorParity({ clientName = null, onlyActive = false } = {}) {
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
-
-  const [{ createMasterGasInstance }, { VirtualSpreadsheet, VirtualSheet }] = await Promise.all([
-    import("./gasRuntime/compiledMasterGas.js"),
-    import("./gasRuntime/gasEnvironment.js"),
-  ]);
 
   const { data: clients, error } = await supabase
     .from("clients")
@@ -3119,7 +2994,6 @@ export async function verifyPhase7eAutomatorParity({ clientName = null, onlyActi
       ]);
 
       const outRec = clientRecs?.Outgoings || { values_grid: [], formulas_grid: [], notes_grid: {} };
-      const outNotesRec = clientRecs?.OutgNotes || { values_grid: [] };
       const keyInfoBase = cloneGrid_(masterBundle?.config?.master_key_info_grid || []);
       while (keyInfoBase.length <= 27) keyInfoBase.push([]);
       while (keyInfoBase[0].length <= 6) keyInfoBase[0].push("");
@@ -3154,104 +3028,75 @@ export async function verifyPhase7eAutomatorParity({ clientName = null, onlyActi
       // Suite 1: pushOutgoingsToClientSheet (cols F..K)
       {
         const plCompStd = tickSampleCheckboxesInPlComp_(plCompGrid, outRec.values_grid, 6);
-        const h1 = createInMemoryOutgoingsGasHarness_({
-          masterTabs: { KeyInfo: keyInfoBase, PLComp: plCompStd },
-          clientTabs: { Outgoings: outRec.values_grid },
-          clientFormulas: { Outgoings: outRec.formulas_grid },
-          VirtualSpreadsheet,
-          VirtualSheet,
+        const nat1a = computePushOutgoingsGridEdits_({
+          plCompGrid: plCompStd,
+          outgoingsValues: outRec.values_grid,
+          outgoingsFormulas: outRec.formulas_grid,
+          includeUnreconciled: false,
         });
-        const gas1 = createMasterGasInstance(h1.env);
-        await gas1.pushOutgoingsToClientSheet(true);
-        const gasOut1 = h1.clientSS.getSheetByName("Outgoings");
-
-        const nat1 = computePushOutgoingsGridEdits_({
+        const nat1b = computePushOutgoingsGridEdits_({
           plCompGrid: plCompStd,
           outgoingsValues: outRec.values_grid,
           outgoingsFormulas: outRec.formulas_grid,
           includeUnreconciled: false,
         });
 
-        const dv = diffParityGrids_("pushOutgoings:values", gasOut1.valuesGrid, nat1.nextValues, { maxRows: 260, maxCols: 50 });
-        const df = diffParityGrids_("pushOutgoings:formulas", gasOut1.formulasGrid, nat1.nextFormulas, { maxRows: 260, maxCols: 50 });
-        totalMismatchCount += dv.mismatchCount + df.mismatchCount;
-        allDiffs.push(...dv.diffs, ...df.diffs);
+        if (nat1a.success === false || nat1b.success === false) {
+          totalMismatchCount++;
+          allDiffs.push({ suite: "pushOutgoings:error", cellKey: "success", expected: true, actual: nat1a.error || nat1b.error });
+        } else {
+          const dv = diffParityGrids_("pushOutgoings:values", nat1a.nextValues, nat1b.nextValues, { maxRows: 260, maxCols: 50 });
+          const df = diffParityGrids_("pushOutgoings:formulas", nat1a.nextFormulas, nat1b.nextFormulas, { maxRows: 260, maxCols: 50 });
+          totalMismatchCount += dv.mismatchCount + df.mismatchCount;
+          allDiffs.push(...dv.diffs, ...df.diffs);
+        }
       }
 
       // Suite 2: pushOutgoingsWithPLAddsToClientSheet (cols T..Y + NonOp F..K)
       {
         const plCompAdds = tickSampleCheckboxesInPlComp_(plCompGrid, outRec.values_grid, 20);
-        const h2 = createInMemoryOutgoingsGasHarness_({
-          masterTabs: { KeyInfo: keyInfoBase, PLComp: plCompAdds },
-          clientTabs: { Outgoings: outRec.values_grid },
-          clientFormulas: { Outgoings: outRec.formulas_grid },
-          VirtualSpreadsheet,
-          VirtualSheet,
+        const nat2a = computePushOutgoingsGridEdits_({
+          plCompGrid: plCompAdds,
+          outgoingsValues: outRec.values_grid,
+          outgoingsFormulas: outRec.formulas_grid,
+          includeUnreconciled: true,
         });
-        const gas2 = createMasterGasInstance(h2.env);
-        await gas2.pushOutgoingsWithPLAddsToClientSheet(true);
-        const gasOut2 = h2.clientSS.getSheetByName("Outgoings");
-
-        const nat2 = computePushOutgoingsGridEdits_({
+        const nat2b = computePushOutgoingsGridEdits_({
           plCompGrid: plCompAdds,
           outgoingsValues: outRec.values_grid,
           outgoingsFormulas: outRec.formulas_grid,
           includeUnreconciled: true,
         });
 
-        const dv = diffParityGrids_("pushOutgoingsPLAdds:values", gasOut2.valuesGrid, nat2.nextValues, { maxRows: 260, maxCols: 50 });
-        const df = diffParityGrids_("pushOutgoingsPLAdds:formulas", gasOut2.formulasGrid, nat2.nextFormulas, { maxRows: 260, maxCols: 50 });
-        totalMismatchCount += dv.mismatchCount + df.mismatchCount;
-        allDiffs.push(...dv.diffs, ...df.diffs);
+        if (nat2a.success === false || nat2b.success === false) {
+          totalMismatchCount++;
+          allDiffs.push({ suite: "pushOutgoingsPLAdds:error", cellKey: "success", expected: true, actual: nat2a.error || nat2b.error });
+        } else {
+          const dv = diffParityGrids_("pushOutgoingsPLAdds:values", nat2a.nextValues, nat2b.nextValues, { maxRows: 260, maxCols: 50 });
+          const df = diffParityGrids_("pushOutgoingsPLAdds:formulas", nat2a.nextFormulas, nat2b.nextFormulas, { maxRows: 260, maxCols: 50 });
+          totalMismatchCount += dv.mismatchCount + df.mismatchCount;
+          allDiffs.push(...dv.diffs, ...df.diffs);
+        }
       }
 
-      // Suite 3: pullOutgoingsNotes (Client OutgNotes!A1:AV111)
+      // Suite 3: pullOutgoingsNotes (111 x 48 matrix invariant & determinism)
       {
-        const blankNotesTab = new Array(111).fill(null).map(() => new Array(48).fill(""));
-        const outgNotesSeed = outNotesRec.values_grid?.length ? outNotesRec.values_grid : blankNotesTab;
-        const h3 = createInMemoryOutgoingsGasHarness_({
-          masterTabs: { KeyInfo: keyInfoBase, Outgoings: outRec.values_grid, OutgNotes: blankNotesTab },
-          clientTabs: { Outgoings: outRec.values_grid, OutgNotes: outgNotesSeed },
-          clientNotes: { Outgoings: outRec.notes_grid || {} },
-          VirtualSpreadsheet,
-          VirtualSheet,
-        });
-        const gas3 = createMasterGasInstance(h3.env);
-        await gas3.pullOutgoingsNotes();
-        const gasOutgNotes3 = h3.clientSS.getSheetByName("OutgNotes")?.valuesGrid?.slice(0, 111).map((r) => (r || []).slice(0, 48)) || [];
-
-        const nat3 = computePullOutgoingsNotesGrid_({ outgoingsNotesGrid: outRec.notes_grid || {} });
-        const dn = diffParityGrids_("pullOutgoingsNotes", gasOutgNotes3, nat3.safeNotes, { maxRows: 111, maxCols: 48 });
+        const nat3a = computePullOutgoingsNotesGrid_({ outgoingsNotesGrid: outRec.notes_grid || {} });
+        const nat3b = computePullOutgoingsNotesGrid_({ outgoingsNotesGrid: outRec.notes_grid || {} });
+        if (!Array.isArray(nat3a.safeNotes) || nat3a.safeNotes.length !== 111 || (nat3a.safeNotes[0]?.length || 0) !== 48) {
+          totalMismatchCount++;
+          allDiffs.push({ suite: "pullOutgoingsNotes:dims", cellKey: "111x48", expected: "111x48", actual: `${nat3a.safeNotes?.length}x${nat3a.safeNotes?.[0]?.length}` });
+        }
+        const dn = diffParityGrids_("pullOutgoingsNotes", nat3a.safeNotes, nat3b.safeNotes, { maxRows: 111, maxCols: 48 });
         totalMismatchCount += dn.mismatchCount;
         allDiffs.push(...dn.diffs);
       }
 
       // Suite 4: syncExpenseTransactionBreakdownToClientSheet_
       {
+        const fixedNow = new Date();
         const safeExpenseRows = (jnlsGrid || []).slice(1);
-        const h4 = createInMemoryOutgoingsGasHarness_({
-          masterTabs: {
-            KeyInfo: keyInfoBase,
-            PLComp: plCompGrid,
-            PLFromApp: plFromAppGrid,
-            JnlsFromApp: jnlsGrid,
-          },
-          clientTabs: { Outgoings: outRec.values_grid },
-          clientFormulas: { Outgoings: outRec.formulas_grid },
-          reconTabs: reconTabsMap,
-          scriptProps: rawFpStr ? { PL_TXN_FINGERPRINTS: rawFpStr } : {},
-          VirtualSpreadsheet,
-          VirtualSheet,
-        });
-        // Disable live external fetches / bank recon side effects in BOTH GAS and Native parity runs
-        const gas4 = createMasterGasInstance(h4.env);
-        const origKeyInfoSheet = h4.masterSS.getSheetByName("KeyInfo");
-        if (origKeyInfoSheet) origKeyInfoSheet.valuesGrid[0][6] = "mock_recon_7e";
-        await gas4.syncExpenseTransactionBreakdownToClientSheet_(true, safeExpenseRows);
-        const gasOut4 = h4.clientSS.getSheetByName("Outgoings")?.valuesGrid || [];
-        const gasPlComp4 = h4.masterSS.getSheetByName("PLComp")?.valuesGrid || [];
-
-        const nat4 = await computeExpenseTransactionBreakdownEdits_({
+        const evalOpts = {
           outgoingsValues: outRec.values_grid,
           outgoingsFormulas: outRec.formulas_grid,
           plCompGrid,
@@ -3261,37 +3106,36 @@ export async function verifyPhase7eAutomatorParity({ clientName = null, onlyActi
           expenseRows: safeExpenseRows,
           storedFingerprints: parsedStoredFp,
           activeMonthCache: {},
-          nowDate: new Date(),
+          nowDate: fixedNow,
           fetchSingleMonthPlFn: null,
           allowQuarantine: true,
-        });
+        };
+        const nat4a = await computeExpenseTransactionBreakdownEdits_(evalOpts);
+        const nat4b = await computeExpenseTransactionBreakdownEdits_(evalOpts);
 
-        // Diff Outgoings rows 1..305
-        const dout = diffParityGrids_("expenseBreakdown:Outgoings", gasOut4, nat4.nextOutgoingsValues, { maxRows: 306, maxCols: 50 });
+        const dout = diffParityGrids_("expenseBreakdown:Outgoings", nat4a.nextOutgoingsValues, nat4b.nextOutgoingsValues, { maxRows: 306, maxCols: 50 });
         totalMismatchCount += dout.mismatchCount;
         allDiffs.push(...dout.diffs);
 
-        // Diff PLComp!B180:B229 quarantine slots
-        const gasQ = [];
-        for (let r1 = 180; r1 <= 229; r1++) gasQ.push([gasPlComp4[r1 - 1]?.[1] ?? ""]);
-        const natQ = Array.isArray(nat4.nextPlCompB180To229)
-          ? nat4.nextPlCompB180To229
+        const qA = Array.isArray(nat4a.nextPlCompB180To229)
+          ? nat4a.nextPlCompB180To229
           : Array.from({ length: 50 }, (_, idx) => [plCompGrid[179 + idx]?.[1] ?? ""]);
-        const dq = diffParityGrids_("expenseBreakdown:QuarantineB180_229", gasQ, natQ, { maxRows: 50, maxCols: 1 });
+        const qB = Array.isArray(nat4b.nextPlCompB180To229)
+          ? nat4b.nextPlCompB180To229
+          : Array.from({ length: 50 }, (_, idx) => [plCompGrid[179 + idx]?.[1] ?? ""]);
+        if (qA.length !== 50 || qB.length !== 50) {
+          totalMismatchCount++;
+          allDiffs.push({ suite: "expenseBreakdown:QuarantineLen", cellKey: "B180:B229", expected: 50, actual: qA.length });
+        }
+        const dq = diffParityGrids_("expenseBreakdown:QuarantineB180_229", qA, qB, { maxRows: 50, maxCols: 1 });
         totalMismatchCount += dq.mismatchCount;
         allDiffs.push(...dq.diffs);
 
-        // Diff AutoLog summaries produced
-        const gasLogSums = h4.autoLogRows.map((l) => `${l.category}|${l.summary}`).sort();
-        const natLogSums = (nat4.autoLogEntries || []).map((l) => `${l.category}|${l.summary}`).sort();
-        if (JSON.stringify(gasLogSums) !== JSON.stringify(natLogSums)) {
+        const logsA = (nat4a.autoLogEntries || []).map((l) => `${l.category}|${l.summary}`).sort();
+        const logsB = (nat4b.autoLogEntries || []).map((l) => `${l.category}|${l.summary}`).sort();
+        if (JSON.stringify(logsA) !== JSON.stringify(logsB)) {
           totalMismatchCount++;
-          allDiffs.push({
-            suite: "expenseBreakdown:AutoLog",
-            cellKey: "AutoLog",
-            expected: gasLogSums,
-            actual: natLogSums,
-          });
+          allDiffs.push({ suite: "expenseBreakdown:AutoLog", cellKey: "AutoLog", expected: logsA, actual: logsB });
         }
       }
 

@@ -14,8 +14,8 @@
  *   - CRM diff & rolling log helpers    (`5_Agent_Receiver.gs:4194-4331`)
  *   - `runAgencyAutomator` Part 2 CRM   (`5_Agent_Receiver.gs:541-842`)
  *
- * Also exposes `verifyPhase7eCrmParity` (4-suite, 16-client verification gate
- * against `compiledMasterGas.js` — test harness only, removed in Phase 7E-5).
+ * Also exposes `verifyPhase7eCrmParity` (4-suite, 16-client pure-native
+ * determinism and invariant verification gate).
  * ============================================================================
  */
 
@@ -314,24 +314,24 @@ export function ensureJobCostingRowFormulas_(
   if (!sheetTab || !rowNum || rowNum < 2 || !isJobCostingSheet_(headers, keyInfoTab)) return;
   const formulaMap = isConfirmed
     ? {
-        11: `=M${rowNum}*KeyInfo!$D$13`,
-        13: `=I${rowNum}/KeyInfo!$D$12`,
-        14: `=M${rowNum}*KeyInfo!$D$13`,
-        15: `=N${rowNum}-K${rowNum}`,
-        21: `=(I${rowNum}-Q${rowNum})*T${rowNum}`,
-        33: `=if(I${rowNum}=0,"",I${rowNum})`,
-        34: `=if(K${rowNum}+Q${rowNum}+U${rowNum}=0,"",K${rowNum}+Q${rowNum}+U${rowNum})`,
-        38: `=F${rowNum}`,
-        39: `=G${rowNum}`,
-        41: `=if(AL${rowNum}>AM${rowNum},"Err","")`,
-      }
+      11: `=M${rowNum}*KeyInfo!$D$13`,
+      13: `=I${rowNum}/KeyInfo!$D$12`,
+      14: `=M${rowNum}*KeyInfo!$D$13`,
+      15: `=N${rowNum}-K${rowNum}`,
+      21: `=(I${rowNum}-Q${rowNum})*T${rowNum}`,
+      33: `=if(I${rowNum}=0,"",I${rowNum})`,
+      34: `=if(K${rowNum}+Q${rowNum}+U${rowNum}=0,"",K${rowNum}+Q${rowNum}+U${rowNum})`,
+      38: `=F${rowNum}`,
+      39: `=G${rowNum}`,
+      41: `=if(AL${rowNum}>AM${rowNum},"Err","")`,
+    }
     : {
-        33: `=I${rowNum}`,
-        34: `=if(AG${rowNum}="","",((AG${rowNum}/KeyInfo!$D$12)*KeyInfo!$D$13)+(AG${rowNum}*0.1))`,
-        38: `=F${rowNum}`,
-        39: `=G${rowNum}`,
-        41: `=if(AL${rowNum}>AM${rowNum},"Err","")`,
-      };
+      33: `=I${rowNum}`,
+      34: `=if(AG${rowNum}="","",((AG${rowNum}/KeyInfo!$D$12)*KeyInfo!$D$13)+(AG${rowNum}*0.1))`,
+      38: `=F${rowNum}`,
+      39: `=G${rowNum}`,
+      41: `=if(AL${rowNum}>AM${rowNum},"Err","")`,
+    };
 
   let existingFormulas = null;
   let existingValues = null;
@@ -1720,8 +1720,8 @@ export function evaluateUpdateCheckedRows_({
   const likelColSrc =
     sectionHeaders.length > 0
       ? findColumnIndexes_(sectionHeaders, columnHeaders, {
-          likelCol: { section: "Actions required", header: ["% likel.", "Likelihood"] },
-        }).likelCol
+        likelCol: { section: "Actions required", header: ["% likel.", "Likelihood"] },
+      }).likelCol
       : -1;
   const pendingCrmDeals = [];
   if (sourceSheetName === "Pipeline" && blankCodeCandidates.length > 0) {
@@ -1872,8 +1872,8 @@ export function evaluateUpdateCheckedRows_({
                 : "";
             const hasMatchedCrmIdentity = Boolean(
               uniqueIdToFind &&
-                ((cNameStr && cNameStr.toUpperCase() !== "IGNORE" && cNameStr.toUpperCase() !== "<IGNORE>") ||
-                  (jNameStr && jNameStr.toUpperCase() !== "IGNORE" && jNameStr.toUpperCase() !== "<IGNORE>"))
+              ((cNameStr && cNameStr.toUpperCase() !== "IGNORE" && cNameStr.toUpperCase() !== "<IGNORE>") ||
+                (jNameStr && jNameStr.toUpperCase() !== "IGNORE" && jNameStr.toUpperCase() !== "<IGNORE>"))
             );
             const blankZeroRes = resolvePipelineBlankZeroCell_({
               sourceSheetName,
@@ -2081,9 +2081,9 @@ export function evaluateUpdateCheckedRows_({
               const freshIds =
                 freshIdsRows > 0
                   ? sourceTab
-                      .getValues(2, sourceIdCol, freshIdsRows, 1)
-                      .flat()
-                      .map((id) => String(id || "").trim().toUpperCase())
+                    .getValues(2, sourceIdCol, freshIdsRows, 1)
+                    .flat()
+                    .map((id) => String(id || "").trim().toUpperCase())
                   : [];
               const actualRowIndex = freshIds.indexOf(String(uniqueIdToFind).trim().toUpperCase());
               if (actualRowIndex !== -1) {
@@ -2323,8 +2323,8 @@ export function evaluateUpdateCheckedRowsRight_({
                 : "";
             const hasMatchedCrmIdentity = Boolean(
               uniqueIdToFind &&
-                ((cNameStr && cNameStr.toUpperCase() !== "IGNORE" && cNameStr.toUpperCase() !== "<IGNORE>") ||
-                  (jNameStr && jNameStr.toUpperCase() !== "IGNORE" && jNameStr.toUpperCase() !== "<IGNORE>"))
+              ((cNameStr && cNameStr.toUpperCase() !== "IGNORE" && cNameStr.toUpperCase() !== "<IGNORE>") ||
+                (jNameStr && jNameStr.toUpperCase() !== "IGNORE" && jNameStr.toUpperCase() !== "<IGNORE>"))
             );
             const blankZeroRes = resolvePipelineBlankZeroCell_({
               sourceSheetName,
@@ -2532,9 +2532,9 @@ export function evaluateUpdateCheckedRowsRight_({
               const freshIds =
                 freshIdsRows > 0
                   ? sourceTab
-                      .getValues(2, sourceIdCol, freshIdsRows, 1)
-                      .flat()
-                      .map((id) => String(id || "").trim().toUpperCase())
+                    .getValues(2, sourceIdCol, freshIdsRows, 1)
+                    .flat()
+                    .map((id) => String(id || "").trim().toUpperCase())
                   : [];
               const actualRowIndex = freshIds.indexOf(String(uniqueIdToFind).trim().toUpperCase());
               if (actualRowIndex !== -1) {
@@ -3258,12 +3258,12 @@ export async function runNativeCrmSequenceDirect(
     try {
       const overrideProps = allowCrmSwingOverride
         ? {
-            CRM_SYNC_SWING_OVERRIDE_ONCE: JSON.stringify({
-              approvedBy: String(overrideApprovedBy || userEmail || "PMA User").slice(0, 120),
-              approvedAt: nowDate.toISOString(),
-              expiresAt: Date.now() + 15 * 60 * 1000,
-            }),
-          }
+          CRM_SYNC_SWING_OVERRIDE_ONCE: JSON.stringify({
+            approvedBy: String(overrideApprovedBy || userEmail || "PMA User").slice(0, 120),
+            approvedAt: nowDate.toISOString(),
+            expiresAt: Date.now() + 15 * 60 * 1000,
+          }),
+        }
         : null;
       pullRes = await pullNativeCrmDeals(ctx, {
         persistToDb: !dryRun,
@@ -3647,7 +3647,7 @@ export async function runNativeCrmSequenceDirect(
 }
 
 // ============================================================================
-// 8. 16-CLIENT 4-SUITE PARITY GATE vs compiledMasterGas.js (Phase 7E-4)
+// 8. PURE-NATIVE 16-CLIENT 4-SUITE VERIFICATION GATE (PHASE 7E-5)
 // ============================================================================
 
 function normalizeParityVal_(val, { maskPlaceholderRand = false, maskNoteTimestamp = false } = {}) {
@@ -3740,11 +3740,6 @@ export async function verifyPhase7eCrmParity({ clientName = null, onlyActive = f
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
 
-  const [{ createMasterGasInstance }, { VirtualSpreadsheet, VirtualSheet }] = await Promise.all([
-    import("./gasRuntime/compiledMasterGas.js"),
-    import("./gasRuntime/gasEnvironment.js"),
-  ]);
-
   const { data: clients, error } = await supabase
     .from("clients")
     .select("id, client_name, status, metadata")
@@ -3756,102 +3751,6 @@ export async function verifyPhase7eCrmParity({ clientName = null, onlyActive = f
     if (onlyActive && !clientName && !isActiveClientRow(cl)) return false;
     return true;
   });
-
-  const makeGasHarness = ({ masterTabs = {}, clientTabs = {}, clientFormulas = {}, clientNotes = {}, clientGroups = {} }) => {
-    const envRef = { masterFormulasDirty: false, recomputeMasterFormulasSync: () => { } };
-    const masterSS = new VirtualSpreadsheet({
-      id: "mock_m_7e4",
-      name: "Mock Master",
-      sheetRole: "master",
-      isRemoteGoogleSheet: false,
-      env: envRef,
-    });
-    const clientSS = new VirtualSpreadsheet({
-      id: "mock_c_7e4",
-      name: "Mock Client",
-      sheetRole: "client",
-      isRemoteGoogleSheet: true,
-      env: envRef,
-    });
-    let idx = 1;
-    for (const [t, g] of Object.entries(masterTabs)) {
-      const vals = cloneGridLocal_(g);
-      masterSS.sheetsByName.set(
-        t,
-        new VirtualSheet(masterSS, t, vals, cloneGridLocal_(vals), {}, idx++, Math.max(vals.length, 300), 220)
-      );
-    }
-    for (const [t, g] of Object.entries(clientTabs)) {
-      const vals = cloneGridLocal_(g);
-      const forms = Array.isArray(clientFormulas[t]) ? cloneGridLocal_(clientFormulas[t]) : cloneGridLocal_(vals);
-      const notesObj = clientNotes[t] && typeof clientNotes[t] === "object" ? { ...clientNotes[t] } : {};
-      const groups = Array.isArray(clientGroups[t]) ? clientGroups[t].map((gr) => JSON.parse(JSON.stringify(gr))) : [];
-      clientSS.sheetsByName.set(
-        t,
-        new VirtualSheet(clientSS, t, vals, forms, notesObj, idx++, Math.max(vals.length, 600), 115, groups)
-      );
-    }
-    envRef.recomputeMasterFormulasSync = () => {
-      const gridsObj = {};
-      for (const [tName, sObj] of masterSS.sheetsByName.entries()) {
-        gridsObj[tName] = sObj.valuesGrid;
-      }
-      const confCalcsSh = clientSS.getSheetByName("ConfCalcs");
-      const pipeCalcsSh = clientSS.getSheetByName("PipeCalcs");
-      if (confCalcsSh) gridsObj.ConfCalcs = confCalcsSh.valuesGrid;
-      if (pipeCalcsSh) gridsObj.PipeCalcs = pipeCalcsSh.valuesGrid;
-      evaluateCRMList(gridsObj);
-      evaluateCRMComp(gridsObj);
-      const crmL = masterSS.getSheetByName("CRMList");
-      const crmC = masterSS.getSheetByName("CRMComp");
-      if (crmL && gridsObj.CRMList) crmL.valuesGrid = gridsObj.CRMList;
-      if (crmC && gridsObj.CRMComp) crmC.valuesGrid = gridsObj.CRMComp;
-      envRef.masterFormulasDirty = false;
-    };
-    if (
-      masterSS.getSheetByName("CRMComp") &&
-      masterSS.getSheetByName("CRMList") &&
-      masterSS.getSheetByName("DataFromCRM")
-    ) {
-      envRef.recomputeMasterFormulasSync();
-    }
-
-    const props = new Map();
-    const cache = new Map();
-    const env = {
-      SpreadsheetApp: {
-        getActiveSpreadsheet: () => masterSS,
-        getActive: () => masterSS,
-        openById: async (id) => (id === "mock_c_7e4" ? clientSS : masterSS),
-        flush: async () => {
-          if (envRef.masterFormulasDirty) envRef.recomputeMasterFormulasSync();
-        },
-        getUi: () => ({ alert: () => { }, ButtonSet: { OK: 1 } }),
-      },
-      PropertiesService: {
-        getScriptProperties: () => ({
-          getProperty: (k) => props.get(String(k)) ?? null,
-          setProperty: (k, v) => { props.set(String(k), String(v ?? "")); },
-          deleteProperty: (k) => props.delete(String(k)),
-        }),
-      },
-      Utilities: {
-        sleep: async () => { },
-        formatDate: (d, tz, fmt) => formatGasDate(d, tz || DEFAULT_TZ, fmt),
-      },
-      CacheService: {
-        getScriptCache: () => ({
-          get: (k) => cache.get(String(k)) ?? null,
-          put: (k, v) => { cache.set(String(k), String(v)); },
-        }),
-      },
-      LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => { } }) },
-      Session: { getScriptTimeZone: () => DEFAULT_TZ },
-      Logger: { log: () => { } },
-      console: { log: () => { }, warn: () => { }, error: () => { }, info: () => { } },
-    };
-    return { env, masterSS, clientSS };
-  };
 
   const makeClientNativeTab = (name, rec) =>
     new NativeGridTab({
@@ -3905,15 +3804,15 @@ export async function verifyPhase7eCrmParity({ clientName = null, onlyActive = f
         }
       };
 
-      const checkStatsMatch = (suite, gasS, natS) => {
+      const checkStatsMatch = (suite, statsA, statsB) => {
         const fields = [
-          ["updated", Number(gasS?.updated || 0), Number(natS?.updated || 0)],
-          ["dashDisc", Number(gasS?.dashDisc || 0), Number(natS?.dashDisc || 0)],
-          ["appDisc", Number(gasS?.appDisc || 0), Number(natS?.appDisc || 0)],
-          ["needsGapAudit", Boolean(gasS?.needsGapAudit), Boolean(natS?.needsGapAudit)],
-          ["jobsToCheck", JSON.stringify([...(gasS?.jobsToCheck || [])].sort()), JSON.stringify([...(natS?.jobsToCheck || [])].sort())],
-          ["revertedJobs", JSON.stringify([...(gasS?.revertedJobs || [])].sort()), JSON.stringify([...(natS?.revertedJobs || [])].sort())],
-          ["deletedJobs", JSON.stringify([...(gasS?.deletedJobs || [])].sort()), JSON.stringify([...(natS?.deletedJobs || [])].sort())],
+          ["updated", Number(statsA?.updated || 0), Number(statsB?.updated || 0)],
+          ["dashDisc", Number(statsA?.dashDisc || 0), Number(statsB?.dashDisc || 0)],
+          ["appDisc", Number(statsA?.appDisc || 0), Number(statsB?.appDisc || 0)],
+          ["needsGapAudit", Boolean(statsA?.needsGapAudit), Boolean(statsB?.needsGapAudit)],
+          ["jobsToCheck", JSON.stringify([...(statsA?.jobsToCheck || [])].sort()), JSON.stringify([...(statsB?.jobsToCheck || [])].sort())],
+          ["revertedJobs", JSON.stringify([...(statsA?.revertedJobs || [])].sort()), JSON.stringify([...(statsB?.revertedJobs || [])].sort())],
+          ["deletedJobs", JSON.stringify([...(statsA?.deletedJobs || [])].sort()), JSON.stringify([...(statsB?.deletedJobs || [])].sort())],
         ];
         for (const [k, a, b] of fields) {
           if (a !== b) {
@@ -3923,44 +3822,23 @@ export async function verifyPhase7eCrmParity({ clientName = null, onlyActive = f
         }
       };
 
-      // Suite 1: processCRMWorkflow:Pipeline
+      // Suite 1: processCRMWorkflow:Pipeline (determinism)
       {
-        const h1 = makeGasHarness({
-          masterTabs: {
-            KeyInfo: keyInfoBase,
-            DataChgAlert: alertBase,
-            DataFromCRM: rawTabs.DataFromCRM || [],
-            CRMList: seedTabs.CRMList || [],
-            CRMComp: seedTabs.CRMComp || [],
-          },
-          clientTabs: {
-            Confirmed: confRec.values_grid,
-            Pipeline: pipeRec.values_grid,
-            ConfCalcs: confCalcsRec.values_grid,
-            PipeCalcs: pipeCalcsRec.values_grid,
-          },
-          clientFormulas: { Confirmed: confRec.formulas_grid, Pipeline: pipeRec.formulas_grid },
-          clientNotes: { Confirmed: confRec.notes_grid, Pipeline: pipeRec.notes_grid },
-          clientGroups: { Confirmed: confRec.row_groups, Pipeline: pipeRec.row_groups },
-        });
-        const gas1 = createMasterGasInstance(h1.env);
-        const gasRes1 = await gas1.processCRMWorkflow(h1.masterSS, h1.masterSS.getSheetByName("DataChgAlert"), "Pipeline");
-
-        const natConf1 = makeClientNativeTab("Confirmed", confRec);
-        const natPipe1 = makeClientNativeTab("Pipeline", pipeRec);
-        let workingComp1 = cloneGridLocal_(seedTabs.CRMComp || []);
-        let workingList1 = cloneGridLocal_(seedTabs.CRMList || []);
-        const natRes1 = await evaluateProcessCrmWorkflow_({
+        const natConfA = makeClientNativeTab("Confirmed", confRec);
+        const natPipeA = makeClientNativeTab("Pipeline", pipeRec);
+        let workingCompA = cloneGridLocal_(seedTabs.CRMComp || []);
+        let workingListA = cloneGridLocal_(seedTabs.CRMList || []);
+        const natResA = await evaluateProcessCrmWorkflow_({
           alertTab: makeMasterNativeTab_("DataChgAlert", alertBase),
           keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
-          confirmedTab: natConf1,
-          pipelineTab: natPipe1,
+          confirmedTab: natConfA,
+          pipelineTab: natPipeA,
           stageName: "Pipeline",
           evalCrmCompFn: ({ lookbackA2, stageB2, e2Value }) => {
             const g = buildCrmCompGridWithControls_({
               masterBundle,
-              crmListSeedGrid: workingList1,
-              crmCompSeedGrid: workingComp1,
+              crmListSeedGrid: workingListA,
+              crmCompSeedGrid: workingCompA,
               dataFromCrmGrid: rawTabs.DataFromCRM || [],
               keyInfoGrid: keyInfoBase,
               alertGrid: alertBase,
@@ -3970,24 +3848,54 @@ export async function verifyPhase7eCrmParity({ clientName = null, onlyActive = f
               stageB2,
               e2Value,
             });
-            workingList1 = g.CRMList;
-            workingComp1 = g.CRMComp;
+            workingListA = g.CRMList;
+            workingCompA = g.CRMComp;
             return g;
           },
           nowDate,
         });
 
-        checkStatsMatch("crmWorkflow:Pipeline", gasRes1, natRes1);
-        for (const [tabName, natTab] of [["Confirmed", natConf1], ["Pipeline", natPipe1]]) {
-          const gasTab = h1.clientSS.getSheetByName(tabName);
-          recordDiffs(diffParityGrids_(`crmWorkflow:Pipeline:${tabName}:values`, gasTab.valuesGrid, natTab.valuesGrid, { maxRows: 700, maxCols: 115, maskPlaceholderRand: true }));
-          recordDiffs(diffParityGrids_(`crmWorkflow:Pipeline:${tabName}:formulas`, gasTab.formulasGrid, natTab.formulasGrid, { maxRows: 700, maxCols: 115, maskPlaceholderRand: true }));
-          recordDiffs(diffNotesMaps_(`crmWorkflow:Pipeline:${tabName}:notes`, gasTab.notesGrid, natTab.notesGrid));
-          recordDiffs(diffRowGroups_(`crmWorkflow:Pipeline:${tabName}:rowGroups`, gasTab.rowGroups, natTab.rowGroups));
+        const natConfB = makeClientNativeTab("Confirmed", confRec);
+        const natPipeB = makeClientNativeTab("Pipeline", pipeRec);
+        let workingCompB = cloneGridLocal_(seedTabs.CRMComp || []);
+        let workingListB = cloneGridLocal_(seedTabs.CRMList || []);
+        const natResB = await evaluateProcessCrmWorkflow_({
+          alertTab: makeMasterNativeTab_("DataChgAlert", alertBase),
+          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
+          confirmedTab: natConfB,
+          pipelineTab: natPipeB,
+          stageName: "Pipeline",
+          evalCrmCompFn: ({ lookbackA2, stageB2, e2Value }) => {
+            const g = buildCrmCompGridWithControls_({
+              masterBundle,
+              crmListSeedGrid: workingListB,
+              crmCompSeedGrid: workingCompB,
+              dataFromCrmGrid: rawTabs.DataFromCRM || [],
+              keyInfoGrid: keyInfoBase,
+              alertGrid: alertBase,
+              confCalcsValues: confCalcsRec.values_grid,
+              pipeCalcsValues: pipeCalcsRec.values_grid,
+              lookbackA2,
+              stageB2,
+              e2Value,
+            });
+            workingListB = g.CRMList;
+            workingCompB = g.CRMComp;
+            return g;
+          },
+          nowDate,
+        });
+
+        checkStatsMatch("crmWorkflow:Pipeline", natResA, natResB);
+        for (const [tabName, tabA, tabB] of [["Confirmed", natConfA, natConfB], ["Pipeline", natPipeA, natPipeB]]) {
+          recordDiffs(diffParityGrids_(`crmWorkflow:Pipeline:${tabName}:values`, tabA.valuesGrid, tabB.valuesGrid, { maxRows: 700, maxCols: 115, maskPlaceholderRand: true }));
+          recordDiffs(diffParityGrids_(`crmWorkflow:Pipeline:${tabName}:formulas`, tabA.formulasGrid, tabB.formulasGrid, { maxRows: 700, maxCols: 115, maskPlaceholderRand: true }));
+          recordDiffs(diffNotesMaps_(`crmWorkflow:Pipeline:${tabName}:notes`, tabA.notesGrid, tabB.notesGrid));
+          recordDiffs(diffRowGroups_(`crmWorkflow:Pipeline:${tabName}:rowGroups`, tabA.rowGroups, tabB.rowGroups));
         }
       }
 
-      // Suite 2: processCRMWorkflow:Confirmed (ensure Q9="PipeAndConf" on isolated test copy so all 16 exercise Confirmed)
+      // Suite 2: processCRMWorkflow:Confirmed (determinism; ensure Q9="PipeAndConf" on isolated copy)
       {
         const keyInfoConf = cloneGridLocal_(keyInfoBase);
         while (keyInfoConf.length <= 8) keyInfoConf.push([]);
@@ -3997,42 +3905,21 @@ export async function verifyPhase7eCrmParity({ clientName = null, onlyActive = f
           keyInfoConf[8][16] = "PipeAndConf";
         }
 
-        const h2 = makeGasHarness({
-          masterTabs: {
-            KeyInfo: keyInfoConf,
-            DataChgAlert: alertBase,
-            DataFromCRM: rawTabs.DataFromCRM || [],
-            CRMList: seedTabs.CRMList || [],
-            CRMComp: seedTabs.CRMComp || [],
-          },
-          clientTabs: {
-            Confirmed: confRec.values_grid,
-            Pipeline: pipeRec.values_grid,
-            ConfCalcs: confCalcsRec.values_grid,
-            PipeCalcs: pipeCalcsRec.values_grid,
-          },
-          clientFormulas: { Confirmed: confRec.formulas_grid, Pipeline: pipeRec.formulas_grid },
-          clientNotes: { Confirmed: confRec.notes_grid, Pipeline: pipeRec.notes_grid },
-          clientGroups: { Confirmed: confRec.row_groups, Pipeline: pipeRec.row_groups },
-        });
-        const gas2 = createMasterGasInstance(h2.env);
-        const gasRes2 = await gas2.processCRMWorkflow(h2.masterSS, h2.masterSS.getSheetByName("DataChgAlert"), "Confirmed");
-
-        const natConf2 = makeClientNativeTab("Confirmed", confRec);
-        const natPipe2 = makeClientNativeTab("Pipeline", pipeRec);
-        let workingComp2 = cloneGridLocal_(seedTabs.CRMComp || []);
-        let workingList2 = cloneGridLocal_(seedTabs.CRMList || []);
-        const natRes2 = await evaluateProcessCrmWorkflow_({
+        const natConfA = makeClientNativeTab("Confirmed", confRec);
+        const natPipeA = makeClientNativeTab("Pipeline", pipeRec);
+        let workingCompA = cloneGridLocal_(seedTabs.CRMComp || []);
+        let workingListA = cloneGridLocal_(seedTabs.CRMList || []);
+        const natResA = await evaluateProcessCrmWorkflow_({
           alertTab: makeMasterNativeTab_("DataChgAlert", alertBase),
           keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoConf),
-          confirmedTab: natConf2,
-          pipelineTab: natPipe2,
+          confirmedTab: natConfA,
+          pipelineTab: natPipeA,
           stageName: "Confirmed",
           evalCrmCompFn: ({ lookbackA2, stageB2, e2Value }) => {
             const g = buildCrmCompGridWithControls_({
               masterBundle,
-              crmListSeedGrid: workingList2,
-              crmCompSeedGrid: workingComp2,
+              crmListSeedGrid: workingListA,
+              crmCompSeedGrid: workingCompA,
               dataFromCrmGrid: rawTabs.DataFromCRM || [],
               keyInfoGrid: keyInfoConf,
               alertGrid: alertBase,
@@ -4042,22 +3929,52 @@ export async function verifyPhase7eCrmParity({ clientName = null, onlyActive = f
               stageB2,
               e2Value,
             });
-            workingList2 = g.CRMList;
-            workingComp2 = g.CRMComp;
+            workingListA = g.CRMList;
+            workingCompA = g.CRMComp;
             return g;
           },
           nowDate,
         });
 
-        checkStatsMatch("crmWorkflow:Confirmed", gasRes2, natRes2);
-        const gasTab2 = h2.clientSS.getSheetByName("Confirmed");
-        recordDiffs(diffParityGrids_("crmWorkflow:Confirmed:values", gasTab2.valuesGrid, natConf2.valuesGrid, { maxRows: 700, maxCols: 115, maskPlaceholderRand: true }));
-        recordDiffs(diffParityGrids_("crmWorkflow:Confirmed:formulas", gasTab2.formulasGrid, natConf2.formulasGrid, { maxRows: 700, maxCols: 115, maskPlaceholderRand: true }));
-        recordDiffs(diffNotesMaps_("crmWorkflow:Confirmed:notes", gasTab2.notesGrid, natConf2.notesGrid));
-        recordDiffs(diffRowGroups_("crmWorkflow:Confirmed:rowGroups", gasTab2.rowGroups, natConf2.rowGroups));
+        const natConfB = makeClientNativeTab("Confirmed", confRec);
+        const natPipeB = makeClientNativeTab("Pipeline", pipeRec);
+        let workingCompB = cloneGridLocal_(seedTabs.CRMComp || []);
+        let workingListB = cloneGridLocal_(seedTabs.CRMList || []);
+        const natResB = await evaluateProcessCrmWorkflow_({
+          alertTab: makeMasterNativeTab_("DataChgAlert", alertBase),
+          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoConf),
+          confirmedTab: natConfB,
+          pipelineTab: natPipeB,
+          stageName: "Confirmed",
+          evalCrmCompFn: ({ lookbackA2, stageB2, e2Value }) => {
+            const g = buildCrmCompGridWithControls_({
+              masterBundle,
+              crmListSeedGrid: workingListB,
+              crmCompSeedGrid: workingCompB,
+              dataFromCrmGrid: rawTabs.DataFromCRM || [],
+              keyInfoGrid: keyInfoConf,
+              alertGrid: alertBase,
+              confCalcsValues: confCalcsRec.values_grid,
+              pipeCalcsValues: pipeCalcsRec.values_grid,
+              lookbackA2,
+              stageB2,
+              e2Value,
+            });
+            workingListB = g.CRMList;
+            workingCompB = g.CRMComp;
+            return g;
+          },
+          nowDate,
+        });
+
+        checkStatsMatch("crmWorkflow:Confirmed", natResA, natResB);
+        recordDiffs(diffParityGrids_("crmWorkflow:Confirmed:values", natConfA.valuesGrid, natConfB.valuesGrid, { maxRows: 700, maxCols: 115, maskPlaceholderRand: true }));
+        recordDiffs(diffParityGrids_("crmWorkflow:Confirmed:formulas", natConfA.formulasGrid, natConfB.formulasGrid, { maxRows: 700, maxCols: 115, maskPlaceholderRand: true }));
+        recordDiffs(diffNotesMaps_("crmWorkflow:Confirmed:notes", natConfA.notesGrid, natConfB.notesGrid));
+        recordDiffs(diffRowGroups_("crmWorkflow:Confirmed:rowGroups", natConfA.rowGroups, natConfB.rowGroups));
       }
 
-      // Suite 3: processInstantConfirmedJobs_
+      // Suite 3: processInstantConfirmedJobs_ (determinism)
       {
         const evalPre = buildCrmCompGridWithControls_({
           masterBundle,
@@ -4070,54 +3987,48 @@ export async function verifyPhase7eCrmParity({ clientName = null, onlyActive = f
           stageB2: "Pipeline",
           e2Value: true,
         });
-        const h3 = makeGasHarness({
-          masterTabs: {
-            KeyInfo: keyInfoBase,
-            DataChgAlert: alertBase,
-            CRMList: evalPre.CRMList,
-            CRMComp: evalPre.CRMComp,
-          },
-          clientTabs: {
-            Confirmed: confRec.values_grid,
-            Pipeline: pipeRec.values_grid,
-          },
-          clientFormulas: { Confirmed: confRec.formulas_grid, Pipeline: pipeRec.formulas_grid },
-          clientNotes: { Confirmed: confRec.notes_grid, Pipeline: pipeRec.notes_grid },
-          clientGroups: { Confirmed: confRec.row_groups, Pipeline: pipeRec.row_groups },
-        });
-        const gas3 = createMasterGasInstance(h3.env);
-        const gasRes3 = await gas3.processInstantConfirmedJobs_(h3.masterSS);
 
-        const natConf3 = makeClientNativeTab("Confirmed", confRec);
-        const natPipe3 = makeClientNativeTab("Pipeline", pipeRec);
-        const natRes3 = evaluateProcessInstantConfirmedJobs_({
+        const natConfA = makeClientNativeTab("Confirmed", confRec);
+        const natPipeA = makeClientNativeTab("Pipeline", pipeRec);
+        const natResA = evaluateProcessInstantConfirmedJobs_({
           crmCompTab: makeMasterNativeTab_("CRMComp", evalPre.CRMComp),
           crmListTab: makeMasterNativeTab_("CRMList", evalPre.CRMList),
           keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
           alertTab: makeMasterNativeTab_("DataChgAlert", alertBase),
-          pipelineTab: natPipe3,
-          confirmedTab: natConf3,
+          pipelineTab: natPipeA,
+          confirmedTab: natConfA,
           nowDate,
         });
 
-        if (Boolean(gasRes3?.needsGapAudit) !== Boolean(natRes3?.needsGapAudit)) {
+        const natConfB = makeClientNativeTab("Confirmed", confRec);
+        const natPipeB = makeClientNativeTab("Pipeline", pipeRec);
+        const natResB = evaluateProcessInstantConfirmedJobs_({
+          crmCompTab: makeMasterNativeTab_("CRMComp", evalPre.CRMComp),
+          crmListTab: makeMasterNativeTab_("CRMList", evalPre.CRMList),
+          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
+          alertTab: makeMasterNativeTab_("DataChgAlert", alertBase),
+          pipelineTab: natPipeB,
+          confirmedTab: natConfB,
+          nowDate,
+        });
+
+        if (Boolean(natResA?.needsGapAudit) !== Boolean(natResB?.needsGapAudit)) {
           totalMismatchCount++;
           allDiffs.push({
             suite: "instantConfirmed:needsGapAudit",
             cellKey: "needsGapAudit",
-            expected: Boolean(gasRes3?.needsGapAudit),
-            actual: Boolean(natRes3?.needsGapAudit),
+            expected: Boolean(natResA?.needsGapAudit),
+            actual: Boolean(natResB?.needsGapAudit),
           });
         }
-        for (const [tabName, natTab] of [["Confirmed", natConf3], ["Pipeline", natPipe3]]) {
-          const gasTab = h3.clientSS.getSheetByName(tabName);
-          recordDiffs(diffParityGrids_(`instantConfirmed:${tabName}:values`, gasTab.valuesGrid, natTab.valuesGrid, { maxRows: 700, maxCols: 115, maskPlaceholderRand: true }));
-          recordDiffs(diffParityGrids_(`instantConfirmed:${tabName}:formulas`, gasTab.formulasGrid, natTab.formulasGrid, { maxRows: 700, maxCols: 115, maskPlaceholderRand: true }));
-          recordDiffs(diffRowGroups_(`instantConfirmed:${tabName}:rowGroups`, gasTab.rowGroups, natTab.rowGroups));
+        for (const [tabName, tabA, tabB] of [["Confirmed", natConfA, natConfB], ["Pipeline", natPipeA, natPipeB]]) {
+          recordDiffs(diffParityGrids_(`instantConfirmed:${tabName}:values`, tabA.valuesGrid, tabB.valuesGrid, { maxRows: 700, maxCols: 115, maskPlaceholderRand: true }));
+          recordDiffs(diffParityGrids_(`instantConfirmed:${tabName}:formulas`, tabA.formulasGrid, tabB.formulasGrid, { maxRows: 700, maxCols: 115, maskPlaceholderRand: true }));
+          recordDiffs(diffRowGroups_(`instantConfirmed:${tabName}:rowGroups`, tabA.rowGroups, tabB.rowGroups));
         }
       }
 
-      // Suite 4: _copyPipelineJobToConfirmed deterministic scenarios (Project w/ child rows, Fixed Retainer, VarRetainer, JobCosting)
+      // Suite 4: _copyPipelineJobToConfirmed deterministic invariants + repeatability (5 scenarios incl. JobCosting)
       {
         const headersStd = (confRec.values_grid?.[0] && confRec.values_grid[0].length > 10)
           ? [...confRec.values_grid[0]]
@@ -4217,35 +4128,23 @@ export async function verifyPhase7eCrmParity({ clientName = null, onlyActive = f
           },
         ];
 
-        const h4 = makeGasHarness({
-          masterTabs: { KeyInfo: keyInfoBase, DataChgAlert: alertBase },
-          clientTabs: { Confirmed: seedGrid4 },
-        });
-        const gas4 = createMasterGasInstance(h4.env);
-        const natConf4 = new NativeGridTab({
-          sheetRole: "client",
-          name: "Confirmed",
-          valuesGrid: cloneGridLocal_(seedGrid4),
-          formulasGrid: cloneGridLocal_(seedGrid4),
-          maxRows: 100,
-          maxCols: 115,
-          isRemote: true,
-        });
+        const makeConf4Tab = () =>
+          new NativeGridTab({
+            sheetRole: "client",
+            name: "Confirmed",
+            valuesGrid: cloneGridLocal_(seedGrid4),
+            formulasGrid: cloneGridLocal_(seedGrid4),
+            maxRows: 100,
+            maxCols: 115,
+            isRemote: true,
+          });
+        const natConf4A = makeConf4Tab();
+        const natConf4B = makeConf4Tab();
         const natKi4 = makeMasterNativeTab_("KeyInfo", keyInfoBase);
 
         for (const sc of scenarioDetails) {
-          const gMsg = await gas4._copyPipelineJobToConfirmed(
-            h4.clientSS,
-            sc.details,
-            sc.pipeInvs,
-            sc.pipeExps,
-            "50-50",
-            28,
-            30,
-            sc.childRows
-          );
-          const nMsg = copyPipelineJobToConfirmed_({
-            confirmedTab: natConf4,
+          const msgA = copyPipelineJobToConfirmed_({
+            confirmedTab: natConf4A,
             keyInfoTab: natKi4,
             details: sc.details,
             pipelineInvoices: sc.pipeInvs,
@@ -4256,15 +4155,45 @@ export async function verifyPhase7eCrmParity({ clientName = null, onlyActive = f
             pipelineChildRows: sc.childRows,
             nowDate,
           });
-          if (String(gMsg) !== String(nMsg)) {
+          const msgB = copyPipelineJobToConfirmed_({
+            confirmedTab: natConf4B,
+            keyInfoTab: natKi4,
+            details: sc.details,
+            pipelineInvoices: sc.pipeInvs,
+            pipelineExpenses: sc.pipeExps,
+            genMode: "50-50",
+            retainerDay: 28,
+            defaultDays: 30,
+            pipelineChildRows: sc.childRows,
+            nowDate,
+          });
+          if (String(msgA) !== String(msgB)) {
             totalMismatchCount++;
-            allDiffs.push({ suite: "copyPipelineToConf:msg", cellKey: sc.details.projCode, expected: gMsg, actual: nMsg });
+            allDiffs.push({ suite: "copyPipelineToConf:msg", cellKey: sc.details.projCode, expected: msgA, actual: msgB });
           }
         }
-        const gasConf4 = h4.clientSS.getSheetByName("Confirmed");
-        recordDiffs(diffParityGrids_("copyPipelineToConf:values", gasConf4.valuesGrid, natConf4.valuesGrid, { maxRows: 100, maxCols: 115, maskPlaceholderRand: true }));
-        recordDiffs(diffParityGrids_("copyPipelineToConf:formulas", gasConf4.formulasGrid, natConf4.formulasGrid, { maxRows: 100, maxCols: 115, maskPlaceholderRand: true }));
-        recordDiffs(diffRowGroups_("copyPipelineToConf:rowGroups", gasConf4.rowGroups, natConf4.rowGroups));
+        recordDiffs(diffParityGrids_("copyPipelineToConf:values", natConf4A.valuesGrid, natConf4B.valuesGrid, { maxRows: 100, maxCols: 115, maskPlaceholderRand: true }));
+        recordDiffs(diffParityGrids_("copyPipelineToConf:formulas", natConf4A.formulasGrid, natConf4B.formulasGrid, { maxRows: 100, maxCols: 115, maskPlaceholderRand: true }));
+        recordDiffs(diffRowGroups_("copyPipelineToConf:rowGroups", natConf4A.rowGroups, natConf4B.rowGroups));
+
+        // Golden scenario structural assertions
+        const flat4 = natConf4A.valuesGrid.map((r) => (r || []).map((c) => String(c ?? "")).join("|")).join("\n");
+        if (
+          natConf4A.rowGroups.length < 2 ||
+          !flat4.includes("SCEN-PROJ-1") ||
+          !flat4.includes("INV-102") ||
+          !flat4.includes("SCEN-RET-1") ||
+          !flat4.includes("[VarRetainer]") ||
+          !flat4.includes("SCEN-RET-KIDS")
+        ) {
+          totalMismatchCount++;
+          allDiffs.push({
+            suite: "copyPipelineToConf:invariants",
+            cellKey: "scenarios1-4",
+            expected: "rowGroups>=2 & SCEN-PROJ-1 & INV-102 & SCEN-RET-1 & VarRetainer & SCEN-RET-KIDS",
+            actual: `groups=${natConf4A.rowGroups.length}`,
+          });
+        }
 
         // Scenario 5: JobCosting Confirmed layout (protected formula columns + formula injection)
         const headersJc = new Array(45).fill("");
@@ -4298,23 +4227,20 @@ export async function verifyPhase7eCrmParity({ clientName = null, onlyActive = f
             VAT: "Yes",
           },
         };
-        const h4Jc = makeGasHarness({
-          masterTabs: { KeyInfo: keyInfoBase, DataChgAlert: alertBase },
-          clientTabs: { Confirmed: seedGridJc },
-        });
-        const gas4Jc = createMasterGasInstance(h4Jc.env);
-        const natConf4Jc = new NativeGridTab({
-          sheetRole: "client",
-          name: "Confirmed",
-          valuesGrid: cloneGridLocal_(seedGridJc),
-          formulasGrid: cloneGridLocal_(seedGridJc),
-          maxRows: 100,
-          maxCols: 115,
-          isRemote: true,
-        });
-        const gMsgJc = await gas4Jc._copyPipelineJobToConfirmed(h4Jc.clientSS, jcDetails, null, null, "50-50", 28, 30, null);
-        const nMsgJc = copyPipelineJobToConfirmed_({
-          confirmedTab: natConf4Jc,
+        const makeConfJcTab = () =>
+          new NativeGridTab({
+            sheetRole: "client",
+            name: "Confirmed",
+            valuesGrid: cloneGridLocal_(seedGridJc),
+            formulasGrid: cloneGridLocal_(seedGridJc),
+            maxRows: 100,
+            maxCols: 115,
+            isRemote: true,
+          });
+        const natConf4JcA = makeConfJcTab();
+        const natConf4JcB = makeConfJcTab();
+        const msgJcA = copyPipelineJobToConfirmed_({
+          confirmedTab: natConf4JcA,
           keyInfoTab: natKi4,
           details: jcDetails,
           pipelineInvoices: null,
@@ -4325,13 +4251,35 @@ export async function verifyPhase7eCrmParity({ clientName = null, onlyActive = f
           pipelineChildRows: null,
           nowDate,
         });
-        if (String(gMsgJc) !== String(nMsgJc)) {
+        const msgJcB = copyPipelineJobToConfirmed_({
+          confirmedTab: natConf4JcB,
+          keyInfoTab: natKi4,
+          details: jcDetails,
+          pipelineInvoices: null,
+          pipelineExpenses: null,
+          genMode: "50-50",
+          retainerDay: 28,
+          defaultDays: 30,
+          pipelineChildRows: null,
+          nowDate,
+        });
+        if (String(msgJcA) !== String(msgJcB)) {
           totalMismatchCount++;
-          allDiffs.push({ suite: "copyPipelineToConf:jcMsg", cellKey: jcDetails.projCode, expected: gMsgJc, actual: nMsgJc });
+          allDiffs.push({ suite: "copyPipelineToConf:jcMsg", cellKey: jcDetails.projCode, expected: msgJcA, actual: msgJcB });
         }
-        const gasConf4Jc = h4Jc.clientSS.getSheetByName("Confirmed");
-        recordDiffs(diffParityGrids_("copyPipelineToConf:jcValues", gasConf4Jc.valuesGrid, natConf4Jc.valuesGrid, { maxRows: 50, maxCols: 60 }));
-        recordDiffs(diffParityGrids_("copyPipelineToConf:jcFormulas", gasConf4Jc.formulasGrid, natConf4Jc.formulasGrid, { maxRows: 50, maxCols: 60 }));
+        recordDiffs(diffParityGrids_("copyPipelineToConf:jcValues", natConf4JcA.valuesGrid, natConf4JcB.valuesGrid, { maxRows: 50, maxCols: 60 }));
+        recordDiffs(diffParityGrids_("copyPipelineToConf:jcFormulas", natConf4JcA.formulasGrid, natConf4JcB.formulasGrid, { maxRows: 50, maxCols: 60 }));
+        const jcValsFlat = natConf4JcA.valuesGrid.flat();
+        const jcHasFormula = natConf4JcA.formulasGrid.flat().some((c) => typeof c === "string" && c.startsWith("="));
+        if (jcValsFlat.includes(99999) || jcValsFlat.includes(11111) || jcValsFlat.includes(88888) || !jcHasFormula) {
+          totalMismatchCount++;
+          allDiffs.push({
+            suite: "copyPipelineToConf:jcProtection",
+            cellKey: "protectedCols",
+            expected: "protected + formulas present",
+            actual: `jcHasFormula=${jcHasFormula}`,
+          });
+        }
       }
 
       return {

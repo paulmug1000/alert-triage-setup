@@ -39,6 +39,7 @@ export default function RevenueCheckTab({
   onClearInitialClient,
   onTaskMarkedDone,
   eomAllTasks = [],
+  eomStatusOverrides = [],
   styles = {},
   managedClient,
   onClearManagedClient
@@ -92,15 +93,18 @@ export default function RevenueCheckTab({
     if (!selectedClient) return null;
     return (eomAllTasks || []).find(t =>
       t.clientName === selectedClient &&
+      t.active !== false &&
       (t.linkedFunction === "revenue_check" ||
-        (t.name && (t.name.toLowerCase().includes("compare dashboard month to xero month") || t.name.toLowerCase().includes("compare dashboard month"))))
+        (t.name && (t.name.toLowerCase().includes("compare dashboard month") || t.name.toLowerCase().includes("revenue comparison"))))
     );
   }, [eomAllTasks, selectedClient]);
 
   const isLinkedTaskDone = useMemo(() => {
     if (!linkedTask) return false;
-    return linkedTask.status === "done";
-  }, [linkedTask]);
+    return (eomStatusOverrides || []).find(
+      s => s.clientName === selectedClient && s.taskId === linkedTask.taskId
+    )?.status === "done";
+  }, [eomStatusOverrides, selectedClient, linkedTask]);
 
   const handleSelectClient = (c) => {
     const name = normalizeClientName(c);
@@ -215,8 +219,8 @@ export default function RevenueCheckTab({
         text: `Revenue comparison updated for ${c} (${targetMonthLabel}).`
       });
 
-      if (onTaskMarkedDone) {
-        onTaskMarkedDone(c, "revenue_check", selectedMonthKey);
+      if (onTaskMarkedDone && linkedTask?.taskId) {
+        onTaskMarkedDone(c, linkedTask.taskId);
       }
     } catch (err) {
       clearTimeout(timeoutId);
@@ -597,7 +601,13 @@ export default function RevenueCheckTab({
             {linkedTask && onTaskMarkedDone && (
               <button
                 type="button"
-                onClick={() => onTaskMarkedDone(selectedClient, linkedTask.taskId)}
+                onClick={() => {
+                  onTaskMarkedDone(selectedClient, linkedTask.taskId);
+                  setStatusMsg({
+                    type: "success",
+                    text: `EoM task marked complete for ${selectedClient}.`
+                  });
+                }}
                 style={{
                   padding: "6px 12px",
                   background: isLinkedTaskDone ? "#f0fdf4" : "#f1f5f9",

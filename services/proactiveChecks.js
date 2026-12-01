@@ -3699,7 +3699,7 @@ export async function handleClassifyPLCategory(sheets, {
       }
     }
 
-    // C. Master Sheet full sync (shared single gasEnvironment in Supabase mode, or WebApp trigger in Sheet mode)
+    // C. Master sync (native combined Outgoings & ExpenseBreakdown in Supabase mode, or WebApp trigger in Sheet mode)
     if (supaCtx && supaCtx.masterMode === "supabase") {
       const targetClient = supaCtx.clientName || clientName;
       try {

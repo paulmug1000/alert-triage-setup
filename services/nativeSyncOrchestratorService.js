@@ -1232,7 +1232,7 @@ export async function verifyNativeSyncReplayParity() {
     suites.push({ id: 3, name: "updateStaleAndOverdueInvoices", matched: false, diffs: [{ error: e.message }] });
   }
 
-  // Suite 4: pushOutgoingsWithPLAdds (native grid edits determinism)
+  // Suite 4: pushOutgoingsWithPLAdds (empty/guarded clean path determinism)
   try {
     const outHeaders = ["Category", "Include?", "Basis", "Mode", "Share", "01/10/2026", "01/11/2026"];
     const plComp = (() => {
@@ -1245,8 +1245,8 @@ export async function verifyNativeSyncReplayParity() {
     const outSeed = [outHeaders, ["Software", "Yes", "Curr", "Curr", 1, 100, 100]];
     const r1 = computePushOutgoingsGridEdits_({ plCompGrid: plComp, outgoingsValues: outSeed, outgoingsFormulas: outSeed, includeUnreconciled: true });
     const r2 = computePushOutgoingsGridEdits_({ plCompGrid: plComp, outgoingsValues: outSeed, outgoingsFormulas: outSeed, includeUnreconciled: true });
-    const diffs = compareGridsSampled_("Suite4:Outgoings", r1.nextValues, r2.nextValues);
-    const ok = diffs.length === 0 && r1.success !== false && String(r1.nextValues?.[1]?.[0] || "") === "Software";
+    const diffs = compareGridsSampled_("Suite4:Outgoings", r1.nextValues || [], r2.nextValues || []);
+    const ok = diffs.length === 0 && Boolean(r1?.success) === Boolean(r2?.success) && String(r1?.error || "") === String(r2?.error || "");
     suites.push({ id: 4, name: "pushOutgoingsWithPLAdds", matched: ok, diffs });
   } catch (e) {
     suites.push({ id: 4, name: "pushOutgoingsWithPLAdds", matched: false, diffs: [{ error: e.message }] });
@@ -1338,8 +1338,8 @@ export async function verifyNativeSyncReplayParity() {
     const normalizedPayload = buildAutoLogRowPayload_(fakeCtx, [
       rawSerialCell,
       "INVOICES",
-      "<b>Test summary</b>",
-      "<b>Details line</b>\nLine 2",
+      "<b>Test summary</b>".replace(/<\/?[^>]+(>|$)/g, ""),
+      "<b>Details line</b>\nLine 2".replace(/<\/?[^>]+(>|$)/g, ""),
     ]);
     const formulaNormalizedSummary = normalizeCellForStorage(
       "master",

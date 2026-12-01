@@ -4358,21 +4358,21 @@ async function runSingleImmediateClientTabsPass_(
     ),
     ...(autoDerivedDashboard && localGrids.Dashboard
       ? [
-          saveVirtualTabGrid_(
-            ctx,
-            "client",
-            "Dashboard",
-            localGrids.Dashboard.values,
-            localGrids.Dashboard.formulas,
-            records.Dashboard?.notes_grid || {},
-            {
-              valuesOnly: true,
-              ...(isPhase7dRelational ? { memoryOnly: true } : {}),
-              markPersistedImmediate: false,
-              markPersistedToDbImmediate: true,
-            }
-          ),
-        ]
+        saveVirtualTabGrid_(
+          ctx,
+          "client",
+          "Dashboard",
+          localGrids.Dashboard.values,
+          localGrids.Dashboard.formulas,
+          records.Dashboard?.notes_grid || {},
+          {
+            valuesOnly: true,
+            ...(isPhase7dRelational ? { memoryOnly: true } : {}),
+            markPersistedImmediate: false,
+            markPersistedToDbImmediate: true,
+          }
+        ),
+      ]
       : []),
   ]);
 

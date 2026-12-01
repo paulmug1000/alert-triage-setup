@@ -2119,33 +2119,6 @@ export default function DbView({
     );
   };
 
-  const handleSetClientAutomatorExecMode = (nextMode, clientOverride = null) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
-    runTrackedOperation(
-      `set_automator_exec_mode_${nextMode}`,
-      `Switching ${targetClient} Phase 7E automator mode to ${nextMode}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "set_client_automator_exec_mode",
-            clientName: targetClient,
-            automatorExecMode: nextMode,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Could not update Phase 7E automator mode.");
-        if (data.status) setStage2Data(data.status);
-        return {
-          type: "success",
-          text: `Switched ${targetClient} automator execution mode to ${nextMode}.`,
-        };
-      }
-    );
-  };
-
   const handleCompactClientTabBlueprints = (allClients = true, dryRun = true) => {
     if (
       !dryRun &&
@@ -8352,22 +8325,12 @@ export default function DbView({
                     borderRadius: "999px",
                     fontSize: "11px",
                     fontWeight: 600,
-                    background:
-                      activeClientObj?.automatorExecMode === "native"
-                        ? "#dcfce7"
-                        : activeClientObj?.automatorExecMode === "shadow"
-                          ? "#fef3c7"
-                          : "#f1f5f9",
-                    color:
-                      activeClientObj?.automatorExecMode === "native"
-                        ? "#166534"
-                        : activeClientObj?.automatorExecMode === "shadow"
-                          ? "#92400e"
-                          : "#475569",
-                    border: "1px solid #cbd5e1",
+                    background: "#dcfce7",
+                    color: "#166534",
+                    border: "1px solid #86efac",
                   }}
                 >
-                  {`Phase 7E: ${activeClientObj?.automatorExecMode || "gas_vm"} · ${stage2Data?.phase7eAutomator?.clientsOnNative || 0}/${allClients.length} native`}
+                  {`Phase 7E: native · GAS VM retired · ${stage2Data?.phase7eAutomator?.clientsOnNative || 0}/${allClients.length} native`}
                 </span>
               </div>
 
@@ -8434,43 +8397,6 @@ export default function DbView({
                   }}
                 >
                   <span>{`Verify 7E (${activeClientName})`}</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={!stage2Data?.phase7eAutomator?.schemaReady || isBusy}
-                  onClick={() => {
-                    const cur = activeClientObj?.automatorExecMode || "gas_vm";
-                    const next = cur === "gas_vm" ? "shadow" : cur === "shadow" ? "native" : "gas_vm";
-                    handleSetClientAutomatorExecMode(next, activeClientName);
-                  }}
-                  style={{
-                    ...actionBtnBase,
-                    background: !stage2Data?.phase7eAutomator?.schemaReady
-                      ? "#f3f4f6"
-                      : activeClientObj?.automatorExecMode === "native"
-                        ? "#dcfce7"
-                        : activeClientObj?.automatorExecMode === "shadow"
-                          ? "#fef3c7"
-                          : "#ffffff",
-                    borderColor: !stage2Data?.phase7eAutomator?.schemaReady
-                      ? "#cbd5e1"
-                      : activeClientObj?.automatorExecMode === "native"
-                        ? "#86efac"
-                        : activeClientObj?.automatorExecMode === "shadow"
-                          ? "#fcd34d"
-                          : "#cbd5e1",
-                    color: !stage2Data?.phase7eAutomator?.schemaReady ? "#9ca3af" : "#1e293b",
-                    cursor: !stage2Data?.phase7eAutomator?.schemaReady ? "not-allowed" : isBusy ? "wait" : "pointer",
-                  }}
-                >
-                  <span>
-                    {activeClientObj?.automatorExecMode === "native"
-                      ? `Switch ${activeClientName} 7E to gas VM`
-                      : activeClientObj?.automatorExecMode === "shadow"
-                        ? `Cut over ${activeClientName} 7E to native`
-                        : `Switch ${activeClientName} 7E to shadow`}
-                  </span>
                 </button>
               </div>
 

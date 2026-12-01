@@ -1,0 +1,4707 @@
+// Split module from triageEngine.js (triageSweepService.js)
+import { createHash } from "crypto";
+import { waitUntil } from "@vercel/functions";
+import { extractSheetIdFromUrl, withRetry } from "./sheetsClient.js";
+import {
+  buildAlertFingerprint,
+  buildAlertFingerprintLegacy,
+  ensureAlertMemoryTab,
+  readAlertMemory,
+  readHandledAlertHashes,
+  appendAlertMemoryRow,
+  updateAlertMemoryRow,
+  deleteAlertMemoryRows,
+  compactAlertMemory,
+  replaceHandledAlertHashesCache,
+  getHandledFingerprintHashes_,
+  findPreviousIgnoreReason,
+  normaliseArrayForFingerprint,
+} from "./alertMemory.js";
+import {
+  checkRetainerInvoices_,
+  checkCRMWipe_,
+  checkCrmSyncBlocked_,
+  checkRevenueMismatch_,
+  checkDirectCostsMismatch_,
+  checkPipelineConfirmedOverlap_,
+  checkRetainerShrinkBlocked_,
+  checkUninvoicedNewJobs_,
+  checkUninvoicedRevenue_,
+  checkDeletedInvoices_,
+  checkJobStructureErrors_,
+  checkDeletedExpenses_,
+  checkUnreceivedExpenses_,
+  checkAutoLogErrors_,
+  checkAutoLogInfiniteLoops_,
+  checkStaleUnreconGapExpenses_,
+  checkRetroactiveOutgoingsChanges_,
+  checkQuarantinedPLCategories_,
+  checkPartPaidBalances_,
+  checkSalaryForecastInActualMonth_,
+  checkExternalSheetSyncErrors_,
+  isAutoLogTimestampNewer_,
+} from "./proactiveChecks.js";
+import {
+  checkAllGASLocks,
+  setCRMMode,
+  buildInvFromAppMetaMap,
+  lookupInvFromAppMeta,
+  matchInvoiceRowByNumberAndRule,
+  normalizeAccountingInvoiceDbRow,
+} from "./sharedHelpers.js";
+import { redisClient } from "./redisClient.js";
+import { logPrecomputeRun, logFlagSweepRun, logBuildOptionsRun } from "./systemLogs.js";
+import { recordSweepRunTelemetry } from "./systemHealthWatchdog.js";
+import {
+  isPlaceholderInvoice,
+  isPlaceholderExpense,
+  isPipelineJobSuppressed,
+  hasActiveCrmIntegration,
+  resolveCanonicalOAuthHost,
+} from "../utils/helpers.js";
+import { safeCompareSecret } from "./authService.js";
+import { getCanonicalAcSheetId } from "./userPermissions.js";
+import { toSerialOrNull, edateSerial } from "./gasRuntime/masterFormulaEngine.js";
+import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
+import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "./supabaseClient.js";
+import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId } from "./masterEngineService.js";
+import { ensureFreshMasterComparisons } from "./masterSyncEngine.js";
+import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
+import {
+  preloadClientRelationalProactiveBundle,
+  isInvoicePlaceholderActiveFromBundle,
+  isExpensePlaceholderActiveFromBundle,
+  runRelationalProactiveChecksForClient,
+} from "./relationalProactiveService.js";
+import {
+  setTriageRefreshStatus,
+  PRECOMPUTED_KEY,
+  buildInvCompSummary,
+  classifyExpenseCategory,
+  buildDirCompSummary,
+  readAutoUpdatesClientRows_,
+  getExcludedClientNamesSet,
+  AUTOLOG_TYPE_PATTERNS,
+  isValidFrequency,
+  FLAG_NAMES,
+  writePrecomputedCache,
+  readRecentAutoLogEntries_,
+  evaluateAutomationStatus_,
+  isMissingItemAlertForPipelineCheck_,
+  hasPipelineOrEmptyMissingOptions_,
+} from "./triageShared.js";
+import { handleAnalyzeAlert } from "./triageAnalyzerService.js";
+import { handleAnalyzeNoActionFlag } from "./triageNoActionService.js";
+
+function isAllowedInternalChainHost_(hostname) {
+  const host = String(hostname || "").toLowerCase();
+  if (!host) return false;
+  if (host === "app.pulsedashboard.co.uk" || host === "pulsedashboard.co.uk" || host === "pma.pulsedashboard.co.uk") {
+    return true;
+  }
+  const prodHost = String(process.env.VERCEL_PROJECT_PRODUCTION_URL || "").trim().toLowerCase().replace(/^https?:\/\//, "").split("/")[0];
+  if (prodHost && host === prodHost) return true;
+  if (process.env.VERCEL_ENV === "preview" && process.env.VERCEL_URL) {
+    const prevHost = String(process.env.VERCEL_URL).trim().toLowerCase().replace(/^https?:\/\//, "").split("/")[0];
+    if (prevHost && host === prevHost) return true;
+  }
+  if (process.env.NODE_ENV !== "production" && (host === "localhost" || host === "127.0.0.1")) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Resolves the canonical base URL for internal API callbacks/chain dispatches.
+ * Strictly ignores caller-supplied baseUrl overrides and untrusted forwarded hosts.
+ */
+export function getBaseUrlFromReq(req, _ignoredFallbackUrl = "") {
+  const { host, proto } = resolveCanonicalOAuthHost(req);
+  const cleanUrl = (url) => (url ? (url.startsWith("http") ? url : `https://${url}`) : null);
+  const prodUrl = cleanUrl(process.env.VERCEL_PROJECT_PRODUCTION_URL);
+  if (prodUrl && prodUrl.includes("pulsedashboard.co.uk")) {
+    try {
+      const parsed = new URL(prodUrl);
+      if (
+        isAllowedInternalChainHost_(parsed.hostname) &&
+        (parsed.hostname === "app.pulsedashboard.co.uk" || parsed.hostname === "pma.pulsedashboard.co.uk" || parsed.hostname === host)
+      ) {
+        return prodUrl;
+      }
+    } catch (_) { }
+  }
+  return `${proto}://${host}`;
+}
+
+/**
+ * Dispatches an asynchronous HTTP step in the triage continuation chain.
+ * Uses Vercel Pro's waitUntil() so the parent lambda can terminate immediately
+ * while guaranteeing the next container is triggered.
+ */
+export function dispatchAsyncChainStep(baseUrl, payload, bypassToken = "") {
+  const { host: fallbackHost, proto: fallbackProto } = resolveCanonicalOAuthHost(null);
+  const candidateBase = (baseUrl && typeof baseUrl === "string" && baseUrl.trim())
+    ? (baseUrl.trim().startsWith("http") ? baseUrl.trim() : `https://${baseUrl.trim()}`)
+    : `${fallbackProto}://${fallbackHost}`;
+  const parsedUrl = new URL(`${candidateBase.replace(/\/+$/, "")}/api/triage`);
+  if (!isAllowedInternalChainHost_(parsedUrl.hostname)) {
+    throw new Error(`Blocked untrusted triage chain target host: ${parsedUrl.hostname}`);
+  }
+  const url = parsedUrl.toString();
+  const effectiveBypass = String(
+    bypassToken || process.env.VERCEL_BYPASS_TOKEN || process.env.VERCEL_AUTOMATION_BYPASS_SECRET || ""
+  ).trim();
+  const cronSecret = String(payload.secret || process.env.CRON_SECRET || "").trim();
+
+  const headers = {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${cronSecret}`,
+    "x-cron-secret": cronSecret,
+    ...(effectiveBypass ? { "x-vercel-protection-bypass": effectiveBypass } : {}),
+  };
+
+  const effectivePayload =
+    (payload?.action === "run_flag_sweep" || payload?.action === "build_cached_alert_options") &&
+      payload.asyncChainAck === undefined
+      ? { ...payload, asyncChainAck: true }
+      : payload;
+
+  const dispatchPromise = fetch(url, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(effectivePayload),
+    redirect: "manual",
+  })
+    .then(async (res) => {
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get("location") || "";
+        if (loc) {
+          const redirUrl = new URL(loc, url);
+          if (isAllowedInternalChainHost_(redirUrl.hostname)) {
+            const redirRes = await fetch(redirUrl.toString(), {
+              method: "POST",
+              headers,
+              body: JSON.stringify(effectivePayload),
+              redirect: "manual",
+            });
+            if (!redirRes.ok) {
+              const rText = await redirRes.text().catch(() => "");
+              console.error(`❌ [Triage Chain] Step '${payload.action}' redirect HTTP error ${redirRes.status} (${redirUrl.toString()}): ${rText}`);
+              return { ok: false, status: redirRes.status, error: rText || `HTTP ${redirRes.status}` };
+            }
+            console.log(`🔗 [Triage Chain] Dispatched step '${payload.action}' via canonical redirect (status ${redirRes.status})`);
+            return { ok: true, status: redirRes.status };
+          }
+        }
+      }
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        console.error(`❌ [Triage Chain] Step '${payload.action}' HTTP error ${res.status}: ${text}`);
+        return { ok: false, status: res.status, error: text || `HTTP ${res.status}` };
+      }
+      console.log(`🔗 [Triage Chain] Dispatched step '${payload.action}' successfully (status ${res.status})`);
+      return { ok: true, status: res.status };
+    })
+    .catch((err) => {
+      console.error(`❌ [Triage Chain] Network dispatch failure for step '${payload.action}':`, err.message);
+      return { ok: false, status: 0, error: err.message };
+    });
+
+  try {
+    if (typeof waitUntil === "function") {
+      waitUntil(dispatchPromise);
+    }
+  } catch (_) {
+    // Non-Vercel environment fallback
+  }
+
+  return dispatchPromise;
+}
+
+async function flushAsyncChainDispatch_(dispatchPromise, waitMs = 1500) {
+  if (!dispatchPromise) return { settled: false };
+  return await Promise.race([
+    dispatchPromise.then(
+      (result) => ({ settled: true, ...(result || { ok: true }) }),
+      (err) => ({ settled: true, ok: false, status: 0, error: err?.message || "Dispatch failed" })
+    ),
+    new Promise(resolve => setTimeout(() => resolve({ settled: false }), waitMs)),
+  ]);
+}
+
+async function invokeInProcessHandler_(handlerFn, sheets, body, sweepShared = null) {
+  let statusCode = 200;
+  let responsePayload = null;
+  const mockReq = {
+    method: "POST",
+    body,
+    query: {},
+    headers: {},
+    isSystemAuthorized: true,
+    _sweepShared: sweepShared,
+  };
+  const mockRes = {
+    statusCode: 200,
+    setHeader() { },
+    status(code) {
+      statusCode = code;
+      this.statusCode = code;
+      return this;
+    },
+    json(data) {
+      responsePayload = data;
+      return this;
+    },
+    end() {
+      return this;
+    },
+  };
+  await handlerFn(mockReq, mockRes, sheets);
+  return { statusCode, data: responsePayload || { success: false, error: `Empty response (HTTP ${statusCode})` } };
+}
+
+export async function runBackgroundTriageRefresh({
+  baseUrl,
+  cronSecret,
+  automationCommanderSheetId,
+  forceProactive = false,
+  forceAll = false,
+  bypassToken = "",
+  chain = true,
+}) {
+  const startTime = Date.now();
+  const effectiveBypass = String(
+    bypassToken || process.env.VERCEL_BYPASS_TOKEN || process.env.VERCEL_AUTOMATION_BYPASS_SECRET || ""
+  ).trim();
+  const internalHeaders = {
+    "Content-Type": "application/json",
+    ...(effectiveBypass ? { "x-vercel-protection-bypass": effectiveBypass } : {}),
+  };
+
+  if (chain) {
+    console.log(`\n🔗 [Background Refresh] Launching daisy-chained triage pipeline (baseUrl: ${baseUrl}, forceProactive: ${forceProactive}, forceAll: ${forceAll})...`);
+    await setTriageRefreshStatus({
+      status: "running",
+      step: "sweep",
+      progress: "Starting daisy-chained scan (batch 1)...",
+      startedAt: startTime,
+      updatedAt: Date.now(),
+    });
+
+    const stepPromise = dispatchAsyncChainStep(baseUrl, {
+      action: "run_flag_sweep",
+      secret: cronSecret,
+      automationCommanderSheetId,
+      startIdx: 0,
+      chunkSize: (forceProactive || forceAll) ? 2 : 4,
+      forceProactive,
+      forceAll,
+      baseUrl,
+      chain: true,
+      bypassToken: effectiveBypass,
+    }, effectiveBypass);
+    const dispatchOutcome = await flushAsyncChainDispatch_(stepPromise, 1500);
+    if (dispatchOutcome.settled && dispatchOutcome.ok === false) {
+      const msg = `Failed to dispatch sweep batch 1 (HTTP ${dispatchOutcome.status || "network"}): ${dispatchOutcome.error || "Unknown error"}`;
+      await setTriageRefreshStatus({
+        status: "error",
+        error: msg,
+        completedAt: Date.now(),
+        updatedAt: Date.now(),
+      }, 300).catch(() => { });
+      return { success: false, chained: true, error: msg };
+    }
+
+    return { success: true, chained: true, startedAt: startTime };
+  }
+
+  console.log(`\n🔄 [Background Refresh] Starting synchronous triage pipeline (baseUrl: ${baseUrl}, forceProactive: ${forceProactive}, forceAll: ${forceAll})...`);
+
+  // Serverless execution budget: Vercel maxDuration is 300s.
+  // Step 1: Sweep chunks up to 150s from start
+  // Step 2: Build options up to 230s from start
+  // Step 3: Store precomputed ALWAYS executes (remaining budget)
+  const SWEEP_TIME_BUDGET_MS = 150000;
+  const BUILD_TIME_BUDGET_MS = 230000;
+
+  let step1Error = null;
+  let step2Error = null;
+
+  try {
+    await setTriageRefreshStatus({
+      status: "running",
+      step: "sweep",
+      progress: "Scanning clients (batch 1)...",
+      startedAt: startTime,
+      updatedAt: Date.now(),
+    });
+
+    // Step 1: Sweep all clients in chunks
+    try {
+      let sweepHasMore = true;
+      let sweepIdx = 0;
+      while (sweepHasMore) {
+        if (Date.now() - startTime > SWEEP_TIME_BUDGET_MS) {
+          console.log(`  ⏳ [Background Refresh] Sweep time budget reached (${Math.round((Date.now() - startTime) / 1000)}s). Yielding sweep to proceed to build & store precomputed.`);
+          break;
+        }
+
+        const batchNum = Math.floor(sweepIdx / 4) + 1;
+        await setTriageRefreshStatus({
+          status: "running",
+          step: "sweep",
+          progress: `Scanning clients (batch ${batchNum})...`,
+          startedAt: startTime,
+          updatedAt: Date.now(),
+        });
+
+        console.log(`  [Background Refresh] Sweep batch ${batchNum} from index ${sweepIdx}...`);
+        const sweepResp = await fetch(`${baseUrl}/api/triage`, {
+          method: "POST",
+          headers: internalHeaders,
+          body: JSON.stringify({
+            action: "run_flag_sweep",
+            secret: cronSecret,
+            automationCommanderSheetId,
+            startIdx: sweepIdx,
+            forceProactive,
+            forceAll,
+          }),
+        });
+        const sweepData = await sweepResp.json();
+        if (!sweepResp.ok || !sweepData.success) {
+          throw new Error(sweepData.error || `Sweep failed on batch ${batchNum}`);
+        }
+        sweepHasMore = sweepData.hasMore;
+        sweepIdx = sweepData.nextIdx;
+      }
+    } catch (s1Err) {
+      console.warn("⚠️ [Background Refresh] Non-fatal warning during Step 1 (sweep):", s1Err.message);
+      step1Error = s1Err.message;
+    }
+
+    // Step 2: Build Options in chunks
+    try {
+      let hasMore = true;
+      let buildCount = 1;
+      while (hasMore) {
+        if (Date.now() - startTime > BUILD_TIME_BUDGET_MS) {
+          console.log(`  ⏳ [Background Refresh] Options build time budget reached (${Math.round((Date.now() - startTime) / 1000)}s). Yielding build to proceed to store precomputed.`);
+          break;
+        }
+
+        await setTriageRefreshStatus({
+          status: "running",
+          step: "build",
+          progress: `Generating options (batch ${buildCount})...`,
+          startedAt: startTime,
+          updatedAt: Date.now(),
+        });
+
+        console.log(`  [Background Refresh] Build batch ${buildCount}...`);
+        const buildResp = await fetch(`${baseUrl}/api/triage`, {
+          method: "POST",
+          headers: internalHeaders,
+          body: JSON.stringify({
+            action: "build_cached_alert_options",
+            baseUrl,
+            secret: cronSecret,
+            automationCommanderSheetId,
+            isContinuation: buildCount > 1,
+          }),
+        });
+        const buildData = await buildResp.json();
+        if (!buildResp.ok || !buildData.success) {
+          throw new Error(buildData.error || `Build options failed on batch ${buildCount}`);
+        }
+        hasMore = buildData.hasMore;
+        buildCount++;
+      }
+    } catch (s2Err) {
+      console.warn("⚠️ [Background Refresh] Non-fatal warning during Step 2 (build options):", s2Err.message);
+      step2Error = s2Err.message;
+    }
+
+    // Step 3: Store Precomputed Data (ALWAYS runs to guarantee Redis is fresh)
+    await setTriageRefreshStatus({
+      status: "running",
+      step: "store",
+      progress: "Finalising data...",
+      startedAt: startTime,
+      updatedAt: Date.now(),
+    });
+
+    console.log(`  [Background Refresh] Finalising precomputed data in Redis...`);
+    let existingNoActionAnalysis = {};
+    try {
+      if (!redisClient?.isOpen) await redisClient.connect();
+      const existingRaw = await redisClient.get(PRECOMPUTED_KEY);
+      if (existingRaw) existingNoActionAnalysis = JSON.parse(existingRaw).noActionAnalysisResults || {};
+    } catch (e) { /* fine */ }
+
+    const storeResp = await fetch(`${baseUrl}/api/triage`, {
+      method: "POST",
+      headers: internalHeaders,
+      body: JSON.stringify({
+        action: "store_precomputed",
+        secret: cronSecret,
+        automationCommanderSheetId,
+        noActionAnalysisResults: existingNoActionAnalysis,
+      }),
+    });
+    const storeData = await storeResp.json();
+    if (!storeResp.ok || !storeData.success) {
+      throw new Error(storeData.error || "Store precomputed failed");
+    }
+
+    const elapsedS = Math.round((Date.now() - startTime) / 1000);
+    console.log(`✅ [Background Refresh] Complete in ${elapsedS}s`);
+
+    await setTriageRefreshStatus({
+      status: "completed",
+      step: "complete",
+      progress: "Refresh complete",
+      startedAt: startTime,
+      completedAt: Date.now(),
+      updatedAt: Date.now(),
+      step1Error,
+      step2Error,
+    }, 300);
+
+    return { success: true, elapsedSeconds: elapsedS, step1Error, step2Error };
+  } catch (err) {
+    console.error("❌ [Background Refresh] Pipeline error:", err);
+    await setTriageRefreshStatus({
+      status: "error",
+      error: err.message || "Refresh failed",
+      startedAt: startTime,
+      completedAt: Date.now(),
+      updatedAt: Date.now(),
+    }, 300);
+    throw err;
+  }
+}
+
+export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null, cachedInvFromApp = null, cachedInvFormatRule = "", cachedTrackerStart = undefined) {
+  try {
+    console.log(`\n📖 Reading InvComp alerts from ${spreadsheetId}...`);
+    const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId }).catch(() => null);
+    if (!cachedData && sbCtx?.clientId && sbCtx.masterMode === "supabase" && sbCtx.comparisonExecMode === "relational") {
+      try {
+        const supabase = getSupabaseAdmin();
+        if (supabase) {
+          const [invDisc, cfgRes, dbInvRes] = await Promise.all([
+            loadRelationalDiscrepancies(sbCtx, { domain: "inv", side: "app_vs_pulse", onlyFlagged: true }),
+            supabase
+              .from("pulse_master_sync_configs")
+              .select("master_key_info_grid, inv_app_list_meta, inv_comp_controls")
+              .eq("client_id", sbCtx.clientId)
+              .maybeSingle(),
+            !Array.isArray(cachedInvFromApp)
+              ? (async () => {
+                const rows = [];
+                const PAGE_SIZE = 1000;
+                for (let from = 0; ; from += PAGE_SIZE) {
+                  const { data, error } = await supabase
+                    .from("accounting_invoices")
+                    .select("id, invoice_number, currency_code, currency_rate, recharged_amount, line_items, raw_row")
+                    .eq("client_id", sbCtx.clientId)
+                    .eq("record_kind", "invoice")
+                    .order("sort_order", { ascending: true, nullsFirst: false })
+                    .order("sheet_row_num", { ascending: true })
+                    .order("id", { ascending: true })
+                    .range(from, from + PAGE_SIZE - 1);
+                  if (error) return { data: rows, error };
+                  if (Array.isArray(data) && data.length > 0) rows.push(...data);
+                  if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
+                }
+                return { data: rows, error: null };
+              })()
+              : Promise.resolve({ data: null }),
+          ]);
+          const invFormatRuleRel = String(cachedInvFormatRule || cfgRes?.data?.inv_app_list_meta?.headerRows?.[0]?.[5] || "").trim();
+          const trackerStartRawRel = cachedTrackerStart !== undefined
+            ? cachedTrackerStart
+            : (cfgRes?.data?.master_key_info_grid?.[1]?.[1] ?? "");
+          const trackerStartSerRel = toSerialOrNull(trackerStartRawRel);
+          const preStartCut = trackerStartSerRel !== null ? edateSerial(trackerStartSerRel, -3) : null;
+          const flagCols = cfgRes?.data?.inv_comp_controls?.headerRows?.[4]?.slice(18, 25) || [
+            "Missing invoice?",
+            "Client mismatch?",
+            "Amount mismatch?",
+            "Sent date mismatch?",
+            "Duplicate inv no?",
+            "Pay date mismatch?",
+            "Status mismatch?",
+          ];
+
+          const invMetaIndexRel = Array.isArray(cachedInvFromApp)
+            ? buildInvFromAppMetaMap(cachedInvFromApp, invFormatRuleRel)
+            : null;
+          const dbInvById = new Map();
+          const exactDbInvMap = new Map();
+          if (!invMetaIndexRel && Array.isArray(dbInvRes?.data)) {
+            for (const dbRow of dbInvRes.data) {
+              if (dbRow?.id) dbInvById.set(dbRow.id, dbRow);
+              const rawNo = String(dbRow?.invoice_number ?? "").replace(/^'/, "").trim().toLowerCase();
+              if (!rawNo) continue;
+              if (!exactDbInvMap.has(rawNo)) exactDbInvMap.set(rawNo, dbRow);
+              const noHash = rawNo.replace(/^#/, "");
+              if (noHash && !exactDbInvMap.has(noHash)) exactDbInvMap.set(noHash, dbRow);
+            }
+          }
+
+          const relAlerts = [];
+          for (const dRow of invDisc?.rows || []) {
+            const f = dRow.discrepancy_flags || {};
+            if (!f.missing && !f.clientMismatch && !f.amountMismatch && !f.sentDateMismatch && !f.payDateMismatch && !f.statusMismatch) {
+              continue;
+            }
+            const app = dRow.app_snapshot || {};
+            const p = dRow.pulse_snapshot || {};
+            const row0 = 5 + (Number(dRow.row_index) || 0);
+            if (typeof preStartCut === "number") {
+              const sentSer = toSerialOrNull(app.sentDate);
+              if (sentSer !== null && sentSer < preStartCut) continue;
+            }
+            const accounting = [
+              app.client ?? "", app.job ?? "", app.gross ?? "", app.net ?? "", app.vat ?? "",
+              app.invNo ?? "", app.sentDate ?? "", app.dueDate ?? "", app.paidDate ?? "", app.status ?? "", app.type ?? "",
+            ].map((val, colIdx) => String(formatCellForDisplay("master", "InvComp", row0, colIdx, val) ?? ""));
+            const confirmed = [p.invNo ?? "", p.client ?? "", p.gross ?? "", p.sentDate ?? "", p.paidDate ?? "", p.status ?? ""]
+              .map((val, idx) => String(formatCellForDisplay("master", "InvComp", row0, 12 + idx, val) ?? ""));
+            const flags = [
+              f.missing ? "1" : "", f.clientMismatch ? "1" : "", f.amountMismatch ? "1" : "",
+              f.sentDateMismatch ? "1" : "", f.duplicateInvNo ? "1" : "", f.payDateMismatch ? "1" : "", f.statusMismatch ? "1" : "",
+            ];
+            const alert = {
+              type: "invoice",
+              sheetName: "InvComp",
+              rowNumber: row0 + 1,
+              data: { accounting, confirmed, flags },
+              flagColumns: flagCols,
+            };
+            alert.summary = buildInvCompSummary(alert);
+            const invNo = String(alert.summary?.invoiceNo || accounting[5] || confirmed[0] || "").trim();
+            const items = Array.isArray(p.matchedDashRows)
+              ? p.matchedDashRows.map((mr) => ({
+                invCompRow: Number(mr.invCompRow) || (row0 + 1),
+                client: String(mr.client || "").trim(),
+                job: String(mr.job || "").trim(),
+                grossAmount: parseFloat(String(mr.gross || "0").replace(/,/g, "")) || 0,
+                netAmount: parseFloat(String(mr.net || "0").replace(/,/g, "")) || 0,
+                vatAmount: parseFloat(String(mr.vat || "0").replace(/,/g, "")) || 0,
+                invoiceNo: String(mr.invNo || invNo).trim(),
+                sentDate: String(formatCellForDisplay("master", "InvComp", row0, 51, mr.sentDate ?? "") ?? "").trim(),
+                payDate: String(formatCellForDisplay("master", "InvComp", row0, 52, mr.paidDate ?? "") ?? "").trim(),
+                status: String(mr.status || "").trim(),
+                invSeq: String(mr.invSeq ?? "").trim(),
+                cellRef: String(mr.cellRef ?? "").trim(),
+              }))
+              : [];
+            alert.spreadsheetItems = items;
+            if (items.length > 0) {
+              alert.pulseAmounts = {
+                gross: items.reduce((s, it) => s + (Number(it.grossAmount) || 0), 0),
+                net: items.reduce((s, it) => s + (Number(it.netAmount) || 0), 0),
+                vat: items.reduce((s, it) => s + (Number(it.vatAmount) || 0), 0),
+              };
+            }
+            alert.isDuplicateInvoice = Boolean(f.duplicateInvNo) || items.length > 1;
+            let invMeta = invMetaIndexRel ? lookupInvFromAppMeta(invMetaIndexRel, invNo) : null;
+            if (!invMeta && Array.isArray(dbInvRes?.data)) {
+              const cleanK = invNo.toLowerCase().replace(/^#/, "");
+              const matchedDb =
+                (dRow.accounting_id ? dbInvById.get(dRow.accounting_id) : null) ||
+                exactDbInvMap.get(cleanK) ||
+                exactDbInvMap.get(invNo.toLowerCase()) ||
+                matchInvoiceRowByNumberAndRule(dbInvRes.data, invFormatRuleRel, invNo);
+              if (matchedDb) {
+                const detail = normalizeAccountingInvoiceDbRow(matchedDb);
+                invMeta = {
+                  rechargedAmountGbp: detail?.rechargedAmountGbp || 0,
+                  lineItems: (detail?.lineItems || []).map((li) => ({
+                    description: li.description,
+                    amountGbp: li.amountGbp,
+                    accountCode: li.accountCode,
+                    accountName: li.accountName,
+                    isRecharged: li.isRecharged,
+                    reason: li.reason,
+                  })),
+                };
+              }
+            }
+            alert.summary.rechargedAmount = invMeta?.rechargedAmountGbp || 0;
+            alert.summary.lineItems = invMeta?.lineItems || [];
+            alert.detectedRechargedAmount = invMeta?.rechargedAmountGbp || 0;
+            alert.invoiceLineItems = invMeta?.lineItems || [];
+            relAlerts.push(alert);
+          }
+          return relAlerts;
+        }
+      } catch (relInvErr) {
+        console.warn(`readInvCompAlerts Phase7A fallback (${sbCtx.clientName}):`, relInvErr?.message);
+      }
+    }
+    if (!cachedData) {
+      await ensureFreshMasterComparisons(sheets, { spreadsheetId });
+    }
+    let allRows = [];
+    let invFromAppRows = Array.isArray(cachedInvFromApp) ? cachedInvFromApp : null;
+    let invFormatRule = String(cachedInvFormatRule || "").trim();
+    let trackerStartRaw = cachedTrackerStart;
+    if (cachedData && cachedData.length > 0) {
+      allRows = cachedData;
+      // If cachedData only had columns A to Y, fetch right-hand columns AT to BD
+      if (allRows[0] && allRows[0].length < 51) {
+        try {
+          const rightResp = await withRetry(() => sheets.spreadsheets.values.get({
+            spreadsheetId, range: "InvComp!AT5:BD1000",
+          }));
+          const rightRows = rightResp.data.values || [];
+          for (let i = 0; i < allRows.length; i++) {
+            const rRow = rightRows[i] || [];
+            while (allRows[i].length < 45) allRows[i].push("");
+            for (let j = 0; j < rRow.length; j++) {
+              allRows[i][45 + j] = rRow[j];
+            }
+          }
+        } catch (e) {
+          console.warn("Could not fetch right columns for InvComp cachedData:", e.message);
+        }
+      }
+      if (!invFromAppRows || trackerStartRaw === undefined) {
+        try {
+          const metaResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
+            spreadsheetId,
+            ranges: ["InvFromApp!A1:S5000", "InvAppList!F1", "KeyInfo!B2"],
+          }));
+          if (!invFromAppRows) invFromAppRows = metaResp.data.valueRanges?.[0]?.values || [];
+          if (!invFormatRule) invFormatRule = String(metaResp.data.valueRanges?.[1]?.values?.[0]?.[0] || "").trim();
+          if (trackerStartRaw === undefined) trackerStartRaw = metaResp.data.valueRanges?.[2]?.values?.[0]?.[0] ?? "";
+        } catch (_) {
+          if (!invFromAppRows) invFromAppRows = [];
+          if (trackerStartRaw === undefined) trackerStartRaw = "";
+        }
+      }
+    } else {
+      try {
+        const batchResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
+          spreadsheetId,
+          ranges: ["InvComp!A5:BD1000", "InvFromApp!A1:S5000", "InvAppList!F1", "KeyInfo!B2"],
+        }));
+        const vRanges = batchResp.data.valueRanges || [];
+        allRows = vRanges[0]?.values || [];
+        invFromAppRows = vRanges[1]?.values || [];
+        invFormatRule = String(vRanges[2]?.values?.[0]?.[0] || "").trim();
+        if (trackerStartRaw === undefined) trackerStartRaw = vRanges[3]?.values?.[0]?.[0] ?? "";
+      } catch (_) {
+        const dataResponse = await withRetry(() => sheets.spreadsheets.values.get({
+          spreadsheetId, range: "InvComp!A5:BD1000",
+        }));
+        allRows = dataResponse.data.values || [];
+        invFromAppRows = [];
+        if (trackerStartRaw === undefined) trackerStartRaw = "";
+      }
+    }
+    const trackerStartSerial = toSerialOrNull(trackerStartRaw);
+    const invPreStartCutoff = trackerStartSerial !== null ? edateSerial(trackerStartSerial, -3) : null;
+    const invMetaIndex = buildInvFromAppMetaMap(invFromAppRows || [], invFormatRule);
+    const headers = allRows[0] || [];
+    const rows = allRows.slice(1);
+
+    // Index all spreadsheet items from columns AT through BD (col 45 to 55)
+    // AT: Client (45), AU: Job (46), AV: Invoice amount gross (47), AW: Total excl VAT net (48),
+    // AX: VAT included (49), AY: Invoice no (50), AZ: Sent date (51), BA: Pay date (52),
+    // BB: Status (53), BC: InvSeq (54), BD: CellRef (55)
+    const spreadsheetItemsByInv = {};
+    for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+      const row = rows[rIdx];
+      if (!row || row.length <= 50) continue;
+      const sInvNo = String(row[50] || "").trim();
+      if (!sInvNo || sInvNo === "(blank)" || sInvNo === "-") continue;
+      const key = sInvNo.toLowerCase();
+      const strippedKey = key.replace(/^#/, "");
+      const itemData = {
+        invCompRow: 6 + rIdx,
+        client: String(row[45] || "").trim(),
+        job: String(row[46] || "").trim(),
+        grossAmount: parseFloat(String(row[47] || "0").replace(/,/g, "")) || 0,
+        netAmount: parseFloat(String(row[48] || "0").replace(/,/g, "")) || 0,
+        vatAmount: parseFloat(String(row[49] || "0").replace(/,/g, "")) || 0,
+        invoiceNo: sInvNo,
+        sentDate: String(row[51] || "").trim(),
+        payDate: String(row[52] || "").trim(),
+        status: String(row[53] || "").trim(),
+        invSeq: String(row[54] || "").trim(),
+        cellRef: String(row[55] || "").trim(),
+      };
+      if (!spreadsheetItemsByInv[key]) spreadsheetItemsByInv[key] = [];
+      spreadsheetItemsByInv[key].push(itemData);
+      if (strippedKey !== key) {
+        if (!spreadsheetItemsByInv[strippedKey]) spreadsheetItemsByInv[strippedKey] = [];
+        spreadsheetItemsByInv[strippedKey].push(itemData);
+      }
+    }
+
+    const alerts = [];
+    for (let rowIdx = 0; rowIdx < rows.length; rowIdx++) {
+      const row = rows[rowIdx];
+      if (!row || row.length === 0) continue;
+      if (typeof invPreStartCutoff === "number") {
+        const sentSerial = toSerialOrNull(row[6]);
+        if (sentSerial !== null && sentSerial < invPreStartCutoff) continue;
+      }
+      const hasDiscrepancy = [18, 19, 20, 21, 23, 24].some((idx) => String(row[idx] || "").trim() === "1");
+      if (hasDiscrepancy) {
+        const alert = {
+          type: "invoice",
+          sheetName: "InvComp",
+          rowNumber: 6 + rowIdx,
+          data: {
+            accounting: (() => { const s = row.slice(0, 11); while (s.length < 11) s.push(""); return s; })(),
+            confirmed: (() => { const s = row.slice(12, 18); while (s.length < 6) s.push(""); return s; })(),
+            flags: (() => { const s = row.slice(18, 25); while (s.length < 7) s.push(""); return s; })(),
+          },
+          flagColumns: headers.slice(18, 25),
+        };
+        alert.summary = buildInvCompSummary(alert);
+
+        const invNo = String(alert.summary?.invoiceNo || alert.data.accounting?.[5] || alert.data.confirmed?.[0] || "").trim();
+        const cleanInvKey = invNo.toLowerCase().replace(/^#/, "");
+        let items = (cleanInvKey && cleanInvKey !== "(no reference)" && cleanInvKey !== "(unknown)")
+          ? (spreadsheetItemsByInv[cleanInvKey] || spreadsheetItemsByInv[invNo.toLowerCase()] || [])
+          : [];
+        if (items.length === 0 && alert.data.confirmed?.[0]) {
+          const confKey = String(alert.data.confirmed[0]).trim().toLowerCase().replace(/^#/, "");
+          if (confKey && confKey !== cleanInvKey) {
+            items = spreadsheetItemsByInv[confKey] || spreadsheetItemsByInv[String(alert.data.confirmed[0]).trim().toLowerCase()] || [];
+          }
+        }
+        alert.spreadsheetItems = items;
+        if (items.length > 0) {
+          alert.pulseAmounts = {
+            gross: items.reduce((s, it) => s + (Number(it.grossAmount) || 0), 0),
+            net: items.reduce((s, it) => s + (Number(it.netAmount) || 0), 0),
+            vat: items.reduce((s, it) => s + (Number(it.vatAmount) || 0), 0),
+          };
+        }
+        const isDuplicate = String(alert.data.flags[4] || "").trim() === "1" || items.length > 1;
+        alert.isDuplicateInvoice = isDuplicate;
+
+        const invMeta = lookupInvFromAppMeta(invMetaIndex, invNo);
+        if (invMeta) {
+          alert.summary.rechargedAmount = invMeta.rechargedAmountGbp || 0;
+          alert.summary.lineItems = invMeta.lineItems || [];
+          alert.detectedRechargedAmount = invMeta.rechargedAmountGbp || 0;
+          alert.invoiceLineItems = invMeta.lineItems || [];
+        } else {
+          alert.summary.rechargedAmount = 0;
+          alert.summary.lineItems = [];
+          alert.detectedRechargedAmount = 0;
+          alert.invoiceLineItems = [];
+        }
+
+        alerts.push(alert);
+      }
+    }
+    return alerts;
+  } catch (error) {
+    console.error(`❌ Error reading InvComp alerts:`, error);
+    throw error;
+  }
+}
+
+export async function readDirCompAlerts(sheets, spreadsheetId, cachedData = null, categoryConfig = null) {
+  try {
+    console.log(`\n📖 Reading DirComp alerts from ${spreadsheetId}...`);
+    const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId }).catch(() => null);
+    if (!cachedData && sbCtx?.clientId && sbCtx.masterMode === "supabase" && sbCtx.comparisonExecMode === "relational") {
+      try {
+        const supabase = getSupabaseAdmin();
+        if (supabase) {
+          const [dirDisc, cfgRes] = await Promise.all([
+            loadRelationalDiscrepancies(sbCtx, { domain: "dir", side: "app_vs_pulse", onlyFlagged: true }),
+            supabase
+              .from("pulse_master_sync_configs")
+              .select("master_key_info_grid, dir_comp_controls")
+              .eq("client_id", sbCtx.clientId)
+              .maybeSingle(),
+          ]);
+          const ki = cfgRes?.data?.master_key_info_grid || [];
+          let cfgRel = categoryConfig;
+          if (!cfgRel) {
+            const revFocus = String(ki[14]?.[1] || "Revenue").trim();
+            const rawDcMode = String(ki[7]?.[3] || "Contractors").trim();
+            cfgRel = {
+              directCostsMode: revFocus.toLowerCase() === "income" ? "Pass-through" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors"),
+              contractorsList: ki.slice(3, 22).map((r) => String(r?.[45] || "").trim()).filter(Boolean),
+              passThroughList: ki.slice(23, 40).map((r) => String(r?.[45] || "").trim()).filter(Boolean),
+              trackerStartRaw: ki[1]?.[1] ?? "",
+            };
+          } else if (cfgRel.trackerStartRaw === undefined) {
+            cfgRel = { ...cfgRel, trackerStartRaw: ki[1]?.[1] ?? "" };
+          }
+          const dirTrackerStartSerial = toSerialOrNull(cfgRel?.trackerStartRaw);
+          const dirPassThroughCutoff = dirTrackerStartSerial !== null ? edateSerial(dirTrackerStartSerial, -3) : null;
+          const flagCols = cfgRes?.data?.dir_comp_controls?.headerRows?.[4]?.slice(40, 48) || [
+            "Missing cost?", "Duplicate app ID?", "Description mismatch?", "Net mismatch?",
+            "VAT mismatch?", "Rec date mismatch?", "Pay date mismatch?", "Status mismatch?",
+          ];
+
+          const relAlerts = [];
+          for (const dRow of dirDisc?.rows || []) {
+            const f = dRow.discrepancy_flags || {};
+            if (!f.missing && !f.descMismatch && !f.netMismatch && !f.vatMismatch && !f.recDateMismatch && !f.payDateMismatch && !f.statusMismatch) {
+              continue;
+            }
+            const app = dRow.app_snapshot || {};
+            const p = dRow.pulse_snapshot || {};
+            const row0 = 6 + (Number(dRow.row_index) || 0);
+            const accounting = [
+              app.recDate ?? "", app.desc ?? "", app.net ?? "", app.ref ?? "", app.account ?? "",
+              app.status ?? "", app.txId ?? "", app.paidDate ?? "", app.vat ?? "", app.gross ?? "",
+            ].map((val, colIdx) => String(formatCellForDisplay("master", "DirComp", row0, colIdx, val) ?? ""));
+            const { flagType, expenseCategoryType } = classifyExpenseCategory(
+              accounting[4],
+              cfgRel?.contractorsList || [],
+              cfgRel?.passThroughList || [],
+              cfgRel?.directCostsMode || "Contractors"
+            );
+            if (dirTrackerStartSerial !== null) {
+              const expSerial = toSerialOrNull(accounting[0]);
+              const matchedAppId = String(p.appId || "").trim();
+              const matchedSource = String(p.source || "").trim().toUpperCase();
+              const isMatchedConfirmedSlot = Boolean(matchedAppId && matchedSource && !matchedSource.startsWith("OG-"));
+              const usePassThroughWindow =
+                (expenseCategoryType === "passthrough" || isMatchedConfirmedSlot) &&
+                typeof dirPassThroughCutoff === "number";
+              const rowCutoff = usePassThroughWindow ? dirPassThroughCutoff : dirTrackerStartSerial;
+              if (expSerial !== null && expSerial < rowCutoff) continue;
+            }
+            const confirmed = [
+              p.appId ?? "", p.client ?? "", p.job ?? "", p.desc ?? "", p.gross ?? "",
+              p.net ?? "", p.vat ?? "", p.recDate ?? "", p.paidDate ?? "", p.status ?? "", p.source ?? "",
+            ].map((val, idx) => String(formatCellForDisplay("master", "DirComp", row0, 23 + idx, val) ?? ""));
+            const flags = [
+              f.missing ? "1" : "", f.duplicateAppId ? "1" : "", f.descMismatch ? "1" : "", f.netMismatch ? "1" : "",
+              f.vatMismatch ? "1" : "", f.recDateMismatch ? "1" : "", f.payDateMismatch ? "1" : "", f.statusMismatch ? "1" : "",
+            ];
+            const alert = {
+              type: "expense",
+              flagType,
+              alertType: flagType,
+              expenseCategoryType,
+              directCostsMode: cfgRel?.directCostsMode || "Contractors",
+              sheetName: "DirComp",
+              rowNumber: 7 + (Number(dRow.row_index) || 0),
+              data: { accounting, confirmed, flags },
+              flagColumns: flagCols,
+            };
+            alert.isDuplicateExpense = Boolean(f.duplicateAppId);
+            alert.summary = buildDirCompSummary(alert);
+            relAlerts.push(alert);
+          }
+          return relAlerts;
+        }
+      } catch (relDirErr) {
+        console.warn(`readDirCompAlerts Phase7A fallback (${sbCtx.clientName}):`, relDirErr?.message);
+      }
+    }
+    if (!cachedData) {
+      await ensureFreshMasterComparisons(sheets, { spreadsheetId });
+    }
+    let allRows = [];
+    let resolvedCategoryConfig = categoryConfig;
+    if (cachedData && resolvedCategoryConfig) {
+      allRows = cachedData;
+      if (resolvedCategoryConfig.trackerStartRaw === undefined) {
+        try {
+          const b2Resp = await withRetry(() => sheets.spreadsheets.values.get({
+            spreadsheetId, range: "KeyInfo!B2",
+          }));
+          resolvedCategoryConfig = {
+            ...resolvedCategoryConfig,
+            trackerStartRaw: b2Resp.data.values?.[0]?.[0] ?? "",
+          };
+        } catch (_) {
+          resolvedCategoryConfig = { ...resolvedCategoryConfig, trackerStartRaw: "" };
+        }
+      }
+    } else if (cachedData && !resolvedCategoryConfig) {
+      allRows = cachedData;
+      try {
+        const cfgResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
+          spreadsheetId,
+          ranges: ["KeyInfo!B15", "KeyInfo!D8", "KeyInfo!AT4:AT22", "KeyInfo!AT24:AT40", "KeyInfo!B2"],
+        }));
+        const cfgRanges = cfgResp.data.valueRanges || [];
+        const revFocus = String(cfgRanges[0]?.values?.[0]?.[0] || "Revenue").trim();
+        const rawDcMode = String(cfgRanges[1]?.values?.[0]?.[0] || "Contractors").trim();
+        resolvedCategoryConfig = {
+          directCostsMode: revFocus.toLowerCase() === "income" ? "Pass-through" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors"),
+          contractorsList: (cfgRanges[2]?.values || []).map(r => String(r?.[0] || "").trim()).filter(Boolean),
+          passThroughList: (cfgRanges[3]?.values || []).map(r => String(r?.[0] || "").trim()).filter(Boolean),
+          trackerStartRaw: cfgRanges[4]?.values?.[0]?.[0] ?? "",
+        };
+      } catch (e) {
+        resolvedCategoryConfig = { directCostsMode: "Contractors", contractorsList: [], passThroughList: [], trackerStartRaw: "" };
+      }
+    } else {
+      const dataResponse = await withRetry(() => sheets.spreadsheets.values.batchGet({
+        spreadsheetId,
+        ranges: ["DirComp!A5:AV1000", "KeyInfo!B15", "KeyInfo!D8", "KeyInfo!AT4:AT22", "KeyInfo!AT24:AT40", "KeyInfo!B2"],
+      }));
+      const valueRanges = dataResponse.data.valueRanges || [];
+      allRows = valueRanges[0]?.values || [];
+      const revFocus = String(valueRanges[1]?.values?.[0]?.[0] || "Revenue").trim();
+      const rawDcMode = String(valueRanges[2]?.values?.[0]?.[0] || "Contractors").trim();
+      resolvedCategoryConfig = {
+        directCostsMode: revFocus.toLowerCase() === "income" ? "Pass-through" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors"),
+        contractorsList: (valueRanges[3]?.values || []).map(r => String(r?.[0] || "").trim()).filter(Boolean),
+        passThroughList: (valueRanges[4]?.values || []).map(r => String(r?.[0] || "").trim()).filter(Boolean),
+        trackerStartRaw: valueRanges[5]?.values?.[0]?.[0] ?? "",
+      };
+    }
+    const dirTrackerStartSerial = toSerialOrNull(resolvedCategoryConfig?.trackerStartRaw);
+    const dirPassThroughCutoff = dirTrackerStartSerial !== null ? edateSerial(dirTrackerStartSerial, -3) : null;
+    const headers = allRows[0] || [];
+    const rows = allRows.slice(1);
+    const alerts = [];
+    for (let rowIdx = 0; rowIdx < rows.length; rowIdx++) {
+      const row = rows[rowIdx];
+      if (!row || row.length === 0) continue;
+      const hasDiscrepancy = [40, 42, 43, 44, 45, 46, 47].some((idx) => String(row[idx] || "").trim() === "1");
+      if (hasDiscrepancy) {
+        const accounting = (() => { const s = row.slice(0, 10); while (s.length < 10) s.push(""); return s; })();
+        const { flagType, expenseCategoryType } = classifyExpenseCategory(
+          accounting[4],
+          resolvedCategoryConfig?.contractorsList || [],
+          resolvedCategoryConfig?.passThroughList || [],
+          resolvedCategoryConfig?.directCostsMode || "Contractors"
+        );
+        if (dirTrackerStartSerial !== null) {
+          const expSerial = toSerialOrNull(accounting[0]);
+          const matchedAppId = String(row[23] || "").trim();
+          const matchedSource = String(row[33] || "").trim().toUpperCase();
+          const isMatchedConfirmedSlot = Boolean(
+            matchedAppId && matchedSource && !matchedSource.startsWith("OG-")
+          );
+          const usePassThroughWindow =
+            (expenseCategoryType === "passthrough" || isMatchedConfirmedSlot) &&
+            typeof dirPassThroughCutoff === "number";
+          const rowCutoff = usePassThroughWindow ? dirPassThroughCutoff : dirTrackerStartSerial;
+          if (expSerial !== null && expSerial < rowCutoff) continue;
+        }
+        const alert = {
+          type: "expense",
+          flagType,
+          alertType: flagType,
+          expenseCategoryType,
+          directCostsMode: resolvedCategoryConfig?.directCostsMode || "Contractors",
+          sheetName: "DirComp",
+          rowNumber: 7 + rowIdx,
+          data: {
+            accounting,
+            confirmed: (() => { const s = row.slice(23, 34); while (s.length < 11) s.push(""); return s; })(),
+            flags: (() => { const s = row.slice(40, 48); while (s.length < 8) s.push(""); return s; })(),
+          },
+          flagColumns: headers.slice(40, 48),
+        };
+        alert.isDuplicateExpense = String(alert.data.flags[1] || "").trim() === "1";
+        alert.summary = buildDirCompSummary(alert);
+        alerts.push(alert);
+      }
+    }
+    return alerts;
+  } catch (error) {
+    console.error(`❌ Error reading DirComp alerts:`, error);
+    throw error;
+  }
+}
+
+export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes, masterSheetId) {
+  try {
+    console.log(`\n📖 Reading CRMComp alerts (${mode} mode) for ${alertTypes.join(", ")}...`);
+    const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: masterSheetId || spreadsheetId }).catch(() => null);
+    if (sbCtx?.clientId && sbCtx.masterMode === "supabase" && sbCtx.comparisonExecMode === "relational") {
+      try {
+        const supabase = getSupabaseAdmin();
+        if (supabase) {
+          const { data: cfgRow } = await supabase
+            .from("pulse_master_sync_configs")
+            .select("master_key_info_grid, data_chg_alert_grid")
+            .eq("client_id", sbCtx.clientId)
+            .maybeSingle();
+          const ki = cfgRow?.master_key_info_grid || [];
+          const dca = cfgRow?.data_chg_alert_grid || [];
+          const crmToolVal = String(ki[7]?.[16] || "").trim();
+          const crmModeVal = String(ki[8]?.[16] || "").trim();
+          if (!hasActiveCrmIntegration(crmToolVal)) return [];
+          if (mode === "Confirmed" && crmModeVal.toLowerCase() !== "pipeandconf" && crmModeVal.toLowerCase() !== "confirmed") {
+            return [];
+          }
+          const liveLocks = await checkAllGASLocks(sheets, masterSheetId || spreadsheetId, dca?.[3]?.slice(1, 9) || []);
+          if (liveLocks.crm?.locked) return [];
+
+          const SETTING_ROWS = ["missing_job", "client_mismatch", "job_name_mismatch", "revenue_mismatch",
+            "direct_costs_mismatch", "start_date_mismatch", "end_date_mismatch", "likelihood_mismatch"];
+          const parseSettingsRowSlice = (startR0, col0) => {
+            const s = {};
+            SETTING_ROWS.forEach((k, i) => {
+              const v = String(dca?.[startR0 + i]?.[col0] || "").trim().toLowerCase();
+              s[k] = v !== "ignore";
+            });
+            return s;
+          };
+          const triageSettingsRel = {
+            dashPipe: parseSettingsRowSlice(58, 2),
+            dashConf: parseSettingsRowSlice(58, 5),
+            crmPipe: parseSettingsRowSlice(71, 2),
+            crmConf: parseSettingsRowSlice(71, 5),
+          };
+
+          const [crmDisc, auxRes] = await Promise.all([
+            loadRelationalDiscrepancies(sbCtx, { domain: "crm", crmMode: mode, onlyFlagged: true }),
+            mode === "Pipeline"
+              ? (async () => {
+                const rows = [];
+                const PAGE_SIZE = 1000;
+                for (let from = 0; ; from += PAGE_SIZE) {
+                  const { data, error } = await supabase
+                    .from("pulse_jobs")
+                    .select("customer_name, job_name, project_code, likelihood_pct, copied_to_confirmed")
+                    .eq("client_id", sbCtx.clientId)
+                    .eq("tab_type", "pipeline")
+                    .order("id", { ascending: true })
+                    .range(from, from + PAGE_SIZE - 1);
+                  if (error) return { data: rows, error };
+                  if (Array.isArray(data) && data.length > 0) rows.push(...data);
+                  if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
+                }
+                return { data: rows, error: null };
+              })()
+              : Promise.all([
+                (async () => {
+                  const rows = [];
+                  const PAGE_SIZE = 1000;
+                  for (let from = 0; ; from += PAGE_SIZE) {
+                    const { data, error } = await supabase
+                      .from("pulse_jobs")
+                      .select("id, customer_name, job_name, project_code")
+                      .eq("client_id", sbCtx.clientId)
+                      .eq("tab_type", "confirmed")
+                      .order("id", { ascending: true })
+                      .range(from, from + PAGE_SIZE - 1);
+                    if (error) return { data: rows, error };
+                    if (Array.isArray(data) && data.length > 0) rows.push(...data);
+                    if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
+                  }
+                  return { data: rows, error: null };
+                })(),
+                (async () => {
+                  const rows = [];
+                  const PAGE_SIZE = 1000;
+                  for (let from = 0; ; from += PAGE_SIZE) {
+                    const { data, error } = await supabase
+                      .from("pulse_job_invoices")
+                      .select("job_id, invoice_ref")
+                      .eq("client_id", sbCtx.clientId)
+                      .order("id", { ascending: true })
+                      .range(from, from + PAGE_SIZE - 1);
+                    if (error) return { data: rows, error };
+                    if (Array.isArray(data) && data.length > 0) rows.push(...data);
+                    if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
+                  }
+                  return { data: rows, error: null };
+                })(),
+              ]),
+          ]);
+
+          const pipelineJobMapRel = new Map();
+          const confirmedInvoicedJobsRel = new Set();
+          if (mode === "Pipeline") {
+            for (const j of auxRes?.data || []) {
+              const code = String(j.project_code || "").trim().toLowerCase();
+              const client = String(j.customer_name || "").trim().toLowerCase();
+              const job = String(j.job_name || "").trim().toLowerCase();
+              const info = { likely: j.likelihood_pct, copiedToConf: j.copied_to_confirmed };
+              if (code) pipelineJobMapRel.set(`code:${code}`, info);
+              if (client && job) pipelineJobMapRel.set(`name:${client}|${job}`, info);
+            }
+          } else if (Array.isArray(auxRes)) {
+            const jobById = new Map((auxRes[0]?.data || []).map((j) => [j.id, j]));
+            for (const inv of auxRes[1]?.data || []) {
+              const ref = String(inv.invoice_ref || "").trim();
+              if (!ref || ref === "0" || /PLACE-INV|MANUAL-INV/i.test(ref)) continue;
+              const j = jobById.get(inv.job_id);
+              if (!j) continue;
+              const cCode = String(j.project_code || "").trim().toLowerCase();
+              const cClient = String(j.customer_name || "").trim().toLowerCase();
+              const cJob = String(j.job_name || "").trim().toLowerCase();
+              if (cCode) confirmedInvoicedJobsRel.add(`code:${cCode}`);
+              if (cClient && cJob) confirmedInvoicedJobsRel.add(`name:${cClient}|${cJob}`);
+            }
+          }
+
+          const relAlerts = [];
+          const SETTING_KEYS = ["missing_job", "client_mismatch", "job_name_mismatch", "revenue_mismatch", "direct_costs_mismatch", "start_date_mismatch", "end_date_mismatch", "likelihood_mismatch"];
+          const MISMATCH_FIELD_NAMES = ["Client name", "Job name", "Revenue", "Direct costs", "Start date", "End date", "% Likelihood"];
+
+          for (const alertType of alertTypes) {
+            const isDash = alertType === "crmPipeDashDiscr" || alertType === "crmConfDashDiscr";
+            const isPipe = alertType === "crmPipeDashDiscr" || alertType === "crmPipeAppDiscr";
+            if ((mode === "Pipeline") !== isPipe) continue;
+            const targetSide = isDash ? "app_vs_pulse" : "pulse_vs_app";
+            const settingsBlock = isDash ? (isPipe ? triageSettingsRel.dashPipe : triageSettingsRel.dashConf) : (isPipe ? triageSettingsRel.crmPipe : triageSettingsRel.crmConf);
+
+            for (const dRow of crmDisc?.rows || []) {
+              if (dRow.side !== targetSide) continue;
+              const f = dRow.discrepancy_flags || {};
+              const app = dRow.app_snapshot || {};
+              const p = dRow.pulse_snapshot || {};
+              const flagValues = isDash
+                ? [f.missingInDash, f.clientMismatch, f.jobNameMismatch, f.revenueMismatch, f.directCostsMismatch, f.startDateMismatch, f.endDateMismatch, f.likelihoodMismatch].map((b) => (b ? "1" : ""))
+                : [f.missingInCrm, f.clientMismatch, f.jobNameMismatch, f.revenueMismatch, f.directCostsMismatch, f.startDateMismatch, f.endDateMismatch, f.statusOrLikelMismatch].map((b) => (b ? "1" : ""));
+
+              if (!flagValues.some((v) => v === "1")) continue;
+              const filteredFlags = settingsBlock
+                ? flagValues.map((v, fi) => (v === "1" && settingsBlock[SETTING_KEYS[fi]] === false ? "0" : v))
+                : flagValues;
+
+              if (mode === "Confirmed") {
+                filteredFlags[7] = "0";
+                if (filteredFlags[1] === "1" && confirmedInvoicedJobsRel.size > 0) {
+                  const shtCode = String(p.projectCode || "").trim().toLowerCase();
+                  const shtClient = String(p.client || "").trim().toLowerCase();
+                  const shtJob = String(p.job || "").trim().toLowerCase();
+                  const crmCode = String(app.projectCode || "").trim().toLowerCase();
+                  const crmClient = String(app.client || "").trim().toLowerCase();
+                  const crmJob = String(app.job || "").trim().toLowerCase();
+                  const isInvoiced =
+                    (shtCode && confirmedInvoicedJobsRel.has(`code:${shtCode}`)) ||
+                    (crmCode && confirmedInvoicedJobsRel.has(`code:${crmCode}`)) ||
+                    (shtClient && shtJob && confirmedInvoicedJobsRel.has(`name:${shtClient}|${shtJob}`)) ||
+                    (crmClient && crmJob && confirmedInvoicedJobsRel.has(`name:${crmClient}|${crmJob}`));
+                  if (isInvoiced) filteredFlags[1] = "0";
+                }
+              }
+              if (!filteredFlags.some((v) => v === "1")) continue;
+
+              if (mode === "Pipeline") {
+                const shtCode = String(p.projectCode || "").trim().toLowerCase();
+                const shtClient = String(p.client || "").trim().toLowerCase();
+                const shtJob = String(p.job || "").trim().toLowerCase();
+                const crmCode = String(app.projectCode || "").trim().toLowerCase();
+                const crmClient = String(app.client || "").trim().toLowerCase();
+                const crmJob = String(app.job || "").trim().toLowerCase();
+                const meta =
+                  (shtCode ? pipelineJobMapRel.get(`code:${shtCode}`) : null) ||
+                  (shtClient && shtJob ? pipelineJobMapRel.get(`name:${shtClient}|${shtJob}`) : null) ||
+                  (!isDash ? null : (crmCode ? pipelineJobMapRel.get(`code:${crmCode}`) : null) || (crmClient && crmJob ? pipelineJobMapRel.get(`name:${crmClient}|${crmJob}`) : null));
+                const shtLikely = p.likelihood !== undefined && String(p.likelihood).trim() !== "" ? p.likelihood : meta?.likely;
+                const shtCopied = p.copiedToConfirmed !== undefined && String(p.copiedToConfirmed).trim() !== "" ? p.copiedToConfirmed : meta?.copiedToConf;
+                if (isPipelineJobSuppressed(shtLikely, shtCopied)) continue;
+              }
+
+              const isNotFound = filteredFlags[0] === "1";
+              const subType = isNotFound ? "not_found" : "field_mismatch";
+              const mismatchFields = filteredFlags.slice(1).map((v, i) => (v === "1" ? MISMATCH_FIELD_NAMES[i] : null)).filter(Boolean);
+              const row0 = 5 + (Number(dRow.row_index) || 0);
+              const crmData = (isDash
+                ? [app.client ?? "", app.job ?? "", app.projectCode ?? "", app.revenue ?? "", app.directCosts ?? "", app.startDate ?? "", app.endDate ?? "", app.likelihood ?? "", app.status ?? "", app.projOrRet ?? "", app.leadSource ?? "", app.dateAdded ?? "", app.productLine ?? ""]
+                : [app.projectCode ?? "", app.client ?? "", app.job ?? "", app.revenue ?? "", app.directCosts ?? "", app.startDate ?? "", app.endDate ?? "", app.likelihood ?? "", app.status ?? "", app.projOrRet ?? ""]
+              ).map((val, idx) => String(formatCellForDisplay("master", "CRMComp", row0, (isDash ? 23 : 150) + idx, val) ?? ""));
+              const sheetData = (isDash
+                ? [p.projectCode ?? "", p.client ?? "", p.job ?? "", p.revenue ?? "", p.directCosts ?? "", p.startDate ?? "", p.endDate ?? "", p.likelihood ?? "", p.copiedToConfirmed ?? ""]
+                : [p.client ?? "", p.job ?? "", p.projectCode ?? "", p.revenue ?? "", p.directCosts ?? "", p.startDate ?? "", p.endDate ?? "", p.likelihood ?? "", p.copiedToConfirmed ?? "", p.dateAdded ?? "", p.leadSource ?? "", p.productLine ?? "", p.vat ?? ""]
+              ).map((val, idx) => String(formatCellForDisplay("master", "CRMComp", row0, (isDash ? 40 : 135) + idx, val) ?? ""));
+
+              relAlerts.push({
+                type: "crm",
+                alertType,
+                subType,
+                mismatchFields,
+                mode,
+                sheetName: "CRMComp",
+                rowNumber: 7 + (Number(dRow.row_index) || 0),
+                data: { crmData, sheetData, flags: filteredFlags },
+              });
+            }
+          }
+
+          const dashAlerts = relAlerts.filter((a) => a.alertType.endsWith("DashDiscr"));
+          const getIdentityKey = (a) => {
+            const isDashA = a.alertType.endsWith("DashDiscr");
+            const code = String((isDashA ? a.data?.crmData?.[2] || a.data?.sheetData?.[0] : a.data?.crmData?.[0] || a.data?.sheetData?.[2]) || "").trim().toLowerCase();
+            const client = String((isDashA ? a.data?.crmData?.[0] || a.data?.sheetData?.[1] : a.data?.crmData?.[1] || a.data?.sheetData?.[0]) || "").trim().toLowerCase();
+            const job = String((isDashA ? a.data?.crmData?.[1] || a.data?.sheetData?.[2] : a.data?.crmData?.[2] || a.data?.sheetData?.[1]) || "").trim().toLowerCase();
+            return code ? `code:${code}` : `name:${client}|${job}`;
+          };
+          const dashMismatchKeys = new Set(dashAlerts.filter((a) => a.subType === "field_mismatch").map(getIdentityKey));
+          return relAlerts.filter((a) => !(a.alertType.endsWith("AppDiscr") && a.subType === "field_mismatch" && dashMismatchKeys.has(getIdentityKey(a))));
+        }
+      } catch (relCrmErr) {
+        console.warn(`readCRMCompAlerts Phase7A fallback (${sbCtx.clientName}):`, relCrmErr?.message);
+      }
+    }
+    await ensureFreshMasterComparisons(sheets, { spreadsheetId: masterSheetId || spreadsheetId });
+    let triageSettings = null;
+    let currentB2 = null;
+    const dcaSheetId = masterSheetId || spreadsheetId;
+    try {
+      const batchResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
+        spreadsheetId: dcaSheetId,
+        ranges: ["DataChgAlert!C59:C66", "DataChgAlert!F59:F66", "DataChgAlert!C72:C79", "DataChgAlert!F72:F79", "KeyInfo!Q8:Q9", "DataChgAlert!B4:I4", "CRMComp!B2"]
+      }));
+      const ranges = batchResp.data.valueRanges || [];
+      const crmToolVal = String(ranges[4]?.values?.[0]?.[0] || "").trim();
+      const crmModeVal = String(ranges[4]?.values?.[1]?.[0] || "").trim();
+      currentB2 = String(ranges[6]?.values?.[0]?.[0] || "").trim();
+      if (!hasActiveCrmIntegration(crmToolVal)) {
+        console.log(`  ⏭ Client has no active CRM integration ("${crmToolVal || "None"}") - skipping CRMComp alerts.`);
+        return [];
+      }
+      if (mode === "Confirmed" && crmModeVal.toLowerCase() !== "pipeandconf" && crmModeVal.toLowerCase() !== "confirmed") {
+        console.log(`  ⏭ Client CRM scope is "${crmModeVal || "Pipeline"}" (Pipeline-only) - skipping Confirmed CRMComp alerts.`);
+        return [];
+      }
+      const liveLocks = await checkAllGASLocks(sheets, dcaSheetId, ranges[5]?.values || []);
+      if (liveLocks.crm?.locked) {
+        console.log(`  ⏭ GAS CRM sequence is currently active - skipping CRMComp alert read (${mode}) to avoid mutating CRMComp!B2.`);
+        return [];
+      }
+      const SETTING_ROWS = ["missing_job", "client_mismatch", "job_name_mismatch", "revenue_mismatch",
+        "direct_costs_mismatch", "start_date_mismatch", "end_date_mismatch", "likelihood_mismatch"];
+      const parseSettings = (vals) => {
+        const s = {};
+        SETTING_ROWS.forEach((k, i) => { const v = String((vals[i] || [])[0] || "").trim().toLowerCase(); s[k] = v !== "ignore"; });
+        return s;
+      };
+      triageSettings = { dashPipe: parseSettings(ranges[0]?.values || []), dashConf: parseSettings(ranges[1]?.values || []), crmPipe: parseSettings(ranges[2]?.values || []), crmConf: parseSettings(ranges[3]?.values || []) };
+    } catch (e) { }
+
+    await setCRMMode(sheets, spreadsheetId, mode, currentB2);
+    const alerts = [];
+    let dashData = [];
+    let appData = [];
+    let pipelineCalcsData = [];
+    let confCalcsData = [];
+    try {
+      const rangesToFetch = ["CRMComp!X6:BF1000", "CRMComp!EF6:FL1000"];
+      if (mode === "Pipeline") {
+        rangesToFetch.push("CRMComp!DM6:DU1000");
+      } else if (mode === "Confirmed") {
+        rangesToFetch.push("ConfCalcs!A1:BE5000");
+      }
+      const batchResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
+        spreadsheetId, ranges: rangesToFetch, valueRenderOption: "FORMATTED_VALUE"
+      }));
+      dashData = batchResp.data.valueRanges[0]?.values || [];
+      appData = batchResp.data.valueRanges[1]?.values || [];
+      if (mode === "Pipeline") {
+        pipelineCalcsData = batchResp.data.valueRanges[2]?.values || [];
+      } else if (mode === "Confirmed") {
+        confCalcsData = batchResp.data.valueRanges[2]?.values || [];
+      }
+    } catch (e) { }
+
+    const pipelineJobMap = new Map();
+    if (mode === "Pipeline") {
+      const addRowToMap = (row) => {
+        if (!row || row.length === 0) return;
+        const pClient = String(row[0] || "").trim().toLowerCase();
+        const pJob = String(row[1] || "").trim().toLowerCase();
+        const pCode = String(row[2] || "").trim().toLowerCase();
+        const pLikely = row[7];
+        const pCopied = row[8];
+        const info = { likely: pLikely, copiedToConf: pCopied };
+        if (pCode) pipelineJobMap.set(`code:${pCode}`, info);
+        if (pClient && pJob) pipelineJobMap.set(`name:${pClient}|${pJob}`, info);
+      };
+      pipelineCalcsData.forEach(addRowToMap);
+      appData.forEach(addRowToMap);
+    }
+
+    const confirmedInvoicedJobs = new Set();
+    if (mode === "Confirmed" && confCalcsData.length > 1) {
+      const ccHeaders = (confCalcsData[0] || []).map(h => String(h ?? "").replace(/\s+/g, " ").trim().toLowerCase());
+      const findCcHdr = (candidates, fallbackIdx) => {
+        for (const c of candidates) {
+          const idx = ccHeaders.indexOf(c);
+          if (idx >= 0) return idx;
+        }
+        return fallbackIdx;
+      };
+      const colClient = findCcHdr(["client"], 0);
+      const colJob = findCcHdr(["job name", "job"], 1);
+      const colCode = findCcHdr(["project code", "code"], 2);
+      const colRev = findCcHdr(["revenue (proj total / ongoing pm) - excl vat", "job revenue", "revenue"], 32);
+      const colStart = findCcHdr(["start date", "date job will start"], 37);
+      const colInv1 = findCcHdr(["inv 1 ref"], 42);
+      const colInv2 = findCcHdr(["inv 2 ref"], 49);
+      const colInv3 = findCcHdr(["inv 3 ref"], 56);
+
+      let activeBlock = null;
+      for (let r = 1; r < confCalcsData.length; r++) {
+        const ccRow = confCalcsData[r];
+        if (!ccRow || ccRow.length === 0) continue;
+        const ccClient = String(ccRow[colClient] ?? "").trim().toLowerCase();
+        const ccJob = String(ccRow[colJob] ?? "").trim().toLowerCase();
+        const ccCode = String(ccRow[colCode] ?? "").trim().toLowerCase();
+        if (!ccClient && !ccJob && !ccCode) continue;
+
+        const ccRev = parseFloat(String(ccRow[colRev] ?? "").replace(/[^0-9.-]/g, "")) || 0;
+        const ccStart = String(ccRow[colStart] ?? "").trim();
+        const isChildRow = Boolean(
+          activeBlock &&
+          ccClient === activeBlock.client &&
+          ccJob === activeBlock.job &&
+          ccRev === 0 &&
+          ccStart === ""
+        );
+        if (!isChildRow) {
+          activeBlock = { client: ccClient, job: ccJob, code: ccCode };
+        } else if (!activeBlock.code && ccCode) {
+          activeBlock.code = ccCode;
+        }
+
+        const hasRealInvoice = [colInv1, colInv2, colInv3].some((cIdx) => {
+          const ref = String(ccRow[cIdx] ?? "").trim();
+          return ref !== "" && ref !== "0" && !/PLACE-INV|MANUAL-INV/i.test(ref);
+        });
+        if (hasRealInvoice) {
+          if (activeBlock.code) confirmedInvoicedJobs.add(`code:${activeBlock.code}`);
+          if (activeBlock.client && activeBlock.job) {
+            confirmedInvoicedJobs.add(`name:${activeBlock.client}|${activeBlock.job}`);
+          }
+        }
+      }
+    }
+
+    for (const alertType of alertTypes) {
+      let dataRange, crmDataCols, sheetDataCols, flagCols, flagStartIdx;
+      const isDash = alertType === "crmPipeDashDiscr" || alertType === "crmConfDashDiscr";
+      const isPipe = alertType === "crmPipeDashDiscr" || alertType === "crmPipeAppDiscr";
+      const settingsBlock = triageSettings ? (isDash ? (isPipe ? triageSettings.dashPipe : triageSettings.dashConf) : (isPipe ? triageSettings.crmPipe : triageSettings.crmConf)) : null;
+
+      if (mode === "Pipeline") {
+        if (alertType === "crmPipeDashDiscr") {
+          dataRange = "CRMComp!X6:BF1000"; crmDataCols = [0, 13]; sheetDataCols = [17, 26]; flagCols = [27, 35]; flagStartIdx = 27;
+        } else if (alertType === "crmPipeAppDiscr") {
+          dataRange = "CRMComp!EF6:FL1000"; sheetDataCols = [0, 13]; crmDataCols = [15, 25]; flagCols = [25, 33]; flagStartIdx = 25;
+        }
+      } else if (mode === "Confirmed") {
+        if (alertType === "crmConfDashDiscr") {
+          dataRange = "CRMComp!X6:BF1000"; crmDataCols = [0, 13]; sheetDataCols = [17, 26]; flagCols = [27, 35]; flagStartIdx = 27;
+        } else if (alertType === "crmConfAppDiscr") {
+          dataRange = "CRMComp!EF6:FL1000"; sheetDataCols = [0, 13]; crmDataCols = [15, 25]; flagCols = [25, 33]; flagStartIdx = 25;
+        }
+      }
+
+      if (!dataRange) continue;
+      let rows = [];
+      if (dataRange.includes("X6:BF")) rows = dashData;
+      else if (dataRange.includes("EF6:FL")) rows = appData;
+
+      if (rows.length === 0) {
+        try {
+          const dataResponse = await withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId, range: dataRange, valueRenderOption: "FORMATTED_VALUE" }));
+          rows = dataResponse.data.values || [];
+        } catch (e) { continue; }
+      }
+
+      for (let rowIdx = 0; rowIdx < rows.length; rowIdx++) {
+        const row = rows[rowIdx];
+        if (!row || row.length === 0) continue;
+        const flagValues = [0, 1, 2, 3, 4, 5, 6, 7].map(i => String(row[flagStartIdx + i] || "").trim());
+        if (!flagValues.some(v => v === "1")) continue;
+        const SETTING_KEYS = ["missing_job", "client_mismatch", "job_name_mismatch", "revenue_mismatch", "direct_costs_mismatch", "start_date_mismatch", "end_date_mismatch", "likelihood_mismatch"];
+        const filteredFlags = settingsBlock ? flagValues.map((v, fi) => {
+          if (v !== "1") return v;
+          const sk = SETTING_KEYS[fi];
+          return (sk && settingsBlock[sk] === false) ? "0" : v;
+        }) : flagValues;
+        // Confirmed mode suppression rule:
+        // Confirmed jobs are already won and do not track likelihood in Confirmed tab;
+        // also suppress CRM client_mismatch when the Confirmed job block already has a real linked invoice (Xero client name takes precedence).
+        if (mode === "Confirmed") {
+          filteredFlags[7] = "0";
+          if (filteredFlags[1] === "1" && confirmedInvoicedJobs.size > 0) {
+            let shtCode = "", shtClient = "", shtJob = "", crmCode = "", crmClient = "", crmJob = "";
+            if (alertType === "crmConfAppDiscr") {
+              shtClient = String(row[0] || "").trim().toLowerCase();
+              shtJob = String(row[1] || "").trim().toLowerCase();
+              shtCode = String(row[2] || "").trim().toLowerCase();
+              crmCode = String(row[15] || "").trim().toLowerCase();
+              crmClient = String(row[16] || "").trim().toLowerCase();
+              crmJob = String(row[17] || "").trim().toLowerCase();
+            } else if (alertType === "crmConfDashDiscr") {
+              crmClient = String(row[0] || "").trim().toLowerCase();
+              crmJob = String(row[1] || "").trim().toLowerCase();
+              crmCode = String(row[2] || "").trim().toLowerCase();
+              shtCode = String(row[17] || "").trim().toLowerCase();
+              shtClient = String(row[18] || "").trim().toLowerCase();
+              shtJob = String(row[19] || "").trim().toLowerCase();
+            }
+            const isInvoiced =
+              (shtCode && confirmedInvoicedJobs.has(`code:${shtCode}`)) ||
+              (crmCode && confirmedInvoicedJobs.has(`code:${crmCode}`)) ||
+              (shtClient && shtJob && confirmedInvoicedJobs.has(`name:${shtClient}|${shtJob}`)) ||
+              (crmClient && crmJob && confirmedInvoicedJobs.has(`name:${crmClient}|${crmJob}`));
+            if (isInvoiced) {
+              filteredFlags[1] = "0";
+            }
+          }
+        }
+        if (!filteredFlags.some(v => v === "1")) continue;
+
+        // Pipeline CRM suppression rule:
+        // Do not raise any alert if the job in the Pipeline tab has:
+        // a) 0% likelihood, or
+        // b) "copied to confirmed tab" says "Yes" (regardless of % likelihood)
+        if (mode === "Pipeline") {
+          if (alertType === "crmPipeAppDiscr") {
+            const shtCode = String(row[2] || "").trim().toLowerCase();
+            const shtClient = String(row[0] || "").trim().toLowerCase();
+            const shtJob = String(row[1] || "").trim().toLowerCase();
+            const meta = (shtCode ? pipelineJobMap.get(`code:${shtCode}`) : null)
+              || (shtClient && shtJob ? pipelineJobMap.get(`name:${shtClient}|${shtJob}`) : null);
+            const shtLikely = (row[7] !== undefined && String(row[7]).trim() !== "") ? row[7] : meta?.likely;
+            const shtCopied = (row[8] !== undefined && String(row[8]).trim() !== "") ? row[8] : meta?.copiedToConf;
+            if (isPipelineJobSuppressed(shtLikely, shtCopied)) {
+              continue;
+            }
+          } else if (alertType === "crmPipeDashDiscr") {
+            const shtCode = String(row[17] || "").trim().toLowerCase();
+            const shtClient = String(row[18] || "").trim().toLowerCase();
+            const shtJob = String(row[19] || "").trim().toLowerCase();
+            const crmCode = String(row[2] || "").trim().toLowerCase();
+            const crmClient = String(row[0] || "").trim().toLowerCase();
+            const crmJob = String(row[1] || "").trim().toLowerCase();
+
+            const meta = (shtCode ? pipelineJobMap.get(`code:${shtCode}`) : null)
+              || (shtClient && shtJob ? pipelineJobMap.get(`name:${shtClient}|${shtJob}`) : null)
+              || (crmCode ? pipelineJobMap.get(`code:${crmCode}`) : null)
+              || (crmClient && crmJob ? pipelineJobMap.get(`name:${crmClient}|${crmJob}`) : null);
+
+            const shtLikely = (row[24] !== undefined && String(row[24]).trim() !== "") ? row[24] : meta?.likely;
+            const shtCopied = meta?.copiedToConf;
+            if (isPipelineJobSuppressed(shtLikely, shtCopied)) {
+              continue;
+            }
+          }
+        }
+
+        const isNotFound = filteredFlags[0] === "1";
+        const mismatchFlags = filteredFlags.slice(1);
+        const subType = isNotFound ? "not_found" : "field_mismatch";
+        const MISMATCH_FIELD_NAMES = ["Client name", "Job name", "Revenue", "Direct costs", "Start date", "End date", "% Likelihood"];
+        const mismatchFields = mismatchFlags.map((v, i) => v === "1" ? MISMATCH_FIELD_NAMES[i] : null).filter(Boolean);
+        const padSlice = (arr, start, end) => {
+          const slice = arr.slice(start, end);
+          const len = end - start;
+          while (slice.length < len) slice.push("");
+          return slice;
+        };
+        alerts.push({
+          type: "crm", alertType, subType, mismatchFields, mode, sheetName: "CRMComp", rowNumber: 7 + rowIdx,
+          data: { crmData: padSlice(row, crmDataCols[0], crmDataCols[1]), sheetData: padSlice(row, sheetDataCols[0], sheetDataCols[1]), flags: filteredFlags },
+        });
+      }
+    }
+
+    const dashAlerts = alerts.filter(a => a.alertType.endsWith("DashDiscr"));
+    const getIdentityKey = (a) => {
+      let code = "", client = "", job = "";
+      if (a.alertType.endsWith("DashDiscr")) {
+        code = String(a.data?.crmData?.[2] || a.data?.sheetData?.[0] || "").trim().toLowerCase();
+        client = String(a.data?.crmData?.[0] || a.data?.sheetData?.[1] || "").trim().toLowerCase();
+        job = String(a.data?.crmData?.[1] || a.data?.sheetData?.[2] || "").trim().toLowerCase();
+      } else {
+        code = String(a.data?.crmData?.[0] || a.data?.sheetData?.[2] || "").trim().toLowerCase();
+        client = String(a.data?.crmData?.[1] || a.data?.sheetData?.[0] || "").trim().toLowerCase();
+        job = String(a.data?.crmData?.[2] || a.data?.sheetData?.[1] || "").trim().toLowerCase();
+      }
+      return code ? `code:${code}` : `name:${client}|${job}`;
+    };
+
+    const dashMismatchKeys = new Set(dashAlerts.filter(a => a.subType === "field_mismatch").map(getIdentityKey));
+    const filteredAlerts = alerts.filter(a => {
+      if (a.alertType.endsWith("AppDiscr") && a.subType === "field_mismatch") {
+        if (dashMismatchKeys.has(getIdentityKey(a))) return false;
+      }
+      return true;
+    });
+
+    return filteredAlerts;
+  } catch (error) {
+    throw error;
+  }
+}
+
+export async function handleDebugCompareTriage(req, res, sheets) {
+  const { clientSheetId, masterSheetId, clientName: debugClientName, automationCommanderSheetId } = req.body;
+  if (!clientSheetId || !masterSheetId || !debugClientName || !automationCommanderSheetId) {
+    return res.status(400).json({ success: false, error: "Missing required fields" });
+  }
+  try {
+    const debugSheetIdClean = extractSheetIdFromUrl(masterSheetId) || masterSheetId;
+    const clientFlags = req.body.clientFlags || {};
+
+    const invAlerts = clientFlags.invoiceDashboardDiscr
+      ? await readInvCompAlerts(sheets, debugSheetIdClean).catch(e => { console.log(`  ⚠ InvComp read error: ${e.message}`); return []; })
+      : [];
+    const dirAlerts = (clientFlags.contractorsDashboardDiscr || clientFlags.passThroughDashboardDiscr || clientFlags.expenseDashboardDiscr)
+      ? await readDirCompAlerts(sheets, debugSheetIdClean).catch(e => { console.log(`  ⚠ DirComp read error: ${e.message}`); return []; })
+      : [];
+
+    const pipeFlags = ["crmPipeDashDiscr", "crmPipeAppDiscr"].filter(f => clientFlags[f]);
+    const crmPipeAlerts = pipeFlags.length > 0
+      ? await readCRMCompAlerts(sheets, debugSheetIdClean, "Pipeline", pipeFlags, debugSheetIdClean)
+        .catch(e => { console.log(`  ⚠ CRMComp Pipeline read error: ${e.message}`); return []; })
+      : [];
+
+    const confFlags = ["crmConfDashDiscr", "crmConfAppDiscr"].filter(f => clientFlags[f]);
+    const crmConfAlerts = confFlags.length > 0
+      ? await readCRMCompAlerts(sheets, debugSheetIdClean, "Confirmed", confFlags, debugSheetIdClean)
+        .catch(e => { console.log(`  ⚠ CRMComp Confirmed read error: ${e.message}`); return []; })
+      : [];
+
+    invAlerts.forEach(a => { a.clientName = debugClientName; a.clientId = clientSheetId; a.flagType = a.flagType || "invoiceDashboardDiscr"; });
+    dirAlerts.forEach(a => { a.clientName = debugClientName; a.clientId = clientSheetId; a.flagType = a.flagType || "contractorsDashboardDiscr"; });
+    crmPipeAlerts.forEach(a => { a.clientName = debugClientName; a.clientId = clientSheetId; if (!a.flagType) a.flagType = a.alertType || "crmPipeAppDiscr"; });
+    crmConfAlerts.forEach(a => { a.clientName = debugClientName; a.clientId = clientSheetId; a.masterSheetId; if (!a.flagType) a.flagType = a.alertType || "crmConfAppDiscr"; });
+
+    const allDebugAlerts = [...invAlerts, ...dirAlerts, ...crmPipeAlerts, ...crmConfAlerts];
+    allDebugAlerts.forEach(a => { a.fingerprintHash = buildAlertFingerprint(a); });
+
+    await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
+    const memoryRows = await readAlertMemory(sheets, automationCommanderSheetId);
+    const clientMemory = memoryRows.filter(r => r.clientName === debugClientName);
+
+    const handledStatuses = new Set(["ignored", "task", "superseded", "accepted"]);
+    const handledHashes = new Set(clientMemory.filter(r => handledStatuses.has(r.status)).map(r => r.fingerprintHash).filter(Boolean));
+    const cachedHashes = new Set(clientMemory.filter(r => r.status === "cached").map(r => r.fingerprintHash).filter(Boolean));
+
+    const report = allDebugAlerts.map(a => {
+      const fp = a.fingerprintHash;
+      const memRow = clientMemory.find(r => r.fingerprintHash === fp);
+      const parts = [a.type || "", a.flagType || a.alertType || ""];
+      if (a.data?.accounting) parts.push(JSON.stringify(normaliseArrayForFingerprint(a.data.accounting)));
+      if (a.data?.confirmed) parts.push(JSON.stringify(normaliseArrayForFingerprint(a.data.confirmed)));
+      if (a.data?.crmData) parts.push(JSON.stringify(normaliseArrayForFingerprint(a.data.crmData)));
+      if (a.data?.sheetData) parts.push(JSON.stringify(normaliseArrayForFingerprint(a.data.sheetData)));
+      if (a.data?.flags) parts.push(JSON.stringify(normaliseArrayForFingerprint(a.data.flags)));
+      const rawFp = parts.join("|");
+      return {
+        type: a.type,
+        flagType: a.flagType || a.alertType,
+        summary: a.summary?.summary || JSON.stringify(a.summary || {}).slice(0, 100),
+        fingerprintHash: fp,
+        amStatus: memRow ? memRow.status : "NOT_IN_AM",
+        wouldBeFiltered: handledHashes.has(fp),
+        rawFingerprint: rawFp.slice(0, 400),
+      };
+    });
+
+    const generatedHashes = new Set(allDebugAlerts.map(a => a.fingerprintHash));
+    const unmatchedMemory = clientMemory
+      .filter(r => r.fingerprintHash && !generatedHashes.has(r.fingerprintHash))
+      .map(r => ({
+        fingerprintHash: r.fingerprintHash,
+        status: r.status,
+        alertType: r.alertType,
+        alertSummary: (r.alertSummary || "").slice(0, 100),
+      }));
+
+    const allMemoryHashes = new Set(memoryRows.map(r => r.fingerprintHash).filter(Boolean));
+    const notInAnyAM = allDebugAlerts
+      .filter(a => !allMemoryHashes.has(a.fingerprintHash))
+      .map(a => a.fingerprintHash);
+    const inOtherClient = allDebugAlerts
+      .filter(a => allMemoryHashes.has(a.fingerprintHash) && !clientMemory.find(r => r.fingerprintHash === a.fingerprintHash))
+      .map(a => {
+        const amRow = memoryRows.find(r => r.fingerprintHash === a.fingerprintHash);
+        return { hash: a.fingerprintHash, flagType: a.flagType, storedClientName: amRow?.clientName, status: amRow?.status };
+      });
+
+    console.log(`  🔬 debug_compare_triage: ${allDebugAlerts.length} generated, ${clientMemory.length} in AM, ${unmatchedMemory.length} unmatched AM entries`);
+
+    return res.status(200).json({
+      success: true,
+      clientName: debugClientName,
+      summary: {
+        generated: allDebugAlerts.length,
+        inv: invAlerts.length,
+        dir: dirAlerts.length,
+        crmPipe: crmPipeAlerts.length,
+        crmConf: crmConfAlerts.length,
+        alertMemoryTotal: clientMemory.length,
+        wouldBeFiltered: report.filter(r => r.wouldBeFiltered).length,
+        wouldPassThrough: report.filter(r => !r.wouldBeFiltered).length,
+        notInAlertMemory: report.filter(r => r.amStatus === "NOT_IN_AM").length,
+        unmatchedAlertMemoryEntries: unmatchedMemory.length,
+        notInAnyAlertMemory: notInAnyAM.length,
+        foundUnderDifferentClient: inOtherClient.length,
+      },
+      generatedAlerts: report,
+      unmatchedAlertMemoryEntries: unmatchedMemory,
+      notInAnyAlertMemory: notInAnyAM,
+      foundUnderDifferentClient: inOtherClient,
+    });
+  } catch (err) {
+    console.error("❌ debug_compare_triage error:", err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+}
+
+export async function handleDebugTriageState(req, res, sheets) {
+  const { clientName, automationCommanderSheetId: acId } = req.body;
+  if (!acId) return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
+  try {
+    await ensureAlertMemoryTab(sheets, acId);
+    const allMemoryRows = await readAlertMemory(sheets, acId);
+    const clientMemory = clientName ? allMemoryRows.filter(r => r.clientName === clientName) : allMemoryRows;
+    const memorySummary = clientMemory
+      .filter(r => r.alertType !== "flag_cleared")
+      .map(r => ({
+        hash: r.fingerprintHash,
+        alertType: r.alertType,
+        status: r.status,
+        category: r.category || "MISSING",
+        hasOptions: !!r.cachedOptionsJSON,
+        summary: r.alertSummary?.slice(0, 60),
+        ignoreReason: r.ignoreReason || "",
+      }));
+
+    const flagClearedRows = allMemoryRows
+      .filter(r => r.alertType === "flag_cleared" && (!clientName || r.clientName === clientName))
+      .sort((a, b) => new Date(b.lastSeen || 0) - new Date(a.lastSeen || 0))
+      .slice(0, 5)
+      .map(r => {
+        let snap = {};
+        try { snap = JSON.parse(r.dataSnapshot || "{}"); } catch (e) { }
+        return {
+          clientName: r.clientName,
+          clearedAt: snap.clearedAt || r.lastSeen,
+          clearedGroups: snap.clearedGroups,
+          clearedCols: snap.clearedCols,
+        };
+      });
+
+    const preRaw = await redisClient.get(PRECOMPUTED_KEY);
+    let precompSummary = null;
+    if (preRaw) {
+      const pre = JSON.parse(preRaw);
+      const preAlerts = (pre.alerts || []).filter(a => !clientName || a.clientName === clientName);
+      const preClients = (pre.clientsWithFlags || []).filter(c => !clientName || c.clientName === clientName);
+      const preNoAction = (pre.noActionAlerts || []).filter(na => !clientName || na.clientName === clientName || na.clientId === preClients[0]?.masterSheetId);
+      precompSummary = {
+        computedAt: pre.computedAt,
+        totalAlerts: pre.totalAlerts,
+        clientAlerts: preAlerts.map(a => ({
+          type: a.type,
+          flagType: a.flagType || a.alertType,
+          subType: a.subType,
+          fingerprint: a.fingerprintHash,
+          rowNumber: a.rowNumber,
+        })),
+        clientNoAction: preNoAction.map(na => ({
+          flagType: na.flagType,
+          hash: na.fingerprintHash,
+          hasAnalysis: !!na.analysisResult,
+        })),
+        clientFlags: preClients.map(c => ({
+          clientName: c.clientName,
+          flags: Object.entries(c.flags || {}).filter(([, v]) => v).map(([k]) => k),
+        })),
+      };
+    }
+
+    console.log(`debug_triage_state: ${clientMemory.length} AlertMemory rows, precomp=${!!preRaw}`);
+    return res.status(200).json({
+      success: true,
+      clientName,
+      alertMemory: {
+        totalRows: allMemoryRows.length,
+        clientRows: memorySummary,
+        flagClearedRecords: flagClearedRows,
+        statusCounts: allMemoryRows.reduce((acc, r) => { acc[r.status] = (acc[r.status] || 0) + 1; return acc; }, {}),
+      },
+      precomputed: precompSummary,
+    });
+  } catch (err) {
+    console.error("❌ debug_triage_state error:", err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+}
+
+export async function handleCleanupAlertMemory(req, res, sheets) {
+  const { automationCommanderSheetId: acId, force = false } = req.body;
+  if (!acId) return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
+  try {
+    await ensureAlertMemoryTab(sheets, acId);
+    console.log(`cleanup_alert_memory: Triggering compactAlertMemory for ${acId} (force=${force})`);
+    const result = await compactAlertMemory(sheets, acId, { force });
+    return res.status(200).json({
+      success: true,
+      ...result
+    });
+  } catch (err) {
+    console.error("❌ cleanup_alert_memory error:", err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+}
+
+export async function handleRehashAlertMemory(req, res, sheets) {
+  const { automationCommanderSheetId: acId } = req.body;
+  if (!acId) return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
+  try {
+    await ensureAlertMemoryTab(sheets, acId);
+    const memoryRows = await readAlertMemory(sheets, acId);
+
+    const supersededWithReason = memoryRows.filter(r => r.status === "superseded" && r.ignoreReason);
+    const sigKey = (r) => `${r.clientName}|${r.alertType}|${(r.alertSummary || "").slice(0, 40)}`;
+    const now = new Date().toISOString();
+
+    const reasonBySig = {};
+    for (const sup of supersededWithReason) {
+      const sig = sigKey(sup);
+      if (!reasonBySig[sig]) reasonBySig[sig] = sup.ignoreReason;
+    }
+
+    const promotions = [];
+    for (const row of memoryRows) {
+      if (row.status !== "cached") continue;
+      const sig = sigKey(row);
+      if (reasonBySig[sig]) {
+        promotions.push({ row, ignoreReason: reasonBySig[sig] });
+      }
+    }
+
+    let promoted = 0;
+    if (promotions.length > 0) {
+      for (const { row, ignoreReason } of promotions) {
+        await updateAlertMemoryRow(sheets, acId, row.rowIndex, {
+          ...row,
+          status: "ignored",
+          ignoreReason,
+          lastSeen: now,
+          lastRechecked: row.lastRechecked || now,
+        });
+        promoted++;
+      }
+    }
+
+    const priority = (status) => {
+      if (status === "ignored" || status === "accepted" || status === "task") return 3;
+      if (status === "cached") return 2;
+      return 1;
+    };
+    const freshRows = await readAlertMemory(sheets, acId);
+    const byHash = {};
+    for (const row of freshRows) {
+      if (!row.fingerprintHash) continue;
+      if (!byHash[row.fingerprintHash]) byHash[row.fingerprintHash] = [];
+      byHash[row.fingerprintHash].push(row);
+    }
+    const toDelete = [];
+    for (const rows of Object.values(byHash)) {
+      if (rows.length <= 1) continue;
+      rows.sort((a, b) => {
+        const pd = priority(b.status) - priority(a.status);
+        if (pd !== 0) return pd;
+        return new Date(b.lastSeen || 0) - new Date(a.lastSeen || 0);
+      });
+      for (let i = 1; i < rows.length; i++) toDelete.push(rows[i].rowIndex);
+    }
+    if (toDelete.length > 0) await deleteAlertMemoryRows(sheets, acId, toDelete);
+
+    console.log(`rehash_alert_memory: promoted ${promoted} cached→ignored, deleted ${toDelete.length} duplicates`);
+    return res.status(200).json({
+      success: true,
+      promoted,
+      duplicatesRemoved: toDelete.length,
+      totalRows: memoryRows.length,
+    });
+  } catch (err) {
+    console.error("❌ rehash_alert_memory error:", err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+}
+
+export async function handleRehashIgnoredAlerts(req, res, sheets) {
+  const { automationCommanderSheetId: rawAcId } = req.body || {};
+  const acId = rawAcId || getCanonicalAcSheetId();
+  const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
+  const sb = getSupabaseAdmin();
+  if (!acId && !supaControlPlane) return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
+  try {
+    const memoryRows = await readAlertMemory(sheets, acId);
+    const ignoredRows = memoryRows.filter(r => r.status === "ignored");
+    if (ignoredRows.length === 0) return res.status(200).json({ success: true, updated: 0, message: "No ignored rows to update" });
+
+    // Get all clients so we can read their comparison tabs (Supabase primary, AC sheet fallback)
+    let clientTargets = [];
+    if (supaControlPlane && sb) {
+      const { data: dbClients } = await sb
+        .from("clients")
+        .select("client_name, normalized_key, status, metadata, client_sheet_id, master_sheet_id, master_mode")
+        .order("client_name", { ascending: true });
+      clientTargets = (dbClients || [])
+        .filter((c) => {
+          const st = String(c?.metadata?.statusOverride || c?.status || "live").trim().toLowerCase();
+          return c.client_name && st !== "inactive" && st !== "archived" && st !== "suspended" && (c.client_sheet_id || c.master_sheet_id);
+        })
+        .map((c) => {
+          const clientNameVal = String(c.client_name).trim();
+          const normKey = String(c.normalized_key || clientNameVal.toLowerCase().replace(/[^a-z0-9_-]/g, "_")).trim();
+          return {
+            clientName: clientNameVal,
+            clientSheetId: extractSheetIdFromUrl(c.client_sheet_id) || String(c.client_sheet_id || "").trim(),
+            masterSheetId:
+              extractSheetIdFromUrl(c.master_sheet_id) ||
+              String(c.master_sheet_id || "").trim() ||
+              (c.master_mode === "supabase" && normKey ? `sb-master-${normKey}` : ""),
+          };
+        });
+    }
+
+    if (clientTargets.length === 0 && sheets && acId) {
+      const flagResp = await sheets.spreadsheets.values.get({
+        spreadsheetId: acId,
+        range: "AutoUpdates!A2:M100",
+        valueRenderOption: "UNFORMATTED_VALUE",
+      });
+      clientTargets = (flagResp.data.values || [])
+        .slice(1)
+        .filter(r => r[0] && (r[11] || r[12]))
+        .map(r => ({
+          clientName: String(r[0] || "").trim(),
+          clientSheetId: extractSheetIdFromUrl(String(r[11] || "")) || String(r[11] || ""),
+          masterSheetId: extractSheetIdFromUrl(String(r[12] || "")) || String(r[12] || ""),
+        }));
+    }
+
+    // Build map of alertSummary → fresh fingerprint by reading each client's InvComp
+    const freshHashByInvNo = {}; // invoiceNo → { hash, clientName }
+    for (const cr of clientTargets) {
+      const { clientName, masterSheetId, clientSheetId } = cr;
+      const targetMasterId = masterSheetId || clientSheetId;
+      if (!targetMasterId) continue;
+      try {
+        const alerts = await readInvCompAlerts(sheets, targetMasterId);
+        for (const alert of alerts) {
+          alert.fingerprintHash = buildAlertFingerprint(alert);
+          const invNo = alert.summary?.invoiceNo || "";
+          if (invNo) freshHashByInvNo[`${clientName}|${invNo}`] = alert.fingerprintHash;
+        }
+      } catch (e) { /* skip client on error */ }
+    }
+
+    // Match ignored rows to fresh hashes and update
+    let updated = 0;
+    for (const row of ignoredRows) {
+      const invMatch = (row.alertSummary || "").match(/Invoice\s+#?(\S+)/i);
+      if (!invMatch) continue;
+      const key = `${row.clientName}|${invMatch[1]}`;
+      const freshHash = freshHashByInvNo[key];
+      if (freshHash && freshHash !== row.fingerprintHash) {
+        console.log(`  Rehashing "${row.clientName}" inv ${invMatch[1]}: ${row.fingerprintHash} → ${freshHash}`);
+        await updateAlertMemoryRow(sheets, acId, row.rowIndex, {
+          ...row,
+          fingerprintHash: freshHash,
+        });
+        updated++;
+      }
+    }
+    console.log(`  ✅ rehash_ignored_alerts: ${updated} updated of ${ignoredRows.length} ignored rows`);
+    return res.status(200).json({ success: true, updated, total: ignoredRows.length });
+  } catch (err) {
+    console.error("❌ rehash_ignored_alerts:", err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+}
+
+export async function handleStorePrecomputed(req, res, sheets) {
+  const { secret, computedAt, noActionAnalysisResults, automationCommanderSheetId } = req.body;
+
+  const expectedCronSecret = (process.env.CRON_SECRET || "").trim();
+  const incomingSecret = (secret || req.headers.authorization?.replace(/^Bearer\s+/i, "") || req.headers["x-cron-secret"] || "").trim();
+  if (!expectedCronSecret || !incomingSecret || !safeCompareSecret(incomingSecret, expectedCronSecret)) {
+    return res.status(401).json({ success: false, error: "Unauthorised" });
+  }
+
+  try {
+    let mergedAlerts = [];
+    let mergedNoActionAlerts = [];
+    let reconciledClients = [];
+
+    let finalAlerts = mergedAlerts;
+    let finalClientsWithFlags = reconciledClients;
+    let finalNoActionAlerts = mergedNoActionAlerts;
+    let finalProactiveAlerts = [];
+
+    const acIdForMerge = extractSheetIdFromUrl(automationCommanderSheetId) || automationCommanderSheetId;
+    let memoryRowsForMerge = null;
+    let existingHandledMap = {};
+
+    try {
+      await ensureAlertMemoryTab(sheets, acIdForMerge);
+      existingHandledMap = await readHandledAlertHashes(sheets, acIdForMerge, false);
+
+      const currentMemoryRows = await readAlertMemory(sheets, acIdForMerge, { bypassCache: true });
+      if (currentMemoryRows.length > 2000) {
+        console.log(`[store_precomputed] AlertMemory row count (${currentMemoryRows.length}) exceeds 2,000 threshold. Triggering compaction...`);
+        await compactAlertMemory(sheets, acIdForMerge);
+        memoryRowsForMerge = await readAlertMemory(sheets, acIdForMerge, { bypassCache: true });
+      } else {
+        memoryRowsForMerge = currentMemoryRows;
+      }
+
+      if (req.body?.chain) {
+        await setTriageRefreshStatus({
+          status: "running",
+          step: "store",
+          progress: "Finalising alert cache...",
+          updatedAt: Date.now(),
+        }).catch(() => { });
+      }
+
+      const oldPathFingerprints = new Set(mergedAlerts.map(a => buildAlertFingerprint(a)));
+      const oldPathNoActionKeys = new Set(mergedNoActionAlerts.map(na => `${na.clientId}|||${na.flagType}`));
+
+      const newAlertsFromMemory = [];
+      const newNoActionFromMemory = [];
+      const newProactiveFromMemory = [];
+      const extraFlagsByClient = new Map();
+      const newClientMeta = new Map();
+
+      const [{ clientRows }, excludedClientNamesSet] = await Promise.all([
+        readAutoUpdatesClientRows_(sheets, acIdForMerge),
+        getExcludedClientNamesSet({ bypassCache: true }),
+      ]);
+      const clientNameToMeta = new Map(clientRows.map(c => [c.clientName, c]));
+      const clientNameToMetaLower = new Map(
+        clientRows
+          .filter(c => c.clientName)
+          .map(c => [String(c.clientName).trim().toLowerCase(), c])
+      );
+      const getLiveClientMeta = (name) => {
+        if (!name) return null;
+        return clientNameToMeta.get(name) || clientNameToMetaLower.get(String(name).trim().toLowerCase()) || null;
+      };
+
+      for (const row of memoryRowsForMerge) {
+        if (row.status !== "cached" && row.status !== "pending_automation") continue;
+        if (row.fingerprintHash) {
+          const hStatus = existingHandledMap[row.fingerprintHash];
+          if (hStatus === "accepted" || hStatus === "ignored" || hStatus === "task") continue;
+        }
+        const rowClientNorm = String(row.clientName || "").trim().toLowerCase();
+        if (rowClientNorm && excludedClientNamesSet.has(rowClientNorm)) continue;
+
+        if (Object.prototype.hasOwnProperty.call(AUTOLOG_TYPE_PATTERNS, row.alertType)) {
+          row.category = "info";
+        }
+
+        if (row.category === "discrepancy") {
+          if (!row.cachedOptionsJSON) continue;
+          if (oldPathFingerprints.has(row.fingerprintHash)) continue;
+
+          let alertObj = null;
+          try { alertObj = JSON.parse(row.dataSnapshot); } catch (e) { continue; }
+
+          const isCrmAlert = (row.alertType.startsWith("crm") || row.alertType === "crm" || alertObj?.type === "crm");
+          if (isCrmAlert) {
+            const clientMeta = clientNameToMeta.get(row.clientName);
+            if (!clientMeta || !isValidFrequency(clientMeta.crmFreq)) {
+              continue;
+            }
+          }
+
+          const isPipeAlert = (alertObj?.mode === "Pipeline" || alertObj?.alertType === "crmPipeAppDiscr" || alertObj?.alertType === "crmPipeDashDiscr" || alertObj?.flagType === "crmPipeAppDiscr" || alertObj?.flagType === "crmPipeDashDiscr" || row.alertType === "crmPipeAppDiscr" || row.alertType === "crmPipeDashDiscr");
+          if (isPipeAlert) {
+            const sd = alertObj?.data?.sheetData || [];
+            const shtLikely = sd[7];
+            const shtCopied = sd[8] || sd[10];
+            if (isPipelineJobSuppressed(shtLikely, shtCopied)) {
+              continue;
+            }
+          }
+          let options = [];
+          try { options = JSON.parse(row.cachedOptionsJSON); } catch (e) { continue; }
+
+          const sharedRows = {};
+          for (const opt of options) {
+            if (opt.jobRowsData) sharedRows[opt.jobRow] = opt.jobRowsData;
+          }
+          for (const opt of options) {
+            if (!opt.jobRowsData && sharedRows[opt.jobRow]) {
+              opt.jobRowsData = JSON.parse(JSON.stringify(sharedRows[opt.jobRow]));
+              if (opt.targetSlotType && opt.targetSlotNum && opt.targetRowNum) {
+                for (const r of opt.jobRowsData) {
+                  if (r.rowNum === opt.targetRowNum) {
+                    if (opt.targetSlotType === "invoice" && r.invoiceSlots) r.invoiceSlots.forEach(s => s.highlighted = (s.slotNum === opt.targetSlotNum));
+                    else if (opt.targetSlotType === "expense" && r.expenseSlots) r.expenseSlots.forEach(s => s.highlighted = (s.slotNum === opt.targetSlotNum));
+                  } else {
+                    if (r.invoiceSlots) r.invoiceSlots.forEach(s => s.highlighted = false);
+                    if (r.expenseSlots) r.expenseSlots.forEach(s => s.highlighted = false);
+                  }
+                }
+              }
+            }
+          }
+
+          const liveMeta = getLiveClientMeta(row.clientName) || {};
+
+          if (row.fingerprintHash) oldPathFingerprints.add(row.fingerprintHash);
+
+          let mappedFlagType = row.alertType;
+          if (mappedFlagType === "invoice") mappedFlagType = alertObj.flagType || "invoiceDashboardDiscr";
+          if (mappedFlagType === "expense" || mappedFlagType === "expenseDashboardDiscr") {
+            mappedFlagType = (alertObj.flagType && alertObj.flagType !== "expenseDashboardDiscr")
+              ? alertObj.flagType
+              : (alertObj.expenseCategoryType === "passthrough" ? "passThroughDashboardDiscr" : "contractorsDashboardDiscr");
+          }
+          if (mappedFlagType === "crm") mappedFlagType = alertObj.flagType || alertObj.alertType || "crmPipeAppDiscr";
+
+          let resolvedPreviousIgnore = alertObj.previousIgnoreReason || null;
+          if (!resolvedPreviousIgnore && memoryRowsForMerge) {
+            resolvedPreviousIgnore = await findPreviousIgnoreReason(memoryRowsForMerge, {
+              ...alertObj,
+              clientName: row.clientName,
+              alertType: mappedFlagType,
+              fingerprintHash: row.fingerprintHash,
+            });
+          }
+
+          newAlertsFromMemory.push({
+            ...alertObj,
+            flagType: mappedFlagType,
+            alertType: mappedFlagType,
+            fingerprintHash: row.fingerprintHash,
+            clientName: row.clientName,
+            clientId: liveMeta.clientSheetId || alertObj.clientId || alertObj.clientSheetId || "",
+            masterSheetId: liveMeta.masterSheetId || alertObj.masterSheetId || "",
+            options,
+            previousIgnoreReason: resolvedPreviousIgnore,
+            firstSeen: row.firstSeen,
+            lastSeen: row.lastSeen
+          });
+
+          if (!extraFlagsByClient.has(row.clientName)) extraFlagsByClient.set(row.clientName, {});
+
+          extraFlagsByClient.get(row.clientName)[mappedFlagType] = true;
+
+          if (!finalClientsWithFlags.some(c => c.clientName === row.clientName) && !newClientMeta.has(row.clientName)) {
+            newClientMeta.set(row.clientName, {
+              clientSheetId: liveMeta.clientSheetId || alertObj.clientId || alertObj.clientSheetId || "",
+              masterSheetId: liveMeta.masterSheetId || alertObj.masterSheetId || "",
+            });
+          }
+        } else if (String(row.category).toLowerCase() === "info" || row.category === "proactive") {
+          if (row.fingerprintHash && oldPathFingerprints.has(row.fingerprintHash)) continue;
+          if (!Object.prototype.hasOwnProperty.call(AUTOLOG_TYPE_PATTERNS, row.alertType)) {
+            if (row.category === "proactive") {
+              let alertObj = {};
+              try { alertObj = JSON.parse(row.dataSnapshot || "{}"); } catch (e) { alertObj = {}; }
+              const effProactiveClient = String(alertObj.clientName || row.clientName || "").trim().toLowerCase();
+              if (effProactiveClient && excludedClientNamesSet.has(effProactiveClient)) continue;
+              if (row.fingerprintHash) oldPathFingerprints.add(row.fingerprintHash);
+              const metaFields = ["jobName", "endClientName", "confirmedRow", "revenue", "startDate", "endDate",
+                "frequencyDays", "lastInvoiceDate", "expectedByDate", "timestamp", "sequenceType", "summary", "jobInfo", "detailsSnippet",
+                "childRowNum", "clientJobStr", "pipelineRow", "likelihood", "copiedToConf", "jobType",
+                "possibleMatchInvoiceNo", "possibleMatchAmount", "possibleMatchSentDate", "possibleMatchConfidence", "possibleMatchConfirmedRow", "possibleMatchVatAmount", "possibleMatchStatus", "possibleMatchCase",
+                "uninvoicedAmount", "projectCode", "draftCount", "draftTotal", "stableJobKey", "isRetainer", "tab",
+                "directCosts", "unreceivedAmount", "placeholderCount", "placeholderTotal",
+                "feeRevenue", "rechargedExpenses", "billableBudget", "feeInvoiced", "rechargedInvoiced", "uninvoicedFee", "uninvoicedRecharged", "rechargedDiff",
+                "totalInvoiced", "totalExpenses", "diff", "childExp", "expectedForRow",
+                "errorSnippet", "occurrenceCount", "category", "entityKey", "fieldName", "transition1", "transition2", "conflictType", "suggestion", "rawLogSnippet", "invoiceNo", "rawSnippet",
+                "crmTool", "existingCount", "incomingCount", "delta", "pctChange", "thresholdPct", "direction", "blockedAt"];
+              const metadata = { ...(alertObj.metadata || {}) };
+              for (const f of metaFields) { if (alertObj[f] !== undefined) metadata[f] = alertObj[f]; }
+              const liveProactiveMeta = getLiveClientMeta(alertObj.clientName || row.clientName) || {};
+              newProactiveFromMemory.push({
+                ...alertObj,
+                clientSheetId: alertObj.clientSheetId || liveProactiveMeta.clientSheetId || "",
+                masterSheetId: alertObj.masterSheetId || liveProactiveMeta.masterSheetId || "",
+                fingerprintHash: row.fingerprintHash, rowIndex: row.rowIndex, clientName: alertObj.clientName || row.clientName, alertType: alertObj.alertType || row.alertType, metadata, firstSeen: row.firstSeen, lastSeen: row.lastSeen
+              });
+              if (!finalClientsWithFlags.some(c => c.clientName === row.clientName) && !newClientMeta.has(row.clientName)) {
+                newClientMeta.set(row.clientName, {
+                  clientSheetId: liveProactiveMeta.clientSheetId || alertObj.clientId || alertObj.clientSheetId || "",
+                  masterSheetId: liveProactiveMeta.masterSheetId || alertObj.masterSheetId || "",
+                });
+              }
+            }
+            continue;
+          }
+
+          const clientMeta = clientNameToMeta.get(row.clientName);
+          if (!clientMeta) continue;
+
+          if (oldPathNoActionKeys.has(`${clientMeta.masterSheetId}|||${row.alertType}`)) continue;
+          if (row.alertType === "expenseUnreconGaps") {
+            const summary = String(row.alertSummary || "");
+            if (summary.includes("Manual Gap") || summary.includes("Placeholder Gap")) continue;
+          }
+          if (row.alertType === "crmCopiedConfChecked") {
+            const summary = String(row.alertSummary || "");
+            if (summary.includes("Skipped Copy: Job with Project Code") || summary.includes("already exists in Confirmed")) continue;
+          }
+
+          let analysisResult = null;
+          if (row.cachedOptionsJSON) {
+            try { analysisResult = JSON.parse(row.cachedOptionsJSON); } catch (e) { analysisResult = null; }
+          }
+          if (row.fingerprintHash) oldPathFingerprints.add(row.fingerprintHash);
+          newNoActionFromMemory.push({
+            clientId: clientMeta.masterSheetId,
+            clientSheetId: clientMeta.clientSheetId,
+            masterSheetId: clientMeta.masterSheetId,
+            clientName: row.clientName,
+            type: "info",
+            alertType: row.alertType,
+            id: row.fingerprintHash,
+            flagType: row.alertType,
+            flagName: FLAG_NAMES[row.alertType] || row.alertType,
+            flagDetail: row.alertSummary,
+            fingerprintHash: row.fingerprintHash,
+            analysisResult,
+            firstSeen: row.firstSeen,
+            lastSeen: row.lastSeen,
+          });
+
+          if (!extraFlagsByClient.has(row.clientName)) extraFlagsByClient.set(row.clientName, {});
+          extraFlagsByClient.get(row.clientName)[row.alertType] = true;
+
+          if (!finalClientsWithFlags.some(c => c.clientName === row.clientName) && !newClientMeta.has(row.clientName)) {
+            newClientMeta.set(row.clientName, {
+              clientSheetId: clientMeta.clientSheetId,
+              masterSheetId: clientMeta.masterSheetId,
+            });
+          }
+        }
+      }
+
+      if (newAlertsFromMemory.length > 0 || newNoActionFromMemory.length > 0 || newProactiveFromMemory.length > 0) {
+        finalAlerts = [...mergedAlerts, ...newAlertsFromMemory];
+        finalNoActionAlerts = [...mergedNoActionAlerts, ...newNoActionFromMemory];
+
+        // Precedence rule: "uninvoiced_revenue" takes precedence over "uninvoiced_new_job" for the same job
+        const completedRevenueKeys = new Set(
+          newProactiveFromMemory
+            .filter(a => a.alertType === "uninvoiced_revenue")
+            .map(a => `${a.clientName}:::${a.stableJobKey || a.metadata?.stableJobKey}`)
+            .filter(k => !k.endsWith(":::undefined"))
+        );
+        finalProactiveAlerts = completedRevenueKeys.size > 0
+          ? newProactiveFromMemory.filter(a => {
+            if (a.alertType === "uninvoiced_new_job") {
+              const k = `${a.clientName}:::${a.stableJobKey || a.metadata?.stableJobKey}`;
+              if (completedRevenueKeys.has(k)) return false;
+            }
+            return true;
+          })
+          : newProactiveFromMemory;
+
+        finalClientsWithFlags = reconciledClients.map(c => {
+          const extra = extraFlagsByClient.get(c.clientName);
+          const live = getLiveClientMeta(c.clientName);
+          const patched = (live && (!c.clientSheetId || !c.masterSheetId))
+            ? {
+              ...c,
+              clientSheetId: c.clientSheetId || live.clientSheetId || "",
+              masterSheetId: c.masterSheetId || live.masterSheetId || "",
+            }
+            : c;
+          return extra ? { ...patched, flags: { ...patched.flags, ...extra } } : patched;
+        });
+        for (const [clientName, meta] of newClientMeta.entries()) {
+          finalClientsWithFlags.push({
+            clientName,
+            clientSheetId: meta.clientSheetId,
+            masterSheetId: meta.masterSheetId,
+            flags: extraFlagsByClient.get(clientName) || {},
+          });
+        }
+
+        // Populate alertCounts and active*Ids on finalClientsWithFlags so triage_precomputed
+        // always matches the exact structure produced by handleGetPrecomputed.
+        const storeCountsByClient = {};
+        const storeCrmSubTypesByClient = {};
+        const storeExpIdsByClient = {};
+        const storeContrIdsByClient = {};
+        const storePassIdsByClient = {};
+        const storeInvIdsByClient = {};
+        for (const a of finalAlerts) {
+          const k = a.clientName;
+          const fKey = a.flagType || a.alertType || a.type;
+          if (!storeCountsByClient[k]) storeCountsByClient[k] = {};
+          storeCountsByClient[k][fKey] = (storeCountsByClient[k][fKey] || 0) + 1;
+          if (fKey === "crmPipeAppDiscr" || fKey === "crmConfAppDiscr" || fKey === "crmPipeDashDiscr" || fKey === "crmConfDashDiscr") {
+            if (!storeCrmSubTypesByClient[k]) storeCrmSubTypesByClient[k] = {};
+            if (!storeCrmSubTypesByClient[k][fKey]) storeCrmSubTypesByClient[k][fKey] = { notFound: 0, fieldMismatch: 0 };
+            if (a.subType === "field_mismatch") storeCrmSubTypesByClient[k][fKey].fieldMismatch += 1;
+            else storeCrmSubTypesByClient[k][fKey].notFound += 1;
+          }
+          if (fKey === "contractorsDashboardDiscr" || fKey === "passThroughDashboardDiscr" || fKey === "expenseDashboardDiscr") {
+            const txId = a.summary?.transactionId || a.summary?.appId || a.summary?.reference || a.summary?.id;
+            if (txId !== undefined && txId !== null && txId !== "") {
+              const s = String(txId).trim();
+              const clean = s.replace(/^#/, "");
+              if (!storeExpIdsByClient[k]) storeExpIdsByClient[k] = [];
+              storeExpIdsByClient[k].push(s);
+              if (clean !== s) storeExpIdsByClient[k].push(clean);
+              if (fKey === "passThroughDashboardDiscr") {
+                if (!storePassIdsByClient[k]) storePassIdsByClient[k] = [];
+                storePassIdsByClient[k].push(s);
+                if (clean !== s) storePassIdsByClient[k].push(clean);
+              } else {
+                if (!storeContrIdsByClient[k]) storeContrIdsByClient[k] = [];
+                storeContrIdsByClient[k].push(s);
+                if (clean !== s) storeContrIdsByClient[k].push(clean);
+              }
+            }
+          }
+          if (fKey === "invoiceDashboardDiscr") {
+            const isMissing = a.data?.flags?.[0] === "1" || (a.flagColumns?.[0] === "Missing invoice?" && a.data?.flags?.[0] === "1");
+            if (isMissing) {
+              const invNo = a.summary?.invoiceNo || a.summary?.reference || a.summary?.id || a.data?.accounting?.[5];
+              if (invNo !== undefined && invNo !== null && invNo !== "") {
+                const s = String(invNo).trim();
+                const clean = s.replace(/^#/, "");
+                if (!storeInvIdsByClient[k]) storeInvIdsByClient[k] = [];
+                storeInvIdsByClient[k].push(s);
+                if (clean !== s) storeInvIdsByClient[k].push(clean);
+              }
+            }
+          }
+        }
+        for (const na of finalNoActionAlerts) {
+          const k = na.clientName;
+          const fKey = na.flagType;
+          if (k && fKey) {
+            if (!storeCountsByClient[k]) storeCountsByClient[k] = {};
+            storeCountsByClient[k][fKey] = (storeCountsByClient[k][fKey] || 0) + 1;
+          }
+        }
+        finalClientsWithFlags = finalClientsWithFlags.map(c => ({
+          ...c,
+          alertCounts: storeCountsByClient[c.clientName] || {},
+          crmAlertSubTypes: storeCrmSubTypesByClient[c.clientName] || {},
+          activeExpenseIds: storeExpIdsByClient[c.clientName] || [],
+          activeContractorExpenseIds: storeContrIdsByClient[c.clientName] || [],
+          activePassThroughExpenseIds: storePassIdsByClient[c.clientName] || [],
+          activeInvoiceIds: storeInvIdsByClient[c.clientName] || [],
+        }));
+
+        console.log(`  store_precomputed: merged ${newAlertsFromMemory.length} discrepancy + ${newNoActionFromMemory.length} proactive AlertMemory-sourced item(s) across ${newClientMeta.size} new + ${extraFlagsByClient.size - newClientMeta.size} existing client(s)`);
+      }
+    } catch (mergeErr) {
+      console.log(`  ⚠️ Could not merge AlertMemory-sourced alerts: ${mergeErr.message}`);
+    }
+
+    let aggregatedNoActionResults = { ...(noActionAnalysisResults || {}) };
+
+    const keysToRebuild = new Set();
+    for (const na of finalNoActionAlerts) {
+      if (na.analysisResult && na.analysisResult.results) {
+        keysToRebuild.add(`${na.clientName}___${na.flagType}`);
+      }
+    }
+    for (const key of keysToRebuild) {
+      aggregatedNoActionResults[key] = { success: true, flagType: key.split("___")[1], results: [], overallOk: true };
+    }
+
+    for (const na of finalNoActionAlerts) {
+      if (na.analysisResult && na.analysisResult.results) {
+        if (na.fingerprintHash) {
+          aggregatedNoActionResults[`${na.clientName}___${na.fingerprintHash}`] = na.analysisResult;
+        }
+        const key = `${na.clientName}___${na.flagType}`;
+        aggregatedNoActionResults[key].results.push(...na.analysisResult.results);
+        if (na.analysisResult.overallOk === false) {
+          aggregatedNoActionResults[key].overallOk = false;
+        }
+      }
+    }
+
+    const precomputedData = {
+      computedAt: computedAt || Date.now(),
+      totalAlerts: finalAlerts.length,
+      noActionCount: finalNoActionAlerts.length,
+      alerts: finalAlerts,
+      noActionAlerts: finalNoActionAlerts,
+      proactiveAlerts: finalProactiveAlerts,
+      clientsWithFlags: finalClientsWithFlags,
+      noActionAnalysisResults: aggregatedNoActionResults,
+    };
+
+    if (req.body?.chain) {
+      await setTriageRefreshStatus({
+        status: "running",
+        step: "store",
+        progress: "Finalising alert cache...",
+        updatedAt: Date.now(),
+      }).catch(() => { });
+    }
+
+    const serializedPrecomputed = JSON.stringify(precomputedData);
+    await writePrecomputedCache(serializedPrecomputed);
+
+    // Warm up handled hashes map and tasks cache in Redis using rows already in memory!
+    if (redisClient?.isOpen && acIdForMerge && memoryRowsForMerge) {
+      try {
+        const handledMap = { ...existingHandledMap };
+        for (const r of memoryRowsForMerge) {
+          if (r.status && r.status !== "cached" && r.status !== "pending_automation") {
+            handledMap[r.fingerprintHash] = r.status;
+          }
+        }
+        await replaceHandledAlertHashesCache(acIdForMerge, handledMap);
+        console.log(`  ✅ store_precomputed: warmed handledMap (${Object.keys(handledMap).length} hashes) in Redis`);
+
+        const tasksList = memoryRowsForMerge.filter(r => r.status === "task" || r.status === "task_resolved");
+        await redisClient.set("triage_tasks_cache", JSON.stringify(tasksList), { EX: 86400 * 7 });
+        console.log(`  ✅ store_precomputed: warmed triage_tasks_cache (${tasksList.length} tasks) in Redis`);
+      } catch (warmErr) {
+        console.warn("⚠️ Error warming Redis caches in store_precomputed:", warmErr.message);
+      }
+    }
+
+    const analysisCount = Object.keys(precomputedData.noActionAnalysisResults).length;
+    console.log(`✅ store_precomputed: ${precomputedData.totalAlerts} alerts, ${analysisCount} pre-analysed flags saved to Redis`);
+
+    try {
+      const clientDetail = (finalClientsWithFlags || []).map(c => ({
+        clientName: c.clientName,
+        alertCount: finalAlerts.filter(a => a.clientName === c.clientName).length,
+        noActionCount: finalNoActionAlerts.filter(na => {
+          const naClient = (finalClientsWithFlags || []).find(rc => rc.masterSheetId === na.clientId);
+          return naClient && naClient.clientName === c.clientName;
+        }).length,
+        proactiveCount: (precomputedData.proactiveAlerts || []).filter(pa => pa.clientName === c.clientName).length,
+      })).filter(c => c.alertCount > 0 || c.noActionCount > 0 || c.proactiveCount > 0);
+
+      await logPrecomputeRun(sheets, extractSheetIdFromUrl(automationCommanderSheetId) || automationCommanderSheetId, {
+        clientsWithFlags: (finalClientsWithFlags || []).length,
+        totalAlerts: precomputedData.totalAlerts,
+        noActionCount: precomputedData.noActionCount,
+        analysisCount,
+        proactiveCount: (precomputedData.proactiveAlerts || []).length,
+        clientDetail,
+      });
+    } catch (logErr) {
+      console.log(`⚠️ Could not log precompute run: ${logErr.message}`);
+    }
+
+    if (req.body?.chain) {
+      console.log(`🔗 [Triage Chain] Step 3 complete: stored precomputed alerts in Redis. Setting status to completed!`);
+      await setTriageRefreshStatus({
+        status: "completed",
+        step: "complete",
+        progress: "Refresh complete",
+        completedAt: Date.now(),
+        updatedAt: Date.now(),
+      }, 300).catch(() => { });
+    }
+
+    return res.status(200).json({ success: true, stored: precomputedData.totalAlerts });
+  } catch (err) {
+    console.error("❌ Error storing precomputed data:", err);
+    if (req.body?.chain) {
+      await setTriageRefreshStatus({
+        status: "error",
+        error: `Store precomputed failed: ${err.message}`,
+        completedAt: Date.now(),
+        updatedAt: Date.now(),
+      }, 300).catch(() => { });
+    }
+    return res.status(500).json({ success: false, error: err.message });
+  }
+}
+
+export async function isInvoicePlaceholderStillActive_(line, clientSheetId, sharedData, sheets) {
+  if (!line || !clientSheetId) return true;
+
+  if (line.includes("[Confirmed]")) {
+    const cMatch = line.match(/\[Confirmed\]\s*(?:Stale Invoice\s*[-–]\s*)?(?:Row\s*(\d+),\s*)?([^|]+)\|\s*(.+?),\s*Slot\s*(\d+)/i);
+    if (!cMatch) return true;
+    const rowNum = cMatch[1] ? parseInt(cMatch[1], 10) : 0;
+    const clientName = cMatch[2].trim().toLowerCase();
+    const jobName = cMatch[3].trim().toLowerCase();
+    const slotNum = parseInt(cMatch[4], 10);
+    if (!slotNum || slotNum < 1 || slotNum > 3) return true;
+
+    let confirmedRows = sharedData?.confirmedData || [];
+    if (!confirmedRows || confirmedRows.length < 2) {
+      try {
+        const resp = await withRetry(() => sheets.spreadsheets.values.get({
+          spreadsheetId: clientSheetId, range: "Confirmed!A1:CR5000", valueRenderOption: "UNFORMATTED_VALUE"
+        }));
+        confirmedRows = resp.data.values || [];
+        if (sharedData) sharedData.confirmedData = confirmedRows;
+      } catch (e) {
+        return true;
+      }
+    }
+    if (confirmedRows.length < 2) return true;
+
+    let targetRow = null;
+    if (rowNum > 0 && rowNum <= confirmedRows.length) {
+      const r = confirmedRows[rowNum - 1] || [];
+      if (String(r[0] || "").trim().toLowerCase() === clientName && (String(r[1] || "").trim().toLowerCase() === jobName || String(r[1] || "").trim().toLowerCase().includes(jobName))) {
+        targetRow = r;
+      }
+    }
+    if (!targetRow) {
+      for (let i = 1; i < confirmedRows.length; i++) {
+        const r = confirmedRows[i] || [];
+        if (String(r[0] || "").trim().toLowerCase() === clientName && (String(r[1] || "").trim().toLowerCase() === jobName || String(r[1] || "").trim().toLowerCase().includes(jobName))) {
+          targetRow = r;
+          break;
+        }
+      }
+    }
+    if (!targetRow) return false; // Job gone from Confirmed -> resolved!
+
+    const headers = (confirmedRows[0] || []).map(h => String(h || "").toLowerCase().trim());
+    const findHeaderIdx = (patterns) => {
+      for (const pat of patterns) {
+        const idx = headers.indexOf(pat.toLowerCase().trim());
+        if (idx !== -1) return idx;
+      }
+      return -1;
+    };
+
+    let colInvNo = findHeaderIdx([`inv ${slotNum} no`, `inv. ${slotNum} no`, `inv ${slotNum} ref`, `inv. ${slotNum} ref`, `invoice ${slotNum} no`, `invoice ${slotNum} ref`]);
+    let colAmt = findHeaderIdx([`inv ${slotNum} amt`, `inv. ${slotNum} amt`, `inv ${slotNum} amount`, `invoice ${slotNum} amt`, `invoice ${slotNum} amount`]);
+    let colStat = findHeaderIdx([`inv ${slotNum} status`, `inv. ${slotNum} status`, `invoice ${slotNum} status`]);
+
+    const defaultCols = {
+      1: { amt: 41, ref: 42, stat: 45 },
+      2: { amt: 48, ref: 49, stat: 52 },
+      3: { amt: 55, ref: 56, stat: 59 },
+    }[slotNum];
+
+    if (colInvNo === -1 && defaultCols) colInvNo = defaultCols.ref;
+    if (colAmt === -1 && defaultCols) colAmt = defaultCols.amt;
+    if (colStat === -1 && defaultCols) colStat = defaultCols.stat;
+
+    const currentRef = colInvNo !== -1 ? String(targetRow[colInvNo] || "").trim() : "";
+    const currentAmt = colAmt !== -1 ? String(targetRow[colAmt] || "").trim() : "";
+    const currentStatus = colStat !== -1 ? String(targetRow[colStat] || "").trim().toLowerCase() : "";
+
+    if (currentRef && !isPlaceholderInvoice(currentRef)) return false; // Real invoice matched -> resolved!
+    if (currentStatus === "paid" || currentStatus === "sent") return false; // Marked sent or paid -> resolved!
+    if (!currentRef && (!currentAmt || currentAmt === "0" || currentAmt === "£0.00")) return false; // Placeholder removed -> resolved!
+
+    return true; // Still active placeholder
+  }
+
+  return true;
+}
+
+export async function isExpensePlaceholderStillActive_(line, clientSheetId, sharedData, sheets) {
+  if (!line || !clientSheetId) return true;
+
+  // 1. Confirmed tab check:
+  if (line.includes("[Confirmed]")) {
+    const cMatch = line.match(/\[Confirmed\]\s*(?:Stale Expense\s*[-–]\s*)?(?:Row\s*(\d+),\s*)?([^|]+)\|\s*(.+?),\s*Slot\s*(\d+)/i);
+    if (!cMatch) return true;
+    const rowNum = cMatch[1] ? parseInt(cMatch[1], 10) : 0;
+    const clientName = cMatch[2].trim().toLowerCase();
+    const jobName = cMatch[3].trim().toLowerCase();
+    const slotNum = parseInt(cMatch[4], 10);
+    if (!slotNum || slotNum < 1 || slotNum > 3) return true;
+
+    let confirmedRows = sharedData?.confirmedData || [];
+    if (!confirmedRows || confirmedRows.length < 2) {
+      try {
+        const resp = await withRetry(() => sheets.spreadsheets.values.get({
+          spreadsheetId: clientSheetId, range: "Confirmed!A1:CR5000", valueRenderOption: "UNFORMATTED_VALUE"
+        }));
+        confirmedRows = resp.data.values || [];
+        if (sharedData) sharedData.confirmedData = confirmedRows;
+      } catch (e) {
+        return true;
+      }
+    }
+    if (confirmedRows.length < 2) return true;
+
+    let targetRow = null;
+    if (rowNum > 0 && rowNum <= confirmedRows.length) {
+      const r = confirmedRows[rowNum - 1] || [];
+      if (String(r[0] || "").trim().toLowerCase() === clientName && String(r[1] || "").trim().toLowerCase() === jobName) {
+        targetRow = r;
+      }
+    }
+    if (!targetRow) {
+      for (let i = 1; i < confirmedRows.length; i++) {
+        const r = confirmedRows[i] || [];
+        if (String(r[0] || "").trim().toLowerCase() === clientName && String(r[1] || "").trim().toLowerCase() === jobName) {
+          targetRow = r;
+          break;
+        }
+      }
+    }
+    if (!targetRow) return false; // Job gone from Confirmed -> resolved!
+
+    const headers = (confirmedRows[0] || []).map(h => String(h || "").toLowerCase().trim());
+    const findHeaderIdx = (patterns) => {
+      for (const pat of patterns) {
+        const idx = headers.indexOf(pat.toLowerCase().trim());
+        if (idx !== -1) return idx;
+      }
+      return -1;
+    };
+
+    const colAppId = findHeaderIdx([`dir inv ${slotNum} app id`, `dir inv. ${slotNum} app id`, `direct inv ${slotNum} app id`]);
+    const colAmt = findHeaderIdx([`direct inv ${slotNum} amt`, `direct inv ${slotNum} amount`, `dir inv ${slotNum} amt`]);
+    const colStat = findHeaderIdx([`dir inv ${slotNum} status`, `direct inv ${slotNum} status`]);
+
+    const currentId = colAppId !== -1 ? String(targetRow[colAppId] || "").trim() : "";
+    const currentAmt = colAmt !== -1 ? String(targetRow[colAmt] || "").trim() : "";
+    const currentStatus = colStat !== -1 ? String(targetRow[colStat] || "").trim().toLowerCase() : "";
+
+    if (currentId && !isPlaceholderExpense(currentId)) return false; // Real expense received -> resolved!
+    if (currentStatus === "received" || currentStatus === "paid") return false; // Marked received/paid -> resolved!
+    if (!currentId && (!currentAmt || currentAmt === "0")) return false; // Placeholder removed -> resolved!
+
+    return true; // Still active placeholder
+  }
+
+  // 2. Outgoings tab check:
+  if (line.includes("[Outgoings]")) {
+    const oMatch = line.match(/\[Outgoings\]\s*(?:(?:([A-Za-z]{3}\s*\d{2,4})\s*[-–]\s*)?(.+?)(?:\s*\((?:Row\s*)?(\d+)\))?:\s*(?:£[0-9.,]+\s*[-–]\s*)?Updated stale placeholder date|(?:Row\s*(\d+),\s*)?([^:]+):\s*Updated stale Placeholder\/Gap date)/i);
+    if (!oMatch) return true;
+    const monthLabel = (oMatch[1] || "").trim();
+    const contractor = (oMatch[2] || oMatch[5] || "").trim().toLowerCase();
+    const rowNum = parseInt(oMatch[3] || oMatch[4] || "0", 10);
+    if (!contractor) return true;
+
+    // Ignore initial blank-date backfills (e.g. "Rec: ->5-Dec-26, Pay: ->28-Dec-26" with no previous date before "->")
+    const hasPriorRec = /Rec:\s*[\d\-A-Za-z]+\s*->/i.test(line);
+    const hasPriorPay = /Pay:\s*[\d\-A-Za-z]+\s*->/i.test(line);
+    if ((/Rec:\s*->/i.test(line) || /Pay:\s*->/i.test(line)) && !hasPriorRec && !hasPriorPay) {
+      return false;
+    }
+
+    const normMonthKey = (mStr) => {
+      const m = String(mStr || "").trim().match(/^([A-Za-z]{3})[\s\-]*(\d{2,4})$/);
+      if (!m) return String(mStr || "").replace(/[^a-zA-Z0-9]/g, "").toLowerCase();
+      return `${m[1].toLowerCase()}${m[2].slice(-2)}`;
+    };
+
+    try {
+      let actualRowNum = rowNum;
+      if (!actualRowNum) {
+        const outResp = await withRetry(() => sheets.spreadsheets.values.get({
+          spreadsheetId: clientSheetId, range: "Outgoings!A1:A300"
+        }));
+        const outRows = outResp.data.values || [];
+        for (let i = 0; i < outRows.length; i++) {
+          if (String(outRows[i]?.[0] || "").trim().toLowerCase() === contractor) {
+            actualRowNum = i + 1;
+            break;
+          }
+        }
+      }
+      if (!actualRowNum) return false; // Contractor no longer in Outgoings -> resolved!
+
+      const noteResp = await withRetry(() => sheets.spreadsheets.get({
+        spreadsheetId: clientSheetId,
+        ranges: ["Outgoings!A1:AZ1", `Outgoings!A${actualRowNum}:AZ${actualRowNum}`],
+        fields: "sheets(data(rowData(values(note,formattedValue))))",
+      }));
+      const gridData = noteResp?.data?.sheets?.[0]?.data || [];
+      const headerCells = gridData[0]?.rowData?.[0]?.values || [];
+      const rowCells = gridData[1]?.rowData?.[0]?.values || [];
+
+      let targetColIdx = -1;
+      if (monthLabel) {
+        const targetKey = normMonthKey(monthLabel);
+        for (let c = 0; c < headerCells.length; c++) {
+          const hVal = String(headerCells[c]?.formattedValue || "").trim();
+          if (hVal && normMonthKey(hVal) === targetKey) {
+            targetColIdx = c;
+            break;
+          }
+        }
+      }
+
+      const cellsToInspect = targetColIdx !== -1 ? [rowCells[targetColIdx] || {}] : rowCells;
+      let hasUnresolved = false;
+      for (const cell of cellsToInspect) {
+        const valNum = parseFloat(String(cell?.formattedValue || "").replace(/[^0-9.-]/g, ""));
+        if (isNaN(valNum) || Math.abs(valNum) < 0.001) continue;
+        const note = String(cell?.note || "");
+        if (note.includes("PLACE-EXP") || note.includes("MANUAL-ENTRY") || note.includes("UNRECON-GAP") || note.includes("PLACE-GAP") || note.includes("MANUAL-GAP")) {
+          const rawBlocks = note.split(/(?=\{App ID:)/i);
+          for (const blk of rawBlocks) {
+            if (blk.includes("PLACE-EXP") || blk.includes("MANUAL-ENTRY") || blk.includes("UNRECON-GAP") || blk.includes("PLACE-GAP") || blk.includes("MANUAL-GAP")) {
+              const statusMatch = blk.match(/\{Status:\s*(.*?)\}/i);
+              const st = statusMatch ? statusMatch[1].trim().toLowerCase() : "";
+              if (st !== "paid" && st !== "complete") {
+                hasUnresolved = true;
+                break;
+              }
+            }
+          }
+          if (hasUnresolved) break;
+        }
+      }
+      return hasUnresolved; // If no unresolved placeholders in the target month cell, it is resolved!
+    } catch (e) {
+      return true;
+    }
+  }
+
+  return true;
+}
+
+export async function handleRunFlagSweep(req, res, sheets) {
+  const { secret: sweepSecret, automationCommanderSheetId: acIdSweep, startIdx = 0 } = req.body;
+  const expectedCronSecret = (process.env.CRON_SECRET || "").trim();
+  const incomingSweepSecret = String(
+    sweepSecret || req.headers?.authorization?.replace(/^Bearer\s+/i, "") || req.headers?.["x-cron-secret"] || ""
+  ).trim();
+  if (!expectedCronSecret || !incomingSweepSecret || !safeCompareSecret(incomingSweepSecret, expectedCronSecret)) {
+    return res.status(401).json({ success: false, error: "Unauthorised" });
+  }
+  if (!acIdSweep) return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
+
+  const sweepStart = Date.now();
+  const lambdaStartMs = Number(req.body?._lambdaStartMs) || sweepStart;
+  const IN_LAMBDA_SWEEP_BUDGET_MS = 140000;
+  const IN_LAMBDA_BUILD_HANDOFF_BUDGET_MS = 160000;
+  const IN_LAMBDA_MAX_RSS_BYTES = 550 * 1024 * 1024;
+  let clientsChecked = 0, flagsRaised = 0, errors = 0;
+  let alertsDelayed = 0, alertsWoken = 0;
+  let raisedDetail = [];
+  let sweepErrorDetails = Array.isArray(req.body?.priorErrorDetails) ? [...req.body.priorErrorDetails] : [];
+  const priorErrors = Number(req.body?.priorErrors) || 0;
+  const priorClientsChecked = Number(req.body?.priorClientsChecked) || 0;
+  let activeLiveClientCount = 0;
+  let categoriesRunStr = "";
+  const sweepShared = req._sweepShared || {
+    clientRows: null,
+    activeLiveClientCount: 0,
+    schedule: null,
+    scheduleEnsured: false,
+    freqRows: undefined,
+    memoryEnsured: false,
+    memoryRows: null,
+  };
+  try {
+    if (!sweepShared.clientRows) {
+      const readRes = await readAutoUpdatesClientRows_(sheets, acIdSweep);
+      sweepShared.clientRows = readRes.clientRows;
+      sweepShared.activeLiveClientCount = readRes.clientRows.filter(c => !c.setupMode).length;
+    }
+    const clientRows = sweepShared.clientRows;
+    activeLiveClientCount = sweepShared.activeLiveClientCount;
+
+    if (!sweepShared.scheduleEnsured) {
+      await ensureSweepScheduleTab(sheets, acIdSweep);
+      sweepShared.scheduleEnsured = true;
+    }
+    if (!sweepShared.schedule) {
+      sweepShared.schedule = await readSweepSchedule_(sheets, acIdSweep);
+    }
+    const schedule = sweepShared.schedule;
+    const isForced = req.body.forceProactive === true || req.body.forceAll === true;
+    const actionableDue = isForced || req.body.actionableDue === true || isCategoryDue_(schedule.actionable);
+    const infoDue = isForced || req.body.infoDue === true || isCategoryDue_(schedule.info);
+    const proactiveDue = isForced || req.body.proactiveDue === true || isCategoryDue_(schedule.proactive);
+    categoriesRunStr = [actionableDue ? "act" : "", infoDue ? "info" : "", proactiveDue ? "pro" : ""].filter(Boolean).join(",");
+    console.log(`run_flag_sweep: actionableDue=${actionableDue}, infoDue=${infoDue}, proactiveDue=${proactiveDue}`);
+
+    const CHUNK_SIZE = Number(req.body.chunkSize) || 4;
+    const clientChunk = clientRows.slice(startIdx, startIdx + CHUNK_SIZE);
+    const hasMore = startIdx + CHUNK_SIZE < clientRows.length;
+    const nextIdx = startIdx + CHUNK_SIZE;
+
+    console.log(`run_flag_sweep: processing clients ${startIdx + 1} to ${Math.min(startIdx + CHUNK_SIZE, clientRows.length)} of ${clientRows.length}`);
+
+    if (sweepShared.freqRows === undefined) {
+      const supaControlPlaneSweep = await isSupabaseControlPlaneActive().catch(() => false);
+      let loadedFreqRows = null;
+      if (!supaControlPlaneSweep && sheets && acIdSweep) {
+        const freqResponse = await sheets.spreadsheets.values.get({
+          spreadsheetId: acIdSweep,
+          range: "AutoUpdates!O2:Q1000",
+        });
+        loadedFreqRows = freqResponse.data.values || [];
+      }
+      sweepShared.freqRows = loadedFreqRows;
+    }
+    const freqRows = sweepShared.freqRows;
+
+    const sweepItems = [];
+
+    for (let chunkClientIdx = 0; chunkClientIdx < clientChunk.length; chunkClientIdx++) {
+      const client = clientChunk[chunkClientIdx];
+      if (client.setupMode) {
+        console.log(`  ⏭️ Skipping ${client.clientName} during automated flag sweep (client is in setup mode).`);
+        continue;
+      }
+      if (req.body?.chain) {
+        await setTriageRefreshStatus({
+          status: "running",
+          step: "sweep",
+          progress: `Scanning ${client.clientName} (${startIdx + chunkClientIdx + 1}/${clientRows.length})...`,
+          updatedAt: Date.now(),
+        }).catch(() => { });
+      }
+      let relProactiveBundle = null;
+      let batchData = {};
+      try {
+        const freqRow = Array.isArray(freqRows)
+          ? (freqRows[client.rowIndex] || [])
+          : [client.invFreq, client.crmFreq, client.expFreq];
+        let hasInvoice = isValidFrequency(freqRow[0]);
+        let hasCRM = isValidFrequency(freqRow[1]);
+        let hasExpense = isValidFrequency(freqRow[2]);
+
+        // If client is on the Supabase engine (Stage 2), evaluate sync_schedules and run due native sequences
+        let sbCtx = null;
+        try {
+          sbCtx = await resolveSupabaseSheetContext({
+            clientName: client.clientName,
+            spreadsheetId: client.masterSheetId,
+          });
+          if (sbCtx && sbCtx.masterMode === "supabase") {
+            const supaCtx = sbCtx;
+            const sb = getSupabaseAdmin();
+            const [{ data: sched }, { data: dcaRow }] = sb
+              ? await Promise.all([
+                sb.from("sync_schedules").select("*").eq("client_name", supaCtx.clientName).maybeSingle(),
+                supaCtx.masterComputeMode === "native"
+                  ? sb
+                    .from("pulse_master_sync_configs")
+                    .select("data_chg_alert_grid")
+                    .eq("client_id", supaCtx.clientId)
+                    .maybeSingle()
+                    .then(async (r) => {
+                      if (Array.isArray(r?.data?.data_chg_alert_grid) && r.data.data_chg_alert_grid.length > 0) {
+                        return { data: { values_grid: r.data.data_chg_alert_grid } };
+                      }
+                      return sb
+                        .from("master_sheet_grids")
+                        .select("values_grid")
+                        .eq("client_name", supaCtx.clientName)
+                        .eq("sheet_role", "master")
+                        .eq("tab_name", "DataChgAlert")
+                        .maybeSingle();
+                    })
+                  : sb
+                    .from("master_sheet_grids")
+                    .select("values_grid")
+                    .eq("client_name", supaCtx.clientName)
+                    .eq("sheet_role", "master")
+                    .eq("tab_name", "DataChgAlert")
+                    .maybeSingle(),
+              ])
+              : [{ data: null }, { data: null }];
+
+            // DataChgAlert!Y2:Y4 is the canonical source of truth edited in PMA Client Settings -> Main -> Automation frequencies
+            const dcaGrid = dcaRow?.values_grid || null;
+            const effectiveInvFreq = dcaGrid ? String(dcaGrid[1]?.[24] ?? "").trim() : String(sched?.inv_freq ?? "").trim();
+            const effectiveCrmFreq = dcaGrid ? String(dcaGrid[2]?.[24] ?? "").trim() : String(sched?.crm_freq ?? "").trim();
+            const effectiveExpFreq = dcaGrid ? String(dcaGrid[3]?.[24] ?? "").trim() : String(sched?.exp_freq ?? "").trim();
+
+            if (
+              sb &&
+              sched &&
+              (String(sched.inv_freq ?? "").trim() !== effectiveInvFreq ||
+                String(sched.crm_freq ?? "").trim() !== effectiveCrmFreq ||
+                String(sched.exp_freq ?? "").trim() !== effectiveExpFreq)
+            ) {
+              await sb
+                .from("sync_schedules")
+                .update({
+                  inv_freq: effectiveInvFreq,
+                  crm_freq: effectiveCrmFreq,
+                  exp_freq: effectiveExpFreq,
+                  updated_at: new Date().toISOString(),
+                })
+                .eq("client_name", supaCtx.clientName);
+            }
+
+            hasInvoice = isValidFrequency(effectiveInvFreq);
+            hasCRM = isValidFrequency(effectiveCrmFreq);
+            hasExpense = isValidFrequency(effectiveExpFreq);
+
+            if (sched?.last_inv_run) client.invAutoLastRunMs = new Date(sched.last_inv_run).getTime();
+            if (sched?.last_crm_run) client.crmAutoLastRunMs = new Date(sched.last_crm_run).getTime();
+            if (sched?.last_exp_run) client.expAutoLastRunMs = new Date(sched.last_exp_run).getTime();
+
+            if (actionableDue && (hasInvoice || hasCRM || hasExpense)) {
+              await ensureFreshMasterComparisons(sheets, { clientName: supaCtx.clientName });
+            }
+          }
+        } catch (syncErr) {
+          console.warn(`  ⚠️ Native Supabase sync warning for ${client.clientName}: ${syncErr.message}`);
+        }
+
+        const isPhase7aRelSweep = Boolean(
+          sbCtx?.clientId &&
+          sbCtx.masterMode === "supabase" &&
+          sbCtx.comparisonExecMode === "relational"
+        );
+        const isPhase7cRelSweep = Boolean(
+          sbCtx?.clientId &&
+          sbCtx.masterMode === "supabase" &&
+          sbCtx.clientMode === "supabase" &&
+          sbCtx.jobsMode === "relational" &&
+          sbCtx.inputsMode === "relational" &&
+          sbCtx.proactiveExecMode === "relational"
+        );
+
+        relProactiveBundle = null;
+        batchData = {};
+        let masterBatchSuccess = false;
+        if (isPhase7cRelSweep) {
+          console.log(`  ⚡ Preloading Phase 7C relational proactive bundle for ${client.clientName}...`);
+          try {
+            relProactiveBundle = await preloadClientRelationalProactiveBundle(sbCtx, {
+              includeMasterMeta: true,
+              includeJobs: Boolean(proactiveDue || infoDue),
+              includeInputs: Boolean(proactiveDue || infoDue),
+              includeFinancials: Boolean(proactiveDue),
+              includeInvoices: Boolean(proactiveDue),
+              includePl: Boolean(proactiveDue),
+            });
+            batchData = {
+              ...(relProactiveBundle.masterMeta || {}),
+              invComp: [],
+              dirComp: [],
+              invFromApp: [],
+              invFormatRule: "",
+            };
+            masterBatchSuccess = true;
+          } catch (relLoadErr) {
+            console.error(`  ❌ Phase 7C preload failed for ${client.clientName}: ${relLoadErr.message}`);
+            client._sweepFetchFailed = true;
+            errors++;
+            sweepErrorDetails.push({
+              clientName: client.clientName,
+              step: "phase7c_relational_preload",
+              error: String(relLoadErr.message || "Relational preload failed").slice(0, 200),
+            });
+            continue;
+          }
+        } else {
+          console.log(`  📦 Batch fetching static data for ${client.clientName}...`);
+          try {
+            const batchResp = await sheets.spreadsheets.values.batchGet({
+              spreadsheetId: client.masterSheetId,
+              ranges: [
+                "DataChgAlert!B4:I4",
+                "KeyInfo!Q8:Q9",
+                (hasInvoice && actionableDue && !isPhase7aRelSweep) ? "InvComp!A5:BD1000" : "DataChgAlert!A1",
+                (hasExpense && actionableDue && !isPhase7aRelSweep) ? "DirComp!A5:AV1000" : "DataChgAlert!A1",
+                (actionableDue || infoDue || proactiveDue) ? "AutoLog!A2:D200" : "DataChgAlert!A1",
+                "KeyInfo!B15",
+                "KeyInfo!D8",
+                (hasExpense && actionableDue) ? "KeyInfo!AT4:AT22" : "DataChgAlert!A1",
+                (hasExpense && actionableDue) ? "KeyInfo!AT24:AT40" : "DataChgAlert!A1",
+                (hasInvoice && actionableDue && !isPhase7aRelSweep) ? "InvFromApp!A1:S5000" : "DataChgAlert!A1",
+                (hasInvoice && actionableDue && !isPhase7aRelSweep) ? "InvAppList!F1" : "DataChgAlert!A1",
+                (actionableDue && (hasInvoice || hasExpense)) ? "KeyInfo!B2" : "DataChgAlert!A1",
+                ((actionableDue || infoDue || proactiveDue) && (client.masterMode === "supabase" || isVirtualSupabaseSheetId(client.masterSheetId))) ? "GasScriptProps!A1:B100" : "DataChgAlert!A1",
+                proactiveDue ? "KeyInfo!F18" : "DataChgAlert!A1"
+              ]
+            });
+            const ranges = batchResp.data.valueRanges || [];
+            batchData.gasLocks = ranges[0]?.values || [];
+            batchData.crmTool = String(ranges[1]?.values?.[0]?.[0] || "").trim();
+            batchData.crmMode = String(ranges[1]?.values?.[1]?.[0] || "").trim();
+            batchData.invComp = isPhase7aRelSweep ? [] : (ranges[2]?.values || []);
+            batchData.dirComp = isPhase7aRelSweep ? [] : (ranges[3]?.values || []);
+            batchData.autoLog = ranges[4]?.values || [];
+            const revFocus = String(ranges[5]?.values?.[0]?.[0] || "Revenue").trim();
+            const rawDcMode = String(ranges[6]?.values?.[0]?.[0] || "Contractors").trim();
+            batchData.trackerStartRaw = (actionableDue && (hasInvoice || hasExpense))
+              ? (ranges[11]?.values?.[0]?.[0] ?? "")
+              : undefined;
+            batchData.expenseCategoryConfig = {
+              directCostsMode: revFocus.toLowerCase() === "income" ? "Pass-through" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors"),
+              contractorsList: (ranges[7]?.values || []).map(r => String(r?.[0] || "").trim()).filter(Boolean),
+              passThroughList: (ranges[8]?.values || []).map(r => String(r?.[0] || "").trim()).filter(Boolean),
+              trackerStartRaw: batchData.trackerStartRaw,
+            };
+            batchData.invFromApp = isPhase7aRelSweep ? [] : (ranges[9]?.values || []);
+            batchData.invFormatRule = isPhase7aRelSweep ? "" : String(ranges[10]?.values?.[0]?.[0] || "").trim();
+            batchData.gasScriptProps = (client.masterMode === "supabase" || isVirtualSupabaseSheetId(client.masterSheetId)) ? (ranges[12]?.values || []) : [];
+            batchData.retainerDurationMode = proactiveDue ? (String(ranges[13]?.values?.[0]?.[0] || "Raw date rounding").trim() || "Raw date rounding") : "Raw date rounding";
+            masterBatchSuccess = true;
+          } catch (e) {
+            console.error(`  ❌ Batch fetch failed for ${client.clientName}: ${e.message}`);
+            client._sweepFetchFailed = true;
+            errors++;
+            sweepErrorDetails.push({
+              clientName: client.clientName,
+              step: "master_batch_get",
+              error: String(e.message || "Batch fetch failed").slice(0, 200),
+            });
+            continue;
+          }
+        }
+
+        const hasActiveCrm = hasActiveCrmIntegration(batchData.crmTool);
+        client._hasActiveCrm = hasActiveCrm;
+        hasCRM = hasCRM && hasActiveCrm;
+
+        const gasLocks = await checkAllGASLocks(sheets, client.masterSheetId, batchData.gasLocks);
+
+        const invLock = gasLocks.invoice;
+        const expLock = gasLocks.expense;
+        const crmLock = gasLocks.crm;
+        const runInvSweep = Boolean(hasInvoice && actionableDue && !invLock.locked);
+        const runExpSweep = Boolean(hasExpense && actionableDue && !expLock.locked);
+        console.log(`\n🔍 DIRCOMP GATES FOR ${client.clientName}: hasExpense=${hasExpense}, actionableDue=${actionableDue}, expLock=${gasLocks.expense?.locked}`);
+        if (runExpSweep) {
+          console.log(`  -> Passing to readDirCompAlerts for ${client.clientName}`);
+        }
+        const runCrmSweep = Boolean(hasCRM && actionableDue && !crmLock.locked);
+        const crmScopeLower = String(batchData.crmMode || "Pipeline").trim().toLowerCase();
+        const includeConfirmedCrm = crmScopeLower === "pipeandconf" || crmScopeLower === "confirmed";
+
+        const [invAlertsRaw, expAlertsRaw, crmPipeAlertsRaw, crmConfAlertsRaw] = await Promise.all([
+          runInvSweep
+            ? readInvCompAlerts(
+              sheets,
+              client.masterSheetId,
+              isPhase7aRelSweep ? null : batchData.invComp,
+              isPhase7aRelSweep ? null : batchData.invFromApp,
+              isPhase7aRelSweep ? null : batchData.invFormatRule,
+              batchData.trackerStartRaw
+            )
+            : Promise.resolve(null),
+          runExpSweep
+            ? readDirCompAlerts(
+              sheets,
+              client.masterSheetId,
+              isPhase7aRelSweep ? null : batchData.dirComp,
+              batchData.expenseCategoryConfig
+            )
+            : Promise.resolve(null),
+          runCrmSweep
+            ? readCRMCompAlerts(sheets, client.masterSheetId, "Pipeline", ["crmPipeDashDiscr", "crmPipeAppDiscr"], client.masterSheetId)
+            : Promise.resolve(null),
+          runCrmSweep && includeConfirmedCrm
+            ? readCRMCompAlerts(sheets, client.masterSheetId, "Confirmed", ["crmConfDashDiscr", "crmConfAppDiscr"], client.masterSheetId)
+            : Promise.resolve(null),
+        ]);
+
+        if (Array.isArray(invAlertsRaw)) {
+          invAlertsRaw.forEach(a => {
+            a.clientName = client.clientName;
+            a.clientId = client.clientSheetId;
+            a.masterSheetId = client.masterSheetId;
+            a.flagType = "invoiceDashboardDiscr";
+            a._fingerprint = buildAlertFingerprint(a);
+            a._legacyFingerprint = buildAlertFingerprintLegacy(a);
+          });
+          sweepItems.push({
+            clientName: client.clientName, alertType: "invoiceDashboardDiscr",
+            alerts: invAlertsRaw,
+            autoUpdatesRow: client.sheetRowNum,
+            category: "discrepancy",
+          });
+        }
+
+        if (Array.isArray(expAlertsRaw)) {
+          expAlertsRaw.forEach(a => {
+            a.clientName = client.clientName;
+            a.clientId = client.clientSheetId;
+            a.masterSheetId = client.masterSheetId;
+            a.flagType = a.flagType || "contractorsDashboardDiscr";
+            a._fingerprint = buildAlertFingerprint(a);
+            a._legacyFingerprint = buildAlertFingerprintLegacy(a);
+          });
+          const contractorAlerts = expAlertsRaw.filter(a => a.flagType !== "passThroughDashboardDiscr");
+          const passThroughAlerts = expAlertsRaw.filter(a => a.flagType === "passThroughDashboardDiscr");
+          sweepItems.push({
+            clientName: client.clientName, alertType: "contractorsDashboardDiscr",
+            alerts: contractorAlerts,
+            autoUpdatesRow: client.sheetRowNum,
+            category: "discrepancy",
+          });
+          sweepItems.push({
+            clientName: client.clientName, alertType: "passThroughDashboardDiscr",
+            alerts: passThroughAlerts,
+            autoUpdatesRow: client.sheetRowNum,
+            category: "discrepancy",
+          });
+        }
+
+        if (runCrmSweep) {
+          for (const [mode, dashKey, appKey, crmAlerts] of [
+            ["Pipeline", "crmPipeDashDiscr", "crmPipeAppDiscr", crmPipeAlertsRaw],
+            ["Confirmed", "crmConfDashDiscr", "crmConfAppDiscr", crmConfAlertsRaw],
+          ]) {
+            if (mode === "Confirmed" && !includeConfirmedCrm) {
+              sweepItems.push({ clientName: client.clientName, alertType: dashKey, alerts: [], autoUpdatesRow: client.sheetRowNum, category: "discrepancy" });
+              sweepItems.push({ clientName: client.clientName, alertType: appKey, alerts: [], autoUpdatesRow: client.sheetRowNum, category: "discrepancy" });
+              continue;
+            }
+            const safeCrmAlerts = Array.isArray(crmAlerts) ? crmAlerts : [];
+            safeCrmAlerts.forEach(a => {
+              a.clientName = client.clientName;
+              a.clientId = client.clientSheetId;
+              a.masterSheetId = client.masterSheetId;
+              a._fingerprint = buildAlertFingerprint(a);
+              a._legacyFingerprint = buildAlertFingerprintLegacy(a);
+            });
+            const dashAlerts = safeCrmAlerts.filter(a => (a.flagType || a.alertType) === dashKey);
+            const appAlerts = safeCrmAlerts.filter(a => (a.flagType || a.alertType) === appKey);
+            sweepItems.push({ clientName: client.clientName, alertType: dashKey, alerts: dashAlerts, autoUpdatesRow: client.sheetRowNum, category: "discrepancy" });
+            sweepItems.push({ clientName: client.clientName, alertType: appKey, alerts: appAlerts, autoUpdatesRow: client.sheetRowNum, category: "discrepancy" });
+          }
+        }
+
+        if (infoDue) {
+          const logEntries = await readRecentAutoLogEntries_(sheets, client.masterSheetId, 200, batchData.autoLog);
+          for (const [autoLogType, patterns] of Object.entries(AUTOLOG_TYPE_PATTERNS)) {
+            const matchedAlerts = [];
+            const seenFingerprints = new Set();
+            const isTimestampFreeType = autoLogType === "expenseUnreconGaps" || autoLogType === "invoiceStaleUnsentChanges";
+            for (const entry of logEntries) {
+              const lines = (entry.details || "").split(/\n+/);
+              const ts = entry.timestamp ? (entry.timestamp instanceof Date ? entry.timestamp.toISOString() : String(entry.timestamp).trim()) : "";
+              for (const line of lines) {
+                if (!patterns.some(p => line.includes(p))) continue;
+                if (autoLogType === "crmCopiedConfChecked") {
+                  if (line.includes("Skipped Copy: Job with Project Code") || line.includes("already exists in Confirmed")) continue;
+                }
+                if (autoLogType === "expenseUnreconGaps") {
+                  const isActive = relProactiveBundle
+                    ? isExpensePlaceholderActiveFromBundle(line, relProactiveBundle)
+                    : await isExpensePlaceholderStillActive_(line, client.clientSheetId, null, sheets);
+                  if (!isActive) continue; // Skip: underlying expense already resolved in sheet
+                }
+                if (autoLogType === "invoiceStaleUnsentChanges") {
+                  const isActive = relProactiveBundle
+                    ? isInvoicePlaceholderActiveFromBundle(line, relProactiveBundle)
+                    : await isInvoicePlaceholderStillActive_(line, client.clientSheetId, null, sheets);
+                  if (!isActive) continue; // Skip: underlying invoice already resolved in sheet
+                }
+                const legacyFingerprintInput = `${client.clientName}|${autoLogType}|${line}`;
+                const fingerprintInput = isTimestampFreeType
+                  ? legacyFingerprintInput
+                  : `${client.clientName}|${autoLogType}|${ts}|${line}`;
+                const fp = createHash("sha256").update(fingerprintInput).digest("hex").substring(0, 16);
+                if (isTimestampFreeType && seenFingerprints.has(fp)) continue;
+                seenFingerprints.add(fp);
+                matchedAlerts.push({
+                  clientName: client.clientName,
+                  alertType: autoLogType,
+                  summary: line,
+                  timestamp: ts,
+                  _fingerprint: fp,
+                  _legacyFingerprint: createHash("sha256").update(legacyFingerprintInput).digest("hex").substring(0, 16),
+                });
+              }
+            }
+            if (matchedAlerts.length > 0 || autoLogType === "expenseUnreconGaps" || autoLogType === "invoiceStaleUnsentChanges") {
+              sweepItems.push({ clientName: client.clientName, alertType: autoLogType, alerts: matchedAlerts, autoUpdatesRow: client.sheetRowNum, category: "info" });
+            }
+          }
+        }
+
+        if ((actionableDue || infoDue || proactiveDue) && masterBatchSuccess) {
+          const autoLogSharedData = {
+            autoLogData: batchData.autoLog || [],
+            gasScriptProps: batchData.gasScriptProps || [],
+            scriptProperties: batchData.scriptProperties || undefined,
+            gasLocks,
+          };
+          const [autoLogErrAlerts, infiniteLoopAlerts, crmSyncBlockedAlerts] = await Promise.all([
+            checkAutoLogErrors_(client.clientName, client.masterSheetId, autoLogSharedData),
+            checkAutoLogInfiniteLoops_(client.clientName, client.masterSheetId, autoLogSharedData),
+            hasCRM ? checkCrmSyncBlocked_(client.clientName, client.masterSheetId, autoLogSharedData) : Promise.resolve([]),
+          ]);
+          const fastProactiveByType = {
+            autolog_error: autoLogErrAlerts || [],
+            infinite_loop: infiniteLoopAlerts || [],
+            crm_sync_blocked: crmSyncBlockedAlerts || [],
+          };
+          for (const [fastType, fastAlerts] of Object.entries(fastProactiveByType)) {
+            fastAlerts.forEach(a => {
+              const fpInput = a.alertKey;
+              a._fingerprint = createHash("sha256").update(fpInput).digest("hex").substring(0, 16);
+              if (a.legacyAlertKey) {
+                a._legacyFingerprint = createHash("sha256").update(a.legacyAlertKey).digest("hex").substring(0, 16);
+              }
+              a.summary = a.heading || a.detail || a.alertType;
+            });
+            sweepItems.push({
+              clientName: client.clientName,
+              alertType: fastType,
+              alerts: fastAlerts,
+              autoUpdatesRow: client.sheetRowNum,
+              category: "proactive",
+            });
+          }
+        }
+
+        if (proactiveDue) {
+          let activeProAlerts = [];
+          let fetchSuccess = false;
+
+          if (isPhase7cRelSweep && relProactiveBundle) {
+            console.log(`  ⚡ Running Phase 7C relational proactive checks for ${client.clientName}...`);
+            try {
+              const relProRes = await runRelationalProactiveChecksForClient(sbCtx, {
+                hasCRM,
+                hasInvoice,
+                hasExpense,
+                gasLocks,
+                bundle: relProactiveBundle,
+                sheets,
+              });
+              activeProAlerts = relProRes.standardAlerts || [];
+              fetchSuccess = true;
+            } catch (relProErr) {
+              console.error(`  ❌ Phase 7C proactive checks failed (${client.clientName}): ${relProErr.message}`);
+              errors++;
+              sweepErrorDetails.push({
+                clientName: client.clientName,
+                step: "phase7c_proactive_checks",
+                error: String(relProErr.message || "Phase 7C proactive checks failed").slice(0, 200),
+              });
+            }
+          } else {
+            console.log(`  🔍 Running proactive checks for ${client.clientName}...`);
+            let sharedData = {
+              confirmedData: null,
+              pipelineData: null,
+              autoLogData: batchData.autoLog || null,
+              gasLocks,
+              retainerDurationMode: batchData.retainerDurationMode || "Raw date rounding",
+              _phase8Meta: sbCtx
+                ? {
+                  clientMode: sbCtx.clientMode,
+                  sheetBridgeMode: sbCtx.sheetBridgeMode,
+                  phase8Mode: sbCtx.phase8Mode,
+                }
+                : null,
+            };
+
+            try {
+              const clientBatchResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
+                spreadsheetId: client.clientSheetId,
+                ranges: [
+                  "Confirmed!A1:CR5000",
+                  "Pipeline!A1:DD5000"
+                ],
+                valueRenderOption: "UNFORMATTED_VALUE"
+              }));
+              sharedData.confirmedData = clientBatchResp.data.valueRanges[0]?.values || [];
+              sharedData.pipelineData = clientBatchResp.data.valueRanges[1]?.values || [];
+              fetchSuccess = true;
+            } catch (e) {
+              console.error(`  ❌ Failed to fetch Confirmed/Pipeline for proactive checks (${client.clientName}): ${e.message}`);
+              errors++;
+              sweepErrorDetails.push({
+                clientName: client.clientName,
+                step: "proactive_batch_get",
+                error: String(e.message || "Client tabs fetch failed").slice(0, 200),
+              });
+            }
+
+            if (fetchSuccess) {
+              const proChecks = [
+                checkRetainerInvoices_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets),
+                hasCRM ? checkCRMWipe_(client.clientName, client.masterSheetId, sharedData) : Promise.resolve([]),
+                checkRevenueMismatch_(client.clientName, client.clientSheetId, sharedData),
+                checkDirectCostsMismatch_(client.clientName, client.clientSheetId, sharedData),
+                checkPipelineConfirmedOverlap_(client.clientName, client.clientSheetId, sharedData),
+                checkRetainerShrinkBlocked_(client.clientName, client.masterSheetId, sharedData),
+                checkUninvoicedNewJobs_(client.clientName, client.clientSheetId, sharedData),
+                checkUninvoicedRevenue_(client.clientName, client.clientSheetId, sharedData),
+                hasInvoice ? checkDeletedInvoices_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets) : Promise.resolve([]),
+                checkJobStructureErrors_(client.clientName, client.clientSheetId, sharedData),
+                hasExpense ? checkDeletedExpenses_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets) : Promise.resolve([]),
+                checkUnreceivedExpenses_(client.clientName, client.clientSheetId, sharedData),
+                hasExpense ? checkStaleUnreconGapExpenses_(client.clientName, client.clientSheetId, sharedData, sheets) : Promise.resolve([]),
+                checkRetroactiveOutgoingsChanges_(client.clientName, client.masterSheetId, sharedData),
+                checkQuarantinedPLCategories_(client.clientName, client.masterSheetId, sharedData, sheets),
+                hasInvoice ? checkPartPaidBalances_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets) : Promise.resolve([]),
+                checkSalaryForecastInActualMonth_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets),
+                checkExternalSheetSyncErrors_(sbCtx?.clientId || null, client.clientName, client.clientSheetId, client.masterSheetId)
+              ];
+
+              const proResults = await Promise.all(proChecks);
+              const proAlerts = proResults.flat();
+
+              // Precedence rule: "uninvoiced_revenue" takes precedence over "uninvoiced_new_job" for the same job
+              const completedJobKeys = new Set(
+                proAlerts
+                  .filter(a => a.alertType === "uninvoiced_revenue" && a.stableJobKey)
+                  .map(a => a.stableJobKey)
+              );
+              activeProAlerts = completedJobKeys.size > 0
+                ? proAlerts.filter(a => {
+                  if (a.alertType === "uninvoiced_new_job" && a.stableJobKey && completedJobKeys.has(a.stableJobKey)) {
+                    console.log(`  Superseding uninvoiced_new_job alert for ${client.clientName} [${a.stableJobKey}] in favour of uninvoiced_revenue`);
+                    return false;
+                  }
+                  return true;
+                })
+                : proAlerts;
+
+              if (sbCtx?.proactiveExecMode === "shadow") {
+                try {
+                  const shadowRes = await runRelationalProactiveChecksForClient(sbCtx, {
+                    hasCRM,
+                    hasInvoice,
+                    hasExpense,
+                    gasLocks,
+                    sheets,
+                  });
+                  const sCount = (shadowRes.standardAlerts || []).length;
+                  if (sCount !== activeProAlerts.length) {
+                    console.warn(`  ⚠️ [Phase 7C Shadow] ${client.clientName}: legacy=${activeProAlerts.length} vs relational=${sCount}`);
+                  }
+                } catch (shadowErr) {
+                  console.warn(`  ⚠️ [Phase 7C Shadow] ${client.clientName} check skipped:`, shadowErr?.message);
+                }
+              }
+            }
+          }
+
+          if (fetchSuccess) {
+            const proactiveTypes = [
+              "retainer_invoice", "crm_wipe", "revenue_mismatch", "direct_costs_mismatch",
+              "pipeline_confirmed_overlap", "retainer_shrink_blocked", "uninvoiced_new_job", "uninvoiced_revenue",
+              "deleted_invoice", "job_structure_error", "deleted_expense", "unreceived_expenses",
+              "stale_unrecon_gap", "retroactive_outgoings_update",
+              "unmapped_pl_category", "part_paid_balance",
+              "salary_forecast_in_actual_month", "external_sheet_sync_error"
+            ];
+
+            const groupedProactive = {};
+            proactiveTypes.forEach(t => groupedProactive[t] = []);
+
+            activeProAlerts.forEach(a => {
+              const fpInput = a.alertKey;
+              a._fingerprint = createHash("sha256").update(fpInput).digest("hex").substring(0, 16);
+              if (a.legacyAlertKey) {
+                a._legacyFingerprint = createHash("sha256").update(a.legacyAlertKey).digest("hex").substring(0, 16);
+              }
+              a.summary = a.heading || a.detail || a.alertType;
+              if (groupedProactive[a.alertType]) groupedProactive[a.alertType].push(a);
+            });
+
+            proactiveTypes.forEach(type => {
+              sweepItems.push({
+                clientName: client.clientName,
+                alertType: type,
+                alerts: groupedProactive[type],
+                autoUpdatesRow: client.sheetRowNum,
+                category: "proactive"
+              });
+            });
+
+            if (activeProAlerts.length > 0) {
+              console.log(`  ✓ Proactive checks found ${activeProAlerts.length} alerts for ${client.clientName}`);
+            }
+          } else {
+            console.log(`  ⏭ Skipping proactive checks for ${client.clientName} due to fetch failure to prevent false auto-resolves.`);
+          }
+        }
+
+        clientsChecked++;
+      } catch (clientErr) {
+        errors++;
+        client._sweepFetchFailed = true;
+        sweepErrorDetails.push({
+          clientName: client.clientName,
+          step: "client_sweep",
+          error: String(clientErr.message || "Sweep error").slice(0, 200),
+        });
+        console.error(`  run_flag_sweep: error for ${client.clientName}: ${clientErr.message}`);
+      } finally {
+        relProactiveBundle = null;
+        batchData = null;
+      }
+
+      if (client.masterMode !== "supabase" && !isVirtualSupabaseSheetId(client.masterSheetId)) {
+        await new Promise(r => setTimeout(r, 1200));
+      }
+    }
+
+    if (sweepItems.length > 0) {
+      if (!sweepShared.memoryEnsured) {
+        await ensureAlertMemoryTab(sheets, acIdSweep);
+        sweepShared.memoryEnsured = true;
+      }
+      if (!sweepShared.memoryRows) {
+        sweepShared.memoryRows = await readAlertMemory(sheets, acIdSweep, { bypassCache: true });
+      }
+      const memoryRows = sweepShared.memoryRows;
+      const handledHashes = getHandledFingerprintHashes_(memoryRows);
+      const existingHashes = new Set(memoryRows.map(r => r.fingerprintHash).filter(Boolean));
+      console.log(`  run_flag_sweep: ${sweepItems.length} fingerprint items to resolve, ${handledHashes.size} handled hashes, ${existingHashes.size} existing hashes`);
+
+      const clientMetaMap = new Map(clientChunk.map(c => [c.clientName, c]));
+
+      // Auto-resolve any legacy/cached CRM discrepancy rows for clients without active CRM integration
+      for (const client of clientChunk) {
+        if (!client._sweepFetchFailed && !client._hasActiveCrm) {
+          const clientCrmDiscrepancyRows = memoryRows.filter(r =>
+            r.clientName === client.clientName &&
+            (r.alertType.startsWith("crm") || r.alertType === "crm") &&
+            (r.status === "cached" || r.status === "pending_automation")
+          );
+          for (const crmRow of clientCrmDiscrepancyRows) {
+            try {
+              let updatedSnapshot = crmRow.dataSnapshot;
+              try {
+                const snap = JSON.parse(crmRow.dataSnapshot || "{}");
+                snap.autoResolvedReason = `Client ${client.clientName} has no active CRM integration`;
+                snap.resolvedAt = new Date().toISOString();
+                updatedSnapshot = JSON.stringify(snap);
+              } catch (e) { }
+              await updateAlertMemoryRow(sheets, acIdSweep, crmRow.rowIndex, {
+                ...crmRow,
+                status: "auto_resolved",
+                lastRechecked: new Date().toISOString(),
+                dataSnapshot: updatedSnapshot
+              });
+              crmRow.status = "auto_resolved";
+              console.log(`  🩹 AUTO-RESOLVED inactive CRM alert for ${client.clientName}: ${crmRow.fingerprintHash}`);
+            } catch (e) {
+              console.log(`  ⚠️ Failed to auto-resolve inactive CRM alert: ${e.message}`);
+            }
+          }
+        }
+      }
+
+      // Auto-resolve any legacy/cached "crmCopiedConfChecked" rows triggered by skipped duplicate copies
+      const invalidCrmRows = memoryRows.filter(r =>
+        r.alertType === "crmCopiedConfChecked" &&
+        (r.status === "cached" || r.status === "pending_automation") &&
+        (String(r.alertSummary || "").includes("Skipped Copy: Job with Project Code") ||
+          String(r.alertSummary || "").includes("already exists in Confirmed"))
+      );
+      for (const invRow of invalidCrmRows) {
+        try {
+          await updateAlertMemoryRow(sheets, acIdSweep, invRow.rowIndex, {
+            ...invRow,
+            status: "auto_resolved",
+            lastRechecked: new Date().toISOString()
+          });
+          invRow.status = "auto_resolved";
+          console.log(`  🩹 AUTO-RESOLVED skipped duplicate crmCopiedConfChecked row for ${invRow.clientName}: ${invRow.fingerprintHash}`);
+        } catch (e) {
+          console.log(`  ⚠️ Failed to auto-resolve invalid crmCopiedConfChecked row: ${e.message}`);
+        }
+      }
+
+      // Auto-resolve any legacy/cached "uninvoiced_new_job" rows superseded by "uninvoiced_revenue" for the same job
+      const revenueJobKeys = new Set();
+      memoryRows.forEach(r => {
+        if (r.alertType === "uninvoiced_revenue" && (r.status === "cached" || r.status === "task" || r.status === "accepted" || r.status === "pending_automation")) {
+          try {
+            const snap = JSON.parse(r.dataSnapshot || "{}");
+            const jobKey = snap.stableJobKey || snap.metadata?.stableJobKey;
+            if (jobKey) revenueJobKeys.add(`${r.clientName}:::${jobKey}`);
+          } catch (e) { }
+        }
+      });
+      sweepItems.forEach(item => {
+        if (item.alertType === "uninvoiced_revenue") {
+          (item.alerts || []).forEach(a => {
+            const jobKey = a.stableJobKey || a.metadata?.stableJobKey;
+            if (jobKey) revenueJobKeys.add(`${item.clientName}:::${jobKey}`);
+          });
+        }
+      });
+
+      if (revenueJobKeys.size > 0) {
+        const supersededNewJobRows = memoryRows.filter(r =>
+          r.alertType === "uninvoiced_new_job" &&
+          (r.status === "cached" || r.status === "pending_automation") &&
+          (() => {
+            try {
+              const snap = JSON.parse(r.dataSnapshot || "{}");
+              const jobKey = snap.stableJobKey || snap.metadata?.stableJobKey;
+              return jobKey && revenueJobKeys.has(`${r.clientName}:::${jobKey}`);
+            } catch (e) { return false; }
+          })()
+        );
+        for (const sRow of supersededNewJobRows) {
+          try {
+            let updatedSnapshot = sRow.dataSnapshot;
+            try {
+              const snap = JSON.parse(sRow.dataSnapshot || "{}");
+              snap.autoResolvedReason = "Superseded by completed job uninvoiced revenue alert";
+              updatedSnapshot = JSON.stringify(snap);
+            } catch (e) { }
+            await updateAlertMemoryRow(sheets, acIdSweep, sRow.rowIndex, {
+              ...sRow,
+              status: "auto_resolved",
+              lastRechecked: new Date().toISOString(),
+              dataSnapshot: updatedSnapshot
+            });
+            sRow.status = "auto_resolved";
+            console.log(`  Auto-resolved superseded uninvoiced_new_job row for ${sRow.clientName} (Row ${sRow.rowIndex}) in favour of uninvoiced_revenue`);
+          } catch (e) {
+            console.log(`  Failed to auto-resolve superseded uninvoiced_new_job row: ${e.message}`);
+          }
+        }
+      }
+
+      const allExpenseFreshHashesByClient = new Map();
+      for (const item of sweepItems) {
+        if (item.alertType === "contractorsDashboardDiscr" || item.alertType === "passThroughDashboardDiscr") {
+          if (!allExpenseFreshHashesByClient.has(item.clientName)) {
+            allExpenseFreshHashesByClient.set(item.clientName, new Set());
+          }
+          const s = allExpenseFreshHashesByClient.get(item.clientName);
+          (item.alerts || []).forEach(a => {
+            if (a._fingerprint) s.add(a._fingerprint);
+            if (a._legacyFingerprint) s.add(a._legacyFingerprint);
+          });
+        }
+      }
+
+      const proactiveLegacyDatesMatch_ = (a, snap) => {
+        const aEnd = a?.endDate || a?.metadata?.endDate;
+        const sEnd = snap?.endDate || snap?.metadata?.endDate;
+        if (aEnd && sEnd && String(aEnd).trim() !== String(sEnd).trim()) return false;
+        const aStart = a?.startDate || a?.metadata?.startDate;
+        const sStart = snap?.startDate || snap?.metadata?.startDate;
+        if (aStart && sStart && String(aStart).trim() !== String(sStart).trim()) return false;
+        return true;
+      };
+
+      let lastSweepHeartbeatMs = Date.now();
+      for (const item of sweepItems) {
+        if (req.body?.chain && Date.now() - lastSweepHeartbeatMs > 20000) {
+          lastSweepHeartbeatMs = Date.now();
+          await setTriageRefreshStatus({
+            status: "running",
+            step: "sweep",
+            progress: `Reconciling alerts (${item.clientName})...`,
+            updatedAt: lastSweepHeartbeatMs,
+          }).catch(() => { });
+        }
+        if (item.category === "discrepancy" || item.category === "proactive" || item.alertType === "expenseUnreconGaps" || item.alertType === "invoiceStaleUnsentChanges") {
+          const freshHashes = new Set();
+          (item.alerts || []).forEach(a => {
+            if (a._fingerprint) freshHashes.add(a._fingerprint);
+            if (a._legacyFingerprint) freshHashes.add(a._legacyFingerprint);
+            if (item.category === "proactive") {
+              memoryRows.forEach(r => {
+                if (r.clientName === item.clientName && r.alertType === item.alertType) {
+                  try {
+                    const snap = JSON.parse(r.dataSnapshot || "{}");
+                    const snapKey = snap.alertKey || "";
+                    const snapLegacy = snap.legacyAlertKey || "";
+                    if (
+                      (a.alertKey && (snapLegacy === a.alertKey || snapKey === a.alertKey)) ||
+                      (a.legacyAlertKey && (snapLegacy === a.legacyAlertKey || snapKey === a.legacyAlertKey) && proactiveLegacyDatesMatch_(a, snap)) ||
+                      ((item.alertType === "autolog_error" || item.alertType === "infinite_loop") && a.alertKey && snapKey.startsWith(a.alertKey + "|"))
+                    ) {
+                      freshHashes.add(r.fingerprintHash);
+                    }
+                  } catch (e) { }
+                }
+              });
+            }
+          });
+          const clientExpHashes = allExpenseFreshHashesByClient.get(item.clientName);
+          const staleRows = memoryRows.filter(r => {
+            if (r.clientName !== item.clientName) return false;
+            const isEligibleStatus = (r.status === "cached" || r.status === "pending_automation" || (item.category === "proactive" && r.status === "task"));
+            if (!isEligibleStatus) return false;
+            if (r.alertType === item.alertType) {
+              return !freshHashes.has(r.fingerprintHash);
+            }
+            if ((item.alertType === "contractorsDashboardDiscr" || item.alertType === "passThroughDashboardDiscr") && (r.alertType === "expenseDashboardDiscr" || r.alertType === "expense")) {
+              return !(clientExpHashes && clientExpHashes.has(r.fingerprintHash));
+            }
+            return false;
+          });
+
+          for (const stale of staleRows) {
+            try {
+              let updatedSnapshot = stale.dataSnapshot;
+              let wasTask = false;
+              if (stale.status === "task") {
+                wasTask = true;
+                try {
+                  const snap = JSON.parse(stale.dataSnapshot || "{}");
+                  snap.resolvedAt = new Date().toISOString();
+                  snap.autoResolvedReason = "Underlying proactive alert condition no longer detected";
+                  updatedSnapshot = JSON.stringify(snap);
+                } catch (e) { }
+              }
+
+              const newStatus = stale.status === "task" ? "task_resolved" : "auto_resolved";
+
+              await updateAlertMemoryRow(sheets, acIdSweep, stale.rowIndex, {
+                ...stale,
+                status: newStatus,
+                lastRechecked: new Date().toISOString(),
+                dataSnapshot: updatedSnapshot
+              });
+              console.log(`  🩹 AUTO-RESOLVED stale ${item.alertType} ${stale.status} for ${item.clientName}: ${stale.fingerprintHash} -> ${newStatus}`);
+              stale.status = newStatus;
+
+              if (wasTask) {
+                await redisClient.del("triage_tasks_cache").catch(() => { });
+              }
+            } catch (e) {
+              console.log(`  ⚠️ Failed to auto-resolve stale alert: ${e.message}`);
+            }
+          }
+
+          const clientMeta = clientMetaMap.get(item.clientName);
+          const pendingAutoRows = memoryRows.filter(r =>
+            r.clientName === item.clientName &&
+            (r.alertType === item.alertType || ((item.alertType === "contractorsDashboardDiscr" || item.alertType === "passThroughDashboardDiscr") && (r.alertType === "expenseDashboardDiscr" || r.alertType === "expense"))) &&
+            r.status === "pending_automation" &&
+            freshHashes.has(r.fingerprintHash)
+          );
+
+          for (const pRow of pendingAutoRows) {
+            let snap = {};
+            try { snap = JSON.parse(pRow.dataSnapshot || "{}"); } catch (e) { }
+            const detectedAt = snap.detectedAt ? new Date(snap.detectedAt).getTime() : Date.now();
+            const firstSeen = pRow.firstSeen ? new Date(pRow.firstSeen).getTime() : null;
+            const newStatus = evaluateAutomationStatus_(item.alertType, item.category, clientMeta, detectedAt, firstSeen);
+
+            if (newStatus === "cached") {
+              try {
+                await updateAlertMemoryRow(sheets, acIdSweep, pRow.rowIndex, {
+                  ...pRow,
+                  alertType: item.alertType,
+                  status: "cached",
+                  lastRechecked: new Date().toISOString(),
+                  preserveHandledStatus: true,
+                });
+                console.log(`  ⏰ Woke up pending_automation alert for ${item.clientName}: ${pRow.fingerprintHash}`);
+                pRow.status = "cached";
+                pRow.alertType = item.alertType;
+                alertsWoken++;
+                raisedDetail.push({ clientName: item.clientName, flagKey: item.alertType, status: "woken" });
+              } catch (e) {
+                console.log(`  ⚠️ Failed to wake up alert: ${e.message}`);
+              }
+            }
+          }
+        }
+
+        if (!item.alerts || item.alerts.length === 0) continue;
+
+        const currentItemFingerprints = new Set((item.alerts || []).map(a => a._fingerprint).filter(Boolean));
+        const currentItemAlertKeys = new Set((item.alerts || []).map(a => a.alertKey).filter(Boolean));
+        const claimedMemoryRowIndices = new Set();
+        const getMemoryClaimKey = (r) => r?.fingerprintHash || (r?.rowIndex != null ? `row:${r.rowIndex}` : null);
+
+        for (const alert of item.alerts) {
+          if (req.body?.chain && Date.now() - lastSweepHeartbeatMs > 20000) {
+            lastSweepHeartbeatMs = Date.now();
+            await setTriageRefreshStatus({
+              status: "running",
+              step: "sweep",
+              progress: `Reconciling alerts (${item.clientName})...`,
+              updatedAt: lastSweepHeartbeatMs,
+            }).catch(() => { });
+          }
+          try {
+            let summary = alert.summary;
+            if (typeof summary === "object" && summary !== null) {
+              summary = summary.summary;
+            }
+            if (!summary && (item.alertType.startsWith("crmPipe") || item.alertType.startsWith("crmConf"))) {
+              const crmArr = alert.data?.crmData || [];
+              const shtArr = alert.data?.sheetData || [];
+              const client = crmArr[0] || shtArr[1] || "";
+              const job = crmArr[1] || shtArr[2] || "";
+              const code = crmArr[2] || shtArr[0] || "";
+              const jobDesc = [client, job, code].filter(Boolean).join(" - ");
+              summary = `CRM ${item.alertType} ${jobDesc}`.trim();
+            }
+            summary = summary || `${item.alertType} - ${item.clientName} (row ${alert.rowNumber})`;
+
+            // Priority candidate match: find all matching rows across modern hash, legacy hash, and snapshot alertKey
+            const parsedSnapCache = new Map();
+            const getSnap = (row) => {
+              if (!parsedSnapCache.has(row)) {
+                let s = {};
+                try { s = JSON.parse(row.dataSnapshot || "{}"); } catch (e) { }
+                parsedSnapCache.set(row, s);
+              }
+              return parsedSnapCache.get(row);
+            };
+            const candidateMatches = memoryRows.filter(r => {
+              if (r.clientName !== item.clientName) return false;
+              const claimKey = getMemoryClaimKey(r);
+              if (claimKey && claimedMemoryRowIndices.has(claimKey)) return false;
+              if (r.fingerprintHash === alert._fingerprint) return true;
+              if (r.fingerprintHash && currentItemFingerprints.has(r.fingerprintHash)) return false;
+              if (alert._legacyFingerprint && r.fingerprintHash === alert._legacyFingerprint) {
+                if (item.category === "proactive" && !proactiveLegacyDatesMatch_(alert, getSnap(r))) return false;
+                return true;
+              }
+              if (item.category === "proactive" && r.alertType === item.alertType) {
+                const snap = getSnap(r);
+                const snapKey = snap.alertKey || "";
+                const snapLegacy = snap.legacyAlertKey || "";
+                if (snapKey && currentItemAlertKeys.has(snapKey) && snapKey !== alert.alertKey) return false;
+                if (alert.alertKey && (snapKey === alert.alertKey || snapLegacy === alert.alertKey)) return true;
+                if (alert.legacyAlertKey && (snapKey === alert.legacyAlertKey || snapLegacy === alert.legacyAlertKey)) {
+                  return proactiveLegacyDatesMatch_(alert, snap);
+                }
+                if ((item.alertType === "autolog_error" || item.alertType === "infinite_loop") && alert.alertKey && snapKey.startsWith(alert.alertKey + "|")) return true;
+              }
+              return false;
+            });
+
+            // Priority: Exact fingerprint/alertKey match > fallback legacy match, then
+            // Handled (accepted/ignored/task/pending_automation) > Active (cached) > Inactive (auto_resolved/superseded/task_resolved)
+            // Tie-break: if both are active ("cached"), prefer the row that already has cachedOptionsJSON and earliest firstSeen
+            const isExactMemoryMatch = (r) => {
+              if (r.fingerprintHash === alert._fingerprint) return true;
+              if (item.category === "proactive" && alert.alertKey) {
+                const snap = getSnap(r);
+                if (snap.alertKey && snap.alertKey === alert.alertKey) return true;
+              }
+              return false;
+            };
+            const statusPriority = (s) => {
+              if (s === "accepted" || s === "ignored" || s === "task" || s === "pending_automation") return 3;
+              if (s === "cached") return 2;
+              return 1;
+            };
+            candidateMatches.sort((a, b) => {
+              const exactDiff = (isExactMemoryMatch(b) ? 1 : 0) - (isExactMemoryMatch(a) ? 1 : 0);
+              if (exactDiff !== 0) return exactDiff;
+              const pd = statusPriority(b.status) - statusPriority(a.status);
+              if (pd !== 0) return pd;
+              if (a.status === "cached" && b.status === "cached") {
+                const aHasOpts = a.cachedOptionsJSON ? 1 : 0;
+                const bHasOpts = b.cachedOptionsJSON ? 1 : 0;
+                if (bHasOpts !== aHasOpts) return bHasOpts - aHasOpts;
+                const aFirst = a.firstSeen ? new Date(a.firstSeen).getTime() : Infinity;
+                const bFirst = b.firstSeen ? new Date(b.firstSeen).getTime() : Infinity;
+                if (Number.isFinite(aFirst) && Number.isFinite(bFirst) && aFirst !== bFirst) {
+                  return aFirst - bFirst;
+                }
+              }
+              return (b.rowIndex || 0) - (a.rowIndex || 0);
+            });
+
+            let exRow = candidateMatches[0] || null;
+            const exClaimKey = getMemoryClaimKey(exRow);
+            if (exClaimKey) claimedMemoryRowIndices.add(exClaimKey);
+            const detectedAtIso = new Date().toISOString();
+
+            // If there are duplicate rows and the winning row is handled or active, suppress any duplicate cached/pending rows so they don't appear in PMA or revive
+            if (candidateMatches.length > 1 && exRow && (exRow.status === "accepted" || exRow.status === "ignored" || exRow.status === "task" || exRow.status === "cached" || exRow.status === "pending_automation")) {
+              for (const dup of candidateMatches.slice(1)) {
+                const dupClaimKey = getMemoryClaimKey(dup);
+                if (dupClaimKey) claimedMemoryRowIndices.add(dupClaimKey);
+                if (dup.status === "cached" || dup.status === "pending_automation") {
+                  try {
+                    await updateAlertMemoryRow(sheets, acIdSweep, dup.rowIndex, {
+                      ...dup,
+                      status: "superseded",
+                      lastRechecked: detectedAtIso
+                    });
+                    dup.status = "superseded";
+                    console.log(`  🧹 SUPPRESSED duplicate cached row ${dup.rowIndex} for ${item.clientName} (authoritative row is ${exRow.rowIndex} ${exRow.status})`);
+                  } catch (e) { }
+                }
+              }
+            }
+
+            const { _fingerprint, _legacyFingerprint, ...alertForSnapshot } = alert;
+            alertForSnapshot.detectedAt = detectedAtIso;
+            if (item.category === "discrepancy") {
+              alertForSnapshot.flagType = item.alertType;
+              alertForSnapshot.alertType = item.alertType;
+            }
+
+            if (exRow) {
+              // Case 1: Auto-resolved Task that returned
+              if (exRow.status === "task_resolved") {
+                let snap = {};
+                try { snap = JSON.parse(exRow.dataSnapshot || "{}"); } catch (e) { }
+                if (snap.autoResolvedReason) {
+                  delete snap.resolvedAt;
+                  delete snap.autoResolvedReason;
+                  const furtherNotes = Array.isArray(snap.furtherNotes) ? snap.furtherNotes : [];
+                  furtherNotes.push({
+                    date: detectedAtIso,
+                    note: "[Auto-Reopened] Underlying alert condition detected again on sheet"
+                  });
+                  snap.furtherNotes = furtherNotes;
+                  snap.detectedAt = detectedAtIso;
+
+                  await updateAlertMemoryRow(sheets, acIdSweep, exRow.rowIndex, {
+                    ...exRow,
+                    fingerprintHash: alert._fingerprint,
+                    status: "task",
+                    alertSummary: summary,
+                    lastRechecked: detectedAtIso,
+                    dataSnapshot: JSON.stringify(snap)
+                  });
+                  exRow.status = "task";
+                  exRow.fingerprintHash = alert._fingerprint;
+                  await redisClient.del("triage_tasks_cache").catch(() => { });
+                  flagsRaised++;
+                  console.log(`  🔄 REVIVED auto-resolved task for ${item.clientName}: ${summary}`);
+                  raisedDetail.push({ clientName: item.clientName, flagKey: item.alertType, status: "task_reopened" });
+                  continue;
+                }
+              }
+
+              // Case 2: Auto-resolved regular alert that returned (never revive alerts that have an ignore reason)
+              if ((exRow.status === "auto_resolved" || exRow.status === "superseded") && !exRow.ignoreReason) {
+                const clientMeta = clientMetaMap.get(item.clientName);
+                const newStatus = evaluateAutomationStatus_(item.alertType, item.category, clientMeta, new Date(detectedAtIso).getTime(), null);
+
+                await updateAlertMemoryRow(sheets, acIdSweep, exRow.rowIndex, {
+                  ...exRow,
+                  fingerprintHash: alert._fingerprint,
+                  status: newStatus,
+                  alertSummary: summary,
+                  lastRechecked: detectedAtIso,
+                  dataSnapshot: JSON.stringify(alertForSnapshot)
+                });
+                exRow.status = newStatus;
+                exRow.fingerprintHash = alert._fingerprint;
+
+                if (newStatus === "pending_automation") {
+                  alertsDelayed++;
+                  raisedDetail.push({ clientName: item.clientName, flagKey: item.alertType, status: "delayed" });
+                } else {
+                  flagsRaised++;
+                  raisedDetail.push({ clientName: item.clientName, flagKey: item.alertType, status: "revived" });
+                }
+                console.log(`  🔄 REVIVED auto-resolved alert for ${item.clientName} (${item.alertType}): ${alert._fingerprint} -> ${newStatus}`);
+                continue;
+              }
+
+              // Case 3: Previously ignored or accepted (including any alert that has an ignore reason)
+              if (exRow.status === "ignored" || exRow.status === "accepted" || exRow.ignoreReason) {
+                let oldSnap = {};
+                try { oldSnap = JSON.parse(exRow.dataSnapshot || "{}"); } catch (e) { }
+
+                // Determine whether the underlying situation has genuinely changed since acknowledgment:
+                let situationChanged = false;
+                const isLegacyMatch = exRow.fingerprintHash !== alert._fingerprint && exRow.fingerprintHash === alert._legacyFingerprint;
+
+                // 1. autolog_error: newer timestamp or higher occurrence count (or unverified legacy snapshot)
+                if (item.alertType === "autolog_error") {
+                  if (isLegacyMatch && !oldSnap.timestamp && !oldSnap.occurrenceCount) {
+                    situationChanged = true;
+                  } else {
+                    const hasNewTimestamp = isAutoLogTimestampNewer_(alert.timestamp, oldSnap.timestamp);
+                    const hasMoreOccurrences = alert.occurrenceCount && oldSnap.occurrenceCount && Number(alert.occurrenceCount) > Number(oldSnap.occurrenceCount);
+                    if (hasNewTimestamp || hasMoreOccurrences) situationChanged = true;
+                  }
+                }
+                // 2. infinite_loop: newer oscillation timestamp or higher count (or unverified legacy snapshot)
+                else if (item.alertType === "infinite_loop") {
+                  if (isLegacyMatch && !oldSnap.timestamp && !oldSnap.occurrenceCount) {
+                    situationChanged = true;
+                  } else {
+                    if (isAutoLogTimestampNewer_(alert.timestamp, oldSnap.timestamp)) situationChanged = true;
+                    if (alert.occurrenceCount && oldSnap.occurrenceCount && Number(alert.occurrenceCount) > Number(oldSnap.occurrenceCount)) situationChanged = true;
+                  }
+                }
+                // 3. Informational alerts: new AutoLog entry timestamp (or unverified legacy snapshot)
+                else if (item.category === "info") {
+                  if (isLegacyMatch && !oldSnap.timestamp) {
+                    situationChanged = true;
+                  } else {
+                    if (isAutoLogTimestampNewer_(alert.timestamp, oldSnap.timestamp)) situationChanged = true;
+                  }
+                }
+                // 4. Proactive state alerts: key figures changed compared to acknowledged snapshot (evaluated for accepted state)
+                else if (item.category === "proactive" && exRow.status === "accepted") {
+                  const hasFiguresInSnapshot = oldSnap.revenue !== undefined ||
+                    oldSnap.totalInvoiced !== undefined ||
+                    oldSnap.directCosts !== undefined ||
+                    oldSnap.totalExpenses !== undefined ||
+                    oldSnap.uninvoicedAmount !== undefined ||
+                    oldSnap.unreceivedAmount !== undefined ||
+                    oldSnap.childExp !== undefined ||
+                    oldSnap.expectedForRow !== undefined;
+
+                  if (isLegacyMatch && !hasFiguresInSnapshot) {
+                    // Safety-First: Legacy row has no snapshot figures to verify against.
+                    // Revive so the user can verify rather than silently suppressing a potentially changed issue.
+                    situationChanged = true;
+                  } else {
+                    if (alert.revenue !== undefined && oldSnap.revenue !== undefined && String(alert.revenue) !== String(oldSnap.revenue)) situationChanged = true;
+                    if (alert.totalInvoiced !== undefined && oldSnap.totalInvoiced !== undefined && String(alert.totalInvoiced) !== String(oldSnap.totalInvoiced)) situationChanged = true;
+                    if (alert.directCosts !== undefined && oldSnap.directCosts !== undefined && String(alert.directCosts) !== String(oldSnap.directCosts)) situationChanged = true;
+                    if (alert.totalExpenses !== undefined && oldSnap.totalExpenses !== undefined && String(alert.totalExpenses) !== String(oldSnap.totalExpenses)) situationChanged = true;
+                    if (alert.uninvoicedAmount !== undefined && oldSnap.uninvoicedAmount !== undefined && String(alert.uninvoicedAmount) !== String(oldSnap.uninvoicedAmount)) situationChanged = true;
+                    if (alert.unreceivedAmount !== undefined && oldSnap.unreceivedAmount !== undefined && String(alert.unreceivedAmount) !== String(oldSnap.unreceivedAmount)) situationChanged = true;
+                    if (alert.childExp !== undefined && oldSnap.childExp !== undefined && String(alert.childExp) !== String(oldSnap.childExp)) situationChanged = true;
+                    if (alert.expectedForRow !== undefined && oldSnap.expectedForRow !== undefined && String(alert.expectedForRow) !== String(oldSnap.expectedForRow)) situationChanged = true;
+                  }
+                }
+
+                if (situationChanged) {
+                  const clientMeta = clientMetaMap.get(item.clientName);
+                  const newStatus = evaluateAutomationStatus_(item.alertType, item.category, clientMeta, new Date(detectedAtIso).getTime(), null);
+                  const prevIgnore = await findPreviousIgnoreReason(memoryRows, alert);
+                  alertForSnapshot.previousIgnoreReason = prevIgnore || (exRow.ignoreReason ? { ignoreReason: exRow.ignoreReason, changeReason: "underlying data updated" } : null);
+                  await updateAlertMemoryRow(sheets, acIdSweep, exRow.rowIndex, {
+                    ...exRow,
+                    fingerprintHash: alert._fingerprint,
+                    status: newStatus,
+                    alertSummary: summary,
+                    lastRechecked: detectedAtIso,
+                    dataSnapshot: JSON.stringify(alertForSnapshot)
+                  });
+                  exRow.status = newStatus;
+                  exRow.fingerprintHash = alert._fingerprint;
+                  flagsRaised++;
+                  raisedDetail.push({ clientName: item.clientName, flagKey: item.alertType, status: "revived" });
+                  console.log(`  🔄 REVIVED accepted alert for ${item.clientName} (${item.alertType}) due to changed or unverified situation: ${alert._fingerprint} -> ${newStatus}`);
+                  continue;
+                }
+
+                if (exRow.fingerprintHash !== alert._fingerprint) {
+                  let mergedSnap = alertForSnapshot;
+                  try {
+                    const existingSnap = JSON.parse(exRow.dataSnapshot || "{}");
+                    mergedSnap = { ...existingSnap, ...alertForSnapshot };
+                  } catch (e) { }
+                  await updateAlertMemoryRow(sheets, acIdSweep, exRow.rowIndex, {
+                    ...exRow,
+                    fingerprintHash: alert._fingerprint,
+                    lastRechecked: detectedAtIso,
+                    dataSnapshot: JSON.stringify(mergedSnap)
+                  });
+                  exRow.fingerprintHash = alert._fingerprint;
+                  exRow.dataSnapshot = JSON.stringify(mergedSnap);
+                  console.log(`  🏷️ Migrated ${exRow.status} alert hash for ${item.clientName}: ${alert._fingerprint}`);
+                }
+                continue;
+              }
+
+              // Case 4: Already active (cached, task, pending_automation)
+              let oldSnap = {};
+              try { oldSnap = JSON.parse(exRow.dataSnapshot || "{}"); } catch (e) { }
+              const preservedDetectedAt = oldSnap.detectedAt || detectedAtIso;
+              const snapshotToSave = { ...alertForSnapshot, detectedAt: preservedDetectedAt };
+              if (oldSnap._pipelineChecked) snapshotToSave._pipelineChecked = true;
+
+              let newSnapshotStr;
+              if (exRow.status === "task") {
+                newSnapshotStr = JSON.stringify({ ...oldSnap, ...snapshotToSave });
+              } else {
+                newSnapshotStr = JSON.stringify(snapshotToSave);
+              }
+
+              const hashNeedsMigration = exRow.fingerprintHash !== alert._fingerprint;
+              const typeNeedsMigration = exRow.alertType !== item.alertType;
+              if (exRow.dataSnapshot !== newSnapshotStr || exRow.alertSummary !== summary || hashNeedsMigration || typeNeedsMigration) {
+                try {
+                  await updateAlertMemoryRow(sheets, acIdSweep, exRow.rowIndex, {
+                    ...exRow,
+                    alertType: item.alertType,
+                    fingerprintHash: alert._fingerprint,
+                    alertSummary: summary,
+                    dataSnapshot: newSnapshotStr,
+                    lastRechecked: detectedAtIso,
+                    preserveHandledStatus: true,
+                  });
+                  exRow.alertType = item.alertType;
+                  exRow.fingerprintHash = alert._fingerprint;
+                  exRow.dataSnapshot = newSnapshotStr;
+                  console.log(`  🔄 Updated active alert for ${item.clientName}: ${exRow.fingerprintHash}`);
+                } catch (e) {
+                  console.log(`  ⚠️ Failed to update snapshot: ${e.message}`);
+                }
+              }
+              continue;
+            }
+
+            // Case 5: Brand new alert!
+            const clientMeta = clientMetaMap.get(item.clientName);
+            const status = evaluateAutomationStatus_(item.alertType, item.category, clientMeta, new Date(detectedAtIso).getTime(), null);
+
+            const prevIgnore = await findPreviousIgnoreReason(memoryRows, alert);
+            if (prevIgnore) {
+              alertForSnapshot.previousIgnoreReason = prevIgnore;
+            }
+
+            const newRow = {
+              fingerprintHash: alert._fingerprint,
+              alertType: item.alertType,
+              clientName: item.clientName,
+              alertSummary: summary,
+              cachedOptionsJSON: "",
+              status: status,
+              category: item.category || "discrepancy",
+              dataSnapshot: JSON.stringify(alertForSnapshot),
+            };
+            const appendedRow = await appendAlertMemoryRow(sheets, acIdSweep, newRow);
+            memoryRows.push(appendedRow || newRow);
+            const appendedClaimKey = getMemoryClaimKey(appendedRow || newRow);
+            if (appendedClaimKey) claimedMemoryRowIndices.add(appendedClaimKey);
+
+            if (appendedRow?.status && appendedRow.status !== status && (appendedRow.status === "accepted" || appendedRow.status === "ignored" || appendedRow.status === "task")) {
+              console.log(`  🛡️ Skipped raising ${item.clientName} / ${item.alertType} (${alert._fingerprint}) — already handled (${appendedRow.status})`);
+              continue;
+            }
+
+            flagsRaised++;
+            if (status === "pending_automation") {
+              console.log(`  💤 Alert ${alert._fingerprint} is pending automation run`);
+              alertsDelayed++;
+              raisedDetail.push({ clientName: item.clientName, flagKey: item.alertType, status: "delayed" });
+            } else {
+              raisedDetail.push({ clientName: item.clientName, flagKey: item.alertType, status: "raised" });
+            }
+            console.log(`  ✅ NEW alert for ${item.clientName} / ${item.alertType}: ${alert._fingerprint}`);
+          } catch (memErr) {
+            console.log(`  ⚠️ Could not process AlertMemory row for ${item.clientName}/${item.alertType}: ${memErr.message}`);
+          }
+        }
+      }
+    }
+
+    const cumulativeErrors = priorErrors + errors;
+    const cumulativeChecked = priorClientsChecked + clientsChecked;
+
+    if (!hasMore) {
+      try {
+        if (!isForced && cumulativeErrors === 0) {
+          if (actionableDue) await markCategoryChecked_(sheets, acIdSweep, "actionable", schedule);
+          if (infoDue) await markCategoryChecked_(sheets, acIdSweep, "info", schedule);
+          if (proactiveDue) await markCategoryChecked_(sheets, acIdSweep, "proactive", schedule);
+        } else if (!isForced && cumulativeErrors > 0) {
+          console.warn(`  ⚠️ Skipping SweepSchedule timestamp advance because ${cumulativeErrors} client error(s) occurred.`);
+        }
+      } catch (scheduleErr) {
+        console.log(`  ⚠️ Could not update SweepSchedule: ${scheduleErr.message}`);
+      }
+      await recordSweepRunTelemetry({
+        startedAt: sweepStart,
+        completedFullSweep: true,
+        clientsChecked: cumulativeChecked,
+        expectedClients: activeLiveClientCount,
+        errorsCount: cumulativeErrors,
+        errorDetails: sweepErrorDetails,
+        categoriesRun: categoriesRunStr,
+      });
+    }
+
+    const elapsedS = Math.round((Date.now() - sweepStart) / 1000);
+    console.log(`run_flag_sweep chunk complete in ${elapsedS}s: ${clientsChecked} clients checked, ${flagsRaised} flags raised, ${errors} errors, delayed: ${alertsDelayed}, woken: ${alertsWoken}, hasMore: ${hasMore}`);
+    await logFlagSweepRun(sheets, acIdSweep, { clientsChecked, flagsRaised, errors, alertsDelayed, alertsWoken, elapsedSeconds: elapsedS, raisedDetail, isContinuation: startIdx > 0, categoriesRun: categoriesRunStr });
+
+    if (req.body?.chain) {
+      const effectiveBaseUrl = getBaseUrlFromReq(req);
+      const effectiveBypass = String(
+        req.body?.bypassToken || req.headers["x-vercel-protection-bypass"] || process.env.VERCEL_BYPASS_TOKEN || process.env.VERCEL_AUTOMATION_BYPASS_SECRET || ""
+      ).trim();
+
+      if (hasMore) {
+        const nextBatchNum = Math.floor(nextIdx / (Number(req.body?.chunkSize) || 4)) + 1;
+        await setTriageRefreshStatus({
+          status: "running",
+          step: "sweep",
+          progress: `Scanning clients (batch ${nextBatchNum})...`,
+          updatedAt: Date.now(),
+        }).catch(() => { });
+
+        const lambdaElapsedMs = Date.now() - lambdaStartMs;
+        const nextSweepPayload = {
+          action: "run_flag_sweep",
+          secret: incomingSweepSecret,
+          automationCommanderSheetId: acIdSweep,
+          startIdx: nextIdx,
+          chunkSize: Number(req.body?.chunkSize) || 4,
+          forceProactive: Boolean(req.body?.forceProactive),
+          forceAll: Boolean(req.body?.forceAll),
+          actionableDue,
+          infoDue,
+          proactiveDue,
+          chain: true,
+          bypassToken: effectiveBypass,
+          priorErrors: cumulativeErrors,
+          priorClientsChecked: cumulativeChecked,
+          priorErrorDetails: sweepErrorDetails.slice(0, 15),
+        };
+
+        const currentRssBytes = process.memoryUsage().rss;
+        const currentRssMb = Math.round(currentRssBytes / (1024 * 1024));
+        if (lambdaElapsedMs < IN_LAMBDA_SWEEP_BUDGET_MS && currentRssBytes < IN_LAMBDA_MAX_RSS_BYTES) {
+          console.log(`🔗 [Triage Chain] Sweep chunk finished (${Math.round(lambdaElapsedMs / 1000)}s elapsed, rss=${currentRssMb}MB). Continuing batch ${nextBatchNum} at index ${nextIdx} in-process...`);
+          const nextRes = await invokeInProcessHandler_(handleRunFlagSweep, sheets, {
+            ...nextSweepPayload,
+            _lambdaStartMs: lambdaStartMs,
+          }, sweepShared);
+          if (!nextRes.data?.success) {
+            return res.status(nextRes.statusCode || 500).json(nextRes.data || { success: false, error: `Sweep continuation failed at index ${nextIdx}` });
+          }
+        } else {
+          console.log(`🔗 [Triage Chain] Sweep chunk finished (${Math.round(lambdaElapsedMs / 1000)}s elapsed, rss=${currentRssMb}MB). Chaining via HTTP to batch ${nextBatchNum} at index ${nextIdx}...`);
+          const stepPromise = dispatchAsyncChainStep(effectiveBaseUrl, nextSweepPayload, effectiveBypass);
+          const dispatchOutcome = await flushAsyncChainDispatch_(stepPromise, 1500);
+          if (dispatchOutcome.settled && dispatchOutcome.ok === false) {
+            const msg = `Failed to dispatch sweep batch ${nextBatchNum} (HTTP ${dispatchOutcome.status || "network"}): ${dispatchOutcome.error || "Unknown error"}`;
+            await setTriageRefreshStatus({
+              status: "error",
+              error: msg,
+              completedAt: Date.now(),
+              updatedAt: Date.now(),
+            }, 300).catch(() => { });
+            return res.status(502).json({ success: false, error: msg });
+          }
+        }
+      } else {
+        const lambdaElapsedMs = Date.now() - lambdaStartMs;
+        const currentRssBytes = process.memoryUsage().rss;
+        const currentRssMb = Math.round(currentRssBytes / (1024 * 1024));
+        if (lambdaElapsedMs < IN_LAMBDA_BUILD_HANDOFF_BUDGET_MS && currentRssBytes < IN_LAMBDA_MAX_RSS_BYTES) {
+          console.log(`🔗 [Triage Chain] Sweep complete across all clients (${Math.round(lambdaElapsedMs / 1000)}s elapsed, rss=${currentRssMb}MB). Running Step 2 (build cached alert options) in-process...`);
+          await setTriageRefreshStatus({
+            status: "running",
+            step: "build",
+            progress: "Generating options (batch 1)...",
+            updatedAt: Date.now(),
+          }).catch(() => { });
+
+          const remainingBuildMs = Math.max(45000, 210000 - lambdaElapsedMs);
+          const buildRes = await invokeInProcessHandler_(handleBuildCachedAlertOptions, sheets, {
+            action: "build_cached_alert_options",
+            secret: incomingSweepSecret,
+            automationCommanderSheetId: acIdSweep,
+            chain: true,
+            buildBatch: 1,
+            bypassToken: effectiveBypass,
+            maxDurationMs: remainingBuildMs,
+          });
+          if (!buildRes.data?.success) {
+            console.error(`❌ [Triage Chain] In-process build_cached_alert_options failed: ${buildRes.data?.error || "unknown error"}`);
+          }
+        } else {
+          console.log(`🔗 [Triage Chain] Sweep complete across all clients (${Math.round(lambdaElapsedMs / 1000)}s elapsed, rss=${currentRssMb}MB). Chaining to Step 2 (build cached alert options)...`);
+          await setTriageRefreshStatus({
+            status: "running",
+            step: "build",
+            progress: "Generating options (batch 1)...",
+            updatedAt: Date.now(),
+          }).catch(() => { });
+
+          const stepPromise = dispatchAsyncChainStep(effectiveBaseUrl, {
+            action: "build_cached_alert_options",
+            secret: incomingSweepSecret,
+            automationCommanderSheetId: acIdSweep,
+            chain: true,
+            buildBatch: 1,
+            bypassToken: effectiveBypass,
+          }, effectiveBypass);
+          const dispatchOutcome = await flushAsyncChainDispatch_(stepPromise, 1500);
+          if (dispatchOutcome.settled && dispatchOutcome.ok === false) {
+            console.warn(`⚠️ [Triage Chain] HTTP dispatch for build_cached_alert_options failed (${dispatchOutcome.status}); running store_precomputed in-process as fallback...`);
+            await invokeInProcessHandler_(handleStorePrecomputed, sheets, {
+              action: "store_precomputed",
+              secret: incomingSweepSecret,
+              automationCommanderSheetId: acIdSweep,
+              chain: true,
+              computedAt: new Date().toISOString(),
+            }).catch((storeErr) => {
+              console.error("❌ [Triage Chain] Fallback store_precomputed failed:", storeErr.message);
+            });
+          }
+        }
+      }
+    }
+
+    return res.status(200).json({ success: true, clientsChecked, flagsRaised, errors, alertsDelayed, alertsWoken, elapsedSeconds: elapsedS, raisedDetail, hasMore, nextIdx });
+  } catch (err) {
+    console.error("❌ run_flag_sweep error:", err);
+    if (req.body?.chain) {
+      console.error(`❌ [Triage Chain] Sweep chunk failed at index ${startIdx}:`, err.message);
+      await setTriageRefreshStatus({
+        status: "error",
+        error: `Sweep failed at index ${startIdx}: ${err.message}`,
+        completedAt: Date.now(),
+        updatedAt: Date.now(),
+      }, 300).catch(() => { });
+    }
+    const elapsedS = Math.round((Date.now() - sweepStart) / 1000);
+    await recordSweepRunTelemetry({
+      startedAt: sweepStart,
+      completedFullSweep: false,
+      clientsChecked: priorClientsChecked + (clientsChecked || 0),
+      expectedClients: activeLiveClientCount,
+      errorsCount: priorErrors + (errors || 0) + 1,
+      errorDetails: [
+        ...sweepErrorDetails,
+        { clientName: `Batch ${startIdx}`, step: "sweep_fatal", error: String(err.message || "Sweep failed").slice(0, 200) },
+      ].slice(0, 15),
+      categoriesRun: categoriesRunStr || "",
+    });
+    await logFlagSweepRun(sheets, acIdSweep, { clientsChecked: clientsChecked || 0, flagsRaised: flagsRaised || 0, errors: (errors || 0) + 1, alertsDelayed: alertsDelayed || 0, alertsWoken: alertsWoken || 0, elapsedSeconds: elapsedS, raisedDetail: raisedDetail || [], isContinuation: startIdx > 0, categoriesRun: categoriesRunStr || "" }).catch(() => { });
+    return res.status(500).json({ success: false, error: err.message });
+  }
+}
+
+export async function handleBuildCachedAlertOptions(req, res, sheets) {
+  const { secret: buildSecret, automationCommanderSheetId: acIdBuild } = req.body;
+  const expectedCronSecret = (process.env.CRON_SECRET || "").trim();
+  const incomingBuildSecret = String(
+    buildSecret || req.headers?.authorization?.replace(/^Bearer\s+/i, "") || req.headers?.["x-cron-secret"] || ""
+  ).trim();
+  if (!expectedCronSecret || !incomingBuildSecret || !safeCompareSecret(incomingBuildSecret, expectedCronSecret)) {
+    return res.status(401).json({ success: false, error: "Unauthorised" });
+  }
+  if (!acIdBuild) return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
+
+  const buildStart = Date.now();
+  try {
+    await ensureAlertMemoryTab(sheets, acIdBuild);
+    const memoryRows = await readAlertMemory(sheets, acIdBuild, { bypassCache: true });
+
+    const pending = memoryRows.filter(r => {
+      if ((r.status !== "cached" && r.status !== "pending_automation") || r.category !== "discrepancy") return false;
+      if (Object.prototype.hasOwnProperty.call(AUTOLOG_TYPE_PATTERNS, r.alertType)) return false;
+      if (!r.cachedOptionsJSON) return true;
+      try {
+        const parsed = JSON.parse(r.cachedOptionsJSON);
+        if (!Array.isArray(parsed)) return true;
+        if (isMissingItemAlertForPipelineCheck_(r) && hasPipelineOrEmptyMissingOptions_(parsed)) {
+          return true;
+        }
+        const isStale = parsed.some(opt => {
+          const title = String(opt.title || "").toLowerCase();
+          if (title.includes("no confident automatic match") || (title.includes("manual investigation") && (title.includes("no confident") || title.includes("automatic match")))) return true;
+          const isInv = r.alertType?.startsWith("invoice") || r.alertType === "invoice";
+          if (isInv && opt.title && opt.title.includes("CREATE NEW")) return true;
+          if (opt.title && (title.includes("321 - subcontractors") || (title.includes("outgoings vendor") && (/"\s*\d+\s*-/.test(title) || /outgoings vendor "[^"]*[\(\[]/i.test(opt.title))))) return true;
+          if (r.alertType === "passThroughDashboardDiscr" && opt.matchType === "category") return true;
+          if (opt.matchType === "existing_job" || opt.matchType === "job") {
+            if (opt.jobRowsData && opt.jobRowsData.length > 0) {
+              const r0 = opt.jobRowsData[0] || {};
+              const hasRev = r0.revenue && String(r0.revenue).trim() !== "" && String(r0.revenue).trim() !== "0";
+              const hasDates = Boolean(r0.startDate || r0.endDate);
+              const hasType = Boolean(r0.projectRetainer);
+              if (!hasRev && !hasDates && !hasType) return true;
+            }
+          }
+          return false;
+        });
+        return isStale;
+      } catch (e) {
+        return true;
+      }
+    });
+    console.log(`build_cached_alert_options: ${pending.length} rows pending options`);
+
+    const groups = new Map();
+    for (const row of pending) {
+      const key = `${row.clientName}::${row.alertType}`;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(row);
+    }
+
+    const { clientRows } = await readAutoUpdatesClientRows_(sheets, acIdBuild);
+    const clientByName = new Map(clientRows.map(c => [c.clientName, c]));
+
+    let built = 0, notFound = 0, errors = 0;
+    let hasMore = false;
+    let builtDetail = [];
+    const gasLocksByClient = new Map();
+    const sharedDataByClient = new Map();
+    const TIME_LIMIT_MS = Math.max(30000, Number(req.body?.maxDurationMs) || 150000);
+    let lastHeartbeatMs = Date.now();
+    let groupIdx = 0;
+
+    for (const [key, rows] of groups.entries()) {
+      groupIdx++;
+      if (Date.now() - buildStart > TIME_LIMIT_MS) {
+        console.log(`  ⏳ Time limit reached (${Math.round((Date.now() - buildStart) / 1000)}s). Exiting cleanly to avoid 300s timeout.`);
+        hasMore = true;
+        break;
+      }
+
+      const [clientName, alertType] = key.split("::");
+      if (req.body?.chain && Date.now() - lastHeartbeatMs > 10000) {
+        lastHeartbeatMs = Date.now();
+        await setTriageRefreshStatus({
+          status: "running",
+          step: "build",
+          progress: `Generating options (${groupIdx}/${groups.size}: ${clientName})...`,
+          updatedAt: lastHeartbeatMs,
+        }).catch(() => { });
+      }
+      const client = clientByName.get(clientName);
+      if (!client) {
+        console.log(`  ⚠️ ${clientName}: not found in current client list - skipping ${rows.length} row(s)`);
+        notFound += rows.length;
+        continue;
+      }
+
+      try {
+        let gasLocks = gasLocksByClient.get(clientName);
+        if (!gasLocks) {
+          gasLocks = await checkAllGASLocks(sheets, client.masterSheetId);
+          gasLocksByClient.set(clientName, gasLocks);
+        }
+        const isInvType = alertType === "invoiceDashboardDiscr" || alertType === "invoice";
+        const isExpType = alertType === "contractorsDashboardDiscr" || alertType === "passThroughDashboardDiscr" || alertType === "expenseDashboardDiscr" || alertType === "expense";
+        const isCrmType = ["crmPipeDashDiscr", "crmPipeAppDiscr", "crmConfDashDiscr", "crmConfAppDiscr", "crm"].includes(alertType);
+        if ((isInvType && gasLocks.invoice?.locked) || (isExpType && gasLocks.expense?.locked) || (isCrmType && gasLocks.crm?.locked)) {
+          console.log(`  ⏭ ${clientName}/${alertType}: automation lock active - deferring ${rows.length} row(s) without marking resolved`);
+          errors += rows.length;
+          continue;
+        }
+
+        let sharedData = sharedDataByClient.get(clientName);
+        if (!sharedData) {
+          console.log(`  📊 Fetching shared sheet data for ${clientName} to prevent 429 errors...`);
+          sharedData = {};
+          try {
+            const optSbCtx = await resolveSupabaseSheetContext({
+              clientName,
+              spreadsheetId: client.clientSheetId || client.masterSheetId,
+            }).catch(() => null);
+            if (
+              optSbCtx?.clientId &&
+              optSbCtx.clientMode === "supabase" &&
+              optSbCtx.jobsMode === "relational" &&
+              optSbCtx.proactiveExecMode === "relational"
+            ) {
+              const relJobsBundle = await preloadClientRelationalProactiveBundle(optSbCtx, {
+                includeMasterMeta: false,
+                includeJobs: true,
+                includeInputs: false,
+                includeFinancials: false,
+                includeInvoices: false,
+                includePl: false,
+              });
+              sharedData.confirmedDataWide = relJobsBundle.confirmedData || [];
+              sharedData.pipelineData = relJobsBundle.pipelineData || [];
+              console.log(`  ⚡ Loaded Phase 7C relational job options data for ${clientName}`);
+            } else {
+              const [confResp, pipeResp] = await Promise.all([
+                withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: client.clientSheetId, range: "Confirmed!A1:CR5000", valueRenderOption: "FORMATTED_VALUE" })).catch(() => null),
+                withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: client.clientSheetId, range: "Pipeline!A1:DD5000", valueRenderOption: "FORMATTED_VALUE" })).catch(() => null)
+              ]);
+              if (confResp) sharedData.confirmedDataWide = confResp.data.values || [];
+              if (pipeResp) sharedData.pipelineData = pipeResp.data.values || [];
+              console.log(`  ✓ Shared data loaded for ${clientName}`);
+            }
+          } catch (e) {
+            console.log(`  ⚠️ Failed to fetch shared data for ${clientName}: ${e.message}`);
+          }
+          sharedDataByClient.set(clientName, sharedData);
+        }
+
+        let currentAlerts = [];
+        if (alertType === "invoiceDashboardDiscr" || alertType === "invoice") {
+          currentAlerts = await readInvCompAlerts(sheets, client.masterSheetId);
+          currentAlerts.forEach(a => {
+            a.clientName = client.clientName;
+            a.flagType = "invoiceDashboardDiscr";
+            a._fingerprint = buildAlertFingerprint(a);
+            a._legacyFingerprint = buildAlertFingerprintLegacy(a);
+          });
+        } else if (alertType === "contractorsDashboardDiscr" || alertType === "passThroughDashboardDiscr" || alertType === "expenseDashboardDiscr" || alertType === "expense") {
+          currentAlerts = await readDirCompAlerts(sheets, client.masterSheetId);
+          currentAlerts.forEach(a => {
+            a.clientName = client.clientName;
+            a.flagType = a.flagType || "contractorsDashboardDiscr";
+            a._fingerprint = buildAlertFingerprint(a);
+            a._legacyFingerprint = buildAlertFingerprintLegacy(a);
+          });
+        } else if (["crmPipeDashDiscr", "crmPipeAppDiscr", "crmConfDashDiscr", "crmConfAppDiscr", "crm"].includes(alertType)) {
+          if (!isValidFrequency(client.crmFreq)) {
+            console.log(`  ⏭ ${clientName} has no CRM auto-update frequency configured - skipping options build for ${alertType}`);
+            notFound += rows.length;
+            continue;
+          }
+          if (alertType === "crm") {
+            const [pipeAlerts, confAlerts] = await Promise.all([
+              readCRMCompAlerts(sheets, client.masterSheetId, "Pipeline", ["crmPipeDashDiscr", "crmPipeAppDiscr"], client.masterSheetId),
+              readCRMCompAlerts(sheets, client.masterSheetId, "Confirmed", ["crmConfDashDiscr", "crmConfAppDiscr"], client.masterSheetId),
+            ]);
+            currentAlerts = [...pipeAlerts, ...confAlerts];
+            currentAlerts.forEach(a => {
+              a.clientName = client.clientName;
+              a._fingerprint = buildAlertFingerprint(a);
+              a._legacyFingerprint = buildAlertFingerprintLegacy(a);
+            });
+          } else {
+            const mode = alertType.startsWith("crmPipe") ? "Pipeline" : "Confirmed";
+            const pairKey = alertType.endsWith("DashDiscr")
+              ? [alertType, alertType.replace("DashDiscr", "AppDiscr")]
+              : [alertType.replace("AppDiscr", "DashDiscr"), alertType];
+            currentAlerts = await readCRMCompAlerts(sheets, client.masterSheetId, mode, pairKey, client.masterSheetId);
+            currentAlerts.forEach(a => {
+              a.clientName = client.clientName;
+              a._fingerprint = buildAlertFingerprint(a);
+              a._legacyFingerprint = buildAlertFingerprintLegacy(a);
+            });
+            currentAlerts = currentAlerts.filter(a => (a.flagType || a.alertType) === alertType);
+          }
+        } else {
+          console.log(`  ⚠️ Unknown alertType "${alertType}" for ${clientName} - skipping`);
+          notFound += rows.length;
+          continue;
+        }
+
+        for (const row of rows) {
+          if (Date.now() - buildStart > TIME_LIMIT_MS) {
+            console.log(`  ⏳ Time limit reached inside ${clientName}/${alertType} (${Math.round((Date.now() - buildStart) / 1000)}s). Exiting cleanly to avoid 300s timeout.`);
+            hasMore = true;
+            break;
+          }
+          if (req.body?.chain && Date.now() - lastHeartbeatMs > 20000) {
+            lastHeartbeatMs = Date.now();
+            await setTriageRefreshStatus({
+              status: "running",
+              step: "build",
+              progress: `Generating options (${groupIdx}/${groups.size}: ${clientName})...`,
+              updatedAt: lastHeartbeatMs,
+            }).catch(() => { });
+          }
+          const match = currentAlerts.find(a => a._fingerprint === row.fingerprintHash || a._legacyFingerprint === row.fingerprintHash);
+          if (!match) {
+            console.log(`  ⏭ ${clientName}/${alertType}: fingerprint ${row.fingerprintHash.slice(0, 8)}… no longer found - marking auto_resolved`);
+            try {
+              await updateAlertMemoryRow(sheets, acIdBuild, row.rowIndex, {
+                ...row, status: "auto_resolved"
+              });
+            } catch (e) {
+              console.log(`  ⚠️ Failed to mark ghost row resolved: ${e.message}`);
+            }
+            notFound++;
+            continue;
+          }
+
+          if (row.fingerprintHash !== match._fingerprint) {
+            try {
+              await updateAlertMemoryRow(sheets, acIdBuild, row.rowIndex, {
+                ...row, fingerprintHash: match._fingerprint, preserveHandledStatus: true
+              });
+              row.fingerprintHash = match._fingerprint;
+            } catch (e) { }
+          }
+
+          match.clientId = client.clientSheetId;
+          match.masterSheetId = client.masterSheetId;
+          match.clientName = client.clientName;
+          match.flagType = match.flagType || alertType;
+          match.fingerprintHash = row.fingerprintHash;
+
+          try {
+            const cronSecret = (buildSecret || process.env.CRON_SECRET || "").trim();
+            const { data: analyzeData } = await invokeInProcessHandler_(handleAnalyzeAlert, sheets, {
+              action: "analyze_alert",
+              secret: cronSecret,
+              alert: match,
+              memoryRow: row,
+              automationCommanderSheetId: acIdBuild,
+              sharedData,
+              forceFresh: true,
+            });
+            if (analyzeData.success) {
+              if (analyzeData.options) {
+                let updatedSnapshot = row.dataSnapshot;
+                try {
+                  const snapObj = JSON.parse(updatedSnapshot || "{}");
+                  if (analyzeData.previousIgnoreReason) {
+                    snapObj.previousIgnoreReason = analyzeData.previousIgnoreReason;
+                  }
+                  if (match.flagType) {
+                    snapObj.flagType = match.flagType;
+                    snapObj.alertType = match.flagType;
+                  }
+                  if (analyzeData.pipelineChecked) {
+                    snapObj._pipelineChecked = true;
+                  }
+                  updatedSnapshot = JSON.stringify(snapObj);
+                } catch (e) { }
+                await updateAlertMemoryRow(sheets, acIdBuild, row.rowIndex, {
+                  ...row,
+                  alertType: match.flagType || row.alertType,
+                  cachedOptionsJSON: JSON.stringify(analyzeData.options),
+                  dataSnapshot: updatedSnapshot,
+                  preserveHandledStatus: true,
+                });
+              }
+              built++;
+              builtDetail.push({ clientName, flagKey: alertType, fromCache: !!analyzeData.fromCache });
+              console.log(`  ✅ ${clientName}/${alertType}: options built`);
+            } else {
+              errors++;
+              console.log(`  ❌ ${clientName}/${alertType}: analyze_alert failed - ${analyzeData.error || "unknown"}`);
+            }
+          } catch (fetchErr) {
+            errors++;
+            console.log(`  ❌ ${clientName}/${alertType}: analyze_alert call failed - ${fetchErr.message}`);
+          }
+
+          if (client?.masterMode !== "supabase" && !isVirtualSupabaseSheetId(client?.masterSheetId)) {
+            await new Promise(r => setTimeout(r, 1200));
+          }
+        }
+      } catch (groupErr) {
+        errors += rows.length;
+        console.log(`  ❌ ${clientName}/${alertType}: group processing failed - ${groupErr.message}`);
+      }
+      if (hasMore) break;
+    }
+
+    const elapsedS = Math.round((Date.now() - buildStart) / 1000);
+    console.log(`build_cached_alert_options complete in ${elapsedS}s: ${built} built, ${notFound} not found, ${errors} errors, hasMore: ${hasMore}`);
+
+    const RICH_INFO_TYPES = ["crmCopiedConfChecked", "crmCopiedConfUnchecked", "crmCopiedConfDelete",
+      "retainerInvoicesCreated", "retainerInvoicesDeleted", "invoiceStaleUnsentChanges"];
+    const pendingRich = memoryRows.filter(r => {
+      if (r.status !== "cached" || !RICH_INFO_TYPES.includes(r.alertType)) return false;
+      if (r.alertType === "crmCopiedConfChecked" && (
+        String(r.alertSummary || "").includes("Skipped Copy: Job with Project Code") ||
+        String(r.alertSummary || "").includes("already exists in Confirmed")
+      )) return false;
+      if (!r.cachedOptionsJSON) return true;
+      if (r.alertType === "crmCopiedConfChecked" || r.alertType === "crmCopiedConfUnchecked" || r.alertType === "invoiceStaleUnsentChanges") {
+        try {
+          const parsed = JSON.parse(r.cachedOptionsJSON);
+          if (Array.isArray(parsed?.results) && parsed.results.length > 0) {
+            if (r.alertType === "invoiceStaleUnsentChanges" && parsed.results[0].jobType === undefined) {
+              return true;
+            }
+            if ((r.alertType === "crmCopiedConfChecked" || r.alertType === "crmCopiedConfUnchecked") && parsed.results[0].revenue === undefined) {
+              return true;
+            }
+          }
+        } catch (_) {
+          return true;
+        }
+      }
+      return false;
+    });
+    let richAnalyzed = 0, richErrors = 0;
+    if (pendingRich.length > 0 && !hasMore) {
+      console.log(`build_cached_alert_options: ${pendingRich.length} rich informational row(s) pending analysis`);
+      for (const row of pendingRich) {
+        if (Date.now() - buildStart > TIME_LIMIT_MS) {
+          console.log(`  ⏳ Time limit reached during rich-type analysis - remaining rows will be picked up next run.`);
+          hasMore = true;
+          break;
+        }
+        const client = clientByName.get(row.clientName);
+        if (!client) { richErrors++; continue; }
+        try {
+          const cronSecret = (buildSecret || process.env.CRON_SECRET || "").trim();
+          const { data: analyzeData } = await invokeInProcessHandler_(handleAnalyzeNoActionFlag, sheets, {
+            action: "analyze_noaction_flag",
+            secret: cronSecret,
+            clientSheetId: client.clientSheetId,
+            masterSheetId: client.masterSheetId,
+            automationCommanderSheetId: acIdBuild,
+            flagType: row.alertType,
+            clientName: row.clientName,
+            targetLine: row.alertSummary,
+          });
+          if (analyzeData.success) {
+            await updateAlertMemoryRow(sheets, acIdBuild, row.rowIndex, {
+              ...row, cachedOptionsJSON: JSON.stringify(analyzeData), preserveHandledStatus: true,
+            });
+            richAnalyzed++;
+            builtDetail.push({ clientName: row.clientName, flagKey: row.alertType, fromCache: false });
+            console.log(`  ✅ ${row.clientName}/${row.alertType}: targeted analysis stored`);
+          } else {
+            richErrors++;
+            console.log(`  ❌ ${row.clientName}/${row.alertType}: analyze_noaction_flag failed - ${analyzeData.error || "unknown"}`);
+          }
+        } catch (richErr) {
+          richErrors++;
+          console.log(`  ❌ ${row.clientName}/${row.alertType}: analyze_noaction_flag call failed - ${richErr.message}`);
+        }
+        if (client?.masterMode !== "supabase" && !isVirtualSupabaseSheetId(client?.masterSheetId)) {
+          await new Promise(r => setTimeout(r, 1200));
+        }
+      }
+      console.log(`build_cached_alert_options: rich informational analysis - ${richAnalyzed} analyzed, ${richErrors} errors`);
+    }
+
+    await logBuildOptionsRun(sheets, acIdBuild, {
+      processed: pending.length + pendingRich.length,
+      built: built + richAnalyzed,
+      notFound,
+      errors: errors + richErrors,
+      elapsedSeconds: elapsedS,
+      builtDetail,
+      isContinuation: req.body.isContinuation,
+    });
+
+    if (req.body?.chain) {
+      const effectiveBaseUrl = getBaseUrlFromReq(req);
+      const effectiveBypass = String(
+        req.body?.bypassToken || req.headers["x-vercel-protection-bypass"] || process.env.VERCEL_BYPASS_TOKEN || process.env.VERCEL_AUTOMATION_BYPASS_SECRET || ""
+      ).trim();
+
+      if (hasMore) {
+        const nextBatch = (Number(req.body?.buildBatch) || 1) + 1;
+        console.log(`🔗 [Triage Chain] Options batch finished with more pending. Chaining to batch ${nextBatch}...`);
+        await setTriageRefreshStatus({
+          status: "running",
+          step: "build",
+          progress: `Generating options (batch ${nextBatch})...`,
+          updatedAt: Date.now(),
+        }).catch(() => { });
+
+        const stepPromise = dispatchAsyncChainStep(effectiveBaseUrl, {
+          action: "build_cached_alert_options",
+          secret: incomingBuildSecret,
+          automationCommanderSheetId: acIdBuild,
+          chain: true,
+          isContinuation: true,
+          buildBatch: nextBatch,
+          bypassToken: effectiveBypass,
+        }, effectiveBypass);
+        const dispatchOutcome = await flushAsyncChainDispatch_(stepPromise, 1500);
+        if (dispatchOutcome.settled && dispatchOutcome.ok === false) {
+          console.warn(`⚠️ [Triage Chain] Options batch ${nextBatch} HTTP dispatch failed (${dispatchOutcome.status}); running store_precomputed in-process with partial builds...`);
+          await invokeInProcessHandler_(handleStorePrecomputed, sheets, {
+            action: "store_precomputed",
+            secret: (buildSecret || process.env.CRON_SECRET || "").trim(),
+            automationCommanderSheetId: acIdBuild,
+            chain: true,
+            computedAt: new Date().toISOString(),
+          }).catch(storeErr => {
+            console.error("❌ [Triage Chain] Fallback store_precomputed failed:", storeErr.message);
+          });
+        }
+      } else {
+        console.log(`🔗 [Triage Chain] Options build complete. Running Step 3 (store_precomputed) in-process...`);
+        await setTriageRefreshStatus({
+          status: "running",
+          step: "store",
+          progress: "Finalising data...",
+          updatedAt: Date.now(),
+        }).catch(() => { });
+
+        const storeResult = await invokeInProcessHandler_(handleStorePrecomputed, sheets, {
+          action: "store_precomputed",
+          secret: (buildSecret || process.env.CRON_SECRET || "").trim(),
+          automationCommanderSheetId: acIdBuild,
+          chain: true,
+          computedAt: new Date().toISOString(),
+        });
+        if (!storeResult.data?.success) {
+          console.error(`❌ [Triage Chain] In-process store_precomputed failed: ${storeResult.data?.error || "unknown error"}`);
+        }
+      }
+    }
+
+    return res.status(200).json({ success: true, processed: pending.length, built, notFound, errors, elapsedSeconds: elapsedS, hasMore, richAnalyzed, richErrors });
+  } catch (err) {
+    console.error("❌ build_cached_alert_options error:", err);
+    if (req.body?.chain) {
+      console.warn("⚠️ [Triage Chain] Non-fatal error during build options; running store_precomputed in-process so Redis is updated:", err.message);
+      await invokeInProcessHandler_(handleStorePrecomputed, sheets, {
+        action: "store_precomputed",
+        secret: (buildSecret || process.env.CRON_SECRET || "").trim(),
+        automationCommanderSheetId: acIdBuild,
+        chain: true,
+        computedAt: new Date().toISOString(),
+      }).catch(storeErr => {
+        console.error("❌ [Triage Chain] In-process store_precomputed fallback failed:", storeErr.message);
+      });
+    }
+    return res.status(500).json({ success: false, error: err.message });
+  }
+}
+
+// ============================================================================
+// SWEEP & LOGGING HELPER FUNCTIONS
+// ============================================================================
+
+const SWEEP_SCHEDULE_TAB = "SweepSchedule";
+
+const SWEEP_SCHEDULE_DEFAULTS = { actionable: 30, info: 60, proactive: 1440 };
+
+async function ensureSweepScheduleTab(sheets, automationCommanderSheetId) {
+  return;
+}
+
+// Returns { actionable: { rowIndex, frequencyMinutes, lastCheckedAt }, info: {...}, proactive: {...} }
+// Missing categories (e.g. a row deleted by hand) fall back to defaults with
+// no rowIndex - isCategoryDue_ below treats that as "always due" rather than
+// throwing, and the caller can decide whether to also re-create the row.
+async function readSweepSchedule_(sheets, automationCommanderSheetId) {
+  const resp = await sheets.spreadsheets.values.get({
+    spreadsheetId: automationCommanderSheetId,
+    range: `${SWEEP_SCHEDULE_TAB}!A2:C10`,
+  });
+  const rows = resp.data.values || [];
+  const schedule = {};
+  rows.forEach((row, i) => {
+    const category = String(row[0] || "").trim().toLowerCase();
+    if (!category) return;
+    schedule[category] = {
+      rowIndex: i + 2,
+      frequencyMinutes: parseInt(row[1], 10) || SWEEP_SCHEDULE_DEFAULTS[category] || 30,
+      lastCheckedAt: row[2] || "",
+    };
+  });
+  for (const category of Object.keys(SWEEP_SCHEDULE_DEFAULTS)) {
+    if (!schedule[category]) {
+      schedule[category] = { rowIndex: null, frequencyMinutes: SWEEP_SCHEDULE_DEFAULTS[category], lastCheckedAt: "" };
+    }
+  }
+  return schedule;
+}
+
+// True if this category's configured interval has elapsed since it was last
+// checked (or has never been checked at all). A missing/unparseable
+// lastCheckedAt is treated as "always due" - safer than silently never
+// running a category because of a malformed timestamp.
+function isCategoryDue_(categoryEntry) {
+  if (!categoryEntry.lastCheckedAt) return true;
+  const last = new Date(categoryEntry.lastCheckedAt);
+  if (isNaN(last.getTime())) return true;
+  const elapsedMinutes = (Date.now() - last.getTime()) / 60000;
+  return elapsedMinutes >= categoryEntry.frequencyMinutes;
+}
+
+// Updates lastCheckedAt for one category - creates the row if it doesn't
+// exist yet (e.g. schedule tab was just created, or a row was deleted by
+// hand), rather than silently failing to persist the timestamp.
+async function markCategoryChecked_(sheets, automationCommanderSheetId, category, schedule) {
+  const nowISO = new Date().toISOString();
+  const entry = schedule[category];
+  if (entry && entry.rowIndex) {
+    await withRetry(() => sheets.spreadsheets.values.update({
+      spreadsheetId: automationCommanderSheetId,
+      range: `${SWEEP_SCHEDULE_TAB}!C${entry.rowIndex}`,
+      valueInputOption: "RAW",
+      requestBody: { values: [[nowISO]] },
+    }));
+  } else {
+    await withRetry(() => sheets.spreadsheets.values.append({
+      spreadsheetId: automationCommanderSheetId,
+      range: `${SWEEP_SCHEDULE_TAB}!A:C`,
+      valueInputOption: "RAW",
+      requestBody: { values: [[category, (entry && entry.frequencyMinutes) || SWEEP_SCHEDULE_DEFAULTS[category] || 30, nowISO]] },
+    }));
+  }
+}

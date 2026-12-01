@@ -1,0 +1,4845 @@
+// Split module from triageEngine.js (triageAnalyzerService.js)
+import { withRetry, getSheetsClient } from "./sheetsClient.js";
+import {
+  buildAlertFingerprint,
+  ensureAlertMemoryTab,
+  readAlertMemory,
+  queryAlertMemoryTargeted,
+  findMemoryRow,
+  appendAlertMemoryRow,
+  updateAlertMemoryRow,
+  findPreviousIgnoreReason,
+} from "./alertMemory.js";
+import {
+  resolveMasterSheetIdForClient_,
+  fetchInvoiceDetailsForClient,
+  isAutoInvoicePlaceholderRef_,
+  isAutoExpensePlaceholderId_,
+} from "./workspaces.js";
+import { getToleranceValues, getCRMMatchingMode, fetchJobRowsForDisplay } from "./sharedHelpers.js";
+import { anthropic } from "./claudeClient.js";
+import {
+  isPlaceholderInvoice,
+  isDraftInvoice,
+  isPlaceholderExpense,
+  parseYearMonth,
+  isNoEndDateSentinel,
+  isJobCostingStyle,
+  isVariableRetainerRow,
+  isFixedScheduleRetainer,
+  computeInclusiveRetainerMonths,
+} from "../utils/helpers.js";
+import { matchesClientName } from "./userPermissions.js";
+import { logClaudeUsage_ } from "./systemConfig.js";
+import {
+  resolveInvoiceJobRowsForVat_,
+  hasNonZeroMoney_,
+  hasPipelineOrEmptyMissingOptions_,
+  hasPipelineCheckedFlag_,
+  classifyExpenseCategory,
+  syncRefreshedAlertOptionsToRedis_,
+  parseSheetOrJsDate_,
+  monthsWithinTolerance_,
+  findPipelineExpenseInfoMatches_,
+  withPipelineCheckedSnapshot_,
+  evaluateJobVatScope_,
+  fuzzyClientMatch_,
+  findPipelineInvoiceInfoMatches_,
+} from "./triageShared.js";
+
+/**
+ * Live-scans Confirmed rows for all slots matching `invoiceNo` and builds updated
+ * duplicate-invoice / spreadsheetItems / pulseAmounts metadata directly from live sheet state.
+ */
+export function scanLiveConfirmedMatchesForInvoice_(invConfirmedRows, invoiceNo, { vatIncluded = 0, totalExclVAT = 0 } = {}) {
+  const normTarget = String(invoiceNo || "").replace(/^#/, "").trim().toLowerCase();
+  if (!Array.isArray(invConfirmedRows) || invConfirmedRows.length < 2 || !normTarget) {
+    return {
+      matchedJobs: [],
+      liveSpreadsheetItems: [],
+      livePulseAmounts: { net: 0, vat: 0, gross: 0 },
+    };
+  }
+
+  const parseAmt = (v) => parseFloat(String(v ?? "0").replace(/[£$€,\s]/g, "")) || 0;
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const isRealRef = (ref) => {
+    const r = String(ref || "").trim();
+    return Boolean(r && !isPlaceholderInvoice(r));
+  };
+  const vatRate = totalExclVAT > 0 && vatIncluded > 0 ? vatIncluded / totalExclVAT : 0.2;
+
+  const matchedJobs = [];
+  for (let ri = 1; ri < invConfirmedRows.length; ri++) {
+    const r = invConfirmedRows[ri] || [];
+    const slotDefs = [
+      { slotNum: 1, refIdx: 42, amtIdx: 41, sentIdx: 43, daysIdx: 44, stIdx: 45, rechIdx: 46, cmIdx: 47, colLetter: "AQ" },
+      { slotNum: 2, refIdx: 49, amtIdx: 48, sentIdx: 50, daysIdx: 51, stIdx: 52, rechIdx: 53, cmIdx: 54, colLetter: "AX" },
+      { slotNum: 3, refIdx: 56, amtIdx: 55, sentIdx: 57, daysIdx: 58, stIdx: 59, rechIdx: 60, cmIdx: 61, colLetter: "BE" },
+    ];
+    const rowNum = ri + 1;
+
+    for (const sd of slotDefs) {
+      const rawSlotRef = String(r[sd.refIdx] || "").trim();
+      const normSlotRef = rawSlotRef.replace(/^#/, "").toLowerCase();
+      if (!normSlotRef || normSlotRef !== normTarget) continue;
+
+      // Walk up to parent row for retainer / multi-row jobs using canonical parent-row detection
+      const groupInfo = resolveInvoiceJobRowsForVat_(invConfirmedRows, rowNum);
+      const parentRi = groupInfo?.parentRowNum ? groupInfo.parentRowNum - 1 : ri;
+
+      const parentRowArr = invConfirmedRows[parentRi] || r;
+      const parentClientLower = String(parentRowArr[0] || "").trim().toLowerCase();
+      const parentJobLower = String(parentRowArr[1] || "").trim().toLowerCase();
+      let otherRealInvoicesCount = 0;
+      let otherSlotsRechargedNum = 0;
+
+      for (let pi = parentRi; pi < invConfirmedRows.length; pi++) {
+        const cr = invConfirmedRows[pi] || [];
+        const crClient = String(cr[0] || "").trim().toLowerCase();
+        const crJob = String(cr[1] || "").trim().toLowerCase();
+        if (pi !== parentRi && (crClient || crJob) && (crClient !== parentClientLower || crJob !== parentJobLower)) break;
+        if (
+          pi !== parentRi &&
+          (hasNonZeroMoney_(cr[17]) || hasNonZeroMoney_(cr[32]) || hasNonZeroMoney_(cr[33]) || String(cr[37] || "").trim())
+        ) {
+          break;
+        }
+
+        const crRefs = [
+          { ref: String(cr[42] || "").trim(), rech: parseAmt(cr[46]), rNum: pi + 1, sNum: 1 },
+          { ref: String(cr[49] || "").trim(), rech: parseAmt(cr[53]), rNum: pi + 1, sNum: 2 },
+          { ref: String(cr[56] || "").trim(), rech: parseAmt(cr[60]), rNum: pi + 1, sNum: 3 },
+        ];
+        for (const item of crRefs) {
+          if (item.rNum === rowNum && item.sNum === sd.slotNum) continue;
+          if (!isAutoInvoicePlaceholderRef_(item.ref) && item.rech > 0) {
+            otherSlotsRechargedNum = round2(otherSlotsRechargedNum + item.rech);
+          }
+          if (isRealRef(item.ref) && item.ref.replace(/^#/, "").toLowerCase() !== normTarget) {
+            otherRealInvoicesCount++;
+          }
+        }
+      }
+
+      const effectiveJobName = String(r[1] || parentRowArr[1] || "").trim();
+      const effectiveClientName = String(r[0] || parentRowArr[0] || "").trim();
+      const projectCode = String(r[2] || parentRowArr[2] || "").trim();
+      const isRetainer = Boolean(
+        isFixedScheduleRetainer(parentRowArr) ||
+        isVariableRetainerRow(parentRowArr) ||
+        /retainer/i.test(String(parentRowArr[35] || ""))
+      );
+      const jobVATYes = String(r[34] || parentRowArr[34] || "").trim().toLowerCase() === "yes";
+      const slotAmtNum = round2(parseAmt(r[sd.amtIdx]));
+      const ofWhichRechgdNum = Math.max(0, round2(parseAmt(r[sd.rechIdx])));
+      const costMonth = String(r[sd.cmIdx] || "").trim();
+      const jobRechargedNum = Math.max(0, round2(parseAmt(parentRowArr[17])));
+      const jobRevenueNum = round2(parseAmt(parentRowArr[32]));
+      const vatAmount = jobVATYes ? round2(slotAmtNum * vatRate) : 0;
+      const grossAmount = round2(slotAmtNum + vatAmount);
+      const sentDate = String(r[sd.sentIdx] || "").trim();
+      const status = String(r[sd.stIdx] || "").trim();
+      const daysToPay = parseInt(r[sd.daysIdx], 10);
+
+      matchedJobs.push({
+        rowNum,
+        parentRowNum: parentRi + 1,
+        slotNum: sd.slotNum,
+        row: r,
+        parentRow: parentRowArr,
+        jobName: effectiveJobName,
+        clientName: effectiveClientName,
+        projectCode,
+        isRetainer,
+        jobVATYes,
+        isOnlyInvoiceOnJob: otherRealInvoicesCount === 0,
+        otherSlotsRechargedNum,
+        slotCols:
+          sd.slotNum === 1
+            ? { ref: `AQ${rowNum}`, amt: `AP${rowNum}`, sent: `AR${rowNum}`, days: `AS${rowNum}`, status: `AT${rowNum}`, rech: `AU${rowNum}`, cm: `AV${rowNum}` }
+            : sd.slotNum === 2
+              ? { ref: `AX${rowNum}`, amt: `AW${rowNum}`, sent: `AY${rowNum}`, days: `AZ${rowNum}`, status: `BA${rowNum}`, rech: `BB${rowNum}`, cm: `BC${rowNum}` }
+              : { ref: `BE${rowNum}`, amt: `BD${rowNum}`, sent: `BF${rowNum}`, days: `BG${rowNum}`, status: `BH${rowNum}`, rech: `BI${rowNum}`, cm: `BJ${rowNum}` },
+        slotAmt: String(r[sd.amtIdx] || "0"),
+        slotAmtNum,
+        ofWhichRechgdNum,
+        costMonth,
+        jobRechargedNum,
+        jobRevenueNum,
+        vatAmount,
+        grossAmount,
+        sentDate,
+        status,
+        daysToPay,
+        cellRef: `${sd.colLetter}${rowNum}`,
+      });
+    }
+  }
+
+  const liveSpreadsheetItems = matchedJobs.map((m) => ({
+    job: m.jobName,
+    jobName: m.jobName,
+    client: m.clientName,
+    clientName: m.clientName,
+    netAmount: m.slotAmtNum,
+    vatAmount: m.vatAmount,
+    grossAmount: m.grossAmount,
+    rechargedAmount: m.ofWhichRechgdNum,
+    feeAmount: round2(m.slotAmtNum - m.ofWhichRechgdNum),
+    sentDate: m.sentDate,
+    status: m.status,
+    cellRef: m.cellRef,
+  }));
+
+  const livePulseAmounts = {
+    net: round2(liveSpreadsheetItems.reduce((s, it) => s + (Number(it.netAmount) || 0), 0)),
+    vat: round2(liveSpreadsheetItems.reduce((s, it) => s + (Number(it.vatAmount) || 0), 0)),
+    gross: round2(liveSpreadsheetItems.reduce((s, it) => s + (Number(it.grossAmount) || 0), 0)),
+  };
+
+  return { matchedJobs, liveSpreadsheetItems, livePulseAmounts };
+}
+
+/**
+ * Live-scans Outgoings cell notes and Confirmed direct cost slots for all placements
+ * matching `transactionId` (App ID) to power the duplicate contractor/expense breakdown UI.
+ */
+export async function scanLiveExpenseMatchesForAppId_(sheets, clientSheetId, transactionId, { vatAmount = 0, netAmount = 0 } = {}) {
+  const normTxId = String(transactionId || "").trim().toLowerCase();
+  if (!clientSheetId || !normTxId) {
+    return {
+      liveExpenseItems: [],
+      livePulseAmounts: { net: 0, vat: 0, gross: 0 },
+      liveIsDuplicateExpense: false,
+      isPartPaidSplit: false,
+    };
+  }
+
+  const parseAmt = (v) => parseFloat(String(v ?? "0").replace(/[£$€,\s]/g, "")) || 0;
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const colIdx1ToLetter = (col1) => {
+    let n = col1;
+    let s = "";
+    while (n > 0) {
+      const rem = (n - 1) % 26;
+      s = String.fromCharCode(65 + rem) + s;
+      n = Math.floor((n - 1) / 26);
+    }
+    return s;
+  };
+  const vatRate = netAmount > 0 && vatAmount > 0 ? vatAmount / netAmount : 0.2;
+
+  const [outgoingsResp, confirmedResp] = await Promise.all([
+    sheets.spreadsheets.get({
+      spreadsheetId: clientSheetId,
+      ranges: ["Outgoings!A1:AZ1", "Outgoings!A13:AZ110"],
+      fields: "sheets(data(rowData(values(formattedValue,note))))",
+    }).catch(() => null),
+    sheets.spreadsheets.values.get({
+      spreadsheetId: clientSheetId,
+      range: "Confirmed!A2:CR5000",
+    }).catch(() => null),
+  ]);
+
+  const liveExpenseItems = [];
+
+  // 1. Scan Outgoings cell notes (rows 13..110)
+  const outHeaderCells = outgoingsResp?.data?.sheets?.[0]?.data?.[0]?.rowData?.[0]?.values || [];
+  const colHeaders = outHeaderCells.map((c) => String(c?.formattedValue || "").trim());
+  const outRows = outgoingsResp?.data?.sheets?.[0]?.data?.[1]?.rowData || [];
+  for (let rIdx = 0; rIdx < outRows.length; rIdx++) {
+    const rowCells = outRows[rIdx]?.values || [];
+    const contractor = String(rowCells[0]?.formattedValue || "").trim();
+    const vatApplicable = String(rowCells[1]?.formattedValue || "").trim().toLowerCase() === "yes";
+    const rowNum = 13 + rIdx;
+
+    for (let cIdx = 5; cIdx < rowCells.length; cIdx++) {
+      const note = String(rowCells[cIdx]?.note || "");
+      if (!note || !note.toLowerCase().includes(normTxId)) continue;
+
+      const blocks = note.split(/(?=\{App ID:)/i).map((b) => b.trim()).filter(Boolean);
+      for (const block of blocks) {
+        const blockAppId = block.match(/\{App ID:\s*([^}]+)\}/i)?.[1]?.trim() || "";
+        const blockLower = blockAppId.toLowerCase();
+        if (
+          blockLower !== normTxId &&
+          blockLower !== `${normTxId}-p1` &&
+          blockLower !== `${normTxId}-bal`
+        ) {
+          continue;
+        }
+        const amt = round2(parseAmt(block.match(/\{Amt:\s*([^}]+)\}/i)?.[1]));
+        const status = block.match(/\{Status:\s*([^}]*)\}/i)?.[1]?.trim() || "";
+        const recDate = block.match(/\{Rec date:\s*([^}]*)\}/i)?.[1]?.trim() || "";
+        const payDate = block.match(/\{Pay date:\s*([^}]*)\}/i)?.[1]?.trim() || "";
+        const description = block.match(/\{Description:\s*([^}]*)\}/i)?.[1]?.trim() || "";
+        const itemVat = vatApplicable ? round2(amt * vatRate) : 0;
+        const itemGross = round2(amt + itemVat);
+
+        liveExpenseItems.push({
+          source: "Outgoings",
+          contractor: contractor || "Contractor",
+          month: colHeaders[cIdx] || "",
+          rowNum,
+          cellRef: `${colIdx1ToLetter(cIdx + 1)}${rowNum}`,
+          appId: blockAppId,
+          netAmount: amt,
+          vatAmount: itemVat,
+          grossAmount: itemGross,
+          recDate,
+          payDate,
+          status,
+          description,
+          isPartPaidTranche: /part-paid/i.test(status),
+        });
+      }
+    }
+  }
+
+  // 2. Scan Confirmed direct cost slots (BX..CR)
+  const confRows = confirmedResp?.data?.values || [];
+  const slotDefs = [
+    { slotNum: 1, descIdx: 75, amtIdx: 76, vatIdx: 77, recIdx: 78, daysIdx: 79, stIdx: 80, idIdx: 81, colLetter: "CD" },
+    { slotNum: 2, descIdx: 82, amtIdx: 83, vatIdx: 84, recIdx: 85, daysIdx: 86, stIdx: 87, idIdx: 88, colLetter: "CK" },
+    { slotNum: 3, descIdx: 89, amtIdx: 90, vatIdx: 91, recIdx: 92, daysIdx: 93, stIdx: 94, idIdx: 95, colLetter: "CR" },
+  ];
+  let lastParentClient = "";
+  let lastParentJob = "";
+  for (let i = 0; i < confRows.length; i++) {
+    const r = confRows[i] || [];
+    const cName = String(r[0] || "").trim();
+    const jName = String(r[1] || "").trim();
+    if (cName) lastParentClient = cName;
+    if (jName) lastParentJob = jName;
+
+    const rowNum = i + 2;
+    for (const sd of slotDefs) {
+      const slotId = String(r[sd.idIdx] || "").trim();
+      if (!slotId) continue;
+      const slotLower = slotId.toLowerCase();
+      if (
+        slotLower !== normTxId &&
+        slotLower !== `${normTxId}-p1` &&
+        slotLower !== `${normTxId}-bal`
+      ) {
+        continue;
+      }
+      const amt = round2(parseAmt(r[sd.amtIdx]));
+      const vatYes = String(r[sd.vatIdx] || "").trim().toLowerCase() === "yes";
+      const itemVat = vatYes ? round2(amt * vatRate) : 0;
+      const itemGross = round2(amt + itemVat);
+      const status = String(r[sd.stIdx] || "").trim();
+      const recDate = String(r[sd.recIdx] || "").trim();
+      const description = String(r[sd.descIdx] || "").trim();
+
+      liveExpenseItems.push({
+        source: "Confirmed",
+        client: cName || lastParentClient,
+        job: jName || lastParentJob,
+        slotNum: sd.slotNum,
+        rowNum,
+        cellRef: `${sd.colLetter}${rowNum}`,
+        appId: slotId,
+        netAmount: amt,
+        vatAmount: itemVat,
+        grossAmount: itemGross,
+        recDate,
+        payDate: "",
+        status,
+        description,
+        isPartPaidTranche: /part-paid/i.test(status),
+      });
+    }
+  }
+
+  const livePulseAmounts = {
+    net: round2(liveExpenseItems.reduce((s, it) => s + (Number(it.netAmount) || 0), 0)),
+    vat: round2(liveExpenseItems.reduce((s, it) => s + (Number(it.vatAmount) || 0), 0)),
+    gross: round2(liveExpenseItems.reduce((s, it) => s + (Number(it.grossAmount) || 0), 0)),
+  };
+  const liveIsDuplicateExpense = liveExpenseItems.length > 1;
+  const isPartPaidSplit = liveExpenseItems.length > 1 && liveExpenseItems.every((it) => it.isPartPaidTranche);
+
+  return { liveExpenseItems, livePulseAmounts, liveIsDuplicateExpense, isPartPaidSplit };
+}
+
+/**
+ * When a duplicate invoice spans 2 distinct jobs (e.g. a retainer job + a standalone extra-revenue job)
+ * and removing the extra job leaves the kept job needing an amount adjustment to match accounting,
+ * generates compound "Delete extra job and adjust invoice amount" option(s).
+ */
+export function buildDeleteExtraJobAndAdjustAmountOptions_({ matchedJobs, invoiceNo, correctAmount, grossAmount }) {
+  if (!Array.isArray(matchedJobs) || matchedJobs.length !== 2 || !(correctAmount > 0)) {
+    return [];
+  }
+  const totalSheetNet = matchedJobs.reduce((sum, j) => sum + (Number(j.slotAmtNum) || 0), 0);
+  const totalSheetGross = matchedJobs.reduce((sum, j) => sum + (Number(j.grossAmount) || 0), 0);
+  if (
+    (grossAmount > 0 && Math.abs(totalSheetGross - grossAmount) < 0.1) ||
+    Math.abs(totalSheetNet - correctAmount) < 0.1
+  ) {
+    return [];
+  }
+
+  const candidatePairs = [];
+  for (let i = 0; i < matchedJobs.length; i++) {
+    const extraJob = matchedJobs[i];
+    const keepJob = matchedJobs[1 - i];
+    if (!extraJob.isOnlyInvoiceOnJob) continue;
+    if (extraJob.parentRowNum === keepJob.parentRowNum) continue;
+    if (Math.abs((Number(keepJob.slotAmtNum) || 0) - correctAmount) < 0.01) continue;
+    // Only offer deleting the extra job when the kept job is a retainer or holds multiple invoices
+    if (!keepJob.isRetainer && keepJob.isOnlyInvoiceOnJob) continue;
+    candidatePairs.push({ extraJob, keepJob });
+  }
+
+  if (candidatePairs.length === 0) return [];
+
+  const roundedNewAmount = Math.round(correctAmount * 100) / 100;
+
+  return candidatePairs.map(({ extraJob, keepJob }) => ({
+    title: `Delete extra job "${extraJob.jobName || 'Row ' + extraJob.parentRowNum}" and adjust invoice #${invoiceNo} on "${keepJob.jobName || 'Row ' + keepJob.rowNum}" to £${roundedNewAmount.toFixed(2)}`,
+    actionButtonText: "Delete extra job and adjust invoice amount",
+    matchType: "delete_and_update",
+    jobRow: keepJob.rowNum,
+    jobName: keepJob.jobName,
+    clientName: keepJob.clientName,
+    deleteExtraJob: {
+      parentRowNum: extraJob.parentRowNum,
+      jobName: extraJob.jobName,
+      clientName: extraJob.clientName,
+      projectCode: extraJob.projectCode || "",
+    },
+    keepInvoiceTarget: {
+      rowNum: keepJob.rowNum,
+      slotNum: keepJob.slotNum,
+      invoiceNo,
+      amtCell: keepJob.slotCols.amt,
+      refCell: keepJob.slotCols.ref,
+      newAmount: roundedNewAmount,
+    },
+    explanation: `Deletes "${extraJob.jobName || 'Row ' + extraJob.parentRowNum}" (where invoice #${invoiceNo} is the only invoice) and adjusts invoice #${invoiceNo} on "${keepJob.jobName || 'Row ' + keepJob.rowNum}" from £${Number(keepJob.slotAmtNum || 0).toFixed(2)} to £${roundedNewAmount.toFixed(2)} (excl. VAT) to reflect the actual accounting invoice amount.`,
+    recommendedActions: [
+      `Delete extra job "${extraJob.jobName || 'Row ' + extraJob.parentRowNum}" (Row ${extraJob.parentRowNum}) from Confirmed tab`,
+      `write ${roundedNewAmount.toFixed(2)} to ${keepJob.slotCols.amt}`,
+    ],
+  }));
+}
+
+/**
+ * Deterministically detects when an invoice amount discrepancy (single-job or split across multiple jobs)
+ * is explained by differing recharged expenses while non-recharged fee revenue matches accounting.
+ * Returns { diagnosis, options } or null.
+ */
+export function analyzeRechargedExpenseDiscrepancy_({
+  matchedJobs,
+  invoiceNo,
+  correctAmount,
+  accountingRechargedAmount = 0,
+  lineItems = [],
+  extraWriteActions = [],
+  extraMismatchNames = [],
+  extraExplanationParts = [],
+}) {
+  if (!Array.isArray(matchedJobs) || matchedJobs.length === 0 || !(correctAmount > 0)) {
+    return null;
+  }
+
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const totalPulseNet = round2(matchedJobs.reduce((s, j) => s + (Number(j.slotAmtNum) || 0), 0));
+  const totalPulseRecharged = round2(matchedJobs.reduce((s, j) => s + (Number(j.ofWhichRechgdNum) || 0), 0));
+  const totalPulseFee = round2(totalPulseNet - totalPulseRecharged);
+
+  const acctRecharged = Math.max(0, round2(accountingRechargedAmount));
+  const acctFee = round2(correctAmount - acctRecharged);
+  const netDiff = round2(correctAmount - totalPulseNet);
+  const rechargedDiff = round2(acctRecharged - totalPulseRecharged);
+
+  if (Math.abs(netDiff) < 0.01) return null;
+  if (acctRecharged <= 0 && totalPulseRecharged <= 0) return null;
+  if (Math.abs(netDiff - rechargedDiff) > 0.05 || Math.abs(totalPulseFee - acctFee) > 0.05) {
+    return null;
+  }
+
+  let targetJobs = [];
+  let isAmbiguous = false;
+
+  if (matchedJobs.length === 1) {
+    if (round2((Number(matchedJobs[0].ofWhichRechgdNum) || 0) + rechargedDiff) < -0.005) {
+      return null;
+    }
+    targetJobs = [matchedJobs[0]];
+  } else {
+    const jobsWithSlotRech = matchedJobs.filter((j) => (Number(j.ofWhichRechgdNum) || 0) > 0.005);
+    const jobsWithJobRech = jobsWithSlotRech.length > 0
+      ? jobsWithSlotRech
+      : matchedJobs.filter((j) => (Number(j.jobRechargedNum) || 0) > 0.005);
+
+    if (
+      jobsWithJobRech.length === 1 &&
+      round2((Number(jobsWithJobRech[0].ofWhichRechgdNum) || 0) + rechargedDiff) >= -0.005
+    ) {
+      targetJobs = [jobsWithJobRech[0]];
+      isAmbiguous = false;
+    } else {
+      const eligible = matchedJobs.filter(
+        (j) => round2((Number(j.ofWhichRechgdNum) || 0) + rechargedDiff) >= -0.005
+      );
+      if (eligible.length === 0) return null;
+      targetJobs = eligible;
+      isAmbiguous = eligible.length > 1;
+    }
+  }
+
+  const rechargedLines = Array.isArray(lineItems)
+    ? lineItems
+      .filter((li) => Boolean(li?.isRecharged))
+      .map((li) => ({
+        description: String(li.description || "").trim(),
+        amountGbp: round2(Number(li.amountGbp ?? li.amount) || 0),
+        accountName: String(li.accountName || "").trim(),
+      }))
+    : [];
+
+  const signedDelta = `${rechargedDiff >= 0 ? "+" : "-"}£${Math.abs(rechargedDiff).toFixed(2)}`;
+  const leadJob = !isAmbiguous && targetJobs[0] ? targetJobs[0] : null;
+  const curTargetRech = leadJob ? Number(leadJob.ofWhichRechgdNum) || 0 : totalPulseRecharged;
+  const newTargetRech = Math.max(0, round2(curTargetRech + rechargedDiff));
+  const hasSplitCostMonth = Boolean(
+    leadJob && String(leadJob.costMonth || "").trim().toLowerCase().startsWith("[split]")
+  );
+
+  let summary = "";
+  if (matchedJobs.length > 1) {
+    if (leadJob) {
+      summary = `Non-recharged fee revenue across the ${matchedJobs.length} jobs matches accounting (£${acctFee.toFixed(2)}). The ${signedDelta} discrepancy comes from recharged expenses on "${leadJob.jobName || `Row ${leadJob.rowNum}`}" (£${curTargetRech.toFixed(2)} in Pulse vs £${newTargetRech.toFixed(2)} on the invoice).`;
+    } else {
+      summary = `Non-recharged fee revenue across the ${matchedJobs.length} jobs matches accounting (£${acctFee.toFixed(2)}), while accounting shows £${acctRecharged.toFixed(2)} in recharged expenses vs £${totalPulseRecharged.toFixed(2)} in Pulse (${signedDelta}). Select which job should carry the recharged expense update.`;
+    }
+  } else {
+    summary = `Non-recharged fee revenue on "${leadJob.jobName || `Row ${leadJob.rowNum}`}" matches accounting (£${acctFee.toFixed(2)}). The ${signedDelta} discrepancy comes from recharged expenses (£${curTargetRech.toFixed(2)} in Pulse vs £${acctRecharged.toFixed(2)} on the invoice).`;
+  }
+
+  const diagnosis = {
+    kind: "recharged_expenses_mismatch",
+    isSplitInvoice: matchedJobs.length > 1,
+    isAmbiguous,
+    invoiceNo,
+    netDiff,
+    rechargedDiff,
+    accountingNet: correctAmount,
+    accountingRecharged: acctRecharged,
+    accountingFee: acctFee,
+    pulseNet: totalPulseNet,
+    pulseRecharged: totalPulseRecharged,
+    pulseFee: totalPulseFee,
+    targetJobName: leadJob ? leadJob.jobName : "",
+    targetRowNum: leadJob ? leadJob.rowNum : null,
+    currentTargetRecharged: leadJob ? curTargetRech : null,
+    newTargetRecharged: leadJob ? newTargetRech : null,
+    hasSplitCostMonth,
+    rechargedLines,
+    summary,
+  };
+
+  const options = [];
+  const filteredExtraWrites = (extraWriteActions || []).filter((w) => {
+    const s = String(w || "").toLowerCase();
+    return !targetJobs.some((t) => s.endsWith(`to ${String(t.slotCols.amt || "").toLowerCase()}`));
+  });
+  const filteredExtraMismatchNames = (extraMismatchNames || []).filter((n) => n !== "amount");
+  const filteredExtraExplanation = (extraExplanationParts || []).filter(
+    (p) => !String(p || "").toLowerCase().startsWith("amount:")
+  );
+  const extraSuffixText =
+    filteredExtraExplanation.length > 0 ? ` Also updates: ${filteredExtraExplanation.join("; ")}.` : "";
+
+  for (const target of targetJobs) {
+    const curSlotAmt = Number(target.slotAmtNum) || 0;
+    const curSlotRech = Number(target.ofWhichRechgdNum) || 0;
+    const curJobRech = Number(target.jobRechargedNum) || 0;
+    const newSlotAmount = round2(curSlotAmt + rechargedDiff);
+    const newSlotRecharged = Math.max(0, round2(curSlotRech + rechargedDiff));
+    const newJobRecharged = Math.max(0, round2(curJobRech + rechargedDiff));
+    const expectedTotalJobRecharged = round2((Number(target.otherSlotsRechargedNum) || 0) + newSlotRecharged);
+    const jobRechargedAlreadyCovers = Math.abs(curJobRech - expectedTotalJobRecharged) <= 0.05;
+    const targetLabel = target.jobName || `Row ${target.rowNum}`;
+    const jobHasSplitCostMonth = String(target.costMonth || "").trim().toLowerCase().startsWith("[split]");
+    const splitCostNote = jobHasSplitCostMonth
+      ? " Note: this invoice uses split cost months — please review the monthly split after updating."
+      : "";
+
+    const baseMatchingDetails = {
+      unmatchedJobSummary: {
+        clientName: target.clientName,
+        jobName: target.jobName,
+        revenue: String(target.jobRevenueNum || ""),
+      },
+    };
+
+    const invoiceOnlyWrites = [
+      `write ${newSlotAmount.toFixed(2)} to ${target.slotCols.amt}`,
+      `write ${newSlotRecharged > 0 ? newSlotRecharged.toFixed(2) : '""'} to ${target.slotCols.rech}`,
+      ...filteredExtraWrites,
+    ];
+
+    if (!jobRechargedAlreadyCovers) {
+      const bothWrites = [
+        ...invoiceOnlyWrites,
+        `write ${newJobRecharged > 0 ? newJobRecharged.toFixed(2) : '""'} to R${target.parentRowNum}`,
+      ];
+      options.push({
+        title: `Update recharged expenses and invoice amount on "${targetLabel}" (Row ${target.rowNum})`,
+        actionButtonText: isAmbiguous
+          ? `Apply to "${targetLabel}"`
+          : "Update recharged expenses and invoice amount",
+        matchType: "existing_job",
+        rechargedFix: true,
+        jobRow: target.rowNum,
+        parentJobRow: target.parentRowNum,
+        jobName: target.jobName,
+        clientName: target.clientName,
+        matchingDetails: baseMatchingDetails,
+        matchAnalysis: {
+          matchConfidence: isAmbiguous ? "Medium" : "High",
+          reasonForChoice: `Recharged expenses discrepancy (${signedDelta}) with matching fee revenue (£${acctFee.toFixed(2)}).`,
+          discrepancies: ["Recharged expenses", ...filteredExtraMismatchNames].join(", "),
+        },
+        explanation: `Updates invoice #${invoiceNo} on "${targetLabel}" from £${curSlotAmt.toFixed(2)} to £${newSlotAmount.toFixed(2)} (excl. VAT), updates invoice "of which recharged" from £${curSlotRech.toFixed(2)} to £${newSlotRecharged.toFixed(2)}, and updates job recharged expenses from £${curJobRech.toFixed(2)} to £${newJobRecharged.toFixed(2)} (keeping fee revenue unchanged).${extraSuffixText}${splitCostNote}`,
+        recommendedActions: [
+          `Update recharged expenses (${signedDelta}) and invoice #${invoiceNo} amount on "${targetLabel}"`,
+          ...bothWrites,
+        ],
+      });
+
+      if (!isAmbiguous) {
+        options.push({
+          title: `Update invoice amount and "of which recharged" only on "${targetLabel}" (Row ${target.rowNum})`,
+          actionButtonText: "Update invoice only",
+          matchType: "existing_job",
+          rechargedFix: true,
+          jobRow: target.rowNum,
+          parentJobRow: target.parentRowNum,
+          jobName: target.jobName,
+          clientName: target.clientName,
+          matchingDetails: baseMatchingDetails,
+          explanation: `Updates invoice #${invoiceNo} from £${curSlotAmt.toFixed(2)} to £${newSlotAmount.toFixed(2)} (excl. VAT) and "of which recharged" from £${curSlotRech.toFixed(2)} to £${newSlotRecharged.toFixed(2)}, leaving job recharged expenses at £${curJobRech.toFixed(2)}.${extraSuffixText}${splitCostNote}`,
+          recommendedActions: [
+            `Update invoice #${invoiceNo} amount and recharged portion only on "${targetLabel}"`,
+            ...invoiceOnlyWrites,
+          ],
+        });
+      }
+    } else {
+      options.push({
+        title: `Update invoice #${invoiceNo} recharged amount and total on "${targetLabel}" (Row ${target.rowNum})`,
+        actionButtonText: isAmbiguous
+          ? `Apply to "${targetLabel}"`
+          : "Update invoice recharged amount",
+        matchType: "existing_job",
+        rechargedFix: true,
+        jobRow: target.rowNum,
+        parentJobRow: target.parentRowNum,
+        jobName: target.jobName,
+        clientName: target.clientName,
+        matchingDetails: baseMatchingDetails,
+        explanation: `Job recharged expenses (£${curJobRech.toFixed(2)}) already cover the updated total. Updates invoice #${invoiceNo} on "${targetLabel}" from £${curSlotAmt.toFixed(2)} to £${newSlotAmount.toFixed(2)} (excl. VAT) and "of which recharged" from £${curSlotRech.toFixed(2)} to £${newSlotRecharged.toFixed(2)}.${extraSuffixText}${splitCostNote}`,
+        recommendedActions: [
+          `Update invoice #${invoiceNo} recharged portion and amount on "${targetLabel}"`,
+          ...invoiceOnlyWrites,
+        ],
+      });
+    }
+  }
+
+  return { diagnosis, options };
+}
+
+/**
+ * Formula preservation helpers moved to `services/relationalTriageService.js`
+ * and re-exported at top of this module to eliminate duplicate logic.
+ */
+
+export async function handleAnalyzeAlert(req, res, sheets) {
+  // Generate matching options for an alert
+  const { alert, sharedData, automationCommanderSheetId = req.body.automationCommanderSheetId } = req.body;
+
+  if (!alert) {
+    res.status(400).json({ success: false, error: "Missing alert data" });
+    return;
+  }
+
+  // Proactive alerts (revenue_mismatch, direct_costs_mismatch, retainer_invoice etc.)
+  // don't have automation options to generate - they have heading/detail only.
+  // Return empty options gracefully rather than crashing on missing alert.type/clientId.
+  if (!alert.type && !alert.data && alert.alertKey) {
+    return res.status(200).json({ success: true, options: [], isProactive: true });
+  }
+
+  try {
+    console.log(`\n🤖 Generating options for ${alert.type || alert.flagType} alert (${alert.clientName})`);
+
+    const sheets = await getSheetsClient();
+
+    // ── AlertMemory cache check ──────────────────────────────────────────
+    // Compute fingerprint (may already be set from start_triage, but
+    // recompute here in case alert came from a stale Redis session)
+    const fingerprintHash = alert.fingerprintHash || buildAlertFingerprint(alert);
+    await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
+    const memoryRows = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, {
+      hashes: [fingerprintHash],
+    });
+
+    // NEVER trust client-supplied req.body.memoryRow; always look up from AlertMemory and verify tenant match
+    const foundMemoryRow = findMemoryRow(memoryRows, fingerprintHash);
+    const memoryRow = (
+      foundMemoryRow &&
+      (!foundMemoryRow.clientName || !alert.clientName || matchesClientName(alert.clientName, foundMemoryRow.clientName))
+    ) ? foundMemoryRow : null;
+
+    if (memoryRow) {
+      if (memoryRow.status === "ignored") {
+        // Shouldn't reach here (filtered at start_triage), but handle gracefully
+        console.log(`  ⏭ Alert is ignored - returning ignored status`);
+        return res.status(200).json({ success: true, ignored: true });
+      }
+      if (!req.body.forceFresh && !req.body.forceRefresh && memoryRow.status === "cached" && memoryRow.cachedOptionsJSON) {
+        console.log(`  ✅ Cache HIT for ${fingerprintHash} - returning stored options`);
+        // Update lastSeen
+        await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, {
+          ...memoryRow,
+        });
+        let cachedOptions = [];
+        try {
+          cachedOptions = JSON.parse(memoryRow.cachedOptionsJSON);
+        } catch (e) {
+          console.log(`  ⚠️ Could not parse cached options JSON - will re-fetch from Claude`);
+        }
+        // Only use cache if options have valid structure (title field present)
+        // If cached options are the fallback { summary: ... } format from a failed
+        // Claude parse, discard them and re-call Claude for a fresh result
+        const validCachedOptions = cachedOptions.filter(o => o.title);
+        const isCacheStale = validCachedOptions.some(opt => {
+          const title = String(opt.title || "").toLowerCase();
+          if (title.includes("no confident automatic match") || (title.includes("manual investigation") && (title.includes("no confident") || title.includes("automatic match")))) return true;
+          const isInvAlert = alert.type === "invoice" || alert.sheetName === "InvComp" || alert.flagType === "invoiceDashboardDiscr" || alert.alertType === "invoiceDashboardDiscr";
+          const isInvMismatch = isInvAlert && String(alert.data?.flags?.[0] || "").trim() !== "1";
+          const isDupInvoice = Boolean(alert.isDuplicateInvoice || String(alert.data?.flags?.[4] || "").trim() === "1" || (alert.spreadsheetItems && alert.spreadsheetItems.length > 1));
+          if (isInvMismatch && (!opt.actionButtonText || String(opt.actionButtonText).includes("Mark as reviewed") || String(opt.actionButtonText).includes("Mark as resolved") || opt.matchType === "info")) return true;
+          if (isInvMismatch && !isDupInvoice && (validCachedOptions.length < 2 || validCachedOptions.length > 3 || !validCachedOptions.some(o => o.matchType === "ignore"))) return true;
+          const isCachedVatOption = isInvMismatch && !isDupInvoice && validCachedOptions.some(o =>
+            /\bvat\b/i.test(String(o.title || "")) ||
+            (Array.isArray(o.recommendedActions) && o.recommendedActions.some(a => /\bwrite\s+(?:yes|no)\s+to\s+AI\d+\b/i.test(String(a))))
+          );
+          if (isCachedVatOption && !validCachedOptions.some(o => o.vatScopeChecked === true)) return true;
+          if (isDupInvoice && (!validCachedOptions.some(o => o.matchType === "delete" || o.matchType === "delete_and_update" || o.rechargedFix === true || String(o.title || "").includes("Clear invoice")) || !validCachedOptions.some(o => o.matchType === "ignore"))) return true;
+          const isCrmAlert = alert.type === "crm" || alert.sheetName === "CRMComp" || Boolean(alert.alertType?.startsWith("crm")) || Boolean(alert.flagType?.startsWith("crm"));
+          const isCrmMismatch = isCrmAlert && alert.subType === "field_mismatch";
+          if (isCrmMismatch && (!opt.actionButtonText || validCachedOptions.length !== 2 || String(opt.actionButtonText).includes("Mark as reviewed") || opt.matchType === "info")) return true;
+          const isExpAlert = alert.type === "expense" || alert.sheetName === "DirComp" || alert.flagType === "expenseDashboardDiscr" || alert.alertType === "expenseDashboardDiscr" || alert.flagType === "contractorsDashboardDiscr" || alert.alertType === "contractorsDashboardDiscr" || alert.flagType === "passThroughDashboardDiscr" || alert.alertType === "passThroughDashboardDiscr";
+          const isExpMismatch = isExpAlert && String(alert.data?.flags?.[0] || "").trim() !== "1";
+          if (isExpMismatch && (!opt.actionButtonText || String(opt.actionButtonText).includes("Mark as reviewed") || opt.matchType === "info" || validCachedOptions.length > 2)) return true;
+          if (opt.matchType === "existing_job" || opt.matchType === "job") {
+            if (opt.jobRowsData && opt.jobRowsData.length > 0) {
+              const row0 = opt.jobRowsData[0] || {};
+              const hasRev = row0.revenue && String(row0.revenue).trim() !== "" && String(row0.revenue).trim() !== "0";
+              const hasDates = Boolean(row0.startDate || row0.endDate);
+              const hasType = Boolean(row0.projectRetainer);
+              if (!hasRev && !hasDates && !hasType) return true;
+            }
+          }
+          return false;
+        });
+
+        const isMissingInvOrExp = (
+          (alert.type === "invoice" || alert.sheetName === "InvComp" || alert.flagType === "invoiceDashboardDiscr" || alert.alertType === "invoiceDashboardDiscr") ||
+          (alert.type === "expense" || alert.sheetName === "DirComp" || alert.flagType === "expenseDashboardDiscr" || alert.flagType === "contractorsDashboardDiscr" || alert.flagType === "passThroughDashboardDiscr" || alert.alertType === "expenseDashboardDiscr" || alert.alertType === "contractorsDashboardDiscr" || alert.alertType === "passThroughDashboardDiscr")
+        ) && String(alert.data?.flags?.[0] || "").trim() === "1";
+        const needsMissingItemLiveRecheck = isMissingInvOrExp && hasPipelineOrEmptyMissingOptions_(cachedOptions);
+        const needsPipelineFallbackCheck = isMissingInvOrExp && !hasPipelineCheckedFlag_(memoryRow.dataSnapshot) && !alert._pipelineChecked;
+        const isLegitimatelyEmpty = Array.isArray(cachedOptions) && cachedOptions.length === 0 && !needsPipelineFallbackCheck && !needsMissingItemLiveRecheck;
+        if ((validCachedOptions.length > 0 && !isCacheStale && !needsMissingItemLiveRecheck) || isLegitimatelyEmpty) {
+          // For crmPipeAppDiscr Pipeline alerts, re-fetch copiedToConf live
+          // since it can change in the sheet independently of the cached options
+          let liveCopiedToConf = null;
+          if ((alert.alertType === "crmPipeAppDiscr") && alert.clientId) {
+            try {
+              // Find jobRow from cached option
+              const cachedJobRow = validCachedOptions[0]?.jobRow;
+              if (cachedJobRow) {
+                const ddResp = await sheets.spreadsheets.values.get({
+                  spreadsheetId: alert.clientId,
+                  range: `Pipeline!DD${cachedJobRow}`,
+                });
+                liveCopiedToConf = String(ddResp.data.values?.[0]?.[0] || "").trim();
+                console.log(`  📋 Live copiedToConf for row ${cachedJobRow}: "${liveCopiedToConf}"`);
+              }
+            } catch (e) {
+              console.log(`  copiedToConf live fetch failed: ${e.message}`);
+            }
+          }
+          // Inject live copiedToConf into cached options if fetched
+          let optionsToReturn = liveCopiedToConf !== null
+            ? validCachedOptions.map(o => ({ ...o, copiedToConf: liveCopiedToConf }))
+            : validCachedOptions;
+
+          // Regenerate jobRowsData fresh for cached options - this data may be
+          // missing entirely (cached before this feature existed) or stale (sheet
+          // has changed since the options were cached). Determine the correct tab:
+          // CRM alerts use Pipeline/Confirmed per their mode; invoice/expense options
+          // reference Confirmed (or Pipeline for pipeline_info informational matches).
+          try {
+            const jrdTabName = (alert.type === "crm" || alert.sheetName === "CRMComp")
+              ? (alert.mode === "Pipeline" || alert.alertType === "crmPipeAppDiscr" || alert.alertType === "crmPipeDashDiscr" ? "Pipeline" : "Confirmed")
+              : "Confirmed";
+            const jrdSheetId = alert.clientId;
+            const jrdCache = new Map();
+            optionsToReturn = await Promise.all(optionsToReturn.map(async (opt) => {
+              if (!opt.jobRow || (opt.matchType !== "existing_job" && opt.matchType !== "job" && opt.matchType !== "pipeline_info")) return opt;
+              if (opt.jobRowsData && opt.jobRowsData.length > 0) return opt;
+              const optTabName = opt.tabName || opt.jobDetails?.tabName || (opt.matchType === "pipeline_info" ? "Pipeline" : jrdTabName);
+              // Prefer explicit target fields (set at generation time) over parsing
+              // recommendedActions text - explicit fields can't be mismatched.
+              let highlightSlot = null;
+              if (opt.targetSlotType && opt.targetSlotNum && opt.targetRowNum) {
+                highlightSlot = { type: opt.targetSlotType, rowNum: opt.targetRowNum, slotNum: opt.targetSlotNum };
+              } else {
+                // Fallback for options cached before explicit fields existed
+                const actionsText = Array.isArray(opt.recommendedActions) ? opt.recommendedActions.join(" ") : "";
+                const expSlotMatch = actionsText.match(/ExpSlot(\d)/i);
+                const invSlotMatch = actionsText.match(/\bslot (\d)\b/i) || actionsText.match(/invoice slot (\d)/i);
+                if (expSlotMatch) highlightSlot = { type: "expense", rowNum: opt.jobRow, slotNum: parseInt(expSlotMatch[1]) };
+                else if (invSlotMatch) highlightSlot = { type: "invoice", rowNum: opt.jobRow, slotNum: parseInt(invSlotMatch[1]) };
+              }
+              const cacheKey = `${optTabName}-${opt.jobRow}-${highlightSlot?.slotNum ?? "none"}`;
+              if (!jrdCache.has(cacheKey)) {
+                jrdCache.set(cacheKey, await fetchJobRowsForDisplay(sheets, jrdSheetId, optTabName, opt.jobRow, highlightSlot, sharedData));
+              }
+              return { ...opt, jobRowsData: jrdCache.get(cacheKey) };
+            }));
+          } catch (jrdErr) {
+            console.log(`  ⚠ jobRowsData regeneration on cache hit failed (non-fatal): ${jrdErr.message}`);
+          }
+
+          const isExpCacheHit = (
+            alert.type === "expense" ||
+            alert.sheetName === "DirComp" ||
+            alert.flagType === "expenseDashboardDiscr" ||
+            alert.alertType === "expenseDashboardDiscr" ||
+            alert.flagType === "contractorsDashboardDiscr" ||
+            alert.alertType === "contractorsDashboardDiscr" ||
+            alert.flagType === "passThroughDashboardDiscr" ||
+            alert.alertType === "passThroughDashboardDiscr"
+          ) && String(alert.data?.flags?.[0] || "").trim() !== "1";
+          let cacheUpdatedAlertPatch = null;
+          if (isExpCacheHit && alert.clientId) {
+            const expTxId = String(alert.data?.confirmed?.[0] || alert.data?.accounting?.[6] || alert.summary?.transactionId || "").trim();
+            const hasDupOrAmtFlag =
+              Boolean(alert.isDuplicateExpense) ||
+              String(alert.data?.flags?.[1] || "").trim() === "1" ||
+              String(alert.data?.flags?.[3] || "").trim() === "1";
+            if (expTxId && hasDupOrAmtFlag) {
+              try {
+                const expAccNet = parseFloat(String(alert.data?.accounting?.[2] || "0").replace(/[£$€,\s]/g, "")) || 0;
+                const expAccVat = parseFloat(String(alert.data?.accounting?.[8] || "0").replace(/[£$€,\s]/g, "")) || 0;
+                const expLive = await scanLiveExpenseMatchesForAppId_(sheets, alert.clientId, expTxId, {
+                  vatAmount: expAccVat,
+                  netAmount: expAccNet,
+                });
+                cacheUpdatedAlertPatch = {
+                  isDuplicateExpense: expLive.liveIsDuplicateExpense || String(alert.data?.flags?.[1] || "").trim() === "1",
+                  expenseSpreadsheetItems: expLive.liveExpenseItems,
+                  ...(expLive.liveExpenseItems.length > 0 ? { pulseAmounts: expLive.livePulseAmounts } : {}),
+                  isPartPaidSplit: expLive.isPartPaidSplit,
+                };
+              } catch (expScanErr) {
+                console.log(`  ⚠ Cache-hit expense duplicate scan failed (non-fatal): ${expScanErr.message}`);
+              }
+            }
+          }
+
+          return res.status(200).json({
+            success: true,
+            options: optionsToReturn,
+            alertId: alert.rowNumber,
+            fromCache: true,
+            pipelineChecked: hasPipelineCheckedFlag_(memoryRow.dataSnapshot) || Boolean(alert._pipelineChecked),
+            previousIgnoreReason: await findPreviousIgnoreReason(memoryRows, alert),
+            ...(cacheUpdatedAlertPatch ? { updatedAlertPatch: cacheUpdatedAlertPatch } : {}),
+          });
+        }
+        console.log(`  ⚠️ Cached options have no valid title - treating as cache miss`);
+      }
+    }
+
+    console.log(`  Cache MISS for ${fingerprintHash} - calling Claude`);
+
+    // Check if this alert was previously ignored (superseded) - surface the old reason
+    const previousIgnoreReason = await findPreviousIgnoreReason(memoryRows, alert);
+    if (previousIgnoreReason) {
+      console.log(`  ℹ️ Found previous ignore reason for this alert`);
+      if (memoryRow) {
+        try {
+          const snapObj = JSON.parse(memoryRow.dataSnapshot || "{}");
+          snapObj.previousIgnoreReason = previousIgnoreReason;
+          memoryRow.dataSnapshot = JSON.stringify(snapObj);
+        } catch (e) { }
+      }
+    }
+    // ────────────────────────────────────────────────────────────────────
+
+    // Handle expense alerts (DirComp)
+    if (alert.type === "expense" || alert.sheetName === "DirComp") {
+
+      // ── Determine discrepancy type from flags ──────────────────────────
+      // flags = alert.data.flags (AO:AV, indices 0-7)
+      // 0=AO Missing cost, 1=AP Duplicate app ID, 2=AQ Descr mismatch,
+      // 3=AR Amount mismatch, 4=AS VAT mismatch, 5=AT Rec date mismatch,
+      // 6=AU Pay date mismatch, 7=AV Status mismatch
+      const flags = alert.data?.flags || [];
+      const isMissingCost = String(flags[0] || "").trim() === "1";
+      const isVATMismatch = String(flags[4] || "").trim() === "1";
+      const flagNames = ["Missing cost", "Duplicate app ID", "Description mismatch",
+        "Amount mismatch", "VAT mismatch", "Rec date mismatch", "Pay date mismatch", "Status mismatch"];
+      const activeFlags = flags.map((v, i) => String(v || "").trim() === "1" ? flagNames[i] : null).filter(Boolean);
+
+
+      // Extract key fields from alert data
+      // confirmed slice = cols X:AH (indices 23-33 of raw row), so:
+      //   index 3 within confirmed = AA (vendor description)
+      //   index 10 within confirmed = AH (source)
+      // accounting slice = cols A:J (indices 0-9), index 8 = col I (VAT amount)
+      const confirmed = alert.data?.confirmed || [];
+      const accounting = alert.data?.accounting || [];
+      const vendorDesc = String(confirmed[3] || "").trim();   // AA
+      let source = String(confirmed[10] || "").trim();  // AH
+      const vatAmount = parseFloat(String(accounting[8] || "0").replace(/[£$€,]/g, "")) || 0;
+      const expDescription = String(accounting[1] || "").trim();
+      const expAmount = parseFloat(String(accounting[2] || "0").replace(/[£$€,]/g, "")) || 0;
+      const expDate = String(accounting[0] || "").trim();
+
+      // Extract vendor name = part before first "(" in vendorDesc, trimmed
+      const vendorName = (vendorDesc.includes("(")
+        ? vendorDesc.slice(0, vendorDesc.indexOf("("))
+        : vendorDesc).trim();
+
+      console.log(`  Discrepancy type(s): ${activeFlags.join(", ") || "unknown"}`);
+      console.log(`  Source: ${source}, Vendor: "${vendorName}", VAT amount: ${vatAmount}`);
+
+      const expStatus = String(accounting[5] || "").trim() || "Paid";
+      const expDatePaid = String(accounting[7] || "").trim();
+      const transactionId = String(confirmed[0] || accounting[6] || "").trim();
+      const jobName = String(confirmed[2] || "").trim();
+      const clientName = String(confirmed[1] || "").trim();
+
+      // ── Data mismatch handling (Amount, Description, VAT, Dates, Status) ──
+      // For any expense data mismatch (!isMissingCost), strictly offer two options:
+      // 1. Update Pulse (write updated values into Pulse)
+      // 2. Ignore discrepancy (keep Pulse value)
+      // NEVER offer "Mark as reviewed" for expense data mismatches.
+      if (!isMissingCost) {
+        console.log(`  📊 Expense data mismatch for "${vendorName || vendorDesc || expDescription}"`);
+        console.log(`  Discrepancy type(s): ${activeFlags.join(", ") || "Data mismatch"}`);
+        console.log(`  Source: ${source}, TransactionID: ${transactionId}, Job: ${jobName}`);
+
+        let expenseDuplicatePatch = null;
+        const hasDupOrAmtFlag =
+          Boolean(alert.isDuplicateExpense) ||
+          String(flags[1] || "").trim() === "1" ||
+          String(flags[3] || "").trim() === "1";
+        if (transactionId && alert.clientId && hasDupOrAmtFlag) {
+          try {
+            const expLive = await scanLiveExpenseMatchesForAppId_(sheets, alert.clientId, transactionId, {
+              vatAmount,
+              netAmount: expAmount,
+            });
+            expenseDuplicatePatch = {
+              isDuplicateExpense: expLive.liveIsDuplicateExpense || String(flags[1] || "").trim() === "1",
+              expenseSpreadsheetItems: expLive.liveExpenseItems,
+              ...(expLive.liveExpenseItems.length > 0 ? { pulseAmounts: expLive.livePulseAmounts } : {}),
+              isPartPaidSplit: expLive.isPartPaidSplit,
+            };
+          } catch (expScanErr) {
+            console.log(`  ⚠ Live expense duplicate scan failed (non-fatal): ${expScanErr.message}`);
+          }
+        }
+
+        const slotMatch = String(source || "").trim().match(/^Slot(\d+)$/i);
+        let slotNum = slotMatch ? parseInt(slotMatch[1], 10) : null;
+        const slotColMapExp = {
+          1: { d: "BX", a: "BY", v: "BZ", dt: "CA", dp: "CB", st: "CC", id: "CD" },
+          2: { d: "CE", a: "CF", v: "CG", dt: "CH", dp: "CI", st: "CJ", id: "CK" },
+          3: { d: "CL", a: "CM", v: "CN", dt: "CO", dp: "CP", st: "CQ", id: "CR" },
+        };
+
+        // ── Branch 1: Confirmed tab Slot expense ──────────────────────────
+        if (slotNum && slotNum >= 1) {
+          let cols = slotColMapExp[((slotNum - 1) % 3) + 1];
+          let confirmedRow = -1;
+
+          // 1. Search Confirmed tab across all 3 direct cost slots (BX:CR) so multi-tranche/part-paid expenses target the balance/latest slot
+          if (transactionId) {
+            try {
+              const confirmedResp = await sheets.spreadsheets.values.get({
+                spreadsheetId: alert.clientId,
+                range: `Confirmed!BX2:CR5000`,
+              });
+              const expRows = confirmedResp.data.values || [];
+              const matchingSlots = [];
+              for (let i = 0; i < expRows.length; i++) {
+                const r = expRows[i] || [];
+                // Slot 1: BX(0)..CD(6), Slot 2: CE(7)..CK(13), Slot 3: CL(14)..CR(20)
+                if (String(r[6] || "").trim() === transactionId) {
+                  matchingSlots.push({ row: i + 2, slot: 1, days: parseInt(r[4], 10), status: String(r[5] || "").trim() });
+                }
+                if (String(r[13] || "").trim() === transactionId) {
+                  matchingSlots.push({ row: i + 2, slot: 2, days: parseInt(r[11], 10), status: String(r[12] || "").trim() });
+                }
+                if (String(r[20] || "").trim() === transactionId) {
+                  matchingSlots.push({ row: i + 2, slot: 3, days: parseInt(r[18], 10), status: String(r[19] || "").trim() });
+                }
+              }
+              if (matchingSlots.length > 0) {
+                let chosen = matchingSlots.find(m => m.slot === slotNum) || matchingSlots[0];
+                if (matchingSlots.length > 1 && String(flags[6] || "").trim() === "1") {
+                  const balMatch = matchingSlots.find(m => m.status.toLowerCase().includes("balance"));
+                  if (balMatch) {
+                    chosen = balMatch;
+                  } else {
+                    let maxDays = -Infinity;
+                    for (const m of matchingSlots) {
+                      if (m.status.toLowerCase().includes("part-paid") && !m.status.toLowerCase().includes("balance")) continue;
+                      const dVal = isNaN(m.days) ? -1 : m.days;
+                      if (dVal >= maxDays) {
+                        maxDays = dVal;
+                        chosen = m;
+                      }
+                    }
+                  }
+                }
+                confirmedRow = chosen.row;
+                slotNum = chosen.slot;
+                cols = slotColMapExp[slotNum];
+                source = `Slot${slotNum}`;
+              }
+              console.log(`  Confirmed slot txId search: row=${confirmedRow}, slot=${slotNum}`);
+            } catch (e) {
+              console.log(`  ⚠ Error searching Confirmed tab for txId: ${e.message}`);
+            }
+          }
+
+          // 2. If not found by txId, search by job name + client name in Confirmed A:B
+          if (confirmedRow === -1 && jobName) {
+            try {
+              const confJobResp = await sheets.spreadsheets.values.get({
+                spreadsheetId: alert.clientId,
+                range: `Confirmed!A2:B5000`,
+              });
+              const jobRows = confJobResp.data.values || [];
+              const normJob = jobName.toLowerCase().trim();
+              const normClient = clientName.toLowerCase().trim();
+              for (let i = 0; i < jobRows.length; i++) {
+                const rowClient = String(jobRows[i]?.[0] || "").toLowerCase().trim();
+                const rowJob = String(jobRows[i]?.[1] || "").toLowerCase().trim();
+                if (rowJob === normJob && (!normClient || rowClient === normClient)) {
+                  confirmedRow = i + 2;
+                  break;
+                }
+              }
+              console.log(`  Confirmed slot jobName search: row=${confirmedRow}`);
+            } catch (e) {
+              console.log(`  ⚠ Error searching Confirmed tab for jobName: ${e.message}`);
+            }
+          }
+
+          // 3. If still not found, search by vendor/description in this slot's description column
+          if (confirmedRow === -1 && (vendorDesc || expDescription)) {
+            try {
+              const confDescResp = await sheets.spreadsheets.values.get({
+                spreadsheetId: alert.clientId,
+                range: `Confirmed!${cols.d}2:${cols.d}2000`,
+              });
+              const descRows = confDescResp.data.values || [];
+              const searchDesc = (vendorDesc || expDescription).toLowerCase().trim();
+              for (let i = 0; i < descRows.length; i++) {
+                if (String(descRows[i]?.[0] || "").toLowerCase().trim() === searchDesc) {
+                  confirmedRow = i + 2;
+                  break;
+                }
+              }
+              console.log(`  Confirmed slot description search: row=${confirmedRow}`);
+            } catch (e) {
+              console.log(`  ⚠ Error searching Confirmed tab for description: ${e.message}`);
+            }
+          }
+
+          // Build write actions and explanation parts based on active flags
+          const writeActions = [];
+          const explanationParts = [];
+          const mismatchNames = [];
+
+          // Description mismatch (flag 2)
+          if (String(flags[2] || "").trim() === "1") {
+            if (expDescription) {
+              mismatchNames.push("description");
+              explanationParts.push(`Description: "${expDescription}"`);
+              if (confirmedRow !== -1) writeActions.push(`write "${expDescription}" to ${cols.d}${confirmedRow}`);
+            }
+          }
+
+          // Amount mismatch (flag 3)
+          if (String(flags[3] || "").trim() === "1" || (!activeFlags.length && expAmount > 0)) {
+            mismatchNames.push("amount");
+            explanationParts.push(`Amount: £${expAmount.toFixed(2)}`);
+            if (confirmedRow !== -1) writeActions.push(`write ${expAmount.toFixed(2)} to ${cols.a}${confirmedRow}`);
+          }
+
+          // VAT mismatch (flag 4)
+          if (String(flags[4] || "").trim() === "1") {
+            const newVATValue = vatAmount > 0 ? "Yes" : "No";
+            mismatchNames.push("VAT setting");
+            explanationParts.push(`VAT: "${newVATValue}" (accounting VAT: £${vatAmount.toFixed(2)})`);
+            if (confirmedRow !== -1) writeActions.push(`write ${newVATValue} to ${cols.v}${confirmedRow}`);
+          }
+
+          // Rec date mismatch (flag 5)
+          if (String(flags[5] || "").trim() === "1") {
+            if (expDate) {
+              mismatchNames.push("rec date");
+              explanationParts.push(`Rec Date: ${expDate}`);
+              if (confirmedRow !== -1) writeActions.push(`write ${expDate} to ${cols.dt}${confirmedRow}`);
+            }
+          }
+
+          // Pay date mismatch (flag 6)
+          if (String(flags[6] || "").trim() === "1") {
+            const payDateVal = expDatePaid || expDate;
+            if (payDateVal) {
+              mismatchNames.push("pay date");
+              explanationParts.push(`Pay Date: ${payDateVal}`);
+              if (confirmedRow !== -1) writeActions.push(`write ${payDateVal} to ${cols.dp}${confirmedRow}`);
+            }
+          }
+
+          // Status mismatch (flag 7)
+          if (String(flags[7] || "").trim() === "1") {
+            mismatchNames.push("status");
+            explanationParts.push(`Status: ${expStatus}`);
+            if (confirmedRow !== -1) writeActions.push(`write ${expStatus} to ${cols.st}${confirmedRow}`);
+          }
+
+          // If no specific flag matched but it's a data mismatch, update amount & description
+          if (mismatchNames.length === 0) {
+            mismatchNames.push("expense details");
+            if (expAmount > 0) {
+              explanationParts.push(`Amount: £${expAmount.toFixed(2)}`);
+              if (confirmedRow !== -1) writeActions.push(`write ${expAmount.toFixed(2)} to ${cols.a}${confirmedRow}`);
+            }
+            if (expDescription) {
+              explanationParts.push(`Description: "${expDescription}"`);
+              if (confirmedRow !== -1) writeActions.push(`write "${expDescription}" to ${cols.d}${confirmedRow}`);
+            }
+          }
+
+          const displayName = vendorDesc || jobName || expDescription || "expense";
+          const titleSuffix = confirmedRow !== -1 ? ` in Confirmed tab ${source} (Row ${confirmedRow})` : ` in Confirmed tab ${source}`;
+
+          const options = [
+            {
+              optionId: 1,
+              title: `Update ${mismatchNames.join(", ")} to match accounting for "${displayName}"${titleSuffix}`,
+              actionButtonText: `Update Pulse`,
+              matchType: "existing_job",
+              jobRow: confirmedRow !== -1 ? confirmedRow : alert.rowNumber,
+              jobName: displayName,
+              explanation: `Accounting system shows: ${explanationParts.join("; ")}. Updating Pulse to match.`,
+              matchingDetails: {
+                unmatchedJobSummary: {
+                  clientName: clientName || alert.clientName,
+                  jobName: displayName,
+                  revenue: String(expAmount),
+                  startDate: expDate,
+                },
+              },
+              matchAnalysis: {
+                matchConfidence: confirmedRow !== -1 ? "High" : "Medium",
+                reasonForChoice: `Discrepancy: ${activeFlags.join(", ") || mismatchNames.join(", ")}. Accounting system: ${explanationParts.join("; ")}. Updating ${source}${confirmedRow !== -1 ? ` (Row ${confirmedRow})` : ""} to match.`,
+                discrepancies: activeFlags.join(", ") || mismatchNames.join(", "),
+              },
+              recommendedActions: [
+                `Update ${mismatchNames.join(", ")} for "${displayName}" in Confirmed tab ${source} to match accounting: ${explanationParts.join(", ")}`,
+                ...writeActions
+              ],
+            },
+            {
+              optionId: 2,
+              title: `Ignore discrepancy (keep Pulse value)`,
+              actionButtonText: `Ignore discrepancy`,
+              matchType: "ignore",
+              jobRow: confirmedRow !== -1 ? confirmedRow : alert.rowNumber,
+              jobName: displayName,
+              explanation: `Mark this discrepancy as ignored. No changes will be made to either Pulse or the accounting system.`,
+              recommendedActions: [
+                `Mark this discrepancy as ignored - no changes will be made to either system`,
+              ],
+            }
+          ];
+
+          return res.status(200).json({
+            success: true,
+            options,
+            alertId: alert.rowNumber,
+            previousIgnoreReason,
+            ...(expenseDuplicatePatch ? { updatedAlertPatch: expenseDuplicatePatch } : {}),
+          });
+        }
+
+        // ── Branch 2: Outgoings tab expense (OG-) ──────────────────────────
+        if (source.startsWith("OG-")) {
+          // Clean vendor name: strip parentheses content, and strip multiple spaces with trailing tags (e.g. "Maryann W         ANRPR inv1")
+          let cleanVendorName = vendorName;
+          if (cleanVendorName.includes("(")) {
+            cleanVendorName = cleanVendorName.slice(0, cleanVendorName.indexOf("(")).trim();
+          }
+          if (/\s{2,}/.test(cleanVendorName)) {
+            cleanVendorName = cleanVendorName.split(/\s{2,}/)[0].trim();
+          }
+
+          let outgoingsVendorRow = -1;
+          let resolvedVendorName = cleanVendorName || vendorName;
+
+          try {
+            // 1. Search Outgoings tab (A13:AV110) with cell notes to match by transactionId / App ID
+            // Every Outgoings expense cell has a note containing {App ID: <transactionId>}
+            const outgoingsResp = await sheets.spreadsheets.get({
+              spreadsheetId: alert.clientId,
+              ranges: ["Outgoings!A13:AV110"],
+              fields: "sheets(data(rowData(values(note,formattedValue))))",
+            });
+            const rowData = outgoingsResp?.data?.sheets?.[0]?.data?.[0]?.rowData || [];
+
+            if (transactionId) {
+              for (let i = 0; i < rowData.length; i++) {
+                const values = rowData[i]?.values || [];
+                const hasMatchingNote = values.some(cell => {
+                  const note = cell?.note || "";
+                  return note && (note.includes(`{App ID: ${transactionId}}`) || note.includes(transactionId));
+                });
+                if (hasMatchingNote) {
+                  outgoingsVendorRow = i + 13; // 1-indexed sheet row
+                  const sheetVendor = String(values[0]?.formattedValue || "").trim();
+                  if (sheetVendor) resolvedVendorName = sheetVendor;
+                  break;
+                }
+              }
+            }
+
+            // 2. If not found by note/App ID, search by vendor name in Column A
+            if (outgoingsVendorRow === -1) {
+              const normalise = s => String(s || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+              const cleanNorm = normalise(cleanVendorName);
+              const rawNorm = normalise(vendorName);
+
+              // 2a. Exact normalized match
+              for (let i = 0; i < rowData.length; i++) {
+                const sheetVendor = String(rowData[i]?.values?.[0]?.formattedValue || "").trim();
+                const sheetNorm = normalise(sheetVendor);
+                if (!sheetNorm) continue;
+
+                if (sheetNorm === cleanNorm || sheetNorm === rawNorm) {
+                  outgoingsVendorRow = i + 13;
+                  resolvedVendorName = sheetVendor;
+                  break;
+                }
+              }
+
+              // 2b. Fuzzy / substring / token match if still not found
+              if (outgoingsVendorRow === -1 && (cleanNorm || rawNorm)) {
+                for (let i = 0; i < rowData.length; i++) {
+                  const sheetVendor = String(rowData[i]?.values?.[0]?.formattedValue || "").trim();
+                  const sheetNorm = normalise(sheetVendor);
+                  if (!sheetNorm) continue;
+
+                  if (cleanNorm.includes(sheetNorm) || sheetNorm.includes(cleanNorm) ||
+                    rawNorm.includes(sheetNorm) || sheetNorm.includes(rawNorm)) {
+                    outgoingsVendorRow = i + 13;
+                    resolvedVendorName = sheetVendor;
+                    break;
+                  }
+
+                  const tokens1 = cleanVendorName.toLowerCase().split(/\s+/).filter(Boolean);
+                  const tokens2 = sheetVendor.toLowerCase().split(/\s+/).filter(Boolean);
+                  if (tokens1.length > 0 && tokens2.length > 0) {
+                    const first1 = tokens1[0];
+                    const first2 = tokens2[0];
+                    const last1 = tokens1[tokens1.length - 1];
+                    const last2 = tokens2[tokens2.length - 1];
+                    if (last1 === last2 && (first1.startsWith(first2.slice(0, 4)) || first2.startsWith(first1.slice(0, 4)))) {
+                      outgoingsVendorRow = i + 13;
+                      resolvedVendorName = sheetVendor;
+                      break;
+                    }
+                  }
+                }
+              }
+            }
+          } catch (e) {
+            console.log(`  ⚠ Error reading Outgoings tab: ${e.message}`);
+          }
+
+          // Sub-case: VAT mismatch
+          if (isVATMismatch) {
+            const newVATValue = vatAmount > 0 ? "Yes" : "No";
+            const writeActions = outgoingsVendorRow !== -1 ? [`write ${newVATValue} to B${outgoingsVendorRow}`] : [];
+            const rowSuffix = outgoingsVendorRow !== -1 ? ` (Row ${outgoingsVendorRow})` : "";
+
+            const options = [
+              {
+                optionId: 1,
+                title: `Update VAT setting to "${newVATValue}" for "${resolvedVendorName}" in Outgoings tab${rowSuffix}`,
+                actionButtonText: `Update Pulse`,
+                matchType: "existing_job",
+                jobRow: outgoingsVendorRow !== -1 ? outgoingsVendorRow : alert.rowNumber,
+                jobName: resolvedVendorName,
+                tabName: "Outgoings",
+                vatUpdate: outgoingsVendorRow !== -1 ? { cells: [`B${outgoingsVendorRow}`], newValue: newVATValue } : null,
+                explanation: `Accounting system shows VAT ${vatAmount > 0 ? `of £${vatAmount.toFixed(2)}` : "not applied"} for this expense. Updating vendor VAT setting in Outgoings tab to "${newVATValue}".`,
+                matchingDetails: {
+                  unmatchedJobSummary: {
+                    clientName: alert.clientName,
+                    jobName: vendorDesc,
+                    revenue: String(expAmount),
+                    startDate: expDate,
+                  },
+                },
+                matchAnalysis: {
+                  matchConfidence: outgoingsVendorRow !== -1 ? "High" : "Medium",
+                  reasonForChoice: `Accounting system shows VAT ${vatAmount > 0 ? `of £${vatAmount.toFixed(2)}` : "not applied"}. Setting Outgoings column B to "${newVATValue}".`,
+                  discrepancies: `VAT mismatch - accounting system has VAT ${vatAmount > 0 ? "applied" : "not applied"}, Pulse shows opposite`,
+                },
+                recommendedActions: [
+                  `Update Outgoings VAT setting for "${resolvedVendorName}" to "${newVATValue}"`,
+                  ...writeActions
+                ],
+              },
+              {
+                optionId: 2,
+                title: `Ignore discrepancy (keep Pulse VAT setting)`,
+                actionButtonText: `Ignore discrepancy`,
+                matchType: "ignore",
+                jobRow: outgoingsVendorRow !== -1 ? outgoingsVendorRow : alert.rowNumber,
+                jobName: resolvedVendorName,
+                explanation: `Mark this discrepancy as ignored. No changes will be made to either Pulse or the accounting system.`,
+                recommendedActions: [
+                  `Mark this discrepancy as ignored - no changes will be made to either system`,
+                ],
+              }
+            ];
+
+            return res.status(200).json({
+              success: true,
+              options,
+              alertId: alert.rowNumber,
+              previousIgnoreReason,
+              ...(expenseDuplicatePatch ? { updatedAlertPatch: expenseDuplicatePatch } : {}),
+            });
+          }
+
+          // Sub-case: Other Outgoings discrepancies (Amount, Date, Description, Status)
+          const rowSuffix = outgoingsVendorRow !== -1 ? ` (Row ${outgoingsVendorRow})` : "";
+          const options = [
+            {
+              optionId: 1,
+              title: `Update ${activeFlags.join(", ") || "expense details"} in Pulse for "${resolvedVendorName}" (${source})${rowSuffix}`,
+              actionButtonText: `Update Pulse`,
+              matchType: "existing_job",
+              jobRow: outgoingsVendorRow !== -1 ? outgoingsVendorRow : alert.rowNumber,
+              jobName: resolvedVendorName,
+              tabName: "Outgoings",
+              explanation: `Accounting system shows: Amount £${expAmount.toFixed(2)}, Date: ${expDate}, Description: "${expDescription}". Updating Outgoings entry in Pulse to match.`,
+              matchingDetails: {
+                unmatchedJobSummary: {
+                  clientName: alert.clientName,
+                  jobName: vendorDesc,
+                  revenue: String(expAmount),
+                  startDate: expDate,
+                },
+              },
+              matchAnalysis: {
+                matchConfidence: outgoingsVendorRow !== -1 ? "High" : "Medium",
+                reasonForChoice: `Discrepancy: ${activeFlags.join(", ") || "Data mismatch"}. Accounting system shows Amount: £${expAmount.toFixed(2)}, Date: ${expDate}. Updating Outgoings entry in Pulse to match.`,
+                discrepancies: activeFlags.join(", ") || "Data mismatch",
+              },
+              recommendedActions: [
+                `Update Outgoings ${source} entry for "${resolvedVendorName}" to match accounting: Amount £${expAmount.toFixed(2)}, Date ${expDate}`,
+              ],
+            },
+            {
+              optionId: 2,
+              title: `Ignore discrepancy (keep Pulse value)`,
+              actionButtonText: `Ignore discrepancy`,
+              matchType: "ignore",
+              jobRow: outgoingsVendorRow !== -1 ? outgoingsVendorRow : alert.rowNumber,
+              jobName: resolvedVendorName,
+              explanation: `Mark this discrepancy as ignored. No changes will be made to either Pulse or the accounting system.`,
+              recommendedActions: [
+                `Mark this discrepancy as ignored - no changes will be made to either system`,
+              ],
+            }
+          ];
+
+          return res.status(200).json({
+            success: true,
+            options,
+            alertId: alert.rowNumber,
+            previousIgnoreReason,
+            ...(expenseDuplicatePatch ? { updatedAlertPatch: expenseDuplicatePatch } : {}),
+          });
+        }
+
+        // ── Branch 3: Fallback for any other source when !isMissingCost ────
+        const options = [
+          {
+            optionId: 1,
+            title: `Update ${activeFlags.join(", ") || "expense details"} in Pulse for "${vendorDesc || expDescription}"`,
+            actionButtonText: `Update Pulse`,
+            matchType: "existing_job",
+            jobRow: alert.rowNumber,
+            jobName: vendorDesc || expDescription,
+            explanation: `Accounting system shows: Amount £${expAmount.toFixed(2)}, Date: ${expDate}, Description: "${expDescription}". Updating Pulse to match.`,
+            matchingDetails: {
+              unmatchedJobSummary: {
+                clientName: alert.clientName,
+                jobName: vendorDesc || expDescription,
+                revenue: String(expAmount),
+                startDate: expDate,
+              },
+            },
+            matchAnalysis: {
+              matchConfidence: "Medium",
+              reasonForChoice: `Discrepancy: ${activeFlags.join(", ") || "Data mismatch"}. Updating Pulse to match accounting data.`,
+              discrepancies: activeFlags.join(", ") || "Data mismatch",
+            },
+            recommendedActions: [
+              `Update ${activeFlags.join(", ") || "expense"} in Pulse to match accounting: Amount £${expAmount.toFixed(2)}, Date ${expDate}, Description "${expDescription}"`,
+            ],
+          },
+          {
+            optionId: 2,
+            title: `Ignore discrepancy (keep Pulse value)`,
+            actionButtonText: `Ignore discrepancy`,
+            matchType: "ignore",
+            jobRow: alert.rowNumber,
+            jobName: vendorDesc || expDescription,
+            explanation: `Mark this discrepancy as ignored. No changes will be made to either Pulse or the accounting system.`,
+            recommendedActions: [
+              `Mark this discrepancy as ignored - no changes will be made to either system`,
+            ],
+          }
+        ];
+
+        return res.status(200).json({
+          success: true,
+          options,
+          alertId: alert.rowNumber,
+          previousIgnoreReason,
+          ...(expenseDuplicatePatch ? { updatedAlertPatch: expenseDuplicatePatch } : {}),
+        });
+      }
+
+      // ── Missing cost - existing Claude path follows ────────────────────
+      let expDirectCostsMode = alert.directCostsMode || "";
+      let expCategoryType = alert.expenseCategoryType || (alert.flagType === "passThroughDashboardDiscr" ? "passthrough" : "");
+      if (!expDirectCostsMode || !expCategoryType) {
+        try {
+          const cfgSheetId = alert.masterSheetId || alert.clientId;
+          const cfgResp = await sheets.spreadsheets.values.batchGet({
+            spreadsheetId: cfgSheetId,
+            ranges: ["KeyInfo!B15", "KeyInfo!D8", "KeyInfo!AT4:AT22", "KeyInfo!AT24:AT40"],
+          });
+          const cfgRanges = cfgResp.data.valueRanges || [];
+          const revFocus = String(cfgRanges[0]?.values?.[0]?.[0] || "Revenue").trim();
+          const rawDcMode = String(cfgRanges[1]?.values?.[0]?.[0] || "Contractors").trim();
+          expDirectCostsMode = revFocus.toLowerCase() === "income" ? "Contractors" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors");
+          const contractorsList = (cfgRanges[2]?.values || []).map(r => String(r?.[0] || "").trim()).filter(Boolean);
+          const passThroughList = (cfgRanges[3]?.values || []).map(r => String(r?.[0] || "").trim()).filter(Boolean);
+          const classified = classifyExpenseCategory(alert.data?.accounting?.[4] || alert.summary?.accountName || "", contractorsList, passThroughList, expDirectCostsMode);
+          expCategoryType = classified.expenseCategoryType;
+          if (!alert.flagType || alert.flagType === "expenseDashboardDiscr" || alert.flagType === "expense") {
+            alert.flagType = classified.flagType;
+          }
+        } catch (e) {
+          expDirectCostsMode = expDirectCostsMode || "Contractors";
+          expCategoryType = expCategoryType || "contractor";
+        }
+      }
+      const resolvedExpAlertType = expCategoryType === "passthrough" ? "passThroughDashboardDiscr" : "contractorsDashboardDiscr";
+      const allowJobOptions = expDirectCostsMode === "Pass-through" ? (expCategoryType === "passthrough") : true;
+      const allowVendorOptions = expDirectCostsMode === "Pass-through" ? (expCategoryType !== "passthrough") : true;
+      console.log(`  📊 Expense mode: directCostsMode=${expDirectCostsMode}, categoryType=${expCategoryType}, allowJobOptions=${allowJobOptions}, allowVendorOptions=${allowVendorOptions}`);
+
+      console.log(`  📊 Fetching Outgoings tab for expense matching...`);
+
+      const outgoingsResponse = await sheets.spreadsheets.values.get({
+        spreadsheetId: alert.clientId,
+        range: "Outgoings!A1:F112",
+      });
+      const outgoingsRows = outgoingsResponse.data.values || [];
+      console.log(`  ✓ Loaded ${outgoingsRows.length} rows from Outgoings (rows 1-112)`);
+
+      // Build vendor list for Claude - rows 13-110 are the contractor section
+      // Each row: A=vendorName, B=chargesVAT, C-F=defaults
+      // Find the LAST blank row after all existing vendors (i.e. next available slot at the bottom)
+      const outgoingsVendorList = [];
+      let lastVendorRowIndex = -1; // 0-indexed
+      for (let i = 12; i <= Math.min(outgoingsRows.length - 1, 109); i++) { // 0-indexed rows 12-109 = sheet rows 13-110
+        const vendorName = String(outgoingsRows[i]?.[0] || '').trim();
+        const chargesVAT = String(outgoingsRows[i]?.[1] || '').trim();
+        if (vendorName) {
+          outgoingsVendorList.push(`Row ${i + 1}: ${vendorName} (VAT: ${chargesVAT || 'unknown'})`);
+          lastVendorRowIndex = i;
+        }
+      }
+      // First blank row after all existing vendors
+      const firstBlankOutgoingsRow = lastVendorRowIndex < 109 ? lastVendorRowIndex + 2 : null; // +2: +1 for 0→1 index, +1 for next row
+      console.log(`  ✓ Found ${outgoingsVendorList.length} existing vendors, next blank row: ${firstBlankOutgoingsRow}`);
+
+      // ALSO fetch Confirmed tab for job-based expense matching
+      console.log(`  📊 Fetching Confirmed tab for job-based expense matching...`);
+      let confirmedData = [];
+      if (sharedData && sharedData.confirmedDataWide) {
+        confirmedData = sharedData.confirmedDataWide;
+        console.log(`  ✓ Used cached Confirmed data (${confirmedData.length} rows)`);
+      } else {
+        const confirmedResponse = await withRetry(() => sheets.spreadsheets.values.get({
+          spreadsheetId: alert.clientId,
+          range: "Confirmed!A1:CR5000",
+        }));
+        confirmedData = confirmedResponse.data.values || [];
+      }
+
+      console.log(`  ✓ Loaded ${confirmedData.length} rows from Confirmed`);
+
+      // Find last non-blank row (checking all relevant columns)
+      let lastDataRow = 1;
+      for (let row = confirmedData.length - 1; row > 0; row--) {
+        const rowData = confirmedData[row] || [];
+        // A:G (0-6), AG:AM (32-38), AP:BH (41-59), BX:CR (75-94)
+        const colsToCheck = [
+          0, 1, 2, 3, 4, 5, 6,
+          32, 33, 34, 35, 36, 37, 38,
+          41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59,
+          75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94
+        ];
+        const hasData = colsToCheck.some(col => rowData[col]);
+
+        if (hasData) {
+          lastDataRow = row;
+          break;
+        }
+      }
+
+      const activeConfirmedData = confirmedData.slice(0, lastDataRow + 1);
+      console.log(`  ✓ Found ${activeConfirmedData.length} non-blank rows in Confirmed`);
+
+      // Read tolerance values for expenses
+      const tolerances = await getToleranceValues(sheets, alert.masterSheetId || alert.clientId);
+
+      // Extract expense details
+      const expenseAmount = parseFloat(alert.summary?.amount) || 0;
+      const expenseRef = alert.summary?.reference || "(unknown)";
+      const expenseDescription = alert.summary?.description || "";
+      const expenseDate = alert.summary?.date || "";
+      const expenseAccountName = alert.summary?.accountName || "";
+
+      // Compute VAT flag from actual data - don't let Claude guess
+      const vatAmountRaw = parseFloat(String(alert.summary?.vatAmount || '0').replace(/[£$€,]/g, '')) || 0;
+      const vatYesNo = vatAmountRaw > 0 ? 'Yes' : 'No';
+      console.log(`  VAT amount: ${vatAmountRaw}, vatYesNo: ${vatYesNo}`);
+
+      // Backend pre-analysis: identify candidate jobs with DirectCostBudget > £0.
+      // Claude cannot reliably scan 250 rows - we compute candidates in code
+      // and pass only those to Claude for qualitative ranking.
+
+      const slotColDefs = [
+        { d: 75, a: 76, dt: 78, s: 80, id: 81 },
+        { d: 82, a: 83, dt: 85, s: 87, id: 88 },
+        { d: 89, a: 90, dt: 92, s: 94, id: 95 },
+      ];
+
+      const candidateJobs = [];
+      let ci = 1;
+      while (ci < activeConfirmedData.length) {
+        const row = activeConfirmedData[ci] || [];
+        const budgetRaw = String(row[33] || '').replace(/[£$€,\s]/g, '');
+        const budget = parseFloat(budgetRaw) || 0;
+
+        if (budget > 0) {
+          const parentIdx = ci;
+          const parentClient = String(row[0] || '').trim();
+          const parentJob = String(row[1] || '').trim();
+          const projType = String(row[35] || '').trim();
+          const isRetainer = isFixedScheduleRetainer(row);
+
+          // Collect parent + child rows for this job
+          const jobRows = [{ row, sheetRow: ci + 1, isParent: true }];
+          let cj = ci + 1;
+          while (cj < activeConfirmedData.length) {
+            const next = activeConfirmedData[cj] || [];
+            const nc = String(next[0] || '').trim();
+            const nj = String(next[1] || '').trim();
+            const nb = String(next[33] || '').replace(/[£$€,\s]/g, '');
+            if (nc === parentClient && nj === parentJob && !next[32] && !String(next[17] || '').trim() && !parseFloat(nb) && !next[37]) {
+              jobRows.push({ row: next, sheetRow: cj + 1, isParent: false });
+              cj++;
+            } else { break; }
+          }
+          ci = cj;
+
+          if (isRetainer) {
+            // For retainers: each child row is an independent budget unit.
+            // The period covered by each child row is determined by comparing
+            // the child row's invoice amount (excluding recharged expenses) to the parent's monthly revenue.
+            // e.g. if monthly revenue = £3,456 and child invoice = £10,368 → quarterly (×3)
+            const parentMonthlyRevenue = parseFloat(String(row[32] || '0').replace(/[£$€,\s]/g, '')) || 0;
+            const parentMonthlyBudget = budget; // budget on parent row = per-month direct cost
+
+            for (const { row: cr, sheetRow: childSheetRow } of jobRows.filter(r => !r.isParent)) {
+              // Child invoice fee amount is slot 1 amount (index 41 = AP) minus of which rechgd (index 46 = AU)
+              const childGrossAmt = parseFloat(String(cr[41] || '0').replace(/[£$€,\s]/g, '')) || 0;
+              const childRechAmt = parseFloat(String(cr[46] || '0').replace(/[£$€,\s]/g, '')) || 0;
+              const childInvoiceAmt = Math.max(0, childGrossAmt - childRechAmt);
+              // Determine period multiplier: how many months does this child row cover?
+              let periodMultiplier = 1;
+              if (parentMonthlyRevenue > 0 && childInvoiceAmt > 0) {
+                const ratio = childInvoiceAmt / parentMonthlyRevenue;
+                // Round to nearest integer - handles minor rounding differences
+                periodMultiplier = Math.max(1, Math.round(ratio));
+              }
+              const childBudget = parentMonthlyBudget * periodMultiplier;
+              const periodLabel = periodMultiplier === 1 ? 'monthly' :
+                periodMultiplier === 3 ? 'quarterly' :
+                  periodMultiplier === 6 ? 'bi-annual' :
+                    periodMultiplier === 12 ? 'annual' :
+                      `${periodMultiplier}-month`;
+
+              let childAllocated = 0;
+              const childSlots = [];
+              for (let s = 0; s < slotColDefs.length; s++) {
+                const { d, a, dt, id } = slotColDefs[s];
+                const descr = String(cr[d] || '').trim();
+                const amt = cr[a] !== undefined ? cr[a] : '';
+                const date = cr[dt] || '';
+                const appId = String(cr[id] || '').trim();
+                if (!descr && !appId && !amt) {
+                  childSlots.push({ label: `Row ${childSheetRow} ExpSlot${s + 1}`, empty: true, isAutoPlaceholder: false, isManualPlaceholder: false, date, sheetRow: childSheetRow, slotNum: s + 1 });
+                  continue;
+                }
+                const amtNum = parseFloat(String(amt).replace(/[£$€,]/g, '')) || 0;
+                const isAutoPlaceholder = isAutoExpensePlaceholderId_(appId) || (!appId && /^placeholder/i.test(descr));
+                const isManualPlaceholder = !appId && !isAutoPlaceholder && amtNum > 0;
+                const isAllocated = !!(appId && !isAutoPlaceholder && !isPlaceholderExpense(appId));
+                if (isAllocated) childAllocated += amtNum;
+                childSlots.push({ label: `Row ${childSheetRow} ExpSlot${s + 1}`, descr, amt, amtNum, date, appId, isAllocated, isAutoPlaceholder, isManualPlaceholder, empty: false, sheetRow: childSheetRow, slotNum: s + 1 });
+              }
+              const remainingBudget = childBudget - childAllocated;
+              // Universal gate: exclude jobs whose direct costs are already fully received
+              if (remainingBudget <= 0.01) continue;
+
+              candidateJobs.push({
+                parentRow: parentIdx + 1, parentClient, parentJob,
+                projectCode: row[2] || '',
+                revenue: row[32] !== undefined ? row[32] : '',
+                projType, isRetainer: true,
+                startDate: row[37] || '', endDate: row[38] || '',
+                budget: childBudget, totalBudget: childBudget,
+                periodMultiplier, periodLabel,
+                totalAllocated: childAllocated,
+                remaining: remainingBudget,
+                childSheetRow, slots: childSlots,
+              });
+            }
+          } else {
+            // Project jobs: pool all slots across parent + child rows
+            let totalAllocated = 0;
+            const slots = [];
+            for (const { row: r, sheetRow } of jobRows) {
+              for (let s = 0; s < slotColDefs.length; s++) {
+                const { d, a, dt, id } = slotColDefs[s];
+                const descr = String(r[d] || '').trim();
+                const amt = r[a] !== undefined ? r[a] : '';
+                const date = r[dt] || '';
+                const appId = String(r[id] || '').trim();
+                if (!descr && !appId && !amt) {
+                  slots.push({ label: `Row ${sheetRow} ExpSlot${s + 1}`, empty: true, isAutoPlaceholder: false, isManualPlaceholder: false, date, sheetRow, slotNum: s + 1 });
+                  continue;
+                }
+                const amtNum = parseFloat(String(amt).replace(/[£$€,]/g, '')) || 0;
+                const isAutoPlaceholder = isAutoExpensePlaceholderId_(appId) || (!appId && /^placeholder/i.test(descr));
+                const isManualPlaceholder = !appId && !isAutoPlaceholder && amtNum > 0;
+                const isAllocated = !!(appId && !isAutoPlaceholder && !isPlaceholderExpense(appId));
+                if (isAllocated) totalAllocated += amtNum;
+                slots.push({ label: `Row ${sheetRow} ExpSlot${s + 1}`, descr, amt, amtNum, date, appId, isAllocated, isAutoPlaceholder, isManualPlaceholder, empty: false, sheetRow, slotNum: s + 1 });
+              }
+            }
+            const remainingBudget = budget - totalAllocated;
+            // Universal gate: exclude jobs whose direct costs are already fully received
+            if (remainingBudget > 0.01) {
+              candidateJobs.push({
+                parentRow: parentIdx + 1, parentClient, parentJob,
+                projectCode: row[2] || '',
+                revenue: row[32] !== undefined ? row[32] : '',
+                projType, isRetainer: false,
+                startDate: row[37] || '', endDate: row[38] || '',
+                budget, totalBudget: budget,
+                totalAllocated, remaining: remainingBudget,
+                slots,
+              });
+            }
+          }
+        } else { ci++; }
+      }
+
+      console.log(`  ✓ Found ${candidateJobs.length} jobs with unreceived DirectCostBudget > £0`);
+
+      // ── TIER 1: Single job with £5 tolerance manual placeholder match - skip Claude ──
+      // If exactly one candidate job has a manual placeholder slot whose amount matches
+      // within £5 (and supplier description overlaps), generate the option directly.
+      const expAmtTolFn = (slotAmt) => Math.abs(Math.round((slotAmt || 0) * 100) - Math.round(expenseAmount * 100)) <= 500;
+      const exactMatches = allowJobOptions
+        ? candidateJobs.flatMap(job =>
+          job.slots.filter(s => {
+            if (s.empty || s.isAllocated || !expAmtTolFn(s.amtNum)) return false;
+            if (s.isManualPlaceholder && s.descr && !/^placeholder/i.test(s.descr)) {
+              const d1 = String(expenseDescription || "").toLowerCase();
+              const d2 = String(s.descr || "").toLowerCase();
+              return d1.includes(d2) || d2.includes(d1);
+            }
+            return false;
+          }).map(s => ({ job, slot: s }))
+        )
+        : [];
+      if (exactMatches.length === 1) {
+        const { job: emJob, slot: emSlot } = exactMatches[0];
+        const slotColMap = {
+          1: { d: "BX", a: "BY", v: "BZ", dt: "CA", dp: "CB", st: "CC", id: "CD" },
+          2: { d: "CE", a: "CF", v: "CG", dt: "CH", dp: "CI", st: "CJ", id: "CK" },
+          3: { d: "CL", a: "CM", v: "CN", dt: "CO", dp: "CP", st: "CQ", id: "CR" },
+        };
+        const row = emSlot.sheetRow;
+        const cols = slotColMap[emSlot.slotNum];
+        const parentRow = emJob.parentRow || row;
+        const expTxnId = alert.summary?.transactionId || alert.summary?.appId || "";
+        console.log(`  ✅ Expense Tier 1 - placeholder match (within £5): ${emJob.parentJob} Row ${row} ExpSlot${emSlot.slotNum}`);
+        const tier1ExpOption = {
+          optionId: 1,
+          title: `Allocate to ${emJob.parentJob} (Row ${row}, ExpSlot${emSlot.slotNum}) - placeholder match`,
+          matchType: "job",
+          jobRow: parentRow,
+          targetRowNum: row,
+          targetSlotType: "expense",
+          targetSlotNum: emSlot.slotNum,
+          jobName: emJob.parentJob,
+          jobRevenue: emJob.revenue,
+          jobDetails: {
+            clientName: emJob.parentClient,
+            jobName: emJob.parentJob,
+            projectCode: emJob.projectCode,
+            revenue: emJob.revenue,
+            directCosts: emJob.budget || emJob.totalBudget || "£0",
+            projectRetainer: emJob.projType,
+            startDate: emJob.startDate,
+            endDate: emJob.endDate,
+            rowNum: parentRow,
+          },
+          matchAnalysis: {
+            matchConfidence: "High",
+            placeholderMatch: `YES - Row ${row} ExpSlot${emSlot.slotNum} has placeholder (£${emSlot.amtNum}) matching amount £${expenseAmount}`,
+            budgetFit: "YES",
+            reasonForChoice: `Placeholder match (£${emSlot.amtNum} vs £${expenseAmount}) with manual placeholder in ${emJob.parentJob}.`,
+            discrepancies: "None",
+          },
+          recommendedActions: [
+            `Allocate expense to ${emJob.parentJob} (Row ${row}), ExpSlot${emSlot.slotNum}`,
+            `write ${expenseDescription} to ${cols.d}${row}, write ${expenseAmount} to ${cols.a}${row}, write ${vatYesNo} to ${cols.v}${row}, write ${expenseDate} to ${cols.dt}${row}, write 30 to ${cols.dp}${row}, write ${alert.summary?.status || ""} to ${cols.st}${row}${expTxnId ? `, write ${expTxnId} to ${cols.id}${row}` : ""}`,
+          ],
+        };
+        tier1ExpOption.jobRowsData = await fetchJobRowsForDisplay(
+          sheets, alert.clientId, "Confirmed", parentRow,
+          { type: "expense", rowNum: row, slotNum: emSlot.slotNum },
+          sharedData
+        );
+        const expSummary1 = `Expense ${expenseDescription} £${expenseAmount} - ${alert.clientName}`;
+        await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
+        const expMemRows1 = await readAlertMemory(sheets, automationCommanderSheetId);
+        const expMemRow1 = findMemoryRow(expMemRows1, fingerprintHash);
+        if (expMemRow1) {
+          await updateAlertMemoryRow(sheets, automationCommanderSheetId, expMemRow1.rowIndex, { ...expMemRow1, alertType: resolvedExpAlertType, cachedOptionsJSON: JSON.stringify([tier1ExpOption]) });
+        } else {
+          await appendAlertMemoryRow(sheets, automationCommanderSheetId, { fingerprintHash, alertType: resolvedExpAlertType, clientName: alert.clientName || "", alertSummary: expSummary1, cachedOptionsJSON: JSON.stringify([tier1ExpOption]), status: "cached" });
+        }
+        await syncRefreshedAlertOptionsToRedis_(alert, fingerprintHash, [tier1ExpOption]);
+        return res.status(200).json({ success: true, options: [tier1ExpOption], alertId: alert.rowNumber, previousIgnoreReason });
+      }
+
+      // ── TIER 2: System-generated options (ambiguous or no exact match) ──────
+      // If forceAI flag is set, skip system options and use Claude directly.
+      const forceAI = req.body.forceAI === true;
+      if (forceAI) {
+        console.log("  🤖 forceAI=true - using Claude for expense options");
+        // Rebuild expense Claude prompt and call Claude
+        const vatAmountRaw2 = parseFloat(String(alert.summary?.vatAmount || "0").replace(/[£$€,]/g, "")) || 0;
+        const vatYesNo2 = vatAmountRaw2 > 0 ? "Yes" : "No";
+        const expAmount2 = parseFloat(alert.summary?.amount) || 0;
+        const expRef2 = alert.summary?.reference || "(unknown)";
+        const expDesc2 = alert.summary?.description || "";
+        const expDate2 = alert.summary?.date || "";
+        const expAcctName2 = alert.summary?.accountName || "";
+        const aiExpPrompt = `You are a financial reconciliation assistant. Match this expense to an Outgoings vendor or Confirmed job slot.
+Expense: £${expAmount2} | Ref: ${expRef2} | Description: ${expDesc2} | Date: ${expDate2} | Account: ${expAcctName2} | VAT: ${vatYesNo2}
+Client: ${alert.clientName}
+Return a JSON array of options with fields: optionId, title, matchType (job|category|info), jobRow, jobName, matchAnalysis, outgoingsData (for category matches), recommendedActions.`;
+        const aiMsg2 = await anthropic.messages.create({ model: "claude-sonnet-4-6", max_tokens: 3000, messages: [{ role: "user", content: aiExpPrompt }] });
+        await logClaudeUsage_(sheets, automationCommanderSheetId, alert.clientName || "", "expense", aiMsg2.usage?.input_tokens || 0, aiMsg2.usage?.output_tokens || 0).catch(() => { });
+        let aiExpOptions = [];
+        try {
+          const raw2 = aiMsg2.content[0].type === "text" ? aiMsg2.content[0].text : "";
+          const clean2 = raw2.replace(/```json/g, "").replace(/```/g, "").trim();
+          const arr2 = clean2.slice(clean2.indexOf("["), clean2.lastIndexOf("]") + 1);
+          aiExpOptions = JSON.parse(arr2);
+          if (!Array.isArray(aiExpOptions)) aiExpOptions = [aiExpOptions];
+        } catch (e) { aiExpOptions = [{ optionId: 1, title: "AI response could not be parsed", matchType: "info", recommendedActions: [] }]; }
+        const aiExpSummary = alert.summary?.summary || `Expense ${expRef2} £${expAmount2}`;
+        if (memoryRow) { await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, { ...memoryRow, cachedOptionsJSON: JSON.stringify(aiExpOptions) }); }
+        else { await appendAlertMemoryRow(sheets, automationCommanderSheetId, { fingerprintHash, alertType: "expense", clientName: alert.clientName || "", alertSummary: aiExpSummary, cachedOptionsJSON: JSON.stringify(aiExpOptions), status: "cached" }); }
+        return res.status(200).json({ success: true, options: aiExpOptions, alertId: alert.rowNumber, previousIgnoreReason });
+      }
+      // Noise-word stripping for fuzzy matching
+      const EXP_NOISE = new Set(["ltd", "limited", "plc", "inc", "llc", "llp", "the", "and", "&",
+        "group", "co", "corp", "corporation", "holdings", "international", "uk", "us",
+        "solutions", "services", "consulting", "consultancy"]);
+      const normExpWords = s => String(s || "").toLowerCase()
+        .replace(/['"\-.,()]/g, " ").replace(/\s+/g, " ").trim()
+        .split(" ").filter(w => w.length > 1 && !EXP_NOISE.has(w));
+
+      const expDescWords = normExpWords(expenseDescription || expenseRef);
+
+      // Build job matches first (prioritised), then vendor matches, new vendor, fallback
+      const jobSysOptions = [];
+      const vendorSysOptions = [];
+
+      // ── Option type A: Match to existing Outgoings vendor ────────────────
+      // Fuzzy word overlap between expense description and vendor name
+      const slotColMapExp = {
+        1: { d: "BX", a: "BY", v: "BZ", dt: "CA", dp: "CB", st: "CC", id: "CD" },
+        2: { d: "CE", a: "CF", v: "CG", dt: "CH", dp: "CI", st: "CJ", id: "CK" },
+        3: { d: "CL", a: "CM", v: "CN", dt: "CO", dp: "CP", st: "CQ", id: "CR" },
+      };
+      const outgoingsResp2 = await sheets.spreadsheets.values.get({
+        spreadsheetId: alert.clientId,
+        range: "Outgoings!A1:F112",
+      });
+      const ogRows2 = outgoingsResp2.data.values || [];
+      const vendorMatches = [];
+      let lastVendorRow2 = 12;
+      for (let i = 12; i <= Math.min(ogRows2.length - 1, 109); i++) {
+        const vName = String(ogRows2[i]?.[0] || "").trim();
+        const vVAT = String(ogRows2[i]?.[1] || "").trim();
+        if (!vName) continue;
+        lastVendorRow2 = i;
+        const vWords = normExpWords(vName);
+        const overlap = expDescWords.some(w => vWords.includes(w)) || vWords.some(w => expDescWords.includes(w));
+        if (overlap) vendorMatches.push({ sheetRow: i + 1, vendorName: vName, chargesVAT: vVAT });
+      }
+      const nextBlankOGRow2 = lastVendorRow2 < 109 ? lastVendorRow2 + 2 : null;
+      console.log(`  Outgoings vendor matches: ${vendorMatches.length}`);
+
+      for (const vm of vendorMatches.slice(0, 2)) {
+        // Find the best available expense slot for this vendor across candidateJobs
+        // For outgoings match, we use outgoingsData block - no slot write needed
+        vendorSysOptions.push({
+          optionId: vendorSysOptions.length + 1,
+          title: `Assign to Outgoings vendor "${vm.vendorName}" (Row ${vm.sheetRow})`,
+          matchType: "category",
+          jobRow: vm.sheetRow,
+          jobName: vm.vendorName,
+          matchingDetails: {
+            unmatchedJobSummary: {
+              clientName: alert.clientName,
+              jobName: expenseDescription || expenseRef,
+              revenue: String(expenseAmount),
+              startDate: expenseDate,
+            },
+          },
+          matchAnalysis: {
+            matchConfidence: "Medium",
+            placeholderMatch: "N/A - Outgoings vendor assignment",
+            budgetFit: "YES",
+            reasonForChoice: `Vendor name "${vm.vendorName}" matches expense description word(s). VAT: ${vm.chargesVAT}.`,
+            discrepancies: "None",
+          },
+          outgoingsData: {
+            categoryName: vm.vendorName,
+            expenseMonth: (() => {
+              const ym = parseYearMonth(expenseDate);
+              return ym ? `${ym.year}-${String(ym.month).padStart(2, "0")}` : (expenseDate ? expenseDate.slice(3) : "");
+            })(),
+            transactionId: alert.summary?.transactionId || "",
+            amount: expenseAmount,
+            description: expenseDescription || expenseRef,
+            status: alert.summary?.status || "",
+            recDate: expenseDate,
+            payDate: "",
+            vatCharged: vatYesNo,
+          },
+          recommendedActions: [`Assign expense to Outgoings vendor "${vm.vendorName}" (row ${vm.sheetRow})`],
+        });
+      }
+
+      // ── Option type B: Match to Confirmed job (by description word overlap) ─
+      const jobDescMatches = [];
+      // Format is typically "Vendor name (outline of expense, may include end client name)".
+      // Extract the bracketed portion to check for a client-name match - vendor name alone
+      // (before the bracket) is not a reliable client signal.
+      const expBracketMatch = (expenseDescription || "").match(/\(([^)]*)\)/);
+      const expBracketWords = expBracketMatch ? normExpWords(expBracketMatch[1]) : [];
+
+      // Date tolerance: ±expenseMonthsTolerance months from expense date -
+      // added 20 Aug 2026, prompted by Paul after the invoice-side date
+      // fix. expenseMonthsTolerance was already a configured tolerance
+      // value (default 1 month) but was never actually used in this
+      // matching logic at all - nothing here previously compared dates.
+      // Confirmed with Paul that empty expense placeholder slots DO
+      // carry a real expected date the same way invoice placeholders
+      // do, which is what makes this comparison meaningful (the empty-
+      // slot date was also being silently dropped before this same
+      // change - see candidateJobs construction above). Reuses the
+      // same parseSheetOrJsDate_/monthsWithinTolerance_ helpers as the
+      // invoice side, not a second, separate definition.
+      const expMonthsTol = Number(tolerances.expenseMonthsTolerance) || 1;
+      const expDateParsed = parseSheetOrJsDate_(expenseDate);
+      const dateWithinToleranceExp = (slotDateStr, jobStartStr, jobEndStr, isAutoBuffer = false) => {
+        if (!expDateParsed) return null;
+        if (slotDateStr) {
+          const slotDate = parseSheetOrJsDate_(slotDateStr);
+          if (slotDate && monthsWithinTolerance_(expDateParsed, slotDate, expMonthsTol)) return true;
+        }
+        if (isAutoBuffer && (jobStartStr || jobEndStr)) {
+          const sDate = parseSheetOrJsDate_(jobStartStr);
+          const eDate = parseSheetOrJsDate_(jobEndStr);
+          if (sDate || eDate) {
+            const targetM = expDateParsed.getFullYear() * 12 + expDateParsed.getMonth();
+            const startM = sDate ? (sDate.getFullYear() * 12 + sDate.getMonth() - expMonthsTol) : targetM;
+            const endM = eDate ? (eDate.getFullYear() * 12 + eDate.getMonth() + expMonthsTol) : targetM;
+            if (targetM >= Math.min(startM, endM) && targetM <= Math.max(startM, endM)) return true;
+          }
+        }
+        if (!slotDateStr) return null;
+        return false;
+      };
+
+      for (const job of candidateJobs) {
+        const jobWords = normExpWords(job.parentJob);
+        const clientWords = normExpWords(job.parentClient);
+        const jobOverlap = expDescWords.some(w => jobWords.includes(w));
+        // Client match: bracketed text or description overlaps with the job's client name
+        const clientOverlap = (expBracketWords.length > 0 &&
+          (expBracketWords.some(w => clientWords.includes(w)) || clientWords.some(w => expBracketWords.includes(w)))) ||
+          (clientWords.length > 0 && expDescWords.some(w => clientWords.includes(w)));
+        // Also check if any manual placeholder on the job has a supplier description matching the expense
+        const manualSupplierSlot = job.slots.find(s =>
+          s.isManualPlaceholder && s.descr && normExpWords(s.descr).some(w => expDescWords.includes(w))
+        );
+        if (!jobOverlap && !clientOverlap && !manualSupplierSlot) continue;
+
+        // Select best available slot using strict priority order:
+        // 1. Manual placeholder matching within £5
+        // 2. Automatic placeholder (PLACE-EXP-...) buffer
+        // 3. Any remaining Manual placeholder outside £5
+        // 4. Completely Empty slot
+        const availSlot =
+          job.slots.find(s => s.isManualPlaceholder && expAmtTolFn(s.amtNum)) ||
+          job.slots.find(s => s.isAutoPlaceholder) ||
+          job.slots.find(s => s.isManualPlaceholder) ||
+          job.slots.find(s => s.empty) ||
+          job.slots.find(s => !s.isAllocated);
+        if (!availSlot) continue;
+        const cols = slotColMapExp[availSlot.slotNum];
+        const row = availSlot.sheetRow;
+        // Total allocated (real only) + this expense
+        const realAllocated = job.slots.filter(s => !s.empty && s.isAllocated).reduce((sum, s) => sum + s.amtNum, 0);
+        const newTotal = realAllocated + expenseAmount;
+        const budgetNum = parseFloat(String(job.totalBudget || "0").replace(/[£$€,]/g, "")) || 0;
+        const budgetFit = budgetNum > 0 ? (newTotal <= budgetNum ? "YES" : `OVER by £${(newTotal - budgetNum).toFixed(2)}`) : "UNKNOWN";
+        const budgetFits = budgetNum === 0 || newTotal <= budgetNum; // no known budget = don't penalise
+        // Exact client match: bracketed text exactly equals the job's client name
+        const bracketText = expBracketMatch ? expBracketMatch[1].trim().toLowerCase() : "";
+        const isExactClient = !!bracketText && bracketText === String(job.parentClient || "").trim().toLowerCase();
+        const dateMatch = dateWithinToleranceExp(availSlot.date, job.startDate, job.endDate, availSlot.isAutoPlaceholder);
+        const isAmtMatch = !availSlot.empty && expAmtTolFn(availSlot.amtNum);
+        jobDescMatches.push({ job, availSlot, cols, row, realAllocated, newTotal, budgetFit, budgetFits, isExactClient, clientOverlap, dateMatch, isAmtMatch });
+      }
+      console.log(`  Confirmed job description matches: ${jobDescMatches.length}`);
+
+      // Rank: budget fit → exact client match → partial client overlap → most recent job first
+      const parseRankDateExp = (d) => {
+        if (!d) return null;
+        const MONTHS_MAP = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+        const m = String(d).match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})$/);
+        if (!m) return null;
+        const mIdx = MONTHS_MAP[m[2].toLowerCase()];
+        if (mIdx === undefined) return null;
+        const yr = m[3].length === 2 ? 2000 + parseInt(m[3]) : parseInt(m[3]);
+        return new Date(yr, mIdx, parseInt(m[1])).getTime();
+      };
+      jobDescMatches.sort((a, b) => {
+        if (a.budgetFits !== b.budgetFits) return a.budgetFits ? -1 : 1;
+        if (a.isExactClient !== b.isExactClient) return a.isExactClient ? -1 : 1;
+        // clientOverlap (bracketed end-client text overlapping the job's
+        // client name) was already computed per candidate above but
+        // never actually used here - added 20 Aug 2026, prompted by
+        // Paul asking whether partial client matches are considered on
+        // the invoice side. This was sitting right there, unused.
+        if (a.clientOverlap !== b.clientOverlap) return a.clientOverlap ? -1 : 1;
+        // Expense date within tolerance of the slot's expected date -
+        // added 20 Aug 2026, mirroring the same fix and priority
+        // position on the invoice side (a direct match signal, ranked
+        // above the much weaker/indirect job-recency tie-breaker below).
+        const aDateMatch = a.dateMatch === true;
+        const bDateMatch = b.dateMatch === true;
+        if (aDateMatch !== bDateMatch) return aDateMatch ? -1 : 1;
+        const da = parseRankDateExp(a.job.startDate);
+        const db = parseRankDateExp(b.job.startDate);
+        if (da === null && db === null) return 0;
+        if (da === null) return 1;
+        if (db === null) return -1;
+        return db - da;
+      });
+
+      for (const jm of jobDescMatches.slice(0, 2)) {
+        const { job, availSlot, cols, row, realAllocated, newTotal, budgetFit, dateMatch } = jm;
+        const jobClientLabel = job.parentClient ? `${job.parentClient} - ${job.parentJob}` : job.parentJob;
+        const parentRow = job.parentRow || row;
+        jobSysOptions.push({
+          optionId: jobSysOptions.length + 1,
+          title: `Allocate to ${jobClientLabel} - job name match`,
+          matchType: "job",
+          jobRow: parentRow,
+          jobName: job.parentJob,
+          jobRevenue: job.revenue,
+          targetRowNum: row,
+          targetSlotType: "expense",
+          targetSlotNum: availSlot.slotNum,
+          jobDetails: {
+            clientName: job.parentClient,
+            jobName: job.parentJob,
+            projectCode: job.projectCode,
+            revenue: String(job.revenue || ""),
+            directCosts: job.budget || job.totalBudget || "£0",
+            projectRetainer: job.projType,
+            startDate: job.startDate,
+            endDate: job.endDate,
+            rowNum: parentRow,
+          },
+          matchingDetails: {
+            // Same bug as the invoice side (fixed 20 Aug 2026, confirmed
+            // during Paul's review of expense-matching for parity) -
+            // unmatchedJobSummary must hold the JOB's own true
+            // revenue/start date for row-verification to work (it
+            // compares this against what's actually in the sheet
+            // before writing), not the expense's own amount/date. This
+            // previously used expenseAmount/expenseDate here, which
+            // structurally can never match the job row's actual
+            // revenue/start date, silently blocking every write through
+            // this path. job.revenue/job.startDate are the job's real
+            // values (already correctly used below in matchedJobDetails,
+            // which row-verification never reads).
+            unmatchedJobSummary: {
+              clientName: job.parentClient,
+              jobName: job.parentJob,
+              revenue: String(job.revenue || ""),
+              startDate: job.startDate || "",
+            },
+            matchedJobDetails: {
+              clientName: job.parentClient,
+              jobName: job.parentJob,
+              projectCode: job.projectCode,
+              revenue: String(job.revenue || ""),
+              startDate: job.startDate,
+              endDate: job.endDate,
+            },
+          },
+          matchAnalysis: {
+            // Upgraded to High when the expense date falls within
+            // tolerance of the slot's expected date - added 20 Aug
+            // 2026, mirroring the invoice side's confidence logic
+            // exactly (previously hardcoded "Medium" regardless of date
+            // proximity, since no date comparison existed at all).
+            matchConfidence: dateMatch ? "High" : "Medium",
+            placeholderMatch: availSlot.empty ? `YES - Row ${row} ExpSlot${availSlot.slotNum} is empty` : `PARTIAL - unallocated slot available`,
+            budgetFit,
+            dateRangeMatch: dateMatch === null ? "UNKNOWN" : (dateMatch ? "YES" : "PARTIAL - outside date tolerance"),
+            reasonForChoice: `Job name "${job.parentJob}" matches expense description word(s). Currently allocated: £${realAllocated.toFixed(2)}, this expense adds £${expenseAmount.toFixed(2)} → new total £${newTotal.toFixed(2)} vs budget £${job.totalBudget}.`,
+            discrepancies: budgetFit.startsWith("OVER") ? `Budget would be exceeded by £${(newTotal - (parseFloat(String(job.totalBudget || "0").replace(/[£$€,]/g, "")) || 0)).toFixed(2)}` : "None",
+          },
+          recommendedActions: [
+            `Allocate expense to "${job.parentJob}" (Row ${row}), ExpSlot${availSlot.slotNum}`,
+            `write ${expenseDescription || expenseRef} to ${cols.d}${row}, write ${expenseAmount} to ${cols.a}${row}, write ${vatYesNo} to ${cols.v}${row}, write ${expenseDate} to ${cols.dt}${row}, write 30 to ${cols.dp}${row}, write ${alert.summary?.status || ""} to ${cols.st}${row}${(alert.summary?.transactionId || alert.summary?.appId) ? `, write ${alert.summary?.transactionId || alert.summary?.appId} to ${cols.id}${row}` : ""}`,
+          ],
+        });
+      }
+
+      // ── Option type C: Create new Outgoings vendor ───────────────────────
+      // Parse actual vendor name from expenseDescription (strip parenthetical notes like "(Design work)")
+      // Falling back to expenseRef if description is absent. Never use expenseAccountName (GL category like "321 - Subcontractors").
+      let extractedVendor = "";
+      if (expenseDescription) {
+        const parenIdx = expenseDescription.search(/[\(\[]/);
+        if (parenIdx > 0) {
+          extractedVendor = expenseDescription.slice(0, parenIdx).trim();
+        } else {
+          extractedVendor = expenseDescription.trim();
+        }
+      }
+      if (!extractedVendor && expenseRef && expenseRef !== "(unknown)") {
+        const refParenIdx = expenseRef.search(/[\(\[]/);
+        if (refParenIdx > 0) {
+          extractedVendor = expenseRef.slice(0, refParenIdx).trim();
+        } else {
+          extractedVendor = expenseRef.trim();
+        }
+      }
+      const guessedVendorName = (extractedVendor || "Unknown vendor").trim();
+      if (nextBlankOGRow2) {
+        vendorSysOptions.push({
+          optionId: vendorSysOptions.length + 1,
+          title: `Create new Outgoings vendor "${guessedVendorName}" at row ${nextBlankOGRow2}`,
+          matchType: "category",
+          jobRow: nextBlankOGRow2,
+          jobName: guessedVendorName,
+          matchingDetails: {
+            unmatchedJobSummary: {
+              clientName: alert.clientName,
+              jobName: expenseDescription || expenseRef,
+              revenue: String(expenseAmount),
+              startDate: expenseDate,
+            },
+          },
+          matchAnalysis: {
+            matchConfidence: "Low",
+            placeholderMatch: "N/A - new vendor row",
+            budgetFit: "YES",
+            reasonForChoice: `No existing Outgoings vendor matched this expense. A new vendor row will be created at row ${nextBlankOGRow2} using the expense description as the vendor name. Review the vendor name before accepting.`,
+            discrepancies: "New vendor - confirm name and VAT setting are correct",
+          },
+          outgoingsData: {
+            categoryName: guessedVendorName,
+            expenseMonth: (() => {
+              const ym = parseYearMonth(expenseDate);
+              return ym ? `${ym.year}-${String(ym.month).padStart(2, "0")}` : (expenseDate ? expenseDate.slice(3) : "");
+            })(),
+            transactionId: alert.summary?.transactionId || "",
+            amount: expenseAmount,
+            description: expenseDescription || expenseRef,
+            status: alert.summary?.status || "",
+            recDate: expenseDate,
+            payDate: "",
+            vatCharged: vatYesNo,
+          },
+          recommendedActions: [
+            `Create new Outgoings vendor "${guessedVendorName}" at row ${nextBlankOGRow2} (cols A:D)`,
+            `Assign this expense to the new vendor row`,
+          ],
+          isNewVendor: true,
+          newVendorRow: nextBlankOGRow2,
+          newVendorName: guessedVendorName,
+        });
+      }
+
+      // ── Option type D: Manual investigation fallback removed: covered by Ignore button
+
+      // Assemble: job matches first (1-2), vendor matches (1-2), new vendor, capped at up to 4 options
+      const filteredJobSysOptions = allowJobOptions ? jobSysOptions : [];
+      const filteredVendorSysOptions = allowVendorOptions ? vendorSysOptions : [];
+      const sysOptions = [...filteredJobSysOptions, ...filteredVendorSysOptions].slice(0, 4);
+
+      // If no Confirmed job matches were found for this expense, scan Pipeline jobs for informational matches
+      let pipelineInfoExpOptions = [];
+      if (allowJobOptions && filteredJobSysOptions.length === 0) {
+        try {
+          let pipelineData = [];
+          if (sharedData && Array.isArray(sharedData.pipelineData)) {
+            pipelineData = sharedData.pipelineData;
+          } else if (alert.clientId) {
+            const pipeResp = await withRetry(() => sheets.spreadsheets.values.get({
+              spreadsheetId: alert.clientId,
+              range: "Pipeline!A1:DD5000",
+            }));
+            pipelineData = pipeResp.data.values || [];
+          }
+          if (pipelineData.length > 0) {
+            pipelineInfoExpOptions = findPipelineExpenseInfoMatches_({
+              pipelineData,
+              expenseDescription,
+              expenseRef,
+              expenseAmount,
+              expDateParsed,
+              expAmtTolFn,
+              dateWithinToleranceExp,
+              normExpWords,
+              expDescWords,
+              expBracketMatch,
+              expBracketWords,
+            });
+          }
+        } catch (pipeExpErr) {
+          console.log(`  ⚠️ Pipeline informational check (expense) failed (non-fatal): ${pipeExpErr.message}`);
+        }
+      }
+
+      // Renumber optionIds
+      const options = [...sysOptions, ...pipelineInfoExpOptions].map((o, i) => ({ ...o, optionId: i + 1 }));
+      console.log(`  ✅ System-generated ${options.length} expense options (${pipelineInfoExpOptions.length} pipeline info)`);
+
+      // Attach jobRowsData for spreadsheet-style display - for job matches and informational pipeline matches
+      // (Outgoings vendor/category matches don't have a Confirmed/Pipeline job row to show)
+      const expJobRowCache = new Map();
+      for (const opt of options) {
+        if ((opt.matchType !== "job" && opt.matchType !== "pipeline_info") || !opt.jobRow) continue;
+        const optTab = opt.tabName || opt.jobDetails?.tabName || (opt.matchType === "pipeline_info" ? "Pipeline" : "Confirmed");
+        const highlightSlot = (opt.targetSlotType && opt.targetSlotNum)
+          ? { type: opt.targetSlotType, rowNum: opt.targetRowNum || opt.jobRow, slotNum: opt.targetSlotNum }
+          : null;
+        const cacheKey = `${optTab}-${opt.jobRow}-${highlightSlot?.rowNum ?? "same"}-${highlightSlot?.slotNum ?? "none"}`;
+        if (!expJobRowCache.has(cacheKey)) {
+          expJobRowCache.set(cacheKey, await fetchJobRowsForDisplay(sheets, alert.clientId, optTab, opt.jobRow, highlightSlot, sharedData));
+        }
+        opt.jobRowsData = expJobRowCache.get(cacheKey);
+      }
+
+      // Cache in AlertMemory
+      const alertSummary = alert.summary?.summary || `Expense ${alert.summary?.reference || ""} £${alert.summary?.amount || ""}`;
+      const expPipelineChecked = Boolean(allowJobOptions);
+      if (memoryRow) {
+        const updatedExpSnapshot = expPipelineChecked ? withPipelineCheckedSnapshot_(memoryRow.dataSnapshot) : memoryRow.dataSnapshot;
+        await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, {
+          ...memoryRow,
+          alertType: resolvedExpAlertType,
+          cachedOptionsJSON: JSON.stringify(options),
+          dataSnapshot: updatedExpSnapshot,
+        });
+      } else {
+        await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
+          fingerprintHash,
+          alertType: resolvedExpAlertType,
+          clientName: alert.clientName || "",
+          alertSummary,
+          cachedOptionsJSON: JSON.stringify(options),
+          dataSnapshot: expPipelineChecked ? withPipelineCheckedSnapshot_(JSON.stringify(alert)) : JSON.stringify(alert),
+          status: "cached",
+        });
+      }
+      await syncRefreshedAlertOptionsToRedis_(alert, fingerprintHash, options, expPipelineChecked);
+      console.log(`  💾 Options cached in AlertMemory`);
+
+      return res.status(200).json({
+        success: true,
+        options,
+        alertId: alert.rowNumber,
+        pipelineChecked: expPipelineChecked,
+        previousIgnoreReason
+      });
+    }
+
+    // Handle CRM alerts        // Handle CRM alerts
+    if (alert.type === "crm" || alert.sheetName === "CRMComp") {
+      console.log(`  📊 Analyzing CRM alert...`);
+
+      const alertType = alert.alertType || alert.flagType || "";
+
+      // App discrepancy: job exists in sheet (Confirmed/Pipeline) but not in CRM.
+      // The only valid actions are: ignore the discrepancy, or delete the job from the sheet.
+      // We never suggest creating a job - Claude is not needed here.
+      if (alertType === "crmConfAppDiscr" || alertType === "crmPipeAppDiscr") {
+        const tabName = alertType === "crmPipeAppDiscr" ? "Pipeline" : "Confirmed";
+        const src = alert.data?.sheetData || [];
+        // sheetData: EF=client[0], EG=job[1], EH=code[2], EI=revenue[3], EJ=dirCosts[4], EK=start[5], EL=end[6], EM=likelihood[7]
+        let client = String(src[0] || "").trim();
+        const jobName = src[1] || "";
+        const projectCode = src[2] || "";
+        const revenue = src[3] || "";
+        const dirCosts = src[4] || "";
+        const startDate = src[5] || "";
+        const endDate = src[6] || "";
+        const likelihood = src[7] || "";
+        let jobDesc = [client, jobName, projectCode].filter(Boolean).join(" - ");
+
+        let options = [];
+        let jobRow = null;      // declared here so both branches can set it and the DD read below can use it
+        let copiedToConf = "";
+
+        if (alert.subType === "field_mismatch") {
+          // Job exists in both sheet and CRM but fields differ
+          // crmData: EU=code[0], EV=client[1], EW=job[2], EX=revenue[3], EY=dirCosts[4], EZ=start[5], FA=end[6], FB=likelihood[7]
+          const crmSrc = alert.data?.crmData || [];
+          const crmCode = crmSrc[0] || "";
+          const crmClient = crmSrc[1] || "";
+          const crmJob = crmSrc[2] || "";
+          const crmRevenue = crmSrc[3] || "";
+          const crmDirCosts = crmSrc[4] || "";
+          const crmStart = crmSrc[5] || "";
+          const crmEnd = crmSrc[6] || "";
+          const crmLikely = crmSrc[7] || "";
+
+          // Look up job row in tab for precise cell writes
+          let tabRows = [];
+          if (sharedData && tabName === "Confirmed" && sharedData.confirmedDataWide) {
+            tabRows = sharedData.confirmedDataWide;
+          } else if (sharedData && tabName === "Pipeline" && sharedData.pipelineData) {
+            tabRows = sharedData.pipelineData;
+          } else {
+            const tabResp = await sheets.spreadsheets.values.get({
+              spreadsheetId: alert.clientId,
+              range: `${tabName}!A1:AM5000`,
+            });
+            tabRows = tabResp.data.values || [];
+          }
+          const codeToFindRaw = (projectCode || crmCode).trim().toLowerCase();
+          const codeToFind = ["-", "n/a", "none"].includes(codeToFindRaw) ? "" : codeToFindRaw;
+          const clientToFind = (client || crmClient).trim().toLowerCase();
+          const jobToFind = (jobName || crmJob).trim().toLowerCase();
+          if (codeToFind) {
+            for (let tr = 1; tr < tabRows.length; tr++) {
+              const rCode = String(tabRows[tr]?.[2] || "").trim().toLowerCase();
+              if (rCode === codeToFind) { jobRow = tr + 1; break; }
+            }
+          }
+          if (!jobRow && (clientToFind || jobToFind)) {
+            for (let tr = 1; tr < tabRows.length; tr++) {
+              const r = tabRows[tr] || [];
+              const rClient = String(r[0] || "").trim().toLowerCase();
+              const rJob = String(r[1] || "").trim().toLowerCase();
+              if (jobToFind && rJob === jobToFind && (rClient === clientToFind || !rClient)) {
+                jobRow = tr + 1;
+                break;
+              }
+            }
+          }
+
+          const mismatchFields = alert.mismatchFields || [];
+          const isJobCostingTab = isJobCostingStyle({ headers: tabRows[0] || [] });
+          const APP_FIELD_CONFIG = isJobCostingTab
+            ? [
+              { name: "Client name", sheet: client, crm: crmClient, col: "A", writable: true },
+              { name: "Job name", sheet: jobName, crm: crmJob, col: "B", writable: true },
+              { name: "Revenue", sheet: revenue, crm: crmRevenue, col: "I", writable: true },
+              { name: "Direct costs", sheet: dirCosts, crm: crmDirCosts, col: "AH", writable: false },
+              { name: "Start date", sheet: startDate, crm: crmStart, col: "F", writable: true },
+              { name: "End date", sheet: endDate, crm: crmEnd, col: "G", writable: true },
+              { name: "% Likelihood", sheet: likelihood, crm: crmLikely, col: "AN", writable: tabName === "Pipeline" },
+            ]
+            : [
+              { name: "Client name", sheet: client, crm: crmClient, col: "A", writable: true },
+              { name: "Job name", sheet: jobName, crm: crmJob, col: "B", writable: true },
+              { name: "Revenue", sheet: revenue, crm: crmRevenue, col: "AG", writable: true },
+              { name: "Direct costs", sheet: dirCosts, crm: crmDirCosts, col: "AH", writable: true },
+              { name: "Start date", sheet: startDate, crm: crmStart, col: "AL", writable: true },
+              { name: "End date", sheet: endDate, crm: crmEnd, col: "AM", writable: true },
+              { name: "% Likelihood", sheet: likelihood, crm: crmLikely, col: "AN", writable: tabName === "Pipeline" },
+            ];
+
+          if (jobRow) {
+            // Collect child rows to safely batch structural updates (Client/Job names)
+            const jobRowsToUpdate = [jobRow];
+            for (let i = jobRow; i < tabRows.length; i++) {
+              const r = tabRows[i] || [];
+              const rClient = String(r[0] || "").trim().toLowerCase();
+              const rJob = String(r[1] || "").trim().toLowerCase();
+              if (rClient === clientToFind && rJob === jobToFind && !String(r[32] || "").trim() && !String(r[37] || "").trim()) {
+                jobRowsToUpdate.push(i + 1);
+              } else {
+                break;
+              }
+            }
+
+            const actions = [];
+            const explanations = [];
+
+            for (const fc of APP_FIELD_CONFIG) {
+              if (!mismatchFields.includes(fc.name)) continue;
+              if (fc.writable) {
+                explanations.push(`${fc.name} (${tabName}: "${fc.sheet}" → CRM: "${fc.crm}")`);
+                if (fc.name === "Client name" || fc.name === "Job name") {
+                  jobRowsToUpdate.forEach(r => actions.push(`Write "${fc.crm}" to ${fc.col}${r}`));
+                } else {
+                  actions.push(`Write "${fc.crm}" to ${fc.col}${jobRow}`);
+                }
+              }
+            }
+
+            if (actions.length > 0) {
+              let titleStr = "";
+              let btnText = "";
+              if (explanations.length === 1) {
+                const singleField = mismatchFields[0] || "field";
+                const fc = APP_FIELD_CONFIG.find(f => f.name === singleField);
+                titleStr = `Update ${singleField.toLowerCase()} in Pulse to "${fc?.crm || ''}"`;
+                btnText = `Update ${singleField.toLowerCase()} in Pulse`;
+              } else {
+                titleStr = `Update all ${explanations.length} mismatched fields in Pulse to match CRM`;
+                btnText = `Update fields in Pulse`;
+              }
+
+              const summaryClient = client || crmClient || String(tabRows[jobRow - 1]?.[0] || "").trim() || "(No client)";
+              options.push({
+                optionId: 1,
+                title: titleStr,
+                actionButtonText: btnText,
+                matchType: "existing_job",
+                jobRow,
+                jobName: jobName || crmJob,
+                explanation: `Update ${tabName} to match CRM data: ${explanations.join("; ")}`,
+                matchingDetails: {
+                  unmatchedJobSummary: { clientName: summaryClient, jobName: jobName || crmJob, projectCode: projectCode || crmCode },
+                },
+                matchAnalysis: {
+                  matchConfidence: "High",
+                  reasonForChoice: `Mismatched fields: ${explanations.join("; ")}. Updating ${tabName} to match CRM data.`,
+                  discrepancies: `Mismatch fields: ${mismatchFields.join(", ")}`,
+                },
+                recommendedActions: [
+                  `Update all writable mismatched fields in ${tabName} tab to match CRM values`,
+                  ...actions
+                ],
+              });
+            }
+          }
+
+          // Always add Option 2: Ignore discrepancy
+          const ignoreSummaryClient = client || crmClient || (jobRow ? String(tabRows[jobRow - 1]?.[0] || "").trim() : "") || "(No client)";
+          options.push({
+            optionId: options.length + 1,
+            title: `Ignore discrepancy (keep Pulse value)`,
+            actionButtonText: `Ignore discrepancy`,
+            matchType: "ignore",
+            jobRow: jobRow || null,
+            jobName: jobName || crmJob,
+            matchingDetails: {
+              unmatchedJobSummary: { clientName: ignoreSummaryClient, jobName: jobName || crmJob, projectCode: projectCode || crmCode },
+            },
+            explanation: `Mark this discrepancy as ignored. No changes will be made to either Pulse or CRM.`,
+            recommendedActions: [`Mark this field mismatch as ignored - no changes will be made`],
+          });
+
+        } else {
+          // not_found: job in sheet but not in CRM
+          // Search the tab to find the actual Pipeline/Confirmed row number
+          let resolvedNotFoundClient = client;
+          if (client || jobName || projectCode) {
+            try {
+              let tabSearchRows = [];
+              if (sharedData && tabName === "Confirmed" && sharedData.confirmedDataWide) {
+                tabSearchRows = sharedData.confirmedDataWide;
+              } else if (sharedData && tabName === "Pipeline" && sharedData.pipelineData) {
+                tabSearchRows = sharedData.pipelineData;
+              } else {
+                const tabSearchResp = await sheets.spreadsheets.values.get({
+                  spreadsheetId: alert.clientId,
+                  range: `${tabName}!A1:C5000`,
+                });
+                tabSearchRows = tabSearchResp.data.values || [];
+              }
+              const codeToFindRaw2 = (projectCode || "").trim().toLowerCase();
+              const codeToFind2 = ["-", "n/a", "none"].includes(codeToFindRaw2) ? "" : codeToFindRaw2;
+              const clientToFind2 = (src[0] || "").trim().toLowerCase();
+              const jobToFind2 = (jobName || "").trim().toLowerCase();
+              if (codeToFind2) {
+                for (let tr2 = 1; tr2 < tabSearchRows.length; tr2++) {
+                  const rCode2 = String(tabSearchRows[tr2]?.[2] || "").trim().toLowerCase();
+                  if (rCode2 === codeToFind2) { jobRow = tr2 + 1; break; }
+                }
+              }
+              if (!jobRow && (clientToFind2 || jobToFind2)) {
+                for (let tr2 = 1; tr2 < tabSearchRows.length; tr2++) {
+                  const r2 = tabSearchRows[tr2] || [];
+                  const rClient2 = String(r2[0] || "").trim().toLowerCase();
+                  const rJob2 = String(r2[1] || "").trim().toLowerCase();
+                  if (jobToFind2 && rJob2 === jobToFind2 && (rClient2 === clientToFind2 || (!clientToFind2 && !rClient2))) {
+                    jobRow = tr2 + 1;
+                    break;
+                  }
+                }
+              }
+              if (!resolvedNotFoundClient && jobRow) {
+                resolvedNotFoundClient = String(tabSearchRows[jobRow - 1]?.[0] || "").trim();
+              }
+            } catch (e) { console.log("  not_found tab search failed:", e.message); }
+          }
+
+          const displayClient = resolvedNotFoundClient || "(No client)";
+          jobDesc = [displayClient, jobName, projectCode].filter(Boolean).join(" - ");
+
+          options = [
+            {
+              optionId: 1,
+              title: `Ignore discrepancy — "${jobDesc}" is legitimate and intentional`,
+              actionButtonText: `Ignore discrepancy`,
+              matchType: "ignore",
+              jobRow: jobRow || null,
+              jobName,
+              explanation: `Mark this CRM discrepancy as ignored to prevent it recurring. "${jobDesc}" will remain in the ${tabName} tab with no changes made to CRM.`,
+              matchingDetails: { unmatchedJobSummary: { clientName: displayClient, jobName, projectCode, revenue, startDate, endDate, likelihood } },
+              recommendedActions: [
+                `Verify that "${jobDesc}" is intentionally absent from the CRM`,
+                `If confirmed, mark this alert as ignored to prevent it recurring`,
+              ],
+            },
+            {
+              optionId: 2,
+              title: `Delete "${jobDesc}" from ${tabName} tab`,
+              actionButtonText: `Delete job from ${tabName}`,
+              matchType: "delete",
+              jobRow: jobRow || null,
+              ...(alert.jobUuid || alert.meta?.jobUuid ? { jobUuid: alert.jobUuid || alert.meta?.jobUuid } : {}),
+              jobName,
+              explanation: `Remove "${jobDesc}" and all of its associated rows from the ${tabName} tab. Please verify that no real invoices or expenses are linked before accepting.`,
+              matchingDetails: { unmatchedJobSummary: { clientName: displayClient, jobName, projectCode, revenue, startDate, endDate, likelihood } },
+              recommendedActions: [
+                `Blank all cells for "${jobDesc}" and its child rows in the ${tabName} tab`,
+                `All columns ${tabName === "Confirmed" ? "A:G, R, AG:AM, AN, AP:BJ, BX:CR, DD" : "A:G, AG:AM, AN, AP:BH, BX:CR, DD"} will be cleared across the parent row and all child rows`,
+                `Verify no invoices or expenses are linked to this job before accepting`,
+              ],
+            },
+          ];
+        }
+
+        // For Pipeline tab: fetch Copied to Confirmed? (col DD, index 107) for matched row
+        if (tabName === "Pipeline" && jobRow) {
+          try {
+            const ddResp = await sheets.spreadsheets.values.get({
+              spreadsheetId: alert.clientId,
+              range: `Pipeline!DD${jobRow}`,
+            });
+            copiedToConf = String(ddResp.data.values?.[0]?.[0] || "").trim();
+          } catch (e) { console.log("  copiedToConf read failed:", e.message); }
+        }
+
+        console.log(`  ✅ App discr (${alert.subType || "not_found"}) - ${options.length} options for ${jobDesc}`);
+
+        // Inject Pipeline-specific fields onto options
+        if (tabName === "Pipeline" && copiedToConf !== undefined) {
+          options = options.map(o => ({ ...o, copiedToConf }));
+        }
+
+        // Attach jobRowsData for spreadsheet-style display
+        if (jobRow) {
+          const notFoundJobRows = await fetchJobRowsForDisplay(sheets, alert.clientId, tabName, jobRow, null, sharedData);
+          options = options.map(o => ({ ...o, jobRowsData: notFoundJobRows }));
+        }
+
+        // Cache these options
+        const crmSummary = `CRM ${alertType} ${jobDesc}`.trim();
+        if (memoryRow) {
+          await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, {
+            ...memoryRow,
+            cachedOptionsJSON: JSON.stringify(options),
+          });
+        } else {
+          await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
+            fingerprintHash,
+            alertType: "crm",
+            clientName: alert.clientName || "",
+            alertSummary: crmSummary,
+            cachedOptionsJSON: JSON.stringify(options),
+            status: "cached",
+          });
+        }
+
+        return res.status(200).json({ success: true, options, alertId: alert.rowNumber, previousIgnoreReason });
+      }
+
+      // ── Field mismatch handler (no Claude needed) ──────────────────────
+      // subType === "field_mismatch": job exists in both CRM and sheet,
+      // but one or more fields differ. Generate hardcoded options per field.
+      if (alert.subType === "field_mismatch") {
+        const tabName = alert.alertType === "crmPipeDashDiscr" ? "Pipeline" : "Confirmed";
+        const crmArr = alert.data?.crmData || [];
+        const shtArr = alert.data?.sheetData || [];
+
+        // CRM layout: [0]=client, [1]=job, [2]=code, [3]=revenue, [4]=dirCosts, [5]=start, [6]=end, [7]=likelihood
+        // Sheet layout: [0]=code, [1]=client, [2]=job, [3]=revenue, [4]=dirCosts, [5]=start, [6]=end, [7]=likelihood
+        const crmClient = crmArr[0] || "";
+        const crmJob = crmArr[1] || "";
+        const crmCode = crmArr[2] || "";
+        const crmRevenue = crmArr[3] || "";
+        const crmDirCosts = crmArr[4] || "";
+        const crmStart = crmArr[5] || "";
+        const crmEnd = crmArr[6] || "";
+        const crmLikely = crmArr[7] || "";
+
+        const shtCode = shtArr[0] || "";
+        const shtClient = shtArr[1] || "";
+        const shtJob = shtArr[2] || "";
+        const shtRevenue = shtArr[3] || "";
+        const shtDirCosts = shtArr[4] || "";
+        const shtStart = shtArr[5] || "";
+        const shtEnd = shtArr[6] || "";
+        const shtLikely = shtArr[7] || "";
+
+        // Find the job row in Pipeline/Confirmed by project code (or client+job fallback)
+        let tabRows = [];
+        if (sharedData && tabName === "Confirmed" && sharedData.confirmedDataWide) {
+          tabRows = sharedData.confirmedDataWide;
+        } else if (sharedData && tabName === "Pipeline" && sharedData.pipelineData) {
+          tabRows = sharedData.pipelineData;
+        } else {
+          const tabResp = await sheets.spreadsheets.values.get({
+            spreadsheetId: alert.clientId,
+            range: `${tabName}!A1:BJ5000`,
+          });
+          tabRows = tabResp.data.values || [];
+        }
+        let jobRow = null;
+        let copiedToConf = "";
+        const codeToFindRaw = (shtCode || crmCode).trim().toLowerCase();
+        const codeToFind = ["-", "n/a", "none"].includes(codeToFindRaw) ? "" : codeToFindRaw;
+        const clientToFind = (shtClient || crmClient).trim().toLowerCase();
+        const jobToFind = (shtJob || crmJob).trim().toLowerCase();
+
+        if (codeToFind) {
+          for (let tr = 1; tr < tabRows.length; tr++) {
+            const r = tabRows[tr] || [];
+            const rCode = String(r[2] || "").trim().toLowerCase();
+            if (rCode === codeToFind) { jobRow = tr + 1; copiedToConf = String(r[107] || "").trim(); break; }
+          }
+        }
+        if (!jobRow && (clientToFind || jobToFind)) {
+          for (let tr = 1; tr < tabRows.length; tr++) {
+            const r = tabRows[tr] || [];
+            const rClient = String(r[0] || "").trim().toLowerCase();
+            const rJob = String(r[1] || "").trim().toLowerCase();
+            if (jobToFind && rJob === jobToFind && (rClient === clientToFind || !rClient)) {
+              jobRow = tr + 1;
+              copiedToConf = String(r[107] || "").trim();
+              break;
+            }
+          }
+        }
+
+        const rowRef = jobRow ? ` (${tabName} row ${jobRow})` : "";
+        const jobLabel = `${shtClient || crmClient} - ${shtJob || crmJob}${crmCode ? ` (${crmCode})` : ""}`;
+
+        // Consolidated mismatch handler
+        const mismatchFields = alert.mismatchFields || [];
+        let options = [];
+
+        // Field config: [flagName, crmValue, sheetValue, tabCol, isWritable, note]
+        const isJobCostingTab = isJobCostingStyle({ headers: tabRows[0] || [] });
+        const FIELD_CONFIG = isJobCostingTab
+          ? [
+            { name: "Client name", crm: crmClient, sheet: shtClient, col: "A", writable: true },
+            { name: "Job name", crm: crmJob, sheet: shtJob, col: "B", writable: true },
+            { name: "Revenue", crm: crmRevenue, sheet: shtRevenue, col: "I", writable: true },
+            { name: "Direct costs", crm: crmDirCosts, sheet: shtDirCosts, col: "AH", writable: false },
+            { name: "Start date", crm: crmStart, sheet: shtStart, col: "F", writable: true },
+            { name: "End date", crm: crmEnd, sheet: shtEnd, col: "G", writable: true },
+            { name: "% Likelihood", crm: crmLikely, sheet: shtLikely, col: "AN", writable: tabName === "Pipeline" },
+          ]
+          : [
+            { name: "Client name", crm: crmClient, sheet: shtClient, col: "A", writable: true },
+            { name: "Job name", crm: crmJob, sheet: shtJob, col: "B", writable: true },
+            { name: "Revenue", crm: crmRevenue, sheet: shtRevenue, col: "AG", writable: true },
+            { name: "Direct costs", crm: crmDirCosts, sheet: shtDirCosts, col: "AH", writable: true },
+            { name: "Start date", crm: crmStart, sheet: shtStart, col: "AL", writable: true },
+            { name: "End date", crm: crmEnd, sheet: shtEnd, col: "AM", writable: true },
+            { name: "% Likelihood", crm: crmLikely, sheet: shtLikely, col: "AN", writable: tabName === "Pipeline" },
+          ];
+
+        if (jobRow) {
+          // Collect child rows to safely batch structural updates (Client/Job names)
+          const jobRowsToUpdate = [jobRow];
+          for (let i = jobRow; i < tabRows.length; i++) { // jobRow is 1-indexed, so tabRows[jobRow] targets the next row down
+            const r = tabRows[i] || [];
+            const rClient = String(r[0] || "").trim().toLowerCase();
+            const rJob = String(r[1] || "").trim().toLowerCase();
+            // If it shares the identity but has no revenue/dates/recharged expenses of its own, it's a child row
+            if (rClient === clientToFind && rJob === jobToFind && !String(r[32] || "").trim() && !(tabName === "Confirmed" && hasNonZeroMoney_(r[17])) && !String(r[37] || "").trim()) {
+              jobRowsToUpdate.push(i + 1);
+            } else {
+              break;
+            }
+          }
+
+          const actions = [];
+          const explanations = [];
+          const unWritable = [];
+
+          for (const fc of FIELD_CONFIG) {
+            if (!mismatchFields.includes(fc.name)) continue;
+            if (fc.writable) {
+              explanations.push(`${fc.name} (${tabName}: "${fc.sheet}" → CRM: "${fc.crm}")`);
+              // Structural fields map to every row in the block; scalar fields map only to the parent
+              if (fc.name === "Client name" || fc.name === "Job name") {
+                jobRowsToUpdate.forEach(r => actions.push(`Write "${fc.crm}" to ${fc.col}${r}`));
+              } else {
+                actions.push(`Write "${fc.crm}" to ${fc.col}${jobRow}`);
+              }
+            } else {
+              unWritable.push(fc.name);
+            }
+          }
+
+          if (actions.length > 0) {
+            const shtRechargedRaw = tabName === "Confirmed" ? String(tabRows[jobRow - 1]?.[17] || "").trim() : "";
+            const shtRechargedVal = parseFloat(shtRechargedRaw.replace(/[£$€,\s]/g, "")) || 0;
+            const rechMismatchNote = (tabName === "Confirmed" && shtRechargedVal > 0 && mismatchFields.includes("Revenue"))
+              ? ` Note: Confirmed stores pure fee revenue (Col AG) separately from recharged expenses (Col R: ${shtRechargedRaw}).`
+              : "";
+            let titleStr = "";
+            let btnText = "";
+            if (explanations.length === 1) {
+              const singleField = mismatchFields[0] || "field";
+              const fc = FIELD_CONFIG.find(f => f.name === singleField);
+              titleStr = `Update ${singleField.toLowerCase()} in Pulse to "${fc?.crm || ''}"`;
+              btnText = `Update ${singleField.toLowerCase()} in Pulse`;
+            } else {
+              titleStr = unWritable.length > 0
+                ? `Update writable fields (${explanations.length}) to match CRM`
+                : `Update all ${explanations.length} mismatched fields in Pulse to match CRM`;
+              btnText = `Update fields in Pulse`;
+            }
+
+            options.push({
+              optionId: options.length + 1,
+              title: titleStr,
+              actionButtonText: btnText,
+              matchType: "existing_job",
+              jobRow,
+              jobName: shtJob || crmJob,
+              explanation: `Update ${tabName} to match CRM data: ${explanations.join("; ")}.${rechMismatchNote}`,
+              matchingDetails: {
+                unmatchedJobSummary: { clientName: shtClient || crmClient, jobName: shtJob || crmJob, projectCode: shtCode || crmCode },
+              },
+              matchAnalysis: {
+                matchConfidence: "High",
+                reasonForChoice: `Mismatched fields: ${explanations.join("; ")}. Updating ${tabName} to match CRM data.${rechMismatchNote}`,
+                discrepancies: `Mismatch fields: ${mismatchFields.join(", ")}`,
+              },
+              recommendedActions: [
+                `Update all writable mismatched fields in ${tabName} tab to match CRM values`,
+                ...actions
+              ],
+            });
+          }
+
+          // Catch un-writable fields (e.g., Likelihood mismatch on the Confirmed tab)
+          if (unWritable.length > 0 && actions.length === 0) {
+            options.push({
+              optionId: options.length + 1,
+              title: `Update ${mismatchFields.join(", ")} in Pulse`,
+              actionButtonText: `Update Pulse`,
+              matchType: "existing_job",
+              jobName: shtJob || crmJob,
+              explanation: `${unWritable.join(", ")} cannot be updated automatically in ${tabName} tab. Review and update manually.`,
+              matchAnalysis: {
+                matchConfidence: "Medium",
+                reasonForChoice: `Mismatched fields (${unWritable.join(", ")}). Updating Pulse to match CRM data.`,
+                discrepancies: `Mismatched fields: ${unWritable.join(", ")}`,
+              },
+              recommendedActions: [
+                `Review and update ${unWritable.join(", ")} in ${tabName} tab manually to match CRM`,
+              ],
+            });
+          }
+        } else {
+          // Fallback if the job row cannot be found
+          options.push({
+            optionId: options.length + 1,
+            title: `Update ${mismatchFields.join(", ")} in Pulse (${shtJob || crmJob})`,
+            actionButtonText: `Update Pulse`,
+            matchType: "existing_job",
+            jobName: shtJob || crmJob,
+            explanation: `Job row could not be located automatically in ${tabName} tab. Update ${mismatchFields.join(", ")} to match CRM data.`,
+            matchAnalysis: {
+              matchConfidence: "Low",
+              reasonForChoice: `Mismatch detected in ${mismatchFields.join(", ")}. Locate job in ${tabName} tab and update to match CRM.`,
+              discrepancies: `Mismatched fields: ${mismatchFields.join(", ")}`,
+            },
+            recommendedActions: [
+              `Locate job in ${tabName} tab and update ${mismatchFields.join(", ")} to match CRM`,
+            ],
+          });
+        }
+
+        // Always add an ignore option as option 2
+        options.push({
+          optionId: options.length + 1,
+          title: `Ignore discrepancy (keep Pulse value)`,
+          actionButtonText: `Ignore discrepancy`,
+          matchType: "ignore",
+          jobRow: jobRow || alert.rowNumber,
+          jobName: shtJob || crmJob,
+          explanation: `Mark this discrepancy as ignored. No changes will be made to either Pulse or CRM.`,
+          matchingDetails: {
+            unmatchedJobSummary: { clientName: shtClient || crmClient, jobName: shtJob || crmJob, projectCode: shtCode || crmCode },
+          },
+          recommendedActions: [
+            `Mark this discrepancy as ignored - no changes will be made to either system`,
+          ],
+        });
+
+        // For Pipeline tab: fetch Copied to Confirmed? (col DD, index 107) for matched row
+        if (tabName === "Pipeline" && jobRow) {
+          try {
+            const ddResp = await sheets.spreadsheets.values.get({
+              spreadsheetId: alert.clientId,
+              range: `Pipeline!DD${jobRow}`,
+            });
+            copiedToConf = String(ddResp.data.values?.[0]?.[0] || "").trim();
+          } catch (e) { console.log("  copiedToConf read failed:", e.message); }
+        }
+
+        if (jobRow && alert.clientId) {
+          try {
+            const jrd = await fetchJobRowsForDisplay(sheets, alert.clientId, tabName, jobRow, null, sharedData);
+            if (jrd && jrd.length > 0 && options[0]) {
+              options[0].jobRowsData = jrd;
+            }
+          } catch (jrdErr) {
+            console.log("  ⚠️ Failed to fetch jobRowsData for CRM field mismatch:", jrdErr.message);
+          }
+        }
+
+        console.log(`  ✅ Field mismatch - ${mismatchFields.join(", ")} - returning ${options.length} options for ${jobLabel}`);
+
+        // Inject Pipeline-specific fields onto options
+        if (tabName === "Pipeline" && copiedToConf !== undefined) {
+          options = options.map(o => ({ ...o, copiedToConf }));
+        }
+
+        const crmSummaryMismatch = `CRM mismatch ${jobLabel} [${mismatchFields.join(", ")}]`.trim();
+        if (memoryRow) {
+          await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, {
+            ...memoryRow, cachedOptionsJSON: JSON.stringify(options),
+          });
+        } else {
+          await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
+            fingerprintHash, alertType: "crm", clientName: alert.clientName || "",
+            alertSummary: crmSummaryMismatch, cachedOptionsJSON: JSON.stringify(options), status: "cached",
+          });
+        }
+
+        return res.status(200).json({ success: true, options, alertId: alert.rowNumber, previousIgnoreReason });
+      }
+
+      // ── System-generated options for CRM dashboard not_found ──────────────
+      // If forceAI is set, skip system options - return a simple AI-generated response
+      if (req.body.forceAI === true) {
+        console.log("  🤖 forceAI=true - using Claude for CRM dashboard options");
+        const crmModeAI = await getCRMMatchingMode(sheets, alert.masterSheetId || alert.clientId);
+        const crmTabAI = crmModeAI === "Pipeline" ? "Pipeline" : "Confirmed";
+        const crmSrcAI = alert.data?.crmData || [];
+        const aiCrmPrompt = `You are a financial reconciliation assistant. A CRM job is missing from the ${crmTabAI} tab. Generate options: IGNORE or CREATE NEW job. CRM data: Client=${crmSrcAI[0] || ""}, Job=${crmSrcAI[1] || ""}, Code=${crmSrcAI[2] || ""}, Revenue=${crmSrcAI[3] || ""}, Start=${crmSrcAI[5] || ""}, End=${crmSrcAI[6] || ""}. Return JSON array with optionId, title, matchType (ignore|create_new), matchingDetails, newJobData (for create_new), recommendedActions.`;
+        const aiCrmMsg = await anthropic.messages.create({ model: "claude-sonnet-4-6", max_tokens: 2000, messages: [{ role: "user", content: aiCrmPrompt }] });
+        await logClaudeUsage_(sheets, automationCommanderSheetId, alert.clientName || "", "crm", aiCrmMsg.usage?.input_tokens || 0, aiCrmMsg.usage?.output_tokens || 0).catch(() => { });
+        let aiCrmOptions = [];
+        try {
+          const rawCrm = aiCrmMsg.content[0].type === "text" ? aiCrmMsg.content[0].text : "";
+          const cleanCrm = rawCrm.replace(/```json/g, "").replace(/```/g, "").trim();
+          const arrCrm = cleanCrm.slice(cleanCrm.indexOf("["), cleanCrm.lastIndexOf("]") + 1);
+          aiCrmOptions = JSON.parse(arrCrm);
+          if (!Array.isArray(aiCrmOptions)) aiCrmOptions = [aiCrmOptions];
+        } catch (e) { aiCrmOptions = [{ optionId: 1, title: "AI response could not be parsed", matchType: "info", recommendedActions: [] }]; }
+        const aiCrmSummary = `CRM ${alert.alertType || ""} ${crmSrcAI[0] || ""} ${crmSrcAI[1] || ""}`.trim();
+        if (memoryRow) { await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, { ...memoryRow, cachedOptionsJSON: JSON.stringify(aiCrmOptions) }); }
+        else { await appendAlertMemoryRow(sheets, automationCommanderSheetId, { fingerprintHash, alertType: alert.alertType || "crm", clientName: alert.clientName || "", alertSummary: aiCrmSummary, cachedOptionsJSON: JSON.stringify(aiCrmOptions), status: "cached" }); }
+        return res.status(200).json({ success: true, options: aiCrmOptions, alertId: alert.rowNumber, previousIgnoreReason });
+      }
+      // A job exists in CRM but is absent from Pipeline/Confirmed.
+      // Options: Ignore, or Create new job in the sheet.
+      const crmMode = await getCRMMatchingMode(sheets, alert.masterSheetId || alert.clientId);
+      console.log(`  Mode: ${crmMode}`);
+      const dashTabName = crmMode === "Pipeline" ? "Pipeline" : "Confirmed";
+
+      // Extract CRM data - layout: [0]=client,[1]=job,[2]=code,[3]=revenue,[4]=dirCosts,[5]=start,[6]=end,[7]=likelihood
+      const dashCrmArr = alert.data?.crmData || [];
+      const dashShtArr = alert.data?.sheetData || [];
+      const dashClient = dashCrmArr[0] || dashShtArr[1] || "";
+      const dashJob = dashCrmArr[1] || dashShtArr[2] || "";
+      const dashCode = dashCrmArr[2] || dashShtArr[0] || "";
+      const dashRevenue = dashCrmArr[3] || dashShtArr[3] || "";
+      const dashDirCosts = dashCrmArr[4] || dashShtArr[4] || "";
+      const dashStart = dashCrmArr[5] || dashShtArr[5] || "";
+      const dashEnd = dashCrmArr[6] || dashShtArr[6] || "";
+      const dashLikely = dashCrmArr[7] || dashShtArr[7] || "";
+      const dashJobDesc = [dashClient, dashJob, dashCode].filter(Boolean).join(" - ");
+
+      const dashOptions = [
+        {
+          optionId: 1,
+          title: `Ignore discrepancy — "${dashJobDesc || "unknown"}" can be disregarded`,
+          actionButtonText: `Ignore discrepancy`,
+          matchType: "ignore",
+          jobRow: alert.rowNumber,
+          jobName: dashJob,
+          explanation: `Mark this CRM discrepancy as ignored to prevent it recurring. "${dashJobDesc || "This job"}" will remain in CRM and will not be added to ${dashTabName}.`,
+          matchingDetails: {
+            unmatchedJobSummary: {
+              clientName: dashClient,
+              jobName: dashJob,
+              projectCode: dashCode,
+              revenue: dashRevenue,
+              startDate: dashStart,
+              endDate: dashEnd,
+              likelihood: dashLikely,
+            },
+          },
+          matchAnalysis: {
+            matchConfidence: "N/A",
+            reasonForChoice: `Job "${dashJobDesc}" exists in CRM but not in ${dashTabName}. If this is intentional, mark as ignored.`,
+            discrepancies: `Job present in CRM but absent from ${dashTabName}`,
+          },
+          recommendedActions: [
+            `Verify that "${dashJobDesc}" is intentionally absent from ${dashTabName}`,
+            `If confirmed, mark this alert as ignored to prevent it recurring`,
+          ],
+        },
+        {
+          optionId: 2,
+          title: `Create new job "${dashJobDesc || "unknown"}" in ${dashTabName} tab from CRM data`,
+          actionButtonText: `Create job in ${dashTabName}`,
+          matchType: "create_new",
+          jobRow: null,
+          jobName: dashJob,
+          explanation: `Create a new job row in the ${dashTabName} tab using the pre-filled revenue, dates, and client information from CRM.`,
+          matchingDetails: {
+            unmatchedJobSummary: {
+              clientName: dashClient,
+              jobName: dashJob,
+              projectCode: dashCode,
+              revenue: dashRevenue,
+              startDate: dashStart,
+              endDate: dashEnd,
+              likelihood: dashLikely,
+            },
+          },
+          matchAnalysis: {
+            matchConfidence: "Medium",
+            reasonForChoice: `Create a new job row in ${dashTabName} using the CRM data. Review all fields before accepting.`,
+            discrepancies: "New job - confirm all fields before accepting",
+          },
+          newJobData: {
+            clientName: dashClient,
+            jobName: dashJob,
+            projectCode: dashCode,
+            revenue: dashRevenue,
+            directCostBudget: dashDirCosts,
+            startDate: dashStart,
+            endDate: dashEnd,
+            likelihood: dashLikely,
+            inv1Amount: "", inv1Ref: "", inv1SentDate: "", inv1DaysToPay: "", inv1Status: "",
+            inv2Amount: "", inv2Ref: "", inv2SentDate: "", inv2DaysToPay: "", inv2Status: "",
+            inv3Amount: "", inv3Ref: "", inv3SentDate: "", inv3DaysToPay: "", inv3Status: "",
+          },
+          recommendedActions: [
+            `Create new job in ${dashTabName} tab: "${dashJobDesc}"`,
+            `Write client name "${dashClient}" to col A, job name "${dashJob}" to col B, code "${dashCode}" to col C`,
+            `Write revenue "${dashRevenue}" to col AG, direct costs "${dashDirCosts}" to col AH`,
+            `Write start date "${dashStart}" to col AL, end date "${dashEnd}" to col AM`,
+          ],
+        },
+      ];
+
+      const dashSummary = `CRM ${alert.alertType || ""} ${dashJobDesc}`.trim();
+      if (memoryRow) {
+        await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, {
+          ...memoryRow, cachedOptionsJSON: JSON.stringify(dashOptions),
+        });
+      } else {
+        await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
+          fingerprintHash, alertType: alert.alertType || "crm",
+          clientName: alert.clientName || "", alertSummary: dashSummary,
+          cachedOptionsJSON: JSON.stringify(dashOptions), status: "cached",
+        });
+      }
+      console.log(`  💾 Options cached in AlertMemory`);
+
+      return res.status(200).json({
+        success: true,
+        options: dashOptions,
+        alertId: alert.rowNumber,
+        previousIgnoreReason
+      });
+    }
+
+    // Default: Handle invoice alerts        // Default: Handle invoice alerts with flag-based branching
+    // flags slice = row.slice(18, 25) = cols S:Y (indices 0-6 within slice)
+    // S(0)=Missing invoice, T(1)=Client mismatch, U(2)=Inv amt mismatch,
+    // V(3)=Sent date mismatch, W(4)=Duplicate inv no (skip), X(5)=Fully paid on mismatch,
+    // Y(6)=Status mismatch
+    // flags slice = row.slice(18, 25) = cols S:Y (indices 0-6 within slice)
+    // S(0)=Missing invoice, T(1)=Client mismatch, U(2)=Inv amt mismatch,
+    // V(3)=Sent date mismatch, W(4)=Duplicate inv no, X(5)=Fully paid on mismatch,
+    // Y(6)=Status mismatch
+    const invFlags = alert.data?.flags || [];
+    const isMissingInvoice = String(invFlags[0] || "").trim() === "1";
+    const isDuplicateInvoice = Boolean(alert.isDuplicateInvoice || String(invFlags[4] || "").trim() === "1" || (alert.spreadsheetItems && alert.spreadsheetItems.length > 1));
+    const isInvAmtMismatch = String(invFlags[2] || "").trim() === "1";
+    const isSentDateMismatch = String(invFlags[3] || "").trim() === "1";
+    const isPayDateMismatch = String(invFlags[5] || "").trim() === "1";
+    const isStatusMismatch = String(invFlags[6] || "").trim() === "1";
+    const isClientMismatch = String(invFlags[1] || "").trim() === "1";
+    const invFlagNames = ["Missing invoice", "Client mismatch", "Inv amt mismatch",
+      "Sent date mismatch", "Duplicate invoice in sheet", "Fully paid on mismatch", "Status mismatch"];
+    const activeInvFlags = invFlags.map((v, i) => String(v || "").trim() === "1" && invFlagNames[i] ? invFlagNames[i] : null).filter(Boolean);
+
+    // accounting slice = cols A:K (indices 0-10)
+    const invAccounting = alert.data?.accounting || [];
+    const invConfirmed = alert.data?.confirmed || [];
+    const invoiceNo = String(invAccounting[5] || "").trim();   // F
+    const grossAmount = parseFloat(String(invAccounting[2] || "0").replace(/[£$€,]/g, "")) || 0; // C
+    const totalExclVAT = parseFloat(String(invAccounting[3] || "0").replace(/[£$€,]/g, "")) || 0; // D
+    const vatIncluded = parseFloat(String(invAccounting[4] || "0").replace(/[£$€,]/g, "")) || 0; // E
+    const invClient = String(invAccounting[0] || "").trim();   // A
+    const invJob = String(invAccounting[1] || "").trim();   // B
+    const invSentDate = String(invAccounting[6] || "").trim();   // G
+    const invStatus = String(invAccounting[9] || "").trim();   // J
+    const dashboardTotal = parseFloat(String(invConfirmed[2] || "0").replace(/[£$€,]/g, "")) || 0; // O
+
+    console.log(`  Invoice flags: ${activeInvFlags.join(", ") || "unknown"}`);
+    console.log(`  Invoice #${invoiceNo}, gross=£${grossAmount}, exclVAT=£${totalExclVAT}, VAT=£${vatIncluded}, dashboardTotal=£${dashboardTotal}`);
+
+    // Helper to check for real invoice reference vs placeholders
+    const isRealSlotRef = (ref) => {
+      const r = String(ref || "").trim();
+      return r && !isPlaceholderInvoice(r);
+    };
+
+    // ═════════════════════════════════════════════════════════════════════
+    // DATA MISMATCH DISPATCHER (Invoice already exists in spreadsheet)
+    // ═════════════════════════════════════════════════════════════════════
+    if (!isMissingInvoice) {
+      let invConfirmedRows = [];
+      if (sharedData && sharedData.confirmedDataWide) {
+        invConfirmedRows = sharedData.confirmedDataWide;
+        console.log(`  ✓ Used cached Confirmed data (${invConfirmedRows.length} rows)`);
+      } else {
+        console.log(`  Fetching Confirmed tab to find invoice #${invoiceNo}...`);
+        const invConfirmedResp = await withRetry(() => sheets.spreadsheets.values.get({
+          spreadsheetId: alert.clientId,
+          range: "Confirmed!A1:BJ5000",
+        }));
+        invConfirmedRows = invConfirmedResp.data.values || [];
+      }
+
+      const correctAmount = totalExclVAT > 0 ? totalExclVAT : grossAmount;
+      const {
+        matchedJobs: liveMatchedJobs,
+        liveSpreadsheetItems,
+        livePulseAmounts,
+      } = scanLiveConfirmedMatchesForInvoice_(invConfirmedRows, invoiceNo, { vatIncluded, totalExclVAT });
+
+      const liveIsDuplicateInvoice =
+        invConfirmedRows.length > 1 ? liveMatchedJobs.length > 1 : isDuplicateInvoice;
+
+      const liveFlags = [...invFlags];
+      if (invConfirmedRows.length > 1) {
+        liveFlags[4] = liveIsDuplicateInvoice ? "1" : "0";
+        if (liveMatchedJobs.length > 0) {
+          const liveAmtDiff =
+            Math.abs(livePulseAmounts.net - correctAmount) >= 0.01 &&
+            Math.abs(livePulseAmounts.gross - grossAmount) >= 0.01;
+          liveFlags[2] = liveAmtDiff ? "1" : "0";
+        }
+      }
+
+      let accountingRechargedAmount = Number(alert.summary?.rechargedAmount ?? alert.detectedRechargedAmount ?? 0) || 0;
+      let invoiceLineItems = Array.isArray(alert.summary?.lineItems)
+        ? alert.summary.lineItems
+        : (Array.isArray(alert.invoiceLineItems) ? alert.invoiceLineItems : []);
+
+      if (
+        liveMatchedJobs.length > 0 &&
+        (liveIsDuplicateInvoice || isInvAmtMismatch) &&
+        (invoiceLineItems.length === 0 || accountingRechargedAmount <= 0)
+      ) {
+        try {
+          const invDetailRes = await fetchInvoiceDetailsForClient({
+            sheets,
+            masterSheetId: alert.masterSheetId || alert.masterId || req.body?.masterSheetId || "",
+            clientSheetId: alert.clientId,
+            clientName: alert.clientName || "",
+            invoiceNo,
+          });
+          if (invDetailRes?.success && invDetailRes?.detail) {
+            if (accountingRechargedAmount <= 0 && (Number(invDetailRes.detail.rechargedAmountGbp) || 0) > 0) {
+              accountingRechargedAmount = Number(invDetailRes.detail.rechargedAmountGbp) || 0;
+            }
+            if (invoiceLineItems.length === 0 && Array.isArray(invDetailRes.detail.lineItems)) {
+              invoiceLineItems = invDetailRes.detail.lineItems;
+            }
+          }
+        } catch (invDetErr) {
+          console.warn(`  ⚠ Could not enrich invoice #${invoiceNo} recharged breakdown:`, invDetErr.message);
+        }
+      }
+
+      const rechargedAnalysis = analyzeRechargedExpenseDiscrepancy_({
+        matchedJobs: liveMatchedJobs,
+        invoiceNo,
+        correctAmount,
+        accountingRechargedAmount,
+        lineItems: invoiceLineItems,
+      });
+
+      const updatedAlertPatch = invConfirmedRows.length > 1
+        ? {
+          isDuplicateInvoice: liveIsDuplicateInvoice,
+          spreadsheetItems: liveSpreadsheetItems,
+          pulseAmounts: livePulseAmounts,
+          liveFlags,
+          rechargedDiagnosis: rechargedAnalysis?.diagnosis || null,
+        }
+        : null;
+
+      // ── Branch 1: Duplicate invoice in spreadsheet ──────────────────────
+      // Only route to duplicate-removal options if there is an amount conflict or no field-level date/status/client mismatch.
+      // When a split or part-paid invoice's tranches already sum to the accounting total (!isInvAmtMismatch)
+      // and the alert is for a pay date, status, sent date, or client mismatch, route to Branch 2 so the final/balance tranche is updated.
+      if (liveIsDuplicateInvoice && (isInvAmtMismatch || (!isPayDateMismatch && !isStatusMismatch && !isSentDateMismatch && !isClientMismatch))) {
+        console.log(`  ⚠️ Duplicate invoice in spreadsheet detected for invoice #${invoiceNo} (${liveMatchedJobs.length} live matches)`);
+        const matchedJobs = liveMatchedJobs;
+        const dupOptions = [];
+        let optId = 1;
+
+        if (rechargedAnalysis && Array.isArray(rechargedAnalysis.options) && rechargedAnalysis.options.length > 0) {
+          for (const rOpt of rechargedAnalysis.options) {
+            dupOptions.push({
+              optionId: optId++,
+              ...rOpt,
+            });
+          }
+        } else {
+          // Check if Split Invoice: sum across spreadsheet jobs ≈ gross or net accounting amount
+          const totalSheetGross = matchedJobs.reduce((sum, j) => sum + (Number(j.grossAmount) || 0), 0);
+          const totalSheetNet = matchedJobs.reduce((sum, j) => sum + (Number(j.slotAmtNum) || 0), 0);
+          if (
+            matchedJobs.length > 1 &&
+            ((grossAmount > 0 && Math.abs(totalSheetGross - grossAmount) < 0.1) ||
+              (correctAmount > 0 && Math.abs(totalSheetNet - correctAmount) < 0.1))
+          ) {
+            dupOptions.push({
+              optionId: optId++,
+              title: `Accept as split invoice across ${matchedJobs.length} jobs (£${totalSheetGross.toFixed(2)} total)`,
+              matchType: "info",
+              explanation: `The sum of invoice #${invoiceNo} across all ${matchedJobs.length} spreadsheet jobs (£${totalSheetGross.toFixed(2)}) matches the accounting total (£${grossAmount.toFixed(2)}). Accepting this marks the split as valid and resolved.`,
+              actionButtonText: "Accept split invoice",
+            });
+          }
+
+          // Compound option: Delete extra standalone job + adjust kept (e.g. retainer) job invoice amount
+          const deleteAndAdjustOptions = buildDeleteExtraJobAndAdjustAmountOptions_({
+            matchedJobs,
+            invoiceNo,
+            correctAmount,
+            grossAmount,
+          });
+          for (const compoundOpt of deleteAndAdjustOptions) {
+            dupOptions.push({
+              optionId: optId++,
+              ...compoundOpt,
+            });
+          }
+
+          // Options for each matched job
+          for (const j of matchedJobs) {
+            dupOptions.push({
+              optionId: optId++,
+              title: `Clear invoice #${invoiceNo} from "${j.jobName || 'Row ' + j.rowNum}" (Row ${j.rowNum})`,
+              matchType: "existing_job",
+              jobRow: j.rowNum,
+              jobName: j.jobName,
+              explanation: `Removes invoice #${invoiceNo} and its amount from slot ${j.slotNum} on "${j.jobName}". Use this if this invoice was assigned to this job in error.`,
+              actionButtonText: `Clear invoice from "${j.jobName || 'Row ' + j.rowNum}"`,
+              recommendedActions: [
+                `write "" to ${j.slotCols.ref}`,
+                `write "" to ${j.slotCols.amt}`,
+                `write "" to ${j.slotCols.sent}`,
+                `write "" to ${j.slotCols.days}`,
+                `write "" to ${j.slotCols.status}`,
+                `write "" to ${j.slotCols.rech}`,
+                `write "" to ${j.slotCols.cm}`,
+              ],
+            });
+
+            if (j.isOnlyInvoiceOnJob) {
+              dupOptions.push({
+                optionId: optId++,
+                title: `Delete entire job "${j.jobName || 'Row ' + j.parentRowNum}" (Row ${j.parentRowNum})`,
+                matchType: "delete",
+                jobRow: j.parentRowNum,
+                ...(j.jobUuid ? { jobUuid: j.jobUuid } : {}),
+                jobName: j.jobName,
+                clientName: j.clientName,
+                matchingDetails: { unmatchedJobSummary: { clientName: j.clientName, jobName: j.jobName } },
+                explanation: `Invoice #${invoiceNo} is the ONLY invoice attached to "${j.jobName}". If this entire job was created by mistake or as an accidental duplicate, deleting it will completely remove the job from the Confirmed tab.`,
+                actionButtonText: `Delete job "${j.jobName || 'Row ' + j.parentRowNum}"`,
+              });
+            }
+          }
+        }
+
+        // Always include Option: Ignore discrepancy
+        dupOptions.push({
+          optionId: optId++,
+          title: "Ignore discrepancy (keep Pulse invoices as is)",
+          matchType: "ignore",
+          actionButtonText: "Ignore discrepancy",
+          jobRow: matchedJobs[0]?.rowNum || alert.rowNumber,
+          jobName: matchedJobs[0]?.jobName || alert.summary?.job || "",
+          explanation: "Mark this duplicate invoice alert as ignored. Both entries will remain in Pulse and no changes will be made to either system.",
+          recommendedActions: [
+            "Mark this discrepancy as ignored - no changes will be made to either system",
+          ],
+        });
+
+        const dupSummary = alert.summary?.summary || `Invoice ${invoiceNo} (Duplicate in sheet)`;
+        if (memoryRow) {
+          await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, {
+            ...memoryRow, cachedOptionsJSON: JSON.stringify(dupOptions),
+          });
+        } else {
+          await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
+            fingerprintHash, alertType: "invoice", clientName: alert.clientName || "",
+            alertSummary: dupSummary, cachedOptionsJSON: JSON.stringify(dupOptions), status: "cached",
+          });
+        }
+        return res.status(200).json({ success: true, options: dupOptions, alertId: alert.rowNumber, previousIgnoreReason, updatedAlertPatch });
+      }
+
+      // ── Branch 2: Single job search for data mismatches (Amount, VAT, Dates, Status, Client) ──
+      let matchedJob = null;
+      let matchedParentJob = null;
+      let matchedSlot = null;
+      let matchedRowNum = null; // 1-indexed sheet row
+
+      if (liveMatchedJobs.length > 0) {
+        let chosen = liveMatchedJobs[0];
+        if (liveMatchedJobs.length > 1) {
+          const balMatch = liveMatchedJobs.find(m => m.status.toLowerCase().includes("balance"));
+          if (balMatch) {
+            chosen = balMatch;
+          } else {
+            let maxDays = -Infinity;
+            for (const m of liveMatchedJobs) {
+              if (m.status.toLowerCase().includes("part-paid") && !m.status.toLowerCase().includes("balance")) continue;
+              const dVal = isNaN(m.daysToPay) ? -1 : m.daysToPay;
+              if (dVal >= maxDays) {
+                maxDays = dVal;
+                chosen = m;
+              }
+            }
+          }
+        }
+        matchedJob = chosen.row;
+        matchedParentJob = chosen.parentRow || chosen.row;
+        matchedSlot = chosen.slotNum;
+        matchedRowNum = chosen.rowNum;
+      }
+
+      // If not found by invoice number match in AQ/AX/BE, try finding via (updated) spreadsheetItems
+      const fallbackItems = updatedAlertPatch ? liveSpreadsheetItems : (alert.spreadsheetItems || []);
+      if (!matchedJob && fallbackItems.length > 0) {
+        const targetItem = fallbackItems.length > 1 ? fallbackItems[fallbackItems.length - 1] : fallbackItems[0];
+        const cellRef = String(targetItem.cellRef || "").trim().toUpperCase();
+        const m = cellRef.match(/^([A-Z]+)(\d+)$/);
+        if (m) {
+          const colLetter = m[1];
+          const rNum = parseInt(m[2], 10);
+          if (rNum > 0 && rNum <= invConfirmedRows.length) {
+            matchedRowNum = rNum;
+            matchedJob = invConfirmedRows[rNum - 1];
+            matchedParentJob = matchedJob;
+            if (colLetter === "AP" || colLetter === "AQ") matchedSlot = 1;
+            else if (colLetter === "AW" || colLetter === "AX") matchedSlot = 2;
+            else if (colLetter === "BD" || colLetter === "BE") matchedSlot = 3;
+            else matchedSlot = 1;
+          }
+        }
+      }
+
+      if (matchedJob) {
+        const parseAmt = (v) => parseFloat(String(v || "0").replace(/[£$€,\s]/g, "")) || 0;
+        const jobClient = String(matchedJob[0] || matchedParentJob?.[0] || "").trim();  // A
+        const jobName = String(matchedJob[1] || matchedParentJob?.[1] || "").trim();  // B
+        const jobCode = String(matchedJob[2] || matchedParentJob?.[2] || "").trim();  // C
+        const jobRevenue = String(matchedJob[32] || matchedParentJob?.[32] || "").trim();  // AG
+        const jobVAT = String(matchedJob[34] || matchedParentJob?.[34] || "").trim();  // AI - "Yes" or "No"
+        const jobType = String(matchedJob[35] || matchedParentJob?.[35] || "").trim();  // AJ - Project / Retainer
+        const jobStart = String(matchedJob[37] || matchedParentJob?.[37] || "").trim();  // AL
+        const jobEnd = String(matchedJob[38] || matchedParentJob?.[38] || "").trim();  // AM
+        const jobVATYes = jobVAT.toLowerCase() === "yes";
+
+        // Slot columns
+        const slotCols = matchedSlot === 1
+          ? { amt: "AP", ref: "AQ", sent: "AR", days: "AS", status: "AT" }
+          : matchedSlot === 2
+            ? { amt: "AW", ref: "AX", sent: "AY", days: "AZ", status: "BA" }
+            : { amt: "BD", ref: "BE", sent: "BF", days: "BG", status: "BH" };
+
+        const curSlotAmt = parseAmt(matchedSlot === 1 ? matchedJob[41] : matchedSlot === 2 ? matchedJob[48] : matchedJob[55]);
+        const curSlotSent = String(matchedSlot === 1 ? matchedJob[43] : matchedSlot === 2 ? matchedJob[50] : matchedJob[57] || "").trim();
+        const curSlotDays = String(matchedSlot === 1 ? matchedJob[44] : matchedSlot === 2 ? matchedJob[51] : matchedJob[58] || "").trim();
+        const curSlotStatus = String(matchedSlot === 1 ? matchedJob[45] : matchedSlot === 2 ? matchedJob[52] : matchedJob[59] || "").trim();
+
+        const correctAmount = totalExclVAT > 0 ? totalExclVAT : grossAmount;
+
+        const nonVatWriteActions = [];
+        const nonVatMismatchNames = [];
+        const nonVatExplanationParts = [];
+
+        // 1. VAT Mismatch scenario check (with dynamic VAT rate & full-job invoice inspection)
+        const vatEpsilon = 0.02;
+        const vatPlausible = (vatIncluded > 0 && !jobVATYes) || (vatIncluded === 0 && jobVATYes);
+        let vatRate = 0.2;
+        let invAppRowsForVat = [];
+        if (vatPlausible) {
+          try {
+            const masterIdForVat =
+              alert.masterSheetId ||
+              alert.masterId ||
+              req.body?.masterSheetId ||
+              (await resolveMasterSheetIdForClient_(sheets, alert.clientId, alert.clientName).catch(() => ""));
+            if (masterIdForVat) {
+              const vatMetaResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
+                spreadsheetId: masterIdForVat,
+                ranges: ["KeyInfo!B9", "InvAppList!A4:K5000"],
+              }));
+              const rawRateStr = String(vatMetaResp.data.valueRanges?.[0]?.values?.[0]?.[0] ?? "").trim();
+              if (rawRateStr) {
+                const hadPct = rawRateStr.includes("%");
+                let parsedRate = parseFloat(rawRateStr.replace(/[%£$€,\s]/g, ""));
+                if (!isNaN(parsedRate) && parsedRate > 0) {
+                  if (hadPct || parsedRate > 1) parsedRate = parsedRate / 100;
+                  vatRate = parsedRate;
+                }
+              }
+              invAppRowsForVat = vatMetaResp.data.valueRanges?.[1]?.values || [];
+            }
+          } catch (vatMetaErr) {
+            console.warn(`  ⚠ Could not fetch KeyInfo!B9 / InvAppList for VAT scope check: ${vatMetaErr.message}`);
+          }
+        }
+
+        // Scenario A: Invoice sent WITH VAT, job marked NO VAT
+        const isVatScenarioA = vatIncluded > 0 && !jobVATYes && Math.abs(totalExclVAT - dashboardTotal) <= vatEpsilon;
+        // Scenario B: Invoice sent WITHOUT VAT, job marked YES VAT
+        const expectedGrossWithVat = grossAmount * (1 + vatRate);
+        const isVatScenarioB =
+          vatIncluded === 0 &&
+          jobVATYes &&
+          (Math.abs(expectedGrossWithVat - dashboardTotal) <= vatEpsilon ||
+            Math.abs(Math.round(expectedGrossWithVat * 100) / 100 - dashboardTotal) <= vatEpsilon);
+
+        let vatScopeRes = null;
+        let vatGroupInfo = null;
+        if (isVatScenarioA || isVatScenarioB) {
+          vatGroupInfo = resolveInvoiceJobRowsForVat_(invConfirmedRows, matchedRowNum);
+          vatScopeRes = evaluateJobVatScope_({
+            groupInfo: vatGroupInfo,
+            matchedRowNum,
+            invoiceNo,
+            invSentDate,
+            targetHasVat: isVatScenarioA,
+            invAppRows: invAppRowsForVat,
+            isRealSlotRef,
+          });
+        }
+
+        // 2. Amount mismatch check (never overwrite individual tranche amounts on live duplicate/split invoices unless Inv amt mismatch? is flagged)
+        if (isInvAmtMismatch || (!liveIsDuplicateInvoice && Math.abs(curSlotAmt - correctAmount) >= 0.01)) {
+          if (Math.abs(curSlotAmt - correctAmount) >= 0.01) {
+            nonVatMismatchNames.push("amount");
+            nonVatExplanationParts.push(`Amount: £${correctAmount.toFixed(2)} (excl VAT)`);
+            nonVatWriteActions.push(`write ${correctAmount.toFixed(2)} to ${slotCols.amt}${matchedRowNum}`);
+          } else if (!isVatScenarioA && !isVatScenarioB) {
+            nonVatExplanationParts.push(`Amount: £${curSlotAmt.toFixed(2)} excl VAT matches accounting`);
+          }
+        }
+
+        // 3. Sent date mismatch
+        if ((isSentDateMismatch || (invSentDate && curSlotSent !== invSentDate)) && invSentDate) {
+          nonVatMismatchNames.push("sent date");
+          nonVatExplanationParts.push(`Sent date: "${invSentDate}"`);
+          nonVatWriteActions.push(`write ${invSentDate} to ${slotCols.sent}${matchedRowNum}`);
+        }
+
+        // 4. Status mismatch
+        if ((isStatusMismatch || (invStatus && curSlotStatus.toLowerCase() !== invStatus.toLowerCase())) && invStatus) {
+          nonVatMismatchNames.push("status");
+          nonVatExplanationParts.push(`Status: "${invStatus}"`);
+          nonVatWriteActions.push(`write ${invStatus} to ${slotCols.status}${matchedRowNum}`);
+        }
+
+        // 5. Pay date mismatch
+        const invPayDate = String(invAccounting[8] || "").trim();
+        if ((isPayDateMismatch || (invPayDate && curSlotDays !== invPayDate)) && invPayDate) {
+          nonVatMismatchNames.push("pay date");
+          nonVatExplanationParts.push(`Pay date: "${invPayDate}"`);
+          nonVatWriteActions.push(`write ${invPayDate} to ${slotCols.days}${matchedRowNum}`);
+        }
+
+        // 6. Client mismatch (update parent row and any explicit child continuation rows with Col A populated)
+        if ((isClientMismatch || (invClient && jobClient.toLowerCase() !== invClient.toLowerCase())) && invClient) {
+          nonVatMismatchNames.push("client");
+          nonVatExplanationParts.push(`Client: "${invClient}"`);
+          const jcLower = jobClient.toLowerCase();
+          const jnLower = jobName.toLowerCase();
+          let parentRowForClient = matchedRowNum;
+          if (!jcLower && !jnLower) {
+            for (let pi = matchedRowNum - 2; pi >= 1; pi--) {
+              const pr = invConfirmedRows[pi] || [];
+              if (String(pr[0] || "").trim() || String(pr[1] || "").trim()) {
+                parentRowForClient = pi + 1;
+                break;
+              }
+            }
+          }
+          const parentClientLower = String(invConfirmedRows[parentRowForClient - 1]?.[0] || "").trim().toLowerCase();
+          const parentJobLower = String(invConfirmedRows[parentRowForClient - 1]?.[1] || "").trim().toLowerCase();
+          const clientWriteRows = [parentRowForClient];
+          for (let ri = parentRowForClient; ri < invConfirmedRows.length; ri++) {
+            const r = invConfirmedRows[ri] || [];
+            const rClient = String(r[0] || "").trim();
+            const rJob = String(r[1] || "").trim();
+            if (!rClient && !rJob) {
+              if (!r.some(cell => String(cell || "").trim() !== "")) break;
+              continue;
+            }
+            if (rClient.toLowerCase() !== parentClientLower || rJob.toLowerCase() !== parentJobLower) break;
+            if (hasNonZeroMoney_(r[17]) || String(r[32] || "").trim()) break;
+            clientWriteRows.push(ri + 1);
+          }
+          for (const rNum of clientWriteRows) {
+            nonVatWriteActions.push(`write "${invClient.replace(/"/g, "'")}" to A${rNum}`);
+          }
+        }
+
+        const buildVatUpdateOption = ({ optionId, title, explanation, targetVatRows, vatScopeTag, reasonSuffix }) => {
+          const targetVatStr = isVatScenarioA ? "Yes" : "No";
+          const vatOnlyParts = [
+            `VAT setting: "${targetVatStr}" (${isVatScenarioA ? `invoice sent with £${vatIncluded.toFixed(2)} VAT` : "invoice sent without VAT"})`,
+            ...nonVatExplanationParts,
+          ];
+          const optionMismatchNames = ["VAT setting", ...nonVatMismatchNames];
+          const vatWriteActions = (targetVatRows || []).map((rNum) => `write ${targetVatStr} to AI${rNum}`);
+          const allActions = [...vatWriteActions, ...nonVatWriteActions];
+          const firstRow = targetVatRows?.[0] || matchedRowNum;
+          const summaryRowArr = (vatGroupInfo && firstRow === vatGroupInfo.parentRowNum && vatGroupInfo.parentRow)
+            ? vatGroupInfo.parentRow
+            : matchedJob;
+          const summaryClient = String(summaryRowArr[0] || jobClient || invClient || "").trim();
+          const summaryJobName = String(summaryRowArr[1] || jobName || "").trim();
+          const summaryRev = String(summaryRowArr[32] || "").trim();
+          const summaryStart = String(summaryRowArr[37] || "").trim();
+
+          return {
+            optionId,
+            title,
+            actionButtonText: "Update Pulse",
+            matchType: "existing_job",
+            jobRow: firstRow,
+            jobName: summaryJobName || jobName,
+            explanation,
+            vatScopeChecked: true,
+            vatScope: vatScopeTag,
+            matchingDetails: {
+              unmatchedJobSummary: {
+                clientName: summaryClient,
+                jobName: summaryJobName || jobName,
+                revenue: summaryRev,
+                startDate: summaryStart,
+              },
+            },
+            matchAnalysis: {
+              matchConfidence: "High",
+              reasonForChoice: `Discrepancy: ${activeInvFlags.join(", ") || optionMismatchNames.join(", ")}. Accounting shows: ${vatOnlyParts.join("; ")}. ${reasonSuffix}`,
+              discrepancies: activeInvFlags.join(", ") || optionMismatchNames.join(", "),
+            },
+            recommendedActions: [
+              `Update ${optionMismatchNames.join(", ")} for invoice #${invoiceNo} on "${jobName}" in Confirmed tab: ${vatOnlyParts.join(", ")}`,
+              ...allActions,
+            ],
+          };
+        };
+
+        let options = [];
+        if (isVatScenarioA || isVatScenarioB) {
+          const targetVatStr = isVatScenarioA ? "Yes" : "No";
+          const nonVatSuffix = nonVatExplanationParts.length > 0 ? `; also updating ${nonVatExplanationParts.join(", ")}` : "";
+          const entityNoun = vatGroupInfo?.isVarRetainerSeries ? "retainer series" : "job";
+          const sentVatPhrase = isVatScenarioA ? `with VAT (£${vatIncluded.toFixed(2)})` : "without VAT";
+
+          if (vatScopeRes?.mode === "all_job_rows") {
+            const invCount = vatScopeRes.totalCheckedInvoices;
+            options.push(
+              buildVatUpdateOption({
+                optionId: 1,
+                title: `Update ${["VAT setting", ...nonVatMismatchNames].join(", ")} for the whole job "${jobName}" (Row ${vatGroupInfo.parentRowNum})`,
+                explanation: `All ${invCount} invoice${invCount === 1 ? "" : "s"} on this ${entityNoun} were sent ${sentVatPhrase}. Updating the VAT setting to "${targetVatStr}" across the whole ${entityNoun} (including future scheduled invoices)${nonVatSuffix}.`,
+                targetVatRows: vatScopeRes.targetRows,
+                vatScopeTag: "all_job_rows",
+                reasonSuffix: `Updating VAT across all ${vatScopeRes.targetRows.length} row(s) of the ${entityNoun} (including parent row ${vatGroupInfo.parentRowNum}).`,
+              })
+            );
+          } else if (vatScopeRes?.mode === "regime_switch") {
+            const oppCount = vatScopeRes.oppositeCount;
+            options.push(
+              buildVatUpdateOption({
+                optionId: 1,
+                title: `Update VAT setting from invoice #${invoiceNo} onward on "${jobName}" (Row ${matchedRowNum})`,
+                explanation: `${oppCount} earlier invoice${oppCount === 1 ? " had" : "s had"} the previous VAT setting, while invoice #${invoiceNo} was sent ${sentVatPhrase}. Updating this invoice, future scheduled invoices, and the job default to "${targetVatStr}" while keeping earlier invoiced months unchanged${nonVatSuffix}.`,
+                targetVatRows: vatScopeRes.forwardRows,
+                vatScopeTag: "current_and_future_and_parent",
+                reasonSuffix: `Updating VAT from invoice #${invoiceNo} onward across ${vatScopeRes.forwardRows.length} row(s) while preserving earlier invoiced rows.`,
+              }),
+              buildVatUpdateOption({
+                optionId: 2,
+                title: `Update VAT setting for invoice #${invoiceNo} only on "${jobName}" (Row ${matchedRowNum})`,
+                explanation: `Update only this invoice's VAT setting to "${targetVatStr}" without changing the job default or future scheduled invoices${nonVatSuffix}.`,
+                targetVatRows: vatScopeRes.singleRows,
+                vatScopeTag: "single_row",
+                reasonSuffix: `Updating VAT on Confirmed tab row ${matchedRowNum} only.`,
+              })
+            );
+          } else {
+            const oppCount = vatScopeRes?.oppositeCount || 0;
+            const sameRowNote = vatScopeRes?.hasSameRowConflict
+              ? " Note: another invoice shares this same entry with the opposite VAT setting in accounting, so updating this setting will affect both."
+              : "";
+            options.push(
+              buildVatUpdateOption({
+                optionId: 1,
+                title: `Update ${["VAT setting", ...nonVatMismatchNames].join(", ")} for invoice #${invoiceNo} only on "${jobName}" (Row ${matchedRowNum})`,
+                explanation: `Invoice #${invoiceNo} was sent ${sentVatPhrase}, while ${oppCount} other invoice${oppCount === 1 ? "" : "s"} on this ${entityNoun} had the opposite VAT setting. Updating only this invoice to "${targetVatStr}" so other invoices are unaffected${nonVatSuffix}.${sameRowNote}`,
+                targetVatRows: vatScopeRes?.singleRows || [matchedRowNum],
+                vatScopeTag: "single_row",
+                reasonSuffix: `Updating VAT on Confirmed tab row ${matchedRowNum} only due to mixed VAT across job invoices.`,
+              })
+            );
+          }
+
+          options.push({
+            optionId: options.length + 1,
+            title: "Ignore discrepancy (keep Pulse value)",
+            actionButtonText: "Ignore discrepancy",
+            matchType: "ignore",
+            jobRow: matchedRowNum,
+            jobName,
+            explanation: "Mark this discrepancy as ignored. No changes will be made to either Pulse or the accounting system.",
+            recommendedActions: [
+              "Mark this discrepancy as ignored - no changes will be made to either system",
+            ],
+          });
+        } else if (rechargedAnalysis && liveMatchedJobs.length === 1) {
+          const singleRechargedRes = analyzeRechargedExpenseDiscrepancy_({
+            matchedJobs: liveMatchedJobs,
+            invoiceNo,
+            correctAmount,
+            accountingRechargedAmount,
+            lineItems: invoiceLineItems,
+            extraWriteActions: nonVatWriteActions,
+            extraMismatchNames: nonVatMismatchNames,
+            extraExplanationParts: nonVatExplanationParts,
+          });
+          if (singleRechargedRes && Array.isArray(singleRechargedRes.options) && singleRechargedRes.options.length > 0) {
+            options = [
+              ...singleRechargedRes.options.map((rOpt, rIdx) => ({
+                optionId: rIdx + 1,
+                ...rOpt,
+              })),
+              {
+                optionId: singleRechargedRes.options.length + 1,
+                title: "Ignore discrepancy (keep Pulse value)",
+                actionButtonText: "Ignore discrepancy",
+                matchType: "ignore",
+                jobRow: matchedRowNum,
+                jobName,
+                explanation: "Mark this discrepancy as ignored. No changes will be made to either Pulse or the accounting system.",
+                recommendedActions: [
+                  "Mark this discrepancy as ignored - no changes will be made to either system",
+                ],
+              },
+            ];
+          }
+        }
+        if (!Array.isArray(options) || options.length === 0) {
+          const writeActions = [...nonVatWriteActions];
+          const mismatchNames = [...nonVatMismatchNames];
+          const explanationParts = [...nonVatExplanationParts];
+
+          // Fallback if no specific fields identified but it's a data mismatch
+          if (mismatchNames.length === 0) {
+            mismatchNames.push("invoice details");
+            if (correctAmount > 0) {
+              explanationParts.push(`Amount: £${correctAmount.toFixed(2)}`);
+              writeActions.push(`write ${correctAmount.toFixed(2)} to ${slotCols.amt}${matchedRowNum}`);
+            }
+            if (invSentDate) {
+              explanationParts.push(`Sent date: "${invSentDate}"`);
+              writeActions.push(`write ${invSentDate} to ${slotCols.sent}${matchedRowNum}`);
+            }
+            if (invStatus) {
+              explanationParts.push(`Status: "${invStatus}"`);
+              writeActions.push(`write ${invStatus} to ${slotCols.status}${matchedRowNum}`);
+            }
+          }
+
+          const isPureAmountUpdate = mismatchNames.length === 1 && mismatchNames[0] === "amount";
+          options = [
+            {
+              optionId: 1,
+              title: isPureAmountUpdate
+                ? `Update invoice amount in Pulse to £${correctAmount.toFixed(2)} for invoice #${invoiceNo} on "${jobName}" (Row ${matchedRowNum})`
+                : `Update ${mismatchNames.join(", ")} in Pulse for invoice #${invoiceNo} on "${jobName}" (Row ${matchedRowNum})`,
+              actionButtonText: isPureAmountUpdate ? "Update invoice amount" : "Update Pulse",
+              matchType: "existing_job",
+              jobRow: matchedRowNum,
+              jobName,
+              explanation: `Accounting system shows: ${explanationParts.join("; ")}. Updating Pulse to match.`,
+              matchingDetails: {
+                unmatchedJobSummary: {
+                  clientName: jobClient || invClient,
+                  jobName,
+                  revenue: jobRevenue,
+                  startDate: jobStart,
+                },
+              },
+              matchAnalysis: {
+                matchConfidence: "High",
+                reasonForChoice: `Discrepancy: ${activeInvFlags.join(", ") || mismatchNames.join(", ")}. Accounting shows: ${explanationParts.join("; ")}. Updating Confirmed tab slot ${matchedSlot} (Row ${matchedRowNum}) to match.`,
+                discrepancies: activeInvFlags.join(", ") || mismatchNames.join(", "),
+              },
+              recommendedActions: [
+                `Update ${mismatchNames.join(", ")} for invoice #${invoiceNo} on "${jobName}" in Confirmed tab: ${explanationParts.join(", ")}`,
+                ...writeActions,
+              ],
+            },
+            {
+              optionId: 2,
+              title: "Ignore discrepancy (keep Pulse value)",
+              actionButtonText: "Ignore discrepancy",
+              matchType: "ignore",
+              jobRow: matchedRowNum,
+              jobName,
+              explanation: "Mark this discrepancy as ignored. No changes will be made to either Pulse or the accounting system.",
+              recommendedActions: [
+                "Mark this discrepancy as ignored - no changes will be made to either system",
+              ],
+            },
+          ];
+        }
+
+        const mismatchSummary = alert.summary?.summary || `Invoice ${invoiceNo} (£${grossAmount.toFixed(2)})`;
+        if (memoryRow) {
+          await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, {
+            ...memoryRow, cachedOptionsJSON: JSON.stringify(options),
+          });
+        } else {
+          await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
+            fingerprintHash, alertType: "invoice", clientName: alert.clientName || "",
+            alertSummary: mismatchSummary, cachedOptionsJSON: JSON.stringify(options), status: "cached",
+          });
+        }
+        return res.status(200).json({ success: true, options, alertId: alert.rowNumber, previousIgnoreReason, updatedAlertPatch });
+      }
+
+      // ── Branch 3: Fallback when invoice row not found in Confirmed tab ──
+      console.log(`  📊 Invoice #${invoiceNo} data mismatch without direct single-job resolution: ${activeInvFlags.join(", ")}`);
+      const fallbackOptions = [
+        {
+          optionId: 1,
+          title: `Update ${activeInvFlags.join(", ") || "invoice details"} in Pulse for invoice #${invoiceNo} (${invClient}${invJob ? " - " + invJob : ""})`,
+          actionButtonText: "Update Pulse",
+          matchType: "existing_job",
+          jobRow: alert.rowNumber,
+          jobName: invJob || invoiceNo,
+          explanation: `Accounting system shows: Amount £${grossAmount.toFixed(2)}${vatIncluded > 0 ? ` (incl. £${vatIncluded.toFixed(2)} VAT)` : ""}, Sent: ${invSentDate || "(blank)"}, Status: ${invStatus || "(blank)"}. Updating Pulse to match.`,
+          matchingDetails: {
+            unmatchedJobSummary: {
+              clientName: invClient,
+              jobName: invJob || invoiceNo,
+              revenue: String(grossAmount),
+              startDate: invSentDate,
+            },
+          },
+          matchAnalysis: {
+            matchConfidence: "Medium",
+            reasonForChoice: `Discrepancy: ${activeInvFlags.join(", ") || "Data mismatch"}. Accounting system shows Amount: £${grossAmount.toFixed(2)}, Sent: ${invSentDate}. Updating Pulse to match.`,
+            discrepancies: activeInvFlags.join(", ") || "Data mismatch",
+          },
+          recommendedActions: [
+            `Update invoice #${invoiceNo} in Pulse to match accounting: Amount £${grossAmount.toFixed(2)}, Sent ${invSentDate || "(blank)"}, Status ${invStatus || "(blank)"}`,
+          ],
+        },
+        {
+          optionId: 2,
+          title: "Ignore discrepancy (keep Pulse value)",
+          actionButtonText: "Ignore discrepancy",
+          matchType: "ignore",
+          jobRow: alert.rowNumber,
+          jobName: invJob || invoiceNo,
+          explanation: "Mark this discrepancy as ignored. No changes will be made to either Pulse or the accounting system.",
+          recommendedActions: [
+            "Mark this discrepancy as ignored - no changes will be made to either system",
+          ],
+        },
+      ];
+
+      const fallbackSummary = alert.summary?.summary || `Invoice ${invoiceNo} (£${grossAmount.toFixed(2)})`;
+      if (memoryRow) {
+        await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, {
+          ...memoryRow, cachedOptionsJSON: JSON.stringify(fallbackOptions),
+        });
+      } else {
+        await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
+          fingerprintHash, alertType: "invoice", clientName: alert.clientName || "",
+          alertSummary: fallbackSummary, cachedOptionsJSON: JSON.stringify(fallbackOptions), status: "cached",
+        });
+      }
+      return res.status(200).json({ success: true, options: fallbackOptions, alertId: alert.rowNumber, previousIgnoreReason });
+    }
+
+    // ── Missing invoice - existing Claude path ─────────────────────────
+    console.log(`  Fetching Confirmed tab from CLIENT sheet ${alert.clientId.substring(0, 16)}...`);
+
+    let confirmedData = [];
+    if (sharedData && sharedData.confirmedDataWide) {
+      confirmedData = sharedData.confirmedDataWide;
+      console.log(`  ✓ Used cached Confirmed data (${confirmedData.length} rows)`);
+    } else {
+      const confirmedResponse = await withRetry(() => sheets.spreadsheets.values.get({
+        spreadsheetId: alert.clientId,
+        range: "Confirmed!A1:CR5000",
+      }));
+      confirmedData = confirmedResponse.data.values || [];
+    }
+
+    console.log(`  📊 Loaded ${confirmedData.length} rows of job data`);
+
+    // Find last non-blank row
+    let lastDataRow = 1;
+    for (let row = confirmedData.length - 1; row > 0; row--) {
+      const rowData = confirmedData[row] || [];
+      // A:G (0-6), R (17), AG:AM (32-38), AP:BJ (41-61), BX:CR (75-94)
+      const colsToCheck = [
+        0, 1, 2, 3, 4, 5, 6, 17,
+        32, 33, 34, 35, 36, 37, 38,
+        41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
+        75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94
+      ];
+      const hasData = colsToCheck.some(col => rowData[col]);
+
+      if (hasData) {
+        lastDataRow = row;
+        break;
+      }
+    }
+
+    const activeData = confirmedData.slice(0, lastDataRow + 1);
+    console.log(`  📊 Using ${activeData.length} non-blank rows for Claude analysis`);
+
+    // Fetch tolerances here - needed by both the pre-check and the prompt builder below
+    const tolerances = await getToleranceValues(sheets, alert.masterSheetId || alert.clientId);
+
+    // Extract invoice details - declared here so they're available to both the
+    // pre-check block and the prompt builder below (avoids temporal dead zone in prod build)
+    const invoiceAmount = parseFloat(alert.summary?.amount) || 0;
+    const invoiceRef = alert.summary?.invoiceNo || '(unmatched)';
+    const invoiceClient = alert.summary?.client || '';
+    const invoiceJob = alert.summary?.job || '';
+    const sentDate = alert.summary?.sentDate || '';
+    const invoiceStatus = alert.summary?.status || '';
+    // invoiceAmtForMatch declared here (uses totalExclVAT from Confirmed pre-check
+    // if available, else falls back to invoiceAmount) so Tier 1/Tier 2 can access it
+    // regardless of whether isMissingInvoice's block executes.
+    let invoiceAmtForMatch = invoiceAmount;
+    const datePaid = alert.summary?.datePaid || '';
+
+    // Date tolerance: ±invoiceMonthsTolerance months from invoice sent date.
+    // Same reasoning as invoiceAmtForMatch above - moved here 20 Aug 2026 from
+    // inside the isMissingInvoice block below, which Tier 1/2 (further down,
+    // a SIBLING scope, not a child of that block) also needs this for. The
+    // original placement meant every accept-option call touching the
+    // "name match" Tier 2 path threw a ReferenceError at runtime (confirmed via
+    // Babel's own scope resolution during a full-codebase sweep, not just an
+    // ESLint guess) - a plain syntax check can't catch an undefined-reference
+    // error since it's runtime-only, so this had been silently broken since it
+    // was first added.
+    const invMonthsTol = Number(tolerances.invoiceMonthsTolerance) || 2;
+    const invSentDateParsed = parseSheetOrJsDate_(sentDate);
+    const dateWithinTolerance = (slotDateStr) => {
+      if (!invSentDateParsed || !slotDateStr) return null; // null = unknown (no date to compare)
+      const slotDate = parseSheetOrJsDate_(slotDateStr);
+      if (!slotDate) return null;
+      return monthsWithinTolerance_(invSentDateParsed, slotDate, invMonthsTol);
+    };
+
+    // Days to pay: if Paid, calculate from sentDate → datePaid; otherwise use DataChgAlert!B52
+    let daysToPayValue = tolerances.defaultDaysToPay;
+    if (invoiceStatus.toLowerCase() === 'paid' && sentDate && datePaid) {
+      try {
+        const parseDate = (d) => {
+          const months = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+          const parts = d.split(/[-\/]/);
+          if (parts.length === 3) {
+            const monthNum = months[parts[1]?.toLowerCase()?.substring(0, 3)];
+            if (monthNum !== undefined) {
+              const year = parts[2].length === 2 ? 2000 + parseInt(parts[2]) : parseInt(parts[2]);
+              return new Date(year, monthNum, parseInt(parts[0]));
+            }
+            if (parts[0].length === 4) return new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]));
+            return new Date(parseInt(parts[2]), parseInt(parts[1]) - 1, parseInt(parts[0]));
+          }
+          return new Date(d);
+        };
+        const sent = parseDate(sentDate);
+        const paid = parseDate(datePaid);
+        const diffDays = Math.round((paid - sent) / (1000 * 60 * 60 * 24));
+        if (diffDays > 0) daysToPayValue = diffDays;
+      } catch (e) {
+        console.log(`  ⚠️ Could not calculate days to pay from dates: ${e.message}`);
+      }
+    }
+
+    // ── Pre-check: fuzzy client matching + amount/date slot sweep ─────────
+    // Two independent matching signals are computed before sending to Claude:
+    //
+    // Signal A - Fuzzy client name match: checks whether any Confirmed tab client
+    //   name is plausibly the same entity as the invoice client name, using:
+    //   - noise-word stripping (ltd, limited, plc, inc, llc, the, and, &, group, co)
+    //   - normalisation (punctuation, whitespace, case)
+    //   - word-overlap: any single meaningful word shared between names
+    //   - abbreviation detection: initials of one name spell the other
+    //
+    // Signal B - Amount + date sweep of non-real slots (blank ref OR MANUAL-INV):
+    //   - Amount tolerance: max(£5, 1%) domestic, 10% foreign (mirrors GAS automation)
+    //   - Date tolerance: ±invoiceMonthsTolerance months
+    //   - Only considers slots with no real invoice reference (available placeholders)
+    //
+    // Outcomes:
+    //   - Signal A found, Signal B found → Claude receives full table + slot match candidates
+    //   - Signal A found only           → Claude receives full table (existing flow)
+    //   - Signal A NOT found, Signal B found → Claude receives slot match candidates only
+    //   - Neither found                 → hardcoded create_new (no Claude call)
+
+    // Fetch primary currency (KeyInfo!B17) and retainer duration setting (KeyInfo!F18)
+    let primaryCurrency = "GBP";
+    let retainerDurationMode = "Raw date rounding";
+    try {
+      const keyInfoResp = await sheets.spreadsheets.values.batchGet({
+        spreadsheetId: alert.clientId,
+        ranges: ["KeyInfo!B17", "KeyInfo!F18"],
+      });
+      const vRanges = keyInfoResp.data?.valueRanges || [];
+      primaryCurrency = String(vRanges[0]?.values?.[0]?.[0] || "GBP").trim().toUpperCase();
+      retainerDurationMode = String(vRanges[1]?.values?.[0]?.[0] || "Raw date rounding").trim() || "Raw date rounding";
+    } catch (e) {
+      console.log(`  ⚠️ Could not read KeyInfo!B17/F18 - defaulting to GBP / Raw date rounding`);
+    }
+
+    const invoiceCurrency = String(alert.summary?.currency || "GBP").trim().toUpperCase();
+    const isForeignCurrency = invoiceCurrency && invoiceCurrency !== primaryCurrency;
+    console.log(`  Currency: invoice=${invoiceCurrency}, primary=${primaryCurrency}, foreign=${isForeignCurrency}`);
+
+    // Amount tolerance: max(£5.00, 1%) domestic, 10% of invoice amount for foreign
+    invoiceAmtForMatch = totalExclVAT > 0 ? totalExclVAT : invoiceAmount;
+    const amtToleranceFn = (slotAmt) => {
+      if (isForeignCurrency) {
+        return Math.abs(slotAmt - invoiceAmtForMatch) <= invoiceAmtForMatch * 0.10;
+      }
+      // Domestic: max(£5.00, 1% of invoice amount) tolerance (compare in pennies to avoid float errors)
+      const limitPence = Math.max(500, Math.round(Math.abs(invoiceAmtForMatch) * 100 * 0.01));
+      return Math.abs(Math.round(slotAmt * 100) - Math.round(invoiceAmtForMatch * 100)) <= limitPence;
+    };
+
+    // Slot column definitions
+    const INV_SLOT_DEFS = [
+      { amtIdx: 41, refIdx: 42, sentIdx: 43, slotNum: 1, amtCol: "AP", refCol: "AQ", sentCol: "AR", daysCol: "AS", statusCol: "AT", rechCol: "AU", cmCol: "AV" },
+      { amtIdx: 48, refIdx: 49, sentIdx: 50, slotNum: 2, amtCol: "AW", refCol: "AX", sentCol: "AY", daysCol: "AZ", statusCol: "BA", rechCol: "BB", cmCol: "BC" },
+      { amtIdx: 55, refIdx: 56, sentIdx: 57, slotNum: 3, amtCol: "BD", refCol: "BE", sentCol: "BF", daysCol: "BG", statusCol: "BH", rechCol: "BI", cmCol: "BJ" },
+    ];
+
+    // slotMatches and candidateJobs declared here so Tier 1 and Tier 2 can access them regardless of isMissingInvoice
+    let slotMatches = [];
+    let clientFound = false;
+    let candidateJobs = [];
+
+    if (isMissingInvoice) {
+
+      const alertClientStr = alert.summary?.client || invoiceClient;
+      clientFound = alertClientStr && activeData.some(row =>
+        fuzzyClientMatch_(alertClientStr, String(row[0] || ""))
+      );
+      console.log(`  Fuzzy client match for "${alertClientStr}": ${clientFound}`);
+
+      // Group activeData into candidate jobs with parent + child rows
+      // Universal Gate: Exclude any job whose revenue is fully invoiced by real invoices
+      let cji = 1;
+      while (cji < activeData.length) {
+        const row = activeData[cji] || [];
+        const client = String(row[0] || "").trim();
+        const jobName = String(row[1] || "").trim();
+        const code = String(row[2] || "").trim();
+        const revRaw = String(row[32] || "").trim();
+        const directCostsRaw = String(row[33] || "").trim();
+        const vatYesNo = String(row[34] || "").trim();
+        const projType = String(row[35] || "").trim();
+        const startDate = String(row[37] || "").trim();
+        const endDate = String(row[38] || "").trim();
+
+        if (!client && !jobName) {
+          cji++;
+          continue;
+        }
+
+        const parentIdx = cji;
+        const isRetainer = projType.toLowerCase().includes("retainer");
+        const isVarRetainer = isVariableRetainerRow(row);
+        const isFixedRetainer = isRetainer && !isVarRetainer;
+        const jobRows = [{ row, sheetRow: cji + 1, isParent: true }];
+
+        let cjNext = cji + 1;
+        while (cjNext < activeData.length) {
+          const nextRow = activeData[cjNext] || [];
+          const nc = String(nextRow[0] || "").trim();
+          const nj = String(nextRow[1] || "").trim();
+          const nRev = String(nextRow[32] || "").trim();
+          const nCode = String(nextRow[2] || "").trim();
+          const nStart = String(nextRow[37] || "").trim();
+          const nType = String(nextRow[35] || "").trim();
+
+          const isExplicitChild = (nc.toLowerCase() === client.toLowerCase() && nj.toLowerCase() === jobName.toLowerCase()) && !nRev && !hasNonZeroMoney_(nextRow[17]) && !nCode && !nStart && !nType;
+          const isInheritedChild = (!nc && !nj) && nextRow.some(cell => String(cell || "").trim() !== "");
+          if (isExplicitChild || isInheritedChild) {
+            jobRows.push({ row: nextRow, sheetRow: cjNext + 1, isParent: false });
+            cjNext++;
+          } else {
+            break;
+          }
+        }
+        cji = cjNext;
+
+        let totalRealInvoiced = 0;
+        let totalPlaceholderAmts = 0;
+        const slots = [];
+        const nonRealSlots = [];
+
+        for (const { row: jr, sheetRow: rNum } of jobRows) {
+          for (const sd of INV_SLOT_DEFS) {
+            const ref = String(jr[sd.refIdx] || "").trim();
+            const rawAmt = jr[sd.amtIdx];
+            const slotDate = String(jr[sd.sentIdx] || "").trim();
+            const amt = (rawAmt !== undefined && rawAmt !== "") ? (parseFloat(String(rawAmt).replace(/[£$€,\s]/g, "")) || 0) : 0;
+            const isAuto = isAutoInvoicePlaceholderRef_(ref);
+            const isManualPlaceholder = !ref && amt > 0;
+            const isManual = isPlaceholderInvoice(ref);
+            const isDraft = isDraftInvoice(ref, jr[sd.amtIdx + 4]);
+            const isReal = !!(ref && !isManual && !isAuto && !isDraft);
+            const isEmpty = !ref && amt === 0;
+
+            if (isReal) {
+              totalRealInvoiced += amt;
+            } else {
+              totalPlaceholderAmts += amt;
+            }
+
+            const slotObj = {
+              sheetRow: rNum,
+              slotNum: sd.slotNum,
+              amtCol: sd.amtCol,
+              refCol: sd.refCol,
+              sentCol: sd.sentCol,
+              daysCol: sd.daysCol,
+              statusCol: sd.statusCol,
+              rechCol: sd.rechCol,
+              cmCol: sd.cmCol,
+              rawAmt,
+              amt,
+              ref,
+              slotDate,
+              isAuto,
+              isManualPlaceholder,
+              isManual,
+              isReal,
+              isEmpty,
+            };
+            slots.push(slotObj);
+            if (!isReal) {
+              nonRealSlots.push(slotObj);
+            }
+          }
+        }
+
+        const revParsed = parseFloat(revRaw.replace(/[£$€,\s]/g, "")) || 0;
+        const rechargedParsed = parseFloat(String(row[17] || "").replace(/[£$€,\s]/g, "")) || 0;
+        let jobRevenue = revParsed;
+        if (isFixedRetainer) {
+          let contractMonths = jobRows.length;
+          if (startDate && endDate && !isNoEndDateSentinel(endDate)) {
+            const sDate = parseSheetOrJsDate_(startDate);
+            const eDate = parseSheetOrJsDate_(endDate);
+            if (sDate && eDate && eDate >= sDate) {
+              contractMonths = computeInclusiveRetainerMonths(sDate, eDate, retainerDurationMode);
+            }
+          }
+          jobRevenue = revParsed > 0 ? revParsed * contractMonths : 0;
+        }
+        const totalBillable = jobRevenue + rechargedParsed;
+        const effectiveBillable = (totalBillable === 0 && (totalRealInvoiced + totalPlaceholderAmts) > 0)
+          ? (totalRealInvoiced + totalPlaceholderAmts)
+          : totalBillable;
+
+        const uninvoicedRevenue = effectiveBillable - totalRealInvoiced;
+
+        // Universal gate: exclude any job that does not have uninvoiced revenue
+        // (for retainers, slight real-invoice variances must not block matching open placeholder slots)
+        if (uninvoicedRevenue <= 0.01 && !isVarRetainer && !(isFixedRetainer && nonRealSlots.length > 0)) {
+          continue;
+        }
+
+        // Must have at least one non-real slot available
+        if (nonRealSlots.length === 0) {
+          continue;
+        }
+
+        // Prioritise available slots:
+        // 1. Manual placeholder matching within max(£5, 1%)
+        // 2. Automatic placeholder (PLACE-INV-...) buffer
+        // 3. Any remaining Manual placeholder outside max(£5, 1%)
+        // 4. Completely Empty slot
+        const prioritisedAvailSlot =
+          nonRealSlots.find(s => s.isManualPlaceholder && amtToleranceFn(s.amt)) ||
+          nonRealSlots.find(s => s.isAuto) ||
+          nonRealSlots.find(s => s.isManualPlaceholder) ||
+          nonRealSlots.find(s => s.isEmpty) ||
+          nonRealSlots[0];
+
+        candidateJobs.push({
+          parentRowNum: parentIdx + 1,
+          client,
+          jobName,
+          projectCode: code,
+          revenue: revRaw || String(jobRevenue),
+          revenueNum: effectiveBillable,
+          feeRevenueNum: jobRevenue,
+          rechargedExpensesNum: rechargedParsed,
+          totalRealInvoiced,
+          uninvoicedRevenue,
+          directCosts: directCostsRaw,
+          vatYesNo,
+          projectRetainer: projType,
+          startDate,
+          endDate,
+          isRetainer,
+          isVariableRetainer: isVarRetainer,
+          jobRows,
+          slots,
+          nonRealSlots,
+          firstAvailSlot: prioritisedAvailSlot,
+        });
+      }
+
+      console.log(`  ✓ Found ${candidateJobs.length} candidate job(s) with uninvoiced revenue > £0`);
+
+      const checkInvJobDateWindow = (jobStartStr, jobEndStr) => {
+        if (!invSentDateParsed || (!jobStartStr && !jobEndStr)) return false;
+        const sDate = parseSheetOrJsDate_(jobStartStr);
+        const eDate = parseSheetOrJsDate_(jobEndStr);
+        if (!sDate && !eDate) return false;
+        const targetM = invSentDateParsed.getFullYear() * 12 + invSentDateParsed.getMonth();
+        const startM = sDate ? (sDate.getFullYear() * 12 + sDate.getMonth() - invMonthsTol) : targetM;
+        const endM = eDate ? (eDate.getFullYear() * 12 + eDate.getMonth() + invMonthsTol) : targetM;
+        return targetM >= Math.min(startM, endM) && targetM <= Math.max(startM, endM);
+      };
+
+      // Sweep amount-matched slots across candidateJobs (respects universal gate)
+      // Order per job: Manual placeholders matching within max(£5, 1%) first, then Automatic placeholders (PLACE-INV)
+      for (const job of candidateJobs) {
+        const orderedSlotsForMatch = [
+          ...job.nonRealSlots.filter(s => s.isManualPlaceholder),
+          ...job.nonRealSlots.filter(s => !s.isManualPlaceholder),
+        ];
+        for (const slot of orderedSlotsForMatch) {
+          if (slot.amt === 0) continue;
+          const amtMatch = amtToleranceFn(slot.amt);
+          if (!amtMatch) continue;
+          const dateOk = slot.isAuto
+            ? (dateWithinTolerance(slot.slotDate) || checkInvJobDateWindow(job.startDate, job.endDate))
+            : dateWithinTolerance(slot.slotDate);
+          slotMatches.push({
+            rowNum: slot.sheetRow,
+            parentRowNum: job.parentRowNum,
+            jobRowNums: job.jobRows
+              .filter(jr => jr.isParent || String(jr.row?.[0] || "").trim() !== "")
+              .map(jr => jr.sheetRow),
+            client: job.client,
+            jobName: job.jobName,
+            projectCode: job.projectCode,
+            revenue: job.revenue,
+            directCosts: job.directCosts,
+            projectRetainer: job.projectRetainer,
+            startDate: job.startDate,
+            endDate: job.endDate,
+            slotNum: slot.slotNum,
+            slotAmt: slot.amt,
+            slotDate: slot.slotDate,
+            amtMatch: true,
+            dateMatch: dateOk,
+            amtCol: slot.amtCol,
+            refCol: slot.refCol,
+            sentCol: slot.sentCol,
+            daysCol: slot.daysCol,
+            statusCol: slot.statusCol,
+            isManual: slot.isManual,
+            isAuto: slot.isAuto,
+            isManualPlaceholder: slot.isManualPlaceholder,
+          });
+        }
+      }
+
+      // Check job-level MANUAL-INV total matches across candidateJobs
+      for (const job of candidateJobs) {
+        const manualSlots = job.nonRealSlots.filter(s => s.isManual && s.amt > 0);
+        if (manualSlots.length > 1) {
+          const totalManual = manualSlots.reduce((s, sl) => s + sl.amt, 0);
+          if (amtToleranceFn(totalManual)) {
+            const firstSlot = manualSlots[0];
+            const alreadyMatched = slotMatches.some(m => m.rowNum === firstSlot.sheetRow && m.slotNum === firstSlot.slotNum);
+            if (!alreadyMatched) {
+              const dateOk = dateWithinTolerance(firstSlot.slotDate);
+              slotMatches.push({
+                rowNum: firstSlot.sheetRow,
+                parentRowNum: job.parentRowNum,
+                jobRowNums: job.jobRows
+                  .filter(jr => jr.isParent || String(jr.row?.[0] || "").trim() !== "")
+                  .map(jr => jr.sheetRow),
+                client: job.client,
+                jobName: job.jobName,
+                projectCode: job.projectCode,
+                revenue: job.revenue,
+                directCosts: job.directCosts,
+                projectRetainer: job.projectRetainer,
+                startDate: job.startDate,
+                endDate: job.endDate,
+                slotNum: firstSlot.slotNum,
+                slotAmt: totalManual,
+                slotDate: firstSlot.slotDate,
+                amtMatch: true,
+                dateMatch: dateOk,
+                amtCol: firstSlot.amtCol,
+                refCol: firstSlot.refCol,
+                sentCol: firstSlot.sentCol,
+                daysCol: firstSlot.daysCol,
+                statusCol: firstSlot.statusCol,
+                isManual: true,
+                isJobTotalMatch: true,
+                manualSlotsToClear: manualSlots.length,
+              });
+              console.log(`  Job-level MANUAL-INV total match: ${job.client} | ${job.jobName} - total £${totalManual} matches invoice £${invoiceAmtForMatch}`);
+            }
+          }
+        }
+      }
+
+      const hasSlotMatches = slotMatches.length > 0;
+
+      // ── Neither signal found → still send to Claude - it may find non-obvious matches
+      // (e.g. different client name spelling, amount = fraction of job revenue, etc.)
+      if (!clientFound && !hasSlotMatches) {
+        console.log(`  No client match and no slot match - sending to Claude for non-obvious match detection`);
+      }
+
+      // ── Build slot match context block for Claude (if Signal B found) ──
+      // Group matches by job (client + jobName) so Claude sees the COMPLETE picture
+      // for each candidate job - all matching slots AND all other slots on the same job.
+      // This prevents Claude treating parent and child rows as separate jobs.
+      let slotMatchContext = "";
+      if (hasSlotMatches) {
+        // Group all slot matches by job key
+        const jobGroups = new Map(); // key = "client||jobName"
+        for (const m of slotMatches) {
+          const key = `${m.client}||${m.jobName}`;
+          if (!jobGroups.has(key)) {
+            jobGroups.set(key, {
+              client: m.client, jobName: m.jobName,
+              projectCode: m.projectCode, revenue: m.revenue,
+              matchingSlots: [], parentRow: null,
+            });
+          }
+          jobGroups.get(key).matchingSlots.push(m);
+        }
+
+        // For each matched job, also collect ALL slots across ALL rows of that job
+        // (parent + children) from activeData so Claude sees the full invoice picture
+        const jobContextLines = [];
+        for (const [key, group] of jobGroups) {
+          const clientNorm = group.client.toLowerCase();
+          const jobNorm = group.jobName.toLowerCase();
+
+          // Find parent row (has revenue) and all child rows for this job
+          const allJobRows = [];
+          let parentRevenue = group.revenue;
+          let parentStart = '', parentEnd = '', parentVAT = '', parentType = '';
+          let parentRowNum = null;
+          let lastCollectedRi = -1; // track last collected row index for contiguity check
+          for (let ri = 1; ri < activeData.length; ri++) {
+            const r = activeData[ri] || [];
+            const rc = String(r[0] || "").trim().toLowerCase();
+            const rj = String(r[1] || "").trim().toLowerCase();
+            const directMatch = rc === clientNorm && rj === jobNorm;
+            const hasAnyContent = r.some(cell => String(cell || "").trim() !== "");
+            // Child row: blank client/job, has content, AND is contiguous with last collected row
+            const childInherited = allJobRows.length > 0
+              && !r[0] && !r[1]
+              && hasAnyContent
+              && ri === lastCollectedRi + 1; // must be immediately after last collected row
+            if (!directMatch && !childInherited) {
+              // If we've already found the parent and hit a non-matching, non-child row, stop
+              if (parentRowNum !== null && !directMatch) break;
+              continue;
+            }
+            const sheetRow = ri + 1; // activeData[0]=header=row1, ri=1→row2
+            const hasRevenue = !!(String(r[32] || "").trim());
+            if (directMatch && hasRevenue && parentRowNum === null) {
+              parentRowNum = sheetRow;
+              parentRevenue = String(r[32] || "").trim();
+              parentStart = String(r[37] || "").trim();
+              parentEnd = String(r[38] || "").trim();
+              parentVAT = String(r[34] || "").trim();
+              parentType = String(r[35] || "").trim();
+            }
+            allJobRows.push({ row: r, sheetRow, isParent: directMatch && hasRevenue });
+            lastCollectedRi = ri;
+          }
+
+          // Build complete slot picture across all job rows
+          const allSlotLines = [];
+          for (const { row: r, sheetRow, isParent } of allJobRows) {
+            const rowLabel = isParent ? "parent" : "child";
+            const slotDefs = [
+              { amtIdx: 41, refIdx: 42, sentIdx: 43, slotNum: 1 },
+              { amtIdx: 48, refIdx: 49, sentIdx: 50, slotNum: 2 },
+              { amtIdx: 55, refIdx: 56, sentIdx: 57, slotNum: 3 },
+            ];
+            for (const sd of slotDefs) {
+              const ref = String(r[sd.refIdx] || "").trim();
+              const rawAmt = r[sd.amtIdx];
+              const slotDate = String(r[sd.sentIdx] || "").trim();
+              const amt = rawAmt !== undefined && rawAmt !== "" ? parseFloat(String(rawAmt).replace(/[£$€,]/g, "")) || 0 : null;
+              const isManual = isPlaceholderInvoice(ref);
+              const isReal = ref && !isManual;
+              const isEmpty = !ref && (amt === null || amt === 0);
+
+              // Is this one of the backend-matched slots?
+              const isMatched = group.matchingSlots.some(m => m.rowNum === sheetRow && m.slotNum === sd.slotNum);
+
+              let slotDesc;
+              if (isEmpty) {
+                slotDesc = "(empty)";
+              } else if (isReal) {
+                slotDesc = `${ref} £${amt?.toFixed(2) || "?"} sent:${slotDate || "?"} [REAL - do not overwrite]`;
+              } else if (isManual) {
+                const manualAmtMatch = amt && Math.abs(amt - invoiceAmount) < 0.01;
+                // Check if this is part of a job-total match (invoice covers full job revenue via multiple placeholder slots)
+                const isJobTotalMatch = group.matchingSlots.some(m => m.isJobTotalMatch && m.rowNum === sheetRow && m.slotNum === sd.slotNum);
+                const jobTotalNote = isJobTotalMatch ? ` ← INVOICE COVERS FULL JOB REVENUE - PLACE HERE AND CLEAR ALL OTHER PLACEHOLDER SLOTS` : (manualAmtMatch ? " ← AMOUNT MATCHES THIS INVOICE" : "");
+                slotDesc = `${ref} £${amt?.toFixed(2) || "?"} sent:${slotDate || "?"} [placeholder${jobTotalNote}]`;
+              } else {
+                // Blank-ref placeholder - show explicit date comparison vs invoice sent date
+                const dateResult = dateWithinTolerance(slotDate);
+                let dateTag;
+                if (!slotDate) {
+                  dateTag = "no date recorded";
+                } else if (invSentDateParsed && parseSheetOrJsDate_(slotDate)) {
+                  const diffMonths = Math.abs((parseSheetOrJsDate_(slotDate) - invSentDateParsed) / (1000 * 60 * 60 * 24 * 30.4));
+                  const direction = parseSheetOrJsDate_(slotDate) > invSentDateParsed ? "after" : "before";
+                  if (diffMonths < 0.1) {
+                    dateTag = `slot date ${slotDate} vs invoice ${sentDate} = EXACT MATCH`;
+                  } else {
+                    dateTag = `slot date ${slotDate} vs invoice ${sentDate} = ${diffMonths.toFixed(1)} months ${direction} invoice ${dateResult ? "✓ within tolerance" : "✗ outside tolerance"}`;
+                  }
+                } else {
+                  dateTag = `slot date ${slotDate} (invoice sent: ${sentDate || "unknown"})`;
+                }
+                slotDesc = `[blank-ref placeholder] £${amt?.toFixed(2) || "?"} | ${dateTag}${isMatched ? " ← AMOUNT MATCHES THIS INVOICE" : ""}`;
+              }
+              allSlotLines.push(`    Row ${sheetRow} (${rowLabel}) Inv${sd.slotNum}: ${slotDesc}`);
+            }
+          }
+
+          const matchCount = group.matchingSlots.length;
+          const bestDateMatch = group.matchingSlots.some(m => m.dateMatch === true);
+          const toleranceNote = isForeignCurrency
+            ? `10% foreign currency tolerance`
+            : `max(£5, 1%) domestic tolerance`;
+
+          jobContextLines.push(
+            `JOB: ${group.client} | ${group.jobName}${group.projectCode ? ` (${group.projectCode})` : ""} | Revenue: ${parentRevenue}${parentType ? ` | Type: ${parentType}` : ""}${parentStart ? ` | ${parentStart}→${parentEnd}` : ""}
+  Dashboard client name: "${group.client}" | Invoice client name: "${alertClientStr}"${group.client.toLowerCase() !== alertClientStr.toLowerCase() ? ` ← NAMES DIFFER - if you recommend this job, also write "${alertClientStr}" to col A of ALL rows for this job (rows: ${allJobRows.map(r => r.sheetRow).join(", ")})` : " ← names match"}
+  ${matchCount} slot(s) with amount matching invoice £${invoiceAmtForMatch.toFixed(2)} (${toleranceNote}) - date ${bestDateMatch ? "✓ at least one slot within tolerance" : "✗ no slot within date tolerance"}
+  ALL SLOTS FOR THIS JOB (${allJobRows.length} row${allJobRows.length > 1 ? "s" : ""} = ${allJobRows.length * 3} slots total - parent + child rows combined):
+${allSlotLines.join("\n")}`
+          );
+        }
+
+        const toleranceHeader = isForeignCurrency
+          ? `(Foreign currency - ${invoiceCurrency} vs primary ${primaryCurrency} - amount tolerance 10%)`
+          : `(Domestic currency - amount tolerance max(£5, 1%), date tolerance ±${invMonthsTol} months)`;
+
+        slotMatchContext = `
+PLACEHOLDER SLOT MATCHES - PRE-COMPUTED BY BACKEND ${toleranceHeader}:
+The backend found non-real invoice slots whose amounts match this invoice within tolerance.
+CRITICAL: Parent and child rows below belong to the SAME JOB - treat them as a single unit with up to ${3 * (slotMatches[0] ? (jobGroups.get(`${slotMatches[0].client}||${slotMatches[0].jobName}`)?.matchingSlots?.length || 1) : 1)} slots total.
+Invoice amount to place: £${invoiceAmtForMatch.toFixed(2)}, sent date: ${sentDate || "unknown"}
+
+${jobContextLines.join("\n\n")}
+
+INSTRUCTIONS FOR USING THESE MATCHES:
+- Slots marked "← AMOUNT MATCHES THIS INVOICE" are the backend-confirmed candidates
+- Slots marked "← INVOICE COVERS FULL JOB REVENUE - PLACE HERE AND CLEAR ALL OTHER PLACEHOLDER SLOTS" mean the invoice amount equals the total of all placeholders on this job. In this case: place the invoice in that slot (slot 1), write all 5 invoice fields to it, and clear ALL other placeholder slots on this job (write blank to all 5 fields of each remaining placeholder slot).
+- A slot with both amount match AND date match (✓) is the most likely target
+- A slot with amount match but date mismatch (✗) is still a valid option, with lower confidence - state the actual date difference
+- NEVER describe a date-tolerance match as "exact" - state the actual difference in months
+- The job's total revenue is split across ALL slots (parent + child rows combined)
+- When recommending a slot, use the actual sheet row number shown (e.g. Row 263 or Row 264)
+- CLIENT NAME MISMATCH: If the dashboard client name and invoice client name differ (marked "← NAMES DIFFER"), you MUST include writes of the invoice client name to column A of ALL rows for that job as part of recommendedActions - the accounting system name is authoritative`;
+      }
+
+      // Inject both signals into the prompt via a pre-analysis block that Claude receives
+      // alongside (or instead of) the full confirmed tab table.
+      // Store on a variable that the prompt builder below will pick up.
+      // We set a flag so the prompt knows to include the slot match section.
+      alert._preAnalysis = {
+        clientFound,
+        hasSlotMatches,
+        slotMatchContext,
+        isForeignCurrency,
+        invoiceCurrency,
+        primaryCurrency,
+      };
+    }
+
+    // ── TIER 1: Single slot match within tolerance - generate option without Claude ─
+    // Conditions: exactly one slot match, amount within tolerance (max(£5, 1%)), date within
+    // tolerance, not a job-total MANUAL-INV scenario (those need clearing logic).
+    // Client name must match (clientFound). If any condition fails → Tier 2 (Claude).
+    const tier1PreAnalysis = alert._preAnalysis || {};
+    const tier1Eligible = (
+      tier1PreAnalysis.hasSlotMatches &&
+      tier1PreAnalysis.clientFound &&
+      slotMatches.length === 1 &&
+      slotMatches[0].dateMatch &&
+      !slotMatches[0].isJobTotalMatch &&
+      !tier1PreAnalysis.isForeignCurrency
+    );
+
+    if (tier1Eligible) {
+      const m = slotMatches[0];
+      const slotColLetter = m.amtCol; // e.g. "AP"
+      const refColLetter = m.refCol;
+      const sentColLetter = m.sentCol;
+      const daysColLetter = m.daysCol;
+      const statColLetter = m.statusCol;
+      const rowNum = m.rowNum;
+      const slotNum = m.slotNum;
+      const isManual = m.isManual;
+      const slotLabel = `${m.client} - ${m.jobName} (Row ${rowNum} Slot ${slotNum})`;
+      const slotDesc = isManual ? "replacing placeholder" : "replacing the blank placeholder";
+      console.log(`  ✅ Tier 1 match - generating option without Claude: ${slotLabel}`);
+
+      const parentRow = m.parentRowNum || rowNum;
+      const tier1InvClient = String(alert.summary?.client || invoiceClient || alert.data?.accounting?.[0] || "").trim();
+      const tier1RecActions = [
+        `Place invoice ${invoiceRef} (£${invoiceAmtForMatch.toFixed(2)}) in invoice slot ${slotNum} of the ${m.client} ${m.jobName} ${isManual ? "project, " + slotDesc : "job"}`,
+        [
+          `write ${invoiceAmtForMatch.toFixed(2)} to ${slotColLetter}${rowNum} (invoice ${slotNum} amount)`,
+          `write ${invoiceRef} to ${refColLetter}${rowNum} (invoice ${slotNum} reference)`,
+          `write ${sentDate || ""} to ${sentColLetter}${rowNum} (invoice ${slotNum} sent date)`,
+          `write ${daysToPayValue || 30} to ${daysColLetter}${rowNum} (invoice ${slotNum} days to pay)`,
+          `write ${invoiceStatus || "Sent"} to ${statColLetter}${rowNum} (invoice ${slotNum} status)`,
+        ].join(", "),
+      ];
+      if (tier1InvClient && tier1InvClient.toLowerCase() !== String(m.client || "").trim().toLowerCase()) {
+        const targetClientRows = m.jobRowNums?.length ? m.jobRowNums : [parentRow];
+        tier1RecActions.push(
+          targetClientRows.map(r => `write "${tier1InvClient.replace(/"/g, "'")}" to A${r}`).join(", ")
+        );
+      }
+
+      const isExactTier1Amt = Math.abs(Math.round((m.slotAmt || 0) * 100) - Math.round(invoiceAmtForMatch * 100)) <= 5;
+      const tier1Option = {
+        optionId: 1,
+        title: `Place in ${m.client} - ${m.jobName} - ${isExactTier1Amt ? "exact amount match" : "amount match"}, ${isManual ? "replacing placeholder" : "date match"}`,
+        matchType: "existing_job",
+        jobRow: parentRow,
+        jobName: m.jobName,
+        jobRevenue: m.revenue,
+        targetRowNum: rowNum,
+        targetSlotType: "invoice",
+        targetSlotNum: slotNum,
+        jobDetails: {
+          clientName: m.client,
+          jobName: m.jobName,
+          projectCode: m.projectCode,
+          revenue: m.revenue,
+          directCosts: m.directCosts || "£0",
+          projectRetainer: m.projectRetainer,
+          startDate: m.startDate,
+          endDate: m.endDate,
+          rowNum: parentRow,
+        },
+        matchAnalysis: {
+          matchConfidence: "High",
+          reasonForChoice: `${isExactTier1Amt ? `Amount exact match (£${invoiceAmtForMatch.toFixed(2)})` : `Amount match within tolerance (invoice £${invoiceAmtForMatch.toFixed(2)} vs slot £${Number(m.slotAmt || 0).toFixed(2)})`}. Client name match (${m.client}). Invoice sent ${sentDate} vs slot date ${m.slotDate} - within tolerance.`,
+          discrepancies: "None",
+        },
+        recommendedActions: tier1RecActions,
+        slotBreakdown: { lines: [`Row ${rowNum} Slot ${slotNum}: ${invoiceRef} £${invoiceAmtForMatch.toFixed(2)} ← this invoice`], correctedTotal: `£${invoiceAmtForMatch.toFixed(2)}`, currentRevenue: `£${m.revenue || 0}` },
+      };
+
+      tier1Option.jobRowsData = await fetchJobRowsForDisplay(
+        sheets, alert.clientId, "Confirmed", parentRow,
+        { type: "invoice", rowNum, slotNum },
+        sharedData
+      );
+
+      const tier1Summary = `Invoice ${invoiceRef} ${m.client} - ${m.jobName}`;
+      await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
+      const memRowsTier1 = await readAlertMemory(sheets, automationCommanderSheetId);
+      const memRowTier1 = findMemoryRow(memRowsTier1, fingerprintHash);
+      if (memRowTier1) {
+        await updateAlertMemoryRow(sheets, automationCommanderSheetId, memRowTier1.rowIndex, { ...memRowTier1, cachedOptionsJSON: JSON.stringify([tier1Option]) });
+      } else {
+        await appendAlertMemoryRow(sheets, automationCommanderSheetId, { fingerprintHash, alertType: "invoice", clientName: alert.clientName || "", alertSummary: tier1Summary, cachedOptionsJSON: JSON.stringify([tier1Option]), status: "cached" });
+      }
+      await syncRefreshedAlertOptionsToRedis_(alert, fingerprintHash, [tier1Option]);
+      return res.status(200).json({ success: true, options: [tier1Option], alertId: alert.rowNumber, previousIgnoreReason });
+    }
+
+    // ── TIER 2: System-generated options (ambiguous, no match, or foreign currency) ─
+    // If forceAI is set, send the full Confirmed tab to Claude as before.
+    if (req.body.forceAI === true) {
+      console.log("  🤖 forceAI=true - using Claude for invoice options");
+      // Build compact confirmed tab summary for Claude
+      const aiInvRows = activeData.slice(0, Math.min(activeData.length, 200)).map((row, ridx) => {
+        const inv1 = `${row[42] || "(empty)"} £${row[41] || "?"} sent:${row[43] || "?"}`;
+        const inv2 = `${row[49] || "(empty)"} £${row[48] || "?"} sent:${row[50] || "?"}`;
+        const inv3 = `${row[56] || "(empty)"} £${row[55] || "?"} sent:${row[57] || "?"}`;
+        return `Row ${ridx + 1} | ${row[0] || ""} | ${row[1] || ""} | Rev:${row[32] || ""} | Inv1:${inv1} | Inv2:${inv2} | Inv3:${inv3}`;
+      }).join("\n");
+      const aiInvPrompt = `You are a financial reconciliation assistant. Place this invoice into the correct slot in the Confirmed tab.
+Invoice: #${invoiceNo}, Amount excl VAT: £${totalExclVAT}, Gross: £${grossAmount}, Sent: ${invSentDate}, Status: ${invStatus}
+Client: ${invClient}, Job description: ${invJob}
+${alert._preAnalysis?.slotMatchContext || "No pre-computed slot matches."}
+Confirmed tab (first 200 rows):
+${aiInvRows}
+Return a JSON array of options. Each option: optionId, title, matchType (existing_job|info), jobRow, jobName, jobRevenue, matchAnalysis (matchConfidence, amountMatch, dateRangeMatch, reasonForChoice, discrepancies), recommendedActions (array of strings), slotBreakdown.`;
+      const aiInvMsg = await anthropic.messages.create({ model: "claude-sonnet-4-6", max_tokens: 4000, messages: [{ role: "user", content: aiInvPrompt }] });
+      await logClaudeUsage_(sheets, automationCommanderSheetId, alert.clientName || "", "invoice", aiInvMsg.usage?.input_tokens || 0, aiInvMsg.usage?.output_tokens || 0).catch(() => { });
+      let aiInvOptions = [];
+      try {
+        const rawInv = aiInvMsg.content[0].type === "text" ? aiInvMsg.content[0].text : "";
+        const cleanInv = rawInv.replace(/```json/g, "").replace(/```/g, "").trim();
+        const arrInv = cleanInv.slice(cleanInv.indexOf("["), cleanInv.lastIndexOf("]") + 1);
+        aiInvOptions = JSON.parse(arrInv);
+        if (!Array.isArray(aiInvOptions)) aiInvOptions = [aiInvOptions];
+      } catch (e) { aiInvOptions = [{ optionId: 1, title: "AI response could not be parsed", matchType: "info", recommendedActions: [] }]; }
+      const aiInvSummary = `Invoice ${invoiceRef} ${invClient} - ${invJob}`;
+      if (memoryRow) { await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, { ...memoryRow, cachedOptionsJSON: JSON.stringify(aiInvOptions) }); }
+      else { await appendAlertMemoryRow(sheets, automationCommanderSheetId, { fingerprintHash, alertType: "invoice", clientName: alert.clientName || "", alertSummary: aiInvSummary, cachedOptionsJSON: JSON.stringify(aiInvOptions), status: "cached" }); }
+      return res.status(200).json({ success: true, options: aiInvOptions, alertId: alert.rowNumber, previousIgnoreReason });
+    }
+    // ── Tier 2 (System candidate ranking) ────────────────────────────────
+    // Signals:
+    // - Signal A: Client/job name fuzzy overlap, with amount-matched placeholder slots (or job-level total match)
+    // - Signal B: Client name match for a job that has uninvoiced revenue (targeting the first available non-real slot)
+    // - Signal C: Amount-matched placeholder slots (or job-level total match) without client/job name match
+    // Priority order: Exact/partial client match -> Budget fit -> Date proximity -> Job recency
+    // Limit: strictly top 2 options maximum
+
+    // Noise-word stripping for job name matching
+    const INV_NOISE = new Set(["ltd", "limited", "plc", "inc", "llc", "llp", "the", "and", "&",
+      "group", "co", "corp", "corporation", "holdings", "international", "uk", "us",
+      "solutions", "services", "consulting", "consultancy", "project", "projects"]);
+    const normInvWords = s => String(s || "").toLowerCase()
+      .replace(/['"\-.,()/#]/g, " ").replace(/\s+/g, " ").trim()
+      .split(" ").filter(w => w.length > 1 && !INV_NOISE.has(w));
+
+    const effectiveInvClient = alert.summary?.client || invoiceClient || invClient || "";
+    const effectiveInvJob = alert.summary?.job || invoiceJob || invJob || "";
+
+    const invJobWords = normInvWords(effectiveInvJob);
+    const invClientWords = normInvWords(effectiveInvClient);
+
+    const tier2Options = [];
+    const seenJobKeys = new Set();
+
+    for (const job of candidateJobs) {
+      const jClientWords = normInvWords(job.client);
+      const jJobWords = normInvWords(job.jobName);
+
+      const isExactClient = !!(effectiveInvClient && job.client.toLowerCase() === effectiveInvClient.toLowerCase());
+      const isPartialClient = !isExactClient && (
+        fuzzyClientMatch_(effectiveInvClient, job.client) ||
+        (invClientWords.length > 0 && invClientWords.some(w => jClientWords.includes(w)))
+      );
+      const hasClientMatch = isExactClient || isPartialClient;
+      const isJobNameMatch = invJobWords.length > 0 && invJobWords.some(w => jJobWords.includes(w));
+      const hasNameOverlap = hasClientMatch || isJobNameMatch;
+
+      const clientRank = isExactClient ? 3 : (isPartialClient ? 2 : (isJobNameMatch ? 1 : 0));
+
+      // Preference is given to Manual placeholders matching within max(£5, 1%) first, then Automatic placeholders matching within max(£5, 1%)
+      let matchingSlot =
+        job.nonRealSlots.find(s => s.isManualPlaceholder && amtToleranceFn(s.amt)) ||
+        job.nonRealSlots.find(s => s.amt > 0 && amtToleranceFn(s.amt)) ||
+        null;
+      let isJobTotalMatch = false;
+
+      if (!matchingSlot) {
+        const manualSlots = job.nonRealSlots.filter(s => s.isManual && s.amt > 0);
+        if (manualSlots.length > 1) {
+          const totalManual = manualSlots.reduce((s, sl) => s + sl.amt, 0);
+          if (amtToleranceFn(totalManual)) {
+            matchingSlot = job.firstAvailSlot;
+            isJobTotalMatch = true;
+          }
+        }
+      }
+
+      const isAmountMatch = !!matchingSlot;
+
+      // Classify signal
+      let signalType = null;
+      let targetSlot = null;
+
+      if (isAmountMatch && hasNameOverlap) {
+        signalType = "Signal A";
+        targetSlot = matchingSlot;
+      } else if (!isAmountMatch && hasClientMatch) {
+        signalType = "Signal B";
+        targetSlot = job.firstAvailSlot; // First available non-real slot
+      } else if (isAmountMatch && !hasNameOverlap) {
+        signalType = "Signal C";
+        targetSlot = matchingSlot;
+      } else {
+        // Disqualified: neither amount match nor client name match
+        continue;
+      }
+
+      const jobKey = `${job.parentRowNum}-${job.client}-${job.jobName}`;
+      if (seenJobKeys.has(jobKey)) continue;
+      seenJobKeys.add(jobKey);
+
+      // Budget fit check: new total <= job revenue
+      const newTotal = job.totalRealInvoiced + invoiceAmtForMatch;
+      const budgetFits = job.revenueNum === 0 || newTotal <= (job.revenueNum + 0.01);
+
+      // Date proximity check
+      const targetDate = targetSlot.slotDate;
+      const dateMatch = dateWithinTolerance(targetDate);
+      let dateDiffMs = null;
+      if (invSentDateParsed && targetDate) {
+        const parsedTargetDate = parseSheetOrJsDate_(targetDate);
+        if (parsedTargetDate) {
+          dateDiffMs = Math.abs(parsedTargetDate.getTime() - invSentDateParsed.getTime());
+        }
+      }
+
+      const isManual = targetSlot.isManual;
+      const slotDesc = isManual ? "replacing placeholder" : (targetSlot.isEmpty ? "empty slot" : "replacing blank placeholder");
+      const dateNote = dateMatch === true
+        ? `Invoice sent ${sentDate}, slot date ${targetDate} - within tolerance`
+        : (targetDate ? `Invoice sent ${sentDate}, slot date ${targetDate} - outside date tolerance` : "No slot date recorded");
+
+      let optTitle = "";
+      let optExplanation = "";
+      let confidence = "Medium";
+
+      if (job.isVariableRetainer && (signalType === "Signal A" || signalType === "Signal B")) {
+        confidence = dateMatch ? "High" : "Medium";
+        if (job.totalRealInvoiced === 0) {
+          optTitle = `Attach to ${job.client} - ${job.jobName} and update monthly revenue (£${job.feeRevenueNum.toFixed(2)} → £${invoiceAmtForMatch.toFixed(2)})`;
+          optExplanation = `Variable retainer month matches client and period. Attaching invoice replaces the base forecast and updates monthly revenue to £${invoiceAmtForMatch.toFixed(2)}.`;
+        } else {
+          optTitle = `Add as extra invoice on ${job.client} - ${job.jobName} and increase monthly revenue (+£${invoiceAmtForMatch.toFixed(2)})`;
+          optExplanation = `Month already has £${job.totalRealInvoiced.toFixed(2)} invoiced. Adding this invoice increases monthly revenue to £${newTotal.toFixed(2)}.`;
+        }
+      } else if (signalType === "Signal A") {
+        confidence = dateMatch ? "High" : "Medium";
+        if (isJobTotalMatch) {
+          optTitle = `Place in ${job.client} - ${job.jobName} - covers full job revenue, replacing placeholders`;
+          optExplanation = `Invoice amount (£${invoiceAmtForMatch.toFixed(2)}) matches total placeholder slots across job. Placing in slot ${targetSlot.slotNum} (Row ${targetSlot.sheetRow}) and clearing other placeholders.`;
+        } else {
+          optTitle = `Place in ${job.client} - ${job.jobName} - amount match, ${slotDesc}`;
+          optExplanation = `Invoice amount £${invoiceAmtForMatch.toFixed(2)} matches slot £${targetSlot.amt.toFixed(2)}. ${dateNote}.`;
+        }
+      } else if (signalType === "Signal B") {
+        confidence = dateMatch ? "Medium" : "Low";
+        const amtDiffNote = targetSlot.amt > 0 ? `, slot is £${targetSlot.amt.toFixed(2)}` : "";
+        optTitle = `Place in ${job.client} - ${job.jobName} - client match, ${targetSlot.isManual ? "placeholder" : "blank placeholder"}${amtDiffNote}`;
+        optExplanation = `Client name matches invoice. Job has £${job.uninvoicedRevenue.toFixed(2)} uninvoiced revenue. Placing in first available slot ${targetSlot.slotNum} (Row ${targetSlot.sheetRow}).`;
+      } else {
+        // Signal C
+        confidence = "Low";
+        optTitle = `Place in ${job.client} - ${job.jobName} - amount match (unmatched client name), ${slotDesc}`;
+        optExplanation = `Invoice amount £${invoiceAmtForMatch.toFixed(2)} matches slot £${targetSlot.amt.toFixed(2)}, but client name differs (${job.client} vs ${effectiveInvClient || "invoice client"}).`;
+      }
+
+      const slotLines = [`Row ${targetSlot.sheetRow} Slot ${targetSlot.slotNum}: ${invoiceRef} £${invoiceAmtForMatch.toFixed(2)} ← this invoice`];
+      const revPrefix = job.rechargedExpensesNum > 0
+        ? `Billable budget: £${job.revenueNum.toFixed(2)} (£${job.feeRevenueNum.toFixed(2)} fee + £${job.rechargedExpensesNum.toFixed(2)} recharged)`
+        : `Revenue: £${job.revenueNum.toFixed(2)}`;
+      const revLine = job.revenueNum > 0
+        ? `${revPrefix} | Invoiced to date (real): £${job.totalRealInvoiced.toFixed(2)} | New total: £${newTotal.toFixed(2)} | Remaining: £${(job.revenueNum - newTotal).toFixed(2)}`
+        : `Revenue: unknown`;
+
+      const recActions = [
+        `Place invoice ${invoiceRef} (£${invoiceAmtForMatch.toFixed(2)}) in ${job.client} - ${job.jobName} slot ${targetSlot.slotNum} (Row ${targetSlot.sheetRow}), ${slotDesc}`,
+        [
+          `write ${invoiceAmtForMatch.toFixed(2)} to ${targetSlot.amtCol}${targetSlot.sheetRow}`,
+          `write ${invoiceRef} to ${targetSlot.refCol}${targetSlot.sheetRow}`,
+          `write ${sentDate || ""} to ${targetSlot.sentCol}${targetSlot.sheetRow}`,
+          `write ${daysToPayValue || 30} to ${targetSlot.daysCol}${targetSlot.sheetRow}`,
+          `write ${invoiceStatus || "Sent"} to ${targetSlot.statusCol}${targetSlot.sheetRow}`,
+        ].join(", "),
+      ];
+
+      if (isJobTotalMatch) {
+        for (const s of job.nonRealSlots) {
+          if (s.sheetRow === targetSlot.sheetRow && s.slotNum === targetSlot.slotNum) continue;
+          if (s.isManual || s.amt > 0) {
+            recActions.push([
+              `write "" to ${s.amtCol}${s.sheetRow}`,
+              `write "" to ${s.refCol}${s.sheetRow}`,
+              `write "" to ${s.sentCol}${s.sheetRow}`,
+              `write "" to ${s.daysCol}${s.sheetRow}`,
+              `write "" to ${s.statusCol}${s.sheetRow}`,
+              `write "" to ${s.rechCol}${s.sheetRow}`,
+              `write "" to ${s.cmCol}${s.sheetRow}`,
+            ].join(", "));
+          }
+        }
+      }
+
+      const tier2InvClient = String(effectiveInvClient || "").trim();
+      if (tier2InvClient && tier2InvClient.toLowerCase() !== String(job.client || "").trim().toLowerCase()) {
+        const targetClientRows = (job.jobRows || [])
+          .filter(jr => jr.isParent || String(jr.row?.[0] || "").trim() !== "")
+          .map(jr => jr.sheetRow);
+        if (targetClientRows.length > 0) {
+          recActions.push(
+            targetClientRows.map(r => `write "${tier2InvClient.replace(/"/g, "'")}" to A${r}`).join(", ")
+          );
+        }
+      }
+
+      tier2Options.push({
+        optionId: tier2Options.length + 1,
+        title: optTitle,
+        actionButtonText: "Place invoice in job",
+        matchType: "existing_job",
+        jobRow: job.parentRowNum,
+        jobName: job.jobName,
+        jobRevenue: job.revenue,
+        targetRowNum: targetSlot.sheetRow,
+        targetSlotType: "invoice",
+        targetSlotNum: targetSlot.slotNum,
+        explanation: optExplanation,
+        jobDetails: {
+          clientName: job.client,
+          jobName: job.jobName,
+          projectCode: job.projectCode,
+          revenue: job.revenue,
+          directCosts: job.directCosts || "£0",
+          projectRetainer: job.projectRetainer,
+          startDate: job.startDate,
+          endDate: job.endDate,
+          rowNum: job.parentRowNum,
+        },
+        matchingDetails: {
+          unmatchedJobSummary: {
+            clientName: effectiveInvClient,
+            jobName: job.jobName,
+            projectCode: "",
+            revenue: String(job.revenue || ""),
+            startDate: job.startDate || "",
+            endDate: "",
+            likelihood: "",
+          },
+          matchedJobDetails: {
+            clientName: job.client,
+            jobName: job.jobName,
+            projectCode: job.projectCode,
+            revenue: job.revenue,
+            startDate: job.startDate || "",
+            endDate: "",
+          },
+        },
+        matchAnalysis: {
+          matchConfidence: confidence,
+          amountMatch: isAmountMatch ? `YES - invoice £${invoiceAmtForMatch.toFixed(2)} matches slot £${targetSlot.amt.toFixed(2)} (within tolerance)` : `NO - invoice is £${invoiceAmtForMatch.toFixed(2)}${targetSlot.amt > 0 ? `, slot is £${targetSlot.amt.toFixed(2)}` : ""}`,
+          dateRangeMatch: dateMatch === null ? (targetDate ? "UNKNOWN" : "N/A") : (dateMatch ? "YES" : "PARTIAL - outside date tolerance"),
+          projectCodeMatch: "N/A",
+          reasonForChoice: optExplanation,
+          discrepancies: dateMatch ? "None" : `Date outside tolerance: ${dateNote}`,
+          whyItDidntAutoMatch: "Multiple slot matches, client mismatch, or foreign currency - system presented candidate options",
+        },
+        recommendedActions: recActions,
+        slotBreakdown: { lines: slotLines, correctedTotal: `£${newTotal.toFixed(2)}`, currentRevenue: `£${job.revenueNum.toFixed(2)}`, revLine },
+        _signalType: signalType,
+        _clientRank: clientRank,
+        _rankStartDate: job.startDate || "",
+        _rankBudgetFits: budgetFits,
+        _rankDateMatch: dateMatch === true,
+        _dateDiffMs: dateDiffMs,
+      });
+    }
+
+    // Rank options: Exact/partial client match -> Budget fit -> Date proximity -> Job recency
+    const parseRankDate = (d) => {
+      if (!d) return null;
+      const MONTHS_MAP = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+      const m = String(d).match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})$/);
+      if (!m) return null;
+      const mIdx = MONTHS_MAP[m[2].toLowerCase()];
+      if (mIdx === undefined) return null;
+      const yr = m[3].length === 2 ? 2000 + parseInt(m[3]) : parseInt(m[3]);
+      return new Date(yr, mIdx, parseInt(m[1])).getTime();
+    };
+
+    tier2Options.sort((a, b) => {
+      // 1. Exact or partial client match (highest priority)
+      if (a._clientRank !== b._clientRank) {
+        return b._clientRank - a._clientRank;
+      }
+      // 2. Budget fit - options that don't exceed job revenue come first
+      if (a._rankBudgetFits !== b._rankBudgetFits) {
+        return a._rankBudgetFits ? -1 : 1;
+      }
+      // 3. Date proximity
+      if (a._rankDateMatch !== b._rankDateMatch) {
+        return a._rankDateMatch ? -1 : 1;
+      }
+      if (a._dateDiffMs !== null && b._dateDiffMs !== null && a._dateDiffMs !== b._dateDiffMs) {
+        return a._dateDiffMs - b._dateDiffMs;
+      }
+      // 4. Job recency (more recent job start date first)
+      const da = parseRankDate(a._rankStartDate);
+      const db = parseRankDate(b._rankStartDate);
+      if (da !== null && db !== null && da !== db) {
+        return db - da;
+      }
+      if (da !== null && db === null) return -1;
+      if (da === null && db !== null) return 1;
+
+      // Tie-breaker: earlier row number
+      return (a.jobRow || 0) - (b.jobRow || 0);
+    });
+
+    // Strictly top 2 options maximum
+    const top2Tier2Options = tier2Options.slice(0, 2);
+
+    // Renumber and cache
+    let options = top2Tier2Options.map((o, i) => {
+      const { _signalType, _clientRank, _rankStartDate, _rankBudgetFits, _rankDateMatch, _dateDiffMs, ...clean } = o;
+      return { ...clean, optionId: i + 1 };
+    });
+    console.log(`  ✅ System-generated ${options.length} invoice options (capped at top 2)`);
+
+    // If no Confirmed job matches were found for this missing invoice, scan Pipeline jobs
+    // to provide informational matches only (user cannot place directly onto Pipeline).
+    if (isMissingInvoice && options.length === 0) {
+      try {
+        let pipelineData = [];
+        if (sharedData && Array.isArray(sharedData.pipelineData)) {
+          pipelineData = sharedData.pipelineData;
+        } else if (alert.clientId) {
+          const pipeResp = await withRetry(() => sheets.spreadsheets.values.get({
+            spreadsheetId: alert.clientId,
+            range: "Pipeline!A1:DD5000",
+          }));
+          pipelineData = pipeResp.data.values || [];
+        }
+        if (pipelineData.length > 0) {
+          options = findPipelineInvoiceInfoMatches_({
+            pipelineData,
+            effectiveInvClient,
+            effectiveInvJob,
+            invoiceAmtForMatch,
+            invSentDateParsed,
+            sentDate,
+            amtToleranceFn,
+            dateWithinTolerance,
+            normInvWords,
+            invClientWords,
+            invJobWords,
+            retainerDurationMode,
+          });
+          console.log(`  ℹ️ Pipeline informational scan found ${options.length} potential match(es)`);
+        }
+      } catch (pipeErr) {
+        console.log(`  ⚠️ Pipeline informational check (invoice) failed (non-fatal): ${pipeErr.message}`);
+      }
+    }
+
+    // Attach jobRowsData for spreadsheet-style display - cache by tab+row+slot since
+    // different options can target different tabs or slots
+    const invJobRowCache = new Map();
+    for (const opt of options) {
+      if (!opt.jobRow) continue;
+      const optTab = opt.tabName || opt.jobDetails?.tabName || (opt.matchType === "pipeline_info" ? "Pipeline" : "Confirmed");
+      const highlightSlot = (opt.targetSlotType && opt.targetSlotNum)
+        ? { type: opt.targetSlotType, rowNum: opt.targetRowNum || opt.jobRow, slotNum: opt.targetSlotNum }
+        : null;
+      const cacheKey = `${optTab}-${opt.jobRow}-${highlightSlot?.rowNum ?? "same"}-${highlightSlot?.slotNum ?? "none"}`;
+      if (!invJobRowCache.has(cacheKey)) {
+        invJobRowCache.set(cacheKey, await fetchJobRowsForDisplay(sheets, alert.clientId, optTab, opt.jobRow, highlightSlot, sharedData));
+      }
+      opt.jobRowsData = invJobRowCache.get(cacheKey);
+    }
+
+    const invSummary = `Invoice ${invoiceRef} ${effectiveInvClient} - ${effectiveInvJob}`;
+    const invPipelineChecked = Boolean(isMissingInvoice);
+    if (memoryRow) {
+      const updatedInvSnapshot = invPipelineChecked ? withPipelineCheckedSnapshot_(memoryRow.dataSnapshot) : memoryRow.dataSnapshot;
+      await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, {
+        ...memoryRow,
+        cachedOptionsJSON: JSON.stringify(options),
+        dataSnapshot: updatedInvSnapshot,
+      });
+    } else {
+      await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
+        fingerprintHash, alertType: "invoice", clientName: alert.clientName || "",
+        alertSummary: invSummary, cachedOptionsJSON: JSON.stringify(options),
+        dataSnapshot: invPipelineChecked ? withPipelineCheckedSnapshot_(JSON.stringify(alert)) : JSON.stringify(alert),
+        status: "cached",
+      });
+    }
+    await syncRefreshedAlertOptionsToRedis_(alert, fingerprintHash, options, invPipelineChecked);
+    console.log(`  💾 Options cached in AlertMemory`);
+
+    res.status(200).json({
+      success: true,
+      options,
+      alertId: alert.rowNumber,
+      pipelineChecked: invPipelineChecked,
+      previousIgnoreReason
+    });
+  } catch (err) {
+    console.error("❌ Error generating options:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+}

@@ -123,6 +123,8 @@ export default function DeleteInvoiceFromPulseModal({
             tabName: "Confirmed",
             rowNum: effectiveRowNum,
             slotNum: effectiveSlotNum,
+            ...(target?.jobUuid || alert?.jobUuid ? { jobUuid: target?.jobUuid || alert?.jobUuid } : {}),
+            ...(target?.invoiceUuid || alert?.invoiceUuid ? { invoiceUuid: target?.invoiceUuid || alert?.invoiceUuid } : {}),
             invoiceRef: invoiceRef,
             jobClient: effectiveClient || "",
             jobName: effectiveJob || "",

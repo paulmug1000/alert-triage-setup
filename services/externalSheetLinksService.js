@@ -33,6 +33,7 @@ import {
   invalidateClientNativeCalcCache,
 } from "./nativeClientCalcService.js";
 import { resolveAuthoritativeJobAnchor } from "./relationalJobsService.js";
+import { checkAndSyncClientSheetBridge } from "./clientSheetBridgeService.js";
 import { isCrmDeal } from "../utils/helpers.js";
 
 export const SERVICE_ACCOUNT_EMAIL = "alert-triage-backend@automation-commander.iam.gserviceaccount.com";
@@ -461,7 +462,7 @@ async function resolveTargetPulseJob_({ sb, sbCtx, jobUuid, tabName, rowNum }) {
   return null;
 }
 
-async function invalidateClientAfterExternalSync_(sheets, ctx) {
+async function invalidateClientAfterExternalSync_(sheets, ctx, dirtyTabs = ["Confirmed", "Pipeline"]) {
   await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, ctx.clientName).catch(() => { });
   invalidateMasterEngineCache(ctx.clientName, "client", [
     "Confirmed",
@@ -479,6 +480,14 @@ async function invalidateClientAfterExternalSync_(sheets, ctx) {
     ctx.masterSheetId || null,
     ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
   ).catch(() => { });
+  if (ctx?.clientName) {
+    await checkAndSyncClientSheetBridge(ctx.clientName, {
+      direction: "both",
+      dirtyTabsHint: Array.isArray(dirtyTabs) && dirtyTabs.length > 0 ? dirtyTabs : ["Confirmed", "Pipeline"],
+    }).catch((err) => {
+      console.warn(`[externalSheetLinks] Bridge sync warning (${ctx.clientName}):`, err?.message || err);
+    });
+  }
 }
 
 async function checkJobIsCrmSynced_(ctx, job) {
@@ -615,7 +624,7 @@ export async function linkJobFieldToExternalSheet({
     })
   );
 
-  await invalidateClientAfterExternalSync_(sheetsApi, ctx);
+  await invalidateClientAfterExternalSync_(sheetsApi, ctx, [resolvedTab]);
 
   return {
     success: true,
@@ -742,6 +751,7 @@ export async function syncSingleJobExternalLinks({
     jobUuid: preJob.id,
     fieldType,
     sheets,
+    forceWrite: true,
   });
   const updatedJob = await resolveTargetPulseJob_({ sb, sbCtx: safeCtx, jobUuid: preJob.id, tabName, rowNum: preJob.sheet_row_num });
   const links = updatedJob?.extra_fields?._externalLinks || null;
@@ -768,6 +778,7 @@ export async function syncAllExternalSheetLinks({
   jobUuid = null,
   fieldType = "all",
   sheets = null,
+  forceWrite = false,
 } = {}) {
   const sb = getSupabaseAdmin();
   if (!sb) return { success: true, checked: 0, updated: 0, errors: 0, details: [] };
@@ -1001,7 +1012,7 @@ export async function syncAllExternalSheetLinks({
       };
       metaChanged = metaChanged || valChanged || wasErrored || lastValChanged;
 
-      if (valChanged) {
+      if (valChanged || forceWrite) {
         const colLetter = fType === "revenue" ? "AG" : "AH";
         cellUpdates.push({
           range: `${resolvedTab}!${colLetter}${job.sheet_row_num}`,

@@ -746,7 +746,7 @@ export default function PlaceInvoiceModal({
               <div style={{ padding: "6px 10px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "12px", color: "#92400e" }}>
                 <strong>Notice:</strong>{" "}
                 {isBlankStatusForecastRef
-                  ? `Slot #${targetSlotNum || slot.slotNum || 1} currently holds "${slot.ref}" with blank status (${fmtGBP(parseMoney(slot.amount))}). Confirming will replace it with ${isMulti ? `#${primaryInv.invoiceNo || "the first invoice"}` : "this invoice"}.`
+                  ? `This invoice entry currently holds "${slot.ref}" with blank status (${fmtGBP(parseMoney(slot.amount))}). Confirming will replace it with ${isMulti ? `#${primaryInv.invoiceNo || "the first invoice"}` : "this invoice"}.`
                   : `This entry currently holds invoice #${slot.ref || "(no number)"} (${fmtGBP(parseMoney(slot.amount))}). Confirming will overwrite it.`}
               </div>
             )}

@@ -2596,7 +2596,7 @@ export default function AlertSelectionView({
                                                   View details
                                                 </button>
                                               </div>
-                                              <div>{possibleMatchConfirmedRow ? <>Already attached to Confirmed row {possibleMatchConfirmedRow}</> : <>Not yet attached to any confirmed job in Pulse</>}</div>
+                                              <div>{possibleMatchConfirmedRow ? (isAdmin ? <>Already attached to Confirmed row {possibleMatchConfirmedRow}</> : <>Already attached to a confirmed job in Pulse</>) : <>Not yet attached to any confirmed job in Pulse</>}</div>
                                               {effectiveMatchCase === "changed" && <div style={{ marginTop: "4px" }}>This may mean the retainer value has changed.</div>}
                                               {effectiveMatchCase === "matches" && <div style={{ marginTop: "4px" }}>Matches the expected retainer amount.</div>}
                                               {effectiveMatchCase === "draft" && <div style={{ marginTop: "4px" }}>It likely just needs sending.</div>}
@@ -3298,9 +3298,13 @@ export default function AlertSelectionView({
                                       return (
                                         <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                           {md.clientJobStr && <div style={{ marginBottom: "2px" }}><strong>Job:</strong> {md.clientJobStr}</div>}
-                                          {md.childRowNum && <div style={{ marginBottom: "2px" }}><strong>Blocked child row:</strong> {md.childRowNum}</div>}
+                                          {isAdmin && md.childRowNum && <div style={{ marginBottom: "2px" }}><strong>Blocked child row:</strong> {md.childRowNum}</div>}
                                           {md.timestamp && <div style={{ marginBottom: "4px" }}><strong>First detected:</strong> {String(md.timestamp).slice(0, 10)}</div>}
-                                          <div style={{ color: "#0369a1", fontStyle: "italic" }}>Row {md.childRowNum} falls outside the new contract period but contains actuals (invoices or expenses) so cannot be auto-removed. Manual review required.</div>
+                                          <div style={{ color: "#0369a1", fontStyle: "italic" }}>
+                                            {isAdmin && md.childRowNum
+                                              ? `Row ${md.childRowNum} falls outside the new contract period but contains actuals (invoices or expenses) so cannot be auto-removed. Manual review required.`
+                                              : "A scheduled billing entry falls outside the new contract period but contains actuals (invoices or expenses) so cannot be auto-removed. Manual review required."}
+                                          </div>
                                         </div>
                                       );
                                     })()}
@@ -3400,7 +3404,7 @@ export default function AlertSelectionView({
                                         {(m.stableJobKey || alert.stableJobKey || m.invoiceRef || alert.invoiceRef) && <div><strong>Invoice ref:</strong> {m.stableJobKey || alert.stableJobKey || m.invoiceRef || alert.invoiceRef}</div>}
                                         {(m.amount || alert.amount) && <div><strong>Amount:</strong> £{parseFloat(String(m.amount || alert.amount).replace(/[£,\s]/g, "")).toFixed(2)}</div>}
                                         {(m.sentDate || alert.sentDate) && <div><strong>Sent date:</strong> {m.sentDate || alert.sentDate}</div>}
-                                        {(m.slotNum || alert.slotNum) && <div><strong>Invoice slot:</strong> Slot {m.slotNum || alert.slotNum}</div>}
+                                        {isAdmin && (m.slotNum || alert.slotNum) && <div><strong>Invoice slot:</strong> Slot {m.slotNum || alert.slotNum}</div>}
                                         <div style={{ marginTop: "4px", color: "#c62828" }}>
                                           Invoice reference appears in Pulse confirmed jobs but was not found in the accounting system (it may have been deleted or voided in Xero).
                                         </div>

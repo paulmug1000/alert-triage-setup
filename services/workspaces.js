@@ -46,6 +46,7 @@ import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId, flushImmediateAn
 import {
   getClientRelationalJobsLookup,
   resolveAuthoritativeJobAnchor,
+  resolveAuthoritativeSlotItemAnchor,
   preloadClientRelationalJobsBundle,
   buildRelationalFormattedTabRowsFromBundle,
 } from "./relationalJobsService.js";
@@ -2097,6 +2098,36 @@ export async function getSharedClientConfirmedAndKeyInfo(
   }
 }
 
+function enrichJobRowsWithRelLookup_(jobRows, relJob, relLookup, parentRowNum) {
+  if (!relJob || !Array.isArray(jobRows)) return;
+  for (const r of jobRows) {
+    const rowOffset = Number(r.rowNum) - parentRowNum;
+    if (r.isParent) {
+      r.jobUuid = relJob.id;
+      r.retainerSeriesId = relJob.retainer_series_id || null;
+    } else if (rowOffset > 0 && relLookup?.retainerPeriodsByJobOffset) {
+      const pRec = relLookup.retainerPeriodsByJobOffset.get(`${relJob.id}:${rowOffset}`);
+      if (pRec?.id) r.retainerPeriodId = pRec.id;
+    }
+    if (Array.isArray(r.invoiceSlots)) {
+      r.invoiceSlots = r.invoiceSlots.map((slot) => {
+        const relInv = relLookup.invoicesByJobRowSlot?.get(`${relJob.id}:${rowOffset}:${Number(slot.slotNum) - 1}`);
+        return relInv
+          ? { ...slot, invoiceUuid: relInv.id, accountingInvoiceId: relInv.accounting_invoice_id || null }
+          : slot;
+      });
+    }
+    if (Array.isArray(r.expenseSlots)) {
+      r.expenseSlots = r.expenseSlots.map((slot) => {
+        const relExp = relLookup.expensesByJobRowSlot?.get(`${relJob.id}:${rowOffset}:${Number(slot.slotNum) - 1}`);
+        return relExp
+          ? { ...slot, expenseUuid: relExp.id, accountingDirectCostId: relExp.accounting_direct_cost_id || null }
+          : slot;
+      });
+    }
+  }
+}
+
 export async function handleGetDirectCostsJobs(req, res, sheets) {
   const { clientSheetId, showAll, bypassCache, _forceJobsReadMode } = req.body;
   if (!clientSheetId) return res.status(400).json({ success: false, error: "Missing clientSheetId" });
@@ -2122,6 +2153,7 @@ export async function handleGetDirectCostsJobs(req, res, sheets) {
       fetchFreshFn: async () => {
         let rows = [];
         let directCostsMode = "Contractors";
+        let relLookup = null;
         if (useRelationalReads && sbCtx?.clientId) {
           const [sharedKi, relBundle] = await Promise.all([
             getSharedClientConfirmedAndKeyInfo(sheets, sheetIdClean, {
@@ -2134,6 +2166,7 @@ export async function handleGetDirectCostsJobs(req, res, sheets) {
           if (relBundle?.tabHeaders?.Confirmed) {
             directCostsMode = sharedKi.directCostsMode || "Contractors";
             rows = buildRelationalFormattedTabRowsFromBundle(relBundle, "Confirmed", { maxColLimit: 107 }).rows;
+            relLookup = relBundle.relLookup || null;
           } else {
             const shared = await getSharedClientConfirmedAndKeyInfo(sheets, sheetIdClean, {
               includePipeline: false,
@@ -2143,12 +2176,16 @@ export async function handleGetDirectCostsJobs(req, res, sheets) {
             directCostsMode = shared.directCostsMode || "Contractors";
           }
         } else {
-          const shared = await getSharedClientConfirmedAndKeyInfo(sheets, sheetIdClean, {
-            includePipeline: false,
-            bypassCache: Boolean(bypassCache),
-          });
+          const [shared, fetchedLookup] = await Promise.all([
+            getSharedClientConfirmedAndKeyInfo(sheets, sheetIdClean, {
+              includePipeline: false,
+              bypassCache: Boolean(bypassCache),
+            }),
+            sbCtx?.jobsMode === "relational" ? getClientRelationalJobsLookup(sbCtx).catch(() => null) : Promise.resolve(null),
+          ]);
           rows = shared.confRows || [];
           directCostsMode = shared.directCostsMode || "Contractors";
+          relLookup = fetchedLookup;
         }
 
         const parseSheetDate = (d) => {
@@ -2259,7 +2296,16 @@ export async function handleGetDirectCostsJobs(req, res, sheets) {
 
           const passesFilter = showAll ? true : (hasDirectCosts && hasRecentDate);
           if (passesFilter) {
-            jobs.push({ client, jobName, projectCode: row[2] || "", rows: jobRows, unreceivedCosts });
+            const relJob = relLookup?.jobsByTabAndRow?.get(`confirmed:${parentRowNum}`) || null;
+            if (relJob) enrichJobRowsWithRelLookup_(jobRows, relJob, relLookup, parentRowNum);
+            jobs.push({
+              client,
+              jobName,
+              projectCode: row[2] || "",
+              ...(relJob ? { jobUuid: relJob.id, retainerSeriesId: relJob.retainer_series_id || null } : {}),
+              rows: jobRows,
+              unreceivedCosts,
+            });
           }
         }
 
@@ -2308,6 +2354,7 @@ export async function handleGetInvoiceJobs(req, res, sheets) {
       fetchFreshFn: async () => {
         let shared = null;
         let rows = [];
+        let relLookup = null;
         if (useRelationalReads && sbCtx?.clientId) {
           const [sharedKi, relBundle] = await Promise.all([
             getSharedClientConfirmedAndKeyInfo(sheets, sheetIdClean, {
@@ -2320,6 +2367,7 @@ export async function handleGetInvoiceJobs(req, res, sheets) {
           if (relBundle?.tabHeaders?.Confirmed) {
             shared = sharedKi;
             rows = buildRelationalFormattedTabRowsFromBundle(relBundle, "Confirmed", { maxColLimit: 107 }).rows;
+            relLookup = relBundle.relLookup || null;
           } else {
             shared = await getSharedClientConfirmedAndKeyInfo(sheets, sheetIdClean, {
               includePipeline: false,
@@ -2328,11 +2376,16 @@ export async function handleGetInvoiceJobs(req, res, sheets) {
             rows = shared.confRows || [];
           }
         } else {
-          shared = await getSharedClientConfirmedAndKeyInfo(sheets, sheetIdClean, {
-            includePipeline: false,
-            bypassCache: Boolean(bypassCache),
-          });
+          const [sharedRaw, fetchedLookup] = await Promise.all([
+            getSharedClientConfirmedAndKeyInfo(sheets, sheetIdClean, {
+              includePipeline: false,
+              bypassCache: Boolean(bypassCache),
+            }),
+            sbCtx?.jobsMode === "relational" ? getClientRelationalJobsLookup(sbCtx).catch(() => null) : Promise.resolve(null),
+          ]);
+          shared = sharedRaw;
           rows = shared.confRows || [];
+          relLookup = fetchedLookup;
         }
         const accountingTool = shared.accountingTool || "None";
         const crmTool = shared.crmTool || "None";
@@ -2418,7 +2471,16 @@ export async function handleGetInvoiceJobs(req, res, sheets) {
           const uninvoicedAmount = (revenueNum + rechargedNum) - realInvoicedTotal;
           const passesFilter = showAll || uninvoicedAmount > 0;
           if (passesFilter) {
-            jobs.push({ client, jobName, projectCode: row[2] || "", rows: jobRows, uninvoicedAmount });
+            const relJob = relLookup?.jobsByTabAndRow?.get(`confirmed:${parentRowNum}`) || null;
+            if (relJob) enrichJobRowsWithRelLookup_(jobRows, relJob, relLookup, parentRowNum);
+            jobs.push({
+              client,
+              jobName,
+              projectCode: row[2] || "",
+              ...(relJob ? { jobUuid: relJob.id, retainerSeriesId: relJob.retainer_series_id || null } : {}),
+              rows: jobRows,
+              uninvoicedAmount,
+            });
           }
         }
 
@@ -2960,30 +3022,8 @@ export async function handleGetAllClientJobs(req, res, sheets) {
             const relJob = relLookup?.jobsByTabAndRow?.get(`${currentTab.toLowerCase()}:${parentRowNum}`) || null;
             const extLinks = (relJob?.id && extLinksMap?.byJobId?.[relJob.id]) || extLinksMap?.byTabRow?.[`${currentTab}:${parentRowNum}`] || null;
             if (relJob) {
-              jobRows.forEach((r) => {
-                const rowOffset = Number(r.rowNum) - parentRowNum;
-                if (r.isParent) {
-                  r.jobUuid = relJob.id;
-                  r.retainerSeriesId = relJob.retainer_series_id || null;
-                  if (extLinks) r.externalSheetLinks = extLinks;
-                }
-                if (Array.isArray(r.invoiceSlots)) {
-                  r.invoiceSlots = r.invoiceSlots.map((slot) => {
-                    const relInv = relLookup.invoicesByJobRowSlot?.get(`${relJob.id}:${rowOffset}:${Number(slot.slotNum) - 1}`);
-                    return relInv
-                      ? { ...slot, invoiceUuid: relInv.id, accountingInvoiceId: relInv.accounting_invoice_id || null }
-                      : slot;
-                  });
-                }
-                if (Array.isArray(r.expenseSlots)) {
-                  r.expenseSlots = r.expenseSlots.map((slot) => {
-                    const relExp = relLookup.expensesByJobRowSlot?.get(`${relJob.id}:${rowOffset}:${Number(slot.slotNum) - 1}`);
-                    return relExp
-                      ? { ...slot, expenseUuid: relExp.id, accountingDirectCostId: relExp.accounting_direct_cost_id || null }
-                      : slot;
-                  });
-                }
-              });
+              enrichJobRowsWithRelLookup_(jobRows, relJob, relLookup, parentRowNum);
+              if (extLinks && jobRows[0]) jobRows[0].externalSheetLinks = extLinks;
             } else if (extLinks) {
               jobRows.forEach((r) => {
                 if (r.isParent) r.externalSheetLinks = extLinks;
@@ -6695,16 +6735,52 @@ export async function adjustJobExpensePlaceholders_(sheets, sheetIdClean, target
 }
 
 export async function handleAssignExpenseToJob(req, res, sheets) {
-  const { clientSheetId, masterSheetId, rowNum, slotNum, expense, expenses, createNewRow, jobLastRow, jobClient, jobName, jobRows } = req.body;
+  let { clientSheetId, masterSheetId, rowNum, slotNum, expense, expenses, createNewRow, jobLastRow, jobClient, jobName, jobRows, jobUuid, expenseUuid } = req.body;
   const expenseList = Array.isArray(expenses) && expenses.length > 0 ? expenses : (expense ? [expense] : []);
   if (!clientSheetId || expenseList.length === 0) {
     return res.status(400).json({ success: false, error: "Missing clientSheetId or expense" });
   }
-  if (!createNewRow && (!rowNum || !slotNum)) {
+  if (!createNewRow && !jobUuid && !expenseUuid && (!rowNum || !slotNum)) {
     return res.status(400).json({ success: false, error: "Missing rowNum or slotNum" });
   }
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    if (expenseUuid) {
+      const slotAnchor = await resolveAuthoritativeSlotItemAnchor({
+        spreadsheetId: sheetIdClean,
+        clientName: req.body.clientName || "",
+        entityType: "job_expense",
+        itemUuid: expenseUuid,
+        expectedTabName: "Confirmed",
+        fallbackRowNum: rowNum,
+        fallbackSlotNum: slotNum,
+      });
+      if (slotAnchor?.resolved) {
+        if (slotAnchor.rowNum) rowNum = slotAnchor.rowNum;
+        if (slotAnchor.slotNum) slotNum = slotAnchor.slotNum;
+        if (slotAnchor.jobUuid && !jobUuid) jobUuid = slotAnchor.jobUuid;
+      }
+    }
+    if (jobUuid) {
+      const anchor = await resolveAuthoritativeJobAnchor({
+        spreadsheetId: sheetIdClean,
+        clientName: req.body.clientName || "",
+        jobUuid,
+        expectedTabName: "Confirmed",
+        fallbackRowNum: rowNum,
+      });
+      if (anchor?.resolved) {
+        if (!rowNum && anchor.parentRowNum) rowNum = anchor.parentRowNum;
+        if (!slotNum) slotNum = 1;
+        jobLastRow = anchor.lastRowNum || jobLastRow || rowNum;
+        if ((!Array.isArray(jobRows) || jobRows.length === 0) && Array.isArray(anchor.rowNums)) {
+          jobRows = anchor.rowNums;
+        }
+      }
+    }
+    if (!createNewRow && (!rowNum || !slotNum)) {
+      return res.status(400).json({ success: false, error: "Missing rowNum or slotNum" });
+    }
 
     const slotCols = {
       1: { d: "BX", a: "BY", v: "BZ", dt: "CA", dp: "CB", st: "CC", id: "CD" },
@@ -7063,14 +7139,53 @@ export async function handleAssignExpenseToJob(req, res, sheets) {
 }
 
 export async function handleUpdateExpenseSlot(req, res, sheets) {
-  const { clientSheetId, masterSheetId, rowNum, slotNum, expense, deleteSlot, tabName, jobClient, jobName, createNewRow } = req.body;
-  if (!clientSheetId || !rowNum || (!slotNum && !createNewRow)) return res.status(400).json({ success: false, error: "Missing clientSheetId, rowNum, or slotNum" });
+  let { clientSheetId, masterSheetId, rowNum, slotNum, expense, deleteSlot, tabName, jobClient, jobName, createNewRow, jobUuid, expenseUuid } = req.body;
+  if (!clientSheetId || (!expenseUuid && !jobUuid && (!rowNum || (!slotNum && !createNewRow)))) return res.status(400).json({ success: false, error: "Missing clientSheetId, rowNum, or slotNum" });
   if (!deleteSlot && !expense) return res.status(400).json({ success: false, error: "Missing expense (or set deleteSlot: true)" });
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
-    const targetTab = tabName ? String(tabName).trim() : "Confirmed";
+    let targetTab = tabName ? String(tabName).trim() : "Confirmed";
     if (targetTab !== "Confirmed" && targetTab !== "Pipeline") {
       return res.status(400).json({ success: false, error: "Invalid tabName" });
+    }
+
+    let resolvedAnchorRowNums = null;
+    if (expenseUuid) {
+      const slotAnchor = await resolveAuthoritativeSlotItemAnchor({
+        spreadsheetId: sheetIdClean,
+        clientName: req.body.clientName || "",
+        entityType: "job_expense",
+        itemUuid: expenseUuid,
+        expectedTabName: targetTab,
+        fallbackRowNum: rowNum,
+        fallbackSlotNum: slotNum,
+      });
+      if (slotAnchor?.resolved) {
+        if (slotAnchor.rowNum) rowNum = slotAnchor.rowNum;
+        if (slotAnchor.slotNum) slotNum = slotAnchor.slotNum;
+        if (slotAnchor.jobUuid && !jobUuid) jobUuid = slotAnchor.jobUuid;
+        if (slotAnchor.tabName) targetTab = slotAnchor.tabName;
+      }
+    }
+    if (jobUuid) {
+      const anchor = await resolveAuthoritativeJobAnchor({
+        spreadsheetId: sheetIdClean,
+        clientName: req.body.clientName || "",
+        jobUuid,
+        expectedTabName: targetTab,
+        fallbackRowNum: rowNum,
+      });
+      if (anchor?.resolved) {
+        if (createNewRow) {
+          rowNum = anchor.lastRowNum || rowNum || anchor.parentRowNum;
+        } else if (!rowNum && anchor.parentRowNum) {
+          rowNum = anchor.parentRowNum;
+        }
+        if (Array.isArray(anchor.rowNums) && anchor.rowNums.length > 0) {
+          resolvedAnchorRowNums = anchor.rowNums;
+        }
+        if (anchor.tabName && !tabName) targetTab = anchor.tabName;
+      }
     }
 
     let actualRowNum = parseInt(rowNum, 10);
@@ -7085,7 +7200,8 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
       targetTab,
       rowNum: actualRowNum,
       slotNum: actualSlotNum,
-      jobUuid: req.body.jobUuid || null,
+      jobUuid: jobUuid || null,
+      expenseUuid: expenseUuid || null,
       expense,
       deleteSlot: Boolean(deleteSlot),
       createNewRow: Boolean(createNewRow),
@@ -7120,6 +7236,8 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
         success: true,
         rowNum: directExpRes.rowNum,
         slotNum: directExpRes.slotNum,
+        jobUuid: directExpRes.jobUuid || jobUuid || null,
+        expenseUuid: directExpRes.expenseUuid || expenseUuid || null,
         placeholderAdjustment: null,
         normalizedSlots: [],
       });
@@ -7127,7 +7245,7 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
 
     let resolvedExpenseJobRows = Array.isArray(req.body.jobRowNums) && req.body.jobRowNums.length > 0
       ? req.body.jobRowNums
-      : [actualRowNum];
+      : (resolvedAnchorRowNums || [actualRowNum]);
 
     const [liveGroup, preloadedTolerances] = await Promise.all([
       resolveFullJobRowGroup_(sheets, sheetIdClean, targetTab, resolvedExpenseJobRows).catch(() => null),
@@ -7381,10 +7499,10 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
 }
 
 export async function handleAssignInvoiceToJob(req, res, sheets) {
-  const {
+  let {
     clientSheetId, masterSheetId, rowNum, slotNum, invoice, invoices, createNewRow,
     jobLastRow, jobClient, jobName, updateClientName, newClientName, jobRowNums,
-    updateJobName, newJobName, isRetainerMonth
+    updateJobName, newJobName, isRetainerMonth, jobUuid, invoiceUuid
   } = req.body;
   const invoiceList = Array.isArray(invoices) && invoices.length > 0
     ? invoices
@@ -7399,12 +7517,49 @@ export async function handleAssignInvoiceToJob(req, res, sheets) {
   if (invoiceList.length > 50) {
     return res.status(400).json({ success: false, error: "Too many invoices in a single placement request (max 50)." });
   }
-  if (!createNewRow && (!rowNum || !slotNum)) {
+  if (!createNewRow && !jobUuid && !invoiceUuid && (!rowNum || !slotNum)) {
     console.error(`❌ PMA handleAssignInvoiceToJob: Missing rowNum (${rowNum}) or slotNum (${slotNum})`);
     return res.status(400).json({ success: false, error: "Missing rowNum or slotNum" });
   }
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    if (invoiceUuid) {
+      const slotAnchor = await resolveAuthoritativeSlotItemAnchor({
+        spreadsheetId: sheetIdClean,
+        clientName: req.body.clientName || "",
+        entityType: "job_invoice",
+        itemUuid: invoiceUuid,
+        expectedTabName: "Confirmed",
+        fallbackRowNum: rowNum,
+        fallbackSlotNum: slotNum,
+      });
+      if (slotAnchor?.resolved) {
+        if (slotAnchor.rowNum) rowNum = slotAnchor.rowNum;
+        if (slotAnchor.slotNum) slotNum = slotAnchor.slotNum;
+        if (slotAnchor.jobUuid && !jobUuid) jobUuid = slotAnchor.jobUuid;
+      }
+    }
+    if (jobUuid) {
+      const anchor = await resolveAuthoritativeJobAnchor({
+        spreadsheetId: sheetIdClean,
+        clientName: req.body.clientName || "",
+        jobUuid,
+        expectedTabName: "Confirmed",
+        fallbackRowNum: rowNum,
+      });
+      if (anchor?.resolved) {
+        if (!rowNum && anchor.parentRowNum) rowNum = anchor.parentRowNum;
+        if (!slotNum) slotNum = 1;
+        jobLastRow = anchor.lastRowNum || jobLastRow || rowNum;
+        if ((!Array.isArray(jobRowNums) || jobRowNums.length === 0) && Array.isArray(anchor.rowNums)) {
+          jobRowNums = anchor.rowNums;
+        }
+      }
+    }
+    if (!createNewRow && (!rowNum || !slotNum)) {
+      console.error(`❌ PMA handleAssignInvoiceToJob: Missing rowNum (${rowNum}) or slotNum (${slotNum}) after UUID lookup`);
+      return res.status(400).json({ success: false, error: "Missing rowNum or slotNum" });
+    }
     const slotCols = {
       1: { a: "AP", ref: "AQ", sent: "AR", days: "AS", st: "AT", rech: "AU", cm: "AV" },
       2: { a: "AW", ref: "AX", sent: "AY", days: "AZ", st: "BA", rech: "BB", cm: "BC" },
@@ -8128,26 +8283,90 @@ export async function handleAssignInvoiceToJob(req, res, sheets) {
 }
 
 export async function handleMoveInvoiceToJob(req, res, sheets) {
-  const {
+  let {
     clientSheetId, masterSheetId, tabName,
     sourceRowNum, sourceSlotNum, sourceJobClient, sourceJobName, invoiceRef,
     targetJobClient, targetJobName, targetRowNum, targetSlotNum, createNewRow, targetJobLastRow,
     updateTargetRevenue, newTargetRevenue,
-    invoice
+    invoice,
+    sourceJobUuid, sourceInvoiceUuid, targetJobUuid, targetInvoiceUuid
   } = req.body;
 
   if (!clientSheetId || !invoice) {
     return res.status(400).json({ success: false, error: "Missing clientSheetId or invoice" });
   }
-  if (!sourceRowNum || !sourceSlotNum) {
+  if (!sourceInvoiceUuid && (!sourceRowNum || !sourceSlotNum)) {
     return res.status(400).json({ success: false, error: "Missing sourceRowNum or sourceSlotNum" });
   }
 
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
-    const targetTab = tabName ? String(tabName).trim() : "Confirmed";
+    let targetTab = tabName ? String(tabName).trim() : "Confirmed";
     if (targetTab !== "Confirmed" && targetTab !== "Pipeline") {
       return res.status(400).json({ success: false, error: "Invalid tabName" });
+    }
+
+    if (sourceInvoiceUuid) {
+      const sAnchor = await resolveAuthoritativeSlotItemAnchor({
+        spreadsheetId: sheetIdClean,
+        clientName: req.body.clientName || "",
+        entityType: "job_invoice",
+        itemUuid: sourceInvoiceUuid,
+        expectedTabName: targetTab,
+        fallbackRowNum: sourceRowNum,
+        fallbackSlotNum: sourceSlotNum,
+      });
+      if (sAnchor?.resolved) {
+        if (sAnchor.rowNum) sourceRowNum = sAnchor.rowNum;
+        if (sAnchor.slotNum) sourceSlotNum = sAnchor.slotNum;
+        if (sAnchor.jobUuid && !sourceJobUuid) sourceJobUuid = sAnchor.jobUuid;
+        if (sAnchor.tabName && !tabName) targetTab = sAnchor.tabName;
+      }
+    } else if (sourceJobUuid && sourceRowNum) {
+      const sjAnchor = await resolveAuthoritativeJobAnchor({
+        spreadsheetId: sheetIdClean,
+        clientName: req.body.clientName || "",
+        jobUuid: sourceJobUuid,
+        expectedTabName: targetTab,
+        fallbackRowNum: sourceRowNum,
+      });
+      if (sjAnchor?.resolved && sjAnchor.parentRowNum && !sourceRowNum) {
+        sourceRowNum = sjAnchor.parentRowNum;
+      }
+    }
+    if (!sourceRowNum || !sourceSlotNum) {
+      return res.status(400).json({ success: false, error: "Missing sourceRowNum or sourceSlotNum" });
+    }
+
+    if (targetInvoiceUuid) {
+      const tSlotAnchor = await resolveAuthoritativeSlotItemAnchor({
+        spreadsheetId: sheetIdClean,
+        clientName: req.body.clientName || "",
+        entityType: "job_invoice",
+        itemUuid: targetInvoiceUuid,
+        expectedTabName: targetTab,
+        fallbackRowNum: targetRowNum,
+        fallbackSlotNum: targetSlotNum,
+      });
+      if (tSlotAnchor?.resolved) {
+        if (tSlotAnchor.rowNum) targetRowNum = tSlotAnchor.rowNum;
+        if (tSlotAnchor.slotNum) targetSlotNum = tSlotAnchor.slotNum;
+        if (tSlotAnchor.jobUuid && !targetJobUuid) targetJobUuid = tSlotAnchor.jobUuid;
+      }
+    }
+    if (targetJobUuid) {
+      const tAnchor = await resolveAuthoritativeJobAnchor({
+        spreadsheetId: sheetIdClean,
+        clientName: req.body.clientName || "",
+        jobUuid: targetJobUuid,
+        expectedTabName: targetTab,
+        fallbackRowNum: targetRowNum,
+      });
+      if (tAnchor?.resolved) {
+        if (!targetRowNum && tAnchor.parentRowNum) targetRowNum = tAnchor.parentRowNum;
+        targetJobLastRow = tAnchor.lastRowNum || targetJobLastRow || targetRowNum;
+        if (!targetSlotNum) targetSlotNum = 1;
+      }
     }
 
     const isConfTab = targetTab === "Confirmed";
@@ -8725,16 +8944,55 @@ export async function handleVerifyExpenseInPulse(req, res, sheets) {
 }
 
 export async function handleUpdateInvoiceSlot(req, res, sheets) {
-  const { clientSheetId, masterSheetId, rowNum, slotNum, invoice, deleteSlot, jobClient, jobName, tabName, createNewRow, updateClientName, newClientName } = req.body;
+  let { clientSheetId, masterSheetId, rowNum, slotNum, invoice, deleteSlot, jobClient, jobName, tabName, createNewRow, updateClientName, newClientName, jobUuid, invoiceUuid } = req.body;
   const cleanNewClientName = String(newClientName || "").trim();
   const childRowClientName = (updateClientName && cleanNewClientName) ? cleanNewClientName : (jobClient || "");
-  if (!clientSheetId || !rowNum || (!slotNum && !createNewRow)) return res.status(400).json({ success: false, error: "Missing clientSheetId, rowNum, or slotNum" });
+  if (!clientSheetId || (!invoiceUuid && !jobUuid && (!rowNum || (!slotNum && !createNewRow)))) return res.status(400).json({ success: false, error: "Missing clientSheetId, rowNum, or slotNum" });
   if (!deleteSlot && !invoice) return res.status(400).json({ success: false, error: "Missing invoice (or set deleteSlot: true)" });
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
-    const targetTab = tabName ? String(tabName).trim() : "Confirmed";
+    let targetTab = tabName ? String(tabName).trim() : "Confirmed";
     if (targetTab !== "Confirmed" && targetTab !== "Pipeline") {
       return res.status(400).json({ success: false, error: "Invalid tabName" });
+    }
+
+    let resolvedAnchorRowNums = null;
+    if (invoiceUuid) {
+      const slotAnchor = await resolveAuthoritativeSlotItemAnchor({
+        spreadsheetId: sheetIdClean,
+        clientName: req.body.clientName || "",
+        entityType: "job_invoice",
+        itemUuid: invoiceUuid,
+        expectedTabName: targetTab,
+        fallbackRowNum: rowNum,
+        fallbackSlotNum: slotNum,
+      });
+      if (slotAnchor?.resolved) {
+        if (slotAnchor.rowNum) rowNum = slotAnchor.rowNum;
+        if (slotAnchor.slotNum) slotNum = slotAnchor.slotNum;
+        if (slotAnchor.jobUuid && !jobUuid) jobUuid = slotAnchor.jobUuid;
+        if (slotAnchor.tabName) targetTab = slotAnchor.tabName;
+      }
+    }
+    if (jobUuid) {
+      const anchor = await resolveAuthoritativeJobAnchor({
+        spreadsheetId: sheetIdClean,
+        clientName: req.body.clientName || "",
+        jobUuid,
+        expectedTabName: targetTab,
+        fallbackRowNum: rowNum,
+      });
+      if (anchor?.resolved) {
+        if (createNewRow) {
+          rowNum = anchor.lastRowNum || rowNum || anchor.parentRowNum;
+        } else if (!rowNum && anchor.parentRowNum) {
+          rowNum = anchor.parentRowNum;
+        }
+        if (Array.isArray(anchor.rowNums) && anchor.rowNums.length > 0) {
+          resolvedAnchorRowNums = anchor.rowNums;
+        }
+        if (anchor.tabName && !tabName) targetTab = anchor.tabName;
+      }
     }
 
     let actualRowNum = parseInt(rowNum, 10);
@@ -8749,7 +9007,8 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
       targetTab,
       rowNum: actualRowNum,
       slotNum: actualSlotNum,
-      jobUuid: req.body.jobUuid || null,
+      jobUuid: jobUuid || null,
+      invoiceUuid: invoiceUuid || null,
       invoice,
       deleteSlot: Boolean(deleteSlot),
       createNewRow: Boolean(createNewRow),
@@ -8799,6 +9058,8 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
         success: true,
         rowNum: directInvRes.rowNum,
         slotNum: directInvRes.slotNum,
+        jobUuid: directInvRes.jobUuid || jobUuid || null,
+        invoiceUuid: directInvRes.invoiceUuid || invoiceUuid || null,
         restoredPlaceholderSlot: null,
         placeholderAdjustment: null,
         normalizedSlots: [],
@@ -8807,7 +9068,7 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
 
     let resolvedInvoiceJobRows = Array.isArray(req.body.jobRowNums) && req.body.jobRowNums.length > 0
       ? req.body.jobRowNums.map(n => parseInt(n, 10)).filter(n => !isNaN(n) && n >= 2)
-      : [actualRowNum];
+      : (resolvedAnchorRowNums || [actualRowNum]);
     if (resolvedInvoiceJobRows.length === 0) resolvedInvoiceJobRows = [actualRowNum];
 
     // Fetch local job window (A:CR) and tolerance values in parallel so we have client/job names,
@@ -11609,31 +11870,48 @@ export async function handleFireOutgoingsPull(req, res, sheets) {
 }
 
 export async function handleMarkPipelineCopied(req, res, sheets) {
-  const { clientSheetId: pipeClientSheetId, pipelineRow } = req.body;
-  const parsedPipeRow = parseInt(pipelineRow, 10);
-  if (!pipeClientSheetId || !pipelineRow || isNaN(parsedPipeRow) || parsedPipeRow < 2 || parsedPipeRow > 5000) {
+  const { clientSheetId: pipeClientSheetId, pipelineRow, jobUuid } = req.body;
+  let parsedPipeRow = parseInt(pipelineRow, 10);
+  if (!pipeClientSheetId || (!jobUuid && (!pipelineRow || isNaN(parsedPipeRow) || parsedPipeRow < 2 || parsedPipeRow > 5000))) {
     return res.status(400).json({ success: false, error: "Missing or invalid clientSheetId or pipelineRow" });
   }
 
   try {
+    const sheetIdClean = extractSheetIdFromUrl(pipeClientSheetId) || pipeClientSheetId;
+    if (jobUuid) {
+      const anchor = await resolveAuthoritativeJobAnchor({
+        spreadsheetId: sheetIdClean,
+        clientName: req.body?.clientName || "",
+        jobUuid,
+        expectedTabName: "Pipeline",
+        fallbackRowNum: pipelineRow,
+      });
+      if (anchor?.resolved && anchor.parentRowNum) {
+        parsedPipeRow = anchor.parentRowNum;
+      }
+    }
+    if (!parsedPipeRow || isNaN(parsedPipeRow) || parsedPipeRow < 2 || parsedPipeRow > 5000) {
+      return res.status(400).json({ success: false, error: "Missing or invalid clientSheetId or pipelineRow" });
+    }
+
     const directPipeRes = await markPipelineCopiedDirect({
-      clientSheetId: pipeClientSheetId,
+      clientSheetId: sheetIdClean,
       pipelineRow: parsedPipeRow,
       clientName: req.body?.clientName || "",
     });
     if (directPipeRes?.handled) {
-      await invalidatePmaClientCache(pipeClientSheetId, null, ["jobs", "retainers", "cash"]);
+      await invalidatePmaClientCache(sheetIdClean, null, ["jobs", "retainers", "cash"]);
       return res.status(200).json({ success: true });
     }
 
     await sheets.spreadsheets.values.update({
-      spreadsheetId: pipeClientSheetId,
+      spreadsheetId: sheetIdClean,
       range: `Pipeline!DD${parsedPipeRow}`,
       valueInputOption: "RAW",
       requestBody: { values: [["Yes"]] },
     });
 
-    await invalidatePmaClientCache(pipeClientSheetId, null, ["jobs", "retainers", "cash"]);
+    await invalidatePmaClientCache(sheetIdClean, null, ["jobs", "retainers", "cash"]);
 
     console.log(`  ✅ mark_pipeline_copied: wrote Yes to Pipeline!DD${parsedPipeRow}`);
     return res.status(200).json({ success: true });

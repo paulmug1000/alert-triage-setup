@@ -2554,6 +2554,7 @@ export async function updateInvoiceSlotDirect({
   rowNum,
   slotNum,
   jobUuid = null,
+  invoiceUuid = null,
   invoice,
   deleteSlot = false,
   createNewRow = false,
@@ -2568,19 +2569,46 @@ export async function updateInvoiceSlotDirect({
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
 
-  const parsedRow = parseInt(rowNum, 10);
-  const parsedSlot = parseInt(slotNum, 10);
+  let effectiveTab = targetTab;
+  let parsedRow = parseInt(rowNum, 10);
+  let parsedSlot = parseInt(slotNum, 10);
+  const supabase = getSupabaseAdmin();
+
+  let job = null;
+  let existingSlot = null;
+  if (invoiceUuid) {
+    const { data: directSlot } = await supabase
+      .from("pulse_job_invoices")
+      .select("*")
+      .eq("id", invoiceUuid)
+      .eq("client_id", sbCtx.clientId)
+      .maybeSingle();
+    if (directSlot?.id && directSlot.job_id) {
+      const { data: directJob } = await supabase
+        .from("pulse_jobs")
+        .select("*")
+        .eq("id", directSlot.job_id)
+        .eq("client_id", sbCtx.clientId)
+        .maybeSingle();
+      if (directJob?.id) {
+        existingSlot = directSlot;
+        job = directJob;
+        effectiveTab = directJob.tab_type === "pipeline" ? "Pipeline" : "Confirmed";
+        parsedSlot = Number(directSlot.slot_index) + 1;
+        parsedRow = Number(directJob.sheet_row_num) + Number(directSlot.row_offset || 0);
+      }
+    }
+  }
+
   if (!parsedRow || parsedRow < 2 || parsedSlot < 1 || parsedSlot > 3) return { handled: false };
 
-  const tabType = targetTab === "Pipeline" ? "pipeline" : "confirmed";
-  const supabase = getSupabaseAdmin();
-  let job = null;
-  if (jobUuid) {
+  const tabType = effectiveTab === "Pipeline" ? "pipeline" : "confirmed";
+  if (!job?.id && jobUuid) {
     const anchor = await resolveAuthoritativeJobAnchor({
       spreadsheetId: clientSheetId,
       clientName: sbCtx.clientName,
       jobUuid,
-      expectedTabName: targetTab,
+      expectedTabName: effectiveTab,
       fallbackRowNum: parsedRow,
     });
     if (anchor?.resolved && anchor.jobUuid) {
@@ -2592,7 +2620,7 @@ export async function updateInvoiceSlotDirect({
         .maybeSingle();
       job = data;
     }
-  } else {
+  } else if (!job?.id) {
     const { data: candidates } = await supabase
       .from("pulse_jobs")
       .select("*")
@@ -2616,14 +2644,18 @@ export async function updateInvoiceSlotDirect({
     return { handled: false };
   }
 
-  const { data: existingSlot, error: slotErr } = await supabase
-    .from("pulse_job_invoices")
-    .select("*")
-    .eq("job_id", job.id)
-    .eq("row_offset", rowOffset)
-    .eq("slot_index", parsedSlot - 1)
-    .maybeSingle();
-  if (slotErr || !existingSlot?.id || existingSlot.is_placeholder) return { handled: false };
+  if (!existingSlot) {
+    const { data: queriedSlot, error: slotErr } = await supabase
+      .from("pulse_job_invoices")
+      .select("*")
+      .eq("job_id", job.id)
+      .eq("row_offset", rowOffset)
+      .eq("slot_index", parsedSlot - 1)
+      .maybeSingle();
+    if (slotErr || !queriedSlot?.id) return { handled: false };
+    existingSlot = queriedSlot;
+  }
+  if (!existingSlot?.id || existingSlot.is_placeholder) return { handled: false };
 
   const nextAmt = parseFloat(invoice.amount) || 0;
   const prevAmt = parseNumericOrDefault_(existingSlot.amount, 0);
@@ -2636,8 +2668,8 @@ export async function updateInvoiceSlotDirect({
     return { handled: false };
   }
 
-  const isConfTab = targetTab === "Confirmed";
-  const def = (INVOICE_SLOT_DEFS[targetTab] || INVOICE_SLOT_DEFS.Confirmed)[parsedSlot - 1];
+  const isConfTab = effectiveTab === "Confirmed";
+  const def = (INVOICE_SLOT_DEFS[effectiveTab] || INVOICE_SLOT_DEFS.Confirmed)[parsedSlot - 1];
   const ref = formatInvoiceRefForSheet(invoice.invoiceNo || "");
   const sent = toSheetDateFormat(invoice.sentDate);
   const days = parseInt(invoice.daysToPay, 10) || existingSlot.days_to_pay || 30;
@@ -2654,7 +2686,7 @@ export async function updateInvoiceSlotDirect({
   const tmpObj = {};
   const tmpForm = {};
   cellArr.forEach((cv, rel) => {
-    const n = applyNormalizedCellWrite_(tmpObj, tmpForm, String(rel), targetTab, parsedRow - 1, def.startCol + rel, cv);
+    const n = applyNormalizedCellWrite_(tmpObj, tmpForm, String(rel), effectiveTab, parsedRow - 1, def.startCol + rel, cv);
     rawCells.push(n.value);
   });
 
@@ -2671,12 +2703,14 @@ export async function updateInvoiceSlotDirect({
     .eq("id", existingSlot.id);
   if (updErr) throw new Error(`Failed updating invoice slot: ${updErr.message}`);
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, [targetTab]);
+  await commitDirectRelationalProjectionToEngine_(sbCtx, [effectiveTab]);
   return {
     handled: true,
     success: true,
     rowNum: parsedRow,
     slotNum: parsedSlot,
+    jobUuid: job.id,
+    invoiceUuid: existingSlot.id,
     restoredPlaceholderSlot: null,
     placeholderAdjustment: null,
     normalizedSlots: [],
@@ -2694,6 +2728,7 @@ export async function updateExpenseSlotDirect({
   rowNum,
   slotNum,
   jobUuid = null,
+  expenseUuid = null,
   expense,
   deleteSlot = false,
   createNewRow = false,
@@ -2702,19 +2737,46 @@ export async function updateExpenseSlotDirect({
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
 
-  const parsedRow = parseInt(rowNum, 10);
-  const parsedSlot = parseInt(slotNum, 10);
-  if (!parsedRow || parsedRow < 2 || parsedSlot < 1 || parsedSlot > 3) return { handled: false };
-
-  const tabType = targetTab === "Pipeline" ? "pipeline" : "confirmed";
+  let effectiveTab = targetTab;
+  let parsedRow = parseInt(rowNum, 10);
+  let parsedSlot = parseInt(slotNum, 10);
   const supabase = getSupabaseAdmin();
   let job = null;
-  if (jobUuid) {
+  let existingSlot = null;
+
+  if (expenseUuid) {
+    const { data: directSlot } = await supabase
+      .from("pulse_job_expenses")
+      .select("*")
+      .eq("id", expenseUuid)
+      .eq("client_id", sbCtx.clientId)
+      .maybeSingle();
+    if (directSlot?.id && directSlot.job_id) {
+      const { data: directJob } = await supabase
+        .from("pulse_jobs")
+        .select("*")
+        .eq("id", directSlot.job_id)
+        .eq("client_id", sbCtx.clientId)
+        .maybeSingle();
+      if (directJob?.id) {
+        existingSlot = directSlot;
+        job = directJob;
+        effectiveTab = directJob.tab_type === "pipeline" ? "Pipeline" : "Confirmed";
+        parsedSlot = Number(directSlot.slot_index) + 1;
+        parsedRow = Number(directJob.sheet_row_num) + Number(directSlot.row_offset || 0);
+      }
+    }
+  }
+
+  if (!parsedRow || parsedRow < 2 || parsedSlot < 1 || parsedSlot > 3) return { handled: false };
+
+  const tabType = effectiveTab === "Pipeline" ? "pipeline" : "confirmed";
+  if (!job?.id && jobUuid) {
     const anchor = await resolveAuthoritativeJobAnchor({
       spreadsheetId: clientSheetId,
       clientName: sbCtx.clientName,
       jobUuid,
-      expectedTabName: targetTab,
+      expectedTabName: effectiveTab,
       fallbackRowNum: parsedRow,
     });
     if (anchor?.resolved && anchor.jobUuid) {
@@ -2726,7 +2788,7 @@ export async function updateExpenseSlotDirect({
         .maybeSingle();
       job = data;
     }
-  } else {
+  } else if (!job?.id) {
     const { data: candidates } = await supabase
       .from("pulse_jobs")
       .select("*")
@@ -2750,14 +2812,18 @@ export async function updateExpenseSlotDirect({
     return { handled: false };
   }
 
-  const { data: existingSlot, error: slotErr } = await supabase
-    .from("pulse_job_expenses")
-    .select("*")
-    .eq("job_id", job.id)
-    .eq("row_offset", rowOffset)
-    .eq("slot_index", parsedSlot - 1)
-    .maybeSingle();
-  if (slotErr || !existingSlot?.id || existingSlot.is_placeholder) return { handled: false };
+  if (!existingSlot) {
+    const { data: queriedSlot, error: slotErr } = await supabase
+      .from("pulse_job_expenses")
+      .select("*")
+      .eq("job_id", job.id)
+      .eq("row_offset", rowOffset)
+      .eq("slot_index", parsedSlot - 1)
+      .maybeSingle();
+    if (slotErr || !queriedSlot?.id) return { handled: false };
+    existingSlot = queriedSlot;
+  }
+  if (!existingSlot?.id || existingSlot.is_placeholder) return { handled: false };
 
   const nextAmt = parseFloat(expense.amount) || 0;
   const prevAmt = parseNumericOrDefault_(existingSlot.amount, 0);
@@ -2780,7 +2846,7 @@ export async function updateExpenseSlotDirect({
   const tmpObj = {};
   const tmpForm = {};
   [desc, nextAmt, vat, dt, days, st, txId].forEach((cv, rel) => {
-    const n = applyNormalizedCellWrite_(tmpObj, tmpForm, String(rel), targetTab, parsedRow - 1, def.startCol + rel, cv);
+    const n = applyNormalizedCellWrite_(tmpObj, tmpForm, String(rel), effectiveTab, parsedRow - 1, def.startCol + rel, cv);
     rawCells.push(n.value);
   });
 
@@ -2798,12 +2864,14 @@ export async function updateExpenseSlotDirect({
     .eq("id", existingSlot.id);
   if (updErr) throw new Error(`Failed updating expense slot: ${updErr.message}`);
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, [targetTab]);
+  await commitDirectRelationalProjectionToEngine_(sbCtx, [effectiveTab]);
   return {
     handled: true,
     success: true,
     rowNum: parsedRow,
     slotNum: parsedSlot,
+    jobUuid: job.id,
+    expenseUuid: existingSlot.id,
     placeholderAdjustment: null,
     normalizedSlots: [],
     clientName: sbCtx.clientName,

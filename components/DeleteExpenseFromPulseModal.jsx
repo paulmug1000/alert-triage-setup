@@ -148,6 +148,8 @@ export default function DeleteExpenseFromPulseModal({
               tabName: "Confirmed",
               rowNum: effectiveRowNum,
               slotNum: effectiveSlotNum,
+              ...(target?.jobUuid || alert?.jobUuid ? { jobUuid: target?.jobUuid || alert?.jobUuid } : {}),
+              ...(target?.expenseUuid || alert?.expenseUuid ? { expenseUuid: target?.expenseUuid || alert?.expenseUuid } : {}),
               deleteSlot: true,
               jobClient: effectiveClient || "",
               jobName: effectiveJob || "",

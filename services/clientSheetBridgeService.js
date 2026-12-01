@@ -212,6 +212,32 @@ function formulaRefsExternalOrCustomTab_(formulaStr) {
   return false;
 }
 
+async function loadExternallyLinkedCellsByTab_(supabase, clientId) {
+  const empty = { Confirmed: new Set(), Pipeline: new Set() };
+  if (!supabase || !clientId) return empty;
+  try {
+    const { data, error } = await supabase
+      .from("pulse_jobs")
+      .select("tab_type, sheet_row_num, extra_fields")
+      .eq("client_id", clientId)
+      .not("extra_fields", "is", null);
+    if (error || !Array.isArray(data)) return empty;
+    for (const row of data) {
+      const links = row?.extra_fields?._externalLinks;
+      if (!links || typeof links !== "object") continue;
+      const r1 = Number(row.sheet_row_num);
+      if (!Number.isInteger(r1) || r1 < 2) continue;
+      const tab = String(row.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
+      const r0 = r1 - 1;
+      if (links.revenue?.spreadsheetId) empty[tab].add(`${r0}:32`);
+      if (links.directCosts?.spreadsheetId) empty[tab].add(`${r0}:33`);
+    }
+    return empty;
+  } catch {
+    return empty;
+  }
+}
+
 function isOverridableJobCostingDefaultFormula_(tabName, col0, formulaStr, isJobCosting) {
   if (!isJobCosting || (tabName !== "Confirmed" && tabName !== "Pipeline") || col0 !== 10) {
     return false;
@@ -631,6 +657,7 @@ export function computeThreeWayTabMerge({
   fetchedNoteBounds = null,
   maxRowBound = null,
   baselineNoteBoundsVersion = CURRENT_NOTE_BOUNDS_VERSION,
+  externallyLinkedCells = null,
 }) {
   const isOutboundOnly = !allowInbound || BRIDGE_OUTBOUND_ONLY_SET.has(tabName);
   const effectiveForceHeal =
@@ -699,12 +726,19 @@ export function computeThreeWayTabMerge({
         isJobCosting,
         headerRow,
       });
+      const isExternallyLinkedCell = Boolean(
+        externallyLinkedCells &&
+        (tabName === "Confirmed" || tabName === "Pipeline") &&
+        (c === 32 || c === 33) &&
+        externallyLinkedCells.has(`${r}:${c}`)
+      );
       const isSystemFormulaCell = isSheetFormula && !isEditablePos;
       const isExternalSheetFormula = isSheetFormula && formulaRefsExternalOrCustomTab_(sheetForm);
       const isSheetErrorVal = typeof sheetVal === "string" && sheetVal.trim().startsWith("#");
       const isSupaErrorVal = typeof supaVal === "string" && supaVal.trim().startsWith("#");
 
       const isPureFormulaRecalcDrift =
+        !isExternallyLinkedCell &&
         isSheetFormula &&
         String(sheetForm) === String(supaForm || "") &&
         (isSystemFormulaCell ||
@@ -728,10 +762,11 @@ export function computeThreeWayTabMerge({
       const didSupaOverrideEditableFormula =
         isEditablePos &&
         isSheetFormula &&
-        !isExternalSheetFormula &&
         !isSupaFormula &&
-        !areBridgeCellsEquivalent(supaVal, baseVal) &&
-        areBridgeCellsEquivalent(sheetVal, baseVal);
+        (isExternallyLinkedCell ||
+          (!isExternalSheetFormula &&
+            !areBridgeCellsEquivalent(supaVal, baseVal) &&
+            areBridgeCellsEquivalent(sheetVal, baseVal)));
 
       const isIdenticalLocalFormulaRecalc =
         isEditablePos &&
@@ -778,6 +813,7 @@ export function computeThreeWayTabMerge({
         areBridgeCellsEquivalent(sheetVal, baseVal);
 
       const inChanged =
+        !isExternallyLinkedCell &&
         !isOutboundOnly &&
         isEditablePos &&
         (editableSheetFormulaNeedsPull ||
@@ -785,25 +821,33 @@ export function computeThreeWayTabMerge({
           (!isPureFormulaRecalcDrift && !areBridgeCellsEquivalent(sheetVal, baseVal)));
 
       const unpulledHumanSheetEdit =
+        !isExternallyLinkedCell &&
         !allowInbound &&
         !BRIDGE_OUTBOUND_ONLY_SET.has(tabName) &&
         isEditablePos &&
         !areBridgeCellsEquivalent(sheetVal, baseVal) &&
         areBridgeCellsEquivalent(supaVal, baseVal);
 
+      const extNeedsSheetUpdate = Boolean(
+        isExternallyLinkedCell &&
+        !isSupaFormula &&
+        (isSheetFormula || !areBridgeCellsEquivalent(supaVal, sheetVal))
+      );
+
       const outChanged =
-        !isPureFormulaRecalcDrift &&
-        !unpulledHumanSheetEdit &&
-        !isHarmlessJobCostingTailDefault &&
-        !(
-          isEditablePos &&
-          isSheetFormula &&
-          !didSupaEditFormula &&
-          !didSupaOverrideDefaultFormula &&
-          !didSupaOverrideEditableFormula
-        ) &&
-        (!areBridgeCellsEquivalent(supaVal, baseVal) ||
-          (effectiveForceHeal && !areBridgeCellsEquivalent(supaVal, sheetVal)));
+        extNeedsSheetUpdate ||
+        (!isPureFormulaRecalcDrift &&
+          !unpulledHumanSheetEdit &&
+          !isHarmlessJobCostingTailDefault &&
+          !(
+            isEditablePos &&
+            isSheetFormula &&
+            !didSupaEditFormula &&
+            !didSupaOverrideDefaultFormula &&
+            !didSupaOverrideEditableFormula
+          ) &&
+          (!areBridgeCellsEquivalent(supaVal, baseVal) ||
+            (effectiveForceHeal && !areBridgeCellsEquivalent(supaVal, sheetVal))));
 
       if (inChanged && outChanged) {
         if (areBridgeCellsEquivalent(sheetVal, supaVal)) {
@@ -849,7 +893,7 @@ export function computeThreeWayTabMerge({
         const allowed = isCellAllowedForOutboundBridgeWrite(tabName, r, c, sheetForm, nextCandidate, {
           isJobCosting,
           headerRow,
-          allowOverrideEditableFormula: didSupaOverrideEditableFormula,
+          allowOverrideEditableFormula: didSupaOverrideEditableFormula || isExternallyLinkedCell,
         });
         if (!allowed) {
           if (isSheetFormula) formulaCellsProtectedCount++;
@@ -3006,6 +3050,11 @@ export async function checkAndSyncClientSheetBridge(
           ? BRIDGE_ALL_SYNCED_TABS
           : BRIDGE_BIDIRECTIONAL_TABS;
 
+      const extLinksByTab =
+        tabsToProcess.includes("Confirmed") || tabsToProcess.includes("Pipeline")
+          ? await loadExternallyLinkedCellsByTab_(supabase, ctx.clientId)
+          : { Confirmed: new Set(), Pipeline: new Set() };
+
       let bootstrappedBaselineTab = false;
 
       for (const tabName of tabsToProcess) {
@@ -3061,6 +3110,7 @@ export async function checkAndSyncClientSheetBridge(
           fetchedNoteBounds: sheetBundle?.fetchedNoteBoundsByTab || null,
           maxRowBound: sheetTab.scannedRowLimit || null,
           baselineNoteBoundsVersion: tabNoteBoundsVer,
+          externallyLinkedCells: extLinksByTab[tabName]?.size ? extLinksByTab[tabName] : null,
         });
         mergeResults.push({ tabName, merge, supaRec, sheetTab });
 
@@ -3859,6 +3909,7 @@ export async function pushSupabaseClientToSheet(clientName) {
     const nextBaselineTabs = createSafeMap_();
     let totalFormulaProtected = 0;
     let tabsSyncedCount = 0;
+    const extLinksByTab = await loadExternallyLinkedCellsByTab_(supabase, ctx.clientId);
 
     for (const tabName of BRIDGE_ALL_SYNCED_TABS) {
       const sheetTab = sheetBundle?.resultByTab?.[tabName];
@@ -3897,6 +3948,7 @@ export async function pushSupabaseClientToSheet(clientName) {
         supportsNotesOverride: sheetBundle?.notesFetchFailed ? false : null,
         fetchedNoteBounds: sheetBundle?.fetchedNoteBoundsByTab || null,
         maxRowBound: sheetTab.scannedRowLimit || null,
+        externallyLinkedCells: extLinksByTab[tabName]?.size ? extLinksByTab[tabName] : null,
       });
 
       totalFormulaProtected += merge.formulaCellsProtectedCount;

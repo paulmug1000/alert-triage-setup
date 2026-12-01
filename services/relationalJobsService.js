@@ -2393,19 +2393,22 @@ export async function getClientRelationalJobsLookup(ctxOrClientName) {
   const supabase = getSupabaseAdmin();
   if (!supabase) return null;
 
-  const [jobs, invoices, expenses, series] = await Promise.all([
+  const [jobs, invoices, expenses, series, retainerPeriods] = await Promise.all([
     fetchAllRowsForClient_(supabase, "pulse_jobs", ctx.clientId, {
       selectCols: "id, tab_type, sheet_row_num, sheet_child_row_count, retainer_series_id, retainer_period_ym, customer_name, job_name, project_code",
     }),
     fetchAllRowsForClient_(supabase, "pulse_job_invoices", ctx.clientId, {
-      selectCols: "id, job_id, row_offset, slot_index, slot_order, accounting_invoice_id",
+      selectCols: "id, job_id, row_offset, slot_index, slot_order, retainer_period_id, accounting_invoice_id",
     }),
     fetchAllRowsForClient_(supabase, "pulse_job_expenses", ctx.clientId, {
-      selectCols: "id, job_id, row_offset, slot_index, slot_order, accounting_direct_cost_id",
+      selectCols: "id, job_id, row_offset, slot_index, slot_order, retainer_period_id, accounting_direct_cost_id",
     }),
     fetchAllRowsForClient_(supabase, "pulse_retainer_series", ctx.clientId, {
       selectCols: "id, tab_type, series_type, series_key, series_name",
     }),
+    fetchAllRowsForClient_(supabase, "pulse_retainer_periods", ctx.clientId, {
+      selectCols: "id, job_id, retainer_series_id, period_index, period_ym",
+    }).catch(() => []),
   ]);
 
   const jobsByTabAndRow = new Map();
@@ -2428,6 +2431,14 @@ export async function getClientRelationalJobsLookup(ctxOrClientName) {
   const seriesById = new Map();
   for (const s of series) seriesById.set(s.id, s);
 
+  const retainerPeriodsByJobId = new Map();
+  const retainerPeriodsByJobOffset = new Map();
+  for (const p of retainerPeriods || []) {
+    if (!retainerPeriodsByJobId.has(p.job_id)) retainerPeriodsByJobId.set(p.job_id, []);
+    retainerPeriodsByJobId.get(p.job_id).push(p);
+    retainerPeriodsByJobOffset.set(`${p.job_id}:${Number(p.period_index) + 1}`, p);
+  }
+
   return {
     clientId: ctx.clientId,
     jobsByTabAndRow,
@@ -2435,6 +2446,8 @@ export async function getClientRelationalJobsLookup(ctxOrClientName) {
     invoicesByJobRowSlot,
     expensesByJobRowSlot,
     seriesById,
+    retainerPeriodsByJobId,
+    retainerPeriodsByJobOffset,
   };
 }
 
@@ -2528,6 +2541,235 @@ export async function resolveAuthoritativeJobAnchor({
     rowNums,
     tabName: actualTabName,
     jobRecord: dbJob,
+  };
+}
+
+/**
+ * Resolves caller-supplied `job_invoice`, `job_expense`, `retainer_series`, or
+ * `retainer_period` UUIDs strictly scoped to `ctx.clientId`, returning live
+ * virtual row/slot coordinates from `pulse_sheet_bridge_layout_map` or relational
+ * rows so mutations never rely on fragile caller row/slot numbers.
+ */
+export async function resolveAuthoritativeSlotItemAnchor({
+  spreadsheetId = "",
+  clientName = "",
+  entityType = "",
+  itemUuid = "",
+  retainerSeriesId = "",
+  retainerPeriodId = "",
+  expectedTabName = "",
+  fallbackRowNum = null,
+  fallbackSlotNum = null,
+} = {}) {
+  const ctx = await resolveSupabaseSheetContext({ spreadsheetId, clientName });
+  const isRelational = ctx?.jobsMode === "relational";
+  const cleanItemUuid = String(itemUuid || "").trim();
+  const cleanSeriesUuid = String(retainerSeriesId || "").trim();
+  const cleanPeriodUuid = String(retainerPeriodId || "").trim();
+  const fallbackRow = fallbackRowNum !== null && fallbackRowNum !== undefined ? Number(fallbackRowNum) : null;
+  const fallbackSlot = fallbackSlotNum !== null && fallbackSlotNum !== undefined ? Number(fallbackSlotNum) : null;
+
+  const targetUuid =
+    entityType === "retainer_series"
+      ? cleanSeriesUuid || cleanItemUuid
+      : entityType === "retainer_period"
+        ? cleanPeriodUuid || cleanItemUuid
+        : cleanItemUuid;
+
+  if (!isRelational || !targetUuid || !isSupabaseConfigured() || !ctx?.clientId) {
+    return {
+      isRelational,
+      resolved: false,
+      entityType,
+      itemUuid: targetUuid || null,
+      rowNum: fallbackRow,
+      slotNum: fallbackSlot,
+      tabName: expectedTabName || "",
+    };
+  }
+
+  if (!UUID_REGEX.test(targetUuid)) {
+    const err = new Error(`Invalid ${entityType || "entity"} identifier.`);
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    return { isRelational, resolved: false, entityType, itemUuid: targetUuid, rowNum: fallbackRow, slotNum: fallbackSlot, tabName: expectedTabName || "" };
+  }
+
+  const resolveBridgeRowForEntity = async (eType, eId) => {
+    const { data: lm } = await supabase
+      .from("pulse_sheet_bridge_layout_map")
+      .select("tab_name, sheet_row_num, child_row_count, row_offset, slot_index")
+      .eq("client_id", ctx.clientId)
+      .eq("entity_type", eType)
+      .eq("entity_id", eId)
+      .maybeSingle();
+    return lm || null;
+  };
+
+  if (entityType === "job_invoice" || entityType === "job_expense") {
+    const tableName = entityType === "job_invoice" ? "pulse_job_invoices" : "pulse_job_expenses";
+    const { data: item, error } = await supabase
+      .from(tableName)
+      .select("*")
+      .eq("client_id", ctx.clientId)
+      .eq("id", targetUuid)
+      .maybeSingle();
+    if (error) throw new Error(`Failed verifying ${entityType} identity: ${error.message}`);
+    if (!item) {
+      const err = new Error("This item was modified or removed in another session. Please refresh and try again.");
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const { data: parentJob, error: jErr } = await supabase
+      .from("pulse_jobs")
+      .select("id, tab_type, sheet_row_num, sheet_child_row_count, retainer_series_id")
+      .eq("client_id", ctx.clientId)
+      .eq("id", item.job_id)
+      .maybeSingle();
+    if (jErr) throw new Error(`Failed loading parent job: ${jErr.message}`);
+    if (!parentJob) {
+      const err = new Error("The parent job no longer exists. Please refresh and try again.");
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const actualTabName = parentJob.tab_type === "pipeline" ? "Pipeline" : "Confirmed";
+    if (expectedTabName && actualTabName !== expectedTabName) {
+      const err = new Error(`This job has already been moved to ${actualTabName.toLowerCase()}. Please refresh and try again.`);
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const itemLm = await resolveBridgeRowForEntity(entityType, item.id).catch(() => null);
+    const parentLm = itemLm ? null : await resolveBridgeRowForEntity("job", parentJob.id).catch(() => null);
+    const parentRowNum = Number.isInteger(Number(parentJob.sheet_row_num))
+      ? Number(parentJob.sheet_row_num)
+      : Number(parentLm?.sheet_row_num || 0);
+    const rowOffset = itemLm ? Number(itemLm.row_offset || 0) : Number(item.row_offset || 0);
+    const slotIndex = itemLm && Number.isInteger(Number(itemLm.slot_index))
+      ? Number(itemLm.slot_index)
+      : Number.isInteger(Number(item.slot_index))
+        ? Number(item.slot_index)
+        : 0;
+    const resolvedRowNum = itemLm?.sheet_row_num
+      ? Number(itemLm.sheet_row_num)
+      : parentRowNum > 0
+        ? parentRowNum + rowOffset
+        : fallbackRow;
+
+    return {
+      isRelational: true,
+      resolved: true,
+      entityType,
+      ...(entityType === "job_invoice" ? { invoiceUuid: item.id } : { expenseUuid: item.id }),
+      jobUuid: parentJob.id,
+      retainerSeriesId: parentJob.retainer_series_id || null,
+      retainerPeriodId: item.retainer_period_id || null,
+      parentRowNum: parentRowNum || null,
+      rowOffset,
+      rowNum: resolvedRowNum,
+      slotIndex,
+      slotNum: slotIndex + 1,
+      tabName: actualTabName,
+      itemRecord: item,
+      jobRecord: parentJob,
+    };
+  }
+
+  if (entityType === "retainer_period") {
+    const { data: period, error } = await supabase
+      .from("pulse_retainer_periods")
+      .select("*")
+      .eq("client_id", ctx.clientId)
+      .eq("id", targetUuid)
+      .maybeSingle();
+    if (error) throw new Error(`Failed verifying retainer period: ${error.message}`);
+    if (!period) {
+      const err = new Error("This retainer period was modified or removed in another session. Please refresh and try again.");
+      err.statusCode = 409;
+      throw err;
+    }
+    const { data: parentJob } = await supabase
+      .from("pulse_jobs")
+      .select("id, tab_type, sheet_row_num, retainer_series_id")
+      .eq("client_id", ctx.clientId)
+      .eq("id", period.job_id)
+      .maybeSingle();
+    const lm = await resolveBridgeRowForEntity("retainer_period", period.id).catch(() => null);
+    const parentRowNum = Number.isInteger(Number(parentJob?.sheet_row_num))
+      ? Number(parentJob.sheet_row_num)
+      : fallbackRow;
+    const resolvedRowNum = lm?.sheet_row_num
+      ? Number(lm.sheet_row_num)
+      : Number.isInteger(parentRowNum)
+        ? parentRowNum + Number(period.period_index || 0) + 1
+        : fallbackRow;
+    return {
+      isRelational: true,
+      resolved: true,
+      entityType,
+      retainerPeriodId: period.id,
+      retainerSeriesId: period.retainer_series_id || parentJob?.retainer_series_id || null,
+      jobUuid: period.job_id,
+      parentRowNum,
+      rowNum: resolvedRowNum,
+      periodIndex: Number(period.period_index || 0),
+      periodYm: period.period_ym || "",
+      tabName: period.tab_type === "pipeline" ? "Pipeline" : "Confirmed",
+    };
+  }
+
+  if (entityType === "retainer_series") {
+    const { data: series, error } = await supabase
+      .from("pulse_retainer_series")
+      .select("*")
+      .eq("client_id", ctx.clientId)
+      .eq("id", targetUuid)
+      .maybeSingle();
+    if (error) throw new Error(`Failed verifying retainer series: ${error.message}`);
+    if (!series) {
+      const err = new Error("This retainer series was modified or removed in another session. Please refresh and try again.");
+      err.statusCode = 409;
+      throw err;
+    }
+    const { data: linkedJobs } = await supabase
+      .from("pulse_jobs")
+      .select("id, sheet_row_num, sheet_child_row_count, retainer_period_ym, start_date")
+      .eq("client_id", ctx.clientId)
+      .eq("retainer_series_id", series.id)
+      .order("sheet_row_num", { ascending: true });
+    const firstJob = (linkedJobs || [])[0] || null;
+    const parentRowNum = Number.isInteger(Number(firstJob?.sheet_row_num))
+      ? Number(firstJob.sheet_row_num)
+      : Number(series.metadata?.sheetRowNum || fallbackRow || 0) || null;
+    return {
+      isRelational: true,
+      resolved: true,
+      entityType,
+      retainerSeriesId: series.id,
+      seriesType: series.series_type,
+      jobUuid: firstJob?.id || null,
+      parentRowNum,
+      rowNum: parentRowNum,
+      monthJobs: linkedJobs || [],
+      tabName: series.tab_type === "pipeline" ? "Pipeline" : "Confirmed",
+      seriesRecord: series,
+    };
+  }
+
+  return {
+    isRelational,
+    resolved: false,
+    entityType,
+    itemUuid: targetUuid,
+    rowNum: fallbackRow,
+    slotNum: fallbackSlot,
+    tabName: expectedTabName || "",
   };
 }
 
@@ -2910,12 +3152,13 @@ export async function preloadClientRelationalJobsBundle(
         ? "pipeline"
         : null;
 
-  let clMetaResp, jobs, invoices, expenses, series;
+  let clMetaResp, jobs, invoices, expenses, series, retainerPeriods;
   if (tabFilter) {
-    [clMetaResp, jobs, series] = await Promise.all([
+    [clMetaResp, jobs, series, retainerPeriods] = await Promise.all([
       supabase.from("clients").select("metadata").eq("id", ctx.clientId).maybeSingle(),
       fetchAllRowsForClient_(supabase, "pulse_jobs", ctx.clientId, { tabType: tabFilter }),
       fetchAllRowsForClient_(supabase, "pulse_retainer_series", ctx.clientId, { tabType: tabFilter }),
+      fetchAllRowsForClient_(supabase, "pulse_retainer_periods", ctx.clientId, { tabType: tabFilter }).catch(() => []),
     ]);
     const jobIds = jobs.map((j) => j.id);
     if (jobIds.length > 0) {
@@ -2928,12 +3171,13 @@ export async function preloadClientRelationalJobsBundle(
       expenses = [];
     }
   } else {
-    [clMetaResp, jobs, invoices, expenses, series] = await Promise.all([
+    [clMetaResp, jobs, invoices, expenses, series, retainerPeriods] = await Promise.all([
       supabase.from("clients").select("metadata").eq("id", ctx.clientId).maybeSingle(),
       fetchAllRowsForClient_(supabase, "pulse_jobs", ctx.clientId),
       fetchAllRowsForClient_(supabase, "pulse_job_invoices", ctx.clientId),
       fetchAllRowsForClient_(supabase, "pulse_job_expenses", ctx.clientId),
       fetchAllRowsForClient_(supabase, "pulse_retainer_series", ctx.clientId),
+      fetchAllRowsForClient_(supabase, "pulse_retainer_periods", ctx.clientId).catch(() => []),
     ]);
   }
 
@@ -2970,6 +3214,14 @@ export async function preloadClientRelationalJobsBundle(
   const seriesById = new Map();
   for (const s of series) seriesById.set(s.id, s);
 
+  const retainerPeriodsByJobId = new Map();
+  const retainerPeriodsByJobOffset = new Map();
+  for (const p of retainerPeriods || []) {
+    if (!retainerPeriodsByJobId.has(p.job_id)) retainerPeriodsByJobId.set(p.job_id, []);
+    retainerPeriodsByJobId.get(p.job_id).push(p);
+    retainerPeriodsByJobOffset.set(`${p.job_id}:${Number(p.period_index) + 1}`, p);
+  }
+
   const tabHeaders = clMetaResp?.data?.metadata?.relational_jobs_state?.tabHeaders || {};
 
   return {
@@ -2979,6 +3231,7 @@ export async function preloadClientRelationalJobsBundle(
     jobsByTab: { Confirmed: confirmedJobs, Pipeline: pipelineJobs },
     invoicesByJobId,
     expensesByJobId,
+    retainerPeriodsByJobId,
     relLookup: {
       clientId: ctx.clientId,
       jobsByTabAndRow,
@@ -2986,6 +3239,8 @@ export async function preloadClientRelationalJobsBundle(
       invoicesByJobRowSlot,
       expensesByJobRowSlot,
       seriesById,
+      retainerPeriodsByJobId,
+      retainerPeriodsByJobOffset,
     },
   };
 }

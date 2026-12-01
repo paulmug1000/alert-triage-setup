@@ -237,7 +237,7 @@ export default function InvoicesView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [managedClient, initialClient, allOutgoingsClients, clientsWithFlags, invoicesClient?.clientSheetId, invoicesJobs]);
 
-  const [viewMode, setViewMode] = useState("modern");
+  const viewMode = "modern";
   const [invoicesSubTab, setInvoicesSubTab] = useState(() => {
     if (typeof window !== "undefined") {
       const p = new URLSearchParams(window.location.search);
@@ -665,6 +665,8 @@ export default function InvoicesView({
         jobLastRow: isNewRow ? jobLastRow : undefined,
         rowNum: !isNewRow ? rowNum : undefined,
         slotNum: !isNewRow ? slotNum : undefined,
+        ...(job?.jobUuid ? { jobUuid: job.jobUuid } : {}),
+        ...(!isNewRow && promptData?.slot?.invoiceUuid ? { invoiceUuid: promptData.slot.invoiceUuid } : {}),
         isRetainerMonth: Boolean(isRetainerJob && !isNewRow && rowNum),
         jobClient: effectiveClientName,
         jobName: job.jobName,
@@ -1391,29 +1393,6 @@ export default function InvoicesView({
 
             {invoicesClient && (
               <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-                {isAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => setViewMode(prev => prev === "modern" ? "legacy" : "modern")}
-                    style={{
-                      padding: "5px 12px",
-                      borderRadius: "6px",
-                      border: "1px solid #cbd5e1",
-                      background: viewMode === "legacy" ? "#0f172a" : "#ffffff",
-                      color: viewMode === "legacy" ? "#ffffff" : "#334155",
-                      fontSize: "12px",
-                      fontWeight: "600",
-                      cursor: "pointer",
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: "5px",
-                      boxShadow: "0 1px 2px rgba(0,0,0,0.05)"
-                    }}
-                    title={viewMode === "modern" ? "Switch to traditional spreadsheet view" : "Switch to improved modern view"}
-                  >
-                    <span>{viewMode === "modern" ? "📋 Legacy view" : "✨ Modern view"}</span>
-                  </button>
-                )}
                 <button
                   className="triage-btn"
                   disabled={invoicesJobsLoading || invoicesInboxLoading}

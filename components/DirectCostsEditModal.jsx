@@ -100,6 +100,8 @@ export default function DirectCostsEditModal({
           clientName: client?.clientName || client?.name || "",
           tabName: tabName || editSlot.tabName || "Confirmed",
           rowNum, slotNum,
+          ...(editSlot.jobUuid || editSlot.job?.jobUuid ? { jobUuid: editSlot.jobUuid || editSlot.job?.jobUuid } : {}),
+          ...(editSlot.expenseUuid || slot?.expenseUuid ? { expenseUuid: editSlot.expenseUuid || slot?.expenseUuid } : {}),
           createNewRow: !!editSlot.createNewRow,
           jobClient: editSlot.jobClient || client?.clientName || "",
           jobName: editSlot.jobName || "",
@@ -143,7 +145,10 @@ export default function DirectCostsEditModal({
           clientSheetId: client?.clientSheetId,
           clientName: client?.clientName || client?.name || "",
           tabName: tabName || editSlot.tabName || "Confirmed",
-          rowNum, slotNum, deleteSlot: true,
+          rowNum, slotNum,
+          ...(editSlot.jobUuid || editSlot.job?.jobUuid ? { jobUuid: editSlot.jobUuid || editSlot.job?.jobUuid } : {}),
+          ...(editSlot.expenseUuid || slot?.expenseUuid ? { expenseUuid: editSlot.expenseUuid || slot?.expenseUuid } : {}),
+          deleteSlot: true,
         }),
       });
       const data = await res.json();

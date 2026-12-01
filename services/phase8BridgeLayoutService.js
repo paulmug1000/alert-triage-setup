@@ -27,6 +27,8 @@ import {
 import {
   preloadClientRelationalJobsBundle,
   projectRelationalModelToTabGrid,
+  resolveAuthoritativeJobAnchor,
+  resolveAuthoritativeSlotItemAnchor,
 } from "./relationalJobsService.js";
 import {
   preloadClientRelationalInputsBundle,

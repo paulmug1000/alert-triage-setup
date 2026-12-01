@@ -1614,9 +1614,8 @@ export default function JobsView({
     }
   };
 
-  // Mode: "modern" (default, user-friendly combined view) or "legacy" (spreadsheet view for admins)
-  const [viewMode, setViewMode] = useState("modern");
-  const effectiveViewMode = isAdmin ? viewMode : "modern";
+  // Legacy 3-slot spreadsheet table retired in Phase 8B; always render modern view
+  const effectiveViewMode = "modern";
 
   // Modern view filter: 'all' | 'confirmed' | 'pipeline'
   const [filterType, setFilterType] = useState("all");
@@ -4525,31 +4524,6 @@ export default function JobsView({
                   title="Re-read this client's spreadsheet tabs into Supabase"
                 >
                   {pullingFromSheet ? <><Spinner size={13} color="#334155" /> Pulling...</> : "Pull from sheet"}
-                </button>
-              )}
-
-              {/* Legacy View Toggle Button - Admins only */}
-              {isAdmin && (
-                <button
-                  type="button"
-                  onClick={() => setViewMode((prev) => (prev === "modern" ? "legacy" : "modern"))}
-                  style={{
-                    padding: "7px 14px",
-                    borderRadius: "7px",
-                    border: "1px solid #cbd5e1",
-                    background: effectiveViewMode === "legacy" ? "#0f172a" : "#ffffff",
-                    color: effectiveViewMode === "legacy" ? "#ffffff" : "#334155",
-                    fontSize: "13px",
-                    fontWeight: "600",
-                    cursor: "pointer",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    boxShadow: "0 1px 2px rgba(0,0,0,0.05)"
-                  }}
-                  title={effectiveViewMode === "modern" ? "Switch to traditional spreadsheet view" : "Switch to improved modern view"}
-                >
-                  <span>{effectiveViewMode === "modern" ? "Legacy view" : "Modern view"}</span>
                 </button>
               )}
 

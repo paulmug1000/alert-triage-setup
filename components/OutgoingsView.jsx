@@ -469,7 +469,7 @@ export default function OutgoingsView({
     return raw;
   }, [outgoingsInbox, isPassThroughScreen, isPassThroughClient]);
 
-  const [viewMode, setViewMode] = useState("modern");
+  const viewMode = "modern";
   const [expandedRetainerKeys, setExpandedRetainerKeys] = useState(() => new Set());
   const toggleRetainerExpand = (key) => {
     setExpandedRetainerKeys(prev => {
@@ -692,6 +692,7 @@ export default function OutgoingsView({
           createNewRow: !!createNewRow,
           rowNum: !createNewRow ? rowNum : undefined,
           slotNum: !createNewRow ? slotNum : undefined,
+          ...(job?.jobUuid ? { jobUuid: job.jobUuid } : {}),
           jobLastRow: createNewRow ? jobLastRow : undefined,
           expenses: toPlace,
           jobClient: job.client,
@@ -2724,29 +2725,6 @@ export default function OutgoingsView({
 
             {outgoingsClient && (
               <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                {isAdmin && effectiveSubTab === "directCosts" && (
-                  <button
-                    type="button"
-                    onClick={() => setViewMode(prev => prev === "modern" ? "legacy" : "modern")}
-                    style={{
-                      padding: "5px 12px",
-                      borderRadius: "6px",
-                      border: "1px solid #cbd5e1",
-                      background: viewMode === "legacy" ? "#0f172a" : "#ffffff",
-                      color: viewMode === "legacy" ? "#ffffff" : "#334155",
-                      fontSize: "12px",
-                      fontWeight: "600",
-                      cursor: "pointer",
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: "5px",
-                      boxShadow: "0 1px 2px rgba(0,0,0,0.05)"
-                    }}
-                    title={viewMode === "modern" ? "Switch to traditional spreadsheet view" : "Switch to improved modern view"}
-                  >
-                    <span>{viewMode === "modern" ? "📋 Legacy view" : "✨ Modern view"}</span>
-                  </button>
-                )}
                 <button
                   className="triage-btn"
                   disabled={outgoingsLoading || directCostsLoading}

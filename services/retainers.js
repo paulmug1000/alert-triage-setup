@@ -24,7 +24,13 @@ import { getSessionUser } from "./authService.js";
 import { get2TierCache, set2TierCache, resolvePortalCache, invalidatePmaClientCache, memoryCache } from "./cacheService.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { resolveSupabaseSheetContext, flushImmediateAndScheduleBackgroundClientRecomputes } from "./masterEngineService.js";
-import { preloadClientRelationalJobsBundle, buildRelationalFormattedTabRowsFromBundle } from "./relationalJobsService.js";
+import {
+  preloadClientRelationalJobsBundle,
+  buildRelationalFormattedTabRowsFromBundle,
+  getClientRelationalJobsLookup,
+  resolveAuthoritativeJobAnchor,
+  resolveAuthoritativeSlotItemAnchor,
+} from "./relationalJobsService.js";
 import { getExternalSheetLinksMapForClient, getJobExternalSheetLinks } from "./externalSheetLinksService.js";
 import { redisClient, scanRedisKeys } from "./redisClient.js";
 
@@ -661,51 +667,79 @@ export async function handleGetRetainerJobs(req, res, sheets) {
           rows = shared.confRows || [];
         }
         const retainerJobs = retFindRetainerJobs(rows, { onlyActiveOrRecentlyEnded: false });
+        const relLookup = await getClientRelationalJobsLookup(sheets, sheetIdClean, {
+          clientName: sbCtx?.clientName || null,
+          bypassCache: Boolean(bypassCache),
+        }).catch(() => null);
 
         const todayStart = new Date();
         todayStart.setHours(0, 0, 0, 0);
 
         const colVal = (row, idx) => row[idx] !== undefined ? row[idx] : "";
-        const buildRowData = (rowNum, row, isParent) => ({
-          rowNum, isParent,
-          client: colVal(row, 0), jobName: colVal(row, 1), projectCode: colVal(row, 2),
-          revenue: colVal(row, 32), directCosts: colVal(row, 33), vat: colVal(row, 34),
-          projectRetainer: colVal(row, 35), startDate: colVal(row, 37), endDate: colVal(row, 38),
-          unevenSplit: colVal(row, 30),
-          invoiceSlots: [1, 2, 3].map(n => {
-            const base = n === 1 ? 41 : n === 2 ? 48 : 55;
-            return {
-              slotNum: n, amount: colVal(row, base), ref: colVal(row, base + 1), sentDate: colVal(row, base + 2),
-              daysToPay: colVal(row, base + 3), status: colVal(row, base + 4)
-            };
-          }),
-          expenseSlots: [1, 2, 3].map(n => {
-            const base = n === 1 ? 75 : n === 2 ? 82 : 89;
-            return {
-              slotNum: n,
-              description: colVal(row, base),
-              amount: colVal(row, base + 1),
-              vat: colVal(row, base + 2),
-              date: colVal(row, base + 3),
-              daysToPay: colVal(row, base + 4),
-              status: canonicalizeExpenseStatus(colVal(row, base + 5)),
-              transactionId: colVal(row, base + 6),
-            };
-          }),
-        });
+        const buildRowData = (rowNum, row, isParent, relJob = null, parentRowNumRef = null) => {
+          const offset = relJob?.id
+            ? Math.max(0, Number(rowNum) - Number(parentRowNumRef != null ? parentRowNumRef : rowNum))
+            : 0;
+          const period = relJob?.id
+            ? (relLookup?.retainerPeriodsByJobOffset?.get(`${relJob.id}:${offset}`) || null)
+            : null;
+          return {
+            rowNum, isParent,
+            ...(relJob ? { jobUuid: relJob.id, retainerSeriesId: relJob.retainer_series_id || period?.series_id || null } : {}),
+            ...(period ? { retainerPeriodId: period.id, ...(period.series_id ? { retainerSeriesId: period.series_id } : {}) } : {}),
+            client: colVal(row, 0), jobName: colVal(row, 1), projectCode: colVal(row, 2),
+            revenue: colVal(row, 32), directCosts: colVal(row, 33), vat: colVal(row, 34),
+            projectRetainer: colVal(row, 35), startDate: colVal(row, 37), endDate: colVal(row, 38),
+            unevenSplit: colVal(row, 30),
+            invoiceSlots: [1, 2, 3].map(n => {
+              const base = n === 1 ? 41 : n === 2 ? 48 : 55;
+              const relInv = relJob?.id
+                ? (relLookup?.invoicesByJobRowSlot?.get(`${relJob.id}:${offset}:${n - 1}`) || null)
+                : null;
+              return {
+                slotNum: n, amount: colVal(row, base), ref: colVal(row, base + 1), sentDate: colVal(row, base + 2),
+                daysToPay: colVal(row, base + 3), status: colVal(row, base + 4),
+                ...(relInv ? { invoiceUuid: relInv.id } : {}),
+              };
+            }),
+            expenseSlots: [1, 2, 3].map(n => {
+              const base = n === 1 ? 75 : n === 2 ? 82 : 89;
+              const relExp = relJob?.id
+                ? (relLookup?.expensesByJobRowSlot?.get(`${relJob.id}:${offset}:${n - 1}`) || null)
+                : null;
+              return {
+                slotNum: n,
+                description: colVal(row, base),
+                amount: colVal(row, base + 1),
+                vat: colVal(row, base + 2),
+                date: colVal(row, base + 3),
+                daysToPay: colVal(row, base + 4),
+                status: canonicalizeExpenseStatus(colVal(row, base + 5)),
+                transactionId: colVal(row, base + 6),
+                ...(relExp ? { expenseUuid: relExp.id, accountingDirectCostId: relExp.accounting_direct_cost_id || null } : {}),
+              };
+            }),
+          };
+        };
 
         const jobs = retainerJobs.map(job => {
           const rawEnd = colVal(job.parentRow, 38);
           const isNoEnd = isNoEndDateSentinel(rawEnd);
           const isCompleted = Boolean(!isNoEnd && job.endDate && job.endDate < todayStart);
+          const relJob = relLookup?.jobsByTabAndRow?.get(`confirmed:${job.parentRowNum}`) || null;
+          const parentPeriod = relJob?.id
+            ? (relLookup?.retainerPeriodsByJobOffset?.get(`${relJob.id}:0`) || null)
+            : null;
           return {
             client: job.client, jobName: job.jobName, projectCode: job.projectCode,
             revenue: job.revenue, vat: job.vat, projectRetainer: job.projectRetainer,
             parentRowNum: job.parentRowNum,
+            ...(relJob ? { jobUuid: relJob.id, retainerSeriesId: relJob.retainer_series_id || parentPeriod?.series_id || null } : {}),
+            ...(parentPeriod ? { retainerPeriodId: parentPeriod.id } : {}),
             isCompleted,
             isVariableRetainer: false,
-            rows: [buildRowData(job.parentRowNum, job.parentRow, true)]
-              .concat(job.childRows.map(cr => buildRowData(cr.rowNum, cr.row, false))),
+            rows: [buildRowData(job.parentRowNum, job.parentRow, true, relJob, job.parentRowNum)]
+              .concat(job.childRows.map(cr => buildRowData(cr.rowNum, cr.row, false, relJob, job.parentRowNum))),
           };
         });
 
@@ -713,16 +747,22 @@ export async function handleGetRetainerJobs(req, res, sheets) {
         for (const series of varSeriesList) {
           const isCompleted = Boolean(!series.noEndDate && series.endDateObj && series.endDateObj < todayStart);
           const firstMonth = series.months.find((m) => m.startDate) || series.months[0];
+          const firstRelJob = firstMonth ? (relLookup?.jobsByTabAndRow?.get(`confirmed:${firstMonth.rowNum}`) || null) : null;
           const monthRows = series.months.map((m) => {
-            const baseData = buildRowData(m.rowNum, m.row, true);
+            const mRelJob = relLookup?.jobsByTabAndRow?.get(`confirmed:${m.rowNum}`) || null;
+            const baseData = buildRowData(m.rowNum, m.row, true, mRelJob, m.rowNum);
             const extraExpSlots = [];
             for (const ov of m.overflowRows) {
+              const ovOffset = Number(ov.rowNum) - Number(m.rowNum);
               for (let s = 1; s <= 3; s++) {
                 const b = s === 1 ? 75 : s === 2 ? 82 : 89;
                 const d = colVal(ov.row, b);
                 const a = colVal(ov.row, b + 1);
                 const tid = colVal(ov.row, b + 6);
                 if (d || a || tid) {
+                  const relExp = mRelJob?.id
+                    ? relLookup?.expensesByJobRowSlot?.get(`${mRelJob.id}:${ovOffset}:${s - 1}`) || null
+                    : null;
                   extraExpSlots.push({
                     rowNum: ov.rowNum,
                     slotNum: s,
@@ -733,6 +773,7 @@ export async function handleGetRetainerJobs(req, res, sheets) {
                     daysToPay: colVal(ov.row, b + 4),
                     status: canonicalizeExpenseStatus(colVal(ov.row, b + 5)),
                     transactionId: tid,
+                    ...(relExp ? { expenseUuid: relExp.id, accountingDirectCostId: relExp.accounting_direct_cost_id || null } : {}),
                   });
                 }
               }
@@ -766,6 +807,7 @@ export async function handleGetRetainerJobs(req, res, sheets) {
             vat: series.vat,
             projectRetainer: "Retainer",
             parentRowNum: firstMonth ? firstMonth.rowNum : 2,
+            ...(firstRelJob ? { jobUuid: firstRelJob.id, retainerSeriesId: firstRelJob.retainer_series_id || null } : {}),
             isCompleted,
             isVariableRetainer: true,
             rows: monthRows,
@@ -790,13 +832,75 @@ export async function handleGetRetainerJobs(req, res, sheets) {
   }
 }
 
+async function resolveRetainerAnchor_(sheetIdClean, {
+  clientName = "",
+  jobUuid = null,
+  retainerSeriesId = null,
+  retainerPeriodId = null,
+  fallbackParentRowNum = null,
+  fallbackRowNum = null,
+  fallbackClient = "",
+  fallbackJobName = "",
+} = {}) {
+  let slotAnchor = null;
+  if (retainerPeriodId || retainerSeriesId) {
+    slotAnchor = await resolveAuthoritativeSlotItemAnchor({
+      spreadsheetId: sheetIdClean,
+      clientName,
+      entityType: retainerPeriodId ? "retainer_period" : "retainer_series",
+      retainerPeriodId,
+      retainerSeriesId,
+      expectedTabName: "Confirmed",
+      fallbackRowNum: fallbackRowNum || fallbackParentRowNum,
+    }).catch(() => null);
+  }
+  let jobAnchor = null;
+  const effJobUuid = jobUuid || slotAnchor?.jobUuid || null;
+  if (effJobUuid) {
+    jobAnchor = await resolveAuthoritativeJobAnchor({
+      spreadsheetId: sheetIdClean,
+      clientName,
+      jobUuid: effJobUuid,
+      expectedTabName: "Confirmed",
+      fallbackRowNum: fallbackParentRowNum || fallbackRowNum || slotAnchor?.parentRowNum,
+    }).catch(() => null);
+  }
+  const fbParent = parseInt(fallbackParentRowNum, 10);
+  const fbRow = parseInt(fallbackRowNum, 10);
+  return {
+    parentRowNum: jobAnchor?.parentRowNum || slotAnchor?.parentRowNum || (isNaN(fbParent) ? null : fbParent),
+    rowNum: slotAnchor?.rowNum || jobAnchor?.parentRowNum || (isNaN(fbRow) ? null : fbRow),
+    client: jobAnchor?.customerName || fallbackClient,
+    jobName: jobAnchor?.jobName || fallbackJobName,
+    jobUuid: effJobUuid || null,
+    retainerPeriodId: slotAnchor?.retainerPeriodId || retainerPeriodId || null,
+    retainerSeriesId: slotAnchor?.retainerSeriesId || retainerSeriesId || null,
+  };
+}
+
 export async function handleRenameRetainerJob(req, res, sheets) {
-  const { clientSheetId, oldClient, oldJobName, newJobName, parentRowNum } = req.body;
-  if (!clientSheetId || !oldJobName || !newJobName || !parentRowNum) {
+  let { clientSheetId, clientName, oldClient, oldJobName, newJobName, parentRowNum, jobUuid, retainerSeriesId } = req.body;
+  if (!clientSheetId || !newJobName || (!jobUuid && !retainerSeriesId && (!oldJobName || !parentRowNum))) {
     return res.status(400).json({ success: false, error: "Missing required fields" });
   }
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    if (jobUuid || retainerSeriesId) {
+      const anchor = await resolveRetainerAnchor_(sheetIdClean, {
+        clientName: clientName || "",
+        jobUuid,
+        retainerSeriesId,
+        fallbackParentRowNum: parentRowNum,
+        fallbackClient: oldClient || "",
+        fallbackJobName: oldJobName || "",
+      });
+      if (!parentRowNum && anchor.parentRowNum) parentRowNum = anchor.parentRowNum;
+      if (!oldClient && anchor.client) oldClient = anchor.client;
+      if (!oldJobName && anchor.jobName) oldJobName = anchor.jobName;
+    }
+    if (!oldJobName || !parentRowNum) {
+      return res.status(400).json({ success: false, error: "Missing required fields" });
+    }
     const pRow = parseInt(parentRowNum, 10) || 2;
     const winStart = Math.max(1, pRow - 20);
     const winEnd = pRow + 60;
@@ -939,13 +1043,29 @@ export async function handleRenameRetainerJob(req, res, sheets) {
 }
 
 export async function executeChangeRetainerEndDate(sheets, params = {}) {
-  let { clientSheetId, masterSheetId, client, jobName, parentRowNum, newEndDate: rawNewEndDate, noEndDate, clientName, automationCommanderSheetId, preloadedTolerances, previousEndDate, isAdmin = false } = params;
+  let { clientSheetId, masterSheetId, client, jobName, parentRowNum, newEndDate: rawNewEndDate, noEndDate, clientName, automationCommanderSheetId, preloadedTolerances, previousEndDate, isAdmin = false, jobUuid = null, retainerSeriesId = null } = params;
   const newEndDate = (noEndDate || isNoEndDateSentinel(rawNewEndDate)) ? NO_END_DATE_SHEET_VALUE : rawNewEndDate;
-  if (!clientSheetId || !jobName || !parentRowNum || !newEndDate) {
+  if (!clientSheetId || !newEndDate || (!jobUuid && !retainerSeriesId && (!jobName || !parentRowNum))) {
     return { success: false, error: "Missing required fields" };
   }
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    if (jobUuid || retainerSeriesId) {
+      const anchor = await resolveRetainerAnchor_(sheetIdClean, {
+        clientName: clientName || "",
+        jobUuid,
+        retainerSeriesId,
+        fallbackParentRowNum: parentRowNum,
+        fallbackClient: client || "",
+        fallbackJobName: jobName || "",
+      });
+      if (!parentRowNum && anchor.parentRowNum) parentRowNum = anchor.parentRowNum;
+      if (!client && anchor.client) client = anchor.client;
+      if (!jobName && anchor.jobName) jobName = anchor.jobName;
+    }
+    if (!jobName || !parentRowNum) {
+      return { success: false, error: "Missing required fields" };
+    }
 
     // Fetch Confirmed rows, tab metadata (including rowGroups), and tolerance settings in PARALLEL
     const [resp, metaResp, tolerance] = await Promise.all([
@@ -1521,12 +1641,29 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
     clientSheetId, masterSheetId, client, jobName, parentRowNum,
     newStartDate, newEndDate, noEndDate, newMonthlyAmount,
     clientName, automationCommanderSheetId, preloadedTolerances, isAdmin = false,
+    jobUuid = null, retainerSeriesId = null,
   } = params;
-  if (!clientSheetId || !jobName || !parentRowNum || !newStartDate) {
+  if (!clientSheetId || !newStartDate || (!jobUuid && !retainerSeriesId && (!jobName || !parentRowNum))) {
     return { success: false, error: "Missing required fields" };
   }
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    if (jobUuid || retainerSeriesId) {
+      const anchor = await resolveRetainerAnchor_(sheetIdClean, {
+        clientName: clientName || "",
+        jobUuid,
+        retainerSeriesId,
+        fallbackParentRowNum: parentRowNum,
+        fallbackClient: client || "",
+        fallbackJobName: jobName || "",
+      });
+      if (!parentRowNum && anchor.parentRowNum) parentRowNum = anchor.parentRowNum;
+      if (!client && anchor.client) client = anchor.client;
+      if (!jobName && anchor.jobName) jobName = anchor.jobName;
+    }
+    if (!jobName || !parentRowNum) {
+      return { success: false, error: "Missing required fields" };
+    }
 
     // Fetch Confirmed rows, tab metadata (including rowGroups), and tolerance settings in PARALLEL
     const [resp, metaResp, tolerance] = await Promise.all([
@@ -2529,8 +2666,8 @@ export function evaluateRetainerSendDatesMovedIntoFuture(updatedSlotsMeta, expec
 }
 
 export async function handleChangeRetainerSendDates(req, res, sheets) {
-  let { clientSheetId, masterSheetId, client, clientName, jobName, parentRowNum, newSendDay, applyTo = "placeholders", expectedByDate } = req.body;
-  if (!clientSheetId || !jobName || !parentRowNum || newSendDay === undefined || newSendDay === null) {
+  let { clientSheetId, masterSheetId, client, clientName, jobName, parentRowNum, newSendDay, applyTo = "placeholders", expectedByDate, jobUuid, retainerSeriesId, retainerPeriodId } = req.body;
+  if (!clientSheetId || (!jobUuid && !retainerSeriesId && !retainerPeriodId && (!jobName || !parentRowNum)) || newSendDay === undefined || newSendDay === null) {
     return res.status(400).json({ success: false, error: "Missing required fields" });
   }
 
@@ -2541,6 +2678,23 @@ export async function handleChangeRetainerSendDates(req, res, sheets) {
 
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    if (jobUuid || retainerSeriesId || retainerPeriodId) {
+      const anchor = await resolveRetainerAnchor_(sheetIdClean, {
+        clientName: clientName || "",
+        jobUuid,
+        retainerSeriesId,
+        retainerPeriodId,
+        fallbackParentRowNum: parentRowNum,
+        fallbackClient: client || "",
+        fallbackJobName: jobName || "",
+      });
+      if (!parentRowNum && anchor.parentRowNum) parentRowNum = anchor.parentRowNum;
+      if (!client && anchor.client) client = anchor.client;
+      if (!jobName && anchor.jobName) jobName = anchor.jobName;
+    }
+    if (!jobName || !parentRowNum) {
+      return res.status(400).json({ success: false, error: "Missing required fields" });
+    }
     const resp = await sheets.spreadsheets.values.get({
       spreadsheetId: sheetIdClean,
       range: "Confirmed!A1:BJ5000",
@@ -2695,11 +2849,12 @@ export async function handleChangeRetainerSendDates(req, res, sheets) {
 
 export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
   let {
-    clientSheetId, client, jobName, parentRowNum, changeMonth, changeYear, newMonthlyAmount,
+    clientSheetId, client, clientName, jobName, parentRowNum, changeMonth, changeYear, newMonthlyAmount,
     changeWholeRetainer,
     sourceInvoiceRef, sourceInvoiceSentDate, sourceInvoiceDaysToPay, sourceInvoiceStatus, sourceConfirmedRow,
+    jobUuid, retainerSeriesId, retainerPeriodId,
   } = req.body;
-  if (!clientSheetId || !jobName || !parentRowNum || !newMonthlyAmount) {
+  if (!clientSheetId || !newMonthlyAmount || (!jobUuid && !retainerSeriesId && !retainerPeriodId && (!jobName || !parentRowNum))) {
     return res.status(400).json({ success: false, error: "Missing required fields" });
   }
   if (!changeWholeRetainer && (changeMonth === undefined || !changeYear)) {
@@ -2707,6 +2862,23 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
   }
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    if (jobUuid || retainerSeriesId || retainerPeriodId) {
+      const anchor = await resolveRetainerAnchor_(sheetIdClean, {
+        clientName: clientName || "",
+        jobUuid,
+        retainerSeriesId,
+        retainerPeriodId,
+        fallbackParentRowNum: parentRowNum,
+        fallbackClient: client || "",
+        fallbackJobName: jobName || "",
+      });
+      if (!parentRowNum && anchor.parentRowNum) parentRowNum = anchor.parentRowNum;
+      if (!client && anchor.client) client = anchor.client;
+      if (!jobName && anchor.jobName) jobName = anchor.jobName;
+    }
+    if (!jobName || !parentRowNum) {
+      return res.status(400).json({ success: false, error: "Missing required fields" });
+    }
     const [resp, metaResp] = await Promise.all([
       sheets.spreadsheets.values.get({
         spreadsheetId: sheetIdClean,
@@ -5225,7 +5397,8 @@ export async function handleTidyUpRetainers(req, res, sheets) {
 
 export async function handleComputeRetainerAlertResolution(req, res, sheets) {
   let { clientSheetId, masterSheetId, client, clientName, jobName, parentRowNum, resolutionType,
-    lastInvoiceDate, possibleMatchSentDate, possibleMatchAmount, possibleMatchInvoiceNo, possibleMatchConfirmedRow } = req.body;
+    lastInvoiceDate, possibleMatchSentDate, possibleMatchAmount, possibleMatchInvoiceNo, possibleMatchConfirmedRow,
+    jobUuid, retainerSeriesId, retainerPeriodId } = req.body;
 
   if (!clientSheetId && clientName) {
     try {
@@ -5238,6 +5411,22 @@ export async function handleComputeRetainerAlertResolution(req, res, sheets) {
     }
   }
 
+  const sheetIdCleanPre = clientSheetId ? (extractSheetIdFromUrl(clientSheetId) || clientSheetId) : null;
+  if (sheetIdCleanPre && (jobUuid || retainerSeriesId || retainerPeriodId)) {
+    const anchor = await resolveRetainerAnchor_(sheetIdCleanPre, {
+      clientName: clientName || "",
+      jobUuid,
+      retainerSeriesId,
+      retainerPeriodId,
+      fallbackParentRowNum: parentRowNum,
+      fallbackClient: client || "",
+      fallbackJobName: jobName || "",
+    });
+    if (!parentRowNum && anchor.parentRowNum) parentRowNum = anchor.parentRowNum;
+    if (!client && anchor.client) client = anchor.client;
+    if (!jobName && anchor.jobName) jobName = anchor.jobName;
+  }
+
   const missing = [];
   if (!clientSheetId) missing.push("clientSheetId");
   if (!jobName) missing.push("jobName");
@@ -5247,7 +5436,7 @@ export async function handleComputeRetainerAlertResolution(req, res, sheets) {
     return res.status(400).json({ success: false, error: `Missing required fields: ${missing.join(", ")}` });
   }
   try {
-    const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const sheetIdClean = sheetIdCleanPre || extractSheetIdFromUrl(clientSheetId) || clientSheetId;
     const resp = await sheets.spreadsheets.values.get({
       spreadsheetId: sheetIdClean,
       range: "Confirmed!A1:CR5000",
@@ -5407,7 +5596,8 @@ export async function handleComputeRetainerAlertResolution(req, res, sheets) {
 export async function handleComputeRetainerSplitInvoicePreview(req, res, sheets) {
   let { clientSheetId, masterSheetId, client, clientName, jobName, parentRowNum,
     lastInvoiceDate, possibleMatchSentDate, possibleMatchAmount, possibleMatchInvoiceNo,
-    possibleMatchVatAmount, possibleMatchStatus, possibleMatchConfirmedRow } = req.body;
+    possibleMatchVatAmount, possibleMatchStatus, possibleMatchConfirmedRow,
+    jobUuid, retainerSeriesId, retainerPeriodId } = req.body;
 
   if (!clientSheetId && clientName) {
     try {
@@ -5418,6 +5608,22 @@ export async function handleComputeRetainerSplitInvoicePreview(req, res, sheets)
     } catch (lookupErr) {
       console.warn("Could not resolve clientSheetId from clientName in split preview:", lookupErr.message);
     }
+  }
+
+  const sheetIdCleanPre = clientSheetId ? (extractSheetIdFromUrl(clientSheetId) || clientSheetId) : null;
+  if (sheetIdCleanPre && (jobUuid || retainerSeriesId || retainerPeriodId)) {
+    const anchor = await resolveRetainerAnchor_(sheetIdCleanPre, {
+      clientName: clientName || "",
+      jobUuid,
+      retainerSeriesId,
+      retainerPeriodId,
+      fallbackParentRowNum: parentRowNum,
+      fallbackClient: client || "",
+      fallbackJobName: jobName || "",
+    });
+    if (!parentRowNum && anchor.parentRowNum) parentRowNum = anchor.parentRowNum;
+    if (!client && anchor.client) client = anchor.client;
+    if (!jobName && anchor.jobName) jobName = anchor.jobName;
   }
 
   const missing = [];
@@ -5431,7 +5637,7 @@ export async function handleComputeRetainerSplitInvoicePreview(req, res, sheets)
     return res.status(400).json({ success: false, error: `Missing required fields: ${missing.join(", ")}` });
   }
   try {
-    const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const sheetIdClean = sheetIdCleanPre || extractSheetIdFromUrl(clientSheetId) || clientSheetId;
     const resp = await sheets.spreadsheets.values.get({
       spreadsheetId: sheetIdClean,
       range: "Confirmed!A1:CR5000",
@@ -5545,6 +5751,7 @@ export async function handleApplyRetainerSplitInvoice(req, res, sheets) {
     standardMonthlyAmount, altAmount, altSentDate, altInvoiceNo, altStatus, vatAmount, difference,
     extraJobName, extraJobMonth, extraJobYear, existingConfirmedRow,
     splitMode = "extra_revenue", costMonth = "",
+    jobUuid, retainerSeriesId, retainerPeriodId,
   } = req.body;
 
   if (!clientSheetId && clientName) {
@@ -5556,6 +5763,24 @@ export async function handleApplyRetainerSplitInvoice(req, res, sheets) {
     } catch (lookupErr) {
       console.warn("Could not resolve clientSheetId from clientName in apply split:", lookupErr.message);
     }
+  }
+
+  const sheetIdCleanPre = clientSheetId ? (extractSheetIdFromUrl(clientSheetId) || clientSheetId) : null;
+  if (sheetIdCleanPre && (jobUuid || retainerSeriesId || retainerPeriodId)) {
+    const anchor = await resolveRetainerAnchor_(sheetIdCleanPre, {
+      clientName: clientName || "",
+      jobUuid,
+      retainerSeriesId,
+      retainerPeriodId,
+      fallbackParentRowNum: parentRowNum,
+      fallbackRowNum: missingRowNum || parentRowNum,
+      fallbackClient: client || "",
+      fallbackJobName: jobName || "",
+    });
+    if (!parentRowNum && anchor.parentRowNum) parentRowNum = anchor.parentRowNum;
+    if (!missingRowNum && retainerPeriodId && anchor.rowNum) missingRowNum = anchor.rowNum;
+    if (!client && anchor.client) client = anchor.client;
+    if (!jobName && anchor.jobName) jobName = anchor.jobName;
   }
 
   const missing = [];
@@ -5769,8 +5994,8 @@ export async function handleApplyRetainerSplitInvoice(req, res, sheets) {
 }
 
 export async function handleDeleteRetainer(req, res, sheets) {
-  const { clientSheetId, masterSheetId, parentRowNum, jobName } = req.body;
-  if (!clientSheetId || !masterSheetId || !parentRowNum) {
+  let { clientSheetId, masterSheetId, parentRowNum, jobName, clientName, jobUuid, retainerSeriesId } = req.body;
+  if (!clientSheetId || !masterSheetId || (!parentRowNum && !jobUuid && !retainerSeriesId)) {
     return res.status(400).json({ success: false, error: "Missing required parameters: clientSheetId, masterSheetId, or parentRowNum" });
   }
 
@@ -5782,6 +6007,20 @@ export async function handleDeleteRetainer(req, res, sheets) {
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
     const masterIdClean = extractSheetIdFromUrl(masterSheetId) || masterSheetId;
+    if (jobUuid || retainerSeriesId) {
+      const anchor = await resolveRetainerAnchor_(sheetIdClean, {
+        clientName: clientName || "",
+        jobUuid,
+        retainerSeriesId,
+        fallbackParentRowNum: parentRowNum,
+        fallbackJobName: jobName || "",
+      });
+      if (!parentRowNum && anchor.parentRowNum) parentRowNum = anchor.parentRowNum;
+      if (!jobName && anchor.jobName) jobName = anchor.jobName;
+    }
+    if (!parentRowNum) {
+      return res.status(400).json({ success: false, error: "Missing required parameters: clientSheetId, masterSheetId, or parentRowNum" });
+    }
 
     const [allLocks, metaResp, resp] = await Promise.all([
       checkAllGASLocks(sheets, masterIdClean),
@@ -6072,12 +6311,13 @@ export async function handleDeleteRetainer(req, res, sheets) {
 }
 
 export async function handleUpdateVariableRetainerBase(req, res, sheets) {
-  const {
+  let {
     clientSheetId, masterSheetId, client, seriesName,
     effectiveMonth, effectiveYear, baseRevenue, baseDirectCosts,
     sendDay: rawSendDay, endDate: rawEndDate, noEndDate,
+    jobUuid, retainerSeriesId,
   } = req.body;
-  if (!clientSheetId || !client || !seriesName || baseRevenue === undefined) {
+  if (!clientSheetId || (!jobUuid && !retainerSeriesId && (!client || !seriesName)) || baseRevenue === undefined) {
     return res.status(400).json({ success: false, error: "Missing required fields" });
   }
   const newBaseRev = Math.round((parseFloat(String(baseRevenue ?? 0).replace(/[£$€,\s]/g, "")) || 0) * 100) / 100;
@@ -6088,6 +6328,19 @@ export async function handleUpdateVariableRetainerBase(req, res, sheets) {
 
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    let anchorRowNum = null;
+    if (jobUuid || retainerSeriesId) {
+      const anchor = await resolveRetainerAnchor_(sheetIdClean, {
+        clientName: req.body.clientName || "",
+        jobUuid,
+        retainerSeriesId,
+        fallbackClient: client || "",
+        fallbackJobName: seriesName || "",
+      });
+      if (anchor?.parentRowNum) anchorRowNum = anchor.parentRowNum;
+      if (!client && anchor?.client) client = anchor.client;
+      if (!seriesName && anchor?.jobName) seriesName = anchor.jobName;
+    }
     const resolvedMasterId =
       (masterSheetId ? (extractSheetIdFromUrl(masterSheetId) || masterSheetId) : null) ||
       (await resolveMasterSheetIdForClient_(sheets, sheetIdClean, req.body.clientName || ""));
@@ -6117,8 +6370,9 @@ export async function handleUpdateVariableRetainerBase(req, res, sheets) {
 
     const allSeries = retFindVariableRetainerSeries(rows);
     const targetSeries = allSeries.find(
-      s => s.client.toLowerCase() === String(client).trim().toLowerCase() &&
-        s.seriesName.toLowerCase() === String(seriesName).trim().toLowerCase()
+      s => (anchorRowNum && s.months.some(m => m.rowNum === anchorRowNum)) ||
+        (s.client.toLowerCase() === String(client || "").trim().toLowerCase() &&
+          s.seriesName.toLowerCase() === String(seriesName || "").trim().toLowerCase())
     );
     if (!targetSeries || targetSeries.months.length === 0) {
       return res.status(404).json({ success: false, error: "Variable retainer series not found." });
@@ -6392,14 +6646,30 @@ export async function handleUpdateVariableRetainerBase(req, res, sheets) {
 }
 
 export async function handleUpdateVariableRetainerMonth(req, res, sheets) {
-  const { clientSheetId, masterSheetId, rowNum, revenue, directCosts, resetToBase = false } = req.body;
-  const rNum = parseInt(rowNum, 10);
-  if (!clientSheetId || !rNum || rNum < 2) {
+  const { clientSheetId, masterSheetId, rowNum, revenue, directCosts, resetToBase = false, jobUuid, retainerSeriesId, retainerPeriodId } = req.body;
+  let rNum = parseInt(rowNum, 10);
+  if (!clientSheetId || (!jobUuid && !retainerSeriesId && !retainerPeriodId && (!rNum || rNum < 2))) {
     return res.status(400).json({ success: false, error: "Missing or invalid clientSheetId / rowNum" });
   }
 
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    if (jobUuid || retainerSeriesId || retainerPeriodId) {
+      const anchor = await resolveRetainerAnchor_(sheetIdClean, {
+        clientName: req.body?.clientName || "",
+        jobUuid,
+        retainerSeriesId,
+        retainerPeriodId,
+        fallbackRowNum: rNum,
+        fallbackParentRowNum: rNum,
+      });
+      if ((!rNum || rNum < 2) && (anchor.rowNum || anchor.parentRowNum)) {
+        rNum = anchor.rowNum || anchor.parentRowNum;
+      }
+    }
+    if (!rNum || rNum < 2) {
+      return res.status(400).json({ success: false, error: "Missing or invalid clientSheetId / rowNum" });
+    }
     const [valResp, formResp] = await Promise.all([
       sheets.spreadsheets.values.get({
         spreadsheetId: sheetIdClean,

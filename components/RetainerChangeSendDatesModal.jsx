@@ -67,6 +67,9 @@ export default function RetainerChangeSendDatesModal({
           client: endClientName,
           jobName,
           parentRowNum,
+          ...(target.jobUuid ? { jobUuid: target.jobUuid } : {}),
+          ...(target.retainerSeriesId ? { retainerSeriesId: target.retainerSeriesId } : {}),
+          ...(target.retainerPeriodId ? { retainerPeriodId: target.retainerPeriodId } : {}),
           newSendDay: finalDay,
           applyTo,
           expectedByDate

@@ -84,6 +84,12 @@ export const PHASE7E_MODULES_READY = Object.freeze([
   "outgoings_notes",
   "expense_breakdown",
   "amd_connector_pulls",
+  "retainer_audit",
+  "invoice_gaps",
+  "invoice_push",
+  "part_paid_invoices",
+  "stale_overdue_invoices",
+  "invoice_sequence",
 ]);
 
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -3282,13 +3288,32 @@ export async function verifyPhase7eAutomatorParity({ clientName = null, onlyActi
     }
   });
 
+  const { verifyPhase7eInvoicesParity } = await import("./nativeInvoiceAutomatorService.js");
+  const invRes = await verifyPhase7eInvoicesParity({ clientName, onlyActive });
+  const invByClient = new Map((invRes?.results || []).map((r) => [r.clientName, r]));
+
+  const mergedResults = results.map((outR) => {
+    const invR = invByClient.get(outR.clientName);
+    if (!invR) return outR;
+    const err = outR.error || invR.error || null;
+    const mismatchCount = (outR.mismatchCount || 0) + (invR.mismatchCount || 0);
+    const sampleMismatches = [...(outR.sampleMismatches || []), ...(invR.sampleMismatches || [])].slice(0, 10);
+    return {
+      clientName: outR.clientName,
+      matched: !err && outR.matched && invR.matched && mismatchCount === 0,
+      mismatchCount,
+      sampleMismatches,
+      error: err,
+    };
+  });
+
   return {
     success: true,
     checkedAt: new Date().toISOString(),
-    clientsChecked: results.length,
-    matchedClientsCount: results.filter((r) => r.matched && !r.error).length,
-    mismatchClientsCount: results.filter((r) => !r.matched && !r.error).length,
-    errorClientsCount: results.filter((r) => Boolean(r.error)).length,
-    results,
+    clientsChecked: mergedResults.length,
+    matchedClientsCount: mergedResults.filter((r) => r.matched && !r.error).length,
+    mismatchClientsCount: mergedResults.filter((r) => !r.matched && !r.error).length,
+    errorClientsCount: mergedResults.filter((r) => Boolean(r.error)).length,
+    results: mergedResults,
   };
 }

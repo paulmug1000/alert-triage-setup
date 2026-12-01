@@ -1,5 +1,48 @@
-//Version 1.15 - Fix Row-2 vs Row-3 spill-anchor detection for FILTER/HSTACK per-row formulas and self-heal unshifted job row formulas
+//Version 1.16 - Add O(R) fast-path indexing for canonical ConfCalcs EQ/ES/HU Retainer FILTER formulas
 // Evaluates Client Sheet tabs with 1:1 Google Sheets formula parity.
+
+export {
+  utcDateToSerial,
+  serialToYMD,
+  eomonthSerial,
+  edateSerial,
+  datedifSerial,
+  roundHalfAwayFromZero,
+  parseDateValueString,
+};
+
+const CONF_CALCS_HU_PREFIX_RE_ = /^=IF\(AJ(\d+)="",LET\(p_pl,IFERROR\(INDEX\(FILTER\(\$AK\$2:\$AK\$(\d+),\$A\$2:\$A\$\2=A\1,\$B\$2:\$B\$\2=B\1,\$AJ\$2:\$AJ\$\2="Retainer"\),1\),""\),IF\(p_pl="","PL1",LEFT\(p_pl,3\)\)\),/;
+
+function matchesConfCalcsEqChildFormula_(compactF, r1) {
+  const prevR1 = r1 - 1;
+  const expectedPrefix = `=IF(AJ${r1}="",IF((AP${r1}-N(AU${r1}))>0,IFERROR(LET(p_match,FILTER(HSTACK(ROW($A$1:A${prevR1}),$EQ$1:EQ${prevR1},$AG$1:AG${prevR1}),$A$1:A${prevR1}=A${r1},$B$1:B${prevR1}=B${r1},$AJ$1:AJ${prevR1}="Retainer"),p_row,CHOOSEROWS(INDEX(p_match,,1),-1),p_start,CHOOSEROWS(INDEX(p_match,,2),-1),p_rev,CHOOSEROWS(INDEX(p_match,,3),-1),prev_ap,SUM(IFERROR(FILTER($AP$1:AP${prevR1},$A$1:A${prevR1}=A${r1},$B$1:B${prevR1}=B${r1},$AJ$1:AJ${prevR1}="",ROW($A$1:A${prevR1})>p_row),0))-SUM(IFERROR(FILTER($AU$1:AU${prevR1},$A$1:A${prevR1}=A${r1},$B$1:B${prevR1}=B${r1},$AJ$1:AJ${prevR1}="",ROW($A$1:A${prevR1})>p_row),0)),prev_m,IF(p_rev>0,ROUND(prev_ap/p_rev),0),IF(p_start>0,EDATE(p_start,prev_m),"")),""),""),`;
+  return compactF.startsWith(expectedPrefix);
+}
+
+function matchesConfCalcsEsChildFormula_(compactF, r1) {
+  const prevR1 = r1 - 1;
+  const expectedPrefix = `=IF(AJ${r1}="",IFERROR(IF(AND((AP${r1}-N(AU${r1}))>0,EQ${r1}<>""),LET(p_rev,IFERROR(CHOOSEROWS(FILTER($AG$1:AG${prevR1},$A$1:A${prevR1}=A${r1},$B$1:B${prevR1}=B${r1},$AJ$1:AJ${prevR1}="Retainer"),-1),0),IF(p_rev>0,MAX(1,ROUND((AP${r1}-N(AU${r1}))/p_rev)),1)),0),0),`;
+  return compactF.startsWith(expectedPrefix);
+}
+
+function matchesConfCalcsHuChildFormula_(compactF, r1, minUpperRow1) {
+  const m = compactF.match(CONF_CALCS_HU_PREFIX_RE_);
+  if (!m) return false;
+  return Number(m[1]) === r1 && Number(m[2]) >= minUpperRow1;
+}
+
+function isStringOrBlankCell_(v) {
+  return v === null || v === undefined || typeof v === "string";
+}
+
+function normStrCellKey_(v) {
+  if (v === null || v === undefined || v === "") return "";
+  return v.toLowerCase();
+}
+
+function makeConfCalcsPairKey_(a, b) {
+  return `${normStrCellKey_(a)}\0${normStrCellKey_(b)}`;
+}
 
 const ERROR_PREFIXES = ["#REF!", "#N/A", "#VALUE!", "#DIV/0!", "#NUM!", "#NAME?", "#ERROR!"];
 
@@ -1621,6 +1664,209 @@ export function recalculateClientGrids(grids, options = {}) {
     return nz;
   }
 
+  let confCalcsRetainerPrefix = {
+    indexedUpTo: 0,
+    lastRetainerByKey: new Map(),
+    hasSpecialKey: false,
+  };
+  let confCalcsFirstPlState = null;
+
+  function resetConfCalcsFastPathState_() {
+    confCalcsRetainerPrefix = {
+      indexedUpTo: 0,
+      lastRetainerByKey: new Map(),
+      hasSpecialKey: false,
+    };
+    confCalcsFirstPlState = null;
+  }
+
+  function evalNCellVal_(v) {
+    if (isSheetError(v)) throw toErrorObject(v);
+    if (typeof v === "number") return Number.isFinite(v) ? v : 0;
+    if (typeof v === "boolean") return v ? 1 : 0;
+    return 0;
+  }
+
+  function ensureConfCalcsFirstPlState_() {
+    if (confCalcsFirstPlState) return confCalcsFirstPlState;
+    if (!tabSpillsInitialized.has("ConfCalcs") && spillOriginsByTab.ConfCalcs) {
+      ensureTabSpillsEvaluated("ConfCalcs");
+    }
+    const maxScan =
+      activeRowLimitByTab.ConfCalcs !== undefined
+        ? activeRowLimitByTab.ConfCalcs
+        : (tabDims.ConfCalcs?.rows || 1) - 1;
+    const firstPlByKey = new Map();
+    let hasSpecialKey = false;
+    for (let k = 1; k <= maxScan; k++) {
+      const aVal = getCell("ConfCalcs", k, 0);
+      const bVal = getCell("ConfCalcs", k, 1);
+      const ajVal = getCell("ConfCalcs", k, 35);
+      if (
+        !isStringOrBlankCell_(aVal) ||
+        !isStringOrBlankCell_(bVal) ||
+        isSheetError(aVal) ||
+        isSheetError(bVal) ||
+        isSheetError(ajVal)
+      ) {
+        hasSpecialKey = true;
+        break;
+      }
+      if (compareSheetValues(ajVal, "Retainer", "=")) {
+        const key = makeConfCalcsPairKey_(aVal, bVal);
+        if (!firstPlByKey.has(key)) {
+          firstPlByKey.set(key, getCell("ConfCalcs", k, 36));
+        }
+      }
+    }
+    confCalcsFirstPlState = { firstPlByKey, hasSpecialKey, maxScan };
+    return confCalcsFirstPlState;
+  }
+
+  function advanceConfCalcsRetainerPrefixTo_(targetRowExclusive) {
+    if (confCalcsRetainerPrefix.hasSpecialKey) return;
+    if (!tabSpillsInitialized.has("ConfCalcs") && spillOriginsByTab.ConfCalcs) {
+      ensureTabSpillsEvaluated("ConfCalcs");
+    }
+    while (confCalcsRetainerPrefix.indexedUpTo < targetRowExclusive) {
+      const k = confCalcsRetainerPrefix.indexedUpTo;
+      confCalcsRetainerPrefix.indexedUpTo++;
+      const aVal = getCell("ConfCalcs", k, 0);
+      const bVal = getCell("ConfCalcs", k, 1);
+      const ajVal = getCell("ConfCalcs", k, 35);
+      if (
+        !isStringOrBlankCell_(aVal) ||
+        !isStringOrBlankCell_(bVal) ||
+        isSheetError(aVal) ||
+        isSheetError(bVal) ||
+        isSheetError(ajVal)
+      ) {
+        confCalcsRetainerPrefix.hasSpecialKey = true;
+        return;
+      }
+      const key = makeConfCalcsPairKey_(aVal, bVal);
+      if (compareSheetValues(ajVal, "Retainer", "=")) {
+        const pStart = evalCell("ConfCalcs", k, 146);
+        const pRev = getCell("ConfCalcs", k, 32);
+        confCalcsRetainerPrefix.lastRetainerByKey.set(key, {
+          pRow: k,
+          pStart,
+          pRev,
+          prevApSum: 0,
+          prevAuSum: 0,
+          prevApErr: false,
+          prevAuErr: false,
+        });
+      } else if (compareSheetValues(ajVal, "", "=")) {
+        const entry = confCalcsRetainerPrefix.lastRetainerByKey.get(key);
+        if (entry) {
+          const apVal = getCell("ConfCalcs", k, 41);
+          if (isSheetError(apVal)) entry.prevApErr = true;
+          else if (typeof apVal === "number" && Number.isFinite(apVal)) entry.prevApSum += apVal;
+          const auVal = getCell("ConfCalcs", k, 46);
+          if (isSheetError(auVal)) entry.prevAuErr = true;
+          else if (typeof auVal === "number" && Number.isFinite(auVal)) entry.prevAuSum += auVal;
+        }
+      }
+    }
+  }
+
+  function tryFastEvalConfCalcsCell_(r, c, f) {
+    if (options._disableConfCalcsFastPath || r < 1 || (c !== 146 && c !== 148 && c !== 228)) {
+      return null;
+    }
+    const ajVal = getCell("ConfCalcs", r, 35);
+    if (!compareSheetValues(ajVal, "", "=")) return null;
+
+    const aVal = getCell("ConfCalcs", r, 0);
+    const bVal = getCell("ConfCalcs", r, 1);
+    if (!isStringOrBlankCell_(aVal) || !isStringOrBlankCell_(bVal) || isSheetError(aVal) || isSheetError(bVal)) {
+      return null;
+    }
+
+    const compactF = f.replace(/\s+/g, "");
+    const r1 = r + 1;
+    const key = makeConfCalcsPairKey_(aVal, bVal);
+
+    if (c === 228) {
+      const firstPl = ensureConfCalcsFirstPlState_();
+      if (firstPl.hasSpecialKey || !matchesConfCalcsHuChildFormula_(compactF, r1, Math.max(2, firstPl.maxScan + 1))) {
+        return null;
+      }
+      let pPl = firstPl.firstPlByKey.get(key);
+      if (pPl === undefined || isSheetError(pPl)) pPl = "";
+      return {
+        matched: true,
+        value: compareSheetValues(pPl, "", "=") ? "PL1" : toStringVal(pPl).slice(0, 3),
+      };
+    }
+
+    if (c === 146) {
+      if (!matchesConfCalcsEqChildFormula_(compactF, r1)) return null;
+      advanceConfCalcsRetainerPrefixTo_(r);
+      if (confCalcsRetainerPrefix.hasSpecialKey) return null;
+
+      const apRaw = getCell("ConfCalcs", r, 41);
+      const auRaw = getCell("ConfCalcs", r, 46);
+      const netAp = toNumberOrZero(apRaw) - evalNCellVal_(auRaw);
+      if (!compareSheetValues(netAp, 0, ">")) {
+        return { matched: true, value: "" };
+      }
+      const entry = confCalcsRetainerPrefix.lastRetainerByKey.get(key);
+      if (!entry) {
+        return { matched: true, value: "" };
+      }
+      try {
+        if (isSheetError(entry.pRev) || isSheetError(entry.pStart)) {
+          return { matched: true, value: "" };
+        }
+        const prevAp = (entry.prevApErr ? 0 : entry.prevApSum) - (entry.prevAuErr ? 0 : entry.prevAuSum);
+        let prevM = 0;
+        if (compareSheetValues(entry.pRev, 0, ">")) {
+          const den = toNumberOrZero(entry.pRev);
+          if (Math.abs(den) <= 1e-15) throw new SheetError("#DIV/0!", "Division by zero");
+          prevM = roundHalfAwayFromZero(toNumberStrict(prevAp / den), 0);
+        }
+        const resVal = compareSheetValues(entry.pStart, 0, ">") ? edateSerial(entry.pStart, prevM) : "";
+        return { matched: true, value: resVal };
+      } catch {
+        return { matched: true, value: "" };
+      }
+    }
+
+    if (c === 148) {
+      if (!matchesConfCalcsEsChildFormula_(compactF, r1)) return null;
+      advanceConfCalcsRetainerPrefixTo_(r);
+      if (confCalcsRetainerPrefix.hasSpecialKey) return null;
+
+      try {
+        const apRaw = getCell("ConfCalcs", r, 41);
+        const auRaw = getCell("ConfCalcs", r, 46);
+        const eqVal = evalCell("ConfCalcs", r, 146);
+        const netAp = toNumberOrZero(apRaw) - evalNCellVal_(auRaw);
+        if (!compareSheetValues(netAp, 0, ">") || !compareSheetValues(eqVal, "", "<>")) {
+          return { matched: true, value: 0 };
+        }
+        const entry = confCalcsRetainerPrefix.lastRetainerByKey.get(key);
+        const pRev = entry ? entry.pRev : 0;
+        if (isSheetError(pRev)) {
+          return { matched: true, value: 1 };
+        }
+        let resVal = 1;
+        if (compareSheetValues(pRev, 0, ">")) {
+          const den = toNumberOrZero(pRev);
+          if (Math.abs(den) <= 1e-15) throw new SheetError("#DIV/0!", "Division by zero");
+          resVal = Math.max(1, roundHalfAwayFromZero(toNumberStrict(netAp / den), 0));
+        }
+        return { matched: true, value: resVal };
+      } catch {
+        return { matched: true, value: 0 };
+      }
+    }
+
+    return null;
+  }
+
   function evalCell(tab, r, c) {
     const dims = tabDims[tab];
     if (!dims || r < 0 || c < 0 || r >= dims.rows || c >= dims.cols) return null;
@@ -1660,15 +1906,20 @@ export function recalculateClientGrids(grids, options = {}) {
 
     let result;
     try {
-      const ast = parseFormulaToAST(f, r, c);
-      const ctx = {
-        tab,
-        r,
-        c,
-        arrayMode: false,
-        env: new Map(),
-      };
-      result = evalAST(ast, ctx);
+      const fastHit = tab === "ConfCalcs" ? tryFastEvalConfCalcsCell_(r, c, f) : null;
+      if (fastHit && fastHit.matched) {
+        result = fastHit.value;
+      } else {
+        const ast = parseFormulaToAST(f, r, c);
+        const ctx = {
+          tab,
+          r,
+          c,
+          arrayMode: false,
+          env: new Map(),
+        };
+        result = evalAST(ast, ctx);
+      }
     } catch (err) {
       if (err instanceof PreserveExistingValueSignal) {
         result = PRESERVE_EXISTING_SPILL;
@@ -3782,6 +4033,9 @@ export function recalculateClientGrids(grids, options = {}) {
       cellState[tab].fill(0);
       tabSpillsInitialized.delete(tab);
       rangeCacheByTab[tab]?.clear();
+      if (tab === "ConfCalcs") {
+        resetConfCalcsFastPathState_();
+      }
     }
     ensureTabSpillsEvaluated(tab);
 

@@ -490,6 +490,14 @@ export default async function handler(req, res) {
         safeCompareSecret(String(req.headers.authorization || "").trim(), `Bearer ${internalSecret}`)
       )
     );
+    const reportingSecret = (process.env.REPORTING_WEBAPP_SECRET || "").trim();
+    const isReportingAuthorized = Boolean(
+      reportingSecret && (
+        safeCompareSecret(String(req.body?.secret || "").trim(), reportingSecret) ||
+        safeCompareSecret(String(req.headers["x-reporting-secret"] || "").trim(), reportingSecret) ||
+        safeCompareSecret(String(req.headers.authorization || "").trim(), `Bearer ${reportingSecret}`)
+      )
+    );
 
     const isSystemAuthorized =
       (isCronAuthorized && (
@@ -506,6 +514,7 @@ export default async function handler(req, res) {
         action === "auto_reconcile_bank_feeds" ||
         action === "get_supabase_mode_clients"
       )) ||
+      ((isReportingAuthorized || isCronAuthorized) && action === "get_reporting_allowlists") ||
       (isAgentAuthorized && action === "agent_progress") ||
       (isInternalAuthorized && (action === "auto_reconcile_bank_feeds" || action === "fetch_api_bank_transactions"));
 
@@ -517,6 +526,8 @@ export default async function handler(req, res) {
     }
 
     req.isSystemAuthorized = Boolean(isSystemAuthorized);
+    req.isReportingAuthorized = Boolean(isReportingAuthorized);
+    req.isCronAuthorized = Boolean(isCronAuthorized);
 
     const sessionUser = isSystemAuthorized
       ? null

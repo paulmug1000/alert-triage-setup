@@ -63,7 +63,15 @@ import {
   runManualInvoiceGapScanDirect,
   runNativeInvoiceSequenceDirect,
 } from "./nativeInvoiceAutomatorService.js";
-import { insertExecutionLogEntry } from "./nativeSyncOrchestratorService.js";
+import {
+  pushMatchedDirectCostsDirect,
+  runManualExpenseGapScanDirect,
+  runNativeExpenseSequenceDirect,
+} from "./nativeExpenseAutomatorService.js";
+import {
+  insertExecutionLogEntry,
+  insertAutomationLogEntries,
+} from "./nativeSyncOrchestratorService.js";
 
 function syncNativePullGridToVirtualSheet_(env, tabName, nextGrid, markDirty = false) {
   if (!env?.masterSS || !tabName || !Array.isArray(nextGrid)) return;
@@ -930,6 +938,18 @@ export async function pushMatchedDirectCostsNative(sheets, ctxOrName) {
       : ctxOrName;
   if (!ctx) return { updatedCount: 0 };
 
+  if (ctx.automatorExecMode === "native") {
+    const startMs = Date.now();
+    const res = await pushMatchedDirectCostsDirect(ctx, { sheets });
+    await recordNativeExecutionLogSafe_(ctx, {
+      fnName: "PushExpDetails",
+      triggerSource: "Manual (PMA)",
+      startMs,
+      summary: `Pushed ${res?.count || res?.updatedCount || 0} direct cost(s)`,
+    });
+    return res || { updatedCount: 0 };
+  }
+
   const env = await createGasEnvironment({
     ctx,
     sheets,
@@ -1562,7 +1582,7 @@ export async function runNativeMasterSync({
     String(userEmail).startsWith("System (");
   const triggerLabel = isAutomated ? "Scheduled (cron)" : `Manual (${userEmail})`;
 
-  if (ctx.automatorExecMode === "native" && runInv && !runCrm && !runExp) {
+  if (ctx.automatorExecMode === "native" && !runCrm && (runInv || runExp)) {
     const startMs = Date.now();
     const { data: curSched, error: schedErr } = await supabase
       .from("sync_schedules")
@@ -1585,60 +1605,98 @@ export async function runNativeMasterSync({
         .eq("client_name", ctx.clientName);
     }
 
-    let seqRes = null;
+    let invSeqRes = null;
+    let expSeqRes = null;
     try {
-      seqRes = await runNativeInvoiceSequenceDirect(ctx, {
-        sheets,
-        userEmail,
-        onProgress,
-      });
+      if (runInv) {
+        invSeqRes = await runNativeInvoiceSequenceDirect(ctx, {
+          sheets,
+          userEmail,
+          onProgress,
+        });
+      }
+      if (runExp) {
+        expSeqRes = await runNativeExpenseSequenceDirect(ctx, {
+          sheets,
+          userEmail,
+          onProgress,
+        });
+      }
 
-      let capturedInvPreflightState = null;
-      if (seqRes.hadError) {
-        if (baseFlags?.inv_preflight) {
-          capturedInvPreflightState = {
-            ...baseFlags.inv_preflight,
+      const captureAcctPreflight = async (sequence, seqRes, prevState) => {
+        if (!seqRes) return null;
+        if (seqRes.hadError) {
+          if (!prevState) return null;
+          return {
+            ...prevState,
             fingerprint: null,
             lastOutcome: "sync_had_error",
             lastCheckedAt: new Date().toISOString(),
           };
         }
-      } else {
         try {
           const pfCapture = await captureAccountingPreflightBaseline({
             ctx,
-            sequence: "invoice",
+            sequence,
             keyInfoGrid: seqRes.keyInfoGrid,
             dcaGrid: seqRes.dcaGrid,
             runStartedIso,
             completedAtIso: new Date().toISOString(),
-            prevPreflight: baseFlags?.inv_preflight || null,
+            prevPreflight: prevState || null,
           });
-          if (pfCapture?.state) capturedInvPreflightState = pfCapture.state;
+          if (pfCapture?.autoLogError) {
+            await insertAutomationLogEntries(
+              ctx,
+              [
+                {
+                  timestamp: new Date().toISOString(),
+                  category: pfCapture.autoLogError.category,
+                  summary: pfCapture.autoLogError.summary,
+                  details: pfCapture.autoLogError.details,
+                },
+              ],
+              { source: "automator" }
+            ).catch(() => { });
+          }
+          return pfCapture?.state || null;
         } catch (pfErr) {
-          console.warn(`[invoice Preflight] Baseline capture note for ${ctx.clientName}:`, pfErr.message);
+          console.warn(`[${sequence} Preflight] Baseline capture note for ${ctx.clientName}:`, pfErr.message);
+          return null;
         }
-      }
+      };
 
+      const capturedInvPreflightState = await captureAcctPreflight("invoice", invSeqRes, baseFlags?.inv_preflight);
+      const capturedExpPreflightState = await captureAcctPreflight("expense", expSeqRes, baseFlags?.exp_preflight);
+
+      const summaryParts = [];
+      if (invSeqRes) summaryParts.push(`INVOICES: ${invSeqRes.summary || "Completed"}`);
+      if (expSeqRes) summaryParts.push(`EXPENSES: ${expSeqRes.summary || "Completed"}`);
       await recordNativeExecutionLogSafe_(ctx, {
         fnName: fnLabel,
         triggerSource: triggerLabel,
         startMs,
-        summary: `INVOICES: ${seqRes.summary || "Completed"}`,
+        summary: summaryParts.join(" | ") || `Completed ${activeSeqs.join(", ")} sequence`,
       });
       markMasterComparisonsFresh(ctx.clientName);
       await invalidateClientActivityCache(ctx.clientName).catch(() => { });
 
       const schedulePatch = {
-        last_inv_run: runStartedIso,
-        inv_status: String(seqRes.dcaGrid?.[1]?.[28] || `Synced (${seqRes.invoicesPulled || 0} invoices)`),
         flags: {
           ...baseFlags,
           in_flight_since: null,
           in_flight_seqs: null,
           ...(capturedInvPreflightState ? { inv_preflight: capturedInvPreflightState } : {}),
+          ...(capturedExpPreflightState ? { exp_preflight: capturedExpPreflightState } : {}),
         },
       };
+      if (runInv && invSeqRes) {
+        schedulePatch.last_inv_run = runStartedIso;
+        schedulePatch.inv_status = String(invSeqRes.dcaGrid?.[1]?.[28] || `Synced (${invSeqRes.invoicesPulled || 0} invoices)`);
+      }
+      if (runExp && expSeqRes) {
+        schedulePatch.last_exp_run = runStartedIso;
+        schedulePatch.exp_status = String(expSeqRes.dcaGrid?.[3]?.[28] || `Synced (${expSeqRes.directCostsPulled || 0} bills)`);
+      }
       if (hasSchedRow) {
         await supabase
           .from("sync_schedules")
@@ -1652,19 +1710,19 @@ export async function runNativeMasterSync({
         syncType,
         accountingConnected: Boolean(session),
         accountingTool: session?.tool || "none",
-        invoicesPulled: seqRes.invoicesPulled || 0,
-        directCostsPulled: 0,
+        invoicesPulled: invSeqRes?.invoicesPulled || 0,
+        directCostsPulled: expSeqRes?.directCostsPulled || 0,
         crmDealsPulled: 0,
         crmSyncBlocked: null,
         comparisons,
-        executionLogsCount: seqRes.logs?.length || 0,
+        executionLogsCount: (invSeqRes?.logs?.length || 0) + (expSeqRes?.logs?.length || 0),
       };
       if (!isAutomated) {
         await logPmaActivity(sheets, {
           clientName: ctx.clientName,
           category: "SYNC",
           action: `Native Phase 7E sync (${syncType})`,
-          summary: `Completed native ${syncType} sequence for ${ctx.clientName} (${results.invoicesPulled} invoices)`,
+          summary: `Completed native ${syncType} sequence for ${ctx.clientName} (${results.invoicesPulled} invoices, ${results.directCostsPulled} direct costs)`,
           details: results,
           user: userEmail,
         }).catch(() => { });
@@ -2836,6 +2894,7 @@ export async function runNativeMasterAmdAction({
     "pull_pl",
     "pull_outgoings_notes",
     "invoices_gap_check",
+    "expenses_gap_check",
     "retainer_fix",
   ]);
   if (ctx.automatorExecMode === "native" && PHASE7E_NATIVE_AMD_ACTIONS.has(amdAction)) {
@@ -2877,6 +2936,14 @@ export async function runNativeMasterAmdAction({
         if (String(ctx?.comparisonExecMode || "").toLowerCase() === "relational") {
           const disc = await loadRelationalDiscrepancies(ctx, { domain: "inv", side: "meta" }).catch(() => null);
           metrics.staleUnsentCount = disc?.meta?.app_snapshot?.staleUnsentCount ?? 0;
+        }
+      } else if (amdAction === "expenses_gap_check") {
+        rawResult = await runManualExpenseGapScanDirect(ctx, { sheets, dryRun });
+        if (rawResult?.hasError) throw new Error(rawResult?.error || "Expenses gap check failed");
+        if (String(ctx?.comparisonExecMode || "").toLowerCase() === "relational") {
+          const disc = await loadRelationalDiscrepancies(ctx, { domain: "dir", side: "meta" }).catch(() => null);
+          metrics.unreconciledGaps = disc?.meta?.app_snapshot?.unreconGapCount ?? 0;
+          metrics.placeholderEntries = disc?.meta?.app_snapshot?.manualEntryCount ?? 0;
         }
       } else if (amdAction === "retainer_fix") {
         rawResult = await runRetainerInvoiceFixDirect(ctx, { sheets, dryRun });

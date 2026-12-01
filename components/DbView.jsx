@@ -8343,7 +8343,7 @@ export default function DbView({
                     Phase 7E: Native automator and GAS VM retirement
                   </strong>
                   <p style={{ margin: "2px 0 0", fontSize: "12px", color: "#64748b" }}>
-                    Executes Outgoings pushes, notes pull, expense breakdown, retainer audits, invoice matching, gap/stale/overdue/part-paid sweeps, and connector pulls natively without booting the legacy GAS runtime.
+                    Executes Outgoings pushes, notes pull, expense breakdown, retainer audits, invoice and expense matching, gap/stale/overdue/part-paid sweeps, all 8 manual actions, and connector pulls natively without booting the legacy GAS runtime.
                   </p>
                 </div>
                 <span

@@ -287,7 +287,7 @@ function parsePaymentDate_(raw) {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
-function parseSplitDateVal_(val) {
+export function parseSplitDateVal_(val) {
   if (val instanceof Date && !Number.isNaN(val.getTime())) return val;
   if (typeof val === "number" && val > 20000 && val < 70000) {
     return new Date(EPOCH_1899_MS + Math.round(val * 86400000));
@@ -3754,7 +3754,7 @@ function clearInvoiceSlot_(row, slot, rangesToClearArray, rowArr) {
   add(slot.cm);
 }
 
-function cleanupEmptyTrailingProjectChildRows_(
+export function cleanupEmptyTrailingProjectChildRows_(
   tab,
   sheetName,
   data,

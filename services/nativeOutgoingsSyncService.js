@@ -71,8 +71,6 @@ import {
   normalizeCellForStorage,
 } from "./gasRuntime/sheetValueUtils.js";
 import { compactGrid2D } from "./gasRuntime/masterFormulaEngine.js";
-import { createMasterGasInstance } from "./gasRuntime/compiledMasterGas.js";
-import { VirtualSpreadsheet, VirtualSheet } from "./gasRuntime/gasEnvironment.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/nativeOutgoingsSyncService.js must never run in browser code.");
@@ -90,6 +88,12 @@ export const PHASE7E_MODULES_READY = Object.freeze([
   "part_paid_invoices",
   "stale_overdue_invoices",
   "invoice_sequence",
+  "expense_gaps",
+  "expense_push",
+  "part_paid_expenses",
+  "stale_overdue_expenses",
+  "expense_discrepancies",
+  "expense_sequence",
 ]);
 
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -2957,6 +2961,8 @@ function createInMemoryOutgoingsGasHarness_({
   reconTabs = {},
   scriptProps = {},
   nowDate = new Date(),
+  VirtualSpreadsheet,
+  VirtualSheet,
 }) {
   const masterId = "mock_master_7e";
   const clientId = "mock_client_7e";
@@ -3073,6 +3079,11 @@ export async function verifyPhase7eAutomatorParity({ clientName = null, onlyActi
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
 
+  const [{ createMasterGasInstance }, { VirtualSpreadsheet, VirtualSheet }] = await Promise.all([
+    import("./gasRuntime/compiledMasterGas.js"),
+    import("./gasRuntime/gasEnvironment.js"),
+  ]);
+
   const { data: clients, error } = await supabase
     .from("clients")
     .select("id, client_name, status, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
@@ -3141,6 +3152,8 @@ export async function verifyPhase7eAutomatorParity({ clientName = null, onlyActi
           masterTabs: { KeyInfo: keyInfoBase, PLComp: plCompStd },
           clientTabs: { Outgoings: outRec.values_grid },
           clientFormulas: { Outgoings: outRec.formulas_grid },
+          VirtualSpreadsheet,
+          VirtualSheet,
         });
         const gas1 = createMasterGasInstance(h1.env);
         await gas1.pushOutgoingsToClientSheet(true);
@@ -3166,6 +3179,8 @@ export async function verifyPhase7eAutomatorParity({ clientName = null, onlyActi
           masterTabs: { KeyInfo: keyInfoBase, PLComp: plCompAdds },
           clientTabs: { Outgoings: outRec.values_grid },
           clientFormulas: { Outgoings: outRec.formulas_grid },
+          VirtualSpreadsheet,
+          VirtualSheet,
         });
         const gas2 = createMasterGasInstance(h2.env);
         await gas2.pushOutgoingsWithPLAddsToClientSheet(true);
@@ -3192,6 +3207,8 @@ export async function verifyPhase7eAutomatorParity({ clientName = null, onlyActi
           masterTabs: { KeyInfo: keyInfoBase, Outgoings: outRec.values_grid, OutgNotes: blankNotesTab },
           clientTabs: { Outgoings: outRec.values_grid, OutgNotes: outgNotesSeed },
           clientNotes: { Outgoings: outRec.notes_grid || {} },
+          VirtualSpreadsheet,
+          VirtualSheet,
         });
         const gas3 = createMasterGasInstance(h3.env);
         await gas3.pullOutgoingsNotes();
@@ -3217,6 +3234,8 @@ export async function verifyPhase7eAutomatorParity({ clientName = null, onlyActi
           clientFormulas: { Outgoings: outRec.formulas_grid },
           reconTabs: reconTabsMap,
           scriptProps: rawFpStr ? { PL_TXN_FINGERPRINTS: rawFpStr } : {},
+          VirtualSpreadsheet,
+          VirtualSheet,
         });
         // Disable live external fetches / bank recon side effects in BOTH GAS and Native parity runs
         const gas4 = createMasterGasInstance(h4.env);
@@ -3288,19 +3307,27 @@ export async function verifyPhase7eAutomatorParity({ clientName = null, onlyActi
     }
   });
 
-  const { verifyPhase7eInvoicesParity } = await import("./nativeInvoiceAutomatorService.js");
-  const invRes = await verifyPhase7eInvoicesParity({ clientName, onlyActive });
+  const [{ verifyPhase7eInvoicesParity }, { verifyPhase7eExpensesParity }] = await Promise.all([
+    import("./nativeInvoiceAutomatorService.js"),
+    import("./nativeExpenseAutomatorService.js"),
+  ]);
+  const [invRes, expRes] = await Promise.all([
+    verifyPhase7eInvoicesParity({ clientName, onlyActive }),
+    verifyPhase7eExpensesParity({ clientName, onlyActive }),
+  ]);
   const invByClient = new Map((invRes?.results || []).map((r) => [r.clientName, r]));
+  const expByClient = new Map((expRes?.results || []).map((r) => [r.clientName, r]));
 
   const mergedResults = results.map((outR) => {
     const invR = invByClient.get(outR.clientName);
-    if (!invR) return outR;
-    const err = outR.error || invR.error || null;
-    const mismatchCount = (outR.mismatchCount || 0) + (invR.mismatchCount || 0);
-    const sampleMismatches = [...(outR.sampleMismatches || []), ...(invR.sampleMismatches || [])].slice(0, 10);
+    const expR = expByClient.get(outR.clientName);
+    const parts = [outR, invR, expR].filter(Boolean);
+    const err = parts.map((p) => p.error).find(Boolean) || null;
+    const mismatchCount = parts.reduce((sum, p) => sum + (p.mismatchCount || 0), 0);
+    const sampleMismatches = parts.flatMap((p) => p.sampleMismatches || []).slice(0, 10);
     return {
       clientName: outR.clientName,
-      matched: !err && outR.matched && invR.matched && mismatchCount === 0,
+      matched: !err && parts.every((p) => p.matched) && mismatchCount === 0,
       mismatchCount,
       sampleMismatches,
       error: err,

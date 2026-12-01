@@ -329,13 +329,15 @@ export class NativeGridTab {
     return typeof f === "string" && f.startsWith("=") ? f : "";
   }
 
-  getFormulas(startRow1 = 1, startCol1 = 1, numRows = 1, numCols = 1) {
+  getFormulas(startRow1 = 1, startCol1 = 1, numRows = null, numCols = null) {
+    const lr = numRows !== null ? Number(numRows) : Math.max(1, this.getLastRow() - startRow1 + 1);
+    const lc = numCols !== null ? Number(numCols) : Math.max(1, this.getLastColumn() - startCol1 + 1);
     const out = [];
-    for (let r = 0; r < numRows; r++) {
+    for (let r = 0; r < lr; r++) {
       const r0 = startRow1 - 1 + r;
       const row = this.formulasGrid[r0] || [];
       const rowOut = [];
-      for (let c = 0; c < numCols; c++) {
+      for (let c = 0; c < lc; c++) {
         const f = row[startCol1 - 1 + c];
         rowOut.push(typeof f === "string" && f.startsWith("=") ? f : "");
       }
@@ -348,12 +350,14 @@ export class NativeGridTab {
     return String(this.notesGrid[`${row1 - 1}:${col1 - 1}`] || "");
   }
 
-  getNotes(startRow1 = 1, startCol1 = 1, numRows = 1, numCols = 1) {
+  getNotes(startRow1 = 1, startCol1 = 1, numRows = null, numCols = null) {
+    const lr = numRows !== null ? Number(numRows) : Math.max(1, this.getLastRow() - startRow1 + 1);
+    const lc = numCols !== null ? Number(numCols) : Math.max(1, this.getLastColumn() - startCol1 + 1);
     const out = [];
-    for (let r = 0; r < numRows; r++) {
+    for (let r = 0; r < lr; r++) {
       const r0 = startRow1 - 1 + r;
       const rowOut = [];
-      for (let c = 0; c < numCols; c++) {
+      for (let c = 0; c < lc; c++) {
         rowOut.push(String(this.notesGrid[`${r0}:${startCol1 - 1 + c}`] || ""));
       }
       out.push(rowOut);
@@ -712,6 +716,46 @@ export class NativeGridTab {
     }
     return this;
   }
+
+  setBackground(startRow1, startCol1, numRows = 1, numCols = 1, hexColor = null) {
+    if (this.isRemote) {
+      const rgb = hexToGoogleRgb_(hexColor);
+      const cellObj = rgb ? { userEnteredFormat: { backgroundColor: rgb } } : { userEnteredFormat: {} };
+      this._recordMutation({
+        type: "structural",
+        request: {
+          repeatCell: {
+            range: {
+              sheetId: Number(this.sheetId || 0),
+              startRowIndex: startRow1 - 1,
+              endRowIndex: startRow1 - 1 + numRows,
+              startColumnIndex: startCol1 - 1,
+              endColumnIndex: startCol1 - 1 + numCols,
+            },
+            cell: cellObj,
+            fields: "userEnteredFormat.backgroundColor",
+          },
+        },
+      });
+    }
+    return this;
+  }
+}
+
+export function hexToGoogleRgb_(hex) {
+  if (!hex || typeof hex !== "string") return null;
+  let clean = hex.replace("#", "").trim();
+  if (clean.length === 3) {
+    clean = clean.split("").map((c) => c + c).join("");
+  }
+  if (clean.length !== 6) return null;
+  const num = parseInt(clean, 16);
+  if (Number.isNaN(num)) return null;
+  return {
+    red: ((num >> 16) & 255) / 255,
+    green: ((num >> 8) & 255) / 255,
+    blue: (num & 255) / 255,
+  };
 }
 
 /**

@@ -64,17 +64,17 @@ export const PHASE3_INPUT_TABLES = [
   { name: "pulse_cash_bank_balances", label: "Monthly per-bank closing balances" },
 ];
 
-const YEAR_MONTH_BANDS = [
+export const YEAR_MONTH_BANDS = [
   { fyIndex: 1, startCol: 6, count: 12, totalCol: 19 },
   { fyIndex: 2, startCol: 21, count: 12, totalCol: 34 },
   { fyIndex: 3, startCol: 36, count: 12, totalCol: 49 },
 ];
 
-const MONTHLY_48_COLS = [];
+export const MONTHLY_48_COLS = [];
 for (const b of YEAR_MONTH_BANDS) {
   for (let i = 0; i < b.count; i++) MONTHLY_48_COLS.push(b.startCol + i);
 }
-const MONTHLY_48_COL_SET = new Set(MONTHLY_48_COLS);
+export const MONTHLY_48_COL_SET = new Set(MONTHLY_48_COLS);
 const OUTGOINGS_TOTAL_COLS = [19, 34, 49];
 
 const NBTF_SETTING_ROWS0 = [8, 11, 20]; // A9, A12, A21
@@ -1535,7 +1535,7 @@ function extractSalariesRollups_(valuesGrid = [], notesGrid = {}, occupiedRow0Se
   };
 }
 
-function extractOutgoingsRollups_(valuesGrid = [], notesGrid = {}, occupiedRowNumSet = new Set(), formulasGrid = []) {
+export function extractOutgoingsRollups_(valuesGrid = [], notesGrid = {}, occupiedRowNumSet = new Set(), formulasGrid = []) {
   const rows = {};
   const notes = {};
   const formulaColCounts = {};

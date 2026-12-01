@@ -25,10 +25,13 @@ import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
 import { resolveSupabaseSheetContext, invalidateMasterEngineCache } from "./masterEngineService.js";
 import {
   NativeGridTab,
-  loadClientNativeTabs,
-  flushClientNativeTabs,
   parseA1RangeLocal_,
 } from "./nativeGridWorkspace.js";
+import {
+  loadRelationalAutomatorWorkspace,
+  refreshRelationalAutomatorCalcsInMemory,
+  commitRelationalAutomatorWorkspace,
+} from "./relationalAutomatorCore.js";
 import {
   preloadClientRelationalMasterBundle,
   buildBaseRawMasterTabsFromBundle,
@@ -3355,16 +3358,19 @@ export async function runNativeCrmSequenceDirect(
         : buildBaseRawMasterTabsFromBundle(masterBundle, new Set(["DataFromCRM"])).DataFromCRM || prePullDataFromCrmGrid;
       crmDealsPulled = Math.max(0, freshDataFromCrmGrid.length - 1);
 
-      const loadFreshClientTabs = () =>
-        loadClientNativeTabs(sheetsApi, ctx, ["Confirmed", "Pipeline", "Outgoings", "ConfCalcs", "PipeCalcs"]);
-      let clientTabs = await loadFreshClientTabs();
+      let clientTabs = await loadRelationalAutomatorWorkspace(
+        ctx,
+        ["Confirmed", "Pipeline", "Outgoings", "ConfCalcs", "PipeCalcs"],
+        { sheetsApi }
+      );
 
       const flushAndReloadCalcs = async () => {
-        if (dryRun) return;
-        const dirty = [clientTabs.Confirmed, clientTabs.Pipeline].filter((t) => t && t.dirty);
-        if (dirty.length > 0) {
-          await flushClientNativeTabs(sheetsApi, ctx, dirty, { dryRun: false });
-          clientTabs = await loadFreshClientTabs();
+        if (clientTabs.Confirmed?.dirty || clientTabs.Pipeline?.dirty) {
+          await refreshRelationalAutomatorCalcsInMemory(ctx, clientTabs, {
+            includeConf: Boolean(clientTabs.Confirmed?.dirty),
+            includePipe: Boolean(clientTabs.Pipeline?.dirty),
+            includeOutgoingsRow111: Boolean(clientTabs.Confirmed?.dirty && clientTabs.Outgoings),
+          });
         }
       };
 
@@ -3557,10 +3563,14 @@ export async function runNativeCrmSequenceDirect(
         }
       }
 
-      // Flush remaining client mutations
+      // Persist all remaining CRM workspace mutations directly via Phase 8D relational SQL
       const finalDirtyTabs = [clientTabs.Confirmed, clientTabs.Pipeline, clientTabs.Outgoings].filter((t) => t && t.dirty);
       if (finalDirtyTabs.length > 0 && !dryRun) {
-        await flushClientNativeTabs(sheetsApi, ctx, finalDirtyTabs, { dryRun: false });
+        await commitRelationalAutomatorWorkspace(ctx, clientTabs, finalDirtyTabs, {
+          sheetsApi,
+          dryRun: false,
+          syncOutgNotes: Boolean(clientTabs.Outgoings?.dirty),
+        });
       }
 
       updateCount = (pipeStats.updated || 0) + (confStats.updated || 0);

@@ -53,6 +53,10 @@ import {
   persistConnectorScriptProperties,
 } from "./nativeConnectorUtils.js";
 import {
+  applyOutgoingsEditsDirectSQL_,
+  syncOutgNotesFromOutgoingsDirectSQL_,
+} from "./relationalAutomatorCore.js";
+import {
   fetchNativeAllCostTransactions,
   fetchNativeSingleMonthPLReport,
   updateNativeSingleMonthPL,
@@ -2563,45 +2567,18 @@ export async function pushOutgoingsToClientSheetDirect(
   }
 
   if (!dryRun && ctx.clientMode === "supabase") {
-    const batchData = [];
-    if (evalRes.depreciationInitedRow) {
-      const r1 = evalRes.depreciationInitedRow;
-      const r0 = r1 - 1;
-      batchData.push({
-        range: `'Outgoings'!A${r1}:F${r1}`,
-        values: [evalRes.nextValues[r0].slice(0, 6)],
-      });
-    }
-    for (const sec of evalRes.updatedSectionRanges) {
-      const colLet = colIdx0ToLetter(sec.col1 - 1);
-      batchData.push({
-        range: `'Outgoings'!${colLet}${sec.startRow1}:${colLet}${sec.endRow1}`,
-        values: sec.valuesCol,
-      });
-    }
-    for (const nr of evalRes.newRows) {
-      const r0 = nr.row - 1;
-      batchData.push({
-        range: `'Outgoings'!A${nr.row}:F${nr.row}`,
-        values: [evalRes.nextValues[r0].slice(0, 6)],
-      });
-    }
-    for (const dc of evalRes.touchedDepCells) {
-      const colLet = colIdx0ToLetter(dc.col1 - 1);
-      batchData.push({
-        range: `'Outgoings'!${colLet}${dc.row1}`,
-        values: [[dc.value]],
-      });
-    }
+    const hasEdits =
+      Boolean(evalRes.depreciationInitedRow) ||
+      evalRes.updatedSectionRanges.length > 0 ||
+      evalRes.newRows.length > 0 ||
+      evalRes.touchedDepCells.length > 0;
 
-    if (batchData.length > 0) {
-      await sheetsApi.spreadsheets.values.batchUpdate({
-        spreadsheetId: clientSheetId,
-        requestBody: { valueInputOption: "USER_ENTERED", data: batchData },
-        _bypassSupabaseVirtualSheet: false,
-        _skipFormulaRecompute: true,
+    if (hasEdits) {
+      await applyOutgoingsEditsDirectSQL_(ctx, {
+        nextValues: evalRes.nextValues,
+        nextFormulas: evalRes.nextFormulas,
+        nextNotes: outRec.notes_grid || {},
       });
-      await flushPendingClientRecomputes(sheetsApi, ctx.clientName);
     }
 
     invalidateMasterEngineCache(ctx.clientName, "client", ["Outgoings"], { invalidateSheetContext: false });
@@ -2637,6 +2614,24 @@ export async function pullOutgoingsNotesDirect(ctx, { sheets = null, dryRun = fa
     return { success: false, error: "Tab 'Outgoings' not found in source." };
   }
 
+  if (ctx.clientMode === "supabase") {
+    const syncRes = await syncOutgNotesFromOutgoingsDirectSQL_(ctx, {
+      outgoingsRec: outRec,
+      dryRun,
+      triggerRecompute: true,
+    });
+    if (!syncRes.success) return syncRes;
+    if (!dryRun) {
+      invalidateMasterEngineCache(ctx.clientName, "client", ["OutgNotes", "Outgoings"], {
+        invalidateSheetContext: false,
+      });
+      invalidateClientNativeCalcCache(ctx.clientName);
+      invalidateClientNativeMasterCompCache(ctx.clientName);
+      await computeAndPersistNativeMasterComparisons(ctx, { domains: ["dir"], source: "db" }).catch(() => { });
+    }
+    return { success: true, notesCount: syncRes.notesCount };
+  }
+
   const { safeNotes, nonEmptyCount } = computePullOutgoingsNotesGrid_({
     outgoingsNotesGrid: outRec.notes_grid || {},
   });
@@ -2648,12 +2643,9 @@ export async function pullOutgoingsNotesDirect(ctx, { sheets = null, dryRun = fa
         valueInputOption: "RAW",
         data: [{ range: "'OutgNotes'!A1:AV111", values: safeNotes }],
       },
-      _bypassSupabaseVirtualSheet: ctx.clientMode !== "supabase",
+      _bypassSupabaseVirtualSheet: true,
       _skipFormulaRecompute: true,
     });
-    if (ctx.clientMode === "supabase") {
-      await flushPendingClientRecomputes(sheetsApi, ctx.clientName);
-    }
     invalidateMasterEngineCache(ctx.clientName, "client", ["OutgNotes", "Outgoings"], {
       invalidateSheetContext: false,
     });
@@ -2681,7 +2673,7 @@ export async function syncExpenseTransactionBreakdownDirect(
     loadNativeClientTabRecordsBatch(ctx, ["Outgoings"], {
       source: "db",
       valuesOnly: false,
-      includeNotes: false,
+      includeNotes: true,
     }),
     loadConnectorContextState(ctx),
   ]);
@@ -2824,64 +2816,116 @@ export async function syncExpenseTransactionBreakdownDirect(
       await computeAndPersistNativeMasterComparisons(ctx, { domains: ["pl"], source: "db" }).catch(() => { });
     }
 
-    // Batch clear & update Client Outgoings
-    const clearRanges = [];
-    for (const rNum of evalRes.clearedInvalidRows) {
-      const lastColLet = colIdx0ToLetter(evalRes.lastCol - 1);
-      clearRanges.push(`'Outgoings'!A${rNum}:${lastColLet}${rNum}`);
-    }
-    for (const col1 of evalRes.clearedUnfinalizedCols) {
-      const colLet = colIdx0ToLetter(col1 - 1);
-      clearRanges.push(`'Outgoings'!${colLet}300`);
-      clearRanges.push(`'Outgoings'!${colLet}304:${colLet}305`);
-    }
-    if (clearRanges.length > 0) {
-      await sheetsApi.spreadsheets.values.batchClear({
-        spreadsheetId: clientSheetId,
-        requestBody: { ranges: clearRanges },
-        _bypassSupabaseVirtualSheet: ctx.clientMode !== "supabase",
-        _skipFormulaRecompute: true,
-      });
-    }
-
-    const batchData = [];
-    for (const le of evalRes.labelEdits) {
-      batchData.push({
-        range: `'Outgoings'!A${le.row1}`,
-        values: [[le.value]],
-      });
-    }
-    for (const cm of evalRes.changedMonthColumns) {
-      const colLet = colIdx0ToLetter(cm.col1 - 1);
-      if (cm.categoriesDirty && Array.isArray(cm.categorySlice) && cm.categorySlice.length > 0) {
-        batchData.push({
-          range: `'Outgoings'!${colLet}${cm.categoryRangeStartRow}:${colLet}${cm.categoryRangeEndRow}`,
-          values: cm.categorySlice,
+    if (ctx.clientMode === "supabase") {
+      const hasOutgMut =
+        evalRes.clearedInvalidRows.length > 0 ||
+        evalRes.clearedUnfinalizedCols.length > 0 ||
+        evalRes.labelEdits.length > 0 ||
+        evalRes.changedMonthColumns.length > 0;
+      if (hasOutgMut) {
+        const nextFormulas = (outRec.formulas_grid?.length ? outRec.formulas_grid : outRec.values_grid).map((r) =>
+          Array.isArray(r) ? [...r] : []
+        );
+        for (const rNum of evalRes.clearedInvalidRows) {
+          const r0 = rNum - 1;
+          while (nextFormulas.length <= r0) nextFormulas.push([]);
+          for (let c0 = 0; c0 < evalRes.lastCol; c0++) {
+            nextFormulas[r0][c0] = "";
+          }
+        }
+        for (const col1 of evalRes.clearedUnfinalizedCols) {
+          const c0 = col1 - 1;
+          for (const r0 of [299, 303, 304]) {
+            if (Array.isArray(nextFormulas[r0]) && c0 < nextFormulas[r0].length) {
+              nextFormulas[r0][c0] = "";
+            }
+          }
+        }
+        for (const le of evalRes.labelEdits) {
+          const r0 = le.row1 - 1;
+          while (nextFormulas.length <= r0) nextFormulas.push([]);
+          nextFormulas[r0][0] = le.value;
+        }
+        for (const cm of evalRes.changedMonthColumns) {
+          const c0 = cm.col1 - 1;
+          if (cm.categoriesDirty && Array.isArray(cm.categorySlice)) {
+            for (let idx = 0; idx < cm.categorySlice.length; idx++) {
+              const r0 = cm.categoryRangeStartRow - 1 + idx;
+              while (nextFormulas.length <= r0) nextFormulas.push([]);
+              while (nextFormulas[r0].length <= c0) nextFormulas[r0].push("");
+              nextFormulas[r0][c0] = cm.categorySlice[idx][0];
+            }
+          }
+          if (cm.row300Changed) {
+            for (const [r0, val] of [[299, cm.newJson], [303, cm.newCashVat], [304, cm.newAccrualVat]]) {
+              while (nextFormulas.length <= r0) nextFormulas.push([]);
+              while (nextFormulas[r0].length <= c0) nextFormulas[r0].push("");
+              nextFormulas[r0][c0] = val;
+            }
+          }
+        }
+        await applyOutgoingsEditsDirectSQL_(ctx, {
+          nextValues: evalRes.nextOutgoingsValues,
+          nextFormulas,
+          nextNotes: outRec.notes_grid || {},
         });
       }
-      if (cm.row300Changed) {
-        batchData.push({
-          range: `'Outgoings'!${colLet}300`,
-          values: [[cm.newJson]],
-        });
-        batchData.push({
-          range: `'Outgoings'!${colLet}304:${colLet}305`,
-          values: [[cm.newCashVat], [cm.newAccrualVat]],
+    } else {
+      // Batch clear & update Client Outgoings (legacy non-Supabase sheet mode)
+      const clearRanges = [];
+      for (const rNum of evalRes.clearedInvalidRows) {
+        const lastColLet = colIdx0ToLetter(evalRes.lastCol - 1);
+        clearRanges.push(`'Outgoings'!A${rNum}:${lastColLet}${rNum}`);
+      }
+      for (const col1 of evalRes.clearedUnfinalizedCols) {
+        const colLet = colIdx0ToLetter(col1 - 1);
+        clearRanges.push(`'Outgoings'!${colLet}300`);
+        clearRanges.push(`'Outgoings'!${colLet}304:${colLet}305`);
+      }
+      if (clearRanges.length > 0) {
+        await sheetsApi.spreadsheets.values.batchClear({
+          spreadsheetId: clientSheetId,
+          requestBody: { ranges: clearRanges },
+          _bypassSupabaseVirtualSheet: true,
+          _skipFormulaRecompute: true,
         });
       }
-    }
 
-    if (batchData.length > 0) {
-      await sheetsApi.spreadsheets.values.batchUpdate({
-        spreadsheetId: clientSheetId,
-        requestBody: { valueInputOption: "USER_ENTERED", data: batchData },
-        _bypassSupabaseVirtualSheet: ctx.clientMode !== "supabase",
-        _skipFormulaRecompute: true,
-      });
-    }
+      const batchData = [];
+      for (const le of evalRes.labelEdits) {
+        batchData.push({
+          range: `'Outgoings'!A${le.row1}`,
+          values: [[le.value]],
+        });
+      }
+      for (const cm of evalRes.changedMonthColumns) {
+        const colLet = colIdx0ToLetter(cm.col1 - 1);
+        if (cm.categoriesDirty && Array.isArray(cm.categorySlice) && cm.categorySlice.length > 0) {
+          batchData.push({
+            range: `'Outgoings'!${colLet}${cm.categoryRangeStartRow}:${colLet}${cm.categoryRangeEndRow}`,
+            values: cm.categorySlice,
+          });
+        }
+        if (cm.row300Changed) {
+          batchData.push({
+            range: `'Outgoings'!${colLet}300`,
+            values: [[cm.newJson]],
+          });
+          batchData.push({
+            range: `'Outgoings'!${colLet}304:${colLet}305`,
+            values: [[cm.newCashVat], [cm.newAccrualVat]],
+          });
+        }
+      }
 
-    if (ctx.clientMode === "supabase" && (clearRanges.length > 0 || batchData.length > 0)) {
-      await flushPendingClientRecomputes(sheetsApi, ctx.clientName);
+      if (batchData.length > 0) {
+        await sheetsApi.spreadsheets.values.batchUpdate({
+          spreadsheetId: clientSheetId,
+          requestBody: { valueInputOption: "USER_ENTERED", data: batchData },
+          _bypassSupabaseVirtualSheet: true,
+          _skipFormulaRecompute: true,
+        });
+      }
     }
 
     // Stamp CR1 on Recon tabs if needed in relational mode

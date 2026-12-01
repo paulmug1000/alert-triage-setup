@@ -1544,7 +1544,7 @@ async function fetchPaginatedTableForClient_(supabase, tableName, selectCols, cl
   return out;
 }
 
-async function syncPulseNotesJobIdsForClient_(supabase, clientId) {
+export async function syncPulseNotesJobIdsForClient_(supabase, clientId) {
   const [notes, jobs] = await Promise.all([
     fetchPaginatedTableForClient_(
       supabase,

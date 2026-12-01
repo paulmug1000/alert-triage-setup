@@ -4359,6 +4359,7 @@ async function runSingleImmediateClientTabsPass_(
     allowClearAllNotesTabs = new Set(),
     deferBackgroundRecompute = false,
     skipPrimaryRelationalJobsSync = false,
+    skipPrimaryRelationalInputsSync = false,
     preloadedInputsBundle = null,
     skipNotesFkSync = false,
     deferClientMetadataUpdate = false,
@@ -4685,13 +4686,15 @@ async function runSingleImmediateClientTabsPass_(
           throwOnError: ctx.jobsReadMode === "relational",
         });
       }
-      await syncPhase3OperatingInputsIfEnabled_(ctx, allImmediateTabs, localGrids, {
-        allowClearAllNotes: mergedAllowClearNotes.size > 0,
-        throwOnError: ctx.inputsReadMode === "relational",
-        preloadedInputsBundle,
-        skipNotesFkSync,
-        deferClientMetadataUpdate,
-      });
+      if (!skipPrimaryRelationalInputsSync) {
+        await syncPhase3OperatingInputsIfEnabled_(ctx, allImmediateTabs, localGrids, {
+          allowClearAllNotes: mergedAllowClearNotes.size > 0,
+          throwOnError: ctx.inputsReadMode === "relational",
+          preloadedInputsBundle,
+          skipNotesFkSync,
+          deferClientMetadataUpdate,
+        });
+      }
     } catch (relSyncErr) {
       invalidateMasterEngineCache(ctx.clientName, "client", allImmediateTabs);
       throw relSyncErr;
@@ -4827,6 +4830,7 @@ export async function commitDirectRelationalProjectionToEngine_(
     structuralRequests = [],
     sheetGidByTabName = {},
     deferBackgroundRecompute = false,
+    skipPrimaryRelationalInputsSync = false,
   } = {}
 ) {
   if (!ctx?.clientName) return null;
@@ -4927,6 +4931,7 @@ export async function commitDirectRelationalProjectionToEngine_(
   const passRes = await runSingleImmediateClientTabsPass_(ctx, [], null, {
     deferBackgroundRecompute,
     skipPrimaryRelationalJobsSync: true,
+    skipPrimaryRelationalInputsSync,
     preloadedInputsBundle: bundleOut.inputsBundle || null,
     skipNotesFkSync: canSkipNotesFkSync,
     deferClientMetadataUpdate: true,

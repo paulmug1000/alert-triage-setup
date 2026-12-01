@@ -103,7 +103,7 @@ const SALARIES_SUBCOL_KEYS = [
 ];
 const SALARIES_SUBCOL_INDEX_BY_KEY = new Map(SALARIES_SUBCOL_KEYS.map((k, idx) => [k, idx]));
 
-const JOB_COL_TO_FIELD = new Map([
+export const JOB_COL_TO_FIELD = new Map([
   [0, "customer_name"],
   [1, "job_name"],
   [2, "project_code"],
@@ -3946,7 +3946,7 @@ async function runDeterministicPhase8cSuites_() {
       !repacked ||
       repacked.childRowCount !== 0 ||
       repacked.invPlacements.map((ip) => `${ip.invoice.id}@${ip.rowOffset}:${ip.slotIndex}`).join(",") !==
-        "uuid-inv-1@0:0,uuid-inv-3@0:1,uuid-inv-4@0:2"
+      "uuid-inv-1@0:0,uuid-inv-3@0:1,uuid-inv-4@0:2"
     ) {
       diffs.push(`Repack compaction failed: ${JSON.stringify(repacked)}`);
     }

@@ -2020,7 +2020,7 @@ function cleanOutgNoteBlockField_(val) {
   return String(val == null ? "" : val).replace(/[{}\r\n]/g, " ").trim();
 }
 
-function formatOutgoingsNoteBlocksLocal_(topNote, blocks = [], { blankLineBeforeBlocks = false, normalizeDates = true } = {}) {
+export function formatOutgoingsNoteBlocksLocal_(topNote, blocks = [], { blankLineBeforeBlocks = false, normalizeDates = true } = {}) {
   const blockStr = (blocks || [])
     .map((b) => {
       const safeId = cleanOutgNoteBlockField_(b.appId);
@@ -2041,7 +2041,7 @@ function formatOutgoingsNoteBlocksLocal_(topNote, blocks = [], { blankLineBefore
   return blockStr;
 }
 
-async function syncOutgoingsContractorEntriesForCells_(supabase, sbCtx, ymLookups, cellPayloads = [], headerRow = []) {
+export async function syncOutgoingsContractorEntriesForCells_(supabase, sbCtx, ymLookups, cellPayloads = [], headerRow = []) {
   const validPayloads = (cellPayloads || []).filter(
     (p) => Number.isInteger(p.rowNum) && p.rowNum >= 13 && p.rowNum <= 111 && OUTGOINGS_MONTHLY_COL_SET.has(p.colIdx)
   );

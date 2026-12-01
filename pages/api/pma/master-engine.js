@@ -153,6 +153,7 @@ import {
   verifyPhase8eInputsSemanticParity,
   setClientPhase8Mode,
 } from "../../../services/phase8BridgeLayoutService.js";
+import { verifyPhase8dAutomatorParity } from "../../../services/phase8dParityService.js";
 
 async function refreshPrecomputedAlerts_(sheets, acId) {
   invalidatePrecomputedMemoryCache();
@@ -1263,6 +1264,18 @@ export default async function handler(req, res) {
 
     if (action === "verify_phase8c_parity") {
       const parityReport = await verifyPhase8cBridgeAndProactiveParity({
+        clientName: req.body?.allClients ? null : cleanClient,
+        onlyActive: Boolean(req.body?.onlyActive),
+      });
+      return res.status(200).json({
+        success: true,
+        parityReport,
+        mockReplayReport: parityReport?.mockReplayReport || null,
+      });
+    }
+
+    if (action === "verify_phase8d_parity") {
+      const parityReport = await verifyPhase8dAutomatorParity({
         clientName: req.body?.allClients ? null : cleanClient,
         onlyActive: Boolean(req.body?.onlyActive),
       });

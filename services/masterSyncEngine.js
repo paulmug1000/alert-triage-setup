@@ -30,6 +30,7 @@ import {
   captureAccountingPreflightBaseline,
 } from "./accountingPreflightService.js";
 import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
+import { saveClientBlueprintCellRangeDirect_ } from "./relationalAutomatorCore.js";
 import {
   pullNativeAccountingInvoices,
   pullNativeAccountingDirectCosts,
@@ -486,19 +487,34 @@ export async function refreshNativeChartOfAccounts(sheets, clientName) {
   const res = await refreshNativeChartOfAccountsDirect(ctx, { persistToDb: true });
   const categories = res?.categories || [];
 
-  if (sheets && ctx.clientSheetId && categories.length > 0) {
-    try {
-      const colValues = Array.from({ length: Math.max(categories.length, 200) }, (_, idx) => [
-        categories[idx] || "",
-      ]);
-      await sheets.spreadsheets.values.update({
-        spreadsheetId: ctx.clientSheetId,
-        range: `KeyInfo!AW2:AW${colValues.length + 1}`,
-        valueInputOption: "RAW",
-        requestBody: { values: colValues },
-        _bypassSupabaseVirtualSheet: ctx.clientMode !== "supabase",
-      });
-    } catch (_) { }
+  if (categories.length > 0) {
+    if (ctx.clientMode === "supabase") {
+      try {
+        const colValues = Array.from({ length: Math.max(categories.length, 200) }, (_, idx) => [
+          categories[idx] || "",
+        ]);
+        await saveClientBlueprintCellRangeDirect_(ctx, {
+          tabName: "KeyInfo",
+          startRow0: 1,
+          startCol0: 48,
+          values2D: colValues,
+          triggerRecompute: false,
+        });
+      } catch (_) { }
+    } else if (sheets && ctx.clientSheetId) {
+      try {
+        const colValues = Array.from({ length: Math.max(categories.length, 200) }, (_, idx) => [
+          categories[idx] || "",
+        ]);
+        await sheets.spreadsheets.values.update({
+          spreadsheetId: ctx.clientSheetId,
+          range: `KeyInfo!AW2:AW${colValues.length + 1}`,
+          valueInputOption: "RAW",
+          requestBody: { values: colValues },
+          _bypassSupabaseVirtualSheet: true,
+        });
+      } catch (_) { }
+    }
   }
 
   return res || { success: true, categories };
@@ -633,7 +649,7 @@ export async function syncBeyondTheBlueprintConversations_({ masterSS = null, ct
           grid = cfg.crm_excel_copy_grid;
         }
       }
-      if ((!Array.isArray(grid) || grid.length === 0) && supabase) {
+      if ((!Array.isArray(grid) || grid.length === 0) && supabase && !ctx?.gridStorageRetired && ctx?.connectorPullMode !== "native") {
         const { data: tab } = await supabase
           .from("master_sheet_grids")
           .select("values_grid")
@@ -690,26 +706,29 @@ export async function syncBeyondTheBlueprintConversations_({ masterSS = null, ct
       }
     }
 
-    const clientSheetId = ctx?.clientSheetId;
-    if (!clientSheetId) {
-      return { skipped: true, reason: "missing_client_sheet_id", count };
-    }
-    const sheetsClient = sheets || (await (await import("./sheetsClient.js")).getSheetsClient());
+    if (ctx?.clientMode === "supabase") {
+      await saveClientBlueprintCellRangeDirect_(ctx, {
+        tabName: "Delivered",
+        startRow0: 80,
+        startCol0: 3,
+        values2D: [[count]],
+        triggerRecompute: false,
+      });
+    } else {
+      const clientSheetId = ctx?.clientSheetId;
+      if (!clientSheetId) {
+        return { skipped: true, reason: "missing_client_sheet_id", count };
+      }
+      const sheetsClient = sheets || (await (await import("./sheetsClient.js")).getSheetsClient());
 
-    await sheetsClient.spreadsheets.values.update({
-      spreadsheetId: clientSheetId,
-      range: "Delivered!D81",
-      valueInputOption: "RAW",
-      requestBody: {
-        values: [[count]],
-      },
-    });
-    if (ctx.clientMode === "supabase" && ctx.sheetBridgeMode === "live") {
-      import("./clientSheetBridgeService.js")
-        .then(({ scheduleOutboundSheetBridgeSync }) =>
-          scheduleOutboundSheetBridgeSync(ctx.clientName, ["Delivered"])
-        )
-        .catch(() => { });
+      await sheetsClient.spreadsheets.values.update({
+        spreadsheetId: clientSheetId,
+        range: "Delivered!D81",
+        valueInputOption: "RAW",
+        requestBody: {
+          values: [[count]],
+        },
+      });
     }
 
     if (supabase) {

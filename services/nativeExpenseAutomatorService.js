@@ -25,11 +25,13 @@ import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
 import { resolveSupabaseSheetContext, flushPendingClientRecomputes, colIdx0ToLetter } from "./masterEngineService.js";
 import {
   NativeGridTab,
-  loadClientNativeTabs,
-  flushClientNativeTabs,
-  refreshClientCalcTabsInMemory,
   parseA1RangeLocal_,
 } from "./nativeGridWorkspace.js";
+import {
+  loadRelationalAutomatorWorkspace,
+  refreshRelationalAutomatorCalcsInMemory,
+  commitRelationalAutomatorWorkspace,
+} from "./relationalAutomatorCore.js";
 import {
   preloadClientRelationalMasterBundle,
   buildBaseRawMasterTabsFromBundle,
@@ -4065,12 +4067,17 @@ async function loadExpenseContextBundle_(ctx) {
 async function persistExpenseMutationsAndComparisons_(
   sheetsApi,
   ctx,
+  workspace,
   tabsToFlush,
   { dryRun = false, alertGrid = null } = {}
 ) {
   if (dryRun) return;
   if (Array.isArray(tabsToFlush) && tabsToFlush.length > 0) {
-    await flushClientNativeTabs(sheetsApi, ctx, tabsToFlush, { dryRun: false });
+    await commitRelationalAutomatorWorkspace(ctx, workspace, tabsToFlush, {
+      sheetsApi,
+      dryRun: false,
+      syncOutgNotes: tabsToFlush.some((t) => t && t.name === "Outgoings"),
+    });
   }
   if (alertGrid) {
     await syncMasterContextGridsToConfig(ctx, { DataChgAlert: alertGrid }).catch(() => { });
@@ -4085,7 +4092,7 @@ export async function pushMatchedDirectCostsDirect(ctx, { sheets = null, dryRun 
   const sheetsApi = sheets || (await getSheetsClient());
   const [{ keyInfoGrid, alertGrid, dirCompGrid }, clientTabs] = await Promise.all([
     loadExpenseContextBundle_(ctx),
-    loadClientNativeTabs(sheetsApi, ctx, ["Confirmed", "Outgoings"]),
+    loadRelationalAutomatorWorkspace(ctx, ["Confirmed", "Outgoings"], { sheetsApi }),
   ]);
 
   const alertTab = makeMasterNativeTab_("DataChgAlert", alertGrid);
@@ -4099,7 +4106,7 @@ export async function pushMatchedDirectCostsDirect(ctx, { sheets = null, dryRun 
   });
 
   const dirtyTabs = [clientTabs.Confirmed, clientTabs.Outgoings].filter((t) => t && t.dirty);
-  await persistExpenseMutationsAndComparisons_(sheetsApi, ctx, dirtyTabs, {
+  await persistExpenseMutationsAndComparisons_(sheetsApi, ctx, clientTabs, dirtyTabs, {
     dryRun,
     alertGrid: alertTab.valuesGrid,
   });
@@ -4110,7 +4117,7 @@ export async function runManualExpenseGapScanDirect(ctx, { sheets = null, dryRun
   const sheetsApi = sheets || (await getSheetsClient());
   const [{ keyInfoGrid, alertGrid }, clientTabs] = await Promise.all([
     loadExpenseContextBundle_(ctx),
-    loadClientNativeTabs(sheetsApi, ctx, ["Outgoings", "Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs"]),
+    loadRelationalAutomatorWorkspace(ctx, ["Outgoings", "Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs"], { sheetsApi }),
   ]);
 
   const alertTab = makeMasterNativeTab_("DataChgAlert", alertGrid);
@@ -4129,7 +4136,11 @@ export async function runManualExpenseGapScanDirect(ctx, { sheets = null, dryRun
   const dirtyTabs = [clientTabs.Outgoings, clientTabs.Confirmed, clientTabs.Pipeline].filter((t) => t && t.dirty);
   if (!dryRun) {
     if (dirtyTabs.length > 0) {
-      await flushClientNativeTabs(sheetsApi, ctx, dirtyTabs, { dryRun: false });
+      await commitRelationalAutomatorWorkspace(ctx, clientTabs, dirtyTabs, {
+        sheetsApi,
+        dryRun: false,
+        skipRecompute: clientTabs.Outgoings ? true : false,
+      });
     }
     await syncMasterContextGridsToConfig(ctx, { DataChgAlert: alertTab.valuesGrid }).catch(() => { });
     await pullOutgoingsNotesDirect(ctx, { sheets: sheetsApi, dryRun: false }).catch(() => { });
@@ -4142,7 +4153,7 @@ export async function processPartPaidExpensesDirect(ctx, { sheets = null, dryRun
   const sheetsApi = sheets || (await getSheetsClient());
   const [{ keyInfoGrid, jnlsFromAppGrid }, clientTabs] = await Promise.all([
     loadExpenseContextBundle_(ctx),
-    loadClientNativeTabs(sheetsApi, ctx, ["Outgoings", "Confirmed"]),
+    loadRelationalAutomatorWorkspace(ctx, ["Outgoings", "Confirmed"], { sheetsApi }),
   ]);
 
   const res = evaluateProcessPartPaidExpenses_({
@@ -4154,7 +4165,7 @@ export async function processPartPaidExpensesDirect(ctx, { sheets = null, dryRun
   });
 
   const dirtyTabs = [clientTabs.Outgoings, clientTabs.Confirmed].filter((t) => t && t.dirty);
-  await persistExpenseMutationsAndComparisons_(sheetsApi, ctx, dirtyTabs, { dryRun });
+  await persistExpenseMutationsAndComparisons_(sheetsApi, ctx, clientTabs, dirtyTabs, { dryRun });
   return res;
 }
 
@@ -4165,7 +4176,7 @@ export async function updateStaleExpensesInConfirmedDirect(
   const sheetsApi = sheets || (await getSheetsClient());
   const [{ keyInfoGrid, alertGrid }, clientTabs] = await Promise.all([
     loadExpenseContextBundle_(ctx),
-    loadClientNativeTabs(sheetsApi, ctx, ["Confirmed"]),
+    loadRelationalAutomatorWorkspace(ctx, ["Confirmed"], { sheetsApi }),
   ]);
 
   const res = evaluateUpdateStaleExpensesInConfirmed_({
@@ -4176,7 +4187,7 @@ export async function updateStaleExpensesInConfirmedDirect(
   });
 
   const dirtyTabs = [clientTabs.Confirmed].filter((t) => t && t.dirty);
-  await persistExpenseMutationsAndComparisons_(sheetsApi, ctx, dirtyTabs, { dryRun });
+  await persistExpenseMutationsAndComparisons_(sheetsApi, ctx, clientTabs, dirtyTabs, { dryRun });
   return res;
 }
 
@@ -4187,7 +4198,7 @@ export async function updateOverdueExpensesInOutgoingsDirect(
   const sheetsApi = sheets || (await getSheetsClient());
   const [{ keyInfoGrid }, clientTabs] = await Promise.all([
     loadExpenseContextBundle_(ctx),
-    loadClientNativeTabs(sheetsApi, ctx, ["Outgoings"]),
+    loadRelationalAutomatorWorkspace(ctx, ["Outgoings"], { sheetsApi }),
   ]);
 
   const res = evaluateUpdateOverdueExpensesInOutgoings_({
@@ -4197,7 +4208,7 @@ export async function updateOverdueExpensesInOutgoingsDirect(
   });
 
   const dirtyTabs = [clientTabs.Outgoings].filter((t) => t && t.dirty);
-  await persistExpenseMutationsAndComparisons_(sheetsApi, ctx, dirtyTabs, { dryRun });
+  await persistExpenseMutationsAndComparisons_(sheetsApi, ctx, clientTabs, dirtyTabs, { dryRun });
   return res;
 }
 
@@ -4248,7 +4259,7 @@ export async function runNativeExpenseSequenceDirect(
     await progress("Starting expense sequence...");
 
     const loadFreshClientTabs = () =>
-      loadClientNativeTabs(sheetsApi, ctx, ["Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs", "Outgoings"]);
+      loadRelationalAutomatorWorkspace(ctx, ["Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs", "Outgoings"], { sheetsApi });
     let clientTabs = await loadFreshClientTabs();
 
     // Step 1: Retainer Audit Pre-Check (does NOT write DataChgAlert!AQ2)
@@ -4271,22 +4282,22 @@ export async function runNativeExpenseSequenceDirect(
           confirmedTab: clientTabs.Confirmed,
           nowDate,
         });
-      if (retainerRes.hasError || retainerRes.error) {
-        logs.push(`Error: Retainer Audit - ${retainerRes.error}`);
-        hasExpErrors = true;
-        if (!firstError) firstError = `Error: Retainer Audit - ${retainerRes.error}`;
-      } else {
-        const rCount = retainerRes.count || 0;
-        if (rCount > 0) {
-          updateCount += rCount;
-          msg += ` | Ret: ${rCount}`;
-          if (retainerRes.logs && retainerRes.logs.length > 0) {
-            logs.push(`[Retainers] Built/Updated ${rCount} child row(s) prior to Expense Audit:\n` + retainerRes.logs.join("\n"));
+        if (retainerRes.hasError || retainerRes.error) {
+          logs.push(`Error: Retainer Audit - ${retainerRes.error}`);
+          hasExpErrors = true;
+          if (!firstError) firstError = `Error: Retainer Audit - ${retainerRes.error}`;
+        } else {
+          const rCount = retainerRes.count || 0;
+          if (rCount > 0) {
+            updateCount += rCount;
+            msg += ` | Ret: ${rCount}`;
+            if (retainerRes.logs && retainerRes.logs.length > 0) {
+              logs.push(`[Retainers] Built/Updated ${rCount} child row(s) prior to Expense Audit:\n` + retainerRes.logs.join("\n"));
+            }
           }
-        }
-        if (clientTabs.Confirmed?.dirty) {
-          await refreshClientCalcTabsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
-        }
+          if (clientTabs.Confirmed?.dirty) {
+            await refreshRelationalAutomatorCalcsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
+          }
         }
       }
     }
@@ -4324,8 +4335,12 @@ export async function runNativeExpenseSequenceDirect(
 
     const prePullDirty = [clientTabs.Outgoings, clientTabs.Confirmed, clientTabs.Pipeline].filter((t) => t && t.dirty);
     if (prePullDirty.length > 0 && !dryRun) {
-      // Flush edits before syncExpenseTransactionBreakdownDirect reads Outgoings from DB, without full Dashboard recompute yet
-      await flushClientNativeTabs(sheetsApi, ctx, prePullDirty, { dryRun: false, skipRecompute: true });
+      // Persist pre-pull edits directly to relational tables before syncExpenseTransactionBreakdownDirect
+      await commitRelationalAutomatorWorkspace(ctx, clientTabs, prePullDirty, {
+        sheetsApi,
+        dryRun: false,
+        skipRecompute: true,
+      });
     }
 
     // Step 3: Fresh Accounting Cost Download + Breakdown
@@ -4373,9 +4388,12 @@ export async function runNativeExpenseSequenceDirect(
       invalidateClientRelationalMasterCache(ctx.clientName);
       ({ masterBundle, keyInfoGrid, alertGrid, jnlsFromAppGrid } = await loadExpenseContextBundle_(ctx));
       if (Number(breakdownRes?.updated || 0) > 0) {
-        const reloadedOut = await loadClientNativeTabs(sheetsApi, ctx, ["Outgoings"]);
+        const reloadedOut = await loadRelationalAutomatorWorkspace(ctx, ["Outgoings"], { sheetsApi });
         if (reloadedOut?.Outgoings) {
           clientTabs.Outgoings = reloadedOut.Outgoings;
+          if (clientTabs._relationalTracking && reloadedOut._relationalTracking?.outgoings) {
+            clientTabs._relationalTracking.outgoings = reloadedOut._relationalTracking.outgoings;
+          }
         }
       }
     }
@@ -4403,7 +4421,7 @@ export async function runNativeExpenseSequenceDirect(
     }
 
     if (clientTabs.Confirmed?.dirty) {
-      await refreshClientCalcTabsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
+      await refreshRelationalAutomatorCalcsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
     }
 
     // Step 5: Compute Outgoings Notes (#1) in memory (Step 13 persists final OutgNotes to DB)
@@ -4451,8 +4469,12 @@ export async function runNativeExpenseSequenceDirect(
       }
     }
 
-    if (clientTabs.Confirmed?.dirty) {
-      await refreshClientCalcTabsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
+    if (clientTabs.Confirmed?.dirty || clientTabs.Outgoings?.dirty) {
+      await refreshRelationalAutomatorCalcsInMemory(ctx, clientTabs, {
+        includeConf: Boolean(clientTabs.Confirmed?.dirty),
+        includePipe: false,
+        includeOutgoingsRow111: true,
+      });
     }
 
     // Step 8: Post-Match Gaps + BD2
@@ -4547,6 +4569,13 @@ export async function runNativeExpenseSequenceDirect(
     if (pushCount > 0 || (prePartPaidExpRes?.count || 0) > 0 || (partPaidExpRes?.count || 0) > 0) {
       await progress("Synchronizing outgoings notes and making up CoS...");
       try {
+        if (clientTabs.Confirmed?.dirty || clientTabs.Outgoings?.dirty) {
+          await refreshRelationalAutomatorCalcsInMemory(ctx, clientTabs, {
+            includeConf: Boolean(clientTabs.Confirmed?.dirty),
+            includePipe: false,
+            includeOutgoingsRow111: true,
+          });
+        }
         const finalGapAudit = evaluateAuditAllOutgoingsGaps_({
           keyInfoTab,
           alertTab,
@@ -4567,14 +4596,22 @@ export async function runNativeExpenseSequenceDirect(
       }
     }
 
-    // Flush remaining dirty client tabs once, then Pull Outgoings Notes (#2) triggers single recompute
+    // Persist remaining dirty client tabs directly to relational tables, then Step 13 syncs OutgNotes & triggers recompute
     const remainingDirty = [clientTabs.Outgoings, clientTabs.Confirmed, clientTabs.Pipeline].filter((t) => t && t.dirty);
     const hadConfirmedDirty = Boolean(clientTabs.Confirmed?.dirty);
     if (remainingDirty.length > 0 && !dryRun) {
-      await flushClientNativeTabs(sheetsApi, ctx, remainingDirty, { dryRun: false, skipRecompute: true });
+      await commitRelationalAutomatorWorkspace(ctx, clientTabs, remainingDirty, {
+        sheetsApi,
+        dryRun: false,
+        skipRecompute: true,
+      });
     }
     if (hadConfirmedDirty) {
-      await refreshClientCalcTabsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
+      await refreshRelationalAutomatorCalcsInMemory(ctx, clientTabs, {
+        includeConf: true,
+        includePipe: false,
+        includeOutgoingsRow111: true,
+      });
     }
 
     // Step 13: Pull Outgoings Notes (#2) — also flushes single pending recompute when !dryRun

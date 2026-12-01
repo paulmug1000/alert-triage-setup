@@ -28,11 +28,13 @@ import {
 } from "./masterEngineService.js";
 import {
   NativeGridTab,
-  loadClientNativeTabs,
-  flushClientNativeTabs,
-  refreshClientCalcTabsInMemory,
   parseA1RangeLocal_,
 } from "./nativeGridWorkspace.js";
+import {
+  loadRelationalAutomatorWorkspace,
+  refreshRelationalAutomatorCalcsInMemory,
+  commitRelationalAutomatorWorkspace,
+} from "./relationalAutomatorCore.js";
 import {
   preloadClientRelationalMasterBundle,
   buildBaseRawMasterTabsFromBundle,
@@ -5109,9 +5111,9 @@ function makeMasterNativeTab_(name, valuesGrid) {
   });
 }
 
-async function persistConfirmedMutationsAndComparisons_(sheetsApi, ctx, tabsToFlush, { dryRun = false, invDomains = ["inv"] } = {}) {
+async function persistConfirmedMutationsAndComparisons_(sheetsApi, ctx, workspace, tabsToFlush, { dryRun = false, invDomains = ["inv"] } = {}) {
   if (dryRun) return;
-  await flushClientNativeTabs(sheetsApi, ctx, tabsToFlush, { dryRun: false });
+  await commitRelationalAutomatorWorkspace(ctx, workspace, tabsToFlush, { sheetsApi, dryRun: false });
   invalidateClientNativeMasterCompCache(ctx.clientName);
   invalidateClientRelationalMasterCache(ctx.clientName);
   await computeAndPersistNativeMasterComparisons(ctx, { domains: invDomains, source: "db" }).catch(() => { });
@@ -5122,7 +5124,7 @@ export async function pushMatchedInvoicesToConfirmedDirect(ctx, { sheets = null,
   const sheetsApi = sheets || (await getSheetsClient());
   const [{ keyInfoGrid, alertGrid }, clientTabs, invCompGrid] = await Promise.all([
     loadInvoiceContextBundle_(ctx),
-    loadClientNativeTabs(sheetsApi, ctx, ["Confirmed"]),
+    loadRelationalAutomatorWorkspace(ctx, ["Confirmed"], { sheetsApi }),
     loadPersistedOrEvaluateMasterComparisonTab(ctx, "InvComp"),
   ]);
 
@@ -5135,7 +5137,7 @@ export async function pushMatchedInvoicesToConfirmedDirect(ctx, { sheets = null,
   });
 
   if (clientTabs.Confirmed) {
-    await persistConfirmedMutationsAndComparisons_(sheetsApi, ctx, [clientTabs.Confirmed], { dryRun });
+    await persistConfirmedMutationsAndComparisons_(sheetsApi, ctx, clientTabs, [clientTabs.Confirmed], { dryRun });
   }
   return res;
 }
@@ -5144,7 +5146,7 @@ export async function processPartPaidInvoicesDirect(ctx, { sheets = null, dryRun
   const sheetsApi = sheets || (await getSheetsClient());
   const [{ keyInfoGrid, invFromAppGrid, invAppListGrid }, clientTabs] = await Promise.all([
     loadInvoiceContextBundle_(ctx),
-    loadClientNativeTabs(sheetsApi, ctx, ["Confirmed"]),
+    loadRelationalAutomatorWorkspace(ctx, ["Confirmed"], { sheetsApi }),
   ]);
 
   const res = evaluateProcessPartPaidInvoices_({
@@ -5156,7 +5158,7 @@ export async function processPartPaidInvoicesDirect(ctx, { sheets = null, dryRun
   });
 
   if (clientTabs.Confirmed) {
-    await persistConfirmedMutationsAndComparisons_(sheetsApi, ctx, [clientTabs.Confirmed], { dryRun });
+    await persistConfirmedMutationsAndComparisons_(sheetsApi, ctx, clientTabs, [clientTabs.Confirmed], { dryRun });
   }
   return res;
 }
@@ -5165,7 +5167,7 @@ export async function updateStaleUnsentInvoicesDirect(ctx, { sheets = null, dryR
   const sheetsApi = sheets || (await getSheetsClient());
   const [{ keyInfoGrid }, clientTabs] = await Promise.all([
     loadInvoiceContextBundle_(ctx),
-    loadClientNativeTabs(sheetsApi, ctx, ["Confirmed"]),
+    loadRelationalAutomatorWorkspace(ctx, ["Confirmed"], { sheetsApi }),
   ]);
 
   const res = evaluateUpdateStaleUnsentInvoices_({
@@ -5175,7 +5177,7 @@ export async function updateStaleUnsentInvoicesDirect(ctx, { sheets = null, dryR
   });
 
   if (clientTabs.Confirmed) {
-    await persistConfirmedMutationsAndComparisons_(sheetsApi, ctx, [clientTabs.Confirmed], { dryRun });
+    await persistConfirmedMutationsAndComparisons_(sheetsApi, ctx, clientTabs, [clientTabs.Confirmed], { dryRun });
   }
   return res;
 }
@@ -5184,7 +5186,7 @@ export async function updateOverdueInvoicesInConfirmedDirect(ctx, { sheets = nul
   const sheetsApi = sheets || (await getSheetsClient());
   const [{ keyInfoGrid, alertGrid }, clientTabs] = await Promise.all([
     loadInvoiceContextBundle_(ctx),
-    loadClientNativeTabs(sheetsApi, ctx, ["Confirmed"]),
+    loadRelationalAutomatorWorkspace(ctx, ["Confirmed"], { sheetsApi }),
   ]);
 
   const res = evaluateUpdateOverdueInvoicesInConfirmed_({
@@ -5195,7 +5197,7 @@ export async function updateOverdueInvoicesInConfirmedDirect(ctx, { sheets = nul
   });
 
   if (clientTabs.Confirmed) {
-    await persistConfirmedMutationsAndComparisons_(sheetsApi, ctx, [clientTabs.Confirmed], { dryRun });
+    await persistConfirmedMutationsAndComparisons_(sheetsApi, ctx, clientTabs, [clientTabs.Confirmed], { dryRun });
   }
   return res;
 }
@@ -5204,7 +5206,7 @@ export async function runRetainerInvoiceFixDirect(ctx, { sheets = null, dryRun =
   const sheetsApi = sheets || (await getSheetsClient());
   const [{ keyInfoGrid, alertGrid }, clientTabs] = await Promise.all([
     loadInvoiceContextBundle_(ctx),
-    loadClientNativeTabs(sheetsApi, ctx, ["Confirmed"]),
+    loadRelationalAutomatorWorkspace(ctx, ["Confirmed"], { sheetsApi }),
   ]);
 
   const alertTab = makeMasterNativeTab_("DataChgAlert", alertGrid);
@@ -5220,7 +5222,7 @@ export async function runRetainerInvoiceFixDirect(ctx, { sheets = null, dryRun =
       await syncMasterContextGridsToConfig(ctx, { DataChgAlert: alertTab.valuesGrid }).catch(() => { });
     }
     if (clientTabs.Confirmed) {
-      await persistConfirmedMutationsAndComparisons_(sheetsApi, ctx, [clientTabs.Confirmed], { dryRun });
+      await persistConfirmedMutationsAndComparisons_(sheetsApi, ctx, clientTabs, [clientTabs.Confirmed], { dryRun });
     }
   }
   return res;
@@ -5230,7 +5232,7 @@ export async function runManualInvoiceGapScanDirect(ctx, { sheets = null, dryRun
   const sheetsApi = sheets || (await getSheetsClient());
   const [{ keyInfoGrid, alertGrid }, clientTabs] = await Promise.all([
     loadInvoiceContextBundle_(ctx),
-    loadClientNativeTabs(sheetsApi, ctx, ["Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs"]),
+    loadRelationalAutomatorWorkspace(ctx, ["Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs"], { sheetsApi }),
   ]);
 
   const preManualGuard = detectCollapsedInvoiceInputs_({
@@ -5256,7 +5258,7 @@ export async function runManualInvoiceGapScanDirect(ctx, { sheets = null, dryRun
 
   const dirtyClientTabs = [clientTabs.Confirmed, clientTabs.Pipeline].filter((t) => t && t.dirty);
   if (dirtyClientTabs.length > 0) {
-    await persistConfirmedMutationsAndComparisons_(sheetsApi, ctx, dirtyClientTabs, { dryRun });
+    await persistConfirmedMutationsAndComparisons_(sheetsApi, ctx, clientTabs, dirtyClientTabs, { dryRun });
   }
   return res;
 }
@@ -5335,7 +5337,8 @@ export async function runNativeInvoiceSequenceDirect(
     }
 
     // Load client workspace once and reuse across steps
-    const loadFreshClientTabs = () => loadClientNativeTabs(sheetsApi, ctx, ["Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs"]);
+    const loadFreshClientTabs = () =>
+      loadRelationalAutomatorWorkspace(ctx, ["Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs"], { sheetsApi });
     let clientTabs = await loadFreshClientTabs();
 
     // Step 2: Retainer Audit (guarded against collapsed Confirmed invoice formulas & ConfCalcs)
@@ -5373,7 +5376,7 @@ export async function runNativeInvoiceSequenceDirect(
           }
         }
         if (clientTabs.Confirmed?.dirty) {
-          await refreshClientCalcTabsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
+          await refreshRelationalAutomatorCalcsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
         }
         }
       }
@@ -5439,7 +5442,7 @@ export async function runNativeInvoiceSequenceDirect(
 
     // Refresh ConfCalcs/PipeCalcs in memory before evaluating InvComp so ConfCalcs reflects Steps 2, 3, 3b
     if (clientTabs.Confirmed?.dirty || clientTabs.Pipeline?.dirty) {
-      await refreshClientCalcTabsInMemory(ctx, clientTabs, {
+      await refreshRelationalAutomatorCalcsInMemory(ctx, clientTabs, {
         includeConf: Boolean(clientTabs.Confirmed?.dirty),
         includePipe: Boolean(clientTabs.Pipeline?.dirty),
       });
@@ -5524,7 +5527,7 @@ export async function runNativeInvoiceSequenceDirect(
 
       // Refresh ConfCalcs in memory after PushInv so B33 discrepancy count reflects updates
       if (clientTabs.Confirmed?.dirty) {
-        await refreshClientCalcTabsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
+        await refreshRelationalAutomatorCalcsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
       }
 
       const evalB33 = buildInvCompGridWithControls_(
@@ -5617,7 +5620,7 @@ export async function runNativeInvoiceSequenceDirect(
     if (shouldReAuditInvGaps) {
       await progress("Re-auditing invoice gaps to balance placeholders...");
       if (clientTabs.Confirmed?.dirty) {
-        await refreshClientCalcTabsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
+        await refreshRelationalAutomatorCalcsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
       }
       const postGapFormulaCheck = detectCollapsedInvoiceInputs_({
         confirmedTab: clientTabs.Confirmed,
@@ -5653,10 +5656,10 @@ export async function runNativeInvoiceSequenceDirect(
       }
     }
 
-    // Final flush of any remaining client sheet edits
+    // Final flush of any remaining client edits via Phase 8D direct SQL
     const finalDirtyTabs = [clientTabs.Confirmed, clientTabs.Pipeline].filter((t) => t && t.dirty);
     if (finalDirtyTabs.length > 0 && !dryRun) {
-      await flushClientNativeTabs(sheetsApi, ctx, finalDirtyTabs, { dryRun: false });
+      await commitRelationalAutomatorWorkspace(ctx, clientTabs, finalDirtyTabs, { sheetsApi, dryRun: false });
     }
 
     // Step 8: Accounting Download Log prepend

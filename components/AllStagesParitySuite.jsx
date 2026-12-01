@@ -336,6 +336,20 @@ export const PARITY_STAGES = [
     }),
   },
   {
+    id: "p8d",
+    phase: "Phase 8D",
+    label: "Direct-SQL relational automators",
+    description: "Verifies Phase 8D direct-SQL invoice, expense, CRM, and outgoings automators match 2D grid outputs with zero UUID churn and zero virtual proxy writes.",
+    action: "verify_phase8d_parity",
+    group: "phase8",
+    perClientBatch: true,
+    buildPayload: ({ clientName, scope }) => ({
+      allClients: scope !== "selected",
+      onlyActive: scope === "active",
+      clientName,
+    }),
+  },
+  {
     id: "p8e",
     phase: "Phase 8E",
     label: "Semantic YYYY-MM & UUID operating inputs",

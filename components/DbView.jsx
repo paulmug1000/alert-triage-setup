@@ -166,6 +166,7 @@ export default function DbView({
   const [phase7eParityReport, setPhase7eParityReport] = useState(null);
   const [phase8aBackfillResult, setPhase8aBackfillResult] = useState(null);
   const [phase8aParityReport, setPhase8aParityReport] = useState(null);
+  const [phase8dParityReport, setPhase8dParityReport] = useState(null);
   const [phase7PruneResult, setPhase7PruneResult] = useState(null);
   const [copied0012Sql, setCopied0012Sql] = useState(false);
   const [copied0013Sql, setCopied0013Sql] = useState(false);
@@ -2188,6 +2189,63 @@ export default function DbView({
         return {
           type: (r.mismatchClientsCount || 0) > 0 || (r.errorClientsCount || 0) > 0 || (r.suitesFailed || 0) > 0 ? "info" : "success",
           text: `Phase 8A parity verified: ${r.matchedClientsCount || 0}/${r.clientsChecked || 0} client(s) matched${r.suitesTotal ? `, ${r.suitesPassed || 0}/${r.suitesTotal} suites passed` : ""}.`,
+        };
+      }
+    );
+  };
+
+  const handleVerifyPhase8dParity = (allClients = true) => {
+    runTrackedOperation(
+      "verify_phase8d_parity",
+      allClients
+        ? "Verifying Phase 8D direct-SQL automators across all clients..."
+        : `Verifying Phase 8D direct-SQL automators for ${activeClientName}...`,
+      async () => {
+        const res = await fetch("/api/pma/master-engine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "verify_phase8d_parity",
+            allClients,
+            onlyActive: allClients,
+            clientName: activeClientName,
+            automationCommanderSheetId,
+          }),
+        });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Phase 8D parity check failed.");
+        const r = data.parityReport || {};
+        setPhase8dParityReport(r);
+        const rep = r.mockReplayReport || {};
+        return {
+          type: (r.mismatchClientsCount || 0) > 0 || (r.errorClientsCount || 0) > 0 || (rep.suitesFailed || 0) > 0 ? "info" : "success",
+          text: `Phase 8D parity verified: ${r.matchedClientsCount || 0}/${r.clientsChecked || 0} client(s) matched, ${rep.suitesPassed || 0}/${rep.suitesTotal || 0} suites passed.`,
+        };
+      }
+    );
+  };
+
+  const handleSetClientPhase8Mode = (targetMode) => {
+    runTrackedOperation(
+      "set_client_phase8_mode",
+      `Switching ${activeClientName} Phase 8 mode to ${targetMode}...`,
+      async () => {
+        const res = await fetch("/api/pma/master-engine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "set_client_phase8_mode",
+            clientName: activeClientName,
+            phase8Mode: targetMode,
+            automationCommanderSheetId,
+          }),
+        });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Failed updating Phase 8 mode.");
+        await loadStage2Status(activeClientName, { silent: true });
+        return {
+          type: "success",
+          text: `Updated ${activeClientName} Phase 8 mode to ${targetMode}.`,
         };
       }
     );
@@ -8604,6 +8662,57 @@ export default function DbView({
                 >
                   <span>{`Verify 8A (${activeClientName})`}</span>
                 </button>
+
+                <button
+                  type="button"
+                  disabled={!s2Ready || isBusy}
+                  onClick={() => handleVerifyPhase8dParity(true)}
+                  style={{
+                    ...actionBtnBase,
+                    background: "#ffffff",
+                    borderColor: "#cbd5e1",
+                    color: "#1e293b",
+                    cursor: !s2Ready ? "not-allowed" : isBusy ? "wait" : "pointer",
+                  }}
+                >
+                  <span>Verify Phase 8D parity (all clients)</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!s2Ready || isBusy}
+                  onClick={() => handleVerifyPhase8dParity(false)}
+                  style={{
+                    ...actionBtnBase,
+                    background: "#ffffff",
+                    borderColor: "#cbd5e1",
+                    color: "#1e293b",
+                    cursor: !s2Ready ? "not-allowed" : isBusy ? "wait" : "pointer",
+                  }}
+                >
+                  <span>{`Verify 8D (${activeClientName})`}</span>
+                </button>
+
+                {stage2Data?.phase8Foundation?.schemaReady && (
+                  <button
+                    type="button"
+                    disabled={!s2Ready || isBusy}
+                    onClick={() => {
+                      const cur = activeClientObj?.phase8Mode || "legacy_hybrid";
+                      const next = cur === "legacy_hybrid" ? "shadow" : cur === "shadow" ? "pure_relational" : "legacy_hybrid";
+                      handleSetClientPhase8Mode(next);
+                    }}
+                    style={{
+                      ...actionBtnBase,
+                      background: "#f8fafc",
+                      borderColor: "#94a3b8",
+                      color: "#0f172a",
+                      cursor: !s2Ready ? "not-allowed" : isBusy ? "wait" : "pointer",
+                    }}
+                  >
+                    <span>{`Phase 8 mode (${activeClientName}): ${activeClientObj?.phase8Mode || "legacy_hybrid"}`}</span>
+                  </button>
+                )}
               </div>
 
               {phase8aBackfillResult && (
@@ -8615,6 +8724,12 @@ export default function DbView({
               {phase8aParityReport && (
                 <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #e2e8f0", marginTop: "6px", fontSize: "12px" }}>
                   <strong>{`Phase 8A parity — ${phase8aParityReport.matchedClientsCount || 0} of ${phase8aParityReport.clientsChecked || 0} matched (${phase8aParityReport.mismatchClientsCount || 0} mismatch)${phase8aParityReport.suitesTotal ? ` · ${phase8aParityReport.suitesPassed || 0}/${phase8aParityReport.suitesTotal} suites` : ""}`}</strong>
+                </div>
+              )}
+
+              {phase8dParityReport && (
+                <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #e2e8f0", marginTop: "6px", fontSize: "12px" }}>
+                  <strong>{`Phase 8D parity — ${phase8dParityReport.matchedClientsCount || 0} of ${phase8dParityReport.clientsChecked || 0} matched (${phase8dParityReport.mismatchClientsCount || 0} mismatch)${phase8dParityReport.mockReplayReport?.suitesTotal ? ` · ${phase8dParityReport.mockReplayReport.suitesPassed || 0}/${phase8dParityReport.mockReplayReport.suitesTotal} suites` : ""}`}</strong>
                 </div>
               )}
             </div>

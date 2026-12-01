@@ -1725,13 +1725,15 @@ export async function verifyNativeClientCalcParity({
           source: "db",
           valuesOnly: false,
           includeNotes: true,
+          skipDerivedHydration: true,
         });
-        const persistedReadRecords = await loadNativeClientTabRecordsBatch(ctx, tabsToCompare, {
-          source: "db",
-          valuesOnly: true,
-          includeNotes: true,
-        });
-        legacyGrids = cloneFormulaEntryMap_(persistedReadRecords);
+        const persistedSubset = Object.create(null);
+        for (const tabName of tabsToCompare) {
+          if (nativeRecords[tabName]) {
+            persistedSubset[tabName] = nativeRecords[tabName];
+          }
+        }
+        legacyGrids = cloneFormulaEntryMap_(persistedSubset);
         nativeGrids = cloneFormulaEntryMap_(nativeRecords);
 
         const nativePreserved = wipeFormulaValuesForRecompute_(nativeGrids);

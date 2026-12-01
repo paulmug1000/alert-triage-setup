@@ -84,6 +84,9 @@ export default async function handler(req, res) {
   const onlyMasterSync = Boolean(
     req.body?.onlyMasterSync === true || req.query?.onlyMasterSync === "true"
   );
+  const onlySheetBridge = Boolean(
+    req.body?.onlySheetBridge === true || req.query?.onlySheetBridge === "true"
+  );
 
   if (onlyParityMonitor) {
     const isolatedParityTask = (async () => {
@@ -119,7 +122,7 @@ export default async function handler(req, res) {
           baseUrl,
           cronSecret,
           bypassToken,
-          maxConcurrency: 2,
+          maxConcurrency: 5,
         });
         console.log(`CRON (isolated): Completed dispatch of ${syncDispatchRes.dispatched} native sync sequence(s).`);
       } catch (syncErr) {
@@ -127,6 +130,21 @@ export default async function handler(req, res) {
       }
     })();
     waitUntil(isolatedMasterSyncTask);
+    return;
+  }
+
+  if (onlySheetBridge) {
+    const isolatedBridgeTask = (async () => {
+      try {
+        const bridgeRes = await runScheduledSheetBridgeSweep();
+        if (bridgeRes?.checked > 0) {
+          console.log(`CRON (isolated): Checked ${bridgeRes.checked} synced client sheet bridge(s) (${bridgeRes.synced} synced).`);
+        }
+      } catch (bridgeErr) {
+        console.warn("⚠️ CRON (isolated sheet bridge) warning:", bridgeErr.message);
+      }
+    })();
+    waitUntil(isolatedBridgeTask);
     return;
   }
 
@@ -203,7 +221,7 @@ export default async function handler(req, res) {
             baseUrl,
             cronSecret,
             bypassToken,
-            maxConcurrency: 2,
+            maxConcurrency: 5,
           });
           console.log(`CRON: Completed inline dispatch of ${syncDispatchRes.dispatched} native sync sequence(s).`);
         }
@@ -233,18 +251,36 @@ export default async function handler(req, res) {
       }
 
       if (shouldRunTenMinHousekeeping) {
+        // Dispatch sheet bridge sweep in an isolated Lambda so slow Google Sheet syncs never block alerts
+        let bridgeFallbackNeeded = false;
         try {
-          const bridgeRes = await runScheduledSheetBridgeSweep();
-          if (bridgeRes?.checked > 0) {
-            console.log(`CRON: Checked ${bridgeRes.checked} synced client sheet bridge(s) (${bridgeRes.synced} synced).`);
+          const bridgeSelfRes = await fetch(`${baseUrl}/api/cron?onlySheetBridge=true`, {
+            method: "POST",
+            headers: cronHeaders,
+            redirect: "manual",
+            body: JSON.stringify({ onlySheetBridge: true, secret: cronSecret }),
+          });
+          if (!bridgeSelfRes || !bridgeSelfRes.ok) {
+            console.warn(`⚠️ CRON: Isolated sheet bridge dispatch returned HTTP ${bridgeSelfRes?.status}; will fall back after alerts.`);
+            bridgeFallbackNeeded = true;
+          } else {
+            console.log("CRON: Dispatched isolated sheet bridge sweep worker.");
           }
-        } catch (bridgeErr) {
-          console.warn("⚠️ CRON: Non-fatal error in runScheduledSheetBridgeSweep:", bridgeErr.message);
+        } catch (dispBridgeErr) {
+          console.warn(`⚠️ CRON: Isolated sheet bridge dispatch failed (${dispBridgeErr.message}); will fall back after alerts.`);
+          bridgeFallbackNeeded = true;
         }
+
         const currentStatus = await getTriageRefreshStatus().catch(() => null);
-        const triageAlreadyRunning = Boolean(currentStatus && currentStatus.status === "running");
+        const statusUpdatedMs = currentStatus?.updatedAt ? new Date(currentStatus.updatedAt).getTime() : NaN;
+        const triageAlreadyRunning = Boolean(
+          currentStatus &&
+          currentStatus.status === "running" &&
+          Number.isFinite(statusUpdatedMs) &&
+          Date.now() - statusUpdatedMs <= 210_000
+        );
         if (triageAlreadyRunning) {
-          console.log("⏭️ CRON: Triage refresh is already running; native sync sweep completed, skipping overlapping triage run.");
+          console.log("⏭️ CRON: Triage refresh is actively running; skipping overlapping triage run.");
         } else {
           await runBackgroundTriageRefresh({
             baseUrl,
@@ -255,6 +291,17 @@ export default async function handler(req, res) {
             bypassToken,
             chain: true,
           });
+        }
+
+        if (bridgeFallbackNeeded) {
+          try {
+            const bridgeRes = await runScheduledSheetBridgeSweep();
+            if (bridgeRes?.checked > 0) {
+              console.log(`CRON: Fallback checked ${bridgeRes.checked} synced client sheet bridge(s) (${bridgeRes.synced} synced).`);
+            }
+          } catch (bridgeErr) {
+            console.warn("⚠️ CRON: Non-fatal error in runScheduledSheetBridgeSweep fallback:", bridgeErr.message);
+          }
         }
       } else {
         console.log("⏭️ CRON: Skipping 10-minute triage housekeeping (within cooldown window).");

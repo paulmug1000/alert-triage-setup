@@ -29,7 +29,7 @@ if (typeof window !== "undefined") {
 }
 
 const PRECOMPUTED_KEY = "triage_precomputed";
-const PMA_TRIAGE_REFRESH_STATUS_KEY = "pma:triage:refresh_status";
+const PMA_TRIAGE_REFRESH_STATUS_KEY = "pulse:triage_refresh_status";
 const SWEEP_TELEMETRY_KEY = "system_watchdog_sweep_telemetry";
 const PARITY_TELEMETRY_KEY = "parity_monitor_telemetry";
 const WATCHDOG_STATE_KEY = "system_watchdog_state";
@@ -196,9 +196,9 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
     sb
       ? sb
         .from("pulse_execution_logs")
-        .select("client_name, func_name, status, error_message, started_at")
-        .gte("started_at", new Date(now - 2 * 3600 * 1000).toISOString())
-        .order("started_at", { ascending: false })
+        .select("client_name, function_name, status, summary, executed_at")
+        .gte("executed_at", new Date(now - 2 * 3600 * 1000).toISOString())
+        .order("executed_at", { ascending: false })
         .limit(80)
       : Promise.resolve({ data: [] }),
   ]);
@@ -327,13 +327,13 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
   const seenLatestExec = new Set();
   for (const log of execLogRes?.data || []) {
     const clientName = String(log.client_name || "").trim();
-    const funcName = String(log.func_name || "").trim();
+    const funcName = String(log.function_name || "").trim();
     if (!clientName || !liveClientNames.has(clientName.toLowerCase())) continue;
     const dedupKey = `${clientName.toLowerCase()}::${funcName.toLowerCase()}`;
     if (seenLatestExec.has(dedupKey)) continue;
     seenLatestExec.add(dedupKey);
     if (String(log.status || "").trim().toLowerCase() === "failed") {
-      syncFailures.push(`${clientName} (${funcName || "sync"}: ${String(log.error_message || "Failed").slice(0, 100)})`);
+      syncFailures.push(`${clientName} (${funcName || "sync"}: ${String(log.summary || "Failed").slice(0, 100)})`);
     }
   }
 

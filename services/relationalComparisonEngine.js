@@ -2821,6 +2821,8 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
 
   return {
     masterBundle,
+    clientCalcsMap,
+    inputsBundle,
     seedTabs,
     keyInfoGrid,
     dataChgAlertGrid,
@@ -2834,12 +2836,12 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
 }
 
 /**
- * Synthesizes any Phase 7A tab dynamically as a 2D `values_grid` without reading
- * or storing helper/comparison JSONB blobs in `pulse_master_comparisons`.
+ * Synthesizes a batch of Phase 7A tabs dynamically as 2D `values_grid`s,
+ * loading shared domain context data from Supabase at most once per call.
  */
-export async function serializeRelationalComparisonToGrid(
+export async function serializeRelationalComparisonsBatch(
   ctxOrClientName,
-  tabName,
+  tabNames = [],
   { requestedCrmMode = null, source = "db" } = {}
 ) {
   const ctx =
@@ -2847,17 +2849,24 @@ export async function serializeRelationalComparisonToGrid(
       ? ctxOrClientName
       : await resolveSupabaseSheetContext({ clientName: String(ctxOrClientName || "") });
   if (!ctx?.clientId) throw new Error("Valid client context is required.");
-  if (!PHASE7A_REPLACED_COMP_TABS.includes(tabName)) {
-    throw new Error(`Tab "${tabName}" is not managed by Phase 7A relational comparison engine.`);
+
+  const list = Array.isArray(tabNames) ? [...new Set(tabNames.filter(Boolean))] : [];
+  if (list.length === 0) return {};
+
+  const domainsSet = new Set();
+  for (const tabName of list) {
+    if (!PHASE7A_REPLACED_COMP_TABS.includes(tabName)) {
+      throw new Error(`Tab "${tabName}" is not managed by Phase 7A relational comparison engine.`);
+    }
+    if (tabName.startsWith("Inv")) domainsSet.add("inv");
+    else if (tabName.startsWith("Jnl") || tabName.startsWith("Dir")) domainsSet.add("dir");
+    else domainsSet.add("crm");
   }
 
-  const domain =
-    tabName.startsWith("Inv") ? "inv" : tabName.startsWith("Jnl") || tabName.startsWith("Dir") ? "dir" : "crm";
-  const loaded = await loadDomainContextData_(ctx, new Set([domain]), source);
+  const loaded = await loadDomainContextData_(ctx, domainsSet, source);
 
-  let grid = [];
-  if (domain === "inv") {
-    const res = evaluateRelationalInvDomain({
+  const invRes = domainsSet.has("inv")
+    ? evaluateRelationalInvDomain({
       clientId: ctx.clientId,
       clientName: ctx.clientName,
       masterBundle: loaded.masterBundle,
@@ -2867,10 +2876,11 @@ export async function serializeRelationalComparisonToGrid(
       invDashListSeed: loaded.seedTabs.InvDashList || [],
       invCompSeed: loaded.seedTabs.InvComp || [],
       confirmedJobsByRow: loaded.confirmedJobsByRow,
-    });
-    grid = serializeInvTab_(res, tabName, loaded.seedTabs);
-  } else if (domain === "dir") {
-    const res = evaluateRelationalDirDomain({
+    })
+    : null;
+
+  const dirRes = domainsSet.has("dir")
+    ? evaluateRelationalDirDomain({
       clientId: ctx.clientId,
       clientName: ctx.clientName,
       masterBundle: loaded.masterBundle,
@@ -2882,10 +2892,11 @@ export async function serializeRelationalComparisonToGrid(
       dirDashListSeed: loaded.seedTabs.DirDashList || [],
       dirCompSeed: loaded.seedTabs.DirComp || [],
       confirmedJobsByRow: loaded.confirmedJobsByRow,
-    });
-    grid = serializeDirTab_(res, tabName, loaded.seedTabs);
-  } else {
-    const res = evaluateRelationalCrmDomain({
+    })
+    : null;
+
+  const crmRes = domainsSet.has("crm")
+    ? evaluateRelationalCrmDomain({
       clientId: ctx.clientId,
       clientName: ctx.clientName,
       masterBundle: loaded.masterBundle,
@@ -2897,11 +2908,38 @@ export async function serializeRelationalComparisonToGrid(
       crmCompSeed: loaded.seedTabs.CRMComp || [],
       crmMode: requestedCrmMode,
       jobsByRow: loaded.jobsByRow,
-    });
-    grid = serializeCrmTab_(res, tabName, loaded.seedTabs);
-  }
+    })
+    : null;
 
-  return compactGrid2D(grid);
+  const out = {};
+  for (const tabName of list) {
+    let grid = [];
+    if (tabName.startsWith("Inv")) {
+      grid = serializeInvTab_(invRes, tabName, loaded.seedTabs);
+    } else if (tabName.startsWith("Jnl") || tabName.startsWith("Dir")) {
+      grid = serializeDirTab_(dirRes, tabName, loaded.seedTabs);
+    } else {
+      grid = serializeCrmTab_(crmRes, tabName, loaded.seedTabs);
+    }
+    out[tabName] = compactGrid2D(grid);
+  }
+  return out;
+}
+
+/**
+ * Synthesizes any Phase 7A tab dynamically as a 2D `values_grid` without reading
+ * or storing helper/comparison JSONB blobs in `pulse_master_comparisons`.
+ */
+export async function serializeRelationalComparisonToGrid(
+  ctxOrClientName,
+  tabName,
+  { requestedCrmMode = null, source = "db" } = {}
+) {
+  const batch = await serializeRelationalComparisonsBatch(ctxOrClientName, [tabName], {
+    requestedCrmMode,
+    source,
+  });
+  return batch[tabName] || [];
 }
 
 // ============================================================================
@@ -3325,11 +3363,24 @@ export async function verifyRelationalDiscrepanciesParity({
           source: "db",
           domains: ["inv", "dir", "crm"],
           requestedCrmMode: "Pipeline",
+          masterBundleOverride: loaded.masterBundle,
+          clientCalcsMapOverride: loaded.clientCalcsMap,
+          inputsBundleOverride: loaded.inputsBundle,
+          contextGridsOverride: {
+            KeyInfo: loaded.keyInfoGrid,
+            DataChgAlert: loaded.dataChgAlertGrid,
+          },
         }),
         evaluateNativeMasterComparisonsInMemory(ctx, {
           source: "db",
           domains: ["crm"],
           requestedCrmMode: "Confirmed",
+          masterBundleOverride: loaded.masterBundle,
+          clientCalcsMapOverride: loaded.clientCalcsMap,
+          contextGridsOverride: {
+            KeyInfo: loaded.keyInfoGrid,
+            DataChgAlert: loaded.dataChgAlertGrid,
+          },
         }),
       ]);
 

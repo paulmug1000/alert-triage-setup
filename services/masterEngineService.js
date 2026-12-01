@@ -4567,6 +4567,52 @@ export function expandFormulasGridV2_(storedForms, storedVals, minCols = 0, tabN
     await flushPendingClientRecomputes(null, ctx.clientName);
   }
 
+  /**
+   * Re-evaluates TODAY()-dependent client financial formulas (Calcs -> ConfCalcs/PipeCalcs
+   * -> Performance -> Dashboard -> Cash -> Year0Data -> VAT -> GPbyPL -> ErrorCheck) and
+   * updates `pulse_financial_statements` when the UTC date rolls over (e.g., 1st of month).
+   */
+  export async function recomputeClientFinancialsForDateRollover(
+    clientName,
+    { skipMasterCompRefresh = true } = {}
+  ) {
+    const ctx = await resolveSupabaseSheetContext({ clientName });
+    if (!ctx || ctx.clientMode !== "supabase") {
+      return { skipped: true, reason: "not_supabase_client" };
+    }
+    const clientKey = String(ctx.clientName || "").toLowerCase();
+    const suppressedCtx = { ...ctx, sheetRole: "client", _suppressBridgeOutbound: true };
+    const passRes = await executeClientFormulaRecomputePass_(suppressedCtx, clientKey, ["KeyInfo"], null);
+
+    if (!skipMasterCompRefresh && (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow")) {
+      const {
+        invalidateClientNativeMasterCompCache,
+        computeAndPersistNativeMasterComparisons,
+      } = await import("./nativeMasterComparisonService.js");
+      invalidateClientNativeMasterCompCache(ctx.clientName);
+      await computeAndPersistNativeMasterComparisons(ctx, { source: "db" }).catch(() => { });
+    }
+
+    // Stamp `dashboard` row 1 updated_at so non-mutating days do not re-trigger hourly rollovers
+    const sb = getSupabaseAdmin();
+    if (sb && ctx.clientId) {
+      try {
+        await sb
+          .from("pulse_financial_statements")
+          .update({ updated_at: new Date().toISOString() })
+          .eq("client_id", ctx.clientId)
+          .eq("statement_type", "dashboard")
+          .eq("row_index", 1);
+      } catch (_) { }
+    }
+
+    return {
+      skipped: false,
+      clientName: ctx.clientName,
+      affectsMasterComparisons: Boolean(passRes?.affectsMasterComparisons),
+    };
+  }
+
   const CLIENT_TAB_DIRECT_DEPS = {
     KeyInfo: [],
     Confirmed: [],

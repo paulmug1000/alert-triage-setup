@@ -1148,6 +1148,34 @@ export function selectDateRolledMasterComparisonClients({
   return stale;
 }
 
+export function selectDateRolledClientFinancials({
+  activeClients = [],
+  finUpdatedRows = [],
+  todayUtcPrefix = new Date().toISOString().slice(0, 10),
+} = {}) {
+  const latestFinByClient = new Map();
+  for (const row of finUpdatedRows || []) {
+    if (!row?.client_id) continue;
+    const prev = latestFinByClient.get(row.client_id) || "";
+    const ts = String(row.updated_at || "");
+    if (ts && (!prev || ts > prev)) {
+      latestFinByClient.set(row.client_id, ts);
+    }
+  }
+
+  const stale = [];
+  for (const cl of activeClients || []) {
+    if (cl?.client_mode !== "supabase") continue;
+    const calcMode = String(cl?.client_compute_mode || cl?.metadata?.client_compute_mode || "").toLowerCase();
+    if (calcMode !== "native" && calcMode !== "shadow") continue;
+    const latestTs = latestFinByClient.get(cl.id) || "";
+    if (!latestTs || latestTs.slice(0, 10) < todayUtcPrefix) {
+      stale.push(cl);
+    }
+  }
+  return stale;
+}
+
 async function runFullActiveClientsParityCheck_() {
   const checkStartMs = Date.now();
   const sb = getSupabaseAdmin();
@@ -1164,10 +1192,10 @@ async function runFullActiveClientsParityCheck_() {
     sb
       ? sb
         .from("clients")
-        .select("id, client_name, status, grid_storage_retired, master_compute_mode, recon_sheet_id, comparison_exec_mode, metadata")
+        .select("id, client_name, status, grid_storage_retired, client_mode, client_compute_mode, master_compute_mode, recon_sheet_id, comparison_exec_mode, metadata")
         .order("client_name", { ascending: true })
         .then(async (res) => {
-          if (res.error && /grid_storage_retired|comparison_exec_mode|master_compute_mode/i.test(String(res.error.message || ""))) {
+          if (res.error && /grid_storage_retired|comparison_exec_mode|master_compute_mode|client_compute_mode|client_mode/i.test(String(res.error.message || ""))) {
             return sb
               .from("clients")
               .select("id, client_name, status, master_compute_mode, recon_sheet_id, metadata")
@@ -1195,6 +1223,51 @@ async function runFullActiveClientsParityCheck_() {
   const phase6cReady = Boolean(phase6cSchema?.schemaReady);
   const phase6dReady = Boolean(phase6dSchema?.schemaReady);
   const phase7aReady = Boolean(phase7aSchema?.schemaReady);
+
+  // Refresh TODAY()-dependent stored client financials (Dashboard/Cash/VAT/Year0Data) on UTC date rollover
+  if (sb && phase5FinReady && phase6Ready) {
+    try {
+      const finClientIds = activeClients
+        .filter((c) => {
+          const calcMode = String(c?.client_compute_mode || c?.metadata?.client_compute_mode || "").toLowerCase();
+          return c?.client_mode === "supabase" && (calcMode === "native" || calcMode === "shadow");
+        })
+        .map((c) => c.id);
+      if (finClientIds.length > 0) {
+        const { data: finUpdatedRows } = await sb
+          .from("pulse_financial_statements")
+          .select("client_id, updated_at")
+          .in("client_id", finClientIds)
+          .eq("statement_type", "dashboard")
+          .eq("row_index", 1);
+        const todayUtcPrefix = new Date().toISOString().slice(0, 10);
+        const dateRolledFinClients = selectDateRolledClientFinancials({
+          activeClients,
+          finUpdatedRows: finUpdatedRows || [],
+          todayUtcPrefix,
+        });
+        if (dateRolledFinClients.length > 0) {
+          const { recomputeClientFinancialsForDateRollover } = await import("./masterEngineService.js");
+          const FIN_CONCURRENCY = 4;
+          for (let i = 0; i < dateRolledFinClients.length; i += FIN_CONCURRENCY) {
+            const batch = dateRolledFinClients.slice(i, i + FIN_CONCURRENCY);
+            await Promise.all(
+              batch.map((cl) =>
+                recomputeClientFinancialsForDateRollover(cl.client_name, { skipMasterCompRefresh: false }).catch((err) => {
+                  console.warn(
+                    `[checkAndNotifyClientParity] Daily financials rollover refresh warning (${cl.client_name}):`,
+                    err?.message || err
+                  );
+                })
+              )
+            );
+          }
+        }
+      }
+    } catch (finRollErr) {
+      console.warn("[checkAndNotifyClientParity] Daily financials rollover pre-refresh warning:", finRollErr?.message || finRollErr);
+    }
+  }
 
   // Refresh TODAY()-dependent stored master comparisons (InvComp/DirComp/CRMComp) when UTC date has rolled over
   if (sb && phase6Ready) {
@@ -1311,7 +1384,12 @@ async function runFullActiveClientsParityCheck_() {
       : noopSuite,
     phase6Ready
       ? runSuiteSafe_("Native master comp", suiteFailures, () =>
-        verifyNativeMasterComparisonParity({ source: "db", onlyActiveOrShadow: true, onlyActive: true })
+        verifyNativeMasterComparisonParity({
+          source: "db",
+          onlyActiveOrShadow: true,
+          onlyActive: true,
+          skipPhase7aTabs: phase7aReady,
+        })
       )
       : noopSuite,
     phase6cReady

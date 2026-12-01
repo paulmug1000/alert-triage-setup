@@ -1809,22 +1809,64 @@ export async function createGasEnvironment({
 
   if (ctx.masterComputeMode === "native") {
     try {
-      const {
-        MASTER_COMP_TYPE_BY_TAB,
-        loadMasterContextTabFromConfig,
-        loadPersistedOrEvaluateMasterComparisonTab,
-      } = await import("../nativeMasterComparisonService.js");
+      const [
+        {
+          MASTER_COMP_TYPE_BY_TAB,
+          loadMasterContextTabFromConfig,
+          loadPersistedOrEvaluateMasterComparisonTab,
+        },
+        { PHASE7A_REPLACED_COMP_TABS, serializeRelationalComparisonsBatch },
+      ] = await Promise.all([
+        import("../nativeMasterComparisonService.js"),
+        import("../relationalComparisonEngine.js"),
+      ]);
+      const isRelationalComp = String(ctx.comparisonExecMode || "grid_virtual").toLowerCase() === "relational";
+      const ctxTabs = [];
+      const phase7aTabs = [];
+      const otherCompTabs = [];
       for (const t of masterTabsFilter) {
         if (t === "KeyInfo" || t === "DataChgAlert" || t === "PLAdds") {
-          const ctxGrid = await loadMasterContextTabFromConfig(ctx, t);
-          if (Array.isArray(ctxGrid) && ctxGrid.length > 0) {
-            applyRelationalGridToVirtualSS_(masterSS, t, ctxGrid, {});
-          }
+          ctxTabs.push(t);
         } else if (Object.prototype.hasOwnProperty.call(MASTER_COMP_TYPE_BY_TAB, t)) {
-          const compGrid = await loadPersistedOrEvaluateMasterComparisonTab(ctx, t);
-          if (Array.isArray(compGrid)) {
-            applyRelationalGridToVirtualSS_(masterSS, t, compGrid, {});
+          if (isRelationalComp && PHASE7A_REPLACED_COMP_TABS.includes(t)) {
+            phase7aTabs.push(t);
+          } else {
+            otherCompTabs.push(t);
           }
+        }
+      }
+
+      const [ctxGrids, phase7aGrids, otherCompGrids] = await Promise.all([
+        Promise.all(
+          ctxTabs.map(async (t) => [t, await loadMasterContextTabFromConfig(ctx, t)])
+        ),
+        phase7aTabs.length > 0
+          ? serializeRelationalComparisonsBatch(ctx, phase7aTabs, { source: "db" })
+          : Promise.resolve({}),
+        (async () => {
+          const out = {};
+          if (otherCompTabs.length === 0) return out;
+          // Load sequentially after first call populates _masterCompCache & deduplicates DB read
+          for (const t of otherCompTabs) {
+            out[t] = await loadPersistedOrEvaluateMasterComparisonTab(ctx, t);
+          }
+          return out;
+        })(),
+      ]);
+
+      for (const [t, ctxGrid] of ctxGrids) {
+        if (Array.isArray(ctxGrid) && ctxGrid.length > 0) {
+          applyRelationalGridToVirtualSS_(masterSS, t, ctxGrid, {});
+        }
+      }
+      for (const [t, compGrid] of Object.entries(phase7aGrids || {})) {
+        if (Array.isArray(compGrid)) {
+          applyRelationalGridToVirtualSS_(masterSS, t, compGrid, {});
+        }
+      }
+      for (const [t, compGrid] of Object.entries(otherCompGrids || {})) {
+        if (Array.isArray(compGrid)) {
+          applyRelationalGridToVirtualSS_(masterSS, t, compGrid, {});
         }
       }
     } catch (natMasterErr) {

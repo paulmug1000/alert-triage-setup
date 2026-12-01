@@ -64,6 +64,7 @@ import {
   PHASE7A_REPLACED_COMP_TABS,
   computeAndPersistRelationalDiscrepancies,
   serializeRelationalComparisonToGrid,
+  serializeRelationalComparisonsBatch,
 } from "./relationalComparisonEngine.js";
 
 if (typeof window !== "undefined") {
@@ -281,6 +282,8 @@ export async function evaluateNativeMasterComparisonsInMemory(
     source = "auto",
     requestedCrmMode = null,
     masterBundleOverride = null,
+    clientCalcsMapOverride = null,
+    inputsBundleOverride = null,
     contextGridsOverride = null,
     domains = null,
     skipPhase7aReplaced = false,
@@ -337,21 +340,23 @@ export async function evaluateNativeMasterComparisonsInMemory(
       ...(neededMasterTables ? { tables: neededMasterTables } : {}),
     }),
     neededClientCalcTabs.length > 0
-      ? loadNativeClientTabRecordsBatch(ctx, neededClientCalcTabs, {
-        source: useDb ? "db" : "in_memory",
-        valuesOnly: true,
-        includeNotes: false,
-      })
+      ? (clientCalcsMapOverride ||
+        loadNativeClientTabRecordsBatch(ctx, neededClientCalcTabs, {
+          source: useDb ? "db" : "in_memory",
+          valuesOnly: true,
+          includeNotes: false,
+        }))
       : Promise.resolve({}),
     needInputsBundle
-      ? preloadClientRelationalInputsBundle(ctx, {
-        includeSalaries: false,
-        includeOutgoings: true,
-        includeOutgNotes: true,
-        includeNbToFind: false,
-        includeBudget: false,
-        includeCash: false,
-      })
+      ? (inputsBundleOverride ||
+        preloadClientRelationalInputsBundle(ctx, {
+          includeSalaries: false,
+          includeOutgoings: true,
+          includeOutgNotes: true,
+          includeNbToFind: false,
+          includeBudget: false,
+          includeCash: false,
+        }))
       : Promise.resolve(null),
     needReconBundle
       ? preloadClientRelationalReconBundle(ctx, { source: useDb ? "db" : "in_memory" }).catch(() => null)
@@ -951,8 +956,14 @@ export async function loadPersistedOrEvaluateMasterComparisonTab(
         .in("tab_name", ["Confirmed", "Pipeline", "Outgoings", "OutgNotes"]),
     ]);
 
+    const isRelationalComp =
+      String(ctx.comparisonExecMode || "grid_virtual").toLowerCase() === "relational";
+    const expectedRowsCount = isRelationalComp
+      ? MASTER_COMP_TABS.length - PHASE7A_REPLACED_COMP_TABS.length
+      : MASTER_COMP_TABS.length;
     const metaRows = metaRes?.data;
-    if (!metaRes?.error && Array.isArray(metaRows) && metaRows.length >= MASTER_COMP_TABS.length) {
+    const hasRequestedType = Array.isArray(metaRows) && metaRows.some((r) => r.comparison_type === compType);
+    if (!metaRes?.error && Array.isArray(metaRows) && metaRows.length >= expectedRowsCount && hasRequestedType) {
       const newestMs = metaRows.reduce((m, r) => {
         const t = r.computed_at ? Date.parse(r.computed_at) : 0;
         return t > m ? t : m;
@@ -1329,6 +1340,7 @@ export async function verifyNativeMasterComparisonParity({
   onlyActiveOrShadow = false,
   compareFrozenGrids = false,
   onlyActive = false,
+  skipPhase7aTabs = false,
 } = {}) {
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
@@ -1379,23 +1391,39 @@ export async function verifyNativeMasterComparisonParity({
           (source === "auto" && Boolean(cl.metadata?.native_master_comp_state?.lastBackfilledAt)));
       const effectiveSource = canUseDb ? "db" : "in_memory";
 
+      const skip7aForClient = Boolean(skipPhase7aTabs && comparisonExecMode === "relational");
       let legacyGrids = null;
       let nativeRes = null;
       if (mode === "native" && effectiveSource === "db" && !compareFrozenGrids) {
-        const [{ data: compRows, error: compErr }, freshNative] = await Promise.all([
-          supabase
-            .from("pulse_master_comparisons")
-            .select("comparison_type, rows_grid")
-            .eq("client_id", ctx.clientId),
-          evaluateNativeMasterComparisonsInMemory(ctx, { source: "db" }),
+        let compQuery = supabase
+          .from("pulse_master_comparisons")
+          .select("comparison_type, rows_grid")
+          .eq("client_id", ctx.clientId);
+        if (skip7aForClient) {
+          compQuery = compQuery.in("comparison_type", ["pl_comp", "time_comp", "master_outgoings"]);
+        }
+        const [{ data: compRows, error: compErr }, freshNative, relBatch] = await Promise.all([
+          compQuery,
+          evaluateNativeMasterComparisonsInMemory(
+            ctx,
+            skip7aForClient
+              ? { source: "db", domains: ["pl", "time", "dir"], skipPhase7aReplaced: true }
+              : { source: "db" }
+          ),
+          !skip7aForClient && comparisonExecMode === "relational"
+            ? serializeRelationalComparisonsBatch(ctx, PHASE7A_REPLACED_COMP_TABS, { source: "db" })
+            : Promise.resolve(null),
         ]);
         if (compErr) throw new Error(`Failed loading pulse_master_comparisons: ${compErr.message}`);
         legacyGrids = {};
         for (const [tabName, cType] of Object.entries(MASTER_COMP_TYPE_BY_TAB)) {
+          if (skip7aForClient && PHASE7A_REPLACED_COMP_TABS.includes(tabName)) continue;
+          if (relBatch && Object.prototype.hasOwnProperty.call(relBatch, tabName)) {
+            legacyGrids[tabName] = relBatch[tabName];
+            continue;
+          }
           const hit = (compRows || []).find((r) => r.comparison_type === cType);
-          if (comparisonExecMode === "relational" && PHASE7A_REPLACED_COMP_TABS.includes(tabName)) {
-            legacyGrids[tabName] = await serializeRelationalComparisonToGrid(ctx, tabName, { source: "db" });
-          } else if (Array.isArray(hit?.rows_grid) && hit.rows_grid.length > 0) {
+          if (Array.isArray(hit?.rows_grid) && hit.rows_grid.length > 0) {
             legacyGrids[tabName] = hit.rows_grid;
           } else {
             legacyGrids[tabName] = [];
@@ -1411,9 +1439,13 @@ export async function verifyNativeMasterComparisonParity({
         nativeRes = freshNative;
       }
 
+      const tabsToVerify = skip7aForClient
+        ? MASTER_COMP_TABS.filter((t) => !PHASE7A_REPLACED_COMP_TABS.includes(t))
+        : MASTER_COMP_TABS;
+
       let totalMismatchCount = 0;
       const sampleMismatches = [];
-      for (const tabName of MASTER_COMP_TABS) {
+      for (const tabName of tabsToVerify) {
         const { mismatchCount, diffs } = diff2DGrids_(
           tabName,
           legacyGrids[tabName] || [],
@@ -1424,26 +1456,28 @@ export async function verifyNativeMasterComparisonParity({
         if (sampleMismatches.length < 10) sampleMismatches.push(...diffs);
       }
 
-      const legacySummary = summarizeMasterComparisonsFromGrids(legacyGrids, cl.client_name);
       const nativeSummary = nativeRes.summary;
-      for (const key of [
-        "confirmedInvoicesScanned",
-        "confirmedDirectCostsScanned",
-        "invDiscrepancyCount",
-        "dirDiscrepancyCount",
-        "crmDiscrepancyCount",
-      ]) {
-        if (legacySummary[key] !== nativeSummary[key]) {
-          totalMismatchCount++;
-          sampleMismatches.push({
-            tab: "Summary",
-            tabName: "Summary",
-            cellKey: key,
-            grid: legacySummary[key],
-            native: nativeSummary[key],
-            expected: legacySummary[key],
-            actual: nativeSummary[key],
-          });
+      if (!skip7aForClient) {
+        const legacySummary = summarizeMasterComparisonsFromGrids(legacyGrids, cl.client_name);
+        for (const key of [
+          "confirmedInvoicesScanned",
+          "confirmedDirectCostsScanned",
+          "invDiscrepancyCount",
+          "dirDiscrepancyCount",
+          "crmDiscrepancyCount",
+        ]) {
+          if (legacySummary[key] !== nativeSummary[key]) {
+            totalMismatchCount++;
+            sampleMismatches.push({
+              tab: "Summary",
+              tabName: "Summary",
+              cellKey: key,
+              grid: legacySummary[key],
+              native: nativeSummary[key],
+              expected: legacySummary[key],
+              actual: nativeSummary[key],
+            });
+          }
         }
       }
 

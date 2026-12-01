@@ -1,5 +1,6 @@
 import { waitUntil } from "@vercel/functions";
 import { resolveLiveSessionUser, safeCompareSecret, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
+import { getSupabaseAdmin } from "../../../services/supabaseClient.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
 import { getCanonicalAcSheetId } from "../../../services/userPermissions.js";
 import { logPmaActivity } from "../../../services/pmaLogger.js";
@@ -24,6 +25,7 @@ import {
   triggerSupabaseClockNow,
   backfillNormalizedMirrorTablesFromVirtualGrids,
   clearPausedNormalizedMirrorTables,
+  resolveSupabaseSheetContext,
 } from "../../../services/masterEngineService.js";
 import {
   runNativeMasterSync,
@@ -1287,6 +1289,85 @@ export default async function handler(req, res) {
     }
 
     if (action === "run_native_sync" || action === "run_native_master_sync") {
+      if (isCronAuth && req.body?.asyncDispatch === true && syncType !== "recompute") {
+        const requestedTypes =
+          Array.isArray(req.body?.types) && req.body.types.length > 0
+            ? req.body.types.map((t) => String(t || "").toLowerCase()).filter(Boolean)
+            : null;
+        const userEmail = "System (Scheduled Sync)";
+        const asyncPromise = (async () => {
+          try {
+            const [sheets, ctx] = await Promise.all([
+              getSheetsClient("background"),
+              resolveSupabaseSheetContext({ clientName: cleanClient }),
+            ]);
+            if (
+              ctx?.automatorExecMode === "native" &&
+              Array.isArray(requestedTypes) &&
+              requestedTypes.includes("invoice") &&
+              requestedTypes.length > 1
+            ) {
+              await runNativeMasterSync({
+                sheets,
+                clientName: cleanClient,
+                syncType: "invoice",
+                types: ["invoice"],
+                userEmail,
+              });
+              const remTypes = requestedTypes.filter((t) => t !== "invoice");
+              const remSyncType = remTypes.length === 1 ? remTypes[0] : "all";
+              await runNativeMasterSync({
+                sheets,
+                clientName: cleanClient,
+                syncType: remSyncType,
+                types: remTypes,
+                userEmail,
+              });
+            } else {
+              await runNativeMasterSync({
+                sheets,
+                clientName: cleanClient,
+                syncType,
+                types: requestedTypes,
+                userEmail,
+              });
+            }
+            invalidatePrecomputedMemoryCache();
+          } catch (asyncErr) {
+            console.error(`❌ [master-engine asyncDispatch] ${cleanClient} failed:`, asyncErr?.message || asyncErr);
+            try {
+              const sb = getSupabaseAdmin();
+              if (sb) {
+                const { data: sRow } = await sb
+                  .from("sync_schedules")
+                  .select("flags")
+                  .eq("client_name", cleanClient)
+                  .maybeSingle();
+                const prevFlags = sRow?.flags && typeof sRow.flags === "object" ? sRow.flags : {};
+                await sb
+                  .from("sync_schedules")
+                  .update({
+                    flags: {
+                      ...prevFlags,
+                      in_flight_since: null,
+                      in_flight_seqs: null,
+                    },
+                  })
+                  .eq("client_name", cleanClient);
+              }
+            } catch (_) { }
+          }
+        })();
+        scheduleBackgroundWork_(asyncPromise);
+        return res.status(202).json({
+          success: true,
+          accepted: true,
+          asyncDispatch: true,
+          clientName: cleanClient,
+          types: requestedTypes,
+        });
+      }
+
       const sheets = await getSheetsClient();
       if (syncType === "recompute") {
         const comparisons = await recomputeClientComparisonsInSupabase(sheets, cleanClient);

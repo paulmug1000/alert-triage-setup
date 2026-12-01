@@ -547,6 +547,116 @@ export async function ensureFreshMasterComparisons(
     return null;
   }
 
+  // In cold serverless Lambdas RAM map is empty; check persisted DB timestamps before full recompute
+  if (maxAgeMs > 0 && ctx.masterComputeMode === "native" && ctx.clientId) {
+    try {
+      const supabase = getSupabaseAdmin();
+      if (supabase) {
+        const isRelationalComp =
+          String(ctx.comparisonExecMode || "grid_virtual").toLowerCase() === "relational";
+        const [compMetaRes, discMetaRes, mSyncRes, rCfgRes, bpRes] = await Promise.all([
+          supabase
+            .from("pulse_master_comparisons")
+            .select("comparison_type, computed_at")
+            .eq("client_id", ctx.clientId),
+          isRelationalComp
+            ? supabase
+              .from("pulse_discrepancies")
+              .select("domain, computed_at")
+              .eq("client_id", ctx.clientId)
+              .eq("side", "meta")
+            : Promise.resolve({ data: [] }),
+          supabase
+            .from("pulse_master_sync_configs")
+            .select("updated_at, baseline_at:sheet_bridge_baseline->>updatedAt, prev_master_at:sheet_bridge_baseline->>prevMasterUpdatedAt")
+            .eq("client_id", ctx.clientId)
+            .maybeSingle(),
+          supabase
+            .from("pulse_recon_configs")
+            .select("updated_at")
+            .eq("client_id", ctx.clientId)
+            .maybeSingle(),
+          supabase
+            .from("pulse_client_tab_blueprints")
+            .select("updated_at")
+            .eq("client_id", ctx.clientId)
+            .in("tab_name", ["Confirmed", "Pipeline", "Outgoings", "OutgNotes"]),
+        ]);
+
+        let effectiveMasterSyncUpdatedMs = 0;
+        if (mSyncRes?.data?.updated_at) {
+          const syncU = Date.parse(mSyncRes.data.updated_at) || 0;
+          const baseU = mSyncRes.data.baseline_at ? (Date.parse(mSyncRes.data.baseline_at) || 0) : 0;
+          if (baseU > 0 && Math.abs(syncU - baseU) < 10000) {
+            effectiveMasterSyncUpdatedMs = mSyncRes.data.prev_master_at
+              ? (Date.parse(mSyncRes.data.prev_master_at) || 0)
+              : 0;
+          } else {
+            effectiveMasterSyncUpdatedMs = syncU;
+          }
+        }
+
+        let dbMaxUpdatedMs = effectiveMasterSyncUpdatedMs;
+        if (rCfgRes?.data?.updated_at) {
+          const t = Date.parse(rCfgRes.data.updated_at) || 0;
+          if (t > dbMaxUpdatedMs) dbMaxUpdatedMs = t;
+        }
+        for (const row of bpRes?.data || []) {
+          const t = row?.updated_at ? Date.parse(row.updated_at) : 0;
+          if (t > dbMaxUpdatedMs) dbMaxUpdatedMs = t;
+        }
+        const effectiveLastEditMs = Math.max(lastClientEditAt, dbMaxUpdatedMs);
+
+        const compRows = compMetaRes?.data || [];
+        const compTypeSet = new Set(compRows.map((r) => r.comparison_type).filter(Boolean));
+        let hasAllRequired = false;
+        const timestamps = [];
+
+        if (isRelationalComp) {
+          const discRows = discMetaRes?.data || [];
+          const discDomainSet = new Set(discRows.map((r) => r.domain).filter(Boolean));
+          hasAllRequired =
+            ["pl_comp", "time_comp", "master_outgoings"].every((t) => compTypeSet.has(t)) &&
+            ["inv", "dir", "crm"].every((d) => discDomainSet.has(d));
+          if (hasAllRequired) {
+            for (const r of compRows) {
+              if (r.comparison_type === "pl_comp" || r.comparison_type === "time_comp" || r.comparison_type === "master_outgoings") {
+                const ms = r.computed_at ? Date.parse(r.computed_at) : 0;
+                if (ms > 0) timestamps.push(ms); else hasAllRequired = false;
+              }
+            }
+            for (const r of discRows) {
+              const ms = r.computed_at ? Date.parse(r.computed_at) : 0;
+              if (ms > 0) timestamps.push(ms); else hasAllRequired = false;
+            }
+          }
+        } else {
+          hasAllRequired = !compMetaRes?.error && compRows.length >= 11;
+          if (hasAllRequired) {
+            for (const r of compRows) {
+              const ms = r.computed_at ? Date.parse(r.computed_at) : 0;
+              if (ms > 0) timestamps.push(ms); else hasAllRequired = false;
+            }
+          }
+        }
+
+        const oldestCompMs = timestamps.length > 0 ? Math.min(...timestamps) : 0;
+        const todayUtcPrefix = new Date().toISOString().slice(0, 10);
+        if (
+          hasAllRequired &&
+          oldestCompMs > 0 &&
+          oldestCompMs >= effectiveLastEditMs &&
+          new Date(oldestCompMs).toISOString().slice(0, 10) === todayUtcPrefix
+        ) {
+          markMasterComparisonsFresh(ctx.clientName);
+          return null;
+        }
+      }
+    } catch (freshErr) {
+      console.warn(`[ensureFreshMasterComparisons] DB freshness check warning (${ctx.clientName}):`, freshErr?.message);
+    }
+  }
+
   if (_inFlightComparisonMap.has(key)) {
     return _inFlightComparisonMap.get(key);
   }
@@ -1881,7 +1991,7 @@ export async function dispatchDueNativeMasterSyncs({
   let lockAcquired = false;
   if (redisClient?.isOpen) {
     try {
-      const lockRes = await redisClient.set(lockKey, `${Date.now()}`, { NX: true, EX: 540 });
+      const lockRes = await redisClient.set(lockKey, `${Date.now()}`, { NX: true, EX: 240 });
       lockAcquired = lockRes === "OK";
       if (!lockAcquired) {
         console.log("dispatchDueNativeMasterSyncs: Another cron dispatch wave is currently active; skipping.");
@@ -1893,8 +2003,8 @@ export async function dispatchDueNativeMasterSyncs({
   try {
     let clientsResp = await supabase
       .from("clients")
-      .select("id, client_name, status, metadata, client_mode, master_mode, client_compute_mode, master_compute_mode, sync_orchestrator_mode, master_sheet_id, client_sheet_id, recon_sheet_id");
-    if (clientsResp.error && /sync_orchestrator_mode|42703/i.test(String(clientsResp.error.message || ""))) {
+      .select("id, client_name, status, metadata, client_mode, master_mode, client_compute_mode, master_compute_mode, sync_orchestrator_mode, automator_exec_mode, master_sheet_id, client_sheet_id, recon_sheet_id");
+    if (clientsResp.error && /sync_orchestrator_mode|automator_exec_mode|42703/i.test(String(clientsResp.error.message || ""))) {
       clientsResp = await supabase
         .from("clients")
         .select("id, client_name, status, metadata, client_mode, master_mode, client_compute_mode, master_compute_mode, master_sheet_id, client_sheet_id, recon_sheet_id");
@@ -2012,8 +2122,20 @@ export async function dispatchDueNativeMasterSyncs({
       return diff >= Math.max(0, reqMs - jitterToleranceMs);
     };
 
+    const getFreqIntervalMs = (freqStr) => {
+      if (!freqStr) return 0;
+      const freq = String(freqStr).toLowerCase().trim();
+      if (freq.includes("month")) return 30 * 24 * 3600 * 1000;
+      if (freq.includes("week")) return 7 * 24 * 3600 * 1000;
+      if (freq.includes("24") || freq.includes("daily")) return 24 * 3600 * 1000;
+      if (freq.includes("hr")) return (parseFloat(freq) || 0) * 3600 * 1000;
+      if (freq.includes("min")) return (parseFloat(freq) || 0) * 60 * 1000;
+      return 0;
+    };
+
     const dueCandidates = [];
     const sheetSignals = [];
+    let activeInFlightCount = 0;
     for (const sched of schedRows) {
       const clientName = sched.client_name;
       if (sched.automation_enabled === false) continue;
@@ -2027,6 +2149,7 @@ export async function dispatchDueNativeMasterSyncs({
         const inFlightMs = new Date(flags.in_flight_since).getTime();
         const ageMs = Date.now() - inFlightMs;
         if (!Number.isNaN(inFlightMs) && ageMs < 310_000) {
+          if (isSupa) activeInFlightCount++;
           console.log(
             `dispatchDueNativeMasterSyncs: Skipping ${clientName} (already in-flight for ${Math.round(ageMs / 1000)}s).`
           );
@@ -2047,9 +2170,24 @@ export async function dispatchDueNativeMasterSyncs({
       const effectiveExpFreq = dcaGrid ? String(dcaGrid[3]?.[24] ?? "").trim() : String(sched.exp_freq ?? "").trim();
 
       const dueTypes = [];
-      if (shouldRunUpdate(effectiveInvFreq, sched.last_inv_run)) dueTypes.push("invoice");
-      if (shouldRunUpdate(effectiveCrmFreq, sched.last_crm_run)) dueTypes.push("crm");
-      if (shouldRunUpdate(effectiveExpFreq, sched.last_exp_run)) dueTypes.push("expense");
+      const scoreByType = {};
+      let oldestLastRunMs = Infinity;
+      const nowMs = nowDate.getTime();
+      const recordDue = (t, freqStr, lastIso) => {
+        dueTypes.push(t);
+        const intervalMs = getFreqIntervalMs(freqStr);
+        const lastMs = lastIso ? new Date(lastIso).getTime() : NaN;
+        if (Number.isNaN(lastMs)) {
+          scoreByType[t] = Number.MAX_SAFE_INTEGER;
+          oldestLastRunMs = 0;
+        } else {
+          scoreByType[t] = intervalMs > 0 ? Math.max(0, nowMs - lastMs) / intervalMs : 1;
+          if (lastMs < oldestLastRunMs) oldestLastRunMs = lastMs;
+        }
+      };
+      if (shouldRunUpdate(effectiveInvFreq, sched.last_inv_run)) recordDue("invoice", effectiveInvFreq, sched.last_inv_run);
+      if (shouldRunUpdate(effectiveCrmFreq, sched.last_crm_run)) recordDue("crm", effectiveCrmFreq, sched.last_crm_run);
+      if (shouldRunUpdate(effectiveExpFreq, sched.last_exp_run)) recordDue("expense", effectiveExpFreq, sched.last_exp_run);
 
       if (dueTypes.length > 0) {
         if (isSupa) {
@@ -2058,6 +2196,8 @@ export async function dispatchDueNativeMasterSyncs({
             sched,
             types: dueTypes,
             flags,
+            scoreByType,
+            oldestLastRunMs,
           });
         } else if (sheetClient) {
           sheetSignals.push({
@@ -2361,13 +2501,26 @@ export async function dispatchDueNativeMasterSyncs({
     const queue = [];
     for (const item of dueCandidates) {
       if (!item.types || item.types.length === 0) continue;
+      const scores = Object.values(item.scoreByType || {});
+      const maxOverdueScore = scores.length > 0 ? Math.max(...scores) : 1;
       queue.push({
         clientName: item.clientName,
         types: item.types,
         flags: item.flags,
+        scoreByType: item.scoreByType || {},
+        maxOverdueScore,
+        oldestLastRunMs: Number.isFinite(item.oldestLastRunMs) ? item.oldestLastRunMs : 0,
         syncType: item.types.length === 3 ? "all" : item.types.length === 1 ? item.types[0] : "all",
       });
     }
+
+    // Prioritize most-overdue clients first so slow reconciliations never starve other tenants
+    queue.sort((a, b) => {
+      if (b.maxOverdueScore !== a.maxOverdueScore) {
+        return b.maxOverdueScore - a.maxOverdueScore;
+      }
+      return a.oldestLastRunMs - b.oldestLastRunMs;
+    });
 
     const results = [];
 
@@ -2515,6 +2668,96 @@ export async function dispatchDueNativeMasterSyncs({
         error: singleRes.error,
       });
     };
+
+    if (baseUrl) {
+      const maxActiveWorkers = Math.max(4, Number(maxConcurrency) || 5);
+      const availableSlots = Math.max(0, maxActiveWorkers - activeInFlightCount);
+      const dispatchBatch = queue.slice(0, availableSlots);
+      console.log(
+        `dispatchDueNativeMasterSyncs: Found ${queue.length} Supabase client job(s) due (${activeInFlightCount} in-flight, dispatching ${dispatchBatch.length} via async fan-out)...`
+      );
+
+      const dispatchAsyncItem = async (item) => {
+        const itemStart = Date.now();
+        const baseFlags = item.flags && typeof item.flags === "object" ? item.flags : {};
+
+        // Isolate expense reconciliation into its own 300s Lambda when multiple sequences are due
+        let dispatchTypes = item.types;
+        let dispatchSyncType = item.syncType;
+        if (item.types.includes("expense") && item.types.length > 1) {
+          const nonExpTypes = item.types.filter((t) => t !== "expense");
+          const expScore = item.scoreByType?.expense || 0;
+          const nonExpMaxScore = Math.max(...nonExpTypes.map((t) => item.scoreByType?.[t] || 0));
+          if (expScore > nonExpMaxScore * 1.5) {
+            dispatchTypes = ["expense"];
+            dispatchSyncType = "expense";
+          } else {
+            dispatchTypes = nonExpTypes;
+            dispatchSyncType = nonExpTypes.length === 1 ? nonExpTypes[0] : "all";
+          }
+        }
+
+        await supabase
+          .from("sync_schedules")
+          .update({
+            flags: {
+              ...baseFlags,
+              in_flight_since: new Date().toISOString(),
+              in_flight_seqs: dispatchTypes,
+            },
+          })
+          .eq("client_name", item.clientName);
+
+        try {
+          const res = await fetch(`${baseUrl}/api/pma/master-engine`, {
+            method: "POST",
+            headers,
+            redirect: "manual",
+            body: JSON.stringify({
+              action: "run_native_sync",
+              clientName: item.clientName,
+              syncType: dispatchSyncType,
+              types: dispatchTypes,
+              skipAlertsRefresh: true,
+              asyncDispatch: true,
+              secret: cronSecret,
+            }),
+          });
+          const json = await res.json().catch(() => ({}));
+          const ok = Boolean((res.status === 202 || res.ok) && json.success);
+          if (!ok) {
+            await clearInFlightFlagsSafe_(supabase, item.clientName, baseFlags);
+          }
+          results.push({
+            clientName: item.clientName,
+            types: dispatchTypes,
+            asyncDispatch: true,
+            success: ok,
+            durationMs: Date.now() - itemStart,
+            error: json.error || (!res.ok && res.status !== 202 ? `HTTP ${res.status}` : null),
+          });
+        } catch (dispErr) {
+          await clearInFlightFlagsSafe_(supabase, item.clientName, baseFlags);
+          results.push({
+            clientName: item.clientName,
+            types: dispatchTypes,
+            asyncDispatch: true,
+            success: false,
+            durationMs: Date.now() - itemStart,
+            error: dispErr.message,
+          });
+        }
+      };
+
+      await Promise.allSettled(dispatchBatch.map(dispatchAsyncItem));
+
+      return {
+        dispatched: dispatchBatch.length + sheetSignals.length,
+        queuedRemaining: Math.max(0, queue.length - dispatchBatch.length),
+        skippedUnchanged: preflightSkips.length,
+        syncs: [...results, ...preflightSkips],
+      };
+    }
 
     for (let i = 0; i < queue.length; i += maxConcurrency) {
       const chunk = queue.slice(i, i + maxConcurrency);

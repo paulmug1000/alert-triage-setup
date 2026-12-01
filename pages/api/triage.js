@@ -598,6 +598,7 @@ export default async function handler(req, res) {
         "eom_seed_default_tasks",
         "eom_save_reporting_config",
         "eom_get_reporting_data",
+        "get_reporting_allowlists",
         "eom_get_overhead_expenses",
         "eom_preview_overhead_expenses",
         "eom_add_zero_budget_category",
@@ -1905,6 +1906,12 @@ export default async function handler(req, res) {
       return await handleEomApplyDefaultTasks(req, res, sheets);
     } else if (action === "eom_get_reporting_data") {
       return await handleEomGetReportingData(req, res, sheets);
+    } else if (action === "get_reporting_allowlists") {
+      const rl = await checkRateLimit("reporting-allowlists", getTrustedClientIp(req), 120, 60);
+      if (!rl.allowed) {
+        return res.status(429).json({ success: false, error: "Too many requests." });
+      }
+      return await handleEomGetReportingAllowlists(req, res, sheets);
     } else if (action === "eom_save_reporting_config") {
       return await handleEomSaveReportingConfig(req, res, sheets);
     } else if (action === "eom_run_reporting_action") {

@@ -2,20 +2,17 @@
  * ============================================================================
  * PULSE MASTER SYNC ENGINE (services/masterSyncEngine.js)
  * ============================================================================
- * Executes the 100% verbatim compiled Google Apps Script Master bundle
- * (`services/gasRuntime/compiledMasterGas.js`) inside the Supabase-backed
- * virtual spreadsheet runtime (`services/gasRuntime/gasEnvironment.js`) and
- * 1:1 Master formula evaluator (`services/gasRuntime/masterFormulaEngine.js`).
+ * Pure-native Node/Supabase Master Sync Engine (Phase 7E-5: GAS VM retired).
  *
- * Zero simplifications or approximations: every sync, comparison, audit, and
- * write-back runs the exact source GAS code from `master-GAS-scripts/`.
+ * Orchestrates 100% verbatim native accounting, CRM, outgoings, invoice,
+ * expense, comparison, and scheduled sync workflows across all tenants with
+ * zero dependency on compiledMasterGas.js or gasEnvironment.js.
  */
 
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import {
   resolveSupabaseSheetContext,
-  invalidateMasterEngineCache,
   getLastClientEditTimestamp,
   isVirtualSupabaseSheetId,
   flushPendingClientRecomputes,
@@ -23,10 +20,6 @@ import {
 import { getIntegrationTokens } from "./vaultService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { invalidateClientActivityCache } from "./activityService.js";
-import { autoReconcileClientBankTransactions } from "./bankTransactionsService.js";
-import { createGasEnvironment } from "./gasRuntime/gasEnvironment.js";
-import { createMasterGasInstance } from "./gasRuntime/compiledMasterGas.js";
-import { toNumber, formatGasDate, dateToSerial } from "./gasRuntime/sheetValueUtils.js";
 import { computeNativeMgmtRepForClient } from "./mgmtRepEngine.js";
 import {
   evaluateScheduledCrmPreflight,
@@ -41,9 +34,6 @@ import {
   pullNativeAccountingInvoices,
   pullNativeAccountingDirectCosts,
   pullNativeProfitAndLoss,
-  pullNativeYear0ProfitAndLoss,
-  fetchNativeSingleMonthPLReport,
-  updateNativeSingleMonthPL,
   refreshNativeChartOfAccountsDirect,
   runNativeRevenueComparisonDirect,
 } from "./nativeAccountingPullService.js";
@@ -73,267 +63,6 @@ import {
   insertExecutionLogEntry,
   insertAutomationLogEntries,
 } from "./nativeSyncOrchestratorService.js";
-
-function syncNativePullGridToVirtualSheet_(env, tabName, nextGrid, markDirty = false) {
-  if (!env?.masterSS || !tabName || !Array.isArray(nextGrid)) return;
-  let sheetObj = env.masterSS.getSheetByName(tabName);
-  if (!sheetObj) sheetObj = env.masterSS.insertSheet(tabName);
-  sheetObj.valuesGrid = nextGrid.map((r) => (Array.isArray(r) ? [...r] : []));
-  sheetObj.formulasGrid = nextGrid.map((r) => (Array.isArray(r) ? [...r] : []));
-  if (markDirty) {
-    sheetObj.dirty = true;
-  } else {
-    sheetObj._loadedValuesJson = JSON.stringify(sheetObj.valuesGrid);
-    sheetObj.dirty = false;
-  }
-}
-
-function attachNativeConnectorHooksToEnv_(env, ctx, dryRun = false) {
-  if (!env || !ctx || (ctx.connectorPullMode !== "native" && ctx.syncOrchestratorMode !== "native")) return;
-  const persistToDb = !dryRun;
-  const getKiOverride = () => env.masterSS?.getSheetByName("KeyInfo")?.valuesGrid || null;
-  const getPropsObj = () => Object.fromEntries((env.scriptProperties || new Map()).entries());
-
-  const hooks = {};
-  if (ctx.connectorPullMode === "native") {
-    Object.assign(hooks, {
-      PullInvoicesBasedOn: async (_args, rt) => {
-        try {
-          const res = await pullNativeAccountingInvoices(ctx, {
-            persistToDb,
-            keyInfoOverride: getKiOverride(),
-            existingGridOverride: env.masterSS?.getSheetByName("InvFromApp")?.valuesGrid || null,
-            scriptPropsOverride: getPropsObj(),
-          });
-          if (!res.success) {
-            rt?.setLastConnectorError?.(res.lastError || "Native invoice pull failed");
-            return { newInvoices: [], updatedInvoices: [] };
-          }
-          if (res.nextGrid) syncNativePullGridToVirtualSheet_(env, "InvFromApp", res.nextGrid, dryRun);
-          if (res.importMode) {
-            env.scriptProperties?.set("INV_LAST_IMPORT_MODE", res.importMode);
-          }
-          if (res.dataChanged) {
-            const dca = env.masterSS?.getSheetByName("DataChgAlert");
-            if (dca) {
-              while (dca.valuesGrid.length < 2) dca.valuesGrid.push([]);
-              while (dca.valuesGrid[1].length < 3) dca.valuesGrid[1].push("");
-              dca.valuesGrid[1][1] = "Yes";
-              dca.valuesGrid[1][2] = dateToSerial(new Date());
-            }
-          }
-          env.recomputeMasterFormulasSync?.();
-          return { newInvoices: res.newInvoices || [], updatedInvoices: res.updatedInvoices || [] };
-        } catch (err) {
-          rt?.setLastConnectorError?.(err.message);
-          return { newInvoices: [], updatedInvoices: [] };
-        }
-      },
-
-      PullCRMBasedOn: async (_args, rt) => {
-        try {
-          const res = await pullNativeCrmDeals(ctx, {
-            persistToDb,
-            keyInfoOverride: getKiOverride(),
-            existingGridOverride: env.masterSS?.getSheetByName("DataFromCRM")?.valuesGrid || null,
-            scriptPropsOverride: getPropsObj(),
-          });
-          if (res.overrideInfo) {
-            rt?.setLastCrmSyncOverrideUsed?.(res.overrideInfo);
-            env.scriptProperties?.delete("CRM_SYNC_SWING_OVERRIDE_ONCE");
-            env.scriptProperties?.delete("CRM_SYNC_SWING_BLOCK_JSON");
-          }
-          if (res.blocked && res.blockInfo) {
-            rt?.setLastCrmSyncBlocked_?.(res.blockInfo);
-            env.scriptProperties?.set("CRM_SYNC_SWING_BLOCK_JSON", JSON.stringify(res.blockInfo));
-            return res;
-          } else {
-            env.scriptProperties?.delete("CRM_SYNC_SWING_BLOCK_JSON");
-          }
-          if (!res.success) {
-            rt?.setLastConnectorError?.(res.lastError || "Native CRM pull failed");
-            return res;
-          }
-          if (res.nextGrid) syncNativePullGridToVirtualSheet_(env, "DataFromCRM", res.nextGrid, dryRun);
-          if (res.nextBridgeGrid && res.tool === "googlesheet") {
-            syncNativePullGridToVirtualSheet_(env, "CRMGoogleBridge", res.nextBridgeGrid, dryRun);
-          }
-          if (res.nextBridgeGrid && res.tool === "excel") {
-            syncNativePullGridToVirtualSheet_(env, "CRMExcelBridge", res.nextBridgeGrid, dryRun);
-          }
-          if (res.nextExcelCopyGrid && res.tool === "excel") {
-            syncNativePullGridToVirtualSheet_(env, "CRMExcelCopy", res.nextExcelCopyGrid, dryRun);
-          }
-          if (res.tool !== "close" && res.tool !== "googlesheet" && res.tool !== "excel" && res.dataChanged) {
-            const dca = env.masterSS?.getSheetByName("DataChgAlert");
-            if (dca) {
-              while (dca.valuesGrid.length < 2) dca.valuesGrid.push([]);
-              while (dca.valuesGrid[1].length < 9) dca.valuesGrid[1].push("");
-              dca.valuesGrid[1][7] = "Yes";
-              dca.valuesGrid[1][8] = dateToSerial(new Date());
-            }
-          }
-          env.recomputeMasterFormulasSync?.();
-          return res;
-        } catch (err) {
-          rt?.setLastConnectorError?.(err.message);
-          return null;
-        }
-      },
-
-      syncAccountingDataToSheet: async (args, rt) => {
-        const isHeadless = Boolean(args?.[0]);
-        try {
-          const res = await pullNativeAccountingDirectCosts(ctx, {
-            persistToDb,
-            keyInfoOverride: getKiOverride(),
-            existingGridOverride: env.masterSS?.getSheetByName("JnlsFromApp")?.valuesGrid || null,
-          });
-          if (!res.success) {
-            rt?.setLastConnectorError?.(res.lastError || "Native direct cost pull failed");
-            return { newExpenses: [], updatedExpenses: [] };
-          }
-          if (res.nextGrid) syncNativePullGridToVirtualSheet_(env, "JnlsFromApp", res.nextGrid, dryRun);
-          env.recomputeMasterFormulasSync?.();
-          if (ctx.automatorExecMode === "native") {
-            try {
-              await syncExpenseTransactionBreakdownDirect(ctx, {
-                sheets: env.sheets || null,
-                injectedExpenseRows: Array.isArray(res.allExpenseData) ? res.allExpenseData : null,
-                dryRun,
-              });
-            } catch (_) { }
-          } else if (typeof rt?.syncExpenseTransactionBreakdownToClientSheet_ === "function" && Array.isArray(res.allExpenseData)) {
-            try {
-              await rt.syncExpenseTransactionBreakdownToClientSheet_(isHeadless, res.allExpenseData);
-            } catch (_) { }
-          }
-          return { newExpenses: res.newExpenses || [], updatedExpenses: res.updatedExpenses || [] };
-        } catch (err) {
-          rt?.setLastConnectorError?.(err.message);
-          return { newExpenses: [], updatedExpenses: [] };
-        }
-      },
-
-      PullPLBasedOn: async (_args, rt) => {
-        try {
-          const res = await pullNativeProfitAndLoss(ctx, { persistToDb, keyInfoOverride: getKiOverride() });
-          if (res.nextGrid) syncNativePullGridToVirtualSheet_(env, "PLFromApp", res.nextGrid, dryRun);
-          env.recomputeMasterFormulasSync?.();
-          return res;
-        } catch (err) {
-          rt?.setLastConnectorError?.(err.message);
-          throw err;
-        }
-      },
-
-      PullYear0PLBasedOn: async (_args, rt) => {
-        try {
-          const res = await pullNativeYear0ProfitAndLoss(ctx, { persistToDb, keyInfoOverride: getKiOverride() });
-          if (res.nextGrid) syncNativePullGridToVirtualSheet_(env, "Year0PLFromApp", res.nextGrid, dryRun);
-          env.recomputeMasterFormulasSync?.();
-          return res;
-        } catch (err) {
-          rt?.setLastConnectorError?.(err.message);
-          throw err;
-        }
-      },
-
-      refreshAccountingToolChartOfAccounts: async (_args, rt) => {
-        try {
-          const res = await refreshNativeChartOfAccountsDirect(ctx, { persistToDb, keyInfoOverride: getKiOverride() });
-          if (res.keyInfoGrid) syncNativePullGridToVirtualSheet_(env, "KeyInfo", res.keyInfoGrid, dryRun);
-          return res;
-        } catch (err) {
-          rt?.setLastConnectorError?.(err.message);
-          throw err;
-        }
-      },
-
-      fetchSingleMonthPLReport_: async (args) => {
-        return await fetchNativeSingleMonthPLReport(ctx, args?.[0], args?.[1], { keyInfoOverride: getKiOverride() });
-      },
-
-      updateSingleMonthPLInSheet_: async (args) => {
-        const res = await updateNativeSingleMonthPL(ctx, args?.[2], args?.[3], args?.[4], { persistToDb });
-        if (res?.nextGrid) syncNativePullGridToVirtualSheet_(env, "PLFromApp", res.nextGrid, dryRun);
-        env.recomputeMasterFormulasSync?.();
-        return res;
-      },
-    });
-  }
-
-  if (ctx.syncOrchestratorMode === "native") {
-    hooks.runRevenueComparison = async (args, rt) => {
-      try {
-        const res = await runNativeRevenueComparisonDirect(ctx, {
-          sheets: env.sheets || null,
-          customTargetMonth: args?.[1] || null,
-          persistToDb,
-          keyInfoOverride: getKiOverride(),
-        });
-        if (!res?.success) {
-          rt?.setLastConnectorError?.(res?.error || "Native revenue comparison failed");
-          return res;
-        }
-        if (res.revFromAppGrid) {
-          syncNativePullGridToVirtualSheet_(env, "RevFromApp", res.revFromAppGrid, dryRun);
-        }
-        if (res.revCompGrid) {
-          syncNativePullGridToVirtualSheet_(env, "RevComp", res.revCompGrid, dryRun);
-        }
-        env.recomputeMasterFormulasSync?.();
-        return {
-          success: true,
-          targetMonth: res.targetMonth,
-          targetMonthLabel: res.targetMonthLabel,
-          dashboardTotal: res.dashboardTotal,
-          accountingTotal: res.accountingTotal,
-          variance: res.variance,
-        };
-      } catch (err) {
-        rt?.setLastConnectorError?.(err.message);
-        throw err;
-      }
-    };
-
-    hooks.writeToAutoLog = (args) => {
-      try {
-        if (!env.masterSS) return;
-        let logSheet = env.masterSS.getSheetByName("AutoLog");
-        if (!logSheet) {
-          logSheet = env.masterSS.insertSheet("AutoLog");
-          logSheet.getRange("A1:D1").setValues([["Timestamp", "Category", "Summary", "Details"]]);
-        }
-        const tz = env.masterSS.getSpreadsheetTimeZone?.() || "Europe/London";
-        const tsStr = formatGasDate(new Date(), tz, "dd-MMM-yy HH:mm");
-        const cleanCat = String(args?.[0] || "GENERAL").toUpperCase();
-        const cleanSummary = String(args?.[1] || "");
-        let cleanDetails = args?.[2]
-          ? (typeof args[2] === "object" ? JSON.stringify(args[2], null, 2) : String(args[2]))
-          : "";
-        if (cleanDetails.length > 45000) {
-          cleanDetails = cleanDetails.slice(0, 45000) + "\n... [TRUNCATED]";
-        }
-        logSheet.insertRowAfter(1);
-        logSheet.getRange(2, 1, 1, 4).setValues([[tsStr, cleanCat, cleanSummary, cleanDetails]]);
-        if (logSheet.getLastRow() > 2500) {
-          logSheet.deleteRows(2501, logSheet.getLastRow() - 2500);
-        }
-        if (persistToDb && Array.isArray(env.pendingAutoLogEntries)) {
-          const rawTsCell = logSheet?.valuesGrid?.[1]?.[0] ?? tsStr;
-          env.pendingAutoLogEntries.push([rawTsCell, cleanCat, cleanSummary, cleanDetails]);
-        }
-        return true;
-      } catch (err) {
-        globalThis.console.warn?.(`[AutoLog hook warning] ${err?.message || err}`);
-        return true;
-      }
-    };
-  }
-
-  env.nativeConnectorHooks = hooks;
-}
 
 /**
  * Returns true if a client is currently in setup/onboarding mode and NOT yet marked live for Pulse/automations.
@@ -377,95 +106,6 @@ async function resolveActiveAccountingSession_(ctx) {
     }
   }
   return null;
-}
-
-function parseCellDate_(val) {
-  if (val === null || val === undefined || val === "") return null;
-  if (val instanceof Date) return isNaN(val.getTime()) ? null : val;
-  if (typeof val === "number") {
-    if (val > 25000 && val < 90000) {
-      return new Date(Math.round((val - 25569) * 86400000));
-    }
-    return null;
-  }
-  const s = String(val).trim();
-  if (!s) return null;
-  if (/^\d{4,5}(\.\d+)?$/.test(s)) {
-    const n = parseFloat(s);
-    if (n > 25000 && n < 90000) {
-      return new Date(Math.round((n - 25569) * 86400000));
-    }
-  }
-  if (/^\d{4}-\d{2}$/.test(s)) {
-    const [y, m] = s.split("-").map(Number);
-    return new Date(y, m - 1, 1);
-  }
-  const mYMatch = s.match(/^([A-Za-z]{3,9})[\s-]+(\d{2,4})$/);
-  if (mYMatch) {
-    const mNames = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-    const mIdx = mNames.indexOf(mYMatch[1].slice(0, 3).toLowerCase());
-    if (mIdx !== -1) {
-      let yr = parseInt(mYMatch[2], 10);
-      if (yr < 100) yr += 2000;
-      return new Date(yr, mIdx, 1);
-    }
-  }
-  const d = new Date(s);
-  return isNaN(d.getTime()) ? null : d;
-}
-
-function summarizeComparisonsFromMasterSS_(masterSS, clientName) {
-  const invDash = masterSS.getSheetByName("InvDashList")?.valuesGrid || [];
-  const dirDash = masterSS.getSheetByName("DirDashList")?.valuesGrid || [];
-  const invComp = masterSS.getSheetByName("InvComp")?.valuesGrid || [];
-  const dirComp = masterSS.getSheetByName("DirComp")?.valuesGrid || [];
-  const crmComp = masterSS.getSheetByName("CRMComp")?.valuesGrid || [];
-
-  const confirmedInvoicesScanned = Math.max(0, invDash.length - 2);
-  const confirmedDirectCostsScanned = Math.max(0, dirDash.length - 2);
-
-  // Match processInvoices (compiledMasterGas.js): only count left-side App-vs-Dashboard discrepancies (AD..AF / S..Y),
-  // not right-side (BW..BY) which lists all future planned Dashboard invoice slots >= D2.
-  let invDiscrepancyCount = 0;
-  for (let r = 5; r < invComp.length; r++) {
-    const row = invComp[r] || [];
-    if (row[29] || row[30] || row[31]) invDiscrepancyCount++;
-  }
-
-  // Match calculateFinalExpenseDiscrepancies (compiledMasterGas.js): only count left-side "Dashboard compare" flags (AO..AV),
-  // not right-side (FI..FP) future planned Dashboard direct cost slots.
-  let dirDiscrepancyCount = 0;
-  for (let r = 5; r < dirComp.length; r++) {
-    const row = dirComp[r] || [];
-    if (row.slice(40, 48).some((v) => v === 1 || v === "1")) dirDiscrepancyCount++;
-  }
-
-  // Match processCRMWorkflow (compiledMasterGas.js): count left-side "Dashboard compare" flags (cols 50..53, 55..57)
-  // and right-side "CRM compare" mismatch flags (cols 161..163, 165..167).
-  let crmDashDiscrepancyCount = 0;
-  let crmAppDiscrepancyCount = 0;
-  for (let r = 5; r < crmComp.length; r++) {
-    const row = crmComp[r] || [];
-    if ([50, 51, 52, 53, 55, 56, 57].some((c) => row[c] === 1 || row[c] === "1")) {
-      crmDashDiscrepancyCount++;
-    }
-    if ([161, 162, 163, 165, 166, 167].some((c) => row[c] === 1 || row[c] === "1")) {
-      crmAppDiscrepancyCount++;
-    }
-  }
-  const crmDiscrepancyCount = crmDashDiscrepancyCount + crmAppDiscrepancyCount;
-
-  return {
-    success: true,
-    clientName,
-    confirmedInvoicesScanned,
-    confirmedDirectCostsScanned,
-    invDiscrepancyCount,
-    dirDiscrepancyCount,
-    crmDiscrepancyCount,
-    crmDashDiscrepancyCount,
-    crmAppDiscrepancyCount,
-  };
 }
 
 async function recordNativeExecutionLogSafe_(ctx, { fnName, triggerSource, startMs, summary, status = "Completed" }) {
@@ -688,9 +328,9 @@ export async function ensureFreshMasterComparisons(
 }
 
 /**
- * Recomputes all Master comparison tabs (`InvAppList`, `InvDashList`, `InvComp`,
+ * Recomputes all Master comparison datasets (`InvAppList`, `InvDashList`, `InvComp`,
  * `JnlAppList`, `DirDashList`, `DirComp`, `CRMList`, `CRMComp`, `KeyInfo`, `PLComp`, `DataChgAlert`)
- * in Supabase using the 1:1 `masterFormulaEngine.js` against the latest live Client Sheet data.
+ * in Supabase using the native comparison service against the latest live Client data.
  */
 export async function recomputeClientComparisonsInSupabase(sheets, clientName = "APPTEST") {
   const ctx = await resolveSupabaseSheetContext({ clientName });
@@ -698,36 +338,15 @@ export async function recomputeClientComparisonsInSupabase(sheets, clientName = 
 
   await flushPendingClientRecomputes(sheets, ctx.clientName).catch(() => { });
 
-  if (ctx.masterComputeMode === "native") {
-    const { computeAndPersistNativeMasterComparisons } = await import("./nativeMasterComparisonService.js");
-    const natRes = await computeAndPersistNativeMasterComparisons(ctx, { source: "db" });
-    markMasterComparisonsFresh(ctx.clientName);
-    return natRes.summary;
-  }
-
-  const env = await createGasEnvironment({
-    ctx,
-    sheets,
-    autoReconcileFn: autoReconcileClientBankTransactions,
-    loadTabsMode: "comparisons_only",
-  });
-  await env.finalizeExecution({ recordExecution: false });
+  const { computeAndPersistNativeMasterComparisons } = await import("./nativeMasterComparisonService.js");
+  const natRes = await computeAndPersistNativeMasterComparisons(ctx, { source: "db" });
   markMasterComparisonsFresh(ctx.clientName);
-
-  if (ctx.masterComputeMode === "shadow") {
-    import("./nativeMasterComparisonService.js")
-      .then(({ computeAndPersistNativeMasterComparisons }) =>
-        computeAndPersistNativeMasterComparisons(ctx, { source: "db" })
-      )
-      .catch(() => { });
-  }
-
-  return summarizeComparisonsFromMasterSS_(env.masterSS, ctx.clientName);
+  return natRes.summary;
 }
 
 /**
  * Recomputes `CRMList` and `CRMComp` in Supabase for the requested mode ("Pipeline" or "Confirmed")
- * using the 1:1 `masterFormulaEngine.js` against the latest live Client Sheet `ConfCalcs` / `PipeCalcs`.
+ * using the native comparison service against the latest live Client `ConfCalcs` / `PipeCalcs`.
  */
 export async function recomputeCrmComparisonInSupabase(sheets, clientName, requestedMode = null) {
   const ctx = await resolveSupabaseSheetContext({ clientName });
@@ -735,58 +354,25 @@ export async function recomputeCrmComparisonInSupabase(sheets, clientName, reque
 
   await flushPendingClientRecomputes(sheets, ctx.clientName).catch(() => { });
 
-  if (ctx.masterComputeMode === "native") {
-    const { computeAndPersistNativeMasterComparisons } = await import("./nativeMasterComparisonService.js");
-    const natRes = await computeAndPersistNativeMasterComparisons(ctx, {
-      requestedCrmMode: requestedMode || null,
-      source: "db",
-      domains: ["crm"],
-    });
-    markMasterComparisonsFresh(ctx.clientName);
-    return {
-      success: true,
-      mode: natRes.crmMode,
-      crmDealsCount: natRes.crmDealsCount,
-      sheetJobsCount: natRes.sheetJobsCount,
-      dashDiscrCount: natRes.summary.crmDashDiscrepancyCount,
-      appDiscrCount: natRes.summary.crmAppDiscrepancyCount,
-    };
-  }
-
-  const env = await createGasEnvironment({
-    ctx,
-    sheets,
-    autoReconcileFn: autoReconcileClientBankTransactions,
-    loadTabsMode: "comparisons_only",
+  const { computeAndPersistNativeMasterComparisons } = await import("./nativeMasterComparisonService.js");
+  const natRes = await computeAndPersistNativeMasterComparisons(ctx, {
+    requestedCrmMode: requestedMode || null,
+    source: "db",
+    domains: ["crm"],
   });
-
-  const crmCompSheet = env.masterSS.getSheetByName("CRMComp");
-  if (crmCompSheet && requestedMode) {
-    crmCompSheet.getRange("B2").setValue(requestedMode);
-  }
-  env.recomputeMasterFormulasSync();
-  await env.finalizeExecution({ recordExecution: false });
   markMasterComparisonsFresh(ctx.clientName);
-
-  const crmCompGrid = crmCompSheet?.valuesGrid || [];
-  const mode = String(crmCompGrid[1]?.[1] || requestedMode || "Pipeline").trim();
-  const summary = summarizeComparisonsFromMasterSS_(env.masterSS, ctx.clientName);
-  const dashDiscrCount = summary.crmDashDiscrepancyCount;
-  const appDiscrCount = summary.crmAppDiscrepancyCount;
-  const dfcGrid = env.masterSS.getSheetByName("DataFromCRM")?.valuesGrid || [];
-
   return {
     success: true,
-    mode,
-    crmDealsCount: Math.max(0, dfcGrid.length - 1),
-    sheetJobsCount: Math.max(0, crmCompGrid.length - 6),
-    dashDiscrCount,
-    appDiscrCount,
+    mode: natRes.crmMode,
+    crmDealsCount: natRes.crmDealsCount,
+    sheetJobsCount: natRes.sheetJobsCount,
+    dashDiscrCount: natRes.summary.crmDashDiscrepancyCount,
+    appDiscrCount: natRes.summary.crmAppDiscrepancyCount,
   };
 }
 
 /**
- * 1A. Verbatim GAS `processPartPaidInvoices`
+ * 1A. Verbatim native `processPartPaidInvoices`
  */
 export async function processPartPaidInvoicesNative(sheets, ctxOrName) {
   const ctx =
@@ -795,34 +381,19 @@ export async function processPartPaidInvoicesNative(sheets, ctxOrName) {
       : ctxOrName;
   if (!ctx) return { count: 0 };
 
-  if (ctx.automatorExecMode === "native") {
-    const startMs = Date.now();
-    const res = await processPartPaidInvoicesDirect(ctx, { sheets });
-    await recordNativeExecutionLogSafe_(ctx, {
-      fnName: "processPartPaidInvoices",
-      triggerSource: "Manual (PMA)",
-      startMs,
-      summary: `Part-paid invoices: ${res?.count || 0} update(s)`,
-    });
-    return res || { count: 0 };
-  }
-
-  const env = await createGasEnvironment({
-    ctx,
-    sheets,
-    autoReconcileFn: autoReconcileClientBankTransactions,
-    includeReconMonthly: false,
-    executionMeta: { functionName: "processPartPaidInvoices", triggerSource: "Manual (PMA)" },
+  const startMs = Date.now();
+  const res = await processPartPaidInvoicesDirect(ctx, { sheets });
+  await recordNativeExecutionLogSafe_(ctx, {
+    fnName: "processPartPaidInvoices",
+    triggerSource: "Manual (PMA)",
+    startMs,
+    summary: `Part-paid invoices: ${res?.count || 0} update(s)`,
   });
-  attachNativeConnectorHooksToEnv_(env, ctx, false);
-  const gas = createMasterGasInstance(env);
-  const res = await gas.processPartPaidInvoices(env.masterSS, env.masterSS.getSheetByName("DataChgAlert"));
-  await env.finalizeExecution({ summary: `Part-paid invoices: ${res?.count || 0} update(s)` });
   return res || { count: 0 };
 }
 
 /**
- * 1B. Verbatim GAS `PushInvDetailsToConfirmed`
+ * 1B. Verbatim native `PushInvDetailsToConfirmed`
  */
 export async function pushMatchedInvoicesToConfirmedNative(sheets, ctxOrName) {
   const ctx =
@@ -831,34 +402,19 @@ export async function pushMatchedInvoicesToConfirmedNative(sheets, ctxOrName) {
       : ctxOrName;
   if (!ctx) return { updatedCount: 0 };
 
-  if (ctx.automatorExecMode === "native") {
-    const startMs = Date.now();
-    const res = await pushMatchedInvoicesToConfirmedDirect(ctx, { sheets });
-    await recordNativeExecutionLogSafe_(ctx, {
-      fnName: "PushInvDetailsToConfirmed",
-      triggerSource: "Manual (PMA)",
-      startMs,
-      summary: `Pushed ${res?.count || res?.updatedCount || 0} invoice(s)`,
-    });
-    return res || { updatedCount: 0 };
-  }
-
-  const env = await createGasEnvironment({
-    ctx,
-    sheets,
-    autoReconcileFn: autoReconcileClientBankTransactions,
-    includeReconMonthly: false,
-    executionMeta: { functionName: "PushInvDetailsToConfirmed", triggerSource: "Manual (PMA)" },
+  const startMs = Date.now();
+  const res = await pushMatchedInvoicesToConfirmedDirect(ctx, { sheets });
+  await recordNativeExecutionLogSafe_(ctx, {
+    fnName: "PushInvDetailsToConfirmed",
+    triggerSource: "Manual (PMA)",
+    startMs,
+    summary: `Pushed ${res?.count || res?.updatedCount || 0} invoice(s)`,
   });
-  attachNativeConnectorHooksToEnv_(env, ctx, false);
-  const gas = createMasterGasInstance(env);
-  const res = await gas.PushInvDetailsToConfirmed(true);
-  await env.finalizeExecution({ summary: `Pushed ${res?.count || res?.updatedCount || 0} invoice(s)` });
   return res || { updatedCount: 0 };
 }
 
 /**
- * 1C. Verbatim GAS `updateStaleUnsentInvoices`
+ * 1C. Verbatim native `updateStaleUnsentInvoices`
  */
 export async function updateStaleUnsentInvoicesNative(sheets, ctxOrName) {
   const ctx =
@@ -867,34 +423,19 @@ export async function updateStaleUnsentInvoicesNative(sheets, ctxOrName) {
       : ctxOrName;
   if (!ctx) return { count: 0 };
 
-  if (ctx.automatorExecMode === "native") {
-    const startMs = Date.now();
-    const res = await updateStaleUnsentInvoicesDirect(ctx, { sheets });
-    await recordNativeExecutionLogSafe_(ctx, {
-      fnName: "updateStaleUnsentInvoices",
-      triggerSource: "Manual (PMA)",
-      startMs,
-      summary: `Updated ${res?.count || 0} stale invoice(s)`,
-    });
-    return res || { count: 0 };
-  }
-
-  const env = await createGasEnvironment({
-    ctx,
-    sheets,
-    autoReconcileFn: autoReconcileClientBankTransactions,
-    includeReconMonthly: false,
-    executionMeta: { functionName: "updateStaleUnsentInvoices", triggerSource: "Manual (PMA)" },
+  const startMs = Date.now();
+  const res = await updateStaleUnsentInvoicesDirect(ctx, { sheets });
+  await recordNativeExecutionLogSafe_(ctx, {
+    fnName: "updateStaleUnsentInvoices",
+    triggerSource: "Manual (PMA)",
+    startMs,
+    summary: `Updated ${res?.count || 0} stale invoice(s)`,
   });
-  attachNativeConnectorHooksToEnv_(env, ctx, false);
-  const gas = createMasterGasInstance(env);
-  const res = await gas.updateStaleUnsentInvoices(env.masterSS);
-  await env.finalizeExecution({ summary: `Updated ${res?.count || 0} stale invoice(s)` });
   return res || { count: 0 };
 }
 
 /**
- * 1D. Verbatim GAS `updateOverdueInvoicesInConfirmed`
+ * 1D. Verbatim native `updateOverdueInvoicesInConfirmed`
  */
 export async function updateOverdueInvoicesInConfirmedNative(sheets, ctxOrName) {
   const ctx =
@@ -903,34 +444,19 @@ export async function updateOverdueInvoicesInConfirmedNative(sheets, ctxOrName) 
       : ctxOrName;
   if (!ctx) return { count: 0 };
 
-  if (ctx.automatorExecMode === "native") {
-    const startMs = Date.now();
-    const res = await updateOverdueInvoicesInConfirmedDirect(ctx, { sheets });
-    await recordNativeExecutionLogSafe_(ctx, {
-      fnName: "updateOverdueInvoicesInConfirmed",
-      triggerSource: "Manual (PMA)",
-      startMs,
-      summary: `Updated ${res?.count || 0} overdue invoice(s)`,
-    });
-    return res || { count: 0 };
-  }
-
-  const env = await createGasEnvironment({
-    ctx,
-    sheets,
-    autoReconcileFn: autoReconcileClientBankTransactions,
-    includeReconMonthly: false,
-    executionMeta: { functionName: "updateOverdueInvoicesInConfirmed", triggerSource: "Manual (PMA)" },
+  const startMs = Date.now();
+  const res = await updateOverdueInvoicesInConfirmedDirect(ctx, { sheets });
+  await recordNativeExecutionLogSafe_(ctx, {
+    fnName: "updateOverdueInvoicesInConfirmed",
+    triggerSource: "Manual (PMA)",
+    startMs,
+    summary: `Updated ${res?.count || 0} overdue invoice(s)`,
   });
-  attachNativeConnectorHooksToEnv_(env, ctx, false);
-  const gas = createMasterGasInstance(env);
-  const res = await gas.updateOverdueInvoicesInConfirmed(env.masterSS, env.masterSS.getSheetByName("DataChgAlert"));
-  await env.finalizeExecution({ summary: `Updated ${res?.count || 0} overdue invoice(s)` });
   return res || { count: 0 };
 }
 
 /**
- * 2A. Verbatim GAS `PushExpDetails`
+ * 2A. Verbatim native `PushExpDetails`
  */
 export async function pushMatchedDirectCostsNative(sheets, ctxOrName) {
   const ctx =
@@ -939,64 +465,26 @@ export async function pushMatchedDirectCostsNative(sheets, ctxOrName) {
       : ctxOrName;
   if (!ctx) return { updatedCount: 0 };
 
-  if (ctx.automatorExecMode === "native") {
-    const startMs = Date.now();
-    const res = await pushMatchedDirectCostsDirect(ctx, { sheets });
-    await recordNativeExecutionLogSafe_(ctx, {
-      fnName: "PushExpDetails",
-      triggerSource: "Manual (PMA)",
-      startMs,
-      summary: `Pushed ${res?.count || res?.updatedCount || 0} direct cost(s)`,
-    });
-    return res || { updatedCount: 0 };
-  }
-
-  const env = await createGasEnvironment({
-    ctx,
-    sheets,
-    autoReconcileFn: autoReconcileClientBankTransactions,
-    includeReconMonthly: false,
-    executionMeta: { functionName: "PushExpDetails", triggerSource: "Manual (PMA)" },
+  const startMs = Date.now();
+  const res = await pushMatchedDirectCostsDirect(ctx, { sheets });
+  await recordNativeExecutionLogSafe_(ctx, {
+    fnName: "PushExpDetails",
+    triggerSource: "Manual (PMA)",
+    startMs,
+    summary: `Pushed ${res?.count || res?.updatedCount || 0} direct cost(s)`,
   });
-  attachNativeConnectorHooksToEnv_(env, ctx, false);
-  const gas = createMasterGasInstance(env);
-  const res = await gas.PushExpDetails(true);
-  await env.finalizeExecution({ summary: `Pushed ${res?.count || res?.updatedCount || 0} direct cost(s)` });
   return res || { updatedCount: 0 };
 }
 
 /**
- * 2B. Verbatim GAS `refreshAccountingToolChartOfAccounts`
+ * 2B. Verbatim native `refreshAccountingToolChartOfAccounts`
  */
 export async function refreshNativeChartOfAccounts(sheets, clientName) {
   const ctx = await resolveSupabaseSheetContext({ clientName });
   if (!ctx) throw new Error(`Client "${clientName}" not found.`);
 
-  let categories = [];
-  let res = null;
-  if (ctx.connectorPullMode === "native") {
-    res = await refreshNativeChartOfAccountsDirect(ctx, { persistToDb: true });
-    categories = res?.categories || [];
-  } else {
-    const env = await createGasEnvironment({
-      ctx,
-      sheets,
-      autoReconcileFn: autoReconcileClientBankTransactions,
-      includeReconMonthly: false,
-      executionMeta: { functionName: "refreshAccountingToolChartOfAccounts", triggerSource: "Manual (PMA)" },
-    });
-    attachNativeConnectorHooksToEnv_(env, ctx, false);
-    const gas = createMasterGasInstance(env);
-    res = await gas.refreshAccountingToolChartOfAccounts(true);
-    await env.finalizeExecution({ summary: "Refreshed Chart of Accounts" });
-
-    // Mirror KeyInfo!AW2:AW500 to Client Sheet if sheets is available
-    const kiGrid = env.masterSS.getSheetByName("KeyInfo")?.valuesGrid || [];
-    for (let r = 1; r < kiGrid.length; r++) {
-      const cName = String(kiGrid[r]?.[48] || "").trim();
-      if (cName) categories.push(cName);
-    }
-  }
+  const res = await refreshNativeChartOfAccountsDirect(ctx, { persistToDb: true });
+  const categories = res?.categories || [];
 
   if (sheets && ctx.clientSheetId && categories.length > 0) {
     try {
@@ -1017,30 +505,14 @@ export async function refreshNativeChartOfAccounts(sheets, clientName) {
 }
 
 /**
- * 2C. Verbatim GAS `PullPLBasedOn`
+ * 2C. Verbatim native `PullPLBasedOn`
  */
-export async function pullLivePLToSupabaseNative(sheets, clientName) {
+export async function pullLivePLToSupabaseNative(_sheets, clientName) {
   const ctx = await resolveSupabaseSheetContext({ clientName });
   if (!ctx) throw new Error(`Client "${clientName}" not found.`);
 
-  let plGrid = [];
-  if (ctx.connectorPullMode === "native") {
-    const res = await pullNativeProfitAndLoss(ctx, { persistToDb: true });
-    plGrid = res?.nextGrid || [];
-  } else {
-    const env = await createGasEnvironment({
-      ctx,
-      sheets,
-      autoReconcileFn: autoReconcileClientBankTransactions,
-      includeReconMonthly: false,
-      executionMeta: { functionName: "PullPLBasedOn", triggerSource: "Manual (PMA)" },
-    });
-    attachNativeConnectorHooksToEnv_(env, ctx, false);
-    const gas = createMasterGasInstance(env);
-    await gas.PullPLBasedOn(true);
-    await env.finalizeExecution({ summary: "Pulled Profit & Loss report" });
-    plGrid = env.masterSS.getSheetByName("PLFromApp")?.valuesGrid || [];
-  }
+  const res = await pullNativeProfitAndLoss(ctx, { persistToDb: true });
+  const plGrid = res?.nextGrid || [];
 
   const categories = plGrid
     .slice(1)
@@ -1059,7 +531,7 @@ export async function pullLivePLToSupabaseNative(sheets, clientName) {
 }
 
 /**
- * 2D. Verbatim GAS `pushOutgoingsToClientSheet` / `pushOutgoingsWithPLAddsToClientSheet`
+ * 2D. Verbatim native `pushOutgoingsToClientSheet` / `pushOutgoingsWithPLAddsToClientSheet`
  */
 export async function pushOutgoingsToClientSheetNative(
   sheets,
@@ -1070,74 +542,40 @@ export async function pushOutgoingsToClientSheetNative(
   if (!ctx) throw new Error(`Client "${clientName}" not found.`);
 
   const fnName = includeUnreconciled ? "pushOutgoingsWithPLAddsToClientSheet" : "pushOutgoingsToClientSheet";
-  if (ctx.automatorExecMode === "native") {
-    const startMs = Date.now();
-    const res = await pushOutgoingsToClientSheetDirect(ctx, { sheets, includeUnreconciled });
-    await recordNativeExecutionLogSafe_(ctx, {
-      fnName,
-      triggerSource: "Manual (PMA)",
-      startMs,
-      summary: res?.message || "Pushed Outgoings to Client Sheet",
-    });
-    await invalidateClientActivityCache(ctx.clientName);
-    return res || { success: true };
-  }
-
-  const env = await createGasEnvironment({
-    ctx,
-    sheets,
-    autoReconcileFn: autoReconcileClientBankTransactions,
-    executionMeta: { functionName: fnName, triggerSource: "Manual (PMA)" },
+  const startMs = Date.now();
+  const res = await pushOutgoingsToClientSheetDirect(ctx, { sheets, includeUnreconciled });
+  await recordNativeExecutionLogSafe_(ctx, {
+    fnName,
+    triggerSource: "Manual (PMA)",
+    startMs,
+    summary: res?.message || "Pushed Outgoings to Client Sheet",
   });
-  attachNativeConnectorHooksToEnv_(env, ctx, false);
-  const gas = createMasterGasInstance(env);
-
-  const res = includeUnreconciled
-    ? await gas.pushOutgoingsWithPLAddsToClientSheet(true)
-    : await gas.pushOutgoingsToClientSheet(true);
-
-  await env.finalizeExecution({ summary: res?.message || "Pushed Outgoings to Client Sheet" });
   await invalidateClientActivityCache(ctx.clientName);
   return res || { success: true };
 }
 
 /**
- * 2E. Verbatim GAS `syncExpenseTransactionBreakdownToClientSheet_`
+ * 2E. Verbatim native `syncExpenseTransactionBreakdownToClientSheet_`
  */
 export async function syncExpenseBreakdownToClientSheetNative(sheets, clientName) {
   const ctx = await resolveSupabaseSheetContext({ clientName });
   if (!ctx) throw new Error(`Client "${clientName}" not found.`);
 
-  if (ctx.automatorExecMode === "native") {
-    const startMs = Date.now();
-    const res = await syncExpenseTransactionBreakdownDirect(ctx, { sheets });
-    await recordNativeExecutionLogSafe_(ctx, {
-      fnName: "syncExpenseTransactionBreakdownToClientSheet_",
-      triggerSource: "Manual (PMA)",
-      startMs,
-      summary: "Synced expense breakdown to Client Sheet",
-    });
-    await invalidateClientActivityCache(ctx.clientName).catch(() => { });
-    return res || { success: true };
-  }
-
-  const env = await createGasEnvironment({
-    ctx,
-    sheets,
-    autoReconcileFn: autoReconcileClientBankTransactions,
-    executionMeta: { functionName: "syncExpenseTransactionBreakdownToClientSheet_", triggerSource: "Manual (PMA)" },
+  const startMs = Date.now();
+  const res = await syncExpenseTransactionBreakdownDirect(ctx, { sheets });
+  await recordNativeExecutionLogSafe_(ctx, {
+    fnName: "syncExpenseTransactionBreakdownToClientSheet_",
+    triggerSource: "Manual (PMA)",
+    startMs,
+    summary: "Synced expense breakdown to Client Sheet",
   });
-  attachNativeConnectorHooksToEnv_(env, ctx, false);
-  const gas = createMasterGasInstance(env);
-  const res = await gas.syncExpenseTransactionBreakdownToClientSheet_(true);
-  await env.finalizeExecution({ summary: "Synced expense breakdown to Client Sheet" });
+  await invalidateClientActivityCache(ctx.clientName).catch(() => { });
   return res || { success: true };
 }
 
 /**
  * Runs pushOutgoingsToClientSheet and syncExpenseTransactionBreakdownToClientSheet_
- * in a single shared gasEnvironment execution so Master/Recon/Client grids are loaded
- * and flushed once rather than twice.
+ * in a single combined native pass.
  */
 export async function pushOutgoingsAndExpenseBreakdownNative(
   sheets,
@@ -1148,48 +586,15 @@ export async function pushOutgoingsAndExpenseBreakdownNative(
   if (!ctx) throw new Error(`Client "${clientName}" not found.`);
 
   const fnName = includeUnreconciled ? "pushOutgoingsWithPLAddsToClientSheet" : "pushOutgoingsToClientSheet";
-  if (ctx.automatorExecMode === "native") {
-    const startMs = Date.now();
-    const { pushRes, breakdownRes } = await pushOutgoingsAndExpenseBreakdownDirect(ctx, {
-      sheets,
-      includeUnreconciled,
-    });
-    await recordNativeExecutionLogSafe_(ctx, {
-      fnName: `${fnName} + syncExpenseBreakdown`,
-      triggerSource: "Manual (PMA)",
-      startMs,
-      summary: pushRes?.message || "Pushed Outgoings & synced expense breakdown to Client Sheet",
-    });
-    await invalidateClientActivityCache(ctx.clientName);
-    return { success: true, pushRes, breakdownRes };
-  }
-
-  const env = await createGasEnvironment({
-    ctx,
+  const startMs = Date.now();
+  const { pushRes, breakdownRes } = await pushOutgoingsAndExpenseBreakdownDirect(ctx, {
     sheets,
-    autoReconcileFn: autoReconcileClientBankTransactions,
-    executionMeta: { functionName: `${fnName} + syncExpenseBreakdown`, triggerSource: "Manual (PMA)" },
+    includeUnreconciled,
   });
-  attachNativeConnectorHooksToEnv_(env, ctx, false);
-  const gas = createMasterGasInstance(env);
-
-  let pushRes = null;
-  try {
-    pushRes = includeUnreconciled
-      ? await gas.pushOutgoingsWithPLAddsToClientSheet(true)
-      : await gas.pushOutgoingsToClientSheet(true);
-  } catch (pushErr) {
-    console.warn("⚠️ Combined pushOutgoings warning:", pushErr.message);
-  }
-
-  let breakdownRes = null;
-  try {
-    breakdownRes = await gas.syncExpenseTransactionBreakdownToClientSheet_(true);
-  } catch (bdErr) {
-    console.warn("⚠️ Combined syncExpenseBreakdown warning:", bdErr.message);
-  }
-
-  await env.finalizeExecution({
+  await recordNativeExecutionLogSafe_(ctx, {
+    fnName: `${fnName} + syncExpenseBreakdown`,
+    triggerSource: "Manual (PMA)",
+    startMs,
     summary: pushRes?.message || "Pushed Outgoings & synced expense breakdown to Client Sheet",
   });
   await invalidateClientActivityCache(ctx.clientName);
@@ -1337,7 +742,7 @@ export async function syncBeyondTheBlueprintConversations_({ masterSS = null, ct
 }
 
 /**
- * 3A. Verbatim GAS `PullCRMBasedOn`
+ * 3A. Verbatim native `PullCRMBasedOn`
  */
 export async function pullLiveCrmDealsToSupabaseNative(sheets, ctxOrName) {
   const ctx =
@@ -1346,103 +751,53 @@ export async function pullLiveCrmDealsToSupabaseNative(sheets, ctxOrName) {
       : ctxOrName;
   if (!ctx) throw new Error("Client context not found.");
 
-  if (ctx.connectorPullMode === "native") {
-    const res = await pullNativeCrmDeals(ctx, { persistToDb: true });
-    if (ctx.clientName === "Beyond the Blueprint") {
-      await syncBeyondTheBlueprintConversations_({ ctx, sheets });
-    }
-    return {
-      dealsPulled: res?.rowsCount ?? 0,
-      crmTool: res?.toolLabel || res?.tool || "",
-    };
-  }
-
-  const env = await createGasEnvironment({
-    ctx,
-    sheets,
-    autoReconcileFn: autoReconcileClientBankTransactions,
-    includeReconMonthly: false,
-    executionMeta: { functionName: "PullCRMBasedOn", triggerSource: "Manual (PMA)" },
-  });
-  attachNativeConnectorHooksToEnv_(env, ctx, false);
-  const gas = createMasterGasInstance(env);
-  await gas.PullCRMBasedOn(true);
-  await env.finalizeExecution({ summary: "Pulled CRM deals" });
-
+  const res = await pullNativeCrmDeals(ctx, { persistToDb: true });
   if (ctx.clientName === "Beyond the Blueprint") {
-    await syncBeyondTheBlueprintConversations_({ masterSS: env.masterSS, ctx, sheets });
+    await syncBeyondTheBlueprintConversations_({ ctx, sheets });
   }
-
-  const dfcGrid = env.masterSS.getSheetByName("DataFromCRM")?.valuesGrid || [];
-  const kiGrid = env.masterSS.getSheetByName("KeyInfo")?.valuesGrid || [];
-  const crmTool = String(kiGrid[7]?.[16] || "").trim();
-
   return {
-    dealsPulled: Math.max(0, dfcGrid.length - 1),
-    crmTool,
+    dealsPulled: res?.rowsCount ?? 0,
+    crmTool: res?.toolLabel || res?.tool || "",
   };
 }
 
 /**
- * 4A. Verbatim GAS `runRevenueComparison`
+ * 4A. Verbatim native `runRevenueComparison`
  */
 export async function runNativeRevenueComparison(sheets, clientName, customTargetMonth = null) {
   const ctx = await resolveSupabaseSheetContext({ clientName });
   if (!ctx) throw new Error(`Client "${clientName}" not found.`);
 
-  if (ctx.syncOrchestratorMode === "native") {
-    const startedAtMs = Date.now();
-    const res = await runNativeRevenueComparisonDirect(ctx, {
-      sheets,
-      customTargetMonth,
-      persistToDb: true,
-    });
-    try {
-      const { insertExecutionLogEntry } = await import("./nativeSyncOrchestratorService.js");
-      await insertExecutionLogEntry(ctx, {
-        executedAt: new Date().toISOString(),
-        functionName: "runRevenueComparison",
-        triggerSource: "Manual (PMA)",
-        durationText: ((Date.now() - startedAtMs) / 1000).toFixed(2) + "s",
-        status: res?.success === false ? "Completed with warnings" : "Completed",
-        summary: `Revenue comparison (${res?.targetMonthLabel || customTargetMonth || "latest"})`,
-        transcript: `[INFO] Native revenue comparison finished (variance=${res?.variance ?? 0})`,
-      });
-    } catch (_) { }
-    return {
-      success: Boolean(res?.success !== false),
-      targetMonth: res?.targetMonth ?? customTargetMonth,
-      targetMonthLabel: res?.targetMonthLabel,
-      dashboardTotal: res?.dashboardTotal ?? 0,
-      accountingTotal: res?.accountingTotal ?? 0,
-      variance: res?.variance ?? 0,
-      revFromAppGrid: res?.revFromAppGrid,
-      dashboardData: res?.dashboardData,
-      rechargedExpenseItems: res?.rechargedExpenseItems,
-      ...(res?.error ? { error: res.error } : {}),
-    };
-  }
-
-  const env = await createGasEnvironment({
-    ctx,
+  const startedAtMs = Date.now();
+  const res = await runNativeRevenueComparisonDirect(ctx, {
     sheets,
-    autoReconcileFn: autoReconcileClientBankTransactions,
-    executionMeta: { functionName: "runRevenueComparison", triggerSource: "Manual (PMA)" },
+    customTargetMonth,
+    persistToDb: true,
   });
-  attachNativeConnectorHooksToEnv_(env, ctx, false);
-  const gas = createMasterGasInstance(env);
-  const res = await gas.runRevenueComparison(true, customTargetMonth);
-  await env.finalizeExecution({ summary: `Revenue comparison (${res?.targetMonthLabel || customTargetMonth || "latest"})` });
-
-  return (
-    res || {
-      success: true,
-      targetMonth: customTargetMonth,
-      dashboardTotal: 0,
-      accountingTotal: 0,
-      variance: 0,
-    }
-  );
+  try {
+    const { insertExecutionLogEntry: logEntryFn } = await import("./nativeSyncOrchestratorService.js");
+    await logEntryFn(ctx, {
+      executedAt: new Date().toISOString(),
+      functionName: "runRevenueComparison",
+      triggerSource: "Manual (PMA)",
+      durationText: ((Date.now() - startedAtMs) / 1000).toFixed(2) + "s",
+      status: res?.success === false ? "Completed with warnings" : "Completed",
+      summary: `Revenue comparison (${res?.targetMonthLabel || customTargetMonth || "latest"})`,
+      transcript: `[INFO] Native revenue comparison finished (variance=${res?.variance ?? 0})`,
+    });
+  } catch (_) { }
+  return {
+    success: Boolean(res?.success !== false),
+    targetMonth: res?.targetMonth ?? customTargetMonth,
+    targetMonthLabel: res?.targetMonthLabel,
+    dashboardTotal: res?.dashboardTotal ?? 0,
+    accountingTotal: res?.accountingTotal ?? 0,
+    variance: res?.variance ?? 0,
+    revFromAppGrid: res?.revFromAppGrid,
+    dashboardData: res?.dashboardData,
+    rechargedExpenseItems: res?.rechargedExpenseItems,
+    ...(res?.error ? { error: res.error } : {}),
+  };
 }
 
 /**
@@ -1457,61 +812,6 @@ export async function syncVirtualMgmtRepGridNative(sheets, clientName, reportMon
     persistToSupabase: true,
   });
   return Boolean(result?.mgmtGrid);
-}
-
-/**
- * Inspects DataChgAlert status/rolling-log cells and recent AutoLog rows for a sequence error.
- */
-function didSequenceHaveError_(seqCategory, rollingJsonCellVal, statusCellVal, autoLogGrid) {
-  if (String(statusCellVal || "").trim().toLowerCase().startsWith("error")) {
-    return true;
-  }
-  if (rollingJsonCellVal && typeof rollingJsonCellVal === "string") {
-    try {
-      const arr = JSON.parse(rollingJsonCellVal);
-      if (Array.isArray(arr) && arr.length > 0 && arr[arr.length - 1]?.s === false) {
-        return true;
-      }
-    } catch { }
-  }
-  const limit = Math.min(6, (autoLogGrid?.length || 0) - 1);
-  for (let r = 1; r <= limit; r++) {
-    const rowCat = String(autoLogGrid[r]?.[1] || "").trim().toUpperCase();
-    if (rowCat === seqCategory) {
-      return /error/i.test(String(autoLogGrid[r]?.[2] || "")) || /error:/i.test(String(autoLogGrid[r]?.[3] || ""));
-    }
-  }
-  return false;
-}
-
-/**
- * Inserts a 4-column preflight error entry at Row 2 of Master AutoLog.
- */
-function appendAutoLogPreflightError_(env, autoLogError) {
-  if (!autoLogError) return;
-  let logSheet = env.masterSS.getSheetByName("AutoLog");
-  if (!logSheet) {
-    logSheet = env.masterSS.insertSheet("AutoLog");
-    logSheet.getRange("A1:D1").setValues([["Timestamp", "Category", "Summary", "Details"]]);
-  }
-  const tz = env.masterSS.getSpreadsheetTimeZone?.() || "Europe/London";
-  const tsStr = formatGasDate(new Date(), tz, "dd-MMM-yy HH:mm");
-  logSheet.insertRowAfter(1);
-  logSheet.getRange(2, 1, 1, 4).setValues([[
-    tsStr,
-    autoLogError.category,
-    autoLogError.summary,
-    autoLogError.details,
-  ]]);
-  if (Array.isArray(env.pendingAutoLogEntries)) {
-    const rawTsCell = logSheet?.valuesGrid?.[1]?.[0] ?? tsStr;
-    env.pendingAutoLogEntries.push([
-      rawTsCell,
-      autoLogError.category,
-      autoLogError.summary,
-      autoLogError.details,
-    ]);
-  }
 }
 
 /**
@@ -1586,8 +886,22 @@ export async function runNativeMasterSync({
     String(userEmail).startsWith("System (");
   const triggerLabel = isAutomated ? "Scheduled (cron)" : `Manual (${userEmail})`;
 
-  if (ctx.automatorExecMode === "native" && (runInv || runCrm || runExp)) {
-    const startMs = Date.now();
+  if (!(runInv || runCrm || runExp)) {
+    return {
+      clientName: ctx.clientName,
+      syncType,
+      accountingConnected: Boolean(session),
+      accountingTool: session?.tool || "none",
+      invoicesPulled: 0,
+      directCostsPulled: 0,
+      crmDealsPulled: 0,
+      crmSyncBlocked: null,
+      comparisons: await summarizeComparisonsDirect_(ctx),
+      executionLogsCount: 0,
+    };
+  }
+
+  const startMs = Date.now();
     const { data: curSched, error: schedErr } = await supabase
       .from("sync_schedules")
       .select("flags")

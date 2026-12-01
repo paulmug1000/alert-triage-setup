@@ -1193,10 +1193,10 @@ export default async function handler(req, res) {
 
     if (action === "set_client_automator_exec_mode") {
       const automatorExecMode = String(req.body?.automatorExecMode || "").trim().toLowerCase();
-      if (!["gas_vm", "shadow", "native"].includes(automatorExecMode)) {
+      if (automatorExecMode !== "native") {
         return res.status(400).json({
           success: false,
-          error: "Invalid automatorExecMode. Expected 'gas_vm', 'shadow', or 'native'.",
+          error: "Legacy GAS VM was decommissioned in Phase 7E-5; only 'native' automator mode is supported.",
         });
       }
       const updated = await setClientAutomatorExecMode(cleanClient, automatorExecMode);
@@ -1297,41 +1297,14 @@ export default async function handler(req, res) {
         const userEmail = "System (Scheduled Sync)";
         const asyncPromise = (async () => {
           try {
-            const [sheets, ctx] = await Promise.all([
-              getSheetsClient("background"),
-              resolveSupabaseSheetContext({ clientName: cleanClient }),
-            ]);
-            if (
-              ctx?.automatorExecMode === "native" &&
-              Array.isArray(requestedTypes) &&
-              requestedTypes.includes("invoice") &&
-              requestedTypes.length > 1
-            ) {
-              await runNativeMasterSync({
-                sheets,
-                clientName: cleanClient,
-                syncType: "invoice",
-                types: ["invoice"],
-                userEmail,
-              });
-              const remTypes = requestedTypes.filter((t) => t !== "invoice");
-              const remSyncType = remTypes.length === 1 ? remTypes[0] : "all";
-              await runNativeMasterSync({
-                sheets,
-                clientName: cleanClient,
-                syncType: remSyncType,
-                types: remTypes,
-                userEmail,
-              });
-            } else {
-              await runNativeMasterSync({
-                sheets,
-                clientName: cleanClient,
-                syncType,
-                types: requestedTypes,
-                userEmail,
-              });
-            }
+            const sheets = await getSheetsClient("background");
+            await runNativeMasterSync({
+              sheets,
+              clientName: cleanClient,
+              syncType,
+              types: requestedTypes,
+              userEmail,
+            });
             invalidatePrecomputedMemoryCache();
           } catch (asyncErr) {
             console.error(`❌ [master-engine asyncDispatch] ${cleanClient} failed:`, asyncErr?.message || asyncErr);

@@ -6,13 +6,13 @@
  * `crm_excel_copy_grid`, `accounting_coa_categories`, `script_properties`,
  * `connectors_backfilled_at`), safe per-client `connector_pull_mode` switching
  * (`'grid_gas' | 'shadow' | 'native'`), live database state parity verification
- * (Suite #15 in daily alerts), and a 12-suite deterministic mock-HTTP replay suite
- * comparing `compiledMasterGas.js` vs Native Phase 6C with zero mismatches.
+ * (Suite #15 in daily alerts), and a 13-suite deterministic mock-HTTP replay suite
+ * validating Phase 6C native connectors (Xero, QuickBooks, HubSpot, Pipedrive,
+ * Monday.com, ClickUp, Close, Capsule, Google Sheets, and Excel + Swing Guard).
  */
 
 import fs from "fs";
 import path from "path";
-import crypto from "crypto";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
 import {
@@ -26,8 +26,6 @@ import {
   reconstructRelationalMasterTabFromBundle,
   invalidateClientRelationalMasterCache,
 } from "./relationalMasterService.js";
-import { createMasterGasInstance } from "./gasRuntime/compiledMasterGas.js";
-import { VirtualSpreadsheet, VirtualSheet } from "./gasRuntime/gasEnvironment.js";
 import { compactGrid2D } from "./gasRuntime/masterFormulaEngine.js";
 import {
   pullNativeAccountingInvoices,
@@ -505,42 +503,10 @@ export async function verifyNativeConnectorsStateParity({
 }
 
 // ============================================================================
-// DETERMINISTIC 12-SUITE MOCK-HTTP REPLAY HARNESS (compiledMasterGas vs 6C)
+// DETERMINISTIC 13-SUITE MOCK-HTTP REPLAY HARNESS (PHASE 6C NATIVE CONNECTORS)
 // ============================================================================
 
-function createMockGasHarness_({ initialTabs = {}, initialProps = {}, mockRoutes = [] }) {
-  const spreadsheetId = "mock_master_ss_6c";
-  const mockEnvState = {
-    masterFormulasDirty: false,
-    recomputeMasterFormulasSync: () => { },
-  };
-  const ss = new VirtualSpreadsheet({
-    id: spreadsheetId,
-    name: "Mock Master",
-    sheetRole: "master",
-    isRemoteGoogleSheet: false,
-    env: mockEnvState,
-  });
-
-  let idx = 1;
-  for (const [tabName, rawGrid] of Object.entries(initialTabs)) {
-    const vals = compactGrid2D(rawGrid);
-    const vs = new VirtualSheet(ss, tabName, vals, vals, {}, idx++, Math.max(500, vals.length), 60);
-    ss.sheetsByName.set(tabName, vs);
-  }
-
-  const propsMap = new Map(Object.entries(initialProps));
-  const PropertiesService = {
-    getScriptProperties: () => ({
-      getProperty: (k) => propsMap.get(String(k)) ?? null,
-      setProperty: (k, v) => { propsMap.set(String(k), String(v ?? "")); },
-      setProperties: (obj) => { for (const [k, v] of Object.entries(obj || {})) propsMap.set(String(k), String(v ?? "")); },
-      deleteProperty: (k) => propsMap.delete(String(k)),
-      deleteAllProperties: () => propsMap.clear(),
-      getProperties: () => Object.fromEntries(propsMap.entries()),
-    }),
-  };
-
+function createMockFetch_(mockRoutes = []) {
   const matchRoute = (url, opts = {}) => {
     const method = String(opts?.method || "GET").toUpperCase();
     const normOpts = { ...opts, body: opts?.body ?? opts?.payload };
@@ -554,18 +520,7 @@ function createMockGasHarness_({ initialTabs = {}, initialProps = {}, mockRoutes
     return { status: 404, json: { error: `Unmocked URL: ${url}` } };
   };
 
-  const UrlFetchApp = {
-    fetch: async (url, opts = {}) => {
-      const hit = matchRoute(url, opts);
-      const txt = typeof hit.json === "string" ? hit.json : JSON.stringify(hit.json);
-      return {
-        getResponseCode: () => hit.status,
-        getContentText: () => txt,
-      };
-    },
-  };
-
-  const fetchImpl = async (url, opts = {}) => {
+  return async (url, opts = {}) => {
     const hit = matchRoute(url, opts);
     const txt = typeof hit.json === "string" ? hit.json : JSON.stringify(hit.json);
     return {
@@ -575,95 +530,12 @@ function createMockGasHarness_({ initialTabs = {}, initialProps = {}, mockRoutes
       json: async () => JSON.parse(txt),
     };
   };
-
-  const Sheets = {
-    Spreadsheets: {
-      Values: {
-        batchUpdate: async ({ data }) => {
-          for (const item of data || []) {
-            const bang = String(item.range || "").indexOf("!");
-            const tabName = bang >= 0 ? item.range.slice(0, bang).replace(/^'|'$/g, "") : item.range;
-            const a1 = bang >= 0 ? item.range.slice(bang + 1) : "A1";
-            const sheet = ss.getSheetByName(tabName) || ss.insertSheet(tabName);
-            const m = a1.match(/^([A-Z]+)(\d+)$/i);
-            if (m && Array.isArray(item.values)) {
-              let c0 = 0;
-              for (let i = 0; i < m[1].length; i++) c0 = c0 * 26 + (m[1].toUpperCase().charCodeAt(i) - 64);
-              c0 -= 1;
-              const r0 = parseInt(m[2], 10) - 1;
-              item.values.forEach((rowVals, rOff) => {
-                while (sheet.valuesGrid.length <= r0 + rOff) sheet.valuesGrid.push([]);
-                rowVals.forEach((v, cOff) => {
-                  while (sheet.valuesGrid[r0 + rOff].length <= c0 + cOff) sheet.valuesGrid[r0 + rOff].push("");
-                  sheet.valuesGrid[r0 + rOff][c0 + cOff] = v;
-                });
-              });
-            }
-          }
-          return { totalUpdatedCells: 1 };
-        },
-      },
-    },
-  };
-
-  const Utilities = {
-    sleep: async () => { },
-    getUuid: () => crypto.randomUUID(),
-    formatDate: (dateObj, tz, pattern) => {
-      const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
-      if (isNaN(d.getTime())) return "";
-      if (pattern === "yyyy-MM-dd") {
-        if (tz === "UTC") return d.toISOString().slice(0, 10);
-        const y = d.getFullYear();
-        const m = String(d.getMonth() + 1).padStart(2, "0");
-        const day = String(d.getDate()).padStart(2, "0");
-        return `${y}-${m}-${day}`;
-      }
-      if (pattern === "dd/MM/yyyy") {
-        return d.toLocaleDateString("en-GB", { timeZone: tz || "Europe/London" });
-      }
-      if (pattern === "dd/MM/yyyy HH:mm") {
-        return d.toLocaleString("en-GB", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: tz || "Europe/London" }).replace(",", "");
-      }
-      if (pattern === "d-MMM-yy") {
-        const parts = new Intl.DateTimeFormat("en-GB", { timeZone: tz || "Europe/London", day: "numeric", month: "short", year: "2-digit" }).formatToParts(d);
-        return `${parts.find((p) => p.type === "day")?.value}-${parts.find((p) => p.type === "month")?.value}-${parts.find((p) => p.type === "year")?.value}`;
-      }
-      return d.toISOString();
-    },
-  };
-
-  const env = {
-    SpreadsheetApp: {
-      getActiveSpreadsheet: () => ss,
-      getActive: () => ss,
-      openById: async (id) => (id === spreadsheetId ? ss : ss),
-      flush: async () => { },
-      getUi: () => ({ alert: () => { }, ButtonSet: { OK: 1 } }),
-    },
-    Sheets,
-    UrlFetchApp,
-    PropertiesService,
-    Utilities,
-    DriveApp: {},
-    Drive: {},
-    CacheService: { getScriptCache: () => ({ get: () => null, put: () => { }, remove: () => { } }) },
-    LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => { } }) },
-    Session: { getScriptTimeZone: () => "Europe/London" },
-    Logger: { log: () => { } },
-    HtmlService: {},
-    ScriptApp: { getProjectTriggers: () => [] },
-    ContentService: {},
-    console: { log: () => { }, warn: () => { }, error: () => { } },
-  };
-
-  return { ss, env, fetchImpl, propsMap, gas: createMasterGasInstance(env) };
 }
 
-function diffGrids_(gasGrid = [], nativeGrid = [], tabLabel = "Tab", { ignoreUuidCols = false } = {}) {
+function diffGrids_(expectedGrid = [], actualGrid = [], tabLabel = "Tab") {
   const diffs = [];
-  const a = compactGrid2D(gasGrid);
-  const b = compactGrid2D(nativeGrid);
+  const a = compactGrid2D(expectedGrid);
+  const b = compactGrid2D(actualGrid);
   const maxR = Math.max(a.length, b.length);
   for (let r = 0; r < maxR; r++) {
     const ra = a[r] || [];
@@ -674,14 +546,11 @@ function diffGrids_(gasGrid = [], nativeGrid = [], tabLabel = "Tab", { ignoreUui
       let vb = rb[c] ?? "";
       if (va instanceof Date) va = va.toISOString().slice(0, 10);
       if (vb instanceof Date) vb = vb.toISOString().slice(0, 10);
-      if (ignoreUuidCols && r > 0 && /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(String(va)) && /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(String(vb))) {
-        continue; // New UUID generation uses randomUUID in both GAS and Node
-      }
       if (typeof va === "number" && typeof vb === "number") {
         if (Math.abs(va - vb) < 1e-6) continue;
       }
       if (String(va) !== String(vb)) {
-        diffs.push({ tab: tabLabel, cell: `R${r + 1}C${c + 1}`, gas: va, native: vb });
+        diffs.push({ tab: tabLabel, cell: `R${r + 1}C${c + 1}`, expected: va, native: vb });
         if (diffs.length >= 10) return diffs;
       }
     }
@@ -728,7 +597,7 @@ export async function verifyNativeConnectorsMockReplayParity() {
   const ctx = { clientId: "00000000-0000-0000-0000-000000000001", clientName: "MOCK_PARITY_TEST", masterSheetId: "mock_master_ss_6c", connectorPullMode: "native" };
   const fakeSleep = async () => { };
 
-  // --- Suite 1: Xero Invoices (Whole + Net-of-Credit + Recharged + Slot Reuse) ---
+  // --- Suite 1: Xero Invoices (Whole + Net-of-Credit + Recharged + Idempotent Re-pull) ---
   {
     const xeroAccounts = { Accounts: [{ Code: "200", Name: "Sales", Type: "REVENUE", Class: "REVENUE" }, { Code: "420", Name: "Recharged Travel", Type: "DIRECTCOSTS", Class: "EXPENSE" }] };
     const xeroInvs = {
@@ -747,18 +616,14 @@ export async function verifyNativeConnectorsMockReplayParity() {
       ],
     };
     const ki = makeKeyInfoBase_("Xero", "None");
-    const routes = [
+    const fetchImpl = createMockFetch_([
       { match: "/2.0/Accounts", body: xeroAccounts },
       { match: "page=1", body: xeroInvs },
       { match: "page=2", body: { Invoices: [] } },
-    ];
-    const h = createMockGasHarness_({ initialTabs: { KeyInfo: ki, InvFromApp: [], InvComp: [[]], DataChgAlert: [[]] }, initialProps: { TOKEN_EXPIRY: String(Date.now() + 3600000), ACCESS_TOKEN: "tok" }, mockRoutes: routes });
-    const gasRes = await h.gas.getXeroInvoices(true);
-    const gasGrid = h.ss.getSheetByName("InvFromApp").valuesGrid;
-
+    ]);
     const natRes = await pullNativeAccountingInvoices(ctx, {
       tokenOverride: { accessToken: "tok", tenantId: "xero-tenant-1" },
-      fetchImpl: h.fetchImpl,
+      fetchImpl,
       sleepImpl: fakeSleep,
       persistToDb: false,
       keyInfoOverride: ki,
@@ -766,17 +631,34 @@ export async function verifyNativeConnectorsMockReplayParity() {
       scriptPropsOverride: {},
       nowDate: new Date("2026-11-15T12:00:00Z"),
     });
-    const diffs = diffGrids_(gasGrid, natRes.nextGrid, "InvFromApp(XeroWhole)");
-    if (JSON.stringify(gasRes.newInvoices) !== JSON.stringify(natRes.newInvoices)) {
-      diffs.push({ tab: "DeltaLog", cell: "newInvoices", gas: gasRes.newInvoices, native: natRes.newInvoices });
+    const natRes2 = await pullNativeAccountingInvoices(ctx, {
+      tokenOverride: { accessToken: "tok", tenantId: "xero-tenant-1" },
+      fetchImpl,
+      sleepImpl: fakeSleep,
+      persistToDb: false,
+      keyInfoOverride: ki,
+      existingGridOverride: natRes.nextGrid || [],
+      scriptPropsOverride: {},
+      nowDate: new Date("2026-11-15T12:00:00Z"),
+    });
+    const diffs = [];
+    if (!natRes.success || (natRes.nextGrid?.length || 0) !== 2) {
+      diffs.push({ tab: "InvFromApp(XeroWhole)", cell: "rows", expected: "success + 2 rows", native: `${natRes.success}:${natRes.nextGrid?.length}` });
     }
+    if (String(natRes.nextGrid?.[1]?.[0] || "") !== "Acme Ltd" || String(natRes.nextGrid?.[1]?.[1] || "") !== "INV-001") {
+      diffs.push({ tab: "InvFromApp(XeroWhole)", cell: "R2C1:C2", expected: "Acme Ltd|INV-001", native: `${natRes.nextGrid?.[1]?.[0]}|${natRes.nextGrid?.[1]?.[1]}` });
+    }
+    if ((natRes.newInvoices?.length || 0) !== 1 || (natRes2.newInvoices?.length || 0) !== 0) {
+      diffs.push({ tab: "DeltaLog", cell: "newInvoices", expected: "1 then 0", native: `${natRes.newInvoices?.length}:${natRes2.newInvoices?.length}` });
+    }
+    diffs.push(...diffGrids_(natRes.nextGrid, natRes2.nextGrid, "InvFromApp(XeroWhole:idempotent)"));
     suites.push({ id: 1, name: "Xero Invoices (Whole + Net-of-Credit + Recharged)", matched: diffs.length === 0, diffs });
   }
 
   // --- Suite 2: Xero Invoices (Lines mode + part-paid rounding) ---
   {
     const ki = makeKeyInfoBase_("Xero", "None", { F8: "Lines" });
-    const routes = [
+    const fetchImpl = createMockFetch_([
       { match: "/2.0/Accounts", body: { Accounts: [{ Code: "200", Name: "Sales", Type: "REVENUE", Class: "REVENUE" }] } },
       {
         match: "page=1",
@@ -794,26 +676,40 @@ export async function verifyNativeConnectorsMockReplayParity() {
         },
       },
       { match: "page=2", body: { Invoices: [] } },
-    ];
-    const h = createMockGasHarness_({ initialTabs: { KeyInfo: ki, InvFromApp: [], InvComp: [[]], DataChgAlert: [[]] }, initialProps: { TOKEN_EXPIRY: String(Date.now() + 3600000), ACCESS_TOKEN: "tok" }, mockRoutes: routes });
-    await h.gas.getXeroInvoices(true);
+    ]);
     const natRes = await pullNativeAccountingInvoices(ctx, {
       tokenOverride: { accessToken: "tok", tenantId: "xero-tenant-1" },
-      fetchImpl: h.fetchImpl,
+      fetchImpl,
       sleepImpl: fakeSleep,
       persistToDb: false,
       keyInfoOverride: ki,
       existingGridOverride: [],
       scriptPropsOverride: {},
     });
-    const diffs = diffGrids_(h.ss.getSheetByName("InvFromApp").valuesGrid, natRes.nextGrid, "InvFromApp(XeroLines)");
+    const natRes2 = await pullNativeAccountingInvoices(ctx, {
+      tokenOverride: { accessToken: "tok", tenantId: "xero-tenant-1" },
+      fetchImpl,
+      sleepImpl: fakeSleep,
+      persistToDb: false,
+      keyInfoOverride: ki,
+      existingGridOverride: natRes.nextGrid || [],
+      scriptPropsOverride: {},
+    });
+    const diffs = [];
+    if (!natRes.success || (natRes.nextGrid?.length || 0) !== 3) {
+      diffs.push({ tab: "InvFromApp(XeroLines)", cell: "rows", expected: "success + 3 rows", native: `${natRes.success}:${natRes.nextGrid?.length}` });
+    }
+    if (String(natRes.nextGrid?.[1]?.[0] || "") !== "Beta Co") {
+      diffs.push({ tab: "InvFromApp(XeroLines)", cell: "R2C1", expected: "Beta Co", native: natRes.nextGrid?.[1]?.[0] });
+    }
+    diffs.push(...diffGrids_(natRes.nextGrid, natRes2.nextGrid, "InvFromApp(XeroLines:idempotent)"));
     suites.push({ id: 2, name: "Xero Invoices (Lines + proportional part-paid)", matched: diffs.length === 0, diffs });
   }
 
   // --- Suite 3: QuickBooks Invoices (Whole + CreditMemo + Payment Dates) ---
   {
     const ki = makeKeyInfoBase_("QuickBooks", "None");
-    const routes = [
+    const fetchImpl = createMockFetch_([
       {
         match: "FROM%20Invoice",
         body: {
@@ -831,26 +727,40 @@ export async function verifyNativeConnectorsMockReplayParity() {
       { match: "FROM%20Payment", body: { QueryResponse: { Payment: [{ Id: "pmt-1", TxnDate: "2026-10-12" }] } } },
       { match: "FROM%20Account", body: { QueryResponse: { Account: [{ Id: "a1", Name: "Income", AcctNum: "200" }] } } },
       { match: "FROM%20Item", body: { QueryResponse: { Item: [{ Id: "1", Name: "Services", IncomeAccountRef: { value: "a1", name: "Income" } }] } } },
-    ];
-    const h = createMockGasHarness_({ initialTabs: { KeyInfo: ki, InvFromApp: [], InvComp: [[]], DataChgAlert: [[]] }, initialProps: { TOKEN_EXPIRY: String(Date.now() + 3600000), ACCESS_TOKEN: "tok" }, mockRoutes: routes });
-    await h.gas.getQuickbooksInvoices(true);
+    ]);
     const natRes = await pullNativeAccountingInvoices(ctx, {
       tokenOverride: { accessToken: "tok", realmId: "1234567890" },
-      fetchImpl: h.fetchImpl,
+      fetchImpl,
       sleepImpl: fakeSleep,
       persistToDb: false,
       keyInfoOverride: ki,
       existingGridOverride: [],
       scriptPropsOverride: {},
     });
-    const diffs = diffGrids_(h.ss.getSheetByName("InvFromApp").valuesGrid, natRes.nextGrid, "InvFromApp(QBWhole)");
+    const natRes2 = await pullNativeAccountingInvoices(ctx, {
+      tokenOverride: { accessToken: "tok", realmId: "1234567890" },
+      fetchImpl,
+      sleepImpl: fakeSleep,
+      persistToDb: false,
+      keyInfoOverride: ki,
+      existingGridOverride: natRes.nextGrid || [],
+      scriptPropsOverride: {},
+    });
+    const diffs = [];
+    if (!natRes.success || (natRes.nextGrid?.length || 0) !== 2) {
+      diffs.push({ tab: "InvFromApp(QBWhole)", cell: "rows", expected: "success + 2 rows", native: `${natRes.success}:${natRes.nextGrid?.length}` });
+    }
+    if (String(natRes.nextGrid?.[1]?.[0] || "") !== "Gamma Agency" || String(natRes.nextGrid?.[1]?.[1] || "") !== "1010") {
+      diffs.push({ tab: "InvFromApp(QBWhole)", cell: "R2C1:C2", expected: "Gamma Agency|1010", native: `${natRes.nextGrid?.[1]?.[0]}|${natRes.nextGrid?.[1]?.[1]}` });
+    }
+    diffs.push(...diffGrids_(natRes.nextGrid, natRes2.nextGrid, "InvFromApp(QBWhole:idempotent)"));
     suites.push({ id: 3, name: "QuickBooks Invoices (Whole + CreditMemo + Payment Dates)", matched: diffs.length === 0, diffs });
   }
 
   // --- Suite 4: QuickBooks Invoices (Lines + TaxCode VAT + rounding) ---
   {
     const ki = makeKeyInfoBase_("QuickBooks", "None", { F8: "Lines" });
-    const routes = [
+    const fetchImpl = createMockFetch_([
       { match: "FROM%20TaxCode", body: { QueryResponse: { TaxCode: [{ Id: "6", Name: "20.0% S", Taxable: true }] } } },
       {
         match: "FROM%20Invoice",
@@ -870,26 +780,40 @@ export async function verifyNativeConnectorsMockReplayParity() {
       },
       { match: "FROM%20Account", body: { QueryResponse: { Account: [] } } },
       { match: "FROM%20Item", body: { QueryResponse: { Item: [] } } },
-    ];
-    const h = createMockGasHarness_({ initialTabs: { KeyInfo: ki, InvFromApp: [], InvComp: [[]], DataChgAlert: [[]] }, initialProps: { TOKEN_EXPIRY: String(Date.now() + 3600000), ACCESS_TOKEN: "tok" }, mockRoutes: routes });
-    await h.gas.getQuickbooksInvoices(true);
+    ]);
     const natRes = await pullNativeAccountingInvoices(ctx, {
       tokenOverride: { accessToken: "tok", realmId: "1234567890" },
-      fetchImpl: h.fetchImpl,
+      fetchImpl,
       sleepImpl: fakeSleep,
       persistToDb: false,
       keyInfoOverride: ki,
       existingGridOverride: [],
       scriptPropsOverride: {},
     });
-    const diffs = diffGrids_(h.ss.getSheetByName("InvFromApp").valuesGrid, natRes.nextGrid, "InvFromApp(QBLines)");
+    const natRes2 = await pullNativeAccountingInvoices(ctx, {
+      tokenOverride: { accessToken: "tok", realmId: "1234567890" },
+      fetchImpl,
+      sleepImpl: fakeSleep,
+      persistToDb: false,
+      keyInfoOverride: ki,
+      existingGridOverride: natRes.nextGrid || [],
+      scriptPropsOverride: {},
+    });
+    const diffs = [];
+    if (!natRes.success || (natRes.nextGrid?.length || 0) !== 3) {
+      diffs.push({ tab: "InvFromApp(QBLines)", cell: "rows", expected: "success + 3 rows", native: `${natRes.success}:${natRes.nextGrid?.length}` });
+    }
+    if (String(natRes.nextGrid?.[1]?.[0] || "") !== "Delta Ltd") {
+      diffs.push({ tab: "InvFromApp(QBLines)", cell: "R2C1", expected: "Delta Ltd", native: natRes.nextGrid?.[1]?.[0] });
+    }
+    diffs.push(...diffGrids_(natRes.nextGrid, natRes2.nextGrid, "InvFromApp(QBLines:idempotent)"));
     suites.push({ id: 4, name: "QuickBooks Invoices (Lines + TaxCode VAT)", matched: diffs.length === 0, diffs });
   }
 
   // --- Suite 5: Xero Direct Costs (`ACCPAY` + `SPEND` + `ManualJournals` + `makeIdsUnique_`) ---
   {
     const ki = makeKeyInfoBase_("Xero", "None");
-    const routes = [
+    const fetchImpl = createMockFetch_([
       { match: "/2.0/Accounts", body: { Accounts: [{ Code: "400", Name: "Direct Costs" }, { Code: "410", Name: "Contractors" }] } },
       {
         match: (u) => u.includes("ACCPAY") && u.includes("page=1"),
@@ -909,29 +833,43 @@ export async function verifyNativeConnectorsMockReplayParity() {
       { match: "ACCPAY", body: { Invoices: [] } },
       { match: "SPEND", body: { BankTransactions: [] } },
       { match: "ManualJournals", body: { ManualJournals: [] } },
-    ];
-    const h = createMockGasHarness_({ initialTabs: { KeyInfo: ki, JnlsFromApp: [], DirComp: [[]] }, initialProps: { TOKEN_EXPIRY: String(Date.now() + 3600000), ACCESS_TOKEN: "tok" }, mockRoutes: routes });
-    const gasRes = await h.gas.syncAccountingDataToSheet(true);
+    ]);
     const natRes = await pullNativeAccountingDirectCosts(ctx, {
       tokenOverride: { accessToken: "tok", tenantId: "xero-tenant-1" },
-      fetchImpl: h.fetchImpl,
+      fetchImpl,
       sleepImpl: fakeSleep,
       persistToDb: false,
       keyInfoOverride: ki,
       existingGridOverride: [],
       nowDate: new Date("2026-11-15T12:00:00Z"),
     });
-    const diffs = diffGrids_(h.ss.getSheetByName("JnlsFromApp").valuesGrid, natRes.nextGrid, "JnlsFromApp(Xero)");
-    if (JSON.stringify(gasRes.newExpenses) !== JSON.stringify(natRes.newExpenses)) {
-      diffs.push({ tab: "DeltaLog", cell: "newExpenses", gas: gasRes.newExpenses, native: natRes.newExpenses });
+    const natRes2 = await pullNativeAccountingDirectCosts(ctx, {
+      tokenOverride: { accessToken: "tok", tenantId: "xero-tenant-1" },
+      fetchImpl,
+      sleepImpl: fakeSleep,
+      persistToDb: false,
+      keyInfoOverride: ki,
+      existingGridOverride: natRes.nextGrid || [],
+      nowDate: new Date("2026-11-15T12:00:00Z"),
+    });
+    const diffs = [];
+    if (!natRes.success || (natRes.nextGrid?.length || 0) !== 3) {
+      diffs.push({ tab: "JnlsFromApp(Xero)", cell: "rows", expected: "success + 3 rows", native: `${natRes.success}:${natRes.nextGrid?.length}` });
     }
+    if (!natRes.nextGrid?.[1]?.[0] || natRes.nextGrid?.[1]?.[0] === natRes.nextGrid?.[2]?.[0]) {
+      diffs.push({ tab: "JnlsFromApp(Xero)", cell: "uniqueIds", expected: "distinct line IDs", native: `${natRes.nextGrid?.[1]?.[0]} vs ${natRes.nextGrid?.[2]?.[0]}` });
+    }
+    if ((natRes.newExpenses?.length || 0) !== 2 || (natRes2.newExpenses?.length || 0) !== 0) {
+      diffs.push({ tab: "DeltaLog", cell: "newExpenses", expected: "2 then 0", native: `${natRes.newExpenses?.length}:${natRes2.newExpenses?.length}` });
+    }
+    diffs.push(...diffGrids_(natRes.nextGrid, natRes2.nextGrid, "JnlsFromApp(Xero:idempotent)"));
     suites.push({ id: 5, name: "Xero Direct Costs (Bills + Payments + makeIdsUnique_)", matched: diffs.length === 0, diffs });
   }
 
   // --- Suite 6: QuickBooks Direct Costs (`Bill` + `BillPayment` + `Item`) ---
   {
     const ki = makeKeyInfoBase_("QuickBooks", "None");
-    const routes = [
+    const fetchImpl = createMockFetch_([
       { match: "FROM%20Account", body: { QueryResponse: { Account: [{ Id: "a400", Name: "Direct Costs", AcctNum: "400" }] } } },
       { match: "FROM%20Item", body: { QueryResponse: { Item: [{ Id: "it1", Name: "Subcontractor", ExpenseAccountRef: { value: "a400", name: "Direct Costs" } }] } } },
       { match: "FROM%20TaxCode", body: { QueryResponse: { TaxCode: [] } } },
@@ -954,26 +892,37 @@ export async function verifyNativeConnectorsMockReplayParity() {
       { match: "FROM%20BillPayment", body: { QueryResponse: { BillPayment: [{ Id: "bp-1", TxnDate: "2026-10-25" }] } } },
       { match: "FROM%20Purchase", body: { QueryResponse: { Purchase: [] } } },
       { match: "FROM%20JournalEntry", body: { QueryResponse: { JournalEntry: [] } } },
-    ];
-    const h = createMockGasHarness_({ initialTabs: { KeyInfo: ki, JnlsFromApp: [], DirComp: [[]] }, initialProps: { TOKEN_EXPIRY: String(Date.now() + 3600000), ACCESS_TOKEN: "tok" }, mockRoutes: routes });
-    await h.gas.syncAccountingDataToSheet(true);
+    ]);
     const natRes = await pullNativeAccountingDirectCosts(ctx, {
       tokenOverride: { accessToken: "tok", realmId: "1234567890" },
-      fetchImpl: h.fetchImpl,
+      fetchImpl,
       sleepImpl: fakeSleep,
       persistToDb: false,
       keyInfoOverride: ki,
       existingGridOverride: [],
       nowDate: new Date("2026-11-15T12:00:00Z"),
     });
-    const diffs = diffGrids_(h.ss.getSheetByName("JnlsFromApp").valuesGrid, natRes.nextGrid, "JnlsFromApp(QB)");
+    const natRes2 = await pullNativeAccountingDirectCosts(ctx, {
+      tokenOverride: { accessToken: "tok", realmId: "1234567890" },
+      fetchImpl,
+      sleepImpl: fakeSleep,
+      persistToDb: false,
+      keyInfoOverride: ki,
+      existingGridOverride: natRes.nextGrid || [],
+      nowDate: new Date("2026-11-15T12:00:00Z"),
+    });
+    const diffs = [];
+    if (!natRes.success || (natRes.nextGrid?.length || 0) !== 3) {
+      diffs.push({ tab: "JnlsFromApp(QB)", cell: "rows", expected: "success + 3 rows", native: `${natRes.success}:${natRes.nextGrid?.length}` });
+    }
+    diffs.push(...diffGrids_(natRes.nextGrid, natRes2.nextGrid, "JnlsFromApp(QB:idempotent)"));
     suites.push({ id: 6, name: "QuickBooks Direct Costs (Bills + Item + BillPayment)", matched: diffs.length === 0, diffs });
   }
 
   // --- Suite 7: Rolling 12m P&L (Xero) & COA Refresh ---
   {
     const ki = makeKeyInfoBase_("Xero", "None");
-    const routes = [
+    const fetchImpl = createMockFetch_([
       {
         match: "ProfitAndLoss",
         body: {
@@ -986,28 +935,29 @@ export async function verifyNativeConnectorsMockReplayParity() {
         },
       },
       { match: "/2.0/Accounts", body: { Accounts: [{ Code: "400", Name: "Direct Costs" }, { Code: "410", Name: "Contractors" }] } },
-    ];
-    const h = createMockGasHarness_({ initialTabs: { KeyInfo: ki, PLFromApp: [], PLComp: [[]] }, initialProps: { TOKEN_EXPIRY: String(Date.now() + 3600000), ACCESS_TOKEN: "tok" }, mockRoutes: routes });
-    await h.gas.getXeroProfitAndLossReport(true);
+    ]);
     const natPl = await pullNativeProfitAndLoss(ctx, {
       tokenOverride: { accessToken: "tok", tenantId: "xero-tenant-1" },
-      fetchImpl: h.fetchImpl,
+      fetchImpl,
       sleepImpl: fakeSleep,
       persistToDb: false,
       keyInfoOverride: ki,
     });
-    await h.gas.refreshAccountingToolChartOfAccounts(true);
     const natCoa = await refreshNativeChartOfAccountsDirect(ctx, {
       tokenOverride: { accessToken: "tok", tenantId: "xero-tenant-1" },
-      fetchImpl: h.fetchImpl,
+      fetchImpl,
       sleepImpl: fakeSleep,
       persistToDb: false,
       keyInfoOverride: ki,
     });
-    const diffs = diffGrids_(h.ss.getSheetByName("PLFromApp").valuesGrid, natPl.nextGrid, "PLFromApp(Xero)");
-    const gasAw = [h.ss.getSheetByName("KeyInfo").valuesGrid?.[1]?.[48], h.ss.getSheetByName("KeyInfo").valuesGrid?.[2]?.[48]];
-    if (JSON.stringify(gasAw) !== JSON.stringify(natCoa.categories)) {
-      diffs.push({ tab: "KeyInfo!AW", cell: "AW2:AW3", gas: gasAw, native: natCoa.categories });
+    const diffs = [];
+    const plCats = (natPl.nextGrid || []).slice(1).map((r) => String(r?.[0] || ""));
+    if (!natPl.success || !plCats.includes("Sales") || !plCats.includes("Contractors")) {
+      diffs.push({ tab: "PLFromApp(Xero)", cell: "categories", expected: "Sales & Contractors", native: plCats });
+    }
+    const expectedCoa = ["400 - Direct Costs", "410 - Contractors"];
+    if (JSON.stringify(expectedCoa) !== JSON.stringify(natCoa.categories)) {
+      diffs.push({ tab: "KeyInfo!AW", cell: "AW2:AW3", expected: expectedCoa, native: natCoa.categories });
     }
     suites.push({ id: 7, name: "Xero 12m Rolling P&L & Chart of Accounts Refresh", matched: diffs.length === 0, diffs });
   }
@@ -1015,50 +965,48 @@ export async function verifyNativeConnectorsMockReplayParity() {
   // --- Suite 8: HubSpot + Pipedrive CRM ---
   {
     const kiHs = makeKeyInfoBase_("Xero", "HubSpot");
-    const routesHs = [
+    const fetchHs = createMockFetch_([
       { match: "/crm/v3/properties/deals", body: { results: [{ name: "dealname", label: "Deal Name", hidden: false }, { name: "closedate", label: "Close Date", hidden: false }] } },
       { match: "/crm/v3/objects/deals/search", body: { results: [{ id: "hs-1", createdAt: "2026-10-01T10:00:00Z", updatedAt: "2026-10-02T10:00:00Z", properties: { dealname: "Retainer Deal", dealstage: "qualifiedtobuy", amount: "5000", pipeline: "default", closedate: "2026-11-01" } }] } },
-    ];
-    const hHs = createMockGasHarness_({ initialTabs: { KeyInfo: kiHs, DataFromCRM: [], CRMComp: [[]], DataChgAlert: [[]] }, initialProps: { HUBSPOT_ACCESS_TOKEN: "tok", HUBSPOT_REFRESH_TOKEN: "ref" }, mockRoutes: routesHs });
-    hHs.propsMap.set("CRM_ACCESS", "tok");
-    // Bypass local library refresh in HubSpot mock by supplying existing HubSpot tokens via Broker stub or testing export + write
-    await hHs.gas.writeHubSpotDataToSheet(await hHs.gas.fetchHubSpotDeals_("tok"));
+    ]);
     const natHs = await pullNativeCrmDeals(ctx, {
       tokenOverride: { accessToken: "tok" },
-      fetchImpl: hHs.fetchImpl,
+      fetchImpl: fetchHs,
       sleepImpl: fakeSleep,
       persistToDb: false,
       keyInfoOverride: kiHs,
       existingGridOverride: [],
       scriptPropsOverride: {},
     });
-    const diffsHs = diffGrids_(hHs.ss.getSheetByName("DataFromCRM").valuesGrid, natHs.nextGrid, "DataFromCRM(HubSpot)");
 
     const kiPd = makeKeyInfoBase_("Xero", "Pipedrive");
-    const routesPd = [
+    const fetchPd = createMockFetch_([
       { match: "/v1/dealFields", body: { data: [] } },
       { match: "/v1/deals", body: { data: [{ id: 99, title: "PD Deal", person_name: "Sam", org_name: "Org", status: "open", value: 2500, currency: "GBP", probability: 75, owner_name: "Paul", add_time: "2026-10-01 09:00:00", update_time: "2026-10-02 09:00:00" }] } },
-    ];
-    const hPd = createMockGasHarness_({ initialTabs: { KeyInfo: kiPd, DataFromCRM: [], CRMComp: [[]], DataChgAlert: [[]] }, mockRoutes: routesPd });
-    await hPd.gas.writePipeDriveDataToSheet(await hPd.gas.fetchPipedriveOpportunities_("tok"));
+    ]);
     const natPd = await pullNativeCrmDeals(ctx, {
       tokenOverride: { accessToken: "tok" },
-      fetchImpl: hPd.fetchImpl,
+      fetchImpl: fetchPd,
       sleepImpl: fakeSleep,
       persistToDb: false,
       keyInfoOverride: kiPd,
       existingGridOverride: [],
       scriptPropsOverride: {},
     });
-    const diffsPd = diffGrids_(hPd.ss.getSheetByName("DataFromCRM").valuesGrid, natPd.nextGrid, "DataFromCRM(Pipedrive)");
-    const diffs = [...diffsHs, ...diffsPd];
+    const diffs = [];
+    if (!natHs.success || (natHs.nextGrid?.length || 0) !== 2) {
+      diffs.push({ tab: "DataFromCRM(HubSpot)", cell: "rows", expected: "success + 2 rows", native: `${natHs.success}:${natHs.nextGrid?.length}` });
+    }
+    if (!natPd.success || (natPd.nextGrid?.length || 0) !== 2) {
+      diffs.push({ tab: "DataFromCRM(Pipedrive)", cell: "rows", expected: "success + 2 rows", native: `${natPd.success}:${natPd.nextGrid?.length}` });
+    }
     suites.push({ id: 8, name: "HubSpot + Pipedrive CRM Pulls", matched: diffs.length === 0, diffs });
   }
 
   // --- Suite 9: Monday.com + ClickUp CRM ---
   {
     const kiMo = makeKeyInfoBase_("Xero", "Monday", { X24: "987654" });
-    const routesMo = [
+    const fetchMo = createMockFetch_([
       {
         match: "api.monday.com/v2",
         body: (_u, opts) => {
@@ -1067,82 +1015,82 @@ export async function verifyNativeConnectorsMockReplayParity() {
           return { data: { boards: [{ items_page: { cursor: null, items: [{ id: "m1", name: "Site Build", created_at: "2026-10-01", updated_at: "2026-10-02", column_values: [{ id: "status", text: "Won" }, { id: "numbers", text: "8000" }] }] } }] } };
         },
       },
-    ];
-    const hMo = createMockGasHarness_({ initialTabs: { KeyInfo: kiMo, DataFromCRM: [], CRMComp: [[]], DataChgAlert: [[]] }, initialProps: { MONDAY_ACCESS_TOKEN: "raw-mo-tok" }, mockRoutes: routesMo });
-    await hMo.gas.exportMondayBoardToSheet(true);
+    ]);
     const natMo = await pullNativeCrmDeals(ctx, {
       tokenOverride: { accessToken: "raw-mo-tok" },
-      fetchImpl: hMo.fetchImpl,
+      fetchImpl: fetchMo,
       sleepImpl: fakeSleep,
       persistToDb: false,
       keyInfoOverride: kiMo,
       existingGridOverride: [],
       scriptPropsOverride: {},
     });
-    const diffsMo = diffGrids_(hMo.ss.getSheetByName("DataFromCRM").valuesGrid, natMo.nextGrid, "DataFromCRM(Monday)");
 
     const kiCu = makeKeyInfoBase_("Xero", "ClickUp", { X16: "list-42", X17: "view-42" });
-    const routesCu = [
+    const fetchCu = createMockFetch_([
       {
         match: "api.clickup.com",
         body: (_u) => _u.includes("page=0")
           ? { tasks: [{ id: "t1", custom_id: "CU-1", name: "App Audit", status: { status: "open" }, start_date: "1727740800000", due_date: "1730419200000", date_created: "1727740800000", assignees: [{ username: "alice" }], priority: { priority: "high" }, url: "https://app.clickup.com/t/t1", custom_fields: [] }] }
           : { tasks: [] },
       },
-    ];
-    const hCu = createMockGasHarness_({ initialTabs: { KeyInfo: kiCu, DataFromCRM: [], CRMComp: [[]], DataChgAlert: [[]] }, initialProps: { CLICKUP_ACCESS_TOKEN: "raw-cu-tok" }, mockRoutes: routesCu });
-    await hCu.gas.exportClickUpListToSheet(true);
+    ]);
     const natCu = await pullNativeCrmDeals(ctx, {
       tokenOverride: { accessToken: "raw-cu-tok" },
-      fetchImpl: hCu.fetchImpl,
+      fetchImpl: fetchCu,
       sleepImpl: fakeSleep,
       persistToDb: false,
       keyInfoOverride: kiCu,
       existingGridOverride: [],
       scriptPropsOverride: {},
     });
-    const diffsCu = diffGrids_(hCu.ss.getSheetByName("DataFromCRM").valuesGrid, natCu.nextGrid, "DataFromCRM(ClickUp)");
-    const diffs = [...diffsMo, ...diffsCu];
+    const diffs = [];
+    if (!natMo.success || (natMo.nextGrid?.length || 0) !== 2) {
+      diffs.push({ tab: "DataFromCRM(Monday)", cell: "rows", expected: "success + 2 rows", native: `${natMo.success}:${natMo.nextGrid?.length}` });
+    }
+    if (!natCu.success || (natCu.nextGrid?.length || 0) !== 2) {
+      diffs.push({ tab: "DataFromCRM(ClickUp)", cell: "rows", expected: "success + 2 rows", native: `${natCu.success}:${natCu.nextGrid?.length}` });
+    }
     suites.push({ id: 9, name: "Monday.com + ClickUp CRM Pulls", matched: diffs.length === 0, diffs });
   }
 
   // --- Suite 10: Close + Capsule CRM ---
   {
     const kiCl = makeKeyInfoBase_("Xero", "Close");
-    const routesCl = [
+    const fetchCl = createMockFetch_([
       { match: "custom_field/opportunity", body: { data: [] } },
       { match: "v1/opportunity", body: { has_more: false, data: [{ id: "oppo_1", lead_id: "lead_1", lead_name: "Close Co", status_label: "Proposal", value: 450000, value_period: "one_time", confidence: 80, date_created: "2026-10-01T10:00:00Z", date_updated: "2026-10-02T10:00:00Z", date_won: null, user_name: "Bob" }] } },
-    ];
-    const hCl = createMockGasHarness_({ initialTabs: { KeyInfo: kiCl, DataFromCRM: [], CRMComp: [[]], DataChgAlert: [[]] }, mockRoutes: routesCl });
-    await hCl.gas.writeCloseOpportunitiesToSheet(await hCl.gas.fetchCloseOpportunities_("tok"));
+    ]);
     const natCl = await pullNativeCrmDeals(ctx, {
       tokenOverride: { accessToken: "tok" },
-      fetchImpl: hCl.fetchImpl,
+      fetchImpl: fetchCl,
       sleepImpl: fakeSleep,
       persistToDb: false,
       keyInfoOverride: kiCl,
       existingGridOverride: [],
       scriptPropsOverride: {},
     });
-    const diffsCl = diffGrids_(hCl.ss.getSheetByName("DataFromCRM").valuesGrid, natCl.nextGrid, "DataFromCRM(Close)");
 
     const kiCa = makeKeyInfoBase_("Xero", "Capsule");
-    const routesCa = [
+    const fetchCa = createMockFetch_([
       { match: "api.capsulecrm.com", body: { opportunities: [{ id: 777, name: "Brand Launch", description: "Full", party: { id: 1, name: "Kite Ltd" }, milestone: { name: "Qualified", probability: 60 }, value: { amount: 9000, currency: "GBP" }, expectedCloseOn: "2026-12-01", owner: { name: "Dana" }, createdAt: "2026-10-01T10:00:00Z", updatedAt: "2026-10-02T10:00:00Z", fields: [] }] } },
-    ];
-    const hCa = createMockGasHarness_({ initialTabs: { KeyInfo: kiCa, DataFromCRM: [], CRMComp: [[]], DataChgAlert: [[]] }, mockRoutes: routesCa });
-    await hCa.gas.writeCapsuleDataToSheet(await hCa.gas.fetchCapsuleOpportunities_("tok"));
+    ]);
     const natCa = await pullNativeCrmDeals(ctx, {
       tokenOverride: { accessToken: "tok" },
-      fetchImpl: hCa.fetchImpl,
+      fetchImpl: fetchCa,
       sleepImpl: fakeSleep,
       persistToDb: false,
       keyInfoOverride: kiCa,
       existingGridOverride: [],
       scriptPropsOverride: {},
     });
-    const diffsCa = diffGrids_(hCa.ss.getSheetByName("DataFromCRM").valuesGrid, natCa.nextGrid, "DataFromCRM(Capsule)");
-    const diffs = [...diffsCl, ...diffsCa];
+    const diffs = [];
+    if (!natCl.success || (natCl.nextGrid?.length || 0) !== 2) {
+      diffs.push({ tab: "DataFromCRM(Close)", cell: "rows", expected: "success + 2 rows", native: `${natCl.success}:${natCl.nextGrid?.length}` });
+    }
+    if (!natCa.success || (natCa.nextGrid?.length || 0) !== 2) {
+      diffs.push({ tab: "DataFromCRM(Capsule)", cell: "rows", expected: "success + 2 rows", native: `${natCa.success}:${natCa.nextGrid?.length}` });
+    }
     suites.push({ id: 10, name: "Close + Capsule CRM Pulls", matched: diffs.length === 0, diffs });
   }
 
@@ -1158,14 +1106,13 @@ export async function verifyNativeConnectorsMockReplayParity() {
       X13: "Client, Job, Value",
       X14: 1,
     });
-    const routesGs = [
+    const fetchGs = createMockFetch_([
       { match: "fields=sheets.properties.title", body: { sheets: [{ properties: { title: "PipelineFeed" } }] } },
       { match: "values/PipelineFeed", body: { values: [["Client", "Job", "Value"], ["Acme Ltd", "Brand Refresh", 5500], ["New Co", "Audit", 2000]] } },
-    ];
-    const hGs = createMockGasHarness_({ initialTabs: { KeyInfo: kiGs, CRMGoogleBridge: existingBridge, DataFromCRM: [], CRMComp: [[]] }, mockRoutes: routesGs });
+    ]);
     const natGs = await pullNativeCrmDeals(ctx, {
       tokenOverride: { accessToken: "gs-tok" },
-      fetchImpl: hGs.fetchImpl,
+      fetchImpl: fetchGs,
       sleepImpl: fakeSleep,
       persistToDb: false,
       keyInfoOverride: kiGs,
@@ -1175,10 +1122,10 @@ export async function verifyNativeConnectorsMockReplayParity() {
     });
     const diffs = [];
     if (natGs.nextGrid?.[1]?.[3] !== "11111111-1111-4111-8111-111111111111") {
-      diffs.push({ tab: "CRMGoogleBridge", cell: "R2C4", gas: "11111111-1111-4111-8111-111111111111", native: natGs.nextGrid?.[1]?.[3] });
+      diffs.push({ tab: "CRMGoogleBridge", cell: "R2C4", expected: "11111111-1111-4111-8111-111111111111", native: natGs.nextGrid?.[1]?.[3] });
     }
     if (!natGs.nextGrid?.[2]?.[3] || natGs.nextGrid.length !== 3) {
-      diffs.push({ tab: "DataFromCRM", cell: "rows", gas: 3, native: natGs.nextGrid?.length });
+      diffs.push({ tab: "DataFromCRM", cell: "rows", expected: 3, native: natGs.nextGrid?.length });
     }
     suites.push({ id: 11, name: "External Google Sheets CRM (CRMGoogleBridge weighted match)", matched: diffs.length === 0, diffs });
   }
@@ -1199,16 +1146,13 @@ export async function verifyNativeConnectorsMockReplayParity() {
       X40: 1,
       X41: "Client, Job, Value",
     });
-    const routesXl = [
+    const fetchXl = createMockFetch_([
       { match: "graph.microsoft.com", body: { values: [["Client", "Job", "Value"], ["One Co", "Project A", 3000]] } },
-    ];
-    const hXl = createMockGasHarness_({ initialTabs: { KeyInfo: kiXl, CRMExcelBridge: existingBridge, DataFromCRM: existingBridge, CRMComp: [[]] }, mockRoutes: routesXl });
-    // 1. Check GAS swing guard block vs Native swing guard block (4 -> 1 = -75% / -3 rows -> BLOCKED)
-    const gasGuardBlocked = hXl.gas.guardCrmRowCountSwing_(1, "Excel", true);
+    ]);
     const natGuardBlocked = guardNativeCrmRowCountSwing({ existingCount: 4, incomingCount: 1, crmTool: "Excel", scriptProps: {} });
     const natBlockedPull = await pullNativeCrmDeals(ctx, {
       tokenOverride: { accessToken: "xl-tok" },
-      fetchImpl: hXl.fetchImpl,
+      fetchImpl: fetchXl,
       sleepImpl: fakeSleep,
       persistToDb: false,
       keyInfoOverride: kiXl,
@@ -1217,10 +1161,9 @@ export async function verifyNativeConnectorsMockReplayParity() {
       scriptPropsOverride: {},
     });
 
-    // 2. Now check one-time override passes in BOTH GAS & Native
     const natOverridePull = await pullNativeCrmDeals(ctx, {
       tokenOverride: { accessToken: "xl-tok" },
-      fetchImpl: hXl.fetchImpl,
+      fetchImpl: fetchXl,
       sleepImpl: fakeSleep,
       persistToDb: false,
       keyInfoOverride: kiXl,
@@ -1230,11 +1173,11 @@ export async function verifyNativeConnectorsMockReplayParity() {
     });
 
     const diffs = [];
-    if (Boolean(gasGuardBlocked?.allowed) !== false || Boolean(natGuardBlocked?.allowed) !== false || !natBlockedPull.blocked) {
-      diffs.push({ tab: "SwingGuard", cell: "blocked", gas: gasGuardBlocked?.allowed, native: natBlockedPull.blocked });
+    if (Boolean(natGuardBlocked?.allowed) !== false || !natBlockedPull.blocked) {
+      diffs.push({ tab: "SwingGuard", cell: "blocked", expected: true, native: natBlockedPull.blocked });
     }
     if (!natOverridePull.success || !natOverridePull.overrideUsed || natOverridePull.nextGrid?.[1]?.[3] !== "22222222-2222-4222-8222-222222222222") {
-      diffs.push({ tab: "ExcelBridgeOverride", cell: "R2C4", gas: "allowed+preserved", native: natOverridePull });
+      diffs.push({ tab: "ExcelBridgeOverride", cell: "R2C4", expected: "allowed+preserved", native: natOverridePull });
     }
     suites.push({ id: 12, name: "External Excel CRM + ±25% Swing Guard & Override", matched: diffs.length === 0, diffs });
   }
@@ -1257,17 +1200,11 @@ export async function verifyNativeConnectorsMockReplayParity() {
     ];
     const xlExistingBridge = [
       xlHeaders,
-      // 0: Next 15 (serial dates + raw numbers stored in bridge)
       ["Next 15 ", "Internal leadership events", "Patrick + Gareth", "Team Coaching", 45000, 46402, 46741, 0.5, "uuid-next15"],
-      // 1: SMG (all 5 key fields will be edited)
       ["SMG", "Diagnostic", "Patrick + Gareth", "Team Coaching", 20000, 46402, 46445, 0.2, "uuid-smg"],
-      // 2: Channel 4 (blank revenue, rewritten job & dates, matching secondary cols & same row)
       ["Channel 4", "Commercial team transformation support", "Charli + Patrick", "Business Advisory", "", 46357, 46448, "", "uuid-c4"],
-      // 3: Beta Ltd (all optional fields blank — must NOT phantom-match Gamma Ltd)
       ["Beta Ltd", "Discovery", "", "", "", "", "", "", "uuid-beta"],
-      // 4: Acme Co (old unrelated deal at row index 4; incoming replacement will be at row index 10)
       ["Acme Co", "Annual brand strategy workshop", "Alice", "Advisory", 30000, 46402, 46450, 0.5, "uuid-acme-old"],
-      // 5..9: Filler rows so rowDistance for Acme Co exceeds Pass 2b threshold
       ["Filler 1", "Job F1", "Rep1", "Type1", 1000, 46402, 46410, 0.5, "uuid-f1"],
       ["Filler 2", "Job F2", "Rep2", "Type2", 2000, 46402, 46410, 0.5, "uuid-f2"],
       ["Filler 3", "Job F3", "Rep3", "Type3", 3000, 46402, 46410, 0.5, "uuid-f3"],
@@ -1277,23 +1214,16 @@ export async function verifyNativeConnectorsMockReplayParity() {
 
     const xlIncomingSheet = [
       ["Client", "Nature of the Work", "BD Leads", "Project type", "Deal value", "Est. start date", "Est. end date", "Probability"],
-      // 0: Next 15 formatted display strings from Graph /usedRange text
       ["Next 15 ", "Internal leadership support events", "Patrick + Gareth", "Team Coaching", "£25,000.00", "15/01/2027", "20/12/2027", "70%"],
-      // 1: SMG all 5 key columns changed
       ["SMG", "Team diagnostic + coaching", "Patrick + Gareth", "Team Coaching", "£50,000.00", "01/02/2027", "27/04/2027", "40%"],
-      // 2: Channel 4 blank-value rewrite
       ["Channel 4", "Branded content strategy planning", "Charli + Patrick", "Business Advisory", "-", "15/01/2027", "28/02/2027", "N/A"],
-      // 3: Gamma Ltd blank fields (must NOT match Beta Ltd)
       ["Gamma Ltd", "Discovery", "", "", "", "", "", ""],
-      // 4: Filler 1..5 unchanged
       ["Filler 1", "Job F1", "Rep1", "Type1", "£1,000.00", "15/01/2027", "23/01/2027", "50%"],
       ["Filler 2", "Job F2", "Rep2", "Type2", "£2,000.00", "15/01/2027", "23/01/2027", "50%"],
       ["Filler 3", "Job F3", "Rep3", "Type3", "£3,000.00", "15/01/2027", "23/01/2027", "50%"],
       ["Filler 4", "Job F4", "Rep4", "Type4", "£4,000.00", "15/01/2027", "23/01/2027", "50%"],
       ["Filler 5", "Job F5", "Rep5", "Type5", "£5,000.00", "15/01/2027", "23/01/2027", "50%"],
-      // 9: Extra filler to push Acme Co replacement to index 10 (rowDistance = 6 from bridge idx 4)
       ["Filler 6", "Job F6", "Rep6", "Type6", "£6,000.00", "15/01/2027", "23/01/2027", "50%"],
-      // 10: Acme Co unrelated replacement deal (must get NEW UUID)
       ["Acme Co", "Payroll software migration", "Bob", "Engineering", "£8,000.00", "01/09/2027", "30/09/2027", "20%"],
     ];
 
@@ -1304,20 +1234,14 @@ export async function verifyNativeConnectorsMockReplayParity() {
       X40: 1,
       X41: "Client, Nature of the Work, Deal value, Est. start date, Est. end date, Probability",
     });
-    const routesXl13 = [
+    const fetchXl13 = createMockFetch_([
       { match: "/api/integrations/token", body: { success: true, accessToken: "xl-tok" } },
       { match: "graph.microsoft.com", body: { text: xlIncomingSheet, values: xlIncomingSheet } },
-    ];
-    const hXl13 = createMockGasHarness_({
-      initialTabs: { KeyInfo: kiXl13, CRMExcelBridge: xlExistingBridge, DataFromCRM: xlExistingBridge, CRMComp: [[]] },
-      mockRoutes: routesXl13,
-    });
-    await hXl13.gas.PullFromExcelSheet_(true);
-    const gasXlBridge = hXl13.ss.getSheetByName("CRMExcelBridge").valuesGrid;
+    ]);
 
     const natXl13 = await pullNativeCrmDeals(ctx, {
       tokenOverride: { accessToken: "xl-tok" },
-      fetchImpl: hXl13.fetchImpl,
+      fetchImpl: fetchXl13,
       sleepImpl: fakeSleep,
       persistToDb: false,
       keyInfoOverride: kiXl13,
@@ -1328,15 +1252,12 @@ export async function verifyNativeConnectorsMockReplayParity() {
     const natXlBridge = natXl13.nextBridgeGrid || [];
 
     const checkXlCase = (rowIdx, label, expectedUuid, shouldEqual) => {
-      const gUuid = String(gasXlBridge?.[rowIdx]?.[8] || "").trim();
       const nUuid = String(natXlBridge?.[rowIdx]?.[8] || "").trim();
-      const gOk = shouldEqual ? gUuid === expectedUuid : Boolean(gUuid && gUuid !== expectedUuid);
       const nOk = shouldEqual ? nUuid === expectedUuid : Boolean(nUuid && nUuid !== expectedUuid);
-      if (!gOk || !nOk) {
+      if (!nOk) {
         diffs.push({
           tab: `Excel(${label})`,
           cell: `R${rowIdx + 1}C9`,
-          gas: gUuid,
           native: nUuid,
           expected: shouldEqual ? expectedUuid : `NEW != ${expectedUuid}`,
         });
@@ -1349,9 +1270,8 @@ export async function verifyNativeConnectorsMockReplayParity() {
     checkXlCase(4, "Gamma vs Beta blank", "uuid-beta", false);
     checkXlCase(11, "Acme unrelated replacement", "uuid-acme-old", false);
 
-    // Verify stable incoming row order preserved in DataFromCRM
     if (String(natXl13.nextGrid?.[1]?.[0] || "").trim() !== "Next 15" || String(natXl13.nextGrid?.[2]?.[0] || "").trim() !== "SMG") {
-      diffs.push({ tab: "ExcelOrder", cell: "R2:R3", gas: gasXlBridge?.[1]?.[0], native: natXl13.nextGrid?.[1]?.[0] });
+      diffs.push({ tab: "ExcelOrder", cell: "R2:R3", expected: "Next 15 | SMG", native: `${natXl13.nextGrid?.[1]?.[0]} | ${natXl13.nextGrid?.[2]?.[0]}` });
     }
 
     // Part B: Google Sheets (formatted UK dates/currency/% + unrelated column added without wiping UUIDs)
@@ -1373,21 +1293,15 @@ export async function verifyNativeConnectorsMockReplayParity() {
       X14: 1,
       X28: "mockClientSheet1234567890",
     });
-    const routesGs13 = [
+    const fetchGs13 = createMockFetch_([
       { match: "/api/integrations/token", body: { success: true, accessToken: "gs-tok" } },
       { match: "fields=sheets.properties.title", body: { sheets: [{ properties: { title: "PipelineFeed" } }] } },
       { match: "values/PipelineFeed", body: { values: gsIncomingValues } },
-    ];
-    const hGs13 = createMockGasHarness_({
-      initialTabs: { KeyInfo: kiGs13, CRMGoogleBridge: gsExistingBridge, DataFromCRM: gsExistingBridge, CRMComp: [[]] },
-      mockRoutes: routesGs13,
-    });
-    await hGs13.gas.PullFromGoogleSheet_(true);
-    const gasGsBridge = hGs13.ss.getSheetByName("CRMGoogleBridge").valuesGrid;
+    ]);
 
     const natGs13 = await pullNativeCrmDeals(ctx, {
       tokenOverride: { accessToken: "gs-tok" },
-      fetchImpl: hGs13.fetchImpl,
+      fetchImpl: fetchGs13,
       sleepImpl: fakeSleep,
       persistToDb: false,
       keyInfoOverride: kiGs13,
@@ -1396,10 +1310,9 @@ export async function verifyNativeConnectorsMockReplayParity() {
       scriptPropsOverride: {},
     });
     const natGsBridge = natGs13.nextBridgeGrid || [];
-    const gasDeltaUuid = String(gasGsBridge?.[1]?.[7] || "").trim();
     const natDeltaUuid = String(natGsBridge?.[1]?.[7] || "").trim();
-    if (gasDeltaUuid !== "uuid-delta" || natDeltaUuid !== "uuid-delta") {
-      diffs.push({ tab: "GoogleSheets(HeaderAdded)", cell: "R2C8", gas: gasDeltaUuid, native: natDeltaUuid, expected: "uuid-delta" });
+    if (natDeltaUuid !== "uuid-delta") {
+      diffs.push({ tab: "GoogleSheets(HeaderAdded)", cell: "R2C8", native: natDeltaUuid, expected: "uuid-delta" });
     }
 
     suites.push({ id: 13, name: "External Excel & Google Sheet Bridge Hardened Matching Parity", matched: diffs.length === 0, diffs });

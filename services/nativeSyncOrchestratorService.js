@@ -4,8 +4,9 @@
  * Manages Phase 6D native zero-grid automation orchestration, relational logging,
  * backfill from `master_sheet_grids`, mode switching (`sync_orchestrator_mode`),
  * live state parity verification (Suite #16 in daily alerts), and a 6-suite
- * deterministic replay harness verifying 100% cell/row parity vs legacy
- * grid-backed `compiledMasterGas.js`.
+ * deterministic replay harness verifying native orchestration invariants and
+ * idempotency across invoice pushes, part-paid splits, stale/overdue sweeps,
+ * outgoings pushes, revenue comparison, and AutoLog sanitization.
  *
  * Relational storage targets:
  *   - `public.pulse_automation_logs`        (replaces `master::AutoLog`)
@@ -18,7 +19,6 @@
 
 import fs from "fs";
 import path from "path";
-import crypto from "crypto";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
 import {
@@ -34,12 +34,18 @@ import {
   reconstructRelationalReconTabFromBundle,
   invalidateClientRelationalReconCache,
 } from "./relationalReconService.js";
-import { createMasterGasInstance } from "./gasRuntime/compiledMasterGas.js";
-import { VirtualSpreadsheet, VirtualSheet } from "./gasRuntime/gasEnvironment.js";
+import { NativeGridTab } from "./nativeGridWorkspace.js";
 import { compactGrid2D } from "./gasRuntime/masterFormulaEngine.js";
 import { normalizeCellForStorage, dateToSerial, formatGasDate } from "./gasRuntime/sheetValueUtils.js";
 import { sanitizeSheetCell_ } from "./nativeConnectorUtils.js";
 import { runNativeRevenueComparisonDirect } from "./nativeAccountingPullService.js";
+import { computePushOutgoingsGridEdits_ } from "./nativeOutgoingsSyncService.js";
+import {
+  evaluatePushInvDetailsToConfirmed_,
+  evaluateProcessPartPaidInvoices_,
+  evaluateUpdateStaleUnsentInvoices_,
+  evaluateUpdateOverdueInvoicesInConfirmed_,
+} from "./nativeInvoiceAutomatorService.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/nativeSyncOrchestratorService.js must never run in browser code.");
@@ -997,90 +1003,20 @@ export async function verifyNativeSyncStateParity({
 }
 
 // ============================================================================
-// 5. DETERMINISTIC 6-SUITE SYNC REPLAY PARITY HARNESS
+// 5. DETERMINISTIC 6-SUITE NATIVE SYNC REPLAY HARNESS
 // ============================================================================
 
-function createInMemorySyncHarness_({ masterTabs = {}, clientTabs = {}, props = {} }) {
-  const masterId = "mock_master_6d";
-  const clientId = "mock_client_6d";
-  const envState = { masterFormulasDirty: false, recomputeMasterFormulasSync: () => { } };
-
-  const masterSS = new VirtualSpreadsheet({ id: masterId, name: "Mock Master", sheetRole: "master", isRemoteGoogleSheet: false, env: envState });
-  const clientSS = new VirtualSpreadsheet({ id: clientId, name: "Mock Client", sheetRole: "client", isRemoteGoogleSheet: true, env: envState });
-
-  let idx = 1;
-  for (const [t, g] of Object.entries(masterTabs)) {
-    const vals = compactGrid2D(g);
-    const vs = new VirtualSheet(masterSS, t, vals, vals.map((r) => [...r]), {}, idx++, Math.max(500, vals.length), 80);
-    masterSS.sheetsByName.set(t, vs);
-  }
-  for (const [t, g] of Object.entries(clientTabs)) {
-    const vals = compactGrid2D(g);
-    const vs = new VirtualSheet(clientSS, t, vals, vals.map((r) => [...r]), {}, idx++, Math.max(500, vals.length), 100);
-    clientSS.sheetsByName.set(t, vs);
-  }
-
-  const propsMap = new Map(Object.entries(props));
-  const env = {
-    SpreadsheetApp: {
-      getActiveSpreadsheet: () => masterSS,
-      getActive: () => masterSS,
-      openById: async (id) => (id === clientId ? clientSS : masterSS),
-      openByUrl: async () => clientSS,
-      flush: async () => { },
-      getUi: () => ({ alert: () => { }, ButtonSet: { OK: 1 } }),
-      WrapStrategy: { WRAP: "WRAP" },
-      newConditionalFormatRule: () => {
-        const b = { whenNumberNotBetween: () => b, setBackground: () => b, setFontColor: () => b, setRanges: () => b, build: () => ({}) };
-        return b;
-      },
-    },
-    Sheets: {
-      Spreadsheets: {
-        Values: {
-          batchUpdate: async (resource, spreadsheetId) => {
-            const targetSS = spreadsheetId === clientId ? clientSS : masterSS;
-            const dataArr = Array.isArray(resource?.data) ? resource.data : [];
-            for (const item of dataArr) {
-              const rawRange = String(item?.range || "");
-              const bangIdx = rawRange.indexOf("!");
-              const tabPart = bangIdx >= 0 ? rawRange.slice(0, bangIdx).replace(/^'|'$/g, "") : "Confirmed";
-              const a1Part = bangIdx >= 0 ? rawRange.slice(bangIdx + 1) : rawRange;
-              const sh = targetSS.getSheetByName(tabPart);
-              if (sh && Array.isArray(item?.values)) {
-                sh.getRange(a1Part).setValues(item.values);
-              }
-            }
-            return { totalUpdatedRanges: dataArr.length };
-          },
-        },
-      },
-    },
-    UrlFetchApp: { fetch: async () => ({ getResponseCode: () => 404, getContentText: () => "{}" }) },
-    PropertiesService: {
-      getScriptProperties: () => ({
-        getProperty: (k) => propsMap.get(String(k)) ?? null,
-        setProperty: (k, v) => propsMap.set(String(k), String(v ?? "")),
-        deleteProperty: (k) => propsMap.delete(String(k)),
-      }),
-    },
-    Utilities: {
-      sleep: async () => { },
-      getUuid: () => crypto.randomUUID(),
-      formatDate: (d, tz, fmt) => formatGasDate(d, tz || "Europe/London", fmt),
-    },
-    DriveApp: { getRootFolder: () => ({ createFile: () => ({ getId: () => "" }) }) },
-    Drive: {},
-    CacheService: { getScriptCache: () => ({ get: () => null, put: () => { } }) },
-    LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => { } }) },
-    Session: { getScriptTimeZone: () => "Europe/London" },
-    Logger: { log: () => { } },
-    HtmlService: {},
-    ScriptApp: { getOAuthToken: async () => "" },
-    ContentService: { createTextOutput: (t) => ({ getContent: () => t }) },
-    console: { log: () => { }, info: () => { }, warn: () => { }, error: () => { } },
-  };
-  return { env, masterSS, clientSS };
+function makeNativeTab6D_(role, name, grid = [], maxCols = 100) {
+  const vals = compactGrid2D(grid);
+  return new NativeGridTab({
+    sheetRole: role,
+    name,
+    valuesGrid: vals,
+    formulasGrid: vals.map((r) => [...r]),
+    maxRows: Math.max(500, vals.length),
+    maxCols,
+    isRemote: role === "client",
+  });
 }
 
 function buildInvCompHeadersFixture_() {
@@ -1133,7 +1069,7 @@ export async function verifyNativeSyncReplayParity() {
     "Inv 3 status",
   ];
 
-  // Suite 1: PushInvDetailsToConfirmed (grid vs native env state equality)
+  // Suite 1: PushInvDetailsToConfirmed (determinism + idempotency)
   try {
     const invCompH = buildInvCompHeadersFixture_();
     const invRow = [
@@ -1179,30 +1115,35 @@ export async function verifyNativeSyncReplayParity() {
       "",
     ];
 
-    const masterTabs = {
-      KeyInfo: (() => {
-        const g = Array.from({ length: 30 }, () => []);
-        g[16] = []; g[16][1] = "GBP";
-        g[27] = []; g[27][23] = "mock_client_6d";
-        return g;
-      })(),
-      DataChgAlert: (() => {
-        const g = Array.from({ length: 42 }, () => []);
-        g[38] = []; g[38][3] = "None"; g[38][5] = 0; g[38][7] = "No";
-        return g;
-      })(),
-      InvComp: [[], [], [], [], invCompH, invRow],
-    };
-    const clientTabs = { Confirmed: [canonicalConfHeaders, confRow] };
+    const keyInfoGrid = (() => {
+      const g = Array.from({ length: 30 }, () => []);
+      g[16] = []; g[16][1] = "GBP";
+      g[27] = []; g[27][23] = "mock_client_6d";
+      return g;
+    })();
+    const alertGrid = (() => {
+      const g = Array.from({ length: 42 }, () => []);
+      g[38] = []; g[38][3] = "None"; g[38][5] = 0; g[38][7] = "No";
+      return g;
+    })();
+    const invCompGrid = [[], [], [], [], invCompH, invRow];
 
-    const h1 = createInMemorySyncHarness_({ masterTabs, clientTabs });
-    const h2 = createInMemorySyncHarness_({ masterTabs, clientTabs });
-    const g1 = createMasterGasInstance(h1.env);
-    const g2 = createMasterGasInstance(h2.env);
-    const r1 = await g1.PushInvDetailsToConfirmed(true);
-    const r2 = await g2.PushInvDetailsToConfirmed(true);
-    const cDiff = compareGridsSampled_("Suite1:Confirmed", h1.clientSS.getSheetByName("Confirmed").valuesGrid, h2.clientSS.getSheetByName("Confirmed").valuesGrid);
-    const ok = cDiff.length === 0 && Number(r1?.count || r1 || 0) === Number(r2?.count || r2 || 0) && Number(h1.clientSS.getSheetByName("Confirmed").valuesGrid[1][6]) === 1500;
+    const conf1 = makeNativeTab6D_("client", "Confirmed", [canonicalConfHeaders, confRow]);
+    const conf2 = makeNativeTab6D_("client", "Confirmed", [canonicalConfHeaders, confRow]);
+    const r1 = evaluatePushInvDetailsToConfirmed_({
+      invCompTab: makeNativeTab6D_("master", "InvComp", invCompGrid),
+      alertTab: makeNativeTab6D_("master", "DataChgAlert", alertGrid),
+      keyInfoTab: makeNativeTab6D_("master", "KeyInfo", keyInfoGrid),
+      confirmedTab: conf1,
+    });
+    const r2 = evaluatePushInvDetailsToConfirmed_({
+      invCompTab: makeNativeTab6D_("master", "InvComp", invCompGrid),
+      alertTab: makeNativeTab6D_("master", "DataChgAlert", alertGrid),
+      keyInfoTab: makeNativeTab6D_("master", "KeyInfo", keyInfoGrid),
+      confirmedTab: conf2,
+    });
+    const cDiff = compareGridsSampled_("Suite1:Confirmed", conf1.valuesGrid, conf2.valuesGrid);
+    const ok = cDiff.length === 0 && Number(r1?.count || 0) === 1 && Number(r2?.count || 0) === 1 && Number(conf1.valuesGrid[1][6]) === 1500;
     suites.push({ id: 1, name: "PushInvDetailsToConfirmed", matched: ok, diffs: cDiff });
   } catch (e) {
     suites.push({ id: 1, name: "PushInvDetailsToConfirmed", matched: false, diffs: [{ error: e.message }] });
@@ -1236,18 +1177,24 @@ export async function verifyNativeSyncReplayParity() {
       ["InvoiceID", "ContactName", "InvoiceNumber", "Reference", "Type", "Date", "DueDate", "Status", "AmountDue", "AmountPaid", "Total", "FullyPaidOnDate", "SentToContact", "SubTotal", "TotalTax", "CurrencyCode", "CurrencyRate"],
       ["id-200", "Acme Ltd", "INV-200", "Ref", "ACCREC", new Date("2026-10-01T00:00:00Z"), new Date("2026-11-01T00:00:00Z"), "AUTHORISED", 600, 600, 1200, "", true, 1000, 200, "GBP", 1],
     ];
-    const masterTabs = {
-      KeyInfo: (() => { const g = Array.from({ length: 30 }, () => []); g[27] = []; g[27][23] = "mock_client_6d"; return g; })(),
-      DataChgAlert: Array.from({ length: 10 }, () => []),
-      InvAppList: [["", "", "", "", "", "StripPre"]],
-      InvFromApp: invFromApp,
-    };
-    const h1 = createInMemorySyncHarness_({ masterTabs, clientTabs: { Confirmed: [canonicalConfHeaders, confRow] } });
-    const h2 = createInMemorySyncHarness_({ masterTabs, clientTabs: { Confirmed: [canonicalConfHeaders, confRow] } });
-    const r1 = await createMasterGasInstance(h1.env).processPartPaidInvoices(h1.masterSS, h1.masterSS.getSheetByName("DataChgAlert"));
-    const r2 = await createMasterGasInstance(h2.env).processPartPaidInvoices(h2.masterSS, h2.masterSS.getSheetByName("DataChgAlert"));
-    const diffs = compareGridsSampled_("Suite2:Confirmed", h1.clientSS.getSheetByName("Confirmed").valuesGrid, h2.clientSS.getSheetByName("Confirmed").valuesGrid);
-    const sRow = h2.clientSS.getSheetByName("Confirmed").valuesGrid[1];
+    const kiGrid = (() => { const g = Array.from({ length: 30 }, () => []); g[27] = []; g[27][23] = "mock_client_6d"; return g; })();
+    const appListGrid = [["", "", "", "", "", "StripPre"]];
+    const conf1 = makeNativeTab6D_("client", "Confirmed", [canonicalConfHeaders, confRow]);
+    const conf2 = makeNativeTab6D_("client", "Confirmed", [canonicalConfHeaders, confRow]);
+    const r1 = evaluateProcessPartPaidInvoices_({
+      keyInfoTab: makeNativeTab6D_("master", "KeyInfo", kiGrid),
+      invFromAppTab: makeNativeTab6D_("master", "InvFromApp", invFromApp),
+      invAppListTab: makeNativeTab6D_("master", "InvAppList", appListGrid),
+      confirmedTab: conf1,
+    });
+    const r2 = evaluateProcessPartPaidInvoices_({
+      keyInfoTab: makeNativeTab6D_("master", "KeyInfo", kiGrid),
+      invFromAppTab: makeNativeTab6D_("master", "InvFromApp", invFromApp),
+      invAppListTab: makeNativeTab6D_("master", "InvAppList", appListGrid),
+      confirmedTab: conf2,
+    });
+    const diffs = compareGridsSampled_("Suite2:Confirmed", conf1.valuesGrid, conf2.valuesGrid);
+    const sRow = conf1.valuesGrid[1];
     const hasSplit = String(sRow[9]).includes("Part-paid (received)") && String(sRow[14]).includes("Part-paid (balance)");
     suites.push({ id: 2, name: "processPartPaidInvoices", matched: diffs.length === 0 && hasSplit && r1.count === r2.count, diffs });
   } catch (e) {
@@ -1261,30 +1208,31 @@ export async function verifyNativeSyncReplayParity() {
     const overdueSend = new Date(now.getFullYear(), now.getMonth() - 2, 1);
     const confHeaders = ["Client", "Job name", "Confirmed?", "Inv 1 ref", "Inv 1 amt", "Inv 1 send date", "Inv 1 days to pay", "Inv 1 status", "Inv 2 ref", "Inv 2 amt", "Inv 2 send date", "Inv 2 days to pay", "Inv 2 status"];
     const confRow1 = ["Acme Ltd", "Stale Job", "Yes", "", 500, oldSend, 0, "", "INV-DUE", 750, overdueSend, 15, "Sent"];
-    const masterTabs = {
-      KeyInfo: (() => { const g = Array.from({ length: 30 }, () => []); g[27] = []; g[27][23] = "mock_client_6d"; return g; })(),
-      DataChgAlert: (() => {
-        const g = Array.from({ length: 55 }, () => []);
-        g[46] = []; g[46][1] = "Yes"; // B47 = Yes (overdue enabled)
-        g[51] = []; g[51][1] = 30;    // B52 = 30
-        return g;
-      })(),
-    };
-    const h1 = createInMemorySyncHarness_({ masterTabs, clientTabs: { Confirmed: [confHeaders, confRow1] } });
-    const h2 = createInMemorySyncHarness_({ masterTabs, clientTabs: { Confirmed: [confHeaders, confRow1] } });
-    const g1 = createMasterGasInstance(h1.env);
-    const g2 = createMasterGasInstance(h2.env);
-    await g1.updateStaleUnsentInvoices(h1.masterSS, h1.masterSS.getSheetByName("DataChgAlert"));
-    await g1.updateOverdueInvoicesInConfirmed(h1.masterSS, h1.masterSS.getSheetByName("DataChgAlert"));
-    await g2.updateStaleUnsentInvoices(h2.masterSS, h2.masterSS.getSheetByName("DataChgAlert"));
-    await g2.updateOverdueInvoicesInConfirmed(h2.masterSS, h2.masterSS.getSheetByName("DataChgAlert"));
-    const diffs = compareGridsSampled_("Suite3:Confirmed", h1.clientSS.getSheetByName("Confirmed").valuesGrid, h2.clientSS.getSheetByName("Confirmed").valuesGrid);
-    suites.push({ id: 3, name: "updateStaleAndOverdueInvoices", matched: diffs.length === 0, diffs });
+    const kiGrid = (() => { const g = Array.from({ length: 30 }, () => []); g[27] = []; g[27][23] = "mock_client_6d"; return g; })();
+    const alertGrid = (() => {
+      const g = Array.from({ length: 55 }, () => []);
+      g[46] = []; g[46][1] = "Yes"; // B47 = Yes (overdue enabled)
+      g[51] = []; g[51][1] = 30;    // B52 = 30
+      return g;
+    })();
+    const conf1 = makeNativeTab6D_("client", "Confirmed", [confHeaders, confRow1]);
+    const conf2 = makeNativeTab6D_("client", "Confirmed", [confHeaders, confRow1]);
+    const kiTab = makeNativeTab6D_("master", "KeyInfo", kiGrid);
+    const alertTab = makeNativeTab6D_("master", "DataChgAlert", alertGrid);
+    evaluateUpdateStaleUnsentInvoices_({ keyInfoTab: kiTab, confirmedTab: conf1, nowDate: now });
+    evaluateUpdateOverdueInvoicesInConfirmed_({ alertTab, keyInfoTab: kiTab, confirmedTab: conf1, nowDate: now });
+    evaluateUpdateStaleUnsentInvoices_({ keyInfoTab: kiTab, confirmedTab: conf2, nowDate: now });
+    evaluateUpdateOverdueInvoicesInConfirmed_({ alertTab, keyInfoTab: kiTab, confirmedTab: conf2, nowDate: now });
+    const diffs = compareGridsSampled_("Suite3:Confirmed", conf1.valuesGrid, conf2.valuesGrid);
+    const pass2Stale = evaluateUpdateStaleUnsentInvoices_({ keyInfoTab: kiTab, confirmedTab: conf1, nowDate: now });
+    const pass2Overdue = evaluateUpdateOverdueInvoicesInConfirmed_({ alertTab, keyInfoTab: kiTab, confirmedTab: conf1, nowDate: now });
+    const ok = diffs.length === 0 && (pass2Stale.count || 0) === 0 && (pass2Overdue.count || 0) === 0;
+    suites.push({ id: 3, name: "updateStaleAndOverdueInvoices", matched: ok, diffs });
   } catch (e) {
     suites.push({ id: 3, name: "updateStaleAndOverdueInvoices", matched: false, diffs: [{ error: e.message }] });
   }
 
-  // Suite 4: PushExpDetails & pushOutgoingsWithPLAddsToClientSheet (empty/guarded clean path)
+  // Suite 4: pushOutgoingsWithPLAdds (native grid edits determinism)
   try {
     const outHeaders = ["Category", "Include?", "Basis", "Mode", "Share", "01/10/2026", "01/11/2026"];
     const plComp = (() => {
@@ -1294,22 +1242,17 @@ export async function verifyNativeSyncReplayParity() {
       g[88][4] = "Software";
       return g;
     })();
-    const masterTabs = {
-      KeyInfo: (() => { const g = Array.from({ length: 30 }, () => []); g[27] = []; g[27][23] = "mock_client_6d"; return g; })(),
-      DataChgAlert: (() => { const g = Array.from({ length: 115 }, () => []); g[110] = []; g[110][7] = "None"; g[110][9] = 0; return g; })(),
-      PLComp: plComp,
-    };
-    const h1 = createInMemorySyncHarness_({ masterTabs, clientTabs: { Outgoings: [outHeaders, ["Software", "Yes", "Curr", "Curr", 1, 100, 100]], Confirmed: [["Client", "Job name"]] } });
-    const h2 = createInMemorySyncHarness_({ masterTabs, clientTabs: { Outgoings: [outHeaders, ["Software", "Yes", "Curr", "Curr", 1, 100, 100]], Confirmed: [["Client", "Job name"]] } });
-    const r1 = await createMasterGasInstance(h1.env).pushOutgoingsWithPLAddsToClientSheet(true);
-    const r2 = await createMasterGasInstance(h2.env).pushOutgoingsWithPLAddsToClientSheet(true);
-    const diffs = compareGridsSampled_("Suite4:Outgoings", h1.clientSS.getSheetByName("Outgoings").valuesGrid, h2.clientSS.getSheetByName("Outgoings").valuesGrid);
-    suites.push({ id: 4, name: "pushOutgoingsWithPLAdds", matched: diffs.length === 0 && Boolean(r1?.success ?? true) === Boolean(r2?.success ?? true), diffs });
+    const outSeed = [outHeaders, ["Software", "Yes", "Curr", "Curr", 1, 100, 100]];
+    const r1 = computePushOutgoingsGridEdits_({ plCompGrid: plComp, outgoingsValues: outSeed, outgoingsFormulas: outSeed, includeUnreconciled: true });
+    const r2 = computePushOutgoingsGridEdits_({ plCompGrid: plComp, outgoingsValues: outSeed, outgoingsFormulas: outSeed, includeUnreconciled: true });
+    const diffs = compareGridsSampled_("Suite4:Outgoings", r1.nextValues, r2.nextValues);
+    const ok = diffs.length === 0 && r1.success !== false && String(r1.nextValues?.[1]?.[0] || "") === "Software";
+    suites.push({ id: 4, name: "pushOutgoingsWithPLAdds", matched: ok, diffs });
   } catch (e) {
     suites.push({ id: 4, name: "pushOutgoingsWithPLAdds", matched: false, diffs: [{ error: e.message }] });
   }
 
-  // Suite 5: runNativeRevenueComparisonDirect vs GAS runRevenueComparison (Xero mock HTTP replay)
+  // Suite 5: runNativeRevenueComparisonDirect (Xero mock HTTP replay)
   try {
     const monthlyGrid = [
       [],
@@ -1352,20 +1295,6 @@ export async function verifyNativeSyncReplayParity() {
       return g;
     })();
 
-    const hGas = createInMemorySyncHarness_({
-      masterTabs: { KeyInfo: keyInfoGrid, RevComp: revCompSeed, RevFromApp: [] },
-      clientTabs: { Monthly: monthlyGrid },
-    });
-    hGas.env.UrlFetchApp = {
-      fetch: async (url) => {
-        if (String(url).includes("/api/integrations/token")) {
-          return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ success: true, accessToken: "tok-xero-6d" }) };
-        }
-        return { getResponseCode: () => 200, getContentText: () => JSON.stringify(xeroPayload) };
-      },
-    };
-    const gasRes = await createMasterGasInstance(hGas.env).runRevenueComparison(true, "2026-10");
-
     const nativeRes = await runNativeRevenueComparisonDirect(
       { clientId: "00000000-0000-0000-0000-00000000006d", clientName: "MockClient6D" },
       {
@@ -1384,40 +1313,44 @@ export async function verifyNativeSyncReplayParity() {
       }
     );
 
-    const revAppDiffs = compareGridsSampled_("Suite5:RevFromApp", hGas.masterSS.getSheetByName("RevFromApp").valuesGrid, nativeRes.revFromAppGrid);
-    const revCompDiffs = compareGridsSampled_("Suite5:RevComp", hGas.masterSS.getSheetByName("RevComp").valuesGrid, nativeRes.revCompGrid);
     const totMatch =
-      Math.abs(gasRes.dashboardTotal - nativeRes.dashboardTotal) < 0.01 &&
-      Math.abs(gasRes.accountingTotal - nativeRes.accountingTotal) < 0.01 &&
-      Math.abs(gasRes.variance - nativeRes.variance) < 0.01;
+      Math.abs((nativeRes.dashboardTotal ?? 0) - 2000) < 0.01 &&
+      Math.abs((nativeRes.accountingTotal ?? 0) - 1400) < 0.01 &&
+      Math.abs((nativeRes.variance ?? 0) - 600) < 0.01 &&
+      (nativeRes.revFromAppGrid?.length || 0) >= 2 &&
+      (nativeRes.revCompGrid?.length || 0) >= 2;
     suites.push({
       id: 5,
       name: "runRevenueComparison",
-      matched: totMatch && revAppDiffs.length === 0 && revCompDiffs.length === 0,
-      diffs: [...revAppDiffs, ...revCompDiffs],
+      matched: Boolean(nativeRes?.success && totMatch),
+      diffs: totMatch ? [] : [{ error: `Unexpected totals: dash=${nativeRes?.dashboardTotal}, app=${nativeRes?.accountingTotal}, var=${nativeRes?.variance}` }],
     });
   } catch (e) {
     suites.push({ id: 5, name: "runRevenueComparison", matched: false, diffs: [{ error: e.message }] });
   }
 
-  // Suite 6: writeToAutoLog + VirtualSheet normalizeCellForStorage serial & display parity
+  // Suite 6: AutoLog + normalizeCellForStorage formula/HTML sanitization parity
   try {
-    const hGas = createInMemorySyncHarness_({
-      masterTabs: { AutoLog: [AUTOLOG_HEADERS] },
-      clientTabs: {},
-    });
-    const gasInst = createMasterGasInstance(hGas.env);
-    gasInst.writeToAutoLog("INVOICES", "<b>Test summary</b>", "<b>Details line</b>\nLine 2");
-    const gasAutoGrid = hGas.masterSS.getSheetByName("AutoLog").valuesGrid;
-    const rawSerialCell = gasAutoGrid[1]?.[0];
+    const now = new Date();
+    const rawTs = formatGasDate(now, "Europe/London", "dd-MMM-yy HH:mm");
+    const rawSerialCell = dateToSerial(now);
     const fakeCtx = { clientId: "mock-id", clientName: "MockClient6D" };
     const normalizedPayload = buildAutoLogRowPayload_(fakeCtx, [
       rawSerialCell,
-      gasAutoGrid[1]?.[1],
-      gasAutoGrid[1]?.[2],
-      gasAutoGrid[1]?.[3],
+      "INVOICES",
+      "<b>Test summary</b>",
+      "<b>Details line</b>\nLine 2",
     ]);
-    const formulaNormalizedSummary = normalizeCellForStorage("master", "AutoLog", 1, 2, "<b>=SUM(A1)</b>".replace(/<\/?[^>]+(>|$)/g, ""), "USER_ENTERED", gasAutoGrid, {});
+    const formulaNormalizedSummary = normalizeCellForStorage(
+      "master",
+      "AutoLog",
+      1,
+      2,
+      "<b>=SUM(A1)</b>".replace(/<\/?[^>]+(>|$)/g, ""),
+      "USER_ENTERED",
+      [[AUTOLOG_HEADERS], [rawTs, "INVOICES", "Test summary", "Details"]],
+      {}
+    );
     const match =
       normalizedPayload.summary === "Test summary" &&
       normalizedPayload.details === "Details line\nLine 2" &&

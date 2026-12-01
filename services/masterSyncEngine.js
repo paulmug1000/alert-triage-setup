@@ -1146,283 +1146,6 @@ export async function runNativeMasterSync({
       await invalidateClientActivityCache(ctx.clientName).catch(() => { });
       throw nativeSeqErr;
     }
-  }
-
-  const env = await createGasEnvironment({
-    ctx,
-    sheets,
-    onProgress,
-    autoReconcileFn: autoReconcileClientBankTransactions,
-    includeReconMonthly: runExp,
-    executionMeta: {
-      functionName: fnLabel,
-      triggerSource: triggerLabel,
-    },
-  });
-
-  if (runId) {
-    env.PropertiesService.getScriptProperties().setProperty("CURRENT_RUN_ID", String(runId));
-    env.PropertiesService.getScriptProperties().setProperty("CURRENT_RUN_CLIENT", ctx.clientName);
-  }
-  if (runCrm && allowCrmSwingOverride) {
-    env.PropertiesService.getScriptProperties().setProperty(
-      "CRM_SYNC_SWING_OVERRIDE_ONCE",
-      JSON.stringify({
-        approvedBy: String(overrideApprovedBy || userEmail || "PMA User").slice(0, 120),
-        approvedAt: new Date().toISOString(),
-        expiresAt: Date.now() + 15 * 60 * 1000,
-      })
-    );
-  }
-
-  attachNativeConnectorHooksToEnv_(env, ctx, false);
-  const gas = createMasterGasInstance(env);
-
-  const { data: curSched, error: schedErr } = await supabase
-    .from("sync_schedules")
-    .select("flags")
-    .eq("client_name", ctx.clientName)
-    .maybeSingle();
-  const hasSchedRow = !schedErr && Boolean(curSched);
-  const baseFlags = curSched?.flags && typeof curSched.flags === "object" ? curSched.flags : {};
-
-  if (hasSchedRow) {
-    await supabase
-      .from("sync_schedules")
-      .update({
-        flags: {
-          ...baseFlags,
-          in_flight_since: runStartedIso,
-          in_flight_seqs: activeSeqs,
-        },
-      })
-      .eq("client_name", ctx.clientName);
-  }
-
-  // Execute the verbatim GAS `runAgencyAutomator`
-  let capturedInvPreflightState = null;
-  let capturedCrmPreflightState = null;
-  let capturedExpPreflightState = null;
-  let crmSyncBlocked = null;
-  try {
-    await gas.runAgencyAutomator(runInv, runCrm, runExp);
-
-    const kiGrid = (runInv || runCrm || runExp) ? (env.masterSS.getSheetByName("KeyInfo")?.valuesGrid || []) : [];
-    const dcaGridPreFlush = (runInv || runCrm || runExp) ? (env.masterSS.getSheetByName("DataChgAlert")?.valuesGrid || []) : [];
-    const autoLogGridPre = (runInv || runCrm || runExp) ? (env.masterSS.getSheetByName("AutoLog")?.valuesGrid || []) : [];
-
-    for (const acctSeq of [
-      { enabled: runInv, sequence: "invoice", cat: "INVOICES", dcaRow: 1, flagKey: "inv_preflight" },
-      { enabled: runExp, sequence: "expense", cat: "EXPENSES", dcaRow: 3, flagKey: "exp_preflight" },
-    ]) {
-      if (!acctSeq.enabled) continue;
-      const prevState = baseFlags?.[acctSeq.flagKey] || null;
-      const hadError = didSequenceHaveError_(
-        acctSeq.cat,
-        dcaGridPreFlush[acctSeq.dcaRow]?.[64],
-        dcaGridPreFlush[acctSeq.dcaRow]?.[28],
-        autoLogGridPre
-      );
-      if (hadError) {
-        if (prevState) {
-          const clearedState = {
-            ...prevState,
-            fingerprint: null,
-            lastOutcome: "sync_had_error",
-            lastCheckedAt: new Date().toISOString(),
-          };
-          if (acctSeq.sequence === "invoice") capturedInvPreflightState = clearedState;
-          else capturedExpPreflightState = clearedState;
-        }
-        continue;
-      }
-      try {
-        const pfCapture = await captureAccountingPreflightBaseline({
-          ctx,
-          sequence: acctSeq.sequence,
-          keyInfoGrid: kiGrid,
-          dcaGrid: dcaGridPreFlush,
-          runStartedIso,
-          completedAtIso: new Date().toISOString(),
-          prevPreflight: prevState,
-        });
-        if (pfCapture?.state) {
-          if (acctSeq.sequence === "invoice") capturedInvPreflightState = pfCapture.state;
-          else capturedExpPreflightState = pfCapture.state;
-        }
-        appendAutoLogPreflightError_(env, pfCapture?.autoLogError);
-      } catch (pfErr) {
-        console.warn(`[${acctSeq.sequence} Preflight] Baseline capture note for ${ctx.clientName}:`, pfErr.message);
-      }
-    }
-
-    if (runCrm) {
-      const crmSwingBlockRaw = env.PropertiesService.getScriptProperties().getProperty("CRM_SYNC_SWING_BLOCK_JSON");
-      if (crmSwingBlockRaw) {
-        try {
-          crmSyncBlocked = JSON.parse(crmSwingBlockRaw);
-        } catch (_) {
-          crmSyncBlocked = null;
-        }
-      }
-      const crmRunHadError = didSequenceHaveError_(
-        "CRM",
-        dcaGridPreFlush[2]?.[64],
-        dcaGridPreFlush[2]?.[28],
-        autoLogGridPre
-      );
-      if (crmSyncBlocked) {
-        capturedCrmPreflightState = {
-          ...(baseFlags?.crm_preflight || {}),
-          fingerprint: null,
-          lastOutcome: "crm_sync_blocked",
-          lastCheckedAt: new Date().toISOString(),
-        };
-      } else if (!crmRunHadError) {
-        try {
-          const crmListGrid = env.masterSS.getSheetByName("CRMList")?.valuesGrid || [];
-          const pfCapture = await captureCrmPreflightBaseline({
-            ctx,
-            keyInfoGrid: kiGrid,
-            crmListGrid,
-            dcaGrid: dcaGridPreFlush,
-            runStartedIso,
-            completedAtIso: new Date().toISOString(),
-            prevPreflight: baseFlags?.crm_preflight || null,
-          });
-          if (pfCapture?.state) {
-            capturedCrmPreflightState = pfCapture.state;
-          }
-          appendAutoLogPreflightError_(env, pfCapture?.autoLogError);
-        } catch (pfErr) {
-          console.warn(`[CRM Preflight] Baseline capture note for ${ctx.clientName}:`, pfErr.message);
-        }
-      } else if (baseFlags?.crm_preflight) {
-        capturedCrmPreflightState = {
-          ...baseFlags.crm_preflight,
-          fingerprint: null,
-          lastOutcome: "sync_had_error",
-          lastCheckedAt: new Date().toISOString(),
-        };
-      }
-    }
-
-    // Extract latest AutoLog summary written by runAgencyAutomator for the execution header
-    const autoLogGrid = env.masterSS.getSheetByName("AutoLog")?.valuesGrid || [];
-    const latestAutoSummary = autoLogGrid[1]
-      ? `${autoLogGrid[1][1] || ""}: ${autoLogGrid[1][2] || ""}`
-      : `Completed ${activeSeqs.join(", ")} sequence`;
-
-    await env.finalizeExecution({
-      functionName: fnLabel,
-      triggerSource: triggerLabel,
-      summary: latestAutoSummary,
-    });
-
-    if (runCrm && ctx.clientName === "Beyond the Blueprint") {
-      await syncBeyondTheBlueprintConversations_({ masterSS: env.masterSS, ctx, sheets });
-    }
-  } catch (runErr) {
-    env.console.error(`Uncaught sequence failure: ${runErr.message}`);
-    await env
-      .finalizeExecution({
-        functionName: fnLabel,
-        triggerSource: triggerLabel,
-        status: "Failed",
-        summary: `Error: ${runErr.message}`,
-      })
-      .catch(() => { });
-    try {
-      await supabase
-        .from("sync_schedules")
-        .update({
-          flags: {
-            ...baseFlags,
-            in_flight_since: null,
-            in_flight_seqs: null,
-          },
-        })
-        .eq("client_name", ctx.clientName);
-    } catch (_) { }
-    await invalidateClientActivityCache(ctx.clientName).catch(() => { });
-    throw runErr;
-  }
-
-  markMasterComparisonsFresh(ctx.clientName);
-
-  // Invalidate Redis activity cache so AutoLog entries appear immediately in PMA > Activity
-  await invalidateClientActivityCache(ctx.clientName);
-
-  const invGrid = env.masterSS.getSheetByName("InvFromApp")?.valuesGrid || [];
-  const jnlGrid = env.masterSS.getSheetByName("JnlsFromApp")?.valuesGrid || [];
-  const dfcGrid = env.masterSS.getSheetByName("DataFromCRM")?.valuesGrid || [];
-  const dcaGrid = env.masterSS.getSheetByName("DataChgAlert")?.valuesGrid || [];
-
-  const invoicesPulled = Math.max(0, invGrid.length - 1);
-  const directCostsPulled = Math.max(0, jnlGrid.length - 1);
-  const crmDealsPulled = Math.max(0, dfcGrid.length - 1);
-
-  const schedulePatch = {
-    flags: {
-      ...baseFlags,
-      in_flight_since: null,
-      in_flight_seqs: null,
-    },
-  };
-  if (runInv) {
-    schedulePatch.last_inv_run = runStartedIso;
-    schedulePatch.inv_status = String(dcaGrid[1]?.[28] || `Synced (${invoicesPulled} invoices)`); // AC2
-    if (capturedInvPreflightState) {
-      schedulePatch.flags.inv_preflight = capturedInvPreflightState;
-    }
-  }
-  if (runCrm) {
-    schedulePatch.last_crm_run = runStartedIso;
-    schedulePatch.crm_status = String(dcaGrid[2]?.[28] || `Synced (${crmDealsPulled} deals)`); // AC3
-    if (capturedCrmPreflightState) {
-      schedulePatch.flags.crm_preflight = capturedCrmPreflightState;
-    }
-  }
-  if (runExp) {
-    schedulePatch.last_exp_run = runStartedIso;
-    schedulePatch.exp_status = String(dcaGrid[3]?.[28] || `Synced (${directCostsPulled} bills)`); // AC4
-    if (capturedExpPreflightState) {
-      schedulePatch.flags.exp_preflight = capturedExpPreflightState;
-    }
-  }
-
-  await supabase
-    .from("sync_schedules")
-    .update(schedulePatch)
-    .eq("client_name", ctx.clientName);
-
-  const comparisons = summarizeComparisonsFromMasterSS_(env.masterSS, ctx.clientName);
-
-  const results = {
-    clientName: ctx.clientName,
-    syncType,
-    accountingConnected: Boolean(session),
-    accountingTool: session?.tool || "none",
-    invoicesPulled,
-    directCostsPulled,
-    crmDealsPulled,
-    crmSyncBlocked,
-    comparisons,
-    executionLogsCount: env.executionLogs?.length || 0,
-  };
-
-  if (!isAutomated) {
-    await logPmaActivity(sheets, {
-      clientName: ctx.clientName,
-      category: "SYNC",
-      action: `Supabase GAS runtime sync (${syncType})`,
-      summary: `Completed verbatim GAS runtime ${syncType} sequence for ${ctx.clientName} (${invoicesPulled} invoices, ${directCostsPulled} direct costs, ${crmDealsPulled} CRM deals)`,
-      details: results,
-      user: userEmail,
-    }).catch(() => { });
-  }
-
-  return results;
 }
 
 /**
@@ -2305,7 +2028,7 @@ const AMD_ACTION_CONFIG = {
 };
 
 /**
- * Executes an individual AMD Master Sheet menu command 100% verbatim inside the Supabase GAS runtime.
+ * Executes an individual AMD Master command purely natively in Supabase/Node.
  */
 export async function runNativeMasterAmdAction({
   sheets,
@@ -2322,242 +2045,98 @@ export async function runNativeMasterAmdAction({
   if (!ctx) throw new Error(`Client "${clientName}" not found.`);
 
   const startMs = Date.now();
-  const PHASE7E_NATIVE_AMD_ACTIONS = new Set([
-    "pull_invoices",
-    "pull_expenses",
-    "pull_crm",
-    "pull_pl",
-    "pull_outgoings_notes",
-    "invoices_gap_check",
-    "expenses_gap_check",
-    "retainer_fix",
-  ]);
-  if (ctx.automatorExecMode === "native" && PHASE7E_NATIVE_AMD_ACTIONS.has(amdAction)) {
-    const metrics = {};
-    let rawResult = null;
-    try {
-      const persistToDb = !dryRun;
-      if (amdAction === "pull_invoices") {
-        rawResult = await pullNativeAccountingInvoices(ctx, { persistToDb });
-        if (!rawResult?.success) throw new Error(rawResult?.lastError || "Native invoice pull failed");
-        metrics.rowsCount = rawResult?.rowsCount ?? 0;
-      } else if (amdAction === "pull_expenses") {
-        rawResult = await pullNativeAccountingDirectCosts(ctx, { persistToDb });
-        if (!rawResult?.success) throw new Error(rawResult?.lastError || "Native direct cost pull failed");
-        metrics.rowsCount = rawResult?.rowsCount ?? 0;
-        if (!dryRun && Array.isArray(rawResult.allExpenseData)) {
-          await syncExpenseTransactionBreakdownDirect(ctx, {
-            sheets,
-            injectedExpenseRows: rawResult.allExpenseData,
-            dryRun,
-          }).catch(() => { });
-        }
-      } else if (amdAction === "pull_crm") {
-        rawResult = await pullNativeCrmDeals(ctx, { persistToDb });
-        if (!rawResult?.success && !rawResult?.blocked) {
-          throw new Error(rawResult?.lastError || "Native CRM pull failed");
-        }
-        metrics.rowsCount = rawResult?.rowsCount ?? Math.max(0, (rawResult?.nextGrid?.length || 1) - 1);
-      } else if (amdAction === "pull_pl") {
-        rawResult = await pullNativeProfitAndLoss(ctx, { persistToDb });
-        metrics.categoriesCount = rawResult?.rowsCount ?? 0;
-      } else if (amdAction === "pull_outgoings_notes") {
-        rawResult = await pullOutgoingsNotesDirect(ctx, { sheets, dryRun });
-        if (!rawResult?.success) throw new Error(rawResult?.error || "Pull outgoings notes failed");
-        metrics.notesCount = rawResult?.notesCount ?? 0;
-      } else if (amdAction === "invoices_gap_check") {
-        rawResult = await runManualInvoiceGapScanDirect(ctx, { sheets, dryRun });
-        if (rawResult?.hasError) throw new Error(rawResult?.error || "Invoices gap check failed");
-        if (String(ctx?.comparisonExecMode || "").toLowerCase() === "relational") {
-          const disc = await loadRelationalDiscrepancies(ctx, { domain: "inv", side: "meta" }).catch(() => null);
-          metrics.staleUnsentCount = disc?.meta?.app_snapshot?.staleUnsentCount ?? 0;
-        }
-      } else if (amdAction === "expenses_gap_check") {
-        rawResult = await runManualExpenseGapScanDirect(ctx, { sheets, dryRun });
-        if (rawResult?.hasError) throw new Error(rawResult?.error || "Expenses gap check failed");
-        if (String(ctx?.comparisonExecMode || "").toLowerCase() === "relational") {
-          const disc = await loadRelationalDiscrepancies(ctx, { domain: "dir", side: "meta" }).catch(() => null);
-          metrics.unreconciledGaps = disc?.meta?.app_snapshot?.unreconGapCount ?? 0;
-          metrics.placeholderEntries = disc?.meta?.app_snapshot?.manualEntryCount ?? 0;
-        }
-      } else if (amdAction === "retainer_fix") {
-        rawResult = await runRetainerInvoiceFixDirect(ctx, { sheets, dryRun });
-        if (rawResult?.hasError) throw new Error(rawResult?.error || "Retainer audit failed");
-        metrics.fixesCount = rawResult?.count ?? 0;
-      }
-
-      const durationMs = Date.now() - startMs;
-      const summaryText = `${cfg.label} completed in ${(durationMs / 1000).toFixed(1)}s`;
-      if (!dryRun) {
-        await recordNativeExecutionLogSafe_(ctx, {
-          fnName: cfg.fnName,
-          triggerSource: `Manual (${userEmail})`,
-          startMs,
-          summary: summaryText,
-        });
-        if (amdAction === "pull_crm" && ctx.clientName === "Beyond the Blueprint") {
-          await syncBeyondTheBlueprintConversations_({ ctx, sheets });
-        }
-        markMasterComparisonsFresh(ctx.clientName);
-        await invalidateClientActivityCache(ctx.clientName).catch(() => { });
-      }
-      const comparisons = await summarizeComparisonsDirect_(ctx);
-      return {
-        success: true,
-        clientName: ctx.clientName,
-        amdAction,
-        fnName: cfg.fnName,
-        actionLabel: cfg.label,
-        durationMs,
-        uiAlerts: [],
-        metrics,
-        comparisons,
-        rawResult: rawResult && typeof rawResult === "object" ? rawResult : null,
-      };
-    } catch (nativeErr) {
-      if (!dryRun) {
-        await recordNativeExecutionLogSafe_(ctx, {
-          fnName: cfg.fnName,
-          triggerSource: `Manual (${userEmail})`,
-          startMs,
-          status: "Failed",
-          summary: `Error: ${nativeErr.message}`,
-        });
-        await invalidateClientActivityCache(ctx.clientName).catch(() => { });
-      }
-      throw nativeErr;
-    }
-  }
-
-  const env = await createGasEnvironment({
-    ctx,
-    sheets,
-    autoReconcileFn: autoReconcileClientBankTransactions,
-    executionMeta: {
-      functionName: cfg.fnName,
-      triggerSource: `Manual (${userEmail})`,
-    },
-    dryRun,
-  });
-  attachNativeConnectorHooksToEnv_(env, ctx, dryRun);
-  const gas = createMasterGasInstance(env);
-
-  let rawResult = null;
   const metrics = {};
-
+  let rawResult = null;
   try {
-    switch (amdAction) {
-      case "pull_invoices": {
-        rawResult = await gas.PullInvoicesBasedOn(true);
-        const rows = env.masterSS.getSheetByName("InvFromApp")?.valuesGrid || [];
-        metrics.rowsCount =
-          rows.length > 1 ? Math.max(0, rows.length - 1) : (rawResult?.rowsCount ?? 0);
-        break;
+    const persistToDb = !dryRun;
+    if (amdAction === "pull_invoices") {
+      rawResult = await pullNativeAccountingInvoices(ctx, { persistToDb });
+      if (!rawResult?.success) throw new Error(rawResult?.lastError || "Native invoice pull failed");
+      metrics.rowsCount = rawResult?.rowsCount ?? 0;
+    } else if (amdAction === "pull_expenses") {
+      rawResult = await pullNativeAccountingDirectCosts(ctx, { persistToDb });
+      if (!rawResult?.success) throw new Error(rawResult?.lastError || "Native direct cost pull failed");
+      metrics.rowsCount = rawResult?.rowsCount ?? 0;
+      if (!dryRun && Array.isArray(rawResult.allExpenseData)) {
+        await syncExpenseTransactionBreakdownDirect(ctx, {
+          sheets,
+          injectedExpenseRows: rawResult.allExpenseData,
+          dryRun,
+        }).catch(() => { });
       }
-      case "pull_expenses": {
-        rawResult = await gas.syncAccountingDataToSheet(true);
-        const rows = env.masterSS.getSheetByName("JnlsFromApp")?.valuesGrid || [];
-        metrics.rowsCount =
-          rows.length > 1 ? Math.max(0, rows.length - 1) : (rawResult?.rowsCount ?? 0);
-        break;
+    } else if (amdAction === "pull_crm") {
+      rawResult = await pullNativeCrmDeals(ctx, { persistToDb });
+      if (!rawResult?.success && !rawResult?.blocked) {
+        throw new Error(rawResult?.lastError || "Native CRM pull failed");
       }
-      case "pull_crm": {
-        rawResult = await gas.PullCRMBasedOn(true);
-        const rows = env.masterSS.getSheetByName("DataFromCRM")?.valuesGrid || [];
-        metrics.rowsCount =
-          rows.length > 1 ? Math.max(0, rows.length - 1) : (rawResult?.rowsCount ?? 0);
-        break;
+      metrics.rowsCount = rawResult?.rowsCount ?? Math.max(0, (rawResult?.nextGrid?.length || 1) - 1);
+    } else if (amdAction === "pull_pl") {
+      rawResult = await pullNativeProfitAndLoss(ctx, { persistToDb });
+      metrics.categoriesCount = rawResult?.rowsCount ?? 0;
+    } else if (amdAction === "pull_outgoings_notes") {
+      rawResult = await pullOutgoingsNotesDirect(ctx, { sheets, dryRun });
+      if (!rawResult?.success) throw new Error(rawResult?.error || "Pull outgoings notes failed");
+      metrics.notesCount = rawResult?.notesCount ?? 0;
+    } else if (amdAction === "invoices_gap_check") {
+      rawResult = await runManualInvoiceGapScanDirect(ctx, { sheets, dryRun });
+      if (rawResult?.hasError) throw new Error(rawResult?.error || "Invoices gap check failed");
+      if (String(ctx?.comparisonExecMode || "").toLowerCase() === "relational") {
+        const disc = await loadRelationalDiscrepancies(ctx, { domain: "inv", side: "meta" }).catch(() => null);
+        metrics.staleUnsentCount = disc?.meta?.app_snapshot?.staleUnsentCount ?? 0;
       }
-      case "pull_pl": {
-        rawResult = await gas.PullPLBasedOn(true);
-        const rows = env.masterSS.getSheetByName("PLFromApp")?.valuesGrid || [];
-        metrics.categoriesCount =
-          rows.length > 1 ? Math.max(0, rows.length - 1) : (rawResult?.rowsCount ?? 0);
-        break;
+    } else if (amdAction === "expenses_gap_check") {
+      rawResult = await runManualExpenseGapScanDirect(ctx, { sheets, dryRun });
+      if (rawResult?.hasError) throw new Error(rawResult?.error || "Expenses gap check failed");
+      if (String(ctx?.comparisonExecMode || "").toLowerCase() === "relational") {
+        const disc = await loadRelationalDiscrepancies(ctx, { domain: "dir", side: "meta" }).catch(() => null);
+        metrics.unreconciledGaps = disc?.meta?.app_snapshot?.unreconGapCount ?? 0;
+        metrics.placeholderEntries = disc?.meta?.app_snapshot?.manualEntryCount ?? 0;
       }
-      case "expenses_gap_check": {
-        rawResult = await gas.runManualEntryAndGapScan(false);
-        if (String(ctx?.comparisonExecMode || "").toLowerCase() === "relational") {
-          const disc = await loadRelationalDiscrepancies(ctx, { domain: "dir", side: "meta" }).catch(() => null);
-          metrics.unreconciledGaps = disc?.meta?.app_snapshot?.unreconGapCount ?? 0;
-          metrics.placeholderEntries = disc?.meta?.app_snapshot?.manualEntryCount ?? 0;
-        } else {
-          const dirComp = env.masterSS.getSheetByName("DirComp")?.valuesGrid || [];
-          metrics.unreconciledGaps = dirComp[1]?.[1] ?? 0;
-          metrics.placeholderEntries = dirComp[1]?.[2] ?? 0;
-        }
-        break;
-      }
-      case "invoices_gap_check": {
-        rawResult = await gas.runManualInvoiceGapScan();
-        if (String(ctx?.comparisonExecMode || "").toLowerCase() === "relational") {
-          const disc = await loadRelationalDiscrepancies(ctx, { domain: "inv", side: "meta" }).catch(() => null);
-          metrics.staleUnsentCount = disc?.meta?.app_snapshot?.staleUnsentCount ?? 0;
-        } else {
-          const invComp = env.masterSS.getSheetByName("InvComp")?.valuesGrid || [];
-          metrics.staleUnsentCount = invComp[1]?.[2] ?? 0;
-        }
-        break;
-      }
-      case "retainer_fix": {
-        rawResult = await gas.RetainerInvoiceFix();
-        break;
-      }
-      case "pull_outgoings_notes": {
-        rawResult = await gas.refreshOutgoingsAndUI();
-        const notesGrid = env.masterSS.getSheetByName("OutgNotes")?.valuesGrid || [];
-        let nonEmptyNotes = 0;
-        for (const r of notesGrid) {
-          if (!Array.isArray(r)) continue;
-          for (const c of r) {
-            if (c !== "" && c !== null && c !== undefined) nonEmptyNotes++;
-          }
-        }
-        metrics.notesCount = nonEmptyNotes;
-        break;
-      }
+    } else if (amdAction === "retainer_fix") {
+      rawResult = await runRetainerInvoiceFixDirect(ctx, { sheets, dryRun });
+      if (rawResult?.hasError) throw new Error(rawResult?.error || "Retainer audit failed");
+      metrics.fixesCount = rawResult?.count ?? 0;
     }
-  } catch (amdErr) {
-    env.console.error(`Uncaught AMD action failure (${cfg.fnName}): ${amdErr.message}`);
-    await env
-      .finalizeExecution({
-        summary: `Error: ${amdErr.message}`,
+
+    const durationMs = Date.now() - startMs;
+    const summaryText = `${cfg.label} completed in ${(durationMs / 1000).toFixed(1)}s`;
+    if (!dryRun) {
+      await recordNativeExecutionLogSafe_(ctx, {
+        fnName: cfg.fnName,
+        triggerSource: `Manual (${userEmail})`,
+        startMs,
+        summary: summaryText,
+      });
+      if (amdAction === "pull_crm" && ctx.clientName === "Beyond the Blueprint") {
+        await syncBeyondTheBlueprintConversations_({ ctx, sheets });
+      }
+      markMasterComparisonsFresh(ctx.clientName);
+      await invalidateClientActivityCache(ctx.clientName).catch(() => { });
+    }
+    const comparisons = await summarizeComparisonsDirect_(ctx);
+    return {
+      success: true,
+      clientName: ctx.clientName,
+      amdAction,
+      fnName: cfg.fnName,
+      actionLabel: cfg.label,
+      durationMs,
+      uiAlerts: [],
+      metrics,
+      comparisons,
+      rawResult: rawResult && typeof rawResult === "object" ? rawResult : null,
+    };
+  } catch (nativeErr) {
+    if (!dryRun) {
+      await recordNativeExecutionLogSafe_(ctx, {
+        fnName: cfg.fnName,
+        triggerSource: `Manual (${userEmail})`,
+        startMs,
         status: "Failed",
-      })
-      .catch(() => { });
-    await invalidateClientActivityCache(ctx.clientName).catch(() => { });
-    throw amdErr;
-  }
-
-  const uiAlerts = Array.isArray(env.uiAlerts) ? [...env.uiAlerts] : [];
-  const durationMs = Date.now() - startMs;
-  const summaryText =
-    uiAlerts.length > 0
-      ? `${cfg.label}: ${uiAlerts.join(" | ")}`
-      : `${cfg.label} completed in ${(durationMs / 1000).toFixed(1)}s`;
-
-  await env.finalizeExecution({ summary: summaryText });
-
-  if (!dryRun) {
-    if (amdAction === "pull_crm" && ctx.clientName === "Beyond the Blueprint") {
-      await syncBeyondTheBlueprintConversations_({ masterSS: env.masterSS, ctx, sheets });
+        summary: `Error: ${nativeErr.message}`,
+      });
+      await invalidateClientActivityCache(ctx.clientName).catch(() => { });
     }
-    markMasterComparisonsFresh(ctx.clientName);
-    await invalidateClientActivityCache(ctx.clientName).catch(() => { });
+    throw nativeErr;
   }
-
-  const comparisons = summarizeComparisonsFromMasterSS_(env.masterSS, ctx.clientName);
-
-  return {
-    success: true,
-    clientName: ctx.clientName,
-    amdAction,
-    fnName: cfg.fnName,
-    actionLabel: cfg.label,
-    durationMs,
-    uiAlerts,
-    metrics,
-    comparisons,
-    rawResult: rawResult && typeof rawResult === "object" ? rawResult : null,
-  };
 }

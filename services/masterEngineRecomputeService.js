@@ -1666,6 +1666,7 @@ async function runSingleImmediateClientTabsPass_(
     preloadedInputsBundle = null,
     skipNotesFkSync = false,
     deferClientMetadataUpdate = false,
+    preBumpedRevMap = null,
   } = {}
 ) {
   const clientKey = String(ctx.clientName || "").toLowerCase();
@@ -2003,6 +2004,7 @@ async function runSingleImmediateClientTabsPass_(
       throw relSyncErr;
     }
 
+    const sbTouch = metaTouchTabsImmediate.length > 0 && ctx.clientId ? getSupabaseAdmin() : null;
     await Promise.all([
       ...immediateWriteTabs.map((t) => {
         const isFullySelfContained = FULLY_SELF_CONTAINED_CLIENT_TABS.has(t);
@@ -2037,6 +2039,17 @@ async function runSingleImmediateClientTabsPass_(
           }
         )
       ),
+      ...(sbTouch
+        ? [
+          Promise.resolve(
+            sbTouch
+              .from("pulse_client_tab_blueprints")
+              .update({ updated_at: new Date().toISOString() })
+              .eq("client_id", ctx.clientId)
+              .in("tab_name", metaTouchTabsImmediate)
+          ).catch(() => { }),
+        ]
+        : []),
       ...(autoDerivedDashboard && localGrids.Dashboard
         ? [
           saveVirtualTabGrid_(
@@ -2057,19 +2070,6 @@ async function runSingleImmediateClientTabsPass_(
         : []),
     ]);
 
-    if (metaTouchTabsImmediate.length > 0 && ctx.clientId) {
-      const sbTouch = getSupabaseAdmin();
-      if (sbTouch) {
-        try {
-          await sbTouch
-            .from("pulse_client_tab_blueprints")
-            .update({ updated_at: new Date().toISOString() })
-            .eq("client_id", ctx.clientId)
-            .in("tab_name", metaTouchTabsImmediate);
-        } catch { }
-      }
-    }
-
     if (hasDeferredBridgeStructOps_(ctx)) {
       await drainAndRecordDeferredBridgeStructOps_(ctx);
     }
@@ -2087,7 +2087,9 @@ async function runSingleImmediateClientTabsPass_(
   if (extraTabsToBump.length > 0) {
     await Promise.all(
       extraTabsToBump.map(async (t) => {
-        const rev = await bumpCrossInstanceTabRevision_(ctx.clientName, "client", t);
+        const rev = preBumpedRevMap?.has(t)
+          ? preBumpedRevMap.get(t)
+          : await bumpCrossInstanceTabRevision_(ctx.clientName, "client", t);
         stampRecordCrossInstanceRev_(ctx.clientName, "client", t, rev);
       })
     );
@@ -2142,26 +2144,26 @@ export async function commitDirectRelationalProjectionToEngine_(
 
   const clientKeyLower = String(ctx.clientName || "").trim().toLowerCase();
   invalidateMasterEngineCache(ctx.clientName, "client", tabs);
-  const directRevs = await Promise.all(
-    tabs.map(async (t) => [t, await bumpCrossInstanceTabRevision_(ctx.clientName, "client", t)])
-  );
-  const directRevMap = new Map(directRevs);
   try {
     const { invalidateClientRelationalMasterCache } = await import("./relationalMasterService.js");
     invalidateClientRelationalMasterCache(ctx.clientName);
   } catch { }
 
   const bundleOut = {};
-  const needKeyInfoWarm = tabs.some((t) => t !== "Confirmed" && t !== "Pipeline");
+  const needKeyInfoWarm = true;
   const needDashboardWarm = tabs.includes("Outgoings") && !tabs.includes("Dashboard");
   const keyInfoEntry = needKeyInfoWarm ? _gridMemoryCache.get(`${clientKeyLower}::client::KeyInfo`) : null;
   const dashEntry = needDashboardWarm ? _gridMemoryCache.get(`${clientKeyLower}::client::Dashboard`) : null;
   const shouldWarmKeyInfo = needKeyInfoWarm && !(keyInfoEntry && keyInfoEntry.expiresAt > Date.now());
   const shouldWarmDash = needDashboardWarm && !(dashEntry && dashEntry.expiresAt > Date.now());
 
+  let directRevMap = new Map();
   try {
     const { loadNativeClientTabRecordsBatch } = await import("./nativeClientCalcService.js");
-    const [loadedMap] = await Promise.all([
+    const [directRevs, loadedMap] = await Promise.all([
+      Promise.all(
+        tabs.map(async (t) => [t, await bumpCrossInstanceTabRevision_(ctx.clientName, "client", t)])
+      ),
       loadNativeClientTabRecordsBatch(ctx, tabs, {
         source: "db",
         valuesOnly: false,
@@ -2175,6 +2177,7 @@ export async function commitDirectRelationalProjectionToEngine_(
         ? getOrLoadVirtualTabGrid_(ctx, "client", "Dashboard", null, { valuesOnly: true }).catch(() => null)
         : Promise.resolve(null),
     ]);
+    directRevMap = new Map(directRevs);
     for (const t of tabs) {
       const rec = loadedMap?.[t];
       if (!rec || !Array.isArray(rec.values_grid) || rec.values_grid.length === 0) continue;
@@ -2238,6 +2241,7 @@ export async function commitDirectRelationalProjectionToEngine_(
     preloadedInputsBundle: bundleOut.inputsBundle || null,
     skipNotesFkSync: canSkipNotesFkSync,
     deferClientMetadataUpdate: true,
+    preBumpedRevMap: directRevMap,
   });
   return {
     grids: passRes?.localGrids || {},

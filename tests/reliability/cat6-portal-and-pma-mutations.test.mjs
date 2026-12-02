@@ -51,6 +51,7 @@ const {
 } = await import("../../services/relationalWorkspaceService.js");
 const {
   reconcileInboundSheetJobSlotsWithBridgeMap,
+  syncJobBridgeLayoutAfterDirectWrite,
 } = await import("../../services/phase8BridgeLayoutService.js");
 const {
   sanitizeFormulaInput,
@@ -610,7 +611,7 @@ test("F6.5 (Guarded): executeChangeRetainerEndDate shrink auto-expands grid; upd
           clientName,
           clientSheetId: "sheet-cat6-f65-exp",
           masterSheetId: "sheet-cat6-f65-exp-master",
-          modes: { jobs_write_mode: "relational_direct", jobs_mode: "relational", jobs_read_mode: "relational", sheet_bridge_mode: "off" },
+          modes: { jobs_write_mode: "relational_direct", jobs_mode: "relational", jobs_read_mode: "relational", sheet_bridge_mode: "shadow" },
         }),
       ],
       pulse_jobs: [
@@ -714,6 +715,9 @@ test("F6.5 (Guarded): executeChangeRetainerEndDate shrink auto-expands grid; upd
     supabase.__getRows("pulse_sheet_bridge_layout_map").some((lm) => lm.entity_id === insertedExp.id),
     "F6.5: addNewJobDirect synced pulse_sheet_bridge_layout_map cleanly"
   );
+  const offCtx = { clientId, clientName, sheetBridgeMode: "off" };
+  const skippedOffRes = await syncJobBridgeLayoutAfterDirectWrite(supabase, offCtx, { tabName: "Confirmed", jobId: expJobId });
+  assert.deepEqual(skippedOffRes, { synced: false, skipped: true, reason: "bridge_off" }, "F6.5: syncJobBridgeLayoutAfterDirectWrite skips when sheetBridgeMode is off");
 
   // 3. CWE-1236 sanitizeFormulaInput & sanitizeJobSlice invariants
   assert.equal(sanitizeFormulaInput("-500"), "-500", "Finite negative number preserved");

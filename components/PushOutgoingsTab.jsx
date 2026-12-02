@@ -583,7 +583,7 @@ export default function PushOutgoingsTab({
         }}>
           <div style={{ fontSize: "28px", marginBottom: "8px" }}>ℹ️</div>
           <h4 style={{ margin: "0 0 6px", fontSize: "15px", fontWeight: "700", color: "#1e293b" }}>
-            {isAdmin ? "No Expense Sections Found in PLComp" : "No expense sections found"}
+            {isAdmin ? "No expense sections found in PLComp" : "No expense sections found"}
           </h4>
           <p style={{ margin: 0, fontSize: "13px", color: "#64748b" }}>
             {isAdmin

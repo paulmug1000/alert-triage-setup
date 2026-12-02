@@ -37,6 +37,15 @@ const {
 const { recalculateClientGrids } = await import("../../services/gasRuntime/clientFormulaEngine.js");
 const { evaluateInvDashList } = await import("../../services/gasRuntime/masterFormulaEngine.js");
 const { computePullOutgoingsNotesGrid_ } = await import("../../services/nativeOutgoingsSyncService.js");
+const {
+  parseOutgNotesTabToContractorEntries,
+  projectContractorEntriesToOutgNotesGrid,
+} = await import("../../services/relationalInputsService.js");
+const {
+  computeRelationalOutgoingsTabDelta_,
+  syncOutgNotesFromOutgoingsDirectSQL_,
+  syncOutgoingsContractorEntriesForCells_,
+} = await import("../../services/relationalAutomatorCore.js");
 
 test("F4.1 (Guarded): hydrateDerivedClientTabsOnDemand checks closureSet instead of fullCoreSet, preserving cross-tab refs outside closure", async () => {
   const clientName = "Client Cat4 F41";
@@ -391,6 +400,14 @@ test("F4.4 (Guarded): computeAndPersistNativeMasterComparisons preserves untouch
     "F4.4: loadPersistedOrEvaluateMasterComparisonTab detected newer Salaries updated_at instead of serving stale PLComp"
   );
 
+  // 1b. Subsequent PLComp read after cache clear serves persisted PLComp (no infinite recompute due to stale untouched inv_comp)
+  const upsertCountBefore = supabase.__opLog.filter((op) => op.table === "pulse_master_comparisons" && op.op === "upsert").length;
+  invalidateClientNativeMasterCompCache();
+  const reloadedPl = await loadPersistedOrEvaluateMasterComparisonTab(ctx, "PLComp");
+  const upsertCountAfter = supabase.__opLog.filter((op) => op.table === "pulse_master_comparisons" && op.op === "upsert").length;
+  assert.deepEqual(reloadedPl, loadedPl, "F4.4: Reloaded PLComp matches freshly persisted PLComp");
+  assert.equal(upsertCountAfter, upsertCountBefore, "F4.4: Scoped PLComp freshness check did not redundantly recompute due to older untouched inv_comp");
+
   // 2. Scoped computeAndPersistNativeMasterComparisons(["pl"]) preserves computed_at on untouchedCompTypes (inv/dir/crm/time)
   const midRows = supabase.__getRows("pulse_master_comparisons");
   const invBeforeScoped = midRows.find((r) => r.comparison_type === "inv_comp")?.computed_at;
@@ -716,4 +733,211 @@ test("M1 Formula-Wipe Zones (OutgNotes!CH:HG & Pipeline!AL): values-only save pr
   );
   assert.equal(pipeSavedExpanded.formulas_grid[4][37], 46053, "Wiped Pipeline!AL5 static save stored serial 46053");
   assert.equal(supabase.__getRows("pulse_client_tab_blueprints").length, 2);
+});
+
+test("F4.5 (Guarded): Outgoings cell formulas never leak into pulse_contractor_entries or OutgNotes!G13:AV111", async () => {
+  const clientId = makeSyntheticUuid(4109);
+  const clientName = "Client Cat4 OutgNotes";
+  const clientSheetId = "sheet-cat4-outgnotes-client";
+  const masterSheetId = "sheet-cat4-outgnotes-master";
+  const itemId = makeSyntheticUuid(4901);
+  const dcId1 = makeSyntheticUuid(4902);
+  const dcId2 = makeSyntheticUuid(4903);
+  const block1 = "{App ID: f1fc9544-e552-4c08-9e77-4d6064fa740f-3}{Amt: 175}{Status: Paid}{Rec date: 23-Sep-26}{Pay date: 26-Oct-26}{Description: Enrique Rovira Cubillo (Pioneer Animation August)}";
+  const block2 = "{App ID: b7beb4da-1eb3-4850-b803-0cc720afb5b5}{Amt: 22.5}{Status: Paid}{Rec date: 23-Sep-26}{Pay date: 26-Oct-26}{Description: Enrique Rovira Cubillo (Feeling Safer Animation amends August)}";
+  const combinedNote = `${block1}\n\n${block2}`;
+  const blockJul = "{App ID: f1fc9544-e552-4c08-9e77-4d6064fa740f-2}{Amt: 218.75}{Status: Paid}{Rec date: 23-Sep-26}{Pay date: 26-Oct-26}{Description: Enrique Rovira Cubillo (Pioneer Animation July)}";
+
+  const outHeader = [];
+  outHeader[27] = 46204; // 2026-07-01
+  outHeader[28] = 46235; // 2026-08-01
+  const outVals = Array.from({ length: 20 }, () => []);
+  outVals[0] = outHeader;
+  outVals[15][0] = "Enrique Rovira";
+  outVals[15][28] = 197.5;
+  const outForms = Array.from({ length: 20 }, () => []);
+  outForms[15][28] = "=175+22.5";
+
+  const { supabase } = resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        makeClientRowRecord({
+          clientId,
+          clientName,
+          clientSheetId,
+          masterSheetId,
+          modes: { client_mode: "supabase", inputs_mode: "relational", inputs_read_mode: "relational", sheet_bridge_mode: "off" },
+        }),
+      ],
+      accounting_direct_costs: [
+        { id: dcId1, client_id: clientId, external_id: "f1fc9544-e552-4c08-9e77-4d6064fa740f-3" },
+        { id: dcId2, client_id: clientId, external_id: "b7beb4da-1eb3-4850-b803-0cc720afb5b5" },
+      ],
+      pulse_outgoing_items: [
+        {
+          id: itemId,
+          client_id: clientId,
+          client_name: clientName,
+          sheet_row_num: 16,
+          name: "Enrique Rovira",
+          section: "contractor",
+          monthly_amounts: { 28: 197.5 },
+          monthly_ym_amounts: { "2026-08": 197.5 },
+          custom_formulas: { 28: "=175+22.5" },
+          field_formulas: { "ym:2026-08": "=175+22.5" },
+          cell_notes: { 28: combinedNote },
+          field_notes: { "ym:2026-08": combinedNote },
+        },
+      ],
+      pulse_nb_to_find: [
+        {
+          client_id: clientId,
+          client_name: clientName,
+          outgoings_rollups: { rows: { 0: { 27: 46204, 28: 46235 } } },
+        },
+      ],
+      pulse_contractor_entries: [
+        {
+          id: makeSyntheticUuid(4904),
+          client_id: clientId,
+          client_name: clientName,
+          outgoing_item_id: itemId,
+          sheet_row_num: 16,
+          sheet_col_idx: 28,
+          fy_index: 2,
+          month_index: 7,
+          period_ym: "2026-08",
+          block_order: 0,
+          entry_type: "note",
+          external_app_id: "",
+          amount: 197.5,
+          raw_block: "197.5",
+          custom_formula: "=175+22.5",
+        },
+      ],
+      pulse_client_tab_blueprints: [
+        {
+          client_id: clientId,
+          client_name: clientName,
+          tab_name: "Outgoings",
+          row_count: 20,
+          col_count: 50,
+          base_values_grid: outVals,
+          formulas_blueprint: outForms,
+          notes_meta: { "15:28": combinedNote },
+        },
+        {
+          client_id: clientId,
+          client_name: clientName,
+          tab_name: "OutgNotes",
+          row_count: 20,
+          col_count: 50,
+          base_values_grid: [outHeader],
+          formulas_blueprint: [],
+          notes_meta: {},
+        },
+      ],
+    },
+  });
+  invalidateMasterEngineCache();
+  invalidateClientNativeCalcCache();
+
+  const ctx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: clientSheetId });
+
+  // 1. Direct SQL repair replaces corrupted formula entry with clean {App ID:} bill rows and resolves FKs
+  const syncRes = await syncOutgNotesFromOutgoingsDirectSQL_(ctx, {
+    outgoingsRec: { values_grid: outVals, formulas_grid: outForms, notes_grid: { "15:28": combinedNote } },
+    dryRun: false,
+    triggerRecompute: false,
+  });
+  assert.equal(syncRes.success, true);
+
+  const repairedEntries = supabase
+    .__getRows("pulse_contractor_entries")
+    .filter((e) => e.sheet_row_num === 16 && e.sheet_col_idx === 28)
+    .sort((a, b) => a.block_order - b.block_order);
+  assert.equal(repairedEntries.length, 2, "F4.5: Replaced corrupted numeric entry with 2 bill blocks");
+  assert.equal(repairedEntries[0].entry_type, "bill");
+  assert.equal(repairedEntries[0].external_app_id, "f1fc9544-e552-4c08-9e77-4d6064fa740f-3");
+  assert.equal(repairedEntries[0].accounting_direct_cost_id, dcId1);
+  assert.equal(repairedEntries[0].custom_formula, "", "F4.5: custom_formula cleared on repaired block 0");
+  assert.equal(repairedEntries[1].external_app_id, "b7beb4da-1eb3-4850-b803-0cc720afb5b5");
+  assert.equal(repairedEntries[1].accounting_direct_cost_id, dcId2);
+  assert.equal(repairedEntries[1].custom_formula, "", "F4.5: custom_formula cleared on repaired block 1");
+
+  // 1b. Calling syncOutgNotesFromOutgoingsDirectSQL_ without outgoingsRec preserves existing UUIDs with 0 duplicates
+  invalidateMasterEngineCache(ctx.clientName);
+  invalidateClientNativeCalcCache(ctx.clientName);
+  const secondSync = await syncOutgNotesFromOutgoingsDirectSQL_(ctx, { dryRun: false, triggerRecompute: false });
+  assert.equal(secondSync.success, true);
+  assert.equal(secondSync.contractorDelta.preservedCount, 2, "F4.5: Second sync without outgoingsRec preserved both entries");
+  assert.equal(secondSync.contractorDelta.inserts.length, 0, "F4.5: No duplicate inserts on idempotent resync");
+  assert.equal(secondSync.contractorDelta.updates.length, 0, "F4.5: No spurious updates on idempotent resync");
+  assert.equal(secondSync.contractorDelta.deleteIds.length, 0, "F4.5: No spurious deletes on idempotent resync");
+  const afterSecondSync = supabase
+    .__getRows("pulse_contractor_entries")
+    .filter((e) => e.sheet_row_num === 16 && e.sheet_col_idx === 28);
+  assert.equal(afterSecondSync.length, 2, "F4.5: Total entries for row 16 col 28 remains 2");
+
+  // 2. Projector strips legacy `=` custom_formula and recalculateClientGrids preserves note text
+  const projLegacy = projectContractorEntriesToOutgNotesGrid({
+    entries: [{ ...repairedEntries[0], raw_block: combinedNote, custom_formula: "=175+22.5" }],
+    outgoingItems: [{ id: itemId, sheet_row_num: 16 }],
+    baseValuesGrid: Array.from({ length: 20 }, (_, r) => (r === 0 ? [...outHeader] : [])),
+    baseFormulasGrid: Array.from({ length: 20 }, (_, r) => (r === 0 ? [...outHeader] : [])),
+  });
+  assert.equal(projLegacy.valuesGrid[15][28], combinedNote, "F4.5: Projected OutgNotes value preserves combined {App ID:} blocks");
+  assert.notEqual(projLegacy.formulasGrid[15]?.[28], "=175+22.5", "F4.5: Projector never emits '=' formula into OutgNotes!G13:AV111");
+
+  const calcGrids = {
+    Outgoings: { values: outVals, formulas: outForms, notes: { "15:28": combinedNote } },
+    OutgNotes: { values: projLegacy.valuesGrid, formulas: projLegacy.formulasGrid, notes: {} },
+  };
+  recalculateClientGrids(calcGrids, { changedTabs: ["Outgoings", "OutgNotes"], onlyTabs: new Set(["OutgNotes"]) });
+  assert.equal(calcGrids.OutgNotes.values[15][28], combinedNote, "F4.5: recalculateClientGrids preserves OutgNotes {App ID:} text");
+
+  // 3. computeRelationalOutgoingsTabDelta_, syncOutgoingsContractorEntriesForCells_, and parseOutgNotesTabToContractorEntries all drop Outgoings formulas
+  const julFormGrid = Array.from({ length: 20 }, () => []);
+  julFormGrid[15][27] = "=218.75";
+  const julValGrid = Array.from({ length: 20 }, () => []);
+  julValGrid[0] = outHeader;
+  julValGrid[15][0] = "Enrique Rovira";
+  julValGrid[15][27] = 218.75;
+  const deltaRes = computeRelationalOutgoingsTabDelta_(
+    ctx,
+    { valuesGrid: julValGrid, formulasGrid: julFormGrid, notesGrid: { "15:27": blockJul, "15:28": combinedNote } },
+    {
+      ymLookups: { Outgoings: { colToYm: new Map([[27, "2026-07"], [28, "2026-08"]]) } },
+      originalItemsByRow: new Map([[16, { id: itemId, sheet_row_num: 16, name: "Enrique Rovira", section: "contractor" }]]),
+      originalEntriesByCell: new Map(),
+      originalEntries: [],
+      origNoteByCell: new Map(),
+      originalNbRecord: { outgoings_rollups: {} },
+      headerRow: outHeader,
+    },
+    { syncNotes: true }
+  );
+  const julInsert = deltaRes.contractorDelta.inserts.find((r) => r.sheet_col_idx === 27);
+  assert.ok(julInsert, "F4.5: computeRelationalOutgoingsTabDelta_ emitted Col 27 contractor insert");
+  assert.equal(julInsert.custom_formula, "", "F4.5: computeRelationalOutgoingsTabDelta_ did not copy '=218.75' into custom_formula");
+
+  await syncOutgoingsContractorEntriesForCells_(
+    supabase,
+    ctx,
+    { Outgoings: { colToYm: new Map([[27, "2026-07"]]) } },
+    [{ outgoingItemId: itemId, rowNum: 16, colIdx: 27, noteStr: blockJul, customFormula: "=218.75" }],
+    outHeader
+  );
+  const col27Rows = supabase.__getRows("pulse_contractor_entries").filter((e) => e.sheet_row_num === 16 && e.sheet_col_idx === 27);
+  assert.equal(col27Rows.length, 1);
+  assert.equal(col27Rows[0].custom_formula, "", "F4.5: syncOutgoingsContractorEntriesForCells_ ignores Outgoings customFormula");
+
+  const parsedWithFormula = parseOutgNotesTabToContractorEntries({
+    clientId,
+    clientName,
+    valuesGrid: [outHeader, ...Array.from({ length: 14 }, () => []), Object.assign([], { 27: blockJul })],
+    formulasGrid: [outHeader, ...Array.from({ length: 14 }, () => []), Object.assign([], { 27: "=218.75" })],
+    outgoingItemByRow: new Map([[16, { id: itemId }]]),
+  });
+  assert.equal(parsedWithFormula[0].custom_formula, "", "F4.5: parseOutgNotesTabToContractorEntries never stores '=' formula from formulasGrid");
 });

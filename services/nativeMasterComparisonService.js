@@ -16,6 +16,7 @@
  * ============================================================================
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
 import {
@@ -154,6 +155,7 @@ const MASTER_COMP_TTL_MS = 15000;
 const _inFlightMasterCompCompute = new Map();
 const _clientCompQueueMap = new Map();
 const _inFlightMasterCompLoad = new Map();
+const _activeMasterCompClientsAls = new AsyncLocalStorage();
 
 export function invalidateClientNativeMasterCompCache(clientName) {
   const key = String(clientName || "").trim().toLowerCase();
@@ -823,32 +825,35 @@ export async function computeAndPersistNativeMasterComparisons(
 
     if (!effectiveDomains) {
       const byTab = {};
+      const computedAtByTab = {};
+      const computedMs = Date.now();
       for (const tabName of MASTER_COMP_TABS) {
         byTab[tabName] = evalRes.grids[tabName] || [];
+        computedAtByTab[tabName] = computedMs;
       }
       _masterCompCache.set(clientKey, {
-        expiresAt: Date.now() + MASTER_COMP_TTL_MS,
-        computedAtMs: Date.now(),
+        expiresAt: computedMs + MASTER_COMP_TTL_MS,
+        computedAtMs: computedMs,
+        computedAtByTab,
         byTab,
         summary,
       });
     } else {
       const prevCache = _masterCompCache.get(clientKey);
-      const expectedCacheLen = ctx.comparisonExecMode === "relational" ? 3 : MASTER_COMP_TABS.length;
-      if (prevCache && prevCache.byTab && Object.keys(prevCache.byTab).length >= expectedCacheLen) {
-        const mergedByTab = { ...prevCache.byTab };
-        for (const tabName of targetTabs) {
-          mergedByTab[tabName] = evalRes.grids[tabName] || [];
-        }
-        _masterCompCache.set(clientKey, {
-          expiresAt: Date.now() + MASTER_COMP_TTL_MS,
-          computedAtMs: Date.now(),
-          byTab: mergedByTab,
-          summary,
-        });
-      } else {
-        _masterCompCache.delete(clientKey);
+      const computedMs = Date.now();
+      const mergedByTab = { ...(prevCache?.byTab || {}) };
+      const mergedComputedAtByTab = { ...(prevCache?.computedAtByTab || {}) };
+      for (const tabName of targetTabs) {
+        mergedByTab[tabName] = evalRes.grids[tabName] || [];
+        mergedComputedAtByTab[tabName] = computedMs;
       }
+      _masterCompCache.set(clientKey, {
+        expiresAt: computedMs + MASTER_COMP_TTL_MS,
+        computedAtMs: prevCache?.computedAtMs ?? computedMs,
+        computedAtByTab: mergedComputedAtByTab,
+        byTab: mergedByTab,
+        summary,
+      });
     }
 
     const { data: clRow, error: clErr } = await supabase
@@ -898,9 +903,16 @@ export async function computeAndPersistNativeMasterComparisons(
     };
   };
 
+  const runComputeWithContext = () => {
+    const prevActive = _activeMasterCompClientsAls.getStore();
+    const nextActive = new Set(prevActive || []);
+    nextActive.add(clientKey);
+    return _activeMasterCompClientsAls.run(nextActive, runCompute);
+  };
+
   // Serialize writes per client so overlapping scoped recomputes cannot race on summary metadata
   const prevQueue = _clientCompQueueMap.get(clientKey) || Promise.resolve();
-  const queuedPromise = prevQueue.catch(() => { }).then(runCompute);
+  const queuedPromise = prevQueue.catch(() => { }).then(runComputeWithContext);
   _clientCompQueueMap.set(clientKey, queuedPromise);
   if (canDedup) {
     _inFlightMasterCompCompute.set(dedupKey, queuedPromise);
@@ -920,7 +932,7 @@ export async function computeAndPersistNativeMasterComparisons(
 export async function loadPersistedOrEvaluateMasterComparisonTab(
   ctxOrClientName,
   tabName,
-  { maxAgeMs = 0 } = {}
+  { maxAgeMs = 0, allowRecompute = true } = {}
 ) {
   const ctx =
     ctxOrClientName && typeof ctxOrClientName === "object" && ctxOrClientName.clientId
@@ -939,19 +951,52 @@ export async function loadPersistedOrEvaluateMasterComparisonTab(
   }
 
   const clientKey = String(ctx.clientName || "").trim().toLowerCase();
+  const scopedDomains =
+    tabName === "PLComp"
+      ? ["pl"]
+      : tabName === "TimeComp"
+        ? ["time"]
+        : tabName === "Outgoings"
+          ? ["dir"]
+          : null;
+  const activeClients = _activeMasterCompClientsAls.getStore();
+  const effectiveAllowRecompute = allowRecompute && !(activeClients && activeClients.has(clientKey));
+
+  if (!effectiveAllowRecompute) {
+    const cachedReadOnly = _masterCompCache.get(clientKey);
+    if (cachedReadOnly && cachedReadOnly.expiresAt > Date.now() && Array.isArray(cachedReadOnly.byTab?.[tabName])) {
+      return clone2D_(cachedReadOnly.byTab[tabName]);
+    }
+    const schemaRo = await checkPhase6NativeComputeSchemaStatus();
+    if (!schemaRo.schemaReady) return [];
+    const supabaseRo = getSupabaseAdmin();
+    const { data: roRow, error: roErr } = await supabaseRo
+      .from("pulse_master_comparisons")
+      .select("rows_grid")
+      .eq("client_id", ctx.clientId)
+      .eq("comparison_type", compType)
+      .maybeSingle();
+    if (!roErr && Array.isArray(roRow?.rows_grid)) {
+      return clone2D_(roRow.rows_grid);
+    }
+    return [];
+  }
+
   const lastEditMs = getLastClientEditTimestamp(clientKey);
   const cached = _masterCompCache.get(clientKey);
+  const cachedTabComputedMs = cached?.computedAtByTab?.[tabName] ?? cached?.computedAtMs ?? 0;
   if (
     cached &&
     cached.expiresAt > Date.now() &&
-    cached.computedAtMs >= lastEditMs &&
+    cachedTabComputedMs >= lastEditMs &&
     cached.byTab?.[tabName]
   ) {
     return clone2D_(cached.byTab[tabName]);
   }
 
   const normalizedMaxAgeMs = maxAgeMs > 0 ? maxAgeMs : 0;
-  const loadKey = `${clientKey}::${normalizedMaxAgeMs}`;
+  const scopeKey = scopedDomains ? scopedDomains.join(",") : "all";
+  const loadKey = `${clientKey}::${scopeKey}::${normalizedMaxAgeMs}`;
   if (_inFlightMasterCompLoad.has(loadKey)) {
     const sharedByTab = await _inFlightMasterCompLoad.get(loadKey);
     return clone2D_(sharedByTab?.[tabName] || []);
@@ -1017,7 +1062,7 @@ export async function loadPersistedOrEvaluateMasterComparisonTab(
         return m === 0 || t < m ? t : m;
       }, 0);
       const requestedComputedMs = requestedMeta?.computed_at ? Date.parse(requestedMeta.computed_at) || 0 : oldestMs;
-      const newestMs = Math.min(oldestMs, requestedComputedMs);
+      const newestMs = scopedDomains ? requestedComputedMs : Math.min(oldestMs, requestedComputedMs);
 
       let effectiveMasterSyncUpdatedMs = 0;
       if (mSyncRes?.data?.updated_at) {
@@ -1043,38 +1088,58 @@ export async function loadPersistedOrEvaluateMasterComparisonTab(
       const staleByClientEdit = effectiveLastEditMs > 0 && newestMs < effectiveLastEditMs;
       const staleByAge = normalizedMaxAgeMs > 0 && Date.now() - newestMs > normalizedMaxAgeMs;
       if (!staleByClientEdit && !staleByAge) {
-        const { data: allRows, error: allErr } = await supabase
-          .from("pulse_master_comparisons")
-          .select("comparison_type, rows_grid, computed_at")
-          .eq("client_id", ctx.clientId);
-        if (!allErr && Array.isArray(allRows) && allRows.length > 0) {
-          const byTab = {};
-          for (const row of allRows) {
-            const mappedTab = MASTER_TAB_BY_COMP_TYPE[row.comparison_type];
-            if (mappedTab && Array.isArray(row.rows_grid)) {
-              byTab[mappedTab] = row.rows_grid;
-            }
-          }
-          if (Array.isArray(byTab[tabName])) {
+        if (scopedDomains) {
+          const { data: singleRow, error: singleErr } = await supabase
+            .from("pulse_master_comparisons")
+            .select("comparison_type, rows_grid, computed_at")
+            .eq("client_id", ctx.clientId)
+            .eq("comparison_type", compType)
+            .maybeSingle();
+          if (!singleErr && Array.isArray(singleRow?.rows_grid)) {
+            const prevCache = _masterCompCache.get(clientKey);
+            const mergedByTab = { ...(prevCache?.byTab || {}), [tabName]: singleRow.rows_grid };
+            const mergedComputedAtByTab = {
+              ...(prevCache?.computedAtByTab || {}),
+              [tabName]: requestedComputedMs,
+            };
             _masterCompCache.set(clientKey, {
               expiresAt: Date.now() + MASTER_COMP_TTL_MS,
-              computedAtMs: newestMs,
-              byTab,
+              computedAtMs: prevCache?.computedAtMs ?? requestedComputedMs,
+              computedAtByTab: mergedComputedAtByTab,
+              byTab: mergedByTab,
+              ...(prevCache?.summary ? { summary: prevCache.summary } : {}),
             });
-            return byTab;
+            return { [tabName]: singleRow.rows_grid };
+          }
+        } else {
+          const { data: allRows, error: allErr } = await supabase
+            .from("pulse_master_comparisons")
+            .select("comparison_type, rows_grid, computed_at")
+            .eq("client_id", ctx.clientId);
+          if (!allErr && Array.isArray(allRows) && allRows.length > 0) {
+            const byTab = {};
+            const computedAtByTab = {};
+            for (const row of allRows) {
+              const mappedTab = MASTER_TAB_BY_COMP_TYPE[row.comparison_type];
+              if (mappedTab && Array.isArray(row.rows_grid)) {
+                byTab[mappedTab] = row.rows_grid;
+                computedAtByTab[mappedTab] = row.computed_at ? (Date.parse(row.computed_at) || newestMs) : newestMs;
+              }
+            }
+            if (Array.isArray(byTab[tabName])) {
+              _masterCompCache.set(clientKey, {
+                expiresAt: Date.now() + MASTER_COMP_TTL_MS,
+                computedAtMs: newestMs,
+                computedAtByTab,
+                byTab,
+              });
+              return byTab;
+            }
           }
         }
       }
     }
 
-    const scopedDomains =
-      tabName === "PLComp"
-        ? ["pl"]
-        : tabName === "TimeComp"
-          ? ["time"]
-          : tabName === "Outgoings"
-            ? ["dir"]
-            : null;
     const persisted = await computeAndPersistNativeMasterComparisons(ctx, {
       source: "db",
       ...(scopedDomains ? { domains: scopedDomains } : {}),

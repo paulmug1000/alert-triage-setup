@@ -1318,15 +1318,15 @@ export default function ToolsView({
               <div style={{ marginTop: "16px", display: "flex", gap: "10px" }}>
                 <button onClick={() => setEomShowTemplateManager(true)}
                   style={{ padding: "6px 14px", background: "#fff", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "12px", color: "#666" }}>
-                  Manage Templates
+                  Manage templates
                 </button>
                 <button onClick={() => { setEomShowDefaultTasksManager(true); loadDefaultTasks(); }}
                   style={{ padding: "6px 14px", background: "#fff", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "12px", color: "#666" }}>
-                  Default EoM Tasks
+                  Default EoM tasks
                 </button>
                 <button onClick={() => setEomShowExcludedManager(true)}
                   style={{ padding: "6px 14px", background: "#fff", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "12px", color: "#666" }}>
-                  Manage Clients
+                  Manage clients
                 </button>
               </div>
             )}
@@ -1422,7 +1422,7 @@ export default function ToolsView({
                                 </div>
                               ) : (
                                 <span onClick={t.templateId ? undefined : () => { setEomEditingNameFor(t.taskId); setEomNameDraft(t.name); }}
-                                  title={t.templateId ? (isAdmin ? "Shared template - edit via Manage Templates" : "Shared task") : "Click to rename"}
+                                  title={t.templateId ? (isAdmin ? "Shared template - edit via Manage templates" : "Shared task") : "Click to rename"}
                                   style={{ cursor: t.templateId ? "default" : "pointer" }}>
                                   {isAdmin ? t.name : sanitizeSpreadsheetTerms(t.name)}
                                 </span>
@@ -1432,7 +1432,7 @@ export default function ToolsView({
                                 <button onClick={() => setEomSubView("payroll")}
                                   className="eom-task-action-btn"
                                   style={{ marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px", color: "#0066cc", cursor: "pointer", fontSize: "10px", fontWeight: "600" }}>
-                                  Import Payroll →
+                                  Import payroll →
                                 </button>
                               )}
                               {t.linkedFunction === "time_import" && isAdmin && (
@@ -1573,7 +1573,7 @@ export default function ToolsView({
               style={{ background: "none", border: "none", color: "#0066cc", cursor: "pointer", fontSize: "13px", padding: "0 0 12px", display: "block" }}>
               ‹ Back to overview
             </button>
-            <h3 style={{ margin: "0 0 6px", fontSize: "16px", fontWeight: "700" }}>Manage Clients</h3>
+            <h3 style={{ margin: "0 0 6px", fontSize: "16px", fontWeight: "700" }}>Manage clients</h3>
             <p style={{ margin: "0 0 16px", fontSize: "13px", color: "#666" }}>
               Drag to set the order clients appear in on the EoM overview. Excluded clients won&apos;t appear there at all - for clients that don&apos;t have any monthly tasks to complete.
             </p>
@@ -1628,7 +1628,7 @@ export default function ToolsView({
               ‹ Back to overview
             </button>
 
-            <h3 style={{ margin: "0 0 14px", fontSize: "16px", fontWeight: "700" }}>Manage Templates</h3>
+            <h3 style={{ margin: "0 0 14px", fontSize: "16px", fontWeight: "700" }}>Manage templates</h3>
 
             {eomManagerLoading && <div style={{ fontSize: "13px", color: "#666", marginBottom: "14px" }}><Spinner /> Loading...</div>}
             {eomManagerError && <div style={{ color: "#dc2626", fontSize: "13px", marginBottom: "14px" }}>{eomManagerError}</div>}
@@ -1811,7 +1811,7 @@ export default function ToolsView({
 
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "14px", flexWrap: "wrap", gap: "10px" }}>
               <div>
-                <h3 style={{ margin: "0 0 4px", fontSize: "16px", fontWeight: "700", color: "#0f172a" }}>Default EoM Tasks</h3>
+                <h3 style={{ margin: "0 0 4px", fontSize: "16px", fontWeight: "700", color: "#0f172a" }}>Default EoM tasks</h3>
                 <p style={{ margin: 0, fontSize: "13px", color: "#64748b" }}>
                   These tasks form the initial starting point automatically seeded for every new client during onboarding and setup.
                 </p>
@@ -2153,7 +2153,7 @@ export default function ToolsView({
                         </div>
                       ) : (
                         <span onClick={t.templateId ? undefined : () => { setEomEditingNameFor(t.taskId); setEomNameDraft(t.name); }}
-                          title={t.templateId ? (isAdmin ? "Shared template - edit via Manage Templates" : "Shared task") : "Click to rename"}
+                          title={t.templateId ? (isAdmin ? "Shared template - edit via Manage templates" : "Shared task") : "Click to rename"}
                           style={{ cursor: t.templateId ? "default" : "pointer" }}>
                           {isAdmin ? t.name : sanitizeSpreadsheetTerms(t.name)}
                         </span>
@@ -2163,7 +2163,7 @@ export default function ToolsView({
                         <button onClick={() => setEomSubView("payroll")}
                           className="eom-task-action-btn"
                           style={{ marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px", color: "#0066cc", cursor: "pointer", fontSize: "10px", fontWeight: "600" }}>
-                          Import Payroll →
+                          Import payroll →
                         </button>
                       )}
                       {t.linkedFunction === "time_import" && isAdmin && (
@@ -2408,7 +2408,7 @@ export default function ToolsView({
           </p>
 
           <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", padding: "16px 20px", marginBottom: "20px" }}>
-            <h3 style={{ margin: "0 0 14px", fontSize: "15px", fontWeight: "700" }}>Import Payroll</h3>
+            <h3 style={{ margin: "0 0 14px", fontSize: "15px", fontWeight: "700" }}>Import payroll</h3>
 
             <div style={{ marginBottom: "14px" }}>
               <label style={{ fontSize: "12px", color: "#666", display: "block", marginBottom: "4px", fontWeight: "600" }}>Payroll documents</label>
@@ -2761,7 +2761,7 @@ export default function ToolsView({
           </p>
 
           <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", padding: "16px 20px", marginBottom: "20px" }}>
-            <h3 style={{ margin: "0 0 14px", fontSize: "15px", fontWeight: "700" }}>Import Time Reports</h3>
+            <h3 style={{ margin: "0 0 14px", fontSize: "15px", fontWeight: "700" }}>Import time reports</h3>
 
             <div style={{ marginBottom: "14px" }}>
               <label style={{ fontSize: "12px", color: "#666", display: "block", marginBottom: "4px", fontWeight: "600" }}>Time report documents</label>

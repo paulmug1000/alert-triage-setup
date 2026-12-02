@@ -1816,7 +1816,9 @@ async function loadInMemoryBundleForClient_(ctx, gridsOverride = null) {
   } else {
     await Promise.all(
       tabsToLoad.map(async (t) => {
-        const rec = await getOrLoadVirtualTabGrid_(ctx, "master", t, null).catch(() => null);
+        const rec = await getOrLoadVirtualTabGrid_(ctx, "master", t, null, {
+          skipNativeMasterCompRecompute: true,
+        }).catch(() => null);
         gridsMap[t] = clone2D_(rec?.values_grid || []);
       })
     );

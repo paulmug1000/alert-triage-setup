@@ -1485,7 +1485,8 @@ function reconcileContractorEntriesForCellList_(
   headerRow,
   ymLookups,
   originalEntriesByCell,
-  itemByRowNum
+  itemByRowNum,
+  accCostFkByExtId = new Map()
 ) {
   const inserts = [];
   const updates = [];
@@ -1507,10 +1508,6 @@ function reconcileContractorEntriesForCellList_(
     vGrid[0] = Array.isArray(headerRow) ? headerRow : [];
     vGrid[p.rowNum - 1] = [];
     vGrid[p.rowNum - 1][p.colIdx] = cleanNote;
-    if (typeof p.customFormula === "string" && p.customFormula.startsWith("=")) {
-      fGrid[p.rowNum - 1] = [];
-      fGrid[p.rowNum - 1][p.colIdx] = p.customFormula;
-    }
 
     const desiredList = parseOutgNotesTabToContractorEntries({
       clientId: ctx.clientId,
@@ -1518,6 +1515,7 @@ function reconcileContractorEntriesForCellList_(
       valuesGrid: vGrid,
       formulasGrid: fGrid,
       outgoingItemByRow: itemByRowNum,
+      accCostFkByExtId,
       colToYm: ymLookups?.Outgoings?.colToYm || null,
     });
 
@@ -1525,7 +1523,7 @@ function reconcileContractorEntriesForCellList_(
     for (const ce of desiredList) {
       const extK = normalizeTextKey_(ce.external_app_id);
       const amtR = round2_(ce.amount);
-      const rawK = String(ce.raw_block_text || "").trim();
+      const rawK = String(ce.raw_block || "").trim();
 
       let matched =
         existingList.find(
@@ -1533,10 +1531,10 @@ function reconcileContractorEntriesForCellList_(
             !usedIds.has(e.id) &&
             normalizeTextKey_(e.external_app_id) === extK &&
             Math.abs(round2_(e.amount) - amtR) <= 0.01 &&
-            String(e.raw_block_text || "").trim() === rawK
+            String(e.raw_block || "").trim() === rawK
         ) ||
         (extK ? existingList.find((e) => !usedIds.has(e.id) && normalizeTextKey_(e.external_app_id) === extK) : null) ||
-        (rawK ? existingList.find((e) => !usedIds.has(e.id) && String(e.raw_block_text || "").trim() === rawK) : null) ||
+        (rawK ? existingList.find((e) => !usedIds.has(e.id) && String(e.raw_block || "").trim() === rawK) : null) ||
         existingList.find((e) => !usedIds.has(e.id) && Number(e.block_order) === Number(ce.block_order)) ||
         null;
 
@@ -1552,7 +1550,7 @@ function reconcileContractorEntriesForCellList_(
         ...ce,
         id: entryId,
         outgoing_item_id: p.outgoingItemId || ce.outgoing_item_id || matched?.outgoing_item_id || null,
-        accounting_direct_cost_id: matched?.accounting_direct_cost_id || ce.accounting_direct_cost_id || null,
+        accounting_direct_cost_id: ce.accounting_direct_cost_id || matched?.accounting_direct_cost_id || null,
       };
       if (!matched) {
         inserts.push(payload);
@@ -1675,12 +1673,11 @@ export function computeRelationalOutgoingsTabDelta_(
     const oldStr = origNoteByCell.get(cellKey) || "";
     const noDbEntries = (trackingOutgoings?.originalEntries?.length || 0) === 0;
     if (syncNotes && (forceAllNotes || (noDbEntries && newStr !== "") || newStr !== oldStr)) {
-      const fVal = fGrid?.[r0]?.[c0];
       changedNoteCells.push({
         rowNum,
         colIdx: c0,
         noteStr: newStr,
-        customFormula: typeof fVal === "string" && fVal.startsWith("=") ? fVal : null,
+        customFormula: null,
         outgoingItemId: itemByRowNum.get(rowNum)?.id || null,
       });
     }
@@ -2120,13 +2117,19 @@ export async function syncOutgNotesFromOutgoingsDirectSQL_(
   const bundleOut = {};
   const loadedOut = outgoingsRec
     ? { Outgoings: outgoingsRec }
-    : await loadNativeClientTabRecordsBatch(ctx, ["Outgoings"], { source: "db", valuesOnly: false, includeNotes: true, bundleOut });
-  const inputsBundle = bundleOut.inputsBundle || await preloadClientRelationalInputsBundle(ctx, {
-    source: "db",
-    includeOutgoings: true,
-    includeOutgNotes: true,
-    includeNbToFind: true,
-  });
+    : await loadNativeClientTabRecordsBatch(ctx, ["Outgoings", "OutgNotes"], { source: "db", valuesOnly: false, includeNotes: true, bundleOut });
+  const hasFullInputsBundle =
+    Boolean(bundleOut.inputsBundle?._loadedFlags?.includeOutgoings) &&
+    Boolean(bundleOut.inputsBundle?._loadedFlags?.includeOutgNotes) &&
+    Boolean(bundleOut.inputsBundle?._loadedFlags?.includeNbToFind);
+  const inputsBundle = hasFullInputsBundle
+    ? bundleOut.inputsBundle
+    : await preloadClientRelationalInputsBundle(ctx, {
+      source: "db",
+      includeOutgoings: true,
+      includeOutgNotes: true,
+      includeNbToFind: true,
+    });
 
   const outRec = outgoingsRec || loadedOut?.Outgoings;
   if (!outRec?.values_grid?.length) {
@@ -2135,7 +2138,6 @@ export async function syncOutgNotesFromOutgoingsDirectSQL_(
 
   const nGrid = outRec.notes_grid || {};
   const vGrid = outRec.values_grid || [];
-  const fGrid = outRec.formulas_grid || vGrid;
   const headerRow = Array.isArray(vGrid[0]) ? vGrid[0] : [];
   const ymLookups = buildClientHeaderYmLookups({ inputsBundle, rollups: inputsBundle?.rollups || {} });
 
@@ -2152,14 +2154,34 @@ export async function syncOutgNotesFromOutgoingsDirectSQL_(
       const rawNote = nGrid[`${r0}:${c0}`];
       const safeStr = rawNote ? sanitizeSheetCell_(rawNote) : "";
       if (safeStr) nonEmptyCount++;
-      const fVal = fGrid?.[r0]?.[c0];
       allNoteCells.push({
         rowNum,
         colIdx: c0,
         noteStr: safeStr,
-        customFormula: typeof fVal === "string" && fVal.startsWith("=") ? fVal : null,
+        customFormula: null,
         outgoingItemId: outItemId,
       });
+    }
+  }
+
+  const supabase = getSupabaseAdmin();
+  const accCostFkByExtId = new Map();
+  if (supabase) {
+    let offset = 0;
+    while (true) {
+      const { data: accBatch, error: accErr } = await supabase
+        .from("accounting_direct_costs")
+        .select("id, external_id")
+        .eq("client_id", ctx.clientId)
+        .order("id", { ascending: true })
+        .range(offset, offset + 999);
+      if (accErr || !Array.isArray(accBatch) || accBatch.length === 0) break;
+      for (const r of accBatch) {
+        const k = normalizeTextKey_(r.external_id);
+        if (k) accCostFkByExtId.set(k, r.id);
+      }
+      if (accBatch.length < 1000) break;
+      offset += 1000;
     }
   }
 
@@ -2169,11 +2191,11 @@ export async function syncOutgNotesFromOutgoingsDirectSQL_(
     headerRow,
     ymLookups,
     trackingOut.originalEntriesByCell,
-    itemByRowNum
+    itemByRowNum,
+    accCostFkByExtId
   );
 
   if (!dryRun) {
-    const supabase = getSupabaseAdmin();
     await applyRelationalOutgoingsTabDeltaDirectSQL_(
       supabase,
       ctx,

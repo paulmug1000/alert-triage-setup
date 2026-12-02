@@ -3122,7 +3122,7 @@ export default function ExpensesView({
                           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
                             <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                               <span style={{ display: "inline-block", width: "8px", height: "8px", borderRadius: "50%", background: "#16a34a" }} />
-                              <span>Delivery Expenses ({deliveryExpenses.length})</span>
+                              <span>Delivery expenses ({deliveryExpenses.length})</span>
                             </div>
                             <span style={{ fontSize: "11px", fontWeight: 500, color: "#15803d" }}>
                               {isSysAdmin ? "(Column E = 100% · Drag rows or use arrow button to move)" : "(Drag items or use arrow button to move)"}
@@ -3323,7 +3323,7 @@ export default function ExpensesView({
                       outline: "none",
                     }}
                   >
-                    <option value="0%">Non-Delivery (0%)</option>
+                    <option value="0%">Non-delivery (0%)</option>
                     <option value="100%">Delivery (100%)</option>
                   </select>
                 </div>
@@ -3343,7 +3343,7 @@ export default function ExpensesView({
                     boxShadow: "0 1px 2px rgba(0,0,0,0.1)",
                   }}
                 >
-                  {saving ? "Saving..." : "Add Expense"}
+                  {saving ? "Saving..." : "Add expense"}
                 </button>
               </form>
             )}

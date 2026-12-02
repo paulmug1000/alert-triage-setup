@@ -2125,10 +2125,6 @@ export async function syncOutgoingsContractorEntriesForCells_(supabase, sbCtx, y
     valuesGrid[0] = Array.isArray(headerRow) ? headerRow : [];
     valuesGrid[p.rowNum - 1] = [];
     valuesGrid[p.rowNum - 1][p.colIdx] = cleanNote;
-    if (isFormulaStr_(p.customFormula)) {
-      formulasGrid[p.rowNum - 1] = [];
-      formulasGrid[p.rowNum - 1][p.colIdx] = p.customFormula;
-    }
 
     const entries = parseOutgNotesTabToContractorEntries({
       clientId: sbCtx.clientId,
@@ -2209,7 +2205,7 @@ async function recomputeMakingUpCosNotesForCols_(supabase, sbCtx, ymLookups, tou
         rowNum: 111,
         colIdx,
         noteStr: newCosNote,
-        customFormula: row111.custom_formulas?.[String(colIdx)] || "",
+        customFormula: "",
       });
     }
   }
@@ -2576,7 +2572,7 @@ export async function updateOutgoingNoteDirect({
       supabase,
       sbCtx,
       ymLookups,
-      [{ outgoingItemId: existing.id, rowNum, colIdx, noteStr, customFormula: customFormulas[String(colIdx)] || "" }],
+      [{ outgoingItemId: existing.id, rowNum, colIdx, noteStr, customFormula: "" }],
       headerRow
     );
   }
@@ -2713,7 +2709,7 @@ export async function updateOutgoingNotesBatchDirect({
         rowNum: Number(u.sheetRow),
         colIdx,
         noteStr,
-        customFormula: st.custom_formulas[String(colIdx)] || "",
+        customFormula: "",
       });
     }
     if (Number(u.sheetRow) >= 13 && Number(u.sheetRow) <= 110) {
@@ -2957,7 +2953,7 @@ export async function writeOutgoingsExpenseDirect({
     supabase,
     sbCtx,
     ymLookups,
-    [{ outgoingItemId: matchedItem.id, rowNum: sheetRow, colIdx, noteStr: newNote, customFormula: customFormulas[String(colIdx)] || "" }],
+    [{ outgoingItemId: matchedItem.id, rowNum: sheetRow, colIdx, noteStr: newNote, customFormula: "" }],
     headerRow
   );
   const { cosNoteChanged } = await recomputeMakingUpCosNotesForCols_(supabase, sbCtx, ymLookups, [colIdx]);
@@ -3300,7 +3296,7 @@ export async function updatePartPaidDateDirect({
         supabase,
         sbCtx,
         ymLookups,
-        [{ outgoingItemId: item.id, rowNum, colIdx, noteStr: updatedNote, customFormula: item.custom_formulas?.[String(colIdx)] || "" }],
+        [{ outgoingItemId: item.id, rowNum, colIdx, noteStr: updatedNote, customFormula: "" }],
         headerRow
       );
     }
@@ -9653,7 +9649,7 @@ export async function moveAccountingItemToJobDirect({
         rowNum: cm.sheetRow,
         colIdx: cm.colIdx,
         noteStr,
-        customFormula: cm.ogRow.custom_formulas?.[String(cm.colIdx)] || "",
+        customFormula: "",
       });
     }
 

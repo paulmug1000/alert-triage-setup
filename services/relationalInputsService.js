@@ -955,22 +955,19 @@ export function parseOutgNotesTabToContractorEntries({
   const headerRow = Array.isArray(valuesGrid[0]) ? valuesGrid[0] : [];
   const entries = [];
 
-  for (let r0 = 12; r0 <= 110 && r0 < Math.max(valuesGrid.length, formulasGrid.length); r0++) {
+  for (let r0 = 12; r0 <= 110 && r0 < valuesGrid.length; r0++) {
     const vRow = Array.isArray(valuesGrid[r0]) ? valuesGrid[r0] : [];
-    const fRow = Array.isArray(formulasGrid[r0]) ? formulasGrid[r0] : [];
     const rowNum = r0 + 1;
     const item = outgoingItemByRow.get(rowNum) || null;
 
     for (const c of MONTHLY_48_COLS) {
       const rawVal = vRow[c];
-      const fStr = fRow[c];
-      const hasF = isFormulaStr_(fStr);
-      if (!isNonEmptyCell_(rawVal) && !hasF) continue;
+      if (!isNonEmptyCell_(rawVal)) continue;
 
       const { fyIndex, monthIndex } = resolveOutgoingsFyInfo_(c);
       const periodYm = parseHeaderYearMonth_(headerRow[c]) || (colToYm instanceof Map ? colToYm.get(c) || "" : "");
       const isNum = typeof rawVal === "number";
-      const cellStr = isNonEmptyCell_(rawVal) ? String(rawVal) : "";
+      const cellStr = String(rawVal);
 
       if (isNum || !cellStr.includes("{App ID:")) {
         entries.push({
@@ -993,7 +990,7 @@ export function parseOutgNotesTabToContractorEntries({
           description: cellStr.trim(),
           is_placeholder: false,
           raw_block: cellStr,
-          custom_formula: hasF ? fStr : isNum ? "__number__" : "",
+          custom_formula: isNum ? "__number__" : "",
         });
         continue;
       }
@@ -1023,7 +1020,7 @@ export function parseOutgNotesTabToContractorEntries({
             description: chunk.trim(),
             is_placeholder: false,
             raw_block: chunk,
-            custom_formula: blockOrder === 0 && hasF ? fStr : "",
+            custom_formula: "",
           });
           blockOrder++;
           continue;
@@ -1058,7 +1055,7 @@ export function parseOutgNotesTabToContractorEntries({
           description: desc,
           is_placeholder: isPh,
           raw_block: chunk,
-          custom_formula: blockOrder === 0 && hasF ? fStr : "",
+          custom_formula: "",
         });
         blockOrder++;
       }
@@ -1136,13 +1133,12 @@ export function projectContractorEntriesToOutgNotesGrid({
     if (r0 < 12 || r0 > 110 || !MONTHLY_48_COL_SET.has(c0)) continue;
 
     const formulaMeta = String(first.custom_formula || "");
-    const fStr = isFormulaStr_(formulaMeta) ? formulaMeta : undefined;
     let combined = list.map((b) => String(b.raw_block ?? "")).join("");
     if (formulaMeta === "__number__" && combined !== "" && !Number.isNaN(Number(combined))) {
       combined = Number(combined);
     }
 
-    writeCellToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, c0, combined, fStr, undefined, "");
+    writeCellToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, c0, combined, undefined, undefined, "");
   }
 
   for (let r = 0; r < valuesGrid.length; r++) valuesGrid[r] = trimTrailingEmptyGridCells_(valuesGrid[r]);
@@ -1638,7 +1634,7 @@ export function projectCashAdjustmentsToGrid({
   const seenRowLabelCount = new Map();
   for (let r0 = 0; r0 < 76; r0++) {
     const rowNum = r0 + 1;
-    const sectionKey = rowNum > 44 ? "secondary" : "primary";
+    const sectionKey = rowNum >= 43 ? "secondary" : "primary";
     const lineLabel = String(valuesGrid[r0]?.[0] ?? "").trim();
     const baseLineKey = lineLabel || `row_${rowNum}`;
     const sk = `${sectionKey}\u0000${baseLineKey}`;
@@ -1661,7 +1657,7 @@ export function projectCashAdjustmentsToGrid({
 
   for (const adj of adjustments || []) {
     const rawSecKey =
-      adj.section_key || (Number(adj.sheet_row_num) > 44 ? "secondary" : "primary");
+      adj.section_key || (Number(adj.sheet_row_num) >= 43 ? "secondary" : "primary");
     const rawLineKey = String(adj.semantic_line_key || adj.line_key || "").trim();
     const semRow = rawLineKey ? rowBySectionLineKey.get(`${rawSecKey}\u0000${rawLineKey}`) : null;
     const rowNum = Number.isInteger(semRow) ? semRow : Number(adj.sheet_row_num);
@@ -2745,7 +2741,7 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       });
 
       const semKeyOf = (r) => {
-        const sk = r.section_key || (Number(r.sheet_row_num || 0) > 44 ? "secondary" : "primary");
+        const sk = r.section_key || (Number(r.sheet_row_num || 0) >= 43 ? "secondary" : "primary");
         const ym = String(r.period_ym || "").trim() || `col_${r.sheet_col_idx ?? 0}`;
         const slk = String(r.semantic_line_key || r.line_key || "").trim() || `row_${r.sheet_row_num ?? r.id ?? 0}`;
         return `${sk}::${ym}::${slk}`;

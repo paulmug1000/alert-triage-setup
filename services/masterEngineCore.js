@@ -1466,6 +1466,7 @@ export async function getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, rawSheet
     sheetRole === "client" && ctx?.clientComputeMode === "native" && EAGER_FULL_LOAD_CLIENT_TABS.has(tabName);
   const valuesOnly = eagerFullClientLoad ? false : Boolean(options?.valuesOnly);
   const includeNotes = eagerFullClientLoad ? true : Boolean(options?.includeNotes);
+  const skipNativeMasterCompRecompute = Boolean(options?.skipNativeMasterCompRecompute);
   const supabase = getSupabaseAdmin();
   if (!supabase) return { values_grid: [], formulas_grid: [], notes_grid: {} };
 
@@ -1480,15 +1481,18 @@ export async function getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, rawSheet
   }
 
   // Coalesce concurrent requests for the same tab
-  const fullInFlight = _inFlightGridLoads.get(cacheKey);
-  if (fullInFlight) {
-    return fullInFlight;
+  if (!skipNativeMasterCompRecompute) {
+    const fullInFlight = _inFlightGridLoads.get(cacheKey);
+    if (fullInFlight) {
+      return fullInFlight;
+    }
   }
   const notesInFlightKey = `${cacheKey}::vn`;
-  if (valuesOnly && !includeNotes && _inFlightGridLoads.has(notesInFlightKey)) {
+  if (!skipNativeMasterCompRecompute && valuesOnly && !includeNotes && _inFlightGridLoads.has(notesInFlightKey)) {
     return _inFlightGridLoads.get(notesInFlightKey);
   }
-  const inFlightKey = !valuesOnly ? cacheKey : includeNotes ? notesInFlightKey : `${cacheKey}::vo`;
+  const baseInFlightKey = !valuesOnly ? cacheKey : includeNotes ? notesInFlightKey : `${cacheKey}::vo`;
+  const inFlightKey = skipNativeMasterCompRecompute ? `${baseInFlightKey}::norecomp` : baseInFlightKey;
   if (_inFlightGridLoads.has(inFlightKey)) {
     return _inFlightGridLoads.get(inFlightKey);
   }
@@ -1496,17 +1500,20 @@ export async function getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, rawSheet
   const loadPromise = (async () => {
     let data = null;
     let error = null;
-    const revBeforeLoad = await getCrossInstanceTabRevision_(ctx.clientName, sheetRole, tabName);
+    const revBeforeLoadPromise = getCrossInstanceTabRevision_(ctx.clientName, sheetRole, tabName);
 
     if (sheetRole === "client" && ctx.clientComputeMode === "native") {
       try {
         const effectiveIncludeNotes = !valuesOnly || includeNotes;
         const { loadNativeClientTabRecord } = await import("./nativeClientCalcService.js");
-        const relRec = await loadNativeClientTabRecord(ctx, tabName, {
-          source: "db",
-          valuesOnly,
-          includeNotes: effectiveIncludeNotes,
-        });
+        const [revBeforeLoad, relRec] = await Promise.all([
+          revBeforeLoadPromise,
+          loadNativeClientTabRecord(ctx, tabName, {
+            source: "db",
+            valuesOnly,
+            includeNotes: effectiveIncludeNotes,
+          }),
+        ]);
         if (relRec && Array.isArray(relRec.values_grid) && relRec.values_grid.length > 0) {
           const recOut = {
             client_id: ctx.clientId,
@@ -1529,6 +1536,8 @@ export async function getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, rawSheet
         if (ctx.gridStorageRetired) throw natErr;
       }
     }
+
+    const revBeforeLoad = await revBeforeLoadPromise;
 
     if (sheetRole === "master" && ctx.masterComputeMode === "native") {
       try {
@@ -1557,7 +1566,9 @@ export async function getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, rawSheet
             return recOut;
           }
         } else if (Object.prototype.hasOwnProperty.call(MASTER_COMP_TYPE_BY_TAB, tabName)) {
-          const compGrid = await loadPersistedOrEvaluateMasterComparisonTab(ctx, tabName);
+          const compGrid = await loadPersistedOrEvaluateMasterComparisonTab(ctx, tabName, {
+            allowRecompute: !skipNativeMasterCompRecompute,
+          });
           if (Array.isArray(compGrid)) {
             const recOut = {
               client_id: ctx.clientId,
@@ -1572,7 +1583,9 @@ export async function getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, rawSheet
               updated_at: new Date().toISOString(),
               _crossInstanceRev: revBeforeLoad,
             };
-            setGridMemoryCache_(cacheKey, recOut);
+            if (!skipNativeMasterCompRecompute) {
+              setGridMemoryCache_(cacheKey, recOut);
+            }
             return recOut;
           }
         }

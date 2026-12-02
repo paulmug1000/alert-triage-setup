@@ -1592,28 +1592,38 @@ async function fetchAllRowsForClient_(supabase, tableName, clientId, { tabType =
 
 async function fetchChildRowsForJobIds_(supabase, tableName, clientId, jobIds, selectCols = "*") {
   if (!Array.isArray(jobIds) || jobIds.length === 0) return [];
+  const chunks = [];
+  for (let i = 0; i < jobIds.length; i += 200) {
+    chunks.push(jobIds.slice(i, i + 200));
+  }
+  const chunkResults = await Promise.all(
+    chunks.map(async (chunk) => {
+      const chunkRows = [];
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await supabase
+          .from(tableName)
+          .select(selectCols)
+          .eq("client_id", clientId)
+          .in("job_id", chunk)
+          .order("id", { ascending: true })
+          .range(from, from + 999);
+        if (error) throw new Error(`${tableName} read failed: ${error.message}`);
+        if (!Array.isArray(data) || data.length === 0) break;
+        chunkRows.push(...data);
+        if (data.length < 1000) break;
+      }
+      return chunkRows;
+    })
+  );
   const out = [];
   const seenIds = new Set();
-  for (let i = 0; i < jobIds.length; i += 200) {
-    const chunk = jobIds.slice(i, i + 200);
-    for (let from = 0; ; from += 1000) {
-      const { data, error } = await supabase
-        .from(tableName)
-        .select(selectCols)
-        .eq("client_id", clientId)
-        .in("job_id", chunk)
-        .order("id", { ascending: true })
-        .range(from, from + 999);
-      if (error) throw new Error(`${tableName} read failed: ${error.message}`);
-      if (!Array.isArray(data) || data.length === 0) break;
-      for (const row of data) {
-        if (row?.id) {
-          if (seenIds.has(row.id)) continue;
-          seenIds.add(row.id);
-        }
-        out.push(row);
+  for (const rows of chunkResults) {
+    for (const row of rows) {
+      if (row?.id) {
+        if (seenIds.has(row.id)) continue;
+        seenIds.add(row.id);
       }
-      if (data.length < 1000) break;
+      out.push(row);
     }
   }
   return out;
@@ -3907,25 +3917,21 @@ export async function preloadClientRelationalJobsBundle(
   let clMetaResp, jobs, invoices, expenses, series, retainerPeriods, layoutRows;
   if (tabFilter) {
     const tabNameFilter = tabFilter === "pipeline" ? "Pipeline" : "Confirmed";
-    [clMetaResp, jobs, series, retainerPeriods, layoutRows] = await Promise.all([
+    let allInvoices, allExpenses;
+    [clMetaResp, jobs, allInvoices, allExpenses, series, retainerPeriods, layoutRows] = await Promise.all([
       supabase.from("clients").select("metadata").eq("id", ctx.clientId).maybeSingle(),
       fetchAllRowsForClient_(supabase, "pulse_jobs", ctx.clientId, { tabType: tabFilter }),
+      fetchAllRowsForClient_(supabase, "pulse_job_invoices", ctx.clientId),
+      fetchAllRowsForClient_(supabase, "pulse_job_expenses", ctx.clientId),
       fetchAllRowsForClient_(supabase, "pulse_retainer_series", ctx.clientId, { tabType: tabFilter }),
       fetchAllRowsForClient_(supabase, "pulse_retainer_periods", ctx.clientId, { tabType: tabFilter }).catch(() => []),
       fetchAllRowsForClient_(supabase, "pulse_sheet_bridge_layout_map", ctx.clientId, {
         extraFilter: (q) => q.eq("tab_name", tabNameFilter),
       }).catch(() => []),
     ]);
-    const jobIds = jobs.map((j) => j.id);
-    if (jobIds.length > 0) {
-      [invoices, expenses] = await Promise.all([
-        fetchChildRowsForJobIds_(supabase, "pulse_job_invoices", ctx.clientId, jobIds),
-        fetchChildRowsForJobIds_(supabase, "pulse_job_expenses", ctx.clientId, jobIds),
-      ]);
-    } else {
-      invoices = [];
-      expenses = [];
-    }
+    const jobIdSet = new Set(jobs.map((j) => j.id));
+    invoices = jobIdSet.size > 0 ? allInvoices.filter((r) => jobIdSet.has(r.job_id)) : [];
+    expenses = jobIdSet.size > 0 ? allExpenses.filter((r) => jobIdSet.has(r.job_id)) : [];
   } else {
     [clMetaResp, jobs, invoices, expenses, series, retainerPeriods, layoutRows] = await Promise.all([
       supabase.from("clients").select("metadata").eq("id", ctx.clientId).maybeSingle(),

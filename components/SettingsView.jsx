@@ -845,7 +845,7 @@ export default function SettingsView({
 
                   {/* Claude API Usage */}
                   <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", padding: "16px 20px", marginBottom: "20px" }}>
-                    <h3 style={{ margin: "0 0 14px", fontSize: "15px", fontWeight: "700" }}>Claude API Usage</h3>
+                    <h3 style={{ margin: "0 0 14px", fontSize: "15px", fontWeight: "700" }}>Claude API usage</h3>
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: "12px" }}>
                       {[
                         { label: "This hour", calls: u?.thisHour?.calls ?? "–", cost: u?.thisHour?.cost ?? "–" },
@@ -863,7 +863,7 @@ export default function SettingsView({
 
                   {/* Limits config */}
                   <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", padding: "16px 20px", marginBottom: "20px" }}>
-                    <h3 style={{ margin: "0 0 14px", fontSize: "15px", fontWeight: "700" }}>Usage Limits (precompute only)</h3>
+                    <h3 style={{ margin: "0 0 14px", fontSize: "15px", fontWeight: "700" }}>Usage limits (precompute only)</h3>
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "16px", marginBottom: "14px" }}>
                       {[
                         { label: "Hourly limit", val: settingsEditHourly, set: setSettingsEditHourly, hint: "Max Claude calls per hour during precompute" },
@@ -933,7 +933,7 @@ export default function SettingsView({
                       <div>
                         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                           <span style={{ fontSize: "16px" }}>🛡️</span>
-                          <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700" }}>Platform Access & Security Log</h3>
+                          <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700" }}>Platform access & security log</h3>
                         </div>
                         <p style={{ margin: "4px 0 0", fontSize: "12px", color: "#666" }}>
                           Global authentication activity, login requests, verification outcomes, and cross-client portal access.
@@ -990,10 +990,10 @@ export default function SettingsView({
                           {/* Metric Chips */}
                           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: "10px", marginBottom: "16px" }}>
                             {[
-                              { label: "Total Events", count: total, color: "#1a56db", bg: "#f8f9ff", border: "#e8eaf0" },
-                              { label: "Logins & Access", count: logins, color: "#166534", bg: "#f0fdf4", border: "#bbf7d0" },
-                              { label: "Passcodes Sent", count: requested, color: "#0369a1", bg: "#f0f9ff", border: "#bae6fd" },
-                              { label: "Failed / Blocked", count: blocked, color: blocked > 0 ? "#991b1b" : "#666", bg: blocked > 0 ? "#fef2f2" : "#f9fafb", border: blocked > 0 ? "#fecaca" : "#e5e7eb" }
+                              { label: "Total events", count: total, color: "#1a56db", bg: "#f8f9ff", border: "#e8eaf0" },
+                              { label: "Logins & access", count: logins, color: "#166534", bg: "#f0fdf4", border: "#bbf7d0" },
+                              { label: "Passcodes sent", count: requested, color: "#0369a1", bg: "#f0f9ff", border: "#bae6fd" },
+                              { label: "Failed / blocked", count: blocked, color: blocked > 0 ? "#991b1b" : "#666", bg: blocked > 0 ? "#fef2f2" : "#f9fafb", border: blocked > 0 ? "#fecaca" : "#e5e7eb" }
                             ].map(k => (
                               <div key={k.label} style={{ background: k.bg, borderRadius: "8px", padding: "10px 14px", border: `1px solid ${k.border}` }}>
                                 <div style={{ fontSize: "11px", color: "#666", marginBottom: "2px" }}>{k.label}</div>
@@ -1007,9 +1007,9 @@ export default function SettingsView({
                             <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                               {[
                                 { key: "all", label: `All (${total})` },
-                                { key: "success", label: `Logins & Access (${logins})` },
+                                { key: "success", label: `Logins & access (${logins})` },
                                 { key: "requested", label: `Passcodes (${requested})` },
-                                { key: "failure", label: `Failures & Blocks (${blocked})` }
+                                { key: "failure", label: `Failures & blocks (${blocked})` }
                               ].map(f => (
                                 <button
                                   key={f.key}

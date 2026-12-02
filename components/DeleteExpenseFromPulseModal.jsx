@@ -338,19 +338,10 @@ export default function DeleteExpenseFromPulseModal({
           >
             <div>
               <strong>Live verified:</strong>{" "}
-              {isAdmin
-                ? (isOutgoingsLocation
-                    ? `Expense located on Outgoings cell ${liveCheck.colLetter}${liveCheck.sheetRow}`
-                    : `Expense located on Confirmed tab at Row ${effectiveRowNum}, slot ${effectiveSlotNum}`)
-                : (isOutgoingsLocation
-                    ? "Expense located in monthly overhead / contractor costs"
-                    : "Expense located in job direct costs")}
+              {isOutgoingsLocation
+                ? "Expense located in monthly overhead / contractor costs"
+                : "Expense located in confirmed job direct costs"}
             </div>
-            {isAdmin && !isOutgoingsLocation && liveCheck.rowShifted && (
-              <div style={{ marginTop: "3px", color: "#15803d", fontSize: "11px" }}>
-                Row moved from row {confirmedRow} to row {effectiveRowNum} since the alert was raised. The live entry will be targeted.
-              </div>
-            )}
           </div>
         ) : null}
 
@@ -431,14 +422,6 @@ export default function DeleteExpenseFromPulseModal({
           {effectiveDate && (
             <div>
               <strong style={{ color: "#475569" }}>Date:</strong> {effectiveDate}
-            </div>
-          )}
-          {isAdmin && !isAlreadyGone && (
-            <div>
-              <strong style={{ color: "#475569" }}>Location:</strong>{" "}
-              {isOutgoingsLocation
-                ? (liveCheck?.colLetter && liveCheck?.sheetRow ? `Outgoings cell ${liveCheck.colLetter}${liveCheck.sheetRow}` : "Outgoings")
-                : (effectiveRowNum ? `Confirmed row ${effectiveRowNum}${effectiveSlotNum ? `, slot ${effectiveSlotNum}` : ""}` : "Confirmed")}
             </div>
           )}
         </div>

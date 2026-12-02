@@ -546,13 +546,13 @@ export async function checkRetainerInvoices_(clientName, clientSheetId, masterSh
             const match1Differs = Math.abs(possibleMatch1.amount - expectedPeriodAmount) > 0.01;
             possibleMatchCase1 = match1Differs ? "changed" : "matches";
             if (match1Differs) {
-              detail1 += `\nPossible match: invoice ${possibleMatch1.invoiceNo} for £${possibleMatch1.amount.toFixed(2)} was sent to ${clientNameRow} on ${possibleMatch1.sentDate} (confidence: ${possibleMatch1.confidence})${possibleMatch1.attachedToRow ? ` - already attached to Confirmed row ${possibleMatch1.attachedToRow}` : " - not yet attached to any job in Confirmed"}. This may mean the retainer value has changed.`;
+              detail1 += `\nPossible match: invoice ${possibleMatch1.invoiceNo} for £${possibleMatch1.amount.toFixed(2)} was sent to ${clientNameRow} on ${possibleMatch1.sentDate} (confidence: ${possibleMatch1.confidence})${possibleMatch1.attachedToRow ? " - already attached to a confirmed job in Pulse" : " - not yet attached to any confirmed job"}. This may mean the retainer value has changed.`;
             } else {
-              detail1 += `\nInvoice ${possibleMatch1.invoiceNo} for £${possibleMatch1.amount.toFixed(2)} was sent to ${clientNameRow} on ${possibleMatch1.sentDate}, matching the expected retainer amount${possibleMatch1.attachedToRow ? ` - already attached to Confirmed row ${possibleMatch1.attachedToRow}.` : ", but not yet attached to this job in Confirmed."}`;
+              detail1 += `\nInvoice ${possibleMatch1.invoiceNo} for £${possibleMatch1.amount.toFixed(2)} was sent to ${clientNameRow} on ${possibleMatch1.sentDate}, matching the expected retainer amount${possibleMatch1.attachedToRow ? " - already attached to a confirmed job in Pulse." : ", but not yet attached to this confirmed job."}`;
             }
           } else {
             possibleMatchCase1 = "draft";
-            detail1 += `\nNote: invoice ${possibleMatch1.invoiceNo} for £${possibleMatch1.amount.toFixed(2)}${possibleMatch1.attachedToRow ? ` already exists on Confirmed row ${possibleMatch1.attachedToRow}` : " already exists"} but is still marked "${possibleMatch1.status || "unsent"}" - it likely just needs sending.`;
+            detail1 += `\nNote: invoice ${possibleMatch1.invoiceNo} for £${possibleMatch1.amount.toFixed(2)}${possibleMatch1.attachedToRow ? " already exists on a confirmed job in Pulse" : " already exists"} but is still marked "${possibleMatch1.status || "unsent"}" - it likely just needs sending.`;
           }
         }
         const expectedDateStr1 = unsentSendDate ? fmtDate(unsentSendDate) : "";
@@ -644,13 +644,13 @@ export async function checkRetainerInvoices_(clientName, clientSheetId, masterSh
             const match2Differs = Math.abs(possibleMatch2.amount - expectedPeriodAmount) > 0.01;
             possibleMatchCase = match2Differs ? "changed" : "matches";
             if (match2Differs) {
-              detail2 += `\nPossible match: invoice ${possibleMatch2.invoiceNo} for £${possibleMatch2.amount.toFixed(2)} was sent to ${clientNameRow} on ${possibleMatch2.sentDate} (confidence: ${possibleMatch2.confidence})${possibleMatch2.attachedToRow ? ` - already attached to Confirmed row ${possibleMatch2.attachedToRow}` : " - not yet attached to any job in Confirmed"}. This may mean the retainer value has changed.`;
+              detail2 += `\nPossible match: invoice ${possibleMatch2.invoiceNo} for £${possibleMatch2.amount.toFixed(2)} was sent to ${clientNameRow} on ${possibleMatch2.sentDate} (confidence: ${possibleMatch2.confidence})${possibleMatch2.attachedToRow ? " - already attached to a confirmed job in Pulse" : " - not yet attached to any confirmed job"}. This may mean the retainer value has changed.`;
             } else {
-              detail2 += `\nInvoice ${possibleMatch2.invoiceNo} for £${possibleMatch2.amount.toFixed(2)} was sent to ${clientNameRow} on ${possibleMatch2.sentDate}, matching the expected retainer amount${possibleMatch2.attachedToRow ? ` - already attached to Confirmed row ${possibleMatch2.attachedToRow}.` : ", but not yet attached to this job in Confirmed."}`;
+              detail2 += `\nInvoice ${possibleMatch2.invoiceNo} for £${possibleMatch2.amount.toFixed(2)} was sent to ${clientNameRow} on ${possibleMatch2.sentDate}, matching the expected retainer amount${possibleMatch2.attachedToRow ? " - already attached to a confirmed job in Pulse." : ", but not yet attached to this confirmed job."}`;
             }
           } else {
             possibleMatchCase = "draft";
-            detail2 += `\nNote: invoice ${possibleMatch2.invoiceNo} for £${possibleMatch2.amount.toFixed(2)}${possibleMatch2.attachedToRow ? ` already exists on Confirmed row ${possibleMatch2.attachedToRow}` : " already exists"} but is still marked "${possibleMatch2.status || "unsent"}" - it likely just needs sending.`;
+            detail2 += `\nNote: invoice ${possibleMatch2.invoiceNo} for £${possibleMatch2.amount.toFixed(2)}${possibleMatch2.attachedToRow ? " already exists on a confirmed job in Pulse" : " already exists"} but is still marked "${possibleMatch2.status || "unsent"}" - it likely just needs sending.`;
           }
         }
         const expectedDateStr2 = expectedBy ? fmtDate(expectedBy) : "";
@@ -710,11 +710,11 @@ export async function checkRetainerInvoices_(clientName, clientSheetId, masterSh
             const mDiffers = Math.abs(possibleMatch.amount - monthlyRevenue) > 0.01;
             possibleMatchCase = mDiffers ? "changed" : "matches";
             detail += mDiffers
-              ? `\nPossible match: invoice ${possibleMatch.invoiceNo} for £${possibleMatch.amount.toFixed(2)} was sent to ${clientNameRow} on ${possibleMatch.sentDate} (confidence: ${possibleMatch.confidence})${possibleMatch.attachedToRow ? ` - already attached to Confirmed row ${possibleMatch.attachedToRow}` : " - not yet attached to any job in Confirmed"}.`
-              : `\nInvoice ${possibleMatch.invoiceNo} for £${possibleMatch.amount.toFixed(2)} was sent to ${clientNameRow} on ${possibleMatch.sentDate}, matching the expected amount${possibleMatch.attachedToRow ? ` - already attached to Confirmed row ${possibleMatch.attachedToRow}.` : ", but not yet attached to this job in Confirmed."}`;
+              ? `\nPossible match: invoice ${possibleMatch.invoiceNo} for £${possibleMatch.amount.toFixed(2)} was sent to ${clientNameRow} on ${possibleMatch.sentDate} (confidence: ${possibleMatch.confidence})${possibleMatch.attachedToRow ? " - already attached to a confirmed job in Pulse" : " - not yet attached to any confirmed job"}.`
+              : `\nInvoice ${possibleMatch.invoiceNo} for £${possibleMatch.amount.toFixed(2)} was sent to ${clientNameRow} on ${possibleMatch.sentDate}, matching the expected amount${possibleMatch.attachedToRow ? " - already attached to a confirmed job in Pulse." : ", but not yet attached to this confirmed job."}`;
           } else {
             possibleMatchCase = "draft";
-            detail += `\nNote: invoice ${possibleMatch.invoiceNo} for £${possibleMatch.amount.toFixed(2)}${possibleMatch.attachedToRow ? ` already exists on Confirmed row ${possibleMatch.attachedToRow}` : " already exists"} but is still marked "${possibleMatch.status || "unsent"}" - it likely just needs sending.`;
+            detail += `\nNote: invoice ${possibleMatch.invoiceNo} for £${possibleMatch.amount.toFixed(2)}${possibleMatch.attachedToRow ? " already exists on a confirmed job in Pulse" : " already exists"} but is still marked "${possibleMatch.status || "unsent"}" - it likely just needs sending.`;
           }
         }
         const expectedDateStr = fmtDate(expectedSendDate);
@@ -923,7 +923,7 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
             alertKey: `revenue_mismatch|${clientName}|${jobClient0}|${jobName0}${projectCode0 ? `|${projectCode0}` : ""}|rev:0.00|inv:${totalInvoiced0.toFixed(2)}`,
             legacyAlertKey: `revenue_mismatch|${clientName}|${jobClient0}|${jobName0}${projectCode0 ? `|${projectCode0}` : ""}`,
             heading: "Revenue / total invoiced mismatch",
-            detail: `${jobClient0} | ${jobName0} (Row ${r + 1})${projectCode0 ? ` [${projectCode0}]` : ""}: revenue = £0.00 but total invoiced (incl. placeholders) = £${totalInvoiced0.toFixed(2)} - job revenue appears to be missing or not yet set.`,
+            detail: `${jobClient0} | ${jobName0}${projectCode0 ? ` [${projectCode0}]` : ""}: revenue = £0.00 but total invoiced (incl. placeholders) = £${totalInvoiced0.toFixed(2)} - job revenue appears to be missing or not yet set.`,
             jobName: jobName0, endClientName: jobClient0, projectCode: projectCode0, confirmedRow: r + 1, isRetainer: jobType.includes("retainer"),
             endDate: endVal ? toSheetDateFormat(endVal) : "",
             revenue: "0.00", feeRevenue: "0.00", rechargedExpenses: "0.00", billableBudget: "0.00",
@@ -977,9 +977,9 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
             const invDesc = (rechargedInvoiced > 0 || rechargedBudget > 0)
               ? `total invoiced (incl. placeholders) = £${totalInvoiced.toFixed(2)} (£${feeInvoiced.toFixed(2)} fee + £${rechargedInvoiced.toFixed(2)} recharged)`
               : `total invoiced (incl. placeholders) = £${totalInvoiced.toFixed(2)}`;
-            detail = `${jobClient} | ${jobName} (Row ${r + 1})${projectCode ? ` [${projectCode}]` : ""}: ${budgetDesc}, ${invDesc} - difference of £${Math.abs(billableDiff).toFixed(2)}`;
+            detail = `${jobClient} | ${jobName}${projectCode ? ` [${projectCode}]` : ""}: ${budgetDesc}, ${invDesc} - difference of £${Math.abs(billableDiff).toFixed(2)}`;
           } else {
-            detail = `${jobClient} | ${jobName} (Row ${r + 1})${projectCode ? ` [${projectCode}]` : ""}: total invoiced (£${totalInvoiced.toFixed(2)}) matches billable budget (£${billableBudget.toFixed(2)}), but invoiced recharged expenses (£${rechargedInvoiced.toFixed(2)}) do not match job recharged expenses (£${rechargedBudget.toFixed(2)}) - difference of £${Math.abs(rechargedDiff).toFixed(2)}`;
+            detail = `${jobClient} | ${jobName}${projectCode ? ` [${projectCode}]` : ""}: total invoiced (£${totalInvoiced.toFixed(2)}) matches billable budget (£${billableBudget.toFixed(2)}), but invoiced recharged expenses (£${rechargedInvoiced.toFixed(2)}) do not match job recharged expenses (£${rechargedBudget.toFixed(2)}) - difference of £${Math.abs(rechargedDiff).toFixed(2)}`;
           }
         }
       }
@@ -1072,7 +1072,7 @@ export async function checkDirectCostsMismatch_(clientName, clientSheetId, share
         if (diff > TOLERANCE) {
           mismatch = true;
           mismatchExpTotal = totalExpenses;
-          detail = `${jobClient} | ${jobName} (Row ${sheetRow})${projectCode ? ` [${projectCode}]` : ""} [${tabName} tab]: direct cost budget = £${directCostsAmt.toFixed(2)}, total expenses (incl. placeholders) = £${totalExpenses.toFixed(2)} - difference of £${diff.toFixed(2)}`;
+          detail = `${jobClient} | ${jobName}${projectCode ? ` [${projectCode}]` : ""} [${tabName} jobs]: direct cost budget = £${directCostsAmt.toFixed(2)}, total expenses (incl. placeholders) = £${totalExpenses.toFixed(2)} - difference of £${diff.toFixed(2)}`;
         }
       } else {
         const childRows = jobRows.filter(jr => !jr.isParent);
@@ -1083,7 +1083,7 @@ export async function checkDirectCostsMismatch_(clientName, clientSheetId, share
           if (diffA > TOLERANCE) {
             mismatch = true;
             mismatchExpTotal = parentExp;
-            detail = `${jobClient} | ${jobName} (Row ${sheetRow}) [retainer, single-row] [${tabName} tab]: direct cost budget = £${directCostsAmt.toFixed(2)}, total expenses on parent = £${parentExp.toFixed(2)} - difference of £${diffA.toFixed(2)}`;
+            detail = `${jobClient} | ${jobName} [retainer] [${tabName} jobs]: direct cost budget = £${directCostsAmt.toFixed(2)}, total expenses = £${parentExp.toFixed(2)} - difference of £${diffA.toFixed(2)}`;
           }
         } else {
           for (let ci = 0; ci < childRows.length; ci++) {
@@ -1104,7 +1104,7 @@ export async function checkDirectCostsMismatch_(clientName, clientSheetId, share
                 alertKey: `direct_costs_mismatch|${clientName}|${jobClient}|${jobName}|${tabName}|${suffix}${projectCode ? `|${projectCode}` : ""}|exp:${childExp.toFixed(2)}|expected:${expectedForRow.toFixed(2)}`,
                 legacyAlertKey: `direct_costs_mismatch|${clientName}|${jobClient}|${jobName}|${tabName}|${suffix}${projectCode ? `|${projectCode}` : ""}`,
                 heading: "Direct costs / total expenses mismatch",
-                detail: `${jobClient} | ${jobName} (Row ${childSheetRow}) [retainer, multi-row] [${tabName} tab]: £${childExp.toFixed(2)} expenses, expected £${expectedForRow.toFixed(2)} (${mult}× monthly budget of £${directCostsAmt.toFixed(2)}) - diff £${diffC.toFixed(2)}`,
+                detail: `${jobClient} | ${jobName}${projectCode ? ` [${projectCode}]` : ""} [retainer] [${tabName} jobs]: £${childExp.toFixed(2)} expenses, expected £${expectedForRow.toFixed(2)} (${mult}× monthly budget of £${directCostsAmt.toFixed(2)}) - diff £${diffC.toFixed(2)}`,
                 jobName, endClientName: jobClient, projectCode, confirmedRow: childSheetRow, isRetainer, tab: tabName,
                 endDate: endVal ? toSheetDateFormat(endVal) : "",
                 childExp: childExp.toFixed(2), expectedForRow: expectedForRow.toFixed(2), directCosts: directCostsAmt.toFixed(2),
@@ -1175,7 +1175,7 @@ export async function checkPipelineConfirmedOverlap_(clientName, clientSheetId, 
       if (likelihoodIs0 || copiedIsYes) continue;
 
       const confRevenueAmt = parseFloat(String(confRevenue).replace(/[£$€,\s]/g, "")) || 0;
-      const detail = `Job found in both Confirmed and Pipeline tabs but Pipeline row is not closed out.\nConfirmed: row ${r + 1}, client: ${confClient}, job: ${confJob}${confCode ? `, project code: ${confCode}` : ""}${confJobType ? `, type: ${confJobType}` : ""}${confRevenueAmt > 0 ? `, revenue: £${confRevenueAmt.toFixed(2)}` : ""}.\nPipeline: row ${pipeMatch.sheetRow}, likelihood: ${pipeMatch.likelihood || "(blank)"}, "Copied to confirmed?": ${pipeMatch.copiedToConf || "(blank)"}.\nExpected fix: set Pipeline likelihood to 0% OR mark "Copied to confirmed?" as Yes.`;
+      const detail = `Job found in both confirmed and pipeline jobs, but the pipeline entry is not closed out.\nConfirmed jobs: client: ${confClient}, job: ${confJob}${confCode ? `, project code: ${confCode}` : ""}${confJobType ? `, type: ${confJobType}` : ""}${confRevenueAmt > 0 ? `, revenue: £${confRevenueAmt.toFixed(2)}` : ""}.\nPipeline jobs: likelihood: ${pipeMatch.likelihood || "(blank)"}, "Copied to confirmed?": ${pipeMatch.copiedToConf || "(blank)"}.\nExpected fix: set Pipeline likelihood to 0% OR mark "Copied to confirmed?" as Yes.`;
 
       alerts.push({
         alertType: "pipeline_confirmed_overlap",
@@ -1222,8 +1222,8 @@ export async function checkRetainerShrinkBlocked_(clientName, masterSheetId, sha
         alertType: "retainer_shrink_blocked",
         alertKey: `retainer_shrink_blocked|${clientName}|${endClientStr || "unknown"}|${jobName || clientJobStr}|row${childRowNum}${tsStr ? `|${tsStr}` : ""}`,
         legacyAlertKey: `retainer_shrink_blocked|${clientName}|${endClientStr || "unknown"}|${jobName || clientJobStr}|row${childRowNum}`,
-        heading: "Retainer child row blocked from trimming - manual review needed",
-        detail: `Retainer contract shrunk but the system was unable to automatically trim child row ${childRowNum} because the row contains actuals (expenses or invoices already recorded).\nJob: ${clientJobStr || clientName}.\nChild row ${childRowNum} is now an excess row that falls outside the new contract period but cannot be removed automatically.\nAction required: manually review row ${childRowNum} in the Confirmed tab and decide whether to keep, adjust, or remove it.\nFirst detected: ${tsStr ? tsStr.slice(0, 10) : "(unknown date)"}.`,
+        heading: "Retainer billing entry blocked from trimming - manual review needed",
+        detail: `Retainer contract shrunk but the system was unable to automatically trim a scheduled retainer billing entry because it contains actuals (expenses or invoices already recorded).\nJob: ${clientJobStr || clientName}.\nThis entry falls outside the new contract period and cannot be removed automatically.\nAction required: manually review this entry in confirmed jobs and decide whether to keep, adjust, or remove it.\nFirst detected: ${tsStr ? tsStr.slice(0, 10) : "(unknown date)"}.`,
         jobName, endClientName: endClientStr, childRowNum, clientJobStr, timestamp: tsStr, confirmedRow: childRowNum,
       });
     }
@@ -1321,7 +1321,7 @@ export async function checkUninvoicedNewJobs_(clientName, clientSheetId, sharedD
           legacyAlertKey: `uninvoiced_new_job|${clientName}|${jobClient || ""}|${stableKey}`,
           stableJobKey: stableKey,
           heading: "Job started over a month ago with no invoices sent",
-          detail: `${jobClient} | ${jobName} (Row ${r + 1})${projectCode ? ` [${projectCode}]` : ""}: job started ${fmtDate(startDate)}${formattedEndDate ? `, ends ${formattedEndDate}` : ""} (over a month ago)${rechargedAmt > 0 ? ` with £${billableAmt.toFixed(2)} billable (£${revenueAmt.toFixed(2)} fee + £${rechargedAmt.toFixed(2)} recharged)` : ""} but no real invoices have been recorded yet. All invoice slots are empty or contain manual placeholders.`,
+          detail: `${jobClient} | ${jobName}${projectCode ? ` [${projectCode}]` : ""}: job started ${fmtDate(startDate)}${formattedEndDate ? `, ends ${formattedEndDate}` : ""} (over a month ago)${rechargedAmt > 0 ? ` with £${billableAmt.toFixed(2)} billable (£${revenueAmt.toFixed(2)} fee + £${rechargedAmt.toFixed(2)} recharged)` : ""} but no real invoices have been recorded yet.`,
           jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, revenue: String(billableAmt), feeRevenue: String(revenueAmt), rechargedExpenses: String(rechargedAmt), billableBudget: String(billableAmt), startDate: fmtDate(startDate), endDate: formattedEndDate,
           jobType: resolvedJobType, isRetainer: isRetainerJob,
           metadata: { jobClient, jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, revenue: String(billableAmt), feeRevenue: String(revenueAmt), rechargedExpenses: String(rechargedAmt), billableBudget: String(billableAmt), startDate: fmtDate(startDate), endDate: formattedEndDate, stableJobKey: stableKey, jobType: resolvedJobType, isRetainer: isRetainerJob },
@@ -1395,7 +1395,7 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
           legacyAlertKey: `uninvoiced_revenue|${clientName}|${jobClient || ""}|${stableKey}`,
           stableJobKey: stableKey,
           heading: "Completed job has uninvoiced revenue",
-          detail: `${jobClient} | ${jobName} (Row ${r + 1})${projectCode ? ` [${projectCode}]` : ""}: job ended ${fmtDate(endDate)}, ${billableBreakdown}, real sent/paid invoiced (excl. placeholders and drafts) = £${totalRealInvoiced.toFixed(2)} - £${uninvoiced.toFixed(2)} uninvoiced.${draftNote}`,
+          detail: `${jobClient} | ${jobName}${projectCode ? ` [${projectCode}]` : ""}: job ended ${fmtDate(endDate)}, ${billableBreakdown}, real sent/paid invoiced (excl. placeholders and drafts) = £${totalRealInvoiced.toFixed(2)} - £${uninvoiced.toFixed(2)} uninvoiced.${draftNote}`,
           jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1,
           revenue: String(billableAmt), feeRevenue: String(revenueAmt), rechargedExpenses: String(rechargedAmt), billableBudget: String(billableAmt),
           totalInvoiced: String(totalRealInvoiced.toFixed(2)), feeInvoiced: String(totalRealFee.toFixed(2)), rechargedInvoiced: String(totalRealRecharged.toFixed(2)),
@@ -1523,7 +1523,7 @@ export async function checkDeletedInvoices_(clientName, clientSheetId, masterShe
       alerts.push({
         alertType: "deleted_invoice", alertKey: `deleted_invoice|${clientName}|${candidateRef}`,
         heading: "Invoice reference no longer found in accounting system",
-        detail: `Invoice ${candidateRef} (${found.foundClientName}${found.jobName ? ` - ${found.jobName}` : ""}), sent ${sentDateStr}${amountNum > 0 ? `, £${amountNum.toFixed(2)}` : ""}, has a real reference on the Confirmed tab (${found.rowNum ? `row ${found.rowNum}, ` : ""}invoice slot ${found.slotNum}) but no longer appears in the accounting system. It may have been deleted or voided - check Xero directly.`,
+        detail: `Invoice ${candidateRef} (${found.foundClientName}${found.jobName ? ` - ${found.jobName}` : ""}), sent ${sentDateStr}${amountNum > 0 ? `, £${amountNum.toFixed(2)}` : ""}, appears in Pulse confirmed jobs but no longer appears in the accounting system. It may have been deleted or voided - check Xero directly.`,
         jobName: found.jobName, endClientName: found.foundClientName, projectCode: found.projectCode, confirmedRow: found.rowNum || "", stableJobKey: candidateRef,
         slotNum: found.slotNum, invoiceRef: candidateRef, amount: amountNum > 0 ? String(amountNum.toFixed(2)) : "", sentDate: sentDateStr,
         metadata: {
@@ -1600,7 +1600,7 @@ export async function checkJobStructureErrors_(clientName, clientSheetId, shared
           console.log(`\n🚨 FOUND DATE ERROR: ${jobClient} | ${jobNameV}`);
           console.log(`  - startVal: ${startVal} -> parsed: ${parsedStart}`);
           console.log(`  - endVal:   ${endVal} -> parsed: ${parsedEnd}`);
-          problems.push(`Row ${r + 1} (parent): end date (${fmtDate(parsedEnd)}) is before start date (${fmtDate(parsedStart)})`);
+          problems.push(`Job end date (${fmtDate(parsedEnd)}) is before start date (${fmtDate(parsedStart)})`);
           hasDomainIssue = true;
         } else {
           const monthsDiff = computeInclusiveRetainerMonths(parsedStart, parsedEnd, sharedData?.retainerDurationMode || "Raw date rounding");
@@ -1613,14 +1613,13 @@ export async function checkJobStructureErrors_(clientName, clientSheetId, shared
       }
 
       if (isFixedRetainer && !hasChildren && periodCount === 0 && !isSingleMonth) {
-        problems.push(`Row ${r + 1} (parent): retainer job has no child rows (single-row retainers are not allowed)`);
+        problems.push(`Retainer job has no scheduled billing entries (single-entry retainers are not allowed)`);
         hasDomainIssue = true;
       }
 
       if (enforceSheetSlotLayout) {
         for (let jr = 0; jr < jobRows.length; jr++) {
-          const jRow = jobRows[jr].row, jSheetRow = jobRows[jr].sheetRow;
-          const rowLabel = `Row ${jSheetRow} (${jobRows[jr].isParent ? "parent" : "child"})`;
+          const jRow = jobRows[jr].row;
 
           if (isFixedRetainer && (hasVal(jRow[invAmtIdx[1]]) || hasVal(jRow[invAmtIdx[2]]))) {
             const s1Ref = String(jRow[42] || "").trim();
@@ -1635,37 +1634,37 @@ export async function checkJobStructureErrors_(clientName, clientSheetId, shared
               (s3Ref && s1Ref && (s3Ref === s1Ref || s3Ref.startsWith(s1Ref) || s1Ref.startsWith(s3Ref)));
 
             if (!isPartPayment) {
-              problems.push(`${rowLabel}: retainer has data in invoice slot 2 or 3 - retainers should only ever use slot 1 per row (unless tracking part-payment installments)`);
+              problems.push(`Retainer has multiple invoices in the same period (only one invoice per period is allowed unless tracking part-payment installments)`);
               hasSheetLayoutIssue = true;
             }
           }
           if (isFixedRetainer && hasChildren && jobRows[jr].isParent) {
             if (hasInvSlotData(jRow, 0) || hasInvSlotData(jRow, 1) || hasInvSlotData(jRow, 2)) {
-              problems.push(`${rowLabel}: retainer has child rows but the parent row also holds an invoice - once child rows exist, the parent should stay empty`);
+              problems.push(`Retainer has scheduled billing entries but the parent job also holds an invoice`);
               hasSheetLayoutIssue = true;
             }
             if (hasExpSlotData(jRow, 0) || hasExpSlotData(jRow, 1) || hasExpSlotData(jRow, 2)) {
-              problems.push(`${rowLabel}: retainer has child rows but the parent row also holds a direct cost / expense - once child rows exist, the parent should stay empty`);
+              problems.push(`Retainer has scheduled billing entries but the parent job also holds a direct cost / expense`);
               hasSheetLayoutIssue = true;
             }
           }
           if (hasInvSlotData(jRow, 1) && !hasInvSlotData(jRow, 0)) {
-            problems.push(`${rowLabel}: invoice slot 2 has data but slot 1 is empty`);
+            problems.push(`Invoice entry has a gap before a populated invoice`);
             hasAutoFixableLayoutIssue = true;
             hasSheetLayoutIssue = true;
           }
           if (hasInvSlotData(jRow, 2) && (!hasInvSlotData(jRow, 0) || !hasInvSlotData(jRow, 1))) {
-            problems.push(`${rowLabel}: invoice slot 3 has data but slot 1 or 2 is empty`);
+            problems.push(`Invoice entry has a gap before a populated invoice`);
             hasAutoFixableLayoutIssue = true;
             hasSheetLayoutIssue = true;
           }
           if (hasExpSlotData(jRow, 1) && !hasExpSlotData(jRow, 0)) {
-            problems.push(`${rowLabel}: expense slot 2 has data but slot 1 is empty`);
+            problems.push(`Expense entry has a gap before a populated expense`);
             hasAutoFixableLayoutIssue = true;
             hasSheetLayoutIssue = true;
           }
           if (hasExpSlotData(jRow, 2) && (!hasExpSlotData(jRow, 0) || !hasExpSlotData(jRow, 1))) {
-            problems.push(`${rowLabel}: expense slot 3 has data but slot 1 or 2 is empty`);
+            problems.push(`Expense entry has a gap before a populated expense`);
             hasAutoFixableLayoutIssue = true;
             hasSheetLayoutIssue = true;
           }
@@ -1684,8 +1683,6 @@ export async function checkJobStructureErrors_(clientName, clientSheetId, shared
 
           for (let jr = 0; jr < jobRows.length; jr++) {
             const jRow = jobRows[jr].row;
-            const jSheetRow = jobRows[jr].sheetRow;
-            const rowLabel = `Row ${jSheetRow} (${jobRows[jr].isParent ? "parent" : "child"})`;
 
             for (let sIdx = 0; sIdx < 3; sIdx++) {
               const invBase = sIdx === 0 ? 41 : sIdx === 1 ? 48 : 55;
@@ -1695,18 +1692,18 @@ export async function checkJobStructureErrors_(clientName, clientSheetId, shared
               const isRealInv = invRef !== "" && !isAutoInv && !isPlaceholderInvoice(invRef, jRow[invBase + 4]);
 
               if (!invOccupied) {
-                if (!firstEmptyInv) firstEmptyInv = { jr, rowLabel, slotNum: sIdx + 1 };
+                if (!firstEmptyInv) firstEmptyInv = { jr };
               } else {
                 if (firstEmptyInv && firstEmptyInv.jr !== jr && !reportedInvGap) {
-                  problems.push(`${firstEmptyInv.rowLabel}: empty invoice slot ${firstEmptyInv.slotNum} ahead of populated invoice on ${rowLabel}`);
+                  problems.push(`Empty invoice entry ahead of populated invoice`);
                   reportedInvGap = true;
                   hasAutoFixableLayoutIssue = true;
                   hasSheetLayoutIssue = true;
                 }
                 if (isAutoInv && !firstAutoInv) {
-                  firstAutoInv = { rowLabel, slotNum: sIdx + 1 };
+                  firstAutoInv = { jr };
                 } else if (isRealInv && firstAutoInv && !reportedInvOrder) {
-                  problems.push(`${rowLabel}: real invoice (slot ${sIdx + 1}) placed after an automatic placeholder (${firstAutoInv.rowLabel})`);
+                  problems.push(`Real invoice placed after an automatic placeholder`);
                   reportedInvOrder = true;
                   hasAutoFixableLayoutIssue = true;
                   hasSheetLayoutIssue = true;
@@ -1723,18 +1720,18 @@ export async function checkJobStructureErrors_(clientName, clientSheetId, shared
               const isRealExp = Boolean((expId && !isAutoExp && !isPlaceholderExpense(expId, expDesc, expSt)) || isPaidExp);
 
               if (!expOccupied) {
-                if (!firstEmptyExp) firstEmptyExp = { jr, rowLabel, slotNum: sIdx + 1 };
+                if (!firstEmptyExp) firstEmptyExp = { jr };
               } else {
                 if (firstEmptyExp && firstEmptyExp.jr !== jr && !reportedExpGap) {
-                  problems.push(`${firstEmptyExp.rowLabel}: empty expense slot ${firstEmptyExp.slotNum} ahead of populated expense on ${rowLabel}`);
+                  problems.push(`Empty expense entry ahead of populated expense`);
                   reportedExpGap = true;
                   hasAutoFixableLayoutIssue = true;
                   hasSheetLayoutIssue = true;
                 }
                 if (isAutoExp && !firstAutoExp) {
-                  firstAutoExp = { rowLabel, slotNum: sIdx + 1 };
+                  firstAutoExp = { jr };
                 } else if (isRealExp && firstAutoExp && !reportedExpOrder) {
-                  problems.push(`${rowLabel}: real expense (slot ${sIdx + 1}) placed after an automatic placeholder (${firstAutoExp.rowLabel})`);
+                  problems.push(`Real expense placed after an automatic placeholder`);
                   reportedExpOrder = true;
                   hasAutoFixableLayoutIssue = true;
                   hasSheetLayoutIssue = true;
@@ -1913,7 +1910,7 @@ export async function checkDeletedExpenses_(clientName, clientSheetId, masterShe
       alerts.push({
         alertType: "deleted_expense", alertKey: `deleted_expense|${clientName}|${appId}`,
         heading: "Expense reference no longer found in accounting system",
-        detail: `Expense ${appId} (${jobClientD}${jobNameD ? ` - ${jobNameD}` : ""})${description ? `, ${description}` : ""}, received ${recDateStr}${grossAmount > 0 ? `, £${grossAmount.toFixed(2)}` : ""}${foundRow ? ` (Confirmed row ${foundRow}, expense slot${foundSlot})` : ""} but no longer appears in the accounting system. It may have been deleted or voided - check Xero directly.`,
+        detail: `Expense ${appId} (${jobClientD}${jobNameD ? ` - ${jobNameD}` : ""})${description ? `, ${description}` : ""}, received ${recDateStr}${grossAmount > 0 ? `, £${grossAmount.toFixed(2)}` : ""}${foundRow ? " in Pulse" : ""} but no longer appears in the accounting system. It may have been deleted or voided - check Xero directly.`,
         jobName: jobNameD, endClientName: jobClientD, confirmedRow: foundRow || "", slotNum: foundSlot || null,
         stableJobKey: appId, description, amount: grossAmount || "", recDate: recDateStr, isOutgoings,
         metadata: {
@@ -1990,7 +1987,7 @@ export async function checkUnreceivedExpenses_(clientName, clientSheetId, shared
           legacyAlertKey: `unreceived_expenses|${clientName}|${jobClient || ""}|${stableKey}`,
           stableJobKey: stableKey,
           heading: "Completed job has unreceived expenses",
-          detail: `${jobClient} | ${jobName} (Row ${r + 1})${projectCode ? ` [${projectCode}]` : ""}: job ended ${fmtDate(endDate)}, direct cost budget = £${directCostsAmt.toFixed(2)}, real received expenses (excl. estimates/gaps) = £${totalRealReceived.toFixed(2)} - £${unreceived.toFixed(2)} unreceived.${placeholderNote}`,
+          detail: `${jobClient} | ${jobName}${projectCode ? ` [${projectCode}]` : ""}: job ended ${fmtDate(endDate)}, direct cost budget = £${directCostsAmt.toFixed(2)}, real received expenses (excl. estimates/gaps) = £${totalRealReceived.toFixed(2)} - £${unreceived.toFixed(2)} unreceived.${placeholderNote}`,
           jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, directCosts: String(directCostsAmt), endDate: fmtDate(endDate), unreceivedAmount: String(unreceived.toFixed(2)), placeholderCount: String(placeholderCount), placeholderTotal: String(placeholderTotal.toFixed(2)),
           metadata: { jobClient, jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, directCosts: String(directCostsAmt), endDate: fmtDate(endDate), unreceivedAmount: String(unreceived.toFixed(2)), placeholderCount: String(placeholderCount), placeholderTotal: String(placeholderTotal.toFixed(2)), stableJobKey: stableKey },
         });
@@ -4363,8 +4360,8 @@ export async function handleUpdatePartPaidDate(sheets, {
         action: itemType === "invoice" ? "UPDATE_PART_PAID_INVOICE_DATE" : "UPDATE_PART_PAID_EXPENSE_DATE",
         clientName: clientName || directPartPaid.clientName || "Unknown",
         details: itemType === "invoice"
-          ? `Updated part-paid invoice expected payment date to ${formattedNewDate} (${directPartPaid.newDaysToPay} days to pay) on Confirmed row ${directPartPaid.rowNumber} slot ${directPartPaid.slot}.`
-          : `Updated part-paid expense expected payment date to ${formattedNewDate} on Outgoings cell ${directPartPaid.cellCoord}.`,
+          ? `Updated part-paid invoice expected payment date to ${formattedNewDate} (${directPartPaid.newDaysToPay} days to pay) in confirmed jobs.`
+          : `Updated part-paid expense expected payment date to ${formattedNewDate} in Outgoings.`,
       }), 25);
     await invalidatePmaClientCache(
       clientSheetId || null,
@@ -4458,7 +4455,7 @@ export async function handleUpdatePartPaidDate(sheets, {
         fingerprintHash: providedFp,
         action: "UPDATE_PART_PAID_INVOICE_DATE",
         clientName: clientName || "Unknown",
-        details: `Updated part-paid invoice expected payment date to ${formattedNewDate} (${newDaysToPay} days to pay) on Confirmed row ${rowNumber} slot ${slot}.`
+        details: `Updated part-paid invoice expected payment date to ${formattedNewDate} (${newDaysToPay} days to pay) in confirmed jobs.`
       });
     }, 25);
 

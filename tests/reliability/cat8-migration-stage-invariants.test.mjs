@@ -40,7 +40,14 @@ const {
   toSheetDateFormat,
   parseSheetDate,
 } = await import("../../utils/helpers.js");
-const { BRIDGE_BIDIRECTIONAL_TABS } = await import("../../services/clientSheetBridgeService.js");
+const {
+  BRIDGE_BIDIRECTIONAL_TABS,
+  getLatestBridgeSourceUpdatedAtMs_,
+} = await import("../../services/clientSheetBridgeService.js");
+const {
+  loadNativeClientTabRecordsBatch,
+  invalidateClientNativeCalcCache,
+} = await import("../../services/nativeClientCalcService.js");
 
 function makeStrictHarness(fixture, extraOpts = {}) {
   invalidateSheetContextCache();
@@ -432,4 +439,159 @@ test("Cat8.6: Read-after-write & non-resurrection under pure_relational", async 
     true,
     "Newly created job must appear immediately in subsequent relational reads"
   );
+});
+
+test("Cat8.7: Sheet Bridge idle check watches relational updated_at & Phase 5 Cash notes/bg give relational precedence", async () => {
+  // Part A: Bridge Fix #1 - getLatestBridgeSourceUpdatedAtMs_ under pure_relational
+  const fA = buildPureRelationalPhase9TenantFixture({ includeTabHeaders: true });
+  const staleTime = "2026-12-01T10:00:00.000Z";
+  const baseMs = Date.parse("2026-12-01T11:00:00.000Z");
+  const freshRelTime = "2026-12-01T11:05:00.000Z";
+
+  for (const tbl of Object.keys(fA.tables)) {
+    if (tbl === "clients") continue;
+    for (const row of fA.tables[tbl] || []) {
+      row.updated_at = staleTime;
+    }
+  }
+  fA.tables.pulse_client_tab_blueprints = [
+    {
+      client_id: fA.clientId,
+      client_name: fA.clientName,
+      tab_name: "Confirmed",
+      row_count: 10,
+      col_count: 107,
+      base_values_grid: [["Client"]],
+      formulas_blueprint: [],
+      notes_meta: {},
+      blueprint_format_version: 2,
+      updated_at: staleTime,
+    },
+  ];
+  fA.tables.pulse_employees[0].updated_at = freshRelTime;
+
+  const { supabase: sbA } = makeStrictHarness(fA);
+  const ctxA = await resolveSupabaseSheetContext({ clientName: fA.clientName });
+  const latestWithFreshRel = await getLatestBridgeSourceUpdatedAtMs_(sbA, ctxA);
+  assert.equal(
+    latestWithFreshRel,
+    Date.parse(freshRelTime),
+    "Fresh relational row updated_at must override older blueprint timestamp"
+  );
+  assert.equal(latestWithFreshRel <= baseMs - 2000, false, "Idle skip must NOT trigger when relational table updated");
+
+  // Part A2: Zero blueprints + all relational tables older than baseMs - 2000 -> allows idle skip
+  const fIdle = buildPureRelationalPhase9TenantFixture({ includeTabHeaders: true });
+  for (const tbl of Object.keys(fIdle.tables)) {
+    if (tbl === "clients") continue;
+    for (const row of fIdle.tables[tbl] || []) {
+      row.updated_at = staleTime;
+    }
+  }
+  const { supabase: sbIdle } = makeStrictHarness(fIdle);
+  const ctxIdle = await resolveSupabaseSheetContext({ clientName: fIdle.clientName });
+  const latestAllIdle = await getLatestBridgeSourceUpdatedAtMs_(sbIdle, ctxIdle);
+  assert.ok(Number.isFinite(latestAllIdle) && latestAllIdle <= baseMs - 2000);
+
+  // Part A3: DB query error -> returns NaN (fail-open so idle skip never suppresses sync on error)
+  const failingSupabase = {
+    from() {
+      const q = {
+        select() { return q; },
+        eq() { return q; },
+        in() { return q; },
+        order() { return q; },
+        limit() { return Promise.resolve({ data: null, error: { message: "transient error" } }); },
+      };
+      return q;
+    },
+  };
+  const latestOnErr = await getLatestBridgeSourceUpdatedAtMs_(failingSupabase, ctxIdle);
+  assert.equal(Number.isNaN(latestOnErr), true);
+
+  // Part B: Bridge Fix #2 - loadNativeClientTabRecordsBatch gives finRec.notes_grid & __bg_colors precedence
+  const fNotes = buildPureRelationalPhase9TenantFixture({ includeTabHeaders: true });
+  fNotes.tables.pulse_client_tab_blueprints = [
+    {
+      client_id: fNotes.clientId,
+      client_name: fNotes.clientName,
+      tab_name: "Cash",
+      row_count: 40,
+      col_count: 37,
+      base_values_grid: [["Cashflow"]],
+      formulas_blueprint: [],
+      notes_meta: {
+        "0:0": "Legacy col-0 note",
+        "7:1": "Stale blueprint note",
+        __bg_colors: {
+          "7:1": { red: 0.1, green: 0.1, blue: 0.1 },
+          "9:1": { red: 0.85, green: 0.92, blue: 0.82 },
+        },
+      },
+      blueprint_format_version: 2,
+      updated_at: staleTime,
+    },
+    {
+      client_id: fNotes.clientId,
+      client_name: fNotes.clientName,
+      tab_name: "Performance",
+      row_count: 70,
+      col_count: 50,
+      base_values_grid: [["P&L"]],
+      formulas_blueprint: [],
+      notes_meta: {
+        "0:1": "Legacy perf header",
+        "5:2": "Stale perf note",
+      },
+      blueprint_format_version: 2,
+      updated_at: staleTime,
+    },
+  ];
+  fNotes.tables.pulse_financial_configs[0].tab_meta.Cash = {
+    present: true,
+    row_count: 77,
+    col_count: 37,
+    notes_grid: {
+      "7:1": "Fresh relational note",
+      __bg_colors: {
+        "7:1": { red: 0.85, green: 0.92, blue: 0.82 },
+      },
+    },
+  };
+  fNotes.tables.pulse_financial_configs[0].tab_meta.Performance = {
+    present: true,
+    row_count: 70,
+    col_count: 50,
+    notes_grid: {
+      "5:2": "Fresh rel perf note",
+    },
+  };
+  invalidateClientNativeCalcCache();
+  makeStrictHarness(fNotes);
+  const ctxNotes = await resolveSupabaseSheetContext({ clientName: fNotes.clientName });
+  const batch1 = await loadNativeClientTabRecordsBatch(ctxNotes, ["Cash", "Performance"], {
+    source: "db",
+    includeNotes: true,
+  });
+  const cashNotes1 = batch1.Cash?.notes_grid || {};
+  assert.equal(cashNotes1["0:0"], "Legacy col-0 note");
+  assert.deepEqual(cashNotes1.__bg_colors?.["7:1"], { red: 0.85, green: 0.92, blue: 0.82 });
+  assert.equal(
+    cashNotes1.__bg_colors?.["9:1"],
+    undefined,
+    "Un-resolved cell removed from finRec.notes_grid.__bg_colors must NOT be resurrected from stale blueprint"
+  );
+  assert.equal(batch1.Performance?.notes_grid?.["0:1"], "Legacy perf header");
+  assert.equal(batch1.Performance?.notes_grid?.["5:2"], "Fresh rel perf note");
+
+  // Part B2: Empty finRec.notes_grid.__bg_colors = {} (all cells un-resolved) overrides stale blueprint colors
+  fNotes.tables.pulse_financial_configs[0].tab_meta.Cash.notes_grid.__bg_colors = {};
+  invalidateClientNativeCalcCache();
+  makeStrictHarness(fNotes);
+  const ctxNotes2 = await resolveSupabaseSheetContext({ clientName: fNotes.clientName });
+  const batch2 = await loadNativeClientTabRecordsBatch(ctxNotes2, ["Cash"], {
+    source: "db",
+    includeNotes: true,
+  });
+  assert.equal(batch2.Cash?.notes_grid?.__bg_colors, undefined);
 });

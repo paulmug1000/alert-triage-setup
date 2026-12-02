@@ -19,6 +19,7 @@ import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClien
 import { logPmaActivity } from "./pmaLogger.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "./supabaseClient.js";
+import { ensureReconTabExistsDirect } from "./relationalReconService.js";
 
 /**
  * Returns month formatting strings for a given date.
@@ -87,10 +88,32 @@ export async function ensureReconTabExists({
     throw new Error(`Missing reconSheetId for ${clientName}`);
   }
 
-  const sheets = await getSheetsClient();
   const explicitTab = tabName || targetTabName;
   const monthInfo = getReconMonthInfo(targetDateInput, explicitTab);
   const { targetCode, rawDate } = monthInfo;
+
+  const directRes = await ensureReconTabExistsDirect({
+    reconSheetId: cleanId,
+    targetCode,
+    rawDate,
+    clientName,
+    accountingPlatform,
+  });
+  if (directRes?.handled) {
+    if (directRes.created) {
+      console.log(`✓ Provisioned new Recon tab '${targetCode}' for ${clientName} directly in relational SQL`);
+    }
+    return {
+      success: true,
+      alreadyExists: Boolean(directRes.alreadyExists),
+      created: Boolean(directRes.created),
+      tabName: directRes.tabName,
+      sheetId: directRes.sheetId,
+      clientName: directRes.clientName,
+    };
+  }
+
+  const sheets = await getSheetsClient();
 
   // 1. Fetch spreadsheet metadata to check existing tabs
   const meta = await withRetry(() => sheets.spreadsheets.get({
@@ -335,7 +358,7 @@ export async function autoProvisionAllReconTabs({
           details: `Provisioned monthly recon tab '${monthInfo.targetCode}' in Recon Sheet`,
           status: "success",
           source: "cron"
-        }).catch(() => {});
+        }).catch(() => { });
       }
     } catch (err) {
       console.error(`❌ Failed to provision recon tab for ${clientName}:`, err.message);

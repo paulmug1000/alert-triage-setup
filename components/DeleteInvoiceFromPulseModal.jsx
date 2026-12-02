@@ -155,7 +155,7 @@ export default function DeleteInvoiceFromPulseModal({
               clientName: clientName || effectiveClient || "",
               sessionId: sessionId || "",
               resolution: isInvoiceAlreadyGone
-                ? "Resolved alert (invoice reference already removed from Confirmed tab)"
+                ? "Resolved alert (invoice reference already removed from confirmed jobs)"
                 : "Deleted invoice from Pulse"
             })
           });
@@ -285,13 +285,8 @@ export default function DeleteInvoiceFromPulseModal({
             }}
           >
             <div>
-              ✓ <strong>Live verified:</strong> {isAdmin ? `Invoice located on Confirmed tab at Row ${effectiveRowNum}, slot ${effectiveSlotNum}` : "Invoice located in Confirmed jobs"}
+              ✓ <strong>Live verified:</strong> Invoice located in confirmed jobs
             </div>
-            {isAdmin && liveCheck.rowShifted && (
-              <div style={{ marginTop: "3px", color: "#15803d", fontSize: "11px" }}>
-                ℹ Row shifted from row {confirmedRow} to row {effectiveRowNum} since the alert was raised. The live row will be targeted.
-              </div>
-            )}
           </div>
         ) : null}
 
@@ -351,11 +346,6 @@ export default function DeleteInvoiceFromPulseModal({
           {effectiveSentDate && (
             <div>
               <strong style={{ color: "#475569" }}>Sent date:</strong> {effectiveSentDate}
-            </div>
-          )}
-          {isAdmin && effectiveRowNum && (
-            <div>
-              <strong style={{ color: "#475569" }}>Confirmed tab location:</strong> Row {effectiveRowNum}{effectiveSlotNum ? `, slot ${effectiveSlotNum}` : ""}
             </div>
           )}
         </div>

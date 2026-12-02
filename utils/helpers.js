@@ -685,18 +685,18 @@ export const ADMIN_ONLY_ALERT_TYPES = new Set([
 export function stripRowInfo(text) {
   if (!text || typeof text !== "string") return text;
   return text
-    // Strip parenthesized combined row/slot/cell references: (Row 362, slot 1), (slot 1, Row 362), (Sheet Row 362, Slot 1), (Row 14, Cell D14)
-    .replace(/\s*\(\s*(?:Confirmed|Pipeline|Outgoings)?\s*(?:sheet\s+|tab\s+)?rows?\s+\d+(?:\s*[-–—]\s*\d+)?(?:,\s*(?:slots?\s+\d+|cells?\s+[A-Z]{1,3}\d+|cols?\s+[A-Z]{1,3}))?\s*\)/gi, "")
-    .replace(/\s*\(\s*slots?\s+\d+,\s*(?:Confirmed|Pipeline|Outgoings)?\s*(?:sheet\s+|tab\s+)?rows?\s+\d+\s*\)/gi, "")
+    // Strip parenthesized combined row/slot/cell references: (Row 362, slot 1), (slot 1, Row 362), (Sheet Row 362, Slot 1), (Row 14, Cell D14), (Confirmed row 12, expense slot3)
+    .replace(/\s*\(\s*(?:Confirmed|Pipeline|Outgoings)?\s*(?:sheet\s+|tab\s+)?rows?\s+\d+(?:\s*[-–—]\s*\d+)?(?:,\s*(?:(?:(?:exp(?:ense)?|inv(?:oice)?)\s*)?slots?\s*\d+|cells?\s+[A-Z]{1,3}\d+|cols?\s+[A-Z]{1,3}))?\s*\)/gi, "")
+    .replace(/\s*\(\s*(?:(?:exp(?:ense)?|inv(?:oice)?)\s*)?slots?\s*\d+,\s*(?:Confirmed|Pipeline|Outgoings)?\s*(?:sheet\s+|tab\s+)?rows?\s+\d+\s*\)/gi, "")
     // Strip parenthesized row with description: (Row 42 — Hosting) -> (Hosting)
     .replace(/\(\s*(?:Confirmed|Pipeline|Outgoings)?\s*(?:sheet\s+|tab\s+)?rows?\s+\d+\s*[-–—:]\s*/gi, "(")
-    // Strip standalone parenthesized slot, row, or cell: (slot 1), (Row 362), (Confirmed row 14), (Cell D14)
-    .replace(/\s*\(\s*slots?\s+\d+\s*\)/gi, "")
+    // Strip standalone parenthesized slot, row, or cell: (slot 1), (Slot3), (ExpSlot1), (Row 362), (Confirmed row 14), (Cell D14)
+    .replace(/\s*\(\s*(?:(?:exp(?:ense)?|inv(?:oice)?)\s*)?slots?\s*\d+\s*\)/gi, "")
     .replace(/\s*\(\s*cells?\s+[A-Z]{1,3}\d+\s*\)/gi, "")
     .replace(/\s*\(\s*(?:Confirmed|Pipeline|Outgoings)?\s*(?:sheet\s+|tab\s+)?rows?\s+\d+(?:\s*[-–—]\s*\d+)?\s*\)/gi, "")
     .replace(/\(\s*(?:sheet\s+)?rows?\s+\d+,\s*/gi, "(")
     .replace(/\(\s*(?:Confirmed|Pipeline|Outgoings)?\s*(?:sheet\s+|tab\s+)?rows?\s+\d+,\s*/gi, "(")
-    // Strip inline Row / Slot / Cell references: "slot 1", "slot 2", "Row 362,", "Cell D14"
+    // Strip inline Row / Slot / Cell references: "slot 1", "Slot3", "ExpSlot1", "Row 362,", "Cell D14"
     .replace(/\b(?:Confirmed|Pipeline|Outgoings)?\s*(?:Sheet\s+|Tab\s+)?Row\s+\d+\s*\((?:parent|child)\)\s*:?\s*/gi, "")
     .replace(/\b(?:Confirmed|Pipeline|Outgoings)?\s*(?:Sheet\s+|Tab\s+)?Row\s+\d+,\s*/gi, "")
     .replace(/\b(Confirmed|Pipeline|Outgoings)\s+(?:sheet\s+|tab\s+)?rows?\s+\d+\b/gi, "$1")
@@ -708,11 +708,11 @@ export function stripRowInfo(text) {
     .replace(/\b(?:in|into|on|at)\s+cells?\s+[A-Z]{1,3}\d+(?:\s*,\s*[A-Z]{1,3}\d+)*\b/gi, "")
     .replace(/,\s*cells?\s+[A-Z]{1,3}\d+\b/gi, "")
     .replace(/\bcells?\s+[A-Z]{1,3}\d+\b/gi, "")
-    .replace(/\b(?:in|into|on|at)\s+slots?\s+\d+\b/gi, "")
+    .replace(/\b(?:in|into|on|at)\s+(?:(?:exp(?:ense)?|inv(?:oice)?)\s*)?slots?\s*\d+\b/gi, "")
     .replace(/\b(?:in|into|on|at)\s+(?:sheet\s+)?rows?\s+\d+\b/gi, "")
     .replace(/\s*-\s*(?:sheet\s+)?rows?\s+\d+\b/gi, "")
     .replace(/\b(?:sheet\s+)?rows?\s+\d+\b/gi, "this entry")
-    .replace(/\bslots?\s+\d+\b/gi, "")
+    .replace(/\b(?:(?:exp(?:ense)?|inv(?:oice)?)\s*)?slots?\s*\d+\b/gi, "")
     .replace(/\bslot\s+amount\b/gi, "expected amount")
     .replace(/\b(?:invoice|expense)\s+slots?\b/gi, "entry")
     .replace(/\bslots?\b/gi, "entries")
@@ -1088,7 +1088,7 @@ export function parseDirectCostsMismatchDetail(detail = "") {
     result.jobName = jobPart.replace(/\[([^\]]+)\]/g, "").replace(/\(Row\s*(\d+)\)/i, "").trim();
   }
 
-  const tabMatch = detail.match(/\[(Pipeline|Confirmed)\s+tab\]/i);
+  const tabMatch = detail.match(/\[(Pipeline|Confirmed)(?:\s+(?:tab|jobs))?\]/i);
   if (tabMatch) result.tab = tabMatch[1];
 
   if (result.rowNum) {
@@ -1211,7 +1211,7 @@ export function parseStaleExpenseDetail(detail = "") {
   // or legacy: "[Outgoings] Row 13, Toby Stickland: Updated stale Placeholder/Gap date (Rec: ...)"
   if (clean.includes("[Outgoings]") || clean.toLowerCase().includes("updated stale placeholder") || clean.toLowerCase().includes("placeholder/gap date") || clean.toLowerCase().includes("unrecon-gap")) {
     const res = { tab: "Outgoings" };
-    const newMatch = clean.match(/(?:\[Outgoings\]\s*)?(?:([A-Za-z]{3}\s*\d{2})\s*[-–]\s*)?(.+?)(?:\s*\((?:Row\s*)?(\d+)\))?:\s*(?:£([0-9.,]+)\s*[-–]\s*)?Updated stale placeholder date(?:\s*[-–]\s*(.*))?$/i);
+    const newMatch = clean.match(/(?:\[Outgoings\]\s*)?(?:([A-Za-z]{3}\s*\d{2,4})\s*[-–]\s*)?(.+?)(?:\s*\((?:Row\s*)?(\d+)\))?:\s*(?:£([0-9.,]+)\s*[-–]\s*)?Updated stale placeholder date(?:\s*[-–]\s*(.*))?$/i);
     if (newMatch) {
       res.month = newMatch[1] ? newMatch[1].trim() : null;
       res.contractor = newMatch[2] ? newMatch[2].trim() : "";
@@ -1282,7 +1282,7 @@ export function parseStaleExpenseDetail(detail = "") {
   // or legacy: "[Confirmed] Stale Expense - Row 202, Jenki Drinks LTD | Development - Jan, Slot 1: Rec Date updated 05-Sep-26 -> 05-Oct-26"
   if (clean.includes("[Confirmed]")) {
     const res = { tab: "Confirmed" };
-    const confMatch = clean.match(/\[Confirmed\]\s*(?:Stale Expense\s*[-–]\s*)?(?:Row\s*(\d+),\s*)?([^|]+)\|\s*([^,]+),\s*Slot\s*(\d+):\s*(?:£([0-9.,]+)\s*[-–]\s*)?Rec Date updated\s*([\d\-A-Za-z]+)\s*->\s*([\d\-A-Za-z]+)/i);
+    const confMatch = clean.match(/\[Confirmed\]\s*(?:Stale Expense\s*[-–]\s*)?(?:Row\s*(\d+),\s*)?([^|]+)\|\s*(.+?),\s*Slot\s*(\d+):\s*(?:£([0-9.,]+)\s*[-–]\s*)?Rec Date updated\s*([\d\-A-Za-z]+)\s*->\s*([\d\-A-Za-z]+)/i);
     if (confMatch) {
       res.rowNum = confMatch[1] ? parseInt(confMatch[1], 10) : null;
       res.client = confMatch[2] ? confMatch[2].trim() : "";
@@ -1318,7 +1318,7 @@ export function parseInfoAlertDetail(flagType, detail = "") {
   // 1. Stale Invoices
   if (flagType === "invoiceStaleUnsentChanges" || clean.includes("Stale Invoice")) {
     const res = { tab: "Confirmed" };
-    const confMatch = clean.match(/\[([A-Za-z]+)\]\s*(?:Stale Invoice\s*[-–:]\s*)?(?:Row\s*(\d+),\s*)?([^|]+)\|\s*([^,]+),\s*Slot\s*(\d+):\s*(?:£([0-9.,]+)\s*[-–]\s*)?Date moved\s*([\d\-A-Za-z]+)\s*->\s*([\d\-A-Za-z]+)/i);
+    const confMatch = clean.match(/\[([A-Za-z]+)\]\s*(?:Stale Invoice\s*[-–:]\s*)?(?:Row\s*(\d+),\s*)?([^|]+)\|\s*(.+?),\s*Slot\s*(\d+):\s*(?:£([0-9.,]+)\s*[-–]\s*)?Date moved\s*([\d\-A-Za-z]+)\s*->\s*([\d\-A-Za-z]+)/i);
     if (confMatch) {
       res.tab = confMatch[1] || "Confirmed";
       res.rowNum = confMatch[2] ? parseInt(confMatch[2], 10) : null;
@@ -1380,7 +1380,7 @@ export function parseInfoAlertDetail(flagType, detail = "") {
 
   // 3. Retainer Invoices Created
   if (flagType === "retainerInvoicesCreated" || (clean.includes("Added") && clean.includes("child row"))) {
-    const m = clean.match(/(?:\[Retainers\s*-\s*(Confirmed|Pipeline)\]\s*)?Added\s+(\d+)\s+child\s+rows?\(s?\)\s*(?:\(Parent\s+Row:\s*(\d+)\)\s*)?(?:for\s+([^|]+)\|\s*([^[\n]+))?/i);
+    const m = clean.match(/(?:\[Retainers\s*-\s*(Confirmed|Pipeline)\]\s*)?Added\s+(\d+)\s+child\s+rows?\(s?\)\s*(?:\(Parent\s+Row:\s*(\d+)\)\s*)?(?:for\s+([^|]+)\|\s*([^\n]+))?/i);
     if (m) {
       const tab = m[1] || "Confirmed";
       const rowNum = m[3] ? parseInt(m[3], 10) : null;
@@ -1410,7 +1410,7 @@ export function parseInfoAlertDetail(flagType, detail = "") {
 
   // 4. Retainer Invoices Deleted / Trimmed
   if (flagType === "retainerInvoicesDeleted" || (clean.includes("Trimmed") && clean.includes("child row"))) {
-    const m = clean.match(/(?:\[Retainers\s*-\s*(Confirmed|Pipeline)\]\s*)?Trimmed\s+(\d+)\s+child\s+rows?\(s?\)\s*(?:\(Parent\s+Row:\s*(\d+)\)\s*)?(?:for\s+([^|]+)\|\s*([^[\n]+))?/i);
+    const m = clean.match(/(?:\[Retainers\s*-\s*(Confirmed|Pipeline)\]\s*)?Trimmed\s+(\d+)\s+(?:excess\s+)?child\s+rows?\(s?\)\s*(?:\(Parent\s+Row:\s*(\d+)\)\s*)?(?:for\s+([^|]+)\|\s*([^\n]+))?/i);
     if (m) {
       const tab = m[1] || "Confirmed";
       const rowNum = m[3] ? parseInt(m[3], 10) : null;
@@ -1427,8 +1427,8 @@ export function parseInfoAlertDetail(flagType, detail = "") {
   }
 
   // 5. CRM Copied to Confirmed (Checked)
-  if (flagType === "crmCopiedConfChecked" || clean.includes("Copied Pipeline Project") || clean.includes("Converted Pipeline Job")) {
-    const m = clean.match(/(?:Copied Pipeline Project(?:\s*\(with[^)]*\))?(?:\s+to Confirmed)?|Converted Pipeline Job to Confirmed Retainer):\s*([^|]+)\|\s*([\s\S]+?)(?:\s*\[([^\]]+)\])?(?:\s*\(Pipeline\s+row\s+(\d+)\s*->\s*Confirmed\s+row\s+(\d+)\))?\s*$/i);
+  if (flagType === "crmCopiedConfChecked" || clean.includes("Copied Pipeline Project") || clean.includes("Converted Pipeline Job") || clean.includes("Converted Pipeline Variable Retainer")) {
+    const m = clean.match(/(?:Copied Pipeline Project(?:\s*\(with[^)]*\))?(?:\s+to Confirmed)?|Converted Pipeline (?:Job to Confirmed Retainer|Variable Retainer(?:\s*\([^)]*\))?(?:\s+to Confirmed)?)):\s*([^|]+)\|\s*([\s\S]*?)(?:\s*\[([^\]]+)\])?(?:\s*\(Pipeline\s+row\s+(\d+)\s*->\s*Confirmed\s+row\s+(\d+)\))?\s*$/i);
     if (m) {
       const revMatch = clean.match(/Revenue:\s*([^|,;\n]+)/i);
       const dcMatch = clean.match(/Direct\s+costs:\s*([^|,;\n]+)/i);
@@ -1450,28 +1450,22 @@ export function parseInfoAlertDetail(flagType, detail = "") {
       };
     }
     if (flagType === "crmCopiedConfChecked") {
-      const upd = clean.match(/Updated\s+Pipeline:\s*Row\s*(\d+),\s*([^|]+)\|\s*([\s\S]+)$/i);
+      const upd = clean.match(/(?:Updated\s+Pipeline:|\[Pipeline\]\s*Updated:)\s*Row\s*(\d+),\s*([^|]+)\|\s*([\s\S]+)$/i);
       if (upd) {
         const afterPipe = upd[3].trim();
+        const fieldStart = afterPipe.match(/\s+-\s+(?:Start\s*date|End\s*date|Job\s*name|Date\s+originally|Direct\s*costs?|Prod\.?\s*line|%?\s*likel\.?|Copied\s*Status|Revenue|Type|VAT|[a-z][a-z0-9_.%\s]*:\s*')/i);
         const knownFields = [
-          "Start date:",
-          "End date:",
-          "Job name:",
-          "Date originally",
-          "Direct costs:",
-          "Prod. line:",
-          "% likel.",
-          "Copied Status:",
-          "Revenue:",
-          "Type:",
-          "VAT",
+          "Start date:", "End date:", "Job name:", "Date originally",
+          "Direct costs:", "Prod. line:", "% likel.", "Copied Status:", "Revenue:", "Type:", "VAT",
+          "startdate:", "enddate:", "jobname:", "directcosts", "prodline:", "likelihood",
         ];
-        let firstFieldPos = afterPipe.length;
+        let firstFieldPos = fieldStart ? fieldStart.index : afterPipe.length;
+        const afterPipeLower = afterPipe.toLowerCase();
         for (const field of knownFields) {
-          const idx = afterPipe.indexOf(field);
+          const idx = afterPipeLower.indexOf(field.toLowerCase());
           if (idx !== -1 && idx < firstFieldPos) firstFieldPos = idx;
         }
-        const chunk = afterPipe.slice(0, firstFieldPos);
+        const chunk = afterPipe.slice(0, firstFieldPos).trim();
         const lastSep = chunk.lastIndexOf(" - ");
         let rawJob = (lastSep !== -1 ? chunk.slice(0, lastSep) : chunk).trim();
         let projectCode = "";
@@ -1493,8 +1487,8 @@ export function parseInfoAlertDetail(flagType, detail = "") {
   }
 
   // 6. CRM Copied Unchecked
-  if (flagType === "crmCopiedConfUnchecked" || clean.includes("Copied Status: 'Yes' -> 'No'")) {
-    const m = clean.match(/Copied Status:\s*'Yes'\s*->\s*'No'\s*\(Reverted by Source\):\s*([^|]+)\|\s*([^[\n]+)(?:\s*\[([^\]]+)\])?(?:\s*\(Pipeline\s+row\s+(\d+)\))?/i);
+  if (flagType === "crmCopiedConfUnchecked" || clean.includes("Copied Status: 'Yes' -> 'No'") || clean.includes('Copied Status: "Yes" -> "No"')) {
+    const m = clean.match(/Copied Status:\s*['"]Yes['"]\s*->\s*['"]No['"]\s*\(Reverted by Source\):\s*([^|]+)\|\s*([^[\n]*)(?:\s*\[([^\]]+)\])?(?:\s*\(Pipeline\s+row\s+(\d+)\))?/i);
     if (m) {
       return {
         tab: "Pipeline",
@@ -1505,10 +1499,44 @@ export function parseInfoAlertDetail(flagType, detail = "") {
         highlight: "Copied status reverted back from Yes to No by CRM source."
       };
     }
+    const upd = clean.match(/(?:Updated\s+Pipeline:|\[Pipeline\]\s*Updated:)\s*Row\s*(\d+),\s*([^|]+)\|\s*([\s\S]+)$/i);
+    if (upd) {
+      const afterPipe = upd[3].trim();
+      const fieldStart = afterPipe.match(/\s+-\s+(?:Start\s*date|End\s*date|Job\s*name|Date\s+originally|Direct\s*costs?|Prod\.?\s*line|%?\s*likel\.?|Copied\s*Status|Revenue|Type|VAT|[a-z][a-z0-9_.%\s]*:\s*')/i);
+      let rawJob = afterPipe.slice(0, fieldStart ? fieldStart.index : afterPipe.length).trim();
+      const lastSep = rawJob.lastIndexOf(" - ");
+      if (lastSep !== -1) rawJob = rawJob.slice(0, lastSep).trim();
+      let projectCode = "";
+      const codeMatch = rawJob.match(/^(.*?)\s*\[([^\]]+)\]\s*$/);
+      if (codeMatch) {
+        rawJob = codeMatch[1].trim();
+        projectCode = codeMatch[2].trim();
+      }
+      return {
+        tab: "Pipeline",
+        client: upd[2] ? upd[2].trim() : "",
+        job: rawJob,
+        projectCode,
+        pipelineRow: upd[1] ? parseInt(upd[1], 10) : null,
+        highlight: "Copied status changed from Yes to No on pipeline job."
+      };
+    }
   }
 
   // 7. CRM Copied Delete
-  if (flagType === "crmCopiedConfDelete" || clean.includes("Deleted Confirmed Job")) {
+  if (flagType === "crmCopiedConfDelete" || clean.includes("Deleted Confirmed Job") || clean.includes("Deleted Job:")) {
+    const mId = clean.match(/(?:\[Confirmed\]\s*Deleted Job:|Deleted Confirmed Job:)\s*(?:Row\s*(\d+),\s*)?(?:([^|\n]+?)\s*\|\s*)?(.+?)\s*\(ID:\s*([^)]+)\)/i);
+    if (mId) {
+      const hasPipe = Boolean(mId[2]);
+      return {
+        tab: "Confirmed",
+        confirmedRow: mId[1] ? parseInt(mId[1], 10) : null,
+        client: (hasPipe ? mId[2] : mId[3]).trim(),
+        job: hasPipe ? mId[3].trim() : "",
+        projectCode: mId[4] ? mId[4].trim() : "",
+        highlight: "Confirmed job removed because CRM deal was deleted or moved."
+      };
+    }
     const m = clean.match(/Deleted Confirmed Job:\s*(?:Row\s*(\d+),\s*)?([^|]+)\|\s*([^[\n]+)(?:\s*\[([^\]]+)\])?/i);
     if (m) {
       return {
@@ -1524,6 +1552,16 @@ export function parseInfoAlertDetail(flagType, detail = "") {
 
   // 8. Expense Added
   if (flagType === "expenseAdded" || clean.includes("Created New Row")) {
+    const mParen = clean.match(/(?:\[([^\]]+)\]\s*)?Created New Row:\s*(.+?)\s*\(£([0-9.,]+)\)/i);
+    if (mParen) {
+      return {
+        tab: mParen[1] || "Outgoings",
+        month: null,
+        contractor: mParen[2] ? mParen[2].trim() : "",
+        amount: mParen[3] ? `£${mParen[3].trim()}` : null,
+        highlight: "New expense entry created in Pulse."
+      };
+    }
     const m = clean.match(/Created New Row:\s*(?:\[([^\]]+)\]\s*)?(?:([A-Za-z]{3}\s*\d{2})\s*[-–]\s*)?([^:]+)(?::\s*£?([0-9.,]+))?/i);
     if (m) {
       return {
@@ -2328,7 +2366,7 @@ function getAlertJobTargetInternal_(alertOrNa, isInfo = false, clientInfo = null
 
   if (alertType === "direct_costs_mismatch") {
     const parsed = (!m.directCosts && !alertOrNa.directCosts && alertOrNa.detail) ? parseDirectCostsMismatchDetail(alertOrNa.detail) : {};
-    const tabName = m.tab || alertOrNa.tab || parsed.tab || (alertOrNa.detail && alertOrNa.detail.includes("Pipeline tab") ? "Pipeline" : "Confirmed");
+    const tabName = m.tab || alertOrNa.tab || parsed.tab || (alertOrNa.detail && /Pipeline\s+(?:tab|jobs)/i.test(alertOrNa.detail) ? "Pipeline" : "Confirmed");
     const rowNum = m.confirmedRow || alertOrNa.confirmedRow || alertOrNa.sheetRow || parsed.rowNum || (alertOrNa.detail && alertOrNa.detail.match(/Row\s*(\d+)/i)?.[1]);
     return {
       isOutgoings: false,
@@ -4374,6 +4412,62 @@ export function computeClientVisibleAlertCount(
     }
   }
   return clientTotal;
+}
+
+/**
+ * Computes the 3-state banner presentation for non-actionable ("info") alert analysis panels.
+ * Separates true verification failures ("issue") from normal active alerts ("awaiting_action")
+ * and resolved/passing checks ("ok"). Follows Rule 11 (sentence case) & Rule 13 (non-admin opacity).
+ */
+export function getNoActionAnalysisBanner(flagType, displayedResults = [], rawAnalysis = null, isAdmin = true) {
+  const results = Array.isArray(displayedResults) ? displayedResults : [];
+  const hasIssue = results.length > 0
+    ? results.some(r => r?.status === "issue")
+    : (rawAnalysis?.overallOk === false);
+  const hasAwaitingAction = !hasIssue && (
+    results.length > 0
+      ? results.some(r => r?.status === "awaiting_action")
+      : Boolean(rawAnalysis?.hasAwaitingAction)
+  );
+
+  if (hasIssue) {
+    return {
+      tone: "issue",
+      overallOk: false,
+      bg: "#fbe9e7",
+      color: "#bf360c",
+      border: "#ffccbc",
+      text: "⚠ Issues found – review below",
+    };
+  }
+  if (hasAwaitingAction) {
+    let text = "Verified – awaiting follow-up action";
+    if (flagType === "invoiceStaleUnsentChanges") {
+      text = "Date updated – placeholder still awaiting invoice";
+    } else if (flagType === "expenseUnreconGaps") {
+      text = "Date updated – placeholder still awaiting expense";
+    } else if (flagType === "expenseAdded") {
+      text = isAdmin
+        ? "New vendor added to Outgoings – review if expected"
+        : "New vendor added to Expenses – review if expected";
+    }
+    return {
+      tone: "awaiting_action",
+      overallOk: true,
+      bg: "#eff6ff",
+      color: "#1d4ed8",
+      border: "#bfdbfe",
+      text,
+    };
+  }
+  return {
+    tone: "ok",
+    overallOk: true,
+    bg: "#e8f5e9",
+    color: "#2e7d32",
+    border: "#c8e6c9",
+    text: "✓ Everything looks correct",
+  };
 }
 
 

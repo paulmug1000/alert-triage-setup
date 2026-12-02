@@ -8279,16 +8279,30 @@ export async function assignExpenseToJobDirect({
         const formattedDate = exp.date ? (toSheetDateFormat(exp.date) || exp.date) : "";
         const desc = formatCatalogExpenseDescription_(exp);
         const days = parseInt(exp.daysToPay, 10) || 30;
-        const amt = parseFloat(exp.amount) || 0;
+        const amt = parseFloat(String(exp.amount ?? "0").replace(/[£$€,\s]/g, "")) || 0;
+        const explicitVat = String(exp.vatYesNo ?? exp.vat ?? "").trim().toLowerCase();
+        const vatAmountRaw = parseFloat(String(exp.vatAmount ?? "0").replace(/[£$€,\s]/g, "")) || 0;
+        const vatYesNo = explicitVat === "yes" ? "Yes" : explicitVat === "no" ? "No" : (Math.abs(vatAmountRaw) > 0.005 ? "Yes" : "No");
         const st = sanitizeFormulaInput(exp.status ? canonicalizeExpenseStatus(exp.status) : "Received");
         const txId = sanitizeFormulaInput(exp.appId || "");
-        const vals = [sanitizeFormulaInput(desc), amt, sanitizeFormulaInput(exp.vatYesNo || "Yes"), formattedDate, days, st, txId];
+        const vals = [sanitizeFormulaInput(desc), amt, sanitizeFormulaInput(vatYesNo), formattedDate, days, st, txId];
 
         for (let k = 0; k < 7; k++) {
           writeCell(tVRow - 1, baseCol + k, vals[k]);
         }
 
-        placed.push({ appId: exp.appId || txId, rowNum: tVRow, slotNum: tSlot, amt });
+        placed.push({
+          rowNum: tVRow,
+          slotNum: tSlot,
+          description: desc,
+          amount: amt,
+          amt,
+          vat: vatYesNo,
+          date: formattedDate,
+          status: st,
+          transactionId: txId,
+          appId: exp.appId || txId,
+        });
         lastVRow = tVRow;
         lastVSlot = tSlot;
         currVRow = tVRow;
@@ -9219,7 +9233,7 @@ async function loadAccountingDirectCostsDirect_(sbCtx, supabase, buildExpenseDes
       amount,
       vatAmount,
       grossAmount,
-      vatYesNo: vatAmount > 0.005 ? "Yes" : "No",
+      vatYesNo: Math.abs(vatAmount) > 0.005 ? "Yes" : "No",
       date: toSheetDateFormat(r.txn_date),
       datePaid: toSheetDateFormat(r.paid_date),
       daysToPay: 30,
@@ -9854,13 +9868,14 @@ export async function moveAccountingItemToJobDirect({
     const authItem = catalog.byKey.get(cleanKey);
     const firstMatch = outgoingsMatches[0];
     const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+    const fallbackOgVat = String(firstMatch?.ogRow?.vat_applicable || "").trim().toLowerCase();
     const expPayload = authItem || {
       appId: firstMatch.block.appId,
       description: firstMatch.block.description,
       contactName: firstMatch.contractorName,
       amount: round2(outgoingsMatches.reduce((s, m) => s + (parseFloat(m.block.amount) || 0), 0)),
       vatAmount: 0,
-      vatYesNo: "No",
+      vatYesNo: fallbackOgVat === "yes" ? "Yes" : "No",
       date: firstMatch.block.recDate,
       daysToPay: 30,
       status: firstMatch.block.status || "Received",

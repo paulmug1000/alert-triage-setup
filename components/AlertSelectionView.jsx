@@ -16,7 +16,7 @@ import { useTasks } from "../contexts/TaskContext";
 import { useTriage } from "../contexts/TriageContext";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useAuth } from "../hooks/useAuth";
-import { ADMIN_ONLY_ALERT_TYPES, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatLikelihood, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isStaleInvoiceSuppressedByRetainerAlert } from "../utils/helpers";
+import { ADMIN_ONLY_ALERT_TYPES, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatLikelihood, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isStaleInvoiceSuppressedByRetainerAlert } from "../utils/helpers";
 
 const RICH_NOACTION_FLAG_GROUP = {
   crmCopiedConfChecked: "crm",
@@ -2127,9 +2127,8 @@ export default function AlertSelectionView({
                             const rawAnalysis = noActionAnalysis[alertId] || na.analysisResult;
                             const isLoading = noActionAnalysisLoading[alertId];
                             const displayedResults = filterAnalysisResultsForAlert(rawAnalysis?.results, na.flagDetail);
-                            const overallOk = displayedResults.length > 0
-                              ? displayedResults.every(r => r.status === "ok" || r.status === "info")
-                              : (rawAnalysis?.overallOk ?? true);
+                            const analysisBanner = getNoActionAnalysisBanner(na.flagType, displayedResults, rawAnalysis, isAdmin);
+                            const overallOk = analysisBanner.overallOk;
                             const analysis = rawAnalysis ? { ...rawAnalysis, results: displayedResults, overallOk } : null;
 
                             const cName = na.clientName || selectedClient?.clientName;
@@ -2211,22 +2210,20 @@ export default function AlertSelectionView({
                                       gap: "2px",
                                       marginTop: "2px",
                                     }}>
-                                      {parsed.tab && na.flagType !== "crmCopiedConfChecked" && na.flagType !== "invoiceStaleUnsentChanges" && <div><strong>Tab:</strong> {parsed.tab}{parsed.slot ? ` (Slot ${parsed.slot})` : ""}</div>}
+                                      {parsed.tab && na.flagType !== "crmCopiedConfChecked" && na.flagType !== "invoiceStaleUnsentChanges" && (
+                                        <div><strong>Section:</strong> {parsed.tab === "Confirmed" ? "Confirmed jobs" : parsed.tab === "Pipeline" ? "Pipeline jobs" : parsed.tab}</div>
+                                      )}
                                       {parsed.month && <div><strong>Month:</strong> {parsed.month}</div>}
                                       {displayClient && <div><strong>End client:</strong> {displayClient}</div>}
                                       {parsed.contractor && <div><strong>{parsed.tab === "Outgoings" ? "Vendor:" : "Contractor:"}</strong> {parsed.contractor}</div>}
                                       {displayJob && <div><strong>Job:</strong> {displayJob}{displayProjectCode ? ` [${displayProjectCode}]` : ""}</div>}
+                                      {!displayJob && displayProjectCode && <div><strong>Project code:</strong> {displayProjectCode}</div>}
                                       {displayJobType && <div><strong>Job type:</strong> {displayJobType}</div>}
                                       {displayInvoiceAmount && <div><strong>Invoice amount:</strong> {displayInvoiceAmount}</div>}
                                       {displayRevenue && <div><strong>Revenue:</strong> {displayRevenue}</div>}
                                       {displayDirectCosts && <div><strong>Direct costs:</strong> {displayDirectCosts}</div>}
                                       {displayStartDate && <div><strong>Start date:</strong> {displayStartDate}</div>}
                                       {displayEndDate && <div><strong>End date:</strong> {displayEndDate}</div>}
-                                      {isAdmin && parsed.confirmedRow && <div><strong>Confirmed tab row:</strong> {parsed.confirmedRow}</div>}
-                                      {isAdmin && parsed.pipelineRow && <div><strong>Pipeline tab row:</strong> {parsed.pipelineRow}</div>}
-                                      {isAdmin && parsed.rowNum && !parsed.confirmedRow && !parsed.pipelineRow && (
-                                        <div><strong>{parsed.tab ? `${parsed.tab} tab row:` : "Row:"}</strong> {parsed.rowNum}</div>
-                                      )}
                                       {parsed.amount && <div><strong>Amount:</strong> {parsed.amount}</div>}
                                       {parsed.changes && parsed.changes.length > 0 && (
                                         <div style={{ marginTop: "3px" }}>
@@ -2247,7 +2244,7 @@ export default function AlertSelectionView({
                                       )}
                                       {parsed.rawText && (
                                         <div style={{ marginTop: "2px", color: "#666", lineHeight: "1.4" }}>
-                                          {isAdmin ? parsed.rawText : stripRowInfo(parsed.rawText)}
+                                          {sanitizeSpreadsheetTerms(parsed.rawText)}
                                         </div>
                                       )}
                                     </div>
@@ -2256,15 +2253,15 @@ export default function AlertSelectionView({
                                       <div style={{ marginTop: "2px" }}>
                                         <div style={{
                                           padding: "6px 10px", borderRadius: "4px", marginBottom: "8px", fontSize: "12px", fontWeight: "600",
-                                          background: overallOk ? "#e8f5e9" : "#fbe9e7", color: overallOk ? "#2e7d32" : "#bf360c",
-                                          border: `1px solid ${overallOk ? "#c8e6c9" : "#ffccbc"}`
+                                          background: analysisBanner.bg, color: analysisBanner.color,
+                                          border: `1px solid ${analysisBanner.border}`
                                         }}>
-                                          {overallOk ? "✓ Everything looks correct" : "⚠ Issues found - review below"}
+                                          {analysisBanner.text}
                                         </div>
                                         {(analysis.results || []).map((r, ri) => (
                                           <div key={ri} style={{
                                             marginBottom: "8px", padding: "8px 10px", borderRadius: "4px",
-                                            border: `1px solid ${r.status === "ok" ? "#c8e6c9" : r.status === "issue" ? "#ffccbc" : "#e0e0e0"}`,
+                                            border: `1px solid ${r.status === "ok" ? "#c8e6c9" : r.status === "issue" ? "#ffccbc" : r.status === "awaiting_action" ? "#bfdbfe" : "#e0e0e0"}`,
                                             background: "#ffffff",
                                           }}>
                                             {(r.jobName || r.projectCode || r.contractor) && (
@@ -2274,21 +2271,13 @@ export default function AlertSelectionView({
                                                 {r.jobName || r.projectCode}
                                                 {r.projectCode && r.jobName && <TruncatedCode code={r.projectCode} />}
                                                 {r.periodLabel && <span style={{ fontWeight: "400", color: "#666", marginLeft: "6px" }}> - {r.periodLabel}</span>}
-                                                {isAdmin && r.parentSheetRow && <span style={{ fontWeight: "400", color: "#aaa", marginLeft: "6px", fontSize: "11px" }}>{r.tab || "Confirmed"} row {r.parentSheetRow}</span>}
-                                                {isAdmin && (r.pipelineRow || r.confirmedRow) && (
-                                                  <span style={{ fontWeight: "400", color: "#aaa", marginLeft: "6px", fontSize: "11px" }}>
-                                                    {r.pipelineRow ? `Pipeline row ${r.pipelineRow}` : ""}
-                                                    {r.pipelineRow && r.confirmedRow ? " · " : ""}
-                                                    {r.confirmedRow ? `Confirmed row ${r.confirmedRow}` : ""}
-                                                  </span>
-                                                )}
                                               </div>
                                             )}
                                             {r.message && (!r.checks || r.checks.length === 0) && (
                                               <div style={{ fontSize: "12px", color: "#666" }}>{r.message}</div>
                                             )}
                                             {(r.checks || []).map((chk, ci) => (
-                                              <div key={ci} style={{ fontSize: "12px", color: chk.ok ? "#2e7d32" : "#c62828", marginTop: "2px" }}>
+                                              <div key={ci} style={{ fontSize: "12px", color: chk.awaiting ? "#1e40af" : chk.ok ? "#2e7d32" : "#c62828", marginTop: "2px" }}>
                                                 {(() => {
                                                   const parts = [];
                                                   const re = /\(([^)]{17,})\)/g;
@@ -2557,7 +2546,6 @@ export default function AlertSelectionView({
                                         <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                           {endClientName && <div><strong>End client:</strong> {endClientName}</div>}
                                           {jobName && <div><strong>Job:</strong> {jobName}</div>}
-                                          {isAdmin && confirmedRow && <div><strong>Confirmed tab row:</strong> {confirmedRow}</div>}
                                           {revenue && <div><strong>Monthly revenue:</strong> {revenue}</div>}
                                           {startDate && <div><strong>Contract period:</strong> {startDate} → {formatJobEndDateDisplay(endDate, endDate)}</div>}
                                           {frequencyDays && <div><strong>Invoice frequency:</strong> {freqLabel(frequencyDays)} (every ~{frequencyDays} days)</div>}
@@ -2601,7 +2589,7 @@ export default function AlertSelectionView({
                                                   View details
                                                 </button>
                                               </div>
-                                              <div>{possibleMatchConfirmedRow ? (isAdmin ? <>Already attached to Confirmed row {possibleMatchConfirmedRow}</> : <>Already attached to a confirmed job in Pulse</>) : <>Not yet attached to any confirmed job in Pulse</>}</div>
+                                              <div>{possibleMatchConfirmedRow ? <>Already attached to a confirmed job in Pulse</> : <>Not yet attached to any confirmed job in Pulse</>}</div>
                                               {effectiveMatchCase === "changed" && <div style={{ marginTop: "4px" }}>This may mean the retainer value has changed.</div>}
                                               {effectiveMatchCase === "matches" && <div style={{ marginTop: "4px" }}>Matches the expected retainer amount.</div>}
                                               {effectiveMatchCase === "draft" && <div style={{ marginTop: "4px" }}>It likely just needs sending.</div>}
@@ -2742,7 +2730,6 @@ export default function AlertSelectionView({
                                         {(m.jobType || alert.jobType || m.isRetainer !== undefined) && (
                                           <div><strong>Job type:</strong> {m.jobType || alert.jobType || (String(m.isRetainer).toLowerCase() === "true" || String(m.isRetainer).toLowerCase() === "yes" ? "Retainer" : "Project")}</div>
                                         )}
-                                        {isAdmin && m.confirmedRow && <div><strong>Confirmed tab row:</strong> {m.confirmedRow}</div>}
                                         {m.startDate && <div><strong>Job started:</strong> {m.startDate}</div>}
                                         {(() => {
                                           const displayEndDate = m.endDate || alert.endDate || alert.detail?.match(/ends\s+([0-9a-zA-Z-]+)/i)?.[1];
@@ -2771,7 +2758,6 @@ export default function AlertSelectionView({
                                       <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                         {m.endClientName && <div><strong>End client:</strong> {m.endClientName}</div>}
                                         {m.jobName && <div><strong>Job:</strong> {m.jobName}{m.projectCode ? ` [${m.projectCode}]` : ""}</div>}
-                                        {isAdmin && m.confirmedRow && <div><strong>Confirmed tab row:</strong> {m.confirmedRow}</div>}
                                         {m.endDate && <div><strong>Job ended:</strong> {formatJobEndDateDisplay(m.endDate, m.endDate)}</div>}
                                         {(() => {
                                           const feeRevNum = parseFloat(m.feeRevenue ?? alert.feeRevenue ?? 0);
@@ -2822,7 +2808,6 @@ export default function AlertSelectionView({
                                         <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                           {clientName && <div><strong>End client:</strong> {clientName}</div>}
                                           {jName && <div><strong>Job:</strong> {jName}{pCode ? ` [${pCode}]` : ""}</div>}
-                                          {isAdmin && confRow && <div><strong>Confirmed tab row:</strong> {confRow}</div>}
                                           {eDate && <div><strong>Job ended:</strong> {formatJobEndDateDisplay(eDate, eDate)}</div>}
                                           {dCosts && <div><strong>Direct cost budget:</strong> £{parseFloat(dCosts).toFixed(2)}</div>}
                                           {unrecAmt && <div style={{ marginTop: "4px", fontWeight: "600", color: "#c62828" }}>£{parseFloat(unrecAmt).toFixed(2)} unreceived (placeholders and estimates excluded)</div>}
@@ -2849,11 +2834,7 @@ export default function AlertSelectionView({
                                       return (
                                         <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                           {contractor && <div><strong>Contractor:</strong> {contractor}</div>}
-                                          {isAdmin ? (
-                                            <div><strong>Location:</strong> Outgoings tab{month ? ` (${month})` : ""}{cellCoord ? `, Cell ${cellCoord}` : ""}</div>
-                                          ) : (
-                                            <div><strong>Location:</strong> Contractors{month ? ` (${month})` : ""}</div>
-                                          )}
+                                          <div><strong>Location:</strong> {isAdmin ? `Outgoings${month ? ` (${month})` : ""}` : `Contractors${month ? ` (${month})` : ""}`}</div>
                                           {appId && <div><strong>App ID:</strong> {appId}</div>}
                                           {amount && <div><strong>Amount:</strong> £{parseFloat(amount).toFixed(2)}</div>}
                                           {recDate && <div><strong>Received date:</strong> {recDate} {weeksAgo ? <span style={{ color: "#b45309", fontWeight: "600" }}>({weeksAgo} weeks ago - overdue)</span> : null}</div>}
@@ -2871,10 +2852,7 @@ export default function AlertSelectionView({
                                       return (
                                         <div style={{ fontSize: "12px", color: "#555", marginTop: "2px", marginBottom: "4px", lineHeight: "1.4" }}>
                                           <div style={{ whiteSpace: "pre-line" }}>
-                                            {isAdmin
-                                              ? parsed.basicText
-                                              : parsed.basicLines.map(l => (l.match(/^\s*/)?.[0] || "") + sanitizeSpreadsheetTerms(l.trim())).join("\n")
-                                            }
+                                            {parsed.basicLines.map(l => (l.match(/^\s*/)?.[0] || "") + sanitizeSpreadsheetTerms(l.trim())).join("\n")}
                                           </div>
 
                                           {parsed.hasMoreDetails && (
@@ -2929,10 +2907,7 @@ export default function AlertSelectionView({
                                                   maxHeight: "220px",
                                                   overflowY: "auto"
                                                 }}>
-                                                  {isAdmin
-                                                    ? parsed.fullText
-                                                    : parsed.fullText.split(/\r?\n/).map(l => (l.match(/^\s*/)?.[0] || "") + sanitizeSpreadsheetTerms(l.trim())).join("\n")
-                                                  }
+                                                  {parsed.fullText.split(/\r?\n/).map(l => (l.match(/^\s*/)?.[0] || "") + sanitizeSpreadsheetTerms(l.trim())).join("\n")}
                                                 </div>
                                               )}
                                             </div>
@@ -3195,7 +3170,6 @@ export default function AlertSelectionView({
                                         <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                           {clientName && <div><strong>End client:</strong> {clientName}</div>}
                                           {jName && <div><strong>Job:</strong> {jName}{pCode ? ` [${pCode}]` : ""}</div>}
-                                          {isAdmin && confRow && <div><strong>Confirmed tab row:</strong> {confRow}</div>}
                                           {eDate && <div><strong>{endLabel}</strong> {eDate}</div>}
                                           {rev && (
                                             hasRechargedContext ? (
@@ -3254,12 +3228,11 @@ export default function AlertSelectionView({
                                         <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                           {tabName && tabName !== "Confirmed" && (
                                             <span style={{ display: "inline-block", marginBottom: "4px", padding: "2px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", background: "#f0f9ff", color: "#0369a1", border: "1px solid #bae6fd", width: "fit-content" }}>
-                                              {tabName} tab
+                                              {tabName} jobs
                                             </span>
                                           )}
                                           {clientName && <div><strong>End client:</strong> {clientName}</div>}
                                           {jName && <div><strong>Job:</strong> {jName}{pCode ? ` [${pCode}]` : ""}</div>}
-                                          {rowNum && <div><strong>{tabName === "Pipeline" ? "Pipeline" : "Confirmed"} tab row:</strong> {rowNum}</div>}
                                           {eDate && <div><strong>{endLabel}</strong> {eDate}</div>}
                                           {dCosts && <div><strong>Direct cost budget:</strong> £{parseFloat(dCosts).toFixed(2)}</div>}
                                           {expenses && <div><strong>Total expenses:</strong> £{parseFloat(expenses).toFixed(2)}</div>}
@@ -3272,14 +3245,12 @@ export default function AlertSelectionView({
                                       const md = alert.metadata || {};
                                       return (
                                         <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
-                                          <div style={{ marginBottom: "2px" }}><strong>{isAdmin ? "Confirmed tab" : "Confirmed jobs"}</strong></div>
-                                          {isAdmin && md.confirmedRow && <div style={{ paddingLeft: "8px", marginBottom: "2px" }}>Row: {md.confirmedRow}</div>}
+                                          <div style={{ marginBottom: "2px" }}><strong>Confirmed jobs</strong></div>
                                           {md.endClientName && <div style={{ paddingLeft: "8px", marginBottom: "2px" }}>Client: {md.endClientName}</div>}
                                           {md.jobName && <div style={{ paddingLeft: "8px", marginBottom: "2px" }}>Job: {md.jobName}</div>}
                                           {md.projectCode && <div style={{ paddingLeft: "8px", marginBottom: "2px" }}>Project code: {md.projectCode}</div>}
                                           {md.jobType && <div style={{ paddingLeft: "8px", marginBottom: "2px" }}>Job type: {md.jobType}</div>}
-                                          <div style={{ marginBottom: "2px", marginTop: "4px" }}><strong>{isAdmin ? "Pipeline tab" : "Pipeline jobs"}</strong></div>
-                                          {isAdmin && md.pipelineRow && <div style={{ paddingLeft: "8px", marginBottom: "2px" }}>Row: {md.pipelineRow}</div>}
+                                          <div style={{ marginBottom: "2px", marginTop: "4px" }}><strong>Pipeline jobs</strong></div>
                                           <div style={{ paddingLeft: "8px", marginBottom: "2px" }}>Likelihood: <strong>{md.likelihood ? (parseFloat(md.likelihood) * 100).toFixed(0) + "%" : "(blank)"}</strong></div>
                                           <div style={{ paddingLeft: "8px", marginBottom: "2px" }}>&quot;Copied to confirmed?&quot;: <strong>{md.copiedToConf || "(blank)"}</strong></div>
                                           <div style={{ marginTop: "4px", color: "#0369a1", fontStyle: "italic" }}>Expected fix: set Pipeline likelihood to 0% or mark &quot;Copied to confirmed?&quot; as Yes.</div>
@@ -3303,12 +3274,9 @@ export default function AlertSelectionView({
                                       return (
                                         <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                           {md.clientJobStr && <div style={{ marginBottom: "2px" }}><strong>Job:</strong> {md.clientJobStr}</div>}
-                                          {isAdmin && md.childRowNum && <div style={{ marginBottom: "2px" }}><strong>Blocked child row:</strong> {md.childRowNum}</div>}
                                           {md.timestamp && <div style={{ marginBottom: "4px" }}><strong>First detected:</strong> {String(md.timestamp).slice(0, 10)}</div>}
                                           <div style={{ color: "#0369a1", fontStyle: "italic" }}>
-                                            {isAdmin && md.childRowNum
-                                              ? `Row ${md.childRowNum} falls outside the new contract period but contains actuals (invoices or expenses) so cannot be auto-removed. Manual review required.`
-                                              : "A scheduled billing entry falls outside the new contract period but contains actuals (invoices or expenses) so cannot be auto-removed. Manual review required."}
+                                            A scheduled billing entry falls outside the new contract period but contains actuals (invoices or expenses) so cannot be auto-removed. Manual review required.
                                           </div>
                                         </div>
                                       );
@@ -3405,11 +3373,9 @@ export default function AlertSelectionView({
                                       <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                         {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
                                         {(m.jobName || alert.jobName) && <div><strong>Job:</strong> {m.jobName || alert.jobName}{(m.projectCode || alert.projectCode) ? ` [${m.projectCode || alert.projectCode}]` : ""}</div>}
-                                        {isAdmin && (m.confirmedRow || alert.confirmedRow) && <div><strong>Confirmed tab row:</strong> {m.confirmedRow || alert.confirmedRow}</div>}
                                         {(m.stableJobKey || alert.stableJobKey || m.invoiceRef || alert.invoiceRef) && <div><strong>Invoice ref:</strong> {m.stableJobKey || alert.stableJobKey || m.invoiceRef || alert.invoiceRef}</div>}
                                         {(m.amount || alert.amount) && <div><strong>Amount:</strong> £{parseFloat(String(m.amount || alert.amount).replace(/[£,\s]/g, "")).toFixed(2)}</div>}
                                         {(m.sentDate || alert.sentDate) && <div><strong>Sent date:</strong> {m.sentDate || alert.sentDate}</div>}
-                                        {isAdmin && (m.slotNum || alert.slotNum) && <div><strong>Invoice slot:</strong> Slot {m.slotNum || alert.slotNum}</div>}
                                         <div style={{ marginTop: "4px", color: "#c62828" }}>
                                           Invoice reference appears in Pulse confirmed jobs but was not found in the accounting system (it may have been deleted or voided in Xero).
                                         </div>
@@ -3420,7 +3386,6 @@ export default function AlertSelectionView({
                                       <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                         {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
                                         {(m.jobName || alert.jobName) && <div><strong>Job:</strong> {m.jobName || alert.jobName}</div>}
-                                        {isAdmin && (m.confirmedRow || alert.confirmedRow) && <div><strong>Confirmed tab row:</strong> {m.confirmedRow || alert.confirmedRow}</div>}
                                         {(m.expRef || m.stableJobKey || alert.stableJobKey) && <div><strong>Expense ID / Ref:</strong> {m.expRef || m.stableJobKey || alert.stableJobKey}</div>}
                                         {(m.description || alert.description) && <div><strong>Description:</strong> {m.description || alert.description}</div>}
                                         {(m.amount || alert.amount) && <div><strong>Amount:</strong> £{parseFloat(String(m.amount || alert.amount).replace(/[£,\s]/g, "")).toFixed(2)}</div>}
@@ -3435,10 +3400,9 @@ export default function AlertSelectionView({
                                       <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                         {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
                                         {(m.jobName || alert.jobName) && <div><strong>Job:</strong> {m.jobName || alert.jobName}{(m.projectCode || alert.projectCode) ? ` [${m.projectCode || alert.projectCode}]` : ""}</div>}
-                                        {isAdmin && (m.confirmedRow || alert.confirmedRow) && <div><strong>Confirmed tab row:</strong> {m.confirmedRow || alert.confirmedRow}</div>}
                                         {alert.detail && (
                                           <div style={{ marginTop: "4px", color: "#c62828" }}>
-                                            {isAdmin ? alert.detail : sanitizeSpreadsheetTerms(alert.detail)}
+                                            {sanitizeSpreadsheetTerms(alert.detail)}
                                           </div>
                                         )}
                                       </div>
@@ -3448,8 +3412,6 @@ export default function AlertSelectionView({
                                       const isExp = (m.itemType || alert.itemType) === "expense";
                                       const clientName = m.endClientName || alert.endClientName || alert.clientName;
                                       const jName = m.jobName || alert.jobName || m.contractor || alert.contractor;
-                                      const confRow = m.confirmedRow || alert.confirmedRow;
-                                      const slot = m.slot || alert.slot;
                                       const ref = m.ref || alert.ref || (isExp ? (m.appId || alert.appId) : "");
                                       const balance = m.balanceAmount || alert.balanceAmount;
                                       const totalAmount = m.totalAmount || alert.totalAmount;
@@ -3465,8 +3427,6 @@ export default function AlertSelectionView({
                                         <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "3px", marginTop: "2px", marginBottom: "4px" }}>
                                           {clientName && <div><strong>{isExp ? "Contractor:" : "End client:"}</strong> {clientName}</div>}
                                           {jName && !isExp && <div><strong>Job:</strong> {jName}</div>}
-                                          {isAdmin && confRow && <div><strong>Confirmed tab row:</strong> {confRow}{slot ? `, Slot ${slot}` : ""}</div>}
-                                          {isAdmin && m.cellCoord && <div><strong>Outgoings cell:</strong> {m.cellCoord}</div>}
                                           {ref && (
                                             <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                                               <span><strong>{isExp ? "Expense ID:" : "Invoice ref:"}</strong> {ref}</span>
@@ -3516,7 +3476,7 @@ export default function AlertSelectionView({
                                             color: "#5b21b6",
                                             lineHeight: "1.4"
                                           }}>
-                                            {alert.explanation || (
+                                            {alert.explanation ? sanitizeSpreadsheetTerms(alert.explanation) : (
                                               <>
                                                 Pulse is assuming this remaining balance will be {isExp ? "paid" : "collected"} on <strong>{targetDate}</strong> based on the {isExp ? "contractor monthly pay run rule (28th of the month, cutoff 20th)" : "overdue mid-month collection rule"}. You can select an alternative date below if agreed otherwise.
                                               </>
@@ -3614,7 +3574,7 @@ export default function AlertSelectionView({
                                           )}
                                           {(m.explanation || alert.explanation) && (
                                             <div style={{ marginTop: "4px", padding: "7px 10px", backgroundColor: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#991b1b", lineHeight: "1.4" }}>
-                                              {isAdmin ? (m.explanation || alert.explanation) : sanitizeSpreadsheetTerms(m.explanation || alert.explanation)}
+                                              {sanitizeSpreadsheetTerms(m.explanation || alert.explanation)}
                                             </div>
                                           )}
                                           <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid #e2e8f0", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -3682,10 +3642,9 @@ export default function AlertSelectionView({
                                       <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                         {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
                                         {(m.jobName || alert.jobName) && <div><strong>Job:</strong> {m.jobName || alert.jobName}{(m.projectCode || alert.projectCode) ? ` [${m.projectCode || alert.projectCode}]` : ""}</div>}
-                                        {isAdmin && (m.confirmedRow || alert.confirmedRow) && <div><strong>Confirmed tab row:</strong> {m.confirmedRow || alert.confirmedRow}</div>}
                                         {alert.detail && (
                                           <div style={{ marginTop: "4px", color: "#444" }}>
-                                            {isAdmin ? alert.detail : sanitizeSpreadsheetTerms(alert.detail)}
+                                            {sanitizeSpreadsheetTerms(alert.detail)}
                                           </div>
                                         )}
                                       </div>
@@ -3738,7 +3697,7 @@ export default function AlertSelectionView({
                                                     });
                                                   }}
                                                   style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#dc2626", borderColor: "#fecaca" }}
-                                                  title={isAdmin ? "Delete this invoice entry from the Confirmed tab in Pulse" : "Delete this invoice entry from Pulse"}
+                                                  title="Delete this invoice entry from Pulse"
                                                 >
                                                   Delete invoice from Pulse
                                                 </button>
@@ -3783,7 +3742,7 @@ export default function AlertSelectionView({
                                                   disabled={tidyingAlertKey === (alert.alertKey || `row-${alert.rowIndex}`)}
                                                   onClick={() => handleTidyJobLayout(alert, clientInfo, cName)}
                                                   style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#0f766e", borderColor: "#99f6e4", whiteSpace: "nowrap" }}
-                                                  title="Compact and resync invoice and expense slots on the paired Google Sheet"
+                                                  title="Compact and resync invoice and expense entries on the paired Google Sheet"
                                                 >
                                                   {tidyingAlertKey === (alert.alertKey || `row-${alert.rowIndex}`) ? "Tidying..." : "Tidy sheet layout"}
                                                 </button>

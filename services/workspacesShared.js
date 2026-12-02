@@ -715,11 +715,12 @@ export async function handleGetOutgoingsInbox(req, res, sheets) {
         const appId = String(row[6] || "").trim();
         const datePaid = row[7] !== undefined && row[7] !== null && String(row[7]).trim() !== "" ? toSheetDateFormat(row[7]) : "";
         const vatAmount = parseFloat(String(row[8] || "0").replace(/[£$€,]/g, "")) || 0;
+        const vatYesNo = Math.abs(vatAmount) > 0.005 ? "Yes" : "No";
         const contactName = String(row[11] || "").trim();
 
         if (!appId) continue;
         const { flagType, expenseCategoryType } = classifyExpenseCategory(accountName, contractorsList, passThroughList, directCostsMode);
-        inbox.push({ appId, amount, date, description, reference, accountName, status, datePaid, vatAmount, contactName, expenseCategoryType, flagType });
+        inbox.push({ appId, amount, date, description, reference, accountName, status, datePaid, vatAmount, vatYesNo, contactName, expenseCategoryType, flagType });
       }
       return { success: true, inbox, directCostsMode };
     };
@@ -766,9 +767,10 @@ export async function handleGetOutgoingsInbox(req, res, sheets) {
               const status = String(snap.status || "").trim();
               const datePaid = snap.paidDate !== undefined && snap.paidDate !== null && String(snap.paidDate).trim() !== "" ? toSheetDateFormat(snap.paidDate) : "";
               const vatAmount = parseFloat(String(snap.vat || "0").replace(/[£$€,]/g, "")) || 0;
+              const vatYesNo = Math.abs(vatAmount) > 0.005 ? "Yes" : "No";
               const contactName = String(snap.contactName || "").trim();
               const { flagType, expenseCategoryType } = classifyExpenseCategory(accountName, contractorsList, passThroughList, directCostsMode);
-              inbox.push({ appId, amount, date, description, reference, accountName, status, datePaid, vatAmount, contactName, expenseCategoryType, flagType });
+              inbox.push({ appId, amount, date, description, reference, accountName, status, datePaid, vatAmount, vatYesNo, contactName, expenseCategoryType, flagType });
             }
             const payload = { success: true, inbox, directCostsMode };
             await set2TierCache(cacheKey, payload, 60);

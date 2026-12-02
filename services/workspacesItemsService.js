@@ -301,7 +301,7 @@ export async function handleAssignExpenseToJob(req, res, sheets) {
       if (!slotColsForSlot) break;
 
       const vatAmountRaw = parseFloat(String(exp.vatAmount || "0").replace(/[£$€,]/g, "")) || 0;
-      const vatYesNo = vatAmountRaw > 0 ? "Yes" : "No";
+      const vatYesNo = Math.abs(vatAmountRaw) > 0.005 ? "Yes" : "No";
       const descToSave = getExpenseDescription(exp);
       const cleanExpStatus = String(exp.status || "").trim().toLowerCase() === "placeholder" ? "" : (exp.status || "");
       const dateStrToWrite = exp.date ? (toSheetDateFormat(exp.date) || exp.date) : "";

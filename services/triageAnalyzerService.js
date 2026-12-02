@@ -436,7 +436,7 @@ export function buildDeleteExtraJobAndAdjustAmountOptions_({ matchedJobs, invoic
     },
     explanation: `Deletes "${extraJob.jobName || 'Row ' + extraJob.parentRowNum}" (where invoice #${invoiceNo} is the only invoice) and adjusts invoice #${invoiceNo} on "${keepJob.jobName || 'Row ' + keepJob.rowNum}" from £${Number(keepJob.slotAmtNum || 0).toFixed(2)} to £${roundedNewAmount.toFixed(2)} (excl. VAT) to reflect the actual accounting invoice amount.`,
     recommendedActions: [
-      `Delete extra job "${extraJob.jobName || 'Row ' + extraJob.parentRowNum}" (Row ${extraJob.parentRowNum}) from Confirmed tab`,
+      `Delete extra job "${extraJob.jobName || 'duplicate entry'}" from confirmed jobs`,
       `write ${roundedNewAmount.toFixed(2)} to ${keepJob.slotCols.amt}`,
     ],
   }));
@@ -605,7 +605,7 @@ export function analyzeRechargedExpenseDiscrepancy_({
         `write ${newJobRecharged > 0 ? newJobRecharged.toFixed(2) : '""'} to R${target.parentRowNum}`,
       ];
       options.push({
-        title: `Update recharged expenses and invoice amount on "${targetLabel}" (Row ${target.rowNum})`,
+        title: `Update recharged expenses and invoice amount on "${targetLabel}"`,
         actionButtonText: isAmbiguous
           ? `Apply to "${targetLabel}"`
           : "Update recharged expenses and invoice amount",
@@ -630,7 +630,7 @@ export function analyzeRechargedExpenseDiscrepancy_({
 
       if (!isAmbiguous) {
         options.push({
-          title: `Update invoice amount and "of which recharged" only on "${targetLabel}" (Row ${target.rowNum})`,
+          title: `Update invoice amount and "of which recharged" only on "${targetLabel}"`,
           actionButtonText: "Update invoice only",
           matchType: "existing_job",
           rechargedFix: true,
@@ -648,7 +648,7 @@ export function analyzeRechargedExpenseDiscrepancy_({
       }
     } else {
       options.push({
-        title: `Update invoice #${invoiceNo} recharged amount and total on "${targetLabel}" (Row ${target.rowNum})`,
+        title: `Update invoice #${invoiceNo} recharged amount and total on "${targetLabel}"`,
         actionButtonText: isAmbiguous
           ? `Apply to "${targetLabel}"`
           : "Update invoice recharged amount",
@@ -1158,9 +1158,6 @@ export async function handleAnalyzeAlert(req, res, sheets) {
             }
           }
 
-          const displayName = vendorDesc || jobName || expDescription || "expense";
-          const titleSuffix = confirmedRow !== -1 ? ` in Confirmed tab ${source} (Row ${confirmedRow})` : ` in Confirmed tab ${source}`;
-
           // Resolve actual Confirmed job metadata for row re-verification so handleAcceptOption does not fail with 409
           let verifyClientName = clientName || alert.clientName;
           let verifyJobName = jobName;
@@ -1180,6 +1177,12 @@ export async function handleAnalyzeAlert(req, res, sheets) {
             } catch (_) { }
           }
 
+          const displayName = vendorDesc || jobName || expDescription || "expense";
+          const targetJobLabel = verifyJobName || jobName || "";
+          const titleSuffix = targetJobLabel && targetJobLabel.toLowerCase() !== displayName.toLowerCase()
+            ? ` on "${targetJobLabel}"`
+            : " in confirmed jobs";
+
           const options = [
             {
               optionId: 1,
@@ -1187,7 +1190,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
               actionButtonText: `Update Pulse`,
               matchType: "existing_job",
               jobRow: confirmedRow !== -1 ? confirmedRow : alert.rowNumber,
-              jobName: verifyJobName || displayName,
+              jobName: targetJobLabel || displayName,
               explanation: `Accounting system shows: ${explanationParts.join("; ")}. Updating Pulse to match.`,
               matchingDetails: {
                 unmatchedJobSummary: {
@@ -1199,11 +1202,11 @@ export async function handleAnalyzeAlert(req, res, sheets) {
               },
               matchAnalysis: {
                 matchConfidence: confirmedRow !== -1 ? "High" : "Medium",
-                reasonForChoice: `Discrepancy: ${activeFlags.join(", ") || mismatchNames.join(", ")}. Accounting system: ${explanationParts.join("; ")}. Updating ${source}${confirmedRow !== -1 ? ` (Row ${confirmedRow})` : ""} to match.`,
+                reasonForChoice: `Discrepancy: ${activeFlags.join(", ") || mismatchNames.join(", ")}. Accounting system: ${explanationParts.join("; ")}. Updating Pulse${targetJobLabel ? ` ("${targetJobLabel}")` : ""} to match.`,
                 discrepancies: activeFlags.join(", ") || mismatchNames.join(", "),
               },
               recommendedActions: [
-                `Update ${mismatchNames.join(", ")} for "${displayName}" in Confirmed tab ${source} to match accounting: ${explanationParts.join(", ")}`,
+                `Update ${mismatchNames.join(", ")} for "${displayName}"${targetJobLabel ? ` on "${targetJobLabel}"` : ""} to match accounting: ${explanationParts.join(", ")}`,
                 ...writeActions
               ],
             },
@@ -1327,19 +1330,18 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           if (isVATMismatch) {
             const newVATValue = vatAmount > 0 ? "Yes" : "No";
             const writeActions = outgoingsVendorRow !== -1 ? [`write ${newVATValue} to B${outgoingsVendorRow}`] : [];
-            const rowSuffix = outgoingsVendorRow !== -1 ? ` (Row ${outgoingsVendorRow})` : "";
 
             const options = [
               {
                 optionId: 1,
-                title: `Update VAT setting to "${newVATValue}" for "${resolvedVendorName}" in Outgoings tab${rowSuffix}`,
+                title: `Update VAT setting to "${newVATValue}" for "${resolvedVendorName}" in Outgoings`,
                 actionButtonText: `Update Pulse`,
                 matchType: "existing_job",
                 jobRow: outgoingsVendorRow !== -1 ? outgoingsVendorRow : alert.rowNumber,
                 jobName: resolvedVendorName,
                 tabName: "Outgoings",
                 vatUpdate: outgoingsVendorRow !== -1 ? { cells: [`B${outgoingsVendorRow}`], newValue: newVATValue } : null,
-                explanation: `Accounting system shows VAT ${vatAmount > 0 ? `of £${vatAmount.toFixed(2)}` : "not applied"} for this expense. Updating vendor VAT setting in Outgoings tab to "${newVATValue}".`,
+                explanation: `Accounting system shows VAT ${vatAmount > 0 ? `of £${vatAmount.toFixed(2)}` : "not applied"} for this expense. Updating vendor VAT setting in Outgoings to "${newVATValue}".`,
                 matchingDetails: {
                   unmatchedJobSummary: {
                     clientName: alert.clientName,
@@ -1350,7 +1352,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
                 },
                 matchAnalysis: {
                   matchConfidence: outgoingsVendorRow !== -1 ? "High" : "Medium",
-                  reasonForChoice: `Accounting system shows VAT ${vatAmount > 0 ? `of £${vatAmount.toFixed(2)}` : "not applied"}. Setting Outgoings column B to "${newVATValue}".`,
+                  reasonForChoice: `Accounting system shows VAT ${vatAmount > 0 ? `of £${vatAmount.toFixed(2)}` : "not applied"}. Setting Outgoings VAT to "${newVATValue}".`,
                   discrepancies: `VAT mismatch - accounting system has VAT ${vatAmount > 0 ? "applied" : "not applied"}, Pulse shows opposite`,
                 },
                 recommendedActions: [
@@ -1382,17 +1384,17 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           }
 
           // Sub-case: Other Outgoings discrepancies (Amount, Date, Description, Status)
-          const rowSuffix = outgoingsVendorRow !== -1 ? ` (Row ${outgoingsVendorRow})` : "";
+          const monthLabel = source.replace(/^OG-/i, "").trim() || source;
           const options = [
             {
               optionId: 1,
-              title: `Review ${activeFlags.join(", ") || "expense details"} manually in Outgoings for "${resolvedVendorName}" (${source})${rowSuffix}`,
+              title: `Review ${activeFlags.join(", ") || "expense details"} manually in Outgoings for "${resolvedVendorName}" (${monthLabel})`,
               actionButtonText: `Mark as reviewed`,
               matchType: "info",
               jobRow: outgoingsVendorRow !== -1 ? outgoingsVendorRow : alert.rowNumber,
               jobName: resolvedVendorName,
               tabName: "Outgoings",
-              explanation: `Accounting system shows: Amount £${expAmount.toFixed(2)}, Date: ${expDate}, Description: "${expDescription}". Update the ${source} entry for "${resolvedVendorName}" in Outgoings if needed, then mark this alert as reviewed.`,
+              explanation: `Accounting system shows: Amount £${expAmount.toFixed(2)}, Date: ${expDate}, Description: "${expDescription}". Update the ${monthLabel} entry for "${resolvedVendorName}" in Outgoings if needed, then mark this alert as reviewed.`,
               matchingDetails: {
                 unmatchedJobSummary: {
                   clientName: alert.clientName,
@@ -1403,11 +1405,11 @@ export async function handleAnalyzeAlert(req, res, sheets) {
               },
               matchAnalysis: {
                 matchConfidence: outgoingsVendorRow !== -1 ? "High" : "Medium",
-                reasonForChoice: `Discrepancy: ${activeFlags.join(", ") || "Data mismatch"}. Accounting system shows Amount: £${expAmount.toFixed(2)}, Date: ${expDate}. Review the ${source} Outgoings entry manually.`,
+                reasonForChoice: `Discrepancy: ${activeFlags.join(", ") || "Data mismatch"}. Accounting system shows Amount: £${expAmount.toFixed(2)}, Date: ${expDate}. Review the ${monthLabel} Outgoings entry manually.`,
                 discrepancies: activeFlags.join(", ") || "Data mismatch",
               },
               recommendedActions: [
-                `Review Outgoings ${source} entry for "${resolvedVendorName}" and align Amount (£${expAmount.toFixed(2)}), Date (${expDate}), and Description if required`,
+                `Review Outgoings ${monthLabel} entry for "${resolvedVendorName}" and align Amount (£${expAmount.toFixed(2)}), Date (${expDate}), and Description if required`,
               ],
             },
             {
@@ -1769,7 +1771,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
         console.log(`  ✅ Expense Tier 1 - placeholder match (within £5): ${emJob.parentJob} Row ${row} ExpSlot${emSlot.slotNum}`);
         const tier1ExpOption = {
           optionId: 1,
-          title: `Allocate to ${emJob.parentJob} (Row ${row}, ExpSlot${emSlot.slotNum}) - placeholder match`,
+          title: `Allocate to ${emJob.parentJob} — placeholder match`,
           matchType: "job",
           jobRow: parentRow,
           targetRowNum: row,
@@ -1790,13 +1792,13 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           },
           matchAnalysis: {
             matchConfidence: "High",
-            placeholderMatch: `YES - Row ${row} ExpSlot${emSlot.slotNum} has placeholder (£${emSlot.amtNum}) matching amount £${expenseAmount}`,
+            placeholderMatch: `YES — matching placeholder (£${emSlot.amtNum}) for £${expenseAmount}`,
             budgetFit: "YES",
             reasonForChoice: `Placeholder match (£${emSlot.amtNum} vs £${expenseAmount}) with manual placeholder in ${emJob.parentJob}.`,
             discrepancies: "None",
           },
           recommendedActions: [
-            `Allocate expense to ${emJob.parentJob} (Row ${row}), ExpSlot${emSlot.slotNum}`,
+            `Allocate expense to ${emJob.parentJob}`,
             `write ${expenseDescription} to ${cols.d}${row}, write ${expenseAmount} to ${cols.a}${row}, write ${vatYesNo} to ${cols.v}${row}, write ${expenseDate} to ${cols.dt}${row}, write 30 to ${cols.dp}${row}, write ${alert.summary?.status || ""} to ${cols.st}${row}${expTxnId ? `, write ${expTxnId} to ${cols.id}${row}` : ""}`,
           ],
         };
@@ -1895,7 +1897,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         // For outgoings match, we use outgoingsData block - no slot write needed
         vendorSysOptions.push({
           optionId: vendorSysOptions.length + 1,
-          title: `Assign to Outgoings vendor "${vm.vendorName}" (Row ${vm.sheetRow})`,
+          title: `Assign to Outgoings vendor "${vm.vendorName}"`,
           matchType: "category",
           jobRow: vm.sheetRow,
           jobName: vm.vendorName,
@@ -1928,7 +1930,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             payDate: "",
             vatCharged: vatYesNo,
           },
-          recommendedActions: [`Assign expense to Outgoings vendor "${vm.vendorName}" (row ${vm.sheetRow})`],
+          recommendedActions: [`Assign expense to Outgoings vendor "${vm.vendorName}"`],
         });
       }
 
@@ -2112,14 +2114,14 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             // exactly (previously hardcoded "Medium" regardless of date
             // proximity, since no date comparison existed at all).
             matchConfidence: dateMatch ? "High" : "Medium",
-            placeholderMatch: availSlot.empty ? `YES - Row ${row} ExpSlot${availSlot.slotNum} is empty` : `PARTIAL - unallocated slot available`,
+            placeholderMatch: availSlot.empty ? `YES — empty direct cost entry available` : `PARTIAL — unallocated direct cost entry available`,
             budgetFit,
             dateRangeMatch: dateMatch === null ? "UNKNOWN" : (dateMatch ? "YES" : "PARTIAL - outside date tolerance"),
             reasonForChoice: `Job name "${job.parentJob}" matches expense description word(s). Currently allocated: £${realAllocated.toFixed(2)}, this expense adds £${expenseAmount.toFixed(2)} → new total £${newTotal.toFixed(2)} vs budget £${job.totalBudget}.`,
             discrepancies: budgetFit.startsWith("OVER") ? `Budget would be exceeded by £${(newTotal - (parseFloat(String(job.totalBudget || "0").replace(/[£$€,]/g, "")) || 0)).toFixed(2)}` : "None",
           },
           recommendedActions: [
-            `Allocate expense to "${job.parentJob}" (Row ${row}), ExpSlot${availSlot.slotNum}`,
+            `Allocate expense to "${job.parentJob}"`,
             `write ${expenseDescription || expenseRef} to ${cols.d}${row}, write ${expenseAmount} to ${cols.a}${row}, write ${vatYesNo} to ${cols.v}${row}, write ${expenseDate} to ${cols.dt}${row}, write 30 to ${cols.dp}${row}, write ${alert.summary?.status || ""} to ${cols.st}${row}${(alert.summary?.transactionId || alert.summary?.appId) ? `, write ${alert.summary?.transactionId || alert.summary?.appId} to ${cols.id}${row}` : ""}`,
           ],
         });
@@ -2149,7 +2151,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
       if (nextBlankOGRow2) {
         vendorSysOptions.push({
           optionId: vendorSysOptions.length + 1,
-          title: `Create new Outgoings vendor "${guessedVendorName}" at row ${nextBlankOGRow2}`,
+          title: `Create new Outgoings vendor "${guessedVendorName}"`,
           matchType: "category",
           jobRow: nextBlankOGRow2,
           jobName: guessedVendorName,
@@ -2163,9 +2165,9 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           },
           matchAnalysis: {
             matchConfidence: "Low",
-            placeholderMatch: "N/A - new vendor row",
+            placeholderMatch: "N/A - new vendor",
             budgetFit: "YES",
-            reasonForChoice: `No existing Outgoings vendor matched this expense. A new vendor row will be created at row ${nextBlankOGRow2} using the expense description as the vendor name. Review the vendor name before accepting.`,
+            reasonForChoice: `No existing Outgoings vendor matched this expense. A new vendor will be created using the expense description as the vendor name. Review the vendor name before accepting.`,
             discrepancies: "New vendor - confirm name and VAT setting are correct",
           },
           outgoingsData: {
@@ -2183,8 +2185,8 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             vatCharged: vatYesNo,
           },
           recommendedActions: [
-            `Create new Outgoings vendor "${guessedVendorName}" at row ${nextBlankOGRow2} (cols A:D)`,
-            `Assign this expense to the new vendor row`,
+            `Create new Outgoings vendor "${guessedVendorName}"`,
+            `Assign this expense to the new vendor`,
           ],
           isNewVendor: true,
           newVendorRow: nextBlankOGRow2,
@@ -2434,17 +2436,17 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
                 matchType: "existing_job",
                 jobRow,
                 jobName: jobName || crmJob,
-                explanation: `Update ${tabName} to match CRM data: ${explanations.join("; ")}`,
+                explanation: `Update ${tabName === "Pipeline" ? "pipeline jobs" : "confirmed jobs"} to match CRM data: ${explanations.join("; ")}`,
                 matchingDetails: {
                   unmatchedJobSummary: { clientName: summaryClient, jobName: jobName || crmJob, projectCode: projectCode || crmCode },
                 },
                 matchAnalysis: {
                   matchConfidence: "High",
-                  reasonForChoice: `Mismatched fields: ${explanations.join("; ")}. Updating ${tabName} to match CRM data.`,
+                  reasonForChoice: `Mismatched fields: ${explanations.join("; ")}. Updating ${tabName === "Pipeline" ? "pipeline jobs" : "confirmed jobs"} to match CRM data.`,
                   discrepancies: `Mismatch fields: ${mismatchFields.join(", ")}`,
                 },
                 recommendedActions: [
-                  `Update all writable mismatched fields in ${tabName} tab to match CRM values`,
+                  `Update all writable mismatched fields in ${tabName === "Pipeline" ? "pipeline jobs" : "confirmed jobs"} to match CRM values`,
                   ...actions
                 ],
               });
@@ -2752,23 +2754,23 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
               matchType: "existing_job",
               jobRow,
               jobName: shtJob || crmJob,
-              explanation: `Update ${tabName} to match CRM data: ${explanations.join("; ")}.${rechMismatchNote}`,
+              explanation: `Update ${tabName === "Pipeline" ? "pipeline jobs" : "confirmed jobs"} to match CRM data: ${explanations.join("; ")}.${rechMismatchNote}`,
               matchingDetails: {
                 unmatchedJobSummary: { clientName: shtClient || crmClient, jobName: shtJob || crmJob, projectCode: shtCode || crmCode },
               },
               matchAnalysis: {
                 matchConfidence: "High",
-                reasonForChoice: `Mismatched fields: ${explanations.join("; ")}. Updating ${tabName} to match CRM data.${rechMismatchNote}`,
+                reasonForChoice: `Mismatched fields: ${explanations.join("; ")}. Updating ${tabName === "Pipeline" ? "pipeline jobs" : "confirmed jobs"} to match CRM data.${rechMismatchNote}`,
                 discrepancies: `Mismatch fields: ${mismatchFields.join(", ")}`,
               },
               recommendedActions: [
-                `Update all writable mismatched fields in ${tabName} tab to match CRM values`,
+                `Update all writable mismatched fields in ${tabName === "Pipeline" ? "pipeline jobs" : "confirmed jobs"} to match CRM values`,
                 ...actions
               ],
             });
           }
 
-          // Catch un-writable fields (e.g., Likelihood mismatch on the Confirmed tab)
+          // Catch un-writable fields (e.g., Likelihood mismatch on confirmed jobs)
           if (unWritable.length > 0 && actions.length === 0) {
             options.push({
               optionId: options.length + 1,
@@ -2776,14 +2778,14 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
               actionButtonText: `Update Pulse`,
               matchType: "existing_job",
               jobName: shtJob || crmJob,
-              explanation: `${unWritable.join(", ")} cannot be updated automatically in ${tabName} tab. Review and update manually.`,
+              explanation: `${unWritable.join(", ")} cannot be updated automatically in ${tabName === "Pipeline" ? "pipeline jobs" : "confirmed jobs"}. Review and update manually.`,
               matchAnalysis: {
                 matchConfidence: "Medium",
                 reasonForChoice: `Mismatched fields (${unWritable.join(", ")}). Updating Pulse to match CRM data.`,
                 discrepancies: `Mismatched fields: ${unWritable.join(", ")}`,
               },
               recommendedActions: [
-                `Review and update ${unWritable.join(", ")} in ${tabName} tab manually to match CRM`,
+                `Review and update ${unWritable.join(", ")} in ${tabName === "Pipeline" ? "pipeline jobs" : "confirmed jobs"} manually to match CRM`,
               ],
             });
           }
@@ -2795,7 +2797,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             actionButtonText: `Update Pulse`,
             matchType: "existing_job",
             jobName: shtJob || crmJob,
-            explanation: `Job row could not be located automatically in ${tabName} tab. Update ${mismatchFields.join(", ")} to match CRM data.`,
+            explanation: `Job could not be located automatically in ${tabName === "Pipeline" ? "pipeline jobs" : "confirmed jobs"}. Update ${mismatchFields.join(", ")} to match CRM data.`,
             matchAnalysis: {
               matchConfidence: "Low",
               reasonForChoice: `Mismatch detected in ${mismatchFields.join(", ")}. Locate job in ${tabName} tab and update to match CRM.`,
@@ -3192,12 +3194,12 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           for (const j of matchedJobs) {
             dupOptions.push({
               optionId: optId++,
-              title: `Clear invoice #${invoiceNo} from "${j.jobName || 'Row ' + j.rowNum}" (Row ${j.rowNum})`,
+              title: `Clear invoice #${invoiceNo} from "${j.jobName || 'this job'}"`,
               matchType: "existing_job",
               jobRow: j.rowNum,
               jobName: j.jobName,
-              explanation: `Removes invoice #${invoiceNo} and its amount from slot ${j.slotNum} on "${j.jobName}". Use this if this invoice was assigned to this job in error.`,
-              actionButtonText: `Clear invoice from "${j.jobName || 'Row ' + j.rowNum}"`,
+              explanation: `Removes invoice #${invoiceNo} and its amount from "${j.jobName}". Use this if this invoice was assigned to this job in error.`,
+              actionButtonText: `Clear invoice from "${j.jobName || 'this job'}"`,
               recommendedActions: [
                 `write "" to ${j.slotCols.ref}`,
                 `write "" to ${j.slotCols.amt}`,
@@ -3212,15 +3214,15 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             if (j.isOnlyInvoiceOnJob) {
               dupOptions.push({
                 optionId: optId++,
-                title: `Delete entire job "${j.jobName || 'Row ' + j.parentRowNum}" (Row ${j.parentRowNum})`,
+                title: `Delete entire job "${j.jobName || 'this job'}"`,
                 matchType: "delete",
                 jobRow: j.parentRowNum,
                 ...(j.jobUuid ? { jobUuid: j.jobUuid } : {}),
                 jobName: j.jobName,
                 clientName: j.clientName,
                 matchingDetails: { unmatchedJobSummary: { clientName: j.clientName, jobName: j.jobName } },
-                explanation: `Invoice #${invoiceNo} is the ONLY invoice attached to "${j.jobName}". If this entire job was created by mistake or as an accidental duplicate, deleting it will completely remove the job from the Confirmed tab.`,
-                actionButtonText: `Delete job "${j.jobName || 'Row ' + j.parentRowNum}"`,
+                explanation: `Invoice #${invoiceNo} is the ONLY invoice attached to "${j.jobName}". If this entire job was created by mistake or as an accidental duplicate, deleting it will completely remove the job from confirmed jobs.`,
+                actionButtonText: `Delete job "${j.jobName || 'this job'}"`,
               });
             }
           }
@@ -3509,7 +3511,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
               discrepancies: activeInvFlags.join(", ") || optionMismatchNames.join(", "),
             },
             recommendedActions: [
-              `Update ${optionMismatchNames.join(", ")} for invoice #${invoiceNo} on "${jobName}" in Confirmed tab: ${vatOnlyParts.join(", ")}`,
+              `Update ${optionMismatchNames.join(", ")} for invoice #${invoiceNo} on "${jobName}" in confirmed jobs: ${vatOnlyParts.join(", ")}`,
               ...allActions,
             ],
           };
@@ -3527,11 +3529,11 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             options.push(
               buildVatUpdateOption({
                 optionId: 1,
-                title: `Update ${["VAT setting", ...nonVatMismatchNames].join(", ")} for the whole job "${jobName}" (Row ${vatGroupInfo.parentRowNum})`,
+                title: `Update ${["VAT setting", ...nonVatMismatchNames].join(", ")} for the whole job "${jobName}"`,
                 explanation: `All ${invCount} invoice${invCount === 1 ? "" : "s"} on this ${entityNoun} were sent ${sentVatPhrase}. Updating the VAT setting to "${targetVatStr}" across the whole ${entityNoun} (including future scheduled invoices)${nonVatSuffix}.`,
                 targetVatRows: vatScopeRes.targetRows,
                 vatScopeTag: "all_job_rows",
-                reasonSuffix: `Updating VAT across all ${vatScopeRes.targetRows.length} row(s) of the ${entityNoun} (including parent row ${vatGroupInfo.parentRowNum}).`,
+                reasonSuffix: `Updating VAT across the ${entityNoun}.`,
               })
             );
           } else if (vatScopeRes?.mode === "regime_switch") {
@@ -3539,19 +3541,19 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             options.push(
               buildVatUpdateOption({
                 optionId: 1,
-                title: `Update VAT setting from invoice #${invoiceNo} onward on "${jobName}" (Row ${matchedRowNum})`,
+                title: `Update VAT setting from invoice #${invoiceNo} onward on "${jobName}"`,
                 explanation: `${oppCount} earlier invoice${oppCount === 1 ? " had" : "s had"} the previous VAT setting, while invoice #${invoiceNo} was sent ${sentVatPhrase}. Updating this invoice, future scheduled invoices, and the job default to "${targetVatStr}" while keeping earlier invoiced months unchanged${nonVatSuffix}.`,
                 targetVatRows: vatScopeRes.forwardRows,
                 vatScopeTag: "current_and_future_and_parent",
-                reasonSuffix: `Updating VAT from invoice #${invoiceNo} onward across ${vatScopeRes.forwardRows.length} row(s) while preserving earlier invoiced rows.`,
+                reasonSuffix: `Updating VAT from invoice #${invoiceNo} onward while preserving earlier invoiced months.`,
               }),
               buildVatUpdateOption({
                 optionId: 2,
-                title: `Update VAT setting for invoice #${invoiceNo} only on "${jobName}" (Row ${matchedRowNum})`,
+                title: `Update VAT setting for invoice #${invoiceNo} only on "${jobName}"`,
                 explanation: `Update only this invoice's VAT setting to "${targetVatStr}" without changing the job default or future scheduled invoices${nonVatSuffix}.`,
                 targetVatRows: vatScopeRes.singleRows,
                 vatScopeTag: "single_row",
-                reasonSuffix: `Updating VAT on Confirmed tab row ${matchedRowNum} only.`,
+                reasonSuffix: `Updating VAT for invoice #${invoiceNo} only.`,
               })
             );
           } else {
@@ -3562,11 +3564,11 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             options.push(
               buildVatUpdateOption({
                 optionId: 1,
-                title: `Update ${["VAT setting", ...nonVatMismatchNames].join(", ")} for invoice #${invoiceNo} only on "${jobName}" (Row ${matchedRowNum})`,
+                title: `Update ${["VAT setting", ...nonVatMismatchNames].join(", ")} for invoice #${invoiceNo} only on "${jobName}"`,
                 explanation: `Invoice #${invoiceNo} was sent ${sentVatPhrase}, while ${oppCount} other invoice${oppCount === 1 ? "" : "s"} on this ${entityNoun} had the opposite VAT setting. Updating only this invoice to "${targetVatStr}" so other invoices are unaffected${nonVatSuffix}.${sameRowNote}`,
                 targetVatRows: vatScopeRes?.singleRows || [matchedRowNum],
                 vatScopeTag: "single_row",
-                reasonSuffix: `Updating VAT on Confirmed tab row ${matchedRowNum} only due to mixed VAT across job invoices.`,
+                reasonSuffix: `Updating VAT for invoice #${invoiceNo} only due to mixed VAT across job invoices.`,
               })
             );
           }
@@ -3642,8 +3644,8 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             {
               optionId: 1,
               title: isPureAmountUpdate
-                ? `Update invoice amount in Pulse to £${correctAmount.toFixed(2)} for invoice #${invoiceNo} on "${jobName}" (Row ${matchedRowNum})`
-                : `Update ${mismatchNames.join(", ")} in Pulse for invoice #${invoiceNo} on "${jobName}" (Row ${matchedRowNum})`,
+                ? `Update invoice amount in Pulse to £${correctAmount.toFixed(2)} for invoice #${invoiceNo} on "${jobName}"`
+                : `Update ${mismatchNames.join(", ")} in Pulse for invoice #${invoiceNo} on "${jobName}"`,
               actionButtonText: isPureAmountUpdate ? "Update invoice amount" : "Update Pulse",
               matchType: "existing_job",
               jobRow: matchedRowNum,
@@ -3659,11 +3661,11 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
               },
               matchAnalysis: {
                 matchConfidence: "High",
-                reasonForChoice: `Discrepancy: ${activeInvFlags.join(", ") || mismatchNames.join(", ")}. Accounting shows: ${explanationParts.join("; ")}. Updating Confirmed tab slot ${matchedSlot} (Row ${matchedRowNum}) to match.`,
+                reasonForChoice: `Discrepancy: ${activeInvFlags.join(", ") || mismatchNames.join(", ")}. Accounting shows: ${explanationParts.join("; ")}. Updating Pulse ("${jobName}") to match.`,
                 discrepancies: activeInvFlags.join(", ") || mismatchNames.join(", "),
               },
               recommendedActions: [
-                `Update ${mismatchNames.join(", ")} for invoice #${invoiceNo} on "${jobName}" in Confirmed tab: ${explanationParts.join(", ")}`,
+                `Update ${mismatchNames.join(", ")} for invoice #${invoiceNo} on "${jobName}" in confirmed jobs: ${explanationParts.join(", ")}`,
                 ...writeActions,
               ],
             },
@@ -4403,7 +4405,7 @@ INSTRUCTIONS FOR USING THESE MATCHES:
       const parentRow = m.parentRowNum || rowNum;
       const tier1InvClient = String(alert.summary?.client || invoiceClient || alert.data?.accounting?.[0] || "").trim();
       const tier1RecActions = [
-        `Place invoice ${invoiceRef} (£${invoiceAmtForMatch.toFixed(2)}) in invoice slot ${slotNum} of the ${m.client} ${m.jobName} ${isManual ? "project, " + slotDesc : "job"}`,
+        `Place invoice ${invoiceRef} (£${invoiceAmtForMatch.toFixed(2)}) in ${m.client} - ${m.jobName} (${isManual ? slotDesc : "matching entry"})`,
         [
           `write ${invoiceAmtForMatch.toFixed(2)} to ${slotColLetter}${rowNum} (invoice ${slotNum} amount)`,
           `write ${invoiceRef} to ${refColLetter}${rowNum} (invoice ${slotNum} reference)`,
@@ -4443,11 +4445,11 @@ INSTRUCTIONS FOR USING THESE MATCHES:
         },
         matchAnalysis: {
           matchConfidence: "High",
-          reasonForChoice: `${isExactTier1Amt ? `Amount exact match (£${invoiceAmtForMatch.toFixed(2)})` : `Amount match within tolerance (invoice £${invoiceAmtForMatch.toFixed(2)} vs slot £${Number(m.slotAmt || 0).toFixed(2)})`}. Client name match (${m.client}). Invoice sent ${sentDate} vs slot date ${m.slotDate} - within tolerance.`,
+          reasonForChoice: `${isExactTier1Amt ? `Amount exact match (£${invoiceAmtForMatch.toFixed(2)})` : `Amount match within tolerance (invoice £${invoiceAmtForMatch.toFixed(2)} vs expected £${Number(m.slotAmt || 0).toFixed(2)})`}. Client name match (${m.client}). Invoice sent ${sentDate} vs expected date ${m.slotDate} - within tolerance.`,
           discrepancies: "None",
         },
         recommendedActions: tier1RecActions,
-        slotBreakdown: { lines: [`Row ${rowNum} Slot ${slotNum}: ${invoiceRef} £${invoiceAmtForMatch.toFixed(2)} ← this invoice`], correctedTotal: `£${invoiceAmtForMatch.toFixed(2)}`, currentRevenue: `£${m.revenue || 0}` },
+        slotBreakdown: { lines: [`${m.jobName}: ${invoiceRef} £${invoiceAmtForMatch.toFixed(2)} ← this invoice`], correctedTotal: `£${invoiceAmtForMatch.toFixed(2)}`, currentRevenue: `£${m.revenue || 0}` },
       };
 
       tier1Option.jobRowsData = await fetchJobRowsForDisplay(
@@ -4600,10 +4602,10 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
       }
 
       const isManual = targetSlot.isManual;
-      const slotDesc = isManual ? "replacing placeholder" : (targetSlot.isEmpty ? "empty slot" : "replacing blank placeholder");
+      const slotDesc = isManual ? "replacing placeholder" : (targetSlot.isEmpty ? "available entry" : "replacing blank placeholder");
       const dateNote = dateMatch === true
-        ? `Invoice sent ${sentDate}, slot date ${targetDate} - within tolerance`
-        : (targetDate ? `Invoice sent ${sentDate}, slot date ${targetDate} - outside date tolerance` : "No slot date recorded");
+        ? `Invoice sent ${sentDate}, expected date ${targetDate} - within tolerance`
+        : (targetDate ? `Invoice sent ${sentDate}, expected date ${targetDate} - outside date tolerance` : "No expected date recorded");
 
       let optTitle = "";
       let optExplanation = "";
@@ -4622,24 +4624,24 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
         confidence = dateMatch ? "High" : "Medium";
         if (isJobTotalMatch) {
           optTitle = `Place in ${job.client} - ${job.jobName} - covers full job revenue, replacing placeholders`;
-          optExplanation = `Invoice amount (£${invoiceAmtForMatch.toFixed(2)}) matches total placeholder slots across job. Placing in slot ${targetSlot.slotNum} (Row ${targetSlot.sheetRow}) and clearing other placeholders.`;
+          optExplanation = `Invoice amount (£${invoiceAmtForMatch.toFixed(2)}) matches total placeholders across job. Placing on this job and clearing other placeholders.`;
         } else {
           optTitle = `Place in ${job.client} - ${job.jobName} - amount match, ${slotDesc}`;
-          optExplanation = `Invoice amount £${invoiceAmtForMatch.toFixed(2)} matches slot £${targetSlot.amt.toFixed(2)}. ${dateNote}.`;
+          optExplanation = `Invoice amount £${invoiceAmtForMatch.toFixed(2)} matches expected £${targetSlot.amt.toFixed(2)}. ${dateNote}.`;
         }
       } else if (signalType === "Signal B") {
         confidence = dateMatch ? "Medium" : "Low";
-        const amtDiffNote = targetSlot.amt > 0 ? `, slot is £${targetSlot.amt.toFixed(2)}` : "";
+        const amtDiffNote = targetSlot.amt > 0 ? `, expected £${targetSlot.amt.toFixed(2)}` : "";
         optTitle = `Place in ${job.client} - ${job.jobName} - client match, ${targetSlot.isManual ? "placeholder" : "blank placeholder"}${amtDiffNote}`;
-        optExplanation = `Client name matches invoice. Job has £${job.uninvoicedRevenue.toFixed(2)} uninvoiced revenue. Placing in first available slot ${targetSlot.slotNum} (Row ${targetSlot.sheetRow}).`;
+        optExplanation = `Client name matches invoice. Job has £${job.uninvoicedRevenue.toFixed(2)} uninvoiced revenue. Placing in first available invoice entry.`;
       } else {
         // Signal C
         confidence = "Low";
         optTitle = `Place in ${job.client} - ${job.jobName} - amount match (unmatched client name), ${slotDesc}`;
-        optExplanation = `Invoice amount £${invoiceAmtForMatch.toFixed(2)} matches slot £${targetSlot.amt.toFixed(2)}, but client name differs (${job.client} vs ${effectiveInvClient || "invoice client"}).`;
+        optExplanation = `Invoice amount £${invoiceAmtForMatch.toFixed(2)} matches expected £${targetSlot.amt.toFixed(2)}, but client name differs (${job.client} vs ${effectiveInvClient || "invoice client"}).`;
       }
 
-      const slotLines = [`Row ${targetSlot.sheetRow} Slot ${targetSlot.slotNum}: ${invoiceRef} £${invoiceAmtForMatch.toFixed(2)} ← this invoice`];
+      const slotLines = [`${job.jobName}: ${invoiceRef} £${invoiceAmtForMatch.toFixed(2)} ← this invoice`];
       const revPrefix = job.rechargedExpensesNum > 0
         ? `Billable budget: £${job.revenueNum.toFixed(2)} (£${job.feeRevenueNum.toFixed(2)} fee + £${job.rechargedExpensesNum.toFixed(2)} recharged)`
         : `Revenue: £${job.revenueNum.toFixed(2)}`;
@@ -4648,7 +4650,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
         : `Revenue: unknown`;
 
       const recActions = [
-        `Place invoice ${invoiceRef} (£${invoiceAmtForMatch.toFixed(2)}) in ${job.client} - ${job.jobName} slot ${targetSlot.slotNum} (Row ${targetSlot.sheetRow}), ${slotDesc}`,
+        `Place invoice ${invoiceRef} (£${invoiceAmtForMatch.toFixed(2)}) in ${job.client} - ${job.jobName}, ${slotDesc}`,
         [
           `write ${invoiceAmtForMatch.toFixed(2)} to ${targetSlot.amtCol}${targetSlot.sheetRow}`,
           `write ${invoiceRef} to ${targetSlot.refCol}${targetSlot.sheetRow}`,

@@ -62,6 +62,95 @@ export const BRIDGE_NOTE_TABS = new Set([
   "NBtoFind",
   "Budget",
 ]);
+export const BRIDGE_RELATIONAL_SYNC_TABLES = [
+  "pulse_jobs",
+  "pulse_job_invoices",
+  "pulse_job_expenses",
+  "pulse_retainer_periods",
+  "pulse_retainer_series",
+  "pulse_job_monthly_rollups",
+  "pulse_sheet_bridge_layout_map",
+  "pulse_employees",
+  "pulse_outgoing_items",
+  "pulse_contractor_entries",
+  "pulse_budget_items",
+  "pulse_nb_to_find",
+  "pulse_cash_adjustments",
+  "pulse_cash_bank_balances",
+  "pulse_financial_statements",
+  "pulse_cashflow_lines",
+  "pulse_vat_schedules",
+  "pulse_year0_lines",
+  "pulse_financial_configs",
+  "tenant_key_info",
+];
+
+/**
+ * Returns the latest `updated_at` timestamp (epoch ms) across blueprints and
+ * (when relational/native modes are active) all 20 relational tables backing
+ * `BRIDGE_ALL_SYNCED_TABS`. Fails open (returns `NaN`) on unexpected DB error
+ * so cron catch-up outbound syncs never falsely skip when DB state is uncertain.
+ */
+export async function getLatestBridgeSourceUpdatedAtMs_(supabase, ctx) {
+  if (!supabase || !ctx?.clientId) return NaN;
+  const watchRelational = Boolean(
+    ctx.phase9CalcMode === "pure_relational" ||
+    ctx.gridStorageRetired ||
+    ctx.jobsWriteMode === "relational_direct" ||
+    ctx.inputsMode === "relational" ||
+    ctx.financialsMode === "relational" ||
+    ctx.clientComputeMode === "native"
+  );
+
+  const queries = [
+    Promise.resolve(
+      supabase
+        .from("pulse_client_tab_blueprints")
+        .select("updated_at")
+        .eq("client_id", ctx.clientId)
+        .in("tab_name", BRIDGE_ALL_SYNCED_TABS)
+        .order("updated_at", { ascending: false })
+        .limit(1)
+    ),
+  ];
+
+  if (watchRelational) {
+    for (const tableName of BRIDGE_RELATIONAL_SYNC_TABLES) {
+      queries.push(
+        Promise.resolve(
+          supabase
+            .from(tableName)
+            .select("updated_at")
+            .eq("client_id", ctx.clientId)
+            .order("updated_at", { ascending: false })
+            .limit(1)
+        )
+      );
+    }
+  }
+
+  let results;
+  try {
+    results = await Promise.all(queries);
+  } catch {
+    return NaN;
+  }
+
+  let latestMs = NaN;
+  for (const res of results) {
+    if (res?.error) {
+      if (isMissingRelationErr_(res.error)) continue;
+      return NaN;
+    }
+    const tsRaw = res?.data?.[0]?.updated_at;
+    if (!tsRaw) continue;
+    const ms = Date.parse(tsRaw);
+    if (Number.isFinite(ms) && (!Number.isFinite(latestMs) || ms > latestMs)) {
+      latestMs = ms;
+    }
+  }
+  return latestMs;
+}
 
 const BRIDGE_BIDIRECTIONAL_TAB_SET = new Set(BRIDGE_BIDIRECTIONAL_TABS);
 const BRIDGE_OUTBOUND_ONLY_SET = new Set(BRIDGE_OUTBOUND_ONLY_TABS);
@@ -2290,7 +2379,7 @@ export async function recordBridgeStructuralRequests(clientName, requests = [], 
     const merged = [...prev, ...memOps].slice(-STRUCT_OPS_MAX_QUEUE);
     _pendingStructuralOpsByClient.set(key, merged);
     if (!redisClient?.isOpen) {
-      await ensureRedisConnected(500).catch(() => {});
+      await ensureRedisConnected(500).catch(() => { });
     }
     if (redisClient?.isOpen) {
       try {
@@ -2599,7 +2688,7 @@ function rewriteStructuralRequestSheetId_(req, realGid) {
 
 async function acquireRedisBridgeLock_(normKey, ttlSecs = 90, { failClosed = false } = {}) {
   if (!redisClient?.isOpen) {
-    await ensureRedisConnected(500).catch(() => {});
+    await ensureRedisConnected(500).catch(() => { });
   }
   if (!redisClient?.isOpen) return failClosed ? null : "no-redis";
   try {
@@ -3439,16 +3528,9 @@ export async function checkAndSyncClientSheetBridge(
 
       if (canSkipIdleRealSheetFetch && ctx.clientId && baseline.updatedAt) {
         try {
-          const { data: latestBp } = await supabase
-            .from("pulse_client_tab_blueprints")
-            .select("updated_at")
-            .eq("client_id", ctx.clientId)
-            .in("tab_name", BRIDGE_ALL_SYNCED_TABS)
-            .order("updated_at", { ascending: false })
-            .limit(1);
-          const latestBpMs = latestBp?.[0]?.updated_at ? Date.parse(latestBp[0].updated_at) : NaN;
+          const latestSourceMs = await getLatestBridgeSourceUpdatedAtMs_(supabase, ctx);
           const baseMs = Date.parse(baseline.updatedAt);
-          if (Number.isFinite(latestBpMs) && Number.isFinite(baseMs) && latestBpMs <= baseMs - 2000) {
+          if (Number.isFinite(latestSourceMs) && Number.isFinite(baseMs) && latestSourceMs <= baseMs - 2000) {
             return {
               success: true,
               mode: effectiveMode,
@@ -3570,10 +3652,10 @@ export async function checkAndSyncClientSheetBridge(
         const baseTab = hasExistingBaselineTab
           ? baseline.tabs[tabName]
           : {
-              values: sheetTab.values || [],
-              notes: cloneSafeNotes_(sheetTab.notes),
-              noteBoundsVersion: CURRENT_NOTE_BOUNDS_VERSION,
-            };
+            values: sheetTab.values || [],
+            notes: cloneSafeNotes_(sheetTab.notes),
+            noteBoundsVersion: CURRENT_NOTE_BOUNDS_VERSION,
+          };
         const tabNoteBoundsVer = Number(baseTab.noteBoundsVersion || baseline.noteBoundsVersion || 1);
         const merge = computeThreeWayTabMerge({
           tabName,
@@ -3690,7 +3772,7 @@ export async function checkAndSyncClientSheetBridge(
                   reason: hazard.reason,
                 })
               )
-              .catch(() => {});
+              .catch(() => { });
             throw new Error(hazard.reason);
           }
         }

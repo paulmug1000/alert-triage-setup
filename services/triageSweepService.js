@@ -92,7 +92,7 @@ import {
   isMissingExpenseDiscrepancyAlert,
 } from "./triageShared.js";
 import { handleAnalyzeAlert } from "./triageAnalyzerService.js";
-import { handleAnalyzeNoActionFlag } from "./triageNoActionService.js";
+import { handleAnalyzeNoActionFlag, NO_ACTION_ANALYSIS_VERSION } from "./triageNoActionService.js";
 
 function isAllowedInternalChainHost_(hostname) {
   const host = String(hostname || "").toLowerCase();
@@ -4754,20 +4754,22 @@ export async function handleBuildCachedAlertOptions(req, res, sheets) {
         String(r.alertSummary || "").includes("already exists in Confirmed")
       )) return false;
       if (!r.cachedOptionsJSON) return true;
-      if (r.alertType === "crmCopiedConfChecked" || r.alertType === "crmCopiedConfUnchecked" || r.alertType === "invoiceStaleUnsentChanges") {
-        try {
-          const parsed = JSON.parse(r.cachedOptionsJSON);
-          if (Array.isArray(parsed?.results) && parsed.results.length > 0) {
-            if (r.alertType === "invoiceStaleUnsentChanges" && parsed.results[0].jobType === undefined) {
-              return true;
-            }
-            if ((r.alertType === "crmCopiedConfChecked" || r.alertType === "crmCopiedConfUnchecked") && parsed.results[0].revenue === undefined) {
-              return true;
-            }
-          }
-        } catch (_) {
+      try {
+        const parsed = JSON.parse(r.cachedOptionsJSON);
+        if ((parsed?.analysisVersion || 0) < NO_ACTION_ANALYSIS_VERSION) {
           return true;
         }
+        if ((r.alertType === "crmCopiedConfChecked" || r.alertType === "crmCopiedConfUnchecked" || r.alertType === "invoiceStaleUnsentChanges") &&
+          Array.isArray(parsed?.results) && parsed.results.length > 0) {
+          if (r.alertType === "invoiceStaleUnsentChanges" && parsed.results[0].jobType === undefined) {
+            return true;
+          }
+          if ((r.alertType === "crmCopiedConfChecked" || r.alertType === "crmCopiedConfUnchecked") && parsed.results[0].revenue === undefined) {
+            return true;
+          }
+        }
+      } catch (_) {
+        return true;
       }
       return false;
     });

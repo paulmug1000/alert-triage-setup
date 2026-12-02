@@ -5,7 +5,7 @@ import Skeleton, { PmaTasksSkeleton } from "./Skeleton";
 import TruncatedCode from "./TruncatedCode";
 import { useTasks } from "../contexts/TaskContext";
 import { useAuth } from "../hooks/useAuth";
-import { filterAnalysisResultsForAlert, stripRowInfo } from "../utils/helpers";
+import { filterAnalysisResultsForAlert, getNoActionAnalysisBanner, stripRowInfo } from "../utils/helpers";
 import { useTriage } from "../contexts/TriageContext";
 
 export default function TasksView({
@@ -1168,23 +1168,23 @@ export default function TasksView({
             const rawAnalysis = selectedTask.analysisResult;
             const taskDetail = selectedTask.alertSummary || "";
             const displayedResults = filterAnalysisResultsForAlert(rawAnalysis?.results, taskDetail);
-            const overallOk = displayedResults.length > 0
-              ? displayedResults.every(r => r.status === "ok" || r.status === "info")
-              : (rawAnalysis?.overallOk ?? true);
+            const analysisBanner = getNoActionAnalysisBanner(selectedTask.alertType, displayedResults, rawAnalysis, isAdmin);
+            const overallOk = analysisBanner.overallOk;
             const analysis = { ...rawAnalysis, results: displayedResults, overallOk };
             return (
               <div>
                 <div style={{
                   padding: "6px 10px", borderRadius: "4px", marginBottom: "8px", fontSize: "12px", fontWeight: "600",
-                  background: overallOk ? "#e8f5e9" : "#fbe9e7", color: overallOk ? "#2e7d32" : "#bf360c",
+                  background: analysisBanner.bg, color: analysisBanner.color,
+                  border: `1px solid ${analysisBanner.border}`,
                 }}>
-                  {overallOk ? "✓ Everything looks correct" : "⚠ Issues found - review below"}
+                  {analysisBanner.text}
                 </div>
                 {(analysis.results || []).map((r, ri) => (
                   <div key={ri} style={{
                     marginBottom: "8px", padding: "8px 10px", borderRadius: "4px",
-                    border: `1px solid ${r.status === "ok" ? "#c8e6c9" : r.status === "issue" ? "#ffccbc" : "#e0e0e0"}`,
-                    background: r.status === "ok" ? "#f9fef9" : r.status === "issue" ? "#fff8f6" : "#fafafa",
+                    border: `1px solid ${r.status === "ok" ? "#c8e6c9" : r.status === "issue" ? "#ffccbc" : r.status === "awaiting_action" ? "#bfdbfe" : "#e0e0e0"}`,
+                    background: r.status === "ok" ? "#f9fef9" : r.status === "issue" ? "#fff8f6" : r.status === "awaiting_action" ? "#f8faff" : "#fafafa",
                   }}>
                     {r.message && <div style={{ fontSize: "12px", color: "#333", fontWeight: "600", marginBottom: "4px" }}>{isAdmin ? r.message : stripRowInfo(r.message)}</div>}
                     {(r.revenue || r.directCosts || r.startDate || r.endDate) && (
@@ -1196,7 +1196,7 @@ export default function TasksView({
                       </div>
                     )}
                     {(r.checks || []).map((chk, ci) => (
-                      <div key={ci} style={{ fontSize: "12px", color: chk.ok ? "#2e7d32" : "#c62828", marginTop: "2px" }}>
+                      <div key={ci} style={{ fontSize: "12px", color: chk.awaiting ? "#1e40af" : chk.ok ? "#2e7d32" : "#c62828", marginTop: "2px" }}>
                         {(() => {
                           const parts = [];
                           const re = /\(([^)]{17,})\)/g;

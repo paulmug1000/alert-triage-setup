@@ -5696,6 +5696,17 @@ async function updateReconTabNative_(sheets, reconSheetId, reportMonthKey) {
   try {
     const [yStr, mStr] = reportMonthKey.split("-");
     const targetTabName = `${yStr.slice(-2)}${mStr}`;
+    const rawDate = new Date(Date.UTC(Number(yStr), Number(mStr) - 1, 1));
+    const { ensureReconTabExistsDirect } = await import("./relationalReconService.js");
+    const directRes = await ensureReconTabExistsDirect({
+      reconSheetId: cleanReconId,
+      targetCode: targetTabName,
+      rawDate,
+    });
+    if (directRes?.handled) {
+      return;
+    }
+
     const meta = await withRetry(() =>
       sheets.spreadsheets.get({
         spreadsheetId: cleanReconId,

@@ -753,7 +753,7 @@ async function loadAccountingDirectCosts_(sheets, cleanMasterSheetId) {
       amount,
       vatAmount,
       grossAmount,
-      vatYesNo: vatAmount > 0.005 ? "Yes" : "No",
+      vatYesNo: Math.abs(vatAmount) > 0.005 ? "Yes" : "No",
       date,
       datePaid,
       daysToPay: 30,
@@ -1562,7 +1562,7 @@ export function buildInvoiceWriteValues_(inv) {
 export function buildExpenseWriteValues_(exp) {
   const desc = formatTextForSheetUserEntered(exp.displayDescription || buildExpenseDescription_(exp));
   const amt = round2_(exp.amount);
-  const vat = formatTextForSheetUserEntered(exp.vatYesNo || (round2_(exp.vatAmount) > 0.005 ? "Yes" : "No"));
+  const vat = formatTextForSheetUserEntered(exp.vatYesNo || (Math.abs(round2_(exp.vatAmount)) > 0.005 ? "Yes" : "No"));
   const dt = exp.date ? (toSheetDateFormat(exp.date) || exp.date) : "";
   const days = parseInt(exp.daysToPay, 10) || 30;
   const status = formatTextForSheetUserEntered(canonicalizeExpenseStatus(exp.status || "Received"));

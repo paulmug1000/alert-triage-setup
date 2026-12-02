@@ -224,8 +224,8 @@ export default async function handler(req, res) {
     "https://pulsedashboard.co.uk",
     "https://pma.pulsedashboard.co.uk",
     ...(!process.env.VERCEL &&
-    (process.env.NODE_ENV !== "production" ||
-      /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(String(req.headers.host || "").trim().toLowerCase()))
+      (process.env.NODE_ENV !== "production" ||
+        /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(String(req.headers.host || "").trim().toLowerCase()))
       ? ["http://localhost:3000", "http://127.0.0.1:3000"]
       : [])
   ];
@@ -1232,7 +1232,8 @@ export default async function handler(req, res) {
         const result = await setReconDa1Platform({
           reconSheetId,
           tabName,
-          platform
+          platform,
+          clientName
         });
         return res.status(200).json(result);
       } catch (err) {
@@ -1422,7 +1423,8 @@ export default async function handler(req, res) {
         const result = await syncReconBankTransactions({
           reconSheetId,
           tabName,
-          transactions
+          transactions,
+          clientName
         });
         return res.status(200).json(result);
       } catch (err) {
@@ -1439,7 +1441,8 @@ export default async function handler(req, res) {
         const result = await syncReconUnreconciledItems({
           reconSheetId,
           tabName,
-          unreconciledItems
+          unreconciledItems,
+          clientName
         });
         return res.status(200).json(result);
       } catch (err) {

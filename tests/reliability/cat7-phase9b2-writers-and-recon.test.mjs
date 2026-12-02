@@ -1,25 +1,40 @@
-import "./helpers/offline-harness.mjs";
+import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 
-import { computeFyCalendar } from "../../services/tenantKeyInfoService.js";
-import { computeCash } from "../../services/calcEngine/statementsCalc.js";
-import { extractSalariesRollups_ } from "../../services/relationalInputsService.js";
-import {
+import { buildPureRelationalPhase9TenantFixture } from "./fixtures/format-v2-snapshots.mjs";
+
+const { computeFyCalendar } = await import("../../services/tenantKeyInfoService.js");
+const { resolveSupabaseSheetContext, invalidateSheetContextCache } = await import(
+  "../../services/masterEngineService.js"
+);
+const { computeCash } = await import("../../services/calcEngine/statementsCalc.js");
+const { extractSalariesRollups_ } = await import("../../services/relationalInputsService.js");
+const {
   getAvailableReconTabsFromBundle,
   sliceReconTabValues,
   parseReconPeriodTab,
   projectReconPeriodToGrid,
   computeReconLearningMapFromItems,
-} from "../../services/relationalReconService.js";
-import {
+  invalidateClientRelationalReconCache,
+} = await import("../../services/relationalReconService.js");
+const {
   didPersistedBankTxnsChange,
   autoReconcileClientBankTransactions,
-} from "../../services/bankTransactionsService.js";
-import { performTransactionsUpdate } from "../../services/reconTransactionsMerge.js";
-import { getLiveClientTabGrid_ } from "../../services/relationalWorkspaceService.js";
+} = await import("../../services/bankTransactionsService.js");
+const { performTransactionsUpdate } = await import("../../services/reconTransactionsMerge.js");
+const { getLiveClientTabGrid_ } = await import("../../services/relationalWorkspaceService.js");
+const {
+  updateReconTransactionCategory,
+  syncReconBankTransactions,
+  syncReconUnreconciledItems,
+  setReconDa1Platform,
+  setReconMonthReadyStatus,
+  dismissNewBankTransactions,
+} = await import("../../services/cashflowReconService.js");
+const { ensureReconTabExists } = await import("../../services/reconTabService.js");
 
 test.after(async () => {
   try {
@@ -505,4 +520,244 @@ test("Recon Regression #5: nativeOutgoingsSyncService no longer passes skipSheet
   );
   assert.equal(/skipSheetWrite:\s*ctx\.reconMode\s*===\s*"relational"/.test(outSrc), false);
   assert.match(outSrc, /await autoReconcileClientBankTransactions\(\{/);
+});
+
+test("Stage 9B-2b: All 7 Cashflow Recon writers execute direct relational SQL with strictSchema & 0 Sheets calls", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture({ includeTabHeaders: true });
+
+  // Build realistic Template + PLAdds in pulse_recon_configs
+  const templateGrid = Array.from({ length: 18 }, () => []);
+  templateGrid[0][0] = 46326;
+  templateGrid[0][95] = "Month ready:";
+  templateGrid[0][104] = "Xero";
+  templateGrid[1][95] = false;
+  templateGrid[2][20] = "Other expenses";
+  templateGrid[3][20] = "Revenue";
+  templateGrid[16][20] = "Total";
+
+  fixture.tables.pulse_recon_configs[0].template_meta = {
+    row_count: 18,
+    col_count: 105,
+    values_grid: templateGrid,
+    formulas_grid: [],
+    notes_grid: { "0:1": "Template note", __bg_colors: { "0:1": { red: 0.9, green: 0.9, blue: 0.9 } } },
+  };
+  fixture.tables.pulse_recon_configs[0].pl_adds_grid = [
+    ["Account", "Nov 26", "Dec 26"],
+    ["600 - Office", 0, 0],
+    ["[Total for month]", 0, 0],
+  ];
+  // Seed preserved K..P (col 10) and CJ..CL (col 87) BEFORE seeding Supabase harness
+  const seedRec3 = fixture.tables.bank_recon_items.find(
+    (it) => it.month_key === "2611" && it.item_type === "reconciled" && it.row_index === 3
+  );
+  seedRec3.raw_row[10] = "Preserved K3";
+  const seedUnrec4 = fixture.tables.bank_recon_items.find(
+    (it) => it.month_key === "2611" && it.item_type === "unreconciled" && it.row_index === 4
+  );
+  seedUnrec4.raw_row[6] = "Preserved CJ4";
+
+  invalidateSheetContextCache();
+  invalidateClientRelationalReconCache();
+  const { rawSheets, supabase } = resetOfflineHarness({
+    supabaseSeed: fixture.tables,
+    supabaseOptions: { strictSchema: true },
+    sheetsOptions: { emulateUserEnteredCoercion: true },
+  });
+  // Fail loudly if ANY Google Sheets call is attempted
+  rawSheets.__failNext({ method: "*", error: new Error("FATAL: Google Sheets called during Stage 9B-2b direct Recon writes") });
+  await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+
+  // 1. ensureReconTabExists creates '2612' from Template, sets A1 serial & DA1, updates tab_list[0]
+  const createRes = await ensureReconTabExists({
+    reconSheetId: fixture.reconSheetId,
+    tabName: "2612",
+    clientName: fixture.clientName,
+    accountingPlatform: "Xero",
+  });
+  assert.equal(createRes.success, true);
+  assert.equal(createRes.created, true);
+  assert.equal(createRes.tabName, "2612");
+
+  const period2612 = supabase.__getRows("bank_recon_periods").find((p) => p.month_key === "2612");
+  assert.ok(period2612, "Period 2612 must exist in bank_recon_periods");
+  assert.equal(period2612.accounting_platform, "Xero");
+  assert.equal(period2612.is_complete, false);
+  const cfgAfterCreate = supabase.__getRows("pulse_recon_configs")[0];
+  assert.equal(cfgAfterCreate.tab_list[0].tab_name, "2612");
+
+  // Idempotent second call returns alreadyExists: true
+  const createAgain = await ensureReconTabExists({
+    reconSheetId: fixture.reconSheetId,
+    tabName: "2612",
+    clientName: fixture.clientName,
+  });
+  assert.equal(createAgain.alreadyExists, true);
+  assert.equal(createAgain.created, false);
+
+  // 2. syncReconBankTransactions writes A3:J, Q3:Q, is_new green shading, preserves K..P, keeps unreconciled untouched
+  const bankSyncRes = await syncReconBankTransactions({
+    reconSheetId: fixture.reconSheetId,
+    tabName: "2611",
+    clientName: fixture.clientName,
+    transactions: [
+      {
+        date: "2026-11-14",
+        accountName: "Main Bank",
+        payee: "PaperCo",
+        particulars: "Supplies",
+        reference: "REF-10",
+        outAmount: "200.00",
+        inAmount: "",
+        category: "Other expenses",
+        isNew: true,
+      },
+      {
+        date: "2026-11-15",
+        accountName: "Main Bank",
+        payee: "ClientZ",
+        particulars: "Retainer A",
+        reference: "INV-22",
+        outAmount: "",
+        inAmount: "1500.00",
+        category: "Revenue",
+        isNew: false,
+      },
+      {
+        date: "2026-11-16",
+        accountName: "Main Bank",
+        payee: "ClientZ",
+        particulars: "Retainer B",
+        reference: "INV-23",
+        outAmount: "",
+        inAmount: "1800.00",
+        category: "Revenue",
+        isNew: false,
+      },
+    ],
+  });
+  assert.equal(bankSyncRes.success, true);
+  assert.equal(bankSyncRes.count, 3);
+
+  const recAfterBank = supabase
+    .__getRows("bank_recon_items")
+    .filter((it) => it.month_key === "2611" && it.item_type === "reconciled")
+    .sort((a, b) => a.row_index - b.row_index);
+  assert.equal(recAfterBank.length, 3);
+  assert.equal(recAfterBank[0].is_new, true);
+  assert.equal(recAfterBank[1].is_new, false);
+  assert.equal(recAfterBank[0].raw_row[10], "Preserved K3", "Cols K..P must be preserved during bank txn sync");
+  const unrecStillIntact = supabase
+    .__getRows("bank_recon_items")
+    .filter((it) => it.month_key === "2611" && it.item_type === "unreconciled");
+  assert.equal(unrecStillIntact.length, 1, "Unreconciled items must remain untouched during bank sync");
+
+  // 3. updateReconTransactionCategory updates col Q & actuals_summary
+  const catRes = await updateReconTransactionCategory({
+    reconSheetId: fixture.reconSheetId,
+    tabName: "2611",
+    rowNum: 3,
+    category: "Outgoings",
+    clientName: fixture.clientName,
+  });
+  assert.equal(catRes.success, true);
+  const recRow3AfterCat = supabase
+    .__getRows("bank_recon_items")
+    .find((it) => it.month_key === "2611" && it.item_type === "reconciled" && it.row_index === 3);
+  assert.equal(recRow3AfterCat.category, "Outgoings");
+
+  // 4. syncReconUnreconciledItems writes CD4:CI / CM4:CN, preserves CJ..CL, rebuilds PLAdds
+  const unrecSyncRes = await syncReconUnreconciledItems({
+    reconSheetId: fixture.reconSheetId,
+    tabName: "2611",
+    clientName: fixture.clientName,
+    unreconciledItems: [
+      {
+        date: "2026-11-22",
+        payee: "Hostinger",
+        particulars: "Cloud VPS",
+        outAmount: "240.00",
+        plCategory: "600 - Office",
+        vatApplies: "Yes",
+      },
+    ],
+  });
+  assert.equal(unrecSyncRes.success, true);
+  assert.equal(unrecSyncRes.count, 1);
+  const unrecAfterSync = supabase
+    .__getRows("bank_recon_items")
+    .filter((it) => it.month_key === "2611" && it.item_type === "unreconciled");
+  assert.equal(unrecAfterSync.length, 1);
+  assert.equal(unrecAfterSync[0].out_amount, 240);
+  assert.equal(unrecAfterSync[0].raw_row[6], "Preserved CJ4", "Cols CJ..CL must be preserved");
+  const cfgAfterUnrec = supabase.__getRows("pulse_recon_configs")[0];
+  assert.equal(cfgAfterUnrec.pl_adds_grid[1][1], 200, "PLAdds Nov 26 must reflect 240 / 1.2 = 200 net");
+
+  // 5. setReconDa1Platform switches Xero -> Quickbooks, flipping CZ:DA sign & PLAdds + unreconciled item interpretation
+  const da1Res = await setReconDa1Platform({
+    reconSheetId: fixture.reconSheetId,
+    tabName: "2611",
+    platform: "Quickbooks",
+    clientName: fixture.clientName,
+  });
+  assert.equal(da1Res.success, true);
+  assert.equal(da1Res.platform, "Quickbooks");
+  const p2611AfterDa1 = supabase.__getRows("bank_recon_periods").find((p) => p.month_key === "2611");
+  assert.equal(p2611AfterDa1.accounting_platform, "Quickbooks");
+  assert.equal(p2611AfterDa1.pl_adds_json.find((x) => x.accountName === "600 - Office")?.amount, -200);
+  const cfgAfterDa1 = supabase.__getRows("pulse_recon_configs")[0];
+  assert.equal(cfgAfterDa1.pl_adds_grid[1][1], -200);
+
+  // 6. dismissNewBankTransactions clears B3:P* shading & sets is_new = false while keeping non-tx bg colors
+  const seededNotesGrid = {
+    ...(p2611AfterDa1.notes_grid || {}),
+    "0:2": "Keep header note",
+    __bg_colors: {
+      ...(p2611AfterDa1.notes_grid?.__bg_colors || {}),
+      "0:2": { red: 0.9, green: 0.9, blue: 0.9 },
+    },
+  };
+  await supabase
+    .from("bank_recon_periods")
+    .update({ notes_grid: seededNotesGrid })
+    .eq("client_id", fixture.clientId)
+    .eq("month_key", "2611");
+  const dismissRes = await dismissNewBankTransactions({
+    reconSheetId: fixture.reconSheetId,
+    tabName: "2611",
+    clientName: fixture.clientName,
+  });
+  assert.equal(dismissRes.success, true);
+  const p2611AfterDismiss = supabase.__getRows("bank_recon_periods").find((p) => p.month_key === "2611");
+  assert.deepEqual(p2611AfterDismiss.notes_grid.__bg_colors?.["0:2"], { red: 0.9, green: 0.9, blue: 0.9 });
+  assert.equal(p2611AfterDismiss.notes_grid.__bg_colors?.["2:1"], undefined);
+  assert.equal(
+    supabase
+      .__getRows("bank_recon_items")
+      .some((it) => it.month_key === "2611" && it.item_type === "reconciled" && it.is_new),
+    false
+  );
+
+  // 7. setReconMonthReadyStatus marks 2611 CR2 = false then true and updates learning map
+  const readyOff = await setReconMonthReadyStatus({
+    reconSheetId: fixture.reconSheetId,
+    tabName: "2611",
+    isComplete: false,
+    clientName: fixture.clientName,
+  });
+  assert.equal(readyOff.isComplete, false);
+  assert.equal(supabase.__getRows("bank_recon_learning_map").length, 0, "Learning map clears when CR2=false");
+  const readyOn = await setReconMonthReadyStatus({
+    reconSheetId: fixture.reconSheetId,
+    tabName: "2611",
+    isComplete: true,
+    clientName: fixture.clientName,
+  });
+  assert.equal(readyOn.isComplete, true);
+  const p2611Final = supabase.__getRows("bank_recon_periods").find((p) => p.month_key === "2611");
+  assert.equal(p2611Final.is_complete, true);
+  assert.deepEqual(p2611Final.raw_cr2, { value: true });
+  assert.ok(supabase.__getRows("bank_recon_learning_map").some((r) => r.match_pattern === "clientz" && r.category === "Revenue"), "Learning map must rebuild on CR2=true");
+
+  assert.equal(rawSheets.__calls.length, 0, "Zero Google Sheets calls permitted across all 7 direct Recon writers");
 });

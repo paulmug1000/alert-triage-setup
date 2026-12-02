@@ -2099,7 +2099,13 @@ export function recomputeReconTabFormulasSync_(grid) {
     const origCat = String(row[90] || "").trim();
     const cat = origCat.toLowerCase();
     const rawAmtStr = String(row[86] ?? "").trim();
-    if (!cat && !rawAmtStr) continue;
+    if (!cat && !rawAmtStr) {
+      if (row.length > 93 && row[93] !== "") {
+        row[93] = "";
+        grid[r] = row;
+      }
+      continue;
+    }
     const rawAmt = parseNumericVal_(row[86]);
     const vatApplies = String(row[91] || "").trim().toLowerCase() === "yes";
     const cpVal = -(vatApplies ? rawAmt / 1.2 : rawAmt);

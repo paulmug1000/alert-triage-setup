@@ -12,6 +12,7 @@ export {
   colIdx0ToLetter,
   parseA1Range,
   applyWriteToGrid2D_,
+  clearRangeInGrid2D_,
   invalidateSheetContextCache,
   invalidateMasterEngineCache,
   isVirtualSupabaseSheetId,

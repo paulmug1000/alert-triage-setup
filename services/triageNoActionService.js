@@ -62,6 +62,84 @@ function jobNamesMatch_(sheetJobName, logJobName) {
   return sNorm.startsWith(`${lNorm} `);
 }
 
+export const NO_ACTION_ANALYSIS_VERSION = 2;
+
+function stripJobTypeSuffix_(val) {
+  const s = String(val || "").trim();
+  if (!s) return { cleanName: "", jobType: "" };
+  const m = s.match(/\s*\((Project|Retainer)\)\s*$/i);
+  if (!m) return { cleanName: s, jobType: "" };
+  const cleanName = s.replace(/\s*\((Project|Retainer)\)\s*$/i, "").trim();
+  const jobType = m[1].charAt(0).toUpperCase() + m[1].slice(1).toLowerCase();
+  return { cleanName, jobType };
+}
+
+function parseSheetDateFlexible_(val) {
+  if (val === null || val === undefined || val === "") return null;
+  if (val instanceof Date) {
+    if (isNaN(val.getTime())) return null;
+    if (val.getFullYear() < 100) val.setFullYear(val.getFullYear() + 2000);
+    return val;
+  }
+  if (typeof val === "number" && Number.isFinite(val)) {
+    return new Date((val - 25569) * 86400 * 1000);
+  }
+  const s = String(val).trim();
+  if (!s) return null;
+  if (/^\d{4,6}(?:\.\d+)?$/.test(s)) {
+    const serial = parseFloat(s);
+    if (serial >= 20000 && serial <= 100000) {
+      return new Date((serial - 25569) * 86400 * 1000);
+    }
+  }
+  const months = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+  const monMatch = s.match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})$/);
+  if (monMatch) {
+    const monIdx = months[monMatch[2].toLowerCase()];
+    if (monIdx !== undefined) {
+      const yr = monMatch[3].length === 2 ? 2000 + parseInt(monMatch[3], 10) : parseInt(monMatch[3], 10);
+      return new Date(yr, monIdx, parseInt(monMatch[1], 10));
+    }
+  }
+  const d = new Date(s);
+  if (!isNaN(d.getTime())) {
+    if (d.getFullYear() < 100) d.setFullYear(d.getFullYear() + 2000);
+    return d;
+  }
+  return null;
+}
+
+function extractPipelineUpdateJob_(line) {
+  const pipeIdx = line.indexOf("|");
+  if (pipeIdx === -1) return null;
+  const rowMatch = line.match(/Row\s*(\d+),\s*([^|]*)/i);
+  const pipelineRowFromLog = rowMatch ? parseInt(rowMatch[1], 10) : null;
+  const clientParsed = rowMatch ? rowMatch[2].trim() : "";
+  const afterPipe = line.slice(pipeIdx + 1).trim();
+  const fieldStartMatch = afterPipe.match(/\s+-\s+(?:Start\s*date|End\s*date|Job\s*name|Date\s+originally|Direct\s*costs?|Prod\.?\s*line|%?\s*likel\.?|Copied\s*Status|Revenue|Type|VAT|[a-z][a-z0-9_.%\s]*:\s*')/i);
+  const fallbackLabels = [
+    "Start date:", "End date:", "Job name:", "Date originally",
+    "Direct costs:", "Prod. line:", "% likel.", "Copied Status:", "Revenue:", "Type:", "VAT",
+    "startdate:", "enddate:", "jobname:", "directcosts", "prodline:", "likelihood",
+  ];
+  let firstFieldPos = fieldStartMatch ? fieldStartMatch.index : afterPipe.length;
+  const afterPipeLower = afterPipe.toLowerCase();
+  for (const field of fallbackLabels) {
+    const idx = afterPipeLower.indexOf(field.toLowerCase());
+    if (idx !== -1 && idx < firstFieldPos) firstFieldPos = idx;
+  }
+  const chunk = afterPipe.slice(0, firstFieldPos).trim();
+  const lastSep = chunk.lastIndexOf(" - ");
+  let jobName = (lastSep !== -1 ? chunk.slice(0, lastSep) : chunk).trim();
+  let projectCodeFromLog;
+  const codeMatch = jobName.match(/^(.*?)\s*\[([^\]]+)\]\s*$/);
+  if (codeMatch) {
+    jobName = codeMatch[1].trim();
+    projectCodeFromLog = codeMatch[2].trim();
+  }
+  return { jobName, clientParsed, projectCodeFromLog, pipelineRowFromLog };
+}
+
 export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
   // Analyze a non-actionable flag by reading the client's AutoLog tab (master sheet)
   // to identify exactly which jobs were affected, then verify them.
@@ -237,7 +315,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
           // Pipeline DD changed to Yes, or job copied/converted from Pipeline to Confirmed
           return (details.includes("Copied Status:") && (
             details.includes("-> 'Yes'") || details.includes("-> \"Yes\"")
-          )) || details.includes("Copied Pipeline Project") || details.includes("Converted Pipeline Job to Confirmed Retainer");
+          )) || details.includes("Copied Pipeline Project") || details.includes("Converted Pipeline Job to Confirmed Retainer") || details.includes("Converted Pipeline Variable Retainer");
         } else {
           // Pipeline DD changed away from Yes
           return details.includes("Copied Status:") && (
@@ -261,48 +339,36 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
               continue;
             }
             if (line.includes("Copied Status:") && (line.includes("-> 'Yes'") || line.includes("-> \"Yes\""))) {
-              const pipeIdx = line.indexOf("|");
-              if (pipeIdx !== -1) {
-                const rowMatch = line.match(/Row\s*(\d+),\s*([^|]*)/);
-                const pipelineRowFromLog = rowMatch ? parseInt(rowMatch[1], 10) : null;
-                const clientParsed = rowMatch ? rowMatch[2].trim() : "";
-                const afterPipe = line.slice(pipeIdx + 1).trim();
-                const knownFields = ["Start date:", "End date:", "Job name:", "Date originally",
-                  "Direct costs:", "Prod. line:", "% likel.", "Copied Status:", "Revenue:", "Type:", "VAT"];
-                let firstFieldPos = afterPipe.length;
-                for (const field of knownFields) {
-                  const idx = afterPipe.indexOf(field);
-                  if (idx !== -1 && idx < firstFieldPos) firstFieldPos = idx;
-                }
-                const chunk = afterPipe.slice(0, firstFieldPos);
-                const lastSep = chunk.lastIndexOf(" - ");
-                const jobName = (lastSep !== -1 ? chunk.slice(0, lastSep) : chunk).trim();
-                if (jobName) affectedJobs.push({ jobName, clientParsed, pipelineRowFromLog, logTimestamp: String(entry[0] || "") });
+              const extracted = extractPipelineUpdateJob_(line);
+              if (extracted && (extracted.jobName || extracted.projectCodeFromLog)) {
+                affectedJobs.push({ ...extracted, logTimestamp: String(entry[0] || "") });
               }
               continue;
             }
-            const copyMatch = line.match(/(?:Copied Pipeline Project(?:\s*\(with[^)]*\))?(?:\s+to Confirmed)?|Converted Pipeline Job to Confirmed Retainer):\s*([^|]+)\|\s*([\s\S]+?)(?:\s*\[([^\]]+)\])?(?:\s*\(Pipeline\s+row\s+(\d+)\s*->\s*Confirmed\s+row\s+(\d+)\))?\s*$/i);
+            const copyMatch = line.match(/(?:Copied Pipeline Project(?:\s*\(with[^)]*\))?(?:\s+to Confirmed)?|Converted Pipeline (?:Job to Confirmed Retainer|Variable Retainer(?:\s*\([^)]*\))?(?:\s+to Confirmed)?)):\s*([^|]+)\|\s*([\s\S]*?)(?:\s*\[([^\]]+)\])?(?:\s*\(Pipeline\s+row\s+(\d+)\s*->\s*Confirmed\s+row\s+(\d+)\))?\s*$/i);
             if (copyMatch) {
               const clientParsed = copyMatch[1] ? copyMatch[1].trim() : "";
               const jobName = copyMatch[2] ? copyMatch[2].trim() : "";
               const projectCodeFromLog = copyMatch[3] ? copyMatch[3].trim() : undefined;
               const pipelineRowFromLog = copyMatch[4] ? parseInt(copyMatch[4], 10) : null;
-              if (jobName) {
+              if (jobName || projectCodeFromLog) {
                 affectedJobs.push({ jobName, clientParsed, projectCodeFromLog, pipelineRowFromLog, logTimestamp: String(entry[0] || "") });
               }
             }
           }
         }
-        // Deduplicate by clientParsed + jobName (preferring entries with pipelineRowFromLog / projectCodeFromLog)
+        // Deduplicate by clientParsed + jobName/projectCode (preferring entries with pipelineRowFromLog / projectCodeFromLog)
         const byKey = new Map();
         for (const j of affectedJobs) {
-          const key = `${normalizeJobText_(j.clientParsed)}|||${normalizeJobText_(j.jobName)}`;
+          const idPart = normalizeJobText_(j.jobName) || normalizeProjectCode_(j.projectCodeFromLog);
+          const key = `${normalizeJobText_(j.clientParsed)}|||${idPart}`;
           if (!byKey.has(key)) {
             byKey.set(key, j);
           } else {
             const existing = byKey.get(key);
             if (!existing.pipelineRowFromLog && j.pipelineRowFromLog) existing.pipelineRowFromLog = j.pipelineRowFromLog;
             if (!existing.projectCodeFromLog && j.projectCodeFromLog) existing.projectCodeFromLog = j.projectCodeFromLog;
+            if (!existing.jobName && j.jobName) existing.jobName = j.jobName;
           }
         }
         affectedJobs.length = 0;
@@ -324,40 +390,42 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
         console.log(`  ✓ Parsed ${affectedJobs.length} affected jobs: ${JSON.stringify(affectedJobs)}`);
       } else {
         // UNchecked: parse all relevant entries, same line-by-line approach as checked branch.
-        // Only match lines that are genuine Pipeline field update entries:
-        // Format: "Updated Pipeline: Row N, ClientName | JobName - ... Copied Status: 'Yes' -> 'No'"
+        // Supports "Updated Pipeline:", "[Pipeline] Updated:", and "Copied Status: 'Yes' -> 'No' (Reverted by Source):"
         for (const entry of relevantEntries) {
           const details = String(entry[3] || "");
           const lines = splitAutoLogLogicalLines_(details);
           for (const line of lines) {
-            // Must be a Pipeline update line
-            if (!line.includes("Updated Pipeline:")) continue;
             if (!line.includes("Copied Status:")) continue;
             if (!line.includes("-> 'No'") && !line.includes("-> \"No\"")) continue;
-            const pipeIdx = line.indexOf("|");
-            if (pipeIdx !== -1) {
-              const rowMatch = line.match(/Row\s*(\d+),\s*([^|]*)/);
-              const pipelineRowFromLog = rowMatch ? parseInt(rowMatch[1], 10) : null;
-              const clientParsed = rowMatch ? rowMatch[2].trim() : "";
-              const afterPipe = line.slice(pipeIdx + 1).trim();
-              const knownFields = ["Start date:", "End date:", "Job name:", "Date originally",
-                "Direct costs:", "Prod. line:", "% likel.", "Copied Status:", "Revenue:", "Type:", "VAT"];
-              let firstFieldPos = afterPipe.length;
-              for (const field of knownFields) {
-                const idx = afterPipe.indexOf(field);
-                if (idx !== -1 && idx < firstFieldPos) firstFieldPos = idx;
+            if (line.includes("Reverted by Source")) {
+              const revMatch = line.match(/Reverted\s+by\s+Source\)\s*:\s*([^|]+)\|\s*([\s\S]*?)(?:\s*\[([^\]]+)\])?(?:\s*\(Pipeline\s+row\s+(\d+)\))?\s*$/i);
+              if (revMatch) {
+                affectedJobs.push({
+                  jobName: (revMatch[2] || "").trim() || "-",
+                  clientParsed: (revMatch[1] || "").trim(),
+                  projectCodeFromLog: revMatch[3] ? revMatch[3].trim() : undefined,
+                  pipelineRowFromLog: revMatch[4] ? parseInt(revMatch[4], 10) : null,
+                  logTimestamp: String(entry[0] || ""),
+                });
               }
-              const chunk = afterPipe.slice(0, firstFieldPos);
-              const lastSep = chunk.lastIndexOf(" - ");
-              const jobName = (lastSep !== -1 ? chunk.slice(0, lastSep) : chunk).trim();
-              affectedJobs.push({ jobName: jobName || "-", clientParsed, pipelineRowFromLog, logTimestamp: String(entry[0] || "") });
+              continue;
+            }
+            if (!line.includes("Updated Pipeline:") && !line.includes("[Pipeline] Updated:")) continue;
+            const extracted = extractPipelineUpdateJob_(line);
+            if (extracted) {
+              affectedJobs.push({
+                ...extracted,
+                jobName: extracted.jobName || "-",
+                logTimestamp: String(entry[0] || ""),
+              });
             }
           }
         }
-        // Deduplicate by clientParsed + jobName
+        // Deduplicate by clientParsed + jobName/projectCode
         const seenU = new Set();
         const dedupedU = affectedJobs.filter(j => {
-          const k = `${normalizeJobText_(j.clientParsed)}|||${normalizeJobText_(j.jobName)}`;
+          const idPart = normalizeJobText_(j.jobName) || normalizeProjectCode_(j.projectCodeFromLog);
+          const k = `${normalizeJobText_(j.clientParsed)}|||${idPart}`;
           if (seenU.has(k)) return false;
           seenU.add(k); return true;
         });
@@ -501,18 +569,18 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
             }
 
             if (!pipelineJob) {
-              checks.push({ ok: false, message: `✗ CRITICAL: Job "${job.jobName}" not found in Pipeline - cannot verify DD was set to Yes` });
+              const displayLabel = job.jobName || (logCodeNorm ? `[${job.projectCodeFromLog}]` : "-");
+              checks.push({ ok: false, message: `✗ CRITICAL: Job "${displayLabel}" not found in pipeline jobs - cannot verify "Copied to confirmed?" was set to Yes` });
               allOk = false;
             } else {
               const ddVal = pipelineJob.copiedToConf.toLowerCase();
               const ddOk = ddVal === "yes" || ddVal === "true";
-              const pRowStr = pipelineJob.rowNumber ? ` (Pipeline row ${pipelineJob.rowNumber})` : "";
               const cliStr = pipelineJob.clientName ? ` - ${pipelineJob.clientName}` : "";
               checks.push({
                 ok: ddOk,
                 message: ddOk
-                  ? `✓ Pipeline col DD ("Copied to confirmed?"): Yes${pRowStr}${cliStr}`
-                  : `✗ CRITICAL: Pipeline col DD is "${pipelineJob.copiedToConf}" - expected Yes${pRowStr}${cliStr}. The copy may not have registered correctly.`,
+                  ? `✓ Pipeline "Copied to confirmed?": Yes${cliStr}`
+                  : `✗ CRITICAL: Pipeline "Copied to confirmed?" is "${pipelineJob.copiedToConf}" - expected Yes${cliStr}. The copy may not have registered correctly.`,
               });
               if (!ddOk) allOk = false;
             }
@@ -557,18 +625,16 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
             }
             const confExists = confirmedMatch !== null;
 
-            // Include client name and row numbers in check messages
-            const pipelineRowStr = pipelineJob?.rowNumber ? ` (Pipeline row ${pipelineJob.rowNumber})` : "";
-            const confirmedRowStr = confirmedMatch?.rowNumber ? ` (Confirmed row ${confirmedMatch.rowNumber})` : "";
             const clientStr = pipelineJob?.clientName ? ` - ${pipelineJob.clientName}` : "";
+            const missingLabelConf = job.jobName || (pipelineProjectCode ? `[${pipelineProjectCode}]` : "-");
 
             checks.push({
               ok: confExists,
               message: confExists
-                ? `✓ Confirmed tab: "${confirmedMatch.jobName}"${confirmedMatch.projectCode ? ` (${confirmedMatch.projectCode})` : ""}${confirmedRowStr}${pipelineRowStr}${clientStr} found`
+                ? `✓ Confirmed jobs: "${confirmedMatch.jobName}"${confirmedMatch.projectCode ? ` (${confirmedMatch.projectCode})` : ""}${clientStr} found`
                 : pipelineProjectCode
-                  ? `✗ Confirmed tab: job "${job.jobName}" not found by project code (${pipelineProjectCode}) or name - Confirmed col C may be blank for this job, or copy may have failed`
-                  : `✗ Confirmed tab: job "${job.jobName}" not found - copy may have failed`,
+                  ? `✗ Confirmed jobs: job "${missingLabelConf}" not found by project code (${pipelineProjectCode}) or name - copy may have failed`
+                  : `✗ Confirmed jobs: job "${missingLabelConf}" not found - copy may have failed`,
             });
             if (!confExists) allOk = false;
 
@@ -625,22 +691,21 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
             if (pipelineJob) {
               const ddVal = pipelineJob.copiedToConf.toLowerCase();
               const ddOk = ddVal === "no" || ddVal === "" || ddVal === "false";
-              const pRowStr = pipelineJob.rowNumber ? ` (Pipeline row ${pipelineJob.rowNumber})` : "";
               const cliStr = pipelineJob.clientName ? ` - ${pipelineJob.clientName}` : "";
               checks.push({
                 ok: ddOk,
                 message: ddOk
-                  ? `✓ Pipeline col DD: "${pipelineJob.copiedToConf || "blank"}" - No/blank (correct)${pRowStr}${cliStr}`
-                  : `✗ CRITICAL: Pipeline col DD is "${pipelineJob.copiedToConf}" - expected No or blank${pRowStr}${cliStr}`,
+                  ? `✓ Pipeline "Copied to confirmed?": "${pipelineJob.copiedToConf || "blank"}" - No/blank (correct)${cliStr}`
+                  : `✗ CRITICAL: Pipeline "Copied to confirmed?" is "${pipelineJob.copiedToConf}" - expected No or blank${cliStr}`,
               });
               if (!ddOk) allOk = false;
             } else {
-              checks.push({ ok: false, message: `✗ Job "${job.jobName}" not found in Pipeline tab` });
+              checks.push({ ok: false, message: `✗ Job "${job.jobName}" not found in pipeline jobs` });
               allOk = false;
             }
 
             // Check Confirmed - search by project code first, then job+client name
-            const uncheckedProjectCode = pipelineJob?.projectCode || "";
+            const uncheckedProjectCode = pipelineJob?.projectCode || job.projectCodeFromLog || "";
             const uncheckedCodeNorm = normalizeProjectCode_(uncheckedProjectCode);
             for (let cri = 0; cri < confirmedRows.length; cri++) {
               const cr = confirmedRows[cri];
@@ -675,13 +740,12 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
               }
             }
             const inConfirmed = confirmedMatch !== null;
-            const confRowStr = confirmedMatch?.rowNumber ? ` (Confirmed row ${confirmedMatch.rowNumber})` : "";
             const confCliStr = confirmedMatch?.clientName ? ` - ${confirmedMatch.clientName}` : "";
             checks.push({
               ok: !inConfirmed,
               message: !inConfirmed
-                ? `✓ Confirmed tab: job not present (correct)`
-                : `✗ "${confirmedMatch.jobName || job.jobName}"${confirmedMatch.projectCode ? ` (${confirmedMatch.projectCode})` : ""}${confRowStr}${confCliStr} still exists in Confirmed - should have been removed`,
+                ? `✓ Confirmed jobs: job not present (correct)`
+                : `✗ "${confirmedMatch.jobName || job.jobName}"${confirmedMatch.projectCode ? ` (${confirmedMatch.projectCode})` : ""}${confCliStr} still exists in confirmed jobs - should have been removed`,
             });
             if (inConfirmed) allOk = false;
           }
@@ -692,7 +756,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
 
           results.push({
             jobName: (job.jobName && job.jobName !== "-") ? job.jobName
-              : pipelineJob?.jobName || confirmedMatch?.jobName || "-",
+              : confirmedMatch?.jobName || pipelineJob?.jobName || "",
             projectCode: pipelineJob?.projectCode || confirmedMatch?.projectCode || job.projectCodeFromLog || "",
             clientName: job.clientParsed || pipelineJob?.clientName || confirmedMatch?.clientName || "",
             pipelineRow: pipelineJob?.rowNumber || null,
@@ -747,7 +811,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
 
           // Format A (new): "[Retainers - Confirmed] Added N child row(s) (Parent Row: N) for CLIENT | JOB"
           //                 "[Retainers - Pipeline] Added N child row(s) (Parent Row: N) for CLIENT | JOB"
-          const newPattern = /\[Retainers\s*-\s*(Confirmed|Pipeline)\]\s*Added\s+(\d+)\s+child\s+rows?\(s?\)\s*\(Parent\s+Row:\s*(\d+)\)\s+for\s+([^|]+)\s*\|\s*([^\[\n]+)/gi;
+          const newPattern = /\[Retainers\s*-\s*(Confirmed|Pipeline)\]\s*Added\s+(\d+)\s+child\s+rows?\(s?\)\s*\(Parent\s+Row:\s*(\d+)\)\s+for\s+([^|]+)\s*\|\s*([^\n]+)/gi;
           let m;
           while ((m = newPattern.exec(details)) !== null) {
             if (targetLine) {
@@ -793,7 +857,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
         }
 
         if (affectedRetainerJobs.length === 0 && targetLine) {
-          const targetNewPattern = /\[Retainers\s*-\s*(Confirmed|Pipeline)\]\s*Added\s+(\d+)\s+child\s+rows?\(s?\)\s*(?:\(Parent\s+Row:\s*(\d+)\)\s*)?for\s+([^|]+)\s*\|\s*([^\[\n]+)/i;
+          const targetNewPattern = /\[Retainers\s*-\s*(Confirmed|Pipeline)\]\s*Added\s+(\d+)\s+child\s+rows?\(s?\)\s*(?:\(Parent\s+Row:\s*(\d+)\)\s*)?for\s+([^|]+)\|\s*([^\n]+)/i;
           const tm = targetNewPattern.exec(targetLine);
           if (tm) {
             affectedRetainerJobs.push({
@@ -926,14 +990,14 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
                 jobName: job.jobName,
                 clientName: job.clientNameFromLog,
                 status: "info",
-                checks: [{ ok: true, message: `✓ Job "${job.jobName}" (${job.clientNameFromLog}) moved to ${fallbackTab} tab (row ${fallbackIdx + fallbackStartRow}) - originally created in ${targetTab}` }],
+                checks: [{ ok: true, message: `✓ Job "${job.jobName}" (${job.clientNameFromLog}) moved to ${fallbackTab === "Confirmed" ? "confirmed jobs" : "pipeline"} - originally created in ${targetTab === "Confirmed" ? "confirmed jobs" : "pipeline"}` }],
               });
             } else {
               retainerChecks.push({
                 jobName: job.jobName,
                 clientName: job.clientNameFromLog,
                 status: "issue",
-                checks: [{ ok: false, message: `✗ Job "${job.jobName}" (${job.clientNameFromLog}) not found in ${targetTab} or ${targetTab === "Pipeline" ? "Confirmed" : "Pipeline"} tabs` }],
+                checks: [{ ok: false, message: `✗ Job "${job.jobName}" (${job.clientNameFromLog}) not found in confirmed jobs or pipeline` }],
               });
             }
             continue;
@@ -964,32 +1028,8 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
           }
 
           const monthlyRevenue = parseFloat(String(revenue || "0").replace(/[£$€,\s]/g, "")) || 0;
-          const parseDate = (v) => {
-            if (!v) return null;
-            if (v instanceof Date) {
-              if (isNaN(v.getTime())) return null;
-              // JS Date treats 2-digit years as 1900s - correct to 2000s for years < 100
-              if (v.getFullYear() < 100) v.setFullYear(v.getFullYear() + 2000);
-              return v;
-            }
-            // Handle DD-Mon-YY or DD-Mon-YYYY strings e.g. "31-Jul-50", "1-May-2026"
-            const monMap = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 };
-            const monMatch = String(v).trim().match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})$/);
-            if (monMatch) {
-              const yr = monMatch[3].length === 2 ? 2000 + parseInt(monMatch[3], 10) : parseInt(monMatch[3], 10);
-              return new Date(yr, monMap[monMatch[2]], parseInt(monMatch[1], 10));
-            }
-            const d = new Date(v);
-            if (!isNaN(d.getTime())) {
-              if (d.getFullYear() < 100) d.setFullYear(d.getFullYear() + 2000);
-              return d;
-            }
-            const serial = parseFloat(v);
-            if (!isNaN(serial)) return new Date((serial - 25569) * 86400 * 1000);
-            return null;
-          };
-          const startDate = parseDate(startRaw);
-          const endDate = parseDate(endRaw);
+          const startDate = parseSheetDateFlexible_(startRaw);
+          const endDate = parseSheetDateFlexible_(endRaw);
           const checks = [];
 
           if (!startDate || !endDate) {
@@ -1026,9 +1066,9 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
             const invAmt = parseFloat(String(parentRow[41] || "").replace(/[£$€,\s]/g, "")) || 0;
             const invRef = String(parentRow[42] || "").trim();
             if (invAmt > 0 || invRef) {
-              checks.push({ ok: true, message: `✓ Slot 1 has invoice amount £${invAmt.toFixed(2)}${invRef ? ` (ref: ${invRef})` : ""}` });
+              checks.push({ ok: true, message: `✓ Invoice has amount £${invAmt.toFixed(2)}${invRef ? ` (ref: ${invRef})` : ""}` });
             } else {
-              checks.push({ ok: false, message: `✗ Slot 1 has no invoice amount` });
+              checks.push({ ok: false, message: `✗ No invoice amount found` });
             }
             retainerChecks.push({
               jobName, clientName: clientN, projectCode,
@@ -1058,9 +1098,9 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
               checks.push({ ok: true, message: `Duration: ${fmt(startDate)} → ${fmt(endDate)} (1 month total, single invoice)` });
               checks.push({ ok: true, message: `Single-row retainer (1-month exception) - invoice sits on parent row, no child rows expected` });
               if (hasInvoice) {
-                checks.push({ ok: true, message: `✓ Parent row slot 1 has invoice amount £${parentInvAmt.toFixed(2)}${parentInvRef ? ` (ref: ${parentInvRef})` : ""}` });
+                checks.push({ ok: true, message: `✓ Primary invoice has amount £${parentInvAmt.toFixed(2)}${parentInvRef ? ` (ref: ${parentInvRef})` : ""}` });
               } else {
-                checks.push({ ok: false, message: `✗ Parent row slot 1 has no invoice amount - invoice not yet created` });
+                checks.push({ ok: false, message: `✗ Primary invoice has no amount - invoice not yet created` });
               }
               retainerChecks.push({
                 jobName, clientName: clientN, projectCode,
@@ -1078,27 +1118,12 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
           // Count child rows whose scheduled invoice date (Inv1 sent-date slot) falls
           // in or before the current calendar month - these are "past + current" rows.
           // Expected = that count + 18 future rows (adjusted for period frequency).
-          const parseConfirmedDate = (val) => {
-            if (!val) return null;
-            if (val instanceof Date) return val;
-            const s = String(val).trim();
-            // Handle DD-Mon-YY format e.g. "1-Apr-26"
-            const m = s.match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2})$/);
-            if (m) {
-              const months = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 };
-              const yr = 2000 + parseInt(m[3], 10);
-              return new Date(yr, months[m[2]], parseInt(m[1], 10));
-            }
-            const d = new Date(val);
-            return isNaN(d.getTime()) ? null : d;
-          };
-
           const today = new Date();
           const endOfCurrentMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0);
           endOfCurrentMonth.setHours(23, 59, 59, 999);
 
           const pastAndCurrentRows = childRows.filter(({ row: cr }) => {
-            const sentDate = parseConfirmedDate(cr[43]); // AR = Inv1 sent date
+            const sentDate = parseSheetDateFlexible_(cr[43]); // AR = Inv1 sent date
             return sentDate && sentDate <= endOfCurrentMonth;
           }).length;
 
@@ -1125,14 +1150,14 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
           });
 
           let allHaveInvoice = true;
-          for (const { row: cr, sheetRow: sr } of childRows) {
+          for (const { row: cr } of childRows) {
             if (!cr[41]) {
-              checks.push({ ok: false, message: `✗ Row ${sr}: invoice slot 1 is empty` });
+              checks.push({ ok: false, message: `✗ Scheduled billing entry has no invoice amount` });
               allHaveInvoice = false;
             }
           }
           if (allHaveInvoice && childRows.length > 0) {
-            checks.push({ ok: true, message: `✓ All ${childRows.length} child rows have invoice amounts` });
+            checks.push({ ok: true, message: `✓ All ${childRows.length} scheduled billing entries have invoice amounts` });
           }
 
           retainerChecks.push({
@@ -1181,42 +1206,48 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
         for (const entry of deletedLogEntriesToUse) {
           const details = String(entry[3] || "");
           // Format: "[Retainers] Trimmed N excess child row(s) (Parent Row: N) for CLIENT | JOB"
-          const pattern = /Trimmed\s+\d+\s+excess\s+child\s+rows?\(s?\)(?:\s*\(Parent\s+Row:\s*\d+\))?\s*for\s+([^|]+)\s*\|\s*([^\[\n]+)/gi;
+          const pattern = /(?:\[Retainers\s*-\s*(Confirmed|Pipeline)\]\s*)?Trimmed\s+\d+\s+(?:excess\s+)?child\s+rows?\(s?\)(?:\s*\(Parent\s+Row:\s*\d+\))?\s*for\s+([^|]+)\|\s*([^\n]+)/gi;
           let m;
           while ((m = pattern.exec(details)) !== null) {
             if (targetLine) {
               const normMatch = m[0].replace(/\s+/g, " ").trim().toLowerCase();
               const normTarget = targetLine.replace(/\s+/g, " ").trim().toLowerCase();
-              const clientLower = m[1].trim().toLowerCase();
-              const jobLower = m[2].trim().toLowerCase();
+              const clientLower = m[2].trim().toLowerCase();
+              const jobLower = m[3].trim().toLowerCase();
               const isMatch = normMatch.includes(normTarget) || normTarget.includes(normMatch) ||
                 (normTarget.includes(jobLower) && (normTarget.includes(clientLower) || !clientLower));
               if (!isMatch) continue;
             }
             affectedRetainerJobs.push({
-              clientNameFromLog: m[1].trim(),
-              jobName: m[2].trim(),
+              tab: m[1] ? m[1].trim() : "Confirmed",
+              clientNameFromLog: m[2].trim(),
+              jobName: m[3].trim(),
               logTimestamp: String(entry[0] || "")
             });
           }
         }
 
         if (affectedRetainerJobs.length === 0 && targetLine) {
-          const targetPattern = /Trimmed\s+\d+\s+excess\s+child\s+rows?\(s?\)(?:\s*\(Parent\s+Row:\s*\d+\))?\s*for\s+([^|]+)\s*\|\s*([^\[\n]+)/i;
+          const targetPattern = /(?:\[Retainers\s*-\s*(Confirmed|Pipeline)\]\s*)?Trimmed\s+\d+\s+(?:excess\s+)?child\s+rows?\(s?\)(?:\s*\(Parent\s+Row:\s*\d+\))?\s*for\s+([^|]+)\|\s*([^\n]+)/i;
           const tm = targetPattern.exec(targetLine);
           if (tm) {
             affectedRetainerJobs.push({
-              clientNameFromLog: tm[1].trim(),
-              jobName: tm[2].trim(),
+              tab: tm[1] ? tm[1].trim() : "Confirmed",
+              clientNameFromLog: tm[2].trim(),
+              jobName: tm[3].trim(),
               logTimestamp: "",
             });
           }
         }
+        for (const j of affectedRetainerJobs) {
+          const rowM = (targetLine || "").match(/Parent\s+Row:\s*(\d+)/i);
+          if (!j.logSheetRow && rowM) j.logSheetRow = parseInt(rowM[1], 10);
+        }
 
-        // Deduplicate by client + job
+        // Deduplicate by tab + client + job
         const seenJobs = new Set();
         let dedupedJobs = affectedRetainerJobs.filter(j => {
-          const key = `${j.clientNameFromLog}|||${j.jobName}`;
+          const key = `${j.tab || "Confirmed"}___${j.clientNameFromLog}___${j.jobName}`;
           if (seenJobs.has(key)) return false;
           seenJobs.add(key);
           return true;
@@ -1233,43 +1264,87 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
         }
         console.log(`  ✓ Parsed ${dedupedJobs.length} affected retainer jobs: ${JSON.stringify(dedupedJobs)}`);
 
-        // Read Confirmed tab and KeyInfo!F18
+        // Read Confirmed, Pipeline, and KeyInfo!F18
         const delBatchResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
           spreadsheetId: clientSheetIdClean,
-          ranges: ["Confirmed!A1:BJ5000", "KeyInfo!F18"],
+          ranges: ["Confirmed!A1:BJ5000", "Pipeline!A1:BH5000", "KeyInfo!F18"],
         }));
         const delConfirmedRows = delBatchResp.data.valueRanges?.[0]?.values || [];
-        const deletedRetainerDurMode = String(delBatchResp.data.valueRanges?.[1]?.values?.[0]?.[0] || "Raw date rounding").trim() || "Raw date rounding";
+        const delPipelineRows = delBatchResp.data.valueRanges?.[1]?.values || [];
+        const deletedRetainerDurMode = String(delBatchResp.data.valueRanges?.[2]?.values?.[0]?.[0] || "Raw date rounding").trim() || "Raw date rounding";
         const retainerChecks = [];
 
         for (const job of dedupedJobs) {
+          const targetTab = job.tab || "Confirmed";
+          const tabRows = targetTab === "Pipeline" ? delPipelineRows : delConfirmedRows;
           const jobNameLower = job.jobName.toLowerCase();
           const clientLower = job.clientNameFromLog.toLowerCase();
 
-          // Find parent row by client + job name
+          // Find parent row by log row number first, then revenue-bearing client + job match
           let parentRowIdx = -1;
-          for (let ri = 0; ri < delConfirmedRows.length; ri++) {
-            const r = delConfirmedRows[ri];
-            const rClient = String(r[0] || "").trim().toLowerCase();
-            const rJob = String(r[1] || "").trim().toLowerCase();
-            if (rClient === clientLower && rJob === jobNameLower) {
-              parentRowIdx = ri;
-              break;
+          if (job.logSheetRow) {
+            const logIdx = job.logSheetRow - 1;
+            if (logIdx >= 0 && logIdx < tabRows.length) {
+              const r = tabRows[logIdx] || [];
+              if (String(r[0] || "").trim().toLowerCase() === clientLower && String(r[1] || "").trim().toLowerCase() === jobNameLower) {
+                parentRowIdx = logIdx;
+              }
+            }
+          }
+          if (parentRowIdx === -1) {
+            for (let ri = 0; ri < tabRows.length; ri++) {
+              const r = tabRows[ri];
+              const rClient = String(r[0] || "").trim().toLowerCase();
+              const rJob = String(r[1] || "").trim().toLowerCase();
+              const hasRevenue = !!(r[32]) || (targetTab === "Confirmed" && hasNonZeroMoney_(r[17]));
+              if (rClient === clientLower && rJob === jobNameLower && hasRevenue) {
+                parentRowIdx = ri;
+                break;
+              }
+            }
+          }
+          if (parentRowIdx === -1) {
+            for (let ri = 0; ri < tabRows.length; ri++) {
+              const r = tabRows[ri];
+              if (String(r[0] || "").trim().toLowerCase() === clientLower && String(r[1] || "").trim().toLowerCase() === jobNameLower) {
+                parentRowIdx = ri;
+                break;
+              }
             }
           }
 
           if (parentRowIdx === -1) {
-            retainerChecks.push({
-              jobName: job.jobName,
-              clientName: job.clientNameFromLog,
-              status: "issue",
-              message: `✗ Job "${job.jobName}" (${job.clientNameFromLog}) not found in Confirmed tab`,
-              checks: [],
-            });
+            const fallbackTab = targetTab === "Pipeline" ? "Confirmed" : "Pipeline";
+            const fallbackRows = targetTab === "Pipeline" ? delConfirmedRows : delPipelineRows;
+            let fallbackIdx = -1;
+            for (let ri = 0; ri < fallbackRows.length; ri++) {
+              const r = fallbackRows[ri];
+              if (String(r[0] || "").trim().toLowerCase() === clientLower && String(r[1] || "").trim().toLowerCase() === jobNameLower) {
+                fallbackIdx = ri;
+                break;
+              }
+            }
+            if (fallbackIdx !== -1) {
+              retainerChecks.push({
+                jobName: job.jobName,
+                clientName: job.clientNameFromLog,
+                status: "info",
+                message: `✓ Job "${job.jobName}" (${job.clientNameFromLog}) moved to ${fallbackTab === "Confirmed" ? "confirmed jobs" : "pipeline"} - originally updated in ${targetTab === "Confirmed" ? "confirmed jobs" : "pipeline"}`,
+                checks: [],
+              });
+            } else {
+              retainerChecks.push({
+                jobName: job.jobName,
+                clientName: job.clientNameFromLog,
+                status: "issue",
+                message: `✗ Job "${job.jobName}" (${job.clientNameFromLog}) not found in ${targetTab === "Confirmed" ? "confirmed jobs" : "pipeline"}`,
+                checks: [],
+              });
+            }
             continue;
           }
 
-          const parentRow = delConfirmedRows[parentRowIdx];
+          const parentRow = tabRows[parentRowIdx];
           const parentSheetRow = parentRowIdx + 1;
           const jobClient = String(parentRow[0] || "").trim();
           const jobName2 = String(parentRow[1] || "").trim();
@@ -1278,50 +1353,28 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
           const jobStart = String(parentRow[37] || "").trim();
           const jobEnd = String(parentRow[38] || "").trim();
 
-          console.log(`  Found "${job.jobName}" (${job.clientNameFromLog}) at Confirmed row ${parentSheetRow}: start="${jobStart}", end="${jobEnd}"`);
+          console.log(`  Found "${job.jobName}" (${job.clientNameFromLog}) at ${targetTab} row ${parentSheetRow}: start="${jobStart}", end="${jobEnd}"`);
 
           // Collect child rows (same client + job, no revenue/recharged/start/end)
           const childRows = [];
-          for (let ri = parentRowIdx + 1; ri < delConfirmedRows.length; ri++) {
-            const r = delConfirmedRows[ri];
+          for (let ri = parentRowIdx + 1; ri < tabRows.length; ri++) {
+            const r = tabRows[ri];
             const rClient = String(r[0] || "").trim().toLowerCase();
             const rJob = String(r[1] || "").trim().toLowerCase();
             if (rClient !== clientLower || rJob !== jobNameLower) break;
-            if (r[32] || hasNonZeroMoney_(r[17]) || r[37] || r[38]) break; // has revenue/recharged/start/end = another parent
+            if (r[32] || (targetTab === "Confirmed" && hasNonZeroMoney_(r[17])) || r[37] || r[38]) break; // has revenue/recharged/start/end = another parent
             childRows.push({ row: r, sheetRow: ri + 1 });
           }
 
           const checks = [];
 
-          // Parse dates
-          const parseDate = (s) => {
-            if (!s) return null;
-            const months = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 };
-            const m2 = String(s).match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})$/);
-            if (m2) {
-              const yr = m2[3].length === 2 ? 2000 + parseInt(m2[3], 10) : parseInt(m2[3], 10);
-              return new Date(yr, months[m2[2]], parseInt(m2[1], 10));
-            }
-            if (s instanceof Date) {
-              if (isNaN(s.getTime())) return null;
-              if (s.getFullYear() < 100) s.setFullYear(s.getFullYear() + 2000);
-              return s;
-            }
-            const d = new Date(s);
-            if (!isNaN(d.getTime())) {
-              if (d.getFullYear() < 100) d.setFullYear(d.getFullYear() + 2000);
-              return d;
-            }
-            return null;
-          };
-
-          const startDate = parseDate(jobStart);
-          const endDate = parseDate(jobEnd);
+          const startDate = parseSheetDateFlexible_(jobStart);
+          const endDate = parseSheetDateFlexible_(jobEnd);
 
           if (!startDate || !endDate) {
             retainerChecks.push({
               jobName: jobName2, clientName: jobClient, projectCode,
-              parentSheetRow, status: "info",
+              parentSheetRow, tab: targetTab, status: "info",
               message: `No start/end dates set on this retainer - cannot verify row coverage`,
               checks: [],
             });
@@ -1333,7 +1386,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
           let periodLabel = "monthly";
           if (childRows.length > 0 && monthlyRevenue > 0) {
             const firstGross = parseFloat(String(childRows[0].row[41] || "").replace(/[£$€,\s]/g, "")) || 0;
-            const firstRech = parseFloat(String(childRows[0].row[46] || "").replace(/[£$€,\s]/g, "")) || 0;
+            const firstRech = targetTab === "Confirmed" ? (parseFloat(String(childRows[0].row[46] || "").replace(/[£$€,\s]/g, "")) || 0) : 0;
             const firstInv = Math.max(0, firstGross - firstRech);
             if (firstInv > 0) {
               const ratio = Math.round(firstInv / monthlyRevenue);
@@ -1347,26 +1400,40 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
             }
           }
 
+          const fmt = (d) => d.toLocaleDateString("en-GB", { month: "short", year: "2-digit" });
+          const isNoEnd = isNoEndDateSentinel(parentRow[38]) || isNoEndDateSentinel(endDate);
+
+          if (isVariableRetainerRow(parentRow)) {
+            checks.push({ ok: true, message: `Variable retainer monthly row: ${fmt(startDate)} → ${fmt(endDate)}` });
+            retainerChecks.push({
+              jobName: jobName2, clientName: jobClient, projectCode,
+              parentSheetRow, tab: targetTab, status: childRows.length === 0 ? "ok" : "issue",
+              periodLabel: "variable monthly", checks,
+            });
+            continue;
+          }
+
+          const monthsDiff = computeInclusiveRetainerMonths(startDate, endDate, deletedRetainerDurMode);
           const parentInvAmt2 = parseFloat(String(parentRow[41] || "").replace(/[£$€,\s]/g, "")) || 0;
+          const parentInvRef2 = String(parentRow[42] || "").trim();
+          if (childRows.length === 0 && !isNoEnd && monthsDiff === 1 && (parentInvAmt2 > 0 || parentInvRef2)) {
+            checks.push({ ok: true, message: `Duration: ${fmt(startDate)} → ${fmt(endDate)} (1 month total, single invoice)` });
+            retainerChecks.push({
+              jobName: jobName2, clientName: jobClient, projectCode,
+              parentSheetRow, tab: targetTab, status: "ok",
+              periodLabel: "single invoice", checks,
+            });
+            continue;
+          }
 
           // Rolling 18-month runway: count rows with scheduled date ≤ end of current month
-          const parseConfDate = (val) => {
-            if (!val) return null;
-            if (val instanceof Date) return val;
-            const s2 = String(val).trim();
-            const months2 = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 };
-            const m3 = s2.match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2})$/);
-            if (m3) return new Date(2000 + parseInt(m3[3], 10), months2[m3[2]], parseInt(m3[1], 10));
-            const d = new Date(val); return isNaN(d.getTime()) ? null : d;
-          };
           const today2 = new Date();
           const endOfCurrentMonth = new Date(today2.getFullYear(), today2.getMonth() + 1, 0);
           endOfCurrentMonth.setHours(23, 59, 59, 999);
           const pastAndCurrentRows = childRows.filter(({ row: cr }) => {
-            const sentDate = parseConfDate(cr[43]);
+            const sentDate = parseSheetDateFlexible_(cr[43]);
             return sentDate && sentDate <= endOfCurrentMonth;
           }).length;
-          const monthsDiff = computeInclusiveRetainerMonths(startDate, endDate, deletedRetainerDurMode);
 
           const totalPeriods = Math.ceil(monthsDiff / periodMonths);
           const futurePeriodsInContract = Math.max(0, totalPeriods - pastAndCurrentRows);
@@ -1374,10 +1441,14 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
           const expectedChildRows = pastAndCurrentRows + futureRows;
 
           const actualChildRows = childRows.length;
-          const fmt = (d) => d.toLocaleDateString("en-GB", { month: "short", year: "2-digit" });
 
           const durationOk = actualChildRows === expectedChildRows;
-          checks.push({ ok: true, message: `Duration: ${fmt(startDate)} → ${fmt(endDate)} (${monthsDiff} months total, ${periodLabel})` });
+          checks.push({
+            ok: true,
+            message: isNoEnd
+              ? `Duration: ${fmt(startDate)} → No end date (ongoing, ${periodLabel})`
+              : `Duration: ${fmt(startDate)} → ${fmt(endDate)} (${monthsDiff} months total, ${periodLabel})`
+          });
           checks.push({
             ok: durationOk,
             message: durationOk
@@ -1387,7 +1458,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
 
           retainerChecks.push({
             jobName: jobName2, clientName: jobClient, projectCode,
-            parentSheetRow, status: durationOk ? "ok" : "issue",
+            parentSheetRow, tab: targetTab, status: durationOk ? "ok" : "issue",
             periodLabel, checks,
           });
         }
@@ -1431,8 +1502,8 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
 
         // Each AutoLog row may contain multiple stale invoice lines in col D (details)
         // Parse each line of the form:
-        // "[Confirmed] Stale Invoice - Row N, CLIENT | JOB, Slot N: Date moved DD-Mon-YY -> DD-Mon-YY"
-        const stalePattern = /\[([^\]]+)\]\s*Stale Invoice\s*[-–]\s*Row\s*(\d+),\s*([^|]+)\|\s*(.+?),\s*Slot\s*(\d+):\s*Date moved\s*([\d\-A-Za-z]+)\s*->\s*([\d\-A-Za-z]+)/gi;
+        // "[Confirmed] Stale Invoice - Row N, CLIENT | JOB (Project|Retainer), Slot N: (£Amt - )?Date moved DD-Mon-YY -> DD-Mon-YY"
+        const stalePattern = /\[([^\]]+)\]\s*Stale Invoice\s*[-–]\s*Row\s*(\d+),\s*([^|]+)\|\s*(.+?),\s*Slot\s*(\d+):\s*(?:£[0-9.,]+\s*[-–]\s*)?Date moved\s*([\d\-A-Za-z]+)\s*->\s*([\d\-A-Za-z]+)/gi;
 
         for (const entry of staleEntriesToUse) {
           const details = String(entry[3] || "");
@@ -1448,26 +1519,26 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
             const tab = match[1].trim();   // "Confirmed"
             const rowNum = parseInt(match[2].trim(), 10);
             const jobClient = match[3].trim();
-            const jobName = match[4].trim();
+            const { cleanName: jobName, jobType: jobTypeFromLog } = stripJobTypeSuffix_(match[4].trim());
             const slotNum = parseInt(match[5].trim(), 10);
+            const effectiveSlot = slotNum > 3 ? ((slotNum - 1) % 3) + 1 : slotNum;
             const oldDate = match[6].trim();
             const newDate = match[7].trim();
 
-            let isResolved = false;
+            let resultStatus = "issue";
             let resolutionMsg = "Slot is empty or contains a placeholder.";
             const checks = [];
             let targetSheetRow = null;
             let actualRowNum = rowNum;
 
             const targetClient = jobClient.trim().toLowerCase();
-            const targetJob = jobName.trim().toLowerCase();
 
             // 1. Try original row
             if (tab === "Confirmed" && rowNum > 0 && rowNum <= confirmedRows.length) {
               const r = confirmedRows[rowNum - 1] || [];
               const rClient = String(r[0] || "").trim().toLowerCase();
-              const rJob = String(r[1] || "").trim().toLowerCase();
-              if (rClient === targetClient && (rJob === targetJob || rJob.includes(targetJob))) {
+              const rJob = String(r[1] || "").trim();
+              if (rClient === targetClient && jobNamesMatch_(rJob, jobName)) {
                 targetSheetRow = r;
               }
             }
@@ -1478,8 +1549,8 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
               for (let i = 0; i < confirmedRows.length; i++) {
                 const r = confirmedRows[i] || [];
                 const rClient = String(r[0] || "").trim().toLowerCase();
-                const rJob = String(r[1] || "").trim().toLowerCase();
-                if (rClient === targetClient && (rJob === targetJob || rJob.includes(targetJob))) {
+                const rJob = String(r[1] || "").trim();
+                if (rClient === targetClient && jobNamesMatch_(rJob, jobName)) {
                   matchingRows.push({ row: r, index: i + 1 });
                 }
               }
@@ -1488,8 +1559,8 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
                 targetSheetRow = matchingRows[0].row;
                 actualRowNum = matchingRows[0].index;
               } else if (matchingRows.length > 1) {
-                // For multi-row retainers, find the specific child row by checking the date
-                const slotCols = { 1: { sent: 43 }, 2: { sent: 50 }, 3: { sent: 57 } }[slotNum];
+                // For multi-row retainers or slots, find the specific row by checking the date
+                const slotCols = { 1: { sent: 43 }, 2: { sent: 50 }, 3: { sent: 57 } }[effectiveSlot];
                 let found = false;
                 if (slotCols) {
                   const dateMatch = matchingRows.find(m => {
@@ -1509,7 +1580,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
               }
             }
 
-            let resolvedJobType = "";
+            let resolvedJobType = jobTypeFromLog || "";
             let resolvedInvoiceAmount = "";
             let resolvedProjectCode = "";
 
@@ -1520,8 +1591,8 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
                 for (let pi = actualRowNum - 2; pi >= 1; pi--) {
                   const pr = confirmedRows[pi] || [];
                   const prClient = String(pr[0] || "").trim().toLowerCase();
-                  const prJob = String(pr[1] || "").trim().toLowerCase();
-                  if (prClient === targetClient && (prJob === targetJob || prJob.includes(targetJob)) && (pr[32] || pr[35] || pr[37])) {
+                  const prJob = String(pr[1] || "").trim();
+                  if (prClient === targetClient && jobNamesMatch_(prJob, jobName) && (pr[32] || pr[35] || pr[37])) {
                     parentRowForType = pr;
                     break;
                   }
@@ -1531,17 +1602,17 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
               const isMultiRowRetainer = !isVariableRetainerRow(parentRowForType) && (parentRowForType !== targetSheetRow || (actualRowNum < confirmedRows.length && (() => {
                 const nextRow = confirmedRows[actualRowNum] || [];
                 return String(nextRow[0] || "").trim().toLowerCase() === targetClient &&
-                  String(nextRow[1] || "").trim().toLowerCase() === targetJob &&
+                  jobNamesMatch_(String(nextRow[1] || "").trim(), jobName) &&
                   !nextRow[32] && !nextRow[37];
               })()));
-              resolvedJobType = (rawTypeStr.includes("retainer") || isMultiRowRetainer) ? "Retainer" : "Project";
+              resolvedJobType = (rawTypeStr.includes("retainer") || isMultiRowRetainer) ? "Retainer" : (resolvedJobType || "Project");
               resolvedProjectCode = String(parentRowForType[2] || targetSheetRow[2] || "").trim();
 
               const slotCols = {
                 1: { ref: 42, sent: 43, status: 45, amt: 41 },
                 2: { ref: 49, sent: 50, status: 52, amt: 48 },
                 3: { ref: 56, sent: 57, status: 59, amt: 55 },
-              }[slotNum];
+              }[effectiveSlot];
 
               if (slotCols) {
                 const currentRef = String(targetSheetRow[slotCols.ref] || "").trim();
@@ -1556,42 +1627,43 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
                 }
 
                 if (currentRef && !isPlaceholderInvoice(currentRef)) {
-                  isResolved = true;
-                  resolutionMsg = `Slot ${slotNum} now contains a real invoice: #${currentRef} (Sent: ${currentSent || "unknown"}, Status: ${currentStatus || "unknown"}).`;
+                  resultStatus = "ok";
+                  resolutionMsg = `This entry now contains a real invoice: #${currentRef} (Sent: ${currentSent || "unknown"}, Status: ${currentStatus || "unknown"}).`;
                   checks.push({ ok: true, message: `✓ Resolved: ${resolutionMsg}` });
                 } else if (!currentRef && !currentAmt) {
-                  isResolved = true;
-                  resolutionMsg = `Slot ${slotNum} is now completely empty (stale placeholder was removed).`;
+                  resultStatus = "ok";
+                  resolutionMsg = `This entry is now completely empty (stale placeholder was removed).`;
                   checks.push({ ok: true, message: `✓ Resolved: ${resolutionMsg}` });
 
                   const otherInvoices = [];
                   [{ s: 1, ref: 42 }, { s: 2, ref: 49 }, { s: 3, ref: 56 }].forEach(idx => {
-                    if (idx.s !== slotNum) {
+                    if (idx.s !== effectiveSlot) {
                       const r = String(targetSheetRow[idx.ref] || "").trim();
                       if (r && !isPlaceholderInvoice(r)) {
-                        otherInvoices.push(`Slot ${idx.s} (#${r})`);
+                        otherInvoices.push(`#${r}`);
                       }
                     }
                   });
                   if (otherInvoices.length > 0) {
-                    checks.push({ ok: true, message: `ℹ️ Note: Real invoice(s) found in ${otherInvoices.join(" and ")}.` });
+                    checks.push({ ok: true, message: `ℹ️ Note: Real invoice(s) found on this job (${otherInvoices.join(", ")}).` });
                   }
                 } else {
-                  checks.push({ ok: false, message: `✗ Slot ${slotNum} still contains a placeholder (Ref: ${currentRef || "(blank)"}, Amount: ${currentAmt || "(blank)"}).` });
+                  resultStatus = "awaiting_action";
+                  checks.push({
+                    ok: true,
+                    awaiting: true,
+                    message: `Send date moved to ${currentSent || newDate} – still awaiting invoice (${resolvedInvoiceAmount || currentAmt || "£0"}, Ref: ${currentRef || "(blank)"}).`
+                  });
                 }
               } else {
-                checks.push({ ok: false, message: `✗ Invalid slot number parsed from log: ${slotNum}` });
-              }
-
-              if (actualRowNum !== rowNum) {
-                checks.push({ ok: true, message: `ℹ️ Job safely located at row ${actualRowNum} (moved from original row ${rowNum})` });
+                checks.push({ ok: false, message: `✗ Could not identify invoice entry from log` });
               }
             } else {
-              checks.push({ ok: false, message: `✗ Could not locate job "${jobClient} | ${jobName}" anywhere in the Confirmed tab.` });
+              checks.push({ ok: false, message: `✗ Could not locate job "${jobClient} | ${jobName}" in confirmed jobs.` });
             }
 
             results.push({
-              status: isResolved ? "ok" : "issue",
+              status: resultStatus,
               stale: true,
               tab,
               rowNum: actualRowNum,
@@ -1606,9 +1678,9 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
               newDate,
               logTimestamp: timestamp,
               checks,
-              message: isResolved
-                ? `[${tab}] Row ${actualRowNum} - ${jobClient} | ${jobName}, Slot ${slotNum}: Alert resolved.`
-                : `[${tab}] Row ${actualRowNum} - ${jobClient} | ${jobName}, Slot ${slotNum}: date moved ${oldDate} → ${newDate}.`,
+              message: resultStatus === "ok"
+                ? `[${tab === "Confirmed" ? "Confirmed jobs" : tab}] ${jobClient} | ${jobName}: Alert resolved.`
+                : `[${tab === "Confirmed" ? "Confirmed jobs" : tab}] ${jobClient} | ${jobName}: date moved ${oldDate} → ${newDate}.`,
             });
           }
         }
@@ -1661,19 +1733,21 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
             const isResolved = !isStillPresent;
 
             results.push({
-              status: isResolved ? "ok" : "issue",
+              status: isResolved ? "ok" : "awaiting_action",
+              contractor: desc,
               logTimestamp: timestamp,
               checks: [
                 {
-                  ok: isResolved,
+                  ok: true,
+                  awaiting: !isResolved,
                   message: isResolved
-                    ? `✓ Resolved: The vendor "${desc}" is no longer present in the Outgoings tab (Rows 13-110).`
-                    : `✗ Issue: The vendor "${desc}" is still present in the Outgoings tab.`
+                    ? `✓ Resolved: The vendor "${desc}" is no longer present in Outgoings.`
+                    : `Vendor "${desc}" (£${amt}) is present in Outgoings – review whether to keep or merge.`
                 }
               ],
               message: isResolved
                 ? `Vendor "${desc}" no longer exists in Outgoings.`
-                : `Vendor "${desc}" remains in Outgoings.`
+                : `Vendor "${desc}" is present in Outgoings.`
             });
           }
         }
@@ -1713,10 +1787,10 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
         // Pattern for Confirmed direct expenses:
         // "[Confirmed] Row 15, Client | Job, Slot 1: Rec Date updated 05-Jan-26 -> 05-Feb-26"
         // or "[Confirmed] Stale Expense - Row 15, Client | Job, Slot 1: Rec Date updated 05-Jan-26 -> 05-Feb-26"
-        const confirmedPattern = /\[Confirmed\]\s*(?:Stale Expense\s*[-–]\s*)?(?:Row\s*(\d+),\s*)?([^|]+)\|\s*([^,\n]+),\s*Slot\s*(\d+):\s*(?:£[0-9.,]+\s*[-–]\s*)?Rec Date updated\s*([\d\-A-Za-z]+)\s*->\s*([\d\-A-Za-z]+)/gi;
+        const confirmedPattern = /\[Confirmed\]\s*(?:Stale Expense\s*[-–]\s*)?(?:Row\s*(\d+),\s*)?([^|]+)\|\s*(.+?),\s*Slot\s*(\d+):\s*(?:£[0-9.,]+\s*[-–]\s*)?Rec Date updated\s*([\d\-A-Za-z]+)\s*->\s*([\d\-A-Za-z]+)/gi;
 
         // Pattern for Outgoings tab expenses:
-        const outgoingsPattern = /\[Outgoings\]\s*(?:(?:[A-Za-z]{3}\s*\d{2}\s*[-–]\s*)?([^:(]+?)(?:\s*\((?:Row\s*)?(\d+)\))?:\s*(?:£[0-9.,]+\s*[-–]\s*)?Updated stale placeholder date(?:\s*[-–]\s*(.+))?|(?:Stale Expense\s*[-–]\s*)?Row\s*(\d+),\s*([^:]+):\s*Updated stale Placeholder\/Gap date\s*\(Rec:\s*([\d\-A-Za-z]+)\s*->\s*([\d\-A-Za-z]+),\s*Pay:\s*([\d\-A-Za-z]+)\s*->\s*([\d\-A-Za-z]+)\))/gi;
+        const outgoingsPattern = /\[Outgoings\]\s*(?:(?:[A-Za-z]{3}\s*\d{2,4}\s*[-–]\s*)?(.+?)(?:\s*\((?:Row\s*)?(\d+)\))?:\s*(?:£[0-9.,]+\s*[-–]\s*)?Updated stale placeholder date(?:\s*[-–]\s*(.+))?|(?:Stale Expense\s*[-–]\s*)?Row\s*(\d+),\s*([^:]+):\s*Updated stale Placeholder\/Gap date\s*\(Rec:\s*([\d\-A-Za-z]+)\s*->\s*([\d\-A-Za-z]+),\s*Pay:\s*([\d\-A-Za-z]+)\s*->\s*([\d\-A-Za-z]+)\))/gi;
 
         for (const entry of entriesToUse) {
           const details = String(entry[3] || "");
@@ -1734,8 +1808,9 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
             const tab = "Confirmed";
             const rowNum = cMatch[1] ? parseInt(cMatch[1].trim(), 10) : 0;
             const jobClient = cMatch[2].trim();
-            const jobName = cMatch[3].trim();
+            const { cleanName: jobName } = stripJobTypeSuffix_(cMatch[3].trim());
             const slotNum = parseInt(cMatch[4].trim(), 10);
+            const effectiveSlot = slotNum > 3 ? ((slotNum - 1) % 3) + 1 : slotNum;
             const oldDate = cMatch[5].trim();
             const newDate = cMatch[6].trim();
 
@@ -1747,7 +1822,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
               confirmedRows = confirmedResp.data.values || [];
             }
 
-            let isResolved = false;
+            let resultStatus = "issue";
             let resolutionMsg = "Slot is empty or contains an unreceived placeholder.";
             const checks = [];
             let targetSheetRow = null;
@@ -1757,7 +1832,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
             if (rowNum > 0 && rowNum <= confirmedRows.length) {
               const r = confirmedRows[rowNum - 1] || [];
               if (String(r[0] || "").trim().toLowerCase() === jobClient.toLowerCase() &&
-                String(r[1] || "").trim().toLowerCase() === jobName.toLowerCase()) {
+                jobNamesMatch_(String(r[1] || "").trim(), jobName)) {
                 targetSheetRow = r;
               }
             }
@@ -1768,14 +1843,11 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
               for (let i = 0; i < confirmedRows.length; i++) {
                 const r = confirmedRows[i] || [];
                 if (String(r[0] || "").trim().toLowerCase() === jobClient.toLowerCase() &&
-                  String(r[1] || "").trim().toLowerCase() === jobName.toLowerCase()) {
+                  jobNamesMatch_(String(r[1] || "").trim(), jobName)) {
                   matchingRows.push({ row: r, index: i + 1 });
                 }
               }
-              if (matchingRows.length === 1) {
-                targetSheetRow = matchingRows[0].row;
-                actualRowNum = matchingRows[0].index;
-              } else if (matchingRows.length > 1) {
+              if (matchingRows.length >= 1) {
                 targetSheetRow = matchingRows[0].row;
                 actualRowNum = matchingRows[0].index;
               }
@@ -1783,18 +1855,23 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
 
             if (targetSheetRow) {
               const headers = (confirmedRows[0] || []).map(h => String(h || "").toLowerCase().trim());
-              const findHeaderIdx = (patterns) => {
+              const findHeaderIdx = (patterns, fallbackIdx) => {
                 for (const pat of patterns) {
                   const idx = headers.indexOf(pat.toLowerCase().trim());
                   if (idx !== -1) return idx;
                 }
-                return -1;
+                return fallbackIdx;
               };
+              const defaultExpCols = {
+                1: { amt: 76, rec: 78, status: 80, appId: 81 },
+                2: { amt: 83, rec: 85, status: 87, appId: 88 },
+                3: { amt: 90, rec: 92, status: 94, appId: 95 },
+              }[effectiveSlot];
 
-              const colAppId = findHeaderIdx([`dir inv ${slotNum} app id`, `dir inv. ${slotNum} app id`, `direct inv ${slotNum} app id`]);
-              const colAmt = findHeaderIdx([`direct inv ${slotNum} amt`, `direct inv ${slotNum} amount`, `dir inv ${slotNum} amt`]);
-              const colRec = findHeaderIdx([`direct inv ${slotNum} rec date`, `dir inv. ${slotNum} rec date`, `dir inv ${slotNum} rec date`]);
-              const colStat = findHeaderIdx([`dir inv ${slotNum} status`, `direct inv ${slotNum} status`]);
+              const colAppId = findHeaderIdx([`dir inv ${effectiveSlot} app id`, `dir inv. ${effectiveSlot} app id`, `direct inv ${effectiveSlot} app id`], defaultExpCols?.appId ?? -1);
+              const colAmt = findHeaderIdx([`direct inv ${effectiveSlot} amt`, `direct inv ${effectiveSlot} amount`, `dir inv ${effectiveSlot} amt`], defaultExpCols?.amt ?? -1);
+              const colRec = findHeaderIdx([`direct inv ${effectiveSlot} rec date`, `dir inv. ${effectiveSlot} rec date`, `dir inv ${effectiveSlot} rec date`], defaultExpCols?.rec ?? -1);
+              const colStat = findHeaderIdx([`dir inv ${effectiveSlot} status`, `direct inv ${effectiveSlot} status`], defaultExpCols?.status ?? -1);
 
               const currentId = colAppId !== -1 ? String(targetSheetRow[colAppId] || "").trim() : "";
               const currentAmt = colAmt !== -1 ? String(targetSheetRow[colAmt] || "").trim() : "";
@@ -1802,46 +1879,45 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
               const currentStatus = colStat !== -1 ? String(targetSheetRow[colStat] || "").trim() : "";
 
               if (currentId && !isPlaceholderExpense(currentId)) {
-                isResolved = true;
-                resolutionMsg = `Slot ${slotNum} now contains a real expense reference (App ID: ${currentId}${currentStatus ? `, Status: ${currentStatus}` : ""}).`;
+                resultStatus = "ok";
+                resolutionMsg = `This entry now contains a real expense reference (App ID: ${currentId}${currentStatus ? `, Status: ${currentStatus}` : ""}).`;
                 checks.push({ ok: true, message: `✓ Resolved: ${resolutionMsg}` });
               } else if (currentStatus.toLowerCase() === "received" || currentStatus.toLowerCase() === "paid") {
-                isResolved = true;
-                resolutionMsg = `Slot ${slotNum} is now marked as ${currentStatus}.`;
+                resultStatus = "ok";
+                resolutionMsg = `This entry is now marked as ${currentStatus}.`;
                 checks.push({ ok: true, message: `✓ Resolved: ${resolutionMsg}` });
               } else if (!currentId && !currentAmt) {
-                isResolved = true;
-                resolutionMsg = `Slot ${slotNum} is now completely empty (stale placeholder was removed).`;
+                resultStatus = "ok";
+                resolutionMsg = `This entry is now completely empty (stale placeholder was removed).`;
                 checks.push({ ok: true, message: `✓ Resolved: ${resolutionMsg}` });
               } else {
+                resultStatus = "awaiting_action";
                 checks.push({
-                  ok: false,
-                  message: `✗ Slot ${slotNum} still contains an unreceived expense placeholder (Amount: £${currentAmt || "0"}, Rec Date: ${currentRec || newDate}${currentStatus ? `, Status: ${currentStatus}` : ""}).`
+                  ok: true,
+                  awaiting: true,
+                  message: `Receive date moved to ${currentRec || newDate} – still awaiting matching expense (Amount: £${currentAmt || "0"}${currentStatus ? `, Status: ${currentStatus}` : ""}).`
                 });
               }
-
-              if (actualRowNum !== rowNum) {
-                checks.push({ ok: true, message: `ℹ️ Job safely located at row ${actualRowNum} (moved from original row ${rowNum})` });
-              }
             } else {
-              checks.push({ ok: false, message: `✗ Could not locate job "${jobClient} | ${jobName}" in the Confirmed tab.` });
+              checks.push({ ok: false, message: `✗ Could not locate job "${jobClient} | ${jobName}" in confirmed jobs.` });
             }
 
             results.push({
-              status: isResolved ? "ok" : "issue",
+              status: resultStatus,
               stale: true,
               tab,
               rowNum: actualRowNum,
               jobClient,
+              clientName: jobClient,
               jobName,
               slotNum,
               oldDate,
               newDate,
               logTimestamp: timestamp,
               checks,
-              message: isResolved
-                ? `[${tab}] Row ${actualRowNum} - ${jobClient} | ${jobName}, Slot ${slotNum}: Alert resolved.`
-                : `[${tab}] Row ${actualRowNum} - ${jobClient} | ${jobName}, Slot ${slotNum}: receive date moved ${oldDate} → ${newDate}.`
+              message: resultStatus === "ok"
+                ? `[${tab === "Confirmed" ? "Confirmed jobs" : tab}] ${jobClient} | ${jobName}: Alert resolved.`
+                : `[${tab === "Confirmed" ? "Confirmed jobs" : tab}] ${jobClient} | ${jobName}: receive date moved ${oldDate} → ${newDate}.`
             });
           }
 
@@ -1856,13 +1932,13 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
 
             const tab = "Outgoings";
             const parsed = parseStaleExpenseDetail(oMatch[0]);
-            const contractor = parsed?.contractor || oMatch[2]?.trim() || "";
-            const rowNum = parsed?.rowNum || (oMatch[1] ? parseInt(oMatch[1], 10) : 0);
-            let oldRec = "";
-            let newRec = "";
-            let oldPay = "";
-            let newPay = "";
-            const changeText = parsed?.changeText || "";
+            const contractor = (oMatch[1] || parsed?.contractor || oMatch[5] || "").trim();
+            const rowNum = parsed?.rowNum || (oMatch[2] ? parseInt(oMatch[2], 10) : (oMatch[4] ? parseInt(oMatch[4], 10) : 0));
+            let oldRec = oMatch[6] ? oMatch[6].trim() : "";
+            let newRec = oMatch[7] ? oMatch[7].trim() : "";
+            let oldPay = oMatch[8] ? oMatch[8].trim() : "";
+            let newPay = oMatch[9] ? oMatch[9].trim() : "";
+            const changeText = oMatch[3] || parsed?.changeText || "";
             const recM = changeText.match(/Rec:\s*([\d\-A-Za-z]+)\s*->\s*([\d\-A-Za-z]+)/i);
             if (recM) {
               oldRec = recM[1].trim();
@@ -1882,7 +1958,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
               outgoingsRows = outgoingsResp.data.values || [];
             }
 
-            let isResolved = false;
+            let resultStatus = "issue";
             const checks = [];
             let actualRowNum = rowNum;
             let targetRow = null;
@@ -1914,6 +1990,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
                 const noteResp = await withRetry(() => sheets.spreadsheets.get({
                   spreadsheetId: clientSheetIdClean,
                   ranges: [`Outgoings!A${actualRowNum}:AZ${actualRowNum}`],
+                  includeGridData: true,
                   fields: "sheets(data(rowData(values(note,formattedValue))))",
                 }));
                 const rowData = noteResp?.data?.sheets?.[0]?.data?.[0]?.rowData?.[0]?.values || [];
@@ -1960,33 +2037,39 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
                 }
 
                 if (isBlankDateBackfill) {
-                  isResolved = true;
+                  resultStatus = "ok";
                   checks.push({ ok: true, message: `✓ Resolved: Initial placeholder dates populated.` });
                 } else if (foundPlaceholderCount === 0) {
-                  isResolved = true;
+                  resultStatus = "ok";
                   checks.push({ ok: true, message: `✓ Resolved: Placeholder${parsed?.month ? ` in ${parsed.month}` : ""} was replaced with a real expense or removed.` });
                 } else if (!hasUnresolvedPlaceholder) {
-                  isResolved = true;
+                  resultStatus = "ok";
                   checks.push({ ok: true, message: `✓ Resolved: All expense entries for ${contractor}${parsed?.month ? ` in ${parsed.month}` : ""} are marked as Paid/Complete.` });
                 } else {
+                  resultStatus = "awaiting_action";
+                  const dateParts = [];
+                  if (newRec) dateParts.push(`Rec date moved to ${newRec}`);
+                  if (newPay) dateParts.push(`Pay date moved to ${newPay}`);
+                  const movedSummary = dateParts.length > 0 ? dateParts.join(", ") : "Dates updated";
                   checks.push({
-                    ok: false,
-                    message: `✗ Row ${actualRowNum} (${contractor}${parsed?.month ? ` - ${parsed.month}` : ""}) still contains unreceived placeholder expense(s) (Rec date moved to ${newRec}, Pay date to ${newPay}).`
+                    ok: true,
+                    awaiting: true,
+                    message: `${movedSummary} – ${contractor}${parsed?.month ? ` (${parsed.month})` : ""} still holds unreceived placeholder expense(s) awaiting matching expense.`
                   });
                 }
               } catch (e) {
-                // Fallback if cell notes call failed
+                resultStatus = "awaiting_action";
+                const dateParts = [];
+                if (oldRec && newRec) dateParts.push(`Rec date ${oldRec} → ${newRec}`);
+                if (oldPay && newPay) dateParts.push(`Pay date ${oldPay} → ${newPay}`);
                 checks.push({
-                  ok: false,
-                  message: `ℹ️ Stale date moved: Rec date ${oldRec} → ${newRec}, Pay date ${oldPay} → ${newPay}.`
+                  ok: true,
+                  awaiting: true,
+                  message: `ℹ️ Stale date moved: ${dateParts.join(", ") || "Dates updated"}.`
                 });
               }
-
-              if (actualRowNum !== rowNum) {
-                checks.push({ ok: true, message: `ℹ️ Contractor located at row ${actualRowNum} (moved from original row ${rowNum})` });
-              }
             } else {
-              checks.push({ ok: false, message: `✗ Could not locate contractor "${contractor}" in the Outgoings tab.` });
+              checks.push({ ok: false, message: `✗ Could not locate contractor "${contractor}" in Outgoings.` });
             }
 
             let msgDates = "";
@@ -2001,7 +2084,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
             }
 
             results.push({
-              status: isResolved ? "ok" : "issue",
+              status: resultStatus,
               stale: true,
               tab,
               rowNum: actualRowNum,
@@ -2012,9 +2095,9 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
               newPay,
               logTimestamp: timestamp,
               checks,
-              message: isResolved
-                ? `[${tab}] Row ${actualRowNum} - ${contractor}: Alert resolved.`
-                : `[${tab}] Row ${actualRowNum} - ${contractor}: ${msgDates}.`
+              message: resultStatus === "ok"
+                ? `[${tab}] ${contractor}: Alert resolved.`
+                : `[${tab}] ${contractor}: ${msgDates}.`
             });
           }
         }
@@ -2039,18 +2122,16 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
     if (flagType === "crmCopiedConfDelete") {
 
       // Find AutoLog entries containing deletion records
-      const deleteLogEntries = autoLogRows.filter(row => {
-        const details = String(row[3] || "");
-        return details.includes("Deleted Job:") && details.includes("[Confirmed]");
-      });
+      const isConfirmedDeleteEntry = (details) =>
+        (details.includes("Deleted Job:") && details.includes("[Confirmed]")) ||
+        details.includes("Deleted Confirmed Job:");
+
+      const deleteLogEntries = autoLogRows.filter(row => isConfirmedDeleteEntry(String(row[3] || "")));
       console.log(`  ✓ Found ${deleteLogEntries.length} delete log entries in window`);
 
       // Fall back to full AutoLog if nothing in window
       const deleteEntriesToUse = deleteLogEntries.length > 0 ? deleteLogEntries :
-        allAutoLogRows.filter(row => {
-          const details = String(row[3] || "");
-          return details.includes("Deleted Job:") && details.includes("[Confirmed]");
-        });
+        allAutoLogRows.filter(row => isConfirmedDeleteEntry(String(row[3] || "")));
       if (deleteLogEntries.length === 0 && deleteEntriesToUse.length > 0) {
         console.log(`  ↩ Fell back to full AutoLog - found ${deleteEntriesToUse.length} entries`);
       }
@@ -2062,18 +2143,25 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
         });
       } else {
         // Parse each deletion entry
-        // Format: "[Confirmed] Deleted Job: Row N, CLIENT | JOB (ID: CRM-XXXX)"
+        // Format A: "[Confirmed] Deleted Job: Row N, CLIENT | JOB (ID: CRM-XXXX)"
+        // Format B: "Deleted Confirmed Job: Row N, CLIENT (ID: CRM-XXXX)" or "Row N, CLIENT | JOB (ID: CRM-XXXX)"
         const deletedJobs = [];
-        const deletePattern = /\[Confirmed\]\s*Deleted Job:\s*Row\s*(\d+),\s*([^|]+)\|\s*([^(\n]+)\(ID:\s*([^)]+)\)/gi;
+        const deletePattern = /(?:(?:\[Confirmed\]\s*Deleted Job:|Deleted Confirmed Job:)\s*Row\s*(\d+),\s*(?:([^|\n]+?)\s*\|\s*)?(.+?)\s*\(ID:\s*([^)]+)\))/gi;
 
         for (const entry of deleteEntriesToUse) {
           const details = splitAutoLogLogicalLines_(String(entry[3] || "")).join("\n");
           const timestamp = String(entry[0] || "");
           let match;
           while ((match = deletePattern.exec(details)) !== null) {
+            if (targetLine) {
+              const normMatch = match[0].replace(/\s+/g, " ").trim().toLowerCase();
+              const normTarget = targetLine.replace(/\s+/g, " ").trim().toLowerCase();
+              if (!normMatch.includes(normTarget) && !normTarget.includes(normMatch)) continue;
+            }
             const rowNum = match[1].trim();
-            const clientName = match[2].trim();
-            const jobName = match[3].trim();
+            const hasPipe = Boolean(match[2]);
+            const clientName = (hasPipe ? match[2] : match[3]).trim();
+            const jobName = hasPipe ? match[3].trim() : "-";
             const projectCode = match[4].trim(); // e.g. "CRM-1576"
             // Deduplicate by project code
             if (!deletedJobs.find(j => j.projectCode === projectCode)) {
@@ -2127,12 +2215,12 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
             }
 
             if (confirmedRowIdx === -1) {
-              checks.push({ ok: true, message: `✓ Not found in Confirmed tab - job successfully removed` });
+              checks.push({ ok: true, message: `✓ Not found in confirmed jobs - job successfully removed` });
             } else {
-              checks.push({ ok: false, message: `✗ Job still exists in Confirmed tab at row ${confirmedRowIdx + 1} - deletion may have failed` });
+              checks.push({ ok: false, message: `✗ Job still exists in confirmed jobs - deletion may have failed` });
             }
 
-            // ── Check 2: Pipeline tab ───────────────────────────────────
+            // ── Check 2: Pipeline jobs ───────────────────────────────────
             // Search by project code (col C = index 2), fallback client+job
             let pipelineRowIdx = -1;
             for (let ri = 1; ri < pipelineRows.length; ri++) {
@@ -2148,7 +2236,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
             }
 
             if (pipelineRowIdx === -1) {
-              checks.push({ ok: false, message: `⚠ Job not found in Pipeline tab - notable, as deleted Confirmed jobs are usually still in Pipeline` });
+              checks.push({ ok: false, message: `⚠ Job not found in pipeline jobs - notable, as deleted confirmed jobs are usually still in pipeline` });
             } else {
               const pipeRow = pipelineRows[pipelineRowIdx];
               // AN = col 39 (0-indexed), DD = col 109 (0-indexed)
@@ -2161,7 +2249,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
               const copiedStatus = String(pipeRow[107] || "").trim(); // DD
               checks.push({
                 ok: true,
-                message: `Job found in Pipeline tab at row ${pipelineRowIdx + 1}` +
+                message: `Job found in pipeline jobs` +
                   ` - likelihood: ${likelihood || "(blank)"}` +
                   `, "Copied to conf?" = ${copiedStatus || "(blank)"}`,
               });
@@ -2183,9 +2271,18 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
 
     } // end crmCopiedConfDelete
 
-    const overallOk = results.every(r => r.status === "ok" || r.status === "info");
-    console.log(`  ✅ Analysis complete: ${results.length} items, overall ${overallOk ? "OK" : "ISSUES FOUND"}`);
-    const responsePayload = { success: true, flagType, results, overallOk };
+    const hasIssues = results.some(r => r.status === "issue");
+    const hasAwaitingAction = !hasIssues && results.some(r => r.status === "awaiting_action");
+    const overallOk = !hasIssues;
+    console.log(`  ✅ Analysis complete: ${results.length} items, overall ${overallOk ? (hasAwaitingAction ? "AWAITING ACTION" : "OK") : "ISSUES FOUND"}`);
+    const responsePayload = {
+      success: true,
+      analysisVersion: NO_ACTION_ANALYSIS_VERSION,
+      flagType,
+      results,
+      overallOk,
+      hasAwaitingAction,
+    };
 
     if (targetLine && acIdClean && clientName && !req.body.secret) {
       scheduleWaitUntil_(async () => {
@@ -2304,7 +2401,7 @@ export async function handleCheckOutgoingsCell(req, res, sheets) {
       valueRenderOption: "UNFORMATTED_VALUE",
     });
     const rows = resp.data.values || [];
-    if (rows.length === 0) return res.status(200).json({ success: false, error: "Outgoings tab is empty" });
+    if (rows.length === 0) return res.status(200).json({ success: false, error: "Outgoings has no entries" });
 
     const headerRow = rows[0] || [];
     let targetColIndex = -1;

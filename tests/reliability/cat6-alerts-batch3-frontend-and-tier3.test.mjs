@@ -374,9 +374,9 @@ test("Batch 3 Fix 3.8: /api/triage rejects non-admin get_ignored_alerts & unigno
             ["Timestamp", "Category", "Summary", "Details"],
             [
               new Date().toISOString(),
-              "Expense Sync",
-              "New outgoings added",
-              `[Outgoings] Created New Row: Office Supplies (£120.00)`,
+              "Retainers",
+              "Retainer invoices created",
+              `[Retainers - Pipeline] Added 2 child row(s) (Parent Row: 3) for Client Alpha | Monthly Retainer`,
             ],
           ],
         },
@@ -391,6 +391,13 @@ test("Batch 3 Fix 3.8: /api/triage rejects non-admin get_ignored_alerts & unigno
         },
         Confirmed: {
           sheetId: 22,
+          values: [
+            ["Client", "Job"],
+            ["Client Alpha", "Monthly Retainer"],
+          ],
+        },
+        Pipeline: {
+          sheetId: 23,
           values: [["Client", "Job"]],
         },
       },
@@ -410,7 +417,7 @@ test("Batch 3 Fix 3.8: /api/triage rejects non-admin get_ignored_alerts & unigno
   }
 
   // 2. handleAnalyzeNoActionFlag sanitizes response for non-admin without mutating Redis precomputed cache
-  const targetDetail = "[Outgoings] Created New Row: Office Supplies (£120.00)";
+  const targetDetail = "[Retainers - Pipeline] Added 2 child row(s) (Parent Row: 3) for Client Alpha | Monthly Retainer";
   await redis.set(
     PRECOMPUTED_KEY,
     JSON.stringify({
@@ -420,7 +427,7 @@ test("Batch 3 Fix 3.8: /api/triage rejects non-admin get_ignored_alerts & unigno
       noActionAlerts: [
         {
           clientName: CLIENT_A,
-          flagType: "expenseAdded",
+          flagType: "retainerInvoicesCreated",
           flagDetail: targetDetail,
           fingerprintHash: "fp_na_1",
         },
@@ -437,7 +444,7 @@ test("Batch 3 Fix 3.8: /api/triage rejects non-admin get_ignored_alerts & unigno
       clientName: CLIENT_A,
       clientSheetId: CLIENT_A_SHEET_ID,
       masterSheetId: CLIENT_A_MASTER_ID,
-      flagType: "expenseAdded",
+      flagType: "retainerInvoicesCreated",
       targetLine: targetDetail,
     },
   });
@@ -447,14 +454,14 @@ test("Batch 3 Fix 3.8: /api/triage rejects non-admin get_ignored_alerts & unigno
   assert.equal(naRes.body.success, true);
   assert.ok(Array.isArray(naRes.body.results) && naRes.body.results.length > 0);
   const serializedNonAdmin = JSON.stringify(naRes.body.results);
-  assert.equal(/\bOutgoings tab\b|\bRows 13-110\b/i.test(serializedNonAdmin), false, "non-admin response must not leak Outgoings tab or Row coordinates");
+  assert.equal(/\bConfirmed tab\b|\brow\s+\d+\b/i.test(serializedNonAdmin), false, "non-admin response must not leak Confirmed tab or row coordinates");
 
   // Wait briefly for scheduled background cache write (25ms timer in handleAnalyzeNoActionFlag)
   await new Promise((r) => setTimeout(r, 60));
   const cachedAfter = JSON.parse(await redis.get(PRECOMPUTED_KEY));
   const cachedResult = cachedAfter.noActionAlerts[0]?.analysisResult?.results?.[0];
   assert.ok(cachedResult, "cached analysisResult should be saved");
-  assert.match(JSON.stringify(cachedResult), /Outgoings tab/, "cached payload must remain un-mutated for admins");
+  assert.match(JSON.stringify(cachedResult), /Confirmed tab \(row 2\)/, "cached payload must remain un-mutated for admins");
 });
 
 test("Batch 3 Fix 3.9: Tier 3 hygiene (variable retainer AutoLog pattern, full cache flush, compaction version bump, transient Redis status, and batch supersede)", async () => {

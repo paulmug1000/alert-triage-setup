@@ -1413,19 +1413,23 @@ export async function loadNativeClientTabRecordsBatch(
       if (finRec) {
         let finalVals = finRec.values_grid || [];
         let finalForms = !valuesOnly ? (baseForms.length > 0 ? baseForms : finRec.values_grid || []) : [];
-        const mergedBg = {
-          ...(finRec.notes_grid?.__bg_colors && typeof finRec.notes_grid.__bg_colors === "object"
-            ? finRec.notes_grid.__bg_colors
-            : {}),
-          ...(baseNotes?.__bg_colors && typeof baseNotes.__bg_colors === "object"
-            ? baseNotes.__bg_colors
-            : {}),
-        };
+        const hasFinBg = Boolean(
+          finRec.notes_grid?.__bg_colors && typeof finRec.notes_grid.__bg_colors === "object"
+        );
+        const resolvedBg = hasFinBg
+          ? { ...finRec.notes_grid.__bg_colors }
+          : baseNotes?.__bg_colors && typeof baseNotes.__bg_colors === "object"
+            ? { ...baseNotes.__bg_colors }
+            : null;
         let finalNotes = {
-          ...(finRec.notes_grid || {}),
           ...baseNotes,
-          ...(Object.keys(mergedBg).length > 0 ? { __bg_colors: mergedBg } : {}),
+          ...(finRec.notes_grid || {}),
         };
+        if (resolvedBg && Object.keys(resolvedBg).length > 0) {
+          finalNotes.__bg_colors = resolvedBg;
+        } else if (hasFinBg) {
+          delete finalNotes.__bg_colors;
+        }
         if (tabName === "Cash" && inputsBundle) {
           const projected = projectCashAdjustmentsToGrid({
             adjustments: inputsBundle.cashAdjustments || [],

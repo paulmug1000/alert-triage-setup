@@ -17,10 +17,19 @@ import {
   resolveSupabaseSheetContext,
   getOrLoadVirtualTabGrid_,
   invalidateMasterEngineCache,
+  applyWriteToGrid2D_,
+  clearRangeInGrid2D_,
+  recomputeReconTabFormulasSync_,
+  bumpCrossInstanceTabRevision_,
+  hashTabNameToSheetId_,
 } from "./masterEngineService.js";
 import { compactGrid2D } from "./gasRuntime/masterFormulaEngine.js";
 import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
 import { tokenizeText, VALID_RECON_CATEGORIES } from "./bankTransactionsService.js";
+import { sanitizeFormulaInput, formatTextForSheetUserEntered } from "./userPermissions.js";
+import { invalidatePmaClientCache } from "./cacheService.js";
+import { unwrapSheetId } from "./sheetTokenService.js";
+import { extractSheetIdFromUrl } from "./sheetsClient.js";
 import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
 
 export const RECON_CONFIG_TABS = ["PLAdds", "Data", "KeyInfo", "Template"];
@@ -2242,4 +2251,996 @@ export async function verifyRelationalReconReadParity({
     errorClientsCount: results.filter((r) => Boolean(r.error)).length,
     results,
   };
+}
+
+// ============================================================================
+// 5. STAGE 9B-2b: DIRECT RELATIONAL SQL RECON WRITERS (ZERO-SHEETS)
+// ============================================================================
+
+const PROTOTYPE_KEYS_RECON = new Set(["__proto__", "constructor", "prototype"]);
+const RECON_NEW_GREEN_RGB = { red: 0.862745, green: 0.988235, blue: 0.905882 };
+const _directReconWriteQueueByClient = new Map();
+
+/**
+ * Returns true when a tenant's Recon workbook runs purely against relational SQL
+ * tables (no `master_sheet_grids` mirroring or live Google Recon Sheet writes needed).
+ */
+export function canUseDirectRelationalReconWrites_(ctx) {
+  return Boolean(
+    ctx?.clientId &&
+      ctx.masterMode === "supabase" &&
+      ctx.reconMode === "relational" &&
+      ctx.reconReadMode === "relational" &&
+      (ctx.syncOrchestratorMode === "native" ||
+        ctx.phase9CalcMode === "pure_relational" ||
+        ctx.gridStorageRetired)
+  );
+}
+
+function runSerializedDirectReconWrite_(clientId, fn) {
+  const key = String(clientId || "__default__");
+  const prev = _directReconWriteQueueByClient.get(key) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  const cleanup = next.finally(() => {
+    if (_directReconWriteQueueByClient.get(key) === cleanup) {
+      _directReconWriteQueueByClient.delete(key);
+    }
+  });
+  _directReconWriteQueueByClient.set(key, cleanup);
+  return next;
+}
+
+async function resolveDirectReconContext_({ reconSheetId, clientName = "" } = {}) {
+  if (!isSupabaseConfigured()) return null;
+  const cleanId = unwrapSheetId(extractSheetIdFromUrl(reconSheetId) || reconSheetId);
+  if (!cleanId && !clientName) return null;
+  const ctx = await resolveSupabaseSheetContext({
+    spreadsheetId: cleanId || undefined,
+    clientName: clientName || undefined,
+  });
+  return canUseDirectRelationalReconWrites_(ctx) ? ctx : null;
+}
+
+async function refreshReconPlAddsAndNativeMasterPl_(
+  supabase,
+  ctx,
+  updatedPeriodRow,
+  { prependTabMeta = null } = {}
+) {
+  const [periodMetaRows, cfgRes] = await Promise.all([
+    fetchAllSelectByClientId_(
+      supabase,
+      "bank_recon_periods",
+      "month_key, pl_adds_json, col_count",
+      ctx.clientId
+    ),
+    supabase
+      .from("pulse_recon_configs")
+      .select("pl_adds_grid, data_grid, key_info_grid, template_meta, tab_list")
+      .eq("client_id", ctx.clientId)
+      .maybeSingle(),
+  ]);
+  if (cfgRes?.error) {
+    throw new Error(`pulse_recon_configs read failed: ${cfgRes.error.message}`);
+  }
+  const cfg = cfgRes?.data || null;
+
+  const periodsByMonth = new Map();
+  for (const p of periodMetaRows || []) {
+    if (p?.month_key) periodsByMonth.set(p.month_key, p);
+  }
+  if (updatedPeriodRow?.month_key) {
+    periodsByMonth.set(updatedPeriodRow.month_key, {
+      month_key: updatedPeriodRow.month_key,
+      pl_adds_json: updatedPeriodRow.pl_adds_json || [],
+      col_count: updatedPeriodRow.col_count || 0,
+    });
+  }
+
+  const rawPlAddsGrid = Array.isArray(cfg?.pl_adds_grid) ? cfg.pl_adds_grid : [];
+  const dataGrid = Array.isArray(cfg?.data_grid) ? cfg.data_grid : [];
+  const rebuiltPlAddsGrid = rebuildReconPlAddsGridFromPeriods({
+    plAddsGrid: rawPlAddsGrid,
+    dataGrid,
+    periods: [...periodsByMonth.values()],
+  });
+
+  const prevTabList = Array.isArray(cfg?.tab_list) ? cfg.tab_list : [];
+  const nextTabList = prependTabMeta?.tab_name
+    ? [
+        prependTabMeta,
+        ...prevTabList.filter((t) => t?.tab_name !== prependTabMeta.tab_name),
+      ]
+    : prevTabList;
+
+  const { error: cfgUpsertErr } = await supabase
+    .from("pulse_recon_configs")
+    .upsert(
+      {
+        client_id: ctx.clientId,
+        client_name: ctx.clientName,
+        pl_adds_grid: rebuiltPlAddsGrid,
+        data_grid: dataGrid,
+        key_info_grid: Array.isArray(cfg?.key_info_grid) ? cfg.key_info_grid : [],
+        template_meta:
+          cfg?.template_meta && typeof cfg.template_meta === "object" ? cfg.template_meta : {},
+        tab_list: nextTabList,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "client_id" }
+    );
+  if (cfgUpsertErr) {
+    throw new Error(`pulse_recon_configs upsert failed: ${cfgUpsertErr.message}`);
+  }
+
+  if (ctx.masterComputeMode === "native" && rebuiltPlAddsGrid.length > 0) {
+    try {
+      const {
+        syncMasterContextGridsToConfig,
+        invalidateClientNativeMasterCompCache,
+        computeAndPersistNativeMasterComparisons,
+      } = await import("./nativeMasterComparisonService.js");
+      await syncMasterContextGridsToConfig(ctx, { PLAdds: rebuiltPlAddsGrid });
+      invalidateClientNativeMasterCompCache(ctx.clientName);
+      await computeAndPersistNativeMasterComparisons(ctx, { source: "db", domains: ["pl"] });
+    } catch (compErr) {
+      console.warn(
+        `[relationalReconService] Native comparison refresh warning (${ctx.clientName}):`,
+        compErr?.message
+      );
+    }
+  }
+}
+
+async function mutateReconPeriodGridDirect_(ctx, monthKey, mutateFn, options = {}) {
+  const cleanTab = String(monthKey || "").trim();
+  if (!isReconMonthTab(cleanTab)) {
+    throw new Error("Invalid recon tabName: must be 4 digits (MMYY).");
+  }
+  const supabase = getSupabaseAdmin();
+  if (!supabase) throw new Error("Supabase client unavailable.");
+
+  return runSerializedDirectReconWrite_(ctx.clientId, async () => {
+    const [periodRes, existingItems] = await Promise.all([
+      supabase
+        .from("bank_recon_periods")
+        .select("*")
+        .eq("client_id", ctx.clientId)
+        .eq("month_key", cleanTab)
+        .maybeSingle(),
+      fetchAllSelectByClientId_(supabase, "bank_recon_items", "*", ctx.clientId, {
+        month_key: cleanTab,
+      }),
+    ]);
+    if (periodRes?.error) {
+      throw new Error(`bank_recon_periods read failed: ${periodRes.error.message}`);
+    }
+    const period = periodRes?.data;
+    if (!period) {
+      throw new Error(`Reconciliation period '${cleanTab}' not found`);
+    }
+
+    let grid = projectReconPeriodToGrid(period, existingItems);
+    const notesGrid =
+      period.notes_grid && typeof period.notes_grid === "object"
+        ? structuredClone(period.notes_grid)
+        : {};
+
+    const mutatedGrid = await mutateFn(grid, notesGrid, period, existingItems);
+    if (Array.isArray(mutatedGrid)) grid = mutatedGrid;
+
+    if (options.recomputeFormulas !== false) {
+      recomputeReconTabFormulasSync_(grid);
+    }
+
+    const parsed = parseReconPeriodTab({
+      clientId: ctx.clientId,
+      clientName: ctx.clientName,
+      monthKey: cleanTab,
+      grid,
+      notesGrid,
+    });
+    const nowIso = new Date().toISOString();
+
+    const { data: upsertedPeriod, error: pErr } = await supabase
+      .from("bank_recon_periods")
+      .upsert({ ...parsed.periodRow, updated_at: nowIso }, { onConflict: "client_id,month_key" })
+      .select("id")
+      .single();
+    if (pErr) {
+      throw new Error(`bank_recon_periods upsert failed: ${pErr.message}`);
+    }
+    const periodId = upsertedPeriod?.id || period.id;
+
+    if (Array.isArray(options.syncItemTypes) && options.syncItemTypes.length > 0) {
+      const targetTypeSet = new Set(options.syncItemTypes);
+      const itemsToUpsert = parsed.items
+        .filter((it) => targetTypeSet.has(it.item_type))
+        .map((it) => ({
+          ...it,
+          period_id: periodId,
+          updated_at: nowIso,
+        }));
+      await upsertInChunks_(
+        supabase,
+        "bank_recon_items",
+        itemsToUpsert,
+        "client_id,month_key,item_type,row_index"
+      );
+
+      const keepKeys = new Set(itemsToUpsert.map((it) => `${it.item_type}::${it.row_index}`));
+      const staleIds = existingItems
+        .filter((r) => targetTypeSet.has(r.item_type) && !keepKeys.has(`${r.item_type}::${r.row_index}`))
+        .map((r) => r.id);
+      for (let i = 0; i < staleIds.length; i += 200) {
+        const { error: delErr } = await supabase
+          .from("bank_recon_items")
+          .delete()
+          .in("id", staleIds.slice(i, i + 200));
+        if (delErr) {
+          throw new Error(`bank_recon_items delete failed: ${delErr.message}`);
+        }
+      }
+    }
+
+    if (options.refreshPlAdds) {
+      await refreshReconPlAddsAndNativeMasterPl_(supabase, ctx, parsed.periodRow);
+    }
+
+    if (
+      options.refreshLearningMap === "always" ||
+      (options.refreshLearningMap === "if_complete" && isReconPeriodComplete(parsed.periodRow))
+    ) {
+      await refreshClientReconLearningMap(ctx, { invalidateCache: false });
+    }
+
+    invalidateClientRelationalReconCache(ctx.clientName);
+    const affectedTabs = options.refreshPlAdds ? [cleanTab, "PLAdds"] : [cleanTab];
+    invalidateMasterEngineCache(ctx.clientName, "recon", affectedTabs);
+    await Promise.all(
+      affectedTabs.map((t) => bumpCrossInstanceTabRevision_(ctx.clientName, "recon", t).catch(() => null))
+    );
+    await invalidatePmaClientCache(
+      ctx.clientSheetId,
+      ctx.masterSheetId,
+      options.pmaCacheScopes || ["cash", "views"]
+    ).catch(() => {});
+
+    return { periodRow: parsed.periodRow, items: parsed.items, ctx };
+  });
+}
+
+function parseNumericLocal_(val) {
+  if (typeof val === "number") return val;
+  if (!val) return 0;
+  const num = parseFloat(String(val).replace(/[£,\s]/g, ""));
+  return Number.isNaN(num) ? 0 : num;
+}
+
+/**
+ * Direct SQL writer for `updateReconTransactionCategory`.
+ */
+export async function updateReconTransactionCategoryDirect({
+  reconSheetId,
+  tabName,
+  rowNum,
+  category,
+  clientName = "",
+}) {
+  const ctx = await resolveDirectReconContext_({ reconSheetId, clientName });
+  if (!ctx) return { handled: false };
+
+  const cleanTab = String(tabName || "").trim();
+  const cleanRow = parseInt(rowNum, 10);
+  await mutateReconPeriodGridDirect_(
+    ctx,
+    cleanTab,
+    (grid, notesGrid) =>
+      applyWriteToGrid2D_(
+        grid,
+        {
+          tabName: cleanTab,
+          startRow0: cleanRow - 1,
+          endRow0: cleanRow - 1,
+          startCol0: 16,
+          endCol0: 16,
+          isSingleCellAnchor: true,
+        },
+        [[sanitizeFormulaInput(category || "")]],
+        {
+          sheetRole: "recon",
+          tabName: cleanTab,
+          valueInputOption: "USER_ENTERED",
+          notesGrid,
+        }
+      ),
+    {
+      recomputeFormulas: true,
+      syncItemTypes: ["reconciled"],
+      refreshPlAdds: false,
+      refreshLearningMap: "if_complete",
+      pmaCacheScopes: ["cash", "views"],
+    }
+  );
+
+  return {
+    handled: true,
+    success: true,
+    tabName: cleanTab,
+    rowNum: cleanRow,
+    category,
+    clientName: ctx.clientName,
+  };
+}
+
+/**
+ * Direct SQL writer for `syncReconBankTransactions`.
+ * Executes colors + clears + A:J/Q writes in a single atomic relational pass.
+ */
+export async function syncReconBankTransactionsDirect({
+  reconSheetId,
+  tabName,
+  transactions = [],
+  allowEmpty = false,
+  clientName = "",
+}) {
+  const ctx = await resolveDirectReconContext_({ reconSheetId, clientName });
+  if (!ctx) return { handled: false };
+
+  const cleanTab = String(tabName || "").trim();
+  if (transactions.length === 0 && !allowEmpty) {
+    return { handled: true, success: true, count: 0, skipped: true, clientName: ctx.clientName };
+  }
+
+  const bankOnlyTxns = (transactions || []).filter(
+    (tx) => tx.isReconciled !== false && !tx.unreconRowNum && tx.source !== "unreconciled_pasted"
+  );
+
+  await mutateReconPeriodGridDirect_(
+    ctx,
+    cleanTab,
+    (grid, notesGrid, _period, existingItems) => {
+      const maxExistingRecRow = existingItems
+        .filter((it) => it.item_type === "reconciled")
+        .reduce((mx, it) => Math.max(mx, Number(it.row_index) || 0), 0);
+      const clearEndRow = Math.max(200, maxExistingRecRow + 5, 2 + bankOnlyTxns.length + 5);
+
+      if (bankOnlyTxns.length > 0 || transactions.length > 0) {
+        const nextBg = Object.create(null);
+        const prevBg =
+          notesGrid.__bg_colors && typeof notesGrid.__bg_colors === "object"
+            ? notesGrid.__bg_colors
+            : {};
+        for (const [k, v] of Object.entries(prevBg)) {
+          if (PROTOTYPE_KEYS_RECON.has(k) || !v || typeof v !== "object") continue;
+          const m = /^(\d+):(\d+)$/.exec(k);
+          if (m) {
+            const r0 = Number(m[1]);
+            const c0 = Number(m[2]);
+            if (r0 >= 2 && r0 < clearEndRow && c0 >= 1 && c0 <= 15) continue;
+          }
+          nextBg[k] = v;
+        }
+        bankOnlyTxns.forEach((tx, idx) => {
+          if (!tx.isNew) return;
+          const r0 = idx + 2;
+          for (let c0 = 1; c0 <= 15; c0++) {
+            nextBg[`${r0}:${c0}`] = { ...RECON_NEW_GREEN_RGB };
+          }
+        });
+        if (Object.keys(nextBg).length > 0) {
+          notesGrid.__bg_colors = nextBg;
+        } else {
+          delete notesGrid.__bg_colors;
+        }
+      }
+
+      // Clear ONLY A3:J<clearEndRow> and Q3:Q<clearEndRow>, preserving K..P (cols 10..15) verbatim
+      let nextGrid = clearRangeInGrid2D_(grid, {
+        tabName: cleanTab,
+        startRow0: 2,
+        endRow0: clearEndRow - 1,
+        startCol0: 0,
+        endCol0: 9,
+      });
+      nextGrid = clearRangeInGrid2D_(nextGrid, {
+        tabName: cleanTab,
+        startRow0: 2,
+        endRow0: clearEndRow - 1,
+        startCol0: 16,
+        endCol0: 16,
+      });
+
+      if (bankOnlyTxns.length === 0) return nextGrid;
+
+      const rowsAJ = [];
+      const rowsQ = [];
+      for (const tx of bankOnlyTxns) {
+        const date = tx.date || "";
+        const payee = tx.payee || "";
+        const particulars = tx.particulars || "";
+        const ref = tx.reference || "";
+        const outAmt = tx.outAmount ? String(tx.outAmount) : "";
+        const inAmt = tx.inAmount ? String(tx.inAmount) : "";
+        const inNum = parseFloat(String(inAmt).replace(/[£,\s]/g, "")) || 0;
+        const cat = tx.category || tx.suggestedCategory || (inNum > 0 ? "Revenue" : "Outgoings");
+        const accountName = tx.accountName || "";
+
+        rowsAJ.push([
+          sanitizeFormulaInput(date),
+          sanitizeFormulaInput(date),
+          formatTextForSheetUserEntered(accountName),
+          formatTextForSheetUserEntered(payee),
+          formatTextForSheetUserEntered(particulars),
+          formatTextForSheetUserEntered(ref),
+          "",
+          "",
+          sanitizeFormulaInput(outAmt),
+          sanitizeFormulaInput(inAmt),
+        ]);
+        rowsQ.push([formatTextForSheetUserEntered(cat)]);
+      }
+
+      nextGrid = applyWriteToGrid2D_(
+        nextGrid,
+        {
+          tabName: cleanTab,
+          startRow0: 2,
+          endRow0: 1 + rowsAJ.length,
+          startCol0: 0,
+          endCol0: 9,
+        },
+        rowsAJ,
+        {
+          sheetRole: "recon",
+          tabName: cleanTab,
+          valueInputOption: "USER_ENTERED",
+          notesGrid,
+        }
+      );
+      nextGrid = applyWriteToGrid2D_(
+        nextGrid,
+        {
+          tabName: cleanTab,
+          startRow0: 2,
+          endRow0: 1 + rowsQ.length,
+          startCol0: 16,
+          endCol0: 16,
+        },
+        rowsQ,
+        {
+          sheetRole: "recon",
+          tabName: cleanTab,
+          valueInputOption: "USER_ENTERED",
+          notesGrid,
+        }
+      );
+      return nextGrid;
+    },
+    {
+      recomputeFormulas: true,
+      syncItemTypes: ["reconciled"],
+      refreshPlAdds: false,
+      refreshLearningMap: "if_complete",
+      pmaCacheScopes: ["cash", "views"],
+    }
+  );
+
+  return {
+    handled: true,
+    success: true,
+    count: bankOnlyTxns.length === 0 ? 0 : transactions.length,
+    clientName: ctx.clientName,
+  };
+}
+
+/**
+ * Direct SQL writer for `syncReconUnreconciledItems`.
+ * Executes clear + CD:CI/CM:CN writes + CP cleanup + PLAdds rebuild atomically.
+ */
+export async function syncReconUnreconciledItemsDirect({
+  reconSheetId,
+  tabName,
+  unreconciledItems = [],
+  clientName = "",
+}) {
+  const ctx = await resolveDirectReconContext_({ reconSheetId, clientName });
+  if (!ctx) return { handled: false };
+
+  const cleanTab = String(tabName || "").trim();
+  await mutateReconPeriodGridDirect_(
+    ctx,
+    cleanTab,
+    (grid, notesGrid, period, existingItems) => {
+      const da1Val = String(
+        grid[0]?.[104] ?? period.raw_da1 ?? period.accounting_platform ?? ""
+      )
+        .trim()
+        .toLowerCase();
+      const isQbDa1 = da1Val.includes("quick");
+      const maxExistingUnrecRow = existingItems
+        .filter((it) => it.item_type === "unreconciled")
+        .reduce((mx, it) => Math.max(mx, Number(it.row_index) || 0), 0);
+      const clearEndRow = Math.max(100, maxExistingUnrecRow, 3 + unreconciledItems.length);
+
+      // Clear ONLY CD4:CI<clearEndRow>, CM4:CN<clearEndRow>, and stale CP (col 93), preserving CJ..CL (87..89)
+      let nextGrid = clearRangeInGrid2D_(grid, {
+        tabName: cleanTab,
+        startRow0: 3,
+        endRow0: clearEndRow - 1,
+        startCol0: 81,
+        endCol0: 86,
+      });
+      nextGrid = clearRangeInGrid2D_(nextGrid, {
+        tabName: cleanTab,
+        startRow0: 3,
+        endRow0: clearEndRow - 1,
+        startCol0: 90,
+        endCol0: 91,
+      });
+      nextGrid = clearRangeInGrid2D_(nextGrid, {
+        tabName: cleanTab,
+        startRow0: 3,
+        endRow0: clearEndRow - 1,
+        startCol0: 93,
+        endCol0: 93,
+      });
+
+      if (unreconciledItems.length === 0) return nextGrid;
+
+      const rowsCD = [];
+      const rowsCM = [];
+      for (const u of unreconciledItems) {
+        const date = u.date || "";
+        const payee = u.payee || "";
+        const particulars = u.particulars || "";
+        const rawNum = Math.abs(parseNumericLocal_(u.amount || u.outAmount || u.inAmount));
+        const isOutflow =
+          u.isNegative !== undefined
+            ? Boolean(u.isNegative)
+            : parseNumericLocal_(u.outAmount) > 0 || parseNumericLocal_(u.amount) < 0;
+        let amt = "";
+        if (rawNum > 0) {
+          if (isQbDa1) {
+            amt = isOutflow ? String(rawNum) : `-${rawNum}`;
+          } else {
+            amt = isOutflow ? `-${rawNum}` : String(rawNum);
+          }
+        }
+        const rawPl = String(u.plCategory || "").trim();
+        const rawCat = String(u.category || u.cashflowCategory || "").trim();
+        let cat = rawPl || rawCat || "";
+        if (cat === "Outgoings" || cat === "Revenue") {
+          cat = rawPl && rawPl !== "Outgoings" && rawPl !== "Revenue" ? rawPl : "";
+        }
+        const vat = u.vatApplies || "No";
+
+        rowsCD.push([
+          "",
+          "",
+          sanitizeFormulaInput(date),
+          formatTextForSheetUserEntered(payee),
+          formatTextForSheetUserEntered(particulars),
+          sanitizeFormulaInput(amt),
+        ]);
+        rowsCM.push([formatTextForSheetUserEntered(cat), formatTextForSheetUserEntered(vat)]);
+      }
+
+      nextGrid = applyWriteToGrid2D_(
+        nextGrid,
+        {
+          tabName: cleanTab,
+          startRow0: 3,
+          endRow0: 2 + rowsCD.length,
+          startCol0: 81,
+          endCol0: 86,
+        },
+        rowsCD,
+        {
+          sheetRole: "recon",
+          tabName: cleanTab,
+          valueInputOption: "USER_ENTERED",
+          notesGrid,
+        }
+      );
+      nextGrid = applyWriteToGrid2D_(
+        nextGrid,
+        {
+          tabName: cleanTab,
+          startRow0: 3,
+          endRow0: 2 + rowsCM.length,
+          startCol0: 90,
+          endCol0: 91,
+        },
+        rowsCM,
+        {
+          sheetRole: "recon",
+          tabName: cleanTab,
+          valueInputOption: "USER_ENTERED",
+          notesGrid,
+        }
+      );
+      return nextGrid;
+    },
+    {
+      recomputeFormulas: true,
+      syncItemTypes: ["unreconciled"],
+      refreshPlAdds: true,
+      refreshLearningMap: false,
+      pmaCacheScopes: ["cash", "views"],
+    }
+  );
+
+  return {
+    handled: true,
+    success: true,
+    count: unreconciledItems.length,
+    clientName: ctx.clientName,
+  };
+}
+
+/**
+ * Direct SQL writer for `setReconDa1Platform`.
+ */
+export async function setReconDa1PlatformDirect({
+  reconSheetId,
+  tabName,
+  platform,
+  clientName = "",
+}) {
+  const ctx = await resolveDirectReconContext_({ reconSheetId, clientName });
+  if (!ctx) return { handled: false };
+
+  const cleanTab = String(tabName || "").trim();
+  const cleanPlatform = String(platform || "").toLowerCase().includes("quick")
+    ? "Quickbooks"
+    : "Xero";
+
+  await mutateReconPeriodGridDirect_(
+    ctx,
+    cleanTab,
+    (grid, notesGrid) =>
+      applyWriteToGrid2D_(
+        grid,
+        {
+          tabName: cleanTab,
+          startRow0: 0,
+          endRow0: 0,
+          startCol0: 104,
+          endCol0: 104,
+          isSingleCellAnchor: true,
+        },
+        [[cleanPlatform]],
+        {
+          sheetRole: "recon",
+          tabName: cleanTab,
+          valueInputOption: "USER_ENTERED",
+          notesGrid,
+        }
+      ),
+    {
+      recomputeFormulas: true,
+      syncItemTypes: ["unreconciled"],
+      refreshPlAdds: true,
+      refreshLearningMap: false,
+      pmaCacheScopes: ["cash", "views"],
+    }
+  );
+
+  return {
+    handled: true,
+    success: true,
+    platform: cleanPlatform,
+    clientName: ctx.clientName,
+  };
+}
+
+/**
+ * Direct SQL writer for `setReconMonthReadyStatus`.
+ */
+export async function setReconMonthReadyStatusDirect({
+  reconSheetId,
+  tabName,
+  isComplete,
+  clientName = "",
+}) {
+  const ctx = await resolveDirectReconContext_({ reconSheetId, clientName });
+  if (!ctx) return { handled: false };
+
+  const cleanTab = String(tabName || "").trim();
+  const boolVal = Boolean(isComplete);
+
+  await mutateReconPeriodGridDirect_(
+    ctx,
+    cleanTab,
+    (grid, notesGrid) => {
+      let nextGrid = applyWriteToGrid2D_(
+        grid,
+        {
+          tabName: cleanTab,
+          startRow0: 0,
+          endRow0: 0,
+          startCol0: 95,
+          endCol0: 95,
+          isSingleCellAnchor: true,
+        },
+        [["Month ready:"]],
+        {
+          sheetRole: "recon",
+          tabName: cleanTab,
+          valueInputOption: "USER_ENTERED",
+          notesGrid,
+        }
+      );
+      nextGrid = applyWriteToGrid2D_(
+        nextGrid,
+        {
+          tabName: cleanTab,
+          startRow0: 1,
+          endRow0: 1,
+          startCol0: 95,
+          endCol0: 95,
+          isSingleCellAnchor: true,
+        },
+        [[boolVal]],
+        {
+          sheetRole: "recon",
+          tabName: cleanTab,
+          valueInputOption: "USER_ENTERED",
+          notesGrid,
+        }
+      );
+      return nextGrid;
+    },
+    {
+      recomputeFormulas: false,
+      syncItemTypes: [],
+      refreshPlAdds: false,
+      refreshLearningMap: "always",
+      pmaCacheScopes: ["outgoings", "expenses", "cash", "views"],
+    }
+  );
+
+  return {
+    handled: true,
+    success: true,
+    isComplete: boolVal,
+    clientName: ctx.clientName,
+  };
+}
+
+/**
+ * Direct SQL writer for `dismissNewBankTransactions`.
+ */
+export async function dismissNewBankTransactionsDirect({
+  reconSheetId,
+  tabName,
+  clientName = "",
+}) {
+  const ctx = await resolveDirectReconContext_({ reconSheetId, clientName });
+  if (!ctx) return { handled: false };
+
+  const cleanTab = String(tabName || "").trim();
+  if (!isReconMonthTab(cleanTab)) {
+    throw new Error("Invalid recon tabName: must be 4 digits (MMYY).");
+  }
+  const supabase = getSupabaseAdmin();
+  if (!supabase) throw new Error("Supabase client unavailable.");
+
+  await runSerializedDirectReconWrite_(ctx.clientId, async () => {
+    const { data: period, error: pReadErr } = await supabase
+      .from("bank_recon_periods")
+      .select("id, notes_grid")
+      .eq("client_id", ctx.clientId)
+      .eq("month_key", cleanTab)
+      .maybeSingle();
+    if (pReadErr) {
+      throw new Error(`bank_recon_periods read failed: ${pReadErr.message}`);
+    }
+    if (!period) {
+      throw new Error(`Reconciliation period '${cleanTab}' not found`);
+    }
+
+    const nextNotes =
+      period.notes_grid && typeof period.notes_grid === "object"
+        ? structuredClone(period.notes_grid)
+        : {};
+    if (nextNotes.__bg_colors && typeof nextNotes.__bg_colors === "object") {
+      const nextBg = Object.create(null);
+      for (const [k, v] of Object.entries(nextNotes.__bg_colors)) {
+        if (PROTOTYPE_KEYS_RECON.has(k) || !v || typeof v !== "object") continue;
+        const m = /^(\d+):(\d+)$/.exec(k);
+        if (m) {
+          const r0 = Number(m[1]);
+          const c0 = Number(m[2]);
+          if (r0 >= 2 && c0 >= 1 && c0 <= 15) continue;
+        }
+        nextBg[k] = v;
+      }
+      if (Object.keys(nextBg).length > 0) {
+        nextNotes.__bg_colors = nextBg;
+      } else {
+        delete nextNotes.__bg_colors;
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const [pUpdRes, itemsUpdRes] = await Promise.all([
+      supabase
+        .from("bank_recon_periods")
+        .update({ notes_grid: nextNotes, updated_at: nowIso })
+        .eq("client_id", ctx.clientId)
+        .eq("month_key", cleanTab),
+      supabase
+        .from("bank_recon_items")
+        .update({ is_new: false, updated_at: nowIso })
+        .eq("client_id", ctx.clientId)
+        .eq("month_key", cleanTab)
+        .eq("item_type", "reconciled")
+        .eq("is_new", true),
+    ]);
+    if (pUpdRes?.error) {
+      throw new Error(`bank_recon_periods update failed: ${pUpdRes.error.message}`);
+    }
+    if (itemsUpdRes?.error) {
+      throw new Error(`bank_recon_items update failed: ${itemsUpdRes.error.message}`);
+    }
+
+    invalidateClientRelationalReconCache(ctx.clientName);
+    invalidateMasterEngineCache(ctx.clientName, "recon", [cleanTab]);
+    await bumpCrossInstanceTabRevision_(ctx.clientName, "recon", cleanTab).catch(() => null);
+    await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["cash", "views"]).catch(() => {});
+  });
+
+  return {
+    handled: true,
+    success: true,
+    clientName: ctx.clientName,
+  };
+}
+
+/**
+ * Direct SQL writer for `ensureReconTabExists` and `updateReconTabNative_`.
+ * Clones `pulse_recon_configs.template_meta`, sets `A1` serial & optional `DA1`,
+ * and creates the normalized `bank_recon_periods` + `bank_recon_items` rows directly.
+ */
+export async function ensureReconTabExistsDirect({
+  reconSheetId,
+  targetCode,
+  rawDate,
+  clientName = "Client",
+  accountingPlatform = null,
+}) {
+  const ctx = await resolveDirectReconContext_({ reconSheetId, clientName });
+  if (!ctx) return { handled: false };
+
+  const cleanTab = String(targetCode || "").trim();
+  if (!isReconMonthTab(cleanTab)) {
+    throw new Error("Invalid recon tabName: must be 4 digits (MMYY).");
+  }
+  const cleanId = unwrapSheetId(extractSheetIdFromUrl(reconSheetId) || reconSheetId);
+  const supabase = getSupabaseAdmin();
+  if (!supabase) throw new Error("Supabase client unavailable.");
+
+  return runSerializedDirectReconWrite_(ctx.clientId, async () => {
+    const [existingPeriodRes, cfgRes] = await Promise.all([
+      supabase
+        .from("bank_recon_periods")
+        .select("id, month_key")
+        .eq("client_id", ctx.clientId)
+        .eq("month_key", cleanTab)
+        .maybeSingle(),
+      supabase
+        .from("pulse_recon_configs")
+        .select("template_meta")
+        .eq("client_id", ctx.clientId)
+        .maybeSingle(),
+    ]);
+    if (existingPeriodRes?.error) {
+      throw new Error(`bank_recon_periods read failed: ${existingPeriodRes.error.message}`);
+    }
+    if (cfgRes?.error) {
+      throw new Error(`pulse_recon_configs read failed: ${cfgRes.error.message}`);
+    }
+
+    if (existingPeriodRes?.data) {
+      return {
+        handled: true,
+        success: true,
+        alreadyExists: true,
+        created: false,
+        tabName: cleanTab,
+        sheetId: hashTabNameToSheetId_(cleanTab),
+        clientName: clientName || ctx.clientName,
+      };
+    }
+
+    const tplMeta = cfgRes?.data?.template_meta;
+    if (!Array.isArray(tplMeta?.values_grid) || tplMeta.values_grid.length === 0) {
+      throw new Error(
+        `Template tab 'Template' not found in Recon Sheet (${cleanId}) for ${clientName || ctx.clientName}`
+      );
+    }
+
+    const grid = tplMeta.values_grid.map((r) => (Array.isArray(r) ? [...r] : []));
+    const notesGrid =
+      tplMeta.notes_grid && typeof tplMeta.notes_grid === "object"
+        ? structuredClone(tplMeta.notes_grid)
+        : {};
+
+    while (grid.length < 1) grid.push([]);
+    while (grid[0].length < 1) grid[0].push("");
+    const serialDateDays = Math.floor(
+      (rawDate.getTime() - Date.UTC(1899, 11, 30)) / 86400000
+    );
+    grid[0][0] = serialDateDays;
+
+    if (accountingPlatform) {
+      const cleanPlatform = String(accountingPlatform).toLowerCase().includes("quick")
+        ? "Quickbooks"
+        : "Xero";
+      while (grid[0].length <= 104) grid[0].push("");
+      grid[0][104] = cleanPlatform;
+    }
+
+    recomputeReconTabFormulasSync_(grid);
+    const parsed = parseReconPeriodTab({
+      clientId: ctx.clientId,
+      clientName: ctx.clientName,
+      monthKey: cleanTab,
+      grid,
+      notesGrid,
+    });
+    const nowIso = new Date().toISOString();
+
+    const { data: createdPeriod, error: insErr } = await supabase
+      .from("bank_recon_periods")
+      .upsert({ ...parsed.periodRow, updated_at: nowIso }, { onConflict: "client_id,month_key" })
+      .select("id")
+      .single();
+    if (insErr) {
+      throw new Error(`bank_recon_periods upsert failed: ${insErr.message}`);
+    }
+    const periodId = createdPeriod?.id;
+
+    if (parsed.items.length > 0 && periodId) {
+      const itemsWithPeriod = parsed.items.map((it) => ({
+        ...it,
+        period_id: periodId,
+        updated_at: nowIso,
+      }));
+      await upsertInChunks_(
+        supabase,
+        "bank_recon_items",
+        itemsWithPeriod,
+        "client_id,month_key,item_type,row_index"
+      );
+    }
+
+    await refreshReconPlAddsAndNativeMasterPl_(supabase, ctx, parsed.periodRow, {
+      prependTabMeta: {
+        tab_name: cleanTab,
+        row_count: parsed.periodRow.row_count || 0,
+        col_count: parsed.periodRow.col_count || 0,
+      },
+    });
+
+    invalidateClientRelationalReconCache(ctx.clientName);
+    invalidateMasterEngineCache(ctx.clientName, "recon", [cleanTab, "PLAdds"]);
+    await Promise.all([
+      bumpCrossInstanceTabRevision_(ctx.clientName, "recon", cleanTab).catch(() => null),
+      bumpCrossInstanceTabRevision_(ctx.clientName, "recon", "PLAdds").catch(() => null),
+    ]);
+    await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["cash", "views"]).catch(() => {});
+
+    return {
+      handled: true,
+      success: true,
+      alreadyExists: false,
+      created: true,
+      tabName: cleanTab,
+      sheetId: hashTabNameToSheetId_(cleanTab),
+      clientName: clientName || ctx.clientName,
+    };
+  });
 }

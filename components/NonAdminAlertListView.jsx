@@ -2,7 +2,7 @@ import React from "react";
 import Spinner from "./Spinner";
 import DateInput from "./DateInput";
 import TruncatedCode from "./TruncatedCode";
-import { stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay } from "../utils/helpers";
+import { stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay } from "../utils/helpers";
 
 const KNOWN_PROACTIVE_TYPES = new Set([
   "retainer_invoice",
@@ -521,9 +521,8 @@ export default function NonAdminAlertListView({
                 const rawAnalysis = noActionAnalysis[alertId] || na.analysisResult;
                 const isLoading = noActionAnalysisLoading[alertId];
                 const displayedResults = filterAnalysisResultsForAlert(rawAnalysis?.results, na.flagDetail);
-                const overallOk = displayedResults.length > 0
-                  ? displayedResults.every(r => r.status === "ok" || r.status === "info")
-                  : (rawAnalysis?.overallOk ?? true);
+                const analysisBanner = getNoActionAnalysisBanner(na.flagType, displayedResults, rawAnalysis, false);
+                const overallOk = analysisBanner.overallOk;
                 const analysis = rawAnalysis ? { ...rawAnalysis, results: displayedResults, overallOk } : null;
 
                 const parsed = parseInfoAlertDetail(na.flagType, na.flagDetail);
@@ -596,6 +595,7 @@ export default function NonAdminAlertListView({
                           {displayClient && <div><strong>End client:</strong> {displayClient}</div>}
                           {parsed.contractor && <div><strong>{parsed.tab === "Outgoings" ? "Vendor:" : "Contractor:"}</strong> {parsed.contractor}</div>}
                           {displayJob && <div><strong>Job:</strong> {displayJob}{displayProjectCode ? ` [${displayProjectCode}]` : ""}</div>}
+                          {!displayJob && displayProjectCode && <div><strong>Project code:</strong> {displayProjectCode}</div>}
                           {displayJobType && <div><strong>Job type:</strong> {displayJobType}</div>}
                           {displayInvoiceAmount && <div><strong>Invoice amount:</strong> {displayInvoiceAmount}</div>}
                           {displayRevenue && <div><strong>Revenue:</strong> {displayRevenue}</div>}
@@ -631,15 +631,15 @@ export default function NonAdminAlertListView({
                           <div style={{ marginTop: "2px" }}>
                             <div style={{
                               padding: "6px 10px", borderRadius: "4px", marginBottom: "8px", fontSize: "12px", fontWeight: "600",
-                              background: overallOk ? "#e8f5e9" : "#fbe9e7", color: overallOk ? "#2e7d32" : "#bf360c",
-                              border: `1px solid ${overallOk ? "#c8e6c9" : "#ffccbc"}`
+                              background: analysisBanner.bg, color: analysisBanner.color,
+                              border: `1px solid ${analysisBanner.border}`
                             }}>
-                              {overallOk ? "✓ Everything looks correct" : "⚠ Issues found - review below"}
+                              {analysisBanner.text}
                             </div>
                             {(analysis.results || []).map((r, ri) => (
                               <div key={ri} style={{
                                 marginBottom: "8px", padding: "8px 10px", borderRadius: "4px",
-                                border: `1px solid ${r.status === "ok" ? "#c8e6c9" : r.status === "issue" ? "#ffccbc" : "#e0e0e0"}`,
+                                border: `1px solid ${r.status === "ok" ? "#c8e6c9" : r.status === "issue" ? "#ffccbc" : r.status === "awaiting_action" ? "#bfdbfe" : "#e0e0e0"}`,
                                 background: "#ffffff",
                               }}>
                                 {(r.jobName || r.projectCode || r.contractor) && (
@@ -652,11 +652,11 @@ export default function NonAdminAlertListView({
                                   </div>
                                 )}
                                 {r.message && (!r.checks || r.checks.length === 0) && (
-                                  <div style={{ fontSize: "12px", color: "#666" }}>{stripRowInfo(r.message)}</div>
+                                  <div style={{ fontSize: "12px", color: "#666" }}>{sanitizeSpreadsheetTerms(stripRowInfo(r.message))}</div>
                                 )}
                                 {(r.checks || []).map((chk, ci) => (
-                                  <div key={ci} style={{ fontSize: "12px", color: chk.ok ? "#2e7d32" : "#c62828", marginTop: "2px" }}>
-                                    {stripRowInfo(chk.message || "")}
+                                  <div key={ci} style={{ fontSize: "12px", color: chk.awaiting ? "#1e40af" : chk.ok ? "#2e7d32" : "#c62828", marginTop: "2px" }}>
+                                    {sanitizeSpreadsheetTerms(stripRowInfo(chk.message || ""))}
                                   </div>
                                 ))}
                               </div>

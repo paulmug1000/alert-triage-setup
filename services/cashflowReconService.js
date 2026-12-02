@@ -22,6 +22,12 @@ import {
   reconstructRelationalReconTabFromBundle,
   getAvailableReconTabsFromBundle,
   sliceReconTabValues,
+  updateReconTransactionCategoryDirect,
+  syncReconBankTransactionsDirect,
+  syncReconUnreconciledItemsDirect,
+  setReconDa1PlatformDirect,
+  setReconMonthReadyStatusDirect,
+  dismissNewBankTransactionsDirect,
 } from "./relationalReconService.js";
 import {
   preloadClientRelationalInputsBundle,
@@ -1631,8 +1637,7 @@ export async function updateReconTransactionCategory({
     throw new Error("Missing reconSheetId, tabName, or rowNum");
   }
 
-  const sheets = await getSheetsClient();
-  const cleanId = extractSheetIdFromUrl(reconSheetId) || reconSheetId;
+  const cleanId = unwrapSheetId(extractSheetIdFromUrl(reconSheetId) || reconSheetId);
   const cleanTab = String(tabName || "").trim();
   if (!/^\d{4}$/.test(cleanTab)) {
     throw new Error("Invalid recon tabName: must be 4 digits (MMYY).");
@@ -1641,6 +1646,19 @@ export async function updateReconTransactionCategory({
   if (isNaN(cleanRow) || cleanRow < 3 || cleanRow > 500) {
     throw new Error("Invalid rowNum.");
   }
+
+  const directRes = await updateReconTransactionCategoryDirect({
+    reconSheetId: cleanId,
+    tabName: cleanTab,
+    rowNum: cleanRow,
+    category,
+    clientName,
+  });
+  if (directRes?.handled) {
+    return { success: true, tabName: cleanTab, rowNum: cleanRow, category };
+  }
+
+  const sheets = await getSheetsClient();
   const targetRange = `'${cleanTab}'!Q${cleanRow}`;
 
   await withRetry(() => sheets.spreadsheets.values.update({
@@ -1660,7 +1678,8 @@ export async function syncReconBankTransactions({
   reconSheetId,
   tabName,
   transactions = [],
-  allowEmpty = false
+  allowEmpty = false,
+  clientName = "",
 }) {
   if (!reconSheetId || !tabName) {
     throw new Error("Missing reconSheetId or tabName");
@@ -1683,8 +1702,19 @@ export async function syncReconBankTransactions({
     return { success: true, count: 0, skipped: true };
   }
 
-  const sheets = await getSheetsClient();
   const cleanId = unwrapSheetId(extractSheetIdFromUrl(reconSheetId) || reconSheetId);
+  const directRes = await syncReconBankTransactionsDirect({
+    reconSheetId: cleanId,
+    tabName,
+    transactions,
+    allowEmpty,
+    clientName,
+  });
+  if (directRes?.handled) {
+    return { success: true, count: directRes.count };
+  }
+
+  const sheets = await getSheetsClient();
   const bankOnlyTxns = (transactions || []).filter(tx => tx.isReconciled !== false && !tx.unreconRowNum && tx.source !== "unreconciled_pasted");
 
   // Check existing populated row count past 200 so leftover rows are never orphaned
@@ -1818,7 +1848,8 @@ export async function syncReconBankTransactions({
 export async function syncReconUnreconciledItems({
   reconSheetId,
   tabName,
-  unreconciledItems = []
+  unreconciledItems = [],
+  clientName = "",
 }) {
   if (!reconSheetId || !tabName) {
     throw new Error("Missing reconSheetId or tabName");
@@ -1835,8 +1866,18 @@ export async function syncReconUnreconciledItems({
     throw new Error("Too many unreconciled items in a single sync (max 300).");
   }
 
+  const cleanId = unwrapSheetId(extractSheetIdFromUrl(reconSheetId) || reconSheetId);
+  const directRes = await syncReconUnreconciledItemsDirect({
+    reconSheetId: cleanId,
+    tabName,
+    unreconciledItems,
+    clientName,
+  });
+  if (directRes?.handled) {
+    return { success: true, count: unreconciledItems.length };
+  }
+
   const sheets = await getSheetsClient();
-  const cleanId = extractSheetIdFromUrl(reconSheetId) || reconSheetId;
 
   // Read DA1 platform setting on this tab so CI sign matches the sheet's DA3:DA formula:
   // CP4 is =-if(CN4="Yes",CI4/1.2,CI4) and DA3 is =sumif($CM$3:$CM$350,CZ3,$CP$3:$CP$350)*if(DA$1="Xero",1,-1)
@@ -2625,7 +2666,8 @@ export async function batchMatchCashflowActuals({
 export async function setReconDa1Platform({
   reconSheetId,
   tabName,
-  platform
+  platform,
+  clientName = "",
 }) {
   if (!reconSheetId || !tabName || !platform) {
     throw new Error("Missing parameters for setReconDa1Platform");
@@ -2635,10 +2677,21 @@ export async function setReconDa1Platform({
     throw new Error("Invalid recon tabName: must be 4 digits (MMYY).");
   }
   tabName = cleanTab;
+  const cleanId = unwrapSheetId(extractSheetIdFromUrl(reconSheetId) || reconSheetId);
+  const directRes = await setReconDa1PlatformDirect({
+    reconSheetId: cleanId,
+    tabName,
+    platform,
+    clientName,
+  });
+  if (directRes?.handled) {
+    return { success: true, platform: directRes.platform };
+  }
+
   const cleanPlatform = platform.toLowerCase().includes("quick") ? "Quickbooks" : "Xero";
   const sheets = await getSheetsClient();
   await withRetry(() => sheets.spreadsheets.values.update({
-    spreadsheetId: reconSheetId,
+    spreadsheetId: cleanId,
     range: `'${tabName}'!DA1`,
     valueInputOption: "USER_ENTERED",
     requestBody: {
@@ -2667,8 +2720,34 @@ export async function setReconMonthReadyStatus({
   }
   tabName = cleanTab;
   const boolVal = Boolean(isComplete);
+  const cleanId = unwrapSheetId(extractSheetIdFromUrl(reconSheetId) || reconSheetId);
+
+  const directRes = await setReconMonthReadyStatusDirect({
+    reconSheetId: cleanId,
+    tabName,
+    isComplete: boolVal,
+    clientName,
+  });
+  if (directRes?.handled) {
+    const resolvedClient = directRes.clientName || clientName || "";
+    const _pmaReadyLog = logPmaActivity(null, {
+      automationCommanderSheetId,
+      clientName: resolvedClient,
+      category: "CASH_RECON",
+      action: boolVal ? "Month marked complete for P&L" : "Month marked in-progress",
+      summary: `${boolVal ? "Marked complete for P&L" : "Marked in-progress"} on ${tabName}!CR2`,
+      details: {
+        tab: tabName,
+        cellRef: "CR2",
+        isComplete: boolVal,
+        clientName: resolvedClient
+      }
+    }).catch(e => console.error("PMA log failed:", e));
+    try { waitUntil(_pmaReadyLog); } catch { }
+    return { success: true, isComplete: boolVal };
+  }
+
   const sheets = await getSheetsClient();
-  const cleanId = extractSheetIdFromUrl(reconSheetId) || reconSheetId;
 
   await withRetry(() => sheets.spreadsheets.values.batchUpdate({
     spreadsheetId: cleanId,
@@ -2727,9 +2806,31 @@ export async function dismissNewBankTransactions({
     throw new Error("Invalid recon tabName: must be 4 digits (MMYY).");
   }
   tabName = cleanTab;
+  const cleanId = unwrapSheetId(extractSheetIdFromUrl(reconSheetId) || reconSheetId);
+
+  const directRes = await dismissNewBankTransactionsDirect({
+    reconSheetId: cleanId,
+    tabName,
+    clientName,
+  });
+  if (directRes?.handled) {
+    const resolvedClient = directRes.clientName || clientName || "";
+    const _pmaDismissLog = logPmaActivity(null, {
+      automationCommanderSheetId,
+      clientName: resolvedClient,
+      category: "CASH_RECON",
+      action: "New transactions dismissed",
+      summary: `Dismissed new bank transaction highlights on ${tabName}`,
+      details: {
+        tabName,
+        clientName: resolvedClient
+      }
+    }).catch(e => console.error("PMA log failed:", e));
+    try { waitUntil(_pmaDismissLog); } catch { }
+    return { success: true };
+  }
 
   const sheets = await getSheetsClient();
-  const cleanId = extractSheetIdFromUrl(reconSheetId) || reconSheetId;
   const tabGid = await getSheetGid(sheets, cleanId, tabName);
 
   // Reset background color of B3:P200 to white

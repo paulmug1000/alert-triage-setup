@@ -248,7 +248,7 @@ export default function TriageAnalysisView({
       const date = alert.summary?.date || alert.data?.accounting?.[0] || "";
       const vatRaw = alert.summary?.vatAmount !== undefined && alert.summary?.vatAmount !== "" ? alert.summary.vatAmount : (alert.data?.accounting?.[8] ?? "0");
       const vatNum = parseFloat(String(vatRaw).replace(/[£$€,\s]/g, "")) || 0;
-      const vat = vatNum > 0 ? "Yes" : "No";
+      const vat = Math.abs(vatNum) > 0.005 ? "Yes" : "No";
       const txnId = alert.summary?.transactionId || alert.data?.accounting?.[11] || "";
       const status = alert.summary?.status || alert.data?.accounting?.[5] || "Received";
 
@@ -1074,9 +1074,9 @@ export default function TriageAnalysisView({
             color: "#92400e"
           }}>
             <div style={{ fontWeight: "700", fontSize: "14px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-              <span>{rechargedDiagnosis?.isSplitInvoice ? "Split invoice breakdown" : (isAdmin ? "⚠️ Duplicate Invoice in Spreadsheet Notice" : "Duplicate invoice in Pulse notice")}</span>
+              <span>{rechargedDiagnosis?.isSplitInvoice ? "Split invoice breakdown" : "Duplicate invoice in Pulse notice"}</span>
               <span style={{ background: "#d97706", color: "white", padding: "2px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "700" }}>
-                {spreadsheetItems.length > 0 ? `${spreadsheetItems.length} ${isAdmin ? "SPREADSHEET ITEMS" : "PULSE ENTRIES"}` : "DUPLICATE INVOICE NO"}
+                {spreadsheetItems.length > 0 ? `${spreadsheetItems.length} Pulse entries` : "Duplicate invoice no."}
               </span>
               {alert.summary?.invoiceNo && <span style={{ fontSize: "13px", color: "#78350f" }}>Invoice #{alert.summary.invoiceNo}</span>}
             </div>
@@ -1084,25 +1084,25 @@ export default function TriageAnalysisView({
               {rechargedDiagnosis?.isSplitInvoice ? (
                 <>This invoice is split across <strong>{spreadsheetItems.length} jobs in Pulse</strong> against a single accounting invoice.</>
               ) : spreadsheetItems.length > 0 ? (
-                <>This invoice number appears in <strong>{spreadsheetItems.length} distinct {isAdmin ? "items/jobs in the spreadsheet" : "entries/jobs in Pulse"}</strong>, but only <strong>once in accounting</strong>{isAdmin ? ` (InvComp Row ${alert.rowNumber})` : ""}.</>
+                <>This invoice number appears in <strong>{spreadsheetItems.length} distinct entries/jobs in Pulse</strong>, but only <strong>once in accounting</strong>.</>
               ) : otherDuplicateAlerts.length > 0 ? (
-                <>Invoice <strong>#{alert.summary?.invoiceNo}</strong> also appears in <strong>{otherDuplicateAlerts.length}</strong> other entry/entries in this triage batch{isAdmin ? ` (InvComp Row${otherDuplicateAlerts.length > 1 ? "s" : ""}: ${otherDuplicateAlerts.map(a => a.rowNumber).join(", ")})` : ""}.</>
+                <>Invoice <strong>#{alert.summary?.invoiceNo}</strong> also appears in <strong>{otherDuplicateAlerts.length}</strong> other entry/entries in this triage batch.</>
               ) : (
-                <>{isAdmin ? `This invoice number is flagged as having multiple entries in the spreadsheet (InvComp Column W, Row ${alert.rowNumber}).` : "This invoice number is flagged as having multiple entries in Pulse."}</>
+                <>This invoice number is flagged as having multiple entries in Pulse.</>
               )}
             </div>
 
-            {/* Spreadsheet Line Items Table */}
+            {/* Pulse Line Items Table */}
             {spreadsheetItems.length > 0 && (
               <div style={{ marginTop: "12px", background: "white", border: "1px solid #fcd34d", borderRadius: "6px", overflow: "hidden" }}>
                 <div style={{ background: "#fef3c7", padding: "6px 10px", fontWeight: "700", fontSize: "12px", color: "#92400e", borderBottom: "1px solid #fde68a" }}>
-                  {isAdmin ? "Spreadsheet breakdown" : "Pulse breakdown"} ({spreadsheetItems.length} items for Invoice #{alert.summary?.invoiceNo})
+                  Pulse breakdown ({spreadsheetItems.length} items for Invoice #{alert.summary?.invoiceNo})
                 </div>
                 <div style={{ overflowX: "auto" }}>
                   <table style={{ width: "100%", fontSize: "12px", borderCollapse: "collapse", textAlign: "left" }}>
                     <thead>
                       <tr style={{ background: "#fffdf5", borderBottom: "1px solid #fde68a", fontSize: "11px", color: "#78350f" }}>
-                        <th style={{ padding: "6px 8px" }}>{isAdmin ? "Spreadsheet Job / Item" : "Pulse job / item"}</th>
+                        <th style={{ padding: "6px 8px" }}>Pulse job / item</th>
                         <th style={{ padding: "6px 8px", textAlign: "right" }}>Excl VAT</th>
                         {hasRechargedInBreakdown && <th style={{ padding: "6px 8px", textAlign: "right" }}>Of which recharged</th>}
                         <th style={{ padding: "6px 8px", textAlign: "right" }}>VAT</th>
@@ -1133,7 +1133,7 @@ export default function TriageAnalysisView({
                     </tbody>
                     <tfoot>
                       <tr style={{ background: "#fff7ed", fontWeight: "700", borderTop: "1.5px solid #fed7aa", color: "#9a3412" }}>
-                        <td style={{ padding: "6px 8px" }}>{isAdmin ? "Spreadsheet Total" : "Pulse total"} ({spreadsheetItems.length} items):</td>
+                        <td style={{ padding: "6px 8px" }}>Pulse total ({spreadsheetItems.length} items):</td>
                         <td style={{ padding: "6px 8px", textAlign: "right" }}>
                           £{spreadsheetItems.reduce((s, it) => s + (Number(it.netAmount) || 0), 0).toFixed(2)}
                         </td>
@@ -1151,7 +1151,7 @@ export default function TriageAnalysisView({
                         <td colSpan={2}></td>
                       </tr>
                       <tr style={{ background: "#eff6ff", fontWeight: "700", borderTop: "1px solid #bfdbfe", color: "#1e40af" }}>
-                        <td style={{ padding: "6px 8px" }}>Accounting Total{isAdmin ? ` (Row ${alert.rowNumber})` : ""}:</td>
+                        <td style={{ padding: "6px 8px" }}>Accounting total:</td>
                         <td style={{ padding: "6px 8px", textAlign: "right" }}>
                           £{(parseFloat(String(alert.data?.accounting?.[3] || "0").replace(/,/g, "")) || alert.summary?.amount || 0).toFixed(2)}
                         </td>
@@ -1175,7 +1175,7 @@ export default function TriageAnalysisView({
             )}
 
             <div style={{ fontSize: "12px", marginTop: "8px", color: "#b45309" }}>
-              Review all {isAdmin ? "spreadsheet" : "Pulse"} entries against accounting before resolving this discrepancy.
+              Review all Pulse entries against accounting before resolving this discrepancy.
             </div>
           </div>
         )}
@@ -1200,12 +1200,12 @@ export default function TriageAnalysisView({
                   {alert?.isPartPaidSplit
                     ? "Part-paid expense breakdown"
                     : isContractorExpense
-                      ? (isAdmin ? "Duplicate contractor cost in spreadsheet notice" : "Duplicate contractor cost in Pulse notice")
-                      : (isAdmin ? "Duplicate expense in spreadsheet notice" : "Duplicate expense in Pulse notice")}
+                      ? "Duplicate contractor cost in Pulse notice"
+                      : "Duplicate expense in Pulse notice"}
                 </span>
                 <span style={{ background: "#d97706", color: "white", padding: "2px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "700" }}>
                   {expenseSpreadsheetItems.length > 0
-                    ? `${expenseSpreadsheetItems.length} ${isAdmin ? "spreadsheet entries" : "Pulse entries"}`
+                    ? `${expenseSpreadsheetItems.length} Pulse entries`
                     : "Duplicate entry"}
                 </span>
                 {alert.summary?.reference && (
@@ -1216,9 +1216,9 @@ export default function TriageAnalysisView({
                 {alert?.isPartPaidSplit ? (
                   <>This expense is split into <strong>{expenseSpreadsheetItems.length} part-payment tranches in Pulse</strong> against a single accounting expense.</>
                 ) : expenseSpreadsheetItems.length > 0 ? (
-                  <>This expense appears in <strong>{expenseSpreadsheetItems.length} distinct {isAdmin ? "entries in the spreadsheet" : "entries in Pulse"}</strong>, but only <strong>once in accounting</strong>{isAdmin ? ` (DirComp row ${alert.rowNumber})` : ""}.</>
+                  <>This expense appears in <strong>{expenseSpreadsheetItems.length} distinct entries in Pulse</strong>, but only <strong>once in accounting</strong>.</>
                 ) : (
-                  <>{isAdmin ? `This expense is flagged as having multiple entries in the spreadsheet (DirComp column AP, row ${alert.rowNumber}).` : "This expense is flagged as having multiple entries in Pulse."}</>
+                  <>This expense is flagged as having multiple entries in Pulse.</>
                 )}
                 {!isMissingFlag && (
                   <> Because this expense is already placed in Pulse, it will not appear in the unmatched placement inbox.</>
@@ -1228,13 +1228,13 @@ export default function TriageAnalysisView({
               {expenseSpreadsheetItems.length > 0 && (
                 <div style={{ marginTop: "12px", background: "white", border: "1px solid #fcd34d", borderRadius: "6px", overflow: "hidden" }}>
                   <div style={{ background: "#fef3c7", padding: "6px 10px", fontWeight: "700", fontSize: "12px", color: "#92400e", borderBottom: "1px solid #fde68a" }}>
-                    {isAdmin ? "Spreadsheet breakdown" : "Pulse breakdown"} ({expenseSpreadsheetItems.length} entries{alert.summary?.reference ? ` for ${alert.summary.reference}` : ""})
+                    Pulse breakdown ({expenseSpreadsheetItems.length} entries{alert.summary?.reference ? ` for ${alert.summary.reference}` : ""})
                   </div>
                   <div style={{ overflowX: "auto" }}>
                     <table style={{ width: "100%", fontSize: "12px", borderCollapse: "collapse", textAlign: "left" }}>
                       <thead>
                         <tr style={{ background: "#fffdf5", borderBottom: "1px solid #fde68a", fontSize: "11px", color: "#78350f" }}>
-                          <th style={{ padding: "6px 8px" }}>{isAdmin ? "Spreadsheet location / entry" : "Pulse entry"}</th>
+                          <th style={{ padding: "6px 8px" }}>Pulse entry</th>
                           <th style={{ padding: "6px 8px", textAlign: "right" }}>Excl VAT</th>
                           <th style={{ padding: "6px 8px", textAlign: "right" }}>VAT</th>
                           <th style={{ padding: "6px 8px", textAlign: "right" }}>Gross</th>
@@ -1251,16 +1251,14 @@ export default function TriageAnalysisView({
                                 <>
                                   {item.contractor || "Contractor"}{item.month ? ` — ${item.month}` : ""}
                                   <div style={{ fontSize: "10px", color: "#6b7280", fontWeight: "normal" }}>
-                                    {isAdmin
-                                      ? `Outgoings cell ${item.cellRef}`
-                                      : `Contractors${item.month ? ` (${item.month})` : ""}`}
+                                    Contractors{item.month ? ` (${item.month})` : ""}
                                   </div>
                                 </>
                               ) : (
                                 <>
                                   {item.job || "(No job name)"}
                                   <div style={{ fontSize: "10px", color: "#6b7280", fontWeight: "normal" }}>
-                                    {item.client || ""}{isAdmin ? `${item.client ? " · " : ""}Confirmed row ${item.rowNum}, slot ${item.slotNum}` : ""}
+                                    {item.client || ""}
                                   </div>
                                 </>
                               )}
@@ -1280,7 +1278,7 @@ export default function TriageAnalysisView({
                       </tbody>
                       <tfoot>
                         <tr style={{ background: "#fff7ed", fontWeight: "700", borderTop: "1.5px solid #fed7aa", color: "#9a3412" }}>
-                          <td style={{ padding: "6px 8px" }}>{isAdmin ? "Spreadsheet total" : "Pulse total"} ({expenseSpreadsheetItems.length} entries):</td>
+                          <td style={{ padding: "6px 8px" }}>Pulse total ({expenseSpreadsheetItems.length} entries):</td>
                           <td style={{ padding: "6px 8px", textAlign: "right" }}>
                             £{expenseSpreadsheetItems.reduce((s, it) => s + (Number(it.netAmount) || 0), 0).toFixed(2)}
                           </td>
@@ -1293,7 +1291,7 @@ export default function TriageAnalysisView({
                           <td colSpan={3}></td>
                         </tr>
                         <tr style={{ background: "#eff6ff", fontWeight: "700", borderTop: "1px solid #bfdbfe", color: "#1e40af" }}>
-                          <td style={{ padding: "6px 8px" }}>Accounting total{isAdmin ? ` (Row ${alert.rowNumber})` : ""}:</td>
+                          <td style={{ padding: "6px 8px" }}>Accounting total:</td>
                           <td style={{ padding: "6px 8px", textAlign: "right" }}>£{expAccNet.toFixed(2)}</td>
                           <td style={{ padding: "6px 8px", textAlign: "right" }}>£{expAccVat.toFixed(2)}</td>
                           <td style={{ padding: "6px 8px", textAlign: "right" }}>£{expAccGross.toFixed(2)}</td>
@@ -1306,7 +1304,7 @@ export default function TriageAnalysisView({
               )}
 
               <div style={{ fontSize: "12px", marginTop: "8px", color: "#b45309" }}>
-                Review all {isAdmin ? "spreadsheet" : "Pulse"} entries against accounting before resolving this discrepancy.
+                Review all Pulse entries against accounting before resolving this discrepancy.
               </div>
             </div>
           );
@@ -1947,9 +1945,9 @@ export default function TriageAnalysisView({
                             let singleExplanation = option.explanation;
                             if (!singleExplanation) {
                               if (isDeleteAction) {
-                                singleExplanation = `Remove "${cleanUserFacingText(targetJobName || "this job")}" and all associated child entries from ${isAdmin ? `the ${optTab} tab` : `${optTab} jobs`}. Please verify that no real invoices or expenses are linked before accepting.`;
+                                singleExplanation = `Remove "${cleanUserFacingText(targetJobName || "this job")}" and all associated child entries from ${optTab === "Pipeline" ? "pipeline jobs" : "confirmed jobs"}. Please verify that no real invoices or expenses are linked before accepting.`;
                               } else if (isIgnoreAction) {
-                                singleExplanation = `Mark this discrepancy as ignored to prevent it recurring. "${cleanUserFacingText(targetJobName || "this job")}" will remain in ${isAdmin ? `the ${optTab} tab` : `${optTab} jobs`} with no changes made to Pulse or CRM.`;
+                                singleExplanation = `Mark this discrepancy as ignored to prevent it recurring. "${cleanUserFacingText(targetJobName || "this job")}" will remain in ${optTab === "Pipeline" ? "pipeline jobs" : "confirmed jobs"} with no changes made to Pulse or CRM.`;
                               } else if (option.matchAnalysis?.reasonForChoice) {
                                 singleExplanation = option.matchAnalysis.reasonForChoice;
                               } else if (option.recommendedActions && option.recommendedActions.length > 0) {
@@ -1958,11 +1956,7 @@ export default function TriageAnalysisView({
                             }
 
                             if (option.vatUpdate) {
-                              const vatText = isAdmin
-                                ? (option.vatUpdate.cells
-                                  ? `Update VAT setting in cells ${option.vatUpdate.cells.join(", ")} from "${option.vatUpdate.currentValue}" to "${option.vatUpdate.newValue}".`
-                                  : `Update VAT setting in cell ${option.vatUpdate.cell} from "${option.vatUpdate.currentValue}" to "${option.vatUpdate.newValue}".`)
-                                : `Update VAT setting from "${option.vatUpdate.currentValue}" to "${option.vatUpdate.newValue}".`;
+                              const vatText = `Update VAT setting from "${option.vatUpdate.currentValue}" to "${option.vatUpdate.newValue}".`;
                               singleExplanation = singleExplanation ? `${singleExplanation} • ${vatText}` : vatText;
                             }
 
@@ -2234,7 +2228,7 @@ export default function TriageAnalysisView({
                                               <strong style={{ color: "#1d4ed8", fontSize: "14px" }}>Create new job</strong>
                                             </div>
                                             <p style={{ fontSize: "12px", color: "#4b5563", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
-                                              {isAdmin ? "Add a new job row to the Confirmed tab and assign this invoice directly to it." : "Create a new confirmed job and assign this invoice directly to it."}
+                                              Create a new confirmed job and assign this invoice directly to it.
                                             </p>
                                           </div>
                                           <button

@@ -990,12 +990,22 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
       (c) => String(c?.comparison_exec_mode || c?.metadata?.comparison_exec_mode || "").toLowerCase() === "relational"
     );
 
+  const pureRelClientIds = (activeClients || [])
+    .filter((c) => String(c?.phase9_calc_mode || "").toLowerCase() === "pure_relational" && c?.id)
+    .map((c) => c.id);
+  const pureRelIdSet = new Set(pureRelClientIds);
+  const legacyBpClientIds = (activeClients || [])
+    .filter((c) => !pureRelIdSet.has(c?.id) && c?.id)
+    .map((c) => c.id);
+
   try {
     const [
       outgRows,
       bpConfRes,
       contrRows,
       jobRows,
+      pureRelInvRows,
+      pureRelExpRows,
       mcRowsRes,
       discMetaRes,
       schedRes,
@@ -1006,12 +1016,25 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
       snapshotsRes,
     ] = await Promise.all([
       fetchAllRowsForHealth_(sb, "pulse_outgoing_items", "client_id, cell_notes, field_notes"),
-      sb
-        .from("pulse_client_tab_blueprints")
-        .select("client_id, notes_meta")
-        .eq("tab_name", "Confirmed"),
+      legacyBpClientIds.length > 0
+        ? sb
+          .from("pulse_client_tab_blueprints")
+          .select("client_id, notes_meta")
+          .eq("tab_name", "Confirmed")
+          .in("client_id", legacyBpClientIds)
+        : Promise.resolve({ data: [], error: null }),
       fetchAllRowsForHealth_(sb, "pulse_contractor_entries", "client_id"),
-      fetchAllRowsForHealth_(sb, "pulse_jobs", "client_id", (q) => q.eq("tab_type", "confirmed")),
+      fetchAllRowsForHealth_(sb, "pulse_jobs", "id, client_id, cell_notes, field_notes", (q) => q.eq("tab_type", "confirmed")),
+      pureRelClientIds.length > 0
+        ? fetchAllRowsForHealth_(sb, "pulse_job_invoices", "client_id, job_id, cell_notes, field_notes", (q) =>
+            q.in("client_id", pureRelClientIds)
+          )
+        : Promise.resolve([]),
+      pureRelClientIds.length > 0
+        ? fetchAllRowsForHealth_(sb, "pulse_job_expenses", "client_id, job_id, cell_notes, field_notes", (q) =>
+            q.in("client_id", pureRelClientIds)
+          )
+        : Promise.resolve([]),
       allClientsRelComp
         ? Promise.resolve({ data: [], error: null })
         : sb
@@ -1040,14 +1063,18 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
       listClientSnapshots().catch((err) => ({ error: err?.message || "Failed listing snapshots", snapshots: [] })),
     ]);
 
+    const countNotes_ = (r) => {
+      const cn = r?.cell_notes && typeof r.cell_notes === "object" ? r.cell_notes : {};
+      const fn = r?.field_notes && typeof r.field_notes === "object" ? r.field_notes : {};
+      const cnCnt = Object.keys(cn).filter((k) => String(cn[k] ?? "").trim() !== "").length;
+      const fnCnt = Object.keys(fn).filter((k) => String(fn[k] ?? "").trim() !== "").length;
+      return Math.max(cnCnt, fnCnt);
+    };
+
     for (const r of outgRows || []) {
       const cl = activeById.get(r.client_id);
       if (!cl) continue;
-      const cn = r.cell_notes && typeof r.cell_notes === "object" ? r.cell_notes : {};
-      const fn = r.field_notes && typeof r.field_notes === "object" ? r.field_notes : {};
-      const cnCnt = Object.keys(cn).filter((k) => String(cn[k] ?? "").trim() !== "").length;
-      const fnCnt = Object.keys(fn).filter((k) => String(fn[k] ?? "").trim() !== "").length;
-      perClientMetrics.get(cl.client_name).outgoingsNotesCount += Math.max(cnCnt, fnCnt);
+      perClientMetrics.get(cl.client_name).outgoingsNotesCount += countNotes_(r);
     }
 
     if (bpConfRes.error) throw new Error(`Confirmed blueprints query failed: ${bpConfRes.error.message}`);
@@ -1059,16 +1086,26 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
       perClientMetrics.get(cl.client_name).confirmedNotesCount += cnt;
     }
 
-    for (const r of contrRows || []) {
-      const cl = activeById.get(r.client_id);
-      if (!cl) continue;
-      perClientMetrics.get(cl.client_name).contractorEntriesCount += 1;
-    }
-
+    const pureRelConfirmedJobIds = new Set();
     for (const r of jobRows || []) {
       const cl = activeById.get(r.client_id);
       if (!cl) continue;
       perClientMetrics.get(cl.client_name).confirmedJobsCount += 1;
+      if (pureRelIdSet.has(r.client_id)) {
+        if (r.id) pureRelConfirmedJobIds.add(r.id);
+        perClientMetrics.get(cl.client_name).confirmedNotesCount += countNotes_(r);
+      }
+    }
+    for (const r of [...(pureRelInvRows || []), ...(pureRelExpRows || [])]) {
+      const cl = activeById.get(r.client_id);
+      if (!cl || !r.job_id || !pureRelConfirmedJobIds.has(r.job_id)) continue;
+      perClientMetrics.get(cl.client_name).confirmedNotesCount += countNotes_(r);
+    }
+
+    for (const r of contrRows || []) {
+      const cl = activeById.get(r.client_id);
+      if (!cl) continue;
+      perClientMetrics.get(cl.client_name).contractorEntriesCount += 1;
     }
 
     const seenDiscMetric = new Set();
@@ -1365,10 +1402,10 @@ export async function runParityMonitorWorkerSuite({
     const clientsRes = sb
       ? await sb
         .from("clients")
-        .select("id, client_name, status, grid_storage_retired, client_mode, client_compute_mode, master_compute_mode, recon_sheet_id, comparison_exec_mode, metadata")
+        .select("id, client_name, status, grid_storage_retired, client_mode, client_compute_mode, master_compute_mode, recon_sheet_id, comparison_exec_mode, phase9_calc_mode, metadata")
         .order("client_name", { ascending: true })
         .then(async (res) => {
-          if (res.error && /grid_storage_retired|comparison_exec_mode|master_compute_mode|client_compute_mode|client_mode/i.test(String(res.error.message || ""))) {
+          if (res.error && /grid_storage_retired|comparison_exec_mode|master_compute_mode|client_compute_mode|client_mode|phase9_calc_mode/i.test(String(res.error.message || ""))) {
             return sb
               .from("clients")
               .select("id, client_name, status, master_compute_mode, recon_sheet_id, metadata")
@@ -1538,10 +1575,10 @@ async function runFullActiveClientsParityCheck_({
     sb
       ? sb
         .from("clients")
-        .select("id, client_name, status, grid_storage_retired, client_mode, client_compute_mode, master_compute_mode, recon_sheet_id, comparison_exec_mode, metadata")
+        .select("id, client_name, status, grid_storage_retired, client_mode, client_compute_mode, master_compute_mode, recon_sheet_id, comparison_exec_mode, phase9_calc_mode, metadata")
         .order("client_name", { ascending: true })
         .then(async (res) => {
-          if (res.error && /grid_storage_retired|comparison_exec_mode|master_compute_mode|client_compute_mode|client_mode/i.test(String(res.error.message || ""))) {
+          if (res.error && /grid_storage_retired|comparison_exec_mode|master_compute_mode|client_compute_mode|client_mode|phase9_calc_mode/i.test(String(res.error.message || ""))) {
             return sb
               .from("clients")
               .select("id, client_name, status, master_compute_mode, recon_sheet_id, metadata")

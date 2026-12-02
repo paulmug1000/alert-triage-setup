@@ -23,7 +23,13 @@ import { checkAllGASLocks } from "./sharedHelpers.js";
 import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
 import { buildInvCompLeftRows } from "./relationalComparisonEngine.js";
 import { loadPersistedOrEvaluateMasterComparisonTab } from "./nativeMasterComparisonService.js";
-import { projectPhase8ModelToTabGrid } from "./relationalJobsService.js";
+import { projectPhase8ModelToTabGrid, buildCanonicalJobTabHeaderRow } from "./relationalJobsService.js";
+import {
+  loadTenantKeyInfo,
+  computeFyCalendar,
+  MONTHLY_36_BAND_COLS,
+  patchMasterGridsFromTenantKeyInfo,
+} from "./tenantKeyInfoService.js";
 import {
   buildClientHeaderYmLookups,
   convertYmMapToColMap,
@@ -520,7 +526,8 @@ export async function preloadClientRelationalProactiveBundle(
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
 
-  const needBlueprints = includeJobs || includeInputs || includeFinancials;
+  const isPureRel = ctx.phase9CalcMode === "pure_relational";
+  const needBlueprints = !isPureRel && (includeJobs || includeInputs || includeFinancials);
   const blueprintTabs = [];
   if (includeJobs) blueprintTabs.push("Confirmed", "Pipeline");
   if (includeInputs) blueprintTabs.push("Outgoings");
@@ -544,6 +551,7 @@ export async function preloadClientRelationalProactiveBundle(
     accInvRows,
     plCompGrid,
     plLinesRows,
+    tkiLoaded,
   ] = await Promise.all([
     includeMasterMeta || includeInvoices
       ? supabase
@@ -690,6 +698,9 @@ export async function preloadClientRelationalProactiveBundle(
           .order("id", { ascending: true })
       )
       : Promise.resolve([]),
+    isPureRel || includeMasterMeta
+      ? loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => null)
+      : Promise.resolve(null),
   ]);
 
   if (syncCfgRes?.error) throw new Error(`Failed loading pulse_master_sync_configs: ${syncCfgRes.error.message}`);
@@ -702,8 +713,16 @@ export async function preloadClientRelationalProactiveBundle(
   const syncCfg = syncCfgRes?.data || null;
   let masterMeta = null;
   if (includeMasterMeta) {
-    const dcaGrid = Array.isArray(syncCfg?.data_chg_alert_grid) ? syncCfg.data_chg_alert_grid : [];
-    const keyInfoGrid = Array.isArray(syncCfg?.master_key_info_grid) ? syncCfg.master_key_info_grid : [];
+    let dcaGrid = Array.isArray(syncCfg?.data_chg_alert_grid) ? syncCfg.data_chg_alert_grid : [];
+    let keyInfoGrid = Array.isArray(syncCfg?.master_key_info_grid) ? syncCfg.master_key_info_grid : [];
+    if (tkiLoaded && (isPureRel || keyInfoGrid.length === 0)) {
+      const patched = patchMasterGridsFromTenantKeyInfo(tkiLoaded, {
+        masterKeyInfoGrid: keyInfoGrid,
+        dataChgAlertGrid: dcaGrid,
+      });
+      if (Array.isArray(patched?.masterKeyInfoGrid)) keyInfoGrid = patched.masterKeyInfoGrid;
+      if (Array.isArray(patched?.dataChgAlertGrid)) dcaGrid = patched.dataChgAlertGrid;
+    }
     const gasLocksRow = [];
     for (let i = 0; i < 8; i++) {
       const rawLock = getGridCell_(dcaGrid, 3, 1 + i);
@@ -770,6 +789,40 @@ export async function preloadClientRelationalProactiveBundle(
   const headerByTab = new Map();
   for (const r of bpHeadersRes?.data || []) {
     if (r?.tab_name) headerByTab.set(r.tab_name, Array.isArray(r.row0) ? r.row0 : []);
+  }
+  if (!headerByTab.has("Confirmed") && includeJobs) {
+    headerByTab.set("Confirmed", buildCanonicalJobTabHeaderRow("Confirmed"));
+  }
+  if (!headerByTab.has("Pipeline") && includeJobs) {
+    headerByTab.set("Pipeline", buildCanonicalJobTabHeaderRow("Pipeline"));
+  }
+  if (includeInputs || includeFinancials) {
+    const rowMapToArray_ = (obj) => {
+      if (!obj || typeof obj !== "object") return [];
+      const arr = [];
+      for (const [k, v] of Object.entries(obj)) {
+        const idx = Number(k);
+        if (Number.isInteger(idx) && idx >= 0 && idx < 400) arr[idx] = v;
+      }
+      return arr;
+    };
+    const buildMonthlyBandHeader_ = () => {
+      const cal = tkiLoaded ? computeFyCalendar(tkiLoaded.fy_start_date) : null;
+      if (!cal?.months?.length) return [];
+      const arr = [];
+      for (let i = 0; i < cal.months.length && i < MONTHLY_36_BAND_COLS.length; i++) {
+        arr[MONTHLY_36_BAND_COLS[i]] = cal.months[i].startSerial;
+      }
+      return arr;
+    };
+    if (!headerByTab.has("Outgoings")) {
+      const outR0 = rowMapToArray_(nbRollupsRes?.data?.outgoings_rollups?.rows?.["0"]);
+      headerByTab.set("Outgoings", outR0.length > 0 ? outR0 : buildMonthlyBandHeader_());
+    }
+    if (!headerByTab.has("Salaries") && includeFinancials) {
+      const salR0 = rowMapToArray_(nbRollupsRes?.data?.salaries_rollups?.rows?.["0"]);
+      headerByTab.set("Salaries", salR0.length > 0 ? salR0 : buildMonthlyBandHeader_());
+    }
   }
 
   let confirmedData = [];

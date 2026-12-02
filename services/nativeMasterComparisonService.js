@@ -377,15 +377,38 @@ export async function evaluateNativeMasterComparisonsInMemory(
     contextGridsOverride?.PLAdds || (!domainSet || domainSet.has("pl") ? cfg.master_pl_adds_grid : []) || []
   );
 
-  if (masterKeyInfo.length === 0 && !useDb) {
+  if (
+    !contextGridsOverride?.KeyInfo &&
+    ctx.clientId &&
+    (ctx.phase9CalcMode === "pure_relational" ||
+      masterKeyInfo.length === 0 ||
+      (!contextGridsOverride?.DataChgAlert && (!domainSet || domainSet.has("crm")) && dataChgAlert.length === 0))
+  ) {
+    try {
+      const { loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+      const tki = await loadTenantKeyInfo(ctx.clientId, { supabase: getSupabaseAdmin() }).catch(() => null);
+      if (tki) {
+        const patched = patchMasterGridsFromTenantKeyInfo(tki, {
+          masterKeyInfoGrid: masterKeyInfo,
+          dataChgAlertGrid: dataChgAlert,
+        });
+        if (Array.isArray(patched?.masterKeyInfoGrid)) masterKeyInfo = patched.masterKeyInfoGrid;
+        if (!contextGridsOverride?.DataChgAlert && (!domainSet || domainSet.has("crm")) && Array.isArray(patched?.dataChgAlertGrid)) {
+          dataChgAlert = patched.dataChgAlertGrid;
+        }
+      }
+    } catch { }
+  }
+
+  if (masterKeyInfo.length === 0 && !useDb && ctx.phase9CalcMode !== "pure_relational") {
     const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "KeyInfo", null, { valuesOnly: true }).catch(() => null);
     masterKeyInfo = clone2D_(rec?.values_grid || []);
   }
-  if ((!domainSet || domainSet.has("crm")) && dataChgAlert.length === 0 && !useDb) {
+  if ((!domainSet || domainSet.has("crm")) && dataChgAlert.length === 0 && !useDb && ctx.phase9CalcMode !== "pure_relational") {
     const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "DataChgAlert", null, { valuesOnly: true }).catch(() => null);
     dataChgAlert = clone2D_(rec?.values_grid || []);
   }
-  if ((!domainSet || domainSet.has("pl")) && masterPlAdds.length === 0 && !useDb) {
+  if ((!domainSet || domainSet.has("pl")) && masterPlAdds.length === 0 && !useDb && ctx.phase9CalcMode !== "pure_relational") {
     const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "PLAdds", null, { valuesOnly: true }).catch(() => null);
     masterPlAdds = clone2D_(rec?.values_grid || []);
   }
@@ -800,9 +823,9 @@ export async function computeAndPersistNativeMasterComparisons(
         ? crmStat.crmDiscrepancyCount
         : compExecMode === "relational"
           ? Number(
-              prevCrmMeta?.crmDiscrepancyCount ??
-                (Number(prevCrm?.discrepancy_count || 0) + Number(prevCrm?.secondary_discrepancy_count || 0))
-            )
+            prevCrmMeta?.crmDiscrepancyCount ??
+            (Number(prevCrm?.discrepancy_count || 0) + Number(prevCrm?.secondary_discrepancy_count || 0))
+          )
           : ranDomain("crm")
             ? rawSummary.crmDiscrepancyCount
             : Number(prevCrm?.discrepancy_count || 0) + Number(prevCrm?.secondary_discrepancy_count || 0),
@@ -980,6 +1003,33 @@ export async function computeAndPersistNativeMasterComparisons(
   }
 }
 
+async function fetchRelationalMasterCompLatestUpdatedMs_(supabase, clientId, scopedDomains = null) {
+  if (!supabase || !clientId) return 0;
+  const domainSet = Array.isArray(scopedDomains) && scopedDomains.length > 0 ? new Set(scopedDomains) : null;
+  const tables = ["tenant_key_info"];
+  if (!domainSet || domainSet.has("pl")) tables.push("accounting_pl_lines", "bank_recon_periods");
+  if (!domainSet || domainSet.has("time")) tables.push("time_entries_raw", "pulse_employees");
+  if (!domainSet || domainSet.has("dir")) tables.push("pulse_outgoing_items", "pulse_contractor_entries");
+  if (!domainSet || domainSet.has("inv") || domainSet.has("crm")) tables.push("pulse_jobs");
+
+  const latestTs = async (table) => {
+    try {
+      const { data } = await supabase
+        .from(table)
+        .select("updated_at")
+        .eq("client_id", clientId)
+        .order("updated_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      return data?.updated_at ? (Date.parse(data.updated_at) || 0) : 0;
+    } catch {
+      return 0;
+    }
+  };
+  const stamps = await Promise.all(tables.map(latestTs));
+  return Math.max(0, ...stamps);
+}
+
 export async function loadPersistedOrEvaluateMasterComparisonTab(
   ctxOrClientName,
   tabName,
@@ -1061,8 +1111,9 @@ export async function loadPersistedOrEvaluateMasterComparisonTab(
     }
 
     const supabase = getSupabaseAdmin();
+    const isPureRel = ctx.phase9CalcMode === "pure_relational";
     // Metadata-first staleness check avoids fetching 1+ MB of JSONB across all 11 tabs when stale
-    const [metaRes, mSyncRes, rCfgRes, bpRes] = await Promise.all([
+    const [metaRes, mSyncRes, rCfgRes, bpOrRelRes] = await Promise.all([
       supabase
         .from("pulse_master_comparisons")
         .select("comparison_type, computed_at")
@@ -1077,25 +1128,27 @@ export async function loadPersistedOrEvaluateMasterComparisonTab(
         .select("updated_at")
         .eq("client_id", ctx.clientId)
         .maybeSingle(),
-      supabase
-        .from("pulse_client_tab_blueprints")
-        .select("updated_at")
-        .eq("client_id", ctx.clientId)
-        .in("tab_name", [
-          "Confirmed",
-          "Pipeline",
-          "Outgoings",
-          "OutgNotes",
-          "KeyInfo",
-          "Salaries",
-          "Budget",
-          "NBtoFind",
-          "Cash",
-          "ConfCalcs",
-          "PipeCalcs",
-          "Dashboard",
-          "Year0Data",
-        ]),
+      isPureRel
+        ? fetchRelationalMasterCompLatestUpdatedMs_(supabase, ctx.clientId, scopedDomains)
+        : supabase
+          .from("pulse_client_tab_blueprints")
+          .select("updated_at")
+          .eq("client_id", ctx.clientId)
+          .in("tab_name", [
+            "Confirmed",
+            "Pipeline",
+            "Outgoings",
+            "OutgNotes",
+            "KeyInfo",
+            "Salaries",
+            "Budget",
+            "NBtoFind",
+            "Cash",
+            "ConfCalcs",
+            "PipeCalcs",
+            "Dashboard",
+            "Year0Data",
+          ]),
     ]);
 
     const isRelationalComp =
@@ -1131,9 +1184,14 @@ export async function loadPersistedOrEvaluateMasterComparisonTab(
         const t = Date.parse(rCfgRes.data.updated_at) || 0;
         if (t > dbMaxUpdatedMs) dbMaxUpdatedMs = t;
       }
-      for (const row of bpRes?.data || []) {
-        const t = row?.updated_at ? Date.parse(row.updated_at) : 0;
-        if (t > dbMaxUpdatedMs) dbMaxUpdatedMs = t;
+      if (isPureRel) {
+        const relMaxMs = Number(bpOrRelRes) || 0;
+        if (relMaxMs > dbMaxUpdatedMs) dbMaxUpdatedMs = relMaxMs;
+      } else {
+        for (const row of bpOrRelRes?.data || []) {
+          const t = row?.updated_at ? Date.parse(row.updated_at) : 0;
+          if (t > dbMaxUpdatedMs) dbMaxUpdatedMs = t;
+        }
       }
       const effectiveLastEditMs = Math.max(lastEditMs, dbMaxUpdatedMs);
       const staleByClientEdit = effectiveLastEditMs > 0 && newestMs < effectiveLastEditMs;
@@ -1238,6 +1296,20 @@ export async function loadMasterContextTabFromConfig(ctxOrClientName, tabName) {
     .maybeSingle();
 
   const grid = Array.isArray(data?.[col]) ? data[col] : [];
+  if ((tabName === "KeyInfo" || tabName === "DataChgAlert") && (ctx.phase9CalcMode === "pure_relational" || grid.length === 0)) {
+    try {
+      const { loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+      const tki = await loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => null);
+      if (tki) {
+        const patched = patchMasterGridsFromTenantKeyInfo(
+          tki,
+          tabName === "KeyInfo" ? { masterKeyInfoGrid: grid } : { dataChgAlertGrid: grid }
+        );
+        const outGrid = tabName === "KeyInfo" ? patched?.masterKeyInfoGrid : patched?.dataChgAlertGrid;
+        if (Array.isArray(outGrid) && outGrid.length > 0) return clone2D_(outGrid);
+      }
+    } catch { }
+  }
   if (grid.length > 0) return clone2D_(grid);
 
   if (ctx.gridStorageRetired || ctx.masterComputeMode === "native") {

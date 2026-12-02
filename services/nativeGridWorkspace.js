@@ -906,7 +906,7 @@ export async function loadClientNativeTabs(sheetsApi, ctx, tabNames = ["Confirme
       // Fallback below queries pulse_client_tab_blueprints directly
     }
     const missingNoteTabs = wanted.filter((t) => !notesByTab.has(t));
-    if (missingNoteTabs.length > 0) {
+    if (missingNoteTabs.length > 0 && ctx.phase9CalcMode !== "pure_relational") {
       const supabase = getSupabaseAdmin();
       if (supabase) {
         const { data: bpRows } = await supabase

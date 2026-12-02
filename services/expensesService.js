@@ -146,6 +146,21 @@ export async function fetchOutgoingsReconciledColLetters(clientName, clientSheet
           }
           return reconciledColLetters;
         }
+        if (sbCtx.phase9CalcMode === "pure_relational") {
+          const { loadTenantKeyInfo, computeFyCalendar, MONTHLY_36_BAND_COLS } = await import("./tenantKeyInfoService.js");
+          const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase: sb }).catch(() => null);
+          const cal = computeFyCalendar(tki?.fy_start_date);
+          if (cal?.months?.length > 0) {
+            for (const m of cal.months) {
+              const colIdx = MONTHLY_36_BAND_COLS[m.index];
+              const tabName = `${String(m.year).slice(-2)}${String(m.month1).padStart(2, "0")}`;
+              if (colIdx !== undefined && (reconMap[tabName] || reconMap[m.ym])) {
+                reconciledColLetters.add(colIdxToLetter(colIdx).toUpperCase().trim());
+              }
+            }
+            return reconciledColLetters;
+          }
+        }
         // Fallback for unrolled blueprints: inspect numeric Excel serials or text labels on Row 0
         const outBpRes = await sb
           .from("pulse_client_tab_blueprints")

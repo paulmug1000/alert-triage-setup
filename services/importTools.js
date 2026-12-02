@@ -10,7 +10,7 @@ import { getAllClients } from "./workspaces";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { invalidateClientRelationalMasterCache } from "./relationalMasterService.js";
-import { computeAndPersistNativeMasterComparisons } from "./nativeMasterComparisonService.js";
+import { computeAndPersistNativeMasterComparisons, loadPersistedOrEvaluateMasterComparisonTab } from "./nativeMasterComparisonService.js";
 import { importPayrollMonthDirect } from "./relationalViewsService.js";
 import {
   findForecastOnlyEmployeesInMonth_,
@@ -124,6 +124,50 @@ async function scoreClientsByEmployeeOverlap_(sheets, allClients, extractedEmplo
         for (const row of empRows || []) {
           const cn = String(row.client_name || "").trim();
           const nm = normalizeForMatch_(row.employee_name);
+          if (!cn || !nm) continue;
+          if (!byClient.has(cn)) byClient.set(cn, new Set());
+          byClient.get(cn).add(nm);
+        }
+        for (const client of allClients) {
+          const namesSet = byClient.get(client.clientName);
+          if (namesSet && namesSet.size > 0) {
+            let overlap = 0;
+            for (const en of normalizedExtracted) {
+              if (namesSet.has(en)) overlap++;
+            }
+            if (overlap > 0) scores.push({ clientName: client.clientName, overlap });
+          } else {
+            remainingClients.push(client);
+          }
+        }
+      } else {
+        remainingClients.push(...allClients);
+      }
+    } catch (_) {
+      remainingClients.push(...allClients);
+    }
+  } else if (sheetIdField === "masterSheetId" && isSupabaseConfigured()) {
+    try {
+      const sb = getSupabaseAdmin();
+      const clientNames = allClients.map((c) => c.clientName).filter(Boolean);
+      if (sb && clientNames.length > 0) {
+        const timeRows = [];
+        for (let from = 0; ; from += 1000) {
+          const { data: page, error: tErr } = await sb
+            .from("time_entries_raw")
+            .select("client_name, staff_name")
+            .eq("entry_kind", "staff_config")
+            .in("client_name", clientNames)
+            .order("id", { ascending: true })
+            .range(from, from + 999);
+          if (tErr || !Array.isArray(page) || page.length === 0) break;
+          timeRows.push(...page);
+          if (page.length < 1000) break;
+        }
+        const byClient = new Map();
+        for (const row of timeRows) {
+          const cn = String(row.client_name || "").trim();
+          const nm = normalizeForMatch_(row.staff_name);
           if (!cn || !nm) continue;
           if (!byClient.has(cn)) byClient.set(cn, new Set());
           byClient.get(cn).add(nm);
@@ -621,8 +665,17 @@ async function writePayrollDataToSheet_(sheets, clientSheetId, extractedData, ta
 }
 
 async function writeTimeDataToSheet_(sheets, masterSheetId, extractedData, targetMonthStr, allEmployeeNames, clientName = "") {
-  const headerResp = await withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: masterSheetId, range: "TimeComp!4:4" }));
-  const headers = (headerResp.data.values && headerResp.data.values[0]) || [];
+  const supaCtx = await resolveSupabaseSheetContext({ spreadsheetId: masterSheetId, clientName }).catch(() => null);
+  const isNativeTime = Boolean(supaCtx?.clientId && supaCtx?.masterComputeMode === "native" && isSupabaseConfigured());
+
+  let headers = [];
+  if (isNativeTime) {
+    const tcGrid = await loadPersistedOrEvaluateMasterComparisonTab(supaCtx, "TimeComp");
+    headers = (Array.isArray(tcGrid?.[3]) ? tcGrid[3] : []);
+  } else {
+    const headerResp = await withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: masterSheetId, range: "TimeComp!4:4" }));
+    headers = (headerResp.data.values && headerResp.data.values[0]) || [];
+  }
   let startColIdx0 = -1;
   for (let i = 0; i < headers.length; i++) {
     if (headers[i] && isDateMatchJs_(headers[i], targetMonthStr)) { startColIdx0 = i; break; }
@@ -636,9 +689,6 @@ async function writeTimeDataToSheet_(sheets, masterSheetId, extractedData, targe
   const missingFromDoc = sheetNames.filter(n => n && !namesFoundInDoc.includes(n));
   const newStarters = extractedData.employees.filter(e => e.mappedName === "NEW_STARTER").map(e => e.originalName);
   const unmatched = [];
-
-  const supaCtx = await resolveSupabaseSheetContext({ spreadsheetId: masterSheetId, clientName }).catch(() => null);
-  const isNativeTime = Boolean(supaCtx?.clientId && supaCtx?.masterComputeMode === "native" && isSupabaseConfigured());
 
   const writeData = [];
   const nativeUpdates = [];
@@ -1170,8 +1220,15 @@ export async function handleProcessTimeDocument(req, res, sheets) {
     return res.status(400).json({ success: false, error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.") });
   }
   try {
-    const empResp = await withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: timeMasterSheetId, range: "TimeComp!A12:A62" }));
-    const allEmployeeNames = (empResp.data.values || []).map(r => String(r[0] || "").trim());
+    const supaCtx = await resolveSupabaseSheetContext({ spreadsheetId: timeMasterSheetId, clientName: timeClientName || targetClient }).catch(() => null);
+    let allEmployeeNames = [];
+    if (supaCtx?.clientId && supaCtx?.masterComputeMode === "native" && isSupabaseConfigured()) {
+      const tcGrid = await loadPersistedOrEvaluateMasterComparisonTab(supaCtx, "TimeComp");
+      allEmployeeNames = (Array.isArray(tcGrid) ? tcGrid.slice(11, 62) : []).map((r) => String(r?.[0] || "").trim());
+    } else {
+      const empResp = await withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: timeMasterSheetId, range: "TimeComp!A12:A62" }));
+      allEmployeeNames = (empResp.data.values || []).map(r => String(r[0] || "").trim());
+    }
     const validEmployeeNames = allEmployeeNames.filter(Boolean);
     const namesString = JSON.stringify(validEmployeeNames);
     const currentDateContext = new Date().toLocaleDateString("en-GB", { month: "short", year: "numeric" });

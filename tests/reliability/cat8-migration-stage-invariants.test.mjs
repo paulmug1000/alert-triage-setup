@@ -38,6 +38,14 @@ const {
 const { computeAndPersistRelationalDiscrepancies } = await import("../../services/relationalComparisonEngine.js");
 const { computeNativeMgmtRepForClient } = await import("../../services/mgmtRepEngine.js");
 const {
+  loadPersistedOrEvaluateMasterComparisonTab,
+  loadMasterContextTabFromConfig,
+  invalidateClientNativeMasterCompCache,
+} = await import("../../services/nativeMasterComparisonService.js");
+const { preloadClientRelationalProactiveBundle } = await import("../../services/relationalProactiveService.js");
+const { fetchOutgoingsReconciledColLetters } = await import("../../services/expensesService.js");
+const { collectAndPersistSystemIntegrityTelemetry } = await import("../../services/systemHealthWatchdog.js");
+const {
   parseReconPeriodTab,
   projectReconPeriodToGrid,
 } = await import("../../services/relationalReconService.js");
@@ -1325,4 +1333,174 @@ test("Cat8.10: Stage 9C-1 zero-blueprint pure_relational ConfCalcs/PipeCalcs/Mon
   });
   assert.ok(Array.isArray(mgRes?.mgmtGrid) && mgRes.mgmtGrid.length > 1450, "Expected MgmtRep grid Sections A-J");
   assert.equal(rawSheets.__calls.length, 0, "Stage 9C-1 suite must make strictly zero Google Sheets calls");
+});
+
+test("Cat8.11: Stage 9C-2/9C-3 zero-blueprint PLComp/TimeComp staleness, KeyInfo overlay, Proactive bundle, Expenses & Watchdog (0 blueprints, 0 Sheets calls)", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture({
+    clientId: makeSyntheticUuid(9520),
+    clientName: "Pure Rel Phase9C2 Tenant",
+    clientSheetId: "sb-client-phase9c2",
+    masterSheetId: "sb-master-phase9c2",
+    reconSheetId: "sb-recon-phase9c2",
+    includeTabHeaders: false,
+  });
+
+  fixture.tables.pulse_client_tab_blueprints = [];
+  fixture.tables.pulse_nb_to_find[0].outgoings_rollups = { rowCount: 305, rows: {} };
+  fixture.tables.client_setup_state = [{ client_id: fixture.clientId, client_name: fixture.clientName, setup_status: "complete" }];
+  fixture.tables.tenant_key_info[0].updated_at = "2026-12-02T10:00:00.000Z";
+  fixture.tables.tenant_key_info[0].hours_per_workday = 7.5;
+  fixture.tables.pulse_master_sync_configs = [
+    {
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      master_key_info_grid: [],
+      data_chg_alert_grid: [],
+      master_pl_adds_grid: [],
+      crm_comp_controls: {},
+      pl_comp_meta: { headerRows: [["PLComp"], ["", "Category"]], rowCount: 200 },
+      time_comp_controls: { headerRows: [] },
+      pl_headers: ["Account", "Category", "", "", "", "", "", "Apr 25", "May 25", "Jun 25", "Jul 25", "Aug 25", "Sep 25"],
+      updated_at: "2026-11-30T00:00:00.000Z",
+    },
+  ];
+  fixture.tables.accounting_pl_lines = [
+    {
+      id: makeSyntheticUuid(9901),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      month_date: "Apr 25",
+      section: "overheads",
+      account_name: "600 - Office",
+      basis: "accrual",
+      net_amount: 500,
+      vat_amount: 0,
+      raw_row: ["600 - Office", "Overheads", "", "", "", "", "", 500, 0, 0, 0, 0, 0],
+      source_tab: "PLFromApp",
+      sheet_row_num: 2,
+      sort_order: 2,
+      updated_at: "2026-12-02T09:00:00.000Z",
+    },
+  ];
+  fixture.tables.time_entries_raw = [
+    {
+      id: makeSyntheticUuid(9902),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      month_date: "Apr 25",
+      staff_name: "Alice Director",
+      entry_kind: "staff_config",
+      sheet_row_num: 12,
+      billable_hours: 100,
+      total_hours: 120,
+      raw_row: ["Alice Director", 1, 0.8, "", "", "", "", "", "", "", "", "", 100, 120],
+      updated_at: "2026-12-02T10:00:00.000Z",
+    },
+  ];
+  fixture.tables.pulse_master_comparisons = [
+    {
+      id: makeSyntheticUuid(9903),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      comparison_type: "pl_comp",
+      mode_label: "native",
+      discrepancy_count: 0,
+      secondary_discrepancy_count: 0,
+      scanned_count: 1,
+      rows_grid: [["PLComp stale"]],
+      summary_meta: {},
+      computed_at: "2026-11-30T00:00:00.000Z",
+    },
+    {
+      id: makeSyntheticUuid(9904),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      comparison_type: "time_comp",
+      mode_label: "native",
+      discrepancy_count: 0,
+      secondary_discrepancy_count: 0,
+      scanned_count: 1,
+      rows_grid: [["TimeComp stale"]],
+      summary_meta: {},
+      computed_at: "2026-11-30T00:00:00.000Z",
+    },
+  ];
+  fixture.tables.pulse_automation_logs = [];
+  fixture.tables.accounting_invoices = [];
+  fixture.tables.accounting_direct_costs = [];
+  fixture.tables.crm_deals = [];
+  fixture.tables.pulse_discrepancies = [];
+  fixture.tables.pulse_sheet_bridge_baselines = [];
+
+  // Inject a formula error on Performance row 8 to confirm relational Watchdog Check #3 scans live SQL tables
+  const perfRow8 = fixture.tables.pulse_financial_statements.find(
+    (r) => r.statement_type === "performance" && r.row_index === 8
+  );
+  if (perfRow8) {
+    perfRow8.raw_row = ["Manual revenue adj", "#REF!"];
+  }
+
+  const { rawSheets, supabase } = makeStrictHarness(fixture);
+  rawSheets.__failNext({
+    method: "*",
+    error: new Error("FATAL: Google Sheets called during Stage 9C-2/9C-3 zero-blueprint test"),
+  });
+
+  // Spy on supabase.from("pulse_client_tab_blueprints") to prove STRICTLY ZERO blueprint queries execute
+  let blueprintQueryCount = 0;
+  const origFrom = supabase.from.bind(supabase);
+  supabase.from = (tableName) => {
+    if (tableName === "pulse_client_tab_blueprints") {
+      blueprintQueryCount++;
+      throw new Error("FORBIDDEN: pulse_client_tab_blueprints queried on pure_relational Stage 9C-2/9C-3 path");
+    }
+    return origFrom(tableName);
+  };
+
+  invalidateClientNativeMasterCompCache();
+  invalidateClientNativeCalcCache();
+  const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+  assert.equal(ctx.phase9CalcMode, "pure_relational");
+
+  // 1. PLComp & TimeComp detect relational updated_at staleness > computed_at and recompute cleanly with live KeyInfo
+  const [plCompGrid, timeCompGrid, kiMasterGrid] = await Promise.all([
+    loadPersistedOrEvaluateMasterComparisonTab(ctx, "PLComp"),
+    loadPersistedOrEvaluateMasterComparisonTab(ctx, "TimeComp"),
+    loadMasterContextTabFromConfig(ctx, "KeyInfo"),
+  ]);
+  assert.ok(Array.isArray(plCompGrid) && plCompGrid.length > 5, "PLComp recomputed past stale snapshot");
+  assert.equal(plCompGrid[0]?.[5], "Apr 25", "PLComp picked up PLFromApp header cleanly");
+  assert.ok(Array.isArray(timeCompGrid) && timeCompGrid.length >= 12, "TimeComp recomputed past stale snapshot");
+  assert.ok(Number(timeCompGrid[3]?.[12]) > 45000, "TimeComp Row 4 populated month start serial from tenant_key_info");
+  assert.equal(kiMasterGrid[1]?.[1] > 45000, true, "loadMasterContextTabFromConfig KeyInfo projected from tenant_key_info");
+
+  // 2. preloadClientRelationalProactiveBundle runs cleanly with 0 blueprint header queries
+  const proactive = await preloadClientRelationalProactiveBundle(ctx, {
+    includeMasterMeta: true,
+    includeJobs: true,
+    includeInputs: true,
+    includeFinancials: true,
+    includeInvoices: true,
+    includePl: true,
+  });
+  assert.equal(proactive.confirmedData?.[0]?.[0], "Client", "Canonical Confirmed header synthesized");
+  assert.equal(proactive.confirmedData?.[2]?.[0], "Alpha Ltd", "Confirmed job row present");
+  assert.ok(proactive.outgoingsData?.length >= 126, "Outgoings rows populated");
+  assert.equal(proactive.outgoingsData?.[125]?.values?.[0]?.formattedValue, "600 - Office", "Outgoings row 126 category present");
+  assert.equal(proactive.salaryCheckData?.employeesRows?.length, 50, "Salaries 50 employee slots populated");
+  assert.equal(proactive.salaryCheckData?.employeesRows?.[0]?.[0], "Alice Director", "Salaries employee row 4 present");
+  assert.equal(proactive.masterMeta?.crmTool, "HubSpot", "Master KeyInfo metadata hydrated from tenant_key_info");
+
+  // 3. fetchOutgoingsReconciledColLetters uses tenant_key_info FY calendar with 0 blueprints
+  const reconCols = await fetchOutgoingsReconciledColLetters(fixture.clientName, fixture.clientSheetId);
+  assert.equal(reconCols.has("AC"), true, "Nov 2026 (col index 28 -> AC) marked reconciled via tenant_key_info calendar");
+
+  // 4. collectAndPersistSystemIntegrityTelemetry scans relational statements for errors with 0 blueprints
+  const integrity = await collectAndPersistSystemIntegrityTelemetry({ sb: supabase });
+  assert.equal(integrity.clientsEvaluated, 1, "Watchdog evaluated 1 active pure_relational client");
+  assert.equal(integrity.criticalErrorClients.length, 1, "Watchdog detected relational #REF! on Performance row 8");
+  assert.equal(integrity.criticalErrorClients[0].samples[0], "Performance!R8C2");
+
+  assert.equal(blueprintQueryCount, 0, "Zero pulse_client_tab_blueprints queries permitted across Stage 9C-2/9C-3");
+  assert.equal(rawSheets.__calls.length, 0, "Zero Google Sheets calls permitted across Stage 9C-2/9C-3");
 });

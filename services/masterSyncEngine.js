@@ -205,7 +205,27 @@ export async function ensureFreshMasterComparisons(
       if (supabase) {
         const isRelationalComp =
           String(ctx.comparisonExecMode || "grid_virtual").toLowerCase() === "relational";
-        const [compMetaRes, discMetaRes, mSyncRes, rCfgRes, bpRes] = await Promise.all([
+        const isPureRel = ctx.phase9CalcMode === "pure_relational";
+        const latestRelUpdatedMs_ = async () => {
+          const stamps = await Promise.all(
+            ["pulse_jobs", "pulse_outgoing_items", "pulse_contractor_entries", "tenant_key_info"].map(async (tbl) => {
+              try {
+                const { data } = await supabase
+                  .from(tbl)
+                  .select("updated_at")
+                  .eq("client_id", ctx.clientId)
+                  .order("updated_at", { ascending: false })
+                  .limit(1)
+                  .maybeSingle();
+                return data?.updated_at ? (Date.parse(data.updated_at) || 0) : 0;
+              } catch {
+                return 0;
+              }
+            })
+          );
+          return Math.max(0, ...stamps);
+        };
+        const [compMetaRes, discMetaRes, mSyncRes, rCfgRes, bpOrRelRes] = await Promise.all([
           supabase
             .from("pulse_master_comparisons")
             .select("comparison_type, computed_at")
@@ -227,11 +247,13 @@ export async function ensureFreshMasterComparisons(
             .select("updated_at")
             .eq("client_id", ctx.clientId)
             .maybeSingle(),
-          supabase
-            .from("pulse_client_tab_blueprints")
-            .select("updated_at")
-            .eq("client_id", ctx.clientId)
-            .in("tab_name", ["Confirmed", "Pipeline", "Outgoings", "OutgNotes"]),
+          isPureRel
+            ? latestRelUpdatedMs_()
+            : supabase
+              .from("pulse_client_tab_blueprints")
+              .select("updated_at")
+              .eq("client_id", ctx.clientId)
+              .in("tab_name", ["Confirmed", "Pipeline", "Outgoings", "OutgNotes"]),
         ]);
 
         let effectiveMasterSyncUpdatedMs = 0;
@@ -252,9 +274,14 @@ export async function ensureFreshMasterComparisons(
           const t = Date.parse(rCfgRes.data.updated_at) || 0;
           if (t > dbMaxUpdatedMs) dbMaxUpdatedMs = t;
         }
-        for (const row of bpRes?.data || []) {
-          const t = row?.updated_at ? Date.parse(row.updated_at) : 0;
-          if (t > dbMaxUpdatedMs) dbMaxUpdatedMs = t;
+        if (isPureRel) {
+          const relMaxMs = Number(bpOrRelRes) || 0;
+          if (relMaxMs > dbMaxUpdatedMs) dbMaxUpdatedMs = relMaxMs;
+        } else {
+          for (const row of bpOrRelRes?.data || []) {
+            const t = row?.updated_at ? Date.parse(row.updated_at) : 0;
+            if (t > dbMaxUpdatedMs) dbMaxUpdatedMs = t;
+          }
         }
         const effectiveLastEditMs = Math.max(lastClientEditAt, dbMaxUpdatedMs);
 
@@ -1207,8 +1234,8 @@ export async function dispatchDueNativeMasterSyncs({
   try {
     let clientsResp = await supabase
       .from("clients")
-      .select("id, client_name, status, metadata, client_mode, master_mode, client_compute_mode, master_compute_mode, sync_orchestrator_mode, automator_exec_mode, master_sheet_id, client_sheet_id, recon_sheet_id");
-    if (clientsResp.error && /sync_orchestrator_mode|automator_exec_mode|42703/i.test(String(clientsResp.error.message || ""))) {
+      .select("id, client_name, status, metadata, client_mode, master_mode, client_compute_mode, master_compute_mode, sync_orchestrator_mode, automator_exec_mode, phase9_calc_mode, master_sheet_id, client_sheet_id, recon_sheet_id");
+    if (clientsResp.error && /sync_orchestrator_mode|automator_exec_mode|phase9_calc_mode|42703/i.test(String(clientsResp.error.message || ""))) {
       clientsResp = await supabase
         .from("clients")
         .select("id, client_name, status, metadata, client_mode, master_mode, client_compute_mode, master_compute_mode, master_sheet_id, client_sheet_id, recon_sheet_id");
@@ -1489,7 +1516,50 @@ export async function dispatchDueNativeMasterSyncs({
         return { data: combined };
       };
 
-      const [{ data: masterMetaRows }, { data: localGridRows }, { data: nativeSyncCfgMeta }, { data: bpUpdatedRows }, { data: reconCfgRows }, { data: reconPeriodRows }] = await Promise.all([
+      const pureRelCandidates = candidateNames.filter(
+        (n) => String(supabaseClientRowByName.get(n)?.phase9_calc_mode || "").toLowerCase() === "pure_relational"
+      );
+      const legacyBpCandidates = candidateNames.filter(
+        (n) => String(supabaseClientRowByName.get(n)?.phase9_calc_mode || "").toLowerCase() !== "pure_relational"
+      );
+
+      const probePureRelUpdates_ = async (namesList) => {
+        if (!Array.isArray(namesList) || namesList.length === 0) return [];
+        return Promise.all(
+          namesList.map(async (cName) => {
+            const cRow = supabaseClientRowByName.get(cName);
+            if (!cRow?.id) return { clientName: cName, jobsMs: 0, expenseMs: 0 };
+            const probeLatest = async (tbl) => {
+              try {
+                const { data } = await supabase
+                  .from(tbl)
+                  .select("updated_at")
+                  .eq("client_id", cRow.id)
+                  .order("updated_at", { ascending: false })
+                  .limit(1)
+                  .maybeSingle();
+                return data?.updated_at ? (Date.parse(data.updated_at) || 0) : 0;
+              } catch {
+                return 0;
+              }
+            };
+            const [jobsMs, outgMs, contrMs, tkiMs] = await Promise.all([
+              probeLatest("pulse_jobs"),
+              probeLatest("pulse_outgoing_items"),
+              probeLatest("pulse_contractor_entries"),
+              probeLatest("tenant_key_info"),
+            ]);
+            return {
+              clientName: cName,
+              clientId: cRow.id,
+              jobsMs: Math.max(jobsMs, tkiMs),
+              expenseMs: Math.max(jobsMs, outgMs, contrMs, tkiMs),
+            };
+          })
+        );
+      };
+
+      const [{ data: masterMetaRows }, { data: localGridRows }, { data: nativeSyncCfgMeta }, { data: bpUpdatedRows }, { data: reconCfgRows }, { data: reconPeriodRows }, pureRelStamps] = await Promise.all([
         fetchEstateChunkedByClients_(
           nonNativeMasterCandidates,
           (chunk) =>
@@ -1521,7 +1591,7 @@ export async function dispatchDueNativeMasterSyncs({
           "client_id"
         ),
         fetchEstateChunkedByClients_(
-          candidateNames,
+          legacyBpCandidates,
           (chunk) =>
             supabase
               .from("pulse_client_tab_blueprints")
@@ -1548,6 +1618,7 @@ export async function dispatchDueNativeMasterSyncs({
               .in("client_name", chunk),
           "id"
         ),
+        probePureRelUpdates_(pureRelCandidates),
       ]);
 
       const kiByClient = new Map();
@@ -1568,8 +1639,36 @@ export async function dispatchDueNativeMasterSyncs({
         }
       }
 
+      const missingKiPureRel = pureRelCandidates.filter((n) => !kiByClient.has(n) || kiByClient.get(n).length === 0);
+      if (missingKiPureRel.length > 0) {
+        try {
+          const { loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+          await Promise.all(
+            missingKiPureRel.map(async (cName) => {
+              const cRow = supabaseClientRowByName.get(cName);
+              if (!cRow?.id) return;
+              const tki = await loadTenantKeyInfo(cRow.id, { supabase }).catch(() => null);
+              if (tki) {
+                const patched = patchMasterGridsFromTenantKeyInfo(tki);
+                if (Array.isArray(patched?.masterKeyInfoGrid) && patched.masterKeyInfoGrid.length > 0) {
+                  kiByClient.set(cName, patched.masterKeyInfoGrid);
+                }
+              }
+            })
+          );
+        } catch { }
+      }
+
       const maxClientJobsUpdatedByClient = new Map();
       const maxExpenseSheetsUpdatedByClient = new Map();
+      for (const stamp of pureRelStamps || []) {
+        if (stamp.jobsMs > (maxClientJobsUpdatedByClient.get(stamp.clientName) || 0)) {
+          maxClientJobsUpdatedByClient.set(stamp.clientName, stamp.jobsMs);
+        }
+        if (stamp.expenseMs > (maxExpenseSheetsUpdatedByClient.get(stamp.clientName) || 0)) {
+          maxExpenseSheetsUpdatedByClient.set(stamp.clientName, stamp.expenseMs);
+        }
+      }
       const JOB_TABS = new Set(["Pipeline", "Confirmed"]);
       const EXPENSE_TABS = new Set(["Pipeline", "Confirmed", "Outgoings", "OutgNotes"]);
       for (const r of localGridRows || []) {

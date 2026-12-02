@@ -2151,6 +2151,73 @@ export async function commitDirectRelationalProjectionToEngine_(
     invalidateClientRelationalMasterCache(ctx.clientName);
   } catch { }
 
+  // Phase 9B-1: Pure Relational Calculation Engine direct dispatch (`phase9_calc_mode === 'pure_relational'`)
+  if (
+    ctx.phase9CalcMode === "pure_relational" &&
+    ctx.clientId &&
+    !tabs.includes("Report") &&
+    !tabs.includes("DataForReport")
+  ) {
+    await Promise.all(
+      tabs.map((t) => bumpCrossInstanceTabRevision_(ctx.clientName, "client", t))
+    ).catch(() => []);
+    if (
+      Array.isArray(structuralRequests) &&
+      structuralRequests.length > 0 &&
+      ctx.clientMode === "supabase" &&
+      !ctx._suppressBridgeOutbound &&
+      ctx.sheetBridgeMode &&
+      ctx.sheetBridgeMode !== "off"
+    ) {
+      const metaBySheetId = new Map();
+      if (sheetGidByTabName instanceof Map) {
+        for (const [k, v] of sheetGidByTabName.entries()) {
+          if (v && typeof v === "object" && v.tab_name) metaBySheetId.set(k, v);
+          else if (typeof k === "string" && (typeof v === "number" || typeof v === "string")) {
+            metaBySheetId.set(v, { tab_name: k });
+          }
+        }
+      } else if (sheetGidByTabName && typeof sheetGidByTabName === "object") {
+        for (const [k, v] of Object.entries(sheetGidByTabName)) {
+          if (PROTOTYPE_KEYS.has(k)) continue;
+          if (v && typeof v === "object" && v.tab_name) metaBySheetId.set(Number.isFinite(Number(k)) ? Number(k) : k, v);
+          else if (typeof v === "number" || typeof v === "string") metaBySheetId.set(v, { tab_name: k });
+        }
+      }
+      const { recordBridgeStructuralRequests } = await import("./clientSheetBridgeService.js");
+      await recordBridgeStructuralRequests(ctx.clientName, structuralRequests, metaBySheetId);
+    }
+    const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
+    const p9Res = await recalculateClientPureRelational({
+      clientId: ctx.clientId,
+      clientName: ctx.clientName,
+      persist: true,
+    });
+    await import("./cacheService.js")
+      .then(({ invalidatePmaClientCache }) =>
+        invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId)
+      )
+      .catch(() => { });
+    if (ctx.masterComputeMode === "native") {
+      import("./nativeMasterComparisonService.js")
+        .then(({ invalidateClientNativeMasterCompCache }) => invalidateClientNativeMasterCompCache(ctx.clientName))
+        .catch(() => { });
+    }
+    if (!ctx._suppressBridgeOutbound && ctx.sheetBridgeMode && ctx.sheetBridgeMode !== "off") {
+      import("./clientSheetBridgeService.js")
+        .then(({ scheduleOutboundSheetBridgeSync }) =>
+          scheduleOutboundSheetBridgeSync(ctx.clientName, tabs)
+        )
+        .catch(() => { });
+    }
+    return {
+      grids: {},
+      inputsBundle: { outgoingItems: p9Res?.inputs?.outgoingItems || [] },
+      phase9CalcMode: "pure_relational",
+      counts: p9Res?.counts || null,
+    };
+  }
+
   const bundleOut = {};
   const needKeyInfoWarm = true;
   const needDashboardWarm = tabs.includes("Outgoings") && !tabs.includes("Dashboard");
@@ -2472,6 +2539,30 @@ function mapClientTabsToMasterCompDomains_(tabs = []) {
   return [...domainSet];
 }
 
+function triggerPhase9ShadowCheck_(ctx) {
+  if (ctx?.phase9CalcMode !== "shadow" || !ctx?.clientId) return;
+  import("./calcEngine/pureRelationalCalcEngine.js")
+    .then(async ({ recalculateClientPureRelational, comparePureRelationalWithStored }) => {
+      const p9Res = await recalculateClientPureRelational({
+        clientId: ctx.clientId,
+        clientName: ctx.clientName,
+        persist: false,
+      });
+      const cmp = comparePureRelationalWithStored({
+        inputs: p9Res.inputs,
+        result: p9Res.result,
+        tolerance: 0.01,
+      });
+      if (cmp.diffCount > 0) {
+        console.warn(
+          `[phase9-shadow] ${ctx.clientName} diffCount=${cmp.diffCount}`,
+          JSON.stringify(cmp.diffs.slice(0, 5))
+        );
+      }
+    })
+    .catch((e) => console.warn("[phase9-shadow] check warning:", e?.message));
+}
+
 async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs, rawSheetsApi, options = {}) {
   const nonFormulaTabs = new Set(["Sessions", "AppLog", "Welcome"]);
   const hasCalcRelevantChange = allUpdatedTabs.some((t) => !nonFormulaTabs.has(t));
@@ -2480,6 +2571,49 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
   }
 
   const changedSet = new Set(allUpdatedTabs);
+
+  // Phase 9B-1: Pure Relational Calculation Engine direct execution (`phase9_calc_mode === 'pure_relational'`)
+  if (
+    ctx.phase9CalcMode === "pure_relational" &&
+    ctx.clientId &&
+    !changedSet.has("Report") &&
+    !changedSet.has("DataForReport")
+  ) {
+    const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
+    await recalculateClientPureRelational({
+      clientId: ctx.clientId,
+      clientName: ctx.clientName,
+      persist: true,
+    });
+    await import("./cacheService.js")
+      .then(({ invalidatePmaClientCache }) =>
+        invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId)
+      )
+      .catch(() => { });
+    if (ctx.masterComputeMode === "native") {
+      import("./nativeMasterComparisonService.js")
+        .then(({ invalidateClientNativeMasterCompCache }) => invalidateClientNativeMasterCompCache(ctx.clientName))
+        .catch(() => { });
+    }
+    if (
+      !ctx._suppressBridgeOutbound &&
+      ctx.clientMode === "supabase" &&
+      ctx.sheetBridgeMode &&
+      ctx.sheetBridgeMode !== "off"
+    ) {
+      import("./clientSheetBridgeService.js")
+        .then(({ scheduleOutboundSheetBridgeSync }) =>
+          scheduleOutboundSheetBridgeSync(ctx.clientName, allUpdatedTabs)
+        )
+        .catch(() => { });
+    }
+    const masterCompTabsP9 = allUpdatedTabs.filter((t) => MASTER_COMP_AFFECTING_CLIENT_TABS.has(t));
+    return {
+      affectsMasterComparisons: masterCompTabsP9.length > 0,
+      masterCompDomains: masterCompTabsP9.length > 0 ? mapClientTabsToMasterCompDomains_(masterCompTabsP9) : [],
+      phase9CalcMode: "pure_relational",
+    };
+  }
 
   // Phase 7D: Incremental Financial Core evaluation (skips 9 sheet-only tabs; 0 JSONB blueprint re-writes)
   if (
@@ -2733,6 +2867,9 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
         );
       }
 
+      if (ctx.phase9CalcMode === "shadow") {
+        triggerPhase9ShadowCheck_(ctx);
+      }
       if (ctx.masterComputeMode === "native") {
         import("./nativeMasterComparisonService.js")
           .then(({ invalidateClientNativeMasterCompCache }) => invalidateClientNativeMasterCompCache(ctx.clientName))
@@ -3228,6 +3365,9 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
     import("./relationalCalcService.js")
       .then(({ runShadowCalcCheck }) => runShadowCalcCheck(ctx, allUpdatedTabs, grids))
       .catch((e) => console.warn("[masterEngineService] Phase 7D shadow check warning:", e?.message));
+  }
+  if (ctx.phase9CalcMode === "shadow") {
+    triggerPhase9ShadowCheck_(ctx);
   }
   if (ctx.masterComputeMode === "native") {
     import("./nativeMasterComparisonService.js")

@@ -19,6 +19,12 @@ import {
   updateCellNoteDirect,
   validateSpreadViewRowRequest_,
 } from "./relationalViewsService.js";
+import {
+  buildFinancialSheetRowData,
+  canUseRelationalFinancialViewReads,
+  loadRelationalFinancialGrids,
+  loadRelationalKeyInfoContext,
+} from "./relationalFinancialViewHelper.js";
 
 
 const MONTH_NAMES = {
@@ -248,7 +254,7 @@ function sanitizeViewDataForUser(result, sessionUser) {
   return result;
 }
 
-export async function getClientViewData({ clientSheetId, masterSheetId, tab, bypassCache = false, sessionUser = null, _forceInputsReadMode = null }) {
+export async function getClientViewData({ clientSheetId, masterSheetId, tab, bypassCache = false, sessionUser = null, _forceInputsReadMode = null, _forceFinancialsReadMode = null }) {
   if (!clientSheetId && !masterSheetId) {
     throw new Error("Missing clientSheetId or masterSheetId");
   }
@@ -261,44 +267,71 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
     _forceInputsReadMode === "grid" || _forceInputsReadMode === "relational"
       ? _forceInputsReadMode
       : null;
+  const forceFinMode =
+    _forceFinancialsReadMode === "grid" || _forceFinancialsReadMode === "relational"
+      ? _forceFinancialsReadMode
+      : forceMode;
 
   const fetchFreshFn = async () => {
     const saveAndReturn = (result) => result;
 
-    const sheets = await getSheetsClient();
     const now = new Date();
     const curMonth = now.getMonth();
     const curYear = now.getFullYear();
 
-    const sbCtx =
-      tab === "contractors" || tab === "outgoings" || tab === "budget"
-        ? await resolveSupabaseSheetContext({ spreadsheetId: targetId }).catch(() => null)
-        : null;
+    const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: targetId }).catch(() => null);
     const useRelReads = forceMode
       ? forceMode === "relational"
       : Boolean(sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational" && sbCtx?.clientId);
+    const useRelFinReads = canUseRelationalFinancialViewReads(sbCtx, forceFinMode);
+    const sheets = (!useRelReads || !useRelFinReads) ? await getSheetsClient() : null;
 
     if (tab === "dashboard") {
-      const [res, keyInfoRes] = await Promise.all([
-        withRetry(() => sheets.spreadsheets.get({
-          spreadsheetId: cleanClientId,
-          ranges: ["Dashboard!A1:AX54"],
-          fields: FIELDS,
-        })),
-        withRetry(() => sheets.spreadsheets.values.batchGet({
-          spreadsheetId: cleanClientId,
-          ranges: ["KeyInfo!B15", "KeyInfo!D8"],
-          valueRenderOption: "FORMATTED_VALUE",
-        })).catch(() => ({ data: { valueRanges: [] } })),
-      ]);
+      let rowData = [];
+      let rawMode = "Revenue";
+      let rawDirectCostsMode = "Contractors";
+      let usedRelDash = false;
 
-      const rowData = res.data.sheets[0]?.data[0]?.rowData || [];
+      if (useRelFinReads && sbCtx?.clientId) {
+        const { bundle, tabs } = await loadRelationalFinancialGrids(sbCtx, ["Dashboard"]);
+        if (tabs.Dashboard) {
+          const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: bundle });
+          usedRelDash = true;
+          rowData = buildFinancialSheetRowData(tabs.Dashboard, "Dashboard", {
+            startRow0: 0,
+            endRow0: 53,
+            startCol0: 0,
+            endCol0: 49,
+          });
+          rawMode = kiCtx.revenueFocus || "Revenue";
+          rawDirectCostsMode = kiCtx.directCostsMode || "Contractors";
+        }
+      }
+
+      if (!usedRelDash) {
+        const activeSheets = sheets || (await getSheetsClient());
+        const [res, keyInfoRes] = await Promise.all([
+          withRetry(() => activeSheets.spreadsheets.get({
+            spreadsheetId: cleanClientId,
+            ranges: ["Dashboard!A1:AX54"],
+            fields: FIELDS,
+          })),
+          withRetry(() => activeSheets.spreadsheets.values.batchGet({
+            spreadsheetId: cleanClientId,
+            ranges: ["KeyInfo!B15", "KeyInfo!D8"],
+            valueRenderOption: "FORMATTED_VALUE",
+          })).catch(() => ({ data: { valueRanges: [] } })),
+        ]);
+
+        rowData = res.data.sheets[0]?.data[0]?.rowData || [];
+        rawMode = String(keyInfoRes.data?.valueRanges?.[0]?.values?.[0]?.[0] || "Revenue").trim();
+        rawDirectCostsMode = String(keyInfoRes.data?.valueRanges?.[1]?.values?.[0]?.[0] || "Contractors").trim();
+      }
+
       const matrix = rowData.map(r => (r.values || []).map(parseCell));
       const row0 = (rowData[0]?.values || []).map(c => c?.formattedValue || "");
 
-      const rawMode = String(keyInfoRes.data?.valueRanges?.[0]?.values?.[0]?.[0] || "Revenue").trim();
       const isIncomeMode = rawMode.toLowerCase() === "income";
-      const rawDirectCostsMode = String(keyInfoRes.data?.valueRanges?.[1]?.values?.[0]?.[0] || "Contractors").trim();
       const directCostsMode = isIncomeMode
         ? "Pass-through"
         : rawDirectCostsMode === "Pass-through"
@@ -335,13 +368,34 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
     }
 
     if (tab === "cash") {
-      const res = await withRetry(() => sheets.spreadsheets.get({
-        spreadsheetId: cleanClientId,
-        ranges: ["Cash!A1:AK76"],
-        fields: FIELDS,
-      }));
+      let rowData = [];
+      let usedRelCash = false;
 
-      const rowData = res.data.sheets[0]?.data[0]?.rowData || [];
+      if (useRelFinReads && sbCtx?.clientId) {
+        const { tabs } = await loadRelationalFinancialGrids(sbCtx, ["Cash"], {
+          includeCashAdjustments: true,
+        });
+        if (tabs.Cash) {
+          usedRelCash = true;
+          rowData = buildFinancialSheetRowData(tabs.Cash, "Cash", {
+            startRow0: 0,
+            endRow0: 75,
+            startCol0: 0,
+            endCol0: 36,
+          });
+        }
+      }
+
+      if (!usedRelCash) {
+        const activeSheets = sheets || (await getSheetsClient());
+        const res = await withRetry(() => activeSheets.spreadsheets.get({
+          spreadsheetId: cleanClientId,
+          ranges: ["Cash!A1:AK76"],
+          fields: FIELDS,
+        }));
+        rowData = res.data.sheets[0]?.data[0]?.rowData || [];
+      }
+
       const matrix = rowData.map(r => (r.values || []).map(parseCell));
       const row0 = (rowData[0]?.values || []).map(c => c?.formattedValue || "");
 
@@ -466,15 +520,28 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
       let keyInfoRes = { data: { valueRanges: [] } };
       let usedRelReads = false;
       if (useRelReads && sbCtx?.clientId) {
-        const [relBundle, kiResp] = await Promise.all([
+        const [relBundle, kiCtx] = await Promise.all([
           preloadClientRelationalInputsBundle(sbCtx, { includeBudget: true }).catch(() => null),
-          withRetry(() => sheets.spreadsheets.values.batchGet({
-            spreadsheetId: targetBudgetSheetId,
-            ranges: ["KeyInfo!B15", "KeyInfo!D8"],
-            valueRenderOption: "FORMATTED_VALUE",
-          })).catch(() => ({ data: { valueRanges: [] } })),
+          useRelFinReads
+            ? loadRelationalKeyInfoContext(sbCtx).catch(() => null)
+            : withRetry(() => (sheets || getSheetsClient()).then((s) => s.spreadsheets.values.batchGet({
+                spreadsheetId: targetBudgetSheetId,
+                ranges: ["KeyInfo!B15", "KeyInfo!D8"],
+                valueRenderOption: "FORMATTED_VALUE",
+              }))).catch(() => ({ data: { valueRanges: [] } })),
         ]);
-        keyInfoRes = kiResp;
+        if (kiCtx && !kiCtx.data && (kiCtx.revenueFocus || kiCtx.directCostsMode)) {
+          keyInfoRes = {
+            data: {
+              valueRanges: [
+                { values: [[kiCtx.revenueFocus || "Revenue"]] },
+                { values: [[kiCtx.directCostsMode || "Contractors"]] },
+              ],
+            },
+          };
+        } else {
+          keyInfoRes = kiCtx || { data: { valueRanges: [] } };
+        }
         if (relBundle?.rollups?._budgetRollups) {
           usedRelReads = true;
           const budState = reconstructRelationalTabFromBundle(relBundle, "Budget");

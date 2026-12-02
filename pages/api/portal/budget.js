@@ -12,6 +12,12 @@ import {
   sliceRelationalTabValues,
   getClientRelationalInputsLookup,
 } from "../../../services/relationalInputsService.js";
+import {
+  canUseRelationalFinancialViewReads,
+  loadRelationalFinancialGrids,
+  loadRelationalKeyInfoContext,
+  sliceFinancialTabValues,
+} from "../../../services/relationalFinancialViewHelper.js";
 
 const BUDGET_CACHE_TTL_SECS = 60; // 60s L1 fresh window
 const BUDGET_REDIS_TTL_SECS = 86400; // 24h Redis SWR retention
@@ -32,27 +38,20 @@ function parseMonthYear(str) {
   return isNaN(d.getTime()) ? null : d;
 }
 
-export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientName = "", _forceInputsReadMode = null }) {
-  const [existingTitles, sbCtx] = await Promise.all([
-    getSheetTitles(sheets, clientSheetId),
-    resolveSupabaseSheetContext({ spreadsheetId: clientSheetId, clientName }).catch(() => null),
-  ]);
-
-  if (!existingTitles.has("Budget")) {
-    return {
-      _skipCache: true,
-      _noBudgetTab: true,
-      message: "No Budget tab found for this client sheet",
-    };
-  }
-
+export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientName = "", _forceInputsReadMode = null, _forceFinancialsReadMode = null }) {
+  const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: clientSheetId, clientName }).catch(() => null);
   const forceMode =
     _forceInputsReadMode === "grid" || _forceInputsReadMode === "relational"
       ? _forceInputsReadMode
       : null;
+  const forceFinMode =
+    _forceFinancialsReadMode === "grid" || _forceFinancialsReadMode === "relational"
+      ? _forceFinancialsReadMode
+      : forceMode;
   const useRelReads = forceMode
     ? forceMode === "relational"
     : Boolean(sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational" && sbCtx?.clientId);
+  const useRelFinReads = canUseRelationalFinancialViewReads(sbCtx, forceFinMode);
 
   let budgetDisp = [];
   let actualsDisp = [];
@@ -60,25 +59,62 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
   let mode = "Revenue";
   let rawDirectCostsMode = "Contractors";
   let usedRelReads = false;
+  let usedRelActuals = false;
   const budgetUuidByRow = new Map();
 
   if (useRelReads && sbCtx?.clientId) {
-    const [formattedBatchResp, relBundle] = await Promise.all([
-      withRetry(() =>
-        sheets.spreadsheets.values.batchGet({
-          spreadsheetId: clientSheetId,
-          ranges: ["Performance!A1:AX47", "KeyInfo!B15", "KeyInfo!D8"],
-          valueRenderOption: "FORMATTED_VALUE",
-        })
-      ),
+    const [relBundle, finRes] = await Promise.all([
       preloadClientRelationalInputsBundle(sbCtx, { includeBudget: true }).catch(() => null),
+      useRelFinReads
+        ? loadRelationalFinancialGrids(sbCtx, ["Performance"]).catch(() => null)
+        : Promise.resolve(null),
     ]);
-    actualsDisp = formattedBatchResp.data?.valueRanges?.[0]?.values || [];
-    mode = String(formattedBatchResp.data?.valueRanges?.[1]?.values?.[0]?.[0] || "Revenue").trim();
-    rawDirectCostsMode = String(formattedBatchResp.data?.valueRanges?.[2]?.values?.[0]?.[0] || "Contractors").trim();
 
     for (const b of relBundle?.budgetItems || []) {
       if (b?.sheet_row_num && b?.id) budgetUuidByRow.set(Number(b.sheet_row_num), b.id);
+    }
+
+    if (finRes?.tabs?.Performance) {
+      const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: finRes.bundle });
+      const hasBudgetMeta = kiCtx?.tabMeta?.Budget?.present;
+      if (hasBudgetMeta === false && !relBundle?.rollups?._budgetRollups) {
+        return {
+          _skipCache: true,
+          _noBudgetTab: true,
+          message: "No Budget tab found for this client sheet",
+        };
+      }
+      usedRelActuals = true;
+      actualsDisp = sliceFinancialTabValues(finRes.tabs.Performance, "Performance", {
+        startRow0: 0,
+        endRow0: 46,
+        startCol0: 0,
+        endCol0: 49,
+        formatted: true,
+      });
+      mode = kiCtx.revenueFocus || "Revenue";
+      rawDirectCostsMode = kiCtx.directCostsMode || "Contractors";
+    } else {
+      const [existingTitles, formattedBatchResp] = await Promise.all([
+        getSheetTitles(sheets, clientSheetId),
+        withRetry(() =>
+          sheets.spreadsheets.values.batchGet({
+            spreadsheetId: clientSheetId,
+            ranges: ["Performance!A1:AX47", "KeyInfo!B15", "KeyInfo!D8"],
+            valueRenderOption: "FORMATTED_VALUE",
+          })
+        ),
+      ]);
+      if (!existingTitles.has("Budget")) {
+        return {
+          _skipCache: true,
+          _noBudgetTab: true,
+          message: "No Budget tab found for this client sheet",
+        };
+      }
+      actualsDisp = formattedBatchResp.data?.valueRanges?.[0]?.values || [];
+      mode = String(formattedBatchResp.data?.valueRanges?.[1]?.values?.[0]?.[0] || "Revenue").trim();
+      rawDirectCostsMode = String(formattedBatchResp.data?.valueRanges?.[2]?.values?.[0]?.[0] || "Contractors").trim();
     }
 
     if (relBundle?.rollups?._budgetRollups) {
@@ -87,6 +123,15 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
       budgetDisp = sliceRelationalTabValues(budState, "Budget", { startRow0: 0, endRow0: 46, startCol0: 0, endCol0: 49, formatted: true });
       budgetMath = sliceRelationalTabValues(budState, "Budget", { startRow0: 0, endRow0: 46, startCol0: 0, endCol0: 49, formatted: false });
     }
+  } else {
+    const existingTitles = await getSheetTitles(sheets, clientSheetId);
+    if (!existingTitles.has("Budget")) {
+      return {
+        _skipCache: true,
+        _noBudgetTab: true,
+        message: "No Budget tab found for this client sheet",
+      };
+    }
   }
 
   if (!usedRelReads) {
@@ -94,7 +139,9 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
       withRetry(() =>
         sheets.spreadsheets.values.batchGet({
           spreadsheetId: clientSheetId,
-          ranges: ["Budget!A1:AX47", "Performance!A1:AX47", "KeyInfo!B15", "KeyInfo!D8"],
+          ranges: usedRelActuals
+            ? ["Budget!A1:AX47"]
+            : ["Budget!A1:AX47", "Performance!A1:AX47", "KeyInfo!B15", "KeyInfo!D8"],
           valueRenderOption: "FORMATTED_VALUE",
         })
       ),
@@ -115,10 +162,12 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
     }
 
     budgetDisp = formattedBatchResp.data?.valueRanges?.[0]?.values || [];
-    actualsDisp = formattedBatchResp.data?.valueRanges?.[1]?.values || [];
+    if (!usedRelActuals) {
+      actualsDisp = formattedBatchResp.data?.valueRanges?.[1]?.values || [];
+      mode = String(formattedBatchResp.data?.valueRanges?.[2]?.values?.[0]?.[0] || "Revenue").trim();
+      rawDirectCostsMode = String(formattedBatchResp.data?.valueRanges?.[3]?.values?.[0]?.[0] || "Contractors").trim();
+    }
     budgetMath = mathResp.data?.values || [];
-    mode = String(formattedBatchResp.data?.valueRanges?.[2]?.values?.[0]?.[0] || "Revenue").trim();
-    rawDirectCostsMode = String(formattedBatchResp.data?.valueRanges?.[3]?.values?.[0]?.[0] || "Contractors").trim();
   }
 
   const directCostsMode =

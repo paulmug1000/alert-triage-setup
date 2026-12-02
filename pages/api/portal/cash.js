@@ -6,6 +6,13 @@ import { resolvePortalCache } from "../../../services/cacheService.js";
 import { formatMoney as formatPortalMoney } from "../../../services/deepDiveHelper.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "../../../services/supabaseClient.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
+import {
+  buildFinancialSheetRowData,
+  canUseRelationalFinancialViewReads,
+  loadRelationalFinancialGrids,
+  loadRelationalKeyInfoContext,
+} from "../../../services/relationalFinancialViewHelper.js";
 
 const CASH_CACHE_TTL_SECS = 60; // 60s L1 fresh window
 const CASH_REDIS_TTL_SECS = 86400; // 24h Redis SWR retention
@@ -114,6 +121,201 @@ export function sanitizeCashForUser(payload, isSeniorUser) {
   };
 }
 
+export async function buildPortalCashPayload({
+  sheets,
+  clientSheetId,
+  clientName = "",
+  _forceFinancialsReadMode = null,
+}) {
+  const cleanSheetId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
+  const forceMode =
+    _forceFinancialsReadMode === "grid" || _forceFinancialsReadMode === "relational"
+      ? _forceFinancialsReadMode
+      : null;
+
+  const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: cleanSheetId, clientName }).catch(() => null);
+  const useRel = canUseRelationalFinancialViewReads(sbCtx, forceMode);
+
+  let rawRows = [];
+  let b146Val = "";
+  let b10Val = "";
+  let usedRel = false;
+
+  if (useRel && sbCtx?.clientId) {
+    const { bundle, tabs } = await loadRelationalFinancialGrids(sbCtx, ["Cash"], {
+      includeCashAdjustments: true,
+    });
+    if (tabs.Cash) {
+      usedRel = true;
+      rawRows = buildFinancialSheetRowData(tabs.Cash, "Cash", {
+        startRow0: 0,
+        endRow0: 79,
+        startCol0: 0,
+        endCol0: 51,
+      });
+      const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: bundle });
+      b146Val = String(kiCtx?.portalFeatureFlags?.showCashflowChart || "yes").trim().toLowerCase();
+      b10Val = String(kiCtx?.taxPaymentMethod || "").trim().toLowerCase();
+    }
+  }
+
+  if (!usedRel) {
+    const activeSheets = sheets || (await getSheetsClient());
+    const resp = await withRetry(() =>
+      activeSheets.spreadsheets.get({
+        spreadsheetId: cleanSheetId,
+        ranges: ["Cash!A1:AZ80", "KeyInfo!B146", "KeyInfo!B10"],
+        fields: "sheets(properties.title,data.rowData.values(formattedValue,effectiveValue,note))",
+      })
+    );
+
+    const cashSheet = resp.data?.sheets?.find((s) => s.properties?.title === "Cash");
+    const keyInfoSheets = resp.data?.sheets?.filter((s) => s.properties?.title === "KeyInfo") || [];
+    rawRows = cashSheet?.data?.[0]?.rowData || [];
+    for (const ks of keyInfoSheets) {
+      for (const d of ks?.data || []) {
+        const valStr = String(d?.rowData?.[0]?.values?.[0]?.formattedValue || "").trim().toLowerCase();
+        if (d?.startRow === 145) b146Val = valStr;
+        else if (d?.startRow === 9) b10Val = valStr;
+      }
+    }
+    if (!b146Val && !b10Val && keyInfoSheets[0]?.data?.length >= 2) {
+      b146Val = String(keyInfoSheets[0]?.data?.[0]?.rowData?.[0]?.values?.[0]?.formattedValue || "").trim().toLowerCase();
+      b10Val = String(keyInfoSheets[0]?.data?.[1]?.rowData?.[0]?.values?.[0]?.formattedValue || "").trim().toLowerCase();
+    }
+    if (!b146Val && isSupabaseConfigured()) {
+      try {
+        const sb = getSupabaseAdmin();
+        const targetName = sbCtx?.clientName || clientName;
+        if (sb && targetName) {
+          const { data: tki } = await sb
+            .from("tenant_key_info")
+            .select("portal_feature_flags")
+            .eq("client_name", targetName)
+            .limit(1);
+          const flag = tki?.[0]?.portal_feature_flags?.showCashflowChart;
+          if (flag !== undefined && flag !== null && String(flag).trim() !== "") {
+            b146Val = String(flag).trim().toLowerCase();
+          }
+        }
+      } catch (_) { }
+    }
+  }
+
+  const showChart = (b146Val || "yes") === "yes";
+  const isTransfersMode = b10Val.includes("transfer");
+
+  if (!rawRows.length) {
+    return { _skipCache: true, _notFound: true };
+  }
+
+  const headerRow = rawRows[0]?.values || [];
+  const monthCols = [];
+
+  for (let c = 1; c < headerRow.length; c++) {
+    const h = String(headerRow[c]?.formattedValue || "").trim();
+    if (!h) continue;
+    const parsedDate = parseMonthYear(h);
+    monthCols.push({
+      colIndex: c,
+      monthStr: h,
+      date: parsedDate ? parsedDate.toISOString() : null,
+    });
+  }
+
+  const today = new Date();
+  let currentMonthIdx = 0;
+  for (let i = 0; i < monthCols.length; i++) {
+    const d = monthCols[i].date ? new Date(monthCols[i].date) : null;
+    if (d) {
+      const mStart = new Date(d.getFullYear(), d.getMonth(), 1);
+      const mEnd = new Date(d.getFullYear(), d.getMonth() + 1, 0, 23, 59, 59);
+      if (today >= mStart && today <= mEnd) {
+        currentMonthIdx = i;
+        break;
+      }
+    }
+  }
+
+  const windowStartIdx = Math.max(0, currentMonthIdx - 1);
+  const windowEndIdx = Math.min(monthCols.length, windowStartIdx + 7);
+  const rollingMonthCols = monthCols.slice(windowStartIdx, windowEndIdx);
+
+  const extractRawVal = (cell) => {
+    const eff = cell?.effectiveValue?.numberValue;
+    if (typeof eff === "number" && Number.isFinite(eff)) return Math.round(eff * 100) / 100;
+    const fmt = cell?.formattedValue;
+    if (fmt === undefined || fmt === null || fmt === "") return 0;
+    const cleaned = String(fmt).replace(/[£$€,\s]/g, "").replace(/^\((.*)\)$/, "-$1");
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+  };
+
+  const parseTableSection = (startRowIdx, endRowIdx) => {
+    const sectionRows = [];
+    for (let r = startRowIdx; r <= endRowIdx; r++) {
+      const rowCells = rawRows[r]?.values || [];
+      const label = String(rowCells[0]?.formattedValue || "").trim();
+      if (!label) continue;
+
+      const rollingValues = rollingMonthCols.map((m) => {
+        const cell = rowCells[m.colIndex];
+        const val = cell?.formattedValue;
+        return val !== undefined && val !== null ? String(val).trim() : "£0";
+      });
+
+      const rollingRawValues = rollingMonthCols.map((m) => extractRawVal(rowCells[m.colIndex]));
+
+      const rollingNotes = rollingMonthCols.map((m) => {
+        const cell = rowCells[m.colIndex];
+        const note = cell?.note;
+        return note !== undefined && note !== null ? String(note).trim() : "";
+      });
+
+      const allValues = monthCols.map((m) => {
+        const cell = rowCells[m.colIndex];
+        const val = cell?.formattedValue;
+        return val !== undefined && val !== null ? String(val).trim() : "£0";
+      });
+
+      const allRawValues = monthCols.map((m) => extractRawVal(rowCells[m.colIndex]));
+
+      const allNotes = monthCols.map((m) => {
+        const cell = rowCells[m.colIndex];
+        const note = cell?.note;
+        return note !== undefined && note !== null ? String(note).trim() : "";
+      });
+
+      sectionRows.push({
+        rowIndex: r + 1,
+        label,
+        rollingValues,
+        rollingRawValues,
+        rollingNotes,
+        allValues,
+        allRawValues,
+        allNotes,
+      });
+    }
+    return sectionRows;
+  };
+
+  const excludingPipelineRows = parseTableSection(2, 37);
+  const includingPipelineRows = parseTableSection(43, 77);
+
+  return {
+    _cachedAt: new Date().toISOString(),
+    currentMonth: monthCols[currentMonthIdx]?.monthStr || "Current Month",
+    currentMonthIdx,
+    rollingMonths: rollingMonthCols.map((m) => m.monthStr),
+    allMonths: monthCols.map((m) => m.monthStr),
+    excludingPipeline: excludingPipelineRows,
+    includingPipeline: includingPipelineRows,
+    showChart,
+    isTransfersMode,
+  };
+}
+
 export default async function handler(req, res) {
   if (req.method !== "GET" && req.method !== "POST") {
     return res.status(405).json({ success: false, error: "Method not allowed" });
@@ -175,170 +377,12 @@ export default async function handler(req, res) {
       isReadOnly: Boolean(sessionUser.isReadOnly),
       l1TtlSecs: CASH_CACHE_TTL_SECS,
       redisTtlSecs: CASH_REDIS_TTL_SECS,
-      fetchFreshFn: async () => {
-        const resp = await withRetry(() =>
-          sheets.spreadsheets.get({
-            spreadsheetId: clientSheetId,
-            ranges: ["Cash!A1:AZ80", "KeyInfo!B146", "KeyInfo!B10"],
-            fields: "sheets(properties.title,data.rowData.values(formattedValue,effectiveValue,note))",
-          })
-        );
-
-        const cashSheet = resp.data?.sheets?.find((s) => s.properties?.title === "Cash");
-        const keyInfoSheets = resp.data?.sheets?.filter((s) => s.properties?.title === "KeyInfo") || [];
-        const rawRows = cashSheet?.data?.[0]?.rowData || [];
-        let b146Val = "";
-        let b10Val = "";
-        for (const ks of keyInfoSheets) {
-          for (const d of ks?.data || []) {
-            const valStr = String(d?.rowData?.[0]?.values?.[0]?.formattedValue || "").trim().toLowerCase();
-            if (d?.startRow === 145) b146Val = valStr;
-            else if (d?.startRow === 9) b10Val = valStr;
-          }
-        }
-        if (!b146Val && !b10Val && keyInfoSheets[0]?.data?.length >= 2) {
-          b146Val = String(keyInfoSheets[0]?.data?.[0]?.rowData?.[0]?.values?.[0]?.formattedValue || "").trim().toLowerCase();
-          b10Val = String(keyInfoSheets[0]?.data?.[1]?.rowData?.[0]?.values?.[0]?.formattedValue || "").trim().toLowerCase();
-        }
-        if (!b146Val && isSupabaseConfigured()) {
-          try {
-            const sb = getSupabaseAdmin();
-            const targetName = auth.clientName || clientName;
-            if (sb && targetName) {
-              const { data: tki } = await sb
-                .from("tenant_key_info")
-                .select("portal_feature_flags")
-                .eq("client_name", targetName)
-                .limit(1);
-              const flag = tki?.[0]?.portal_feature_flags?.showCashflowChart;
-              if (flag !== undefined && flag !== null && String(flag).trim() !== "") {
-                b146Val = String(flag).trim().toLowerCase();
-              }
-            }
-          } catch (_) { }
-        }
-        const showChart = (b146Val || "yes") === "yes";
-        const isTransfersMode = b10Val.includes("transfer");
-
-        if (!rawRows.length) {
-          return { _skipCache: true, _notFound: true };
-        }
-
-        const headerRow = rawRows[0]?.values || [];
-        const monthCols = [];
-
-        // Parse month columns from row 1
-        for (let c = 1; c < headerRow.length; c++) {
-          const h = String(headerRow[c]?.formattedValue || "").trim();
-          if (!h) continue;
-          const parsedDate = parseMonthYear(h);
-          monthCols.push({
-            colIndex: c,
-            monthStr: h,
-            date: parsedDate ? parsedDate.toISOString() : null,
-          });
-        }
-
-        // Determine current month index
-        const today = new Date();
-        let currentMonthIdx = 0;
-        for (let i = 0; i < monthCols.length; i++) {
-          const d = monthCols[i].date ? new Date(monthCols[i].date) : null;
-          if (d) {
-            const mStart = new Date(d.getFullYear(), d.getMonth(), 1);
-            const mEnd = new Date(d.getFullYear(), d.getMonth() + 1, 0, 23, 59, 59);
-            if (today >= mStart && today <= mEnd) {
-              currentMonthIdx = i;
-              break;
-            }
-          }
-        }
-
-        // Rolling 7-month window: M-1 to M+5
-        const windowStartIdx = Math.max(0, currentMonthIdx - 1);
-        const windowEndIdx = Math.min(monthCols.length, windowStartIdx + 7);
-        const rollingMonthCols = monthCols.slice(windowStartIdx, windowEndIdx);
-
-        // Build line items for Table 1 (Excluding pipeline: rows 3 to 38 -> indices 2 to 37)
-        // and Table 2 (Including pipeline: rows 44 to 78 -> indices 43 to 77)
-        const extractRawVal = (cell) => {
-          const eff = cell?.effectiveValue?.numberValue;
-          if (typeof eff === "number" && Number.isFinite(eff)) return Math.round(eff * 100) / 100;
-          const fmt = cell?.formattedValue;
-          if (fmt === undefined || fmt === null || fmt === "") return 0;
-          const cleaned = String(fmt).replace(/[£$€,\s]/g, "").replace(/^\((.*)\)$/, "-$1");
-          const n = Number(cleaned);
-          return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
-        };
-
-        const parseTableSection = (startRowIdx, endRowIdx) => {
-          const sectionRows = [];
-          for (let r = startRowIdx; r <= endRowIdx; r++) {
-            const rowCells = rawRows[r]?.values || [];
-            const label = String(rowCells[0]?.formattedValue || "").trim();
-            if (!label) continue;
-
-            // Extract values and notes for rolling 7 months
-            const rollingValues = rollingMonthCols.map((m) => {
-              const cell = rowCells[m.colIndex];
-              const val = cell?.formattedValue;
-              return val !== undefined && val !== null ? String(val).trim() : "£0";
-            });
-
-            const rollingRawValues = rollingMonthCols.map((m) => extractRawVal(rowCells[m.colIndex]));
-
-            const rollingNotes = rollingMonthCols.map((m) => {
-              const cell = rowCells[m.colIndex];
-              const note = cell?.note;
-              return note !== undefined && note !== null ? String(note).trim() : "";
-            });
-
-            // Also extract all months for full-year/historical viewing
-            const allValues = monthCols.map((m) => {
-              const cell = rowCells[m.colIndex];
-              const val = cell?.formattedValue;
-              return val !== undefined && val !== null ? String(val).trim() : "£0";
-            });
-
-            const allRawValues = monthCols.map((m) => extractRawVal(rowCells[m.colIndex]));
-
-            const allNotes = monthCols.map((m) => {
-              const cell = rowCells[m.colIndex];
-              const note = cell?.note;
-              return note !== undefined && note !== null ? String(note).trim() : "";
-            });
-
-            sectionRows.push({
-              rowIndex: r + 1,
-              label,
-              rollingValues,
-              rollingRawValues,
-              rollingNotes,
-              allValues,
-              allRawValues,
-              allNotes,
-            });
-          }
-          return sectionRows;
-        };
-
-        const excludingPipelineRows = parseTableSection(2, 37);
-        const includingPipelineRows = parseTableSection(43, 77);
-
-        const cashPayload = {
-          _cachedAt: new Date().toISOString(),
-          currentMonth: monthCols[currentMonthIdx]?.monthStr || "Current Month",
-          currentMonthIdx,
-          rollingMonths: rollingMonthCols.map((m) => m.monthStr),
-          allMonths: monthCols.map((m) => m.monthStr),
-          excludingPipeline: excludingPipelineRows,
-          includingPipeline: includingPipelineRows,
-          showChart,
-          isTransfersMode,
-        };
-
-        return cashPayload;
-      },
+      fetchFreshFn: async () =>
+        buildPortalCashPayload({
+          sheets,
+          clientSheetId,
+          clientName: auth.clientName || clientName,
+        }),
     });
 
     if (result.data?._notFound) {

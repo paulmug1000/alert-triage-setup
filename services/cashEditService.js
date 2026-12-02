@@ -36,6 +36,12 @@ import {
   saveCashBankBreakdownDirect,
   saveCashCellNoteDirect,
 } from "./relationalWorkspaceService.js";
+import {
+  buildFinancialSheetRowData,
+  canUseRelationalFinancialViewReads,
+  loadRelationalFinancialGrids,
+  loadRelationalKeyInfoContext,
+} from "./relationalFinancialViewHelper.js";
 
 export function colIdxToLetter(colIdx) {
   let temp = colIdx + 1;
@@ -88,10 +94,12 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
     options?._forceInputsReadMode === "grid" || options?._forceInputsReadMode === "relational"
       ? options._forceInputsReadMode
       : null;
+  const forceFinMode =
+    options?._forceFinancialsReadMode === "grid" || options?._forceFinancialsReadMode === "relational"
+      ? options._forceFinancialsReadMode
+      : forceMode;
 
   const fetchFreshFn = async () => {
-    const sheets = await getSheetsClient();
-
     let resolvedClientName = String(clientName || "").trim();
     const sbCtx = await resolveSupabaseSheetContext({
       spreadsheetId: cleanId,
@@ -100,6 +108,7 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
     if (sbCtx?.clientName) {
       resolvedClientName = sbCtx.clientName;
     } else if (!resolvedClientName || resolvedClientName === "Client") {
+      const sheets = await getSheetsClient();
       const lookedUp = await resolveClientNameBySheetId(sheets, cleanId).catch(() => "");
       if (lookedUp) resolvedClientName = lookedUp;
     }
@@ -107,36 +116,106 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
     const useRelReads = forceMode
       ? forceMode === "relational"
       : Boolean(sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational" && sbCtx?.clientId);
+    const useRelFinReads = canUseRelationalFinancialViewReads(sbCtx, forceFinMode);
 
-    // Fetch Cash!A1:AK76 and KeyInfo!A1:I21 with values, formulas, notes, and effective formats (shading)
-    const [res, storedBreakdowns, relCashAdjustments] = await Promise.all([
-      withRetry(async () => {
-        return await sheets.spreadsheets.get({
-          spreadsheetId: cleanId,
-          ranges: ["Cash!A1:AK76", "KeyInfo!A1:I21"],
-          fields: "sheets(properties(title,sheetId),data.rowData.values(formattedValue,effectiveValue,userEnteredValue,note,effectiveFormat(backgroundColor,textFormat)))",
+    let rowData = [];
+    let currencyRaw = "GBP";
+    let bankAccounts = [];
+    let storedBreakdowns = null;
+    let relCashAdjustments = null;
+    let usedRelCashGrid = false;
+
+    if (useRelReads && useRelFinReads && sbCtx?.clientId) {
+      const [finRes, breakdownsRes, adjRes] = await Promise.all([
+        loadRelationalFinancialGrids(sbCtx, ["Cash"], { includeFormulas: true, includeCashAdjustments: false }),
+        getClientCashBankBreakdowns(resolvedClientName, forceMode ? { _forceInputsReadMode: forceMode } : {}),
+        isSupabaseConfigured()
+          ? (async () => {
+            const sb = getSupabaseAdmin();
+            const rows = [];
+            for (let from = 0; ; from += 1000) {
+              const { data, error } = await sb
+                .from("pulse_cash_adjustments")
+                .select("sheet_row_num, sheet_col_idx, section_key, semantic_line_key, line_key, period_ym, raw_value, numeric_value, formula, cell_note")
+                .eq("client_id", sbCtx.clientId)
+                .order("id", { ascending: true })
+                .range(from, from + 999);
+              if (error) return null;
+              if (Array.isArray(data) && data.length > 0) rows.push(...data);
+              if (!Array.isArray(data) || data.length < 1000) break;
+            }
+            return rows;
+          })().catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      storedBreakdowns = breakdownsRes;
+      relCashAdjustments = adjRes;
+      if (finRes?.tabs?.Cash) {
+        const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: finRes.bundle });
+        usedRelCashGrid = true;
+        rowData = buildFinancialSheetRowData(finRes.tabs.Cash, "Cash", {
+          startRow0: 0,
+          endRow0: 75,
+          startCol0: 0,
+          endCol0: 36,
+          includeFormulas: true,
         });
-      }),
-      getClientCashBankBreakdowns(resolvedClientName, forceMode ? { _forceInputsReadMode: forceMode } : {}),
-      useRelReads && sbCtx?.clientId && isSupabaseConfigured()
-        ? (async () => {
-          const sb = getSupabaseAdmin();
-          const rows = [];
-          for (let from = 0; ; from += 1000) {
-            const { data, error } = await sb
-              .from("pulse_cash_adjustments")
-              .select("sheet_row_num, sheet_col_idx, section_key, semantic_line_key, line_key, period_ym, raw_value, numeric_value, formula, cell_note")
-              .eq("client_id", sbCtx.clientId)
-              .order("id", { ascending: true })
-              .range(from, from + 999);
-            if (error) return null;
-            if (Array.isArray(data) && data.length > 0) rows.push(...data);
-            if (!Array.isArray(data) || data.length < 1000) break;
-          }
-          return rows;
-        })().catch(() => null)
-        : Promise.resolve(null),
-    ]);
+        currencyRaw = kiCtx?.currencyRawB17 || "GBP";
+        bankAccounts = Array.isArray(kiCtx?.bankAccounts) ? kiCtx.bankAccounts : [];
+      }
+    }
+
+    if (!usedRelCashGrid) {
+      const sheets = await getSheetsClient();
+      const [res, breakdownsRes, adjRes] = await Promise.all([
+        withRetry(async () => {
+          return await sheets.spreadsheets.get({
+            spreadsheetId: cleanId,
+            ranges: ["Cash!A1:AK76", "KeyInfo!A1:I21"],
+            fields: "sheets(properties(title,sheetId),data.rowData.values(formattedValue,effectiveValue,userEnteredValue,note,effectiveFormat(backgroundColor,textFormat)))",
+          });
+        }),
+        storedBreakdowns
+          ? Promise.resolve(storedBreakdowns)
+          : getClientCashBankBreakdowns(resolvedClientName, forceMode ? { _forceInputsReadMode: forceMode } : {}),
+        relCashAdjustments !== null
+          ? Promise.resolve(relCashAdjustments)
+          : useRelReads && sbCtx?.clientId && isSupabaseConfigured()
+            ? (async () => {
+              const sb = getSupabaseAdmin();
+              const rows = [];
+              for (let from = 0; ; from += 1000) {
+                const { data, error } = await sb
+                  .from("pulse_cash_adjustments")
+                  .select("sheet_row_num, sheet_col_idx, section_key, semantic_line_key, line_key, period_ym, raw_value, numeric_value, formula, cell_note")
+                  .eq("client_id", sbCtx.clientId)
+                  .order("id", { ascending: true })
+                  .range(from, from + 999);
+                if (error) return null;
+                if (Array.isArray(data) && data.length > 0) rows.push(...data);
+                if (!Array.isArray(data) || data.length < 1000) break;
+              }
+              return rows;
+            })().catch(() => null)
+            : Promise.resolve(null),
+      ]);
+      storedBreakdowns = breakdownsRes;
+      relCashAdjustments = adjRes;
+
+      const cashSheet = res.data?.sheets?.find((s) => s.properties?.title === "Cash") || res.data?.sheets?.[0];
+      rowData = cashSheet?.data?.[0]?.rowData || [];
+      const keyInfoSheet = res.data?.sheets?.find((s) => s.properties?.title === "KeyInfo");
+      const kiRows = keyInfoSheet?.data?.[0]?.rowData || [];
+      currencyRaw = String(kiRows?.[16]?.values?.[1]?.formattedValue || "GBP").trim() || "GBP";
+      bankAccounts = [];
+      for (let rIdx = 11; rIdx <= 20; rIdx++) {
+        const vals = kiRows?.[rIdx]?.values || [];
+        const acctName = String(vals?.[7]?.formattedValue || "").trim();
+        const acctId = String(vals?.[8]?.formattedValue || "").trim();
+        if (!acctName || acctName.endsWith(":") || acctName.toLowerCase().includes("non-cash")) continue;
+        bankAccounts.push({ name: acctName, accountId: acctId });
+      }
+    }
 
     const usedRelReads = Boolean(useRelReads && Array.isArray(relCashAdjustments));
     const cashAdjByCoord = new Map();
@@ -158,27 +237,12 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
       }
     }
 
-    const cashSheet = res.data?.sheets?.find((s) => s.properties?.title === "Cash") || res.data?.sheets?.[0];
-    const rowData = cashSheet?.data?.[0]?.rowData || [];
-
     if (!rowData.length) {
       throw new Error("Cash sheet is empty or not found in client spreadsheet.");
     }
 
-    const keyInfoSheet = res.data?.sheets?.find((s) => s.properties?.title === "KeyInfo");
-    const kiRows = keyInfoSheet?.data?.[0]?.rowData || [];
-    const currencyRaw = String(kiRows?.[16]?.values?.[1]?.formattedValue || "GBP").trim() || "GBP";
     const currencyUpper = currencyRaw.toUpperCase();
     const currencySymbol = currencyUpper === "USD" ? "$" : currencyUpper === "EUR" ? "€" : "£";
-
-    const bankAccounts = [];
-    for (let rIdx = 11; rIdx <= 20; rIdx++) {
-      const vals = kiRows?.[rIdx]?.values || [];
-      const acctName = String(vals?.[7]?.formattedValue || "").trim();
-      const acctId = String(vals?.[8]?.formattedValue || "").trim();
-      if (!acctName || acctName.endsWith(":") || acctName.toLowerCase().includes("non-cash")) continue;
-      bankAccounts.push({ name: acctName, accountId: acctId });
-    }
 
     const row0 = (rowData[0]?.values || []).map((c) => String(c?.formattedValue || "").trim());
 

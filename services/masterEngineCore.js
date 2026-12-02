@@ -515,7 +515,12 @@ export async function resolveSupabaseSheetContext({ spreadsheetId = "", clientNa
         try {
           let { data, error } = await supabase
             .from("clients")
-            .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, automator_exec_mode, phase8_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata");
+            .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, automator_exec_mode, phase8_mode, phase9_calc_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata");
+          if (error && String(error.message || "").includes("phase9_calc_mode")) {
+            ({ data, error } = await supabase
+              .from("clients")
+              .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, automator_exec_mode, phase8_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata"));
+          }
           if (error && String(error.message || "").includes("phase8_mode")) {
             ({ data, error } = await supabase
               .from("clients")
@@ -647,6 +652,10 @@ export async function resolveSupabaseSheetContext({ spreadsheetId = "", clientNa
                 calcExecMode: String(row.calc_exec_mode || row.metadata?.calc_exec_mode || "grid_virtual").trim().toLowerCase(),
                 automatorExecMode: String(row.automator_exec_mode || row.metadata?.automator_exec_mode || "native").trim().toLowerCase(),
                 phase8Mode: String(row.phase8_mode || row.metadata?.phase8_mode || "legacy_hybrid").trim().toLowerCase(),
+                phase9CalcMode: (() => {
+                  const m = String(row.phase9_calc_mode || row.metadata?.phase9_calc_mode || "blueprint_ast").trim().toLowerCase();
+                  return m === "pure_relational" || m === "shadow" ? m : "blueprint_ast";
+                })(),
                 sheetBridgeMode: String(row.metadata?.sheet_bridge_mode || "off").trim().toLowerCase(),
                 metadata: row.metadata && typeof row.metadata === "object" ? row.metadata : {},
                 clientSheetId: cId,

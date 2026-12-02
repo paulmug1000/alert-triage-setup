@@ -17,6 +17,13 @@ import { resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js"
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "./masterEngineService.js";
 import { updatePerformanceInputCellDirect } from "./relationalWorkspaceService.js";
 import { logPmaActivity } from "./pmaLogger.js";
+import { resolveSupabaseSheetContext } from "./masterEngineService.js";
+import {
+  canUseRelationalFinancialViewReads,
+  loadRelationalFinancialGrids,
+  loadRelationalKeyInfoContext,
+  sliceFinancialTabValues,
+} from "./relationalFinancialViewHelper.js";
 
 const MONTH_NAMES = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -421,41 +428,75 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         Array.isArray(p.fyConfigs)
       ),
     fetchFreshFn: async () => {
-      const sheets = await getSheetsClient();
+      const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: cleanClientId, clientName }).catch(() => null);
+      const forceMode =
+        options?._forceFinancialsReadMode === "grid" || options?._forceFinancialsReadMode === "relational"
+          ? options._forceFinancialsReadMode
+          : null;
+      const useRelReads = canUseRelationalFinancialViewReads(sbCtx, forceMode);
 
-      const [formattedRes, unformattedRes] = await Promise.all([
-        withRetry(async () => {
-          return await sheets.spreadsheets.values.batchGet({
-            spreadsheetId: cleanClientId,
-            ranges: [
-              "VAT!A1:AX29",
-              "KeyInfo!B6:B8",
-              "KeyInfo!C4:D5",
-              "Performance!A55:AX83",
-            ],
-            valueRenderOption: "FORMATTED_VALUE",
-          });
-        }),
-        withRetry(async () => {
-          return await sheets.spreadsheets.values.batchGet({
-            spreadsheetId: cleanClientId,
-            ranges: [
-              "VAT!G4:AX29",
-              "Performance!G55:AX83",
-            ],
-            valueRenderOption: "UNFORMATTED_VALUE",
-          });
-        }),
-      ]);
+      let formattedRows = [];
+      let keyInfoB6B8 = [];
+      let currencyRows = [];
+      let perfFormattedRows = [];
+      let unformattedRows = [];
+      let perfUnformattedRows = [];
+      let usedRel = false;
 
-      const fRanges = formattedRes.data.valueRanges || [];
-      const formattedRows = fRanges[0]?.values || [];
-      const keyInfoB6B8 = fRanges[1]?.values || [];
-      const currencyRows = fRanges[2]?.values || [];
-      const perfFormattedRows = fRanges[3]?.values || [];
-      const uRanges = unformattedRes.data.valueRanges || [];
-      const unformattedRows = uRanges[0]?.values || [];
-      const perfUnformattedRows = uRanges[1]?.values || [];
+      if (useRelReads && sbCtx?.clientId) {
+        const { bundle, tabs } = await loadRelationalFinancialGrids(sbCtx, ["VAT", "Performance"]);
+        if (tabs.VAT && tabs.Performance) {
+          const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: bundle });
+          usedRel = true;
+          formattedRows = sliceFinancialTabValues(tabs.VAT, "VAT", { startRow0: 0, endRow0: 28, startCol0: 0, endCol0: 49, formatted: true });
+          unformattedRows = sliceFinancialTabValues(tabs.VAT, "VAT", { startRow0: 3, endRow0: 28, startCol0: 6, endCol0: 49, formatted: false });
+          perfFormattedRows = sliceFinancialTabValues(tabs.Performance, "Performance", { startRow0: 54, endRow0: 82, startCol0: 0, endCol0: 49, formatted: true });
+          perfUnformattedRows = sliceFinancialTabValues(tabs.Performance, "Performance", { startRow0: 54, endRow0: 82, startCol0: 6, endCol0: 49, formatted: false });
+          keyInfoB6B8 = [[kiCtx.vatQuarters], [], [kiCtx.vatScheme]];
+          currencyRows = [
+            ["Tracker currency", kiCtx.currencySymbol],
+            ["Thous. separator", kiCtx.thousandsSeparator],
+          ];
+        }
+      }
+
+      if (!usedRel) {
+        const sheets = await getSheetsClient();
+
+        const [formattedRes, unformattedRes] = await Promise.all([
+          withRetry(async () => {
+            return await sheets.spreadsheets.values.batchGet({
+              spreadsheetId: cleanClientId,
+              ranges: [
+                "VAT!A1:AX29",
+                "KeyInfo!B6:B8",
+                "KeyInfo!C4:D5",
+                "Performance!A55:AX83",
+              ],
+              valueRenderOption: "FORMATTED_VALUE",
+            });
+          }),
+          withRetry(async () => {
+            return await sheets.spreadsheets.values.batchGet({
+              spreadsheetId: cleanClientId,
+              ranges: [
+                "VAT!G4:AX29",
+                "Performance!G55:AX83",
+              ],
+              valueRenderOption: "UNFORMATTED_VALUE",
+            });
+          }),
+        ]);
+
+        const fRanges = formattedRes.data.valueRanges || [];
+        formattedRows = fRanges[0]?.values || [];
+        keyInfoB6B8 = fRanges[1]?.values || [];
+        currencyRows = fRanges[2]?.values || [];
+        perfFormattedRows = fRanges[3]?.values || [];
+        const uRanges = unformattedRes.data.valueRanges || [];
+        unformattedRows = uRanges[0]?.values || [];
+        perfUnformattedRows = uRanges[1]?.values || [];
+      }
 
       if (!formattedRows.length) {
         throw new Error("VAT data could not be found for this client.");

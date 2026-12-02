@@ -41,6 +41,10 @@ import { recomputeClientComparisonsInSupabase } from "./masterSyncEngine.js";
 import { resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
 import { resolveAssignedAlertsInMemoryAndCache, reopenUnassignedAlertsInMemory } from "./alertState.js";
 import { parseOutgoingsMonthHeaders_, parseOutgoingsNoteParts_, getAllClients } from "./workspacesShared.js";
+import {
+  canUseRelationalFinancialViewReads,
+  loadRelationalKeyInfoContext,
+} from "./relationalFinancialViewHelper.js";
 
 export async function handleCreateOutgoingsVendor(req, res, sheets) {
   const { clientSheetId, masterSheetId, vendorName, vatFlag, invTiming, payTiming, deliveryPct } = req.body;
@@ -323,7 +327,7 @@ export async function handleUpdateOutgoingsVendor(req, res, sheets) {
 }
 
 export async function handleGetOutgoings(req, res, sheets) {
-  const { clientSheetId, bypassCache, _forceInputsReadMode } = req.body;
+  const { clientSheetId, bypassCache, _forceInputsReadMode, _forceFinancialsReadMode } = req.body;
   if (!clientSheetId) return res.status(400).json({ success: false, error: "Missing clientSheetId" });
   try {
     const sheetIdClean = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
@@ -332,12 +336,17 @@ export async function handleGetOutgoings(req, res, sheets) {
       _forceInputsReadMode === "grid" || _forceInputsReadMode === "relational"
         ? _forceInputsReadMode
         : null;
+    const forceFinMode =
+      _forceFinancialsReadMode === "grid" || _forceFinancialsReadMode === "relational"
+        ? _forceFinancialsReadMode
+        : forceMode;
 
     const fetchFreshFn = async () => {
       const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: sheetIdClean }).catch(() => null);
       const useRelReads = forceMode
         ? forceMode === "relational"
         : Boolean(sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational" && sbCtx?.clientId);
+      const useRelFinReads = canUseRelationalFinancialViewReads(sbCtx, forceFinMode);
 
       let headerCells = [];
       let contractorRows = [];
@@ -347,14 +356,27 @@ export async function handleGetOutgoings(req, res, sheets) {
       let usedRelReads = false;
 
       if (useRelReads && sbCtx?.clientId) {
-        const [relBundle, kiResp] = await Promise.all([
+        const [relBundle, kiResult] = await Promise.all([
           preloadClientRelationalInputsBundle(sbCtx, { includeOutgoings: true }).catch(() => null),
-          sheets.spreadsheets.values.batchGet({
-            spreadsheetId: sheetIdClean,
-            ranges: ["KeyInfo!B15", "KeyInfo!D8"],
-          }).catch(() => null),
+          useRelFinReads
+            ? loadRelationalKeyInfoContext(sbCtx).catch(() => null)
+            : sheets.spreadsheets.values.batchGet({
+                spreadsheetId: sheetIdClean,
+                ranges: ["KeyInfo!B15", "KeyInfo!D8"],
+              }).catch(() => null),
         ]);
-        keyInfoResp = kiResp;
+        if (kiResult && !kiResult.data && (kiResult.revenueFocus || kiResult.directCostsMode)) {
+          keyInfoResp = {
+            data: {
+              valueRanges: [
+                { values: [[kiResult.revenueFocus || "Revenue"]] },
+                { values: [[kiResult.directCostsMode || "Contractors"]] },
+              ],
+            },
+          };
+        } else {
+          keyInfoResp = kiResult;
+        }
         if (relBundle?.rollups?._outgoingsRollups) {
           usedRelReads = true;
           const outState = reconstructRelationalTabFromBundle(relBundle, "Outgoings");

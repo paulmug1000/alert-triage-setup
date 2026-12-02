@@ -51,6 +51,55 @@ if (typeof window !== "undefined") {
   throw new Error("calcEngine/pureRelationalCalcEngine.js is server-only and must not be imported in client code.");
 }
 
+export const VALID_PHASE9_CALC_MODES = new Set(["blueprint_ast", "shadow", "pure_relational"]);
+
+/**
+ * Updates `clients.phase9_calc_mode` (`blueprint_ast` | `shadow` | `pure_relational`)
+ * and invalidates engine context caches.
+ */
+export async function setClientPhase9CalcMode(clientName, mode) {
+  const cleanMode = String(mode || "").trim().toLowerCase();
+  if (!VALID_PHASE9_CALC_MODES.has(cleanMode)) {
+    throw new Error(`Invalid phase9_calc_mode "${mode}". Must be one of: blueprint_ast, shadow, pure_relational.`);
+  }
+  const cleanName = String(clientName || "").trim();
+  if (!cleanName) throw new Error("clientName is required.");
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) throw new Error("Supabase admin client unavailable.");
+
+  const { data: clients, error: findErr } = await supabase
+    .from("clients")
+    .select("id, client_name, phase9_calc_mode")
+    .ilike("client_name", cleanName)
+    .limit(5);
+  if (findErr) throw new Error(`Client lookup failed: ${findErr.message}`);
+
+  const match =
+    (clients || []).find((c) => String(c.client_name || "").trim().toLowerCase() === cleanName.toLowerCase()) ||
+    (clients || []).find((c) => String(c.client_name || "").trim().toLowerCase().includes(cleanName.toLowerCase()));
+  if (!match?.id) throw new Error(`Client not found: ${cleanName}`);
+
+  const { error: updErr } = await supabase
+    .from("clients")
+    .update({ phase9_calc_mode: cleanMode, updated_at: new Date().toISOString() })
+    .eq("id", match.id);
+  if (updErr) throw new Error(`Failed updating phase9_calc_mode for ${match.client_name}: ${updErr.message}`);
+
+  try {
+    const { invalidateSheetContextCache } = await import("../masterEngineCore.js");
+    invalidateSheetContextCache();
+  } catch { }
+
+  return {
+    ok: true,
+    clientId: match.id,
+    clientName: match.client_name,
+    previousMode: match.phase9_calc_mode || "blueprint_ast",
+    phase9CalcMode: cleanMode,
+  };
+}
+
 async function fetchPaginatedByClientId_(supabase, table, clientId, selectCols = "*", extraFilterFn = null) {
   const out = [];
   for (let from = 0; ; from += 1000) {
@@ -814,12 +863,262 @@ export async function recalculateClientPureRelational({
     });
   }
 
+  // 5. Year0Data rows
+  const year0ByRow = new Map((inputs.existingYear0Rows || []).map((r) => [Number(r.row_index), r]));
+  const year0Upserts = [];
+  for (const [rKey, arr12] of Object.entries(result.year0Result.rows || {})) {
+    if (!/^R\d+$/.test(rKey)) continue;
+    const rNum = Number(rKey.slice(1));
+    const prev = year0ByRow.get(rNum);
+    if (!prev) continue;
+    const fy0 = Array.isArray(arr12) ? arr12.slice(0, 12) : new Array(12).fill("");
+    const rawRow = Array.isArray(prev.raw_row) ? [...prev.raw_row] : new Array(20).fill("");
+    for (let i = 0; i < 12; i++) rawRow[6 + i] = fy0[i];
+    year0Upserts.push({
+      client_id: clientId,
+      client_name: resolvedName,
+      row_index: rNum,
+      line_label: prev.line_label || "",
+      fy0_months: fy0,
+      fy0_total: prev.fy0_total ?? null,
+      raw_row: rawRow,
+      updated_at: nowIso,
+    });
+  }
+
+  // 6. Employees `monthly_ym_effective` updates (changed employees only)
+  const sortedEmps = [...(inputs.employees || [])].sort(
+    (a, b) => (Number(a.sheet_row_num) || Number(a.sort_order) || 0) - (Number(b.sheet_row_num) || Number(b.sort_order) || 0)
+  );
+  const empUpdates = [];
+  const SAL_EFF_FIELDS = ["salary", "ee_nic", "er_nic", "student_loan", "ee_pension", "er_pension", "paye"];
+  for (let eIdx = 0; eIdx < sortedEmps.length; eIdx++) {
+    const emp = sortedEmps[eIdx];
+    const bd = result.salariesResult?.employeeBreakdowns?.[eIdx];
+    if (!emp?.id || !bd) continue;
+    const prevEff = emp.monthly_ym_effective && typeof emp.monthly_ym_effective === "object" ? emp.monthly_ym_effective : {};
+    const nextEff = { ...prevEff };
+    let changed = false;
+    for (let m = 0; m < bd.months.length; m++) {
+      const mInfo = bd.months[m];
+      if (!mInfo?.ym) continue;
+      for (const fKey of SAL_EFF_FIELDS) {
+        const val = mInfo.effective?.[fKey];
+        if (val === undefined || val === null || !Number.isFinite(Number(val))) continue;
+        const nextVal = Math.round(Number(val) * 10000) / 10000;
+        const k = `${mInfo.ym}:${fKey}`;
+        if (Math.abs(toNumOrZero(prevEff[k]) - nextVal) > 1e-6 || !Object.prototype.hasOwnProperty.call(prevEff, k)) {
+          nextEff[k] = nextVal;
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      empUpdates.push({ id: emp.id, monthly_ym_effective: nextEff });
+    }
+  }
+
+  // 7. Patch `pulse_nb_to_find` (`salaries_rollups` & `outgoings_rollups`) if row exists
+  let nbRollupsUpdated = false;
+  let nbPatchPayload = null;
+  if (inputs.nbToFindRow?.id) {
+    const nbPrev = inputs.nbToFindRow;
+    const salRollupPatch =
+      nbPrev.salaries_rollups && typeof nbPrev.salaries_rollups === "object"
+        ? JSON.parse(JSON.stringify(nbPrev.salaries_rollups))
+        : null;
+    if (salRollupPatch?.rows && typeof salRollupPatch.rows === "object") {
+      const salSummaryMap = [
+        ["59", "grossStaffCost", true],
+        ["61", "netDeliveryStaffCost", false],
+        ["62", "netNonDeliveryStaffCost", false],
+        ["66", "eaClaimed", false],
+        ["67", "erNicPayable", false],
+        ["68", "eaRemaining", false],
+        ["70", "hmrcPayable", false],
+        ["72", "netPayCash", false],
+        ["73", "hmrcCash", false],
+        ["74", "pensionCash", false],
+        ["76", "totalSalariesCash", false],
+      ];
+      for (let m = 0; m < 36; m++) {
+        const sr = result.salariesResult?.monthlyRollups?.[m];
+        if (!sr) continue;
+        const baseCol = 11 + m * 7;
+        for (const [r0Str, prop, hasDelNonDel] of salSummaryMap) {
+          if (!salRollupPatch.rows[r0Str] || typeof salRollupPatch.rows[r0Str] !== "object") {
+            salRollupPatch.rows[r0Str] = {};
+          }
+          salRollupPatch.rows[r0Str][String(baseCol)] = sr[prop];
+          if (hasDelNonDel) {
+            salRollupPatch.rows[r0Str][String(baseCol + 3)] = sr.deliveryGrossStaffCost;
+            salRollupPatch.rows[r0Str][String(baseCol + 5)] = sr.nonDeliveryGrossStaffCost;
+          }
+        }
+        if (!salRollupPatch.rows["354"] || typeof salRollupPatch.rows["354"] !== "object") {
+          salRollupPatch.rows["354"] = {};
+        }
+        for (let fIdx = 0; fIdx < SAL_EFF_FIELDS.length; fIdx++) {
+          salRollupPatch.rows["354"][String(baseCol + fIdx)] = toNumOrZero(sr.totals?.[SAL_EFF_FIELDS[fIdx]]);
+        }
+      }
+    }
+
+    const outgRollupPatch =
+      nbPrev.outgoings_rollups && typeof nbPrev.outgoings_rollups === "object"
+        ? JSON.parse(JSON.stringify(nbPrev.outgoings_rollups))
+        : null;
+    if (outgRollupPatch?.rows && typeof outgRollupPatch.rows === "object") {
+      const outgRes = result.outgoingsResult || {};
+      for (const [key, arr36] of Object.entries(outgRes)) {
+        if (!/^R\d+$/.test(key) || !Array.isArray(arr36) || arr36.length < 36) continue;
+        const rNum = Number(key.slice(1));
+        if (!Number.isInteger(rNum) || rNum <= 0) continue;
+        const r0Str = String(rNum - 1);
+        const existingRow = outgRollupPatch.rows[r0Str];
+        if (!existingRow || typeof existingRow !== "object") continue;
+        for (let m = 0; m < 36; m++) {
+          const colStr = String(colIdxForMonth36(m));
+          const v = arr36[m];
+          if (v === "" || v === null || v === undefined) {
+            delete existingRow[colStr];
+          } else {
+            existingRow[colStr] = v;
+          }
+        }
+        const sumSlice = (start, end) => {
+          let tot = 0;
+          let anyNum = false;
+          for (let i = start; i < end; i++) {
+            const v = arr36[i];
+            if (typeof v === "number" && Number.isFinite(v)) {
+              tot += v;
+              anyNum = true;
+            }
+          }
+          return anyNum ? tot : "";
+        };
+        const fyCols = [
+          [19, 0, 12],
+          [34, 12, 24],
+          [49, 24, 36],
+        ];
+        for (const [totCol, sIdx, eIdx] of fyCols) {
+          const totVal = sumSlice(sIdx, eIdx);
+          if (totVal === "") delete existingRow[String(totCol)];
+          else existingRow[String(totCol)] = totVal;
+        }
+      }
+    }
+
+    if (salRollupPatch || outgRollupPatch) {
+      nbPatchPayload = {
+        ...(salRollupPatch ? { salaries_rollups: salRollupPatch } : {}),
+        ...(outgRollupPatch ? { outgoings_rollups: outgRollupPatch } : {}),
+        updated_at: nowIso,
+      };
+    }
+  }
+
   await Promise.all([
     upsertInChunks_(supabase, "pulse_job_monthly_rollups", rollupUpserts, "client_id,month_index"),
     upsertInChunks_(supabase, "pulse_financial_statements", stmtUpserts, "client_id,statement_type,row_index"),
     upsertInChunks_(supabase, "pulse_vat_schedules", vatUpserts, "client_id,row_index"),
     upsertInChunks_(supabase, "pulse_cashflow_lines", cashUpserts, "client_id,row_index"),
+    upsertInChunks_(supabase, "pulse_year0_lines", year0Upserts, "client_id,row_index"),
   ]);
+
+  if (empUpdates.length > 0) {
+    for (let i = 0; i < empUpdates.length; i += 25) {
+      const slice = empUpdates.slice(i, i + 25);
+      const resList = await Promise.all(
+        slice.map((u) =>
+          supabase
+            .from("pulse_employees")
+            .update({ monthly_ym_effective: u.monthly_ym_effective, updated_at: nowIso })
+            .eq("id", u.id)
+            .eq("client_id", clientId)
+        )
+      );
+      const err = resList.find((r) => r.error)?.error;
+      if (err) throw new Error(`pulse_employees monthly_ym_effective update failed: ${err.message}`);
+    }
+  }
+
+  if (nbPatchPayload && inputs.nbToFindRow?.id) {
+    const { error: nbErr } = await supabase
+      .from("pulse_nb_to_find")
+      .update(nbPatchPayload)
+      .eq("id", inputs.nbToFindRow.id)
+      .eq("client_id", clientId);
+    if (nbErr) throw new Error(`pulse_nb_to_find rollup patch failed: ${nbErr.message}`);
+    nbRollupsUpdated = true;
+  }
+
+  // 8. Sync calculated system Outgoings rows (`111` Making up CoS, `225` Recharged forecast, `226` Recharged recovery)
+  let systemOutgoingRowsUpdated = 0;
+  const sysOutUpdates = [];
+  for (const sysRowNum of [111, 225, 226]) {
+    const item = (inputs.outgoingItems || []).find((it) => Number(it?.sheet_row_num) === sysRowNum);
+    const arr36 = result.outgoingsResult?.[`R${sysRowNum}`];
+    if (!item?.id || !Array.isArray(arr36) || arr36.length < 36) continue;
+    const prevColMap = item.monthly_amounts && typeof item.monthly_amounts === "object" ? item.monthly_amounts : {};
+    const prevYmMap = item.monthly_ym_amounts && typeof item.monthly_ym_amounts === "object" ? item.monthly_ym_amounts : {};
+    const nextColMap = { ...prevColMap };
+    const nextYmMap = { ...prevYmMap };
+    let changed = false;
+    for (let m = 0; m < 36; m++) {
+      const colStr = String(colIdxForMonth36(m));
+      const ymStr = result.fyCalendar?.months?.[m]?.ym || "";
+      const v = arr36[m];
+      const nextVal = v === "" || v === null || v === undefined ? "" : Number(v);
+      const prevColVal = prevColMap[colStr];
+      const differs =
+        nextVal === ""
+          ? prevColVal !== "" && prevColVal !== null && prevColVal !== undefined
+          : typeof prevColVal !== "number" || Math.abs(prevColVal - nextVal) > 1e-6;
+      if (differs) {
+        changed = true;
+      }
+      if (nextVal === "") {
+        delete nextColMap[colStr];
+        if (ymStr) delete nextYmMap[ymStr];
+      } else {
+        nextColMap[colStr] = nextVal;
+        if (ymStr) nextYmMap[ymStr] = nextVal;
+      }
+    }
+    if (changed) {
+      sysOutUpdates.push({ id: item.id, monthly_amounts: nextColMap, monthly_ym_amounts: nextYmMap });
+    }
+  }
+  if (sysOutUpdates.length > 0) {
+    const sysRes = await Promise.all(
+      sysOutUpdates.map((u) =>
+        supabase
+          .from("pulse_outgoing_items")
+          .update({ monthly_amounts: u.monthly_amounts, monthly_ym_amounts: u.monthly_ym_amounts, updated_at: nowIso })
+          .eq("id", u.id)
+          .eq("client_id", clientId)
+      )
+    );
+    const sysErr = sysRes.find((r) => r.error)?.error;
+    if (sysErr) throw new Error(`pulse_outgoing_items system row update failed: ${sysErr.message}`);
+    systemOutgoingRowsUpdated = sysOutUpdates.length;
+  }
+
+  // Invalidate L1 caches cleanly across relational financials and KeyInfo
+  try {
+    const [{ invalidateClientRelationalFinancialsCache }, { invalidateTenantKeyInfoCache }, { invalidateMasterEngineCache }] =
+      await Promise.all([
+        import("../relationalFinancialsService.js"),
+        import("../tenantKeyInfoService.js"),
+        import("../masterEngineCore.js"),
+      ]);
+    invalidateClientRelationalFinancialsCache(resolvedName);
+    invalidateTenantKeyInfoCache(resolvedName);
+    invalidateMasterEngineCache(resolvedName);
+  } catch { }
 
   return {
     ok: true,
@@ -831,7 +1130,12 @@ export async function recalculateClientPureRelational({
       statements: stmtUpserts.length,
       vat: vatUpserts.length,
       cash: cashUpserts.length,
+      year0: year0Upserts.length,
+      employeesUpdated: empUpdates.length,
+      nbRollupsUpdated,
+      systemOutgoingRowsUpdated,
     },
+    inputs,
     result,
   };
 }

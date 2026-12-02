@@ -34,6 +34,10 @@ import {
   saveNBToFindSettingsDirect,
   saveNBToFindMonthlyValuesDirect,
 } from "./relationalWorkspaceService.js";
+import {
+  canUseRelationalFinancialViewReads,
+  loadRelationalKeyInfoContext,
+} from "./relationalFinancialViewHelper.js";
 
 export function colIdxToLetter(colIdx) {
   let temp = colIdx + 1;
@@ -72,9 +76,12 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
     options?._forceInputsReadMode === "grid" || options?._forceInputsReadMode === "relational"
       ? options._forceInputsReadMode
       : null;
+  const forceFinMode =
+    options?._forceFinancialsReadMode === "grid" || options?._forceFinancialsReadMode === "relational"
+      ? options._forceFinancialsReadMode
+      : forceMode;
 
   const fetchFreshFn = async () => {
-    const sheets = await getSheetsClient();
     const sbCtx = await resolveSupabaseSheetContext({
       spreadsheetId: cleanClientId,
       clientName: clientName && clientName !== "Client" ? clientName : "",
@@ -82,6 +89,7 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
     const useRelReads = forceMode
       ? forceMode === "relational"
       : Boolean(sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational" && sbCtx?.clientId);
+    const useRelFinReads = canUseRelationalFinancialViewReads(sbCtx, forceFinMode);
 
     let rows = [];
     let gridRowData = [];
@@ -91,20 +99,33 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
     let usedRelReads = false;
 
     if (useRelReads && sbCtx?.clientId) {
-      const [keyInfoBatch, relBundle] = await Promise.all([
-        withRetry(() =>
-          sheets.spreadsheets.values.batchGet({
-            spreadsheetId: cleanClientId,
-            ranges: ["KeyInfo!B15", "KeyInfo!C4:D5", "KeyInfo!D8"],
-            valueRenderOption: "FORMATTED_VALUE",
-          })
-        ),
+      const [keyInfoOrBatch, relBundle] = await Promise.all([
+        useRelFinReads
+          ? loadRelationalKeyInfoContext(sbCtx).catch(() => null)
+          : getSheetsClient().then((sheets) =>
+              withRetry(() =>
+                sheets.spreadsheets.values.batchGet({
+                  spreadsheetId: cleanClientId,
+                  ranges: ["KeyInfo!B15", "KeyInfo!C4:D5", "KeyInfo!D8"],
+                  valueRenderOption: "FORMATTED_VALUE",
+                })
+              )
+            ),
         preloadClientRelationalInputsBundle(sbCtx, { includeNbToFind: true }),
       ]);
-      const kiRanges = keyInfoBatch.data.valueRanges || [];
-      keyInfoB15 = String(kiRanges[0]?.values?.[0]?.[0] || "").trim();
-      currencyRows = kiRanges[1]?.values || [];
-      keyInfoD8 = String(kiRanges[2]?.values?.[0]?.[0] || "").trim();
+      if (keyInfoOrBatch && !keyInfoOrBatch.data) {
+        keyInfoB15 = String(keyInfoOrBatch.revenueFocus || "").trim();
+        currencyRows = [
+          ["Tracker currency", keyInfoOrBatch.currencySymbol || "£"],
+          ["Thous. separator", keyInfoOrBatch.thousandsSeparator || ","],
+        ];
+        keyInfoD8 = String(keyInfoOrBatch.directCostsMode || "").trim();
+      } else {
+        const kiRanges = keyInfoOrBatch?.data?.valueRanges || [];
+        keyInfoB15 = String(kiRanges[0]?.values?.[0]?.[0] || "").trim();
+        currencyRows = kiRanges[1]?.values || [];
+        keyInfoD8 = String(kiRanges[2]?.values?.[0]?.[0] || "").trim();
+      }
 
       if (relBundle?.nbRecord?.reconciled_rollups?._nbMeta) {
         usedRelReads = true;
@@ -115,6 +136,7 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
     }
 
     if (!usedRelReads) {
+      const sheets = await getSheetsClient();
       const [response, gridResponse] = await Promise.all([
         withRetry(async () => {
           return await sheets.spreadsheets.values.batchGet({

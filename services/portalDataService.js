@@ -6,6 +6,13 @@ import { formatCurrencyString, parseMoney, isNBToFindLabel } from "./deepDiveHel
 import { getAllClients } from "./workspaces.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { formatGridForDisplay } from "./gasRuntime/sheetValueUtils.js";
+import { resolveSupabaseSheetContext } from "./masterEngineService.js";
+import {
+  canUseRelationalFinancialViewReads,
+  loadRelationalFinancialGrids,
+  loadRelationalKeyInfoContext,
+  sliceFinancialTabValues,
+} from "./relationalFinancialViewHelper.js";
 
 export const PORTAL_L1_TTL_SECS = 60;
 export const PORTAL_REDIS_TTL_SECS = 86400; // 24h Redis SWR retention
@@ -863,44 +870,96 @@ export async function fetchAndBuildPortalHomeAndPerformance(
   sheets,
   rawOrWrappedClientSheetId,
   clientName = "",
-  { saveToCache = true } = {}
+  { saveToCache = true, _forceFinancialsReadMode = null } = {}
 ) {
   const cleanClientId = unwrapSheetId(extractSheetIdFromUrl(rawOrWrappedClientSheetId) || rawOrWrappedClientSheetId);
   if (!cleanClientId) throw new Error("clientSheetId is required");
 
-  if (_inFlightHomeBuilds.has(cleanClientId)) {
-    return _inFlightHomeBuilds.get(cleanClientId);
+  const forceMode =
+    _forceFinancialsReadMode === "grid" || _forceFinancialsReadMode === "relational"
+      ? _forceFinancialsReadMode
+      : null;
+
+  const inFlightKey = forceMode ? `${cleanClientId}::${forceMode}` : cleanClientId;
+  if (_inFlightHomeBuilds.has(inFlightKey)) {
+    return _inFlightHomeBuilds.get(inFlightKey);
   }
 
   const buildPromise = (async () => {
-    const activeSheets = sheets || (await getSheetsClient());
+    const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: cleanClientId, clientName }).catch(() => null);
+    const useRelReads = canUseRelationalFinancialViewReads(sbCtx, forceMode);
 
-    const [formattedResp, unformattedResp] = await Promise.all([
-      withRetry(() =>
-        activeSheets.spreadsheets.values.batchGet({
-          spreadsheetId: cleanClientId,
-          ranges: ["KeyInfo!A1:J21", "KeyInfo!B123:B148", "Dashboard!A1:AX34", "Year0Data!G1:T34"],
-          valueRenderOption: "FORMATTED_VALUE",
-        })
-      ),
-      withRetry(() =>
-        activeSheets.spreadsheets.values.batchGet({
-          spreadsheetId: cleanClientId,
-          ranges: ["Dashboard!A1:AX34", "Year0Data!G1:T34"],
-          valueRenderOption: "UNFORMATTED_VALUE",
-        })
-      ),
-    ]);
+    let keyInfoData = [];
+    let keyInfoRulesAndFlags = [];
+    let dashDisp = [];
+    let dashMath = [];
+    let year0Disp = [];
+    let year0Math = [];
+    let usedRel = false;
 
-    const fmtRanges = formattedResp.data?.valueRanges || [];
-    const keyInfoData = fmtRanges[0]?.values || [];
-    const keyInfoRulesAndFlags = fmtRanges[1]?.values || [];
-    const dashDisp = fmtRanges[2]?.values || [];
-    const year0Disp = fmtRanges[3]?.values || [];
+    if (useRelReads && sbCtx?.clientId) {
+      const { bundle, tabs } = await loadRelationalFinancialGrids(sbCtx, ["Dashboard", "Year0Data", "KeyInfo"]);
+      if (tabs.Dashboard && tabs.Year0Data) {
+        const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: bundle });
+        usedRel = true;
+        dashDisp = sliceFinancialTabValues(tabs.Dashboard, "Dashboard", { startRow0: 0, endRow0: 33, startCol0: 0, endCol0: 49, formatted: true });
+        dashMath = sliceFinancialTabValues(tabs.Dashboard, "Dashboard", { startRow0: 0, endRow0: 33, startCol0: 0, endCol0: 49, formatted: false });
+        year0Disp = sliceFinancialTabValues(tabs.Year0Data, "Year0Data", { startRow0: 0, endRow0: 33, startCol0: 6, endCol0: 19, formatted: true });
+        year0Math = sliceFinancialTabValues(tabs.Year0Data, "Year0Data", { startRow0: 0, endRow0: 33, startCol0: 6, endCol0: 19, formatted: false });
+        if (tabs.KeyInfo) {
+          keyInfoData = sliceFinancialTabValues(tabs.KeyInfo, "KeyInfo", { startRow0: 0, endRow0: 20, startCol0: 0, endCol0: 9, formatted: true });
+          keyInfoRulesAndFlags = sliceFinancialTabValues(tabs.KeyInfo, "KeyInfo", { startRow0: 122, endRow0: 147, startCol0: 1, endCol0: 1, formatted: true });
+        } else {
+          keyInfoData = Array.from({ length: 21 }, () => []);
+          keyInfoData[0][0] = kiCtx.version || "";
+          keyInfoData[0][1] = sbCtx.clientName || clientName || "";
+          keyInfoData[3][2] = "Tracker currency";
+          keyInfoData[3][3] = kiCtx.currencySymbol || "£";
+          keyInfoData[4][2] = "Thous. separator";
+          keyInfoData[4][3] = kiCtx.thousandsSeparator || ",";
+          keyInfoData[7][3] = kiCtx.directCostsMode || "Contractors";
+          keyInfoData[8][1] = String(kiCtx.vatRate ?? 0.2);
+          keyInfoData[10][3] = kiCtx.jobCostingStyle || "Standard";
+          keyInfoData[11][3] = String(kiCtx.standardChargeOutRate || 0);
+          keyInfoData[12][3] = String(kiCtx.contractorDayRate || 0);
+          keyInfoData[14][1] = kiCtx.revenueFocus || "Revenue";
+          keyInfoData[14][3] = kiCtx.splitMethod || "Even By Month";
+          keyInfoData[15][3] = kiCtx.splitEnabled ? "Yes" : "No";
+          keyInfoRulesAndFlags = (kiCtx.keyInfoRulesAndFlags || []).map((v) => [v]);
+        }
+      }
+    }
 
-    const unfmtRanges = unformattedResp.data?.valueRanges || [];
-    const dashMath = unfmtRanges[0]?.values || [];
-    const year0Math = unfmtRanges[1]?.values || [];
+    if (!usedRel) {
+      const activeSheets = sheets || (await getSheetsClient());
+
+      const [formattedResp, unformattedResp] = await Promise.all([
+        withRetry(() =>
+          activeSheets.spreadsheets.values.batchGet({
+            spreadsheetId: cleanClientId,
+            ranges: ["KeyInfo!A1:J21", "KeyInfo!B123:B148", "Dashboard!A1:AX34", "Year0Data!G1:T34"],
+            valueRenderOption: "FORMATTED_VALUE",
+          })
+        ),
+        withRetry(() =>
+          activeSheets.spreadsheets.values.batchGet({
+            spreadsheetId: cleanClientId,
+            ranges: ["Dashboard!A1:AX34", "Year0Data!G1:T34"],
+            valueRenderOption: "UNFORMATTED_VALUE",
+          })
+        ),
+      ]);
+
+      const fmtRanges = formattedResp.data?.valueRanges || [];
+      keyInfoData = fmtRanges[0]?.values || [];
+      keyInfoRulesAndFlags = fmtRanges[1]?.values || [];
+      dashDisp = fmtRanges[2]?.values || [];
+      year0Disp = fmtRanges[3]?.values || [];
+
+      const unfmtRanges = unformattedResp.data?.valueRanges || [];
+      dashMath = unfmtRanges[0]?.values || [];
+      year0Math = unfmtRanges[1]?.values || [];
+    }
 
     // Extract thresholds from KeyInfo!B123:B140 (indices 0..17 of B123:B148)
     const thresholdsRaw = [];
@@ -979,11 +1038,11 @@ export async function fetchAndBuildPortalHomeAndPerformance(
     return { payload, performanceData, cleanClientId };
   })();
 
-  _inFlightHomeBuilds.set(cleanClientId, buildPromise);
+  _inFlightHomeBuilds.set(inFlightKey, buildPromise);
   try {
     return await buildPromise;
   } finally {
-    _inFlightHomeBuilds.delete(cleanClientId);
+    _inFlightHomeBuilds.delete(inFlightKey);
   }
 }
 

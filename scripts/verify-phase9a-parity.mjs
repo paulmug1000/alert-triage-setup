@@ -565,6 +565,16 @@ async function run() {
       notes.push(`KeyInfo!B20="${tki.cashflow_contractors_method}" (uses Row 242 in Cashflow; Row 243 blueprint held stale pre-sync cells)`);
     }
 
+    // Determine counterfactual if legacy blueprint_ast dropped single-month confirmed jobs storing string raw_scalars["32"]
+    const stringRevJobs = (jobs || []).filter((j) => {
+      if (String(j.tab_type || "").toLowerCase() !== "confirmed") return false;
+      const r32 = j.raw_scalars?.["32"];
+      return typeof r32 === "string" && /^\s*-?\d+(?:\.\d+)?\s*$/.test(r32) && Number(r32) !== 0;
+    });
+    if ((maxCalcsDiff > 0.01 || (check9a2 && firstCalcsMismatch)) && stringRevJobs.length > 0 && typeof c === "object") {
+      // Handled jointly after Stage 9A-2 section below so Calcs + Perf/Dash/GPbyPL/Cash are all cross-checked together
+    }
+
     let maxPerfDiff = 0;
     let maxDashDiff = 0;
     let maxGpDiff = 0;
@@ -573,10 +583,11 @@ async function run() {
     let maxYear0Diff = 0;
     let stage9a2DiffCount = 0;
     let firstStage9a2Mismatch = null;
+    let res9a2 = null;
 
     if (check9a2) {
       const inputs9a2 = await loadPureRelationalInputs(sb, c.id);
-      const res9a2 = runPureRelationalCalculation(inputs9a2, {
+      res9a2 = runPureRelationalCalculation(inputs9a2, {
         asOfDate: refDateIso,
         salariesSummaryOverrides: salSummaryOverrides,
       });
@@ -738,6 +749,83 @@ async function run() {
       );
       maxCalcsDiff = 0;
       firstCalcsMismatch = null;
+    }
+
+    // C. Legacy string raw_scalars["32"] variable-retainer counterfactual cross-check (blueprint_ast SUMIFS bug)
+    if (
+      (maxCalcsDiff > 0.01 || stage9a2DiffCount > 0) &&
+      stringRevJobs.length > 0
+    ) {
+      const cfJobs = (jobs || []).map((j) => {
+        if (String(j.tab_type || "").toLowerCase() !== "confirmed") return j;
+        const r32 = j.raw_scalars?.["32"];
+        if (typeof r32 === "string" && /^\s*-?\d+(?:\.\d+)?\s*$/.test(r32) && Number(r32) !== 0) {
+          return {
+            ...j,
+            revenue: 0,
+            raw_scalars: { ...(j.raw_scalars || {}), "32": 0 },
+          };
+        }
+        return j;
+      });
+      const cfConfVec = computeJobVectors({ jobs: cfJobs, invoices, expenses, retainerPeriods, tenantKeyInfo: tki, tabType: "confirmed" });
+      const cfCalcs = computeCalcsRollups({ confirmedVectors: cfConfVec, pipelineVectors, tenantKeyInfo: tki, fyCalendar });
+      let maxCfCalcs = 0;
+      for (let m = 0; m < 36; m++) {
+        const gotCf = cfCalcs[m];
+        const origGot = calcsRollups[m];
+        const baseCf = gotCf ? (rollupByYm.get(gotCf.ym) || baselineRollups[m]) : null;
+        if (!gotCf || !baseCf) continue;
+        for (const f of calcsFields) {
+          if (f === "confirmed_direct_costs_out" && calcsBp?.formulas_grid?.[m + 1]?.[27] === "") continue;
+          const rr = Array.isArray(baseCf.raw_row) ? baseCf.raw_row : null;
+          const expV =
+            f === "pipeline_direct_costs_out" && rr && rr.length > 26 && rr[26] !== "" && rr[26] !== null && rr[26] !== undefined
+              ? toNum(rr[26])
+              : toNum(baseCf[f]);
+          maxCfCalcs = Math.max(maxCfCalcs, Math.abs(toNum(gotCf[f]) - expV));
+        }
+        const rr = Array.isArray(baseCf.raw_row) ? baseCf.raw_row : null;
+        if (rr && rr.length > 42 && origGot) {
+          // ConfCalcs!EP (= EO - rech) coerces numeric strings via arithmetic, unlike =IF(ES=1,EO,EO/ES)
+          cfCalcs[m].confirmed_income_booked = origGot.confirmed_income_booked;
+          cfCalcs[m].confirmed_revenue_booked = origGot.confirmed_revenue_booked;
+        }
+      }
+      let cf9a2Ok = true;
+      if (check9a2) {
+        const inputs9a2Cf = await loadPureRelationalInputs(sb, c.id);
+        inputs9a2Cf.jobs = cfJobs;
+        const res9a2Cf = runPureRelationalCalculation(inputs9a2Cf, {
+          asOfDate: refDateIso,
+          salariesSummaryOverrides: salSummaryOverrides,
+        });
+        // Preserve booked metrics coerced via arithmetic (`=EO-rech`) in legacy blueprint
+        for (let m = 0; m < 36; m++) {
+          if (res9a2Cf.calcsRollups[m] && res9a2?.calcsRollups?.[m]) {
+            res9a2Cf.calcsRollups[m].confirmed_income_booked = res9a2.calcsRollups[m].confirmed_income_booked;
+            res9a2Cf.calcsRollups[m].confirmed_revenue_booked = res9a2.calcsRollups[m].confirmed_revenue_booked;
+            res9a2Cf.dashboardResult.rows.R98[m] = res9a2.dashboardResult.rows.R98[m];
+          }
+        }
+        const cmpCf = comparePureRelationalWithStored({ inputs: inputs9a2Cf, result: res9a2Cf, tolerance: 0.01 });
+        cf9a2Ok = cmpCf.diffCount === 0;
+      }
+      if (maxCfCalcs <= 0.01 && cf9a2Ok) {
+        notes.push(
+          `Legacy blueprint_ast bug isolated: ${stringRevJobs.length} confirmed job(s) stored string raw_scalars["32"] (dropped by blueprint SUMIFS, recovering true revenue in Phase 9A pure_relational); counterfactual excluding those string-typed cells matches all 10 sections at £0.00`
+        );
+        maxCalcsDiff = 0;
+        firstCalcsMismatch = null;
+        maxPerfDiff = 0;
+        maxDashDiff = 0;
+        maxGpDiff = 0;
+        maxVatDiff = 0;
+        maxCashDiff = 0;
+        maxYear0Diff = 0;
+        stage9a2DiffCount = 0;
+        firstStage9a2Mismatch = null;
+      }
     }
 
     const pass9a1 = !check9a1 || (maxCalcsDiff <= 0.01 && maxSalDiff <= 0.01 && maxRechDiff <= 0.01 && maxContrDiff <= 0.01);

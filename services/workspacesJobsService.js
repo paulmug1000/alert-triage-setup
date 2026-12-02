@@ -63,6 +63,10 @@ import {
   createJobFromInvoiceDirect,
   markPipelineAlreadyConfirmedDirect,
 } from "./relationalWorkspaceService.js";
+import {
+  canUseRelationalFinancialViewReads,
+  loadRelationalKeyInfoContext,
+} from "./relationalFinancialViewHelper.js";
 import { recomputeClientComparisonsInSupabase } from "./masterSyncEngine.js";
 import { memoryCache, resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
 import { resolveAssignedAlertsInMemoryAndCache, reopenUnassignedAlertsInMemory } from "./alertState.js";
@@ -107,12 +111,18 @@ const _inFlightSharedJobsRaw = new Map();
 export async function getSharedClientConfirmedAndKeyInfo(
   sheets,
   rawSheetId,
-  { includePipeline = false, bypassCache = false, keyInfoOnly = false } = {}
+  { includePipeline = false, bypassCache = false, keyInfoOnly = false, _forceFinancialsReadMode = null } = {}
 ) {
   const sheetIdClean = unwrapSheetId(extractSheetIdFromUrl(rawSheetId) || rawSheetId);
-  const sharedKey = keyInfoOnly
-    ? `pulse:pma:shared_jobs_keyinfo:${sheetIdClean}`
-    : `pulse:pma:shared_jobs_raw:${sheetIdClean}`;
+  const forceFinMode =
+    _forceFinancialsReadMode === "grid" || _forceFinancialsReadMode === "relational"
+      ? _forceFinancialsReadMode
+      : null;
+  const sharedKey = forceFinMode
+    ? `${keyInfoOnly ? `pulse:pma:shared_jobs_keyinfo:${sheetIdClean}` : `pulse:pma:shared_jobs_raw:${sheetIdClean}`}::${forceFinMode}`
+    : (keyInfoOnly
+      ? `pulse:pma:shared_jobs_keyinfo:${sheetIdClean}`
+      : `pulse:pma:shared_jobs_raw:${sheetIdClean}`);
 
   if (!bypassCache) {
     const cached = memoryCache.get(sharedKey);
@@ -123,16 +133,58 @@ export async function getSharedClientConfirmedAndKeyInfo(
     }
   }
 
-  const inFlightAll = !keyInfoOnly ? _inFlightSharedJobsRaw.get(`${sheetIdClean}:all`) : null;
+  const inFlightAll = !keyInfoOnly && !forceFinMode ? _inFlightSharedJobsRaw.get(`${sheetIdClean}:all`) : null;
   if (inFlightAll && !bypassCache) {
     return inFlightAll;
   }
-  const inFlightKey = `${sheetIdClean}:${keyInfoOnly ? "ki" : (includePipeline ? "all" : "conf")}`;
+  const inFlightKey = `${sheetIdClean}:${keyInfoOnly ? "ki" : (includePipeline ? "all" : "conf")}${forceFinMode ? `:${forceFinMode}` : ""}`;
   if (_inFlightSharedJobsRaw.has(inFlightKey) && !bypassCache) {
     return _inFlightSharedJobsRaw.get(inFlightKey);
   }
 
   const fetchPromise = (async () => {
+    const sbCtxForKi = keyInfoOnly
+      ? await resolveSupabaseSheetContext({ spreadsheetId: sheetIdClean }).catch(() => null)
+      : null;
+    if (keyInfoOnly && canUseRelationalFinancialViewReads(sbCtxForKi, forceFinMode)) {
+      const kiCtx = await loadRelationalKeyInfoContext(sbCtxForKi).catch(() => null);
+      if (kiCtx) {
+        let accountingTool = kiCtx.accountingTool || "None";
+        if ((accountingTool === "None" || !accountingTool) && redisClient?.isOpen && sbCtxForKi?.clientName) {
+          try {
+            const normKey = String(sbCtxForKi.clientName).trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+            const rawCfg = await redisClient.get(`pulse:setup:${normKey}`);
+            if (rawCfg) {
+              const parsedCfg = JSON.parse(rawCfg);
+              if (parsedCfg?.accountingTool) accountingTool = parsedCfg.accountingTool;
+            }
+          } catch (_) { }
+        }
+        const sharedPayload = {
+          confRows: [],
+          pipeRows: [],
+          hasPipeline: false,
+          revFocus: kiCtx.revenueFocus || "Revenue",
+          directCostsMode: kiCtx.directCostsMode || "Contractors",
+          productLines: Array.isArray(kiCtx.productLines) ? kiCtx.productLines : [],
+          leadSources: Array.isArray(kiCtx.leadSources) ? kiCtx.leadSources : [],
+          accountingTool,
+          crmTool: kiCtx.crmTool || "None",
+          crmDrives: kiCtx.crmDrives || "NA",
+          noEndDateRetainerMonths: kiCtx.noEndDateRetainerMonths || 18,
+          jobCostingStyle: kiCtx.jobCostingStyle || "Standard",
+          standardChargeOutRate: Number(kiCtx.standardChargeOutRate) || 0,
+          contractorDayRate: Number(kiCtx.contractorDayRate) || 0,
+          splitMethod: kiCtx.splitMethod || "EvenByMonth",
+          splitEnabled: Boolean(kiCtx.splitEnabled),
+          retainerDur: kiCtx.retainerDur || "Raw date rounding",
+          externalSheetLinkingEnabled: Boolean(kiCtx.externalSheetLinkingEnabled),
+        };
+        if (!forceFinMode) memoryCache.set(sharedKey, sharedPayload, 120);
+        return sharedPayload;
+      }
+    }
+
     const targetConfMaxRow = 2500;
     const targetPipeMaxRow = 1000;
 
@@ -285,7 +337,7 @@ export async function getSharedClientConfirmedAndKeyInfo(
       externalSheetLinkingEnabled,
     };
 
-    memoryCache.set(sharedKey, sharedPayload, 120);
+    if (!forceFinMode) memoryCache.set(sharedKey, sharedPayload, 120);
     return sharedPayload;
   })();
 

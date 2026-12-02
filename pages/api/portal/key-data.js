@@ -20,6 +20,10 @@ import {
   sliceRelationalTabValues,
 } from "../../../services/relationalInputsService.js";
 import { getExternalSheetLinksMapForClient, sanitizeExternalLinksForPortal } from "../../../services/externalSheetLinksService.js";
+import {
+  canUseRelationalFinancialViewReads,
+  loadRelationalKeyInfoContext,
+} from "../../../services/relationalFinancialViewHelper.js";
 
 const KEYDATA_CACHE_TTL_SECS = 60; // 60s L1 fresh window
 const KEYDATA_REDIS_TTL_SECS = 86400; // 24h Redis SWR retention
@@ -296,41 +300,92 @@ export async function buildPortalKeyDataPayload({
   clientName = "",
   initialReconSheetId = null,
   _forceInputsReadMode = null,
+  _forceFinancialsReadMode = null,
 }) {
-  // Resolve relational mode and client sheet titles in parallel; fetch Recon titles only when needed
-  const [existingSheetTitles, sbCtx] = await Promise.all([
-    getSheetTitles(sheets, clientSheetId),
-    resolveSupabaseSheetContext({
-      spreadsheetId: clientSheetId,
-      clientName,
-    }).catch(() => null),
-  ]);
+  const sbCtx = await resolveSupabaseSheetContext({
+    spreadsheetId: clientSheetId,
+    clientName,
+  }).catch(() => null);
   if (!initialReconSheetId && sbCtx?.reconSheetId) {
     initialReconSheetId = extractSheetIdFromUrl(sbCtx.reconSheetId) || sbCtx.reconSheetId;
   }
-  const preloadedReconTitles = initialReconSheetId
-    ? await getSheetTitles(sheets, initialReconSheetId).catch(() => null)
-    : null;
 
-  const hasConfirmed = existingSheetTitles.has("Confirmed") || existingSheetTitles.has("ConfCalcs");
-  const confirmedTitle = existingSheetTitles.has("ConfCalcs") ? "ConfCalcs" : "Confirmed";
-
-  const hasPipeline = existingSheetTitles.has("Pipeline") || existingSheetTitles.has("PipeCalcs");
-  const pipelineTitle = existingSheetTitles.has("PipeCalcs") ? "PipeCalcs" : "Pipeline";
-
-  const hasOutgoings = existingSheetTitles.has("Outgoings");
-  const hasOutgNotes = existingSheetTitles.has("OutgNotes");
-  const hasSalaries = existingSheetTitles.has("Salaries");
-  const hasNBtoFind = existingSheetTitles.has("NBtoFind");
   const useRelationalJobReads = Boolean(sbCtx?.jobsMode === "relational" && sbCtx?.jobsReadMode === "relational" && sbCtx?.clientId);
 
   const forceInputMode =
     _forceInputsReadMode === "grid" || _forceInputsReadMode === "relational"
       ? _forceInputsReadMode
       : null;
+  const forceFinMode =
+    _forceFinancialsReadMode === "grid" || _forceFinancialsReadMode === "relational"
+      ? _forceFinancialsReadMode
+      : forceInputMode;
   const useRelationalInputReads = forceInputMode
     ? Boolean(forceInputMode === "relational" && sbCtx?.clientId)
     : Boolean(sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational" && sbCtx?.clientId);
+  const useRelFinReads = canUseRelationalFinancialViewReads(sbCtx, forceFinMode);
+
+  let existingSheetTitles = null;
+  let preloadedReconTitles = null;
+  let preloadedKiCtx = null;
+  let preloadedRelBundle = null;
+  let preloadedRelInputsBundle = null;
+  let preloadedExtLinksMap = null;
+
+  if (useRelationalJobReads && useRelationalInputReads && useRelFinReads && sbCtx?.clientId) {
+    const [kiCtxRes, reconTitlesRes, relBundleRes, relInputsBundleRes, extLinksRes] = await Promise.all([
+      loadRelationalKeyInfoContext(sbCtx).catch(() => null),
+      initialReconSheetId ? getSheetTitles(sheets, initialReconSheetId).catch(() => null) : Promise.resolve(null),
+      preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: true }).catch(() => null),
+      preloadClientRelationalInputsBundle(sbCtx, {
+        includeSalaries: true,
+        includeOutgoings: true,
+        includeOutgNotes: true,
+        includeNbToFind: true,
+      }).catch(() => null),
+      getExternalSheetLinksMapForClient(sbCtx.clientId).catch(() => ({ byJobId: {}, byTabRow: {} })),
+    ]);
+    preloadedKiCtx = kiCtxRes;
+    preloadedReconTitles = reconTitlesRes;
+    preloadedRelBundle = relBundleRes;
+    preloadedRelInputsBundle = relInputsBundleRes;
+    preloadedExtLinksMap = extLinksRes;
+  }
+
+  let hasConfirmed = false;
+  let confirmedTitle = "Confirmed";
+  let hasPipeline = false;
+  let pipelineTitle = "Pipeline";
+  let hasOutgoings = false;
+  let hasOutgNotes = false;
+  let hasSalaries = false;
+  let hasNBtoFind = false;
+
+  if (preloadedKiCtx && preloadedRelBundle && preloadedRelInputsBundle) {
+    hasConfirmed = Boolean(preloadedRelBundle.tabHeaders?.Confirmed || (preloadedRelBundle.jobsByTab?.Confirmed || []).length > 0);
+    hasPipeline = Boolean(preloadedRelBundle.tabHeaders?.Pipeline || (preloadedRelBundle.jobsByTab?.Pipeline || []).length > 0);
+    hasSalaries = Boolean(preloadedRelInputsBundle.rollups?._salariesRollups);
+    hasOutgoings = Boolean(preloadedRelInputsBundle.rollups?._outgoingsRollups);
+    hasOutgNotes = hasOutgoings || Boolean(preloadedRelInputsBundle.tabBlueprints?.OutgNotes);
+    hasNBtoFind = Boolean(preloadedRelInputsBundle.nbRecord?.reconciled_rollups?._nbMeta);
+  } else {
+    const [sheetTitlesRes, reconTitlesRes] = await Promise.all([
+      getSheetTitles(sheets, clientSheetId),
+      preloadedReconTitles !== null
+        ? Promise.resolve(preloadedReconTitles)
+        : (initialReconSheetId ? getSheetTitles(sheets, initialReconSheetId).catch(() => null) : Promise.resolve(null)),
+    ]);
+    existingSheetTitles = sheetTitlesRes;
+    preloadedReconTitles = reconTitlesRes;
+    hasConfirmed = existingSheetTitles.has("Confirmed") || existingSheetTitles.has("ConfCalcs");
+    confirmedTitle = existingSheetTitles.has("ConfCalcs") ? "ConfCalcs" : "Confirmed";
+    hasPipeline = existingSheetTitles.has("Pipeline") || existingSheetTitles.has("PipeCalcs");
+    pipelineTitle = existingSheetTitles.has("PipeCalcs") ? "PipeCalcs" : "Pipeline";
+    hasOutgoings = existingSheetTitles.has("Outgoings");
+    hasOutgNotes = existingSheetTitles.has("OutgNotes");
+    hasSalaries = existingSheetTitles.has("Salaries");
+    hasNBtoFind = existingSheetTitles.has("NBtoFind");
+  }
 
   const targetConfMaxRow = 2500;
   const targetPipeMaxRow = 1000;
@@ -346,27 +401,33 @@ export async function buildPortalKeyDataPayload({
   if (!useRelationalInputReads && hasOutgoings) batchRanges.push("Outgoings!A1:AV306");
   if (!useRelationalInputReads && hasOutgNotes) batchRanges.push("OutgNotes!A1:AV112");
   if (!useRelationalInputReads && hasNBtoFind) batchRanges.push("NBtoFind!A1:AV50");
-  batchRanges.push("KeyInfo!G32:G75"); // Lead sources
-  batchRanges.push("KeyInfo!C23:C26"); // Product lines
-  batchRanges.push("KeyInfo!F11:F12"); // Profit share % and switch
-  batchRanges.push("KeyInfo!B15");     // Mode (Revenue vs Income)
-  batchRanges.push("KeyInfo!D8");      // Direct costs mode (Contractors vs Pass-through)
-  batchRanges.push("KeyInfo!B20");     // Contractor source
-  batchRanges.push("KeyInfo!D15:D16"); // Split method (D15) & split enabled (D16)
-  batchRanges.push("KeyInfo!G1");      // Recon Sheet URL on Client Sheet KeyInfo
-  batchRanges.push("KeyInfo!C4:D5");   // Currency and thousands separator
-  batchRanges.push("KeyInfo!Q4");      // Accounting tool
-  batchRanges.push("KeyInfo!Q8:Q9");   // CRM tool (Q8) & CRM mode (Q9)
-  batchRanges.push("KeyInfo!D11:D13"); // Job table style (D11), standard charge-out rate (D12), contractor day rate (D13)
+
+  const needProxyKeyInfo = !preloadedKiCtx;
+  if (needProxyKeyInfo) {
+    batchRanges.push("KeyInfo!G32:G75"); // Lead sources
+    batchRanges.push("KeyInfo!C23:C26"); // Product lines
+    batchRanges.push("KeyInfo!F11:F12"); // Profit share % and switch
+    batchRanges.push("KeyInfo!B15");     // Mode (Revenue vs Income)
+    batchRanges.push("KeyInfo!D8");      // Direct costs mode (Contractors vs Pass-through)
+    batchRanges.push("KeyInfo!B20");     // Contractor source
+    batchRanges.push("KeyInfo!D15:D16"); // Split method (D15) & split enabled (D16)
+    batchRanges.push("KeyInfo!G1");      // Recon Sheet URL on Client Sheet KeyInfo
+    batchRanges.push("KeyInfo!C4:D5");   // Currency and thousands separator
+    batchRanges.push("KeyInfo!Q4");      // Accounting tool
+    batchRanges.push("KeyInfo!Q8:Q9");   // CRM tool (Q8) & CRM mode (Q9)
+    batchRanges.push("KeyInfo!D11:D13"); // Job table style (D11), standard charge-out rate (D12), contractor day rate (D13)
+  }
 
   const [batchResp, outgoingsRawResp, relBundle, relInputsBundle, relInputsLookupDirect, extLinksMap] = await Promise.all([
-    withRetry(() =>
-      sheets.spreadsheets.values.batchGet({
-        spreadsheetId: clientSheetId,
-        ranges: batchRanges,
-        valueRenderOption: "FORMATTED_VALUE",
-      })
-    ),
+    batchRanges.length > 0
+      ? withRetry(() =>
+          sheets.spreadsheets.values.batchGet({
+            spreadsheetId: clientSheetId,
+            ranges: batchRanges,
+            valueRenderOption: "FORMATTED_VALUE",
+          })
+        )
+      : Promise.resolve({ data: { valueRanges: [] } }),
     !useRelationalInputReads && hasOutgoings
       ? withRetry(() =>
         sheets.spreadsheets.values.get({
@@ -376,17 +437,21 @@ export async function buildPortalKeyDataPayload({
         })
       ).catch(() => null)
       : Promise.resolve(null),
-    useRelationalJobReads
-      ? preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: hasConfirmed, includePipeline: hasPipeline }).catch(() => null)
-      : Promise.resolve(null),
-    useRelationalInputReads
-      ? preloadClientRelationalInputsBundle(sbCtx, {
-        includeSalaries: hasSalaries,
-        includeOutgoings: hasOutgoings,
-        includeOutgNotes: hasOutgNotes,
-        includeNbToFind: hasNBtoFind,
-      }).catch(() => null)
-      : Promise.resolve(null),
+    preloadedRelBundle
+      ? Promise.resolve(preloadedRelBundle)
+      : useRelationalJobReads
+        ? preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: hasConfirmed, includePipeline: hasPipeline }).catch(() => null)
+        : Promise.resolve(null),
+    preloadedRelInputsBundle
+      ? Promise.resolve(preloadedRelInputsBundle)
+      : useRelationalInputReads
+        ? preloadClientRelationalInputsBundle(sbCtx, {
+          includeSalaries: hasSalaries,
+          includeOutgoings: hasOutgoings,
+          includeOutgNotes: hasOutgNotes,
+          includeNbToFind: hasNBtoFind,
+        }).catch(() => null)
+        : Promise.resolve(null),
     !useRelationalInputReads && sbCtx?.inputsMode === "relational"
       ? getClientRelationalInputsLookup(sbCtx, {
         includeEmployees: hasSalaries,
@@ -394,9 +459,11 @@ export async function buildPortalKeyDataPayload({
         includeEntries: hasOutgNotes,
       }).catch(() => null)
       : Promise.resolve(null),
-    sbCtx?.clientId && (hasConfirmed || hasPipeline)
-      ? getExternalSheetLinksMapForClient(sbCtx.clientId).catch(() => ({ byJobId: {}, byTabRow: {} }))
-      : Promise.resolve({ byJobId: {}, byTabRow: {} }),
+    preloadedExtLinksMap
+      ? Promise.resolve(preloadedExtLinksMap)
+      : sbCtx?.clientId && (hasConfirmed || hasPipeline)
+        ? getExternalSheetLinksMapForClient(sbCtx.clientId).catch(() => ({ byJobId: {}, byTabRow: {} }))
+        : Promise.resolve({ byJobId: {}, byTabRow: {} }),
   ]);
 
   let relLookup = relBundle?.relLookup || null;
@@ -527,18 +594,46 @@ export async function buildPortalKeyDataPayload({
     if (hasNBtoFind) nbtofindRows = fbVr[fi++]?.values || [];
   }
 
-  const leadSourcesRows = valueRanges[rangeIdx++]?.values || [];
-  const productLinesRows = valueRanges[rangeIdx++]?.values || [];
-  const profitShareRows = valueRanges[rangeIdx++]?.values || [];
-  const modeRows = valueRanges[rangeIdx++]?.values || [];
-  const directCostsModeRows = valueRanges[rangeIdx++]?.values || [];
-  const contractorSourceRows = valueRanges[rangeIdx++]?.values || [];
-  const splitInfoRows = valueRanges[rangeIdx++]?.values || [];
-  const reconUrlRows = valueRanges[rangeIdx++]?.values || [];
-  const currencyRows = valueRanges[rangeIdx++]?.values || [];
-  const accountingToolRows = valueRanges[rangeIdx++]?.values || [];
-  const crmToolRows = valueRanges[rangeIdx++]?.values || [];
-  const jobCostingRows = valueRanges[rangeIdx++]?.values || [];
+  const leadSourcesRows = needProxyKeyInfo
+    ? (valueRanges[rangeIdx++]?.values || [])
+    : (preloadedKiCtx?.leadSources || []).map((v) => [v]);
+  const productLinesRows = needProxyKeyInfo
+    ? (valueRanges[rangeIdx++]?.values || [])
+    : (preloadedKiCtx?.productLines || []).map((v) => [v]);
+  const profitShareRows = needProxyKeyInfo
+    ? (valueRanges[rangeIdx++]?.values || [])
+    : [[preloadedKiCtx?.profitSharePctRaw || "0%"], [preloadedKiCtx?.profitShareSwitch || ""]];
+  const modeRows = needProxyKeyInfo
+    ? (valueRanges[rangeIdx++]?.values || [])
+    : [[preloadedKiCtx?.revenueFocus || "Revenue"]];
+  const directCostsModeRows = needProxyKeyInfo
+    ? (valueRanges[rangeIdx++]?.values || [])
+    : [[preloadedKiCtx?.directCostsMode || "Contractors"]];
+  const contractorSourceRows = needProxyKeyInfo
+    ? (valueRanges[rangeIdx++]?.values || [])
+    : [[preloadedKiCtx?.contractorsMethod || "Cell Values"]];
+  const splitInfoRows = needProxyKeyInfo
+    ? (valueRanges[rangeIdx++]?.values || [])
+    : [[preloadedKiCtx?.splitMethod || "Even By Month"], [preloadedKiCtx?.splitEnabled ? "Yes" : ""]];
+  const reconUrlRows = needProxyKeyInfo
+    ? (valueRanges[rangeIdx++]?.values || [])
+    : [[preloadedKiCtx?.reconSheetUrl || ""]];
+  const currencyRows = needProxyKeyInfo
+    ? (valueRanges[rangeIdx++]?.values || [])
+    : [["Tracker currency", preloadedKiCtx?.currencySymbol || "£"], ["Thous. separator", preloadedKiCtx?.thousandsSeparator || ","]];
+  const accountingToolRows = needProxyKeyInfo
+    ? (valueRanges[rangeIdx++]?.values || [])
+    : [[preloadedKiCtx?.accountingTool || "None"]];
+  const crmToolRows = needProxyKeyInfo
+    ? (valueRanges[rangeIdx++]?.values || [])
+    : [[preloadedKiCtx?.crmTool || "None"], [preloadedKiCtx?.crmDrives || "NA"]];
+  const jobCostingRows = needProxyKeyInfo
+    ? (valueRanges[rangeIdx++]?.values || [])
+    : [
+        [preloadedKiCtx?.jobCostingStyle || "Standard"],
+        [String(preloadedKiCtx?.standardChargeOutRate || 0)],
+        [String(preloadedKiCtx?.contractorDayRate || 0)],
+      ];
 
   // Automatic overflow fetch if Confirmed or Pipeline has active job data reaching the initial cap (grid mode only)
   const overflowPromises = [];

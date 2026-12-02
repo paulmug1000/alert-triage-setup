@@ -4064,7 +4064,7 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
       ...(projCodeSafe ? { "2": projCodeSafe } : {}),
       ...(effectiveDateConf ? { "3": effectiveDateConf } : {}),
       ...(leadSrcSafe ? { "4": leadSrcSafe } : {}),
-      ...(rowRech > 0 ? { "17": String(rowRech) } : {}),
+      ...(rowRech > 0 ? { "17": rowRech } : {}),
       "30": rowAeTag,
       "34": vatClean,
       "35": "Retainer",
@@ -4074,16 +4074,16 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
     if (isJobCosting) {
       rawScalars["5"] = mStartStr;
       rawScalars["6"] = mEndStr;
-      rawScalars["8"] = String(rowRev);
-      if (rowDc > 0) rawScalars["10"] = String(rowDc);
+      rawScalars["8"] = rowRev;
+      if (rowDc > 0) rawScalars["10"] = rowDc;
       const jcMap = getJobCostingRowFormulasLetterMap("Confirmed", rowNum, { hasExplicitContractorCosts: rowDc > 0 });
       for (const [fCol, fStr] of Object.entries(jcMap)) {
         const colIdx0 = colLetterToNum(fCol) - 1;
         if (colIdx0 >= 0) customFormulas[`0:${colIdx0}`] = fStr;
       }
     } else {
-      rawScalars["32"] = String(rowRev);
-      rawScalars["33"] = String(rowDc);
+      rawScalars["32"] = rowRev;
+      rawScalars["33"] = rowDc;
       rawScalars["37"] = mStartStr;
       rawScalars["38"] = mEndStr;
     }
@@ -4552,7 +4552,7 @@ export async function updateVariableRetainerBaseDirect({
         const revColKey = isJobCosting ? "8" : "32";
         jobUpdates.revenue = newBaseRev;
         if (isJobCosting) jobUpdates.jc_job_revenue = newBaseRev;
-        jobUpdates.raw_scalars[revColKey] = String(newBaseRev);
+        jobUpdates.raw_scalars[revColKey] = newBaseRev;
 
         const s1Ref = String(m.row[42] ?? "").trim();
         if ((!s1Ref || isPlaceholderInvoice(s1Ref)) && !apFormula.startsWith("=")) {
@@ -4616,7 +4616,7 @@ export async function updateVariableRetainerBaseDirect({
         const dcColKey = isJobCosting ? "10" : "33";
         jobUpdates.direct_costs = newBaseDC;
         if (isJobCosting) jobUpdates.jc_contractor_costs = newBaseDC;
-        jobUpdates.raw_scalars[dcColKey] = String(newBaseDC);
+        jobUpdates.raw_scalars[dcColKey] = newBaseDC;
       }
     }
 
@@ -4693,16 +4693,16 @@ export async function updateVariableRetainerBaseDirect({
         if (isJobCosting) {
           rawScalars["5"] = mStartStr;
           rawScalars["6"] = mEndStr;
-          rawScalars["8"] = String(newBaseRev);
-          if (newBaseDC > 0) rawScalars["10"] = String(newBaseDC);
+          rawScalars["8"] = newBaseRev;
+          if (newBaseDC > 0) rawScalars["10"] = newBaseDC;
           const jcMap = getJobCostingRowFormulasLetterMap("Confirmed", rNum, { hasExplicitContractorCosts: newBaseDC > 0 });
           for (const [fCol, fStr] of Object.entries(jcMap)) {
             const cIdx = colLetterToNum(fCol) - 1;
             if (cIdx >= 0) customFormulas[`0:${cIdx}`] = fStr;
           }
         } else {
-          rawScalars["32"] = String(newBaseRev);
-          rawScalars["33"] = String(newBaseDC);
+          rawScalars["32"] = newBaseRev;
+          rawScalars["33"] = newBaseDC;
           rawScalars["37"] = mStartStr;
           rawScalars["38"] = mEndStr;
         }
@@ -5716,16 +5716,16 @@ export async function saveVariableRetainerSeriesDirect({
         if (isJobCosting) {
           rawScalars["5"] = mStartStr;
           rawScalars["6"] = mEndStr;
-          rawScalars["8"] = String(newBaseRev);
-          if (newBaseDC > 0) rawScalars["10"] = String(newBaseDC);
+          rawScalars["8"] = newBaseRev;
+          if (newBaseDC > 0) rawScalars["10"] = newBaseDC;
           const jcMap = getJobCostingRowFormulasLetterMap("Confirmed", rNum, { hasExplicitContractorCosts: newBaseDC > 0 });
           for (const [fCol, fStr] of Object.entries(jcMap)) {
             const cIdx = colLetterToNum(fCol) - 1;
             if (cIdx >= 0) customFormulas[`0:${cIdx}`] = fStr;
           }
         } else {
-          rawScalars["32"] = String(newBaseRev);
-          rawScalars["33"] = String(newBaseDC);
+          rawScalars["32"] = newBaseRev;
+          rawScalars["33"] = newBaseDC;
           rawScalars["37"] = mStartStr;
           rawScalars["38"] = mEndStr;
         }

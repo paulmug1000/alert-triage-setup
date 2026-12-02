@@ -15,7 +15,7 @@
  * ============================================================================
  */
 
-import { evaluateSemanticFormula } from "../semanticFormulaService.js";
+import { CASH_ROW_TO_SEMANTIC, evaluateSemanticFormula } from "../semanticFormulaService.js";
 import {
   blanks36,
   calcSignedMargin,
@@ -910,7 +910,19 @@ export function computeVat({
 
 const CASH_USER_ADJ_ROWS_ = new Set([7, 9, 11, 13, 15, 17, 20, 22, 25, 27, 29, 30, 36]);
 
-function isCanonicalBlueprintFormula_(formulaStr, rowNum = 0) {
+const OUTGOINGS_SEMANTIC_ROW_MAP_ = {
+  contractors_ex_pipe_notes_total: "R247",
+  contractors_ex_pipe_forecast_total: "R246",
+  contractors_inc_pipe_notes_total: "R243",
+  contractors_inc_pipe_forecast_total: "R242",
+  salaries_cash_total: "R8",
+  dividends_total: "R118",
+  other_expenses_cash_total: "R250",
+  other_cash_in_total: "R273",
+  other_cash_out_total: "R293",
+};
+
+export function isCanonicalCashBlueprintFormula(formulaStr, rowNum = 0) {
   if (CASH_USER_ADJ_ROWS_.has(rowNum)) return false;
   if (typeof formulaStr !== "string") return false;
   const u = formulaStr.trim().toUpperCase();
@@ -992,7 +1004,13 @@ export function computeCash({
   }
 
   // Metric resolver for semantic formula evaluation on custom Cash overrides
+  const outgRows = outgoingsResult || {};
   const evaluateAdjEntry_ = (entry, m, rowNum) => {
+    const f = String(entry?.formula || "").trim();
+    if (f.startsWith("=") && isCanonicalCashBlueprintFormula(f, rowNum)) {
+      return { ok: false, canonical: true };
+    }
+
     const semF = String(entry?.semantic_formula || "").trim();
     if (semF && semF.startsWith("=")) {
       const ev = evaluateSemanticFormula(
@@ -1004,14 +1022,32 @@ export function computeCash({
           const metricKey = dotIdx >= 0 ? pathPart.slice(dotIdx + 1) : pathPart;
           const ymRef = qualPart ? String(qualPart).trim() : months[m]?.ym;
           const mTarget = ymRef && ymToMonthIdx.has(ymRef) ? ymToMonthIdx.get(ymRef) : m;
-          if (ns === "calcs") {
+          if (ns === "calcs" && metricKey && !PROTOTYPE_KEYS.has(metricKey)) {
             return toNumOrZero(calcsRollups[mTarget]?.[metricKey]);
           }
+          if (ns === "keyinfo" && metricKey && !PROTOTYPE_KEYS.has(metricKey)) {
+            return tenantKeyInfo?.[metricKey] ?? null;
+          }
+          if (ns === "outgoings" && metricKey && !PROTOTYPE_KEYS.has(metricKey)) {
+            const outRowKey = OUTGOINGS_SEMANTIC_ROW_MAP_[metricKey] || (/^R\d+$/.test(metricKey) ? metricKey : null);
+            if (outRowKey && Array.isArray(outgRows[outRowKey])) {
+              return toNumOrZero(outgRows[outRowKey][mTarget]);
+            }
+          }
+          if (ns === "performance" && metricKey && !PROTOTYPE_KEYS.has(metricKey)) {
+            if (/^R\d+$/.test(metricKey) && Array.isArray(pRows[metricKey])) {
+              return toNumOrZero(pRows[metricKey][mTarget]);
+            }
+          }
+          if (ns === "vat" && metricKey && !PROTOTYPE_KEYS.has(metricKey)) {
+            if (/^R\d+$/.test(metricKey) && Array.isArray(vRows[metricKey])) {
+              return toNumOrZero(vRows[metricKey][mTarget]);
+            }
+          }
           if (ns === "cash" && metricKey) {
-            for (const [rnStr, info] of Object.entries(CASH_LINE_BY_ROW_NUM_)) {
-              if (`${info.section}.${info.lineKey}` === metricKey) {
-                return toNumOrZero(rowArrays.get(Number(rnStr))?.[mTarget]);
-              }
+            const targetRowNum = SEMANTIC_KEY_TO_CASH_ROW_.get(metricKey);
+            if (targetRowNum !== undefined) {
+              return toNumOrZero(rowArrays.get(targetRowNum)?.[mTarget]);
             }
           }
           return null;
@@ -1021,11 +1057,7 @@ export function computeCash({
       if (ev.ok && Number.isFinite(ev.value)) return { ok: true, value: ev.value };
     }
 
-    const f = String(entry?.formula || "").trim();
     if (f.startsWith("=")) {
-      if (isCanonicalBlueprintFormula_(f, rowNum)) {
-        return { ok: false, canonical: true };
-      }
       const arith = evalSafeArithmeticFormula_(f);
       if (arith !== null) return { ok: true, value: arith };
       // Prefer full-precision raw_value over 2dp-rounded numeric_value when custom/IMPORTRANGE formula exists
@@ -1075,7 +1107,7 @@ export function computeCash({
 
   const hasM0Canonical = (rowNum) => {
     const e = adjMap.get(`${rowNum}:0`);
-    return Boolean(e && isCanonicalBlueprintFormula_(e.formula, rowNum));
+    return Boolean(e && isCanonicalCashBlueprintFormula(e.formula, rowNum));
   };
 
   for (let m = 0; m < 36; m++) {
@@ -1123,34 +1155,61 @@ export function computeCash({
       def21 = isAccrualVat ? toNumOrZero(vRows.R32?.[m]) : toNumOrZero(vRows.R34?.[m]);
     }
 
+    // Evaluate primary core rows BEFORE adjustment rows so same-month semantic references (e.g. R20 -> R19+R21) see core values
     const r6 = resolveOverride(6, m, def6);
-    const r7 = resolveOverride(7, m, 0);
+    rowArrays.get(6)[m] = r6;
     const r8 = resolveOverride(8, m, def8);
-    const r9 = resolveOverride(9, m, 0);
+    rowArrays.get(8)[m] = r8;
     const r10 = resolveOverride(10, m, def10);
-    const r11 = resolveOverride(11, m, 0);
+    rowArrays.get(10)[m] = r10;
     const r12 = resolveOverride(12, m, def12);
-    const r13 = resolveOverride(13, m, 0);
+    rowArrays.get(12)[m] = r12;
     const r14 = resolveOverride(14, m, def14);
-    const r15 = resolveOverride(15, m, 0);
+    rowArrays.get(14)[m] = r14;
     const r16 = resolveOverride(16, m, def16);
-    const r17 = resolveOverride(17, m, 0);
+    rowArrays.get(16)[m] = r16;
     const r19 = resolveOverride(19, m, def19);
-    const r20 = resolveOverride(20, m, 0);
+    rowArrays.get(19)[m] = r19;
     const r21 = resolveOverride(21, m, def21);
-    const r22 = resolveOverride(22, m, 0);
+    rowArrays.get(21)[m] = r21;
     const r23 = isAccrualVat || !isTransfers ? "" : vatQIdx === (m % 3) + 1 ? "VAT" : "";
+    rowArrays.get(23)[m] = r23;
     const r24 = resolveOverride(24, m, toNumOrZero(outgoingsResult?.R273?.[m]));
-    const r25 = resolveOverride(25, m, 0);
+    rowArrays.get(24)[m] = r24;
     const r26 = resolveOverride(26, m, -toNumOrZero(outgoingsResult?.R293?.[m]));
+    rowArrays.get(26)[m] = r26;
+
+    const r7 = resolveOverride(7, m, 0);
+    rowArrays.get(7)[m] = r7;
+    const r9 = resolveOverride(9, m, 0);
+    rowArrays.get(9)[m] = r9;
+    const r11 = resolveOverride(11, m, 0);
+    rowArrays.get(11)[m] = r11;
+    const r13 = resolveOverride(13, m, 0);
+    rowArrays.get(13)[m] = r13;
+    const r15 = resolveOverride(15, m, 0);
+    rowArrays.get(15)[m] = r15;
+    const r17 = resolveOverride(17, m, 0);
+    rowArrays.get(17)[m] = r17;
+    const r20 = resolveOverride(20, m, 0);
+    rowArrays.get(20)[m] = r20;
+    const r22 = resolveOverride(22, m, 0);
+    rowArrays.get(22)[m] = r22;
+    const r25 = resolveOverride(25, m, 0);
+    rowArrays.get(25)[m] = r25;
     const r27 = resolveOverride(27, m, 0);
+    rowArrays.get(27)[m] = r27;
     const r29 = resolveOverride(29, m, 0);
+    rowArrays.get(29)[m] = r29;
     const r30 = resolveOverride(30, m, 0);
+    rowArrays.get(30)[m] = r30;
 
     const primSet = { 6: r6, 7: r7, 8: r8, 9: r9, 10: r10, 11: r11, 12: r12, 13: r13, 14: r14, 15: r15, 16: r16, 17: r17, 19: r19, 20: r20, 21: r21, 22: r22, 23: r23, 24: r24, 25: r25, 26: r26, 27: r27, 29: r29, 30: r30 };
     for (const rn of extraPrimaryRowNums) {
       if (!Object.prototype.hasOwnProperty.call(primSet, rn)) {
-        primSet[rn] = resolveOverride(rn, m, 0);
+        const val = resolveOverride(rn, m, 0);
+        primSet[rn] = val;
+        rowArrays.get(rn)[m] = val;
       }
     }
 
@@ -1202,35 +1261,43 @@ export function computeCash({
       def63 = isAccrualVat ? toNumOrZero(vRows.R33?.[m]) : toNumOrZero(vRows.R35?.[m]);
     }
 
+    // Evaluate secondary core rows BEFORE secondary adjustment rows
+    const s47 = r6; rowArrays.get(47)[m] = s47;
+    const s48 = resolveOverride(48, m, def48); rowArrays.get(48)[m] = s48;
+    const s50 = r8; rowArrays.get(50)[m] = s50;
+    const s52 = r10; rowArrays.get(52)[m] = s52;
+    const s54 = resolveOverride(54, m, def54); rowArrays.get(54)[m] = s54;
+    const s56 = resolveOverride(56, m, def56); rowArrays.get(56)[m] = s56;
+    const s58 = r16; rowArrays.get(58)[m] = s58;
+    const s61 = resolveOverride(61, m, def61); rowArrays.get(61)[m] = s61;
+    const s63 = resolveOverride(63, m, def63); rowArrays.get(63)[m] = s63;
+    const s65 = r23; rowArrays.get(65)[m] = s65;
+    const s66 = r24; rowArrays.get(66)[m] = s66;
+    const s68 = r26; rowArrays.get(68)[m] = s68;
+
+    const s49 = r7; rowArrays.get(49)[m] = s49;
+    const s51 = r9; rowArrays.get(51)[m] = s51;
+    const s53 = r11; rowArrays.get(53)[m] = s53;
+    const s55 = r13; rowArrays.get(55)[m] = s55;
+    const s57 = r15; rowArrays.get(57)[m] = s57;
+    const s59 = r17; rowArrays.get(59)[m] = s59;
+    const s62 = r20; rowArrays.get(62)[m] = s62;
+    const s64 = r22; rowArrays.get(64)[m] = s64;
+    const s67 = r25; rowArrays.get(67)[m] = s67;
+    const s69 = r27; rowArrays.get(69)[m] = s69;
+    const s71 = r29; rowArrays.get(71)[m] = s71;
+    const s72 = r30; rowArrays.get(72)[m] = s72;
+
     const secSet = {
-      47: r6,
-      48: resolveOverride(48, m, def48),
-      49: r7,
-      50: r8,
-      51: r9,
-      52: r10,
-      53: r11,
-      54: resolveOverride(54, m, def54),
-      55: r13,
-      56: resolveOverride(56, m, def56),
-      57: r15,
-      58: r16,
-      59: r17,
-      61: resolveOverride(61, m, def61),
-      62: r20,
-      63: resolveOverride(63, m, def63),
-      64: r22,
-      65: r23,
-      66: r24,
-      67: r25,
-      68: r26,
-      69: r27,
-      71: r29,
-      72: r30,
+      47: s47, 48: s48, 49: s49, 50: s50, 51: s51, 52: s52, 53: s53, 54: s54,
+      55: s55, 56: s56, 57: s57, 58: s58, 59: s59, 61: s61, 62: s62, 63: s63,
+      64: s64, 65: s65, 66: s66, 67: s67, 68: s68, 69: s69, 71: s71, 72: s72,
     };
     for (const rn of extraSecondaryRowNums) {
       if (!Object.prototype.hasOwnProperty.call(secSet, rn)) {
-        secSet[rn] = resolveOverride(rn, m, 0);
+        const val = resolveOverride(rn, m, 0);
+        secSet[rn] = val;
+        rowArrays.get(rn)[m] = val;
       }
     }
 
@@ -1251,30 +1318,12 @@ export function computeCash({
   return { rows };
 }
 
-const CASH_LINE_BY_ROW_NUM_ = {
-  4: { section: "primary", lineKey: "opening_balance" },
-  6: { section: "primary", lineKey: "confirmed_cash_incoming" },
-  8: { section: "primary", lineKey: "salaries_outgoing" },
-  10: { section: "primary", lineKey: "dividends_outgoing" },
-  12: { section: "primary", lineKey: "contractors_outgoing" },
-  14: { section: "primary", lineKey: "direct_costs_outgoing" },
-  16: { section: "primary", lineKey: "other_expenses_outgoing" },
-  19: { section: "primary", lineKey: "corporation_tax" },
-  21: { section: "primary", lineKey: "vat" },
-  24: { section: "primary", lineKey: "non_operating_income" },
-  26: { section: "primary", lineKey: "non_operating_expenses" },
-  32: { section: "primary", lineKey: "net_cash_movement" },
-  34: { section: "primary", lineKey: "closing_balance" },
-  36: { section: "primary", lineKey: "actual_closing_balance" },
-  45: { section: "secondary", lineKey: "opening_balance" },
-  48: { section: "secondary", lineKey: "pipeline_cash_incoming" },
-  54: { section: "secondary", lineKey: "contractors_outgoing" },
-  56: { section: "secondary", lineKey: "direct_costs_outgoing" },
-  61: { section: "secondary", lineKey: "corporation_tax" },
-  63: { section: "secondary", lineKey: "vat" },
-  74: { section: "secondary", lineKey: "net_cash_movement" },
-  76: { section: "secondary", lineKey: "closing_balance" },
-};
+const SEMANTIC_KEY_TO_CASH_ROW_ = new Map(
+  Object.entries(CASH_ROW_TO_SEMANTIC).map(([rnStr, info]) => [
+    `${info.section}.${info.lineKey}`,
+    Number(rnStr),
+  ])
+);
 
 // ============================================================================
 // 6. YEAR0 DATA (`Year0Data` tab, R1..R82)

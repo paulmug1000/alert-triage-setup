@@ -1093,6 +1093,7 @@ export function projectRelationalModelToTabGrid({
       const nonSlotCols = [];
       for (let c = 0; c <= 39; c++) nonSlotCols.push(c);
       nonSlotCols.push(107);
+      const NUMERIC_JOB_SCALAR_COLS = new Set([8, 9, 10, 16, 17, 19, 32, 33, 39]);
 
       for (const c of nonSlotCols) {
         const key = `${off}:${c}`;
@@ -1112,6 +1113,14 @@ export function projectRelationalModelToTabGrid({
           }
         } else if (Object.prototype.hasOwnProperty.call(extraFields, key)) {
           scalarVal = extraFields[key];
+        }
+
+        if (
+          NUMERIC_JOB_SCALAR_COLS.has(c) &&
+          typeof scalarVal === "string" &&
+          /^\s*-?\d+(?:\.\d+)?\s*$/.test(scalarVal)
+        ) {
+          scalarVal = Number(scalarVal);
         }
 
         if (isNonEmptyCell_(scalarVal) || isFormulaStr_(fStr) || fgOverride !== undefined || noteStr) {

@@ -572,6 +572,103 @@ async function syncTimeEntriesTableFromGrid_(ctx, grid) {
   return uniqueRows.length;
 }
 
+const KEYINFO_TAX_CURRENCY_ROWS0_A = Object.freeze([78, 79, 82, 86, 89, 90, 95, 96, 97, 99, 100]);
+const KEYINFO_TAX_CURRENCY_ROWS0_C = Object.freeze([78, 79, 82, 95, 96, 97, 100]);
+
+/**
+ * Overwrites numeric UK payroll tax table cells (`KeyInfo!A77:S105`, which correspond
+ * to zero-based indices `r = 75..103`, `c = 0..18` inside `KeyInfo!A2:AZ150`) with
+ * their exact unformatted floats so `£#,##0` display strings never round away 2dp precision.
+ */
+export function mergeKeyInfoUnroundedTaxCells_(mergedRows, unformattedRows) {
+  if (!Array.isArray(mergedRows) || !Array.isArray(unformattedRows)) return mergedRows;
+  const maxR = Math.min(103, unformattedRows.length - 1);
+  for (let r = 75; r <= maxR; r++) {
+    const uRow = unformattedRows[r];
+    if (!Array.isArray(uRow)) continue;
+    const maxC = Math.min(18, uRow.length - 1);
+    for (let c = 0; c <= maxC; c++) {
+      const val = uRow[c];
+      if (typeof val === "number" && Number.isFinite(val)) {
+        if (!Array.isArray(mergedRows[r])) mergedRows[r] = [];
+        mergedRows[r][c] = val;
+      }
+    }
+  }
+  return mergedRows;
+}
+
+/**
+ * Builds Google Sheets `repeatCell` requests to display currency cells across
+ * `KeyInfo!A77:S105` (`26a..31c`) to 2 decimal places (`[$£-809]#,##0.00`).
+ */
+export function buildKeyInfoPayrollCurrencyFormatRequests(sheetId) {
+  if (!Number.isInteger(sheetId)) return [];
+  const currencyFormat = {
+    userEnteredFormat: {
+      numberFormat: { type: "CURRENCY", pattern: "[$£-809]#,##0.00" },
+    },
+  };
+  const requests = [];
+  for (let y = 0; y < 6; y++) {
+    const colA = 1 + y * 3;
+    const colC = 3 + y * 3;
+    for (const r0 of KEYINFO_TAX_CURRENCY_ROWS0_A) {
+      requests.push({
+        repeatCell: {
+          range: {
+            sheetId,
+            startRowIndex: r0,
+            endRowIndex: r0 + 1,
+            startColumnIndex: colA,
+            endColumnIndex: colA + 1,
+          },
+          cell: currencyFormat,
+          fields: "userEnteredFormat.numberFormat",
+        },
+      });
+    }
+    for (const r0 of KEYINFO_TAX_CURRENCY_ROWS0_C) {
+      requests.push({
+        repeatCell: {
+          range: {
+            sheetId,
+            startRowIndex: r0,
+            endRowIndex: r0 + 1,
+            startColumnIndex: colC,
+            endColumnIndex: colC + 1,
+          },
+          cell: currencyFormat,
+          fields: "userEnteredFormat.numberFormat",
+        },
+      });
+    }
+  }
+  return requests;
+}
+
+async function formatKeyInfoPayrollCurrencyCells_(sheets, spreadsheetId) {
+  if (!sheets?.spreadsheets?.get || !sheets?.spreadsheets?.batchUpdate || !spreadsheetId) return;
+  try {
+    const meta = await sheets.spreadsheets.get({
+      spreadsheetId,
+      fields: "sheets(properties(sheetId,title))",
+      _bypassSupabaseVirtualSheet: true,
+    });
+    const kiSheet = (meta?.data?.sheets || []).find((s) => s?.properties?.title === "KeyInfo");
+    const requests = buildKeyInfoPayrollCurrencyFormatRequests(kiSheet?.properties?.sheetId);
+    if (requests.length > 0) {
+      await sheets.spreadsheets.batchUpdate({
+        spreadsheetId,
+        requestBody: { requests },
+        _bypassSupabaseVirtualSheet: true,
+      });
+    }
+  } catch (err) {
+    console.warn("[formatKeyInfoPayrollCurrencyCells_] Formatting warning:", err?.message || err);
+  }
+}
+
 /**
  * Materializes all IMPORTRANGE links on a client's Client Sheet (e.g. APPTEST)
  * by replacing IMPORTRANGE wrapper formulas with local self-contained formulas/values
@@ -712,9 +809,9 @@ export async function materializeClientSheetFromMaster(sheets, clientName = "APP
     ? { ...backupMap, ...existingKi.client_importrange_backup }
     : backupMap;
 
-  // 2. Fetch both FORMATTED_VALUE and FORMULA from Master Sheet for all targets
+  // 2. Fetch FORMATTED_VALUE, FORMULA, and UNFORMATTED_VALUE from Master Sheet for all targets
   const masterRanges = targets.map((t) => t.masterRange);
-  const [masterValResp, masterFormResp] = await Promise.all([
+  const [masterValResp, masterFormResp, masterUnfResp] = await Promise.all([
     sheets.spreadsheets.values.batchGet({
       spreadsheetId: ctx.masterSheetId,
       ranges: masterRanges,
@@ -727,6 +824,14 @@ export async function materializeClientSheetFromMaster(sheets, clientName = "APP
       valueRenderOption: "FORMULA",
       _bypassSupabaseVirtualSheet: true,
     }),
+    sheets.spreadsheets.values
+      .batchGet({
+        spreadsheetId: ctx.masterSheetId,
+        ranges: masterRanges,
+        valueRenderOption: "UNFORMATTED_VALUE",
+        _bypassSupabaseVirtualSheet: true,
+      })
+      .catch(() => ({ data: { valueRanges: [] } })),
   ]);
 
   const batchWriteData = [];
@@ -734,6 +839,7 @@ export async function materializeClientSheetFromMaster(sheets, clientName = "APP
     const t = targets[i];
     const vals = masterValResp.data.valueRanges?.[i]?.values || [];
     const forms = masterFormResp.data.valueRanges?.[i]?.values || [];
+    const unfs = masterUnfResp.data.valueRanges?.[i]?.values || [];
 
     const maxR = Math.max(vals.length, forms.length);
     const mergedRows = [];
@@ -765,6 +871,7 @@ export async function materializeClientSheetFromMaster(sheets, clientName = "APP
     }
 
     // For KeyInfo!A2:AZ150, expand the 3 template IMPORTRANGE blocks (R2, G32, A77) using their evaluated values
+    // and restore unrounded numeric payroll tax table values (`A77:S105`) from UNFORMATTED_VALUE.
     if (t.id === "keyinfo_body") {
       for (let r = 0; r < mergedRows.length; r++) {
         const vRow = vals[r] || [];
@@ -776,6 +883,7 @@ export async function materializeClientSheetFromMaster(sheets, clientName = "APP
           }
         }
       }
+      mergeKeyInfoUnroundedTaxCells_(mergedRows, unfs);
     }
 
     batchWriteData.push({
@@ -792,6 +900,7 @@ export async function materializeClientSheetFromMaster(sheets, clientName = "APP
     },
     _bypassSupabaseVirtualSheet: true,
   });
+  await formatKeyInfoPayrollCurrencyCells_(sheets, ctx.clientSheetId);
 
   await supabase
     .from("tenant_key_info")
@@ -3639,6 +3748,7 @@ export async function seedNewClientTemplatesToSupabase(
 
     let masterValueRanges = [];
     let masterFormulaRanges = [];
+    let masterUnformattedRanges = [];
     if (masterTabMap) {
       masterValueRanges = targets.map((t) => {
         const parsed = parseA1Range(t.masterRange);
@@ -3652,8 +3762,14 @@ export async function seedNewClientTemplatesToSupabase(
         const srcGrid = rec?.formulasGrid || rec?.valuesGrid || [];
         return { values: sliceGrid2D_(srcGrid, parsed) };
       });
+      masterUnformattedRanges = targets.map((t) => {
+        const parsed = parseA1Range(t.masterRange);
+        const rec = masterTabMap.get(parsed.tabName);
+        const srcGrid = rec?.valuesGrid || [];
+        return { values: sliceGrid2D_(srcGrid, parsed) };
+      });
     } else {
-      const [masterValResp, masterFormResp] = await Promise.all([
+      const [masterValResp, masterFormResp, masterUnfResp] = await Promise.all([
         sheets.spreadsheets.values.batchGet({
           spreadsheetId: sourceMasterId,
           ranges: targets.map((t) => t.masterRange),
@@ -3668,9 +3784,19 @@ export async function seedNewClientTemplatesToSupabase(
           _bypassSupabaseVirtualSheet: true,
           _usePrimaryAccount: true,
         }),
+        sheets.spreadsheets.values
+          .batchGet({
+            spreadsheetId: sourceMasterId,
+            ranges: targets.map((t) => t.masterRange),
+            valueRenderOption: "UNFORMATTED_VALUE",
+            _bypassSupabaseVirtualSheet: true,
+            _usePrimaryAccount: true,
+          })
+          .catch(() => ({ data: { valueRanges: [] } })),
       ]);
       masterValueRanges = masterValResp.data.valueRanges || [];
       masterFormulaRanges = masterFormResp.data.valueRanges || [];
+      masterUnformattedRanges = masterUnfResp.data.valueRanges || [];
     }
 
     const batchWriteData = [];
@@ -3678,6 +3804,7 @@ export async function seedNewClientTemplatesToSupabase(
       const t = targets[i];
       const vals = masterValueRanges[i]?.values || [];
       const forms = masterFormulaRanges[i]?.values || [];
+      const unfs = masterUnformattedRanges[i]?.values || [];
       const maxR = Math.max(vals.length, forms.length);
       const mergedRows = [];
 
@@ -3714,6 +3841,7 @@ export async function seedNewClientTemplatesToSupabase(
             }
           }
         }
+        mergeKeyInfoUnroundedTaxCells_(mergedRows, unfs);
         if (applyOverrides) {
           // Rows in KeyInfo!A2:AZ150 start at sheet row 2 (r=0 -> row 2; Q4 -> r=2, Q8 -> r=6, Q9 -> r=7)
           while (mergedRows.length <= 7) mergedRows.push([]);
@@ -3753,6 +3881,7 @@ export async function seedNewClientTemplatesToSupabase(
           },
           _bypassSupabaseVirtualSheet: true,
         });
+        await formatKeyInfoPayrollCurrencyCells_(sheets, clientSheetId);
         await supabase
           .from("tenant_key_info")
           .update({

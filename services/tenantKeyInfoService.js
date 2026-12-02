@@ -864,21 +864,30 @@ export function extractTypedKeyInfoFromGrids({
     };
   }
 
-  const hasClientGrid = Array.isArray(clientKeyInfoGrid) && clientKeyInfoGrid.length > 0;
-  const existingHasTaxTables = Boolean(
-    existing.payroll_tax_tables &&
-    typeof existing.payroll_tax_tables === "object" &&
-    Object.keys(existing.payroll_tax_tables).length > 0
-  );
-  // UK payroll tax brackets (KeyInfo!A77:S105) are Client-owned; never allow Master-only KeyInfo syncs
-  // (which carry unrounded values on Master!) to clobber existing Client-sourced tax tables.
-  const parsedTaxTables = hasAnyGrid
-    ? hasClientGrid
-      ? extractPayrollTaxTablesFromKeyInfoGrid(clientKeyInfoGrid, masterKeyInfoGrid)
-      : existingHasTaxTables
-        ? {}
-        : extractPayrollTaxTablesFromKeyInfoGrid(masterKeyInfoGrid, null)
-    : {};
+  const hasPopulatedTaxTables_ = (tbls) =>
+    Boolean(
+      tbls &&
+      typeof tbls === "object" &&
+      Object.values(tbls).some(
+        (yr) =>
+          yr &&
+          typeof yr === "object" &&
+          Object.values(yr).some((v) => typeof v === "number" && Number.isFinite(v) && v !== 0)
+      )
+    );
+  const hasMasterTaxGrid = Array.isArray(masterKeyInfoGrid) && masterKeyInfoGrid.length > 76;
+  const hasClientTaxGrid = Array.isArray(clientKeyInfoGrid) && clientKeyInfoGrid.length > 76;
+  const masterTaxTables = hasMasterTaxGrid ? extractPayrollTaxTablesFromKeyInfoGrid(masterKeyInfoGrid, null) : {};
+  const clientTaxTables = hasClientTaxGrid ? extractPayrollTaxTablesFromKeyInfoGrid(clientKeyInfoGrid, null) : {};
+  // Both Master and Client use canonical unrounded UK payroll tax tables (`KeyInfo!A77:S105`);
+  // when Master carries populated unrounded tables, prefer Master over stale rounded Client grids.
+  const parsedTaxTables = hasPopulatedTaxTables_(masterTaxTables)
+    ? masterTaxTables
+    : hasPopulatedTaxTables_(clientTaxTables)
+      ? clientTaxTables
+      : hasAnyGrid
+        ? extractPayrollTaxTablesFromKeyInfoGrid(primary, fallback)
+        : {};
   const payrollTaxTables =
     Object.keys(parsedTaxTables).length > 0 ? parsedTaxTables : existing.payroll_tax_tables || {};
 
@@ -1454,6 +1463,143 @@ function setGridColSlice1_(grid, colLetter, startR1, endR1, list = []) {
   }
 }
 
+function setGridCellIdx0_(grid, r0, c0, val) {
+  if (r0 < 0 || c0 < 0) return;
+  while (grid.length <= r0) grid.push([]);
+  if (!Array.isArray(grid[r0])) grid[r0] = [];
+  while (grid[r0].length <= c0) grid[r0].push("");
+  grid[r0][c0] = val === undefined || val === null ? "" : val;
+}
+
+const KEYINFO_TAX_ROW_LABELS = Object.freeze([
+  [77, "NICs"],
+  [78, "Employee NICs primary threshold pm"],
+  [79, "Employee NICs upper earnings limit pm"],
+  [80, "Employee NICs rate above UEL"],
+  [82, "Employer NICs secondary threshold pm"],
+  [83, "Employer NICs above ST"],
+  [85, "Student loan"],
+  [86, "Employee earnings threshold pm"],
+  [88, "Pension"],
+  [89, "Minimum threshold pm"],
+  [90, "Maximum threshold pm"],
+  [91, "Employee contribution"],
+  [92, "Employer contribution"],
+  [94, "PAYE"],
+  [95, "Personal allowance pm"],
+  [96, "Basic rate pm"],
+  [97, "Higher rate pm"],
+  [98, "Advanced rate pm"],
+  [99, "Pers allowance taper start"],
+  [100, "Pers allowance taper end"],
+  [101, "Pers allowance taper rate"],
+]);
+
+function applyPayrollTaxTablesToKeyInfoGrid_(grid, payrollTaxTables) {
+  if (!payrollTaxTables || typeof payrollTaxTables !== "object") return;
+
+  const populatedYears = Object.entries(payrollTaxTables).filter(([yrCode, tbl]) => {
+    if (PROTOTYPE_KEYS.has(yrCode) || !/^\d{2}$/.test(yrCode)) return false;
+    if (!tbl || typeof tbl !== "object") return false;
+    return Object.values(tbl).some((v) => typeof v === "number" && Number.isFinite(v) && v !== 0);
+  });
+  if (populatedYears.length === 0) return;
+
+  let headerRowIdx = -1;
+  const colsByYear = new Map();
+  for (let r0 = 74; r0 < Math.min(grid.length, 85); r0++) {
+    const row = Array.isArray(grid[r0]) ? grid[r0] : [];
+    const found = new Map();
+    for (let c0 = 1; c0 < Math.min(row.length, 30); c0++) {
+      const m = String(row[c0] ?? "").trim().match(/^(\d{2})([abc])$/i);
+      if (!m) continue;
+      const yrCode = m[1];
+      if (PROTOTYPE_KEYS.has(yrCode)) continue;
+      if (!found.has(yrCode)) found.set(yrCode, {});
+      found.get(yrCode)[m[2].toLowerCase()] = c0;
+    }
+    if (found.size > 0) {
+      headerRowIdx = r0;
+      for (const [yrCode, cols] of found.entries()) colsByYear.set(yrCode, cols);
+      break;
+    }
+  }
+
+  if (headerRowIdx < 0) {
+    headerRowIdx = 76;
+    const defaultYears = ["26", "27", "28", "29", "30", "31"];
+    for (const [yrCode] of populatedYears) {
+      if (!defaultYears.includes(yrCode)) defaultYears.push(yrCode);
+    }
+    defaultYears.sort();
+    for (let idx = 0; idx < defaultYears.length; idx++) {
+      const yrCode = defaultYears[idx];
+      if (PROTOTYPE_KEYS.has(yrCode)) continue;
+      const baseCol = 1 + idx * 3;
+      setGridCellIdx0_(grid, headerRowIdx, baseCol, `${yrCode}a`);
+      setGridCellIdx0_(grid, headerRowIdx, baseCol + 1, `${yrCode}b`);
+      setGridCellIdx0_(grid, headerRowIdx, baseCol + 2, `${yrCode}c`);
+      colsByYear.set(yrCode, { a: baseCol, b: baseCol + 1, c: baseCol + 2 });
+    }
+    for (const [r0, label] of KEYINFO_TAX_ROW_LABELS) {
+      setGridCellIdx0_(grid, r0, 0, label);
+    }
+  }
+
+  const writeVal = (k, colIdx, val) => {
+    if (colIdx === undefined || colIdx < 0) return;
+    if (typeof val !== "number" || !Number.isFinite(val)) return;
+    setGridCellIdx0_(grid, headerRowIdx + (k - 1), colIdx, val);
+  };
+
+  for (const [yrCode, tbl] of populatedYears) {
+    let cols = colsByYear.get(yrCode);
+    if (!cols) {
+      const maxExistingCol = [...colsByYear.values()].reduce(
+        (mx, c) => Math.max(mx, c.a ?? -1, c.b ?? -1, c.c ?? -1),
+        0
+      );
+      const baseCol = maxExistingCol > 0 ? maxExistingCol + 1 : 1;
+      setGridCellIdx0_(grid, headerRowIdx, baseCol, `${yrCode}a`);
+      setGridCellIdx0_(grid, headerRowIdx, baseCol + 1, `${yrCode}b`);
+      setGridCellIdx0_(grid, headerRowIdx, baseCol + 2, `${yrCode}c`);
+      cols = { a: baseCol, b: baseCol + 1, c: baseCol + 2 };
+      colsByYear.set(yrCode, cols);
+    }
+    writeVal(3, cols.a, tbl.eeNicPrimaryThreshold);
+    writeVal(3, cols.b, 0);
+    writeVal(3, cols.c, 0);
+    writeVal(4, cols.a, tbl.eeNicUel);
+    writeVal(4, cols.b, tbl.eeNicRateMain);
+    writeVal(4, cols.c, tbl.eeNicMaxMain);
+    writeVal(5, cols.b, tbl.eeNicRateAboveUel);
+    writeVal(7, cols.a, tbl.erNicSecondaryThreshold);
+    writeVal(7, cols.b, 0);
+    writeVal(7, cols.c, 0);
+    writeVal(8, cols.b, tbl.erNicRateAboveSt);
+    writeVal(11, cols.a, tbl.studentLoanThreshold);
+    writeVal(11, cols.b, tbl.studentLoanRate);
+    writeVal(14, cols.a, tbl.pensionMinThreshold);
+    writeVal(15, cols.a, tbl.pensionMaxThreshold);
+    writeVal(16, cols.b, tbl.pensionEeRate);
+    writeVal(17, cols.b, tbl.pensionErRate);
+    writeVal(20, cols.a, tbl.payePersonalAllowance);
+    writeVal(20, cols.b, 0);
+    writeVal(20, cols.c, 0);
+    writeVal(21, cols.a, tbl.payeBasicLimit);
+    writeVal(21, cols.b, tbl.payeBasicRate);
+    writeVal(21, cols.c, tbl.payeBasicTaxMax);
+    writeVal(22, cols.a, tbl.payeHigherLimit);
+    writeVal(22, cols.b, tbl.payeHigherRate);
+    writeVal(22, cols.c, tbl.payeHigherTaxMax);
+    writeVal(23, cols.b, tbl.payeAdditionalRate);
+    writeVal(24, cols.a, tbl.payeTaperStart);
+    writeVal(25, cols.a, tbl.payeTaperEnd);
+    writeVal(25, cols.c, tbl.payeTaperMaxReduction);
+    writeVal(26, cols.a, tbl.payeTaperRate);
+  }
+}
+
 function applySharedKeyInfoCellsToGrid_(grid, tki, derived, { resetKpiToParent = false } = {}) {
   const fyVal = derived.fyStartSerial ?? tki.fy_start_date ?? "";
   setGridCell1_(grid, 2, "B", fyVal);
@@ -1554,12 +1700,14 @@ function applySharedKeyInfoCellsToGrid_(grid, tki, derived, { resetKpiToParent =
   setGridCell1_(grid, 147, "B", pf.showLast12MonthsChart || "Yes");
   setGridCell1_(grid, 148, "A", "Show trendlines?");
   setGridCell1_(grid, 148, "B", pf.showTrendlines || "Yes");
+
+  applyPayrollTaxTablesToKeyInfoGrid_(grid, tki.payroll_tax_tables);
 }
 
 /**
  * Projects typed `tenant_key_info` fields cleanly onto a Client `KeyInfo` grid
  * (`pulse_financial_configs.client_key_info_grid` / Sheet Bridge outbound `KeyInfo`),
- * preserving payroll tax tables (`A77:T105`) and never writing any secrets.
+ * projecting canonical unrounded payroll tax tables (`A77:T105`) and never writing any secrets.
  */
 export function projectTenantKeyInfoToClientKeyInfoGrid(tki, baseGrid = null, { resetKpiToParent = false } = {}) {
   const grid = clone2DGrid_(baseGrid);

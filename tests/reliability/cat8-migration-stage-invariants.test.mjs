@@ -80,10 +80,13 @@ const {
   loadTenantKeyInfo,
   upsertTenantKeyInfo,
   extractTypedKeyInfoFromGrids,
+  extractPayrollTaxTablesFromKeyInfoGrid,
+  projectTenantKeyInfoToClientKeyInfoGrid,
   computeDerivedKeyInfoFields,
   computeRemainingPlCategories,
   kpiColourRulesTo18SlotArray,
 } = await import("../../services/tenantKeyInfoService.js");
+const { mergeKeyInfoUnroundedTaxCells_ } = await import("../../services/masterEngineAdminService.js");
 const { loadRelationalKeyInfoContext } = await import("../../services/relationalFinancialViewHelper.js");
 const { getMasterKeyInfoSettings } = await import("../../services/setupService.js");
 const { computePushOutgoingsGridEdits_ } = await import("../../services/nativeOutgoingsSyncService.js");
@@ -1514,12 +1517,12 @@ test("Cat8.11: Stage 9C-2/9C-3 zero-blueprint PLComp/TimeComp staleness, KeyInfo
   assert.equal(rawSheets.__calls.length, 0, "Zero Google Sheets calls permitted across Stage 9C-2/9C-3");
 });
 
-test("Cat8.12: Phase 9D zero-blueprint EoM, Setup, Bridge, Grid/Blueprint Retirement & Eleven tax-table clobber guard", async () => {
-  // 1. Eleven tax-table clobber regression: Master-only KeyInfo sync must preserve existing Client payroll_tax_tables
+test("Cat8.12: Phase 9D zero-blueprint EoM, Setup, Bridge, Grid/Blueprint Retirement & unrounded payroll tax precision", async () => {
+  // 1a. Unrounded Master payroll tax tables take precedence over stale rounded Client grids & sync cleanly on Master-only syncs
   const makeTaxKeyInfoGrid = ({ eeNicMaxMain, payePersonalAllowance, payeBasicLimit, payeBasicTaxMax }) => {
     const grid = Array.from({ length: 106 }, () => []);
     grid[1] = ["", "1-Apr-25"];
-    grid[76] = ["", "26a", "26b", "26c", "27a", "27b", "27c"];
+    grid[76] = ["", "26a", "26b", "26c", "27a", "27b", "27c", "29a", "29b", "29c"];
     grid[78] = ["", 1048, 0, 0, 1048, 0, 0];
     grid[79] = ["", 4189, 0.08, eeNicMaxMain, 4189, 0.08, eeNicMaxMain];
     grid[80] = ["", "", 0.02, "", "", 0.02, ""];
@@ -1532,49 +1535,96 @@ test("Cat8.12: Phase 9D zero-blueprint EoM, Setup, Bridge, Grid/Blueprint Retire
     grid[92] = ["", "", 0.03, "", "", 0.03, ""];
     grid[95] = ["", payePersonalAllowance, 0, 0, payePersonalAllowance, 0, 0];
     grid[96] = ["", payeBasicLimit, 0.2, payeBasicTaxMax, payeBasicLimit, 0.2, payeBasicTaxMax];
-    grid[97] = ["", 10428, 0.4, 2496, 10428, 0.4, 2496];
+    grid[97] = ["", 10428.333333333334, 0.4, 2495.666666666667, 10428.333333333334, 0.4, 2495.666666666667];
     grid[98] = ["", "", 0.45, "", "", 0.45, ""];
-    grid[99] = ["", 8333, "", "", 8333, "", ""];
-    grid[100] = ["", 10428, "", 1048, 10428, "", 1048];
+    grid[99] = ["", 8333.333333333334, "", "", 8333.333333333334, "", ""];
+    grid[100] = ["", 10428.333333333334, "", payePersonalAllowance, 10428.333333333334, "", payePersonalAllowance];
     grid[101] = ["", 0.5, "", "", 0.5, "", ""];
     return grid;
   };
-  const clientTaxGrid = makeTaxKeyInfoGrid({
+  const staleRoundedClientTaxGrid = makeTaxKeyInfoGrid({
     eeNicMaxMain: 251,
     payePersonalAllowance: 1048,
     payeBasicLimit: 4189,
     payeBasicTaxMax: 628,
   });
-  const masterTaxGrid = makeTaxKeyInfoGrid({
+  const canonicalMasterTaxGrid = makeTaxKeyInfoGrid({
     eeNicMaxMain: 251.28,
     payePersonalAllowance: 1047.5,
-    payeBasicLimit: 4189.166667,
-    payeBasicTaxMax: 628.333333,
+    payeBasicLimit: 4189.166666666667,
+    payeBasicTaxMax: 628.3333333333335,
   });
 
   const cidReg = makeSyntheticUuid(9601);
-  const fromClient = extractTypedKeyInfoFromGrids({
+  const fromBoth = extractTypedKeyInfoFromGrids({
     clientId: cidReg,
-    clientName: "Tax Guard Tenant",
-    normalizedKey: "tax_guard_tenant",
-    clientKeyInfoGrid: clientTaxGrid,
-    masterKeyInfoGrid: masterTaxGrid,
+    clientName: "Unrounded Tax Tenant",
+    normalizedKey: "unrounded_tax_tenant",
+    clientKeyInfoGrid: staleRoundedClientTaxGrid,
+    masterKeyInfoGrid: canonicalMasterTaxGrid,
   });
-  assert.equal(fromClient.payroll_tax_tables?.["27"]?.eeNicMaxMain, 251);
-  assert.equal(fromClient.payroll_tax_tables?.["27"]?.payePersonalAllowance, 1048);
-  assert.equal(fromClient.payroll_tax_tables?.["27"]?.payeBasicTaxMax, 628);
+  assert.equal(fromBoth.payroll_tax_tables?.["27"]?.eeNicMaxMain, 251.28);
+  assert.equal(fromBoth.payroll_tax_tables?.["27"]?.payePersonalAllowance, 1047.5);
+  assert.equal(fromBoth.payroll_tax_tables?.["27"]?.payeBasicLimit, 4189.166666666667);
+  assert.equal(fromBoth.payroll_tax_tables?.["27"]?.payeBasicTaxMax, 628.3333333333335);
 
   const afterMasterSync = extractTypedKeyInfoFromGrids({
     clientId: cidReg,
-    clientName: "Tax Guard Tenant",
-    normalizedKey: "tax_guard_tenant",
-    masterKeyInfoGrid: masterTaxGrid,
+    clientName: "Unrounded Tax Tenant",
+    normalizedKey: "unrounded_tax_tenant",
+    masterKeyInfoGrid: canonicalMasterTaxGrid,
     clientKeyInfoGrid: null,
-    existingTenantKeyInfo: fromClient,
+    existingTenantKeyInfo: fromBoth,
   });
-  assert.equal(afterMasterSync.payroll_tax_tables?.["27"]?.eeNicMaxMain, 251, "Master-only sync must not clobber eeNicMaxMain");
-  assert.equal(afterMasterSync.payroll_tax_tables?.["27"]?.payePersonalAllowance, 1048, "Master-only sync must not clobber PA");
-  assert.equal(afterMasterSync.payroll_tax_tables?.["27"]?.payeBasicTaxMax, 628, "Master-only sync must not clobber basicTaxMax");
+  assert.equal(afterMasterSync.payroll_tax_tables?.["27"]?.eeNicMaxMain, 251.28);
+  assert.equal(afterMasterSync.payroll_tax_tables?.["27"]?.payePersonalAllowance, 1047.5);
+  assert.equal(afterMasterSync.payroll_tax_tables?.["27"]?.payeBasicTaxMax, 628.3333333333335);
+
+  // When a non-tax KeyInfo grid or DataChgAlert-only grid is synced without tables, existing tables remain intact
+  const afterDcaOnly = extractTypedKeyInfoFromGrids({
+    clientId: cidReg,
+    clientName: "Unrounded Tax Tenant",
+    normalizedKey: "unrounded_tax_tenant",
+    clientKeyInfoGrid: null,
+    masterKeyInfoGrid: [["1.0"], ["1-Apr-25"]],
+    existingTenantKeyInfo: afterMasterSync,
+  });
+  assert.equal(afterDcaOnly.payroll_tax_tables?.["27"]?.eeNicMaxMain, 251.28);
+
+  // 1b. projectTenantKeyInfoToClientKeyInfoGrid projects unrounded tables onto existing & empty grids without filling blank years
+  const projectedOnStale = projectTenantKeyInfoToClientKeyInfoGrid(fromBoth, staleRoundedClientTaxGrid);
+  assert.equal(projectedOnStale[79][3], 251.28);
+  assert.equal(projectedOnStale[95][1], 1047.5);
+  assert.equal(projectedOnStale[96][1], 4189.166666666667);
+  assert.equal(projectedOnStale[96][3], 628.3333333333335);
+  assert.equal(projectedOnStale[79][7], undefined, "Unpopulated future year 29a must stay blank");
+
+  const projectedOnEmpty = projectTenantKeyInfoToClientKeyInfoGrid(fromBoth, []);
+  const roundTripped = extractPayrollTaxTablesFromKeyInfoGrid(projectedOnEmpty);
+  assert.equal(roundTripped?.["26"]?.eeNicMaxMain, 251.28);
+  assert.equal(roundTripped?.["27"]?.payePersonalAllowance, 1047.5);
+  assert.equal(roundTripped?.["27"]?.payeBasicTaxMax, 628.3333333333335);
+
+  // 1c. mergeKeyInfoUnroundedTaxCells_ restores exact floats inside KeyInfo!A77:S105 without touching outside cells
+  const matMerged = Array.from({ length: 125 }, () => []);
+  matMerged[0] = ["HeaderFormatted", "£1,000"];
+  matMerged[78] = ["Employee NICs upper earnings limit pm", "£4,189", "8%", "£251"];
+  matMerged[94] = ["Personal allowance pm", "£1,048", "0%", "£0"];
+  matMerged[95] = ["Basic rate pm", "£4,189", "20%", "£628"];
+  matMerged[120] = ["Outside tax block", "£999"];
+  const matUnformatted = Array.from({ length: 125 }, () => []);
+  matUnformatted[0] = ["HeaderUnformatted", 1000.45];
+  matUnformatted[78] = ["Employee NICs upper earnings limit pm", 4189, 0.08, 251.28];
+  matUnformatted[94] = ["Personal allowance pm", 1047.5, 0, 0];
+  matUnformatted[95] = ["Basic rate pm", 4189.166666666667, 0.2, 628.3333333333335];
+  matUnformatted[120] = ["Outside tax block", 999.12];
+  mergeKeyInfoUnroundedTaxCells_(matMerged, matUnformatted);
+  assert.equal(matMerged[0][1], "£1,000", "Cells outside A77:S105 must remain untouched");
+  assert.equal(matMerged[120][1], "£999", "Cells below row 105 must remain untouched");
+  assert.equal(matMerged[78][3], 251.28);
+  assert.equal(matMerged[94][1], 1047.5);
+  assert.equal(matMerged[95][1], 4189.166666666667);
+  assert.equal(matMerged[95][3], 628.3333333333335);
 
   // 2. Zero-blueprint / zero-Sheets Phase 9D runtime checks
   const fixture = buildPureRelationalPhase9TenantFixture({
@@ -1599,7 +1649,7 @@ test("Cat8.12: Phase 9D zero-blueprint EoM, Setup, Bridge, Grid/Blueprint Retire
     { name: "Current Account", id: "bank-1" },
     { name: "Tax Saver", id: "bank-2" },
   ];
-  fixture.tables.tenant_key_info[0].payroll_tax_tables = fromClient.payroll_tax_tables;
+  fixture.tables.tenant_key_info[0].payroll_tax_tables = fromBoth.payroll_tax_tables;
   fixture.tables.tenant_key_info[0].updated_at = "2026-12-02T10:00:00.000Z";
   fixture.tables.sync_schedules = [
     {

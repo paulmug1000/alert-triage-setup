@@ -378,6 +378,12 @@ test("Batch 3 Fix 3.8: /api/triage rejects non-admin get_ignored_alerts & unigno
               "Retainer invoices created",
               `[Retainers - Pipeline] Added 2 child row(s) (Parent Row: 3) for Client Alpha | Monthly Retainer`,
             ],
+            [
+              new Date().toISOString(),
+              "Expenses",
+              "Updates",
+              `[Outgoings] Stale Expense - Row 13, Client Vendor B: Updated stale Placeholder/Gap date (Rec: 05-Jan-26 -> 05-Feb-26, Pay: 28-Nov-26 -> 28-Dec-26)`,
+            ],
           ],
         },
       },
@@ -418,6 +424,7 @@ test("Batch 3 Fix 3.8: /api/triage rejects non-admin get_ignored_alerts & unigno
 
   // 2. handleAnalyzeNoActionFlag sanitizes response for non-admin without mutating Redis precomputed cache
   const targetDetail = "[Retainers - Pipeline] Added 2 child row(s) (Parent Row: 3) for Client Alpha | Monthly Retainer";
+  const ogTargetDetail = "[Outgoings] Stale Expense - Row 13, Client Vendor B: Updated stale Placeholder/Gap date (Rec: 05-Jan-26 -> 05-Feb-26, Pay: 28-Nov-26 -> 28-Dec-26)";
   await redis.set(
     PRECOMPUTED_KEY,
     JSON.stringify({
@@ -430,6 +437,12 @@ test("Batch 3 Fix 3.8: /api/triage rejects non-admin get_ignored_alerts & unigno
           flagType: "retainerInvoicesCreated",
           flagDetail: targetDetail,
           fingerprintHash: "fp_na_1",
+        },
+        {
+          clientName: CLIENT_A,
+          flagType: "expenseUnreconGaps",
+          flagDetail: ogTargetDetail,
+          fingerprintHash: "fp_na_2",
         },
       ],
       noActionAnalysisResults: {},
@@ -461,7 +474,30 @@ test("Batch 3 Fix 3.8: /api/triage rejects non-admin get_ignored_alerts & unigno
   const cachedAfter = JSON.parse(await redis.get(PRECOMPUTED_KEY));
   const cachedResult = cachedAfter.noActionAlerts[0]?.analysisResult?.results?.[0];
   assert.ok(cachedResult, "cached analysisResult should be saved");
-  assert.match(JSON.stringify(cachedResult), /Confirmed tab \(row 2\)/, "cached payload must remain un-mutated for admins");
+  assert.match(JSON.stringify(cachedResult), /moved to confirmed jobs - originally created in pipeline/, "cached retainer result should use relational job copy without tab/row wording");
+  assert.equal(/\bConfirmed tab\b|\brow\s+\d+\b/i.test(JSON.stringify(cachedResult)), false, "cached retainer result should also omit Confirmed tab and row coordinates for admins");
+
+  const { req: ogReq, res: ogRes } = createMockReqRes({
+    method: "POST",
+    sessionUser: NON_ADMIN_USER,
+    body: {
+      clientName: CLIENT_A,
+      clientSheetId: CLIENT_A_SHEET_ID,
+      masterSheetId: CLIENT_A_MASTER_ID,
+      flagType: "expenseUnreconGaps",
+      targetLine: ogTargetDetail,
+    },
+  });
+  await handleAnalyzeNoActionFlag(ogReq, ogRes, sheets);
+  assert.equal(ogRes.statusCode, 200);
+  assert.equal(ogRes.body.success, true);
+  assert.equal(ogRes.body.results[0].tab, "Expenses", "non-admin response must sanitize Outgoings tab to Expenses");
+
+  await new Promise((r) => setTimeout(r, 60));
+  const cachedOgAfter = JSON.parse(await redis.get(PRECOMPUTED_KEY));
+  const cachedOgResult = cachedOgAfter.noActionAlerts[1]?.analysisResult?.results?.[0];
+  assert.ok(cachedOgResult, "cached Outgoings analysisResult should be saved");
+  assert.equal(cachedOgResult.tab, "Outgoings", "cached payload must remain un-mutated for admins");
 });
 
 test("Batch 3 Fix 3.9: Tier 3 hygiene (variable retainer AutoLog pattern, full cache flush, compaction version bump, transient Redis status, and batch supersede)", async () => {

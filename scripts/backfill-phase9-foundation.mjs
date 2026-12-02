@@ -95,6 +95,7 @@ async function run() {
 
   const {
     checkPhase9FoundationSchemaStatus,
+    derivePlCategoriesFromLines,
     extractTypedKeyInfoFromGrids,
     upsertTenantKeyInfo,
     computeFyCalendar,
@@ -129,7 +130,7 @@ async function run() {
   const summary = [];
 
   for (const c of clients) {
-    const [cfgRes, syncRes, outg112Res, adjs] = await Promise.all([
+    const [cfgRes, syncRes, outg112Res, adjs, plLines] = await Promise.all([
       sb
         .from("pulse_financial_configs")
         .select("client_key_info_grid")
@@ -137,7 +138,7 @@ async function run() {
         .maybeSingle(),
       sb
         .from("pulse_master_sync_configs")
-        .select("master_key_info_grid, data_chg_alert_grid, inv_app_list_meta, jnl_app_list_meta, crm_list_config")
+        .select("master_key_info_grid, data_chg_alert_grid, inv_app_list_meta, jnl_app_list_meta, crm_list_config, accounting_coa_categories")
         .eq("client_id", c.id)
         .maybeSingle(),
       sb
@@ -152,13 +153,31 @@ async function run() {
         "id, sheet_row_num, sheet_col_idx, period_ym, formula, raw_value, numeric_value, semantic_formula",
         (q) => q.eq("client_id", c.id)
       ),
+      fetchAllPaginated(
+        sb,
+        "accounting_pl_lines",
+        "source_tab, sort_order, sheet_row_num, account_name, raw_row",
+        (q) => q.eq("client_id", c.id)
+      ),
     ]);
 
     const syncRow = syncRes?.data || null;
     const out112Raw = outg112Res?.data?.raw_scalars?.["0"] ?? outg112Res?.data?.name ?? null;
-    const invAppF1 = syncRow?.inv_app_list_meta?.formattingRule ?? syncRow?.inv_app_list_meta?.f1 ?? null;
-    const jnlAppF2 = syncRow?.jnl_app_list_meta?.f2 ?? syncRow?.jnl_app_list_meta?.rule ?? null;
-    const crmRow2 = Array.isArray(syncRow?.crm_list_config?.row2) ? syncRow.crm_list_config.row2 : null;
+    const invAppF1 =
+      syncRow?.inv_app_list_meta?.headerRows?.[0]?.[5] ??
+      syncRow?.inv_app_list_meta?.formattingRule ??
+      syncRow?.inv_app_list_meta?.f1 ??
+      null;
+    const jnlAppF2 =
+      syncRow?.jnl_app_list_meta?.headerRows?.[1]?.[5] ??
+      syncRow?.jnl_app_list_meta?.f2 ??
+      syncRow?.jnl_app_list_meta?.rule ??
+      null;
+    const crmRow2 = Array.isArray(syncRow?.crm_list_config?.headerRows?.[1])
+      ? syncRow.crm_list_config.headerRows[1]
+      : Array.isArray(syncRow?.crm_list_config?.row2)
+        ? syncRow.crm_list_config.row2
+        : null;
 
     const existingTki = tkiByClientId.get(c.id) || null;
     const typedPayload = extractTypedKeyInfoFromGrids({
@@ -174,6 +193,13 @@ async function run() {
       crmListRow2: crmRow2,
       existingTenantKeyInfo: existingTki,
     });
+
+    if ((!typedPayload.chart_of_accounts || typedPayload.chart_of_accounts.length === 0) && Array.isArray(syncRow?.accounting_coa_categories) && syncRow.accounting_coa_categories.length > 0) {
+      typedPayload.chart_of_accounts = syncRow.accounting_coa_categories;
+    }
+    if ((!typedPayload.pl_categories || typedPayload.pl_categories.length === 0) && Array.isArray(plLines) && plLines.length > 0) {
+      typedPayload.pl_categories = derivePlCategoriesFromLines(plLines, { headerLabel: "Description" });
+    }
 
     if (opts.apply) {
       await upsertTenantKeyInfo(

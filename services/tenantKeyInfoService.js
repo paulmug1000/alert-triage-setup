@@ -156,7 +156,7 @@ function getGridCellStr_(grid, row1, colLetter, fallbackGrid = null) {
   return String(v).trim();
 }
 
-function parseNumberLoose_(val, fallback = 0) {
+export function parseNumberLoose(val, fallback = 0) {
   if (typeof val === "number") return Number.isFinite(val) ? val : fallback;
   if (val === undefined || val === null || val === "") return fallback;
   const s = String(val).trim();
@@ -169,8 +169,9 @@ function parseNumberLoose_(val, fallback = 0) {
   const signed = isParen ? -Math.abs(n) : n;
   return isPercent ? signed / 100 : signed;
 }
+const parseNumberLoose_ = parseNumberLoose;
 
-function parsePercentOrDecimal_(val, fallback = 0) {
+export function parsePercentOrDecimal(val, fallback = 0) {
   if (typeof val === "number") {
     if (!Number.isFinite(val)) return fallback;
     return val;
@@ -184,6 +185,7 @@ function parsePercentOrDecimal_(val, fallback = 0) {
   const n = parseNumberLoose_(s, NaN);
   return Number.isFinite(n) ? n : fallback;
 }
+const parsePercentOrDecimal_ = parsePercentOrDecimal;
 
 function getRangeCol_(grid, colLetter, startR1, endR1, fallbackGrid = null) {
   const out = [];
@@ -577,6 +579,7 @@ export function extractTypedKeyInfoFromGrids({
   jnlAppListF2 = null,
   crmListRow2 = null,
   existingTenantKeyInfo = null,
+  preserveMasterOnlyFields = false,
 } = {}) {
   const primary = Array.isArray(clientKeyInfoGrid) && clientKeyInfoGrid.length > 0 ? clientKeyInfoGrid : masterKeyInfoGrid;
   const fallback =
@@ -584,7 +587,13 @@ export function extractTypedKeyInfoFromGrids({
       ? masterKeyInfoGrid
       : null;
   const hasAnyGrid = Array.isArray(primary) && primary.length > 0;
+  const extractMasterFields = hasAnyGrid && !preserveMasterOnlyFields;
+  const hasMasterGrid = Array.isArray(masterKeyInfoGrid) && masterKeyInfoGrid.length > 0;
+  const masterGrid = hasMasterGrid ? masterKeyInfoGrid : primary;
+  const mCell = (r1, col) => (hasAnyGrid ? getGridCellStr_(masterGrid, r1, col, null) : "");
   const existing = existingTenantKeyInfo || {};
+  const existingExtra =
+    existing.key_info_extra && typeof existing.key_info_extra === "object" ? existing.key_info_extra : {};
 
   const cell = (r1, col) => (hasAnyGrid ? getGridCellStr_(primary, r1, col, fallback) : "");
   const rawCell = (r1, col) => {
@@ -610,10 +619,10 @@ export function extractTypedKeyInfoFromGrids({
 
   const trackedBankAccounts = [];
   const bankAccountDetails = [];
-  if (hasAnyGrid) {
+  if (extractMasterFields) {
     for (let r1 = 12; r1 <= 21; r1++) {
-      const name = cell(r1, "H");
-      const id = cell(r1, "I");
+      const name = mCell(r1, "H");
+      const id = mCell(r1, "I");
       if (name && !name.toLowerCase().includes("non-cash") && !name.endsWith(":")) {
         trackedBankAccounts.push(name);
         bankAccountDetails.push({ name, id });
@@ -622,10 +631,10 @@ export function extractTypedKeyInfoFromGrids({
   }
 
   const nonCashAccounts = [];
-  if (hasAnyGrid) {
+  if (extractMasterFields) {
     for (let r1 = 23; r1 <= 28; r1++) {
-      const name = cell(r1, "H");
-      const id = cell(r1, "I");
+      const name = mCell(r1, "H");
+      const id = mCell(r1, "I");
       if (name && !name.toLowerCase().includes("non-cash") && !name.endsWith(":")) {
         nonCashAccounts.push({ name, id });
       }
@@ -633,37 +642,37 @@ export function extractTypedKeyInfoFromGrids({
   }
 
   const overheadMappings = [];
-  if (hasAnyGrid) {
-    const maxOhRow = Math.min(Math.max(primary?.length || 0, fallback?.length || 0), 210);
+  if (extractMasterFields) {
+    const maxOhRow = Math.min(masterGrid?.length || 0, 210);
     for (let r1 = 2; r1 <= maxOhRow; r1++) {
-      const plCategory = cell(r1, "AZ");
-      const outgoingsCategory = cell(r1, "BA");
+      const plCategory = mCell(r1, "AZ");
+      const outgoingsCategory = mCell(r1, "BA");
       if (plCategory || outgoingsCategory) {
         overheadMappings.push({ row: r1, plCategory, outgoingsCategory });
       }
     }
   }
 
-  const baSlice = (startR1, endR1) => (hasAnyGrid ? getRangeCol_(primary, "BA", startR1, endR1, fallback) : []);
-  const accountingCategoryMappings = hasAnyGrid
+  const baSlice = (startR1, endR1) => (extractMasterFields ? getRangeCol_(masterGrid, "BA", startR1, endR1, null) : []);
+  const accountingCategoryMappings = extractMasterFields
     ? {
-        revenue: baSlice(2, 17),
-        cosStaffCosts: baSlice(19, 28),
-        nonCosStaffCosts: baSlice(35, 43),
-        corporationTax: baSlice(50, 52),
-        depreciation: baSlice(54, 56),
-        otherCostOfSale: baSlice(59, 78),
-        nonOperatingIncome: baSlice(81, 93),
-        nonOperatingExpenses: baSlice(101, 110),
-        ignore: baSlice(128, 180),
-      }
+      revenue: baSlice(2, 17),
+      cosStaffCosts: baSlice(19, 28),
+      nonCosStaffCosts: baSlice(35, 43),
+      corporationTax: baSlice(50, 52),
+      depreciation: baSlice(54, 56),
+      otherCostOfSale: baSlice(59, 78),
+      nonOperatingIncome: baSlice(81, 93),
+      nonOperatingExpenses: baSlice(101, 110),
+      ignore: baSlice(128, 180),
+    }
     : existing.accounting_category_mappings || {};
 
   const productLineMappings = [];
-  if (hasAnyGrid) {
+  if (extractMasterFields) {
     for (let r1 = 23; r1 <= 62; r1++) {
-      const crmProductLine = cell(r1, "E");
-      const mappedTo = cell(r1, "F");
+      const crmProductLine = mCell(r1, "E");
+      const mappedTo = mCell(r1, "F");
       if (crmProductLine || mappedTo) {
         productLineMappings.push({ crmProductLine, mappedTo });
       }
@@ -671,10 +680,10 @@ export function extractTypedKeyInfoFromGrids({
   }
 
   const leadSourceMappings = [];
-  if (hasAnyGrid) {
+  if (extractMasterFields) {
     for (let r1 = 32; r1 <= 75; r1++) {
-      const crmSource = cell(r1, "I");
-      const mappedTo = cell(r1, "J");
+      const crmSource = mCell(r1, "I");
+      const mappedTo = mCell(r1, "J");
       if (crmSource || mappedTo) {
         leadSourceMappings.push({ crmSource, mappedTo });
       }
@@ -682,45 +691,45 @@ export function extractTypedKeyInfoFromGrids({
   }
 
   const crmStatusMappings = [];
-  if (hasAnyGrid) {
+  if (extractMasterFields) {
     for (let r1 = 32; r1 <= 75; r1++) {
-      const status = cell(r1, "L");
+      const status = mCell(r1, "L");
       if (status) {
         crmStatusMappings.push({
           status,
-          likelihood: cell(r1, "M"),
-          startDateRule: cell(r1, "N"),
+          likelihood: mCell(r1, "M"),
+          startDateRule: mCell(r1, "N"),
         });
       }
     }
   }
 
   // Strictly NON-SECRET CRM connection params (`X11:X41` skipping `X35` `azureClientSecret`)
-  const rawX11 = cell(11, "X");
-  const rawX14 = cell(14, "X");
+  const rawX11 = mCell(11, "X");
+  const rawX14 = mCell(14, "X");
   const isX14LegacyUrl =
     Boolean(rawX14) &&
     !/^\d{1,4}$/.test(rawX14) &&
     (rawX14.includes("docs.google.com") || /^[A-Za-z0-9_-]{15,120}$/.test(rawX14));
-  const crmConnectionConfig = hasAnyGrid
+  const crmConnectionConfig = extractMasterFields
     ? {
         googleSheetUrl: rawX11 || (isX14LegacyUrl ? rawX14 : ""),
-        googleSheetTab: cell(12, "X") || cell(15, "X"),
-        googleSheetKeyHeaders: cell(13, "X"),
+        googleSheetTab: mCell(12, "X") || mCell(15, "X"),
+        googleSheetKeyHeaders: mCell(13, "X"),
         googleSheetHeaderRow: /^\d{1,4}$/.test(rawX14) ? rawX14 : "1",
-        clickUpListId: cell(16, "X"),
-        clickUpViewId: cell(17, "X"),
-        mondayBoardId: cell(24, "X"),
+        clickUpListId: mCell(16, "X"),
+        clickUpViewId: mCell(17, "X"),
+        mondayBoardId: mCell(24, "X"),
         excel: {
-          azureTenantId: cell(33, "X"),
-          azureClientId: cell(34, "X"),
-          hasAzureClientSecret: Boolean(cell(35, "X")),
-          driveId: cell(36, "X"),
-          fileId: cell(37, "X"),
-          worksheetName: cell(38, "X"),
-          range: cell(39, "X"),
-          columnRow: cell(40, "X"),
-          keyHeaders: cell(41, "X"),
+          azureTenantId: mCell(33, "X"),
+          azureClientId: mCell(34, "X"),
+          hasAzureClientSecret: Boolean(mCell(35, "X")) || Boolean(existing.crm_connection_config?.excel?.hasAzureClientSecret),
+          driveId: mCell(36, "X"),
+          fileId: mCell(37, "X"),
+          worksheetName: mCell(38, "X"),
+          range: mCell(39, "X"),
+          columnRow: mCell(40, "X"),
+          keyHeaders: mCell(41, "X"),
         },
       }
     : existing.crm_connection_config || {};
@@ -729,13 +738,13 @@ export function extractTypedKeyInfoFromGrids({
   const existingPortalFlags = existing.portal_feature_flags || {};
   const portalFeatureFlags = hasAnyGrid
     ? {
-        showStaffCostsRatio: cell(143, "B") || existingPortalFlags.showStaffCostsRatio || "Yes",
-        showCashMenu: cell(144, "B") || existingPortalFlags.showCashMenu || "Yes",
-        showBudget: cell(145, "B") || existingPortalFlags.showBudget || "Yes",
-        showCashflowChart: cell(146, "B") || existingPortalFlags.showCashflowChart || "Yes",
-        showLast12MonthsChart: cell(147, "B") || existingPortalFlags.showLast12MonthsChart || "Yes",
-        showTrendlines: cell(148, "B") || existingPortalFlags.showTrendlines || "Yes",
-      }
+      showStaffCostsRatio: cell(143, "B") || existingPortalFlags.showStaffCostsRatio || "Yes",
+      showCashMenu: cell(144, "B") || existingPortalFlags.showCashMenu || "Yes",
+      showBudget: cell(145, "B") || existingPortalFlags.showBudget || "Yes",
+      showCashflowChart: cell(146, "B") || existingPortalFlags.showCashflowChart || "Yes",
+      showLast12MonthsChart: cell(147, "B") || existingPortalFlags.showLast12MonthsChart || "Yes",
+      showTrendlines: cell(148, "B") || existingPortalFlags.showTrendlines || "Yes",
+    }
     : existingPortalFlags;
 
   // Automation & DataChgAlert rules (when `dataChgAlertGrid` supplied, else preserve existing)
@@ -822,8 +831,37 @@ export function extractTypedKeyInfoFromGrids({
   if (jnlAppListF2 !== null && jnlAppListF2 !== undefined) {
     automationConfig = { ...automationConfig, expenseStatusMapping: String(jnlAppListF2 || "Actual").trim() };
   }
-  if (crmListRow2 && typeof crmListRow2 === "object") {
-    automationConfig = { ...automationConfig, crmJobDefinitions: crmListRow2 };
+  let crmFieldMappings =
+    existing.crm_field_mappings && typeof existing.crm_field_mappings === "object"
+      ? existing.crm_field_mappings
+      : {};
+  if (Array.isArray(crmListRow2)) {
+    const parsedFields = {};
+    for (let i = 0; i < CRM_LIST_FIELD_KEYS_ORDER.length; i++) {
+      const fKey = CRM_LIST_FIELD_KEYS_ORDER[i];
+      parsedFields[fKey] = {
+        crmField: String(crmListRow2[27 + i] ?? "").trim(),
+        formatRule: String(crmListRow2[i] ?? "").trim(),
+      };
+    }
+    crmFieldMappings = parsedFields;
+    automationConfig = {
+      ...automationConfig,
+      crmJobDefinitions: {
+        confirmedLikelihood: String(crmListRow2[107] ?? "").trim(),
+        confirmedStatus: String(crmListRow2[109] ?? "").trim(),
+        confirmedOperator: String(crmListRow2[111] ?? "Or").trim() || "Or",
+        pipelineExcludedStatuses: String(crmListRow2[134] ?? "").trim(),
+      },
+    };
+  } else if (crmListRow2 && typeof crmListRow2 === "object") {
+    if (crmListRow2.crmFieldMappings && typeof crmListRow2.crmFieldMappings === "object") {
+      crmFieldMappings = crmListRow2.crmFieldMappings;
+    }
+    automationConfig = {
+      ...automationConfig,
+      crmJobDefinitions: crmListRow2.crmJobDefinitions || crmListRow2,
+    };
   }
 
   const parsedTaxTables = hasAnyGrid ? extractPayrollTaxTablesFromKeyInfoGrid(primary, fallback) : {};
@@ -833,7 +871,11 @@ export function extractTypedKeyInfoFromGrids({
   const standardLeadSources = hasAnyGrid
     ? getRangeCol_(primary, "G", 32, 60, fallback)
     : existing.standard_lead_sources || [];
-  const clientLeadSources = hasAnyGrid ? getRangeCol_(primary, "G", 63, 72, fallback) : [];
+  const clientLeadSources = hasAnyGrid
+    ? getRangeCol_(primary, "G", 63, 72, fallback)
+    : Array.isArray(existingExtra.clientLeadSources)
+      ? existingExtra.clientLeadSources
+      : [];
   const combinedLeadSources = hasAnyGrid
     ? [...standardLeadSources, ...clientLeadSources]
     : existing.lead_sources || [];
@@ -849,6 +891,26 @@ export function extractTypedKeyInfoFromGrids({
       ? parsePercentOrDecimal_(outgoingsA112, 0)
       : existing.making_up_cos_pct ?? 0;
 
+  const extractedKpi = hasAnyGrid ? extractKpiColourRules_(primary, fallback) : null;
+  const hasExtractedKpi = Boolean(
+    extractedKpi &&
+    ((extractedKpi.grossProfit?.greenAbove !== undefined && extractedKpi.grossProfit?.greenAbove !== "") ||
+      (extractedKpi.overheads?.redAbove !== undefined && extractedKpi.overheads?.redAbove !== "") ||
+      (extractedKpi.operatingProfit?.greenAbove !== undefined && extractedKpi.operatingProfit?.greenAbove !== "") ||
+      (extractedKpi.staffCostsRatio?.redAbove !== undefined && extractedKpi.staffCostsRatio?.redAbove !== ""))
+  );
+  const existingHasKpi = Boolean(
+    existing.kpi_colour_rules &&
+    typeof existing.kpi_colour_rules === "object" &&
+    (Array.isArray(existing.kpi_colour_rules)
+      ? existing.kpi_colour_rules.some((v) => v !== "" && v !== null && v !== undefined)
+      : Object.keys(existing.kpi_colour_rules).length > 0)
+  );
+  const hasRaw = (r1, cLetter) => {
+    const v = rawCell(r1, cLetter);
+    return v !== undefined && v !== null && String(v).trim() !== "";
+  };
+
   return {
     client_id: clientId || existing.client_id || null,
     client_name: clientName || existing.client_name || "",
@@ -856,83 +918,102 @@ export function extractTypedKeyInfoFromGrids({
     fy_start_date: fyStartDate,
     revenue_or_income_mode: revenueFocus,
     direct_costs_mode: directCostsMode,
-    accounting_tool: cell(4, "Q") || existing.accounting_tool || "None",
-    crm_tool: cell(8, "Q") || existing.crm_tool || "None",
-    crm_drives: cell(9, "Q") || existing.crm_drives || "NA",
+    accounting_tool: mCell(4, "Q") || existing.accounting_tool || "None",
+    crm_tool: mCell(8, "Q") || existing.crm_tool || "None",
+    crm_drives: mCell(9, "Q") || existing.crm_drives || "NA",
     primary_currency: cell(17, "B") || existing.primary_currency || "GBP",
     currency_symbol: cell(4, "D") || existing.currency_symbol || "£",
     invoice_method: cell(8, "F") || existing.invoice_method || "Whole",
-    contractor_categories: hasAnyGrid
-      ? getRangeCol_(primary, "AT", 4, 22, fallback)
+    contractor_categories: extractMasterFields
+      ? getRangeCol_(masterGrid, "AT", 4, 22, null)
       : existing.contractor_categories || [],
-    passthrough_categories: hasAnyGrid
-      ? getRangeCol_(primary, "AT", 24, 40, fallback)
+    passthrough_categories: extractMasterFields
+      ? getRangeCol_(masterGrid, "AT", 24, 40, null)
       : existing.passthrough_categories || [],
-    tracked_bank_accounts: hasAnyGrid ? trackedBankAccounts : existing.tracked_bank_accounts || [],
-    tracked_non_cash_accounts: hasAnyGrid ? nonCashAccounts : existing.tracked_non_cash_accounts || [],
-    overhead_mappings: hasAnyGrid ? overheadMappings : existing.overhead_mappings || [],
-    product_lines: hasAnyGrid ? getRangeCol_(primary, "B", 23, 37, fallback) : existing.product_lines || [],
+    tracked_bank_accounts: extractMasterFields ? trackedBankAccounts : existing.tracked_bank_accounts || [],
+    tracked_non_cash_accounts: extractMasterFields ? nonCashAccounts : existing.tracked_non_cash_accounts || [],
+    overhead_mappings: extractMasterFields ? overheadMappings : existing.overhead_mappings || [],
+    product_lines: hasAnyGrid && (!preserveMasterOnlyFields || getRangeCol_(primary, "B", 23, 37, fallback).length > 0)
+      ? getRangeCol_(primary, "B", 23, 37, fallback)
+      : existing.product_lines || [],
     lead_sources: combinedLeadSources,
-    crm_field_mappings: existing.crm_field_mappings || {},
-    kpi_colour_rules: hasAnyGrid ? extractKpiColourRules_(primary, fallback) : existing.kpi_colour_rules || {},
+    crm_field_mappings: crmFieldMappings,
+    kpi_colour_rules:
+      hasAnyGrid && (!preserveMasterOnlyFields || hasExtractedKpi || !existingHasKpi)
+        ? extractedKpi
+        : existing.kpi_colour_rules || {},
     tolerance_rules: existing.tolerance_rules || {},
     portal_feature_flags: portalFeatureFlags,
     client_importrange_backup: existing.client_importrange_backup || {},
     client_materialized_at: existing.client_materialized_at || null,
     // Expanded Stage 9.0 columns
-    corp_tax_deadline: hasAnyGrid
-      ? formatCellForDisplay("master", "KeyInfo", 3, 1, rawCell(4, "B"), primary) || cell(4, "B")
-      : existing.corp_tax_deadline || "",
+    corp_tax_deadline:
+      hasAnyGrid && (!preserveMasterOnlyFields || hasRaw(4, "B"))
+        ? formatCellForDisplay("master", "KeyInfo", 3, 1, rawCell(4, "B"), primary) || cell(4, "B")
+        : existing.corp_tax_deadline || "",
     vat_quarters: cell(6, "B") || existing.vat_quarters || "",
     vat_payment_months: cell(7, "B") || existing.vat_payment_months || "",
     vat_payment_scheme: cell(8, "B") || existing.vat_payment_scheme || "Accrual",
-    vat_rate: hasAnyGrid ? parsePercentOrDecimal_(rawCell(9, "B"), 0.2) : Number(existing.vat_rate ?? 0.2),
+    vat_rate:
+      hasAnyGrid && (!preserveMasterOnlyFields || hasRaw(9, "B"))
+        ? parsePercentOrDecimal_(rawCell(9, "B"), existing.vat_rate ?? 0.2)
+        : Number(existing.vat_rate ?? 0.2),
     tax_payment_method: cell(10, "B") || existing.tax_payment_method || "Standard",
     paye_cycle: cell(12, "B") || existing.paye_cycle || "Monthly",
     paye_quarterly_months: cell(13, "B") || existing.paye_quarterly_months || "N/A",
     use_gross_profit_method: cell(16, "B") || existing.use_gross_profit_method || "Yes",
     employment_allowance_eligible: cell(18, "B") || existing.employment_allowance_eligible || "No",
-    employment_allowance_amount: hasAnyGrid
-      ? parseNumberLoose_(rawCell(19, "B"), 0)
-      : Number(existing.employment_allowance_amount ?? 0),
+    employment_allowance_amount:
+      hasAnyGrid && (!preserveMasterOnlyFields || hasRaw(19, "B"))
+        ? parseNumberLoose_(rawCell(19, "B"), 0)
+        : Number(existing.employment_allowance_amount ?? 0),
     cashflow_contractors_method: cell(20, "B") || existing.cashflow_contractors_method || "Notes metadata",
     personal_income_tax_managed: cell(21, "B") || existing.personal_income_tax_managed || "Yes",
-    hours_per_workday: hasAnyGrid
-      ? parseNumberLoose_(rawCell(22, "B"), 7.5)
-      : Number(existing.hours_per_workday ?? 7.5),
+    hours_per_workday:
+      hasAnyGrid && (!preserveMasterOnlyFields || hasRaw(22, "B"))
+        ? parseNumberLoose_(rawCell(22, "B"), 7.5)
+        : Number(existing.hours_per_workday ?? 7.5),
     thousands_separator: cell(5, "D") || existing.thousands_separator || ",",
     job_costing_style: cell(11, "D") || existing.job_costing_style || "Standard",
-    standard_charge_out_rate: hasAnyGrid
-      ? parseNumberLoose_(rawCell(12, "D"), 0)
-      : Number(existing.standard_charge_out_rate ?? 0),
-    contractor_day_rate: hasAnyGrid
-      ? parseNumberLoose_(rawCell(13, "D"), 0)
-      : Number(existing.contractor_day_rate ?? 0),
+    standard_charge_out_rate:
+      hasAnyGrid && (!preserveMasterOnlyFields || hasRaw(12, "D"))
+        ? parseNumberLoose_(rawCell(12, "D"), 0)
+        : Number(existing.standard_charge_out_rate ?? 0),
+    contractor_day_rate:
+      hasAnyGrid && (!preserveMasterOnlyFields || hasRaw(13, "D"))
+        ? parseNumberLoose_(rawCell(13, "D"), 0)
+        : Number(existing.contractor_day_rate ?? 0),
     revenue_spread_method: cell(15, "D") || existing.revenue_spread_method || "EvenByMonth",
     uneven_split: cell(16, "D") || existing.uneven_split || "Yes",
-    no_end_date_retainer_months: hasAnyGrid
-      ? Math.max(0, Math.trunc(parseNumberLoose_(rawCell(18, "D"), 18)))
-      : Number(existing.no_end_date_retainer_months ?? 18),
+    no_end_date_retainer_months:
+      hasAnyGrid && (!preserveMasterOnlyFields || hasRaw(18, "D"))
+        ? Math.max(0, Math.trunc(parseNumberLoose_(rawCell(18, "D"), 18)))
+        : Number(existing.no_end_date_retainer_months ?? 18),
     recharged_expenses_delivery_pct: rechargedDeliveryPct,
-    profit_share_pct: hasAnyGrid
-      ? parsePercentOrDecimal_(rawCell(11, "F"), 0)
-      : Number(existing.profit_share_pct ?? 0),
+    profit_share_pct:
+      hasAnyGrid && (!preserveMasterOnlyFields || hasRaw(11, "F"))
+        ? parsePercentOrDecimal_(rawCell(11, "F"), existing.profit_share_pct ?? 0)
+        : Number(existing.profit_share_pct ?? 0),
     profit_share_accrual: cell(12, "F") || existing.profit_share_accrual || "Monthly",
     profit_share_payment: cell(13, "F") || existing.profit_share_payment || "None",
     external_sheet_linking:
-      hasAnyGrid ? (cell(3, "I").toLowerCase() === "yes" ? "Yes" : "No") : existing.external_sheet_linking || "No",
-    time_tool: cell(14, "Q") || existing.time_tool || "None",
+      hasAnyGrid && (!preserveMasterOnlyFields || hasRaw(3, "I"))
+        ? (cell(3, "I").toLowerCase() === "yes" ? "Yes" : "No")
+        : existing.external_sheet_linking || "No",
+    time_tool: mCell(14, "Q") || existing.time_tool || "None",
     making_up_cos_pct: rawOutgoingsA112,
-    start_month_pattern: hasAnyGrid
-      ? {
-          fyStartPatternA: parseNumberLoose_(rawCell(2, "E"), null),
-          fyStartPatternB: parseNumberLoose_(rawCell(2, "F"), null),
-          vatPatternA: parseNumberLoose_(rawCell(6, "E"), null),
-          vatPatternB: parseNumberLoose_(rawCell(6, "F"), null),
+    start_month_pattern:
+      hasAnyGrid && (!preserveMasterOnlyFields || hasRaw(2, "E") || hasRaw(6, "E"))
+        ? {
+          fyStartPatternA: parseNumberLoose_(rawCell(2, "E"), existing.start_month_pattern?.fyStartPatternA ?? null),
+          fyStartPatternB: parseNumberLoose_(rawCell(2, "F"), existing.start_month_pattern?.fyStartPatternB ?? null),
+          vatPatternA: parseNumberLoose_(rawCell(6, "E"), existing.start_month_pattern?.vatPatternA ?? null),
+          vatPatternB: parseNumberLoose_(rawCell(6, "F"), existing.start_month_pattern?.vatPatternB ?? null),
         }
-      : existing.start_month_pattern || {},
-    date_adjustment_rules: hasAnyGrid
-      ? {
+        : existing.start_month_pattern || {},
+    date_adjustment_rules:
+      hasAnyGrid && !preserveMasterOnlyFields
+        ? {
           projectStartDate: cell(15, "F"),
           projectEndDate: cell(16, "F"),
           retainerDates: cell(17, "F"),
@@ -940,44 +1021,93 @@ export function extractTypedKeyInfoFromGrids({
           moveCrmDatesIfPast: cell(19, "F"),
           noEndDateRetainerMonths: Math.max(0, Math.trunc(parseNumberLoose_(rawCell(18, "D"), 18))),
         }
-      : existing.date_adjustment_rules || {},
+        : {
+          ...(existing.date_adjustment_rules || {}),
+          ...(cell(15, "F") ? { projectStartDate: cell(15, "F") } : {}),
+          ...(cell(16, "F") ? { projectEndDate: cell(16, "F") } : {}),
+          ...(cell(17, "F") ? { retainerDates: cell(17, "F") } : {}),
+          ...(cell(18, "F") ? { retainerDur: cell(18, "F") } : {}),
+          ...(cell(19, "F") ? { moveCrmDatesIfPast: cell(19, "F") } : {}),
+        },
     payroll_tax_tables: payrollTaxTables,
-    bank_account_details: hasAnyGrid ? bankAccountDetails : existing.bank_account_details || [],
+    bank_account_details: extractMasterFields ? bankAccountDetails : existing.bank_account_details || [],
     accounting_category_mappings: accountingCategoryMappings,
-    chart_of_accounts: hasAnyGrid
-      ? getOpenEndedCol_(primary, "AW", 2, 500, fallback)
+    chart_of_accounts: extractMasterFields
+      ? getOpenEndedCol_(masterGrid, "AW", 2, 500, null)
       : existing.chart_of_accounts || [],
-    pl_categories: hasAnyGrid
-      ? getOpenEndedCol_(primary, "BE", 2, 500, fallback)
+    pl_categories: extractMasterFields
+      ? getOpenEndedCol_(masterGrid, "BE", 2, 500, null)
       : existing.pl_categories || [],
-    product_line_mappings: hasAnyGrid ? productLineMappings : existing.product_line_mappings || [],
+    product_line_mappings: extractMasterFields ? productLineMappings : existing.product_line_mappings || [],
     standard_lead_sources: standardLeadSources,
-    lead_source_mappings: hasAnyGrid ? leadSourceMappings : existing.lead_source_mappings || [],
-    crm_status_mappings: hasAnyGrid ? crmStatusMappings : existing.crm_status_mappings || [],
+    lead_source_mappings: extractMasterFields ? leadSourceMappings : existing.lead_source_mappings || [],
+    crm_status_mappings: extractMasterFields ? crmStatusMappings : existing.crm_status_mappings || [],
     crm_connection_config: crmConnectionConfig,
     automation_config: automationConfig,
     key_info_extra: hasAnyGrid
       ? {
-          templateVersion: cell(1, "A"),
+          ...existingExtra,
+          templateVersion: cell(1, "A") || existingExtra.templateVersion || "",
           setupWarning: cell(9, "D"),
-          currencyRanges: cell(6, "D"),
-          fyStartSerial: typeof rawFyStart === "number" ? rawFyStart : null,
+          currencyRanges: cell(6, "D") || existingExtra.currencyRanges || "",
+          fyStartSerial: typeof rawFyStart === "number" ? rawFyStart : existingExtra.fyStartSerial ?? null,
+          parentTemplateUrl: (extractMasterFields ? mCell(1, "E") : "") || existingExtra.parentTemplateUrl || "",
+          clientLeadSources,
         }
-      : existing.key_info_extra || {},
+      : existingExtra,
     updated_at: new Date().toISOString(),
   };
 }
 
+export const CRM_LIST_FIELD_KEYS_ORDER = Object.freeze([
+  "client",
+  "job",
+  "projectCode",
+  "revenue",
+  "directCosts",
+  "startDate",
+  "endDate",
+  "likelihood",
+  "status",
+  "projectRetainer",
+  "leadSource",
+  "dateAddedToPipeline",
+  "productLine",
+]);
+
+export const DEFAULT_KPI_COLOUR_RULES = Object.freeze({
+  grossProfit: { greenAbove: 0.495, orangeAbove: 0.445 },
+  overheads: { redAbove: 0.309, greenAbove: 0 },
+  operatingProfit: { greenAbove: 0.145, orangeAbove: 0.05 },
+  staffCostsRatio: { redAbove: 0.705, orangeAbove: 0.66, greenAbove: 0.54 },
+});
+
 /**
- * Invalidates the in-memory L1 cache for a client's typed KeyInfo.
+ * Invalidates the in-memory L1 cache for a client's typed KeyInfo (both name and UUID keys).
  */
-export function invalidateTenantKeyInfoCache(clientName) {
-  if (!clientName) {
+export function invalidateTenantKeyInfoCache(clientName, clientId = null) {
+  const rawName = String(clientName || "").trim();
+  const rawId = String(clientId || "").trim();
+  if (!rawName && !rawId) {
     _tenantKeyInfoCache.clear();
     return;
   }
-  const key = normalizeClientKeyLocal_(clientName);
-  _tenantKeyInfoCache.delete(key);
+
+  const normTarget = rawName && !UUID_REGEX.test(rawName) ? normalizeClientKeyLocal_(rawName) : "";
+  const targetIdLower = (rawId || (UUID_REGEX.test(rawName) ? rawName : "")).toLowerCase();
+
+  if (normTarget) _tenantKeyInfoCache.delete(normTarget);
+  if (targetIdLower) _tenantKeyInfoCache.delete(`id:${targetIdLower}`);
+
+  for (const [k, entry] of _tenantKeyInfoCache.entries()) {
+    const val = entry?.value;
+    if (!val) continue;
+    const entryNorm = normalizeClientKeyLocal_(val.client_name || "");
+    const entryIdLower = String(val.client_id || "").toLowerCase();
+    if ((normTarget && entryNorm === normTarget) || (targetIdLower && entryIdLower === targetIdLower)) {
+      _tenantKeyInfoCache.delete(k);
+    }
+  }
 }
 
 /**
@@ -1049,6 +1179,7 @@ export async function loadTenantKeyInfo(clientNameOrId, { bypassCache = false, s
         normalizedKey: row.normalized_key,
         clientKeyInfoGrid: clientKiGrid,
         existingTenantKeyInfo: row,
+        preserveMasterOnlyFields: true,
       });
     }
   }
@@ -1112,10 +1243,486 @@ export async function upsertTenantKeyInfo(ctx, typedPayload, { supabase = null }
     throw new Error(`upsertTenantKeyInfo failed: ${error.message}`);
   }
 
-  invalidateTenantKeyInfoCache(ctx.clientName || cleanPayload.client_name);
+  invalidateTenantKeyInfoCache(
+    ctx.clientName || cleanPayload.client_name,
+    ctx.clientId || cleanPayload.client_id
+  );
   return {
     ok: true,
     expandedWritten: Boolean(status.tenantKeyInfoExpandedReady),
   };
+}
+
+/**
+ * Recomputes derived KeyInfo cells verbatim (`masterFormulaEngine.js:2288-2339`):
+ * `E2`, `F2`, `B4` (`corp_tax_deadline`), `E6`, `F6`, `B7` (`vat_payment_months`), `D9` (`setupWarning`).
+ */
+export function computeDerivedKeyInfoFields({
+  fy_start_date = "",
+  vat_quarters = "",
+  revenue_or_income_mode = "Revenue",
+  direct_costs_mode = "Contractors",
+  existingCorpTaxDeadline = "",
+  fyStartSerial = null,
+} = {}) {
+  const cal = computeFyCalendar(fy_start_date || fyStartSerial);
+  let resolvedSerial = typeof fyStartSerial === "number" && Number.isFinite(fyStartSerial) ? fyStartSerial : null;
+  let e2 = null;
+  let f2 = null;
+  let corpTaxDeadline = existingCorpTaxDeadline || "";
+
+  if (cal && cal.startYear && cal.startMonth1) {
+    const startDay = cal.startDay || 1;
+    resolvedSerial = ymdToExcelSerial(cal.startYear, cal.startMonth1, startDay);
+    const m1 = cal.startMonth1;
+    e2 = m1;
+    f2 = m1 <= 3 ? m1 : m1 - 3 <= 3 ? m1 - 3 : m1 - 6 <= 3 ? m1 - 6 : m1 - 9;
+
+    // EOMONTH(B2, 8) + 1 in UTC
+    const endMonth8 = new Date(Date.UTC(cal.startYear, cal.startMonth1 - 1 + 9, 0));
+    const ctSerial = ymdToExcelSerial(
+      endMonth8.getUTCFullYear(),
+      endMonth8.getUTCMonth() + 1,
+      endMonth8.getUTCDate()
+    ) + 1;
+    corpTaxDeadline = String(ctSerial);
+  }
+
+  const b6Raw = String(vat_quarters || "").trim();
+  const eqCi = (a, b) => a.toLowerCase() === b.toLowerCase();
+  const e6 =
+    b6Raw === ""
+      ? 1
+      : eqCi(b6Raw, "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec")
+        ? 1
+        : eqCi(b6Raw, "Feb-Apr, May-Jul, Aug-Oct, Nov-Jan")
+          ? 2
+          : 3;
+
+  let f6 = null;
+  if (f2 !== null && Number.isFinite(e6)) {
+    const diff = f2 - e6;
+    f6 = diff === 0 ? 2 : diff === -1 ? 3 : diff === 2 ? 3 : 1;
+  }
+
+  const vatPaymentMonths =
+    b6Raw === ""
+      ? ""
+      : eqCi(b6Raw, "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec")
+        ? "Feb, May, Aug, Nov, Feb"
+        : eqCi(b6Raw, "Feb-Apr, May-Jul, Aug-Oct, Nov-Jan")
+          ? "Mar, Jun, Sep, Dec"
+          : "Jan, Apr, Jul, Oct";
+
+  const setupWarning =
+    eqCi(String(revenue_or_income_mode || "").trim(), "income") &&
+      eqCi(String(direct_costs_mode || "").trim(), "contractors")
+      ? "NOT ALLOWED"
+      : "OK";
+
+  return {
+    e2,
+    f2,
+    e6,
+    f6,
+    fyStartSerial: resolvedSerial,
+    corp_tax_deadline: corpTaxDeadline,
+    vat_payment_months: vatPaymentMonths,
+    start_month_pattern: {
+      fyStartPatternA: e2,
+      fyStartPatternB: f2,
+      vatPatternA: b6Raw === "" ? 1 : e6,
+      vatPatternB: f6,
+    },
+    setupWarning,
+  };
+}
+
+/**
+ * Derives unique P&L category labels verbatim (`masterFormulaEngine.js:2382-2396`)
+ * from relational `accounting_pl_lines` (`Year0PLFromApp` followed by `PLFromApp`).
+ */
+export function derivePlCategoriesFromLines(plLines = [], { headerLabel = "Description" } = {}) {
+  if (!Array.isArray(plLines) || plLines.length === 0) return [];
+  const sorted = [...plLines].sort((a, b) => {
+    const tabOrderA = String(a?.source_tab || "PLFromApp") === "Year0PLFromApp" ? 0 : 1;
+    const tabOrderB = String(b?.source_tab || "PLFromApp") === "Year0PLFromApp" ? 0 : 1;
+    if (tabOrderA !== tabOrderB) return tabOrderA - tabOrderB;
+    return Number(a?.sort_order ?? a?.sheet_row_num ?? 0) - Number(b?.sort_order ?? b?.sheet_row_num ?? 0);
+  });
+
+  const seen = new Set();
+  const out = [];
+  const addVal = (raw) => {
+    const s = String(raw ?? "").trim();
+    if (!s || s === "0") return;
+    const lower = s.toLowerCase();
+    if (seen.has(lower)) return;
+    seen.add(lower);
+    out.push(s);
+  };
+  if (headerLabel) addVal(headerLabel);
+  for (const row of sorted) {
+    addVal(row?.account_name ?? row?.raw_row?.[0]);
+  }
+  return out;
+}
+
+/**
+ * Computes `KeyInfo!BG2:BG` verbatim: P&L categories not present in `BA2:BA180` mappings.
+ */
+export function computeRemainingPlCategories(plCategories = [], accountingCategoryMappings = {}) {
+  if (!Array.isArray(plCategories) || plCategories.length === 0) return [];
+  const mappedLower = new Set();
+  const buckets = accountingCategoryMappings && typeof accountingCategoryMappings === "object"
+    ? Object.values(accountingCategoryMappings)
+    : [];
+  for (const list of buckets) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      const s = String(item || "").trim().toLowerCase();
+      if (s) mappedLower.add(s);
+    }
+  }
+  const out = [];
+  for (const cat of plCategories) {
+    const s = String(cat || "").trim();
+    if (s && !mappedLower.has(s.toLowerCase())) {
+      out.push(s);
+    }
+  }
+  return out;
+}
+
+/**
+ * Converts either legacy 18-slot KPI arrays or structured `kpi_colour_rules` objects
+ * into the canonical 18-element `KeyInfo!B123:B140` vector.
+ */
+export function kpiColourRulesTo18SlotArray(kpiColourRules = null) {
+  if (Array.isArray(kpiColourRules)) {
+    return Array.from({ length: 18 }, (_, i) => kpiColourRules[i] ?? "");
+  }
+  const rules = kpiColourRules && typeof kpiColourRules === "object" ? kpiColourRules : {};
+  const out = new Array(18).fill("");
+  out[0] = rules.grossProfit?.greenAbove ?? "";
+  out[1] = rules.grossProfit?.orangeAbove ?? "";
+  out[5] = rules.overheads?.redAbove ?? "";
+  out[6] = rules.overheads?.greenAbove ?? "";
+  out[10] = rules.operatingProfit?.greenAbove ?? "";
+  out[11] = rules.operatingProfit?.orangeAbove ?? "";
+  out[15] = rules.staffCostsRatio?.redAbove ?? "";
+  out[16] = rules.staffCostsRatio?.orangeAbove ?? "";
+  out[17] = rules.staffCostsRatio?.greenAbove ?? "";
+  return out;
+}
+
+function clone2DGrid_(grid) {
+  if (!Array.isArray(grid)) return [];
+  return grid.map((r) => (Array.isArray(r) ? [...r] : []));
+}
+
+function setGridCell1_(grid, row1, colLetter, val) {
+  const r0 = row1 - 1;
+  const c0 = colLetterToIdx0_(colLetter);
+  if (r0 < 0 || c0 < 0) return;
+  while (grid.length <= r0) grid.push([]);
+  if (!Array.isArray(grid[r0])) grid[r0] = [];
+  while (grid[r0].length <= c0) grid[r0].push("");
+  grid[r0][c0] = val === undefined || val === null ? "" : val;
+}
+
+function setGridColSlice1_(grid, colLetter, startR1, endR1, list = []) {
+  for (let r1 = startR1; r1 <= endR1; r1++) {
+    const idx = r1 - startR1;
+    setGridCell1_(grid, r1, colLetter, idx < list.length ? list[idx] ?? "" : "");
+  }
+}
+
+function applySharedKeyInfoCellsToGrid_(grid, tki, derived, { resetKpiToParent = false } = {}) {
+  const fyVal = derived.fyStartSerial ?? tki.fy_start_date ?? "";
+  setGridCell1_(grid, 2, "B", fyVal);
+  if (derived.e2 !== null) setGridCell1_(grid, 2, "E", derived.e2);
+  if (derived.f2 !== null) setGridCell1_(grid, 2, "F", derived.f2);
+  if (derived.corp_tax_deadline) {
+    const ctNum = Number(derived.corp_tax_deadline);
+    setGridCell1_(grid, 4, "B", Number.isFinite(ctNum) && derived.corp_tax_deadline !== "" ? ctNum : derived.corp_tax_deadline);
+  }
+  setGridCell1_(grid, 6, "B", tki.vat_quarters || "");
+  setGridCell1_(grid, 6, "E", tki.start_month_pattern?.vatPatternA ?? derived.e6 ?? 1);
+  if (derived.f6 !== null) setGridCell1_(grid, 6, "F", tki.start_month_pattern?.vatPatternB ?? derived.f6);
+  setGridCell1_(grid, 7, "B", tki.vat_payment_months ?? derived.vat_payment_months ?? "");
+  setGridCell1_(grid, 8, "B", tki.vat_payment_scheme || "Accrual");
+  setGridCell1_(grid, 9, "B", tki.vat_rate ?? 0.2);
+  setGridCell1_(grid, 10, "B", tki.tax_payment_method || "Standard");
+  setGridCell1_(grid, 12, "B", tki.paye_cycle || "Monthly");
+  setGridCell1_(grid, 13, "B", tki.paye_quarterly_months || "N/A");
+  setGridCell1_(grid, 15, "B", tki.revenue_or_income_mode || "Revenue");
+  setGridCell1_(grid, 16, "B", tki.use_gross_profit_method || "Yes");
+  setGridCell1_(grid, 17, "B", tki.primary_currency || "GBP");
+  setGridCell1_(grid, 18, "B", tki.employment_allowance_eligible || "No");
+  setGridCell1_(grid, 19, "B", tki.employment_allowance_amount ?? 0);
+  setGridCell1_(grid, 20, "B", tki.cashflow_contractors_method || "Notes metadata");
+  setGridCell1_(grid, 21, "B", tki.personal_income_tax_managed || "Yes");
+
+  setGridCell1_(grid, 3, "H", "Revenue / direct costs external sheet linking");
+  setGridCell1_(grid, 3, "I", String(tki.external_sheet_linking || "No").trim().toLowerCase() === "yes" ? "Yes" : "No");
+
+  setGridCell1_(grid, 4, "D", tki.currency_symbol || "£");
+  setGridCell1_(grid, 5, "D", tki.thousands_separator || ",");
+  setGridCell1_(grid, 8, "D", tki.direct_costs_mode || "Contractors");
+  setGridCell1_(grid, 9, "D", derived.setupWarning || "OK");
+  setGridCell1_(grid, 11, "C", "Job costing style");
+  setGridCell1_(grid, 11, "D", tki.job_costing_style || "Standard");
+  setGridCell1_(grid, 12, "C", "Standard charge out rate");
+  setGridCell1_(grid, 12, "D", tki.standard_charge_out_rate ?? 0);
+  setGridCell1_(grid, 13, "C", "Standard contractor day rate");
+  setGridCell1_(grid, 13, "D", tki.contractor_day_rate ?? 0);
+  setGridCell1_(grid, 15, "D", tki.revenue_spread_method || "EvenByMonth");
+  setGridCell1_(grid, 16, "D", tki.uneven_split || "Yes");
+  setGridCell1_(grid, 18, "D", tki.no_end_date_retainer_months ?? 18);
+  const recPct = Number(tki.recharged_expenses_delivery_pct ?? 1);
+  setGridCell1_(grid, 21, "C", "Recharged expenses delivery %");
+  setGridCell1_(grid, 21, "D", recPct === 0 ? 0 : 1);
+
+  setGridCell1_(grid, 8, "F", tki.invoice_method || "Whole");
+  setGridCell1_(grid, 11, "F", tki.profit_share_pct ?? 0);
+  setGridCell1_(grid, 12, "F", tki.profit_share_accrual || "Monthly");
+  setGridCell1_(grid, 13, "F", tki.profit_share_payment || "None");
+  const da = tki.date_adjustment_rules || {};
+  setGridCell1_(grid, 15, "F", da.projectStartDate || "");
+  setGridCell1_(grid, 16, "F", da.projectEndDate || "");
+  setGridCell1_(grid, 17, "F", da.retainerDates || "");
+  setGridCell1_(grid, 18, "F", da.retainerDur || "");
+  setGridCell1_(grid, 19, "F", da.moveCrmDatesIfPast || "");
+
+  // Cash & Non-cash bank accounts (`H12:I21`, `H23:I28`)
+  const bankDetails = Array.isArray(tki.bank_account_details) ? tki.bank_account_details : [];
+  for (let i = 0; i < 10; i++) {
+    setGridCell1_(grid, 12 + i, "H", bankDetails[i]?.name || "");
+    setGridCell1_(grid, 12 + i, "I", bankDetails[i]?.id || "");
+  }
+  const nonCashDetails = Array.isArray(tki.tracked_non_cash_accounts) ? tki.tracked_non_cash_accounts : [];
+  for (let i = 0; i < 6; i++) {
+    setGridCell1_(grid, 23 + i, "H", nonCashDetails[i]?.name || "");
+    setGridCell1_(grid, 23 + i, "I", nonCashDetails[i]?.id || "");
+  }
+
+  // Product lines (`B23:B37`) & Lead sources (`G32:G60`, `G63:G72`)
+  setGridColSlice1_(grid, "B", 23, 37, Array.isArray(tki.product_lines) ? tki.product_lines : []);
+  const stdLeads = Array.isArray(tki.standard_lead_sources) ? tki.standard_lead_sources : [];
+  setGridColSlice1_(grid, "G", 32, 60, stdLeads);
+  const extraLeads = Array.isArray(tki.key_info_extra?.clientLeadSources)
+    ? tki.key_info_extra.clientLeadSources
+    : Array.isArray(tki.lead_sources)
+      ? tki.lead_sources.slice(stdLeads.length)
+      : [];
+  setGridColSlice1_(grid, "G", 63, 72, extraLeads);
+
+  // KPI rules (`B123:B140`) & Portal flags (`A142:B148`)
+  const kpiVec = kpiColourRulesTo18SlotArray(tki.kpi_colour_rules || DEFAULT_KPI_COLOUR_RULES);
+  setGridCell1_(grid, 120, "A", resetKpiToParent ? "KPI colouring rules" : tki.key_info_extra?.kpiHeaderLabel || "KPI colouring rules");
+  for (let i = 0; i < 18; i++) {
+    setGridCell1_(grid, 123 + i, "B", kpiVec[i] ?? "");
+  }
+  const pf = tki.portal_feature_flags || {};
+  setGridCell1_(grid, 142, "A", "Pulse portal settings");
+  setGridCell1_(grid, 143, "A", "Show staff costs to revenue / income ratio?");
+  setGridCell1_(grid, 143, "B", pf.showStaffCostsRatio || "Yes");
+  setGridCell1_(grid, 144, "A", "Show cash menu?");
+  setGridCell1_(grid, 144, "B", pf.showCashMenu || "Yes");
+  setGridCell1_(grid, 145, "A", "Show budget functionality?");
+  setGridCell1_(grid, 145, "B", pf.showBudget || "Yes");
+  setGridCell1_(grid, 146, "A", "Show cashflow chart?");
+  setGridCell1_(grid, 146, "B", pf.showCashflowChart || "Yes");
+  setGridCell1_(grid, 147, "A", "Show last 12 months chart?");
+  setGridCell1_(grid, 147, "B", pf.showLast12MonthsChart || "Yes");
+  setGridCell1_(grid, 148, "A", "Show trendlines?");
+  setGridCell1_(grid, 148, "B", pf.showTrendlines || "Yes");
+}
+
+/**
+ * Projects typed `tenant_key_info` fields cleanly onto a Client `KeyInfo` grid
+ * (`pulse_financial_configs.client_key_info_grid` / Sheet Bridge outbound `KeyInfo`),
+ * preserving payroll tax tables (`A77:T105`) and never writing any secrets.
+ */
+export function projectTenantKeyInfoToClientKeyInfoGrid(tki, baseGrid = null, { resetKpiToParent = false } = {}) {
+  const grid = clone2DGrid_(baseGrid);
+  if (!tki || typeof tki !== "object") return grid;
+  const derived = computeDerivedKeyInfoFields({
+    fy_start_date: tki.fy_start_date,
+    vat_quarters: tki.vat_quarters,
+    revenue_or_income_mode: tki.revenue_or_income_mode,
+    direct_costs_mode: tki.direct_costs_mode,
+    existingCorpTaxDeadline: tki.corp_tax_deadline,
+    fyStartSerial: tki.key_info_extra?.fyStartSerial ?? null,
+  });
+  applySharedKeyInfoCellsToGrid_(grid, tki, derived, { resetKpiToParent });
+  return grid;
+}
+
+/**
+ * Patches Master `master_key_info_grid` & `data_chg_alert_grid` from canonical `tenant_key_info`
+ * without ever writing OAuth tokens (`R2:U3`) or overwriting non-masked Azure secrets when absent.
+ */
+export function patchMasterGridsFromTenantKeyInfo(
+  tki,
+  { masterKeyInfoGrid = null, dataChgAlertGrid = null, rawAzureSecret = null, resetKpiToParent = false } = {}
+) {
+  const keyInfoGrid = clone2DGrid_(masterKeyInfoGrid);
+  const dcaGrid = clone2DGrid_(dataChgAlertGrid);
+
+  if (tki && typeof tki === "object") {
+    const derived = computeDerivedKeyInfoFields({
+      fy_start_date: tki.fy_start_date,
+      vat_quarters: tki.vat_quarters,
+      revenue_or_income_mode: tki.revenue_or_income_mode,
+      direct_costs_mode: tki.direct_costs_mode,
+      existingCorpTaxDeadline: tki.corp_tax_deadline,
+      fyStartSerial: tki.key_info_extra?.fyStartSerial ?? null,
+    });
+    applySharedKeyInfoCellsToGrid_(keyInfoGrid, tki, derived, { resetKpiToParent });
+
+    // Master-only KeyInfo columns
+    if (tki.key_info_extra?.parentTemplateUrl !== undefined) {
+      setGridCell1_(keyInfoGrid, 1, "E", tki.key_info_extra.parentTemplateUrl || "");
+    }
+    setGridCell1_(keyInfoGrid, 4, "Q", tki.accounting_tool || "None");
+    setGridCell1_(keyInfoGrid, 8, "Q", tki.crm_tool || "None");
+    setGridCell1_(keyInfoGrid, 9, "Q", tki.crm_drives || "NA");
+    if (tki.time_tool) setGridCell1_(keyInfoGrid, 14, "Q", tki.time_tool);
+
+    const crmConn = tki.crm_connection_config || {};
+    setGridCell1_(keyInfoGrid, 11, "X", crmConn.googleSheetUrl || "");
+    setGridCell1_(keyInfoGrid, 12, "X", crmConn.googleSheetTab || "");
+    setGridCell1_(keyInfoGrid, 13, "X", crmConn.googleSheetKeyHeaders || "");
+    setGridCell1_(keyInfoGrid, 14, "X", crmConn.googleSheetHeaderRow || "1");
+    setGridCell1_(keyInfoGrid, 16, "X", crmConn.clickUpListId || "");
+    setGridCell1_(keyInfoGrid, 17, "X", crmConn.clickUpViewId || "");
+    setGridCell1_(keyInfoGrid, 24, "X", crmConn.mondayBoardId || "");
+    const excel = crmConn.excel || {};
+    setGridCell1_(keyInfoGrid, 33, "X", excel.azureTenantId || "");
+    setGridCell1_(keyInfoGrid, 34, "X", excel.azureClientId || "");
+    if (rawAzureSecret !== null && rawAzureSecret !== undefined && rawAzureSecret !== "••••••••") {
+      setGridCell1_(keyInfoGrid, 35, "X", rawAzureSecret);
+    }
+    setGridCell1_(keyInfoGrid, 36, "X", excel.driveId || "");
+    setGridCell1_(keyInfoGrid, 37, "X", excel.fileId || "");
+    setGridCell1_(keyInfoGrid, 38, "X", excel.worksheetName || "");
+    setGridCell1_(keyInfoGrid, 39, "X", excel.range || "");
+    setGridCell1_(keyInfoGrid, 40, "X", excel.columnRow || "");
+    setGridCell1_(keyInfoGrid, 41, "X", excel.keyHeaders || "");
+
+    setGridColSlice1_(keyInfoGrid, "AT", 4, 22, Array.isArray(tki.contractor_categories) ? tki.contractor_categories : []);
+    setGridColSlice1_(keyInfoGrid, "AT", 24, 40, Array.isArray(tki.passthrough_categories) ? tki.passthrough_categories : []);
+
+    const accMap = tki.accounting_category_mappings || {};
+    setGridColSlice1_(keyInfoGrid, "BA", 2, 17, accMap.revenue || []);
+    setGridColSlice1_(keyInfoGrid, "BA", 19, 28, accMap.cosStaffCosts || []);
+    setGridColSlice1_(keyInfoGrid, "BA", 35, 43, accMap.nonCosStaffCosts || []);
+    setGridColSlice1_(keyInfoGrid, "BA", 50, 52, accMap.corporationTax || []);
+    setGridColSlice1_(keyInfoGrid, "BA", 54, 56, accMap.depreciation || []);
+    setGridColSlice1_(keyInfoGrid, "BA", 59, 78, accMap.otherCostOfSale || []);
+    setGridColSlice1_(keyInfoGrid, "BA", 81, 93, accMap.nonOperatingIncome || []);
+    setGridColSlice1_(keyInfoGrid, "BA", 101, 110, accMap.nonOperatingExpenses || []);
+    setGridColSlice1_(keyInfoGrid, "BA", 128, 180, accMap.ignore || []);
+
+    const plMap = Array.isArray(tki.product_line_mappings) ? tki.product_line_mappings : [];
+    for (let i = 0; i < 40; i++) {
+      setGridCell1_(keyInfoGrid, 23 + i, "E", plMap[i]?.crmProductLine || "");
+      setGridCell1_(keyInfoGrid, 23 + i, "F", plMap[i]?.mappedTo || "");
+    }
+    const lsMap = Array.isArray(tki.lead_source_mappings) ? tki.lead_source_mappings : [];
+    for (let i = 0; i < 44; i++) {
+      setGridCell1_(keyInfoGrid, 32 + i, "I", lsMap[i]?.crmSource || "");
+      setGridCell1_(keyInfoGrid, 32 + i, "J", lsMap[i]?.mappedTo || "");
+    }
+    const stMap = Array.isArray(tki.crm_status_mappings) ? tki.crm_status_mappings : [];
+    for (let i = 0; i < 44; i++) {
+      setGridCell1_(keyInfoGrid, 32 + i, "L", stMap[i]?.status || "");
+      setGridCell1_(keyInfoGrid, 32 + i, "M", stMap[i]?.likelihood || "");
+      setGridCell1_(keyInfoGrid, 32 + i, "N", stMap[i]?.startDateRule || "");
+    }
+
+    // CoA (`AW2:AW`), P&L categories (`BE2:BE`), Remaining categories (`BG2:BG`)
+    const coa = Array.isArray(tki.chart_of_accounts) ? tki.chart_of_accounts : [];
+    const plCats = Array.isArray(tki.pl_categories) ? tki.pl_categories : [];
+    const remCats = computeRemainingPlCategories(plCats, accMap);
+    const maxCatRows = Math.max(keyInfoGrid.length, coa.length + 1, plCats.length + 1, remCats.length + 1, 200);
+    for (let r1 = 2; r1 <= maxCatRows; r1++) {
+      const idx = r1 - 2;
+      setGridCell1_(keyInfoGrid, r1, "AW", idx < coa.length ? coa[idx] : "");
+      setGridCell1_(keyInfoGrid, r1, "BE", idx < plCats.length ? plCats[idx] : "");
+      setGridCell1_(keyInfoGrid, r1, "BG", idx < remCats.length ? remCats[idx] : "");
+    }
+
+    // DataChgAlert rules
+    const auto = tki.automation_config || {};
+    if (auto.frequencies) {
+      setGridCell1_(dcaGrid, 2, "Y", auto.frequencies.invoices ?? "");
+      setGridCell1_(dcaGrid, 3, "Y", auto.frequencies.crm ?? "");
+      setGridCell1_(dcaGrid, 4, "Y", auto.frequencies.expenses ?? "");
+    }
+    if (auto.invoices) {
+      const inv = auto.invoices;
+      setGridCell1_(dcaGrid, 32, "B", inv.monthsToCompare ?? "6");
+      setGridCell1_(dcaGrid, 33, "B", inv.monthsForOthers ?? "6");
+      setGridCell1_(dcaGrid, 39, "D", inv.handlingMethod ?? "Look for slot");
+      setGridCell1_(dcaGrid, 39, "F", inv.monthTolerance ?? "0");
+      setGridCell1_(dcaGrid, 39, "H", inv.includeHalfThird ?? "Yes");
+      setGridCell1_(dcaGrid, 50, "B", inv.defaultProjectInvoiceDetails ?? "50-50");
+      setGridCell1_(dcaGrid, 51, "B", inv.defaultRetainerInvoiceDate ?? "28");
+      setGridCell1_(dcaGrid, 52, "B", inv.defaultDaysToPay ?? "30");
+      setGridCell1_(dcaGrid, 47, "B", inv.updateDaysToPayNewMonth ?? "Yes");
+      setGridCell1_(dcaGrid, 48, "B", inv.createInvoiceRowsRetainers ?? "Yes");
+      const d = inv.discrepancies || {};
+      setGridCell1_(dcaGrid, 39, "B", d.missingInvoice ?? "Include");
+      setGridCell1_(dcaGrid, 40, "B", d.clientMismatch ?? "Include");
+      setGridCell1_(dcaGrid, 41, "B", d.invAmtMismatch ?? "Include");
+      setGridCell1_(dcaGrid, 42, "B", d.sentDateMismatch ?? "Include");
+      setGridCell1_(dcaGrid, 43, "B", d.duplicateInvNo ?? "Ignore");
+      setGridCell1_(dcaGrid, 44, "B", d.fullyPaidMismatch ?? "Include");
+      setGridCell1_(dcaGrid, 45, "B", d.statusMismatch ?? "Include");
+      setGridCell1_(dcaGrid, 46, "B", d.selectDuplicateOverride ?? "Yes");
+    }
+    if (auto.expenses) {
+      const exp = auto.expenses;
+      setGridCell1_(dcaGrid, 101, "B", exp.monthsToCompare ?? "6");
+      setGridCell1_(dcaGrid, 102, "B", exp.monthsForOthers ?? "6");
+      setGridCell1_(dcaGrid, 105, "B", exp.defaultDirectCostDetails ?? "50-50");
+      setGridCell1_(dcaGrid, 106, "B", exp.defaultRetainerExpenseDate ?? "28");
+      setGridCell1_(dcaGrid, 111, "H", exp.handlingMethod ?? "Look for slot");
+      setGridCell1_(dcaGrid, 111, "J", exp.monthTolerance ?? "0");
+      const d = exp.discrepancies || {};
+      setGridCell1_(dcaGrid, 111, "B", d.missingCost ?? "Include");
+      setGridCell1_(dcaGrid, 112, "B", d.duplicateAppId ?? "Ignore");
+      setGridCell1_(dcaGrid, 113, "B", d.descrMismatch ?? "Include");
+      setGridCell1_(dcaGrid, 114, "B", d.amountMismatch ?? "Include");
+      setGridCell1_(dcaGrid, 115, "B", d.vatMismatch ?? "Include");
+      setGridCell1_(dcaGrid, 116, "B", d.recDateMismatch ?? "Include");
+      setGridCell1_(dcaGrid, 117, "B", d.payDateMismatch ?? "Include");
+      setGridCell1_(dcaGrid, 118, "B", d.statusMismatch ?? "Include");
+    }
+    if (auto.crm) {
+      const crmAuto = auto.crm;
+      setGridCell1_(dcaGrid, 55, "B", crmAuto.monthsToCompare ?? "6");
+      setGridCell1_(dcaGrid, 56, "B", crmAuto.monthsForOthers ?? "6");
+      setGridCell1_(dcaGrid, 82, "B", crmAuto.pipelineAddJobsToConf ?? "Yes");
+      const rules = crmAuto.rules || {};
+      const patchRuleList = (startR1, nameCol, gasCol, pmaCol, list) => {
+        if (!Array.isArray(list)) return;
+        list.forEach((rule, idx) => {
+          if (rule?.label) setGridCell1_(dcaGrid, startR1 + idx, nameCol, rule.label);
+          if (rule?.gasAction) setGridCell1_(dcaGrid, startR1 + idx, gasCol, rule.gasAction);
+          if (rule?.pmaAction) setGridCell1_(dcaGrid, startR1 + idx, pmaCol, rule.pmaAction);
+        });
+      };
+      patchRuleList(59, "A", "B", "C", rules.dashPipe);
+      patchRuleList(59, "D", "E", "F", rules.dashConf);
+      patchRuleList(72, "A", "B", "C", rules.crmPipe);
+      patchRuleList(72, "D", "E", "F", rules.crmConf);
+    }
+  }
+
+  return { masterKeyInfoGrid: keyInfoGrid, dataChgAlertGrid: dcaGrid };
 }
 

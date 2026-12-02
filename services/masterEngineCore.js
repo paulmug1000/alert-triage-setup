@@ -2481,6 +2481,10 @@ export async function saveVirtualTabGrid_(
         await syncStructuredKeyInfoFromGrid_(ctx, valuesGrid).catch((e) =>
           console.warn("[masterEngineService] KeyInfo relational sync warning:", e.message)
         );
+      } else if (tabName === "DataChgAlert") {
+        await syncStructuredKeyInfoFromGrid_(ctx, null, { dataChgAlertGrid: valuesGrid }).catch((e) =>
+          console.warn("[masterEngineService] DataChgAlert relational sync warning:", e.message)
+        );
       }
       invalidateClientNativeMasterCompCache(ctx.clientName);
       if (
@@ -2655,6 +2659,10 @@ export async function saveVirtualTabGrid_(
     await syncStructuredKeyInfoFromGrid_(ctx, valuesGrid).catch((e) =>
       console.warn("[masterEngineService] KeyInfo relational sync warning:", e.message)
     );
+  } else if (sheetRole === "master" && tabName === "DataChgAlert") {
+    await syncStructuredKeyInfoFromGrid_(ctx, null, { dataChgAlertGrid: valuesGrid }).catch((e) =>
+      console.warn("[masterEngineService] DataChgAlert relational sync warning:", e.message)
+    );
   } else if (
     sheetRole === "recon" &&
     /^\d{4}$/.test(tabName) &&
@@ -2745,7 +2753,9 @@ export const PHASE4_MASTER_TAB_SET_ = new Set([
  */
 export async function syncStructuredKeyInfoFromGrid_(ctx, keyInfoGrid, extraGrids = {}) {
   const supabase = getSupabaseAdmin();
-  if (!supabase || !Array.isArray(keyInfoGrid) || !ctx?.clientId) return;
+  const hasKi = Array.isArray(keyInfoGrid) || Array.isArray(extraGrids?.masterKeyInfoGrid);
+  const hasDca = Array.isArray(extraGrids?.dataChgAlertGrid);
+  if (!supabase || (!hasKi && !hasDca) || !ctx?.clientId) return;
 
   const { data: existingRows } = await supabase
     .from("tenant_key_info")
@@ -2757,7 +2767,7 @@ export async function syncStructuredKeyInfoFromGrid_(ctx, keyInfoGrid, extraGrid
     clientId: ctx.clientId,
     clientName: ctx.clientName,
     normalizedKey: ctx.normalizedKey || normalizeClientKey_(ctx.clientName),
-    masterKeyInfoGrid: extraGrids?.masterKeyInfoGrid || keyInfoGrid,
+    masterKeyInfoGrid: extraGrids?.masterKeyInfoGrid || (Array.isArray(keyInfoGrid) ? keyInfoGrid : null),
     clientKeyInfoGrid: extraGrids?.clientKeyInfoGrid || null,
     dataChgAlertGrid: extraGrids?.dataChgAlertGrid || null,
     outgoingsA112: extraGrids?.outgoingsA112 ?? null,

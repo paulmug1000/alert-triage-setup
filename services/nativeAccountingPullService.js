@@ -66,6 +66,12 @@ import {
   normalizeVirtualMasterGrid,
   defaultSleepMs,
 } from "./nativeConnectorUtils.js";
+import {
+  derivePlCategoriesFromLines,
+  loadTenantKeyInfo,
+  patchMasterGridsFromTenantKeyInfo,
+  upsertTenantKeyInfo,
+} from "./tenantKeyInfoService.js";
 
 // ============================================================================
 // SHARED CONSTANTS & HELPERS (100% VERBATIM 1_Core_and_Xero.gs & 7_Cost_Sync.gs)
@@ -2881,6 +2887,37 @@ export async function pullNativeProfitAndLoss(ctx, options = {}) {
 
   if (persistToDb) {
     await persistPlGridToRelationalTable_(ctx, "PLFromApp", nextGrid);
+    if (ctx?.clientId) {
+      try {
+        const supabase = getSupabaseAdmin();
+        if (supabase) {
+          const plLines = await preloadClientRelationalMasterBundle(ctx, { includePlLines: true }).then((b) => b?.plLines || []);
+          const plCategories = derivePlCategoriesFromLines(plLines, {
+            headerLabel: String(reportData.headers?.[0] || "Description").trim() || "Description",
+          });
+          if (plCategories.length > 0) {
+            await upsertTenantKeyInfo(ctx, { pl_categories: plCategories }, { supabase });
+            const [tki, syncRow] = await Promise.all([
+              loadTenantKeyInfo(ctx.clientId, { bypassCache: true, supabase }),
+              supabase
+                .from("pulse_master_sync_configs")
+                .select("master_key_info_grid")
+                .eq("client_id", ctx.clientId)
+                .maybeSingle()
+                .then((r) => r.data),
+            ]);
+            if (tki && Array.isArray(syncRow?.master_key_info_grid) && syncRow.master_key_info_grid.length > 0) {
+              const { masterKeyInfoGrid } = patchMasterGridsFromTenantKeyInfo(tki, {
+                masterKeyInfoGrid: syncRow.master_key_info_grid,
+              });
+              await saveConnectorConfigPatch(ctx, { master_key_info_grid: masterKeyInfoGrid });
+            }
+          }
+        }
+      } catch (tkiPlErr) {
+        console.warn("[pullNativeProfitAndLoss] tenant_key_info pl_categories sync warning:", tkiPlErr.message);
+      }
+    }
     await stampMasterCompTimestamp(ctx, "PLComp", "C1", nowDate);
     if (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow") {
       await computeAndPersistNativeMasterComparisons(ctx, { domains: ["pl"] }).catch(() => { });
@@ -3263,6 +3300,9 @@ export async function refreshNativeChartOfAccountsDirect(ctx, options = {}) {
       master_key_info_grid: keyInfoGrid,
       accounting_coa_categories: sanitizedCategories,
     });
+    await upsertTenantKeyInfo(ctx, { chart_of_accounts: sanitizedCategories }).catch((e) =>
+      console.warn("[refreshNativeChartOfAccountsDirect] tenant_key_info CoA sync warning:", e.message)
+    );
     if (ctx.connectorPullMode !== "native") {
       await saveVirtualTabGrid_(ctx, "master", "KeyInfo", keyInfoGrid, keyInfoGrid, {}).catch(() => { });
     }

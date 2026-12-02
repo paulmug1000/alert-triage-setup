@@ -57,6 +57,19 @@ const {
   invalidateSystemHealthCache,
 } = await import("../../services/systemHealthWatchdog.js");
 const { PHASE9_BURNIN_TELEMETRY_KEY } = await import("../../services/phase9BurnInWatchdogService.js");
+const {
+  getClientSettings,
+  saveClientSettings,
+} = await import("../../services/clientSettingsService.js");
+const {
+  loadTenantKeyInfo,
+  upsertTenantKeyInfo,
+  extractTypedKeyInfoFromGrids,
+  computeDerivedKeyInfoFields,
+  computeRemainingPlCategories,
+  kpiColourRulesTo18SlotArray,
+} = await import("../../services/tenantKeyInfoService.js");
+const { loadRelationalKeyInfoContext } = await import("../../services/relationalFinancialViewHelper.js");
 
 function makeStrictHarness(fixture, extraOpts = {}) {
   invalidateSheetContextCache();
@@ -783,4 +796,381 @@ test("Cat8.8: FY-total persistence (Perf R66/R67, Dash scenarios/PL, GPbyPL, VAT
   assert.ok(driftIssue, "Production burn-in drift must surface Check #13 phase9_burnin_parity_drift");
   assert.equal(driftIssue.severity, "critical");
   assert.equal(driftIssue.immediateEmail, true);
+});
+
+test("Cat8.9: Stage 9B-2b clientSettings relational round-trip, Azure secret redaction, Outgoings!A112 sync & Bugs #1-#4 (0 Sheets calls)", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture({ includeTabHeaders: true });
+  const nowIso = new Date().toISOString();
+
+  // Ensure Client KeyInfo grid has blank KPI rows 123..140 so Bug #2 proves object kpi_colour_rules drives thresholdsRaw
+  while (fixture.tables.pulse_financial_configs[0].client_key_info_grid.length < 150) {
+    fixture.tables.pulse_financial_configs[0].client_key_info_grid.push([]);
+  }
+  // Pre-seed Master sync config & Outgoings!A112 in fixture
+  fixture.tables.pulse_master_sync_configs = [
+    {
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      master_key_info_grid: [],
+      data_chg_alert_grid: [],
+      inv_app_list_meta: { headerRows: [["", "", "", "", "", "StripPre"]], extraCells: [] },
+      jnl_app_list_meta: { headerRows: [[], ["", "", "", "", "", "Actual"]] },
+      crm_list_config: { headerRows: [[], new Array(135).fill("")] },
+      crm_comp_controls: { headerRows: [[], [], [], [], []] },
+      accounting_coa_categories: ["200 - Sales", "400 - Advertising"],
+      crm_raw_headers: ["Deal Name", "Amount", "Stage"],
+      updated_at: nowIso,
+    },
+  ];
+  fixture.tables.pulse_outgoing_items = [
+    ...(fixture.tables.pulse_outgoing_items || []),
+    {
+      id: "00000000-0000-4000-8000-000000009912",
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      section: "making_up_cos",
+      sort_order: 112,
+      sheet_row_num: 112,
+      name: "0%",
+      vat_applicable: "No",
+      invoice_timing: "Curr",
+      payment_timing: "Curr",
+      delivery_pct: 0,
+      is_hidden: false,
+      is_system_row: false,
+      monthly_amounts: {},
+      monthly_ym_amounts: {},
+      fy_totals: {},
+      raw_scalars: { "0": 0 },
+      custom_formulas: {},
+      cell_notes: {},
+      field_formulas: {},
+      field_notes: {},
+    },
+  ];
+  fixture.tables.sync_schedules = [
+    {
+      id: "00000000-0000-4000-8000-000000009991",
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      module: "invoices",
+      frequency: "4 hrs",
+      is_enabled: true,
+      metadata: {},
+    },
+  ];
+  // Populate initial typed Master fields so Bug #3 can verify Master-only preservation
+  Object.assign(fixture.tables.tenant_key_info[0], {
+    fy_start_date: "1-Apr-2025",
+    accounting_category_mappings: { revenue: ["Sales"], ignore: ["Total Income"] },
+    chart_of_accounts: ["200 - Sales", "400 - Advertising"],
+    pl_categories: ["Description", "Sales", "Advertising", "Total Income"],
+    crm_connection_config: { googleSheetUrl: "", excel: { hasAzureClientSecret: false } },
+    automation_config: { frequencies: { invoices: "4 hrs", crm: "1 hr", expenses: "4 hrs" } },
+    crm_status_mappings: [{ status: "Proposal", likelihood: "50%", startDateRule: "Actual" }],
+    product_line_mappings: [{ crmProductLine: "Retainer", mappedTo: "Strategy" }],
+    lead_source_mappings: [{ crmSource: "Web", mappedTo: "Inbound" }],
+    kpi_colour_rules: {
+      grossProfit: { greenAbove: 0.55, orangeAbove: 0.45 },
+      overheads: { redAbove: 0.3, greenAbove: 0 },
+      operatingProfit: { greenAbove: 0.2, orangeAbove: 0.1 },
+      staffCostsRatio: { redAbove: 0.72, orangeAbove: 0.65, greenAbove: 0.52 },
+    },
+  });
+
+  const { rawSheets, supabase } = makeStrictHarness(fixture);
+  rawSheets.__failNext({
+    method: "*",
+    error: new Error("FATAL: Google Sheets called during Stage 9B-2b relational settings execution"),
+  });
+
+  const sbCtx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+
+  // Bug #2: Object kpi_colour_rules resolves to 18-slot vector & relationalFinancialViewHelper thresholdsRaw
+  const kpiVec = kpiColourRulesTo18SlotArray(fixture.tables.tenant_key_info[0].kpi_colour_rules);
+  assert.equal(kpiVec.length, 18);
+  assert.equal(kpiVec[0], 0.55);
+  assert.equal(kpiVec[1], 0.45);
+  assert.equal(kpiVec[5], 0.3);
+  assert.equal(kpiVec[10], 0.2);
+  assert.equal(kpiVec[15], 0.72);
+  assert.equal(kpiVec[17], 0.52);
+
+  const finKiCtx = await loadRelationalKeyInfoContext(sbCtx, { bypassCache: true });
+  assert.ok(finKiCtx, "loadRelationalKeyInfoContext must resolve");
+  assert.equal(finKiCtx.thresholdsRaw[0], "0.55");
+  assert.equal(finKiCtx.thresholdsRaw[17], "0.52");
+
+  // Bug #1: invalidateTenantKeyInfoCache clears BOTH name-keyed and id:<uuid> L1 cache entries
+  const cachedFirst = await loadTenantKeyInfo(fixture.clientId);
+  assert.equal(cachedFirst.vat_rate, 0.2);
+  await upsertTenantKeyInfo(sbCtx, { ...cachedFirst, vat_rate: 0.25 }, { supabase });
+  const reloadedById = await loadTenantKeyInfo(fixture.clientId);
+  assert.equal(reloadedById.vat_rate, 0.25, "UUID cache key must be invalidated after upsertTenantKeyInfo");
+
+  // Bug #3: extractTypedKeyInfoFromGrids with clientKeyInfoGrid & preserveMasterOnlyFields preserves Master columns
+  const preservedTki = extractTypedKeyInfoFromGrids({
+    clientId: fixture.clientId,
+    clientName: fixture.clientName,
+    normalizedKey: sbCtx.normalizedKey,
+    clientKeyInfoGrid: fixture.tables.pulse_financial_configs[0].client_key_info_grid,
+    existingTenantKeyInfo: fixture.tables.tenant_key_info[0],
+    preserveMasterOnlyFields: true,
+  });
+  assert.deepEqual(preservedTki.accounting_category_mappings.revenue, ["Sales"]);
+  assert.deepEqual(preservedTki.chart_of_accounts, ["200 - Sales", "400 - Advertising"]);
+  assert.deepEqual(preservedTki.pl_categories, ["Description", "Sales", "Advertising", "Total Income"]);
+  assert.equal(preservedTki.crm_status_mappings.length, 1);
+  assert.equal(preservedTki.product_line_mappings.length, 1);
+  assert.equal(preservedTki.lead_source_mappings.length, 1);
+
+  // Bug #4: DataChgAlert-only sync updates automation_config without wiping KeyInfo columns
+  const dcaGrid = [];
+  dcaGrid[1] = [];
+  dcaGrid[1][24] = "2 hrs";
+  dcaGrid[2] = [];
+  dcaGrid[2][24] = "30 mins";
+  dcaGrid[3] = [];
+  dcaGrid[3][24] = "1 hr";
+  const dcaSyncedTki = extractTypedKeyInfoFromGrids({
+    clientId: fixture.clientId,
+    clientName: fixture.clientName,
+    normalizedKey: sbCtx.normalizedKey,
+    dataChgAlertGrid: dcaGrid,
+    existingTenantKeyInfo: preservedTki,
+  });
+  assert.equal(dcaSyncedTki.automation_config.frequencies.invoices, "2 hrs");
+  assert.equal(dcaSyncedTki.automation_config.frequencies.crm, "30 mins");
+  assert.equal(dcaSyncedTki.automation_config.frequencies.expenses, "1 hr");
+  assert.equal(dcaSyncedTki.primary_currency, "GBP");
+
+  // Derived fields & remaining P&L categories
+  const derived = computeDerivedKeyInfoFields({
+    fy_start_date: "1-Apr-2025",
+    vat_quarters: "Feb-Apr, May-Jul, Aug-Oct, Nov-Jan",
+    revenue_or_income_mode: "Income",
+    direct_costs_mode: "Contractors",
+  });
+  assert.equal(derived.vat_payment_months, "Mar, Jun, Sep, Dec");
+  assert.equal(derived.setupWarning, "NOT ALLOWED");
+  assert.ok(Number(derived.corp_tax_deadline) > 45000);
+  assert.deepEqual(
+    computeRemainingPlCategories(
+      ["Description", "Sales", "Advertising", "Total Income"],
+      { revenue: ["Sales"], ignore: ["Total Income"] }
+    ),
+    ["Description", "Advertising"]
+  );
+
+  // Full 8-section saveClientSettings & getClientSettings round-trip (0 Sheets calls + no plaintext secret)
+  const AZURE_SECRET = "super-secret-azure-9b2b";
+  const saveRes = await saveClientSettings({
+    clientName: fixture.clientName,
+    masterSheetId: fixture.masterSheetId,
+    clientSheetId: fixture.clientSheetId,
+    deferMasterRecompute: true,
+    settings: {
+      main: {
+        pulseStartDate: "1-Apr-2025",
+        vatQuarters: "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec",
+        vatPaymentScheme: "Cash",
+        vatRate: "20%",
+        payeCycle: "Quarterly",
+        employmentAllowanceEligible: "Yes",
+        employmentAllowanceAmount: "5000",
+        primaryCurrency: "GBP",
+        externalSheetLinking: "No",
+      },
+      customisation: {
+        revenueFocus: "Revenue",
+        directCostsMode: "Contractors",
+        taxPaymentMethod: "Equal",
+        currencySymbol: "£",
+        thousandsSeparator: ",",
+        invoiceMethod: "Whole",
+        profitSharePercent: "15%",
+        profitShareAccrual: "Monthly",
+        profitSharePayment: "YearlyM13",
+        makingUpCostOfSalePercent: "12.5",
+        kpiColouring: {
+          grossProfit: { greenAbove: "52%", orangeAbove: "46%" },
+          overheads: { redAbove: "31%", greenAbove: "0%" },
+          operatingProfit: { greenAbove: "18%", orangeAbove: "8%" },
+          staffCostsRatio: { redAbove: "70%", orangeAbove: "65%", greenAbove: "55%" },
+        },
+      },
+      accounting: {
+        toolInUse: "Xero",
+        invoiceNumberFormatting: "Actual",
+        expenseStatusMapping: "Estimated",
+        bankAccounts: ["Operating", "Savings"],
+        bankAccountIds: ["id-op", "id-sav"],
+        bankAccountDetails: [
+          { name: "Operating", id: "id-op" },
+          { name: "Savings", id: "id-sav" },
+        ],
+        nonCashBankAccounts: ["Stripe"],
+        nonCashBankAccountIds: ["id-stripe"],
+        nonCashBankAccountDetails: [{ name: "Stripe", id: "id-stripe" }],
+        contractorsManual: ["610 - Contractors"],
+        passThroughManual: ["620 - PassThrough"],
+        rechargedExpensesDeliveryPct: "0%",
+        mappings: {
+          revenue: ["Sales"],
+          cosStaffCosts: [],
+          nonCosStaffCosts: [],
+          corporationTax: [],
+          depreciation: [],
+          otherCostOfSale: [],
+          nonOperatingIncome: [],
+          nonOperatingExpenses: [],
+          ignore: ["Total Income"],
+        },
+      },
+      crm: {
+        toolInUse: "HubSpot",
+        crmDrives: "Confirmed",
+        googleSheetTab: "",
+        googleSheetKeyHeaders: "",
+        googleSheetHeaderRow: "1",
+        clickUpListId: "cu-1",
+        clickUpViewId: "view-2",
+        mondayBoardId: "mon-3",
+        excel: {
+          azureTenantId: "ten-1",
+          azureClientId: "cli-1",
+          azureClientSecret: AZURE_SECRET,
+          driveId: "drv-1",
+          fileId: "fil-1",
+          worksheetName: "Sheet1",
+          range: "A1:Z100",
+          columnRow: "1",
+          keyHeaders: "Deal,Amount",
+        },
+        fieldMappings: [
+          { key: "client", crmField: "Account Name", formatRule: "String" },
+          { key: "job", crmField: "Deal Name", formatRule: "" },
+          { key: "projectCode", crmField: "Code", formatRule: "" },
+          { key: "revenue", crmField: "Value", formatRule: "Actual" },
+          { key: "directCosts", crmField: "Costs", formatRule: "" },
+          { key: "startDate", crmField: "Start", formatRule: "Actual" },
+          { key: "endDate", crmField: "End", formatRule: "Actual" },
+          { key: "likelihood", crmField: "Prob", formatRule: "Actual" },
+          { key: "status", crmField: "Stage", formatRule: "" },
+          { key: "projectRetainer", crmField: "Type", formatRule: "From CRM" },
+          { key: "leadSource", crmField: "Source", formatRule: "Mapped" },
+          { key: "dateAddedToPipeline", crmField: "Created", formatRule: "" },
+          { key: "productLine", crmField: "Service", formatRule: "Mapped" },
+        ],
+        jobDefinitions: {
+          confirmedLikelihood: "90%",
+          confirmedStatus: "Won",
+          confirmedOperator: "And",
+          pipelineExcludedStatuses: "Lost,Archived",
+        },
+      },
+      crmStatusMapping: [{ status: "Proposal", likelihood: "60%", startDateRule: "Actual" }],
+      jobs: {
+        jobCostingStyle: "JobCosting",
+        standardChargeOutRate: "3000",
+        contractorDayRate: "1500",
+        dateAdjustment: {
+          projectStartDate: "1st of month",
+          projectEndDate: "Last of month",
+          retainerDates: "Actual",
+          retainerDur: "Exact",
+          moveCrmDatesIfPast: "Yes",
+          noEndDateRetainerMonths: "12",
+        },
+        productLines: ["Strategy", "Delivery"],
+        productLineMappings: [{ crmProductLine: "Retainer", mappedTo: "Strategy" }],
+        leadSources: ["Partner"],
+        leadSourceMappings: [{ crmSource: "Web", mappedTo: "Inbound" }],
+      },
+      automation: {
+        frequencies: { invoices: "1 hr", crm: "15 mins", expenses: "2 hrs" },
+        invoices: { monthsToCompare: "12", discrepancies: { missingInvoice: "Ignore" } },
+        expenses: { monthsToCompare: "9", discrepancies: { missingCost: "Ignore" } },
+        crm: { monthsToCompare: "4", pipelineAddJobsToConf: "No" },
+      },
+      pulse: {
+        showStaffCostsRatio: "Yes",
+        showCashMenu: "No",
+        showBudget: "Yes",
+        showCashflowChart: "Yes",
+        showLast12MonthsChart: "No",
+        showTrendlines: "Yes",
+      },
+    },
+  });
+  assert.equal(saveRes.success, true);
+
+  // Rule 15: Plaintext Azure secret MUST NEVER appear in tenant_key_info
+  const { data: savedTki } = await supabase
+    .from("tenant_key_info")
+    .select("*")
+    .eq("client_id", fixture.clientId)
+    .single();
+  assert.equal(JSON.stringify(savedTki).includes(AZURE_SECRET), false, "Plaintext Azure secret leaked into tenant_key_info!");
+  assert.equal(savedTki.crm_connection_config?.excel?.hasAzureClientSecret, true);
+  assert.equal(savedTki.making_up_cos_pct, 0.125);
+
+  // Outgoings!A112 synchronized
+  const { data: out112 } = await supabase
+    .from("pulse_outgoing_items")
+    .select("name, raw_scalars, sheet_row_num")
+    .eq("client_id", fixture.clientId)
+    .eq("sheet_row_num", 112)
+    .single();
+  assert.equal(out112.name, "12.5%");
+  assert.equal(out112.raw_scalars["0"], 0.125);
+
+  // JobCosting headers provisioned onto pulse_master_sync_configs.crm_comp_controls
+  const { data: savedSyncCfg } = await supabase
+    .from("pulse_master_sync_configs")
+    .select("crm_comp_controls, master_key_info_grid")
+    .eq("client_id", fixture.clientId)
+    .single();
+  assert.equal(savedSyncCfg.crm_comp_controls?.headerRows?.[4]?.[66], "Date job will start");
+  assert.equal(savedSyncCfg.master_key_info_grid?.[34]?.[23], AZURE_SECRET);
+
+  // Read back via getClientSettings with 0 Google Sheets calls
+  const readBack = await getClientSettings({
+    clientName: fixture.clientName,
+    masterSheetId: fixture.masterSheetId,
+    clientSheetId: fixture.clientSheetId,
+    bypassCache: true,
+  });
+  assert.equal(readBack.main.vatPaymentScheme, "Cash");
+  assert.equal(readBack.main.employmentAllowanceAmount, "5000");
+  assert.equal(readBack.customisation.makingUpCostOfSalePercent, "12.5%");
+  assert.equal(readBack.customisation.kpiColouring.grossProfit.greenAbove, "52.00%");
+  assert.equal(readBack.accounting.invoiceNumberFormatting, "Actual");
+  assert.equal(readBack.accounting.expenseStatusMapping, "Estimated");
+  assert.equal(readBack.accounting.rechargedExpensesDeliveryPct, "0%");
+  assert.deepEqual(readBack.accounting.sheetRemainingCategories, ["Description", "Advertising"]);
+  assert.equal(readBack.crm.excel.azureClientSecret, "••••••••");
+  assert.equal(readBack.crm.jobDefinitions.confirmedLikelihood, "90%");
+  assert.equal(readBack.jobs.jobCostingStyle, "JobCosting");
+  assert.equal(readBack.jobs.standardChargeOutRate, "3000");
+  assert.equal(readBack.jobs.dateAdjustment.noEndDateRetainerMonths, "12");
+  assert.equal(readBack.automation.frequencies.invoices, "1 hr");
+  assert.equal(readBack.pulse.showCashMenu, "No");
+
+  // Master-owned fields must prefer masterKeyInfoGrid over stale clientKeyInfoGrid (The Anteroom CoA / Get Better #REF!)
+  const staleClientKi = Array.from({ length: 40 }, () => []);
+  staleClientKi[1][48] = "325 - Stale";
+  staleClientKi[31][8] = "#REF! ()";
+  const freshMasterKi = Array.from({ length: 40 }, () => []);
+  freshMasterKi[1][48] = "325 - Fresh";
+  freshMasterKi[31][8] = "";
+  const masterPrefTki = extractTypedKeyInfoFromGrids({
+    clientId: fixture.clientId,
+    clientName: fixture.clientName,
+    normalizedKey: sbCtx.normalizedKey,
+    masterKeyInfoGrid: freshMasterKi,
+    clientKeyInfoGrid: staleClientKi,
+  });
+  assert.deepEqual(masterPrefTki.chart_of_accounts, ["325 - Fresh"]);
+  assert.deepEqual(masterPrefTki.lead_source_mappings, []);
 });

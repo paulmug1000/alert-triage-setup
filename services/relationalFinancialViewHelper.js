@@ -15,7 +15,7 @@
 
 import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
-import { loadTenantKeyInfo, PROTOTYPE_KEYS } from "./tenantKeyInfoService.js";
+import { loadTenantKeyInfo, kpiColourRulesTo18SlotArray, PROTOTYPE_KEYS } from "./tenantKeyInfoService.js";
 import {
   preloadClientRelationalFinancialsBundle,
   reconstructRelationalFinancialTabFromBundle,
@@ -207,7 +207,7 @@ export async function loadRelationalKeyInfoContext(
           return out;
         })();
 
-  const kpiRules = Array.isArray(tki?.kpi_colour_rules) ? tki.kpi_colour_rules : [];
+  const kpiRules = kpiColourRulesTo18SlotArray(tki?.kpi_colour_rules);
   const thresholdsRaw = Array.from({ length: 18 }, (_, i) => {
     const gridV = gridStr(123 + i, 1);
     if (gridV !== "") return gridV;

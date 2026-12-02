@@ -99,6 +99,7 @@ import {
   saveVirtualTabGrid_,
 } from "./masterEngineService.js";
 import { scheduleBackgroundClientRecompute_ } from "./masterEngineRecomputeService.js";
+import { upsertTenantKeyInfo } from "./tenantKeyInfoService.js";
 
 const MIGRATION_0024_PATH = path.join(
   process.cwd(),
@@ -2098,6 +2099,10 @@ export async function setMakingUpCosTargetDirect({
     const { error } = await supabase.from("pulse_outgoing_items").insert(payload);
     if (error) throw new Error(`Failed inserting Making up CoS target: ${error.message}`);
   }
+
+  await upsertTenantKeyInfo(sbCtx, { making_up_cos_pct: cleanNum / 100 }, { supabase }).catch((e) =>
+    console.warn("[setMakingUpCosTargetDirect] tenant_key_info sync warning:", e.message)
+  );
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], { skipPrimaryRelationalInputsSync: true });
 

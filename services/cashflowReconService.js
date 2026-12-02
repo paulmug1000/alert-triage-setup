@@ -9,6 +9,8 @@ import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } 
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { saveCashflowReconCellsDirect } from "./relationalViewsService.js";
 import { evaluateSafeArithmetic } from "../utils/helpers.js";
+import { waitUntil } from "@vercel/functions";
+import { unwrapSheetId } from "./sheetTokenService.js";
 
 
 // Google Sheets light green 3 (used on Incredibble Cash tab)
@@ -155,6 +157,9 @@ export function isAllowedNonAdminReconFormula_(str) {
   if (/^=IMPORTRANGE\(\s*KeyInfo!\$G\$1\s*,\s*"'[0-9]{4}'!X[0-9]+"\s*\)\s*-\s*\$?[A-Z]{1,2}\$?[0-9]+$/i.test(s)) {
     return true;
   }
+  if (/^=-\$?[A-Z]{1,2}\$?\d+$/i.test(s)) {
+    return true;
+  }
   if (/^=-?\d+(?:\.\d+)?-(?:\$?[A-Z]{1,2}\$?\d+|\(\$?[A-Z]{1,2}\$?\d+(?:\+\$?[A-Z]{1,2}\$?\d+)+\)|SUM\(\$?[A-Z]{1,2}\$?\d+:\$?[A-Z]{1,2}\$?\d+\))$/i.test(s)) {
     return true;
   }
@@ -213,8 +218,8 @@ export async function getCashflowReconData({
   if (!clientSheetId) throw new Error("Missing clientSheetId");
 
   const sheets = await getSheetsClient();
-  const cleanClientSheetId = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
-  const cleanReconSheetId = reconSheetId || extractSheetIdFromUrl(reconSheetUrl);
+  const cleanClientSheetId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
+  const cleanReconSheetId = unwrapSheetId(reconSheetId || extractSheetIdFromUrl(reconSheetUrl));
   let cleanMasterSheetId = masterSheetId ? (extractSheetIdFromUrl(masterSheetId) || String(masterSheetId).trim()) : "";
   if (!cleanMasterSheetId) {
     const ctx = await resolveSupabaseSheetContext({
@@ -254,13 +259,54 @@ export async function getCashflowReconData({
   // Recon tab name format: YYMM e.g. "2608"
   const reconTabName = `${String(targetYear).slice(-2)}${String(targetMonth + 1).padStart(2, "0")}`;
 
-  // 2. Fetch Cash tab and KeyInfo!B10 (Tax payment method) from Client Sheet
+  // 2. Fetch Cash + KeyInfo!B10, Recon metadata/tabs, PLComp, and Salaries prefetch concurrently
   const FIELDS = "sheets(properties(sheetId,title),data.rowData.values(formattedValue,effectiveValue,note,userEnteredValue,effectiveFormat(backgroundColor,textFormat(bold,italic,foregroundColor),horizontalAlignment,borders)))";
-  const res = await withRetry(() => sheets.spreadsheets.get({
-    spreadsheetId: cleanClientSheetId,
-    ranges: ["Cash!A1:AK45", "KeyInfo!B10"],
-    fields: FIELDS,
-  }));
+  const reconRangesToFetch = [
+    `'${reconTabName}'!U3:X16`,
+    `'${reconTabName}'!A3:Q200`,
+    `'${reconTabName}'!U20:X65`,
+    `'${reconTabName}'!Z4:AR60`,
+    `'${reconTabName}'!AT4:BL40`,
+    `'${reconTabName}'!AT48:BK75`,
+    `'${reconTabName}'!CD4:CN60`,
+    `'${reconTabName}'!CZ3:DA60`,
+    `'KeyInfo'!H12:H21`,
+    `'KeyInfo'!H23:I28`,
+    `'${reconTabName}'!DA1`,
+    `'${reconTabName}'!CR1:CR2`,
+  ];
+  const [res, prefetchedReconMeta, prefetchedReconBatchRes, prefetchedPlCompRes, prefetchedSalRes] = await Promise.all([
+    withRetry(() => sheets.spreadsheets.get({
+      spreadsheetId: cleanClientSheetId,
+      ranges: ["Cash!A1:AK45", "KeyInfo!B10"],
+      fields: FIELDS,
+    })),
+    cleanReconSheetId
+      ? withRetry(() => sheets.spreadsheets.get({
+        spreadsheetId: cleanReconSheetId,
+        fields: "sheets.properties.title",
+      })).catch((err) => ({ _error: err }))
+      : Promise.resolve(null),
+    cleanReconSheetId
+      ? withRetry(() => sheets.spreadsheets.values.batchGet({
+        spreadsheetId: cleanReconSheetId,
+        ranges: reconRangesToFetch,
+        valueRenderOption: "FORMATTED_VALUE",
+      })).catch((err) => ({ _error: err }))
+      : Promise.resolve(null),
+    cleanReconSheetId && cleanMasterSheetId
+      ? withRetry(() => sheets.spreadsheets.values.batchGet({
+        spreadsheetId: cleanMasterSheetId,
+        ranges: ["PLComp!E89:E596", "PLComp!E30:E49"],
+        valueRenderOption: "FORMATTED_VALUE",
+      })).catch(() => null)
+      : Promise.resolve(null),
+    withRetry(() => sheets.spreadsheets.values.batchGet({
+      spreadsheetId: cleanClientSheetId,
+      ranges: ["Salaries!A1:JC3", "Salaries!A304:JC353", "Salaries!A4:JC53"],
+      valueRenderOption: "FORMATTED_VALUE",
+    })).catch(() => null),
+  ]);
 
   const cashSheet = res.data.sheets.find(s => s.properties.title === "Cash") || res.data.sheets[0];
   const cashTabSheetId = cashSheet?.properties?.sheetId ?? 0;
@@ -504,8 +550,9 @@ export async function getCashflowReconData({
 
   if (cleanReconSheetId) {
     try {
-      // Check tabs in Recon sheet
-      const reconMeta = await withRetry(() => sheets.spreadsheets.get({
+      // Check tabs in Recon sheet (reusing parallel prefetch)
+      if (prefetchedReconMeta?._error) throw prefetchedReconMeta._error;
+      const reconMeta = prefetchedReconMeta || await withRetry(() => sheets.spreadsheets.get({
         spreadsheetId: cleanReconSheetId,
         fields: "sheets.properties.title"
       }));
@@ -532,20 +579,22 @@ export async function getCashflowReconData({
           `'${reconTabName}'!CR1:CR2`    // [11] Month ready & checkbox gate
         ];
 
-        const [reconBatchRes, plCompRes] = await Promise.all([
-          withRetry(() => sheets.spreadsheets.values.batchGet({
+        const reconBatchRes = prefetchedReconBatchRes && !prefetchedReconBatchRes._error
+          ? prefetchedReconBatchRes
+          : await withRetry(() => sheets.spreadsheets.values.batchGet({
             spreadsheetId: cleanReconSheetId,
             ranges: rangesToFetch,
             valueRenderOption: "FORMATTED_VALUE"
-          })),
+          }));
+        const plCompRes = prefetchedPlCompRes || (
           cleanMasterSheetId
-            ? withRetry(() => sheets.spreadsheets.values.batchGet({
+            ? await withRetry(() => sheets.spreadsheets.values.batchGet({
               spreadsheetId: cleanMasterSheetId,
               ranges: ["PLComp!E89:E596", "PLComp!E30:E49"],
               valueRenderOption: "FORMATTED_VALUE"
             })).catch(() => null)
-            : Promise.resolve(null)
-        ]);
+            : null
+        );
 
         const activePlCompCategories = plCompRes?.data?.valueRanges
           ? extractActivePlCompCategories(
@@ -971,7 +1020,8 @@ export async function getCashflowReconData({
       clientSheetId: cleanClientSheetId,
       targetMonthInfo,
       bankTransactions,
-      cashflowComparisons
+      cashflowComparisons,
+      preloadedSalRes: prefetchedSalRes,
     });
     staffPayrollBreakdown = payrollResult.staff || [];
     generatedSalariesNote = payrollResult.generatedNote || "";
@@ -1045,9 +1095,13 @@ async function ensureClientReconSheetUrl_(sheets, cleanClientSheetId, automation
     let reconUrl = "";
     if (isSupabaseConfigured() && await isSupabaseControlPlaneActive()) {
       const sb = getSupabaseAdmin();
-      const { data: sbClients } = await sb
-        .from("clients")
-        .select("client_name, client_sheet_id, recon_sheet_url, recon_sheet_id");
+      let q = sb.from("clients").select("client_name, client_sheet_id, recon_sheet_url, recon_sheet_id");
+      const cleanName = String(clientName || "").trim();
+      const filters = [];
+      if (cleanName) filters.push(`client_name.ilike.${cleanName.replace(/[%_,()]/g, "")}`);
+      if (cleanClientSheetId) filters.push(`client_sheet_id.ilike.%${String(cleanClientSheetId).replace(/[%_,()]/g, "")}%`);
+      if (filters.length > 0) q = q.or(filters.join(","));
+      const { data: sbClients } = await q.limit(10);
       const sbMatch = (sbClients || []).find(
         c => matchesClientName(c.client_name, clientName) || (cleanClientSheetId && String(c.client_sheet_id || "").includes(cleanClientSheetId))
       );
@@ -1058,20 +1112,6 @@ async function ensureClientReconSheetUrl_(sheets, cleanClientSheetId, automation
             ? rawRecon
             : `https://docs.google.com/spreadsheets/d/${rawRecon}/edit`;
         }
-      }
-    }
-    if (!reconUrl && automationCommanderSheetId) {
-      const acRes = await withRetry(() => sheets.spreadsheets.values.get({
-        spreadsheetId: automationCommanderSheetId,
-        range: "AutoUpdates!A2:O100"
-      }));
-      const rows = acRes.data?.values || [];
-      const match = rows.find(r => matchesClientName(r[0], clientName) || (r[11] && r[11].includes(cleanClientSheetId)));
-      if (match && match[9]) {
-        const rawRecon = String(match[9]).trim();
-        reconUrl = rawRecon.startsWith("http")
-          ? rawRecon
-          : `https://docs.google.com/spreadsheets/d/${rawRecon}/edit`;
       }
     }
 
@@ -1098,13 +1138,14 @@ async function buildStaffPayrollBreakdown_({
   clientSheetId,
   targetMonthInfo,
   bankTransactions,
-  cashflowComparisons
+  cashflowComparisons,
+  preloadedSalRes = null,
 }) {
   try {
     const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const targetLabel = `${SHORT_MONTHS[targetMonthInfo.month]} ${String(targetMonthInfo.year).slice(-2)}`;
 
-    const salRes = await withRetry(() => sheets.spreadsheets.values.batchGet({
+    const salRes = preloadedSalRes || await withRetry(() => sheets.spreadsheets.values.batchGet({
       spreadsheetId: clientSheetId,
       ranges: [
         "Salaries!A1:JC3",
@@ -1460,25 +1501,37 @@ export async function syncReconBankTransactions({
   }
 
   const sheets = await getSheetsClient();
-  const cleanId = extractSheetIdFromUrl(reconSheetId) || reconSheetId;
+  const cleanId = unwrapSheetId(extractSheetIdFromUrl(reconSheetId) || reconSheetId);
+  const bankOnlyTxns = (transactions || []).filter(tx => tx.isReconciled !== false && !tx.unreconRowNum && tx.source !== "unreconciled_pasted");
+
+  // Check existing populated row count past 200 so leftover rows are never orphaned
+  let existingLastRow = 200;
+  try {
+    const existingColA = await withRetry(() => sheets.spreadsheets.values.get({
+      spreadsheetId: cleanId,
+      range: `'${tabName}'!A3:A1500`,
+      valueRenderOption: "FORMATTED_VALUE",
+    }));
+    const len = (existingColA.data?.values || []).length;
+    if (len > 0) existingLastRow = Math.max(200, 2 + len + 5);
+  } catch { }
+  const clearEndRow = Math.max(200, existingLastRow, 2 + bankOnlyTxns.length + 5);
 
   // 1. Manage background formatting FIRST while the Recon sheet is idle (<1s):
-  // reset regular rows to white, and highlight newly reconciled rows green (#dcfce7)
-  if (transactions.length > 0) {
+  // reset regular rows to white, and highlight newly reconciled bank-feed rows green (#dcfce7)
+  if (bankOnlyTxns.length > 0 || transactions.length > 0) {
     try {
       const tabGid = await getSheetGid(sheets, cleanId, tabName);
       const WHITE_RGB = { red: 1, green: 1, blue: 1 };
       const NEW_GREEN_RGB = { red: 0.862745, green: 0.988235, blue: 0.905882 }; // #dcfce7
 
-      // Reset all active bank feed rows (and clear any past highlights up to row 150) to white
-      const maxRowToClear = Math.max(2 + transactions.length, 120);
       const colorRequests = [
         {
           repeatCell: {
             range: {
               sheetId: tabGid,
               startRowIndex: 2, // Row 3 (0-indexed)
-              endRowIndex: maxRowToClear,
+              endRowIndex: clearEndRow,
               startColumnIndex: 1, // Col B
               endColumnIndex: 16   // Col P
             },
@@ -1492,8 +1545,8 @@ export async function syncReconBankTransactions({
         }
       ];
 
-      // Highlight only genuinely newly reconciled transactions in light green
-      transactions.forEach((tx, idx) => {
+      // Highlight only genuinely newly reconciled transactions in bankOnlyTxns
+      bankOnlyTxns.forEach((tx, idx) => {
         if (tx.isNew) {
           colorRequests.push({
             repeatCell: {
@@ -1524,13 +1577,11 @@ export async function syncReconBankTransactions({
     }
   }
 
-  // 2. Clear existing A3:J200 and Q3:Q200, then write transaction values SECOND
-  const bankOnlyTxns = (transactions || []).filter(tx => tx.isReconciled !== false && !tx.unreconRowNum && tx.source !== "unreconciled_pasted");
-
+  // 2. Clear existing A3:J<clearEndRow> and Q3:Q<clearEndRow>, then write transaction values SECOND
   await withRetry(() => sheets.spreadsheets.values.batchClear({
     spreadsheetId: cleanId,
     requestBody: {
-      ranges: [`'${tabName}'!A3:J200`, `'${tabName}'!Q3:Q200`]
+      ranges: [`'${tabName}'!A3:J${clearEndRow}`, `'${tabName}'!Q3:Q${clearEndRow}`]
     },
     _skipFormulaRecompute: bankOnlyTxns.length > 0,
   }));
@@ -1798,7 +1849,7 @@ export async function updateCashAdjustment({
 
   await invalidatePmaClientCache(cleanClientSheetId, directRes?.masterSheetId || null, ["cash"]).catch(() => { });
 
-  (async () => {
+  try { waitUntil((async () => {
     let resolvedClient = directRes?.clientName || clientName || "";
     if (!resolvedClient) {
       resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
@@ -1818,7 +1869,7 @@ export async function updateCashAdjustment({
         clientName: resolvedClient
       }
     });
-  })().catch(e => console.error("PMA log failed:", e));
+  })().catch(e => console.error("PMA log failed:", e))); } catch { }
 
   return { success: true, cellRef: `${colLetter}${rowNum}`, formattedValue };
 }
@@ -1884,7 +1935,7 @@ export async function toggleCashCellResolved({
   await invalidatePmaClientCache(cleanClientSheetId, directRes?.masterSheetId || null, ["cash"]).catch(() => { });
 
   const colLetter = colIndexToLetter(colIndex + 1);
-  (async () => {
+  try { waitUntil((async () => {
     let resolvedClient = directRes?.clientName || clientName || "";
     if (!resolvedClient) {
       resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
@@ -1904,7 +1955,7 @@ export async function toggleCashCellResolved({
         clientName: resolvedClient
       }
     });
-  })().catch(e => console.error("PMA log failed:", e));
+  })().catch(e => console.error("PMA log failed:", e))); } catch { }
 
   return { success: true, cellRef: `${colLetter}${rowNum}`, resolved };
 }
@@ -1969,7 +2020,7 @@ export async function updateCashCellNote({
 
   await invalidatePmaClientCache(cleanClientSheetId, directRes?.masterSheetId || null, ["cash"]).catch(() => { });
 
-  (async () => {
+  try { waitUntil((async () => {
     let resolvedClient = directRes?.clientName || clientName || "";
     if (!resolvedClient) {
       resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
@@ -1989,7 +2040,7 @@ export async function updateCashCellNote({
         clientName: resolvedClient
       }
     });
-  })().catch(e => console.error("PMA log failed:", e));
+  })().catch(e => console.error("PMA log failed:", e))); } catch { }
 
   return { success: true, cellRef: `${colLetter}${rowNum}`, note };
 }
@@ -2032,12 +2083,16 @@ export async function applyCashFutureOffset({
   const cleanNextVal = typeof nextValue === "string" ? nextValue.trim().replace(/^['’]=/, "=") : nextValue;
   let safeNextVal = sanitizeCashAdjustmentInput(cleanNextVal ?? "");
   if (!isAdmin && typeof safeNextVal === "string" && safeNextVal.startsWith("=")) {
-    const evaluated = evaluateSafeArithmetic(safeNextVal);
-    const resolvedNext =
-      typeof evaluated === "number" && isFinite(evaluated)
-        ? Math.round(evaluated * 100) / 100
-        : null;
-    safeNextVal = resolvedNext !== null ? resolvedNext : sanitizeFormulaInput(safeNextVal.replace(/^=+/, ""));
+    if (/^=[0-9+\-*/().\s]+$/.test(safeNextVal)) {
+      const evaluated = evaluateSafeArithmetic(safeNextVal);
+      const resolvedNext =
+        typeof evaluated === "number" && isFinite(evaluated)
+          ? Math.round(evaluated * 100) / 100
+          : null;
+      safeNextVal = resolvedNext !== null ? resolvedNext : sanitizeFormulaInput(safeNextVal.replace(/^=+/, ""));
+    } else if (!isAllowedNonAdminReconFormula_(safeNextVal)) {
+      safeNextVal = sanitizeFormulaInput(safeNextVal.replace(/^=+/, ""));
+    }
   }
 
   const directUpdates = [];
@@ -2162,7 +2217,7 @@ export async function applyCashFutureOffset({
 
   await invalidatePmaClientCache(cleanClientSheetId, directRes?.masterSheetId || null, ["cash"]).catch(() => { });
 
-  (async () => {
+  try { waitUntil((async () => {
     let resolvedClient = directRes?.clientName || clientName || "";
     if (!resolvedClient) {
       resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
@@ -2182,7 +2237,7 @@ export async function applyCashFutureOffset({
         clientName: resolvedClient
       }
     });
-  })().catch(e => console.error("PMA log failed:", e));
+  })().catch(e => console.error("PMA log failed:", e))); } catch { }
 
   return {
     success: true,
@@ -2347,7 +2402,7 @@ export async function batchMatchCashflowActuals({
 
   await invalidatePmaClientCache(cleanClientSheetId, directRes?.masterSheetId || null, ["cash"]).catch(() => { });
 
-  (async () => {
+  try { waitUntil((async () => {
     let resolvedClient = directRes?.clientName || clientName || "";
     if (!resolvedClient) {
       resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
@@ -2366,7 +2421,7 @@ export async function batchMatchCashflowActuals({
         clientName: resolvedClient
       }
     });
-  })().catch(e => console.error("PMA log failed:", e));
+  })().catch(e => console.error("PMA log failed:", e))); } catch { }
 
   return { success: true, count: adjustments.length };
 }
@@ -2444,7 +2499,7 @@ export async function setReconMonthReadyStatus({
     resolvedClient = await resolveClientNameBySheetId(sheets, cleanId, automationCommanderSheetId);
   }
 
-  logPmaActivity(sheets, {
+  const _pmaReadyLog = logPmaActivity(sheets, {
     automationCommanderSheetId,
     clientName: resolvedClient,
     category: "CASH_RECON",
@@ -2457,6 +2512,7 @@ export async function setReconMonthReadyStatus({
       clientName: resolvedClient
     }
   }).catch(e => console.error("PMA log failed:", e));
+  try { waitUntil(_pmaReadyLog); } catch { }
 
   return { success: true, isComplete: boolVal };
 }
@@ -2512,17 +2568,18 @@ export async function dismissNewBankTransactions({
     resolvedClient = await resolveClientNameBySheetId(sheets, cleanId, automationCommanderSheetId);
   }
 
-  logPmaActivity(sheets, {
+  const _pmaDismissLog = logPmaActivity(sheets, {
     automationCommanderSheetId,
     clientName: resolvedClient,
     category: "CASH_RECON",
     action: "New transactions dismissed",
     summary: `Dismissed new bank transaction highlights on ${tabName}`,
     details: {
-      tab: tabName,
+      tabName,
       clientName: resolvedClient
     }
   }).catch(e => console.error("PMA log failed:", e));
+  try { waitUntil(_pmaDismissLog); } catch { }
 
   return { success: true };
 }

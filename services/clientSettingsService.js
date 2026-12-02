@@ -412,6 +412,18 @@ async function readSparseTabsFromSupabase_({ clientName, masterSheetId, clientSh
       (async () => {
         try {
           if (clientSupaCtx.clientComputeMode === "native" || clientSupaCtx.inputsReadMode === "relational") {
+            const { data: row112 } = await sb
+              .from("pulse_outgoing_items")
+              .select("name, raw_scalars")
+              .eq("client_id", clientSupaCtx.clientId)
+              .eq("sheet_row_num", 112)
+              .maybeSingle();
+            const relRawA112 = row112?.raw_scalars?.["0"] ?? (row112?.name !== undefined ? row112.name : undefined);
+            if (row112 && relRawA112 !== undefined && String(relRawA112).trim() !== "") {
+              const formatted = formatCellForDisplay("client", "Outgoings", 111, 0, relRawA112);
+              result.outgoingsA112 = String(formatted ?? "0%").trim() || "0%";
+              return;
+            }
             const outRec = await getOrLoadVirtualTabGrid_(clientSupaCtx, "client", "Outgoings", null, { valuesOnly: true }).catch(() => null);
             const rawA112 = outRec?.values_grid?.[111]?.[0];
             if (outRec?.values_grid?.length > 111 && rawA112 !== undefined) {

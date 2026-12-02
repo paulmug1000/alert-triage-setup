@@ -1128,7 +1128,7 @@ export default function ToolsView({
             EoM{managedClient ? ` — ${managedClient.clientName}` : ""}
           </h1>
           <p style={{ margin: 0, fontSize: "13px", color: "#64748b" }}>
-            End-of-month checklists, payroll imports, cashflow reconcilations etc
+            End-of-month checklists, payroll imports, cashflow reconciliations etc
           </p>
         </div>
       </div>

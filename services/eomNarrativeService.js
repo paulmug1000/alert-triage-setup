@@ -612,7 +612,7 @@ function normalizeTextForComparison_(text) {
  * using Supabase `eom_reporting_control_state` (`reportsLogByClient` + `configsByClient`)
  * and the client's Mgmt Reports Drive folder.
  */
-async function resolveClientPresentations_(sheets, drive, clientName, reportMonthKey, providedFolderUrl) {
+async function resolveClientPresentations_(sheets, drive, clientName, reportMonthKey, providedFolderUrl, preloadedState = null) {
   const deckMap = new Map(); // monthKey ("YYYY-MM") -> { monthKey, presentationId, reportUrl, title }
   let folderUrl = providedFolderUrl || "";
   let reconSheetId = "";
@@ -622,7 +622,7 @@ async function resolveClientPresentations_(sheets, drive, clientName, reportMont
   // 1. Read ReportsLog & Config from Supabase `eom_reporting_control_state` and `getAllClients`
   try {
     const [state, clientsData] = await Promise.all([
-      getEomReportingControlState(sheets),
+      preloadedState ? Promise.resolve(preloadedState) : getEomReportingControlState(sheets),
       getAllClients(sheets, { isAdmin: true }, false),
     ]);
 
@@ -873,19 +873,20 @@ async function fetchOverheadTransactionContext_(sheets, {
         valueRenderOption: "FORMATTED_VALUE"
       }));
 
-      result.reconAvailable = true;
       const expRows = reconBatch.data.valueRanges?.[0]?.values || [];
       const bankRows = reconBatch.data.valueRanges?.[1]?.values || [];
+      result.reconAvailable = expRows.length > 0 || bankRows.length > 0;
 
       // In CD1:CR160 (CD=0, CE=1, CF=2 Date, CG=3 Payee, CH=4 Description, CI=5 Gross Amount, CM=9 Category, CP=12 Amt excl VAT)
-      for (let i = 2; i < expRows.length; i++) {
+      // Rows 1..3 (indices 0..2) are header/subheader rows; data begins at row 4 (i = 3).
+      for (let i = 3; i < expRows.length; i++) {
         const r = expRows[i] || [];
-        const date = String(r[2] ?? r[0] ?? "").trim();
-        const payee = String(r[3] ?? r[1] ?? "").trim();
-        const description = String(r[4] ?? r[2] ?? "").trim();
-        const grossStr = String(r[5] ?? r[3] ?? "").trim();
-        const category = String(r[9] ?? r[7] ?? "").trim();
-        const netStr = String(r[12] ?? r[10] ?? grossStr).trim();
+        const date = String(r[2] ?? "").trim();
+        const payee = String(r[3] ?? "").trim();
+        const description = String(r[4] ?? "").trim();
+        const grossStr = String(r[5] ?? "").trim();
+        const category = String(r[9] ?? "").trim();
+        const netStr = String(r[12] ?? grossStr).trim();
         const netAmount = parseAmountNum_(netStr) ?? parseAmountNum_(grossStr) ?? 0;
 
         if (!payee && !description && !category) continue;
@@ -978,9 +979,9 @@ async function ensureNarrativeDraftsTab_(sheets) {
   return;
 }
 
-async function readSavedNarrativeDrafts_(sheets, clientName, reportMonthKey) {
+async function readSavedNarrativeDrafts_(sheets, clientName, reportMonthKey, preloadedState = null) {
   try {
-    const state = await getEomReportingControlState(sheets);
+    const state = preloadedState || (await getEomReportingControlState(sheets));
     const key = `${String(clientName || "").trim().toLowerCase()}::${String(reportMonthKey || "").trim()}`;
     const match = state?.narrativeDrafts?.[key];
     if (!match) return { status: null, draftsBySlide: {}, updatedAt: null };
@@ -1073,147 +1074,153 @@ async function fetchSlidePreviewsMap_(presentationId, slidesList, modifiedTime =
 
   const missingSlides = [];
 
-  // 1. Check Redis cache first (skipped if forceRefresh is requested)
-  for (const s of validSlides) {
-    const sNum = Number(s.slideNumber);
-    const cacheKey = modifiedTime
+  // 1. Batch Redis mGet lookup first (skipped if forceRefresh is requested)
+  const slideCacheKeys = validSlides.map((s) =>
+    modifiedTime
       ? `slide_preview:${presentationId}:${modifiedTime}:${s.pageId}`
-      : `slide_preview:${presentationId}:${s.pageId}`;
-    if (!forceRefresh) {
-      try {
-        if (redisClient && redisClient.isOpen) {
-          const cached = await redisClient.get(cacheKey);
+      : `slide_preview:${presentationId}:${s.pageId}`
+  );
+  if (!forceRefresh && validSlides.length > 0) {
+    try {
+      if (redisClient && redisClient.isOpen) {
+        const cachedVals = await redisClient.mGet(slideCacheKeys);
+        validSlides.forEach((s, idx) => {
+          const cached = cachedVals?.[idx];
           if (cached && typeof cached === "string" && cached.length > 500) {
-            previewMap.set(sNum, cached);
-            continue;
+            previewMap.set(Number(s.slideNumber), cached);
+          } else {
+            missingSlides.push(s);
           }
-        }
-      } catch (_) { }
+        });
+      } else {
+        missingSlides.push(...validSlides);
+      }
+    } catch (_) {
+      missingSlides.push(...validSlides);
     }
-    missingSlides.push(s);
+  } else {
+    missingSlides.push(...validSlides);
   }
 
   if (missingSlides.length === 0) {
     return previewMap;
   }
 
-  // 2. Prepare Google clients
-  let slidesApi = null;
-  let authToken = null;
-  try {
-    slidesApi = await getSlidesClient();
-  } catch (err) {
-    console.warn("[fetchSlidePreviewsMap_] Could not init slidesApi:", err.message);
+  // 2. Prepare Google clients in parallel
+  const [slidesApiRes, authTokenRes] = await Promise.allSettled([
+    getSlidesClient(),
+    (async () => {
+      const auth = getGoogleAuth();
+      const client = await auth.getClient();
+      const tokenRes = await client.getAccessToken();
+      return tokenRes?.token || tokenRes;
+    })(),
+  ]);
+  const slidesApi = slidesApiRes.status === "fulfilled" ? slidesApiRes.value : null;
+  const authToken = authTokenRes.status === "fulfilled" ? authTokenRes.value : null;
+  if (slidesApiRes.status === "rejected") {
+    console.warn("[fetchSlidePreviewsMap_] Could not init slidesApi:", slidesApiRes.reason?.message);
+  }
+  if (authTokenRes.status === "rejected") {
+    console.warn("[fetchSlidePreviewsMap_] Could not get auth token:", authTokenRes.reason?.message);
   }
 
-  try {
-    const auth = getGoogleAuth();
-    const client = await auth.getClient();
-    const tokenRes = await client.getAccessToken();
-    authToken = tokenRes?.token || tokenRes;
-  } catch (err) {
-    console.warn("[fetchSlidePreviewsMap_] Could not get auth token:", err.message);
-  }
+  const isAllowedGoogleImageUrl_ = (rawUrl) => {
+    try {
+      const u = new URL(String(rawUrl || ""));
+      if (u.protocol !== "https:") return false;
+      const h = u.hostname.toLowerCase();
+      return h.endsWith(".googleusercontent.com") || h.endsWith(".google.com");
+    } catch {
+      return false;
+    }
+  };
+  const MAX_SLIDE_IMG_BYTES = 10 * 1024 * 1024;
+  const fetchBoundedGoogleImg_ = async (rawUrl, extraHeaders = {}) => {
+    if (!isAllowedGoogleImageUrl_(rawUrl)) return null;
+    const resp = await fetch(rawUrl, {
+      headers: extraHeaders,
+      redirect: "manual",
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!resp.ok) return resp;
+    const cl = Number(resp.headers.get("content-length") || 0);
+    if (Number.isFinite(cl) && cl > MAX_SLIDE_IMG_BYTES) {
+      if (resp.body?.cancel) await resp.body.cancel().catch(() => { });
+      throw new Error(`Image exceeded ${MAX_SLIDE_IMG_BYTES} byte limit`);
+    }
+    const ab = await resp.arrayBuffer();
+    if (ab.byteLength > MAX_SLIDE_IMG_BYTES) {
+      throw new Error(`Image exceeded ${MAX_SLIDE_IMG_BYTES} byte limit`);
+    }
+    return { ok: true, status: resp.status, headers: resp.headers, buffer: Buffer.from(ab) };
+  };
 
-  // 3. Process missing slides with pacing
-  for (let i = 0; i < missingSlides.length; i++) {
-    const s = missingSlides[i];
-    const sNum = Number(s.slideNumber);
-    const cacheKey = modifiedTime
-      ? `slide_preview:${presentationId}:${modifiedTime}:${s.pageId}`
-      : `slide_preview:${presentationId}:${s.pageId}`;
-    let base64 = "";
+  // 3. Fetch missing slides in bounded parallel batches of concurrency 4
+  const BATCH_SIZE = 4;
+  for (let start = 0; start < missingSlides.length; start += BATCH_SIZE) {
+    const batch = missingSlides.slice(start, start + BATCH_SIZE);
+    await Promise.all(
+      batch.map(async (s, idxInBatch) => {
+        const sNum = Number(s.slideNumber);
+        const cacheKey = modifiedTime
+          ? `slide_preview:${presentationId}:${modifiedTime}:${s.pageId}`
+          : `slide_preview:${presentationId}:${s.pageId}`;
+        let base64 = "";
 
-    const isAllowedGoogleImageUrl_ = (rawUrl) => {
-      try {
-        const u = new URL(String(rawUrl || ""));
-        if (u.protocol !== "https:") return false;
-        const h = u.hostname.toLowerCase();
-        return h.endsWith(".googleusercontent.com") || h.endsWith(".google.com");
-      } catch {
-        return false;
-      }
-    };
-    const MAX_SLIDE_IMG_BYTES = 10 * 1024 * 1024;
-    const fetchBoundedGoogleImg_ = async (rawUrl, extraHeaders = {}) => {
-      if (!isAllowedGoogleImageUrl_(rawUrl)) return null;
-      const resp = await fetch(rawUrl, {
-        headers: extraHeaders,
-        redirect: "manual",
-        signal: AbortSignal.timeout(15000),
-      });
-      if (!resp.ok) return resp;
-      const cl = Number(resp.headers.get("content-length") || 0);
-      if (Number.isFinite(cl) && cl > MAX_SLIDE_IMG_BYTES) {
-        if (resp.body?.cancel) await resp.body.cancel().catch(() => { });
-        throw new Error(`Image exceeded ${MAX_SLIDE_IMG_BYTES} byte limit`);
-      }
-      const ab = await resp.arrayBuffer();
-      if (ab.byteLength > MAX_SLIDE_IMG_BYTES) {
-        throw new Error(`Image exceeded ${MAX_SLIDE_IMG_BYTES} byte limit`);
-      }
-      return { ok: true, status: resp.status, headers: resp.headers, buffer: Buffer.from(ab) };
-    };
-
-    // Method A: Official Google Slides API (1600x900, 300 req/min quota)
-    if (slidesApi) {
-      try {
-        const thumbRes = await slidesApi.presentations.pages.getThumbnail({
-          presentationId,
-          pageObjectId: s.pageId,
-          "thumbnailProperties.thumbnailSize": "LARGE"
-        });
-        const contentUrl = thumbRes?.data?.contentUrl;
-        if (contentUrl) {
-          const imgResp = await fetchBoundedGoogleImg_(contentUrl);
-          if (imgResp?.ok && imgResp.buffer) {
-            base64 = imgResp.buffer.toString("base64");
+        if (slidesApi) {
+          try {
+            const thumbRes = await slidesApi.presentations.pages.getThumbnail({
+              presentationId,
+              pageObjectId: s.pageId,
+              "thumbnailProperties.thumbnailSize": "LARGE"
+            });
+            const contentUrl = thumbRes?.data?.contentUrl;
+            if (contentUrl) {
+              const imgResp = await fetchBoundedGoogleImg_(contentUrl);
+              if (imgResp?.ok && imgResp.buffer) {
+                base64 = imgResp.buffer.toString("base64");
+              }
+            }
+          } catch (slidesApiErr) {
+            if (start === 0 && idxInBatch === 0) {
+              console.warn("[fetchSlidePreviewsMap_] Slides API error, will fallback to web export:", slidesApiErr.message);
+            }
           }
         }
-      } catch (slidesApiErr) {
-        if (i === 0) {
-          console.warn("[fetchSlidePreviewsMap_] Slides API error, will fallback to web export:", slidesApiErr.message);
-        }
-      }
-    }
 
-    // Method B: Fallback to paced Google Docs web export with retry on 429
-    if (!base64 && authToken) {
-      let attempts = 0;
-      while (!base64 && attempts < 3) {
-        attempts++;
-        try {
-          const url = `https://docs.google.com/presentation/d/${encodeURIComponent(presentationId)}/export/png?id=${encodeURIComponent(presentationId)}&pageid=${encodeURIComponent(s.pageId)}&t=${Date.now()}`;
-          const resp = await fetchBoundedGoogleImg_(url, { Authorization: `Bearer ${authToken}` });
-          if (resp?.ok && resp.buffer && (resp.headers.get("content-type") || "").startsWith("image/")) {
-            base64 = resp.buffer.toString("base64");
-          } else if (resp?.status === 429) {
-            console.warn(`[fetchSlidePreviewsMap_] 429 on slide ${sNum} (attempt ${attempts}), waiting ${attempts * 600}ms...`);
-            await sleep_(attempts * 600);
-          } else {
-            break;
+        if (!base64 && authToken) {
+          let attempts = 0;
+          while (!base64 && attempts < 3) {
+            attempts++;
+            try {
+              const url = `https://docs.google.com/presentation/d/${encodeURIComponent(presentationId)}/export/png?id=${encodeURIComponent(presentationId)}&pageid=${encodeURIComponent(s.pageId)}&t=${Date.now()}`;
+              const resp = await fetchBoundedGoogleImg_(url, { Authorization: `Bearer ${authToken}` });
+              if (resp?.ok && resp.buffer && (resp.headers.get("content-type") || "").startsWith("image/")) {
+                base64 = resp.buffer.toString("base64");
+              } else if (resp?.status === 429) {
+                console.warn(`[fetchSlidePreviewsMap_] 429 on slide ${sNum} (attempt ${attempts}), waiting ${attempts * 600}ms...`);
+                await sleep_(attempts * 600);
+              } else {
+                break;
+              }
+            } catch (fetchErr) {
+              console.warn(`[fetchSlidePreviewsMap_] Web export error on slide ${sNum}:`, fetchErr.message);
+              break;
+            }
           }
-        } catch (fetchErr) {
-          console.warn(`[fetchSlidePreviewsMap_] Web export error on slide ${sNum}:`, fetchErr.message);
-          break;
         }
-      }
-    }
 
-    if (base64) {
-      previewMap.set(sNum, base64);
-      // Cache in Redis for 3 days (259200 seconds)
-      try {
-        if (redisClient && redisClient.isOpen) {
-          await redisClient.set(cacheKey, base64, { EX: 86400 * 3 });
+        if (base64) {
+          previewMap.set(sNum, base64);
+          try {
+            if (redisClient && redisClient.isOpen) {
+              await redisClient.set(cacheKey, base64, { EX: 86400 * 3 });
+            }
+          } catch (_) { }
         }
-      } catch (_) { }
-    }
-
-    // Pacing delay between slide fetches to prevent rate spikes
-    if (i < missingSlides.length - 1) {
-      await sleep_(250);
-    }
+      })
+    );
   }
 
   return previewMap;
@@ -1237,8 +1244,11 @@ export async function handleEomGetNarrativeWorkbench(req, res, sheets) {
   }
 
   try {
-    const drive = await getDriveClient();
-    const resolved = await resolveClientPresentations_(sheets, drive, clientName, reportMonthKey, incomingFolderUrl);
+    const [drive, controlState] = await Promise.all([
+      getDriveClient(),
+      getEomReportingControlState(sheets).catch(() => null),
+    ]);
+    const resolved = await resolveClientPresentations_(sheets, drive, clientName, reportMonthKey, incomingFolderUrl, controlState);
 
     if (!resolved.targetDeck?.presentationId) {
       return res.status(404).json({
@@ -1264,7 +1274,7 @@ export async function handleEomGetNarrativeWorkbench(req, res, sheets) {
           }
         })
       ),
-      readSavedNarrativeDrafts_(sheets, clientName, effectiveMonthKey),
+      readSavedNarrativeDrafts_(sheets, clientName, effectiveMonthKey, controlState),
       fetchOverheadTransactionContext_(sheets, {
         reconSheetId: resolved.reconSheetId,
         clientSheetId: resolved.clientSheetId,
@@ -1722,6 +1732,15 @@ Output ONLY the shortened narrative text.`
         }
       ]
     });
+    await logClaudeUsage_(
+      sheets,
+      acId,
+      clientName || "",
+      "narrative_shorten",
+      tightenMsg.usage?.input_tokens || 0,
+      tightenMsg.usage?.output_tokens || 0,
+      "narrative_workbench"
+    ).catch(() => { });
     const shortened = sanitizeNarrativePunctuation_(
       (tightenMsg.content || [])
         .filter(b => b.type === "text")
@@ -1989,6 +2008,23 @@ export async function handleEomGenerateNarrative(req, res, sheets) {
     }
 
     // mode === "all":
+    // Hydrate any missing slide previews once before drafting in parallel
+    if (presentationId) {
+      const slidesNeedingPreview = slidesList.filter(
+        (s) => !s.slidePreviewBase64 && (!s.chartImages || s.chartImages.length === 0) && s.pageId
+      );
+      if (slidesNeedingPreview.length > 0) {
+        try {
+          const allPreviewMap = await fetchSlidePreviewsMap_(presentationId, slidesNeedingPreview);
+          for (const s of slidesNeedingPreview) {
+            if (allPreviewMap.has(Number(s.slideNumber))) {
+              s.slidePreviewBase64 = allPreviewMap.get(Number(s.slideNumber));
+            }
+          }
+        } catch (_) { }
+      }
+    }
+
     // 1. Draft all detail slides first (with concurrency = 3)
     const detailSlides = slidesList.filter(s => !s.isTakeawaysSlide);
     const takeawaysSlides = slidesList.filter(s => s.isTakeawaysSlide);

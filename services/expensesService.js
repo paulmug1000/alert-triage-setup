@@ -32,6 +32,8 @@ import {
   resolveAuthoritativeInputAnchor,
 } from "./relationalInputsService.js";
 import {
+  loadClientYmLookups_,
+  createOutgoingExpenseCategoryDirect,
   saveExpenseMetadataDirect,
   toggleExpenseDeliveryDirect,
   saveExpenseAmountDirect,
@@ -114,20 +116,14 @@ export async function fetchOutgoingsReconciledColLetters(clientName, clientSheet
 
     if (sbCtx?.clientId && sbCtx?.inputsMode === "relational" && sbCtx?.reconReadMode === "relational" && isSupabaseConfigured()) {
       const sb = getSupabaseAdmin();
-      const [reconRes, outBpRes] = await Promise.all([
+      const [reconRes, ymLookups] = await Promise.all([
         sb
           .from("bank_recon_periods")
           .select("month_key, is_complete, raw_cr2")
           .eq("client_id", sbCtx.clientId),
-        sb
-          .from("pulse_client_tab_blueprints")
-          .select("headerRow:base_values_grid->0")
-          .eq("client_id", sbCtx.clientId)
-          .eq("tab_name", "Outgoings")
-          .maybeSingle(),
+        loadClientYmLookups_(sbCtx, sb).catch(() => null),
       ]);
-      const headerRow = Array.isArray(outBpRes?.data?.headerRow) ? outBpRes.data.headerRow : [];
-      if (!reconRes?.error && Array.isArray(reconRes?.data) && !outBpRes?.error && headerRow.length > 0) {
+      if (!reconRes?.error && Array.isArray(reconRes?.data)) {
         const reconMap = Object.create(null);
         for (const r of reconRes.data) {
           const tab = String(r.month_key || "").trim();
@@ -140,19 +136,62 @@ export async function fetchOutgoingsReconciledColLetters(clientName, clientSheet
           const mm = tab.slice(2, 4);
           reconMap[`${yy < 50 ? 2000 + yy : 1900 + yy}-${mm}`] = isRecon;
         }
-        for (const startCol of [6, 21, 36]) {
-          for (let j = 0; j < 12; j++) {
-            const colIdx = startCol + j;
-            const parsed = parseMonthYearHeader(String(headerRow[colIdx] || "").trim());
-            if (!parsed) continue;
-            const tabName = `${String(parsed.year).slice(-2)}${String(parsed.monthIdx + 1).padStart(2, "0")}`;
-            const isoMonth = `${parsed.year}-${String(parsed.monthIdx + 1).padStart(2, "0")}`;
+        const outColToYm = ymLookups?.Outgoings?.colToYm;
+        if (outColToYm instanceof Map && outColToYm.size > 0) {
+          for (const [colIdx, isoMonth] of outColToYm.entries()) {
+            const tabName = `${isoMonth.slice(2, 4)}${isoMonth.slice(5, 7)}`;
             if (reconMap[tabName] || reconMap[isoMonth]) {
               reconciledColLetters.add(colIdxToLetter(colIdx).toUpperCase().trim());
             }
           }
+          return reconciledColLetters;
         }
-        return reconciledColLetters;
+        // Fallback for unrolled blueprints: inspect numeric Excel serials or text labels on Row 0
+        const outBpRes = await sb
+          .from("pulse_client_tab_blueprints")
+          .select("headerRow:base_values_grid->0")
+          .eq("client_id", sbCtx.clientId)
+          .eq("tab_name", "Outgoings")
+          .maybeSingle();
+        const headerRow = Array.isArray(outBpRes?.data?.headerRow) ? outBpRes.data.headerRow : [];
+        if (!outBpRes?.error && headerRow.length > 0) {
+          let resolvedAnyHeader = false;
+          for (const startCol of [6, 21, 36]) {
+            for (let j = 0; j < 12; j++) {
+              const colIdx = startCol + j;
+              const rawCell = headerRow[colIdx];
+              let tabName = "";
+              let isoMonth = "";
+              const numSerial =
+                typeof rawCell === "number"
+                  ? rawCell
+                  : typeof rawCell === "string" && /^\d{5}(\.\d+)?$/.test(rawCell.trim())
+                    ? Number(rawCell.trim())
+                    : NaN;
+              if (Number.isFinite(numSerial) && numSerial > 30000 && numSerial < 90000) {
+                const dt = new Date(Date.UTC(1899, 11, 30) + Math.round(numSerial) * 86400000);
+                if (!Number.isNaN(dt.getTime())) {
+                  const yStr = String(dt.getUTCFullYear());
+                  const mStr = String(dt.getUTCMonth() + 1).padStart(2, "0");
+                  isoMonth = `${yStr}-${mStr}`;
+                  tabName = `${yStr.slice(-2)}${mStr}`;
+                }
+              } else {
+                const parsed = parseMonthYearHeader(String(rawCell || "").trim());
+                if (parsed) {
+                  tabName = `${String(parsed.year).slice(-2)}${String(parsed.monthIdx + 1).padStart(2, "0")}`;
+                  isoMonth = `${parsed.year}-${String(parsed.monthIdx + 1).padStart(2, "0")}`;
+                }
+              }
+              if (!isoMonth) continue;
+              resolvedAnyHeader = true;
+              if (reconMap[tabName] || reconMap[isoMonth]) {
+                reconciledColLetters.add(colIdxToLetter(colIdx).toUpperCase().trim());
+              }
+            }
+          }
+          if (resolvedAnyHeader) return reconciledColLetters;
+        }
       }
     }
   } catch (err) {
@@ -1262,6 +1301,32 @@ export async function addExpenseCategory({
   if (!clientSheetId) throw new Error("Client identifier is required.");
   const cleanCategory = sanitizeFormulaInput(String(category || "").trim());
   if (!cleanCategory) throw new Error("Expense category name is required.");
+
+  const directCatRes = await createOutgoingExpenseCategoryDirect({
+    clientName,
+    clientSheetId,
+    category: cleanCategory,
+    vat,
+    deliveryPct,
+    monthlyAmounts,
+  });
+  if (directCatRes?.handled) {
+    await invalidateExpensesCaches(clientSheetId);
+    waitUntil(
+      logPmaActivity({
+        userEmail: userEmail || "system",
+        action: "ADD_EXPENSE_CATEGORY",
+        clientName,
+        details: `Added expense category "${cleanCategory}" (VAT: ${vat}, Delivery: ${deliveryPct})`,
+      }).catch(() => { })
+    );
+    return {
+      success: true,
+      sheetRow: directCatRes.sheetRow,
+      ...(directCatRes.outgoingItemUuid ? { outgoingItemUuid: directCatRes.outgoingItemUuid } : {}),
+      category: cleanCategory,
+    };
+  }
 
   // First fetch current data to find the first empty row
   const currentData = await fetchExpensesData(clientName, clientSheetId, true);

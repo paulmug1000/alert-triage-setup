@@ -3614,16 +3614,21 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
           : extraFields[`${off}:38`]
       );
 
-      const inv0 = placedInvs.byRowSlot.get(`${off}:0`);
-      const AP = revToNumOrZero_(inv0 ? (inv0.raw_cells?.[0] ?? inv0.amount) : 0);
-      const AU = revToNumOrZero_(inv0 ? (inv0.raw_cells?.[5] ?? inv0.of_which_recharged) : 0);
+      const offInvs = placedInvs.byOff.get(off) || [];
+      let AP = 0;
+      let AU = 0;
+      for (const { item: invSlot } of offInvs) {
+        if (!invSlot) continue;
+        AP += revToNumOrZero_(invSlot.raw_cells?.[0] ?? invSlot.amount);
+        AU += revToNumOrZero_(invSlot.raw_cells?.[5] ?? invSlot.of_which_recharged);
+      }
 
-      const exp0 = placedExps.byRowSlot.get(`${off}:0`);
-      const exp1 = placedExps.byRowSlot.get(`${off}:1`);
-      const exp2 = placedExps.byRowSlot.get(`${off}:2`);
-      const BY = revToNumOrZero_(exp0 ? (exp0.raw_cells?.[0] ?? exp0.amount) : 0);
-      const CF = revToNumOrZero_(exp1 ? (exp1.raw_cells?.[0] ?? exp1.amount) : 0);
-      const CM = revToNumOrZero_(exp2 ? (exp2.raw_cells?.[0] ?? exp2.amount) : 0);
+      const offExps = placedExps.byOff.get(off) || [];
+      let expTotal = 0;
+      for (const { item: expSlot } of offExps) {
+        if (!expSlot) continue;
+        expTotal += revToNumOrZero_(expSlot.raw_cells?.[0] ?? expSlot.amount);
+      }
 
       // Recharged expenses extraction (verbatim eomTools Step 2b, uncapped slots)
       const cStr = String(A ?? "").trim();
@@ -3695,7 +3700,7 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
           ET = netAp / Math.max(1, ES);
         }
         if (EQ !== "") {
-          EU = ET - ((BY + CF + CM) / Math.max(1, ES));
+          EU = ET - (expTotal / Math.max(1, ES));
         }
         EW = ET - EU;
 
@@ -4211,43 +4216,46 @@ export async function runNativeRevenueComparisonDirect(ctx, options = {}) {
 
   let dashboardData = null;
   let rechargedExpenseItems = [];
-  if (Array.isArray(monthlyGridOverride)) {
-    dashboardData = extractDashboardRevenueDataFromMonthlyGrid_(monthlyGridOverride, targetDate);
-  } else if (ctx?.clientId && ctx?.clientMode === "supabase") {
-    const relRev = await extractDashboardRevenueDataFromRelationalJobs(ctx, targetDate);
-    dashboardData = relRev.dashboardData;
-    rechargedExpenseItems = relRev.rechargedExpenseItems;
-  } else {
-    let monthlyGrid = null;
-    if (sheets && ctx?.clientSheetId) {
-      const mResp = await sheets.spreadsheets.values.get({
-        spreadsheetId: ctx.clientSheetId,
-        range: "Monthly!A1:H3000",
-        valueRenderOption: "UNFORMATTED_VALUE",
-        _bypassSupabaseVirtualSheet: ctx.clientMode !== "supabase",
-      });
-      monthlyGrid = mResp?.data?.values || [];
-    }
-    if (!Array.isArray(monthlyGrid)) {
-      throw new Error("Sheet 'Monthly' not found on Client Sheet.");
-    }
-    dashboardData = extractDashboardRevenueDataFromMonthlyGrid_(monthlyGrid, targetDate);
-  }
-
   const rawToolName = readKeyInfoCellRaw(keyInfoGrid, "Q4"); // Q4
   const tool = normalizeAccountingToolName_(rawToolName);
   if (tool !== "xero" && tool !== "quickbooks") {
     throw new Error(`Accounting Tool (Q4) is set to "${rawToolName}". Unsupported for revenue sync.`);
   }
 
-  const auth = await resolveAccountingAuth_(ctx, keyInfoGrid, tool, tokenOverride);
-  if (!auth.tenantOrRealmId) {
-    throw new Error(`Missing ${tool === "quickbooks" ? "Realm ID (KeyInfo!X3)" : "Tenant ID (KeyInfo!X2)"}.`);
-  }
+  const dashPromise = Array.isArray(monthlyGridOverride)
+    ? Promise.resolve({
+      dashboardData: extractDashboardRevenueDataFromMonthlyGrid_(monthlyGridOverride, targetDate),
+      rechargedExpenseItems: [],
+    })
+    : ctx?.clientId && ctx?.clientMode === "supabase"
+      ? extractDashboardRevenueDataFromRelationalJobs(ctx, targetDate)
+      : (async () => {
+        let monthlyGrid = null;
+        if (sheets && ctx?.clientSheetId) {
+          const mResp = await sheets.spreadsheets.values.get({
+            spreadsheetId: ctx.clientSheetId,
+            range: "Monthly!A1:H3000",
+            valueRenderOption: "UNFORMATTED_VALUE",
+            _bypassSupabaseVirtualSheet: ctx.clientMode !== "supabase",
+          });
+          monthlyGrid = mResp?.data?.values || [];
+        }
+        if (!Array.isArray(monthlyGrid)) {
+          throw new Error("Sheet 'Monthly' not found on Client Sheet.");
+        }
+        return {
+          dashboardData: extractDashboardRevenueDataFromMonthlyGrid_(monthlyGrid, targetDate),
+          rechargedExpenseItems: [],
+        };
+      })();
 
-  const appData =
-    tool === "quickbooks"
-      ? await fetchQBRevenueByDateDirect_({
+  const accountingPromise = (async () => {
+    const auth = await resolveAccountingAuth_(ctx, keyInfoGrid, tool, tokenOverride);
+    if (!auth.tenantOrRealmId) {
+      throw new Error(`Missing ${tool === "quickbooks" ? "Realm ID (KeyInfo!X3)" : "Tenant ID (KeyInfo!X2)"}.`);
+    }
+    return tool === "quickbooks"
+      ? fetchQBRevenueByDateDirect_({
         accessToken: auth.accessToken,
         realmId: auth.tenantOrRealmId,
         startDate: targetDate,
@@ -4255,7 +4263,7 @@ export async function runNativeRevenueComparisonDirect(ctx, options = {}) {
         fetchImpl,
         sleepImpl,
       })
-      : await fetchXeroRevenueByDateDirect_({
+      : fetchXeroRevenueByDateDirect_({
         accessToken: auth.accessToken,
         xeroTenantId: auth.tenantOrRealmId,
         startDate: targetDate,
@@ -4263,6 +4271,11 @@ export async function runNativeRevenueComparisonDirect(ctx, options = {}) {
         fetchImpl,
         sleepImpl,
       });
+  })();
+
+  const [dashRes, appData] = await Promise.all([dashPromise, accountingPromise]);
+  dashboardData = dashRes.dashboardData;
+  rechargedExpenseItems = dashRes.rechargedExpenseItems || [];
 
   const revHeaders = [
     "Line ID",

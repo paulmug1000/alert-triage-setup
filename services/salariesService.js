@@ -643,7 +643,7 @@ export async function saveEmployeeData({
     employeeData,
   });
   if (directRes?.handled) {
-    await invalidateSalariesCache(masterSheetId, clientSheetId);
+    await invalidateSalariesCache(masterSheetId, clientSheetId, { skipRecomputeFlush: true });
     const effRow = directRes.sheetRow || sheetRow;
     scheduleWaitUntil_(() =>
       logPmaActivity({
@@ -782,7 +782,7 @@ export async function saveSalaryAmountOverride({
     amounts,
   });
   if (directRes?.handled) {
-    await invalidateSalariesCache(masterSheetId, clientSheetId);
+    await invalidateSalariesCache(masterSheetId, clientSheetId, { skipRecomputeFlush: true });
     scheduleWaitUntil_(() =>
       logPmaActivity({
         clientName: clientName || "Client",
@@ -1158,9 +1158,12 @@ export async function applySalaryForecastResolution_({
   if (!clientSheetId && !masterSheetId) {
     throw new Error("clientSheetId or masterSheetId is required.");
   }
-  const rowNum = parseInt(sheetRow, 10);
-  if (isNaN(rowNum) || rowNum < 4 || rowNum > 53) {
+  let rowNum = sheetRow !== undefined && sheetRow !== null && sheetRow !== "" ? parseInt(sheetRow, 10) : NaN;
+  if (!Number.isNaN(rowNum) && rowNum < 4) {
     throw new Error("Invalid employee sheetRow.");
+  }
+  if (Number.isNaN(rowNum) && !employeeUuid) {
+    throw new Error("Invalid employee reference.");
   }
 
   const targetSheetId = clientSheetId || masterSheetId;
@@ -1201,9 +1204,17 @@ export async function applySalaryForecastResolution_({
     }).catch(() => null);
     if (sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational") {
       const relBundle = await preloadClientRelationalInputsBundle(sbCtx, { includeSalaries: true }).catch(() => null);
-      const matchedEmp = (relBundle?.employees || []).find((e) => Number(e.sheet_row_num) === rowNum);
+      const normEmpName = String(employeeName || "").trim().toLowerCase();
+      const matchedEmp =
+        (employeeUuid ? (relBundle?.employees || []).find((e) => e.id === employeeUuid) : null) ||
+        (!Number.isNaN(rowNum) ? (relBundle?.employees || []).find((e) => Number(e.sheet_row_num) === rowNum) : null) ||
+        (normEmpName ? (relBundle?.employees || []).find((e) => String(e.employee_name || e.raw_scalars?.["0"] || "").trim().toLowerCase() === normEmpName) : null) ||
+        null;
       if (matchedEmp) {
         resolvedEmployeeUuid = matchedEmp.id;
+        if (Number.isNaN(rowNum) && Number.isInteger(Number(matchedEmp.sheet_row_num))) {
+          rowNum = Number(matchedEmp.sheet_row_num);
+        }
         const rs = matchedEmp.raw_scalars && typeof matchedEmp.raw_scalars === "object" ? matchedEmp.raw_scalars : {};
         existing = [
           rs["0"] ?? matchedEmp.employee_name ?? "",
@@ -1257,10 +1268,18 @@ export async function applySalaryForecastResolution_({
   }
 
   if (resolutionAction === "keep_forecast") {
-    await logPmaActivity({
+    await logPmaActivity(effectiveSheets, {
       userEmail: sessionUser?.email || "unknown",
+      clientName: clientName || "Client",
+      category: "SALARIES",
       action: "CONFIRM_SALARY_FORECAST",
-      details: `Confirmed employee row ${rowNum} should remain on forecast for ${monthLabel || "month"} (${clientName || "Client"})`,
+      summary: `Confirmed employee stays on forecast for ${monthLabel || "month"}`,
+      details: {
+        employeeUuid: employeeUuid || null,
+        sheetRow: Number.isNaN(rowNum) ? null : rowNum,
+        monthLabel: monthLabel || null,
+        text: `Confirmed employee row ${Number.isNaN(rowNum) ? (employeeUuid || "") : rowNum} should remain on forecast for ${monthLabel || "month"} (${clientName || "Client"})`,
+      },
     }).catch(() => { });
     return {
       success: true,

@@ -740,6 +740,19 @@ function buildSessionUser({ email, name, role, assignedClients, authProvider, is
   };
 }
 
+function isLocalHttpRes(res) {
+  if (process.env.VERCEL) return false;
+  const host = String(res?.req?.headers?.["x-forwarded-host"] || res?.req?.headers?.host || "")
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+  const proto = String(res?.req?.headers?.["x-forwarded-proto"] || "")
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+  return /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host) && proto !== "https";
+}
+
 function mintSessionCookie(res, { email, name, role, assignedClients, authProvider, isReadOnly }) {
   const payload = {
     jti: crypto.randomUUID(),
@@ -755,10 +768,10 @@ function mintSessionCookie(res, { email, name, role, assignedClients, authProvid
   const secret = getJwtSecret();
   const token = jwt.sign(payload, secret, { expiresIn: `${SESSION_MAX_AGE_SECS}s` });
   if (res && typeof res.setHeader === "function") {
-    const isProd = process.env.NODE_ENV === "production";
+    const useSecure = process.env.NODE_ENV === "production" && !isLocalHttpRes(res);
     const sessionCookie = serializeCookie("pma_session", token, {
       httpOnly: true,
-      secure: isProd,
+      secure: useSecure,
       sameSite: "lax",
       path: "/",
       maxAge: SESSION_MAX_AGE_SECS
@@ -1067,9 +1080,10 @@ export async function verifyCallbackSessionInitiator(req, res, statePayload) {
  */
 export function clearSessionCookie(res) {
   if (res && typeof res.setHeader === "function") {
+    const useSecure = process.env.NODE_ENV === "production" && !isLocalHttpRes(res);
     appendSetCookie(res, serializeCookie("pma_session", "", {
       httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
+      secure: useSecure,
       sameSite: "lax",
       path: "/",
       maxAge: 0

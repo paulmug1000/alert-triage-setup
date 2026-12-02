@@ -16,6 +16,7 @@ import {
   getLastClientEditTimestamp,
   isVirtualSupabaseSheetId,
   flushPendingClientRecomputes,
+  invalidateMasterEngineCache,
 } from "./masterEngineService.js";
 import { getIntegrationTokens } from "./vaultService.js";
 import { logPmaActivity } from "./pmaLogger.js";
@@ -528,7 +529,15 @@ export async function pullLivePLToSupabaseNative(_sheets, clientName) {
   if (!ctx) throw new Error(`Client "${clientName}" not found.`);
 
   const res = await pullNativeProfitAndLoss(ctx, { persistToDb: true });
+  if (res && res.success === false) {
+    return {
+      success: false,
+      error: res.error || "Failed to pull live P&L",
+    };
+  }
   const plGrid = res?.nextGrid || [];
+
+  invalidateMasterEngineCache(ctx.clientName, "master", ["PLComp"]);
 
   const categories = plGrid
     .slice(1)

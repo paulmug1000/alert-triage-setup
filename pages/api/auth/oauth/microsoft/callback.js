@@ -24,6 +24,7 @@ function parseCookies(cookieHeader) {
 }
 
 export default async function handler(req, res) {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   const rl = await checkRateLimit("oauth-callback", getTrustedClientIp(req), 30, 60);
   if (!rl.allowed) {
     return res.status(429).json({ error: "Too many authentication requests. Please retry shortly." });
@@ -31,13 +32,14 @@ export default async function handler(req, res) {
 
   const { code, error, error_description, state } = req.query;
 
+  const { host, proto } = resolveCanonicalOAuthHost(req);
+  const useSecureCookie = proto === "https";
   const cookies = parseCookies(req.headers.cookie);
   const cookieNonce = cookies.pma_oauth_nonce;
   const codeVerifier = cookies.pma_oauth_verifier;
-  const isProd = process.env.NODE_ENV === "production";
   res.setHeader("Set-Cookie", [
-    `pma_oauth_nonce=; Path=/api/auth/oauth; HttpOnly; SameSite=Lax; Max-Age=0${isProd ? "; Secure" : ""}`,
-    `pma_oauth_verifier=; Path=/api/auth/oauth; HttpOnly; SameSite=Lax; Max-Age=0${isProd ? "; Secure" : ""}`
+    `pma_oauth_nonce=; Path=/api/auth/oauth; HttpOnly; SameSite=Lax; Max-Age=0${useSecureCookie ? "; Secure" : ""}`,
+    `pma_oauth_verifier=; Path=/api/auth/oauth; HttpOnly; SameSite=Lax; Max-Age=0${useSecureCookie ? "; Secure" : ""}`
   ]);
 
   const statePayload = verifySignedOAuthState(String(state || ""));
@@ -72,7 +74,6 @@ export default async function handler(req, res) {
     return;
   }
 
-  const { host, proto } = resolveCanonicalOAuthHost(req);
   const redirectUri = `${proto}://${host}/api/auth/oauth/microsoft/callback`;
 
   try {

@@ -155,7 +155,7 @@ export const PulseMath = {
       String(job.projectRetainer || "").toLowerCase().includes("retainer") ||
       String(job.type || "").toLowerCase().includes("retainer");
     const isPipeline = String(job.type || "").toLowerCase() === "pipeline";
-    const hasSplit = String(job.hasSplit || "").toLowerCase() === "true";
+    const hasSplit = String(job.hasSplit || "").toLowerCase() === "true" || Boolean(job.splitStr && String(job.splitStr).trim());
 
     const hasChildRetainers = isRetainer && Array.isArray(job.childRetainers) && job.childRetainers.length > 0;
     const withinParentDates = (eqEnd >= tStart && eqStart <= tEnd);
@@ -354,10 +354,10 @@ export const DeepDiveEngine = {
 
       if (isScenarioView && scenariosConfig) {
         const pId = Number(job.parentId !== undefined ? job.parentId : (job.rowNumber ? job.rowNumber - 2 : job.id));
-        if (disabledJobs.has(job.id) || disabledJobs.has(pId)) {
+        if (disabledJobs.has(job.id) || disabledJobs.has(pId) || (job.jobUuid && disabledJobs.has(job.jobUuid))) {
           return;
         }
-        if (confirmedJobs.has(job.id) || confirmedJobs.has(pId)) {
+        if (confirmedJobs.has(job.id) || confirmedJobs.has(pId) || (job.jobUuid && confirmedJobs.has(job.jobUuid))) {
           effectiveType = "confirmed";
           if (String(job.type || "").toLowerCase() === "pipeline") {
             isAssumedConfirmed = true;
@@ -702,9 +702,29 @@ export const CashDeepDiveEngine = {
       return s;
     };
 
+    const getJobCanonicalInvoices = (job) => {
+      if (Array.isArray(job.invoices) && job.invoices.length > 0) {
+        return job.invoices;
+      }
+      const list = [];
+      for (let i = 1; ; i++) {
+        const amt = job[`inv${i}Amount`];
+        const sDate = job[`inv${i}SendDate`];
+        const ref = job[`inv${i}Ref`];
+        const status = job[`inv${i}Status`];
+        const isChild = job[`inv${i}IsChild`];
+        if (amt === undefined && sDate === undefined && ref === undefined && i > 50) break;
+        if (amt || sDate || ref || status) {
+          list.push({ amount: amt, sendDate: sDate, recDate: job[`inv${i}RecDate`], ref, status, isChild });
+        }
+      }
+      return list;
+    };
+
     allJobs.forEach((job) => {
       const isRetainer = String(job.projectRetainer || "").toLowerCase().includes("retainer");
-      const hasMultipleInvoices = !!job.inv2Amount || !!job.inv3Amount || !!job.inv2SendDate || !!job.inv3SendDate;
+      const jobInvs = getJobCanonicalInvoices(job);
+      const hasMultipleInvoices = jobInvs.length > 1 || !!job.inv2Amount || !!job.inv3Amount || !!job.inv2SendDate || !!job.inv3SendDate;
       const currentVatRate = job.vat === "Yes" ? vatRate : 0;
 
       let likelihood = 1;
@@ -716,24 +736,24 @@ export const CashDeepDiveEngine = {
         }
       }
 
-      // A retainer recurs monthly IF AND ONLY IF it is on the parent row and does NOT have child-row / milestone invoices
       const hasChildRows = !!(
         job.hasChildRows ||
         (job.childRowNumbers && job.childRowNumbers.length > 0) ||
-        (job.invoices && job.invoices.some((inv) => inv.isChild || inv.childRowNum))
+        jobInvs.some((inv) => inv.isChild || inv.childRowNum)
       );
       const hasChildInvoice = !!(
         job.inv1IsChild ||
         job.inv2IsChild ||
         job.inv3IsChild ||
-        (job.invoices && job.invoices.some((inv) => inv.isChild || inv.childRowNum))
+        jobInvs.some((inv) => inv.isChild || inv.childRowNum)
       );
       const parentHasNoInvoice = job.parentHasInvoice === false;
       const isRecurringRetainer = isRetainer && !job.isVariableRetainer && !hasMultipleInvoices && !hasChildInvoice && !hasChildRows && !parentHasNoInvoice;
 
       if (isRecurringRetainer) {
-        const amountRaw = job.inv1Amount || job.revenue;
-        const parsedSend = this.parseSafeDate(job.inv1SendDate || job.inv1RecDate || job.startDate);
+        const firstInv = jobInvs[0] || {};
+        const amountRaw = job.inv1Amount || firstInv.amount || job.revenue;
+        const parsedSend = this.parseSafeDate(job.inv1SendDate || firstInv.sendDate || job.inv1RecDate || firstInv.recDate || job.startDate);
         const parsedStart = this.parseSafeDate(job.adjStartDate || job.startDate);
         const parsedEnd = this.parseSafeDate(job.adjEndDate || job.endDate);
 
@@ -743,14 +763,16 @@ export const CashDeepDiveEngine = {
 
           const startDate = new Date(parsedStart.y, parsedStart.m, 1);
           const endDate = new Date(parsedEnd.y, parsedEnd.m, 1);
-          const status = job.inv1Status || "";
-          const ref = cleanInvoiceRef(job.inv1Ref, true);
+          const status = job.inv1Status || firstInv.status || "";
+          const ref = cleanInvoiceRef(job.inv1Ref || firstInv.ref, true);
 
           let currDate = new Date(startDate.getTime());
           let monthCount = 1;
 
           while (currDate <= endDate) {
-            const simulatedSendDate = new Date(currDate.getFullYear(), currDate.getMonth(), parsedSend.d || 1);
+            const daysInMonth = new Date(currDate.getFullYear(), currDate.getMonth() + 1, 0).getDate();
+            const clampedDay = Math.min(parsedSend.d || 1, daysInMonth);
+            const simulatedSendDate = new Date(currDate.getFullYear(), currDate.getMonth(), clampedDay);
 
             if (simulatedSendDate.getFullYear() === targetYear && simulatedSendDate.getMonth() === targetMonth) {
               const vatAmount = amountExVat * currentVatRate;
@@ -776,14 +798,14 @@ export const CashDeepDiveEngine = {
           }
         }
       } else {
-        for (let i = 1; i <= 50; i++) {
-          const amountRaw = job[`inv${i}Amount`];
+        for (const inv of jobInvs) {
+          const amountRaw = inv.amount;
           if (!amountRaw) continue;
 
           const amountExVat = parseMoney(amountRaw) * likelihood;
           if (Math.abs(amountExVat) < 0.01) continue;
 
-          const parsedSend = this.parseSafeDate(job[`inv${i}SendDate`]);
+          const parsedSend = this.parseSafeDate(inv.sendDate);
           if (!parsedSend) continue;
 
           const sendDate = new Date(parsedSend.y, parsedSend.m, parsedSend.d);
@@ -791,8 +813,8 @@ export const CashDeepDiveEngine = {
           if (sendDate.getFullYear() === targetYear && sendDate.getMonth() === targetMonth) {
             const vatAmount = amountExVat * currentVatRate;
             const totalAmount = amountExVat + vatAmount;
-            let ref = cleanInvoiceRef(job[`inv${i}Ref`], isRetainer);
-            const statusVal = String(job.type || "").toLowerCase() === "pipeline" ? "" : (job[`inv${i}Status`] || "");
+            let ref = cleanInvoiceRef(inv.ref, isRetainer);
+            const statusVal = String(job.type || "").toLowerCase() === "pipeline" ? "" : (inv.status || "");
             if (statusVal.toLowerCase().includes("balance") && ref && !ref.toLowerCase().includes("bal")) {
               ref = `${ref} (balance)`;
             } else if (statusVal.toLowerCase().includes("part") && ref && !ref.toLowerCase().includes("part")) {
@@ -834,6 +856,51 @@ export const CashDeepDiveEngine = {
     const isDirExcl = type === "dirCash_excl" || type === "cashDirCostsExcl";
     const isConfOnly = type === "cashConfInc" || type === "confCash" || type === "cashConfInflow" || isDirExcl;
 
+    const getJobCashItems = (j) => {
+      if (isDirCash) {
+        if (Array.isArray(j.directExpenses) && j.directExpenses.length > 0) return j.directExpenses;
+        const items = [];
+        for (let s = 1; ; s++) {
+          const amt = j[`dirInv${s}Amount`];
+          if (amt === undefined && j[`dirInv${s}SendDate`] === undefined && j[`dirInv${s}Desc`] === undefined && s > 50) break;
+          if (amt || j[`dirInv${s}SendDate`] || j[`dirInv${s}Desc`] || j[`dirInv${s}Ref`]) {
+            items.push({
+              amount: amt,
+              vat: j[`dirInv${s}Vat`],
+              sendDate: j[`dirInv${s}SendDate`],
+              recDate: j[`dirInv${s}RecDate`],
+              days: j[`dirInv${s}Days`],
+              desc: j[`dirInv${s}Desc`],
+              ref: j[`dirInv${s}Ref`],
+              appId: j[`dirInv${s}AppId`] || j[`dirInv${s}Id`],
+              status: j[`dirInv${s}Status`],
+              isChild: j[`dirInv${s}IsChild`],
+            });
+          }
+        }
+        return items;
+      }
+      if (Array.isArray(j.invoices) && j.invoices.length > 0) return j.invoices;
+      const items = [];
+      for (let s = 1; ; s++) {
+        const amt = j[`inv${s}Amount`];
+        if (amt === undefined && j[`inv${s}SendDate`] === undefined && j[`inv${s}Ref`] === undefined && s > 50) break;
+        if (amt || j[`inv${s}SendDate`] || j[`inv${s}Ref`]) {
+          items.push({
+            amount: amt,
+            sendDate: j[`inv${s}SendDate`],
+            recDate: j[`inv${s}RecDate`],
+            days: j[`inv${s}Days`],
+            desc: j[`inv${s}Desc`],
+            ref: j[`inv${s}Ref`],
+            status: j[`inv${s}Status`],
+            isChild: j[`inv${s}IsChild`],
+          });
+        }
+      }
+      return items;
+    };
+
     // Build multi-occurrence reference map to detect part-payments across slots/jobs
     const refCounts = new Map();
     allJobs.forEach((j) => {
@@ -841,13 +908,12 @@ export const CashDeepDiveEngine = {
       if (isConfOnly && isJP) return;
       if (isPipelineType && !isJP) return;
 
-      const pfx = isDirCash ? "dirInv" : "inv";
-      for (let s = 1; s <= 50; s++) {
-        const rawRef = j[`${pfx}${s}Ref`] || (isDirCash ? (j[`${pfx}${s}Id`] || j[`${pfx}${s}Desc`]) : null);
-        if (rawRef) {
-          const cleanKey = String(rawRef).trim().toUpperCase();
-          if (cleanKey && !cleanKey.includes("MANUAL-") && !cleanKey.includes("PLACE-")) {
-            refCounts.set(cleanKey, (refCounts.get(cleanKey) || 0) + 1);
+      for (const item of getJobCashItems(j)) {
+        const rawRef = item?.ref || (isDirCash ? (item?.appId || item?.desc || item?.description) : null);
+        if (rawRef && String(rawRef).trim()) {
+          const k = String(rawRef).trim().toUpperCase();
+          if (k && !k.includes("MANUAL-") && !k.includes("PLACE-")) {
+            refCounts.set(k, (refCounts.get(k) || 0) + 1);
           }
         }
       }
@@ -858,11 +924,6 @@ export const CashDeepDiveEngine = {
       if (isConfOnly && isJobPipeline) return;
       if (isPipelineType && !isJobPipeline) return;
 
-      const isRetainer = String(job.projectRetainer || "").toLowerCase().includes("retainer");
-      const hasMultipleInvoices = !!job.inv2Amount || !!job.inv3Amount || !!job.inv2SendDate || !!job.inv3SendDate;
-      const vatMultiplier = job.vat === "Yes" ? (1 + vatRate) : 1;
-      const prefix = isDirCash ? "dirInv" : "inv";
-
       let likelihood = 1;
       if (isJobPipeline) {
         if (typeof job.likelihoodNum === "number" && !isNaN(job.likelihoodNum)) {
@@ -871,6 +932,12 @@ export const CashDeepDiveEngine = {
           likelihood = parseLikelihood(job.likelihood, 0.5);
         }
       }
+
+      const cashItems = getJobCashItems(job);
+      const isRetainer = String(job.projectRetainer || "").toLowerCase().includes("retainer");
+      const hasMultipleInvoices = cashItems.length > 1 || !!job.inv2Amount || !!job.inv3Amount || !!job.inv2SendDate || !!job.inv3SendDate;
+      const vatMultiplier = job.vat === "Yes" ? (1 + vatRate) : 1;
+      const prefix = isDirCash ? "dirInv" : "inv";
 
       // A retainer recurs monthly IF AND ONLY IF it is on the parent row and does NOT have child-row / milestone invoices
       const hasChildRows = !!(
@@ -883,8 +950,9 @@ export const CashDeepDiveEngine = {
         job[`${prefix}1IsChild`] ||
         job[`${prefix}2IsChild`] ||
         job[`${prefix}3IsChild`] ||
-        (job.invoices && job.invoices.some((inv) => inv.isChild || inv.childRowNum)) ||
-        (job.directExpenses && job.directExpenses.some((exp) => exp.isChild || exp.childRowNum))
+        (Array.isArray(job.invoices) && job.invoices.some((inv) => inv.isChild || inv.childRowNum)) ||
+        (Array.isArray(job.directExpenses) && job.directExpenses.some((exp) => exp.isChild || exp.childRowNum)) ||
+        (isDirCash && cashItems.some((item) => item.isChild || item.childRowNum))
       );
       const parentHasNoInvoice = job.parentHasInvoice === false;
       const isRecurringRetainer = isRetainer && !job.isVariableRetainer && !hasMultipleInvoices && !isDirCash && !hasChildInvoice && !hasChildRows && !parentHasNoInvoice;
@@ -945,28 +1013,30 @@ export const CashDeepDiveEngine = {
           }
         }
       } else {
-        for (let i = 1; i <= 50; i++) {
-          const amountRaw = job[`${prefix}${i}Amount`];
+        for (let idx = 0; idx < cashItems.length; idx++) {
+          const item = cashItems[idx];
+          const i = idx + 1;
+          const amountRaw = item?.amount;
           if (!amountRaw) continue;
 
-          const multiplier = isDirCash ? (job[`dirInv${i}Vat`] === "Yes" ? (1 + vatRate) : 1) : vatMultiplier;
+          const multiplier = isDirCash ? (item?.vat === "Yes" ? (1 + vatRate) : 1) : vatMultiplier;
           let amount = parseMoney(amountRaw) * multiplier * likelihood;
           if (isDirCash) amount = -Math.abs(amount);
 
           if (Math.abs(amount) < 0.01) continue;
 
-          const parsedSend = this.parseSafeDate(job[`${prefix}${i}SendDate`] || job[`${prefix}${i}RecDate`]);
+          const parsedSend = this.parseSafeDate(item?.sendDate || item?.recDate || item?.date);
           if (!parsedSend) continue;
 
-          const daysToPay = this.parseSafeDays(job[`${prefix}${i}Days`]);
+          const daysToPay = this.parseSafeDays(item?.days ?? item?.daysToPay);
           const payDate = new Date(parsedSend.y, parsedSend.m, parsedSend.d + daysToPay);
 
           if (payDate.getFullYear() === targetYear && payDate.getMonth() === targetMonth) {
             const defaultDesc = isDirCash ? `Direct cost ${i}` : `Invoice ${i}`;
-            let actualDesc = job[`${prefix}${i}Desc`] || job[`${prefix}${i}Ref`] || defaultDesc;
-            const statusVal = isPipelineType ? "" : (job[`${prefix}${i}Status`] || "");
+            let actualDesc = item?.description || item?.desc || item?.ref || defaultDesc;
+            const statusVal = isPipelineType ? "" : (item?.status || "");
 
-            const rawRefKey = String(job[`${prefix}${i}Ref`] || (isDirCash ? (job[`${prefix}${i}Id`] || job[`${prefix}${i}Desc`]) : "") || "").trim().toUpperCase();
+            const rawRefKey = String(item?.ref || (isDirCash ? (item?.appId || item?.desc || item?.description) : "") || "").trim().toUpperCase();
             const isSplitTranche = (rawRefKey && (refCounts.get(rawRefKey) || 0) > 1) ||
               statusVal.toLowerCase().includes("part") ||
               statusVal.toLowerCase().includes("balance");
@@ -1031,7 +1101,28 @@ export const CashDeepDiveEngine = {
     return results;
   },
 
-  getOutgoingsCash(targetDate, type, keyData) {
+  _headerYmCache: new WeakMap(),
+
+  getOutgoingsHeaderYmMap(headersObj) {
+    if (!headersObj || typeof headersObj !== "object") return new Map();
+    const cached = this._headerYmCache.get(headersObj);
+    if (cached) return cached;
+    const map = new Map();
+    for (const y of [1, 2, 3]) {
+      const hdrs = headersObj[y] || [];
+      for (let c = 0; c < hdrs.length; c++) {
+        const hd = DeepDiveEngine.parseHeaderDate(hdrs[c]);
+        if (hd) {
+          const k = `${hd.getFullYear()}-${hd.getMonth()}`;
+          if (!map.has(k)) map.set(k, { y, c });
+        }
+      }
+    }
+    this._headerYmCache.set(headersObj, map);
+    return map;
+  },
+
+  getOutgoingsCash(targetDate, type, keyData, vatRate = 0.2) {
     const results = [];
     if (!keyData || !keyData.outgoings) return results;
 
@@ -1489,18 +1580,11 @@ export const CashDeepDiveEngine = {
     let foundY = -1;
     let foundC = -1;
     const headersObj = keyData.outgoings.headers || {};
-
-    for (const y of [1, 2, 3]) {
-      const hList = headersObj[y] || [];
-      for (let c = 0; c < hList.length; c++) {
-        const hd = DeepDiveEngine.parseHeaderDate(hList[c]);
-        if (hd && hd.getFullYear() === targetYear && hd.getMonth() === targetMonth) {
-          foundY = y;
-          foundC = c;
-          break;
-        }
-      }
-      if (foundY !== -1) break;
+    const headerYmMap = this.getOutgoingsHeaderYmMap(headersObj);
+    const hitYm = headerYmMap.get(`${targetYear}-${targetMonth}`);
+    if (hitYm) {
+      foundY = hitYm.y;
+      foundC = hitYm.c;
     }
 
     if (foundY === -1) {
@@ -1534,7 +1618,7 @@ export const CashDeepDiveEngine = {
 
         if (Math.abs(amount) > 0.01) {
           if (row.vat === "Yes") {
-            amount *= 1.2;
+            amount *= 1 + vatRate;
           }
           amount = -Math.abs(Math.round(amount * 100) / 100);
           results.push({
@@ -1574,7 +1658,7 @@ export const CashDeepDiveEngine = {
           let cosAmount = parseMoney(cosRow[mIdx]);
           if (Math.abs(cosAmount) > 0.01) {
             if (vatStatus === "Yes") {
-              cosAmount *= 1.2;
+              cosAmount *= 1 + vatRate;
             }
             cosAmount = -Math.abs(Math.round(cosAmount * 100) / 100);
             results.push({ name: "Making up CoS amount", amount: cosAmount });
@@ -1684,6 +1768,14 @@ export function buildDeepDiveData({
   const effectiveDate = targetDate || new Date(2025 + (yearIndex - 1), Math.max(0, monthIndex), 1);
   const mIdx = monthIndex >= 0 ? monthIndex : 0;
   const yIdx = Math.max(0, yearIndex - 1);
+  const rawTenantVat = keyData?.vatRate ?? keyData?.keyInfo?.vatRate;
+  const tenantVatRate = (() => {
+    if (rawTenantVat === undefined || rawTenantVat === null || rawTenantVat === "") return 0.2;
+    const n = parseFloat(String(rawTenantVat).replace(/[^0-9.-]/g, ""));
+    if (!Number.isFinite(n) || n < 0) return 0.2;
+    return n > 1 ? n / 100 : n;
+  })();
+  const outgHeaderYmMap = CashDeepDiveEngine.getOutgoingsHeaderYmMap(keyData.outgoings?.headers);
   const effectiveIncomeMode =
     Boolean(isIncomeMode) ||
     String(keyData?.outgoingsMeta?.mode || "").toLowerCase() === "income" ||
@@ -1853,17 +1945,10 @@ export function buildDeepDiveData({
       let foundMIdx = -1;
 
       if (keyData.outgoings?.headers && keyData.outgoingsMeta) {
-        for (const y of [1, 2, 3]) {
-          const hdrs = keyData.outgoings.headers[y] || [];
-          for (let c = 0; c < hdrs.length; c++) {
-            const hd = DeepDiveEngine.parseHeaderDate(hdrs[c]);
-            if (hd && hd.getFullYear() === cy && hd.getMonth() === cm) {
-              foundYIdx = y - 1; // 0-indexed for outgoingsMeta arrays
-              foundMIdx = c;
-              break;
-            }
-          }
-          if (foundYIdx !== -1) break;
+        const hHit = outgHeaderYmMap.get(`${cy}-${cm}`);
+        if (hHit) {
+          foundYIdx = hHit.y - 1;
+          foundMIdx = hHit.c;
         }
       }
 
@@ -1915,19 +2000,8 @@ export function buildDeepDiveData({
         const currDate = new Date(targetYear, targetMonth + i, 1);
         let foundY = yearIndex;
         let foundC = (mIdx + i) % 12;
-        if (keyData.outgoings?.headers) {
-          for (const y of [1, 2, 3]) {
-            const hdrs = keyData.outgoings.headers[y] || [];
-            for (let c = 0; c < hdrs.length; c++) {
-              const hd = DeepDiveEngine.parseHeaderDate(hdrs[c]);
-              if (hd && hd.getFullYear() === currDate.getFullYear() && hd.getMonth() === currDate.getMonth()) {
-                foundY = y;
-                foundC = c;
-                break;
-              }
-            }
-          }
-        }
+        const dHit = outgHeaderYmMap.get(`${currDate.getFullYear()}-${currDate.getMonth()}`);
+        if (dHit) { foundY = dHit.y; foundC = dHit.c; }
         const allocs = d.rawAllocations?.[foundY] || d.allocations?.[foundY] || d.rawMonthlyAllocations || d.monthlyAllocations || [];
         rawAmt += parseMoney(allocs[foundC] || 0);
       }
@@ -1962,19 +2036,8 @@ export function buildDeepDiveData({
         const currDate = new Date(targetYear, targetMonth + i, 1);
         let foundY = yearIndex;
         let foundC = (mIdx + i) % 12;
-        if (keyData.outgoings?.headers) {
-          for (const y of [1, 2, 3]) {
-            const hdrs = keyData.outgoings.headers[y] || [];
-            for (let c = 0; c < hdrs.length; c++) {
-              const hd = DeepDiveEngine.parseHeaderDate(hdrs[c]);
-              if (hd && hd.getFullYear() === currDate.getFullYear() && hd.getMonth() === currDate.getMonth()) {
-                foundY = y;
-                foundC = c;
-                break;
-              }
-            }
-          }
-        }
+        const cHit = outgHeaderYmMap.get(`${currDate.getFullYear()}-${currDate.getMonth()}`);
+        if (cHit) { foundY = cHit.y; foundC = cHit.c; }
         const allocs = c.rawAllocations?.[foundY] || c.allocations?.[foundY] || c.rawMonthlyAllocations || c.monthlyAllocations || [];
         rawAmt += parseMoney(allocs[foundC] || 0);
       }
@@ -2044,21 +2107,9 @@ export function buildDeepDiveData({
       let foundMIdx = -1;
 
       if (keyData.outgoings?.headers) {
-        for (const y of [1, 2, 3]) {
-          const hdrs = keyData.outgoings.headers[y] || [];
-          for (let c = 0; c < hdrs.length; c++) {
-            const hd = DeepDiveEngine.parseHeaderDate(hdrs[c]);
-            if (hd && hd.getFullYear() === currDate.getFullYear() && hd.getMonth() === currDate.getMonth()) {
-              foundYIdx = y - 1;
-              foundMIdx = c;
-              break;
-            }
-          }
-          if (foundYIdx !== -1) break;
-        }
-      }
-
-      if (foundYIdx === -1 && !keyData.outgoings?.headers && yearIndex >= 1 && yearIndex <= 3) {
+        const mHit = outgHeaderYmMap.get(`${currDate.getFullYear()}-${currDate.getMonth()}`);
+        if (mHit) { foundYIdx = mHit.y - 1; foundMIdx = mHit.c; }
+      } else if (yearIndex >= 1 && yearIndex <= 3) {
         foundYIdx = yearIndex - 1;
         foundMIdx = (mIdx + i) % 12;
       }
@@ -2283,19 +2334,8 @@ export function buildDeepDiveData({
         const currDate = new Date(targetYear, targetMonth + i, 1);
         let foundY = yearIndex;
         let foundC = (mIdx + i) % 12;
-        if (keyData.outgoings?.headers) {
-          for (const y of [1, 2, 3]) {
-            const hdrs = keyData.outgoings.headers[y] || [];
-            for (let c = 0; c < hdrs.length; c++) {
-              const hd = DeepDiveEngine.parseHeaderDate(hdrs[c]);
-              if (hd && hd.getFullYear() === currDate.getFullYear() && hd.getMonth() === currDate.getMonth()) {
-                foundY = y;
-                foundC = c;
-                break;
-              }
-            }
-          }
-        }
+        const eHit = outgHeaderYmMap.get(`${currDate.getFullYear()}-${currDate.getMonth()}`);
+        if (eHit) { foundY = eHit.y; foundC = eHit.c; }
         const allocs = e.rawAllocations?.[foundY] || e.allocations?.[foundY] || e.rawMonthlyAllocations || e.monthlyAllocations || [];
         let monthAllocAmt = parseMoney(allocs[foundC] || 0);
 
@@ -2375,19 +2415,8 @@ export function buildDeepDiveData({
       const currDate = new Date(targetYear, targetMonth + i, 1);
       let foundY = yearIndex;
       let foundC = (mIdx + i) % 12;
-      if (keyData.outgoings?.headers) {
-        for (const y of [1, 2, 3]) {
-          const hdrs = keyData.outgoings.headers[y] || [];
-          for (let c = 0; c < hdrs.length; c++) {
-            const hd = DeepDiveEngine.parseHeaderDate(hdrs[c]);
-            if (hd && hd.getFullYear() === currDate.getFullYear() && hd.getMonth() === currDate.getMonth()) {
-              foundY = y;
-              foundC = c;
-              break;
-            }
-          }
-        }
-      }
+      const uHit = outgHeaderYmMap.get(`${currDate.getFullYear()}-${currDate.getMonth()}`);
+      if (uHit) { foundY = uHit.y; foundC = uHit.c; }
 
       const mList = txnsByMonth[foundY]?.[foundC] || [];
       mList.forEach((t) => {
@@ -2518,7 +2547,7 @@ export function buildDeepDiveData({
   // 8. Confirmed Cash Incoming (Matching WebApp.html lines 17118-17131)
   if (ddType === "cashConfInflow" || ddType === "cashConfInc" || ddType === "confCash") {
     const allJobs = keyData.jobs?.all || [...(keyData.jobs?.confirmed || []), ...(keyData.jobs?.pipeline || [])];
-    const jobCash = CashDeepDiveEngine.getJobCash(allJobs, effectiveDate, "confCash");
+    const jobCash = CashDeepDiveEngine.getJobCash(allJobs, effectiveDate, "confCash", tenantVatRate);
     const targetCellVal = parseMoney(cellValue);
     const sumItems = jobCash.reduce((s, i) => s + i.amount, 0);
     const drift = Math.round((targetCellVal - sumItems) * 100) / 100;
@@ -2555,7 +2584,7 @@ export function buildDeepDiveData({
   // 9. Pipeline Cash Incoming (Matching WebApp.html lines 17118-17131)
   if (ddType === "cashPipeInflow" || ddType === "cashPipeInc" || ddType === "pipeCash") {
     const allJobs = keyData.jobs?.all || [...(keyData.jobs?.confirmed || []), ...(keyData.jobs?.pipeline || [])];
-    const jobCash = CashDeepDiveEngine.getJobCash(allJobs, effectiveDate, "pipeCash");
+    const jobCash = CashDeepDiveEngine.getJobCash(allJobs, effectiveDate, "pipeCash", tenantVatRate);
     const targetCellVal = parseMoney(cellValue);
     const sumItems = jobCash.reduce((s, i) => s + i.amount, 0);
     const drift = Math.round((targetCellVal - sumItems) * 100) / 100;
@@ -2631,7 +2660,7 @@ export function buildDeepDiveData({
   // 11. Cash Contractors (Matching WebApp.html lines 17132-17149)
   if (ddType === "cashContractors" || ddType === "conCash" || ddType === "conCash_incl" || ddType === "conCash_excl") {
     const actualConType = ddType === "conCash_excl" ? "conCash_excl" : "conCash_incl";
-    const list = CashDeepDiveEngine.getOutgoingsCash(effectiveDate, actualConType, keyData);
+    const list = CashDeepDiveEngine.getOutgoingsCash(effectiveDate, actualConType, keyData, tenantVatRate);
     const targetCellVal = parseMoney(cellValue);
     const total = list.reduce((sum, item) => sum + item.amount, 0);
     const drift = Math.round((targetCellVal - total) * 100) / 100;
@@ -2657,7 +2686,7 @@ export function buildDeepDiveData({
   if (ddType === "cashDirCosts" || ddType === "dirCash" || ddType === "dirCash_incl" || ddType === "dirCash_excl" || ddType === "cashDirCostsExcl") {
     const allJobs = keyData.jobs?.all || [...(keyData.jobs?.confirmed || []), ...(keyData.jobs?.pipeline || [])];
     const actualDirType = (ddType === "dirCash_excl" || ddType === "cashDirCostsExcl") ? "dirCash_excl" : "cashDirCosts";
-    const jobCash = CashDeepDiveEngine.getJobCash(allJobs, effectiveDate, actualDirType);
+    const jobCash = CashDeepDiveEngine.getJobCash(allJobs, effectiveDate, actualDirType, tenantVatRate);
     const targetCellVal = parseMoney(cellValue);
     const sumItems = jobCash.reduce((s, i) => s + i.amount, 0);
     const drift = Math.round((targetCellVal - sumItems) * 100) / 100;
@@ -2694,7 +2723,7 @@ export function buildDeepDiveData({
 
   // 13. Cash Outgoings / Other Expenses (Matching WebApp.html lines 17132-17149)
   if (ddType === "cashOutgoings" || ddType === "expCash") {
-    const list = CashDeepDiveEngine.getOutgoingsCash(effectiveDate, "expCash", keyData);
+    const list = CashDeepDiveEngine.getOutgoingsCash(effectiveDate, "expCash", keyData, tenantVatRate);
     const targetCellVal = parseMoney(cellValue);
     const total = list.reduce((sum, item) => sum + (item.amount || 0), 0);
     const drift = Math.round((targetCellVal - total) * 100) / 100;
@@ -3027,8 +3056,8 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
 
       jobsList.forEach((job) => {
         const pId = Number(job.parentId !== undefined ? job.parentId : (job.rowNumber - 2));
-        const isConfirmed = confirmedJobs.has(pId) || confirmedJobs.has(job.id);
-        const isUnchecked = disabledJobs.has(pId) || disabledJobs.has(job.id);
+        const isConfirmed = confirmedJobs.has(pId) || confirmedJobs.has(job.id) || (job.jobUuid && confirmedJobs.has(job.jobUuid));
+        const isUnchecked = disabledJobs.has(pId) || disabledJobs.has(job.id) || (job.jobUuid && disabledJobs.has(job.jobUuid));
 
         if (!monthDates[m]) return;
 

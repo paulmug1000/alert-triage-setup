@@ -20,6 +20,7 @@ import { fetchQuickBooksBankAccounts, fetchQuickBooksAccountTransactions, refres
 import { syncReconBankTransactions, syncReconUnreconciledItems } from "./cashflowReconService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "./supabaseClient.js";
+import { unwrapSheetId } from "./sheetTokenService.js";
 import {
   VALID_RECON_CATEGORIES,
   parseAmount,
@@ -1834,15 +1835,16 @@ export async function autoReconcileClientBankTransactions({
   masterSheetId,
   reconSheetId,
   monthKey, // optional: "YYYY-MM" or array of monthKeys
-  automationCommanderSheetId
+  automationCommanderSheetId,
+  skipSheetWrite = false,
 }) {
   if (!clientName && !masterSheetId) {
     throw new Error("Missing clientName or masterSheetId");
   }
 
   const sheets = await getSheetsClient();
-  let cleanMasterId = masterSheetId ? (extractSheetIdFromUrl(masterSheetId) || masterSheetId) : null;
-  let cleanReconId = reconSheetId ? (extractSheetIdFromUrl(reconSheetId) || reconSheetId) : null;
+  let cleanMasterId = masterSheetId ? unwrapSheetId(extractSheetIdFromUrl(masterSheetId) || masterSheetId) : null;
+  let cleanReconId = reconSheetId ? unwrapSheetId(extractSheetIdFromUrl(reconSheetId) || reconSheetId) : null;
   let resolvedClient = clientName ? String(clientName).trim() : "";
 
   // 1. Resolve missing clientName from Master Sheet KeyInfo!B1
@@ -1877,7 +1879,7 @@ export async function autoReconcileClientBankTransactions({
               String(c.master_sheet_id || "").trim() ||
               (c.master_mode === "supabase" && nKey ? `sb-master-${nKey}` : "");
             if (cleanMasterId && mId === cleanMasterId) return true;
-            if (resolvedClient && (cName === resolvedClient.toLowerCase().trim() || cName.includes(resolvedClient.toLowerCase().trim()))) return true;
+            if (resolvedClient && cName === resolvedClient.toLowerCase().trim()) return true;
             return false;
           });
           if (match) {
@@ -1916,7 +1918,7 @@ export async function autoReconcileClientBankTransactions({
           const mUrl = String(r[12] || "").trim();
           const mId = extractSheetIdFromUrl(mUrl) || mUrl;
           if (cleanMasterId && mId === cleanMasterId) return true;
-          if (resolvedClient && cName.includes(resolvedClient.toLowerCase().trim())) return true;
+          if (resolvedClient && cName === resolvedClient.toLowerCase().trim()) return true;
           return false;
         });
         if (match) {
@@ -2175,20 +2177,22 @@ export async function autoReconcileClientBankTransactions({
       continue;
     }
 
-    // Save only sections that actually changed on the YYMM tab to avoid redundant Recon/Master rebuilds
-    if (bankChanged) {
-      await syncReconBankTransactions({
-        reconSheetId: cleanReconId,
-        tabName,
-        transactions: updateResult.nextBankTxns
-      });
-    }
-    if (unreconChanged) {
-      await syncReconUnreconciledItems({
-        reconSheetId: cleanReconId,
-        tabName,
-        unreconciledItems: updateResult.nextUnreconItems
-      });
+    // Save only sections that actually changed on the YYMM tab unless caller requested dry-run/skipSheetWrite
+    if (!skipSheetWrite) {
+      if (bankChanged) {
+        await syncReconBankTransactions({
+          reconSheetId: cleanReconId,
+          tabName,
+          transactions: updateResult.nextBankTxns
+        });
+      }
+      if (unreconChanged) {
+        await syncReconUnreconciledItems({
+          reconSheetId: cleanReconId,
+          tabName,
+          unreconciledItems: updateResult.nextUnreconItems
+        });
+      }
     }
 
     results.push({

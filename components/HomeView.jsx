@@ -1017,7 +1017,7 @@ export default function HomeView({
                             }}
                           >
                             <span>{alertCount}</span>
-                            <span style={{ fontSize: "10px" }}>alerts →</span>
+                            <span style={{ fontSize: "10px" }}>{alertCount === 1 ? "alert" : "alerts"} →</span>
                           </button>
                         ) : (
                           <span style={{ color: "#94A3B8", fontSize: "12px" }}>0 alerts</span>

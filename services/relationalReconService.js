@@ -1346,7 +1346,7 @@ async function loadInMemoryReconBundleForClient_(ctx) {
   };
 }
 
-export async function preloadClientRelationalReconBundle(ctxOrClientName, { source = "db" } = {}) {
+export async function preloadClientRelationalReconBundle(ctxOrClientName, { source = "db", targetMonthKeys = null } = {}) {
   const ctx =
     ctxOrClientName && typeof ctxOrClientName === "object" && ctxOrClientName.clientId
       ? ctxOrClientName
@@ -1356,6 +1356,11 @@ export async function preloadClientRelationalReconBundle(ctxOrClientName, { sour
   if (source === "in_memory") {
     return loadInMemoryReconBundleForClient_(ctx);
   }
+
+  const cleanTargets = Array.isArray(targetMonthKeys)
+    ? [...new Set(targetMonthKeys.map((t) => String(t || "").trim()).filter((t) => /^\d{4}$/.test(t)))]
+    : [];
+  const isScoped = cleanTargets.length > 0;
 
   const cacheKey = String(ctx.clientName || ctx.clientId).trim().toLowerCase();
   const cached = _reconBundleCache.get(cacheKey);
@@ -1370,8 +1375,12 @@ export async function preloadClientRelationalReconBundle(ctxOrClientName, { sour
       .select("*")
       .eq("client_id", ctx.clientId)
       .maybeSingle(),
-    fetchAllRowsByClientId_(supabase, "bank_recon_periods", ctx.clientId, "month_key"),
-    fetchAllRowsByClientId_(supabase, "bank_recon_items", ctx.clientId, "row_index"),
+    isScoped
+      ? fetchAllSelectByClientId_(supabase, "bank_recon_periods", "*", ctx.clientId, { month_key: cleanTargets })
+      : fetchAllRowsByClientId_(supabase, "bank_recon_periods", ctx.clientId, "month_key"),
+    isScoped
+      ? fetchAllSelectByClientId_(supabase, "bank_recon_items", "*", ctx.clientId, { month_key: cleanTargets })
+      : fetchAllRowsByClientId_(supabase, "bank_recon_items", ctx.clientId, "row_index"),
     fetchAllRowsByClientId_(supabase, "bank_recon_learning_map", ctx.clientId, "match_pattern"),
   ]);
   if (cfgRes.error) {
@@ -1400,10 +1409,12 @@ export async function preloadClientRelationalReconBundle(ctxOrClientName, { sour
     reconstructedTabCache: new Map(),
   };
 
-  _reconBundleCache.set(cacheKey, {
-    bundle,
-    expiresAt: Date.now() + RECON_BUNDLE_TTL_MS,
-  });
+  if (!isScoped) {
+    _reconBundleCache.set(cacheKey, {
+      bundle,
+      expiresAt: Date.now() + RECON_BUNDLE_TTL_MS,
+    });
+  }
   return bundle;
 }
 

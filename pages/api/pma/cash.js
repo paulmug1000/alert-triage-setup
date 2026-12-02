@@ -1,6 +1,6 @@
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
 import { fetchCashData, saveCashBatch, saveCashCellNote, saveCashBankBreakdown } from "../../../services/cashEditService.js";
-import { getClients } from "../../../services/workspaces.js";
+import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import { assertSetupClientSheetBinding, canAccessPma, isReadOnlySession, getCanonicalAcSheetId } from "../../../services/userPermissions.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
@@ -31,9 +31,8 @@ export default async function handler(req, res) {
 
     if (!clientSheetId && clientName) {
       try {
-        const all = await getClients();
-        const match = all.find((c) => c.clientName?.toLowerCase() === clientName.toLowerCase().trim());
-        if (match) clientSheetId = match.clientSheetId;
+        const sbCtx = await resolveSupabaseSheetContext({ clientName });
+        if (sbCtx?.clientSheetId) clientSheetId = sbCtx.clientSheetId;
       } catch (e) {
         console.warn("Failed to resolve client sheet in GET /api/pma/cash:", e);
       }
@@ -65,9 +64,9 @@ export default async function handler(req, res) {
         { minBypassAgeMs: sessionUser.isAdmin ? 0 : 15000 }
       );
       if (!sessionUser.isAdmin && data) {
-        const stripFormulas = (rows) => (rows || []).map(row => ({
+        const stripFormulas = (rows) => (rows || []).map(({ sheetRow: _r, ...row }) => ({
           ...row,
-          cells: (row.cells || []).map(({ formula, cellRef, colLetter, ...rest }) => ({
+          cells: (row.cells || []).map(({ formula, cellRef, colLetter, sheetRow: _cr, rawVal, ...rest }) => ({
             ...rest,
             formula: "",
           })),
@@ -112,9 +111,8 @@ export default async function handler(req, res) {
 
     if (!clientSheetId && clientName) {
       try {
-        const all = await getClients();
-        const match = all.find((c) => c.clientName?.toLowerCase() === clientName.toLowerCase().trim());
-        if (match) clientSheetId = match.clientSheetId;
+        const sbCtx = await resolveSupabaseSheetContext({ clientName });
+        if (sbCtx?.clientSheetId) clientSheetId = sbCtx.clientSheetId;
       } catch (e) {
         console.warn("Failed to resolve client sheet in POST /api/pma/cash:", e);
       }

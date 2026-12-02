@@ -17,6 +17,7 @@
 
 import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { logPmaActivity } from "./pmaLogger.js";
+import { unwrapSheetId } from "./sheetTokenService.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "./supabaseClient.js";
 
 /**
@@ -81,7 +82,7 @@ export async function ensureReconTabExists({
   clientName = "Client",
   accountingPlatform = null
 }) {
-  const cleanId = reconSheetId || extractSheetIdFromUrl(reconSheetUrl);
+  const cleanId = unwrapSheetId(reconSheetId || extractSheetIdFromUrl(reconSheetUrl));
   if (!cleanId) {
     throw new Error(`Missing reconSheetId for ${clientName}`);
   }

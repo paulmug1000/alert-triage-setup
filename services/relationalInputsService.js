@@ -302,7 +302,7 @@ const BUDGET_FIELD_TO_COL = new Map([
 
 export function buildCashSemanticKeys_({ rowNum, colIdx, lineKey = "", periodYm = "" }) {
   const rn = Number(rowNum || 0);
-  const sectionKey = rn > 44 ? "secondary" : "primary";
+  const sectionKey = rn >= 43 ? "secondary" : "primary";
   const trimmedLine = String(lineKey ?? "").trim();
   const semanticLineKey = trimmedLine || `row_${rn || 0}`;
   const cleanYm = String(periodYm ?? "").trim() || `col_${colIdx ?? 0}`;

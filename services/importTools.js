@@ -7,7 +7,10 @@ import { getSessionUser } from "./authService";
 import { DEFAULT_AC_SHEET_ID, isUserAuthorizedForClient, resolveClientNameBySheetId, verifyUserAuthorizedForSheet, isReadOnlySession, canViewSalariesAndDividends } from "./userPermissions";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { getAllClients } from "./workspaces";
+import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseSheetContext } from "./masterEngineService.js";
+import { invalidateClientRelationalMasterCache } from "./relationalMasterService.js";
+import { computeAndPersistNativeMasterComparisons } from "./nativeMasterComparisonService.js";
 import { importPayrollMonthDirect } from "./relationalViewsService.js";
 import {
   findForecastOnlyEmployeesInMonth_,
@@ -106,21 +109,66 @@ async function scoreClientsByEmployeeOverlap_(sheets, allClients, extractedEmplo
   const normalizedExtracted = extractedEmployeeNames.map(n => normalizeForMatch_(n)).filter(Boolean);
   if (normalizedExtracted.length === 0) return { matched: null, scores: [] };
   const scores = [];
-  for (const client of allClients) {
-    const sheetId = client[sheetIdField];
-    if (!sheetId) continue;
+  const remainingClients = [];
+
+  if (sheetIdField === "clientSheetId" && isSupabaseConfigured()) {
     try {
-      const resp = await withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: sheetId, range }));
-      const sheetNames = (resp.data.values || []).map(r => normalizeForMatch_(r[0])).filter(Boolean);
-      if (sheetNames.length > 0) {
-        let overlap = 0;
-        for (const en of normalizedExtracted) {
-          if (sheetNames.some(sn => sn === en)) overlap++;
+      const sb = getSupabaseAdmin();
+      const clientNames = allClients.map((c) => c.clientName).filter(Boolean);
+      if (sb && clientNames.length > 0) {
+        const { data: empRows } = await sb
+          .from("pulse_employees")
+          .select("client_name, employee_name")
+          .in("client_name", clientNames);
+        const byClient = new Map();
+        for (const row of empRows || []) {
+          const cn = String(row.client_name || "").trim();
+          const nm = normalizeForMatch_(row.employee_name);
+          if (!cn || !nm) continue;
+          if (!byClient.has(cn)) byClient.set(cn, new Set());
+          byClient.get(cn).add(nm);
         }
-        if (overlap > 0) scores.push({ clientName: client.clientName, overlap });
+        for (const client of allClients) {
+          const namesSet = byClient.get(client.clientName);
+          if (namesSet && namesSet.size > 0) {
+            let overlap = 0;
+            for (const en of normalizedExtracted) {
+              if (namesSet.has(en)) overlap++;
+            }
+            if (overlap > 0) scores.push({ clientName: client.clientName, overlap });
+          } else {
+            remainingClients.push(client);
+          }
+        }
+      } else {
+        remainingClients.push(...allClients);
       }
-    } catch (e) { }
-    await new Promise(resolve => setTimeout(resolve, 250));
+    } catch (_) {
+      remainingClients.push(...allClients);
+    }
+  } else {
+    remainingClients.push(...allClients);
+  }
+
+  for (let i = 0; i < remainingClients.length; i += 5) {
+    const batch = remainingClients.slice(i, i + 5);
+    await Promise.all(
+      batch.map(async (client) => {
+        const sheetId = client[sheetIdField];
+        if (!sheetId) return;
+        try {
+          const resp = await withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: sheetId, range }));
+          const sheetNames = (resp.data.values || []).map(r => normalizeForMatch_(r[0])).filter(Boolean);
+          if (sheetNames.length > 0) {
+            let overlap = 0;
+            for (const en of normalizedExtracted) {
+              if (sheetNames.some(sn => sn === en)) overlap++;
+            }
+            if (overlap > 0) scores.push({ clientName: client.clientName, overlap });
+          }
+        } catch (e) { }
+      })
+    );
   }
   scores.sort((a, b) => b.overlap - a.overlap);
   if (scores.length === 0) return { matched: null, scores: [] };
@@ -239,13 +287,14 @@ function normalizePayrollEmployee_(emp) {
   };
 }
 
-async function writePayrollDataToSheet_(sheets, clientSheetId, extractedData, targetMonthStr, allEmployeeNames, clientName = "") {
+async function writePayrollDataToSheet_(sheets, clientSheetId, extractedData, targetMonthStr, allEmployeeNames, clientName = "", isAdmin = true) {
   const directRes = await importPayrollMonthDirect({
     clientSheetId,
     clientName,
     extractedData,
     targetMonthStr,
     allEmployeeNames,
+    isAdmin,
     helpers: {
       normalizePayrollEmployee_,
       isDateMatchJs_,
@@ -362,6 +411,10 @@ async function writePayrollDataToSheet_(sheets, clientSheetId, extractedData, ta
 
   if (writeData.length > 0) {
     await withRetry(() => sheets.spreadsheets.values.batchUpdate({ spreadsheetId: clientSheetId, requestBody: { data: writeData, valueInputOption: "USER_ENTERED" } }));
+    const salCtxPre = await resolveSupabaseSheetContext({ spreadsheetId: clientSheetId, clientName }).catch(() => null);
+    if (salCtxPre?.clientName) {
+      await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, salCtxPre.clientName).catch(() => { });
+    }
   }
 
   // Fetch sheet totals from Row 55 of Salaries tab (with fallback to summing rows 4..53 if Row 55 formulas are missing)
@@ -567,7 +620,7 @@ async function writePayrollDataToSheet_(sheets, clientSheetId, extractedData, ta
   };
 }
 
-async function writeTimeDataToSheet_(sheets, masterSheetId, extractedData, targetMonthStr, allEmployeeNames) {
+async function writeTimeDataToSheet_(sheets, masterSheetId, extractedData, targetMonthStr, allEmployeeNames, clientName = "") {
   const headerResp = await withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: masterSheetId, range: "TimeComp!4:4" }));
   const headers = (headerResp.data.values && headerResp.data.values[0]) || [];
   let startColIdx0 = -1;
@@ -584,7 +637,11 @@ async function writeTimeDataToSheet_(sheets, masterSheetId, extractedData, targe
   const newStarters = extractedData.employees.filter(e => e.mappedName === "NEW_STARTER").map(e => e.originalName);
   const unmatched = [];
 
+  const supaCtx = await resolveSupabaseSheetContext({ spreadsheetId: masterSheetId, clientName }).catch(() => null);
+  const isNativeTime = Boolean(supaCtx?.clientId && supaCtx?.masterComputeMode === "native" && isSupabaseConfigured());
+
   const writeData = [];
+  const nativeUpdates = [];
   let updateCount = 0;
 
   for (const emp of extractedData.employees) {
@@ -593,11 +650,50 @@ async function writeTimeDataToSheet_(sheets, masterSheetId, extractedData, targe
     if (rowIdx === -1) { unmatched.push(emp.originalName); continue; }
     const sheetRow = rowIdx + 12;
     const vals = [Number(emp.billableHrs) || 0, Number(emp.totalHrs) || 0];
-    writeData.push({ range: `TimeComp!${startColLetter}${sheetRow}:${endColLetter}${sheetRow}`, values: [vals] });
+    if (isNativeTime) {
+      nativeUpdates.push({ sheetRow, staffName: emp.mappedName, vals });
+    } else {
+      writeData.push({ range: `TimeComp!${startColLetter}${sheetRow}:${endColLetter}${sheetRow}`, values: [vals] });
+    }
     updateCount++;
   }
 
-  if (writeData.length > 0) {
+  if (isNativeTime && nativeUpdates.length > 0) {
+    const sb = getSupabaseAdmin();
+    const { data: cfgRows, error: cfgErr } = await sb
+      .from("time_entries_raw")
+      .select("id, sheet_row_num, staff_name, raw_row")
+      .eq("client_id", supaCtx.clientId)
+      .eq("entry_kind", "staff_config");
+    if (cfgErr) throw new Error(`Failed loading native TimeComp rows: ${cfgErr.message}`);
+    const byRow = new Map();
+    const byName = new Map();
+    for (const r of cfgRows || []) {
+      const rNum = Number(r.sheet_row_num);
+      if (Number.isInteger(rNum)) byRow.set(rNum, r);
+      const sNm = String(r.staff_name || r.raw_row?.[0] || "").trim().toLowerCase();
+      if (sNm && !byName.has(sNm)) byName.set(sNm, r);
+    }
+    const nowIso = new Date().toISOString();
+    await Promise.all(
+      nativeUpdates.map(async (u) => {
+        const rec = byRow.get(u.sheetRow) || byName.get(String(u.staffName || "").trim().toLowerCase());
+        if (!rec?.id) return;
+        const nextRaw = Array.isArray(rec.raw_row) ? [...rec.raw_row] : [];
+        while (nextRaw.length <= startColIdx0 + 1) nextRaw.push("");
+        nextRaw[startColIdx0] = u.vals[0];
+        nextRaw[startColIdx0 + 1] = u.vals[1];
+        const { error: uErr } = await sb
+          .from("time_entries_raw")
+          .update({ raw_row: nextRaw, synced_at: nowIso })
+          .eq("id", rec.id)
+          .eq("client_id", supaCtx.clientId);
+        if (uErr) throw new Error(`Failed updating native TimeComp row ${u.sheetRow}: ${uErr.message}`);
+      })
+    );
+    invalidateClientRelationalMasterCache(supaCtx.clientName);
+    await computeAndPersistNativeMasterComparisons(supaCtx, { domains: ["time"], source: "time_import" });
+  } else if (writeData.length > 0) {
     await withRetry(() => sheets.spreadsheets.values.batchUpdate({ spreadsheetId: masterSheetId, requestBody: { data: writeData, valueInputOption: "USER_ENTERED" } }));
   }
   return { writeSuccess: true, updateCount, targetMonthStr, startCol: startColLetter, missingFromDoc, newStarters, unmatched };
@@ -822,8 +918,34 @@ export async function handleProcessPayrollDocument(req, res, sheets) {
     return res.status(400).json({ success: false, error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.") });
   }
   try {
-    const empResp = await withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: payrollClientSheetId, range: "Salaries!A4:A53" }));
-    const allEmployeeNames = (empResp.data.values || []).map(r => String(r[0] || "").trim());
+    let allEmployeeNames = [];
+    const payrollSupaCtx = await resolveSupabaseSheetContext({
+      spreadsheetId: payrollClientSheetId,
+      clientName: targetClient || payrollClientName || "",
+    }).catch(() => null);
+    if (payrollSupaCtx?.clientId && payrollSupaCtx?.inputsReadMode === "relational" && isSupabaseConfigured()) {
+      const sb = getSupabaseAdmin();
+      const { data: relEmpRows } = await sb
+        .from("pulse_employees")
+        .select("employee_name, raw_scalars, sheet_row_num")
+        .eq("client_id", payrollSupaCtx.clientId)
+        .order("sheet_row_num", { ascending: true });
+      if (Array.isArray(relEmpRows) && relEmpRows.length > 0) {
+        const maxRow = Math.max(53, ...relEmpRows.map((e) => Number(e.sheet_row_num) || 0));
+        allEmployeeNames = Array(Math.max(0, maxRow - 3)).fill("");
+        for (const e of relEmpRows) {
+          const idx = Number(e.sheet_row_num) - 4;
+          const nm = String(e.employee_name || e.raw_scalars?.["0"] || "").trim();
+          if (idx >= 0 && idx < allEmployeeNames.length && nm) {
+            allEmployeeNames[idx] = nm;
+          }
+        }
+      }
+    }
+    if (allEmployeeNames.length === 0) {
+      const empResp = await withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: payrollClientSheetId, range: "Salaries!A4:A53" }));
+      allEmployeeNames = (empResp.data.values || []).map(r => String(r[0] || "").trim());
+    }
     const validEmployeeNames = allEmployeeNames.filter(Boolean);
     const namesString = JSON.stringify(validEmployeeNames);
     const currentDateContext = new Date().toLocaleDateString("en-GB", { month: "short", year: "numeric" });
@@ -910,7 +1032,7 @@ Return ONLY valid JSON matching this exact structure:
     }
 
     const resolvedClientName = targetClient || String(payrollClientName || "").trim();
-    const writeResult = await writePayrollDataToSheet_(sheets, payrollClientSheetId, extractedData, targetMonthStr, allEmployeeNames, resolvedClientName);
+    const writeResult = await writePayrollDataToSheet_(sheets, payrollClientSheetId, extractedData, targetMonthStr, allEmployeeNames, resolvedClientName, Boolean(sessionUser?.isAdmin));
     await redisClient.del(scopedKey).catch(() => { });
 
     const targetMonthKey = writeResult.targetMonthKey || monthStrToEomKey_(targetMonthStr);
@@ -948,7 +1070,10 @@ export async function handleResolvePayrollImportForecast(req, res, sheets) {
     masterSheetId,
     clientName,
     sheetRow,
+    employeeUuid = null,
+    employeeName = "",
     colStartLetter,
+    monthKey = null,
     monthLabel,
     resolutionAction,
     newStartDate,
@@ -956,7 +1081,7 @@ export async function handleResolvePayrollImportForecast(req, res, sheets) {
     automationCommanderSheetId,
   } = req.body || {};
 
-  if (!clientSheetId || !sheetRow || !monthLabel || !resolutionAction) {
+  if (!clientSheetId || (!sheetRow && !employeeUuid) || (!monthLabel && !monthKey) || !resolutionAction) {
     return res.status(400).json({ success: false, error: "Missing required fields for payroll forecast resolution." });
   }
 
@@ -979,7 +1104,10 @@ export async function handleResolvePayrollImportForecast(req, res, sheets) {
       masterSheetId,
       clientName,
       sheetRow,
+      employeeUuid,
+      employeeName,
       colStartLetter,
+      monthKey,
       monthLabel,
       resolutionAction,
       newStartDate,
@@ -1083,7 +1211,7 @@ Return ONLY valid JSON: { "period": "MMM YYYY", "employees": [{ "originalName": 
       return res.status(200).json({ success: true, status: "CONFIRM_PERIOD", extractedData, fallback: `${months[d.getMonth()]} ${d.getFullYear()}` });
     }
 
-    const writeResult = await writeTimeDataToSheet_(sheets, timeMasterSheetId, extractedData, targetMonthStr, allEmployeeNames);
+    const writeResult = await writeTimeDataToSheet_(sheets, timeMasterSheetId, extractedData, targetMonthStr, allEmployeeNames, timeClientName || targetClient || "");
     await redisClient.del(scopedKey).catch(() => { });
 
     if (writeResult.writeSuccess && automationCommanderSheetId) {

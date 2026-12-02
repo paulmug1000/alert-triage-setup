@@ -389,7 +389,7 @@ export async function saveNBToFindSettings({
           memoryCache.del(k);
           if (redisClient?.isOpen) await redisClient.del(k);
         }
-        await invalidatePmaClientCache(cleanId, null, ["views", "jobs"]);
+        await invalidatePmaClientCache(cleanId, null, ["views", "jobs", "cash"]);
       } catch { }
       waitUntil(
         logPmaActivity({
@@ -453,7 +453,7 @@ export async function saveNBToFindSettings({
       memoryCache.del(k);
       if (redisClient?.isOpen) await redisClient.del(k);
     }
-    await invalidatePmaClientCache(cleanId, null, ["views", "jobs"]);
+    await invalidatePmaClientCache(cleanId, null, ["views", "jobs", "cash"]);
   } catch { }
 
   waitUntil(
@@ -512,7 +512,7 @@ export async function saveNBToFindMonthlyValues({
           memoryCache.del(k);
           if (redisClient?.isOpen) await redisClient.del(k);
         }
-        await invalidatePmaClientCache(cleanId, null, ["views", "jobs"]);
+        await invalidatePmaClientCache(cleanId, null, ["views", "jobs", "cash"]);
       } catch { }
       waitUntil(
         logPmaActivity({
@@ -625,7 +625,7 @@ export async function saveNBToFindMonthlyValues({
       memoryCache.del(k);
       if (redisClient?.isOpen) await redisClient.del(k);
     }
-    await invalidatePmaClientCache(cleanId, null, ["views", "jobs"]);
+    await invalidatePmaClientCache(cleanId, null, ["views", "jobs", "cash"]);
   } catch { }
 
   waitUntil(

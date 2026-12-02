@@ -3905,7 +3905,7 @@ export async function handleMarkPipelineCopied(req, res, sheets) {
         parsedPipeRow = anchor.parentRowNum;
       }
     }
-    if (!parsedPipeRow || isNaN(parsedPipeRow) || parsedPipeRow < 2 || parsedPipeRow > 5000) {
+    if (!jobUuid && (!parsedPipeRow || isNaN(parsedPipeRow) || parsedPipeRow < 2 || parsedPipeRow > 5000)) {
       return res.status(400).json({ success: false, error: "Missing or invalid clientSheetId or pipelineRow" });
     }
 
@@ -4232,14 +4232,14 @@ export async function handleMarkPipelineAlreadyConfirmed(req, res, sheets) {
       })
       : null;
     const pRow = anchor?.resolved && anchor.rowNum ? anchor.rowNum : parsedPRow;
-    if (isNaN(pRow) || pRow < 2) {
+    if (!jobUuid && (isNaN(pRow) || pRow < 2)) {
       return res.status(400).json({ success: false, error: "Invalid rowNum" });
     }
 
     const directMarkConfRes = await markPipelineAlreadyConfirmedDirect({
       clientSheetId: sheetIdClean,
       clientName: clientName || "",
-      rowNum: pRow,
+      rowNum: Number.isInteger(pRow) && pRow >= 2 ? pRow : null,
       jobUuid: jobUuid || null,
       endClientName: endClientName || "",
       jobName: jobName || "",
@@ -4422,13 +4422,22 @@ export async function handleGetDefaultDaysToPay(req, res, sheets) {
 
   if (!masterIdClean && (sheetIdClean || clientName)) {
     try {
-      const { clientsArray } = await getAllClients(sheets, { isAdmin: true }, false);
-      const found = clientsArray?.find(c =>
-        (sheetIdClean && (extractSheetIdFromUrl(c.clientSheetId) === sheetIdClean || extractSheetIdFromUrl(c.masterSheetId) === sheetIdClean)) ||
-        (clientName && c.clientName?.toLowerCase() === clientName.toLowerCase())
-      );
-      if (found?.masterSheetId) {
-        masterIdClean = extractSheetIdFromUrl(found.masterSheetId) || found.masterSheetId;
+      const sbCtx = await resolveSupabaseSheetContext({
+        spreadsheetId: sheetIdClean || undefined,
+        clientName: clientName || "",
+      }).catch(() => null);
+      if (sbCtx?.masterSheetId) {
+        masterIdClean = extractSheetIdFromUrl(sbCtx.masterSheetId) || sbCtx.masterSheetId;
+      }
+      if (!masterIdClean) {
+        const { clientsArray } = await getAllClients(sheets, { isAdmin: true }, false);
+        const found = clientsArray?.find(c =>
+          (sheetIdClean && (extractSheetIdFromUrl(c.clientSheetId) === sheetIdClean || extractSheetIdFromUrl(c.masterSheetId) === sheetIdClean)) ||
+          (clientName && c.clientName?.toLowerCase() === clientName.toLowerCase())
+        );
+        if (found?.masterSheetId) {
+          masterIdClean = extractSheetIdFromUrl(found.masterSheetId) || found.masterSheetId;
+        }
       }
     } catch (lookupErr) {
       console.warn("Could not resolve masterSheetId in handleGetDefaultDaysToPay:", lookupErr.message);
@@ -4532,8 +4541,7 @@ export async function handleTidyJobLayout(req, res, sheets) {
     if (isNaN(seedRow) || seedRow < 2) seedRow = 0;
 
     const tidySbCtx = await resolveSupabaseSheetContext({
-      clientSheetId: sheetIdClean,
-      masterSheetId: resolvedMasterSheetId,
+      spreadsheetId: sheetIdClean,
       clientName: clientName || "",
     }).catch(() => null);
 
@@ -4705,7 +4713,7 @@ export async function handleTidyJobLayout(req, res, sheets) {
     const changed = Boolean(allWriteData.length > 0 || invNorm.changed || expNorm.changed);
 
     const supaCtx = hasTrailingRowCleanup
-      ? await resolveSupabaseSheetContext({ clientSheetId: sheetIdClean }).catch(() => null)
+      ? await resolveSupabaseSheetContext({ spreadsheetId: sheetIdClean }).catch(() => null)
       : null;
     const isSupabaseClient = supaCtx?.clientMode === "supabase";
 

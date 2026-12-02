@@ -657,6 +657,7 @@ export async function changeRetainerEndDateDirect({
   isAdmin = true,
   jobUuid = null,
   retainerSeriesId = null,
+  dryRun = false,
 }) {
   const newEndDate = noEndDate || isNoEndDateSentinel(rawNewEndDate) ? NO_END_DATE_SHEET_VALUE : rawNewEndDate;
   if (!clientSheetId || !newEndDate) return { handled: false };
@@ -791,6 +792,7 @@ export async function changeRetainerEndDateDirect({
           : "Cannot shorten this retainer because a billing period after that end date already has an invoice or expense recorded.",
       };
     }
+    if (dryRun) return { handled: true, success: true, validated: true };
 
     const reconcRes = await reconcileAndPersistJobSlotsDirect_({
       sbCtx,
@@ -847,6 +849,7 @@ export async function changeRetainerEndDateDirect({
   }
 
   // Growing
+  if (dryRun) return { handled: true, success: true, validated: true };
   const now = new Date();
   const currentMonthVal = now.getFullYear() * 12 + now.getMonth();
   const pastCount = childDates.filter((d) => d.getFullYear() * 12 + d.getMonth() + timingMonthAdjust <= currentMonthVal).length;
@@ -1002,6 +1005,7 @@ export async function changeRetainerStartDateDirect({
   isAdmin = true,
   jobUuid = null,
   retainerSeriesId = null,
+  dryRun = false,
 }) {
   if (!clientSheetId || !newStartDate) return { handled: false };
 
@@ -1175,6 +1179,7 @@ export async function changeRetainerStartDateDirect({
       }
       cr._effYm = effYm;
     }
+    if (dryRun) return { handled: true, success: true, validated: true };
 
     const coveredSet = new Set(annotatedChildren.filter((cr) => cr._hasReal && cr._effYm !== null).map((cr) => cr._effYm));
     for (const cr of annotatedChildren) {
@@ -1453,6 +1458,7 @@ export async function changeRetainerStartDateDirect({
       };
     }
   }
+  if (dryRun) return { handled: true, success: true, validated: true };
 
   const reconcRes = await reconcileAndPersistJobSlotsDirect_({
     sbCtx,
@@ -1956,7 +1962,7 @@ export async function changeRetainerMonthlyAmountDirect({
     if (dirCostVal > 0) writeVirtualGridCell_(splitVGrid, splitFGrid, "Confirmed", 1, 10, dirCostVal);
     const jcFormulas = getJobCostingRowFormulasLetterMap("Confirmed", newParentRowNum, { hasExplicitContractorCosts: dirCostVal > 0 });
     for (const [fCol, fStr] of Object.entries(jcFormulas)) {
-      writeVirtualGridCell_(splitVGrid, splitFGrid, "Confirmed", 1, colLetterToNum(fCol), fStr);
+      writeVirtualGridCell_(splitVGrid, splitFGrid, "Confirmed", 1, colLetterToNum(fCol) - 1, fStr);
     }
     splitVGrid[1][32] = parsedAmount;
     splitVGrid[1][37] = newJobStartFormatted;
@@ -2315,6 +2321,7 @@ export async function provisionRetainerChildRowsDirect({
   invoiceSendDay = undefined,
   initialInvoices = [],
   initialExpenses = [],
+  skipCommit = false,
 }) {
   if (!clientSheetId) return { handled: false };
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
@@ -2544,7 +2551,9 @@ export async function provisionRetainerChildRowsDirect({
     .maybeSingle();
   const postParentRow = Number(postJob?.sheet_row_num || reconcRes.job.sheet_row_num);
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
+  if (!skipCommit) {
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
+  }
 
   return {
     handled: true,
@@ -2659,7 +2668,7 @@ export async function createFixedRetainerJobDirect({
     if (dcNum > 0) writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 10, dcNum);
     const jcFormulas = getJobCostingRowFormulasLetterMap("Confirmed", newParentRowNum, { hasExplicitContractorCosts: dcNum > 0 });
     for (const [fCol, fStr] of Object.entries(jcFormulas)) {
-      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, colLetterToNum(fCol), fStr);
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, colLetterToNum(fCol) - 1, fStr);
     }
     vGrid[1][32] = revNum;
     vGrid[1][33] = dcNum;

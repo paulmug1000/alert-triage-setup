@@ -222,7 +222,11 @@ export default async function handler(req, res) {
     "https://app.pulsedashboard.co.uk",
     "https://pulsedashboard.co.uk",
     "https://pma.pulsedashboard.co.uk",
-    ...(process.env.NODE_ENV !== "production" ? ["http://localhost:3000"] : [])
+    ...(!process.env.VERCEL &&
+    (process.env.NODE_ENV !== "production" ||
+      /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(String(req.headers.host || "").trim().toLowerCase()))
+      ? ["http://localhost:3000", "http://127.0.0.1:3000"]
+      : [])
   ];
   res.setHeader("Vary", "Origin");
   const origin = req.headers.origin;
@@ -320,6 +324,29 @@ export default async function handler(req, res) {
       update_cash_cell_note: ["cash", "views"],
       apply_cash_future_offset: ["cash", "views"],
       batch_match_cashflow_actuals: ["cash", "views"],
+      update_recon_transaction_category: ["cash", "views"],
+      sync_recon_bank_transactions: ["cash", "views"],
+      sync_recon_unreconciled_items: ["cash", "views"],
+      set_recon_da1_platform: ["cash", "views"],
+      dismiss_new_bank_transactions: ["cash", "views"],
+      ensure_recon_tab: ["cash", "views"],
+      eom_pull_fresh_pl: ["outgoings", "expenses", "views"],
+    };
+
+    const redactNonAdminReconPayload_ = (val) => {
+      if (!val || typeof val !== "object") return val;
+      if (Array.isArray(val)) return val.map((item) => redactNonAdminReconPayload_(item));
+      const copy = { ...val };
+      delete copy.sheetRow;
+      delete copy.colLetter;
+      delete copy.rawVal;
+      delete copy.cellRef;
+      delete copy.reconSheetId;
+      delete copy.reconSheetUrl;
+      for (const [k, v] of Object.entries(copy)) {
+        if (v && typeof v === "object") copy[k] = redactNonAdminReconPayload_(v);
+      }
+      return copy;
     };
 
     const originalJson = res.json.bind(res);
@@ -348,29 +375,34 @@ export default async function handler(req, res) {
         if (typeof data.message === "string") {
           data.message = scrubNonAdminText(data.message);
         }
+        if (Array.isArray(data.warnings)) {
+          data.warnings = data.warnings.map((w) => (typeof w === "string" ? scrubNonAdminText(w) : w));
+        }
       }
       if (data && data.success && !data.deferredSheetWrite && PMA_MUTATION_SCOPES[action]) {
         const scopeList = PMA_MUTATION_SCOPES[action];
         const rawCId = req.body?.clientSheetId || req.body?.payrollClientSheetId || "";
         const rawMId = req.body?.masterSheetId || req.body?.timeMasterSheetId || "";
         const fallbackClientName = req.body?.clientName || "";
-        const invPromise = (async () => {
-          let cId = rawCId;
-          let mId = rawMId;
-          if (!cId && fallbackClientName) {
+        let invPromise;
+        if (rawCId || rawMId) {
+          // invalidatePmaClientCache runs L1 memoryCache.del synchronously before its first await
+          invPromise = invalidatePmaClientCache(rawCId, rawMId, scopeList).catch((err) => {
+            console.warn(`[PMA Invalidation] Error for ${action}:`, err?.message);
+          });
+        } else if (fallbackClientName) {
+          invPromise = (async () => {
             const supaCtx = await resolveSupabaseSheetContext({ clientName: fallbackClientName }).catch(() => null);
-            if (supaCtx) {
-              cId = supaCtx.clientSheetId || "";
-              mId = mId || supaCtx.masterSheetId || "";
+            if (supaCtx && (supaCtx.clientSheetId || supaCtx.masterSheetId)) {
+              await invalidatePmaClientCache(supaCtx.clientSheetId || "", supaCtx.masterSheetId || "", scopeList);
             }
-          }
-          if (cId || mId) {
-            await invalidatePmaClientCache(cId, mId, scopeList);
-          }
-        })().catch(err => {
-          console.warn(`[PMA Invalidation] Error for ${action}:`, err?.message);
-        });
-        try { waitUntil(invPromise); } catch (_) { }
+          })().catch((err) => {
+            console.warn(`[PMA Invalidation] Error for ${action}:`, err?.message);
+          });
+        }
+        if (invPromise) {
+          try { waitUntil(invPromise); } catch (_) { }
+        }
       }
       return originalJson(data);
     };
@@ -635,7 +667,8 @@ export default async function handler(req, res) {
         "bust_cache",
         "analyze_alert_ai",
         "tidy_job_layout",
-        "tidy_up_retainers"
+        "tidy_up_retainers",
+        "eom_load_bank_accounts"
       ]);
       if (ADMIN_ONLY_TRIAGE_ACTIONS.has(action) && !sessionUser.isAdmin) {
         return res.status(403).json({ success: false, error: "Forbidden: Admin privileges required for this action." });
@@ -1002,11 +1035,18 @@ export default async function handler(req, res) {
       return await handleGetActivity(req, res, sheets);
     } else if (action === "get_client_view_data") {
       try {
-        const { clientSheetId, masterSheetId, tab, clientName, bypassCache } = req.body;
+        const params = req.method === "GET" ? (req.query || {}) : (req.body || {});
+        const { clientSheetId, masterSheetId, tab, clientName, bypassCache } = params;
         if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId, masterSheetId]))) {
           return res.status(403).json({ success: false, error: "Access denied to this client" });
         }
-        const data = await getClientViewData({ clientSheetId, masterSheetId, tab, bypassCache, sessionUser });
+        const data = await getClientViewData({
+          clientSheetId,
+          masterSheetId,
+          tab,
+          bypassCache: bypassCache === true || bypassCache === "true",
+          sessionUser,
+        });
         return res.status(200).json(data);
       } catch (err) {
         console.error("❌ get_client_view_data error:", err);
@@ -1020,11 +1060,14 @@ export default async function handler(req, res) {
       return await handleSpreadViewRow(req, res, sheets);
     } else if (action === "get_cashflow_recon_data") {
       try {
-        const { clientSheetId, masterSheetId, reconSheetUrl, reconSheetId, eomMonthKey, targetMonthKey, clientName } = req.body;
+        const params = req.method === "GET" ? (req.query || {}) : (req.body || {});
+        const { clientSheetId, masterSheetId, reconSheetUrl, reconSheetId, eomMonthKey, targetMonthKey, clientName } = params;
         if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId, masterSheetId, reconSheetId, reconSheetUrl]))) {
           return res.status(403).json({ success: false, error: "Access denied to this client" });
         }
-        const data = await getCashflowReconData({ clientSheetId, masterSheetId, reconSheetUrl, reconSheetId, eomMonthKey, targetMonthKey, clientName });
+        const rawData = await getCashflowReconData({ clientSheetId, masterSheetId, reconSheetUrl, reconSheetId, eomMonthKey, targetMonthKey, clientName });
+        const callerIsAdmin = Boolean(isSystemAuthorized || (!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")));
+        const data = callerIsAdmin ? rawData : redactNonAdminReconPayload_(rawData);
         return res.status(200).json(data);
       } catch (err) {
         console.error("❌ get_cashflow_recon_data error:", err);
@@ -1123,7 +1166,8 @@ export default async function handler(req, res) {
         if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId]))) {
           return res.status(403).json({ success: false, error: "Access denied to this client" });
         }
-        const result = await applyCashFutureOffset({
+        const callerIsAdmin = Boolean(isSystemAuthorized || (!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")));
+        const rawResult = await applyCashFutureOffset({
           clientSheetId,
           cashTabSheetId,
           sheetRow,
@@ -1137,8 +1181,9 @@ export default async function handler(req, res) {
           nextNote,
           clientName,
           automationCommanderSheetId,
-          isAdmin: Boolean(sessionUser?.isAdmin || isSystemAuthorized)
+          isAdmin: callerIsAdmin
         });
+        const result = callerIsAdmin ? rawResult : redactNonAdminReconPayload_(rawResult);
         return res.status(200).json(result);
       } catch (err) {
         console.error("❌ apply_cash_future_offset error:", err);
@@ -1148,6 +1193,9 @@ export default async function handler(req, res) {
     } else if (action === "batch_match_cashflow_actuals") {
       try {
         const { clientSheetId, cashTabSheetId, colIdx, colLetter, adjustments, resolvedRows, clientName, automationCommanderSheetId } = req.body;
+        if ((Array.isArray(adjustments) && adjustments.length > 500) || (Array.isArray(resolvedRows) && resolvedRows.length > 500)) {
+          return res.status(400).json({ success: false, error: "Batch exceeds maximum allowed size (500 items)." });
+        }
         if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId]))) {
           return res.status(403).json({ success: false, error: "Access denied to this client" });
         }
@@ -1240,7 +1288,8 @@ export default async function handler(req, res) {
 
     } else if (action === "check_bank_reconciliation_status") {
       try {
-        const { clientName, masterSheetId, targetMonthKey, trackedAccountNames, clientSheetId, reconSheetId } = req.body;
+        const params = req.method === "GET" ? (req.query || {}) : (req.body || {});
+        const { clientName, masterSheetId, targetMonthKey, trackedAccountNames, clientSheetId, reconSheetId } = params;
         if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [masterSheetId, clientSheetId, reconSheetId].filter(Boolean)))) {
           return res.status(403).json({ success: false, error: "Access denied to this client" });
         }
@@ -1278,6 +1327,9 @@ export default async function handler(req, res) {
     } else if (action === "recategorise_all_transactions") {
       try {
         const { clientName, reconSheetId, transactions } = req.body;
+        if (Array.isArray(transactions) && transactions.length > 2000) {
+          return res.status(400).json({ success: false, error: "Transaction batch exceeds maximum allowed size (2000 items)." });
+        }
         if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [reconSheetId]))) {
           return res.status(403).json({ success: false, error: "Access denied to this client" });
         }
@@ -1305,6 +1357,9 @@ export default async function handler(req, res) {
           knownContractors,
           knownCustomers
         } = req.body;
+        if ((Array.isArray(rows) && rows.length > 5000) || (Array.isArray(existingTransactions) && existingTransactions.length > 5000)) {
+          return res.status(400).json({ success: false, error: "Input exceeds maximum allowed row count (5000 rows)." });
+        }
         const result = parseUnreconciledItems({ rawText, rows, monthKey });
         if (result?.items?.length > 0 && (reconSheetId || clientSheetId || (existingTransactions && existingTransactions.length > 0))) {
           let canEnrichFromSheets = true;
@@ -1335,7 +1390,8 @@ export default async function handler(req, res) {
         if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [reconSheetId]))) {
           return res.status(403).json({ success: false, error: "Access denied to this client" });
         }
-        const result = await updateReconTransactionCategory({
+        const callerIsAdmin = Boolean(isSystemAuthorized || (!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")));
+        const rawResult = await updateReconTransactionCategory({
           reconSheetId,
           tabName,
           rowNum,
@@ -1343,6 +1399,7 @@ export default async function handler(req, res) {
           clientName,
           automationCommanderSheetId
         });
+        const result = callerIsAdmin ? rawResult : redactNonAdminReconPayload_(rawResult);
         return res.status(200).json(result);
       } catch (err) {
         console.error("❌ update_recon_transaction_category error:", err);
@@ -1829,6 +1886,9 @@ export default async function handler(req, res) {
     } else if (action === "check_existing_task") {
       return await handleCheckExistingTask(req, res, sheets);
     } else if (action === "upload_payroll_chunk") {
+      if (!canViewSalariesAndDividends(sessionUser)) {
+        return res.status(403).json({ success: false, error: "Forbidden: Payroll access restricted." });
+      }
       return await handleUploadPayrollChunk(req, res);
     } else if (action === "identify_payroll_client") {
       if (!canViewSalariesAndDividends(sessionUser)) {

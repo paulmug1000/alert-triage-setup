@@ -148,6 +148,9 @@ export async function handleCreateOutgoingsVendor(req, res, sheets) {
     if (!tenantClient) {
       tenantClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId);
     }
+    if (tenantClient) {
+      await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, tenantClient).catch(() => { });
+    }
 
     logPmaActivity(sheets, {
       automationCommanderSheetId: req.body.automationCommanderSheetId,
@@ -280,6 +283,9 @@ export async function handleUpdateOutgoingsVendor(req, res, sheets) {
     let tenantClient = req.body.clientName || "";
     if (!tenantClient) {
       tenantClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId);
+    }
+    if (tenantClient) {
+      await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, tenantClient).catch(() => { });
     }
 
     logPmaActivity(sheets, {
@@ -701,22 +707,36 @@ function isEditableOutgoingsNoteRow_(r, user, allowMakingUpCos = false) {
 
 export async function handleUpdateOutgoingNote(req, res, sheets) {
   const { clientSheetId, sheetRow, colLetter, blocks, topNote } = req.body;
-  if (!clientSheetId || !sheetRow || !colLetter) return res.status(400).json({ success: false, error: "Missing required fields" });
-  const parsedRow = parseInt(sheetRow, 10);
-  const cleanColLetter = String(colLetter).trim().toUpperCase();
-  if (isNaN(parsedRow) || parsedRow < 13 || parsedRow > 238 || !/^[E-Z]$|^A[A-Z]$/.test(cleanColLetter)) {
+  const outgoingItemUuid = req.body.outgoingItemUuid || req.body.outgoingItemId || null;
+  const periodYm = String(req.body.periodYm || req.body.monthKey || "").trim();
+  if (!clientSheetId || (!sheetRow && !outgoingItemUuid) || (!colLetter && !/^\d{4}-\d{2}$/.test(periodYm))) {
+    return res.status(400).json({ success: false, error: "Missing required fields" });
+  }
+  const hasExplicitRow = sheetRow !== undefined && sheetRow !== null && String(sheetRow).trim() !== "";
+  const parsedRow = hasExplicitRow ? parseInt(sheetRow, 10) : NaN;
+  const cleanColLetter = String(colLetter || "").trim().toUpperCase();
+  if (hasExplicitRow && (isNaN(parsedRow) || parsedRow < 13 || parsedRow > 238)) {
     return res.status(400).json({ success: false, error: "Invalid entry row or column" });
   }
-  const colIdx0 = colLetterToNum(cleanColLetter) - 1;
-  const isMonthlyCol = (colIdx0 >= 6 && colIdx0 <= 17) || (colIdx0 >= 21 && colIdx0 <= 32) || (colIdx0 >= 36 && colIdx0 <= 47);
-  if (!isMonthlyCol) {
-    return res.status(400).json({ success: false, error: "Invalid monthly column" });
+  if (cleanColLetter && !/^[E-Z]$|^A[A-Z]$/.test(cleanColLetter)) {
+    return res.status(400).json({ success: false, error: "Invalid entry row or column" });
+  }
+  if (cleanColLetter) {
+    const colIdx0 = colLetterToNum(cleanColLetter) - 1;
+    const isMonthlyCol = (colIdx0 >= 6 && colIdx0 <= 17) || (colIdx0 >= 21 && colIdx0 <= 32) || (colIdx0 >= 36 && colIdx0 <= 47);
+    if (!isMonthlyCol) {
+      return res.status(400).json({ success: false, error: "Invalid monthly column" });
+    }
   }
   const sessionUser = getSessionUser(req);
-  if (!canViewSalariesAndDividends(sessionUser) && ((parsedRow >= 115 && parsedRow <= 123) || (parsedRow >= 230 && parsedRow <= 238))) {
+  if (
+    !canViewSalariesAndDividends(sessionUser) &&
+    Number.isInteger(parsedRow) &&
+    ((parsedRow >= 115 && parsedRow <= 123) || (parsedRow >= 230 && parsedRow <= 238))
+  ) {
     return res.status(403).json({ success: false, error: "Forbidden: Access to salary and dividend rows is restricted." });
   }
-  if (!isEditableOutgoingsNoteRow_(parsedRow, sessionUser, true)) {
+  if (Number.isInteger(parsedRow) && !isEditableOutgoingsNoteRow_(parsedRow, sessionUser, true)) {
     return res.status(400).json({ success: false, error: "Selected row is not editable." });
   }
   try {
@@ -725,10 +745,10 @@ export async function handleUpdateOutgoingNote(req, res, sheets) {
       clientSheetId: sheetIdClean,
       clientName: req.body.clientName || "",
       contractorName: req.body.contractorName || "",
-      sheetRow: parsedRow,
-      outgoingItemUuid: req.body.outgoingItemUuid || req.body.outgoingItemId || null,
+      sheetRow: Number.isInteger(parsedRow) ? parsedRow : null,
+      outgoingItemUuid,
       colLetter: cleanColLetter,
-      periodYm: req.body.periodYm || req.body.monthKey || "",
+      periodYm,
       blocks,
       topNote,
       isAdmin: Boolean(sessionUser?.isAdmin),
@@ -857,6 +877,9 @@ export async function handleUpdateOutgoingNote(req, res, sheets) {
     let tenantClient = req.body.clientName || "";
     if (!tenantClient) {
       tenantClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId);
+    }
+    if (tenantClient) {
+      await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, tenantClient).catch(() => { });
     }
 
     if (blocks !== undefined) {
@@ -1046,24 +1069,32 @@ export async function handleUpdateOutgoingNotesBatch(req, res, sheets) {
   const deduped = new Map();
 
   for (const item of updates) {
-    const parsedRow = parseInt(item?.sheetRow, 10);
+    const outgoingItemUuid = item?.outgoingItemUuid || item?.outgoingItemId || null;
+    const periodYm = String(item?.periodYm || item?.monthKey || "").trim();
+    const hasExplicitRow = item?.sheetRow !== undefined && item?.sheetRow !== null && String(item.sheetRow).trim() !== "";
+    const parsedRow = hasExplicitRow ? parseInt(item.sheetRow, 10) : NaN;
     const cleanColLetter = String(item?.colLetter || "").trim().toUpperCase();
-    if (isNaN(parsedRow) || !/^[E-Z]$|^A[A-Z]$/.test(cleanColLetter)) continue;
-    const colIdx0 = colLetterToNum(cleanColLetter) - 1;
-    const isMonthlyCol = (colIdx0 >= 6 && colIdx0 <= 17) || (colIdx0 >= 21 && colIdx0 <= 32) || (colIdx0 >= 36 && colIdx0 <= 47);
-    if (!isMonthlyCol) continue;
+    if ((!hasExplicitRow && !outgoingItemUuid) || (hasExplicitRow && isNaN(parsedRow))) continue;
+    if ((!cleanColLetter && !/^\d{4}-\d{2}$/.test(periodYm)) || (cleanColLetter && !/^[E-Z]$|^A[A-Z]$/.test(cleanColLetter))) continue;
+    let colIdx0 = null;
+    if (cleanColLetter) {
+      colIdx0 = colLetterToNum(cleanColLetter) - 1;
+      const isMonthlyCol = (colIdx0 >= 6 && colIdx0 <= 17) || (colIdx0 >= 21 && colIdx0 <= 32) || (colIdx0 >= 36 && colIdx0 <= 47);
+      if (!isMonthlyCol) continue;
+    }
 
-    if (!canViewSalariesAndDividends(sessionUser) && ((parsedRow >= 115 && parsedRow <= 123) || (parsedRow >= 230 && parsedRow <= 238))) {
+    if (!canViewSalariesAndDividends(sessionUser) && Number.isInteger(parsedRow) && ((parsedRow >= 115 && parsedRow <= 123) || (parsedRow >= 230 && parsedRow <= 238))) {
       return res.status(403).json({ success: false, error: "Forbidden: Access to salary and dividend rows is restricted." });
     }
-    if (!isEditableOutgoingsNoteRow_(parsedRow, sessionUser, false)) continue;
+    if (Number.isInteger(parsedRow) && !isEditableOutgoingsNoteRow_(parsedRow, sessionUser, false)) continue;
 
-    deduped.set(`${parsedRow}_${cleanColLetter}`, {
-      sheetRow: parsedRow,
+    const dedupeKey = `${Number.isInteger(parsedRow) ? parsedRow : outgoingItemUuid}_${cleanColLetter || periodYm}`;
+    deduped.set(dedupeKey, {
+      sheetRow: Number.isInteger(parsedRow) ? parsedRow : null,
       colLetter: cleanColLetter,
       colIdx0,
-      outgoingItemUuid: item?.outgoingItemUuid || item?.outgoingItemId || null,
-      periodYm: item?.periodYm || item?.monthKey || "",
+      outgoingItemUuid,
+      periodYm,
       contractorName: String(item?.contractorName || "").trim(),
       blocks: Array.isArray(item?.blocks) ? item.blocks : [],
       topNote: typeof item?.topNote === "string" ? item.topNote.trim() : "",

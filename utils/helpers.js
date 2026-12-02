@@ -2796,6 +2796,10 @@ export function assertTrustedOrigin(req, res) {
   const origin = req.headers.origin;
   const secFetchSite = req.headers["sec-fetch-site"];
   const isProd = process.env.NODE_ENV === "production";
+  const allowLocalLoopback =
+    !isProd ||
+    (!process.env.VERCEL &&
+      /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(String(req.headers.host || "").trim().toLowerCase()));
   const previewHostname =
     process.env.VERCEL_ENV === "preview" && process.env.VERCEL_URL
       ? String(process.env.VERCEL_URL).trim().toLowerCase().split(":")[0]
@@ -2808,7 +2812,7 @@ export function assertTrustedOrigin(req, res) {
       lower === "app.pulsedashboard.co.uk" ||
       lower === "pma.pulsedashboard.co.uk" ||
       lower === "pulsedashboard.co.uk" ||
-      (!isProd && (lower === "localhost" || lower === "127.0.0.1")) ||
+      (allowLocalLoopback && (lower === "localhost" || lower === "127.0.0.1")) ||
       (previewHostname && lower === previewHostname)
     );
   };
@@ -3220,6 +3224,7 @@ export function resolveCanonicalOAuthHost(req) {
     .trim()
     .toLowerCase();
   const isPulseHost = CANONICAL_OAUTH_HOSTS.has(reqHostRaw);
+  const isLocalHost = !process.env.VERCEL && /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(reqHostRaw);
   const previewHost =
     process.env.VERCEL_ENV === "preview" && process.env.VERCEL_URL
       ? String(process.env.VERCEL_URL).trim().toLowerCase()
@@ -3235,10 +3240,10 @@ export function resolveCanonicalOAuthHost(req) {
   } catch { }
   const isProd = process.env.NODE_ENV === "production";
   const host =
-    isPulseHost || isPreviewHost
+    isPulseHost || isPreviewHost || isLocalHost
       ? reqHostRaw
       : prodHost || (!isProd && reqHostRaw ? reqHostRaw : "app.pulsedashboard.co.uk");
-  const isLocal = !isProd && (host.startsWith("localhost") || host.startsWith("127.0.0.1"));
+  const isLocal = isLocalHost || (!isProd && (host.startsWith("localhost") || host.startsWith("127.0.0.1")));
   const proto = isLocal ? (req?.headers?.["x-forwarded-proto"] || "http") : "https";
   return { host, proto };
 }
@@ -3837,7 +3842,7 @@ export function isCashCellEditable(rowNum, colIdx) {
   if (rowNum === 61 && colIdx === 1) return true;
   if (rowNum === 63 && colIdx === 1) return true;
   if (rowNum === 61 && colIdx === 9) return true;
-  const adjustmentRows = [7, 9, 11, 13, 15, 17, 20, 22, 25, 27, 29, 30];
+  const adjustmentRows = [7, 9, 11, 13, 14, 15, 17, 19, 20, 21, 22, 25, 27, 29, 30];
   if (adjustmentRows.includes(rowNum)) return true;
   if (rowNum === 36) return true;
   return false;

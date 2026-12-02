@@ -910,36 +910,48 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
       try {
         const supabase = getSupabaseAdmin();
         if (supabase) {
-          const [cfgRes, invDisc, dbInvRes] = await Promise.all([
+          const [cfgRes, invDisc] = await Promise.all([
             supabase
               .from("pulse_master_sync_configs")
               .select("data_chg_alert_grid, inv_app_list_meta")
               .eq("client_id", sbCtx.clientId)
               .maybeSingle(),
             loadRelationalDiscrepancies(sbCtx, { domain: "inv", side: "app_vs_pulse", onlyFlagged: true }),
-            (async () => {
-              const rows = [];
-              const PAGE_SIZE = 1000;
-              for (let from = 0; ; from += PAGE_SIZE) {
-                const { data, error } = await supabase
-                  .from("accounting_invoices")
-                  .select("invoice_number, currency_code, currency_rate, recharged_amount, line_items")
-                  .eq("client_id", sbCtx.clientId)
-                  .eq("record_kind", "invoice")
-                  .order("id", { ascending: true })
-                  .range(from, from + PAGE_SIZE - 1);
-                if (error) return { data: rows, error };
-                if (Array.isArray(data) && data.length > 0) rows.push(...data);
-                if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
-              }
-              return { data: rows, error: null };
-            })(),
           ]);
 
           const cachedLockRow = cfgRes?.data?.data_chg_alert_grid?.[3]?.slice(1, 9) || [];
           const allLocks = await checkAllGASLocks(sheets, sheetIdClean, [cachedLockRow]);
           if (allLocks.invoice.locked) {
             return res.status(200).json({ success: true, inbox: [], locked: true, lockMessage: "Invoice automation is currently running - try again in a moment" });
+          }
+
+          const missingDiscrepancyRows = (invDisc?.rows || []).filter((d) => d?.discrepancy_flags?.missing);
+          const candidateInvNos = new Set();
+          for (const dRow of missingDiscrepancyRows) {
+            const rawNo = String(dRow?.app_snapshot?.invNo || dRow?.entity_key || "").trim();
+            if (!rawNo) continue;
+            candidateInvNos.add(rawNo);
+            candidateInvNos.add(rawNo.replace(/^#/, ""));
+            if (!rawNo.startsWith("#")) candidateInvNos.add(`#${rawNo}`);
+          }
+          let dbInvRes = { data: [], error: null };
+          if (candidateInvNos.size > 0) {
+            const rows = [];
+            const candArr = [...candidateInvNos];
+            for (let i = 0; i < candArr.length; i += 200) {
+              const { data, error } = await supabase
+                .from("accounting_invoices")
+                .select("invoice_number, currency_code, currency_rate, recharged_amount, line_items")
+                .eq("client_id", sbCtx.clientId)
+                .eq("record_kind", "invoice")
+                .in("invoice_number", candArr.slice(i, i + 200));
+              if (error) {
+                dbInvRes = { data: rows, error };
+                break;
+              }
+              if (Array.isArray(data) && data.length > 0) rows.push(...data);
+            }
+            if (!dbInvRes.error) dbInvRes.data = rows;
           }
 
           if (!dbInvRes?.error) {
@@ -1001,30 +1013,13 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
         const supabase = getSupabaseAdmin();
         if (supabase) {
           const { loadPersistedOrEvaluateMasterComparisonTab } = await import("./nativeMasterComparisonService.js");
-          const [cfgRes, invCompGrid, dbInvRes] = await Promise.all([
+          const [cfgRes, invCompGrid] = await Promise.all([
             supabase
               .from("pulse_master_sync_configs")
               .select("data_chg_alert_grid, inv_app_list_meta")
               .eq("client_id", sbCtx.clientId)
               .maybeSingle(),
             loadPersistedOrEvaluateMasterComparisonTab(sbCtx, "InvComp"),
-            (async () => {
-              const rows = [];
-              const PAGE_SIZE = 1000;
-              for (let from = 0; ; from += PAGE_SIZE) {
-                const { data, error } = await supabase
-                  .from("accounting_invoices")
-                  .select("invoice_number, currency_code, currency_rate, recharged_amount, line_items")
-                  .eq("client_id", sbCtx.clientId)
-                  .eq("record_kind", "invoice")
-                  .order("id", { ascending: true })
-                  .range(from, from + PAGE_SIZE - 1);
-                if (error) return { data: rows, error };
-                if (Array.isArray(data) && data.length > 0) rows.push(...data);
-                if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
-              }
-              return { data: rows, error: null };
-            })(),
           ]);
 
           const cachedLockRow = cfgRes?.data?.data_chg_alert_grid?.[3]?.slice(1, 9) || [];
@@ -1033,37 +1028,70 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
             return res.status(200).json({ success: true, inbox: [], locked: true, lockMessage: "Invoice automation is currently running - try again in a moment" });
           }
 
-          if (Array.isArray(invCompGrid) && invCompGrid.length > 0 && !dbInvRes?.error) {
-            const dbInvRows = dbInvRes.data || [];
-            const invFormatRule = String(cfgRes?.data?.inv_app_list_meta?.headerRows?.[0]?.[5] || "").trim();
-            const exactInvMap = new Map();
-            for (const dbRow of dbInvRows) {
-              const rawNo = String(dbRow?.invoice_number ?? "").replace(/^'/, "").trim().toLowerCase();
-              if (!rawNo) continue;
-              if (!exactInvMap.has(rawNo)) exactInvMap.set(rawNo, dbRow);
-              const noHash = rawNo.replace(/^#/, "");
-              if (noHash && !exactInvMap.has(noHash)) exactInvMap.set(noHash, dbRow);
-            }
-
-            const lookupNativeMeta = (invoiceNo) => {
-              const clean = String(invoiceNo || "").trim().toLowerCase().replace(/^#/, "");
-              const matched = exactInvMap.get(clean) || matchInvoiceRowByNumberAndRule(dbInvRows, invFormatRule, invoiceNo);
-              if (!matched) return null;
-              const detail = normalizeAccountingInvoiceDbRow(matched);
-              return detail ? { rechargedAmountGbp: detail.rechargedAmountGbp || 0, lineItems: detail.lineItems || [] } : null;
-            };
-
+          if (Array.isArray(invCompGrid) && invCompGrid.length > 0) {
             const nativeRows = invCompGrid.slice(5, 1000);
-            const inbox = [];
+            const candidateInvNos = new Set();
             for (const row of nativeRows) {
               if (!row || row.length === 0) continue;
-              const entry = buildInboxEntry(row, lookupNativeMeta);
-              if (entry) inbox.push(entry);
+              if (String(row[18] || "").trim() !== "1") continue;
+              const rawNo = String(row[5] || "").trim();
+              if (!rawNo) continue;
+              candidateInvNos.add(rawNo);
+              candidateInvNos.add(rawNo.replace(/^#/, ""));
+              if (!rawNo.startsWith("#")) candidateInvNos.add(`#${rawNo}`);
             }
 
-            const payload = { success: true, inbox };
-            await set2TierCache(cacheKey, payload, 60);
-            return res.status(200).json(payload);
+            let dbInvRes = { data: [], error: null };
+            if (candidateInvNos.size > 0) {
+              const rows = [];
+              const candArr = [...candidateInvNos];
+              for (let i = 0; i < candArr.length; i += 200) {
+                const { data, error } = await supabase
+                  .from("accounting_invoices")
+                  .select("invoice_number, currency_code, currency_rate, recharged_amount, line_items")
+                  .eq("client_id", sbCtx.clientId)
+                  .eq("record_kind", "invoice")
+                  .in("invoice_number", candArr.slice(i, i + 200));
+                if (error) {
+                  dbInvRes = { data: rows, error };
+                  break;
+                }
+                if (Array.isArray(data) && data.length > 0) rows.push(...data);
+              }
+              if (!dbInvRes.error) dbInvRes.data = rows;
+            }
+
+            if (!dbInvRes?.error) {
+              const dbInvRows = dbInvRes.data || [];
+              const invFormatRule = String(cfgRes?.data?.inv_app_list_meta?.headerRows?.[0]?.[5] || "").trim();
+              const exactInvMap = new Map();
+              for (const dbRow of dbInvRows) {
+                const rawNo = String(dbRow?.invoice_number ?? "").replace(/^'/, "").trim().toLowerCase();
+                if (!rawNo) continue;
+                if (!exactInvMap.has(rawNo)) exactInvMap.set(rawNo, dbRow);
+                const noHash = rawNo.replace(/^#/, "");
+                if (noHash && !exactInvMap.has(noHash)) exactInvMap.set(noHash, dbRow);
+              }
+
+              const lookupNativeMeta = (invoiceNo) => {
+                const clean = String(invoiceNo || "").trim().toLowerCase().replace(/^#/, "");
+                const matched = exactInvMap.get(clean) || matchInvoiceRowByNumberAndRule(dbInvRows, invFormatRule, invoiceNo);
+                if (!matched) return null;
+                const detail = normalizeAccountingInvoiceDbRow(matched);
+                return detail ? { rechargedAmountGbp: detail.rechargedAmountGbp || 0, lineItems: detail.lineItems || [] } : null;
+              };
+
+              const inbox = [];
+              for (const row of nativeRows) {
+                if (!row || row.length === 0) continue;
+                const entry = buildInboxEntry(row, lookupNativeMeta);
+                if (entry) inbox.push(entry);
+              }
+
+              const payload = { success: true, inbox };
+              await set2TierCache(cacheKey, payload, 60);
+              return res.status(200).json(payload);
+            }
           }
         }
       } catch (nativeInboxErr) {

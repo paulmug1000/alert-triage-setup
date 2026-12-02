@@ -81,18 +81,20 @@ export default function PushOutgoingsTab({
       }
       setPlData(data);
 
+      const getSelKey = (m) => m.monthKey || m.colLetter || String(m.colIndex);
+
       // Initialize checked months for both modes from sheet
       const initialCheckedAdds = {};
       const addsMonths = data.includingUnreconciled?.months || data.months || [];
       addsMonths.forEach(m => {
-        initialCheckedAdds[m.colLetter] = !!m.checked;
+        initialCheckedAdds[getSelKey(m)] = !!m.checked;
       });
       setCheckedMonthsWithAdds(initialCheckedAdds);
 
       const initialCheckedStd = {};
       const stdMonths = data.notIncludingUnreconciled?.months || [];
       stdMonths.forEach(m => {
-        initialCheckedStd[m.colLetter] = !!m.checked;
+        initialCheckedStd[getSelKey(m)] = !!m.checked;
       });
       setCheckedMonthsStandard(initialCheckedStd);
     } catch (err) {
@@ -126,20 +128,22 @@ export default function PushOutgoingsTab({
     }
   }, [plData, includeUnreconciled]);
 
+  const getMonthSelectionKey = (m) => m?.monthKey || m?.colLetter || String(m?.colIndex ?? "");
+
   // Current checked state based on includeUnreconciled toggle
   const currentChecked = includeUnreconciled ? checkedMonthsWithAdds : checkedMonthsStandard;
 
   // Toggle checkbox for a specific month
-  const toggleMonth = (colLetter) => {
+  const toggleMonth = (selKey) => {
     if (includeUnreconciled) {
       setCheckedMonthsWithAdds(prev => ({
         ...prev,
-        [colLetter]: !prev[colLetter]
+        [selKey]: !prev[selKey]
       }));
     } else {
       setCheckedMonthsStandard(prev => ({
         ...prev,
-        [colLetter]: !prev[colLetter]
+        [selKey]: !prev[selKey]
       }));
     }
   };
@@ -151,7 +155,7 @@ export default function PushOutgoingsTab({
   const handleSelectAll = (select) => {
     const updated = {};
     (activeData.months || []).forEach(m => {
-      updated[m.colLetter] = !!select;
+      updated[getMonthSelectionKey(m)] = !!select;
     });
     if (includeUnreconciled) {
       setCheckedMonthsWithAdds(updated);
@@ -549,7 +553,7 @@ export default function PushOutgoingsTab({
         }}>
           <div style={{ fontSize: "28px", color: "#dc2626", marginBottom: "8px" }}>⚠️</div>
           <h4 style={{ margin: "0 0 6px", fontSize: "15px", fontWeight: "700", color: "#991b1b" }}>
-            {isAdmin ? "Failed to Load PLComp" : "Failed to load P&L data"}
+            {isAdmin ? "Failed to load PLComp" : "Failed to load P&L data"}
           </h4>
           <p style={{ margin: "0 0 16px", fontSize: "13px", color: "#b91c1c" }}>{error}</p>
           <button
@@ -645,10 +649,11 @@ export default function PushOutgoingsTab({
                     Push Checkbox
                   </th>
                   {(activeData.months || []).map(m => {
-                    const isChecked = !!currentChecked[m.colLetter];
+                    const selKey = getMonthSelectionKey(m);
+                    const isChecked = !!currentChecked[selKey];
                     const colWidth = `${66 / Math.max(1, (activeData.months || []).length)}%`;
                     return (
-                      <th key={m.colLetter} style={{
+                      <th key={selKey} style={{
                         padding: "8px 12px",
                         textAlign: "right",
                         width: colWidth
@@ -667,7 +672,7 @@ export default function PushOutgoingsTab({
                           <input
                             type="checkbox"
                             checked={isChecked}
-                            onChange={() => toggleMonth(m.colLetter)}
+                            onChange={() => toggleMonth(selKey)}
                             style={{ cursor: "pointer", accentColor: "#0284c7" }}
                           />
                           <span style={{
@@ -697,9 +702,10 @@ export default function PushOutgoingsTab({
                     Account / Category
                   </th>
                   {(activeData.months || []).map(m => {
-                    const isChecked = !!currentChecked[m.colLetter];
+                    const selKey = getMonthSelectionKey(m);
+                    const isChecked = !!currentChecked[selKey];
                     return (
-                      <th key={m.colLetter} style={{
+                      <th key={selKey} style={{
                         padding: "10px 16px",
                         textAlign: "right",
                         color: isChecked ? "#0369a1" : "#0f172a",
@@ -708,7 +714,7 @@ export default function PushOutgoingsTab({
                       }}>
                         <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end" }}>
                           <span>{m.header}</span>
-                          {isAdmin && (
+                          {isAdmin && m.colLetter && (
                             <span style={{ fontSize: "10px", fontWeight: "500", color: "#94a3b8" }}>
                               Col {m.colLetter}
                             </span>

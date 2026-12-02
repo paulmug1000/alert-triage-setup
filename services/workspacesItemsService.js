@@ -26,6 +26,7 @@ import {
   moveInvoiceToJobDirect,
 } from "./relationalWorkspaceService.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
+import { flushImmediateAndScheduleBackgroundClientRecomputes } from "./masterEngineService.js";
 import { resolveAssignedAlertsInMemoryAndCache, reopenUnassignedInvoiceAlertsInMemory } from "./alertState.js";
 import { buildRetainerChildPlaceholderSlot } from "./retainers.js";
 import {
@@ -479,6 +480,9 @@ export async function handleAssignExpenseToJob(req, res, sheets) {
       try {
         await invalidatePmaClientCache(sheetIdClean, masterSheetId, ["outgoings", "jobs"]);
       } catch (cErr) { }
+      if (tenantClient) {
+        await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, tenantClient).catch(() => { });
+      }
       try {
         await logPmaActivity(sheets, {
           automationCommanderSheetId: req.body.automationCommanderSheetId,
@@ -568,8 +572,9 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
       }
     }
 
-    let actualRowNum = parseInt(rowNum, 10);
-    if (isNaN(actualRowNum) || actualRowNum < 2) {
+    let actualRowNum = rowNum !== undefined && rowNum !== null && String(rowNum).trim() !== "" ? parseInt(rowNum, 10) : NaN;
+    const hasExpenseRelId = Boolean(jobUuid || expenseUuid);
+    if ((isNaN(actualRowNum) || actualRowNum < 2) && !hasExpenseRelId) {
       return res.status(400).json({ success: false, error: "Invalid rowNum" });
     }
     let actualSlotNum = parseInt(slotNum, 10);
@@ -578,7 +583,7 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
       clientSheetId: sheetIdClean,
       clientName: req.body.clientName || "",
       targetTab,
-      rowNum: actualRowNum,
+      rowNum: !isNaN(actualRowNum) && actualRowNum >= 2 ? actualRowNum : null,
       slotNum: actualSlotNum,
       jobUuid: jobUuid || null,
       expenseUuid: expenseUuid || null,
@@ -628,6 +633,14 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
         normalizedSlots: directExpRes.normalizedSlots || [],
         ...(directExpRes.updatedDirectCosts !== undefined ? { updatedDirectCosts: directExpRes.updatedDirectCosts } : {}),
       });
+    }
+
+    if (isNaN(actualRowNum) || actualRowNum < 2) {
+      return res.status(400).json({ success: false, error: "Invalid rowNum" });
+    }
+
+    if (isNaN(actualRowNum) || actualRowNum < 2) {
+      return res.status(400).json({ success: false, error: "Invalid rowNum" });
     }
 
     let resolvedExpenseJobRows = Array.isArray(req.body.jobRowNums) && req.body.jobRowNums.length > 0
@@ -840,6 +853,12 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
         let tenantClient = req.body.clientName || "";
         if (!tenantClient) {
           tenantClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId);
+        }
+        if (tenantClient) {
+          await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, tenantClient).catch(() => { });
+        }
+        if (tenantClient) {
+          await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, tenantClient).catch(() => { });
         }
         let endClient = req.body.endClientName || String(liveGroup?.parentRow?.[0] || "").trim() || "";
         let job = req.body.jobName || String(liveGroup?.parentRow?.[1] || "").trim() || "";
@@ -1708,6 +1727,12 @@ export async function handleAssignInvoiceToJob(req, res, sheets) {
       if (mergedWriteData.length > 0 && invRelocations.length > 0) {
         await applySlotNoteAndFormattingRelocations_(sheets, sheetIdClean, "Confirmed", invGroup, "invoice", invRelocations);
       }
+      if (tenantClient) {
+        await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, tenantClient).catch(() => { });
+      }
+      if (tenantClient) {
+        await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, tenantClient).catch(() => { });
+      }
       try {
         const totalPlacedAmt = invoiceList.reduce((s, i) => s + (parseFloat(i?.amount) || 0), 0);
         const logSummary = invoiceList.length === 1
@@ -1809,7 +1834,7 @@ export async function handleMoveInvoiceToJob(req, res, sheets) {
         sourceRowNum = sjAnchor.parentRowNum;
       }
     }
-    if (!sourceRowNum || !sourceSlotNum) {
+    if ((!sourceRowNum && !sourceInvoiceUuid && !sourceJobUuid) || !sourceSlotNum) {
       return res.status(400).json({ success: false, error: "Missing sourceRowNum or sourceSlotNum" });
     }
 
@@ -1850,9 +1875,6 @@ export async function handleMoveInvoiceToJob(req, res, sheets) {
       2: { a: "AW", ref: "AX", sent: "AY", days: "AZ", st: "BA", rech: "BB", cm: "BC" },
       3: { a: "BD", ref: "BE", sent: "BF", days: "BG", st: "BH", rech: "BI", cm: "BJ" },
     };
-
-    const sSlotCols = slotCols[sourceSlotNum];
-    if (!sSlotCols) return res.status(400).json({ success: false, error: "Invalid sourceSlotNum" });
 
     const directMoveRes = await moveInvoiceToJobDirect({
       clientSheetId: sheetIdClean,
@@ -1914,6 +1936,11 @@ export async function handleMoveInvoiceToJob(req, res, sheets) {
         updatedTargetRevenue: directMoveRes.updatedTargetRevenue,
       });
     }
+    if (!sourceRowNum) {
+      return res.status(400).json({ success: false, error: "Missing sourceRowNum or sourceSlotNum" });
+    }
+    const sSlotCols = slotCols[sourceSlotNum];
+    if (!sSlotCols) return res.status(400).json({ success: false, error: "Invalid sourceSlotNum" });
 
     let actualTargetRowNum = targetRowNum;
     let actualTargetSlotNum = targetSlotNum;
@@ -2183,6 +2210,9 @@ export async function handleMoveInvoiceToJob(req, res, sheets) {
         let tenantClient = req.body.clientName || "";
         if (!tenantClient) {
           tenantClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId);
+        }
+        if (tenantClient) {
+          await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, tenantClient).catch(() => { });
         }
 
         await logPmaActivity(sheets, {
@@ -2556,8 +2586,9 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
       }
     }
 
-    let actualRowNum = parseInt(rowNum, 10);
-    if (isNaN(actualRowNum) || actualRowNum < 2) {
+    let actualRowNum = rowNum !== undefined && rowNum !== null && String(rowNum).trim() !== "" ? parseInt(rowNum, 10) : NaN;
+    const hasInvRelId = Boolean(jobUuid || invoiceUuid);
+    if ((isNaN(actualRowNum) || actualRowNum < 2) && !hasInvRelId) {
       return res.status(400).json({ success: false, error: "Invalid rowNum" });
     }
     let actualSlotNum = parseInt(slotNum, 10);
@@ -2566,7 +2597,7 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
       clientSheetId: sheetIdClean,
       clientName: req.body.clientName || "",
       targetTab,
-      rowNum: actualRowNum,
+      rowNum: !isNaN(actualRowNum) && actualRowNum >= 2 ? actualRowNum : null,
       slotNum: actualSlotNum,
       jobUuid: jobUuid || null,
       invoiceUuid: invoiceUuid || null,
@@ -2657,6 +2688,14 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
         updatedRechargedExpenses: directInvRes.updatedRechargedExpenses,
         unlinkedExternalRevenue: Boolean(directInvRes.unlinkedExternalRevenue),
       });
+    }
+
+    if (isNaN(actualRowNum) || actualRowNum < 2) {
+      return res.status(400).json({ success: false, error: "Invalid rowNum" });
+    }
+
+    if (isNaN(actualRowNum) || actualRowNum < 2) {
+      return res.status(400).json({ success: false, error: "Invalid rowNum" });
     }
 
     let resolvedInvoiceJobRows = Array.isArray(req.body.jobRowNums) && req.body.jobRowNums.length > 0
@@ -3207,6 +3246,9 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
     }
 
     const bgTasks = (async () => {
+      if (tenantClient) {
+        await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, tenantClient).catch(() => { });
+      }
       if (invRelocations.length > 0) {
         const relocGroup = liveGroup || { allRowNums: resolvedInvoiceJobRows };
         await applySlotNoteAndFormattingRelocations_(sheets, sheetIdClean, targetTab, relocGroup, "invoice", invRelocations);

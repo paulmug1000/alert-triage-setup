@@ -222,12 +222,13 @@ export function formatSnapshotDeltaArrow(pctVal) {
 
 export function parseMonthInfo(raw) {
   if (raw === null || raw === undefined || raw === "") return null;
-  if (typeof raw === "number" && raw > 25000 && raw < 80000) {
-    const utcMs = Math.round((raw - 25569) * 86400 * 1000);
+  const s = String(raw).trim();
+  const serialNum = typeof raw === "number" ? raw : (/^\d{5}(?:\.\d+)?$/.test(s) ? Number(s) : NaN);
+  if (Number.isFinite(serialNum) && serialNum > 25000 && serialNum < 80000) {
+    const utcMs = Math.round((serialNum - 25569) * 86400 * 1000);
     const d = new Date(utcMs);
     return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1 };
   }
-  const s = String(raw).trim();
   // YYYY-MM
   let m = s.match(/^(\d{4})-(\d{1,2})(?:-\d{1,2})?$/);
   if (m) return { year: Number(m[1]), month: Number(m[2]) };
@@ -366,70 +367,7 @@ export async function computeNativeMgmtRepForClient({
   const resolvedClientName = clientName || ctx?.clientName || "";
   const resolvedClientSheetId = clientSheetId || ctx?.clientSheetId;
 
-  // 2. Load Master tabs from relational configs/comparisons when native, else Supabase master_sheet_grids
-  const masterGrids = {};
-  if (ctx && (ctx.syncOrchestratorMode === "native" || ctx.masterComputeMode === "native")) {
-    try {
-      if (ctx.masterComputeMode === "native") {
-        const {
-          loadMasterContextTabFromConfig,
-          loadPersistedOrEvaluateMasterComparisonTab,
-        } = await import("./nativeMasterComparisonService.js");
-        const [kiGrid, tcGrid] = await Promise.all([
-          loadMasterContextTabFromConfig(ctx, "KeyInfo"),
-          loadPersistedOrEvaluateMasterComparisonTab(ctx, "TimeComp"),
-        ]);
-        if (Array.isArray(kiGrid) && kiGrid.length > 0) masterGrids.KeyInfo = kiGrid;
-        if (Array.isArray(tcGrid) && tcGrid.length > 0) masterGrids.TimeComp = tcGrid;
-      }
-      if (ctx.syncOrchestratorMode === "native") {
-        const { loadMasterAuxTabFromConfig } = await import("./nativeSyncOrchestratorService.js");
-        const [mgmtRec, y0Rec] = await Promise.all([
-          loadMasterAuxTabFromConfig(ctx, "MgmtRep"),
-          loadMasterAuxTabFromConfig(ctx, "Year0Data"),
-        ]);
-        if (Array.isArray(mgmtRec?.values_grid) && mgmtRec.values_grid.length > 0) {
-          masterGrids.MgmtRep = mgmtRec.values_grid;
-        }
-        if (Array.isArray(y0Rec?.values_grid) && y0Rec.values_grid.length > 0) {
-          masterGrids.Year0Data = y0Rec.values_grid;
-        }
-      }
-    } catch (_) { }
-  }
-  const missingMasterTabs = ["MgmtRep", "KeyInfo", "Year0Data", "TimeComp"].filter(
-    (t) => !Array.isArray(masterGrids[t]) || masterGrids[t].length === 0
-  );
-  if (missingMasterTabs.length > 0 && sb && (resolvedClientName || resolvedClientId) && ctx?.syncOrchestratorMode !== "native") {
-    let q = sb
-      .from("master_sheet_grids")
-      .select("tab_name, values_grid")
-      .eq("sheet_role", "master")
-      .in("tab_name", missingMasterTabs);
-    if (resolvedClientName) q = q.eq("client_name", resolvedClientName);
-    else q = q.eq("client_id", resolvedClientId);
-
-    const { data: rows } = await q;
-    for (const r of rows || []) {
-      if (Array.isArray(r.values_grid)) {
-        masterGrids[r.tab_name] = r.values_grid;
-      }
-    }
-  }
-
-  // Fallback to immutable template snapshot in system_config (never query across other tenants' grids)
-  if (!masterGrids.MgmtRep && sb) {
-    const { data: tplCfg } = await sb
-      .from("system_config")
-      .select("value")
-      .eq("key", "template_snapshot::master::MgmtRep")
-      .maybeSingle();
-    if (Array.isArray(tplCfg?.value?.values_grid)) {
-      masterGrids.MgmtRep = tplCfg.value.values_grid;
-    }
-  }
-
-  // 3. Load live Client Sheet tabs (both FORMATTED_VALUE for exact display strings and UNFORMATTED_VALUE for unrounded math)
+  // 2 & 3. Load Master tabs + Client Sheet tabs in parallel
   const clientRanges = [
     "Dashboard!A1:BO150",
     "Budget!A1:BO325",
@@ -437,7 +375,80 @@ export async function computeNativeMgmtRepForClient({
     "Cash!A1:BS80",
     "Monthly!A1:O2800",
   ];
-  const [clientFmtRes, clientUnfmtRes] = await Promise.all([
+
+  const loadMasterPromise = (async () => {
+    const mg = {};
+    if (ctx && (ctx.syncOrchestratorMode === "native" || ctx.masterComputeMode === "native")) {
+      try {
+        const subTasks = [];
+        if (ctx.masterComputeMode === "native") {
+          subTasks.push((async () => {
+            const {
+              loadMasterContextTabFromConfig,
+              loadPersistedOrEvaluateMasterComparisonTab,
+            } = await import("./nativeMasterComparisonService.js");
+            const [kiGrid, tcGrid] = await Promise.all([
+              loadMasterContextTabFromConfig(ctx, "KeyInfo"),
+              loadPersistedOrEvaluateMasterComparisonTab(ctx, "TimeComp"),
+            ]);
+            if (Array.isArray(kiGrid) && kiGrid.length > 0) mg.KeyInfo = kiGrid;
+            if (Array.isArray(tcGrid) && tcGrid.length > 0) mg.TimeComp = tcGrid;
+          })());
+        }
+        if (ctx.syncOrchestratorMode === "native") {
+          subTasks.push((async () => {
+            const { loadMasterAuxTabFromConfig } = await import("./nativeSyncOrchestratorService.js");
+            const [mgmtRec, y0Rec] = await Promise.all([
+              loadMasterAuxTabFromConfig(ctx, "MgmtRep"),
+              loadMasterAuxTabFromConfig(ctx, "Year0Data"),
+            ]);
+            if (Array.isArray(mgmtRec?.values_grid) && mgmtRec.values_grid.length > 0) {
+              mg.MgmtRep = mgmtRec.values_grid;
+            }
+            if (Array.isArray(y0Rec?.values_grid) && y0Rec.values_grid.length > 0) {
+              mg.Year0Data = y0Rec.values_grid;
+            }
+          })());
+        }
+        await Promise.all(subTasks);
+      } catch (_) { }
+    }
+    const missingMasterTabs = ["MgmtRep", "KeyInfo", "Year0Data", "TimeComp"].filter(
+      (t) => !Array.isArray(mg[t]) || mg[t].length === 0
+    );
+    if (missingMasterTabs.length > 0 && sb && (resolvedClientName || resolvedClientId) && ctx?.syncOrchestratorMode !== "native") {
+      let q = sb
+        .from("master_sheet_grids")
+        .select("tab_name, values_grid")
+        .eq("sheet_role", "master")
+        .in("tab_name", missingMasterTabs);
+      if (resolvedClientName) q = q.eq("client_name", resolvedClientName);
+      else q = q.eq("client_id", resolvedClientId);
+
+      const { data: rows } = await q;
+      for (const r of rows || []) {
+        if (Array.isArray(r.values_grid)) {
+          mg[r.tab_name] = r.values_grid;
+        }
+      }
+    }
+
+    // Fallback to immutable template snapshot in system_config (never query across other tenants' grids)
+    if (!mg.MgmtRep && sb) {
+      const { data: tplCfg } = await sb
+        .from("system_config")
+        .select("value")
+        .eq("key", "template_snapshot::master::MgmtRep")
+        .maybeSingle();
+      if (Array.isArray(tplCfg?.value?.values_grid)) {
+        mg.MgmtRep = tplCfg.value.values_grid;
+      }
+    }
+    return mg;
+  })();
+
+  const [masterGrids, clientFmtRes, clientUnfmtRes] = await Promise.all([
+    loadMasterPromise,
     sheets.spreadsheets.values.batchGet({
       spreadsheetId: resolvedClientSheetId,
       ranges: clientRanges,
@@ -447,10 +458,10 @@ export async function computeNativeMgmtRepForClient({
       spreadsheetId: resolvedClientSheetId,
       ranges: [
         ...clientRanges,
-        "ConfCalcs!E1:E1000",
-        "ConfCalcs!HK1:HN1000",
-        "PipeCalcs!E1:E1000",
-        "PipeCalcs!HK1:HN1000",
+        "ConfCalcs!E1:E5000",
+        "ConfCalcs!HK1:HN5000",
+        "PipeCalcs!E1:E5000",
+        "PipeCalcs!HK1:HN5000",
       ],
       valueRenderOption: "UNFORMATTED_VALUE",
     }),

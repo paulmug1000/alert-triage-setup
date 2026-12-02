@@ -1370,6 +1370,51 @@ export async function savePortalJobDirect({
     }
   }
 
+  // Pre-validate fixed-retainer start/end date schedule changes before any Postgres mutations
+  if (willSyncPortalRetainerSchedule && !isSheetChange && sourceJob?.id) {
+    const retSvc = await import("./relationalRetainersService.js");
+    const preCheck = didPortalRetainerStartChange
+      ? await retSvc.changeRetainerStartDateDirect({
+        clientSheetId: sbCtx.clientSheetId || clientSheetId,
+        masterSheetId: sbCtx.masterSheetId || masterSheetId || "",
+        client: workingJob.client || "",
+        jobName: workingJob.jobName || "",
+        parentRowNum: Number(sourceJob.sheet_row_num) || null,
+        newStartDate: nextStartStr,
+        newEndDate: nextEndStr,
+        noEndDate: Boolean(workingJob.noEndDate || isNoEndDateSentinel(nextEndStr)),
+        newMonthlyAmount: nextRevNum > 0 ? nextRevNum : undefined,
+        clientName: sbCtx.clientName,
+        isAdmin: Boolean(isAdmin),
+        jobUuid: sourceJob.id,
+        retainerSeriesId: sourceJob.retainer_series_id || null,
+        dryRun: true,
+      })
+      : await retSvc.changeRetainerEndDateDirect({
+        clientSheetId: sbCtx.clientSheetId || clientSheetId,
+        masterSheetId: sbCtx.masterSheetId || masterSheetId || "",
+        client: workingJob.client || "",
+        jobName: workingJob.jobName || "",
+        parentRowNum: Number(sourceJob.sheet_row_num) || null,
+        newEndDate: nextEndStr,
+        noEndDate: Boolean(workingJob.noEndDate || isNoEndDateSentinel(nextEndStr)),
+        previousEndDate: prevEndStr,
+        clientName: sbCtx.clientName,
+        isAdmin: Boolean(isAdmin),
+        jobUuid: sourceJob.id,
+        retainerSeriesId: sourceJob.retainer_series_id || null,
+        dryRun: true,
+      });
+    if (preCheck && !preCheck.success) {
+      return {
+        handled: true,
+        statusCode: 400,
+        success: false,
+        error: preCheck.error || "Failed to validate retainer schedule.",
+      };
+    }
+  }
+
   // Allocate target row(s) on target tab (validate numeric row >= 2 before reusing)
   const existingValidSourceRow =
     sourceJob &&
@@ -1455,7 +1500,9 @@ export async function savePortalJobDirect({
         if (existingChildMixed[k][c] !== undefined) baseChild[c] = existingChildMixed[k][c];
       }
       if (isSheetChange && sourceJob) {
-        const oldChildNum = Number(sourceJob.sheet_row_num) + 1 + k;
+        const oldChildNum = Number.isInteger(Number(sourceJob.sheet_row_num)) && Number(sourceJob.sheet_row_num) >= 2
+          ? Number(sourceJob.sheet_row_num) + 1 + k
+          : 2 + 1 + k;
         const rewritten = rewriteRowFormulasToTargetRow(baseChild.slice(0, 39), oldChildNum, childRowNum, sheetName, isJobCosting, false);
         for (let c = 0; c < Math.min(39, rewritten.length); c++) baseChild[c] = rewritten[c];
       }
@@ -1679,7 +1726,7 @@ export async function confirmPortalJobDirect({
     }
   }
   if (!pipeJob?.id) {
-    if (pipelineJobUuid) {
+    if (jobUuid) {
       return {
         handled: true,
         statusCode: 404,
@@ -1967,6 +2014,7 @@ export async function confirmPortalJobDirect({
           ? NO_END_DATE_SHEET_VALUE
           : persistConf.savedJob.end_date || NO_END_DATE_SHEET_VALUE,
       initialInvoices: initialRetainerInvoices,
+      skipCommit: true,
     });
     if (provRes?.handled && provRes.success) {
       finalParentRow = Number(provRes.parentRowNum || finalParentRow);
@@ -2067,7 +2115,7 @@ export async function unconfirmPortalJobDirect({
     }
   }
   if (!confJob?.id) {
-    if (confirmedJobUuid) {
+    if (jobUuid) {
       return {
         handled: true,
         statusCode: 404,

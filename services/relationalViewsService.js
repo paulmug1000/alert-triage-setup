@@ -43,7 +43,7 @@ import {
   splitEntityFormulasAndNotes,
   syncJobBridgeLayoutAfterDirectWrite,
 } from "./phase8BridgeLayoutService.js";
-import { commitDirectRelationalProjectionToEngine_, saveVirtualTabGrid_ } from "./masterEngineService.js";
+import { commitDirectRelationalProjectionToEngine_, getOrLoadVirtualTabGrid_, saveVirtualTabGrid_ } from "./masterEngineService.js";
 import { evaluateSafeArithmetic, sanitizeFormulaInput } from "../utils/helpers.js";
 
 const VIEW_PAGE_SIZE = 1000;
@@ -896,8 +896,11 @@ export async function updateCellNoteDirect({
         .eq("client_id", sbCtx.clientId);
     } else if (rowOffset === 0) {
       const notesMap = job.cell_notes && typeof job.cell_notes === "object" ? { ...job.cell_notes } : {};
-      if (cleanNote) notesMap[String(colIdx)] = cleanNote;
-      else delete notesMap[String(colIdx)];
+      if (cleanNote) notesMap[`0:${colIdx}`] = cleanNote;
+      else {
+        delete notesMap[`0:${colIdx}`];
+        delete notesMap[String(colIdx)];
+      }
       const sp = splitEntityFormulasAndNotes({
         entityType: "job",
         record: { ...job, cell_notes: notesMap },
@@ -1037,8 +1040,8 @@ export async function saveCashflowReconCellsDirect({
 
   const supabase = getSupabaseAdmin();
   const { sanitizeCashAdjustmentInput, isAllowedNonAdminReconFormula_ } = await import("./cashflowReconService.js");
-  const [{ data: bp }, adjRows] = await Promise.all([
-    getLiveClientTabGrid_(sbCtx, "Cash", { includeNotes: true }),
+  const [bp, adjRows] = await Promise.all([
+    getOrLoadVirtualTabGrid_(sbCtx, "client", "Cash", null, { valuesOnly: false, includeNotes: true }).catch(() => null),
     fetchAllClientRowsPaged_(() =>
       supabase
         .from("pulse_cash_adjustments")
@@ -1117,6 +1120,27 @@ export async function saveCashflowReconCellsDirect({
     await saveVirtualTabGrid_(sbCtx, "client", "Cash", cashValuesGrid, cashFormulasGrid, nextNotesGrid, {
       notesLoaded: true,
     });
+    try {
+      const { data: finCfg } = await supabase
+        .from("pulse_financial_configs")
+        .select("tab_meta")
+        .eq("client_id", sbCtx.clientId)
+        .maybeSingle();
+      if (finCfg?.tab_meta && typeof finCfg.tab_meta === "object" && finCfg.tab_meta.Cash) {
+        const nextTabMeta = {
+          ...finCfg.tab_meta,
+          Cash: {
+            ...finCfg.tab_meta.Cash,
+            notes_grid: nextNotesGrid,
+            updated_at: new Date().toISOString(),
+          },
+        };
+        await supabase
+          .from("pulse_financial_configs")
+          .update({ tab_meta: nextTabMeta, updated_at: new Date().toISOString() })
+          .eq("client_id", sbCtx.clientId);
+      }
+    } catch { }
     for (const ch of bgChanges) {
       const rNum = parseInt(ch?.rowNum, 10);
       const cIdx = parseInt(ch?.colIdx, 10);
@@ -1141,17 +1165,20 @@ export async function saveCashflowReconCellsDirect({
     notesChangedTabs: (notes.length > 0 || bgChanges.length > 0) ? ["Cash"] : [],
     structuralRequests,
     sheetGidByTabName: cashTabSheetId ? { Cash: cashTabSheetId } : {},
+    skipPrimaryRelationalInputsSync: true,
   });
 
   const cashRec = projRes?.grids?.Cash || (await getLiveClientTabGrid_(sbCtx, "Cash", { includeNotes: true }))?.data;
+  const cashVals = cashRec?.values || cashRec?.values_grid;
+  const cashNotes = cashRec?.notes || cashRec?.notes_grid || {};
   let firstFormattedValue = "";
-  if (updates.length > 0 && cashRec?.values_grid) {
+  if (updates.length > 0 && cashVals) {
     const u0 = updates[0];
     const r0 = parseInt(u0?.rowNum ?? u0?.sheetRow, 10) - 1;
     const c0 = u0?.colIdx !== undefined && u0?.colIdx !== "" ? parseInt(u0.colIdx, 10) : colLetterToNum(String(u0?.colLetter || "").trim().toUpperCase()) - 1;
-    const rawVal = cashRec.values_grid?.[r0]?.[c0];
+    const rawVal = cashVals?.[r0]?.[c0];
     if (rawVal !== undefined) {
-      firstFormattedValue = formatCellForDisplay("client", "Cash", r0, c0, rawVal, cashRec.values_grid, cashRec.notes_grid || {}) || rawVal;
+      firstFormattedValue = formatCellForDisplay("client", "Cash", r0, c0, rawVal, cashVals, cashNotes) || rawVal;
     }
   }
 
@@ -1251,6 +1278,7 @@ export async function importPayrollMonthDirect({
   targetMonthStr,
   allEmployeeNames = [],
   helpers = {},
+  isAdmin = true,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
@@ -1316,9 +1344,19 @@ export async function importPayrollMonthDirect({
   const missingFromDoc = (allEmployeeNames || []).filter((n) => n && !namesFoundInDoc.includes(n));
   const newStarters = (extractedData?.employees || []).filter((e) => e.mappedName === "NEW_STARTER").map((e) => e.originalName);
   const unmatched = [];
+  const empById = new Map((empRows || []).filter((e) => e?.id).map((e) => [e.id, e]));
+  let maxAssignedSheetRow = 3;
+  for (const e of empRows || []) {
+    const rN = Number(e?.sheet_row_num);
+    if (Number.isInteger(rN) && rN > maxAssignedSheetRow && rN < 153) {
+      maxAssignedSheetRow = rN;
+    }
+  }
+
   const writtenTotals = { grossPay: 0, eeNic: 0, erNic: 0, studLoan: 0, eePension: 0, erPension: 0, paye: 0 };
   let updateCount = 0;
   const importedEmployees = [];
+  const pendingEmpUpdates = [];
 
   for (const rawEmp of extractedData?.employees || []) {
     const emp = normalizePayrollEmployee_(rawEmp);
@@ -1337,8 +1375,15 @@ export async function importPayrollMonthDirect({
       });
       continue;
     }
+    const normMappedName = String(emp.mappedName || "").trim().toLowerCase();
     const rowIdx = (allEmployeeNames || []).indexOf(emp.mappedName);
-    if (rowIdx === -1) {
+    let existing =
+      (rawEmp.employeeUuid ? empById.get(rawEmp.employeeUuid) : null) ||
+      (normMappedName ? empByName.get(normMappedName) : null) ||
+      (rowIdx !== -1 ? empByRow.get(rowIdx + 4) : null) ||
+      null;
+
+    if (!existing && rowIdx === -1) {
       unmatched.push(emp.originalName || rawEmp.originalName);
       importedEmployees.push({
         name: emp.originalName || rawEmp.originalName || "Unmatched",
@@ -1354,13 +1399,10 @@ export async function importPayrollMonthDirect({
       });
       continue;
     }
-    const sheetRow = rowIdx + 4;
+
+    const sheetRow = Number(existing?.sheet_row_num) || (rowIdx >= 0 ? rowIdx + 4 : ++maxAssignedSheetRow);
     const vals = [emp.grossPay, emp.eeNic, emp.erNic, emp.studLoan, emp.eePension, emp.erPension, emp.paye];
 
-    let existing =
-      empByRow.get(sheetRow) ||
-      empByName.get(String(emp.mappedName || "").trim().toLowerCase()) ||
-      null;
     if (!existing?.id) {
       const { data: inserted, error: insErr } = await supabase
         .from("pulse_employees")
@@ -1374,11 +1416,11 @@ export async function importPayrollMonthDirect({
         })
         .select("*")
         .single();
-      if (insErr) throw new Error(`Failed creating employee row ${sheetRow}: ${insErr.message}`);
+      if (insErr) throw new Error(`Failed creating employee ${emp.mappedName}: ${insErr.message}`);
       existing = inserted;
       empByRow.set(sheetRow, existing);
-      const nmKey = String(emp.mappedName || "").trim().toLowerCase();
-      if (nmKey) empByName.set(nmKey, existing);
+      if (existing.id) empById.set(existing.id, existing);
+      if (normMappedName) empByName.set(normMappedName, existing);
     }
 
     const monthlyOverrides = resolveSemanticSalariesColMap_(
@@ -1409,18 +1451,17 @@ export async function importPayrollMonthDirect({
       colToYm: ymLookups.Salaries.colToKey,
     });
 
-    const { error: updErr } = await supabase
-      .from("pulse_employees")
-      .update({
+    pendingEmpUpdates.push({
+      id: existing.id,
+      sheetRow,
+      payload: {
         monthly_overrides: monthlyOverrides,
         monthly_ym_overrides: convertSalariesColMapToSemanticMap(monthlyOverrides, ymLookups.Salaries),
         custom_formulas: customFormulas,
         field_formulas: split.fieldFormulas,
         field_notes: split.fieldNotes,
-      })
-      .eq("id", existing.id)
-      .eq("client_id", sbCtx.clientId);
-    if (updErr) throw new Error(`Failed saving payroll actuals for row ${sheetRow}: ${updErr.message}`);
+      },
+    });
 
     writtenTotals.grossPay += vals[0];
     writtenTotals.eeNic += vals[1];
@@ -1431,8 +1472,9 @@ export async function importPayrollMonthDirect({
     writtenTotals.paye += vals[6];
     updateCount++;
     importedEmployees.push({
+      employeeUuid: existing.id,
       name: emp.mappedName,
-      sheetRow,
+      ...(isAdmin ? { sheetRow } : {}),
       salary: emp.grossPay || 0,
       eeNic: emp.eeNic || 0,
       erNic: emp.erNic || 0,
@@ -1445,13 +1487,29 @@ export async function importPayrollMonthDirect({
     });
   }
 
-  const projRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"]);
-  const updatedSalGrid = projRes?.grids?.Salaries?.values_grid || salTop;
+  if (pendingEmpUpdates.length > 0) {
+    await Promise.all(
+      pendingEmpUpdates.map(async (u) => {
+        const { error: updErr } = await supabase
+          .from("pulse_employees")
+          .update(u.payload)
+          .eq("id", u.id)
+          .eq("client_id", sbCtx.clientId);
+        if (updErr) throw new Error(`Failed saving payroll actuals for row ${u.sheetRow}: ${updErr.message}`);
+      })
+    );
+  }
+
+  const projRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
+    skipPrimaryRelationalInputsSync: true,
+  });
+  const updatedSalGrid = projRes?.grids?.Salaries?.values || projRes?.grids?.Salaries?.values_grid || salTop;
 
   const parseNum = (v) => (typeof v === "number" ? v : parseFloat(String(v || "").replace(/[^0-9.-]/g, "")) || 0);
   const rawRow55 = [0, 1, 2, 3, 4, 5, 6].map((idx) => parseNum(updatedSalGrid[54]?.[startColIdx0 + idx]));
   let sheetTotalsRawValues = [0, 0, 0, 0, 0, 0, 0];
   let sheetTotalsFormattedValues = ["£0.00", "£0.00", "£0.00", "£0.00", "£0.00", "£0.00", "£0.00"];
+  const maxEmpEndRowIdx = Math.min(updatedSalGrid.length - 1, Math.max(52, maxAssignedSheetRow - 1));
   if (rawRow55.some((v) => Math.abs(v) > 0.001)) {
     sheetTotalsRawValues = rawRow55.map((v) => Math.round(v * 100) / 100);
     sheetTotalsFormattedValues = sheetTotalsRawValues.map(
@@ -1459,7 +1517,7 @@ export async function importPayrollMonthDirect({
     );
   } else {
     const computedSums = [0, 0, 0, 0, 0, 0, 0];
-    for (let r = 3; r <= 52; r++) {
+    for (let r = 3; r <= maxEmpEndRowIdx; r++) {
       const empRow = updatedSalGrid[r] || [];
       for (let idx = 0; idx < 7; idx++) computedSums[idx] += parseNum(empRow[startColIdx0 + idx]);
     }
@@ -1489,9 +1547,9 @@ export async function importPayrollMonthDirect({
   });
 
   const writtenEmployeeNames = new Set(importedEmployees.filter((e) => e.written).map((e) => e.name));
-  const employeesRows = updatedSalGrid.slice(3, 53);
+  const employeesRows = updatedSalGrid.slice(3, maxEmpEndRowIdx + 1);
   const actualsRows = employeesRows.map((r) => (r || []).slice(11));
-  const salForecast = updatedSalGrid.slice(153, 203).map((r) => (r || []).slice(11));
+  const salForecast = updatedSalGrid.slice(153, 153 + employeesRows.length).map((r) => (r || []).slice(11));
   const outgHeaders = outgoingsGrid[0] || [];
   let outgoingsMonthColIdx = -1;
   for (let c = 6; c < outgHeaders.length; c++) {
@@ -1515,16 +1573,27 @@ export async function importPayrollMonthDirect({
     excludeEmployeeNames: writtenEmployeeNames,
   });
 
-  const blockingForecastEmployees = forecastOnlyEmployees.map((emp) => ({
-    ...emp,
-    colStartLetter: startColLetter,
-    monthLabel: targetMonthStr,
-  }));
+  const targetMonthKey = monthMeta ? `${monthMeta.year}-${String(monthMeta.monthIdx + 1).padStart(2, "0")}` : monthStrToEomKey_(targetMonthStr);
+  const blockingForecastEmployees = forecastOnlyEmployees.map((emp) => {
+    const matchedEmp =
+      (emp.sheetRow ? empByRow.get(Number(emp.sheetRow)) : null) ||
+      empByName.get(String(emp.name || "").trim().toLowerCase()) ||
+      null;
+    const outEmp = {
+      ...emp,
+      employeeUuid: matchedEmp?.id || null,
+      employeeName: emp.name || matchedEmp?.employee_name || "",
+      monthKey: targetMonthKey || null,
+      monthLabel: targetMonthStr,
+      ...(isAdmin ? { colStartLetter: startColLetter } : {}),
+    };
+    if (!isAdmin) delete outEmp.sheetRow;
+    return outEmp;
+  });
   const blockingNames = new Set(blockingForecastEmployees.map((e) => e.name));
   const inactiveMissingFromDoc = missingFromDoc.filter((n) => !blockingNames.has(n));
 
   await invalidatePmaClientCache(sbCtx.clientSheetId || clientSheetId, sbCtx.masterSheetId || null, ["salaries", "views"]).catch(() => { });
-  const targetMonthKey = monthMeta ? `${monthMeta.year}-${String(monthMeta.monthIdx + 1).padStart(2, "0")}` : monthStrToEomKey_(targetMonthStr);
 
   return {
     handled: true,
@@ -1532,7 +1601,7 @@ export async function importPayrollMonthDirect({
     updateCount,
     targetMonthStr,
     targetMonthKey,
-    startCol: startColLetter,
+    ...(isAdmin ? { startCol: startColLetter } : {}),
     missingFromDoc,
     inactiveMissingFromDoc,
     blockingForecastEmployees,

@@ -798,7 +798,7 @@ function wakeBackgroundClientRecomputeSleep_(key) {
   }
 }
 
-function scheduleBackgroundClientRecompute_(ctx, rawSheetsApi = null) {
+export function scheduleBackgroundClientRecompute_(ctx, rawSheetsApi = null) {
   const key = String(ctx?.clientName || "").toLowerCase();
   if (key) {
     _bgClientRecomputeDeadlineByClient.set(key, Date.now() + BG_CLIENT_RECOMPUTE_DEBOUNCE_MS);
@@ -1380,12 +1380,18 @@ function formulaRefsMissingSheetInMap_(f, currentTab, loadedMap) {
   return false;
 }
 
-const CORE_CLIENT_FORMULA_TABS_SET = new Set([
-  ...CORE_CLIENT_TABS,
-  "REF",
-  "AppData",
-  "FormCheck",
-]);
+let _coreClientFormulaTabsSet = null;
+function getCoreClientFormulaTabsSet_() {
+  if (!_coreClientFormulaTabsSet) {
+    _coreClientFormulaTabsSet = new Set([
+      ...CORE_CLIENT_TABS,
+      "REF",
+      "AppData",
+      "FormCheck",
+    ]);
+  }
+  return _coreClientFormulaTabsSet;
+}
 
 async function loadReferencedReconGridsForClientFormulas_(ctx, formulaGrids, rawSheetsApi = null) {
   const reconTabs = new Set();
@@ -2588,6 +2594,7 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
 
       // Refresh in-memory cache with fresh Phase 5 / Financial Core grids
       for (const t of dirtyTabs7d) {
+        if (t === "Monthly" && incRes.usedMonthlyContractorSlice) continue;
         const g = incRes.grids[t];
         if (!g) continue;
         const prevRec = cachedPreloaded[t] || {};
@@ -3079,7 +3086,7 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
           if (tabName === "DataForReport" && (c === 6 || r === 2)) {
             continue;
           }
-          const refsNonCore = formulaRefsMissingSheetInMap_(f, tabName, CORE_CLIENT_FORMULA_TABS_SET);
+          const refsNonCore = formulaRefsMissingSheetInMap_(f, tabName, getCoreClientFormulaTabsSet_());
           const hasImportRange = /IMPORTRANGE\s*\(/i.test(f);
           if (
             (refsNonCore || hasImportRange) &&

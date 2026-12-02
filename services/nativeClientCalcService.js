@@ -1413,9 +1413,18 @@ export async function loadNativeClientTabRecordsBatch(
       if (finRec) {
         let finalVals = finRec.values_grid || [];
         let finalForms = !valuesOnly ? (baseForms.length > 0 ? baseForms : finRec.values_grid || []) : [];
+        const mergedBg = {
+          ...(finRec.notes_grid?.__bg_colors && typeof finRec.notes_grid.__bg_colors === "object"
+            ? finRec.notes_grid.__bg_colors
+            : {}),
+          ...(baseNotes?.__bg_colors && typeof baseNotes.__bg_colors === "object"
+            ? baseNotes.__bg_colors
+            : {}),
+        };
         let finalNotes = {
-          ...baseNotes,
           ...(finRec.notes_grid || {}),
+          ...baseNotes,
+          ...(Object.keys(mergedBg).length > 0 ? { __bg_colors: mergedBg } : {}),
         };
         if (tabName === "Cash" && inputsBundle) {
           const projected = projectCashAdjustmentsToGrid({

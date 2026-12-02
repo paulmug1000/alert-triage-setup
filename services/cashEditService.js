@@ -148,7 +148,7 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
         }
         const isSecondary = adj.section_key
           ? String(adj.section_key).toLowerCase() === "secondary"
-          : Number(adj.sheet_row_num) >= 40;
+          : Number(adj.sheet_row_num) >= 43;
         const tblPrefix = isSecondary ? "t2:" : "t1:";
         const lk = String(adj.semantic_line_key || adj.line_key || "").trim().toLowerCase().replace(/^t[12]:/, "");
         const ym = String(adj.period_ym || "").trim();
@@ -235,7 +235,7 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
       for (let r = startRow; r <= endRow && r <= rowData.length; r++) {
         const rowCells = rowData[r - 1]?.values || [];
         const label = String(rowCells[0]?.formattedValue || "").trim();
-        const tblPrefix = r >= 40 ? "t2:" : "t1:";
+        const tblPrefix = r >= 43 ? "t2:" : "t1:";
         const labelBg = colorToCss(rowCells[0]?.effectiveFormat?.backgroundColor);
         const isBold = Boolean(rowCells[0]?.effectiveFormat?.textFormat?.bold);
 
@@ -256,19 +256,27 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
 
           if (usedRelReads) {
             const adj =
-              cashAdjByCoord.get(`${r}:${m.colIdx}`) ||
               (label && m.monthKey ? cashAdjByKey.get(`${tblPrefix}${label.toLowerCase()}:${m.monthKey}`) : null) ||
+              cashAdjByCoord.get(`${r}:${m.colIdx}`) ||
               null;
             if (isEditable) {
               formula = adj?.formula || "";
               const rawVal = adj && adj.raw_value !== undefined && adj.raw_value !== null ? adj.raw_value : "";
               const strVal = rawVal === "" ? "" : String(rawVal);
-              formattedValue = strVal !== "" ? String(formatCellForDisplay("client", "Cash", r - 1, m.colIdx, rawVal) || "").trim() : "";
               const numClean = typeof rawVal === "number" ? rawVal : parseFloat(strVal.replace(/[£$€,\s]/g, ""));
               const isNum =
                 typeof rawVal === "number" ||
                 (strVal !== "" && !isNaN(numClean) && /^[-+]?[£$€]?\s*[\d,]+(\.\d+)?%?$/.test(strVal.trim()));
               numericValue = isNum ? numClean : null;
+              if (strVal !== "") {
+                if (isNum && !strVal.trim().endsWith("%") && currencySymbol !== "£") {
+                  formattedValue = universalFormatMoney(numClean, 0, currencySymbol, ",");
+                } else {
+                  formattedValue = String(formatCellForDisplay("client", "Cash", r - 1, m.colIdx, rawVal) || "").trim();
+                }
+              } else {
+                formattedValue = "";
+              }
             }
             note = adj?.cell_note || "";
           }

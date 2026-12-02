@@ -883,6 +883,8 @@ function resolveHydrationClosureForTabs_(requestedDerivedTabs = []) {
  * `ContrPayments`, `RevenueConf`, `RevenuePipe`) in RAM without writing back
  * derived cell blobs to `pulse_client_tab_blueprints`.
  */
+const _inFlightDerivedHydrations = new Map();
+
 export async function hydrateDerivedClientTabsOnDemand(
   ctxOrClientName,
   requestedDerivedTabs = [],
@@ -903,6 +905,16 @@ export async function hydrateDerivedClientTabsOnDemand(
 
   const targetList = [...new Set((Array.isArray(requestedDerivedTabs) ? requestedDerivedTabs : []).filter(Boolean))];
   if (targetList.length === 0) return {};
+
+  const hasOverrides = Boolean(rawRecordsOverride || jobsBundleOverride || inputsBundleOverride || financialsBundleOverride);
+  const coalesceKey = !hasOverrides
+    ? `${ctx.clientId}::${source}::${todaySerial ?? "default"}::${targetList.slice().sort().join(",")}`
+    : "";
+  if (coalesceKey && _inFlightDerivedHydrations.has(coalesceKey)) {
+    return _inFlightDerivedHydrations.get(coalesceKey);
+  }
+
+  const runHydrate = async () => {
 
   const { closureTabs } = resolveHydrationClosureForTabs_(targetList);
   const closureSet = new Set(closureTabs);
@@ -1003,11 +1015,11 @@ export async function hydrateDerivedClientTabsOnDemand(
     todaySerial,
   });
 
-  const out = {};
-  for (const t of targetList) {
-    const g = grids[t];
-    if (!g) continue;
-    const baseRec = baseRecords[t] || {};
+    const out = {};
+    for (const t of targetList) {
+      const g = grids[t];
+      if (!g) continue;
+      const baseRec = baseRecords[t] || {};
     const topLeftVal = String(g.values?.[0]?.[0] ?? "").trim();
     const isBlockedRef =
       (t === "ConfCalcs" || t === "PipeCalcs") &&
@@ -1037,6 +1049,16 @@ export async function hydrateDerivedClientTabsOnDemand(
     };
   }
   return out;
+  };
+
+  if (!coalesceKey) {
+    return runHydrate();
+  }
+  const p = runHydrate().finally(() => {
+    _inFlightDerivedHydrations.delete(coalesceKey);
+  });
+  _inFlightDerivedHydrations.set(coalesceKey, p);
+  return p;
 }
 
 // ============================================================================

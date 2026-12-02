@@ -4232,6 +4232,8 @@ export async function repackClientBridgeLayoutMap(
   }
 
   if (recompute && changedTabs.length > 0) {
+    const { markBridgeRepackAuthorized } = await import("./clientSheetBridgeService.js");
+    await markBridgeRepackAuthorized(ctx.clientName, changedTabs).catch(() => { });
     const { commitDirectRelationalProjectionToEngine_ } = await import("./masterEngineService.js");
     await commitDirectRelationalProjectionToEngine_(ctx, changedTabs).catch(() => { });
   }

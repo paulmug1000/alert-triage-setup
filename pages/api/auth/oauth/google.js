@@ -3,6 +3,7 @@ import { createSignedOAuthState, getTrustedClientIp, checkRateLimit } from "../.
 import { resolveCanonicalOAuthHost } from "../../../../utils/helpers";
 
 export default async function handler(req, res) {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   const rl = await checkRateLimit("oauth-init", getTrustedClientIp(req), 30, 60);
   if (!rl.allowed) {
     return res.status(429).json({ error: "Too many sign-in attempts. Please retry shortly." });
@@ -29,10 +30,10 @@ export default async function handler(req, res) {
 
   const signedState = createSignedOAuthState({ nonce });
 
-  const isProd = process.env.NODE_ENV === "production";
+  const useSecureCookie = proto === "https";
   res.setHeader("Set-Cookie", [
-    `pma_oauth_nonce=${nonce}; Path=/api/auth/oauth; HttpOnly; SameSite=Lax; Max-Age=600${isProd ? "; Secure" : ""}`,
-    `pma_oauth_verifier=${codeVerifier}; Path=/api/auth/oauth; HttpOnly; SameSite=Lax; Max-Age=600${isProd ? "; Secure" : ""}`
+    `pma_oauth_nonce=${nonce}; Path=/api/auth/oauth; HttpOnly; SameSite=Lax; Max-Age=600${useSecureCookie ? "; Secure" : ""}`,
+    `pma_oauth_verifier=${codeVerifier}; Path=/api/auth/oauth; HttpOnly; SameSite=Lax; Max-Age=600${useSecureCookie ? "; Secure" : ""}`
   ]);
 
   const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");

@@ -2079,11 +2079,15 @@ export async function recordBridgeStructuralRequests(clientName, requests = [], 
       srcSheetId = req.updateDimensionGroup.dimensionGroup.range.sheetId;
     } else if (req.updateDimensionProperties?.range?.dimension === "ROWS") {
       srcSheetId = req.updateDimensionProperties.range.sheetId;
+    } else if (req.repeatCell?.range) {
+      srcSheetId = req.repeatCell.range.sheetId ?? "__CASH_FALLBACK__";
     }
     if (srcSheetId === null) continue;
-    const meta = resolveBridgeSheetMeta_(metaBySheetId, srcSheetId);
-    const tabName = meta?.tab_name;
-    if (!tabName || (!BRIDGE_BIDIRECTIONAL_TAB_SET.has(tabName) && tabName !== "OutgNotes")) continue;
+    const meta = srcSheetId === "__CASH_FALLBACK__" ? null : resolveBridgeSheetMeta_(metaBySheetId, srcSheetId);
+    const tabName =
+      meta?.tab_name ||
+      (req.repeatCell?.range && (srcSheetId === "__CASH_FALLBACK__" || srcSheetId === 0) ? "Cash" : null);
+    if (!tabName || (!BRIDGE_BIDIRECTIONAL_TAB_SET.has(tabName) && tabName !== "OutgNotes" && tabName !== "Cash")) continue;
     structuralOps.push({
       opId: `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`,
       tabName,

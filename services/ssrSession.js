@@ -91,10 +91,24 @@ function signHs256Jwt(payload, secret, expiresInSecs = SESSION_MAX_AGE_SECS) {
   return `${headerB64}.${payloadB64}.${sig}`;
 }
 
+function isLocalHttpRes(res) {
+  if (process.env.VERCEL) return false;
+  const host = String(res?.req?.headers?.["x-forwarded-host"] || res?.req?.headers?.host || "")
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+  const proto = String(res?.req?.headers?.["x-forwarded-proto"] || "")
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+  return /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host) && proto !== "https";
+}
+
 function setSsrSessionCookie(res, token, maxAge = SESSION_MAX_AGE_SECS) {
   if (!res || typeof res.setHeader !== "function") return;
   const isProd = process.env.NODE_ENV === "production";
-  const cookieStr = `pma_session=${encodeURIComponent(token)}; Max-Age=${maxAge}; Path=/; HttpOnly${isProd ? "; Secure" : ""}; SameSite=Lax`;
+  const useSecure = isProd && !isLocalHttpRes(res);
+  const cookieStr = `pma_session=${encodeURIComponent(token)}; Max-Age=${maxAge}; Path=/; HttpOnly${useSecure ? "; Secure" : ""}; SameSite=Lax`;
   const existing = typeof res.getHeader === "function" ? res.getHeader("Set-Cookie") : null;
   const existingArr = Array.isArray(existing) ? existing : (existing ? [String(existing)] : []);
   const filtered = existingArr.filter((c) => !String(c).startsWith("pma_session="));
@@ -146,7 +160,7 @@ async function loadLiveUserForSsr(email) {
 
   // 1. Fast Redis check (pma:users:list is invalidated whenever users are created/updated/deleted)
   try {
-    await ensureRedisConnected(400);
+    await ensureRedisConnected(1000);
     if (redisClient?.isOpen) {
       const rawUsers = await Promise.race([
         redisClient.get(REDIS_USERS_KEY),
@@ -253,7 +267,7 @@ export async function getSsrLiveSessionUser(req, res = null) {
   if (!sessionUser) return null;
 
   try {
-    await ensureRedisConnected(400);
+    await ensureRedisConnected(1000);
     if (redisClient?.isOpen) {
       if (sessionUser._jti) {
         const revoked = await redisClient.get(`pma:revoked_jti:${String(sessionUser._jti)}`);

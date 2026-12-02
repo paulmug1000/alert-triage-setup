@@ -2166,8 +2166,8 @@ export async function saveVirtualTabGrid_(
         _dbFormulasJson: existing._dbFormulasJson,
         _notesLoaded: existing._notesLoaded !== false,
         _crossInstanceRev: existing._crossInstanceRev ?? null,
-        _persistedImmediate: false,
-        _persistedToDbImmediate: false,
+        _persistedImmediate: Boolean(options.markPersistedImmediate),
+        _persistedToDbImmediate: Boolean(options.markPersistedToDbImmediate),
       };
       delete inMemoryRecord.notes_grid.__formulas_grid;
       delete inMemoryRecord.notes_grid.__compact_meta;
@@ -2601,12 +2601,12 @@ export async function saveVirtualTabGrid_(
         },
       });
       await finishNonClientPersist_();
-      return;
+      return true;
     }
   }
 
   if (ctx.gridStorageRetired && ctx.clientComputeMode === "native" && ctx.masterComputeMode === "native" && ctx.syncOrchestratorMode === "native") {
-    return;
+    return false;
   }
 
   const { error: upsertErr } = await supabase.from("master_sheet_grids").upsert(payload, {
@@ -2640,6 +2640,7 @@ export async function saveVirtualTabGrid_(
           },
         },
       }).catch((e) => console.warn("[masterEngineService] Recon Phase 4C sync warning:", e.message));
+      return true;
     } else {
       await syncReconPeriodAndItemsFromGrid_(ctx, tabName, valuesGrid).catch((e) =>
         console.warn("[masterEngineService] Recon relational sync warning:", e.message)

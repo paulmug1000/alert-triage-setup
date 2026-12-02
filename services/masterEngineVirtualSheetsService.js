@@ -805,7 +805,7 @@ export async function handleVirtualSheetsCall({
       sheetRole === "client" &&
       !isNonFormulaKeyInfoOnly &&
       !["Sessions", "AppLog", "Welcome"].includes(parsed.tabName);
-    await saveVirtualTabGrid_(ctx, sheetRole, parsed.tabName, updatedValues, updatedFormulas, rec.notes_grid, {
+    const savedReconInline = await saveVirtualTabGrid_(ctx, sheetRole, parsed.tabName, updatedValues, updatedFormulas, rec.notes_grid, {
       memoryOnly: isDeferredClientSave,
     });
 
@@ -818,7 +818,9 @@ export async function handleVirtualSheetsCall({
       await syncPhase4MasterIngestionIfEnabled_(ctx, [parsed.tabName]);
       await mirrorMasterWriteToClientSheetIfNeeded_(ctx, rawSheetsApi, [{ range: rangeStr, values: incomingValues }]);
     } else if (sheetRole === "recon") {
-      await syncPhase4ReconIfEnabled_(ctx, [parsed.tabName]);
+      if (!savedReconInline) {
+        await syncPhase4ReconIfEnabled_(ctx, [parsed.tabName]);
+      }
     } else if (sheetRole === "client") {
       if (isNonFormulaKeyInfoOnly) {
         await syncPhase5FinancialsIfEnabled_(ctx, [parsed.tabName]);
@@ -871,6 +873,7 @@ export async function handleVirtualSheetsCall({
     }
 
     const actuallyChangedTabs = [];
+    const inlineReconciledReconTabs = new Set();
     const formulasChangedTabs = new Set();
     const changedMasterCellsByTab = new Map();
     const changedMasterMirrorItems = [];
@@ -948,7 +951,8 @@ export async function handleVirtualSheetsCall({
       if (sheetRole === "master") {
         masterSaveJobs.push(savePromise);
       } else {
-        await savePromise;
+        const didInline = await savePromise;
+        if (sheetRole === "recon" && didInline) inlineReconciledReconTabs.add(tabName);
       }
     }
     if (masterSaveJobs.length > 0) {
@@ -1004,7 +1008,10 @@ export async function handleVirtualSheetsCall({
         });
       }
     } else if (sheetRole === "recon" && actuallyChangedTabs.length > 0) {
-      await syncPhase4ReconIfEnabled_(ctx, actuallyChangedTabs);
+      const remainingReconTabs = actuallyChangedTabs.filter((t) => !inlineReconciledReconTabs.has(t));
+      if (remainingReconTabs.length > 0) {
+        await syncPhase4ReconIfEnabled_(ctx, remainingReconTabs);
+      }
     } else if (sheetRole === "client") {
       const pendingSet = _pendingClientTabsByClient.get(String(ctx.clientName || "").toLowerCase());
       const hasWork = actuallyChangedTabs.length > 0 || (pendingSet && pendingSet.size > 0);
@@ -1104,12 +1111,14 @@ export async function handleVirtualSheetsCall({
     bumpTabWriteRevision_(ctx.clientName, sheetRole, parsed.tabName);
     const isDeferredClientSave =
       sheetRole === "client" && !["Sessions", "AppLog", "Welcome"].includes(parsed.tabName);
-    await saveVirtualTabGrid_(ctx, sheetRole, parsed.tabName, nextVals, nextForms, rec.notes_grid, {
+    const didAppendRecon = await saveVirtualTabGrid_(ctx, sheetRole, parsed.tabName, nextVals, nextForms, rec.notes_grid, {
       memoryOnly: isDeferredClientSave,
     });
 
     if (sheetRole === "recon") {
-      await syncPhase4ReconIfEnabled_(ctx, [parsed.tabName]);
+      if (!didAppendRecon) {
+        await syncPhase4ReconIfEnabled_(ctx, [parsed.tabName]);
+      }
     } else if (sheetRole === "master") {
       if (!params._skipMasterFormulaRecompute) {
         await recomputeMasterFormulasAfterVirtualWrite_(ctx, [parsed.tabName], rawSheetsApi).catch((e) =>
@@ -1155,6 +1164,7 @@ export async function handleVirtualSheetsCall({
     }
 
     const formulasChangedTabs = new Set();
+    const inlineClearedReconTabs = new Set();
     for (const [tabName, clears] of byTabClears.entries()) {
       const rec = await getVirtualTabGridForWrite_(ctx, sheetRole, tabName, rawSheetsApi);
       const prevFormulasGrid = sheetRole === "client" ? rec.formulas_grid || rec.values_grid : null;
@@ -1171,9 +1181,12 @@ export async function handleVirtualSheetsCall({
       const isDeferredClientSave =
         Boolean(params._skipFormulaRecompute) ||
         (sheetRole === "client" && !["Sessions", "AppLog", "Welcome"].includes(tabName));
-      await saveVirtualTabGrid_(ctx, sheetRole, tabName, nextVals, nextForms, rec.notes_grid, {
+      const didClearRecon = await saveVirtualTabGrid_(ctx, sheetRole, tabName, nextVals, nextForms, rec.notes_grid, {
         memoryOnly: isDeferredClientSave,
       });
+      if (sheetRole === "recon" && didClearRecon) {
+        inlineClearedReconTabs.add(tabName);
+      }
     }
 
     if (sheetRole === "client") {
@@ -1198,7 +1211,10 @@ export async function handleVirtualSheetsCall({
       }
       await syncPhase4MasterIngestionIfEnabled_(ctx, clearedMasterTabs);
     } else if (sheetRole === "recon") {
-      await syncPhase4ReconIfEnabled_(ctx, [...byTabClears.keys()]);
+      const remClears = [...byTabClears.keys()].filter((t) => !inlineClearedReconTabs.has(t));
+      if (remClears.length > 0) {
+        await syncPhase4ReconIfEnabled_(ctx, remClears);
+      }
     }
 
     return {
@@ -2268,13 +2284,14 @@ export async function handleVirtualSheetsCall({
       !params._skipFormulaRecompute &&
       (valueChangedClientTabs.size > 0 || (pendingClientSet && pendingClientSet.size > 0));
 
+    const inlineStructReconTabs = new Set();
     for (const [tabName, target] of dirtyTargets.entries()) {
       bumpTabWriteRevision_(ctx.clientName, sheetRole, tabName);
       const isDeferredClientSave =
         sheetRole === "client" &&
         !["Sessions", "AppLog", "Welcome"].includes(tabName) &&
         (Boolean(params._skipFormulaRecompute) || willRunClientFormulaRecompute);
-      await saveVirtualTabGrid_(
+      const didInline = await saveVirtualTabGrid_(
         ctx,
         sheetRole,
         tabName,
@@ -2283,6 +2300,9 @@ export async function handleVirtualSheetsCall({
         target.notes_grid || {},
         { memoryOnly: isDeferredClientSave, allowClearAllNotes: clearedNotesClientTabs.has(tabName) }
       );
+      if (sheetRole === "recon" && didInline) {
+        inlineStructReconTabs.add(tabName);
+      }
     }
 
     if (sheetRole === "client") {
@@ -2360,7 +2380,9 @@ export async function handleVirtualSheetsCall({
         await syncPhase4MasterIngestionIfEnabled_(ctx, touchedMasterTabs);
       }
     } else if (sheetRole === "recon") {
-      const touchedReconTabs = [...new Set([...dirtyTargets.keys(), ...renamedReconTabs])];
+      const touchedReconTabs = [...new Set([...dirtyTargets.keys(), ...renamedReconTabs])].filter(
+        (t) => !inlineStructReconTabs.has(t)
+      );
       if (touchedReconTabs.length > 0 || deletedReconTabs.size > 0) {
         await syncPhase4ReconIfEnabled_(ctx, touchedReconTabs, {
           deletedMonthKeys: [...deletedReconTabs],

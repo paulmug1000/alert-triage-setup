@@ -2181,6 +2181,7 @@ export async function saveVirtualTabGrid_(
         _crossInstanceRev: existing._crossInstanceRev ?? null,
         _persistedImmediate: Boolean(options.markPersistedImmediate),
         _persistedToDbImmediate: Boolean(options.markPersistedToDbImmediate),
+        _needsPhase3InputsSync: Boolean(options.markNeedsPhase3InputsSync),
       };
       delete inMemoryRecord.notes_grid.__formulas_grid;
       delete inMemoryRecord.notes_grid.__compact_meta;
@@ -2205,6 +2206,7 @@ export async function saveVirtualTabGrid_(
         _crossInstanceRev: existing._crossInstanceRev ?? null,
         _persistedImmediate: Boolean(options.markPersistedImmediate),
         _persistedToDbImmediate: Boolean(options.markPersistedToDbImmediate || options.markPersistedImmediate),
+        _needsPhase3InputsSync: Boolean(options.markNeedsPhase3InputsSync),
       };
       delete inMemoryRecord.notes_grid.__formulas_grid;
       delete inMemoryRecord.notes_grid.__compact_meta;
@@ -2270,6 +2272,7 @@ export async function saveVirtualTabGrid_(
           _notesLoaded: existing._notesLoaded !== false,
           _persistedImmediate: Boolean(options.markPersistedImmediate),
           _persistedToDbImmediate: Boolean(options.markPersistedToDbImmediate || options.markPersistedImmediate),
+          _needsPhase3InputsSync: Boolean(options.markNeedsPhase3InputsSync),
         };
         delete inMemoryRecord.notes_grid.__formulas_grid;
         delete inMemoryRecord.notes_grid.__compact_meta;
@@ -2325,6 +2328,7 @@ export async function saveVirtualTabGrid_(
       _notesLoaded: true,
       _persistedImmediate: Boolean(options.markPersistedImmediate),
       _persistedToDbImmediate: Boolean(options.markPersistedToDbImmediate || options.markPersistedImmediate),
+      _needsPhase3InputsSync: Boolean(options.markNeedsPhase3InputsSync),
     };
     delete inMemoryRecord.notes_grid.__formulas_grid;
     delete inMemoryRecord.notes_grid.__compact_meta;

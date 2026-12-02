@@ -3208,6 +3208,12 @@ export async function checkAndSyncClientSheetBridge(
           );
           if (executedPreDiffIds.size > 0) {
             await clearPendingStructuralOpsById_(key, executedPreDiffIds, { clientName: ctx.clientName });
+            baseline.pendingStructuralOps = (baseline.pendingStructuralOps || []).filter(
+              (op) => op?.opId && !executedPreDiffIds.has(op.opId)
+            );
+            baseline.executedStructOpIds = [
+              ...new Set([...(baseline.executedStructOpIds || []), ...executedPreDiffIds]),
+            ];
           }
           for (const [tName, tOps] of Object.entries(opsByTabForBaseline)) {
             if (PROTOTYPE_KEYS.has(tName)) continue;
@@ -3225,8 +3231,6 @@ export async function checkAndSyncClientSheetBridge(
             driveVersion: driveMeta.version || baseline.driveVersion,
             tabs: baseline.tabs,
             noteBoundsVersion: baseline.noteBoundsVersion || 1,
-            pendingStructuralOps: baseline.pendingStructuralOps,
-            executedStructOpIds: baseline.executedStructOpIds,
           });
         }
       }
@@ -3674,6 +3678,12 @@ export async function checkAndSyncClientSheetBridge(
           } finally {
             if (executedCosIds.size > 0) {
               await clearPendingStructuralOpsById_(key, executedCosIds, { clientName: ctx.clientName });
+              baseline.pendingStructuralOps = (baseline.pendingStructuralOps || []).filter(
+                (op) => op?.opId && !executedCosIds.has(op.opId)
+              );
+              baseline.executedStructOpIds = [
+                ...new Set([...(baseline.executedStructOpIds || []), ...executedCosIds]),
+              ];
             }
           }
         }
@@ -3745,16 +3755,12 @@ export async function checkAndSyncClientSheetBridge(
             driveVersion: baseline.driveVersion || finalDriveVersion,
             tabs: baseline.tabs,
             noteBoundsVersion: baseline.noteBoundsVersion || 1,
-            pendingStructuralOps: baseline.pendingStructuralOps,
-            executedStructOpIds: baseline.executedStructOpIds,
           });
         } else {
           await saveBaselineRecord_(supabase, ctx, {
             driveVersion: finalDriveVersion,
             tabs: nextBaselineTabs,
             noteBoundsVersion: nextNoteBoundsVer,
-            pendingStructuralOps: baseline.pendingStructuralOps,
-            executedStructOpIds: baseline.executedStructOpIds,
           });
         }
       }

@@ -1500,9 +1500,7 @@ export async function importPayrollMonthDirect({
     );
   }
 
-  const projRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
-    skipPrimaryRelationalInputsSync: true,
-  });
+  const projRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"]);
   const updatedSalGrid = projRes?.grids?.Salaries?.values || projRes?.grids?.Salaries?.values_grid || salTop;
 
   const parseNum = (v) => (typeof v === "number" ? v : parseFloat(String(v || "").replace(/[^0-9.-]/g, "")) || 0);

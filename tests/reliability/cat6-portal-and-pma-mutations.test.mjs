@@ -61,6 +61,11 @@ const { invalidateMasterEngineCache, resolveSupabaseSheetContext } = await impor
   "../../services/masterEngineService.js"
 );
 const { invalidateClientNativeCalcCache } = await import("../../services/nativeClientCalcService.js");
+const {
+  loadBaselineRecord_,
+  saveBaselineRecord_,
+  clearPendingStructuralOpsById_,
+} = await import("../../services/clientSheetBridgeService.js");
 
 function makeVarRetainerRow(row1, { client, seriesName, monthIso, tagRev = 1000, colCount = 107 } = {}) {
   const row = new Array(colCount).fill("");
@@ -1616,5 +1621,118 @@ test("Stage 1 DeepInvestigator & Watchdog Guards: moveAccountingItemToJob Outgoi
   await assert.rejects(
     () => collectAndPersistSystemIntegrityTelemetry({ sb: failingSb }),
     /clients query failed: 521 Cloudflare/
+  );
+});
+
+test("F6.8: Watchdog hasDriveLag grace window & bridge structural-op non-resurrection", async () => {
+  const lagClientId = makeSyntheticUuid(6801);
+  const lagClientName = "Client Watchdog DriveLag";
+  const lagClientSheetId = "sheet-cat6-f68-client";
+  const lagMasterSheetId = "sheet-cat6-f68-master";
+  const recentIso = new Date().toISOString();
+  const staleIso = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+
+  const baseLagClient = makeClientRowRecord({
+    clientId: lagClientId,
+    clientName: lagClientName,
+    clientSheetId: lagClientSheetId,
+    masterSheetId: lagMasterSheetId,
+    modes: { sheet_bridge_mode: "live" },
+  });
+
+  const { supabase: lagSb } = resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        {
+          ...baseLagClient,
+          metadata: {
+            ...baseLagClient.metadata,
+            sheet_bridge_state: {
+              lastSyncedDriveVersion: "2082",
+            },
+          },
+        },
+      ],
+      client_setup_state: [{ client_name: lagClientName, setup_status: "live" }],
+      pulse_sheet_bridge_baselines: [
+        {
+          client_id: lagClientId,
+          client_name: lagClientName,
+          drive_version: "2090",
+          note_bounds_version: 2,
+          updated_at: recentIso,
+          tabs: {
+            __pending_structural_ops: [
+              {
+                opId: "op_cos_1",
+                tabName: "Cash",
+                req: {
+                  repeatCell: {
+                    range: {
+                      sheetId: 0,
+                      startRowIndex: 6,
+                      endRowIndex: 7,
+                      startColumnIndex: 2,
+                      endColumnIndex: 3,
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      ],
+      system_config: [],
+      pulse_execution_logs: [],
+      parity_check_runs: [],
+      pulse_audit_logs: [],
+    },
+  });
+  invalidateMasterEngineCache();
+
+  // 1. Mid-sync race within 10m grace window must NOT raise hasDriveLag
+  invalidateSystemHealthCache();
+  const freshTelemetry = await collectAndPersistSystemIntegrityTelemetry({ sb: lagSb });
+  assert.equal(
+    freshTelemetry.driftClients.length,
+    0,
+    "Recent drive_version update within 10m grace window must not trigger false hasDriveLag"
+  );
+
+  // 2. Persistent mismatch >10m flags driveLag as warning with needsEmail=false
+  await lagSb
+    .from("pulse_sheet_bridge_baselines")
+    .update({ updated_at: staleIso })
+    .eq("client_id", lagClientId);
+  invalidateSystemHealthCache();
+  const staleTelemetry = await collectAndPersistSystemIntegrityTelemetry({ sb: lagSb });
+  assert.equal(staleTelemetry.driftClients.length, 1);
+  assert.equal(staleTelemetry.driftClients[0].hasDriveLag, true);
+
+  const summary = await getSystemHealthSummary({ bypassCache: true });
+  const driftIssue = summary.issues.find((i) => i.id === "bridge_alignment_drift");
+  assert.ok(driftIssue, "Expected bridge_alignment_drift issue for >10m persistent lag");
+  assert.equal(driftIssue.severity, "warning");
+  assert.equal(driftIssue.immediateEmail, false);
+  assert.equal(driftIssue.needsEmail, false);
+
+  // 3. Clearing __pending_structural_ops then saving baseline without stale queue must NOT resurrect ops
+  const bridgeKey = String(lagClientName).trim().toLowerCase();
+  await clearPendingStructuralOpsById_(bridgeKey, new Set(["op_cos_1"]), { clientName: lagClientName });
+  const ctx = await resolveSupabaseSheetContext({ clientName: lagClientName });
+  await saveBaselineRecord_(lagSb, ctx, {
+    driveVersion: "9602",
+    tabs: {},
+    noteBoundsVersion: 2,
+  });
+  const reloadedBaseline = await loadBaselineRecord_(lagSb, ctx);
+  assert.equal(
+    reloadedBaseline.pendingStructuralOps.length,
+    0,
+    "Cleared structural op must not be resurrected by saveBaselineRecord_"
+  );
+  assert.ok(
+    reloadedBaseline.executedStructOpIds.includes("op_cos_1"),
+    "Cleared opId remains recorded in executedStructOpIds"
   );
 });

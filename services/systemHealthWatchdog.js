@@ -38,6 +38,7 @@ const INTEGRITY_TELEMETRY_KEY = "system_integrity_telemetry";
 const CIRCUIT_BREAKER_TELEMETRY_KEY = "system_circuit_breaker_telemetry";
 const HEALTH_CACHE_TTL_MS = 25000;
 const INTEGRITY_TELEMETRY_MAX_AGE_MS = 180 * 60 * 1000;
+const DRIVE_LAG_GRACE_MS = 10 * 60 * 1000; // 10 minutes (one bridge sweep interval)
 const BLOAT_WARN_ROWS = 1000;
 const BLOAT_CRIT_ROWS = 4000;
 const CRITICAL_FORMULA_ERROR_RE = /^#(REF!|ERROR!|NAME\?|VALUE!|NUM!)(?:\b|\s|\(|$)/i;
@@ -478,9 +479,36 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
       }
     }
     const bridgeState = c.metadata?.sheet_bridge_state || {};
-    const hasDriveLag =
+    const initialDriveLag =
       Boolean(bridgeState.lastSyncedDriveVersion && baseRec?.drive_version) &&
       String(bridgeState.lastSyncedDriveVersion) !== String(baseRec.drive_version);
+    let hasDriveLag = false;
+    if (initialDriveLag) {
+      let freshClient = c;
+      let freshBase = baseRec;
+      try {
+        const [freshClientRes, freshBaseRes] = await Promise.all([
+          client.from("clients").select("metadata").eq("id", c.id).maybeSingle(),
+          client
+            .from("pulse_sheet_bridge_baselines")
+            .select("drive_version, updated_at")
+            .eq("client_id", c.id)
+            .maybeSingle(),
+        ]);
+        if (freshClientRes?.data) freshClient = freshClientRes.data;
+        if (freshBaseRes?.data) freshBase = freshBaseRes.data;
+      } catch (_) {
+        freshClient = c;
+        freshBase = baseRec;
+      }
+      const freshSyncedVer = freshClient?.metadata?.sheet_bridge_state?.lastSyncedDriveVersion;
+      const freshBaseVer = freshBase?.drive_version;
+      const baseUpdatedMs = parseTimestampMs_(freshBase?.updated_at);
+      hasDriveLag =
+        Boolean(freshSyncedVer && freshBaseVer) &&
+        String(freshSyncedVer) !== String(freshBaseVer) &&
+        (!baseUpdatedMs || Date.now() - baseUpdatedMs > DRIVE_LAG_GRACE_MS);
+    }
     if (dupCoords > 0 || orphanCount > 0 || layoutMismatchCount > 0 || hasDriveLag) {
       driftClients.push({
         clientName: cName,
@@ -1166,6 +1194,9 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
     const hasCritDrift =
       liveBridgeErrors.some((e) => /circuit breaker|row-shift/i.test(e)) ||
       driftClients.some((d) => d.dupCoords > 0 || d.orphanCount > 0);
+    const hasStructuralDriftOrError =
+      liveBridgeErrors.length > 0 ||
+      driftClients.some((d) => d.dupCoords > 0 || d.orphanCount > 0 || d.layoutMismatchCount > 0);
     const parts = [];
     if (driftClients.length > 0) {
       parts.push(
@@ -1182,7 +1213,7 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
       id: "bridge_alignment_drift",
       severity: hasCritDrift ? "critical" : "warning",
       immediateEmail: hasCritDrift,
-      needsEmail: true,
+      needsEmail: hasStructuralDriftOrError,
       title: "Row-alignment drift or sync bridge lag detected",
       detail: parts.join(". "),
     });

@@ -15,6 +15,7 @@ import {
   expandClientTabFromStorage_,
   invalidateMasterEngineCache,
   bumpCrossInstanceTabRevision_,
+  isVirtualSupabaseSheetId,
 } from "../services/masterEngineService.js";
 import {
   parseCashTabToAdjustments,
@@ -27,7 +28,7 @@ import {
 } from "../services/nativeClientCalcService.js";
 import { recalculateClientGrids } from "../services/gasRuntime/clientFormulaEngine.js";
 import { withClientSheetBridgeLock } from "../services/clientSheetBridgeService.js";
-import { getSheetsClient, getDriveClient } from "../services/sheetsClient.js";
+import { getPrimaryRawGoogleClients } from "../services/sheetsClient.js";
 import { colIdxToLetter } from "../services/cashEditService.js";
 
 const APPLY = process.argv.includes("--apply");
@@ -58,13 +59,24 @@ function countNonEmptyInRows_(grid, rows1) {
   return n;
 }
 
+function countFormulasInRows_(grid, rows1) {
+  let n = 0;
+  for (const r1 of rows1) {
+    const row = Array.isArray(grid?.[r1 - 1]) ? grid[r1 - 1] : [];
+    for (let c = 1; c <= 36; c++) {
+      const cell = row[c];
+      if (typeof cell === "string" && cell.trim().startsWith("=")) n++;
+    }
+  }
+  return n;
+}
+
 async function main() {
   const sb = createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL,
     process.env.SUPABASE_SERVICE_ROLE_KEY
   );
-  const sheets = await getSheetsClient();
-  const drive = await getDriveClient();
+  const { rawSheets: sheets, rawDrive: drive } = await getPrimaryRawGoogleClients();
 
   console.log(`\n=== Cash Rows 14/19/21 Recovery (${APPLY ? "APPLY" : "DRY-RUN"}) ===`);
 
@@ -159,21 +171,27 @@ async function main() {
       ...(snapExp.notes_grid && typeof snapExp.notes_grid === "object" ? snapExp.notes_grid : {}),
     };
 
+    const isVirtualSheet = !cl.client_sheet_id || isVirtualSupabaseSheetId(cl.client_sheet_id);
+
     // Fetch Live Google Sheet Cash!A1:AK25 (both FORMULA and UNFORMATTED_VALUE)
-    const [liveSheetResp, liveUnformattedResp] = await Promise.all([
-      sheets.spreadsheets.values.get({
-        spreadsheetId: cl.client_sheet_id,
-        range: "Cash!A1:AK25",
-        valueRenderOption: "FORMULA",
-      }),
-      sheets.spreadsheets.values.get({
-        spreadsheetId: cl.client_sheet_id,
-        range: "Cash!A1:AK25",
-        valueRenderOption: "UNFORMATTED_VALUE",
-      }),
-    ]);
-    const liveSheetRows = liveSheetResp.data.values || [];
-    const liveUnfRows = liveUnformattedResp.data.values || [];
+    let liveSheetRows = [];
+    let liveUnfRows = [];
+    if (!isVirtualSheet) {
+      const [liveSheetResp, liveUnformattedResp] = await Promise.all([
+        sheets.spreadsheets.values.get({
+          spreadsheetId: cl.client_sheet_id,
+          range: "Cash!A1:AK25",
+          valueRenderOption: "FORMULA",
+        }),
+        sheets.spreadsheets.values.get({
+          spreadsheetId: cl.client_sheet_id,
+          range: "Cash!A1:AK25",
+          valueRenderOption: "UNFORMATTED_VALUE",
+        }),
+      ]);
+      liveSheetRows = liveSheetResp.data.values || [];
+      liveUnfRows = liveUnformattedResp.data.values || [];
+    }
 
     // Backfill missing row 0 date headers or col 0 row labels from live sheet UNFORMATTED_VALUE
     if (!Array.isArray(snapCashValues[0]) || snapCashValues[0].length < 2) {
@@ -247,8 +265,8 @@ async function main() {
       },
       "Cash"
     );
-    const snapFormCount = countNonEmptyInRows_(snapExp.formulas_grid, TARGET_ROWS);
-    const liveFormCount = countNonEmptyInRows_(liveExp.formulas_grid, TARGET_ROWS);
+    const snapFormCount = countFormulasInRows_(snapExp.formulas_grid, TARGET_ROWS);
+    const liveFormCount = countFormulasInRows_(liveExp.formulas_grid, TARGET_ROWS);
     const needsBpRestore = liveFormCount < snapFormCount;
 
     const liveByRow1 = {
@@ -264,23 +282,25 @@ async function main() {
     );
 
     const sheetRestoreCells = [];
-    for (const r1 of TARGET_ROWS) {
-      const liveArr = liveByRow1[r1] || [];
-      const snapFormArr = snapExp.formulas_grid?.[r1 - 1] || [];
-      const snapValArr = snapCashValues?.[r1 - 1] || [];
-      for (let c = 1; c <= 36; c++) {
-        const curLive = liveArr[c];
-        if (isNonEmpty_(curLive)) continue; // never overwrite non-empty live cells
-        const existingOverride = existingAdjByCoord.get(`${r1}:${c}`);
-        // If there's an explicit live override with empty formula & empty raw_value, respect it
-        if (existingOverride && !isNonEmpty_(existingOverride.formula) && !isNonEmpty_(existingOverride.raw_value)) {
-          continue;
+    if (!isVirtualSheet) {
+      for (const r1 of TARGET_ROWS) {
+        const liveArr = liveByRow1[r1] || [];
+        const snapFormArr = snapExp.formulas_grid?.[r1 - 1] || [];
+        const snapValArr = snapCashValues?.[r1 - 1] || [];
+        for (let c = 1; c <= 36; c++) {
+          const curLive = liveArr[c];
+          if (isNonEmpty_(curLive)) continue; // never overwrite non-empty live cells
+          const existingOverride = existingAdjByCoord.get(`${r1}:${c}`);
+          // If there's an explicit live override with empty formula & empty raw_value, respect it
+          if (existingOverride && !isNonEmpty_(existingOverride.formula) && !isNonEmpty_(existingOverride.raw_value)) {
+            continue;
+          }
+          const snapF = snapFormArr[c];
+          const snapV = snapValArr[c];
+          const desiredInput = isNonEmpty_(snapF) ? String(snapF) : isNonEmpty_(snapV) ? snapV : null;
+          if (desiredInput === null) continue;
+          sheetRestoreCells.push({ r1, c, val: desiredInput });
         }
-        const snapF = snapFormArr[c];
-        const snapV = snapValArr[c];
-        const desiredInput = isNonEmpty_(snapF) ? String(snapF) : isNonEmpty_(snapV) ? snapV : null;
-        if (desiredInput === null) continue;
-        sheetRestoreCells.push({ r1, c, val: desiredInput });
       }
     }
 
@@ -328,13 +348,24 @@ async function main() {
 
     if (!APPLY) continue;
 
+    if (
+      missingAdjs.length === 0 &&
+      staleBlankRawAdjIds.length === 0 &&
+      !needsBpRestore &&
+      sheetRestoreUpdates.length === 0
+    ) {
+      continue;
+    }
+
     await withClientSheetBridgeLock(cl.client_name, async () => {
       const [driveBeforeRes, { data: baseBefore }] = await Promise.all([
-        drive.files.get({
-          fileId: cl.client_sheet_id,
-          fields: "version",
-          supportsAllDrives: true,
-        }),
+        isVirtualSheet
+          ? Promise.resolve(null)
+          : drive.files.get({
+              fileId: cl.client_sheet_id,
+              fields: "version",
+              supportsAllDrives: true,
+            }),
         sb
           .from("pulse_sheet_bridge_baselines")
           .select("drive_version, tabs")
@@ -367,7 +398,7 @@ async function main() {
       }
 
       // 3. Restore blanked Live Google Sheet Cash cells as contiguous ranges
-      if (sheetRestoreUpdates.length > 0) {
+      if (!isVirtualSheet && sheetRestoreUpdates.length > 0) {
         await sheets.spreadsheets.values.batchUpdate({
           spreadsheetId: cl.client_sheet_id,
           requestBody: {
@@ -379,11 +410,13 @@ async function main() {
         });
       }
 
-      const driveAfterRes = await drive.files.get({
-        fileId: cl.client_sheet_id,
-        fields: "version",
-        supportsAllDrives: true,
-      });
+      const driveAfterRes = isVirtualSheet
+        ? null
+        : await drive.files.get({
+            fileId: cl.client_sheet_id,
+            fields: "version",
+            supportsAllDrives: true,
+          });
       const driveVersionAfter = String(driveAfterRes?.data?.version ?? "");
 
       // 4. Invalidate ALL caches + bump cross-instance tab rev before recalculation

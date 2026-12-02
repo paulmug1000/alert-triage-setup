@@ -2020,6 +2020,7 @@ async function runSingleImmediateClientTabsPass_(
             allowClearAllNotes: mergedAllowClearNotes.has(t),
             markPersistedImmediate: isFullySelfContained,
             markPersistedToDbImmediate: true,
+            markNeedsPhase3InputsSync: Boolean(skipPrimaryRelationalInputsSync && PHASE3_INPUT_TAB_SET_.has(t)),
           }
         );
       }),
@@ -2036,6 +2037,7 @@ async function runSingleImmediateClientTabsPass_(
             memoryOnly: true,
             markPersistedImmediate: FULLY_SELF_CONTAINED_CLIENT_TABS.has(t),
             markPersistedToDbImmediate: true,
+            markNeedsPhase3InputsSync: Boolean(skipPrimaryRelationalInputsSync && PHASE3_INPUT_TAB_SET_.has(t)),
           }
         )
       ),
@@ -2518,6 +2520,7 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
       const cachedPreloaded = Object.create(null);
       const alreadyEvaluated7d = new Set();
       const wasPersistedToDbImmediate7d = new Set();
+      const needsPhase3InputsSync7d = new Set();
       const loadCheckTabs = [...new Set([...CORE_FINANCIAL_CALC_TABS, "Monthly"])];
       for (const t of loadCheckTabs) {
         const entry = _gridMemoryCache.get(`${clientKey}::client::${t}`);
@@ -2540,6 +2543,10 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
           if (entry.record._persistedToDbImmediate) {
             entry.record._persistedToDbImmediate = false;
             wasPersistedToDbImmediate7d.add(t);
+          }
+          if (entry.record._needsPhase3InputsSync) {
+            entry.record._needsPhase3InputsSync = false;
+            needsPhase3InputsSync7d.add(t);
           }
         }
       }
@@ -2650,7 +2657,13 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
       }
       await syncPhase3OperatingInputsIfEnabled_(
         ctx,
-        phaseSyncTabs7d.filter((t) => !anyConcurrent7d(t) && (!wasPersistedToDbImmediate7d.has(t) || valueChanged7dSet.has(t))),
+        phaseSyncTabs7d.filter(
+          (t) =>
+            !anyConcurrent7d(t) &&
+            (!wasPersistedToDbImmediate7d.has(t) ||
+              valueChanged7dSet.has(t) ||
+              needsPhase3InputsSync7d.has(t))
+        ),
         incRes.grids,
         { allowClearAllNotes: Boolean(ctx._suppressBridgeOutbound) }
       );
@@ -2913,6 +2926,9 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
       if (cached.record._persistedToDbImmediate) {
         cached.record._persistedToDbImmediate = false;
         wasPersistedToDbImmediate.add(tabName);
+      }
+      if (cached.record._needsPhase3InputsSync) {
+        cached.record._needsPhase3InputsSync = false;
       }
     } else if (isUnneededUnaffected) {
       recordsByTab[tabName] = { values_grid: [], formulas_grid: [], notes_grid: {}, _skippedFetch: true };

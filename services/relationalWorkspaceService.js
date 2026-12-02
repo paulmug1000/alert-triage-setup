@@ -678,7 +678,6 @@ export async function saveEmployeeDataDirect({
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
     notesChangedTabs: notesChanged ? ["Salaries"] : [],
-    skipPrimaryRelationalInputsSync: true,
   });
 
   return { handled: true, success: true, sheetRow: rowNum, employeeUuid: savedUuid, message: "Employee updated successfully." };
@@ -814,7 +813,7 @@ export async function saveSalaryAmountOverrideDirect({
     .eq("id", existing.id);
   if (error) throw new Error(`Failed updating salary override: ${error.message}`);
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], { skipPrimaryRelationalInputsSync: true });
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"]);
   return {
     handled: true,
     success: true,
@@ -2552,11 +2551,11 @@ export async function updateOutgoingNoteDirect({
     field_notes: split.fieldNotes,
     ...(blocks !== undefined && rowNum !== 111
       ? {
-          monthly_amounts: monthlyMap,
-          monthly_ym_amounts: convertColMapToYmMap(monthlyMap, ymLookups.Outgoings.colToYm),
-          custom_formulas: customFormulas,
-          field_formulas: split.fieldFormulas,
-        }
+        monthly_amounts: monthlyMap,
+        monthly_ym_amounts: convertColMapToYmMap(monthlyMap, ymLookups.Outgoings.colToYm),
+        custom_formulas: customFormulas,
+        field_formulas: split.fieldFormulas,
+      }
       : {}),
   };
 
@@ -4301,8 +4300,8 @@ export async function saveCashCellNoteDirect({
     colIdx !== undefined && colIdx !== null && colIdx !== ""
       ? parseInt(colIdx, 10)
       : colLetter
-      ? colLetterToNum(colLetter) - 1
-      : NaN;
+        ? colLetterToNum(colLetter) - 1
+        : NaN;
 
   if ((!Number.isInteger(rowNum) && lineKey) || (!Number.isInteger(finalColIdx) && monthKey)) {
     const bpResp = await getLiveClientTabGrid_(sbCtx, "Cash");
@@ -9052,32 +9051,32 @@ export async function batchAssignOrUnassignJobItemsDirect({
   const [confJobs, slotMap, tolerances] = await Promise.all([
     targetJobUuid
       ? supabase
-          .from("pulse_jobs")
-          .select("*")
-          .eq("client_id", sbCtx.clientId)
-          .eq("tab_type", "confirmed")
-          .eq("id", targetJobUuid)
-          .maybeSingle()
-          .then((r) => {
-            if (r.error) throw new Error(`Failed loading Confirmed job: ${r.error.message}`);
-            return r.data ? [r.data] : [];
-          })
+        .from("pulse_jobs")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .eq("tab_type", "confirmed")
+        .eq("id", targetJobUuid)
+        .maybeSingle()
+        .then((r) => {
+          if (r.error) throw new Error(`Failed loading Confirmed job: ${r.error.message}`);
+          return r.data ? [r.data] : [];
+        })
       : (async () => {
-          const rows = [];
-          for (let from = 0; ; from += 1000) {
-            const { data, error } = await supabase
-              .from("pulse_jobs")
-              .select("*")
-              .eq("client_id", sbCtx.clientId)
-              .eq("tab_type", "confirmed")
-              .order("id", { ascending: true })
-              .range(from, from + 999);
-            if (error) throw new Error(`Failed loading Confirmed jobs: ${error.message}`);
-            if (Array.isArray(data) && data.length > 0) rows.push(...data);
-            if (!Array.isArray(data) || data.length < 1000) break;
-          }
-          return rows;
-        })(),
+        const rows = [];
+        for (let from = 0; ; from += 1000) {
+          const { data, error } = await supabase
+            .from("pulse_jobs")
+            .select("*")
+            .eq("client_id", sbCtx.clientId)
+            .eq("tab_type", "confirmed")
+            .order("id", { ascending: true })
+            .range(from, from + 999);
+          if (error) throw new Error(`Failed loading Confirmed jobs: ${error.message}`);
+          if (Array.isArray(data) && data.length > 0) rows.push(...data);
+          if (!Array.isArray(data) || data.length < 1000) break;
+        }
+        return rows;
+      })(),
     buildGlobalSlotPlacementsDirect_(sbCtx, supabase, itemType),
     getToleranceValues(null, sbCtx.masterSheetId || "", {
       clientName: sbCtx.clientName,
@@ -9327,32 +9326,32 @@ export async function moveAccountingItemToJobDirect({
   const [confJobs, slotMap, tolerances] = await Promise.all([
     targetMoveJobUuid
       ? supabase
-          .from("pulse_jobs")
-          .select("*")
-          .eq("client_id", sbCtx.clientId)
-          .eq("tab_type", "confirmed")
-          .eq("id", targetMoveJobUuid)
-          .maybeSingle()
-          .then((r) => {
-            if (r.error) throw new Error(`Failed loading Confirmed job: ${r.error.message}`);
-            return r.data ? [r.data] : [];
-          })
+        .from("pulse_jobs")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .eq("tab_type", "confirmed")
+        .eq("id", targetMoveJobUuid)
+        .maybeSingle()
+        .then((r) => {
+          if (r.error) throw new Error(`Failed loading Confirmed job: ${r.error.message}`);
+          return r.data ? [r.data] : [];
+        })
       : (async () => {
-          const rows = [];
-          for (let from = 0; ; from += 1000) {
-            const { data, error } = await supabase
-              .from("pulse_jobs")
-              .select("*")
-              .eq("client_id", sbCtx.clientId)
-              .eq("tab_type", "confirmed")
-              .order("id", { ascending: true })
-              .range(from, from + 999);
-            if (error) throw new Error(`Failed loading Confirmed jobs: ${error.message}`);
-            if (Array.isArray(data) && data.length > 0) rows.push(...data);
-            if (!Array.isArray(data) || data.length < 1000) break;
-          }
-          return rows;
-        })(),
+        const rows = [];
+        for (let from = 0; ; from += 1000) {
+          const { data, error } = await supabase
+            .from("pulse_jobs")
+            .select("*")
+            .eq("client_id", sbCtx.clientId)
+            .eq("tab_type", "confirmed")
+            .order("id", { ascending: true })
+            .range(from, from + 999);
+          if (error) throw new Error(`Failed loading Confirmed jobs: ${error.message}`);
+          if (Array.isArray(data) && data.length > 0) rows.push(...data);
+          if (!Array.isArray(data) || data.length < 1000) break;
+        }
+        return rows;
+      })(),
     buildGlobalSlotPlacementsDirect_(sbCtx, supabase, itemType),
     getToleranceValues(null, sbCtx.masterSheetId || "", {
       clientName: sbCtx.clientName,

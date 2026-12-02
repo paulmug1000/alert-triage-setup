@@ -19,9 +19,13 @@ const {
   handleVirtualSheetsCall,
   flushPendingClientImmediatePersists,
   flushImmediateAndScheduleBackgroundClientRecomputes,
+  flushPendingClientRecomputes,
+  commitDirectRelationalProjectionToEngine_,
   invalidateMasterEngineCache,
   resolveSupabaseSheetContext,
 } = await import("../../services/masterEngineService.js");
+const { importPayrollMonthDirect } = await import("../../services/relationalViewsService.js");
+const { saveEmployeeDataDirect } = await import("../../services/relationalWorkspaceService.js");
 const { flushClientNativeTabs, NativeGridTab } = await import("../../services/nativeGridWorkspace.js");
 const { invalidateClientNativeCalcCache } = await import("../../services/nativeClientCalcService.js");
 const nativeMasterCompMod = await import("../../services/nativeMasterComparisonService.js");
@@ -727,4 +731,321 @@ test("Invariant (Cat 1): flushPendingClientImmediatePersists holds Redis bridge 
   assert.equal(lockHeldDuringJobsWrite, true, "Redis bridge lock must be held during pulse_jobs commit");
   assert.equal(lockHeldDuringBaselineWrite, true, "Redis bridge lock must stay held until __pending_structural_ops commits");
   assert.equal(redis.__store.has(lockRedisKey), false, "Redis bridge lock must be released in finally after atomic commit");
+});
+
+function buildPhase7dSalariesFixture({ clientId, clientName, clientSheetId, masterSheetId }) {
+  const colCount = 26;
+  const rowCount = 362;
+  const vals = Array.from({ length: rowCount }, () => new Array(colCount).fill(""));
+  const forms = Array.from({ length: rowCount }, () => new Array(colCount).fill(""));
+
+  const colLet = (c) => String.fromCharCode(65 + c);
+  vals[0][11] = "Nov 26";
+  vals[0][18] = "Dec 26";
+  // Forecast header date bounds (row 153 -> r0=152)
+  vals[152][12] = 46327; // 2026-11-01
+  vals[152][13] = 46356; // 2026-11-30
+  vals[152][19] = 46357; // 2026-12-01
+  vals[152][20] = 46387; // 2026-12-31
+
+  for (let c = 11; c <= 24; c++) {
+    const L = colLet(c);
+    forms[54][c] = `=SUM(${L}4:${L}53)`;
+    forms[354][c] = `=SUM(${L}304:${L}353)`;
+  }
+
+  for (const r0 of [3, 4]) {
+    const r1 = r0 + 1;
+    const fc0 = r0 + 150;
+    const fc1 = fc0 + 1;
+    const eff0 = r0 + 300;
+    for (const sc of [0, 2, 3, 4, 6, 7, 8]) {
+      const L = colLet(sc);
+      forms[fc0][sc] = `=${L}${r1}`;
+      forms[eff0][sc] = `=${L}${r1}`;
+    }
+    // Nov 26 (cols 11..17) and Dec 26 (cols 18..24)
+    for (const [baseC, endHdrC] of [[11, 13], [18, 20]]) {
+      const salL = colLet(baseC);
+      const endHdrL = colLet(endHdrC);
+      forms[fc0][baseC + 0] = `=IF(OR($E${fc1}="",$E${fc1}>${endHdrL}$153),"",$C${fc1}/12)`;
+      forms[fc0][baseC + 1] = `=IF(${salL}${fc1}="","",0)`;
+      forms[fc0][baseC + 2] = `=IF(${salL}${fc1}="","",0)`;
+      forms[fc0][baseC + 3] = `=IF(${salL}${fc1}="","",0)`;
+      forms[fc0][baseC + 4] = `=IF(${salL}${fc1}="","",IF($I${fc1}="Yes",80,0))`;
+      forms[fc0][baseC + 5] = `=IF(${salL}${fc1}="","",IF($I${fc1}="Yes",50,0))`;
+      forms[fc0][baseC + 6] = `=IF(${salL}${fc1}="","",200)`;
+      for (let k = 0; k < 7; k++) {
+        const L = colLet(baseC + k);
+        forms[eff0][baseC + k] = `=IF(${L}${r1}="",${L}${fc1},${L}${r1})`;
+      }
+    }
+  }
+
+  const aliceId = makeSyntheticUuid(1201);
+  const emilyId = makeSyntheticUuid(1202);
+  const staleNovFc = { 11: 2000, 12: 0, 13: 0, 14: 0, 15: 80, 16: 50, 17: 200 };
+  const staleNovFcEmily = { 11: 3000, 12: 0, 13: 0, 14: 0, 15: 80, 16: 50, 17: 200 };
+
+  return {
+    aliceId,
+    emilyId,
+    supabaseSeed: {
+      clients: [
+        makeClientRowRecord({
+          clientId,
+          clientName,
+          clientSheetId,
+          masterSheetId,
+          modes: {
+            client_compute_mode: "native",
+            calc_exec_mode: "relational",
+            inputs_mode: "relational",
+            inputs_read_mode: "relational",
+            jobs_write_mode: "relational_direct",
+            sheet_bridge_mode: "off",
+          },
+        }),
+      ],
+      pulse_client_tab_blueprints: [
+        {
+          client_id: clientId,
+          client_name: clientName,
+          tab_name: "KeyInfo",
+          row_count: 10,
+          col_count: 10,
+          base_values_grid: Array.from({ length: 10 }, () => new Array(10).fill("")),
+          formulas_blueprint: Array.from({ length: 10 }, () => new Array(10).fill("")),
+          notes_meta: {},
+          blueprint_format_version: 2,
+          updated_at: "2026-12-01T00:00:00.000Z",
+        },
+        {
+          client_id: clientId,
+          client_name: clientName,
+          tab_name: "Salaries",
+          row_count: rowCount,
+          col_count: colCount,
+          base_values_grid: vals,
+          formulas_blueprint: forms,
+          notes_meta: {},
+          blueprint_format_version: 2,
+          updated_at: "2026-12-01T00:00:00.000Z",
+        },
+      ],
+      pulse_employees: [
+        {
+          id: aliceId,
+          client_id: clientId,
+          client_name: clientName,
+          sort_order: 0,
+          sheet_row_num: 4,
+          employee_name: "Alice",
+          role_title: "Director",
+          fte_salary: 24000,
+          fte: 1,
+          start_date: "01/01/2026",
+          end_date: "",
+          delivery_pct: 1,
+          student_loan_plan: "No",
+          pension_pct: "Yes",
+          raw_scalars: { 0: "Alice", 2: 24000, 3: 1, 4: 46023, 6: 1, 7: "No", 8: "Yes" },
+          monthly_overrides: {},
+          monthly_forecasts: { ...staleNovFc },
+          monthly_effective: { 0: "Alice", 2: 24000, 3: 1, 4: 46023, 6: 1, 7: "No", 8: "Yes", ...staleNovFc },
+          monthly_ym_overrides: {},
+          monthly_ym_forecasts: { "2026-11:salary": 2000, "2026-11:ee_pension": 80, "2026-11:er_pension": 50, "2026-11:paye": 200 },
+          monthly_ym_effective: { "2026-11:salary": 2000, "2026-11:ee_pension": 80, "2026-11:er_pension": 50, "2026-11:paye": 200 },
+          custom_formulas: {},
+          cell_notes: {},
+          field_formulas: {},
+          field_notes: {},
+        },
+        {
+          id: emilyId,
+          client_id: clientId,
+          client_name: clientName,
+          sort_order: 1,
+          sheet_row_num: 5,
+          employee_name: "Emily",
+          role_title: "Publicist",
+          fte_salary: 36000,
+          fte: 1,
+          start_date: "25/11/2026",
+          end_date: "",
+          delivery_pct: 1,
+          student_loan_plan: "No",
+          pension_pct: "Yes",
+          raw_scalars: { 0: "Emily", 2: 36000, 3: 1, 4: 46351, 6: 1, 7: "No", 8: "Yes" },
+          monthly_overrides: {},
+          monthly_forecasts: { ...staleNovFcEmily },
+          monthly_effective: { 0: "Emily", 2: 36000, 3: 1, 4: 46351, 6: 1, 7: "No", 8: "Yes", ...staleNovFcEmily },
+          monthly_ym_overrides: {},
+          monthly_ym_forecasts: { "2026-11:salary": 3000, "2026-11:ee_pension": 80, "2026-11:er_pension": 50, "2026-11:paye": 200 },
+          monthly_ym_effective: { "2026-11:salary": 3000, "2026-11:ee_pension": 80, "2026-11:er_pension": 50, "2026-11:paye": 200 },
+          custom_formulas: {},
+          cell_notes: {},
+          field_formulas: {},
+          field_notes: {},
+        },
+      ],
+      pulse_nb_to_find: [
+        {
+          id: makeSyntheticUuid(1299),
+          client_id: clientId,
+          client_name: clientName,
+          reconciled_rollups: {
+            tabHeaders: { Salaries: vals[0].map((v) => String(v ?? "")) },
+            _salariesRollups: {
+              rowCount,
+              rows: {
+                0: { 11: "Nov 26", 18: "Dec 26" },
+                152: { 12: 46327, 13: 46356, 19: 46357, 20: 46387 },
+                354: { 11: 5000, 15: 160, 16: 100, 17: 400 },
+              },
+            },
+          },
+          salaries_rollups: {
+            rowCount,
+            rows: {
+              0: { 11: "Nov 26", 18: "Dec 26" },
+              152: { 12: 46327, 13: 46356, 19: 46357, 20: 46387 },
+              354: { 11: 5000, 15: 160, 16: 100, 17: 400 },
+            },
+          },
+          outgoings_rollups: {},
+          budget_rollups: {},
+        },
+      ],
+    },
+  };
+}
+
+test("F1.6 (Guarded): importPayrollMonthDirect & saveEmployeeDataDirect persist monthly_forecasts, monthly_effective, and salaries_rollups immediately on Phase 7D", async () => {
+  const clientName = "Client Cat1 F16 Salaries";
+  const clientId = makeSyntheticUuid(1200);
+  const clientSheetId = "sheet-cat1-f16-client";
+  const masterSheetId = "sheet-cat1-f16-master";
+  const fixture = buildPhase7dSalariesFixture({ clientId, clientName, clientSheetId, masterSheetId });
+
+  const { supabase } = resetOfflineHarness({ supabaseSeed: fixture.supabaseSeed });
+  invalidateMasterEngineCache();
+  invalidateClientNativeCalcCache();
+
+  // 1) Import Nov 26 payroll for Alice with erPension: 0 (no background Step 2 flush yet!)
+  const importRes = await importPayrollMonthDirect({
+    clientSheetId,
+    clientName,
+    targetMonthStr: "Nov 26",
+    allEmployeeNames: ["Alice", "Emily"],
+    extractedData: {
+      period: "Nov 2026",
+      employees: [
+        {
+          originalName: "Alice",
+          mappedName: "Alice",
+          grossPay: 2100,
+          eeNic: 0,
+          erNic: 0,
+          studLoan: 0,
+          eePension: 0,
+          erPension: 0,
+          paye: 190,
+        },
+      ],
+    },
+  });
+  assert.equal(importRes.handled, true);
+  assert.equal(importRes.writeSuccess, true);
+
+  let emps = supabase.__getRows("pulse_employees");
+  let alice = emps.find((e) => e.id === fixture.aliceId);
+  assert.equal(alice.monthly_effective["11"], 2100, "Immediate import must update Alice monthly_effective salary");
+  assert.equal(alice.monthly_effective["16"], 0, "Immediate import must overwrite forecast erPension (50) with actual 0 in monthly_effective");
+  assert.equal(alice.monthly_ym_effective["2026-11:er_pension"], 0, "Immediate import must persist 0 er_pension in monthly_ym_effective");
+
+  let nbRow = supabase.__getRows("pulse_nb_to_find")[0];
+  assert.equal(nbRow.salaries_rollups.rows["354"]["16"], 50, "Row 355 Er Pension total must drop from 100 to 50 (0 Alice + 50 Emily forecast)");
+
+  // 2) Move Emily's start date from 25/11/2026 to 01/12/2026 via saveEmployeeDataDirect
+  const saveEmpRes = await saveEmployeeDataDirect({
+    masterSheetId,
+    clientSheetId,
+    clientName,
+    sheetRow: 5,
+    employeeUuid: fixture.emilyId,
+    employeeData: {
+      name: "Emily",
+      role: "Publicist",
+      fteSalary: "36000",
+      fte: "1",
+      startDate: "01/12/2026",
+      endDate: "",
+      deliveryPct: "100%",
+      studentLoan: "No",
+      pension: "Yes",
+    },
+  });
+  assert.equal(saveEmpRes.handled, true);
+
+  emps = supabase.__getRows("pulse_employees");
+  const emily = emps.find((e) => e.id === fixture.emilyId);
+  assert.equal(emily.monthly_forecasts["11"], undefined, "Emily Nov 26 forecast salary must be cleared after moving start date to 01/12/2026");
+  assert.equal(emily.monthly_effective["11"], undefined, "Emily Nov 26 effective salary must be cleared after moving start date to 01/12/2026");
+  assert.equal(emily.monthly_ym_forecasts["2026-11:salary"], undefined, "Emily 2026-11 semantic forecast must be cleared");
+  assert.equal(emily.monthly_forecasts["18"], 3000, "Emily Dec 26 forecast salary must evaluate to 3000");
+
+  nbRow = supabase.__getRows("pulse_nb_to_find")[0];
+  assert.equal(nbRow.salaries_rollups.rows["354"]["11"], 2100, "Row 355 Nov 26 salary total must reflect Alice actuals only (2100)");
+  assert.equal(nbRow.salaries_rollups.rows["354"]["16"], 0, "Row 355 Nov 26 Er Pension total must be 0");
+});
+
+test("F1.7 (Guarded): _needsPhase3InputsSync ensures Step 2 persists Phase 3 derived columns even when Step 1 used skipPrimaryRelationalInputsSync", async () => {
+  const clientName = "Client Cat1 F17 SkipSync";
+  const clientId = makeSyntheticUuid(1300);
+  const clientSheetId = "sheet-cat1-f17-client";
+  const masterSheetId = "sheet-cat1-f17-master";
+  const fixture = buildPhase7dSalariesFixture({ clientId, clientName, clientSheetId, masterSheetId });
+
+  const { supabase, rawSheets } = resetOfflineHarness({ supabaseSeed: fixture.supabaseSeed });
+  invalidateMasterEngineCache();
+  invalidateClientNativeCalcCache();
+
+  // Simulate a direct SQL edit to Emily's raw_scalars["4"] (start_date moved to 01/12/2026 = 46357)
+  // while leaving monthly_forecasts / monthly_effective stale in pulse_employees.
+  const emilyRec = supabase.__getRows("pulse_employees").find((e) => e.id === fixture.emilyId);
+  await supabase
+    .from("pulse_employees")
+    .update({
+      start_date: "01/12/2026",
+      raw_scalars: { ...emilyRec.raw_scalars, 4: 46357 },
+    })
+    .eq("id", fixture.emilyId);
+
+  const bpInitialUpdatedAt = supabase.__getRows("pulse_client_tab_blueprints").find((b) => b.tab_name === "Salaries").updated_at;
+  const ctx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: clientSheetId });
+  await commitDirectRelationalProjectionToEngine_(ctx, ["Salaries"], {
+    skipPrimaryRelationalInputsSync: true,
+    deferBackgroundRecompute: true,
+  });
+
+  // Before Step 2 flush, DB still has stale forecast
+  assert.equal(
+    supabase.__getRows("pulse_employees").find((e) => e.id === fixture.emilyId).monthly_effective["11"],
+    3000
+  );
+
+  // Flush Step 2 — _needsPhase3InputsSync must force Phase 3 inputs sync for Salaries
+  // without rewriting pulse_client_tab_blueprints.base_values_grid!
+  await flushPendingClientRecomputes(rawSheets, clientName);
+
+  const emilyAfter = supabase.__getRows("pulse_employees").find((e) => e.id === fixture.emilyId);
+  assert.equal(emilyAfter.monthly_forecasts["11"], undefined, "Step 2 must persist cleared Nov 26 forecast via _needsPhase3InputsSync");
+  assert.equal(emilyAfter.monthly_effective["11"], undefined, "Step 2 must persist cleared Nov 26 effective via _needsPhase3InputsSync");
+
+  const nbAfter = supabase.__getRows("pulse_nb_to_find")[0];
+  assert.equal(nbAfter.salaries_rollups.rows["354"]["11"], 2000, "Step 2 must persist updated salaries_rollups");
+  const bpAfter = supabase.__getRows("pulse_client_tab_blueprints").find((b) => b.tab_name === "Salaries");
+  assert.notEqual(bpAfter.updated_at, bpInitialUpdatedAt, "Step 1 metadata touch updated_at should occur");
+  assert.equal(bpAfter.base_values_grid[3][0], "", "Phase 7D must not serialize employee values into blueprint JSONB");
 });

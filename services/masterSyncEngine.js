@@ -588,14 +588,14 @@ export async function pullLivePLToSupabaseNative(_sheets, clientName) {
 export async function pushOutgoingsToClientSheetNative(
   sheets,
   clientName,
-  { includeUnreconciled = false } = {}
+  { includeUnreconciled = false, selectedCheckboxes = null } = {}
 ) {
   const ctx = await resolveSupabaseSheetContext({ clientName });
   if (!ctx) throw new Error(`Client "${clientName}" not found.`);
 
   const fnName = includeUnreconciled ? "pushOutgoingsWithPLAddsToClientSheet" : "pushOutgoingsToClientSheet";
   const startMs = Date.now();
-  const res = await pushOutgoingsToClientSheetDirect(ctx, { sheets, includeUnreconciled });
+  const res = await pushOutgoingsToClientSheetDirect(ctx, { sheets, includeUnreconciled, selectedCheckboxes });
   await recordNativeExecutionLogSafe_(ctx, {
     fnName,
     triggerSource: "Manual (PMA)",
@@ -632,7 +632,7 @@ export async function syncExpenseBreakdownToClientSheetNative(sheets, clientName
 export async function pushOutgoingsAndExpenseBreakdownNative(
   sheets,
   clientName,
-  { includeUnreconciled = false } = {}
+  { includeUnreconciled = false, selectedCheckboxes = null } = {}
 ) {
   const ctx = await resolveSupabaseSheetContext({ clientName });
   if (!ctx) throw new Error(`Client "${clientName}" not found.`);
@@ -642,6 +642,7 @@ export async function pushOutgoingsAndExpenseBreakdownNative(
   const { pushRes, breakdownRes } = await pushOutgoingsAndExpenseBreakdownDirect(ctx, {
     sheets,
     includeUnreconciled,
+    selectedCheckboxes,
   });
   await recordNativeExecutionLogSafe_(ctx, {
     fnName: `${fnName} + syncExpenseBreakdown`,

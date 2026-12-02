@@ -864,7 +864,21 @@ export function extractTypedKeyInfoFromGrids({
     };
   }
 
-  const parsedTaxTables = hasAnyGrid ? extractPayrollTaxTablesFromKeyInfoGrid(primary, fallback) : {};
+  const hasClientGrid = Array.isArray(clientKeyInfoGrid) && clientKeyInfoGrid.length > 0;
+  const existingHasTaxTables = Boolean(
+    existing.payroll_tax_tables &&
+    typeof existing.payroll_tax_tables === "object" &&
+    Object.keys(existing.payroll_tax_tables).length > 0
+  );
+  // UK payroll tax brackets (KeyInfo!A77:S105) are Client-owned; never allow Master-only KeyInfo syncs
+  // (which carry unrounded values on Master!) to clobber existing Client-sourced tax tables.
+  const parsedTaxTables = hasAnyGrid
+    ? hasClientGrid
+      ? extractPayrollTaxTablesFromKeyInfoGrid(clientKeyInfoGrid, masterKeyInfoGrid)
+      : existingHasTaxTables
+        ? {}
+        : extractPayrollTaxTablesFromKeyInfoGrid(masterKeyInfoGrid, null)
+    : {};
   const payrollTaxTables =
     Object.keys(parsedTaxTables).length > 0 ? parsedTaxTables : existing.payroll_tax_tables || {};
 

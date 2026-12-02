@@ -85,6 +85,15 @@ const {
   kpiColourRulesTo18SlotArray,
 } = await import("../../services/tenantKeyInfoService.js");
 const { loadRelationalKeyInfoContext } = await import("../../services/relationalFinancialViewHelper.js");
+const { getMasterKeyInfoSettings } = await import("../../services/setupService.js");
+const { computePushOutgoingsGridEdits_ } = await import("../../services/nativeOutgoingsSyncService.js");
+const { handleEomGetPlCompData, handleEomLoadBankAccounts } = await import("../../services/eomTools.js");
+const {
+  verifyZeroGridReadiness,
+  verifyBlueprintRetirementReadiness,
+  retireClientTabBlueprints,
+} = await import("../../services/gridRetirementService.js");
+const { setControlPlaneSource } = await import("../../services/supabaseClient.js");
 
 function makeStrictHarness(fixture, extraOpts = {}) {
   invalidateSheetContextCache();
@@ -1503,4 +1512,280 @@ test("Cat8.11: Stage 9C-2/9C-3 zero-blueprint PLComp/TimeComp staleness, KeyInfo
 
   assert.equal(blueprintQueryCount, 0, "Zero pulse_client_tab_blueprints queries permitted across Stage 9C-2/9C-3");
   assert.equal(rawSheets.__calls.length, 0, "Zero Google Sheets calls permitted across Stage 9C-2/9C-3");
+});
+
+test("Cat8.12: Phase 9D zero-blueprint EoM, Setup, Bridge, Grid/Blueprint Retirement & Eleven tax-table clobber guard", async () => {
+  // 1. Eleven tax-table clobber regression: Master-only KeyInfo sync must preserve existing Client payroll_tax_tables
+  const makeTaxKeyInfoGrid = ({ eeNicMaxMain, payePersonalAllowance, payeBasicLimit, payeBasicTaxMax }) => {
+    const grid = Array.from({ length: 106 }, () => []);
+    grid[1] = ["", "1-Apr-25"];
+    grid[76] = ["", "26a", "26b", "26c", "27a", "27b", "27c"];
+    grid[78] = ["", 1048, 0, 0, 1048, 0, 0];
+    grid[79] = ["", 4189, 0.08, eeNicMaxMain, 4189, 0.08, eeNicMaxMain];
+    grid[80] = ["", "", 0.02, "", "", 0.02, ""];
+    grid[82] = ["", 417, 0, 0, 417, 0, 0];
+    grid[83] = ["", "", 0.15, "", "", 0.15, ""];
+    grid[86] = ["", 2728, 0.09, "", 2728, 0.09, ""];
+    grid[89] = ["", 520, "", "", 520, "", ""];
+    grid[90] = ["", 4189, "", "", 4189, "", ""];
+    grid[91] = ["", "", 0.05, "", "", 0.05, ""];
+    grid[92] = ["", "", 0.03, "", "", 0.03, ""];
+    grid[95] = ["", payePersonalAllowance, 0, 0, payePersonalAllowance, 0, 0];
+    grid[96] = ["", payeBasicLimit, 0.2, payeBasicTaxMax, payeBasicLimit, 0.2, payeBasicTaxMax];
+    grid[97] = ["", 10428, 0.4, 2496, 10428, 0.4, 2496];
+    grid[98] = ["", "", 0.45, "", "", 0.45, ""];
+    grid[99] = ["", 8333, "", "", 8333, "", ""];
+    grid[100] = ["", 10428, "", 1048, 10428, "", 1048];
+    grid[101] = ["", 0.5, "", "", 0.5, "", ""];
+    return grid;
+  };
+  const clientTaxGrid = makeTaxKeyInfoGrid({
+    eeNicMaxMain: 251,
+    payePersonalAllowance: 1048,
+    payeBasicLimit: 4189,
+    payeBasicTaxMax: 628,
+  });
+  const masterTaxGrid = makeTaxKeyInfoGrid({
+    eeNicMaxMain: 251.28,
+    payePersonalAllowance: 1047.5,
+    payeBasicLimit: 4189.166667,
+    payeBasicTaxMax: 628.333333,
+  });
+
+  const cidReg = makeSyntheticUuid(9601);
+  const fromClient = extractTypedKeyInfoFromGrids({
+    clientId: cidReg,
+    clientName: "Tax Guard Tenant",
+    normalizedKey: "tax_guard_tenant",
+    clientKeyInfoGrid: clientTaxGrid,
+    masterKeyInfoGrid: masterTaxGrid,
+  });
+  assert.equal(fromClient.payroll_tax_tables?.["27"]?.eeNicMaxMain, 251);
+  assert.equal(fromClient.payroll_tax_tables?.["27"]?.payePersonalAllowance, 1048);
+  assert.equal(fromClient.payroll_tax_tables?.["27"]?.payeBasicTaxMax, 628);
+
+  const afterMasterSync = extractTypedKeyInfoFromGrids({
+    clientId: cidReg,
+    clientName: "Tax Guard Tenant",
+    normalizedKey: "tax_guard_tenant",
+    masterKeyInfoGrid: masterTaxGrid,
+    clientKeyInfoGrid: null,
+    existingTenantKeyInfo: fromClient,
+  });
+  assert.equal(afterMasterSync.payroll_tax_tables?.["27"]?.eeNicMaxMain, 251, "Master-only sync must not clobber eeNicMaxMain");
+  assert.equal(afterMasterSync.payroll_tax_tables?.["27"]?.payePersonalAllowance, 1048, "Master-only sync must not clobber PA");
+  assert.equal(afterMasterSync.payroll_tax_tables?.["27"]?.payeBasicTaxMax, 628, "Master-only sync must not clobber basicTaxMax");
+
+  // 2. Zero-blueprint / zero-Sheets Phase 9D runtime checks
+  const fixture = buildPureRelationalPhase9TenantFixture({
+    clientId: makeSyntheticUuid(9610),
+    clientName: "Pure Rel Phase9D Tenant",
+    clientSheetId: "sb-client-phase9d",
+    masterSheetId: "sb-master-phase9d",
+    reconSheetId: "sb-recon-phase9d",
+    includeTabHeaders: false,
+  });
+  fixture.tables.clients[0].connector_pull_mode = "native";
+  fixture.tables.clients[0].sync_orchestrator_mode = "native";
+  fixture.tables.clients[0].automator_exec_mode = "native";
+  fixture.tables.clients[0].metadata.sheet_bridge_mode = "live";
+  fixture.tables.pulse_client_tab_blueprints = [];
+  fixture.tables.client_setup_state = [
+    { client_id: fixture.clientId, client_name: fixture.clientName, setup_status: "complete" },
+  ];
+  fixture.tables.tenant_key_info[0].fy_start_date = "1-Apr-25";
+  fixture.tables.tenant_key_info[0].tracked_bank_accounts = ["Current Account", "Tax Saver"];
+  fixture.tables.tenant_key_info[0].bank_account_details = [
+    { name: "Current Account", id: "bank-1" },
+    { name: "Tax Saver", id: "bank-2" },
+  ];
+  fixture.tables.tenant_key_info[0].payroll_tax_tables = fromClient.payroll_tax_tables;
+  fixture.tables.tenant_key_info[0].updated_at = "2026-12-02T10:00:00.000Z";
+  fixture.tables.sync_schedules = [
+    {
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      inv_freq: "Daily",
+      crm_freq: "Daily",
+      exp_freq: "Weekly",
+      updated_at: "2026-12-02T10:00:00.000Z",
+    },
+  ];
+  fixture.tables.pulse_financial_configs = [
+    {
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      client_key_info_grid: [],
+      updated_at: "2026-12-02T10:00:00.000Z",
+    },
+  ];
+  fixture.tables.pulse_master_sync_configs = [
+    {
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      master_key_info_grid: [],
+      data_chg_alert_grid: [],
+      master_pl_adds_grid: [],
+      crm_comp_controls: {},
+      inv_app_list_meta: { headerRows: [["", "", "", "", "", "StripPre"]], extraCells: [] },
+      pl_comp_meta: { headerRows: [["PLComp"], ["", "Category"]], rowCount: 200 },
+      pl_headers: ["Account", "Category", "", "", "", "", "", "Apr 25", "May 25", "Jun 25", "Jul 25", "Aug 25", "Sep 25"],
+      sync_orchestrator_backfilled_at: "2026-12-02T09:00:00.000Z",
+      updated_at: "2026-11-30T00:00:00.000Z",
+    },
+  ];
+  fixture.tables.pulse_sheet_bridge_baselines = [
+    {
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      drive_version: "100",
+      note_bounds_version: 2,
+      tabs: {},
+      updated_at: "2026-12-02T09:00:00.000Z",
+    },
+  ];
+  fixture.tables.accounting_pl_lines = [
+    {
+      id: makeSyntheticUuid(9611),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      month_date: "Apr 25",
+      section: "overheads",
+      account_name: "600 - Office",
+      basis: "accrual",
+      net_amount: 500,
+      vat_amount: 0,
+      raw_row: ["600 - Office", "Overheads", "", "", "", "", "", 500, 0, 0, 0, 0, 0],
+      source_tab: "PLFromApp",
+      sheet_row_num: 2,
+      sort_order: 2,
+      updated_at: "2026-12-02T09:00:00.000Z",
+    },
+  ];
+  fixture.tables.pulse_nb_to_find[0].outgoings_rollups = { rowCount: 305, rows: {} };
+  fixture.tables.system_config = [{ key: "control_plane_source", value: { mode: "supabase" } }];
+  fixture.tables.eom_cycles_and_tasks = [
+    {
+      id: makeSyntheticUuid(9612),
+      work_month_key: "__global__",
+      client_name: "__system__",
+      record_type: "template",
+      tasks_payload: {
+        schemaVersion: 2,
+        seededAt: "2026-12-01T00:00:00.000Z",
+        templates: [],
+        excludedClients: [],
+        defaultTasks: [],
+        bankAccountsByClient: {},
+      },
+      updated_at: "2026-12-01T00:00:00.000Z",
+    },
+  ];
+
+  const { rawSheets, supabase } = makeStrictHarness(fixture);
+  await setControlPlaneSource("supabase").catch(() => {});
+  rawSheets.__failNext({
+    method: "*",
+    error: new Error("FATAL: Google Sheets called during Phase 9D zero-blueprint test"),
+  });
+
+  let blueprintQueryCount = 0;
+  let forbidBlueprints = true;
+  const origFrom = supabase.from.bind(supabase);
+  supabase.from = (tableName) => {
+    if (tableName === "pulse_client_tab_blueprints") {
+      blueprintQueryCount++;
+      if (forbidBlueprints) {
+        throw new Error("FORBIDDEN: pulse_client_tab_blueprints queried on Phase 9D pure_relational runtime path");
+      }
+    }
+    return origFrom(tableName);
+  };
+
+  const makeMockRes = () => {
+    const out = { statusCode: 200, body: null };
+    out.status = (code) => {
+      out.statusCode = code;
+      return out;
+    };
+    out.json = (payload) => {
+      out.body = payload;
+      return out;
+    };
+    return out;
+  };
+
+  try {
+    invalidateClientNativeMasterCompCache();
+    invalidateClientNativeCalcCache();
+    const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+    assert.equal(ctx.phase9CalcMode, "pure_relational");
+
+    // 2a. Sheet Bridge source staleness probe skips pulse_client_tab_blueprints
+    const bridgeUpdatedMs = await getLatestBridgeSourceUpdatedAtMs_(supabase, ctx);
+    assert.ok(Number.isFinite(bridgeUpdatedMs) && bridgeUpdatedMs > 0, "Bridge source updated_at resolved from relational tables");
+
+    // 2b. Setup KeyInfo settings read cleanly without Google Sheets
+    const kiSettings = await getMasterKeyInfoSettings(rawSheets, ctx.masterSheetId);
+    assert.equal(kiSettings.startDate, "1-Apr-25");
+    assert.equal(kiSettings.invoicesFrequency, "Daily");
+    assert.equal(kiSettings.invoiceNumberFormatting, "StripPre");
+
+    // 2c. computePushOutgoingsGridEdits_ honors explicit selectedCheckboxes override without reading PLComp!F87:K87
+    const plCompMock = Array.from({ length: 95 }, () => new Array(25).fill(""));
+    plCompMock[0][5] = "Apr 25";
+    plCompMock[86][5] = false; // deliberately unchecked in grid
+    plCompMock[89][4] = "600 - Office";
+    plCompMock[89][5] = 500;
+    const outMock = Array.from({ length: 140 }, () => new Array(20).fill(""));
+    outMock[0][9] = "Apr 25";
+    outMock[120] = ["Other expenses"];
+    outMock[123] = ["600 - Office"];
+    outMock[126] = ["Total other expenses"];
+    const pushEval = computePushOutgoingsGridEdits_({
+      plCompGrid: plCompMock,
+      outgoingsValues: outMock,
+      outgoingsFormulas: outMock,
+      selectedCheckboxes: [true, false, false, false, false, false],
+    });
+    assert.equal(pushEval.success, true);
+    assert.equal(pushEval.nextValues[123][9], 500, "Explicit selectedCheckboxes[0]=true pushed Apr 25 into Outgoings");
+
+    // 2d. EoM bank accounts reads tenant_key_info with 0 Sheets calls & 0 blueprints
+    const bankRes = makeMockRes();
+    await handleEomLoadBankAccounts({ body: {}, isSystemAuthorized: true }, bankRes, rawSheets);
+    assert.equal(bankRes.statusCode, 200);
+    assert.equal(bankRes.body?.success, true);
+    assert.equal(bankRes.body?.accountsLoaded, 2);
+
+    // 2e. EoM get_plcomp_data reads relational PLComp + Outgoings with 0 Sheets calls & 0 blueprints
+    const plRes = makeMockRes();
+    await handleEomGetPlCompData({ body: { clientName: fixture.clientName }, isSystemAuthorized: true }, plRes, rawSheets);
+    assert.equal(plRes.statusCode, 200);
+    assert.equal(plRes.body?.success, true);
+    assert.equal(plRes.body?.notIncludingUnreconciled?.months?.length, 6);
+    assert.equal(plRes.body?.months?.length, 6);
+
+    assert.equal(blueprintQueryCount, 0, "Zero pulse_client_tab_blueprints queries across Phase 9D runtime");
+    assert.equal(rawSheets.__calls.length, 0, "Zero Google Sheets calls across Phase 9D runtime");
+
+    // 2f. Grid & Blueprint Retirement readiness under empty pulse_client_tab_blueprints
+    forbidBlueprints = false;
+    const zeroGrid = await verifyZeroGridReadiness({ clientName: fixture.clientName });
+    assert.equal(zeroGrid.results[0]?.ready, true, `Zero-grid blockers: ${zeroGrid.results[0]?.blockers?.join(", ")}`);
+    assert.equal(zeroGrid.results[0]?.blueprintTabsCount, 0);
+    assert.equal(zeroGrid.results[0]?.blueprintRetired, true);
+
+    const bpReady = await verifyBlueprintRetirementReadiness({ clientName: fixture.clientName });
+    assert.equal(bpReady.results[0]?.ready, true, `Blueprint blockers: ${bpReady.results[0]?.blockers?.join(", ")}`);
+    assert.equal(bpReady.results[0]?.alreadyRetired, true);
+    assert.equal(bpReady.results[0]?.burnInBridgeActive, true);
+
+    const retireDry = await retireClientTabBlueprints(fixture.clientName);
+    assert.equal(retireDry.dryRun, true);
+    assert.equal(retireDry.wouldPurgeBlueprintRows, 0);
+    assert.equal(retireDry.ready, true);
+  } finally {
+    await setControlPlaneSource("sheets").catch(() => {});
+  }
 });

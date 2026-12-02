@@ -447,6 +447,7 @@ export function computePushOutgoingsGridEdits_({
   outgoingsValues = [],
   outgoingsFormulas = [],
   includeUnreconciled = false,
+  selectedCheckboxes = null,
 } = {}) {
   const DEFAULTS_OVERHEAD = ["Yes", "Curr", "Curr", "0%", "100%"];
   const DEFAULTS_COS = ["No", "Curr", "Curr", "100%", "100%"];
@@ -476,12 +477,13 @@ export function computePushOutgoingsGridEdits_({
   const dataStartCol = includeUnreconciled ? 20 : 6; // T=20 vs F=6
   const standardDataStartCol = 6; // F=6
 
-  // Checkboxes F87:K87 (row 86, cols 5..10) or T87:Y87 (row 86, cols 19..24)
+  // Checkboxes F87:K87 (row 86, cols 5..10) or T87:Y87 (row 86, cols 19..24), or explicit selectedCheckboxes override
+  const hasExplicitCheckboxes = Array.isArray(selectedCheckboxes) && selectedCheckboxes.length === 6;
   const checkboxes = [];
   const sourceMonthHeaders = [];
   for (let i = 0; i < 6; i++) {
     const c0 = dataStartCol - 1 + i;
-    checkboxes.push(plCompGrid[86]?.[c0] ?? false);
+    checkboxes.push(hasExplicitCheckboxes ? Boolean(selectedCheckboxes[i]) : (plCompGrid[86]?.[c0] ?? false));
     sourceMonthHeaders.push(plCompGrid[0]?.[c0] ?? "");
   }
 
@@ -2524,7 +2526,7 @@ async function getClientSpreadsheetIdFromSheets_(sheets, ctx) {
 
 export async function pushOutgoingsToClientSheetDirect(
   ctx,
-  { sheets = null, includeUnreconciled = false, dryRun = false } = {}
+  { sheets = null, includeUnreconciled = false, selectedCheckboxes = null, dryRun = false } = {}
 ) {
   const sheetsApi = sheets || (await getSheetsClient());
   const clientSheetId = await getClientSpreadsheetIdFromSheets_(sheetsApi, ctx);
@@ -2551,6 +2553,7 @@ export async function pushOutgoingsToClientSheetDirect(
     outgoingsValues: outRec.values_grid,
     outgoingsFormulas: outRec.formulas_grid || outRec.values_grid,
     includeUnreconciled,
+    selectedCheckboxes,
   });
   if (!evalRes.success) {
     import("./systemHealthWatchdog.js")
@@ -2980,12 +2983,12 @@ export async function syncExpenseTransactionBreakdownDirect(
 
 export async function pushOutgoingsAndExpenseBreakdownDirect(
   ctx,
-  { sheets = null, includeUnreconciled = false, dryRun = false } = {}
+  { sheets = null, includeUnreconciled = false, selectedCheckboxes = null, dryRun = false } = {}
 ) {
   const sheetsApi = sheets || (await getSheetsClient());
   let pushRes = null;
   try {
-    pushRes = await pushOutgoingsToClientSheetDirect(ctx, { sheets: sheetsApi, includeUnreconciled, dryRun });
+    pushRes = await pushOutgoingsToClientSheetDirect(ctx, { sheets: sheetsApi, includeUnreconciled, selectedCheckboxes, dryRun });
   } catch (err) {
     console.warn(`[Phase7E] Combined pushOutgoings warning (${ctx.clientName}):`, err?.message || err);
   }

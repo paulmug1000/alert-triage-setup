@@ -1143,7 +1143,27 @@ export async function loadNativeClientTabRecordsBatch(
     }
   } else {
     const bpSkipSet = isPureRel
-      ? new Set(["ConfCalcs", "PipeCalcs", "Monthly", "KeyInfo"])
+      ? valuesOnly && !includeNotes
+        ? new Set([
+            "KeyInfo",
+            "Confirmed",
+            "Pipeline",
+            "ConfCalcs",
+            "PipeCalcs",
+            "Monthly",
+            "Salaries",
+            "Outgoings",
+            "OutgNotes",
+            "NBtoFind",
+            "Budget",
+            "Performance",
+            "Dashboard",
+            "GPbyPL",
+            "VAT",
+            "Cash",
+            "Year0Data",
+          ])
+        : new Set(["ConfCalcs", "PipeCalcs", "Monthly", "KeyInfo"])
       : new Set();
     const bpReqTabs = reqTabs.filter((t) => !bpSkipSet.has(t));
     const [dbBpMap, jB, iB, fB, tkiLoaded] = await Promise.all([

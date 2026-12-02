@@ -1,5 +1,25 @@
 // Split module from masterEngineService.js (masterEngineVirtualSheetsService.js)
 import { waitUntil } from "@vercel/functions";
+
+const CANONICAL_PURE_RELATIONAL_CLIENT_TABS = Object.freeze([
+  "KeyInfo",
+  "Confirmed",
+  "Pipeline",
+  "ConfCalcs",
+  "PipeCalcs",
+  "Monthly",
+  "Salaries",
+  "Outgoings",
+  "OutgNotes",
+  "NBtoFind",
+  "Budget",
+  "Performance",
+  "Dashboard",
+  "GPbyPL",
+  "VAT",
+  "Cash",
+  "Year0Data",
+]);
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { formatCellForDisplay, formatGridForDisplay, normalizeCellForStorage } from "./gasRuntime/sheetValueUtils.js";
 import { compactGrid2D } from "./gasRuntime/masterFormulaEngine.js";
@@ -1254,7 +1274,11 @@ export async function handleVirtualSheetsCall({
     let allTabs = [];
     if (sheetRole === "client") {
       if (!includeGridData) {
-        if (ctx.clientComputeMode === "native") {
+        if (ctx.phase9CalcMode === "pure_relational") {
+          for (const tName of CANONICAL_PURE_RELATIONAL_CLIENT_TABS) {
+            allTabs.push({ tab_name: tName, row_count: 400, col_count: 150, sheet_role: "client" });
+          }
+        } else if (ctx.clientComputeMode === "native") {
           const { data: bpRows } = await supabase
             .from("pulse_client_tab_blueprints")
             .select("tab_name, row_count, col_count")
@@ -1340,7 +1364,21 @@ export async function handleVirtualSheetsCall({
       } else {
         const fieldsStr = String(params.fields || "");
         const needFormulas = !fieldsStr || fieldsStr.includes("userEnteredValue");
-        if (ctx.clientComputeMode === "native") {
+        if (ctx.phase9CalcMode === "pure_relational") {
+          try {
+            const { loadNativeClientTabRecordsBatch } = await import("./nativeClientCalcService.js");
+            const loadedMap = await loadNativeClientTabRecordsBatch(ctx, [...CANONICAL_PURE_RELATIONAL_CLIENT_TABS], {
+              source: "db",
+              valuesOnly: !needFormulas,
+              includeNotes: true,
+            });
+            for (const tName of CANONICAL_PURE_RELATIONAL_CLIENT_TABS) {
+              if (loadedMap?.[tName]) allTabs.push(loadedMap[tName]);
+            }
+          } catch (natErr) {
+            console.warn(`[masterEngineService] Pure-relational spreadsheets.get fallback (${ctx.clientName}):`, natErr?.message);
+          }
+        } else if (ctx.clientComputeMode === "native") {
           try {
             const { data: bpRows } = await supabase
               .from("pulse_client_tab_blueprints")
@@ -1844,7 +1882,14 @@ export async function handleVirtualSheetsCall({
     let tabMetaRows = [];
     let usingBlueprintMeta = false;
     if (sheetRole === "client") {
-      if (ctx.clientComputeMode === "native") {
+      if (ctx.phase9CalcMode === "pure_relational") {
+        tabMetaRows = CANONICAL_PURE_RELATIONAL_CLIENT_TABS.map((tName) => ({
+          id: `rel-client:${tName}`,
+          tab_name: tName,
+          sheet_role: "client",
+          isPureRelationalClient: true,
+        }));
+      } else if (ctx.clientComputeMode === "native") {
         const { data: bpRows } = await supabase
           .from("pulse_client_tab_blueprints")
           .select("id, tab_name")
@@ -1855,7 +1900,7 @@ export async function handleVirtualSheetsCall({
           usingBlueprintMeta = true;
         }
       }
-      if (tabMetaRows.length === 0) {
+      if (tabMetaRows.length === 0 && ctx.phase9CalcMode !== "pure_relational") {
         const { data: rows } = await supabase
           .from("master_sheet_grids")
           .select("id, tab_name, sheet_role")
@@ -1961,7 +2006,7 @@ export async function handleVirtualSheetsCall({
         const meta = metaBySheetId.get(props.sheetId);
         if (meta && props.title && props.title !== meta.tab_name) {
           const oldTabName = meta.tab_name;
-          if (meta.isStagedTemp || meta.isRelationalRecon || meta.isRelationalMaster) {
+          if (meta.isStagedTemp || meta.isRelationalRecon || meta.isRelationalMaster || meta.isPureRelationalClient) {
             const oldStageKey = `${ctx.clientName.toLowerCase()}::${sheetRole}::${oldTabName}`;
             const prevRec = await getTargetTabRecord(props.sheetId);
             _stagedCopiedTabsByClientRole.delete(oldStageKey);
@@ -1993,7 +2038,7 @@ export async function handleVirtualSheetsCall({
         if (meta) {
           if (meta.isStagedTemp) {
             _stagedCopiedTabsByClientRole.delete(`${ctx.clientName.toLowerCase()}::${sheetRole}::${meta.tab_name}`);
-          } else if (!meta.isRelationalRecon && !meta.isRelationalMaster) {
+          } else if (!meta.isRelationalRecon && !meta.isRelationalMaster && !meta.isPureRelationalClient) {
             await supabase
               .from(usingBlueprintMeta ? "pulse_client_tab_blueprints" : "master_sheet_grids")
               .delete()

@@ -238,7 +238,45 @@ export async function getClientSetupConfig({ clientName, masterSheetId, clientSh
   let sheetQ9 = config?.crmDrives || "NA";
 
   if (needsSheetSync) {
-    try {
+    let resolvedFromRelational = false;
+    if (isSupabaseConfigured()) {
+      try {
+        const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+        const tki = await loadTenantKeyInfo(clientName).catch(() => null);
+        if (tki && tki.client_id) {
+          sheetQ4 = String(tki.accounting_tool || "None").trim() || "None";
+          sheetQ8 = String(tki.crm_tool || "None").trim() || "None";
+          sheetQ9 = String(tki.crm_drives || "NA").trim() || "NA";
+          const relB15 = String(tki.revenue_or_income_mode || "Revenue").trim() || "Revenue";
+          const rawRelD8 = String(tki.direct_costs_mode || "Contractors").trim();
+          const relD8 = relB15 === "Income" ? "Pass-through" : (rawRelD8 === "Pass-through" ? "Pass-through" : "Contractors");
+          const updatedRecord = {
+            ...(config || {}),
+            clientName,
+            masterSheetId: resolvedMasterSheetId,
+            setupMode: config?.setupMode === true,
+            pulseLive: config?.pulseLive === true || config?.setupMode !== true,
+            requestConnections: config?.requestConnections === true,
+            accountingTool: sheetQ4,
+            crmTool: sheetQ8,
+            crmDrives: sheetQ9,
+            revenueFocus: relB15,
+            directCostsMode: relD8,
+            sheetSyncedAt: new Date().toISOString(),
+            updatedAt: config?.updatedAt || new Date().toISOString(),
+          };
+          await redisClient.set(redisKey, JSON.stringify(updatedRecord)).catch(() => { });
+          if (relD8 !== config?.directCostsMode || relB15 !== config?.revenueFocus) {
+            await invalidateAllClientsRedisKeys();
+            clearAllClientsMemoryCache();
+            clearSsrClientsMemoryCache();
+          }
+          config = updatedRecord;
+          resolvedFromRelational = true;
+        }
+      } catch (_) { }
+    }
+    if (!resolvedFromRelational) try {
       const sheets = await getSheetsClient();
       if (!resolvedClientSheetId) {
         resolvedClientSheetId = await resolveClientSheetIdByClientName(sheets, clientName);
@@ -2369,6 +2407,65 @@ export async function updateClientSetupOverviewRow(sheets, { clientName, status,
  */
 export async function getMasterKeyInfoSettings(sheets, masterSheetId) {
   if (!masterSheetId) return null;
+  const ctx = await resolveSupabaseSheetContext({ spreadsheetId: masterSheetId }).catch(() => null);
+  if (ctx?.masterMode === "supabase" && ctx?.phase9CalcMode === "pure_relational" && ctx?.clientId) {
+    const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+    const sb = getSupabaseAdmin();
+    const [tki, syncCfgRes, schedRes, clientRes] = await Promise.all([
+      loadTenantKeyInfo(ctx.clientId),
+      sb ? sb.from("pulse_master_sync_configs").select("inv_app_list_meta").eq("client_id", ctx.clientId).maybeSingle() : Promise.resolve({ data: null }),
+      sb ? sb.from("sync_schedules").select("inv_freq, crm_freq, exp_freq").eq("client_id", ctx.clientId).maybeSingle() : Promise.resolve({ data: null }),
+      sb ? sb.from("clients").select("master_deployment_url").eq("id", ctx.clientId).maybeSingle() : Promise.resolve({ data: null }),
+    ]);
+    if (tki) {
+      const fmtPct = (rawVal, fallback = "") => {
+        if (rawVal === null || rawVal === undefined || rawVal === "") return fallback;
+        if (typeof rawVal === "number" && Number.isFinite(rawVal)) {
+          const pct = Math.abs(rawVal) <= 1 ? rawVal * 100 : rawVal;
+          const rounded = Math.round(pct * 100) / 100;
+          return `${rounded}%`;
+        }
+        return String(rawVal).trim();
+      };
+      const invMeta = syncCfgRes?.data?.inv_app_list_meta || {};
+      const hdrF1 = Array.isArray(invMeta.headerRows) && invMeta.headerRows.length > 0 ? invMeta.headerRows[0]?.[5] : null;
+      const invoiceNumberFormatting =
+        String(tki.automation_config?.invoiceNumberFormatting || hdrF1 || "StripPre").trim() || "StripPre";
+      const sampleInvoiceNumbers = Array.from(
+        new Set(
+          (Array.isArray(invMeta.extraCells) ? invMeta.extraCells : [])
+            .filter((cell) => cell && Number(cell.c) === 13 && Number(cell.r) >= 3 && Number(cell.r) <= 19)
+            .map((cell) => String(cell.v || "").trim())
+            .filter((v) => v && !v.startsWith("#"))
+        )
+      ).slice(0, 5);
+      const revFocus = String(tki.revenue_or_income_mode || "Revenue").trim() || "Revenue";
+      const dcMode = revFocus === "Income" ? "Pass-through" : (String(tki.direct_costs_mode || "Contractors").trim() === "Pass-through" ? "Pass-through" : "Contractors");
+      const freqCfg = tki.automation_config?.frequencies || {};
+      return {
+        startDate: String(tki.fy_start_date || "").trim(),
+        vatQuarters: String(tki.vat_quarters || "").trim(),
+        vatMonths: String(tki.vat_payment_months || "").trim(),
+        vatScheme: String(tki.vat_payment_scheme || "").trim(),
+        vatRate: fmtPct(tki.vat_rate, "20%"),
+        taxPaymentMethod: String(tki.tax_payment_method || "Standard").trim() || "Standard",
+        payeCycle: String(tki.paye_cycle || "").trim(),
+        payeQuarterMonths: String(tki.paye_quarterly_months || "").trim(),
+        revenueFocus: revFocus,
+        invoiceMethod: String(tki.invoice_method || "").trim() === "Whole" ? "Whole" : "Lines",
+        directCostsMode: dcMode,
+        profitShare: fmtPct(tki.profit_share_pct, "0%"),
+        contractorMethod: String(tki.cashflow_contractors_method || "").trim(),
+        rechargedExpensesDeliveryPct: Number(tki.recharged_expenses_delivery_pct ?? 1) === 0 ? "0%" : "100%",
+        invoiceNumberFormatting,
+        sampleInvoiceNumbers,
+        invoicesFrequency: String(schedRes?.data?.inv_freq || freqCfg.invoices || "").trim(),
+        crmFrequency: String(schedRes?.data?.crm_freq || freqCfg.crm || "").trim(),
+        expensesFrequency: String(schedRes?.data?.exp_freq || freqCfg.expenses || "").trim(),
+        masterDeploymentUrl: String(clientRes?.data?.master_deployment_url || "").trim(),
+      };
+    }
+  }
   const res = await withRetry(() =>
     sheets.spreadsheets.values.batchGet({
       spreadsheetId: masterSheetId,

@@ -2178,10 +2178,16 @@ export async function handleEomLoadBankAccounts(req, res, sheets) {
     let clients = [];
 
     if (supaControlPlane && sb) {
-      const { data: dbClients } = await sb
+      let { data: dbClients, error: dbClErr } = await sb
         .from("clients")
-        .select("client_name, status, metadata, client_sheet_id, client_sheet_url, client_mode")
+        .select("client_name, status, metadata, client_sheet_id, client_sheet_url, client_mode, phase9_calc_mode")
         .order("client_name", { ascending: true });
+      if (dbClErr && /phase9_calc_mode/i.test(String(dbClErr.message || ""))) {
+        ({ data: dbClients } = await sb
+          .from("clients")
+          .select("client_name, status, metadata, client_sheet_id, client_sheet_url, client_mode")
+          .order("client_name", { ascending: true }));
+      }
       clients = (dbClients || [])
         .filter((c) => {
           const st = String(c?.metadata?.statusOverride || c?.status || "live").trim().toLowerCase();
@@ -2191,6 +2197,7 @@ export async function handleEomLoadBankAccounts(req, res, sheets) {
           clientName: String(c.client_name).trim(),
           clientSheetUrl: c.client_sheet_url || c.client_sheet_id || "",
           clientMode: String(c.client_mode || "sheet").trim().toLowerCase(),
+          isPureRelational: String(c.phase9_calc_mode || c.metadata?.phase9_calc_mode || "").trim().toLowerCase() === "pure_relational",
         }))
         .filter((c) => isSysAdmin || isUserAuthorizedForClient(sessionUser, c.clientName));
     }
@@ -2198,7 +2205,7 @@ export async function handleEomLoadBankAccounts(req, res, sheets) {
     if (clients.length === 0 && sheets && automationCommanderSheetId) {
       const clientResp = await sheets.spreadsheets.values.get({ spreadsheetId: automationCommanderSheetId, range: "AutoUpdates!A2:N500" });
       clients = (clientResp.data.values || [])
-        .map(r => ({ clientName: String(r[0] || "").trim(), clientSheetUrl: r[11], clientMode: "sheet" }))
+        .map(r => ({ clientName: String(r[0] || "").trim(), clientSheetUrl: r[11], clientMode: "sheet", isPureRelational: false }))
         .filter(c => c.clientName && c.clientSheetUrl)
         .filter(c => c.clientName.toLowerCase() !== "client" && c.clientName.toLowerCase() !== "client name")
         .filter(c => isSysAdmin || isUserAuthorizedForClient(sessionUser, c.clientName));
@@ -2209,30 +2216,47 @@ export async function handleEomLoadBankAccounts(req, res, sheets) {
     const newMap = {};
     const failedClients = [];
 
+    const supaBankNamesByClient = new Map();
     const supaKiByClient = new Map();
     const supaNames = clients.filter((c) => c.clientMode === "supabase").map((c) => c.clientName);
     if (supaNames.length > 0 && sb) {
       try {
-        const { data: finCfgRows } = await sb
-          .from("pulse_financial_configs")
-          .select("client_name, client_key_info_grid")
+        const { data: tkiRows } = await sb
+          .from("tenant_key_info")
+          .select("client_name, tracked_bank_accounts, bank_account_details")
           .in("client_name", supaNames);
-        for (const cfg of finCfgRows || []) {
-          if (cfg.client_name && Array.isArray(cfg.client_key_info_grid) && cfg.client_key_info_grid.length > 0) {
-            supaKiByClient.set(cfg.client_name, cfg.client_key_info_grid);
-          }
+        for (const row of tkiRows || []) {
+          if (!row?.client_name) continue;
+          const names = Array.isArray(row.tracked_bank_accounts) && row.tracked_bank_accounts.length > 0
+            ? row.tracked_bank_accounts.map((n) => String(n || "").trim()).filter(Boolean)
+            : Array.isArray(row.bank_account_details)
+              ? row.bank_account_details.map((b) => String(b?.name || "").trim()).filter(Boolean)
+              : [];
+          supaBankNamesByClient.set(row.client_name, names);
         }
-        const missingSupaNames = supaNames.filter((n) => !supaKiByClient.has(n));
-        if (missingSupaNames.length > 0) {
-          const { data: kiGrids } = await sb
-            .from("master_sheet_grids")
-            .select("client_name, values_grid")
-            .eq("sheet_role", "client")
-            .eq("tab_name", "KeyInfo")
-            .in("client_name", missingSupaNames);
-          for (const row of (kiGrids || [])) {
-            if (row.client_name && Array.isArray(row.values_grid)) {
-              supaKiByClient.set(row.client_name, row.values_grid);
+        const missingTkiNames = supaNames.filter((n) => !supaBankNamesByClient.has(n));
+        if (missingTkiNames.length > 0) {
+          const { data: finCfgRows } = await sb
+            .from("pulse_financial_configs")
+            .select("client_name, client_key_info_grid")
+            .in("client_name", missingTkiNames);
+          for (const cfg of finCfgRows || []) {
+            if (cfg.client_name && Array.isArray(cfg.client_key_info_grid) && cfg.client_key_info_grid.length > 0) {
+              supaKiByClient.set(cfg.client_name, cfg.client_key_info_grid);
+            }
+          }
+          const missingSupaNames = missingTkiNames.filter((n) => !supaKiByClient.has(n));
+          if (missingSupaNames.length > 0) {
+            const { data: kiGrids } = await sb
+              .from("master_sheet_grids")
+              .select("client_name, values_grid")
+              .eq("sheet_role", "client")
+              .eq("tab_name", "KeyInfo")
+              .in("client_name", missingSupaNames);
+            for (const row of (kiGrids || [])) {
+              if (row.client_name && Array.isArray(row.values_grid)) {
+                supaKiByClient.set(row.client_name, row.values_grid);
+              }
             }
           }
         }
@@ -2244,17 +2268,21 @@ export async function handleEomLoadBankAccounts(req, res, sheets) {
     const processClient = async (c) => {
       try {
         let accountNames = [];
-        const cachedGrid = supaKiByClient.get(c.clientName);
-        if (Array.isArray(cachedGrid)) {
-          accountNames = cachedGrid
-            .slice(11, 21)
-            .map(r => String(r?.[7] || "").trim())
-            .filter(Boolean);
-        }
-        if (accountNames.length === 0 && sheets && c.clientSheetUrl) {
-          const clientSheetId = extractSheetIdFromUrl(c.clientSheetUrl) || String(c.clientSheetUrl).trim();
-          const resp = await sheets.spreadsheets.values.get({ spreadsheetId: clientSheetId, range: "KeyInfo!H12:H21" });
-          accountNames = (resp.data.values || []).map(r => String(r[0] || "").trim()).filter(Boolean);
+        if (supaBankNamesByClient.has(c.clientName)) {
+          accountNames = supaBankNamesByClient.get(c.clientName) || [];
+        } else {
+          const cachedGrid = supaKiByClient.get(c.clientName);
+          if (Array.isArray(cachedGrid)) {
+            accountNames = cachedGrid
+              .slice(11, 21)
+              .map(r => String(r?.[7] || "").trim())
+              .filter(Boolean);
+          }
+          if (accountNames.length === 0 && !c.isPureRelational && sheets && c.clientSheetUrl) {
+            const clientSheetId = extractSheetIdFromUrl(c.clientSheetUrl) || String(c.clientSheetUrl).trim();
+            const resp = await sheets.spreadsheets.values.get({ spreadsheetId: clientSheetId, range: "KeyInfo!H12:H21" });
+            accountNames = (resp.data.values || []).map(r => String(r[0] || "").trim()).filter(Boolean);
+          }
         }
         newMap[c.clientName] = accountNames;
         accountNames.forEach(name => newRows.push([c.clientName, name, loadedAt]));
@@ -2628,10 +2656,17 @@ export async function handleEomCreateDashboardBackup(req, res, sheets) {
       }));
     }
 
-    const sourceDataResp = await withRetry(() => sheets.spreadsheets.values.get({
-      spreadsheetId: clientSheetId, range: "Dashboard!A1:ZZ", valueRenderOption: "UNFORMATTED_VALUE", dateTimeRenderOption: "SERIAL_NUMBER"
-    }));
-    const sourceData = sourceDataResp.data.values || [];
+    let sourceData = [];
+    if (clientCtx?.phase9CalcMode === "pure_relational") {
+      const { loadRelationalFinancialGrids } = await import("./relationalFinancialViewHelper.js");
+      const relFin = await loadRelationalFinancialGrids(clientCtx, ["Dashboard"], { includeFormulas: false });
+      sourceData = relFin?.tabs?.Dashboard?.values_grid || [];
+    } else {
+      const sourceDataResp = await withRetry(() => sheets.spreadsheets.values.get({
+        spreadsheetId: clientSheetId, range: "Dashboard!A1:ZZ", valueRenderOption: "UNFORMATTED_VALUE", dateTimeRenderOption: "SERIAL_NUMBER"
+      }));
+      sourceData = sourceDataResp.data.values || [];
+    }
 
     if (sourceData.length > 0) {
       if (!isVirtualClient) {
@@ -3493,28 +3528,86 @@ export async function handleEomGetPlCompData(req, res, sheets) {
       });
     }
 
-    const [plBatchResp, outgoingsResp, outgoingsHdrResp] = await Promise.all([
-      withRetry(() => sheets.spreadsheets.values.batchGet({
-        spreadsheetId: masterSheetId,
-        ranges: ["PLComp!C1", "PLComp!D1:Y595", "PLComp!F87:K87", "PLComp!T87:Y87"],
-        valueRenderOption: "FORMATTED_VALUE"
-      })),
-      clientSheetId ? withRetry(() => sheets.spreadsheets.values.get({
-        spreadsheetId: clientSheetId,
-        range: "Outgoings!A1:AZ310",
-        valueRenderOption: "UNFORMATTED_VALUE"
-      })).catch(e => { console.warn("Could not read Outgoings tab values:", e?.message); return null; }) : Promise.resolve(null),
-      clientSheetId ? withRetry(() => sheets.spreadsheets.values.get({
-        spreadsheetId: clientSheetId,
-        range: "Outgoings!A1:AZ1",
-        valueRenderOption: "FORMATTED_VALUE"
-      })).catch(e => { console.warn("Could not read Outgoings tab headers:", e?.message); return null; }) : Promise.resolve(null),
-    ]);
-    const plRanges = plBatchResp?.data?.valueRanges || [];
-    const c1Resp = { data: { values: plRanges[0]?.values || [] } };
-    const dataResp = { data: { values: plRanges[1]?.values || [] } };
-    const f87Resp = { data: { values: plRanges[2]?.values || [] } };
-    const t87Resp = { data: { values: plRanges[3]?.values || [] } };
+    const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId }).catch(() => null);
+    let c1Resp;
+    let dataResp;
+    let f87Resp;
+    let t87Resp;
+    let outgoingsResp = null;
+    let outgoingsHdrResp = null;
+
+    if (supaCtx?.masterMode === "supabase" && supaCtx?.phase9CalcMode === "pure_relational") {
+      const [{ loadPersistedOrEvaluateMasterComparisonTab }, { loadNativeClientTabRecordsBatch }] = await Promise.all([
+        import("./nativeMasterComparisonService.js"),
+        import("./nativeClientCalcService.js"),
+      ]);
+      const [plCompGrid, clientRecs] = await Promise.all([
+        loadPersistedOrEvaluateMasterComparisonTab(supaCtx, "PLComp"),
+        clientSheetId
+          ? loadNativeClientTabRecordsBatch(supaCtx, ["Outgoings"], {
+              source: "db",
+              valuesOnly: true,
+              includeNotes: false,
+            }).catch((e) => {
+              console.warn("Could not read relational Outgoings tab:", e?.message);
+              return null;
+            })
+          : Promise.resolve(null),
+      ]);
+      const safePl = Array.isArray(plCompGrid) ? plCompGrid : [];
+      c1Resp = { data: { values: safePl[0]?.[2] !== undefined && safePl[0]?.[2] !== "" ? [[safePl[0][2]]] : [] } };
+      const slicedPl = safePl.slice(0, 595).map((row, rIdx) => {
+        const out = [];
+        for (let c0 = 3; c0 <= 24; c0++) {
+          let v = row?.[c0];
+          if (rIdx === 0 && typeof v === "number") {
+            v = formatSerialDateIfNumeric(v);
+          }
+          out.push(v ?? "");
+        }
+        return out;
+      });
+      dataResp = { data: { values: slicedPl } };
+      const f87Row = [];
+      for (let c0 = 5; c0 <= 10; c0++) f87Row.push(safePl[86]?.[c0] ?? false);
+      const t87Row = [];
+      for (let c0 = 19; c0 <= 24; c0++) t87Row.push(safePl[86]?.[c0] ?? false);
+      f87Resp = { data: { values: [f87Row] } };
+      t87Resp = { data: { values: [t87Row] } };
+
+      const outGrid = clientRecs?.Outgoings?.values_grid;
+      if (Array.isArray(outGrid) && outGrid.length > 0) {
+        const slicedOut = outGrid.slice(0, 310).map((row) => (Array.isArray(row) ? row.slice(0, 52) : []));
+        const hdrRow = (outGrid[0] || []).slice(0, 52).map((h) => (typeof h === "number" ? formatSerialDateIfNumeric(h) : h));
+        outgoingsResp = { data: { values: slicedOut } };
+        outgoingsHdrResp = { data: { values: [hdrRow] } };
+      }
+    } else {
+      const [plBatchResp, rawOutResp, rawOutHdrResp] = await Promise.all([
+        withRetry(() => sheets.spreadsheets.values.batchGet({
+          spreadsheetId: masterSheetId,
+          ranges: ["PLComp!C1", "PLComp!D1:Y595", "PLComp!F87:K87", "PLComp!T87:Y87"],
+          valueRenderOption: "FORMATTED_VALUE"
+        })),
+        clientSheetId ? withRetry(() => sheets.spreadsheets.values.get({
+          spreadsheetId: clientSheetId,
+          range: "Outgoings!A1:AZ310",
+          valueRenderOption: "UNFORMATTED_VALUE"
+        })).catch(e => { console.warn("Could not read Outgoings tab values:", e?.message); return null; }) : Promise.resolve(null),
+        clientSheetId ? withRetry(() => sheets.spreadsheets.values.get({
+          spreadsheetId: clientSheetId,
+          range: "Outgoings!A1:AZ1",
+          valueRenderOption: "FORMATTED_VALUE"
+        })).catch(e => { console.warn("Could not read Outgoings tab headers:", e?.message); return null; }) : Promise.resolve(null),
+      ]);
+      const plRanges = plBatchResp?.data?.valueRanges || [];
+      c1Resp = { data: { values: plRanges[0]?.values || [] } };
+      dataResp = { data: { values: plRanges[1]?.values || [] } };
+      f87Resp = { data: { values: plRanges[2]?.values || [] } };
+      t87Resp = { data: { values: plRanges[3]?.values || [] } };
+      outgoingsResp = rawOutResp;
+      outgoingsHdrResp = rawOutHdrResp;
+    }
 
     const formatPlLastUpdated_ = (rawVal) => {
       if (rawVal === null || rawVal === undefined || rawVal === "") return "";
@@ -4107,15 +4200,25 @@ export async function handleEomPushOutgoings(req, res, sheets) {
       ? ["T", "U", "V", "W", "X", "Y"]
       : ["F", "G", "H", "I", "J", "K"];
     const headerRange = isInclUnrec ? "PLComp!T1:Y1" : "PLComp!F1:K1";
+    const isPureRelMaster = isSupabaseMaster && supaCtx?.phase9CalcMode === "pure_relational";
     const needHeaderLookup = Boolean(workMonthKey) || selectedMonths.some((m) => !targetCols.includes(String(m || "").trim().toUpperCase()));
     let headers = [];
     if (needHeaderLookup) {
-      const headersResp = await withRetry(() => sheets.spreadsheets.values.get({
-        spreadsheetId: masterSheetId,
-        range: headerRange,
-        valueRenderOption: "FORMATTED_VALUE"
-      }));
-      headers = headersResp.data.values?.[0] || [];
+      if (isPureRelMaster) {
+        const { loadPersistedOrEvaluateMasterComparisonTab } = await import("./nativeMasterComparisonService.js");
+        const plCompGrid = await loadPersistedOrEvaluateMasterComparisonTab(supaCtx, "PLComp");
+        const cStart = isInclUnrec ? 19 : 5;
+        headers = (plCompGrid?.[0] || [])
+          .slice(cStart, cStart + 6)
+          .map((h) => (typeof h === "number" ? formatSerialDateIfNumeric(h) : (h ?? "")));
+      } else {
+        const headersResp = await withRetry(() => sheets.spreadsheets.values.get({
+          spreadsheetId: masterSheetId,
+          range: headerRange,
+          valueRenderOption: "FORMATTED_VALUE"
+        }));
+        headers = headersResp.data.values?.[0] || [];
+      }
     }
 
     const resolvedSelectedCols = [];
@@ -4143,18 +4246,21 @@ export async function handleEomPushOutgoings(req, res, sheets) {
     const checkboxRange = isInclUnrec ? "PLComp!T87:Y87" : "PLComp!F87:K87";
     const checkboxRow = targetCols.map(col => resolvedSelectedCols.includes(col));
 
-    await withRetry(() => sheets.spreadsheets.values.update({
-      spreadsheetId: masterSheetId,
-      range: checkboxRange,
-      valueInputOption: "USER_ENTERED",
-      requestBody: { values: [checkboxRow] }
-    }));
+    if (!isPureRelMaster) {
+      await withRetry(() => sheets.spreadsheets.values.update({
+        spreadsheetId: masterSheetId,
+        range: checkboxRange,
+        valueInputOption: "USER_ENTERED",
+        requestBody: { values: [checkboxRow] }
+      }));
+    }
 
     // 2. Execute pushOutgoings natively when in Supabase engine mode, or via Master Web App otherwise
     let gasData = null;
     if (isSupabaseMaster) {
       gasData = await pushOutgoingsToClientSheetNative(sheets, supaCtx.clientName || clientName, {
         includeUnreconciled: isInclUnrec,
+        ...(isPureRelMaster ? { selectedCheckboxes: checkboxRow } : {}),
       });
       if (!gasData || gasData.success === false) {
         return res.status(200).json({
@@ -6761,6 +6867,131 @@ export function computeOverheadRightTableAndAnalysis_(leftRows = []) {
  * from Client Sheet Outgoings & Budget) and builds leftRows + rightRows + analysis.
  */
 async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOverrides = null, clientName = "", explicitClientSheetId = "") {
+  const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId }).catch(() => null);
+  const isPureRelMaster = Boolean(supaCtx?.masterMode === "supabase" && supaCtx?.phase9CalcMode === "pure_relational");
+
+  let currentMonthFormatted = "";
+  let fmtRows = [];
+  let rawG2 = null;
+  let unfmtRows = [];
+
+  // Resolve Client Sheet ID to fetch unrounded Outgoings actuals, delivery % (Col E), and unrounded Budget
+  let clientSheetId = extractSheetIdFromUrl(explicitClientSheetId) || explicitClientSheetId || "";
+  if (!clientSheetId && supaCtx?.clientSheetId) {
+    clientSheetId = supaCtx.clientSheetId;
+  }
+  if (!clientSheetId && masterSheetId && !isPureRelMaster) {
+    clientSheetId = await resolveClientSheetIdFromMaster(sheets, masterSheetId).catch(() => "");
+  }
+
+  let outgoingsEntries = [];
+  const outgoingsQueuesByCat = new Map();
+  const budgetByCatLower = new Map();
+  let hasUnroundedBudget = false;
+
+  if (isPureRelMaster) {
+    const sb = getSupabaseAdmin();
+    let mgmtGrid = null;
+    if (sb && supaCtx.clientId) {
+      const { data: cfgRow } = await sb
+        .from("pulse_master_sync_configs")
+        .select("master_mgmt_rep_grid")
+        .eq("client_id", supaCtx.clientId)
+        .maybeSingle();
+      if (Array.isArray(cfgRow?.master_mgmt_rep_grid) && cfgRow.master_mgmt_rep_grid.length > 490) {
+        mgmtGrid = cfgRow.master_mgmt_rep_grid;
+      }
+    }
+    if (!mgmtGrid) {
+      const computed = await computeNativeMgmtRepForClient({
+        sheets: null,
+        clientName: supaCtx.clientName || clientName,
+        clientSheetId: supaCtx.clientSheetId || clientSheetId,
+        masterSheetId: supaCtx.masterSheetId || masterSheetId,
+        persistToSupabase: true,
+      });
+      mgmtGrid = computed?.mgmtGrid || [];
+    }
+    const rawB1 = mgmtGrid?.[0]?.[1];
+    currentMonthFormatted = typeof rawB1 === "number" ? formatSerialDateIfNumeric(rawB1) : String(rawB1 || "").trim();
+    rawG2 = mgmtGrid?.[1]?.[6];
+    const slicedBlock = [];
+    for (let r0 = 370; r0 <= 492; r0++) {
+      slicedBlock.push((mgmtGrid[r0] || []).slice(0, 6));
+    }
+    fmtRows = slicedBlock;
+    unfmtRows = slicedBlock;
+
+    if (clientSheetId) {
+      const { loadNativeClientTabRecordsBatch } = await import("./nativeClientCalcService.js");
+      const clientRecs = await loadNativeClientTabRecordsBatch(supaCtx, ["Outgoings", "Budget"], {
+        source: "db",
+        valuesOnly: true,
+        includeNotes: false,
+      }).catch((e) => {
+        console.warn(`readAndParseOverheadExpenses_ relational Outgoings/Budget warning for ${clientSheetId}:`, e.message);
+        return null;
+      });
+      const outGrid = clientRecs?.Outgoings?.values_grid || [];
+      const budGrid = clientRecs?.Budget?.values_grid || [];
+      const outHdrUnfmt = (outGrid[0] || []).slice(0, 55);
+      const outHdrFmt = outHdrUnfmt.map((h) => (typeof h === "number" ? formatSerialDateIfNumeric(h) : h));
+      const outRowsUnfmt = outGrid.slice(124, 228).map((r) => (Array.isArray(r) ? r.slice(0, 55) : []));
+      const outRowsFmt = outRowsUnfmt;
+      const budgetRowsUnfmt = budGrid.slice(148, 253).map((r) => (Array.isArray(r) ? r.slice(0, 67) : []));
+
+      let g2Col1 = Number.isFinite(Number(rawG2)) && Number(rawG2) >= 1 ? Math.round(Number(rawG2)) : -1;
+      if (g2Col1 <= 0 && currentMonthFormatted) {
+        const targetKey = parseOutgoingsHeaderMonthKey_(currentMonthFormatted);
+        if (targetKey) {
+          for (let c = 0; c < outHdrUnfmt.length; c++) {
+            const k = parseOutgoingsHeaderMonthKey_(outHdrFmt[c]) || parseOutgoingsHeaderMonthKey_(outHdrUnfmt[c]);
+            if (k === targetKey) {
+              g2Col1 = c + 1;
+              break;
+            }
+          }
+        }
+      }
+
+      if (g2Col1 > 0) {
+        for (let r = 0; r < outRowsUnfmt.length; r++) {
+          const fR = outRowsFmt[r] || [];
+          const uR = outRowsUnfmt[r] || [];
+          const rawCat = String(uR[0] ?? "").trim();
+          if (!rawCat) continue;
+          const isTotal = /^total other expenses/i.test(rawCat);
+          const isNonDelTotal = /total other expenses\s*-\s*non-del/i.test(rawCat) || /^total other expenses$/i.test(rawCat);
+          const isDelTotal = /total other expenses\s*-\s*delivery/i.test(rawCat);
+          let delInfo;
+          if (isDelTotal) delInfo = { deliveryPct: "100%", isDelivery: true };
+          else if (isNonDelTotal || isTotal) delInfo = { deliveryPct: "0%", isDelivery: false };
+          else if (/^recharged expenses/i.test(rawCat) && (uR[4] === "" || uR[4] === undefined || uR[4] === null)) delInfo = { deliveryPct: "100%", isDelivery: true };
+          else delInfo = parseDeliveryPctInfo_(fR[4], uR[4]);
+          const rawActCell = uR[g2Col1 - 1];
+          const unroundedActual = (rawActCell === "" || rawActCell === undefined || rawActCell === null) ? 0 : (parseNumericValue_(rawActCell) ?? 0);
+          const entry = {
+            category: rawCat,
+            categoryLower: rawCat.toLowerCase(),
+            unroundedActual,
+            deliveryPct: delInfo.deliveryPct,
+            isDelivery: delInfo.isDelivery,
+          };
+          outgoingsEntries.push(entry);
+          if (!outgoingsQueuesByCat.has(entry.categoryLower)) outgoingsQueuesByCat.set(entry.categoryLower, []);
+          outgoingsQueuesByCat.get(entry.categoryLower).push(entry);
+        }
+        hasUnroundedBudget = true;
+        for (let r = 0; r < budgetRowsUnfmt.length; r++) {
+          const bRow = budgetRowsUnfmt[r] || [];
+          const bCat = String(bRow[0] ?? "").trim();
+          if (!bCat) continue;
+          const bKey = bCat.toLowerCase();
+          if (!budgetByCatLower.has(bKey)) budgetByCatLower.set(bKey, bRow[g2Col1 - 1]);
+        }
+      }
+    }
+  } else {
   const [fmtResp, unfmtResp] = await Promise.all([
     withRetry(() => sheets.spreadsheets.values.batchGet({
       spreadsheetId: masterSheetId,
@@ -6774,27 +7005,10 @@ async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOver
     }))
   ]);
 
-  const currentMonthFormatted = String(fmtResp.data.valueRanges?.[0]?.values?.[0]?.[0] || "").trim();
-  const fmtRows = fmtResp.data.valueRanges?.[1]?.values || [];
-  const rawG2 = unfmtResp.data.valueRanges?.[0]?.values?.[0]?.[0];
-  const unfmtRows = unfmtResp.data.valueRanges?.[1]?.values || [];
-
-  // Resolve Client Sheet ID to fetch unrounded Outgoings actuals, delivery % (Col E), and unrounded Budget
-  let clientSheetId = extractSheetIdFromUrl(explicitClientSheetId) || explicitClientSheetId || "";
-  if (!clientSheetId) {
-    try {
-      const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId });
-      if (supaCtx?.clientSheetId) clientSheetId = supaCtx.clientSheetId;
-    } catch (_) { }
-  }
-  if (!clientSheetId && masterSheetId) {
-    clientSheetId = await resolveClientSheetIdFromMaster(sheets, masterSheetId).catch(() => "");
-  }
-
-  let outgoingsEntries = [];
-  const outgoingsQueuesByCat = new Map();
-  const budgetByCatLower = new Map();
-  let hasUnroundedBudget = false;
+  currentMonthFormatted = String(fmtResp.data.valueRanges?.[0]?.values?.[0]?.[0] || "").trim();
+  fmtRows = fmtResp.data.valueRanges?.[1]?.values || [];
+  rawG2 = unfmtResp.data.valueRanges?.[0]?.values?.[0]?.[0];
+  unfmtRows = unfmtResp.data.valueRanges?.[1]?.values || [];
 
   if (clientSheetId) {
     try {
@@ -6887,6 +7101,7 @@ async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOver
     } catch (outErr) {
       console.warn(`readAndParseOverheadExpenses_ client sheet Outgoings/Budget warning for ${clientSheetId}:`, outErr.message);
     }
+  }
   }
 
   const leftHeaders = fmtRows[0] || ["", "Actual", "Budget", "Variance", "%"];
@@ -7235,13 +7450,44 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
       return res.status(400).json({ success: false, error: "checkboxOverrides map is required." });
     }
 
-    // Read MgmtRep!A372:F493 (from Supabase virtual grid or Google Sheet) to build the exact 122-row boolean column
-    const currentResp = await withRetry(() => sheets.spreadsheets.values.get({
-      spreadsheetId: mId,
-      range: "MgmtRep!A372:F493",
-      valueRenderOption: "UNFORMATTED_VALUE"
-    }));
-    const rawRows = currentResp.data.values || [];
+    const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: mId }).catch(() => null);
+    const isPureRelMaster = Boolean(supaCtx?.masterMode === "supabase" && supaCtx?.phase9CalcMode === "pure_relational");
+
+    let rawRows = [];
+    if (isPureRelMaster) {
+      const sb = getSupabaseAdmin();
+      let mgmtGrid = null;
+      if (sb && supaCtx.clientId) {
+        const { data: cfgRow } = await sb
+          .from("pulse_master_sync_configs")
+          .select("master_mgmt_rep_grid")
+          .eq("client_id", supaCtx.clientId)
+          .maybeSingle();
+        if (Array.isArray(cfgRow?.master_mgmt_rep_grid) && cfgRow.master_mgmt_rep_grid.length > 490) {
+          mgmtGrid = cfgRow.master_mgmt_rep_grid;
+        }
+      }
+      if (!mgmtGrid) {
+        const computed = await computeNativeMgmtRepForClient({
+          sheets: null,
+          clientName: supaCtx.clientName || clientName,
+          clientSheetId: supaCtx.clientSheetId || "",
+          masterSheetId: supaCtx.masterSheetId || mId,
+          reportMonthKey,
+          persistToSupabase: true,
+        });
+        mgmtGrid = computed?.mgmtGrid || [];
+      }
+      rawRows = mgmtGrid.slice(371, 493).map((r) => (Array.isArray(r) ? r.slice(0, 6) : []));
+    } else {
+      // Read MgmtRep!A372:F493 (from Supabase virtual grid or Google Sheet) to build the exact 122-row boolean column
+      const currentResp = await withRetry(() => sheets.spreadsheets.values.get({
+        spreadsheetId: mId,
+        range: "MgmtRep!A372:F493",
+        valueRenderOption: "UNFORMATTED_VALUE"
+      }));
+      rawRows = currentResp.data.values || [];
+    }
 
     const colFValues = [];
     const checkedCategoriesMap = Object.create(null);
@@ -7267,7 +7513,6 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
       }
     }
 
-    const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: mId });
     if (!supaCtx || supaCtx.masterMode !== "supabase") {
       try {
         await withRetry(() => sheets.spreadsheets.values.update({
@@ -7280,7 +7525,7 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
     }
 
     await computeNativeMgmtRepForClient({
-      sheets,
+      sheets: isPureRelMaster ? null : sheets,
       clientName: supaCtx?.clientName || clientName,
       masterSheetId: mId,
       reportMonthKey,
@@ -7761,7 +8006,7 @@ function parseRevFromAppRowsToAccountingItems_(rfaRows = [], monthKey) {
   return accountingItems;
 }
 
-async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId, monthKey, clientSheetId = null) {
+async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId, monthKey, clientSheetId = null, clientName = "") {
   let accountingItems = [];
   const pulseItems = [];
 
@@ -7770,43 +8015,84 @@ async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId, monthK
   const targetMonth = parseInt(mStr, 10) - 1; // 0-indexed
   const hasValidMonth = !isNaN(targetYear) && !isNaN(targetMonth);
 
-  let resolvedClientSheetId = clientSheetId || "";
-  if (hasValidMonth && !resolvedClientSheetId && masterSheetId) {
+  const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId }).catch(() => null);
+  const isPureRelMaster = Boolean(supaCtx?.masterMode === "supabase" && supaCtx?.phase9CalcMode === "pure_relational");
+
+  let resolvedClientSheetId = clientSheetId || supaCtx?.clientSheetId || "";
+  if (hasValidMonth && !resolvedClientSheetId && masterSheetId && !isPureRelMaster) {
     resolvedClientSheetId = await resolveClientSheetIdFromMaster(sheets, masterSheetId).catch(() => "");
   }
 
-  const [rfaResp, monthlyResp, confResp] = await Promise.all([
-    withRetry(() => sheets.spreadsheets.values.get({
-      spreadsheetId: masterSheetId,
-      range: "RevFromApp!A2:H5000",
-      valueRenderOption: "FORMATTED_VALUE"
-    })).catch((rfaErr) => {
-      console.warn("Could not read RevFromApp:", rfaErr.message);
-      return null;
-    }),
-    hasValidMonth
-      ? withRetry(() => sheets.spreadsheets.values.get({
-        spreadsheetId: resolvedClientSheetId || masterSheetId,
-        range: resolvedClientSheetId ? "Monthly!A1:H2850" : "MthlyClient!A1:H2850",
-        valueRenderOption: "UNFORMATTED_VALUE",
-        dateTimeRenderOption: "SERIAL_NUMBER"
-      })).catch((mErr) => {
-        console.warn("Could not read Monthly tab:", mErr.message);
+  let rfaResp = null;
+  let monthlyResp = null;
+  let confResp = null;
+
+  if (isPureRelMaster) {
+    const [{ preloadClientRelationalMasterBundle, buildBaseRawMasterTabsFromBundle }, { loadNativeClientTabRecordsBatch }] =
+      await Promise.all([
+        import("./relationalMasterService.js"),
+        import("./nativeClientCalcService.js"),
+      ]);
+    const [mBundle, clientRecs] = await Promise.all([
+      preloadClientRelationalMasterBundle(supaCtx, { tables: ["invoices"], source: "db" }).catch((e) => {
+        console.warn("Could not load relational RevFromApp:", e?.message);
         return null;
-      })
-      : Promise.resolve(null),
-    hasValidMonth && resolvedClientSheetId
-      ? withRetry(() => sheets.spreadsheets.values.get({
-        spreadsheetId: resolvedClientSheetId,
-        range: "Confirmed!A2:BJ5000",
-        valueRenderOption: "UNFORMATTED_VALUE",
-        dateTimeRenderOption: "SERIAL_NUMBER"
-      })).catch((cErr) => {
-        console.warn("Could not check recharged expenses from Confirmed:", cErr.message);
+      }),
+      hasValidMonth
+        ? loadNativeClientTabRecordsBatch(supaCtx, ["Monthly", "Confirmed"], {
+            source: "db",
+            valuesOnly: true,
+            includeNotes: false,
+          }).catch((e) => {
+            console.warn("Could not load relational Monthly/Confirmed:", e?.message);
+            return null;
+          })
+        : Promise.resolve(null),
+    ]);
+    if (mBundle) {
+      const built = buildBaseRawMasterTabsFromBundle(mBundle, ["RevFromApp"]);
+      rfaResp = { data: { values: (built?.RevFromApp || []).slice(1, 5000) } };
+    }
+    if (clientRecs?.Monthly?.values_grid) {
+      monthlyResp = { data: { values: clientRecs.Monthly.values_grid.slice(0, 2850) } };
+    }
+    if (clientRecs?.Confirmed?.values_grid) {
+      confResp = { data: { values: clientRecs.Confirmed.values_grid.slice(1, 5000) } };
+    }
+  } else {
+    [rfaResp, monthlyResp, confResp] = await Promise.all([
+      withRetry(() => sheets.spreadsheets.values.get({
+        spreadsheetId: masterSheetId,
+        range: "RevFromApp!A2:H5000",
+        valueRenderOption: "FORMATTED_VALUE"
+      })).catch((rfaErr) => {
+        console.warn("Could not read RevFromApp:", rfaErr.message);
         return null;
-      })
-      : Promise.resolve(null),
-  ]);
+      }),
+      hasValidMonth
+        ? withRetry(() => sheets.spreadsheets.values.get({
+          spreadsheetId: resolvedClientSheetId || masterSheetId,
+          range: resolvedClientSheetId ? "Monthly!A1:H2850" : "MthlyClient!A1:H2850",
+          valueRenderOption: "UNFORMATTED_VALUE",
+          dateTimeRenderOption: "SERIAL_NUMBER"
+        })).catch((mErr) => {
+          console.warn("Could not read Monthly tab:", mErr.message);
+          return null;
+        })
+        : Promise.resolve(null),
+      hasValidMonth && resolvedClientSheetId
+        ? withRetry(() => sheets.spreadsheets.values.get({
+          spreadsheetId: resolvedClientSheetId,
+          range: "Confirmed!A2:BJ5000",
+          valueRenderOption: "UNFORMATTED_VALUE",
+          dateTimeRenderOption: "SERIAL_NUMBER"
+        })).catch((cErr) => {
+          console.warn("Could not check recharged expenses from Confirmed:", cErr.message);
+          return null;
+        })
+        : Promise.resolve(null),
+    ]);
+  }
 
   // 1. Parse RevFromApp (strictly matching target monthKey)
   if (rfaResp) {
@@ -7934,12 +8220,19 @@ async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId, monthK
   // Fallback: If Monthly tab block yielded 0 items, check RevComp!A10:D
   if (pulseItems.length === 0) {
     try {
-      const rcResp = await withRetry(() => sheets.spreadsheets.values.get({
-        spreadsheetId: masterSheetId,
-        range: "RevComp!A10:D150",
-        valueRenderOption: "FORMATTED_VALUE"
-      }));
-      const rcRows = (rcResp.data.values || []).slice(1);
+      let rcRows = [];
+      if (isPureRelMaster) {
+        const { loadPersistedOrEvaluateMasterComparisonTab } = await import("./nativeMasterComparisonService.js");
+        const rcGrid = await loadPersistedOrEvaluateMasterComparisonTab(supaCtx, "RevComp");
+        rcRows = (rcGrid || []).slice(10, 150);
+      } else {
+        const rcResp = await withRetry(() => sheets.spreadsheets.values.get({
+          spreadsheetId: masterSheetId,
+          range: "RevComp!A10:D150",
+          valueRenderOption: "FORMATTED_VALUE"
+        }));
+        rcRows = (rcResp.data.values || []).slice(1);
+      }
       rcRows.forEach((r, idx) => {
         const client = String(r[0] || "").trim();
         const dashRev = parseFloat(String(r[1] || "").replace(/[£,\s]/g, "")) || 0;
@@ -8474,7 +8767,7 @@ export async function handleEomRunRevenueComparison(req, res, sheets) {
       }
     } else {
       // Extract fresh data from Client Sheet (Monthly) & Master Sheet (RevFromApp)
-      const extracted = await extractRevenueItemsFromMasterSheet_(sheets, masterSheetId, monthKey, clientSheetId);
+      const extracted = await extractRevenueItemsFromMasterSheet_(sheets, masterSheetId, monthKey, clientSheetId, clientName);
       accountingItems = extracted.accountingItems;
       pulseItems = extracted.pulseItems;
     }

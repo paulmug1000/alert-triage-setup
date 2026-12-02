@@ -93,8 +93,9 @@ export const BRIDGE_RELATIONAL_SYNC_TABLES = [
  */
 export async function getLatestBridgeSourceUpdatedAtMs_(supabase, ctx) {
   if (!supabase || !ctx?.clientId) return NaN;
+  const isPureRelational = ctx.phase9CalcMode === "pure_relational";
   const watchRelational = Boolean(
-    ctx.phase9CalcMode === "pure_relational" ||
+    isPureRelational ||
     ctx.gridStorageRetired ||
     ctx.jobsWriteMode === "relational_direct" ||
     ctx.inputsMode === "relational" ||
@@ -102,17 +103,19 @@ export async function getLatestBridgeSourceUpdatedAtMs_(supabase, ctx) {
     ctx.clientComputeMode === "native"
   );
 
-  const queries = [
-    Promise.resolve(
-      supabase
-        .from("pulse_client_tab_blueprints")
-        .select("updated_at")
-        .eq("client_id", ctx.clientId)
-        .in("tab_name", BRIDGE_ALL_SYNCED_TABS)
-        .order("updated_at", { ascending: false })
-        .limit(1)
-    ),
-  ];
+  const queries = isPureRelational
+    ? []
+    : [
+        Promise.resolve(
+          supabase
+            .from("pulse_client_tab_blueprints")
+            .select("updated_at")
+            .eq("client_id", ctx.clientId)
+            .in("tab_name", BRIDGE_ALL_SYNCED_TABS)
+            .order("updated_at", { ascending: false })
+            .limit(1)
+        ),
+      ];
 
   if (watchRelational) {
     for (const tableName of BRIDGE_RELATIONAL_SYNC_TABLES) {
@@ -4196,10 +4199,10 @@ export async function setClientSheetBridgeMode(sheets, clientName, targetMode) {
 
   let { data: clientRow, error } = await supabase
     .from("clients")
-    .select("id, client_name, client_mode, client_compute_mode, client_sheet_id, grid_storage_retired, metadata")
+    .select("id, client_name, client_mode, client_compute_mode, phase9_calc_mode, client_sheet_id, grid_storage_retired, metadata")
     .eq("client_name", clientName)
     .maybeSingle();
-  if (error && String(error.message || "").includes("client_compute_mode")) {
+  if (error && /client_compute_mode|phase9_calc_mode/i.test(String(error.message || ""))) {
     ({ data: clientRow, error } = await supabase
       .from("clients")
       .select("id, client_name, client_mode, client_sheet_id, grid_storage_retired, metadata")
@@ -4208,6 +4211,8 @@ export async function setClientSheetBridgeMode(sheets, clientName, targetMode) {
   }
   if (error || !clientRow) throw new Error(`Client "${clientName}" not found.`);
 
+  const phase9Mode = String(clientRow.phase9_calc_mode || clientRow.metadata?.phase9_calc_mode || "blueprint_ast").trim().toLowerCase();
+
   if (cleanMode !== "off") {
     if (clientRow.client_mode !== "supabase") {
       throw new Error(`Enable Client Portal Supabase engine (Step 5) for "${clientName}" before enabling the Google Sheet bridge.`);
@@ -4215,20 +4220,33 @@ export async function setClientSheetBridgeMode(sheets, clientName, targetMode) {
     if (!clientRow.client_sheet_id || isVirtualSupabaseSheetId(clientRow.client_sheet_id)) {
       throw new Error(`"${clientName}" has no Google Client Sheet linked for bidirectional syncing.`);
     }
-    const { count: blueprintTabCount } = await supabase
-      .from("pulse_client_tab_blueprints")
-      .select("id", { count: "exact", head: true })
-      .eq("client_id", clientRow.id)
-      .then((r) => r)
-      .catch(() => ({ count: 0 }));
-    let effectiveClientTabCount = blueprintTabCount || 0;
-    if (!effectiveClientTabCount && !clientRow.grid_storage_retired) {
-      const { count: clientTabCount } = await supabase
-        .from("master_sheet_grids")
-        .select("id", { count: "exact", head: true })
-        .eq("client_name", clientRow.client_name)
-        .or("sheet_role.eq.client,and(sheet_role.eq.master,tab_name.like.Client::%)");
-      effectiveClientTabCount = clientTabCount || 0;
+    let effectiveClientTabCount = 0;
+    if (phase9Mode === "pure_relational") {
+      const { count: tkiCount } = await supabase
+        .from("tenant_key_info")
+        .select("client_id", { count: "exact", head: true })
+        .eq("client_id", clientRow.id);
+      effectiveClientTabCount = tkiCount || 0;
+    } else {
+      let blueprintTabCount = 0;
+      try {
+        const bpRes = await supabase
+          .from("pulse_client_tab_blueprints")
+          .select("id", { count: "exact", head: true })
+          .eq("client_id", clientRow.id);
+        blueprintTabCount = bpRes?.count || 0;
+      } catch {
+        blueprintTabCount = 0;
+      }
+      effectiveClientTabCount = blueprintTabCount || 0;
+      if (!effectiveClientTabCount && !clientRow.grid_storage_retired) {
+        const { count: clientTabCount } = await supabase
+          .from("master_sheet_grids")
+          .select("id", { count: "exact", head: true })
+          .eq("client_name", clientRow.client_name)
+          .or("sheet_role.eq.client,and(sheet_role.eq.master,tab_name.like.Client::%)");
+        effectiveClientTabCount = clientTabCount || 0;
+      }
     }
     if (!effectiveClientTabCount) {
       throw new Error(`Run "Push sheet data to Supabase" (Step 4) for "${clientName}" before enabling the Google Sheet bridge.`);
@@ -4242,6 +4260,7 @@ export async function setClientSheetBridgeMode(sheets, clientName, targetMode) {
         clientMode: clientRow.client_mode,
         gridStorageRetired: Boolean(clientRow.grid_storage_retired),
         clientComputeMode: String(clientRow.client_compute_mode || clientRow.metadata?.client_compute_mode || "grid_gas").trim().toLowerCase(),
+        phase9CalcMode: phase9Mode,
       };
     const prevBridgeMode = String(clientRow.metadata?.sheet_bridge_mode || "off").trim().toLowerCase();
     const existingBase = await loadBaselineRecord_(supabase, ctx);

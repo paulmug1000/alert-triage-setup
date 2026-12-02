@@ -1970,8 +1970,8 @@ export async function getVirtualTabGridForWrite_(ctx, sheetRole, tabName, rawShe
         _gridMemoryCache.delete(cacheKey);
       }
     } else if (sheetRole === "client" && ctx.clientComputeMode === "native") {
-      if (tabName === "Confirmed" || tabName === "Pipeline") {
-        // Relational jobs in pulse_jobs can change without rewriting blueprint JSONB; fail closed without Redis.
+      if (ctx.phase9CalcMode === "pure_relational" || tabName === "Confirmed" || tabName === "Pipeline") {
+        // Pure relational tabs and relational jobs can change without touching blueprint JSONB; fail closed without Redis.
         _gridMemoryCache.delete(cacheKey);
       } else if (supabase && ctx.clientId) {
         try {
@@ -2753,7 +2753,10 @@ export const PHASE4_MASTER_TAB_SET_ = new Set([
  */
 export async function syncStructuredKeyInfoFromGrid_(ctx, keyInfoGrid, extraGrids = {}) {
   const supabase = getSupabaseAdmin();
-  const hasKi = Array.isArray(keyInfoGrid) || Array.isArray(extraGrids?.masterKeyInfoGrid);
+  const hasKi =
+    Array.isArray(keyInfoGrid) ||
+    Array.isArray(extraGrids?.masterKeyInfoGrid) ||
+    Array.isArray(extraGrids?.clientKeyInfoGrid);
   const hasDca = Array.isArray(extraGrids?.dataChgAlertGrid);
   if (!supabase || (!hasKi && !hasDca) || !ctx?.clientId) return;
 
@@ -2772,6 +2775,7 @@ export async function syncStructuredKeyInfoFromGrid_(ctx, keyInfoGrid, extraGrid
     dataChgAlertGrid: extraGrids?.dataChgAlertGrid || null,
     outgoingsA112: extraGrids?.outgoingsA112 ?? null,
     existingTenantKeyInfo: existingRows?.[0] || null,
+    preserveMasterOnlyFields: Boolean(extraGrids?.preserveMasterOnlyFields),
   });
 
   await upsertTenantKeyInfo(ctx, payload, { supabase });

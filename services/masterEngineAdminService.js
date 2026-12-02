@@ -3840,6 +3840,15 @@ export async function seedNewClientTemplatesToSupabase(
       await saveVirtualTabGrid_(ctx, "client", tabName, valuesGrid, formulasGrid, notesGrid);
     }
 
+    if (grids.KeyInfo?.values?.length) {
+      await syncStructuredKeyInfoFromGrid_(ctx, null, {
+        clientKeyInfoGrid: grids.KeyInfo.values,
+        preserveMasterOnlyFields: true,
+      }).catch((e) =>
+        console.warn("[seedNewClientTemplatesToSupabase] client tenant_key_info payroll tax sync warning:", e.message)
+      );
+    }
+
     if (shouldSyncNormalizedMirrorTables()) {
       await syncStructuredClientTablesFromGrids_(ctx, grids).catch((e) =>
         console.warn("[seedNewClientTemplatesToSupabase] Stage 4 relational sync warning:", e.message)
@@ -3987,6 +3996,25 @@ export async function promoteClientThroughPhase7And8(clientName, { triggeredBy =
     await runStep_("phase8f_pure_relational", async () => {
       const { promoteClientsToPureRelational } = await import("./phase8BridgeLayoutService.js");
       return promoteClientsToPureRelational({ clientName: cleanName, dryRun: false });
+    });
+  }
+
+  // 8. Phase 9: promote to pure_relational calc engine when Migration 0030 schema + FY start date are ready
+  if (ok7a && ok7b && ok7d && ok8a && stepResults.phase8f_pure_relational?.success) {
+    await runStep_("phase9_pure_relational", async () => {
+      const [{ checkPhase9FoundationSchemaStatus, loadTenantKeyInfo }, { setClientPhase9CalcMode }] = await Promise.all([
+        import("./tenantKeyInfoService.js"),
+        import("./calcEngine/pureRelationalCalcEngine.js"),
+      ]);
+      const p9Schema = await checkPhase9FoundationSchemaStatus({ bypassCache: true });
+      if (!p9Schema?.schemaReady) {
+        return { skipped: true, reason: "Migration 0030 schema not ready" };
+      }
+      const tki = await loadTenantKeyInfo(cleanName, { bypassCache: true });
+      if (!tki?.fy_start_date) {
+        return { skipped: true, reason: "tenant_key_info.fy_start_date not yet configured" };
+      }
+      return setClientPhase9CalcMode(cleanName, "pure_relational");
     });
   }
 

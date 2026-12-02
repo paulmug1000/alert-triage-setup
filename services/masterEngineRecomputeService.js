@@ -2078,7 +2078,10 @@ async function runSingleImmediateClientTabsPass_(
       throw relSyncErr;
     }
 
-    const sbTouch = metaTouchTabsImmediate.length > 0 && ctx.clientId ? getSupabaseAdmin() : null;
+    const sbTouch =
+      metaTouchTabsImmediate.length > 0 && ctx.clientId && ctx.phase9CalcMode !== "pure_relational"
+        ? getSupabaseAdmin()
+        : null;
     await Promise.all([
       ...immediateWriteTabs.map((t) => {
         const isFullySelfContained = FULLY_SELF_CONTAINED_CLIENT_TABS.has(t);
@@ -2973,7 +2976,7 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
           !anyConcurrent7d(t) &&
           (t === "Confirmed" || t === "Pipeline" || t === "Outgoings" || t === "OutgNotes")
       );
-      if (supabase7d && ctx.clientId && touchInputTabs.length > 0 && crossInstanceConcurrentTabs7d.size === 0) {
+      if (supabase7d && ctx.clientId && ctx.phase9CalcMode !== "pure_relational" && touchInputTabs.length > 0 && crossInstanceConcurrentTabs7d.size === 0) {
         try {
           await supabase7d
             .from("pulse_client_tab_blueprints")

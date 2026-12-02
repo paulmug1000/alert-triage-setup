@@ -1004,6 +1004,33 @@ export function projectRelationalModelToTabGrid({
   const invDefs = getInvoiceSlotDefs_(tabName);
   const expDefs = getExpenseSlotDefs_();
 
+  const baseNotesByRow = parseNotesByRowCol_(notesGrid);
+  for (let r0 = 1; r0 < formulasGrid.length; r0++) {
+    if (rowsToClear.has(r0)) continue;
+    const vRow = Array.isArray(valuesGrid[r0]) ? valuesGrid[r0] : [];
+    const fRow = Array.isArray(formulasGrid[r0]) ? formulasGrid[r0] : [];
+    if (isNonEmptyCell_(vRow[0]) || isNonEmptyCell_(vRow[1])) continue;
+    const rowNotes = baseNotesByRow.get(r0) || null;
+    for (const def of invDefs) {
+      if (isDeadBlankFormulaSlot_(r0, vRow, fRow, rowNotes, def, false, { isEmptyRow: true })) {
+        for (let rel = 0; rel < def.colCount; rel++) {
+          const c = def.startCol + rel;
+          if (c < vRow.length) vRow[c] = "";
+          if (c < fRow.length) fRow[c] = "";
+        }
+      }
+    }
+    for (const def of expDefs) {
+      if (isDeadBlankFormulaSlot_(r0, vRow, fRow, rowNotes, def, true, { isEmptyRow: true })) {
+        for (let rel = 0; rel < def.colCount; rel++) {
+          const c = def.startCol + rel;
+          if (c < vRow.length) vRow[c] = "";
+          if (c < fRow.length) fRow[c] = "";
+        }
+      }
+    }
+  }
+
   for (const job of jobs || []) {
     const baseRow0 = Number(job.sheet_row_num) - 1;
     if (!Number.isInteger(baseRow0) || baseRow0 < 1) continue;

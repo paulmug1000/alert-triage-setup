@@ -11,6 +11,7 @@ import {
 const {
   parseTabGridToRelationalModel,
   isDeadBlankFormulaSlot_,
+  projectPhase8ModelToTabGrid,
 } = await import("../../services/relationalJobsService.js");
 const {
   buildEmptyProjectChildRowClearWrites_,
@@ -138,6 +139,27 @@ test("Step 1: parseTabGridToRelationalModel ignores dead blank-evaluating slot f
       rowOffset: 1,
     }),
     true
+  );
+
+  // Verify projectPhase8ModelToTabGrid scrubs stray =AG3 on unoccupied blueprint rows
+  // even when occupiedRowRangesToClear does not include that row (e.g. Eleven Row 131 pattern).
+  const proj = projectPhase8ModelToTabGrid({
+    tabName: "Confirmed",
+    jobs: parsed.jobs,
+    baseValuesGrid: vGrid,
+    baseFormulasGrid: fGrid,
+    baseNotesGrid: {},
+    occupiedRowRangesToClear: [],
+  });
+  assert.equal(
+    proj.formulasGrid[2]?.[41] ?? "",
+    "",
+    "projectPhase8ModelToTabGrid must scrub stray dead blank-evaluating =AG formula from unoccupied blueprint row"
+  );
+  assert.equal(
+    proj.formulasGrid[1][41],
+    "=AG2",
+    "Parent job formula AP2 must remain intact"
   );
 });
 

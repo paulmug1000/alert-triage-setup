@@ -444,6 +444,17 @@ export async function writePrecomputedCache(preObjOrStr) {
  * payload and updates affected per-client counts/flags/noActionAnalysisResults in place,
  * avoiding a full AlertMemory table scan and compaction.
  */
+/**
+ * Returns true only when an expense discrepancy alert is for a missing expense
+ * (flag column 0 = "Missing cost?" / "Missing expense?" === "1").
+ * Active field discrepancies (VAT/amount/date/status mismatch, duplicate app ID)
+ * must never be optimistically suppressed just because the expense was assigned.
+ */
+export function isMissingExpenseDiscrepancyAlert(alert) {
+  if (!alert) return false;
+  return String(alert.data?.flags?.[0] ?? "").trim() === "1";
+}
+
 export async function removeAlertFingerprintFromPrecomputed(fingerprintHash) {
   const cleanHash = String(fingerprintHash || "").trim();
   if (!cleanHash) {
@@ -551,21 +562,23 @@ export async function removeAlertFingerprintFromPrecomputed(fingerprintHash) {
           fKey === "passThroughDashboardDiscr" ||
           fKey === "expenseDashboardDiscr"
         ) {
-          const txId = a.summary?.transactionId || a.summary?.appId || a.summary?.reference || a.summary?.id;
-          if (txId !== undefined && txId !== null && txId !== "") {
-            const s = String(txId).trim();
-            const clean = s.replace(/^#/, "");
-            if (!storeExpIdsByClient[k]) storeExpIdsByClient[k] = [];
-            storeExpIdsByClient[k].push(s);
-            if (clean !== s) storeExpIdsByClient[k].push(clean);
-            if (fKey === "passThroughDashboardDiscr") {
-              if (!storePassIdsByClient[k]) storePassIdsByClient[k] = [];
-              storePassIdsByClient[k].push(s);
-              if (clean !== s) storePassIdsByClient[k].push(clean);
-            } else {
-              if (!storeContrIdsByClient[k]) storeContrIdsByClient[k] = [];
-              storeContrIdsByClient[k].push(s);
-              if (clean !== s) storeContrIdsByClient[k].push(clean);
+          if (isMissingExpenseDiscrepancyAlert(a)) {
+            const txId = a.summary?.transactionId || a.summary?.appId || a.summary?.reference || a.summary?.id;
+            if (txId !== undefined && txId !== null && txId !== "") {
+              const s = String(txId).trim();
+              const clean = s.replace(/^#/, "");
+              if (!storeExpIdsByClient[k]) storeExpIdsByClient[k] = [];
+              storeExpIdsByClient[k].push(s);
+              if (clean !== s) storeExpIdsByClient[k].push(clean);
+              if (fKey === "passThroughDashboardDiscr") {
+                if (!storePassIdsByClient[k]) storePassIdsByClient[k] = [];
+                storePassIdsByClient[k].push(s);
+                if (clean !== s) storePassIdsByClient[k].push(clean);
+              } else {
+                if (!storeContrIdsByClient[k]) storeContrIdsByClient[k] = [];
+                storeContrIdsByClient[k].push(s);
+                if (clean !== s) storeContrIdsByClient[k].push(clean);
+              }
             }
           }
         }
@@ -1282,21 +1295,23 @@ export async function handleGetPrecomputed(req, res, sheets) {
       }
 
       if (flagKey === "contractorsDashboardDiscr" || flagKey === "passThroughDashboardDiscr" || flagKey === "expenseDashboardDiscr") {
-        const txId = alert.summary?.transactionId || alert.summary?.appId || alert.summary?.reference || alert.summary?.id;
-        if (txId !== undefined && txId !== null && txId !== "") {
-          if (!activeExpenseIdsByClient[key]) activeExpenseIdsByClient[key] = [];
-          const s = String(txId).trim();
-          const clean = s.replace(/^#/, "");
-          activeExpenseIdsByClient[key].push(s);
-          if (clean !== s) activeExpenseIdsByClient[key].push(clean);
-          if (flagKey === "passThroughDashboardDiscr") {
-            if (!activePassThroughExpenseIdsByClient[key]) activePassThroughExpenseIdsByClient[key] = [];
-            activePassThroughExpenseIdsByClient[key].push(s);
-            if (clean !== s) activePassThroughExpenseIdsByClient[key].push(clean);
-          } else {
-            if (!activeContractorExpenseIdsByClient[key]) activeContractorExpenseIdsByClient[key] = [];
-            activeContractorExpenseIdsByClient[key].push(s);
-            if (clean !== s) activeContractorExpenseIdsByClient[key].push(clean);
+        if (isMissingExpenseDiscrepancyAlert(alert)) {
+          const txId = alert.summary?.transactionId || alert.summary?.appId || alert.summary?.reference || alert.summary?.id;
+          if (txId !== undefined && txId !== null && txId !== "") {
+            if (!activeExpenseIdsByClient[key]) activeExpenseIdsByClient[key] = [];
+            const s = String(txId).trim();
+            const clean = s.replace(/^#/, "");
+            activeExpenseIdsByClient[key].push(s);
+            if (clean !== s) activeExpenseIdsByClient[key].push(clean);
+            if (flagKey === "passThroughDashboardDiscr") {
+              if (!activePassThroughExpenseIdsByClient[key]) activePassThroughExpenseIdsByClient[key] = [];
+              activePassThroughExpenseIdsByClient[key].push(s);
+              if (clean !== s) activePassThroughExpenseIdsByClient[key].push(clean);
+            } else {
+              if (!activeContractorExpenseIdsByClient[key]) activeContractorExpenseIdsByClient[key] = [];
+              activeContractorExpenseIdsByClient[key].push(s);
+              if (clean !== s) activeContractorExpenseIdsByClient[key].push(clean);
+            }
           }
         }
       }

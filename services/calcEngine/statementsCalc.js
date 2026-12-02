@@ -1099,7 +1099,7 @@ export function computeCash({
     }
     const res = evaluateAdjEntry_(entry, m, rowNum);
     if (res.ok) {
-      if (res.cleared) return blankWhenEmpty ? "" : 0;
+      if (res.cleared) return "";
       return res.value;
     }
     return defaultVal;

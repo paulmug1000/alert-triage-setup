@@ -1140,7 +1140,15 @@ export async function applyTriageCellUpdatesDirect({
   });
 
   if (safeUpdates.length === 0) {
-    return { handled: false };
+    return {
+      handled: true,
+      success: true,
+      writeTab,
+      cellsWritten: 0,
+      safeCellUpdates: [],
+      clientName: sbCtx.clientName,
+      masterSheetId: sbCtx.masterSheetId,
+    };
   }
 
   const invColToSlot = writeTab === "Confirmed"

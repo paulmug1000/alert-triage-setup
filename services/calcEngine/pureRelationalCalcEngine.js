@@ -763,6 +763,24 @@ export async function recalculateClientPureRelational({
     rawRow[30] = cr.pipeline_input_vat_on_cost_paid;
     rawRow[31] = cr.confirmed_output_vat_on_cash_in;
     rawRow[32] = cr.confirmed_input_vat_on_cost_paid;
+    rawRow[34] = cr.confirmed_net_invoiced_raised;
+    rawRow[35] = cr.confirmed_net_invoiced_paid;
+    rawRow[37] = cr.pipeline_revenue_unweighted;
+    rawRow[39] = cr.confirmed_income_booked;
+    rawRow[40] = cr.pipeline_income_booked;
+    rawRow[42] = cr.confirmed_revenue_booked;
+    rawRow[43] = cr.pipeline_revenue_booked;
+    rawRow[45] = cr.confirmed_net_direct_costs_rec;
+    if (rawRow.length > 225) {
+      rawRow[226] = cr.confirmed_retainer_income;
+      rawRow[227] = cr.confirmed_project_income;
+      rawRow[228] = cr.confirmed_retainer_revenue;
+      rawRow[229] = cr.confirmed_project_revenue;
+      rawRow[230] = cr.pipeline_retainer_income;
+      rawRow[231] = cr.pipeline_project_income;
+      rawRow[232] = cr.pipeline_retainer_revenue;
+      rawRow[233] = cr.pipeline_project_revenue;
+    }
     return {
       client_id: clientId,
       client_name: resolvedName,

@@ -71,7 +71,10 @@ import {
   verifyRelationalInputsParity,
   buildCashSemanticKeys_,
   parseOutgNotesTabToContractorEntries,
+  preloadClientRelationalInputsBundle,
+  reconstructRelationalTabFromBundle,
 } from "./relationalInputsService.js";
+import { preloadClientRelationalJobsBundle } from "./relationalJobsService.js";
 import {
   getToleranceValues,
   matchInvoiceRowByNumberAndRule,
@@ -289,7 +292,101 @@ export function applyNormalizedCellWrite_(targetObj, formulaObj, key, tabName, r
   return { value: finalVal, formula: "" };
 }
 
-export async function getLiveClientTabGrid_(sbCtx, tabName, { includeNotes = false, valuesOnly = true } = {}) {
+const LIVE_FINANCIAL_GRID_TABS = new Set(["KeyInfo", "Cash", "Performance", "Dashboard", "VAT", "Year0Data"]);
+const LIVE_INPUT_GRID_TABS = new Set(["Outgoings", "OutgNotes", "Salaries", "Budget", "NBtoFind"]);
+const LIVE_JOB_GRID_TABS = new Set(["Confirmed", "Pipeline"]);
+
+export async function getLiveClientTabGrid_(
+  sbCtx,
+  tabName,
+  { includeNotes = false, valuesOnly = true, forceMode = null } = {}
+) {
+  if (!sbCtx || !tabName) return { data: null };
+  const useRel = forceMode !== "grid";
+
+  if (useRel && sbCtx.clientId) {
+    if (LIVE_FINANCIAL_GRID_TABS.has(tabName) && sbCtx.financialsMode === "relational") {
+      try {
+        const { loadRelationalFinancialGrids } = await import("./relationalFinancialViewHelper.js");
+        const { tabs } = await loadRelationalFinancialGrids(sbCtx, [tabName], {
+          includeFormulas: !valuesOnly,
+          includeCashAdjustments: tabName === "Cash" && (!valuesOnly || includeNotes),
+        });
+        const rec = tabs?.[tabName] || null;
+        if (rec && Array.isArray(rec.values_grid) && (tabName !== "KeyInfo" || rec.values_grid.length > 0)) {
+          return { data: rec };
+        }
+      } catch { }
+    }
+
+    if (LIVE_INPUT_GRID_TABS.has(tabName) && sbCtx.inputsMode === "relational") {
+      try {
+        const bundle = await preloadClientRelationalInputsBundle(sbCtx, {
+          includeSalaries: tabName === "Salaries",
+          includeOutgoings: tabName === "Outgoings",
+          includeOutgNotes: tabName === "OutgNotes",
+          includeNbToFind: tabName === "NBtoFind",
+          includeBudget: tabName === "Budget",
+        });
+        const { valuesGrid, notesGrid } = reconstructRelationalTabFromBundle(bundle, tabName);
+        if (Array.isArray(valuesGrid) && valuesGrid.length > 0) {
+          return {
+            data: {
+              tab_name: tabName,
+              row_count: valuesGrid.length,
+              col_count: Array.isArray(valuesGrid[0]) ? valuesGrid[0].length : 0,
+              values_grid: valuesGrid,
+              formulas_grid: valuesGrid,
+              notes_grid: notesGrid || {},
+            },
+          };
+        }
+      } catch { }
+    }
+
+    if (LIVE_JOB_GRID_TABS.has(tabName) && sbCtx.jobsMode === "relational") {
+      try {
+        const bundle = await preloadClientRelationalJobsBundle(sbCtx, {
+          includeConfirmed: tabName === "Confirmed",
+          includePipeline: tabName === "Pipeline",
+        });
+        const rawHdr = bundle?.tabHeaders?.[tabName];
+        const hdrArr = [];
+        if (rawHdr && typeof rawHdr === "object") {
+          for (const [k, v] of Object.entries(rawHdr)) {
+            const c = parseInt(k, 10);
+            if (Number.isInteger(c) && c >= 0) hdrArr[c] = v;
+          }
+        }
+        const jobsList = bundle?.jobsByTab?.[tabName] || [];
+        if (bundle && (jobsList.length > 0 || hdrArr.length > 0)) {
+          const baseHdrGrid = hdrArr.length > 0 ? [hdrArr] : [];
+          const proj = projectPhase8ModelToTabGrid({
+            tabName,
+            jobs: jobsList,
+            invoicesByJobId: bundle.invoicesByJobId,
+            expensesByJobId: bundle.expensesByJobId,
+            retainerPeriodsByJobId: bundle.retainerPeriodsByJobId,
+            seriesById: bundle.relLookup?.seriesById,
+            bridgeLayoutByEntityKey: bundle.bridgeLayoutByTab?.[tabName],
+            baseValuesGrid: baseHdrGrid,
+            baseFormulasGrid: baseHdrGrid,
+          });
+          return {
+            data: {
+              tab_name: tabName,
+              row_count: proj.valuesGrid.length,
+              col_count: hdrArr.length,
+              values_grid: proj.valuesGrid,
+              formulas_grid: proj.formulasGrid,
+              notes_grid: proj.notesGrid || {},
+            },
+          };
+        }
+      } catch { }
+    }
+  }
+
   const rec = await getOrLoadVirtualTabGrid_(sbCtx, "client", tabName, null, {
     valuesOnly,
     includeNotes,
@@ -3399,9 +3496,7 @@ export async function provisionPlCategoryInOutgoingsDirect({
       .gte("sheet_row_num", 124)
       .lte("sheet_row_num", MAX_CATEGORY_ROW + 2)
       .order("sheet_row_num", { ascending: true }),
-    getOrLoadVirtualTabGrid_(sbCtx, "client", "Outgoings", null, { valuesOnly: false, includeNotes: true })
-      .then((rec) => ({ data: rec }))
-      .catch(() => ({ data: null })),
+    getLiveClientTabGrid_(sbCtx, "Outgoings", { includeNotes: true }),
   ]);
   if (qErr) throw new Error(`Failed scanning Outgoings expense rows: ${qErr.message}`);
 
@@ -3477,12 +3572,24 @@ export async function provisionPlCategoryInOutgoingsDirect({
     let plAppRows = prefetched?.plAppRows ?? null;
     let plCompRows = prefetched?.plCompRows ?? null;
     if ((plAppRows === null || plCompRows === null) && resolvedMasterCtx?.masterMode === "supabase") {
-      const [plAppRec, plCompRec] = await Promise.all([
-        plAppRows === null ? getOrLoadVirtualTabGrid_(resolvedMasterCtx, "master", "PLFromApp").catch(() => null) : null,
-        plCompRows === null ? getOrLoadVirtualTabGrid_(resolvedMasterCtx, "master", "PLComp").catch(() => null) : null,
-      ]);
-      if (plAppRows === null) plAppRows = plAppRec?.values_grid || [];
-      if (plCompRows === null) plCompRows = plCompRec?.values_grid || [];
+      if (resolvedMasterCtx.masterComputeMode === "native") {
+        try {
+          const { loadPersistedOrEvaluateMasterComparisonTab } = await import("./nativeMasterComparisonService.js");
+          if (plCompRows === null) {
+            const plCompNat = await loadPersistedOrEvaluateMasterComparisonTab(resolvedMasterCtx, "PLComp").catch(() => null);
+            if (Array.isArray(plCompNat) && plCompNat.length > 0) plCompRows = plCompNat;
+          }
+        } catch { }
+      }
+      if ((plAppRows === null || plCompRows === null) && !resolvedMasterCtx.gridStorageRetired) {
+        const [plAppRec, plCompRec] = await Promise.all([
+          plAppRows === null ? getOrLoadVirtualTabGrid_(resolvedMasterCtx, "master", "PLFromApp").catch(() => null) : null,
+          plCompRows === null ? getOrLoadVirtualTabGrid_(resolvedMasterCtx, "master", "PLComp").catch(() => null) : null,
+        ]);
+        if (plAppRows === null) plAppRows = plAppRec?.values_grid || [];
+        if (plCompRows === null) plCompRows = plCompRec?.values_grid || [];
+      }
+      if (plAppRows === null) plAppRows = [];
     }
     if (Array.isArray(plAppRows) && Array.isArray(plCompRows)) {
       try {
@@ -4524,10 +4631,10 @@ export async function updatePerformanceInputCellDirect({
     throw new Error("Invalid Performance cell coordinate.");
   }
 
-  const bp = await getOrLoadVirtualTabGrid_(sbCtx, "client", "Performance", null, {
+  const { data: bp } = await getLiveClientTabGrid_(sbCtx, "Performance", {
     valuesOnly: false,
     includeNotes: true,
-  }).catch(() => null);
+  }).catch(() => ({ data: null }));
   if (!bp || !Array.isArray(bp.values_grid)) return { handled: false };
 
   const valuesGrid = bp.values_grid.map((r) => (Array.isArray(r) ? [...r] : []));
@@ -4542,24 +4649,103 @@ export async function updatePerformanceInputCellDirect({
   while (valuesGrid[r0].length <= targetCol) valuesGrid[r0].push("");
   while (formulasGrid[r0].length <= targetCol) formulasGrid[r0].push("");
 
-  if (typeof value === "string" && value.startsWith("=")) {
+  const isFormulaWrite = typeof value === "string" && value.startsWith("=");
+  if (isFormulaWrite) {
     formulasGrid[r0][targetCol] = value;
   } else {
     valuesGrid[r0][targetCol] = value ?? "";
     formulasGrid[r0][targetCol] = value ?? "";
   }
 
-  await saveVirtualTabGrid_(sbCtx, "client", "Performance", valuesGrid, formulasGrid, notesGrid, {
-    notesLoaded: true,
-  });
+  const supabase = getSupabaseAdmin();
+  if (supabase && sbCtx.financialsMode === "relational") {
+    const updatedRow = Array.isArray(valuesGrid[r0]) ? [...valuesGrid[r0]] : [];
+    const sliceFixed = (arr, start, count) => {
+      const out = [];
+      for (let i = 0; i < count; i++) {
+        const v = arr[start + i];
+        out.push(v === undefined || v === null ? "" : v);
+      }
+      return out;
+    };
+    const parseTotalOrNull = (primaryCol, altCol) => {
+      for (const c of [primaryCol, altCol]) {
+        const raw = updatedRow[c];
+        if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+        const s = String(raw ?? "").replace(/[£$€,\s]/g, "").trim();
+        if (s && /^-?\d+(?:\.\d+)?$/.test(s)) return Number(s);
+      }
+      return null;
+    };
+    const { data: existingStmt, error: stFetchErr } = await supabase
+      .from("pulse_financial_statements")
+      .select("id, section, line_label")
+      .eq("client_id", sbCtx.clientId)
+      .eq("statement_type", "performance")
+      .eq("row_index", targetRow)
+      .maybeSingle();
+    if (stFetchErr) throw new Error(`Failed loading Performance row ${targetRow}: ${stFetchErr.message}`);
 
-  if (sbCtx.financialsMode === "relational") {
-    const { reconcileClientFinancialsFromGrids } = await import("./relationalFinancialsService.js");
-    await reconcileClientFinancialsFromGrids(sbCtx, ["Performance"], {
-      preloadedGrids: {
-        Performance: { values_grid: valuesGrid, formulas_grid: formulasGrid, notes_grid: notesGrid },
-      },
+    const nowIso = new Date().toISOString();
+    const stmtPayload = {
+      client_id: sbCtx.clientId,
+      client_name: sbCtx.clientName,
+      statement_type: "performance",
+      row_index: targetRow,
+      section: existingStmt?.section || "",
+      line_label: existingStmt?.line_label || String(updatedRow[0] || "").trim(),
+      fy1_months: sliceFixed(updatedRow, 6, 12),
+      fy1_total: parseTotalOrNull(18, 19),
+      fy2_months: sliceFixed(updatedRow, 21, 12),
+      fy2_total: parseTotalOrNull(33, 34),
+      fy3_months: sliceFixed(updatedRow, 36, 12),
+      fy3_total: parseTotalOrNull(48, 49),
+      raw_row: updatedRow,
+      updated_at: nowIso,
+    };
+    const { error: stUpdErr } = await supabase
+      .from("pulse_financial_statements")
+      .upsert(stmtPayload, { onConflict: "client_id,statement_type,row_index" });
+    if (stUpdErr) throw new Error(`Failed saving Performance row ${targetRow}: ${stUpdErr.message}`);
+
+    if (isFormulaWrite) {
+      const { data: finCfg } = await supabase
+        .from("pulse_financial_configs")
+        .select("tab_meta")
+        .eq("client_id", sbCtx.clientId)
+        .maybeSingle();
+      if (finCfg?.tab_meta && typeof finCfg.tab_meta === "object") {
+        const nextTabMeta = {
+          ...finCfg.tab_meta,
+          Performance: {
+            ...(finCfg.tab_meta.Performance || {}),
+            formulas_grid: formulasGrid,
+            updated_at: nowIso,
+          },
+        };
+        await supabase
+          .from("pulse_financial_configs")
+          .update({ tab_meta: nextTabMeta, updated_at: nowIso })
+          .eq("client_id", sbCtx.clientId);
+      }
+    }
+
+    const { invalidateClientRelationalFinancialsCache } = await import("./relationalFinancialsService.js");
+    invalidateClientRelationalFinancialsCache(sbCtx.clientName);
+  }
+
+  if (!sbCtx.gridStorageRetired && sbCtx.phase9CalcMode !== "pure_relational") {
+    await saveVirtualTabGrid_(sbCtx, "client", "Performance", valuesGrid, formulasGrid, notesGrid, {
+      notesLoaded: true,
     });
+    if (sbCtx.financialsMode === "relational") {
+      const { reconcileClientFinancialsFromGrids } = await import("./relationalFinancialsService.js");
+      await reconcileClientFinancialsFromGrids(sbCtx, ["Performance"], {
+        preloadedGrids: {
+          Performance: { values_grid: valuesGrid, formulas_grid: formulasGrid, notes_grid: notesGrid },
+        },
+      });
+    }
   }
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Performance"], {

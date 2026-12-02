@@ -524,7 +524,7 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
           preloadClientRelationalInputsBundle(sbCtx, { includeBudget: true }).catch(() => null),
           useRelFinReads
             ? loadRelationalKeyInfoContext(sbCtx).catch(() => null)
-            : withRetry(() => (sheets || getSheetsClient()).then((s) => s.spreadsheets.values.batchGet({
+            : withRetry(() => Promise.resolve(sheets || getSheetsClient()).then((s) => s.spreadsheets.values.batchGet({
                 spreadsheetId: targetBudgetSheetId,
                 ranges: ["KeyInfo!B15", "KeyInfo!D8"],
                 valueRenderOption: "FORMATTED_VALUE",

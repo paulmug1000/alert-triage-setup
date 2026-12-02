@@ -590,13 +590,22 @@ export function useTriageEngine({
         if (alert.clientName !== client.clientName) return false;
         const hash = alert.fingerprintHash || `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`;
         if (processedAlerts.has(hash)) return false;
-        const txId = alert.summary?.transactionId || alert.summary?.appId || alert.data?.accounting?.[6] || alert.data?.accounting?.[11] || alert.summary?.reference || alert.summary?.id;
-        if (txId && isAssigned(txId, client.clientName)) return false;
-        const invNo = alert.summary?.invoiceNo || alert.summary?.reference || alert.summary?.id || alert.data?.accounting?.[5];
-        if (invNo && isAssigned(invNo, client.clientName)) {
-          // Only optimistically suppress missing invoices; active discrepancy alerts (VAT/amount/date mismatch) must never be hidden
-          const isMissing = String(alert.data?.flags?.[0] ?? "").trim() === "1";
-          if (isMissing || alert.flagType !== "invoiceDashboardDiscr") return false;
+        const isExpenseAlert =
+          alert.type === "expense" ||
+          alert.flagType === "contractorsDashboardDiscr" ||
+          alert.flagType === "passThroughDashboardDiscr" ||
+          alert.flagType === "expenseDashboardDiscr";
+        const isMissing = String(alert.data?.flags?.[0] ?? "").trim() === "1";
+        if (isExpenseAlert) {
+          const txId = alert.summary?.transactionId || alert.summary?.appId || alert.data?.accounting?.[6] || alert.data?.accounting?.[11] || alert.summary?.reference || alert.summary?.id;
+          // Only optimistically suppress missing expenses; active discrepancy alerts (VAT/amount/date mismatch) must never be hidden
+          if (txId && isAssigned(txId, client.clientName) && isMissing) return false;
+        } else {
+          const invNo = alert.summary?.invoiceNo || alert.summary?.reference || alert.summary?.id || alert.data?.accounting?.[5];
+          if (invNo && isAssigned(invNo, client.clientName)) {
+            // Only optimistically suppress missing invoices; active discrepancy alerts (VAT/amount/date mismatch) must never be hidden
+            if (isMissing || alert.flagType !== "invoiceDashboardDiscr") return false;
+          }
         }
         return true;
       });

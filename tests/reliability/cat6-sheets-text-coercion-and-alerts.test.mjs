@@ -1,4 +1,4 @@
-import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
+import { resetOfflineHarness, createMockReqRes } from "./helpers/offline-harness.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -33,7 +33,14 @@ const {
 } = await import("../../services/alertMemory.js");
 const {
   shouldTriggerInlineAlertMemoryCompaction,
+  resolveSweepChunkSize,
+  resolveInLambdaSweepLimits,
 } = await import("../../services/triageSweepService.js");
+const {
+  isMissingExpenseDiscrepancyAlert,
+  handleGetPrecomputed,
+  PRECOMPUTED_KEY,
+} = await import("../../services/triageShared.js");
 
 test("Text coercion helpers: formatTextForSheetUserEntered, formatInvoiceRefForSheet, stripSheetTextEscape", () => {
   assert.equal(formatTextForSheetUserEntered("6583-1"), "'6583-1");
@@ -336,4 +343,97 @@ test("shouldTriggerInlineAlertMemoryCompaction ignores permanent rows below ceil
   assert.equal(res3.totalCount, 6110);
   assert.equal(res3.transientCount, 10);
   assert.equal(res3.reason, "total_ceiling");
+});
+
+test("isMissingExpenseDiscrepancyAlert and handleGetPrecomputed never populate activeExpenseIds for VAT/amount/date mismatches", async () => {
+  assert.equal(isMissingExpenseDiscrepancyAlert({ data: { flags: ["1", "", "", "", "", "", "", ""] } }), true);
+  assert.equal(isMissingExpenseDiscrepancyAlert({ data: { flags: ["", "", "", "", "1", "", "", ""] } }), false);
+  assert.equal(isMissingExpenseDiscrepancyAlert({ data: { flags: ["", "", "", "1", "", "", "", ""] } }), false);
+  assert.equal(isMissingExpenseDiscrepancyAlert({ data: { flags: [] } }), false);
+  assert.equal(isMissingExpenseDiscrepancyAlert(null), false);
+
+  const acId = "offline-ac-sheet";
+  const { rawSheets, redis } = resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        {
+          id: "c-inc",
+          client_name: "Incredibble",
+          status: "Live",
+          setup_mode: false,
+          metadata: {},
+        },
+      ],
+      users: [
+        { email: "admin@gothrive.uk", role: "Admin", is_admin: true, assigned_clients: [] },
+      ],
+    },
+  });
+
+  await redis.set(
+    PRECOMPUTED_KEY,
+    JSON.stringify({
+      sessionId: "sess-test-1",
+      computedAt: new Date().toISOString(),
+      alerts: [
+        {
+          clientName: "Incredibble",
+          type: "expense",
+          flagType: "contractorsDashboardDiscr",
+          alertType: "contractorsDashboardDiscr",
+          fingerprintHash: "fp-missing-exp-1001",
+          data: { flags: ["1", "", "", "", "", "", "", ""] },
+          summary: { transactionId: "1001", reference: "INV-1001" },
+        },
+        {
+          clientName: "Incredibble",
+          type: "expense",
+          flagType: "contractorsDashboardDiscr",
+          alertType: "contractorsDashboardDiscr",
+          fingerprintHash: "fp-vat-exp-7555",
+          data: { flags: ["", "", "", "", "1", "", "", ""] },
+          summary: { transactionId: "7555", reference: "LW00476" },
+        },
+      ],
+      proactiveAlerts: [],
+      noActionAlerts: [],
+      clientsWithFlags: [
+        {
+          clientName: "Incredibble",
+          masterSheetId: "sb-master-incredibble",
+          clientSheetId: "sb-client-incredibble",
+          flags: { contractorsDashboardDiscr: true },
+        },
+      ],
+      noActionAnalysisResults: {},
+    })
+  );
+
+  const { req, res } = createMockReqRes({
+    body: { action: "get_precomputed", automationCommanderSheetId: acId, bustCache: true },
+    sessionUser: { email: "admin@gothrive.uk", isAdmin: true, role: "Admin" },
+  });
+  await handleGetPrecomputed(req, res, rawSheets);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body?.success, true);
+  assert.equal(res.body?.totalAlerts, 2);
+  const incClient = (res.body?.clientsWithFlags || []).find((c) => c.clientName === "Incredibble");
+  assert.ok(incClient);
+  assert.equal(incClient.alertCounts?.contractorsDashboardDiscr, 2);
+  assert.equal(incClient.activeExpenseIds.includes("1001"), true);
+  assert.equal(incClient.activeExpenseIds.includes("7555"), false);
+});
+
+test("resolveSweepChunkSize and resolveInLambdaSweepLimits avoid Vercel HTTP 508 hop limits", () => {
+  assert.equal(resolveSweepChunkSize({ forceProactive: true }), 5);
+  assert.equal(resolveSweepChunkSize({ forceAll: true }), 5);
+  assert.equal(resolveSweepChunkSize({}), 6);
+
+  // 13 clients take <= 3 chunks at chunkSize=5
+  assert.ok(Math.ceil(13 / resolveSweepChunkSize({ forceProactive: true })) <= 3);
+
+  assert.equal(resolveInLambdaSweepLimits({ AWS_LAMBDA_FUNCTION_MEMORY_SIZE: "1024" }).maxRssMb, 768);
+  assert.equal(resolveInLambdaSweepLimits({ AWS_LAMBDA_FUNCTION_MEMORY_SIZE: "2048" }).maxRssMb, 1536);
+  assert.ok(resolveInLambdaSweepLimits({}).maxRssMb >= 700);
 });

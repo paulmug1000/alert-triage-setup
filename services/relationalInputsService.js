@@ -1585,6 +1585,7 @@ export function parseCashTabToAdjustments({
       const noteStr = rowNotes.get(c) || "";
       const hasValOrForm = editable && (isNonEmptyCell_(val) || isFormulaStr_(f));
       if (!hasValOrForm && !noteStr) continue;
+      const isClearedCoreTombstone = Boolean(noteStr && !isNonEmptyCell_(val) && !isFormulaStr_(f));
 
       const parsedYm = parseHeaderYearMonth_(headerRow[c]);
       const sem = buildCashSemanticKeys_({ rowNum, colIdx: c, lineKey, periodYm: parsedYm });
@@ -1602,7 +1603,7 @@ export function parseCashTabToAdjustments({
         period_ym: sem.period_ym,
         line_key: lineKey,
         numeric_value: hasValOrForm ? parseNullableNumeric_(val) : null,
-        raw_value: hasValOrForm ? (val !== undefined ? val : null) : null,
+        raw_value: hasValOrForm ? (val !== undefined ? val : null) : (isClearedCoreTombstone ? "" : null),
         formula: hasValOrForm && isFormulaStr_(f) ? f : "",
         cell_note: noteStr,
       });
@@ -1724,13 +1725,14 @@ function extractSparseRowCells_(row = [], maxCol = 65, excludeSet = null) {
   return out;
 }
 
-function extractSalariesRollups_(valuesGrid = [], notesGrid = {}, occupiedRow0Set = new Set()) {
+export function extractSalariesRollups_(valuesGrid = [], notesGrid = {}, occupiedRow0Set = new Set(), formulasGrid = []) {
   const rows = {};
   const notes = {};
   const rowCount = Array.isArray(valuesGrid) ? valuesGrid.length : 0;
 
   for (let r0 = 0; r0 < Math.min(rowCount, 368); r0++) {
     const row = Array.isArray(valuesGrid[r0]) ? valuesGrid[r0] : [];
+    const fRow = Array.isArray(formulasGrid[r0]) ? formulasGrid[r0] : [];
     const isHeader = r0 <= 2;
     const isEmpBand = r0 >= 3 && r0 <= 52;
     const isSummaryBand = r0 >= 53 && r0 <= 99;
@@ -1745,6 +1747,21 @@ function extractSalariesRollups_(valuesGrid = [], notesGrid = {}, occupiedRow0Se
     let obj = {};
     if (isHeader || isSummaryBand || isEffectiveTotalsBand) {
       obj = extractSparseRowCells_(row, 280);
+      if ((r0 === 65 || r0 === 72 || r0 === 73 || r0 === 74) && fRow.length > 11) {
+        for (let m = 0; m < 36; m++) {
+          const c = 11 + m * 7;
+          const f = fRow[c];
+          if (f !== "" && f !== undefined && f !== null && !String(f).startsWith("=")) {
+            const num = Number(f);
+            if (Number.isFinite(num)) {
+              obj[`__static_${c}`] = true;
+              if (!Object.prototype.hasOwnProperty.call(obj, String(c))) {
+                obj[String(c)] = num;
+              }
+            }
+          }
+        }
+      }
     } else if (isEmpBand) {
       if (!occupiedRow0Set.has(r0)) {
         obj = extractSparseRowCells_(row, 280);
@@ -2303,7 +2320,8 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
     salRollups = extractSalariesRollups_(
       g.values_grid,
       g.notes_grid,
-      new Set(desired.map((e) => Number(e.sheet_row_num) - 1))
+      new Set(desired.map((e) => Number(e.sheet_row_num) - 1)),
+      g.formulas_grid
     );
     const salLookups = buildClientHeaderYmLookups({
       rollups: { ...fallbackRollupsSnapshot, _salariesRollups: salRollups },

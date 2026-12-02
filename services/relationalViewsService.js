@@ -43,7 +43,7 @@ import {
   splitEntityFormulasAndNotes,
   syncJobBridgeLayoutAfterDirectWrite,
 } from "./phase8BridgeLayoutService.js";
-import { commitDirectRelationalProjectionToEngine_, getOrLoadVirtualTabGrid_, saveVirtualTabGrid_ } from "./masterEngineService.js";
+import { commitDirectRelationalProjectionToEngine_ } from "./masterEngineService.js";
 import { evaluateSafeArithmetic, sanitizeFormulaInput } from "../utils/helpers.js";
 
 const VIEW_PAGE_SIZE = 1000;
@@ -838,7 +838,12 @@ export async function updateCellNoteDirect({
           .maybeSingle();
         invRow = bySlot || null;
       }
-      if (!invRow?.id) return { handled: false };
+      if (!invRow?.id) {
+        if (!cleanNote) {
+          return { handled: true, success: true, cleanNote: "", clientName: sbCtx.clientName, masterSheetId: sbCtx.masterSheetId };
+        }
+        return { handled: false };
+      }
       const notesMap = invRow.cell_notes && typeof invRow.cell_notes === "object" ? { ...invRow.cell_notes } : {};
       if (cleanNote) notesMap[String(fieldIdx)] = cleanNote;
       else delete notesMap[String(fieldIdx)];
@@ -880,7 +885,12 @@ export async function updateCellNoteDirect({
           .maybeSingle();
         expRow = bySlot || null;
       }
-      if (!expRow?.id) return { handled: false };
+      if (!expRow?.id) {
+        if (!cleanNote) {
+          return { handled: true, success: true, cleanNote: "", clientName: sbCtx.clientName, masterSheetId: sbCtx.masterSheetId };
+        }
+        return { handled: false };
+      }
       const notesMap = expRow.cell_notes && typeof expRow.cell_notes === "object" ? { ...expRow.cell_notes } : {};
       if (cleanNote) notesMap[String(fieldIdx)] = cleanNote;
       else delete notesMap[String(fieldIdx)];
@@ -919,6 +929,36 @@ export async function updateCellNoteDirect({
     await commitDirectRelationalProjectionToEngine_(sbCtx, [targetTab], {
       notesChangedTabs: [targetTab],
       allowClearAllNotesTabs: !cleanNote ? [targetTab] : [],
+      deferBackgroundRecompute: true,
+    });
+    return { handled: true, success: true, cleanNote, clientName: sbCtx.clientName, masterSheetId: sbCtx.masterSheetId };
+  }
+
+  if (targetTab === "Cash") {
+    if (rowNum < 1 || rowNum > 80 || colIdx < 1 || colIdx > 50) return { handled: false };
+    const [{ data: cashBp }, adjRows] = await Promise.all([
+      getLiveClientTabGrid_(sbCtx, "Cash", { valuesOnly: false, includeNotes: true }).catch(() => ({ data: null })),
+      fetchAllClientRowsPaged_(() =>
+        supabase
+          .from("pulse_cash_adjustments")
+          .select("*")
+          .eq("client_id", sbCtx.clientId)
+          .order("id", { ascending: true })
+      ),
+    ]);
+    const { getOrInitAdj, flush } = await createCashAdjustmentBatchWriter_({
+      supabase,
+      sbCtx,
+      existingRows: adjRows || [],
+      cashValuesGrid: Array.isArray(cashBp?.values_grid) ? cashBp.values_grid : [],
+    });
+    const rec = getOrInitAdj(rowNum, colIdx);
+    rec.cell_note = cleanNote;
+    await flush();
+
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Cash"], {
+      notesChangedTabs: ["Cash"],
+      allowClearAllNotesTabs: !cleanNote ? ["Cash"] : [],
       deferBackgroundRecompute: true,
     });
     return { handled: true, success: true, cleanNote, clientName: sbCtx.clientName, masterSheetId: sbCtx.masterSheetId };
@@ -1040,8 +1080,8 @@ export async function saveCashflowReconCellsDirect({
 
   const supabase = getSupabaseAdmin();
   const { sanitizeCashAdjustmentInput, isAllowedNonAdminReconFormula_ } = await import("./cashflowReconService.js");
-  const [bp, adjRows] = await Promise.all([
-    getOrLoadVirtualTabGrid_(sbCtx, "client", "Cash", null, { valuesOnly: false, includeNotes: true }).catch(() => null),
+  const [{ data: bp }, adjRows] = await Promise.all([
+    getLiveClientTabGrid_(sbCtx, "Cash", { valuesOnly: false, includeNotes: true }).catch(() => ({ data: null })),
     fetchAllClientRowsPaged_(() =>
       supabase
         .from("pulse_cash_adjustments")
@@ -1098,7 +1138,9 @@ export async function saveCashflowReconCellsDirect({
       }
     } else {
       rec.formula = "";
-      rec.raw_value = norm.value === "" ? null : norm.value;
+      const CASH_USER_ADJ_ROWS = new Set([7, 9, 11, 13, 15, 17, 20, 22, 25, 27, 29, 30, 36]);
+      const isClearedCoreRow = norm.value === "" && !CASH_USER_ADJ_ROWS.has(rowNum);
+      rec.raw_value = norm.value === "" ? (isClearedCoreRow ? "" : null) : norm.value;
       rec.numeric_value = norm.value === "" ? null : parseNullableNumeric_(norm.value);
     }
   }
@@ -1116,30 +1158,33 @@ export async function saveCashflowReconCellsDirect({
   const structuralRequests = [];
   if (Array.isArray(bgChanges) && bgChanges.length > 0) {
     const nextNotesGrid = applyCashResolvedBgToNotesGrid_(bp?.notes_grid || {}, bgChanges);
-    // Persist only notes_grid update once before single commitDirectRelationalProjectionToEngine_ pass (avoids double Cash grid write + double financials reconcile)
-    await saveVirtualTabGrid_(sbCtx, "client", "Cash", cashValuesGrid, cashFormulasGrid, nextNotesGrid, {
-      notesLoaded: true,
-    });
+    if (!sbCtx.gridStorageRetired && sbCtx.phase9CalcMode !== "pure_relational") {
+      const { saveVirtualTabGrid_ } = await import("./masterEngineService.js");
+      await saveVirtualTabGrid_(sbCtx, "client", "Cash", cashValuesGrid, cashFormulasGrid, nextNotesGrid, {
+        notesLoaded: true,
+      });
+    }
     try {
       const { data: finCfg } = await supabase
         .from("pulse_financial_configs")
         .select("tab_meta")
         .eq("client_id", sbCtx.clientId)
         .maybeSingle();
-      if (finCfg?.tab_meta && typeof finCfg.tab_meta === "object" && finCfg.tab_meta.Cash) {
-        const nextTabMeta = {
-          ...finCfg.tab_meta,
-          Cash: {
-            ...finCfg.tab_meta.Cash,
-            notes_grid: nextNotesGrid,
-            updated_at: new Date().toISOString(),
-          },
-        };
-        await supabase
-          .from("pulse_financial_configs")
-          .update({ tab_meta: nextTabMeta, updated_at: new Date().toISOString() })
-          .eq("client_id", sbCtx.clientId);
-      }
+      const prevMeta = finCfg?.tab_meta && typeof finCfg.tab_meta === "object" ? finCfg.tab_meta : {};
+      const nextTabMeta = {
+        ...prevMeta,
+        Cash: {
+          ...(prevMeta.Cash && typeof prevMeta.Cash === "object" ? prevMeta.Cash : {}),
+          notes_grid: nextNotesGrid,
+          updated_at: new Date().toISOString(),
+        },
+      };
+      await supabase
+        .from("pulse_financial_configs")
+        .update({ tab_meta: nextTabMeta, updated_at: new Date().toISOString() })
+        .eq("client_id", sbCtx.clientId);
+      const { invalidateClientRelationalFinancialsCache } = await import("./relationalFinancialsService.js");
+      invalidateClientRelationalFinancialsCache(sbCtx.clientName);
     } catch { }
     for (const ch of bgChanges) {
       const rNum = parseInt(ch?.rowNum, 10);
@@ -1501,7 +1546,11 @@ export async function importPayrollMonthDirect({
   }
 
   const projRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"]);
-  const updatedSalGrid = projRes?.grids?.Salaries?.values || projRes?.grids?.Salaries?.values_grid || salTop;
+  const updatedSalGrid =
+    projRes?.grids?.Salaries?.values ||
+    projRes?.grids?.Salaries?.values_grid ||
+    (await getLiveClientTabGrid_(sbCtx, "Salaries", { includeNotes: true }).catch(() => null))?.data?.values_grid ||
+    salTop;
 
   const parseNum = (v) => (typeof v === "number" ? v : parseFloat(String(v || "").replace(/[^0-9.-]/g, "")) || 0);
   const rawRow55 = [0, 1, 2, 3, 4, 5, 6].map((idx) => parseNum(updatedSalGrid[54]?.[startColIdx0 + idx]));

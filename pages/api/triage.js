@@ -1570,6 +1570,8 @@ export default async function handler(req, res) {
           forceProactive: req.body.forceProactive !== false,
           chain: true,
           bypassToken: String(req.headers["x-vercel-protection-bypass"] || process.env.VERCEL_BYPASS_TOKEN || "").trim(),
+          sheets,
+          runFirstBatchInProcess: true,
         }).catch(err => {
           console.error("❌ Background triage refresh task error:", err);
         });

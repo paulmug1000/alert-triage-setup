@@ -903,11 +903,11 @@ export function extractTypedKeyInfoFromGrids({
     thousands_separator: cell(5, "D") || existing.thousands_separator || ",",
     job_costing_style: cell(11, "D") || existing.job_costing_style || "Standard",
     standard_charge_out_rate: hasAnyGrid
-      ? parseNumberLoose_(rawCell(12, "D"), 2750)
-      : Number(existing.standard_charge_out_rate ?? 2750),
+      ? parseNumberLoose_(rawCell(12, "D"), 0)
+      : Number(existing.standard_charge_out_rate ?? 0),
     contractor_day_rate: hasAnyGrid
-      ? parseNumberLoose_(rawCell(13, "D"), 2000)
-      : Number(existing.contractor_day_rate ?? 2000),
+      ? parseNumberLoose_(rawCell(13, "D"), 0)
+      : Number(existing.contractor_day_rate ?? 0),
     revenue_spread_method: cell(15, "D") || existing.revenue_spread_method || "EvenByMonth",
     uneven_split: cell(16, "D") || existing.uneven_split || "Yes",
     no_end_date_retainer_months: hasAnyGrid

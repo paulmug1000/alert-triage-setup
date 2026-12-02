@@ -1,7 +1,7 @@
 // Split module from triageEngine.js (triageSweepService.js)
 import { createHash } from "crypto";
 import { waitUntil } from "@vercel/functions";
-import { extractSheetIdFromUrl, withRetry } from "./sheetsClient.js";
+import { extractSheetIdFromUrl, getSheetsClient, withRetry } from "./sheetsClient.js";
 import {
   buildAlertFingerprint,
   buildAlertFingerprintLegacy,
@@ -89,6 +89,7 @@ import {
   evaluateAutomationStatus_,
   isMissingItemAlertForPipelineCheck_,
   hasPipelineOrEmptyMissingOptions_,
+  isMissingExpenseDiscrepancyAlert,
 } from "./triageShared.js";
 import { handleAnalyzeAlert } from "./triageAnalyzerService.js";
 import { handleAnalyzeNoActionFlag } from "./triageNoActionService.js";
@@ -260,6 +261,22 @@ async function invokeInProcessHandler_(handlerFn, sheets, body, sweepShared = nu
   return { statusCode, data: responsePayload || { success: false, error: `Empty response (HTTP ${statusCode})` } };
 }
 
+export function resolveSweepChunkSize({ forceProactive = false, forceAll = false } = {}) {
+  return (forceProactive || forceAll) ? 5 : 6;
+}
+
+export function resolveInLambdaSweepLimits(env = process.env) {
+  const lambdaMemMb = Number(env?.AWS_LAMBDA_FUNCTION_MEMORY_SIZE) || 1024;
+  const maxRssMb = Math.max(700, Math.floor(lambdaMemMb * 0.75));
+  return {
+    sweepBudgetMs: 140000,
+    buildHandoffBudgetMs: 160000,
+    fallbackInProcessMaxMs: 240000,
+    maxRssBytes: maxRssMb * 1024 * 1024,
+    maxRssMb,
+  };
+}
+
 export async function runBackgroundTriageRefresh({
   baseUrl,
   cronSecret,
@@ -268,6 +285,8 @@ export async function runBackgroundTriageRefresh({
   forceAll = false,
   bypassToken = "",
   chain = true,
+  sheets = null,
+  runFirstBatchInProcess = false,
 }) {
   const startTime = Date.now();
   const effectiveBypass = String(
@@ -277,9 +296,10 @@ export async function runBackgroundTriageRefresh({
     "Content-Type": "application/json",
     ...(effectiveBypass ? { "x-vercel-protection-bypass": effectiveBypass } : {}),
   };
+  const sweepChunkSize = resolveSweepChunkSize({ forceProactive, forceAll });
 
   if (chain) {
-    console.log(`\n🔗 [Background Refresh] Launching daisy-chained triage pipeline (baseUrl: ${baseUrl}, forceProactive: ${forceProactive}, forceAll: ${forceAll})...`);
+    console.log(`\n🔗 [Background Refresh] Launching daisy-chained triage pipeline (baseUrl: ${baseUrl}, forceProactive: ${forceProactive}, forceAll: ${forceAll}, chunkSize: ${sweepChunkSize}, inProcessFirst: ${Boolean(runFirstBatchInProcess)})...`);
     await setTriageRefreshStatus({
       status: "running",
       step: "sweep",
@@ -288,18 +308,39 @@ export async function runBackgroundTriageRefresh({
       updatedAt: Date.now(),
     });
 
-    const stepPromise = dispatchAsyncChainStep(baseUrl, {
+    const firstBatchPayload = {
       action: "run_flag_sweep",
       secret: cronSecret,
       automationCommanderSheetId,
       startIdx: 0,
-      chunkSize: (forceProactive || forceAll) ? 2 : 4,
+      chunkSize: sweepChunkSize,
       forceProactive,
       forceAll,
       baseUrl,
       chain: true,
       bypassToken: effectiveBypass,
-    }, effectiveBypass);
+    };
+
+    if (runFirstBatchInProcess) {
+      const effectiveSheets = sheets || await getSheetsClient();
+      const firstRes = await invokeInProcessHandler_(handleRunFlagSweep, effectiveSheets, {
+        ...firstBatchPayload,
+        _lambdaStartMs: startTime,
+      });
+      if (!firstRes.data?.success) {
+        const msg = firstRes.data?.error || "Sweep batch 1 failed";
+        await setTriageRefreshStatus({
+          status: "error",
+          error: msg,
+          completedAt: Date.now(),
+          updatedAt: Date.now(),
+        }, 300).catch(() => { });
+        return { success: false, chained: true, error: msg };
+      }
+      return { success: true, chained: true, inProcess: true, startedAt: startTime };
+    }
+
+    const stepPromise = dispatchAsyncChainStep(baseUrl, firstBatchPayload, effectiveBypass);
     const dispatchOutcome = await flushAsyncChainDispatch_(stepPromise, 1500);
     if (dispatchOutcome.settled && dispatchOutcome.ok === false) {
       const msg = `Failed to dispatch sweep batch 1 (HTTP ${dispatchOutcome.status || "network"}): ${dispatchOutcome.error || "Unknown error"}`;
@@ -2309,21 +2350,23 @@ export async function handleStorePrecomputed(req, res, sheets) {
             else storeCrmSubTypesByClient[k][fKey].notFound += 1;
           }
           if (fKey === "contractorsDashboardDiscr" || fKey === "passThroughDashboardDiscr" || fKey === "expenseDashboardDiscr") {
-            const txId = a.summary?.transactionId || a.summary?.appId || a.summary?.reference || a.summary?.id;
-            if (txId !== undefined && txId !== null && txId !== "") {
-              const s = String(txId).trim();
-              const clean = s.replace(/^#/, "");
-              if (!storeExpIdsByClient[k]) storeExpIdsByClient[k] = [];
-              storeExpIdsByClient[k].push(s);
-              if (clean !== s) storeExpIdsByClient[k].push(clean);
-              if (fKey === "passThroughDashboardDiscr") {
-                if (!storePassIdsByClient[k]) storePassIdsByClient[k] = [];
-                storePassIdsByClient[k].push(s);
-                if (clean !== s) storePassIdsByClient[k].push(clean);
-              } else {
-                if (!storeContrIdsByClient[k]) storeContrIdsByClient[k] = [];
-                storeContrIdsByClient[k].push(s);
-                if (clean !== s) storeContrIdsByClient[k].push(clean);
+            if (isMissingExpenseDiscrepancyAlert(a)) {
+              const txId = a.summary?.transactionId || a.summary?.appId || a.summary?.reference || a.summary?.id;
+              if (txId !== undefined && txId !== null && txId !== "") {
+                const s = String(txId).trim();
+                const clean = s.replace(/^#/, "");
+                if (!storeExpIdsByClient[k]) storeExpIdsByClient[k] = [];
+                storeExpIdsByClient[k].push(s);
+                if (clean !== s) storeExpIdsByClient[k].push(clean);
+                if (fKey === "passThroughDashboardDiscr") {
+                  if (!storePassIdsByClient[k]) storePassIdsByClient[k] = [];
+                  storePassIdsByClient[k].push(s);
+                  if (clean !== s) storePassIdsByClient[k].push(clean);
+                } else {
+                  if (!storeContrIdsByClient[k]) storeContrIdsByClient[k] = [];
+                  storeContrIdsByClient[k].push(s);
+                  if (clean !== s) storeContrIdsByClient[k].push(clean);
+                }
               }
             }
           }
@@ -2737,9 +2780,12 @@ export async function handleRunFlagSweep(req, res, sheets) {
 
   const sweepStart = Date.now();
   const lambdaStartMs = Number(req.body?._lambdaStartMs) || sweepStart;
-  const IN_LAMBDA_SWEEP_BUDGET_MS = 140000;
-  const IN_LAMBDA_BUILD_HANDOFF_BUDGET_MS = 160000;
-  const IN_LAMBDA_MAX_RSS_BYTES = 550 * 1024 * 1024;
+  const {
+    sweepBudgetMs: IN_LAMBDA_SWEEP_BUDGET_MS,
+    buildHandoffBudgetMs: IN_LAMBDA_BUILD_HANDOFF_BUDGET_MS,
+    fallbackInProcessMaxMs: IN_LAMBDA_FALLBACK_MAX_MS,
+    maxRssBytes: IN_LAMBDA_MAX_RSS_BYTES,
+  } = resolveInLambdaSweepLimits();
   let clientsChecked = 0, flagsRaised = 0, errors = 0;
   let alertsDelayed = 0, alertsWoken = 0;
   let raisedDetail = [];
@@ -2781,7 +2827,11 @@ export async function handleRunFlagSweep(req, res, sheets) {
     categoriesRunStr = [actionableDue ? "act" : "", infoDue ? "info" : "", proactiveDue ? "pro" : ""].filter(Boolean).join(",");
     console.log(`run_flag_sweep: actionableDue=${actionableDue}, infoDue=${infoDue}, proactiveDue=${proactiveDue}`);
 
-    const CHUNK_SIZE = Number(req.body.chunkSize) || 4;
+    const defaultChunkSize = resolveSweepChunkSize({
+      forceProactive: Boolean(req.body.forceProactive),
+      forceAll: Boolean(req.body.forceAll),
+    });
+    const CHUNK_SIZE = Number(req.body.chunkSize) || defaultChunkSize;
     const clientChunk = clientRows.slice(startIdx, startIdx + CHUNK_SIZE);
     const hasMore = startIdx + CHUNK_SIZE < clientRows.length;
     const nextIdx = startIdx + CHUNK_SIZE;
@@ -4084,7 +4134,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
       ).trim();
 
       if (hasMore) {
-        const nextBatchNum = Math.floor(nextIdx / (Number(req.body?.chunkSize) || 4)) + 1;
+        const nextBatchNum = Math.floor(nextIdx / CHUNK_SIZE) + 1;
         await setTriageRefreshStatus({
           status: "running",
           step: "sweep",
@@ -4098,7 +4148,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
           secret: incomingSweepSecret,
           automationCommanderSheetId: acIdSweep,
           startIdx: nextIdx,
-          chunkSize: Number(req.body?.chunkSize) || 4,
+          chunkSize: CHUNK_SIZE,
           forceProactive: Boolean(req.body?.forceProactive),
           forceAll: Boolean(req.body?.forceAll),
           actionableDue,
@@ -4127,14 +4177,25 @@ export async function handleRunFlagSweep(req, res, sheets) {
           const stepPromise = dispatchAsyncChainStep(effectiveBaseUrl, nextSweepPayload, effectiveBypass);
           const dispatchOutcome = await flushAsyncChainDispatch_(stepPromise, 1500);
           if (dispatchOutcome.settled && dispatchOutcome.ok === false) {
-            const msg = `Failed to dispatch sweep batch ${nextBatchNum} (HTTP ${dispatchOutcome.status || "network"}): ${dispatchOutcome.error || "Unknown error"}`;
-            await setTriageRefreshStatus({
-              status: "error",
-              error: msg,
-              completedAt: Date.now(),
-              updatedAt: Date.now(),
-            }, 300).catch(() => { });
-            return res.status(502).json({ success: false, error: msg });
+            if (dispatchOutcome.status === 508 && lambdaElapsedMs < IN_LAMBDA_FALLBACK_MAX_MS) {
+              console.warn(`⚠️ [Triage Chain] Batch ${nextBatchNum} hit HTTP 508 hop limit (${Math.round(lambdaElapsedMs / 1000)}s elapsed); continuing in-process...`);
+              const nextRes = await invokeInProcessHandler_(handleRunFlagSweep, sheets, {
+                ...nextSweepPayload,
+                _lambdaStartMs: lambdaStartMs,
+              }, sweepShared);
+              if (!nextRes.data?.success) {
+                return res.status(nextRes.statusCode || 500).json(nextRes.data || { success: false, error: `Sweep continuation failed at index ${nextIdx}` });
+              }
+            } else {
+              const msg = `Failed to dispatch sweep batch ${nextBatchNum} (HTTP ${dispatchOutcome.status || "network"}): ${dispatchOutcome.error || "Unknown error"}`;
+              await setTriageRefreshStatus({
+                status: "error",
+                error: msg,
+                completedAt: Date.now(),
+                updatedAt: Date.now(),
+              }, 300).catch(() => { });
+              return res.status(502).json({ success: false, error: msg });
+            }
           }
         }
       } else {
@@ -4182,16 +4243,32 @@ export async function handleRunFlagSweep(req, res, sheets) {
           }, effectiveBypass);
           const dispatchOutcome = await flushAsyncChainDispatch_(stepPromise, 1500);
           if (dispatchOutcome.settled && dispatchOutcome.ok === false) {
-            console.warn(`⚠️ [Triage Chain] HTTP dispatch for build_cached_alert_options failed (${dispatchOutcome.status}); running store_precomputed in-process as fallback...`);
-            await invokeInProcessHandler_(handleStorePrecomputed, sheets, {
-              action: "store_precomputed",
-              secret: incomingSweepSecret,
-              automationCommanderSheetId: acIdSweep,
-              chain: true,
-              computedAt: new Date().toISOString(),
-            }).catch((storeErr) => {
-              console.error("❌ [Triage Chain] Fallback store_precomputed failed:", storeErr.message);
-            });
+            let buildRecovered = false;
+            if (dispatchOutcome.status === 508 && lambdaElapsedMs < IN_LAMBDA_FALLBACK_MAX_MS) {
+              console.warn(`⚠️ [Triage Chain] build_cached_alert_options hit HTTP 508 (${Math.round(lambdaElapsedMs / 1000)}s elapsed); running Step 2 in-process...`);
+              const buildRes = await invokeInProcessHandler_(handleBuildCachedAlertOptions, sheets, {
+                action: "build_cached_alert_options",
+                secret: incomingSweepSecret,
+                automationCommanderSheetId: acIdSweep,
+                chain: true,
+                buildBatch: 1,
+                bypassToken: effectiveBypass,
+                maxDurationMs: Math.max(30000, IN_LAMBDA_FALLBACK_MAX_MS - lambdaElapsedMs),
+              }).catch(() => null);
+              buildRecovered = Boolean(buildRes?.data?.success);
+            }
+            if (!buildRecovered) {
+              console.warn(`⚠️ [Triage Chain] HTTP dispatch for build_cached_alert_options failed (${dispatchOutcome.status}); running store_precomputed in-process as fallback...`);
+              await invokeInProcessHandler_(handleStorePrecomputed, sheets, {
+                action: "store_precomputed",
+                secret: incomingSweepSecret,
+                automationCommanderSheetId: acIdSweep,
+                chain: true,
+                computedAt: new Date().toISOString(),
+              }).catch((storeErr) => {
+                console.error("❌ [Triage Chain] Fallback store_precomputed failed:", storeErr.message);
+              });
+            }
           }
         }
       }

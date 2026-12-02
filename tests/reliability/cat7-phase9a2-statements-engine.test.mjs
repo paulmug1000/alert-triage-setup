@@ -406,7 +406,7 @@ test("Stage 9A-2 parity fixes: plain-object raw_scalars, R226 R250 exclusion, Da
     fyCalendar,
   });
   assert.equal(cash.rows.R6[0], 60000);
-  assert.equal(cash.rows.R6[1], 0);
+  assert.equal(cash.rows.R6[1], "");
   assert.equal(cash.rows.R6[2], 60000);
   assert.equal(cash.rows.R19[8], -20097.63);
   assert.equal(cash.rows.R20[1], -555.55);

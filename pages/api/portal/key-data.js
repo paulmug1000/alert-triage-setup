@@ -24,6 +24,12 @@ import {
   canUseRelationalFinancialViewReads,
   loadRelationalKeyInfoContext,
 } from "../../../services/relationalFinancialViewHelper.js";
+import {
+  preloadClientRelationalReconBundle,
+  reconstructRelationalReconTabFromBundle,
+  getAvailableReconTabsFromBundle,
+  sliceReconTabValues,
+} from "../../../services/relationalReconService.js";
 
 const KEYDATA_CACHE_TTL_SECS = 60; // 60s L1 fresh window
 const KEYDATA_REDIS_TTL_SECS = 86400; // 24h Redis SWR retention
@@ -301,6 +307,7 @@ export async function buildPortalKeyDataPayload({
   initialReconSheetId = null,
   _forceInputsReadMode = null,
   _forceFinancialsReadMode = null,
+  _forceReconReadMode = null,
 }) {
   const sbCtx = await resolveSupabaseSheetContext({
     spreadsheetId: clientSheetId,
@@ -320,22 +327,36 @@ export async function buildPortalKeyDataPayload({
     _forceFinancialsReadMode === "grid" || _forceFinancialsReadMode === "relational"
       ? _forceFinancialsReadMode
       : forceInputMode;
+  const forceReconMode =
+    _forceReconReadMode === "grid" || _forceReconReadMode === "relational"
+      ? _forceReconReadMode
+      : null;
   const useRelationalInputReads = forceInputMode
     ? Boolean(forceInputMode === "relational" && sbCtx?.clientId)
     : Boolean(sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational" && sbCtx?.clientId);
   const useRelFinReads = canUseRelationalFinancialViewReads(sbCtx, forceFinMode);
+  const useRelationalReconReads = forceReconMode
+    ? Boolean(forceReconMode === "relational" && sbCtx?.clientId)
+    : Boolean(sbCtx?.reconMode === "relational" && sbCtx?.reconReadMode === "relational" && sbCtx?.clientId);
 
   let existingSheetTitles = null;
   let preloadedReconTitles = null;
+  let preloadedReconBundle = null;
   let preloadedKiCtx = null;
   let preloadedRelBundle = null;
   let preloadedRelInputsBundle = null;
   let preloadedExtLinksMap = null;
 
   if (useRelationalJobReads && useRelationalInputReads && useRelFinReads && sbCtx?.clientId) {
-    const [kiCtxRes, reconTitlesRes, relBundleRes, relInputsBundleRes, extLinksRes] = await Promise.all([
+    const canFetchReconSheetTitles =
+      !useRelationalReconReads && initialReconSheetId && !String(initialReconSheetId).startsWith("sb-");
+    const [kiCtxRes, reconPrefetchRes, relBundleRes, relInputsBundleRes, extLinksRes] = await Promise.all([
       loadRelationalKeyInfoContext(sbCtx).catch(() => null),
-      initialReconSheetId ? getSheetTitles(sheets, initialReconSheetId).catch(() => null) : Promise.resolve(null),
+      useRelationalReconReads
+        ? preloadClientRelationalReconBundle(sbCtx, { source: "db" }).catch(() => null)
+        : canFetchReconSheetTitles
+          ? getSheetTitles(sheets, initialReconSheetId).catch(() => null)
+          : Promise.resolve(null),
       preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: true }).catch(() => null),
       preloadClientRelationalInputsBundle(sbCtx, {
         includeSalaries: true,
@@ -346,7 +367,14 @@ export async function buildPortalKeyDataPayload({
       getExternalSheetLinksMapForClient(sbCtx.clientId).catch(() => ({ byJobId: {}, byTabRow: {} })),
     ]);
     preloadedKiCtx = kiCtxRes;
-    preloadedReconTitles = reconTitlesRes;
+    if (useRelationalReconReads) {
+      preloadedReconBundle = reconPrefetchRes;
+      preloadedReconTitles = preloadedReconBundle
+        ? new Set(getAvailableReconTabsFromBundle(preloadedReconBundle))
+        : null;
+    } else {
+      preloadedReconTitles = reconPrefetchRes;
+    }
     preloadedRelBundle = relBundleRes;
     preloadedRelInputsBundle = relInputsBundleRes;
     preloadedExtLinksMap = extLinksRes;
@@ -1098,13 +1126,23 @@ export async function buildPortalKeyDataPayload({
   let reconSheetId =
     initialReconSheetId ||
     (reconUrlFromClientKeyInfo ? extractSheetIdFromUrl(reconUrlFromClientKeyInfo) || reconUrlFromClientKeyInfo : null);
+  const canUseSqlRecon = Boolean(useRelationalReconReads && sbCtx?.clientId);
+  const hasRealReconSheetId = Boolean(reconSheetId && !String(reconSheetId).startsWith("sb-"));
 
-  if (reconSheetId) {
+  if (canUseSqlRecon || hasRealReconSheetId) {
     try {
-      const reconTitlesSet =
-        reconSheetId === initialReconSheetId && preloadedReconTitles
+      let reconBundle = preloadedReconBundle;
+      if (canUseSqlRecon && !reconBundle) {
+        reconBundle = await preloadClientRelationalReconBundle(sbCtx, { source: "db" }).catch(() => null);
+      }
+      const useSqlReconData = Boolean(canUseSqlRecon && reconBundle);
+      const reconTitlesSet = useSqlReconData
+        ? new Set(getAvailableReconTabsFromBundle(reconBundle))
+        : reconSheetId === initialReconSheetId && preloadedReconTitles
           ? preloadedReconTitles
-          : await getSheetTitles(sheets, reconSheetId);
+          : hasRealReconSheetId
+            ? await getSheetTitles(sheets, reconSheetId)
+            : new Set();
       const allReconTabTitles = [...(reconTitlesSet || [])].filter((t) => /^\d{4}$/.test(t));
 
       // Get months across Outgoings headers (Year 1, 2, 3)
@@ -1126,28 +1164,59 @@ export async function buildPortalKeyDataPayload({
       });
 
       if (targetTabNames.length > 0) {
-        const batchRanges = [];
-        targetTabNames.forEach((t) => {
-          batchRanges.push(`'${t}'!CR2`);
-          batchRanges.push(`'${t}'!CD4:CN30`);
-          batchRanges.push(`'${t}'!A3:Q200`);
-        });
+        let valueRanges = null;
+        if (!useSqlReconData && hasRealReconSheetId) {
+          const batchRanges = [];
+          targetTabNames.forEach((t) => {
+            batchRanges.push(`'${t}'!CR2`);
+            batchRanges.push(`'${t}'!CD4:CN30`);
+            batchRanges.push(`'${t}'!A3:Q200`);
+          });
 
-        const reconBatchResp = await withRetry(() =>
-          sheets.spreadsheets.values.batchGet({
-            spreadsheetId: reconSheetId,
-            ranges: batchRanges,
-            valueRenderOption: "FORMATTED_VALUE",
-          })
-        );
+          const reconBatchResp = await withRetry(() =>
+            sheets.spreadsheets.values.batchGet({
+              spreadsheetId: reconSheetId,
+              ranges: batchRanges,
+              valueRenderOption: "FORMATTED_VALUE",
+            })
+          );
+          valueRanges = reconBatchResp.data.valueRanges || [];
+        }
 
-        const valueRanges = reconBatchResp.data.valueRanges || [];
         for (let i = 0; i < targetTabNames.length; i++) {
           const tabName = targetTabNames[i];
-          const cr2Val = valueRanges[i * 3]?.values?.[0]?.[0];
+          let cr2Val;
+          let unrecRows;
+          let bankRows;
+          if (useSqlReconData) {
+            const tabRec = reconstructRelationalReconTabFromBundle(reconBundle, tabName);
+            cr2Val = sliceReconTabValues(tabRec, tabName, {
+              startRow0: 1,
+              endRow0: 1,
+              startCol0: 95,
+              endCol0: 95,
+              formatted: true,
+            })?.[0]?.[0];
+            unrecRows = sliceReconTabValues(tabRec, tabName, {
+              startRow0: 3,
+              endRow0: 29,
+              startCol0: 81,
+              endCol0: 91,
+              formatted: true,
+            });
+            bankRows = sliceReconTabValues(tabRec, tabName, {
+              startRow0: 2,
+              endRow0: 199,
+              startCol0: 0,
+              endCol0: 16,
+              formatted: true,
+            });
+          } else {
+            cr2Val = valueRanges?.[i * 3]?.values?.[0]?.[0];
+            unrecRows = valueRanges?.[i * 3 + 1]?.values || [];
+            bankRows = valueRanges?.[i * 3 + 2]?.values || [];
+          }
           const isReconciled = Boolean(cr2Val === true || String(cr2Val || "").trim().toUpperCase() === "TRUE");
-          const unrecRows = valueRanges[i * 3 + 1]?.values || [];
-          const bankRows = valueRanges[i * 3 + 2]?.values || [];
 
           const unreconciledItems = [];
           unrecRows.forEach((r) => {

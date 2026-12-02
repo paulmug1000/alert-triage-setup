@@ -1550,6 +1550,69 @@ export function reconstructRelationalReconTabFromBundle(bundle, tabName) {
     : null;
 }
 
+export function getAvailableReconTabsFromBundle(bundle) {
+  if (!bundle) return [];
+  const cfgTabs = Array.isArray(bundle.config?.tab_list) ? bundle.config.tab_list : [];
+  const periods = Array.isArray(bundle.periods) ? bundle.periods : [];
+  const seen = new Set();
+  const out = [];
+  for (const entry of cfgTabs) {
+    const name = str_(typeof entry === "string" ? entry : entry?.tab_name);
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    out.push(name);
+  }
+  for (const p of periods) {
+    const name = str_(p?.month_key);
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    out.push(name);
+  }
+  return out;
+}
+
+export function sliceReconTabValues(
+  tabRec,
+  tabName,
+  { startRow0 = 0, endRow0 = null, startCol0 = 0, endCol0 = null, formatted = true } = {}
+) {
+  const srcGrid = tabRec?.values_grid || [];
+  const notesGrid = tabRec?.notes_grid || {};
+  const maxR = endRow0 !== null && endRow0 !== undefined ? Math.min(endRow0, srcGrid.length - 1) : srcGrid.length - 1;
+  const out = [];
+
+  for (let r = startRow0; r <= maxR; r++) {
+    const srcRow = Array.isArray(srcGrid[r]) ? srcGrid[r] : [];
+    const maxC = endCol0 !== null && endCol0 !== undefined ? endCol0 : Math.max(srcRow.length - 1, 0);
+    const rowOut = [];
+    for (let c = startCol0; c <= maxC; c++) {
+      const val = c < srcRow.length ? srcRow[c] : undefined;
+      if (val === undefined || val === null) {
+        rowOut.push("");
+      } else if (!formatted) {
+        rowOut.push(val);
+      } else if (typeof val === "boolean") {
+        rowOut.push(val ? "TRUE" : "FALSE");
+      } else {
+        const disp = formatCellForDisplay("recon", tabName, r, c, val, srcGrid, notesGrid);
+        rowOut.push(disp !== "" ? disp : val === "" ? "" : String(val));
+      }
+    }
+    let lastNonEmpty = rowOut.length - 1;
+    while (lastNonEmpty >= 0 && (rowOut[lastNonEmpty] === "" || rowOut[lastNonEmpty] === null || rowOut[lastNonEmpty] === undefined)) {
+      lastNonEmpty--;
+    }
+    out.push(lastNonEmpty >= 0 ? rowOut.slice(0, lastNonEmpty + 1) : []);
+  }
+
+  // Match Google Sheets API trailing empty row trimming at bottom of range
+  let lastNonEmptyRow = out.length - 1;
+  while (lastNonEmptyRow >= 0 && out[lastNonEmptyRow].length === 0) {
+    lastNonEmptyRow--;
+  }
+  return lastNonEmptyRow >= 0 ? out.slice(0, lastNonEmptyRow + 1) : [];
+}
+
 // ============================================================================
 // 6. MODE TOGGLES
 // ============================================================================

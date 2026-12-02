@@ -11,6 +11,24 @@ import { saveCashflowReconCellsDirect } from "./relationalViewsService.js";
 import { evaluateSafeArithmetic } from "../utils/helpers.js";
 import { waitUntil } from "@vercel/functions";
 import { unwrapSheetId } from "./sheetTokenService.js";
+import {
+  canUseRelationalFinancialViewReads,
+  loadRelationalKeyInfoContext,
+  loadRelationalFinancialGrids,
+  buildFinancialSheetRowData,
+} from "./relationalFinancialViewHelper.js";
+import {
+  preloadClientRelationalReconBundle,
+  reconstructRelationalReconTabFromBundle,
+  getAvailableReconTabsFromBundle,
+  sliceReconTabValues,
+} from "./relationalReconService.js";
+import {
+  preloadClientRelationalInputsBundle,
+  reconstructRelationalTabFromBundle,
+  sliceRelationalTabValues,
+} from "./relationalInputsService.js";
+import { loadPersistedOrEvaluateMasterComparisonTab } from "./nativeMasterComparisonService.js";
 
 
 // Google Sheets light green 3 (used on Incredibble Cash tab)
@@ -201,6 +219,19 @@ export function extractActivePlCompCategories(overheadsRows = [], cosRows = []) 
   return categories;
 }
 
+function slicePlCompColE_(plCompGrid, startRow0, endRow0) {
+  if (!Array.isArray(plCompGrid) || plCompGrid.length === 0) return [];
+  const maxR = Math.min(endRow0, plCompGrid.length - 1);
+  const out = [];
+  for (let r = startRow0; r <= maxR; r++) {
+    const val = plCompGrid[r]?.[4];
+    out.push(val !== undefined && val !== null && val !== "" ? [String(val)] : []);
+  }
+  let lastNonEmpty = out.length - 1;
+  while (lastNonEmpty >= 0 && out[lastNonEmpty].length === 0) lastNonEmpty--;
+  return lastNonEmpty >= 0 ? out.slice(0, lastNonEmpty + 1) : [];
+}
+
 /**
  * Get Cashflow Recon Data
  * Fetches the 3 months around the target month from Cash tab (Row 1 down to Difference row)
@@ -213,21 +244,35 @@ export async function getCashflowReconData({
   reconSheetId,
   eomMonthKey, // e.g. "2026-10" (Work month in Oct -> target month is Sept 2026)
   targetMonthKey, // e.g. "2026-10" (if provided, directly targets this month)
-  clientName = ""
+  clientName = "",
+  _forceMode = null,
 }) {
   if (!clientSheetId) throw new Error("Missing clientSheetId");
 
-  const sheets = await getSheetsClient();
   const cleanClientSheetId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
   const cleanReconSheetId = unwrapSheetId(reconSheetId || extractSheetIdFromUrl(reconSheetUrl));
-  let cleanMasterSheetId = masterSheetId ? (extractSheetIdFromUrl(masterSheetId) || String(masterSheetId).trim()) : "";
-  if (!cleanMasterSheetId) {
-    const ctx = await resolveSupabaseSheetContext({
-      spreadsheetId: cleanReconSheetId || cleanClientSheetId,
-      clientName
-    }).catch(() => null);
-    cleanMasterSheetId = ctx?.masterSheetId || "";
-  }
+  const sbCtx = await resolveSupabaseSheetContext({
+    spreadsheetId: cleanReconSheetId || cleanClientSheetId,
+    clientName
+  }).catch(() => null);
+  let cleanMasterSheetId = masterSheetId
+    ? (extractSheetIdFromUrl(masterSheetId) || String(masterSheetId).trim())
+    : (sbCtx?.masterSheetId || "");
+
+  const forceMode = _forceMode === "grid" || _forceMode === "relational" ? _forceMode : null;
+  const useRelFinReads = canUseRelationalFinancialViewReads(sbCtx, forceMode);
+  const useRelInputReads = forceMode
+    ? Boolean(forceMode === "relational" && sbCtx?.clientId)
+    : Boolean(sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational" && sbCtx?.clientId);
+  const useRelReconReads = forceMode
+    ? Boolean(forceMode === "relational" && sbCtx?.clientId)
+    : Boolean(sbCtx?.reconMode === "relational" && sbCtx?.reconReadMode === "relational" && sbCtx?.clientId);
+  const useRelCompReads = forceMode
+    ? Boolean(forceMode === "relational" && sbCtx?.clientId)
+    : Boolean((sbCtx?.masterComputeMode === "native" || sbCtx?.comparisonExecMode === "relational") && sbCtx?.clientId);
+  const hasRealReconSheetId = Boolean(cleanReconSheetId && !String(cleanReconSheetId).startsWith("sb-"));
+  const needsSheets = !(useRelFinReads && useRelInputReads && useRelReconReads && (useRelCompReads || !cleanMasterSheetId));
+  const sheets = needsSheets ? await getSheetsClient() : null;
 
   // 1. Calculate Target Month, Month Before, and Month After
   let targetYear, targetMonth; // 0-indexed month
@@ -275,45 +320,114 @@ export async function getCashflowReconData({
     `'${reconTabName}'!DA1`,
     `'${reconTabName}'!CR1:CR2`,
   ];
-  const [res, prefetchedReconMeta, prefetchedReconBatchRes, prefetchedPlCompRes, prefetchedSalRes] = await Promise.all([
-    withRetry(() => sheets.spreadsheets.get({
-      spreadsheetId: cleanClientSheetId,
-      ranges: ["Cash!A1:AK45", "KeyInfo!B10"],
-      fields: FIELDS,
-    })),
-    cleanReconSheetId
-      ? withRetry(() => sheets.spreadsheets.get({
-        spreadsheetId: cleanReconSheetId,
-        fields: "sheets.properties.title",
-      })).catch((err) => ({ _error: err }))
+
+  const [finPrefetch, prefetchedReconData, prefetchedPlCompRes, prefetchedSalRes] = await Promise.all([
+    useRelFinReads
+      ? (async () => {
+        const finGridsRes = await loadRelationalFinancialGrids(sbCtx, ["Cash", "KeyInfo"], {
+          includeFormulas: true,
+          includeCashAdjustments: true,
+        });
+        const kiCtx = await loadRelationalKeyInfoContext(sbCtx, {
+          preloadedFinBundle: finGridsRes.bundle,
+        }).catch(() => null);
+        return { finGridsRes, kiCtx };
+      })()
+      : withRetry(() => sheets.spreadsheets.get({
+        spreadsheetId: cleanClientSheetId,
+        ranges: ["Cash!A1:AK45", "KeyInfo!B10"],
+        fields: FIELDS,
+      })),
+    useRelReconReads && sbCtx?.clientId
+      ? preloadClientRelationalReconBundle(sbCtx, { source: "db" })
+        .then((bundle) => ({ _relationalBundle: bundle }))
+        .catch((err) => ({ _error: err }))
+      : hasRealReconSheetId
+        ? Promise.all([
+          withRetry(() => sheets.spreadsheets.get({
+            spreadsheetId: cleanReconSheetId,
+            fields: "sheets.properties.title",
+          })).catch((err) => ({ _error: err })),
+          withRetry(() => sheets.spreadsheets.values.batchGet({
+            spreadsheetId: cleanReconSheetId,
+            ranges: reconRangesToFetch,
+            valueRenderOption: "FORMATTED_VALUE",
+          })).catch((err) => ({ _error: err })),
+        ]).then(([metaRes, batchRes]) => ({ metaRes, batchRes }))
+        : Promise.resolve(null),
+    (cleanReconSheetId || useRelReconReads) && (useRelCompReads || cleanMasterSheetId)
+      ? useRelCompReads && sbCtx?.clientId
+        ? loadPersistedOrEvaluateMasterComparisonTab(sbCtx, "PLComp")
+          .then((plCompGrid) => ({
+            data: {
+              valueRanges: [
+                { values: slicePlCompColE_(plCompGrid, 88, 595) },
+                { values: slicePlCompColE_(plCompGrid, 29, 48) },
+              ],
+            },
+          }))
+          .catch(() => null)
+        : withRetry(() => sheets.spreadsheets.values.batchGet({
+          spreadsheetId: cleanMasterSheetId,
+          ranges: ["PLComp!E89:E596", "PLComp!E30:E49"],
+          valueRenderOption: "FORMATTED_VALUE",
+        })).catch(() => null)
       : Promise.resolve(null),
-    cleanReconSheetId
-      ? withRetry(() => sheets.spreadsheets.values.batchGet({
-        spreadsheetId: cleanReconSheetId,
-        ranges: reconRangesToFetch,
+    useRelInputReads && sbCtx?.clientId
+      ? preloadClientRelationalInputsBundle(sbCtx, { includeSalaries: true })
+        .then((inputsBundle) => {
+          const salRec = inputsBundle ? reconstructRelationalTabFromBundle(inputsBundle, "Salaries") : null;
+          if (!salRec) return null;
+          return {
+            data: {
+              valueRanges: [
+                { values: sliceRelationalTabValues(salRec, "Salaries", { startRow0: 0, endRow0: 2, startCol0: 0, endCol0: 262, formatted: true }) },
+                { values: sliceRelationalTabValues(salRec, "Salaries", { startRow0: 303, endRow0: 352, startCol0: 0, endCol0: 262, formatted: true }) },
+                { values: sliceRelationalTabValues(salRec, "Salaries", { startRow0: 3, endRow0: 52, startCol0: 0, endCol0: 262, formatted: true }) },
+              ],
+            },
+          };
+        })
+        .catch(() => null)
+      : withRetry(() => sheets.spreadsheets.values.batchGet({
+        spreadsheetId: cleanClientSheetId,
+        ranges: ["Salaries!A1:JC3", "Salaries!A304:JC353", "Salaries!A4:JC53"],
         valueRenderOption: "FORMATTED_VALUE",
-      })).catch((err) => ({ _error: err }))
-      : Promise.resolve(null),
-    cleanReconSheetId && cleanMasterSheetId
-      ? withRetry(() => sheets.spreadsheets.values.batchGet({
-        spreadsheetId: cleanMasterSheetId,
-        ranges: ["PLComp!E89:E596", "PLComp!E30:E49"],
-        valueRenderOption: "FORMATTED_VALUE",
-      })).catch(() => null)
-      : Promise.resolve(null),
-    withRetry(() => sheets.spreadsheets.values.batchGet({
-      spreadsheetId: cleanClientSheetId,
-      ranges: ["Salaries!A1:JC3", "Salaries!A304:JC353", "Salaries!A4:JC53"],
-      valueRenderOption: "FORMATTED_VALUE",
-    })).catch(() => null),
+      })).catch(() => null),
   ]);
 
-  const cashSheet = res.data.sheets.find(s => s.properties.title === "Cash") || res.data.sheets[0];
-  const cashTabSheetId = cashSheet?.properties?.sheetId ?? 0;
-  const rowData = cashSheet?.data?.[0]?.rowData || [];
+  let cashTabSheetId = 0;
+  let rowData = [];
+  let taxPaymentMethodRaw = "";
+  if (useRelFinReads) {
+    const cashRec = finPrefetch?.finGridsRes?.tabs?.Cash;
+    rowData = cashRec
+      ? buildFinancialSheetRowData(cashRec, "Cash", {
+        startRow0: 0,
+        endRow0: 44,
+        startCol0: 0,
+        endCol0: 36,
+        includeFormulas: true,
+      })
+      : [];
+    const rawKeyInfoGrid =
+      Array.isArray(finPrefetch?.kiCtx?.clientKeyInfoGrid) && finPrefetch.kiCtx.clientKeyInfoGrid.length > 0
+        ? finPrefetch.kiCtx.clientKeyInfoGrid
+        : finPrefetch?.finGridsRes?.tabs?.KeyInfo?.values_grid;
+    if (Array.isArray(rawKeyInfoGrid) && rawKeyInfoGrid.length > 0) {
+      taxPaymentMethodRaw = String(rawKeyInfoGrid?.[9]?.[1] ?? "").trim();
+    } else {
+      const ctxTaxMethod = String(finPrefetch?.kiCtx?.taxPaymentMethod || "").trim();
+      taxPaymentMethodRaw = ctxTaxMethod === "Standard" ? "" : ctxTaxMethod;
+    }
+  } else {
+    const cashSheet = finPrefetch.data.sheets.find(s => s.properties.title === "Cash") || finPrefetch.data.sheets[0];
+    cashTabSheetId = cashSheet?.properties?.sheetId ?? 0;
+    rowData = cashSheet?.data?.[0]?.rowData || [];
 
-  const keyInfoSheet = res.data.sheets.find(s => s.properties.title === "KeyInfo");
-  const taxPaymentMethodRaw = String(keyInfoSheet?.data?.[0]?.rowData?.[0]?.values?.[0]?.formattedValue || "").trim();
+    const keyInfoSheet = finPrefetch.data.sheets.find(s => s.properties.title === "KeyInfo");
+    taxPaymentMethodRaw = String(keyInfoSheet?.data?.[0]?.rowData?.[0]?.values?.[0]?.formattedValue || "").trim();
+  }
   const isTransfersMode = taxPaymentMethodRaw.toLowerCase().startsWith("transfer");
 
   if (rowData.length === 0) {
@@ -548,52 +662,103 @@ export async function getCashflowReconData({
   let da1Platform = "Xero";
   let isReconciledComplete = false;
 
-  if (cleanReconSheetId) {
+  const reconBundle = useRelReconReads ? (prefetchedReconData?._relationalBundle || null) : null;
+  const useSqlReconData = Boolean(useRelReconReads && reconBundle);
+  const canReadRecon = useRelReconReads ? Boolean(cleanReconSheetId || reconBundle) : Boolean(hasRealReconSheetId);
+
+  if (canReadRecon) {
     try {
-      // Check tabs in Recon sheet (reusing parallel prefetch)
-      if (prefetchedReconMeta?._error) throw prefetchedReconMeta._error;
-      const reconMeta = prefetchedReconMeta || await withRetry(() => sheets.spreadsheets.get({
-        spreadsheetId: cleanReconSheetId,
-        fields: "sheets.properties.title"
-      }));
-      availableReconTabs = (reconMeta.data.sheets || []).map(s => s.properties.title);
-      hasTargetTab = availableReconTabs.includes(reconTabName);
-      canAutoCreateTab = availableReconTabs.includes("Template");
+      if (useRelReconReads) {
+        if (prefetchedReconData?._error) throw prefetchedReconData._error;
+        if (!reconBundle) {
+          throw new Error("Reconciliation bundle not found in relational database");
+        }
+        availableReconTabs = getAvailableReconTabsFromBundle(reconBundle);
+        hasTargetTab = availableReconTabs.includes(reconTabName);
+        canAutoCreateTab =
+          availableReconTabs.includes("Template") ||
+          Boolean(reconBundle?.config?.template_meta?.values_grid?.length);
+      } else {
+        const prefetchedReconMeta = prefetchedReconData?.metaRes || null;
+        if (prefetchedReconMeta?._error) throw prefetchedReconMeta._error;
+        const reconMeta = prefetchedReconMeta || await withRetry(() => sheets.spreadsheets.get({
+          spreadsheetId: cleanReconSheetId,
+          fields: "sheets.properties.title"
+        }));
+        availableReconTabs = (reconMeta.data.sheets || []).map(s => s.properties.title);
+        hasTargetTab = availableReconTabs.includes(reconTabName);
+        canAutoCreateTab = availableReconTabs.includes("Template");
+      }
 
       if (!hasTargetTab) {
         reconError = `Reconciliation period '${reconTabName}' not found (available periods: ${availableReconTabs.filter(t => /^\d{4}$/.test(t)).join(", ") || "none"}). Click 'Create period' to auto-provision.`;
       } else {
-        // Fetch all sections in a single batchGet
-        const rangesToFetch = [
-          `'${reconTabName}'!U3:X16`,    // [0] Totals (categories U3:X16, excludes U17 Total)
-          `'${reconTabName}'!A3:Q200`,   // [1] Bank transactions
-          `'${reconTabName}'!U20:X65`,   // [2] Comparisons (includes U59 Non-operating income, U62 Non-operating expenses)
-          `'${reconTabName}'!Z4:AR60`,   // [3] Revenue breakdown
-          `'${reconTabName}'!AT4:BL40`,  // [4] Contractors breakdown
-          `'${reconTabName}'!AT48:BK75`, // [5] Direct costs breakdown
-          `'${reconTabName}'!CD4:CN60`,  // [6] Unreconciled items
-          `'${reconTabName}'!CZ3:DA60`,  // [7] P&L Adds by account & categories
-          `'KeyInfo'!H12:H21`,           // [8] Tracked bank accounts (cash, max 10 rows 12-21)
-          `'KeyInfo'!H23:I28`,           // [9] Tracked non-cash bank accounts (P&L additions, max 6 rows 23-28)
-          `'${reconTabName}'!DA1`,       // [10] Accounting platform toggle (Xero / Quickbooks)
-          `'${reconTabName}'!CR1:CR2`    // [11] Month ready & checkbox gate
-        ];
+        let reconTabRec = null;
+        let vRanges = [];
+        if (useSqlReconData) {
+          reconTabRec = reconstructRelationalReconTabFromBundle(reconBundle, reconTabName);
+          const reconKiRec = reconstructRelationalReconTabFromBundle(reconBundle, "KeyInfo");
+          vRanges = [
+            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 2, endRow0: 15, startCol0: 20, endCol0: 23, formatted: true }) },
+            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 2, endRow0: 199, startCol0: 0, endCol0: 16, formatted: true }) },
+            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 19, endRow0: 64, startCol0: 20, endCol0: 23, formatted: true }) },
+            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 3, endRow0: 59, startCol0: 25, endCol0: 43, formatted: true }) },
+            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 3, endRow0: 39, startCol0: 45, endCol0: 63, formatted: true }) },
+            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 47, endRow0: 74, startCol0: 45, endCol0: 62, formatted: true }) },
+            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 3, endRow0: 59, startCol0: 81, endCol0: 91, formatted: true }) },
+            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 2, endRow0: 59, startCol0: 103, endCol0: 104, formatted: true }) },
+            { values: sliceReconTabValues(reconKiRec, "KeyInfo", { startRow0: 11, endRow0: 20, startCol0: 7, endCol0: 7, formatted: true }) },
+            { values: sliceReconTabValues(reconKiRec, "KeyInfo", { startRow0: 22, endRow0: 27, startCol0: 7, endCol0: 8, formatted: true }) },
+            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 0, endRow0: 0, startCol0: 104, endCol0: 104, formatted: true }) },
+            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 0, endRow0: 1, startCol0: 95, endCol0: 95, formatted: true }) },
+          ];
+        } else {
+          // Fetch all sections in a single batchGet
+          const rangesToFetch = [
+            `'${reconTabName}'!U3:X16`,    // [0] Totals (categories U3:X16, excludes U17 Total)
+            `'${reconTabName}'!A3:Q200`,   // [1] Bank transactions
+            `'${reconTabName}'!U20:X65`,   // [2] Comparisons (includes U59 Non-operating income, U62 Non-operating expenses)
+            `'${reconTabName}'!Z4:AR60`,   // [3] Revenue breakdown
+            `'${reconTabName}'!AT4:BL40`,  // [4] Contractors breakdown
+            `'${reconTabName}'!AT48:BK75`, // [5] Direct costs breakdown
+            `'${reconTabName}'!CD4:CN60`,  // [6] Unreconciled items
+            `'${reconTabName}'!CZ3:DA60`,  // [7] P&L Adds by account & categories
+            `'KeyInfo'!H12:H21`,           // [8] Tracked bank accounts (cash, max 10 rows 12-21)
+            `'KeyInfo'!H23:I28`,           // [9] Tracked non-cash bank accounts (P&L additions, max 6 rows 23-28)
+            `'${reconTabName}'!DA1`,       // [10] Accounting platform toggle (Xero / Quickbooks)
+            `'${reconTabName}'!CR1:CR2`    // [11] Month ready & checkbox gate
+          ];
 
-        const reconBatchRes = prefetchedReconBatchRes && !prefetchedReconBatchRes._error
-          ? prefetchedReconBatchRes
-          : await withRetry(() => sheets.spreadsheets.values.batchGet({
-            spreadsheetId: cleanReconSheetId,
-            ranges: rangesToFetch,
-            valueRenderOption: "FORMATTED_VALUE"
-          }));
-        const plCompRes = prefetchedPlCompRes || (
-          cleanMasterSheetId
-            ? await withRetry(() => sheets.spreadsheets.values.batchGet({
-              spreadsheetId: cleanMasterSheetId,
-              ranges: ["PLComp!E89:E596", "PLComp!E30:E49"],
+          const prefetchedReconBatchRes = prefetchedReconData?.batchRes || null;
+          const reconBatchRes = prefetchedReconBatchRes && !prefetchedReconBatchRes._error
+            ? prefetchedReconBatchRes
+            : await withRetry(() => sheets.spreadsheets.values.batchGet({
+              spreadsheetId: cleanReconSheetId,
+              ranges: rangesToFetch,
               valueRenderOption: "FORMATTED_VALUE"
-            })).catch(() => null)
-            : null
+            }));
+          vRanges = reconBatchRes.data.valueRanges || [];
+        }
+
+        const plCompRes = prefetchedPlCompRes || (
+          useRelCompReads && sbCtx?.clientId
+            ? await loadPersistedOrEvaluateMasterComparisonTab(sbCtx, "PLComp")
+              .then((plCompGrid) => ({
+                data: {
+                  valueRanges: [
+                    { values: slicePlCompColE_(plCompGrid, 88, 595) },
+                    { values: slicePlCompColE_(plCompGrid, 29, 48) },
+                  ],
+                },
+              }))
+              .catch(() => null)
+            : cleanMasterSheetId && sheets
+              ? await withRetry(() => sheets.spreadsheets.values.batchGet({
+                spreadsheetId: cleanMasterSheetId,
+                ranges: ["PLComp!E89:E596", "PLComp!E30:E49"],
+                valueRenderOption: "FORMATTED_VALUE"
+              })).catch(() => null)
+              : null
         );
 
         const activePlCompCategories = plCompRes?.data?.valueRanges
@@ -602,8 +767,6 @@ export async function getCashflowReconData({
             plCompRes.data.valueRanges[1]?.values || []
           )
           : [];
-
-        const vRanges = reconBatchRes.data.valueRanges || [];
 
         // Parse [11] CR1:CR2 Month ready & complete gate
         const cr2Raw = vRanges[11]?.values?.[1]?.[0];
@@ -667,20 +830,37 @@ export async function getCashflowReconData({
         };
 
         // Fetch row background colors for B3:B200 to detect newly imported transactions
+        const rawTxRows = vRanges[1]?.values || [];
         let txColorData = [];
-        try {
-          const colorResp = await withRetry(() => sheets.spreadsheets.get({
-            spreadsheetId: cleanReconSheetId,
-            ranges: [`'${reconTabName}'!B3:B200`],
-            fields: "sheets.data.rowData.values.effectiveFormat.backgroundColor"
-          }));
-          txColorData = colorResp.data.sheets?.[0]?.data?.[0]?.rowData || [];
-        } catch (colorErr) {
-          console.warn("Could not fetch bank transaction row colors:", colorErr.message);
+        if (useSqlReconData && reconTabRec) {
+          const bgColors = reconTabRec.notes_grid?.__bg_colors || {};
+          const isNewRow0Set = new Set();
+          for (const it of reconBundle.itemsByMonth?.get(reconTabName) || []) {
+            if (it?.item_type === "reconciled" && it?.is_new) {
+              isNewRow0Set.add(Number(it.row_index) - 1);
+            }
+          }
+          txColorData = rawTxRows.map((_, i) => {
+            const r0 = i + 2;
+            const bgColor = bgColors[`${r0}:1`] || (isNewRow0Set.has(r0) ? RESOLVED_GREEN_RGB : null);
+            return bgColor
+              ? { values: [{ effectiveFormat: { backgroundColor: bgColor } }] }
+              : { values: [{}] };
+          });
+        } else if (hasRealReconSheetId && sheets) {
+          try {
+            const colorResp = await withRetry(() => sheets.spreadsheets.get({
+              spreadsheetId: cleanReconSheetId,
+              ranges: [`'${reconTabName}'!B3:B200`],
+              fields: "sheets.data.rowData.values.effectiveFormat.backgroundColor"
+            }));
+            txColorData = colorResp.data.sheets?.[0]?.data?.[0]?.rowData || [];
+          } catch (colorErr) {
+            console.warn("Could not fetch bank transaction row colors:", colorErr.message);
+          }
         }
 
         // Parse [1] Bank Transactions A3:Q200
-        const rawTxRows = vRanges[1]?.values || [];
         bankTransactions = rawTxRows.map((r, i) => {
           const date = r[1] || r[0] || "";
           let accountName = String(r[2] || "").trim(); // Column C
@@ -1145,6 +1325,9 @@ async function buildStaffPayrollBreakdown_({
     const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const targetLabel = `${SHORT_MONTHS[targetMonthInfo.month]} ${String(targetMonthInfo.year).slice(-2)}`;
 
+    if (!preloadedSalRes && !sheets) {
+      return { staff: [], unmatchedBank: [], generatedNote: "" };
+    }
     const salRes = preloadedSalRes || await withRetry(() => sheets.spreadsheets.values.batchGet({
       spreadsheetId: clientSheetId,
       ranges: [
@@ -1849,27 +2032,29 @@ export async function updateCashAdjustment({
 
   await invalidatePmaClientCache(cleanClientSheetId, directRes?.masterSheetId || null, ["cash"]).catch(() => { });
 
-  try { waitUntil((async () => {
-    let resolvedClient = directRes?.clientName || clientName || "";
-    if (!resolvedClient) {
-      resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
-    }
-    await logPmaActivity(sheets, {
-      automationCommanderSheetId,
-      clientName: resolvedClient,
-      category: "CASH_RECON",
-      action: "Cash Adjustment Updated",
-      summary: `Updated Cash adjustment cell ${cellRange} to ${formattedValue}`,
-      details: {
-        tab: "Cash",
-        cellRef: `${colLetter}${rowNum}`,
-        sheetRow: rowNum,
-        colLetter,
-        newValue: formattedValue,
-        clientName: resolvedClient
+  try {
+    waitUntil((async () => {
+      let resolvedClient = directRes?.clientName || clientName || "";
+      if (!resolvedClient) {
+        resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
       }
-    });
-  })().catch(e => console.error("PMA log failed:", e))); } catch { }
+      await logPmaActivity(sheets, {
+        automationCommanderSheetId,
+        clientName: resolvedClient,
+        category: "CASH_RECON",
+        action: "Cash Adjustment Updated",
+        summary: `Updated Cash adjustment cell ${cellRange} to ${formattedValue}`,
+        details: {
+          tab: "Cash",
+          cellRef: `${colLetter}${rowNum}`,
+          sheetRow: rowNum,
+          colLetter,
+          newValue: formattedValue,
+          clientName: resolvedClient
+        }
+      });
+    })().catch(e => console.error("PMA log failed:", e)));
+  } catch { }
 
   return { success: true, cellRef: `${colLetter}${rowNum}`, formattedValue };
 }
@@ -1935,27 +2120,29 @@ export async function toggleCashCellResolved({
   await invalidatePmaClientCache(cleanClientSheetId, directRes?.masterSheetId || null, ["cash"]).catch(() => { });
 
   const colLetter = colIndexToLetter(colIndex + 1);
-  try { waitUntil((async () => {
-    let resolvedClient = directRes?.clientName || clientName || "";
-    if (!resolvedClient) {
-      resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
-    }
-    await logPmaActivity(sheets, {
-      automationCommanderSheetId,
-      clientName: resolvedClient,
-      category: "CASH_RECON",
-      action: resolved ? "Cash Cell Marked Resolved" : "Cash Cell Unmarked Resolved",
-      summary: `${resolved ? "Marked resolved" : "Unmarked resolved"} on Cash!${colLetter}${rowNum}`,
-      details: {
-        tab: "Cash",
-        cellRef: `${colLetter}${rowNum}`,
-        sheetRow: rowNum,
-        colIndex,
-        resolved,
-        clientName: resolvedClient
+  try {
+    waitUntil((async () => {
+      let resolvedClient = directRes?.clientName || clientName || "";
+      if (!resolvedClient) {
+        resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
       }
-    });
-  })().catch(e => console.error("PMA log failed:", e))); } catch { }
+      await logPmaActivity(sheets, {
+        automationCommanderSheetId,
+        clientName: resolvedClient,
+        category: "CASH_RECON",
+        action: resolved ? "Cash Cell Marked Resolved" : "Cash Cell Unmarked Resolved",
+        summary: `${resolved ? "Marked resolved" : "Unmarked resolved"} on Cash!${colLetter}${rowNum}`,
+        details: {
+          tab: "Cash",
+          cellRef: `${colLetter}${rowNum}`,
+          sheetRow: rowNum,
+          colIndex,
+          resolved,
+          clientName: resolvedClient
+        }
+      });
+    })().catch(e => console.error("PMA log failed:", e)));
+  } catch { }
 
   return { success: true, cellRef: `${colLetter}${rowNum}`, resolved };
 }
@@ -2020,27 +2207,29 @@ export async function updateCashCellNote({
 
   await invalidatePmaClientCache(cleanClientSheetId, directRes?.masterSheetId || null, ["cash"]).catch(() => { });
 
-  try { waitUntil((async () => {
-    let resolvedClient = directRes?.clientName || clientName || "";
-    if (!resolvedClient) {
-      resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
-    }
-    await logPmaActivity(sheets, {
-      automationCommanderSheetId,
-      clientName: resolvedClient,
-      category: "CASH_RECON",
-      action: "Cash Cell Note Updated",
-      summary: `Updated note on Cash!${colLetter}${rowNum}: "${note || ""}"`,
-      details: {
-        tab: "Cash",
-        cellRef: `${colLetter}${rowNum}`,
-        sheetRow: rowNum,
-        colIndex,
-        note,
-        clientName: resolvedClient
+  try {
+    waitUntil((async () => {
+      let resolvedClient = directRes?.clientName || clientName || "";
+      if (!resolvedClient) {
+        resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
       }
-    });
-  })().catch(e => console.error("PMA log failed:", e))); } catch { }
+      await logPmaActivity(sheets, {
+        automationCommanderSheetId,
+        clientName: resolvedClient,
+        category: "CASH_RECON",
+        action: "Cash Cell Note Updated",
+        summary: `Updated note on Cash!${colLetter}${rowNum}: "${note || ""}"`,
+        details: {
+          tab: "Cash",
+          cellRef: `${colLetter}${rowNum}`,
+          sheetRow: rowNum,
+          colIndex,
+          note,
+          clientName: resolvedClient
+        }
+      });
+    })().catch(e => console.error("PMA log failed:", e)));
+  } catch { }
 
   return { success: true, cellRef: `${colLetter}${rowNum}`, note };
 }
@@ -2217,27 +2406,29 @@ export async function applyCashFutureOffset({
 
   await invalidatePmaClientCache(cleanClientSheetId, directRes?.masterSheetId || null, ["cash"]).catch(() => { });
 
-  try { waitUntil((async () => {
-    let resolvedClient = directRes?.clientName || clientName || "";
-    if (!resolvedClient) {
-      resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
-    }
-    await logPmaActivity(sheets, {
-      automationCommanderSheetId,
-      clientName: resolvedClient,
-      category: "CASH_RECON",
-      action: "Cash Future Offset Applied",
-      summary: `Applied future-month cash offset on row ${rowNum} (${cleanNextCol}${rowNum}: ${safeNextVal})`,
-      details: {
-        tab: "Cash",
-        sheetRow: rowNum,
-        targetColLetter: cleanTargetCol,
-        nextColLetter: cleanNextCol,
-        nextValue: safeNextVal,
-        clientName: resolvedClient
+  try {
+    waitUntil((async () => {
+      let resolvedClient = directRes?.clientName || clientName || "";
+      if (!resolvedClient) {
+        resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
       }
-    });
-  })().catch(e => console.error("PMA log failed:", e))); } catch { }
+      await logPmaActivity(sheets, {
+        automationCommanderSheetId,
+        clientName: resolvedClient,
+        category: "CASH_RECON",
+        action: "Cash Future Offset Applied",
+        summary: `Applied future-month cash offset on row ${rowNum} (${cleanNextCol}${rowNum}: ${safeNextVal})`,
+        details: {
+          tab: "Cash",
+          sheetRow: rowNum,
+          targetColLetter: cleanTargetCol,
+          nextColLetter: cleanNextCol,
+          nextValue: safeNextVal,
+          clientName: resolvedClient
+        }
+      });
+    })().catch(e => console.error("PMA log failed:", e)));
+  } catch { }
 
   return {
     success: true,
@@ -2402,26 +2593,28 @@ export async function batchMatchCashflowActuals({
 
   await invalidatePmaClientCache(cleanClientSheetId, directRes?.masterSheetId || null, ["cash"]).catch(() => { });
 
-  try { waitUntil((async () => {
-    let resolvedClient = directRes?.clientName || clientName || "";
-    if (!resolvedClient) {
-      resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
-    }
-    await logPmaActivity(sheets, {
-      automationCommanderSheetId,
-      clientName: resolvedClient,
-      category: "CASH_RECON",
-      action: "Matched Actuals Applied",
-      summary: `Applied actuals matching and resolved ${resolvedRows.length} items in target month ${colLetter}`,
-      details: {
-        tab: "Cash",
-        colLetter,
-        adjustmentsCount: adjustments.length,
-        resolvedCount: resolvedRows.length,
-        clientName: resolvedClient
+  try {
+    waitUntil((async () => {
+      let resolvedClient = directRes?.clientName || clientName || "";
+      if (!resolvedClient) {
+        resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
       }
-    });
-  })().catch(e => console.error("PMA log failed:", e))); } catch { }
+      await logPmaActivity(sheets, {
+        automationCommanderSheetId,
+        clientName: resolvedClient,
+        category: "CASH_RECON",
+        action: "Matched Actuals Applied",
+        summary: `Applied actuals matching and resolved ${resolvedRows.length} items in target month ${colLetter}`,
+        details: {
+          tab: "Cash",
+          colLetter,
+          adjustmentsCount: adjustments.length,
+          resolvedCount: resolvedRows.length,
+          clientName: resolvedClient
+        }
+      });
+    })().catch(e => console.error("PMA log failed:", e)));
+  } catch { }
 
   return { success: true, count: adjustments.length };
 }

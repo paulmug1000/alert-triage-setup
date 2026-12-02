@@ -1819,12 +1819,12 @@ export async function confirmPortalJobDirect({
       custom_formulas: nextForms,
     };
     if (isJCLikeFormula) {
-      patch.jc_likelihood_input = 100;
-      nextScalars["9"] = "100%";
+      patch.jc_likelihood_input = 1;
+      nextScalars["9"] = 1;
       delete nextForms["0:9"];
     } else {
-      patch.likelihood_pct = 100;
-      nextScalars["39"] = "100%";
+      patch.likelihood_pct = 1;
+      nextScalars["39"] = 1;
       delete nextForms["0:39"];
     }
     const sp = splitEntityFormulasAndNotes({ entityType: "job", record: { ...pipeJob, ...patch }, tabName: "Pipeline" });

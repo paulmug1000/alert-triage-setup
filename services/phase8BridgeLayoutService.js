@@ -260,7 +260,10 @@ function parseNumericOrDefault_(val, fallback = 0) {
 
 function parseNullableLikelihood_(val) {
   if (val === undefined || val === null || val === "") return null;
-  if (typeof val === "number") return Number.isFinite(val) ? val : null;
+  if (typeof val === "number") {
+    if (!Number.isFinite(val)) return null;
+    return val > 1 && val <= 100 ? val / 100 : val;
+  }
   const s = String(val).trim();
   if (!s) return null;
   const hasPct = s.includes("%");

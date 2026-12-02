@@ -188,6 +188,21 @@ export function parseNullableNumeric_(val) {
   return Number.isFinite(n) ? n : null;
 }
 
+export function parseNullableLikelihood_(val) {
+  if (val === "" || val === null || val === undefined) return null;
+  if (typeof val === "number") {
+    if (!Number.isFinite(val)) return null;
+    return val > 1 && val <= 100 ? val / 100 : val;
+  }
+  const s = String(val).trim();
+  if (!s || s === "-") return null;
+  const hasPct = s.includes("%");
+  const n = Number(s.replace(/[%\s,]/g, ""));
+  if (!Number.isFinite(n)) return null;
+  if (hasPct || (n > 1 && n <= 100)) return n / 100;
+  return n;
+}
+
 export function parseDeliveryFraction_(val, fallback = 0) {
   if (typeof val === "number") {
     if (!Number.isFinite(val)) return fallback;
@@ -4628,7 +4643,7 @@ function applySimpleJobScalarField_({ job, tabName, colLetters, colIdx, safeValu
   }
 
   let normalizedInput = safeValue;
-  if (effColLetters === "AN") {
+  if (effColLetters === "AN" || effColLetters === "J") {
     normalizedInput = normalizeLikelihoodInput(safeValue);
   }
   const tmpTarget = {};
@@ -4656,8 +4671,8 @@ function applySimpleJobScalarField_({ job, tabName, colLetters, colIdx, safeValu
     else if (effColLetters === "E") patch.lead_source = String(storedVal ?? "").trim();
     else if (effColLetters === "AI") patch.vat_applicable = String(storedVal ?? "").trim();
     else if (effColLetters === "AK") patch.product_line = String(storedVal ?? "").trim();
-    else if (effColLetters === "AN") patch.likelihood_pct = parseNullableNumeric_(storedVal);
-    else if (effColLetters === "J") patch.jc_likelihood_input = parseNullableNumeric_(storedVal);
+    else if (effColLetters === "AN") patch.likelihood_pct = parseNullableLikelihood_(storedVal);
+    else if (effColLetters === "J") patch.jc_likelihood_input = parseNullableLikelihood_(storedVal);
     else if (effColLetters === "DD") patch.copied_to_confirmed = String(storedVal ?? "").trim();
   }
 
@@ -6696,7 +6711,7 @@ export async function addNewJobDirect({
     start_date: resolvedStartStr,
     end_date: resolvedEndDate,
     no_end_date: isNoEndDateSentinel(jobData.endDate),
-    likelihood_pct: parseNullableNumeric_(formattedLikelihood),
+    likelihood_pct: effectiveTab === "Pipeline" ? parseNullableLikelihood_(formattedLikelihood) : null,
     copied_to_confirmed: "",
     is_job_costing: isJobCosting,
     jc_start_date: jcStart,
@@ -8542,7 +8557,7 @@ export async function createJobFromInvoiceDirect({
       start_date: resolvedStartStr,
       end_date: resolvedEndStr,
       no_end_date: false,
-      likelihood_pct: 100,
+      likelihood_pct: null,
       copied_to_confirmed: "",
       is_job_costing: isJobCosting,
       jc_start_date: isJobCosting ? resolvedStartStr : "",

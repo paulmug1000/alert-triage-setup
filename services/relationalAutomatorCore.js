@@ -477,7 +477,9 @@ export async function loadRelationalAutomatorWorkspace(
 
   const bundleOut = {};
   const supabase = getSupabaseAdmin();
-  const [loadedMap, clientMetaRes] = await Promise.all([
+  const isPureRel = ctx.phase9CalcMode === "pure_relational";
+  const [{ loadTenantKeyInfo, projectTenantKeyInfoToClientKeyInfoGrid }, loadedMap, clientMetaRes, tkiLoaded] = await Promise.all([
+    import("./tenantKeyInfoService.js"),
     loadNativeClientTabRecordsBatch(ctx, loadTabNames, {
       source: "db",
       valuesOnly: false,
@@ -495,7 +497,9 @@ export async function loadRelationalAutomatorWorkspace(
         .then((r) => r?.data?.metadata || {})
         .catch(() => ({}))
       : Promise.resolve({}),
+    isPureRel ? null : null,
   ]);
+  const resolvedTki = tkiLoaded || (await loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => null));
 
   let jobsBundle = bundleOut.jobsBundle || null;
   let inputsBundle = bundleOut.inputsBundle || null;
@@ -540,8 +544,13 @@ export async function loadRelationalAutomatorWorkspace(
     },
   };
 
-  const kiRec = loadedMap?.KeyInfo || { values_grid: [], formulas_grid: [], notes_grid: {} };
+  let kiRec = loadedMap?.KeyInfo || { values_grid: [], formulas_grid: [], notes_grid: {} };
+  if ((!Array.isArray(kiRec.values_grid) || kiRec.values_grid.length === 0) && resolvedTki) {
+    const kiGrid = projectTenantKeyInfoToClientKeyInfoGrid(resolvedTki, []);
+    kiRec = { values_grid: kiGrid, formulas_grid: kiGrid, notes_grid: {} };
+  }
   workspace._keyInfoRec = kiRec;
+  if (resolvedTki) workspace._tenantKeyInfo = resolvedTki;
 
   for (const tName of reqTabs) {
     const rec = loadedMap?.[tName] || { values_grid: [], formulas_grid: [], notes_grid: {} };
@@ -603,6 +612,29 @@ export async function refreshRelationalAutomatorCalcsInMemory(
   await refreshClientCalcTabsInMemory(ctx, workspace, { includeConf, includePipe });
 
   if (!includeOutgoingsRow111 || !workspace.Outgoings || !workspace.ConfCalcs) {
+    return;
+  }
+
+  if (ctx.phase9CalcMode === "pure_relational") {
+    try {
+      const { computeOutgoingsRow111InMemory } = await import("./calcEngine/jobCalcsGridSynthesizer.js");
+      const outTab = workspace.Outgoings;
+      const res111 = await computeOutgoingsRow111InMemory({
+        ctx,
+        supabase: getSupabaseAdmin(),
+        workspace,
+      });
+      if (res111?.r111) {
+        while (outTab.valuesGrid.length <= 110) outTab.valuesGrid.push([]);
+        for (let m = 0; m < 36; m++) {
+          const c = res111.colIdxForMonth36(m);
+          while (outTab.valuesGrid[110].length <= c) outTab.valuesGrid[110].push("");
+          outTab.valuesGrid[110][c] = res111.r111[m] ?? "";
+        }
+      }
+    } catch (row111Err) {
+      console.warn(`[relationalAutomatorCore] Pure-relational Row 111 refresh warning (${ctx.clientName}):`, row111Err?.message);
+    }
     return;
   }
 

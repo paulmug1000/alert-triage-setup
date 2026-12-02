@@ -1271,15 +1271,17 @@ export function computeDerivedKeyInfoFields({
   let f2 = null;
   let corpTaxDeadline = existingCorpTaxDeadline || "";
 
-  if (cal && cal.startYear && cal.startMonth1) {
+  const calYear = cal?.fyStartYear ?? cal?.startYear;
+  const calMonth1 = cal?.fyStartMonth1 ?? cal?.startMonth1;
+  if (cal && calYear && calMonth1) {
     const startDay = cal.startDay || 1;
-    resolvedSerial = ymdToExcelSerial(cal.startYear, cal.startMonth1, startDay);
-    const m1 = cal.startMonth1;
+    resolvedSerial = ymdToExcelSerial(calYear, calMonth1, startDay);
+    const m1 = calMonth1;
     e2 = m1;
     f2 = m1 <= 3 ? m1 : m1 - 3 <= 3 ? m1 - 3 : m1 - 6 <= 3 ? m1 - 6 : m1 - 9;
 
     // EOMONTH(B2, 8) + 1 in UTC
-    const endMonth8 = new Date(Date.UTC(cal.startYear, cal.startMonth1 - 1 + 9, 0));
+    const endMonth8 = new Date(Date.UTC(calYear, calMonth1 - 1 + 9, 0));
     const ctSerial = ymdToExcelSerial(
       endMonth8.getUTCFullYear(),
       endMonth8.getUTCMonth() + 1,

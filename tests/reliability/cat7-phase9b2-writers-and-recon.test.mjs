@@ -291,8 +291,8 @@ test("Rollout Regression #4: tenantKeyInfoService defaults blank D12/D13 day rat
     path.join(process.cwd(), "services/tenantKeyInfoService.js"),
     "utf8"
   );
-  assert.match(tkiSrc, /standard_charge_out_rate:\s*hasAnyGrid\s*\?\s*parseNumberLoose_\(rawCell\(12,\s*"D"\),\s*0\)\s*:\s*Number\(existing\.standard_charge_out_rate\s*\?\?\s*0\)/);
-  assert.match(tkiSrc, /contractor_day_rate:\s*hasAnyGrid\s*\?\s*parseNumberLoose_\(rawCell\(13,\s*"D"\),\s*0\)\s*:\s*Number\(existing\.contractor_day_rate\s*\?\?\s*0\)/);
+  assert.match(tkiSrc, /standard_charge_out_rate:\s*hasAnyGrid(?:\s*&&\s*\(!preserveMasterOnlyFields\s*\|\|\s*hasRaw\(12,\s*"D"\)\))?\s*\?\s*parseNumberLoose_\(rawCell\(12,\s*"D"\),\s*0\)\s*:\s*Number\(existing\.standard_charge_out_rate\s*\?\?\s*0\)/);
+  assert.match(tkiSrc, /contractor_day_rate:\s*hasAnyGrid(?:\s*&&\s*\(!preserveMasterOnlyFields\s*\|\|\s*hasRaw\(13,\s*"D"\)\))?\s*\?\s*parseNumberLoose_\(rawCell\(13,\s*"D"\),\s*0\)\s*:\s*Number\(existing\.contractor_day_rate\s*\?\?\s*0\)/);
 });
 
 test("Rollout Regression #5: pureRelationalCalcEngine populates HS..HZ and rollup breakdown rawRow indices", () => {

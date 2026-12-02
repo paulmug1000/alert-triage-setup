@@ -24,7 +24,7 @@ if (typeof window !== "undefined") {
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const MS_PER_DAY = 86400000;
 const EXCEL_EPOCH_UTC_MS = Date.UTC(1899, 11, 30); // Excel serial 0 = 1899-12-30 (post-1900 leap bug alignment)
-const NO_END_DATE_SERIAL = utcYmdToSerial(2050, 12, 31); // DATE(2050,12,31) = 55153
+export const NO_END_DATE_SERIAL = utcYmdToSerial(2050, 12, 31); // DATE(2050,12,31) = 55153
 
 const MONTH_ABBR_LOWER = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const MONTH_INDEX_BY_ABBR = new Map(MONTH_ABBR_LOWER.map((abbr, idx) => [abbr, idx + 1]));
@@ -178,7 +178,7 @@ export function parseDateToExcelSerial(val) {
 // INTERNAL NUMERIC / FORMULA / SPLIT HELPERS
 // ============================================================================
 
-function toNum_(val, fallback = 0) {
+export function toNum_(val, fallback = 0) {
   if (typeof val === "number") return Number.isFinite(val) ? val : fallback;
   if (val === null || val === undefined || val === "") return fallback;
   const cleaned = String(val).replace(/[£$€,\s]/g, "").trim();
@@ -201,7 +201,7 @@ function resolveScalarOrPureFormula_(scalarVal, formulaStr, fallback = 0) {
   return fallback;
 }
 
-function isYes_(val) {
+export function isYes_(val) {
   return String(val ?? "").trim().toLowerCase() === "yes";
 }
 
@@ -260,7 +260,7 @@ export function parseSplitTagMap(rawText) {
   return map;
 }
 
-function normalizePlCode_(productLineRaw) {
+export function normalizePlCode_(productLineRaw) {
   const s = String(productLineRaw ?? "").trim();
   if (!s) return "PL1";
   const prefix = s.slice(0, 3).toUpperCase();
@@ -268,7 +268,7 @@ function normalizePlCode_(productLineRaw) {
   return s.slice(0, 3) || "PL1";
 }
 
-function normalizeLikelihoodPct_(val, tabType) {
+export function normalizeLikelihoodPct_(val, tabType) {
   if (tabType === "confirmed") return 1;
   const n = toNum_(val, 0);
   if (!Number.isFinite(n)) return 0;
@@ -293,7 +293,7 @@ function streamMatchesMonth_(entry, mStart, mEnd) {
   return entry.endSerial >= mStart && entry.startSerial <= mEnd;
 }
 
-function computeParentJobDatesAndMonths_({ jobType, alSerial, amSerial, likelihoodPct, copiedToConfirmed, dateRules, isPipeline, todaySerial }) {
+export function computeParentJobDatesAndMonths_({ jobType, alSerial, amSerial, likelihoodPct, copiedToConfirmed, dateRules, isPipeline, todaySerial }) {
   const jtLower = jobType.toLowerCase();
   const isProject = jtLower === "project";
   const isRetainer = jtLower === "retainer";

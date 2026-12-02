@@ -5,6 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildPureRelationalPhase9TenantFixture,
+  makeSyntheticUuid,
 } from "./fixtures/format-v2-snapshots.mjs";
 
 const {
@@ -27,9 +28,15 @@ const {
 const { getCashflowReconData } = await import("../../services/cashflowReconService.js");
 const { buildPortalKeyDataPayload } = await import("../../pages/api/portal/key-data.js");
 const { computeCash } = await import("../../services/calcEngine/statementsCalc.js");
-const { computeOutgoingsRollups } = await import("../../services/calcEngine/outgoingsCalc.js");
+const { computeOutgoingsRollups, colIdxForMonth36 } = await import("../../services/calcEngine/outgoingsCalc.js");
 const { computeSalariesRollups } = await import("../../services/calcEngine/salariesCalc.js");
 const { computeFyCalendar } = await import("../../services/tenantKeyInfoService.js");
+const {
+  loadRelationalAutomatorWorkspace,
+  refreshRelationalAutomatorCalcsInMemory,
+} = await import("../../services/relationalAutomatorCore.js");
+const { computeAndPersistRelationalDiscrepancies } = await import("../../services/relationalComparisonEngine.js");
+const { computeNativeMgmtRepForClient } = await import("../../services/mgmtRepEngine.js");
 const {
   parseReconPeriodTab,
   projectReconPeriodToGrid,
@@ -1173,4 +1180,149 @@ test("Cat8.9: Stage 9B-2b clientSettings relational round-trip, Azure secret red
   });
   assert.deepEqual(masterPrefTki.chart_of_accounts, ["325 - Fresh"]);
   assert.deepEqual(masterPrefTki.lead_source_mappings, []);
+});
+
+test("Cat8.10: Stage 9C-1 zero-blueprint pure_relational ConfCalcs/PipeCalcs/Monthly synthesis, Row 111 automator refresh, inv/dir/crm discrepancies & MgmtRep (0 Sheets calls)", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture({
+    clientId: makeSyntheticUuid(9510),
+    clientName: "Pure Rel Phase9C1 Tenant",
+    clientSheetId: "sb-client-phase9c1",
+    masterSheetId: "sb-master-phase9c1",
+    reconSheetId: "sb-recon-phase9c1",
+    includeTabHeaders: false,
+  });
+
+  // Ensure Making up CoS (50% on Outgoings!A112) + Master/MgmtRep/Discrepancy tables are seeded with ZERO blueprints
+  fixture.tables.tenant_key_info[0].making_up_cos_pct = 0.5;
+  fixture.tables.pulse_outgoing_items.push({
+    id: makeSyntheticUuid(9821),
+    client_id: fixture.clientId,
+    client_name: fixture.clientName,
+    section: "cos",
+    sort_order: 112,
+    sheet_row_num: 112,
+    name: "50%",
+    vat_applicable: "No",
+    invoice_timing: "Curr",
+    payment_timing: "Curr",
+    delivery_pct: 0,
+    is_hidden: false,
+    is_system_row: false,
+    monthly_amounts: {},
+    monthly_ym_amounts: {},
+    fy_totals: {},
+    raw_scalars: { "0": 0.5 },
+    custom_formulas: {},
+    cell_notes: {},
+    field_formulas: {},
+    field_notes: {},
+  });
+  fixture.tables.pulse_client_tab_blueprints = [];
+  fixture.tables.pulse_master_sync_configs = [
+    {
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      master_key_info_grid: [],
+      data_chg_alert_grid: [],
+      crm_comp_controls: {},
+    },
+  ];
+  fixture.tables.pulse_accounting_invoices = [];
+  fixture.tables.pulse_accounting_direct_costs = [];
+  fixture.tables.pulse_crm_opportunities = [];
+  fixture.tables.pulse_discrepancies = [];
+  fixture.tables.system_config = [
+    {
+      key: "template_snapshot::master::MgmtRep",
+      value: {
+        values_grid: Array.from({ length: 1800 }, (_, i) => (i === 0 ? ["Management Report"] : [])),
+      },
+    },
+  ];
+
+  const { rawSheets, supabase } = makeStrictHarness(fixture);
+  rawSheets.__failNext({
+    method: "*",
+    error: new Error("FATAL: Google Sheets called during Stage 9C-1 zero-blueprint test"),
+  });
+
+  invalidateClientNativeCalcCache();
+  const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+  assert.equal(ctx.phase9CalcMode, "pure_relational");
+
+  // 1. loadNativeClientTabRecordsBatch synthesizes ConfCalcs, PipeCalcs, Monthly, KeyInfo cleanly
+  const batch = await loadNativeClientTabRecordsBatch(
+    ctx,
+    ["ConfCalcs", "PipeCalcs", "Monthly", "KeyInfo"],
+    { valuesOnly: true }
+  );
+  const ccGrid = batch.ConfCalcs?.values_grid || [];
+  const pcGrid = batch.PipeCalcs?.values_grid || [];
+  const monGrid = batch.Monthly?.values_grid || [];
+  const kiGrid = batch.KeyInfo?.values_grid || [];
+
+  assert.ok(ccGrid.length > 2, "Expected synthesized ConfCalcs rows");
+  assert.equal(ccGrid[2][144], 5000, "ConfCalcs EO (144) revenue synthesized verbatim");
+  assert.equal(ccGrid[2][145], 4000, "ConfCalcs EP (145) income synthesized verbatim");
+  assert.ok(pcGrid.length > 2, "Expected synthesized PipeCalcs rows");
+  assert.equal(pcGrid[2][162], 2250, "PipeCalcs weighted revenue (162) synthesized verbatim (3000 * 0.75)");
+  assert.ok(monGrid.length > 5, "Expected synthesized Monthly breakdown grid");
+  assert.equal(kiGrid[8]?.[1], "Accrual", "KeyInfo synthesized from tenant_key_info");
+
+  // 2. Automator workspace + refreshRelationalAutomatorCalcsInMemory + Outgoings Row 111 overlay
+  const ws = await loadRelationalAutomatorWorkspace(ctx, [
+    "Confirmed",
+    "ConfCalcs",
+    "Pipeline",
+    "PipeCalcs",
+    "Outgoings",
+  ]);
+  assert.ok(ws.Confirmed?.valuesGrid?.length > 2, "Workspace Confirmed populated");
+  assert.ok(ws.Outgoings?.valuesGrid?.length > 110, "Workspace Outgoings populated");
+
+  // Month index 19 = Nov 2026 (where Confirmed job P9-001 sits: revenue 5000, direct_costs 1000)
+  const colNov26 = colIdxForMonth36(19);
+  await refreshRelationalAutomatorCalcsInMemory(ctx, ws, {
+    includeConf: true,
+    includePipe: true,
+    includeOutgoingsRow111: true,
+  });
+  const initialR111 = Number(ws.Outgoings.valuesGrid[110]?.[colNov26]) || 0;
+
+  // Mutate Confirmed job revenue in-memory before DB save (5000 -> 60000) and verify Row 111 reacts
+  ws.Confirmed.valuesGrid[2][32] = 60000;
+  await refreshRelationalAutomatorCalcsInMemory(ctx, ws, {
+    includeConf: true,
+    includePipe: true,
+    includeOutgoingsRow111: true,
+  });
+  assert.equal(ws.ConfCalcs.valuesGrid[2][144], 60000, "refreshClientCalcTabsInMemory updated ConfCalcs EO in memory");
+  const updatedR111 = Number(ws.Outgoings.valuesGrid[110]?.[colNov26]) || 0;
+  assert.notEqual(
+    updatedR111,
+    initialR111,
+    `Expected in-memory Confirmed overlay to update Outgoings Row 111 (${initialR111} -> ${updatedR111})`
+  );
+
+  // 3. computeAndPersistRelationalDiscrepancies runs inv/dir/crm with zero blueprints & zero Sheets calls
+  const discRes = await computeAndPersistRelationalDiscrepancies(ctx, {
+    source: "db",
+    domains: ["inv", "dir", "crm"],
+  });
+  assert.equal(Boolean(discRes?.skipped), false, "Discrepancies evaluator should execute cleanly");
+  const discRows = supabase.__getRows("pulse_discrepancies");
+  assert.ok(discRows.length > 0, "Expected pulse_discrepancies rows persisted without blueprints");
+
+  // 4. computeNativeMgmtRepForClient runs purely relationally with sheets=null and populates Sections A-J
+  const mgRes = await computeNativeMgmtRepForClient({
+    sheets: null,
+    clientName: fixture.clientName,
+    clientId: fixture.clientId,
+    clientSheetId: fixture.clientSheetId,
+    masterSheetId: fixture.masterSheetId,
+    persistToSupabase: false,
+    forceMode: "relational",
+  });
+  assert.ok(Array.isArray(mgRes?.mgmtGrid) && mgRes.mgmtGrid.length > 1450, "Expected MgmtRep grid Sections A-J");
+  assert.equal(rawSheets.__calls.length, 0, "Stage 9C-1 suite must make strictly zero Google Sheets calls");
 });

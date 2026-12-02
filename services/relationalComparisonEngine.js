@@ -2844,11 +2844,27 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
   const cfg = masterBundle?.config || {};
   let keyInfoGrid = clone2D_(cfg.master_key_info_grid || []);
   let dataChgAlertGrid = clone2D_(needCrm ? cfg.data_chg_alert_grid || [] : []);
-  if (keyInfoGrid.length === 0) {
+  if ((keyInfoGrid.length === 0 || (needCrm && dataChgAlertGrid.length === 0)) && ctx.clientId) {
+    const { loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+    const tki = await loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => null);
+    if (tki) {
+      const patched = patchMasterGridsFromTenantKeyInfo(tki, {
+        masterKeyInfoGrid: keyInfoGrid,
+        dataChgAlertGrid,
+      });
+      if (keyInfoGrid.length === 0 && Array.isArray(patched.masterKeyInfoGrid)) {
+        keyInfoGrid = patched.masterKeyInfoGrid;
+      }
+      if (needCrm && dataChgAlertGrid.length === 0 && Array.isArray(patched.dataChgAlertGrid)) {
+        dataChgAlertGrid = patched.dataChgAlertGrid;
+      }
+    }
+  }
+  if (keyInfoGrid.length === 0 && ctx.phase9CalcMode !== "pure_relational" && !ctx.gridStorageRetired) {
     const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "KeyInfo", null, { valuesOnly: true }).catch(() => null);
     keyInfoGrid = clone2D_(rec?.values_grid || []);
   }
-  if (needCrm && dataChgAlertGrid.length === 0) {
+  if (needCrm && dataChgAlertGrid.length === 0 && ctx.phase9CalcMode !== "pure_relational" && !ctx.gridStorageRetired) {
     const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "DataChgAlert", null, { valuesOnly: true }).catch(() => null);
     dataChgAlertGrid = clone2D_(rec?.values_grid || []);
   }

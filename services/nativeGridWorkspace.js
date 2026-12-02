@@ -995,6 +995,39 @@ export async function refreshClientCalcTabsInMemory(
   const doPipe = Boolean(includePipe && clientTabs.Pipeline && clientTabs.PipeCalcs);
   if (!doConf && !doPipe) return;
 
+  const hasCalcFormulas = (tab) =>
+    Array.isArray(tab?.formulasGrid?.[1]) &&
+    tab.formulasGrid[1].some((c, idx) => idx >= 144 && typeof c === "string" && c.startsWith("="));
+
+  if (
+    ctx.phase9CalcMode === "pure_relational" ||
+    (doConf && !hasCalcFormulas(clientTabs.ConfCalcs)) ||
+    (doPipe && !hasCalcFormulas(clientTabs.PipeCalcs))
+  ) {
+    const [{ loadTenantKeyInfo }, { synthesizeJobCalcsGrid }] = await Promise.all([
+      import("./tenantKeyInfoService.js"),
+      import("./calcEngine/jobCalcsGridSynthesizer.js"),
+    ]);
+    const tki = clientTabs._tenantKeyInfo || (await loadTenantKeyInfo(ctx.clientId).catch(() => null)) || {};
+    clientTabs._tenantKeyInfo = tki;
+
+    if (doConf) {
+      clientTabs.ConfCalcs.valuesGrid = synthesizeJobCalcsGrid({
+        tabName: "ConfCalcs",
+        sourceValuesGrid: clientTabs.Confirmed.valuesGrid || [],
+        tenantKeyInfo: tki,
+      });
+    }
+    if (doPipe) {
+      clientTabs.PipeCalcs.valuesGrid = synthesizeJobCalcsGrid({
+        tabName: "PipeCalcs",
+        sourceValuesGrid: clientTabs.Pipeline.valuesGrid || [],
+        tenantKeyInfo: tki,
+      });
+    }
+    return;
+  }
+
   if (!clientTabs._keyInfoRec) {
     const kiBatch = await loadNativeClientTabRecordsBatch(ctx, ["KeyInfo"], {
       source: "db",

@@ -722,10 +722,77 @@ export function snapshotClientValuesForDiff_(tabName, vals) {
   return JSON.stringify(targetRows.map((r) => trimTrailingEmptyCells_(r)));
 }
 
+const _unreconciledVirtualJobTabsByClient = new Map();
+
+function markUnreconciledVirtualJobTabs_(clientKey, tabNames) {
+  if (!clientKey || !Array.isArray(tabNames)) return;
+  let set = _unreconciledVirtualJobTabsByClient.get(clientKey);
+  for (const t of tabNames) {
+    if (t === "Confirmed" || t === "Pipeline") {
+      if (!set) {
+        set = new Set();
+        _unreconciledVirtualJobTabsByClient.set(clientKey, set);
+      }
+      set.add(t);
+    }
+  }
+}
+
+function clearUnreconciledVirtualJobTabs_(clientKey, tabNames) {
+  if (!clientKey || !Array.isArray(tabNames)) return;
+  const set = _unreconciledVirtualJobTabsByClient.get(clientKey);
+  if (!set) return;
+  for (const t of tabNames) {
+    if (t === "Confirmed" || t === "Pipeline") {
+      set.delete(t);
+    }
+  }
+  if (set.size === 0) {
+    _unreconciledVirtualJobTabsByClient.delete(clientKey);
+  }
+}
+
+/**
+ * Resolves which job tabs require full grid-to-SQL reconciliation vs calcs-only
+ * sync during a background/follow-up recompute pass.
+ */
+export function resolvePhase2SyncTabsForRecomputePass_({
+  phaseSyncTabs = [],
+  changedSet = new Set(),
+  wasPersistedToDbImmediate = new Set(),
+  unreconciledVirtualJobTabs = new Set(),
+  isConcurrentFn = () => false,
+} = {}) {
+  const fullPhase2Tabs = [];
+  const calcsOnlyPhase2Tabs = [];
+  for (const [baseTab, calcsTab] of [["Confirmed", "ConfCalcs"], ["Pipeline", "PipeCalcs"]]) {
+    if (isConcurrentFn(baseTab) || isConcurrentFn(calcsTab)) continue;
+    const baseInSync = phaseSyncTabs.includes(baseTab);
+    const calcsInSync = phaseSyncTabs.includes(calcsTab);
+    const needsFullPhase2FromVirtualGrid =
+      baseInSync &&
+      changedSet.has(baseTab) &&
+      !wasPersistedToDbImmediate.has(baseTab) &&
+      unreconciledVirtualJobTabs.has(baseTab);
+    if (needsFullPhase2FromVirtualGrid) {
+      fullPhase2Tabs.push(baseTab);
+    } else if (calcsInSync) {
+      calcsOnlyPhase2Tabs.push(baseTab);
+    }
+  }
+  return { fullPhase2Tabs, calcsOnlyPhase2Tabs };
+}
+
 export function queuePendingClientTabs_(
   clientNameOrCtx,
   tabNames,
-  { isSkippedStep = false, notesChangedTabs = null, allowClearAllNotesTabs = null } = {}
+  {
+    isSkippedStep = false,
+    isDirectRelationalWrite = false,
+    markUnreconciledVirtualJobs = false,
+    notesChangedTabs = null,
+    allowClearAllNotesTabs = null,
+  } = {}
 ) {
   const clientName = typeof clientNameOrCtx === "object" ? clientNameOrCtx?.clientName : clientNameOrCtx;
   const key = String(clientName || "").toLowerCase();
@@ -748,6 +815,11 @@ export function queuePendingClientTabs_(
   }
   for (const t of tabNames) {
     if (t) set.add(t);
+  }
+  if (isDirectRelationalWrite) {
+    clearUnreconciledVirtualJobTabs_(key, tabNames);
+  } else if (isSkippedStep || markUnreconciledVirtualJobs) {
+    markUnreconciledVirtualJobTabs_(key, tabNames);
   }
   if (isSkippedStep) {
     let unpersisted = _unpersistedSkippedClientTabsByClient.get(key);
@@ -1948,6 +2020,7 @@ async function runSingleImmediateClientTabsPass_(
   const commitImmediateAndStructOps = async () => {
     try {
       if (skipPrimaryRelationalJobsSync) {
+        clearUnreconciledVirtualJobTabs_(clientKey, allImmediateTabs);
         if (ctx?.clientId && allImmediateTabs.some((t) => t === "Confirmed" || t === "Pipeline")) {
           const supabase = getSupabaseAdmin();
           if (supabase) {
@@ -1989,6 +2062,7 @@ async function runSingleImmediateClientTabsPass_(
         await syncPhase2RelationalJobsIfEnabled_(ctx, allImmediateTabs, localGrids, {
           throwOnError: ctx.jobsReadMode === "relational",
         });
+        clearUnreconciledVirtualJobTabs_(clientKey, allImmediateTabs);
       }
       if (!skipPrimaryRelationalInputsSync) {
         await syncPhase3OperatingInputsIfEnabled_(ctx, allImmediateTabs, localGrids, {
@@ -2145,6 +2219,7 @@ export async function commitDirectRelationalProjectionToEngine_(
   if (tabs.length === 0) return null;
 
   const clientKeyLower = String(ctx.clientName || "").trim().toLowerCase();
+  clearUnreconciledVirtualJobTabs_(clientKeyLower, tabs);
   invalidateMasterEngineCache(ctx.clientName, "client", tabs);
   try {
     const { invalidateClientRelationalMasterCache } = await import("./relationalMasterService.js");
@@ -2294,6 +2369,7 @@ export async function commitDirectRelationalProjectionToEngine_(
 
   queuePendingClientTabs_(ctx, tabs, {
     isSkippedStep: true,
+    isDirectRelationalWrite: true,
     notesChangedTabs,
     allowClearAllNotesTabs,
   });
@@ -2326,7 +2402,7 @@ export async function recomputeClientFormulasAfterVirtualWrite_(ctx, updatedTabN
   }
   _lastClientEditTimestampMap.set(clientKey, Date.now());
   if (Array.isArray(updatedTabNames) && updatedTabNames.length > 0) {
-    queuePendingClientTabs_(ctx, updatedTabNames);
+    queuePendingClientTabs_(ctx, updatedTabNames, { markUnreconciledVirtualJobs: true });
   }
   const skippedSet = _unpersistedSkippedClientTabsByClient.get(clientKey);
   if (skippedSet && skippedSet.size > 0) {
@@ -2355,8 +2431,22 @@ export async function recomputeClientFormulasAfterVirtualWrite_(ctx, updatedTabN
       if (!pendingSet || pendingSet.size === 0) break;
       const allUpdatedTabs = [...pendingSet];
       pendingSet.clear();
+      const unreconciledVirtualJobTabs = new Set();
+      const unreconciledSet = _unreconciledVirtualJobTabsByClient.get(clientKey);
+      if (unreconciledSet) {
+        for (const t of allUpdatedTabs) {
+          if (unreconciledSet.has(t)) {
+            unreconciledVirtualJobTabs.add(t);
+            unreconciledSet.delete(t);
+          }
+        }
+        if (unreconciledSet.size === 0) {
+          _unreconciledVirtualJobTabsByClient.delete(clientKey);
+        }
+      }
       const passRes = await executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs, rawSheetsApi, {
         allowCrossInstanceRetry: crossInstanceRetries < 2,
+        unreconciledVirtualJobTabs,
       });
       if (passRes?.queuedCrossInstanceRetry) {
         crossInstanceRetries++;
@@ -2763,17 +2853,40 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
 
       const phaseSyncTabs7d = [...new Set([...allUpdatedTabs, ...dirtyTabs7d])];
       const valueChanged7dSet = new Set(incRes.valueChangedTabs || []);
-      const fullPhase2Tabs7d = [];
-      const calcsOnlyPhase2Tabs7d = [];
-      for (const [baseTab, calcsTab] of [["Confirmed", "ConfCalcs"], ["Pipeline", "PipeCalcs"]]) {
-        if (anyConcurrent7d(baseTab) || anyConcurrent7d(calcsTab)) continue;
-        const baseInSync = phaseSyncTabs7d.includes(baseTab);
-        const calcsInSync = phaseSyncTabs7d.includes(calcsTab);
-        if (baseInSync && !wasPersistedToDbImmediate7d.has(baseTab)) {
-          fullPhase2Tabs7d.push(baseTab);
-        } else if (calcsInSync) {
-          calcsOnlyPhase2Tabs7d.push(baseTab);
-        }
+      const unreconciledVirtualJobTabs7d =
+        options?.unreconciledVirtualJobTabs instanceof Set ? options.unreconciledVirtualJobTabs : new Set();
+      const { fullPhase2Tabs: candidateFullPhase2Tabs7d, calcsOnlyPhase2Tabs: calcsOnlyPhase2Tabs7d } =
+        resolvePhase2SyncTabsForRecomputePass_({
+          phaseSyncTabs: phaseSyncTabs7d,
+          changedSet,
+          wasPersistedToDbImmediate: wasPersistedToDbImmediate7d,
+          unreconciledVirtualJobTabs: unreconciledVirtualJobTabs7d,
+          isConcurrentFn: anyConcurrent7d,
+        });
+      let fullPhase2Tabs7d = candidateFullPhase2Tabs7d;
+      if (fullPhase2Tabs7d.length > 0) {
+        const preSyncCrossRevByTab = await getCrossInstanceTabRevisionsBatch_(
+          ctx.clientName,
+          "client",
+          fullPhase2Tabs7d
+        );
+        fullPhase2Tabs7d = fullPhase2Tabs7d.filter((t) => {
+          if (getTabWriteRevision_(ctx.clientName, "client", t) !== startRevByTab7d[t]) {
+            return false;
+          }
+          const startCross = startCrossRevByTab7d.get(t);
+          const curCross = preSyncCrossRevByTab.get(t);
+          if (
+            startCross !== null &&
+            startCross !== undefined &&
+            curCross !== null &&
+            curCross !== undefined &&
+            String(curCross) !== String(startCross)
+          ) {
+            return false;
+          }
+          return true;
+        });
       }
       if (fullPhase2Tabs7d.length > 0) {
         if (hasDeferredBridgeStructOps_(ctx)) {
@@ -3323,18 +3436,15 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
 
   const phaseSyncTabs = [...new Set([...allUpdatedTabs, ...dirtyTabs])];
   const localConcurrentSet = new Set(concurrentUpdatedTabs);
-  const fullPhase2Tabs = [];
-  const calcsOnlyPhase2Tabs = [];
-  for (const [baseTab, calcsTab] of [["Confirmed", "ConfCalcs"], ["Pipeline", "PipeCalcs"]]) {
-    if (localConcurrentSet.has(baseTab) || localConcurrentSet.has(calcsTab)) continue;
-    const baseInSync = phaseSyncTabs.includes(baseTab);
-    const calcsInSync = phaseSyncTabs.includes(calcsTab);
-    if (baseInSync && !wasPersistedToDbImmediate.has(baseTab)) {
-      fullPhase2Tabs.push(baseTab);
-    } else if (calcsInSync) {
-      calcsOnlyPhase2Tabs.push(baseTab);
-    }
-  }
+  const unreconciledVirtualJobTabsLegacy =
+    options?.unreconciledVirtualJobTabs instanceof Set ? options.unreconciledVirtualJobTabs : new Set();
+  const { fullPhase2Tabs, calcsOnlyPhase2Tabs } = resolvePhase2SyncTabsForRecomputePass_({
+    phaseSyncTabs,
+    changedSet,
+    wasPersistedToDbImmediate,
+    unreconciledVirtualJobTabs: unreconciledVirtualJobTabsLegacy,
+    isConcurrentFn: (t) => localConcurrentSet.has(t),
+  });
   if (fullPhase2Tabs.length > 0) {
     if (hasDeferredBridgeStructOps_(ctx)) {
       const { withClientSheetBridgeLock } = await import("./clientSheetBridgeService.js");

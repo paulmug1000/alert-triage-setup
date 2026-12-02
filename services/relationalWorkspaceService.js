@@ -88,6 +88,7 @@ import {
   syncJobBridgeLayoutAfterDirectWrite,
 } from "./phase8BridgeLayoutService.js";
 import {
+  bumpCrossInstanceTabRevision_,
   commitDirectRelationalProjectionToEngine_,
   getOrLoadVirtualTabGrid_,
   invalidateSheetContextCache,
@@ -9971,6 +9972,8 @@ export async function deleteJobDirect({
       : null;
   const rowsToClear = validJobRow ? Array.from({ length: childCount + 1 }, (_, i) => validJobRow + i) : [];
 
+  await bumpCrossInstanceTabRevision_(sbCtx.clientName, "client", jobEffectiveTab).catch(() => { });
+
   const childDelResults = await Promise.all([
     supabase
       .from("pulse_sheet_bridge_layout_map")
@@ -10175,6 +10178,8 @@ export async function deleteVariableRetainerSeriesDirect({
       for (let off = 0; off <= ch; off++) rowsToClear.push(baseRow + off);
     }
   }
+
+  await bumpCrossInstanceTabRevision_(sbCtx.clientName, "client", "Confirmed").catch(() => { });
 
   const childDelResults = await Promise.all([
     supabase

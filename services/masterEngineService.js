@@ -42,6 +42,7 @@ export {
   commitDirectRelationalProjectionToEngine_,
   recomputeClientFormulasForBridge,
   recomputeClientFinancialsForDateRollover,
+  resolvePhase2SyncTabsForRecomputePass_,
 } from "./masterEngineRecomputeService.js";
 export {
   handleVirtualSheetsCall,

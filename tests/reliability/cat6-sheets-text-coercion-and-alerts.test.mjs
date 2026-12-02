@@ -27,6 +27,13 @@ const {
   reopenUnassignedAlertsInMemory,
   reconcileResolvedDiscrepancyAlertsInMemoryAndCache,
 } = await import("../../services/alertState.js");
+const {
+  compactAlertMemory,
+  readAlertMemory,
+} = await import("../../services/alertMemory.js");
+const {
+  shouldTriggerInlineAlertMemoryCompaction,
+} = await import("../../services/triageSweepService.js");
 
 test("Text coercion helpers: formatTextForSheetUserEntered, formatInvoiceRefForSheet, stripSheetTextEscape", () => {
   assert.equal(formatTextForSheetUserEntered("6583-1"), "'6583-1");
@@ -142,4 +149,191 @@ test("Alert reopening and discrepancy reconciliation helpers handle unassigned/r
   // Early-exit safety with empty inputs
   await reopenUnassignedAlertsInMemory(null, { clientName: "ANRPR", invoiceNos: [], expenseIds: [] });
   await reconcileResolvedDiscrepancyAlertsInMemoryAndCache(null, { clientName: "", activeInvoiceDiscrNos: new Set() });
+});
+
+test("compactAlertMemory preserves cachedOptionsJSON on pending_automation rows and clears inactive rows", async () => {
+  const acId = "offline-ac-sheet";
+  const nowIso = new Date().toISOString();
+  const expiredIso = new Date(Date.now() - 45 * 86400000).toISOString();
+  const sampleOpts = JSON.stringify([{ matchType: "vat_fix", title: "Fix VAT flag" }]);
+
+  // 1. Supabase control-plane mode: verify cached & pending_automation keep options while accepted/auto_resolved strip them and expired rows prune
+  const { supabase } = resetOfflineHarness({
+    supabaseSeed: {
+      alert_memory: [
+        {
+          sheet_row_index: 2,
+          fingerprint_hash: "fp-cached-1",
+          alert_type: "invoiceDashboardDiscr",
+          client_name: "Incredibble",
+          alert_summary: "Cached alert",
+          cached_options_json: sampleOpts,
+          status: "cached",
+          ignore_reason: "",
+          first_seen: nowIso,
+          last_seen: nowIso,
+          last_rechecked: nowIso,
+          data_snapshot: "{}",
+          category: "discrepancy",
+        },
+        {
+          sheet_row_index: 3,
+          fingerprint_hash: "fp-pending-1",
+          alert_type: "contractorsDashboardDiscr",
+          client_name: "Incredibble",
+          alert_summary: "Pending automation contractor alert",
+          cached_options_json: sampleOpts,
+          status: "pending_automation",
+          ignore_reason: "",
+          first_seen: nowIso,
+          last_seen: nowIso,
+          last_rechecked: nowIso,
+          data_snapshot: "{}",
+          category: "discrepancy",
+        },
+        {
+          sheet_row_index: 4,
+          fingerprint_hash: "fp-accepted-1",
+          alert_type: "invoiceDashboardDiscr",
+          client_name: "Incredibble",
+          alert_summary: "Accepted alert",
+          cached_options_json: sampleOpts,
+          status: "accepted",
+          ignore_reason: "",
+          first_seen: nowIso,
+          last_seen: nowIso,
+          last_rechecked: nowIso,
+          data_snapshot: "{}",
+          category: "discrepancy",
+        },
+        {
+          sheet_row_index: 5,
+          fingerprint_hash: "fp-resolved-1",
+          alert_type: "invoiceDashboardDiscr",
+          client_name: "Incredibble",
+          alert_summary: "Auto-resolved alert",
+          cached_options_json: sampleOpts,
+          status: "auto_resolved",
+          ignore_reason: "",
+          first_seen: nowIso,
+          last_seen: nowIso,
+          last_rechecked: nowIso,
+          data_snapshot: "{}",
+          category: "discrepancy",
+        },
+        {
+          sheet_row_index: 6,
+          fingerprint_hash: "fp-expired-1",
+          alert_type: "invoiceDashboardDiscr",
+          client_name: "Incredibble",
+          alert_summary: "Expired auto-resolved alert",
+          cached_options_json: "",
+          status: "auto_resolved",
+          ignore_reason: "",
+          first_seen: expiredIso,
+          last_seen: expiredIso,
+          last_rechecked: expiredIso,
+          data_snapshot: "{}",
+          category: "discrepancy",
+        },
+      ],
+    },
+  });
+
+  const firstPass = await compactAlertMemory(null, acId);
+  assert.equal(firstPass.originalRows, 5);
+  assert.equal(firstPass.keptRows, 4);
+  assert.equal(firstPass.prunedRows, 1);
+  assert.equal(firstPass.optionsClearedCount, 2);
+
+  const rowsAfter = await readAlertMemory(null, acId, { bypassCache: true });
+  const byHash = new Map(rowsAfter.map((r) => [r.fingerprintHash, r]));
+
+  assert.equal(byHash.get("fp-cached-1")?.cachedOptionsJSON, sampleOpts);
+  assert.equal(byHash.get("fp-pending-1")?.cachedOptionsJSON, sampleOpts);
+  assert.equal(byHash.get("fp-accepted-1")?.cachedOptionsJSON, "");
+  assert.equal(byHash.get("fp-resolved-1")?.cachedOptionsJSON, "");
+  assert.equal(byHash.has("fp-expired-1"), false);
+
+  const { data: dbRows } = await supabase
+    .from("alert_memory")
+    .select("fingerprint_hash, cached_options_json")
+    .in("fingerprint_hash", ["fp-cached-1", "fp-pending-1", "fp-accepted-1", "fp-resolved-1"]);
+  assert.equal(dbRows.length, 4);
+  const dbMap = new Map(dbRows.map((r) => [r.fingerprint_hash, r.cached_options_json]));
+  assert.equal(dbMap.get("fp-cached-1"), sampleOpts);
+  assert.equal(dbMap.get("fp-pending-1"), sampleOpts);
+  assert.equal(dbMap.get("fp-accepted-1"), "");
+  assert.equal(dbMap.get("fp-resolved-1"), "");
+
+  // Immediate second run must be a clean no-op
+  const secondPass = await compactAlertMemory(null, acId);
+  assert.equal(secondPass.prunedRows, 0);
+  assert.equal(secondPass.optionsClearedCount, 0);
+
+  // 2. Duplicate dedup merge in Sheets mode: pending_automation winner inherits loser's cachedOptionsJSON
+  const { rawSheets } = resetOfflineHarness({
+    controlPlaneSource: "sheets",
+    sheetsBooks: {
+      [acId]: {
+        AlertMemory: {
+          sheetId: 10,
+          values: [
+            ["Fingerprint", "Type", "Client", "Summary", "OptionsJSON", "Status", "IgnoreReason", "FirstSeen", "LastSeen", "LastRechecked", "Snapshot", "Category"],
+            ["fp-dup-pending", "contractorsDashboardDiscr", "Incredibble", "Winner no opts", "", "pending_automation", "", nowIso, nowIso, nowIso, "{}", "discrepancy"],
+            ["fp-dup-pending", "contractorsDashboardDiscr", "Incredibble", "Loser with opts", sampleOpts, "pending_automation", "", nowIso, nowIso, nowIso, "{}", "discrepancy"],
+          ],
+        },
+      },
+    },
+  });
+  // Clear cached memory from pass 1 before Sheets pass
+  await readAlertMemory(rawSheets, acId, { bypassCache: true });
+  const sheetsDedup = await compactAlertMemory(rawSheets, acId);
+  assert.equal(sheetsDedup.originalRows, 2);
+  assert.equal(sheetsDedup.keptRows, 1);
+  assert.equal(sheetsDedup.prunedRows, 1);
+  assert.equal(sheetsDedup.optionsClearedCount, 0);
+
+  const sheetRowsAfter = await readAlertMemory(rawSheets, acId, { bypassCache: true });
+  assert.equal(sheetRowsAfter.length, 1);
+  assert.equal(sheetRowsAfter[0].status, "pending_automation");
+  assert.equal(sheetRowsAfter[0].cachedOptionsJSON, sampleOpts);
+});
+
+test("shouldTriggerInlineAlertMemoryCompaction ignores permanent rows below ceiling and triggers on transient spike", () => {
+  const makeRows = (count, status) => Array.from({ length: count }, () => ({ status }));
+
+  // 2,500 permanent + 1,000 auto_resolved -> total 3,500 (>2000), transient 1,000 (<=2000) -> no compaction
+  const permanentHeavy = [
+    ...makeRows(1500, "accepted"),
+    ...makeRows(1000, "ignored"),
+    ...makeRows(1000, "auto_resolved"),
+  ];
+  const res1 = shouldTriggerInlineAlertMemoryCompaction(permanentHeavy);
+  assert.equal(res1.shouldCompact, false);
+  assert.equal(res1.totalCount, 3500);
+  assert.equal(res1.transientCount, 1000);
+  assert.equal(res1.reason, "");
+
+  // 1,500 permanent + 2,100 auto_resolved -> transient 2,100 (>2000) -> triggers transient_threshold
+  const transientSpike = [
+    ...makeRows(1500, "accepted"),
+    ...makeRows(2100, "auto_resolved"),
+  ];
+  const res2 = shouldTriggerInlineAlertMemoryCompaction(transientSpike);
+  assert.equal(res2.shouldCompact, true);
+  assert.equal(res2.transientCount, 2100);
+  assert.equal(res2.reason, "transient_threshold");
+
+  // 6,100 permanent + 10 cached -> total 6,110 (>6000) -> triggers total_ceiling
+  const overCeiling = [
+    ...makeRows(6100, "accepted"),
+    ...makeRows(10, "cached"),
+  ];
+  const res3 = shouldTriggerInlineAlertMemoryCompaction(overCeiling);
+  assert.equal(res3.shouldCompact, true);
+  assert.equal(res3.totalCount, 6110);
+  assert.equal(res3.transientCount, 10);
+  assert.equal(res3.reason, "total_ceiling");
 });

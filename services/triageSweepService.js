@@ -1924,6 +1924,41 @@ export async function handleRehashIgnoredAlerts(req, res, sheets) {
   }
 }
 
+const INLINE_COMPACT_TRANSIENT_THRESHOLD = 2000;
+const INLINE_COMPACT_TOTAL_CEILING = 6000;
+const INLINE_COMPACT_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+const INLINE_COMPACT_PERMANENT_STATUSES = new Set(["accepted", "ignored", "task"]);
+let _lastInlineCompactAtMs = 0;
+
+/**
+ * Evaluates whether inline AlertMemory compaction should run inside store_precomputed,
+ * ignoring permanently retained rows (`accepted`, `ignored`, `task`) below the total ceiling.
+ */
+export function shouldTriggerInlineAlertMemoryCompaction(
+  rows,
+  {
+    transientThreshold = INLINE_COMPACT_TRANSIENT_THRESHOLD,
+    totalCeiling = INLINE_COMPACT_TOTAL_CEILING,
+  } = {}
+) {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return { shouldCompact: false, totalCount: 0, transientCount: 0, reason: "" };
+  }
+  let transientCount = 0;
+  for (const r of rows) {
+    if (!INLINE_COMPACT_PERMANENT_STATUSES.has(r?.status)) {
+      transientCount++;
+    }
+  }
+  if (transientCount > transientThreshold) {
+    return { shouldCompact: true, totalCount: rows.length, transientCount, reason: "transient_threshold" };
+  }
+  if (rows.length > totalCeiling) {
+    return { shouldCompact: true, totalCount: rows.length, transientCount, reason: "total_ceiling" };
+  }
+  return { shouldCompact: false, totalCount: rows.length, transientCount, reason: "" };
+}
+
 export async function handleStorePrecomputed(req, res, sheets) {
   const { secret, computedAt, noActionAnalysisResults, automationCommanderSheetId } = req.body;
 
@@ -1952,10 +1987,36 @@ export async function handleStorePrecomputed(req, res, sheets) {
       existingHandledMap = await readHandledAlertHashes(sheets, acIdForMerge, false);
 
       const currentMemoryRows = await readAlertMemory(sheets, acIdForMerge, { bypassCache: true });
-      if (currentMemoryRows.length > 2000) {
-        console.log(`[store_precomputed] AlertMemory row count (${currentMemoryRows.length}) exceeds 2,000 threshold. Triggering compaction...`);
-        await compactAlertMemory(sheets, acIdForMerge);
-        memoryRowsForMerge = await readAlertMemory(sheets, acIdForMerge, { bypassCache: true });
+      const compactCheck = shouldTriggerInlineAlertMemoryCompaction(currentMemoryRows);
+      let shouldRunInlineCompact = false;
+      if (compactCheck.shouldCompact) {
+        if (redisClient?.isOpen && acIdForMerge) {
+          try {
+            const acquired = await redisClient.set(
+              `pulse:alert_memory:inline_compact_cooldown:${acIdForMerge}`,
+              "1",
+              { NX: true, EX: Math.floor(INLINE_COMPACT_COOLDOWN_MS / 1000) }
+            );
+            shouldRunInlineCompact = Boolean(acquired);
+          } catch (_) {
+            shouldRunInlineCompact = Date.now() - _lastInlineCompactAtMs >= INLINE_COMPACT_COOLDOWN_MS;
+          }
+        } else {
+          shouldRunInlineCompact = Date.now() - _lastInlineCompactAtMs >= INLINE_COMPACT_COOLDOWN_MS;
+        }
+      }
+
+      if (shouldRunInlineCompact) {
+        _lastInlineCompactAtMs = Date.now();
+        console.log(
+          `[store_precomputed] Triggering inline compaction (reason=${compactCheck.reason}, total=${compactCheck.totalCount}, transient=${compactCheck.transientCount})...`
+        );
+        const compactRes = await compactAlertMemory(sheets, acIdForMerge);
+        if ((compactRes?.prunedRows || 0) > 0 || (compactRes?.optionsClearedCount || 0) > 0) {
+          memoryRowsForMerge = await readAlertMemory(sheets, acIdForMerge, { bypassCache: true });
+        } else {
+          memoryRowsForMerge = currentMemoryRows;
+        }
       } else {
         memoryRowsForMerge = currentMemoryRows;
       }

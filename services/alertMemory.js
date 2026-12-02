@@ -1763,8 +1763,8 @@ export async function compactAlertMemory(sheets, automationCommanderSheetId, opt
 
     if (shouldKeep) {
       const compactRow = { ...r };
-      // Strip bulky options dropdown data on inactive rows
-      if (status !== "cached") {
+      // Strip bulky options dropdown data on inactive rows (keep active cached & pending_automation options)
+      if (status !== "cached" && status !== "pending_automation") {
         if (compactRow.cachedOptionsJSON) {
           optionsClearedCount++;
           compactRow.cachedOptionsJSON = "";
@@ -1825,7 +1825,7 @@ export async function compactAlertMemory(sheets, automationCommanderSheetId, opt
     const newRecheck = row.lastRechecked ? new Date(row.lastRechecked).getTime() : 0;
     winner.lastRechecked = newRecheck > exRecheck ? row.lastRechecked : existing.lastRechecked;
     if (!winner.ignoreReason && loser.ignoreReason) winner.ignoreReason = loser.ignoreReason;
-    if (winner.status === "cached" && !winner.cachedOptionsJSON && loser.cachedOptionsJSON) {
+    if ((winner.status === "cached" || winner.status === "pending_automation") && !winner.cachedOptionsJSON && loser.cachedOptionsJSON) {
       winner.cachedOptionsJSON = loser.cachedOptionsJSON;
     }
     const idxInKept = dedupedKept.indexOf(existing);
@@ -1839,7 +1839,7 @@ export async function compactAlertMemory(sheets, automationCommanderSheetId, opt
 
   if (prunedCount === 0 && optionsClearedCount === 0 && !force) {
     console.log(`[compactAlertMemory] No rows pruned or options cleared. Tab is already compact.`);
-    return { originalRows: existingRows.length, keptRows: kept.length, prunedRows: 0 };
+    return { originalRows: existingRows.length, keptRows: kept.length, prunedRows: 0, optionsClearedCount: 0 };
   }
 
   if (dryRun) {

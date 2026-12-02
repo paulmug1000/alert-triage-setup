@@ -23,9 +23,11 @@ const {
   commitDirectRelationalProjectionToEngine_,
   invalidateMasterEngineCache,
   resolveSupabaseSheetContext,
+  getTabWriteRevision_,
+  resolvePhase2SyncTabsForRecomputePass_,
 } = await import("../../services/masterEngineService.js");
 const { importPayrollMonthDirect } = await import("../../services/relationalViewsService.js");
-const { saveEmployeeDataDirect } = await import("../../services/relationalWorkspaceService.js");
+const { saveEmployeeDataDirect, deleteJobDirect } = await import("../../services/relationalWorkspaceService.js");
 const { flushClientNativeTabs, NativeGridTab } = await import("../../services/nativeGridWorkspace.js");
 const { invalidateClientNativeCalcCache } = await import("../../services/nativeClientCalcService.js");
 const nativeMasterCompMod = await import("../../services/nativeMasterComparisonService.js");
@@ -1048,4 +1050,259 @@ test("F1.7 (Guarded): _needsPhase3InputsSync ensures Step 2 persists Phase 3 der
   const bpAfter = supabase.__getRows("pulse_client_tab_blueprints").find((b) => b.tab_name === "Salaries");
   assert.notEqual(bpAfter.updated_at, bpInitialUpdatedAt, "Step 1 metadata touch updated_at should occur");
   assert.equal(bpAfter.base_values_grid[3][0], "", "Phase 7D must not serialize employee values into blueprint JSONB");
+});
+
+test("F1.8 (Guarded): resolvePhase2SyncTabsForRecomputePass_ blocks full grid-to-SQL job reconciliation unless tab came from an unreconciled virtual-grid write", () => {
+  // 1) Confirmed pulled into phaseSyncTabs via ConfCalcs hydration during an unrelated Outgoings/Cash pass
+  const unrelatedRes = resolvePhase2SyncTabsForRecomputePass_({
+    phaseSyncTabs: ["Outgoings", "Confirmed", "ConfCalcs", "Dashboard", "Cash"],
+    changedSet: new Set(["Outgoings"]),
+    wasPersistedToDbImmediate: new Set(),
+    unreconciledVirtualJobTabs: new Set(),
+  });
+  assert.deepEqual(unrelatedRes.fullPhase2Tabs, []);
+  assert.deepEqual(unrelatedRes.calcsOnlyPhase2Tabs, ["Confirmed"]);
+
+  // 2) Direct relational write (e.g. moveInvoiceToJobDirect) whose _persistedToDbImmediate flag was wiped by invalidateMasterEngineCache
+  const directWipedRes = resolvePhase2SyncTabsForRecomputePass_({
+    phaseSyncTabs: ["Confirmed", "ConfCalcs", "Dashboard"],
+    changedSet: new Set(["Confirmed"]),
+    wasPersistedToDbImmediate: new Set(),
+    unreconciledVirtualJobTabs: new Set(),
+  });
+  assert.deepEqual(directWipedRes.fullPhase2Tabs, []);
+  assert.deepEqual(directWipedRes.calcsOnlyPhase2Tabs, ["Confirmed"]);
+
+  // 3) Genuine unpersisted virtual-grid write (e.g. legacy Sheets proxy write with _skipFormulaRecompute or Inspector edit)
+  const virtualRes = resolvePhase2SyncTabsForRecomputePass_({
+    phaseSyncTabs: ["Confirmed", "ConfCalcs"],
+    changedSet: new Set(["Confirmed"]),
+    wasPersistedToDbImmediate: new Set(),
+    unreconciledVirtualJobTabs: new Set(["Confirmed"]),
+  });
+  assert.deepEqual(virtualRes.fullPhase2Tabs, ["Confirmed"]);
+  assert.deepEqual(virtualRes.calcsOnlyPhase2Tabs, []);
+
+  // 4) Concurrent write skips both full and calcs-only sync
+  const concurrentRes = resolvePhase2SyncTabsForRecomputePass_({
+    phaseSyncTabs: ["Confirmed", "ConfCalcs"],
+    changedSet: new Set(["Confirmed"]),
+    wasPersistedToDbImmediate: new Set(),
+    unreconciledVirtualJobTabs: new Set(["Confirmed"]),
+    isConcurrentFn: (t) => t === "Confirmed",
+  });
+  assert.deepEqual(concurrentRes.fullPhase2Tabs, []);
+  assert.deepEqual(concurrentRes.calcsOnlyPhase2Tabs, []);
+});
+
+test("F1.9 (Guarded): Direct job delete after cache-invalidated direct projection never resurrects deleted job during Step 2 or subsequent Outgoings recompute", async () => {
+  const clientName = "Client Cat1 F19 Resurrect Guard";
+  const clientId = makeSyntheticUuid(1400);
+  const clientSheetId = "sheet-cat1-f19-client";
+  const masterSheetId = "sheet-cat1-f19-master";
+  const job16Id = makeSyntheticUuid(1416);
+  const job35Id = makeSyntheticUuid(1435);
+
+  const confHeaders = makeConfirmedHeaders(108);
+  const confVals = [confHeaders, new Array(108).fill("")];
+  const confForms = [new Array(108).fill(""), new Array(108).fill("")];
+  const calcsHeaders = new Array(263).fill("");
+  calcsHeaders[0] = "Client";
+  calcsHeaders[1] = "Job name";
+  calcsHeaders[146] = "Start month";
+
+  const { supabase, rawSheets } = resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        makeClientRowRecord({
+          clientId,
+          clientName,
+          clientSheetId,
+          masterSheetId,
+          modes: {
+            client_compute_mode: "native",
+            calc_exec_mode: "relational",
+            jobs_mode: "relational",
+            jobs_read_mode: "relational",
+            inputs_mode: "relational",
+            inputs_read_mode: "relational",
+            jobs_write_mode: "relational_direct",
+            phase8_mode: "pure_relational",
+            sheet_bridge_mode: "off",
+          },
+        }),
+      ],
+      pulse_client_tab_blueprints: [
+        {
+          client_id: clientId,
+          client_name: clientName,
+          tab_name: "KeyInfo",
+          row_count: 10,
+          col_count: 10,
+          base_values_grid: Array.from({ length: 10 }, () => new Array(10).fill("")),
+          formulas_blueprint: Array.from({ length: 10 }, () => new Array(10).fill("")),
+          notes_meta: {},
+          blueprint_format_version: 2,
+          updated_at: "2026-12-01T00:00:00.000Z",
+        },
+        {
+          client_id: clientId,
+          client_name: clientName,
+          tab_name: "Confirmed",
+          row_count: 40,
+          col_count: 108,
+          base_values_grid: confVals,
+          formulas_blueprint: confForms,
+          notes_meta: {},
+          blueprint_format_version: 2,
+          updated_at: "2026-12-01T00:00:00.000Z",
+        },
+        {
+          client_id: clientId,
+          client_name: clientName,
+          tab_name: "ConfCalcs",
+          row_count: 40,
+          col_count: 263,
+          base_values_grid: [calcsHeaders],
+          formulas_blueprint: [new Array(263).fill("")],
+          notes_meta: { __derived_values_stripped: true },
+          blueprint_format_version: 2,
+          updated_at: "2026-12-01T00:00:00.000Z",
+        },
+      ],
+      pulse_jobs: [
+        {
+          id: job16Id,
+          client_id: clientId,
+          client_name: clientName,
+          tab_type: "confirmed",
+          sort_order: 0,
+          sheet_row_num: 16,
+          sheet_child_row_count: 0,
+          customer_name: "Client Alpha",
+          job_name: "Nov-Jan project",
+          project_code: "",
+          revenue: 5000,
+          direct_costs: 0,
+          vat_applicable: "Yes",
+          job_type: "Project",
+          start_date: "1-Nov-26",
+          end_date: "31-Jan-27",
+          raw_scalars: { 0: "Client Alpha", 1: "Nov-Jan project", 32: 5000, 33: 0, 34: "Yes", 35: "Project", 37: 46327, 38: 46418 },
+          custom_formulas: {},
+          extra_fields: {},
+          cell_notes: {},
+          field_formulas: {},
+          field_notes: {},
+        },
+        {
+          id: job35Id,
+          client_id: clientId,
+          client_name: clientName,
+          tab_type: "confirmed",
+          sort_order: 1,
+          sheet_row_num: 35,
+          sheet_child_row_count: 0,
+          customer_name: "Client Alpha",
+          job_name: "Nov-Jan project",
+          project_code: "20985604",
+          revenue: 5000,
+          direct_costs: 0,
+          vat_applicable: "Yes",
+          job_type: "Project",
+          start_date: "1-Dec-26",
+          end_date: "1-Feb-27",
+          raw_scalars: { 0: "Client Alpha", 1: "Nov-Jan project", 2: "20985604", 32: 5000, 33: 0, 34: "Yes", 35: "Project", 37: 46357, 38: 46419 },
+          custom_formulas: {},
+          extra_fields: {},
+          cell_notes: {},
+          field_formulas: {},
+          field_notes: {},
+        },
+      ],
+      pulse_sheet_bridge_layout_map: [
+        {
+          id: makeSyntheticUuid(1450),
+          client_id: clientId,
+          client_name: clientName,
+          tab_name: "Confirmed",
+          entity_type: "job",
+          entity_id: job16Id,
+          parent_entity_id: null,
+          sheet_row_num: 16,
+          child_row_count: 0,
+          row_offset: 0,
+          slot_index: null,
+          sheet_cell_formulas: {},
+          sheet_cell_notes: {},
+          needs_repack: false,
+          last_human_edit_at: null,
+          layout_metadata: {},
+        },
+        {
+          id: makeSyntheticUuid(1451),
+          client_id: clientId,
+          client_name: clientName,
+          tab_name: "Confirmed",
+          entity_type: "job",
+          entity_id: job35Id,
+          parent_entity_id: null,
+          sheet_row_num: 35,
+          child_row_count: 0,
+          row_offset: 0,
+          slot_index: null,
+          sheet_cell_formulas: {},
+          sheet_cell_notes: {},
+          needs_repack: false,
+          last_human_edit_at: null,
+          layout_metadata: {},
+        },
+      ],
+    },
+  });
+  invalidateMasterEngineCache();
+  invalidateClientNativeCalcCache();
+
+  const ctx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: clientSheetId });
+
+  // Step A: Direct write (simulating moveInvoiceToJobDirect) commits projection & queues deferred background recompute
+  await commitDirectRelationalProjectionToEngine_(ctx, ["Confirmed"], { deferBackgroundRecompute: true });
+
+  // Step B: PMA jobs view refresh invalidates in-memory engine cache (wiping _persistedToDbImmediate)
+  invalidateMasterEngineCache(clientName, "client", ["Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs", "Outgoings"]);
+
+  // Step C: Delete Row 16 directly via deleteJobDirect while Step 2 recompute from Step A is pending
+  const revBeforeDelete = getTabWriteRevision_(clientName, "client", "Confirmed");
+  const delRes = await deleteJobDirect({
+    clientSheetId,
+    clientName,
+    targetTab: "Confirmed",
+    jobUuid: job16Id,
+    rowNum: 16,
+    checkCrmGuard: false,
+    expectedEndClientName: "Client Alpha",
+    expectedJobName: "Nov-Jan project",
+  });
+  assert.equal(delRes.handled, true);
+  assert.ok(getTabWriteRevision_(clientName, "client", "Confirmed") > revBeforeDelete, "deleteJobDirect must advance tab write revision");
+
+  // Step D: Flush pending Step 2 recomputes — Row 16 must NOT be resurrected
+  await flushPendingClientRecomputes(rawSheets, clientName);
+
+  const jobsAfterFlush = supabase.__getRows("pulse_jobs");
+  assert.equal(jobsAfterFlush.length, 1, "Deleted Row 16 must not be resurrected after cache invalidation + Step 2 flush");
+  assert.equal(jobsAfterFlush[0].id, job35Id);
+
+  // Step E: Subsequent unrelated Outgoings recompute must not re-insert Row 16 or stamp last_human_edit_at
+  await commitDirectRelationalProjectionToEngine_(ctx, ["Outgoings"], {
+    skipPrimaryRelationalInputsSync: true,
+    deferBackgroundRecompute: true,
+  });
+  await flushPendingClientRecomputes(rawSheets, clientName);
+
+  const jobsAfterOutgoings = supabase.__getRows("pulse_jobs");
+  assert.equal(jobsAfterOutgoings.length, 1, "Outgoings recompute must not trigger Confirmed job resurrection");
+  assert.equal(jobsAfterOutgoings[0].id, job35Id);
+  const lmAfter = supabase.__getRows("pulse_sheet_bridge_layout_map").find((l) => l.entity_id === job35Id);
+  assert.equal(lmAfter?.last_human_edit_at ?? null, null, "Unrelated recompute must not overwrite layout_map last_human_edit_at");
 });

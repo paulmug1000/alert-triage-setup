@@ -15,6 +15,19 @@
 import { createClient } from "@supabase/supabase-js";
 import { google } from "googleapis";
 import zlib from "node:zlib";
+import { redisClient } from "../services/redisClient.js";
+import {
+  resolveSupabaseSheetContext,
+  invalidateMasterEngineCache,
+  bumpCrossInstanceTabRevision_,
+} from "../services/masterEngineService.js";
+import {
+  loadNativeClientTabRecordsBatch,
+  invalidateClientNativeCalcCache,
+} from "../services/nativeClientCalcService.js";
+import { reconcileClientRelationalJobsFromGrids } from "../services/relationalJobsService.js";
+import { withClientSheetBridgeLock } from "../services/clientSheetBridgeService.js";
+import { invalidatePmaClientCache } from "../services/cacheService.js";
 
 const SNAPSHOT_SPECS = {
   incredibble: {
@@ -144,316 +157,370 @@ function mergeNoteStrings(snapNote, liveNote) {
 }
 
 async function restoreClientNotes({ sb, sheets, drive, spec, apply }) {
-  const { data: clientRow, error: cErr } = await sb
-    .from("clients")
-    .select("id, client_name, client_sheet_id, metadata")
-    .eq("client_name", spec.clientName)
-    .maybeSingle();
-  if (cErr || !clientRow) {
-    throw new Error(`Failed loading client ${spec.clientName}: ${cErr?.message || "not found"}`);
-  }
+  const executeForClient = async () => {
+    const { data: clientRow, error: cErr } = await sb
+      .from("clients")
+      .select("id, client_name, client_sheet_id, master_sheet_id, metadata")
+      .eq("client_name", spec.clientName)
+      .maybeSingle();
+    if (cErr || !clientRow) {
+      throw new Error(`Failed loading client ${spec.clientName}: ${cErr?.message || "not found"}`);
+    }
 
-  const [{ data: liveBp, error: bpErr }, { data: baselineRow, error: baseErr }] = await Promise.all([
-    sb
-      .from("pulse_client_tab_blueprints")
-      .select("id, notes_meta, base_values_grid")
-      .eq("client_id", clientRow.id)
-      .eq("tab_name", "Confirmed")
-      .maybeSingle(),
-    sb
-      .from("pulse_sheet_bridge_baselines")
-      .select("client_id, drive_version, tabs")
-      .eq("client_id", clientRow.id)
-      .maybeSingle(),
-  ]);
-  if (bpErr || !liveBp) {
-    throw new Error(`Failed loading Confirmed blueprint for ${spec.clientName}: ${bpErr?.message || "not found"}`);
-  }
-  if (baseErr) {
-    throw new Error(`Failed loading bridge baseline for ${spec.clientName}: ${baseErr.message}`);
-  }
+    const [{ data: liveBp, error: bpErr }, { data: baselineRow, error: baseErr }] = await Promise.all([
+      sb
+        .from("pulse_client_tab_blueprints")
+        .select("id, notes_meta, base_values_grid")
+        .eq("client_id", clientRow.id)
+        .eq("tab_name", "Confirmed")
+        .maybeSingle(),
+      sb
+        .from("pulse_sheet_bridge_baselines")
+        .select("client_id, drive_version, tabs")
+        .eq("client_id", clientRow.id)
+        .maybeSingle(),
+    ]);
+    if (bpErr || !liveBp) {
+      throw new Error(`Failed loading Confirmed blueprint for ${spec.clientName}: ${bpErr?.message || "not found"}`);
+    }
+    if (baseErr) {
+      throw new Error(`Failed loading bridge baseline for ${spec.clientName}: ${baseErr.message}`);
+    }
 
-  const tables = await downloadSnapshot(sb, spec.snapshotPath);
-  const snapConfBp = (tables.pulse_client_tab_blueprints || []).find((b) => b.tab_name === "Confirmed");
-  if (!snapConfBp) {
-    throw new Error(`Snapshot ${spec.snapshotPath} missing Confirmed blueprint.`);
-  }
-  const snapVals = snapConfBp.base_values_grid || [];
-  const snapNotes = snapConfBp.notes_meta || {};
+    const tables = await downloadSnapshot(sb, spec.snapshotPath);
+    const snapConfBp = (tables.pulse_client_tab_blueprints || []).find((b) => b.tab_name === "Confirmed");
+    if (!snapConfBp) {
+      throw new Error(`Snapshot ${spec.snapshotPath} missing Confirmed blueprint.`);
+    }
+    const snapVals = snapConfBp.base_values_grid || [];
+    const snapNotes = snapConfBp.notes_meta || {};
 
-  const [liveGridRes, driveBeforeRes] = await Promise.all([
-    withRetry(() =>
-      sheets.spreadsheets.get({
-        spreadsheetId: clientRow.client_sheet_id,
-        ranges: ["Confirmed!A1:CT180"],
-        includeGridData: true,
-      })
-    ),
-    withRetry(() =>
+    const [liveGridRes, driveBeforeRes] = await Promise.all([
+      withRetry(() =>
+        sheets.spreadsheets.get({
+          spreadsheetId: clientRow.client_sheet_id,
+          ranges: ["Confirmed!A1:CT180"],
+          includeGridData: true,
+        })
+      ),
+      withRetry(() =>
+        drive.files.get({
+          fileId: clientRow.client_sheet_id,
+          fields: "version",
+          supportsAllDrives: true,
+        })
+      ),
+    ]);
+
+    const driveVersionBefore = String(driveBeforeRes?.data?.version ?? "");
+    const baselineDriveVersion = String(baselineRow?.drive_version ?? "");
+    const { confSheetId, liveVals, liveDataNotes } = extractGridValuesAndDataNotes(liveGridRes);
+
+    const mappedSnapNotes = {};
+    let snapNoteCount = 0;
+    let shiftedCount = 0;
+    let jobMismatch = 0;
+    let valDiff = 0;
+    const mismatchDetails = [];
+
+    for (const [k, rawNote] of Object.entries(snapNotes)) {
+      if (k.startsWith("__") || !String(rawNote ?? "").trim()) continue;
+      const m = /^(\d+)[:,](\d+)$/.exec(k);
+      if (!m) {
+        throw new Error(`Unexpected non-coordinate note key "${k}" in ${spec.clientName} snapshot.`);
+      }
+      const oldR0 = Number(m[1]);
+      const c0 = Number(m[2]);
+      if (oldR0 < 1) continue; // Only restore data rows (never header row 0)
+
+      snapNoteCount++;
+      const oldR1 = oldR0 + 1;
+      const newR1 = spec.mapRow1(oldR1);
+      const newR0 = newR1 - 1;
+      if (newR1 !== oldR1) shiftedCount++;
+
+      const snapCust = String(snapVals[oldR0]?.[0] || "").trim();
+      const snapJob = String(snapVals[oldR0]?.[1] || "").trim();
+      const liveCust = String(liveVals[newR0]?.[0] || "").trim();
+      const liveJob = String(liveVals[newR0]?.[1] || "").trim();
+
+      if (snapCust !== liveCust || snapJob !== liveJob) {
+        jobMismatch++;
+        if (mismatchDetails.length < 10) {
+          mismatchDetails.push({
+            oldR1,
+            newR1,
+            c0,
+            snap: `${snapCust} | ${snapJob}`,
+            live: `${liveCust} | ${liveJob}`,
+          });
+        }
+      } else if (String(snapVals[oldR0]?.[c0] ?? "") !== String(liveVals[newR0]?.[c0] ?? "")) {
+        valDiff++;
+      }
+
+      const targetKey = `${newR0}:${c0}`;
+      mappedSnapNotes[targetKey] = mappedSnapNotes[targetKey]
+        ? mergeNoteStrings(mappedSnapNotes[targetKey], rawNote)
+        : String(rawNote);
+    }
+
+    // Merge live data-row notes (e.g. Incredibble 52:43, BTB 99:50)
+    const mergedNotes = { ...mappedSnapNotes };
+    let liveOnlyPreserved = 0;
+    let mergedBothCount = 0;
+    for (const [liveKey, liveNote] of Object.entries(liveDataNotes)) {
+      if (!(liveKey in mergedNotes)) {
+        liveOnlyPreserved++;
+        mergedNotes[liveKey] = liveNote;
+      } else if (mergedNotes[liveKey] !== liveNote) {
+        mergedBothCount++;
+        mergedNotes[liveKey] = mergeNoteStrings(mergedNotes[liveKey], liveNote);
+      }
+    }
+
+    const mergedCount = Object.keys(mergedNotes).length;
+    console.log(`\n----------------------------------------------------------------`);
+    console.log(`Client: ${spec.clientName} (${clientRow.id})`);
+    console.log(`Sheet: ${clientRow.client_sheet_id} | confSheetId=${confSheetId}`);
+    console.log(`Drive version: liveBefore=${driveVersionBefore || "?"} | baseline=${baselineDriveVersion || "?"}`);
+    console.log(
+      `Notes summary: snapshot=${snapNoteCount}, shifted=${shiftedCount}, liveDataBefore=${Object.keys(liveDataNotes).length}, liveOnlyPreserved=${liveOnlyPreserved}, mergedBoth=${mergedBothCount}, finalMerged=${mergedCount}`
+    );
+    console.log(`Alignment verification: jobMismatch=${jobMismatch}, valDiff=${valDiff}`);
+
+    if (jobMismatch > 0) {
+      console.error("ALIGNMENT MISMATCH DETAILS:", JSON.stringify(mismatchDetails, null, 2));
+      throw new Error(`Aborting ${spec.clientName}: ${jobMismatch} note row(s) do not match live job customer/name.`);
+    }
+    if (snapNoteCount < spec.expectedRestoredMin) {
+      throw new Error(`Aborting ${spec.clientName}: expected >= ${spec.expectedRestoredMin} snapshot notes, found ${snapNoteCount}.`);
+    }
+
+    if (!apply) {
+      return {
+        clientName: spec.clientName,
+        clientId: clientRow.id,
+        mergedCount,
+        applied: false,
+        driveVersionBefore,
+        baselineDriveVersion,
+      };
+    }
+
+    // Build single-cell note update requests for r0 >= 1 only
+    const noteRequests = [];
+    for (const [key, noteText] of Object.entries(mergedNotes)) {
+      const m = /^(\d+):(\d+)$/.exec(key);
+      if (!m) continue;
+      const r0 = Number(m[1]);
+      const c0 = Number(m[2]);
+      if (r0 < 1) continue;
+      noteRequests.push({
+        updateCells: {
+          range: {
+            sheetId: confSheetId,
+            startRowIndex: r0,
+            endRowIndex: r0 + 1,
+            startColumnIndex: c0,
+            endColumnIndex: c0 + 1,
+          },
+          rows: [{ values: [{ note: String(noteText) }] }],
+          fields: "note",
+        },
+      });
+    }
+
+    const CHUNK_SIZE = 150;
+    for (let i = 0; i < noteRequests.length; i += CHUNK_SIZE) {
+      const chunk = noteRequests.slice(i, i + CHUNK_SIZE);
+      await withRetry(() =>
+        sheets.spreadsheets.batchUpdate({
+          spreadsheetId: clientRow.client_sheet_id,
+          requestBody: { requests: chunk },
+        })
+      );
+    }
+    console.log(`[APPLY] Wrote ${noteRequests.length} cell notes to Google Sheet Confirmed.`);
+
+    const driveAfterRes = await withRetry(() =>
       drive.files.get({
         fileId: clientRow.client_sheet_id,
         fields: "version",
         supportsAllDrives: true,
       })
-    ),
-  ]);
+    );
+    const driveVersionAfter = String(driveAfterRes?.data?.version ?? "");
 
-  const driveVersionBefore = String(driveBeforeRes?.data?.version ?? "");
-  const baselineDriveVersion = String(baselineRow?.drive_version ?? "");
-  const { confSheetId, liveVals, liveDataNotes } = extractGridValuesAndDataNotes(liveGridRes);
-
-  const mappedSnapNotes = {};
-  let snapNoteCount = 0;
-  let shiftedCount = 0;
-  let jobMismatch = 0;
-  let valDiff = 0;
-  const mismatchDetails = [];
-
-  for (const [k, rawNote] of Object.entries(snapNotes)) {
-    if (k.startsWith("__") || !String(rawNote ?? "").trim()) continue;
-    const m = /^(\d+)[:,](\d+)$/.exec(k);
-    if (!m) {
-      throw new Error(`Unexpected non-coordinate note key "${k}" in ${spec.clientName} snapshot.`);
+    // Update Supabase pulse_client_tab_blueprints.notes_meta (preserving __* keys)
+    const nextNotesMeta = {};
+    for (const [k, v] of Object.entries(liveBp.notes_meta || {})) {
+      if (k.startsWith("__")) nextNotesMeta[k] = v;
     }
-    const oldR0 = Number(m[1]);
-    const c0 = Number(m[2]);
-    if (oldR0 < 1) continue; // Only restore data rows (never header row 0)
+    for (const [k, v] of Object.entries(mergedNotes)) {
+      nextNotesMeta[k] = v;
+    }
 
-    snapNoteCount++;
-    const oldR1 = oldR0 + 1;
-    const newR1 = spec.mapRow1(oldR1);
-    const newR0 = newR1 - 1;
-    if (newR1 !== oldR1) shiftedCount++;
+    const nowIso = new Date().toISOString();
+    const { error: upBpErr } = await sb
+      .from("pulse_client_tab_blueprints")
+      .update({ notes_meta: nextNotesMeta, updated_at: nowIso })
+      .eq("id", liveBp.id);
+    if (upBpErr) {
+      throw new Error(`Failed updating pulse_client_tab_blueprints for ${spec.clientName}: ${upBpErr.message}`);
+    }
 
-    const snapCust = String(snapVals[oldR0]?.[0] || "").trim();
-    const snapJob = String(snapVals[oldR0]?.[1] || "").trim();
-    const liveCust = String(liveVals[newR0]?.[0] || "").trim();
-    const liveJob = String(liveVals[newR0]?.[1] || "").trim();
+    // Reconcile restored notes into relational jobs tables (`pulse_jobs`, `pulse_job_invoices`,
+    // `pulse_job_expenses`) and Phase 8 layout map (`pulse_sheet_bridge_layout_map`) without altering job values
+    invalidateMasterEngineCache(spec.clientName, "client");
+    invalidateClientNativeCalcCache(spec.clientName);
+    const ctx = await resolveSupabaseSheetContext({ clientName: spec.clientName });
+    const relRecords = await loadNativeClientTabRecordsBatch(ctx, ["Confirmed", "ConfCalcs"], {
+      source: "db",
+      valuesOnly: false,
+      includeNotes: true,
+    });
+    const relConf = relRecords?.Confirmed;
+    const relConfCalcs = relRecords?.ConfCalcs;
+    if (!relConf?.values_grid?.length) {
+      throw new Error(`Failed loading relational Confirmed grid for ${spec.clientName} before reconcile.`);
+    }
+    const combinedNotesForReconcile = {
+      ...(relConf.notes_grid && typeof relConf.notes_grid === "object" ? relConf.notes_grid : {}),
+      ...nextNotesMeta,
+    };
+    const reconcileSummary = await reconcileClientRelationalJobsFromGrids(ctx, ["Confirmed"], {
+      preloadedGrids: {
+        Confirmed: {
+          values_grid: relConf.values_grid,
+          formulas_grid: relConf.formulas_grid,
+          notes_grid: combinedNotesForReconcile,
+        },
+        ...(relConfCalcs ? { ConfCalcs: relConfCalcs } : {}),
+      },
+    });
+    console.log(`[APPLY] Reconciled relational jobs & layout_map:`, JSON.stringify(reconcileSummary));
 
-    if (snapCust !== liveCust || snapJob !== liveJob) {
-      jobMismatch++;
-      if (mismatchDetails.length < 10) {
-        mismatchDetails.push({
-          oldR1,
-          newR1,
-          c0,
-          snap: `${snapCust} | ${snapJob}`,
-          live: `${liveCust} | ${liveJob}`,
-        });
+    // Update pulse_sheet_bridge_baselines (+ drive_version & client metadata if uncontested)
+    let driveSynced = false;
+    if (baselineRow && baselineRow.tabs && typeof baselineRow.tabs === "object") {
+      const nextTabs = { ...baselineRow.tabs };
+      const prevConfBase = nextTabs.Confirmed && typeof nextTabs.Confirmed === "object" ? nextTabs.Confirmed : {};
+      nextTabs.Confirmed = {
+        ...prevConfBase,
+        notes: { ...mergedNotes },
+      };
+      const canAdvanceDriveVer = Boolean(
+        driveVersionBefore &&
+          baselineDriveVersion &&
+          driveVersionBefore === baselineDriveVersion &&
+          driveVersionAfter
+      );
+      const nextBaseUpdate = {
+        tabs: nextTabs,
+        updated_at: nowIso,
+        ...(canAdvanceDriveVer ? { drive_version: driveVersionAfter } : {}),
+      };
+      const { error: upBaseErr } = await sb
+        .from("pulse_sheet_bridge_baselines")
+        .update(nextBaseUpdate)
+        .eq("client_id", clientRow.id);
+      if (upBaseErr) {
+        throw new Error(`Failed updating pulse_sheet_bridge_baselines for ${spec.clientName}: ${upBaseErr.message}`);
       }
-    } else if (String(snapVals[oldR0]?.[c0] ?? "") !== String(liveVals[newR0]?.[c0] ?? "")) {
-      valDiff++;
+
+      if (canAdvanceDriveVer) {
+        const prevMeta = clientRow.metadata && typeof clientRow.metadata === "object" ? clientRow.metadata : {};
+        const prevBridgeState =
+          prevMeta.sheet_bridge_state && typeof prevMeta.sheet_bridge_state === "object"
+            ? prevMeta.sheet_bridge_state
+            : {};
+        const nextMeta = {
+          ...prevMeta,
+          sheet_bridge_state: {
+            ...prevBridgeState,
+            lastSyncedDriveVersion: driveVersionAfter,
+            lastPulseWrittenVersion: driveVersionAfter,
+            lastOutboundAt: nowIso,
+          },
+        };
+        const { error: upCliErr } = await sb
+          .from("clients")
+          .update({ metadata: nextMeta })
+          .eq("id", clientRow.id);
+        if (upCliErr) {
+          throw new Error(`Failed updating clients.metadata for ${spec.clientName}: ${upCliErr.message}`);
+        }
+        driveSynced = true;
+      } else {
+        console.warn(
+          `[APPLY] Left baseline drive_version untouched for ${spec.clientName} (before=${driveVersionBefore}, baseline=${baselineDriveVersion}) so bridge handles any external edit.`
+        );
+      }
     }
 
-    const targetKey = `${newR0}:${c0}`;
-    mappedSnapNotes[targetKey] = mappedSnapNotes[targetKey]
-      ? mergeNoteStrings(mappedSnapNotes[targetKey], rawNote)
-      : String(rawNote);
-  }
+    // Invalidate local & cross-Lambda caches and verify cold relational projection read-back
+    invalidateMasterEngineCache(spec.clientName, "client");
+    invalidateClientNativeCalcCache(spec.clientName);
+    await invalidatePmaClientCache(clientRow.client_sheet_id, clientRow.master_sheet_id || null, ["jobs", "invoices", "retainers", "views"]).catch(() => {});
+    const bumpedRev = await bumpCrossInstanceTabRevision_(spec.clientName, "client", "Confirmed");
 
-  // Merge live data-row notes (e.g. Incredibble 52:43)
-  const mergedNotes = { ...mappedSnapNotes };
-  let liveOnlyPreserved = 0;
-  let mergedBothCount = 0;
-  for (const [liveKey, liveNote] of Object.entries(liveDataNotes)) {
-    if (!(liveKey in mergedNotes)) {
-      liveOnlyPreserved++;
-      mergedNotes[liveKey] = liveNote;
-    } else if (mergedNotes[liveKey] !== liveNote) {
-      mergedBothCount++;
-      mergedNotes[liveKey] = mergeNoteStrings(mergedNotes[liveKey], liveNote);
+    // Read back and assert exact note counts in Google Sheets, blueprint, AND cold relational loadNativeClientTabRecordsBatch
+    const [rbGridRes, { data: rbBp, error: rbBpErr }, coldRelMap] = await Promise.all([
+      withRetry(() =>
+        sheets.spreadsheets.get({
+          spreadsheetId: clientRow.client_sheet_id,
+          ranges: ["Confirmed!A1:CT180"],
+          includeGridData: true,
+        })
+      ),
+      sb
+        .from("pulse_client_tab_blueprints")
+        .select("notes_meta")
+        .eq("id", liveBp.id)
+        .maybeSingle(),
+      loadNativeClientTabRecordsBatch(ctx, ["Confirmed"], {
+        source: "db",
+        valuesOnly: false,
+        includeNotes: true,
+      }),
+    ]);
+    if (rbBpErr || !rbBp) {
+      throw new Error(`Failed read-back verification from Supabase for ${spec.clientName}: ${rbBpErr?.message || "missing"}`);
     }
-  }
+    const { liveDataNotes: rbSheetNotes } = extractGridValuesAndDataNotes(rbGridRes);
+    const rbSheetCount = Object.keys(rbSheetNotes).length;
+    const rbSbCount = Object.keys(rbBp.notes_meta || {}).filter((k) => !k.startsWith("__") && String(rbBp.notes_meta[k] ?? "").trim()).length;
+    const coldNotesObj = coldRelMap?.Confirmed?.notes_grid || {};
+    const rbColdRelCount = Object.keys(coldNotesObj).filter((k) => !k.startsWith("__") && Number(k.split(":")[0]) >= 1 && String(coldNotesObj[k] ?? "").trim()).length;
 
-  const mergedCount = Object.keys(mergedNotes).length;
-  console.log(`\n----------------------------------------------------------------`);
-  console.log(`Client: ${spec.clientName} (${clientRow.id})`);
-  console.log(`Sheet: ${clientRow.client_sheet_id} | confSheetId=${confSheetId}`);
-  console.log(`Drive version: liveBefore=${driveVersionBefore || "?"} | baseline=${baselineDriveVersion || "?"}`);
-  console.log(
-    `Notes summary: snapshot=${snapNoteCount}, shifted=${shiftedCount}, liveDataBefore=${Object.keys(liveDataNotes).length}, liveOnlyPreserved=${liveOnlyPreserved}, mergedBoth=${mergedBothCount}, finalMerged=${mergedCount}`
-  );
-  console.log(`Alignment verification: jobMismatch=${jobMismatch}, valDiff=${valDiff}`);
+    console.log(
+      `[VERIFY] Read-back ${spec.clientName}: sheetDataNotes=${rbSheetCount}, blueprintNotes=${rbSbCount}, coldRelationalNotes=${rbColdRelCount}, expected=${mergedCount}, tabRev=${bumpedRev}, driveVersion=${driveVersionAfter}, driveSynced=${driveSynced}`
+    );
+    if (rbSheetCount !== mergedCount || rbSbCount !== mergedCount || rbColdRelCount < mergedCount) {
+      throw new Error(
+        `Read-back count mismatch for ${spec.clientName}: expected=${mergedCount}, sheet=${rbSheetCount}, blueprint=${rbSbCount}, coldRel=${rbColdRelCount}`
+      );
+    }
 
-  if (jobMismatch > 0) {
-    console.error("ALIGNMENT MISMATCH DETAILS:", JSON.stringify(mismatchDetails, null, 2));
-    throw new Error(`Aborting ${spec.clientName}: ${jobMismatch} note row(s) do not match live job customer/name.`);
-  }
-  if (snapNoteCount < spec.expectedRestoredMin) {
-    throw new Error(`Aborting ${spec.clientName}: expected >= ${spec.expectedRestoredMin} snapshot notes, found ${snapNoteCount}.`);
-  }
-
-  if (!apply) {
     return {
       clientName: spec.clientName,
       clientId: clientRow.id,
       mergedCount,
-      applied: false,
+      rbSheetCount,
+      rbSbCount,
+      rbColdRelCount,
       driveVersionBefore,
-      baselineDriveVersion,
+      driveVersionAfter,
+      driveSynced,
+      applied: true,
     };
-  }
-
-  // Build single-cell note update requests for r0 >= 1 only
-  const noteRequests = [];
-  for (const [key, noteText] of Object.entries(mergedNotes)) {
-    const m = /^(\d+):(\d+)$/.exec(key);
-    if (!m) continue;
-    const r0 = Number(m[1]);
-    const c0 = Number(m[2]);
-    if (r0 < 1) continue;
-    noteRequests.push({
-      updateCells: {
-        range: {
-          sheetId: confSheetId,
-          startRowIndex: r0,
-          endRowIndex: r0 + 1,
-          startColumnIndex: c0,
-          endColumnIndex: c0 + 1,
-        },
-        rows: [{ values: [{ note: String(noteText) }] }],
-        fields: "note",
-      },
-    });
-  }
-
-  const CHUNK_SIZE = 150;
-  for (let i = 0; i < noteRequests.length; i += CHUNK_SIZE) {
-    const chunk = noteRequests.slice(i, i + CHUNK_SIZE);
-    await withRetry(() =>
-      sheets.spreadsheets.batchUpdate({
-        spreadsheetId: clientRow.client_sheet_id,
-        requestBody: { requests: chunk },
-      })
-    );
-  }
-  console.log(`[APPLY] Wrote ${noteRequests.length} cell notes to Google Sheet Confirmed.`);
-
-  const driveAfterRes = await withRetry(() =>
-    drive.files.get({
-      fileId: clientRow.client_sheet_id,
-      fields: "version",
-      supportsAllDrives: true,
-    })
-  );
-  const driveVersionAfter = String(driveAfterRes?.data?.version ?? "");
-
-  // Update Supabase pulse_client_tab_blueprints.notes_meta (preserving __* keys)
-  const nextNotesMeta = {};
-  for (const [k, v] of Object.entries(liveBp.notes_meta || {})) {
-    if (k.startsWith("__")) nextNotesMeta[k] = v;
-  }
-  for (const [k, v] of Object.entries(mergedNotes)) {
-    nextNotesMeta[k] = v;
-  }
-
-  const nowIso = new Date().toISOString();
-  const { error: upBpErr } = await sb
-    .from("pulse_client_tab_blueprints")
-    .update({ notes_meta: nextNotesMeta, updated_at: nowIso })
-    .eq("id", liveBp.id);
-  if (upBpErr) {
-    throw new Error(`Failed updating pulse_client_tab_blueprints for ${spec.clientName}: ${upBpErr.message}`);
-  }
-
-  // Update pulse_sheet_bridge_baselines (+ drive_version & client metadata if uncontested)
-  let driveSynced = false;
-  if (baselineRow && baselineRow.tabs && typeof baselineRow.tabs === "object") {
-    const nextTabs = { ...baselineRow.tabs };
-    const prevConfBase = nextTabs.Confirmed && typeof nextTabs.Confirmed === "object" ? nextTabs.Confirmed : {};
-    nextTabs.Confirmed = {
-      ...prevConfBase,
-      notes: { ...mergedNotes },
-    };
-    const canAdvanceDriveVer = Boolean(
-      driveVersionBefore &&
-        baselineDriveVersion &&
-        driveVersionBefore === baselineDriveVersion &&
-        driveVersionAfter
-    );
-    const nextBaseUpdate = {
-      tabs: nextTabs,
-      updated_at: nowIso,
-      ...(canAdvanceDriveVer ? { drive_version: driveVersionAfter } : {}),
-    };
-    const { error: upBaseErr } = await sb
-      .from("pulse_sheet_bridge_baselines")
-      .update(nextBaseUpdate)
-      .eq("client_id", clientRow.id);
-    if (upBaseErr) {
-      throw new Error(`Failed updating pulse_sheet_bridge_baselines for ${spec.clientName}: ${upBaseErr.message}`);
-    }
-
-    if (canAdvanceDriveVer) {
-      const prevMeta = clientRow.metadata && typeof clientRow.metadata === "object" ? clientRow.metadata : {};
-      const prevBridgeState =
-        prevMeta.sheet_bridge_state && typeof prevMeta.sheet_bridge_state === "object"
-          ? prevMeta.sheet_bridge_state
-          : {};
-      const nextMeta = {
-        ...prevMeta,
-        sheet_bridge_state: {
-          ...prevBridgeState,
-          lastSyncedDriveVersion: driveVersionAfter,
-        },
-      };
-      const { error: upCliErr } = await sb
-        .from("clients")
-        .update({ metadata: nextMeta })
-        .eq("id", clientRow.id);
-      if (upCliErr) {
-        throw new Error(`Failed updating clients.metadata for ${spec.clientName}: ${upCliErr.message}`);
-      }
-      driveSynced = true;
-    } else {
-      console.warn(
-        `[APPLY] Left baseline drive_version untouched for ${spec.clientName} (before=${driveVersionBefore}, baseline=${baselineDriveVersion}) so bridge handles any external edit.`
-      );
-    }
-  }
-
-  // Read back and assert exact note counts in Google Sheets & Supabase
-  const [rbGridRes, { data: rbBp, error: rbBpErr }] = await Promise.all([
-    withRetry(() =>
-      sheets.spreadsheets.get({
-        spreadsheetId: clientRow.client_sheet_id,
-        ranges: ["Confirmed!A1:CT180"],
-        includeGridData: true,
-      })
-    ),
-    sb
-      .from("pulse_client_tab_blueprints")
-      .select("notes_meta")
-      .eq("id", liveBp.id)
-      .maybeSingle(),
-  ]);
-  if (rbBpErr || !rbBp) {
-    throw new Error(`Failed read-back verification from Supabase for ${spec.clientName}: ${rbBpErr?.message || "missing"}`);
-  }
-  const { liveDataNotes: rbSheetNotes } = extractGridValuesAndDataNotes(rbGridRes);
-  const rbSheetCount = Object.keys(rbSheetNotes).length;
-  const rbSbCount = Object.keys(rbBp.notes_meta || {}).filter((k) => !k.startsWith("__") && String(rbBp.notes_meta[k] ?? "").trim()).length;
-
-  console.log(
-    `[VERIFY] Read-back ${spec.clientName}: sheetDataNotes=${rbSheetCount}, supabaseNotes=${rbSbCount}, expected=${mergedCount}, driveVersion=${driveVersionAfter}, driveSynced=${driveSynced}`
-  );
-  if (rbSheetCount !== mergedCount || rbSbCount !== mergedCount) {
-    throw new Error(
-      `Read-back count mismatch for ${spec.clientName}: expected=${mergedCount}, sheet=${rbSheetCount}, supabase=${rbSbCount}`
-    );
-  }
-
-  return {
-    clientName: spec.clientName,
-    clientId: clientRow.id,
-    mergedCount,
-    rbSheetCount,
-    rbSbCount,
-    driveVersionBefore,
-    driveVersionAfter,
-    driveSynced,
-    applied: true,
   };
+
+  if (!apply) {
+    return executeForClient();
+  }
+  return withClientSheetBridgeLock(spec.clientName, executeForClient);
 }
 
 async function refreshParityMonitorState(sb, restoredResults) {
@@ -559,7 +626,14 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error("NOTES RESTORE FAILED:", err);
-  process.exit(1);
-});
+main()
+  .catch((err) => {
+    console.error("NOTES RESTORE FAILED:", err);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    if (redisClient?.isOpen) {
+      await redisClient.quit().catch(() => {});
+    }
+    process.exit(process.exitCode || 0);
+  });

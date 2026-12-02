@@ -20,10 +20,14 @@ import {
   parseCashTabToAdjustments,
 } from "../services/relationalInputsService.js";
 import { invalidateClientRelationalFinancialsCache } from "../services/relationalFinancialsService.js";
-import { recomputeAndPersistImmediateClientTabs_ } from "../services/masterEngineRecomputeService.js";
-import { loadNativeClientTabRecordsBatch } from "../services/nativeClientCalcService.js";
+import { syncPhase5FinancialsIfEnabled_ } from "../services/masterEngineRecomputeService.js";
+import {
+  loadNativeClientTabRecordsBatch,
+  invalidateClientNativeCalcCache,
+} from "../services/nativeClientCalcService.js";
+import { recalculateClientGrids } from "../services/gasRuntime/clientFormulaEngine.js";
 import { withClientSheetBridgeLock } from "../services/clientSheetBridgeService.js";
-import { getSheetsClient } from "../services/sheetsClient.js";
+import { getSheetsClient, getDriveClient } from "../services/sheetsClient.js";
 import { colIdxToLetter } from "../services/cashEditService.js";
 
 const APPLY = process.argv.includes("--apply");
@@ -60,12 +64,13 @@ async function main() {
     process.env.SUPABASE_SERVICE_ROLE_KEY
   );
   const sheets = await getSheetsClient();
+  const drive = await getDriveClient();
 
   console.log(`\n=== Cash Rows 14/19/21 Recovery (${APPLY ? "APPLY" : "DRY-RUN"}) ===`);
 
   const { data: clients, error: clErr } = await sb
     .from("clients")
-    .select("id, client_name, client_sheet_id")
+    .select("id, client_name, client_sheet_id, metadata")
     .order("client_name");
   if (clErr) throw new Error(`Failed loading clients: ${clErr.message}`);
 
@@ -95,37 +100,53 @@ async function main() {
       .list(`snapshots/${folder}`, { limit: 100 });
     if (fErr) throw new Error(`Failed listing snapshots for ${cl.client_name}: ${fErr.message}`);
 
-    const snapFile = (files || [])
+    const candidateFiles = (files || [])
       .map((f) => f.name)
       .filter((n) => n.endsWith(".json.gz") && n < PRE_WIPE_CUTOFF)
       .sort()
-      .pop();
-    if (!snapFile) {
+      .reverse();
+    if (candidateFiles.length === 0) {
       console.warn(`SKIP ${cl.client_name}: no pre-${PRE_WIPE_CUTOFF} snapshot found`);
       continue;
     }
 
-    const { data: blob, error: dlErr } = await sb.storage
-      .from("pulse-backups")
-      .download(`snapshots/${folder}/${snapFile}`);
-    if (dlErr) throw new Error(`Failed downloading snapshot for ${cl.client_name}: ${dlErr.message}`);
-    const snap = JSON.parse(zlib.gunzipSync(Buffer.from(await blob.arrayBuffer())).toString("utf8"));
-
-    const snapCashBp = (snap.tables?.pulse_client_tab_blueprints || []).find((b) => b.tab_name === "Cash");
-    if (!snapCashBp) {
-      console.warn(`SKIP ${cl.client_name}: no Cash blueprint in snapshot ${snapFile}`);
+    let snapFile = null;
+    let snap = null;
+    let snapCashBp = null;
+    let snapExp = null;
+    let bestCount = -1;
+    for (const cand of candidateFiles) {
+      const { data: blob, error: dlErr } = await sb.storage
+        .from("pulse-backups")
+        .download(`snapshots/${folder}/${cand}`);
+      if (dlErr) continue;
+      const parsedSnap = JSON.parse(zlib.gunzipSync(Buffer.from(await blob.arrayBuffer())).toString("utf8"));
+      const bp = (parsedSnap.tables?.pulse_client_tab_blueprints || []).find((b) => b.tab_name === "Cash");
+      if (!bp) continue;
+      const expanded = expandClientTabFromStorage_(
+        {
+          values_grid: bp.base_values_grid,
+          formulas_grid: bp.formulas_blueprint,
+          notes_grid: bp.notes_meta,
+          row_count: bp.row_count,
+          col_count: bp.col_count,
+        },
+        "Cash"
+      );
+      const cnt = countNonEmptyInRows_(expanded.formulas_grid, TARGET_ROWS);
+      if (cnt > bestCount) {
+        bestCount = cnt;
+        snapFile = cand;
+        snap = parsedSnap;
+        snapCashBp = bp;
+        snapExp = expanded;
+      }
+      if (cnt >= 90) break; // Prefer the newest snapshot with intact rows 14/19/21
+    }
+    if (!snapCashBp || !snapExp) {
+      console.warn(`SKIP ${cl.client_name}: no Cash blueprint in pre-${PRE_WIPE_CUTOFF} snapshots`);
       continue;
     }
-    const snapExp = expandClientTabFromStorage_(
-      {
-        values_grid: snapCashBp.base_values_grid,
-        formulas_grid: snapCashBp.formulas_blueprint,
-        notes_grid: snapCashBp.notes_meta,
-        row_count: snapCashBp.row_count,
-        col_count: snapCashBp.col_count,
-      },
-      "Cash"
-    );
 
     const snapBaselineCash = snap.tables?.pulse_sheet_bridge_baselines?.[0]?.tabs?.Cash || null;
     const rawSnapValues =
@@ -242,7 +263,7 @@ async function main() {
         .map((a) => [`${a.sheet_row_num}:${a.sheet_col_idx}`, a])
     );
 
-    const sheetRestoreUpdates = [];
+    const sheetRestoreCells = [];
     for (const r1 of TARGET_ROWS) {
       const liveArr = liveByRow1[r1] || [];
       const snapFormArr = snapExp.formulas_grid?.[r1 - 1] || [];
@@ -259,12 +280,38 @@ async function main() {
         const snapV = snapValArr[c];
         const desiredInput = isNonEmpty_(snapF) ? String(snapF) : isNonEmpty_(snapV) ? snapV : null;
         if (desiredInput === null) continue;
-        sheetRestoreUpdates.push({
-          range: `Cash!${colIdxToLetter(c)}${r1}`,
-          values: [[desiredInput]],
-        });
+        sheetRestoreCells.push({ r1, c, val: desiredInput });
       }
     }
+
+    // Group contiguous column runs per row into range updates
+    const sheetRestoreUpdates = [];
+    for (const r1 of TARGET_ROWS) {
+      const rowItems = sheetRestoreCells.filter((x) => x.r1 === r1).sort((a, b) => a.c - b.c);
+      let idx = 0;
+      while (idx < rowItems.length) {
+        let endIdx = idx;
+        while (endIdx + 1 < rowItems.length && rowItems[endIdx + 1].c === rowItems[endIdx].c + 1) {
+          endIdx++;
+        }
+        const startCol = rowItems[idx].c;
+        const endCol = rowItems[endIdx].c;
+        const range =
+          startCol === endCol
+            ? `Cash!${colIdxToLetter(startCol)}${r1}`
+            : `Cash!${colIdxToLetter(startCol)}${r1}:${colIdxToLetter(endCol)}${r1}`;
+        sheetRestoreUpdates.push({
+          range,
+          values: [rowItems.slice(idx, endIdx + 1).map((x) => x.val)],
+        });
+        idx = endIdx + 1;
+      }
+    }
+
+    // Also identify any existing adjustment rows on 14/19/21 that have a formula but blank raw_value
+    const staleBlankRawAdjIds = (liveAdjs || []).filter(
+      (a) => /^=/.test(String(a.formula || "").trim()) && !isNonEmpty_(a.raw_value)
+    );
 
     const r14Missing = missingAdjs.filter((r) => r.sheet_row_num === 14).length;
     const r19Missing = missingAdjs.filter((r) => r.sheet_row_num === 19).length;
@@ -273,15 +320,30 @@ async function main() {
 
     totalToInsert += missingAdjs.length;
     if (needsBpRestore) totalBpToRestore++;
-    totalSheetCellsToRestore += sheetRestoreUpdates.length;
+    totalSheetCellsToRestore += sheetRestoreCells.length;
 
     console.log(
-      `${cl.client_name.padEnd(32)} snap=${snapFile.slice(0, 19)} | insertAdjs=${String(missingAdjs.length).padStart(3)} (R14:${r14Missing},R19:${r19Missing},R21:${r21Missing}, badYm:${sampleBadYm}) | bpRestore=${needsBpRestore ? `YES(${liveFormCount}->${snapFormCount})` : "no"} | sheetCells=${sheetRestoreUpdates.length}`
+      `${cl.client_name.padEnd(32)} snap=${snapFile.slice(0, 19)} | insertAdjs=${String(missingAdjs.length).padStart(3)} (R14:${r14Missing},R19:${r19Missing},R21:${r21Missing}, badYm:${sampleBadYm}, blankRaw:${staleBlankRawAdjIds.length}) | bpRestore=${needsBpRestore ? `YES(${liveFormCount}->${snapFormCount})` : "no"} | sheetCells=${sheetRestoreCells.length}`
     );
 
     if (!APPLY) continue;
 
     await withClientSheetBridgeLock(cl.client_name, async () => {
+      const [driveBeforeRes, { data: baseBefore }] = await Promise.all([
+        drive.files.get({
+          fileId: cl.client_sheet_id,
+          fields: "version",
+          supportsAllDrives: true,
+        }),
+        sb
+          .from("pulse_sheet_bridge_baselines")
+          .select("drive_version, tabs")
+          .eq("client_id", cl.id)
+          .maybeSingle(),
+      ]);
+      const driveVersionBefore = String(driveBeforeRes?.data?.version ?? "");
+      const baselineDriveVersion = String(baseBefore?.drive_version ?? "");
+
       // 1. Insert missing pulse_cash_adjustments rows FIRST
       for (let i = 0; i < missingAdjs.length; i += 200) {
         const chunk = missingAdjs.slice(i, i + 200);
@@ -304,61 +366,133 @@ async function main() {
         if (bpUpdErr) throw new Error(`Failed restoring Cash BP for ${cl.client_name}: ${bpUpdErr.message}`);
       }
 
-      // 3. Restore blanked Live Google Sheet Cash cells
+      // 3. Restore blanked Live Google Sheet Cash cells as contiguous ranges
       if (sheetRestoreUpdates.length > 0) {
         await sheets.spreadsheets.values.batchUpdate({
           spreadsheetId: cl.client_sheet_id,
           requestBody: {
             valueInputOption: "USER_ENTERED",
+            includeValuesInResponse: true,
+            responseValueRenderOption: "UNFORMATTED_VALUE",
             data: sheetRestoreUpdates,
           },
         });
       }
 
-      // 4. Invalidate caches + bump cross-instance tab rev before recalculation
+      const driveAfterRes = await drive.files.get({
+        fileId: cl.client_sheet_id,
+        fields: "version",
+        supportsAllDrives: true,
+      });
+      const driveVersionAfter = String(driveAfterRes?.data?.version ?? "");
+
+      // 4. Invalidate ALL caches + bump cross-instance tab rev before recalculation
+      invalidateClientNativeCalcCache(cl.client_name);
       invalidateClientRelationalFinancialsCache(cl.client_name);
       invalidateMasterEngineCache(cl.client_name);
       await bumpCrossInstanceTabRevision_(cl.client_name, "client", "Cash");
 
-      // 5. Recompute Cash cleanly & persist pulse_cashflow_lines + baseline if any change occurred
-      if (missingAdjs.length > 0 || needsBpRestore || sheetRestoreUpdates.length > 0) {
+      // 5. Recompute Cash directly (without overwriting Cash BP / adjustments) & sync baseline + Drive version
+      if (missingAdjs.length > 0 || staleBlankRawAdjIds.length > 0 || needsBpRestore || sheetRestoreUpdates.length > 0) {
         const ctx = await resolveSupabaseSheetContext({ clientName: cl.client_name });
-        ctx._suppressBridgeOutbound = true;
-        await recomputeAndPersistImmediateClientTabs_(ctx, ["Cash"], sheets, {
-          deferBackgroundRecompute: true,
+        const neededTabs = ["KeyInfo", "Dashboard", "Performance", "VAT", "Calcs", "Cash"];
+        const loaded = await loadNativeClientTabRecordsBatch(ctx, neededTabs, {
+          source: "db",
+          valuesOnly: false,
+          includeNotes: true,
         });
-
-        invalidateClientRelationalFinancialsCache(cl.client_name);
-        invalidateMasterEngineCache(cl.client_name);
-
-        // Update pulse_sheet_bridge_baselines.tabs.Cash.values if present and wiped
-        if (sheetRestoreUpdates.length > 0 || needsBpRestore) {
-          const fresh = await loadNativeClientTabRecordsBatch(ctx, ["Cash"], {
-            source: "db",
-            valuesOnly: true,
-            includeNotes: true,
-          });
-          const calcVals = fresh?.Cash?.values_grid;
-          const { data: baseRow } = await sb
-            .from("pulse_sheet_bridge_baselines")
-            .select("tabs")
-            .eq("client_id", cl.id)
-            .maybeSingle();
-          if (baseRow?.tabs?.Cash && Array.isArray(calcVals)) {
-            const nextTabs = {
-              ...baseRow.tabs,
-              Cash: {
-                ...baseRow.tabs.Cash,
-                values: calcVals,
-              },
-            };
-            await sb
-              .from("pulse_sheet_bridge_baselines")
-              .update({ tabs: nextTabs, updated_at: new Date().toISOString() })
-              .eq("client_id", cl.id);
-          }
+        if (!String(loaded?.Cash?.formulas_grid?.[13]?.[1] || "").startsWith("=")) {
+          throw new Error(`Fail-closed ${cl.client_name}: Cash B14 formula missing after BP restore`);
         }
 
+        const localGrids = {};
+        for (const t of neededTabs) {
+          if (!loaded?.[t]) continue;
+          localGrids[t] = {
+            values: (loaded[t].values_grid || []).map((r) => (Array.isArray(r) ? [...r] : [])),
+            formulas: (loaded[t].formulas_grid || []).map((r) => (Array.isArray(r) ? [...r] : [])),
+            notes: { ...(loaded[t].notes_grid || {}) },
+          };
+        }
+        recalculateClientGrids(localGrids, {
+          changedTabs: ["Cash"],
+          onlyTabs: new Set(["Cash"]),
+        });
+
+        await syncPhase5FinancialsIfEnabled_(ctx, ["Cash"], localGrids);
+
+        // Populate evaluated raw_value & numeric_value for any rows in pulse_cash_adjustments (14/19/21) with blank raw_value
+        const { data: postAdjs } = await sb
+          .from("pulse_cash_adjustments")
+          .select("id, sheet_row_num, sheet_col_idx, raw_value, numeric_value, formula")
+          .eq("client_id", cl.id)
+          .in("sheet_row_num", TARGET_ROWS);
+        const rawUpdates = [];
+        for (const a of postAdjs || []) {
+          if (!/^=/.test(String(a.formula || "").trim()) || isNonEmpty_(a.raw_value)) continue;
+          const r0 = Number(a.sheet_row_num) - 1;
+          const c = Number(a.sheet_col_idx);
+          const calcV = localGrids.Cash?.values?.[r0]?.[c];
+          if (calcV === undefined || calcV === null || calcV === "") continue;
+          const numV = typeof calcV === "number" && Number.isFinite(calcV) ? calcV : Number.isFinite(Number(calcV)) ? Number(calcV) : null;
+          rawUpdates.push({ id: a.id, raw_value: calcV, numeric_value: numV, updated_at: new Date().toISOString() });
+        }
+        for (const u of rawUpdates) {
+          const { error: uErr } = await sb
+            .from("pulse_cash_adjustments")
+            .update({ raw_value: u.raw_value, numeric_value: u.numeric_value, updated_at: u.updated_at })
+            .eq("id", u.id);
+          if (uErr) throw new Error(`Failed updating raw_value on pulse_cash_adjustments (${u.id}): ${uErr.message}`);
+        }
+
+        const nowIso = new Date().toISOString();
+        const canAdvanceDrive = Boolean(
+          sheetRestoreUpdates.length > 0 &&
+            driveVersionAfter &&
+            (!baselineDriveVersion || !driveVersionBefore || driveVersionBefore === baselineDriveVersion)
+        );
+
+        if (baseBefore?.tabs?.Cash && Array.isArray(localGrids.Cash?.values)) {
+          const nextTabs = {
+            ...baseBefore.tabs,
+            Cash: {
+              ...baseBefore.tabs.Cash,
+              values: localGrids.Cash.values,
+            },
+          };
+          await sb
+            .from("pulse_sheet_bridge_baselines")
+            .update({
+              tabs: nextTabs,
+              updated_at: nowIso,
+              ...(canAdvanceDrive ? { drive_version: driveVersionAfter } : {}),
+            })
+            .eq("client_id", cl.id);
+        }
+
+        if (canAdvanceDrive) {
+          const prevMeta = cl.metadata && typeof cl.metadata === "object" ? cl.metadata : {};
+          const prevBridge =
+            prevMeta.sheet_bridge_state && typeof prevMeta.sheet_bridge_state === "object"
+              ? prevMeta.sheet_bridge_state
+              : {};
+          await sb
+            .from("clients")
+            .update({
+              metadata: {
+                ...prevMeta,
+                sheet_bridge_state: {
+                  ...prevBridge,
+                  lastSyncedDriveVersion: driveVersionAfter,
+                  lastPulseWrittenVersion: driveVersionAfter,
+                  lastOutboundAt: nowIso,
+                },
+              },
+            })
+            .eq("id", cl.id);
+        }
+
+        invalidateClientNativeCalcCache(cl.client_name);
         invalidateClientRelationalFinancialsCache(cl.client_name);
         invalidateMasterEngineCache(cl.client_name);
         await bumpCrossInstanceTabRevision_(cl.client_name, "client", "Cash");
@@ -369,8 +503,13 @@ async function main() {
   console.log(`\nSummary (${APPLY ? "APPLIED" : "DRY-RUN"}): insertAdjs=${totalToInsert}, bpRestored=${totalBpToRestore}, sheetCellsRestored=${totalSheetCellsToRestore}`);
 }
 
+let exitCode = 0;
 try {
   await main();
+} catch (err) {
+  console.error("CASH RECOVERY FAILED:", err);
+  exitCode = 1;
 } finally {
-  if (redisClient?.isOpen) await redisClient.quit();
+  if (redisClient?.isOpen) await redisClient.quit().catch(() => {});
+  process.exit(exitCode);
 }

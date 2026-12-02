@@ -41,6 +41,17 @@ function sortReconMonthTabsNewestFirst_(tabs) {
   return [...(tabs || [])].sort((a, b) => String(b).localeCompare(String(a)));
 }
 
+function isHistoricalReconMonthTab_(tabName, nowDate = new Date()) {
+  const clean = String(tabName || "").trim();
+  if (!/^\d{4}$/.test(clean)) return false;
+  const yy = Number(clean.slice(0, 2));
+  const mm = Number(clean.slice(2, 4));
+  if (mm < 1 || mm > 12) return false;
+  const nextMonth = new Date(Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth() + 1, 1));
+  const maxAllowed = (nextMonth.getUTCFullYear() % 100) * 100 + (nextMonth.getUTCMonth() + 1);
+  return yy * 100 + mm <= maxAllowed;
+}
+
 function normalizeReconDateKey_(val) {
   const s = String(val || "").trim();
   if (!s) return "";
@@ -1256,7 +1267,7 @@ export async function buildLearningMapFromReconSheet(reconSheetId, sheetsClient)
     const validTabs = sortReconMonthTabsNewestFirst_(
       (meta.data.sheets || [])
         .map(s => s.properties.title)
-        .filter(t => /^\d{4}$/.test(t))
+        .filter(t => isHistoricalReconMonthTab_(t))
     ).slice(0, 6); // Take the latest 6 historical tabs
 
     if (validTabs.length === 0) return learningMap;
@@ -1511,7 +1522,7 @@ export async function enrichUnreconciledItemPredictions({
           const validTabs = sortReconMonthTabsNewestFirst_(
             (meta.data.sheets || [])
               .map(s => s.properties.title)
-              .filter(t => /^\d{4}$/.test(t))
+              .filter(t => isHistoricalReconMonthTab_(t))
           ).slice(0, 6);
 
           if (validTabs.length === 0) return;

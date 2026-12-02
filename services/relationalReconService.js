@@ -29,6 +29,17 @@ export function isReconMonthTab(tabName) {
   return /^\d{4}$/.test(String(tabName || "").trim());
 }
 
+export function isHistoricalReconMonthTab(tabName, nowDate = new Date()) {
+  const clean = String(tabName || "").trim();
+  if (!/^\d{4}$/.test(clean)) return false;
+  const yy = Number(clean.slice(0, 2));
+  const mm = Number(clean.slice(2, 4));
+  if (mm < 1 || mm > 12) return false;
+  const nextMonth = new Date(Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth() + 1, 1));
+  const maxAllowed = (nextMonth.getUTCFullYear() % 100) * 100 + (nextMonth.getUTCMonth() + 1);
+  return yy * 100 + mm <= maxAllowed;
+}
+
 export function isManagedReconTab(tabName) {
   const clean = String(tabName || "").trim();
   return isReconMonthTab(clean) || RECON_CONFIG_TABS.includes(clean);
@@ -450,7 +461,7 @@ export function computeReconLearningMapFromItems({
   periodMonthKeys = [],
   reconciledItems = [],
 }) {
-  const latest6Tabs = [...new Set((periodMonthKeys || []).filter((t) => isReconMonthTab(t)))]
+  const latest6Tabs = [...new Set((periodMonthKeys || []).filter((t) => isHistoricalReconMonthTab(t)))]
     .sort((a, b) => String(b).localeCompare(String(a)))
     .slice(0, 6);
   const latestSet = new Set(latest6Tabs);
@@ -1018,7 +1029,7 @@ async function runSingleReconReconcilePass_(ctx, tabNames = null, options = {}) 
       ctx.clientId
     );
     const allMonthKeysDb = allPeriodsDb.map((p) => p.month_key);
-    const latest6 = [...new Set(allMonthKeysDb.filter((t) => isReconMonthTab(t)))]
+    const latest6 = [...new Set(allMonthKeysDb.filter((t) => isHistoricalReconMonthTab(t)))]
       .sort((a, b) => String(b).localeCompare(String(a)))
       .slice(0, 6);
 

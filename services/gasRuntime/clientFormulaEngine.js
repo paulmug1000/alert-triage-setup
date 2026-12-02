@@ -1896,12 +1896,26 @@ export function recalculateClientGrids(grids, options = {}) {
 
     cellState[tab][idx] = 1; // visiting
 
-    // Check if this cell was a blocked spill origin in the sheet
+    // Check if this cell was a blocked spill origin in the sheet AND the cited cell is still occupied
     const blockedKey = `${tab}!${r},${c}`;
     if (blockedSpillOrigins.has(blockedKey)) {
       const errStr = blockedSpillOrigins.get(blockedKey);
-      setCellVal(tab, r, c, errStr);
-      return errStr;
+      const citeMatch = /overwrite\s+data\s+in\s+([A-Z]+)(\d+)\b/i.exec(errStr);
+      let stillBlocked = true;
+      if (citeMatch) {
+        const blockC = colLettersToIndex(citeMatch[1].toUpperCase());
+        const blockR = Number(citeMatch[2]) - 1;
+        const blockVal = grids[tab].values[blockR]?.[blockC];
+        const blockForm = grids[tab].formulas[blockR]?.[blockC];
+        const hasBlockVal = blockVal !== "" && blockVal !== null && blockVal !== undefined;
+        const hasBlockForm = typeof blockForm === "string" && blockForm.startsWith("=");
+        stillBlocked = hasBlockVal || hasBlockForm;
+      }
+      if (stillBlocked) {
+        setCellVal(tab, r, c, errStr);
+        return errStr;
+      }
+      blockedSpillOrigins.delete(blockedKey);
     }
 
     let result;

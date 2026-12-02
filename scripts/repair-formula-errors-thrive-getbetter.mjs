@@ -23,11 +23,15 @@ import {
   expandFormulasGridV2_,
   resolveSupabaseSheetContext,
   invalidateMasterEngineCache,
+  bumpCrossInstanceTabRevision_,
 } from "../services/masterEngineService.js";
 import {
   saveNativeClientTabBlueprint,
+  loadNativeClientTabRecordsBatch,
   invalidateClientNativeCalcCache,
 } from "../services/nativeClientCalcService.js";
+import { recalculateClientGrids } from "../services/gasRuntime/clientFormulaEngine.js";
+import { withClientSheetBridgeLock } from "../services/clientSheetBridgeService.js";
 import { redisClient } from "../services/redisClient.js";
 
 const CRIT_ERROR_RE = /^#(REF!|ERROR!|NAME\?|VALUE!|NUM!)/i;
@@ -106,7 +110,7 @@ async function repairThriveSalaries({ sb, sheets, drive, apply }) {
     throw new Error(`Failed loading ${clientName}: ${cErr?.message || "not found"}`);
   }
 
-  const [{ data: salBp, error: bpErr }, { data: baseRow, error: baseErr }, valRes, formRes, driveBeforeRes] =
+  const [{ data: salBp, error: bpErr }, { data: baseRow, error: baseErr }, { data: nbRow, error: nbErr }, valRes, formRes, driveBeforeRes] =
     await Promise.all([
       sb
         .from("pulse_client_tab_blueprints")
@@ -117,6 +121,11 @@ async function repairThriveSalaries({ sb, sheets, drive, apply }) {
       sb
         .from("pulse_sheet_bridge_baselines")
         .select("client_id, drive_version, tabs")
+        .eq("client_id", clientRow.id)
+        .maybeSingle(),
+      sb
+        .from("pulse_nb_to_find")
+        .select("salaries_rollups, reconciled_rollups")
         .eq("client_id", clientRow.id)
         .maybeSingle(),
       withRetry(() =>
@@ -147,6 +156,9 @@ async function repairThriveSalaries({ sb, sheets, drive, apply }) {
   }
   if (baseErr) {
     throw new Error(`Failed loading bridge baseline for ${clientName}: ${baseErr.message}`);
+  }
+  if (nbErr) {
+    throw new Error(`Failed loading pulse_nb_to_find for ${clientName}: ${nbErr.message}`);
   }
 
   const v73 = valRes.data.valueRanges[0].values || [];
@@ -179,180 +191,270 @@ async function repairThriveSalaries({ sb, sheets, drive, apply }) {
     }
   }
 
+  const bpHasRef = String(salBp?.base_values_grid?.[359]?.[8] ?? "").includes("#REF!");
+  const salRollupHasRef = JSON.stringify(nbRow?.salaries_rollups || {}).includes("#REF!");
+  const recRollupHasRef = JSON.stringify(nbRow?.reconciled_rollups || {}).includes("#REF!");
+  const needsSupabaseRollupSync = bpHasRef || salRollupHasRef || recRollupHasRef;
+
   console.log(`\n----------------------------------------------------------------`);
   console.log(`Target A: ${clientName} (${clientRow.id}) Salaries!I360:JC362`);
   console.log(`Sheet: ${clientRow.client_sheet_id} | Drive version: liveBefore=${driveVersionBefore || "?"}, baseline=${baselineDriveVersion || "?"}`);
   console.log(`Live I360 formula=${JSON.stringify(i360Formula)}, value=${JSON.stringify(v360[0]?.[0] ?? "")}`);
   console.log(`Static blocking cells in J360:JC360 & I361:JC362 = ${staticBlockingCells}, stale vs I73:JC75 = ${staleDiffsVs73}`);
+  console.log(`Supabase stale #REF!: salariesBp=${bpHasRef}, salaries_rollups=${salRollupHasRef}, reconciled_rollups=${recRollupHasRef}`);
 
-  if (staticBlockingCells === 0) {
-    throw new Error(`Aborting ${clientName}: no static blocking cells found in J360:JC360 / I361:JC362.`);
+  if (staticBlockingCells === 0 && !needsSupabaseRollupSync) {
+    console.log(`[OK] ${clientName} live sheet and Supabase rollups are already clean.`);
+    return { applied: false, target: "thrive", staticBlockingCells, staleDiffsVs73, needsSupabaseRollupSync };
   }
 
   if (!apply) {
-    return { applied: false, target: "thrive", staticBlockingCells, staleDiffsVs73 };
+    return { applied: false, target: "thrive", staticBlockingCells, staleDiffsVs73, needsSupabaseRollupSync };
   }
 
-  // Clear blocking static cells ONLY — never clear I360
-  await withRetry(() =>
-    sheets.spreadsheets.values.batchClear({
-      spreadsheetId: clientRow.client_sheet_id,
-      requestBody: {
-        ranges: ["Salaries!J360:JC360", "Salaries!I361:JC362"],
-      },
-    })
-  );
-  console.log(`[APPLY] Cleared Salaries!J360:JC360 and Salaries!I361:JC362.`);
+  let rbV360 = v360;
+  let driveVersionAfter = driveVersionBefore;
 
-  // Read back to verify array spill expanded cleanly
-  const [rbValRes, rbFormRes, driveAfterRes] = await Promise.all([
-    withRetry(() =>
-      sheets.spreadsheets.values.batchGet({
-        spreadsheetId: clientRow.client_sheet_id,
-        ranges: ["Salaries!I73:JC75", "Salaries!I360:JC362"],
-        valueRenderOption: "UNFORMATTED_VALUE",
-      })
-    ),
-    withRetry(() =>
-      sheets.spreadsheets.values.batchGet({
-        spreadsheetId: clientRow.client_sheet_id,
-        ranges: ["Salaries!I73:JC75", "Salaries!I360:JC362"],
-        valueRenderOption: "FORMULA",
-      })
-    ),
-    withRetry(() =>
-      drive.files.get({
-        fileId: clientRow.client_sheet_id,
-        fields: "version",
-        supportsAllDrives: true,
-      })
-    ),
-  ]);
-
-  const rbV73 = rbValRes.data.valueRanges[0].values || [];
-  const rbV360 = rbValRes.data.valueRanges[1].values || [];
-  const rbF360 = rbFormRes.data.valueRanges[1].values || [];
-  const driveVersionAfter = String(driveAfterRes?.data?.version ?? "");
-
-  if (String(rbF360[0]?.[0] ?? "").trim() !== "={I73:JC75}") {
-    throw new Error(`Verification failed: I360 formula changed unexpectedly to ${JSON.stringify(rbF360[0]?.[0])}`);
-  }
-  if (String(rbV360[0]?.[0] ?? "").trim() !== "Total leaving bank account for payroll:") {
-    throw new Error(`Verification failed: expected I360="Total leaving bank account for payroll:", got ${JSON.stringify(rbV360[0]?.[0])}`);
-  }
-
-  let postErrorCells = 0;
-  let postFormulaCellsAfterClear = 0;
-  let postValueMismatchesVs73 = 0;
-  for (let r = 0; r < 3; r++) {
-    const rowV = rbV360[r] || [];
-    const rowF = rbF360[r] || [];
-    const srcV = rbV73[r] || [];
-    const maxC = Math.max(rowV.length, srcV.length, rowF.length);
-    for (let c = 0; c < maxC; c++) {
-      const vv = rowV[c] ?? "";
-      const fv = rowF[c] ?? "";
-      const sv = srcV[c] ?? "";
-      if (typeof vv === "string" && CRIT_ERROR_RE.test(vv.trim())) postErrorCells++;
-      if (!(r === 0 && c === 0) && fv !== "" && fv !== undefined) postFormulaCellsAfterClear++;
-      if (normalizeCmpVal(vv) !== normalizeCmpVal(sv)) postValueMismatchesVs73++;
-    }
-  }
-  console.log(
-    `[VERIFY] Live read-back: I360=${JSON.stringify(rbV360[0]?.[0])}, errorCells=${postErrorCells}, nonI360FormulaCells=${postFormulaCellsAfterClear}, valueMismatchesVs73=${postValueMismatchesVs73}`
-  );
-  if (postErrorCells > 0 || postFormulaCellsAfterClear > 0 || postValueMismatchesVs73 > 0) {
-    throw new Error(
-      `Thrive verification failed (errors=${postErrorCells}, extraFormulas=${postFormulaCellsAfterClear}, valueMismatches=${postValueMismatchesVs73})`
-    );
-  }
-
-  // Update Supabase pulse_client_tab_blueprints (`Salaries`)
-  const ctx = await resolveSupabaseSheetContext({ clientName });
-  const nextVals = (salBp.base_values_grid || []).map((row) => (Array.isArray(row) ? [...row] : []));
-  const rawForms = salBp.formulas_blueprint;
-  const expandedForms = isBlueprintV2FormulasPayload(rawForms)
-    ? expandFormulasGridV2_(rawForms, nextVals, 0, "Salaries")
-    : (Array.isArray(rawForms) ? rawForms.map((r) => (Array.isArray(r) ? [...r] : [])) : []);
-
-  const totalCols = Math.max(263, Number(salBp.col_count) || 263);
-  for (let r = 0; r < 3; r++) {
-    const r0 = 359 + r;
-    while (nextVals.length <= r0) nextVals.push(new Array(totalCols).fill(""));
-    while (expandedForms.length <= r0) expandedForms.push(new Array(totalCols).fill(""));
-    while (nextVals[r0].length < totalCols) nextVals[r0].push("");
-    while (expandedForms[r0].length < totalCols) expandedForms[r0].push("");
-    for (let c = 0; c <= 254; c++) {
-      const colIdx = 8 + c;
-      nextVals[r0][colIdx] = rbV360[r]?.[c] ?? "";
-      expandedForms[r0][colIdx] = r === 0 && c === 0 ? "={I73:JC75}" : "";
-    }
-  }
-
-  await saveNativeClientTabBlueprint(ctx, "Salaries", nextVals, expandedForms, salBp.notes_meta || {}, {
-    notesLoaded: false,
-  });
-  invalidateMasterEngineCache(clientName, "client");
-  invalidateClientNativeCalcCache(clientName);
-
-  // Sync pulse_sheet_bridge_baselines (`Salaries`) & Drive version if uncontested
-  if (baseRow && baseRow.tabs && typeof baseRow.tabs === "object") {
-    const nextTabs = { ...baseRow.tabs };
-    const prevSalBase = nextTabs.Salaries && typeof nextTabs.Salaries === "object" ? nextTabs.Salaries : {};
-    const prevBaseVals = Array.isArray(prevSalBase.values)
-      ? prevSalBase.values.map((row) => (Array.isArray(row) ? [...row] : []))
-      : nextVals.map((row) => [...row]);
-    for (let r = 0; r < 3; r++) {
-      const r0 = 359 + r;
-      prevBaseVals[r0] = [...nextVals[r0]];
-    }
-    nextTabs.Salaries = {
-      ...prevSalBase,
-      values: prevBaseVals,
-    };
-
-    const canAdvanceDriveVer = Boolean(
-      driveVersionBefore && baselineDriveVersion && driveVersionBefore === baselineDriveVersion && driveVersionAfter
-    );
-    const nowIso = new Date().toISOString();
-    const { error: upBaseErr } = await sb
-      .from("pulse_sheet_bridge_baselines")
-      .update({
-        tabs: nextTabs,
-        updated_at: nowIso,
-        ...(canAdvanceDriveVer ? { drive_version: driveVersionAfter } : {}),
-      })
-      .eq("client_id", clientRow.id);
-    if (upBaseErr) {
-      throw new Error(`Failed updating bridge baseline for ${clientName}: ${upBaseErr.message}`);
-    }
-
-    if (canAdvanceDriveVer) {
-      const prevMeta = clientRow.metadata && typeof clientRow.metadata === "object" ? clientRow.metadata : {};
-      const prevBridge =
-        prevMeta.sheet_bridge_state && typeof prevMeta.sheet_bridge_state === "object"
-          ? prevMeta.sheet_bridge_state
-          : {};
-      const { error: upCliErr } = await sb
-        .from("clients")
-        .update({
-          metadata: {
-            ...prevMeta,
-            sheet_bridge_state: {
-              ...prevBridge,
-              lastSyncedDriveVersion: driveVersionAfter,
-            },
+  await withClientSheetBridgeLock(clientName, async () => {
+    // Clear blocking static cells on Live Sheet only if still present
+    if (staticBlockingCells > 0) {
+      await withRetry(() =>
+        sheets.spreadsheets.values.batchClear({
+          spreadsheetId: clientRow.client_sheet_id,
+          requestBody: {
+            ranges: ["Salaries!J360:JC360", "Salaries!I361:JC362"],
           },
         })
-        .eq("id", clientRow.id);
-      if (upCliErr) {
-        throw new Error(`Failed updating client metadata drive version for ${clientName}: ${upCliErr.message}`);
+      );
+      console.log(`[APPLY] Cleared Salaries!J360:JC360 and Salaries!I361:JC362.`);
+    }
+
+    // Read back live I360:JC362 to verify array spill is clean
+    const [rbValRes, rbFormRes, driveAfterRes] = await Promise.all([
+      withRetry(() =>
+        sheets.spreadsheets.values.batchGet({
+          spreadsheetId: clientRow.client_sheet_id,
+          ranges: ["Salaries!I73:JC75", "Salaries!I360:JC362"],
+          valueRenderOption: "UNFORMATTED_VALUE",
+        })
+      ),
+      withRetry(() =>
+        sheets.spreadsheets.values.batchGet({
+          spreadsheetId: clientRow.client_sheet_id,
+          ranges: ["Salaries!I73:JC75", "Salaries!I360:JC362"],
+          valueRenderOption: "FORMULA",
+        })
+      ),
+      withRetry(() =>
+        drive.files.get({
+          fileId: clientRow.client_sheet_id,
+          fields: "version",
+          supportsAllDrives: true,
+        })
+      ),
+    ]);
+
+    const rbV73 = rbValRes.data.valueRanges[0].values || [];
+    rbV360 = rbValRes.data.valueRanges[1].values || [];
+    const rbF360 = rbFormRes.data.valueRanges[1].values || [];
+    driveVersionAfter = String(driveAfterRes?.data?.version ?? "");
+
+    if (String(rbF360[0]?.[0] ?? "").trim() !== "={I73:JC75}") {
+      throw new Error(`Verification failed: I360 formula changed unexpectedly to ${JSON.stringify(rbF360[0]?.[0])}`);
+    }
+    if (String(rbV360[0]?.[0] ?? "").trim() !== "Total leaving bank account for payroll:") {
+      throw new Error(`Verification failed: expected I360="Total leaving bank account for payroll:", got ${JSON.stringify(rbV360[0]?.[0])}`);
+    }
+
+    let postErrorCells = 0;
+    let postFormulaCellsAfterClear = 0;
+    let postValueMismatchesVs73 = 0;
+    for (let r = 0; r < 3; r++) {
+      const rowV = rbV360[r] || [];
+      const rowF = rbF360[r] || [];
+      const srcV = rbV73[r] || [];
+      const maxC = Math.max(rowV.length, srcV.length, rowF.length);
+      for (let c = 0; c < maxC; c++) {
+        const vv = rowV[c] ?? "";
+        const fv = rowF[c] ?? "";
+        const sv = srcV[c] ?? "";
+        if (typeof vv === "string" && CRIT_ERROR_RE.test(vv.trim())) postErrorCells++;
+        if (!(r === 0 && c === 0) && fv !== "" && fv !== undefined) postFormulaCellsAfterClear++;
+        if (normalizeCmpVal(vv) !== normalizeCmpVal(sv)) postValueMismatchesVs73++;
       }
     }
     console.log(
-      `[VERIFY] Updated Supabase Salaries blueprint & bridge baseline (driveVersion: ${driveVersionBefore} -> ${driveVersionAfter}, synced=${canAdvanceDriveVer}).`
+      `[VERIFY] Live read-back: I360=${JSON.stringify(rbV360[0]?.[0])}, errorCells=${postErrorCells}, nonI360FormulaCells=${postFormulaCellsAfterClear}, valueMismatchesVs73=${postValueMismatchesVs73}`
     );
-  }
+    if (postErrorCells > 0 || postFormulaCellsAfterClear > 0 || postValueMismatchesVs73 > 0) {
+      throw new Error(
+        `Thrive verification failed (errors=${postErrorCells}, extraFormulas=${postFormulaCellsAfterClear}, valueMismatches=${postValueMismatchesVs73})`
+      );
+    }
+
+    // Scrub stale #REF! in pulse_nb_to_find.salaries_rollups & reconciled_rollups._salariesRollups
+    if (nbRow) {
+      const patchSparseRows = (rowsObj) => {
+        if (!rowsObj || typeof rowsObj !== "object") return rowsObj;
+        const nextRows = { ...rowsObj };
+        for (let r = 0; r < 3; r++) {
+          const rKey = String(359 + r);
+          const cleanMap = {};
+          const rowVals = rbV360[r] || [];
+          for (let c = 0; c <= 254; c++) {
+            const v = rowVals[c];
+            if (v !== undefined && v !== null && v !== "") {
+              cleanMap[String(8 + c)] = v;
+            }
+          }
+          nextRows[rKey] = { ...(nextRows[rKey] || {}), ...cleanMap };
+          for (const [colK, colV] of Object.entries(nextRows[rKey])) {
+            if (typeof colV === "string" && CRIT_ERROR_RE.test(colV.trim())) {
+              delete nextRows[rKey][colK];
+            }
+          }
+        }
+        return nextRows;
+      };
+
+      const nextSalRollups = nbRow.salaries_rollups
+        ? { ...nbRow.salaries_rollups, rows: patchSparseRows(nbRow.salaries_rollups.rows) }
+        : nbRow.salaries_rollups;
+      const nextRecRollups = nbRow.reconciled_rollups
+        ? {
+            ...nbRow.reconciled_rollups,
+            ...(nbRow.reconciled_rollups._salariesRollups
+              ? {
+                  _salariesRollups: {
+                    ...nbRow.reconciled_rollups._salariesRollups,
+                    rows: patchSparseRows(nbRow.reconciled_rollups._salariesRollups.rows),
+                  },
+                }
+              : {}),
+          }
+        : nbRow.reconciled_rollups;
+
+      const { error: nbUpErr } = await sb
+        .from("pulse_nb_to_find")
+        .update({
+          salaries_rollups: nextSalRollups,
+          reconciled_rollups: nextRecRollups,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("client_id", clientRow.id);
+      if (nbUpErr) throw new Error(`Failed updating pulse_nb_to_find for ${clientName}: ${nbUpErr.message}`);
+      console.log(`[APPLY] Cleaned Thrive pulse_nb_to_find salaries_rollups & reconciled_rollups.`);
+    }
+
+    // Update Supabase pulse_client_tab_blueprints (`Salaries`)
+    const ctx = await resolveSupabaseSheetContext({ clientName });
+    const nextVals = (salBp.base_values_grid || []).map((row) => (Array.isArray(row) ? [...row] : []));
+    const rawForms = salBp.formulas_blueprint;
+    const expandedForms = isBlueprintV2FormulasPayload(rawForms)
+      ? expandFormulasGridV2_(rawForms, nextVals, 0, "Salaries")
+      : (Array.isArray(rawForms) ? rawForms.map((r) => (Array.isArray(r) ? [...r] : [])) : []);
+
+    const totalCols = Math.max(263, Number(salBp.col_count) || 263);
+    for (let r = 0; r < 3; r++) {
+      const r0 = 359 + r;
+      while (nextVals.length <= r0) nextVals.push(new Array(totalCols).fill(""));
+      while (expandedForms.length <= r0) expandedForms.push(new Array(totalCols).fill(""));
+      while (nextVals[r0].length < totalCols) nextVals[r0].push("");
+      while (expandedForms[r0].length < totalCols) expandedForms[r0].push("");
+      for (let c = 0; c <= 254; c++) {
+        const colIdx = 8 + c;
+        nextVals[r0][colIdx] = rbV360[r]?.[c] ?? "";
+        expandedForms[r0][colIdx] = r === 0 && c === 0 ? "={I73:JC75}" : "";
+      }
+    }
+
+    await saveNativeClientTabBlueprint(ctx, "Salaries", nextVals, expandedForms, salBp.notes_meta || {}, {
+      notesLoaded: false,
+    });
+    invalidateMasterEngineCache(clientName, "client");
+    invalidateClientNativeCalcCache(clientName);
+    await bumpCrossInstanceTabRevision_(clientName, "client", "Salaries");
+
+    // Sync pulse_sheet_bridge_baselines (`Salaries`) & Drive version if uncontested
+    if (baseRow && baseRow.tabs && typeof baseRow.tabs === "object") {
+      const nextTabs = { ...baseRow.tabs };
+      const prevSalBase = nextTabs.Salaries && typeof nextTabs.Salaries === "object" ? nextTabs.Salaries : {};
+      const prevBaseVals = Array.isArray(prevSalBase.values)
+        ? prevSalBase.values.map((row) => (Array.isArray(row) ? [...row] : []))
+        : nextVals.map((row) => [...row]);
+      for (let r = 0; r < 3; r++) {
+        const r0 = 359 + r;
+        prevBaseVals[r0] = [...nextVals[r0]];
+      }
+      nextTabs.Salaries = {
+        ...prevSalBase,
+        values: prevBaseVals,
+      };
+
+      const canAdvanceDriveVer = Boolean(
+        staticBlockingCells > 0 && driveVersionBefore && baselineDriveVersion && driveVersionBefore === baselineDriveVersion && driveVersionAfter
+      );
+      const nowIso = new Date().toISOString();
+      const { error: upBaseErr } = await sb
+        .from("pulse_sheet_bridge_baselines")
+        .update({
+          tabs: nextTabs,
+          updated_at: nowIso,
+          ...(canAdvanceDriveVer ? { drive_version: driveVersionAfter } : {}),
+        })
+        .eq("client_id", clientRow.id);
+      if (upBaseErr) {
+        throw new Error(`Failed updating bridge baseline for ${clientName}: ${upBaseErr.message}`);
+      }
+
+      if (canAdvanceDriveVer) {
+        const prevMeta = clientRow.metadata && typeof clientRow.metadata === "object" ? clientRow.metadata : {};
+        const prevBridge =
+          prevMeta.sheet_bridge_state && typeof prevMeta.sheet_bridge_state === "object"
+            ? prevMeta.sheet_bridge_state
+            : {};
+        const { error: upCliErr } = await sb
+          .from("clients")
+          .update({
+            metadata: {
+              ...prevMeta,
+              sheet_bridge_state: {
+                ...prevBridge,
+                lastSyncedDriveVersion: driveVersionAfter,
+                lastPulseWrittenVersion: driveVersionAfter,
+              },
+            },
+          })
+          .eq("id", clientRow.id);
+        if (upCliErr) {
+          throw new Error(`Failed updating client metadata drive version for ${clientName}: ${upCliErr.message}`);
+        }
+      }
+      console.log(
+        `[VERIFY] Updated Supabase Salaries blueprint & bridge baseline (driveVersion: ${driveVersionBefore} -> ${driveVersionAfter}, synced=${canAdvanceDriveVer}).`
+      );
+    }
+
+    // Verify cold relational load + recalculateClientGrids produce clean I360 with zero #REF!
+    invalidateMasterEngineCache(clientName, "client");
+    invalidateClientNativeCalcCache(clientName);
+    await bumpCrossInstanceTabRevision_(clientName, "client", "Salaries");
+    const cold = await loadNativeClientTabRecordsBatch(ctx, ["KeyInfo", "Salaries"], {
+      source: "db",
+      valuesOnly: false,
+      includeNotes: false,
+    });
+    const localGrids = {
+      KeyInfo: { values: cold.KeyInfo.values_grid.map((r) => [...r]), formulas: cold.KeyInfo.formulas_grid.map((r) => [...r]), notes: {} },
+      Salaries: { values: cold.Salaries.values_grid.map((r) => [...r]), formulas: cold.Salaries.formulas_grid.map((r) => [...r]), notes: {} },
+    };
+    recalculateClientGrids(localGrids, { changedTabs: ["Salaries"], onlyTabs: new Set(["Salaries"]) });
+    const evalI360 = String(localGrids.Salaries.values?.[359]?.[8] ?? "").trim();
+    if (evalI360 !== "Total leaving bank account for payroll:") {
+      throw new Error(`Cold Salaries recalculation check failed: I360=${JSON.stringify(evalI360)}`);
+    }
+    console.log(`[VERIFY] Cold relational load & recalculateClientGrids confirm Salaries!I360=${JSON.stringify(evalI360)} (zero #REF!).`);
+  });
 
   return {
     applied: true,
@@ -528,4 +630,5 @@ main()
     if (redisClient?.isOpen) {
       await redisClient.quit().catch(() => {});
     }
+    process.exit(process.exitCode || 0);
   });

@@ -40,7 +40,12 @@ const { computePullOutgoingsNotesGrid_ } = await import("../../services/nativeOu
 const {
   parseOutgNotesTabToContractorEntries,
   projectContractorEntriesToOutgNotesGrid,
+  parseCashTabToAdjustments,
+  projectCashAdjustmentsToGrid,
 } = await import("../../services/relationalInputsService.js");
+const {
+  computeReconLearningMapFromItems,
+} = await import("../../services/relationalReconService.js");
 const {
   computeRelationalOutgoingsTabDelta_,
   syncOutgNotesFromOutgoingsDirectSQL_,
@@ -940,4 +945,84 @@ test("F4.5 (Guarded): Outgoings cell formulas never leak into pulse_contractor_e
     outgoingItemByRow: new Map([[16, { id: itemId }]]),
   });
   assert.equal(parsedWithFormula[0].custom_formula, "", "F4.5: parseOutgNotesTabToContractorEntries never stores '=' formula from formulasGrid");
+});
+
+test("F4.6 (Guarded): parseCashTabToAdjustments -> projectCashAdjustmentsToGrid preserves Cash rows 14, 19, 21 formulas and secondary >= 43 section keys", () => {
+  const clientId = makeSyntheticUuid(4601);
+  const clientName = "Client Cat4 F46";
+  const valuesGrid = Array.from({ length: 76 }, () => new Array(37).fill(""));
+  const formulasGrid = Array.from({ length: 76 }, () => new Array(37).fill(""));
+
+  valuesGrid[0][1] = 45658; // 2025-01
+  valuesGrid[0][2] = 45689; // 2025-02
+  valuesGrid[0][3] = 45717; // 2025-03
+  valuesGrid[13][0] = "Direct costs outgoing";
+  valuesGrid[18][0] = "Corporation tax";
+  valuesGrid[20][0] = "VAT";
+  valuesGrid[42][0] = "Secondary Cashflow"; // row 43 (>= 43 secondary)
+  valuesGrid[60][0] = "Cash balance";
+
+  formulasGrid[13][1] = "=-Calcs!$AB$2";
+  valuesGrid[13][1] = -1200;
+  formulasGrid[13][2] = "=-Calcs!$AB$3";
+  valuesGrid[13][2] = -1500;
+  formulasGrid[18][2] = '=if(KeyInfo!$B$10="Transfers",-Performance!G63,0)';
+  valuesGrid[18][2] = -400;
+  formulasGrid[20][1] = '=if(KeyInfo!$B$10="Transfers",0,if(KeyInfo!$B$8="Accrual",VAT!G$32,VAT!G$34))';
+  valuesGrid[20][1] = 0;
+  formulasGrid[20][2] = '=if(KeyInfo!$B$10="Transfers",if(KeyInfo!$B$8="Accrual",-VAT!G$8,-VAT!G$22),if(KeyInfo!$B$8="Accrual",VAT!H$32,VAT!H$34))';
+  valuesGrid[20][2] = -2500;
+
+  const parsed = parseCashTabToAdjustments({
+    clientId,
+    clientName,
+    valuesGrid,
+    formulasGrid,
+    notesGrid: { "43:1": "Sec note" },
+  });
+
+  const r14 = parsed.filter((r) => r.sheet_row_num === 14);
+  const r19 = parsed.filter((r) => r.sheet_row_num === 19);
+  const r21 = parsed.filter((r) => r.sheet_row_num === 21);
+  const sec44 = parsed.find((r) => r.sheet_row_num === 44 && r.sheet_col_idx === 1);
+  assert.equal(r14.length, 2, "F4.6: Row 14 formulas captured");
+  assert.equal(r19.length, 1, "F4.6: Row 19 formula captured");
+  assert.equal(r21.length, 2, "F4.6: Row 21 formulas captured");
+  assert.equal(sec44?.section_key, "secondary", "F4.6: Row 44 maps to secondary section (>= 43)");
+
+  const blankedVals = valuesGrid.map((r) => [...r]);
+  const blankedForms = formulasGrid.map((r) => [...r]);
+  const projected = projectCashAdjustmentsToGrid({
+    adjustments: parsed,
+    baseValuesGrid: blankedVals,
+    baseFormulasGrid: blankedForms,
+    baseNotesGrid: {},
+  });
+
+  assert.equal(projected.formulasGrid[13][1], "=-Calcs!$AB$2", "F4.6: Row 14 B formula preserved");
+  assert.equal(projected.valuesGrid[13][1], -1200, "F4.6: Row 14 B value preserved");
+  assert.equal(projected.formulasGrid[18][2], '=if(KeyInfo!$B$10="Transfers",-Performance!G63,0)', "F4.6: Row 19 C formula preserved");
+  assert.equal(projected.valuesGrid[18][2], -400, "F4.6: Row 19 C value preserved");
+  assert.equal(projected.formulasGrid[20][2], '=if(KeyInfo!$B$10="Transfers",if(KeyInfo!$B$8="Accrual",-VAT!G$8,-VAT!G$22),if(KeyInfo!$B$8="Accrual",VAT!H$32,VAT!H$34))', "F4.6: Row 21 C formula preserved");
+  assert.equal(projected.notesGrid["43:1"], "Sec note", "F4.6: Row 44 note preserved across secondary section projection");
+});
+
+test("F4.7 (Guarded): computeReconLearningMapFromItems excludes placeholder future YYMM tabs (e.g. 2912) from latest-6 window", () => {
+  const clientId = makeSyntheticUuid(4701);
+  const clientName = "Client Cat4 F47";
+  const rows = computeReconLearningMapFromItems({
+    clientId,
+    clientName,
+    periodMonthKeys: ["2605", "2606", "2607", "2608", "2609", "2610", "2611", "2912"],
+    reconciledItems: [
+      { month_key: "2606", item_type: "reconciled", row_index: 3, out_amount: 0, in_amount: 100, category: "Revenue", raw_row: ["", "01/06/2026", "", "DrinkCo", "DrinkCo", "DrinkCo", "DrinkCo", "", "", "100", "", "", "", "", "", "", "Revenue"] },
+      { month_key: "2607", item_type: "reconciled", row_index: 3, out_amount: 0, in_amount: 100, category: "Revenue", raw_row: ["", "01/07/2026", "", "DrinkCo", "DrinkCo", "DrinkCo", "DrinkCo", "", "", "100", "", "", "", "", "", "", "Revenue"] },
+      { month_key: "2608", item_type: "reconciled", row_index: 3, out_amount: 0, in_amount: 100, category: "Revenue", raw_row: ["", "01/08/2026", "", "DrinkCo", "DrinkCo", "DrinkCo", "DrinkCo", "", "", "100", "", "", "", "", "", "", "Revenue"] },
+      { month_key: "2609", item_type: "reconciled", row_index: 3, out_amount: 50, in_amount: 0, category: "Outgoings", raw_row: ["", "01/09/2026", "", "DrinkCo", "DrinkCo", "DrinkCo", "DrinkCo", "", "50", "", "", "", "", "", "", "", "Outgoings"] },
+    ],
+  });
+  const drinkRule = rows.find((r) => r.match_pattern === "drinkco");
+  assert.ok(drinkRule, "F4.7: Learned rule created for drinkco");
+  assert.equal(drinkRule.total_occurrences, 4, "F4.7: Month 2606 remained inside latest 6 tabs when 2912 was present");
+  assert.equal(drinkRule.probability, 0.75, "F4.7: Probability is 3/4 = 0.75 (2606 not displaced by 2912)");
 });

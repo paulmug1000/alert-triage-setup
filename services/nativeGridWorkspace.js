@@ -505,6 +505,7 @@ export class NativeGridTab {
 
   setNotes(startRow1, startCol1, notesMatrix) {
     if (!Array.isArray(notesMatrix)) return this;
+    let changed = false;
     for (let r = 0; r < notesMatrix.length; r++) {
       const r0 = startRow1 - 1 + r;
       if (r0 < 0 || r0 >= 50000) throw new Error(`NativeGridTab.setNotes row out of bounds (${r0 + 1})`);
@@ -513,12 +514,17 @@ export class NativeGridTab {
         const c0 = startCol1 - 1 + c;
         if (c0 < 0 || c0 >= 600) throw new Error(`NativeGridTab.setNotes col out of bounds (${c0 + 1})`);
         const nStr = rowNotes[c] === null || rowNotes[c] === undefined ? "" : String(rowNotes[c]);
+        const prevStr = String(this.notesGrid[`${r0}:${c0}`] || "");
+        if (nStr !== prevStr) changed = true;
         if (nStr) {
           this.notesGrid[`${r0}:${c0}`] = nStr;
         } else {
           delete this.notesGrid[`${r0}:${c0}`];
         }
       }
+    }
+    if (changed) {
+      this.dirty = true;
     }
     if (this.isRemote && notesMatrix.length > 0) {
       const rows = notesMatrix.map((r) =>
@@ -689,6 +695,7 @@ export class NativeGridTab {
         range,
         depth: (this.getRowGroupDepth(startRow1) || 0) + d,
       });
+      this.dirty = true;
     } else if (d < 0) {
       const hasCoveringGroup = (this.rowGroups || []).some(
         (g) =>
@@ -712,6 +719,7 @@ export class NativeGridTab {
               g.range.endIndex === endIndex
             )
         );
+        this.dirty = true;
       }
     }
     return this;

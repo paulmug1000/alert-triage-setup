@@ -10,14 +10,19 @@ import {
 } from "./fixtures/format-v2-snapshots.mjs";
 
 const { NativeGridTab } = await import("../../services/nativeGridWorkspace.js");
-const { invalidateMasterEngineCache, resolveSupabaseSheetContext } = await import(
+const { invalidateMasterEngineCache, resolveSupabaseSheetContext, invalidateSheetContextCache } = await import(
   "../../services/masterEngineService.js"
 );
 const { invalidateClientNativeCalcCache } = await import("../../services/nativeClientCalcService.js");
 const { invalidateClientRelationalMasterCache } = await import("../../services/relationalMasterService.js");
 const { invalidateClientRelationalReconCache } = await import("../../services/relationalReconService.js");
 const {
+  loadRelationalAutomatorWorkspace,
+  commitRelationalAutomatorWorkspace,
+} = await import("../../services/relationalAutomatorCore.js");
+const {
   evaluateAuditAllOutgoingsGaps_,
+  evaluatePushExpDetails_,
   evaluateUpdateOverdueExpensesInOutgoings_,
 } = await import("../../services/nativeExpenseAutomatorService.js");
 const {
@@ -491,7 +496,7 @@ test("F5.4 (Guarded): updateNativeSingleMonthPL fails closed on load error; pull
       pullNativeAccountingInvoices(ctx, {
         tokenOverride: { accessToken: "tok", tenantId: "tenant-uuid-offline" },
         fetchImpl: mockEmptyXeroFetch,
-        sleepImpl: async () => {},
+        sleepImpl: async () => { },
         persistToDb: false,
         keyInfoOverride: kiXero,
         existingGridOverride: tenExisting,
@@ -533,7 +538,7 @@ test("F5.4 (Guarded): updateNativeSingleMonthPL fails closed on load error; pull
             return JSON.stringify(partialXeroPayload);
           },
         }),
-        sleepImpl: async () => {},
+        sleepImpl: async () => { },
         persistToDb: false,
         keyInfoOverride: kiXero,
         existingGridOverride: twentyExisting,
@@ -546,7 +551,7 @@ test("F5.4 (Guarded): updateNativeSingleMonthPL fails closed on load error; pull
   const smallRes = await pullNativeAccountingInvoices(ctx, {
     tokenOverride: { accessToken: "tok", tenantId: "tenant-uuid-offline" },
     fetchImpl: mockEmptyXeroFetch,
-    sleepImpl: async () => {},
+    sleepImpl: async () => { },
     persistToDb: false,
     keyInfoOverride: kiXero,
     existingGridOverride: fourExisting,
@@ -567,7 +572,7 @@ test("F5.4 (Guarded): updateNativeSingleMonthPL fails closed on load error; pull
         return JSON.stringify({ Reports: [{ Rows: [] }] });
       },
     }),
-    sleepImpl: async () => {},
+    sleepImpl: async () => { },
     persistToDb: false,
     keyInfoOverride: kiXero,
   });
@@ -657,4 +662,337 @@ test("F5.5 (Guarded): guardNativeCrmRowCountSwing, reconcileSpreadsheetBridgeRow
     confirmedTab,
   });
   assert.equal(instantRes.needsGapAudit, false);
+});
+
+test("F5.6 (Guarded): NativeGridTab.setNote / setNotes marks non-remote tabs dirty on note-only changes (evaluatePushExpDetails_)", () => {
+  // 1. Direct NativeGridTab dirty-tracking invariants with isRemote: false
+  const tab = new NativeGridTab({
+    sheetRole: "client",
+    name: "Outgoings",
+    valuesGrid: [["Category"], ["Contractor A"]],
+    formulasGrid: [["Category"], ["Contractor A"]],
+    notesGrid: { "1:1": "Initial note" },
+    isRemote: false,
+  });
+  assert.equal(tab.dirty, false, "Starts clean");
+
+  // Writing identical note keeps dirty = false
+  tab.setNote(2, 2, "Initial note");
+  assert.equal(tab.dirty, false, "No-op setNote does not mark tab dirty");
+
+  // Writing a changed note marks dirty = true even when isRemote === false
+  tab.setNote(2, 2, "Updated note");
+  assert.equal(tab.dirty, true, "Changed note marks non-remote tab dirty");
+
+  // Clearing an existing note marks dirty = true
+  tab.dirty = false;
+  tab.setNote(2, 2, "");
+  assert.equal(tab.dirty, true, "Clearing note marks non-remote tab dirty");
+  assert.equal(tab.getNote(2, 2), "", "Note cleared");
+
+  // 2. evaluatePushExpDetails_ pushing a note-only Status/Pay-date update (same numeric £1200) marks Outgoings dirty
+  const keyInfoTab = makeKeyInfoTab("Client Cat5 F56");
+  const alertVals = Array.from({ length: 120 }, () => new Array(60).fill(""));
+  alertVals[110][1] = "Include";
+  alertVals[110][7] = "Look for slot";
+  alertVals[110][9] = 2;
+  alertVals[116][1] = "Include";
+  alertVals[117][1] = "Include";
+  const alertTab = new NativeGridTab({ sheetRole: "master", name: "DataChgAlert", valuesGrid: alertVals, formulasGrid: alertVals, isRemote: false });
+
+  const dirVals = Array.from({ length: 6 }, () => new Array(48).fill(""));
+  dirVals[3][6] = "App";
+  dirVals[3][40] = "Dashboard compare";
+  dirVals[4][6] = "Transaction ID";
+  dirVals[4][7] = "Date";
+  dirVals[4][8] = "Description";
+  dirVals[4][9] = "Amount";
+  dirVals[4][12] = "Status";
+  dirVals[4][13] = "Date Paid";
+  dirVals[4][14] = "VAT";
+  dirVals[4][40] = "Missing cost?";
+  dirVals[4][41] = "Duplicate app ID?";
+  dirVals[4][42] = "Descr. Mismatch?";
+  dirVals[4][43] = "Amount mismatch?";
+  dirVals[4][45] = "Rec date mismatch?";
+  dirVals[4][46] = "Pay date mismatch?";
+  dirVals[4][47] = "Status mismatch?";
+  dirVals[4][48] = "Push?";
+
+  dirVals[5][6] = "bill-note-only-1";
+  dirVals[5][7] = new Date(2026, 10, 2);
+  dirVals[5][8] = "Contractor One (Guidelines)";
+  dirVals[5][9] = 1200;
+  dirVals[5][12] = "Paid";
+  dirVals[5][13] = new Date(2026, 11, 2);
+  dirVals[5][14] = 240;
+  dirVals[5][46] = 1; // Pay date mismatch
+  dirVals[5][47] = 1; // Status mismatch
+  dirVals[5][48] = true; // Push?
+  const dirCompTab = new NativeGridTab({ sheetRole: "master", name: "DirComp", valuesGrid: dirVals, formulasGrid: dirVals, isRemote: false });
+
+  const outVals = Array.from({ length: 20 }, () => new Array(36).fill(""));
+  outVals[0][0] = "Category";
+  outVals[0][27] = new Date(2026, 9, 1); // Oct-26
+  outVals[2][0] = "Contractors";
+  outVals[12][0] = "Contractor One";
+  outVals[12][2] = "Next";
+  outVals[12][3] = "Next";
+  outVals[12][27] = 1200; // numeric amount already 1200!
+  outVals[15][0] = "Total contractor cost";
+  const oldNote = "{App ID: bill-note-only-1}{Amt: 1200}{Status: Received}{Rec date: 2-Nov-26}{Pay date: 28-Dec-26}{Description: Contractor One (Guidelines)}";
+  const outgoingsTab = new NativeGridTab({
+    sheetRole: "client",
+    name: "Outgoings",
+    valuesGrid: outVals,
+    formulasGrid: outVals,
+    notesGrid: { "12:27": oldNote },
+    isRemote: false,
+  });
+  const confirmedTab = new NativeGridTab({
+    sheetRole: "client",
+    name: "Confirmed",
+    valuesGrid: [makeConfirmedHeaders(107)],
+    formulasGrid: [makeConfirmedHeaders(107)],
+    isRemote: false,
+  });
+
+  const pushRes = evaluatePushExpDetails_({
+    dirCompTab,
+    alertTab,
+    keyInfoTab,
+    confirmedTab,
+    outgoingsTab,
+    nowDate: new Date(2026, 11, 2, 17, 0, 0),
+  });
+
+  assert.equal(pushRes.count, 1, "Note-only push updated 1 expense");
+  assert.equal(outgoingsTab.dirty, true, "Outgoings tab marked dirty even though £1200 cell value did not change");
+  assert.match(outgoingsTab.getNote(13, 28), /\{Status:\s*Paid\}/, "Note updated to Paid");
+  assert.match(outgoingsTab.getNote(13, 28), /\{Pay date:\s*2-Dec-26\}/, "Note updated to 2-Dec-26");
+});
+
+test("F5.7 (Guarded): loadRelationalAutomatorWorkspace + commitRelationalAutomatorWorkspace persists note-only Outgoings updates without churning or duplicating pulse_contractor_entries", async () => {
+  const clientName = "Client Cat5 F57";
+  const clientId = makeSyntheticUuid(5701);
+  const clientSheetId = "sheet-cat5-f57-client";
+  const masterSheetId = "sheet-cat5-f57-master";
+  const item1Id = makeSyntheticUuid(5711);
+  const item2Id = makeSyntheticUuid(5712);
+  const entry1Id = makeSyntheticUuid(5721);
+  const entry2Id = makeSyntheticUuid(5722);
+  const nbId = makeSyntheticUuid(5731);
+
+  const outgHeader0 = [];
+  outgHeader0[0] = "Category";
+  outgHeader0[1] = "VAT?";
+  outgHeader0[2] = "Rec";
+  outgHeader0[3] = "Pay";
+  outgHeader0[4] = "Delivery %";
+  for (let i = 0; i < 12; i++) outgHeader0[6 + i] = new Date(Date.UTC(2025, 3 + i, 1)).toISOString().slice(0, 10);
+  for (let i = 0; i < 12; i++) outgHeader0[21 + i] = new Date(Date.UTC(2026, 3 + i, 1)).toISOString().slice(0, 10);
+  for (let i = 0; i < 12; i++) outgHeader0[36 + i] = new Date(Date.UTC(2027, 3 + i, 1)).toISOString().slice(0, 10);
+
+  const note1Before = "{App ID: xero-bill-5701}{Amt: 1200}{Status: Received}{Rec date: 2-Nov-26}{Pay date: 28-Dec-26}{Description: Contractor Alpha (Work)}";
+  const note2Before = "{App ID: xero-bill-5702}{Amt: 440}{Status: Paid}{Rec date: 10-Oct-26}{Pay date: 15-Nov-26}{Description: Contractor Beta (Work)}";
+
+  const { supabase } = resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        {
+          ...makeClientRowRecord({
+            clientId,
+            clientName,
+            clientSheetId,
+            masterSheetId,
+            modes: {
+              client_mode: "supabase",
+              master_mode: "supabase",
+              inputs_mode: "relational",
+              inputs_read_mode: "relational",
+              client_compute_mode: "native",
+              master_compute_mode: "native",
+              comparison_exec_mode: "relational",
+              phase8_mode: "pure_relational",
+              sheet_bridge_mode: "off",
+            },
+          }),
+          phase9_calc_mode: "pure_relational",
+        },
+      ],
+      tenant_key_info: [
+        {
+          client_id: clientId,
+          client_name: clientName,
+          normalized_key: "client_cat5_f57",
+          fy_start_date: 45748, // 2025-04-01
+          revenue_or_income_mode: "Revenue",
+          direct_costs_mode: "Contractors",
+          accounting_tool: "Xero",
+          currency_symbol: "£",
+          thousands_separator: ",",
+          vat_rate: 0.2,
+          vat_payment_scheme: "Accrual",
+          cashflow_contractors_method: "Notes metadata",
+        },
+      ],
+      pulse_nb_to_find: [
+        {
+          id: nbId,
+          client_id: clientId,
+          client_name: clientName,
+          reconciled_rollups: {},
+          outgoings_rollups: {
+            rowCount: 120,
+            rows: {
+              "0": Object.fromEntries(outgHeader0.map((v, idx) => [String(idx), v]).filter(([, v]) => v)),
+            },
+          },
+        },
+      ],
+      pulse_outgoing_items: [
+        {
+          id: item1Id,
+          client_id: clientId,
+          client_name: clientName,
+          section: "contractor",
+          sort_order: 0,
+          sheet_row_num: 20,
+          name: "Contractor Alpha",
+          vat_applicable: "Yes",
+          invoice_timing: "Next",
+          payment_timing: "Next",
+          delivery_pct: 1,
+          is_hidden: false,
+          is_system_row: false,
+          monthly_amounts: { "27": 1200 },
+          monthly_ym_amounts: { "2026-10": 1200 },
+          fy_totals: {},
+          raw_scalars: { "0": "Contractor Alpha", "1": "Yes", "2": "Next", "3": "Next", "4": 1 },
+          custom_formulas: {},
+          cell_notes: { "27": note1Before },
+          field_formulas: {},
+          field_notes: { "ym:2026-10": note1Before },
+        },
+        {
+          id: item2Id,
+          client_id: clientId,
+          client_name: clientName,
+          section: "contractor",
+          sort_order: 1,
+          sheet_row_num: 21,
+          name: "Contractor Beta",
+          vat_applicable: "No",
+          invoice_timing: "Curr",
+          payment_timing: "Curr",
+          delivery_pct: 1,
+          is_hidden: false,
+          is_system_row: false,
+          monthly_amounts: { "27": 440 },
+          monthly_ym_amounts: { "2026-10": 440 },
+          fy_totals: {},
+          raw_scalars: { "0": "Contractor Beta", "1": "No", "2": "Curr", "3": "Curr", "4": 1 },
+          custom_formulas: {},
+          cell_notes: { "27": note2Before },
+          field_formulas: {},
+          field_notes: { "ym:2026-10": note2Before },
+        },
+      ],
+      pulse_contractor_entries: [
+        {
+          id: entry1Id,
+          client_id: clientId,
+          client_name: clientName,
+          outgoing_item_id: item1Id,
+          accounting_direct_cost_id: null,
+          entry_type: "bill",
+          sheet_row_num: 20,
+          sheet_col_idx: 27,
+          fy_index: 2,
+          month_index: 6,
+          period_ym: "2026-10",
+          block_order: 0,
+          external_app_id: "xero-bill-5701",
+          amount: 1200,
+          status: "Received",
+          received_date: "2-Nov-26",
+          payment_date: "28-Dec-26",
+          description: "Contractor Alpha (Work)",
+          is_placeholder: false,
+          raw_block: note1Before,
+          custom_formula: "",
+        },
+        {
+          id: entry2Id,
+          client_id: clientId,
+          client_name: clientName,
+          outgoing_item_id: item2Id,
+          accounting_direct_cost_id: null,
+          entry_type: "bill",
+          sheet_row_num: 21,
+          sheet_col_idx: 27,
+          fy_index: 2,
+          month_index: 6,
+          period_ym: "2026-10",
+          block_order: 0,
+          external_app_id: "xero-bill-5702",
+          amount: 440,
+          status: "Paid",
+          received_date: "10-Oct-26",
+          payment_date: "15-Nov-26",
+          description: "Contractor Beta (Work)",
+          is_placeholder: false,
+          raw_block: note2Before,
+          custom_formula: "",
+        },
+      ],
+    },
+  });
+
+  invalidateMasterEngineCache();
+  invalidateSheetContextCache();
+  invalidateClientNativeCalcCache();
+  invalidateClientRelationalMasterCache();
+  invalidateClientRelationalReconCache();
+
+  const ctx = await resolveSupabaseSheetContext({ clientName });
+  // Intentionally omit "OutgNotes" just like runNativeExpenseSequenceDirect does
+  const ws = await loadRelationalAutomatorWorkspace(ctx, ["Confirmed", "Outgoings"]);
+
+  assert.equal(
+    ws._relationalTracking.outgoings.originalEntries.length,
+    2,
+    "loadRelationalAutomatorWorkspace must preload contractorEntries even when OutgNotes is omitted"
+  );
+
+  const note1After = "{App ID: xero-bill-5701}{Amt: 1200}{Status: Paid}{Rec date: 2-Nov-26}{Pay date: 2-Dec-26}{Description: Contractor Alpha (Work)}";
+  ws.Outgoings.setNote(20, 28, note1After);
+  assert.equal(ws.Outgoings.dirty, true, "Note-only update sets Outgoings.dirty = true");
+
+  const commitRes = await commitRelationalAutomatorWorkspace(ctx, ws, [ws.Outgoings], {
+    dryRun: false,
+    skipRecompute: true,
+    skipPostCommitReload: true,
+  });
+
+  assert.equal(commitRes.directSql, true);
+  assert.equal(commitRes.outDelta.itemUpdates.length, 1, "Exactly 1 outgoing item updated");
+  assert.equal(commitRes.outDelta.contractorDelta.updates.length, 1, "Exactly 1 contractor entry updated");
+  assert.equal(commitRes.outDelta.contractorDelta.inserts.length, 0, "Zero duplicate contractor entry inserts");
+  assert.equal(commitRes.outDelta.contractorDelta.deleteIds.length, 0, "Zero contractor entry deletes");
+
+  const { data: finalEntries } = await supabase
+    .from("pulse_contractor_entries")
+    .select("*")
+    .eq("client_id", clientId)
+    .order("sheet_row_num", { ascending: true });
+  assert.equal(finalEntries.length, 2, "Total pulse_contractor_entries row count unchanged");
+  const updatedEntry = finalEntries.find((e) => e.id === entry1Id);
+  assert.ok(updatedEntry, "Original contractor entry UUID preserved");
+  assert.equal(updatedEntry.status, "Paid");
+  assert.equal(updatedEntry.payment_date, "2-Dec-26");
+  const untouchedEntry = finalEntries.find((e) => e.id === entry2Id);
+  assert.ok(untouchedEntry, "Untouched contractor entry UUID preserved");
+  assert.equal(untouchedEntry.status, "Paid");
+  assert.equal(untouchedEntry.payment_date, "15-Nov-26");
 });

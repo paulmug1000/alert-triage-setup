@@ -506,7 +506,11 @@ export async function loadRelationalAutomatorWorkspace(
   if (needJobs && !jobsBundle) {
     jobsBundle = await preloadClientRelationalJobsBundle(ctx, { source: "db" });
   }
-  if (needOutgoings && !inputsBundle) {
+  const hasFullOutgoingsInputs =
+    Boolean(inputsBundle?._loadedFlags?.includeOutgoings) &&
+    Boolean(inputsBundle?._loadedFlags?.includeOutgNotes) &&
+    Boolean(inputsBundle?._loadedFlags?.needNbRollups || inputsBundle?._loadedFlags?.includeNbToFind);
+  if (needOutgoings && !hasFullOutgoingsInputs) {
     inputsBundle = await preloadClientRelationalInputsBundle(ctx, {
       source: "db",
       includeOutgoings: true,

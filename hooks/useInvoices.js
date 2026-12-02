@@ -2,7 +2,7 @@ import { useState, useRef, useCallback, useEffect } from "react";
 import { useAppGlobals } from "./useAppGlobals";
 
 export function useInvoices(assignedAppIds, initialClient = null) {
-  const { getCachedClientData, setCachedClientData, getInFlightPrefetch, cleanSheetId } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch, cleanSheetId } = useAppGlobals();
 
   const [invoicesClient, setInvoicesClient] = useState(initialClient);
 
@@ -127,6 +127,7 @@ export function useInvoices(assignedAppIds, initialClient = null) {
     }
 
     const requestBypassCache = Boolean(bypassCache || (backgroundRefresh && Boolean(cached?.data?.inbox)));
+    const fetchEpoch = typeof getCacheEpoch === "function" ? getCacheEpoch() : null;
     try {
       const res = await fetch("/api/triage", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -134,7 +135,7 @@ export function useInvoices(assignedAppIds, initialClient = null) {
       });
       const data = await res.json();
       if (data.success) {
-        setCachedClientData(client.clientSheetId, cacheKey, data);
+        setCachedClientData(client.clientSheetId, cacheKey, data, fetchEpoch);
         const pruned = (data.inbox || []).filter(inv => !isInvoiceAssigned(inv.invoiceNo, client));
         setInvoicesInbox(pruned);
       }
@@ -143,7 +144,7 @@ export function useInvoices(assignedAppIds, initialClient = null) {
     } finally {
       if (!silent) setInvoicesInboxLoading(false);
     }
-  }, [isInvoiceAssigned, cleanSheetId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
+  }, [isInvoiceAssigned, cleanSheetId, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch]);
 
   const loadInvoicesJobs = useCallback(async (client, showAll, silent = false, bypassCache = false) => {
     if (!client?.clientSheetId) return;
@@ -183,6 +184,7 @@ export function useInvoices(assignedAppIds, initialClient = null) {
       }
     }
 
+    const fetchEpoch = typeof getCacheEpoch === "function" ? getCacheEpoch() : null;
     try {
       const res = await fetch("/api/triage", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -190,7 +192,7 @@ export function useInvoices(assignedAppIds, initialClient = null) {
       });
       const data = await res.json();
       if (data.success) {
-        setCachedClientData(client.clientSheetId, cacheKey, data);
+        setCachedClientData(client.clientSheetId, cacheKey, data, fetchEpoch);
         setInvoicesJobs(data.jobs);
         if (data.hasAccountingIntegration !== undefined) {
           setHasAccountingIntegration(Boolean(data.hasAccountingIntegration));
@@ -203,7 +205,7 @@ export function useInvoices(assignedAppIds, initialClient = null) {
     } finally {
       if (!silent) setInvoicesJobsLoading(false);
     }
-  }, [cleanSheetId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
+  }, [cleanSheetId, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch]);
 
   return {
     invoicesClient, setInvoicesClient,

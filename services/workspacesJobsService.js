@@ -2511,7 +2511,7 @@ export async function handleCreateJobFromInvoice(req, res, sheets) {
     });
   }
   try {
-    const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const sheetIdClean = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
     const startRow = 2;
 
     // Scan Confirmed tab across full width A1:CR5000 to find the true next available row
@@ -2571,7 +2571,7 @@ export async function handleCreateJobFromInvoice(req, res, sheets) {
           try { waitUntil(logPromise); } catch (_) { }
         }
         memoryCache.del(`deleted_job_rows:${sheetIdClean}:confirmed`);
-        invalidatePmaClientCache(
+        await invalidatePmaClientCache(
           sheetIdClean,
           targetMasterId || directCreateRes.masterSheetId,
           ["jobs", "invoices", "retainers", "cash"]
@@ -2657,7 +2657,7 @@ export async function handleCreateJobFromInvoice(req, res, sheets) {
           try { waitUntil(logPromise); } catch (_) { }
         }
         memoryCache.del(`deleted_job_rows:${sheetIdClean}:confirmed`);
-        invalidatePmaClientCache(
+        await invalidatePmaClientCache(
           sheetIdClean,
           targetMasterId || directFixedCreate.masterSheetId,
           ["jobs", "invoices", "retainers", "cash"]
@@ -2941,6 +2941,11 @@ export async function handleCreateJobFromInvoice(req, res, sheets) {
     }
 
     memoryCache.del(`deleted_job_rows:${sheetIdClean}:confirmed`);
+    await invalidatePmaClientCache(
+      sheetIdClean,
+      targetMasterId,
+      ["jobs", "invoices", "retainers", "cash"]
+    ).catch(() => { });
 
     return res.status(200).json({ success: true, newRowNum: newRow, backgroundProvisioning: isRetainer });
   } catch (err) {
@@ -2970,7 +2975,7 @@ export async function handleAddNewJob(req, res, sheets) {
   }
 
   try {
-    const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const sheetIdClean = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
     const targetTab = (jobData.status || tabName || "Confirmed") === "Pipeline" ? "Pipeline" : "Confirmed";
     const startRow = 2;
 
@@ -3098,7 +3103,7 @@ export async function handleAddNewJob(req, res, sheets) {
         }).catch(e => console.error("PMA log failed:", e));
         try { waitUntil(bgNewJobLog); } catch (_) { }
         memoryCache.del(`deleted_job_rows:${sheetIdClean}:${targetTab.toLowerCase()}`);
-        invalidatePmaClientCache(
+        await invalidatePmaClientCache(
           sheetIdClean,
           targetMasterId || directNewJob.masterSheetId,
           ["jobs", "invoices", "retainers", "cash"]
@@ -3174,7 +3179,7 @@ export async function handleAddNewJob(req, res, sheets) {
         }).catch(e => console.error("PMA log failed:", e));
         try { waitUntil(bgNewJobLog); } catch (_) { }
         memoryCache.del(`deleted_job_rows:${sheetIdClean}:confirmed`);
-        invalidatePmaClientCache(
+        await invalidatePmaClientCache(
           sheetIdClean,
           targetMasterId || directFixedNew.masterSheetId,
           ["jobs", "invoices", "retainers", "cash"]
@@ -3706,7 +3711,7 @@ export async function handleAddNewJob(req, res, sheets) {
 
     // Clear any deleted_job_rows tombstones and invalidate PMA job caches immediately so the new job is visible right away
     memoryCache.del(`deleted_job_rows:${sheetIdClean}:${targetTab.toLowerCase()}`);
-    invalidatePmaClientCache(sheetIdClean, targetMasterId, ["jobs", "invoices", "retainers", "cash"]).catch(() => { });
+    await invalidatePmaClientCache(sheetIdClean, targetMasterId, ["jobs", "invoices", "retainers", "cash"]).catch(() => { });
 
     const formattedDateConf = formatSheetDate(jobData.dateConfirmed || jobData.dateAdded || new Date());
     const formattedStartDate = formatSheetDate(jobData.startDate);

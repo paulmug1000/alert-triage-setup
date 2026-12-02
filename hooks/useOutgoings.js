@@ -2,7 +2,7 @@ import { useState, useRef, useCallback } from "react";
 import { useAppGlobals } from "./useAppGlobals";
 
 export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClient, setAssignedAppIds, outgoingsPullPendingRef, automationCommanderSheetId, initialClient = null) {
-  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, cleanSheetId } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getCacheEpoch, getInFlightPrefetch, cleanSheetId } = useAppGlobals();
 
   const hasValidContractors = (cData) =>
     Boolean(
@@ -157,7 +157,7 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
     const needInboxFetch = bypassCache || !hasInboxCached || cachedInbox?.isStale || backgroundRefreshInbox;
     if (!needGridFetch && !needInboxFetch) return;
 
-    const applyGridData = (gridData) => {
+    const applyGridData = (gridData, fetchEpoch = null) => {
       if (gridData?.success) {
         setOutgoingsData(prev => {
           const fresh = gridData.contractors || [];
@@ -173,7 +173,7 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
             ...gridData,
             contractors: merged,
           };
-          setCachedClientData(client.clientSheetId, "outgoings", mergedGridData);
+          setCachedClientData(client.clientSheetId, "outgoings", mergedGridData, fetchEpoch);
           return {
             contractors: merged,
             months: gridData.months,
@@ -191,9 +191,9 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
       }
     };
 
-    const applyInboxData = (inboxData) => {
+    const applyInboxData = (inboxData, fetchEpoch = null) => {
       if (!inboxData?.success) return;
-      setCachedClientData(client.clientSheetId, "outgoings_inbox", inboxData);
+      setCachedClientData(client.clientSheetId, "outgoings_inbox", inboxData, fetchEpoch);
       if (inboxData.directCostsMode) {
         setOutgoingsData(prev => prev ? { ...prev, directCostsMode: prev.directCostsMode || inboxData.directCostsMode } : prev);
       }
@@ -291,13 +291,14 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
             }
           }
         }
+        const gridFetchEpoch = typeof getCacheEpoch === "function" ? getCacheEpoch() : null;
         const gridRes = await fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action: "get_outgoings", clientSheetId: client.clientSheetId, bypassCache }),
         });
         const gridData = await gridRes.json().catch(() => ({ success: false, error: `Server returned status ${gridRes.status}` }));
-        applyGridData(gridData);
+        applyGridData(gridData, gridFetchEpoch);
       } catch (e) {
         console.error("loadOutgoings grid error:", e);
         if (!hasGridCached) setOutgoingsError(e?.message || "Network error while loading expenses.");
@@ -321,13 +322,14 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
           }
         }
         const requestInboxBypass = Boolean(bypassCache || (backgroundRefreshInbox && hasInboxCached));
+        const inboxFetchEpoch = typeof getCacheEpoch === "function" ? getCacheEpoch() : null;
         const inboxRes = await fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action: "get_outgoings_inbox", clientSheetId: client.clientSheetId, masterSheetId: client.masterSheetId, bypassCache: requestInboxBypass }),
         });
         const inboxData = await inboxRes.json().catch(() => ({ success: false, error: `Server returned status ${inboxRes.status}` }));
-        applyInboxData(inboxData);
+        applyInboxData(inboxData, inboxFetchEpoch);
       } catch (e) {
         console.error("loadOutgoings inbox error:", e);
       } finally {
@@ -366,6 +368,7 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
       }
     }
 
+    const fetchEpoch = typeof getCacheEpoch === "function" ? getCacheEpoch() : null;
     try {
       const res = await fetch("/api/triage", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -373,7 +376,7 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
       });
       const data = await res.json();
       if (data.success) {
-        setCachedClientData(client.clientSheetId, cacheKey, data);
+        setCachedClientData(client.clientSheetId, cacheKey, data, fetchEpoch);
         setDirectCostsJobs(data.jobs);
       }
     } catch (e) { console.error("loadDirectCostsJobs error:", e); }

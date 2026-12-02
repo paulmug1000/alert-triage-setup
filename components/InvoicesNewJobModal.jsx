@@ -16,6 +16,7 @@ export default function InvoicesNewJobModal({
   const auth = useAuth?.() || {};
   const isAdmin = Boolean(auth.user?.isAdmin || auth.user?.role === "Admin");
   const { inv } = newJobData;
+  const invAmountNum = parseFloat(stripCurrency(inv?.amount)) || 0;
 
   const defaultDaysFallback = typeof invoicesClient?.defaultDaysToPay === "number" && !isNaN(invoicesClient.defaultDaysToPay)
     ? invoicesClient.defaultDaysToPay
@@ -62,15 +63,15 @@ export default function InvoicesNewJobModal({
   }, [inv.sentDate, inv.dueDate]);
 
   const detectedRechInit = useMemo(() => {
-    const gross = parseFloat(stripCurrency(inv.amount)) || 0;
+    const gross = invAmountNum;
     const raw = parseFloat(inv.detectedRechargedAmount ?? inv.rechargedAmount ?? 0) || 0;
     return raw > 0.005 ? Math.min(Math.round(raw * 100) / 100, gross > 0 ? gross : raw) : 0;
-  }, [inv.amount, inv.detectedRechargedAmount, inv.rechargedAmount]);
+  }, [invAmountNum, inv.detectedRechargedAmount, inv.rechargedAmount]);
 
   const [jobName, setJobName] = useState(inv.job || "");
   const [projectCode, setProjectCode] = useState("");
   const [revenue, setRevenue] = useState(() => {
-    const gross = parseFloat(stripCurrency(inv.amount)) || 0;
+    const gross = invAmountNum;
     return gross > 0 ? Math.max(0, Math.round((gross - detectedRechInit) * 100) / 100).toFixed(2) : "";
   });
   const [revenueManuallyEdited, setRevenueManuallyEdited] = useState(false);
@@ -126,7 +127,7 @@ export default function InvoicesNewJobModal({
 
   const save = async () => {
     if (!jobName.trim()) { setError("Please enter a job name"); return; }
-    const grossAmt = parseFloat(inv.amount) || 0;
+    const grossAmt = invAmountNum;
     const rechNum = hasRechargedExpenses ? (Math.round((parseFloat(ofWhichRechgd) || 0) * 100) / 100) : 0;
     if (hasRechargedExpenses && rechNum > grossAmt + 0.01) {
       setError(`Of which recharged (£${rechNum.toFixed(2)}) cannot exceed invoice amount (£${grossAmt.toFixed(2)}).`);
@@ -187,11 +188,15 @@ export default function InvoicesNewJobModal({
 
       const createdJobSummary = {
         rowNum: data.newRowNum,
+        jobUuid: data.jobUuid || null,
         client: inv.client || "",
         jobName: jobName.trim(),
         projectCode: projectCode.trim(),
         revenue: parseFloat(revenue) || 0,
         directCosts: parseFloat(directCosts) || 0,
+        rechargedExpenses: hasRechargedExpenses && rechNum > 0 ? rechNum : 0,
+        ofWhichRechgd: hasRechargedExpenses && rechNum > 0 ? rechNum : "",
+        costMonth: hasRechargedExpenses && rechNum > 0 ? String(costMonth || "").trim() : "",
         vatYesNo,
         projectType,
         startDate,
@@ -219,7 +224,7 @@ export default function InvoicesNewJobModal({
           <button onClick={close} style={{ background: "none", border: "none", fontSize: "22px", cursor: "pointer", color: "#999" }}>×</button>
         </div>
         <div style={{ fontSize: "12px", color: "#888", background: "#f8f8f8", borderRadius: "6px", padding: "10px", marginBottom: "16px" }}>
-          <strong>Invoice to place:</strong> #{inv.invoiceNo} - £{inv.amount.toFixed(2)}<br />
+          <strong>Invoice to place:</strong> #{inv.invoiceNo} - £{invAmountNum.toFixed(2)}<br />
           {inv.client}{inv.job ? ` - ${inv.job}` : ""} · {inv.sentDate}
         </div>
 
@@ -363,12 +368,12 @@ export default function InvoicesNewJobModal({
               onChange={(e) => {
                 const checked = e.target.checked;
                 setHasRechargedExpenses(checked);
-                const gross = parseFloat(inv.amount) || 0;
+                const gross = invAmountNum;
                 if (!checked) {
                   setOfWhichRechgd("");
                   setCostMonth("");
                   if (!revenueManuallyEdited) {
-                    setRevenue((parseFloat(stripCurrency(inv.amount)) || 0).toFixed(2));
+                    setRevenue(invAmountNum.toFixed(2));
                   }
                 } else if (!revenueManuallyEdited) {
                   const rech = parseFloat(ofWhichRechgd) || 0;
@@ -394,7 +399,7 @@ export default function InvoicesNewJobModal({
                     const nextVal = e.target.value;
                     setOfWhichRechgd(nextVal);
                     if (!revenueManuallyEdited) {
-                      const gross = parseFloat(inv.amount) || 0;
+                      const gross = invAmountNum;
                       const rech = parseFloat(nextVal) || 0;
                       setRevenue(Math.max(0, Math.round((gross - rech) * 100) / 100).toFixed(2));
                     }

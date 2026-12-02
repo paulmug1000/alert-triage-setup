@@ -2,7 +2,7 @@ import { useState, useCallback, useEffect } from "react";
 import { useAppGlobals } from "./useAppGlobals";
 
 export function useJobs(initialClient = null) {
-  const { getCachedClientData, setCachedClientData, getInFlightPrefetch, safeFetchOnce, cleanSheetId } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch, safeFetchOnce, cleanSheetId } = useAppGlobals();
 
   const [jobsClient, setJobsClient] = useState(initialClient);
   const [jobsTab, setJobsTab] = useState("All");
@@ -195,6 +195,7 @@ export function useJobs(initialClient = null) {
     }
 
     setJobsLoadError(null);
+    const fetchEpoch = typeof getCacheEpoch === "function" ? getCacheEpoch() : null;
     try {
       const doFetch = async () => {
         const res = await fetch("/api/triage", {
@@ -212,7 +213,7 @@ export function useJobs(initialClient = null) {
           throw new Error(d?.error || `Failed to load jobs (HTTP ${res.status}).`);
         }
         if (d.success) {
-          setCachedClientData(client.clientSheetId, cacheKey, d);
+          setCachedClientData(client.clientSheetId, cacheKey, d, fetchEpoch);
         }
         return d;
       };
@@ -235,7 +236,7 @@ export function useJobs(initialClient = null) {
         if (data.externalSheetLinkingEnabled !== undefined) setExternalSheetLinkingEnabled(Boolean(data.externalSheetLinkingEnabled));
         else setExternalSheetLinkingEnabled(false);
         setJobsLastUpdatedAt(Date.now());
-        setCachedClientData(client.clientSheetId, cacheKey, data);
+        setCachedClientData(client.clientSheetId, cacheKey, data, fetchEpoch);
       }
     } catch (e) {
       console.error("loadJobsData error:", e);
@@ -243,7 +244,7 @@ export function useJobs(initialClient = null) {
     } finally {
       setJobsLoading(false);
     }
-  }, [cleanSheetId, getCachedClientData, setCachedClientData, getInFlightPrefetch, safeFetchOnce]);
+  }, [cleanSheetId, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch, safeFetchOnce]);
 
   return {
     jobsClient, setJobsClient,

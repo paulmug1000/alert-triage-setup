@@ -15,6 +15,11 @@ class MemoryCache {
   }
 
   get(key) {
+    const entry = this.getWithMeta(key);
+    return entry ? entry.value : null;
+  }
+
+  getWithMeta(key) {
     if (!key) return null;
     const entry = this.cache.get(key);
     if (!entry) return null;
@@ -23,14 +28,21 @@ class MemoryCache {
       this.cache.delete(key);
       return null;
     }
-    return entry.value;
+    return {
+      value: entry.value,
+      storedAt: entry.storedAt || 0,
+      expiry: entry.expiry,
+    };
   }
 
-  set(key, value, ttlSeconds = this.defaultTtlSeconds) {
+  set(key, value, ttlSeconds = this.defaultTtlSeconds, minStoredAt = 0) {
     if (!key) return;
+    const now = Date.now();
+    const storedAt = minStoredAt > 0 ? Math.max(now, minStoredAt + 1) : now;
     this.cache.set(key, {
       value,
-      expiry: Date.now() + Math.max(1, ttlSeconds) * 1000,
+      storedAt,
+      expiry: now + Math.max(1, ttlSeconds) * 1000,
     });
   }
 
@@ -75,6 +87,7 @@ import { redisClient, ensureRedisConnected, scanRedisKeys } from "./redisClient.
 import { unwrapSheetId } from "./sheetTokenService.js";
 
 const CACHE_IDX_PREFIX = "pulse:cache_idx:";
+const CACHE_INV_TS_PREFIX = "pulse:cache_inv_ts:";
 
 function extractSheetIdFromCacheKey_(key) {
   const s = String(key || "");
@@ -131,7 +144,7 @@ export async function trackRedisKeyForClient(cacheKey) {
  */
 export async function invalidateAllClientsRedisKeys(extraAcIds = []) {
   try {
-    if (!redisClient?.isOpen) await ensureRedisConnected(500).catch(() => {});
+    if (!redisClient?.isOpen) await ensureRedisConnected(500).catch(() => { });
     if (!redisClient?.isOpen) return;
     const defaultAc = process.env.AUTOMATION_COMMANDER_SHEET_ID || "12B2zv_2GVqFvjCECIPTF-CMzSwTAD3dZU-R5INy0X9M";
     const acIds = new Set([defaultAc, process.env.AUTOMATION_COMMANDER_SHEET_ID, ...extraAcIds].filter(Boolean));
@@ -202,7 +215,7 @@ export async function del2TierCache(keyOrPattern) {
   if (!keyOrPattern) return;
   memoryCache.del(keyOrPattern);
   try {
-    if (!redisClient?.isOpen) await ensureRedisConnected(500).catch(() => {});
+    if (!redisClient?.isOpen) await ensureRedisConnected(500).catch(() => { });
     if (redisClient?.isOpen) {
       if (keyOrPattern.includes("*")) {
         const keys = await scanRedisKeys(keyOrPattern);
@@ -237,6 +250,10 @@ export async function resolvePortalCache({
   isValidPayload = null,
   fetchFreshFn,
 }) {
+  const rawTargetSheetId = extractSheetIdFromCacheKey_(cacheKey);
+  const cleanTargetSheetId = rawTargetSheetId ? unwrapSheetId(rawTargetSheetId) || rawTargetSheetId : null;
+  let observedInvTs = 0;
+
   const checkValid = (val) => {
     if (!val || typeof val !== "object") return false;
     return typeof isValidPayload === "function" ? isValidPayload(val) : true;
@@ -247,7 +264,7 @@ export async function resolvePortalCache({
     if (typeof data === "object" && !data._cachedAt) {
       data._cachedAt = new Date().toISOString();
     }
-    memoryCache.set(cacheKey, data, l1TtlSecs);
+    memoryCache.set(cacheKey, data, l1TtlSecs, observedInvTs);
     try {
       if (redisClient?.isOpen) {
         redisClient
@@ -259,7 +276,6 @@ export async function resolvePortalCache({
   };
 
   if (!isAutoRefresh) {
-    const rawTargetSheetId = extractSheetIdFromCacheKey_(cacheKey);
     if (rawTargetSheetId) {
       try {
         const { resolveSupabaseSheetContext } = await import("./masterEngineService.js");
@@ -274,16 +290,34 @@ export async function resolvePortalCache({
     }
   }
 
-  // 1. Check L1 Memory Cache (when not bypassing)
+  // 1. Check L1 Memory Cache (when not bypassing), verifying against cross-instance invalidation timestamp
   if (!bypassCache) {
-    const memCached = memoryCache.get(cacheKey);
-    if (checkValid(memCached)) {
-      return {
-        data: memCached,
-        fromCache: true,
-        fromMemory: true,
-        cachedAt: memCached._cachedAt || null,
-      };
+    const memEntry = memoryCache.getWithMeta(cacheKey);
+    if (memEntry && checkValid(memEntry.value)) {
+      let l1StillValid = true;
+      if (cleanTargetSheetId) {
+        try {
+          if (!redisClient?.isOpen) {
+            await ensureRedisConnected(250).catch(() => { });
+          }
+          if (redisClient?.isOpen) {
+            const rawInvTs = await redisClient.get(`${CACHE_INV_TS_PREFIX}${cleanTargetSheetId}`).catch(() => null);
+            observedInvTs = Number(rawInvTs) || 0;
+            if (observedInvTs > 0 && (memEntry.storedAt || 0) <= observedInvTs) {
+              memoryCache.del(cacheKey);
+              l1StillValid = false;
+            }
+          }
+        } catch (_) { }
+      }
+      if (l1StillValid) {
+        return {
+          data: memEntry.value,
+          fromCache: true,
+          fromMemory: true,
+          cachedAt: memEntry.value._cachedAt || null,
+        };
+      }
     }
   }
 
@@ -303,7 +337,7 @@ export async function resolvePortalCache({
           if (!bypassCache) {
             if (ageMs <= l1TtlSecs * 1000) {
               const remSecs = Math.max(5, Math.ceil((l1TtlSecs * 1000 - ageMs) / 1000));
-              memoryCache.set(cacheKey, parsed, remSecs);
+              memoryCache.set(cacheKey, parsed, remSecs, observedInvTs);
             } else if (!_inFlightSwrKeys.has(cacheKey)) {
               // Stale-while-revalidate: serve immediately (<15ms) and refresh in background
               _inFlightSwrKeys.add(cacheKey);
@@ -340,7 +374,7 @@ export async function resolvePortalCache({
             isAutoRefresh ? 120000 : isReadOnly ? 15000 : 0
           );
           if (minBypassAgeMs > 0 && ageMs < minBypassAgeMs) {
-            memoryCache.set(cacheKey, parsed, l1TtlSecs);
+            memoryCache.set(cacheKey, parsed, l1TtlSecs, observedInvTs);
             return {
               data: parsed,
               fromCache: true,
@@ -563,7 +597,7 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
     memoryCache.del(k);
   }
 
-  if (!redisClient?.isOpen) await ensureRedisConnected(500).catch(() => {});
+  if (!redisClient?.isOpen) await ensureRedisConnected(500).catch(() => { });
   if (redisClient?.isOpen && (exactKeys.size > 0 || cleanClientId || cleanMasterId)) {
     try {
       const idxKeys = [];
@@ -593,9 +627,22 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
       }
 
       const allKeysToDel = [...exactKeys].filter(Boolean);
-      if (allKeysToDel.length > 0) {
-        await redisClient.del(allKeysToDel);
+      const invTsNow = String(Date.now());
+      const invTsOps = [];
+      if (cleanClientId) {
+        invTsOps.push(
+          redisClient.set(`${CACHE_INV_TS_PREFIX}${cleanClientId}`, invTsNow, { EX: 900 }).catch(() => { })
+        );
       }
+      if (cleanMasterId) {
+        invTsOps.push(
+          redisClient.set(`${CACHE_INV_TS_PREFIX}${cleanMasterId}`, invTsNow, { EX: 900 }).catch(() => { })
+        );
+      }
+      await Promise.all([
+        allKeysToDel.length > 0 ? redisClient.del(allKeysToDel) : Promise.resolve(),
+        ...invTsOps,
+      ]);
     } catch (err) {
       console.warn("[invalidatePmaClientCache] Redis delete error:", err?.message);
     }

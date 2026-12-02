@@ -22,7 +22,7 @@ import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useTriage } from "../contexts/TriageContext";
 import { useAuth } from "../hooks/useAuth";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
-import { isPlaceholderInvoice, isDraftInvoice, groupSlotItemsForDisplay, getRetainerRowMonthLabel, getRetainerDurationMonths, formatJobEndDateDisplay } from "../utils/helpers";
+import { isPlaceholderInvoice, isDraftInvoice, groupSlotItemsForDisplay, getRetainerRowMonthLabel, getRetainerDurationMonths, formatJobEndDateDisplay, stripCurrency } from "../utils/helpers";
 
 const formatCurrency = (val) => {
   const s = String(val || "").trim();
@@ -564,7 +564,8 @@ export default function InvoicesView({
       String(job.rows?.[0]?.projectRetainer || "").toLowerCase().includes("retainer") &&
       !job.rows?.[0]?.isVariableRetainer;
     if (!isFixedRetainer) {
-      const jobLastRow = job.rows[job.rows.length - 1]?.rowNum;
+      const jobRowsForLast = Array.isArray(job.rows) ? job.rows : [];
+      const jobLastRow = jobRowsForLast[jobRowsForLast.length - 1]?.rowNum;
       initiatePlacement({
         job,
         inv,
@@ -961,8 +962,11 @@ export default function InvoicesView({
           : `Placed ${invoicesPayload.length} invoices on ${targetDesc}${revSuffix}`,
       });
 
-      // Background silent sync
-      loadInvoicesJobs(invoicesClient, invoicesShowAll, true);
+      // Invalidate cross-screen caches and run background silent sync
+      if (invoicesClient?.clientSheetId) {
+        invalidateCachedClientData?.(invoicesClient.clientSheetId);
+      }
+      loadInvoicesJobs(invoicesClient, invoicesShowAll, true, true);
     } catch (e) {
       console.error("assign_invoice_to_job error:", e);
       setPlaceModalError(e.message || "Failed to place invoice");
@@ -1062,11 +1066,14 @@ export default function InvoicesView({
           onClose={() => setInvoicesEditSlot(null)}
           onMarkPullPending={(masterId) => outgoingsPullPendingRef.current = masterId}
           onInvoiceMoved={async () => {
-            await loadInvoicesJobs(invoicesClient, invoicesShowAll, true);
+            if (invoicesClient?.clientSheetId) {
+              invalidateCachedClientData?.(invoicesClient.clientSheetId);
+            }
+            await loadInvoicesJobs(invoicesClient, invoicesShowAll, true, true);
           }}
           onInvoiceDeleted={() => {
             if (invoicesClient?.clientSheetId) {
-              invalidateCachedClientData?.(invoicesClient.clientSheetId, "invoices_inbox");
+              invalidateCachedClientData?.(invoicesClient.clientSheetId);
               loadInvoicesInbox(invoicesClient, true, true);
               loadInvoicesJobs(invoicesClient, invoicesShowAll, true, true);
             }
@@ -1079,7 +1086,7 @@ export default function InvoicesView({
                 const { rowNum: pRow, slotNum: pSlot, newAmount: pAmt } = resData.placeholderAdjustment;
                 updatedJob = {
                   ...updatedJob,
-                  rows: updatedJob.rows.map(r => {
+                  rows: (updatedJob.rows || []).map(r => {
                     if (r.rowNum === pRow) {
                       return {
                         ...r,
@@ -1096,14 +1103,14 @@ export default function InvoicesView({
                 updatedJob = {
                   ...updatedJob,
                   revenue: resData.updatedRevenue,
-                  rows: updatedJob.rows.map(r => ({ ...r, revenue: resData.updatedRevenue }))
+                  rows: (updatedJob.rows || []).map(r => ({ ...r, revenue: resData.updatedRevenue }))
                 };
               }
               if (hasRow && resData?.updatedRechargedExpenses !== undefined) {
                 updatedJob = {
                   ...updatedJob,
                   rechargedExpenses: resData.updatedRechargedExpenses,
-                  rows: updatedJob.rows.map(r => ({ ...r, rechargedExpenses: resData.updatedRechargedExpenses }))
+                  rows: (updatedJob.rows || []).map(r => ({ ...r, rechargedExpenses: resData.updatedRechargedExpenses }))
                 };
               }
               const placeholderSlotUpdates = hasRow && Array.isArray(resData?.placeholderAdjustment?.slotUpdates)
@@ -1112,14 +1119,14 @@ export default function InvoicesView({
               const restored = hasRow ? resData?.restoredPlaceholderSlot : null;
               return {
                 ...updatedJob,
-                rows: updatedJob.rows.map(r => {
+                rows: (updatedJob.rows || []).map(r => {
                   const matchesEditedRow = r.rowNum === rNum;
                   const matchesRestoredRow = restored && Number(r.rowNum) === Number(restored.rowNum);
                   const rowPlaceholderUpdates = placeholderSlotUpdates.filter(u => Number(u.rowNum) === Number(r.rowNum));
                   if (!matchesEditedRow && !matchesRestoredRow && rowPlaceholderUpdates.length === 0) return r;
                   return {
                     ...r,
-                    invoiceSlots: r.invoiceSlots.map(sl => {
+                    invoiceSlots: (r.invoiceSlots || []).map(sl => {
                       if (matchesEditedRow && sl.slotNum === sNum) return { ...sl, ...newData };
                       const pUpd = rowPlaceholderUpdates.find(u => Number(u.slotNum) === Number(sl.slotNum));
                       if (pUpd) {
@@ -1248,49 +1255,102 @@ export default function InvoicesView({
                 return next;
               });
             }
+            if (inv?.invoiceNo) {
+              const remainingSelected = new Set(selectedInvoiceNos);
+              remainingSelected.delete(inv.invoiceNo);
+              if (remainingSelected.size !== selectedInvoiceNos.size) {
+                setSelectedInvoiceNos(remainingSelected);
+              }
+              if (invoicesPlacingRef.current?.invoiceNo === inv.invoiceNo) {
+                const nextRemaining = (invoicesInbox || []).find(
+                  (i) => i.invoiceNo !== inv.invoiceNo && remainingSelected.has(i.invoiceNo)
+                ) || null;
+                setInvoicesPlacing(nextRemaining);
+              }
+            }
             setInvoicesInbox(prev => prev.filter(e => e.invoiceNo !== inv.invoiceNo));
             removeAssignedInvoiceAlert(inv.invoiceNo, inv.reference, invoicesClient?.clientName);
             setClientsWithFlags(prev => prev.map(c => {
               if (c.clientName !== invoicesClient?.clientName) return c;
-              const updatedCounts = { ...c.alertCounts };
+              const updatedCounts = { ...(c.alertCounts || {}) };
               if (updatedCounts["invoiceDashboardDiscr"] > 0) updatedCounts["invoiceDashboardDiscr"]--;
-              const updatedFlags = { ...c.flags };
+              const updatedFlags = { ...(c.flags || {}) };
               if (updatedCounts["invoiceDashboardDiscr"] === 0) updatedFlags.invoiceDashboardDiscr = false;
               return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
             }));
             if (createdJobSummary?.rowNum) {
-              const invAmt = parseFloat(inv.amount) || 0;
-              const revAmt = parseFloat(createdJobSummary.revenue) || invAmt;
-              setInvoicesJobs(prev => [
-                {
-                  rowNum: createdJobSummary.rowNum,
-                  client: createdJobSummary.client || inv.client || "",
-                  jobName: createdJobSummary.jobName || inv.job || "",
-                  projectCode: createdJobSummary.projectCode || "",
-                  revenue: revAmt,
-                  directCosts: parseFloat(createdJobSummary.directCosts) || 0,
-                  vat: createdJobSummary.vatYesNo || "No",
-                  projectRetainer: createdJobSummary.projectType || "Project",
-                  startDate: createdJobSummary.startDate || "",
-                  endDate: createdJobSummary.endDate || "",
-                  invoicedAmount: invAmt,
-                  uninvoicedAmount: revAmt - invAmt,
-                  slots: [
+              const invAmt = parseFloat(stripCurrency(inv.amount)) || 0;
+              const rechAmt = parseFloat(stripCurrency(createdJobSummary.rechargedExpenses)) || 0;
+              const parsedRev = parseFloat(stripCurrency(createdJobSummary.revenue));
+              const revAmt = Number.isFinite(parsedRev) ? parsedRev : Math.max(0, invAmt - rechAmt);
+              const dirAmt = parseFloat(stripCurrency(createdJobSummary.directCosts)) || 0;
+              const invRef = String(inv.invoiceNo || "").trim();
+              const invStatus = inv.status || "";
+              const isRealInv = Boolean(invRef && !isPlaceholderInvoice(invRef, invStatus) && !isDraftInvoice(invRef, invStatus));
+              const uninvoicedAmount = (revAmt + rechAmt) - (isRealInv ? invAmt : 0);
+              const jobClientName = createdJobSummary.client || inv.client || "";
+              const createdJobName = createdJobSummary.jobName || inv.job || "";
+              const createdProjectCode = createdJobSummary.projectCode || "";
+              const createdProjectType = createdJobSummary.projectType || "Project";
+              const isRetainerType = String(createdProjectType).toLowerCase().includes("retainer");
+              const shouldPrependOptimistic = invoicesShowAll || uninvoicedAmount > 0 || isRetainerType;
+
+              if (shouldPrependOptimistic) {
+                const optimisticJob = {
+                  client: jobClientName,
+                  jobName: createdJobName,
+                  projectCode: createdProjectCode,
+                  ...(createdJobSummary.jobUuid ? { jobUuid: createdJobSummary.jobUuid } : {}),
+                  isVariableRetainer: false,
+                  rows: [
                     {
-                      slotNum: 1,
-                      amount: invAmt,
-                      ref: inv.invoiceNo || "",
-                      sentDate: inv.sentDate || "",
-                      daysToPay: createdJobSummary.daysToPay ?? 30,
-                      status: inv.status || "",
-                      hasData: true,
+                      rowNum: createdJobSummary.rowNum,
+                      isParent: true,
+                      client: jobClientName,
+                      jobName: createdJobName,
+                      projectCode: createdProjectCode,
+                      rechargedExpenses: rechAmt > 0 ? rechAmt.toFixed(2) : "",
+                      splitStr: "",
+                      revenue: revAmt.toFixed(2),
+                      directCosts: dirAmt > 0 ? dirAmt.toFixed(2) : "",
+                      vat: createdJobSummary.vatYesNo || "No",
+                      projectRetainer: createdProjectType,
+                      startDate: createdJobSummary.startDate || "",
+                      endDate: createdJobSummary.endDate || "",
+                      leftToInvoice: uninvoicedAmount.toFixed(2),
+                      likelihood: null,
+                      copiedToConf: null,
+                      invoiceSlots: [
+                        {
+                          slotNum: 1,
+                          amount: invAmt.toFixed(2),
+                          ref: invRef,
+                          sentDate: inv.sentDate || "",
+                          daysToPay: createdJobSummary.daysToPay ?? 30,
+                          status: invStatus,
+                          ofWhichRechgd: createdJobSummary.ofWhichRechgd ?? "",
+                          costMonth: createdJobSummary.costMonth || "",
+                          highlighted: false,
+                        },
+                        { slotNum: 2, amount: "", ref: "", sentDate: "", daysToPay: "", status: "", ofWhichRechgd: "", costMonth: "", highlighted: false },
+                        { slotNum: 3, amount: "", ref: "", sentDate: "", daysToPay: "", status: "", ofWhichRechgd: "", costMonth: "", highlighted: false },
+                      ],
+                      expenseSlots: [
+                        { slotNum: 1, description: "", amount: "", vat: "", date: "", daysToPay: "", status: "", transactionId: "", highlighted: false },
+                        { slotNum: 2, description: "", amount: "", vat: "", date: "", daysToPay: "", status: "", transactionId: "", highlighted: false },
+                        { slotNum: 3, description: "", amount: "", vat: "", date: "", daysToPay: "", status: "", transactionId: "", highlighted: false },
+                      ],
                     },
-                    { slotNum: 2, amount: 0, ref: "", sentDate: "", daysToPay: "", status: "", hasData: false },
-                    { slotNum: 3, amount: 0, ref: "", sentDate: "", daysToPay: "", status: "", hasData: false },
                   ],
-                },
-                ...(Array.isArray(prev) ? prev : []),
-              ]);
+                  uninvoicedAmount,
+                };
+                setInvoicesJobs((prev) => (Array.isArray(prev) ? [optimisticJob, ...prev] : prev));
+              }
+
+              const targetDesc = `${jobClientName ? `${jobClientName} — ` : ""}${createdJobName}`;
+              setPlacementToast({
+                message: `Created job "${targetDesc}" and placed invoice #${invRef} (£${invAmt.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`,
+              });
             }
             if (invoicesClient?.clientSheetId) {
               invalidateCachedClientData?.(invoicesClient.clientSheetId);
@@ -2294,26 +2354,29 @@ export default function InvoicesView({
                                     );
                                   }
 
+                                  const jobRows = Array.isArray(job?.rows) ? job.rows : [];
+                                  if (jobRows.length === 0) return null;
+
                                   const jobKey = `${job.client}|||${job.jobName}`;
-                                  const isRetainer = String(job.rows?.[0]?.projectRetainer || "").toLowerCase().includes("retainer");
-                                  const hasMultipleRows = job.rows && job.rows.length > 1;
+                                  const isRetainer = String(jobRows[0]?.projectRetainer || "").toLowerCase().includes("retainer");
+                                  const hasMultipleRows = jobRows.length > 1;
                                   const isRetainerExpanded = expandedRetainerKeys.has(jobKey);
                                   const isPlacing = selectedInvoices.length > 0 || !!invoicesPlacing;
                                   const activePlaceList = selectedInvoices.length > 0 ? selectedInvoices : (invoicesPlacing ? [invoicesPlacing] : []);
 
                                   const visibleRows = isRetainer
-                                    ? (!isRetainerExpanded ? [job.rows[0]] : job.rows)
-                                    : [job.rows[0]];
+                                    ? (!isRetainerExpanded ? [jobRows[0]] : jobRows)
+                                    : [jobRows[0]];
 
-                                  const jobTotalInvoiced = job.rows.reduce((sum, r) => sum + r.invoiceSlots.reduce((s, slot) => {
+                                  const jobTotalInvoiced = jobRows.reduce((sum, r) => sum + (r.invoiceSlots || []).reduce((s, slot) => {
                                     const isReal = slot.ref && !isPlaceholderInvoice(slot.ref, slot.status) && !isDraftInvoice(slot.ref, slot.status);
                                     return s + (isReal ? (parseFloat(String(slot.amount).replace(/[£$€,\s]/g, "")) || 0) : 0);
                                   }, 0), 0);
-                                  const jobRevenue = parseFloat(String(job.rows[0]?.revenue || "").replace(/[£$€,\s]/g, "")) || 0;
-                                  const jobRecharged = parseFloat(String(job.rows[0]?.rechargedExpenses || "").replace(/[£$€,\s]/g, "")) || 0;
+                                  const jobRevenue = parseFloat(String(jobRows[0]?.revenue || "").replace(/[£$€,\s]/g, "")) || 0;
+                                  const jobRecharged = parseFloat(String(jobRows[0]?.rechargedExpenses || "").replace(/[£$€,\s]/g, "")) || 0;
                                   const uninvoiced = (jobRevenue + jobRecharged) - jobTotalInvoiced;
-                                  const jobHasEmptySlot = visibleRows.some(jr => jr.invoiceSlots.some(s => (!s.ref || String(s.ref).trim() === "") && !s.amount));
-                                  const jobLastRow = job.rows[job.rows.length - 1]?.rowNum;
+                                  const jobHasEmptySlot = visibleRows.some(jr => (jr.invoiceSlots || []).some(s => (!s.ref || String(s.ref).trim() === "") && !s.amount));
+                                  const jobLastRow = jobRows[jobRows.length - 1]?.rowNum;
 
                                   return visibleRows.map((jr, rIdx) => {
                                     const isLastRowOfJob = rIdx === visibleRows.length - 1;
@@ -2365,7 +2428,7 @@ export default function InvoicesView({
                                                 fontSize: "11px",
                                                 lineHeight: 1
                                               }}
-                                              title={isRetainerExpanded ? "Collapse retainer months" : `Expand all ${job.rows.length} retainer months`}
+                                              title={isRetainerExpanded ? "Collapse retainer months" : `Expand all ${jobRows.length} retainer months`}
                                             >
                                               {isRetainerExpanded ? "▼" : "▶"}
                                             </button>
@@ -2524,7 +2587,7 @@ export default function InvoicesView({
                                               : getJobInvoiceItems(job, false);
                                             const displayInvoiceItems = groupSlotItemsForDisplay(rawRowInvoices, "invoice");
                                             const isNewRowPlacing = invoicesSavingCell === `newrow-${job.client}|||${job.jobName}`;
-                                            const isAnyRowPlacing = isNewRowPlacing || (job.rows || []).some(r => String(invoicesSavingCell || "").startsWith(`${r.rowNum}-`));
+                                            const isAnyRowPlacing = isNewRowPlacing || jobRows.some(r => String(invoicesSavingCell || "").startsWith(`${r.rowNum}-`));
                                             const isSavingIntoEmptyOrNewSlot = isAnyRowPlacing && !displayInvoiceItems.some(item => `${item.rowNum}-${item.slotNum}` === invoicesSavingCell);
 
                                             if (displayInvoiceItems.length === 0) {
@@ -2647,7 +2710,7 @@ export default function InvoicesView({
                                         {/* Actions Column */}
                                         <td style={{ padding: "8px 10px", verticalAlign: "top", textAlign: "center" }}>
                                           <div style={{ display: "flex", flexDirection: "column", gap: "6px", alignItems: "stretch", width: "100%", maxWidth: "160px", margin: "0 auto" }}>
-                                            {(invoicesSavingCell === `newrow-${job.client}|||${job.jobName}` || (job.rows || []).some(r => String(invoicesSavingCell || "").startsWith(`${r.rowNum}-`))) && (
+                                            {(invoicesSavingCell === `newrow-${job.client}|||${job.jobName}` || jobRows.some(r => String(invoicesSavingCell || "").startsWith(`${r.rowNum}-`))) && (
                                               <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "6px", padding: "5px 10px", borderRadius: "6px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1d4ed8", fontSize: "11px", fontWeight: 600 }}>
                                                 <Spinner size={11} color="#2563eb" /> Saving...
                                               </div>
@@ -2924,25 +2987,28 @@ export default function InvoicesView({
                                 );
                               }
 
+                              const jobRows = Array.isArray(job?.rows) ? job.rows : [];
+                              if (jobRows.length === 0) return null;
+
                               const jobKey = `${job.client}|||${job.jobName}`;
-                              const isRetainer = String(job.rows?.[0]?.projectRetainer || "").toLowerCase().includes("retainer");
-                              const hasMultipleRows = job.rows && job.rows.length > 1;
+                              const isRetainer = String(jobRows[0]?.projectRetainer || "").toLowerCase().includes("retainer");
+                              const hasMultipleRows = jobRows.length > 1;
                               const isRetainerExpanded = expandedRetainerKeys.has(jobKey);
                               const activePlaceList = selectedInvoices.length > 0 ? selectedInvoices : (invoicesPlacing ? [invoicesPlacing] : []);
                               const isPlacing = activePlaceList.length > 0;
                               const visibleRows = isRetainer
-                                ? (!isRetainerExpanded ? [job.rows[0]] : job.rows)
-                                : [job.rows[0]];
+                                ? (!isRetainerExpanded ? [jobRows[0]] : jobRows)
+                                : [jobRows[0]];
 
-                              const jobTotalInvoiced = job.rows.reduce((sum, r) => sum + r.invoiceSlots.reduce((s, slot) => {
+                              const jobTotalInvoiced = jobRows.reduce((sum, r) => sum + (r.invoiceSlots || []).reduce((s, slot) => {
                                 const isReal = slot.ref && !isPlaceholderInvoice(slot.ref, slot.status) && !isDraftInvoice(slot.ref, slot.status);
                                 return s + (isReal ? (parseFloat(String(slot.amount).replace(/[£$€,\s]/g, "")) || 0) : 0);
                               }, 0), 0);
-                              const jobRevenue = parseFloat(String(job.rows[0]?.revenue || "").replace(/[£$€,\s]/g, "")) || 0;
-                              const jobRecharged = parseFloat(String(job.rows[0]?.rechargedExpenses || "").replace(/[£$€,\s]/g, "")) || 0;
+                              const jobRevenue = parseFloat(String(jobRows[0]?.revenue || "").replace(/[£$€,\s]/g, "")) || 0;
+                              const jobRecharged = parseFloat(String(jobRows[0]?.rechargedExpenses || "").replace(/[£$€,\s]/g, "")) || 0;
                               const uninvoiced = (jobRevenue + jobRecharged) - jobTotalInvoiced;
-                              const jobStartDate = String(job.rows?.[0]?.startDate || job.startDate || "").trim();
-                              const jobEndDate = String(job.rows?.[0]?.endDate || job.endDate || "").trim();
+                              const jobStartDate = String(jobRows[0]?.startDate || job.startDate || "").trim();
+                              const jobEndDate = String(jobRows[0]?.endDate || job.endDate || "").trim();
                               const formattedJobEndDate = formatJobEndDateDisplay(jobEndDate, "-");
 
                               return (
@@ -2986,7 +3052,7 @@ export default function InvoicesView({
                                       <button
                                         type="button"
                                         onClick={() => {
-                                          const jr0 = job.rows?.[0];
+                                          const jr0 = jobRows[0];
                                           const rawCode = String(job.projectCode || jr0?.projectCode || "").trim();
                                           const cleanCode = ["-", "n/a", "none"].includes(rawCode.toLowerCase()) ? "" : rawCode;
                                           setSelectedJobForDetail({
@@ -3022,7 +3088,7 @@ export default function InvoicesView({
                                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", fontSize: "12px" }}>
                                     <div style={{ color: "#334155" }}>
                                       <span style={{ color: "#64748b" }}>Revenue: </span>
-                                      <strong>{formatCurrency(job.rows?.[0]?.revenue) || job.rows?.[0]?.revenue || "£0.00"}</strong>
+                                      <strong>{formatCurrency(jobRows[0]?.revenue) || jobRows[0]?.revenue || "£0.00"}</strong>
                                       {jobRecharged > 0 && (
                                         <span style={{ color: "#475569", marginLeft: "4px" }}>
                                           + {formatCurrency(jobRecharged)} recharged
@@ -3063,7 +3129,7 @@ export default function InvoicesView({
                                         cursor: "pointer",
                                       }}
                                     >
-                                      {isRetainerExpanded ? "▲ Hide retainer months" : `▼ Show all ${job.rows.length} retainer months`}
+                                      {isRetainerExpanded ? "▲ Hide retainer months" : `▼ Show all ${jobRows.length} retainer months`}
                                     </button>
                                   )}
 
@@ -3077,7 +3143,7 @@ export default function InvoicesView({
                                     const monthLbl = isRetainer ? getRetainerRowMonthLabel(jr, rIdx, job) : "";
                                     const isAnyRowPlacing =
                                       invoicesSavingCell === `newrow-${job.client}|||${job.jobName}` ||
-                                      (job.rows || []).some(r => String(invoicesSavingCell || "").startsWith(`${r.rowNum}-`));
+                                      jobRows.some(r => String(invoicesSavingCell || "").startsWith(`${r.rowNum}-`));
 
                                     return (
                                       <div

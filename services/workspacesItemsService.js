@@ -131,8 +131,8 @@ export async function handleAssignExpenseToJob(req, res, sheets) {
           sessionId: req.body.sessionId || null,
         }).catch(() => { });
       }
+      await invalidatePmaClientCache(sheetIdClean, masterSheetId || directAssignExp.masterSheetId, ["outgoings", "jobs"]).catch(() => { });
       const bgExpAssign = (async () => {
-        await invalidatePmaClientCache(sheetIdClean, masterSheetId || directAssignExp.masterSheetId, ["outgoings", "jobs"]).catch(() => { });
         await logPmaActivity(sheets, {
           automationCommanderSheetId: req.body.automationCommanderSheetId,
           clientName: tenantClient,
@@ -596,8 +596,8 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
       masterSheetId: masterSheetId || "",
     });
     if (directExpRes?.handled) {
+      await invalidatePmaClientCache(sheetIdClean, masterSheetId || directExpRes.masterSheetId, ["outgoings", "jobs"]).catch(() => { });
       const bgExpLog = (async () => {
-        await invalidatePmaClientCache(sheetIdClean, masterSheetId || directExpRes.masterSheetId, ["outgoings", "jobs"]).catch(() => { });
         const endClient = req.body.endClientName || directExpRes.endClient || "";
         const job = req.body.jobName || directExpRes.jobName || "";
         const jobIdentifier = (endClient && job) ? `"${endClient} - ${job}"` : `"${job || endClient || `Row ${directExpRes.rowNum}`}"`;
@@ -1901,8 +1901,8 @@ export async function handleMoveInvoiceToJob(req, res, sheets) {
     if (directMoveRes?.handled) {
       const invAmt = parseFloat(invoice.amount) || 0;
       const invRef = formatInvoiceRefForSheet(invoice.invoiceNo || invoice.ref || "");
+      await invalidatePmaClientCache(sheetIdClean, masterSheetId || directMoveRes.masterSheetId, ["invoices", "jobs", "retainers", "cash"]).catch(() => { });
       const bgMoveLog = (async () => {
-        await invalidatePmaClientCache(sheetIdClean, masterSheetId || directMoveRes.masterSheetId, ["invoices", "jobs", "retainers", "cash"]).catch(() => { });
         const tenantClient = directMoveRes.clientName || req.body.clientName || "";
         await logPmaActivity(sheets, {
           automationCommanderSheetId: req.body.automationCommanderSheetId,

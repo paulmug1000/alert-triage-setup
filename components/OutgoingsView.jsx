@@ -4484,15 +4484,18 @@ export default function OutgoingsView({
                               );
                             }
 
-                            const isRetainer = String(job.rows?.[0]?.projectRetainer || "").toLowerCase().includes("retainer");
-                            const isPlacing = selectedInboxAppIds.size > 0 || !!outgoingsPlacing;
-                            const jr = job.rows[0] || {};
+                            const jobRows = Array.isArray(job?.rows) ? job.rows : [];
+                            if (jobRows.length === 0) return null;
 
-                            const jobTotalExpenses = job.rows.reduce((sum, r) => sum + r.expenseSlots.reduce((s, slot) => {
+                            const isRetainer = String(jobRows[0]?.projectRetainer || "").toLowerCase().includes("retainer");
+                            const isPlacing = selectedInboxAppIds.size > 0 || !!outgoingsPlacing;
+                            const jr = jobRows[0] || {};
+
+                            const jobTotalExpenses = jobRows.reduce((sum, r) => sum + (r.expenseSlots || []).reduce((s, slot) => {
                               const isReal = (slot.transactionId || slot.description) && !isPlaceholderExpense(slot.transactionId, slot.description, slot.status);
                               return s + (isReal ? (parseFloat(String(slot.amount).replace(/[£$€,s]/g, "")) || 0) : 0);
                             }, 0), 0);
-                            const jobBudget = parseFloat(String(job.rows[0]?.directCosts || "").replace(/[£$€,s]/g, "")) || 0;
+                            const jobBudget = parseFloat(String(jobRows[0]?.directCosts || "").replace(/[£$€,s]/g, "")) || 0;
                             const unreceived = jobBudget - jobTotalExpenses;
 
                             return (

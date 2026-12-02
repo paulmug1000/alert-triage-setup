@@ -41,7 +41,7 @@ export default function TriageAnalysisView({
     allNoActionResolved, resolvedNoActionFlags, handlePostClear
   } = useTriage();
 
-  const { allClientsMap, automationCommanderSheetId, addAssignedAppId } = useAppGlobals();
+  const { allClientsMap, automationCommanderSheetId, addAssignedAppId, invalidateCachedClientData } = useAppGlobals();
 
   // Modals & Placement State
   const [exploreJobsOpen, setExploreJobsOpen] = useState(false);
@@ -81,6 +81,9 @@ export default function TriageAnalysisView({
     const uniqueId = targetAlert.fingerprintHash || `${targetAlert.flagType || targetAlert.type}-${targetAlert.sheetName}-${targetAlert.rowNumber}`;
 
     setProcessedAlerts(new Set([...processedAlerts, uniqueId]));
+    if (targetClientSheetId) {
+      invalidateCachedClientData?.(targetClientSheetId);
+    }
 
     if (sessionId) {
       fetch("/api/triage", {

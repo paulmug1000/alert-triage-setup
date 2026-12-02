@@ -1480,7 +1480,7 @@ export default function JobsView({
   const auth = useAuth();
   const isAdmin = propIsAdmin !== undefined ? propIsAdmin : (!auth?.user?.isReadOnly && !!(auth?.user?.isAdmin || auth?.user?.role === "Admin"));
   const isSysAdmin = Boolean(!auth?.user?.isReadOnly && (auth?.user?.isAdmin || auth?.user?.role === "Admin"));
-  const { outgoingsPullPendingRef, assignedAppIds, setAssignedAppIds } = useAppGlobals();
+  const { outgoingsPullPendingRef, assignedAppIds, setAssignedAppIds, invalidateCachedClientData } = useAppGlobals();
 
   const {
     jobsClient, setJobsClient,
@@ -1504,6 +1504,12 @@ export default function JobsView({
     noEndDateRetainerMonths,
     loadJobsData
   } = useJobs(managedClient || initialClient);
+
+  const invalidateClientJobCaches = useCallback((clientObj = jobsClient) => {
+    if (clientObj?.clientSheetId && typeof invalidateCachedClientData === "function") {
+      invalidateCachedClientData(clientObj.clientSheetId);
+    }
+  }, [jobsClient, invalidateCachedClientData]);
 
   const [showPullFromSheetConfirm, setShowPullFromSheetConfirm] = useState(false);
   const [pullingFromSheet, setPullingFromSheet] = useState(false);
@@ -1606,6 +1612,7 @@ export default function JobsView({
         throw new Error(data.error || "Failed to pull latest jobs from sheet");
       }
       setShowPullFromSheetConfirm(false);
+      invalidateClientJobCaches();
       await loadJobsData(jobsClient, "All", true);
     } catch (e) {
       setActionError(e.message || "Failed to pull latest jobs from sheet");
@@ -2280,7 +2287,8 @@ export default function JobsView({
         });
       });
 
-      // 5. Reload jobs data in background without blocking UI
+      // 5. Invalidate cross-screen client caches and reload jobs data in background without blocking UI
+      invalidateClientJobCaches();
       loadJobsData(jobsClient, "All", true);
       if (resData.backgroundProvisioning) {
         setTimeout(() => loadJobsData(jobsClient, "All", true, true), 4000);
@@ -2379,7 +2387,8 @@ export default function JobsView({
         });
       });
 
-      // Reload jobs data in background without blocking UI
+      // Invalidate cross-screen client caches and reload jobs data in background without blocking UI
+      invalidateClientJobCaches();
       loadJobsData(jobsClient, "All", true, true);
     } catch (err) {
       console.error("Unconfirm job error:", err);
@@ -2481,7 +2490,8 @@ export default function JobsView({
         });
       });
 
-      // Reload jobs data in background without blocking UI
+      // Invalidate cross-screen client caches and reload jobs data in background without blocking UI
+      invalidateClientJobCaches();
       loadJobsData(jobsClient, "All", true, true);
     } catch (err) {
       console.error("Mark already confirmed error:", err);
@@ -2581,7 +2591,8 @@ export default function JobsView({
         }
       }
 
-      // Reload jobs data from server in background without blocking UI
+      // Invalidate cross-screen client caches and reload jobs data from server in background without blocking UI
+      invalidateClientJobCaches();
       loadJobsData(jobsClient, "All", true, true);
     } catch (err) {
       console.error("Delete job error:", err);
@@ -3061,6 +3072,8 @@ export default function JobsView({
           return next;
         });
       }, 3000);
+
+      invalidateClientJobCaches();
 
       if (data.shiftedExistingRows) {
         loadJobsData(jobsClient, "All", true, true);
@@ -3810,6 +3823,7 @@ export default function JobsView({
                 return { ...prev, [jKey]: nextDraft };
               });
             }
+            invalidateClientJobCaches();
           }}
         />
       )}
@@ -3824,11 +3838,13 @@ export default function JobsView({
           onClose={() => setInvoicesEditSlot(null)}
           onMarkPullPending={(masterId) => (outgoingsPullPendingRef.current = masterId)}
           onInvoiceMoved={async () => {
-            await loadJobsData(jobsClient, "All");
+            invalidateClientJobCaches();
+            await loadJobsData(jobsClient, "All", true);
           }}
           onUpdateInvoiceJobs={(rNum, sNum, newData, resData) => {
+            invalidateClientJobCaches();
             if (invoicesEditSlot?.createNewRow || resData?.placeholderAdjustment?.newChildRowCreated) {
-              loadJobsData(jobsClient, "All");
+              loadJobsData(jobsClient, "All", true);
               return;
             }
             setJobsData((prev) =>
@@ -3944,8 +3960,9 @@ export default function JobsView({
           onClose={() => setDirectCostsEditSlot(null)}
           onMarkPullPending={(masterId) => (outgoingsPullPendingRef.current = masterId)}
           onUpdateJobs={(rNum, sNum, newData, resData) => {
+            invalidateClientJobCaches();
             if (directCostsEditSlot?.createNewRow || resData?.placeholderAdjustment?.newChildRowCreated) {
-              loadJobsData(jobsClient, "All");
+              loadJobsData(jobsClient, "All", true);
               return;
             }
             setJobsData((prev) =>
@@ -4064,6 +4081,7 @@ export default function JobsView({
               });
             }
 
+            invalidateClientJobCaches();
             loadJobsData(jobsClient, "All", true, true);
             if (resData?.backgroundProvisioning) {
               setTimeout(() => loadJobsData(jobsClient, "All", true, true), 3500);
@@ -5819,6 +5837,7 @@ export default function JobsView({
                                                           if (jobsClient?.masterSheetId) {
                                                             outgoingsPullPendingRef.current = jobsClient.masterSheetId;
                                                           }
+                                                          invalidateClientJobCaches();
                                                           await loadJobsData(jobsClient, effectiveViewMode === "legacy" ? (jobsTab || "Confirmed") : "All", true);
                                                         } catch (err) {
                                                           alert(err?.message || "Failed to remove external sheet links.");
@@ -6454,6 +6473,7 @@ export default function JobsView({
                                                               if (jobsClient?.masterSheetId) {
                                                                 outgoingsPullPendingRef.current = jobsClient.masterSheetId;
                                                               }
+                                                              invalidateClientJobCaches();
                                                               await loadJobsData(jobsClient, effectiveViewMode === "legacy" ? (jobsTab || "Confirmed") : "All", true);
                                                             } catch (err) {
                                                               alert(err?.message || "Failed to remove external sheet links.");
@@ -7721,6 +7741,7 @@ export default function JobsView({
             if (jobsClient?.masterSheetId) {
               outgoingsPullPendingRef.current = jobsClient.masterSheetId;
             }
+            invalidateClientJobCaches();
             loadJobsData(jobsClient, effectiveViewMode === "legacy" ? (jobsTab || "Confirmed") : "All", true);
           }}
         />
@@ -7732,11 +7753,15 @@ export default function JobsView({
           clientSheetId={jobsClient.clientSheetId || ""}
           masterSheetId={jobsClient.masterSheetId || ""}
           onClose={() => setRetainersEditJob(null)}
-          onRenamedInPlace={() => setRetainersEditJob(null)}
+          onRenamedInPlace={() => {
+            invalidateClientJobCaches();
+            setRetainersEditJob(null);
+          }}
           onNeedsReload={() => {
             if (jobsClient?.masterSheetId) {
               outgoingsPullPendingRef.current = jobsClient.masterSheetId;
             }
+            invalidateClientJobCaches();
             loadJobsData(jobsClient, effectiveViewMode === "legacy" ? (jobsTab || "Confirmed") : "All", true);
           }}
         />
@@ -7773,6 +7798,7 @@ export default function JobsView({
             if (jobsClient?.masterSheetId) {
               outgoingsPullPendingRef.current = jobsClient.masterSheetId;
             }
+            invalidateClientJobCaches();
             loadJobsData(jobsClient, effectiveViewMode === "legacy" ? (jobsTab || "Confirmed") : "All", true);
           }}
         />

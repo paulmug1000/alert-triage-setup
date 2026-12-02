@@ -2,7 +2,7 @@ import { useState, useCallback } from "react";
 import { useAppGlobals } from "./useAppGlobals";
 
 export function useRetainers(initialClient = null) {
-  const { getCachedClientData, setCachedClientData, getInFlightPrefetch, cleanSheetId } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getCacheEpoch, getInFlightPrefetch, cleanSheetId } = useAppGlobals();
 
   const [retainersClient, setRetainersClient] = useState(initialClient);
   const [retainersJobs, setRetainersJobs] = useState(() => {
@@ -55,10 +55,11 @@ export function useRetainers(initialClient = null) {
             setRetainersJobsLoading(false);
             return;
           }
-        } catch {}
+        } catch { }
       }
     }
 
+    const fetchEpoch = typeof getCacheEpoch === "function" ? getCacheEpoch() : null;
     try {
       const res = await fetch("/api/triage", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -66,15 +67,15 @@ export function useRetainers(initialClient = null) {
       });
       const data = await res.json();
       if (data.success) {
-        setCachedClientData(client.clientSheetId, cacheKey, data);
+        setCachedClientData(client.clientSheetId, cacheKey, data, fetchEpoch);
         setRetainersJobs(data.jobs);
       }
-    } catch(e) { 
-      console.error("loadRetainersJobs error:", e); 
-    } finally { 
-      setRetainersJobsLoading(false); 
+    } catch (e) {
+      console.error("loadRetainersJobs error:", e);
+    } finally {
+      setRetainersJobsLoading(false);
     }
-  }, [cleanSheetId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
+  }, [cleanSheetId, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch]);
 
   const handleTidyRetainers = async () => {
     setShowTidyConfirm(false);
@@ -87,11 +88,14 @@ export function useRetainers(initialClient = null) {
       const data = await res.json();
       if (data.success) {
         setTidyResult({ success: true, moves: data.moves });
+        if (retainersClient?.clientSheetId) {
+          invalidateCachedClientData?.(retainersClient.clientSheetId);
+        }
         loadRetainersJobs(retainersClient, true);
       } else {
         setTidyResult({ success: false, error: data.error });
       }
-    } catch(e) {
+    } catch (e) {
       setTidyResult({ success: false, error: e.message });
     } finally {
       setIsTidying(false);

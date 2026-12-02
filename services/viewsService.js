@@ -907,7 +907,7 @@ export async function handleUpdateViewCell(req, res, sheets) {
     if (redisClient?.isOpen) {
       redisClient.del(`pulse:view_data:${cleanId}:${screenTab}`).catch(() => { });
     }
-    invalidatePmaClientCache(
+    await invalidatePmaClientCache(
       cleanClientArg,
       cleanMasterArg,
       screenTab === "budget" ? ["views"] : ["outgoings", "views", "cash"]
@@ -1088,7 +1088,7 @@ export async function handleSpreadViewRow(req, res, sheets) {
     if (redisClient?.isOpen) {
       redisClient.del(`pulse:view_data:${cleanId}:budget`).catch(() => { });
     }
-    invalidatePmaClientCache(
+    await invalidatePmaClientCache(
       cleanClientArg,
       cleanMasterArg,
       ["views"]

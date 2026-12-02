@@ -10,6 +10,7 @@ import PlaceholderPill, { isAutoPlaceholder } from "./PlaceholderPill";
 import { formatCurrency, toSheetDateFormat } from "./JobsView";
 import { useRetainers } from "../hooks/useRetainers";
 import { useAuth } from "../hooks/useAuth";
+import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import {
   formatJobEndDateDisplay,
@@ -99,6 +100,7 @@ export default function RetainersView({
   const auth = useAuth();
   const isSysAdmin = Boolean(!auth.user?.isReadOnly && (auth.user?.isAdmin || auth.user?.role === "Admin"));
   const isAdmin = propIsAdmin !== undefined ? propIsAdmin : isSysAdmin;
+  const { invalidateCachedClientData } = useAppGlobals();
   const {
     retainersClient, setRetainersClient,
     retainersJobs, setRetainersJobs,
@@ -213,12 +215,20 @@ export default function RetainersView({
           masterSheetId={retainersClient?.masterSheetId}
           onClose={() => setRetainersEditJob(null)}
           onRenamedInPlace={(newJobName) => {
+            if (retainersClient?.clientSheetId) {
+              invalidateCachedClientData?.(retainersClient.clientSheetId);
+            }
             setRetainersJobs(prev => prev && prev.map(j => j.parentRowNum !== retainersEditJob.parentRowNum ? j : {
               ...j, jobName: newJobName,
               rows: j.rows.map(r => ({ ...r, jobName: newJobName })),
             }));
           }}
-          onNeedsReload={() => loadRetainersJobs(retainersClient, true)}
+          onNeedsReload={() => {
+            if (retainersClient?.clientSheetId) {
+              invalidateCachedClientData?.(retainersClient.clientSheetId);
+            }
+            loadRetainersJobs(retainersClient, true);
+          }}
         />
       )}
       {showCreateRetainerModal && (
@@ -228,6 +238,9 @@ export default function RetainersView({
           masterSheetId={retainersClient?.masterSheetId}
           onClose={() => setShowCreateRetainerModal(false)}
           onCreated={(resData) => {
+            if (retainersClient?.clientSheetId) {
+              invalidateCachedClientData?.(retainersClient.clientSheetId);
+            }
             loadRetainersJobs(retainersClient, true);
             if (resData?.backgroundProvisioning) {
               setTimeout(() => loadRetainersJobs(retainersClient, true, true), 4000);
@@ -242,8 +255,16 @@ export default function RetainersView({
           invoicesClient={retainersClient}
           availableJobs={retainersJobs}
           onClose={() => setInvoicesEditSlot(null)}
-          onInvoiceMoved={() => loadRetainersJobs(retainersClient, true)}
+          onInvoiceMoved={() => {
+            if (retainersClient?.clientSheetId) {
+              invalidateCachedClientData?.(retainersClient.clientSheetId);
+            }
+            loadRetainersJobs(retainersClient, true);
+          }}
           onUpdateInvoiceJobs={(rNum, sNum, newData, resData) => {
+            if (retainersClient?.clientSheetId) {
+              invalidateCachedClientData?.(retainersClient.clientSheetId);
+            }
             if (invoicesEditSlot?.createNewRow) {
               loadRetainersJobs(retainersClient, true);
               return;

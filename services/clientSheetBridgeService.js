@@ -69,7 +69,30 @@ const BASELINE_TAB_NAME = "SheetBridgeBaseline";
 const OUTBOUND_DEBOUNCE_MS = 1200;
 const READ_CHECK_THROTTLE_MS = 15000;
 const RECENT_LOG_LIMIT = 15;
-const TEXT_ONLY_SLOT_COLS = new Set([42, 49, 56, 81, 88, 95]); // AQ, AX, BE, CD, CK, CR
+const TEXT_ONLY_SLOT_COLS = new Set([
+  0, 1, 2, 4, 7, 27, 30, 34, 35, 36,
+  42, 45, 49, 52, 56, 59,
+  75, 77, 80, 81, 82, 84, 87, 88, 89, 91, 94, 95,
+]); // Confirmed/Pipeline text-only columns (excl. cost_month AV/BC/BJ & checkbox DD)
+const OUTGOINGS_TEXT_ONLY_COLS = new Set([0, 1, 2, 3]);
+const SALARIES_TEXT_ONLY_COLS = new Set([0, 1]);
+
+export function isBridgeTextOnlyCell_(tabName, row0, col0) {
+  if (tabName === "OutgNotes") return true;
+  if (tabName === "Confirmed" || tabName === "Pipeline") {
+    return row0 >= 1 && TEXT_ONLY_SLOT_COLS.has(col0);
+  }
+  if (tabName === "Outgoings") {
+    return (row0 >= 1 && OUTGOINGS_TEXT_ONLY_COLS.has(col0)) || row0 === 299;
+  }
+  if (tabName === "Salaries") {
+    return row0 >= 3 && SALARIES_TEXT_ONLY_COLS.has(col0);
+  }
+  if (tabName === "Budget") {
+    return row0 >= 1 && col0 === 0;
+  }
+  return false;
+}
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const STRUCT_OPS_BASELINE_KEY = "__pending_structural_ops";
 const EXECUTED_STRUCT_IDS_BASELINE_KEY = "__executed_struct_op_ids";
@@ -380,17 +403,80 @@ function parseComparableNumber_(val) {
   if (typeof val !== "string") return null;
   const s = val.trim();
   if (!s || s.startsWith("'")) return null;
+  // Never coerce leading-zero codes (e.g. "0008", "0123") as plain numbers
+  if (/^[-+]?0\d+$/.test(s)) return null;
   if (!/^[-+]?[£$€]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/.test(s)) return null;
   const cleaned = s.replace(/[£$€,\s]/g, "");
   const n = Number(cleaned);
   return Number.isFinite(n) ? n : null;
 }
 
-export function areBridgeCellsEquivalent(a, b) {
+const BRIDGE_MONTHS_SHORT_EN = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+export function isSheetDateSerialCoercionOfText(sheetVal, expectedText) {
+  if (typeof sheetVal !== "number" || !Number.isInteger(sheetVal) || sheetVal < 1 || sheetVal > 2958465) {
+    return false;
+  }
+  if (typeof expectedText !== "string") return false;
+  const trimmed = expectedText.trim();
+  if (!trimmed || /^\d+$/.test(trimmed)) return false;
+  const epoch = Date.UTC(1899, 11, 30);
+  const d = new Date(epoch + sheetVal * 86400000);
+  if (Number.isNaN(d.getTime())) return false;
+  const y = d.getUTCFullYear();
+  const yy = String(y).slice(-2);
+  const m = d.getUTCMonth() + 1;
+  const mm = String(m).padStart(2, "0");
+  const day = d.getUTCDate();
+  const dd = String(day).padStart(2, "0");
+  const mShort = BRIDGE_MONTHS_SHORT_EN[m - 1];
+  const low = trimmed.toLowerCase();
+  const candidates = new Set([
+    `${y}-${m}`, `${y}-${mm}`, `${y}/${m}`, `${y}/${mm}`,
+    `${m}-${y}`, `${mm}-${y}`, `${m}/${y}`, `${mm}/${y}`,
+    `${day}-${m}`, `${dd}-${mm}`, `${day}/${m}`, `${dd}/${mm}`,
+    `${m}-${day}`, `${mm}-${dd}`, `${m}/${day}`, `${mm}/${dd}`,
+    `${y}-${m}-${day}`, `${y}-${mm}-${dd}`, `${y}/${m}/${day}`, `${y}/${mm}/${dd}`,
+    `${day}-${m}-${y}`, `${dd}-${mm}-${y}`, `${day}/${m}/${y}`, `${dd}/${mm}/${y}`,
+    `${day}-${m}-${yy}`, `${dd}-${mm}-${yy}`, `${day}/${m}/${yy}`, `${dd}/${mm}/${yy}`,
+    `${m}-${day}-${y}`, `${mm}-${dd}-${y}`, `${m}/${day}/${y}`, `${mm}/${dd}/${y}`,
+    `${mShort}-${yy}`, `${mShort} ${yy}`, `${mShort}-${y}`, `${mShort} ${y}`,
+    `${day}-${mShort}`, `${dd}-${mShort}`, `${day} ${mShort}`, `${dd} ${mShort}`,
+    `${mShort}-${day}`, `${mShort}-${dd}`, `${day}-${mShort}-${yy}`, `${dd}-${mShort}-${yy}`,
+    `${day}-${mShort}-${y}`, `${dd}-${mShort}-${y}`,
+  ]);
+  return candidates.has(low);
+}
+
+export function isSheetCoercionOfExpectedText(sheetVal, expectedText) {
+  if (typeof expectedText !== "string") return false;
+  const trimmed = expectedText.trim();
+  if (!trimmed) return false;
+  if (isSheetDateSerialCoercionOfText(sheetVal, trimmed)) return true;
+  if (typeof sheetVal === "number" && Number.isFinite(sheetVal)) {
+    const asNum = Number(trimmed.replace(/%$/, ""));
+    if (Number.isFinite(asNum)) {
+      if (trimmed.endsWith("%") && Math.abs(asNum / 100 - sheetVal) < 1e-9) return true;
+      if (/^[-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[-+]?\d+)?$/i.test(trimmed) && Math.abs(Number(trimmed) - sheetVal) < 1e-9) {
+        return true;
+      }
+    }
+  }
+  if (typeof sheetVal === "boolean") {
+    const up = trimmed.toUpperCase();
+    if ((sheetVal === true && up === "TRUE") || (sheetVal === false && up === "FALSE")) return true;
+  }
+  return false;
+}
+
+export function areBridgeCellsEquivalent(a, b, { strictText = false } = {}) {
   const normA = a === null || a === undefined ? "" : a;
   const normB = b === null || b === undefined ? "" : b;
   if (normA === normB) return true;
   if (normA === "" && normB === "") return true;
+  if (strictText) {
+    return String(normA) === String(normB);
+  }
 
   const numA = parseComparableNumber_(normA);
   const numB = parseComparableNumber_(normB);
@@ -598,26 +684,22 @@ export function isCellAllowedForOutboundBridgeWrite(
   return true;
 }
 
-function formatBridgeCellValueForSheet_(tabName, col0, val, { isFormula = false } = {}) {
+function formatBridgeCellValueForSheet_(tabName, col0, val, { isFormula = false, row0 = 1 } = {}) {
   if (val === undefined || val === null) return "";
   if (isFormula && typeof val === "string" && val.trim().startsWith("=")) {
     return val;
   }
+  if (isBridgeTextOnlyCell_(tabName, row0, col0)) {
+    const s = String(val);
+    if (s === "" || (tabName !== "OutgNotes" && !s.trim())) return "";
+    // Always prefix one leading apostrophe so Google Sheets USER_ENTERED strips it
+    // and stores the exact literal string (never coerced as date/number/boolean/formula).
+    return `'${s}`;
+  }
   if (typeof val === "number" || typeof val === "boolean") {
     return val;
   }
-  const s = String(val);
-  const isTextSlotTab = tabName === "Confirmed" || tabName === "Pipeline";
-  if (isTextSlotTab && TEXT_ONLY_SLOT_COLS.has(col0)) {
-    const trimmed = s.trim();
-    if (!trimmed) return "";
-    if (trimmed.startsWith("'")) return trimmed;
-    const safe = sanitizeFormulaInput(trimmed);
-    if (typeof safe === "string" && safe.startsWith("'")) return safe;
-    if (/^\d+$/.test(String(safe))) return `'${safe}`;
-    return safe;
-  }
-  return sanitizeFormulaInput(s);
+  return sanitizeFormulaInput(String(val));
 }
 
 /**
@@ -653,6 +735,7 @@ export function coalesceRowChangesToBatchRanges(tabName, cellChanges = []) {
         rowValues.push(
           formatBridgeCellValueForSheet_(tabName, rowChanges[p].col0, rowChanges[p].to, {
             isFormula: Boolean(rowChanges[p].isFormula),
+            row0: rowChanges[p].row0,
           })
         );
       }
@@ -666,6 +749,91 @@ export function coalesceRowChangesToBatchRanges(tabName, cellChanges = []) {
     }
   }
   return ranges;
+}
+
+const HARMLESS_SLOT_INV_AMT_COLS = new Set([41, 48, 55]);
+const HARMLESS_SLOT_EXP_AMT_COLS = new Set([76, 83, 90]);
+
+/**
+ * Returns true when an editable slot amount cell on the Sheet carries only a blank-evaluating
+ * formula (such as stray `=AG46` on an empty or child row) while both Supabase and baseline
+ * are blank and all companion cells in that slot are empty.
+ */
+export function isHarmlessEmptySlotFormulaDrift_({
+  tabName,
+  r,
+  c,
+  baseVal,
+  sheetVal,
+  sheetForm,
+  supaVal,
+  supaForm,
+  sRow = [],
+  sfRow = [],
+  eqOpts,
+}) {
+  if ((tabName !== "Confirmed" && tabName !== "Pipeline") || r < 1) return false;
+  const isInvAmtCol = HARMLESS_SLOT_INV_AMT_COLS.has(c);
+  const isExpAmtCol = HARMLESS_SLOT_EXP_AMT_COLS.has(c);
+  if (!isInvAmtCol && !isExpAmtCol) return false;
+
+  const isSheetFormula = typeof sheetForm === "string" && sheetForm.trim().startsWith("=");
+  const isSupaFormula = typeof supaForm === "string" && supaForm.trim().startsWith("=");
+  if (!isSheetFormula || isSupaFormula) return false;
+
+  const baseBlank = areBridgeCellsEquivalent(baseVal, "", eqOpts);
+  const supaBlank = areBridgeCellsEquivalent(supaVal, "", eqOpts);
+  const sheetBlank =
+    areBridgeCellsEquivalent(sheetVal, "", eqOpts) ||
+    (sheetVal === 0 && baseBlank && supaBlank);
+  if (!baseBlank || !supaBlank || !sheetBlank) return false;
+
+  if (isInvAmtCol) {
+    const colCount = tabName === "Confirmed" ? 7 : 5;
+    for (let rel = 1; rel < colCount; rel++) {
+      const f = sfRow[c + rel];
+      if (typeof f === "string" && f.trim().startsWith("=")) return false;
+      const v = sRow[c + rel];
+      const str = String(v ?? "").trim();
+      if (!str) continue;
+      if (rel === 3 && Number(str) === 30) continue;
+      if (rel === 5 && Number(str.replace(/[£$€,\s]/g, "")) === 0) continue;
+      return false;
+    }
+  } else {
+    const baseCol = c - 1;
+    for (let rel = 0; rel < 7; rel++) {
+      if (rel === 1) continue;
+      const f = sfRow[baseCol + rel];
+      if (typeof f === "string" && f.trim().startsWith("=")) return false;
+      const v = sRow[baseCol + rel];
+      const str = String(v ?? "").trim();
+      if (!str) continue;
+      if (rel === 2 && /^(yes|no)$/i.test(str)) continue;
+      if (rel === 4 && Number(str) === 30) continue;
+      return false;
+    }
+  }
+
+  const isRowUnoccupied =
+    !String(sRow[0] ?? "").trim() &&
+    !String(sRow[1] ?? "").trim() &&
+    !String(sRow[2] ?? "").trim() &&
+    !String(sRow[32] ?? "").trim() &&
+    !String(sRow[33] ?? "").trim() &&
+    !(typeof sfRow[32] === "string" && sfRow[32].trim().startsWith("=")) &&
+    !(typeof sfRow[33] === "string" && sfRow[33].trim().startsWith("="));
+  if (isRowUnoccupied) return true;
+
+  const selfScalarMatch = String(sheetForm).trim().match(/^=\$?(AG|AH)\$?(\d+)$/i);
+  if (selfScalarMatch && Number(selfScalarMatch[2]) === r + 1) {
+    const targetCol = selfScalarMatch[1].toUpperCase() === "AG" ? 32 : 33;
+    const targetValBlank = !String(sRow[targetCol] ?? "").trim();
+    const targetFormulaBlank = !(typeof sfRow[targetCol] === "string" && sfRow[targetCol].trim().startsWith("="));
+    if (targetValBlank && targetFormulaBlank) return true;
+  }
+
+  return false;
 }
 
 /**
@@ -770,27 +938,29 @@ export function computeThreeWayTabMerge({
       const isSheetErrorVal = typeof sheetVal === "string" && sheetVal.trim().startsWith("#");
       const isSupaErrorVal = typeof supaVal === "string" && supaVal.trim().startsWith("#");
 
+      const isTextOnlyCell = isBridgeTextOnlyCell_(tabName, r, c);
+      const eqOpts = isTextOnlyCell ? { strictText: true } : undefined;
       const isPureFormulaRecalcDrift =
         !isExternallyLinkedCell &&
         isSheetFormula &&
         String(sheetForm) === String(supaForm || "") &&
         (isSystemFormulaCell ||
           (!isExternalSheetFormula &&
-            (areBridgeCellsEquivalent(sheetVal, supaVal) || (isSheetErrorVal && isSupaErrorVal))));
+            (areBridgeCellsEquivalent(sheetVal, supaVal, eqOpts) || (isSheetErrorVal && isSupaErrorVal))));
 
       const didSupaEditFormula =
         isEditablePos &&
         isSupaFormula &&
         String(supaForm) !== String(sheetForm || "") &&
-        !areBridgeCellsEquivalent(supaVal, baseVal) &&
-        areBridgeCellsEquivalent(sheetVal, baseVal);
+        !areBridgeCellsEquivalent(supaVal, baseVal, eqOpts) &&
+        areBridgeCellsEquivalent(sheetVal, baseVal, eqOpts);
 
       const didSupaOverrideDefaultFormula =
         isEditablePos &&
         !isSupaFormula &&
         isOverridableJobCostingDefaultFormula_(tabName, c, sheetForm, isJobCosting) &&
-        !areBridgeCellsEquivalent(supaVal, baseVal) &&
-        areBridgeCellsEquivalent(sheetVal, baseVal);
+        !areBridgeCellsEquivalent(supaVal, baseVal, eqOpts) &&
+        areBridgeCellsEquivalent(sheetVal, baseVal, eqOpts);
 
       const didSupaOverrideEditableFormula =
         isEditablePos &&
@@ -798,8 +968,8 @@ export function computeThreeWayTabMerge({
         !isSupaFormula &&
         (isExternallyLinkedCell ||
           (!isExternalSheetFormula &&
-            !areBridgeCellsEquivalent(supaVal, baseVal) &&
-            areBridgeCellsEquivalent(sheetVal, baseVal)));
+            !areBridgeCellsEquivalent(supaVal, baseVal, eqOpts) &&
+            areBridgeCellsEquivalent(sheetVal, baseVal, eqOpts)));
 
       const isIdenticalLocalFormulaRecalc =
         isEditablePos &&
@@ -807,12 +977,12 @@ export function computeThreeWayTabMerge({
         isSupaFormula &&
         !isExternalSheetFormula &&
         String(sheetForm) === String(supaForm || "") &&
-        areBridgeCellsEquivalent(sheetVal, baseVal);
+        areBridgeCellsEquivalent(sheetVal, baseVal, eqOpts);
 
       const isHarmlessTailFormulaDrift =
         isUnoccupiedTailTemplateRow &&
-        areBridgeCellsEquivalent(sheetVal, supaVal) &&
-        areBridgeCellsEquivalent(sheetVal, baseVal);
+        areBridgeCellsEquivalent(sheetVal, supaVal, eqOpts) &&
+        areBridgeCellsEquivalent(sheetVal, baseVal, eqOpts);
 
       const isHarmlessJobCostingTailDefault =
         isUnoccupiedTailTemplateRow &&
@@ -824,6 +994,20 @@ export function computeThreeWayTabMerge({
         sheetVal === "" &&
         baseVal === "";
 
+      const isHarmlessEmptySlotFormulaDrift = isHarmlessEmptySlotFormulaDrift_({
+        tabName,
+        r,
+        c,
+        baseVal,
+        sheetVal,
+        sheetForm,
+        supaVal,
+        supaForm,
+        sRow,
+        sfRow,
+        eqOpts,
+      });
+
       const editableSheetFormulaNeedsPull =
         !isOutboundOnly &&
         isEditablePos &&
@@ -834,7 +1018,8 @@ export function computeThreeWayTabMerge({
         !didSupaOverrideEditableFormula &&
         !isIdenticalLocalFormulaRecalc &&
         !isHarmlessTailFormulaDrift &&
-        (!areBridgeCellsEquivalent(sheetVal, supaVal) || String(sheetForm) !== String(supaForm || ""));
+        !isHarmlessEmptySlotFormulaDrift &&
+        (!areBridgeCellsEquivalent(sheetVal, supaVal, eqOpts) || String(sheetForm) !== String(supaForm || ""));
 
       const editableSheetClearedFormula =
         !isOutboundOnly &&
@@ -843,31 +1028,39 @@ export function computeThreeWayTabMerge({
         isSupaFormula &&
         !didSupaEditFormula &&
         !isHarmlessTailFormulaDrift &&
-        areBridgeCellsEquivalent(sheetVal, baseVal);
+        !isHarmlessEmptySlotFormulaDrift &&
+        areBridgeCellsEquivalent(sheetVal, baseVal, eqOpts);
+
+      const isCoercedSheetArtifact =
+        isTextOnlyCell &&
+        (isSheetCoercionOfExpectedText(sheetVal, baseVal) || isSheetCoercionOfExpectedText(sheetVal, supaVal));
 
       const inChanged =
+        !isCoercedSheetArtifact &&
         !isExternallyLinkedCell &&
         !isOutboundOnly &&
         isEditablePos &&
         (editableSheetFormulaNeedsPull ||
           editableSheetClearedFormula ||
-          (!isPureFormulaRecalcDrift && !areBridgeCellsEquivalent(sheetVal, baseVal)));
+          (!isPureFormulaRecalcDrift && !areBridgeCellsEquivalent(sheetVal, baseVal, eqOpts)));
 
       const unpulledHumanSheetEdit =
+        !isCoercedSheetArtifact &&
         !isExternallyLinkedCell &&
         !allowInbound &&
         !BRIDGE_OUTBOUND_ONLY_SET.has(tabName) &&
         isEditablePos &&
-        !areBridgeCellsEquivalent(sheetVal, baseVal) &&
-        areBridgeCellsEquivalent(supaVal, baseVal);
+        !areBridgeCellsEquivalent(sheetVal, baseVal, eqOpts) &&
+        areBridgeCellsEquivalent(supaVal, baseVal, eqOpts);
 
       const extNeedsSheetUpdate = Boolean(
         isExternallyLinkedCell &&
         !isSupaFormula &&
-        (isSheetFormula || !areBridgeCellsEquivalent(supaVal, sheetVal))
+        (isSheetFormula || !areBridgeCellsEquivalent(supaVal, sheetVal, eqOpts))
       );
 
       const outChanged =
+        isCoercedSheetArtifact ||
         extNeedsSheetUpdate ||
         (!isPureFormulaRecalcDrift &&
           !unpulledHumanSheetEdit &&
@@ -879,11 +1072,11 @@ export function computeThreeWayTabMerge({
             !didSupaOverrideDefaultFormula &&
             !didSupaOverrideEditableFormula
           ) &&
-          (!areBridgeCellsEquivalent(supaVal, baseVal) ||
-            (effectiveForceHeal && !areBridgeCellsEquivalent(supaVal, sheetVal))));
+          (!areBridgeCellsEquivalent(supaVal, baseVal, eqOpts) ||
+            (effectiveForceHeal && !areBridgeCellsEquivalent(supaVal, sheetVal, eqOpts))));
 
       if (inChanged && outChanged) {
-        if (areBridgeCellsEquivalent(sheetVal, supaVal)) {
+        if (areBridgeCellsEquivalent(sheetVal, supaVal, eqOpts)) {
           nextBaseRow[c] = sheetVal;
           continue;
         }
@@ -1262,18 +1455,15 @@ export function buildOutgNotesMirrorUpdates(outboundOutgoingsNoteChanges = [], c
     if (!ch || !Number.isInteger(ch.row0) || !Number.isInteger(ch.col0)) continue;
     if (ch.row0 < 0 || ch.row0 > 110 || ch.col0 < 0 || ch.col0 > 47) continue;
     const rawNote = String(ch.to ?? "");
-    const safeNote = rawNote
-      ? (/^[\s'’]*[=+\-@]/.test(rawNote) ? `'${rawNote.replace(/^[\s'’]+/, "")}` : rawNote)
-      : "";
     const curVal = String(currentOutgNotesValues?.[ch.row0]?.[ch.col0] ?? "");
-    if (safeNote !== curVal) {
+    if (rawNote !== curVal) {
       cellChanges.push({
         tabName: "OutgNotes",
         row0: ch.row0,
         col0: ch.col0,
         cellA1: `${colIdx0ToLetter(ch.col0)}${ch.row0 + 1}`,
         from: curVal,
-        to: safeNote,
+        to: rawNote,
         isFormula: false,
       });
     }

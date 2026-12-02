@@ -1,0 +1,1032 @@
+/**
+ * ============================================================================
+ * PULSE PHASE 9A-2: PURE RELATIONAL BUDGET, NB-TO-FIND & OUTGOINGS ENGINE
+ * ============================================================================
+ * Replicates 100% verbatim Excel / Google Sheets logic for:
+ *   - `Budget` (`computeBudgetModel`) including salary NIC/pension cost rules,
+ *     Making up CoS (`R142`), and Profit Share (`R257..R260`) circular solver
+ *   - `NBtoFind` (`computeNbToFind`) manual targets, total/budget targets & DC%
+ *   - `Outgoings` (`computeOutgoingsRollups`) including:
+ *       * `R6/R7/R8/R9` Salaries & Direct-Costs-as-Contractors integration
+ *       * `R111..R114` & `R233..R237` Making up CoS <-> Profit Share fixed-point solver
+ *       * `R116/R245` Confirmed-only Making up CoS closed-form calculation
+ *       * `R118..R123` Dividends, Total Delivery & Non-Delivery Staff Costs
+ *       * `R225..R228` Recharged Expenses Forecast/Recovery & Other Expenses totals
+ *       * `R242/R243/R246/R247` Contractors Cashflow (Cell Values & Metadata Notes)
+ *       * `R250` Other Expenses Cashflow (Case-sensitive Depreciation exclusion)
+ *       * `R273/R293` Non-operating income & expenses
+ *
+ * Strictly zero 2D grid reads, zero Google Sheets API calls.
+ * ============================================================================
+ */
+
+import { parseDateToExcelSerial, computeContractorCashScheduleFromEntries } from "./jobVectors.js";
+
+if (typeof window !== "undefined") {
+  throw new Error("calcEngine/outgoingsCalc.js is server-only and must not be imported in client code.");
+}
+
+const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+export const MONTHLY_36_BAND_COLS = Object.freeze([
+  6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+  21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+  36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+]);
+
+export function colIdxForMonth36(m) {
+  return m < 12 ? 6 + m : m < 24 ? 21 + (m - 12) : 36 + (m - 24);
+}
+
+export function zeros36() {
+  return new Array(36).fill(0);
+}
+
+export function blanks36() {
+  return new Array(36).fill("");
+}
+
+export function toNumOrZero(val) {
+  if (typeof val === "number") return Number.isFinite(val) ? val : 0;
+  if (val === null || val === undefined || val === "" || typeof val === "boolean") return 0;
+  const s = String(val).trim();
+  if (!s || s.startsWith("#") || s.startsWith("=")) return 0;
+  const pct = s.endsWith("%");
+  const cleaned = s.replace(/[£$€,\s%]/g, "");
+  if (!cleaned) return 0;
+  const n = Number(cleaned);
+  if (!Number.isFinite(n)) return 0;
+  return pct ? n / 100 : n;
+}
+
+function isBlankCell_(v) {
+  return v === null || v === undefined || String(v).trim() === "";
+}
+
+function isYes_(v) {
+  return String(v ?? "").trim().toLowerCase() === "yes";
+}
+
+function isNo_(v) {
+  return String(v ?? "").trim().toLowerCase() === "no";
+}
+
+export function sumRange36(arr, start = 0, end = 36) {
+  let s = 0;
+  for (let i = start; i < end; i++) s += toNumOrZero(arr[i]);
+  return s;
+}
+
+export function fySums36(arr, isBlankFy = false) {
+  if (isBlankFy) return ["", "", ""];
+  return [
+    sumRange36(arr, 0, 12),
+    sumRange36(arr, 12, 24),
+    sumRange36(arr, 24, 36),
+  ];
+}
+
+export function calcSignedMargin(num, denom, emptyOnError = false) {
+  if (!Number.isFinite(num) || !Number.isFinite(denom) || denom === 0) {
+    return emptyOnError ? "" : 0;
+  }
+  const raw = num / denom;
+  if (!Number.isFinite(raw)) return emptyOnError ? "" : 0;
+  return denom < 0 && num < 0 ? -raw : raw;
+}
+
+/**
+ * Pure recursive-descent evaluator for simple numeric arithmetic formulas such as
+ * `=3300/12`, `=588/1.2`, `=(48000/12)+500`, `=257577.48-50446.72`, `=-12199.55`.
+ * Returns `null` for any non-arithmetic token, cell/sheet reference, or malformed input.
+ */
+export function evalSafeArithmeticFormula_(expr) {
+  if (typeof expr !== "string") return null;
+  const trimmed = expr.trim();
+  if (!trimmed.startsWith("=")) return null;
+  const body = trimmed.slice(1).trim();
+  if (!body || body.length > 512) return null;
+  // Reject any characters outside digits, decimal point, whitespace, parentheses, and + - * /
+  if (!/^[0-9.\s+\-*/()eE]+$/.test(body)) return null;
+  // Disallow bare `e` / `E` identifiers unless part of valid scientific notation like 1e-5
+  let pos = 0;
+
+  function skipWs() {
+    while (pos < body.length && /\s/.test(body[pos])) pos++;
+  }
+
+  function parseExpr() {
+    let val = parseTerm();
+    if (val === null) return null;
+    for (;;) {
+      skipWs();
+      const ch = body[pos];
+      if (ch === "+" || ch === "-") {
+        pos++;
+        const rhs = parseTerm();
+        if (rhs === null) return null;
+        val = ch === "+" ? val + rhs : val - rhs;
+      } else {
+        break;
+      }
+    }
+    return val;
+  }
+
+  function parseTerm() {
+    let val = parseUnary();
+    if (val === null) return null;
+    for (;;) {
+      skipWs();
+      const ch = body[pos];
+      if (ch === "*" || ch === "/") {
+        pos++;
+        const rhs = parseUnary();
+        if (rhs === null) return null;
+        if (ch === "/") {
+          if (rhs === 0) return null;
+          val = val / rhs;
+        } else {
+          val = val * rhs;
+        }
+      } else {
+        break;
+      }
+    }
+    return val;
+  }
+
+  function parseUnary() {
+    skipWs();
+    const ch = body[pos];
+    if (ch === "+" || ch === "-") {
+      pos++;
+      const inner = parseUnary();
+      if (inner === null) return null;
+      return ch === "-" ? -inner : inner;
+    }
+    return parsePrimary();
+  }
+
+  function parsePrimary() {
+    skipWs();
+    if (body[pos] === "(") {
+      pos++;
+      const inner = parseExpr();
+      if (inner === null) return null;
+      skipWs();
+      if (body[pos] !== ")") return null;
+      pos++;
+      return inner;
+    }
+    const rest = body.slice(pos);
+    const m = rest.match(/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/);
+    if (!m) return null;
+    pos += m[0].length;
+    const n = Number(m[0]);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  const result = parseExpr();
+  skipWs();
+  if (result === null || pos !== body.length || !Number.isFinite(result)) return null;
+  return result;
+}
+
+function getMapValSafe_(obj, key) {
+  if (!obj || typeof obj !== "object") return undefined;
+  const k = String(key);
+  if (PROTOTYPE_KEYS.has(k)) return undefined;
+  return Object.prototype.hasOwnProperty.call(obj, k) ? obj[k] : undefined;
+}
+
+/**
+ * Resolves a single monthly cell value + blank indicator from a relational line row
+ * (`pulse_outgoing_items` or `pulse_budget_items`). Prefers exact arithmetic formula
+ * evaluation (`field_formulas` / `custom_formulas`) over rounded SQL scalars so
+ * repeating fractions (`=3300/12`, `=588/1.2`, `=2*300*4.2`) keep full IEEE-754 precision.
+ */
+function resolveMonthlyLineCell_(item, m, ym, { preferYm = true } = {}) {
+  const colStr = String(colIdxForMonth36(m));
+  const fYm = getMapValSafe_(item?.field_formulas, ym);
+  const fCol = getMapValSafe_(item?.custom_formulas, colStr);
+  const fCandidate = typeof fYm === "string" && fYm.startsWith("=") ? fYm : typeof fCol === "string" && fCol.startsWith("=") ? fCol : null;
+
+  const ymMap = preferYm ? (item?.monthly_ym_amounts ?? item?.monthly_ym_values) : null;
+  const colMap = item?.monthly_amounts ?? item?.monthly_values;
+  let raw = getMapValSafe_(ymMap, ym);
+  if (raw === undefined) raw = getMapValSafe_(colMap, colStr);
+
+  if (fCandidate) {
+    const ev = evalSafeArithmeticFormula_(fCandidate);
+    if (ev !== null) {
+      return { value: ev, isBlank: false, raw: fCandidate };
+    }
+  }
+
+  if (isBlankCell_(raw)) {
+    return { value: 0, isBlank: true, raw: "" };
+  }
+  if (typeof raw === "number") {
+    return { value: Number.isFinite(raw) ? raw : 0, isBlank: false, raw };
+  }
+  const s = String(raw).trim();
+  if (s.startsWith("=")) {
+    const ev = evalSafeArithmeticFormula_(s);
+    if (ev !== null) return { value: ev, isBlank: false, raw: s };
+  }
+  const n = Number(s.replace(/[£$€,\s]/g, ""));
+  if (Number.isFinite(n)) return { value: n, isBlank: false, raw };
+  return { value: 0, isBlank: false, raw };
+}
+
+// ============================================================================
+// 1. BUDGET ENGINE (`Budget` tab, verbatim R1..R320)
+// ============================================================================
+
+function getLatestPayrollTaxTable_(payrollTaxTables) {
+  if (!payrollTaxTables || typeof payrollTaxTables !== "object") {
+    return { erNicThresholdMonthly: 417, erNicRate: 0.15, pensionLowerMonthly: 520, pensionUpperMonthly: 4189, erPensionRate: 0.03 };
+  }
+  const keys = Object.keys(payrollTaxTables).filter((k) => !PROTOTYPE_KEYS.has(k)).sort();
+  if (keys.length === 0) {
+    return { erNicThresholdMonthly: 417, erNicRate: 0.15, pensionLowerMonthly: 520, pensionUpperMonthly: 4189, erPensionRate: 0.03 };
+  }
+  const tbl = payrollTaxTables[keys[keys.length - 1]] || {};
+  return {
+    erNicThresholdMonthly: toNumOrZero(tbl.erNicThresholdMonthly ?? tbl.B83 ?? 417),
+    erNicRate: toNumOrZero(tbl.erNicRate ?? tbl.C84 ?? 0.15),
+    pensionLowerMonthly: toNumOrZero(tbl.pensionLowerMonthly ?? tbl.B90 ?? 520),
+    pensionUpperMonthly: toNumOrZero(tbl.pensionUpperMonthly ?? tbl.B91 ?? 4189),
+    erPensionRate: toNumOrZero(tbl.erPensionRate ?? tbl.C93 ?? 0.03),
+  };
+}
+
+/**
+ * Evaluates the `Budget` model across all 36 FY months (`m = 0..35`), FY totals (`0..2`),
+ * and 12 quarterly summaries (`4 per FY`).
+ */
+export function computeBudgetModel({
+  budgetItems = [],
+  tenantKeyInfo = {},
+  fyCalendar,
+} = {}) {
+  const months = fyCalendar?.months || [];
+  const isIncome = String(tenantKeyInfo.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income";
+  const isContrDC = String(tenantKeyInfo.direct_costs_mode || "Contractors").trim().toLowerCase() === "contractors";
+  const useGpNo = isNo_(tenantKeyInfo.use_gross_profit_method);
+  const profitSharePct = toNumOrZero(tenantKeyInfo.profit_share_pct);
+  const profitShareNone = String(tenantKeyInfo.profit_share_accrual || "None").trim().toLowerCase() === "none";
+  const taxTbl = getLatestPayrollTaxTable_(tenantKeyInfo.payroll_tax_tables);
+
+  const itemsByRowNum = new Map();
+  for (const it of budgetItems || []) {
+    if (!it) continue;
+    const rn = Number(it.sheet_row_num);
+    if (Number.isInteger(rn) && rn > 0) itemsByRowNum.set(rn, it);
+  }
+
+  // Group salary, contractor, dividend, expense rows
+  const revRows = [5, 6, 7, 8, 9];
+  const dcRows = [13, 14, 15, 16, 17];
+  const incManualRows = [24, 25];
+  const salaryItems = (budgetItems || []).filter((r) => r && ((Number(r.sheet_row_num) >= 58 && Number(r.sheet_row_num) <= 112) || r.section === "salary"));
+  const divItem = itemsByRowNum.get(119) || (budgetItems || []).find((r) => r && r.section === "dividend") || null;
+  const contr126to141 = (budgetItems || []).filter((r) => r && Number(r.sheet_row_num) >= 126 && Number(r.sheet_row_num) <= 141);
+  const makingUpItem142 = itemsByRowNum.get(142) || (budgetItems || []).find((r) => r && r.section === "making_up_cos") || null;
+  const contrItem143 = itemsByRowNum.get(143) || null;
+  const expenseItems = (budgetItems || []).filter((r) => r && ((Number(r.sheet_row_num) >= 149 && Number(r.sheet_row_num) <= 251) || r.section === "expense"));
+
+  const b142 = toNumOrZero(makingUpItem142?.making_up_cos_pct ?? makingUpItem142?.raw_scalars?.["1"] ?? 0);
+  const del142 = toNumOrZero(makingUpItem142?.delivery_pct ?? 1);
+  const del143 = toNumOrZero(contrItem143?.delivery_pct ?? 1);
+  const del119 = toNumOrZero(divItem?.delivery_pct ?? 0.5);
+
+  const rows = {
+    R5: zeros36(), R6: zeros36(), R7: zeros36(), R8: zeros36(), R9: zeros36(), R10: zeros36(),
+    R13: zeros36(), R14: zeros36(), R15: zeros36(), R16: zeros36(), R17: zeros36(), R18: zeros36(),
+    R21: blanks36(), R22: blanks36(), R23: blanks36(), R24: blanks36(), R25: blanks36(), R26: zeros36(),
+    R29: blanks36(), R30: blanks36(), R31: blanks36(), R33: blanks36(), R35: blanks36(), R37: blanks36(),
+    R40: zeros36(), R41: zeros36(), R43: zeros36(), R45: blanks36(), R47: zeros36(), R49: blanks36(),
+    R113: zeros36(), R114: blanks36(), R119: zeros36(), R121: zeros36(), R122: blanks36(),
+    R142: zeros36(), R144: zeros36(), R145: blanks36(),
+    R252: zeros36(), R253: blanks36(),
+    R257: zeros36(), R258: blanks36(), R259: zeros36(), R260: zeros36(),
+  };
+
+  for (let m = 0; m < 36; m++) {
+    const mInfo = months[m];
+    if (!mInfo) continue;
+    const ym = mInfo.ym;
+    const mStart = mInfo.startSerial;
+
+    // Revenue R5..R9
+    let r10 = 0;
+    for (const rn of revRows) {
+      const it = itemsByRowNum.get(rn);
+      const val = it ? resolveMonthlyLineCell_(it, m, ym).value : 0;
+      rows[`R${rn}`][m] = val;
+      r10 += val;
+    }
+    rows.R10[m] = r10;
+
+    // Direct costs R13..R17
+    let r18 = 0;
+    for (const rn of dcRows) {
+      const it = itemsByRowNum.get(rn);
+      const val = it ? resolveMonthlyLineCell_(it, m, ym).value : 0;
+      rows[`R${rn}`][m] = val;
+      r18 += val;
+    }
+    rows.R18[m] = r18;
+
+    // Income block R21..R25 & Total Revenue/Income R26
+    rows.R21[m] = rows.R5[m] - rows.R13[m];
+    rows.R22[m] = rows.R6[m] - rows.R14[m];
+    rows.R23[m] = rows.R7[m] - rows.R15[m];
+    for (const rn of incManualRows) {
+      const it = itemsByRowNum.get(rn);
+      const cell = it ? resolveMonthlyLineCell_(it, m, ym) : { value: 0, isBlank: true };
+      rows[`R${rn}`][m] = cell.isBlank ? "" : cell.value;
+    }
+    const r26 = isIncome
+      ? toNumOrZero(rows.R21[m]) + toNumOrZero(rows.R22[m]) + toNumOrZero(rows.R23[m]) + toNumOrZero(rows.R24[m]) + toNumOrZero(rows.R25[m])
+      : r10;
+    rows.R26[m] = r26;
+
+    // Budget Salaries R58..R112 -> R113, R114
+    let r113 = 0;
+    let r114 = 0;
+    for (const sItem of salaryItems) {
+      const delPct = toNumOrZero(sItem.delivery_pct);
+      const explicit = resolveMonthlyLineCell_(sItem, m, ym);
+      let salVal = 0;
+      if (!explicit.isBlank) {
+        salVal = explicit.value;
+      } else {
+        const eqSal = toNumOrZero(sItem.equiv_salary);
+        const sStart = parseDateToExcelSerial(sItem.start_date);
+        const sEnd = parseDateToExcelSerial(sItem.end_date);
+        if (eqSal !== 0 && sStart !== null && sStart <= mStart && (sEnd === null || sEnd > mStart)) {
+          const pm = eqSal / 12;
+          const nic = pm < taxTbl.erNicThresholdMonthly ? 0 : (pm - taxTbl.erNicThresholdMonthly) * taxTbl.erNicRate;
+          const pen =
+            pm < taxTbl.pensionLowerMonthly
+              ? 0
+              : pm > taxTbl.pensionUpperMonthly
+                ? (taxTbl.pensionUpperMonthly - taxTbl.pensionLowerMonthly) * taxTbl.erPensionRate
+                : (pm - taxTbl.pensionLowerMonthly) * taxTbl.erPensionRate;
+          salVal = pm + nic + pen;
+        }
+      }
+      r113 += salVal * delPct;
+      r114 += salVal * (1 - delPct);
+    }
+    rows.R113[m] = r113;
+    rows.R114[m] = r114;
+
+    // Dividends R119
+    const r119 = divItem ? resolveMonthlyLineCell_(divItem, m, ym).value : 0;
+    rows.R119[m] = r119;
+    const r121 = r119 * del119;
+    const r122Val = r119 * (1 - del119);
+    rows.R121[m] = r121;
+    rows.R122[m] = useGpNo ? "" : r122Val;
+
+    // Expenses R149..R251 -> R252, R253
+    let expSum = 0;
+    let expDel = 0;
+    let expNonDel = 0;
+    for (const eItem of expenseItems) {
+      const v = resolveMonthlyLineCell_(eItem, m, ym).value;
+      const d = toNumOrZero(eItem.delivery_pct);
+      expSum += v;
+      expDel += v * d;
+      expNonDel += v * (1 - d);
+    }
+    const r252 = useGpNo ? expSum : expDel;
+    const r253 = useGpNo ? "" : expNonDel;
+    rows.R252[m] = r252;
+    rows.R253[m] = r253;
+
+    const r30 = useGpNo ? "" : (isIncome || isContrDC ? r252 : r18);
+    const r31 = useGpNo ? "" : (isIncome || isContrDC ? "" : r252);
+    const r41 = useGpNo ? (isIncome || isContrDC ? r252 + toNumOrZero(r253) : r252 + toNumOrZero(r253) + r18) : toNumOrZero(r253);
+    rows.R30[m] = r30;
+    rows.R31[m] = r31;
+    rows.R41[m] = r41;
+
+    // Fixed-point solve Budget R142 (Making up CoS) <-> R257..R259 (Profit Share)
+    let c126Sum = 0;
+    let c126Del = 0;
+    let c126NonDel = 0;
+    for (const cItem of contr126to141) {
+      const v = resolveMonthlyLineCell_(cItem, m, ym).value;
+      const d = toNumOrZero(cItem.delivery_pct);
+      c126Sum += v;
+      c126Del += v * d;
+      c126NonDel += v * (1 - d);
+    }
+    const r143Val = contrItem143 ? resolveMonthlyLineCell_(contrItem143, m, ym).value : 0;
+
+    let r142 = 0;
+    let r259 = 0;
+    let r257 = 0;
+    let r258 = 0;
+    let r260 = 0;
+    let r144 = 0;
+    let r145Val = 0;
+
+    for (let iter = 0; iter < 50; iter++) {
+      r144 = c126Del + r142 * del142 + r143Val * del143;
+      r145Val = c126NonDel + r142 * (1 - del142) + r143Val * (1 - del143);
+      r257 = r26 - toNumOrZero(r30) - toNumOrZero(r31) - r41 - r113 - r114 - (c126Sum + r142 + r143Val) - r119;
+      r258 = profitShareNone ? 0 : r257 * profitSharePct;
+      const salTot = r113 + r114;
+      const nextR259 = salTot === 0 ? 0 : r258 * (r113 / salTot);
+      r260 = salTot === 0 ? 0 : r258 * (r114 / salTot);
+
+      let nextR142 = 0;
+      if (b142 !== 0) {
+        const raw142 = isIncome
+          ? r26 * b142 - toNumOrZero(r30) - r113 - r121 - nextR259 - c126Del
+          : r10 * b142 - r18 - (isContrDC ? toNumOrZero(r30) : toNumOrZero(r31)) - r113 - r121 - nextR259 - c126Del;
+        nextR142 = raw142 < 0 ? 0 : raw142;
+      }
+
+      if (Math.abs(nextR142 - r142) < 1e-11 && Math.abs(nextR259 - r259) < 1e-11) {
+        r142 = nextR142;
+        r259 = nextR259;
+        r144 = c126Del + r142 * del142 + r143Val * del143;
+        r145Val = c126NonDel + r142 * (1 - del142) + r143Val * (1 - del143);
+        r257 = r26 - toNumOrZero(r30) - toNumOrZero(r31) - r41 - r113 - r114 - (c126Sum + r142 + r143Val) - r119;
+        r258 = profitShareNone ? 0 : r257 * profitSharePct;
+        r260 = salTot === 0 ? 0 : r258 * (r114 / salTot);
+        break;
+      }
+      r142 = nextR142;
+      r259 = nextR259;
+    }
+
+    rows.R142[m] = r142;
+    rows.R144[m] = r144;
+    rows.R145[m] = useGpNo ? "" : r145Val;
+    rows.R257[m] = r257;
+    rows.R258[m] = profitShareNone ? "" : r258;
+    rows.R259[m] = r259;
+    rows.R260[m] = r260;
+
+    // Summary rows R29..R49
+    const dcPlusContrForR29 = !isIncome && isContrDC ? r18 : 0;
+    const r29 = useGpNo ? "" : r113 + r121 + r144 + r259 + dcPlusContrForR29;
+    const r33 = useGpNo ? "" : toNumOrZero(r29) + toNumOrZero(r30) + toNumOrZero(r31);
+    const r35 = useGpNo ? "" : r26 - r33;
+    const r37 = useGpNo ? "" : r26 === 0 ? "" : r35 / r26;
+
+    const r40 = useGpNo
+      ? r113 + r114 + r121 + toNumOrZero(r122Val) + r144 + toNumOrZero(r145Val) + r259 + r260
+      : r114 + toNumOrZero(r122Val) + toNumOrZero(r145Val) + r260;
+    const r43 = r40 + r41;
+    const r45 = useGpNo ? "" : r26 === 0 ? "" : r43 / r26;
+    const r47 = useGpNo ? r26 - r43 : r35 - r43;
+    const r49 = calcSignedMargin(r47, r26, true);
+
+    rows.R29[m] = r29;
+    rows.R33[m] = r33;
+    rows.R35[m] = r35;
+    rows.R37[m] = r37;
+    rows.R40[m] = r40;
+    rows.R43[m] = r43;
+    rows.R45[m] = r45;
+    rows.R47[m] = r47;
+    rows.R49[m] = r49;
+  }
+
+  // FY totals (`0..2`) & quarterly summaries (`0..11`)
+  const fyTotals = [0, 1, 2].map((fy) => {
+    const s = fy * 12;
+    const e = s + 12;
+    const t26 = sumRange36(rows.R26, s, e);
+    const t33 = useGpNo ? "" : sumRange36(rows.R33, s, e);
+    const t35 = useGpNo ? "" : sumRange36(rows.R35, s, e);
+    const t43 = sumRange36(rows.R43, s, e);
+    const t47 = sumRange36(rows.R47, s, e);
+    return {
+      R26: t26,
+      R33: t33,
+      R35: t35,
+      R37: useGpNo ? "" : t26 === 0 ? "" : t35 / t26,
+      R43: t43,
+      R45: useGpNo ? "" : t26 === 0 ? "" : t43 / t26,
+      R47: t47,
+      R49: calcSignedMargin(t47, t26, true),
+    };
+  });
+
+  const quarters = [];
+  for (let q = 0; q < 12; q++) {
+    const s = q * 3;
+    const e = s + 3;
+    const q306 = sumRange36(rows.R26, s, e);
+    const q308 = sumRange36(rows.R33, s, e);
+    const q310 = sumRange36(rows.R35, s, e);
+    const q314 = sumRange36(rows.R43, s, e);
+    const q318 = sumRange36(rows.R47, s, e);
+    quarters.push({
+      qIndex: q,
+      R306: q306,
+      R308: q308,
+      R310: q310,
+      R312: q306 === 0 ? "" : q310 / q306,
+      R314: q314,
+      R316: q306 === 0 ? "" : q314 / q306,
+      R318: q318,
+      R320: calcSignedMargin(q318, q306, true),
+    });
+  }
+
+  return { rows, fyTotals, quarters };
+}
+
+// ============================================================================
+// 2. NB-TO-FIND ENGINE (`NBtoFind` tab, verbatim R1..R25)
+// ============================================================================
+
+function getNbCellVal_(row, ymField, legacyField, m, ym, fallback = "") {
+  const colStr = String(colIdxForMonth36(m));
+  const fYm = getMapValSafe_(row?.field_formulas, `${ymField}:${ym}`);
+  const fCol = getMapValSafe_(row?.custom_formulas, `${legacyField}:${colStr}`);
+  const fCand = typeof fYm === "string" && fYm.startsWith("=") ? fYm : typeof fCol === "string" && fCol.startsWith("=") ? fCol : null;
+  if (fCand) {
+    const ev = evalSafeArithmeticFormula_(fCand);
+    if (ev !== null) return ev;
+  }
+  const byYm = getMapValSafe_(row?.[ymField], ym);
+  if (byYm !== undefined && byYm !== null) return byYm;
+  const byCol = getMapValSafe_(row?.[legacyField], colStr);
+  if (byCol !== undefined && byCol !== null) return byCol;
+  return fallback;
+}
+
+/**
+ * Evaluates `NBtoFind` (`R3, R5, R12, R14, R18, R20, R23, R25`) purely relationally.
+ */
+export function computeNbToFind({
+  nbToFindRow = null,
+  budgetResult = null,
+  calcsRollups = [],
+  tenantKeyInfo = {},
+  fyCalendar,
+} = {}) {
+  const months = fyCalendar?.months || [];
+  const isIncome = String(tenantKeyInfo.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income";
+  const nb = nbToFindRow || {};
+
+  const useTargets = isYes_(nb.use_targets);
+  const useBudget = isYes_(nb.use_budget_for_targets);
+  const dcPct = toNumOrZero(nb.direct_costs_pct);
+
+  const R3 = zeros36();
+  const R5 = zeros36();
+  const R10 = blanks36();
+  const R12 = blanks36();
+  const R14 = blanks36();
+  const R18 = zeros36();
+  const R20 = blanks36();
+  const R23 = zeros36();
+  const R25 = new Array(36).fill("Yes");
+
+  for (let m = 0; m < 36; m++) {
+    const ym = months[m]?.ym || "";
+    const c = calcsRollups[m] || {};
+
+    const manualRev = toNumOrZero(getNbCellVal_(nb, "ym_manual_revenue_targets", "manual_revenue_targets", m, ym, 0));
+    const manualDc = toNumOrZero(getNbCellVal_(nb, "ym_manual_direct_costs", "manual_direct_costs", m, ym, 0));
+    const totalTargetRaw = getNbCellVal_(nb, "ym_total_income_targets", "total_income_targets", m, ym, "");
+    const useNbRaw = String(getNbCellVal_(nb, "ym_use_nb_flags", "use_nb_flags", m, ym, "Yes") || "Yes").trim();
+
+    R3[m] = manualRev;
+    R5[m] = manualDc;
+    R10[m] = isBlankCell_(totalTargetRaw) ? "" : toNumOrZero(totalTargetRaw);
+    const budgetTarget = useBudget ? toNumOrZero(budgetResult?.rows?.R26?.[m]) : "";
+    R12[m] = useBudget ? budgetTarget : "";
+
+    const confBase = isIncome ? toNumOrZero(c.confirmed_net_income) : toNumOrZero(c.confirmed_revenue);
+    const pipeBase = isIncome ? toNumOrZero(c.pipeline_income) : toNumOrZero(c.pipeline_revenue);
+    const existingRev = confBase + pipeBase;
+
+    let r14 = "";
+    if (useTargets) {
+      if (!isBlankCell_(totalTargetRaw)) {
+        r14 = toNumOrZero(totalTargetRaw) - existingRev;
+      } else if (budgetTarget !== "") {
+        r14 = budgetTarget - existingRev;
+      }
+    }
+    R14[m] = r14;
+    R25[m] = useNbRaw;
+
+    const useNbNo = useNbRaw.toLowerCase() === "no";
+    const r18 = useNbNo ? 0 : (r14 === "" ? manualRev : (r14 < 0 ? 0 : r14));
+    R18[m] = r18;
+
+    const r20 = dcPct === 0 ? "" : r18 * dcPct;
+    R20[m] = r20;
+
+    const r23 = useNbNo ? 0 : (r20 === "" ? manualDc : r20);
+    R23[m] = r23;
+  }
+
+  return { R3, R5, R10, R12, R14, R18, R20, R23, R25 };
+}
+
+// ============================================================================
+// 3. OUTGOINGS ENGINE (`Outgoings` tab, verbatim R1..R305)
+// ============================================================================
+
+/**
+ * Computes all `Outgoings` rollup rows (`R6..R9`, `R111..R123`, `R225..R228`,
+ * `R233..R237`, `R242..R250`, `R273`, `R293`, `R304`, `R305`), as well as the
+ * exact 36-month contractor (`R12..R111`) and expense (`R125..R226`) vectors needed
+ * by `VAT` and `GPbyPL`.
+ */
+export function computeOutgoingsRollups({
+  outgoingItems = [],
+  contractorEntries = [],
+  salariesResult = null,
+  calcsRollups = [],
+  nbToFindResult = null,
+  rechargedByMonth = [],
+  actualMonthFlags = null,
+  outgoingsExtraMeta = {},
+  tenantKeyInfo = {},
+  fyCalendar,
+} = {}) {
+  const months = fyCalendar?.months || [];
+  const isIncome = String(tenantKeyInfo.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income";
+  const isContrDC = String(tenantKeyInfo.direct_costs_mode || "Contractors").trim().toLowerCase() === "contractors";
+  const useGpNo = isNo_(tenantKeyInfo.use_gross_profit_method);
+  const vatRate = toNumOrZero(tenantKeyInfo.vat_rate ?? 0.2);
+  const profitSharePct = toNumOrZero(tenantKeyInfo.profit_share_pct);
+  const profitShareAccrual = String(tenantKeyInfo.profit_share_accrual || "None").trim();
+  const profitSharePayment = String(tenantKeyInfo.profit_share_payment || "None").trim();
+  const profitShareNone = profitShareAccrual.toLowerCase() === "none";
+
+  const itemsByRowNum = new Map();
+  const contractors12_110 = [];
+  const expenses125_224 = [];
+  let row111Item = null;
+  let row112Item = null;
+  let row118Item = null;
+
+  for (const it of outgoingItems || []) {
+    if (!it) continue;
+    const rn = Number(it.sheet_row_num);
+    if (Number.isInteger(rn) && rn > 0) itemsByRowNum.set(rn, it);
+    if (rn === 111) row111Item = it;
+    else if (rn === 112) row112Item = it;
+    else if (rn === 118) row118Item = it;
+    else if (rn >= 12 && rn <= 110) contractors12_110.push(it);
+    else if (rn >= 125 && rn <= 224) expenses125_224.push(it);
+  }
+
+  // Fallback by section when sheet_row_num wasn't set symmetrically
+  if (!row118Item) row118Item = (outgoingItems || []).find((r) => r && r.section === "dividend") || null;
+
+  const a112 = toNumOrZero(row112Item?.raw_scalars?.["0"] ?? row112Item?.name ?? 0);
+  const del111 = row111Item ? toNumOrZero(row111Item.delivery_pct ?? 1) : 1;
+  const del118 = row118Item ? toNumOrZero(row118Item.delivery_pct ?? 0.5) : 0.5;
+
+  // Pre-resolve every contractor (R12..R110) and expense (R125..R224) monthly vector once
+  const resolveListVectors = (list) =>
+    list.map((it) => {
+      const vals = zeros36();
+      for (let m = 0; m < 36; m++) {
+        vals[m] = resolveMonthlyLineCell_(it, m, months[m]?.ym || "").value;
+      }
+      // Blank Outgoings!F12:F111 evaluates to 0 in SUMPRODUCT / M0 formulas (never default blank to 1)
+      const colFRaw = it?.raw_scalars?.["5"];
+      const colF = isBlankCell_(colFRaw) ? 0 : toNumOrZero(colFRaw);
+      return {
+        item: it,
+        sheetRowNum: Number(it.sheet_row_num) || 0,
+        name: String(it.name || ""),
+        vatYes: isYes_(it.vat_applicable),
+        invTiming: String(it.invoice_timing || "Curr").trim(),
+        payTiming: String(it.payment_timing || "Curr").trim(),
+        delPct: toNumOrZero(it.delivery_pct),
+        colF,
+        vals,
+      };
+    });
+
+  const resolvedContr12_110 = resolveListVectors(contractors12_110);
+  const resolvedExp125_224 = resolveListVectors(expenses125_224);
+
+  const nonOpInByMonth = outgoingsExtraMeta?.nonOpIncomeByMonth || zeros36();
+  const nonOpOutByMonth = outgoingsExtraMeta?.nonOpExpenseByMonth || zeros36();
+  const r300JsonByMonth = outgoingsExtraMeta?.r300JsonByMonth || blanks36();
+  const r304ByMonth = outgoingsExtraMeta?.actualVatCashByMonth || blanks36();
+  const r305ByMonth = outgoingsExtraMeta?.actualVatAccrualByMonth || blanks36();
+
+  const rowValuesBySheetNum = new Map();
+  for (const rc of resolvedContr12_110) rowValuesBySheetNum.set(rc.sheetRowNum, rc.vals);
+  for (const re of resolvedExp125_224) rowValuesBySheetNum.set(re.sheetRowNum, re.vals);
+
+  const salRollups = salariesResult?.monthlyRollups || [];
+
+  // Output arrays
+  const R6 = zeros36();
+  const R7 = blanks36();
+  const R8 = zeros36();
+  const R9 = zeros36();
+  const R111 = a112 === 0 ? blanks36() : zeros36();
+  const R113 = zeros36();
+  const R114 = blanks36();
+  const R116 = a112 === 0 ? blanks36() : zeros36();
+  const R118 = zeros36();
+  const R120 = zeros36();
+  const R121 = blanks36();
+  const R122 = zeros36();
+  const R123 = blanks36();
+  const R225 = zeros36();
+  const R226 = zeros36();
+  const R227 = zeros36();
+  const R228 = blanks36();
+  const R233 = zeros36();
+  const R234 = profitShareNone ? blanks36() : zeros36();
+  const R235 = zeros36();
+  const R236 = zeros36();
+  const R237 = profitShareNone ? blanks36() : zeros36();
+  const R242 = zeros36();
+  const R245 = zeros36();
+  const R246 = zeros36();
+  const R247 = zeros36();
+  const R250 = zeros36();
+  const R273 = zeros36();
+  const R293 = zeros36();
+
+  const { contractorCashByMonth: R243 } = computeContractorCashScheduleFromEntries({
+    contractorEntries,
+    outgoingItems,
+    tenantKeyInfo,
+    fyCalendar,
+  });
+
+  for (let m = 0; m < 36; m++) {
+    const ym = months[m]?.ym || "";
+    const sr = salRollups[m] || {};
+    const c = calcsRollups[m] || {};
+    const nb18 = toNumOrZero(nbToFindResult?.R18?.[m]);
+    const nb23 = toNumOrZero(nbToFindResult?.R23?.[m]);
+
+    const r6 = useGpNo ? toNumOrZero(sr.grossStaffCost) : toNumOrZero(sr.netDeliveryStaffCost);
+    const r7 = useGpNo ? "" : toNumOrZero(sr.netNonDeliveryStaffCost);
+    const r7Num = toNumOrZero(r7);
+    R6[m] = r6;
+    R7[m] = r7;
+
+    const confRev = toNumOrZero(c.confirmed_revenue);
+    const confDc = toNumOrZero(c.confirmed_direct_costs);
+    const pipeRev = toNumOrZero(c.pipeline_revenue);
+    const pipeDc = toNumOrZero(c.pipeline_direct_costs);
+    const perfR18 = confDc + pipeDc + nb23;
+    R9[m] = isIncome ? 0 : (isContrDC ? perfR18 : 0);
+
+    const r118 = row118Item ? resolveMonthlyLineCell_(row118Item, m, ym).value : 0;
+    R118[m] = r118;
+    R120[m] = useGpNo ? r118 : r118 * del118;
+    R121[m] = useGpNo ? "" : r118 * (1 - del118);
+
+    // Recharged expenses & Other expenses R225..R228 (`recoveryRow226ByMonth` is already negated)
+    const r226 = toNumOrZero(rechargedByMonth[m]);
+    const isForecastM = String(actualMonthFlags?.[m] || "Forecast").trim().toLowerCase() !== "actual";
+    const r300Blank = isBlankCell_(r300JsonByMonth[m]);
+    const r225 = isForecastM && r300Blank ? -r226 : 0;
+    R225[m] = r225;
+    R226[m] = r226;
+
+    let expSum = 0;
+    let expDel = 0;
+    let expNonDel = 0;
+    for (const re of resolvedExp125_224) {
+      const v = re.vals[m];
+      expSum += v;
+      expDel += v * re.delPct;
+      expNonDel += v * (1 - re.delPct);
+    }
+    const r227 = useGpNo ? expSum + r225 + r226 : expDel + r225 + r226;
+    const r228 = useGpNo ? "" : expNonDel;
+    R227[m] = r227;
+    R228[m] = r228;
+
+    // Dashboard invariants needed inside Outgoings R111 & R233
+    const perfR26 = isIncome
+      ? (confRev - confDc) + (pipeRev - pipeDc) + (nb18 - nb23)
+      : confRev + pipeRev + nb18;
+    const dashR9 = perfR26;
+    const dashR4 = isIncome ? confRev - confDc : confRev;
+    const dashR13 = useGpNo ? 0 : (isIncome || isContrDC ? r227 : perfR18);
+    const dashR14 = useGpNo ? 0 : (isIncome || isContrDC ? 0 : r227);
+    const dashR24 = useGpNo
+      ? (isIncome || isContrDC ? r227 : r227 + perfR18)
+      : toNumOrZero(r228);
+
+    // Contractor R12..R110 sums
+    let cSum = 0;
+    let cDel = 0;
+    let cNonDel = 0;
+    for (const rc of resolvedContr12_110) {
+      const v = rc.vals[m];
+      cSum += v;
+      cDel += v * rc.delPct;
+      cNonDel += v * (1 - rc.delPct);
+    }
+
+    // Check Outgoings!G112:AX112 "ZERO" gate
+    const r112Cell = row112Item ? resolveMonthlyLineCell_(row112Item, m, ym).raw : "";
+    const isZeroFlag = String(r112Cell || "").trim().toUpperCase() === "ZERO";
+    const makingUpActive = a112 !== 0 && !isZeroFlag;
+
+    // Fixed-point solve circular dependency R111 <-> R233..R236
+    let r111Val = 0;
+    let r235Val = 0;
+    let r233Val = 0;
+    let r234Val = 0;
+    let r236Val = 0;
+    let r113Val = 0;
+    let r114Val = 0;
+
+    for (let iter = 0; iter < 60; iter++) {
+      r113Val = useGpNo ? cSum + r111Val : cDel + r111Val * del111;
+      r114Val = useGpNo ? 0 : cNonDel + r111Val * (1 - del111);
+      r233Val = dashR9 - dashR13 - dashR14 - dashR24 - r6 - r7Num - R9[m] - r113Val - r114Val - r118;
+      r234Val = profitShareNone ? 0 : r233Val * profitSharePct;
+      const salTot = r6 + r7Num;
+      const next235 = salTot === 0 ? 0 : r234Val * (r6 / salTot);
+      r236Val = salTot === 0 ? 0 : r234Val * (r7Num / salTot);
+
+      let next111 = 0;
+      if (makingUpActive) {
+        const raw111 =
+          dashR9 * a112 - dashR13 - dashR14 - r6 - R9[m] - next235 - cDel - r118 * del118;
+        next111 = raw111 < 0 ? 0 : raw111;
+      }
+
+      if (Math.abs(next111 - r111Val) < 1e-11 && Math.abs(next235 - r235Val) < 1e-11) {
+        r111Val = next111;
+        r235Val = next235;
+        r113Val = useGpNo ? cSum + r111Val : cDel + r111Val * del111;
+        r114Val = useGpNo ? 0 : cNonDel + r111Val * (1 - del111);
+        r233Val = dashR9 - dashR13 - dashR14 - dashR24 - r6 - r7Num - R9[m] - r113Val - r114Val - r118;
+        r234Val = profitShareNone ? 0 : r233Val * profitSharePct;
+        r236Val = salTot === 0 ? 0 : r234Val * (r7Num / salTot);
+        break;
+      }
+      r111Val = next111;
+      r235Val = next235;
+    }
+
+    R111[m] = a112 === 0 ? "" : r111Val;
+    R113[m] = r113Val;
+    R114[m] = useGpNo ? "" : r114Val;
+    R233[m] = r233Val;
+    R234[m] = profitShareNone ? "" : r234Val;
+    R235[m] = r235Val;
+    R236[m] = r236Val;
+
+    R122[m] = useGpNo ? r6 + R9[m] + r113Val + r118 + (profitShareNone ? 0 : r234Val) : r6 + R9[m] + r113Val + R120[m] + r235Val;
+    R123[m] = useGpNo ? "" : r7Num + r114Val + r118 * (1 - del118) + r236Val;
+
+    // Verbatim Outgoings!R237 & Outgoings!R245 / R116 (confirmed only)
+    const confDcExpr = isIncome ? dashR13 : confDc + (isContrDC ? dashR13 : dashR14);
+    const innerBase = dashR4 * a112 - confDcExpr - r6 - cDel - r118 * del118;
+    const innerPos = innerBase < 0 ? 0 : innerBase;
+    const confProfit = dashR4 - confDcExpr - dashR24 - r6 - r7Num - cDel - cNonDel - r118 - innerPos;
+
+    R237[m] = profitShareNone ? "" : confProfit * profitSharePct;
+
+    let r245Val = 0;
+    // Verbatim Google Sheets `if(AL$111=0, 0, ...)`: blank "" !== 0 is true when a112 === 0!
+    if (R111[m] !== 0) {
+      const psFactor = r6 + r7Num === 0 ? 1 : profitSharePct * (r6 / (r6 + r7Num));
+      const raw245 = innerBase - confProfit * psFactor;
+      r245Val = raw245 < 0 ? 0 : raw245;
+    }
+    R245[m] = r245Val;
+    R116[m] = a112 === 0 ? "" : r245Val;
+
+    R273[m] = toNumOrZero(nonOpInByMonth[m]);
+    R293[m] = toNumOrZero(nonOpOutByMonth[m]);
+  }
+
+  // Row 8: Total amount leaving bank incl YearlyM13 profit share payment (`$T$234` at M12, `$AI$234` at M24)
+  const fy1PsTotal = sumRange36(R234, 0, 12);
+  const fy2PsTotal = sumRange36(R234, 12, 24);
+  const isYearlyM13 = profitSharePayment.toLowerCase() === "yearlym13";
+  for (let m = 0; m < 36; m++) {
+    const baseSalCash = toNumOrZero(salRollups[m]?.totalSalariesCash);
+    const psPay = isYearlyM13 ? (m === 12 ? fy1PsTotal : m === 24 ? fy2PsTotal : 0) : 0;
+    R8[m] = baseSalCash + psPay;
+  }
+
+  // Contractors R242, R246, R247 & Other expenses R250 (cash timing across Curr/Next)
+  const vatMult111 = isYes_(row111Item?.vat_applicable) ? 1 + vatRate : 1;
+  const pay111Next = String(row111Item?.payment_timing || "Next").trim() === "Next";
+  const row111ColFRaw = row111Item?.raw_scalars?.["5"];
+  const row111ColF = isBlankCell_(row111ColFRaw) ? 0 : toNumOrZero(row111ColFRaw);
+
+  // Include R111 alongside R12..R110 for R242 (`G$12:G$111`)
+  const contr12_111ForCash = [
+    ...resolvedContr12_110,
+    {
+      vatYes: isYes_(row111Item?.vat_applicable),
+      payTiming: String(row111Item?.payment_timing || "Next").trim(),
+      invTiming: String(row111Item?.invoice_timing || "Curr").trim(),
+      colF: row111ColF,
+      vals: R111.map(toNumOrZero),
+    },
+  ];
+
+  // Include R225 & R226 alongside R125..R224 for R250 (`G$125:G$226`)
+  const row225Item = itemsByRowNum.get(225);
+  const row226Item = itemsByRowNum.get(226);
+  const r226PayRaw =
+    row226Item?.raw_scalars && Object.prototype.hasOwnProperty.call(row226Item.raw_scalars, "3")
+      ? row226Item.raw_scalars["3"]
+      : "";
+  const r226InvRaw =
+    row226Item?.raw_scalars && Object.prototype.hasOwnProperty.call(row226Item.raw_scalars, "2")
+      ? row226Item.raw_scalars["2"]
+      : "";
+  const exp125_226ForCash = [
+    ...resolvedExp125_224,
+    {
+      name: String(row225Item?.name || "Recharged expenses (forecast)"),
+      vatYes: row225Item ? isYes_(row225Item.vat_applicable) : true,
+      payTiming: String(row225Item?.payment_timing || "Curr").trim(),
+      invTiming: String(row225Item?.invoice_timing || "Curr").trim(),
+      vals: R225,
+    },
+    {
+      name: String(row226Item?.name || "Recharged expenses recovery"),
+      vatYes: row226Item ? isYes_(row226Item.vat_applicable) : false,
+      payTiming: String(r226PayRaw ?? "").trim(),
+      invTiming: String(r226InvRaw ?? "").trim(),
+      vals: R226,
+    },
+  ];
+
+  for (let m = 0; m < 36; m++) {
+    let r242 = 0;
+    for (const rc of contr12_111ForCash) {
+      const vm = rc.vatYes ? 1 + vatRate : 1;
+      if (rc.payTiming === "Curr") {
+        r242 += m === 0 ? rc.vals[0] * vm * rc.colF : rc.vals[m] * vm;
+      } else if (m > 0) {
+        // Outgoings!R242 uses `$D<>"Curr"` for the prior-month lagged payout
+        r242 += rc.vals[m - 1] * vm;
+      }
+    }
+    R242[m] = r242;
+
+    let adj111 = 0;
+    if (m === 0) {
+      adj111 = pay111Next ? 0 : (toNumOrZero(R111[0]) - toNumOrZero(R245[0])) * vatMult111;
+    } else {
+      const srcIdx = pay111Next ? m - 1 : m;
+      adj111 = (toNumOrZero(R111[srcIdx]) - toNumOrZero(R245[srcIdx])) * vatMult111;
+    }
+    R246[m] = R242[m] - adj111;
+    R247[m] = toNumOrZero(R243[m]) - adj111;
+
+    let r250 = 0;
+    for (const re of exp125_226ForCash) {
+      // Exact Google Sheets case-sensitive `REGEXMATCH($A, "Depreciation")`
+      if (re.name.includes("Depreciation")) continue;
+      const vm = re.vatYes ? 1 + vatRate : 1;
+      if (re.payTiming === "Curr") {
+        r250 += re.vals[m] * vm;
+      } else if (re.payTiming === "Next" && m > 0) {
+        // Note: R250 checks `$D="Next"` (so blank `payTiming` like R226 yields 0)
+        r250 += re.vals[m - 1] * vm;
+      }
+    }
+    R250[m] = r250;
+  }
+
+  return {
+    R6, R7, R8, R9,
+    R111, R113, R114, R116, R118, R120, R121, R122, R123,
+    R225, R226, R227, R228,
+    R233, R234, R235, R236, R237,
+    R242, R243, R245, R246, R247, R250,
+    R273, R293,
+    R304: r304ByMonth,
+    R305: r305ByMonth,
+    rowValuesBySheetNum,
+    contr12_111ForCash,
+    exp125_226ForCash,
+    del118,
+  };
+}

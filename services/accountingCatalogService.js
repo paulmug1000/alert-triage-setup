@@ -25,7 +25,7 @@ import {
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { memoryCache, invalidatePmaClientCache } from "./cacheService.js";
-import { resolveAssignedAlertsInMemoryAndCache, reopenUnassignedInvoiceAlertsInMemory } from "./alertState.js";
+import { resolveAssignedAlertsInMemoryAndCache, reopenUnassignedAlertsInMemory } from "./alertState.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { logPulseActivity } from "./pulseLogger.js";
 import { buildRetainerChildPlaceholderSlot } from "./retainers.js";
@@ -33,6 +33,7 @@ import {
   isPlaceholderInvoice,
   isPlaceholderExpense,
   formatInvoiceRefForSheet,
+  formatTextForSheetUserEntered,
   toSheetDateFormat,
   parseSheetDate,
   canonicalizeInvoiceStatus,
@@ -1559,13 +1560,13 @@ export function buildInvoiceWriteValues_(inv) {
 }
 
 export function buildExpenseWriteValues_(exp) {
-  const desc = sanitizeFormulaInput(exp.displayDescription || buildExpenseDescription_(exp));
+  const desc = formatTextForSheetUserEntered(exp.displayDescription || buildExpenseDescription_(exp));
   const amt = round2_(exp.amount);
-  const vat = exp.vatYesNo || (round2_(exp.vatAmount) > 0.005 ? "Yes" : "No");
+  const vat = formatTextForSheetUserEntered(exp.vatYesNo || (round2_(exp.vatAmount) > 0.005 ? "Yes" : "No"));
   const dt = exp.date ? (toSheetDateFormat(exp.date) || exp.date) : "";
   const days = parseInt(exp.daysToPay, 10) || 30;
-  const status = sanitizeFormulaInput(canonicalizeExpenseStatus(exp.status || "Received"));
-  const id = sanitizeFormulaInput(exp.appId || "");
+  const status = formatTextForSheetUserEntered(canonicalizeExpenseStatus(exp.status || "Received"));
+  const id = formatTextForSheetUserEntered(exp.appId || "");
   return [desc, amt, vat, dt, days, status, id];
 }
 
@@ -1765,12 +1766,13 @@ export async function batchAssignOrUnassignJobItems({
           sessionId,
         }).catch(() => { })
         : Promise.resolve(),
-      directBatchRes.unassignedInvoiceNos?.length > 0
-        ? reopenUnassignedInvoiceAlertsInMemory(sheets, {
+      (directBatchRes.unassignedInvoiceNos?.length > 0 || directBatchRes.unassignedExpenseIds?.length > 0)
+        ? reopenUnassignedAlertsInMemory(sheets, {
           acSheetId: automationCommanderSheetId,
           clientName: tenantClient,
           clientSheetId: cleanClientSheetId,
-          invoiceNos: directBatchRes.unassignedInvoiceNos,
+          invoiceNos: directBatchRes.unassignedInvoiceNos || [],
+          expenseIds: directBatchRes.unassignedExpenseIds || [],
           confirmedRows: directBatchRes.allRowsMapped,
         }).catch(() => { })
         : Promise.resolve(),
@@ -1890,6 +1892,7 @@ export async function batchAssignOrUnassignJobItems({
   let assignedCount = 0;
   const resolvedAlertKeys = [];
   const unassignedInvoiceNos = [];
+  const unassignedExpenseIds = [];
 
   // Step A: Unassign selected keys from this job (including all sibling part-paid tranches)
   for (const rawKey of unassignList) {
@@ -1905,6 +1908,15 @@ export async function batchAssignOrUnassignJobItems({
         const removedRef = String(snapshot[refCol] || "").trim();
         if (removedRef && !isPlaceholderInvoice(removedRef)) {
           unassignedInvoiceNos.push(removedRef);
+        }
+      } else if (itemType !== "invoice" && snapshot) {
+        const expIdCol = p.slotNum === 1 ? 81 : p.slotNum === 2 ? 88 : 95;
+        const removedAppId = String(snapshot[expIdCol] || "").trim();
+        if (
+          removedAppId &&
+          !isPlaceholderExpense(removedAppId, String(snapshot[expIdCol - 6] || ""), String(snapshot[expIdCol - 1] || ""))
+        ) {
+          unassignedExpenseIds.push(removedAppId);
         }
       }
       const blankVals = ["", "", "", "", "", "", ""];
@@ -2085,12 +2097,13 @@ export async function batchAssignOrUnassignJobItems({
         sessionId,
       }).catch(() => { })
       : Promise.resolve(),
-    unassignedInvoiceNos.length > 0
-      ? reopenUnassignedInvoiceAlertsInMemory(sheets, {
+    (unassignedInvoiceNos.length > 0 || unassignedExpenseIds.length > 0)
+      ? reopenUnassignedAlertsInMemory(sheets, {
         acSheetId: automationCommanderSheetId,
         clientName: tenantClient,
         clientSheetId: cleanClientSheetId,
         invoiceNos: unassignedInvoiceNos,
+        expenseIds: unassignedExpenseIds,
         confirmedRows: group.allRows,
       }).catch(() => { })
       : Promise.resolve(),
@@ -2391,13 +2404,13 @@ export async function moveAccountingItemToJob({
             sanitizeFormulaInput(normalizeStr_(rawRow[baseCol + 6])),
           ]
           : [
-            sanitizeFormulaInput(normalizeStr_(rawRow[baseCol])),
+            formatTextForSheetUserEntered(normalizeStr_(rawRow[baseCol])),
             round2_(parseMoney_(rawRow[baseCol + 1])),
-            normalizeStr_(rawRow[baseCol + 2]) || "No",
+            formatTextForSheetUserEntered(normalizeStr_(rawRow[baseCol + 2]) || "No"),
             rawRow[baseCol + 3] ? (toSheetDateFormat(rawRow[baseCol + 3]) || rawRow[baseCol + 3]) : "",
             rawRow[baseCol + 4] || 30,
-            sanitizeFormulaInput(canonicalizeExpenseStatus(rawRow[baseCol + 5] ?? "")),
-            sanitizeFormulaInput(normalizeStr_(rawRow[baseCol + 6])),
+            formatTextForSheetUserEntered(canonicalizeExpenseStatus(rawRow[baseCol + 5] ?? "")),
+            formatTextForSheetUserEntered(normalizeStr_(rawRow[baseCol + 6])),
           ];
       const targetMonthKey = itemType === "invoice" ? toMonthKey_(rawRow[baseCol + 2]) : toMonthKey_(rawRow[baseCol + 3]);
       return { p, trancheVals, targetMonthKey };

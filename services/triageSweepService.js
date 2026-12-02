@@ -3522,7 +3522,12 @@ export async function handleRunFlagSweep(req, res, sheets) {
           const clientExpHashes = allExpenseFreshHashesByClient.get(item.clientName);
           const staleRows = memoryRows.filter(r => {
             if (r.clientName !== item.clientName) return false;
-            const isEligibleStatus = (r.status === "cached" || r.status === "pending_automation" || (item.category === "proactive" && r.status === "task"));
+            const isEligibleStatus = (
+              r.status === "cached" ||
+              r.status === "pending_automation" ||
+              (item.category === "proactive" && r.status === "task") ||
+              (item.category === "discrepancy" && r.status === "accepted" && !String(r.ignoreReason || "").trim())
+            );
             if (!isEligibleStatus) return false;
             if (r.alertType === item.alertType) {
               return !freshHashes.has(r.fingerprintHash);

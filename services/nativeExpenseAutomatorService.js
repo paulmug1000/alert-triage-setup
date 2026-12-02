@@ -69,6 +69,12 @@ import { pullNativeAccountingDirectCosts } from "./nativeAccountingPullService.j
 import { sanitizeSheetCell_ } from "./nativeConnectorUtils.js";
 import { insertAutomationLogEntries } from "./nativeSyncOrchestratorService.js";
 import { invalidateClientActivityCache } from "./activityService.js";
+import { invalidatePmaClientCache } from "./cacheService.js";
+import {
+  resolveAssignedAlertsInMemoryAndCache,
+  reconcileResolvedDiscrepancyAlertsInMemoryAndCache,
+} from "./alertState.js";
+import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
 import { formatGasDate } from "./gasRuntime/sheetValueUtils.js";
 import {
   evaluateOutgoingsMasterTab,
@@ -1176,6 +1182,8 @@ export function evaluatePushExpDetails_({
   if (!dirCompTab || !alertTab) {
     return {
       count: 0,
+      createdCount: 0,
+      processedExpenseIds: [],
       logs: ["Error: Expense Matching - 'DirComp' or 'DataChgAlert' sheet not found."],
       hasError: true,
       error: "'DirComp' or 'DataChgAlert' sheet not found.",
@@ -1214,6 +1222,8 @@ export function evaluatePushExpDetails_({
   if (colPush === -1 || colAppId === -1 || colAppAmt === -1) {
     return {
       count: 0,
+      createdCount: 0,
+      processedExpenseIds: [],
       logs: ["Error: Expense Matching - Missing required push columns in DirComp."],
       hasError: true,
       error: "Missing required push columns in DirComp.",
@@ -1223,12 +1233,14 @@ export function evaluatePushExpDetails_({
   try {
     getKeyInfoCellValue_(keyInfoTab, "X28", true);
   } catch (e) {
-    return { count: 0, logs: ["Error: Expense Matching - " + e.message], hasError: true, error: e.message };
+    return { count: 0, createdCount: 0, processedExpenseIds: [], logs: ["Error: Expense Matching - " + e.message], hasError: true, error: e.message };
   }
 
   if (!confirmedTab || !outgoingsTab) {
     return {
       count: 0,
+      createdCount: 0,
+      processedExpenseIds: [],
       logs: ["Error: Expense Matching - 'Confirmed' or 'Outgoings' sheet not found in Client Spreadsheet."],
       hasError: true,
       error: "'Confirmed' or 'Outgoings' sheet not found in Client Spreadsheet.",
@@ -1295,6 +1307,7 @@ export function evaluatePushExpDetails_({
 
   let updateCount = 0;
   let createdCount = 0;
+  const processedExpenseIds = new Set();
   const checkboxesToClear = [];
   const processingQueue = [];
   for (let i = 5; i < data.length; i++) {
@@ -1339,6 +1352,7 @@ export function evaluatePushExpDetails_({
         const didUpdate = processUpdatesForMatches(globalMatches, appData, true, false);
         if (didUpdate) {
           updateCount++;
+          if (appId) processedExpenseIds.add(appId);
           logs.push(`[Outgoings] Updated existing entry for ${appData.desc} (£${appData.amt})`);
         }
         continue;
@@ -1402,10 +1416,12 @@ export function evaluatePushExpDetails_({
           createOutgoingsExpense_(outgoingsTab, outData, outHeaders, appData, nowDate);
           updateCount++;
           createdCount++;
+          if (appId) processedExpenseIds.add(appId);
           logs.push(`[Outgoings] Created New Row: ${appData.desc} (£${appData.amt})`);
         }
       } else {
         updateCount++;
+        if (appId) processedExpenseIds.add(appId);
       }
     } else if (mismatchCols.some((idx) => idx !== -1 && row[idx] === 1) || true) {
       if (!appId) continue;
@@ -1473,7 +1489,10 @@ export function evaluatePushExpDetails_({
           logs.push(`[Outgoings] Updated Row: ${appData.desc} (£${appData.amt})`);
         }
       }
-      if (didUpdate) updateCount++;
+      if (didUpdate) {
+        updateCount++;
+        if (appId) processedExpenseIds.add(appId);
+      }
     }
   }
 
@@ -1482,7 +1501,7 @@ export function evaluatePushExpDetails_({
   }
   alertTab.setCell(2, 55, createdCount, { recordRemote: false }); // BC2
 
-  return { count: updateCount, createdCount, logs };
+  return { count: updateCount, createdCount, processedExpenseIds: Array.from(processedExpenseIds), logs };
 }
 
 // ============================================================================
@@ -4254,6 +4273,7 @@ export async function runNativeExpenseSequenceDirect(
   let expPullResult = null;
   let expPullError = null;
   let postMatchGrids = null;
+  let processedExpenseIds = [];
 
   try {
     await progress("Starting expense sequence...");
@@ -4456,12 +4476,14 @@ export async function runNativeExpenseSequenceDirect(
       nowDate,
     });
     let pushCount = 0;
+    processedExpenseIds = [];
     if (pushRes.hasError || pushRes.error) {
       logs.push(`Error: Expense Matching - ${pushRes.error}`);
       hasExpErrors = true;
       if (!firstError) firstError = `Error: Expense Matching - ${pushRes.error}`;
     } else {
       pushCount = pushRes.count || 0;
+      processedExpenseIds = pushRes.processedExpenseIds || [];
       if (pushCount > 0) {
         let pMsg = `Pushed ${pushCount} Expense Updates from Xero.`;
         if (pushRes.logs && pushRes.logs.length > 0) pMsg += "\n" + pushRes.logs.join("\n");
@@ -4750,7 +4772,50 @@ export async function runNativeExpenseSequenceDirect(
 
     invalidateClientRelationalMasterCache(ctx.clientName);
     invalidateClientNativeMasterCompCache(ctx.clientName);
-    await computeAndPersistNativeMasterComparisons(ctx, { domains: ["dir"], source: "db" }).catch(() => { });
+    const compRes = await computeAndPersistNativeMasterComparisons(ctx, { domains: ["dir"], source: "db" }).catch(() => null);
+    await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "outgoings", "cash", "views"]).catch(() => { });
+    if (processedExpenseIds.length > 0) {
+      await resolveAssignedAlertsInMemoryAndCache(null, {
+        clientName: ctx.clientName,
+        expenseIds: processedExpenseIds,
+        resolvedStatus: "auto_resolved",
+      }).catch(() => { });
+    }
+    try {
+      let activeExpenseDiscrIds = null;
+      if (String(ctx.comparisonExecMode || "").toLowerCase() === "relational") {
+        const relDisc = await loadRelationalDiscrepancies(ctx, {
+          domain: "dir",
+          side: "app_vs_pulse",
+          onlyFlagged: true,
+        }).catch(() => null);
+        if (Array.isArray(relDisc?.rows)) {
+          activeExpenseDiscrIds = new Set();
+          for (const dRow of relDisc.rows) {
+            const flags = dRow.discrepancy_flags || {};
+            if (!Object.values(flags).some(Boolean)) continue;
+            const txId = String(dRow.app_snapshot?.txId || "").trim().replace(/^#/, "");
+            if (txId) activeExpenseDiscrIds.add(txId);
+          }
+        }
+      } else if (Array.isArray(compRes?.grids?.DirComp)) {
+        activeExpenseDiscrIds = new Set();
+        const dirCompGrid = compRes.grids.DirComp;
+        for (let r = 5; r < dirCompGrid.length; r++) {
+          const row = dirCompGrid[r] || [];
+          const hasFlag = [40, 42, 43, 44, 45, 46, 47].some((c) => row[c] === 1 || String(row[c] || "").trim() === "1");
+          if (!hasFlag) continue;
+          const txId = String(row[6] || "").trim().replace(/^#/, "");
+          if (txId) activeExpenseDiscrIds.add(txId);
+        }
+      }
+      if (activeExpenseDiscrIds instanceof Set) {
+        await reconcileResolvedDiscrepancyAlertsInMemoryAndCache(null, {
+          clientName: ctx.clientName,
+          activeExpenseDiscrIds,
+        }).catch(() => { });
+      }
+    } catch (_) { }
     await invalidateClientActivityCache(ctx.clientName).catch(() => { });
   }
 

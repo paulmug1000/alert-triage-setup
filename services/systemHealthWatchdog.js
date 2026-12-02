@@ -24,6 +24,7 @@ import { isBlueprintV2FormulasPayload, expandFormulasGridV2_ } from "./masterEng
 import { getCanonicalAcSheetId } from "./userPermissions.js";
 import { getSheetsClient } from "./sheetsClient.js";
 import { logPmaActivity } from "./pmaLogger.js";
+import { isEmptyGhostFormulaSlot_ } from "./phase8BridgeLayoutService.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/systemHealthWatchdog.js must never run in browser code.");
@@ -346,6 +347,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
   const errorClientsMap = new Map();
   const legacyErrorClientsMap = new Map();
   const wipedFormulaIssues = [];
+  const ghostSlotIssues = [];
 
   const addErrorSample = (clientName, loc, tabLabel = "") => {
     const resolvedTab = tabLabel || String(loc).split("!")[0];
@@ -518,6 +520,87 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
         hasDriveLag,
       });
     }
+
+    // 2b. Ghost formula-only slots & duplicate =AG/=AH clones on the same job
+    try {
+      const [cInvs, cExps] = await Promise.all([
+        fetchPagedWatchdogRows_(
+          client,
+          "pulse_job_invoices",
+          "id, job_id, row_offset, slot_index, amount, invoice_ref, send_date, status, of_which_recharged, cost_month, is_placeholder, custom_formulas, cell_notes, field_notes",
+          (q) => q.eq("client_id", c.id)
+        ).catch(() => []),
+        fetchPagedWatchdogRows_(
+          client,
+          "pulse_job_expenses",
+          "id, job_id, row_offset, slot_index, amount, external_app_id, description, received_date, status, is_placeholder, custom_formulas, cell_notes, field_notes",
+          (q) => q.eq("client_id", c.id)
+        ).catch(() => []),
+      ]);
+
+      let ghostCount = 0;
+      let duplicateCloneCount = 0;
+      const sampleSet = new Set();
+      const formatJobSample_ = (jobId) => {
+        const j = jobById.get(jobId);
+        if (!j) return `Job ${String(jobId || "").slice(0, 8)}`;
+        const tabLabel = String(j.tab_type || "confirmed").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
+        const label = [j.customer_name, j.job_name].filter(Boolean).join(" — ");
+        return `${tabLabel} Row ${j.sheet_row_num || "?"}${label ? ` (${label})` : ""}`;
+      };
+
+      const invByJobFormula = new Map();
+      for (const inv of cInvs) {
+        if (isEmptyGhostFormulaSlot_(inv, "invoice")) {
+          ghostCount++;
+          if (sampleSet.size < 5) sampleSet.add(formatJobSample_(inv.job_id));
+        }
+        const rawF = String(inv?.custom_formulas?.["0"] || "").trim();
+        if (/^=\$?AG\$?\d+$/i.test(rawF)) {
+          const k = `${inv.job_id}::${rawF.toUpperCase()}`;
+          if (!invByJobFormula.has(k)) invByJobFormula.set(k, []);
+          invByJobFormula.get(k).push(inv);
+        }
+      }
+      for (const list of invByJobFormula.values()) {
+        if (list.length >= 2 && list.some((i) => !String(i.invoice_ref || "").trim())) {
+          duplicateCloneCount += list.length - 1;
+          if (sampleSet.size < 5) sampleSet.add(formatJobSample_(list[0].job_id));
+        }
+      }
+
+      const expByJobFormula = new Map();
+      for (const exp of cExps) {
+        if (isEmptyGhostFormulaSlot_(exp, "expense")) {
+          ghostCount++;
+          if (sampleSet.size < 5) sampleSet.add(formatJobSample_(exp.job_id));
+        }
+        const rawF = String(exp?.custom_formulas?.["1"] || "").trim();
+        if (/^=\$?AH\$?\d+$/i.test(rawF)) {
+          const k = `${exp.job_id}::${rawF.toUpperCase()}`;
+          if (!expByJobFormula.has(k)) expByJobFormula.set(k, []);
+          expByJobFormula.get(k).push(exp);
+        }
+      }
+      for (const list of expByJobFormula.values()) {
+        if (
+          list.length >= 2 &&
+          list.some((e) => !String(e.external_app_id || "").trim() && !String(e.description || "").trim())
+        ) {
+          duplicateCloneCount += list.length - 1;
+          if (sampleSet.size < 5) sampleSet.add(formatJobSample_(list[0].job_id));
+        }
+      }
+
+      if (ghostCount > 0 || duplicateCloneCount > 0) {
+        ghostSlotIssues.push({
+          clientName: cName,
+          ghostCount,
+          duplicateCloneCount,
+          samples: [...sampleSet],
+        });
+      }
+    } catch (_) { }
 
     const hasConfJobs = cJobs.some(
       (j) => String(j.tab_type || "confirmed").toLowerCase() === "confirmed" && !isBlankTemplatePulseJob_(j)
@@ -763,6 +846,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     criticalErrorClients: [...errorClientsMap.values()],
     legacyFormulaErrorClients: [...legacyErrorClientsMap.values()],
     wipedFormulaIssues,
+    ghostSlotIssues,
   };
 
   await client.from("system_config").upsert({
@@ -1272,6 +1356,28 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
       needsEmail: true,
       title: "Pre-write circuit breaker tripped or automator aborted safely",
       detail: samples.join("; "),
+    });
+  }
+
+  // 12. Ghost formula-only slots & duplicate =AG/=AH clones
+  const ghostSlotIssues = Array.isArray(integrityTelemetry?.ghostSlotIssues) ? integrityTelemetry.ghostSlotIssues : [];
+  if (ghostSlotIssues.length > 0) {
+    const hasClones = ghostSlotIssues.some((g) => Number(g.duplicateCloneCount || 0) > 0);
+    issues.push({
+      id: "ghost_formula_slots",
+      severity: hasClones ? "critical" : "warning",
+      immediateEmail: hasClones,
+      needsEmail: true,
+      title: `Ghost or cloned formula slot(s) detected across ${ghostSlotIssues.length} client(s)`,
+      detail: ghostSlotIssues
+        .slice(0, 5)
+        .map(
+          (g) =>
+            `${g.clientName} (ghosts=${g.ghostCount}, clones=${g.duplicateCloneCount}${
+              Array.isArray(g.samples) && g.samples.length > 0 ? `: ${g.samples.slice(0, 2).join(", ")}` : ""
+            })`
+        )
+        .join("; "),
     });
   }
 

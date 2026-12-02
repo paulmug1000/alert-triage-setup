@@ -11,6 +11,7 @@ import {
   handleUpdateVariableRetainerBase,
   handleUpdateVariableRetainerMonth,
   handleSaveVariableRetainerSeries_,
+  handleConvertJobToVariableRetainer,
   retDetectIntervalMonths,
   executeChangeRetainerEndDate,
   executeChangeRetainerStartDate,
@@ -33,6 +34,7 @@ import {
   canonicalizeInvoiceStatus,
   canonicalizeExpenseStatus,
   formatInvoiceRefForSheet,
+  formatTextForSheetUserEntered,
   toSheetDateFormat,
   parseSheetDate,
   hasActiveCrmIntegration,
@@ -55,6 +57,7 @@ import {
   validateDateRange,
   resolveEditableJobSheetMeta,
   isContiguousJobChildRow,
+  evaluateVariableRetainerConversionEligibility,
 } from "../../../utils/helpers.js";
 
 // Helper to convert 0-indexed column number to letters (e.g. 0 -> A, 27 -> AB)
@@ -268,16 +271,16 @@ function applyParentRowValues(rowArray, job, cols, invoiceSlots, expenseSlots, o
   const { isJobCosting = false, sheetName = "Confirmed", rowNum = 2, canEnterFormulas = false } = options;
 
   // Basic Info
-  if (cols.client !== -1 && job.client !== undefined) rowArray[cols.client] = parseText(job.client);
-  if (cols.jobName !== -1 && job.jobName !== undefined) rowArray[cols.jobName] = parseText(job.jobName);
-  if (cols.projectCode !== -1 && job.projectCode !== undefined) rowArray[cols.projectCode] = parseText(job.projectCode);
+  if (cols.client !== -1 && job.client !== undefined) rowArray[cols.client] = formatTextForSheetUserEntered(job.client);
+  if (cols.jobName !== -1 && job.jobName !== undefined) rowArray[cols.jobName] = formatTextForSheetUserEntered(job.jobName);
+  if (cols.projectCode !== -1 && job.projectCode !== undefined) rowArray[cols.projectCode] = formatTextForSheetUserEntered(job.projectCode);
   if (cols.lead !== -1 && job.lead !== undefined) rowArray[cols.lead] = parseText(job.lead);
   if (cols.dateConfirmed !== -1 && job.dateConfirmed !== undefined) rowArray[cols.dateConfirmed] = formatDate(job.dateConfirmed);
-  if (cols.leadSource !== -1 && job.leadSource !== undefined) rowArray[cols.leadSource] = parseText(job.leadSource);
-  if (cols.splitStr !== -1 && job.splitStr !== undefined) rowArray[cols.splitStr] = parseText(job.splitStr);
-  if (cols.vat !== -1 && job.vat !== undefined) rowArray[cols.vat] = parseText(job.vat);
-  if (cols.projectRetainer !== -1 && job.projectRetainer !== undefined) rowArray[cols.projectRetainer] = parseText(job.projectRetainer);
-  if (cols.productLine !== -1 && job.productLine !== undefined) rowArray[cols.productLine] = parseText(job.productLine);
+  if (cols.leadSource !== -1 && job.leadSource !== undefined) rowArray[cols.leadSource] = formatTextForSheetUserEntered(job.leadSource);
+  if (cols.splitStr !== -1 && job.splitStr !== undefined) rowArray[cols.splitStr] = formatTextForSheetUserEntered(job.splitStr);
+  if (cols.vat !== -1 && job.vat !== undefined) rowArray[cols.vat] = formatTextForSheetUserEntered(job.vat);
+  if (cols.projectRetainer !== -1 && job.projectRetainer !== undefined) rowArray[cols.projectRetainer] = formatTextForSheetUserEntered(job.projectRetainer);
+  if (cols.productLine !== -1 && job.productLine !== undefined) rowArray[cols.productLine] = formatTextForSheetUserEntered(job.productLine);
 
   const isRet = String(job.projectRetainer || "").trim().toLowerCase() === "retainer";
   const resolvedEndDate =
@@ -350,7 +353,7 @@ function applyParentRowValues(rowArray, job, cols, invoiceSlots, expenseSlots, o
         rowArray[cols.propSuccFeeRec] = parseText(job.propSuccFeeRec);
       }
       if (cols.invNo !== -1 && job.invNo !== undefined) {
-        rowArray[cols.invNo] = parseText(job.invNo);
+        rowArray[cols.invNo] = formatTextForSheetUserEntered(job.invNo);
       }
 
       const fMap = getJobCostingRowFormulasMap(sheetName, rowNum);
@@ -427,13 +430,13 @@ function applyParentRowValues(rowArray, job, cols, invoiceSlots, expenseSlots, o
     const dirMap = cols.dir[s - 1];
     const exp = expenseSlots?.[s];
     if (exp) {
-      if (dirMap.desc !== -1) rowArray[dirMap.desc] = parseText(exp.desc);
+      if (dirMap.desc !== -1) rowArray[dirMap.desc] = formatTextForSheetUserEntered(exp.desc);
       if (dirMap.amount !== -1) rowArray[dirMap.amount] = parseMoney(exp.amount);
-      if (dirMap.vat !== -1) rowArray[dirMap.vat] = parseText(exp.vat || "Yes");
+      if (dirMap.vat !== -1) rowArray[dirMap.vat] = formatTextForSheetUserEntered(exp.vat || "Yes");
       if (dirMap.recDate !== -1) rowArray[dirMap.recDate] = formatDate(exp.recDate);
       if (dirMap.days !== -1) rowArray[dirMap.days] = parseNumber(exp.days, 30);
-      if (dirMap.status !== -1) rowArray[dirMap.status] = parseExpenseStatus(exp.status);
-      if (dirMap.appId !== -1 && exp.appId !== undefined) rowArray[dirMap.appId] = parseText(exp.appId);
+      if (dirMap.status !== -1) rowArray[dirMap.status] = formatTextForSheetUserEntered(parseExpenseStatus(exp.status));
+      if (dirMap.appId !== -1 && exp.appId !== undefined) rowArray[dirMap.appId] = formatTextForSheetUserEntered(exp.appId);
     } else {
       if (dirMap.desc !== -1) rowArray[dirMap.desc] = "";
       if (dirMap.amount !== -1) rowArray[dirMap.amount] = "";
@@ -455,9 +458,9 @@ function applyChildRowValues(rowArray, job, cols, invoiceSlots, expenseSlots, op
   const { isJobCosting = false, sheetName = "Confirmed", rowNum = 3 } = options;
 
   // Inherit Client, Job name, and VAT status from parent (critical for VAT & calculation formulas)
-  if (cols.client !== -1 && job.client !== undefined) rowArray[cols.client] = parseText(job.client);
-  if (cols.jobName !== -1 && job.jobName !== undefined) rowArray[cols.jobName] = parseText(job.jobName);
-  if (cols.vat !== -1 && job.vat !== undefined) rowArray[cols.vat] = parseText(job.vat);
+  if (cols.client !== -1 && job.client !== undefined) rowArray[cols.client] = formatTextForSheetUserEntered(job.client);
+  if (cols.jobName !== -1 && job.jobName !== undefined) rowArray[cols.jobName] = formatTextForSheetUserEntered(job.jobName);
+  if (cols.vat !== -1 && job.vat !== undefined) rowArray[cols.vat] = formatTextForSheetUserEntered(job.vat);
 
   // Clear non-inherited fields so child rows never have duplicate revenue, costs, dates, etc.
   if (cols.dateConfirmed !== -1) rowArray[cols.dateConfirmed] = "";
@@ -519,13 +522,13 @@ function applyChildRowValues(rowArray, job, cols, invoiceSlots, expenseSlots, op
     const dirMap = cols.dir[s - 1];
     const exp = expenseSlots?.[s];
     if (exp) {
-      if (dirMap.desc !== -1) rowArray[dirMap.desc] = parseText(exp.desc);
+      if (dirMap.desc !== -1) rowArray[dirMap.desc] = formatTextForSheetUserEntered(exp.desc);
       if (dirMap.amount !== -1) rowArray[dirMap.amount] = parseMoney(exp.amount);
-      if (dirMap.vat !== -1) rowArray[dirMap.vat] = parseText(exp.vat || "Yes");
+      if (dirMap.vat !== -1) rowArray[dirMap.vat] = formatTextForSheetUserEntered(exp.vat || "Yes");
       if (dirMap.recDate !== -1) rowArray[dirMap.recDate] = formatDate(exp.recDate);
       if (dirMap.days !== -1) rowArray[dirMap.days] = parseNumber(exp.days, 30);
-      if (dirMap.status !== -1) rowArray[dirMap.status] = parseExpenseStatus(exp.status);
-      if (dirMap.appId !== -1 && exp.appId !== undefined) rowArray[dirMap.appId] = parseText(exp.appId);
+      if (dirMap.status !== -1) rowArray[dirMap.status] = formatTextForSheetUserEntered(parseExpenseStatus(exp.status));
+      if (dirMap.appId !== -1 && exp.appId !== undefined) rowArray[dirMap.appId] = formatTextForSheetUserEntered(exp.appId);
     } else {
       if (dirMap.desc !== -1) rowArray[dirMap.desc] = "";
       if (dirMap.amount !== -1) rowArray[dirMap.amount] = "";
@@ -565,7 +568,8 @@ export default async function handler(req, res) {
 
   const isVarRetainerAction =
     bodyAction === "update_variable_retainer_base" ||
-    bodyAction === "update_variable_retainer_month";
+    bodyAction === "update_variable_retainer_month" ||
+    bodyAction === "convert_job_to_variable_retainer";
 
   if (!clientSheetId || (!job && !isVarRetainerAction)) {
     return res.status(400).json({ success: false, error: "clientSheetId and job object are required" });
@@ -607,13 +611,18 @@ export default async function handler(req, res) {
     if (isVarRetainerAction) {
       const delegatedReq = {
         ...req,
+        sessionUser,
         body: {
           ...(req.body || {}),
           clientSheetId,
           clientName: verifiedClientName || clientName || "",
+          ...(bodyAction === "convert_job_to_variable_retainer" ? { isPortal: true } : {}),
         },
       };
       const safeRes = makeSafeVarRes_();
+      if (bodyAction === "convert_job_to_variable_retainer") {
+        return await handleConvertJobToVariableRetainer(delegatedReq, safeRes, sheets);
+      }
       if (bodyAction === "update_variable_retainer_base") {
         return await handleUpdateVariableRetainerBase(delegatedReq, safeRes, sheets);
       }
@@ -1149,6 +1158,28 @@ export default async function handler(req, res) {
 
     // Creating a new Confirmed Variable Retainer (or promoting Pipeline -> Confirmed) provisions monthly series rows
     if (isTargetConfirmed && isVarRetainer && isNewJob) {
+      if (isSheetChange) {
+        const promoElig = evaluateVariableRetainerConversionEligibility({
+          isPipeline: false,
+          invoices: validInvoices,
+          expenses: validExpenses,
+          isAdmin: Boolean(sessionUser?.isAdmin),
+        });
+        if (!promoElig.eligible) {
+          return res.status(400).json({
+            success: false,
+            error: sessionUser?.isAdmin ? promoElig.reason : sanitizeSpreadsheetTerms(promoElig.reason),
+          });
+        }
+      }
+      const promoEligForVals = isSheetChange
+        ? evaluateVariableRetainerConversionEligibility({
+            isPipeline: false,
+            invoices: validInvoices,
+            expenses: validExpenses,
+            isAdmin: Boolean(sessionUser?.isAdmin),
+          })
+        : null;
       const seriesTag = incomingAeTag || existingAeTag;
       const baseRevVal = seriesTag?.baseRev ?? (parseMoneyVal(job.revenue) || 0);
       const baseDcVal = seriesTag?.baseDC ?? (parseMoneyVal(job.directCosts) || 0);
@@ -1167,8 +1198,9 @@ export default async function handler(req, res) {
         endDate: job.noEndDate ? NO_END_DATE_SHEET_VALUE : formatDate(job.endDate),
         noEndDate: Boolean(job.noEndDate || isNoEndDateSentinel(job.endDate)),
         invoiceSendDay: job.invoiceSendDay ?? seriesTag?.sendDay ?? null,
-        initialInvoices: validInvoices,
-        initialExpenses: validExpenses,
+        initialInvoices: isSheetChange ? promoEligForVals.realInvoices : validInvoices,
+        initialExpenses: isSheetChange ? promoEligForVals.realExpenses : validExpenses,
+        ...(isSheetChange && promoEligForVals?.actualMonthYm ? { initialActualsMonthYm: promoEligForVals.actualMonthYm } : {}),
         setDateConf: true,
       });
       if (!varRes.success) {

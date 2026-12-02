@@ -901,22 +901,60 @@ export function sanitizeJobSlice(slice, { isJobCosting = false, isPrimaryRange =
   });
 }
 
+const SLICE_PRIMARY_TEXT_IDX = new Set([0, 1, 2, 4, 7, 27, 30, 34, 35, 36]);
+const SLICE_INVOICE_TEXT_OFFSET = new Set([1, 4]); // ref, status (within each 7-col slot starting at AP=41)
+const SLICE_EXPENSE_TEXT_OFFSET = new Set([0, 2, 5, 6]); // desc, vat, status, appId (within each 7-col slot starting at BX=75)
+
+/**
+ * Escapes non-empty strings in text-only columns of a Pipeline/Confirmed range slice
+ * for `valueInputOption: "USER_ENTERED"` after `sanitizeJobSlice(...)`.
+ */
+export function escapeJobSliceTextColsForSheet(slice, { rangeKind = "primary" } = {}) {
+  const arr = Array.isArray(slice) ? slice : [];
+  return arr.map((cell, idx) => {
+    let isTextCol = false;
+    if (rangeKind === "primary") {
+      isTextCol = SLICE_PRIMARY_TEXT_IDX.has(idx);
+    } else if (rangeKind === "invoices") {
+      isTextCol = SLICE_INVOICE_TEXT_OFFSET.has(idx % 7);
+    } else if (rangeKind === "expenses") {
+      isTextCol = SLICE_EXPENSE_TEXT_OFFSET.has(idx % 7);
+    }
+    if (!isTextCol) return cell;
+    if (typeof cell === "string" && cell.trim().startsWith("=")) return cell;
+    return formatTextForSheetUserEntered(cell);
+  });
+}
+
+/**
+ * Strips at most one leading Google Sheets literal-text escape apostrophe (`'`).
+ */
+export function stripSheetTextEscape(val) {
+  if (val === null || val === undefined) return "";
+  return String(val).trim().replace(/^'/, "");
+}
+
+/**
+ * Formats a string value for Google Sheets `valueInputOption: "USER_ENTERED"` on text-only columns.
+ * Always prefixes non-empty strings with `'` to prevent date, number, boolean, or formula coercion.
+ */
+export function formatTextForSheetUserEntered(val, { preserveWhitespace = false } = {}) {
+  if (val === null || val === undefined) return "";
+  const raw = preserveWhitespace ? String(val) : String(val).trim();
+  if (!raw || (!preserveWhitespace && !raw.trim())) return "";
+  if (raw.startsWith("'")) return raw;
+  const sanitized = sanitizeFormulaInput(raw);
+  if (typeof sanitized === "string" && sanitized.startsWith("'")) return sanitized;
+  return `'${sanitized}`;
+}
+
 /**
  * Formats an invoice reference / code for spreadsheet entry.
  * Prevents Google Sheets from stripping leading zeroes or parsing refs as numbers/dates
  * when written with valueInputOption: "USER_ENTERED".
  */
 export function formatInvoiceRefForSheet(ref) {
-  if (ref === null || ref === undefined) return "";
-  const s = String(ref).trim();
-  if (!s) return "";
-  if (s.startsWith("'")) return s;
-  const sanitized = sanitizeFormulaInput(s);
-  if (typeof sanitized === "string" && sanitized.startsWith("'")) return sanitized;
-  if (/^\d+$/.test(String(sanitized))) {
-    return `'${sanitized}`;
-  }
-  return sanitized;
+  return formatTextForSheetUserEntered(ref);
 }
 
 /**

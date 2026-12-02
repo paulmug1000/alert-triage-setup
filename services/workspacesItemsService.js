@@ -6,6 +6,8 @@ import {
   isPlaceholderInvoice,
   isPlaceholderExpense,
   formatInvoiceRefForSheet,
+  formatTextForSheetUserEntered,
+  stripSheetTextEscape,
   toSheetDateFormat,
   parseSheetDate,
   canonicalizeInvoiceStatus,
@@ -27,7 +29,7 @@ import {
 } from "./relationalWorkspaceService.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "./masterEngineService.js";
-import { resolveAssignedAlertsInMemoryAndCache, reopenUnassignedInvoiceAlertsInMemory } from "./alertState.js";
+import { resolveAssignedAlertsInMemoryAndCache, reopenUnassignedAlertsInMemory } from "./alertState.js";
 import { buildRetainerChildPlaceholderSlot } from "./retainers.js";
 import {
   insertChildJobRow_,
@@ -319,13 +321,13 @@ export async function handleAssignExpenseToJob(req, res, sheets) {
       valueUpdates.push({
         range: `Confirmed!${slotColsForSlot.d}${currRowNum}:${slotColsForSlot.id}${currRowNum}`,
         values: [[
-          sanitizeFormulaInput(descToSave),
+          formatTextForSheetUserEntered(descToSave),
           exp.amount || 0,
-          vatYesNo,
+          formatTextForSheetUserEntered(vatYesNo),
           dateStrToWrite,
           30,
-          sanitizeFormulaInput(cleanExpStatus),
-          sanitizeFormulaInput(exp.appId || "")
+          formatTextForSheetUserEntered(cleanExpStatus),
+          formatTextForSheetUserEntered(exp.appId || "")
         ]]
       });
 
@@ -597,6 +599,29 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
     });
     if (directExpRes?.handled) {
       await invalidatePmaClientCache(sheetIdClean, masterSheetId || directExpRes.masterSheetId, ["outgoings", "jobs"]).catch(() => { });
+      const tenantClient = directExpRes.clientName || req.body.clientName || "";
+      const incomingExpId = String(expense?.transactionId || expense?.appId || "").trim();
+      const incomingIsReal = !deleteSlot && incomingExpId && !isPlaceholderExpense(incomingExpId, expense?.description || "", expense?.status || "");
+      const oldExpId = directExpRes.deletedSlotAppId || "";
+      const replacedRealExp = oldExpId && (
+        deleteSlot || !incomingIsReal || oldExpId.replace(/^#/, "").toLowerCase() !== incomingExpId.replace(/^#/, "").toLowerCase()
+      );
+      if (targetTab === "Confirmed" && replacedRealExp) {
+        await reopenUnassignedAlertsInMemory(sheets, {
+          acSheetId: req.body.automationCommanderSheetId,
+          clientName: tenantClient,
+          clientSheetId: sheetIdClean,
+          expenseIds: [oldExpId],
+        }).catch(() => { });
+      }
+      if (targetTab === "Confirmed" && incomingIsReal) {
+        await resolveAssignedAlertsInMemoryAndCache(sheets, {
+          acSheetId: req.body.automationCommanderSheetId,
+          clientName: tenantClient,
+          expenseIds: [incomingExpId],
+          sessionId: req.body.sessionId || null,
+        }).catch(() => { });
+      }
       const bgExpLog = (async () => {
         const endClient = req.body.endClientName || directExpRes.endClient || "";
         const job = req.body.jobName || directExpRes.jobName || "";
@@ -734,20 +759,39 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
         sanitizeFormulaInput(expense.transactionId || ""),
       ];
 
+    const expBaseCol = actualSlotNum === 1 ? 75 : actualSlotNum === 2 ? 82 : 89;
+    const prevRowSnapshotExp = liveGroup?.allRows?.[actualRowNum - 1] ? [...liveGroup.allRows[actualRowNum - 1]] : null;
+    const prevExpIdRaw = prevRowSnapshotExp ? String(prevRowSnapshotExp[expBaseCol + 6] ?? "").trim() : "";
+    const prevSlotAppId = (
+      prevExpIdRaw &&
+      !isPlaceholderExpense(prevExpIdRaw, String(prevRowSnapshotExp[expBaseCol] ?? ""), String(prevRowSnapshotExp[expBaseCol + 5] ?? ""))
+    ) ? prevExpIdRaw : "";
+
     // Update cachedAllRows in-place so adjustJobExpensePlaceholders_ needs zero additional reads
     if (liveGroup?.allRows) {
-      const baseCol = actualSlotNum === 1 ? 75 : actualSlotNum === 2 ? 82 : 89;
       if (!liveGroup.allRows[actualRowNum - 1]) liveGroup.allRows[actualRowNum - 1] = [];
       for (let k = 0; k < 7; k++) {
-        liveGroup.allRows[actualRowNum - 1][baseCol + k] = values[k];
+        liveGroup.allRows[actualRowNum - 1][expBaseCol + k] = values[k];
       }
     }
+
+    const sheetValues = deleteSlot
+      ? ["", "", "", "", "", "", ""]
+      : [
+        formatTextForSheetUserEntered(expense.description || ""),
+        values[1],
+        formatTextForSheetUserEntered(values[2]),
+        values[3],
+        values[4],
+        formatTextForSheetUserEntered(values[5]),
+        formatTextForSheetUserEntered(expense.transactionId || ""),
+      ];
 
     let allWriteData = [
       ...deferredChildRowWrites,
       {
         range: `${targetTab}!${slotCols.d}${actualRowNum}:${slotCols.id}${actualRowNum}`,
-        values: [values],
+        values: [sheetValues],
       },
     ];
 
@@ -842,6 +886,33 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
       },
     });
 
+    let tenantClient = req.body.clientName || "";
+    if (!tenantClient && targetTab === "Confirmed") {
+      tenantClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId).catch(() => "");
+    }
+    const incomingExpIdLegacy = String(expense?.transactionId || expense?.appId || "").trim();
+    const incomingIsRealLegacy = !deleteSlot && !isExpPlaceholder && incomingExpIdLegacy;
+    const replacedLegacyExp = prevSlotAppId && (
+      deleteSlot || !incomingIsRealLegacy || prevSlotAppId.replace(/^#/, "").toLowerCase() !== incomingExpIdLegacy.replace(/^#/, "").toLowerCase()
+    );
+    if (targetTab === "Confirmed" && replacedLegacyExp) {
+      await reopenUnassignedAlertsInMemory(sheets, {
+        acSheetId: req.body.automationCommanderSheetId,
+        clientName: tenantClient,
+        clientSheetId: sheetIdClean,
+        expenseIds: [prevSlotAppId],
+        confirmedRows: liveGroup?.allRows || null,
+      }).catch(() => { });
+    }
+    if (targetTab === "Confirmed" && incomingIsRealLegacy) {
+      await resolveAssignedAlertsInMemoryAndCache(sheets, {
+        acSheetId: req.body.automationCommanderSheetId,
+        clientName: tenantClient,
+        expenseIds: [incomingExpIdLegacy],
+        sessionId: req.body.sessionId || null,
+      }).catch(() => { });
+    }
+
     const bgTasks = (async () => {
       if (liveGroup && slotRelocations.length > 0) {
         await applySlotNoteAndFormattingRelocations_(sheets, sheetIdClean, targetTab, liveGroup, "expense", slotRelocations);
@@ -850,7 +921,6 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
         await invalidatePmaClientCache(sheetIdClean, masterSheetId, ["outgoings", "jobs"]);
       } catch (_) { }
       try {
-        let tenantClient = req.body.clientName || "";
         if (!tenantClient) {
           tenantClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId);
         }
@@ -1900,7 +1970,7 @@ export async function handleMoveInvoiceToJob(req, res, sheets) {
     });
     if (directMoveRes?.handled) {
       const invAmt = parseFloat(invoice.amount) || 0;
-      const invRef = formatInvoiceRefForSheet(invoice.invoiceNo || invoice.ref || "");
+      const invRef = stripSheetTextEscape(invoice.invoiceNo || invoice.ref || "");
       await invalidatePmaClientCache(sheetIdClean, masterSheetId || directMoveRes.masterSheetId, ["invoices", "jobs", "retainers", "cash"]).catch(() => { });
       const bgMoveLog = (async () => {
         const tenantClient = directMoveRes.clientName || req.body.clientName || "";
@@ -2632,13 +2702,19 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
         ["jobs", "invoices", "retainers", "cash"]
       ).catch(() => { });
       const tenantClient = directInvRes.clientName || req.body.clientName || "";
-      if (deleteSlot && targetTab === "Confirmed" && directInvRes.deletedSlotRef && !isPlaceholderInvoice(directInvRes.deletedSlotRef)) {
-        await reopenUnassignedInvoiceAlertsInMemory(sheets, {
-          acSheetId: req.body.automationCommanderSheetId,
-          clientName: tenantClient,
-          clientSheetId: sheetIdClean,
-          invoiceNos: [directInvRes.deletedSlotRef],
-        }).catch(() => { });
+      if (targetTab === "Confirmed" && directInvRes.deletedSlotRef && !isPlaceholderInvoice(directInvRes.deletedSlotRef)) {
+        const prevNorm = String(directInvRes.deletedSlotRef).trim().replace(/^#/, "").toLowerCase();
+        const nextNorm = !deleteSlot && invoice?.invoiceNo && !isPlaceholderInvoice(invoice.invoiceNo, invoice.status)
+          ? String(invoice.invoiceNo).trim().replace(/^#/, "").toLowerCase()
+          : "";
+        if (deleteSlot || prevNorm !== nextNorm) {
+          await reopenUnassignedAlertsInMemory(sheets, {
+            acSheetId: req.body.automationCommanderSheetId,
+            clientName: tenantClient,
+            clientSheetId: sheetIdClean,
+            invoiceNos: [directInvRes.deletedSlotRef],
+          }).catch(() => { });
+        }
       }
       if (!deleteSlot && targetTab === "Confirmed" && invoice?.invoiceNo && !isPlaceholderInvoice(invoice.invoiceNo, invoice.status)) {
         await resolveAssignedAlertsInMemoryAndCache(sheets, {
@@ -2956,9 +3032,10 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
       : null;
 
     const deletedSlotBaseCol = actualSlotNum === 1 ? 41 : actualSlotNum === 2 ? 48 : 55;
-    const deletedSlotRef = deleteSlot && deletedRowSnapshot
+    const prevSlotRefLegacy = deletedRowSnapshot
       ? String(deletedRowSnapshot[deletedSlotBaseCol + 1] ?? "").trim()
       : "";
+    const deletedSlotRef = deleteSlot ? prevSlotRefLegacy : "";
 
     // Update cachedAllRows in-place so adjustJobInvoicePlaceholders_ requires zero additional reads
     if (cachedAllRows) {
@@ -3228,15 +3305,20 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
     if (!tenantClient) {
       tenantClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId).catch(() => "");
     }
-    if (deleteSlot && isConfTab && deletedSlotRef && !isPlaceholderInvoice(deletedSlotRef)) {
-      await reopenUnassignedInvoiceAlertsInMemory(sheets, {
+    const prevInvNorm = prevSlotRefLegacy ? prevSlotRefLegacy.replace(/^#/, "").toLowerCase() : "";
+    const nextInvNorm = (!deleteSlot && invoice?.invoiceNo && !isInvPlaceholder)
+      ? String(invoice.invoiceNo).trim().replace(/^#/, "").toLowerCase()
+      : "";
+    if (isConfTab && prevSlotRefLegacy && !isPlaceholderInvoice(prevSlotRefLegacy) && (deleteSlot || prevInvNorm !== nextInvNorm)) {
+      await reopenUnassignedAlertsInMemory(sheets, {
         acSheetId: req.body.automationCommanderSheetId,
         clientName: tenantClient,
         clientSheetId: sheetIdClean,
-        invoiceNos: [deletedSlotRef],
+        invoiceNos: [prevSlotRefLegacy],
         confirmedRows: cachedAllRows,
       }).catch(() => { });
-    } else if (!deleteSlot && isConfTab && invoice?.invoiceNo && !isInvPlaceholder) {
+    }
+    if (!deleteSlot && isConfTab && invoice?.invoiceNo && !isInvPlaceholder) {
       await resolveAssignedAlertsInMemoryAndCache(sheets, {
         acSheetId: req.body.automationCommanderSheetId,
         clientName: tenantClient,

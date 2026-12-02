@@ -1,0 +1,428 @@
+/**
+ * ============================================================================
+ * PULSE PHASE 9A-1: PURE RELATIONAL SALARIES & PAYROLL TAX ENGINE
+ * ============================================================================
+ * Replicates 100% verbatim Excel / Google Sheets logic for `Salaries`:
+ *   - Forecast monthly salary proration (`R154:R203 col+0`)
+ *   - UK PAYE (w/ PA taper), Employee NIC, Employer NIC, Student Loan,
+ *     Employee & Employer Auto-Enrolment Pension (`R154:R203 cols+1..+6`)
+ *   - Effective overrides (`R304:R353`) + pure/semantic self-row formula eval
+ *   - Delivery vs Non-Delivery split (`R355`, `R357`, `R358`, `R60`, `O60`, `Q60`, `R62`, `R63`)
+ *   - Employment Allowance April reset & carry-forward (`R65..R69`)
+ *   - Net Pay cash (`R73` M0 vs M1+), HMRC payable & Monthly/Quarterly cash (`R71`, `R74`),
+ *     Pension 1-month-lag cash (`R75`), Total Salaries cash (`R77`)
+ *
+ * Strictly zero 2D grid reads, zero Google Sheets API calls.
+ * ============================================================================
+ */
+
+import { evaluateSemanticFormula } from "../semanticFormulaService.js";
+import { parseDateToExcelSerial } from "./jobVectors.js";
+
+if (typeof window !== "undefined") {
+  throw new Error("calcEngine/salariesCalc.js is server-only and must not be imported in client code.");
+}
+
+const SAL_FIELDS = [
+  { key: "salary", colOffset: 0 },
+  { key: "ee_nic", colOffset: 1 },
+  { key: "er_nic", colOffset: 2 },
+  { key: "student_loan", colOffset: 3 },
+  { key: "ee_pension", colOffset: 4 },
+  { key: "er_pension", colOffset: 5 },
+  { key: "paye", colOffset: 6 },
+];
+
+function toNum_(val, fallback = 0) {
+  if (typeof val === "number") return Number.isFinite(val) ? val : fallback;
+  if (val === null || val === undefined || val === "") return fallback;
+  const cleaned = String(val).replace(/[£$€,\s]/g, "").trim();
+  if (!cleaned) return fallback;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function isYes_(val) {
+  return String(val ?? "").trim().toLowerCase() === "yes";
+}
+
+function isNo_(val) {
+  return String(val ?? "").trim().toLowerCase() === "no";
+}
+
+function resolveEmployeeScalar_(emp, fieldKey, rawVal, fallback = 0) {
+  const f = emp?.field_formulas?.[fieldKey] ?? emp?.custom_formulas?.[fieldKey];
+  if (typeof rawVal === "number" && Number.isFinite(rawVal)) return rawVal;
+  if (rawVal !== null && rawVal !== undefined && String(rawVal).trim() !== "") {
+    const n = toNum_(rawVal, NaN);
+    if (Number.isFinite(n)) return n;
+  }
+  if (typeof f === "string" && f.trim().startsWith("=")) {
+    const ev = evaluateSemanticFormula(f, null, { strictNoSheetCoords: false });
+    if (ev.ok && Number.isFinite(ev.value)) return ev.value;
+  }
+  return fallback;
+}
+
+/**
+ * Resolves the UK tax table record for `ukTaxYearCode` (e.g., "26a"), falling back to the nearest
+ * available year in `payrollTaxTables` if a far-future 36th month exceeds KeyInfo columns.
+ */
+function resolveTaxTable_(taxTables, ukTaxYearCode) {
+  if (!taxTables || typeof taxTables !== "object") return null;
+  if (ukTaxYearCode && Object.prototype.hasOwnProperty.call(taxTables, ukTaxYearCode)) {
+    return taxTables[ukTaxYearCode];
+  }
+  const codes = Object.keys(taxTables).sort();
+  if (codes.length === 0) return null;
+  const targetNum = parseInt(String(ukTaxYearCode || "").replace(/[^0-9]/g, ""), 10);
+  if (Number.isFinite(targetNum)) {
+    let best = codes[0];
+    for (const c of codes) {
+      const n = parseInt(c.replace(/[^0-9]/g, ""), 10);
+      if (Number.isFinite(n) && n <= targetNum) best = c;
+    }
+    return taxTables[best];
+  }
+  return taxTables[codes[codes.length - 1]];
+}
+
+function computeEmployeeForecastForMonth_(empCtx, mInfo, tbl) {
+  const { fteSalary, fte, startSerial, endSerial, hasStudentLoan, hasPension } = empCtx;
+  const mStart = mInfo.startSerial;
+  const mEnd = mInfo.endSerial;
+  const daysInM = mInfo.daysInMonth;
+
+  // Verbatim Salaries!L154 proration logic:
+  if (startSerial === null || startSerial > mEnd) {
+    return { active: false, salary: 0, ee_nic: 0, er_nic: 0, student_loan: 0, ee_pension: 0, er_pension: 0, paye: 0 };
+  }
+  if (endSerial !== null && startSerial < mStart && endSerial < mStart) {
+    return { active: false, salary: 0, ee_nic: 0, er_nic: 0, student_loan: 0, ee_pension: 0, er_pension: 0, paye: 0 };
+  }
+
+  const baseMonthly = (fteSalary * fte) / 12;
+  let salary = 0;
+  if (startSerial <= mStart && (endSerial === null || endSerial >= mEnd)) {
+    salary = baseMonthly;
+  } else if (startSerial < mStart && endSerial !== null && endSerial < mEnd) {
+    salary = baseMonthly * ((endSerial - mStart + 1) / daysInM);
+  } else if (startSerial > mStart && (endSerial === null || endSerial > mEnd)) {
+    salary = baseMonthly * ((mEnd - startSerial + 1) / daysInM);
+  } else if (endSerial !== null) {
+    salary = baseMonthly * ((endSerial - startSerial + 1) / daysInM);
+  } else {
+    // startSerial === mStart && endSerial === null (covered above, fallback safe)
+    salary = baseMonthly;
+  }
+
+  if (!tbl) {
+    return { active: true, salary, ee_nic: 0, er_nic: 0, student_loan: 0, ee_pension: 0, er_pension: 0, paye: 0 };
+  }
+
+  // EE NIC (`M154`)
+  let ee_nic = 0;
+  if (salary >= tbl.eeNicPrimaryThreshold) {
+    if (salary > tbl.eeNicUel) {
+      ee_nic = tbl.eeNicMaxMain + (salary - tbl.eeNicUel) * tbl.eeNicRateAboveUel;
+    } else {
+      ee_nic = (salary - tbl.eeNicPrimaryThreshold) * tbl.eeNicRateMain;
+    }
+  }
+
+  // ER NIC (`N154`)
+  const er_nic =
+    salary < tbl.erNicSecondaryThreshold ? 0 : (salary - tbl.erNicSecondaryThreshold) * tbl.erNicRateAboveSt;
+
+  // Student Loan (`O154`)
+  const student_loan =
+    hasStudentLoan && salary > tbl.studentLoanThreshold ? (salary - tbl.studentLoanThreshold) * tbl.studentLoanRate : 0;
+
+  // Pensions (`P154` & `Q154`)
+  let ee_pension = 0;
+  let er_pension = 0;
+  if (hasPension && salary >= tbl.pensionMinThreshold) {
+    const band =
+      salary > tbl.pensionMaxThreshold
+        ? tbl.pensionMaxThreshold - tbl.pensionMinThreshold
+        : salary - tbl.pensionMinThreshold;
+    ee_pension = band * tbl.pensionEeRate;
+    er_pension = band * tbl.pensionErRate;
+  }
+
+  // PAYE w/ Personal Allowance Taper (`R154`)
+  let payeBand = 0;
+  if (salary >= tbl.payePersonalAllowance) {
+    if (salary < tbl.payeBasicLimit) {
+      payeBand = (salary - tbl.payePersonalAllowance) * tbl.payeBasicRate;
+    } else if (salary < tbl.payeHigherLimit) {
+      payeBand = tbl.payeBasicTaxMax + (salary - tbl.payeBasicLimit) * tbl.payeHigherRate;
+    } else {
+      payeBand = tbl.payeBasicTaxMax + tbl.payeHigherTaxMax + (salary - tbl.payeHigherLimit) * tbl.payeAdditionalRate;
+    }
+  }
+
+  let payeTaper = 0;
+  if (salary >= tbl.payeTaperStart) {
+    if (salary < tbl.payeTaperEnd) {
+      payeTaper = (salary - tbl.payeTaperStart) * tbl.payeTaperRate * tbl.payeHigherRate;
+    } else {
+      payeTaper = tbl.payeTaperMaxReduction * tbl.payeHigherRate;
+    }
+  }
+
+  return {
+    active: true,
+    salary,
+    ee_nic,
+    er_nic,
+    student_loan,
+    ee_pension,
+    er_pension,
+    paye: payeBand + payeTaper,
+  };
+}
+
+function resolveEmployeeOverrideValue_(emp, empCtx, ym, colIdx, fieldKey) {
+  const ymKey = `${ym}:${fieldKey}`;
+  const ymOverrides = emp?.monthly_ym_overrides;
+  const colOverrides = emp?.monthly_overrides;
+
+  let raw = undefined;
+  if (ymOverrides && typeof ymOverrides === "object" && Object.prototype.hasOwnProperty.call(ymOverrides, ymKey)) {
+    raw = ymOverrides[ymKey];
+  } else if (
+    colOverrides &&
+    typeof colOverrides === "object" &&
+    Object.prototype.hasOwnProperty.call(colOverrides, String(colIdx))
+  ) {
+    raw = colOverrides[String(colIdx)];
+  }
+
+  if (raw === undefined || raw === null || raw === "") {
+    // Check if there is an explicit formula in field_formulas / custom_formulas when raw wasn't materialized
+    const fStr = emp?.field_formulas?.[`ym:${ymKey}`] ?? emp?.custom_formulas?.[String(colIdx)];
+    if (typeof fStr === "string" && fStr.trim().startsWith("=")) {
+      const ev = evaluateSemanticFormula(
+        fStr,
+        (metricKey) => {
+          if (/\.fte_salary$/.test(metricKey)) return empCtx.fteSalary;
+          if (/\.fte$/.test(metricKey)) return empCtx.fte;
+          if (/\.delivery_pct$/.test(metricKey)) return empCtx.deliveryPct;
+          return 0;
+        },
+        { strictNoSheetCoords: false }
+      );
+      if (ev.ok && Number.isFinite(ev.value)) return ev.value;
+    }
+    return null;
+  }
+
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  if (s.startsWith("=")) {
+    const ev = evaluateSemanticFormula(
+      s,
+      (metricKey) => {
+        if (/\.fte_salary$/.test(metricKey)) return empCtx.fteSalary;
+        if (/\.fte$/.test(metricKey)) return empCtx.fte;
+        if (/\.delivery_pct$/.test(metricKey)) return empCtx.deliveryPct;
+        return 0;
+      },
+      { strictNoSheetCoords: false }
+    );
+    return ev.ok && Number.isFinite(ev.value) ? ev.value : null;
+  }
+  const n = toNum_(s, NaN);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * Computes all 36 months of `Salaries` rollups from `pulse_employees` + `tenant_key_info` + `fyCalendar`.
+ */
+export function computeSalariesRollups({
+  employees = [],
+  tenantKeyInfo = {},
+  fyCalendar,
+  summaryOverrides = null,
+} = {}) {
+  const getSummaryOverride_ = (mIdx, ym, fieldKey) => {
+    if (!summaryOverrides || typeof summaryOverrides !== "object") return null;
+    const keys = [`${mIdx}:${fieldKey}`, `${ym}:${fieldKey}`];
+    for (const k of keys) {
+      if (Object.prototype.hasOwnProperty.call(summaryOverrides, k)) {
+        const v = summaryOverrides[k];
+        if (v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v))) {
+          return Number(v);
+        }
+      }
+    }
+    return null;
+  };
+  const months = fyCalendar?.months || [];
+  const taxTables = tenantKeyInfo.payroll_tax_tables || {};
+  const payeCycle = String(tenantKeyInfo.paye_cycle || "Monthly").trim();
+  const isMonthlyPaye = payeCycle.toLowerCase() === "monthly";
+  const eaEligible = isYes_(tenantKeyInfo.employment_allowance_eligible);
+  const eaAmount = toNum_(tenantKeyInfo.employment_allowance_amount, 0);
+
+  const sortedEmps = [...(employees || [])].sort((a, b) => {
+    const sa = Number(a.sheet_row_num) || Number(a.sort_order) || 0;
+    const sb = Number(b.sheet_row_num) || Number(b.sort_order) || 0;
+    return sa - sb;
+  });
+
+  const empContexts = sortedEmps.map((emp) => ({
+    emp,
+    id: emp.id || null,
+    employeeName: String(emp.employee_name || "").trim(),
+    fteSalary: resolveEmployeeScalar_(emp, "fte_salary", emp.fte_salary, 0),
+    fte: resolveEmployeeScalar_(emp, "fte", emp.fte, 0),
+    deliveryPct: resolveEmployeeScalar_(emp, "delivery_pct", emp.delivery_pct, 0),
+    startSerial: parseDateToExcelSerial(emp.start_date),
+    endSerial: parseDateToExcelSerial(emp.end_date),
+    hasStudentLoan: isYes_(emp.student_loan_plan),
+    hasPension: !isNo_(emp.pension_pct),
+  }));
+
+  const employeeBreakdowns = empContexts.map((ctx) => ({
+    id: ctx.id,
+    employeeName: ctx.employeeName,
+    deliveryPct: ctx.deliveryPct,
+    months: [],
+  }));
+
+  const monthlyRollups = [];
+
+  for (let m = 0; m < months.length; m++) {
+    const mInfo = months[m];
+    const tbl = resolveTaxTable_(taxTables, mInfo.ukTaxYearCode);
+
+    const totals = { salary: 0, ee_nic: 0, er_nic: 0, student_loan: 0, ee_pension: 0, er_pension: 0, paye: 0 };
+    const deliveryTotals = { salary: 0, ee_nic: 0, er_nic: 0, student_loan: 0, ee_pension: 0, er_pension: 0, paye: 0 };
+    const nonDeliveryTotals = { salary: 0, ee_nic: 0, er_nic: 0, student_loan: 0, ee_pension: 0, er_pension: 0, paye: 0 };
+
+    for (let eIdx = 0; eIdx < empContexts.length; eIdx++) {
+      const ctx = empContexts[eIdx];
+      const fc = computeEmployeeForecastForMonth_(ctx, mInfo, tbl);
+      const eff = {};
+
+      for (const f of SAL_FIELDS) {
+        const colIdx = 11 + m * 7 + f.colOffset;
+        const ov = resolveEmployeeOverrideValue_(ctx.emp, ctx, mInfo.ym, colIdx, f.key);
+        const val = ov !== null ? ov : fc[f.key];
+        eff[f.key] = val;
+        totals[f.key] += val;
+        deliveryTotals[f.key] += val * ctx.deliveryPct;
+      }
+
+      employeeBreakdowns[eIdx].months.push({
+        monthIndex: m,
+        ym: mInfo.ym,
+        forecast: fc,
+        effective: eff,
+      });
+    }
+
+    for (const f of SAL_FIELDS) {
+      nonDeliveryTotals[f.key] = totals[f.key] - deliveryTotals[f.key];
+    }
+
+    // R60 / O60 / Q60 (`gross_staff_cost = salary + er_nic + er_pension`)
+    const grossStaffCost = totals.salary + totals.er_nic + totals.er_pension; // L60
+    const deliveryGrossStaffCost = deliveryTotals.salary + deliveryTotals.er_nic + deliveryTotals.er_pension; // O60
+    const nonDeliveryGrossStaffCost =
+      nonDeliveryTotals.salary + nonDeliveryTotals.er_nic + nonDeliveryTotals.er_pension; // Q60
+
+    // Employment Allowance (`R65..R69`)
+    const eaAnnualReset = mInfo.month1 === 4 ? eaAmount : 0; // R65
+    const prevEaRemaining = m > 0 ? monthlyRollups[m - 1].eaRemaining : 0;
+    const eaAvailOverride = getSummaryOverride_(m, mInfo.ym, "eaAvailable");
+    const eaAvailable =
+      eaAvailOverride !== null
+        ? eaAvailOverride
+        : m === 0
+          ? eaAnnualReset
+          : eaAnnualReset > 0
+            ? eaAnnualReset
+            : prevEaRemaining; // R66
+    const eaClaimed = eaEligible ? Math.min(totals.er_nic, eaAvailable) : 0; // R67
+    const erNicPayable = totals.er_nic - eaClaimed; // R68
+    const eaRemaining = eaAvailable - eaClaimed; // R69
+
+    // Net Staff Cost split (`R62`, `R63`)
+    const netDeliveryStaffCost =
+      grossStaffCost !== 0 ? deliveryGrossStaffCost - (eaClaimed / grossStaffCost) * deliveryGrossStaffCost : 0; // R62
+    const netNonDeliveryStaffCost =
+      grossStaffCost !== 0
+        ? nonDeliveryGrossStaffCost - (eaClaimed / grossStaffCost) * nonDeliveryGrossStaffCost
+        : 0; // R63
+
+    // HMRC Payable (`R71`)
+    const hmrcPayable = totals.ee_nic + erNicPayable + totals.student_loan + totals.paye; // R71
+
+    // Cash outflows (`R73..R77`)
+    // Verbatim Salaries!R73 across all live tenants:
+    //   M0: L355 - M355 - Q355 - R355 (`salary - ee_nic - er_pension - paye`)
+    //   M1+: S355 - T355 - V355 - W355 - Y355 (`salary - ee_nic - student_loan - ee_pension - paye`)
+    const netPayCash =
+      m === 0
+        ? totals.salary - totals.ee_nic - totals.er_pension - totals.paye
+        : totals.salary - totals.ee_nic - totals.student_loan - totals.ee_pension - totals.paye;
+
+    let hmrcCash = 0; // R74
+    const hmrcOverride = getSummaryOverride_(m, mInfo.ym, "hmrcCash");
+    if (hmrcOverride !== null) {
+      hmrcCash = hmrcOverride;
+    } else if (m > 0) {
+      if (isMonthlyPaye) {
+        hmrcCash = monthlyRollups[m - 1].hmrcPayable;
+      } else if (m >= 3 && (mInfo.month1 === 1 || mInfo.month1 === 4 || mInfo.month1 === 7 || mInfo.month1 === 10)) {
+        hmrcCash =
+          monthlyRollups[m - 3].hmrcPayable +
+          monthlyRollups[m - 2].hmrcPayable +
+          monthlyRollups[m - 1].hmrcPayable;
+      }
+    }
+
+    const pensionOverride = getSummaryOverride_(m, mInfo.ym, "pensionCash");
+    const pensionCash =
+      pensionOverride !== null
+        ? pensionOverride
+        : m === 0
+          ? 0
+          : monthlyRollups[m - 1].totals.ee_pension + monthlyRollups[m - 1].totals.er_pension; // R75
+
+    const totalSalariesCash = netPayCash + hmrcCash + pensionCash; // R77
+
+    monthlyRollups.push({
+      monthIndex: m,
+      fyIndex: mInfo.fyIndex,
+      monthInFy: mInfo.monthInFy,
+      ym: mInfo.ym,
+      month1: mInfo.month1,
+      ukTaxYearCode: mInfo.ukTaxYearCode,
+      totals,
+      deliveryTotals,
+      nonDeliveryTotals,
+      grossStaffCost, // R60
+      deliveryGrossStaffCost, // O60
+      nonDeliveryGrossStaffCost, // Q60
+      netDeliveryStaffCost, // R62
+      netNonDeliveryStaffCost, // R63
+      eaAnnualReset, // R65
+      eaAvailable, // R66
+      eaClaimed, // R67
+      erNicPayable, // R68
+      eaRemaining, // R69
+      hmrcPayable, // R71
+      netPayCash, // R73
+      hmrcCash, // R74
+      pensionCash, // R75
+      totalSalariesCash, // R77
+    });
+  }
+
+  return { monthlyRollups, employeeBreakdowns };
+}

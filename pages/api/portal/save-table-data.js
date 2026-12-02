@@ -1,6 +1,6 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, withRetry, colLetterToNum } from "../../../services/sheetsClient.js";
-import { verifyUserAuthorizedForSheet, sanitizeFormulaInput, isReadOnlySession } from "../../../services/userPermissions.js";
+import { verifyUserAuthorizedForSheet, sanitizeFormulaInput, formatTextForSheetUserEntered, isReadOnlySession } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { redisClient } from "../../../services/redisClient.js";
 import { memoryCache, invalidatePmaClientCache, del2TierCache } from "../../../services/cacheService.js";
@@ -232,9 +232,19 @@ export default async function handler(req, res) {
       const boundedEndCol = colIdxToLetter_(maxColIdx);
       const fullRange = `${canonicalSheetName}!${boundedStartCol}${minRow}:${boundedEndCol}${maxRow}`;
       const sanitizedRows = normalizedRows.map((row) => row.map(sanitizeCell));
+      const sheetRowsForUserEntered = sanitizedRows.map((row, rOffset) =>
+        row.map((cell, cOffset) => {
+          const absR = minRow + rOffset;
+          const absC = minColIdx + cOffset;
+          const isTextCol =
+            (canonicalSheetName === "Outgoings" && absR >= 2 && absC >= 0 && absC <= 3) ||
+            (canonicalSheetName === "Salaries" && absR >= 4 && (absC === 0 || absC === 1));
+          return isTextCol ? formatTextForSheetUserEntered(cell) : cell;
+        })
+      );
       data.push({
         range: fullRange,
-        values: sanitizedRows,
+        values: sheetRowsForUserEntered,
       });
       directCellWrites.push({
         tabName: canonicalSheetName,

@@ -211,7 +211,7 @@ export function createInMemorySheets(initialBooks = {}) {
     return parsed.endRow0 == null ? trimTrailingEmptyRows(out) : out;
   }
 
-  function writeRange(book, rangeStr, values) {
+  function writeRange(book, rangeStr, values, valueInputOption = "RAW") {
     const parsed = parseA1Range(rangeStr, book.sheets[0]?.properties?.title);
     const tab = findTab(book, parsed.tabName);
     if (!tab) throw new Error(`Unable to parse range: ${rangeStr}`);
@@ -227,7 +227,10 @@ export function createInMemorySheets(initialBooks = {}) {
       for (let ci = 0; ci < row.length; ci++) {
         const c0 = parsed.startCol0 + ci;
         const val = row[ci];
-        if (typeof val === "string" && val.startsWith("=")) {
+        if (typeof val === "string" && valueInputOption === "USER_ENTERED" && val.startsWith("'")) {
+          tab.formulas[r0][c0] = "";
+          tab.values[r0][c0] = val.slice(1);
+        } else if (typeof val === "string" && val.startsWith("=")) {
           tab.formulas[r0][c0] = val;
           tab.values[r0][c0] = val;
         } else {
@@ -546,7 +549,8 @@ export function createInMemorySheets(initialBooks = {}) {
           maybeFail("values.update");
           const book = getBook(params.spreadsheetId);
           const body = params.requestBody || params.resource || {};
-          const res = writeRange(book, params.range, body.values || []);
+          const inputOpt = params.valueInputOption || body.valueInputOption || "RAW";
+          const res = writeRange(book, params.range, body.values || [], inputOpt);
           return { status: 200, data: { spreadsheetId: book.spreadsheetId, ...res } };
         },
 
@@ -555,8 +559,9 @@ export function createInMemorySheets(initialBooks = {}) {
           maybeFail("values.batchUpdate");
           const book = getBook(params.spreadsheetId);
           const body = params.requestBody || params.resource || {};
+          const inputOpt = body.valueInputOption || params.valueInputOption || "RAW";
           const dataList = Array.isArray(body.data) ? body.data : [];
-          const responses = dataList.map((item) => writeRange(book, item.range, item.values || []));
+          const responses = dataList.map((item) => writeRange(book, item.range, item.values || [], inputOpt));
           return {
             status: 200,
             data: {
@@ -577,9 +582,10 @@ export function createInMemorySheets(initialBooks = {}) {
           if (!tab) throw new Error(`Tab not found: ${parsed.tabName}`);
           const startRow0 = trimTrailingEmptyRows(tab.values).length;
           const body = params.requestBody || params.resource || {};
+          const inputOpt = params.valueInputOption || body.valueInputOption || "RAW";
           const rows = Array.isArray(body.values) ? body.values : [];
           const targetRange = `${tab.properties.title}!${indexToColLetter(parsed.startCol0)}${startRow0 + 1}`;
-          const res = writeRange(book, targetRange, rows);
+          const res = writeRange(book, targetRange, rows, inputOpt);
           return { status: 200, data: { spreadsheetId: book.spreadsheetId, updates: res } };
         },
 

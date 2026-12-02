@@ -8,6 +8,7 @@ import DirectCostsEditModal from "./DirectCostsEditModal";
 import AssignAccountingItemsModal from "./AssignAccountingItemsModal";
 import RetainersEditModal from "./RetainersEditModal";
 import JobsNewJobModal from "./JobsNewJobModal";
+import ConvertVariableRetainerModal from "./ConvertVariableRetainerModal";
 import EditClientSelector from "./EditClientSelector";
 import CellNoteModal from "./CellNoteModal";
 import NoteIndicatorButton from "./NoteIndicatorButton";
@@ -42,7 +43,9 @@ import {
   isValidCalendarIsoDate,
   validateDateRange,
   MIN_INPUT_DATE,
-  MAX_INPUT_DATE
+  MAX_INPUT_DATE,
+  evaluateVariableRetainerConversionEligibility,
+  extractJobRawSlotsForEligibility
 } from "../utils/helpers";
 import {
   getJobInvoiceItems,
@@ -1515,6 +1518,7 @@ export default function JobsView({
   const [pullingFromSheet, setPullingFromSheet] = useState(false);
   const [assignModalConfig, setAssignModalConfig] = useState(null); // null | { itemType, job }
   const [retainersEditJob, setRetainersEditJob] = useState(null);
+  const [convertVarRetainerTarget, setConvertVarRetainerTarget] = useState(null);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [searchScope, setSearchScope] = useState("all");
@@ -5230,27 +5234,87 @@ export default function JobsView({
                                         Variable
                                       </span>
                                     </div>
-                                  ) : (
-                                    <select
-                                      value={isRetainer ? "Retainer" : "Project"}
-                                      onChange={(e) => handleDraftFieldChange(job, "projectRetainer", e.target.value)}
-                                      onKeyDown={(e) => handleFieldKeyDown(e, job, "projectRetainer")}
-                                      style={{
-                                        padding: "3px 6px",
-                                        borderRadius: "5px",
-                                        border: isDirty && draftEdits[jobKey]?.projectRetainer !== undefined ? "1px solid #f59e0b" : "1px solid #e2e8f0",
-                                        background: isRetainer ? "#e0f2fe" : "#f3e8ff",
-                                        color: isRetainer ? "#0284c7" : "#7e22ce",
-                                        fontSize: "11px",
-                                        fontWeight: "600",
-                                        cursor: "pointer",
-                                        outline: "none"
-                                      }}
-                                    >
-                                      <option value="Project">Project</option>
-                                      <option value="Retainer">Retainer</option>
-                                    </select>
-                                  )}
+                                  ) : (() => {
+                                    const slotDataForVar = isRetainer ? extractJobRawSlotsForEligibility(job) : { invoices: [], expenses: [] };
+                                    const varConvertEligibility = isRetainer
+                                      ? evaluateVariableRetainerConversionEligibility({
+                                          isVariableRetainer: Boolean(job.isVariableRetainer),
+                                          isVariableRetainerSeries: Boolean(job.isVariableRetainerSeries),
+                                          isPipeline: !isConfirmed,
+                                          isReadOnly: Boolean(auth?.user?.isReadOnly),
+                                          isCrmDeal: isJobFromCrm,
+                                          copiedToConf: isJobCopiedToConfirmed(job),
+                                          hasExternalSheetLinks: Boolean(
+                                            job.externalSheetLinks?.revenue?.spreadsheetId ||
+                                            job.externalSheetLinks?.directCosts?.spreadsheetId ||
+                                            parentRow.externalSheetLinks?.revenue?.spreadsheetId ||
+                                            parentRow.externalSheetLinks?.directCosts?.spreadsheetId
+                                          ),
+                                          invoices: slotDataForVar.invoices,
+                                          expenses: slotDataForVar.expenses,
+                                          isAdmin: isSysAdmin,
+                                        })
+                                      : null;
+                                    return (
+                                      <div style={{ display: "inline-flex", flexDirection: "column", gap: "4px" }}>
+                                        <select
+                                          value={isRetainer ? "Retainer" : "Project"}
+                                          onChange={(e) => handleDraftFieldChange(job, "projectRetainer", e.target.value)}
+                                          onKeyDown={(e) => handleFieldKeyDown(e, job, "projectRetainer")}
+                                          style={{
+                                            padding: "3px 6px",
+                                            borderRadius: "5px",
+                                            border: isDirty && draftEdits[jobKey]?.projectRetainer !== undefined ? "1px solid #f59e0b" : "1px solid #e2e8f0",
+                                            background: isRetainer ? "#e0f2fe" : "#f3e8ff",
+                                            color: isRetainer ? "#0284c7" : "#7e22ce",
+                                            fontSize: "11px",
+                                            fontWeight: "600",
+                                            cursor: "pointer",
+                                            outline: "none"
+                                          }}
+                                        >
+                                          <option value="Project">Project</option>
+                                          <option value="Retainer">Retainer</option>
+                                        </select>
+                                        {isRetainer && varConvertEligibility && (
+                                          <label
+                                            onClick={(e) => e.stopPropagation()}
+                                            title={varConvertEligibility.eligible ? "Convert to a variable-rate retainer" : varConvertEligibility.reason}
+                                            style={{
+                                              display: "inline-flex",
+                                              alignItems: "center",
+                                              gap: "4px",
+                                              fontSize: "10.5px",
+                                              fontWeight: "600",
+                                              color: varConvertEligibility.eligible ? "#475569" : "#94a3b8",
+                                              cursor: varConvertEligibility.eligible ? "pointer" : "not-allowed",
+                                              userSelect: "none",
+                                              whiteSpace: "nowrap",
+                                            }}
+                                          >
+                                            <input
+                                              type="checkbox"
+                                              checked={false}
+                                              disabled={!varConvertEligibility.eligible}
+                                              onChange={(e) => {
+                                                e.stopPropagation();
+                                                if (!varConvertEligibility.eligible) return;
+                                                setConvertVarRetainerTarget({
+                                                  job,
+                                                  tabName,
+                                                  jobKey,
+                                                  draft: draftEdits[jobKey] || {},
+                                                  eligibility: varConvertEligibility,
+                                                });
+                                              }}
+                                              style={{ margin: 0, cursor: varConvertEligibility.eligible ? "pointer" : "not-allowed" }}
+                                            />
+                                            Variable rate
+                                          </label>
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
                                 </td>
 
                                 {/* Revenue */}
@@ -7800,6 +7864,34 @@ export default function JobsView({
             }
             invalidateClientJobCaches();
             loadJobsData(jobsClient, effectiveViewMode === "legacy" ? (jobsTab || "Confirmed") : "All", true);
+          }}
+        />
+      )}
+      {convertVarRetainerTarget && jobsClient && (
+        <ConvertVariableRetainerModal
+          job={convertVarRetainerTarget.job}
+          tabName={convertVarRetainerTarget.tabName}
+          draft={convertVarRetainerTarget.draft}
+          clientName={jobsClient.clientName || ""}
+          clientSheetId={jobsClient.clientSheetId || ""}
+          masterSheetId={jobsClient.masterSheetId || ""}
+          eligibility={convertVarRetainerTarget.eligibility}
+          isAdmin={isSysAdmin}
+          onClose={() => setConvertVarRetainerTarget(null)}
+          onConverted={async () => {
+            if (convertVarRetainerTarget.jobKey) {
+              setDraftEdits((prev) => {
+                if (!prev[convertVarRetainerTarget.jobKey]) return prev;
+                const next = { ...prev };
+                delete next[convertVarRetainerTarget.jobKey];
+                return next;
+              });
+            }
+            if (jobsClient?.masterSheetId) {
+              outgoingsPullPendingRef.current = jobsClient.masterSheetId;
+            }
+            invalidateClientJobCaches();
+            await loadJobsData(jobsClient, effectiveViewMode === "legacy" ? (jobsTab || "Confirmed") : "All", true);
           }}
         />
       )}

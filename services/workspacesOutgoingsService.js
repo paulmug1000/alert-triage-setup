@@ -11,6 +11,7 @@ import {
 import { toSheetDateFormat, postGasWebAppLocked, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
 import {
   sanitizeFormulaInput,
+  formatTextForSheetUserEntered,
   verifyUserAuthorizedForSheet,
   resolveClientNameBySheetId,
   unwrapSheetId,
@@ -38,7 +39,7 @@ import {
 } from "./relationalWorkspaceService.js";
 import { recomputeClientComparisonsInSupabase } from "./masterSyncEngine.js";
 import { resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
-import { resolveAssignedAlertsInMemoryAndCache } from "./alertState.js";
+import { resolveAssignedAlertsInMemoryAndCache, reopenUnassignedAlertsInMemory } from "./alertState.js";
 import { parseOutgoingsMonthHeaders_, parseOutgoingsNoteParts_, getAllClients } from "./workspacesShared.js";
 
 export async function handleCreateOutgoingsVendor(req, res, sheets) {
@@ -135,7 +136,7 @@ export async function handleCreateOutgoingsVendor(req, res, sheets) {
       spreadsheetId: sheetIdClean,
       range: `Outgoings!A${newRow}:E${newRow}`,
       valueInputOption: "USER_ENTERED",
-      requestBody: { values: [[sanitizeFormulaInput(cleanVendorName), sanitizeFormulaInput(String(vatFlag || "Yes")), sanitizeFormulaInput(String(invTiming || "Next")), sanitizeFormulaInput(String(payTiming || "Next")), pctString]] },
+      requestBody: { values: [[formatTextForSheetUserEntered(cleanVendorName), formatTextForSheetUserEntered(String(vatFlag || "Yes")), formatTextForSheetUserEntered(String(invTiming || "Next")), formatTextForSheetUserEntered(String(payTiming || "Next")), pctString]] },
     });
 
     await applySheetFontFormat(sheets, sheetIdClean, "Outgoings", newRow - 1, newRow, 0, 50, "Arial", 9);
@@ -265,10 +266,10 @@ export async function handleUpdateOutgoingsVendor(req, res, sheets) {
       valueInputOption: "USER_ENTERED",
       requestBody: {
         values: [[
-          sanitizeFormulaInput(cleanVendorName),
-          sanitizeFormulaInput(cleanVat),
-          sanitizeFormulaInput(cleanInvTiming),
-          sanitizeFormulaInput(cleanPayTiming),
+          formatTextForSheetUserEntered(cleanVendorName),
+          formatTextForSheetUserEntered(cleanVat),
+          formatTextForSheetUserEntered(cleanInvTiming),
+          formatTextForSheetUserEntered(cleanPayTiming),
           pctString
         ]]
       },
@@ -757,7 +758,8 @@ export async function handleUpdateOutgoingNote(req, res, sheets) {
       const contractorIdentifier = directOut.contractorName
         ? `"${directOut.contractorName}" (${directOut.cellRef})`
         : directOut.cellRef;
-      const noteAssignedAppIds = (blocks || []).map((b) => b?.appId || b?.transactionId).filter(Boolean);
+      const noteAssignedAppIds = directOut.assignedAppIds || (blocks || []).map((b) => b?.appId || b?.transactionId).filter(Boolean);
+      const noteRemovedAppIds = directOut.removedAppIds || [];
       const bgDirectNoteLog = logPmaActivity(sheets, {
         automationCommanderSheetId: req.body.automationCommanderSheetId,
         clientName: directOut.clientName,
@@ -785,6 +787,14 @@ export async function handleUpdateOutgoingNote(req, res, sheets) {
             sessionId: req.body.sessionId || null,
           }).catch(() => { })
           : Promise.resolve(),
+        noteRemovedAppIds.length > 0
+          ? reopenUnassignedAlertsInMemory(sheets, {
+            acSheetId: req.body.automationCommanderSheetId,
+            clientName: directOut.clientName,
+            clientSheetId: sheetIdClean,
+            expenseIds: noteRemovedAppIds,
+          }).catch(() => { })
+          : Promise.resolve(),
         invalidatePmaClientCache(
           sheetIdClean,
           req.body.masterSheetId || directOut.masterSheetId || null,
@@ -802,7 +812,8 @@ export async function handleUpdateOutgoingNote(req, res, sheets) {
     }
 
     let finalTopNote = typeof topNote === "string" ? topNote.trim() : "";
-    if (topNote === undefined) {
+    let prevLegacyNoteAppIds = [];
+    if (topNote === undefined || blocks !== undefined) {
       try {
         const existingNoteResp = await withRetry(() =>
           sheets.spreadsheets.get({
@@ -813,11 +824,18 @@ export async function handleUpdateOutgoingNote(req, res, sheets) {
           })
         );
         const curNote = existingNoteResp.data.sheets?.[0]?.data?.[0]?.rowData?.[0]?.values?.[0]?.note || "";
-        const firstIdx = curNote.indexOf("{App ID:");
-        if (firstIdx !== -1) {
-          finalTopNote = curNote.substring(0, firstIdx).trim();
-        } else if (!curNote.includes("{")) {
-          finalTopNote = curNote.trim();
+        if (topNote === undefined) {
+          const firstIdx = curNote.indexOf("{App ID:");
+          if (firstIdx !== -1) {
+            finalTopNote = curNote.substring(0, firstIdx).trim();
+          } else if (!curNote.includes("{")) {
+            finalTopNote = curNote.trim();
+          }
+        }
+        if (blocks !== undefined && curNote) {
+          prevLegacyNoteAppIds = (parseOutgoingsNoteParts_(curNote).blocks || [])
+            .map((b) => String(b?.appId || "").trim())
+            .filter(Boolean);
         }
       } catch (e) { }
     }
@@ -1010,6 +1028,8 @@ export async function handleUpdateOutgoingNote(req, res, sheets) {
     const contractorIdentifier = contractor ? `"${contractor}" (${cellRef})` : cellRef;
 
     const noteAssignedAppIds = (blocks || []).map(b => b?.appId || b?.transactionId).filter(Boolean);
+    const noteAssignedLower = new Set(noteAssignedAppIds.map((id) => String(id).trim().toLowerCase()));
+    const noteRemovedAppIds = prevLegacyNoteAppIds.filter((id) => !noteAssignedLower.has(id.toLowerCase()));
     const bgNoteTasks = logPmaActivity(sheets, {
       automationCommanderSheetId: req.body.automationCommanderSheetId,
       clientName: tenantClient,
@@ -1035,6 +1055,14 @@ export async function handleUpdateOutgoingNote(req, res, sheets) {
           clientName: tenantClient,
           expenseIds: noteAssignedAppIds,
           sessionId: req.body.sessionId || null,
+        }).catch(() => { })
+        : Promise.resolve(),
+      noteRemovedAppIds.length > 0
+        ? reopenUnassignedAlertsInMemory(sheets, {
+          acSheetId: req.body.automationCommanderSheetId,
+          clientName: tenantClient,
+          clientSheetId: sheetIdClean,
+          expenseIds: noteRemovedAppIds,
         }).catch(() => { })
         : Promise.resolve(),
       tenantClient
@@ -1127,11 +1155,29 @@ export async function handleUpdateOutgoingNotesBatch(req, res, sheets) {
       }).catch((e) => console.error("PMA log failed:", e));
       try { waitUntil(bgBatchTasks); } catch (_) { }
 
-      await invalidatePmaClientCache(
-        sheetIdClean,
-        masterSheetId || directBatchOut.masterSheetId || null,
-        ["outgoings", "views", "cash"]
-      ).catch(() => { });
+      await Promise.all([
+        (directBatchOut.assignedAppIds || []).length > 0
+          ? resolveAssignedAlertsInMemoryAndCache(sheets, {
+            acSheetId: automationCommanderSheetId,
+            clientName: directBatchOut.clientName,
+            expenseIds: directBatchOut.assignedAppIds,
+            sessionId: req.body.sessionId || null,
+          }).catch(() => { })
+          : Promise.resolve(),
+        (directBatchOut.removedAppIds || []).length > 0
+          ? reopenUnassignedAlertsInMemory(sheets, {
+            acSheetId: automationCommanderSheetId,
+            clientName: directBatchOut.clientName,
+            clientSheetId: sheetIdClean,
+            expenseIds: directBatchOut.removedAppIds,
+          }).catch(() => { })
+          : Promise.resolve(),
+        invalidatePmaClientCache(
+          sheetIdClean,
+          masterSheetId || directBatchOut.masterSheetId || null,
+          ["outgoings", "views", "cash"]
+        ).catch(() => { }),
+      ]);
 
       return res.status(200).json({
         success: true,
@@ -1171,6 +1217,30 @@ export async function handleUpdateOutgoingNotesBatch(req, res, sheets) {
         }
       } catch (e) { }
     }
+
+    const legacyBatchPrevAppIds = [];
+    try {
+      const noteRanges = validUpdates.filter((u) => u.sheetRow && u.colLetter).map((u) => `Outgoings!${u.colLetter}${u.sheetRow}`);
+      if (noteRanges.length > 0) {
+        const prevNotesResp = await withRetry(() =>
+          sheets.spreadsheets.get({
+            spreadsheetId: sheetIdClean,
+            ranges: noteRanges,
+            includeGridData: true,
+            fields: "sheets.data.rowData.values.note",
+          })
+        );
+        for (const gd of prevNotesResp.data?.sheets?.[0]?.data || []) {
+          const curNote = gd?.rowData?.[0]?.values?.[0]?.note || "";
+          if (curNote) {
+            for (const pb of parseOutgoingsNoteParts_(curNote).blocks || []) {
+              const pid = String(pb?.appId || "").trim();
+              if (pid) legacyBatchPrevAppIds.push(pid);
+            }
+          }
+        }
+      }
+    } catch (_) { }
 
     const outgoingsGid = await getSheetGid(sheets, sheetIdClean, "Outgoings");
     const valuesBatchData = [];
@@ -1340,6 +1410,34 @@ export async function handleUpdateOutgoingNotesBatch(req, res, sheets) {
     if (outgNotesData.length > 0) {
       await syncOutgNotesAndTriggerRefresh_(sheets, { sheetIdClean, targetMasterId, tenantClient, outgNotesData });
     }
+
+    const legacyBatchAssignedAppIds = [];
+    for (const u of validUpdates) {
+      for (const b of u.blocks || []) {
+        const id = String(b?.appId || b?.transactionId || "").trim();
+        if (id) legacyBatchAssignedAppIds.push(id);
+      }
+    }
+    const assignedBatchLower = new Set(legacyBatchAssignedAppIds.map((id) => id.toLowerCase()));
+    const legacyBatchRemovedAppIds = [...new Set(legacyBatchPrevAppIds.filter((id) => !assignedBatchLower.has(id.toLowerCase())))];
+    await Promise.all([
+      legacyBatchAssignedAppIds.length > 0
+        ? resolveAssignedAlertsInMemoryAndCache(sheets, {
+          acSheetId: automationCommanderSheetId,
+          clientName: tenantClient,
+          expenseIds: legacyBatchAssignedAppIds,
+          sessionId: req.body.sessionId || null,
+        }).catch(() => { })
+        : Promise.resolve(),
+      legacyBatchRemovedAppIds.length > 0
+        ? reopenUnassignedAlertsInMemory(sheets, {
+          acSheetId: automationCommanderSheetId,
+          clientName: tenantClient,
+          clientSheetId: sheetIdClean,
+          expenseIds: legacyBatchRemovedAppIds,
+        }).catch(() => { })
+        : Promise.resolve(),
+    ]);
 
     const bgTasks = logPmaActivity(sheets, {
       automationCommanderSheetId,

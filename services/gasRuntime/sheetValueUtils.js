@@ -631,6 +631,36 @@ export function formatGridForDisplay(
   });
 }
 
+const KNOWN_TEXT_ONLY_CONF_PIPE_COLS = new Set([
+  0, 1, 2, 4, 7, 27, 30, 34, 35, 36,
+  42, 45, 49, 52, 56, 59,
+  75, 77, 80, 81, 82, 84, 87, 88, 89, 91, 94, 95,
+]);
+const KNOWN_TEXT_ONLY_INV_APP_COLS = new Set([0, 1, 2, 3, 18]);
+
+function isKnownTextOnlyCell_(tabName, row0, col0) {
+  if (tabName === "OutgNotes") return true;
+  if (tabName === "Confirmed" || tabName === "Pipeline") {
+    return row0 >= 1 && KNOWN_TEXT_ONLY_CONF_PIPE_COLS.has(col0);
+  }
+  if (tabName === "Outgoings") {
+    return (row0 >= 1 && col0 >= 0 && col0 <= 3) || row0 === 299;
+  }
+  if (tabName === "Salaries") {
+    return row0 >= 3 && (col0 === 0 || col0 === 1);
+  }
+  if (tabName === "Budget") {
+    return row0 >= 1 && col0 === 0;
+  }
+  if (tabName === "InvAppList" || tabName === "InvFromApp") {
+    return row0 >= 1 && KNOWN_TEXT_ONLY_INV_APP_COLS.has(col0);
+  }
+  if (tabName === "CRMList" || tabName === "DataFromCRM") {
+    return row0 >= 1 && col0 === 0;
+  }
+  return false;
+}
+
 /**
  * Converts a cell value written via `setValue` / `setValues` or `values.update`
  * into its canonical `UNFORMATTED_VALUE` representation for storage in `values_grid`.
@@ -654,7 +684,13 @@ export function normalizeCellForStorage(
     return val;
   }
   if (typeof val === "string") {
-    if (valueInputOption === "RAW" || isTextFormatted) return val;
+    const isTextCell = Boolean(isTextFormatted || isKnownTextOnlyCell_(tabName, row0, col0));
+    if (valueInputOption === "RAW") return val;
+    if (isTextCell) {
+      if (val.startsWith("'")) return val.slice(1);
+      if (!isTextFormatted && val.trim().startsWith("=")) return val.trim();
+      return val;
+    }
     if (tabName === "DataFromCRM" && col0 === 2 && row0 >= 1) return val;
     const trimmed = val.trim();
     if (!trimmed) return "";

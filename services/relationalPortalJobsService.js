@@ -48,7 +48,7 @@ import { buildJobNoteKey, buildJobNoteLabel } from "../utils/pulseNotesKeys.js";
 import {
   canonicalizeInvoiceStatus,
   canonicalizeExpenseStatus,
-  formatInvoiceRefForSheet,
+  stripSheetTextEscape,
   toSheetDateFormat,
   parseSheetDate,
   hasActiveCrmIntegration,
@@ -66,6 +66,7 @@ import {
   isPlaceholderExpense,
   parseVariableRetainerTag,
   formatVariableRetainerTag,
+  evaluateVariableRetainerConversionEligibility,
 } from "../utils/helpers.js";
 
 function parseMoneyVal_(val) {
@@ -352,7 +353,7 @@ function applyParentRowValuesDirect_(rowArray, job, cols, invoiceSlots, expenseS
     const inv = invoiceSlots?.[s];
     if (inv) {
       if (invMap.amount !== -1) rowArray[invMap.amount] = parseMoneyOrBlank_(inv.amount);
-      if (invMap.ref !== -1) rowArray[invMap.ref] = formatInvoiceRefForSheet(inv.ref);
+      if (invMap.ref !== -1) rowArray[invMap.ref] = stripSheetTextEscape(inv.ref);
       if (invMap.sendDate !== -1) rowArray[invMap.sendDate] = toSheetDateFormat(inv.sendDate);
       if (invMap.days !== -1) rowArray[invMap.days] = parseNumberOrFallback_(inv.days, 30);
       if (invMap.status !== -1) rowArray[invMap.status] = parseInvoiceStatusVal_(inv.status);
@@ -432,7 +433,7 @@ function applyChildRowValuesDirect_(rowArray, job, cols, invoiceSlots, expenseSl
     const inv = invoiceSlots?.[s];
     if (inv) {
       if (invMap.amount !== -1) rowArray[invMap.amount] = parseMoneyOrBlank_(inv.amount);
-      if (invMap.ref !== -1) rowArray[invMap.ref] = formatInvoiceRefForSheet(inv.ref);
+      if (invMap.ref !== -1) rowArray[invMap.ref] = stripSheetTextEscape(inv.ref);
       if (invMap.sendDate !== -1) rowArray[invMap.sendDate] = toSheetDateFormat(inv.sendDate);
       if (invMap.days !== -1) rowArray[invMap.days] = parseNumberOrFallback_(inv.days, 30);
       if (invMap.status !== -1) rowArray[invMap.status] = parseInvoiceStatusVal_(inv.status);
@@ -917,6 +918,23 @@ export async function savePortalJobDirect({
 
   // BRANCH A: Creating new Confirmed Variable Retainer (or promoting Pipeline -> Confirmed)
   if (isTargetConfirmed && isVarRetainer && isEffectiveNewTarget) {
+    let promoElig = null;
+    if (isSheetChange) {
+      promoElig = evaluateVariableRetainerConversionEligibility({
+        isPipeline: false,
+        invoices: validInvoices,
+        expenses: validExpenses,
+        isAdmin,
+      });
+      if (!promoElig.eligible) {
+        return {
+          handled: true,
+          statusCode: 400,
+          success: false,
+          error: promoElig.reason,
+        };
+      }
+    }
     const seriesTag = incomingAeTag || existingAeTag;
     const baseRevVal = seriesTag?.baseRev ?? (parseMoneyVal_(job.revenue) || 0);
     const baseDcVal = seriesTag?.baseDC ?? (parseMoneyVal_(job.directCosts) || 0);
@@ -936,8 +954,9 @@ export async function savePortalJobDirect({
       endDate: job.noEndDate ? NO_END_DATE_SHEET_VALUE : toSheetDateFormat(job.endDate),
       noEndDate: Boolean(job.noEndDate || isNoEndDateSentinel(job.endDate)),
       invoiceSendDay: job.invoiceSendDay ?? seriesTag?.sendDay ?? null,
-      initialInvoices: validInvoices,
-      initialExpenses: validExpenses,
+      initialInvoices: isSheetChange ? promoElig.realInvoices : validInvoices,
+      initialExpenses: isSheetChange ? promoElig.realExpenses : validExpenses,
+      ...(isSheetChange && promoElig?.actualMonthYm ? { initialActualsMonthYm: promoElig.actualMonthYm } : {}),
       setDateConf: true,
     });
     if (!varRes.success) {
@@ -949,6 +968,9 @@ export async function savePortalJobDirect({
       };
     }
     if (isSheetChange && sourceJob?.id) {
+      if (varRes.createdJobIds?.[0]) {
+        await relinkPulseNotesJobIdDirect_(supabase, sbCtx, sourceJob.id, varRes.targetActualJobId || varRes.createdJobIds[0]);
+      }
       const oldSeriesId = sourceJob.retainer_series_id;
       await supabase.from("pulse_jobs").delete().eq("id", sourceJob.id).eq("client_id", sbCtx.clientId);
       await cleanupOrphanFixedSeriesIfUnusedDirect_(supabase, sbCtx, oldSeriesId);

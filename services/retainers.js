@@ -7,6 +7,8 @@ import {
   isPlaceholderInvoice,
   isPlaceholderExpense,
   formatInvoiceRefForSheet,
+  formatTextForSheetUserEntered,
+  stripSheetTextEscape,
   canonicalizeInvoiceStatus,
   canonicalizeExpenseStatus,
   NO_END_DATE_SHEET_VALUE,
@@ -19,9 +21,14 @@ import {
   formatVariableRetainerTag,
   formatVarRetainerMonthJobName,
   computeInclusiveRetainerMonths,
+  evaluateVariableRetainerConversionEligibility,
+  hasActiveCrmIntegration,
+  isCrmDrivenTab,
+  isContiguousJobChildRow,
 } from "../utils/helpers.js";
 import { getSessionUser } from "./authService.js";
 import { get2TierCache, set2TierCache, resolvePortalCache, invalidatePmaClientCache, memoryCache } from "./cacheService.js";
+import { resolveAssignedAlertsInMemoryAndCache } from "./alertState.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { resolveSupabaseSheetContext, flushImmediateAndScheduleBackgroundClientRecomputes } from "./masterEngineService.js";
 import {
@@ -48,6 +55,7 @@ import {
   updateVariableRetainerBaseDirect,
   updateVariableRetainerMonthDirect,
   saveVariableRetainerSeriesDirect,
+  convertJobToVariableRetainerDirect,
 } from "./relationalRetainersService.js";
 import { redisClient, scanRedisKeys } from "./redisClient.js";
 
@@ -3506,14 +3514,14 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
         else if (colLetter === "AH") val = retParseMoney(val);
         else if (colLetter === "AL") val = retFmtDate(newJobStartDate);
         else if (colLetter === "AM") val = oldEndDate ? retFmtDate(oldEndDate) : sanitizeFormulaInput(String(copiedAGtoAM[i] || ""));
-        else val = sanitizeFormulaInput(String(val));
+        else val = formatTextForSheetUserEntered(String(val));
         allWriteData.push({ range: `Confirmed!${colLetter}${newParentRowNum}`, values: [[val]] });
       }
     }
 
     const newPerInvoiceAmount = newMonthlyAmount * (intervalMonths || 1);
     for (const rn of relabelRows) {
-      allWriteData.push({ range: `Confirmed!B${rn}`, values: [[sanitizeFormulaInput(newJobName)]] });
+      allWriteData.push({ range: `Confirmed!B${rn}`, values: [[formatTextForSheetUserEntered(newJobName)]] });
       allWriteData.push({ range: `Confirmed!AP${rn}`, values: [[newPerInvoiceAmount]] });
     }
 
@@ -3521,7 +3529,7 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
       allWriteData.push({ range: `Confirmed!AQ${relabelStartRow}`, values: [[formatInvoiceRefForSheet(String(sourceInvoiceRef || ""))]] });
       const parsedDaysToPay = parseInt(String(sourceInvoiceDaysToPay || "").replace(/[^\d.-]/g, ""), 10);
       allWriteData.push({ range: `Confirmed!AS${relabelStartRow}`, values: [[!isNaN(parsedDaysToPay) && parsedDaysToPay > 0 ? parsedDaysToPay : 30]] });
-      allWriteData.push({ range: `Confirmed!AT${relabelStartRow}`, values: [[sanitizeFormulaInput(String(sourceInvoiceStatus || ""))]] });
+      allWriteData.push({ range: `Confirmed!AT${relabelStartRow}`, values: [[formatTextForSheetUserEntered(String(sourceInvoiceStatus || ""))]] });
       if (sourceInvoiceSentDate) {
         const parsedSourceSent = retParseSheetDate(sourceInvoiceSentDate);
         if (parsedSourceSent) allWriteData.push({ range: `Confirmed!AR${relabelStartRow}`, values: [[retFmtDate(parsedSourceSent)]] });
@@ -4146,9 +4154,9 @@ export async function provisionRetainerChildRows_(sheets, params = {}) {
     if (rowsToCreate > 0) {
       const startWriteRow = insertAfterRowNum + 1;
       const endWriteRow = startWriteRow + rowsToCreate - 1;
-      const safeClientVal = sanitizeFormulaInput(client);
-      const safeJobVal = sanitizeFormulaInput(jobName);
-      const safeVatVal = sanitizeFormulaInput(vat);
+      const safeClientVal = formatTextForSheetUserEntered(client);
+      const safeJobVal = formatTextForSheetUserEntered(jobName);
+      const safeVatVal = formatTextForSheetUserEntered(vat);
 
       const abBlock = [];
       const aiBlock = [];
@@ -4164,7 +4172,7 @@ export async function provisionRetainerChildRows_(sheets, params = {}) {
             formatInvoiceRefForSheet(matchedReal.ref),
             matchedReal.sentDateFormatted || retFmtDate(newRowDates[m]),
             matchedReal.daysToPay,
-            sanitizeFormulaInput(matchedReal.status),
+            formatTextForSheetUserEntered(matchedReal.status),
             matchedReal.ofWhichRechgd || "",
             matchedReal.ofWhichRechgd ? sanitizeFormulaInput(matchedReal.costMonth || "") : "",
           ]);
@@ -4230,13 +4238,13 @@ export async function provisionRetainerChildRows_(sheets, params = {}) {
             const row21 = new Array(21).fill("");
             slotList.slice(0, 3).forEach((exp, sIdx) => {
               const off = sIdx * 7;
-              row21[off] = sanitizeFormulaInput(exp.desc);
+              row21[off] = formatTextForSheetUserEntered(exp.desc);
               row21[off + 1] = exp.amount;
-              row21[off + 2] = sanitizeFormulaInput(exp.vat);
+              row21[off + 2] = formatTextForSheetUserEntered(exp.vat);
               row21[off + 3] = exp.recDateFormatted || "";
               row21[off + 4] = exp.daysToPay;
-              row21[off + 5] = exp.status;
-              row21[off + 6] = exp.appId;
+              row21[off + 5] = formatTextForSheetUserEntered(exp.status);
+              row21[off + 6] = formatTextForSheetUserEntered(exp.appId);
             });
             return row21;
           });
@@ -4495,9 +4503,9 @@ export function buildRetainerChildRowsWritePlan({
 
   const startWriteRow = parentRowNum + 1;
   const endWriteRow = startWriteRow + rowsToCreate - 1;
-  const safeClientVal = sanitizeFormulaInput(client);
-  const safeJobVal = sanitizeFormulaInput(jobName);
-  const safeVatVal = sanitizeFormulaInput(vat || "Yes");
+  const safeClientVal = formatTextForSheetUserEntered(client);
+  const safeJobVal = formatTextForSheetUserEntered(jobName);
+  const safeVatVal = formatTextForSheetUserEntered(vat || "Yes");
 
   const abBlock = [];
   const aiBlock = [];
@@ -4518,7 +4526,7 @@ export function buildRetainerChildRowsWritePlan({
       ? (matchedReal.sentDateFormatted || retFmtDate(newRowDates[m]))
       : retFmtDate(newRowDates[m]);
     const rowDays = matchedReal ? matchedReal.daysToPay : resolvedDefaultDays;
-    const rowStatus = matchedReal ? sanitizeFormulaInput(matchedReal.status) : "";
+    const rowStatus = matchedReal ? formatTextForSheetUserEntered(matchedReal.status) : "";
     const rowRech = matchedReal && matchedReal.ofWhichRechgd ? matchedReal.ofWhichRechgd : "";
     const rowCm = matchedReal && rowRech ? sanitizeFormulaInput(matchedReal.costMonth || "") : "";
 
@@ -4529,15 +4537,15 @@ export function buildRetainerChildRowsWritePlan({
       isParent: false,
       tabName: confirmedTabTitle,
       note: "",
-      client: safeClientVal,
-      jobName: safeJobVal,
+      client: stripSheetTextEscape(safeClientVal),
+      jobName: stripSheetTextEscape(safeJobVal),
       projectCode: "",
       dateConf: "",
       leadSrc: "",
       unevenSplit: "",
       revenue: "",
       directCosts: "",
-      vat: safeVatVal,
+      vat: stripSheetTextEscape(safeVatVal),
       projectRetainer: "",
       prodLine: "",
       startDate: "",
@@ -4548,11 +4556,11 @@ export function buildRetainerChildRowsWritePlan({
         {
           slotNum: 1,
           amount: `£${Number(rowAmt || 0).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-          invoiceNo: rowRef,
+          invoiceNo: stripSheetTextEscape(rowRef),
           sentDate: rowSent,
           daysToPay: String(rowDays),
           dueDate: "",
-          status: rowStatus,
+          status: stripSheetTextEscape(rowStatus),
           ofWhichRechgd: rowRech ? `£${Number(rowRech).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "",
           costMonth: rowCm,
         },
@@ -4805,6 +4813,9 @@ export async function createVariableRetainerSeries_(sheets, params = {}) {
     initialInvoices = [],
     initialExpenses = [],
     setDateConf = true,
+    initialActualsMonthYm = null,
+    dateConfirmedOverride = "",
+    initialRechargedExpenses = 0,
   } = params;
 
   const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
@@ -4878,11 +4889,28 @@ export async function createVariableRetainerSeries_(sheets, params = {}) {
   const endMonthVal = end.getFullYear() * 12 + end.getMonth();
   const startMonthVal = start.getFullYear() * 12 + start.getMonth();
 
+  let actualMonthVal = null;
+  if (initialActualsMonthYm && /^\d{4}-\d{2}$/.test(String(initialActualsMonthYm).trim())) {
+    const [ay, am] = String(initialActualsMonthYm).trim().split("-").map(Number);
+    if (ay >= 1900 && am >= 1 && am <= 12) {
+      actualMonthVal = ay * 12 + (am - 1);
+    }
+  }
+  if (actualMonthVal !== null && hasExplicitEnd && actualMonthVal > endMonthVal) {
+    return {
+      success: false,
+      error: "End date cannot be earlier than the month with existing assigned invoices or expenses.",
+    };
+  }
+
   let pastCount = 0;
   for (let mVal = startMonthVal; mVal <= Math.min(currentMonthVal, endMonthVal); mVal++) {
     pastCount++;
   }
-  const targetCount = pastCount + 18;
+  let targetCount = pastCount + 18;
+  if (actualMonthVal !== null && actualMonthVal > startMonthVal + targetCount - 1 && actualMonthVal <= endMonthVal) {
+    targetCount = Math.max(targetCount, Math.min(60, actualMonthVal - startMonthVal + 1));
+  }
   const monthEntries = [];
   for (let idx = 0; idx < targetCount; idx++) {
     const mVal = startMonthVal + idx;
@@ -4899,9 +4927,107 @@ export async function createVariableRetainerSeries_(sheets, params = {}) {
     return { success: false, error: "No months generated in variable retainer date range" };
   }
 
+  let targetActualIdx = 0;
+  if (actualMonthVal !== null) {
+    const foundIdx = monthEntries.findIndex(
+      (me) => me.mStart.getFullYear() * 12 + me.mStart.getMonth() === actualMonthVal
+    );
+    targetActualIdx = foundIdx >= 0 ? foundIdx : 0;
+  }
+
+  const cleanSeries = String(jobName || "").replace(/[\r\n\t]+/g, " ").replace(/\|/g, "-").trim();
+  const aeTag = formatVariableRetainerTag({
+    seriesName: cleanSeries,
+    baseRev: revNum,
+    baseDC: dcNum,
+    endDate: formattedEnd,
+    noEndDate: Boolean(noEndDate || isNoEndDateSentinel(formattedEnd)),
+    sendDay,
+  });
+  const todayStr = retFmtDate(today);
+  const effectiveDateConf =
+    dateConfirmedOverride && String(dateConfirmedOverride).trim()
+      ? String(dateConfirmedOverride).trim()
+      : (setDateConf ? todayStr : "");
+  const vatClean = sanitizeFormulaInput(vat || "Yes");
+
+  const initInvs = Array.isArray(initialInvoices) ? initialInvoices.slice(0, 150) : [];
+  const initExps = Array.isArray(initialExpenses) ? initialExpenses.slice(0, 150) : [];
+
+  let targetRowRev = revNum;
+  let targetOverrideRev = false;
+  if (initInvs.length > 0) {
+    const realFee = initInvs.reduce((acc, inv) => {
+      const ref = String(inv.ref || inv.invoiceNo || "").trim();
+      const st = String(inv.status || "").trim().toLowerCase();
+      if ((ref && !isPlaceholderInvoice(ref, st)) || st.includes("sent") || st.includes("paid")) {
+        const amt = parseFloat(String(inv.amount || "0").replace(/[£$€,\s]/g, "")) || 0;
+        const rech = parseFloat(String(inv.ofWhichRechgd || "0").replace(/[£$€,\s]/g, "")) || 0;
+        return acc + Math.max(0, amt - rech);
+      }
+      return acc;
+    }, 0);
+    if (realFee > 0) {
+      targetRowRev = Math.round(realFee * 100) / 100;
+      targetOverrideRev = Math.abs(targetRowRev - revNum) > 0.005;
+    }
+  }
+
+  let targetRowDc = dcNum;
+  let targetOverrideDc = false;
+  const targetExpWriteList = [...initExps];
+  if (initExps.length > 0) {
+    const realBillsTotal =
+      Math.round(
+        initExps.reduce((acc, exp) => {
+          const id = String(exp.appId || exp.transactionId || "").trim();
+          const desc = String(exp.desc || exp.description || "").trim();
+          const st = String(exp.status || "").trim().toLowerCase();
+          const amt = parseFloat(String(exp.amount || "0").replace(/[£$€,\s]/g, "")) || 0;
+          if (
+            amt > 0 &&
+            ((id && !isPlaceholderExpense(id, desc, st)) || st === "paid" || st === "received" || st.includes("part-paid"))
+          ) {
+            return acc + amt;
+          }
+          return acc;
+        }, 0) * 100
+      ) / 100;
+    targetRowDc = realBillsTotal > dcNum + 0.01 ? realBillsTotal : dcNum;
+    targetOverrideDc = Math.abs(targetRowDc - dcNum) > 0.005;
+    if (targetRowDc - realBillsTotal > 0.05) {
+      const tmStart = monthEntries[targetActualIdx].mStart;
+      const tmEnd = monthEntries[targetActualIdx].mEnd;
+      const mShort = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][tmStart.getMonth()];
+      const yShort = String(tmStart.getFullYear()).slice(-2);
+      const rand4 = Math.floor(1000 + Math.random() * 9000);
+      const expD = retFmtDate(new Date(tmStart.getFullYear(), tmStart.getMonth(), Math.min(expDay, tmEnd.getDate())));
+      targetExpWriteList.push({
+        desc: "Placeholder - Direct cost",
+        description: "Placeholder - Direct cost",
+        amount: Math.round((targetRowDc - realBillsTotal) * 100) / 100,
+        vat: vatClean,
+        recDate: expD,
+        date: expD,
+        days: defaultDaysToPay,
+        daysToPay: defaultDaysToPay,
+        status: "",
+        appId: `PLACE-EXP-${mShort}-${yShort}-${rand4}`,
+        transactionId: `PLACE-EXP-${mShort}-${yShort}-${rand4}`,
+      });
+    }
+  }
+
+  const overflowCount = Math.max(
+    0,
+    Math.ceil(initInvs.length / 3) - 1,
+    Math.ceil(targetExpWriteList.length / 3) - 1
+  );
+  const totalPhysicalRowsNeeded = monthEntries.length + overflowCount;
+
   const trueLastRow = await retFindTrueLastRow(sheets, sheetIdClean, rows);
-  if (currentMaxRows - (trueLastRow + 1) < monthEntries.length) {
-    const toAdd = monthEntries.length - (currentMaxRows - (trueLastRow + 1)) + 5;
+  if (currentMaxRows - (trueLastRow + 1) < totalPhysicalRowsNeeded) {
+    const toAdd = totalPhysicalRowsNeeded - (currentMaxRows - (trueLastRow + 1)) + 5;
     await withRetry(() =>
       sheets.spreadsheets.batchUpdate({
         spreadsheetId: sheetIdClean,
@@ -4918,23 +5044,17 @@ export async function createVariableRetainerSeries_(sheets, params = {}) {
     );
   }
 
-  const cleanSeries = String(jobName || "").replace(/[\r\n\t]+/g, " ").replace(/\|/g, "-").trim();
-  const aeTag = formatVariableRetainerTag({
-    seriesName: cleanSeries,
-    baseRev: revNum,
-    baseDC: dcNum,
-    endDate: formattedEnd,
-    noEndDate: Boolean(noEndDate || isNoEndDateSentinel(formattedEnd)),
-    sendDay,
-  });
-  const todayStr = retFmtDate(today);
-  const vatClean = sanitizeFormulaInput(vat || "Yes");
+  const rechValNum = Math.max(0, Math.round((parseFloat(String(initialRechargedExpenses ?? 0).replace(/[£$€,\s]/g, "")) || 0) * 100) / 100);
   const createdRowNums = [];
   const allWriteData = [];
   const createdRowsForUi = [];
+  let nextRowNum = trueLastRow + 1;
 
   for (let idx = 0; idx < monthEntries.length; idx++) {
-    const rowNum = trueLastRow + 1 + idx;
+    const isTargetActualMonth = idx === targetActualIdx;
+    const monthOverflow = isTargetActualMonth ? overflowCount : 0;
+    const rowNum = nextRowNum;
+    nextRowNum += 1 + monthOverflow;
     createdRowNums.push(rowNum);
     const { mStart, mEnd } = monthEntries[idx];
     const mJobName = formatVarRetainerMonthJobName(cleanSeries, mStart);
@@ -4944,29 +5064,32 @@ export async function createVariableRetainerSeries_(sheets, params = {}) {
     const invDateStr = retFmtDate(new Date(mStart.getFullYear(), mStart.getMonth(), Math.min(sendDay, maxDim)));
     const expDateStr = retFmtDate(new Date(mStart.getFullYear(), mStart.getMonth(), Math.min(expDay, maxDim)));
 
-    let rowRev = revNum;
-    let invWriteList = [];
-    if (idx === 0 && Array.isArray(initialInvoices) && initialInvoices.length > 0) {
-      invWriteList = initialInvoices.slice(0, 3);
-      const realFee = invWriteList.reduce((acc, inv) => {
-        const ref = String(inv.ref || inv.invoiceNo || "").trim();
-        if (ref && !isPlaceholderInvoice(ref, inv.status)) {
-          const amt = parseFloat(String(inv.amount || "0").replace(/[£$€,\s]/g, "")) || 0;
-          const rech = parseFloat(String(inv.ofWhichRechgd || "0").replace(/[£$€,\s]/g, "")) || 0;
-          return acc + Math.max(0, amt - rech);
-        }
-        return acc;
-      }, 0);
-      if (realFee > 0) rowRev = Math.round(realFee * 100) / 100;
-    }
+    const rowRev = isTargetActualMonth ? targetRowRev : revNum;
+    const rowDc = isTargetActualMonth ? targetRowDc : dcNum;
+    const invWriteList = isTargetActualMonth && initInvs.length > 0 ? initInvs : [];
+    const rowRech = isTargetActualMonth && rechValNum > 0 ? rechValNum : 0;
+    const rowAeTag =
+      isTargetActualMonth && (targetOverrideRev || targetOverrideDc)
+        ? formatVariableRetainerTag({
+            seriesName: cleanSeries,
+            baseRev: revNum,
+            baseDC: dcNum,
+            endDate: formattedEnd,
+            noEndDate: Boolean(noEndDate || isNoEndDateSentinel(formattedEnd)),
+            sendDay,
+            overrideRev: targetOverrideRev,
+            overrideDc: targetOverrideDc,
+          })
+        : aeTag;
 
     allWriteData.push(
       { range: `Confirmed!A${rowNum}`, values: [[sanitizeFormulaInput(client)]] },
       { range: `Confirmed!B${rowNum}`, values: [[sanitizeFormulaInput(mJobName)]] },
       ...(projectCode ? [{ range: `Confirmed!C${rowNum}`, values: [[sanitizeFormulaInput(projectCode)]] }] : []),
-      ...(setDateConf ? [{ range: `Confirmed!D${rowNum}`, values: [[todayStr]] }] : []),
+      ...(effectiveDateConf ? [{ range: `Confirmed!D${rowNum}`, values: [[effectiveDateConf]] }] : []),
       ...(leadSource ? [{ range: `Confirmed!E${rowNum}`, values: [[sanitizeFormulaInput(leadSource)]] }] : []),
-      { range: `Confirmed!AE${rowNum}`, values: [[aeTag]] },
+      ...(rowRech > 0 ? [{ range: `Confirmed!R${rowNum}`, values: [[rowRech]] }] : []),
+      { range: `Confirmed!AE${rowNum}`, values: [[rowAeTag]] },
       { range: `Confirmed!AI${rowNum}`, values: [[vatClean]] },
       { range: `Confirmed!AJ${rowNum}`, values: [["Retainer"]] },
       ...(productLine ? [{ range: `Confirmed!AK${rowNum}`, values: [[sanitizeFormulaInput(productLine)]] }] : []),
@@ -4977,18 +5100,26 @@ export async function createVariableRetainerSeries_(sheets, params = {}) {
         { range: `Confirmed!F${rowNum}`, values: [[mStartStr]] },
         { range: `Confirmed!G${rowNum}`, values: [[mEndStr]] },
         { range: `Confirmed!I${rowNum}`, values: [[rowRev]] },
-        ...(dcNum > 0 ? [{ range: `Confirmed!K${rowNum}`, values: [[dcNum]] }] : []),
+        ...(rowDc > 0 ? [{ range: `Confirmed!K${rowNum}`, values: [[rowDc]] }] : []),
       );
-      const jcMap = getJobCostingRowFormulasLetterMap("Confirmed", rowNum, { hasExplicitContractorCosts: dcNum > 0 });
+      const jcMap = getJobCostingRowFormulasLetterMap("Confirmed", rowNum, { hasExplicitContractorCosts: rowDc > 0 });
       for (const [fCol, fStr] of Object.entries(jcMap)) {
         allWriteData.push({ range: `Confirmed!${fCol}${rowNum}`, values: [[fStr]] });
       }
     } else {
       allWriteData.push(
         { range: `Confirmed!AG${rowNum}`, values: [[rowRev]] },
-        { range: `Confirmed!AH${rowNum}`, values: [[dcNum]] },
+        { range: `Confirmed!AH${rowNum}`, values: [[rowDc]] },
         { range: `Confirmed!AL${rowNum}`, values: [[mStartStr]] },
         { range: `Confirmed!AM${rowNum}`, values: [[mEndStr]] },
+      );
+    }
+
+    for (let off = 1; off <= monthOverflow; off++) {
+      const ovRow = rowNum + off;
+      allWriteData.push(
+        { range: `Confirmed!A${ovRow}:B${ovRow}`, values: [[sanitizeFormulaInput(client), sanitizeFormulaInput(mJobName)]] },
+        { range: `Confirmed!AI${ovRow}`, values: [[vatClean]] },
       );
     }
 
@@ -4996,8 +5127,10 @@ export async function createVariableRetainerSeries_(sheets, params = {}) {
     if (invWriteList.length > 0) {
       invWriteList.forEach((inv, sIdx) => {
         const sNum = sIdx + 1;
-        const startCol = sNum === 1 ? "AP" : sNum === 2 ? "AW" : "BD";
-        const endCol = sNum === 1 ? "AV" : sNum === 2 ? "BC" : "BJ";
+        const targetRow = rowNum + Math.floor(sIdx / 3);
+        const modSlot = (sIdx % 3) + 1;
+        const startCol = modSlot === 1 ? "AP" : modSlot === 2 ? "AW" : "BD";
+        const endCol = modSlot === 1 ? "AV" : modSlot === 2 ? "BC" : "BJ";
         const amt = parseFloat(String(inv.amount || "0").replace(/[£$€,\s]/g, "")) || 0;
         const ref = formatInvoiceRefForSheet(inv.ref || inv.invoiceNo || "");
         const sDate = inv.sentDate || inv.sendDate || invDateStr;
@@ -5006,10 +5139,10 @@ export async function createVariableRetainerSeries_(sheets, params = {}) {
         const rech = parseFloat(String(inv.ofWhichRechgd || "0").replace(/[£$€,\s]/g, "")) || 0;
         const cm = rech > 0 ? sanitizeFormulaInput(String(inv.costMonth || "").trim()) : "";
         allWriteData.push({
-          range: `Confirmed!${startCol}${rowNum}:${endCol}${rowNum}`,
+          range: `Confirmed!${startCol}${targetRow}:${endCol}${targetRow}`,
           values: [[amt, ref, sDate, dPay, st, rech > 0 ? rech : "", cm]],
         });
-        rowInvoiceSlotsUi.push({ slotNum: sNum, amount: String(amt), ref, sentDate: String(sDate), daysToPay: String(dPay), status: st, highlighted: false, note: "" });
+        rowInvoiceSlotsUi.push({ slotNum: sNum, amount: String(amt), ref: stripSheetTextEscape(ref), sentDate: String(sDate), daysToPay: String(dPay), status: st, highlighted: false, note: "" });
       });
     } else {
       allWriteData.push({
@@ -5023,11 +5156,13 @@ export async function createVariableRetainerSeries_(sheets, params = {}) {
     }
 
     const rowExpenseSlotsUi = [];
-    if (idx === 0 && Array.isArray(initialExpenses) && initialExpenses.length > 0) {
-      initialExpenses.slice(0, 3).forEach((exp, sIdx) => {
+    if (isTargetActualMonth && targetExpWriteList.length > 0) {
+      targetExpWriteList.forEach((exp, sIdx) => {
         const sNum = sIdx + 1;
-        const sCol = sNum === 1 ? "BX" : sNum === 2 ? "CE" : "CL";
-        const eCol = sNum === 1 ? "CD" : sNum === 2 ? "CK" : "CR";
+        const targetRow = rowNum + Math.floor(sIdx / 3);
+        const modSlot = (sIdx % 3) + 1;
+        const sCol = modSlot === 1 ? "BX" : modSlot === 2 ? "CE" : "CL";
+        const eCol = modSlot === 1 ? "CD" : modSlot === 2 ? "CK" : "CR";
         const amt = parseFloat(String(exp.amount || "0").replace(/[£$€,\s]/g, "")) || 0;
         const desc = sanitizeFormulaInput(exp.desc || exp.description || "");
         const eVat = sanitizeFormulaInput(exp.vat || vatClean);
@@ -5036,21 +5171,21 @@ export async function createVariableRetainerSeries_(sheets, params = {}) {
         const eSt = sanitizeFormulaInput(canonicalizeExpenseStatus(exp.status || "") || "");
         const eId = sanitizeFormulaInput(exp.appId || exp.transactionId || "");
         allWriteData.push({
-          range: `Confirmed!${sCol}${rowNum}:${eCol}${rowNum}`,
-          values: [[desc, amt, eVat, eDate, eDays, eSt, eId]],
+          range: `Confirmed!${sCol}${targetRow}:${eCol}${targetRow}`,
+          values: [[formatTextForSheetUserEntered(desc), amt, formatTextForSheetUserEntered(eVat), eDate, eDays, formatTextForSheetUserEntered(eSt), formatTextForSheetUserEntered(eId)]],
         });
         rowExpenseSlotsUi.push({ slotNum: sNum, description: desc, amount: String(amt), vat: eVat, date: String(eDate), daysToPay: String(eDays), status: eSt, transactionId: eId, highlighted: false, note: "" });
       });
-    } else if (dcNum > 0) {
+    } else if (rowDc > 0) {
       const mShort = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][mStart.getMonth()];
       const yShort = String(mStart.getFullYear()).slice(-2);
       const rand4 = Math.floor(1000 + Math.random() * 9000);
       const phId = `PLACE-EXP-${mShort}-${yShort}-${rand4}`;
       allWriteData.push({
         range: `Confirmed!BX${rowNum}:CD${rowNum}`,
-        values: [["Placeholder - Direct cost", dcNum, vatClean, expDateStr, defaultDaysToPay, "", phId]],
+        values: [["Placeholder - Direct cost", rowDc, vatClean, expDateStr, defaultDaysToPay, "", phId]],
       });
-      rowExpenseSlotsUi.push({ slotNum: 1, description: "Placeholder - Direct cost", amount: String(dcNum), vat: vatClean, date: expDateStr, daysToPay: String(defaultDaysToPay), status: "", transactionId: phId, highlighted: false, note: "" });
+      rowExpenseSlotsUi.push({ slotNum: 1, description: "Placeholder - Direct cost", amount: String(rowDc), vat: vatClean, date: expDateStr, daysToPay: String(defaultDaysToPay), status: "", transactionId: phId, highlighted: false, note: "" });
     }
     while (rowExpenseSlotsUi.length < 3) {
       rowExpenseSlotsUi.push({ slotNum: rowExpenseSlotsUi.length + 1, description: "", amount: "", vat: "", date: "", daysToPay: "", status: "", transactionId: "", highlighted: false, note: "" });
@@ -5065,11 +5200,11 @@ export async function createVariableRetainerSeries_(sheets, params = {}) {
       client: String(client),
       jobName: mJobName,
       projectCode: String(projectCode || ""),
-      dateConf: setDateConf ? todayStr : "",
+      dateConf: effectiveDateConf,
       leadSrc: String(leadSource || ""),
-      unevenSplit: aeTag,
+      unevenSplit: rowAeTag,
       revenue: `£${rowRev.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-      directCosts: `£${dcNum.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      directCosts: `£${rowDc.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
       vat: String(vat || "Yes"),
       projectRetainer: "Retainer",
       prodLine: String(productLine || ""),
@@ -5099,6 +5234,7 @@ export async function createVariableRetainerSeries_(sheets, params = {}) {
     seriesName: cleanSeries,
     firstRowNum: createdRowNums[0],
     lastRowNum: createdRowNums[createdRowNums.length - 1],
+    targetActualRowNum: createdRowNums[targetActualIdx] || createdRowNums[0],
     createdRowNums,
     monthCount: createdRowNums.length,
     createdRowsForUi,
@@ -6286,6 +6422,14 @@ export async function handleApplyRetainerSplitInvoice(req, res, sheets) {
       }
       const tenantClient = directSplit.clientName || clientName || "";
       await flushAndInvalidateRetainerCache_(sheets, sheetIdClean, masterSheetId || directSplit.masterSheetId, ["jobs", "invoices", "retainers", "cash"], tenantClient);
+      if (altInvoiceNo && !isPlaceholderInvoice(altInvoiceNo, altStatus)) {
+        await resolveAssignedAlertsInMemoryAndCache(sheets, {
+          acSheetId: req.body.automationCommanderSheetId,
+          clientName: tenantClient,
+          invoiceNos: [altInvoiceNo],
+          sessionId: req.body.sessionId || null,
+        }).catch(() => { });
+      }
       const endClient = directSplit.effClient || client || "";
       const effJobName = directSplit.effJobName || jobName || extraJobName || "Retainer";
       const jobIdentifier = endClient ? `"${endClient} - ${effJobName}"` : `"${effJobName}"`;
@@ -6355,7 +6499,7 @@ export async function handleApplyRetainerSplitInvoice(req, res, sheets) {
         { range: `Confirmed!AP${missingRowNum}`, values: [[fullInvoiceAmt]] },
         { range: `Confirmed!AQ${missingRowNum}`, values: [[formatInvoiceRefForSheet(altInvoiceNo || "")]] },
         { range: `Confirmed!AS${missingRowNum}`, values: [[defaultDaysToPay]] },
-        { range: `Confirmed!AT${missingRowNum}`, values: [[sanitizeFormulaInput(altStatus || "")]] },
+        { range: `Confirmed!AT${missingRowNum}`, values: [[formatTextForSheetUserEntered(altStatus || "")]] },
         { range: `Confirmed!AU${missingRowNum}`, values: [[diffNum]] },
         { range: `Confirmed!R${parentRowNum}`, values: [[updatedParentRech]] },
       ];
@@ -6372,11 +6516,20 @@ export async function handleApplyRetainerSplitInvoice(req, res, sheets) {
 
       await flushAndInvalidateRetainerCache_(sheets, sheetIdClean, masterSheetId, ["jobs", "invoices", "retainers", "cash"]);
 
+      let tenantClient = req.body.clientName || "";
+      if (!tenantClient) {
+        tenantClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId).catch(() => "");
+      }
+      if (altInvoiceNo && !isPlaceholderInvoice(altInvoiceNo, altStatus)) {
+        await resolveAssignedAlertsInMemoryAndCache(sheets, {
+          acSheetId: req.body.automationCommanderSheetId,
+          clientName: tenantClient,
+          invoiceNos: [altInvoiceNo],
+          sessionId: req.body.sessionId || null,
+        }).catch(() => { });
+      }
+
       (async () => {
-        let tenantClient = req.body.clientName || "";
-        if (!tenantClient) {
-          tenantClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId);
-        }
         const endClient = client || "";
         const jobIdentifier = endClient ? `"${endClient} - ${jobName || "Retainer"}"` : `"${jobName || "Retainer"}"`;
 
@@ -6401,7 +6554,7 @@ export async function handleApplyRetainerSplitInvoice(req, res, sheets) {
       { range: `Confirmed!AP${missingRowNum}`, values: [[standardMonthlyNum]] },
       { range: `Confirmed!AQ${missingRowNum}`, values: [[formatInvoiceRefForSheet(altInvoiceNo || "")]] },
       { range: `Confirmed!AS${missingRowNum}`, values: [[defaultDaysToPay]] },
-      { range: `Confirmed!AT${missingRowNum}`, values: [[sanitizeFormulaInput(altStatus || "")]] },
+      { range: `Confirmed!AT${missingRowNum}`, values: [[formatTextForSheetUserEntered(altStatus || "")]] },
     ];
     if (parsedAltSentDate) writeData.push({ range: `Confirmed!AR${missingRowNum}`, values: [[retFmtDate(parsedAltSentDate)]] });
 
@@ -6411,18 +6564,30 @@ export async function handleApplyRetainerSplitInvoice(req, res, sheets) {
 
     if (existingConfirmedRow) {
       writeData.push(
-        { range: `Confirmed!B${existingConfirmedRow}`, values: [[sanitizeFormulaInput(extraJobName)]] },
+        { range: `Confirmed!B${existingConfirmedRow}`, values: [[formatTextForSheetUserEntered(extraJobName)]] },
         { range: `Confirmed!D${existingConfirmedRow}`, values: [[sanitizeFormulaInput(parentRow[3] || "")]] },
-        { range: `Confirmed!E${existingConfirmedRow}`, values: [[sanitizeFormulaInput(parentRow[4] || "")]] },
+        { range: `Confirmed!E${existingConfirmedRow}`, values: [[formatTextForSheetUserEntered(parentRow[4] || "")]] },
         { range: `Confirmed!AG${existingConfirmedRow}`, values: [[diffNum]] },
         { range: `Confirmed!AJ${existingConfirmedRow}`, values: [["Retainer"]] },
-        { range: `Confirmed!AK${existingConfirmedRow}`, values: [[sanitizeFormulaInput(parentRow[36] || "")]] },
+        { range: `Confirmed!AK${existingConfirmedRow}`, values: [[formatTextForSheetUserEntered(parentRow[36] || "")]] },
         { range: `Confirmed!AP${existingConfirmedRow}`, values: [[diffNum]] },
       );
       await sheets.spreadsheets.values.batchUpdate({
         spreadsheetId: sheetIdClean, _skipFormulaRecompute: true, requestBody: { valueInputOption: "USER_ENTERED", data: writeData },
       });
       await flushAndInvalidateRetainerCache_(sheets, sheetIdClean, masterSheetId, ["jobs", "invoices", "retainers", "cash"]);
+      if (altInvoiceNo && !isPlaceholderInvoice(altInvoiceNo, altStatus)) {
+        let tenantClient = req.body.clientName || "";
+        if (!tenantClient) {
+          tenantClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId).catch(() => "");
+        }
+        await resolveAssignedAlertsInMemoryAndCache(sheets, {
+          acSheetId: req.body.automationCommanderSheetId,
+          clientName: tenantClient,
+          invoiceNos: [altInvoiceNo],
+          sessionId: req.body.sessionId || null,
+        }).catch(() => { });
+      }
       return res.status(200).json({
         success: true,
         mode: "converted",
@@ -6454,20 +6619,20 @@ export async function handleApplyRetainerSplitInvoice(req, res, sheets) {
 
       // 2. Write all cell values SECOND in a single batchUpdate
       writeData.push(
-        { range: `Confirmed!A${newRowNum}`, values: [[sanitizeFormulaInput(client)]] },
-        { range: `Confirmed!B${newRowNum}`, values: [[sanitizeFormulaInput(extraJobName)]] },
+        { range: `Confirmed!A${newRowNum}`, values: [[formatTextForSheetUserEntered(client)]] },
+        { range: `Confirmed!B${newRowNum}`, values: [[formatTextForSheetUserEntered(extraJobName)]] },
         { range: `Confirmed!D${newRowNum}`, values: [[sanitizeFormulaInput(parentRow[3] || "")]] },
-        { range: `Confirmed!E${newRowNum}`, values: [[sanitizeFormulaInput(parentRow[4] || "")]] },
+        { range: `Confirmed!E${newRowNum}`, values: [[formatTextForSheetUserEntered(parentRow[4] || "")]] },
         { range: `Confirmed!AG${newRowNum}`, values: [[diffNum]] },
         { range: `Confirmed!AI${newRowNum}`, values: [[vatYesNo]] },
         { range: `Confirmed!AJ${newRowNum}`, values: [["Retainer"]] },
-        { range: `Confirmed!AK${newRowNum}`, values: [[sanitizeFormulaInput(parentRow[36] || "")]] },
+        { range: `Confirmed!AK${newRowNum}`, values: [[formatTextForSheetUserEntered(parentRow[36] || "")]] },
         { range: `Confirmed!AL${newRowNum}`, values: [[retFmtDate(monthStart)]] },
         { range: `Confirmed!AM${newRowNum}`, values: [[retFmtDate(monthEnd)]] },
         { range: `Confirmed!AP${newRowNum}`, values: [[diffNum]] },
         { range: `Confirmed!AQ${newRowNum}`, values: [[formatInvoiceRefForSheet(altInvoiceNo || "")]] },
         { range: `Confirmed!AS${newRowNum}`, values: [[defaultDaysToPay]] },
-        { range: `Confirmed!AT${newRowNum}`, values: [[sanitizeFormulaInput(altStatus || "")]] },
+        { range: `Confirmed!AT${newRowNum}`, values: [[formatTextForSheetUserEntered(altStatus || "")]] },
       );
       if (parsedAltSentDate) writeData.push({ range: `Confirmed!AR${newRowNum}`, values: [[retFmtDate(parsedAltSentDate)]] });
 
@@ -6477,11 +6642,20 @@ export async function handleApplyRetainerSplitInvoice(req, res, sheets) {
 
       await flushAndInvalidateRetainerCache_(sheets, sheetIdClean, masterSheetId, ["jobs", "invoices", "retainers", "cash"]);
 
+      let tenantClient = req.body.clientName || "";
+      if (!tenantClient) {
+        tenantClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId).catch(() => "");
+      }
+      if (altInvoiceNo && !isPlaceholderInvoice(altInvoiceNo, altStatus)) {
+        await resolveAssignedAlertsInMemoryAndCache(sheets, {
+          acSheetId: req.body.automationCommanderSheetId,
+          clientName: tenantClient,
+          invoiceNos: [altInvoiceNo],
+          sessionId: req.body.sessionId || null,
+        }).catch(() => { });
+      }
+
       (async () => {
-        let tenantClient = req.body.clientName || "";
-        if (!tenantClient) {
-          tenantClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId);
-        }
         const endClient = client || "";
         const jobIdentifier = endClient ? `"${endClient} - ${jobName || extraJobName || "Retainer"}"` : `"${jobName || extraJobName || "Retainer"}"`;
 
@@ -7975,13 +8149,13 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
               batchData.push({
                 range: `Confirmed!${sc.start}${mr.rowNum}:${sc.end}${mr.rowNum}`,
                 values: [[
-                  sanitizeFormulaInput(item.desc),
+                  formatTextForSheetUserEntered(item.desc),
                   item.amount,
-                  sanitizeFormulaInput(item.vat || "Yes"),
+                  formatTextForSheetUserEntered(item.vat || "Yes"),
                   sanitizeFormulaInput(item.recDate),
                   item.days || defaultDaysToPay || "30",
-                  sanitizeFormulaInput(item.status),
-                  sanitizeFormulaInput(item.appId),
+                  formatTextForSheetUserEntered(item.status),
+                  formatTextForSheetUserEntered(item.appId),
                 ]],
               });
             } else {
@@ -8134,6 +8308,728 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
     return res.status(200).json({ success: true, sheetName: "Confirmed", childRowNumbers: [] });
   } catch (err) {
     console.error("❌ handleSaveVariableRetainerSeries_ error:", err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+}
+
+export async function handleConvertJobToVariableRetainer(req, res, sheets) {
+  const {
+    clientSheetId,
+    masterSheetId = "",
+    clientName = "",
+    tabName = "Confirmed",
+    rowNum: rawRowNum = null,
+    rowNumber: rawRowNumber = null,
+    jobUuid = null,
+    client = "",
+    jobName = "",
+    expectedClient = "",
+    expectedJobName = "",
+    expectedProjectCode = "",
+    projectCode,
+    leadSource,
+    productLine,
+    vat,
+    baseRevenue,
+    baseDirectCosts,
+    startDate,
+    endDate,
+    noEndDate = false,
+    invoiceSendDay = null,
+    dateConfirmed = "",
+    likelihood,
+    isPortal = false,
+  } = req.body || {};
+
+  const effectiveRowNum = rawRowNum ?? rawRowNumber ?? null;
+  if (!clientSheetId || (effectiveRowNum === null && !jobUuid)) {
+    return res.status(400).json({ success: false, error: "Missing required job identifier." });
+  }
+
+  const callerSession = req.sessionUser || getSessionUser(req);
+  const callerIsAdmin = Boolean(callerSession?.isAdmin);
+  const effectiveTab = String(tabName || "").trim().toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
+
+  try {
+    const rawSheet = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const sheetIdClean = unwrapSheetId(rawSheet) || rawSheet;
+    const rawMaster = masterSheetId ? (extractSheetIdFromUrl(masterSheetId) || masterSheetId) : "";
+    const masterIdClean = rawMaster ? (unwrapSheetId(rawMaster) || rawMaster) : "";
+
+    const directRes = await convertJobToVariableRetainerDirect({
+      clientSheetId: sheetIdClean,
+      masterSheetId: masterIdClean,
+      clientName,
+      tabName: effectiveTab,
+      rowNum: effectiveRowNum,
+      jobUuid,
+      client,
+      jobName,
+      expectedClient,
+      expectedJobName,
+      expectedProjectCode,
+      projectCode,
+      leadSource,
+      productLine,
+      vat,
+      baseRevenue,
+      baseDirectCosts,
+      startDate,
+      endDate,
+      noEndDate,
+      invoiceSendDay,
+      dateConfirmed,
+      likelihood,
+      isAdmin: callerIsAdmin,
+    });
+
+    if (directRes?.handled) {
+      if (!directRes.success) {
+        return res.status(directRes.statusCode || 400).json({
+          success: false,
+          error: directRes.error || "Failed to convert job to variable retainer",
+          ...(directRes.code ? { code: directRes.code } : {}),
+        });
+      }
+      memoryCache.del(`deleted_job_rows:${sheetIdClean}:${effectiveTab.toLowerCase()}`);
+      const tenantClient = directRes.clientName || clientName || "Client";
+      await flushAndInvalidateRetainerCache_(
+        sheets,
+        sheetIdClean,
+        masterIdClean || directRes.masterSheetId,
+        ["retainers", "jobs", "invoices", "outgoings", "cash", "views"],
+        tenantClient
+      );
+      if (isPortal) {
+        const { logPulseActivity } = await import("./pulseLogger.js");
+        logPulseActivity(sheets, {
+          clientName: tenantClient,
+          category: "JOB",
+          action: "JOB_CONVERTED_VARIABLE_RETAINER",
+          summary: `Converted ${effectiveTab} job "${directRes.seriesName || jobName || "Job"}" to variable-rate retainer`,
+          details: {
+            tabName: effectiveTab,
+            seriesName: directRes.seriesName,
+            rowNumber: directRes.rowNumber,
+            preservedInvoiceCount: directRes.preservedInvoiceCount,
+            preservedExpenseCount: directRes.preservedExpenseCount,
+          },
+          user: callerSession?.name || callerSession?.email || "",
+        }).catch(() => { });
+      } else {
+        logPmaActivity(sheets, {
+          automationCommanderSheetId: req.body?.automationCommanderSheetId,
+          clientName: tenantClient,
+          category: "RETAINER",
+          action: "Converted to Variable Retainer",
+          summary: `Converted ${effectiveTab} job "${directRes.seriesName || jobName || "Job"}" to variable-rate retainer`,
+          details: {
+            tabName: effectiveTab,
+            seriesName: directRes.seriesName,
+            rowNumber: directRes.rowNumber,
+            preservedInvoiceCount: directRes.preservedInvoiceCount,
+            preservedExpenseCount: directRes.preservedExpenseCount,
+          },
+          user: callerSession?.name || callerSession?.email || "",
+        }).catch(() => { });
+      }
+      const { handled: _h, statusCode: _s, ...payload } = directRes;
+      return res.status(200).json(payload);
+    }
+
+    // Legacy Google Sheets conversion path
+    const resolvedMasterId =
+      masterIdClean || (await resolveMasterSheetIdForClient_(sheets, sheetIdClean, clientName));
+    if (resolvedMasterId) {
+      const locks = await checkAllGASLocks(sheets, resolvedMasterId);
+      if (locks.invoice.locked) return res.status(400).json({ success: false, error: locks.invoice.message });
+      if (locks.expense.locked) return res.status(400).json({ success: false, error: locks.expense.message });
+      if (locks.crm.locked) return res.status(400).json({ success: false, error: locks.crm.message });
+    }
+
+    const parsedRow = parseInt(effectiveRowNum, 10);
+    let relationalAnchor = null;
+    if (jobUuid) {
+      relationalAnchor = await resolveAuthoritativeJobAnchor({
+        spreadsheetId: sheetIdClean,
+        clientName,
+        jobUuid,
+        expectedTabName: effectiveTab,
+        fallbackRowNum: !isNaN(parsedRow) && parsedRow >= 2 ? parsedRow : null,
+      }).catch(() => null);
+    }
+    const targetRow = relationalAnchor?.rowNum || (!isNaN(parsedRow) && parsedRow >= 2 ? parsedRow : null);
+    if (!targetRow || targetRow < 2) {
+      return res.status(400).json({ success: false, error: "Valid job row is required." });
+    }
+
+    const [metaResp, valResp, formResp, kiResp, tolerance, sbCtxForExt] = await Promise.all([
+      withRetry(() =>
+        sheets.spreadsheets.get({
+          spreadsheetId: sheetIdClean,
+          fields: "sheets(properties.sheetId,properties.title,properties.gridProperties,rowGroups)",
+        })
+      ),
+      withRetry(() =>
+        sheets.spreadsheets.values.get({
+          spreadsheetId: sheetIdClean,
+          range: `${effectiveTab}!A1:CR5000`,
+          valueRenderOption: "UNFORMATTED_VALUE",
+        })
+      ),
+      withRetry(() =>
+        sheets.spreadsheets.values.get({
+          spreadsheetId: sheetIdClean,
+          range: `${effectiveTab}!A1:AN5000`,
+          valueRenderOption: "FORMULA",
+        })
+      ),
+      withRetry(() =>
+        sheets.spreadsheets.values.get({
+          spreadsheetId: sheetIdClean,
+          range: "KeyInfo!Q8:Q9",
+          valueRenderOption: "FORMATTED_VALUE",
+        })
+      ).catch(() => null),
+      getToleranceValues(sheets, resolvedMasterId || sheetIdClean),
+      resolveSupabaseSheetContext({ spreadsheetId: sheetIdClean, clientName }).catch(() => null),
+    ]);
+
+    const targetSheetObj = (metaResp.data?.sheets || []).find((s) => s.properties?.title === effectiveTab);
+    if (!targetSheetObj) {
+      return res.status(404).json({ success: false, error: `${effectiveTab} tab not found` });
+    }
+    const gridSheetId = targetSheetObj.properties.sheetId;
+    const rows = valResp.data?.values || [];
+    const formRows = formResp.data?.values || [];
+    const parentIdx = targetRow - 1;
+    const parentRow = rows[parentIdx] || [];
+    const parentFormRow = formRows[parentIdx] || [];
+    const parentClient = String(parentRow[0] || "").trim();
+    const parentJobName = String(parentRow[1] || "").trim();
+    if (!parentClient && !parentJobName) {
+      return res.status(404).json({ success: false, error: "Job not found." });
+    }
+
+    const isJobCosting = isJobCostingStyle({ headers: rows[0] || [] });
+    const anchorRowSet = new Set(
+      Array.isArray(relationalAnchor?.rowNums)
+        ? relationalAnchor.rowNums.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n >= 2)
+        : []
+    );
+
+    const groupRowNums = [targetRow];
+    for (let ci = parentIdx + 1; ci < rows.length; ci++) {
+      if (
+        isContiguousJobChildRow({
+          row: rows[ci] || [],
+          candidateRowNum: ci + 1,
+          parentClient,
+          parentJobName,
+          isConfirmedTab: effectiveTab === "Confirmed",
+          isJobCosting,
+          anchorRowSet,
+        })
+      ) {
+        groupRowNums.push(ci + 1);
+      } else {
+        break;
+      }
+    }
+
+    const rawInvoices = [];
+    const rawExpenses = [];
+    for (const rNum of groupRowNums) {
+      const rArr = rows[rNum - 1] || [];
+      for (const base of [41, 48, 55]) {
+        const amt = rArr[base];
+        const ref = rArr[base + 1];
+        const sd = rArr[base + 2];
+        const days = rArr[base + 3];
+        const st = rArr[base + 4];
+        const rech = effectiveTab === "Confirmed" ? rArr[base + 5] : 0;
+        const cm = effectiveTab === "Confirmed" ? rArr[base + 6] : "";
+        if (String(ref ?? "").trim() || retParseMoney(amt) !== 0 || String(sd ?? "").trim() || String(st ?? "").trim() || retParseMoney(rech) !== 0) {
+          rawInvoices.push({ amount: amt, ref, sendDate: sd, days, status: st, ofWhichRechgd: rech, costMonth: cm });
+        }
+      }
+      for (const base of [75, 82, 89]) {
+        const desc = rArr[base];
+        const amt = rArr[base + 1];
+        const eVat = rArr[base + 2];
+        const rd = rArr[base + 3];
+        const days = rArr[base + 4];
+        const st = rArr[base + 5];
+        const appId = rArr[base + 6];
+        if (String(desc ?? "").trim() || retParseMoney(amt) !== 0 || String(rd ?? "").trim() || String(st ?? "").trim() || String(appId ?? "").trim()) {
+          rawExpenses.push({ desc, amount: amt, vat: eVat, recDate: rd, days, status: st, appId });
+        }
+      }
+    }
+
+    const kiRows = kiResp?.data?.values || [];
+    const crmTool = String(kiRows[0]?.[0] || "None").trim() || "None";
+    const crmDrives = String(kiRows[1]?.[0] || "NA").trim() || "NA";
+    const hasCrmCode = Boolean(String(parentRow[2] || "").trim());
+    const isCrmBlocked = Boolean(hasCrmCode && hasActiveCrmIntegration(crmTool) && isCrmDrivenTab(effectiveTab.toLowerCase(), crmDrives));
+    const extLinks = sbCtxForExt?.clientId
+      ? await getJobExternalSheetLinks({ clientId: sbCtxForExt.clientId, jobUuid, tabName: effectiveTab, rowNum: targetRow }).catch(() => null)
+      : null;
+    const hasExternalSheetLinks = Boolean(
+      extLinks?.revenue?.spreadsheetId || extLinks?.directCosts?.spreadsheetId || extLinks?.revenue?.linked || extLinks?.directCosts?.linked
+    );
+    const copiedVal = effectiveTab === "Pipeline" ? String(parentRow[107] || "").trim() : "";
+
+    const elig = evaluateVariableRetainerConversionEligibility({
+      isVariableRetainer: Boolean(parseVariableRetainerTag(parentRow[30])),
+      isVariableRetainerSeries: false,
+      isPipeline: effectiveTab === "Pipeline",
+      isReadOnly: false,
+      isCrmDeal: isCrmBlocked,
+      copiedToConf: copiedVal,
+      hasExternalSheetLinks,
+      invoices: rawInvoices,
+      expenses: rawExpenses,
+      isAdmin: callerIsAdmin,
+    });
+    if (!elig.eligible) {
+      return res.status(400).json({ success: false, error: elig.reason, code: elig.code });
+    }
+
+    const finalClientRaw = String(client || parentClient).trim();
+    const finalJobNameRaw = String(jobName || parentJobName).replace(/[\r\n\t]+/g, " ").replace(/\|/g, "-").trim();
+    if (!finalClientRaw || !finalJobNameRaw) {
+      return res.status(400).json({ success: false, error: "Client name and job name are required." });
+    }
+    const finalProjectCode = sanitizeFormulaInput(String(projectCode !== undefined ? projectCode : (parentRow[2] || "")).trim());
+    const finalLeadSource = sanitizeFormulaInput(String(leadSource !== undefined ? leadSource : (parentRow[4] || "")).trim());
+    const finalProductLine = sanitizeFormulaInput(String(productLine !== undefined ? productLine : (parentRow[36] || "")).trim());
+    const finalVat = sanitizeFormulaInput(String(vat !== undefined ? vat : (parentRow[34] || "Yes")).trim() || "Yes");
+
+    const rawRevInput = baseRevenue !== undefined && baseRevenue !== null && String(baseRevenue).trim() !== ""
+      ? baseRevenue
+      : (isJobCosting ? parentRow[8] : parentRow[32]);
+    const rawDcInput = baseDirectCosts !== undefined && baseDirectCosts !== null && String(baseDirectCosts).trim() !== ""
+      ? baseDirectCosts
+      : (isJobCosting ? parentRow[10] : parentRow[33]);
+    const finalBaseRev = Math.round(retParseMoney(rawRevInput) * 100) / 100;
+    const finalBaseDC = Math.round(retParseMoney(rawDcInput) * 100) / 100;
+    if (!(finalBaseRev > 0) || finalBaseDC < 0) {
+      return res.status(400).json({ success: false, error: "Base monthly revenue must be greater than zero and direct costs cannot be negative." });
+    }
+
+    const rawStartInput = startDate !== undefined && startDate !== null && String(startDate).trim() !== ""
+      ? startDate
+      : (isJobCosting ? (parentRow[5] || parentRow[37]) : parentRow[37]);
+    const parsedStart = retParseSheetDate(rawStartInput);
+    if (!parsedStart) {
+      return res.status(400).json({ success: false, error: "Please enter a valid start date." });
+    }
+
+    const rawEndInput = endDate !== undefined && endDate !== null && String(endDate).trim() !== ""
+      ? endDate
+      : (isJobCosting ? (parentRow[6] || parentRow[38]) : parentRow[38]);
+    const finalNoEndDate = Boolean(noEndDate || isNoEndDateSentinel(rawEndInput));
+    const parsedEnd = finalNoEndDate ? new Date(2050, 11, 31) : retParseSheetDate(rawEndInput);
+    if (!parsedEnd || parsedEnd.getTime() < parsedStart.getTime()) {
+      return res.status(400).json({ success: false, error: "End date must be on or after the start date." });
+    }
+    const formattedStart = retFmtDate(parsedStart);
+    const formattedEnd = finalNoEndDate ? NO_END_DATE_SHEET_VALUE : retFmtDate(parsedEnd);
+
+    const b51Day = parseInt(tolerance?.retainerInvoiceDay, 10) > 0 ? parseInt(tolerance.retainerInvoiceDay, 10) : 28;
+    const parsedDay = parseInt(invoiceSendDay, 10);
+    const finalSendDay = !isNaN(parsedDay) && parsedDay >= 1 && parsedDay <= 31 ? parsedDay : b51Day;
+    const parsedDefDays = parseInt(String(tolerance?.defaultDaysToPay ?? "").replace(/[^\d.-]/g, ""), 10);
+    const defaultDaysToPay = !isNaN(parsedDefDays) && parsedDefDays >= 0 && parsedDefDays <= 365 ? parsedDefDays : 30;
+    const expDay = parseInt(tolerance?.retainerExpenseDay, 10) > 0 ? parseInt(tolerance.retainerExpenseDay, 10) : 28;
+
+    if (effectiveTab === "Pipeline") {
+      const aeTag = formatVariableRetainerTag({
+        seriesName: finalJobNameRaw,
+        baseRev: finalBaseRev,
+        baseDC: finalBaseDC,
+        endDate: formattedEnd,
+        noEndDate: finalNoEndDate,
+        sendDay: finalSendDay,
+      });
+
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const currentMonthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+      const propInvDate = parsedStart < currentMonthStart ? new Date(today.getFullYear(), today.getMonth(), 5) : parsedStart;
+      const propInvDateStr = retFmtDate(propInvDate);
+      const propExpDateStr = retFmtDate(
+        new Date(parsedStart.getFullYear(), parsedStart.getMonth(), Math.min(expDay, new Date(parsedStart.getFullYear(), parsedStart.getMonth() + 1, 0).getDate()))
+      );
+
+      const nextInvs = [...elig.realInvoices];
+      if (nextInvs.length === 0 && finalBaseRev > 0.01) {
+        const rand4 = Math.floor(1000 + Math.random() * 9000);
+        nextInvs.push({
+          amount: finalBaseRev,
+          ref: `PLACE-INV-VAR-${rand4}`,
+          sendDate: propInvDateStr,
+          days: String(defaultDaysToPay),
+          status: "",
+        });
+      }
+      const nextExps = [...elig.realExpenses];
+      const realBillsTotal = Math.round(nextExps.reduce((s, e) => s + (parseFloat(e.amount) || 0), 0) * 100) / 100;
+      if (finalBaseDC - realBillsTotal > 0.05) {
+        const mShort = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][parsedStart.getMonth()];
+        const yShort = String(parsedStart.getFullYear()).slice(-2);
+        const rand4 = Math.floor(1000 + Math.random() * 9000);
+        nextExps.push({
+          desc: "Placeholder - Direct cost",
+          amount: Math.round((finalBaseDC - realBillsTotal) * 100) / 100,
+          vat: finalVat,
+          recDate: propExpDateStr,
+          days: String(defaultDaysToPay),
+          status: "",
+          appId: `PLACE-EXP-${mShort}-${yShort}-${rand4}`,
+        });
+      }
+
+      const rowsNeeded = Math.max(1, Math.ceil(nextInvs.length / 3), Math.ceil(nextExps.length / 3));
+      const extraRowsToInsert = Math.max(0, rowsNeeded - groupRowNums.length);
+      if (extraRowsToInsert > 0) {
+        const insertAfter = groupRowNums[groupRowNums.length - 1];
+        await withRetry(() =>
+          sheets.spreadsheets.batchUpdate({
+            spreadsheetId: sheetIdClean,
+            requestBody: {
+              requests: [{
+                insertDimension: {
+                  range: { sheetId: gridSheetId, dimension: "ROWS", startIndex: insertAfter, endIndex: insertAfter + extraRowsToInsert },
+                  inheritFromBefore: false,
+                },
+              }],
+            },
+            _skipFormulaRecompute: true,
+          })
+        );
+        for (let k = 1; k <= extraRowsToInsert; k++) {
+          groupRowNums.push(insertAfter + k);
+        }
+      }
+
+      const safeClientCell = sanitizeFormulaInput(finalClientRaw);
+      const safeJobCell = sanitizeFormulaInput(finalJobNameRaw);
+      const pipeBatch = [
+        { range: `Pipeline!A${targetRow}:C${targetRow}`, values: [[safeClientCell, safeJobCell, finalProjectCode]] },
+        { range: `Pipeline!E${targetRow}`, values: [[finalLeadSource]] },
+        { range: `Pipeline!AE${targetRow}`, values: [[aeTag]] },
+        { range: `Pipeline!AI${targetRow}:AK${targetRow}`, values: [[finalVat, "Retainer", finalProductLine]] },
+      ];
+      if (isJobCosting) {
+        pipeBatch.push(
+          { range: `Pipeline!F${targetRow}:G${targetRow}`, values: [[formattedStart, formattedEnd]] },
+          { range: `Pipeline!I${targetRow}`, values: [[finalBaseRev]] },
+          { range: `Pipeline!K${targetRow}`, values: [[finalBaseDC > 0 ? finalBaseDC : ""]] }
+        );
+        const jcMap = getJobCostingRowFormulasLetterMap("Pipeline", targetRow, { hasExplicitContractorCosts: finalBaseDC > 0 });
+        for (const [fCol, fStr] of Object.entries(jcMap)) {
+          pipeBatch.push({ range: `Pipeline!${fCol}${targetRow}`, values: [[fStr]] });
+        }
+      } else {
+        pipeBatch.push(
+          { range: `Pipeline!AG${targetRow}:AH${targetRow}`, values: [[finalBaseRev, finalBaseDC]] },
+          { range: `Pipeline!AL${targetRow}:AM${targetRow}`, values: [[formattedStart, formattedEnd]] }
+        );
+      }
+      if (likelihood !== undefined && String(likelihood).trim() !== "") {
+        const likCol = isJobCosting && String(parentFormRow[39] || "").trim().startsWith("=") ? "J" : "AN";
+        pipeBatch.push({ range: `Pipeline!${likCol}${targetRow}`, values: [[sanitizeFormulaInput(String(likelihood).trim())]] });
+      }
+
+      const keptRowNums = groupRowNums.slice(0, rowsNeeded);
+      const excessRowNums = groupRowNums.slice(rowsNeeded);
+      keptRowNums.forEach((rNum, rOff) => {
+        if (rOff > 0) {
+          pipeBatch.push(
+            { range: `Pipeline!A${rNum}:B${rNum}`, values: [[safeClientCell, safeJobCell]] },
+            { range: `Pipeline!AI${rNum}`, values: [[finalVat]] }
+          );
+        }
+        [
+          { start: "AP", end: "AT" },
+          { start: "AW", end: "BA" },
+          { start: "BD", end: "BH" },
+        ].forEach((sc, slotIdx) => {
+          const item = nextInvs[rOff * 3 + slotIdx];
+          if (item) {
+            pipeBatch.push({
+              range: `Pipeline!${sc.start}${rNum}:${sc.end}${rNum}`,
+              values: [[
+                parseFloat(item.amount) || 0,
+                formatInvoiceRefForSheet(item.ref || ""),
+                sanitizeFormulaInput(item.sendDate || propInvDateStr),
+                item.days || defaultDaysToPay,
+                formatTextForSheetUserEntered(canonicalizeInvoiceStatus(item.status || "") || ""),
+              ]],
+            });
+          } else {
+            pipeBatch.push({ range: `Pipeline!${sc.start}${rNum}:${sc.end}${rNum}`, values: [["", "", "", "", ""]] });
+          }
+        });
+        [
+          { start: "BX", end: "CD" },
+          { start: "CE", end: "CK" },
+          { start: "CL", end: "CR" },
+        ].forEach((sc, slotIdx) => {
+          const item = nextExps[rOff * 3 + slotIdx];
+          if (item) {
+            pipeBatch.push({
+              range: `Pipeline!${sc.start}${rNum}:${sc.end}${rNum}`,
+              values: [[
+                formatTextForSheetUserEntered(item.desc || ""),
+                parseFloat(item.amount) || 0,
+                formatTextForSheetUserEntered(item.vat || finalVat),
+                sanitizeFormulaInput(item.recDate || propExpDateStr),
+                item.days || defaultDaysToPay,
+                formatTextForSheetUserEntered(canonicalizeExpenseStatus(item.status || "") || ""),
+                formatTextForSheetUserEntered(item.appId || ""),
+              ]],
+            });
+          } else {
+            pipeBatch.push({ range: `Pipeline!${sc.start}${rNum}:${sc.end}${rNum}`, values: [["", "", "", "", "", "", ""]] });
+          }
+        });
+      });
+
+      await withRetry(() =>
+        sheets.spreadsheets.values.batchUpdate({
+          spreadsheetId: sheetIdClean,
+          _skipFormulaRecompute: true,
+          requestBody: { valueInputOption: "USER_ENTERED", data: pipeBatch },
+        })
+      );
+
+      if (excessRowNums.length > 0) {
+        const { clearRanges, restoreData } = buildJobRowClearAndRestorePlan({
+          sheetName: "Pipeline",
+          rowNums: excessRowNums,
+          isJobCosting,
+          includeCopiedCol: true,
+        });
+        await withRetry(() =>
+          sheets.spreadsheets.values.batchClear({
+            spreadsheetId: sheetIdClean,
+            _skipFormulaRecompute: true,
+            requestBody: { ranges: clearRanges },
+          })
+        );
+        if (restoreData.length > 0) {
+          await withRetry(() =>
+            sheets.spreadsheets.values.batchUpdate({
+              spreadsheetId: sheetIdClean,
+              _skipFormulaRecompute: true,
+              requestBody: { valueInputOption: "USER_ENTERED", data: restoreData },
+            })
+          );
+        }
+      }
+
+      memoryCache.del(`deleted_job_rows:${sheetIdClean}:pipeline`);
+      await flushAndInvalidateRetainerCache_(sheets, sheetIdClean, resolvedMasterId, ["retainers", "jobs", "invoices", "outgoings", "cash", "views"], clientName);
+      if (isPortal) {
+        const { logPulseActivity } = await import("./pulseLogger.js");
+        logPulseActivity(sheets, {
+          clientName: clientName || finalClientRaw || "Client",
+          category: "JOB",
+          action: "JOB_CONVERTED_VARIABLE_RETAINER",
+          summary: `Converted Pipeline job "${finalJobNameRaw}" to variable-rate retainer`,
+          details: { tabName: "Pipeline", seriesName: finalJobNameRaw, rowNumber: targetRow, preservedInvoiceCount: elig.realInvoiceCount, preservedExpenseCount: elig.realExpenseCount },
+          user: callerSession?.name || callerSession?.email || "",
+        }).catch(() => { });
+      } else {
+        logPmaActivity(sheets, {
+          automationCommanderSheetId: req.body?.automationCommanderSheetId,
+          clientName: clientName || finalClientRaw || "Client",
+          category: "RETAINER",
+          action: "Converted to Variable Retainer",
+          summary: `Converted Pipeline job "${finalJobNameRaw}" to variable-rate retainer`,
+          details: { tabName: "Pipeline", seriesName: finalJobNameRaw, rowNumber: targetRow, preservedInvoiceCount: elig.realInvoiceCount, preservedExpenseCount: elig.realExpenseCount },
+          user: callerSession?.name || callerSession?.email || "",
+        }).catch(() => { });
+      }
+      return res.status(200).json({
+        success: true,
+        tabName: "Pipeline",
+        rowNumber: targetRow,
+        isVariableRetainer: true,
+        seriesName: finalJobNameRaw,
+        preservedInvoiceCount: elig.realInvoiceCount,
+        preservedExpenseCount: elig.realExpenseCount,
+        preservedMonthLabel: elig.actualMonthLabel,
+      });
+    }
+
+    // Confirmed legacy Google Sheets branch
+    const allSeries = retFindVariableRetainerSeries(rows);
+    const duplicateSeries = allSeries.find(
+      (s) => s.client.toLowerCase() === finalClientRaw.toLowerCase() && s.seriesName.toLowerCase() === finalJobNameRaw.toLowerCase()
+    );
+    if (duplicateSeries) {
+      return res.status(400).json({
+        success: false,
+        error: `A variable-rate retainer named "${finalJobNameRaw}" for ${finalClientRaw} already exists. Please use a different job name before converting.`,
+      });
+    }
+
+    const parsedDateConf = dateConfirmed ? retParseSheetDate(dateConfirmed) : retParseSheetDate(parentRow[3]);
+    const effectiveDateConf = parsedDateConf ? retFmtDate(parsedDateConf) : "";
+    const totalRech =
+      Math.round(elig.realInvoices.reduce((s, inv) => s + Math.max(0, Number(inv.ofWhichRechgd) || 0), 0) * 100) / 100;
+
+    const varRes = await createVariableRetainerSeries_(sheets, {
+      clientSheetId: sheetIdClean,
+      masterSheetId: resolvedMasterId,
+      clientName,
+      client: finalClientRaw,
+      jobName: finalJobNameRaw,
+      projectCode: finalProjectCode,
+      leadSource: finalLeadSource,
+      productLine: finalProductLine,
+      baseRevenue: finalBaseRev,
+      baseDirectCosts: finalBaseDC,
+      vat: finalVat,
+      startDate: formattedStart,
+      endDate: formattedEnd,
+      noEndDate: finalNoEndDate,
+      invoiceSendDay: finalSendDay,
+      initialInvoices: elig.realInvoices,
+      initialExpenses: elig.realExpenses,
+      setDateConf: true,
+      initialActualsMonthYm: elig.actualMonthYm,
+      dateConfirmedOverride: effectiveDateConf,
+      initialRechargedExpenses: totalRech,
+    });
+    if (!varRes.success) {
+      return res.status(400).json({ success: false, error: varRes.error || "Failed to convert job to variable retainer" });
+    }
+
+    // Clear old Confirmed parent & child rows (matching handleDeleteRetainer cleanup pattern)
+    const { clearRanges, restoreData } = buildJobRowClearAndRestorePlan({
+      sheetName: "Confirmed",
+      rowNums: groupRowNums,
+      isJobCosting,
+      includeCopiedCol: false,
+    });
+    const cleanupRequests = [];
+    if (groupRowNums.length > 1) {
+      const childStart = groupRowNums[1] - 1;
+      const childEnd = groupRowNums[groupRowNums.length - 1];
+      const existingGroups = targetSheetObj.rowGroups || [];
+      const matchGroup = existingGroups.find((g) => g.range?.startIndex <= childStart && g.range?.endIndex >= childEnd);
+      if (matchGroup) {
+        cleanupRequests.push(
+          {
+            deleteDimensionGroup: {
+              range: {
+                sheetId: gridSheetId,
+                dimension: "ROWS",
+                startIndex: matchGroup.range.startIndex,
+                endIndex: matchGroup.range.endIndex,
+              },
+            },
+          },
+          {
+            updateDimensionProperties: {
+              range: {
+                sheetId: gridSheetId,
+                dimension: "ROWS",
+                startIndex: matchGroup.range.startIndex,
+                endIndex: matchGroup.range.endIndex,
+              },
+              properties: { hiddenByUser: false },
+              fields: "hiddenByUser",
+            },
+          }
+        );
+      }
+    }
+    if (groupRowNums.length > 0) {
+      cleanupRequests.push({
+        updateDimensionProperties: {
+          range: {
+            sheetId: gridSheetId,
+            dimension: "ROWS",
+            startIndex: groupRowNums[0] - 1,
+            endIndex: groupRowNums[groupRowNums.length - 1],
+          },
+          properties: { hiddenByUser: false },
+          fields: "hiddenByUser",
+        },
+      });
+    }
+    if (cleanupRequests.length > 0) {
+      await withRetry(() =>
+        sheets.spreadsheets.batchUpdate({
+          spreadsheetId: sheetIdClean,
+          requestBody: { requests: cleanupRequests },
+          _skipFormulaRecompute: true,
+        })
+      ).catch(() => { });
+    }
+    await withRetry(() =>
+      sheets.spreadsheets.values.batchClear({
+        spreadsheetId: sheetIdClean,
+        _skipFormulaRecompute: true,
+        requestBody: { ranges: clearRanges },
+      })
+    );
+    if (restoreData.length > 0) {
+      await withRetry(() =>
+        sheets.spreadsheets.values.batchUpdate({
+          spreadsheetId: sheetIdClean,
+          _skipFormulaRecompute: true,
+          requestBody: { valueInputOption: "USER_ENTERED", data: restoreData },
+        })
+      );
+    }
+
+    memoryCache.del(`deleted_job_rows:${sheetIdClean}:confirmed`);
+    await flushAndInvalidateRetainerCache_(sheets, sheetIdClean, resolvedMasterId, ["retainers", "jobs", "invoices", "outgoings", "cash", "views"], clientName);
+
+    if (isPortal) {
+      const { logPulseActivity } = await import("./pulseLogger.js");
+      logPulseActivity(sheets, {
+        clientName: clientName || finalClientRaw || "Client",
+        category: "JOB",
+        action: "JOB_CONVERTED_VARIABLE_RETAINER",
+        summary: `Converted Confirmed job "${varRes.seriesName}" to variable-rate retainer`,
+        details: { tabName: "Confirmed", seriesName: varRes.seriesName, rowNumber: varRes.firstRowNum, preservedInvoiceCount: elig.realInvoiceCount, preservedExpenseCount: elig.realExpenseCount },
+        user: callerSession?.name || callerSession?.email || "",
+      }).catch(() => { });
+    } else {
+      logPmaActivity(sheets, {
+        automationCommanderSheetId: req.body?.automationCommanderSheetId,
+        clientName: clientName || finalClientRaw || "Client",
+        category: "RETAINER",
+        action: "Converted to Variable Retainer",
+        summary: `Converted Confirmed job "${varRes.seriesName}" to variable-rate retainer`,
+        details: { tabName: "Confirmed", seriesName: varRes.seriesName, rowNumber: varRes.firstRowNum, preservedInvoiceCount: elig.realInvoiceCount, preservedExpenseCount: elig.realExpenseCount },
+        user: callerSession?.name || callerSession?.email || "",
+      }).catch(() => { });
+    }
+
+    return res.status(200).json({
+      success: true,
+      tabName: "Confirmed",
+      isVariableRetainer: true,
+      seriesName: varRes.seriesName,
+      firstRowNum: varRes.firstRowNum,
+      rowNumber: varRes.firstRowNum,
+      createdRowNums: varRes.createdRowNums,
+      monthCount: varRes.monthCount,
+      preservedInvoiceCount: elig.realInvoiceCount,
+      preservedExpenseCount: elig.realExpenseCount,
+      preservedMonthLabel: elig.actualMonthLabel,
+    });
+  } catch (err) {
+    console.error("❌ convert_job_to_variable_retainer error:", err);
     return res.status(500).json({ success: false, error: err.message });
   }
 }

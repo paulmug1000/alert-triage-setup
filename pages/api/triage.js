@@ -54,7 +54,8 @@ import {
   handleChangeRetainerMonthlyAmount, handleChangeRetainerSendDates, handleCreateRetainerJob, handleTidyUpRetainers,
   handleComputeRetainerAlertResolution, handleComputeRetainerSplitInvoicePreview,
   handleApplyRetainerSplitInvoice, handleDeleteRetainer,
-  handleUpdateVariableRetainerBase, handleUpdateVariableRetainerMonth
+  handleUpdateVariableRetainerBase, handleUpdateVariableRetainerMonth,
+  handleConvertJobToVariableRetainer
 } from "../../services/retainers";
 import {
   handleEomGetOverviewBootstrap,
@@ -299,6 +300,7 @@ export default async function handler(req, res) {
       delete_retainer: ["retainers", "jobs", "invoices", "cash"],
       update_variable_retainer_base: ["retainers", "jobs", "invoices", "outgoings", "cash", "views"],
       update_variable_retainer_month: ["retainers", "jobs", "invoices", "outgoings", "cash", "views"],
+      convert_job_to_variable_retainer: ["retainers", "jobs", "invoices", "outgoings", "cash", "views"],
       create_outgoings_vendor: ["outgoings"],
       update_outgoings_vendor: ["outgoings"],
       update_outgoing_note: ["outgoings", "cash"],
@@ -1009,6 +1011,9 @@ export default async function handler(req, res) {
       return await handleUpdateVariableRetainerBase(req, res, sheets);
     } else if (action === "update_variable_retainer_month") {
       return await handleUpdateVariableRetainerMonth(req, res, sheets);
+    } else if (action === "convert_job_to_variable_retainer") {
+      req.sessionUser = sessionUser;
+      return await handleConvertJobToVariableRetainer(req, res, sheets);
 
     } else if (action === "update_outgoing_note") {
       return await handleUpdateOutgoingNote(req, res, sheets);

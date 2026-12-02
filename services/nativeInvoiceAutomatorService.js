@@ -55,6 +55,12 @@ import { pullNativeAccountingInvoices } from "./nativeAccountingPullService.js";
 import { sanitizeSheetCell_ } from "./nativeConnectorUtils.js";
 import { insertAutomationLogEntries } from "./nativeSyncOrchestratorService.js";
 import { invalidateClientActivityCache } from "./activityService.js";
+import { invalidatePmaClientCache } from "./cacheService.js";
+import {
+  resolveAssignedAlertsInMemoryAndCache,
+  reconcileResolvedDiscrepancyAlertsInMemoryAndCache,
+} from "./alertState.js";
+import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
 import { formatGasDate } from "./gasRuntime/sheetValueUtils.js";
 import {
   evaluateInvAppList,
@@ -1486,7 +1492,7 @@ export function evaluatePushInvDetailsToConfirmed_({
 } = {}) {
   const logs = [];
   try {
-    if (!invCompTab) return { count: 0, logs: [] };
+    if (!invCompTab) return { count: 0, processedInvoices: [], logs: [] };
     const invCompData = invCompTab.getValues();
     let missingJobMode = "None";
     let monthTolerance = 0;
@@ -1500,20 +1506,20 @@ export function evaluatePushInvDetailsToConfirmed_({
     getKeyInfoCellValue_(keyInfoTab, "X28", true);
 
     if (!confirmedTab) {
-      return { count: 0, logs: ["Error: Cannot read properties of null (reading 'getDataRange')"] };
+      return { count: 0, processedInvoices: [], logs: ["Error: Cannot read properties of null (reading 'getDataRange')"] };
     }
     const confirmedData = confirmedTab.getValues();
 
     const headerRowIndex = 5;
     const invCompHeaders = invCompData[headerRowIndex - 1] || [];
     const currencyColIndex = invCompHeaders.map((h) => String(h ?? "").trim().replace(/\s+/g, " ")).indexOf("Currency");
-    if (currencyColIndex === -1) return { count: 0, logs: ["Error: 'Currency' header missing"] };
+    if (currencyColIndex === -1) return { count: 0, processedInvoices: [], logs: ["Error: 'Currency' header missing"] };
 
     const invCompHeaderMap = buildSectionedHeaderMap_(invCompHeaders, currencyColIndex);
     const confirmedHeaderMap = getHeaderMap_(confirmedData[0]);
 
     if (!validatePushHeaders_(invCompHeaderMap, confirmedHeaderMap)) {
-      return { count: 0, logs: ["Header validation failed"] };
+      return { count: 0, processedInvoices: [], logs: ["Header validation failed"] };
     }
 
     const pushColumn = invCompHeaderMap["Push?"];
@@ -1785,9 +1791,9 @@ export function evaluatePushInvDetailsToConfirmed_({
       invCompTab.setCell(cb.row1, cb.col1, false, { recordRemote: false });
     }
 
-    return { count: actualUpdatedInvoiceCount, logs };
+    return { count: actualUpdatedInvoiceCount, processedInvoices: Array.from(processedInvoices), logs };
   } catch (e) {
-    return { count: 0, logs: [`Error: ${e.message}`] };
+    return { count: 0, processedInvoices: [], logs: [`Error: ${e.message}`] };
   }
 }
 
@@ -3912,6 +3918,28 @@ export function cleanupEmptyTrailingProjectChildRows_(
     rArr[effVatCol] = "";
     rArr[34] = "";
 
+    // Clear invoice & expense slot columns so stray blank-evaluating formulas (e.g. =AG46) are wiped
+    for (const base of invStarts) {
+      const startCol = colIdx0ToLetter(base);
+      const endCol = colIdx0ToLetter(base + invWidth - 1);
+      if (Array.isArray(rangesToClearArray)) {
+        rangesToClearArray.push(`${startCol}${rowNum}:${endCol}${rowNum}`);
+      } else {
+        tab.clearRange(rowNum, base + 1, 1, invWidth);
+      }
+      for (let k = 0; k < invWidth; k++) rArr[base + k] = "";
+    }
+    for (const base of expStarts) {
+      const startCol = colIdx0ToLetter(base);
+      const endCol = colIdx0ToLetter(base + 6);
+      if (Array.isArray(rangesToClearArray)) {
+        rangesToClearArray.push(`${startCol}${rowNum}:${endCol}${rowNum}`);
+      } else {
+        tab.clearRange(rowNum, base + 1, 1, 7);
+      }
+      for (let k = 0; k < 7; k++) rArr[base + k] = "";
+    }
+
     tab.shiftRowGroupDepth(rowNum, 1, -1);
     tab.unhideRow(rowNum, 1);
     cleaned++;
@@ -5306,6 +5334,7 @@ export async function runNativeInvoiceSequenceDirect(
   let pullConnErr = null;
   let invPreflightCapture = null;
   let postMatchGrids = null;
+  let invStats = { updated: 0, dashDisc: 0, appDisc: 0, logs: [], processedInvoices: [] };
 
   try {
     await progress("Starting invoice sequence...");
@@ -5450,7 +5479,7 @@ export async function runNativeInvoiceSequenceDirect(
 
     // Step 4: Invoice Matching (`processInvoices`)
     await progress("Matching and reconciling invoices against Confirmed jobs...");
-    let invStats = { updated: 0, dashDisc: 0, appDisc: 0, logs: [] };
+    invStats = { updated: 0, dashDisc: 0, appDisc: 0, logs: [], processedInvoices: [] };
     try {
       const valB32 = getTabCellValue_(alertTab, "B32");
       const valB33 = getTabCellValue_(alertTab, "B33");
@@ -5522,6 +5551,7 @@ export async function runNativeInvoiceSequenceDirect(
           nowDate,
         });
         invStats.updated = pushRes.count || 0;
+        invStats.processedInvoices = pushRes.processedInvoices || [];
         invStats.logs = pushRes.logs || [];
       }
 
@@ -5746,7 +5776,50 @@ export async function runNativeInvoiceSequenceDirect(
 
     invalidateMasterEngineCache(ctx.clientName, "master", null, { invalidateSheetContext: false });
     invalidateClientNativeMasterCompCache(ctx.clientName);
-    await computeAndPersistNativeMasterComparisons(ctx, { domains: ["inv"], source: "db" }).catch(() => { });
+    const compRes = await computeAndPersistNativeMasterComparisons(ctx, { domains: ["inv"], source: "db" }).catch(() => null);
+    await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "invoices", "retainers", "cash", "views"]).catch(() => { });
+    if (Array.isArray(invStats.processedInvoices) && invStats.processedInvoices.length > 0) {
+      await resolveAssignedAlertsInMemoryAndCache(null, {
+        clientName: ctx.clientName,
+        invoiceNos: invStats.processedInvoices,
+        resolvedStatus: "auto_resolved",
+      }).catch(() => { });
+    }
+    try {
+      let activeInvoiceDiscrNos = null;
+      if (String(ctx.comparisonExecMode || "").toLowerCase() === "relational") {
+        const relDisc = await loadRelationalDiscrepancies(ctx, {
+          domain: "inv",
+          side: "app_vs_pulse",
+          onlyFlagged: true,
+        }).catch(() => null);
+        if (Array.isArray(relDisc?.rows)) {
+          activeInvoiceDiscrNos = new Set();
+          for (const dRow of relDisc.rows) {
+            const flags = dRow.discrepancy_flags || {};
+            if (!Object.values(flags).some(Boolean)) continue;
+            const invNo = String(dRow.app_snapshot?.invoiceNo || "").trim().replace(/^#/, "").toLowerCase();
+            if (invNo) activeInvoiceDiscrNos.add(invNo);
+          }
+        }
+      } else if (Array.isArray(compRes?.grids?.InvComp)) {
+        activeInvoiceDiscrNos = new Set();
+        const invCompGrid = compRes.grids.InvComp;
+        for (let r = 5; r < invCompGrid.length; r++) {
+          const row = invCompGrid[r] || [];
+          const hasFlag = [18, 19, 20, 21, 22, 23, 24].some((c) => row[c] === 1 || String(row[c] || "").trim() === "1");
+          if (!hasFlag) continue;
+          const invNo = String(row[5] || "").trim().replace(/^#/, "").toLowerCase();
+          if (invNo) activeInvoiceDiscrNos.add(invNo);
+        }
+      }
+      if (activeInvoiceDiscrNos instanceof Set) {
+        await reconcileResolvedDiscrepancyAlertsInMemoryAndCache(null, {
+          clientName: ctx.clientName,
+          activeInvoiceDiscrNos,
+        }).catch(() => { });
+      }
+    } catch (_) { }
     await invalidateClientActivityCache(ctx.clientName).catch(() => { });
   }
 

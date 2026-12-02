@@ -2,6 +2,7 @@ import { createHash } from "crypto";
 import { isPlaceholderInvoice, isPlaceholderExpense, toSheetDateFormat, toInputDateFormat, postGasWebAppLocked, isVariableRetainerRow, isFixedScheduleRetainer, parseVariableRetainerTag, computeInclusiveRetainerMonths } from "../utils/helpers.js";
 import { serialToDate, formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
 import { withRetry, colIndexToLetter, applySheetFontFormat, getSheetGid, sanitizeFormulaInput } from "./sheetsClient.js";
+import { formatTextForSheetUserEntered } from "../utils/helpers.js";
 import { getClientWebAppUrl, getAllClients } from "./workspaces.js";
 import { redisClient, scanRedisKeys } from "./redisClient.js";
 import { ensureAlertMemoryTab, queryAlertMemoryTargeted, updateAlertMemoryRowsBatch, appendAlertMemoryRow, updateHandledAlertHashesBatch, invalidateAlertMemoryCache } from "./alertMemory.js";
@@ -3296,7 +3297,7 @@ export async function ensureCategoryInOutgoings_(sheets, clientSheetId, category
     isDeliveryExpense ? "100%" : "0%",
     "100%"
   ];
-  const metaCells = [sanitizeFormulaInput(String(cleanName || "")), ...defaults];
+  const metaCells = [formatTextForSheetUserEntered(String(cleanName || "")), ...defaults];
 
   let computedPL = null;
   if (masterSheetId && Array.isArray(outHeaders) && Array.isArray(templateRow)) {
@@ -3588,7 +3589,7 @@ export async function handleClassifyPLCategory(sheets, {
       spreadsheetId: masterSheetId,
       range: `KeyInfo!AT${targetAtRow}`,
       valueInputOption: "USER_ENTERED",
-      requestBody: { values: [[sanitizeFormulaInput(String(contractorEntry || ""))]] },
+      requestBody: { values: [[formatTextForSheetUserEntered(String(contractorEntry || ""))]] },
       _skipMasterFormulaRecompute: true,
     })).catch((writeErr) => throwProtectedKeyInfoError_(writeErr));
   } else if (needsSectionKeyInfo) {
@@ -3634,7 +3635,7 @@ export async function handleClassifyPLCategory(sheets, {
       spreadsheetId: masterSheetId,
       range: `KeyInfo!BA${targetBaRow}`,
       valueInputOption: "USER_ENTERED",
-      requestBody: { values: [[sanitizeFormulaInput(String(cleanName || ""))]] },
+      requestBody: { values: [[formatTextForSheetUserEntered(String(cleanName || ""))]] },
       _skipMasterFormulaRecompute: true,
     })).catch((writeErr) => throwProtectedKeyInfoError_(writeErr));
   }

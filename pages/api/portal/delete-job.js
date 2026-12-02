@@ -20,6 +20,7 @@ import {
 import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import { resolveAuthoritativeJobAnchor } from "../../../services/relationalJobsService.js";
 import { deleteJobDirect, deleteVariableRetainerSeriesDirect } from "../../../services/relationalWorkspaceService.js";
+import { reopenUnassignedAlertsInMemory } from "../../../services/alertState.js";
 
 function normalizeNameKey(val) {
   return String(val ?? "").trim().toLowerCase();
@@ -119,6 +120,16 @@ export default async function handler(req, res) {
         ).catch(() => { });
 
         if (expectedTabCanonical === "Confirmed" && (verifiedClientName || clientName)) {
+          const delInvNos = (directDel.unassignedInvoices || []).map((u) => u?.invoiceNo).filter(Boolean);
+          const delExpIds = (directDel.unassignedExpenses || []).map((u) => u?.appId).filter(Boolean);
+          if (delInvNos.length > 0 || delExpIds.length > 0) {
+            await reopenUnassignedAlertsInMemory(sheets, {
+              clientName: verifiedClientName || clientName,
+              clientSheetId,
+              invoiceNos: delInvNos,
+              expenseIds: delExpIds,
+            }).catch(() => { });
+          }
           const compPromise = import("../../../services/masterSyncEngine.js")
             .then(({ recomputeClientComparisonsInSupabase }) =>
               recomputeClientComparisonsInSupabase(sheets, verifiedClientName || clientName)
@@ -697,6 +708,25 @@ export default async function handler(req, res) {
     await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, verifiedClientName || clientName || "").catch(() => { });
     await invalidatePmaClientCache(clientSheetId, delSbCtx?.masterSheetId || null, ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]).catch(() => { });
     if (expectedTabCanonical === "Confirmed" && (verifiedClientName || clientName)) {
+      const legacyDelInvNos = unassignedInvoices.map((u) => u?.invoiceNo).filter(Boolean);
+      const legacyDelExpIds = [];
+      for (let idx = 0; idx < rowsToClear.length; idx++) {
+        const rowVals = windowRows[idx] || [];
+        for (const baseCol of [75, 82, 89]) {
+          const extId = String(rowVals[baseCol + 6] || "").trim();
+          if (extId && !isPlaceholderExpense(extId, String(rowVals[baseCol] || ""), String(rowVals[baseCol + 5] || ""))) {
+            legacyDelExpIds.push(extId);
+          }
+        }
+      }
+      if (legacyDelInvNos.length > 0 || legacyDelExpIds.length > 0) {
+        await reopenUnassignedAlertsInMemory(sheets, {
+          clientName: verifiedClientName || clientName,
+          clientSheetId,
+          invoiceNos: legacyDelInvNos,
+          expenseIds: legacyDelExpIds,
+        }).catch(() => { });
+      }
       const compPromise = import("../../../services/masterSyncEngine.js")
         .then(({ recomputeClientComparisonsInSupabase }) =>
           recomputeClientComparisonsInSupabase(sheets, verifiedClientName || clientName)

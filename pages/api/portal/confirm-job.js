@@ -1,6 +1,6 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, withRetry } from "../../../services/sheetsClient.js";
-import { verifyUserAuthorizedForSheet, sanitizeJobSlice, isReadOnlySession } from "../../../services/userPermissions.js";
+import { verifyUserAuthorizedForSheet, sanitizeJobSlice, escapeJobSliceTextColsForSheet, isReadOnlySession } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { redisClient } from "../../../services/redisClient.js";
 import { memoryCache, invalidatePmaClientCache } from "../../../services/cacheService.js";
@@ -415,7 +415,10 @@ export default async function handler(req, res) {
       }
     }
 
-    parentA_AM = sanitizeJobSlice(parentA_AM, { isJobCosting, isPrimaryRange: true });
+    parentA_AM = escapeJobSliceTextColsForSheet(
+      sanitizeJobSlice(parentA_AM, { isJobCosting, isPrimaryRange: true }),
+      { rangeKind: "primary" }
+    );
 
     confirmedBatchData.push({
       range: `${confirmedSheetName}!A${targetParentRow}:AM${targetParentRow}`,
@@ -448,7 +451,10 @@ export default async function handler(req, res) {
 
     // Parent row AP:BJ (cols 42-62, index 41-61)
     // For Retainers whose child rows are provisioned in background, keep parent AP:BJ empty
-    const parentAP_BJ = sanitizeJobSlice(shouldProvisionRetainer ? new Array(21).fill("") : parentData.slice(41, 62));
+    const parentAP_BJ = escapeJobSliceTextColsForSheet(
+      sanitizeJobSlice(shouldProvisionRetainer ? new Array(21).fill("") : parentData.slice(41, 62)),
+      { rangeKind: "invoices" }
+    );
     while (parentAP_BJ.length < 21) parentAP_BJ.push("");
     confirmedBatchData.push({
       range: `${confirmedSheetName}!AP${targetParentRow}:BJ${targetParentRow}`,
@@ -456,7 +462,10 @@ export default async function handler(req, res) {
     });
 
     // Parent row BX:CR (cols 76-96, index 75-95)
-    const parentBX_CR = sanitizeJobSlice(parentData.slice(75, 96));
+    const parentBX_CR = escapeJobSliceTextColsForSheet(
+      sanitizeJobSlice(parentData.slice(75, 96)),
+      { rangeKind: "expenses" }
+    );
     while (parentBX_CR.length < 21) parentBX_CR.push("");
     confirmedBatchData.push({
       range: `${confirmedSheetName}!BX${targetParentRow}:CR${targetParentRow}`,
@@ -494,7 +503,7 @@ export default async function handler(req, res) {
 
       confirmedBatchData.push({
         range: `${confirmedSheetName}!A${targetChildRow}:AM${targetChildRow}`,
-        values: [sanitizeJobSlice(childA_AM, { isJobCosting, isPrimaryRange: true })],
+        values: [escapeJobSliceTextColsForSheet(sanitizeJobSlice(childA_AM, { isJobCosting, isPrimaryRange: true }), { rangeKind: "primary" })],
       });
 
       confirmedBatchData.push({
@@ -502,14 +511,14 @@ export default async function handler(req, res) {
         values: [[""]],
       });
 
-      const childAP_BJ = sanitizeJobSlice(childData.slice(41, 62));
+      const childAP_BJ = escapeJobSliceTextColsForSheet(sanitizeJobSlice(childData.slice(41, 62)), { rangeKind: "invoices" });
       while (childAP_BJ.length < 21) childAP_BJ.push("");
       confirmedBatchData.push({
         range: `${confirmedSheetName}!AP${targetChildRow}:BJ${targetChildRow}`,
         values: [childAP_BJ],
       });
 
-      const childBX_CR = sanitizeJobSlice(childData.slice(75, 96));
+      const childBX_CR = escapeJobSliceTextColsForSheet(sanitizeJobSlice(childData.slice(75, 96)), { rangeKind: "expenses" });
       while (childBX_CR.length < 21) childBX_CR.push("");
       confirmedBatchData.push({
         range: `${confirmedSheetName}!BX${targetChildRow}:CR${targetChildRow}`,

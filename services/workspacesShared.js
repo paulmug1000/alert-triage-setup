@@ -20,6 +20,8 @@ import {
 import {
   isPlaceholderInvoice,
   formatInvoiceRefForSheet,
+  formatTextForSheetUserEntered,
+  stripSheetTextEscape,
   toSheetDateFormat,
   parseSheetDate,
   canonicalizeInvoiceStatus,
@@ -2677,18 +2679,32 @@ function formatRelocatedSlotValues_(vals, kind, isConfTab, isEmpty) {
     if (typeof out[2] === "number" && out[2] > 20000 && out[2] < 80000) {
       out[2] = toSheetDateFormat(out[2]) || out[2];
     }
-    if (typeof out[4] === "string" && out[4]) out[4] = sanitizeFormulaInput(out[4]);
+    if (typeof out[4] === "string" && out[4]) out[4] = formatTextForSheetUserEntered(out[4]);
     if (isConfTab && typeof out[6] === "string" && out[6]) out[6] = sanitizeFormulaInput(out[6]);
   } else {
-    if (typeof out[0] === "string" && out[0]) out[0] = sanitizeFormulaInput(out[0]);
-    if (typeof out[2] === "string" && out[2]) out[2] = sanitizeFormulaInput(out[2]);
+    if (out[0] !== "") out[0] = formatTextForSheetUserEntered(String(out[0]));
+    if (out[2] !== "") out[2] = formatTextForSheetUserEntered(String(out[2]));
     if (typeof out[3] === "number" && out[3] > 20000 && out[3] < 80000) {
       out[3] = toSheetDateFormat(out[3]) || out[3];
     }
-    if (typeof out[5] === "string" && out[5]) out[5] = sanitizeFormulaInput(out[5]);
-    if (typeof out[6] === "string" && out[6]) out[6] = sanitizeFormulaInput(out[6]);
+    if (out[5] !== "") out[5] = formatTextForSheetUserEntered(String(out[5]));
+    if (out[6] !== "") out[6] = formatTextForSheetUserEntered(String(out[6]));
   }
   return out;
+}
+
+function unescapeRelocatedSlotValuesForMemoryAndUi_(sheetVals, kind) {
+  const clean = [...sheetVals];
+  if (kind === "invoice") {
+    clean[1] = stripSheetTextEscape(clean[1]);
+    clean[4] = stripSheetTextEscape(clean[4]);
+  } else {
+    clean[0] = stripSheetTextEscape(clean[0]);
+    clean[2] = stripSheetTextEscape(clean[2]);
+    clean[5] = stripSheetTextEscape(clean[5]);
+    clean[6] = stripSheetTextEscape(clean[6]);
+  }
+  return clean;
 }
 
 function buildSlotUpdateObject_(rowNum, slotNum, vals, kind, isConfTab) {
@@ -2785,10 +2801,11 @@ export function normalizeJobSlotsInMemory_(group, targetTab, kind) {
       const destSlotNum = destMeta.origSlotNum;
       const cols = slotCols[destSlotNum];
       const outVals = formatRelocatedSlotValues_(srcEntry.vals, kind, isConfTab, srcEntry.isEmpty);
+      const cleanVals = unescapeRelocatedSlotValuesForMemoryAndUi_(outVals, kind);
 
       if (!group.allRows[destRowNum - 1]) group.allRows[destRowNum - 1] = [];
       for (let k = 0; k < width; k++) {
-        group.allRows[destRowNum - 1][cols.base + k] = outVals[k];
+        group.allRows[destRowNum - 1][cols.base + k] = cleanVals[k];
       }
 
       batchData.push({
@@ -2803,7 +2820,7 @@ export function normalizeJobSlotsInMemory_(group, targetTab, kind) {
         tier: srcEntry.tier,
         isEmpty: srcEntry.isEmpty
       });
-      slotUpdates.push(buildSlotUpdateObject_(destRowNum, destSlotNum, outVals, kind, isConfTab));
+      slotUpdates.push(buildSlotUpdateObject_(destRowNum, destSlotNum, cleanVals, kind, isConfTab));
     }
   }
 
@@ -4432,7 +4449,7 @@ export function findTrailingEmptyProjectChildRows_(group, targetTab) {
 }
 
 /**
- * Builds A:B and AI clear writes for trailing empty Project child rows,
+ * Builds A:B, AI, and invoice/expense slot clear writes for trailing empty Project child rows,
  * updates group.allRows and prunes cleared rows from group.allRowNums in-place.
  */
 export function buildEmptyProjectChildRowClearWrites_(group, targetTab) {
@@ -4440,6 +4457,12 @@ export function buildEmptyProjectChildRowClearWrites_(group, targetTab) {
   if (trailingEmptyChildRows.length === 0) {
     return { trailingEmptyChildRows: [], clearWrites: [] };
   }
+
+  const isConfTab = targetTab === "Confirmed";
+  const invSlotCols = getSlotColumnLayout_("invoice", isConfTab);
+  const expSlotCols = getSlotColumnLayout_("expense", isConfTab);
+  const invWidth = isConfTab ? 7 : 5;
+  const expWidth = 7;
 
   const clearWrites = [];
   const clearedSet = new Set(trailingEmptyChildRows);
@@ -4453,6 +4476,22 @@ export function buildEmptyProjectChildRowClearWrites_(group, targetTab) {
     if (String(rowArr[34] ?? "").trim() !== "") {
       clearWrites.push({ range: `${targetTab}!AI${rNum}`, values: [[""]] });
       rowArr[34] = "";
+    }
+    // Always clear invoice & expense slot ranges (even if values are blank) so stray slot formulas like =AG46 are wiped
+    for (let s = 1; s <= 3; s++) {
+      const invCols = invSlotCols[s];
+      clearWrites.push({
+        range: `${targetTab}!${invCols.start}${rNum}:${invCols.end}${rNum}`,
+        values: [new Array(invWidth).fill("")],
+      });
+      for (let k = 0; k < invWidth; k++) rowArr[invCols.base + k] = "";
+
+      const expCols = expSlotCols[s];
+      clearWrites.push({
+        range: `${targetTab}!${expCols.start}${rNum}:${expCols.end}${rNum}`,
+        values: [new Array(expWidth).fill("")],
+      });
+      for (let k = 0; k < expWidth; k++) rowArr[expCols.base + k] = "";
     }
   }
   group.allRowNums = group.allRowNums.filter((n) => !clearedSet.has(Number(n)));

@@ -68,6 +68,7 @@ import {
 } from "./nativeConnectorUtils.js";
 import { insertAutomationLogEntries } from "./nativeSyncOrchestratorService.js";
 import { invalidateClientActivityCache } from "./activityService.js";
+import { invalidatePmaClientCache } from "./cacheService.js";
 import { formatGasDate } from "./gasRuntime/sheetValueUtils.js";
 import { evaluateCRMList, evaluateCRMComp } from "./gasRuntime/masterFormulaEngine.js";
 
@@ -1923,7 +1924,8 @@ export function evaluateUpdateCheckedRows_({
             ) {
               const colToUpdate = sourceDataStartCol + j;
               if (isJobCosting && [11, 13, 14, 15, 21, 33, 34, 38, 39, 41].includes(colToUpdate)) continue;
-              sourceTab.setCell(targetRow, colToUpdate, sanitizeSheetCell_(effectiveVal));
+              const isCrmTextCol = [1, 2, 3, 5, 37].includes(colToUpdate) || colToUpdate === actualSourceIdCol;
+              sourceTab.setCell(targetRow, colToUpdate, sanitizeSheetCell_(effectiveVal), { isRef: isCrmTextCol });
               wasUpdated = true;
 
               const oldVal =
@@ -1958,9 +1960,9 @@ export function evaluateUpdateCheckedRows_({
               const childStart = startIndexOffset >= 0 ? childVals[startIndexOffset] : "";
               if (childRev > 0 || (childStart && String(childStart).trim() !== "")) break;
 
-              if (effectiveClientChanged) sourceTab.setCell(r, sourceDataStartCol, sanitizeSheetCell_(newClient));
+              if (effectiveClientChanged) sourceTab.setCell(r, sourceDataStartCol, sanitizeSheetCell_(newClient), { isRef: true });
               if (jobChanged && jobIndexOffset >= 0) {
-                sourceTab.setCell(r, sourceDataStartCol + jobIndexOffset, sanitizeSheetCell_(newJob));
+                sourceTab.setCell(r, sourceDataStartCol + jobIndexOffset, sanitizeSheetCell_(newJob), { isRef: true });
               }
               cascadeCount++;
               r++;
@@ -1995,8 +1997,10 @@ export function evaluateUpdateCheckedRows_({
           for (let j = 0; j < discrepancyDataNumCols; j++) {
             const val = dataToCopy[j];
             const str = String(val).trim().toUpperCase();
+            const destColAbs = sourceDataStartCol + j;
             if (str !== "IGNORE" && str !== "<IGNORE>" && str !== "") {
-              sourceTab.setCell(nextAvailableRow, sourceDataStartCol + j, sanitizeSheetCell_(val));
+              const isCrmTextCol = [1, 2, 3, 5, 37].includes(destColAbs) || destColAbs === actualSourceIdCol;
+              sourceTab.setCell(nextAvailableRow, destColAbs, sanitizeSheetCell_(val), { isRef: isCrmTextCol });
             }
           }
 
@@ -2395,7 +2399,8 @@ export function evaluateUpdateCheckedRowsRight_({
             ) {
               const colToUpdate = sourceDataStartCol + j;
               if (isJobCosting && [11, 13, 14, 15, 21, 33, 34, 38, 39, 41].includes(colToUpdate)) continue;
-              sourceTab.setCell(targetRow, colToUpdate, sanitizeSheetCell_(effectiveVal));
+              const isCrmTextCol = [1, 2, 3, 5, 37].includes(colToUpdate) || colToUpdate === actualSourceIdCol;
+              sourceTab.setCell(targetRow, colToUpdate, sanitizeSheetCell_(effectiveVal), { isRef: isCrmTextCol });
               wasUpdated = true;
 
               const oldVal =
@@ -2430,9 +2435,9 @@ export function evaluateUpdateCheckedRowsRight_({
               const childStart = startIndexOffset >= 0 ? childVals[startIndexOffset] : "";
               if (childRev > 0 || (childStart && String(childStart).trim() !== "")) break;
 
-              if (effectiveClientChanged) sourceTab.setCell(r, sourceDataStartCol, sanitizeSheetCell_(newClient));
+              if (effectiveClientChanged) sourceTab.setCell(r, sourceDataStartCol, sanitizeSheetCell_(newClient), { isRef: true });
               if (jobChanged && jobIndexOffset >= 0) {
-                sourceTab.setCell(r, sourceDataStartCol + jobIndexOffset, sanitizeSheetCell_(newJob));
+                sourceTab.setCell(r, sourceDataStartCol + jobIndexOffset, sanitizeSheetCell_(newJob), { isRef: true });
               }
               cascadeCount++;
               r++;
@@ -2468,8 +2473,10 @@ export function evaluateUpdateCheckedRowsRight_({
           for (let j = 0; j < discrepancyDataNumCols; j++) {
             const val = dataToCopy[j];
             const str = String(val).trim().toUpperCase();
+            const destColAbs = sourceDataStartCol + j;
             if (str !== "IGNORE" && str !== "<IGNORE>" && str !== "") {
-              sourceTab.setCell(nextAvailableRow, sourceDataStartCol + j, sanitizeSheetCell_(val));
+              const isCrmTextCol = [1, 2, 3, 5, 37].includes(destColAbs) || destColAbs === actualSourceIdCol;
+              sourceTab.setCell(nextAvailableRow, destColAbs, sanitizeSheetCell_(val), { isRef: isCrmTextCol });
             }
           }
 
@@ -2810,7 +2817,9 @@ export function evaluateProcessInstantConfirmedJobs_({
         newRowArr.forEach((v, colIndex) => {
           const str = String(v).trim().toUpperCase();
           if (v !== "" && str !== "IGNORE" && str !== "<IGNORE>") {
-            pipelineTab.setCell(nextAvailableRow, colIndex + 1, sanitizeSheetCell_(v));
+            const col1 = colIndex + 1;
+            const isCrmTextCol = [1, 2, 3, 5, 37].includes(col1);
+            pipelineTab.setCell(nextAvailableRow, col1, sanitizeSheetCell_(v), { isRef: isCrmTextCol });
           }
         });
         try {
@@ -3699,6 +3708,11 @@ export async function runNativeCrmSequenceDirect(
         domains: msg.includes("Inv Gaps") || msg.includes("Exp Gaps") ? ["crm", "inv", "dir"] : ["crm"],
         source: "db",
       }).catch(() => { });
+      await invalidatePmaClientCache(
+        ctx.clientSheetId,
+        ctx.masterSheetId,
+        ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+      ).catch(() => { });
       await invalidateClientActivityCache(ctx.clientName).catch(() => { });
     }
   }

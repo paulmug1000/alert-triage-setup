@@ -933,23 +933,37 @@ export function sanitizeFormulaInput(val) {
 }
 
 /**
+ * Strips at most one leading Google Sheets literal-text escape apostrophe (`'`).
+ * Use when mapping sheet-wire strings back into clean domain, SQL, FK, UI, or log values.
+ */
+export function stripSheetTextEscape(val) {
+  if (val === null || val === undefined) return "";
+  return String(val).trim().replace(/^'/, "");
+}
+
+/**
+ * Formats a string value for Google Sheets `valueInputOption: "USER_ENTERED"` on text-only columns.
+ * Always prefixes non-empty strings with a leading single quote (`'`) so Google Sheets never
+ * parses values such as "6577-1", "12-3", "1/2", "Apr-26", "1E4", "TRUE", "0008", or "=..."
+ * as dates, numbers, scientific notation, booleans, or formulas.
+ */
+export function formatTextForSheetUserEntered(val, { preserveWhitespace = false } = {}) {
+  if (val === null || val === undefined) return "";
+  const raw = preserveWhitespace ? String(val) : String(val).trim();
+  if (!raw || (!preserveWhitespace && !raw.trim())) return "";
+  if (raw.startsWith("'")) return raw;
+  const sanitized = sanitizeFormulaInput(raw);
+  if (typeof sanitized === "string" && sanitized.startsWith("'")) return sanitized;
+  return `'${sanitized}`;
+}
+
+/**
  * Formats an invoice reference / code for spreadsheet entry.
  * Prevents Google Sheets from stripping leading zeroes or parsing refs as numbers/dates
  * when written with valueInputOption: "USER_ENTERED".
  */
 export function formatInvoiceRefForSheet(ref) {
-  if (ref === null || ref === undefined) return "";
-  const s = String(ref).trim();
-  if (!s) return "";
-  if (s.startsWith("'")) return s;
-  const sanitized = sanitizeFormulaInput(s);
-  if (typeof sanitized === "string" && sanitized.startsWith("'")) return sanitized;
-  // If reference consists purely of digits (e.g. "0008", "8", "0123"), force Google Sheets
-  // to treat it as a text string literal by prefixing with a single quote.
-  if (/^\d+$/.test(String(sanitized))) {
-    return `'${sanitized}`;
-  }
-  return sanitized;
+  return formatTextForSheetUserEntered(ref);
 }
 
 /**
@@ -3823,6 +3837,232 @@ export function groupVariableRetainerSeries(items = []) {
   });
 
   return { seriesList, nonVariableItems };
+}
+
+/**
+ * Extracts flat invoice and expense slot arrays from either a PMA job (`job.rows`)
+ * or a Portal job (`job.invoices` / `job.directExpenses`).
+ */
+export function extractJobRawSlotsForEligibility(job) {
+  if (!job || typeof job !== "object") return { invoices: [], expenses: [] };
+  if (Array.isArray(job.rows) && job.rows.length > 0) {
+    const invoices = [];
+    const expenses = [];
+    for (const r of job.rows) {
+      if (!r || typeof r !== "object") continue;
+      if (Array.isArray(r.invoiceSlots)) invoices.push(...r.invoiceSlots);
+      else if (Array.isArray(r.invoices)) invoices.push(...r.invoices);
+      if (Array.isArray(r.expenseSlots)) expenses.push(...r.expenseSlots);
+      else if (Array.isArray(r.directExpenses)) expenses.push(...r.directExpenses);
+    }
+    return { invoices, expenses };
+  }
+  return {
+    invoices: Array.isArray(job.invoices) ? job.invoices : [],
+    expenses: Array.isArray(job.directExpenses) ? job.directExpenses : [],
+  };
+}
+
+/**
+ * Evaluates whether an existing Confirmed or Pipeline job can be converted into a
+ * Variable-Rate Retainer, enforcing the single-month actuals limit (max 1 calendar
+ * month of real invoices and expenses, grouping part-paid companion tranches by ref).
+ */
+export function evaluateVariableRetainerConversionEligibility({
+  isVariableRetainer = false,
+  isVariableRetainerSeries = false,
+  isPipeline = false,
+  isReadOnly = false,
+  isCrmDeal = false,
+  copiedToConf = false,
+  hasExternalSheetLinks = false,
+  invoices = [],
+  expenses = [],
+  isAdmin = true,
+} = {}) {
+  const parseMoneyLocal_ = (v) => {
+    const n = parseFloat(String(v ?? "").replace(/[£$€,\s]/g, ""));
+    return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+  };
+  const toYm_ = (d) => {
+    if (!(d instanceof Date) || isNaN(d.getTime())) return null;
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  };
+  const formatYmLabel_ = (ym) => {
+    const parts = String(ym || "").split("-");
+    const yr = parseInt(parts[0], 10);
+    const mo = parseInt(parts[1], 10);
+    if (!yr || !mo || mo < 1 || mo > 12) return String(ym || "");
+    return `${VAR_RET_MONTHS_SHORT[mo - 1]} ${yr}`;
+  };
+
+  const realInvoices = [];
+  const invGroupsByRef = new Map();
+  const ungroupedInvs = [];
+
+  for (const rawInv of Array.isArray(invoices) ? invoices : []) {
+    if (!rawInv || rawInv.isDeleted) continue;
+    const ref = stripSheetTextEscape(String(rawInv.ref ?? rawInv.invoice_ref ?? rawInv.invoiceNo ?? "").trim());
+    const amt = parseMoneyLocal_(rawInv.amount);
+    const dateRaw = rawInv.sendDate ?? rawInv.sentDate ?? rawInv.send_date ?? "";
+    const dateStr = String(dateRaw ?? "").trim();
+    const status = String(rawInv.status ?? "").trim();
+    const statusLower = status.toLowerCase();
+    const rech = parseMoneyLocal_(rawInv.ofWhichRechgd ?? rawInv.of_which_recharged);
+    const days = String(rawInv.days ?? rawInv.daysToPay ?? rawInv.days_to_pay ?? "").trim();
+    const costMonth = String(rawInv.costMonth ?? rawInv.cost_month ?? "").trim();
+
+    if (!ref && amt === 0 && !dateStr && !status && rech === 0) continue;
+
+    const isReal = Boolean(
+      (ref && !isPlaceholderInvoice(ref, status)) ||
+      statusLower.includes("sent") ||
+      statusLower.includes("paid")
+    );
+    if (!isReal) continue;
+
+    const parsedDate = parseVarRetSheetDate_(dateRaw);
+    const normInv = {
+      amount: amt,
+      ref,
+      sendDate: parsedDate ? fmtVarRetSheetDate_(parsedDate) : dateStr,
+      sentDate: parsedDate ? fmtVarRetSheetDate_(parsedDate) : dateStr,
+      days: days || "30",
+      daysToPay: days || "30",
+      status,
+      ofWhichRechgd: rech,
+      costMonth,
+      ...(rawInv.accounting_invoice_id ? { accounting_invoice_id: rawInv.accounting_invoice_id } : {}),
+      ...(rawInv.cell_notes ? { cell_notes: rawInv.cell_notes } : {}),
+      ...(rawInv.field_notes ? { field_notes: rawInv.field_notes } : {}),
+    };
+    realInvoices.push(normInv);
+
+    const entry = { parsedDate, statusLower };
+    if (ref && !isPlaceholderInvoice(ref, status)) {
+      const refKey = ref.toUpperCase();
+      if (!invGroupsByRef.has(refKey)) invGroupsByRef.set(refKey, []);
+      invGroupsByRef.get(refKey).push(entry);
+    } else {
+      ungroupedInvs.push(entry);
+    }
+  }
+
+  const monthSet = new Set();
+  for (const entries of invGroupsByRef.values()) {
+    const nonBalanceDates = entries
+      .filter((e) => !e.statusLower.includes("balance") && e.parsedDate)
+      .map((e) => e.parsedDate);
+    const candidateDates = nonBalanceDates.length > 0
+      ? nonBalanceDates
+      : entries.filter((e) => e.parsedDate).map((e) => e.parsedDate);
+    if (candidateDates.length > 0) {
+      candidateDates.sort((a, b) => a.getTime() - b.getTime());
+      const ym = toYm_(candidateDates[0]);
+      if (ym) monthSet.add(ym);
+    }
+  }
+  for (const entry of ungroupedInvs) {
+    const ym = toYm_(entry.parsedDate);
+    if (ym) monthSet.add(ym);
+  }
+
+  const realExpenses = [];
+  for (const rawExp of Array.isArray(expenses) ? expenses : []) {
+    if (!rawExp || rawExp.isDeleted) continue;
+    const desc = stripSheetTextEscape(String(rawExp.desc ?? rawExp.description ?? "").trim());
+    const amt = parseMoneyLocal_(rawExp.amount);
+    const dateRaw = rawExp.recDate ?? rawExp.date ?? rawExp.received_date ?? "";
+    const dateStr = String(dateRaw ?? "").trim();
+    const status = String(rawExp.status ?? "").trim();
+    const statusLower = status.toLowerCase();
+    const id = stripSheetTextEscape(String(rawExp.appId ?? rawExp.transactionId ?? rawExp.external_app_id ?? "").trim());
+    const vat = String(rawExp.vat ?? rawExp.vat_applicable ?? "Yes").trim() || "Yes";
+    const days = String(rawExp.days ?? rawExp.daysToPay ?? rawExp.days_to_pay ?? "").trim();
+
+    if (!desc && amt === 0 && !dateStr && !status && !id) continue;
+
+    const isReal = Boolean(
+      (id && !isPlaceholderExpense(id, desc, status)) ||
+      statusLower === "paid" ||
+      statusLower === "received" ||
+      statusLower.includes("part-paid")
+    );
+    if (!isReal) continue;
+
+    const parsedDate = parseVarRetSheetDate_(dateRaw);
+    const ym = toYm_(parsedDate);
+    if (ym) monthSet.add(ym);
+
+    const formattedDate = parsedDate ? fmtVarRetSheetDate_(parsedDate) : dateStr;
+    realExpenses.push({
+      desc,
+      description: desc,
+      amount: amt,
+      vat,
+      recDate: formattedDate,
+      date: formattedDate,
+      days: days || "30",
+      daysToPay: days || "30",
+      status,
+      appId: id,
+      transactionId: id,
+      ...(rawExp.accounting_direct_cost_id ? { accounting_direct_cost_id: rawExp.accounting_direct_cost_id } : {}),
+      ...(rawExp.cell_notes ? { cell_notes: rawExp.cell_notes } : {}),
+      ...(rawExp.field_notes ? { field_notes: rawExp.field_notes } : {}),
+    });
+  }
+
+  const actualMonths = Array.from(monthSet).sort();
+  const actualMonthLabels = actualMonths.map(formatYmLabel_);
+  const realInvoiceCount = invGroupsByRef.size + ungroupedInvs.length;
+  const realExpenseCount = realExpenses.length;
+
+  let eligible = true;
+  let code = null;
+  let reason = "";
+
+  if (isReadOnly) {
+    eligible = false;
+    code = "READ_ONLY";
+    reason = "Read-only sessions cannot modify jobs.";
+  } else if (isVariableRetainer || isVariableRetainerSeries) {
+    eligible = false;
+    code = "ALREADY_VARIABLE";
+    reason = "This job is already a variable-rate retainer.";
+  } else if (isCrmDeal) {
+    eligible = false;
+    code = "CRM_SYNCED";
+    reason = "CRM-synced jobs cannot be converted to a variable-rate retainer.";
+  } else if (isPipeline && (copiedToConf === true || String(copiedToConf || "").trim().toLowerCase() === "yes")) {
+    eligible = false;
+    code = "ALREADY_CONFIRMED";
+    reason = "Cannot convert a pipeline job that has already been confirmed.";
+  } else if (hasExternalSheetLinks) {
+    eligible = false;
+    code = "EXTERNAL_LINKS";
+    reason = isAdmin
+      ? "Remove external Google Sheet links from this job before converting it to a variable retainer."
+      : "Remove external links from this job before converting it to a variable-rate retainer.";
+  } else if (actualMonths.length > 1) {
+    eligible = false;
+    code = "MULTIPLE_MONTHS";
+    reason = `Cannot convert to a variable-rate retainer because assigned invoices and expenses span multiple months (${actualMonthLabels.join(", ")}). Only jobs with up to one month of assigned invoices and expenses can be converted.`;
+  }
+
+  return {
+    eligible,
+    code,
+    reason,
+    realInvoices,
+    realExpenses,
+    realInvoiceCount,
+    realExpenseCount,
+    actualMonths,
+    actualMonthLabels,
+    actualMonthYm: actualMonths[0] || null,
+    actualMonthLabel: actualMonthLabels[0] || null,
+  };
 }
 
 /**

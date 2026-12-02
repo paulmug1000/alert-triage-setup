@@ -112,3 +112,4 @@ REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC, anon, authenticated;
 GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO postgres, service_role;
 
 NOTIFY pgrst, 'reload schema';
+

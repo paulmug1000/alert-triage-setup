@@ -1,6 +1,6 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, withRetry } from "../../../services/sheetsClient.js";
-import { verifyUserAuthorizedForSheet, sanitizeFormulaInput, isReadOnlySession } from "../../../services/userPermissions.js";
+import { verifyUserAuthorizedForSheet, sanitizeFormulaInput, formatTextForSheetUserEntered, isReadOnlySession } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { redisClient } from "../../../services/redisClient.js";
 import { memoryCache, invalidatePmaClientCache, del2TierCache } from "../../../services/cacheService.js";
@@ -155,7 +155,7 @@ export default async function handler(req, res) {
           valueInputOption: "USER_ENTERED",
           _deferBackgroundRecompute: true,
           requestBody: {
-            values: [[nameClean, vatClean, invClean, payClean, pctClean]],
+            values: [[formatTextForSheetUserEntered(nameClean), vatClean, invClean, payClean, pctClean]],
           },
         })
       );

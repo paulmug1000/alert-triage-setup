@@ -7,6 +7,7 @@ import {
   isDraftInvoice,
   isPlaceholderExpense,
   formatInvoiceRefForSheet,
+  formatTextForSheetUserEntered,
   toSheetDateFormat,
   parseSheetDate,
   validateDateRange,
@@ -64,7 +65,7 @@ import {
 } from "./relationalWorkspaceService.js";
 import { recomputeClientComparisonsInSupabase } from "./masterSyncEngine.js";
 import { memoryCache, resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
-import { resolveAssignedAlertsInMemoryAndCache } from "./alertState.js";
+import { resolveAssignedAlertsInMemoryAndCache, reopenUnassignedAlertsInMemory } from "./alertState.js";
 import {
   provisionRetainerChildRows_,
   buildRetainerChildRowsWritePlan,
@@ -1439,6 +1440,13 @@ export async function handleUpdateJobField(req, res, sheets) {
       targetRow &&
       (["AG", "AH", "AL", "AM", "I", "K", "F", "G"].includes(targetCol) || (tabName === "Confirmed" && targetCol === "R"));
 
+    const TEXT_JOB_COLS = new Set(["A", "B", "C", "E", "H", "AB", "AE", "AI", "AJ", "AK"]);
+    const formatJobColForSheet = (colL, v) => {
+      if (TEXT_JOB_COLS.has(colL) && !(typeof v === "string" && v.trim().startsWith("="))) {
+        return formatTextForSheetUserEntered(v);
+      }
+      return v;
+    };
     if (isProvisioningRetainer) {
       let existingAeVal = "";
       try {
@@ -1455,7 +1463,7 @@ export async function handleUpdateJobField(req, res, sheets) {
         spreadsheetId: sheetIdClean,
         range: `${tabName}!${validatedCellRef}`,
         valueInputOption: "USER_ENTERED",
-        requestBody: { values: [[safeValue]] },
+        requestBody: { values: [[formatJobColForSheet(targetCol, safeValue)]] },
         _skipFormulaRecompute: true,
       });
       if (!parseVariableRetainerTag(existingAeVal)) {
@@ -1497,7 +1505,7 @@ export async function handleUpdateJobField(req, res, sheets) {
       const combinedBatchData = [
         {
           range: `${tabName}!${writeCol}${targetRow}`,
-          values: [[safeValue]],
+          values: [[formatJobColForSheet(writeCol, safeValue)]],
         },
       ];
       if (isJobCosting) {
@@ -1582,7 +1590,7 @@ export async function handleUpdateJobField(req, res, sheets) {
               valueInputOption: "USER_ENTERED",
               data: vatGroup.allRowNums.map((rn) => ({
                 range: `${tabName}!AI${rn}`,
-                values: [[safeValue]],
+                values: [[formatJobColForSheet("AI", safeValue)]],
               })),
             },
             _skipFormulaRecompute: true,
@@ -1595,7 +1603,7 @@ export async function handleUpdateJobField(req, res, sheets) {
           spreadsheetId: sheetIdClean,
           range: `${tabName}!${writeCellRef}`,
           valueInputOption: "USER_ENTERED",
-          requestBody: { values: [[safeValue]] },
+          requestBody: { values: [[formatJobColForSheet(targetCol, safeValue)]] },
           _skipFormulaRecompute: true,
         });
       }
@@ -2111,9 +2119,14 @@ export async function handleUpdateJobFields(req, res, sheets) {
           }
         }
       }
+      const TEXT_JOB_COLS_MULTI = new Set(["A", "B", "C", "E", "H", "AB", "AE", "AI", "AJ", "AK"]);
+      const sheetCellVal =
+        TEXT_JOB_COLS_MULTI.has(writeCol) && !(typeof safeVal === "string" && safeVal.trim().startsWith("="))
+          ? formatTextForSheetUserEntered(safeVal)
+          : safeVal;
       return {
         range: `${tabName}!${targetCellRef}`,
-        values: [[safeVal]]
+        values: [[sheetCellVal]]
       };
     });
     if (isJobCosting && targetRowNum) {
@@ -2153,6 +2166,7 @@ export async function handleUpdateJobFields(req, res, sheets) {
 
     let deferredSheetWrite = false;
     let pendingBatchDataToWrite = null;
+    let removedJobFieldInvoiceNos = [];
 
     if (isRetainerStructuralOp) {
       if (initialBatchData.length > 0) {
@@ -2238,6 +2252,27 @@ export async function handleUpdateJobFields(req, res, sheets) {
             inv.sentDate
           )
         );
+        const keptInvRefsLower = new Set(
+          activeInvoices
+            .filter((inv) => inv.ref && !isPlaceholderInvoice(inv.ref, inv.status))
+            .map((inv) => String(inv.ref).trim().replace(/^#/, "").toLowerCase())
+        );
+        if (tabName === "Confirmed" && Array.isArray(preloadedGroup?.allRowNums) && Array.isArray(preloadedGroup?.allRows)) {
+          for (const rNum of preloadedGroup.allRowNums) {
+            const prevRow = preloadedGroup.allRows[rNum - 1] || [];
+            for (const s of [1, 2, 3]) {
+              const baseCol = s === 1 ? 41 : s === 2 ? 48 : 55;
+              const prevRef = String(prevRow[baseCol + 1] || "").trim();
+              const prevSt = String(prevRow[baseCol + 4] || "").trim();
+              if (prevRef && !isPlaceholderInvoice(prevRef, prevSt)) {
+                const normPrev = prevRef.replace(/^#/, "").toLowerCase();
+                if (!keptInvRefsLower.has(normPrev)) {
+                  removedJobFieldInvoiceNos.push(prevRef);
+                }
+              }
+            }
+          }
+        }
 
         const effectiveRev = revUpdate
           ? parseMoneyField(revUpdate.value)
@@ -2306,7 +2341,7 @@ export async function handleUpdateJobFields(req, res, sheets) {
               const ref = formatInvoiceRefForSheet(inv.ref || "");
               const sent = toSheetDateFormat(inv.sentDate) || "";
               const days = parseInt(inv.daysToPay, 10) || daysToPayDefault;
-              const st = sanitizeFormulaInput(canonicalizeInvoiceStatus(inv.status) || "");
+              const st = formatTextForSheetUserEntered(canonicalizeInvoiceStatus(inv.status) || "");
               if (isConfTab) {
                 const rechAmtNum = Math.round(parseMoneyField(inv.ofWhichRechgd) * 100) / 100;
                 const rechVal = rechAmtNum > 0 ? rechAmtNum : "";
@@ -2434,6 +2469,15 @@ export async function handleUpdateJobFields(req, res, sheets) {
         grown: retainerGrown
       }
     };
+
+    if (tabName === "Confirmed" && resolvedClient && hasInvoices && removedJobFieldInvoiceNos.length > 0) {
+      await reopenUnassignedAlertsInMemory(sheets, {
+        acSheetId: req.body.automationCommanderSheetId,
+        clientName: resolvedClient,
+        clientSheetId: sheetIdClean,
+        invoiceNos: removedJobFieldInvoiceNos,
+      }).catch(() => { });
+    }
 
     if (deferredSheetWrite && pendingBatchDataToWrite) {
       const pendingBatchId = await recordPendingJobFieldOverlay_(sheetIdClean, pendingBatchDataToWrite);
@@ -2870,7 +2914,7 @@ export async function handleCreateJobFromInvoice(req, res, sheets) {
         { range: `Confirmed!AQ${newRow}`, values: [[formatInvoiceRefForSheet(invoice.invoiceNo || "")]] },
         { range: `Confirmed!AR${newRow}`, values: [[formatSheetDate(invoice.sentDate)]] },
         { range: `Confirmed!AS${newRow}`, values: [[finalDaysToPay]] },
-        { range: `Confirmed!AT${newRow}`, values: [[sanitizeFormulaInput(canonicalizeInvoiceStatus(invoice.status) || "")]] },
+        { range: `Confirmed!AT${newRow}`, values: [[formatTextForSheetUserEntered(canonicalizeInvoiceStatus(invoice.status) || "")]] },
         ...(invRechgd > 0 ? [
           { range: `Confirmed!AU${newRow}`, values: [[invRechgd]] },
           { range: `Confirmed!AV${newRow}`, values: [[sanitizeFormulaInput(String(invoice.costMonth || "").trim())]] },
@@ -3326,14 +3370,14 @@ export async function handleAddNewJob(req, res, sheets) {
     const resolvedStartStr = formatSheetDate(jobData.startDate);
 
     const updateData = [
-      { range: `${targetTab}!A${targetRow}`, values: [[sanitizeFormulaInput(jobData.client || "")]] },
-      { range: `${targetTab}!B${targetRow}`, values: [[sanitizeFormulaInput(jobData.jobName || "")]] },
-      { range: `${targetTab}!C${targetRow}`, values: [[sanitizeFormulaInput(jobData.projectCode || "")]] },
+      { range: `${targetTab}!A${targetRow}`, values: [[formatTextForSheetUserEntered(jobData.client || "")]] },
+      { range: `${targetTab}!B${targetRow}`, values: [[formatTextForSheetUserEntered(jobData.jobName || "")]] },
+      { range: `${targetTab}!C${targetRow}`, values: [[formatTextForSheetUserEntered(jobData.projectCode || "")]] },
       { range: `${targetTab}!D${targetRow}`, values: [[formatSheetDate(jobData.dateConfirmed || jobData.dateAdded || new Date())]] },
-      { range: `${targetTab}!E${targetRow}`, values: [[sanitizeFormulaInput(jobData.leadSource || "")]] },
-      { range: `${targetTab}!AI${targetRow}`, values: [[sanitizeFormulaInput(jobData.vat || "Yes")]] },
-      { range: `${targetTab}!AJ${targetRow}`, values: [[sanitizeFormulaInput(jobData.projectRetainer || "Project")]] },
-      { range: `${targetTab}!AK${targetRow}`, values: [[sanitizeFormulaInput(jobData.productLine || "")]] },
+      { range: `${targetTab}!E${targetRow}`, values: [[formatTextForSheetUserEntered(jobData.leadSource || "")]] },
+      { range: `${targetTab}!AI${targetRow}`, values: [[formatTextForSheetUserEntered(jobData.vat || "Yes")]] },
+      { range: `${targetTab}!AJ${targetRow}`, values: [[formatTextForSheetUserEntered(jobData.projectRetainer || "Project")]] },
+      { range: `${targetTab}!AK${targetRow}`, values: [[formatTextForSheetUserEntered(jobData.productLine || "")]] },
     ];
 
     const parsedRechgd = isConfTarget ? (Math.round((parseFloat(jobData.rechargedExpenses) || 0) * 100) / 100) : 0;
@@ -3348,7 +3392,7 @@ export async function handleAddNewJob(req, res, sheets) {
         { range: `${targetTab}!I${targetRow}`, values: [[parsedRev]] },
       );
       if (jobData.fixedVariable !== undefined) {
-        updateData.push({ range: `${targetTab}!H${targetRow}`, values: [[sanitizeFormulaInput(jobData.fixedVariable || "")]] });
+        updateData.push({ range: `${targetTab}!H${targetRow}`, values: [[formatTextForSheetUserEntered(jobData.fixedVariable || "")]] });
       }
       const hasExplicitContractor =
         (jobData.contractorCosts !== undefined && String(jobData.contractorCosts).trim() !== "") ||
@@ -3368,7 +3412,7 @@ export async function handleAddNewJob(req, res, sheets) {
         }
       }
       if (jobData.invNo !== undefined) {
-        updateData.push({ range: `${targetTab}!AB${targetRow}`, values: [[sanitizeFormulaInput(jobData.invNo || "")]] });
+        updateData.push({ range: `${targetTab}!AB${targetRow}`, values: [[formatTextForSheetUserEntered(jobData.invNo || "")]] });
       }
       const jcFormulas = getJobCostingRowFormulasLetterMap(targetTab, targetRow, { hasExplicitContractorCosts: hasExplicitContractor });
       for (const [fCol, fStr] of Object.entries(jcFormulas)) {
@@ -3436,7 +3480,7 @@ export async function handleAddNewJob(req, res, sheets) {
             if (!isNaN(p) && p >= 0 && p <= 365) days = p;
           }
         }
-        const st = sanitizeFormulaInput(canonicalizeInvoiceStatus(inv.status) || "");
+        const st = formatTextForSheetUserEntered(canonicalizeInvoiceStatus(inv.status) || "");
         if (amt > 0 || rechAmt > 0 || ref || sent || st) {
           writtenInvoicesCount++;
           const rowOffset = inv.rowOffset !== undefined ? inv.rowOffset : Math.floor(idx / 3);
@@ -3506,9 +3550,9 @@ export async function handleAddNewJob(req, res, sheets) {
     let writtenExpensesCount = 0;
     if (jobData.expenses && Array.isArray(jobData.expenses)) {
       jobData.expenses.forEach((exp, idx) => {
-        const desc = sanitizeFormulaInput(exp.description || "");
+        const desc = formatTextForSheetUserEntered(exp.description || "");
         const amt = parseFloat(exp.amount) || 0;
-        const vatVal = sanitizeFormulaInput(exp.vat || "No");
+        const vatVal = formatTextForSheetUserEntered(exp.vat || "No");
         const dt = formatSheetDate(exp.date);
         let dp = clientDefaultDays;
         if (exp.daysToPay !== undefined && exp.daysToPay !== null && exp.daysToPay !== "") {
@@ -3518,8 +3562,8 @@ export async function handleAddNewJob(req, res, sheets) {
             if (!isNaN(p) && p >= 0 && p <= 365) dp = p;
           }
         }
-        const st = sanitizeFormulaInput(canonicalizeExpenseStatus(exp.status) || "");
-        const txId = sanitizeFormulaInput(exp.transactionId || "");
+        const st = formatTextForSheetUserEntered(canonicalizeExpenseStatus(exp.status) || "");
+        const txId = formatTextForSheetUserEntered(exp.transactionId || "");
         if (amt > 0 || desc || dt || txId) {
           writtenExpensesCount++;
           const rowOffset = exp.rowOffset !== undefined ? exp.rowOffset : Math.floor(idx / 3);
@@ -3568,9 +3612,9 @@ export async function handleAddNewJob(req, res, sheets) {
       for (let c = 1; c <= nonRetainerChildRowsCount; c++) {
         const cRow = targetRow + c;
         updateData.push(
-          { range: `${targetTab}!A${cRow}`, values: [[sanitizeFormulaInput(jobData.client || "")]] },
-          { range: `${targetTab}!B${cRow}`, values: [[sanitizeFormulaInput(jobData.jobName || "")]] },
-          { range: `${targetTab}!AI${cRow}`, values: [[sanitizeFormulaInput(jobData.vat || "Yes")]] }
+          { range: `${targetTab}!A${cRow}`, values: [[formatTextForSheetUserEntered(jobData.client || "")]] },
+          { range: `${targetTab}!B${cRow}`, values: [[formatTextForSheetUserEntered(jobData.jobName || "")]] },
+          { range: `${targetTab}!AI${cRow}`, values: [[formatTextForSheetUserEntered(jobData.vat || "Yes")]] }
         );
       }
     }
@@ -3984,6 +4028,17 @@ export async function handleDeleteDirectJob(req, res, sheets) {
       ).catch(() => { });
 
       if (targetTab === "Confirmed" && (directDel.clientName || clientName)) {
+        const delInvNos = (directDel.unassignedInvoices || []).map((u) => u?.invoiceNo).filter(Boolean);
+        const delExpIds = (directDel.unassignedExpenses || []).map((u) => u?.appId).filter(Boolean);
+        if (delInvNos.length > 0 || delExpIds.length > 0) {
+          await reopenUnassignedAlertsInMemory(sheets, {
+            acSheetId: req.body.automationCommanderSheetId,
+            clientName: directDel.clientName || clientName,
+            clientSheetId: sheetIdClean,
+            invoiceNos: delInvNos,
+            expenseIds: delExpIds,
+          }).catch(() => { });
+        }
         try {
           waitUntil(
             recomputeClientComparisonsInSupabase(sheets, directDel.clientName || clientName).catch(() => { })
@@ -4026,6 +4081,7 @@ export async function handleDeleteDirectJob(req, res, sheets) {
       return res.status(400).json({ success: false, error: "Missing clientSheetId or rowNums" });
     }
     const unassignedInvoices = [];
+    const unassignedExpenseIds = [];
     const validScanRows = effectiveRowNums.map(Number).filter(n => n >= minJobRow);
     const minR = validScanRows.length > 0 ? Math.min(...validScanRows) : minJobRow;
     const maxR = validScanRows.length > 0 ? Math.max(...validScanRows) : minJobRow;
@@ -4034,7 +4090,7 @@ export async function handleDeleteDirectJob(req, res, sheets) {
       withRetry(() =>
         sheets.spreadsheets.values.batchGet({
           spreadsheetId: sheetIdClean,
-          ranges: [`${targetTab}!AP${minR}:${targetTab === "Confirmed" ? "BJ" : "BH"}${maxR}`, `${targetTab}!A1:M1`],
+          ranges: [`${targetTab}!AP${minR}:${targetTab === "Confirmed" ? "CR" : "BH"}${maxR}`, `${targetTab}!A1:M1`],
           valueRenderOption: "UNFORMATTED_VALUE"
         })
       ).catch((e) => {
@@ -4072,6 +4128,14 @@ export async function handleDeleteDirectJob(req, res, sheets) {
             slotNum: s,
             rowNum: rNum
           });
+        }
+      }
+      if (targetTab === "Confirmed") {
+        for (const base of [34, 41, 48]) {
+          const extId = String(rowVals[base + 6] || "").trim();
+          if (extId && !isPlaceholderExpense(extId, String(rowVals[base] || ""), String(rowVals[base + 5] || ""))) {
+            unassignedExpenseIds.push(extId);
+          }
         }
       }
     }
@@ -4191,6 +4255,18 @@ export async function handleDeleteDirectJob(req, res, sheets) {
       : null;
     await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, tenantClient).catch(() => { });
     await invalidatePmaClientCache(sheetIdClean, sbCtx?.masterSheetId || null, ["jobs", "invoices", "retainers", "cash"]);
+    if (targetTab === "Confirmed" && tenantClient) {
+      const legacyDelInvNos = unassignedInvoices.map((u) => u?.invoiceNo).filter(Boolean);
+      if (legacyDelInvNos.length > 0 || unassignedExpenseIds.length > 0) {
+        await reopenUnassignedAlertsInMemory(sheets, {
+          acSheetId: req.body.automationCommanderSheetId,
+          clientName: tenantClient,
+          clientSheetId: sheetIdClean,
+          invoiceNos: legacyDelInvNos,
+          expenseIds: unassignedExpenseIds,
+        }).catch(() => { });
+      }
+    }
 
     // Log activity
     logPmaActivity(sheets, {
@@ -4373,7 +4449,10 @@ export async function handleMarkPipelineAlreadyConfirmed(req, res, sheets) {
             else if (targetCol === "AG") targetCol = "I";
             else if (targetCol === "AH") targetCol = "K";
           }
-          const safeVal = typeof u.value === "number" ? u.value : sanitizeFormulaInput(String(u.value));
+          const PIPE_TEXT_COLS = new Set(["A", "B", "C", "E", "H", "AB", "AE", "AI", "AJ", "AK"]);
+          const safeVal = typeof u.value === "number"
+            ? (PIPE_TEXT_COLS.has(targetCol) ? formatTextForSheetUserEntered(u.value) : u.value)
+            : (PIPE_TEXT_COLS.has(targetCol) ? formatTextForSheetUserEntered(String(u.value)) : sanitizeFormulaInput(String(u.value)));
           batchData.push({
             range: `Pipeline!${targetCol}${pRow}`,
             values: [[safeVal]],

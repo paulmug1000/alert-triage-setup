@@ -36,7 +36,9 @@ import {
   isValidDateInputValue,
   validateDateRange,
   MIN_INPUT_MONTH,
-  MAX_INPUT_MONTH
+  MAX_INPUT_MONTH,
+  evaluateVariableRetainerConversionEligibility,
+  sanitizeSpreadsheetTerms
 } from "../../utils/helpers";
 import { parseSplitString, formatSplitString, extractSplitMonths } from "../../services/splitHelper";
 import InvoicesNewJobModal from "../InvoicesNewJobModal";
@@ -422,6 +424,34 @@ export default function PortalJobsView({
     return isEditingCrmDeal && String(editingJob?.type || editingJob?.tabName || "").toLowerCase() === "pipeline";
   }, [isEditingCrmDeal, editingJob?.type, editingJob?.tabName]);
   const crmLockedTooltip = isEditingCrmDeal ? "Locked - syncing with CRM data" : undefined;
+
+  const existingVarConvertEligibility = useMemo(() => {
+    if (!editingJob?.rowNumber || editingJob?.isVariableRetainerSeries || editingJob?.originalIsVariableRetainer) {
+      return null;
+    }
+    return evaluateVariableRetainerConversionEligibility({
+      isVariableRetainer: false,
+      isVariableRetainerSeries: false,
+      isPipeline: String(editingJob.originalType || editingJob.type || "").toLowerCase() === "pipeline",
+      isReadOnly,
+      isCrmDeal: Boolean(isEditingCrmDeal || isEditingCrmPipelineDeal),
+      copiedToConf: Boolean(editingJob.originalCopiedToConf),
+      hasExternalSheetLinks: Boolean(
+        editingJob.externalSheetLinks?.revenue?.linked || editingJob.externalSheetLinks?.directCosts?.linked
+      ),
+      invoices: editingJob.invoices || [],
+      expenses: editingJob.directExpenses || [],
+      isAdmin: false,
+    });
+  }, [editingJob, isReadOnly, isEditingCrmDeal, isEditingCrmPipelineDeal]);
+
+  const isConvertingExistingToVar = Boolean(
+    editingJob?.rowNumber &&
+    !editingJob?.isVariableRetainerSeries &&
+    !editingJob?.originalIsVariableRetainer &&
+    String(editingJob?.projectRetainer || "").toLowerCase() === "retainer" &&
+    editingJob?.isVariableRetainer
+  );
   const getCrmInputStyle = (isSelect = false) => ({
     ...formInputStyle,
     cursor: isEditingCrmDeal ? "not-allowed" : (isSelect ? "pointer" : "text"),
@@ -1224,6 +1254,10 @@ export default function PortalJobsView({
     const jobIsJobCosting = Boolean(job?.isJobCosting || isClientJobCosting);
     setEditingJob({
       ...job,
+      originalType: job?.type || "",
+      originalIsVariableRetainer: Boolean(job?.isVariableRetainer),
+      originalCopiedToConf: Boolean(job?.copiedToConf || job?.copiedToConfirmed),
+      sendDay: String(job?.varRetainerMeta?.sendDay || 28),
       likelihood: job?.likelihood ? formatLikelihood(job.likelihood) : (String(job?.type || "").toLowerCase() === "confirmed" ? "100%" : "50%"),
       isJobCosting: jobIsJobCosting,
       jobRevenue: normalizeAmount(job?.jobRevenue || job?.revenue),
@@ -1759,12 +1793,98 @@ export default function PortalJobsView({
     const parsedRev = parseMoney(editingJob.revenue);
     const jobRevenue = isNaN(parsedRev) ? 0 : parsedRev;
     const isConfirmedForRech = editingJob.type === "Confirmed";
-    const rechActiveOnSave = isConfirmedForRech && isRechargedActiveForJob(editingJob);
+    const rechActiveOnSave = isConfirmedForRech && !isConvertingExistingToVar && isRechargedActiveForJob(editingJob);
     const parsedRech = rechActiveOnSave ? parseMoney(editingJob.rechargedExpenses, thousandsSeparator) : 0;
     const jobRecharged = Math.max(0, isNaN(parsedRech) ? 0 : parsedRech);
     const totalBillable = jobRevenue + jobRecharged;
 
     const isRetainerJob = String(editingJob?.projectRetainer || "").toLowerCase() === "retainer";
+    const parsedDc = parseMoney(editingJob.directCosts);
+    const jobDirectCosts = isNaN(parsedDc) ? 0 : parsedDc;
+    const rawLikelihoodStr = String(editingJob?.likelihood || "").trim();
+    const parsedLikelihoodNum = parseFloat(rawLikelihoodStr.replace(/[%,\s]/g, ""));
+    const isLikelihood100 = !isNaN(parsedLikelihoodNum) && (parsedLikelihoodNum >= 100 || (!rawLikelihoodStr.includes("%") && rawLikelihoodStr === "1"));
+    const isTargetConfirmedJob = String(editingJob?.type || "").toLowerCase() === "confirmed" || isLikelihood100;
+
+    if (isConvertingExistingToVar) {
+      if (existingVarConvertEligibility && !existingVarConvertEligibility.eligible) {
+        setSaveError(existingVarConvertEligibility.reason || "This job cannot be converted to a variable-rate retainer.");
+        return;
+      }
+      if (!(jobRevenue > 0) || jobDirectCosts < 0) {
+        setSaveError("Base monthly revenue must be greater than zero and direct costs cannot be negative.");
+        return;
+      }
+      const sDay = parseInt(editingJob.sendDay, 10) || 28;
+      if (sDay < 1 || sDay > 28) {
+        setSaveError("Invoice send day must be between 1 and 28.");
+        return;
+      }
+
+      const originalTab = String(editingJob.originalType || editingJob.type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
+      const targetTab = isTargetConfirmedJob ? "Confirmed" : "Pipeline";
+      if (originalTab === targetTab) {
+        const resolvedEndDateForConvert = (editingJob.noEndDate || isNoEndDateSentinel(editingJob.endDate))
+          ? NO_END_DATE_SHEET_VALUE
+          : editingJob.endDate;
+        const normalizedLikelihoodForConvert = isTargetConfirmedJob
+          ? "100%"
+          : (normalizeLikelihoodInput(editingJob.likelihood) || "50%");
+
+        setIsSaving(true);
+        setSaveError(null);
+        try {
+          const res = await fetch("/api/portal/save-job", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "convert_job_to_variable_retainer",
+              clientSheetId,
+              clientName,
+              tabName: originalTab,
+              rowNumber: editingJob.rowNumber,
+              ...(editingJob.jobUuid ? { jobUuid: editingJob.jobUuid } : {}),
+              expectedClient: editingJob.client,
+              expectedJobName: editingJob.jobName,
+              expectedProjectCode: editingJob.projectCode,
+              client: editingJob.client,
+              jobName: editingJob.jobName,
+              projectCode: editingJob.projectCode,
+              leadSource: editingJob.leadSource,
+              productLine: editingJob.productLine,
+              vat: editingJob.vat,
+              baseRevenue: normalizeAmount(editingJob.revenue) || editingJob.revenue,
+              baseDirectCosts: normalizeAmount(editingJob.directCosts) || editingJob.directCosts,
+              startDate: editingJob.startDate,
+              endDate: resolvedEndDateForConvert,
+              noEndDate: Boolean(editingJob.noEndDate),
+              invoiceSendDay: sDay,
+              dateConfirmed: editingJob.dateConfirmed,
+              ...(originalTab === "Pipeline" ? { likelihood: normalizedLikelihoodForConvert } : {}),
+            }),
+          });
+          const resData = await res.json();
+          if (!resData.success) {
+            throw new Error(sanitizeSpreadsheetTerms(resData.error || "Failed to convert job to variable-rate retainer."));
+          }
+          setOptimisticJobs((prev) => {
+            if (!prev || editingJob.id === undefined || !(editingJob.id in prev)) return prev;
+            const next = { ...prev };
+            delete next[editingJob.id];
+            return next;
+          });
+          setEditingJob(null);
+          if (onRefresh) onRefresh();
+        } catch (err) {
+          console.error("Convert variable retainer error:", err);
+          setSaveError(sanitizeSpreadsheetTerms(err.message || "An error occurred while converting."));
+        } finally {
+          setIsSaving(false);
+        }
+        return;
+      }
+    }
+
     const isPortalAutoInv = (inv) => isPlaceholderInvoice(inv?.ref, inv?.status) && isAutoPlaceholder(inv?.ref);
     const isPortalAutoExp = (exp) => {
       const id = String(exp?.appId || exp?.transactionId || "").trim();
@@ -1785,7 +1905,7 @@ export default function PortalJobsView({
     const totalInvoices = nonAutoInvoicesTotal + autoInvoicesTotal;
 
     let totalRechAllocated = 0;
-    if (isConfirmedForRech) {
+    if (isConfirmedForRech && !isConvertingExistingToVar) {
       for (let i = 0; i < (editingJob.invoices || []).length; i++) {
         const inv = editingJob.invoices[i];
         const invAmt = Math.max(0, parseMoney(inv.amount, thousandsSeparator) || 0);
@@ -1822,8 +1942,6 @@ export default function PortalJobsView({
       }
     }
 
-    const parsedDc = parseMoney(editingJob.directCosts);
-    const jobDirectCosts = isNaN(parsedDc) ? 0 : parsedDc;
     let nonAutoExpensesTotal = 0;
     let autoExpensesTotal = 0;
     (editingJob.directExpenses || []).forEach((exp) => {
@@ -1833,11 +1951,6 @@ export default function PortalJobsView({
       else nonAutoExpensesTotal += safeAmt;
     });
     const totalExpenses = nonAutoExpensesTotal + autoExpensesTotal;
-
-    const rawLikelihoodStr = String(editingJob?.likelihood || "").trim();
-    const parsedLikelihoodNum = parseFloat(rawLikelihoodStr.replace(/[%,\s]/g, ""));
-    const isLikelihood100 = !isNaN(parsedLikelihoodNum) && (parsedLikelihoodNum >= 100 || (!rawLikelihoodStr.includes("%") && rawLikelihoodStr === "1"));
-    const isTargetConfirmedJob = String(editingJob?.type || "").toLowerCase() === "confirmed" || isLikelihood100;
 
     // Over-allocation check (invoices) - skip for Retainers where parent revenue is the monthly fee; auto placeholders shrink on save
     if (!isRetainerJob && nonAutoInvoicesTotal > totalBillable + 0.01) {
@@ -1853,7 +1966,7 @@ export default function PortalJobsView({
     }
 
     // Under-allocation warning check (skip invoice gap for Confirmed Retainers as child rows & monthly invoices are created automatically)
-    if (!bypassUnderAllocationWarning) {
+    if (!bypassUnderAllocationWarning && !isConvertingExistingToVar) {
       const invGap = (!isRetainerJob || !isTargetConfirmedJob) && totalBillable > totalInvoices + 0.01 ? totalBillable - totalInvoices : 0;
       const expGap = !isRetainerJob && jobDirectCosts > totalExpenses + 0.01 ? jobDirectCosts - totalExpenses : 0;
 
@@ -1930,7 +2043,13 @@ export default function PortalJobsView({
       invoices: sanitizedInvoicesForSave,
       endDate: resolvedEndDateForSave,
       noEndDate: Boolean(isRetainerSaving && editingJob.noEndDate),
-      ...(isRetainerSaving && editingJob.isVariableRetainer ? { isVariableRetainer: true, retainerMode: "variable" } : {}),
+      ...(isRetainerSaving && editingJob.isVariableRetainer
+        ? {
+            isVariableRetainer: true,
+            retainerMode: "variable",
+            ...(editingJob.sendDay ? { invoiceSendDay: Math.min(28, Math.max(1, parseInt(editingJob.sendDay, 10) || 28)) } : {}),
+          }
+        : {}),
       ...(editingJob.isVariableRetainerSeries
         ? {
             isVariableRetainerSeries: true,
@@ -1979,7 +2098,7 @@ export default function PortalJobsView({
       if (Array.isArray(resData.invoices)) savedJob.invoices = resData.invoices;
       if (Array.isArray(resData.directExpenses)) savedJob.directExpenses = resData.directExpenses;
 
-      if (!jobToSave.isVariableRetainerSeries) {
+      if (!jobToSave.isVariableRetainerSeries && !(isTargetConfirmedJob && isRetainerSaving && editingJob.isVariableRetainer)) {
         const jobKey = canonicalId !== undefined ? canonicalId : (savedJob.parentId !== undefined ? savedJob.parentId : savedJob.rowNumber);
         if (jobKey !== undefined) {
           setOptimisticJobs((prev) => {
@@ -3005,7 +3124,7 @@ export default function PortalJobsView({
                         <option value="Project">Project</option>
                         <option value="Retainer">Retainer</option>
                       </select>
-                      {editingJob.isVariableRetainerSeries ? (
+                      {editingJob.isVariableRetainerSeries || (editingJob.rowNumber && editingJob.originalIsVariableRetainer) ? (
                         <div style={{ marginTop: "6px" }}>
                           <span
                             style={{
@@ -3022,7 +3141,7 @@ export default function PortalJobsView({
                             Variable monthly amount
                           </span>
                         </div>
-                      ) : (!editingJob.rowNumber && editingJob.projectRetainer === "Retainer" && (
+                      ) : (!editingJob.rowNumber && editingJob.projectRetainer === "Retainer") ? (
                         <label
                           style={{
                             display: "flex",
@@ -3045,7 +3164,52 @@ export default function PortalJobsView({
                           />
                           Variable monthly amount
                         </label>
-                      ))}
+                      ) : (editingJob.rowNumber && editingJob.projectRetainer === "Retainer" && existingVarConvertEligibility) ? (
+                        <div style={{ marginTop: "6px" }}>
+                          <label
+                            title={existingVarConvertEligibility.eligible ? "Convert to a variable-rate retainer" : existingVarConvertEligibility.reason}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: "5px",
+                              fontSize: "11px",
+                              fontWeight: 600,
+                              color: !existingVarConvertEligibility.eligible
+                                ? "#94a3b8"
+                                : (editingJob.isVariableRetainer ? "#0369a1" : "#475569"),
+                              cursor: (isReadOnly || !existingVarConvertEligibility.eligible) ? "not-allowed" : "pointer",
+                              userSelect: "none",
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={isReadOnly || !existingVarConvertEligibility.eligible}
+                              checked={Boolean(editingJob.isVariableRetainer)}
+                              onChange={(e) => {
+                                if (!existingVarConvertEligibility.eligible) return;
+                                const checked = e.target.checked;
+                                if (checked) {
+                                  setEnableSplit(false);
+                                  setLockedMonths({});
+                                  lockedMonthsRef.current = {};
+                                }
+                                setEditingJob({
+                                  ...editingJob,
+                                  isVariableRetainer: checked,
+                                  ...(checked ? { hasRechargedExpenses: false, rechargedExpenses: "", sendDay: editingJob.sendDay || "28" } : {}),
+                                });
+                              }}
+                              style={{ margin: 0, cursor: (isReadOnly || !existingVarConvertEligibility.eligible) ? "not-allowed" : "pointer" }}
+                            />
+                            Variable monthly amount
+                          </label>
+                          {!existingVarConvertEligibility.eligible && existingVarConvertEligibility.reason && (
+                            <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "3px", lineHeight: 1.35 }}>
+                              {existingVarConvertEligibility.reason}
+                            </div>
+                          )}
+                        </div>
+                      ) : null}
                     </div>
                     <div title={crmLockedTooltip}>
                       <label style={formLabelStyle}>Status *</label>
@@ -3150,8 +3314,61 @@ export default function PortalJobsView({
                     </div>
                   </div>
 
+                  {/* Variable conversion panel when converting an existing job */}
+                  {isConvertingExistingToVar && (() => {
+                    const invCnt = existingVarConvertEligibility?.realInvoiceCount || 0;
+                    const expCnt = existingVarConvertEligibility?.realExpenseCount || 0;
+                    const hasAct = invCnt > 0 || expCnt > 0;
+                    const actMonth = existingVarConvertEligibility?.actualMonthLabel || "";
+                    const actParts = [];
+                    if (invCnt > 0) actParts.push(`${invCnt} ${invCnt === 1 ? "invoice" : "invoices"}`);
+                    if (expCnt > 0) actParts.push(`${expCnt} ${expCnt === 1 ? "expense" : "expenses"}`);
+                    const willBeConfirmed = String(editingJob.type || "").toLowerCase() === "confirmed";
+                    return (
+                      <div
+                        style={{
+                          padding: "10px 12px",
+                          borderRadius: "8px",
+                          background: "#f0f9ff",
+                          border: "1px solid #bae6fd",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: "12px",
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <div style={{ flex: "1 1 260px", fontSize: "12px", color: "#0369a1", lineHeight: 1.45 }}>
+                          <div style={{ fontWeight: 600 }}>Converting to variable-rate retainer</div>
+                          <div>
+                            {willBeConfirmed
+                              ? "Saving will convert this job into monthly variable-rate entries using your base revenue and direct costs."
+                              : "Saving will mark this pipeline job as a variable-rate retainer and create monthly entries when confirmed."}
+                          </div>
+                          {hasAct && (
+                            <div style={{ marginTop: "4px", fontWeight: 600 }}>
+                              Existing assigned items{actMonth ? ` for ${actMonth}` : ""} ({actParts.join(", ")}) will be kept on the {actMonth || "corresponding"} month.
+                            </div>
+                          )}
+                        </div>
+                        <div style={{ width: "160px" }}>
+                          <label style={formLabelStyle}>Invoice send day (1–28)</label>
+                          <input
+                            type="number"
+                            min="1"
+                            max="28"
+                            disabled={isReadOnly}
+                            value={editingJob.sendDay ?? "28"}
+                            onChange={(e) => setEditingJob({ ...editingJob, sendDay: e.target.value })}
+                            style={formInputStyle}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   {/* Recharged expenses toggle (Confirmed jobs only) */}
-                  {editingJob.type === "Confirmed" && !editingJob.isVariableRetainerSeries && (
+                  {editingJob.type === "Confirmed" && !editingJob.isVariableRetainerSeries && !isConvertingExistingToVar && !(editingJob.rowNumber && editingJob.originalIsVariableRetainer) && (
                     <div
                       style={{
                         display: "flex",
@@ -3196,7 +3413,7 @@ export default function PortalJobsView({
                   {/* Row 3: Revenue | Direct Costs | VAT | Date Confirmed */}
                   {Boolean(editingJob.isJobCosting || isClientJobCosting) ? (() => {
                     const jcTotals = computeJobCostingTotals(editingJob);
-                    const rechActive = isRechargedActiveForJob(editingJob);
+                    const rechActive = !isConvertingExistingToVar && !(editingJob.rowNumber && editingJob.originalIsVariableRetainer) && isRechargedActiveForJob(editingJob);
                     const showRechRow = editingJob.type === "Confirmed" && rechActive;
                     const jcRevExtLinked = Boolean(editingJob?.externalSheetLinks?.revenue?.linked);
                     const jcRevLockedTitle = jcRevExtLinked ? "Synced with Google Sheet" : crmLockedTooltip;
@@ -3384,7 +3601,7 @@ export default function PortalJobsView({
                     <div className="modal-form-row modal-form-row-3" style={{ display: "grid", gridTemplateColumns: stdRechActive ? "2fr 2fr 2fr 2fr 1fr 2fr" : "2fr 2fr 1fr 2fr", gap: "0.75rem" }}>
                       <div title={stdRevTitle}>
                         <label style={formLabelStyle}>
-                          {editingJob.isVariableRetainerSeries ? "Base monthly revenue (excl. VAT) *" : "Revenue (excl. VAT) *"}
+                          {editingJob.isVariableRetainerSeries || isConvertingExistingToVar || (editingJob.rowNumber && editingJob.originalIsVariableRetainer) ? "Base monthly revenue (excl. VAT) *" : "Revenue (excl. VAT) *"}
                         </label>
                         <input
                           type="text"
@@ -3414,7 +3631,7 @@ export default function PortalJobsView({
                           </div>
                         ) : (
                           <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
-                            {editingJob.isVariableRetainerSeries
+                            {editingJob.isVariableRetainerSeries || isConvertingExistingToVar || (editingJob.rowNumber && editingJob.originalIsVariableRetainer)
                               ? "Base monthly forecast for uninvoiced future months"
                               : "For retainers, enter the monthly amount"}
                           </div>
@@ -3448,7 +3665,7 @@ export default function PortalJobsView({
                       )}
                       <div title={stdDcTitle}>
                         <label style={formLabelStyle}>
-                          {editingJob.isVariableRetainerSeries ? "Base monthly direct costs (excl. VAT) *" : "Direct costs (excl. VAT) *"}
+                          {editingJob.isVariableRetainerSeries || isConvertingExistingToVar || (editingJob.rowNumber && editingJob.originalIsVariableRetainer) ? "Base monthly direct costs (excl. VAT) *" : "Direct costs (excl. VAT) *"}
                         </label>
                         <input
                           type="text"

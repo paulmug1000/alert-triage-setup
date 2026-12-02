@@ -4,6 +4,7 @@ import { redisClient } from "./redisClient.js";
 import { extractSheetIdFromUrl } from "./sheetsClient.js";
 import { formatCellForDisplay, normalizeCellForStorage } from "./gasRuntime/sheetValueUtils.js";
 import { compactGrid2D } from "./gasRuntime/masterFormulaEngine.js";
+import { extractTypedKeyInfoFromGrids, upsertTenantKeyInfo } from "./tenantKeyInfoService.js";
 
 export const STAGE2_TABLES = [
   { name: "tenant_key_info", label: "Tenant KeyInfo & settings" },
@@ -2727,70 +2728,28 @@ export const PHASE4_MASTER_TAB_SET_ = new Set([
 /**
  * Extracts structured settings from a KeyInfo 2D grid and upserts public.tenant_key_info
  */
-export async function syncStructuredKeyInfoFromGrid_(ctx, keyInfoGrid) {
+export async function syncStructuredKeyInfoFromGrid_(ctx, keyInfoGrid, extraGrids = {}) {
   const supabase = getSupabaseAdmin();
-  if (!supabase || !Array.isArray(keyInfoGrid)) return;
+  if (!supabase || !Array.isArray(keyInfoGrid) || !ctx?.clientId) return;
 
-  const cell = (r1, cLetter) => {
-    const r0 = r1 - 1;
-    const c0 = colLetterToIdx0(cLetter);
-    return String(keyInfoGrid[r0]?.[c0] ?? "").trim();
-  };
+  const { data: existingRows } = await supabase
+    .from("tenant_key_info")
+    .select("*")
+    .eq("client_id", ctx.clientId)
+    .limit(1);
 
-  const rangeCol = (cLetter, startR1, endR1) => {
-    const c0 = colLetterToIdx0(cLetter);
-    const out = [];
-    for (let r = startR1 - 1; r <= endR1 - 1; r++) {
-      const v = String(keyInfoGrid[r]?.[c0] ?? "").trim();
-      if (v) out.push(v);
-    }
-    return out;
-  };
+  const payload = extractTypedKeyInfoFromGrids({
+    clientId: ctx.clientId,
+    clientName: ctx.clientName,
+    normalizedKey: ctx.normalizedKey || normalizeClientKey_(ctx.clientName),
+    masterKeyInfoGrid: extraGrids?.masterKeyInfoGrid || keyInfoGrid,
+    clientKeyInfoGrid: extraGrids?.clientKeyInfoGrid || null,
+    dataChgAlertGrid: extraGrids?.dataChgAlertGrid || null,
+    outgoingsA112: extraGrids?.outgoingsA112 ?? null,
+    existingTenantKeyInfo: existingRows?.[0] || null,
+  });
 
-  const nonCashAccounts = [];
-  for (let r = 22; r <= 27; r++) {
-    const name = String(keyInfoGrid[r]?.[colLetterToIdx0("H")] ?? "").trim();
-    const accId = String(keyInfoGrid[r]?.[colLetterToIdx0("I")] ?? "").trim();
-    if (name && !name.toLowerCase().includes("non-cash") && !name.endsWith(":")) {
-      nonCashAccounts.push({ name, id: accId });
-    }
-  }
-
-  const overheadMappings = [];
-  for (let r = 1; r < Math.min(keyInfoGrid.length, 210); r++) {
-    const plCat = String(keyInfoGrid[r]?.[colLetterToIdx0("AZ")] ?? "").trim();
-    const outCat = String(keyInfoGrid[r]?.[colLetterToIdx0("BA")] ?? "").trim();
-    if (plCat || outCat) {
-      overheadMappings.push({ row: r + 1, plCategory: plCat, outgoingsCategory: outCat });
-    }
-  }
-
-  const payload = {
-    client_id: ctx.clientId,
-    client_name: ctx.clientName,
-    normalized_key: ctx.normalizedKey || normalizeClientKey_(ctx.clientName),
-    fy_start_date: formatCellForDisplay("master", "KeyInfo", 1, 1, keyInfoGrid[1]?.[1], keyInfoGrid),
-    revenue_or_income_mode: cell(15, "B") || "Revenue",
-    direct_costs_mode: cell(8, "D") || "Contractors",
-    accounting_tool: cell(4, "Q") || "None",
-    crm_tool: cell(8, "Q") || "None",
-    crm_drives: cell(9, "Q") || "NA",
-    primary_currency: cell(17, "B") || "GBP",
-    currency_symbol: cell(4, "D") || "£",
-    invoice_method: cell(8, "F") || "Whole",
-    contractor_categories: rangeCol("AT", 4, 22),
-    passthrough_categories: rangeCol("AT", 24, 40),
-    tracked_bank_accounts: rangeCol("H", 12, 21).filter(
-      (n) => !n.toLowerCase().includes("non-cash") && !n.endsWith(":")
-    ),
-    tracked_non_cash_accounts: nonCashAccounts,
-    overhead_mappings: overheadMappings,
-    product_lines: rangeCol("B", 23, 37),
-    lead_sources: [...rangeCol("G", 32, 60), ...rangeCol("G", 63, 72)],
-    updated_at: new Date().toISOString(),
-  };
-
-  await supabase.from("tenant_key_info").upsert(payload, { onConflict: "client_id" });
+  await upsertTenantKeyInfo(ctx, payload, { supabase });
 }
 
 export function parseNumericVal_(val) {

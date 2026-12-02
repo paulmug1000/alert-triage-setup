@@ -9,10 +9,10 @@ import {
 } from "./alertMemory.js";
 import { createHash } from "crypto";
 import { logPmaActivity } from "./pmaLogger.js";
-import { isSupabaseControlPlaneActive, shouldDualWriteLegacyControlPlaneSheets } from "./supabaseClient.js";
+import { isSupabaseControlPlaneActive, shouldDualWriteLegacyControlPlaneSheets, getSupabaseAdmin } from "./supabaseClient.js";
 import { getSessionUser } from "./authService.js";
 import { isUserAuthorizedForClient, canAccessPma, canViewSalariesAndDividends, DEFAULT_AC_SHEET_ID } from "./userPermissions.js";
-import { matchesClientName, ADMIN_ONLY_ALERT_TYPES, toSheetDateFormat, KNOWN_PROACTIVE_ALERT_TYPES } from "../utils/helpers.js";
+import { matchesClientName, ADMIN_ONLY_ALERT_TYPES, toSheetDateFormat, KNOWN_PROACTIVE_ALERT_TYPES, isPlaceholderInvoice, isPlaceholderExpense } from "../utils/helpers.js";
 import { getAllClients } from "./workspaces.js";
 import { invalidatePrecomputedMemoryCache, getExcludedClientNamesSet, writePrecomputedCache, bumpPrecomputedCacheVersion } from "./triageEngine.js";
 export { writePrecomputedCache };
@@ -488,68 +488,178 @@ function matchMemoryInvoiceRow_(r, cleanInvNos) {
 }
 
 /**
- * Reopens previously-accepted missing-invoice alerts (only those with status === "accepted"
- * and no ignoreReason) when a real invoice is removed/unassigned from all jobs in PMA,
- * setting them to "auto_resolved" so the next triage sweep revives them cleanly if still unassigned.
+ * Reopens previously-accepted missing-invoice or missing-expense discrepancy alerts (only those with
+ * status === "accepted" and no ignoreReason) when a real invoice or expense is removed/unassigned
+ * from all Confirmed jobs/Outgoings in PMA, setting them to "auto_resolved" so the next triage sweep
+ * or live alert view revives them cleanly if still unassigned.
  */
-export async function reopenUnassignedInvoiceAlertsInMemory(sheets, {
+export async function reopenUnassignedAlertsInMemory(sheets, {
   acSheetId = DEFAULT_AC_SHEET_ID,
   clientName = "",
   clientSheetId = "",
   invoiceNos = [],
+  expenseIds = [],
   confirmedRows = null,
 } = {}) {
   try {
-    const rawNos = (Array.isArray(invoiceNos) ? invoiceNos : [invoiceNos])
+    const rawInvNos = (Array.isArray(invoiceNos) ? invoiceNos : [invoiceNos])
       .map((no) => String(no || "").trim().replace(/^#/, "").toLowerCase())
       .filter(Boolean);
-    if (rawNos.length === 0 || !sheets || !acSheetId) return;
+    const rawExpIds = (Array.isArray(expenseIds) ? expenseIds : [expenseIds])
+      .map((id) => String(id || "").trim().replace(/^#/, ""))
+      .filter(Boolean);
+    if (rawInvNos.length === 0 && rawExpIds.length === 0) return;
 
-    let rowsToCheck = Array.isArray(confirmedRows) ? confirmedRows : null;
-    if (!rowsToCheck && clientSheetId) {
-      const resp = await sheets.spreadsheets.values.get({
-        spreadsheetId: clientSheetId,
-        range: "Confirmed!A1:CR5000",
-        valueRenderOption: "UNFORMATTED_VALUE",
-      }).catch(() => null);
-      rowsToCheck = resp?.data?.values || null;
+    const targetAcId = acSheetId || DEFAULT_AC_SHEET_ID;
+    const supabaseActive = await isSupabaseControlPlaneActive();
+    if (!(sheets || supabaseActive) || !targetAcId) return;
+
+    const stillAssignedInvs = new Set();
+    const stillAssignedExps = new Set();
+
+    let checkedRelational = false;
+    if (supabaseActive && (clientName || clientSheetId)) {
+      try {
+        const { resolveSupabaseSheetContext } = await import("./masterEngineService.js");
+        const sbCtx = await resolveSupabaseSheetContext({
+          ...(clientName ? { clientName } : {}),
+          ...(clientSheetId ? { spreadsheetId: clientSheetId } : {}),
+        }).catch(() => null);
+        const sb = sbCtx?.clientId && sbCtx.clientMode === "supabase" ? getSupabaseAdmin() : null;
+        if (sb) {
+          checkedRelational = true;
+          const { data: confJobs } = await sb
+            .from("pulse_jobs")
+            .select("id")
+            .eq("client_id", sbCtx.clientId)
+            .eq("tab_type", "confirmed");
+          const confJobIds = new Set((confJobs || []).map((j) => j.id));
+
+          if (rawInvNos.length > 0 && confJobIds.size > 0) {
+            const targetInvSet = new Set(rawInvNos);
+            const { data: invRows } = await sb
+              .from("pulse_job_invoices")
+              .select("job_id, invoice_ref, status")
+              .eq("client_id", sbCtx.clientId)
+              .neq("invoice_ref", "");
+            for (const row of invRows || []) {
+              if (!confJobIds.has(row.job_id)) continue;
+              const rawRef = String(row.invoice_ref || "").trim();
+              if (!rawRef || isPlaceholderInvoice(rawRef, row.status || "")) continue;
+              const normRef = rawRef.replace(/^#/, "").toLowerCase();
+              if (targetInvSet.has(normRef)) stillAssignedInvs.add(normRef);
+            }
+          }
+
+          if (rawExpIds.length > 0) {
+            const targetExpLowerSet = new Set(rawExpIds.map((id) => id.toLowerCase()));
+            const [jobExpRes, contrRes] = await Promise.all([
+              confJobIds.size > 0
+                ? sb
+                    .from("pulse_job_expenses")
+                    .select("job_id, external_app_id, description, status")
+                    .eq("client_id", sbCtx.clientId)
+                    .neq("external_app_id", "")
+                : Promise.resolve({ data: [] }),
+              sb
+                .from("pulse_contractor_entries")
+                .select("external_app_id, description, status")
+                .eq("client_id", sbCtx.clientId)
+                .neq("external_app_id", ""),
+            ]);
+            for (const row of jobExpRes?.data || []) {
+              if (!confJobIds.has(row.job_id)) continue;
+              const rawId = String(row.external_app_id || "").trim();
+              if (!rawId || isPlaceholderExpense(rawId, row.description || "", row.status || "")) continue;
+              const normLower = rawId.replace(/^#/, "").toLowerCase();
+              if (targetExpLowerSet.has(normLower)) stillAssignedExps.add(normLower);
+            }
+            for (const row of contrRes?.data || []) {
+              const rawId = String(row.external_app_id || "").trim();
+              if (!rawId || isPlaceholderExpense(rawId, row.description || "", row.status || "")) continue;
+              const normLower = rawId.replace(/^#/, "").toLowerCase();
+              if (targetExpLowerSet.has(normLower)) stillAssignedExps.add(normLower);
+            }
+          }
+        }
+      } catch (relErr) {
+        checkedRelational = false;
+        console.warn("reopenUnassignedAlertsInMemory relational check fallback:", relErr?.message || relErr);
+      }
     }
 
-    const stillAssigned = new Set();
-    if (Array.isArray(rowsToCheck)) {
-      const targetSet = new Set(rawNos);
-      for (let i = 1; i < rowsToCheck.length; i++) {
-        const r = rowsToCheck[i] || [];
-        for (const refIdx of [42, 49, 56]) {
-          const refClean = String(r[refIdx] || "").trim().replace(/^#/, "").toLowerCase();
-          if (refClean && targetSet.has(refClean)) {
-            stillAssigned.add(refClean);
+    if (!checkedRelational) {
+      let rowsToCheck = Array.isArray(confirmedRows) ? confirmedRows : null;
+      if (!rowsToCheck && sheets && clientSheetId) {
+        const resp = await sheets.spreadsheets.values.get({
+          spreadsheetId: clientSheetId,
+          range: "Confirmed!A1:CR5000",
+          valueRenderOption: "UNFORMATTED_VALUE",
+        }).catch(() => null);
+        rowsToCheck = resp?.data?.values || null;
+      }
+
+      if (Array.isArray(rowsToCheck)) {
+        const targetInvSet = new Set(rawInvNos);
+        const targetExpLowerSet = new Set(rawExpIds.map((id) => id.toLowerCase()));
+        for (let i = 1; i < rowsToCheck.length; i++) {
+          const r = rowsToCheck[i] || [];
+          if (targetInvSet.size > 0) {
+            for (const refIdx of [42, 49, 56]) {
+              const refClean = String(r[refIdx] || "").trim().replace(/^#/, "").toLowerCase();
+              if (refClean && targetInvSet.has(refClean)) {
+                stillAssignedInvs.add(refClean);
+              }
+            }
+          }
+          if (targetExpLowerSet.size > 0) {
+            for (const idIdx of [81, 88, 95]) {
+              const idClean = String(r[idIdx] || "").trim().replace(/^#/, "").toLowerCase();
+              if (idClean && targetExpLowerSet.has(idClean)) {
+                stillAssignedExps.add(idClean);
+              }
+            }
           }
         }
       }
     }
 
-    const cleanInvNos = new Set(rawNos.filter((n) => !stillAssigned.has(n)));
-    if (cleanInvNos.size === 0) return;
+    const cleanInvNos = new Set(rawInvNos.filter((n) => !stillAssignedInvs.has(n)));
+    const cleanExpIds = new Set(rawExpIds.filter((id) => !stillAssignedExps.has(id.toLowerCase())));
+    if (cleanInvNos.size === 0 && cleanExpIds.size === 0) return;
 
-    const memoryRows = await queryAlertMemoryTargeted(sheets, acSheetId, {
+    const cleanExpIdsLower = new Set([...cleanExpIds].map((id) => id.toLowerCase()));
+    const alertTypes = [
+      ...(cleanInvNos.size > 0 ? ["invoiceDashboardDiscr", "invoice"] : []),
+      ...(cleanExpIds.size > 0 ? ["contractorsDashboardDiscr", "passThroughDashboardDiscr", "expenseDashboardDiscr", "expense"] : []),
+    ];
+    const memoryRows = await queryAlertMemoryTargeted(sheets, targetAcId, {
       ...(clientName ? { clientName } : {}),
-      alertTypes: ["invoiceDashboardDiscr", "invoice"],
+      alertTypes,
       statuses: ["accepted"],
     });
     const nowIso = new Date().toISOString();
     const batchUpdates = [];
-    const targetAlertIds = new Set();
 
     for (const r of (memoryRows || [])) {
       if (r.status !== "accepted" || String(r.ignoreReason || "").trim()) continue;
       if (clientName && !matchesClientName(r.clientName, clientName)) continue;
-      const { matched, snapObj } = matchMemoryInvoiceRow_(r, cleanInvNos);
-      if (!matched) continue;
-      if (r.fingerprintHash) targetAlertIds.add(r.fingerprintHash);
-      if (snapObj?.sheetName && snapObj?.rowNumber != null) {
-        targetAlertIds.add(`${snapObj.sheetName}-${snapObj.rowNumber}`);
+
+      const aType = String(r.alertType || "").trim();
+      const isInvAlert = ["invoiceDashboardDiscr", "invoice"].includes(aType);
+      const isExpAlert = ["contractorsDashboardDiscr", "passThroughDashboardDiscr", "expenseDashboardDiscr", "expense"].includes(aType);
+
+      let matched = false;
+      if (isInvAlert && cleanInvNos.size > 0) {
+        matched = matchMemoryInvoiceRow_(r, cleanInvNos).matched;
+      } else if (isExpAlert && cleanExpIdsLower.size > 0) {
+        const { payloadTx } = extractMemoryExpenseId_(r);
+        if (payloadTx && cleanExpIdsLower.has(payloadTx.toLowerCase())) {
+          matched = true;
+        }
       }
+      if (!matched) continue;
+
       batchUpdates.push({
         rowIndex: r.rowIndex,
         updates: { ...r, status: "auto_resolved", lastSeen: nowIso },
@@ -557,27 +667,78 @@ export async function reopenUnassignedInvoiceAlertsInMemory(sheets, {
     }
 
     if (batchUpdates.length > 0) {
-      await updateAlertMemoryRowsBatch(sheets, acSheetId, batchUpdates);
+      await updateAlertMemoryRowsBatch(sheets, targetAcId, batchUpdates);
       invalidatePrecomputedMemoryCache();
       await bumpPrecomputedCacheVersion().catch(() => { });
-      console.log(`  🔄 Reopened ${batchUpdates.length} unassigned invoice alert(s) in AlertMemory for ${clientName}`);
+      console.log(`  🔄 Reopened ${batchUpdates.length} unassigned alert(s) in AlertMemory for ${clientName}`);
     }
   } catch (err) {
-    console.warn("reopenUnassignedInvoiceAlertsInMemory error:", err?.message || err);
+    console.warn("reopenUnassignedAlertsInMemory error:", err?.message || err);
+  }
+}
+
+export async function reopenUnassignedInvoiceAlertsInMemory(sheets, opts = {}) {
+  return reopenUnassignedAlertsInMemory(sheets, opts);
+}
+
+function extractMemoryExpenseId_(r) {
+  let snapObj = {};
+  try { snapObj = r.dataSnapshot ? JSON.parse(r.dataSnapshot) : {}; } catch { }
+  const payloadTx = String(
+    snapObj?.summary?.transactionId ||
+    snapObj?.summary?.appId ||
+    snapObj?.data?.accounting?.[6] ||
+    snapObj?.data?.accounting?.[10] ||
+    snapObj?.data?.accounting?.[11] ||
+    snapObj?.data?.accounting?.[0] ||
+    ""
+  ).trim().replace(/^#/, "");
+  return { payloadTx, snapObj };
+}
+
+async function pruneSessionTriageCaches_(targetAlertIds, { activeSessionId = null, clientName = "", collectFn = null } = {}) {
+  if (!redisClient?.isOpen) return;
+  try {
+    const activeKey = activeSessionId ? `triage_alerts:${activeSessionId}` : "";
+    const allSessionKeys = await scanRedisKeys("triage_alerts:*");
+    const otherKeys = allSessionKeys.filter((k) => k && k !== activeKey);
+    for (let i = 0; i < otherKeys.length; i += 10) {
+      const chunk = otherKeys.slice(i, i + 10);
+      await Promise.all(
+        chunk.map(async (sKey) => {
+          try {
+            const sData = await redisClient.get(sKey);
+            if (!sData) return;
+            const parsed = JSON.parse(sData);
+            if (typeof collectFn === "function") collectFn(parsed);
+            if (!targetAlertIds || targetAlertIds.size === 0) return;
+            const allowedCheck = clientName ? (c) => matchesClientName(c, clientName) : null;
+            const { removedCount } = applyAlertRemovalToTriageData(parsed, targetAlertIds, allowedCheck);
+            if (removedCount > 0) {
+              await redisClient.set(sKey, JSON.stringify(parsed), { EX: 86400 * 7 });
+            }
+          } catch { }
+        })
+      );
+    }
+  } catch (err) {
+    console.warn("pruneSessionTriageCaches_ warning:", err?.message || err);
   }
 }
 
 /**
  * Resolves any active missing-expense or missing-invoice alerts in AlertMemory,
  * triage_precomputed, and triage_alerts:{sessionId} when an expense or invoice
- * is assigned directly from the Contractors, Pass-through costs, or Invoices workspaces.
+ * is assigned directly from the Contractors, Pass-through costs, or Invoices workspaces,
+ * or matched/placed by native background automation.
  */
 export async function resolveAssignedAlertsInMemoryAndCache(sheets, {
   acSheetId = DEFAULT_AC_SHEET_ID,
   clientName = "",
   expenseIds = [],
   invoiceNos = [],
-  sessionId = null
+  sessionId = null,
+  resolvedStatus = "accepted",
 } = {}) {
   try {
     const cleanExpIds = new Set(
@@ -592,10 +753,12 @@ export async function resolveAssignedAlertsInMemoryAndCache(sheets, {
     );
     if (cleanExpIds.size === 0 && cleanInvNos.size === 0) return;
 
+    const safeStatus = resolvedStatus === "auto_resolved" ? "auto_resolved" : "accepted";
     const targetAlertIds = new Set();
     const targetAcId = acSheetId || DEFAULT_AC_SHEET_ID;
+    const supabaseActive = await isSupabaseControlPlaneActive();
 
-    if (sheets && targetAcId) {
+    if ((sheets || supabaseActive) && targetAcId) {
       try {
         const targetTypes = [
           ...(cleanExpIds.size > 0 ? ["contractorsDashboardDiscr", "passThroughDashboardDiscr", "expenseDashboardDiscr", "expense"] : []),
@@ -621,17 +784,9 @@ export async function resolveAssignedAlertsInMemoryAndCache(sheets, {
           let snapObj = {};
           let matched = false;
           if (isExpAlert && cleanExpIds.size > 0) {
-            try { snapObj = r.dataSnapshot ? JSON.parse(r.dataSnapshot) : {}; } catch { }
-            const payloadTx = String(
-              snapObj?.summary?.transactionId ||
-              snapObj?.summary?.appId ||
-              snapObj?.data?.accounting?.[6] ||
-              snapObj?.data?.accounting?.[10] ||
-              snapObj?.data?.accounting?.[11] ||
-              snapObj?.data?.accounting?.[0] ||
-              ""
-            ).trim().replace(/^#/, "");
-            if (payloadTx && cleanExpIds.has(payloadTx)) {
+            const expMatch = extractMemoryExpenseId_(r);
+            snapObj = expMatch.snapObj;
+            if (expMatch.payloadTx && cleanExpIds.has(expMatch.payloadTx)) {
               matched = true;
             }
           } else if (isInvAlert && cleanInvNos.size > 0) {
@@ -647,14 +802,14 @@ export async function resolveAssignedAlertsInMemoryAndCache(sheets, {
             }
             batchUpdates.push({
               rowIndex: r.rowIndex,
-              updates: { ...r, status: "accepted", lastSeen: nowIso }
+              updates: { ...r, status: safeStatus, lastSeen: nowIso }
             });
           }
         }
 
         if (batchUpdates.length > 0) {
           await updateAlertMemoryRowsBatch(sheets, targetAcId, batchUpdates);
-          console.log(`  ✅ Marked ${batchUpdates.length} assigned alert(s) as accepted in AlertMemory for ${clientName}`);
+          console.log(`  ✅ Marked ${batchUpdates.length} assigned alert(s) as ${safeStatus} in AlertMemory for ${clientName}`);
         }
       } catch (memErr) {
         console.warn("resolveAssignedAlertsInMemoryAndCache AlertMemory update failed:", memErr.message);
@@ -704,9 +859,112 @@ export async function resolveAssignedAlertsInMemoryAndCache(sheets, {
           return removedCount > 0;
         },
       });
+      await pruneSessionTriageCaches_(targetAlertIds, {
+        activeSessionId: sessionId,
+        clientName,
+        collectFn: collectMatchingAlertIdsFromData,
+      });
     }
   } catch (err) {
     console.warn("resolveAssignedAlertsInMemoryAndCache error:", err.message);
+  }
+}
+
+/**
+ * Reconciles stale cached/pending discrepancy alerts in AlertMemory & Redis caches after a
+ * native invoice or expense comparison recompute, auto-resolving any active alert whose
+ * invoice number or expense transaction ID is no longer present in the fresh discrepancy set.
+ */
+export async function reconcileResolvedDiscrepancyAlertsInMemoryAndCache(sheets, {
+  acSheetId = DEFAULT_AC_SHEET_ID,
+  clientName = "",
+  activeInvoiceDiscrNos = null,
+  activeExpenseDiscrIds = null,
+} = {}) {
+  try {
+    if (!clientName) return;
+    const checkInv = activeInvoiceDiscrNos instanceof Set;
+    const checkExp = activeExpenseDiscrIds instanceof Set;
+    if (!checkInv && !checkExp) return;
+
+    const targetAcId = acSheetId || DEFAULT_AC_SHEET_ID;
+    const supabaseActive = await isSupabaseControlPlaneActive();
+    if (!(sheets || supabaseActive) || !targetAcId) return;
+
+    const targetTypes = [
+      ...(checkInv ? ["invoiceDashboardDiscr", "invoice"] : []),
+      ...(checkExp ? ["contractorsDashboardDiscr", "passThroughDashboardDiscr", "expenseDashboardDiscr", "expense"] : []),
+    ];
+    const memoryRows = await queryAlertMemoryTargeted(sheets, targetAcId, {
+      clientName,
+      alertTypes: targetTypes,
+      statuses: ["cached", "pending_automation"],
+    });
+
+    const nowIso = new Date().toISOString();
+    const batchUpdates = [];
+    const targetAlertIds = new Set();
+
+    for (const r of (memoryRows || [])) {
+      if (r.status !== "cached" && r.status !== "pending_automation") continue;
+      if (!matchesClientName(r.clientName, clientName)) continue;
+
+      const aType = String(r.alertType || "").trim();
+      const isInvAlert = ["invoiceDashboardDiscr", "invoice"].includes(aType);
+      const isExpAlert = ["contractorsDashboardDiscr", "passThroughDashboardDiscr", "expenseDashboardDiscr", "expense"].includes(aType);
+
+      let shouldResolve = false;
+      let snapObj = {};
+      if (isInvAlert && checkInv) {
+        try { snapObj = r.dataSnapshot ? JSON.parse(r.dataSnapshot) : {}; } catch { }
+        const invKey = String(
+          snapObj?.summary?.invoiceNo ||
+          snapObj?.data?.accounting?.[5] ||
+          snapObj?.data?.accounting?.[10] ||
+          snapObj?.data?.accounting?.[1] ||
+          snapObj?.data?.accounting?.[0] ||
+          ""
+        ).trim().replace(/^#/, "").toLowerCase();
+        if (invKey && !activeInvoiceDiscrNos.has(invKey)) {
+          shouldResolve = true;
+        }
+      } else if (isExpAlert && checkExp) {
+        const expMatch = extractMemoryExpenseId_(r);
+        snapObj = expMatch.snapObj;
+        if (expMatch.payloadTx && !activeExpenseDiscrIds.has(expMatch.payloadTx)) {
+          shouldResolve = true;
+        }
+      }
+
+      if (shouldResolve) {
+        if (r.fingerprintHash) targetAlertIds.add(r.fingerprintHash);
+        if (snapObj?.sheetName && snapObj?.rowNumber != null) {
+          targetAlertIds.add(`${snapObj.sheetName}-${snapObj.rowNumber}`);
+        }
+        batchUpdates.push({
+          rowIndex: r.rowIndex,
+          updates: { ...r, status: "auto_resolved", lastSeen: nowIso },
+        });
+      }
+    }
+
+    if (batchUpdates.length > 0) {
+      await updateAlertMemoryRowsBatch(sheets, targetAcId, batchUpdates);
+      console.log(`  🧹 Auto-resolved ${batchUpdates.length} cleared discrepancy alert(s) in AlertMemory for ${clientName}`);
+
+      await ensureRedisConnected(1000).catch(() => false);
+      if (redisClient?.isOpen && targetAlertIds.size > 0) {
+        invalidatePrecomputedMemoryCache();
+        await prunePrecomputedNow_({
+          label: "reconcileResolvedDiscrepancyAlertsInMemoryAndCache",
+          targetIds: targetAlertIds,
+          canRemoveClient: (c) => matchesClientName(c, clientName),
+        });
+        await pruneSessionTriageCaches_(targetAlertIds, { clientName });
+      }
+    }
+  } catch (err) {
+    console.warn("reconcileResolvedDiscrepancyAlertsInMemoryAndCache error:", err?.message || err);
   }
 }
 

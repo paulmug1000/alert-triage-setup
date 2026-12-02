@@ -1,6 +1,6 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, withRetry } from "../../../services/sheetsClient.js";
-import { verifyUserAuthorizedForSheet, sanitizeFormulaInput, sanitizeJobSlice, isReadOnlySession } from "../../../services/userPermissions.js";
+import { verifyUserAuthorizedForSheet, sanitizeFormulaInput, sanitizeJobSlice, escapeJobSliceTextColsForSheet, isReadOnlySession } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { redisClient } from "../../../services/redisClient.js";
 import { memoryCache, invalidatePmaClientCache } from "../../../services/cacheService.js";
@@ -358,7 +358,10 @@ export default async function handler(req, res) {
       parentA_AM[3] = todayStr;
     }
 
-    parentA_AM = sanitizeJobSlice(parentA_AM, { isJobCosting, isPrimaryRange: true });
+    parentA_AM = escapeJobSliceTextColsForSheet(
+      sanitizeJobSlice(parentA_AM, { isJobCosting, isPrimaryRange: true }),
+      { rangeKind: "primary" }
+    );
 
     pipelineBatchData.push({
       range: `${pipelineSheetName}!A${pipelineRow}:AM${pipelineRow}`,
@@ -387,7 +390,10 @@ export default async function handler(req, res) {
     });
 
     // Parent row AP:BH (cols 42-60, index 41-59) — clear Confirmed recharged/cost-month offsets (slots 1 & 2)
-    const parentAP_BH = sanitizeJobSlice(parentData.slice(41, 60));
+    const parentAP_BH = escapeJobSliceTextColsForSheet(
+      sanitizeJobSlice(parentData.slice(41, 60)),
+      { rangeKind: "invoices" }
+    );
     while (parentAP_BH.length < 19) parentAP_BH.push("");
     parentAP_BH[5] = "";
     parentAP_BH[6] = "";
@@ -399,7 +405,10 @@ export default async function handler(req, res) {
     });
 
     // Parent row BX:CR (cols 76-96, index 75-95)
-    const parentBX_CR = sanitizeJobSlice(parentData.slice(75, 96));
+    const parentBX_CR = escapeJobSliceTextColsForSheet(
+      sanitizeJobSlice(parentData.slice(75, 96)),
+      { rangeKind: "expenses" }
+    );
     while (parentBX_CR.length < 21) parentBX_CR.push("");
     pipelineBatchData.push({
       range: `${pipelineSheetName}!BX${pipelineRow}:CR${pipelineRow}`,
@@ -443,7 +452,7 @@ export default async function handler(req, res) {
 
       pipelineBatchData.push({
         range: `${pipelineSheetName}!A${targetChildRow}:AM${targetChildRow}`,
-        values: [sanitizeJobSlice(childA_AM, { isJobCosting, isPrimaryRange: true })],
+        values: [escapeJobSliceTextColsForSheet(sanitizeJobSlice(childA_AM, { isJobCosting, isPrimaryRange: true }), { rangeKind: "primary" })],
       });
 
       pipelineBatchData.push({
@@ -451,7 +460,7 @@ export default async function handler(req, res) {
         values: [[""]],
       });
 
-      const childAP_BH = sanitizeJobSlice(childData.slice(41, 60));
+      const childAP_BH = escapeJobSliceTextColsForSheet(sanitizeJobSlice(childData.slice(41, 60)), { rangeKind: "invoices" });
       while (childAP_BH.length < 19) childAP_BH.push("");
       childAP_BH[5] = "";
       childAP_BH[6] = "";
@@ -462,7 +471,7 @@ export default async function handler(req, res) {
         values: [childAP_BH],
       });
 
-      const childBX_CR = sanitizeJobSlice(childData.slice(75, 96));
+      const childBX_CR = escapeJobSliceTextColsForSheet(sanitizeJobSlice(childData.slice(75, 96)), { rangeKind: "expenses" });
       while (childBX_CR.length < 21) childBX_CR.push("");
       pipelineBatchData.push({
         range: `${pipelineSheetName}!BX${targetChildRow}:CR${targetChildRow}`,

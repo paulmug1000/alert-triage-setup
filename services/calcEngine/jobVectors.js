@@ -1,0 +1,1541 @@
+/**
+ * ============================================================================
+ * PULSE PHASE 9A-1: PURE RELATIONAL JOB VECTORS & CALCS ROLLUPS ENGINE
+ * ============================================================================
+ * Replicates 100% verbatim Excel / Google Sheets logic for:
+ *   - ConfCalcs & PipeCalcs (`computeJobVectors`) with unlimited 1:N invoices/expenses
+ *   - Calcs (`computeCalcsRollups`) — revenue, income, direct costs, cashflow, VAT,
+ *     invoice-date net, bookings, Lead Sources, Retainer/Project & PL1..PL4 splits
+ *   - Outgoings Row 226 Recharged Expenses Recovery (`computeRechargedExpensesByMonth`)
+ *   - OutgNotes -> Monthly!$FW -> Outgoings Row 243 Contractor Cash Schedule
+ *     (`computeContractorCashScheduleFromEntries`)
+ *   - Job-level Monthly Client Breakdown (`computeMonthlyClientBreakdown`)
+ *
+ * Strictly zero 2D grid reads, zero A1 notation evaluation, zero Google Sheets API calls.
+ * ============================================================================
+ */
+
+import { evaluateSemanticFormula } from "../semanticFormulaService.js";
+
+if (typeof window !== "undefined") {
+  throw new Error("calcEngine/jobVectors.js is server-only and must not be imported in client code.");
+}
+
+const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const MS_PER_DAY = 86400000;
+const EXCEL_EPOCH_UTC_MS = Date.UTC(1899, 11, 30); // Excel serial 0 = 1899-12-30 (post-1900 leap bug alignment)
+const NO_END_DATE_SERIAL = utcYmdToSerial(2050, 12, 31); // DATE(2050,12,31) = 55153
+
+const MONTH_ABBR_LOWER = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const MONTH_INDEX_BY_ABBR = new Map(MONTH_ABBR_LOWER.map((abbr, idx) => [abbr, idx + 1]));
+
+// ============================================================================
+// UTC EXCEL DATE MATH HELPERS (exported for salariesCalc.js & Stage 9A-2)
+// ============================================================================
+
+export function daysInUtcMonth(year, month1) {
+  return new Date(Date.UTC(year, month1, 0)).getUTCDate();
+}
+
+export function utcYmdToSerial(year, month1, day = 1) {
+  return Math.round((Date.UTC(year, month1 - 1, day) - EXCEL_EPOCH_UTC_MS) / MS_PER_DAY);
+}
+
+export function excelSerialToUtcDate(serial) {
+  const n = Number(serial);
+  if (!Number.isFinite(n)) return null;
+  return new Date(EXCEL_EPOCH_UTC_MS + Math.trunc(n) * MS_PER_DAY);
+}
+
+export function excelSerialToYmd(serial) {
+  const dt = excelSerialToUtcDate(serial);
+  if (!dt) return null;
+  return {
+    year: dt.getUTCFullYear(),
+    month1: dt.getUTCMonth() + 1,
+    day: dt.getUTCDate(),
+  };
+}
+
+export function formatSerialMmmYy(serial) {
+  const ymd = excelSerialToYmd(serial);
+  if (!ymd) return "";
+  return `${MONTH_ABBR_LOWER[ymd.month1 - 1]}-${String(ymd.year).slice(-2)}`;
+}
+
+export function eomonthSerial(serial, monthOffset = 0) {
+  const ymd = excelSerialToYmd(serial);
+  if (!ymd) return null;
+  // Date.UTC(year, month0 + offset + 1, 0) gives last day of target month cleanly across negative/positive offsets
+  const targetMs = Date.UTC(ymd.year, ymd.month1 - 1 + Math.trunc(monthOffset) + 1, 0);
+  return Math.round((targetMs - EXCEL_EPOCH_UTC_MS) / MS_PER_DAY);
+}
+
+export function edateSerial(serial, monthOffset = 0) {
+  const ymd = excelSerialToYmd(serial);
+  if (!ymd) return null;
+  const totalMonths = ymd.year * 12 + (ymd.month1 - 1) + Math.trunc(monthOffset);
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonth1 = ((totalMonths % 12) + 12) % 12 + 1;
+  const maxDay = daysInUtcMonth(targetYear, targetMonth1);
+  return utcYmdToSerial(targetYear, targetMonth1, Math.min(ymd.day, maxDay));
+}
+
+export function monthStartSerial(serial) {
+  const prevEnd = eomonthSerial(serial, -1);
+  return prevEnd === null ? null : prevEnd + 1;
+}
+
+/**
+ * Exact Excel / Google Sheets `DATEDIF(startSerial, endSerial, "m")` and `"md"`.
+ */
+export function datedifMonthsAndDays(startSerial, endSerial) {
+  const s = excelSerialToYmd(startSerial);
+  const e = excelSerialToYmd(endSerial);
+  if (!s || !e || endSerial < startSerial) return { m: 0, md: 0 };
+
+  let m = (e.year - s.year) * 12 + (e.month1 - s.month1);
+  if (e.day < s.day) {
+    m -= 1;
+  }
+  if (m < 0) m = 0;
+
+  // Remaining whole days after advancing `m` whole months from `startSerial`
+  const anchor = edateSerial(startSerial, m);
+  const md = anchor !== null ? Math.max(0, Math.trunc(endSerial) - anchor) : 0;
+  return { m, md };
+}
+
+/**
+ * Parses Excel serials, ISO strings, UK DD/MM/YYYY, or D-MMM-YY / D MMM YYYY strings to integer UTC serial.
+ */
+export function parseDateToExcelSerial(val) {
+  if (val === null || val === undefined || val === "") return null;
+  if (typeof val === "number") {
+    if (!Number.isFinite(val) || val <= 0) return null;
+    return Math.trunc(val);
+  }
+  if (val instanceof Date) {
+    if (Number.isNaN(val.getTime())) return null;
+    return utcYmdToSerial(val.getUTCFullYear(), val.getUTCMonth() + 1, val.getUTCDate());
+  }
+  const s = String(val).trim();
+  if (!s) return null;
+
+  // Numeric serial stored as string (ignore small numbers like "30" unless clearly a modern date serial > 10000)
+  if (/^\d+(\.\d+)?$/.test(s)) {
+    const n = Number(s);
+    return Number.isFinite(n) && n > 10000 ? Math.trunc(n) : null;
+  }
+
+  // ISO YYYY-MM-DD (optionally with timestamp)
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s].*)?$/);
+  if (m) {
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const d = Number(m[3]);
+    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) return utcYmdToSerial(y, mo, d);
+  }
+
+  // UK DD/MM/YYYY or D/M/YY
+  m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  if (m) {
+    const d = Number(m[1]);
+    const mo = Number(m[2]);
+    let y = Number(m[3]);
+    if (y < 100) y += y >= 70 ? 1900 : 2000;
+    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) return utcYmdToSerial(y, mo, d);
+  }
+
+  // D-MMM-YY or D-MMM-YYYY or D MMM YYYY (e.g., "1-Apr-25", "30 Sep 2026")
+  m = s.match(/^(\d{1,2})[\s\-]([A-Za-z]{3,9})[\s\-](\d{2,4})$/);
+  if (m) {
+    const d = Number(m[1]);
+    const mo = MONTH_INDEX_BY_ABBR.get(m[2].slice(0, 3).toLowerCase());
+    let y = Number(m[3]);
+    if (y < 100) y += y >= 70 ? 1900 : 2000;
+    if (mo && d >= 1 && d <= 31) return utcYmdToSerial(y, mo, d);
+  }
+
+  // MMM-YY / MMM YYYY fallback -> 1st of month
+  m = s.match(/^([A-Za-z]{3,9})[\s\-](\d{2,4})$/);
+  if (m) {
+    const mo = MONTH_INDEX_BY_ABBR.get(m[1].slice(0, 3).toLowerCase());
+    let y = Number(m[2]);
+    if (y < 100) y += y >= 70 ? 1900 : 2000;
+    if (mo) return utcYmdToSerial(y, mo, 1);
+  }
+
+  const parsed = Date.parse(s);
+  if (Number.isFinite(parsed)) {
+    const dt = new Date(parsed);
+    return utcYmdToSerial(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+  }
+  return null;
+}
+
+// ============================================================================
+// INTERNAL NUMERIC / FORMULA / SPLIT HELPERS
+// ============================================================================
+
+function toNum_(val, fallback = 0) {
+  if (typeof val === "number") return Number.isFinite(val) ? val : fallback;
+  if (val === null || val === undefined || val === "") return fallback;
+  const cleaned = String(val).replace(/[£$€,\s]/g, "").trim();
+  if (!cleaned) return fallback;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function resolveScalarOrPureFormula_(scalarVal, formulaStr, fallback = 0) {
+  if (typeof scalarVal === "number" && Number.isFinite(scalarVal)) return scalarVal;
+  if (scalarVal !== null && scalarVal !== undefined && String(scalarVal).trim() !== "") {
+    const n = toNum_(scalarVal, NaN);
+    if (Number.isFinite(n)) return n;
+  }
+  const f = String(formulaStr || "").trim();
+  if (f.startsWith("=")) {
+    const evalRes = evaluateSemanticFormula(f, null, { strictNoSheetCoords: false });
+    if (evalRes.ok && Number.isFinite(evalRes.value)) return evalRes.value;
+  }
+  return fallback;
+}
+
+function isYes_(val) {
+  return String(val ?? "").trim().toLowerCase() === "yes";
+}
+
+function round2_(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+/**
+ * Resolves full IEEE-754 float precision for repeating fractions (e.g. 1/3, 1/11) when
+ * Postgres `numeric(14,2)` truncated the stored scalar, while ensuring any post-sync user
+ * edit to the relational scalar always wins over stale `rawCells` or `field_formulas`.
+ */
+function resolveFullPrecisionAmount_(scalarVal, formulaStr, rawCells, rawCellIdx, fallback = 0) {
+  const scalarNum = resolveScalarOrPureFormula_(scalarVal, formulaStr, fallback);
+  const s2 = round2_(scalarNum);
+  const f = String(formulaStr || "").trim();
+  if (f.startsWith("=")) {
+    const ev = evaluateSemanticFormula(f, null, { strictNoSheetCoords: false });
+    if (ev.ok && Number.isFinite(ev.value) && Math.abs(round2_(ev.value) - s2) < 1e-6) {
+      return ev.value;
+    }
+  }
+  if (rawCells && typeof rawCells === "object") {
+    const rc = Array.isArray(rawCells)
+      ? rawCellIdx >= 0 && rawCellIdx < rawCells.length
+        ? rawCells[rawCellIdx]
+        : undefined
+      : Object.prototype.hasOwnProperty.call(rawCells, String(rawCellIdx))
+        ? rawCells[String(rawCellIdx)]
+        : undefined;
+    if (typeof rc === "number" && Number.isFinite(rc) && Math.abs(round2_(rc) - s2) < 1e-6) {
+      return rc;
+    }
+  }
+  return scalarNum;
+}
+
+/**
+ * Extracts all `mmm-yy : amount` values from a `[Split]` string into a prototype-safe Map.
+ * Matches Google Sheets: `REGEXEXTRACT(LOWER(str), LOWER(TEXT(m_start, "mmm-yy")) & "\s*:\s*(-?[0-9\.]+)")`.
+ */
+export function parseSplitTagMap(rawText) {
+  const s = String(rawText ?? "").trim();
+  const map = new Map();
+  if (!/^\[split\]/i.test(s)) return map;
+  const lower = s.toLowerCase();
+  const re = /\b([a-z]{3}-\d{2})\s*:\s*(-?[0-9.]+)/g;
+  let m;
+  while ((m = re.exec(lower)) !== null) {
+    const tag = m[1];
+    if (!map.has(tag)) {
+      const val = Number(m[2]);
+      if (Number.isFinite(val)) map.set(tag, val);
+    }
+  }
+  return map;
+}
+
+function normalizePlCode_(productLineRaw) {
+  const s = String(productLineRaw ?? "").trim();
+  if (!s) return "PL1";
+  const prefix = s.slice(0, 3).toUpperCase();
+  if (prefix === "PL1" || prefix === "PL2" || prefix === "PL3" || prefix === "PL4") return prefix;
+  return s.slice(0, 3) || "PL1";
+}
+
+function normalizeLikelihoodPct_(val, tabType) {
+  if (tabType === "confirmed") return 1;
+  const n = toNum_(val, 0);
+  if (!Number.isFinite(n)) return 0;
+  // Relational storage stores percentages as decimals (0.75, 1), but defend against 0..100 raw entries if formula or string was "75%"
+  if (typeof val === "string" && val.includes("%")) return n / 100;
+  return n;
+}
+
+function buildStreamEntry_(amount, startSerial, endSerial, vatAmount = 0) {
+  return {
+    amount: Number.isFinite(amount) ? amount : 0,
+    vatAmount: Number.isFinite(vatAmount) ? vatAmount : 0,
+    startSerial,
+    endSerial,
+  };
+}
+
+function streamMatchesMonth_(entry, mStart, mEnd) {
+  if (!entry || entry.startSerial === null || entry.endSerial === null) return false;
+  // Replicates Sheets: SUMIF(endCol, ">="&mStart, val) - SUMIF(startCol, ">"&mEnd, val)
+  // Exact equality check for intervals [start, end] overlapping [mStart, mEnd]:
+  return entry.endSerial >= mStart && entry.startSerial <= mEnd;
+}
+
+function computeParentJobDatesAndMonths_({ jobType, alSerial, amSerial, likelihoodPct, copiedToConfirmed, dateRules, isPipeline, todaySerial }) {
+  const jtLower = jobType.toLowerCase();
+  const isProject = jtLower === "project";
+  const isRetainer = jtLower === "retainer";
+
+  if (alSerial === null) {
+    return { eqSerial: null, erSerial: null, esMonths: 0 };
+  }
+
+  // EQ = Start month (AL date adjustment rule)
+  const currMStart = monthStartSerial(alSerial);
+  const currMEnd = eomonthSerial(alSerial, 0);
+  const nextMStart = currMEnd + 1;
+  const alYmd = excelSerialToYmd(alSerial);
+  const daysInStartM = daysInUtcMonth(alYmd.year, alYmd.month1);
+  const daysLeft = nextMStart - alSerial;
+
+  let origStart = currMStart;
+  if (isProject) {
+    const f15 = String(dateRules.projectStartDate || "Raw dates").trim();
+    if (f15 === "5-day adjust") origStart = alYmd.day > daysInStartM - 5 ? nextMStart : currMStart;
+    else if (f15 === "10-day adjust") origStart = alYmd.day > daysInStartM - 10 ? nextMStart : currMStart;
+    else if (f15 === "15-day adjust") origStart = alYmd.day > daysInStartM - 15 ? nextMStart : currMStart;
+  } else {
+    const f17 = String(dateRules.retainerDates || "Raw dates").trim();
+    if (f17 === "10-day min") origStart = daysLeft >= 10 ? currMStart : nextMStart;
+    else if (f17 === "15-day min") origStart = daysLeft >= 15 ? currMStart : nextMStart;
+    else if (f17 === "20-day min") origStart = daysLeft >= 20 ? currMStart : nextMStart;
+  }
+
+  let eqSerial = origStart;
+  // Verbatim PipeCalcs!EQ2 KeyInfo!$F$19 (`moveCrmDatesIfPast`) logic
+  if (isPipeline && jtLower !== "" && todaySerial !== null && likelihoodPct > 0 && !copiedToConfirmed) {
+    const todayMStart = monthStartSerial(todaySerial);
+    if (origStart < todayMStart) {
+      const f19 = String(dateRules.moveCrmDatesIfPast || "").trim();
+      const todayYmd = excelSerialToYmd(todaySerial);
+      const nextTodayMStart = eomonthSerial(todaySerial, 0) + 1;
+      if (f19 === "Yes - to curr month") eqSerial = todayMStart;
+      else if (f19 === "Yes - to next month") eqSerial = nextTodayMStart;
+      else if (f19 === "Yes - to m+2") eqSerial = eomonthSerial(todaySerial, 1) + 1;
+      else if (f19 === "Yes - curr if before 20th") eqSerial = todayYmd.day < 20 ? todayMStart : nextTodayMStart;
+    }
+  }
+
+  if (amSerial === null) {
+    return { eqSerial, erSerial: null, esMonths: 0 };
+  }
+
+  let erSerial = null;
+  let esMonths = 0;
+
+  if (isProject) {
+    // For Projects, calc_end depends on AM + F16; PipeCalcs shifts by m_shift = months(EQ) - months(origStart)
+    const mEnd = eomonthSerial(amSerial, 0);
+    const prevMEnd = eomonthSerial(amSerial, -1);
+    const amYmd = excelSerialToYmd(amSerial);
+    const f16 = String(dateRules.projectEndDate || "Raw dates").trim();
+    let calcEnd = mEnd;
+    if (f16 === "5-day adjust") calcEnd = amYmd.day <= 5 ? prevMEnd : mEnd;
+    else if (f16 === "10-day adjust") calcEnd = amYmd.day <= 10 ? prevMEnd : mEnd;
+    else if (f16 === "15-day adjust") calcEnd = amYmd.day <= 15 ? prevMEnd : mEnd;
+
+    let effectiveEnd = calcEnd;
+    if (isPipeline && eqSerial !== origStart) {
+      const eqY = excelSerialToYmd(eqSerial);
+      const origY = excelSerialToYmd(origStart);
+      const mShift = (eqY.year - origY.year) * 12 + (eqY.month1 - origY.month1);
+      effectiveEnd = eomonthSerial(edateSerial(calcEnd, mShift), 0);
+    }
+
+    erSerial = effectiveEnd < eqSerial ? eomonthSerial(eqSerial, 0) : effectiveEnd;
+
+    const s = eqSerial;
+    const eRaw = erSerial;
+    const e = eRaw < s ? edateSerial(s, 1) : eRaw;
+    const { m, md } = datedifMonthsAndDays(s, e);
+    esMonths = Math.max(1, Math.round(m + md / 30.4167));
+  } else if (isRetainer || jtLower !== "") {
+    // For Retainers (and non-Project parent rows), ES depends on AL + AM + F18; ER depends on EQ + ES
+    const s = alSerial;
+    const eRaw = amSerial;
+    const e = eRaw < s ? edateSerial(s, 1) : eRaw;
+    const { m, md } = datedifMonthsAndDays(s, e);
+    const f18 = String(dateRules.retainerDur || "Raw date rounding").trim();
+    let calcVal = m;
+    if (f18 === "Raw date rounding") calcVal = Math.round(m + md / 30.4167);
+    else if (f18 === "Any day down bias") calcVal = m;
+    else if (f18 === "25-day down bias") calcVal = m + (md > 25 ? 1 : 0);
+    else if (f18 === "20-day down bias") calcVal = m + (md > 20 ? 1 : 0);
+    else if (f18 === "10-day up bias") calcVal = m + (md >= 10 ? 1 : 0);
+    else if (f18 === "5-day up bias") calcVal = m + (md >= 5 ? 1 : 0);
+    else if (f18 === "Any day up bias") calcVal = m + (md > 0 ? 1 : 0);
+
+    esMonths = Math.max(1, calcVal);
+    const calcEnd = eomonthSerial(edateSerial(monthStartSerial(eqSerial), esMonths - 1), 0);
+    erSerial = calcEnd < eqSerial ? eomonthSerial(eqSerial, 0) : calcEnd;
+  }
+
+  return { eqSerial, erSerial, esMonths };
+}
+
+function buildInvoicesAndExpensesMaps_(invoices = [], expenses = [], retainerPeriods = []) {
+  const periodsByJobId = new Map();
+  const periodById = new Map();
+  for (const p of retainerPeriods || []) {
+    if (!p?.id) continue;
+    periodById.set(p.id, p);
+    if (!periodsByJobId.has(p.job_id)) periodsByJobId.set(p.job_id, []);
+    periodsByJobId.get(p.job_id).push(p);
+  }
+
+  const invByJob = new Map();
+  for (const inv of invoices || []) {
+    if (!inv?.job_id) continue;
+    if (!invByJob.has(inv.job_id)) invByJob.set(inv.job_id, []);
+    invByJob.get(inv.job_id).push(inv);
+  }
+
+  const expByJob = new Map();
+  for (const exp of expenses || []) {
+    if (!exp?.job_id) continue;
+    if (!expByJob.has(exp.job_id)) expByJob.set(exp.job_id, []);
+    expByJob.get(exp.job_id).push(exp);
+  }
+
+  return { periodsByJobId, periodById, invByJob, expByJob };
+}
+
+// ============================================================================
+// CORE VECTOR ENGINE: ConfCalcs / PipeCalcs
+// ============================================================================
+
+/**
+ * Computes verbatim `ConfCalcs` / `PipeCalcs` row vectors from relational tables.
+ */
+export function computeJobVectors({
+  jobs = [],
+  invoices = [],
+  expenses = [],
+  retainerPeriods = [],
+  tenantKeyInfo = {},
+  tabType = "confirmed",
+  asOfDate = null,
+} = {}) {
+  const isPipeline = String(tabType || "confirmed").toLowerCase() === "pipeline";
+  const todaySerial = asOfDate !== null && asOfDate !== undefined
+    ? parseDateToExcelSerial(asOfDate)
+    : (() => {
+        const now = new Date();
+        return utcYmdToSerial(now.getUTCFullYear(), now.getUTCMonth() + 1, now.getUTCDate());
+      })();
+  const vatRate = toNum_(tenantKeyInfo.vat_rate, 0.2);
+  const noEndDateRetainerMonths = Math.max(
+    1,
+    Math.trunc(
+      toNum_(
+        tenantKeyInfo.no_end_date_retainer_months ?? tenantKeyInfo.date_adjustment_rules?.noEndDateRetainerMonths,
+        18
+      )
+    )
+  );
+  const dateRules = tenantKeyInfo.date_adjustment_rules || {};
+
+  const { periodsByJobId, periodById, invByJob, expByJob } = buildInvoicesAndExpensesMaps_(
+    invoices,
+    expenses,
+    retainerPeriods
+  );
+
+  const sortedJobs = [...(jobs || [])]
+    .filter((j) => {
+      const jt = String(j?.tab_type || tabType).toLowerCase();
+      return jt === (isPipeline ? "pipeline" : "confirmed");
+    })
+    .sort((a, b) => {
+      const ra = Number(a.sheet_row_num) || Number(a.sort_order) || 0;
+      const rb = Number(b.sheet_row_num) || Number(b.sort_order) || 0;
+      return ra - rb;
+    });
+
+  const vectors = [];
+
+  for (const job of sortedJobs) {
+    const customerName = String(job.customer_name || "").trim();
+    const jobName = String(job.job_name || "").trim();
+    const jobType = String(job.job_type || "").trim();
+    const jtLower = jobType.toLowerCase();
+    const isProject = jtLower === "project";
+    const isRetainer = jtLower === "retainer";
+
+    if (!customerName && !jobName && !jobType) continue;
+
+    const jobFormulas = job.field_formulas || {};
+    const revenue = resolveFullPrecisionAmount_(job.revenue, jobFormulas.revenue, job.raw_scalars, 32, 0);
+    const directCosts = resolveFullPrecisionAmount_(job.direct_costs, jobFormulas.direct_costs, job.raw_scalars, 33, 0);
+    const income = revenue - directCosts;
+    const rowVatYes = isYes_(job.vat_applicable);
+    const likelihoodPct = normalizeLikelihoodPct_(job.likelihood_pct, isPipeline ? "pipeline" : "confirmed");
+    const copiedToConfirmed = isPipeline && isYes_(job.copied_to_confirmed);
+    const activeMult = isPipeline ? (copiedToConfirmed ? 0 : 1) : 1;
+    const probMult = isPipeline ? likelihoodPct * activeMult : 1;
+
+    const alSerial = parseDateToExcelSerial(job.start_date);
+    const amSerial = parseDateToExcelSerial(job.end_date);
+    const dateConfSerial = parseDateToExcelSerial(job.date_confirmed);
+    const plCode = normalizePlCode_(job.product_line);
+    const leadSource = String(job.lead_source || "").trim();
+    const hasSplit = Boolean(jobType) && /^\[split\]/i.test(String(job.uneven_split || "").trim());
+    const splitMap = hasSplit ? parseSplitTagMap(job.uneven_split) : new Map();
+
+    const { eqSerial, erSerial, esMonths } = computeParentJobDatesAndMonths_({
+      jobType,
+      alSerial,
+      amSerial,
+      likelihoodPct,
+      copiedToConfirmed,
+      dateRules,
+      isPipeline,
+      todaySerial,
+    });
+
+    const etRevPm = esMonths > 0 ? (isProject ? revenue / esMonths : revenue) : isProject ? 0 : revenue;
+    const euIncPm = esMonths > 0 ? (isProject ? income / esMonths : income) : isProject ? 0 : income;
+    const ewCostPm = etRevPm - euIncPm;
+
+    // Orig active months & flat/orig base metrics (`IT..JC`)
+    let ixOrigMonths = 0;
+    if (eqSerial !== null && erSerial !== null) {
+      const sY = excelSerialToYmd(eqSerial);
+      const eY = excelSerialToYmd(erSerial);
+      if (sY && eY) ixOrigMonths = (eY.year * 12 + eY.month1) - (sY.year * 12 + sY.month1) + 1;
+    }
+
+    const iyOrigBaseRev =
+      (isRetainer ? revenue : isProject && ixOrigMonths > 0 ? revenue / ixOrigMonths : 0) * probMult;
+    const izOrigBaseInc =
+      (isRetainer ? income : isProject && ixOrigMonths > 0 ? income / ixOrigMonths : 0) * probMult;
+
+    const totalDays = alSerial !== null && amSerial !== null ? amSerial - alSerial + 1 : 0;
+    let totalFlatMonths = 0;
+    if (alSerial !== null && amSerial !== null) {
+      const aS = excelSerialToYmd(alSerial);
+      const aE = excelSerialToYmd(amSerial);
+      const startMStart = monthStartSerial(alSerial);
+      const endMStart = monthStartSerial(amSerial);
+      const startMDays = daysInUtcMonth(aS.year, aS.month1);
+      const endMDays = daysInUtcMonth(aE.year, aE.month1);
+      if (startMStart === endMStart) {
+        totalFlatMonths = (aE.day - aS.day + 1) / startMDays;
+      } else {
+        const startMFrac = (startMDays - aS.day + 1) / startMDays;
+        const endMFrac = aE.day / endMDays;
+        const rawMid = (aE.year * 12 + aE.month1) - (aS.year * 12 + aS.month1) - 1;
+        totalFlatMonths = startMFrac + endMFrac + Math.max(0, rawMid);
+      }
+    }
+
+    // Bookings (`HK..HN`): Verbatim to ConfCalcs/PipeCalcs cols 220..221 (`=IF(AJ2="Project", EO2, EO2*IF(AM2=DATE(2050,12,31), D18, ES2))`)
+    const hkBookStart = dateConfSerial !== null ? monthStartSerial(dateConfSerial) : null;
+    const hlBookEnd = dateConfSerial !== null ? eomonthSerial(dateConfSerial, 0) : null;
+    const isNoEnd = amSerial === NO_END_DATE_SERIAL || Boolean(job.no_end_date);
+    const bookedMonths = isNoEnd ? noEndDateRetainerMonths : esMonths;
+    const hnRevBooked = isProject ? revenue : revenue * bookedMonths;
+    const hmIncBooked = isProject ? income : income * bookedMonths;
+
+    // Group job's invoices and expenses cleanly between parent (`row_offset === 0`) and child offsets (`row_offset > 0`)
+    const jobInvs = [...(invByJob.get(job.id) || [])].sort(
+      (a, b) => (Number(a.row_offset) || 0) - (Number(b.row_offset) || 0) || (Number(a.slot_index) || 0) - (Number(b.slot_index) || 0)
+    );
+    const jobExps = [...(expByJob.get(job.id) || [])].sort(
+      (a, b) => (Number(a.row_offset) || 0) - (Number(b.row_offset) || 0) || (Number(a.slot_index) || 0) - (Number(b.slot_index) || 0)
+    );
+    const jobPeriods = [...(periodsByJobId.get(job.id) || [])].sort(
+      (a, b) => (Number(a.period_index) || 0) - (Number(b.period_index) || 0)
+    );
+
+    const resolveOffset_ = (row) => {
+      const ro = Number(row.row_offset) || 0;
+      if (ro > 0) return ro;
+      if (row.retainer_period_id && periodById.has(row.retainer_period_id)) {
+        const p = periodById.get(row.retainer_period_id);
+        const mo = Number(p.metadata?.sourceRowOffset);
+        return Number.isInteger(mo) && mo > 0 ? mo : (Number(p.period_index) || 0) + 1;
+      }
+      return 0;
+    };
+
+    const parentInvs = [];
+    const childInvsByOffset = new Map();
+    for (const inv of jobInvs) {
+      const off = resolveOffset_(inv);
+      if (off === 0) parentInvs.push(inv);
+      else {
+        if (!childInvsByOffset.has(off)) childInvsByOffset.set(off, []);
+        childInvsByOffset.get(off).push(inv);
+      }
+    }
+
+    const parentExps = [];
+    const childExpsByOffset = new Map();
+    for (const exp of jobExps) {
+      const off = resolveOffset_(exp);
+      if (off === 0) parentExps.push(exp);
+      else {
+        if (!childExpsByOffset.has(off)) childExpsByOffset.set(off, []);
+        childExpsByOffset.get(off).push(exp);
+      }
+    }
+
+    const buildInvoiceStreams_ = (invList, vatFlag, parentIsRetainerRow, esForRow) => {
+      const streams = [];
+      for (const inv of invList) {
+        const slotIdx = Number(inv.slot_index) || 0;
+        const amt = resolveFullPrecisionAmount_(inv.amount, inv.field_formulas?.amount, inv.raw_cells, 0, 0);
+        const recharged = resolveFullPrecisionAmount_(
+          inv.of_which_recharged,
+          inv.field_formulas?.of_which_recharged,
+          inv.raw_cells,
+          5,
+          0
+        );
+        const sendSerial = parseDateToExcelSerial(inv.send_date);
+        const daysToPay = toNum_(inv.days_to_pay, 0);
+        const paySerial = sendSerial !== null ? sendSerial + daysToPay : null;
+        const isRecurringSlot0 = parentIsRetainerRow && slotIdx === 0;
+
+        const grossAmt = amt * probMult * (vatFlag ? 1 + vatRate : 1);
+        const vatAmt = amt * probMult * (vatFlag ? vatRate : 0);
+        const netAmt = amt * probMult;
+
+        const payStart = paySerial !== null ? monthStartSerial(paySerial) : null;
+        const payEnd =
+          paySerial !== null
+            ? isRecurringSlot0
+              ? eomonthSerial(paySerial, esForRow - 1)
+              : eomonthSerial(paySerial, 0)
+            : null;
+        const sentStart = sendSerial !== null ? monthStartSerial(sendSerial) : null;
+        const sentEnd =
+          sendSerial !== null
+            ? isPipeline && isRecurringSlot0
+              ? eomonthSerial(sendSerial, esForRow === 0 ? 0 : esForRow - 1)
+              : eomonthSerial(sendSerial, 0)
+            : null;
+
+        streams.push({
+          slotIndex: slotIdx,
+          netAmt,
+          rechargedAmt: recharged,
+          costMonthRaw: inv.cost_month || "",
+          sendSerial,
+          payStart,
+          payEnd,
+          sentStart,
+          sentEnd,
+          cashGross: buildStreamEntry_(grossAmt, payStart, payEnd, vatAmt),
+          vatOnSent: buildStreamEntry_(vatAmt, sentStart, sentEnd, vatAmt),
+          netOnSent: buildStreamEntry_(netAmt, sentStart, sentEnd, 0),
+          netOnPay: buildStreamEntry_(netAmt, payStart, payEnd, 0),
+        });
+      }
+      return streams;
+    };
+
+    const buildExpenseStreams_ = (expList, parentIsRetainerRow, esForRow) => {
+      const streams = [];
+      for (const exp of expList) {
+        const slotIdx = Number(exp.slot_index) || 0;
+        const amt = resolveFullPrecisionAmount_(exp.amount, exp.field_formulas?.amount, exp.raw_cells, 1, 0);
+        const recSerial = parseDateToExcelSerial(exp.received_date);
+        const daysToPay = toNum_(exp.days_to_pay, 0);
+        const paySerial = recSerial !== null ? recSerial + daysToPay : null;
+        const expVatYes = isYes_(exp.vat_applicable);
+        const isRecurringSlot0 = parentIsRetainerRow && slotIdx === 0;
+
+        const grossAmt = amt * probMult * (expVatYes ? 1 + vatRate : 1);
+        const vatAmt = amt * probMult * (expVatYes ? vatRate : 0);
+        const netAmt = amt * probMult;
+
+        const recStart = recSerial !== null ? monthStartSerial(recSerial) : null;
+        const recEnd =
+          recSerial !== null
+            ? isRecurringSlot0
+              ? eomonthSerial(recSerial, esForRow - 1)
+              : eomonthSerial(recSerial, 0)
+            : null;
+        const payStart = paySerial !== null ? monthStartSerial(paySerial) : null;
+        const payEnd =
+          paySerial !== null
+            ? isRecurringSlot0
+              ? eomonthSerial(paySerial, esForRow - 1)
+              : eomonthSerial(paySerial, 0)
+            : null;
+
+        streams.push({
+          slotIndex: slotIdx,
+          netAmt,
+          cashGross: buildStreamEntry_(grossAmt, payStart, payEnd, vatAmt),
+          vatOnRec: buildStreamEntry_(vatAmt, recStart, recEnd, vatAmt),
+          netOnRec: buildStreamEntry_(netAmt, recStart, recEnd, 0),
+        });
+      }
+      return streams;
+    };
+
+    // Emit Parent Row Vector
+    const parentVector = {
+      jobId: job.id,
+      tabType: isPipeline ? "pipeline" : "confirmed",
+      isChildRow: false,
+      rowOffset: 0,
+      customerName,
+      jobName,
+      customerJobKey: `${customerName}|${jobName}`,
+      jobType,
+      isProject,
+      isRetainer,
+      plCode,
+      leadSource,
+      vatApplicable: rowVatYes,
+      likelihoodPct,
+      copiedToConfirmed,
+      activeMult,
+      probMult,
+      revenue,
+      directCosts,
+      income,
+      eoRev: revenue,
+      epInc: income,
+      eqSerial,
+      erSerial,
+      esMonths,
+      etRevPm,
+      euIncPm,
+      ewCostPm,
+      ixOrigMonths,
+      iyOrigBaseRev,
+      izOrigBaseInc,
+      hasSplit,
+      splitMap,
+      totalDays,
+      totalFlatMonths,
+      hkBookStart,
+      hlBookEnd,
+      hmIncBooked,
+      hnRevBooked,
+      // Pipeline @% columns
+      flRevPmPct: etRevPm * probMult,
+      fmIncPmPct: euIncPm * probMult,
+      foCostPmPct: (etRevPm - euIncPm) * activeMult * likelihoodPct,
+      slot1InvAmount: 0,
+      invoiceStreams: buildInvoiceStreams_(parentInvs, rowVatYes, isRetainer, esMonths),
+      expenseStreams: buildExpenseStreams_(parentExps, isRetainer, esMonths),
+    };
+    const pSlot0 = parentVector.invoiceStreams.find((s) => s.slotIndex === 0);
+    parentVector.slot1InvAmount = pSlot0 ? pSlot0.netAmt : 0;
+    vectors.push(parentVector);
+
+    // Emit Confirmed Fixed-Retainer Child Row Vectors (never present in Pipeline)
+    if (!isPipeline) {
+      const periodByOffset = new Map();
+      for (const p of jobPeriods) {
+        const mo = Number(p.metadata?.sourceRowOffset);
+        const off = Number.isInteger(mo) && mo > 0 ? mo : (Number(p.period_index) || 0) + 1;
+        periodByOffset.set(off, p);
+      }
+      const allOffsets = new Set([...childInvsByOffset.keys(), ...childExpsByOffset.keys(), ...periodByOffset.keys()]);
+      const sortedOffsets = [...allOffsets].filter((n) => Number.isInteger(n) && n > 0).sort((a, b) => a - b);
+
+      let runningPrevApNet = 0;
+
+      for (const off of sortedOffsets) {
+        const cInvs = childInvsByOffset.get(off) || [];
+        const cExps = childExpsByOffset.get(off) || [];
+        const periodRec = periodByOffset.get(off) || null;
+        // When `pulse_retainer_periods` row exists, its `vat_applicable` explicitly stores Confirmed!AI ("" => No VAT);
+        // only fall back to parent VAT when no `retainer_periods` record exists for that offset.
+        const childVatYes = periodRec ? isYes_(periodRec.vat_applicable) : rowVatYes;
+
+        const cSlot0 = cInvs.find((i) => (Number(i.slot_index) || 0) === 0);
+        const cAp = cSlot0
+          ? resolveFullPrecisionAmount_(cSlot0.amount, cSlot0.field_formulas?.amount, cSlot0.raw_cells, 0, 0)
+          : 0;
+        const cAu = cSlot0
+          ? resolveFullPrecisionAmount_(
+              cSlot0.of_which_recharged,
+              cSlot0.field_formulas?.of_which_recharged,
+              cSlot0.raw_cells,
+              5,
+              0
+            )
+          : 0;
+        const cApNet = cAp - cAu;
+
+        let cEq = null;
+        let cEs = 0;
+        let cEr = null;
+        let cEt = 0;
+        let cEu = 0;
+
+        if (cApNet > 0 && isRetainer) {
+          const prevM = revenue > 0 ? Math.round(runningPrevApNet / revenue) : 0;
+          if (eqSerial !== null && eqSerial > 0) {
+            cEq = edateSerial(eqSerial, prevM);
+          }
+          if (cEq !== null) {
+            cEs = revenue > 0 ? Math.max(1, Math.round(cApNet / revenue)) : 1;
+            if (cEs > 0) {
+              cEr = eomonthSerial(edateSerial(cEq, cEs - 1), 0);
+            }
+            cEt = cApNet / Math.max(1, cEs);
+            const totalChildExp = cExps.reduce(
+              (acc, ex) => acc + resolveFullPrecisionAmount_(ex.amount, ex.field_formulas?.amount, ex.raw_cells, 1, 0),
+              0
+            );
+            cEu = cEt - totalChildExp / Math.max(1, cEs);
+          }
+        }
+
+        // Accumulate sibling child net AP (`AP - N(AU)`) for subsequent children under the same parent
+        runningPrevApNet += cApNet;
+
+        const cEw = cEt - cEu;
+        const cVector = {
+          jobId: job.id,
+          tabType: "confirmed",
+          isChildRow: true,
+          rowOffset: off,
+          customerName,
+          jobName,
+          customerJobKey: `${customerName}|${jobName}`,
+          jobType: "",
+          isProject: false,
+          isRetainer: false,
+          plCode,
+          leadSource: String(job.lead_source || "").trim(),
+          vatApplicable: childVatYes,
+          likelihoodPct: 1,
+          copiedToConfirmed: false,
+          activeMult: 1,
+          probMult: 1,
+          revenue: 0,
+          directCosts: 0,
+          income: 0,
+          eoRev: 0,
+          epInc: 0,
+          eqSerial: cEq,
+          erSerial: cEr,
+          esMonths: cEs,
+          etRevPm: cEt,
+          euIncPm: cEu,
+          ewCostPm: cEw,
+          iyOrigBaseRev: 0,
+          izOrigBaseInc: 0,
+          hasSplit: false,
+          splitMap: new Map(),
+          totalDays: 0,
+          totalFlatMonths: 0,
+          hkBookStart: null,
+          hlBookEnd: null,
+          hmIncBooked: 0,
+          hnRevBooked: 0,
+          flRevPmPct: 0,
+          fmIncPmPct: 0,
+          foCostPmPct: 0,
+          slot1InvAmount: cAp,
+          slot1InvNetAmount: cApNet,
+          invoiceStreams: buildInvoiceStreams_(cInvs, childVatYes, false, 0),
+          expenseStreams: buildExpenseStreams_(cExps, false, 0),
+        };
+        vectors.push(cVector);
+      }
+    }
+  }
+
+  return vectors;
+}
+
+// ============================================================================
+// CALCS TAB ROLLUP ENGINE (`Calcs`)
+// ============================================================================
+
+function computeConfirmedSplitSummaryForMonth_(vectors, mStart, mEnd, mTag, unevenSplitEnabled, plFilter = null) {
+  // Child mask matches verbatim: AJ === "" && AP > 0 && ER >= mStart && EQ <= mEnd
+  const activeChildKeys = new Set();
+  for (const r of vectors) {
+    if (plFilter && r.plCode !== plFilter) continue;
+    if (r.isChildRow && r.slot1InvAmount > 0 && r.erSerial !== null && r.eqSerial !== null && r.erSerial >= mStart && r.eqSerial <= mEnd) {
+      activeChildKeys.add(r.customerJobKey);
+    }
+  }
+
+  let retRev = 0;
+  let retCost = 0;
+  let stdRev = 0;
+  let stdInc = 0;
+  let splitRevSum = 0;
+  let splitIncSum = 0;
+  let splitCostSum = 0;
+
+  for (const r of vectors) {
+    if (plFilter && r.plCode !== plFilter) continue;
+    if (r.erSerial === null || r.eqSerial === null || r.erSerial < mStart || r.eqSerial > mEnd) continue;
+
+    if (r.isChildRow) {
+      if (r.slot1InvAmount > 0) {
+        retRev += r.etRevPm;
+        retCost += r.ewCostPm;
+      }
+    } else if (r.isRetainer) {
+      if (!activeChildKeys.has(r.customerJobKey)) {
+        retRev += r.revenue;
+        retCost += r.directCosts;
+      }
+    } else if (r.jobType !== "") {
+      if (unevenSplitEnabled && r.hasSplit) {
+        const splitVal = r.splitMap.has(mTag) ? r.splitMap.get(mTag) : null;
+        if (splitVal !== null && Number.isFinite(splitVal) && r.revenue !== 0) {
+          const dCost = r.directCosts * (splitVal / r.revenue);
+          splitRevSum += splitVal;
+          splitIncSum += splitVal - dCost;
+          splitCostSum += dCost;
+        }
+      } else {
+        stdRev += r.iyOrigBaseRev;
+        stdInc += r.izOrigBaseInc;
+      }
+    }
+  }
+
+  const retInc = retRev - retCost;
+  const stdCost = stdRev - stdInc;
+  return {
+    retainerRevenue: retRev,
+    retainerIncome: retInc,
+    retainerDirectCosts: retCost,
+    projectRevenue: stdRev + splitRevSum,
+    projectIncome: stdInc + splitIncSum,
+    projectDirectCosts: stdCost + splitCostSum,
+    totalRevenue: retRev + stdRev + splitRevSum,
+    totalIncome: retInc + stdInc + splitIncSum,
+    totalDirectCosts: retCost + stdCost + splitCostSum,
+  };
+}
+
+function computePipelineSummaryForMonth_(vectors, mStart, mEnd, mTag, unevenSplitEnabled, plFilter = null, weighted = true) {
+  let retRev = 0;
+  let retInc = 0;
+  let retCost = 0;
+  let stdRev = 0;
+  let stdInc = 0;
+  let stdCost = 0;
+  let splitRevSum = 0;
+  let splitIncSum = 0;
+  let splitCostSum = 0;
+
+  for (const r of vectors) {
+    if (plFilter && r.plCode !== plFilter) continue;
+    if (r.copiedToConfirmed) continue;
+    if (r.erSerial === null || r.eqSerial === null || r.erSerial < mStart || r.eqSerial > mEnd) continue;
+
+    const w = weighted ? r.likelihoodPct : 1;
+
+    if (r.isRetainer) {
+      retRev += r.revenue * w;
+      retInc += (r.revenue - r.directCosts) * w;
+      retCost += r.directCosts * w;
+    } else {
+      if (unevenSplitEnabled && r.hasSplit) {
+        const splitVal = r.splitMap.has(mTag) ? r.splitMap.get(mTag) : null;
+        if (splitVal !== null && Number.isFinite(splitVal)) {
+          if (weighted) {
+            if (r.revenue !== 0) {
+              const dCost = r.directCosts * (splitVal / r.revenue);
+              splitRevSum += splitVal * w;
+              splitIncSum += (splitVal - dCost) * w;
+              splitCostSum += dCost * w;
+            }
+          } else {
+            // Unweighted AL checks split_rev_val only (verbatim to Calcs!AL2)
+            splitRevSum += splitVal;
+          }
+        }
+      } else {
+        const rowRevUnweighted = r.ixOrigMonths > 0 ? r.revenue / r.ixOrigMonths : 0;
+        const rowIncUnweighted = r.ixOrigMonths > 0 ? (r.revenue - r.directCosts) / r.ixOrigMonths : 0;
+        if (weighted) {
+          stdRev += r.iyOrigBaseRev;
+          stdInc += r.izOrigBaseInc;
+          stdCost += r.iyOrigBaseRev - r.izOrigBaseInc;
+        } else {
+          stdRev += rowRevUnweighted;
+          stdInc += rowIncUnweighted;
+          stdCost += rowRevUnweighted - rowIncUnweighted;
+        }
+      }
+    }
+  }
+
+  return {
+    retainerRevenue: retRev,
+    retainerIncome: retInc,
+    retainerDirectCosts: retCost,
+    projectRevenue: stdRev + splitRevSum,
+    projectIncome: stdInc + splitIncSum,
+    projectDirectCosts: stdCost + splitCostSum,
+    totalRevenue: retRev + stdRev + splitRevSum,
+    totalIncome: retInc + stdInc + splitIncSum,
+    totalDirectCosts: retCost + stdCost + splitCostSum,
+  };
+}
+
+/**
+ * Computes verbatim `Calcs` monthly rollups for all 36 FY months (`m = 0..35`).
+ */
+export function computeCalcsRollups({
+  confirmedVectors = [],
+  pipelineVectors = [],
+  tenantKeyInfo = {},
+  fyCalendar,
+} = {}) {
+  const months = fyCalendar?.months || [];
+  const unevenSplitEnabled = String(tenantKeyInfo.uneven_split || "Yes").trim().toLowerCase() === "yes";
+  const leadSources = Array.isArray(tenantKeyInfo.lead_sources) ? tenantKeyInfo.lead_sources : [];
+  const leadSourceSet = new Set(leadSources.map((s) => String(s || "").trim()).filter(Boolean));
+
+  return months.map((mInfo) => {
+    const mStart = mInfo.startSerial;
+    const mEnd = mInfo.endSerial;
+    const mTag = formatSerialMmmYy(mStart);
+
+    // Performance / Income / Revenue / Direct Costs (`E, F, H, K, L, N, AL`)
+    const confAll = computeConfirmedSplitSummaryForMonth_(confirmedVectors, mStart, mEnd, mTag, unevenSplitEnabled, null);
+    const pipeAll = computePipelineSummaryForMonth_(pipelineVectors, mStart, mEnd, mTag, unevenSplitEnabled, null, true);
+    const pipeUnweighted = computePipelineSummaryForMonth_(pipelineVectors, mStart, mEnd, mTag, unevenSplitEnabled, null, false);
+
+    // Cash In & Out + VAT (`Q, R, V, W, X, Y, AA, AB, AD, AE, AF, AG, AI, AJ, AT`)
+    let confCashIn = 0; // R
+    let pipeCashIn = 0; // Q
+    let confOutputVatOnInvSent = 0; // X
+    let pipeOutputVatOnInvSent = 0; // V
+    let confOutputVatOnCashIn = 0; // AF
+    let pipeOutputVatOnCashIn = 0; // AD
+    let confNetInvRaised = 0; // AI
+    let confNetInvCashIn = 0; // AJ
+
+    for (const r of confirmedVectors) {
+      for (const s of r.invoiceStreams) {
+        if (streamMatchesMonth_(s.cashGross, mStart, mEnd)) {
+          confCashIn += s.cashGross.amount;
+          confOutputVatOnCashIn += s.cashGross.vatAmount;
+          confNetInvCashIn += s.netOnPay.amount;
+        }
+        if (streamMatchesMonth_(s.vatOnSent, mStart, mEnd)) {
+          confOutputVatOnInvSent += s.vatOnSent.amount;
+        }
+        if (streamMatchesMonth_(s.netOnSent, mStart, mEnd)) {
+          confNetInvRaised += s.netOnSent.amount;
+        }
+      }
+    }
+
+    for (const r of pipelineVectors) {
+      for (const s of r.invoiceStreams) {
+        if (streamMatchesMonth_(s.cashGross, mStart, mEnd)) {
+          pipeCashIn += s.cashGross.amount;
+          pipeOutputVatOnCashIn += s.cashGross.vatAmount;
+        }
+        if (streamMatchesMonth_(s.vatOnSent, mStart, mEnd)) {
+          pipeOutputVatOnInvSent += s.vatOnSent.amount;
+        }
+      }
+    }
+
+    let confDirectCostsOut = 0; // AB
+    let pipeDirectCostsOut = 0; // AA
+    let confInputVatOnCostRec = 0; // Y
+    let pipeInputVatOnCostRec = 0; // W
+    let confInputVatOnCostPaid = 0; // AG
+    let pipeInputVatOnCostPaid = 0; // AE
+    let confNetCostsRec = 0; // AT
+
+    for (const r of confirmedVectors) {
+      for (const s of r.expenseStreams) {
+        if (streamMatchesMonth_(s.cashGross, mStart, mEnd)) {
+          confDirectCostsOut += s.cashGross.amount;
+          confInputVatOnCostPaid += s.cashGross.vatAmount;
+        }
+        if (streamMatchesMonth_(s.vatOnRec, mStart, mEnd)) {
+          confInputVatOnCostRec += s.vatOnRec.amount;
+        }
+        if (streamMatchesMonth_(s.netOnRec, mStart, mEnd)) {
+          confNetCostsRec += s.netOnRec.amount;
+        }
+      }
+    }
+
+    for (const r of pipelineVectors) {
+      for (const s of r.expenseStreams) {
+        if (streamMatchesMonth_(s.cashGross, mStart, mEnd)) {
+          pipeDirectCostsOut += s.cashGross.amount;
+          pipeInputVatOnCostPaid += s.cashGross.vatAmount;
+        }
+        if (streamMatchesMonth_(s.vatOnRec, mStart, mEnd)) {
+          pipeInputVatOnCostRec += s.vatOnRec.amount;
+        }
+      }
+    }
+
+    // Bookings & Lead Sources (`AN, AO, AQ, AR` + `BB..EP`, `CS..GO`)
+    let confIncBooked = 0;
+    let confRevBooked = 0;
+    let pipeIncBooked = 0;
+    let pipeRevBooked = 0;
+    const confIncBookedByLeadSource = {};
+    const confRevBookedByLeadSource = {};
+    const pipeIncBookedByLeadSource = {};
+
+    for (const src of leadSourceSet) {
+      if (PROTOTYPE_KEYS.has(src)) continue;
+      confIncBookedByLeadSource[src] = 0;
+      confRevBookedByLeadSource[src] = 0;
+      pipeIncBookedByLeadSource[src] = 0;
+    }
+
+    for (const r of confirmedVectors) {
+      if (r.isChildRow) continue;
+      if (r.hkBookStart !== null && r.hlBookEnd !== null && r.hlBookEnd >= mStart && r.hkBookStart <= mEnd) {
+        confIncBooked += r.hmIncBooked;
+        confRevBooked += r.hnRevBooked;
+        if (r.leadSource && !PROTOTYPE_KEYS.has(r.leadSource)) {
+          confIncBookedByLeadSource[r.leadSource] = (confIncBookedByLeadSource[r.leadSource] || 0) + r.hmIncBooked;
+          confRevBookedByLeadSource[r.leadSource] = (confRevBookedByLeadSource[r.leadSource] || 0) + r.hnRevBooked;
+        }
+      }
+    }
+
+    for (const r of pipelineVectors) {
+      if (r.hkBookStart !== null && r.hlBookEnd !== null && r.hlBookEnd >= mStart && r.hkBookStart <= mEnd) {
+        pipeIncBooked += r.hmIncBooked;
+        pipeRevBooked += r.hnRevBooked;
+        if (r.leadSource && !PROTOTYPE_KEYS.has(r.leadSource)) {
+          pipeIncBookedByLeadSource[r.leadSource] = (pipeIncBookedByLeadSource[r.leadSource] || 0) + r.hmIncBooked;
+        }
+      }
+    }
+
+    // PL1..PL4 Retainer & Project breakdowns (`IB..JH`)
+    const plBreakdowns = { confirmed: {}, pipeline: {} };
+    for (const pl of ["PL1", "PL2", "PL3", "PL4"]) {
+      plBreakdowns.confirmed[pl] = computeConfirmedSplitSummaryForMonth_(
+        confirmedVectors,
+        mStart,
+        mEnd,
+        mTag,
+        unevenSplitEnabled,
+        pl
+      );
+      plBreakdowns.pipeline[pl] = computePipelineSummaryForMonth_(
+        pipelineVectors,
+        mStart,
+        mEnd,
+        mTag,
+        unevenSplitEnabled,
+        pl,
+        true
+      );
+    }
+
+    return {
+      monthIndex: mInfo.index,
+      fyIndex: mInfo.fyIndex,
+      monthInFy: mInfo.monthInFy,
+      ym: mInfo.ym,
+      mTag,
+      startSerial: mStart,
+      endSerial: mEnd,
+      // Canonical Calcs totals matching pulse_job_monthly_rollups
+      confirmed_revenue: confAll.totalRevenue,
+      confirmed_net_income: confAll.totalIncome,
+      confirmed_direct_costs: confAll.totalDirectCosts,
+      pipeline_revenue: pipeAll.totalRevenue,
+      pipeline_income: pipeAll.totalIncome,
+      pipeline_direct_costs: pipeAll.totalDirectCosts,
+      pipeline_revenue_unweighted: pipeUnweighted.totalRevenue,
+      confirmed_cash_in: confCashIn,
+      pipeline_cash_in: pipeCashIn,
+      confirmed_direct_costs_out: confDirectCostsOut,
+      pipeline_direct_costs_out: pipeDirectCostsOut,
+      // Retainer vs Project totals (`HS..HZ`)
+      confirmed_retainer_income: confAll.retainerIncome,
+      confirmed_project_income: confAll.projectIncome,
+      confirmed_retainer_revenue: confAll.retainerRevenue,
+      confirmed_project_revenue: confAll.projectRevenue,
+      pipeline_retainer_income: pipeAll.retainerIncome,
+      pipeline_project_income: pipeAll.projectIncome,
+      pipeline_retainer_revenue: pipeAll.retainerRevenue,
+      pipeline_project_revenue: pipeAll.projectRevenue,
+      // VAT & Invoice-date timing streams (`V, W, X, Y, AD, AE, AF, AG, AI, AJ, AT`)
+      pipeline_output_vat_on_inv_sent: pipeOutputVatOnInvSent,
+      pipeline_input_vat_on_cost_rec: pipeInputVatOnCostRec,
+      confirmed_output_vat_on_inv_sent: confOutputVatOnInvSent,
+      confirmed_input_vat_on_cost_rec: confInputVatOnCostRec,
+      pipeline_output_vat_on_cash_in: pipeOutputVatOnCashIn,
+      pipeline_input_vat_on_cost_paid: pipeInputVatOnCostPaid,
+      confirmed_output_vat_on_cash_in: confOutputVatOnCashIn,
+      confirmed_input_vat_on_cost_paid: confInputVatOnCostPaid,
+      confirmed_net_invoiced_raised: confNetInvRaised,
+      confirmed_net_invoiced_paid: confNetInvCashIn,
+      confirmed_net_direct_costs_rec: confNetCostsRec,
+      // Bookings (`AN, AO, AQ, AR` + lead source breakdown)
+      confirmed_income_booked: confIncBooked,
+      pipeline_income_booked: pipeIncBooked,
+      confirmed_revenue_booked: confRevBooked,
+      pipeline_revenue_booked: pipeRevBooked,
+      confirmed_income_booked_by_lead_source: confIncBookedByLeadSource,
+      confirmed_revenue_booked_by_lead_source: confRevBookedByLeadSource,
+      pipeline_income_booked_by_lead_source: pipeIncBookedByLeadSource,
+      plBreakdowns,
+    };
+  });
+}
+
+// ============================================================================
+// OUTGOINGS ROW 226 RECHARGED EXPENSES RECOVERY
+// ============================================================================
+
+/**
+ * Replicates Outgoings Row 226 (`Recharged expenses recovery`) verbatim from Confirmed invoices.
+ * Evaluates effective date `cost_month` (fallback `send_date`) OR `[Split]` mmm-yy tags.
+ */
+export function computeRechargedExpensesByMonth({
+  confirmedJobs = [],
+  confirmedInvoices = [],
+  fyCalendar,
+} = {}) {
+  const months = fyCalendar?.months || [];
+  const confirmedJobIds = new Set(
+    (confirmedJobs || [])
+      .filter((j) => String(j?.tab_type || "confirmed").toLowerCase() === "confirmed")
+      .map((j) => j.id)
+  );
+
+  const parsedInvoices = [];
+  for (const inv of confirmedInvoices || []) {
+    if (!inv?.job_id || (confirmedJobIds.size > 0 && !confirmedJobIds.has(inv.job_id))) continue;
+    const costMonthStr = String(inv.cost_month ?? "").trim();
+    const isSplit = /^\[split\]/i.test(costMonthStr);
+    if (isSplit) {
+      parsedInvoices.push({
+        isSplit: true,
+        splitMap: parseSplitTagMap(costMonthStr),
+      });
+    } else {
+      const recharged = resolveScalarOrPureFormula_(inv.of_which_recharged, inv.field_formulas?.of_which_recharged, 0);
+      if (recharged === 0) continue;
+      const effSerial =
+        parseDateToExcelSerial(costMonthStr) ??
+        (costMonthStr === "" ? parseDateToExcelSerial(inv.send_date) : null);
+      if (effSerial !== null) {
+        parsedInvoices.push({ isSplit: false, effSerial, amount: recharged });
+      }
+    }
+  }
+
+  const rechargedPositiveByMonth = [];
+  const recoveryRow226ByMonth = [];
+
+  for (const mInfo of months) {
+    const mStart = mInfo.startSerial;
+    const mEnd = mInfo.endSerial;
+    const mTag = formatSerialMmmYy(mStart);
+    let total = 0;
+
+    for (const item of parsedInvoices) {
+      if (item.isSplit) {
+        if (item.splitMap.has(mTag)) total += item.splitMap.get(mTag);
+      } else if (item.effSerial >= mStart && item.effSerial <= mEnd) {
+        total += item.amount;
+      }
+    }
+
+    rechargedPositiveByMonth.push(total);
+    recoveryRow226ByMonth.push(total === 0 ? 0 : -total);
+  }
+
+  return { rechargedPositiveByMonth, recoveryRow226ByMonth };
+}
+
+// ============================================================================
+// OUTGNOTES -> MONTHLY!$FW -> OUTGOINGS ROW 243 CONTRACTOR CASH SCHEDULE
+// ============================================================================
+
+function getOutgoingItemCellVal_(item, ym, colIdx) {
+  if (!item) return undefined;
+  const ymMap = item.monthly_ym_amounts;
+  if (ymMap && typeof ymMap === "object" && Object.prototype.hasOwnProperty.call(ymMap, ym)) {
+    return ymMap[ym];
+  }
+  const colMap = item.monthly_amounts;
+  if (colMap && typeof colMap === "object" && colIdx !== undefined && Object.prototype.hasOwnProperty.call(colMap, String(colIdx))) {
+    return colMap[String(colIdx)];
+  }
+  return undefined;
+}
+
+/**
+ * Replicates `OutgNotes` -> `Monthly!$FW` -> `Outgoings!Row243` (`Cash amount for month incl VAT (metadata notes method)`)
+ * directly from `pulse_contractor_entries` and `pulse_outgoing_items`.
+ */
+export function computeContractorCashScheduleFromEntries({
+  contractorEntries = [],
+  outgoingItems = [],
+  tenantKeyInfo = {},
+  fyCalendar,
+} = {}) {
+  const months = fyCalendar?.months || [];
+  const vatRate = toNum_(tenantKeyInfo.vat_rate, 0.2);
+
+  const itemsById = new Map();
+  const itemsByRow = new Map();
+  for (const it of outgoingItems || []) {
+    if (!it) continue;
+    if (it.id) itemsById.set(it.id, it);
+    const r = Number(it.sheet_row_num);
+    if (Number.isInteger(r) && r >= 13 && r <= 111) itemsByRow.set(r, it);
+  }
+
+  const ymToMonthInfo = new Map(months.map((m) => [m.ym, m]));
+
+  // Group contractor entries by (sheetRowNum, period_ym) matching OutgNotes!G13:R111, V13:AG111, AK13:AV111
+  const entriesByCell = new Map();
+  for (const e of contractorEntries || []) {
+    if (!e) continue;
+    const item = (e.outgoing_item_id && itemsById.get(e.outgoing_item_id)) || itemsByRow.get(Number(e.sheet_row_num));
+    const rowNum = Number(item?.sheet_row_num ?? e.sheet_row_num);
+    if (!Number.isInteger(rowNum) || rowNum < 13 || rowNum > 111) continue;
+
+    let ym = String(e.period_ym || "").trim();
+    if (!ym && Number.isInteger(Number(e.fy_index)) && Number.isInteger(Number(e.month_index))) {
+      const mIdx = Number(e.fy_index) * 12 + Number(e.month_index);
+      if (months[mIdx]) ym = months[mIdx].ym;
+    }
+    if (!ym || !ymToMonthInfo.has(ym)) continue;
+
+    const k = `${rowNum}:${ym}`;
+    if (!entriesByCell.has(k)) entriesByCell.set(k, []);
+    entriesByCell.get(k).push(e);
+  }
+
+  const scheduleEntries = [];
+
+  for (const [cellKey, cellList] of entriesByCell.entries()) {
+    const [rowStr, ym] = cellKey.split(":");
+    const rowNum = Number(rowStr);
+    const item = itemsByRow.get(rowNum);
+    if (!item || !String(item.name || "").trim()) continue;
+
+    const mInfo = ymToMonthInfo.get(ym);
+    const outgColIdx = mInfo ? (mInfo.fyIndex === 0 ? 6 + mInfo.monthInFy : mInfo.fyIndex === 1 ? 21 + mInfo.monthInFy : 36 + mInfo.monthInFy) : undefined;
+    const outgCellRaw = getOutgoingItemCellVal_(item, ym, outgColIdx);
+
+    // OutgNotes C85 applies IF(ISBLANK(Outgoings!cell),,) -> skip if empty string/null/undefined (note 0 is NOT blank!)
+    if (outgCellRaw === null || outgCellRaw === undefined || String(outgCellRaw).trim() === "") continue;
+
+    const vatMult = isYes_(item.vat_applicable) ? 1 + vatRate : 1;
+    const sorted = [...cellList].sort((a, b) => (Number(a.block_order) || 0) - (Number(b.block_order) || 0));
+    const structuredBlocks = sorted.filter((b) => String(b.external_app_id || "").trim() !== "" || String(b.raw_block || "").includes("{App ID:"));
+
+    if (structuredBlocks.length >= 2) {
+      // Multi-block path (`EC3:EP1000` -> `ET..FG`)
+      for (const blk of structuredBlocks) {
+        const paySerial = parseDateToExcelSerial(blk.payment_date);
+        if (paySerial === null) continue;
+        const netAmt = toNum_(blk.amount, 0);
+        const grossRounded = round2_(netAmt * vatMult);
+        scheduleEntries.push({
+          outgoingRowNum: rowNum,
+          contractorName: item.name,
+          sourceYm: ym,
+          externalAppId: blk.external_app_id || "",
+          description: blk.description || "",
+          netAmount: netAmt,
+          grossAmount: grossRounded,
+          paySerial,
+        });
+      }
+    } else if (structuredBlocks.length === 1) {
+      // Single structured block (`DM3:DZ1000` -> `ET..FG`)
+      const blk = structuredBlocks[0];
+      const paySerial = parseDateToExcelSerial(blk.payment_date);
+      if (paySerial === null) continue;
+      // C119 checks OutgNotes numeric Amt (`DQ`) when present, else `DP`
+      const blkAmtRaw = blk.amount;
+      const netAmt = blkAmtRaw !== null && blkAmtRaw !== undefined && Number.isFinite(Number(blkAmtRaw))
+        ? Number(blkAmtRaw)
+        : toNum_(outgCellRaw, 0);
+      const grossRounded = round2_(netAmt * vatMult);
+      scheduleEntries.push({
+        outgoingRowNum: rowNum,
+        contractorName: item.name,
+        sourceYm: ym,
+        externalAppId: blk.external_app_id || "",
+        description: blk.description || "",
+        netAmount: netAmt,
+        grossAmount: grossRounded,
+        paySerial,
+      });
+    } else {
+      // Pure text/note cell without `{App ID:...}` -> pay date is blank -> OutgNotes C123 returns ""
+      continue;
+    }
+  }
+
+  const contractorCashByMonth = months.map((mInfo) => {
+    const mStart = mInfo.startSerial;
+    const mEnd = mInfo.endSerial;
+    let sum = 0;
+    for (const se of scheduleEntries) {
+      if (se.paySerial >= mStart && se.paySerial <= mEnd) {
+        sum += se.grossAmount;
+      }
+    }
+    return round2_(sum);
+  });
+
+  return { contractorCashByMonth, scheduleEntries };
+}
+
+// ============================================================================
+// JOB-LEVEL MONTHLY BREAKDOWN (`Monthly` Tab Replacement)
+// ============================================================================
+
+/**
+ * Produces per-month confirmed & pipeline job revenue/income breakdown without any 2D sheet projection.
+ */
+export function computeMonthlyClientBreakdown({
+  confirmedVectors = [],
+  pipelineVectors = [],
+  tenantKeyInfo = {},
+  fyCalendar,
+} = {}) {
+  const months = fyCalendar?.months || [];
+  const unevenSplitEnabled = String(tenantKeyInfo.uneven_split || "Yes").trim().toLowerCase() === "yes";
+
+  return months.map((mInfo) => {
+    const mStart = mInfo.startSerial;
+    const mEnd = mInfo.endSerial;
+    const mTag = formatSerialMmmYy(mStart);
+
+    const activeChildKeys = new Set();
+    for (const r of confirmedVectors) {
+      if (r.isChildRow && r.slot1InvAmount > 0 && r.erSerial !== null && r.eqSerial !== null && r.erSerial >= mStart && r.eqSerial <= mEnd) {
+        activeChildKeys.add(r.customerJobKey);
+      }
+    }
+
+    const confirmedItems = [];
+    for (const r of confirmedVectors) {
+      if (r.erSerial === null || r.eqSerial === null || r.erSerial < mStart || r.eqSerial > mEnd) continue;
+      let rev = 0;
+      let inc = 0;
+      let cost = 0;
+      if (r.isChildRow) {
+        if (r.slot1InvAmount <= 0) continue;
+        rev = r.etRevPm;
+        inc = r.euIncPm;
+        cost = r.ewCostPm;
+      } else if (r.isRetainer) {
+        if (activeChildKeys.has(r.customerJobKey)) continue;
+        rev = r.revenue;
+        cost = r.directCosts;
+        inc = r.income;
+      } else if (r.jobType !== "") {
+        if (unevenSplitEnabled && r.hasSplit) {
+          const sv = r.splitMap.has(mTag) ? r.splitMap.get(mTag) : 0;
+          const dc = r.revenue !== 0 ? r.directCosts * (sv / r.revenue) : 0;
+          rev = sv;
+          cost = dc;
+          inc = sv - dc;
+        } else {
+          rev = r.iyOrigBaseRev;
+          inc = r.izOrigBaseInc;
+          cost = rev - inc;
+        }
+      }
+      if (rev !== 0 || inc !== 0 || cost !== 0) {
+        confirmedItems.push({
+          jobId: r.jobId,
+          customerName: r.customerName,
+          jobName: r.jobName,
+          plCode: r.plCode,
+          isRetainer: r.isRetainer || r.isChildRow,
+          revenue: rev,
+          income: inc,
+          directCosts: cost,
+        });
+      }
+    }
+
+    const pipelineItems = [];
+    for (const r of pipelineVectors) {
+      if (r.copiedToConfirmed) continue;
+      if (r.erSerial === null || r.eqSerial === null || r.erSerial < mStart || r.eqSerial > mEnd) continue;
+      let rev = 0;
+      let inc = 0;
+      let cost = 0;
+      if (r.isRetainer) {
+        rev = r.revenue * r.likelihoodPct;
+        inc = r.income * r.likelihoodPct;
+        cost = r.directCosts * r.likelihoodPct;
+      } else if (unevenSplitEnabled && r.hasSplit) {
+        const sv = r.splitMap.has(mTag) ? r.splitMap.get(mTag) : 0;
+        const dc = r.revenue !== 0 ? r.directCosts * (sv / r.revenue) : 0;
+        rev = sv * r.likelihoodPct;
+        cost = dc * r.likelihoodPct;
+        inc = (sv - dc) * r.likelihoodPct;
+      } else {
+        rev = r.iyOrigBaseRev;
+        inc = r.izOrigBaseInc;
+        cost = rev - inc;
+      }
+      if (rev !== 0 || inc !== 0 || cost !== 0) {
+        pipelineItems.push({
+          jobId: r.jobId,
+          customerName: r.customerName,
+          jobName: r.jobName,
+          plCode: r.plCode,
+          isRetainer: r.isRetainer,
+          likelihoodPct: r.likelihoodPct,
+          revenue: rev,
+          income: inc,
+          directCosts: cost,
+        });
+      }
+    }
+
+    return {
+      monthIndex: mInfo.index,
+      ym: mInfo.ym,
+      confirmedItems,
+      pipelineItems,
+    };
+  });
+}

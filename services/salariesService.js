@@ -20,7 +20,7 @@
 
 import { getSheetsClient, withRetry, getSheetGid, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { logPmaActivity } from "./pmaLogger.js";
-import { sanitizeFormulaInput, unwrapSheetId } from "./userPermissions.js";
+import { sanitizeFormulaInput, formatTextForSheetUserEntered, unwrapSheetId } from "./userPermissions.js";
 import { memoryCache, resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient } from "./redisClient.js";
 import { scheduleWaitUntil_ } from "./alertState.js";
@@ -734,7 +734,7 @@ export async function saveEmployeeData({
       range: `Salaries!A${sheetRow}:I${sheetRow}`,
       valueInputOption: "USER_ENTERED",
       _deferBackgroundRecompute: Boolean(clientSheetId),
-      requestBody: { values: [vals] },
+      requestBody: { values: [[formatTextForSheetUserEntered(vals[0]), formatTextForSheetUserEntered(vals[1]), ...vals.slice(2)]] },
     })
   );
 

@@ -17,7 +17,7 @@ import {
   loadPendingStructuralOps_,
 } from "../services/clientSheetBridgeService.js";
 import { computeAndPersistNativeMasterComparisons } from "../services/nativeMasterComparisonService.js";
-import { sanitizeFormulaInput } from "../utils/helpers.js";
+import { sanitizeFormulaInput, formatTextForSheetUserEntered } from "../utils/helpers.js";
 
 const EPOCH_1899_MS = Date.UTC(1899, 11, 30);
 const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -608,8 +608,15 @@ async function applyHealedToClient({
         rowOut.push(f);
       } else {
         const v = vr[c0];
+        const HEAL_TEXT_ONLY_COLS = new Set([
+          0, 1, 2, 4, 7, 27, 30, 34, 35, 36,
+          42, 45, 49, 52, 56, 59,
+          75, 77, 80, 81, 82, 84, 87, 88, 89, 91, 94, 95,
+        ]);
         if (v === undefined || v === null) rowOut.push("");
-        else if (typeof v === "string") rowOut.push(v.trim() === "-" ? "-" : sanitizeFormulaInput(v));
+        else if (r1 >= 2 && HEAL_TEXT_ONLY_COLS.has(c0)) {
+          rowOut.push(formatTextForSheetUserEntered(String(v)));
+        } else if (typeof v === "string") rowOut.push(v.trim() === "-" ? "-" : sanitizeFormulaInput(v));
         else rowOut.push(v);
       }
     }

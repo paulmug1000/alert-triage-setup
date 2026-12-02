@@ -1,7 +1,20 @@
 import React from "react";
 import Spinner from "./Spinner";
 import DateInput from "./DateInput";
-import { isPlaceholderInvoice, NO_END_DATE_SHEET_VALUE, isNoEndDateSentinel, getRetainerRowMonthLabel, stripCurrency, validateDateRange, MIN_INPUT_MONTH, MAX_INPUT_MONTH } from "../utils/helpers";
+import ConvertVariableRetainerModal from "./ConvertVariableRetainerModal";
+import { useAuth } from "../hooks/useAuth";
+import {
+  isPlaceholderInvoice,
+  NO_END_DATE_SHEET_VALUE,
+  isNoEndDateSentinel,
+  getRetainerRowMonthLabel,
+  stripCurrency,
+  validateDateRange,
+  MIN_INPUT_MONTH,
+  MAX_INPUT_MONTH,
+  evaluateVariableRetainerConversionEligibility,
+  extractJobRawSlotsForEligibility,
+} from "../utils/helpers";
 
 // Converts a sheet-formatted date string like "15-Mar-26" (or a few other common
 // shapes) to ISO "YYYY-MM-DD" for use with a native <input type="date">.
@@ -40,7 +53,11 @@ function isoToSheetDate(iso) {
 }
 
 export default function RetainersEditModal({ job, clientName, clientSheetId, masterSheetId, onClose, onRenamedInPlace, onNeedsReload }) {
+  const auth = useAuth();
+  const isSysAdmin = Boolean(!auth?.user?.isReadOnly && (auth?.user?.isAdmin || auth?.user?.role === "Admin"));
+  const isReadOnly = Boolean(auth?.user?.isReadOnly);
   const isVarRet = Boolean(job?.isVariableRetainer);
+  const [showConvertVarModal, setShowConvertVarModal] = React.useState(false);
   const initialNoEndDate = isVarRet
     ? Boolean(job.noEndDate || isNoEndDateSentinel(job.endDate))
     : isNoEndDateSentinel(job.rows[0]?.endDate);
@@ -801,6 +818,61 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
               )}
             </div>
 
+            {(() => {
+              const slotDataForVar = extractJobRawSlotsForEligibility(job);
+              const varConvertEligibility = evaluateVariableRetainerConversionEligibility({
+                isVariableRetainer: isVarRet,
+                isVariableRetainerSeries: false,
+                isPipeline: false,
+                isReadOnly,
+                isCrmDeal: false,
+                hasExternalSheetLinks: Boolean(
+                  job?.externalSheetLinks?.revenue?.spreadsheetId ||
+                  job?.externalSheetLinks?.directCosts?.spreadsheetId ||
+                  job?.rows?.[0]?.externalSheetLinks?.revenue?.spreadsheetId ||
+                  job?.rows?.[0]?.externalSheetLinks?.directCosts?.spreadsheetId
+                ),
+                invoices: slotDataForVar.invoices,
+                expenses: slotDataForVar.expenses,
+                isAdmin: isSysAdmin,
+              });
+              return (
+                <div style={{ marginTop: "12px", padding: "12px 14px", background: "#f0f9ff", borderRadius: "8px", border: "1px solid #bae6fd" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                    <div>
+                      <div style={{ fontSize: "12.5px", fontWeight: "600", color: "#0369a1" }}>Variable-rate retainer</div>
+                      <div style={{ fontSize: "11px", color: "#475569", marginTop: "2px" }}>
+                        {varConvertEligibility.eligible
+                          ? "Track each month independently from your base rates."
+                          : varConvertEligibility.reason}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!varConvertEligibility.eligible || saving || deleting}
+                      title={varConvertEligibility.eligible ? "Convert to variable-rate retainer" : varConvertEligibility.reason}
+                      onClick={() => {
+                        if (varConvertEligibility.eligible) setShowConvertVarModal(true);
+                      }}
+                      style={{
+                        padding: "6px 12px",
+                        borderRadius: "6px",
+                        border: `1px solid ${varConvertEligibility.eligible ? "#0284c7" : "#cbd5e1"}`,
+                        background: varConvertEligibility.eligible ? "#ffffff" : "#f1f5f9",
+                        color: varConvertEligibility.eligible ? "#0284c7" : "#94a3b8",
+                        fontSize: "12px",
+                        fontWeight: "600",
+                        cursor: varConvertEligibility.eligible ? "pointer" : "not-allowed",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      Convert to variable rate
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+
             {error && <div style={{ fontSize: "12px", color: "#d32f2f", background: "#fff5f5", padding: "8px", borderRadius: "4px", marginTop: "12px" }}>{error}</div>}
 
             <div style={{ display: "flex", gap: "8px", marginTop: "20px", alignItems: "center", justifyContent: "space-between" }}>
@@ -883,6 +955,41 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
           </>
         )}
       </div>
+      {showConvertVarModal && !isVarRet && (() => {
+        const slotDataForVar = extractJobRawSlotsForEligibility(job);
+        const varConvertEligibility = evaluateVariableRetainerConversionEligibility({
+          isVariableRetainer: isVarRet,
+          isVariableRetainerSeries: false,
+          isPipeline: false,
+          isReadOnly,
+          isCrmDeal: false,
+          hasExternalSheetLinks: Boolean(
+            job?.externalSheetLinks?.revenue?.spreadsheetId ||
+            job?.externalSheetLinks?.directCosts?.spreadsheetId ||
+            job?.rows?.[0]?.externalSheetLinks?.revenue?.spreadsheetId ||
+            job?.rows?.[0]?.externalSheetLinks?.directCosts?.spreadsheetId
+          ),
+          invoices: slotDataForVar.invoices,
+          expenses: slotDataForVar.expenses,
+          isAdmin: isSysAdmin,
+        });
+        return (
+          <ConvertVariableRetainerModal
+            job={job}
+            tabName="Confirmed"
+            clientName={clientName || ""}
+            clientSheetId={clientSheetId || ""}
+            masterSheetId={masterSheetId || ""}
+            eligibility={varConvertEligibility}
+            isAdmin={isSysAdmin}
+            onClose={() => setShowConvertVarModal(false)}
+            onConverted={() => {
+              if (typeof onNeedsReload === "function") onNeedsReload();
+              if (typeof onClose === "function") onClose();
+            }}
+          />
+        );
+      })()}
     </div>
   );
 }

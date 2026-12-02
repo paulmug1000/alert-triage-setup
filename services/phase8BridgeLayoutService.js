@@ -62,6 +62,56 @@ if (typeof window !== "undefined") {
 const EXP_AUTO_PREFIX_RE = /^PLACE-EXP/i;
 const INV_AUTO_PREFIX_RE = /^PLACE-INV/i;
 
+/**
+ * Returns true if a child-row relational slot is an empty £0 ghost carrying only a
+ * single blank-row amount formula (e.g. stray `=AG46` with no ref, dates, status, or notes).
+ */
+export function isEmptyGhostFormulaSlot_(item, kind = "invoice") {
+  if (!item || Number(item.row_offset || 0) <= 0) return false;
+  if (Math.abs(Number(item.amount || 0)) >= 0.005) return false;
+
+  const hasCellNotes = item.cell_notes && typeof item.cell_notes === "object"
+    ? Object.values(item.cell_notes).some(Boolean)
+    : false;
+  const hasFieldNotes = item.field_notes && typeof item.field_notes === "object"
+    ? Object.values(item.field_notes).some(Boolean)
+    : false;
+  if (hasCellNotes || hasFieldNotes) return false;
+
+  const cf = item.custom_formulas && typeof item.custom_formulas === "object" ? item.custom_formulas : {};
+  const formulaEntries = Object.entries(cf).filter(
+    ([k, v]) => !k.startsWith("fg:") && typeof v === "string" && v.trim().startsWith("=")
+  );
+  if (formulaEntries.length !== 1) return false;
+
+  if (kind === "invoice") {
+    if (
+      String(item.invoice_ref || "").trim() ||
+      String(item.send_date || "").trim() ||
+      String(item.status || "").trim() ||
+      String(item.cost_month || "").trim() ||
+      Math.abs(Number(item.of_which_recharged || 0)) >= 0.005
+    ) {
+      return false;
+    }
+    return formulaEntries[0][0] === "0";
+  }
+
+  if (kind === "expense") {
+    if (
+      String(item.external_app_id || "").trim() ||
+      String(item.description || "").trim() ||
+      String(item.received_date || "").trim() ||
+      String(item.status || "").trim()
+    ) {
+      return false;
+    }
+    return formulaEntries[0][0] === "1";
+  }
+
+  return false;
+}
+
 function getPackableSlotTier_(item, kind) {
   if (!item?.is_placeholder) return 0; // Real item
   if (kind === "invoice") {
@@ -1388,6 +1438,14 @@ export function packTabJobsToVirtualLayout({
       }
     } else {
       // Standard project or variable retainer: pack real -> manual placeholder -> auto placeholder, 3 per row
+      if (!honorPinnedBridgeLayout) {
+        for (let i = jobInvoices.length - 1; i >= 0; i--) {
+          if (isEmptyGhostFormulaSlot_(jobInvoices[i], "invoice")) jobInvoices.splice(i, 1);
+        }
+        for (let i = jobExpenses.length - 1; i >= 0; i--) {
+          if (isEmptyGhostFormulaSlot_(jobExpenses[i], "expense")) jobExpenses.splice(i, 1);
+        }
+      }
       jobInvoices.sort((a, b) => sortPackableSlots3Tier_(a, b, "invoice"));
       jobExpenses.sort((a, b) => sortPackableSlots3Tier_(a, b, "expense"));
 
@@ -3469,13 +3527,34 @@ export async function verifyPhase8eInputsSemanticParity({ clientName = null, onl
 const INV_SLOT_STARTS_0 = [41, 48, 55];
 const EXP_SLOT_STARTS_0 = [75, 82, 89];
 
-function rewriteFormulaMapForShift_(formulaMap, { oldRow1, newRow1, oldSlotStartCol0 = null, newSlotStartCol0 = null }) {
+function rewriteFormulaMapForShift_(
+  formulaMap,
+  {
+    oldRow1,
+    newRow1,
+    oldSlotStartCol0 = null,
+    newSlotStartCol0 = null,
+    forbidChildToParentScalarRebind = false,
+  }
+) {
   if (!formulaMap || typeof formulaMap !== "object") return { map: {}, changed: false };
   let changed = false;
   const next = {};
   for (const [k, v] of Object.entries(formulaMap)) {
     if (PROTOTYPE_KEYS.has(k)) continue;
     if (isFormulaStr_(v)) {
+      if (
+        forbidChildToParentScalarRebind &&
+        Number.isInteger(oldRow1) &&
+        Number.isInteger(newRow1) &&
+        oldRow1 !== newRow1
+      ) {
+        const selfScalarMatch = String(v).trim().match(/^=\$?(AG|AH)\$?(\d+)$/i);
+        if (selfScalarMatch && Number(selfScalarMatch[2]) === oldRow1) {
+          changed = true;
+          continue;
+        }
+      }
       const rw = rewriteSheetFormulaForRowAndSlotShift(v, {
         oldRow1,
         newRow1,
@@ -3609,8 +3688,44 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
   const invTargets = [];
   const expTargets = [];
 
+  const liveInvs = [];
+  const ghostInvIds = [];
+  for (const inv of invs || []) {
+    if (!isFixedRet && isEmptyGhostFormulaSlot_(inv, "invoice")) {
+      if (inv.id) ghostInvIds.push(inv.id);
+    } else {
+      liveInvs.push(inv);
+    }
+  }
+  const liveExps = [];
+  const ghostExpIds = [];
+  for (const exp of exps || []) {
+    if (!isFixedRet && isEmptyGhostFormulaSlot_(exp, "expense")) {
+      if (exp.id) ghostExpIds.push(exp.id);
+    } else {
+      liveExps.push(exp);
+    }
+  }
+
+  for (let i = 0; i < ghostInvIds.length; i += 200) {
+    const { error: delGhostInvErr } = await supabase
+      .from("pulse_job_invoices")
+      .delete()
+      .in("id", ghostInvIds.slice(i, i + 200))
+      .eq("client_id", ctx.clientId);
+    if (delGhostInvErr) throw new Error(`Failed deleting ghost formula invoices: ${delGhostInvErr.message}`);
+  }
+  for (let i = 0; i < ghostExpIds.length; i += 200) {
+    const { error: delGhostExpErr } = await supabase
+      .from("pulse_job_expenses")
+      .delete()
+      .in("id", ghostExpIds.slice(i, i + 200))
+      .eq("client_id", ctx.clientId);
+    if (delGhostExpErr) throw new Error(`Failed deleting ghost formula expenses: ${delGhostExpErr.message}`);
+  }
+
   if (!isFixedRet && repackSlots) {
-    const sortedInvs = [...(invs || [])].sort((a, b) => sortPackableSlots3Tier_(a, b, "invoice"));
+    const sortedInvs = [...liveInvs].sort((a, b) => sortPackableSlots3Tier_(a, b, "invoice"));
     sortedInvs.forEach((inv, idx) => {
       const targetOff = Math.floor(idx / 3);
       const targetSlot = idx % 3;
@@ -3618,7 +3733,7 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
       invTargets.push({ inv, targetOff, targetSlot, targetOrder: idx });
     });
 
-    const sortedExps = [...(exps || [])].sort((a, b) => sortPackableSlots3Tier_(a, b, "expense"));
+    const sortedExps = [...liveExps].sort((a, b) => sortPackableSlots3Tier_(a, b, "expense"));
     sortedExps.forEach((exp, idx) => {
       const targetOff = Math.floor(idx / 3);
       const targetSlot = idx % 3;
@@ -3627,7 +3742,7 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
     });
   } else {
     const invCountByPeriodIdx = new Map();
-    for (const inv of invs || []) {
+    for (const inv of liveInvs) {
       const pIdx = inv.retainer_period_id ? periodIndexById.get(inv.retainer_period_id) : undefined;
       let off;
       let slot;
@@ -3644,7 +3759,7 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
       invTargets.push({ inv, targetOff: off, targetSlot: slot, targetOrder: Number(inv.slot_order) || 0 });
     }
     const expCountByPeriodIdx = new Map();
-    for (const exp of exps || []) {
+    for (const exp of liveExps) {
       const pIdx = exp.retainer_period_id ? periodIndexById.get(exp.retainer_period_id) : undefined;
       let off;
       let slot;
@@ -3761,6 +3876,7 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
       newRow1: oldRowNum + targetOff,
       oldSlotStartCol0: INV_SLOT_STARTS_0[oldSlot] ?? null,
       newSlotStartCol0: INV_SLOT_STARTS_0[targetSlot] ?? null,
+      forbidChildToParentScalarRebind: oldOff > 0 && targetOff === 0,
     });
     const invSplit = splitEntityFormulasAndNotes({
       entityType: "job_invoice",
@@ -3821,6 +3937,7 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
       newRow1: oldRowNum + targetOff,
       oldSlotStartCol0: EXP_SLOT_STARTS_0[oldSlot] ?? null,
       newSlotStartCol0: EXP_SLOT_STARTS_0[targetSlot] ?? null,
+      forbidChildToParentScalarRebind: oldOff > 0 && targetOff === 0,
     });
     const expSplit = splitEntityFormulasAndNotes({
       entityType: "job_expense",
@@ -3908,7 +4025,14 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
     if (upLmErr) throw new Error(`Failed upserting bridge layout rows: ${upLmErr.message}`);
   }
 
-  const changed = Boolean(jobChanged || invUpdates.length > 0 || expUpdates.length > 0 || layoutChanged);
+  const changed = Boolean(
+    jobChanged ||
+    invUpdates.length > 0 ||
+    expUpdates.length > 0 ||
+    ghostInvIds.length > 0 ||
+    ghostExpIds.length > 0 ||
+    layoutChanged
+  );
   return { synced: true, fullTabRepacked: false, childRowCount: newChildCount, changed };
 }
 
@@ -3964,12 +4088,46 @@ export async function repackClientBridgeLayoutMap(
   for (const tabName of targetTabs) {
     const jobs = jobsBundle.jobsByTab?.[tabName] || [];
     const layoutByKey = jobsBundle.bridgeLayoutByTab?.[tabName] || new Map();
+    const seriesById = jobsBundle.relLookup?.seriesById || new Map();
+    const ghostInvIdsToDelete = [];
+    const ghostExpIdsToDelete = [];
+    const filteredInvByJobId = new Map();
+    const filteredExpByJobId = new Map();
+    for (const job of jobs) {
+      const periods = jobsBundle.retainerPeriodsByJobId.get(job.id) || [];
+      const isFixedRet = isFixedScheduleRetainerJob(job, seriesById) && periods.length > 0;
+      const rawInvs = jobsBundle.invoicesByJobId.get(job.id) || [];
+      const rawExps = jobsBundle.expensesByJobId.get(job.id) || [];
+      if (!isFixedRet) {
+        const keepInvs = [];
+        for (const inv of rawInvs) {
+          if (isEmptyGhostFormulaSlot_(inv, "invoice")) {
+            if (inv.id) ghostInvIdsToDelete.push(inv.id);
+          } else {
+            keepInvs.push(inv);
+          }
+        }
+        const keepExps = [];
+        for (const exp of rawExps) {
+          if (isEmptyGhostFormulaSlot_(exp, "expense")) {
+            if (exp.id) ghostExpIdsToDelete.push(exp.id);
+          } else {
+            keepExps.push(exp);
+          }
+        }
+        filteredInvByJobId.set(job.id, keepInvs);
+        filteredExpByJobId.set(job.id, keepExps);
+      } else {
+        filteredInvByJobId.set(job.id, rawInvs);
+        filteredExpByJobId.set(job.id, rawExps);
+      }
+    }
     const packed = packTabJobsToVirtualLayout({
       jobs,
-      invoicesByJobId: jobsBundle.invoicesByJobId,
-      expensesByJobId: jobsBundle.expensesByJobId,
+      invoicesByJobId: filteredInvByJobId,
+      expensesByJobId: filteredExpByJobId,
       retainerPeriodsByJobId: jobsBundle.retainerPeriodsByJobId,
-      seriesById: jobsBundle.relLookup?.seriesById || new Map(),
+      seriesById,
       bridgeLayoutByEntityKey: layoutByKey,
       honorPinnedBridgeLayout: false,
       startRowNum: 2,
@@ -4098,6 +4256,7 @@ export async function repackClientBridgeLayoutMap(
           newRow1: nextJobRow + ip.rowOffset,
           oldSlotStartCol0: INV_SLOT_STARTS_0[oldSlot] ?? null,
           newSlotStartCol0: INV_SLOT_STARTS_0[ip.slotIndex] ?? null,
+          forbidChildToParentScalarRebind: oldOff > 0 && ip.rowOffset === 0,
         });
         const invSplit = splitEntityFormulasAndNotes({
           entityType: "job_invoice",
@@ -4151,6 +4310,7 @@ export async function repackClientBridgeLayoutMap(
           newRow1: nextJobRow + ep.rowOffset,
           oldSlotStartCol0: EXP_SLOT_STARTS_0[oldSlot] ?? null,
           newSlotStartCol0: EXP_SLOT_STARTS_0[ep.slotIndex] ?? null,
+          forbidChildToParentScalarRebind: oldOff > 0 && ep.rowOffset === 0,
         });
         const expSplit = splitEntityFormulasAndNotes({
           entityType: "job_expense",
@@ -4195,6 +4355,22 @@ export async function repackClientBridgeLayoutMap(
       });
     }
 
+    for (let i = 0; i < ghostInvIdsToDelete.length; i += 200) {
+      const { error: dErr } = await supabase
+        .from("pulse_job_invoices")
+        .delete()
+        .in("id", ghostInvIdsToDelete.slice(i, i + 200))
+        .eq("client_id", ctx.clientId);
+      if (dErr) throw new Error(`Failed deleting ghost formula invoices during repack: ${dErr.message}`);
+    }
+    for (let i = 0; i < ghostExpIdsToDelete.length; i += 200) {
+      const { error: dErr } = await supabase
+        .from("pulse_job_expenses")
+        .delete()
+        .in("id", ghostExpIdsToDelete.slice(i, i + 200))
+        .eq("client_id", ctx.clientId);
+      if (dErr) throw new Error(`Failed deleting ghost formula expenses during repack: ${dErr.message}`);
+    }
     for (let i = 0; i < jobPatches.length; i += 200) {
       const { error: uErr } = await supabase.from("pulse_jobs").upsert(jobPatches.slice(i, i + 200), { onConflict: "id" });
       if (uErr) throw new Error(`Failed upserting pulse_jobs during repack: ${uErr.message}`);
@@ -4229,7 +4405,15 @@ export async function repackClientBridgeLayoutMap(
       if (lErr) throw new Error(`Failed upserting bridge layout rows during repack: ${lErr.message}`);
     }
 
-    if (jobPatches.length + periodPatches.length + invPatches.length + expPatches.length > 0 || staleIds.length > 0) {
+    if (
+      jobPatches.length +
+        periodPatches.length +
+        invPatches.length +
+        expPatches.length +
+        ghostInvIdsToDelete.length +
+        ghostExpIdsToDelete.length > 0 ||
+      staleIds.length > 0
+    ) {
       changedTabs.push(tabName);
     }
   }

@@ -17,7 +17,7 @@
 import { waitUntil } from "@vercel/functions";
 import { getSheetsClient, withRetry, getSheetGid, getSheetTitles, colLetterToNum, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { logPmaActivity } from "./pmaLogger.js";
-import { sanitizeFormulaInput, unwrapSheetId } from "./userPermissions.js";
+import { sanitizeFormulaInput, formatTextForSheetUserEntered, unwrapSheetId } from "./userPermissions.js";
 import { memoryCache, resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient } from "./redisClient.js";
 import { getClients } from "./workspaces.js";
@@ -814,7 +814,7 @@ export async function saveExpenseMetadata({
         data: [
           {
             range: `Outgoings!A${rowNum}:B${rowNum}`,
-            values: [[cleanCategory, cleanVat]],
+            values: [[formatTextForSheetUserEntered(category || ""), cleanVat]],
           },
           {
             range: `Outgoings!E${rowNum}`,

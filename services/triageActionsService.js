@@ -36,7 +36,7 @@ import {
   sanitizeOutgNotesVal_,
 } from "./workspaces.js";
 import { provisionRetainerScheduleInBackground } from "./retainers.js";
-import { applyAlertRemovalToTriageData, prunePrecomputedInBackground_, scheduleWaitUntil_ } from "./alertState.js";
+import { applyAlertRemovalToTriageData, prunePrecomputedInBackground_, scheduleWaitUntil_, reopenUnassignedAlertsInMemory } from "./alertState.js";
 import { getToleranceValues } from "./sharedHelpers.js";
 import { redisClient } from "./redisClient.js";
 import { logPmaActivity } from "./pmaLogger.js";
@@ -45,6 +45,7 @@ import {
   isPlaceholderExpense,
   parseYearMonth,
   toSheetDateFormat,
+  formatTextForSheetUserEntered,
   isJobCostingStyle,
   getJobCostingRowFormulasMap,
   buildJobRowClearAndRestorePlan,
@@ -77,6 +78,42 @@ async function applyBoldItalic(sheets, spreadsheetId, sheetId, startRowIndex, en
       }],
     },
   });
+}
+
+export const TRIAGE_CONFIRMED_PIPELINE_TEXT_ONLY_COLS = new Set([
+  "A", "B", "C", "E", "H", "AB", "AE", "AI", "AJ", "AK",
+  "AQ", "AT", "AX", "BA", "BE", "BH",
+  "BX", "BZ", "CC", "CD", "CE", "CG", "CJ", "CK", "CL", "CN", "CQ", "CR",
+]);
+
+function formatTriageCellValueForSheet_(cell, val, { normalizeJsIsoDates = true, escapeText = true } = {}) {
+  const colMatch = String(cell || "").toUpperCase().match(/^([A-Z]+)/);
+  const col = colMatch ? colMatch[1] : "";
+  const isTextOnlyCol = TRIAGE_CONFIRMED_PIPELINE_TEXT_ONLY_COLS.has(col);
+  let v = String(val ?? "");
+  if (v.startsWith('"') && v.endsWith('"')) v = v.slice(1, -1);
+  if (isTextOnlyCol) {
+    return escapeText ? formatTextForSheetUserEntered(v) : sanitizeFormulaInput(v);
+  }
+  v = v.replace(/^[£$€]/, "");
+  if (normalizeJsIsoDates) {
+    const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const jsDateMatch = v.match(/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(\w{3})\s+(\d{1,2})\s+(\d{4})/);
+    if (jsDateMatch) {
+      const month = jsDateMatch[1];
+      const day = jsDateMatch[2].padStart(2, "0");
+      const year = jsDateMatch[3].slice(-2);
+      return `${day}-${month}-${year}`;
+    }
+    const isoDateMatch = v.match(/^(\d{4})-(\d{2})-(\d{2})(?:T|$)/);
+    if (isoDateMatch) {
+      const year = isoDateMatch[1].slice(-2);
+      const month = MONTHS[parseInt(isoDateMatch[2], 10) - 1] || isoDateMatch[2];
+      const day = isoDateMatch[3];
+      return `${day}-${month}-${year}`;
+    }
+  }
+  return sanitizeFormulaInput(v);
 }
 
 async function writeOutgoingsExpense(sheets, clientSheetId, outgoingsData) {
@@ -183,7 +220,7 @@ async function writeOutgoingsExpense(sheets, clientSheetId, outgoingsData) {
       spreadsheetId: sheetIdClean,
       range: `Outgoings!A${sheetRow}:F${sheetRow}`,
       valueInputOption: "USER_ENTERED",
-      requestBody: { values: [[sanitizeFormulaInput(String(categoryName || "")), sanitizeFormulaInput(String(vatCharged || "No")), "Next", "Next", "100%", "100%"]] },
+      requestBody: { values: [[formatTextForSheetUserEntered(String(categoryName || "")), sanitizeFormulaInput(String(vatCharged || "No")), "Next", "Next", "100%", "100%"]] },
       _skipFormulaRecompute: true,
     });
     await applySheetFontFormat(sheets, sheetIdClean, "Outgoings", sheetRow - 1, sheetRow, 0, 50, "Arial", 9);
@@ -1600,20 +1637,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         if (DAYS_TO_PAY_COLS.has(colLetters)) {
           return daysVal(val);
         }
-        let v = String(val ?? "");
-        if (v.startsWith('"') && v.endsWith('"')) v = v.slice(1, -1);
-        const jsDateMatch = v.match(/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(\w{3})\s+(\d{1,2})\s+(\d{4})/);
-        if (jsDateMatch) {
-          const day = jsDateMatch[2].padStart(2, "0");
-          const yr = jsDateMatch[3].slice(-2);
-          return `${day}-${jsDateMatch[1]}-${yr}`;
-        }
-        const isoMatch = v.match(/^(\d{4})-(\d{2})-(\d{2})(?:T|$)/);
-        if (isoMatch) {
-          const month = MONTHS_NEW[parseInt(isoMatch[2], 10) - 1] || isoMatch[2];
-          return `${isoMatch[3]}-${month}-${isoMatch[1].slice(-2)}`;
-        }
-        return sanitizeFormulaInput(v);
+        return formatTriageCellValueForSheet_(cell, val, { normalizeJsIsoDates: true, escapeText: true });
       };
 
       const isProtectedJobCol = (colLetters) => {
@@ -2266,18 +2290,14 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
     // Batch write all cells, always prefixed with the tab name
     if (cellUpdates.length > 0) {
 
-      // Sanitise values before writing:
-      // 1. Strip surrounding quotes - Claude sometimes writes "" for empty, which would
-      //    appear as literal quote characters in the sheet rather than a blank cell.
-      // 2. Reformat JS date strings (e.g. "Mon Mar 23 2026 00:00:00 GMT+0000") to "23-Mar-26"
-      const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-      const sanitiseValue = (val) => {
+      const sanitiseValue = (val, cell = "") => {
+        if (writeTab === "Confirmed" || writeTab === "Pipeline") {
+          return formatTriageCellValueForSheet_(cell, val, { normalizeJsIsoDates: true, escapeText: false });
+        }
         let v = String(val ?? "");
-        // Strip surrounding double quotes (e.g. "" → empty, "foo" → foo)
         if (v.startsWith('"') && v.endsWith('"')) v = v.slice(1, -1);
-        // Strip leading currency symbols so numbers are stored as numeric values
         v = v.replace(/^[£$€]/, "");
-        // Detect JS Date toString format: "Mon Mar 23 2026 00:00:00 GMT..."
+        const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
         const jsDateMatch = v.match(/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(\w{3})\s+(\d{1,2})\s+(\d{4})/);
         if (jsDateMatch) {
           const month = jsDateMatch[1];
@@ -2285,7 +2305,6 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
           const year = jsDateMatch[3].slice(-2);
           return `${day}-${month}-${year}`;
         }
-        // Also handle ISO date strings (e.g. "2026-03-23T00:00:00.000Z")
         const isoDateMatch = v.match(/^(\d{4})-(\d{2})-(\d{2})(?:T|$)/);
         if (isoDateMatch) {
           const year = isoDateMatch[1].slice(-2);
@@ -2296,17 +2315,14 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         return sanitizeFormulaInput(v);
       };
 
-      // Columns that must always be stored as text, never as numbers.
-      // Invoice references (AQ/AX/BE), App IDs (BX/CF/CN), project codes (AC),
-      // client name (A), job name (B), VAT setting (AI).
-      const TEXT_ONLY_COLS = new Set(["A", "B", "AC", "AI", "AQ", "AX", "BE", "BX", "CF", "CN"]);
       const forceText = (cell, val) => {
-        // Extract column letters from cell reference e.g. "AQ65" → "AQ"
-        const colMatch = cell.match(/^([A-Z]+)/);
+        const colMatch = String(cell || "").toUpperCase().match(/^([A-Z]+)/);
         const col = colMatch ? colMatch[1] : "";
-        if (TEXT_ONLY_COLS.has(col) && /^\d+$/.test(String(val).trim())) {
-          // Prefix with apostrophe to force Sheets to treat as text
-          return `'${val}`;
+        if ((writeTab === "Confirmed" || writeTab === "Pipeline") && TRIAGE_CONFIRMED_PIPELINE_TEXT_ONLY_COLS.has(col)) {
+          return formatTextForSheetUserEntered(val);
+        }
+        if (writeTab === "Outgoings" && (col === "A" || col === "B" || col === "C" || col === "D")) {
+          return formatTextForSheetUserEntered(val);
         }
         return sanitizeFormulaInput(String(val ?? ""));
       };
@@ -2410,7 +2426,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
 
       const baseUpdates = safeCellUpdates.map((u) => ({
         ...u,
-        sanitisedValue: sanitiseValue(u.value),
+        sanitisedValue: sanitiseValue(u.value, u.cell),
       }));
 
       let liveFormulasByCell = {};
@@ -2917,10 +2933,10 @@ export async function handleDeleteJob(req, res, sheets) {
       }
     }
 
-    // Read A1:AM5000 so rows beyond 2000 and moved rows are always found reliably
+    // Read A1:CR5000 so rows beyond 2000, moved rows, and invoice/expense slots for alert reopening are captured reliably
     const tabResp = await sheets.spreadsheets.values.get({
       spreadsheetId: clientSheetId,
-      range: `${tabName}!A1:AM5000`,
+      range: `${tabName}!A1:${tabName === "Confirmed" ? "CR" : "AM"}5000`,
       valueRenderOption: "UNFORMATTED_VALUE",
     });
     const tabRows = tabResp.data.values || [];
@@ -2973,6 +2989,24 @@ export async function handleDeleteJob(req, res, sheets) {
 
     const isJobCosting = isJobCostingStyle({ headers: tabRows[0] || [] });
     const rowNumsToClear = rowsToBlank.map(r => r + 1);
+    const triageDelInvNos = [];
+    const triageDelExpIds = [];
+    if (tabName === "Confirmed") {
+      for (const rIdx of rowsToBlank) {
+        const rArr = tabRows[rIdx] || [];
+        for (const baseCol of [41, 48, 55]) {
+          const ref = String(rArr[baseCol + 1] || "").trim();
+          const st = String(rArr[baseCol + 4] || "").trim();
+          if (ref && !isPlaceholderInvoice(ref, st)) triageDelInvNos.push(ref);
+        }
+        for (const baseCol of [75, 82, 89]) {
+          const extId = String(rArr[baseCol + 6] || "").trim();
+          const desc = String(rArr[baseCol] || "").trim();
+          const st = String(rArr[baseCol + 5] || "").trim();
+          if (extId && !isPlaceholderExpense(extId, desc, st)) triageDelExpIds.push(extId);
+        }
+      }
+    }
     const { clearRanges, restoreData } = buildJobRowClearAndRestorePlan({
       sheetName: tabName,
       rowNums: rowNumsToClear,
@@ -3064,6 +3098,15 @@ export async function handleDeleteJob(req, res, sheets) {
     }).catch(e => console.error("PMA log failed:", e));
 
     await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, alert?.clientName || "").catch(() => { });
+    if (tabName === "Confirmed" && (triageDelInvNos.length > 0 || triageDelExpIds.length > 0)) {
+      await reopenUnassignedAlertsInMemory(sheets, {
+        acSheetId: automationCommanderSheetId,
+        clientName: alert?.clientName || "",
+        clientSheetId,
+        invoiceNos: triageDelInvNos,
+        expenseIds: triageDelExpIds,
+      }).catch(() => { });
+    }
     await invalidatePmaClientCache(
       clientSheetId || null,
       alert?.masterSheetId || alert?.masterId || null,

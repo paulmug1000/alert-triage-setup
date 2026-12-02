@@ -28,7 +28,7 @@ import {
   resolveSupabaseSheetContext,
 } from "./masterEngineService.js";
 import { logPmaActivity } from "./pmaLogger.js";
-import { sanitizeFormulaInput } from "./userPermissions.js";
+import { sanitizeFormulaInput, formatTextForSheetUserEntered } from "./userPermissions.js";
 import {
   NO_END_DATE_SHEET_VALUE,
   toSheetDateFormat,
@@ -1026,11 +1026,11 @@ function buildConfirmedParentWriteSlices(rowNum, job, isJobCosting) {
       : (endRaw ? (toSheetDateFormat(endRaw) || sanitizeFormulaInput(endRaw)) : "");
   const startDateVal = startRaw ? (toSheetDateFormat(startRaw) || sanitizeFormulaInput(startRaw)) : "";
 
-  rowArray[0] = sanitizeFormulaInput(String(job.client || "").trim());
-  rowArray[1] = sanitizeFormulaInput(String(job.jobName || "").trim());
+  rowArray[0] = formatTextForSheetUserEntered(String(job.client || "").trim());
+  rowArray[1] = formatTextForSheetUserEntered(String(job.jobName || "").trim());
   // Leave Date conf (col D / index 3) blank for Initial Invoice Setup imports
-  rowArray[34] = job.vat === "No" ? "No" : "Yes"; // AI: VAT?
-  rowArray[35] = sanitizeFormulaInput(String(job.projectRetainer || "Project")); // AJ: Project / retainer
+  rowArray[34] = formatTextForSheetUserEntered(job.vat === "No" ? "No" : "Yes"); // AI: VAT?
+  rowArray[35] = formatTextForSheetUserEntered(String(job.projectRetainer || "Project")); // AJ: Project / retainer
   rowArray[39] = 1; // AN: 100% likelihood
 
   if (isJobCosting) {

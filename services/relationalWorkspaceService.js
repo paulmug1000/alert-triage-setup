@@ -44,7 +44,7 @@ import {
   normalizeLikelihoodInput,
   canonicalizeInvoiceStatus,
   canonicalizeExpenseStatus,
-  formatInvoiceRefForSheet,
+  stripSheetTextEscape,
   isPlaceholderInvoice,
   isPlaceholderExpense,
   parseVariableRetainerTag,
@@ -2480,6 +2480,10 @@ export async function updateOutgoingNoteDirect({
 
   const headerRow = Array.isArray(bp?.values_grid?.[0]) ? bp.values_grid[0] : [];
   const existingNote = String(existing.cell_notes?.[String(colIdx)] || "");
+  const prevNoteBlocks = existingNote ? (parseOutgoingsNotePartsLocal_(existingNote).blocks || []) : [];
+  const prevAppIds = prevNoteBlocks
+    .filter((b) => b?.appId && !isPlaceholderExpense(b.appId, b.description, b.status))
+    .map((b) => String(b.appId).trim());
   let finalTopNote = typeof topNote === "string" ? topNote.trim() : "";
   if (topNote === undefined) {
     finalTopNote = parseOutgoingsNotePartsLocal_(existingNote).topNote;
@@ -2610,6 +2614,16 @@ export async function updateOutgoingNoteDirect({
     scheduleBackgroundClientRecompute_(sbCtx);
   }
 
+  const newAppIds = blocks !== undefined
+    ? resolvedBlocks
+        .filter((b) => b?.appId && !isPlaceholderExpense(b.appId, b.description, b.status))
+        .map((b) => String(b.appId).trim())
+    : prevAppIds;
+  const newAppIdsLower = new Set(newAppIds.map((id) => id.toLowerCase()));
+  const removedAppIds = blocks !== undefined
+    ? prevAppIds.filter((id) => !newAppIdsLower.has(id.toLowerCase()))
+    : [];
+
   return {
     handled: true,
     success: true,
@@ -2621,6 +2635,8 @@ export async function updateOutgoingNoteDirect({
     blockCount: Array.isArray(blocks) ? blocks.length : 0,
     cellTotal,
     updatedCosCell,
+    assignedAppIds: newAppIds,
+    removedAppIds,
     clientName: sbCtx.clientName,
     masterSheetId: sbCtx.masterSheetId,
   };
@@ -2653,6 +2669,8 @@ export async function updateOutgoingNotesBatchDirect({
   const touched = new Map();
   const entryPayloads = [];
   const touchedCosColIndices = new Set();
+  const batchPrevAppIds = [];
+  const batchAssignedAppIds = [];
 
   for (const u of validUpdates) {
     const colIdx = resolveMonthlyColIdx_(u.periodYm || u.colLetter, ymLookups.Outgoings.ymToCol);
@@ -2708,7 +2726,21 @@ export async function updateOutgoingNotesBatchDirect({
       }
     }
 
+    const prevCellNote = String(st.cell_notes?.[String(colIdx)] || "");
+    if (prevCellNote) {
+      for (const pb of parseOutgoingsNotePartsLocal_(prevCellNote).blocks || []) {
+        if (pb?.appId && !isPlaceholderExpense(pb.appId, pb.description, pb.status)) {
+          batchPrevAppIds.push(String(pb.appId).trim());
+        }
+      }
+    }
+
     const noteStr = formatOutgoingsNoteBlocksLocal_(u.topNote || "", resolvedBlocks, { blankLineBeforeBlocks: false, normalizeDates: true });
+    for (const nb of resolvedBlocks) {
+      if (nb?.appId && !isPlaceholderExpense(nb.appId, nb.description, nb.status)) {
+        batchAssignedAppIds.push(String(nb.appId).trim());
+      }
+    }
     const cellTotal = resolvedBlocks
       .filter((b) => !String(b?.appId || "").startsWith("UNRECON-GAP"))
       .reduce((sum, b) => sum + (parseFloat(b?.amount) || 0), 0);
@@ -2776,11 +2808,16 @@ export async function updateOutgoingNotesBatchDirect({
     scheduleBackgroundClientRecompute_(sbCtx);
   }
 
+  const assignedAppIdSetLower = new Set(batchAssignedAppIds.map((id) => id.toLowerCase()));
+  const removedAppIds = [...new Set(batchPrevAppIds.filter((id) => !assignedAppIdSetLower.has(id.toLowerCase())))];
+
   return {
     handled: true,
     success: true,
     updatedCount: validUpdates.length,
     updatedCosCells,
+    assignedAppIds: [...new Set(batchAssignedAppIds)],
+    removedAppIds,
     clientName: sbCtx.clientName,
     masterSheetId: sbCtx.masterSheetId,
   };
@@ -5498,7 +5535,7 @@ export async function updateJobFieldsDirect({
             if (slotGlobalIdx < activeInvoices.length) {
               const inv = activeInvoices[slotGlobalIdx];
               const amt = parseMoneyField_(inv.amount);
-              const ref = formatInvoiceRefForSheet(inv.ref || "");
+              const ref = stripSheetTextEscape(inv.ref || "");
               const sent = toSheetDateFormat(inv.sentDate) || "";
               const days = parseInt(inv.daysToPay, 10) || daysToPayDefault;
               const st = sanitizeFormulaInput(canonicalizeInvoiceStatus(inv.status) || "");
@@ -6434,7 +6471,7 @@ export async function addNewJobDirect({
     const amt = parseFloat(inv.amount) || 0;
     const rechAmt = isConfTarget ? Math.round((parseFloat(inv.ofWhichRechgd) || 0) * 100) / 100 : 0;
     const costMonth = isConfTarget && rechAmt > 0 ? sanitizeFormulaInput(String(inv.costMonth || "").trim()) : "";
-    const ref = formatInvoiceRefForSheet(inv.invoiceNo || "");
+    const ref = stripSheetTextEscape(inv.invoiceNo || "");
     const sent = toSheetDateFormat(inv.sentDate);
     let days = clientDefaultDays;
     if (inv.daysToPay !== undefined && inv.daysToPay !== null && inv.daysToPay !== "") {
@@ -7110,11 +7147,11 @@ export async function updateInvoiceSlotDirect({
         }
       }
 
-      const deletedRowSnapshot = deleteSlot && valuesGrid[vTargetRowNum - 1]
+      const deletedRowSnapshot = valuesGrid[vTargetRowNum - 1]
         ? [...valuesGrid[vTargetRowNum - 1]]
         : null;
       const baseCol = vTargetSlotNum === 1 ? 41 : vTargetSlotNum === 2 ? 48 : 55;
-      const deletedSlotRef = deleteSlot && deletedRowSnapshot
+      const deletedSlotRef = deletedRowSnapshot
         ? String(deletedRowSnapshot[baseCol + 1] ?? "").trim()
         : "";
 
@@ -7139,7 +7176,7 @@ export async function updateInvoiceSlotDirect({
         : writeFull7Cols
           ? [
             invoice.amount || 0,
-            formatInvoiceRefForSheet(invoice.invoiceNo || ""),
+            stripSheetTextEscape(invoice.invoiceNo || ""),
             formattedSentDate,
             invoice.daysToPay || 30,
             sanitizeFormulaInput(sanitizedInvStatus),
@@ -7148,7 +7185,7 @@ export async function updateInvoiceSlotDirect({
           ]
           : [
             invoice.amount || 0,
-            formatInvoiceRefForSheet(invoice.invoiceNo || ""),
+            stripSheetTextEscape(invoice.invoiceNo || ""),
             formattedSentDate,
             invoice.daysToPay || 30,
             sanitizeFormulaInput(sanitizedInvStatus),
@@ -7272,7 +7309,7 @@ export async function updateInvoiceSlotDirect({
         effectiveRevenue,
         varRetUpdatedRev,
         unlinkExternalRevenue: shouldUnlinkExternalRevenue,
-        invRefWritten: !deleteSlot ? formatInvoiceRefForSheet(invoice.invoiceNo || "") : "",
+        invRefWritten: !deleteSlot ? stripSheetTextEscape(invoice.invoiceNo || "") : "",
         effectiveBudgetOrRevenue: { invoice: effectiveRevenue },
       };
     },
@@ -7362,6 +7399,11 @@ export async function updateExpenseSlotDirect({
 
   const { effectiveTab, parsedRow, parsedSlot, job, existingSlot } = resolved;
   if (!job?.id) return { handled: false };
+  const prevExpAppId = existingSlot?.external_app_id ? String(existingSlot.external_app_id).trim() : "";
+  const deletedSlotAppId = (
+    prevExpAppId &&
+    !isPlaceholderExpense(prevExpAppId, existingSlot?.description || "", existingSlot?.status || "")
+  ) ? prevExpAppId : "";
   const effectiveSlotNum = parsedSlot >= 1 && parsedSlot <= 3 ? parsedSlot : 1;
   const singleExpParentRow = parseValidSheetRow_(job.sheet_row_num);
   const singleExpOffset = existingSlot ? Number(existingSlot.row_offset || 0) : (singleExpParentRow !== null && parsedRow >= singleExpParentRow ? parsedRow - singleExpParentRow : 0);
@@ -7505,6 +7547,7 @@ export async function updateExpenseSlotDirect({
     success: true,
     deleted: Boolean(deleteSlot),
     ...(deleteSlot ? { deletedRowNum: realRowNum, deletedSlotNum: m.vTargetSlotNum } : {}),
+    ...(deletedSlotAppId ? { deletedSlotAppId } : {}),
     rowNum: realRowNum,
     slotNum: m.vTargetSlotNum,
     jobUuid: reconcRes.job.id,
@@ -7710,7 +7753,7 @@ export async function assignInvoiceToJobDirect({
         const formattedSent = inv.sentDate ? (toSheetDateFormat(inv.sentDate) || inv.sentDate) : "";
         const days = parseInt(inv.daysToPay, 10) || 30;
         const invAmt = parseFloat(inv.amount) || 0;
-        const invRef = formatInvoiceRefForSheet(inv.invoiceNo || "");
+        const invRef = stripSheetTextEscape(inv.invoiceNo || "");
         const invStatus = sanitizeFormulaInput(inv.status ? canonicalizeInvoiceStatus(inv.status) : "Sent");
         const rechNum = isConfTab ? Math.max(0, Math.round((parseFloat(inv.ofWhichRechgd) || 0) * 100) / 100) : 0;
         const rechVal = rechNum > 0 ? rechNum : "";
@@ -8138,7 +8181,7 @@ export async function moveInvoiceToJobDirect({
 
   const daysToPay = parseInt(invoice.daysToPay, 10) || 30;
   const invAmt = parseFloat(invoice.amount) || 0;
-  const invRef = formatInvoiceRefForSheet(invoice.invoiceNo || invoice.ref || "");
+  const invRef = stripSheetTextEscape(invoice.invoiceNo || invoice.ref || "");
   const invStatus = sanitizeFormulaInput(invoice.status ? canonicalizeInvoiceStatus(invoice.status) : "Sent");
   const formattedSentDate = invoice.sentDate ? (toSheetDateFormat(invoice.sentDate) || invoice.sentDate) : "";
 
@@ -8576,7 +8619,7 @@ export async function createJobFromInvoiceDirect({
   if (insJobErr) throw new Error(`Failed inserting job from invoice: ${insJobErr.message}`);
 
   const invAmt = parseFloat(invoice.amount) || 0;
-  const invRef = formatInvoiceRefForSheet(invoice.invoiceNo || "");
+  const invRef = stripSheetTextEscape(invoice.invoiceNo || "");
   const invSent = toSheetDateFormat(invoice.sentDate);
   const invStatus = sanitizeFormulaInput(canonicalizeInvoiceStatus(invoice.status) || "");
   const invCm = invRechgd > 0 ? sanitizeFormulaInput(String(invoice.costMonth || "").trim()) : "";
@@ -9134,6 +9177,7 @@ export async function batchAssignOrUnassignJobItemsDirect({
   let assignedCount = 0;
   const resolvedAlertKeys = [];
   const unassignedInvoiceNos = [];
+  const unassignedExpenseIds = [];
 
   const reconcRes = await reconcileAndPersistJobSlotsDirect_({
     sbCtx,
@@ -9166,6 +9210,17 @@ export async function batchAssignOrUnassignJobItemsDirect({
             const refCol = p.slotNum === 1 ? 42 : p.slotNum === 2 ? 49 : 56;
             const removedRef = String(snapshot[refCol] || "").trim();
             if (removedRef && !isPlaceholderInvoice(removedRef)) unassignedInvoiceNos.push(removedRef);
+          } else if (itemType !== "invoice" && snapshot) {
+            const expIdCol = p.slotNum === 1 ? 81 : p.slotNum === 2 ? 88 : 95;
+            const expDescCol = expIdCol - 6;
+            const expStatusCol = expIdCol - 1;
+            const removedAppId = String(snapshot[expIdCol] || "").trim();
+            if (
+              removedAppId &&
+              !isPlaceholderExpense(removedAppId, String(snapshot[expDescCol] || ""), String(snapshot[expStatusCol] || ""))
+            ) {
+              unassignedExpenseIds.push(removedAppId);
+            }
           }
           const blankVals = ["", "", "", "", "", "", ""];
           const w = applySlotWriteToGroup_(group, itemType, p.rowNum, p.slotNum, blankVals);
@@ -9286,6 +9341,7 @@ export async function batchAssignOrUnassignJobItemsDirect({
     unassignedCount,
     resolvedAlertKeys,
     unassignedInvoiceNos,
+    unassignedExpenseIds,
     allRowsMapped,
     matchedJobName: reconcRes.job.job_name || "",
     matchedJobClient: reconcRes.job.customer_name || "",
@@ -9400,7 +9456,7 @@ export async function moveAccountingItemToJobDirect({
       const trancheVals = itemType === "invoice"
         ? [
           s.amount ?? "",
-          formatInvoiceRefForSheet(s.invoice_ref || ""),
+          stripSheetTextEscape(s.invoice_ref || ""),
           s.send_date ? (toSheetDateFormat(s.send_date) || s.send_date) : "",
           s.days_to_pay || 30,
           sanitizeFormulaInput(canonicalizeInvoiceStatus(s.status || "")),
@@ -9864,11 +9920,18 @@ export async function deleteJobDirect({
     }
   }
 
-  const { data: invRows } = await supabase
-    .from("pulse_job_invoices")
-    .select("*")
-    .eq("client_id", sbCtx.clientId)
-    .eq("job_id", job.id);
+  const [{ data: invRows }, { data: expRows }] = await Promise.all([
+    supabase
+      .from("pulse_job_invoices")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .eq("job_id", job.id),
+    supabase
+      .from("pulse_job_expenses")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .eq("job_id", job.id),
+  ]);
 
   if (allowFixedRetainerWithGuard) {
     for (const inv of invRows || []) {
@@ -9970,6 +10033,23 @@ export async function deleteJobDirect({
   }
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, [jobEffectiveTab]);
+  const unassignedExpenses = [];
+  for (const exp of expRows || []) {
+    const extId = String(exp.external_app_id || "").trim();
+    const desc = String(exp.description || "").trim();
+    const st = String(exp.status || "").trim();
+    if (extId && !isPlaceholderExpense(extId, desc, st)) {
+      unassignedExpenses.push({
+        appId: extId,
+        description: desc,
+        amount: parseNumericOrDefault_(exp.amount, 0),
+        status: st,
+        slotNum: Number(exp.slot_index || 0) + 1,
+        rowNum: Number(job.sheet_row_num || 0) + Number(exp.row_offset || 0),
+      });
+    }
+  }
+
   return {
     handled: true,
     success: true,
@@ -9981,6 +10061,7 @@ export async function deleteJobDirect({
     endClient: job.customer_name || "",
     jobName: job.job_name || "",
     unassignedInvoices,
+    unassignedExpenses,
     clientName: sbCtx.clientName,
     masterSheetId: sbCtx.masterSheetId,
   };

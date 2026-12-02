@@ -214,10 +214,22 @@ export class NativeGridTab {
     this.rowGroups = Array.isArray(rowGroups) ? JSON.parse(JSON.stringify(rowGroups)) : [];
     this.isRemote = isRemote;
     this.textCols = new Set();
-    if (sheetRole === "master" && name === "InvFromApp") {
-      this.textCols = new Set([0, 2, 3]);
+    if (sheetRole === "master" && (name === "InvFromApp" || name === "InvAppList")) {
+      this.textCols = new Set([0, 1, 2, 3, 18]);
     } else if (sheetRole === "master" && name === "JnlsFromApp") {
       this.textCols = new Set([0, 5, 8]);
+    } else if (sheetRole === "master" && (name === "DataFromCRM" || name === "CRMList")) {
+      this.textCols = new Set([0]);
+    } else if (sheetRole === "client" && (name === "Confirmed" || name === "Pipeline")) {
+      this.textCols = new Set([
+        0, 1, 2, 4, 7, 27, 30, 34, 35, 36,
+        42, 45, 49, 52, 56, 59,
+        75, 77, 80, 81, 82, 84, 87, 88, 89, 91, 94, 95,
+      ]);
+    } else if (sheetRole === "client" && name === "Outgoings") {
+      this.textCols = new Set([0, 1, 2, 3]);
+    } else if (sheetRole === "client" && name === "OutgNotes") {
+      this.textCols = new Set(Array.from({ length: 48 }, (_, idx) => idx));
     }
     this.dirty = false;
     this.mutationPhases = [];
@@ -420,9 +432,10 @@ export class NativeGridTab {
         let remoteVal = rawVal;
         if (isFormula && typeof rawVal === "string" && rawVal.trim().startsWith("=")) {
           remoteVal = rawVal.trim();
-        } else if (isRef && typeof rawVal === "string" && rawVal !== "" && !rawVal.startsWith("'")) {
-          remoteVal = `'${rawVal}`;
-        } else if (typeof rawVal === "string" && !isRef) {
+        } else if (isTextCol && rawVal !== "" && rawVal !== null && rawVal !== undefined) {
+          const s = String(rawVal);
+          remoteVal = s.startsWith("'") ? s : `'${s}`;
+        } else if (typeof rawVal === "string" && !isTextCol) {
           remoteVal = sanitizeSheetCell_(rawVal);
         } else {
           remoteVal = formatDateForUserEntered_(rawVal);

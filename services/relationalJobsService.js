@@ -244,6 +244,71 @@ function hasAnyPopulatedInRange_(vRow, fRow, rowNotes, startCol, endExclusive) {
 }
 
 /**
+ * Returns true if a slot contains only a dead blank-evaluating formula (e.g. stray `=AG46`
+ * on an empty/overflow child row) with no values, refs, dates, notes, or companion formulas.
+ */
+export function isDeadBlankFormulaSlot_(
+  r0,
+  vRow = [],
+  fRow = [],
+  rowNotes = null,
+  slotDef,
+  isExpSlot = false,
+  { isEmptyRow = false, rowOffset = 0 } = {}
+) {
+  if (!slotDef || (rowOffset === 0 && !isEmptyRow)) return false;
+  const amtRel = isExpSlot ? 1 : 0;
+  const amtCol = slotDef.startCol + amtRel;
+  const amtFormula = fRow[amtCol];
+  if (!isFormulaStr_(amtFormula)) return false;
+
+  for (let rel = 0; rel < slotDef.colCount; rel++) {
+    const c = slotDef.startCol + rel;
+    if (rowNotes && rowNotes.has(c)) return false;
+    if (rel !== amtRel && isFormulaStr_(fRow[c])) return false;
+
+    const v = vRow[c];
+    if (rel === amtRel) {
+      if (isNonEmptyCell_(v)) {
+        const num = parseNumericOrDefault_(v, NaN);
+        if (Number.isNaN(num) || Math.abs(num) >= 0.005) return false;
+      }
+      continue;
+    }
+    if ((!isExpSlot && rel === 3) || (isExpSlot && rel === 4)) {
+      if (isNonEmptyCell_(v) && parseNumericOrDefault_(v, NaN) !== 30) return false;
+      continue;
+    }
+    if (isExpSlot && rel === 2) {
+      if (isNonEmptyCell_(v) && !/^(yes|no)$/i.test(String(v).trim())) return false;
+      continue;
+    }
+    if (!isExpSlot && rel === 5) {
+      if (isNonEmptyCell_(v)) {
+        const rechNum = parseNumericOrDefault_(v, NaN);
+        if (Number.isNaN(rechNum) || Math.abs(rechNum) >= 0.005) return false;
+      }
+      continue;
+    }
+    if (isNonEmptyCell_(v)) return false;
+  }
+
+  const row1 = Number(r0) + 1;
+  const selfScalarRefMatch = String(amtFormula).trim().match(/^=\$?(AG|AH)\$?(\d+)$/i);
+  const targetColIdx = selfScalarRefMatch
+    ? (selfScalarRefMatch[1].toUpperCase() === "AG" ? 32 : 33)
+    : -1;
+  const refsOwnBlankScalar = Boolean(
+    selfScalarRefMatch &&
+    Number(selfScalarRefMatch[2]) === row1 &&
+    !isNonEmptyCell_(vRow[targetColIdx]) &&
+    !isFormulaStr_(fRow[targetColIdx])
+  );
+
+  return Boolean(refsOwnBlankScalar || (isEmptyRow && rowOffset > 0));
+}
+
+/**
  * Distinguishes active Confirmed/Pipeline job/child rows from pre-filled empty template rows.
  */
 function isActiveJobOrChildRow_(r0, vRow, fRow, rowNotes, { tabName, isJobCosting }) {
@@ -261,10 +326,19 @@ function isActiveJobOrChildRow_(r0, vRow, fRow, rowNotes, { tabName, isJobCostin
     return true;
   }
 
-  // Ignore bare template-default slot cells (Days to pay = 30 / VAT? = Yes|No) when all slot content is empty
-  const isSlotBlockPopulated = (slotBase, isExpSlot) => {
-    for (let rel = 0; rel < 7; rel++) {
-      const c = slotBase + rel;
+  const isEmptyRow =
+    !isNonEmptyCell_(vRow[32]) &&
+    !isNonEmptyCell_(vRow[33]) &&
+    !isFormulaStr_(fRow[32]) &&
+    !isFormulaStr_(fRow[33]);
+
+  // Ignore bare template-default slot cells (Days to pay = 30 / VAT? = Yes|No) and dead blank formulas
+  const isSlotBlockPopulated = (def, isExpSlot) => {
+    if (isDeadBlankFormulaSlot_(r0, vRow, fRow, rowNotes, def, isExpSlot, { isEmptyRow, rowOffset: 1 })) {
+      return false;
+    }
+    for (let rel = 0; rel < def.colCount; rel++) {
+      const c = def.startCol + rel;
       if (c >= (isExpSlot ? 96 : revCalcStart)) break;
       if (rowNotes && rowNotes.has(c)) return true;
       if (isFormulaStr_(fRow[c])) return true;
@@ -276,11 +350,11 @@ function isActiveJobOrChildRow_(r0, vRow, fRow, rowNotes, { tabName, isJobCostin
     }
     return false;
   };
-  for (const base of [41, 48, 55]) {
-    if (isSlotBlockPopulated(base, false)) return true;
+  for (const def of getInvoiceSlotDefs_(tabName)) {
+    if (isSlotBlockPopulated(def, false)) return true;
   }
-  for (const base of [75, 82, 89]) {
-    if (isSlotBlockPopulated(base, true)) return true;
+  for (const def of getExpenseSlotDefs_()) {
+    if (isSlotBlockPopulated(def, true)) return true;
   }
 
   if (rowNotes) {
@@ -322,7 +396,7 @@ function isActiveJobOrChildRow_(r0, vRow, fRow, rowNotes, { tabName, isJobCostin
 /**
  * Determines if an active contiguous row directly below an existing job is an invoice/expense overflow child row.
  */
-function isOverflowChildRow_(vRow, fRow, rowNotes, parentJob, { tabName, isJobCosting }) {
+function isOverflowChildRow_(vRow, fRow, rowNotes, parentJob, { tabName, isJobCosting, r0 = 0 }) {
   if (!parentJob) return false;
   if (vRow[30] && parseVariableRetainerTag(vRow[30])) return false;
 
@@ -335,27 +409,35 @@ function isOverflowChildRow_(vRow, fRow, rowNotes, parentJob, { tabName, isJobCo
   const identityMatchesParent = (rClient === "" && rJob === "") || isExplicitSameJobChild;
   if (!identityMatchesParent) return false;
 
-  const revCalcStart = tabName === "Confirmed" ? 62 : 60;
+  const revEmpty = !isNonEmptyCell_(vRow[32]) && !isFormulaStr_(fRow[32]);
+  const dcEmpty = !isNonEmptyCell_(vRow[33]) && !isFormulaStr_(fRow[33]);
+  const isEmptyRow = !isExplicitSameJobChild && revEmpty && dcEmpty;
+
+  const slotListPopulated = (defs, isExpSlot) =>
+    defs.some((def) => {
+      if (isDeadBlankFormulaSlot_(r0, vRow, fRow, rowNotes, def, isExpSlot, { isEmptyRow, rowOffset: 1 })) {
+        return false;
+      }
+      return hasAnyPopulatedInRange_(vRow, fRow, rowNotes, def.startCol, def.startCol + def.colCount);
+    });
   const hasInvoicesOrExpenses =
-    hasAnyPopulatedInRange_(vRow, fRow, rowNotes, 41, revCalcStart) ||
-    hasAnyPopulatedInRange_(vRow, fRow, rowNotes, 75, 96);
+    slotListPopulated(getInvoiceSlotDefs_(tabName), false) ||
+    slotListPopulated(getExpenseSlotDefs_(), true);
 
   if (!isExplicitSameJobChild && !hasInvoicesOrExpenses) {
     return false;
   }
 
   if (isJobCosting) {
-    const revEmpty =
+    const jcRevEmpty =
       (!isNonEmptyCell_(vRow[8]) || parseNumericOrDefault_(vRow[8], 0) === 0) &&
       !isFormulaStr_(fRow[8]);
     const jcDatesEmpty = !isNonEmptyCell_(vRow[5]) && !isNonEmptyCell_(vRow[6]);
     const rechEmpty = !isNonEmptyCell_(vRow[17]) || parseNumericOrDefault_(vRow[17], 0) === 0;
     const revFormulaSafe = !isNonEmptyCell_(vRow[32]);
-    return revEmpty && jcDatesEmpty && rechEmpty && revFormulaSafe;
+    return jcRevEmpty && jcDatesEmpty && rechEmpty && revFormulaSafe;
   }
 
-  const revEmpty = !isNonEmptyCell_(vRow[32]) && !isFormulaStr_(fRow[32]);
-  const dcEmpty = !isNonEmptyCell_(vRow[33]) && !isFormulaStr_(fRow[33]);
   const rechEmpty =
     (!isNonEmptyCell_(vRow[17]) || parseNumericOrDefault_(vRow[17], 0) === 0) &&
     !isFormulaStr_(fRow[17]);
@@ -398,13 +480,24 @@ function serializeSlotRawCells_(vRow, fRow, rowNotes, slotDef) {
   return { rawCells, customFormulas, cellNotes, hasAny };
 }
 
-function extractSlotsFromRow_(vRow, fRow, rowNotes, { tabName, rowOffset }) {
+function extractSlotsFromRow_(vRow, fRow, rowNotes, { tabName, rowOffset, r0 = 0 }) {
   const invDefs = getInvoiceSlotDefs_(tabName);
   const expDefs = getExpenseSlotDefs_();
   const invoices = [];
   const expenses = [];
+  const isEmptyRow =
+    !isNonEmptyCell_(vRow[0]) &&
+    !isNonEmptyCell_(vRow[1]) &&
+    !isNonEmptyCell_(vRow[2]) &&
+    !isNonEmptyCell_(vRow[32]) &&
+    !isNonEmptyCell_(vRow[33]) &&
+    !isFormulaStr_(fRow[32]) &&
+    !isFormulaStr_(fRow[33]);
 
   for (const def of invDefs) {
+    if (isDeadBlankFormulaSlot_(r0, vRow, fRow, rowNotes, def, false, { isEmptyRow, rowOffset })) {
+      continue;
+    }
     const { rawCells, customFormulas, cellNotes, hasAny } = serializeSlotRawCells_(vRow, fRow, rowNotes, def);
     if (!hasAny) continue;
     const amtVal = vRow[def.startCol];
@@ -435,6 +528,9 @@ function extractSlotsFromRow_(vRow, fRow, rowNotes, { tabName, rowOffset }) {
   }
 
   for (const def of expDefs) {
+    if (isDeadBlankFormulaSlot_(r0, vRow, fRow, rowNotes, def, true, { isEmptyRow, rowOffset })) {
+      continue;
+    }
     const { rawCells, customFormulas, cellNotes, hasAny } = serializeSlotRawCells_(vRow, fRow, rowNotes, def);
     if (!hasAny) continue;
     const descVal = vRow[def.startCol];
@@ -578,7 +674,7 @@ export function parseTabGridToRelationalModel({
     if (
       currentJob &&
       isContiguous &&
-      isOverflowChildRow_(vRow, fRow, rowNotes, currentJob, { tabName, isJobCosting })
+      isOverflowChildRow_(vRow, fRow, rowNotes, currentJob, { tabName, isJobCosting, r0: r })
     ) {
       const childOffset = r + 1 - currentJob.sheet_row_num;
       currentJob.sheet_child_row_count = Math.max(currentJob.sheet_child_row_count, childOffset);
@@ -593,6 +689,7 @@ export function parseTabGridToRelationalModel({
       const { invoices, expenses } = extractSlotsFromRow_(vRow, fRow, rowNotes, {
         tabName,
         rowOffset: childOffset,
+        r0: r,
       });
       for (const inv of invoices) {
         inv.slot_order = currentJob.invoices.length;
@@ -732,6 +829,7 @@ export function parseTabGridToRelationalModel({
     const { invoices, expenses } = extractSlotsFromRow_(vRow, fRow, rowNotes, {
       tabName,
       rowOffset: 0,
+      r0: r,
     });
     invoices.forEach((inv, idx) => {
       inv.slot_order = idx;

@@ -2,7 +2,7 @@ import { getSheetsClient, withRetry, colLetterToNum, extractSheetIdFromUrl, getS
 import { resolveClientNameBySheetId } from "./workspaces.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { parseMonthHeader, FULL_MONTH_NAMES } from "./viewsService.js";
-import { sanitizeFormulaInput } from "./userPermissions.js";
+import { sanitizeFormulaInput, formatTextForSheetUserEntered } from "./userPermissions.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { matchesClientName } from "./userPermissions.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "./supabaseClient.js";
@@ -1605,8 +1605,8 @@ export async function syncReconBankTransactions({
     const accountName = tx.accountName || "";
 
     // Columns: [A: Date, B: Date, C: Account Name, D: Payee, E: Particulars, F: Ref, G: '', H: '', I: Out, J: In]
-    rowsAJ.push([sanitizeFormulaInput(date), sanitizeFormulaInput(date), sanitizeFormulaInput(accountName), sanitizeFormulaInput(payee), sanitizeFormulaInput(particulars), sanitizeFormulaInput(ref), "", "", sanitizeFormulaInput(outAmt), sanitizeFormulaInput(inAmt)]);
-    rowsQ.push([sanitizeFormulaInput(cat)]);
+    rowsAJ.push([sanitizeFormulaInput(date), sanitizeFormulaInput(date), formatTextForSheetUserEntered(accountName), formatTextForSheetUserEntered(payee), formatTextForSheetUserEntered(particulars), formatTextForSheetUserEntered(ref), "", "", sanitizeFormulaInput(outAmt), sanitizeFormulaInput(inAmt)]);
+    rowsQ.push([formatTextForSheetUserEntered(cat)]);
   });
 
   await withRetry(() => sheets.spreadsheets.values.batchUpdate({
@@ -1712,9 +1712,9 @@ export async function syncReconUnreconciledItems({
     const vat = u.vatApplies || "No";
 
     // CD:CI: [CD: '', CE: '', CF: Date, CG: Payee, CH: Particulars, CI: Amount]
-    rowsCD.push(["", "", sanitizeFormulaInput(date), sanitizeFormulaInput(payee), sanitizeFormulaInput(particulars), sanitizeFormulaInput(amt)]);
+    rowsCD.push(["", "", sanitizeFormulaInput(date), formatTextForSheetUserEntered(payee), formatTextForSheetUserEntered(particulars), sanitizeFormulaInput(amt)]);
     // CM:CN: [CM: Category, CN: VAT?]
-    rowsCM.push([sanitizeFormulaInput(cat), sanitizeFormulaInput(vat)]);
+    rowsCM.push([formatTextForSheetUserEntered(cat), formatTextForSheetUserEntered(vat)]);
   });
 
   await withRetry(() => sheets.spreadsheets.values.batchUpdate({

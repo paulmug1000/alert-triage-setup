@@ -323,7 +323,7 @@ export function buildInvCompLeftRows({
 
   for (const rec of invRecords) {
     const rNum = Number(rec.sort_order ?? rec.sheet_row_num ?? 0) || 0;
-    if (rNum >= 5289) continue; // matches r < 5289 (sheet rows 2..5289)
+    if (rNum > 5289) continue; // matches r <= 5289 (sheet rows 2..5289)
     invAppRowLimitCount++;
     if (invAppRowLimitCount > 5288) break;
     const srcRow = Array.isArray(rec.raw_row) ? rec.raw_row : [];
@@ -1247,7 +1247,7 @@ export function evaluateRelationalDirDomain({
 
   for (const rec of jnlRecords) {
     const rNum = Number(rec.sort_order ?? rec.sheet_row_num ?? 0) || 0;
-    if (rNum >= 5002) continue;
+    if (rNum > 5002) continue;
     jnlCount++;
     if (jnlCount > 5001) break;
     const srcRow = Array.isArray(rec.raw_row) ? rec.raw_row : [];
@@ -1846,7 +1846,7 @@ export function evaluateRelationalCrmDomain({
 
   for (const rec of crmRecords) {
     const rNum = Number(rec.sort_order ?? rec.sheet_row_num ?? 0) || 0;
-    if (rNum >= 5002) continue;
+    if (rNum > 5002) continue;
     crmLimitCount++;
     if (crmLimitCount > 5001) break;
     const srcRow = Array.isArray(rec.raw_row) ? rec.raw_row : [];
@@ -2825,10 +2825,13 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
   }
   const confirmedJobsByRow = new Map();
   const jobsByRow = new Map();
+  let nextUnpinnedVirtualRow = -1;
   for (const jr of jobRowsRes?.data || []) {
     const rawR = jr.sheet_row_num !== null && jr.sheet_row_num !== undefined ? Number(jr.sheet_row_num) : null;
-    const effR = (rawR !== null && Number.isInteger(rawR) && rawR >= 2) ? rawR : (layoutRowByJobId.get(jr.id) ?? null);
-    if (effR === null) continue;
+    let effR = (rawR !== null && Number.isInteger(rawR) && rawR >= 2) ? rawR : (layoutRowByJobId.get(jr.id) ?? null);
+    if (effR === null) {
+      effR = nextUnpinnedVirtualRow--;
+    }
     const tabLower = String(jr.tab_type || "").toLowerCase();
     const key = `${tabLower}:${effR}`;
     jobsByRow.set(key, jr);

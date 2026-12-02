@@ -1,5 +1,15 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import { ALERT_CATEGORY_FLAGS, EXPENSE_SUPPRESSIBLE, isUserAuthorizedForClient, isPipelineJobSuppressed, ADMIN_ONLY_FLAG_KEYS, ADMIN_ONLY_PROACTIVE_TYPES } from "../utils/helpers";
+import {
+  ALERT_CATEGORY_FLAGS,
+  EXPENSE_SUPPRESSIBLE,
+  isUserAuthorizedForClient,
+  isPipelineJobSuppressed,
+  ADMIN_ONLY_FLAG_KEYS,
+  ADMIN_ONLY_PROACTIVE_TYPES,
+  isAssignedIdForClient,
+  countAssignedActiveIds,
+  computeClientVisibleAlertCount,
+} from "../utils/helpers";
 
 export function useTriageEngine({
   automationCommanderSheetId,
@@ -170,23 +180,7 @@ export function useTriageEngine({
   const [precomputedNoActionResults, setPrecomputedNoActionResults] = useState({});
 
   const isAssigned = useCallback((id, clientName) => {
-    if (id === null || id === undefined || id === "") return false;
-    const s = String(id).trim();
-    const clean = s.replace(/^#/, "");
-    if (clientName) {
-      const normClient = String(clientName).trim().toLowerCase();
-      for (const [k, set] of Object.entries(assignedByClient || {})) {
-        if (String(k).trim().toLowerCase() === normClient) {
-          if (set.has(id) || set.has(s) || set.has(clean)) return true;
-          if (!isNaN(Number(clean)) && clean !== "" && set.has(Number(clean))) return true;
-        }
-      }
-      if (assignedAppIds.has(`${normClient}::${clean}`) || assignedAppIds.has(`${normClient}::${s}`)) return true;
-      return false;
-    }
-    if (assignedAppIds.has(id) || assignedAppIds.has(s) || assignedAppIds.has(clean)) return true;
-    if (!isNaN(Number(clean)) && clean !== "" && assignedAppIds.has(Number(clean))) return true;
-    return false;
+    return isAssignedIdForClient(id, clientName, assignedByClient, assignedAppIds);
   }, [assignedAppIds, assignedByClient]);
 
   const checkExistingTask = async (alert) => {
@@ -210,7 +204,7 @@ export function useTriageEngine({
     };
   }, []);
 
-  const applyPrecomputedData = useCallback((preData) => {
+  const applyPrecomputedData = useCallback((preData, { preserveScreen = false } = {}) => {
     if (preData?.systemHealth) {
       setSystemHealth(preData.systemHealth);
     }
@@ -248,10 +242,12 @@ export function useTriageEngine({
       console.log(`  ✅ Pre-populated ${Object.keys(flat).length} noAction analysis results`);
     }
 
-    setScreen("clientSelection");
+    if (!preserveScreen || screen === "initial") {
+      setScreen("clientSelection");
+    }
     setTriageComplete(true);
     onRefreshTasks?.();
-  }, [scopeProactive, scopeClients, onRefreshTasks, setScreen]);
+  }, [scopeProactive, scopeClients, onRefreshTasks, setScreen, screen]);
 
   // Keep localStorage cache synchronized whenever clientsWithFlags or proactiveAlerts update after initial load
   useEffect(() => {
@@ -312,7 +308,7 @@ export function useTriageEngine({
         const preData = await preResp.json();
         if (isMountedRef.current) {
           if (preResp.ok && preData.success && preData.available) {
-            applyPrecomputedData(preData);
+            applyPrecomputedData(preData, { preserveScreen: isBg });
           } else if (!isBg) {
             throw new Error(preData.error || "Failed to load precomputed alerts");
           }
@@ -320,6 +316,9 @@ export function useTriageEngine({
         completedCleanly = true;
         if (!isBg) setRefreshStatus("");
         break;
+      } else if (st.status === "transient_error") {
+        console.warn("Refresh status transient error, retrying:", st.error);
+        continue;
       } else if (st.status === "error") {
         if (!isBg) throw new Error(st.error || "Background refresh encountered an error");
         break;
@@ -1072,13 +1071,22 @@ export function useTriageEngine({
   const groupedAlerts = useMemo(() => {
     const g = {};
     const filteredAlerts = (clientAlerts || []).filter(alert => {
-      const txId = alert.summary?.transactionId || alert.summary?.appId || alert.data?.accounting?.[6] || alert.data?.accounting?.[11] || alert.summary?.reference || alert.summary?.id;
-      if (txId && isAssigned(txId, selectedClient?.clientName)) return false;
-      const invNo = alert.summary?.invoiceNo || alert.summary?.reference || alert.summary?.id || alert.data?.accounting?.[5];
-      if (invNo && isAssigned(invNo, selectedClient?.clientName)) {
-        // Only optimistically suppress missing invoices; active discrepancy alerts (VAT/amount/date mismatch) must never be hidden
-        const isMissing = String(alert.data?.flags?.[0] ?? "").trim() === "1";
-        if (isMissing || alert.flagType !== "invoiceDashboardDiscr") return false;
+      const isExpenseAlert =
+        alert.type === "expense" ||
+        alert.flagType === "contractorsDashboardDiscr" ||
+        alert.flagType === "passThroughDashboardDiscr" ||
+        alert.flagType === "expenseDashboardDiscr";
+      const isMissing = String(alert.data?.flags?.[0] ?? "").trim() === "1";
+      if (isExpenseAlert) {
+        const txId = alert.summary?.transactionId || alert.summary?.appId || alert.data?.accounting?.[6] || alert.data?.accounting?.[11] || alert.summary?.reference || alert.summary?.id;
+        // Only optimistically suppress missing expenses; active discrepancy alerts (VAT/amount/date mismatch) must never be hidden
+        if (txId && isAssigned(txId, selectedClient?.clientName) && isMissing) return false;
+      } else {
+        const invNo = alert.summary?.invoiceNo || alert.summary?.reference || alert.summary?.id || alert.data?.accounting?.[5];
+        if (invNo && isAssigned(invNo, selectedClient?.clientName)) {
+          // Only optimistically suppress missing invoices; active discrepancy alerts (VAT/amount/date mismatch) must never be hidden
+          if (isMissing || alert.flagType !== "invoiceDashboardDiscr") return false;
+        }
       }
       const isPipeAlert = (alert.mode === "Pipeline" || alert.alertType === "crmPipeAppDiscr" || alert.alertType === "crmPipeDashDiscr" || alert.flagType === "crmPipeAppDiscr" || alert.flagType === "crmPipeDashDiscr");
       if (isPipeAlert) {
@@ -1099,90 +1107,67 @@ export function useTriageEngine({
 
   const liveAlertCount = useMemo(() => {
     const isAdmin = Boolean(user?.isAdmin || user?.role === "Admin");
-    const ACTIONABLE_FLAG_KEYS_SET = new Set([
-      "invoiceDashboardDiscr", "contractorsDashboardDiscr", "passThroughDashboardDiscr", "expenseDashboardDiscr",
-      "crmPipeDashDiscr", "crmPipeAppDiscr", "crmConfDashDiscr", "crmConfAppDiscr",
-    ]);
-    const EXPENSE_TYPES = new Set(["contractorsDashboardDiscr", "passThroughDashboardDiscr", "expenseDashboardDiscr"]);
-    const INVOICE_TYPES = new Set(["invoiceDashboardDiscr"]);
 
-    return clientsWithFlags.reduce((total, c) => {
+    return (clientsWithFlags || []).reduce((total, c) => {
       if (!isUserAuthorizedForClient(user, c.clientName)) return total;
-      const isIdMatch = (id) => isAssigned(id, c.clientName);
-      const expenseIds = c.activeExpenseIds || [];
-      const invoiceIds = c.activeInvoiceIds || [];
-      const validAssignedExp = expenseIds.filter(isIdMatch).length;
-      const validAssignedInv = invoiceIds.filter(isIdMatch).length;
-      let remAssignedExp = validAssignedExp;
-
-      let clientTotal = 0;
-
-      Object.entries(c.flags || {}).forEach(([flagKey, isSet]) => {
-        if (!isSet || (!isAdmin && ADMIN_ONLY_FLAG_KEYS.has(flagKey))) return;
-
-        let count = c.alertCounts?.[flagKey] || 0;
-
-        if (ACTIONABLE_FLAG_KEYS_SET.has(flagKey)) {
-          if (EXPENSE_TYPES.has(flagKey)) {
-            const deduct = Math.min(count, remAssignedExp);
-            count -= deduct;
-            remAssignedExp -= deduct;
-          }
-          if (INVOICE_TYPES.has(flagKey)) {
-            count = Math.max(0, count - validAssignedInv);
-          }
-          clientTotal += count;
-        } else {
-          clientTotal += (count > 0 ? count : 0);
-        }
-      });
-
-      return total + clientTotal;
+      return (
+        total +
+        computeClientVisibleAlertCount(c, {
+          assignedByClient,
+          assignedAppIds,
+          isAdmin,
+          adminOnlyFlagKeys: ADMIN_ONLY_FLAG_KEYS,
+        })
+      );
     }, 0);
-  }, [clientsWithFlags, isAssigned, user]);
+  }, [clientsWithFlags, assignedByClient, assignedAppIds, user]);
 
   const computeAlertCheckCount = (clientName, categoriesStr) => {
     const client = (clientsWithFlags || []).find(c => c.clientName === clientName);
     if (!client) return 0;
 
-    const normClient = String(clientName || "").trim().toLowerCase();
-    let assignedSet = new Set();
-    for (const [k, s] of Object.entries(assignedByClient || {})) {
-      if (String(k).trim().toLowerCase() === normClient) {
-        assignedSet = s;
-        break;
-      }
-    }
-    const isIdMatch = (id) => {
-      if (id === null || id === undefined || id === "") return false;
-      const s = String(id).trim();
-      const clean = s.replace(/^#/, "");
-      if (assignedSet.has(id) || assignedSet.has(s) || assignedSet.has(clean)) return true;
-      if (!isNaN(Number(clean)) && clean !== "" && assignedSet.has(Number(clean))) return true;
-      if (assignedAppIds.has(id) || assignedAppIds.has(s) || assignedAppIds.has(clean)) return true;
-      if (!isNaN(Number(clean)) && clean !== "" && assignedAppIds.has(Number(clean))) return true;
-      return false;
-    };
-
-    let validAssignedExp = 0;
-    let validAssignedInv = 0;
-    if (client.activeExpenseIds && Array.isArray(client.activeExpenseIds)) {
-      validAssignedExp = client.activeExpenseIds.filter(isIdMatch).length;
-    }
-    if (client.activeInvoiceIds && Array.isArray(client.activeInvoiceIds)) {
-      validAssignedInv = client.activeInvoiceIds.filter(isIdMatch).length;
-    }
+    const hasScopedExpenses =
+      Array.isArray(client.activeContractorExpenseIds) || Array.isArray(client.activePassThroughExpenseIds);
+    const validContrExp = countAssignedActiveIds(
+      client.activeContractorExpenseIds || [],
+      clientName,
+      assignedByClient,
+      assignedAppIds
+    );
+    const validPtExp = countAssignedActiveIds(
+      client.activePassThroughExpenseIds || [],
+      clientName,
+      assignedByClient,
+      assignedAppIds
+    );
+    let remLegacyExp = countAssignedActiveIds(
+      client.activeExpenseIds || [],
+      clientName,
+      assignedByClient,
+      assignedAppIds
+    );
+    const validAssignedInv = countAssignedActiveIds(
+      client.activeInvoiceIds || [],
+      clientName,
+      assignedByClient,
+      assignedAppIds
+    );
 
     const categories = (categoriesStr || "").split(",").filter(Boolean);
     let total = 0;
-    let remAssignedExp = validAssignedExp;
     categories.forEach(cat => {
       (ALERT_CATEGORY_FLAGS[cat] || []).forEach(flagKey => {
         let count = client.alertCounts?.[flagKey] || 0;
         if (EXPENSE_SUPPRESSIBLE.has(flagKey)) {
-          const deduct = Math.min(count, remAssignedExp);
-          count -= deduct;
-          remAssignedExp -= deduct;
+          if (flagKey === "contractorsDashboardDiscr" && hasScopedExpenses) {
+            count -= Math.min(count, validContrExp);
+          } else if (flagKey === "passThroughDashboardDiscr" && hasScopedExpenses) {
+            count -= Math.min(count, validPtExp);
+          } else {
+            const deduct = Math.min(count, remLegacyExp);
+            count -= deduct;
+            remLegacyExp -= deduct;
+          }
         }
         if (flagKey === "invoiceDashboardDiscr") count = Math.max(0, count - validAssignedInv);
         total += count;

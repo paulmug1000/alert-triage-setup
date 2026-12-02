@@ -2,7 +2,13 @@ import React, { useState, useEffect, useMemo } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import Skeleton, { PmaHomeSkeleton } from "./Skeleton";
-import { isUserAuthorizedForClient, ADMIN_ONLY_FLAG_KEYS, ADMIN_ONLY_PROACTIVE_TYPES, getFlagName } from "../utils/helpers";
+import {
+  isUserAuthorizedForClient,
+  ADMIN_ONLY_FLAG_KEYS,
+  ADMIN_ONLY_PROACTIVE_TYPES,
+  getFlagName,
+  computeClientVisibleAlertCount,
+} from "../utils/helpers";
 import { getCrmToolType } from "../utils/integrationsBadge";
 
 function resolveCrmStatus(crmTool, statusObj = {}) {
@@ -165,44 +171,11 @@ export default function HomeView({
     const counts = {};
     for (const c of clientsWithFlags || []) {
       if (!isUserAuthorizedForClient(user, c.clientName)) continue;
-      const normClient = String(c.clientName || "").trim().toLowerCase();
-      let assignedSet = new Set();
-      for (const [k, s] of Object.entries(assignedByClient || {})) {
-        if (String(k).trim().toLowerCase() === normClient) {
-          assignedSet = s;
-          break;
-        }
-      }
-      const isIdMatch = (id) => {
-        if (id === null || id === undefined || id === "") return false;
-        const s = String(id).trim();
-        const clean = s.replace(/^#/, "");
-        if (assignedSet.has(id) || assignedSet.has(s) || assignedSet.has(clean)) return true;
-        if (!isNaN(Number(clean)) && clean !== "" && assignedSet.has(Number(clean))) return true;
-        if (normClient && (assignedAppIds.has(`${normClient}::${clean}`) || assignedAppIds.has(`${normClient}::${s}`))) return true;
-        return false;
-      };
-      const expenseIds = c.activeExpenseIds || [];
-      const invoiceIds = c.activeInvoiceIds || [];
-      const validAssignedExp = expenseIds.filter(isIdMatch).length;
-      const validAssignedInv = invoiceIds.filter(isIdMatch).length;
-      let remAssignedExp = validAssignedExp;
-
-      let clientTotal = 0;
-      Object.entries(c.flags || {}).forEach(([flagKey, isSet]) => {
-        if (!isSet || (!isAdmin && ADMIN_ONLY_FLAG_KEYS.has(flagKey))) return;
-        let count = c.alertCounts?.[flagKey] || 0;
-        if (ACTIONABLE_FLAG_KEYS.includes(flagKey)) {
-          if (EXPENSE_DISCR_KEYS.has(flagKey)) {
-            const deduct = Math.min(count, remAssignedExp);
-            count -= deduct;
-            remAssignedExp -= deduct;
-          }
-          if (flagKey === "invoiceDashboardDiscr") count = Math.max(0, count - validAssignedInv);
-          clientTotal += count;
-        } else {
-          clientTotal += count > 0 ? count : 0;
-        }
+      const clientTotal = computeClientVisibleAlertCount(c, {
+        assignedByClient,
+        assignedAppIds,
+        isAdmin,
+        adminOnlyFlagKeys: ADMIN_ONLY_FLAG_KEYS,
       });
       counts[c.clientName] = (counts[c.clientName] || 0) + clientTotal;
     }

@@ -80,10 +80,11 @@ function trimTrailingEmptyRows(grid) {
   return grid.slice(0, last + 1);
 }
 
-export function createInMemorySheets(initialBooks = {}) {
+export function createInMemorySheets(initialBooks = {}, options = {}) {
   const books = new Map();
   const calls = [];
   const failureQueue = [];
+  const emulateUserEnteredCoercion = Boolean(options?.emulateUserEnteredCoercion);
 
   function initBook(spreadsheetId, spec = {}) {
     const sheets = [];
@@ -233,6 +234,18 @@ export function createInMemorySheets(initialBooks = {}) {
         } else if (typeof val === "string" && val.startsWith("=")) {
           tab.formulas[r0][c0] = val;
           tab.values[r0][c0] = val;
+        } else if (typeof val === "string" && valueInputOption === "USER_ENTERED" && emulateUserEnteredCoercion) {
+          tab.formulas[r0][c0] = "";
+          const trimmed = val.trim();
+          const ymM = trimmed.match(/^(\d{3,4})-(\d{1,2})$/);
+          if (ymM && Number(ymM[2]) >= 1 && Number(ymM[2]) <= 12) {
+            const serial = Math.round((Date.UTC(Number(ymM[1]), Number(ymM[2]) - 1, 1) - Date.UTC(1899, 11, 30)) / 86400000);
+            tab.values[r0][c0] = serial;
+          } else if (/^[-+]?\d+(?:\.\d+)?$/.test(trimmed)) {
+            tab.values[r0][c0] = Number(trimmed);
+          } else {
+            tab.values[r0][c0] = val;
+          }
         } else {
           tab.formulas[r0][c0] = "";
           tab.values[r0][c0] = val === undefined || val === null ? "" : val;

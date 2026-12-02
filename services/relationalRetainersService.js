@@ -20,7 +20,7 @@
  * ============================================================================
  */
 
-import { getSupabaseAdmin } from "./supabaseClient.js";
+import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { colLetterToNum, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { normalizeCellForStorage } from "./gasRuntime/sheetValueUtils.js";
@@ -347,12 +347,15 @@ async function loadConfirmedRetainerContextDirect_(
   }
 
   if (!job && (client || jobName)) {
-    const { data: allConf } = await supabase
-      .from("pulse_jobs")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .eq("tab_type", "confirmed")
-      .order("sheet_row_num", { ascending: true });
+    const { data: allConf } = await fetchAllPagedRows(() =>
+      supabase
+        .from("pulse_jobs")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .eq("tab_type", "confirmed")
+        .order("sheet_row_num", { ascending: true })
+        .order("id", { ascending: true })
+    );
     const nc = normText_(client);
     const nj = normText_(jobName);
     const matches = (allConf || []).filter((j) => (!nc || normText_(j.customer_name) === nc) && (!nj || normText_(j.job_name) === nj));
@@ -502,12 +505,15 @@ export async function renameRetainerJobDirect({
       siblingJobs = data || [];
     }
     if (siblingJobs.length === 0) {
-      const { data: allConf } = await supabase
-        .from("pulse_jobs")
-        .select("*")
-        .eq("client_id", sbCtx.clientId)
-        .eq("tab_type", "confirmed")
-        .order("sheet_row_num", { ascending: true });
+      const { data: allConf } = await fetchAllPagedRows(() =>
+        supabase
+          .from("pulse_jobs")
+          .select("*")
+          .eq("client_id", sbCtx.clientId)
+          .eq("tab_type", "confirmed")
+          .order("sheet_row_num", { ascending: true })
+          .order("id", { ascending: true })
+      );
       siblingJobs = (allConf || []).filter((j) => {
         if (normText_(j.customer_name) !== targetClientLower) return false;
         const m = parseVariableRetainerTag(j.uneven_split || j.raw_scalars?.["30"]);

@@ -258,7 +258,7 @@ export async function checkAllGASLocks(sheets, masterSheetId, cachedData = null)
   try {
     let row = [];
     if (cachedData) {
-      row = cachedData[0] || [];
+      row = Array.isArray(cachedData[0]) ? cachedData[0] : (Array.isArray(cachedData) ? cachedData : []);
     } else {
       const resp = await withRetry(() => sheets.spreadsheets.values.get({
         spreadsheetId: masterSheetId,

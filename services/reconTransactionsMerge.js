@@ -744,10 +744,20 @@ export function performTransactionsUpdate({
     const assignedCategory = existingValidCat || apiValidCat || defaultCat;
 
     if (exTx) {
-      if (parseAmount(exTx.outAmount) !== parseAmount(apiTx.outAmount) ||
-        parseAmount(exTx.inAmount) !== parseAmount(apiTx.inAmount) ||
-        (exTx.payee || "") !== (apiTx.payee || "") ||
-        (exTx.date || "") !== (apiTx.date || "")) {
+      const exOut = parseAmount(exTx.outAmount);
+      const apiOut = parseAmount(apiTx.outAmount);
+      const exIn = parseAmount(exTx.inAmount);
+      const apiIn = parseAmount(apiTx.inAmount);
+      const exPayee = String(exTx.payee || "").trim();
+      const apiPayee = String(apiTx.payee || "").trim();
+      const exDateNorm = normalizeDateStr(exTx.date);
+      const apiDateNorm = normalizeDateStr(apiTx.date);
+      if (
+        Math.abs(exOut - apiOut) > 0.005 ||
+        Math.abs(exIn - apiIn) > 0.005 ||
+        exPayee !== apiPayee ||
+        exDateNorm !== apiDateNorm
+      ) {
         updatedCount++;
       }
     }
@@ -917,7 +927,11 @@ export function performTransactionsUpdate({
     }
   });
 
-  nextBankTxns.sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  nextBankTxns.sort((a, b) => {
+    const bNorm = normalizeDateStr(b.date) || String(b.date || "");
+    const aNorm = normalizeDateStr(a.date) || String(a.date || "");
+    return bNorm.localeCompare(aNorm);
+  });
 
   return {
     nextBankTxns,

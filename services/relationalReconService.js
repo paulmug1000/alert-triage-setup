@@ -45,6 +45,16 @@ export function isManagedReconTab(tabName) {
   return isReconMonthTab(clean) || RECON_CONFIG_TABS.includes(clean);
 }
 
+/**
+ * Returns true if a recon period row/record is marked reconciled & complete (CR2 = TRUE / is_complete = true).
+ */
+export function isReconPeriodComplete(period) {
+  if (!period || typeof period !== "object") return false;
+  if (period.is_complete === true) return true;
+  const raw = period.raw_cr2 && typeof period.raw_cr2 === "object" ? period.raw_cr2.value : period.raw_cr2;
+  return raw === true || String(raw ?? "").trim().toUpperCase() === "TRUE";
+}
+
 let _cachedMigration0015Sql = null;
 let _schemaReadyCache = { ready: null, checkedAt: 0 };
 const _reconBundleCache = new Map();
@@ -459,9 +469,13 @@ export function computeReconLearningMapFromItems({
   clientId,
   clientName,
   periodMonthKeys = [],
+  completedMonthKeys = null,
   reconciledItems = [],
 }) {
-  const latest6Tabs = [...new Set((periodMonthKeys || []).filter((t) => isHistoricalReconMonthTab(t)))]
+  const candidateMonthKeys = Array.isArray(completedMonthKeys)
+    ? completedMonthKeys
+    : periodMonthKeys;
+  const latest6Tabs = [...new Set((candidateMonthKeys || []).filter((t) => isHistoricalReconMonthTab(t)))]
     .sort((a, b) => String(b).localeCompare(String(a)))
     .slice(0, 6);
   const latestSet = new Set(latest6Tabs);
@@ -1022,60 +1036,8 @@ async function runSingleReconReconcilePass_(ctx, tabNames = null, options = {}) 
   // 3. Recompute & sync bank_recon_learning_map whenever YYMM tabs changed (or full backfill)
   let learningRulesCount = 0;
   if (targetAllMonths || targetMonths.length > 0) {
-    const allPeriodsDb = await fetchAllSelectByClientId_(
-      supabase,
-      "bank_recon_periods",
-      "month_key",
-      ctx.clientId
-    );
-    const allMonthKeysDb = allPeriodsDb.map((p) => p.month_key);
-    const latest6 = [...new Set(allMonthKeysDb.filter((t) => isHistoricalReconMonthTab(t)))]
-      .sort((a, b) => String(b).localeCompare(String(a)))
-      .slice(0, 6);
-
-    const latestReconciledItems =
-      latest6.length > 0
-        ? await fetchAllSelectByClientId_(
-          supabase,
-          "bank_recon_items",
-          "month_key, item_type, row_index, category, out_amount, in_amount, txn_date, payee, particulars, reference, raw_row",
-          ctx.clientId,
-          { month_key: latest6, item_type: "reconciled" }
-        )
-        : [];
-
-    const learningRows = computeReconLearningMapFromItems({
-      clientId: ctx.clientId,
-      clientName: ctx.clientName,
-      periodMonthKeys: allMonthKeysDb,
-      reconciledItems: latestReconciledItems,
-    });
-    learningRulesCount = learningRows.length;
-
-    await upsertInChunks_(
-      supabase,
-      "bank_recon_learning_map",
-      learningRows,
-      "client_id,match_pattern"
-    );
-
-    const keepPatterns = new Set(learningRows.map((r) => r.match_pattern));
-    const existingLearn = await fetchAllSelectByClientId_(
-      supabase,
-      "bank_recon_learning_map",
-      "id, match_pattern",
-      ctx.clientId
-    );
-    const staleLearnIds = existingLearn
-      .filter((r) => !keepPatterns.has(r.match_pattern))
-      .map((r) => r.id);
-    for (let i = 0; i < staleLearnIds.length; i += 200) {
-      const { error: delErr } = await supabase
-        .from("bank_recon_learning_map")
-        .delete()
-        .in("id", staleLearnIds.slice(i, i + 200));
-      if (delErr) throw new Error(`bank_recon_learning_map delete failed: ${delErr.message}`);
-    }
+    const learnRes = await refreshClientReconLearningMap(ctx, { invalidateCache: false });
+    learningRulesCount = learnRes.learningRulesCount;
   }
 
   invalidateClientRelationalReconCache(ctx.clientName);
@@ -1108,6 +1070,87 @@ async function runSingleReconReconcilePass_(ctx, tabNames = null, options = {}) 
   }
 
   return summary;
+}
+
+/**
+ * Recomputes and syncs `bank_recon_learning_map` from completed (`is_complete = true` / `CR2 = TRUE`)
+ * historical periods without touching `bank_recon_periods` or `bank_recon_items`.
+ */
+export async function refreshClientReconLearningMap(ctxOrClientName, { invalidateCache = true } = {}) {
+  const ctx =
+    ctxOrClientName && typeof ctxOrClientName === "object" && ctxOrClientName.clientId
+      ? ctxOrClientName
+      : await resolveSupabaseSheetContext({ clientName: String(ctxOrClientName || "") });
+  if (!ctx?.clientId) {
+    throw new Error(`Client context not found for learning map refresh (${ctxOrClientName})`);
+  }
+  const supabase = getSupabaseAdmin();
+  if (!supabase) throw new Error("Supabase is not configured.");
+
+  const allPeriodsDb = await fetchAllSelectByClientId_(
+    supabase,
+    "bank_recon_periods",
+    "month_key, is_complete, raw_cr2",
+    ctx.clientId
+  );
+  const completedMonthKeysDb = allPeriodsDb.filter(isReconPeriodComplete).map((p) => p.month_key);
+  const latest6 = [...new Set(completedMonthKeysDb.filter((t) => isHistoricalReconMonthTab(t)))]
+    .sort((a, b) => String(b).localeCompare(String(a)))
+    .slice(0, 6);
+
+  const latestReconciledItems =
+    latest6.length > 0
+      ? await fetchAllSelectByClientId_(
+        supabase,
+        "bank_recon_items",
+        "month_key, item_type, row_index, category, out_amount, in_amount, txn_date, payee, particulars, reference, raw_row",
+        ctx.clientId,
+        { month_key: latest6, item_type: "reconciled" }
+      )
+      : [];
+
+  const learningRows = computeReconLearningMapFromItems({
+    clientId: ctx.clientId,
+    clientName: ctx.clientName,
+    periodMonthKeys: completedMonthKeysDb,
+    completedMonthKeys: completedMonthKeysDb,
+    reconciledItems: latestReconciledItems,
+  });
+
+  await upsertInChunks_(
+    supabase,
+    "bank_recon_learning_map",
+    learningRows,
+    "client_id,match_pattern"
+  );
+
+  const keepPatterns = new Set(learningRows.map((r) => r.match_pattern));
+  const existingLearn = await fetchAllSelectByClientId_(
+    supabase,
+    "bank_recon_learning_map",
+    "id, match_pattern",
+    ctx.clientId
+  );
+  const staleLearnIds = existingLearn
+    .filter((r) => !keepPatterns.has(r.match_pattern))
+    .map((r) => r.id);
+  for (let i = 0; i < staleLearnIds.length; i += 200) {
+    const { error: delErr } = await supabase
+      .from("bank_recon_learning_map")
+      .delete()
+      .in("id", staleLearnIds.slice(i, i + 200));
+    if (delErr) throw new Error(`bank_recon_learning_map delete failed: ${delErr.message}`);
+  }
+
+  if (invalidateCache) {
+    invalidateClientRelationalReconCache(ctx.clientName);
+  }
+
+  return {
+    clientName: ctx.clientName,
+    completedMonthsUsed: latest6,
+    learningRulesCount: learningRows.length,
+  };
 }
 
 export async function reconcileClientReconFromGrids(
@@ -1341,6 +1384,7 @@ async function loadInMemoryReconBundleForClient_(ctx) {
     clientId: ctx.clientId,
     clientName: ctx.clientName,
     periodMonthKeys: [...periodByMonth.keys()],
+    completedMonthKeys: periods.filter(isReconPeriodComplete).map((p) => p.month_key),
     reconciledItems: allItems,
   });
 
@@ -1888,21 +1932,23 @@ export async function verifyRelationalReconParity({
         }
 
         // Verify Learning Map parity against grids
+        const parsedMonths = managedGridRows
+          .filter((g) => isReconMonthTab(g.tab_name))
+          .map((g) =>
+            parseReconPeriodTab({
+              clientId: cl.id,
+              clientName: cl.client_name,
+              monthKey: g.tab_name,
+              grid: compactGrid2D(g.values_grid || []),
+              notesGrid: g.notes_grid || {},
+            })
+          );
         const expectedLearningRows = computeReconLearningMapFromItems({
           clientId: cl.id,
           clientName: cl.client_name,
-          periodMonthKeys: managedGridRows.map((g) => g.tab_name).filter((t) => isReconMonthTab(t)),
-          reconciledItems: managedGridRows
-            .filter((g) => isReconMonthTab(g.tab_name))
-            .flatMap((g) =>
-              parseReconPeriodTab({
-                clientId: cl.id,
-                clientName: cl.client_name,
-                monthKey: g.tab_name,
-                grid: compactGrid2D(g.values_grid || []),
-                notesGrid: g.notes_grid || {},
-              }).items.filter((i) => i.item_type === "reconciled")
-            ),
+          periodMonthKeys: parsedMonths.map((m) => m.periodRow.month_key),
+          completedMonthKeys: parsedMonths.filter((m) => isReconPeriodComplete(m.periodRow)).map((m) => m.periodRow.month_key),
+          reconciledItems: parsedMonths.flatMap((m) => m.items.filter((i) => i.item_type === "reconciled")),
         });
         const expectedMap = new Map(
           expectedLearningRows.map((r) => [r.match_pattern, { category: r.category, probability: r.probability }])
@@ -1935,6 +1981,7 @@ export async function verifyRelationalReconParity({
           clientId: cl.id,
           clientName: cl.client_name,
           periodMonthKeys: periodKeys,
+          completedMonthKeys: (bundle?.periods || []).filter(isReconPeriodComplete).map((p) => p.month_key),
           reconciledItems: reconciledFromBundle,
         });
         const expectedMap = new Map(
@@ -2108,21 +2155,23 @@ export async function verifyRelationalReconReadParity({
         }
 
         // Check learning map read payload when YYMM tabs exist
+        const parsedReadMonths = managedTabs
+          .filter((g) => isReconMonthTab(g.tab_name))
+          .map((g) =>
+            parseReconPeriodTab({
+              clientId: cl.id,
+              clientName: cl.client_name,
+              monthKey: g.tab_name,
+              grid: compactGrid2D(g.values_grid || []),
+              notesGrid: g.notes_grid || {},
+            })
+          );
         const expectedLearningRows = computeReconLearningMapFromItems({
           clientId: cl.id,
           clientName: cl.client_name,
           periodMonthKeys: expectedMonthTabs,
-          reconciledItems: managedTabs
-            .filter((g) => isReconMonthTab(g.tab_name))
-            .flatMap((g) =>
-              parseReconPeriodTab({
-                clientId: cl.id,
-                clientName: cl.client_name,
-                monthKey: g.tab_name,
-                grid: compactGrid2D(g.values_grid || []),
-                notesGrid: g.notes_grid || {},
-              }).items.filter((i) => i.item_type === "reconciled")
-            ),
+          completedMonthKeys: parsedReadMonths.filter((m) => isReconPeriodComplete(m.periodRow)).map((m) => m.periodRow.month_key),
+          reconciledItems: parsedReadMonths.flatMap((m) => m.items.filter((i) => i.item_type === "reconciled")),
         });
         const expectedMap = new Map(
           expectedLearningRows.map((r) => [r.match_pattern, { category: r.category, probability: r.probability }])
@@ -2147,6 +2196,7 @@ export async function verifyRelationalReconReadParity({
           clientId: cl.id,
           clientName: cl.client_name,
           periodMonthKeys: relMonthTabs,
+          completedMonthKeys: (relBundle?.periods || []).filter(isReconPeriodComplete).map((p) => p.month_key),
           reconciledItems: reconciledFromBundle,
         });
         const expectedMap = new Map(

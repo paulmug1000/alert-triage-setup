@@ -1249,14 +1249,14 @@ async function attachAccountingFksToJobDeltas_(supabase, clientId, invRecs = [],
         for (let from = 0; ; from += 1000) {
           const { data } = await supabase
             .from("accounting_invoices")
-            .select("id, invoice_ref")
+            .select("id, invoice_number")
             .eq("client_id", clientId)
             .eq("record_kind", "invoice")
-            .in("invoice_ref", chunk)
+            .in("invoice_number", chunk)
             .order("id", { ascending: true })
             .range(from, from + 999);
           for (const ai of data || []) {
-            const k = normalizeTextKey_(ai.invoice_ref);
+            const k = normalizeTextKey_(ai.invoice_number);
             if (k && !invByRef.has(k)) invByRef.set(k, ai.id);
           }
           if (!Array.isArray(data) || data.length < 1000) break;

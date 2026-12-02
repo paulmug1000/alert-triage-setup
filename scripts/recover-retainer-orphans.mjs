@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { redisClient } from "../services/redisClient.js";
-import { getSupabaseAdmin } from "../services/supabaseClient.js";
+import { getSupabaseAdmin, fetchAllPagedRows } from "../services/supabaseClient.js";
 import { getPrimaryRawGoogleClients, getSheetsClient } from "../services/sheetsClient.js";
 import {
   flushImmediateAndScheduleBackgroundClientRecomputes,
@@ -901,12 +901,15 @@ async function main() {
 
     console.log(`--- ${clientName} (clientSheetId: ${ctx.clientSheetId}, key: ${clientKey}) ---`);
 
-    const { data: activeAlerts, error: alertQueryErr } = await supabase
-      .from("alert_memory")
-      .select("id, alert_summary, status, created_at")
-      .eq("client_name", clientName)
-      .eq("alert_type", "retainerInvoicesCreated")
-      .eq("status", "cached");
+    const { data: activeAlerts, error: alertQueryErr } = await fetchAllPagedRows(() =>
+      supabase
+        .from("alert_memory")
+        .select("id, alert_summary, status, created_at")
+        .eq("client_name", clientName)
+        .eq("alert_type", "retainerInvoicesCreated")
+        .eq("status", "cached")
+        .order("id", { ascending: true })
+    );
     if (alertQueryErr) throw alertQueryErr;
     console.log(`  [Alerts] Active cached retainerInvoicesCreated rows (${(activeAlerts || []).length}):`, JSON.stringify(activeAlerts || []));
 

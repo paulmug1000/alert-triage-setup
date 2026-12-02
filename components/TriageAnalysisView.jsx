@@ -733,7 +733,7 @@ export default function TriageAnalysisView({
         <div style={styles.alertHeader}>
           <h2 className="pma-alert-detail-title" style={styles.alertTitle}>
             {alert.clientName || alert.type || "Financial Alert"}
-            {fromCache && (
+            {isAdmin && fromCache && (
               <span style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                 <span style={styles.cacheBadge}>⚡ Cached</span>
                 <button className="triage-btn" disabled={isRefreshingCache} onClick={async () => {

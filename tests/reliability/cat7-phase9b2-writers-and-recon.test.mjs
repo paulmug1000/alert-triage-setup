@@ -1,3 +1,4 @@
+import "./helpers/offline-harness.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -11,7 +12,13 @@ import {
   sliceReconTabValues,
   parseReconPeriodTab,
   projectReconPeriodToGrid,
+  computeReconLearningMapFromItems,
 } from "../../services/relationalReconService.js";
+import {
+  didPersistedBankTxnsChange,
+  autoReconcileClientBankTransactions,
+} from "../../services/bankTransactionsService.js";
+import { performTransactionsUpdate } from "../../services/reconTransactionsMerge.js";
 import { getLiveClientTabGrid_ } from "../../services/relationalWorkspaceService.js";
 
 test.after(async () => {
@@ -281,4 +288,221 @@ test("Rollout Regression #5: pureRelationalCalcEngine populates HS..HZ and rollu
   for (const idx of [34, 35, 37, 39, 40, 42, 43, 45, 226, 227, 228, 229, 230, 231, 232, 233]) {
     assert.match(engineSrc, new RegExp(`rawRow\\[${idx}\\]\\s*=`));
   }
+});
+
+test("Recon Regression #1: performTransactionsUpdate normalizes date comparisons and chronological descending sort", () => {
+  const res = performTransactionsUpdate({
+    currentBankTxns: [
+      {
+        rowNum: 3,
+        date: "30-Oct-26",
+        accountName: "Main Bank",
+        payee: "Acme Ltd",
+        particulars: "Bill 1 payment",
+        reference: "INV-1",
+        outAmount: "120.00",
+        inAmount: "",
+        category: "Outgoings",
+      },
+      {
+        rowNum: 4,
+        date: "05-Oct-26",
+        accountName: "Main Bank",
+        payee: "Client Co",
+        particulars: "Invoice 2 payment",
+        reference: "INV-2",
+        outAmount: "",
+        inAmount: "500.00",
+        category: "Revenue",
+      },
+    ],
+    currentUnreconItems: [],
+    incomingApiTxns: [
+      {
+        date: "2026-10-05",
+        accountName: "Main Bank",
+        payee: "Client Co",
+        particulars: "Invoice 2 payment",
+        reference: "INV-2",
+        outAmount: "",
+        inAmount: "500.00",
+        category: "Revenue",
+      },
+      {
+        date: "2026-10-30",
+        accountName: "Main Bank",
+        payee: "Acme Ltd",
+        particulars: "Bill 1 payment",
+        reference: "INV-1",
+        outAmount: "120.00",
+        inAmount: "",
+        category: "Outgoings",
+      },
+    ],
+    defaultAccount: "Main Bank",
+  });
+
+  assert.equal(res.updatedCount, 0);
+  assert.equal(res.newAddedCount, 0);
+  assert.equal(res.deletedCount, 0);
+  assert.equal(res.nextBankTxns[0].date, "2026-10-30");
+  assert.equal(res.nextBankTxns[1].date, "2026-10-05");
+});
+
+test("Recon Regression #2: didPersistedBankTxnsChange ignores date formatting & Excel serial ref equivalents, detects real changes", () => {
+  const rawTxRows = [
+    ["46325", "30-Oct-26", "Main Bank", "Acme Ltd", "Bill 1", "46295", "46295", "", "120.00", "", "", "", "", "", "", "", "Outgoings"],
+  ];
+  const sameTxns = [
+    {
+      date: "2026-10-30",
+      accountName: "Main Bank",
+      payee: "Acme Ltd",
+      particulars: "Bill 1",
+      reference: "30/09/2026",
+      outAmount: "120",
+      inAmount: "",
+      category: "Outgoings",
+      isReconciled: true,
+    },
+  ];
+  assert.equal(didPersistedBankTxnsChange(rawTxRows, sameTxns), false);
+
+  const changedCatTxns = [{ ...sameTxns[0], category: "Contractors" }];
+  assert.equal(didPersistedBankTxnsChange(rawTxRows, changedCatTxns), true);
+});
+
+test("Recon Regression #3: computeReconLearningMapFromItems excludes uncompleted periods when completedMonthKeys is passed", () => {
+  const uncompletedItems = [
+    { month_key: "2611", item_type: "reconciled", row_index: 3, out_amount: 2000, in_amount: 0, category: "Transfer", payee: "FYM Creative LTD", particulars: "Bill 06", reference: "06" },
+    { month_key: "2611", item_type: "reconciled", row_index: 4, out_amount: 2000, in_amount: 0, category: "Transfer", payee: "FYM Creative LTD", particulars: "Bill 07", reference: "07" },
+    { month_key: "2610", item_type: "reconciled", row_index: 3, out_amount: 100, in_amount: 0, category: "Contractors", payee: "DevOne", particulars: "Bill 1", reference: "1" },
+    { month_key: "2610", item_type: "reconciled", row_index: 4, out_amount: 100, in_amount: 0, category: "Contractors", payee: "DevOne", particulars: "Bill 2", reference: "2" },
+  ];
+
+  const rowsWithOnly2610Complete = computeReconLearningMapFromItems({
+    clientId: "cid-test",
+    clientName: "Test Co",
+    periodMonthKeys: ["2611", "2610"],
+    completedMonthKeys: ["2610"],
+    reconciledItems: uncompletedItems,
+  });
+  assert.equal(rowsWithOnly2610Complete.some((r) => r.match_pattern === "fym"), false);
+  assert.equal(rowsWithOnly2610Complete.find((r) => r.match_pattern === "devone")?.category, "Contractors");
+
+  const rowsNoneComplete = computeReconLearningMapFromItems({
+    clientId: "cid-test",
+    clientName: "Test Co",
+    periodMonthKeys: ["2611", "2610"],
+    completedMonthKeys: [],
+    reconciledItems: uncompletedItems,
+  });
+  assert.deepEqual(rowsNoneComplete, []);
+});
+
+test("Recon Regression #4: autoReconcileClientBankTransactions skips uncompleted (CR2 = FALSE) periods and reconciles only CR2 = TRUE", async () => {
+  function createMockSheets({ cr2ByTab }) {
+    const requestedBatchRanges = [];
+    return {
+      requestedBatchRanges,
+      spreadsheets: {
+        get: async () => ({
+          data: {
+            sheets: [
+              { properties: { title: "2611" } },
+              { properties: { title: "2610" } },
+            ],
+          },
+        }),
+        values: {
+          batchGet: async ({ ranges }) => {
+            requestedBatchRanges.push(...ranges);
+            return {
+              data: {
+                valueRanges: ranges.map((r) => {
+                  if (r.endsWith("!CR2")) {
+                    const tab = r.match(/'(\d{4})'!CR2/)?.[1];
+                    return { values: [[cr2ByTab[tab] || "FALSE"]] };
+                  }
+                  if (r.endsWith("!CD4:CI10")) return { values: [] };
+                  if (r.endsWith("!A3:Q200")) {
+                    return {
+                      values: [
+                        ["46325", "30-Oct-26", "Main Bank", "Acme Ltd", "Bill 1", "INV-1", "INV-1", "", "120.00", "", "", "", "", "", "", "", "Outgoings"],
+                      ],
+                    };
+                  }
+                  if (r.endsWith("!CD4:CN60")) return { values: [] };
+                  if (r.endsWith("!H12:H21")) return { values: [["Main Bank"]] };
+                  if (r.endsWith("!DA1")) return { values: [["Xero"]] };
+                  return { values: [] };
+                }),
+              },
+            };
+          },
+        },
+      },
+    };
+  }
+
+  // Case A: 2611 is CR2=FALSE, 2610 is CR2=TRUE -> 2611 must be skipped, 2610 runs and skips write as unchanged
+  const mockA = createMockSheets({ cr2ByTab: { "2611": "FALSE", "2610": "TRUE" } });
+  let fetchedMonths = [];
+  const resA = await autoReconcileClientBankTransactions({
+    clientName: "Mock Client",
+    masterSheetId: "master-id",
+    reconSheetId: "recon-id",
+    skipSheetWrite: true,
+    sheets: mockA,
+    fetchApiTransactionsFn: async ({ monthKey }) => {
+      fetchedMonths.push(monthKey);
+      return {
+        transactions: [
+          {
+            date: "2026-10-30",
+            accountName: "Main Bank",
+            payee: "Acme Ltd",
+            particulars: "Bill 1",
+            reference: "INV-1",
+            outAmount: "120.00",
+            inAmount: "",
+            category: "Outgoings",
+          },
+        ],
+        nonCashTransactions: [],
+      };
+    },
+  });
+  assert.deepEqual(fetchedMonths, ["2026-10"]);
+  assert.equal(resA.reconciledMonths.length, 1);
+  assert.equal(resA.reconciledMonths[0].tabName, "2610");
+  assert.equal(resA.reconciledMonths[0].skippedUnchanged, true);
+  assert.equal(mockA.requestedBatchRanges.some((r) => r.startsWith("'2611'!A3:Q200")), false);
+  assert.equal(mockA.requestedBatchRanges.some((r) => r.startsWith("'2611'!CD4:CI10")), false);
+
+  // Case B: All tabs CR2=FALSE -> returns empty reconciledMonths without fetching API transactions
+  const mockB = createMockSheets({ cr2ByTab: { "2611": "FALSE", "2610": "FALSE" } });
+  let fetchCalled = 0;
+  const resB = await autoReconcileClientBankTransactions({
+    clientName: "Mock Client",
+    masterSheetId: "master-id",
+    reconSheetId: "recon-id",
+    skipSheetWrite: true,
+    sheets: mockB,
+    fetchApiTransactionsFn: async () => {
+      fetchCalled++;
+      return { transactions: [], nonCashTransactions: [] };
+    },
+  });
+  assert.equal(fetchCalled, 0);
+  assert.deepEqual(resB.reconciledMonths, []);
+});
+
+test("Recon Regression #5: nativeOutgoingsSyncService no longer passes skipSheetWrite: ctx.reconMode === 'relational'", () => {
+  const outSrc = fs.readFileSync(
+    path.join(process.cwd(), "services/nativeOutgoingsSyncService.js"),
+    "utf8"
+  );
+  assert.equal(/skipSheetWrite:\s*ctx\.reconMode\s*===\s*"relational"/.test(outSrc), false);
+  assert.match(outSrc, /await autoReconcileClientBankTransactions\(\{/);
 });

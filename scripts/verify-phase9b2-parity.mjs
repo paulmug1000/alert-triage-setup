@@ -45,10 +45,13 @@ function parseArgs(argv) {
   const opts = {
     gridClients: ["APPTEST", "Ayefour Design", "Beyond the Blueprint"],
     reconClients: ["APPTEST", "Ayefour Design", "Orinoco Communications", "Eleven"],
+    allActive: false,
     dryRun: true,
   };
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === "--grid-clients" && argv[i + 1]) {
+    if (argv[i] === "--all-active") {
+      opts.allActive = true;
+    } else if (argv[i] === "--grid-clients" && argv[i + 1]) {
       opts.gridClients = String(argv[++i]).split(",").map((s) => s.trim()).filter(Boolean);
     } else if (argv[i] === "--recon-clients" && argv[i + 1]) {
       opts.reconClients = String(argv[++i]).split(",").map((s) => s.trim()).filter(Boolean);
@@ -225,14 +228,31 @@ async function run() {
 
   const sb = getSupabaseAdmin();
   const sheets = await getSheetsClient();
-  const allTargetNames = [...new Set([...opts.gridClients, ...opts.reconClients])];
-  const { data: clients, error: cErr } = await sb
-    .from("clients")
-    .select("id, client_name, client_sheet_id, master_sheet_id, recon_sheet_id")
-    .in("client_name", allTargetNames);
-  if (cErr) throw cErr;
+  let clients = [];
+  if (opts.allActive) {
+    const { data: allClients, error: allErr } = await sb
+      .from("clients")
+      .select("id, client_name, client_sheet_id, master_sheet_id, recon_sheet_id, status")
+      .order("client_name", { ascending: true });
+    if (allErr) throw allErr;
+    const INACTIVE_STATUSES = new Set(["archived", "inactive", "suspended"]);
+    clients = (allClients || []).filter(
+      (c) => !INACTIVE_STATUSES.has(String(c.status || "").trim().toLowerCase())
+    );
+    const activeNames = clients.map((c) => c.client_name);
+    opts.gridClients = activeNames;
+    opts.reconClients = activeNames;
+  } else {
+    const allTargetNames = [...new Set([...opts.gridClients, ...opts.reconClients])];
+    const { data: fetchedClients, error: cErr } = await sb
+      .from("clients")
+      .select("id, client_name, client_sheet_id, master_sheet_id, recon_sheet_id")
+      .in("client_name", allTargetNames);
+    if (cErr) throw cErr;
+    clients = fetchedClients || [];
+  }
 
-  const clientMap = new Map((clients || []).map((c) => [c.client_name, c]));
+  const clientMap = new Map(clients.map((c) => [c.client_name, c]));
   const results = [];
   let totalFail = 0;
 
@@ -250,7 +270,7 @@ async function run() {
       try {
         const [gRes, rRes] = await Promise.all([
           getLiveClientTabGrid_(sbCtx, tabName, { valuesOnly: true, forceMode: "grid" }),
-          getLiveClientTabGrid_(sbCtx, tabName, { valuesOnly: true, forceMode: "relational" }),
+          getLiveClientTabGrid_(sbCtx, tabName, { valuesOnly: true, forceMode: "relational", strictNoFallback: true }),
         ]);
         const [gGrid, rGrid] = projectComparableTabGrid(
           tabName,
@@ -312,41 +332,64 @@ async function run() {
       ? `20${validPeriod.month_key.slice(0, 2)}-${validPeriod.month_key.slice(2, 4)}`
       : null;
 
+    const hasRealReconSheet = Boolean(c.recon_sheet_id && !String(c.recon_sheet_id).startsWith("sb-"));
+
     try {
-      const [gRecon, rRecon] = await Promise.all([
-        getCashflowReconData({
-          clientSheetId: c.client_sheet_id,
-          masterSheetId: c.master_sheet_id,
-          reconSheetId: c.recon_sheet_id,
-          clientName: c.client_name,
-          targetMonthKey,
-          _forceMode: "grid",
-        }),
-        getCashflowReconData({
+      if (!hasRealReconSheet) {
+        const rRecon = await getCashflowReconData({
           clientSheetId: c.client_sheet_id,
           masterSheetId: c.master_sheet_id,
           reconSheetId: c.recon_sheet_id,
           clientName: c.client_name,
           targetMonthKey,
           _forceMode: "relational",
-        }),
-      ]);
-      const diffs = diffPayloads(
-        sanitizeCashflowReconPayload(gRecon),
-        sanitizeCashflowReconPayload(rRecon),
-        "$",
-        [],
-        5
-      );
-      if (diffs.length > 0) totalFail++;
-      results.push({
-        check: "getCashflowReconData",
-        client: clientName,
-        target: validPeriod?.month_key || targetMonthKey || "default",
-        diffs: diffs.length,
-        status: diffs.length === 0 ? "PASS" : "FAIL",
-        firstDiff: diffs[0] ? `${diffs[0].path}: exp=${JSON.stringify(diffs[0].expected)} got=${JSON.stringify(diffs[0].actual)}` : "",
-      });
+        });
+        const ok = Boolean(rRecon?.success);
+        if (!ok) totalFail++;
+        results.push({
+          check: "getCashflowReconData",
+          client: clientName,
+          target: validPeriod?.month_key || targetMonthKey || "default",
+          diffs: ok ? 0 : 1,
+          status: ok ? "PASS (rel-only)" : "FAIL",
+          firstDiff: ok ? "" : `Relational recon check failed: ${rRecon?.error || "success !== true"}`,
+        });
+      } else {
+        const [gRecon, rRecon] = await Promise.all([
+          getCashflowReconData({
+            clientSheetId: c.client_sheet_id,
+            masterSheetId: c.master_sheet_id,
+            reconSheetId: c.recon_sheet_id,
+            clientName: c.client_name,
+            targetMonthKey,
+            _forceMode: "grid",
+          }),
+          getCashflowReconData({
+            clientSheetId: c.client_sheet_id,
+            masterSheetId: c.master_sheet_id,
+            reconSheetId: c.recon_sheet_id,
+            clientName: c.client_name,
+            targetMonthKey,
+            _forceMode: "relational",
+          }),
+        ]);
+        const diffs = diffPayloads(
+          sanitizeCashflowReconPayload(gRecon),
+          sanitizeCashflowReconPayload(rRecon),
+          "$",
+          [],
+          5
+        );
+        if (diffs.length > 0) totalFail++;
+        results.push({
+          check: "getCashflowReconData",
+          client: clientName,
+          target: validPeriod?.month_key || targetMonthKey || "default",
+          diffs: diffs.length,
+          status: diffs.length === 0 ? "PASS" : "FAIL",
+          firstDiff: diffs[0] ? `${diffs[0].path}: exp=${JSON.stringify(diffs[0].expected)} got=${JSON.stringify(diffs[0].actual)}` : "",
+        });
+      }
     } catch (err) {
       totalFail++;
       results.push({
@@ -360,17 +403,8 @@ async function run() {
     }
 
     try {
-      const [gKd, rKd] = await Promise.all([
-        buildPortalKeyDataPayload({
-          sheets,
-          clientSheetId: c.client_sheet_id,
-          clientName: c.client_name,
-          initialReconSheetId: c.recon_sheet_id,
-          _forceInputsReadMode: "relational",
-          _forceFinancialsReadMode: "relational",
-          _forceReconReadMode: "grid",
-        }),
-        buildPortalKeyDataPayload({
+      if (!hasRealReconSheet) {
+        const rKd = await buildPortalKeyDataPayload({
           sheets,
           clientSheetId: c.client_sheet_id,
           clientName: c.client_name,
@@ -378,26 +412,57 @@ async function run() {
           _forceInputsReadMode: "relational",
           _forceFinancialsReadMode: "relational",
           _forceReconReadMode: "relational",
-        }),
-      ]);
-      const gOut = {
-        reconMonths: gKd?.outgoings?.reconMonths || {},
-        reconciledMonths: gKd?.outgoings?.reconciledMonths || {},
-      };
-      const rOut = {
-        reconMonths: rKd?.outgoings?.reconMonths || {},
-        reconciledMonths: rKd?.outgoings?.reconciledMonths || {},
-      };
-      const diffs = diffPayloads(gOut, rOut, "$", [], 5);
-      if (diffs.length > 0) totalFail++;
-      results.push({
-        check: "portalKeyData.recon",
-        client: clientName,
-        target: "reconMonths+reconciledMonths",
-        diffs: diffs.length,
-        status: diffs.length === 0 ? "PASS" : "FAIL",
-        firstDiff: diffs[0] ? `${diffs[0].path}: exp=${JSON.stringify(diffs[0].expected)} got=${JSON.stringify(diffs[0].actual)}` : "",
-      });
+        });
+        const ok = Boolean(rKd?.outgoings?.reconMonths && typeof rKd.outgoings.reconMonths === "object");
+        if (!ok) totalFail++;
+        results.push({
+          check: "portalKeyData.recon",
+          client: clientName,
+          target: "reconMonths+reconciledMonths",
+          diffs: ok ? 0 : 1,
+          status: ok ? "PASS (rel-only)" : "FAIL",
+          firstDiff: ok ? "" : "Relational reconMonths missing from payload",
+        });
+      } else {
+        const [gKd, rKd] = await Promise.all([
+          buildPortalKeyDataPayload({
+            sheets,
+            clientSheetId: c.client_sheet_id,
+            clientName: c.client_name,
+            initialReconSheetId: c.recon_sheet_id,
+            _forceInputsReadMode: "relational",
+            _forceFinancialsReadMode: "relational",
+            _forceReconReadMode: "grid",
+          }),
+          buildPortalKeyDataPayload({
+            sheets,
+            clientSheetId: c.client_sheet_id,
+            clientName: c.client_name,
+            initialReconSheetId: c.recon_sheet_id,
+            _forceInputsReadMode: "relational",
+            _forceFinancialsReadMode: "relational",
+            _forceReconReadMode: "relational",
+          }),
+        ]);
+        const gOut = {
+          reconMonths: gKd?.outgoings?.reconMonths || {},
+          reconciledMonths: gKd?.outgoings?.reconciledMonths || {},
+        };
+        const rOut = {
+          reconMonths: rKd?.outgoings?.reconMonths || {},
+          reconciledMonths: rKd?.outgoings?.reconciledMonths || {},
+        };
+        const diffs = diffPayloads(gOut, rOut, "$", [], 5);
+        if (diffs.length > 0) totalFail++;
+        results.push({
+          check: "portalKeyData.recon",
+          client: clientName,
+          target: "reconMonths+reconciledMonths",
+          diffs: diffs.length,
+          status: diffs.length === 0 ? "PASS" : "FAIL",
+          firstDiff: diffs[0] ? `${diffs[0].path}: exp=${JSON.stringify(diffs[0].expected)} got=${JSON.stringify(diffs[0].actual)}` : "",
+        });
+      }
     } catch (err) {
       totalFail++;
       results.push({

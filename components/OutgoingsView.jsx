@@ -25,7 +25,14 @@ import PmaClientNoteBadge from "./PmaClientNoteBadge";
 import { useTriage } from "../contexts/TriageContext";
 import { useAuth } from "../hooks/useAuth";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
-import { isPlaceholderExpense, groupSlotItemsForDisplay, getRetainerRowMonthLabel, getRetainerDurationMonths, toSheetDateFormat } from "../utils/helpers";
+import {
+  isPlaceholderExpense,
+  groupSlotItemsForDisplay,
+  getRetainerRowMonthLabel,
+  getRetainerDurationMonths,
+  toSheetDateFormat,
+  countAssignedActiveIds,
+} from "../utils/helpers";
 
 const formatCurrency = (val) => {
   const s = String(val || "").trim();
@@ -601,22 +608,59 @@ export default function OutgoingsView({
     setClientsWithFlags?.(prev => prev.map(f => {
       if (f.clientName !== clientName) return f;
       if (isPassThroughScreen) {
+        const ptMissingIds = Array.isArray(f.activePassThroughExpenseIds) ? f.activePassThroughExpenseIds : [];
+        const clearCount = ptMissingIds.length;
+        const currentCount = f.alertCounts?.passThroughDashboardDiscr || 0;
+        const remainingCount = clearCount > 0 ? Math.max(0, currentCount - clearCount) : currentCount;
         return {
           ...f,
-          flags: { ...f.flags, passThroughDashboardDiscr: false },
-          alertCounts: { ...f.alertCounts, passThroughDashboardDiscr: 0 }
+          activePassThroughExpenseIds: [],
+          flags: { ...f.flags, ...(remainingCount === 0 ? { passThroughDashboardDiscr: false } : {}) },
+          alertCounts: { ...f.alertCounts, passThroughDashboardDiscr: remainingCount }
         };
       }
+      const contrMissingIds = Array.isArray(f.activeContractorExpenseIds)
+        ? f.activeContractorExpenseIds
+        : (f.activeExpenseIds || []);
+      const clearCount = contrMissingIds.length;
+      const curContrCount = f.alertCounts?.contractorsDashboardDiscr || 0;
+      const curLegacyCount = f.alertCounts?.expenseDashboardDiscr || 0;
+      const remContrCount = clearCount > 0 ? Math.max(0, curContrCount - clearCount) : curContrCount;
+      const remLegacyCount = clearCount > 0 ? Math.max(0, curLegacyCount - clearCount) : curLegacyCount;
       return {
         ...f,
-        flags: { ...f.flags, contractorsDashboardDiscr: false, expenseDashboardDiscr: false, dirCompMismatch: false },
-        alertCounts: { ...f.alertCounts, contractorsDashboardDiscr: 0, expenseDashboardDiscr: 0, dirCompMismatch: 0 }
+        activeContractorExpenseIds: [],
+        ...(!Array.isArray(f.activePassThroughExpenseIds) ? { activeExpenseIds: [] } : {}),
+        flags: {
+          ...f.flags,
+          ...(remContrCount === 0 ? { contractorsDashboardDiscr: false } : {}),
+          ...(remLegacyCount === 0 ? { expenseDashboardDiscr: false } : {}),
+          dirCompMismatch: false
+        },
+        alertCounts: {
+          ...f.alertCounts,
+          contractorsDashboardDiscr: remContrCount,
+          expenseDashboardDiscr: remLegacyCount,
+          dirCompMismatch: 0
+        }
       };
     }));
   }, [setClientsWithFlags, isPassThroughScreen]);
 
-  const decrementClientExpenseCount = useCallback((clientName, count = 1) => {
+  const decrementClientExpenseCount = useCallback((clientName, count = 1, placedIds = []) => {
     if (!clientName || count <= 0) return;
+    const placedNormSet = new Set(
+      (Array.isArray(placedIds) ? placedIds : [...(placedIds || [])])
+        .map((id) => String(id ?? "").trim().replace(/^#/, "").toLowerCase())
+        .filter(Boolean)
+    );
+    const stripPlacedIds = (arr) => {
+      if (!Array.isArray(arr) || arr.length === 0) return arr;
+      if (placedNormSet.size > 0) {
+        return arr.filter((id) => !placedNormSet.has(String(id ?? "").trim().replace(/^#/, "").toLowerCase()));
+      }
+      return arr.slice(count);
+    };
     setClientsWithFlags?.(prev => prev.map(f => {
       if (f.clientName !== clientName) return f;
       if (isPassThroughScreen) {
@@ -624,6 +668,8 @@ export default function OutgoingsView({
         const newCount = Math.max(0, currentCount - count);
         return {
           ...f,
+          activePassThroughExpenseIds: stripPlacedIds(f.activePassThroughExpenseIds),
+          activeExpenseIds: stripPlacedIds(f.activeExpenseIds),
           flags: { ...f.flags, ...(newCount === 0 ? { passThroughDashboardDiscr: false } : {}) },
           alertCounts: { ...f.alertCounts, passThroughDashboardDiscr: newCount }
         };
@@ -634,6 +680,8 @@ export default function OutgoingsView({
       const newLegacyCount = Math.max(0, currentLegacyCount - count);
       return {
         ...f,
+        activeContractorExpenseIds: stripPlacedIds(f.activeContractorExpenseIds),
+        activeExpenseIds: stripPlacedIds(f.activeExpenseIds),
         flags: {
           ...f.flags,
           ...(newContractorCount === 0 ? { contractorsDashboardDiscr: false } : {}),
@@ -649,10 +697,10 @@ export default function OutgoingsView({
   }, [setClientsWithFlags, isPassThroughScreen]);
 
   useEffect(() => {
-    if (outgoingsClient && !outgoingsLoading && displayedInbox.length === 0) {
+    if (outgoingsClient && !outgoingsLoading && !outgoingsInboxLoading && outgoingsData && displayedInbox.length === 0) {
       markClientCleared(outgoingsClient.clientName);
     }
-  }, [displayedInbox.length, outgoingsClient, outgoingsLoading, markClientCleared]);
+  }, [displayedInbox.length, outgoingsClient, outgoingsLoading, outgoingsInboxLoading, outgoingsData, markClientCleared]);
 
   useEffect(() => {
     if (outgoingsClient?.clientSheetId && !directCostsJobs && !directCostsLoading && (effectiveSubTab === "directCosts" || outgoingsData)) {
@@ -695,7 +743,7 @@ export default function OutgoingsView({
     const placedIds = new Set(toPlace.map(e => e.appId));
     toPlace.forEach(exp => addAssignedAppId(exp.appId, outgoingsClient?.clientName));
     removeAssignedExpenseAlerts([...placedIds], outgoingsClient?.clientName);
-    decrementClientExpenseCount(outgoingsClient?.clientName, toPlace.length);
+    decrementClientExpenseCount(outgoingsClient?.clientName, toPlace.length, [...placedIds]);
     setOutgoingsInbox(prev => {
       const remaining = prev.filter(e => !placedIds.has(e.appId));
       if (remaining.length === 0 && outgoingsClient) {
@@ -1062,7 +1110,7 @@ export default function OutgoingsView({
       addAssignedAppId(exp.appId, outgoingsClient?.clientName);
     });
     removeAssignedExpenseAlerts([...placedIds], outgoingsClient?.clientName);
-    decrementClientExpenseCount(outgoingsClient?.clientName, toPlace.length);
+    decrementClientExpenseCount(outgoingsClient?.clientName, toPlace.length, [...placedIds]);
     clearInboxSelection();
     setOutgoingsPlacing(null);
     outgoingsPlacingRef.current = null;
@@ -2499,7 +2547,7 @@ export default function OutgoingsView({
               addAssignedAppId(item.appId, outgoingsClient?.clientName);
             });
             removeAssignedExpenseAlerts([...placedIds], outgoingsClient?.clientName);
-            decrementClientExpenseCount(outgoingsClient?.clientName, expenseList.length);
+            decrementClientExpenseCount(outgoingsClient?.clientName, expenseList.length, [...placedIds]);
             clearInboxSelection();
             setOutgoingsPlacing(null);
             outgoingsPlacingRef.current = null;
@@ -2547,7 +2595,7 @@ export default function OutgoingsView({
               addAssignedAppId(item.appId, outgoingsClient?.clientName);
             });
             removeAssignedExpenseAlerts([...placedIds], outgoingsClient?.clientName);
-            decrementClientExpenseCount(outgoingsClient?.clientName, expenseList.length);
+            decrementClientExpenseCount(outgoingsClient?.clientName, expenseList.length, [...placedIds]);
             clearInboxSelection();
             setOutgoingsPlacing(null);
             outgoingsPlacingRef.current = null;
@@ -2832,9 +2880,10 @@ export default function OutgoingsView({
                 ? !!(f.flags?.passThroughDashboardDiscr)
                 : !!(f.flags?.contractorsDashboardDiscr || f.flags?.expenseDashboardDiscr || f.flags?.dirCompMismatch);
               if (!hasFlag) return null;
-              const assignedSet = assignedByClient[c.clientName] || new Set();
-              const expenseIds = f.activeExpenseIds || [];
-              const validAssignedExp = expenseIds.filter(id => assignedSet.has(id) || assignedAppIds.has(id)).length;
+              const scopedExpenseIds = isPassThroughScreen
+                ? (Array.isArray(f.activePassThroughExpenseIds) ? f.activePassThroughExpenseIds : (f.activeExpenseIds || []))
+                : (Array.isArray(f.activeContractorExpenseIds) ? f.activeContractorExpenseIds : (f.activeExpenseIds || []));
+              const validAssignedExp = countAssignedActiveIds(scopedExpenseIds, c.clientName, assignedByClient, assignedAppIds);
               const rawCount = isPassThroughScreen
                 ? (f.alertCounts?.passThroughDashboardDiscr || 0)
                 : ((f.alertCounts?.contractorsDashboardDiscr || 0) + (f.alertCounts?.expenseDashboardDiscr || 0) + (f.alertCounts?.dirCompMismatch || 0));

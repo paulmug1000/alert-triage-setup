@@ -1,0 +1,562 @@
+/**
+ * ============================================================================
+ * PULSE STAGE-GATE LAYER 1: STATIC SQL SCHEMA, BUILDER & BOUNDARY GUARDS
+ * ============================================================================
+ * Strictly read-only (<3s). Exits 1 on any violation.
+ * Parses `supabase/migrations/*.sql` directly to catch:
+ *   1. Retired / nonexistent Supabase `.from("table")` references
+ *   2. Nonexistent SQL columns in `.select`, filter/order methods, `onConflict`,
+ *      and inline `.insert({...})` / `.update({...})` / `.upsert({...})` literals
+ *   3. `PostgrestFilterBuilder.catch(...)` runtime crash anti-pattern
+ *   4. Unpaginated high-volume `.select()` calls & `.select("*")` on wide JSONB tables
+ *   5. Client-bundle imports of server-only services (`components/`, `hooks/`)
+ *
+ * Usage:
+ *   node scripts/check-stage-static-guards.mjs
+ * ============================================================================
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import {
+  parseSupabaseMigrationsSchema,
+  RETIRED_TABLES,
+  HIGH_VOLUME_TABLES,
+  WIDE_JSONB_TABLES,
+} from "./lib/supabaseSchemaParser.mjs";
+
+const FILTER_ORDER_METHODS = new Set([
+  "eq",
+  "neq",
+  "gt",
+  "gte",
+  "lt",
+  "lte",
+  "like",
+  "ilike",
+  "is",
+  "in",
+  "contains",
+  "containedBy",
+  "overlaps",
+  "order",
+]);
+
+const SERVER_ONLY_IMPORTS = [
+  "supabaseClient",
+  "relationalFinancialViewHelper",
+  "relationalReconService",
+  "relationalFinancialsService",
+  "relationalInputsService",
+  "relationalJobsService",
+  "tenantKeyInfoService",
+  "pureRelationalCalcEngine",
+  "sheetsClient",
+  "redisClient",
+];
+
+function resolveAppRoot() {
+  if (fs.existsSync(path.join(process.cwd(), "supabase", "migrations"))) return process.cwd();
+  const sub = path.join(process.cwd(), "pulse-management-system");
+  if (fs.existsSync(path.join(sub, "supabase", "migrations"))) return sub;
+  throw new Error("Run from pulse-management-system or pulse-ecosystem root.");
+}
+
+function walkFiles(dir, exts) {
+  if (!fs.existsSync(dir)) return [];
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "node_modules" || entry.name === ".next" || entry.name === "tests") continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...walkFiles(full, exts));
+    } else if (exts.some((ext) => entry.name.endsWith(ext))) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+function getLineNumber(src, idx) {
+  let line = 1;
+  for (let i = 0; i < idx && i < src.length; i++) {
+    if (src[i] === "\n") line++;
+  }
+  return line;
+}
+
+function skipWsAndComments(src, idx) {
+  let i = idx;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      i++;
+      continue;
+    }
+    if (ch === "/" && src[i + 1] === "/") {
+      while (i < src.length && src[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && src[i + 1] === "*") {
+      i += 2;
+      while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) i++;
+      i += 2;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+function readBalanced(src, openIdx, openCh, closeCh) {
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  for (let i = openIdx; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === "\\" && (inSingle || inDouble || inTemplate)) {
+      i++;
+      continue;
+    }
+    if (!inDouble && !inTemplate && ch === "'") {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (!inSingle && !inTemplate && ch === '"') {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (!inSingle && !inDouble && ch === "`") {
+      inTemplate = !inTemplate;
+      continue;
+    }
+    if (!inSingle && !inDouble && !inTemplate) {
+      if (ch === "/" && src[i + 1] === "/") {
+        while (i < src.length && src[i] !== "\n") i++;
+        continue;
+      }
+      if (ch === "/" && src[i + 1] === "*") {
+        i += 2;
+        while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) i++;
+        i += 1;
+        continue;
+      }
+      if (ch === openCh) depth++;
+      else if (ch === closeCh) {
+        depth--;
+        if (depth === 0) {
+          return { inner: src.slice(openIdx + 1, i), endIdx: i };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function extractStringLiteral(raw) {
+  const s = String(raw || "").trim();
+  if (s.length < 2) return null;
+  const q = s[0];
+  if ((q === '"' || q === "'") && s[s.length - 1] === q) {
+    return s.slice(1, -1);
+  }
+  if (q === "`" && s[s.length - 1] === "`" && !s.includes("${")) {
+    return s.slice(1, -1);
+  }
+  return null;
+}
+
+function splitTopLevelJsArgs(str) {
+  const args = [];
+  let start = 0;
+  let parenD = 0;
+  let braceD = 0;
+  let brackD = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === "\\" && (inSingle || inDouble || inTemplate)) {
+      i++;
+      continue;
+    }
+    if (!inDouble && !inTemplate && ch === "'") {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (!inSingle && !inTemplate && ch === '"') {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (!inSingle && !inDouble && ch === "`") {
+      inTemplate = !inTemplate;
+      continue;
+    }
+    if (!inSingle && !inDouble && !inTemplate) {
+      if (ch === "/" && str[i + 1] === "/") {
+        while (i < str.length && str[i] !== "\n") i++;
+        continue;
+      }
+      if (ch === "/" && str[i + 1] === "*") {
+        i += 2;
+        while (i < str.length && !(str[i] === "*" && str[i + 1] === "/")) i++;
+        i += 1;
+        continue;
+      }
+      if (ch === "(") parenD++;
+      else if (ch === ")" && parenD > 0) parenD--;
+      else if (ch === "{") braceD++;
+      else if (ch === "}" && braceD > 0) braceD--;
+      else if (ch === "[") brackD++;
+      else if (ch === "]" && brackD > 0) brackD--;
+      else if (ch === "," && parenD === 0 && braceD === 0 && brackD === 0) {
+        args.push(str.slice(start, i));
+        start = i + 1;
+      }
+    }
+  }
+  args.push(str.slice(start));
+  return args;
+}
+
+function parseSelectColumnNames(selectStr) {
+  const cols = [];
+  const items = [];
+  let start = 0;
+  let depth = 0;
+  for (let i = 0; i < selectStr.length; i++) {
+    const ch = selectStr[i];
+    if (ch === "(") depth++;
+    else if (ch === ")" && depth > 0) depth--;
+    else if (ch === "," && depth === 0) {
+      items.push(selectStr.slice(start, i));
+      start = i + 1;
+    }
+  }
+  items.push(selectStr.slice(start));
+
+  for (const rawItem of items) {
+    const item = rawItem.trim();
+    if (!item || item === "*" || item.includes("(")) continue;
+    // Strip alias ("alias:col")
+    let colPart = item.includes(":") ? item.split(":").pop().trim() : item;
+    // Strip cast ("::text"), JSON path ("->a", "->>b"), modifier ("!inner")
+    colPart = colPart.split("::")[0].split("->")[0].split("!")[0].trim().replace(/^"+|"+$/g, "");
+    if (!colPart || colPart === "*" || !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(colPart)) continue;
+    cols.push(colPart.toLowerCase());
+  }
+  return cols;
+}
+
+function extractInlineObjectKeys(argRaw) {
+  const s = String(argRaw || "").trim();
+  if (!s.startsWith("{") || !s.endsWith("}")) return [];
+  const inner = s.slice(1, -1);
+  const props = splitTopLevelJsArgs(inner);
+  const keys = [];
+  for (const p of props) {
+    const prop = p.trim();
+    if (!prop || prop.startsWith("...")) continue;
+    // Match "key": val, 'key': val, key: val, or shorthand { key }
+    const m = prop.match(/^(?:(["'])([a-zA-Z_][a-zA-Z0-9_]*)\1|([a-zA-Z_][a-zA-Z0-9_]*))\s*(?::|,|$)/);
+    if (m) {
+      const k = (m[2] || m[3] || "").toLowerCase();
+      if (k) keys.push(k);
+    }
+  }
+  return keys;
+}
+
+function scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns }) {
+  const violations = [];
+  const fromRe = /\.from\s*\(\s*([^)]+)\)/g;
+  let m;
+
+  while ((m = fromRe.exec(src)) !== null) {
+    const tableLiteral = extractStringLiteral(m[1]);
+    if (!tableLiteral) continue;
+    const tableName = tableLiteral.toLowerCase();
+    const fromLine = getLineNumber(src, m.index);
+
+    // Inspect whether inside comment line or Promise.resolve(...)
+    const prefixStart = Math.max(0, src.lastIndexOf("\n", m.index) + 1);
+    const linePrefix = src.slice(prefixStart, m.index).trim();
+    if (linePrefix.startsWith("//") || linePrefix.startsWith("*")) continue;
+
+    // Ignore storage/non-DB `.from(...)` calls such as `.storage.from("bucket")` or `.inMemory.from(...)`
+    const immediatePre = src.slice(Math.max(0, m.index - 24), m.index);
+    if (/storage\s*$/i.test(immediatePre)) continue;
+
+    if (RETIRED_TABLES.has(tableName)) {
+      const lineStr = src.slice(prefixStart, src.indexOf("\n", m.index) === -1 ? src.length : src.indexOf("\n", m.index));
+      if (!lineStr.includes("retired-table-ok:")) {
+        violations.push({
+          rule: "RETIRED_TABLE",
+          file: relPath,
+          line: fromLine,
+          message: `.from("${tableLiteral}") references retired table "${tableLiteral}".`,
+        });
+      }
+      continue;
+    }
+
+    const tableCols = schema.tables.get(tableName);
+    if (!tableCols && !schema.views.has(tableName)) {
+      violations.push({
+        rule: "UNKNOWN_TABLE",
+        file: relPath,
+        line: fromLine,
+        message: `.from("${tableLiteral}") references unknown table not found in supabase/migrations/*.sql.`,
+      });
+      continue;
+    }
+
+    // Walk contiguous fluent method chain starting after `.from(...)`
+    let cursor = m.index + m[0].length;
+    const chainSteps = [];
+    while (cursor < src.length) {
+      const next = skipWsAndComments(src, cursor);
+      if (src[next] !== ".") break;
+      const methMatch = src.slice(next + 1).match(/^([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\(/);
+      if (!methMatch) break;
+      const methName = methMatch[1];
+      const parenStart = next + 1 + methMatch[0].length - 1;
+      const balanced = readBalanced(src, parenStart, "(", ")");
+      if (!balanced) break;
+      chainSteps.push({
+        name: methName,
+        rawArgs: balanced.inner,
+        line: getLineNumber(src, next),
+        endIdx: balanced.endIdx,
+      });
+      cursor = balanced.endIdx + 1;
+    }
+
+    // Check 3: PostgrestFilterBuilder.catch( without Promise.resolve(...) or prior .then(...) wrapper
+    const catchIdx = chainSteps.findIndex((s) => s.name === "catch");
+    const thenIdx = chainSteps.findIndex((s) => s.name === "then");
+    const preFromWindow = src.slice(Math.max(0, m.index - 80), m.index);
+    if (
+      catchIdx !== -1 &&
+      (thenIdx === -1 || catchIdx < thenIdx) &&
+      !/Promise\.resolve\s*\(\s*$/.test(preFromWindow.trimEnd())
+    ) {
+      violations.push({
+        rule: "POSTGREST_CATCH",
+        file: relPath,
+        line: chainSteps[catchIdx].line,
+        message: `Chained .catch() directly on PostgrestFilterBuilder (.from("${tableLiteral}")); wrap in Promise.resolve(...) or try/catch.`,
+      });
+    }
+
+    if (!enforcePaginationAndColumns || !tableCols) continue;
+
+    // Check 2: Validate columns across chain steps
+    let hasSelectStar = false;
+    let isSelectOp = false;
+    let isWriteOp = false;
+    let isBounded = false;
+    let hasRangeCall = false;
+    let selectLine = fromLine;
+
+    for (const step of chainSteps) {
+      if (step.name === "insert" || step.name === "update" || step.name === "upsert" || step.name === "delete") {
+        isWriteOp = true;
+      }
+      if (step.name === "limit" || step.name === "single" || step.name === "maybeSingle") {
+        isBounded = true;
+      }
+      if (step.name === "range") {
+        hasRangeCall = true;
+        isBounded = true;
+      }
+      if (step.name === "eq" || step.name === "in") {
+        const args = splitTopLevelJsArgs(step.rawArgs);
+        const colLit = extractStringLiteral(args[0])?.toLowerCase() || "";
+        if (
+          colLit === "id" ||
+          colLit === "job_id" ||
+          colLit === "parent_entity_id" ||
+          colLit === "entity_id" ||
+          colLit === "external_id" ||
+          colLit === "external_app_id" ||
+          colLit === "invoice_number" ||
+          colLit === "alert_fingerprint" ||
+          colLit === "fingerprint_hash" ||
+          colLit === "sheet_row_index" ||
+          colLit === "sheet_row_num" ||
+          colLit === "retainer_series_id"
+        ) {
+          isBounded = true;
+        }
+      }
+
+      if (step.name === "select") {
+        isSelectOp = true;
+        selectLine = step.line;
+        const args = splitTopLevelJsArgs(step.rawArgs);
+        const selLit = extractStringLiteral(args[0]);
+        if (selLit !== null) {
+          if (selLit.trim() === "*") hasSelectStar = true;
+          for (const col of parseSelectColumnNames(selLit)) {
+            if (!tableCols.has(col)) {
+              violations.push({
+                rule: "UNKNOWN_COLUMN",
+                file: relPath,
+                line: step.line,
+                message: `.from("${tableLiteral}").select() references unknown column "${col}".`,
+              });
+            }
+          }
+        }
+        if (args[1] && /head\s*:\s*true/i.test(args[1])) {
+          isBounded = true;
+        }
+      } else if (FILTER_ORDER_METHODS.has(step.name)) {
+        const args = splitTopLevelJsArgs(step.rawArgs);
+        const colLit = extractStringLiteral(args[0]);
+        if (colLit) {
+          const baseCol = colLit.split("->")[0].trim().toLowerCase();
+          if (baseCol && /^[a-z_][a-z0-9_]*$/.test(baseCol) && !tableCols.has(baseCol)) {
+            violations.push({
+              rule: "UNKNOWN_COLUMN",
+              file: relPath,
+              line: step.line,
+              message: `.from("${tableLiteral}").${step.name}() references unknown column "${baseCol}".`,
+            });
+          }
+        }
+      } else if (step.name === "upsert" || step.name === "insert" || step.name === "update") {
+        const args = splitTopLevelJsArgs(step.rawArgs);
+        for (const k of extractInlineObjectKeys(args[0])) {
+          if (!tableCols.has(k)) {
+            violations.push({
+              rule: "UNKNOWN_COLUMN",
+              file: relPath,
+              line: step.line,
+              message: `.from("${tableLiteral}").${step.name}() writes unknown column "${k}".`,
+            });
+          }
+        }
+        if (step.name === "upsert" && args[1]) {
+          const onConflictM = args[1].match(/onConflict\s*:\s*(["'`])([^"'`]+)\1/);
+          if (onConflictM) {
+            for (const c of onConflictM[2].split(",").map((x) => x.trim().toLowerCase()).filter(Boolean)) {
+              if (!tableCols.has(c)) {
+                violations.push({
+                  rule: "UNKNOWN_COLUMN",
+                  file: relPath,
+                  line: step.line,
+                  message: `.from("${tableLiteral}").upsert({ onConflict }) references unknown column "${c}".`,
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Check 4: Unpaginated high-volume .select() and wide JSONB .select("*")
+    const lineWindow = src.slice(Math.max(0, m.index - 420), Math.min(src.length, cursor + 160));
+    const hasInlineOk = /bounded-select-ok:|fetchAll.*Paged|fetchAllPages_|fetchAllRowsForClient_|fetchAllSupabaseRows_|fetchAllPagedRows|fetchPaginated|for\s*\(\s*let\s+from\s*=\s*0/i.test(lineWindow);
+
+    if (isSelectOp && !isWriteOp && HIGH_VOLUME_TABLES.has(tableName) && !isBounded && !hasRangeCall && !hasInlineOk) {
+      violations.push({
+        rule: "UNPAGINATED_HIGH_VOLUME",
+        file: relPath,
+        line: selectLine,
+        message: `Unpaginated .select() on high-volume table "${tableLiteral}" (missing .range(), .limit(), .single()/.maybeSingle(), or pagination helper).`,
+      });
+    }
+
+    if (hasSelectStar && WIDE_JSONB_TABLES.has(tableName) && !/wide-select-ok:/i.test(lineWindow)) {
+      violations.push({
+        rule: "WIDE_JSONB_SELECT_STAR",
+        file: relPath,
+        line: selectLine,
+        message: `.select("*") on wide JSONB table "${tableLiteral}" without explicit column projection or "// wide-select-ok:" justification.`,
+      });
+    }
+  }
+
+  return violations;
+}
+
+function scanClientBundleBoundaries(src, relPath) {
+  const violations = [];
+  const importRe = /(?:import\s+[\s\S]*?\s+from\s+|require\s*\(\s*|import\s*\(\s*)(["'`])([^"'`]+)\1/g;
+  let m;
+  while ((m = importRe.exec(src)) !== null) {
+    const spec = m[2];
+    const hit = SERVER_ONLY_IMPORTS.find((s) => spec.includes(s));
+    if (hit) {
+      violations.push({
+        rule: "SERVER_ONLY_IMPORT",
+        file: relPath,
+        line: getLineNumber(src, m.index),
+        message: `Client-side file imports server-only module "${spec}" (matched "${hit}").`,
+      });
+    }
+  }
+  return violations;
+}
+
+export function runStaticStageGuards() {
+  const appRoot = resolveAppRoot();
+  const schema = parseSupabaseMigrationsSchema(path.join(appRoot, "supabase", "migrations"));
+
+  const serviceAndApiFiles = [
+    ...walkFiles(path.join(appRoot, "services"), [".js"]),
+    ...walkFiles(path.join(appRoot, "pages", "api"), [".js"]),
+  ];
+  const scriptFiles = walkFiles(path.join(appRoot, "scripts"), [".mjs"]).filter(
+    (f) => !f.endsWith("check-stage-static-guards.mjs") && !f.endsWith("supabaseSchemaParser.mjs")
+  );
+  const clientFiles = [
+    ...walkFiles(path.join(appRoot, "components"), [".js", ".jsx"]),
+    ...walkFiles(path.join(appRoot, "hooks"), [".js", ".jsx"]),
+  ];
+
+  const violations = [];
+
+  for (const absPath of serviceAndApiFiles) {
+    const src = fs.readFileSync(absPath, "utf8");
+    const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
+    violations.push(...scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns: true }));
+  }
+
+  for (const absPath of scriptFiles) {
+    const src = fs.readFileSync(absPath, "utf8");
+    const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
+    violations.push(...scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns: true }));
+  }
+
+  for (const absPath of clientFiles) {
+    const src = fs.readFileSync(absPath, "utf8");
+    const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
+    violations.push(...scanClientBundleBoundaries(src, relPath));
+    violations.push(...scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns: false }));
+  }
+
+  return {
+    appRoot,
+    filesScanned: serviceAndApiFiles.length + scriptFiles.length + clientFiles.length,
+    tablesParsed: schema.tables.size,
+    violations,
+  };
+}
+
+const isDirectCli = process.argv[1] && path.resolve(process.argv[1]).endsWith("check-stage-static-guards.mjs");
+if (isDirectCli) {
+  const res = runStaticStageGuards();
+  if (res.violations.length > 0) {
+    console.error(`STATIC STAGE GUARD FAILED (${res.violations.length} violation(s) across ${res.filesScanned} files):\n`);
+    for (const v of res.violations) {
+      console.error(`  [${v.rule}] ${v.file}:${v.line} — ${v.message}`);
+    }
+    process.exit(1);
+  }
+  console.log(`STATIC STAGE GUARD PASSED: 0 violations across ${res.filesScanned} files (${res.tablesParsed} SQL tables verified).`);
+}

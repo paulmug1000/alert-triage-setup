@@ -20,7 +20,7 @@
 
 import fs from "fs";
 import path from "path";
-import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { getSupabaseAdmin, isSupabaseConfigured, fetchAllPagedRows } from "./supabaseClient.js";
 import { extractSheetIdFromUrl, colLetterToNum } from "./sheetsClient.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
@@ -74,7 +74,7 @@ import {
   preloadClientRelationalInputsBundle,
   reconstructRelationalTabFromBundle,
 } from "./relationalInputsService.js";
-import { preloadClientRelationalJobsBundle } from "./relationalJobsService.js";
+import { preloadClientRelationalJobsBundle, buildCanonicalJobTabHeaderRow } from "./relationalJobsService.js";
 import {
   getToleranceValues,
   matchInvoiceRowByNumberAndRule,
@@ -299,7 +299,7 @@ const LIVE_JOB_GRID_TABS = new Set(["Confirmed", "Pipeline"]);
 export async function getLiveClientTabGrid_(
   sbCtx,
   tabName,
-  { includeNotes = false, valuesOnly = true, forceMode = null } = {}
+  { includeNotes = false, valuesOnly = true, forceMode = null, strictNoFallback = false } = {}
 ) {
   if (!sbCtx || !tabName) return { data: null };
   const useRel = forceMode !== "grid";
@@ -316,7 +316,12 @@ export async function getLiveClientTabGrid_(
         if (rec && Array.isArray(rec.values_grid) && (tabName !== "KeyInfo" || rec.values_grid.length > 0)) {
           return { data: rec };
         }
-      } catch { }
+        if (strictNoFallback) {
+          throw new Error(`strictNoFallback: empty relational financial grid for ${tabName}`);
+        }
+      } catch (err) {
+        if (strictNoFallback) throw err;
+      }
     }
 
     if (LIVE_INPUT_GRID_TABS.has(tabName) && sbCtx.inputsMode === "relational") {
@@ -341,7 +346,12 @@ export async function getLiveClientTabGrid_(
             },
           };
         }
-      } catch { }
+        if (strictNoFallback) {
+          throw new Error(`strictNoFallback: empty relational inputs grid for ${tabName}`);
+        }
+      } catch (err) {
+        if (strictNoFallback) throw err;
+      }
     }
 
     if (LIVE_JOB_GRID_TABS.has(tabName) && sbCtx.jobsMode === "relational") {
@@ -351,7 +361,7 @@ export async function getLiveClientTabGrid_(
           includePipeline: tabName === "Pipeline",
         });
         const rawHdr = bundle?.tabHeaders?.[tabName];
-        const hdrArr = [];
+        let hdrArr = [];
         if (rawHdr && typeof rawHdr === "object") {
           for (const [k, v] of Object.entries(rawHdr)) {
             const c = parseInt(k, 10);
@@ -359,6 +369,17 @@ export async function getLiveClientTabGrid_(
           }
         }
         const jobsList = bundle?.jobsByTab?.[tabName] || [];
+        if (hdrArr.length === 0 && !strictNoFallback) {
+          const fallbackRec = await getOrLoadVirtualTabGrid_(sbCtx, "client", tabName, null, {
+            valuesOnly: true,
+          }).catch(() => null);
+          if (Array.isArray(fallbackRec?.values_grid?.[0]) && fallbackRec.values_grid[0].length > 0) {
+            hdrArr = [...fallbackRec.values_grid[0]];
+          }
+        }
+        if (hdrArr.length === 0 && (jobsList.length > 0 || strictNoFallback)) {
+          hdrArr = buildCanonicalJobTabHeaderRow(tabName);
+        }
         if (bundle && (jobsList.length > 0 || hdrArr.length > 0)) {
           const baseHdrGrid = hdrArr.length > 0 ? [hdrArr] : [];
           const proj = projectPhase8ModelToTabGrid({
@@ -372,19 +393,32 @@ export async function getLiveClientTabGrid_(
             baseValuesGrid: baseHdrGrid,
             baseFormulasGrid: baseHdrGrid,
           });
+          const maxCols = proj.valuesGrid.reduce(
+            (m, r) => Math.max(m, Array.isArray(r) ? r.length : 0),
+            hdrArr.length
+          );
           return {
             data: {
               tab_name: tabName,
               row_count: proj.valuesGrid.length,
-              col_count: hdrArr.length,
+              col_count: maxCols,
               values_grid: proj.valuesGrid,
               formulas_grid: proj.formulasGrid,
               notes_grid: proj.notesGrid || {},
             },
           };
         }
-      } catch { }
+        if (strictNoFallback) {
+          throw new Error(`strictNoFallback: empty relational jobs grid for ${tabName}`);
+        }
+      } catch (err) {
+        if (strictNoFallback) throw err;
+      }
     }
+  }
+
+  if (strictNoFallback && useRel) {
+    throw new Error(`strictNoFallback: relational mode unavailable for ${tabName}`);
   }
 
   const rec = await getOrLoadVirtualTabGrid_(sbCtx, "client", tabName, null, {
@@ -3259,12 +3293,15 @@ export async function updatePartPaidDateDirect({
     }
 
     if (!invRow && parsedSlot >= 1 && parsedSlot <= 3) {
-      const { data: partPaidInvs } = await supabase
-        .from("pulse_job_invoices")
-        .select("*")
-        .eq("client_id", sbCtx.clientId)
-        .eq("slot_index", parsedSlot - 1)
-        .ilike("status", "%balance%");
+      const { data: partPaidInvs } = await fetchAllPagedRows(() =>
+        supabase
+          .from("pulse_job_invoices")
+          .select("*")
+          .eq("client_id", sbCtx.clientId)
+          .eq("slot_index", parsedSlot - 1)
+          .ilike("status", "%balance%")
+          .order("id", { ascending: true })
+      );
       const cleanSend = String(sendDate || "").trim().toLowerCase();
       const matched = (partPaidInvs || []).find((cand) =>
         cleanSend ? String(cand.send_date || "").trim().toLowerCase() === cleanSend : false
@@ -3550,8 +3587,8 @@ export async function provisionPlCategoryInOutgoingsDirect({
     }
   } else if (masterSheetId && resolvedMasterCtx?.masterMode === "supabase") {
     const { data: jnls } = await supabase
-      .from("accounting_journal_entries")
-      .select("account_name, description, tax_amount")
+      .from("accounting_direct_costs")
+      .select("account_name, description, vat_amount")
       .eq("client_id", sbCtx.clientId)
       .limit(500);
     const matchingTxns = (jnls || []).filter((r) => {
@@ -3560,7 +3597,7 @@ export async function provisionPlCategoryInOutgoingsDirect({
       return acc === normClean || acc.includes(normClean) || desc.includes(normClean);
     });
     if (matchingTxns.length > 0) {
-      const hasVat = matchingTxns.some((r) => Math.abs(Number(r.tax_amount) || 0) > 0.001);
+      const hasVat = matchingTxns.some((r) => Math.abs(Number(r.vat_amount) || 0) > 0.001);
       vatSetting = hasVat ? "Yes" : "No";
     }
   }
@@ -3689,8 +3726,21 @@ export async function verifyInvoiceSlotDirect({
   const parsedRowNum = rowNum ? parseInt(rowNum, 10) : null;
 
   const [{ data: tabJobs, error: jErr }, { data: invs, error: iErr }] = await Promise.all([
-    supabase.from("pulse_jobs").select("id, tab_type, sheet_row_num, customer_name, job_name, project_code").eq("client_id", sbCtx.clientId).eq("tab_type", tabType),
-    supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId),
+    fetchAllPagedRows(() =>
+      supabase
+        .from("pulse_jobs")
+        .select("id, tab_type, sheet_row_num, customer_name, job_name, project_code")
+        .eq("client_id", sbCtx.clientId)
+        .eq("tab_type", tabType)
+        .order("id", { ascending: true })
+    ),
+    fetchAllPagedRows(() =>
+      supabase
+        .from("pulse_job_invoices")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .order("id", { ascending: true })
+    ),
   ]);
   if (jErr || iErr) return { handled: false };
 
@@ -3762,8 +3812,21 @@ export async function verifyExpenseInPulseDirect({
 
   if (!expectOutgoingsOnly) {
     const [{ data: confJobs }, { data: exps }] = await Promise.all([
-      supabase.from("pulse_jobs").select("id, sheet_row_num, customer_name, job_name, project_code").eq("client_id", sbCtx.clientId).eq("tab_type", "confirmed"),
-      supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId),
+      fetchAllPagedRows(() =>
+        supabase
+          .from("pulse_jobs")
+          .select("id, sheet_row_num, customer_name, job_name, project_code")
+          .eq("client_id", sbCtx.clientId)
+          .eq("tab_type", "confirmed")
+          .order("id", { ascending: true })
+      ),
+      fetchAllPagedRows(() =>
+        supabase
+          .from("pulse_job_expenses")
+          .select("*")
+          .eq("client_id", sbCtx.clientId)
+          .order("id", { ascending: true })
+      ),
     ]);
     const jobById = new Map((confJobs || []).map((j) => [j.id, j]));
     const candidates = (exps || []).filter((e) => jobById.has(e.job_id) && String(e.external_app_id || "").trim().toLowerCase() === cleanTargetRef);
@@ -4563,11 +4626,14 @@ export async function markPipelineCopiedDirect({
     job = data;
   }
   if (!job?.id && (projectCode || endClientName || jobName)) {
-    const { data: pipeJobs } = await supabase
-      .from("pulse_jobs")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .eq("tab_type", "pipeline");
+    const { data: pipeJobs } = await fetchAllPagedRows(() =>
+      supabase
+        .from("pulse_jobs")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .eq("tab_type", "pipeline")
+        .order("id", { ascending: true })
+    );
     const norm = (v) => String(v ?? "").trim().toLowerCase();
     const nc = norm(endClientName);
     const nj = norm(jobName);
@@ -5992,12 +6058,15 @@ export async function resolveJobAndSlotDirect_({
   }
 
   if (!job?.id && allowFallbackByNames && (expectedProjectCode || jobName || jobClient)) {
-    const { data: tabJobs } = await supabase
-      .from("pulse_jobs")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .eq("tab_type", tabType)
-      .order("sheet_row_num", { ascending: true });
+    const { data: tabJobs } = await fetchAllPagedRows(() =>
+      supabase
+        .from("pulse_jobs")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .eq("tab_type", tabType)
+        .order("sheet_row_num", { ascending: true })
+        .order("id", { ascending: true })
+    );
     const norm = (v) => String(v ?? "").trim().toLowerCase();
     const cleanCode = norm(expectedProjectCode);
     const nc = norm(jobClient);
@@ -7246,11 +7315,14 @@ export async function updateInvoiceSlotDirect({
   let refMatchOverride = null;
   if (cleanTargetRef && !createNewRow) {
     const tabType = effectiveTab === "Pipeline" ? "pipeline" : "confirmed";
-    const { data: allInvRows } = await supabase
-      .from("pulse_job_invoices")
-      .select("*, pulse_jobs!inner(id, tab_type, sheet_row_num)")
-      .eq("client_id", sbCtx.clientId)
-      .eq("pulse_jobs.tab_type", tabType);
+    const { data: allInvRows } = await fetchAllPagedRows(() =>
+      supabase
+        .from("pulse_job_invoices")
+        .select("*, pulse_jobs!inner(id, tab_type, sheet_row_num)")
+        .eq("client_id", sbCtx.clientId)
+        .eq("pulse_jobs.tab_type", tabType)
+        .order("id", { ascending: true })
+    );
     const matchingInv = (allInvRows || []).find(
       (r) => String(r.invoice_ref || "").trim().toLowerCase() === cleanTargetRef
     );

@@ -2278,6 +2278,34 @@ export async function commitDirectRelationalProjectionToEngine_(
         .then(({ invalidateClientNativeMasterCompCache }) => invalidateClientNativeMasterCompCache(ctx.clientName))
         .catch(() => { });
     }
+    if (
+      (ctx.masterComputeMode === "native" || ctx.comparisonExecMode === "relational") &&
+      Array.isArray(tabs)
+    ) {
+      const domainSet = new Set();
+      if (tabs.includes("Confirmed")) {
+        domainSet.add("inv");
+        domainSet.add("dir");
+        domainSet.add("crm");
+      }
+      if (tabs.includes("Pipeline")) domainSet.add("crm");
+      if (tabs.includes("Outgoings")) domainSet.add("dir");
+      if (domainSet.size > 0) {
+        const compPromise = import("./nativeMasterComparisonService.js")
+          .then(({ computeAndPersistNativeMasterComparisons }) =>
+            computeAndPersistNativeMasterComparisons(ctx, {
+              source: "db",
+              domains: [...domainSet],
+            })
+          )
+          .catch((compErr) => {
+            console.warn(`[masterEngineService] Direct comparison refresh warning (${ctx.clientName}):`, compErr?.message);
+          });
+        try {
+          if (typeof waitUntil === "function") waitUntil(compPromise);
+        } catch (_) { }
+      }
+    }
     if (!ctx._suppressBridgeOutbound && ctx.sheetBridgeMode && ctx.sheetBridgeMode !== "off") {
       import("./clientSheetBridgeService.js")
         .then(({ scheduleOutboundSheetBridgeSync }) =>

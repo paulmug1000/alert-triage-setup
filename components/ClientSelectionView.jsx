@@ -4,7 +4,13 @@ import Skeleton, { PmaAlertsSkeleton } from "./Skeleton";
 import { useTriage } from "../contexts/TriageContext";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useAuth } from "../hooks/useAuth";
-import { isUserAuthorizedForClient, ADMIN_ONLY_FLAG_KEYS, ADMIN_ONLY_PROACTIVE_TYPES } from "../utils/helpers";
+import {
+  isUserAuthorizedForClient,
+  ADMIN_ONLY_FLAG_KEYS,
+  ADMIN_ONLY_PROACTIVE_TYPES,
+  countAssignedActiveIds,
+  computeClientVisibleAlertCount,
+} from "../utils/helpers";
 
 export default function ClientSelectionView({
   styles,
@@ -29,7 +35,7 @@ export default function ClientSelectionView({
 
   const {
     refreshStatus, acceptError, clientsWithFlags, proactiveAlerts,
-    proactiveCountsByClient, proactiveLoadedAt, selectingClient,
+    proactiveCountsByClient, proactiveLoadedAt, triageComplete, selectingClient,
     selectClient, reloadFromCache, refreshTriage
   } = useTriage();
 
@@ -72,52 +78,66 @@ export default function ClientSelectionView({
   const EXPENSE_DISCR_KEYS = new Set(["contractorsDashboardDiscr", "passThroughDashboardDiscr", "expenseDashboardDiscr"]);
 
   const getValidAssignedCounts = (client) => {
-    if (!client) return { validAssignedExp: 0, validAssignedInv: 0 };
-    const normClient = String(client.clientName || "").trim().toLowerCase();
-    let assignedSet = new Set();
-    for (const [k, s] of Object.entries(assignedByClient || {})) {
-      if (String(k).trim().toLowerCase() === normClient) {
-        assignedSet = s;
-        break;
-      }
+    if (!client) {
+      return {
+        hasScopedExpenses: false,
+        validContrExp: 0,
+        validPtExp: 0,
+        validLegacyExp: 0,
+        validAssignedInv: 0,
+      };
     }
-    const isIdMatch = (id) => {
-      if (id === null || id === undefined || id === "") return false;
-      const s = String(id).trim();
-      const clean = s.replace(/^#/, "");
-      if (assignedSet.has(id) || assignedSet.has(s) || assignedSet.has(clean)) return true;
-      if (!isNaN(Number(clean)) && clean !== "" && assignedSet.has(Number(clean))) return true;
-      if (normClient && (assignedAppIds.has(`${normClient}::${clean}`) || assignedAppIds.has(`${normClient}::${s}`))) return true;
-      return false;
-    };
-    const expenseIds = client.activeExpenseIds || [];
-    const invoiceIds = client.activeInvoiceIds || [];
+    const cName = client.clientName || "";
+    const hasScopedExpenses =
+      Array.isArray(client.activeContractorExpenseIds) || Array.isArray(client.activePassThroughExpenseIds);
     return {
-      validAssignedExp: expenseIds.filter(isIdMatch).length,
-      validAssignedInv: invoiceIds.filter(isIdMatch).length,
+      hasScopedExpenses,
+      validContrExp: countAssignedActiveIds(client.activeContractorExpenseIds || [], cName, assignedByClient, assignedAppIds),
+      validPtExp: countAssignedActiveIds(client.activePassThroughExpenseIds || [], cName, assignedByClient, assignedAppIds),
+      validLegacyExp: countAssignedActiveIds(client.activeExpenseIds || [], cName, assignedByClient, assignedAppIds),
+      validAssignedInv: countAssignedActiveIds(client.activeInvoiceIds || [], cName, assignedByClient, assignedAppIds),
     };
   };
 
-  const totalAlertsCount = authorizedClientsWithFlags.reduce((total, c) => {
-    const { validAssignedExp, validAssignedInv } = getValidAssignedCounts(c);
-    let remAssignedExp = validAssignedExp;
-    let clientTotal = 0;
-    Object.entries(c.flags || {}).forEach(([flagKey, isSet]) => {
-      if (!isSet || !isFlagVisible(flagKey)) return;
-      let count = c.alertCounts?.[flagKey] || 0;
-      if (ACTIONABLE_FLAG_KEYS.includes(flagKey)) {
-        if (EXPENSE_DISCR_KEYS.has(flagKey)) {
-          const deduct = Math.min(count, remAssignedExp);
-          count -= deduct;
-          remAssignedExp -= deduct;
-        }
-        if (flagKey === "invoiceDashboardDiscr") count = Math.max(0, count - validAssignedInv);
-        clientTotal += count;
-      } else {
-        clientTotal += (count > 0 ? count : 0);
+  const getClientFlagAdjustedCount = (client, key, assignedState) => {
+    let count = client?.alertCounts?.[key] || 0;
+    if (key === "contractorsDashboardDiscr") {
+      if (assignedState.hasScopedExpenses) {
+        return Math.max(0, count - assignedState.validContrExp);
       }
-    });
-    return total + clientTotal;
+      const deduct = Math.min(count, assignedState.remLegacyExp);
+      assignedState.remLegacyExp -= deduct;
+      return count - deduct;
+    }
+    if (key === "passThroughDashboardDiscr") {
+      if (assignedState.hasScopedExpenses) {
+        return Math.max(0, count - assignedState.validPtExp);
+      }
+      const deduct = Math.min(count, assignedState.remLegacyExp);
+      assignedState.remLegacyExp -= deduct;
+      return count - deduct;
+    }
+    if (key === "expenseDashboardDiscr") {
+      const deduct = Math.min(count, assignedState.remLegacyExp);
+      assignedState.remLegacyExp -= deduct;
+      return count - deduct;
+    }
+    if (key === "invoiceDashboardDiscr") {
+      return Math.max(0, count - assignedState.validAssignedInv);
+    }
+    return count;
+  };
+
+  const totalAlertsCount = authorizedClientsWithFlags.reduce((total, c) => {
+    return (
+      total +
+      computeClientVisibleAlertCount(c, {
+        assignedByClient,
+        assignedAppIds,
+        isAdmin,
+        adminOnlyFlagKeys: ADMIN_ONLY_FLAG_KEYS,
+      })
+    );
   }, 0) + authorizedProactiveAlerts.length;
 
   const debugPanel = isAdmin && showDebugPanel ? (
@@ -214,9 +234,52 @@ export default function ClientSelectionView({
     );
   }
 
-  // State 2: Checking for alerts
-  if (totalAlertsCount === 0 && proactiveLoadedAt === 0 && !isLoading) {
+  // State 2: Checking for alerts (never trap users in an infinite skeleton if load failed or triageComplete finished)
+  if (totalAlertsCount === 0 && proactiveLoadedAt === 0 && !isLoading && !error && !triageComplete) {
     return <PmaAlertsSkeleton />;
+  }
+
+  if (totalAlertsCount === 0 && !isLoading && (error || triageComplete)) {
+    return (
+      <div className="pma-page-container" style={styles.container}>
+        <div style={styles.header}>
+          <h1 style={styles.title}>Alerts{managedClient ? ` — ${managedClient.clientName}` : ""}</h1>
+          <p style={styles.subtitle}>
+            {error ? "Could not load alerts right now" : (managedClient ? `No outstanding alerts for ${managedClient.clientName}` : "No outstanding alerts")}
+          </p>
+        </div>
+        <div style={styles.card}>
+          {acceptError && <div style={styles.errorBanner}>{acceptError}</div>}
+          {error ? (
+            <div style={styles.errorBanner}>{error}</div>
+          ) : (
+            <div style={styles.successBanner}>
+              ✓ {managedClient ? `No outstanding alerts for ${managedClient.clientName}` : "No outstanding alerts"}
+            </div>
+          )}
+          <div style={{ display: "flex", gap: "8px", marginTop: "16px", flexWrap: "wrap" }}>
+            <button
+              className="triage-btn"
+              onClick={(e) => { e.currentTarget.blur(); reloadFromCache(false); }}
+              disabled={isLoading}
+              style={{ ...styles.buttonSecondary, opacity: isLoading ? 0.5 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}
+            >
+              {isLoading && !refreshStatus ? <><Spinner size={12} /> Reloading...</> : "Reload alerts"}
+            </button>
+            {isAdmin && (
+              <button
+                className="triage-btn"
+                onClick={() => refreshTriage(true)}
+                disabled={isLoading}
+                style={{ ...styles.buttonSecondary, opacity: isLoading ? 0.5 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}
+              >
+                {isLoading ? <><Spinner size={12} />{refreshStatus || "Refreshing..."}</> : "↻ Refresh"}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
   }
 
   // State 3: Main Alerts List
@@ -305,36 +368,23 @@ export default function ClientSelectionView({
               ].filter(c => isUserAuthorizedForClient(currentUser, c.clientName));
               return combinedClientList;
             })().filter(client => {
-              const { validAssignedExp, validAssignedInv } = getValidAssignedCounts(client);
-              let remAssignedExp = validAssignedExp;
+              const assignedCounts = getValidAssignedCounts(client);
+              const filterState = { ...assignedCounts, remLegacyExp: assignedCounts.validLegacyExp };
 
               const hasVisibleActionable = ACTIONABLE_FLAG_KEYS.some(key => {
                 if (!client.flags?.[key] || !isFlagVisible(key)) return false;
-                let count = client.alertCounts?.[key] || 0;
-                if (EXPENSE_DISCR_KEYS.has(key)) {
-                  const deduct = Math.min(count, remAssignedExp);
-                  count -= deduct;
-                  remAssignedExp -= deduct;
-                }
-                if (key === "invoiceDashboardDiscr") count = Math.max(0, count - validAssignedInv);
-                return count > 0;
+                return getClientFlagAdjustedCount(client, key, filterState) > 0;
               });
               const hasInfoFlags = Object.entries(client.flags || {}).some(([key, val]) => val && isFlagVisible(key) && !ACTIONABLE_FLAG_KEYS.includes(key) && (client.alertCounts?.[key] || 0) > 0);
               return hasVisibleActionable || hasInfoFlags || (authorizedProactiveCountsByClient[client.clientName] || 0) > 0;
             }).map((client, idx) => {
-              const { validAssignedExp, validAssignedInv } = getValidAssignedCounts(client);
-              let remAssignedExp = validAssignedExp;
+              const assignedCounts = getValidAssignedCounts(client);
+              const renderState = { ...assignedCounts, remLegacyExp: assignedCounts.validLegacyExp };
 
               const actionableLines = ACTIONABLE_FLAG_KEYS
                 .filter(key => client.flags?.[key] && isFlagVisible(key))
                 .map(key => {
-                  let count = client.alertCounts?.[key] || 0;
-                  if (EXPENSE_DISCR_KEYS.has(key)) {
-                    const deduct = Math.min(count, remAssignedExp);
-                    count -= deduct;
-                    remAssignedExp -= deduct;
-                  }
-                  if (key === "invoiceDashboardDiscr") count = Math.max(0, count - validAssignedInv);
+                  const count = getClientFlagAdjustedCount(client, key, renderState);
                   if (count === 0) return null;
                   const label = getFlagName(key, client.crmAlertSubTypes?.[key]);
                   return {

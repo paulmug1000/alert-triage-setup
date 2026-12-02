@@ -9,7 +9,7 @@ import {
 } from "./alertMemory.js";
 import { createHash } from "crypto";
 import { logPmaActivity } from "./pmaLogger.js";
-import { isSupabaseControlPlaneActive, shouldDualWriteLegacyControlPlaneSheets, getSupabaseAdmin } from "./supabaseClient.js";
+import { isSupabaseControlPlaneActive, shouldDualWriteLegacyControlPlaneSheets, getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { getSessionUser } from "./authService.js";
 import { isUserAuthorizedForClient, canAccessPma, canViewSalariesAndDividends, DEFAULT_AC_SHEET_ID } from "./userPermissions.js";
 import { matchesClientName, ADMIN_ONLY_ALERT_TYPES, toSheetDateFormat, KNOWN_PROACTIVE_ALERT_TYPES, isPlaceholderInvoice, isPlaceholderExpense } from "../utils/helpers.js";
@@ -176,7 +176,8 @@ export async function handleGetAlerts(req, res) {
         for (const pa of parsedSession.proactiveAlerts) {
           const hash = pa.fingerprintHash || createHash("sha256").update(pa.alertKey || "").digest("hex").substring(0, 16);
           const legacyHash = pa.legacyAlertKey ? createHash("sha256").update(pa.legacyAlertKey).digest("hex").substring(0, 16) : null;
-          const status = handledMap[hash] || (legacyHash ? handledMap[legacyHash] : null);
+          const directStatus = handledMap[hash];
+          const status = directStatus || (legacyHash && handledMap[legacyHash] === "ignored" ? "ignored" : null);
           if (status && status !== "cached" && status !== "pending_automation") {
             if (pa.alertKey) staleProactiveKeys.push(pa.alertKey);
             if (pa.fingerprintHash) staleProactiveKeys.push(pa.fingerprintHash);
@@ -221,7 +222,17 @@ export async function handleGetAlerts(req, res) {
       noActionAlerts = (noActionAlerts || []).filter(isAllowedAlert);
       proactiveAlerts = (proactiveAlerts || []).filter(isAllowedAlert);
       clientsWithFlags = (clientsWithFlags || []).filter(c => assignedList.some(assigned => matchesClientName(assigned, c.clientName)));
-      resolvedNoActionFlags = (resolvedNoActionFlags || []).filter(f => assignedList.some(assigned => matchesClientName(assigned, f?.clientName)));
+      resolvedNoActionFlags = (resolvedNoActionFlags || []).filter(f => {
+        if (typeof f === "string") {
+          const sepIdx = f.indexOf("___");
+          if (sepIdx !== -1) {
+            const clientPrefix = f.slice(0, sepIdx);
+            return assignedList.some(assigned => matchesClientName(assigned, clientPrefix));
+          }
+          return true;
+        }
+        return assignedList.some(assigned => matchesClientName(assigned, f?.clientName));
+      });
     }
 
     console.log(`✅ Retrieved ${(alerts || []).length} alerts from Redis for session ${sessionId}`);
@@ -528,20 +539,26 @@ export async function reopenUnassignedAlertsInMemory(sheets, {
         const sb = sbCtx?.clientId && sbCtx.clientMode === "supabase" ? getSupabaseAdmin() : null;
         if (sb) {
           checkedRelational = true;
-          const { data: confJobs } = await sb
-            .from("pulse_jobs")
-            .select("id")
-            .eq("client_id", sbCtx.clientId)
-            .eq("tab_type", "confirmed");
+          const { data: confJobs } = await fetchAllPagedRows(() =>
+            sb
+              .from("pulse_jobs")
+              .select("id")
+              .eq("client_id", sbCtx.clientId)
+              .eq("tab_type", "confirmed")
+              .order("id", { ascending: true })
+          );
           const confJobIds = new Set((confJobs || []).map((j) => j.id));
 
           if (rawInvNos.length > 0 && confJobIds.size > 0) {
             const targetInvSet = new Set(rawInvNos);
-            const { data: invRows } = await sb
-              .from("pulse_job_invoices")
-              .select("job_id, invoice_ref, status")
-              .eq("client_id", sbCtx.clientId)
-              .neq("invoice_ref", "");
+            const { data: invRows } = await fetchAllPagedRows(() =>
+              sb
+                .from("pulse_job_invoices")
+                .select("job_id, invoice_ref, status")
+                .eq("client_id", sbCtx.clientId)
+                .neq("invoice_ref", "")
+                .order("id", { ascending: true })
+            );
             for (const row of invRows || []) {
               if (!confJobIds.has(row.job_id)) continue;
               const rawRef = String(row.invoice_ref || "").trim();
@@ -555,17 +572,23 @@ export async function reopenUnassignedAlertsInMemory(sheets, {
             const targetExpLowerSet = new Set(rawExpIds.map((id) => id.toLowerCase()));
             const [jobExpRes, contrRes] = await Promise.all([
               confJobIds.size > 0
-                ? sb
-                    .from("pulse_job_expenses")
-                    .select("job_id, external_app_id, description, status")
-                    .eq("client_id", sbCtx.clientId)
-                    .neq("external_app_id", "")
+                ? fetchAllPagedRows(() =>
+                    sb
+                      .from("pulse_job_expenses")
+                      .select("job_id, external_app_id, description, status")
+                      .eq("client_id", sbCtx.clientId)
+                      .neq("external_app_id", "")
+                      .order("id", { ascending: true })
+                  )
                 : Promise.resolve({ data: [] }),
-              sb
-                .from("pulse_contractor_entries")
-                .select("external_app_id, description, status")
-                .eq("client_id", sbCtx.clientId)
-                .neq("external_app_id", ""),
+              fetchAllPagedRows(() =>
+                sb
+                  .from("pulse_contractor_entries")
+                  .select("external_app_id, description, status")
+                  .eq("client_id", sbCtx.clientId)
+                  .neq("external_app_id", "")
+                  .order("id", { ascending: true })
+              ),
             ]);
             for (const row of jobExpRes?.data || []) {
               if (!confJobIds.has(row.job_id)) continue;
@@ -1540,6 +1563,16 @@ function findMatchingProactiveMemoryCandidates_(memoryRows, {
     const targetRow = alertData?.confirmedRow ?? alertData?.metadata?.confirmedRow;
     const snapRow = s.confirmedRow ?? s.metadata?.confirmedRow;
     if (targetRow != null && snapRow != null && Number(targetRow) !== Number(snapRow)) return false;
+    const targetExpectedBy = alertData?.expectedByDate || alertData?.metadata?.expectedByDate;
+    const snapExpectedBy = s.expectedByDate || s.metadata?.expectedByDate;
+    if (targetExpectedBy && snapExpectedBy && String(targetExpectedBy).trim() !== String(snapExpectedBy).trim()) return false;
+    const targetEntityId =
+      alertData?.appId || alertData?.invoiceNo || alertData?.entityKey ||
+      alertData?.metadata?.appId || alertData?.metadata?.invoiceNo || alertData?.metadata?.entityKey;
+    const snapEntityId =
+      s.appId || s.invoiceNo || s.entityKey ||
+      s.metadata?.appId || s.metadata?.invoiceNo || s.metadata?.entityKey;
+    if (targetEntityId && snapEntityId && String(targetEntityId).trim() !== String(snapEntityId).trim()) return false;
     return true;
   };
 
@@ -1792,6 +1825,7 @@ export async function handleAcknowledgeProactiveAlert(req, res, sheets) {
     await ensureAlertMemoryTab(sheets, acId);
     const memoryRows = await queryAlertMemoryTargeted(sheets, acId, {
       hashes: [fingerprintHash, legacyFingerprintHash].filter(Boolean),
+      category: "proactive",
       ...(clientName ? { clientName } : {}),
     });
     const candidateMatches = findMatchingProactiveMemoryCandidates_(memoryRows, {
@@ -1810,7 +1844,6 @@ export async function handleAcknowledgeProactiveAlert(req, res, sheets) {
     if (rowIndex != null) targetIdsSet.add(String(rowIndex));
 
     const hashesToMark = new Set([fingerprintHash]);
-    if (legacyFingerprintHash) hashesToMark.add(legacyFingerprintHash);
 
     for (const c of candidateMatches) {
       if (c.fingerprintHash) {
@@ -1906,6 +1939,7 @@ export async function handleResolveProactiveAlert(req, res, sheets) {
     await ensureAlertMemoryTab(sheets, acId);
     const memoryRows = await queryAlertMemoryTargeted(sheets, acId, {
       hashes: [fingerprintHash, legacyFingerprintHash].filter(Boolean),
+      category: "proactive",
       ...(clientName ? { clientName } : {}),
     });
     const candidateMatches = findMatchingProactiveMemoryCandidates_(memoryRows, {
@@ -1924,7 +1958,6 @@ export async function handleResolveProactiveAlert(req, res, sheets) {
     if (rowIndex != null) targetIdsSet.add(String(rowIndex));
 
     const hashesToMark = new Set([fingerprintHash]);
-    if (legacyFingerprintHash) hashesToMark.add(legacyFingerprintHash);
 
     for (const c of candidateMatches) {
       if (c.fingerprintHash) {
@@ -2060,6 +2093,7 @@ export async function handleBulkAcknowledgeProactiveAlerts(req, res, sheets) {
     }
     const memoryRows = await queryAlertMemoryTargeted(sheets, acId, {
       hashes: [...bulkHashes],
+      category: "proactive",
       clientNames: [...bulkClients],
     });
     const hashesToRemoveSet = new Set();
@@ -2281,7 +2315,7 @@ export async function handleGetProactiveAlerts(req, res, sheets) {
       getExcludedClientNamesSet(),
     ]);
     const isClientExcluded = (name) => excludedClientNamesSet.has(String(name || "").trim().toLowerCase());
-    const PROACTIVE_HANDLED_STATUSES = new Set(["accepted", "ignored", "task", "task_resolved", "superseded"]);
+    const PROACTIVE_HANDLED_STATUSES = new Set(["accepted", "ignored", "task"]);
     const metaFields = [
       "jobName", "endClientName", "confirmedRow", "revenue", "startDate", "endDate",
       "frequencyDays", "lastInvoiceDate", "expectedByDate", "timestamp", "sequenceType", "summary", "jobInfo", "detailsSnippet",
@@ -2299,7 +2333,7 @@ export async function handleGetProactiveAlerts(req, res, sheets) {
     let active = all
       .filter(r => {
         if (isClientExcluded(r.clientName)) return false;
-        if (r.category !== "proactive" || r.status !== "cached" || !KNOWN_PROACTIVE_ALERT_TYPES.has(r.alertType)) return false;
+        if (r.category !== "proactive" || (r.status !== "cached" && r.status !== "pending_automation") || !KNOWN_PROACTIVE_ALERT_TYPES.has(r.alertType)) return false;
         if (r.fingerprintHash && PROACTIVE_HANDLED_STATUSES.has(handledMap?.[r.fingerprintHash])) return false;
         return true;
       })
@@ -2330,7 +2364,7 @@ export async function handleGetProactiveAlerts(req, res, sheets) {
         const legKey = a.legacyAlertKey || a.metadata?.legacyAlertKey;
         if (legKey) {
           const legHash = createHash("sha256").update(legKey).digest("hex").substring(0, 16);
-          if (PROACTIVE_HANDLED_STATUSES.has(handledMap[legHash])) return false;
+          if (handledMap[legHash] === "ignored") return false;
         }
         return true;
       });

@@ -670,7 +670,9 @@ export default async function handler(req, res) {
         "analyze_alert_ai",
         "tidy_job_layout",
         "tidy_up_retainers",
-        "eom_load_bank_accounts"
+        "eom_load_bank_accounts",
+        "get_ignored_alerts",
+        "unignore_alert"
       ]);
       if (ADMIN_ONLY_TRIAGE_ACTIONS.has(action) && !sessionUser.isAdmin) {
         return res.status(403).json({ success: false, error: "Forbidden: Admin privileges required for this action." });

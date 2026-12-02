@@ -12,6 +12,7 @@ import {
   isNoEndDateSentinel,
   isVariableRetainerRow,
   computeInclusiveRetainerMonths,
+  sanitizeSpreadsheetTerms,
 } from "../utils/helpers.js";
 import { getSessionUser } from "./authService.js";
 import { verifyUserAuthorizedForSheet, getCanonicalAcSheetId } from "./userPermissions.js";
@@ -157,7 +158,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
           alertType: flagType,
         });
         const resolvedRows = memoryRows
-          .filter(r => r.clientName === clientName && r.alertType === flagType && r.status !== "cached")
+          .filter(r => r.clientName === clientName && r.alertType === flagType && r.status !== "cached" && r.status !== "pending_automation")
           .sort((a, b) => new Date(b.lastSeen || 0).getTime() - new Date(a.lastSeen || 0).getTime());
         if (resolvedRows.length > 0) {
           const resolvedAt = new Date(resolvedRows[0].lastSeen || resolvedRows[0].firstSeen);
@@ -1731,7 +1732,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
             }
 
             const tab = "Confirmed";
-            const rowNum = parseInt(cMatch[1].trim(), 10);
+            const rowNum = cMatch[1] ? parseInt(cMatch[1].trim(), 10) : 0;
             const jobClient = cMatch[2].trim();
             const jobName = cMatch[3].trim();
             const slotNum = parseInt(cMatch[4].trim(), 10);
@@ -2229,6 +2230,35 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
           console.warn(`  ⚠ Could not persist updated no-action analysis to cache: ${cacheUpdateErr.message}`);
         }
       }, 25);
+    }
+
+    if (sessionUser && !sessionUser.isAdmin) {
+      const sanitizedPayload = structuredClone(responsePayload);
+      if (typeof sanitizedPayload.summary === "string") {
+        sanitizedPayload.summary = sanitizeSpreadsheetTerms(sanitizedPayload.summary);
+      }
+      if (Array.isArray(sanitizedPayload.results)) {
+        sanitizedPayload.results = sanitizedPayload.results.map((r) => {
+          if (!r || typeof r !== "object") return r;
+          const next = { ...r };
+          if (typeof next.summary === "string") next.summary = sanitizeSpreadsheetTerms(next.summary);
+          if (typeof next.resolutionMsg === "string") next.resolutionMsg = sanitizeSpreadsheetTerms(next.resolutionMsg);
+          if (typeof next.message === "string") next.message = sanitizeSpreadsheetTerms(next.message);
+          if (typeof next.detail === "string") next.detail = sanitizeSpreadsheetTerms(next.detail);
+          if (typeof next.tab === "string") {
+            next.tab = next.tab === "Outgoings" ? "Expenses" : sanitizeSpreadsheetTerms(next.tab);
+          }
+          if (Array.isArray(next.checks)) {
+            next.checks = next.checks.map((ch) =>
+              ch && typeof ch.message === "string"
+                ? { ...ch, message: sanitizeSpreadsheetTerms(ch.message) }
+                : ch
+            );
+          }
+          return next;
+        });
+      }
+      return res.status(200).json(sanitizedPayload);
     }
 
     return res.status(200).json(responsePayload);

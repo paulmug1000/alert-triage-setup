@@ -1,0 +1,435 @@
+import {
+  resetOfflineHarness,
+} from "./helpers/offline-harness.mjs";
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  buildPureRelationalPhase9TenantFixture,
+} from "./fixtures/format-v2-snapshots.mjs";
+
+const {
+  resolveSupabaseSheetContext,
+  invalidateSheetContextCache,
+} = await import("../../services/masterEngineService.js");
+const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
+const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
+const {
+  getLiveClientTabGrid_,
+  updatePerformanceInputCellDirect,
+  updateInvoiceSlotDirect,
+  addNewJobDirect,
+  deleteJobDirect,
+} = await import("../../services/relationalWorkspaceService.js");
+const {
+  saveCashflowReconCellsDirect,
+  updateCellNoteDirect,
+} = await import("../../services/relationalViewsService.js");
+const { getCashflowReconData } = await import("../../services/cashflowReconService.js");
+const { buildPortalKeyDataPayload } = await import("../../pages/api/portal/key-data.js");
+const { computeCash } = await import("../../services/calcEngine/statementsCalc.js");
+const { computeOutgoingsRollups } = await import("../../services/calcEngine/outgoingsCalc.js");
+const { computeSalariesRollups } = await import("../../services/calcEngine/salariesCalc.js");
+const { computeFyCalendar } = await import("../../services/tenantKeyInfoService.js");
+const {
+  parseReconPeriodTab,
+  projectReconPeriodToGrid,
+} = await import("../../services/relationalReconService.js");
+const { formatCellForDisplay } = await import("../../services/gasRuntime/sheetValueUtils.js");
+const {
+  formatInvoiceRefForSheet,
+  toSheetDateFormat,
+  parseSheetDate,
+} = await import("../../utils/helpers.js");
+const { BRIDGE_BIDIRECTIONAL_TABS } = await import("../../services/clientSheetBridgeService.js");
+
+function makeStrictHarness(fixture, extraOpts = {}) {
+  invalidateSheetContextCache();
+  invalidateClientRelationalFinancialsCache();
+  invalidateTenantKeyInfoCache();
+  return resetOfflineHarness({
+    supabaseSeed: fixture.tables,
+    supabaseOptions: {
+      strictSchema: true,
+      rpcHandlers: {
+        pulse_allocate_sheet_rows: async ({ p_client_id, p_tab_type, p_count = 1 }, sb) => {
+          const { data: rows } = await sb
+            .from("pulse_jobs")
+            .select("sheet_row_num, sheet_child_row_count")
+            .eq("client_id", p_client_id)
+            .eq("tab_type", String(p_tab_type || "confirmed").toLowerCase());
+          let maxRow = 2;
+          for (const r of rows || []) {
+            const end = Number(r.sheet_row_num || 2) + Math.max(0, Number(r.sheet_child_row_count) || 0);
+            if (end > maxRow) maxRow = end;
+          }
+          const out = Array.from({ length: Number(p_count) || 1 }, (_, i) => maxRow + 1 + i);
+          return { data: out, error: null };
+        },
+      },
+      ...(extraOpts.supabaseOptions || {}),
+    },
+    sheetsBooks: extraOpts.sheetsBooks || {},
+    sheetsOptions: { emulateUserEnteredCoercion: true, ...(extraOpts.sheetsOptions || {}) },
+  });
+}
+
+test("Cat8.1: pure_relational zero-blueprint fail-closed execution across getLiveClientTabGrid_, writers & Recon readers (0 Sheets calls)", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture({ includeTabHeaders: false });
+  const { rawSheets, supabase } = makeStrictHarness(fixture);
+  // Arm wildcard Sheets failure so ANY Google Sheets API call crashes loudly
+  rawSheets.__failNext({ method: "*", error: new Error("FATAL: Google Sheets called during pure_relational execution") });
+
+  const sbCtx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+  assert.equal(sbCtx.phase9CalcMode, "pure_relational");
+  assert.equal(sbCtx.gridStorageRetired, true);
+
+  // 1a. getLiveClientTabGrid_ with strictNoFallback: true across all 7 live tabs (incl. Confirmed without tabHeaders!)
+  for (const tabName of ["KeyInfo", "Cash", "Outgoings", "Salaries", "Budget", "Confirmed", "Pipeline"]) {
+    const res = await getLiveClientTabGrid_(sbCtx, tabName, { valuesOnly: true, strictNoFallback: true });
+    assert.ok(Array.isArray(res?.data?.values_grid) && res.data.values_grid.length > 0, `Expected non-empty grid for ${tabName}`);
+    if (tabName === "Confirmed" || tabName === "Pipeline") {
+      assert.ok(res.data.values_grid[0].length >= 96, `Canonical fallback headers missing for ${tabName}`);
+      assert.equal(res.data.values_grid[0][0], "Client");
+      assert.equal(res.data.values_grid[0][95], "Exp 3 app id");
+    }
+  }
+
+  // 1b. updatePerformanceInputCellDirect upserts pulse_financial_statements directly on manual input row R8
+  const perfRes = await updatePerformanceInputCellDirect({
+    clientSheetId: fixture.clientSheetId,
+    clientName: fixture.clientName,
+    rowNum: 8,
+    colIdx: 6,
+    value: 7250,
+    deferBackgroundRecompute: true,
+  });
+  assert.equal(perfRes.handled, true);
+  assert.equal(perfRes.success, true);
+  const perfRow = supabase.__getRows("pulse_financial_statements").find((r) => r.statement_type === "performance" && r.row_index === 8);
+  assert.equal(perfRow.fy1_months[0], 7250);
+
+  // 1c. saveCashflowReconCellsDirect writes cleared non-adj tombstone "" & persists tab_meta.Cash.notes_grid
+  const cashSave = await saveCashflowReconCellsDirect({
+    clientSheetId: fixture.clientSheetId,
+    clientName: fixture.clientName,
+    updates: [{ rowNum: 8, colIdx: 1, value: "" }],
+    notes: [{ rowNum: 8, colIdx: 1, note: "Cleared direct costs test note" }],
+    bgChanges: [{ rowNum: 8, colIdx: 1, backgroundColor: { red: 0.85, green: 0.92, blue: 0.82 } }],
+    isAdmin: true,
+  });
+  assert.equal(cashSave.handled, true);
+  assert.equal(cashSave.success, true);
+  const r8Adj = supabase.__getRows("pulse_cash_adjustments").find((a) => a.sheet_row_num === 8 && a.sheet_col_idx === 1);
+  assert.equal(r8Adj.raw_value, "");
+  assert.equal(r8Adj.cell_note, "Cleared direct costs test note");
+  const finCfg = supabase.__getRows("pulse_financial_configs")[0];
+  assert.ok(finCfg.tab_meta?.Cash?.notes_grid?.__bg_colors?.["7:1"]);
+
+  // 1d. updateCellNoteDirect on Outgoings and empty invoice slot clearing (handled: true, never handled: false)
+  const outgNote = await updateCellNoteDirect({
+    clientSheetId: fixture.clientSheetId,
+    clientName: fixture.clientName,
+    targetTab: "Outgoings",
+    rowNum: 126,
+    colIdx: 26,
+    note: "Office note persisted cleanly",
+  });
+  assert.equal(outgNote.handled, true);
+  assert.equal(outgNote.success, true);
+
+  const emptyInvSlotNoteClear = await updateCellNoteDirect({
+    clientSheetId: fixture.clientSheetId,
+    clientName: fixture.clientName,
+    targetTab: "Confirmed",
+    rowNum: 3,
+    colIdx: 55, // slot 3 empty on Alpha Ltd
+    note: "",
+  });
+  assert.equal(emptyInvSlotNoteClear.handled, true);
+  assert.equal(emptyInvSlotNoteClear.cleanNote, "");
+
+  // 1e. getCashflowReconData & buildPortalKeyDataPayload under pure_relational with ZERO Google Sheets calls
+  const reconPayload = await getCashflowReconData({
+    clientSheetId: fixture.clientSheetId,
+    masterSheetId: fixture.masterSheetId,
+    reconSheetId: fixture.reconSheetId,
+    clientName: fixture.clientName,
+    targetMonthKey: "2026-11",
+    _forceMode: "relational",
+  });
+  assert.equal(reconPayload.success, true);
+  assert.equal(reconPayload.taxPaymentMethod, "Actual"); // raw empty KeyInfo!B10 -> "Actual" (not "Standard")
+  assert.equal(reconPayload.hasTargetTab, true);
+  assert.equal(reconPayload.isReconciledComplete, true);
+  assert.ok(reconPayload.bankTransactions.some((t) => t.payee === "Stationery Shop" && t.isNew === true));
+  assert.ok(reconPayload.unreconciledItems.some((u) => u.payee === "Courier Ltd"));
+
+  const kdPayload = await buildPortalKeyDataPayload({
+    sheets: rawSheets,
+    clientSheetId: fixture.clientSheetId,
+    clientName: fixture.clientName,
+    initialReconSheetId: fixture.reconSheetId,
+    _forceInputsReadMode: "relational",
+    _forceFinancialsReadMode: "relational",
+    _forceReconReadMode: "relational",
+  });
+  assert.equal(kdPayload.outgoings.reconMonths["2611"]?.isReconciled, true);
+  assert.ok(kdPayload.outgoings.reconMonths["2611"]?.unreconciledItems?.length > 0);
+  assert.equal(rawSheets.__calls.length, 0, "Zero Sheets calls permitted in pure_relational Recon path");
+});
+
+test("Cat8.2: 2nd-pass idempotency across statementsCalc, outgoingsCalc, salariesCalc, and Recon round-trip", () => {
+  const fyCalendar = computeFyCalendar(45748);
+  const tki = {
+    fy_start_date: 45748,
+    revenue_or_income_mode: "Revenue",
+    direct_costs_mode: "Contractors",
+    use_gross_profit_method: "Yes",
+    vat_payment_scheme: "Accrual",
+    vat_quarters: "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec",
+    vat_rate: 0.2,
+    tax_payment_method: "Standard",
+    cashflow_contractors_method: "Notes metadata",
+    making_up_cos_pct: 0.05,
+    profit_share_pct: 0.1,
+    profit_share_accrual: "Monthly",
+    profit_share_payment: "Quarterly",
+  };
+  const calcs = Array.from({ length: 36 }, (_, m) => ({
+    ym: fyCalendar.months[m].ym,
+    confirmed_revenue: 10000,
+    confirmed_net_income: 10000,
+    confirmed_direct_costs: 2000,
+    confirmed_cash_in: 10000,
+    confirmed_direct_costs_out: 2000,
+    pipeline_revenue: 0,
+    pipeline_income: 0,
+    pipeline_direct_costs: 0,
+    pipeline_cash_in: 0,
+    pipeline_direct_costs_out: 0,
+  }));
+
+  const outg1 = computeOutgoingsRollups({
+    outgoingItems: [{ id: "o1", section: "expense", sheet_row_num: 126, vat_applicable: "Yes", invoice_timing: "Curr", payment_timing: "Curr", delivery_pct: 0, monthly_ym_amounts: { [calcs[0].ym]: 1000 } }],
+    calcsRollups: calcs,
+    salariesResult: { monthlyRollups: Array.from({ length: 36 }, () => ({ netPayCash: 2000, hmrcCash: 500, pensionCash: 0, salaryCost: 2500, cosSalaries: 1250 })) },
+    tenantKeyInfo: tki,
+    fyCalendar,
+  });
+  const outg2 = computeOutgoingsRollups({
+    outgoingItems: [{ id: "o1", section: "expense", sheet_row_num: 126, vat_applicable: "Yes", invoice_timing: "Curr", payment_timing: "Curr", delivery_pct: 0, monthly_ym_amounts: { [calcs[0].ym]: 1000 } }],
+    calcsRollups: calcs,
+    salariesResult: { monthlyRollups: Array.from({ length: 36 }, () => ({ netPayCash: 2000, hmrcCash: 500, pensionCash: 0, salaryCost: 2500, cosSalaries: 1250 })) },
+    tenantKeyInfo: tki,
+    fyCalendar,
+  });
+  assert.deepEqual(outg1.R8, outg2.R8);
+  assert.deepEqual(outg1.R250, outg2.R250);
+
+  const salArgs = {
+    employees: [{ id: "e1", sheet_row_num: 4, employee_name: "Test Staff", fte_salary: 48000, fte: 1, start_date: "2025-04-01", end_date: "", delivery_pct: 0.5 }],
+    tenantKeyInfo: { ...tki, paye_cycle: "Monthly", employment_allowance_eligible: "No", payroll_tax_tables: {} },
+    fyCalendar,
+    summaryOverrides: { "0:netPayCash": 1500 },
+  };
+  const sal1 = computeSalariesRollups(salArgs);
+  const sal2 = computeSalariesRollups(salArgs);
+  assert.deepEqual(sal1.monthlyRollups, sal2.monthlyRollups);
+
+  const cashArgs = {
+    calcsRollups: calcs,
+    outgoingsResult: outg1,
+    performanceResult: { rows: { R63: new Array(36).fill(0), R58: new Array(36).fill(0) }, fyTotals: [{}, {}, {}] },
+    vatResult: { vatQuarterIndex: 1, rows: { R8: new Array(36).fill(0), R15: new Array(36).fill(0), R22: new Array(36).fill(0), R29: new Array(36).fill(0), R32: new Array(36).fill(0), R33: new Array(36).fill(0), R34: new Array(36).fill(0), R35: new Array(36).fill(0) } },
+    cashAdjustments: [{ sheet_row_num: 21, sheet_col_idx: 3, raw_value: "", value: 0, formula: "" }],
+    tenantKeyInfo: tki,
+  };
+  const c1 = computeCash(cashArgs);
+  const c2 = computeCash(cashArgs);
+  assert.deepEqual(c1.rows, c2.rows);
+
+  // Recon parse -> project -> parse idempotency
+  const reconGrid = Array.from({ length: 5 }, () => []);
+  reconGrid[0][104] = "Xero";
+  reconGrid[1][95] = true;
+  reconGrid[2][1] = 46338;
+  reconGrid[2][2] = "Main Bank";
+  reconGrid[2][3] = "Vendor A";
+  reconGrid[2][8] = 150;
+  reconGrid[2][16] = "600 - Office";
+  const p1 = parseReconPeriodTab({ clientId: "c1", clientName: "T", monthKey: "2611", grid: reconGrid, notesGrid: { __bg_colors: { "2:1": { red: 0.85, green: 0.92, blue: 0.82 } } } });
+  const projGrid = projectReconPeriodToGrid(p1.periodRow, p1.items);
+  const p2 = parseReconPeriodTab({ clientId: "c1", clientName: "T", monthKey: "2611", grid: projGrid, notesGrid: p1.periodRow.notes_grid });
+  assert.equal(p2.items.length, p1.items.length);
+  assert.equal(p2.items[0].out_amount, p1.items[0].out_amount);
+  assert.equal(p2.items[0].is_new, p1.items[0].is_new);
+});
+
+test("Cat8.3: Orthogonal preservation — updating job invoice or Cash cell preserves _externalLinks, sibling notes & Cash 14/19/21", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture({ includeTabHeaders: true });
+  const { supabase } = makeStrictHarness(fixture);
+
+  await updateInvoiceSlotDirect({
+    clientSheetId: fixture.clientSheetId,
+    clientName: fixture.clientName,
+    tabName: "Confirmed",
+    rowNum: 3,
+    slotNum: 1,
+    invoice: { amount: 6500, ref: "INV-9001", sendDate: "15-Nov-2026", daysToPay: 30, status: "Sent" },
+  });
+
+  const jobRow = supabase.__getRows("pulse_jobs").find((j) => j.id === fixture.jobConfId);
+  assert.ok(jobRow.extra_fields?._externalLinks?.tabName === "Alpha", "_externalLinks must be preserved");
+  assert.equal(jobRow.cell_notes?.["0:32"], "Preserved job note", "Sibling job cell note must be preserved");
+  const invRow = supabase.__getRows("pulse_job_invoices").find((i) => i.job_id === fixture.jobConfId && i.slot_index === 0);
+  assert.equal(invRow.cell_notes?.["0"], "Preserved inv note", "Invoice slot note must be preserved when amount updated");
+
+  // Mutating Cash row 8 must never disturb preserved Cash row 14 note or row 21 tombstone
+  await saveCashflowReconCellsDirect({
+    clientSheetId: fixture.clientSheetId,
+    clientName: fixture.clientName,
+    updates: [{ rowNum: 8, colIdx: 3, value: -1250 }],
+  });
+  const adjs = supabase.__getRows("pulse_cash_adjustments");
+  const r14 = adjs.find((a) => a.sheet_row_num === 14 && a.sheet_col_idx === 2);
+  const r21 = adjs.find((a) => a.sheet_row_num === 21 && a.sheet_col_idx === 20);
+  assert.equal(r14?.cell_note, "Preserved core note");
+  assert.equal(r21?.raw_value, "");
+});
+
+test("Cat8.4: Unit, percentage, date-serial & Google Sheets USER_ENTERED coercion matrix", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  const { rawSheets } = makeStrictHarness(fixture, {
+    sheetsBooks: {
+      "sheet-coercion-test": {
+        tabs: {
+          InvCheck: {
+            values: [["Ref"]],
+          },
+        },
+      },
+    },
+  });
+
+  // Hyphenated & zero-padded invoice refs quoted via formatInvoiceRefForSheet survive USER_ENTERED coercion
+  const refs = ["6577-1", "6583-1", "00412", "INV-2026-01"];
+  await rawSheets.spreadsheets.values.update({
+    spreadsheetId: "sheet-coercion-test",
+    range: "InvCheck!A2:A5",
+    valueInputOption: "USER_ENTERED",
+    requestBody: {
+      values: refs.map((r) => [formatInvoiceRefForSheet(r)]),
+    },
+  });
+  const readBack = await rawSheets.spreadsheets.values.get({
+    spreadsheetId: "sheet-coercion-test",
+    range: "InvCheck!A2:A5",
+    valueRenderOption: "FORMATTED_VALUE",
+  });
+  assert.deepEqual(
+    readBack.data.values.map((r) => String(r[0])),
+    refs
+  );
+
+  // Demonstrate that WITHOUT formatInvoiceRefForSheet, harness accurately exposes Google's 6577-1 -> 1708242 date coercion bug
+  await rawSheets.spreadsheets.values.update({
+    spreadsheetId: "sheet-coercion-test",
+    range: "InvCheck!B2:B2",
+    valueInputOption: "USER_ENTERED",
+    requestBody: { values: [["6577-1"]] },
+  });
+  const unquoted = await rawSheets.spreadsheets.values.get({
+    spreadsheetId: "sheet-coercion-test",
+    range: "InvCheck!B2:B2",
+  });
+  assert.equal(unquoted.data.values[0][0], 1708242);
+
+  // Likelihood bounds & formatting: Confirmed blank vs Pipeline 0..1 fraction (never 10,000%)
+  assert.equal(formatCellForDisplay("client", "Pipeline", 2, 39, 0.75, [["", "", ""], [], []]), "75%");
+  // Serial 46326 -> valid 2026 date (never 1-Jan-70)
+  const parsed = parseSheetDate(46326);
+  assert.ok(parsed && parsed.getFullYear() === 2026);
+  assert.doesNotMatch(toSheetDateFormat(46326), /1970|Jan-70/i);
+});
+
+test("Cat8.5: Cross-surface invariants & strictSchema SQL enforcement (unknown column & mixed-PK rejection)", async () => {
+  // Every interactive user-editable Client Sheet tab must stay in BRIDGE_BIDIRECTIONAL_TABS
+  for (const requiredTab of ["Confirmed", "Pipeline", "Outgoings", "Salaries", "Budget", "NBtoFind", "Cash", "Performance"]) {
+    assert.ok(
+      BRIDGE_BIDIRECTIONAL_TABS.includes(requiredTab),
+      `Editable tab "${requiredTab}" missing from BRIDGE_BIDIRECTIONAL_TABS`
+    );
+  }
+
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  const { supabase } = makeStrictHarness(fixture);
+
+  // strictSchema rejects unknown column lookup (matching Postgres 42703)
+  const badColRes = await supabase.from("bank_recon_periods").select("closing_balance").limit(1);
+  assert.ok(badColRes.error && badColRes.error.code === "42703");
+
+  // strictSchema rejects unknown table lookup (matching Postgres PGRST205)
+  const badTblRes = await supabase.from("accounting_journal_entries").select("id").limit(1);
+  assert.ok(badTblRes.error && badTblRes.error.code === "PGRST205");
+
+  // strictSchema rejects mixed-PK batch upsert (some rows have id, some omit id -> 23502)
+  const mixedRes = await supabase
+    .from("pulse_retainer_series")
+    .upsert([
+      { id: "00000000-0000-4000-8000-000000009901", client_id: fixture.clientId, client_name: fixture.clientName, tab_type: "confirmed", series_type: "fixed", series_key: "k1", customer_name: "A", series_name: "B" },
+      { client_id: fixture.clientId, client_name: fixture.clientName, tab_type: "confirmed", series_type: "fixed", series_key: "k2", customer_name: "C", series_name: "D" },
+    ]);
+  assert.ok(mixedRes.error && mixedRes.error.code === "23502");
+});
+
+test("Cat8.6: Read-after-write & non-resurrection under pure_relational", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture({ includeTabHeaders: true });
+  const { supabase } = makeStrictHarness(fixture);
+  const sbCtx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+
+  // Delete Alpha Ltd job directly and confirm it does not reappear in subsequent getLiveClientTabGrid_ read
+  const delRes = await deleteJobDirect({
+    clientSheetId: fixture.clientSheetId,
+    clientName: fixture.clientName,
+    targetTab: "Confirmed",
+    jobUuid: fixture.jobConfId,
+    expectedEndClientName: "Alpha Ltd",
+    expectedJobName: "Phase 9 Core Build",
+  });
+  assert.equal(delRes.handled, true);
+  assert.equal(supabase.__getRows("pulse_jobs").some((j) => j.id === fixture.jobConfId), false);
+
+  const afterDelGrid = await getLiveClientTabGrid_(sbCtx, "Confirmed", { valuesOnly: true, strictNoFallback: true });
+  assert.equal(
+    afterDelGrid.data.values_grid.some((r) => String(r?.[0] || "").includes("Alpha Ltd")),
+    false,
+    "Deleted job must stay deleted on immediate read-after-write"
+  );
+
+  // Add a new job and verify it appears immediately on subsequent getLiveClientTabGrid_ read
+  const addRes = await addNewJobDirect({
+    clientSheetId: fixture.clientSheetId,
+    clientName: fixture.clientName,
+    targetTab: "Confirmed",
+    jobData: {
+      client: "Gamma Digital",
+      jobName: "Q4 Sprint",
+      projectCode: "GAM-01",
+      revenue: 4200,
+      directCosts: 0,
+      vat: "Yes",
+      projectRetainer: "Project",
+      startDate: "2026-11-01",
+      endDate: "2026-11-30",
+    },
+  });
+  assert.equal(addRes.handled, true);
+  assert.equal(addRes.success, true);
+
+  const afterAddGrid = await getLiveClientTabGrid_(sbCtx, "Confirmed", { valuesOnly: true, strictNoFallback: true });
+  assert.equal(
+    afterAddGrid.data.values_grid.some((r) => r?.[0] === "Gamma Digital" && r?.[1] === "Q4 Sprint"),
+    true,
+    "Newly created job must appear immediately in subsequent relational reads"
+  );
+});

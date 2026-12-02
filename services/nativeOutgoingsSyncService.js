@@ -2705,8 +2705,8 @@ export async function syncExpenseTransactionBreakdownDirect(
     try {
       await autoReconcileClientBankTransactions({
         clientName: ctx.clientName,
-        sheets: sheetsApi,
-        skipSheetWrite: ctx.reconMode === "relational",
+        masterSheetId: ctx.masterSheetId,
+        reconSheetId: rawReconUrl,
       });
       invalidateClientRelationalReconCache(ctx.clientName);
     } catch (recErr) {

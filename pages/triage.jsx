@@ -52,7 +52,8 @@ import {
   getFlagName,
   ADMIN_ONLY_FLAG_KEYS,
   ADMIN_ONLY_PROACTIVE_TYPES,
-  isUserAuthorizedForClient
+  isUserAuthorizedForClient,
+  computeClientVisibleAlertCount,
 } from "../utils/helpers";
 import { AppGlobalsProvider, useAppGlobals } from "../hooks/useAppGlobals";
 import { useTriageEngine } from "../hooks/useTriageEngine";
@@ -100,7 +101,7 @@ function TriageSystemContent({ onBack, appGlobals, initialNav, initialUser = nul
     outgoingsPullPendingRef, allClientsMap, setAllClientsMap,
     showDebugPanel, setShowDebugPanel, debugClientName, setDebugClientName,
     debugResult, setDebugResult, debugLoading, setDebugLoading, runDebug,
-    managedClient, setManagedClient, preloadClientData
+    managedClient, setManagedClient, preloadClientData, setUser
   } = appGlobals;
 
 
@@ -114,6 +115,9 @@ function TriageSystemContent({ onBack, appGlobals, initialNav, initialUser = nul
   const {
     isAuthenticated, authChecking, user, logout
   } = auth;
+  useEffect(() => {
+    setUser?.(user || null);
+  }, [user, setUser]);
   // Only Admin is an internal staff role able to see all clients (never when in read-only OTP mode)
   const isAdmin = !user?.isReadOnly && !!(user?.isAdmin || user?.role === "Admin");
   const isPulseOnly = Boolean(
@@ -467,48 +471,14 @@ function TriageSystemContent({ onBack, appGlobals, initialNav, initialUser = nul
       c => (c.clientName || "").toLowerCase() === targetName
     );
 
-    let flagCount = 0;
-    if (client) {
-      const normClient = String(client.clientName || "").trim().toLowerCase();
-      let assignedSet = new Set();
-      for (const [k, s] of Object.entries(assignedByClient || {})) {
-        if (String(k).trim().toLowerCase() === normClient) {
-          assignedSet = s;
-          break;
-        }
-      }
-      const isIdMatch = (id) => {
-        if (id === null || id === undefined || id === "") return false;
-        const s = String(id).trim();
-        const clean = s.replace(/^#/, "");
-        if (assignedSet.has(id) || assignedSet.has(s) || assignedSet.has(clean)) return true;
-        if (!isNaN(Number(clean)) && clean !== "" && assignedSet.has(Number(clean))) return true;
-        if (assignedAppIds.has(id) || assignedAppIds.has(s) || assignedAppIds.has(clean)) return true;
-        if (!isNaN(Number(clean)) && clean !== "" && assignedAppIds.has(Number(clean))) return true;
-        return false;
-      };
-      const expenseIds = client.activeExpenseIds || [];
-      const invoiceIds = client.activeInvoiceIds || [];
-      const validAssignedExp = expenseIds.filter(isIdMatch).length;
-      const validAssignedInv = invoiceIds.filter(isIdMatch).length;
-      let remAssignedExp = validAssignedExp;
-
-      Object.entries(client.flags || {}).forEach(([flagKey, isSet]) => {
-        if (!isSet || (!isAdmin && ADMIN_ONLY_FLAG_KEYS.has(flagKey))) return;
-        let count = client.alertCounts?.[flagKey] || 0;
-        if (ACTIONABLE_FLAG_KEYS_SET.has(flagKey)) {
-          if (EXPENSE_TYPES.has(flagKey)) {
-            const deduct = Math.min(count, remAssignedExp);
-            count -= deduct;
-            remAssignedExp -= deduct;
-          }
-          if (INVOICE_TYPES.has(flagKey)) count = Math.max(0, count - validAssignedInv);
-          flagCount += count;
-        } else {
-          flagCount += (count > 0 ? count : 0);
-        }
-      });
-    }
+    const flagCount = client
+      ? computeClientVisibleAlertCount(client, {
+          assignedByClient,
+          assignedAppIds,
+          isAdmin,
+          adminOnlyFlagKeys: ADMIN_ONLY_FLAG_KEYS,
+        })
+      : 0;
 
     const proactiveCount = (proactiveAlerts || []).filter(
       a => (a.clientName || "").toLowerCase() === targetName && (isAdmin || !ADMIN_ONLY_PROACTIVE_TYPES.has(a.alertType))
@@ -851,9 +821,9 @@ function TriageSystemContent({ onBack, appGlobals, initialNav, initialUser = nul
 
   // Automatically select managed client alerts when activeNav is alerts
   useEffect(() => {
-    if (activeNav === "alerts" && managedClient) {
+    if (activeNav === "alerts" && managedClient && triageEngine.sessionId) {
       const targetName = managedClient.clientName?.toLowerCase() || "";
-      const sessionKey = `${targetName}-${triageEngine.sessionId || "nosession"}`;
+      const sessionKey = `${targetName}-${triageEngine.sessionId}`;
       if (lastManagedAlertSelectionRef.current !== sessionKey) {
         lastManagedAlertSelectionRef.current = sessionKey;
         const match =
@@ -1180,7 +1150,12 @@ function TriageSystemContent({ onBack, appGlobals, initialNav, initialUser = nul
           onGoToIntegrations={handleNavIntegrations}
           onSelectClientAlerts={(clientName) => {
             handleNavAlerts();
-            const match = (triageEngine.clientsWithFlags || []).find(c => c.clientName === clientName);
+            const target = String(clientName || "").trim().toLowerCase();
+            const match =
+              (triageEngine.clientsWithFlags || []).find(c => String(c.clientName || "").trim().toLowerCase() === target) ||
+              (allOutgoingsClients || []).find(c => String(c.clientName || "").trim().toLowerCase() === target) ||
+              (allClientsMap && (allClientsMap[clientName] || Object.values(allClientsMap).find(c => String(c.clientName || "").trim().toLowerCase() === target))) ||
+              { clientName };
             if (match) triageEngine.selectClient(match);
           }}
           isLoadingAlerts={isLoading}

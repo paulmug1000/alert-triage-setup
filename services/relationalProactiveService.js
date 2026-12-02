@@ -526,6 +526,7 @@ export async function preloadClientRelationalProactiveBundle(
   if (includeInputs) blueprintTabs.push("Outgoings");
   if (includeFinancials) blueprintTabs.push("Salaries");
 
+  let plCompLoadFailed = false;
   const [
     syncCfgRes,
     autoLogRes,
@@ -575,7 +576,7 @@ export async function preloadClientRelationalProactiveBundle(
       ? fetchAllPages_(() =>
         supabase
           .from("pulse_job_invoices")
-          .select("id, job_id, retainer_period_id, row_offset, slot_index, slot_order, amount, invoice_ref, send_date, days_to_pay, status, of_which_recharged, cost_month, raw_cells, custom_formulas, field_formulas, cell_notes, field_notes")
+          .select("id, job_id, retainer_period_id, row_offset, slot_index, slot_order, is_placeholder, amount, invoice_ref, send_date, days_to_pay, status, of_which_recharged, cost_month, raw_cells, custom_formulas, field_formulas, cell_notes, field_notes")
           .eq("client_id", ctx.clientId)
           .order("slot_order", { ascending: true })
           .order("id", { ascending: true })
@@ -585,7 +586,7 @@ export async function preloadClientRelationalProactiveBundle(
       ? fetchAllPages_(() =>
         supabase
           .from("pulse_job_expenses")
-          .select("id, job_id, retainer_period_id, row_offset, slot_index, slot_order, description, amount, vat_applicable, received_date, days_to_pay, status, external_app_id, raw_cells, custom_formulas, field_formulas, cell_notes, field_notes")
+          .select("id, job_id, retainer_period_id, row_offset, slot_index, slot_order, is_placeholder, description, amount, vat_applicable, received_date, days_to_pay, status, external_app_id, raw_cells, custom_formulas, field_formulas, cell_notes, field_notes")
           .eq("client_id", ctx.clientId)
           .order("slot_order", { ascending: true })
           .order("id", { ascending: true })
@@ -611,7 +612,7 @@ export async function preloadClientRelationalProactiveBundle(
       ? fetchAllPages_(() =>
         supabase
           .from("pulse_sheet_bridge_layout_map")
-          .select("tab_name, entity_type, entity_id, sheet_row_num, row_offset, slot_index, sheet_child_row_count, sheet_cell_formulas, sheet_cell_notes")
+          .select("tab_name, entity_type, entity_id, sheet_row_num, row_offset, slot_index, child_row_count, sheet_cell_formulas, sheet_cell_notes")
           .eq("client_id", ctx.clientId)
           .order("id", { ascending: true })
       ).catch(() => [])
@@ -662,7 +663,7 @@ export async function preloadClientRelationalProactiveBundle(
       ? fetchAllPages_(() =>
         supabase
           .from("accounting_invoices")
-          .select("id, external_id, sheet_row_num, record_kind, raw_row")
+          .select("id, external_id, sort_order, sheet_row_num, record_kind, raw_row")
           .eq("client_id", ctx.clientId)
           .eq("record_kind", "invoice")
           .order("sort_order", { ascending: true, nullsFirst: false })
@@ -671,13 +672,17 @@ export async function preloadClientRelationalProactiveBundle(
       )
       : Promise.resolve([]),
     includePl
-      ? loadPersistedOrEvaluateMasterComparisonTab(ctx, "PLComp").catch(() => [])
+      ? loadPersistedOrEvaluateMasterComparisonTab(ctx, "PLComp").catch((plErr) => {
+        console.warn(`[relationalProactiveService] PLComp load failed (${ctx.clientName}):`, plErr?.message);
+        plCompLoadFailed = true;
+        return [];
+      })
       : Promise.resolve([]),
     includePl
       ? fetchAllPages_(() =>
         supabase
           .from("accounting_pl_lines")
-          .select("id, sheet_row_num, account_name, raw_row")
+          .select("id, sort_order, sheet_row_num, account_name, raw_row")
           .eq("client_id", ctx.clientId)
           .eq("source_tab", "PLFromApp")
           .order("sort_order", { ascending: true, nullsFirst: false })
@@ -935,6 +940,7 @@ export async function preloadClientRelationalProactiveBundle(
     invCompCandidateRows,
     plCompQuarantineRows,
     plFromAppColA,
+    plCompLoadFailed,
   };
 }
 
@@ -950,24 +956,31 @@ export function isInvoicePlaceholderActiveFromBundle(line, bundle) {
   if (!cMatch) return true;
   const rowNum = cMatch[1] ? parseInt(cMatch[1], 10) : 0;
   const clientName = cMatch[2].trim().toLowerCase();
-  const jobName = cMatch[3].trim().toLowerCase();
+  const rawJobName = cMatch[3].trim().toLowerCase();
+  const jobName = rawJobName.replace(/\s*\((?:project|retainer)\)\s*$/i, "").trim();
   const slotNum = parseInt(cMatch[4], 10);
   if (!slotNum || slotNum < 1) return true;
 
   const confirmedRows = bundle.confirmedData || [];
   if (confirmedRows.length < 2) return true;
 
+  const jobMatchesRow_ = (r) => {
+    if (String(r[0] || "").trim().toLowerCase() !== clientName) return false;
+    const cellJob = String(r[1] || "").trim().toLowerCase();
+    return cellJob === jobName || cellJob === rawJobName || (jobName && cellJob.includes(jobName)) || (rawJobName && cellJob.includes(rawJobName));
+  };
+
   let targetRowIdx = -1;
   if (rowNum > 0 && rowNum <= confirmedRows.length) {
     const r = confirmedRows[rowNum - 1] || [];
-    if (String(r[0] || "").trim().toLowerCase() === clientName && (String(r[1] || "").trim().toLowerCase() === jobName || String(r[1] || "").trim().toLowerCase().includes(jobName))) {
+    if (jobMatchesRow_(r)) {
       targetRowIdx = rowNum - 1;
     }
   }
   if (targetRowIdx === -1) {
     for (let i = 1; i < confirmedRows.length; i++) {
       const r = confirmedRows[i] || [];
-      if (String(r[0] || "").trim().toLowerCase() === clientName && (String(r[1] || "").trim().toLowerCase() === jobName || String(r[1] || "").trim().toLowerCase().includes(jobName))) {
+      if (jobMatchesRow_(r)) {
         targetRowIdx = i;
         break;
       }
@@ -1027,24 +1040,47 @@ export function isExpensePlaceholderActiveFromBundle(line, bundle) {
     if (!cMatch) return true;
     const rowNum = cMatch[1] ? parseInt(cMatch[1], 10) : 0;
     const clientName = cMatch[2].trim().toLowerCase();
-    const jobName = cMatch[3].trim().toLowerCase();
+    const rawJobName = cMatch[3].trim().toLowerCase();
+    const jobName = rawJobName.replace(/\s*\((?:project|retainer)\)\s*$/i, "").trim();
     const slotNum = parseInt(cMatch[4], 10);
     if (!slotNum || slotNum < 1) return true;
 
     const confirmedRows = bundle.confirmedData || [];
     if (confirmedRows.length < 2) return true;
 
+    const jobMatchesRow_ = (r) => {
+      if (String(r[0] || "").trim().toLowerCase() !== clientName) return false;
+      const cellJob = String(r[1] || "").trim().toLowerCase();
+      return cellJob === jobName || cellJob === rawJobName || (jobName && cellJob.includes(jobName)) || (rawJobName && cellJob.includes(rawJobName));
+    };
+
+    const rowBelongsToJob_ = (idx) => {
+      const r = confirmedRows[idx] || [];
+      if (jobMatchesRow_(r)) return true;
+      for (let up = idx - 1; up >= 1; up--) {
+        const upR = confirmedRows[up] || [];
+        if (String(upR[0] || "").trim() || String(upR[1] || "").trim()) {
+          return jobMatchesRow_(upR);
+        }
+      }
+      return false;
+    };
+
     let targetRowIdx = -1;
+    let matchedChildDirectly = false;
     if (rowNum > 0 && rowNum <= confirmedRows.length) {
       const r = confirmedRows[rowNum - 1] || [];
-      if (String(r[0] || "").trim().toLowerCase() === clientName && String(r[1] || "").trim().toLowerCase() === jobName) {
+      if (jobMatchesRow_(r)) {
         targetRowIdx = rowNum - 1;
+      } else if (!String(r[0] || "").trim() && !String(r[1] || "").trim() && rowBelongsToJob_(rowNum - 1)) {
+        targetRowIdx = rowNum - 1;
+        matchedChildDirectly = true;
       }
     }
     if (targetRowIdx === -1) {
       for (let i = 1; i < confirmedRows.length; i++) {
         const r = confirmedRows[i] || [];
-        if (String(r[0] || "").trim().toLowerCase() === clientName && String(r[1] || "").trim().toLowerCase() === jobName) {
+        if (jobMatchesRow_(r)) {
           targetRowIdx = i;
           break;
         }
@@ -1053,7 +1089,9 @@ export function isExpensePlaceholderActiveFromBundle(line, bundle) {
     if (targetRowIdx === -1) return false;
 
     const wrapOff = Math.floor((slotNum - 1) / 3);
-    const effectiveRowIdx = wrapOff > 0 && targetRowIdx + wrapOff < confirmedRows.length ? targetRowIdx + wrapOff : targetRowIdx;
+    const effectiveRowIdx = !matchedChildDirectly && wrapOff > 0 && targetRowIdx + wrapOff < confirmedRows.length
+      ? targetRowIdx + wrapOff
+      : targetRowIdx;
     const effectiveSlotNum = wrapOff > 0 ? ((slotNum - 1) % 3) + 1 : slotNum;
     const targetRow = confirmedRows[effectiveRowIdx] || [];
 
@@ -1066,9 +1104,18 @@ export function isExpensePlaceholderActiveFromBundle(line, bundle) {
       return -1;
     };
 
-    const colAppId = findHeaderIdx([`dir inv ${effectiveSlotNum} app id`, `dir inv. ${effectiveSlotNum} app id`, `direct inv ${effectiveSlotNum} app id`]);
-    const colAmt = findHeaderIdx([`direct inv ${effectiveSlotNum} amt`, `direct inv ${effectiveSlotNum} amount`, `dir inv ${effectiveSlotNum} amt`]);
-    const colStat = findHeaderIdx([`dir inv ${effectiveSlotNum} status`, `direct inv ${effectiveSlotNum} status`]);
+    let colAppId = findHeaderIdx([`dir inv ${effectiveSlotNum} app id`, `dir inv. ${effectiveSlotNum} app id`, `direct inv ${effectiveSlotNum} app id`]);
+    let colAmt = findHeaderIdx([`direct inv ${effectiveSlotNum} amt`, `direct inv ${effectiveSlotNum} amount`, `dir inv ${effectiveSlotNum} amt`]);
+    let colStat = findHeaderIdx([`dir inv ${effectiveSlotNum} status`, `direct inv ${effectiveSlotNum} status`]);
+
+    const defaultExpCols = {
+      1: { amt: 76, stat: 80, ref: 81 },
+      2: { amt: 83, stat: 87, ref: 88 },
+      3: { amt: 90, stat: 94, ref: 95 },
+    }[effectiveSlotNum];
+    if (colAppId === -1 && defaultExpCols) colAppId = defaultExpCols.ref;
+    if (colAmt === -1 && defaultExpCols) colAmt = defaultExpCols.amt;
+    if (colStat === -1 && defaultExpCols) colStat = defaultExpCols.stat;
 
     const currentId = colAppId !== -1 ? String(targetRow[colAppId] || "").trim() : "";
     const currentAmt = colAmt !== -1 ? String(targetRow[colAmt] || "").trim() : "";
@@ -1102,7 +1149,11 @@ export function isExpensePlaceholderActiveFromBundle(line, bundle) {
     };
 
     const outgoingsData = bundle.outgoingsData || [];
-    let actualRowNum = rowNum;
+    let actualRowNum = 0;
+    if (rowNum > 0 && rowNum <= outgoingsData.length) {
+      const cAtRow = String(outgoingsData[rowNum - 1]?.values?.[0]?.formattedValue || "").trim().toLowerCase();
+      if (cAtRow === contractor) actualRowNum = rowNum;
+    }
     if (!actualRowNum) {
       for (let i = 0; i < outgoingsData.length; i++) {
         const c0 = String(outgoingsData[i]?.values?.[0]?.formattedValue || "").trim().toLowerCase();
@@ -1169,6 +1220,10 @@ export function isExpensePlaceholderActiveFromBundle(line, bundle) {
 }
 
 export function buildRelationalSharedDataFromBundle(bundle, gasLocks) {
+  const failedProactiveTypes = new Set();
+  if (bundle?.plCompLoadFailed) {
+    failedProactiveTypes.add("unmapped_pl_category");
+  }
   return {
     confirmedData: bundle.confirmedData || [],
     confirmedDataWide: bundle.confirmedData || [],
@@ -1186,6 +1241,7 @@ export function buildRelationalSharedDataFromBundle(bundle, gasLocks) {
     expensesByJobId: bundle.expensesByJobId || null,
     retainerPeriodsByJobId: bundle.retainerPeriodsByJobId || null,
     outgoingItems: bundle.outgoingItems || null,
+    _failedProactiveTypes: failedProactiveTypes,
   };
 }
 
@@ -1247,7 +1303,7 @@ export async function runRelationalProactiveChecksForClient(
     hasExpense ? checkStaleUnreconGapExpenses_(clientName, clientSheetId, sharedData, sheets) : Promise.resolve([]),
     checkRetroactiveOutgoingsChanges_(clientName, masterSheetId, sharedData),
     checkQuarantinedPLCategories_(clientName, masterSheetId, sharedData, sheets),
-    hasInvoice ? checkPartPaidBalances_(clientName, clientSheetId, masterSheetId, sharedData, sheets) : Promise.resolve([]),
+    (hasInvoice || hasExpense) ? checkPartPaidBalances_(clientName, clientSheetId, masterSheetId, sharedData, sheets) : Promise.resolve([]),
     checkSalaryForecastInActualMonth_(clientName, clientSheetId, masterSheetId, sharedData, sheets),
     checkExternalSheetSyncErrors_(ctx?.clientId, clientName, clientSheetId, masterSheetId),
   ]);
@@ -1438,7 +1494,7 @@ async function evaluateLegacyProactiveForClient_(sheets, ctx, { hasCRM, hasInvoi
     hasExpense ? checkStaleUnreconGapExpenses_(clientName, clientSheetId, sharedData, sheets) : Promise.resolve([]),
     checkRetroactiveOutgoingsChanges_(clientName, masterSheetId, sharedData),
     checkQuarantinedPLCategories_(clientName, masterSheetId, sharedData, sheets),
-    hasInvoice ? checkPartPaidBalances_(clientName, clientSheetId, masterSheetId, sharedData, sheets) : Promise.resolve([]),
+    (hasInvoice || hasExpense) ? checkPartPaidBalances_(clientName, clientSheetId, masterSheetId, sharedData, sheets) : Promise.resolve([]),
     checkSalaryForecastInActualMonth_(clientName, clientSheetId, masterSheetId, sharedData, sheets),
     checkExternalSheetSyncErrors_(ctx?.clientId, clientName, clientSheetId, masterSheetId),
   ]);

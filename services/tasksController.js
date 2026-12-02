@@ -283,6 +283,7 @@ export async function handleBulkCreateTasks(req, res, sheets) {
         const memoryRows = await queryAlertMemoryTargeted(sheets, acId, {
           hashes: taskHashes,
           clientNames: taskClients,
+          statuses: ["task", "task_resolved"],
         });
         const toUpdate = [];
         const toAppend = [];
@@ -507,7 +508,7 @@ export async function handleCreateTask(req, res, sheets) {
         await ensureAlertMemoryTab(sheets, acId);
         const memoryRows = await queryAlertMemoryTargeted(sheets, acId, {
           hashes: [matchCriteria.fingerprintHash, matchCriteria.legacyHash].filter(Boolean),
-          ...(matchCriteria.clientName ? { clientName: matchCriteria.clientName } : {}),
+          ...(matchCriteria.clientName ? { clientName: matchCriteria.clientName, statuses: ["task", "task_resolved"] } : {}),
         });
         const candidates = findMatchingTaskMemoryCandidates_(memoryRows, matchCriteria);
 

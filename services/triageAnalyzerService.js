@@ -31,6 +31,7 @@ import {
 } from "../utils/helpers.js";
 import { matchesClientName } from "./userPermissions.js";
 import { logClaudeUsage_ } from "./systemConfig.js";
+import { toSerialOrNull } from "./gasRuntime/masterFormulaEngine.js";
 import {
   resolveInvoiceJobRowsForVat_,
   hasNonZeroMoney_,
@@ -46,6 +47,20 @@ import {
   fuzzyClientMatch_,
   findPipelineInvoiceInfoMatches_,
 } from "./triageShared.js";
+
+/**
+ * Computes integer "Days to pay" from an issue/receive date and a paid date.
+ * Returns null if either date cannot be parsed.
+ */
+export function computeExpectedDaysToPay_(startDateRaw, paidDateRaw) {
+  const startStr = String(startDateRaw ?? "").trim();
+  const paidStr = String(paidDateRaw ?? "").trim();
+  if (!startStr || !paidStr) return null;
+  const startSerial = toSerialOrNull(startStr);
+  const paidSerial = toSerialOrNull(paidStr);
+  if (startSerial === null || paidSerial === null) return null;
+  return Math.max(0, Math.round(paidSerial - startSerial));
+}
 
 /**
  * Live-scans Confirmed rows for all slots matching `invoiceNo` and builds updated
@@ -689,6 +704,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
     await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
     const memoryRows = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, {
       hashes: [fingerprintHash],
+      ...(alert.clientName ? { clientName: alert.clientName, statuses: ["ignored", "superseded"] } : {}),
     });
 
     // NEVER trust client-supplied req.body.memoryRow; always look up from AlertMemory and verify tenant match
@@ -1114,11 +1130,11 @@ export async function handleAnalyzeAlert(req, res, sheets) {
 
           // Pay date mismatch (flag 6)
           if (String(flags[6] || "").trim() === "1") {
-            const payDateVal = expDatePaid || expDate;
-            if (payDateVal) {
-              mismatchNames.push("pay date");
-              explanationParts.push(`Pay Date: ${payDateVal}`);
-              if (confirmedRow !== -1) writeActions.push(`write ${payDateVal} to ${cols.dp}${confirmedRow}`);
+            const expectedExpDays = computeExpectedDaysToPay_(expDate, expDatePaid);
+            if (expectedExpDays !== null) {
+              mismatchNames.push("days to pay");
+              explanationParts.push(`Days to pay: ${expectedExpDays} (paid ${expDatePaid})`);
+              if (confirmedRow !== -1) writeActions.push(`write ${expectedExpDays} to ${cols.dp}${confirmedRow}`);
             }
           }
 
@@ -1145,6 +1161,25 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           const displayName = vendorDesc || jobName || expDescription || "expense";
           const titleSuffix = confirmedRow !== -1 ? ` in Confirmed tab ${source} (Row ${confirmedRow})` : ` in Confirmed tab ${source}`;
 
+          // Resolve actual Confirmed job metadata for row re-verification so handleAcceptOption does not fail with 409
+          let verifyClientName = clientName || alert.clientName;
+          let verifyJobName = jobName;
+          let verifyRevenue = "";
+          let verifyStartDate = "";
+          if (confirmedRow !== -1 && alert.clientId) {
+            try {
+              const rowMetaResp = await sheets.spreadsheets.values.get({
+                spreadsheetId: alert.clientId,
+                range: `Confirmed!A${confirmedRow}:AM${confirmedRow}`,
+              });
+              const rMeta = rowMetaResp.data.values?.[0] || [];
+              if (rMeta[0]) verifyClientName = String(rMeta[0]).trim();
+              if (rMeta[1]) verifyJobName = String(rMeta[1]).trim();
+              if (rMeta[32] !== undefined && rMeta[32] !== "") verifyRevenue = String(rMeta[32]).trim();
+              if (rMeta[37] !== undefined && rMeta[37] !== "") verifyStartDate = String(rMeta[37]).trim();
+            } catch (_) { }
+          }
+
           const options = [
             {
               optionId: 1,
@@ -1152,14 +1187,14 @@ export async function handleAnalyzeAlert(req, res, sheets) {
               actionButtonText: `Update Pulse`,
               matchType: "existing_job",
               jobRow: confirmedRow !== -1 ? confirmedRow : alert.rowNumber,
-              jobName: displayName,
+              jobName: verifyJobName || displayName,
               explanation: `Accounting system shows: ${explanationParts.join("; ")}. Updating Pulse to match.`,
               matchingDetails: {
                 unmatchedJobSummary: {
-                  clientName: clientName || alert.clientName,
-                  jobName: displayName,
-                  revenue: String(expAmount),
-                  startDate: expDate,
+                  clientName: verifyClientName,
+                  jobName: verifyJobName,
+                  revenue: verifyRevenue,
+                  startDate: verifyStartDate,
                 },
               },
               matchAnalysis: {
@@ -1351,13 +1386,13 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           const options = [
             {
               optionId: 1,
-              title: `Update ${activeFlags.join(", ") || "expense details"} in Pulse for "${resolvedVendorName}" (${source})${rowSuffix}`,
-              actionButtonText: `Update Pulse`,
-              matchType: "existing_job",
+              title: `Review ${activeFlags.join(", ") || "expense details"} manually in Outgoings for "${resolvedVendorName}" (${source})${rowSuffix}`,
+              actionButtonText: `Mark as reviewed`,
+              matchType: "info",
               jobRow: outgoingsVendorRow !== -1 ? outgoingsVendorRow : alert.rowNumber,
               jobName: resolvedVendorName,
               tabName: "Outgoings",
-              explanation: `Accounting system shows: Amount £${expAmount.toFixed(2)}, Date: ${expDate}, Description: "${expDescription}". Updating Outgoings entry in Pulse to match.`,
+              explanation: `Accounting system shows: Amount £${expAmount.toFixed(2)}, Date: ${expDate}, Description: "${expDescription}". Update the ${source} entry for "${resolvedVendorName}" in Outgoings if needed, then mark this alert as reviewed.`,
               matchingDetails: {
                 unmatchedJobSummary: {
                   clientName: alert.clientName,
@@ -1368,11 +1403,11 @@ export async function handleAnalyzeAlert(req, res, sheets) {
               },
               matchAnalysis: {
                 matchConfidence: outgoingsVendorRow !== -1 ? "High" : "Medium",
-                reasonForChoice: `Discrepancy: ${activeFlags.join(", ") || "Data mismatch"}. Accounting system shows Amount: £${expAmount.toFixed(2)}, Date: ${expDate}. Updating Outgoings entry in Pulse to match.`,
+                reasonForChoice: `Discrepancy: ${activeFlags.join(", ") || "Data mismatch"}. Accounting system shows Amount: £${expAmount.toFixed(2)}, Date: ${expDate}. Review the ${source} Outgoings entry manually.`,
                 discrepancies: activeFlags.join(", ") || "Data mismatch",
               },
               recommendedActions: [
-                `Update Outgoings ${source} entry for "${resolvedVendorName}" to match accounting: Amount £${expAmount.toFixed(2)}, Date ${expDate}`,
+                `Review Outgoings ${source} entry for "${resolvedVendorName}" and align Amount (£${expAmount.toFixed(2)}), Date (${expDate}), and Description if required`,
               ],
             },
             {
@@ -1402,12 +1437,12 @@ export async function handleAnalyzeAlert(req, res, sheets) {
         const options = [
           {
             optionId: 1,
-            title: `Update ${activeFlags.join(", ") || "expense details"} in Pulse for "${vendorDesc || expDescription}"`,
-            actionButtonText: `Update Pulse`,
-            matchType: "existing_job",
+            title: `Review ${activeFlags.join(", ") || "expense details"} manually for "${vendorDesc || expDescription}"`,
+            actionButtonText: `Mark as reviewed`,
+            matchType: "info",
             jobRow: alert.rowNumber,
             jobName: vendorDesc || expDescription,
-            explanation: `Accounting system shows: Amount £${expAmount.toFixed(2)}, Date: ${expDate}, Description: "${expDescription}". Updating Pulse to match.`,
+            explanation: `Accounting system shows: Amount £${expAmount.toFixed(2)}, Date: ${expDate}, Description: "${expDescription}". Review this expense manually in Pulse and mark as reviewed once resolved.`,
             matchingDetails: {
               unmatchedJobSummary: {
                 clientName: alert.clientName,
@@ -1418,11 +1453,11 @@ export async function handleAnalyzeAlert(req, res, sheets) {
             },
             matchAnalysis: {
               matchConfidence: "Medium",
-              reasonForChoice: `Discrepancy: ${activeFlags.join(", ") || "Data mismatch"}. Updating Pulse to match accounting data.`,
+              reasonForChoice: `Discrepancy: ${activeFlags.join(", ") || "Data mismatch"}. Manual review required.`,
               discrepancies: activeFlags.join(", ") || "Data mismatch",
             },
             recommendedActions: [
-              `Update ${activeFlags.join(", ") || "expense"} in Pulse to match accounting: Amount £${expAmount.toFixed(2)}, Date ${expDate}, Description "${expDescription}"`,
+              `Review ${activeFlags.join(", ") || "expense"} manually against accounting data: Amount £${expAmount.toFixed(2)}, Date ${expDate}, Description "${expDescription}"`,
             ],
           },
           {
@@ -2934,6 +2969,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             jobName: dashJob,
             projectCode: dashCode,
             revenue: dashRevenue,
+            directCosts: dashDirCosts,
             directCostBudget: dashDirCosts,
             startDate: dashStart,
             endDate: dashEnd,
@@ -3382,12 +3418,17 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           nonVatWriteActions.push(`write ${invStatus} to ${slotCols.status}${matchedRowNum}`);
         }
 
-        // 5. Pay date mismatch
+        // 5. Pay date mismatch (numeric Days to pay = paidDate - sentDate)
         const invPayDate = String(invAccounting[8] || "").trim();
-        if ((isPayDateMismatch || (invPayDate && curSlotDays !== invPayDate)) && invPayDate) {
-          nonVatMismatchNames.push("pay date");
-          nonVatExplanationParts.push(`Pay date: "${invPayDate}"`);
-          nonVatWriteActions.push(`write ${invPayDate} to ${slotCols.days}${matchedRowNum}`);
+        const expectedDaysToPay = computeExpectedDaysToPay_(invSentDate, invPayDate);
+        const curDaysNum = curSlotDays !== "" && Number.isFinite(Number(curSlotDays)) ? Math.round(Number(curSlotDays)) : null;
+        if (
+          expectedDaysToPay !== null &&
+          (isPayDateMismatch || (invStatus.toLowerCase() === "paid" && curDaysNum !== expectedDaysToPay))
+        ) {
+          nonVatMismatchNames.push("days to pay");
+          nonVatExplanationParts.push(`Days to pay: ${expectedDaysToPay} (paid ${invPayDate})`);
+          nonVatWriteActions.push(`write ${expectedDaysToPay} to ${slotCols.days}${matchedRowNum}`);
         }
 
         // 6. Client mismatch (update parent row and any explicit child continuation rows with Col A populated)

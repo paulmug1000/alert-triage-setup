@@ -592,6 +592,33 @@ export async function computeAndPersistNativeMasterComparisons(
       (MASTER_COMP_DOMAIN_SPEC[d]?.tabs || []).some((t) => !PHASE7A_REPLACED_COMP_TABS.includes(t))
     );
 
+    const persistCrmCompControlMode_ = async (nowIso) => {
+      if (!requestedCrmMode) return;
+      const { data: cfgRow, error: cfgErr } = await supabase
+        .from("pulse_master_sync_configs")
+        .select("crm_comp_controls")
+        .eq("client_id", ctx.clientId)
+        .maybeSingle();
+      if (cfgErr) {
+        throw new Error(`Failed reading pulse_master_sync_configs (${ctx.clientName}): ${cfgErr.message}`);
+      }
+      const prevCtrl = cfgRow?.crm_comp_controls || {};
+      const nextHdrs = Array.isArray(prevCtrl.headerRows) ? clone2D_(prevCtrl.headerRows) : [[], []];
+      while (nextHdrs.length <= 1) nextHdrs.push([]);
+      while (nextHdrs[1].length <= 1) nextHdrs[1].push("");
+      nextHdrs[1][1] = requestedCrmMode;
+      const { error: cfgUpdErr } = await supabase
+        .from("pulse_master_sync_configs")
+        .update({
+          crm_comp_controls: { ...prevCtrl, headerRows: nextHdrs },
+          updated_at: nowIso,
+        })
+        .eq("client_id", ctx.clientId);
+      if (cfgUpdErr) {
+        throw new Error(`Failed updating crm_comp_controls (${ctx.clientName}): ${cfgUpdErr.message}`);
+      }
+    };
+
     let phase7aRes = null;
     if (compExecMode === "relational") {
       if (phase7aRequestedDomains.length > 0) {
@@ -602,20 +629,57 @@ export async function computeAndPersistNativeMasterComparisons(
         });
       }
       if (non7aRequestedDomains.length === 0) {
+        const nowIso = phase7aRes?.computedAt || new Date().toISOString();
+        const invStat7a = phase7aRes?.stats?.inv;
+        const dirStat7a = phase7aRes?.stats?.dir;
+        const crmStat7a =
+          requestedCrmMode === "Confirmed"
+            ? phase7aRes?.stats?.crm_confirmed
+            : phase7aRes?.stats?.crm_pipeline;
+        const summary7a = {
+          invDiscrepancyCount: invStat7a?.invDiscrepancyCount || 0,
+          dirDiscrepancyCount: dirStat7a?.dirDiscrepancyCount || 0,
+          crmDashDiscrepancyCount: crmStat7a?.crmDashDiscrepancyCount || 0,
+          crmAppDiscrepancyCount: crmStat7a?.crmAppDiscrepancyCount || 0,
+          crmDiscrepancyCount: crmStat7a?.crmDiscrepancyCount || 0,
+        };
+        await persistCrmCompControlMode_(nowIso);
+        const { data: clRow, error: clErr } = await supabase
+          .from("clients")
+          .select("metadata")
+          .eq("id", ctx.clientId)
+          .maybeSingle();
+        if (!clErr && clRow) {
+          const prevMeta = clRow.metadata && typeof clRow.metadata === "object" ? clRow.metadata : {};
+          const prevCompState = prevMeta.native_master_comp_state || {};
+          const nextState = {
+            ...prevCompState,
+            lastComputedAt: nowIso,
+            ...(updateBackfillTimestamp ? { lastBackfilledAt: nowIso } : {}),
+            ...(phase7aRequestedDomains.includes("inv") ? { invDiscrepancyCount: summary7a.invDiscrepancyCount } : {}),
+            ...(phase7aRequestedDomains.includes("dir") ? { dirDiscrepancyCount: summary7a.dirDiscrepancyCount } : {}),
+            ...(phase7aRequestedDomains.includes("crm") ? { crmDiscrepancyCount: summary7a.crmDiscrepancyCount } : {}),
+          };
+          const { error: metaUpdErr } = await supabase
+            .from("clients")
+            .update({
+              metadata: {
+                ...prevMeta,
+                native_master_comp_state: nextState,
+              },
+            })
+            .eq("id", ctx.clientId);
+          if (metaUpdErr) {
+            throw new Error(`clients metadata update failed (${ctx.clientName}): ${metaUpdErr.message}`);
+          }
+        }
         return {
           source: "relational_discrepancies",
           domains: phase7aRequestedDomains,
           grids: {},
-          summary: {
-            invDiscrepancyCount: phase7aRes?.stats?.inv?.invDiscrepancyCount || 0,
-            dirDiscrepancyCount: phase7aRes?.stats?.dir?.dirDiscrepancyCount || 0,
-            crmDiscrepancyCount:
-              requestedCrmMode === "Confirmed"
-                ? (phase7aRes?.stats?.crm_confirmed?.crmDiscrepancyCount || 0)
-                : (phase7aRes?.stats?.crm_pipeline?.crmDiscrepancyCount || 0),
-          },
+          summary: summary7a,
           persistedRowsCount: 0,
-          computedAt: phase7aRes?.computedAt || new Date().toISOString(),
+          computedAt: nowIso,
         };
       }
     }
@@ -636,7 +700,7 @@ export async function computeAndPersistNativeMasterComparisons(
         compExecMode === "relational"
           ? supabase
             .from("pulse_discrepancies")
-            .select("domain, app_snapshot")
+            .select("domain, crm_mode, app_snapshot")
             .eq("client_id", ctx.clientId)
             .eq("side", "meta")
           : Promise.resolve({ data: [], error: null }),
@@ -645,9 +709,17 @@ export async function computeAndPersistNativeMasterComparisons(
         existingByType = new Map(compExRes.data.map((r) => [r.comparison_type, r]));
       }
       if (!discMetaRes?.error && Array.isArray(discMetaRes?.data)) {
-        metaByDomain = new Map(
-          discMetaRes.data.map((r) => [r.domain, r.app_snapshot && typeof r.app_snapshot === "object" ? r.app_snapshot : {}])
-        );
+        metaByDomain = new Map();
+        for (const r of discMetaRes.data) {
+          const snap = r.app_snapshot && typeof r.app_snapshot === "object" ? r.app_snapshot : {};
+          if (r.domain === "crm") {
+            const mKey = `crm:${String(r.crm_mode || "Pipeline").trim().toLowerCase()}`;
+            metaByDomain.set(mKey, snap);
+            if (!metaByDomain.has("crm")) metaByDomain.set("crm", snap);
+          } else {
+            metaByDomain.set(r.domain, snap);
+          }
+        }
       }
       if (compExecMode !== "relational" && existingByType.size < MASTER_COMP_TABS.length) {
         // Bootstrap all 11 comparison rows when the client does not yet have a full persisted set
@@ -671,7 +743,10 @@ export async function computeAndPersistNativeMasterComparisons(
     const prevCrm = existingByType.get("crm_comp");
     const prevInvMeta = metaByDomain.get("inv");
     const prevDirMeta = metaByDomain.get("dir");
-    const prevCrmMeta = metaByDomain.get("crm");
+    const prevCrmMeta =
+      metaByDomain.get(requestedCrmMode === "Confirmed" ? "crm:confirmed" : "crm:pipeline") ||
+      metaByDomain.get("crm:pipeline") ||
+      metaByDomain.get("crm");
 
     const invStat = phase7aRes?.stats?.inv;
     const dirStat = phase7aRes?.stats?.dir;
@@ -733,31 +808,7 @@ export async function computeAndPersistNativeMasterComparisons(
             : Number(prevCrm?.discrepancy_count || 0) + Number(prevCrm?.secondary_discrepancy_count || 0),
     };
 
-    if (requestedCrmMode) {
-      const { data: cfgRow, error: cfgErr } = await supabase
-        .from("pulse_master_sync_configs")
-        .select("crm_comp_controls")
-        .eq("client_id", ctx.clientId)
-        .maybeSingle();
-      if (cfgErr) {
-        throw new Error(`Failed reading pulse_master_sync_configs (${ctx.clientName}): ${cfgErr.message}`);
-      }
-      const prevCtrl = cfgRow?.crm_comp_controls || {};
-      const nextHdrs = Array.isArray(prevCtrl.headerRows) ? clone2D_(prevCtrl.headerRows) : [[], []];
-      while (nextHdrs.length <= 1) nextHdrs.push([]);
-      while (nextHdrs[1].length <= 1) nextHdrs[1].push("");
-      nextHdrs[1][1] = requestedCrmMode;
-      const { error: cfgUpdErr } = await supabase
-        .from("pulse_master_sync_configs")
-        .update({
-          crm_comp_controls: { ...prevCtrl, headerRows: nextHdrs },
-          updated_at: nowIso,
-        })
-        .eq("client_id", ctx.clientId);
-      if (cfgUpdErr) {
-        throw new Error(`Failed updating crm_comp_controls (${ctx.clientName}): ${cfgUpdErr.message}`);
-      }
-    }
+    await persistCrmCompControlMode_(nowIso);
 
     const targetTabsRaw = effectiveDomains
       ? [...new Set(effectiveDomains.flatMap((d) => MASTER_COMP_DOMAIN_SPEC[d]?.tabs || []))]

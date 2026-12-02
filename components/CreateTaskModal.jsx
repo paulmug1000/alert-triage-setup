@@ -65,14 +65,12 @@ export default function CreateTaskModal() {
         const na = taskModalAlert;
         const infoKey = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
 
-        // Optimistically record as resolved with all key variations so it disappears instantly
+        // Optimistically record as resolved with this item's specific identifiers so sibling alerts of the same flagType stay visible
         const newResolved = new Set(resolvedNoActionFlags);
         newResolved.add(infoKey);
         if (na.fingerprintHash) newResolved.add(na.fingerprintHash);
         if (na.id) newResolved.add(na.id);
         if (na.flagDetail) newResolved.add(`${na.flagType}-${na.flagDetail}`);
-        newResolved.add(na.flagType);
-        setResolvedNoActionFlags(newResolved);
 
         const typesToClear = new Set();
         setClientsWithFlags(prev => (prev || []).map(c => {
@@ -86,9 +84,11 @@ export default function CreateTaskModal() {
           if (remainingOfType.length === 0) {
             updatedFlags[na.flagType] = false;
             typesToClear.add(na.flagType);
+            newResolved.add(na.flagType);
           }
           return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
         }));
+        setResolvedNoActionFlags(newResolved);
 
         // Fire-and-forget background sync (DO NOT AWAIT after task created!)
         if (sessionId && selectedClient) {

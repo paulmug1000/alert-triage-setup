@@ -770,11 +770,25 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
             label: "handleAcceptOption(delete:direct)",
           });
         } catch (rErr) { }
+        if (tabName === "Confirmed") {
+          const optDelInvNos = (directDelRes.unassignedInvoices || []).map((i) => i.invoiceNo).filter(Boolean);
+          const optDelExpIds = (directDelRes.unassignedExpenses || []).map((e) => e.appId).filter(Boolean);
+          if (optDelInvNos.length > 0 || optDelExpIds.length > 0) {
+            await reopenUnassignedAlertsInMemory(sheets, {
+              acSheetId: automationCommanderSheetId,
+              clientName: alert?.clientName || "",
+              clientSheetId: alert.clientId,
+              invoiceNos: optDelInvNos,
+              expenseIds: optDelExpIds,
+            }).catch(() => { });
+          }
+        }
         if (tabName === "Confirmed" && alert?.clientName) {
           scheduleWaitUntil_(
-            import("./masterSyncEngine.js")
-              .then(({ recomputeClientComparisonsInSupabase }) => recomputeClientComparisonsInSupabase(sheets, alert.clientName))
-              .catch(() => { }),
+            () =>
+              import("./masterSyncEngine.js")
+                .then(({ recomputeClientComparisonsInSupabase }) => recomputeClientComparisonsInSupabase(sheets, alert.clientName))
+                .catch(() => { }),
             25
           );
         }
@@ -788,7 +802,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
 
       const tabResp = await sheets.spreadsheets.values.get({
         spreadsheetId: alert.clientId,
-        range: `${tabName}!A1:AM5000`,
+        range: `${tabName}!A1:${tabName === "Confirmed" ? "CR" : "AM"}5000`,
         valueRenderOption: "UNFORMATTED_VALUE",
       });
       const tabRows = tabResp.data.values || [];
@@ -838,6 +852,25 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         }
       }
       console.log(`  Clearing ${rowsToClear.length} rows: ${rowsToClear.join(", ")}`);
+
+      const optDelInvNos = [];
+      const optDelExpIds = [];
+      if (tabName === "Confirmed") {
+        for (const rNum of rowsToClear) {
+          const rArr = tabRows[rNum - 1] || [];
+          for (const baseCol of [41, 48, 55]) {
+            const ref = String(rArr[baseCol + 1] || "").trim();
+            const st = String(rArr[baseCol + 4] || "").trim();
+            if (ref && !isPlaceholderInvoice(ref, st)) optDelInvNos.push(ref);
+          }
+          for (const baseCol of [75, 82, 89]) {
+            const extId = String(rArr[baseCol + 6] || "").trim();
+            const desc = String(rArr[baseCol] || "").trim();
+            const st = String(rArr[baseCol + 5] || "").trim();
+            if (extId && !isPlaceholderExpense(extId, desc, st)) optDelExpIds.push(extId);
+          }
+        }
+      }
 
       const { clearRanges, restoreData } = buildJobRowClearAndRestorePlan({
         sheetName: tabName,
@@ -901,6 +934,15 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
       } catch (rErr) { }
 
       await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, alert?.clientName || "").catch(() => { });
+      if (tabName === "Confirmed" && (optDelInvNos.length > 0 || optDelExpIds.length > 0)) {
+        await reopenUnassignedAlertsInMemory(sheets, {
+          acSheetId: automationCommanderSheetId,
+          clientName: alert?.clientName || "",
+          clientSheetId: alert.clientId,
+          invoiceNos: optDelInvNos,
+          expenseIds: optDelExpIds,
+        }).catch(() => { });
+      }
       await invalidatePmaClientCache(
         alert.clientId,
         alert.masterSheetId || alert.masterId || null,
@@ -1177,7 +1219,6 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
         const memRows = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, {
           hashes: [fp],
-          clientName: alert.clientName || "",
         });
         const mr = findMemoryRow(memRows, fp);
         if (mr) {
@@ -1384,7 +1425,6 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
             await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
             const memoryRows2 = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, {
               hashes: [fingerprintHash2],
-              clientName: alert.clientName || "",
             });
             const memoryRow2 = findMemoryRow(memoryRows2, fingerprintHash2);
             const alertSummary2 = alert.summary?.summary || `${alert.type} ${fingerprintHash2}`;
@@ -1516,6 +1556,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
             ["F", strVal(d.startDate)],
             ["G", strVal(d.endDate)],
             ["I", numVal(d.revenue)],
+            ...(writeTab === "Pipeline" && strVal(d.likelihood) ? [["J", strVal(d.likelihood)]] : []),
             ["AI", strVal(d.vatYesNo || "No")],
             ["AJ", strVal(d.projectType || "Project")],
             // Inv1
@@ -1544,11 +1585,12 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
             ["C", strVal(d.projectCode)],
             ["D", toSheetDateFormat(new Date())],
             ["AG", numVal(d.revenue)],
-            ["AH", numVal(d.directCosts || "0")],
+            ["AH", numVal(d.directCosts ?? d.directCostBudget ?? "0")],
             ["AI", strVal(d.vatYesNo || "No")],
             ["AJ", strVal(d.projectType || "Project")],
             ["AL", strVal(d.startDate)],
             ["AM", strVal(d.endDate)],
+            ...(writeTab === "Pipeline" && strVal(d.likelihood) ? [["AN", strVal(d.likelihood)]] : []),
             // Inv1
             ["AP", numVal(d.inv1Amount)],
             ["AQ", strVal(d.inv1Ref)],
@@ -1744,7 +1786,6 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
           await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
           const memoryRows2 = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, {
             hashes: [fingerprintHash2],
-            clientName: alert.clientName || "",
           });
           const memoryRow2 = findMemoryRow(memoryRows2, fingerprintHash2);
           const alertSummary2 = alert.summary?.summary || `${alert.type} ${fingerprintHash2}`;
@@ -2906,13 +2947,27 @@ export async function handleDeleteJob(req, res, sheets) {
         }).catch((e) => console.error("PMA log failed:", e));
 
         await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, alert?.clientName || "").catch(() => { });
+        if (tabName === "Confirmed") {
+          const directDelInvNos = (directDel.unassignedInvoices || []).map((i) => i.invoiceNo).filter(Boolean);
+          const directDelExpIds = (directDel.unassignedExpenses || []).map((e) => e.appId).filter(Boolean);
+          if (directDelInvNos.length > 0 || directDelExpIds.length > 0) {
+            await reopenUnassignedAlertsInMemory(sheets, {
+              acSheetId: automationCommanderSheetId,
+              clientName: alert?.clientName || "",
+              clientSheetId,
+              invoiceNos: directDelInvNos,
+              expenseIds: directDelExpIds,
+            }).catch(() => { });
+          }
+        }
         if (tabName === "Confirmed" && alert?.clientName) {
           scheduleWaitUntil_(
-            import("./masterSyncEngine.js")
-              .then(({ recomputeClientComparisonsInSupabase }) =>
-                recomputeClientComparisonsInSupabase(sheets, alert.clientName)
-              )
-              .catch(() => { }),
+            () =>
+              import("./masterSyncEngine.js")
+                .then(({ recomputeClientComparisonsInSupabase }) =>
+                  recomputeClientComparisonsInSupabase(sheets, alert.clientName)
+                )
+                .catch(() => { }),
             25
           );
         }

@@ -591,7 +591,7 @@ export default function NonAdminAlertListView({
                           gap: "2px",
                           marginTop: "2px",
                         }}>
-                          {parsed.tab && na.flagType !== "crmCopiedConfChecked" && na.flagType !== "invoiceStaleUnsentChanges" && <div><strong>Section:</strong> {parsed.tab}</div>}
+                          {parsed.tab && na.flagType !== "crmCopiedConfChecked" && na.flagType !== "invoiceStaleUnsentChanges" && <div><strong>Section:</strong> {sanitizeSpreadsheetTerms(parsed.tab === "Outgoings" ? "Expenses" : parsed.tab)}</div>}
                           {parsed.month && <div><strong>Month:</strong> {parsed.month}</div>}
                           {displayClient && <div><strong>End client:</strong> {displayClient}</div>}
                           {parsed.contractor && <div><strong>{parsed.tab === "Outgoings" ? "Vendor:" : "Contractor:"}</strong> {parsed.contractor}</div>}
@@ -622,7 +622,7 @@ export default function NonAdminAlertListView({
                           )}
                           {parsed.rawText && (
                             <div style={{ marginTop: "2px", color: "#666", lineHeight: "1.4" }}>
-                              {stripRowInfo(parsed.rawText)}
+                              {sanitizeSpreadsheetTerms(stripRowInfo(parsed.rawText))}
                             </div>
                           )}
                         </div>
@@ -1089,7 +1089,7 @@ export default function NonAdminAlertListView({
                           return (
                             <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                               {contractor && <div><strong>Contractor:</strong> {contractor}</div>}
-                              <div><strong>Location:</strong> Outgoings{month ? ` (${month})` : ""}</div>
+                              <div><strong>Location:</strong> Expenses{month ? ` (${month})` : ""}</div>
                               {appId && <div><strong>App ID:</strong> {appId}</div>}
                               {amount && <div><strong>Amount:</strong> £{parseFloat(amount).toFixed(2)}</div>}
                               {recDate && <div><strong>Received date:</strong> {recDate} {weeksAgo ? <span style={{ color: "#b45309", fontWeight: "600" }}>({weeksAgo} weeks ago - overdue)</span> : null}</div>}
@@ -1989,7 +1989,7 @@ export default function NonAdminAlertListView({
       {autoLogModalAlert && (
         <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget) setAutoLogModalAlert(null); }}>
           <div style={{ ...styles.modalCard, maxWidth: "680px", width: "95%" }}>
-            <h3 style={styles.modalTitle}>AutoLog entry: Retroactive P&L outgoings update</h3>
+            <h3 style={styles.modalTitle}>Retroactive P&amp;L expenses update</h3>
             <p style={{ ...styles.modalSubtitle, marginBottom: "8px" }}>
               <strong>Client:</strong> {autoLogModalAlert.clientName}
               {autoLogModalAlert.timestamp && <span style={{ marginLeft: "10px" }}>• <strong>Timestamp:</strong> {autoLogModalAlert.timestamp}</span>}
@@ -2023,7 +2023,10 @@ export default function NonAdminAlertListView({
                 type="button"
                 className="triage-btn"
                 onClick={() => {
-                  const txt = String(autoLogModalAlert.detail || autoLogModalAlert.detailsSnippet || autoLogModalAlert.metadata?.details || "");
+                  const txt = String(autoLogModalAlert.detail || autoLogModalAlert.detailsSnippet || autoLogModalAlert.metadata?.details || "")
+                    .split(/\r?\n/)
+                    .map(l => (l.match(/^\s*/)?.[0] || "") + sanitizeSpreadsheetTerms(l.trim()))
+                    .join("\n");
                   navigator.clipboard.writeText(txt);
                   setCopiedAutoLog(true);
                   setTimeout(() => setCopiedAutoLog(false), 2000);

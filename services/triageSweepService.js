@@ -529,6 +529,7 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
     const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId }).catch(() => null);
     if (!cachedData && sbCtx?.clientId && sbCtx.masterMode === "supabase" && sbCtx.comparisonExecMode === "relational") {
       try {
+        await ensureFreshMasterComparisons(sheets, { spreadsheetId, clientName: sbCtx.clientName });
         const supabase = getSupabaseAdmin();
         if (supabase) {
           const [invDisc, cfgRes, dbInvRes] = await Promise.all([
@@ -859,6 +860,7 @@ export async function readDirCompAlerts(sheets, spreadsheetId, cachedData = null
     const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId }).catch(() => null);
     if (!cachedData && sbCtx?.clientId && sbCtx.masterMode === "supabase" && sbCtx.comparisonExecMode === "relational") {
       try {
+        await ensureFreshMasterComparisons(sheets, { spreadsheetId, clientName: sbCtx.clientName });
         const supabase = getSupabaseAdmin();
         if (supabase) {
           const [dirDisc, cfgRes] = await Promise.all([
@@ -1067,6 +1069,7 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
     const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: masterSheetId || spreadsheetId }).catch(() => null);
     if (sbCtx?.clientId && sbCtx.masterMode === "supabase" && sbCtx.comparisonExecMode === "relational") {
       try {
+        await ensureFreshMasterComparisons(sheets, { spreadsheetId: masterSheetId || spreadsheetId, clientName: sbCtx.clientName });
         const supabase = getSupabaseAdmin();
         if (supabase) {
           const { data: cfgRow } = await supabase
@@ -1082,8 +1085,8 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
           if (mode === "Confirmed" && crmModeVal.toLowerCase() !== "pipeandconf" && crmModeVal.toLowerCase() !== "confirmed") {
             return [];
           }
-          const liveLocks = await checkAllGASLocks(sheets, masterSheetId || spreadsheetId, dca?.[3]?.slice(1, 9) || []);
-          if (liveLocks.crm?.locked) return [];
+          const liveLocks = await checkAllGASLocks(sheets, masterSheetId || spreadsheetId, [dca?.[3]?.slice(1, 9) || []]);
+          if (liveLocks.crm?.locked) return null;
 
           const SETTING_ROWS = ["missing_job", "client_mismatch", "job_name_mismatch", "revenue_mismatch",
             "direct_costs_mismatch", "start_date_mismatch", "end_date_mismatch", "likelihood_mismatch"];
@@ -1310,7 +1313,7 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
       const liveLocks = await checkAllGASLocks(sheets, dcaSheetId, ranges[5]?.values || []);
       if (liveLocks.crm?.locked) {
         console.log(`  ⏭ GAS CRM sequence is currently active - skipping CRMComp alert read (${mode}) to avoid mutating CRMComp!B2.`);
-        return [];
+        return null;
       }
       const SETTING_ROWS = ["missing_job", "client_mismatch", "job_name_mismatch", "revenue_mismatch",
         "direct_costs_mismatch", "start_date_mismatch", "end_date_mismatch", "likelihood_mismatch"];
@@ -1320,7 +1323,10 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
         return s;
       };
       triageSettings = { dashPipe: parseSettings(ranges[0]?.values || []), dashConf: parseSettings(ranges[1]?.values || []), crmPipe: parseSettings(ranges[2]?.values || []), crmConf: parseSettings(ranges[3]?.values || []) };
-    } catch (e) { }
+    } catch (e) {
+      console.error(`❌ Error reading CRMComp metadata/settings (${mode}):`, e.message);
+      throw e;
+    }
 
     await setCRMMode(sheets, spreadsheetId, mode, currentB2);
     const alerts = [];
@@ -1345,7 +1351,10 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
       } else if (mode === "Confirmed") {
         confCalcsData = batchResp.data.valueRanges[2]?.values || [];
       }
-    } catch (e) { }
+    } catch (e) {
+      console.error(`❌ Error batch-reading CRMComp data (${mode}):`, e.message);
+      throw e;
+    }
 
     const pipelineJobMap = new Map();
     if (mode === "Pipeline") {
@@ -1446,10 +1455,8 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
       else if (dataRange.includes("EF6:FL")) rows = appData;
 
       if (rows.length === 0) {
-        try {
-          const dataResponse = await withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId, range: dataRange, valueRenderOption: "FORMATTED_VALUE" }));
-          rows = dataResponse.data.values || [];
-        } catch (e) { continue; }
+        const dataResponse = await withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId, range: dataRange, valueRenderOption: "FORMATTED_VALUE" }));
+        rows = dataResponse.data.values || [];
       }
 
       for (let rowIdx = 0; rowIdx < rows.length; rowIdx++) {
@@ -1598,16 +1605,18 @@ export async function handleDebugCompareTriage(req, res, sheets) {
       : [];
 
     const pipeFlags = ["crmPipeDashDiscr", "crmPipeAppDiscr"].filter(f => clientFlags[f]);
-    const crmPipeAlerts = pipeFlags.length > 0
+    const crmPipeAlertsRaw = pipeFlags.length > 0
       ? await readCRMCompAlerts(sheets, debugSheetIdClean, "Pipeline", pipeFlags, debugSheetIdClean)
         .catch(e => { console.log(`  ⚠ CRMComp Pipeline read error: ${e.message}`); return []; })
       : [];
+    const crmPipeAlerts = Array.isArray(crmPipeAlertsRaw) ? crmPipeAlertsRaw : [];
 
     const confFlags = ["crmConfDashDiscr", "crmConfAppDiscr"].filter(f => clientFlags[f]);
-    const crmConfAlerts = confFlags.length > 0
+    const crmConfAlertsRaw = confFlags.length > 0
       ? await readCRMCompAlerts(sheets, debugSheetIdClean, "Confirmed", confFlags, debugSheetIdClean)
         .catch(e => { console.log(`  ⚠ CRMComp Confirmed read error: ${e.message}`); return []; })
       : [];
+    const crmConfAlerts = Array.isArray(crmConfAlertsRaw) ? crmConfAlertsRaw : [];
 
     invAlerts.forEach(a => { a.clientName = debugClientName; a.clientId = clientSheetId; a.flagType = a.flagType || "invoiceDashboardDiscr"; });
     dirAlerts.forEach(a => { a.clientName = debugClientName; a.clientId = clientSheetId; a.flagType = a.flagType || "contractorsDashboardDiscr"; });
@@ -2461,8 +2470,11 @@ export async function handleStorePrecomputed(req, res, sheets) {
       try {
         const handledMap = { ...existingHandledMap };
         for (const r of memoryRowsForMerge) {
+          if (!r?.fingerprintHash) continue;
           if (r.status && r.status !== "cached" && r.status !== "pending_automation") {
             handledMap[r.fingerprintHash] = r.status;
+          } else {
+            delete handledMap[r.fingerprintHash];
           }
         }
         await replaceHandledAlertHashesCache(acIdForMerge, handledMap);
@@ -2536,7 +2548,8 @@ export async function isInvoicePlaceholderStillActive_(line, clientSheetId, shar
     if (!cMatch) return true;
     const rowNum = cMatch[1] ? parseInt(cMatch[1], 10) : 0;
     const clientName = cMatch[2].trim().toLowerCase();
-    const jobName = cMatch[3].trim().toLowerCase();
+    const rawJobName = cMatch[3].trim().toLowerCase();
+    const jobName = rawJobName.replace(/\s*\((?:project|retainer)\)\s*$/i, "").trim();
     const slotNum = parseInt(cMatch[4], 10);
     if (!slotNum || slotNum < 1 || slotNum > 3) return true;
 
@@ -2554,17 +2567,23 @@ export async function isInvoicePlaceholderStillActive_(line, clientSheetId, shar
     }
     if (confirmedRows.length < 2) return true;
 
+    const jobMatchesRow_ = (r) => {
+      if (String(r[0] || "").trim().toLowerCase() !== clientName) return false;
+      const cellJob = String(r[1] || "").trim().toLowerCase();
+      return cellJob === jobName || cellJob === rawJobName || (jobName && cellJob.includes(jobName)) || (rawJobName && cellJob.includes(rawJobName));
+    };
+
     let targetRow = null;
     if (rowNum > 0 && rowNum <= confirmedRows.length) {
       const r = confirmedRows[rowNum - 1] || [];
-      if (String(r[0] || "").trim().toLowerCase() === clientName && (String(r[1] || "").trim().toLowerCase() === jobName || String(r[1] || "").trim().toLowerCase().includes(jobName))) {
+      if (jobMatchesRow_(r)) {
         targetRow = r;
       }
     }
     if (!targetRow) {
       for (let i = 1; i < confirmedRows.length; i++) {
         const r = confirmedRows[i] || [];
-        if (String(r[0] || "").trim().toLowerCase() === clientName && (String(r[1] || "").trim().toLowerCase() === jobName || String(r[1] || "").trim().toLowerCase().includes(jobName))) {
+        if (jobMatchesRow_(r)) {
           targetRow = r;
           break;
         }
@@ -2618,9 +2637,10 @@ export async function isExpensePlaceholderStillActive_(line, clientSheetId, shar
     if (!cMatch) return true;
     const rowNum = cMatch[1] ? parseInt(cMatch[1], 10) : 0;
     const clientName = cMatch[2].trim().toLowerCase();
-    const jobName = cMatch[3].trim().toLowerCase();
+    const rawJobName = cMatch[3].trim().toLowerCase();
+    const jobName = rawJobName.replace(/\s*\((?:project|retainer)\)\s*$/i, "").trim();
     const slotNum = parseInt(cMatch[4], 10);
-    if (!slotNum || slotNum < 1 || slotNum > 3) return true;
+    if (!slotNum || slotNum < 1) return true;
 
     let confirmedRows = sharedData?.confirmedData || [];
     if (!confirmedRows || confirmedRows.length < 2) {
@@ -2636,23 +2656,52 @@ export async function isExpensePlaceholderStillActive_(line, clientSheetId, shar
     }
     if (confirmedRows.length < 2) return true;
 
-    let targetRow = null;
+    const jobMatchesRow_ = (r) => {
+      if (String(r[0] || "").trim().toLowerCase() !== clientName) return false;
+      const cellJob = String(r[1] || "").trim().toLowerCase();
+      return cellJob === jobName || cellJob === rawJobName || (jobName && cellJob.includes(jobName)) || (rawJobName && cellJob.includes(rawJobName));
+    };
+
+    const rowBelongsToJob_ = (idx) => {
+      const r = confirmedRows[idx] || [];
+      if (jobMatchesRow_(r)) return true;
+      for (let up = idx - 1; up >= 1; up--) {
+        const upR = confirmedRows[up] || [];
+        if (String(upR[0] || "").trim() || String(upR[1] || "").trim()) {
+          return jobMatchesRow_(upR);
+        }
+      }
+      return false;
+    };
+
+    let targetRowIdx = -1;
+    let matchedChildDirectly = false;
     if (rowNum > 0 && rowNum <= confirmedRows.length) {
       const r = confirmedRows[rowNum - 1] || [];
-      if (String(r[0] || "").trim().toLowerCase() === clientName && String(r[1] || "").trim().toLowerCase() === jobName) {
-        targetRow = r;
+      if (jobMatchesRow_(r)) {
+        targetRowIdx = rowNum - 1;
+      } else if (!String(r[0] || "").trim() && !String(r[1] || "").trim() && rowBelongsToJob_(rowNum - 1)) {
+        targetRowIdx = rowNum - 1;
+        matchedChildDirectly = true;
       }
     }
-    if (!targetRow) {
+    if (targetRowIdx === -1) {
       for (let i = 1; i < confirmedRows.length; i++) {
         const r = confirmedRows[i] || [];
-        if (String(r[0] || "").trim().toLowerCase() === clientName && String(r[1] || "").trim().toLowerCase() === jobName) {
-          targetRow = r;
+        if (jobMatchesRow_(r)) {
+          targetRowIdx = i;
           break;
         }
       }
     }
-    if (!targetRow) return false; // Job gone from Confirmed -> resolved!
+    if (targetRowIdx === -1) return false; // Job gone from Confirmed -> resolved!
+
+    const wrapOff = Math.floor((slotNum - 1) / 3);
+    const effectiveRowIdx = !matchedChildDirectly && wrapOff > 0 && targetRowIdx + wrapOff < confirmedRows.length
+      ? targetRowIdx + wrapOff
+      : targetRowIdx;
+    const effectiveSlotNum = wrapOff > 0 ? ((slotNum - 1) % 3) + 1 : slotNum;
+    const targetRow = confirmedRows[effectiveRowIdx] || [];
 
     const headers = (confirmedRows[0] || []).map(h => String(h || "").toLowerCase().trim());
     const findHeaderIdx = (patterns) => {
@@ -2663,9 +2712,18 @@ export async function isExpensePlaceholderStillActive_(line, clientSheetId, shar
       return -1;
     };
 
-    const colAppId = findHeaderIdx([`dir inv ${slotNum} app id`, `dir inv. ${slotNum} app id`, `direct inv ${slotNum} app id`]);
-    const colAmt = findHeaderIdx([`direct inv ${slotNum} amt`, `direct inv ${slotNum} amount`, `dir inv ${slotNum} amt`]);
-    const colStat = findHeaderIdx([`dir inv ${slotNum} status`, `direct inv ${slotNum} status`]);
+    let colAppId = findHeaderIdx([`dir inv ${effectiveSlotNum} app id`, `dir inv. ${effectiveSlotNum} app id`, `direct inv ${effectiveSlotNum} app id`]);
+    let colAmt = findHeaderIdx([`direct inv ${effectiveSlotNum} amt`, `direct inv ${effectiveSlotNum} amount`, `dir inv ${effectiveSlotNum} amt`]);
+    let colStat = findHeaderIdx([`dir inv ${effectiveSlotNum} status`, `direct inv ${effectiveSlotNum} status`]);
+
+    const defaultExpCols = {
+      1: { amt: 76, stat: 80, ref: 81 },
+      2: { amt: 83, stat: 87, ref: 88 },
+      3: { amt: 90, stat: 94, ref: 95 },
+    }[effectiveSlotNum];
+    if (colAppId === -1 && defaultExpCols) colAppId = defaultExpCols.ref;
+    if (colAmt === -1 && defaultExpCols) colAmt = defaultExpCols.amt;
+    if (colStat === -1 && defaultExpCols) colStat = defaultExpCols.stat;
 
     const currentId = colAppId !== -1 ? String(targetRow[colAppId] || "").trim() : "";
     const currentAmt = colAmt !== -1 ? String(targetRow[colAmt] || "").trim() : "";
@@ -2701,29 +2759,49 @@ export async function isExpensePlaceholderStillActive_(line, clientSheetId, shar
     };
 
     try {
-      let actualRowNum = rowNum;
-      if (!actualRowNum) {
+      const rescanContractorRow_ = async () => {
         const outResp = await withRetry(() => sheets.spreadsheets.values.get({
           spreadsheetId: clientSheetId, range: "Outgoings!A1:A300"
         }));
         const outRows = outResp.data.values || [];
         for (let i = 0; i < outRows.length; i++) {
           if (String(outRows[i]?.[0] || "").trim().toLowerCase() === contractor) {
-            actualRowNum = i + 1;
-            break;
+            return i + 1;
           }
         }
+        return 0;
+      };
+
+      let actualRowNum = rowNum;
+      if (!actualRowNum) {
+        actualRowNum = await rescanContractorRow_();
       }
       if (!actualRowNum) return false; // Contractor no longer in Outgoings -> resolved!
 
-      const noteResp = await withRetry(() => sheets.spreadsheets.get({
+      let noteResp = await withRetry(() => sheets.spreadsheets.get({
         spreadsheetId: clientSheetId,
         ranges: ["Outgoings!A1:AZ1", `Outgoings!A${actualRowNum}:AZ${actualRowNum}`],
         fields: "sheets(data(rowData(values(note,formattedValue))))",
       }));
-      const gridData = noteResp?.data?.sheets?.[0]?.data || [];
-      const headerCells = gridData[0]?.rowData?.[0]?.values || [];
-      const rowCells = gridData[1]?.rowData?.[0]?.values || [];
+      let gridData = noteResp?.data?.sheets?.[0]?.data || [];
+      let headerCells = gridData[0]?.rowData?.[0]?.values || [];
+      let rowCells = gridData[1]?.rowData?.[0]?.values || [];
+
+      if (rowNum > 0) {
+        const rowContractor = String(rowCells?.[0]?.formattedValue || "").trim().toLowerCase();
+        if (rowContractor !== contractor) {
+          actualRowNum = await rescanContractorRow_();
+          if (!actualRowNum) return false;
+          noteResp = await withRetry(() => sheets.spreadsheets.get({
+            spreadsheetId: clientSheetId,
+            ranges: ["Outgoings!A1:AZ1", `Outgoings!A${actualRowNum}:AZ${actualRowNum}`],
+            fields: "sheets(data(rowData(values(note,formattedValue))))",
+          }));
+          gridData = noteResp?.data?.sheets?.[0]?.data || [];
+          headerCells = gridData[0]?.rowData?.[0]?.values || [];
+          rowCells = gridData[1]?.rowData?.[0]?.values || [];
+        }
+      }
 
       let targetColIdx = -1;
       if (monthLabel) {
@@ -3092,7 +3170,12 @@ export async function handleRunFlagSweep(req, res, sheets) {
               isPhase7aRelSweep ? null : batchData.invFromApp,
               isPhase7aRelSweep ? null : batchData.invFormatRule,
               batchData.trackerStartRaw
-            )
+            ).catch(e => {
+              console.error(`  ❌ InvComp read failed (${client.clientName}): ${e.message}`);
+              errors++;
+              sweepErrorDetails.push({ clientName: client.clientName, step: "inv_comp_read", error: String(e.message || "InvComp read failed").slice(0, 200) });
+              return null;
+            })
             : Promise.resolve(null),
           runExpSweep
             ? readDirCompAlerts(
@@ -3100,13 +3183,30 @@ export async function handleRunFlagSweep(req, res, sheets) {
               client.masterSheetId,
               isPhase7aRelSweep ? null : batchData.dirComp,
               batchData.expenseCategoryConfig
-            )
+            ).catch(e => {
+              console.error(`  ❌ DirComp read failed (${client.clientName}): ${e.message}`);
+              errors++;
+              sweepErrorDetails.push({ clientName: client.clientName, step: "dir_comp_read", error: String(e.message || "DirComp read failed").slice(0, 200) });
+              return null;
+            })
             : Promise.resolve(null),
           runCrmSweep
             ? readCRMCompAlerts(sheets, client.masterSheetId, "Pipeline", ["crmPipeDashDiscr", "crmPipeAppDiscr"], client.masterSheetId)
+              .catch(e => {
+                console.error(`  ❌ CRMComp Pipeline read failed (${client.clientName}): ${e.message}`);
+                errors++;
+                sweepErrorDetails.push({ clientName: client.clientName, step: "crm_pipe_read", error: String(e.message || "CRMComp Pipeline read failed").slice(0, 200) });
+                return null;
+              })
             : Promise.resolve(null),
           runCrmSweep && includeConfirmedCrm
             ? readCRMCompAlerts(sheets, client.masterSheetId, "Confirmed", ["crmConfDashDiscr", "crmConfAppDiscr"], client.masterSheetId)
+              .catch(e => {
+                console.error(`  ❌ CRMComp Confirmed read failed (${client.clientName}): ${e.message}`);
+                errors++;
+                sweepErrorDetails.push({ clientName: client.clientName, step: "crm_conf_read", error: String(e.message || "CRMComp Confirmed read failed").slice(0, 200) });
+                return null;
+              })
             : Promise.resolve(null),
         ]);
 
@@ -3162,7 +3262,8 @@ export async function handleRunFlagSweep(req, res, sheets) {
               sweepItems.push({ clientName: client.clientName, alertType: appKey, alerts: [], autoUpdatesRow: client.sheetRowNum, category: "discrepancy" });
               continue;
             }
-            const safeCrmAlerts = Array.isArray(crmAlerts) ? crmAlerts : [];
+            if (!Array.isArray(crmAlerts)) continue;
+            const safeCrmAlerts = crmAlerts;
             safeCrmAlerts.forEach(a => {
               a.clientName = client.clientName;
               a.clientId = client.clientSheetId;
@@ -3265,6 +3366,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
         if (proactiveDue) {
           let activeProAlerts = [];
           let fetchSuccess = false;
+          let failedProactiveTypes = new Set();
 
           if (isPhase7cRelSweep && relProactiveBundle) {
             console.log(`  ⚡ Running Phase 7C relational proactive checks for ${client.clientName}...`);
@@ -3278,6 +3380,9 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 sheets,
               });
               activeProAlerts = relProRes.standardAlerts || [];
+              if (relProRes.sharedData?._failedProactiveTypes instanceof Set) {
+                failedProactiveTypes = relProRes.sharedData._failedProactiveTypes;
+              }
               fetchSuccess = true;
             } catch (relProErr) {
               console.error(`  ❌ Phase 7C proactive checks failed (${client.clientName}): ${relProErr.message}`);
@@ -3303,6 +3408,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                   phase8Mode: sbCtx.phase8Mode,
                 }
                 : null,
+              _failedProactiveTypes: failedProactiveTypes,
             };
 
             try {
@@ -3344,7 +3450,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 hasExpense ? checkStaleUnreconGapExpenses_(client.clientName, client.clientSheetId, sharedData, sheets) : Promise.resolve([]),
                 checkRetroactiveOutgoingsChanges_(client.clientName, client.masterSheetId, sharedData),
                 checkQuarantinedPLCategories_(client.clientName, client.masterSheetId, sharedData, sheets),
-                hasInvoice ? checkPartPaidBalances_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets) : Promise.resolve([]),
+                (hasInvoice || hasExpense) ? checkPartPaidBalances_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets) : Promise.resolve([]),
                 checkSalaryForecastInActualMonth_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets),
                 checkExternalSheetSyncErrors_(sbCtx?.clientId || null, client.clientName, client.clientSheetId, client.masterSheetId)
               ];
@@ -3412,6 +3518,10 @@ export async function handleRunFlagSweep(req, res, sheets) {
             });
 
             proactiveTypes.forEach(type => {
+              if (failedProactiveTypes.has(type)) {
+                console.log(`  ⏭ Skipping proactive reconciliation for ${client.clientName}/${type} due to transient load error.`);
+                return;
+              }
               sweepItems.push({
                 clientName: client.clientName,
                 alertType: type,
@@ -3466,7 +3576,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
 
       // Auto-resolve any legacy/cached CRM discrepancy rows for clients without active CRM integration
       for (const client of clientChunk) {
-        if (!client._sweepFetchFailed && !client._hasActiveCrm) {
+        if (!client._sweepFetchFailed && !client._hasActiveCrm && !client.setupMode) {
           const clientCrmDiscrepancyRows = memoryRows.filter(r =>
             r.clientName === client.clientName &&
             (r.alertType.startsWith("crm") || r.alertType === "crm") &&
@@ -3592,6 +3702,12 @@ export async function handleRunFlagSweep(req, res, sheets) {
         const aStart = a?.startDate || a?.metadata?.startDate;
         const sStart = snap?.startDate || snap?.metadata?.startDate;
         if (aStart && sStart && String(aStart).trim() !== String(sStart).trim()) return false;
+        const aExp = a?.expectedByDate || a?.metadata?.expectedByDate;
+        const sExp = snap?.expectedByDate || snap?.metadata?.expectedByDate;
+        if (aExp && sExp && String(aExp).trim() !== String(sExp).trim()) return false;
+        const aEntity = a?.appId || a?.invoiceNo || a?.entityKey || a?.metadata?.appId || a?.metadata?.invoiceNo || a?.metadata?.entityKey;
+        const sEntity = snap?.appId || snap?.invoiceNo || snap?.entityKey || snap?.metadata?.appId || snap?.metadata?.invoiceNo || snap?.metadata?.entityKey;
+        if (aEntity && sEntity && String(aEntity).trim().toLowerCase() !== String(sEntity).trim().toLowerCase()) return false;
         return true;
       };
 
@@ -3693,8 +3809,8 @@ export async function handleRunFlagSweep(req, res, sheets) {
           for (const pRow of pendingAutoRows) {
             let snap = {};
             try { snap = JSON.parse(pRow.dataSnapshot || "{}"); } catch (e) { }
-            const detectedAt = snap.detectedAt ? new Date(snap.detectedAt).getTime() : Date.now();
             const firstSeen = pRow.firstSeen ? new Date(pRow.firstSeen).getTime() : null;
+            const detectedAt = snap.detectedAt ? new Date(snap.detectedAt).getTime() : (firstSeen || Date.now());
             const newStatus = evaluateAutomationStatus_(item.alertType, item.category, clientMeta, detectedAt, firstSeen);
 
             if (newStatus === "cached") {
@@ -3785,8 +3901,8 @@ export async function handleRunFlagSweep(req, res, sheets) {
               return false;
             });
 
-            // Priority: Exact fingerprint/alertKey match > fallback legacy match, then
-            // Handled (accepted/ignored/task/pending_automation) > Active (cached) > Inactive (auto_resolved/superseded/task_resolved)
+            // Priority: Handled (accepted/ignored/task) > Active (cached/pending_automation) > Inactive (auto_resolved/superseded/task_resolved),
+            // then exact fingerprint/alertKey match > fallback legacy match.
             // Tie-break: if both are active ("cached"), prefer the row that already has cachedOptionsJSON and earliest firstSeen
             const isExactMemoryMatch = (r) => {
               if (r.fingerprintHash === alert._fingerprint) return true;
@@ -3797,15 +3913,15 @@ export async function handleRunFlagSweep(req, res, sheets) {
               return false;
             };
             const statusPriority = (s) => {
-              if (s === "accepted" || s === "ignored" || s === "task" || s === "pending_automation") return 3;
-              if (s === "cached") return 2;
+              if (s === "accepted" || s === "ignored" || s === "task") return 3;
+              if (s === "cached" || s === "pending_automation") return 2;
               return 1;
             };
             candidateMatches.sort((a, b) => {
-              const exactDiff = (isExactMemoryMatch(b) ? 1 : 0) - (isExactMemoryMatch(a) ? 1 : 0);
-              if (exactDiff !== 0) return exactDiff;
               const pd = statusPriority(b.status) - statusPriority(a.status);
               if (pd !== 0) return pd;
+              const exactDiff = (isExactMemoryMatch(b) ? 1 : 0) - (isExactMemoryMatch(a) ? 1 : 0);
+              if (exactDiff !== 0) return exactDiff;
               if (a.status === "cached" && b.status === "cached") {
                 const aHasOpts = a.cachedOptionsJSON ? 1 : 0;
                 const bHasOpts = b.cachedOptionsJSON ? 1 : 0;
@@ -3868,6 +3984,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
 
                   await updateAlertMemoryRow(sheets, acIdSweep, exRow.rowIndex, {
                     ...exRow,
+                    _previousFingerprintHash: exRow.fingerprintHash,
                     fingerprintHash: alert._fingerprint,
                     status: "task",
                     alertSummary: summary,
@@ -3891,6 +4008,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
 
                 await updateAlertMemoryRow(sheets, acIdSweep, exRow.rowIndex, {
                   ...exRow,
+                  _previousFingerprintHash: exRow.fingerprintHash,
                   fingerprintHash: alert._fingerprint,
                   status: newStatus,
                   alertSummary: summary,
@@ -3971,6 +4089,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                     if (alert.unreceivedAmount !== undefined && oldSnap.unreceivedAmount !== undefined && String(alert.unreceivedAmount) !== String(oldSnap.unreceivedAmount)) situationChanged = true;
                     if (alert.childExp !== undefined && oldSnap.childExp !== undefined && String(alert.childExp) !== String(oldSnap.childExp)) situationChanged = true;
                     if (alert.expectedForRow !== undefined && oldSnap.expectedForRow !== undefined && String(alert.expectedForRow) !== String(oldSnap.expectedForRow)) situationChanged = true;
+                    if (alert.expectedByDate && oldSnap.expectedByDate && String(alert.expectedByDate).trim() !== String(oldSnap.expectedByDate).trim()) situationChanged = true;
                   }
                 }
 
@@ -3981,6 +4100,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                   alertForSnapshot.previousIgnoreReason = prevIgnore || (exRow.ignoreReason ? { ignoreReason: exRow.ignoreReason, changeReason: "underlying data updated" } : null);
                   await updateAlertMemoryRow(sheets, acIdSweep, exRow.rowIndex, {
                     ...exRow,
+                    _previousFingerprintHash: exRow.fingerprintHash,
                     fingerprintHash: alert._fingerprint,
                     status: newStatus,
                     alertSummary: summary,
@@ -4003,6 +4123,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                   } catch (e) { }
                   await updateAlertMemoryRow(sheets, acIdSweep, exRow.rowIndex, {
                     ...exRow,
+                    _previousFingerprintHash: exRow.fingerprintHash,
                     fingerprintHash: alert._fingerprint,
                     lastRechecked: detectedAtIso,
                     dataSnapshot: JSON.stringify(mergedSnap)
@@ -4034,6 +4155,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 try {
                   await updateAlertMemoryRow(sheets, acIdSweep, exRow.rowIndex, {
                     ...exRow,
+                    _previousFingerprintHash: exRow.fingerprintHash,
                     alertType: item.alertType,
                     fingerprintHash: alert._fingerprint,
                     alertSummary: summary,
@@ -4483,6 +4605,10 @@ export async function handleBuildCachedAlertOptions(req, res, sheets) {
               readCRMCompAlerts(sheets, client.masterSheetId, "Pipeline", ["crmPipeDashDiscr", "crmPipeAppDiscr"], client.masterSheetId),
               readCRMCompAlerts(sheets, client.masterSheetId, "Confirmed", ["crmConfDashDiscr", "crmConfAppDiscr"], client.masterSheetId),
             ]);
+            if (!Array.isArray(pipeAlerts) || !Array.isArray(confAlerts)) {
+              console.log(`  ⏭ ${clientName}/${alertType}: CRMComp locked/skipped during options build`);
+              continue;
+            }
             currentAlerts = [...pipeAlerts, ...confAlerts];
             currentAlerts.forEach(a => {
               a.clientName = client.clientName;
@@ -4494,7 +4620,12 @@ export async function handleBuildCachedAlertOptions(req, res, sheets) {
             const pairKey = alertType.endsWith("DashDiscr")
               ? [alertType, alertType.replace("DashDiscr", "AppDiscr")]
               : [alertType.replace("AppDiscr", "DashDiscr"), alertType];
-            currentAlerts = await readCRMCompAlerts(sheets, client.masterSheetId, mode, pairKey, client.masterSheetId);
+            const crmReadRes = await readCRMCompAlerts(sheets, client.masterSheetId, mode, pairKey, client.masterSheetId);
+            if (!Array.isArray(crmReadRes)) {
+              console.log(`  ⏭ ${clientName}/${alertType}: CRMComp locked/skipped during options build`);
+              continue;
+            }
+            currentAlerts = crmReadRes;
             currentAlerts.forEach(a => {
               a.clientName = client.clientName;
               a._fingerprint = buildAlertFingerprint(a);
@@ -4540,7 +4671,7 @@ export async function handleBuildCachedAlertOptions(req, res, sheets) {
           if (row.fingerprintHash !== match._fingerprint) {
             try {
               await updateAlertMemoryRow(sheets, acIdBuild, row.rowIndex, {
-                ...row, fingerprintHash: match._fingerprint, preserveHandledStatus: true
+                ...row, _previousFingerprintHash: row.fingerprintHash, fingerprintHash: match._fingerprint, preserveHandledStatus: true
               });
               row.fingerprintHash = match._fingerprint;
             } catch (e) { }

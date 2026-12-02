@@ -4232,6 +4232,150 @@ export async function mapWithConcurrency(items, concurrency, fn) {
   return results;
 }
 
+const ACTIONABLE_CLIENT_ALERT_KEYS = new Set([
+  "invoiceDashboardDiscr",
+  "contractorsDashboardDiscr",
+  "passThroughDashboardDiscr",
+  "expenseDashboardDiscr",
+  "crmPipeDashDiscr",
+  "crmPipeAppDiscr",
+  "crmConfDashDiscr",
+  "crmConfAppDiscr",
+]);
+
+function getClientAssignedSet_(assignedByClient, normClient) {
+  if (!normClient || !assignedByClient || typeof assignedByClient !== "object") return null;
+  for (const [k, s] of Object.entries(assignedByClient)) {
+    if (String(k || "").trim().toLowerCase() === normClient) return s;
+  }
+  return null;
+}
+
+/**
+ * Checks whether an invoice/expense ID has been optimistically assigned for a specific client,
+ * strictly enforcing tenant isolation and normalizing leading "#" prefixes.
+ */
+export function isAssignedIdForClient(id, clientName, assignedByClient, assignedAppIds) {
+  if (id === null || id === undefined || id === "") return false;
+  const s = String(id).trim();
+  const clean = s.replace(/^#/, "");
+  if (!clean && !s) return false;
+  const normClient = String(clientName || "").trim().toLowerCase();
+
+  if (normClient) {
+    const clientSet = getClientAssignedSet_(assignedByClient, normClient);
+    if (clientSet instanceof Set) {
+      if (clientSet.has(id) || clientSet.has(s) || clientSet.has(clean)) return true;
+      if (!isNaN(Number(clean)) && clean !== "" && clientSet.has(Number(clean))) return true;
+    }
+    if (assignedAppIds instanceof Set) {
+      if (assignedAppIds.has(`${normClient}::${clean}`) || assignedAppIds.has(`${normClient}::${s}`)) return true;
+    }
+    return false;
+  }
+
+  if (assignedAppIds instanceof Set) {
+    if (assignedAppIds.has(id) || assignedAppIds.has(s) || assignedAppIds.has(clean)) return true;
+    if (!isNaN(Number(clean)) && clean !== "" && assignedAppIds.has(Number(clean))) return true;
+  }
+  return false;
+}
+
+/**
+ * Counts unique normalized IDs in `idList` that have been optimistically assigned for `clientName`.
+ */
+export function countAssignedActiveIds(idList, clientName, assignedByClient, assignedAppIds) {
+  if (!Array.isArray(idList) || idList.length === 0) return 0;
+  const seen = new Set();
+  let matched = 0;
+  for (const rawId of idList) {
+    if (rawId === null || rawId === undefined || rawId === "") continue;
+    const norm = String(rawId).trim().replace(/^#/, "").toLowerCase();
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    if (isAssignedIdForClient(rawId, clientName, assignedByClient, assignedAppIds)) {
+      matched++;
+    }
+  }
+  return matched;
+}
+
+/**
+ * Canonical client badge / total discrepancy counter shared across UI views.
+ * Uses category-scoped expense IDs so contractor placements never deduct from pass-through flags.
+ */
+export function computeClientVisibleAlertCount(
+  client,
+  {
+    assignedByClient = {},
+    assignedAppIds = null,
+    isAdmin = false,
+    adminOnlyFlagKeys = ADMIN_ONLY_FLAG_KEYS,
+  } = {}
+) {
+  if (!client || typeof client !== "object") return 0;
+  const cName = client.clientName || "";
+  const hasScopedExpenses =
+    Array.isArray(client.activeContractorExpenseIds) || Array.isArray(client.activePassThroughExpenseIds);
+
+  const validContrExp = countAssignedActiveIds(
+    client.activeContractorExpenseIds || [],
+    cName,
+    assignedByClient,
+    assignedAppIds
+  );
+  const validPtExp = countAssignedActiveIds(
+    client.activePassThroughExpenseIds || [],
+    cName,
+    assignedByClient,
+    assignedAppIds
+  );
+  let remLegacyExp = countAssignedActiveIds(
+    client.activeExpenseIds || [],
+    cName,
+    assignedByClient,
+    assignedAppIds
+  );
+  const validInv = countAssignedActiveIds(
+    client.activeInvoiceIds || [],
+    cName,
+    assignedByClient,
+    assignedAppIds
+  );
+
+  let clientTotal = 0;
+  for (const [flagKey, isSet] of Object.entries(client.flags || {})) {
+    if (!isSet) continue;
+    if (!isAdmin && adminOnlyFlagKeys?.has?.(flagKey)) continue;
+    let count = client.alertCounts?.[flagKey] || 0;
+    if (ACTIONABLE_CLIENT_ALERT_KEYS.has(flagKey)) {
+      if (flagKey === "contractorsDashboardDiscr") {
+        const deduct = hasScopedExpenses
+          ? Math.min(count, validContrExp)
+          : Math.min(count, remLegacyExp);
+        count -= deduct;
+        if (!hasScopedExpenses) remLegacyExp -= deduct;
+      } else if (flagKey === "passThroughDashboardDiscr") {
+        const deduct = hasScopedExpenses
+          ? Math.min(count, validPtExp)
+          : Math.min(count, remLegacyExp);
+        count -= deduct;
+        if (!hasScopedExpenses) remLegacyExp -= deduct;
+      } else if (flagKey === "expenseDashboardDiscr") {
+        const deduct = Math.min(count, remLegacyExp);
+        count -= deduct;
+        remLegacyExp -= deduct;
+      } else if (flagKey === "invoiceDashboardDiscr") {
+        count = Math.max(0, count - validInv);
+      }
+      clientTotal += count;
+    } else {
+      clientTotal += count > 0 ? count : 0;
+    }
+  }
+  return clientTotal;
+}
+
 
 
 

@@ -331,13 +331,15 @@ export async function findPossibleRetainerInvoice_(masterSheetId, clientSheetId,
       } else {
         result.attachedToRow = attachedRow;
         if (attachedJobInvCount === 1 && attachedJobStart && attachedJobEnd) {
-          const jStart = attachedJobStart instanceof Date ? attachedJobStart : new Date(attachedJobStart);
-          const jEnd = attachedJobEnd instanceof Date ? attachedJobEnd : new Date(attachedJobEnd);
-          const sendMonth = best.sentDate.getMonth(), sendYear = best.sentDate.getFullYear();
-          const lastDayOfMonth = new Date(sendYear, sendMonth + 1, 0).getDate();
-          if (jStart.getDate() === 1 && jStart.getMonth() === sendMonth && jStart.getFullYear() === sendYear &&
-            jEnd.getDate() === lastDayOfMonth && jEnd.getMonth() === sendMonth && jEnd.getFullYear() === sendYear) {
-            result.confidence = "high";
+          const jStart = parseConfirmedDate_(attachedJobStart);
+          const jEnd = parseConfirmedDate_(attachedJobEnd);
+          if (jStart && jEnd) {
+            const sendMonth = best.sentDate.getMonth(), sendYear = best.sentDate.getFullYear();
+            const lastDayOfMonth = new Date(sendYear, sendMonth + 1, 0).getDate();
+            if (jStart.getDate() === 1 && jStart.getMonth() === sendMonth && jStart.getFullYear() === sendYear &&
+              jEnd.getDate() === lastDayOfMonth && jEnd.getMonth() === sendMonth && jEnd.getFullYear() === sendYear) {
+              result.confidence = "high";
+            }
           }
         }
       }
@@ -423,7 +425,7 @@ export async function checkRetainerInvoices_(clientName, clientSheetId, masterSh
       const currentMonthVal = today.getFullYear() * 12 + today.getMonth();
       const parsedChildDates = childRows.map(cr => parseConfirmedDate_(cr.row[43]));
       const validChildDates = parsedChildDates.filter(Boolean);
-      const childNetAmts = childRows.map(cr => sumInvSlotAmounts_(cr.row).netFeeTotal).filter(a => a > 0);
+      const childNetAmts = childRows.map(cr => sumInvSlotAmounts_(cr.row)).filter(a => a > 0);
       let intervalMonths = 1;
       if (jobType.includes("quarter")) {
         intervalMonths = 3;
@@ -1429,7 +1431,8 @@ export async function checkDeletedInvoices_(clientName, clientSheetId, masterShe
           candidateRefs.push(ref);
         }
       } catch (relErr) {
-        console.warn(`[checkDeletedInvoices_] Phase 7A fallback (${clientName}):`, relErr?.message);
+        console.warn(`[checkDeletedInvoices_] Phase 7A failure (${clientName}):`, relErr?.message);
+        sharedData?._failedProactiveTypes?.add?.("deleted_invoice");
         candidateRefs = [];
       }
     }
@@ -1477,16 +1480,17 @@ export async function checkDeletedInvoices_(clientName, clientSheetId, masterShe
         for (const inv of invs || []) {
           const refStr = String(inv?.invoice_ref || inv?.raw_cells?.[1] || "").trim();
           if (!refStr || relInvByRef.has(refStr)) continue;
-          const slotIdxNum = Number(inv?.slot_index);
+          const hasSlotIdx = inv?.slot_index !== null && inv?.slot_index !== undefined && inv?.slot_index !== "" && Number.isInteger(Number(inv.slot_index));
           const rowOff = Number(inv?.row_offset) || 0;
+          const hasRowNum = j?.sheet_row_num !== null && j?.sheet_row_num !== undefined && j?.sheet_row_num !== "" && Number.isInteger(Number(j.sheet_row_num));
           relInvByRef.set(refStr, {
-            rowNum: Number.isInteger(Number(j.sheet_row_num)) ? Number(j.sheet_row_num) + rowOff : null,
+            rowNum: hasRowNum ? Number(j.sheet_row_num) + rowOff : null,
             foundClientName: String(j.customer_name || j.raw_scalars?.["0"] || "").trim(),
             jobName: String(j.job_name || j.raw_scalars?.["1"] || "").trim(),
             projectCode: String(j.project_code || j.raw_scalars?.["2"] || "").trim(),
             amount: inv?.amount ?? inv?.raw_cells?.[0] ?? 0,
             sentDate: inv?.send_date ?? inv?.raw_cells?.[2] ?? "",
-            slotNum: Number.isInteger(slotIdxNum) ? slotIdxNum + 1 : 1,
+            slotNum: hasSlotIdx ? Number(inv.slot_index) + 1 : 1,
           });
         }
       }
@@ -1812,7 +1816,8 @@ export async function checkDeletedExpenses_(clientName, clientSheetId, masterShe
           });
         }
       } catch (relErr) {
-        console.warn(`[checkDeletedExpenses_] Phase 7A fallback (${clientName}):`, relErr?.message);
+        console.warn(`[checkDeletedExpenses_] Phase 7A failure (${clientName}):`, relErr?.message);
+        sharedData?._failedProactiveTypes?.add?.("deleted_expense");
         candidateExpenses = [];
       }
     }
@@ -1851,7 +1856,7 @@ export async function checkDeletedExpenses_(clientName, clientSheetId, masterShe
       relExpByAppId = new Map();
       const jobRowById = new Map();
       for (const j of sharedData.confirmedJobsByRow.values()) {
-        if (j?.id && Number.isInteger(Number(j.sheet_row_num))) {
+        if (j?.id && j.sheet_row_num !== null && j.sheet_row_num !== undefined && j.sheet_row_num !== "" && Number.isInteger(Number(j.sheet_row_num))) {
           jobRowById.set(j.id, Number(j.sheet_row_num));
         }
       }
@@ -1860,11 +1865,11 @@ export async function checkDeletedExpenses_(clientName, clientSheetId, masterShe
         for (const exp of exps || []) {
           const eid = String(exp?.external_app_id || exp?.raw_cells?.[6] || "").trim();
           if (!eid || relExpByAppId.has(eid)) continue;
-          const slotIdxNum = Number(exp?.slot_index);
+          const hasSlotIdx = exp?.slot_index !== null && exp?.slot_index !== undefined && exp?.slot_index !== "" && Number.isInteger(Number(exp.slot_index));
           const rowOff = Number(exp?.row_offset) || 0;
           relExpByAppId.set(eid, {
             foundRow: Number.isInteger(baseR) ? baseR + rowOff : null,
-            foundSlot: Number.isInteger(slotIdxNum) ? slotIdxNum + 1 : 1,
+            foundSlot: hasSlotIdx ? Number(exp.slot_index) + 1 : 1,
           });
         }
       }
@@ -2860,6 +2865,7 @@ export async function checkQuarantinedPLCategories_(clientName, masterSheetId, s
     }
   } catch (e) {
     console.error(`Error in checkQuarantinedPLCategories_ for ${clientName}:`, e.message);
+    sharedData?._failedProactiveTypes?.add?.("unmapped_pl_category");
   }
   return alerts;
 }
@@ -4056,7 +4062,8 @@ export async function checkPartPaidBalances_(clientName, clientSheetId, masterSh
             let matchedJob = jobsByRowMap.get(confRowNum) || null;
             if (!matchedJob) {
               for (const candJob of jobsByRowMap.values()) {
-                const startR = Number(candJob?.sheet_row_num);
+                if (candJob?.sheet_row_num === null || candJob?.sheet_row_num === undefined || candJob?.sheet_row_num === "") continue;
+                const startR = Number(candJob.sheet_row_num);
                 const endR = startR + Math.max(0, Number(candJob?.sheet_child_row_count) || 0);
                 if (Number.isInteger(startR) && confRowNum >= startR && confRowNum <= endR) {
                   matchedJob = candJob;
@@ -4066,11 +4073,17 @@ export async function checkPartPaidBalances_(clientName, clientSheetId, masterSh
             }
             if (matchedJob?.id) {
               resolvedJobUuid = matchedJob.id;
-              const offset = confRowNum - Number(matchedJob.sheet_row_num);
+              const hasJobRow = matchedJob.sheet_row_num !== null && matchedJob.sheet_row_num !== undefined && matchedJob.sheet_row_num !== "";
+              const offset = hasJobRow ? confRowNum - Number(matchedJob.sheet_row_num) : -1;
               const invList = invsByJobMap instanceof Map ? (invsByJobMap.get(matchedJob.id) || []) : [];
-              const matchedInv = invList.find(
-                (inv) => Number(inv.row_offset || 0) === offset && Number(inv.slot_index) === s - 1
-              );
+              const matchedInv = offset >= 0 ? invList.find(
+                (inv) =>
+                  inv.slot_index !== null &&
+                  inv.slot_index !== undefined &&
+                  inv.slot_index !== "" &&
+                  Number(inv.row_offset || 0) === offset &&
+                  Number(inv.slot_index) === s - 1
+              ) : null;
               if (matchedInv?.id) resolvedInvoiceUuid = matchedInv.id;
             }
           }

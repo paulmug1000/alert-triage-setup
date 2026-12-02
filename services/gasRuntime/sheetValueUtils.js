@@ -441,7 +441,7 @@ export function formatCellForDisplay(sheetRole, tabName, row0, col0, val, fullGr
     }
     // Check percentage columns in CRMComp / CRMList / DataFromCRM / Confirmed / Pipeline / Outgoings / Budget
     if (
-      (tabName === "CRMComp" && row0 >= 6 && CRM_COMP_PCT_COLS.has(col0)) ||
+      (tabName === "CRMComp" && row0 >= 5 && CRM_COMP_PCT_COLS.has(col0)) ||
       (tabName === "CRMList" && row0 >= 1 && CRM_LIST_PCT_COLS.has(col0)) ||
       (tabName === "DataFromCRM" && row0 >= 1 && col0 === 7)
     ) {

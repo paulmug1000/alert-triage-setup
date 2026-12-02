@@ -1,11 +1,19 @@
 import nodemailer from "nodemailer";
+import { createHash } from "crypto";
 import { getAllUsers, canAccessPma, canViewSalariesAndDividends, getCanonicalAcSheetId } from "./userPermissions.js";
-import { readAlertMemory, ensureAlertMemoryTab } from "./alertMemory.js";
+import { readAlertMemory, ensureAlertMemoryTab, readHandledAlertHashes, buildAlertFingerprint } from "./alertMemory.js";
 import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "./supabaseClient.js";
-import { redisClient } from "./redisClient.js";
+import { redisClient, ensureRedisConnected } from "./redisClient.js";
 const PRECOMPUTED_KEY = "triage_precomputed";
-import { isActiveClientRow, matchesClientName, stripRowInfo, ADMIN_ONLY_ALERT_TYPES, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
+import {
+  isActiveClientRow,
+  matchesClientName,
+  stripRowInfo,
+  ADMIN_ONLY_ALERT_TYPES,
+  KNOWN_PROACTIVE_ALERT_TYPES,
+  sanitizeSpreadsheetTerms,
+} from "../utils/helpers.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getOpenClientNotesForDigest } from "./pulseNotesService.js";
 import { verifyBridgedClientsParity } from "./clientSheetBridgeService.js";
@@ -69,6 +77,78 @@ function escapeHtml(str) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+/**
+ * Extracts a clean single-line summary string for daily alert digest bullets,
+ * unwrapping structured `{ summary }` objects and formatting CRM/no-action alerts.
+ */
+export function extractDigestAlertSummary(alert) {
+  if (!alert || typeof alert !== "object") return String(alert || "").trim();
+  if (typeof alert.summary === "string" && alert.summary.trim()) {
+    return alert.summary.trim();
+  }
+  if (alert.summary && typeof alert.summary === "object") {
+    const inner = alert.summary.summary || alert.summary.title || alert.summary.detail || alert.summary.description;
+    if (typeof inner === "string" && inner.trim()) return inner.trim();
+    const parts = [
+      alert.summary.reference || alert.summary.invoiceNo || alert.summary.client || "",
+      alert.summary.job || alert.summary.description || "",
+      alert.summary.amount !== undefined && alert.summary.amount !== "" ? `£${alert.summary.amount}` : "",
+    ].filter(Boolean);
+    if (parts.length > 0) return parts.join(" • ");
+  }
+  for (const field of [alert.alertSummary, alert.flagDetail, alert.detail, alert.heading, alert.flagName]) {
+    if (typeof field === "string" && field.trim()) return field.trim();
+  }
+  if (alert.data?.crmData || alert.data?.sheetData) {
+    const client = String(alert.data?.crmData?.[0] || alert.data?.sheetData?.[0] || "").trim();
+    const job = String(alert.data?.crmData?.[1] || alert.data?.sheetData?.[1] || "").trim();
+    const prefix = alert.subType === "field_mismatch" ? "CRM field mismatch" : "CRM discrepancy";
+    const label = [client, job].filter(Boolean).join(" — ");
+    return label ? `${prefix}: ${label}` : prefix;
+  }
+  if (typeof alert.dataSnapshot === "string" && alert.dataSnapshot.trim()) {
+    try {
+      const snap = JSON.parse(alert.dataSnapshot);
+      if (snap && typeof snap === "object") {
+        const fromSnap = snap.summary?.summary || (typeof snap.summary === "string" ? snap.summary : "") || snap.alertSummary || snap.heading || snap.detail;
+        if (typeof fromSnap === "string" && fromSnap.trim()) return fromSnap.trim();
+      }
+    } catch { }
+    return alert.dataSnapshot.slice(0, 100);
+  }
+  const fallbackType = String(alert.flagType || alert.alertType || alert.type || "").trim();
+  return fallbackType ? `${fallbackType} alert` : "";
+}
+
+/**
+ * Classifies an alert into digest pill buckets without misclassifying
+ * contractor/pass-through discrepancies as proactive or proactive invoice/expense alerts.
+ */
+export function classifyDigestAlertCategory(alert) {
+  const rawType = String(alert?.alertType || alert?.flagType || alert?.type || "").trim();
+  const type = rawType.toLowerCase();
+  if (alert?.status === "task" || type === "task") return "task";
+  if (KNOWN_PROACTIVE_ALERT_TYPES.has(rawType) || alert?.category === "proactive") return "proactive";
+  if (
+    rawType === "contractorsDashboardDiscr" ||
+    rawType === "passThroughDashboardDiscr" ||
+    rawType === "expenseDashboardDiscr" ||
+    rawType === "expenseUnreconGaps" ||
+    type.includes("expense")
+  ) {
+    return "expense";
+  }
+  if (
+    rawType === "invoiceDashboardDiscr" ||
+    rawType === "invoiceStaleUnsentChanges" ||
+    type.includes("invoice")
+  ) {
+    return "invoice";
+  }
+  if (type.includes("crm")) return "crm";
+  return "proactive";
 }
 
 /**
@@ -216,10 +296,13 @@ export async function sendDailyAlertsSummary(sheetsOrOptions, maybeAcId) {
   // 2. Fetch active alerts from precomputed cache or AlertMemory
   let allAlerts = [];
   let precomputedStaleNotice = "";
+  let precomputedLoaded = false;
   try {
-    const raw = await redisClient.get(PRECOMPUTED_KEY);
+    await ensureRedisConnected(2000).catch(() => false);
+    const raw = redisClient?.isOpen ? await redisClient.get(PRECOMPUTED_KEY) : null;
     if (raw) {
       const preData = JSON.parse(raw);
+      precomputedLoaded = true;
       const computedMs = typeof preData.computedAt === "number"
         ? preData.computedAt
         : (Date.parse(preData.computedAt || "") || 0);
@@ -229,10 +312,37 @@ export async function sendDailyAlertsSummary(sheetsOrOptions, maybeAcId) {
           ? "Precomputed alert cache timestamp is missing; alert sweep health should be checked on the PMA home page."
           : `Precomputed alert cache was ${ageMins} minutes old when this digest ran; background alert sweeps may have stalled.`;
       }
+      const handledMap = await readHandledAlertHashes(sheets, acId, false).catch(() => ({}));
+      const isAlertActiveInMemory = (a) => {
+        const hash = a?.fingerprintHash || buildAlertFingerprint(a);
+        const st = hash ? handledMap[hash] : null;
+        return !st || st === "cached" || st === "pending_automation";
+      };
+      const isProactiveActiveInMemory = (pa) => {
+        const hash = pa?.fingerprintHash || (pa?.alertKey ? createHash("sha256").update(pa.alertKey).digest("hex").substring(0, 16) : "");
+        const st = hash ? handledMap[hash] : null;
+        if (st) return st === "cached" || st === "pending_automation";
+        if (pa?.legacyAlertKey) {
+          const legHash = createHash("sha256").update(pa.legacyAlertKey).digest("hex").substring(0, 16);
+          if (handledMap[legHash] === "ignored") return false;
+        }
+        return true;
+      };
+      const isNoActionActiveInMemory = (na) => {
+        if (na?.flagType === "expenseUnreconGaps") {
+          const detail = String(na.flagDetail || na.alertSummary || "");
+          if (detail.includes("Manual Gap") || detail.includes("Placeholder Gap")) return false;
+        }
+        if (!na?.fingerprintHash) return true;
+        let st = handledMap[na.fingerprintHash];
+        if (!st && na.legacyFingerprint) st = handledMap[na.legacyFingerprint];
+        return !st || st === "cached" || st === "pending_automation";
+      };
+
       const combined = [
-        ...(preData.alerts || []),
-        ...(preData.proactiveAlerts || []),
-        ...(preData.noActionAlerts || []),
+        ...(preData.alerts || []).filter(isAlertActiveInMemory),
+        ...(preData.proactiveAlerts || []).filter(isProactiveActiveInMemory),
+        ...(preData.noActionAlerts || []).filter(isNoActionActiveInMemory),
       ];
       allAlerts = combined;
       console.log(`  Loaded ${allAlerts.length} total active alerts from Redis cache.`);
@@ -244,13 +354,13 @@ export async function sendDailyAlertsSummary(sheetsOrOptions, maybeAcId) {
     precomputedStaleNotice = "Precomputed alert cache could not be read when this digest ran; alerts fell back to persisted alert memory.";
   }
 
-  if (!allAlerts.length) {
+  if (!precomputedLoaded) {
     const supabaseActive = await isSupabaseControlPlaneActive().catch(() => false);
     if (supabaseActive || (sheets && acId)) {
       await ensureAlertMemoryTab(sheets, acId);
       const memoryRows = await readAlertMemory(sheets, acId);
       allAlerts = (memoryRows || [])
-        .filter(r => r.status === "cached" || r.status === "pending_automation" || r.status === "task")
+        .filter(r => r.status === "cached")
         .map(r => ({
           clientName: r.clientName,
           alertType: r.alertType,
@@ -370,14 +480,14 @@ export async function sendDailyAlertsSummary(sheetsOrOptions, maybeAcId) {
       const cm = clientMap[cName];
       cm.totalClientAlerts++;
 
-      const type = (alert.alertType || alert.flagType || alert.type || "").toLowerCase();
-      if (type.includes("invoice")) cm.invoiceCount++;
-      else if (type.includes("expense")) cm.expenseCount++;
-      else if (type.includes("crm")) cm.crmCount++;
-      else if (type.includes("task") || alert.status === "task") cm.taskCount++;
+      const bucket = classifyDigestAlertCategory(alert);
+      if (bucket === "invoice") cm.invoiceCount++;
+      else if (bucket === "expense") cm.expenseCount++;
+      else if (bucket === "crm") cm.crmCount++;
+      else if (bucket === "task") cm.taskCount++;
       else cm.proactiveCount++;
 
-      const rawSummaryText = alert.summary || alert.alertSummary || (typeof alert.dataSnapshot === "string" ? alert.dataSnapshot.slice(0, 100) : "");
+      const rawSummaryText = extractDigestAlertSummary(alert);
       const summaryText = isAdminUser ? rawSummaryText : sanitizeSpreadsheetTerms(stripRowInfo(rawSummaryText));
       if (summaryText) cm.alerts.push({ summary: summaryText });
     }

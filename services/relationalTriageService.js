@@ -12,7 +12,7 @@
  * ============================================================================
  */
 
-import { getSupabaseAdmin } from "./supabaseClient.js";
+import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { colLetterToNum } from "./sheetsClient.js";
 import { getToleranceValues } from "./sharedHelpers.js";
 import { canViewSalariesAndDividends } from "./userPermissions.js";
@@ -38,6 +38,7 @@ import {
 } from "./phase8BridgeLayoutService.js";
 import { commitDirectRelationalProjectionToEngine_ } from "./masterEngineService.js";
 import {
+  formatTextForSheetUserEntered,
   getJobCostingRowFormulasMap,
   isJobCostingStyle,
   isPlaceholderExpense,
@@ -51,7 +52,13 @@ const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MONTHS_3 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const TEXT_ONLY_COLS = new Set(["A", "B", "AC", "AI", "AQ", "AX", "BE", "BX", "CF", "CN"]);
+export const RELATIONAL_TRIAGE_TEXT_ONLY_COLS = new Set([
+  "A", "B", "C", "E", "H", "AB", "AE", "AI", "AJ", "AK",
+  "AQ", "AT", "AX", "BA", "BE", "BH",
+  "BX", "BZ", "CC", "CD", "CE", "CG", "CJ", "CK", "CL", "CN", "CQ", "CR",
+]);
+const TEXT_ONLY_COLS = RELATIONAL_TRIAGE_TEXT_ONLY_COLS;
+const OUTGOINGS_TEXT_ONLY_COLS = new Set(["A", "B", "C", "D"]);
 const FORMULA_MONEY_COLS = new Set(["R", "AP", "AW", "BD", "AU", "BB", "BI"]);
 const INVOICE_MONEY_COLS = new Set(["AP", "AW", "BD", "AU", "BB", "BI"]);
 const DAYS_TO_PAY_COLS = new Set(["AS", "AZ", "BG", "CB", "CI", "CP"]);
@@ -256,9 +263,13 @@ export function verifyKeptInvoiceOutsideDeletedJob_(invoices = [], extraJobId, k
   return outside.find((inv) => normRef(inv.invoice_ref) === targetRef) || null;
 }
 
-function formatTriageCellValue_(val) {
+export function formatTriageCellValue_(val, colLetters = "", tabName = "Confirmed") {
   let v = String(val ?? "");
   if (v.startsWith('"') && v.endsWith('"')) v = v.slice(1, -1);
+  const isTextCol = tabName === "Outgoings" ? OUTGOINGS_TEXT_ONLY_COLS.has(colLetters) : TEXT_ONLY_COLS.has(colLetters);
+  if (isTextCol) {
+    return sanitizeFormulaInput(v);
+  }
   v = v.replace(/^[£$€]/, "");
   const jsDateMatch = v.match(/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(\w{3})\s+(\d{1,2})\s+(\d{4})/);
   if (jsDateMatch) {
@@ -272,9 +283,10 @@ function formatTriageCellValue_(val) {
   return sanitizeFormulaInput(v);
 }
 
-function forceTextForTriageCol_(colLetters, val) {
-  if (TEXT_ONLY_COLS.has(colLetters) && /^\d+$/.test(String(val).trim())) {
-    return `'${val}`;
+export function forceTextForTriageCol_(colLetters, val, tabName = "Confirmed") {
+  const isTextCol = tabName === "Outgoings" ? OUTGOINGS_TEXT_ONLY_COLS.has(colLetters) : TEXT_ONLY_COLS.has(colLetters);
+  if (isTextCol) {
+    return formatTextForSheetUserEntered(String(val ?? ""));
   }
   return sanitizeFormulaInput(String(val ?? ""));
 }
@@ -293,16 +305,22 @@ export async function deleteExtraJobAndAdjustInvoiceDirect({
 
   const supabase = getSupabaseAdmin();
   const [{ data: jobs, error: jErr }, { data: invoices, error: iErr }] = await Promise.all([
-    supabase
-      .from("pulse_jobs")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .eq("tab_type", "confirmed")
-      .order("sheet_row_num", { ascending: true }),
-    supabase
-      .from("pulse_job_invoices")
-      .select("*")
-      .eq("client_id", sbCtx.clientId),
+    fetchAllPagedRows(() =>
+      supabase
+        .from("pulse_jobs")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .eq("tab_type", "confirmed")
+        .order("sheet_row_num", { ascending: true })
+        .order("id", { ascending: true })
+    ),
+    fetchAllPagedRows(() =>
+      supabase
+        .from("pulse_job_invoices")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .order("id", { ascending: true })
+    ),
   ]);
   if (jErr) throw new Error(`Failed loading Confirmed jobs: ${jErr.message}`);
   if (iErr) throw new Error(`Failed loading job invoices: ${iErr.message}`);
@@ -557,6 +575,7 @@ export async function createTriageJobDirect({
         ["F", strVal(d.startDate)],
         ["G", strVal(d.endDate)],
         ["I", numVal(d.revenue)],
+        ...(writeTab === "Pipeline" && strVal(d.likelihood) ? [["J", strVal(d.likelihood)]] : []),
         ["AI", strVal(d.vatYesNo || "No")],
         ["AJ", strVal(d.projectType || "Project")],
         ["AP", numVal(d.inv1Amount)],
@@ -582,11 +601,12 @@ export async function createTriageJobDirect({
         ["C", strVal(d.projectCode)],
         ["D", toSheetDateFormat(new Date())],
         ["AG", numVal(d.revenue)],
-        ["AH", numVal(d.directCosts || "0")],
+        ["AH", numVal(d.directCosts ?? d.directCostBudget ?? "0")],
         ["AI", strVal(d.vatYesNo || "No")],
         ["AJ", strVal(d.projectType || "Project")],
         ["AL", strVal(d.startDate)],
         ["AM", strVal(d.endDate)],
+        ...(writeTab === "Pipeline" && strVal(d.likelihood) ? [["AN", strVal(d.likelihood)]] : []),
         ["AP", numVal(d.inv1Amount)],
         ["AQ", strVal(d.inv1Ref)],
         ["AR", strVal(d.inv1SentDate)],
@@ -968,7 +988,7 @@ export async function applyTriageCellUpdatesDirect({
         touchedItemIds.set(existing.id, st);
       }
 
-      const cleanVal = forceTextForTriageCol_(colLetters, formatTriageCellValue_(u.value));
+      const cleanVal = forceTextForTriageCol_(colLetters, formatTriageCellValue_(u.value, colLetters, "Outgoings"), "Outgoings");
       if (colIdx <= 5) {
         applyNormalizedCellWrite_(st.rawScalars, st.customFormulas, String(colIdx), "Outgoings", rowNum - 1, colIdx, cleanVal);
         if (colIdx === 0) {
@@ -1036,12 +1056,15 @@ export async function applyTriageCellUpdatesDirect({
   const tabType = writeTab === "Pipeline" ? "pipeline" : "confirmed";
   const [{ data: bp }, { data: jobs, error: jobsErr }] = await Promise.all([
     getLiveClientTabGrid_(sbCtx, writeTab),
-    supabase
-      .from("pulse_jobs")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .eq("tab_type", tabType)
-      .order("sheet_row_num", { ascending: true }),
+    fetchAllPagedRows(() =>
+      supabase
+        .from("pulse_jobs")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .eq("tab_type", tabType)
+        .order("sheet_row_num", { ascending: true })
+        .order("id", { ascending: true })
+    ),
   ]);
   if (jobsErr) throw new Error(`Failed loading ${writeTab} jobs: ${jobsErr.message}`);
 
@@ -1331,7 +1354,7 @@ export async function applyTriageCellUpdatesDirect({
             ...u,
             vRow,
             cell: `${u.colLetters}${vRow}`,
-            sanitisedValue: formatTriageCellValue_(u.value),
+            sanitisedValue: formatTriageCellValue_(u.value, u.colLetters, writeTab),
           };
         });
 
@@ -1355,7 +1378,7 @@ export async function applyTriageCellUpdatesDirect({
         for (const u of prepared) {
           if (u.skipWrite) continue;
           const cIdx = colLetterToNum(u.colLetters) - 1;
-          const rawToWrite = u.isFormulaWrite ? u.writeValue : forceTextForTriageCol_(u.colLetters, u.writeValue);
+          const rawToWrite = u.isFormulaWrite ? u.writeValue : forceTextForTriageCol_(u.colLetters, u.writeValue, writeTab);
           writeCell(u.vRow - 1, cIdx, rawToWrite);
         }
 

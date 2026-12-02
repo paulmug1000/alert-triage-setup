@@ -495,11 +495,23 @@ export async function buildPortalKeyDataPayload({
   ]);
 
   let relLookup = relBundle?.relLookup || null;
+  const isPureRelationalNoSheetFallback = Boolean(
+    sbCtx?.gridStorageRetired ||
+      sbCtx?.phase9CalcMode === "pure_relational" ||
+      !clientSheetId ||
+      String(clientSheetId).startsWith("sb-")
+  );
   const usedRelationalJobReads = Boolean(
     useRelationalJobReads &&
     relBundle &&
-    (!hasConfirmed || Boolean(relBundle.tabHeaders?.Confirmed)) &&
-    (!hasPipeline || Boolean(relBundle.tabHeaders?.Pipeline))
+    (!hasConfirmed ||
+      Boolean(relBundle.tabHeaders?.Confirmed) ||
+      (relBundle.jobsByTab?.Confirmed || []).length > 0 ||
+      isPureRelationalNoSheetFallback) &&
+    (!hasPipeline ||
+      Boolean(relBundle.tabHeaders?.Pipeline) ||
+      (relBundle.jobsByTab?.Pipeline || []).length > 0 ||
+      isPureRelationalNoSheetFallback)
   );
   if (!usedRelationalJobReads && sbCtx?.jobsMode === "relational") {
     relLookup = await getClientRelationalJobsLookup(sbCtx).catch(() => null);
@@ -531,7 +543,7 @@ export async function buildPortalKeyDataPayload({
       ? buildRelationalFormattedTabRowsFromBundle(relBundle, "Pipeline", { useCalcsTab: true, maxColLimit: 265 }).rows
       : []);
 
-  if (useRelationalJobReads && !usedRelationalJobReads && (hasConfirmed || hasPipeline)) {
+  if (useRelationalJobReads && !usedRelationalJobReads && !isPureRelationalNoSheetFallback && (hasConfirmed || hasPipeline)) {
     const fallbackJobs = await withRetry(() =>
       sheets.spreadsheets.values.batchGet({
         spreadsheetId: clientSheetId,
@@ -581,7 +593,7 @@ export async function buildPortalKeyDataPayload({
       const nbState = reconstructRelationalTabFromBundle(relInputsBundle, "NBtoFind");
       nbtofindRows = sliceRelationalTabValues(nbState, "NBtoFind", { startRow0: 0, endRow0: 49, startCol0: 0, endCol0: 47, formatted: true });
     }
-  } else if (hasSalaries || hasOutgoings || hasOutgNotes || hasNBtoFind) {
+  } else if (!isPureRelationalNoSheetFallback && (hasSalaries || hasOutgoings || hasOutgNotes || hasNBtoFind)) {
     const fallbackInputRanges = [];
     if (hasSalaries) {
       fallbackInputRanges.push("Salaries!A1:I100", "Salaries!A1:JC1", "Salaries!A304:JC368");

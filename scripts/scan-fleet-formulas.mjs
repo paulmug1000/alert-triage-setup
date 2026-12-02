@@ -393,7 +393,7 @@ async function main() {
 
     const { data: periodRows } = await sb
       .from("bank_recon_periods")
-      .select("closing_balance, expected_cash_flow, summary_metrics")
+      .select("actuals_summary, comparisons_json")
       .eq("client_id", item.clientId)
       .eq("month_key", monthKey)
       .limit(1);

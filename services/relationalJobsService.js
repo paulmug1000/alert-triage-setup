@@ -3375,14 +3375,15 @@ export async function resolveAuthoritativeJobAnchor({
 
   let effectiveJobRow = parseValidSheetRow_(dbJob.sheet_row_num);
   if (effectiveJobRow === null) {
-    const { data: lmJob } = await supabase
-      .from("pulse_sheet_bridge_layout_map")
-      .select("sheet_row_num, child_row_count")
-      .eq("client_id", ctx.clientId)
-      .eq("entity_type", "job")
-      .eq("entity_id", dbJob.id)
-      .maybeSingle()
-      .catch(() => ({ data: null }));
+    const { data: lmJob } = await Promise.resolve(
+      supabase
+        .from("pulse_sheet_bridge_layout_map")
+        .select("sheet_row_num, child_row_count")
+        .eq("client_id", ctx.clientId)
+        .eq("entity_type", "job")
+        .eq("entity_id", dbJob.id)
+        .maybeSingle()
+    ).catch(() => ({ data: null }));
     effectiveJobRow = parseValidSheetRow_(lmJob?.sheet_row_num);
   }
   const childCount = Math.max(0, Number(dbJob.sheet_child_row_count) || 0);
@@ -4158,6 +4159,56 @@ export async function preloadClientRelationalJobsBundle(
  * `pulse_job_invoices`, `pulse_job_expenses`, and stored `tabHeaders`) without
  * reading `master_sheet_grids` or Google Sheets.
  */
+export function buildCanonicalJobTabHeaderRow(tabName = "Confirmed") {
+  const row = new Array(107).fill("");
+  row[0] = "Client";
+  row[1] = "Job name";
+  row[2] = "Project code";
+  row[3] = tabName === "Pipeline" ? "Date added" : "Date conf";
+  row[4] = "Lead src";
+  row[30] = "Notes";
+  row[32] = "Revenue (Proj total / Ongoing pm) - excl VAT";
+  row[33] = "Recharged expenses (excl VAT)";
+  row[34] = "VAT?";
+  row[35] = "Project / retainer";
+  row[36] = "Start date";
+  row[37] = "End date";
+  if (tabName === "Pipeline") row[39] = "Likelihood";
+  row[40] = "Contract length";
+  row[41] = "Project invoice 1 / monthly retainer (excl VAT)";
+  row[42] = "Inv 1 of which rechgd";
+  row[43] = "Inv 1 SEND date";
+  row[44] = "Inv 1 days to pay";
+  row[45] = "Inv 1 status";
+  row[46] = "Inv 1 paid date";
+  row[47] = "Inv 1 ref";
+  row[48] = "Project invoice 2 (excl VAT)";
+  row[49] = "Inv 2 of which rechgd";
+  row[50] = "Inv 2 SEND date";
+  row[51] = "Inv 2 days to pay";
+  row[52] = "Inv 2 status";
+  row[53] = "Inv 2 paid date";
+  row[54] = "Inv 2 ref";
+  row[55] = "Project invoice 3 (excl VAT)";
+  row[56] = "Inv 3 SEND date";
+  row[57] = "Inv 3 days to pay";
+  row[58] = "Inv 3 status";
+  row[59] = "Inv 3 paid date";
+  row[60] = "Inv 3 ref";
+  row[61] = "Direct costs (Proj total / Ongoing pm) - excl VAT";
+  row[75] = "Direct cost 1 (excl VAT)";
+  row[76] = "Exp 1 description";
+  row[77] = "Exp 1 VAT?";
+  row[78] = "Exp 1 REC date";
+  row[79] = "Exp 1 PAY date";
+  row[80] = "Exp 1 status";
+  row[81] = "Exp 1 app id";
+  row[82] = "Direct cost 2 (excl VAT)";
+  row[89] = "Direct cost 3 (excl VAT)";
+  row[95] = "Exp 3 app id";
+  return row;
+}
+
 export function buildRelationalFormattedTabRowsFromBundle(
   bundle,
   tabName = "Confirmed",
@@ -4175,6 +4226,9 @@ export function buildRelationalFormattedTabRowsFromBundle(
     bundle.tabHeaders?.[tabName] ||
     {};
   let headerRow = reconstructHeaderArrayFromSparse_(rawHeaderSparse);
+  if (headerRow.length === 0) {
+    headerRow = buildCanonicalJobTabHeaderRow(tabName);
+  }
   if (Number.isInteger(maxColLimit) && maxColLimit >= 0 && headerRow.length > maxColLimit + 1) {
     headerRow = headerRow.slice(0, maxColLimit + 1);
   }

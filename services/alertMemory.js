@@ -155,23 +155,37 @@ export async function updateHandledAlertHashesBatch(automationCommanderSheetId, 
   try {
     if (redisClient?.isOpen && automationCommanderSheetId) {
       const cached = await redisClient.get(cacheKey);
-      let map = {};
+      let map = null;
       if (cached) {
-        try { map = JSON.parse(cached); } catch (e) { }
+        try {
+          const parsed = JSON.parse(cached);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            map = parsed;
+          }
+        } catch (e) { }
       }
-      for (const [hash, status] of Object.entries(statusByHash)) {
-        if (status === "cached" || status === "pending_automation") {
-          delete map[hash];
-        } else {
-          map[hash] = status;
+      if (map) {
+        for (const [hash, status] of Object.entries(statusByHash)) {
+          if (status === "cached" || status === "pending_automation") {
+            delete map[hash];
+          } else {
+            map[hash] = status;
+          }
         }
+        await redisClient.set(cacheKey, JSON.stringify(map), { EX: 86400 * 7 });
+        const nextVer = await bumpHandledHashesVersion_(automationCommanderSheetId);
+        _handledHashesMemoryCache = map;
+        _handledHashesMemoryAcId = automationCommanderSheetId;
+        _handledHashesMemoryVer = nextVer || _handledHashesMemoryVer;
+        _handledHashesCachedAt = now;
+      } else {
+        // Cache miss or corrupt payload: never overwrite Redis with a partial 1-entry map!
+        // Invalidate L1 & bump version so the next read rebuilds the full authoritative map.
+        _handledHashesMemoryCache = null;
+        _handledHashesMemoryVer = null;
+        _handledHashesCachedAt = 0;
+        await bumpHandledHashesVersion_(automationCommanderSheetId);
       }
-      await redisClient.set(cacheKey, JSON.stringify(map), { EX: 86400 * 7 });
-      const nextVer = await bumpHandledHashesVersion_(automationCommanderSheetId);
-      _handledHashesMemoryCache = map;
-      _handledHashesMemoryAcId = automationCommanderSheetId;
-      _handledHashesMemoryVer = nextVer || _handledHashesMemoryVer;
-      _handledHashesCachedAt = now;
     }
   } catch (err) {
     console.warn("⚠️ Redis updateHandledAlertHashesBatch error:", err.message);
@@ -201,7 +215,7 @@ export async function flushAllAlertMemoryCaches(automationCommanderSheetId) {
   _alertMemoryCachedAt = 0;
   try {
     if (redisClient?.isOpen) {
-      const keysToDel = ["triage_tasks_cache"];
+      const keysToDel = ["triage_tasks_cache", "triage_precomputed", "triage_precomputed_ver"];
       if (automationCommanderSheetId) {
         keysToDel.push(
           `pulse:alert_memory:${automationCommanderSheetId}`,
@@ -408,15 +422,17 @@ export async function queryAlertMemoryTargeted(
         const chunk = cleanHashes.slice(i, i + 200);
         queries.push(
           fetchAllSupabaseRows_(() =>
-            applySecondaryFilters(
-              sb.from("alert_memory").select(selectCols).in("fingerprint_hash", chunk)
-            )
+            sb
+              .from("alert_memory")
+              .select(selectCols)
+              .in("fingerprint_hash", chunk)
               .order("sheet_row_index", { ascending: true })
               .order("id", { ascending: true })
           )
         );
       }
-    } else if (hasSecondaryFilters) {
+    }
+    if (hasSecondaryFilters) {
       queries.push(
         fetchAllSupabaseRows_(() =>
           applySecondaryFilters(sb.from("alert_memory").select(selectCols))
@@ -1410,7 +1426,7 @@ export async function updateAlertMemoryRow(sheets, automationCommanderSheetId, r
     }
   });
   const oldHash = (detectedOldHash && cleanUpdates.fingerprintHash && detectedOldHash !== cleanUpdates.fingerprintHash) ? detectedOldHash : "";
-  const oldStatus = effectiveStatus === "cached" ? "superseded" : effectiveStatus;
+  const oldStatus = "superseded";
   const supabaseActive = await isSupabaseControlPlaneActive();
   const rowIoTasks = [];
 
@@ -1458,7 +1474,7 @@ export async function updateAlertMemoryRow(sheets, automationCommanderSheetId, r
                 })
                 .eq("fingerprint_hash", oldHash)
             );
-            if (effectiveStatus !== "task" && shouldSyncPmaTasksMirror_()) {
+            if (shouldSyncPmaTasksMirror_()) {
               subTasks.push(sb.from("pma_tasks").delete().eq("fingerprint_hash", oldHash));
             }
           }
@@ -1624,11 +1640,11 @@ export async function updateAlertMemoryRowsBatch(sheets, automationCommanderShee
           }
           const oldHashesByStatus = {};
           const oldHashesToRemoveFromTasks = [];
-          for (const [oldHash, oldSt] of Object.entries(oldHashToStatus)) {
-            const stKey = oldSt || "superseded";
+          for (const [oldHash] of Object.entries(oldHashToStatus)) {
+            const stKey = "superseded";
             if (!oldHashesByStatus[stKey]) oldHashesByStatus[stKey] = [];
             oldHashesByStatus[stKey].push(oldHash);
-            if (stKey !== "task") oldHashesToRemoveFromTasks.push(oldHash);
+            oldHashesToRemoveFromTasks.push(oldHash);
           }
           for (const [stKey, hashes] of Object.entries(oldHashesByStatus)) {
             for (let i = 0; i < hashes.length; i += 200) {
@@ -2006,6 +2022,7 @@ export async function compactAlertMemory(sheets, automationCommanderSheetId, opt
         JSON.stringify(handledMap),
         { EX: 86400 * 7 }
       );
+      await bumpHandledHashesVersion_(automationCommanderSheetId);
       console.log(`[compactAlertMemory] Updated Redis handled hashes map with ${Object.keys(handledMap).length} entries.`);
     }
   } catch (rErr) {

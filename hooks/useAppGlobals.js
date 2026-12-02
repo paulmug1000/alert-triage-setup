@@ -6,6 +6,9 @@ const AppGlobalsContext = createContext(null);
 export function AppGlobalsProvider({ children }) {
   const AUTOMATION_COMMANDER_SHEET_ID = "default";
   const [automationCommanderSheetId] = useState(AUTOMATION_COMMANDER_SHEET_ID);
+  const [user, setUser] = useState(() =>
+    typeof window !== "undefined" ? (window.__PULSE_SESSION_USER__ || null) : null
+  );
 
   const outgoingsPullPendingRef = useRef(null);
   const [allClientsMap, setAllClientsMap] = useState(() => {
@@ -862,6 +865,7 @@ export function AppGlobalsProvider({ children }) {
   }, [managedClient, preloadClientData]);
 
   const value = {
+    user, setUser,
     automationCommanderSheetId,
     assignedAppIds, setAssignedAppIds,
     assignedByClient, setAssignedByClient,

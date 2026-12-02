@@ -1,6 +1,53 @@
 import crypto from "node:crypto";
+import { parseSupabaseMigrationsSchema } from "../../../scripts/lib/supabaseSchemaParser.mjs";
 
 const DEFAULT_MAX_ROWS = 1000;
+let _cachedMigrationSchema = null;
+function getMigrationSchema() {
+  if (!_cachedMigrationSchema) {
+    _cachedMigrationSchema = parseSupabaseMigrationsSchema();
+  }
+  return _cachedMigrationSchema;
+}
+
+function validateStrictColumns(cols, allowedSet, tableName, op) {
+  for (const rawCol of cols) {
+    const clean = String(rawCol || "").split("->")[0].split("!")[0].trim().toLowerCase();
+    if (!clean || clean === "*") continue;
+    if (!allowedSet.has(clean)) {
+      return {
+        message: `column ${tableName}.${clean} does not exist (strictSchema ${op})`,
+        code: "42703",
+      };
+    }
+  }
+  return null;
+}
+
+function parseStrictSelectCols(selectCols) {
+  if (!selectCols || String(selectCols).trim() === "*") return [];
+  const raw = String(selectCols);
+  const items = [];
+  let start = 0;
+  let depth = 0;
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === "(") depth++;
+    else if (raw[i] === ")" && depth > 0) depth--;
+    else if (raw[i] === "," && depth === 0) {
+      items.push(raw.slice(start, i));
+      start = i + 1;
+    }
+  }
+  items.push(raw.slice(start));
+  return items
+    .map((it) => it.trim())
+    .filter((it) => it && it !== "*" && !it.includes("("))
+    .map((it) => {
+      const colPart = it.includes(":") ? it.split(":").pop().trim() : it;
+      return colPart.split("::")[0].split("->")[0].split("!")[0].trim();
+    })
+    .filter((c) => c && c !== "*" && /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(c));
+}
 
 function clone(val) {
   if (val === undefined) return undefined;
@@ -154,6 +201,8 @@ function projectRow(row, selectCols) {
 
 export function createInMemorySupabase(seedTables = {}, options = {}) {
   const maxRows = Number.isFinite(options.maxRows) ? options.maxRows : DEFAULT_MAX_ROWS;
+  const strictSchema = Boolean(options.strictSchema);
+  const schemaTables = strictSchema ? getMigrationSchema().tables : null;
   const tables = new Map();
   const buckets = new Map();
   const failureQueue = [];
@@ -207,6 +256,7 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
       payload: null,
       upsertOpts: {},
       filters: [],
+      filterCols: [],
       orders: [],
       hasRange: false,
       rangeFrom: 0,
@@ -228,6 +278,52 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
       });
       if (err) {
         return { data: null, error: err, count: null, status: 500 };
+      }
+
+      if (strictSchema && schemaTables) {
+        const tableKey = String(state.table || "").toLowerCase();
+        const allowedCols = schemaTables.get(tableKey);
+        if (!allowedCols) {
+          return {
+            data: null,
+            error: {
+              message: `Could not find the table 'public.${state.table}' in the schema cache`,
+              code: "PGRST205",
+            },
+            count: null,
+            status: 404,
+          };
+        }
+        const checkCols = [
+          ...parseStrictSelectCols(state.selectCols),
+          ...state.filterCols,
+          ...state.orders.map((o) => o.col),
+        ];
+        if (state.payload && typeof state.payload === "object") {
+          const items = Array.isArray(state.payload) ? state.payload : [state.payload];
+          for (const it of items) {
+            if (it && typeof it === "object") checkCols.push(...Object.keys(it));
+          }
+        }
+        const colErr = validateStrictColumns(checkCols, allowedCols, state.table, state.op);
+        if (colErr) {
+          return { data: null, error: colErr, count: null, status: 400 };
+        }
+        if (state.op === "upsert" && Array.isArray(state.payload) && state.payload.length > 1) {
+          const someHasId = state.payload.some((x) => x && x.id !== undefined);
+          const someMissingId = state.payload.some((x) => !x || x.id === undefined);
+          if (someHasId && someMissingId) {
+            return {
+              data: null,
+              error: {
+                message: `null value in column "id" of relation "${state.table}" violates not-null constraint`,
+                code: "23502",
+              },
+              count: null,
+              status: 400,
+            };
+          }
+        }
       }
 
       const rows = ensureTable(state.table);
@@ -431,46 +527,57 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
         return builder;
       },
       eq(col, val) {
+        state.filterCols.push(col);
         state.filters.push((r) => matchSimpleCondition(r, col, "eq", val));
         return builder;
       },
       neq(col, val) {
+        state.filterCols.push(col);
         state.filters.push((r) => matchSimpleCondition(r, col, "neq", val));
         return builder;
       },
       in(col, vals) {
+        state.filterCols.push(col);
         state.filters.push((r) => matchSimpleCondition(r, col, "in", vals));
         return builder;
       },
       is(col, val) {
+        state.filterCols.push(col);
         state.filters.push((r) => matchSimpleCondition(r, col, "is", val));
         return builder;
       },
       not(col, op, val) {
+        state.filterCols.push(col);
         state.filters.push((r) => !matchSimpleCondition(r, col, op, val));
         return builder;
       },
       gte(col, val) {
+        state.filterCols.push(col);
         state.filters.push((r) => matchSimpleCondition(r, col, "gte", val));
         return builder;
       },
       lte(col, val) {
+        state.filterCols.push(col);
         state.filters.push((r) => matchSimpleCondition(r, col, "lte", val));
         return builder;
       },
       gt(col, val) {
+        state.filterCols.push(col);
         state.filters.push((r) => matchSimpleCondition(r, col, "gt", val));
         return builder;
       },
       lt(col, val) {
+        state.filterCols.push(col);
         state.filters.push((r) => matchSimpleCondition(r, col, "lt", val));
         return builder;
       },
       like(col, val) {
+        state.filterCols.push(col);
         state.filters.push((r) => matchSimpleCondition(r, col, "like", val));
         return builder;
       },
       ilike(col, val) {
+        state.filterCols.push(col);
         state.filters.push((r) => matchSimpleCondition(r, col, "ilike", val));
         return builder;
       },

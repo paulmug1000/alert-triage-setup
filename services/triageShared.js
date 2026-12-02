@@ -326,7 +326,7 @@ export async function getTriageRefreshStatus() {
     return parsed;
   } catch (err) {
     console.error("Error reading triage refresh status:", err);
-    return { status: "idle" };
+    return { status: "transient_error", error: err.message || "Transient status read error" };
   }
 }
 
@@ -825,7 +825,7 @@ export function evaluateAutomationStatus_(alertType, category, clientMeta, detec
   let autoLastRun = 0;
   if (alertType.startsWith("invoice") || invoiceDependent.includes(alertType)) {
     autoLastRun = clientMeta.invAutoLastRunMs;
-  } else if (alertType.startsWith("crm")) {
+  } else if (alertType.startsWith("crm") && alertType !== "crm_sync_blocked") {
     autoLastRun = clientMeta.crmAutoLastRunMs;
   } else if (alertType.startsWith("expense") || alertType === "contractorsDashboardDiscr" || alertType === "passThroughDashboardDiscr" || expenseDependent.includes(alertType)) {
     autoLastRun = clientMeta.expAutoLastRunMs;
@@ -1105,6 +1105,7 @@ export const AUTOLOG_TYPE_PATTERNS = {
     "Copied Pipeline Project to Confirmed:",
     "Copied Pipeline Project (with",
     "Converted Pipeline Job to Confirmed Retainer:",
+    "Converted Pipeline Variable Retainer",
   ],
   crmCopiedConfUnchecked: ["Copied Status: 'Yes' -> 'No' (Reverted by Source)"],
   crmCopiedConfDelete: ["Deleted Confirmed Job: Row"],
@@ -1217,13 +1218,15 @@ export async function handleGetPrecomputed(req, res, sheets) {
     const filteredProactive = (data.proactiveAlerts || []).filter(alert => {
       if (isClientExcluded(alert.clientName)) return false;
       const hash = alert.fingerprintHash || createHash("sha256").update(alert.alertKey || "").digest("hex").substring(0, 16);
-      let status = handledMap[hash];
-      if (!status && alert.legacyAlertKey) {
-        const legacyHash = createHash("sha256").update(alert.legacyAlertKey).digest("hex").substring(0, 16);
-        status = handledMap[legacyHash];
+      const status = handledMap[hash];
+      if (status) {
+        return status === "cached" || status === "pending_automation";
       }
-      if (!status) return true;
-      return status === "cached" || status === "pending_automation";
+      if (alert.legacyAlertKey) {
+        const legacyHash = createHash("sha256").update(alert.legacyAlertKey).digest("hex").substring(0, 16);
+        if (handledMap[legacyHash] === "ignored") return false;
+      }
+      return true;
     });
     const tFilt = Date.now() - tFilt0;
 
@@ -1271,6 +1274,14 @@ export async function handleGetPrecomputed(req, res, sheets) {
     const activePassThroughExpenseIdsByClient = {};
     const activeInvoiceIdsByClient = {};
 
+    const addUniqueNormalizedId_ = (map, clientKey, rawId) => {
+      if (rawId === undefined || rawId === null) return;
+      const clean = String(rawId).trim().replace(/^#/, "");
+      if (!clean) return;
+      if (!map[clientKey]) map[clientKey] = new Set();
+      map[clientKey].add(clean);
+    };
+
     for (const alert of scopedAlerts) {
       const key = alert.clientName;
       let flagKey = alert.flagType || alert.alertType || alert.type;
@@ -1297,21 +1308,11 @@ export async function handleGetPrecomputed(req, res, sheets) {
       if (flagKey === "contractorsDashboardDiscr" || flagKey === "passThroughDashboardDiscr" || flagKey === "expenseDashboardDiscr") {
         if (isMissingExpenseDiscrepancyAlert(alert)) {
           const txId = alert.summary?.transactionId || alert.summary?.appId || alert.summary?.reference || alert.summary?.id;
-          if (txId !== undefined && txId !== null && txId !== "") {
-            if (!activeExpenseIdsByClient[key]) activeExpenseIdsByClient[key] = [];
-            const s = String(txId).trim();
-            const clean = s.replace(/^#/, "");
-            activeExpenseIdsByClient[key].push(s);
-            if (clean !== s) activeExpenseIdsByClient[key].push(clean);
-            if (flagKey === "passThroughDashboardDiscr") {
-              if (!activePassThroughExpenseIdsByClient[key]) activePassThroughExpenseIdsByClient[key] = [];
-              activePassThroughExpenseIdsByClient[key].push(s);
-              if (clean !== s) activePassThroughExpenseIdsByClient[key].push(clean);
-            } else {
-              if (!activeContractorExpenseIdsByClient[key]) activeContractorExpenseIdsByClient[key] = [];
-              activeContractorExpenseIdsByClient[key].push(s);
-              if (clean !== s) activeContractorExpenseIdsByClient[key].push(clean);
-            }
+          addUniqueNormalizedId_(activeExpenseIdsByClient, key, txId);
+          if (flagKey === "passThroughDashboardDiscr") {
+            addUniqueNormalizedId_(activePassThroughExpenseIdsByClient, key, txId);
+          } else {
+            addUniqueNormalizedId_(activeContractorExpenseIdsByClient, key, txId);
           }
         }
       }
@@ -1319,14 +1320,19 @@ export async function handleGetPrecomputed(req, res, sheets) {
         const isMissing = alert.data?.flags?.[0] === "1" || (alert.flagColumns?.[0] === "Missing invoice?" && alert.data?.flags?.[0] === "1");
         if (isMissing) {
           const invNo = alert.summary?.invoiceNo || alert.summary?.reference || alert.summary?.id || alert.data?.accounting?.[5];
-          if (invNo !== undefined && invNo !== null && invNo !== "") {
-            if (!activeInvoiceIdsByClient[key]) activeInvoiceIdsByClient[key] = [];
-            const s = String(invNo).trim();
-            const clean = s.replace(/^#/, "");
-            activeInvoiceIdsByClient[key].push(s);
-            if (clean !== s) activeInvoiceIdsByClient[key].push(clean);
-          }
+          addUniqueNormalizedId_(activeInvoiceIdsByClient, key, invNo);
         }
+      }
+    }
+
+    for (const map of [
+      activeExpenseIdsByClient,
+      activeContractorExpenseIdsByClient,
+      activePassThroughExpenseIdsByClient,
+      activeInvoiceIdsByClient,
+    ]) {
+      for (const clientKey of Object.keys(map)) {
+        map[clientKey] = [...map[clientKey]];
       }
     }
 

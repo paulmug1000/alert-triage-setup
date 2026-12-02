@@ -4695,7 +4695,7 @@ export async function handleTidyJobLayout(req, res, sheets) {
           message: "Sheet layout tidy skipped — Google Sheet Bridge is off for this client.",
         });
       }
-      const [{ repackClientBridgeLayoutMap }, { pushSupabaseClientToSheet }, { getSupabaseAdmin }] =
+      const [{ repackClientBridgeLayoutMap }, { pushSupabaseClientToSheet }, { getSupabaseAdmin, fetchAllPagedRows }] =
         await Promise.all([
           import("./phase8BridgeLayoutService.js"),
           import("./clientSheetBridgeService.js"),
@@ -4703,11 +4703,14 @@ export async function handleTidyJobLayout(req, res, sheets) {
         ]);
       const supabase = getSupabaseAdmin();
       const tabType = targetTab === "Pipeline" ? "pipeline" : "confirmed";
-      const { data: tabJobs, error: jobsErr } = await supabase
-        .from("pulse_jobs")
-        .select("id, sheet_row_num, customer_name, job_name")
-        .eq("client_id", tidySbCtx.clientId)
-        .eq("tab_type", tabType);
+      const { data: tabJobs, error: jobsErr } = await fetchAllPagedRows(() =>
+        supabase
+          .from("pulse_jobs")
+          .select("id, sheet_row_num, customer_name, job_name")
+          .eq("client_id", tidySbCtx.clientId)
+          .eq("tab_type", tabType)
+          .order("id", { ascending: true })
+      );
       if (jobsErr) throw new Error(`Failed loading ${targetTab} jobs: ${jobsErr.message}`);
 
       const reqJobUuid = String(req.body?.jobUuid || "").trim();

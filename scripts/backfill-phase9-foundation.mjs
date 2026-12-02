@@ -137,7 +137,7 @@ async function run() {
         .maybeSingle(),
       sb
         .from("pulse_master_sync_configs")
-        .select("*")
+        .select("master_key_info_grid, data_chg_alert_grid, inv_app_list_meta, jnl_app_list_meta, crm_list_config")
         .eq("client_id", c.id)
         .maybeSingle(),
       sb
@@ -158,7 +158,7 @@ async function run() {
     const out112Raw = outg112Res?.data?.raw_scalars?.["0"] ?? outg112Res?.data?.name ?? null;
     const invAppF1 = syncRow?.inv_app_list_meta?.formattingRule ?? syncRow?.inv_app_list_meta?.f1 ?? null;
     const jnlAppF2 = syncRow?.jnl_app_list_meta?.f2 ?? syncRow?.jnl_app_list_meta?.rule ?? null;
-    const crmRow2 = Array.isArray(syncRow?.crm_list_meta?.row2) ? syncRow.crm_list_meta.row2 : null;
+    const crmRow2 = Array.isArray(syncRow?.crm_list_config?.row2) ? syncRow.crm_list_config.row2 : null;
 
     const existingTki = tkiByClientId.get(c.id) || null;
     const typedPayload = extractTypedKeyInfoFromGrids({

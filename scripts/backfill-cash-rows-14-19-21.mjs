@@ -249,7 +249,7 @@ async function main() {
     // Check current pulse_client_tab_blueprints for Cash
     const { data: liveBp, error: lbpErr } = await sb
       .from("pulse_client_tab_blueprints")
-      .select("*")
+      .select("base_values_grid, formulas_blueprint, notes_meta, row_count, col_count")
       .eq("client_id", cl.id)
       .eq("tab_name", "Cash")
       .single();

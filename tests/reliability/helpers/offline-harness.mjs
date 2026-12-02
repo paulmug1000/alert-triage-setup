@@ -267,6 +267,17 @@ export async function withTenantScope(sessionUser, clientName, callback) {
   const sb = getSupabaseAdmin();
   return callback(sb, null, String(clientName || "").toLowerCase().replace(/[^a-z0-9_-]/g, "_"));
 }
+export async function fetchAllPagedRows(queryFactory, pageSize = 1000) {
+  const rows = [];
+  const step = Math.max(1, Math.min(1000, Number(pageSize) || 1000));
+  for (let from = 0; ; from += step) {
+    const { data, error } = await queryFactory().range(from, from + step - 1);
+    if (error) return { data: null, error };
+    if (Array.isArray(data) && data.length > 0) rows.push(...data);
+    if (!Array.isArray(data) || data.length < step) break;
+  }
+  return { data: rows, error: null };
+}
 `,
         };
       }
@@ -301,12 +312,13 @@ export function resetOfflineHarness({
   supabaseSeed = {},
   supabaseOptions = {},
   sheetsBooks = {},
+  sheetsOptions = {},
   redisOpen = true,
   redisAutoReconnect = false,
   controlPlaneSource = "supabase",
 } = {}) {
   const supabase = createInMemorySupabase(supabaseSeed, supabaseOptions);
-  const { rawSheets, rawDrive } = createInMemorySheets(sheetsBooks);
+  const { rawSheets, rawDrive } = createInMemorySheets(sheetsBooks, sheetsOptions);
   globalThis.__pulseOfflineSupabase = supabase;
   globalThis.__pulseOfflineSheets = rawSheets;
   globalThis.__pulseOfflineDrive = rawDrive;

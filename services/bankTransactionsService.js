@@ -62,6 +62,22 @@ function toReconCents_(val) {
   return Math.round(parseAmount(val) * 100);
 }
 
+function isCr2ReadyValue_(val) {
+  if (val === true) return true;
+  return String(val ?? "").trim().toUpperCase() === "TRUE";
+}
+
+function refsEqualRecon_(txRef, sheetRef) {
+  const a = String(txRef || "").trim();
+  const b = String(sheetRef || "").trim();
+  if (a === b) return true;
+  // Legacy rows written before literal-text quoting may store date-like refs (e.g. "30/09/2026") as Excel serials ("46295")
+  const aNorm = normalizeReconDateKey_(a);
+  const bNorm = normalizeReconDateKey_(b);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(aNorm) && aNorm === bNorm) return true;
+  return false;
+}
+
 /**
  * Compares existing sheet rows (`A3:Q200`) against the serialized values that
  * `syncReconBankTransactions` would write, so unchanged historical months skip
@@ -90,7 +106,7 @@ export function didPersistedBankTxnsChange(rawTxRows = [], nextBankTxns = []) {
     if (String(tx.accountName || "").trim() !== String(r[2] || "").trim()) return true;
     if (String(tx.payee || "").trim() !== String(r[3] || r[4] || "").trim()) return true;
     if (String(tx.particulars || "").trim() !== String(r[4] || "").trim()) return true;
-    if (String(tx.reference || "").trim() !== String(r[6] || r[5] || "").trim()) return true;
+    if (!refsEqualRecon_(tx.reference, r[6] || r[5])) return true;
     if (toReconCents_(tx.outAmount) !== toReconCents_(r[8])) return true;
     if (nextInCents !== toReconCents_(r[9])) return true;
     if (nextCat !== String(r[16] || "").trim()) return true;
@@ -1251,7 +1267,7 @@ export async function buildLearningMapFromReconSheet(reconSheetId, sheetsClient)
       try {
         const { loadRelationalLearningMap } = await import("./relationalReconService.js");
         const relMap = await loadRelationalLearningMap(ctx, { source: "db" });
-        if (relMap && relMap.size > 0) return relMap;
+        if (relMap instanceof Map) return relMap;
       } catch (relErr) {
         console.warn(`[bankTransactionsService] Relational learning map fallback (${ctx.clientName}):`, relErr?.message);
       }
@@ -1264,11 +1280,22 @@ export async function buildLearningMapFromReconSheet(reconSheetId, sheetsClient)
       fields: "sheets.properties.title"
     }));
 
-    const validTabs = sortReconMonthTabsNewestFirst_(
+    const candidateTabs = sortReconMonthTabsNewestFirst_(
       (meta.data.sheets || [])
         .map(s => s.properties.title)
         .filter(t => isHistoricalReconMonthTab_(t))
-    ).slice(0, 6); // Take the latest 6 historical tabs
+    );
+
+    if (candidateTabs.length === 0) return learningMap;
+
+    const cr2Resp = await withRetry(() => sheetsClient.spreadsheets.values.batchGet({
+      spreadsheetId: reconSheetId,
+      ranges: candidateTabs.map(t => `'${t}'!CR2`),
+      valueRenderOption: "FORMATTED_VALUE"
+    }));
+    const validTabs = candidateTabs
+      .filter((_, idx) => isCr2ReadyValue_(cr2Resp.data?.valueRanges?.[idx]?.values?.[0]?.[0]))
+      .slice(0, 6); // Take the latest 6 completed (CR2 = TRUE) historical tabs
 
     if (validTabs.length === 0) return learningMap;
 
@@ -1519,11 +1546,22 @@ export async function enrichUnreconciledItemPredictions({
             spreadsheetId: cleanReconId,
             fields: "sheets.properties.title"
           }));
-          const validTabs = sortReconMonthTabsNewestFirst_(
+          const candidateTabs = sortReconMonthTabsNewestFirst_(
             (meta.data.sheets || [])
               .map(s => s.properties.title)
               .filter(t => isHistoricalReconMonthTab_(t))
-          ).slice(0, 6);
+          );
+
+          if (candidateTabs.length === 0) return;
+
+          const cr2Resp = await withRetry(() => sheets.spreadsheets.values.batchGet({
+            spreadsheetId: cleanReconId,
+            ranges: candidateTabs.map(t => `'${t}'!CR2`),
+            valueRenderOption: "FORMATTED_VALUE"
+          }));
+          const validTabs = candidateTabs
+            .filter((_, idx) => isCr2ReadyValue_(cr2Resp.data?.valueRanges?.[idx]?.values?.[0]?.[0]))
+            .slice(0, 6);
 
           if (validTabs.length === 0) return;
 
@@ -1848,12 +1886,15 @@ export async function autoReconcileClientBankTransactions({
   monthKey, // optional: "YYYY-MM" or array of monthKeys
   automationCommanderSheetId,
   skipSheetWrite = false,
+  requireMonthReady = true,
+  sheets: sheetsOverride = null,
+  fetchApiTransactionsFn = null,
 }) {
   if (!clientName && !masterSheetId) {
     throw new Error("Missing clientName or masterSheetId");
   }
 
-  const sheets = await getSheetsClient();
+  const sheets = sheetsOverride || await getSheetsClient();
   let cleanMasterId = masterSheetId ? unwrapSheetId(extractSheetIdFromUrl(masterSheetId) || masterSheetId) : null;
   let cleanReconId = reconSheetId ? unwrapSheetId(extractSheetIdFromUrl(reconSheetId) || reconSheetId) : null;
   let resolvedClient = clientName ? String(clientName).trim() : "";
@@ -1967,7 +2008,60 @@ export async function autoReconcileClientBankTransactions({
     fields: "sheets.properties.title"
   }));
   const allTabs = (reconMeta.data.sheets || []).map(s => s.properties.title);
-  const monthlyTabs = sortReconMonthTabsNewestFirst_(allTabs.filter(t => /^\d{4}$/.test(t)));
+  const monthlyTabs = sortReconMonthTabsNewestFirst_(allTabs.filter(t => isHistoricalReconMonthTab_(t)));
+
+  // Gate auto-reconcile to periods marked ready (CR2 = TRUE / bank_recon_periods.is_complete = true)
+  const readyTabs = new Set();
+  if (requireMonthReady && monthlyTabs.length > 0) {
+    let readyTabsLoaded = false;
+    if (!sheetsOverride && isSupabaseConfigured() && await isSupabaseControlPlaneActive()) {
+      try {
+        const { resolveSupabaseSheetContext } = await import("./masterEngineService.js");
+        const sbCtx = await resolveSupabaseSheetContext({
+          spreadsheetId: cleanReconId,
+          clientName: resolvedClient,
+        }).catch(() => null);
+        if (sbCtx?.reconReadMode === "relational" && sbCtx?.clientId) {
+          const sb = getSupabaseAdmin();
+          const { data: perRows, error: perErr } = await sb
+            .from("bank_recon_periods")
+            .select("month_key, is_complete, raw_cr2")
+            .eq("client_id", sbCtx.clientId);
+          if (!perErr && Array.isArray(perRows)) {
+            for (const p of perRows) {
+              const mk = String(p?.month_key || "").trim();
+              if (!mk) continue;
+              const rawCr2Val = p?.raw_cr2 && typeof p.raw_cr2 === "object" ? p.raw_cr2.value : p?.raw_cr2;
+              if (p?.is_complete === true || isCr2ReadyValue_(rawCr2Val)) {
+                readyTabs.add(mk);
+              }
+            }
+            readyTabsLoaded = true;
+          }
+        }
+      } catch (relErr) {
+        console.warn("⚠️ Could not load relational recon CR2/is_complete flags, falling back to CR2 read:", relErr.message);
+      }
+    }
+
+    if (!readyTabsLoaded) {
+      try {
+        const cr2Batch = await withRetry(() => sheets.spreadsheets.values.batchGet({
+          spreadsheetId: cleanReconId,
+          ranges: monthlyTabs.map(t => `'${t}'!CR2`),
+          valueRenderOption: "FORMATTED_VALUE"
+        }));
+        (cr2Batch.data?.valueRanges || []).forEach((vr, idx) => {
+          const cr2Val = vr?.values?.[0]?.[0];
+          if (isCr2ReadyValue_(cr2Val)) {
+            readyTabs.add(monthlyTabs[idx]);
+          }
+        });
+      } catch (cr2Err) {
+        console.warn("⚠️ Could not read CR2 readiness flags for auto-reconcile (fail-closed):", cr2Err.message);
+      }
+    }
+  }
 
   let targetTabs = [];
 
@@ -1976,18 +2070,31 @@ export async function autoReconcileClientBankTransactions({
     keys.forEach(k => {
       if (/^\d{4}-\d{2}$/.test(k)) {
         const tab = `${k.slice(2, 4)}${k.slice(5, 7)}`;
-        if (monthlyTabs.includes(tab) && !targetTabs.includes(tab)) {
+        if (monthlyTabs.includes(tab) && (!requireMonthReady || readyTabs.has(tab)) && !targetTabs.includes(tab)) {
           targetTabs.push(tab);
         }
       } else if (/^\d{4}$/.test(k)) {
-        if (monthlyTabs.includes(k) && !targetTabs.includes(k)) {
+        if (monthlyTabs.includes(k) && (!requireMonthReady || readyTabs.has(k)) && !targetTabs.includes(k)) {
           targetTabs.push(k);
         }
       }
     });
   } else {
-    // Auto-detect: inspect which tabs have unreconciled items in CD4:CN, plus the latest 2 monthly tabs
-    const checkRanges = monthlyTabs.map(t => `'${t}'!CD4:CI10`);
+    const eligibleTabs = requireMonthReady
+      ? monthlyTabs.filter(t => readyTabs.has(t))
+      : monthlyTabs;
+
+    if (eligibleTabs.length === 0) {
+      return {
+        success: true,
+        clientName: resolvedClient,
+        message: "No completed (CR2 / is_complete) monthly tabs found to reconcile",
+        reconciledMonths: []
+      };
+    }
+
+    // Auto-detect: inspect which eligible tabs have unreconciled items in CD4:CN, plus the latest 2 monthly tabs (if completed)
+    const checkRanges = eligibleTabs.map(t => `'${t}'!CD4:CI10`);
     const tabsWithUnrecon = new Set();
     if (checkRanges.length > 0) {
       try {
@@ -1997,7 +2104,7 @@ export async function autoReconcileClientBankTransactions({
           valueRenderOption: "FORMATTED_VALUE"
         }));
         (batchCheck.data.valueRanges || []).forEach((vr, idx) => {
-          const tabName = monthlyTabs[idx];
+          const tabName = eligibleTabs[idx];
           const hasRows = (vr.values || []).some(row => (row[2] || row[3] || row[5]));
           if (hasRows) {
             tabsWithUnrecon.add(tabName);
@@ -2008,9 +2115,9 @@ export async function autoReconcileClientBankTransactions({
       }
     }
 
-    // Always include any tab with unreconciled items, plus the latest 2 monthly tabs
-    monthlyTabs.forEach((t, idx) => {
-      if (tabsWithUnrecon.has(t) || idx < 2) {
+    // Always include any completed tab with unreconciled items, plus the latest 2 monthly tabs (if completed)
+    eligibleTabs.forEach(t => {
+      if (tabsWithUnrecon.has(t) || monthlyTabs.indexOf(t) < 2) {
         if (!targetTabs.includes(t)) targetTabs.push(t);
       }
     });
@@ -2020,7 +2127,7 @@ export async function autoReconcileClientBankTransactions({
     return {
       success: true,
       clientName: resolvedClient,
-      message: "No active monthly tabs found to reconcile",
+      message: "No completed (CR2 / is_complete) monthly tabs found to reconcile",
       reconciledMonths: []
     };
   }
@@ -2117,7 +2224,10 @@ export async function autoReconcileClientBankTransactions({
     // Fetch live API transactions
     let apiData = null;
     try {
-      apiData = await fetchClientReconciledBankTransactions({
+      const fetchApiTxns = typeof fetchApiTransactionsFn === "function"
+        ? fetchApiTransactionsFn
+        : fetchClientReconciledBankTransactions;
+      apiData = await fetchApiTxns({
         clientName: resolvedClient,
         masterSheetId: cleanMasterId,
         reconSheetId: cleanReconId,
@@ -2218,25 +2328,27 @@ export async function autoReconcileClientBankTransactions({
       remainingUnreconCount: updateResult.nextUnreconItems.length
     });
 
-    logPmaActivity(sheets, {
-      automationCommanderSheetId,
-      clientName: resolvedClient,
-      category: "CASH_RECON",
-      action: "Auto Reconcile Bank Feeds",
-      summary: `Auto-reconciled ${tabName}: ${updateResult.matchedFromUnreconCount} cash unreconciled cleared, ${updateResult.matchedNonCashCount} non-cash cleared, ${updateResult.newAddedCount} new added`,
-      details: {
-        tabName,
-        monthKey: tabMonthKey,
-        matchedFromUnrecon: updateResult.matchedFromUnreconCount,
-        matchedNonCash: updateResult.matchedNonCashCount,
-        remainingUnrecon: updateResult.nextUnreconItems.length,
-        fallbackAddedCount: (updateResult.fallbackAddedTxns || []).length,
-        clientName: resolvedClient
-      }
-    }).catch(e => console.error("PMA log failed:", e));
+    if (!skipSheetWrite) {
+      logPmaActivity(sheets, {
+        automationCommanderSheetId,
+        clientName: resolvedClient,
+        category: "CASH_RECON",
+        action: "Auto Reconcile Bank Feeds",
+        summary: `Auto-reconciled ${tabName}: ${updateResult.matchedFromUnreconCount} cash unreconciled cleared, ${updateResult.matchedNonCashCount} non-cash cleared, ${updateResult.newAddedCount} new added`,
+        details: {
+          tabName,
+          monthKey: tabMonthKey,
+          matchedFromUnrecon: updateResult.matchedFromUnreconCount,
+          matchedNonCash: updateResult.matchedNonCashCount,
+          remainingUnrecon: updateResult.nextUnreconItems.length,
+          fallbackAddedCount: (updateResult.fallbackAddedTxns || []).length,
+          clientName: resolvedClient
+        }
+      }).catch(e => console.error("PMA log failed:", e));
+    }
 
     // If transactions were added via the high-bar safety fallback, log to Master Sheet AutoLog to raise PMA alert
-    if (updateResult.fallbackAddedTxns && updateResult.fallbackAddedTxns.length > 0 && cleanMasterId) {
+    if (!skipSheetWrite && updateResult.fallbackAddedTxns && updateResult.fallbackAddedTxns.length > 0 && cleanMasterId) {
       try {
         const nowStr = new Date().toISOString().replace("T", " ").substring(0, 19);
         const txListStr = updateResult.fallbackAddedTxns.map(t =>

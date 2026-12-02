@@ -2697,7 +2697,7 @@ export default function ToolsView({
                                 )}
                               </tr>
                               <tr style={{ background: "#f8fafc", borderTop: "1px solid #e2e8f0", fontWeight: 700 }}>
-                                <td style={{ padding: "8px 10px", color: "#475569" }}>{isAdmin ? "Difference vs Sheet" : "Difference vs Pulse"}</td>
+                                <td style={{ padding: "8px 10px", color: "#475569" }}>{isAdmin ? "Difference vs Pulse" : "Difference vs Pulse"}</td>
                                 {f.result.columnsSummary ? (
                                   f.result.columnsSummary.map(col => {
                                     const diffVal = Math.round((col.importedTotal - col.sheetTotal) * 100) / 100;

@@ -146,7 +146,14 @@ test("Cat8.1: pure_relational zero-blueprint fail-closed execution across getLiv
     if (tabName === "Confirmed" || tabName === "Pipeline") {
       assert.ok(res.data.values_grid[0].length >= 96, `Canonical fallback headers missing for ${tabName}`);
       assert.equal(res.data.values_grid[0][0], "Client");
-      assert.equal(res.data.values_grid[0][95], "Exp 3 app id");
+      assert.equal(res.data.values_grid[0][37], "Start date");
+      assert.equal(res.data.values_grid[0][38], "End date");
+      assert.equal(res.data.values_grid[0][95], "Dir inv 3 app ID");
+      assert.equal(res.data.values_grid[0][106], "Dir costs o/s");
+      if (tabName === "Pipeline") {
+        assert.equal(res.data.values_grid[0][39], "% likel.");
+        assert.equal(res.data.values_grid[0][107], "Copied to confirmed tab?");
+      }
     }
   }
 

@@ -996,3 +996,357 @@ test("F5.7 (Guarded): loadRelationalAutomatorWorkspace + commitRelationalAutomat
   assert.equal(untouchedEntry.status, "Paid");
   assert.equal(untouchedEntry.payment_date, "15-Nov-26");
 });
+
+test("F5.8 (Guarded): buildCanonicalJobTabHeaderRow emits exact non-shifted 107/108-col canonical headers (standard & JobCosting) and synthesizeJobCalcsGrid aligns PipeCalcs/ConfCalcs", async () => {
+  const { buildCanonicalJobTabHeaderRow } = await import("../../services/relationalJobsService.js");
+  const { synthesizeJobCalcsGrid } = await import("../../services/calcEngine/jobCalcsGridSynthesizer.js");
+
+  const stdConf = buildCanonicalJobTabHeaderRow("Confirmed");
+  assert.equal(stdConf.length, 107);
+  assert.equal(stdConf[3], "Date conf");
+  assert.equal(stdConf[17], "Recharged expenses (excl VAT)");
+  assert.equal(stdConf[30], "RevUnevenSplit");
+  assert.equal(stdConf[32], "Revenue (Proj total / Ongoing pm) - excl VAT");
+  assert.equal(stdConf[33], "Direct costs (Proj total / Ongoing pm) - excl VAT");
+  assert.equal(stdConf[34], "VAT?");
+  assert.equal(stdConf[35], "Project / retainer");
+  assert.equal(stdConf[36], "Prod. line");
+  assert.equal(stdConf[37], "Start date");
+  assert.equal(stdConf[38], "End date");
+  assert.equal(stdConf[39], "");
+  assert.equal(stdConf[42], "Inv 1 ref");
+  assert.equal(stdConf[46], "Inv 1 of which rechgd");
+  assert.equal(stdConf[47], "Inv 1 cost month");
+  assert.equal(stdConf[74], "Amount left to invoice");
+  assert.equal(stdConf[75], "Direct inv 1 descr.");
+  assert.equal(stdConf[95], "Dir inv 3 app ID");
+  assert.equal(stdConf[106], "Dir costs o/s");
+
+  const stdPipe = buildCanonicalJobTabHeaderRow("Pipeline");
+  assert.equal(stdPipe.length, 108);
+  assert.equal(stdPipe[3], "Date originally added to pipeline");
+  assert.equal(stdPipe[17], "");
+  assert.equal(stdPipe[36], "Prod. line");
+  assert.equal(stdPipe[37], "Start date");
+  assert.equal(stdPipe[38], "End date");
+  assert.equal(stdPipe[39], "% likel.");
+  assert.equal(stdPipe[42], "Inv 1 ref");
+  assert.equal(stdPipe[46], "");
+  assert.equal(stdPipe[47], "");
+  assert.equal(stdPipe[75], "Direct inv 1 descr.");
+  assert.equal(stdPipe[106], "Dir costs o/s");
+  assert.equal(stdPipe[107], "Copied to confirmed tab?");
+
+  const jcConf = buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: true });
+  assert.equal(jcConf[5], "Date job will start");
+  assert.equal(jcConf[6], "Date job will end");
+  assert.equal(jcConf[7], "Fixed / variable");
+  assert.equal(jcConf[8], "Job revenue");
+  assert.equal(jcConf[10], "Contractor costs");
+  assert.equal(jcConf[14], "Cont. costs check");
+  assert.equal(jcConf[20], "£ prop succ fee");
+  assert.equal(jcConf[27], "Inv no");
+
+  const jcPipe = buildCanonicalJobTabHeaderRow("Pipeline", { isJobCosting: true });
+  assert.equal(jcPipe[5], "Date job will start");
+  assert.equal(jcPipe[6], "Date job will end");
+  assert.equal(jcPipe[8], "Job revenue");
+  assert.equal(jcPipe[7], "");
+  assert.equal(jcPipe[10], "");
+
+  const calcsGrid = synthesizeJobCalcsGrid({
+    tabName: "PipeCalcs",
+    sourceValuesGrid: [stdPipe],
+    tenantKeyInfo: { fy_start_date: "2026-04-01", revenue_spread_method: "EvenByMonth" },
+  });
+  assert.equal(calcsGrid[0][3], "Date originally added to pipeline");
+  assert.equal(calcsGrid[0][36], "Prod. line");
+  assert.equal(calcsGrid[0][37], "Start date");
+  assert.equal(calcsGrid[0][38], "End date");
+  assert.equal(calcsGrid[0][39], "% likel.");
+  assert.equal(calcsGrid[0][107], "Copied to confirmed tab?");
+});
+
+test("F5.9 (Guarded): pure_relational JobCosting formula restoration & in-memory evaluation recomputes AG/AH/AL/AM/AO without overwriting custom formulas", async () => {
+  const {
+    refreshClientCalcTabsInMemory,
+  } = await import("../../services/nativeGridWorkspace.js");
+  const { restoreJobCostingDerivedFormulasForEditedCol_ } = await import("../../services/nativeCrmAutomatorService.js");
+  const { buildCanonicalJobTabHeaderRow } = await import("../../services/relationalJobsService.js");
+
+  const pipeHdr = buildCanonicalJobTabHeaderRow("Pipeline", { isJobCosting: true });
+  const confHdr = buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: true });
+
+  const pipeVals = [pipeHdr, new Array(108).fill(""), new Array(108).fill("")];
+  const pipeForms = [pipeHdr.slice(), new Array(108).fill(""), new Array(108).fill("")];
+
+  // Row 2: historical drifted static values with missing formulas
+  pipeVals[1][0] = "Client JC";
+  pipeVals[1][1] = "Job A";
+  pipeVals[1][2] = "JC-001";
+  pipeVals[1][5] = 46327; // 2026-11-01
+  pipeVals[1][6] = 46356; // 2026-11-30
+  pipeVals[1][8] = 8000;
+  pipeVals[1][32] = 5000; // stale pre-fix AG
+  pipeVals[1][33] = 3000; // stale pre-fix AH
+  pipeVals[1][35] = "Project";
+  pipeVals[1][37] = 46296; // stale AL (2026-10-01)
+  pipeVals[1][38] = 46326; // stale AM (2026-10-31)
+  pipeVals[1][39] = 0.75;
+
+  // Row 3: custom formula AG3 (=I3+R3) that must never be clobbered
+  pipeVals[2][0] = "Client JC";
+  pipeVals[2][1] = "Job Custom";
+  pipeVals[2][2] = "JC-002";
+  pipeVals[2][8] = 10000;
+  pipeVals[2][17] = 1500;
+  pipeForms[2][32] = "=I3+R3";
+  pipeVals[2][32] = 11500;
+
+  const pipeTab = new NativeGridTab({
+    sheetRole: "client",
+    name: "Pipeline",
+    valuesGrid: pipeVals,
+    formulasGrid: pipeForms,
+  });
+  const confTab = new NativeGridTab({
+    sheetRole: "client",
+    name: "Confirmed",
+    valuesGrid: [confHdr, new Array(107).fill("")],
+    formulasGrid: [confHdr.slice(), new Array(107).fill("")],
+  });
+  const pipeCalcsTab = new NativeGridTab({
+    sheetRole: "client",
+    name: "PipeCalcs",
+    valuesGrid: [pipeHdr.slice()],
+    formulasGrid: [pipeHdr.slice()],
+  });
+  const confCalcsTab = new NativeGridTab({
+    sheetRole: "client",
+    name: "ConfCalcs",
+    valuesGrid: [confHdr.slice()],
+    formulasGrid: [confHdr.slice()],
+  });
+
+  // Restore missing derived formulas after edits to F (6), G (7), I (9)
+  restoreJobCostingDerivedFormulasForEditedCol_(pipeTab, 2, 6, false);
+  restoreJobCostingDerivedFormulasForEditedCol_(pipeTab, 2, 7, false);
+  restoreJobCostingDerivedFormulasForEditedCol_(pipeTab, 2, 9, false);
+  restoreJobCostingDerivedFormulasForEditedCol_(pipeTab, 3, 9, false);
+
+  assert.equal(pipeTab.getFormula(2, 33), "=I2");
+  assert.equal(pipeTab.getFormula(2, 38), "=F2");
+  assert.equal(pipeTab.getFormula(2, 39), "=G2");
+  assert.equal(pipeTab.getFormula(3, 33), "=I3+R3", "Custom AG formula preserved untouched");
+
+  const clientTabs = {
+    Confirmed: confTab,
+    ConfCalcs: confCalcsTab,
+    Pipeline: pipeTab,
+    PipeCalcs: pipeCalcsTab,
+    _tenantKeyInfo: {
+      fy_start_date: "2026-04-01",
+      revenue_spread_method: "EvenByMonth",
+      job_costing_style: "JobCosting",
+      standard_charge_out_rate: 800,
+      contractor_day_rate: 400,
+    },
+  };
+
+  await refreshClientCalcTabsInMemory(
+    { clientId: "test-jc-f59", phase9CalcMode: "pure_relational" },
+    clientTabs,
+    { includeConf: true, includePipe: true }
+  );
+
+  assert.equal(pipeTab.valuesGrid[1][32], 8000, "AG2 recalculated from I2");
+  assert.equal(pipeTab.valuesGrid[1][33], 4800, "AH2 recalculated using KeyInfo!$D$12/$D$13");
+  assert.equal(pipeTab.valuesGrid[1][37], 46327, "AL2 recalculated from F2");
+  assert.equal(pipeTab.valuesGrid[1][38], 46356, "AM2 recalculated from G2");
+  assert.equal(pipeTab.valuesGrid[1][40], "", "AO2 error check cleared");
+  assert.equal(pipeTab.valuesGrid[2][32], 11500, "Custom AG3 formula evaluated properly");
+  assert.equal(pipeCalcsTab.valuesGrid[1][32], 8000, "PipeCalcs picked up refreshed AG2 revenue");
+});
+
+test("F5.10 (Guarded): Outgoings Row 112 ZERO marker skipped, already-copied Pipeline job does not re-trigger Copy, and CRMComp pulse_snapshot separates projOrRet & copiedToConfirmed", async () => {
+  const { evaluateRelationalCrmDomain } = await import("../../services/relationalComparisonEngine.js");
+  const { buildCanonicalJobTabHeaderRow } = await import("../../services/relationalJobsService.js");
+
+  // 1. Outgoings Row 112 (ZERO? -->) inside contractor bounds emits zero skipped/error gap logs
+  const keyInfoTab = makeKeyInfoTab("Client Cat5 F510");
+  const alertTab = makeAlertTab();
+  alertTab.setCell(82, 2, "Yes"); // B82 = copyToConfFlag ("Yes")
+  const outVals = Array.from({ length: 114 }, () => new Array(10).fill(""));
+  outVals[0][0] = "Category";
+  outVals[0][6] = new Date(2026, 4, 1);
+  outVals[2][0] = "Contractors";
+  outVals[3][0] = "Contractor One";
+  outVals[111][0] = "";
+  outVals[111][3] = "ZERO? -->";
+  outVals[111][6] = "ZERO";
+  outVals[112][0] = "Total contractor cost";
+  const outTab = new NativeGridTab({ sheetRole: "client", name: "Outgoings", valuesGrid: outVals, formulasGrid: outVals });
+  const gapRes = evaluateAuditAllOutgoingsGaps_({
+    keyInfoTab,
+    alertTab,
+    outgoingsTab: outTab,
+    nowDate: new Date(2026, 4, 15),
+  });
+  assert.equal(
+    gapRes.logs.some((l) => /row 112/i.test(l)),
+    false,
+    "Row 112 ZERO? --> config row skipped cleanly"
+  );
+
+  // 2. evaluateUpdateCheckedRows_ skips Copy to Confirmed when Pipeline already marked Yes AND job exists in Confirmed
+  const confHdr = buildCanonicalJobTabHeaderRow("Confirmed");
+  const pipeHdr = buildCanonicalJobTabHeaderRow("Pipeline");
+  const confRow = new Array(107).fill("");
+  confRow[0] = "Alpha";
+  confRow[1] = "Existing Deal";
+  confRow[2] = "DEAL-900";
+  const pipeRow = new Array(108).fill("");
+  pipeRow[0] = "Alpha";
+  pipeRow[1] = "Existing Deal";
+  pipeRow[2] = "DEAL-900";
+  pipeRow[107] = "Yes";
+
+  const crmVals = Array.from({ length: 10 }, () => new Array(46).fill(""));
+  crmVals[1][1] = "Pipeline";
+  crmVals[3][0] = "Dashboard compare";
+  crmVals[4][0] = "Update?";
+  crmVals[3][1] = "Actions required";
+  crmVals[4][1] = "Client";
+  crmVals[4][2] = "Job name";
+  crmVals[4][3] = "Project code";
+  crmVals[4][40] = "Copied to confirmed tab?";
+  crmVals[4][41] = "Ready to copy?";
+  crmVals[5][0] = true;
+  crmVals[5][1] = "Alpha";
+  crmVals[5][2] = "Existing Deal";
+  crmVals[5][3] = "DEAL-900";
+  crmVals[5][40] = "Yes";
+  crmVals[5][41] = "Yes";
+
+  const confTab2 = new NativeGridTab({ sheetRole: "client", name: "Confirmed", valuesGrid: [confHdr, confRow], formulasGrid: [confHdr, confRow] });
+  const pipeTab2 = new NativeGridTab({ sheetRole: "client", name: "Pipeline", valuesGrid: [pipeHdr, pipeRow], formulasGrid: [pipeHdr, pipeRow] });
+  const crmCompTab = new NativeGridTab({ sheetRole: "master", name: "CRMComp", valuesGrid: crmVals, formulasGrid: crmVals });
+  const crmCopyRes = evaluateUpdateCheckedRows_({
+    crmCompTab,
+    alertTab,
+    keyInfoTab,
+    confirmedTab: confTab2,
+    pipelineTab: pipeTab2,
+    expectedStageName: "Pipeline",
+  });
+  assert.equal(
+    crmCopyRes.logs.some((l) => /Copied Pipeline|Skipped Copy/i.test(l)),
+    false,
+    "Already-copied Pipeline job existing in Confirmed must not re-run Copy to Confirmed"
+  );
+  assert.equal(confTab2.getLastRow(), 2, "Confirmed row count unchanged");
+
+  // 3. evaluateRelationalCrmDomain separates pulse_snapshot.projOrRet (AW) and copiedToConfirmed (DU)
+  const crmCompSeed = Array.from({ length: 6 }, () => new Array(215).fill(""));
+  crmCompSeed[1][0] = 60;
+  crmCompSeed[1][1] = "Pipeline";
+  crmCompSeed[1][2] = 44000;
+  crmCompSeed[1][4] = true;
+  crmCompSeed[4][23] = "Client";
+  crmCompSeed[4][24] = "Job name";
+  crmCompSeed[4][25] = "Project code";
+  crmCompSeed[4][26] = "Revenue (Proj total / Ongoing pm) - excl VAT";
+  crmCompSeed[4][27] = "Direct costs (Proj total / Ongoing pm) - excl VAT";
+  crmCompSeed[4][28] = "Start date";
+  crmCompSeed[4][29] = "End date";
+  crmCompSeed[4][30] = "% likel.";
+  crmCompSeed[4][31] = "Status";
+  crmCompSeed[4][32] = "Project / retainer";
+  crmCompSeed[4][40] = "Project code";
+  crmCompSeed[4][41] = "Client";
+  crmCompSeed[4][42] = "Job name";
+  crmCompSeed[4][43] = "Revenue (Proj total / Ongoing pm) - excl VAT";
+  crmCompSeed[4][44] = "Direct costs (Proj total / Ongoing pm) - excl VAT";
+  crmCompSeed[4][45] = "Start date";
+  crmCompSeed[4][46] = "End date";
+  crmCompSeed[4][47] = "% likel.";
+  crmCompSeed[4][48] = "Project / retainer";
+  crmCompSeed[4][49] = "VAT?";
+  crmCompSeed[4][116] = "Client";
+  crmCompSeed[4][117] = "Job name";
+  crmCompSeed[4][118] = "Project code";
+  crmCompSeed[4][119] = "Revenue (Proj total / Ongoing pm) - excl VAT";
+  crmCompSeed[4][120] = "Direct costs (Proj total / Ongoing pm) - excl VAT";
+  crmCompSeed[4][121] = "Start date";
+  crmCompSeed[4][122] = "End date";
+  crmCompSeed[4][123] = "% likel.";
+  crmCompSeed[4][124] = "Copied to confirmed tab?";
+  crmCompSeed[4][127] = "Project / retainer";
+  crmCompSeed[4][128] = "VAT?";
+
+  const crmListSeed = Array.from({ length: 4 }, () => new Array(145).fill(""));
+  crmListSeed[1][0] = "Other";
+  crmListSeed[1][27] = "Client";
+  crmListSeed[1][28] = "Job name";
+  crmListSeed[1][29] = "Project code";
+  crmListSeed[1][30] = "Revenue";
+  crmListSeed[1][31] = "Direct costs";
+  crmListSeed[1][32] = "Start date";
+  crmListSeed[1][33] = "End date";
+  crmListSeed[1][34] = "Likelihood";
+  crmListSeed[1][35] = "Status";
+  crmListSeed[1][36] = "Project / retainer";
+  crmListSeed[1][107] = "Likelihood 100%";
+  const pipeListHdrs = [
+    "Client",
+    "Job name",
+    "Project code",
+    "Revenue (Proj total / Ongoing pm) - excl VAT",
+    "Direct costs (Proj total / Ongoing pm) - excl VAT",
+    "Start date",
+    "End date",
+    "% likel.",
+    "Status",
+    "Project / retainer",
+  ];
+  for (let hi = 0; hi < pipeListHdrs.length; hi++) {
+    crmListSeed[2][124 + hi] = pipeListHdrs[hi];
+  }
+
+  const pipeCalcsGrid = [pipeHdr, new Array(108).fill("")];
+  pipeCalcsGrid[1][0] = "Alpha";
+  pipeCalcsGrid[1][1] = "Copied Deal";
+  pipeCalcsGrid[1][2] = "DEAL-900";
+  pipeCalcsGrid[1][32] = 9999; // triggers mismatch vs CRM 5000
+  pipeCalcsGrid[1][35] = "Project";
+  pipeCalcsGrid[1][37] = 46296;
+  pipeCalcsGrid[1][38] = 46326;
+  pipeCalcsGrid[1][39] = 0.8;
+  pipeCalcsGrid[1][107] = "Yes";
+
+  const crmEval = evaluateRelationalCrmDomain({
+    clientId: "cid-f510",
+    clientName: "Test F510",
+    crmMode: "Pipeline",
+    crmListSeed,
+    crmCompSeed,
+    pipeCalcsGrid,
+    masterBundle: {
+      config: {
+        crm_raw_headers: ["Client", "Job name", "Project code", "Revenue", "Direct costs", "Start date", "End date", "Likelihood", "Status", "Project / retainer"],
+      },
+      crmDeals: [
+        {
+          id: "deal-900",
+          sort_order: 1,
+          raw_row: ["Alpha", "Copied Deal", "DEAL-900", 5000, 0, 46296, 46326, 0.8, "Open", "Project"],
+        },
+      ],
+    },
+  });
+
+  const dashFlagged = crmEval.flaggedRows.find((r) => r.side === "app_vs_pulse");
+  assert.ok(dashFlagged, "CRM comparison emitted flagged app_vs_pulse row");
+  assert.equal(dashFlagged.pulse_snapshot.projOrRet, "Project", "AW mapped to pulse_snapshot.projOrRet");
+  assert.equal(dashFlagged.pulse_snapshot.copiedToConfirmed, "Yes", "DU mapped to pulse_snapshot.copiedToConfirmed");
+});

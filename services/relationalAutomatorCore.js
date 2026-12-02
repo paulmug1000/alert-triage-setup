@@ -42,6 +42,7 @@ import {
   NativeGridTab,
   loadClientNativeTabs,
   refreshClientCalcTabsInMemory,
+  evaluateJobCostingTabFormulasInMemory,
   flushClientNativeTabs,
 } from "./nativeGridWorkspace.js";
 import {
@@ -1981,6 +1982,9 @@ export async function commitRelationalAutomatorWorkspace(
   for (const tabObj of allTabObjs) {
     if (tabObj.name === "Confirmed" || tabObj.name === "Pipeline") {
       if (!tabObj.dirty) continue;
+      if (ctx?.phase9CalcMode === "pure_relational") {
+        await evaluateJobCostingTabFormulasInMemory(ctx, workspace, tabObj);
+      }
       const tr = tracking.jobsByTab?.[tabObj.name];
       const calcsTab = tabObj.name === "Pipeline" ? workspace.PipeCalcs : workspace.ConfCalcs;
       const delta = computeRelationalJobsTabDelta_(ctx, tabObj.name, tabObj, tr, { calcsTab });

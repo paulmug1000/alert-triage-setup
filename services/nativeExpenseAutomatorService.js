@@ -2719,7 +2719,10 @@ export function evaluateAuditAllOutgoingsGaps_({
 
     for (let r = 0; r < maxRow; r++) {
       const rowNameLower = String(values[r]?.[0] || "").trim().toLowerCase();
+      const rowMarkerD = String(values[r]?.[3] || "").trim().toUpperCase();
       if (
+        r + 1 === 112 ||
+        rowMarkerD === "ZERO? -->" ||
         r + 1 === 225 ||
         r + 1 === 226 ||
         rowNameLower === "recharged expenses (forecast)" ||

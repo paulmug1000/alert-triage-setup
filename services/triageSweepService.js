@@ -1244,7 +1244,9 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
                   (shtClient && shtJob ? pipelineJobMapRel.get(`name:${shtClient}|${shtJob}`) : null) ||
                   (!isDash ? null : (crmCode ? pipelineJobMapRel.get(`code:${crmCode}`) : null) || (crmClient && crmJob ? pipelineJobMapRel.get(`name:${crmClient}|${crmJob}`) : null));
                 const shtLikely = p.likelihood !== undefined && String(p.likelihood).trim() !== "" ? p.likelihood : meta?.likely;
-                const shtCopied = p.copiedToConfirmed !== undefined && String(p.copiedToConfirmed).trim() !== "" ? p.copiedToConfirmed : meta?.copiedToConf;
+                const shtCopied = isDash
+                  ? (meta?.copiedToConf ?? (/^(yes|no)$/i.test(String(p.copiedToConfirmed || "").trim()) ? p.copiedToConfirmed : ""))
+                  : (p.copiedToConfirmed !== undefined && String(p.copiedToConfirmed).trim() !== "" ? p.copiedToConfirmed : meta?.copiedToConf);
                 if (isPipelineJobSuppressed(shtLikely, shtCopied)) continue;
               }
 
@@ -1257,7 +1259,7 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
                 : [app.projectCode ?? "", app.client ?? "", app.job ?? "", app.revenue ?? "", app.directCosts ?? "", app.startDate ?? "", app.endDate ?? "", app.likelihood ?? "", app.status ?? "", app.projOrRet ?? ""]
               ).map((val, idx) => String(formatCellForDisplay("master", "CRMComp", row0, (isDash ? 23 : 150) + idx, val) ?? ""));
               const sheetData = (isDash
-                ? [p.projectCode ?? "", p.client ?? "", p.job ?? "", p.revenue ?? "", p.directCosts ?? "", p.startDate ?? "", p.endDate ?? "", p.likelihood ?? "", p.copiedToConfirmed ?? ""]
+                ? [p.projectCode ?? "", p.client ?? "", p.job ?? "", p.revenue ?? "", p.directCosts ?? "", p.startDate ?? "", p.endDate ?? "", p.likelihood ?? "", p.projOrRet ?? p.copiedToConfirmed ?? ""]
                 : [p.client ?? "", p.job ?? "", p.projectCode ?? "", p.revenue ?? "", p.directCosts ?? "", p.startDate ?? "", p.endDate ?? "", p.likelihood ?? "", p.copiedToConfirmed ?? "", p.dateAdded ?? "", p.leadSource ?? "", p.productLine ?? "", p.vat ?? ""]
               ).map((val, idx) => String(formatCellForDisplay("master", "CRMComp", row0, (isDash ? 40 : 135) + idx, val) ?? ""));
 

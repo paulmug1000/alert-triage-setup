@@ -993,6 +993,118 @@ export async function loadClientNativeTabs(sheetsApi, ctx, tabNames = ["Confirme
  * flushing intermediate writes to Postgres or recomputing `Dashboard`/`Cash`/`VAT`.
  * Preserves pending `mutationPhases`, `dirty` flags, and `formulasGrid`.
  */
+/**
+ * Evaluates in-cell formulas on `Confirmed` / `Pipeline` tabs (used for JobCosting
+ * tenants whose `pure_relational` path synthesizes `ConfCalcs`/`PipeCalcs`
+ * instead of invoking `recalculateClientGrids` across `Confirmed`/`Pipeline`).
+ */
+export async function evaluateJobCostingTabFormulasInMemory(
+  ctx,
+  clientTabs,
+  tabObj,
+  { maxRow1 = null } = {}
+) {
+  if (!tabObj || !Array.isArray(tabObj.valuesGrid) || !Array.isArray(tabObj.formulasGrid)) {
+    return false;
+  }
+  const activeMax = Math.max(
+    findLastActiveClientJobRow_(tabObj.valuesGrid, 105),
+    findLastActiveClientJobRow_(tabObj.formulasGrid, 105)
+  );
+  const limitR = Math.min(
+    tabObj.formulasGrid.length,
+    Number.isInteger(maxRow1) && maxRow1 > 0 ? maxRow1 : activeMax + 4
+  );
+  let hasFormula = false;
+  for (let r = 1; r < limitR && !hasFormula; r++) {
+    const fRow = tabObj.formulasGrid[r];
+    if (!Array.isArray(fRow)) continue;
+    for (let c = 0; c < fRow.length; c++) {
+      const f = fRow[c];
+      if (typeof f === "string" && f.startsWith("=")) {
+        hasFormula = true;
+        break;
+      }
+    }
+  }
+  if (!hasFormula) return false;
+
+  const { loadTenantKeyInfo, projectTenantKeyInfoToClientKeyInfoGrid } = await import("./tenantKeyInfoService.js");
+  const grids = Object.create(null);
+
+  if (clientTabs?._keyInfoRec?.values_grid?.length > 0) {
+    grids.KeyInfo = {
+      values: clientTabs._keyInfoRec.values_grid,
+      formulas:
+        Array.isArray(clientTabs._keyInfoRec.formulas_grid) && clientTabs._keyInfoRec.formulas_grid.length > 0
+          ? clientTabs._keyInfoRec.formulas_grid
+          : clientTabs._keyInfoRec.values_grid,
+      notes: clientTabs._keyInfoRec.notes_grid || {},
+    };
+  } else {
+    let tki = clientTabs?._tenantKeyInfo || null;
+    if (!tki && ctx?.clientId) {
+      tki = (await loadTenantKeyInfo(ctx.clientId).catch(() => null)) || null;
+      if (clientTabs && typeof clientTabs === "object") clientTabs._tenantKeyInfo = tki;
+    }
+    const kiGrid = projectTenantKeyInfoToClientKeyInfoGrid(tki || {}, []);
+    grids.KeyInfo = { values: kiGrid, formulas: kiGrid, notes: {} };
+  }
+
+  const tName = tabObj.name;
+  const vGrid = cloneGrid2D_(tabObj.valuesGrid || []);
+  const fGrid = cloneGrid2D_(tabObj.formulasGrid || []);
+  const preservedFormulaValues = new Map();
+  const coreSet = new Set(["KeyInfo", tName]);
+
+  for (let r = 1; r < Math.min(fGrid.length, limitR); r++) {
+    const fRow = fGrid[r] || [];
+    for (let c = 0; c < fRow.length; c++) {
+      const f = fRow[c];
+      if (typeof f !== "string" || !f.startsWith("=")) continue;
+      const curV = vGrid[r]?.[c];
+      let refsExternal = false;
+      if (f.includes("!")) {
+        const stripped = f.replace(/"(?:""|[^"])*"/g, "");
+        const matches = stripped.matchAll(/(?:'([^']+)'|([A-Za-z0-9_]+))!/g);
+        for (const m of matches) {
+          const refTab = m[1] || m[2];
+          if (refTab && !coreSet.has(refTab)) {
+            refsExternal = true;
+            break;
+          }
+        }
+      }
+      if (
+        (refsExternal || /IMPORTRANGE\s*\(/i.test(f)) &&
+        curV !== "" &&
+        curV !== null &&
+        curV !== undefined &&
+        !(typeof curV === "string" && curV.startsWith("#VALUE! (Cannot coerce 'Symbol("))
+      ) {
+        preservedFormulaValues.set(`${tName}!${r},${c}`, curV);
+      }
+      if (refsExternal) continue;
+      if (vGrid[r]) vGrid[r][c] = "";
+    }
+  }
+
+  grids[tName] = {
+    values: vGrid,
+    formulas: fGrid,
+    notes: tabObj.notesGrid || {},
+  };
+
+  recalculateClientGrids(grids, {
+    onlyTabs: new Set([tName]),
+    unaffectedTabs: new Set(["KeyInfo"]),
+    preservedFormulaValues,
+  });
+
+  tabObj.valuesGrid = grids[tName].values;
+  return true;
+}
+
 export async function refreshClientCalcTabsInMemory(
   ctx,
   clientTabs,
@@ -1020,6 +1132,7 @@ export async function refreshClientCalcTabsInMemory(
     clientTabs._tenantKeyInfo = tki;
 
     if (doConf) {
+      await evaluateJobCostingTabFormulasInMemory(ctx, clientTabs, clientTabs.Confirmed);
       clientTabs.ConfCalcs.valuesGrid = synthesizeJobCalcsGrid({
         tabName: "ConfCalcs",
         sourceValuesGrid: clientTabs.Confirmed.valuesGrid || [],
@@ -1027,6 +1140,7 @@ export async function refreshClientCalcTabsInMemory(
       });
     }
     if (doPipe) {
+      await evaluateJobCostingTabFormulasInMemory(ctx, clientTabs, clientTabs.Pipeline);
       clientTabs.PipeCalcs.valuesGrid = synthesizeJobCalcsGrid({
         tabName: "PipeCalcs",
         sourceValuesGrid: clientTabs.Pipeline.valuesGrid || [],

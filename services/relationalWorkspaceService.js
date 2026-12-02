@@ -379,7 +379,8 @@ export async function getLiveClientTabGrid_(
           }
         }
         if (hdrArr.length === 0 && (jobsList.length > 0 || strictNoFallback)) {
-          hdrArr = buildCanonicalJobTabHeaderRow(tabName);
+          const isJobCostingTenant = jobsList.some((j) => Boolean(j?.is_job_costing));
+          hdrArr = buildCanonicalJobTabHeaderRow(tabName, { isJobCosting: isJobCostingTenant });
         }
         if (bundle && (jobsList.length > 0 || hdrArr.length > 0)) {
           const baseHdrGrid = hdrArr.length > 0 ? [hdrArr] : [];

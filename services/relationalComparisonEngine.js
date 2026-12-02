@@ -2103,6 +2103,7 @@ export function evaluateRelationalCrmDomain({
 
   const aoHeaders = crmCompHeaderRow5.slice(40, 50);
   const aoToDmMap = aoHeaders.map((h) => matchInRow0(h, dmHeaders));
+  const copiedDmIdx = matchInRow0("Copied to confirmed tab?", dmHeaders);
 
   const pipelineNumEq = (pulseVal, crmVal) => {
     if (gsValEq(pulseVal, crmVal)) return true;
@@ -2125,6 +2126,7 @@ export function evaluateRelationalCrmDomain({
 
     const aoRow = aoToDmMap.map((idx) => (matchedDm && idx >= 0 ? (matchedDm[idx] ?? "") : ""));
     const [AO, AP, AQ, AR, AS, AT, AU, AV, AW, AX] = aoRow;
+    const matchedCopiedToConf = matchedDm && copiedDmIdx >= 0 ? (matchedDm[copiedDmIdx] ?? "") : "";
 
     const AY = !isBlankCell(Z) && isBlankCell(AO) ? 1 : "";
     const hasAO = !isBlankCell(AO);
@@ -2234,7 +2236,8 @@ export function evaluateRelationalCrmDomain({
           startDate: AT,
           endDate: AU,
           likelihood: AV,
-          copiedToConfirmed: AW,
+          projOrRet: AW,
+          copiedToConfirmed: isConfMode ? "" : matchedCopiedToConf,
           vat: AX,
         },
         action_payload: {

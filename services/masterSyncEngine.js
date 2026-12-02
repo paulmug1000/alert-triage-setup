@@ -208,7 +208,7 @@ export async function ensureFreshMasterComparisons(
         const isPureRel = ctx.phase9CalcMode === "pure_relational";
         const latestRelUpdatedMs_ = async () => {
           const stamps = await Promise.all(
-            ["pulse_jobs", "pulse_outgoing_items", "pulse_contractor_entries", "tenant_key_info"].map(async (tbl) => {
+            ["pulse_jobs", "pulse_job_invoices", "pulse_job_expenses", "pulse_outgoing_items", "pulse_contractor_entries", "tenant_key_info"].map(async (tbl) => {
               try {
                 const { data } = await supabase
                   .from(tbl)
@@ -1529,7 +1529,7 @@ export async function dispatchDueNativeMasterSyncs({
         return Promise.all(
           namesList.map(async (cName) => {
             const cRow = supabaseClientRowByName.get(cName);
-            if (!cRow?.id) return { clientName: cName, jobsMs: 0, expenseMs: 0 };
+            if (!cRow?.id) return { clientName: cName, jobsMs: 0, invoiceMs: 0, expenseMs: 0 };
             const probeLatest = async (tbl) => {
               try {
                 const { data } = await supabase
@@ -1544,8 +1544,10 @@ export async function dispatchDueNativeMasterSyncs({
                 return 0;
               }
             };
-            const [jobsMs, outgMs, contrMs, tkiMs] = await Promise.all([
+            const [jobsMs, invMs, expMs, outgMs, contrMs, tkiMs] = await Promise.all([
               probeLatest("pulse_jobs"),
+              probeLatest("pulse_job_invoices"),
+              probeLatest("pulse_job_expenses"),
               probeLatest("pulse_outgoing_items"),
               probeLatest("pulse_contractor_entries"),
               probeLatest("tenant_key_info"),
@@ -1554,7 +1556,8 @@ export async function dispatchDueNativeMasterSyncs({
               clientName: cName,
               clientId: cRow.id,
               jobsMs: Math.max(jobsMs, tkiMs),
-              expenseMs: Math.max(jobsMs, outgMs, contrMs, tkiMs),
+              invoiceMs: Math.max(jobsMs, invMs, tkiMs),
+              expenseMs: Math.max(jobsMs, expMs, outgMs, contrMs, tkiMs),
             };
           })
         );
@@ -1661,10 +1664,14 @@ export async function dispatchDueNativeMasterSyncs({
       }
 
       const maxClientJobsUpdatedByClient = new Map();
+      const maxInvoiceSheetsUpdatedByClient = new Map();
       const maxExpenseSheetsUpdatedByClient = new Map();
       for (const stamp of pureRelStamps || []) {
         if (stamp.jobsMs > (maxClientJobsUpdatedByClient.get(stamp.clientName) || 0)) {
           maxClientJobsUpdatedByClient.set(stamp.clientName, stamp.jobsMs);
+        }
+        if (stamp.invoiceMs > (maxInvoiceSheetsUpdatedByClient.get(stamp.clientName) || 0)) {
+          maxInvoiceSheetsUpdatedByClient.set(stamp.clientName, stamp.invoiceMs);
         }
         if (stamp.expenseMs > (maxExpenseSheetsUpdatedByClient.get(stamp.clientName) || 0)) {
           maxExpenseSheetsUpdatedByClient.set(stamp.clientName, stamp.expenseMs);
@@ -1679,6 +1686,9 @@ export async function dispatchDueNativeMasterSyncs({
           if (ms > (maxClientJobsUpdatedByClient.get(r.client_name) || 0)) {
             maxClientJobsUpdatedByClient.set(r.client_name, ms);
           }
+          if (ms > (maxInvoiceSheetsUpdatedByClient.get(r.client_name) || 0)) {
+            maxInvoiceSheetsUpdatedByClient.set(r.client_name, ms);
+          }
         }
         if (r.sheet_role === "recon" || (r.sheet_role === "client" && EXPENSE_TABS.has(r.tab_name))) {
           if (ms > (maxExpenseSheetsUpdatedByClient.get(r.client_name) || 0)) {
@@ -1690,8 +1700,13 @@ export async function dispatchDueNativeMasterSyncs({
         if (!r.client_name || supabaseClientRowByName.get(r.client_name)?.client_compute_mode !== "native") continue;
         const ms = r.updated_at ? new Date(r.updated_at).getTime() : 0;
         if (Number.isNaN(ms) || ms <= 0) continue;
-        if (JOB_TABS.has(r.tab_name) && ms > (maxClientJobsUpdatedByClient.get(r.client_name) || 0)) {
-          maxClientJobsUpdatedByClient.set(r.client_name, ms);
+        if (JOB_TABS.has(r.tab_name)) {
+          if (ms > (maxClientJobsUpdatedByClient.get(r.client_name) || 0)) {
+            maxClientJobsUpdatedByClient.set(r.client_name, ms);
+          }
+          if (ms > (maxInvoiceSheetsUpdatedByClient.get(r.client_name) || 0)) {
+            maxInvoiceSheetsUpdatedByClient.set(r.client_name, ms);
+          }
         }
         if (EXPENSE_TABS.has(r.tab_name) && ms > (maxExpenseSheetsUpdatedByClient.get(r.client_name) || 0)) {
           maxExpenseSheetsUpdatedByClient.set(r.client_name, ms);
@@ -1731,7 +1746,7 @@ export async function dispatchDueNativeMasterSyncs({
                 label: "Invoice",
                 flagKey: "inv_preflight",
                 runCol: "last_inv_run",
-                maxLocalUpdatedMs: maxClientJobsUpdatedByClient.get(item.clientName) || 0,
+                maxLocalUpdatedMs: maxInvoiceSheetsUpdatedByClient.get(item.clientName) || maxClientJobsUpdatedByClient.get(item.clientName) || 0,
               },
               {
                 type: "expense",

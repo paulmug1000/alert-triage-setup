@@ -4159,60 +4159,105 @@ export async function preloadClientRelationalJobsBundle(
  * `pulse_job_invoices`, `pulse_job_expenses`, and stored `tabHeaders`) without
  * reading `master_sheet_grids` or Google Sheets.
  */
-export function buildCanonicalJobTabHeaderRow(tabName = "Confirmed") {
-  const row = new Array(107).fill("");
+export function buildCanonicalJobTabHeaderRow(tabName = "Confirmed", { isJobCosting = false } = {}) {
+  const isPipeline = tabName === "Pipeline";
+  const row = new Array(isPipeline ? 108 : 107).fill("");
   row[0] = "Client";
   row[1] = "Job name";
   row[2] = "Project code";
-  row[3] = tabName === "Pipeline" ? "Date added" : "Date conf";
+  row[3] = isPipeline ? "Date originally added to pipeline" : "Date conf";
   row[4] = "Lead src";
-  row[30] = "Notes";
+  if (isJobCosting) {
+    row[5] = "Date job will start";
+    row[6] = "Date job will end";
+    row[8] = "Job revenue";
+    if (!isPipeline) {
+      row[7] = "Fixed / variable";
+      row[10] = "Contractor costs";
+      row[12] = "Equiv no of days in project";
+      row[13] = "Equiv contr costs";
+      row[14] = "Cont. costs check";
+      row[16] = "External costs";
+      row[19] = "% prop succ fee";
+      row[20] = "£ prop succ fee";
+      row[21] = "Prop succ. fee rec";
+      row[27] = "Inv no";
+    }
+  }
+  if (!isPipeline) {
+    row[17] = "Recharged expenses (excl VAT)";
+  }
+  row[30] = "RevUnevenSplit";
   row[32] = "Revenue (Proj total / Ongoing pm) - excl VAT";
-  row[33] = "Recharged expenses (excl VAT)";
+  row[33] = "Direct costs (Proj total / Ongoing pm) - excl VAT";
   row[34] = "VAT?";
   row[35] = "Project / retainer";
-  row[36] = "Start date";
-  row[37] = "End date";
-  if (tabName === "Pipeline") row[39] = "Likelihood";
-  row[40] = "Contract length";
+  row[36] = "Prod. line";
+  row[37] = "Start date";
+  row[38] = "End date";
+  if (isPipeline) {
+    row[39] = "% likel.";
+  }
   row[41] = "Project invoice 1 / monthly retainer (excl VAT)";
-  row[42] = "Inv 1 of which rechgd";
+  row[42] = "Inv 1 ref";
   row[43] = "Inv 1 SEND date";
   row[44] = "Inv 1 days to pay";
   row[45] = "Inv 1 status";
-  row[46] = "Inv 1 paid date";
-  row[47] = "Inv 1 ref";
+  if (!isPipeline) {
+    row[46] = "Inv 1 of which rechgd";
+    row[47] = "Inv 1 cost month";
+  }
   row[48] = "Project invoice 2 (excl VAT)";
-  row[49] = "Inv 2 of which rechgd";
+  row[49] = "Inv 2 ref";
   row[50] = "Inv 2 SEND date";
   row[51] = "Inv 2 days to pay";
   row[52] = "Inv 2 status";
-  row[53] = "Inv 2 paid date";
-  row[54] = "Inv 2 ref";
+  if (!isPipeline) {
+    row[53] = "Inv 2 of which rechgd";
+    row[54] = "Inv 2 cost month";
+  }
   row[55] = "Project invoice 3 (excl VAT)";
-  row[56] = "Inv 3 SEND date";
-  row[57] = "Inv 3 days to pay";
-  row[58] = "Inv 3 status";
-  row[59] = "Inv 3 paid date";
-  row[60] = "Inv 3 ref";
-  row[61] = "Direct costs (Proj total / Ongoing pm) - excl VAT";
-  row[75] = "Direct cost 1 (excl VAT)";
-  row[76] = "Exp 1 description";
-  row[77] = "Exp 1 VAT?";
-  row[78] = "Exp 1 REC date";
-  row[79] = "Exp 1 PAY date";
-  row[80] = "Exp 1 status";
-  row[81] = "Exp 1 app id";
-  row[82] = "Direct cost 2 (excl VAT)";
-  row[89] = "Direct cost 3 (excl VAT)";
-  row[95] = "Exp 3 app id";
+  row[56] = "Inv 3 ref";
+  row[57] = "Inv 3 SEND date";
+  row[58] = "Inv 3 days to pay";
+  row[59] = "Inv 3 status";
+  if (!isPipeline) {
+    row[60] = "Inv 3 of which rechgd";
+    row[61] = "Inv 3 cost month";
+  }
+  row[74] = "Amount left to invoice";
+  row[75] = "Direct inv 1 descr.";
+  row[76] = "Direct inv 1 amt";
+  row[77] = "Dir inv. 1 VAT?";
+  row[78] = "Direct inv 1 rec date";
+  row[79] = "Dir inv 1 days to pay";
+  row[80] = "Dir inv 1 status";
+  row[81] = "Dir inv 1 app ID";
+  row[82] = "Direct inv 2 descr.";
+  row[83] = "Direct inv 2 amt";
+  row[84] = "Dir inv. 2 VAT?";
+  row[85] = "Direct inv 2 rec date";
+  row[86] = "Dir inv 2 days to pay";
+  row[87] = "Dir inv 2 status";
+  row[88] = "Dir inv 2 app ID";
+  row[89] = "Direct inv 3 descr.";
+  row[90] = "Direct inv 3 amt";
+  row[91] = "Dir inv. 3 VAT?";
+  row[92] = "Direct inv 3 rec date";
+  row[93] = "Dir inv 3 days to pay";
+  row[94] = "Dir inv 3 status";
+  row[95] = "Dir inv 3 app ID";
+  row[106] = "Dir costs o/s";
+  if (isPipeline) {
+    row[107] = "Copied to confirmed tab?";
+  }
   return row;
 }
 
 export function buildRelationalFormattedTabRowsFromBundle(
   bundle,
   tabName = "Confirmed",
-  { useCalcsTab = false, maxColLimit = null } = {}
+  { useCalcsTab = false, maxColLimit = null, isJobCosting = null } = {}
 ) {
   if (!bundle) return { rows: [], notesByRowCol: {} };
   const isPipeline = tabName === "Pipeline";
@@ -4221,21 +4266,29 @@ export function buildRelationalFormattedTabRowsFromBundle(
   const useCalcs = Boolean(useCalcsTab && hasCalcs);
   const displayTabName = useCalcs ? calcsTabName : tabName;
 
+  const jobsList = isPipeline ? (bundle.jobsByTab?.Pipeline || []) : (bundle.jobsByTab?.Confirmed || []);
+  const resolvedIsJobCosting =
+    typeof isJobCosting === "boolean"
+      ? isJobCosting
+      : Boolean(
+          jobsList.some((j) => Boolean(j?.is_job_costing)) ||
+            (bundle.jobsByTab?.Confirmed || []).some((j) => Boolean(j?.is_job_costing)) ||
+            (bundle.jobsByTab?.Pipeline || []).some((j) => Boolean(j?.is_job_costing))
+        );
+
   const rawHeaderSparse =
     (useCalcs && bundle.tabHeaders?.[calcsTabName]) ||
     bundle.tabHeaders?.[tabName] ||
     {};
   let headerRow = reconstructHeaderArrayFromSparse_(rawHeaderSparse);
   if (headerRow.length === 0) {
-    headerRow = buildCanonicalJobTabHeaderRow(tabName);
+    headerRow = buildCanonicalJobTabHeaderRow(tabName, { isJobCosting: resolvedIsJobCosting });
   }
   if (Number.isInteger(maxColLimit) && maxColLimit >= 0 && headerRow.length > maxColLimit + 1) {
     headerRow = headerRow.slice(0, maxColLimit + 1);
   }
   const trimmedHeader = trimTrailingEmptyGridCells_(headerRow);
   const headerStubGrid = [headerRow];
-
-  const jobsList = isPipeline ? (bundle.jobsByTab?.Pipeline || []) : (bundle.jobsByTab?.Confirmed || []);
   const tabTypeKey = isPipeline ? "pipeline" : "confirmed";
   const bridgeLayoutMap = bundle.bridgeLayoutByTab?.[tabName] || null;
   const invDefs = getInvoiceSlotDefs_(tabName);

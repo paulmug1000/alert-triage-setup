@@ -1145,24 +1145,24 @@ export async function loadNativeClientTabRecordsBatch(
     const bpSkipSet = isPureRel
       ? valuesOnly && !includeNotes
         ? new Set([
-            "KeyInfo",
-            "Confirmed",
-            "Pipeline",
-            "ConfCalcs",
-            "PipeCalcs",
-            "Monthly",
-            "Salaries",
-            "Outgoings",
-            "OutgNotes",
-            "NBtoFind",
-            "Budget",
-            "Performance",
-            "Dashboard",
-            "GPbyPL",
-            "VAT",
-            "Cash",
-            "Year0Data",
-          ])
+          "KeyInfo",
+          "Confirmed",
+          "Pipeline",
+          "ConfCalcs",
+          "PipeCalcs",
+          "Monthly",
+          "Salaries",
+          "Outgoings",
+          "OutgNotes",
+          "NBtoFind",
+          "Budget",
+          "Performance",
+          "Dashboard",
+          "GPbyPL",
+          "VAT",
+          "Cash",
+          "Year0Data",
+        ])
         : new Set(["ConfCalcs", "PipeCalcs", "Monthly", "KeyInfo"])
       : new Set();
     const bpReqTabs = reqTabs.filter((t) => !bpSkipSet.has(t));
@@ -1218,6 +1218,11 @@ export async function loadNativeClientTabRecordsBatch(
     ? buildClientHeaderYmLookups({ rollups: inputsBundle.rollups, inputsBundle })
     : null;
 
+  const isJobCostingTenant =
+    String(tenantKeyInfo?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
+    Boolean((jobsBundle?.jobsByTab?.Confirmed || []).some((j) => Boolean(j?.is_job_costing))) ||
+    Boolean((jobsBundle?.jobsByTab?.Pipeline || []).some((j) => Boolean(j?.is_job_costing)));
+
   const outByTab = {};
   for (const tabName of reqTabs) {
     const bpExpanded = expandBlueprintRow_(bpByTab.get(tabName), tabName, { valuesOnly });
@@ -1227,7 +1232,10 @@ export async function loadNativeClientTabRecordsBatch(
 
     if ((tabName === "Confirmed" || tabName === "Pipeline") && jobsBundle) {
       const jobs = tabName === "Pipeline" ? jobsBundle.jobsByTab?.Pipeline || [] : jobsBundle.jobsByTab?.Confirmed || [];
-      const effBaseVals = baseVals.length > 0 ? baseVals : [buildCanonicalJobTabHeaderRow(tabName)];
+      const effBaseVals =
+        baseVals.length > 0
+          ? baseVals
+          : [buildCanonicalJobTabHeaderRow(tabName, { isJobCosting: isJobCostingTenant })];
       const baseJobsModel = parseTabGridToRelationalModel({
         clientId: ctx.clientId,
         clientName: ctx.clientName,
@@ -1512,7 +1520,7 @@ export async function loadNativeClientTabRecordsBatch(
 
     if ((tabName === "ConfCalcs" || tabName === "PipeCalcs") && source === "db" && jobsBundle && (isPureRel || !bpExpanded)) {
       const srcTabName = tabName === "PipeCalcs" ? "Pipeline" : "Confirmed";
-      const srcFallbackHdr = buildCanonicalJobTabHeaderRow(srcTabName);
+      const srcFallbackHdr = buildCanonicalJobTabHeaderRow(srcTabName, { isJobCosting: isJobCostingTenant });
       let srcValues = outByTab[srcTabName]?.values_grid || null;
       if (!srcValues) {
         const srcJobs = srcTabName === "Pipeline" ? jobsBundle.jobsByTab?.Pipeline || [] : jobsBundle.jobsByTab?.Confirmed || [];

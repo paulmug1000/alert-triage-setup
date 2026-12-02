@@ -362,6 +362,53 @@ export function ensureJobCostingRowFormulas_(
   }
 }
 
+export function restoreJobCostingDerivedFormulasForEditedCol_(sheetTab, rowNum, col1, isConfirmed) {
+  if (!sheetTab || !rowNum || rowNum < 2 || !col1) return;
+  let targets = null;
+  if (isConfirmed) {
+    if (col1 === 6) {
+      targets = { 38: `=F${rowNum}`, 41: `=if(AL${rowNum}>AM${rowNum},"Err","")` };
+    } else if (col1 === 7) {
+      targets = { 39: `=G${rowNum}`, 41: `=if(AL${rowNum}>AM${rowNum},"Err","")` };
+    } else if (col1 === 9) {
+      targets = {
+        13: `=I${rowNum}/KeyInfo!$D$12`,
+        11: `=M${rowNum}*KeyInfo!$D$13`,
+        14: `=M${rowNum}*KeyInfo!$D$13`,
+        15: `=N${rowNum}-K${rowNum}`,
+        21: `=(I${rowNum}-Q${rowNum})*T${rowNum}`,
+        33: `=if(I${rowNum}=0,"",I${rowNum})`,
+        34: `=if(K${rowNum}+Q${rowNum}+U${rowNum}=0,"",K${rowNum}+Q${rowNum}+U${rowNum})`,
+      };
+    } else if (col1 === 11 || col1 === 17 || col1 === 20) {
+      targets = {
+        15: `=N${rowNum}-K${rowNum}`,
+        21: `=(I${rowNum}-Q${rowNum})*T${rowNum}`,
+        34: `=if(K${rowNum}+Q${rowNum}+U${rowNum}=0,"",K${rowNum}+Q${rowNum}+U${rowNum})`,
+      };
+    }
+  } else {
+    if (col1 === 6) {
+      targets = { 38: `=F${rowNum}`, 41: `=if(AL${rowNum}>AM${rowNum},"Err","")` };
+    } else if (col1 === 7) {
+      targets = { 39: `=G${rowNum}`, 41: `=if(AL${rowNum}>AM${rowNum},"Err","")` };
+    } else if (col1 === 9) {
+      targets = {
+        33: `=I${rowNum}`,
+        34: `=if(AG${rowNum}="","",((AG${rowNum}/KeyInfo!$D$12)*KeyInfo!$D$13)+(AG${rowNum}*0.1))`,
+      };
+    }
+  }
+  if (!targets) return;
+  for (const [targetColStr, formula] of Object.entries(targets)) {
+    const targetCol1 = Number(targetColStr);
+    const curF = typeof sheetTab.getFormula === "function" ? sheetTab.getFormula(rowNum, targetCol1) : "";
+    if (!curF) {
+      sheetTab.setCell(rowNum, targetCol1, formula, { isFormula: true });
+    }
+  }
+}
+
 export function clearJobRowPreservingFormulas_(sheetTab, targetRow, isConfirmed, headers, keyInfoTab = null) {
   const invClearCols = isConfirmed ? 21 : 19;
   if (!isJobCostingSheet_(headers, keyInfoTab)) {
@@ -1926,6 +1973,14 @@ export function evaluateUpdateCheckedRows_({
               if (isJobCosting && [11, 13, 14, 15, 21, 33, 34, 38, 39, 41].includes(colToUpdate)) continue;
               const isCrmTextCol = [1, 2, 3, 5, 37].includes(colToUpdate) || colToUpdate === actualSourceIdCol;
               sourceTab.setCell(targetRow, colToUpdate, sanitizeSheetCell_(effectiveVal), { isRef: isCrmTextCol });
+              if (isJobCosting) {
+                restoreJobCostingDerivedFormulasForEditedCol_(
+                  sourceTab,
+                  targetRow,
+                  colToUpdate,
+                  sourceSheetName === "Confirmed"
+                );
+              }
               wasUpdated = true;
 
               const oldVal =
@@ -2029,7 +2084,16 @@ export function evaluateUpdateCheckedRows_({
         const isPipelineMode = modeClean === "pipeline" || modeClean === "pipeandconf";
         const isCopyEnabled = String(copyToConfFlag).trim().toLowerCase() === "yes";
         const isReadyToCopy = String(sourceValue).trim().toLowerCase() === "yes";
-        if (isPipeline && isPipelineMode && isCopyEnabled && isReadyToCopy) {
+        let alreadyMarkedCopiedAndInConfirmed = false;
+        if (isPipeline && isPipelineMode && isCopyEnabled && isReadyToCopy && targetRowIndex !== -1 && copiedStatusColDest > 0) {
+          const existingCopiedVal = String(
+            sourceTab.getValues(targetRowIndex + 2, copiedStatusColDest, 1, 1)?.[0]?.[0] || ""
+          ).trim().toLowerCase();
+          if (existingCopiedVal === "yes" && confirmedTab && isJobInConfirmed_(confirmedTab, uniqueIdToFind)) {
+            alreadyMarkedCopiedAndInConfirmed = true;
+          }
+        }
+        if (isPipeline && isPipelineMode && isCopyEnabled && isReadyToCopy && !alreadyMarkedCopiedAndInConfirmed) {
           const dynamicData = {};
           for (let j = 0; j < discrepancyDataNumCols; j++) {
             const headerIndex = dataStartCol - 1 + j;
@@ -2121,9 +2185,9 @@ export function evaluateUpdateCheckedRows_({
                 result.jobsToCheck.push(uniqueIdToFind);
               }
             }
+            wasUpdated = true;
           }
           result.logs.push(copyLog);
-          wasUpdated = true;
         }
       }
 
@@ -2401,6 +2465,14 @@ export function evaluateUpdateCheckedRowsRight_({
               if (isJobCosting && [11, 13, 14, 15, 21, 33, 34, 38, 39, 41].includes(colToUpdate)) continue;
               const isCrmTextCol = [1, 2, 3, 5, 37].includes(colToUpdate) || colToUpdate === actualSourceIdCol;
               sourceTab.setCell(targetRow, colToUpdate, sanitizeSheetCell_(effectiveVal), { isRef: isCrmTextCol });
+              if (isJobCosting) {
+                restoreJobCostingDerivedFormulasForEditedCol_(
+                  sourceTab,
+                  targetRow,
+                  colToUpdate,
+                  sourceSheetName === "Confirmed"
+                );
+              }
               wasUpdated = true;
 
               const oldVal =
@@ -2505,7 +2577,16 @@ export function evaluateUpdateCheckedRowsRight_({
         const isPipelineMode = modeClean === "pipeline" || modeClean === "pipeandconf";
         const isCopyEnabled = String(copyToConfFlag).trim().toLowerCase() === "yes";
         const isReadyToCopy = String(sourceValue).trim().toLowerCase() === "yes";
-        if (isPipeline && isPipelineMode && isCopyEnabled && isReadyToCopy) {
+        let alreadyMarkedCopiedAndInConfirmed = false;
+        if (isPipeline && isPipelineMode && isCopyEnabled && isReadyToCopy && targetRowIndex !== -1 && copiedStatusColDest > 0) {
+          const existingCopiedVal = String(
+            sourceTab.getValues(targetRowIndex + 2, copiedStatusColDest, 1, 1)?.[0]?.[0] || ""
+          ).trim().toLowerCase();
+          if (existingCopiedVal === "yes" && confirmedTab && isJobInConfirmed_(confirmedTab, uniqueIdToFind)) {
+            alreadyMarkedCopiedAndInConfirmed = true;
+          }
+        }
+        if (isPipeline && isPipelineMode && isCopyEnabled && isReadyToCopy && !alreadyMarkedCopiedAndInConfirmed) {
           const dynamicData = {};
           for (let j = 0; j < discrepancyDataNumCols; j++) {
             const headerIndex = dataStartCol - 1 + j;
@@ -2596,9 +2677,9 @@ export function evaluateUpdateCheckedRowsRight_({
                 result.jobsToCheck.push(uniqueIdToFind);
               }
             }
+            wasUpdated = true;
           }
           result.logs.push(copyLog);
-          wasUpdated = true;
         }
       }
 
@@ -3528,23 +3609,23 @@ export async function runNativeCrmSequenceDirect(
           hasCrmErrors = true;
           if (!firstCrmError) firstCrmError = preInstantGuard.reason;
         } else {
-        const invGapRes = evaluateAuditInvoiceGaps_({
-          keyInfoTab,
-          alertTab,
-          confirmedTab: clientTabs.Confirmed,
-          pipelineTab: clientTabs.Pipeline,
-          confCalcsTab: clientTabs.ConfCalcs,
-          pipeCalcsTab: clientTabs.PipeCalcs,
-          nowDate,
-        });
-        if (invGapRes.hasError || invGapRes.error) {
-          cleanSlateLogs.push(`Error: Audit Invoice Gaps - ${invGapRes.error}`);
-          hasCrmErrors = true;
-          if (!firstCrmError) firstCrmError = `Error: Audit Invoice Gaps - ${invGapRes.error}`;
-        } else if (invGapRes.count > 0) {
-          msg += ` | Inv Gaps: ${invGapRes.count}`;
-          cleanSlateLogs.push(`[CRM Automation] Auto-generated ${invGapRes.count} new invoices for Clean Slate jobs.`);
-        }
+          const invGapRes = evaluateAuditInvoiceGaps_({
+            keyInfoTab,
+            alertTab,
+            confirmedTab: clientTabs.Confirmed,
+            pipelineTab: clientTabs.Pipeline,
+            confCalcsTab: clientTabs.ConfCalcs,
+            pipeCalcsTab: clientTabs.PipeCalcs,
+            nowDate,
+          });
+          if (invGapRes.hasError || invGapRes.error) {
+            cleanSlateLogs.push(`Error: Audit Invoice Gaps - ${invGapRes.error}`);
+            hasCrmErrors = true;
+            if (!firstCrmError) firstCrmError = `Error: Audit Invoice Gaps - ${invGapRes.error}`;
+          } else if (invGapRes.count > 0) {
+            msg += ` | Inv Gaps: ${invGapRes.count}`;
+            cleanSlateLogs.push(`[CRM Automation] Auto-generated ${invGapRes.count} new invoices for Clean Slate jobs.`);
+          }
         }
 
         const expGapRes = evaluateAuditAllOutgoingsGaps_({

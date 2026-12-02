@@ -790,11 +790,14 @@ export async function preloadClientRelationalProactiveBundle(
   for (const r of bpHeadersRes?.data || []) {
     if (r?.tab_name) headerByTab.set(r.tab_name, Array.isArray(r.row0) ? r.row0 : []);
   }
+  const isJobCostingTenant =
+    String(tkiLoaded?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
+    Boolean((jobsRows || []).some((j) => Boolean(j?.is_job_costing)));
   if (!headerByTab.has("Confirmed") && includeJobs) {
-    headerByTab.set("Confirmed", buildCanonicalJobTabHeaderRow("Confirmed"));
+    headerByTab.set("Confirmed", buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: isJobCostingTenant }));
   }
   if (!headerByTab.has("Pipeline") && includeJobs) {
-    headerByTab.set("Pipeline", buildCanonicalJobTabHeaderRow("Pipeline"));
+    headerByTab.set("Pipeline", buildCanonicalJobTabHeaderRow("Pipeline", { isJobCosting: isJobCostingTenant }));
   }
   if (includeInputs || includeFinancials) {
     const rowMapToArray_ = (obj) => {

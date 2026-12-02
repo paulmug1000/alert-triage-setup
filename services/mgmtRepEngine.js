@@ -535,6 +535,11 @@ export async function computeNativeMgmtRepForClient({
     cashGrid = finViewMod.sliceFinancialTabValues(cashRec, "Cash", { startRow0: 0, endRow0: 79, startCol0: 0, endCol0: 70, formatted: true });
     cashUnfmt = finViewMod.sliceFinancialTabValues(cashRec, "Cash", { startRow0: 0, endRow0: 79, startCol0: 0, endCol0: 70, formatted: false });
 
+    const isJobCostingTenant =
+      String(tki?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
+      Boolean((jobsBundle?.jobsByTab?.Confirmed || []).some((j) => Boolean(j?.is_job_costing))) ||
+      Boolean((jobsBundle?.jobsByTab?.Pipeline || []).some((j) => Boolean(j?.is_job_costing)));
+
     const projConf = jobsMod.projectPhase8ModelToTabGrid({
       tabName: "Confirmed",
       jobs: jobsBundle?.jobsByTab?.Confirmed || [],
@@ -542,7 +547,7 @@ export async function computeNativeMgmtRepForClient({
       expensesByJobId: jobsBundle?.expensesByJobId,
       retainerPeriodsByJobId: jobsBundle?.retainerPeriodsByJobId,
       bridgeLayoutByEntityKey: jobsBundle?.bridgeLayoutByTab?.Confirmed || null,
-      baseValuesGrid: [jobsMod.buildCanonicalJobTabHeaderRow("Confirmed")],
+      baseValuesGrid: [jobsMod.buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: isJobCostingTenant })],
     });
     const projPipe = jobsMod.projectPhase8ModelToTabGrid({
       tabName: "Pipeline",
@@ -551,7 +556,7 @@ export async function computeNativeMgmtRepForClient({
       expensesByJobId: jobsBundle?.expensesByJobId,
       retainerPeriodsByJobId: jobsBundle?.retainerPeriodsByJobId,
       bridgeLayoutByEntityKey: jobsBundle?.bridgeLayoutByTab?.Pipeline || null,
-      baseValuesGrid: [jobsMod.buildCanonicalJobTabHeaderRow("Pipeline")],
+      baseValuesGrid: [jobsMod.buildCanonicalJobTabHeaderRow("Pipeline", { isJobCosting: isJobCostingTenant })],
     });
 
     const confCalcs = synthMod.synthesizeJobCalcsGrid({

@@ -1573,6 +1573,35 @@ export async function setClientComputeMode(clientName, mode) {
   return upd;
 }
 
+/**
+ * 100% read-only in-memory AST formula evaluator over relational + blueprint grids.
+ * Never persists grids, blueprints, or metadata back to Supabase or Google Sheets.
+ */
+export async function evaluateClientAstShadowInMemory(
+  ctx,
+  { source = "db", changedTabs = CORE_CLIENT_TABS, includeNotes = true } = {}
+) {
+  if (!ctx?.clientId) return null;
+  const relRecords = await loadNativeClientTabRecordsBatch(ctx, CORE_CLIENT_TABS, {
+    source,
+    valuesOnly: false,
+    includeNotes,
+  });
+  const shadowGrids = cloneFormulaEntryMap_(relRecords);
+  const preservedFormulaValues = wipeFormulaValuesForRecompute_(shadowGrids);
+  const reconGrids = shadowGrids.Cash?.formulas
+    ? await extractReferencedReconGrids_(ctx, [shadowGrids.Cash.formulas], { source })
+    : null;
+
+  const calcMeta = recalculateClientGrids(shadowGrids, {
+    changedTabs: Array.isArray(changedTabs) && changedTabs.length > 0 ? changedTabs : CORE_CLIENT_TABS,
+    reconGrids,
+    preservedFormulaValues,
+  });
+
+  return { shadowGrids, relRecords, calcMeta };
+}
+
 export async function runShadowClientCalcCheck(ctx, changedTabs = [], referenceGrids = {}) {
   if (!ctx?.clientId) return null;
   const schema = await checkPhase6NativeComputeSchemaStatus();

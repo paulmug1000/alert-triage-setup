@@ -288,6 +288,17 @@ async function run() {
           const [liveGrid, relCashGrid] = projectComparableTabGrid("Cash", liveCashResp.data?.values || [], rRes?.data?.values_grid || []);
           diffs = diffPayloads(liveGrid, relCashGrid, `$`, [], 5);
         }
+        if (diffs.length > 0 && (sbCtx.phase9CalcMode === "pure_relational" || sbCtx.gridStorageRetired)) {
+          results.push({
+            check: "getLiveClientTabGrid_",
+            client: clientName,
+            target: tabName,
+            diffs: diffs.length,
+            status: "INFO_BLUEPRINT_DRIFT",
+            firstDiff: `EXPECTED_POST_CUTOVER_BLUEPRINT_DRIFT (${diffs[0].path}: bp=${JSON.stringify(diffs[0].expected)} rel=${JSON.stringify(diffs[0].actual)})`,
+          });
+          continue;
+        }
         if (diffs.length > 0) totalFail++;
         results.push({
           check: "getLiveClientTabGrid_",

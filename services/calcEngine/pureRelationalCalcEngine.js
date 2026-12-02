@@ -665,6 +665,7 @@ async function upsertInChunks_(supabase, table, rows, onConflict) {
 
 function buildStatementUpsertRows_(clientId, clientName, statementType, existingRows, computedRows, computedFyTotals, nowIso) {
   const existingByRow = new Map(existingRows.map((r) => [Number(r.row_index), r]));
+  const processedRowNums = new Set();
   const out = [];
 
   for (const [rKey, arr36] of Object.entries(computedRows)) {
@@ -672,6 +673,7 @@ function buildStatementUpsertRows_(clientId, clientName, statementType, existing
     if (!Number.isInteger(rNum) || rNum <= 0) continue;
     const prev = existingByRow.get(rNum);
     if (!prev) continue; // Preserve existing schema/row topology verbatim
+    processedRowNums.add(rNum);
 
     const fy1 = arr36.slice(0, 12);
     const fy2 = arr36.slice(12, 24);
@@ -681,6 +683,7 @@ function buildStatementUpsertRows_(clientId, clientName, statementType, existing
     const t3 = computedFyTotals?.[2]?.[rKey] ?? prev.fy3_total;
 
     const rawRow = Array.isArray(prev.raw_row) ? [...prev.raw_row] : new Array(50).fill("");
+    while (rawRow.length < 50) rawRow.push("");
     for (let i = 0; i < 12; i++) {
       rawRow[6 + i] = fy1[i];
       rawRow[21 + i] = fy2[i];
@@ -707,6 +710,50 @@ function buildStatementUpsertRows_(clientId, clientName, statementType, existing
       updated_at: nowIso,
     });
   }
+
+  // Persist FY-total-only rows (e.g., Performance R66/R67, Dashboard scenario delta totals R155..R198)
+  if (Array.isArray(computedFyTotals)) {
+    const fyOnlyKeys = new Set();
+    for (const fyMap of computedFyTotals) {
+      if (!fyMap || typeof fyMap !== "object") continue;
+      for (const k of Object.keys(fyMap)) fyOnlyKeys.add(k);
+    }
+    for (const rKey of fyOnlyKeys) {
+      const rNum = Number(rKey.slice(1));
+      if (!Number.isInteger(rNum) || rNum <= 0 || processedRowNums.has(rNum)) continue;
+      const prev = existingByRow.get(rNum);
+      if (!prev) continue;
+      processedRowNums.add(rNum);
+
+      const t1 = computedFyTotals?.[0]?.[rKey] ?? prev.fy1_total;
+      const t2 = computedFyTotals?.[1]?.[rKey] ?? prev.fy2_total;
+      const t3 = computedFyTotals?.[2]?.[rKey] ?? prev.fy3_total;
+
+      const rawRow = Array.isArray(prev.raw_row) ? [...prev.raw_row] : new Array(50).fill("");
+      while (rawRow.length < 50) rawRow.push("");
+      if (t1 !== null && t1 !== undefined) rawRow[19] = t1;
+      if (t2 !== null && t2 !== undefined) rawRow[34] = t2;
+      if (t3 !== null && t3 !== undefined) rawRow[49] = t3;
+
+      out.push({
+        client_id: clientId,
+        client_name: clientName,
+        statement_type: statementType,
+        row_index: rNum,
+        section: prev.section || "",
+        line_label: prev.line_label || "",
+        fy1_months: Array.isArray(prev.fy1_months) ? prev.fy1_months : rawRow.slice(6, 18),
+        fy1_total: typeof t1 === "number" && Number.isFinite(t1) ? t1 : null,
+        fy2_months: Array.isArray(prev.fy2_months) ? prev.fy2_months : rawRow.slice(21, 33),
+        fy2_total: typeof t2 === "number" && Number.isFinite(t2) ? t2 : null,
+        fy3_months: Array.isArray(prev.fy3_months) ? prev.fy3_months : rawRow.slice(36, 48),
+        fy3_total: typeof t3 === "number" && Number.isFinite(t3) ? t3 : null,
+        raw_row: rawRow,
+        updated_at: nowIso,
+      });
+    }
+  }
+
   return out;
 }
 
@@ -828,7 +875,7 @@ export async function recalculateClientPureRelational({
       "gp_by_pl",
       inputs.existingStatements.filter((r) => r.statement_type === "gp_by_pl"),
       result.gpByPlResult.rows,
-      null,
+      result.gpByPlResult.fyTotals,
       nowIso
     ),
   ];
@@ -836,25 +883,33 @@ export async function recalculateClientPureRelational({
   // 3. VAT rows
   const vatByRow = new Map((inputs.existingVatRows || []).map((r) => [Number(r.row_index), r]));
   const vatUpserts = [];
+  const sumVat12_ = (slice) => slice.reduce((acc, v) => acc + toNumOrZero(v), 0);
   for (const [rKey, arr36] of Object.entries(result.vatResult.rows)) {
     const rNum = Number(rKey.slice(1));
     const prev = vatByRow.get(rNum);
     if (!prev) continue;
-    const rawRow = Array.isArray(prev.raw_row) ? [...prev.raw_row] : new Array(48).fill("");
+    const fy1 = arr36.slice(0, 12);
+    const fy2 = arr36.slice(12, 24);
+    const fy3 = arr36.slice(24, 36);
+    const rawRow = Array.isArray(prev.raw_row) ? [...prev.raw_row] : new Array(50).fill("");
+    while (rawRow.length < 50) rawRow.push("");
     for (let i = 0; i < 12; i++) {
-      rawRow[6 + i] = arr36[i];
-      rawRow[21 + i] = arr36[12 + i];
-      rawRow[36 + i] = arr36[24 + i];
+      rawRow[6 + i] = fy1[i];
+      rawRow[21 + i] = fy2[i];
+      rawRow[36 + i] = fy3[i];
     }
+    rawRow[19] = sumVat12_(fy1);
+    rawRow[34] = sumVat12_(fy2);
+    rawRow[49] = sumVat12_(fy3);
     vatUpserts.push({
       client_id: clientId,
       client_name: resolvedName,
       row_index: rNum,
       scheme: prev.scheme || "",
       line_label: prev.line_label || "",
-      fy1_months: arr36.slice(0, 12),
-      fy2_months: arr36.slice(12, 24),
-      fy3_months: arr36.slice(24, 36),
+      fy1_months: fy1,
+      fy2_months: fy2,
+      fy3_months: fy3,
       raw_row: rawRow,
       updated_at: nowIso,
     });
@@ -1180,20 +1235,24 @@ export function comparePureRelationalWithStored({ inputs, result, tolerance = 0.
   };
 
   const RATIO_ROWS_PERF = new Set([37, 45, 49, 51, 78, 81, 83]);
-  const RATIO_ROWS_DASH = new Set([20, 28, 32, 34, 42, 46, 48, 52, 69, 75, 109, 114, 124, 132, 140, 148]);
+  const RATIO_ROWS_DASH = new Set([20, 28, 32, 34, 42, 46, 48, 52, 69, 75, 109, 114, 124, 132, 140, 148, 164, 168, 184, 188, 204, 208]);
+  const RATIO_ROWS_DASH_FY_ONLY = new Set([170, 190, 210]);
   const RATIO_ROWS_GP = new Set([57, 75, 93, 111]);
 
-  const compareStmts = (tabLabel, stmtType, computedRows, computedFyTotals, ratioSet) => {
+  const compareStmts = (tabLabel, stmtType, computedRows, computedFyTotals, ratioSet, fyRatioSet = null) => {
     const byR = new Map(
       (inputs.existingStatements || [])
         .filter((r) => r.statement_type === stmtType)
         .map((r) => [Number(r.row_index), r])
     );
+    const checkedRows = new Set();
     for (const [rKey, arr36] of Object.entries(computedRows)) {
       const rNum = Number(rKey.slice(1));
       const base = byR.get(rNum);
       if (!base) continue;
+      checkedRows.add(rNum);
       const isRatio = ratioSet.has(rNum);
+      const isFyRatio = isRatio || Boolean(fyRatioSet?.has(rNum));
       for (let m = 0; m < 36; m++) {
         const fy = Math.floor(m / 12);
         const band = fy === 0 ? base.fy1_months : fy === 1 ? base.fy2_months : base.fy3_months;
@@ -1205,7 +1264,28 @@ export function comparePureRelationalWithStored({ inputs, result, tolerance = 0.
         for (let fy = 0; fy < 3; fy++) {
           const actTot = computedFyTotals[fy]?.[rKey];
           if (actTot !== undefined && expTotals[fy] !== null && expTotals[fy] !== undefined) {
-            checkCell(tabLabel, rNum, `FY${fy + 1}_tot`, actTot, expTotals[fy], isRatio);
+            checkCell(tabLabel, rNum, `FY${fy + 1}_tot`, actTot, expTotals[fy], isFyRatio);
+          }
+        }
+      }
+    }
+    if (Array.isArray(computedFyTotals)) {
+      const fyOnlyKeys = new Set();
+      for (const fyMap of computedFyTotals) {
+        if (!fyMap || typeof fyMap !== "object") continue;
+        for (const k of Object.keys(fyMap)) fyOnlyKeys.add(k);
+      }
+      for (const rKey of fyOnlyKeys) {
+        const rNum = Number(rKey.slice(1));
+        if (checkedRows.has(rNum)) continue;
+        const base = byR.get(rNum);
+        if (!base) continue;
+        const isFyRatio = ratioSet.has(rNum) || Boolean(fyRatioSet?.has(rNum));
+        const expTotals = [base.fy1_total, base.fy2_total, base.fy3_total];
+        for (let fy = 0; fy < 3; fy++) {
+          const actTot = computedFyTotals[fy]?.[rKey];
+          if (actTot !== undefined && expTotals[fy] !== null && expTotals[fy] !== undefined) {
+            checkCell(tabLabel, rNum, `FY${fy + 1}_tot`, actTot, expTotals[fy], isFyRatio);
           }
         }
       }
@@ -1213,11 +1293,13 @@ export function comparePureRelationalWithStored({ inputs, result, tolerance = 0.
   };
 
   compareStmts("Performance", "performance", result.performanceResult.rows, result.performanceResult.fyTotals, RATIO_ROWS_PERF);
-  compareStmts("Dashboard", "dashboard", result.dashboardResult.rows, result.dashboardResult.fyTotals, RATIO_ROWS_DASH);
-  compareStmts("GPbyPL", "gp_by_pl", result.gpByPlResult.rows, null, RATIO_ROWS_GP);
+  compareStmts("Dashboard", "dashboard", result.dashboardResult.rows, result.dashboardResult.fyTotals, RATIO_ROWS_DASH, RATIO_ROWS_DASH_FY_ONLY);
+  compareStmts("GPbyPL", "gp_by_pl", result.gpByPlResult.rows, result.gpByPlResult.fyTotals, RATIO_ROWS_GP);
 
   // VAT
   const vatByR = new Map((inputs.existingVatRows || []).map((r) => [Number(r.row_index), r]));
+  const sumVatSlice_ = (arr, s, e) => arr.slice(s, e).reduce((acc, v) => acc + toNumOrZero(v), 0);
+  const vatTotCols = [19, 34, 49];
   for (const [rKey, arr36] of Object.entries(result.vatResult.rows)) {
     const rNum = Number(rKey.slice(1));
     const base = vatByR.get(rNum);
@@ -1227,6 +1309,12 @@ export function comparePureRelationalWithStored({ inputs, result, tolerance = 0.
       const band = fy === 0 ? base.fy1_months : fy === 1 ? base.fy2_months : base.fy3_months;
       const exp = Array.isArray(band) ? band[m % 12] : "";
       checkCell("VAT", rNum, `M${m}`, arr36[m], exp, false);
+    }
+    for (let fy = 0; fy < 3; fy++) {
+      const expTot = base.raw_row?.[vatTotCols[fy]];
+      if (expTot !== undefined && expTot !== null && expTot !== "") {
+        checkCell("VAT", rNum, `FY${fy + 1}_tot`, sumVatSlice_(arr36, fy * 12, fy * 12 + 12), expTot, false);
+      }
     }
   }
 

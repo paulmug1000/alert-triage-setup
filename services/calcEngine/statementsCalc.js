@@ -103,17 +103,17 @@ export function computePerformance({
 
   const taxRateCashByFy = Array.isArray(perfMeta.taxRateCashByFy)
     ? [
-        toNumOrZero(perfMeta.taxRateCashByFy[0] ?? 0.2),
-        toNumOrZero(perfMeta.taxRateCashByFy[1] ?? 0.2),
-        toNumOrZero(perfMeta.taxRateCashByFy[2] ?? 0.2),
-      ]
+      toNumOrZero(perfMeta.taxRateCashByFy[0] ?? 0.2),
+      toNumOrZero(perfMeta.taxRateCashByFy[1] ?? 0.2),
+      toNumOrZero(perfMeta.taxRateCashByFy[2] ?? 0.2),
+    ]
     : [0.2, 0.2, 0.2];
   const taxRateDisplayByFy = Array.isArray(perfMeta.taxRateDisplayByFy)
     ? [
-        toNumOrZero(perfMeta.taxRateDisplayByFy[0] ?? 0.19),
-        toNumOrZero(perfMeta.taxRateDisplayByFy[1] ?? 0.19),
-        toNumOrZero(perfMeta.taxRateDisplayByFy[2] ?? 0.19),
-      ]
+      toNumOrZero(perfMeta.taxRateDisplayByFy[0] ?? 0.19),
+      toNumOrZero(perfMeta.taxRateDisplayByFy[1] ?? 0.19),
+      toNumOrZero(perfMeta.taxRateDisplayByFy[2] ?? 0.19),
+    ]
     : [0.19, 0.19, 0.19];
 
   const rows = {
@@ -600,7 +600,7 @@ export function computeDashboard({
     R200: sc3.adjRev, R201: sc3.adjCos, R202: sc3.adjGp, R204: sc3.adjGpm, R206: sc3.adjOp, R208: sc3.adjOpm, R210: sc3.adjPrePsOp, R211: sc3.adjPsTot, R212: sc3.adjPsDel, R213: sc3.adjMakingUpCos,
   });
 
-  // FY Totals mirror Performance FY totals on rows 4..54 + quarterly/rollup summaries
+  // FY Totals mirror Performance FY totals on rows 4..54 + variance, product-line & scenario blocks
   const pFy = performanceResult?.fyTotals || [{}, {}, {}];
   const fyTotals = [0, 1, 2].map((fy) => {
     const pf = pFy[fy] || {};
@@ -621,14 +621,92 @@ export function computeDashboard({
     const f45 = f44 - toNumOrZero(f16);
     const f47 = f45 - toNumOrZero(f26);
 
-    return {
+    const f88 = sumRange36(rows.R88, s, e);
+    const f89 = sumRange36(rows.R89, s, e);
+    const f90 = sumRange36(rows.R90, s, e);
+
+    const f106 = sumRange36(rows.R106, s, e);
+    const f107 = sumRange36(rows.R107, s, e);
+    const f108 = sumRange36(rows.R108, s, e);
+    const f111 = sumRange36(rows.R111, s, e);
+    const f112 = sumRange36(rows.R112, s, e);
+    const f113 = sumRange36(rows.R113, s, e);
+    const rpTot = f108 + f113;
+
+    const fyObj = {
       R4: f4, R5: f5, R6: f6, R9: f9,
       R12: pf.R29, R13: pf.R30, R14: pf.R31, R16: f16, R18: pf.R35, R20: pf.R37,
       R23: pf.R40, R24: pf.R41, R26: f26, R28: pf.R45, R30: f30, R32: pf.R49, R34: pf.R51,
       R37: f37, R38: f38, R39: f39, R40: f40, R42: calcSignedMargin(f40, toNumOrZero(f9), true),
       R44: f44, R45: f45, R46: f44 === 0 ? 0 : calcSignedMargin(f45, f44, false), R47: f47, R48: f44 === 0 ? 0 : calcSignedMargin(f47, f44, false),
       R50: pf.R74, R52: pf.R83, R54: pf.R77,
+      R88: f88, R89: f89, R90: f90,
+      R106: f106, R107: f107, R108: f108, R109: rpTot === 0 ? "" : f108 / rpTot,
+      R111: f111, R112: f112, R113: f113, R114: rpTot === 0 ? "" : f113 / rpTot,
     };
+
+    const plStarts = [119, 127, 135, 143];
+    let plGrand = 0;
+    const plTots = [0, 0, 0, 0];
+    for (let idx = 0; idx < plStarts.length; idx++) {
+      const baseR = plStarts[idx];
+      for (let off = 0; off <= 4; off++) {
+        const k = `R${baseR + off}`;
+        const v = sumRange36(rows[k], s, e);
+        fyObj[k] = v;
+        if (off === 4) {
+          plTots[idx] = v;
+          plGrand += v;
+        }
+      }
+    }
+    for (let idx = 0; idx < plStarts.length; idx++) {
+      fyObj[`R${plStarts[idx] + 5}`] = plGrand === 0 ? "" : plTots[idx] / plGrand;
+    }
+
+    const scCfgs = [
+      { idx: 0, dBase: 155, oBase: 160 },
+      { idx: 1, dBase: 175, oBase: 180 },
+      { idx: 2, dBase: 195, oBase: 200 },
+    ];
+    for (const cfg of scCfgs) {
+      const scMeta = dashboardMeta.scenarios?.[cfg.idx] || {};
+      const fRevD = sumRange36(normalize36_(scMeta.revDelta, 0), s, e);
+      const fOhD = sumRange36(normalize36_(scMeta.ohDelta, 0), s, e);
+      const fSalDelD = sumRange36(normalize36_(scMeta.salDelDelta, 0), s, e);
+      const fSalNonD = sumRange36(normalize36_(scMeta.salNonDelDelta, 0), s, e);
+      fyObj[`R${cfg.dBase}`] = fRevD;
+      fyObj[`R${cfg.dBase + 1}`] = fOhD;
+      fyObj[`R${cfg.dBase + 2}`] = fSalDelD;
+      fyObj[`R${cfg.dBase + 3}`] = fSalNonD;
+
+      const fRev = sumRange36(rows[`R${cfg.oBase}`], s, e);
+      const fGp = useGpNo ? "" : sumRange36(rows[`R${cfg.oBase + 2}`], s, e);
+      const fGpm = useGpNo ? "" : calcSignedMargin(fGp, fRev, true);
+      const fOp = sumRange36(rows[`R${cfg.oBase + 6}`], s, e);
+      const fOpm = calcSignedMargin(fOp, fRev, true);
+      let fPrePs;
+      if (scMeta.legacyStaffRatioRow || isIncome) {
+        if (fRev === 0) {
+          fPrePs = "";
+        } else if (useGpNo) {
+          fPrePs = (toNumOrZero(pf.R40) + fSalDelD) / fRev;
+        } else {
+          fPrePs = (toNumOrZero(pf.R29) + toNumOrZero(pf.R40) + fSalDelD + fSalNonD) / fRev;
+        }
+      } else {
+        fPrePs = "";
+      }
+
+      fyObj[`R${cfg.oBase}`] = fRev;
+      fyObj[`R${cfg.oBase + 2}`] = fGp;
+      fyObj[`R${cfg.oBase + 4}`] = fGpm;
+      fyObj[`R${cfg.oBase + 6}`] = fOp;
+      fyObj[`R${cfg.oBase + 8}`] = fOpm;
+      fyObj[`R${cfg.oBase + 10}`] = fPrePs;
+    }
+
+    return fyObj;
   });
 
   return { rows, fyTotals, quarters: { q63, q65, q67, q69, q71, q73, q75, q93, q94, q95 } };
@@ -757,7 +835,24 @@ export function computeGpByPl({
     }
   }
 
-  return { rows };
+  const ratioRowKeys = new Set(plRowNums.map((cfg) => `R${cfg.base + 12}`));
+  const fyTotals = [0, 1, 2].map((fy) => {
+    const s = fy * 12;
+    const e = s + 12;
+    const fyObj = {};
+    for (const [k, arr36] of Object.entries(rows)) {
+      if (k === "R201" || ratioRowKeys.has(k)) continue;
+      fyObj[k] = sumRange36(arr36, s, e);
+    }
+    for (const cfg of plRowNums) {
+      const fTotInc = toNumOrZero(fyObj[`R${cfg.base + 2}`]);
+      const fGp = toNumOrZero(fyObj[`R${cfg.base + 10}`]);
+      fyObj[`R${cfg.base + 12}`] = fTotInc === 0 ? "" : fGp / fTotInc;
+    }
+    return fyObj;
+  });
+
+  return { rows, fyTotals };
 }
 
 // ============================================================================

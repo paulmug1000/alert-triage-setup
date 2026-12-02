@@ -20,6 +20,7 @@ import { warmAllClientsPortalHomeCache } from "../../services/portalDataService"
 import { compactAlertMemory } from "../../services/alertMemory";
 import { runScheduledSheetBridgeSweep } from "../../services/clientSheetBridgeService";
 import { checkAndNotifySystemHealth, collectAndPersistSystemIntegrityTelemetry } from "../../services/systemHealthWatchdog";
+import { collectAndPersistPhase9BurnInTelemetry, PHASE9_BURNIN_TELEMETRY_KEY } from "../../services/phase9BurnInWatchdogService";
 import { syncAllExternalSheetLinks } from "../../services/externalSheetLinksService";
 
 export const config = {
@@ -33,6 +34,8 @@ const PARITY_MONITOR_INFLIGHT_KEY = "pulse:cron:parity_monitor_inflight";
 const PARITY_MONITOR_RETRY_COOLDOWN_KEY = "pulse:cron:parity_monitor_retry_cooldown";
 const INTEGRITY_CHECK_CRON_LAST_KEY = "pulse:cron:integrity_check_last";
 const INTEGRITY_CHECK_INFLIGHT_KEY = "pulse:cron:integrity_check_inflight";
+const PHASE9_BURNIN_CRON_LAST_KEY = "pulse:cron:phase9_burnin_last";
+const PHASE9_BURNIN_INFLIGHT_KEY = "pulse:cron:phase9_burnin_inflight";
 const EXTERNAL_SHEET_LINKS_CRON_LAST_KEY = "pulse:cron:external_sheet_links_last";
 const EXTERNAL_SHEET_LINKS_INFLIGHT_KEY = "pulse:cron:external_sheet_links_inflight";
 
@@ -131,6 +134,9 @@ export default async function handler(req, res) {
   const onlyIntegrityCheck = Boolean(
     req.body?.onlyIntegrityCheck === true || req.query?.onlyIntegrityCheck === "true"
   );
+  const onlyPhase9BurnIn = Boolean(
+    req.body?.onlyPhase9BurnIn === true || req.query?.onlyPhase9BurnIn === "true"
+  );
 
   if (onlyParityMonitor) {
     const isolatedParityTask = (async () => {
@@ -226,6 +232,32 @@ export default async function handler(req, res) {
       }
     })();
     waitUntil(isolatedIntegrityTask);
+    return;
+  }
+
+  if (onlyPhase9BurnIn) {
+    const isolatedBurnInTask = (async () => {
+      try {
+        const burnInRes = await collectAndPersistPhase9BurnInTelemetry();
+        await ensureRedisConnected().catch(() => { });
+        if (redisClient?.isOpen) {
+          await redisClient
+            .set(PHASE9_BURNIN_CRON_LAST_KEY, new Date().toISOString(), { EX: 72000 })
+            .catch(() => { });
+        }
+        console.log(
+          `CRON (isolated): Phase 9 burn-in parity completed in ${burnInRes?.durationMs || 0}ms (liveSheetsChecked=${burnInRes?.liveSheets?.clientsChecked || 0}, astShadowChecked=${burnInRes?.astShadow?.clientsChecked || 0}, productionDrifts=${burnInRes?.totalProductionDrifts || 0}).`
+        );
+      } catch (burnInErr) {
+        console.warn("⚠️ CRON (isolated Phase 9 burn-in) warning:", burnInErr?.message || burnInErr);
+      } finally {
+        await ensureRedisConnected().catch(() => { });
+        if (redisClient?.isOpen) {
+          await redisClient.del(PHASE9_BURNIN_INFLIGHT_KEY).catch(() => { });
+        }
+      }
+    })();
+    waitUntil(isolatedBurnInTask);
     return;
   }
 
@@ -716,6 +748,69 @@ export default async function handler(req, res) {
         }
       } catch (bkErr) {
         console.warn("⚠️ CRON: Non-fatal error in daily Supabase backup sweep:", bkErr.message);
+      }
+
+      // Dispatch isolated daily Phase 9 burn-in parity check (once per UK calendar day after 04:00 UK)
+      try {
+        const ukPartsBurnIn = new Intl.DateTimeFormat("en-GB", {
+          timeZone: "Europe/London",
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          hourCycle: "h23",
+        }).formatToParts(new Date());
+        const ukMapBurnIn = Object.fromEntries(ukPartsBurnIn.map((p) => [p.type, p.value]));
+        const ukDateBurnInStr = `${ukMapBurnIn.year}-${ukMapBurnIn.month}-${ukMapBurnIn.day}`;
+        const ukHourBurnIn = Number(ukMapBurnIn.hour);
+
+        if (ukHourBurnIn >= 4 || forceAll) {
+          const sbBurnIn = getSupabaseAdmin();
+          let alreadyRanToday = false;
+          if (!forceAll && sbBurnIn) {
+            const { data: burnInRow } = await sbBurnIn
+              .from("system_config")
+              .select("value")
+              .eq("key", PHASE9_BURNIN_TELEMETRY_KEY)
+              .maybeSingle();
+            if (burnInRow?.value?.ukDateStr === ukDateBurnInStr) {
+              alreadyRanToday = true;
+            }
+          }
+          if (!alreadyRanToday) {
+            await ensureRedisConnected().catch(() => { });
+            let burnInLockAcquired = true;
+            if (redisClient?.isOpen && !forceAll) {
+              const lastRunRedis = await redisClient.get(PHASE9_BURNIN_CRON_LAST_KEY).catch(() => null);
+              if (lastRunRedis) {
+                burnInLockAcquired = false;
+              } else {
+                const locked = await redisClient
+                  .set(PHASE9_BURNIN_INFLIGHT_KEY, triggerSource, { NX: true, EX: 1200 })
+                  .catch(() => null);
+                burnInLockAcquired = locked === "OK";
+              }
+            }
+            if (burnInLockAcquired) {
+              const burnRes = await fetch(`${baseUrl}/api/cron?onlyPhase9BurnIn=true`, {
+                method: "POST",
+                headers: cronHeaders,
+                redirect: "manual",
+                body: JSON.stringify({ onlyPhase9BurnIn: true, secret: cronSecret }),
+              });
+              if (burnRes && burnRes.ok) {
+                console.log(`CRON: Dispatched isolated daily Phase 9 burn-in parity worker (${ukDateBurnInStr}).`);
+              } else {
+                console.warn(`⚠️ CRON: Isolated Phase 9 burn-in dispatch returned HTTP ${burnRes?.status}.`);
+                if (redisClient?.isOpen) {
+                  await redisClient.del(PHASE9_BURNIN_INFLIGHT_KEY).catch(() => { });
+                }
+              }
+            }
+          }
+        }
+      } catch (burnDispErr) {
+        console.warn("⚠️ CRON: Non-fatal error dispatching Phase 9 burn-in worker:", burnDispErr.message);
       }
 
       // Run automated daily retention sweep once per UK calendar day (after 03:00 UK):

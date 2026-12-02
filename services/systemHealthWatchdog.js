@@ -25,6 +25,7 @@ import { getCanonicalAcSheetId } from "./userPermissions.js";
 import { getSheetsClient } from "./sheetsClient.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { isEmptyGhostFormulaSlot_ } from "./phase8BridgeLayoutService.js";
+import { PHASE9_BURNIN_TELEMETRY_KEY } from "./phase9BurnInWatchdogService.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/systemHealthWatchdog.js must never run in browser code.");
@@ -950,6 +951,7 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
           SWEEP_TELEMETRY_KEY,
           INTEGRITY_TELEMETRY_KEY,
           CIRCUIT_BREAKER_TELEMETRY_KEY,
+          PHASE9_BURNIN_TELEMETRY_KEY,
         ])
       : Promise.resolve({ data: [] }),
     sb ? sb.from("clients").select("id, client_name, status, metadata") : Promise.resolve({ data: [] }),
@@ -1381,6 +1383,49 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
     });
   }
 
+  // 13. Daily Phase 9 multi-week burn-in parity (Live Google Sheets + AST shadow)
+  const burnInTelemetry = sysMap.get(PHASE9_BURNIN_TELEMETRY_KEY) || null;
+  const burnInDrifts = (Array.isArray(burnInTelemetry?.productionDrifts) ? burnInTelemetry.productionDrifts : []).filter(
+    (d) =>
+      d &&
+      !d.isTestClient &&
+      !/^apptest$/i.test(String(d.clientName || "").trim()) &&
+      !d.bridgePendingSync
+  );
+  if (burnInDrifts.length > 0) {
+    const hasCritBurnIn = burnInDrifts.some(
+      (d) => d.track === "ast_shadow" || Number(d.maxDiff || 0) > 10 || Boolean(d.error)
+    );
+    const affectedClients = [...new Set(burnInDrifts.map((d) => d.clientName).filter(Boolean))];
+    issues.push({
+      id: "phase9_burnin_parity_drift",
+      severity: hasCritBurnIn ? "critical" : "warning",
+      immediateEmail: true,
+      needsEmail: true,
+      title: `Phase 9 burn-in parity drift detected across ${affectedClients.length || burnInDrifts.length} client(s)`,
+      detail: burnInDrifts
+        .slice(0, 5)
+        .map((d) =>
+          d.error
+            ? `${d.clientName} [${d.track}]: ${d.error}`
+            : `${d.clientName} [${d.track}]: ${d.totalMismatchCount || 0} diff(s) (maxDiff=${d.maxDiff ?? "?"})`
+        )
+        .join("; "),
+    });
+  }
+  const burnInCheckedMs = parseTimestampMs_(burnInTelemetry?.checkedAt);
+  if (burnInTelemetry && burnInCheckedMs > 0 && now - burnInCheckedMs > 30 * 3600 * 1000) {
+    const hrsAgo = Math.round((now - burnInCheckedMs) / 3600000);
+    issues.push({
+      id: "phase9_burnin_monitor_stale",
+      severity: "warning",
+      immediateEmail: true,
+      needsEmail: true,
+      title: "Daily Phase 9 burn-in parity check is overdue",
+      detail: `Last Phase 9 burn-in parity telemetry was recorded ${hrsAgo} hours ago (expected every 24 hours).`,
+    });
+  }
+
   const summary = {
     healthy: issues.length === 0,
     checkedAt: new Date(now).toISOString(),
@@ -1389,6 +1434,7 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
     lastParityCheckAt,
     integrityCheckedAt: integrityTelemetry?.checkedAt || null,
     integrityStale: !integrityTelemetry || integrityAgeMs > INTEGRITY_TELEMETRY_MAX_AGE_MS,
+    phase9BurnInCheckedAt: burnInTelemetry?.checkedAt || null,
     issues: issues.map(({ id, severity, title, detail, immediateEmail, needsEmail }) => ({
       id,
       severity,

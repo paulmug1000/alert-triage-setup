@@ -48,6 +48,15 @@ const {
   loadNativeClientTabRecordsBatch,
   invalidateClientNativeCalcCache,
 } = await import("../../services/nativeClientCalcService.js");
+const {
+  recalculateClientPureRelational,
+  comparePureRelationalWithStored,
+} = await import("../../services/calcEngine/pureRelationalCalcEngine.js");
+const {
+  getSystemHealthSummary,
+  invalidateSystemHealthCache,
+} = await import("../../services/systemHealthWatchdog.js");
+const { PHASE9_BURNIN_TELEMETRY_KEY } = await import("../../services/phase9BurnInWatchdogService.js");
 
 function makeStrictHarness(fixture, extraOpts = {}) {
   invalidateSheetContextCache();
@@ -594,4 +603,184 @@ test("Cat8.7: Sheet Bridge idle check watches relational updated_at & Phase 5 Ca
     includeNotes: true,
   });
   assert.equal(batch2.Cash?.notes_grid?.__bg_colors, undefined);
+});
+
+test("Cat8.8: FY-total persistence (Perf R66/R67, Dash scenarios/PL, GPbyPL, VAT) & Watchdog Check #13 parity telemetry", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  const makeStaleStmt = (type, rowIdx, label, section = "") => {
+    const raw = new Array(50).fill("");
+    raw[0] = label;
+    raw[19] = 999999;
+    raw[34] = 999999;
+    raw[49] = 999999;
+    return {
+      id: `00000000-0000-4000-8888-${String(rowIdx + (type === "dashboard" ? 1000 : type === "gp_by_pl" ? 2000 : 0)).padStart(12, "0")}`,
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      statement_type: type,
+      row_index: rowIdx,
+      section,
+      line_label: label,
+      fy1_months: new Array(12).fill(0),
+      fy1_total: 999999,
+      fy2_months: new Array(12).fill(0),
+      fy2_total: 999999,
+      fy3_months: new Array(12).fill(0),
+      fy3_total: 999999,
+      raw_row: raw,
+    };
+  };
+
+  const upsertMissingStmt = (type, rowIdx, label) => {
+    const existing = fixture.tables.pulse_financial_statements.find(
+      (r) => r.statement_type === type && Number(r.row_index) === rowIdx
+    );
+    if (!existing) {
+      fixture.tables.pulse_financial_statements.push(makeStaleStmt(type, rowIdx, label));
+    } else {
+      existing.fy1_total = 999999;
+      existing.fy2_total = 999999;
+      existing.fy3_total = 999999;
+      const rr = Array.isArray(existing.raw_row) ? [...existing.raw_row] : new Array(50).fill("");
+      while (rr.length < 50) rr.push("");
+      rr[19] = 999999;
+      rr[34] = 999999;
+      rr[49] = 999999;
+      existing.raw_row = rr;
+    }
+  };
+
+  // Seed Performance R66/R67 + Dashboard extended rows + GPbyPL rows with stale 999999 totals
+  upsertMissingStmt("performance", 57, "Profit before tax");
+  upsertMissingStmt("performance", 58, "Est. Corp Tax");
+  upsertMissingStmt("performance", 66, "Actual corp tax due on FY amt:");
+  upsertMissingStmt("performance", 67, "Difference:");
+  for (const r of [88, 89, 90, 106, 107, 108, 109, 111, 112, 113, 114, 119, 123, 124, 155, 160, 162, 164, 166, 168, 180, 186, 200, 206]) {
+    upsertMissingStmt("dashboard", r, `Dash R${r}`);
+  }
+  for (const r of [5, 10, 12, 17, 19, 24, 26, 31, 33, 38, 45, 47, 55, 57, 169]) {
+    upsertMissingStmt("gp_by_pl", r, `GPbyPL R${r}`);
+  }
+  fixture.tables.pulse_vat_schedules = [4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 18, 19, 20, 21, 22, 25, 26, 27, 28, 29, 32, 33, 34, 35].map((rIdx) => {
+    const raw = new Array(50).fill("");
+    raw[0] = `VAT R${rIdx}`;
+    raw[19] = 999999;
+    raw[34] = 999999;
+    raw[49] = 999999;
+    return {
+      id: `00000000-0000-4000-8888-000000003${String(rIdx).padStart(3, "0")}`,
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      row_index: rIdx,
+      scheme: "Accrual",
+      line_label: `VAT R${rIdx}`,
+      fy1_months: new Array(12).fill(0),
+      fy2_months: new Array(12).fill(0),
+      fy3_months: new Array(12).fill(0),
+      raw_row: raw,
+    };
+  });
+
+  const { supabase } = makeStrictHarness(fixture);
+
+  // 1. Run persist=true pass and verify 2nd-pass idempotency with strict 0 diffs
+  const rec1 = await recalculateClientPureRelational({
+    clientId: fixture.clientId,
+    clientName: fixture.clientName,
+    persist: true,
+  });
+  assert.equal(rec1.persisted, true);
+
+  const rec2 = await recalculateClientPureRelational({
+    clientId: fixture.clientId,
+    clientName: fixture.clientName,
+    persist: false,
+  });
+  const cmp = comparePureRelationalWithStored({ inputs: rec2.inputs, result: rec2.result, tolerance: 0.01 });
+  assert.equal(cmp.ok, true, `Expected 0 diffs after persist; got ${JSON.stringify(cmp.diffs.slice(0, 3))}`);
+
+  const { data: stmts } = await supabase
+    .from("pulse_financial_statements")
+    .select("statement_type, row_index, fy1_total, fy2_total, fy3_total, raw_row")
+    .eq("client_id", fixture.clientId);
+  const byKey = new Map((stmts || []).map((r) => [`${r.statement_type}:${r.row_index}`, r]));
+
+  const perf57 = byKey.get("performance:57");
+  const perf66 = byKey.get("performance:66");
+  const perf67 = byKey.get("performance:67");
+  assert.notEqual(perf66.fy1_total, 999999);
+  assert.equal(perf66.raw_row[19], perf66.fy1_total);
+  const t57 = Number(perf57.fy1_total);
+  const expectedT66 = t57 >= 250000 ? t57 * 0.25 : t57 <= 50000 ? t57 * 0.19 : t57 * 0.25 - ((250000 - t57) * 3) / 200;
+  assert.ok(Math.abs(perf66.fy1_total - expectedT66) < 0.01, "Performance R66 FY1 total must match UK marginal corp tax");
+  assert.notEqual(perf67.fy1_total, 999999);
+
+  const dash166 = byKey.get("dashboard:166");
+  const dash88 = byKey.get("dashboard:88");
+  assert.notEqual(dash166.fy2_total, 999999);
+  assert.equal(dash166.raw_row[34], dash166.fy2_total);
+  assert.notEqual(dash88.fy1_total, 999999);
+
+  const gp5 = byKey.get("gp_by_pl:5");
+  const gp26 = byKey.get("gp_by_pl:26");
+  assert.notEqual(gp5.fy2_total, 999999);
+  assert.equal(gp5.raw_row[34], gp5.fy2_total);
+  assert.notEqual(gp26.fy1_total, 999999);
+
+  const { data: vatRows } = await supabase
+    .from("pulse_vat_schedules")
+    .select("row_index, fy1_months, fy2_months, fy3_months, raw_row")
+    .eq("client_id", fixture.clientId);
+  const vat4 = (vatRows || []).find((r) => Number(r.row_index) === 4);
+  assert.ok(vat4);
+  assert.notEqual(vat4.raw_row[19], 999999);
+  const sum12 = (arr) => arr.reduce((a, b) => a + (Number(b) || 0), 0);
+  assert.ok(Math.abs(Number(vat4.raw_row[19]) - sum12(vat4.fy1_months)) < 0.01);
+  assert.ok(Math.abs(Number(vat4.raw_row[34]) - sum12(vat4.fy2_months)) < 0.01);
+  assert.ok(Math.abs(Number(vat4.raw_row[49]) - sum12(vat4.fy3_months)) < 0.01);
+
+  // 2. Verify System Health Watchdog Check #13 (`phase9_burnin_parity_drift`)
+  const nowIso = new Date().toISOString();
+  fixture.tables.system_config = [
+    { key: "supabase_cron_clock", value: { lastWebhookReceivedAt: nowIso } },
+    { key: "parity_monitor_telemetry", value: { lastCompletedAt: nowIso } },
+    {
+      key: PHASE9_BURNIN_TELEMETRY_KEY,
+      value: {
+        checkedAt: nowIso,
+        productionDrifts: [
+          { track: "live_sheets", clientName: "APPTEST", totalMismatchCount: 3, maxDiff: 120 },
+        ],
+      },
+    },
+  ];
+  invalidateSystemHealthCache();
+  makeStrictHarness(fixture);
+  const hTestOnly = await getSystemHealthSummary({ bypassCache: true });
+  assert.equal(
+    hTestOnly.issues.some((i) => i.id === "phase9_burnin_parity_drift"),
+    false,
+    "APPTEST-only drift must not trigger production phase9_burnin_parity_drift watchdog issue"
+  );
+
+  fixture.tables.system_config = [
+    { key: "supabase_cron_clock", value: { lastWebhookReceivedAt: nowIso } },
+    { key: "parity_monitor_telemetry", value: { lastCompletedAt: nowIso } },
+    {
+      key: PHASE9_BURNIN_TELEMETRY_KEY,
+      value: {
+        checkedAt: nowIso,
+        productionDrifts: [
+          { track: "ast_shadow", clientName: "Rascal Ventures", totalMismatchCount: 2, maxDiff: 42.5 },
+        ],
+      },
+    },
+  ];
+  invalidateSystemHealthCache();
+  makeStrictHarness(fixture);
+  const hProdDrift = await getSystemHealthSummary({ bypassCache: true });
+  const driftIssue = hProdDrift.issues.find((i) => i.id === "phase9_burnin_parity_drift");
+  assert.ok(driftIssue, "Production burn-in drift must surface Check #13 phase9_burnin_parity_drift");
+  assert.equal(driftIssue.severity, "critical");
+  assert.equal(driftIssue.immediateEmail, true);
 });

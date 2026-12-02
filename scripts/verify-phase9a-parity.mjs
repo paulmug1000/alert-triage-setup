@@ -417,7 +417,9 @@ async function run() {
       if (!bd) continue;
       for (let m = 0; m < 36; m++) {
         const ym = fyCalendar.months[m].ym;
-        for (const fKey of ["salary", "ee_nic", "er_nic", "student_loan", "ee_pension", "er_pension", "paye"]) {
+        const salSubCols = ["salary", "ee_nic", "er_nic", "student_loan", "ee_pension", "er_pension", "paye"];
+        for (let subIdx = 0; subIdx < salSubCols.length; subIdx++) {
+          const fKey = salSubCols[subIdx];
           const ymK = `${ym}:${fKey}`;
           if (Object.prototype.hasOwnProperty.call(dbEff, ymK)) {
             const exp = toNum(dbEff[ymK]);
@@ -428,8 +430,8 @@ async function run() {
               firstSalMismatch = { monthIndex: m, ym, field: `emp(${emp.employee_name}).${fKey}`, expected: exp, actual: act, diff };
             }
           }
-          if (salGrid && fKey === "salary") {
-            const gVal = toNum(salGrid[303 + ((Number(emp.sheet_row_num) || 4 + eIdx) - 4)]?.[11 + m * 7]);
+          if (salGrid) {
+            const gVal = toNum(salGrid[303 + ((Number(emp.sheet_row_num) || 4 + eIdx) - 4)]?.[11 + m * 7 + subIdx]);
             if (Object.prototype.hasOwnProperty.call(dbEff, ymK) && Math.abs(toNum(dbEff[ymK]) - gVal) > 0.01) {
               empEffVsGridStale = true;
             }

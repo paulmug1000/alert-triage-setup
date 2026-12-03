@@ -43,6 +43,10 @@ import {
   reconstructRelationalReconTabFromBundle,
 } from "./relationalReconService.js";
 import {
+  getFreshnessTablesForDomains,
+  fetchLatestRelationalUpdatedAtMs,
+} from "./relationalDomainTables.js";
+import {
   loadNativeClientTabRecordsBatch,
   checkPhase6NativeComputeSchemaStatus,
   backfillClientNativeCalc,
@@ -1005,29 +1009,8 @@ export async function computeAndPersistNativeMasterComparisons(
 
 async function fetchRelationalMasterCompLatestUpdatedMs_(supabase, clientId, scopedDomains = null) {
   if (!supabase || !clientId) return 0;
-  const domainSet = Array.isArray(scopedDomains) && scopedDomains.length > 0 ? new Set(scopedDomains) : null;
-  const tables = ["tenant_key_info"];
-  if (!domainSet || domainSet.has("pl")) tables.push("accounting_pl_lines", "bank_recon_periods");
-  if (!domainSet || domainSet.has("time")) tables.push("time_entries_raw", "pulse_employees");
-  if (!domainSet || domainSet.has("dir")) tables.push("pulse_outgoing_items", "pulse_contractor_entries");
-  if (!domainSet || domainSet.has("inv") || domainSet.has("crm")) tables.push("pulse_jobs");
-
-  const latestTs = async (table) => {
-    try {
-      const { data } = await supabase
-        .from(table)
-        .select("updated_at")
-        .eq("client_id", clientId)
-        .order("updated_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      return data?.updated_at ? (Date.parse(data.updated_at) || 0) : 0;
-    } catch {
-      return 0;
-    }
-  };
-  const stamps = await Promise.all(tables.map(latestTs));
-  return Math.max(0, ...stamps);
+  const tables = getFreshnessTablesForDomains(scopedDomains);
+  return fetchLatestRelationalUpdatedAtMs(supabase, clientId, tables);
 }
 
 export async function loadPersistedOrEvaluateMasterComparisonTab(

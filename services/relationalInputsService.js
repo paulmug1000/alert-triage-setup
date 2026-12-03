@@ -79,7 +79,7 @@ const OUTGOINGS_TOTAL_COLS = [19, 34, 49];
 
 const NBTF_SETTING_ROWS0 = [8, 11, 20]; // A9, A12, A21
 const NBTF_EDITABLE_ROWS0 = new Set([2, 4, 9, 11, 19, 24]); // Rows 3, 5, 10, 12, 20, 25
-const NBTF_ROLLUP_ROWS0 = [0, 2, 4, 8, 9, 11, 13, 17, 19, 20, 22, 24];
+const NBTF_ROLLUP_ROWS0 = [0, 2, 4, 7, 8, 9, 11, 13, 17, 19, 20, 22, 24];
 
 const BUDGET_ROW_SECTIONS = [];
 for (let r = 5; r <= 9; r++) BUDGET_ROW_SECTIONS.push({ rowNum: r, section: "revenue" });
@@ -3947,6 +3947,9 @@ export function reconstructRelationalTabFromBundle(bundle, tabName) {
       for (const [k, nStr] of Object.entries(cellNotes)) {
         if (!PROTOTYPE_KEYS.has(k) && nStr) notesGrid[k] = nStr;
       }
+
+      if (!String(valuesGrid[7]?.[0] ?? "").trim()) setGridCellDirect_(valuesGrid, 7, 0, "Use targets?");
+      if (!String(valuesGrid[10]?.[0] ?? "").trim()) setGridCellDirect_(valuesGrid, 10, 0, "Use budget for revenue targets?");
     }
 
     for (let r = 0; r < valuesGrid.length; r++) valuesGrid[r] = trimTrailingEmptyGridCells_(valuesGrid[r]);

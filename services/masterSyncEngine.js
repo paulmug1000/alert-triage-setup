@@ -33,6 +33,12 @@ import {
 import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
 import { saveClientBlueprintCellRangeDirect_ } from "./relationalAutomatorCore.js";
 import {
+  CLIENT_PROBE_TABLES_BY_KIND,
+  getFreshnessTablesForDomains,
+  fetchLatestRelationalUpdatedAtMs,
+  fetchLatestRelationalUpdatedAtByTable,
+} from "./relationalDomainTables.js";
+import {
   pullNativeAccountingInvoices,
   pullNativeAccountingDirectCosts,
   pullNativeProfitAndLoss,
@@ -206,25 +212,12 @@ export async function ensureFreshMasterComparisons(
         const isRelationalComp =
           String(ctx.comparisonExecMode || "grid_virtual").toLowerCase() === "relational";
         const isPureRel = ctx.phase9CalcMode === "pure_relational";
-        const latestRelUpdatedMs_ = async () => {
-          const stamps = await Promise.all(
-            ["pulse_jobs", "pulse_job_invoices", "pulse_job_expenses", "pulse_outgoing_items", "pulse_contractor_entries", "tenant_key_info"].map(async (tbl) => {
-              try {
-                const { data } = await supabase
-                  .from(tbl)
-                  .select("updated_at")
-                  .eq("client_id", ctx.clientId)
-                  .order("updated_at", { ascending: false })
-                  .limit(1)
-                  .maybeSingle();
-                return data?.updated_at ? (Date.parse(data.updated_at) || 0) : 0;
-              } catch {
-                return 0;
-              }
-            })
+        const latestRelUpdatedMs_ = () =>
+          fetchLatestRelationalUpdatedAtMs(
+            supabase,
+            ctx.clientId,
+            getFreshnessTablesForDomains(["inv", "dir", "crm", "pl"])
           );
-          return Math.max(0, ...stamps);
-        };
         const [compMetaRes, discMetaRes, mSyncRes, rCfgRes, bpOrRelRes] = await Promise.all([
           supabase
             .from("pulse_master_comparisons")
@@ -1526,38 +1519,36 @@ export async function dispatchDueNativeMasterSyncs({
 
       const probePureRelUpdates_ = async (namesList) => {
         if (!Array.isArray(namesList) || namesList.length === 0) return [];
+        const allProbeTables = [
+          ...new Set([
+            ...CLIENT_PROBE_TABLES_BY_KIND.jobs,
+            ...CLIENT_PROBE_TABLES_BY_KIND.invoices,
+            ...CLIENT_PROBE_TABLES_BY_KIND.expenses,
+          ]),
+        ];
+        const maxForKind = (byTable, kind) => {
+          let best = 0;
+          for (const tbl of CLIENT_PROBE_TABLES_BY_KIND[kind] || []) {
+            const ms = byTable.get(tbl) || 0;
+            if (ms > best) best = ms;
+          }
+          return best;
+        };
         return Promise.all(
           namesList.map(async (cName) => {
             const cRow = supabaseClientRowByName.get(cName);
             if (!cRow?.id) return { clientName: cName, jobsMs: 0, invoiceMs: 0, expenseMs: 0 };
-            const probeLatest = async (tbl) => {
-              try {
-                const { data } = await supabase
-                  .from(tbl)
-                  .select("updated_at")
-                  .eq("client_id", cRow.id)
-                  .order("updated_at", { ascending: false })
-                  .limit(1)
-                  .maybeSingle();
-                return data?.updated_at ? (Date.parse(data.updated_at) || 0) : 0;
-              } catch {
-                return 0;
-              }
-            };
-            const [jobsMs, invMs, expMs, outgMs, contrMs, tkiMs] = await Promise.all([
-              probeLatest("pulse_jobs"),
-              probeLatest("pulse_job_invoices"),
-              probeLatest("pulse_job_expenses"),
-              probeLatest("pulse_outgoing_items"),
-              probeLatest("pulse_contractor_entries"),
-              probeLatest("tenant_key_info"),
-            ]);
+            const { byTable } = await fetchLatestRelationalUpdatedAtByTable(
+              supabase,
+              cRow.id,
+              allProbeTables
+            );
             return {
               clientName: cName,
               clientId: cRow.id,
-              jobsMs: Math.max(jobsMs, tkiMs),
-              invoiceMs: Math.max(jobsMs, invMs, tkiMs),
-              expenseMs: Math.max(jobsMs, expMs, outgMs, contrMs, tkiMs),
+              jobsMs: maxForKind(byTable, "jobs"),
+              invoiceMs: maxForKind(byTable, "invoices"),
+              expenseMs: maxForKind(byTable, "expenses"),
             };
           })
         );

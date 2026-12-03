@@ -1350,3 +1350,309 @@ test("F5.10 (Guarded): Outgoings Row 112 ZERO marker skipped, already-copied Pip
   assert.equal(dashFlagged.pulse_snapshot.projOrRet, "Project", "AW mapped to pulse_snapshot.projOrRet");
   assert.equal(dashFlagged.pulse_snapshot.copiedToConfirmed, "Yes", "DU mapped to pulse_snapshot.copiedToConfirmed");
 });
+
+test("F5.11 (Guarded): NativeGridTab.setBackground/unhideRow set dirty under isRemote:false & commitRelationalAutomatorWorkspace flushes standalone structuralRequests", async () => {
+  // 1. Unit checks for NativeGridTab under isRemote: false
+  const localTab = new NativeGridTab({
+    sheetRole: "client",
+    name: "Outgoings",
+    valuesGrid: Array.from({ length: 25 }, () => new Array(15).fill("")),
+    formulasGrid: Array.from({ length: 25 }, () => new Array(15).fill("")),
+    notesGrid: {},
+    isRemote: false,
+  });
+  assert.equal(localTab.dirty, false);
+  localTab.setBackground(12, 7, 1, 1, "#ff0000");
+  assert.equal(localTab.dirty, true, "setBackground must mark non-remote tab dirty");
+  assert.equal(localTab.notesGrid.__bg_colors?.["11:6"], "#ff0000", "setBackground writes __bg_colors under isRemote:false");
+
+  localTab.dirty = false;
+  localTab.setBackground(12, 7, 1, 1, null);
+  assert.equal(localTab.dirty, true, "clearing background must mark non-remote tab dirty");
+  assert.equal(localTab.notesGrid.__bg_colors?.["11:6"], undefined, "clearing background removes __bg_colors key");
+
+  localTab.dirty = false;
+  localTab.unhideRow(20, 2);
+  assert.equal(localTab.dirty, true, "unhideRow must mark non-remote tab dirty");
+
+  // 2. Integration check: pure unhideRow (0 cell/note deltas -> dedupTabs.length === 0) flushes structuralRequests to bridge baseline
+  const clientName = "Client Cat5 F511";
+  const clientId = makeSyntheticUuid(5111);
+  const clientSheetId = "sheet-cat5-f511-client";
+  const masterSheetId = "sheet-cat5-f511-master";
+  const clientRecord = makeClientRowRecord({
+    clientId,
+    clientName,
+    clientSheetId,
+    masterSheetId,
+    modes: {
+      client_mode: "supabase",
+      master_mode: "supabase",
+      inputs_mode: "relational",
+      inputs_read_mode: "relational",
+      client_compute_mode: "native",
+      master_compute_mode: "native",
+      comparison_exec_mode: "relational",
+      phase8_mode: "pure_relational",
+      sheet_bridge_mode: "active",
+    },
+  });
+  const { supabase } = resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        {
+          ...clientRecord,
+          metadata: {
+            ...(clientRecord.metadata || {}),
+            sheet_bridge_tab_gids: { Confirmed: 101, Outgoings: 102 },
+          },
+          phase9_calc_mode: "pure_relational",
+        },
+      ],
+      tenant_key_info: [
+        {
+          client_id: clientId,
+          client_name: clientName,
+          normalized_key: "client_cat5_f511",
+          fy_start_date: 45748,
+          revenue_or_income_mode: "Revenue",
+          direct_costs_mode: "Contractors",
+          accounting_tool: "Xero",
+        },
+      ],
+      pulse_nb_to_find: [
+        {
+          id: makeSyntheticUuid(5112),
+          client_id: clientId,
+          client_name: clientName,
+          reconciled_rollups: {},
+          outgoings_rollups: { rowCount: 120, rows: {} },
+        },
+      ],
+      pulse_sheet_bridge_baselines: [
+        {
+          client_id: clientId,
+          client_name: clientName,
+          drive_version: "100",
+          note_bounds_version: 2,
+          tabs: {},
+          updated_at: "2026-12-01T00:00:00.000Z",
+        },
+      ],
+    },
+  });
+
+  invalidateMasterEngineCache();
+  invalidateSheetContextCache();
+  invalidateClientNativeCalcCache();
+  invalidateClientRelationalMasterCache();
+  invalidateClientRelationalReconCache();
+
+  const ctx = await resolveSupabaseSheetContext({ clientName });
+  const ws = await loadRelationalAutomatorWorkspace(ctx, ["Confirmed", "Outgoings"]);
+  ws.Confirmed.unhideRow(5, 1);
+
+  const commitRes = await commitRelationalAutomatorWorkspace(ctx, ws, [ws.Confirmed], {
+    dryRun: false,
+    skipRecompute: true,
+    skipPostCommitReload: true,
+  });
+
+  assert.equal(commitRes.committedTabs.length, 0, "Zero value/note deltas -> dedupTabs.length === 0");
+  const { data: baseline } = await supabase
+    .from("pulse_sheet_bridge_baselines")
+    .select("tabs")
+    .eq("client_id", clientId)
+    .single();
+  const ops = baseline?.tabs?.__pending_structural_ops || [];
+  assert.ok(ops.length > 0, "Standalone structuralRequests flushed to tabs.__pending_structural_ops");
+  assert.ok(
+    ops.some((op) => op?.req?.updateDimensionProperties?.properties?.hiddenByUser === false),
+    "Queued unhideRow updateDimensionProperties request persisted"
+  );
+});
+
+test("F5.12 (Guarded): evaluateAuditAllOutgoingsGaps_ skips blank Row 111 when A112===0 but catches #REF! & A112===1 collapsed formulas", () => {
+  const keyInfoTab = makeKeyInfoTab("Client Cat5 F512");
+  const alertTab = makeAlertTab();
+  const makeOutGrid = (a112Val, r111Val, r111Formula) => {
+    const v = Array.from({ length: 114 }, () => new Array(10).fill(""));
+    const f = Array.from({ length: 114 }, () => new Array(10).fill(""));
+    v[0][0] = "Category";
+    v[0][6] = new Date(2026, 4, 1);
+    v[2][0] = "Contractors";
+    v[110][0] = "Making up CoS";
+    v[110][6] = r111Val;
+    f[110][6] = r111Formula;
+    v[111][0] = a112Val;
+    v[112][0] = "Total contractor cost";
+    return new NativeGridTab({ sheetRole: "client", name: "Outgoings", valuesGrid: v, formulasGrid: f });
+  };
+
+  // A: $A$112 === 0 and Row 111 blank with formula -> 0 skipped warnings
+  const resDisabled = evaluateAuditAllOutgoingsGaps_({
+    keyInfoTab,
+    alertTab,
+    outgoingsTab: makeOutGrid(0, "", '=IF($A$112=0,"",G10)'),
+    nowDate: new Date(2026, 4, 15),
+  });
+  assert.equal(
+    resDisabled.logs.some((l) => /row 111/i.test(l)),
+    false,
+    "Row 111 blank formula skipped cleanly when $A$112 === 0"
+  );
+
+  // B: $A$112 === 0 and Row 111 has real #REF! -> still flagged
+  const resRefErr = evaluateAuditAllOutgoingsGaps_({
+    keyInfoTab,
+    alertTab,
+    outgoingsTab: makeOutGrid(0, "#REF!", "=G10"),
+    nowDate: new Date(2026, 4, 15),
+  });
+  assert.equal(
+    resRefErr.logs.some((l) => /row 111/i.test(l)),
+    true,
+    "Row 111 #REF! error must still be logged even when $A$112 === 0"
+  );
+
+  // C: $A$112 === 1 and Row 111 blank with formula -> still flagged as collapsed formula
+  const resEnabled = evaluateAuditAllOutgoingsGaps_({
+    keyInfoTab,
+    alertTab,
+    outgoingsTab: makeOutGrid(1, "", "=G10"),
+    nowDate: new Date(2026, 4, 15),
+  });
+  assert.equal(
+    resEnabled.logs.some((l) => /row 111/i.test(l)),
+    true,
+    "Row 111 blank formula must still be logged when $A$112 === 1"
+  );
+});
+
+test("F5.13 (Guarded): loadRelationalAutomatorWorkspace makes zero pulse_client_tab_blueprints queries on pure_relational", async () => {
+  const clientName = "Client Cat5 F513";
+  const clientId = makeSyntheticUuid(5131);
+  const clientSheetId = "sheet-cat5-f513-client";
+  const masterSheetId = "sheet-cat5-f513-master";
+  const item1Id = makeSyntheticUuid(5132);
+  const noteText = "{App ID: xero-bill-513}{Amt: 500}{Status: Paid}{Rec date: 1-Oct-26}{Pay date: 15-Oct-26}{Description: Test}";
+
+  const outgHeader0 = [];
+  outgHeader0[0] = "Category";
+  outgHeader0[6] = "2025-04-01";
+  outgHeader0[27] = "2026-10-01";
+
+  const { supabase } = resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        {
+          ...makeClientRowRecord({
+            clientId,
+            clientName,
+            clientSheetId,
+            masterSheetId,
+            modes: {
+              client_mode: "supabase",
+              master_mode: "supabase",
+              inputs_mode: "relational",
+              inputs_read_mode: "relational",
+              client_compute_mode: "native",
+              master_compute_mode: "native",
+              comparison_exec_mode: "relational",
+              phase8_mode: "pure_relational",
+              sheet_bridge_mode: "off",
+            },
+          }),
+          phase9_calc_mode: "pure_relational",
+        },
+      ],
+      tenant_key_info: [
+        {
+          client_id: clientId,
+          client_name: clientName,
+          normalized_key: "client_cat5_f513",
+          fy_start_date: 45748,
+          revenue_or_income_mode: "Revenue",
+          direct_costs_mode: "Contractors",
+          accounting_tool: "Xero",
+        },
+      ],
+      pulse_jobs: [
+        {
+          id: makeSyntheticUuid(5133),
+          client_id: clientId,
+          client_name: clientName,
+          tab_name: "Confirmed",
+          sort_order: 0,
+          sheet_row_num: 2,
+          customer_name: "Acme",
+          job_name: "Build",
+          project_code: "AC-1",
+          revenue: 5000,
+          direct_costs: 0,
+          vat_applicable: "Yes",
+          job_type: "Project",
+          start_date: "1-May-26",
+          end_date: "31-May-26",
+          likelihood_pct: 1,
+          raw_scalars: { "0": "Acme", "1": "Build", "2": "AC-1", "32": 5000, "34": "Yes", "35": "Project", "37": "1-May-26", "38": "31-May-26", "39": 1 },
+        },
+      ],
+      pulse_nb_to_find: [
+        {
+          id: makeSyntheticUuid(5134),
+          client_id: clientId,
+          client_name: clientName,
+          reconciled_rollups: {},
+          outgoings_rollups: {
+            rowCount: 120,
+            rows: { "0": Object.fromEntries(outgHeader0.map((v, idx) => [String(idx), v]).filter(([, v]) => v)) },
+          },
+        },
+      ],
+      pulse_outgoing_items: [
+        {
+          id: item1Id,
+          client_id: clientId,
+          client_name: clientName,
+          section: "contractor",
+          sort_order: 0,
+          sheet_row_num: 20,
+          name: "Contractor Z",
+          vat_applicable: "Yes",
+          delivery_pct: 1,
+          is_hidden: false,
+          is_system_row: false,
+          monthly_amounts: { "27": 500 },
+          monthly_ym_amounts: { "2026-10": 500 },
+          raw_scalars: { "0": "Contractor Z", "1": "Yes", "4": 1 },
+          cell_notes: { "27": noteText },
+          field_notes: { "ym:2026-10": noteText },
+        },
+      ],
+    },
+  });
+
+  invalidateMasterEngineCache();
+  invalidateSheetContextCache();
+  invalidateClientNativeCalcCache();
+  invalidateClientRelationalMasterCache();
+  invalidateClientRelationalReconCache();
+
+  let blueprintQueries = 0;
+  const origFrom = supabase.from.bind(supabase);
+  supabase.from = (tableName) => {
+    if (tableName === "pulse_client_tab_blueprints") {
+      blueprintQueries++;
+      throw new Error("FORBIDDEN: pulse_client_tab_blueprints queried during loadRelationalAutomatorWorkspace on pure_relational");
+    }
+    return origFrom(tableName);
+  };
+
+  const ctx = await resolveSupabaseSheetContext({ clientName });
+  const ws = await loadRelationalAutomatorWorkspace(ctx, ["Confirmed", "Pipeline", "Outgoings", "ConfCalcs", "PipeCalcs"]);
+
+  assert.equal(blueprintQueries, 0, "Zero blueprint queries executed during automator workspace load");
+  assert.ok(ws.Confirmed && ws.Pipeline && ws.Outgoings && ws.ConfCalcs && ws.PipeCalcs, "All requested automator tabs loaded");
+  assert.equal(ws.Outgoings.getNote(20, 28), noteText, "Outgoings contractor note preserved without blueprint load");
+});

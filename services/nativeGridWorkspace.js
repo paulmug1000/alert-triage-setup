@@ -726,24 +726,29 @@ export class NativeGridTab {
   }
 
   unhideRow(startRow1, numRows = 1) {
-    if (this.isRemote) {
-      this._recordMutation({
-        type: "structural",
-        request: {
-          updateDimensionProperties: {
-            range: {
-              sheetId: this.sheetId,
-              dimension: "ROWS",
-              startIndex: startRow1 - 1,
-              endIndex: startRow1 - 1 + numRows,
+    const start1 = Number(startRow1) || 0;
+    const count = Math.max(1, Number(numRows) || 1);
+    if (start1 >= 1) {
+      this.dirty = true;
+      if (this.isRemote) {
+        this._recordMutation({
+          type: "structural",
+          request: {
+            updateDimensionProperties: {
+              range: {
+                sheetId: this.sheetId,
+                dimension: "ROWS",
+                startIndex: start1 - 1,
+                endIndex: start1 - 1 + count,
+              },
+              properties: {
+                hiddenByUser: false,
+              },
+              fields: "hiddenByUser",
             },
-            properties: {
-              hiddenByUser: false,
-            },
-            fields: "hiddenByUser",
           },
-        },
-      });
+        });
+      }
     }
     return this;
   }
@@ -754,6 +759,45 @@ export class NativeGridTab {
   }
 
   setBackground(startRow1, startCol1, numRows = 1, numCols = 1, hexColor = null) {
+    const rCount = Math.max(0, Number(numRows) || 0);
+    const cCount = Math.max(0, Number(numCols) || 0);
+    if (rCount === 0 || cCount === 0) return this;
+
+    if (!this.notesGrid || typeof this.notesGrid !== "object") {
+      this.notesGrid = Object.create(null);
+    }
+    if (!this.notesGrid.__bg_colors || typeof this.notesGrid.__bg_colors !== "object") {
+      this.notesGrid.__bg_colors = Object.create(null);
+    }
+    const bgMap = this.notesGrid.__bg_colors;
+    const rawClean = hexColor ? String(hexColor).trim().toLowerCase() : "";
+    const isClear = !rawClean || rawClean === "#ffffff" || rawClean === "#fff" || rawClean === "white";
+
+    let changed = false;
+    for (let r = 0; r < rCount; r++) {
+      const r0 = startRow1 - 1 + r;
+      if (r0 < 0 || r0 >= 50000) continue;
+      for (let c = 0; c < cCount; c++) {
+        const c0 = startCol1 - 1 + c;
+        if (c0 < 0 || c0 >= 600) continue;
+        const key = `${r0}:${c0}`;
+        if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+        const prev = bgMap[key];
+        if (isClear) {
+          if (prev !== undefined) {
+            delete bgMap[key];
+            changed = true;
+          }
+        } else if (prev !== rawClean) {
+          bgMap[key] = rawClean;
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      this.dirty = true;
+    }
+
     if (this.isRemote) {
       const rgb = hexToGoogleRgb_(hexColor);
       const cellObj = rgb ? { userEnteredFormat: { backgroundColor: rgb } } : { userEnteredFormat: {} };
@@ -764,9 +808,9 @@ export class NativeGridTab {
             range: {
               sheetId: Number(this.sheetId || 0),
               startRowIndex: startRow1 - 1,
-              endRowIndex: startRow1 - 1 + numRows,
+              endRowIndex: startRow1 - 1 + rCount,
               startColumnIndex: startCol1 - 1,
-              endColumnIndex: startCol1 - 1 + numCols,
+              endColumnIndex: startCol1 - 1 + cCount,
             },
             cell: cellObj,
             fields: "userEnteredFormat.backgroundColor",

@@ -186,28 +186,10 @@ function installOutgoingsBgWrapper_(tabObj) {
   tabObj._hasOutgoingsBgWrapper = true;
   const origSetBg = typeof tabObj.setBackground === "function" ? tabObj.setBackground.bind(tabObj) : null;
   tabObj.setBackground = (startRow1, startCol1, numRows = 1, numCols = 1, hexColor = null) => {
-    if (origSetBg && tabObj.isRemote) {
-      origSetBg(startRow1, startCol1, numRows, numCols, hexColor);
+    if (origSetBg) {
+      return origSetBg(startRow1, startCol1, numRows, numCols, hexColor);
     }
-    if (!tabObj.notesGrid || typeof tabObj.notesGrid !== "object") tabObj.notesGrid = {};
-    if (!tabObj.notesGrid.__bg_colors || typeof tabObj.notesGrid.__bg_colors !== "object") {
-      tabObj.notesGrid.__bg_colors = Object.create(null);
-    }
-    const bgMap = tabObj.notesGrid.__bg_colors;
-    const cleanHex = hexColor ? String(hexColor).trim().toLowerCase() : null;
-    for (let r = 0; r < numRows; r++) {
-      for (let c = 0; c < numCols; c++) {
-        const key = `${startRow1 - 1 + r}:${startCol1 - 1 + c}`;
-        if (!PROTOTYPE_KEYS.has(key)) {
-          if (cleanHex && cleanHex !== "#ffffff" && cleanHex !== "#fff" && cleanHex !== "white") {
-            bgMap[key] = cleanHex;
-          } else {
-            delete bgMap[key];
-          }
-        }
-      }
-    }
-    tabObj.dirty = true;
+    return tabObj;
   };
 }
 
@@ -284,21 +266,25 @@ function installRowTrackingWrappers_(tabObj, getRowToJobId, structuralRequests, 
 
   const origUnhide = typeof tabObj.unhideRow === "function" ? tabObj.unhideRow.bind(tabObj) : null;
   if (origUnhide) {
-    tabObj.unhideRow = (row1) => {
-      const res = origUnhide(row1);
-      if (row1 > 0 && sheetGid != null && Array.isArray(structuralRequests)) {
-        structuralRequests.push({
-          updateDimensionProperties: {
-            range: {
-              sheetId: sheetGid,
-              dimension: "ROWS",
-              startIndex: row1 - 1,
-              endIndex: row1,
+    tabObj.unhideRow = (row1, numRows = 1) => {
+      const res = origUnhide(row1, numRows);
+      const cnt = Math.max(1, Number(numRows) || 1);
+      if (row1 > 0) {
+        tabObj.dirty = true;
+        if (sheetGid != null && Array.isArray(structuralRequests)) {
+          structuralRequests.push({
+            updateDimensionProperties: {
+              range: {
+                sheetId: sheetGid,
+                dimension: "ROWS",
+                startIndex: row1 - 1,
+                endIndex: row1 - 1 + cnt,
+              },
+              properties: { hiddenByUser: false },
+              fields: "hiddenByUser",
             },
-            properties: { hiddenByUser: false },
-            fields: "hiddenByUser",
-          },
-        });
+          });
+        }
       }
       return res;
     };
@@ -485,6 +471,7 @@ export async function loadRelationalAutomatorWorkspace(
       source: "db",
       valuesOnly: false,
       includeNotes: true,
+      skipBlueprints: isPureRel,
       bundleOut,
     }),
     supabase
@@ -2071,8 +2058,27 @@ export async function commitRelationalAutomatorWorkspace(
       sheetGidByTabName: tracking.sheetGidByTabName,
       deferBackgroundRecompute: Boolean(skipRecompute),
       skipPrimaryRelationalInputsSync: true,
+      skipJobCustomFormulaSync: true,
     });
     invalidateClientNativeCalcCache(ctx.clientName);
+  } else if (
+    structuralRequests.length > 0 &&
+    ctx.clientMode === "supabase" &&
+    !ctx._suppressBridgeOutbound &&
+    ctx.sheetBridgeMode &&
+    ctx.sheetBridgeMode !== "off"
+  ) {
+    const metaBySheetId = new Map();
+    if (tracking.sheetGidByTabName instanceof Map) {
+      for (const [k, v] of tracking.sheetGidByTabName.entries()) {
+        if (v && typeof v === "object" && v.tab_name) metaBySheetId.set(k, v);
+        else if (typeof k === "string" && (typeof v === "number" || typeof v === "string")) {
+          metaBySheetId.set(v, { tab_name: k });
+        }
+      }
+    }
+    const { recordBridgeStructuralRequests } = await import("./clientSheetBridgeService.js");
+    await recordBridgeStructuralRequests(ctx.clientName, structuralRequests, metaBySheetId);
   }
 
   // Refresh tracking baseline in case subsequent steps run against the same workspace instance

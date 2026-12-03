@@ -2716,6 +2716,8 @@ export function evaluateAuditAllOutgoingsGaps_({
     const endRowIdx = colA.findIndex((v) => v.includes("total contractor cost") || v.includes("total contr. cost"));
     const hasContractorSection = startRowIdx !== -1 && endRowIdx !== -1;
     const isTargetColumn = (c) => (c >= 6 && c <= 17) || (c >= 21 && c <= 32) || (c >= 36 && c <= 47);
+    const a112Val = parseFloat(values[111]?.[0]);
+    const makingUpCosDisabled = !Number.isFinite(a112Val) || a112Val === 0;
 
     for (let r = 0; r < maxRow; r++) {
       const rowNameLower = String(values[r]?.[0] || "").trim().toLowerCase();
@@ -2739,10 +2741,15 @@ export function evaluateAuditAllOutgoingsGaps_({
         if (!note && !(inContractorZone && isTargetColumn(c))) continue;
 
         const rawCellVal = values[r]?.[c];
+        const rawStr = String(rawCellVal ?? "").trim();
+        const isMakingUpCosRow = r + 1 === 111 || (colA[r] || "").startsWith("making up cos");
+        if (makingUpCosDisabled && isMakingUpCosRow && !note && rawStr === "") {
+          continue;
+        }
         const cellVal = parseFloat(rawCellVal);
         if (
           isCollapsedFormulaCellLocal_(outgoingsTab, r + 1, c + 1, rawCellVal) ||
-          (Number.isNaN(cellVal) && String(rawCellVal ?? "").trim() !== "")
+          (Number.isNaN(cellVal) && rawStr !== "")
         ) {
           logDetails.push(`[Outgoings] Skipped collapsed/error cell at row ${r + 1}, col ${c + 1}`);
           continue;

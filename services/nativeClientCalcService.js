@@ -970,6 +970,7 @@ export async function loadNativeClientTabRecordsBatch(
     inputsBundleOverride = null,
     financialsBundleOverride = null,
     skipDerivedHydration = false,
+    skipBlueprints = false,
     bundleOut = null,
   } = {}
 ) {
@@ -1143,7 +1144,7 @@ export async function loadNativeClientTabRecordsBatch(
     }
   } else {
     const bpSkipSet = isPureRel
-      ? valuesOnly && !includeNotes
+      ? (valuesOnly && !includeNotes) || skipBlueprints
         ? new Set([
           "KeyInfo",
           "Confirmed",

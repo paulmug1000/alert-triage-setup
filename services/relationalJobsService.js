@@ -1174,7 +1174,7 @@ function parseValidNonNegInt_(v) {
  * mappedExpMeta, periodBaseOffByIdx, periods, maxChild)` while preserving existing
  * bridge pins and wrapping slotless / `slot_index >= 3` items cleanly across child rows.
  */
-function buildPhase8PlacedJobsList_({
+export function buildPhase8PlacedJobsList_({
   jobs = [],
   invoicesByJobId = null,
   expensesByJobId = null,
@@ -4271,10 +4271,10 @@ export function buildRelationalFormattedTabRowsFromBundle(
     typeof isJobCosting === "boolean"
       ? isJobCosting
       : Boolean(
-          jobsList.some((j) => Boolean(j?.is_job_costing)) ||
-            (bundle.jobsByTab?.Confirmed || []).some((j) => Boolean(j?.is_job_costing)) ||
-            (bundle.jobsByTab?.Pipeline || []).some((j) => Boolean(j?.is_job_costing))
-        );
+        jobsList.some((j) => Boolean(j?.is_job_costing)) ||
+        (bundle.jobsByTab?.Confirmed || []).some((j) => Boolean(j?.is_job_costing)) ||
+        (bundle.jobsByTab?.Pipeline || []).some((j) => Boolean(j?.is_job_costing))
+      );
 
   const rawHeaderSparse =
     (useCalcs && bundle.tabHeaders?.[calcsTabName]) ||

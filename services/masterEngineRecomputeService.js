@@ -2215,6 +2215,7 @@ export async function commitDirectRelationalProjectionToEngine_(
     sheetGidByTabName = {},
     deferBackgroundRecompute = false,
     skipPrimaryRelationalInputsSync = false,
+    skipJobCustomFormulaSync = false,
   } = {}
 ) {
   if (!ctx?.clientName) return null;
@@ -2264,6 +2265,16 @@ export async function commitDirectRelationalProjectionToEngine_(
       }
       const { recordBridgeStructuralRequests } = await import("./clientSheetBridgeService.js");
       await recordBridgeStructuralRequests(ctx.clientName, structuralRequests, metaBySheetId);
+    }
+    const jobTabsToSync = tabs.filter((t) => t === "Confirmed" || t === "Pipeline");
+    if (!skipJobCustomFormulaSync && jobTabsToSync.length > 0) {
+      const { syncRelationalJobCustomFormulasDirect_ } = await import("./relationalJobFormulaSyncService.js");
+      const supabase = getSupabaseAdmin();
+      if (supabase) {
+        await syncRelationalJobCustomFormulasDirect_(supabase, ctx, jobTabsToSync).catch((fErr) => {
+          console.warn(`[masterEngineService] Custom job formula sync warning (${ctx.clientName}):`, fErr?.message);
+        });
+      }
     }
     const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
     const p9Res = await recalculateClientPureRelational({
@@ -2700,6 +2711,16 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
     !changedSet.has("Report") &&
     !changedSet.has("DataForReport")
   ) {
+    const jobTabsToSync = allUpdatedTabs.filter((t) => t === "Confirmed" || t === "Pipeline");
+    if (!options?.skipJobCustomFormulaSync && jobTabsToSync.length > 0) {
+      const { syncRelationalJobCustomFormulasDirect_ } = await import("./relationalJobFormulaSyncService.js");
+      const supabase = getSupabaseAdmin();
+      if (supabase) {
+        await syncRelationalJobCustomFormulasDirect_(supabase, ctx, jobTabsToSync).catch((fErr) => {
+          console.warn(`[masterEngineService] Custom job formula sync warning (${ctx.clientName}):`, fErr?.message);
+        });
+      }
+    }
     const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
     await recalculateClientPureRelational({
       clientId: ctx.clientId,

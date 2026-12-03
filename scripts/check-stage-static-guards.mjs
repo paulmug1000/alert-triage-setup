@@ -49,6 +49,8 @@ const SERVER_ONLY_IMPORTS = [
   "relationalFinancialsService",
   "relationalInputsService",
   "relationalJobsService",
+  "relationalDomainTables",
+  "relationalJobFormulaSyncService",
   "tenantKeyInfoService",
   "pureRelationalCalcEngine",
   "sheetsClient",
@@ -503,6 +505,86 @@ function scanClientBundleBoundaries(src, relPath) {
   return violations;
 }
 
+function validateFreshnessRegistry(appRoot, schema) {
+  const violations = [];
+  const regPath = path.join(appRoot, "services", "relationalDomainTables.js");
+  if (!fs.existsSync(regPath)) {
+    violations.push({
+      rule: "FRESHNESS_REGISTRY_MISSING",
+      file: "services/relationalDomainTables.js",
+      line: 1,
+      message: "Missing canonical freshness registry services/relationalDomainTables.js.",
+    });
+    return violations;
+  }
+
+  const regSrc = fs.readFileSync(regPath, "utf8");
+  const quotedTableRe = /["']([a-z][a-z0-9_]+)["']/g;
+  const seenTables = new Map();
+  let tm;
+  while ((tm = quotedTableRe.exec(regSrc)) !== null) {
+    const tbl = tm[1].toLowerCase();
+    // Skip domain keys and non-table literals
+    if (
+      ["inv", "dir", "crm", "pl", "time", "bridge", "jobs", "invoices", "expenses", "updated_at", "client_id", "undefined", "object", "boolean", "string", "relation", "does not exist", "42p01", "services/relationalDomainTables.js"].includes(tbl) ||
+      !tbl.includes("_")
+    ) {
+      continue;
+    }
+    if (!seenTables.has(tbl)) seenTables.set(tbl, getLineNumber(regSrc, tm.index));
+  }
+
+  for (const [tbl, line] of seenTables.entries()) {
+    const cols = schema.tables.get(tbl);
+    if (!cols) {
+      violations.push({
+        rule: "FRESHNESS_UNKNOWN_TABLE",
+        file: "services/relationalDomainTables.js",
+        line,
+        message: `Freshness registry references nonexistent SQL table "${tbl}".`,
+      });
+      continue;
+    }
+    if (!cols.has("client_id")) {
+      violations.push({
+        rule: "FRESHNESS_MISSING_CLIENT_ID",
+        file: "services/relationalDomainTables.js",
+        line,
+        message: `Freshness registry table "${tbl}" has no client_id column.`,
+      });
+    }
+    if (!cols.has("updated_at")) {
+      violations.push({
+        rule: "FRESHNESS_MISSING_UPDATED_AT",
+        file: "services/relationalDomainTables.js",
+        line,
+        message: `Freshness registry table "${tbl}" has no updated_at column.`,
+      });
+    }
+  }
+
+  const requiredConsumers = [
+    "services/nativeMasterComparisonService.js",
+    "services/masterSyncEngine.js",
+    "services/clientSheetBridgeService.js",
+  ];
+  for (const rel of requiredConsumers) {
+    const abs = path.join(appRoot, rel);
+    if (!fs.existsSync(abs)) continue;
+    const cSrc = fs.readFileSync(abs, "utf8");
+    if (!/from\s+["']\.\/relationalDomainTables\.js["']/.test(cSrc)) {
+      violations.push({
+        rule: "FRESHNESS_UNWIRED_CONSUMER",
+        file: rel,
+        line: 1,
+        message: `${rel} must import its freshness/bridge table lists from ./relationalDomainTables.js.`,
+      });
+    }
+  }
+
+  return violations;
+}
+
 export function runStaticStageGuards() {
   const appRoot = resolveAppRoot();
   const schema = parseSupabaseMigrationsSchema(path.join(appRoot, "supabase", "migrations"));
@@ -520,6 +602,7 @@ export function runStaticStageGuards() {
   ];
 
   const violations = [];
+  violations.push(...validateFreshnessRegistry(appRoot, schema));
 
   for (const absPath of serviceAndApiFiles) {
     const src = fs.readFileSync(absPath, "utf8");

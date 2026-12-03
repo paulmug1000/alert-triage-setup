@@ -1846,3 +1846,328 @@ test("Cat8.12: Phase 9D zero-blueprint EoM, Setup, Bridge, Grid/Blueprint Retire
     await setControlPlaneSource("sheets").catch(() => {});
   }
 });
+
+test("Cat8.13: Unified relational freshness registry covers PLComp domain tables & detects pulse_job_expenses / pulse_budget_items staleness", async () => {
+  const {
+    RELATIONAL_DOMAIN_TABLES,
+    BRIDGE_RELATIONAL_SYNC_TABLES,
+    getFreshnessTablesForDomains,
+    fetchLatestRelationalUpdatedAtMs,
+  } = await import("../../services/relationalDomainTables.js");
+
+  for (const tbl of [
+    "pulse_budget_items",
+    "pulse_employees",
+    "pulse_outgoing_items",
+    "pulse_financial_statements",
+    "bank_recon_items",
+  ]) {
+    assert.ok(
+      RELATIONAL_DOMAIN_TABLES.pl.includes(tbl),
+      `RELATIONAL_DOMAIN_TABLES.pl must include ${tbl}`
+    );
+  }
+  const allDomainTables = getFreshnessTablesForDomains();
+  for (const tbl of [
+    "pulse_job_invoices",
+    "pulse_job_expenses",
+    "pulse_budget_items",
+    "pulse_employees",
+    "pulse_outgoing_items",
+    "pulse_retainer_periods",
+  ]) {
+    assert.ok(allDomainTables.includes(tbl), `getFreshnessTablesForDomains() must include ${tbl}`);
+  }
+  assert.ok(RELATIONAL_DOMAIN_TABLES.pl.includes("bank_recon_items"), "PL domain list includes bank_recon_items");
+  assert.ok(BRIDGE_RELATIONAL_SYNC_TABLES.includes("pulse_retainer_periods"), "Bridge sync list includes pulse_retainer_periods");
+  assert.ok(BRIDGE_RELATIONAL_SYNC_TABLES.includes("pulse_nb_to_find"), "Bridge sync list includes pulse_nb_to_find");
+
+  const t0 = "2026-12-01T10:00:00.000Z";
+  const t1 = "2026-12-02T12:00:00.000Z";
+  const t2 = "2026-12-02T14:30:00.000Z";
+
+  const fixture = buildPureRelationalPhase9TenantFixture({ includeTabHeaders: true });
+  for (const tbl of Object.keys(fixture.tables)) {
+    if (tbl === "clients") continue;
+    for (const row of fixture.tables[tbl] || []) {
+      row.updated_at = t0;
+    }
+  }
+  fixture.tables.pulse_job_expenses = [
+    {
+      id: makeSyntheticUuid(8131),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      job_id: fixture.tables.pulse_jobs[0].id,
+      tab_name: "Confirmed",
+      slot_index: 0,
+      row_offset: 0,
+      description: "Fresh expense",
+      amount: 300,
+      vat_applicable: "Yes",
+      received_date: "15-May-26",
+      days_to_pay: 30,
+      status: "Received",
+      raw_cells: ["Fresh expense", 300, "Yes", "15-May-26", 30, "Received", ""],
+      updated_at: t1,
+    },
+  ];
+  const { supabase: sb1 } = makeStrictHarness(fixture);
+  const dirMs1 = await fetchLatestRelationalUpdatedAtMs(sb1, fixture.clientId, RELATIONAL_DOMAIN_TABLES.dir);
+  assert.equal(dirMs1, Date.parse(t1), "Dir freshness probe detects newer pulse_job_expenses.updated_at");
+
+  fixture.tables.pulse_budget_items = [
+    {
+      id: makeSyntheticUuid(8132),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      section: "revenue",
+      category_name: "Retainers",
+      sort_order: 0,
+      sheet_row_num: 10,
+      monthly_amounts: { "6": 25000 },
+      updated_at: t2,
+    },
+  ];
+  const { supabase: sb2 } = makeStrictHarness(fixture);
+  const plMs2 = await fetchLatestRelationalUpdatedAtMs(sb2, fixture.clientId, RELATIONAL_DOMAIN_TABLES.pl);
+  assert.equal(plMs2, Date.parse(t2), "PL freshness probe detects newer pulse_budget_items.updated_at");
+});
+
+test("Cat8.14: Blueprint-free custom formulas (Confirmed/Pipeline, Salaries, NBtoFind) & NBtoFind A8/A11 labels", async () => {
+  const { syncRelationalJobCustomFormulasDirect_, hasActiveEqualsFormula_ } = await import(
+    "../../services/relationalJobFormulaSyncService.js"
+  );
+  const { computeSalariesRollups } = await import("../../services/calcEngine/salariesCalc.js");
+  const { computeNbToFind } = await import("../../services/calcEngine/outgoingsCalc.js");
+  const { computeFyCalendar } = await import("../../services/tenantKeyInfoService.js");
+  const { preloadClientRelationalInputsBundle, reconstructRelationalTabFromBundle } = await import(
+    "../../services/relationalInputsService.js"
+  );
+
+  // 1. fg: keys must not count as active formulas
+  assert.equal(hasActiveEqualsFormula_({ "fg:0:1": "#ff0000" }, {}), false);
+  assert.equal(hasActiveEqualsFormula_({ "0:33": "=BY2+CF2" }, {}), true);
+
+  // 2. Blueprint-free syncRelationalJobCustomFormulasDirect_
+  const f = buildPureRelationalPhase9TenantFixture({ includeTabHeaders: true });
+  const job1 = {
+    ...f.tables.pulse_jobs[0],
+    id: makeSyntheticUuid(8141),
+    sheet_row_num: 2,
+    sort_order: 0,
+    customer_name: "Acme",
+    job_name: "Formula Job",
+    revenue: 10000,
+    direct_costs: 999,
+    start_date: "15-May-26",
+    end_date: "31-May-26",
+    likelihood_pct: 1,
+    custom_formulas: { "0:33": "=BY2+CF2", "fg:0:1": "#ff0000" },
+    field_formulas: {},
+    raw_scalars: {
+      "0": "Acme",
+      "1": "Formula Job",
+      "32": 10000,
+      "33": 999,
+      "34": "Yes",
+      "35": "Project",
+      "37": "15-May-26",
+      "38": "31-May-26",
+      "39": 1,
+    },
+  };
+  const job2 = {
+    ...f.tables.pulse_jobs[0],
+    id: makeSyntheticUuid(8142),
+    sheet_row_num: 3,
+    sort_order: 1,
+    customer_name: "External Co",
+    job_name: "Ext & Err Guard",
+    revenue: 4200,
+    direct_costs: 0,
+    start_date: "1-May-26",
+    end_date: "31-May-26",
+    likelihood_pct: 0.75,
+    custom_formulas: { "0:32": "=Yondr!I202", "0:39": "=1/0" },
+    field_formulas: {},
+    raw_scalars: {
+      "0": "External Co",
+      "1": "Ext & Err Guard",
+      "32": 4200,
+      "33": 0,
+      "34": "Yes",
+      "35": "Project",
+      "37": "1-May-26",
+      "38": "31-May-26",
+      "39": 0.75,
+    },
+  };
+  const inv1 = {
+    id: makeSyntheticUuid(8143),
+    client_id: f.clientId,
+    client_name: f.clientName,
+    job_id: job1.id,
+    tab_name: "Confirmed",
+    row_offset: 0,
+    slot_index: 0,
+    amount: 1,
+    invoice_ref: "INV-814",
+    send_date: "1-Jan-26",
+    days_to_pay: 30,
+    status: "Not sent",
+    of_which_recharged: 0,
+    cost_month: "",
+    custom_formulas: { "0": "=AG2/2", "2": "=eomonth(AL2,0)" },
+    field_formulas: {},
+    raw_cells: [1, "INV-814", "1-Jan-26", 30, "Not sent", 0, ""],
+  };
+  const exp1 = {
+    id: makeSyntheticUuid(8144),
+    client_id: f.clientId,
+    client_name: f.clientName,
+    job_id: job1.id,
+    tab_name: "Confirmed",
+    row_offset: 0,
+    slot_index: 0,
+    description: "Exp 1",
+    amount: 1200,
+    vat_applicable: "Yes",
+    received_date: "15-May-26",
+    days_to_pay: 30,
+    status: "Received",
+    external_app_id: "",
+    raw_cells: ["Exp 1", 1200, "Yes", "15-May-26", 30, "Received", ""],
+  };
+  const exp2 = {
+    id: makeSyntheticUuid(8145),
+    client_id: f.clientId,
+    client_name: f.clientName,
+    job_id: job1.id,
+    tab_name: "Confirmed",
+    row_offset: 0,
+    slot_index: 1,
+    description: "Exp 2",
+    amount: 800,
+    vat_applicable: "Yes",
+    received_date: "15-May-26",
+    days_to_pay: 30,
+    status: "Received",
+    external_app_id: "",
+    raw_cells: ["Exp 2", 800, "Yes", "15-May-26", 30, "Received", ""],
+  };
+  f.tables.pulse_jobs = [job1, job2];
+  f.tables.pulse_job_invoices = [inv1];
+  f.tables.pulse_job_expenses = [exp1, exp2];
+  f.tables.pulse_nb_to_find = [
+    {
+      id: makeSyntheticUuid(8146),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      reconciled_rollups: {},
+      raw_cells: {},
+      outgoings_rollups: {},
+    },
+  ];
+
+  const { rawSheets, supabase } = makeStrictHarness(f);
+  rawSheets.__failNext({
+    method: "*",
+    error: new Error("FATAL: Google Sheets called during Cat8.14"),
+  });
+  let bpQueries = 0;
+  const origFrom = supabase.from.bind(supabase);
+  supabase.from = (tbl) => {
+    if (tbl === "pulse_client_tab_blueprints") {
+      bpQueries++;
+      throw new Error("FORBIDDEN: pulse_client_tab_blueprints queried in Cat8.14");
+    }
+    return origFrom(tbl);
+  };
+
+  invalidateClientNativeCalcCache();
+  const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
+  const syncRes = await syncRelationalJobCustomFormulasDirect_(supabase, ctx, ["Confirmed"]);
+  assert.equal(bpQueries, 0, "Zero blueprint queries in syncRelationalJobCustomFormulasDirect_");
+  assert.equal(rawSheets.__calls.length, 0, "Zero Sheets calls in syncRelationalJobCustomFormulasDirect_");
+  assert.equal(syncRes.updatedJobs, 1);
+  assert.equal(syncRes.updatedInvoices, 1);
+
+  const { data: updatedJob1 } = await supabase.from("pulse_jobs").select("*").eq("id", job1.id).single();
+  const { data: updatedJob2 } = await supabase.from("pulse_jobs").select("*").eq("id", job2.id).single();
+  const { data: updatedInv1 } = await supabase.from("pulse_job_invoices").select("*").eq("id", inv1.id).single();
+  assert.equal(updatedJob1.direct_costs, 2000, "AH2 (=BY2+CF2) updated to 1200+800=2000");
+  assert.equal(updatedJob1.raw_scalars["33"], 2000);
+  assert.equal(updatedInv1.amount, 5000, "AP2 (=AG2/2) updated to 5000");
+  assert.equal(updatedInv1.raw_cells[0], 5000);
+  assert.equal(updatedInv1.send_date, "31-May-26", "AR2 (=eomonth(AL2,0)) updated to 31-May-26");
+  assert.equal(updatedJob2.revenue, 4200, "External formula =Yondr!I202 preserves cached value 4200");
+  assert.equal(updatedJob2.likelihood_pct, 0.75, "Fail-closed error guard preserves 0.75 when =1/0 hits #DIV/0!");
+
+  // 3. Pure-relational Salaries self-row formula evaluation overrides stale monthly_overrides
+  const fyCal = computeFyCalendar(f.tables.tenant_key_info[0].fy_start_date);
+  const salEmp = {
+    id: makeSyntheticUuid(8147),
+    sheet_row_num: 5,
+    employee_name: "Adam Formula",
+    fte_salary: 62400,
+    fte: 1,
+    delivery_pct: 1,
+    start_date: "1-Apr-24",
+    end_date: "",
+    student_loan_plan: "No",
+    pension_pct: "No",
+    monthly_overrides: { "165": 1750 }, // stale cached value; col 165 => m=22 salary
+    custom_formulas: { "165": "=(C5/52/5/8)*56" },
+  };
+  const salRes = computeSalariesRollups({
+    employees: [salEmp],
+    tenantKeyInfo: f.tables.tenant_key_info[0],
+    fyCalendar: fyCal,
+  });
+  assert.equal(
+    salRes.employeeBreakdowns[0].months[22].effective.salary,
+    1680,
+    "Salaries formula =(C5/52/5/8)*56 dynamically recomputes (62400/52/5/8)*56 = 1680 over stale 1750"
+  );
+
+  // 4. Pure-relational NBtoFind cross-tab formula evaluation (=if(AB11-Dashboard!AB4-Dashboard!AB5<0,0,...))
+  const nbFormulaRow = {
+    use_targets: "Yes",
+    use_budget_for_targets: "No",
+    direct_cost_pct: 0,
+    custom_formulas: {
+      "2:27": "=if(AB11-Dashboard!AB4-Dashboard!AB5<0,0,AB11-Dashboard!AB4-Dashboard!AB5)",
+    },
+    raw_cells: { "10:27": 10000 }, // AB11 (row0=10, colIdx=27)
+  };
+  const calcsUnder = Array.from({ length: 36 }, (_, m) =>
+    m === 18 ? { confirmed_revenue: 3000, pipeline_revenue: 1000 } : { confirmed_revenue: 0, pipeline_revenue: 0 }
+  );
+  const nbResPositive = computeNbToFind({
+    nbToFindRow: nbFormulaRow,
+    tenantKeyInfo: { ...f.tables.tenant_key_info[0], revenue_or_income_mode: "Revenue" },
+    fyCalendar: fyCal,
+    calcsRollups: calcsUnder,
+    budgetResult: { rows: { R26: new Array(36).fill(0) } },
+  });
+  assert.equal(nbResPositive.R3[18], 6000, "NBtoFind formula computes AB11 - AB4 - AB5 = 6000");
+
+  const calcsOver = Array.from({ length: 36 }, (_, m) =>
+    m === 18 ? { confirmed_revenue: 9000, pipeline_revenue: 2000 } : { confirmed_revenue: 0, pipeline_revenue: 0 }
+  );
+  const nbResClamped = computeNbToFind({
+    nbToFindRow: nbFormulaRow,
+    tenantKeyInfo: { ...f.tables.tenant_key_info[0], revenue_or_income_mode: "Revenue" },
+    fyCalendar: fyCal,
+    calcsRollups: calcsOver,
+    budgetResult: { rows: { R26: new Array(36).fill(0) } },
+  });
+  assert.equal(nbResClamped.R3[18], 0, "NBtoFind formula clamps negative remainder to 0");
+
+  // 5. NBtoFind reconstructRelationalTabFromBundle defaults A8 & A11 labels
+  const inputsBundle = await preloadClientRelationalInputsBundle(ctx, { includeNbToFind: true });
+  const reconNb = reconstructRelationalTabFromBundle(inputsBundle, "NBtoFind");
+  assert.equal(reconNb.valuesGrid[7]?.[0], "Use targets?", "NBtoFind A8 defaulted");
+  assert.equal(reconNb.valuesGrid[10]?.[0], "Use budget for revenue targets?", "NBtoFind A11 defaulted");
+});

@@ -40,6 +40,9 @@ import { invalidatePmaClientCache } from "./cacheService.js";
 import { verifyRelationalJobsParity } from "./relationalJobsService.js";
 import { verifyRelationalInputsParity } from "./relationalInputsService.js";
 import { isJobCostingStyle, mapWithConcurrency, toSheetDateFormat } from "../utils/helpers.js";
+import { BRIDGE_RELATIONAL_SYNC_TABLES } from "./relationalDomainTables.js";
+
+export { BRIDGE_RELATIONAL_SYNC_TABLES };
 
 export const BRIDGE_BIDIRECTIONAL_TABS = [
   "Confirmed",
@@ -62,28 +65,6 @@ export const BRIDGE_NOTE_TABS = new Set([
   "NBtoFind",
   "Budget",
 ]);
-export const BRIDGE_RELATIONAL_SYNC_TABLES = [
-  "pulse_jobs",
-  "pulse_job_invoices",
-  "pulse_job_expenses",
-  "pulse_retainer_periods",
-  "pulse_retainer_series",
-  "pulse_job_monthly_rollups",
-  "pulse_sheet_bridge_layout_map",
-  "pulse_employees",
-  "pulse_outgoing_items",
-  "pulse_contractor_entries",
-  "pulse_budget_items",
-  "pulse_nb_to_find",
-  "pulse_cash_adjustments",
-  "pulse_cash_bank_balances",
-  "pulse_financial_statements",
-  "pulse_cashflow_lines",
-  "pulse_vat_schedules",
-  "pulse_year0_lines",
-  "pulse_financial_configs",
-  "tenant_key_info",
-];
 
 /**
  * Returns the latest `updated_at` timestamp (epoch ms) across blueprints and
@@ -106,16 +87,16 @@ export async function getLatestBridgeSourceUpdatedAtMs_(supabase, ctx) {
   const queries = isPureRelational
     ? []
     : [
-        Promise.resolve(
-          supabase
-            .from("pulse_client_tab_blueprints")
-            .select("updated_at")
-            .eq("client_id", ctx.clientId)
-            .in("tab_name", BRIDGE_ALL_SYNCED_TABS)
-            .order("updated_at", { ascending: false })
-            .limit(1)
-        ),
-      ];
+      Promise.resolve(
+        supabase
+          .from("pulse_client_tab_blueprints")
+          .select("updated_at")
+          .eq("client_id", ctx.clientId)
+          .in("tab_name", BRIDGE_ALL_SYNCED_TABS)
+          .order("updated_at", { ascending: false })
+          .limit(1)
+      ),
+    ];
 
   if (watchRelational) {
     for (const tableName of BRIDGE_RELATIONAL_SYNC_TABLES) {

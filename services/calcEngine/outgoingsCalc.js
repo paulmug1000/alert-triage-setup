@@ -21,6 +21,7 @@
  */
 
 import { parseDateToExcelSerial, computeContractorCashScheduleFromEntries } from "./jobVectors.js";
+import { evaluateSemanticFormula } from "../semanticFormulaService.js";
 
 if (typeof window !== "undefined") {
   throw new Error("calcEngine/outgoingsCalc.js is server-only and must not be imported in client code.");
@@ -552,12 +553,58 @@ export function computeBudgetModel({
 // 2. NB-TO-FIND ENGINE (`NBtoFind` tab, verbatim R1..R25)
 // ============================================================================
 
-function getNbCellVal_(row, ymField, legacyField, m, ym, fallback = "") {
-  const colStr = String(colIdxForMonth36(m));
+function colIdxToLetters_(colIdx) {
+  let n = Number(colIdx) + 1;
+  if (!Number.isInteger(n) || n <= 0) return "";
+  let s = "";
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    s = String.fromCharCode(65 + rem) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+
+function translateNbFormulaToSemantic_(formulaStr, colLetter) {
+  if (typeof formulaStr !== "string" || !formulaStr || !colLetter) return formulaStr;
+  const segments = formulaStr.split(/("(?:[^"]|"")*")/);
+  const dash4 = new RegExp(`Dashboard!\\$?${colLetter}\\$?4(?![0-9A-Z_])`, "gi");
+  const dash5 = new RegExp(`Dashboard!\\$?${colLetter}\\$?5(?![0-9A-Z_])`, "gi");
+  const budget26 = new RegExp(`Budget!\\$?${colLetter}\\$?26(?![0-9A-Z_])`, "gi");
+  const nbRow = new RegExp(`(^|[^A-Z0-9_!])\\$?${colLetter}\\$?(3|5|10|11|12)(?![0-9A-Z_])`, "gi");
+
+  for (let i = 0; i < segments.length; i += 2) {
+    segments[i] = segments[i]
+      .replace(dash4, "@{dash.conf_rev}")
+      .replace(dash5, "@{dash.pipe_rev}")
+      .replace(budget26, "@{budget.total_rev}")
+      .replace(nbRow, "$1@{nb.r$2}");
+  }
+  return segments.join("");
+}
+
+function getNbCellVal_(row, ymField, legacyField, m, ym, fallback = "", formulaCtx = null) {
+  const colIdx = colIdxForMonth36(m);
+  const colStr = String(colIdx);
   const fYm = getMapValSafe_(row?.field_formulas, `${ymField}:${ym}`);
   const fCol = getMapValSafe_(row?.custom_formulas, `${legacyField}:${colStr}`);
-  const fCand = typeof fYm === "string" && fYm.startsWith("=") ? fYm : typeof fCol === "string" && fCol.startsWith("=") ? fCol : null;
+  const fRowCol =
+    formulaCtx?.row0 !== undefined ? getMapValSafe_(row?.custom_formulas, `${formulaCtx.row0}:${colStr}`) : undefined;
+  const fCand =
+    typeof fYm === "string" && fYm.startsWith("=")
+      ? fYm
+      : typeof fCol === "string" && fCol.startsWith("=")
+        ? fCol
+        : typeof fRowCol === "string" && fRowCol.startsWith("=")
+          ? fRowCol
+          : null;
   if (fCand) {
+    const colLetter = colIdxToLetters_(colIdx);
+    const translated = colLetter ? translateNbFormulaToSemantic_(fCand, colLetter) : fCand;
+    if (formulaCtx?.metricResolver) {
+      const sem = evaluateSemanticFormula(translated, formulaCtx.metricResolver, { strictNoSheetCoords: false });
+      if (sem.ok && Number.isFinite(sem.value)) return sem.value;
+    }
     const ev = evalSafeArithmeticFormula_(fCand);
     if (ev !== null) return ev;
   }
@@ -598,22 +645,60 @@ export function computeNbToFind({
 
   for (let m = 0; m < 36; m++) {
     const ym = months[m]?.ym || "";
+    const colStr = String(colIdxForMonth36(m));
     const c = calcsRollups[m] || {};
 
-    const manualRev = toNumOrZero(getNbCellVal_(nb, "ym_manual_revenue_targets", "manual_revenue_targets", m, ym, 0));
-    const manualDc = toNumOrZero(getNbCellVal_(nb, "ym_manual_direct_costs", "manual_direct_costs", m, ym, 0));
-    const totalTargetRaw = getNbCellVal_(nb, "ym_total_income_targets", "total_income_targets", m, ym, "");
+    const confBase = isIncome ? toNumOrZero(c.confirmed_net_income) : toNumOrZero(c.confirmed_revenue);
+    const pipeBase = isIncome ? toNumOrZero(c.pipeline_income) : toNumOrZero(c.pipeline_revenue);
+    const existingRev = confBase + pipeBase;
+    const budgetTarget = useBudget ? toNumOrZero(budgetResult?.rows?.R26?.[m]) : "";
+    const nbR11Val = !isBlankCell_(getMapValSafe_(nb?.raw_cells, `10:${colStr}`))
+      ? toNumOrZero(getMapValSafe_(nb?.raw_cells, `10:${colStr}`))
+      : 0;
+
+    let resolvedTotalTarget = 0;
+    let resolvedManualRev = 0;
+    let resolvedManualDc = 0;
+    const metricResolver = (metricKey) => {
+      if (metricKey === "dash.conf_rev") return confBase;
+      if (metricKey === "dash.pipe_rev") return pipeBase;
+      if (metricKey === "budget.total_rev") return toNumOrZero(budgetTarget);
+      if (metricKey === "nb.r10") return resolvedTotalTarget;
+      if (metricKey === "nb.r11") return nbR11Val;
+      if (metricKey === "nb.r12") return toNumOrZero(budgetTarget);
+      if (metricKey === "nb.r3") return resolvedManualRev;
+      if (metricKey === "nb.r5") return resolvedManualDc;
+      return 0;
+    };
+
+    const totalTargetRaw = getNbCellVal_(nb, "ym_total_income_targets", "total_income_targets", m, ym, "", {
+      row0: 9,
+      metricResolver,
+    });
+    resolvedTotalTarget = isBlankCell_(totalTargetRaw) ? 0 : toNumOrZero(totalTargetRaw);
+
+    const manualRev = toNumOrZero(
+      getNbCellVal_(nb, "ym_manual_revenue_targets", "manual_revenue_targets", m, ym, 0, {
+        row0: 2,
+        metricResolver,
+      })
+    );
+    resolvedManualRev = manualRev;
+
+    const manualDc = toNumOrZero(
+      getNbCellVal_(nb, "ym_manual_direct_costs", "manual_direct_costs", m, ym, 0, {
+        row0: 4,
+        metricResolver,
+      })
+    );
+    resolvedManualDc = manualDc;
+
     const useNbRaw = String(getNbCellVal_(nb, "ym_use_nb_flags", "use_nb_flags", m, ym, "Yes") || "Yes").trim();
 
     R3[m] = manualRev;
     R5[m] = manualDc;
     R10[m] = isBlankCell_(totalTargetRaw) ? "" : toNumOrZero(totalTargetRaw);
-    const budgetTarget = useBudget ? toNumOrZero(budgetResult?.rows?.R26?.[m]) : "";
     R12[m] = useBudget ? budgetTarget : "";
-
-    const confBase = isIncome ? toNumOrZero(c.confirmed_net_income) : toNumOrZero(c.confirmed_revenue);
-    const pipeBase = isIncome ? toNumOrZero(c.pipeline_income) : toNumOrZero(c.pipeline_revenue);
-    const existingRev = confBase + pipeBase;
 
     let r14 = "";
     if (useTargets) {

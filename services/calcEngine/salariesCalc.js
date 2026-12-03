@@ -183,10 +183,53 @@ function computeEmployeeForecastForMonth_(empCtx, mInfo, tbl) {
   };
 }
 
+function rewriteEmployeeRowScalarRefs_(formulaStr, sheetRowNum) {
+  if (typeof formulaStr !== "string" || !formulaStr) return formulaStr;
+  const row = Number(sheetRowNum);
+  if (!Number.isInteger(row) || row <= 0) return formulaStr;
+
+  const colMetricMap = {
+    C: "@{emp.fte_salary}",
+    D: "@{emp.fte}",
+    G: "@{emp.delivery_pct}",
+  };
+  const refRegex = new RegExp(`(^|[^A-Z0-9_!])\\$?([CDG])\\$?${row}(?![0-9A-Z_])`, "gi");
+  const segments = formulaStr.split(/("(?:[^"]|"")*")/);
+  for (let i = 0; i < segments.length; i += 2) {
+    segments[i] = segments[i].replace(refRegex, (full, prefix, col) => {
+      const replacement = colMetricMap[String(col).toUpperCase()];
+      return replacement ? `${prefix}${replacement}` : full;
+    });
+  }
+  return segments.join("");
+}
+
+function evaluateEmployeeOverrideFormula_(formulaStr, empCtx) {
+  const rewritten = rewriteEmployeeRowScalarRefs_(formulaStr, empCtx?.sheetRowNum);
+  const ev = evaluateSemanticFormula(
+    rewritten,
+    (metricKey) => {
+      if (/\.fte_salary$/.test(metricKey)) return empCtx.fteSalary;
+      if (/\.fte$/.test(metricKey)) return empCtx.fte;
+      if (/\.delivery_pct$/.test(metricKey)) return empCtx.deliveryPct;
+      return 0;
+    },
+    { strictNoSheetCoords: false }
+  );
+  return ev.ok && Number.isFinite(ev.value) ? ev.value : null;
+}
+
 function resolveEmployeeOverrideValue_(emp, empCtx, ym, colIdx, fieldKey) {
   const ymKey = `${ym}:${fieldKey}`;
   const ymOverrides = emp?.monthly_ym_overrides;
   const colOverrides = emp?.monthly_overrides;
+
+  // Evaluate explicit formula first even when a cached scalar also exists in monthly_overrides / monthly_ym_overrides
+  const fStr = emp?.field_formulas?.[`ym:${ymKey}`] ?? emp?.custom_formulas?.[String(colIdx)];
+  if (typeof fStr === "string" && fStr.trim().startsWith("=")) {
+    const fVal = evaluateEmployeeOverrideFormula_(fStr, empCtx);
+    if (fVal !== null) return fVal;
+  }
 
   let raw = undefined;
   if (ymOverrides && typeof ymOverrides === "object" && Object.prototype.hasOwnProperty.call(ymOverrides, ymKey)) {
@@ -200,21 +243,6 @@ function resolveEmployeeOverrideValue_(emp, empCtx, ym, colIdx, fieldKey) {
   }
 
   if (raw === undefined || raw === null || raw === "") {
-    // Check if there is an explicit formula in field_formulas / custom_formulas when raw wasn't materialized
-    const fStr = emp?.field_formulas?.[`ym:${ymKey}`] ?? emp?.custom_formulas?.[String(colIdx)];
-    if (typeof fStr === "string" && fStr.trim().startsWith("=")) {
-      const ev = evaluateSemanticFormula(
-        fStr,
-        (metricKey) => {
-          if (/\.fte_salary$/.test(metricKey)) return empCtx.fteSalary;
-          if (/\.fte$/.test(metricKey)) return empCtx.fte;
-          if (/\.delivery_pct$/.test(metricKey)) return empCtx.deliveryPct;
-          return 0;
-        },
-        { strictNoSheetCoords: false }
-      );
-      if (ev.ok && Number.isFinite(ev.value)) return ev.value;
-    }
     return null;
   }
 
@@ -222,17 +250,7 @@ function resolveEmployeeOverrideValue_(emp, empCtx, ym, colIdx, fieldKey) {
   const s = String(raw).trim();
   if (!s) return null;
   if (s.startsWith("=")) {
-    const ev = evaluateSemanticFormula(
-      s,
-      (metricKey) => {
-        if (/\.fte_salary$/.test(metricKey)) return empCtx.fteSalary;
-        if (/\.fte$/.test(metricKey)) return empCtx.fte;
-        if (/\.delivery_pct$/.test(metricKey)) return empCtx.deliveryPct;
-        return 0;
-      },
-      { strictNoSheetCoords: false }
-    );
-    return ev.ok && Number.isFinite(ev.value) ? ev.value : null;
+    return evaluateEmployeeOverrideFormula_(s, empCtx);
   }
   const n = toNum_(s, NaN);
   return Number.isFinite(n) ? n : null;
@@ -276,6 +294,7 @@ export function computeSalariesRollups({
   const empContexts = sortedEmps.map((emp) => ({
     emp,
     id: emp.id || null,
+    sheetRowNum: Number(emp.sheet_row_num) || 0,
     employeeName: String(emp.employee_name || "").trim(),
     fteSalary: resolveEmployeeScalar_(emp, "fte_salary", emp.fte_salary, 0),
     fte: resolveEmployeeScalar_(emp, "fte", emp.fte, 0),

@@ -2321,11 +2321,14 @@ export async function commitDirectRelationalProjectionToEngine_(
       }
     }
     if (!ctx._suppressBridgeOutbound && ctx.sheetBridgeMode && ctx.sheetBridgeMode !== "off") {
-      import("./clientSheetBridgeService.js")
+      const bridgePromise = import("./clientSheetBridgeService.js")
         .then(({ scheduleOutboundSheetBridgeSync }) =>
           scheduleOutboundSheetBridgeSync(ctx.clientName, tabs)
         )
         .catch(() => { });
+      try {
+        if (typeof waitUntil === "function") waitUntil(bridgePromise);
+      } catch { }
     }
     return {
       grids: {},

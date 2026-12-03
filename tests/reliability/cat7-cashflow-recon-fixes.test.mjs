@@ -1,0 +1,219 @@
+import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { buildPureRelationalPhase9TenantFixture } from "./fixtures/format-v2-snapshots.mjs";
+
+const { invalidateSheetContextCache } = await import("../../services/masterEngineService.js");
+const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
+const { invalidateTenantKeyInfoCache, computeFyCalendar } = await import("../../services/tenantKeyInfoService.js");
+const { saveCashBatchDirect } = await import("../../services/relationalWorkspaceService.js");
+const { saveCashflowReconCellsDirect } = await import("../../services/relationalViewsService.js");
+const { computeCash } = await import("../../services/calcEngine/statementsCalc.js");
+const { setControlPlaneSource } = await import("../../services/supabaseClient.js");
+
+function makeStrictHarness(fixture) {
+  invalidateSheetContextCache();
+  invalidateClientRelationalFinancialsCache();
+  invalidateTenantKeyInfoCache();
+  setControlPlaneSource("db");
+  return resetOfflineHarness({
+    supabaseSeed: fixture.tables,
+    supabaseOptions: { strictSchema: true },
+    sheetsOptions: { emulateUserEnteredCoercion: true },
+  });
+}
+
+test.after(async () => {
+  try {
+    const { redisClient } = await import("../../services/redisClient.js");
+    if (redisClient?.quit) await redisClient.quit();
+    else if (redisClient?.destroy) redisClient.destroy();
+  } catch { }
+});
+
+test("saveCashflowReconCellsDirect compiles & persists semantic_formula for RECON adjustment formulas and recomputes non-zero Cash row 17", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture({ includeTabHeaders: true });
+  const { rawSheets, supabase } = makeStrictHarness(fixture);
+  rawSheets.__failNext({ method: "*", error: new Error("Sheets must not be called in pure_relational mode") });
+
+  // Ensure FY starts 2025-04-01 so colIdx 20 (colLetter "U") = 2026-11 (m = 19)
+  const fyCalendar = computeFyCalendar(45748);
+  assert.equal(fyCalendar.months[19].ym, "2026-11");
+
+  const saveRes = await saveCashflowReconCellsDirect({
+    clientSheetId: fixture.clientSheetId,
+    clientName: fixture.clientName,
+    updates: [{ rowNum: 17, colIdx: 20, colLetter: "U", value: "=-6675.77-U16" }],
+    isAdmin: true,
+  });
+  assert.equal(saveRes.handled, true);
+  assert.equal(saveRes.success, true);
+
+  const adjRow = supabase
+    .__getRows("pulse_cash_adjustments")
+    .find((a) => a.sheet_row_num === 17 && a.sheet_col_idx === 20);
+  assert.ok(adjRow, "Expected Row 17 col 20 adjustment row to be saved");
+  assert.equal(adjRow.formula, "=-6675.77-U16");
+  assert.equal(adjRow.semantic_formula, "=-6675.77-@{cash.primary.other_expenses_outgoing:2026-11}");
+
+  const cashRes = computeCash({
+    calcsRollups: new Array(36).fill({}),
+    outgoingsResult: { R250: new Array(36).fill(2863.05) },
+    cashAdjustments: supabase.__getRows("pulse_cash_adjustments"),
+    tenantKeyInfo: { fy_start_date: 45748 },
+    fyCalendar,
+  });
+  // U16 = -2863.05 => =-6675.77 - (-2863.05) = -3812.72
+  assert.equal(Math.round(cashRes.rows.R17[19] * 100) / 100, -3812.72);
+
+  // Overwriting with static value must clear semantic_formula
+  await saveCashflowReconCellsDirect({
+    clientSheetId: fixture.clientSheetId,
+    clientName: fixture.clientName,
+    updates: [{ rowNum: 17, colIdx: 20, colLetter: "U", value: 250 }],
+    isAdmin: true,
+  });
+  const staticAdjRow = supabase
+    .__getRows("pulse_cash_adjustments")
+    .find((a) => a.sheet_row_num === 17 && a.sheet_col_idx === 20);
+  assert.equal(staticAdjRow.formula, "");
+  assert.equal(staticAdjRow.semantic_formula, "");
+  assert.equal(staticAdjRow.numeric_value, 250);
+
+  // Clearing cell must also clear/delete formula & semantic_formula so old formula never ghosts back
+  await saveCashflowReconCellsDirect({
+    clientSheetId: fixture.clientSheetId,
+    clientName: fixture.clientName,
+    updates: [{ rowNum: 17, colIdx: 20, colLetter: "U", value: "" }],
+    isAdmin: true,
+  });
+  const clearedRow = supabase
+    .__getRows("pulse_cash_adjustments")
+    .find((a) => a.sheet_row_num === 17 && a.sheet_col_idx === 20);
+  assert.equal(clearedRow, undefined);
+});
+
+test("saveCashBatchDirect persists Row 36 multi-account formula with semantic_formula & numeric_value and updates R36 / R37", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture({ includeTabHeaders: true });
+  const { rawSheets, supabase } = makeStrictHarness(fixture);
+  rawSheets.__failNext({ method: "*", error: new Error("Sheets must not be called in pure_relational mode") });
+
+  const fyCalendar = computeFyCalendar(45748);
+  const saveRes = await saveCashBatchDirect({
+    clientName: fixture.clientName,
+    clientSheetId: fixture.clientSheetId,
+    updates: [{ sheetRow: 36, colIdx: 20, colLetter: "U", value: "=26782.63+51023.55+30000" }],
+    isAdmin: true,
+    preserveBankBreakdown: true,
+  });
+  assert.equal(saveRes.handled, true);
+  assert.equal(saveRes.success, true);
+
+  const r36Row = supabase
+    .__getRows("pulse_cash_adjustments")
+    .find((a) => a.sheet_row_num === 36 && a.sheet_col_idx === 20);
+  assert.ok(r36Row, "Expected Row 36 col 20 row to be persisted");
+  assert.equal(r36Row.formula, "=26782.63+51023.55+30000");
+  assert.equal(r36Row.semantic_formula, "=26782.63+51023.55+30000");
+  assert.equal(r36Row.numeric_value, 107806.18);
+
+  const cashRes = computeCash({
+    calcsRollups: new Array(36).fill({}),
+    outgoingsResult: { R250: new Array(36).fill(0) },
+    cashAdjustments: supabase.__getRows("pulse_cash_adjustments"),
+    tenantKeyInfo: { fy_start_date: 45748 },
+    fyCalendar,
+  });
+  assert.equal(Math.round(cashRes.rows.R36[19] * 100) / 100, 107806.18);
+  assert.equal(Math.round(cashRes.rows.R37[19] * 100) / 100, Math.round((107806.18 - cashRes.rows.R34[19]) * 100) / 100);
+});
+
+test("computeCash evaluates vertical range SUM(T19:T21), future-month offset =-U17, and legacy blank semantic_formula fallback", async () => {
+  const fyCalendar = computeFyCalendar(45748);
+  // m=18 (colIdx 19, T) = 2026-10; m=19 (colIdx 20, U) = 2026-11; m=20 (colIdx 21, V) = 2026-12
+  const out250 = new Array(36).fill(0);
+  out250[19] = 2863.05; // U16 = -2863.05
+
+  const cashRes = computeCash({
+    calcsRollups: new Array(36).fill({}),
+    outgoingsResult: { R250: out250 },
+    performanceResult: {
+      rows: {
+        R63: Object.assign(new Array(36).fill(0), { 17: 5000 }), // T19 = -5000 in Transfers mode
+      },
+      fyTotals: [{}, {}, {}],
+    },
+    vatResult: {
+      vatQuarterIndex: 1,
+      rows: {
+        R8: Object.assign(new Array(36).fill(0), { 17: 3000 }), // T21 = -3000 in Transfers/Accrual mode
+      },
+    },
+    cashAdjustments: [
+      // Combined transfer recon formula with explicit semantic_formula using '..' range
+      {
+        sheet_row_num: 22,
+        sheet_col_idx: 19,
+        period_ym: "2026-10",
+        formula: "=-18700-SUM(T19:T21)",
+        semantic_formula: "=-18700-SUM(@{cash.primary.corporation_tax..vat:2026-10})",
+        raw_value: "",
+        numeric_value: null,
+      },
+      // Legacy Row 17 formula with blank semantic_formula (must compile & evaluate on-the-fly, NOT return 0)
+      {
+        sheet_row_num: 17,
+        sheet_col_idx: 20,
+        period_ym: "2026-11",
+        formula: "=-6675.77-U16",
+        semantic_formula: "",
+        raw_value: "",
+        numeric_value: null,
+      },
+      // Next-month future offset referencing prior month's Row 17
+      {
+        sheet_row_num: 17,
+        sheet_col_idx: 21,
+        period_ym: "2026-12",
+        formula: "=-U17",
+        semantic_formula: "=-@{cash.primary.other_expenses_adjustment:2026-11}",
+        raw_value: "",
+        numeric_value: null,
+      },
+    ],
+    tenantKeyInfo: {
+      fy_start_date: 45748,
+      tax_payment_method: "Transfers",
+      vat_payment_scheme: "Accrual",
+    },
+    fyCalendar,
+  });
+
+  // T19 = -5000, T20 = 0, T21 = -3000 => SUM(T19:T21) = -8000 => -18700 - (-8000) = -10700
+  assert.equal(Math.round(cashRes.rows.R22[18] * 100) / 100, -10700);
+  // Legacy fallback U17 = -6675.77 - (-2863.05) = -3812.72
+  assert.equal(Math.round(cashRes.rows.R17[19] * 100) / 100, -3812.72);
+  // Future-month offset V17 = -U17 = +3812.72
+  assert.equal(Math.round(cashRes.rows.R17[20] * 100) / 100, 3812.72);
+});
+
+test("Frontend guards: CashflowWorkbenchView narrows reconData deps and both views guard Difference/In balance behind non-empty value", () => {
+  const wbSrc = fs.readFileSync(path.join(process.cwd(), "components/CashflowWorkbenchView.jsx"), "utf8");
+  const tabSrc = fs.readFileSync(path.join(process.cwd(), "components/CashflowReconTab.jsx"), "utf8");
+
+  // Ensure defaultAccount & nonCashAccounts no longer depend on whole `[reconData]`
+  assert.match(wbSrc, /const defaultAccount = useMemo\([\s\S]*?\}, \[reconData\?\.trackedBankAccounts\]\);/);
+  assert.match(wbSrc, /const nonCashAccounts = useMemo\([\s\S]*?\}, \[reconData\?\.trackedNonCashBankAccounts\]\);/);
+
+  // Ensure empty Difference cells never render "In balance" or "£0.00"
+  assert.match(wbSrc, /const hasCellVal = cell\?\.v !== undefined && cell\?\.v !== null && String\(cell\.v\)\.trim\(\) !== "";/);
+  assert.match(wbSrc, /Actual balance missing/);
+  assert.match(wbSrc, /Not entered/);
+
+  assert.match(tabSrc, /const hasTargetVal = targetCell\?\.v !== undefined && targetCell\?\.v !== null && String\(targetCell\.v\)\.trim\(\) !== "";/);
+  assert.match(tabSrc, /Actual balance missing/);
+  assert.match(tabSrc, /Not entered/);
+  assert.equal(/In Balance ✓/.test(tabSrc), false, "Sentence case Rule 11: In Balance ✓ must be In balance ✓");
+});

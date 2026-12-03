@@ -25,6 +25,7 @@ import {
   hasActiveCrmIntegration,
   isCrmDrivenTab,
   isContiguousJobChildRow,
+  sanitizeSpreadsheetTerms,
 } from "../utils/helpers.js";
 import { getSessionUser } from "./authService.js";
 import { get2TierCache, set2TierCache, resolvePortalCache, invalidatePmaClientCache, memoryCache } from "./cacheService.js";
@@ -652,9 +653,14 @@ export function resolveRetainerParentRow_(rows, parentRowNum, client, jobName) {
 export async function handleGetRetainerJobs(req, res, sheets) {
   const { clientSheetId, bypassCache, _forceJobsReadMode } = req.body;
   if (!clientSheetId) return res.status(400).json({ success: false, error: "Missing clientSheetId" });
+  const callerSession = req._liveSessionUser || req.sessionUser || getSessionUser(req);
+  const isAdmin = Boolean(!callerSession?.isReadOnly && (callerSession?.isAdmin || callerSession?.role === "Admin"));
   try {
     const sheetIdClean = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
-    const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: sheetIdClean }).catch(() => null);
+    const sbCtx = await resolveSupabaseSheetContext({
+      spreadsheetId: sheetIdClean,
+      clientName: req.body?.clientName || "",
+    }).catch(() => null);
     const useRelationalReads =
       _forceJobsReadMode === "relational"
         ? true
@@ -674,12 +680,21 @@ export async function handleGetRetainerJobs(req, res, sheets) {
       fetchFreshFn: async () => {
         let rows = [];
         let usedRelationalReadPath = false;
+        let relBundle = null;
         if (useRelationalReads && sbCtx?.clientId) {
-          const relBundle = await preloadClientRelationalJobsBundle(sbCtx, {
+          relBundle = await preloadClientRelationalJobsBundle(sbCtx, {
             includeConfirmed: true,
-            includePipeline: false,
+            includePipeline: true,
           }).catch(() => null);
-          if (relBundle?.tabHeaders?.Confirmed && Object.keys(relBundle.tabHeaders.Confirmed).length > 0) {
+          const isPureRel = Boolean(
+            sbCtx.phase8Mode === "pure_relational" ||
+            sbCtx.phase9CalcMode === "pure_relational" ||
+            sbCtx.gridStorageRetired
+          );
+          if (
+            relBundle &&
+            (isPureRel || (relBundle.tabHeaders?.Confirmed && Object.keys(relBundle.tabHeaders.Confirmed).length > 0))
+          ) {
             rows = buildRelationalFormattedTabRowsFromBundle(relBundle, "Confirmed", { maxColLimit: 107 }).rows;
             usedRelationalReadPath = true;
           }
@@ -692,10 +707,10 @@ export async function handleGetRetainerJobs(req, res, sheets) {
           rows = shared.confRows || [];
         }
         const retainerJobs = retFindRetainerJobs(rows, { onlyActiveOrRecentlyEnded: false });
-        const relLookup = await getClientRelationalJobsLookup(sheets, sheetIdClean, {
-          clientName: sbCtx?.clientName || null,
-          bypassCache: Boolean(bypassCache),
-        }).catch(() => null);
+        const relLookup =
+          usedRelationalReadPath && relBundle?.relLookup
+            ? relBundle.relLookup
+            : await getClientRelationalJobsLookup(sbCtx || sbCtx?.clientName || req.body?.clientName || "").catch(() => null);
 
         const todayStart = new Date();
         todayStart.setHours(0, 0, 0, 0);
@@ -753,7 +768,9 @@ export async function handleGetRetainerJobs(req, res, sheets) {
           const isCompleted = Boolean(!isNoEnd && job.endDate && job.endDate < todayStart);
           const relJob = relLookup?.jobsByTabAndRow?.get(`confirmed:${job.parentRowNum}`) || null;
           const parentPeriod = relJob?.id
-            ? (relLookup?.retainerPeriodsByJobOffset?.get(`${relJob.id}:0`) || null)
+            ? (relLookup?.retainerPeriodsByJobOffset?.get(`${relJob.id}:0`) ||
+               relLookup?.retainerPeriodsByJobOffset?.get(`${relJob.id}:1`) ||
+               null)
             : null;
           return {
             client: job.client, jobName: job.jobName, projectCode: job.projectCode,
@@ -853,7 +870,10 @@ export async function handleGetRetainerJobs(req, res, sheets) {
     return res.status(200).json(result.data);
   } catch (err) {
     console.error("❌ get_retainer_jobs error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({
+      success: false,
+      error: isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed loading retainers."),
+    });
   }
 }
 
@@ -904,8 +924,8 @@ async function resolveRetainerAnchor_(sheetIdClean, {
 }
 
 export async function handleRenameRetainerJob(req, res, sheets) {
-  let { clientSheetId, clientName, oldClient, oldJobName, newJobName, parentRowNum, jobUuid, retainerSeriesId } = req.body;
-  if (!clientSheetId || !newJobName || (!jobUuid && !retainerSeriesId && (!oldJobName || !parentRowNum))) {
+  let { clientSheetId, clientName, oldClient, oldJobName, newJobName, parentRowNum, jobUuid, retainerSeriesId, retainerPeriodId } = req.body;
+  if (!clientSheetId || !newJobName || (!jobUuid && !retainerSeriesId && !retainerPeriodId && (!oldJobName || !parentRowNum))) {
     return res.status(400).json({ success: false, error: "Missing required fields" });
   }
   try {
@@ -919,6 +939,7 @@ export async function handleRenameRetainerJob(req, res, sheets) {
       parentRowNum,
       jobUuid: jobUuid || null,
       retainerSeriesId: retainerSeriesId || null,
+      retainerPeriodId: retainerPeriodId || null,
     });
     if (directRename?.handled) {
       await flushAndInvalidateRetainerCache_(sheets, sheetIdClean, null, ["jobs", "invoices", "retainers", "cash"], directRename.clientName || clientName || "");
@@ -941,11 +962,12 @@ export async function handleRenameRetainerJob(req, res, sheets) {
         ...(directRename.isVariableRetainer ? { isVariableRetainer: true } : {}),
       });
     }
-    if (jobUuid || retainerSeriesId) {
+    if (jobUuid || retainerSeriesId || retainerPeriodId) {
       const anchor = await resolveRetainerAnchor_(sheetIdClean, {
         clientName: clientName || "",
         jobUuid,
         retainerSeriesId,
+        retainerPeriodId,
         fallbackParentRowNum: parentRowNum,
         fallbackClient: oldClient || "",
         fallbackJobName: oldJobName || "",
@@ -1773,7 +1795,7 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
       parentRowNum,
       newStartDate,
       newEndDate,
-      noEndDate: Boolean(noEndDate),
+      noEndDate: noEndDate !== undefined ? Boolean(noEndDate) : undefined,
       newMonthlyAmount,
       clientName: clientName || "",
       preloadedTolerances: preloadedTolerances || null,
@@ -3109,6 +3131,8 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
   if (!changeWholeRetainer && (changeMonth === undefined || !changeYear)) {
     return res.status(400).json({ success: false, error: "Missing required fields: changeMonth and changeYear" });
   }
+  const callerSession = req._liveSessionUser || req.sessionUser || getSessionUser(req);
+  const isAdmin = Boolean(!callerSession?.isReadOnly && (callerSession?.isAdmin || callerSession?.role === "Admin"));
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
     const directAmt = await changeRetainerMonthlyAmountDirect({
@@ -3129,6 +3153,7 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
       jobUuid: jobUuid || null,
       retainerSeriesId: retainerSeriesId || null,
       retainerPeriodId: retainerPeriodId || null,
+      isAdmin,
     });
     if (directAmt?.handled) {
       if (!directAmt.success) {
@@ -3224,7 +3249,9 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
       if (blockedRow) {
         return res.status(400).json({
           success: false,
-          error: `Cannot change the whole retainer monthly amount because row ${blockedRow.rowNum} already has a real invoice or expense recorded. Please select a future month to split.`,
+          error: isAdmin
+            ? `Cannot change the whole retainer monthly amount because row ${blockedRow.rowNum} already has a real invoice or expense recorded. Please select a future month to split.`
+            : "Cannot change the whole retainer monthly amount because a billing period already has a real invoice or expense recorded. Please select a future month to split.",
         });
       }
 
@@ -3612,7 +3639,10 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
     return res.status(200).json({ success: true, newParentRowNum, newJobName, relabelledRows: relabelRows.length });
   } catch (err) {
     console.error("❌ change_retainer_monthly_amount error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({
+      success: false,
+      error: isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed changing retainer monthly amount."),
+    });
   }
 }
 
@@ -5474,29 +5504,35 @@ export async function handleCreateRetainerJob(req, res, sheets) {
 }
 
 export async function handleTidyUpRetainers(req, res, sheets) {
-  const sessionUser = getSessionUser(req);
+  const sessionUser = req._liveSessionUser || req.sessionUser || getSessionUser(req);
   const isAdmin = !sessionUser?.isReadOnly && !!(sessionUser?.isAdmin || sessionUser?.role === "Admin");
   if (!isAdmin) {
     return res.status(403).json({ success: false, error: "Forbidden: Tidy up retainers is an Admin-only function" });
   }
 
   const { clientSheetId, masterSheetId } = req.body;
-  if (!clientSheetId || !masterSheetId) return res.status(400).json({ success: false, error: "Missing clientSheetId or masterSheetId" });
+  if (!clientSheetId) return res.status(400).json({ success: false, error: "Missing clientSheetId" });
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
-    const masterIdClean = extractSheetIdFromUrl(masterSheetId) || masterSheetId;
-
     const tidySbCtx = await resolveSupabaseSheetContext({
       spreadsheetId: sheetIdClean,
       clientName: req.body.clientName || "",
     }).catch(() => null);
-    if (tidySbCtx?.clientMode === "supabase" && tidySbCtx?.sheetBridgeMode === "off") {
+    if (
+      tidySbCtx?.phase8Mode === "pure_relational" ||
+      tidySbCtx?.phase9CalcMode === "pure_relational" ||
+      tidySbCtx?.gridStorageRetired ||
+      (tidySbCtx?.clientMode === "supabase" && tidySbCtx?.sheetBridgeMode === "off")
+    ) {
       return res.status(200).json({
         success: true,
         message: "No spreadsheet tidy required when sheet bridge is off.",
         skippedBridgeOff: true,
       });
     }
+
+    if (!masterSheetId) return res.status(400).json({ success: false, error: "Missing clientSheetId or masterSheetId" });
+    const masterIdClean = extractSheetIdFromUrl(masterSheetId) || masterSheetId;
 
     const allLocks = await checkAllGASLocks(sheets, masterIdClean);
     if (allLocks.invoice.locked) return res.status(400).json({ success: false, error: allLocks.invoice.message });
@@ -6327,7 +6363,7 @@ export async function handleComputeRetainerSplitInvoicePreview(req, res, sheets)
 }
 
 export async function handleApplyRetainerSplitInvoice(req, res, sheets) {
-  const sessionUser = getSessionUser(req);
+  const sessionUser = req._liveSessionUser || req.sessionUser || getSessionUser(req);
   const isAdminUser = !sessionUser?.isReadOnly && Boolean(sessionUser?.isAdmin || sessionUser?.role === "Admin");
   let {
     clientSheetId, masterSheetId, client, clientName, jobName, parentRowNum, missingRowNum,
@@ -6337,49 +6373,6 @@ export async function handleApplyRetainerSplitInvoice(req, res, sheets) {
     jobUuid, retainerSeriesId, retainerPeriodId,
   } = req.body;
 
-  if (!clientSheetId && clientName) {
-    try {
-      const { clientsArray } = await getAllClients(sheets, { isAdmin: true }, false);
-      const found = clientsArray?.find(c => c.clientName?.toLowerCase() === clientName.toLowerCase());
-      if (found?.clientSheetId) clientSheetId = found.clientSheetId;
-      if (found?.masterSheetId && !masterSheetId) masterSheetId = found.masterSheetId;
-    } catch (lookupErr) {
-      console.warn("Could not resolve clientSheetId from clientName in apply split:", lookupErr.message);
-    }
-  }
-
-  const sheetIdCleanPre = clientSheetId ? (extractSheetIdFromUrl(clientSheetId) || clientSheetId) : null;
-  if (sheetIdCleanPre && (jobUuid || retainerSeriesId || retainerPeriodId)) {
-    const anchor = await resolveRetainerAnchor_(sheetIdCleanPre, {
-      clientName: clientName || "",
-      jobUuid,
-      retainerSeriesId,
-      retainerPeriodId,
-      fallbackParentRowNum: parentRowNum,
-      fallbackRowNum: missingRowNum || parentRowNum,
-      fallbackClient: client || "",
-      fallbackJobName: jobName || "",
-    });
-    if (!parentRowNum && anchor.parentRowNum) parentRowNum = anchor.parentRowNum;
-    if (!missingRowNum && retainerPeriodId && anchor.rowNum) missingRowNum = anchor.rowNum;
-    if (!client && anchor.client) client = anchor.client;
-    if (!jobName && anchor.jobName) jobName = anchor.jobName;
-  }
-
-  const missing = [];
-  if (!clientSheetId) missing.push("clientSheetId");
-  if (!jobName) missing.push("jobName");
-  if (!parentRowNum) missing.push("parentRowNum");
-  if (!missingRowNum) missing.push("missingRowNum");
-  if (difference === undefined || difference === null || difference === "") missing.push("difference");
-  if (missing.length > 0) {
-    return res.status(400).json({ success: false, error: `Missing required fields: ${missing.join(", ")}` });
-  }
-
-  missingRowNum = parseInt(missingRowNum, 10);
-  if (!Number.isInteger(missingRowNum) || missingRowNum < 2 || missingRowNum > 5000) {
-    return res.status(400).json({ success: false, error: "Invalid missingRowNum parameter." });
-  }
   if (existingConfirmedRow !== undefined && existingConfirmedRow !== null && existingConfirmedRow !== "") {
     existingConfirmedRow = parseInt(existingConfirmedRow, 10);
     if (!Number.isInteger(existingConfirmedRow) || existingConfirmedRow < 2 || existingConfirmedRow > 5000) {
@@ -6390,82 +6383,130 @@ export async function handleApplyRetainerSplitInvoice(req, res, sheets) {
   }
 
   try {
-    const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
-    const directSplit = await applyRetainerSplitInvoiceDirect({
-      clientSheetId: sheetIdClean,
-      masterSheetId: masterSheetId || "",
-      client: client || "",
-      clientName: clientName || "",
-      jobName: jobName || "",
-      parentRowNum,
-      missingRowNum,
-      standardMonthlyAmount,
-      altAmount,
-      altSentDate,
-      altInvoiceNo,
-      altStatus,
-      vatAmount,
-      difference,
-      extraJobName,
-      extraJobMonth,
-      extraJobYear,
-      existingConfirmedRow,
-      splitMode,
-      costMonth,
-      jobUuid: jobUuid || null,
-      retainerSeriesId: retainerSeriesId || null,
-      retainerPeriodId: retainerPeriodId || null,
-    });
-    if (directSplit?.handled) {
-      if (!directSplit.success) {
-        return res.status(directSplit.statusCode || 400).json({ success: false, error: directSplit.error || "Failed applying retainer split invoice" });
-      }
-      const tenantClient = directSplit.clientName || clientName || "";
-      await flushAndInvalidateRetainerCache_(sheets, sheetIdClean, masterSheetId || directSplit.masterSheetId, ["jobs", "invoices", "retainers", "cash"], tenantClient);
-      if (altInvoiceNo && !isPlaceholderInvoice(altInvoiceNo, altStatus)) {
-        await resolveAssignedAlertsInMemoryAndCache(sheets, {
-          acSheetId: req.body.automationCommanderSheetId,
-          clientName: tenantClient,
-          invoiceNos: [altInvoiceNo],
-          sessionId: req.body.sessionId || null,
-        }).catch(() => { });
-      }
-      const endClient = directSplit.effClient || client || "";
-      const effJobName = directSplit.effJobName || jobName || extraJobName || "Retainer";
-      const jobIdentifier = endClient ? `"${endClient} - ${effJobName}"` : `"${effJobName}"`;
-      if (directSplit.mode === "recharged_expense") {
-        const diffNumLog = Math.round((parseFloat(String(difference ?? "").replace(/[£$€,\s]/g, "")) || 0) * 100) / 100;
-        logPmaActivity(sheets, {
-          automationCommanderSheetId: req.body.automationCommanderSheetId,
-          clientName: tenantClient,
-          category: "RETAINER",
-          action: "Retainer Recharged Expenses Recorded",
-          summary: `Recorded #${altInvoiceNo || "Invoice"} on ${jobIdentifier} with £${diffNumLog.toFixed(2)} as recharged expenses`,
-          details: { clientName: tenantClient, endClient, altInvoiceNo, difference: diffNumLog, fullInvoiceAmt: altAmount, costMonth },
-        }).catch(e => console.error("PMA log failed:", e));
+    const sheetPre = clientSheetId ? (extractSheetIdFromUrl(clientSheetId) || clientSheetId) : "";
+    if ((sheetPre || clientName) && difference !== undefined && difference !== null && difference !== "") {
+      const directSplit = await applyRetainerSplitInvoiceDirect({
+        clientSheetId: sheetPre,
+        masterSheetId: masterSheetId || "",
+        client: client || "",
+        clientName: clientName || "",
+        jobName: jobName || "",
+        parentRowNum,
+        missingRowNum,
+        standardMonthlyAmount,
+        altAmount,
+        altSentDate,
+        altInvoiceNo,
+        altStatus,
+        vatAmount,
+        difference,
+        extraJobName,
+        extraJobMonth,
+        extraJobYear,
+        existingConfirmedRow,
+        splitMode,
+        costMonth,
+        jobUuid: jobUuid || null,
+        retainerSeriesId: retainerSeriesId || null,
+        retainerPeriodId: retainerPeriodId || null,
+      });
+      if (directSplit?.handled) {
+        if (!directSplit.success) {
+          return res.status(directSplit.statusCode || 400).json({ success: false, error: directSplit.error || "Failed applying retainer split invoice" });
+        }
+        const tenantClient = directSplit.clientName || clientName || "";
+        await flushAndInvalidateRetainerCache_(sheets, sheetPre, masterSheetId || directSplit.masterSheetId, ["jobs", "invoices", "retainers", "cash"], tenantClient);
+        if (altInvoiceNo && !isPlaceholderInvoice(altInvoiceNo, altStatus)) {
+          await resolveAssignedAlertsInMemoryAndCache(sheets, {
+            acSheetId: req.body.automationCommanderSheetId,
+            clientName: tenantClient,
+            invoiceNos: [altInvoiceNo],
+            sessionId: req.body.sessionId || null,
+          }).catch(() => { });
+        }
+        const endClient = directSplit.effClient || client || "";
+        const effJobName = directSplit.effJobName || jobName || extraJobName || "Retainer";
+        const jobIdentifier = endClient ? `"${endClient} - ${effJobName}"` : `"${effJobName}"`;
+        if (directSplit.mode === "recharged_expense") {
+          const diffNumLog = Math.round((parseFloat(String(difference ?? "").replace(/[£$€,\s]/g, "")) || 0) * 100) / 100;
+          logPmaActivity(sheets, {
+            automationCommanderSheetId: req.body.automationCommanderSheetId,
+            clientName: tenantClient,
+            category: "RETAINER",
+            action: "Retainer Recharged Expenses Recorded",
+            summary: `Recorded #${altInvoiceNo || "Invoice"} on ${jobIdentifier} with £${diffNumLog.toFixed(2)} as recharged expenses`,
+            details: { clientName: tenantClient, endClient, altInvoiceNo, difference: diffNumLog, fullInvoiceAmt: altAmount, costMonth },
+          }).catch(e => console.error("PMA log failed:", e));
+          return res.status(200).json({
+            success: true,
+            mode: "recharged_expense",
+            ...(isAdminUser ? { parentRowNum: directSplit.parentRowNum, missingRowNum: directSplit.missingRowNum } : {}),
+          });
+        }
+        if (directSplit.mode === "created") {
+          const diffNumLog = Math.round((parseFloat(String(difference ?? "").replace(/[£$€,\s]/g, "")) || 0) * 100) / 100;
+          logPmaActivity(sheets, {
+            automationCommanderSheetId: req.body.automationCommanderSheetId,
+            clientName: tenantClient,
+            category: "RETAINER",
+            action: "Retainer Split Invoice Applied",
+            summary: `Applied retainer invoice split for #${altInvoiceNo || "Invoice"} on ${jobIdentifier}`,
+            details: { clientName: tenantClient, endClient, altInvoiceNo, difference: diffNumLog, extraJobName },
+          }).catch(e => console.error("PMA log failed:", e));
+        }
         return res.status(200).json({
           success: true,
-          mode: "recharged_expense",
-          ...(isAdminUser ? { parentRowNum: directSplit.parentRowNum, missingRowNum: directSplit.missingRowNum } : {}),
+          mode: directSplit.mode,
+          ...(isAdminUser ? { extraJobRow: directSplit.extraJobRow } : {}),
         });
       }
-      if (directSplit.mode === "created") {
-        const diffNumLog = Math.round((parseFloat(String(difference ?? "").replace(/[£$€,\s]/g, "")) || 0) * 100) / 100;
-        logPmaActivity(sheets, {
-          automationCommanderSheetId: req.body.automationCommanderSheetId,
-          clientName: tenantClient,
-          category: "RETAINER",
-          action: "Retainer Split Invoice Applied",
-          summary: `Applied retainer invoice split for #${altInvoiceNo || "Invoice"} on ${jobIdentifier}`,
-          details: { clientName: tenantClient, endClient, altInvoiceNo, difference: diffNumLog, extraJobName },
-        }).catch(e => console.error("PMA log failed:", e));
-      }
-      return res.status(200).json({
-        success: true,
-        mode: directSplit.mode,
-        ...(isAdminUser ? { extraJobRow: directSplit.extraJobRow } : {}),
-      });
     }
+
+    if (!clientSheetId && clientName) {
+      try {
+        const { clientsArray } = await getAllClients(sheets, { isAdmin: true }, false);
+        const found = clientsArray?.find(c => c.clientName?.toLowerCase() === clientName.toLowerCase());
+        if (found?.clientSheetId) clientSheetId = found.clientSheetId;
+        if (found?.masterSheetId && !masterSheetId) masterSheetId = found.masterSheetId;
+      } catch (lookupErr) {
+        console.warn("Could not resolve clientSheetId from clientName in apply split:", lookupErr.message);
+      }
+    }
+
+    const sheetIdCleanPre = clientSheetId ? (extractSheetIdFromUrl(clientSheetId) || clientSheetId) : null;
+    if (sheetIdCleanPre && (jobUuid || retainerSeriesId || retainerPeriodId)) {
+      const anchor = await resolveRetainerAnchor_(sheetIdCleanPre, {
+        clientName: clientName || "",
+        jobUuid,
+        retainerSeriesId,
+        retainerPeriodId,
+        fallbackParentRowNum: parentRowNum,
+        fallbackRowNum: missingRowNum || parentRowNum,
+        fallbackClient: client || "",
+        fallbackJobName: jobName || "",
+      });
+      if (!parentRowNum && anchor.parentRowNum) parentRowNum = anchor.parentRowNum;
+      if (!missingRowNum && retainerPeriodId && anchor.rowNum) missingRowNum = anchor.rowNum;
+      if (!client && anchor.client) client = anchor.client;
+      if (!jobName && anchor.jobName) jobName = anchor.jobName;
+    }
+
+    const missing = [];
+    if (!clientSheetId) missing.push("clientSheetId");
+    if (!jobName) missing.push("jobName");
+    if (!parentRowNum) missing.push("parentRowNum");
+    if (!missingRowNum) missing.push("missingRowNum");
+    if (difference === undefined || difference === null || difference === "") missing.push("difference");
+    if (missing.length > 0) {
+      return res.status(400).json({ success: false, error: `Missing required fields: ${missing.join(", ")}` });
+    }
+
+    missingRowNum = parseInt(missingRowNum, 10);
+    if (!Number.isInteger(missingRowNum) || missingRowNum < 2 || missingRowNum > 5000) {
+      return res.status(400).json({ success: false, error: "Invalid missingRowNum parameter." });
+    }
+
+    const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
     const resp = await sheets.spreadsheets.values.get({
       spreadsheetId: sheetIdClean,
       range: "Confirmed!A1:CR5000",
@@ -6485,7 +6526,8 @@ export async function handleApplyRetainerSplitInvoice(req, res, sheets) {
     const parentRow = resolvedParent.row;
 
     const { defaultDaysToPay: rawDefaultDaysToPay } = await getToleranceValues(sheets, masterSheetId || sheetIdClean);
-    const defaultDaysToPay = parseInt(String(rawDefaultDaysToPay).replace(/[^\d.-]/g, ""), 10) || 30;
+    const parsedDefaultDays = parseInt(String(rawDefaultDaysToPay ?? "").replace(/[^\d.-]/g, ""), 10);
+    const defaultDaysToPay = !Number.isNaN(parsedDefaultDays) && parsedDefaultDays >= 0 && parsedDefaultDays <= 365 ? parsedDefaultDays : 30;
     const parsedAltSentDate = retParseSheetDate(altSentDate);
     const diffNum = Math.round((parseFloat(String(difference ?? "").replace(/[£$€,\s]/g, "")) || 0) * 100) / 100;
     const standardMonthlyNum = Math.round((parseFloat(String(standardMonthlyAmount ?? "").replace(/[£$€,\s]/g, "")) || 0) * 100) / 100;
@@ -6683,18 +6725,19 @@ export async function handleApplyRetainerSplitInvoice(req, res, sheets) {
 
 export async function handleDeleteRetainer(req, res, sheets) {
   let { clientSheetId, masterSheetId, parentRowNum, jobName, clientName, jobUuid, retainerSeriesId } = req.body;
-  if (!clientSheetId || !masterSheetId || (!parentRowNum && !jobUuid && !retainerSeriesId)) {
-    return res.status(400).json({ success: false, error: "Missing required parameters: clientSheetId, masterSheetId, or parentRowNum" });
+  if (!clientSheetId || (!parentRowNum && !jobUuid && !retainerSeriesId)) {
+    return res.status(400).json({ success: false, error: "Missing required parameters: clientSheetId or job identifier" });
   }
 
-  const sessionUser = getSessionUser(req);
+  const sessionUser = req._liveSessionUser || req.sessionUser || getSessionUser(req);
   if (!sessionUser) {
     return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
   }
+  const isAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
 
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
-    const masterIdClean = extractSheetIdFromUrl(masterSheetId) || masterSheetId;
+    const masterIdClean = masterSheetId ? (extractSheetIdFromUrl(masterSheetId) || masterSheetId) : "";
     let resolvedJobUuid = jobUuid || null;
     let resolvedSeriesId = retainerSeriesId || null;
     if (jobUuid || retainerSeriesId) {
@@ -6708,16 +6751,11 @@ export async function handleDeleteRetainer(req, res, sheets) {
       if (!parentRowNum && anchor.parentRowNum) parentRowNum = anchor.parentRowNum;
       if (!jobName && anchor.jobName) jobName = anchor.jobName;
       if (!resolvedJobUuid && anchor.jobUuid) resolvedJobUuid = anchor.jobUuid;
-      if (!resolvedSeriesId && anchor.seriesId) resolvedSeriesId = anchor.seriesId;
+      if (!resolvedSeriesId && anchor.retainerSeriesId) resolvedSeriesId = anchor.retainerSeriesId;
     }
     if (!parentRowNum && !resolvedJobUuid && !resolvedSeriesId) {
-      return res.status(400).json({ success: false, error: "Missing required parameters: clientSheetId, masterSheetId, or parentRowNum" });
+      return res.status(400).json({ success: false, error: "Missing required parameters: clientSheetId or job identifier" });
     }
-
-    const allLocksPre = await checkAllGASLocks(sheets, masterIdClean);
-    if (allLocksPre.invoice.locked) return res.status(400).json({ success: false, error: allLocksPre.invoice.message });
-    if (allLocksPre.expense.locked) return res.status(400).json({ success: false, error: allLocksPre.expense.message });
-    if (allLocksPre.crm.locked) return res.status(400).json({ success: false, error: allLocksPre.crm.message });
 
     try {
       const directVarRes = await deleteVariableRetainerSeriesDirect({
@@ -6729,7 +6767,13 @@ export async function handleDeleteRetainer(req, res, sheets) {
         seriesName: jobName || "",
       });
       if (directVarRes?.handled && !directVarRes.notFound && !directVarRes.invalidSeries) {
-        await flushAndInvalidateRetainerCache_(sheets, sheetIdClean, masterIdClean, ["jobs", "invoices", "retainers", "cash", "views"], directVarRes.clientName || clientName || "");
+        await flushAndInvalidateRetainerCache_(
+          sheets,
+          sheetIdClean,
+          masterIdClean || directVarRes.masterSheetId || null,
+          ["jobs", "invoices", "retainers", "cash", "views"],
+          directVarRes.clientName || clientName || ""
+        );
         return res.status(200).json({ success: true, clearedRows: directVarRes.clearedRowsCount, isVariableRetainer: true });
       }
       const directFixedRes = await deleteJobDirect({
@@ -6742,21 +6786,39 @@ export async function handleDeleteRetainer(req, res, sheets) {
         allowFixedRetainerWithGuard: true,
       });
       if (directFixedRes?.handled) {
-        await flushAndInvalidateRetainerCache_(sheets, sheetIdClean, masterIdClean, ["jobs", "invoices", "retainers", "cash", "views"], directFixedRes.clientName || clientName || "");
+        await flushAndInvalidateRetainerCache_(
+          sheets,
+          sheetIdClean,
+          masterIdClean || directFixedRes.masterSheetId || null,
+          ["jobs", "invoices", "retainers", "cash", "views"],
+          directFixedRes.clientName || clientName || ""
+        );
         return res.status(200).json({ success: true, clearedRows: directFixedRes.clearedRowsCount });
       }
     } catch (directErr) {
       if (directErr?.statusCode === 400) {
-        return res.status(400).json({ success: false, error: directErr.detailError || directErr.message });
+        return res.status(400).json({
+          success: false,
+          error: isAdmin
+            ? (directErr.detailError || directErr.message)
+            : sanitizeSpreadsheetTerms(directErr.message || "Cannot delete this retainer."),
+        });
       }
       if (directErr?.statusCode === 409) {
-        return res.status(400).json({ success: false, error: directErr.message });
+        return res.status(400).json({
+          success: false,
+          error: isAdmin ? directErr.message : sanitizeSpreadsheetTerms(directErr.message || "Request conflict."),
+        });
       }
       throw directErr;
     }
 
+    if (!masterIdClean) {
+      return res.status(400).json({ success: false, error: "Missing required parameters: masterSheetId" });
+    }
+
     const [allLocks, metaResp, resp] = await Promise.all([
-      Promise.resolve(allLocksPre),
+      checkAllGASLocks(sheets, masterIdClean),
       sheets.spreadsheets.get({
         spreadsheetId: sheetIdClean,
         fields: "sheets(properties.sheetId,properties.title,properties.gridProperties,rowGroups)"
@@ -7040,7 +7102,10 @@ export async function handleDeleteRetainer(req, res, sheets) {
     return res.status(200).json({ success: true, clearedRows: rowsToClear.length });
   } catch (err) {
     console.error("❌ delete_retainer error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({
+      success: false,
+      error: isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed deleting retainer."),
+    });
   }
 }
 
@@ -7060,6 +7125,8 @@ export async function handleUpdateVariableRetainerBase(req, res, sheets) {
     return res.status(400).json({ success: false, error: "Base revenue must be greater than zero and direct costs cannot be negative." });
   }
 
+  const callerSession = req._liveSessionUser || req.sessionUser || getSessionUser(req);
+  const callerIsAdmin = Boolean(!callerSession?.isReadOnly && (callerSession?.isAdmin || callerSession?.role === "Admin"));
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
     const directBase = await updateVariableRetainerBaseDirect({
@@ -7077,6 +7144,7 @@ export async function handleUpdateVariableRetainerBase(req, res, sheets) {
       noEndDate: Boolean(noEndDate),
       jobUuid: jobUuid || null,
       retainerSeriesId: retainerSeriesId || null,
+      isAdmin: callerIsAdmin,
     });
     if (directBase?.handled) {
       if (!directBase.success) {
@@ -8346,8 +8414,8 @@ export async function handleConvertJobToVariableRetainer(req, res, sheets) {
     return res.status(400).json({ success: false, error: "Missing required job identifier." });
   }
 
-  const callerSession = req.sessionUser || getSessionUser(req);
-  const callerIsAdmin = Boolean(callerSession?.isAdmin);
+  const callerSession = req._liveSessionUser || req.sessionUser || getSessionUser(req);
+  const callerIsAdmin = Boolean(!callerSession?.isReadOnly && (callerSession?.isAdmin || callerSession?.role === "Admin"));
   const effectiveTab = String(tabName || "").trim().toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
 
   try {

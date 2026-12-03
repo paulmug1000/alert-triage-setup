@@ -66,11 +66,12 @@ export default async function handler(req, res) {
 
   const { clientSheetId, clientName, pipelineRow, jobUuid } = req.body || {};
 
+  const isPortalAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
   const parsedPRow = parseInt(pipelineRow, 10);
   if (!clientSheetId || (!jobUuid && (isNaN(parsedPRow) || parsedPRow < 2))) {
     return res.status(400).json({
       success: false,
-      error: sessionUser?.isAdmin ? "Valid clientSheetId and pipelineRow (>= 2) are required" : "Missing required job identifier.",
+      error: isPortalAdmin ? "Valid clientSheetId and pipelineRow (>= 2) are required" : "Missing required job identifier.",
     });
   }
 
@@ -83,7 +84,7 @@ export default async function handler(req, res) {
     if (!auth.authorized) {
       return res.status(auth.status || 403).json({
         success: false,
-        error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
+        error: isPortalAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
       });
     }
     const verifiedClientName = auth.clientName;
@@ -95,14 +96,14 @@ export default async function handler(req, res) {
       clientName: verifiedClientName || clientName || "",
       pipelineRow: !isNaN(parsedPRow) && parsedPRow >= 2 ? parsedPRow : null,
       jobUuid: jobUuid || null,
-      isAdmin: Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")),
+      isAdmin: isPortalAdmin,
     });
     if (directConfRes?.handled) {
       if (!directConfRes.success) {
         const rawErr = directConfRes.error || "Failed to confirm job";
         return res.status(directConfRes.statusCode || 400).json({
           success: false,
-          error: sessionUser?.isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
+          error: isPortalAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
         });
       }
       didFlushImmediate = true;
@@ -157,7 +158,7 @@ export default async function handler(req, res) {
     if (isNaN(pRow) || pRow < 2) {
       return res.status(400).json({
         success: false,
-        error: sessionUser?.isAdmin ? "Valid clientSheetId and pipelineRow (>= 2) are required" : "Missing required job identifier.",
+        error: isPortalAdmin ? "Valid clientSheetId and pipelineRow (>= 2) are required" : "Missing required job identifier.",
       });
     }
 
@@ -335,7 +336,7 @@ export default async function handler(req, res) {
         const rawErr = varRes.error || "Failed to confirm variable retainer";
         return res.status(400).json({
           success: false,
-          error: sessionUser.isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
+          error: isPortalAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
         });
       }
       let likelihoodCol = "AN";
@@ -816,7 +817,7 @@ export default async function handler(req, res) {
     const status = err?.statusCode || 500;
     return res.status(status).json({
       success: false,
-      error: sessionUser?.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.")
+      error: isPortalAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.")
     });
   } finally {
     if (!didFlushImmediate) {

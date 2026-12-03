@@ -749,21 +749,21 @@ export default function CashflowWorkbenchView({
   // Default primary account derived from trackedBankAccounts
   const defaultAccount = useMemo(() => {
     return (reconData?.trackedBankAccounts || []).find(a => a.toLowerCase().includes("primary")) || reconData?.trackedBankAccounts?.[0] || "";
-  }, [reconData]);
+  }, [reconData?.trackedBankAccounts]);
 
   // Cash bank accounts
   const cashAccounts = useMemo(() => {
     const tracked = (reconData?.trackedBankAccounts || []).filter(Boolean);
     if (tracked.length > 0) return tracked;
     return [defaultAccount || "Primary bank account"];
-  }, [reconData, defaultAccount]);
+  }, [reconData?.trackedBankAccounts, defaultAccount]);
 
   // Non-cash bank accounts (e.g. corporate credit cards — P&L additions only, excluded from cashflow totals)
   const nonCashAccounts = useMemo(() => {
     return (reconData?.trackedNonCashBankAccounts || [])
       .map(a => String(a?.name || a || "").trim())
       .filter(Boolean);
-  }, [reconData]);
+  }, [reconData?.trackedNonCashBankAccounts]);
 
   const nonCashAccountSet = useMemo(() => {
     return new Set(nonCashAccounts.map(a => a.toLowerCase()));
@@ -1399,7 +1399,7 @@ export default function CashflowWorkbenchView({
         inAmt: t.inAmount || t.inAmt || t.amount || "",
         matched: t.matched || ""
       }));
-  }, [bankTxns, reconData]);
+  }, [bankTxns, reconData?.revenueBreakdown?.bankItems]);
 
   const liveContractorsBankItems = useMemo(() => {
     if (!bankTxns || bankTxns.length === 0) {
@@ -1424,7 +1424,7 @@ export default function CashflowWorkbenchView({
         inAmt: t.inAmount || t.inAmt || "",
         matched: t.matched || ""
       }));
-  }, [bankTxns, reconData]);
+  }, [bankTxns, reconData?.contractorsBreakdown?.bankItems]);
 
   const liveDirectCostsBankItems = useMemo(() => {
     if (!bankTxns || bankTxns.length === 0) {
@@ -1449,19 +1449,19 @@ export default function CashflowWorkbenchView({
         inAmt: t.inAmount || t.inAmt || "",
         matched: t.matched || ""
       }));
-  }, [bankTxns, reconData]);
+  }, [bankTxns, reconData?.directCostsBreakdown?.bankItems]);
 
   const sanitizedPulseInvoices = useMemo(() => {
     return (reconData?.revenueBreakdown?.pulseInvoices || []).filter(p => !String(p.client || "").startsWith("#") && !String(p.amount || "").startsWith("#"));
-  }, [reconData]);
+  }, [reconData?.revenueBreakdown?.pulseInvoices]);
 
   const sanitizedPulseContractors = useMemo(() => {
     return (reconData?.contractorsBreakdown?.pulseContractors || []).filter(p => !String(p.client || "").startsWith("#") && !String(p.amount || "").startsWith("#"));
-  }, [reconData]);
+  }, [reconData?.contractorsBreakdown?.pulseContractors]);
 
   const sanitizedPulseDirectCosts = useMemo(() => {
     return (reconData?.directCostsBreakdown?.pulseDirectCosts || []).filter(p => !String(p.client || "").startsWith("#") && !String(p.amount || "").startsWith("#"));
-  }, [reconData]);
+  }, [reconData?.directCostsBreakdown?.pulseDirectCosts]);
 
   const revenueComparison = useMemo(() => {
     return buildAlignedComparison(liveRevenueBankItems, sanitizedPulseInvoices, { type: "revenue" });
@@ -1797,7 +1797,7 @@ export default function CashflowWorkbenchView({
     // If transaction has an active rowNum in the Recon sheet and wasn't an unreconciled P&L reset, update cell in Google Sheets
     if (tx.rowNum && clientInfo?.reconSheetId && tabName && tx.isReconciled !== false) {
       try {
-        await fetch("/api/triage", {
+        const resp = await fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1810,6 +1810,10 @@ export default function CashflowWorkbenchView({
             automationCommanderSheetId
           })
         });
+        const resData = await resp.json().catch(() => null);
+        if (!resp.ok || resData?.success === false) {
+          console.warn("Failed background category cell update:", resData?.error || resp.statusText);
+        }
       } catch (e) {
         console.warn("Failed background category cell update:", e);
       }
@@ -4202,16 +4206,28 @@ export default function CashflowWorkbenchView({
                                 {groupedElements.filter(e => e.isSummary).map((elem) => {
                                   const row = elem.row;
                                   const cell = row?.cells?.[cIdx];
+                                  const hasCellVal = cell?.v !== undefined && cell?.v !== null && String(cell.v).trim() !== "";
                                   const valNum = parseAmount(cell?.v);
                                   const isDiff = elem.isDifference;
+                                  const isActualClosing = elem.title.toLowerCase().includes("actual closing balance");
                                   const isClosing = elem.title.toLowerCase().includes("closing balance");
                                   const isNet = elem.title.toLowerCase().includes("net cash movement");
+                                  const isInBalance = isDiff && hasCellVal && Math.abs(valNum) < 0.005;
+                                  const isMissingActual = isDiff && !hasCellVal;
 
                                   let cardBg = "#ffffff";
                                   let cardBorder = "1px solid #e2e8f0";
                                   if (isDiff) {
-                                    cardBg = valNum === 0 ? "#f0fdf4" : "#fef2f2";
-                                    cardBorder = valNum === 0 ? "1px solid #86efac" : "1px solid #fca5a5";
+                                    if (isInBalance) {
+                                      cardBg = "#f0fdf4";
+                                      cardBorder = "1px solid #86efac";
+                                    } else if (isMissingActual) {
+                                      cardBg = "#fffbeb";
+                                      cardBorder = "1px solid #fde68a";
+                                    } else {
+                                      cardBg = "#fef2f2";
+                                      cardBorder = "1px solid #fca5a5";
+                                    }
                                   } else if (isClosing) {
                                     cardBg = "#eff6ff";
                                     cardBorder = "1px solid #93c5fd";
@@ -4219,6 +4235,8 @@ export default function CashflowWorkbenchView({
                                     cardBg = "#f8fafc";
                                     cardBorder = "1px solid #cbd5e1";
                                   }
+
+                                  const diffTextColor = isInBalance ? "#166534" : (isMissingActual ? "#92400e" : "#991b1b");
 
                                   return (
                                     <div
@@ -4238,15 +4256,20 @@ export default function CashflowWorkbenchView({
                                         padding: "7px 10px",
                                         fontWeight: "700",
                                         fontSize: "11.5px",
-                                        color: isDiff ? (valNum === 0 ? "#166534" : "#991b1b") : (isClosing || isNet ? "#1e40af" : "#1e293b"),
+                                        color: isDiff ? diffTextColor : (isClosing || isNet ? "#1e40af" : "#1e293b"),
                                         display: "flex",
                                         alignItems: "center",
                                         gap: "6px"
                                       }}>
                                         <span>{elem.title}</span>
-                                        {isDiff && valNum === 0 && (
+                                        {isInBalance && (
                                           <span style={{ fontSize: "9px", padding: "1px 6px", background: "#dcfce7", color: "#166534", borderRadius: "4px", fontWeight: "800", textTransform: "uppercase" }}>
                                             In balance ✓
+                                          </span>
+                                        )}
+                                        {isMissingActual && (
+                                          <span style={{ fontSize: "9px", padding: "1px 6px", background: "#fef3c7", color: "#92400e", borderRadius: "4px", fontWeight: "700" }}>
+                                            Actual balance missing
                                           </span>
                                         )}
                                       </div>
@@ -4256,7 +4279,7 @@ export default function CashflowWorkbenchView({
                                         textAlign: "right",
                                         fontWeight: "700",
                                         fontSize: "12px",
-                                        color: isDiff ? (valNum === 0 ? "#166534" : "#991b1b") : (isClosing || isNet ? "#1e40af" : "#1e293b"),
+                                        color: isDiff ? diffTextColor : (isClosing || isNet ? "#1e40af" : "#1e293b"),
                                         display: "flex",
                                         alignItems: "center",
                                         justifyContent: "flex-end",
@@ -4264,7 +4287,13 @@ export default function CashflowWorkbenchView({
                                         fontVariantNumeric: "tabular-nums"
                                       }}>
                                         {renderInlineNoteBtn(row, cell)}
-                                        <span>{isDiff && valNum === 0 ? "✓ £0.00" : (cell?.v || "")}</span>
+                                        {isActualClosing && !hasCellVal ? (
+                                          <span style={{ color: "#94a3b8", fontWeight: "500", fontStyle: "italic", fontSize: "11px" }}>
+                                            Not entered
+                                          </span>
+                                        ) : (
+                                          <span>{isInBalance ? "✓ £0.00" : (isMissingActual ? "—" : (cell?.v || ""))}</span>
+                                        )}
                                       </div>
                                     </div>
                                   );

@@ -15,7 +15,7 @@
  * ============================================================================
  */
 
-import { CASH_ROW_TO_SEMANTIC, evaluateSemanticFormula } from "../semanticFormulaService.js";
+import { CASH_ROW_TO_SEMANTIC, compileA1FormulaToSemantic, evaluateSemanticFormula } from "../semanticFormulaService.js";
 import {
   blanks36,
   calcSignedMargin,
@@ -1010,11 +1010,17 @@ const OUTGOINGS_SEMANTIC_ROW_MAP_ = {
   contractors_ex_pipe_forecast_total: "R246",
   contractors_inc_pipe_notes_total: "R243",
   contractors_inc_pipe_forecast_total: "R242",
+  contractors_forecast_total: "R242",
+  contractors_notes_total: "R243",
   salaries_cash_total: "R8",
+  salaries_total: "R8",
   dividends_total: "R118",
   other_expenses_cash_total: "R250",
+  other_expenses_total: "R250",
   other_cash_in_total: "R273",
+  non_operating_income_total: "R273",
   other_cash_out_total: "R293",
+  non_operating_expenses_total: "R293",
 };
 
 export function isCanonicalCashBlueprintFormula(formulaStr, rowNum = 0) {
@@ -1100,6 +1106,72 @@ export function computeCash({
 
   // Metric resolver for semantic formula evaluation on custom Cash overrides
   const outgRows = outgoingsResult || {};
+  const evalCashSemanticExpr_ = (exprStr, m) =>
+    evaluateSemanticFormula(
+      exprStr,
+      (refKey) => {
+        const [pathPart, qualPart] = String(refKey || "").split(":");
+        const dotIdx = pathPart.indexOf(".");
+        const ns = dotIdx >= 0 ? pathPart.slice(0, dotIdx) : "";
+        const metricKey = dotIdx >= 0 ? pathPart.slice(dotIdx + 1) : pathPart;
+        const ymRef = qualPart ? String(qualPart).trim() : months[m]?.ym;
+        const mTarget = ymRef && ymToMonthIdx.has(ymRef) ? ymToMonthIdx.get(ymRef) : m;
+        if (ns === "calcs" && metricKey && !PROTOTYPE_KEYS.has(metricKey)) {
+          return toNumOrZero(calcsRollups[mTarget]?.[metricKey]);
+        }
+        if (ns === "keyinfo" && metricKey && !PROTOTYPE_KEYS.has(metricKey)) {
+          return tenantKeyInfo?.[metricKey] ?? null;
+        }
+        if (ns === "outgoings" && metricKey && !PROTOTYPE_KEYS.has(metricKey)) {
+          const outRowKey = OUTGOINGS_SEMANTIC_ROW_MAP_[metricKey] || (/^R\d+$/.test(metricKey) ? metricKey : null);
+          if (outRowKey && Array.isArray(outgRows[outRowKey])) {
+            return toNumOrZero(outgRows[outRowKey][mTarget]);
+          }
+        }
+        if (ns === "performance" && metricKey && !PROTOTYPE_KEYS.has(metricKey)) {
+          if (/^R\d+$/.test(metricKey) && Array.isArray(pRows[metricKey])) {
+            return toNumOrZero(pRows[metricKey][mTarget]);
+          }
+        }
+        if (ns === "vat" && metricKey && !PROTOTYPE_KEYS.has(metricKey)) {
+          if (/^R\d+$/.test(metricKey) && Array.isArray(vRows[metricKey])) {
+            return toNumOrZero(vRows[metricKey][mTarget]);
+          }
+        }
+        if (ns === "cash" && metricKey) {
+          if (metricKey.includes("..")) {
+            const secDot = metricKey.indexOf(".");
+            if (secDot > 0) {
+              const sec = metricKey.slice(0, secDot);
+              const rangePart = metricKey.slice(secDot + 1);
+              const rangeParts = rangePart.split("..");
+              if (rangeParts.length === 2 && !PROTOTYPE_KEYS.has(sec)) {
+                const startRow = SEMANTIC_KEY_TO_CASH_ROW_.get(`${sec}.${rangeParts[0]}`);
+                const endRow = SEMANTIC_KEY_TO_CASH_ROW_.get(`${sec}.${rangeParts[1]}`);
+                if (startRow !== undefined && endRow !== undefined && startRow <= endRow) {
+                  let rangeSum = 0;
+                  for (let rn = startRow; rn <= endRow; rn++) {
+                    if (rn === 23 || rn === 65) continue;
+                    const cellVal = rowArrays.get(rn)?.[mTarget];
+                    if (typeof cellVal === "number" && Number.isFinite(cellVal)) {
+                      rangeSum += cellVal;
+                    }
+                  }
+                  return rangeSum;
+                }
+              }
+            }
+          }
+          const targetRowNum = SEMANTIC_KEY_TO_CASH_ROW_.get(metricKey);
+          if (targetRowNum !== undefined) {
+            return toNumOrZero(rowArrays.get(targetRowNum)?.[mTarget]);
+          }
+        }
+        return null;
+      },
+      { strictNoSheetCoords: true }
+    );
+
   const evaluateAdjEntry_ = (entry, m, rowNum) => {
     const f = String(entry?.formula || "").trim();
     if (f.startsWith("=") && isCanonicalCashBlueprintFormula(f, rowNum)) {
@@ -1108,47 +1180,7 @@ export function computeCash({
 
     const semF = String(entry?.semantic_formula || "").trim();
     if (semF && semF.startsWith("=")) {
-      const ev = evaluateSemanticFormula(
-        semF,
-        (refKey) => {
-          const [pathPart, qualPart] = String(refKey || "").split(":");
-          const dotIdx = pathPart.indexOf(".");
-          const ns = dotIdx >= 0 ? pathPart.slice(0, dotIdx) : "";
-          const metricKey = dotIdx >= 0 ? pathPart.slice(dotIdx + 1) : pathPart;
-          const ymRef = qualPart ? String(qualPart).trim() : months[m]?.ym;
-          const mTarget = ymRef && ymToMonthIdx.has(ymRef) ? ymToMonthIdx.get(ymRef) : m;
-          if (ns === "calcs" && metricKey && !PROTOTYPE_KEYS.has(metricKey)) {
-            return toNumOrZero(calcsRollups[mTarget]?.[metricKey]);
-          }
-          if (ns === "keyinfo" && metricKey && !PROTOTYPE_KEYS.has(metricKey)) {
-            return tenantKeyInfo?.[metricKey] ?? null;
-          }
-          if (ns === "outgoings" && metricKey && !PROTOTYPE_KEYS.has(metricKey)) {
-            const outRowKey = OUTGOINGS_SEMANTIC_ROW_MAP_[metricKey] || (/^R\d+$/.test(metricKey) ? metricKey : null);
-            if (outRowKey && Array.isArray(outgRows[outRowKey])) {
-              return toNumOrZero(outgRows[outRowKey][mTarget]);
-            }
-          }
-          if (ns === "performance" && metricKey && !PROTOTYPE_KEYS.has(metricKey)) {
-            if (/^R\d+$/.test(metricKey) && Array.isArray(pRows[metricKey])) {
-              return toNumOrZero(pRows[metricKey][mTarget]);
-            }
-          }
-          if (ns === "vat" && metricKey && !PROTOTYPE_KEYS.has(metricKey)) {
-            if (/^R\d+$/.test(metricKey) && Array.isArray(vRows[metricKey])) {
-              return toNumOrZero(vRows[metricKey][mTarget]);
-            }
-          }
-          if (ns === "cash" && metricKey) {
-            const targetRowNum = SEMANTIC_KEY_TO_CASH_ROW_.get(metricKey);
-            if (targetRowNum !== undefined) {
-              return toNumOrZero(rowArrays.get(targetRowNum)?.[mTarget]);
-            }
-          }
-          return null;
-        },
-        { strictNoSheetCoords: true }
-      );
+      const ev = evalCashSemanticExpr_(semF, m);
       if (ev.ok && Number.isFinite(ev.value)) return { ok: true, value: ev.value };
     }
 
@@ -1161,6 +1193,29 @@ export function computeCash({
       }
       if (typeof entry.numeric_value === "number" && Number.isFinite(entry.numeric_value)) {
         return { ok: true, value: entry.numeric_value };
+      }
+      if (!f.toUpperCase().includes("IMPORTRANGE") && fyCalendar) {
+        const comp = compileA1FormulaToSemantic(f, {
+          contextTab: "Cash",
+          fyCalendar,
+          rowIndex1: rowNum || null,
+          colIndex0: m + 1,
+        });
+        if (
+          comp.ok &&
+          comp.semanticFormula &&
+          comp.semanticFormula.startsWith("=") &&
+          comp.kind !== "literal" &&
+          comp.kind !== "standard_template" &&
+          comp.kind !== "importrange" &&
+          Array.isArray(comp.unresolvedRefs) &&
+          comp.unresolvedRefs.length === 0
+        ) {
+          const evFallback = evalCashSemanticExpr_(comp.semanticFormula, m);
+          if (evFallback.ok && Number.isFinite(evFallback.value)) {
+            return { ok: true, value: evFallback.value };
+          }
+        }
       }
       return { ok: false };
     }

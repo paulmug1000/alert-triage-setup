@@ -579,12 +579,14 @@ export default async function handler(req, res) {
   try {
     const sheets = await getSheetsClient();
 
+    const isPortalAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
+
     // Universal Fail-Closed Authorization Guard: binds sheetId to tenant identity
     const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
     if (!auth.authorized) {
       return res.status(auth.status || 403).json({
         success: false,
-        error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
+        error: isPortalAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
       });
     }
     const verifiedClientName = auth.clientName;
@@ -592,7 +594,7 @@ export default async function handler(req, res) {
     if (!liveGate.allowed) return;
 
     const makeSafeVarRes_ = () =>
-      sessionUser?.isAdmin
+      isPortalAdmin
         ? res
         : {
           ...res,
@@ -601,8 +603,11 @@ export default async function handler(req, res) {
             return this;
           },
           json(payload) {
-            if (payload && typeof payload === "object" && typeof payload.error === "string") {
-              return res.json({ ...payload, error: sanitizeSpreadsheetTerms(payload.error) });
+            if (payload && typeof payload === "object") {
+              const sanitized = { ...payload };
+              if (typeof sanitized.error === "string") sanitized.error = sanitizeSpreadsheetTerms(sanitized.error);
+              if (typeof sanitized.message === "string") sanitized.message = sanitizeSpreadsheetTerms(sanitized.message);
+              return res.json(sanitized);
             }
             return res.json(payload);
           },
@@ -616,6 +621,7 @@ export default async function handler(req, res) {
           ...(req.body || {}),
           clientSheetId,
           clientName: verifiedClientName || clientName || "",
+          isAdmin: isPortalAdmin,
           ...(bodyAction === "convert_job_to_variable_retainer" ? { isPortal: true } : {}),
         },
       };
@@ -673,22 +679,20 @@ export default async function handler(req, res) {
       });
     }
 
-    const canEnterFormulasDirect = Boolean(
-      !sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")
-    );
+    const canEnterFormulasDirect = isPortalAdmin;
     const directSaveRes = await savePortalJobDirect({
       clientSheetId,
       clientName: verifiedClientName || clientName || "",
       job,
       canEnterFormulas: canEnterFormulasDirect,
-      isAdmin: Boolean(sessionUser?.isAdmin),
+      isAdmin: isPortalAdmin,
     });
     if (directSaveRes?.handled) {
       if (!directSaveRes.success) {
         const rawErr = directSaveRes.error || "Failed to save job";
         return res.status(directSaveRes.statusCode || 400).json({
           success: false,
-          error: sessionUser?.isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
+          error: isPortalAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
         });
       }
       didFlushImmediate = true;

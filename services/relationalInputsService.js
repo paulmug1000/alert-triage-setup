@@ -2758,20 +2758,75 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
   if (tabSet.has("Cash") || options.includeBankBreakdowns) {
     if (tabSet.has("Cash")) {
       const g = loadedGrids.Cash || {};
-      const { checkPhase8efSchemaStatus } = await import("./phase8BridgeLayoutService.js");
-      const [existingCash, schema8ef] = await Promise.all([
+      const [
+        { checkPhase8efSchemaStatus },
+        { checkPhase9FoundationSchemaStatus, computeFyCalendar, loadTenantKeyInfo },
+        { compileA1FormulaToSemantic },
+        { isCanonicalCashBlueprintFormula },
+      ] = await Promise.all([
+        import("./phase8BridgeLayoutService.js"),
+        import("./tenantKeyInfoService.js"),
+        import("./semanticFormulaService.js"),
+        import("./calcEngine/statementsCalc.js"),
+      ]);
+      const [existingCash, schema8ef, schema9] = await Promise.all([
         preloadedFlags.includeCash && Array.isArray(preloadedBundle?.cashAdjustments)
           ? preloadedBundle.cashAdjustments
           : fetchAllRowsForClient_(supabase, "pulse_cash_adjustments", ctx.clientId),
         checkPhase8efSchemaStatus(),
+        checkPhase9FoundationSchemaStatus({ supabase }),
       ]);
       const cashReady = Boolean(schema8ef?.cashReady);
+      const cashSemanticReady = Boolean(schema9?.cashSemanticFormulaReady);
+      let fyCalendar = null;
+      const startHeader = Array.isArray(g.values_grid?.[0]) ? g.values_grid[0][1] : null;
+      if (startHeader) {
+        try {
+          fyCalendar = computeFyCalendar(startHeader);
+        } catch {
+          fyCalendar = null;
+        }
+      }
+      if (!fyCalendar && ctx.clientId) {
+        try {
+          const tki = await loadTenantKeyInfo(ctx.clientId, { supabase });
+          if (tki?.fy_start_date) fyCalendar = computeFyCalendar(tki.fy_start_date);
+        } catch {
+          fyCalendar = null;
+        }
+      }
       const desiredCash = parseCashTabToAdjustments({
         clientId: ctx.clientId,
         clientName: ctx.clientName,
         valuesGrid: g.values_grid,
         formulasGrid: g.formulas_grid,
         notesGrid: g.notes_grid,
+      }).map((adj) => {
+        if (!cashSemanticReady) return adj;
+        const f = String(adj.formula || "").trim();
+        const rn = Number(adj.sheet_row_num);
+        let semanticFormula = "";
+        if (f.startsWith("=") && !f.toUpperCase().includes("IMPORTRANGE") && !isCanonicalCashBlueprintFormula(f, rn) && fyCalendar) {
+          const comp = compileA1FormulaToSemantic(f, {
+            contextTab: "Cash",
+            fyCalendar,
+            rowIndex1: rn || null,
+            colIndex0: Number(adj.sheet_col_idx) || null,
+          });
+          if (
+            comp.ok &&
+            comp.semanticFormula &&
+            comp.semanticFormula.startsWith("=") &&
+            comp.kind !== "literal" &&
+            comp.kind !== "standard_template" &&
+            comp.kind !== "importrange" &&
+            Array.isArray(comp.unresolvedRefs) &&
+            comp.unresolvedRefs.length === 0
+          ) {
+            semanticFormula = comp.semanticFormula;
+          }
+        }
+        return { ...adj, semantic_formula: semanticFormula };
       });
 
       const semKeyOf = (r) => {
@@ -2792,9 +2847,16 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       const cashToUpdate = [];
       const cashToInsertByKey = new Map();
       const sanitizeCashPayload = (obj) => {
-        if (cashReady) return obj;
-        const { section_key: _sk, semantic_line_key: _slk, ...legacyObj } = obj;
-        return legacyObj;
+        let out = obj;
+        if (!cashReady) {
+          const { section_key: _sk, semantic_line_key: _slk, ...legacyObj } = out;
+          out = legacyObj;
+        }
+        if (!cashSemanticReady) {
+          const { semantic_formula: _sf, ...noSemObj } = out;
+          out = noSemObj;
+        }
+        return out;
       };
       for (const adj of desiredCash) {
         const sk = semKeyOf(adj);

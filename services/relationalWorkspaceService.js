@@ -4422,10 +4422,70 @@ export async function createCashAdjustmentBatchWriter_({
   existingRows = [],
   cashValuesGrid = [],
 }) {
-  const { checkPhase8efSchemaStatus } = await import("./phase8BridgeLayoutService.js");
-  const schema8ef = await checkPhase8efSchemaStatus();
+  const [
+    { checkPhase8efSchemaStatus },
+    { checkPhase9FoundationSchemaStatus, computeFyCalendar, loadTenantKeyInfo },
+    { compileA1FormulaToSemantic },
+    { isCanonicalCashBlueprintFormula },
+  ] = await Promise.all([
+    import("./phase8BridgeLayoutService.js"),
+    import("./tenantKeyInfoService.js"),
+    import("./semanticFormulaService.js"),
+    import("./calcEngine/statementsCalc.js"),
+  ]);
+  const [schema8ef, schema9] = await Promise.all([
+    checkPhase8efSchemaStatus(),
+    checkPhase9FoundationSchemaStatus({ supabase }),
+  ]);
   const cashReady = Boolean(schema8ef?.cashReady);
+  const cashSemanticReady = Boolean(schema9?.cashSemanticFormulaReady);
   const headerRow = Array.isArray(cashValuesGrid?.[0]) ? cashValuesGrid[0] : [];
+
+  let fyCalendar = null;
+  if (headerRow[1]) {
+    try {
+      fyCalendar = computeFyCalendar(headerRow[1]);
+    } catch {
+      fyCalendar = null;
+    }
+  }
+  if (!fyCalendar && sbCtx?.clientId) {
+    try {
+      const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase });
+      if (tki?.fy_start_date) {
+        fyCalendar = computeFyCalendar(tki.fy_start_date);
+      }
+    } catch {
+      fyCalendar = null;
+    }
+  }
+
+  const compileCashSemanticFormula = (formulaStr, rowNum, colIdx) => {
+    if (!cashSemanticReady) return "";
+    const f = String(formulaStr || "").trim();
+    if (!f.startsWith("=") || f.toUpperCase().includes("IMPORTRANGE") || isCanonicalCashBlueprintFormula(f, rowNum) || !fyCalendar) {
+      return "";
+    }
+    const comp = compileA1FormulaToSemantic(f, {
+      contextTab: "Cash",
+      fyCalendar,
+      rowIndex1: rowNum || null,
+      colIndex0: Number.isInteger(Number(colIdx)) ? Number(colIdx) : null,
+    });
+    if (
+      comp.ok &&
+      comp.semanticFormula &&
+      comp.semanticFormula.startsWith("=") &&
+      comp.kind !== "literal" &&
+      comp.kind !== "standard_template" &&
+      comp.kind !== "importrange" &&
+      Array.isArray(comp.unresolvedRefs) &&
+      comp.unresolvedRefs.length === 0
+    ) {
+      return comp.semanticFormula;
+    }
+    return "";
+  };
 
   const semKeyOf = (r) => {
     const sk = r.section_key || (Number(r.sheet_row_num || 0) >= 43 ? "secondary" : "primary");
@@ -4460,6 +4520,7 @@ export async function createCashAdjustmentBatchWriter_({
         period_ym: sem.period_ym,
         ...(derivedLineKey ? { line_key: derivedLineKey } : {}),
         ...(cashReady ? { section_key: sem.section_key, semantic_line_key: ex.semantic_line_key || sem.semantic_line_key } : {}),
+        ...(cashSemanticReady ? { semantic_formula: ex.semantic_formula ?? "" } : {}),
       }
       : {
         client_id: sbCtx.clientId,
@@ -4472,11 +4533,15 @@ export async function createCashAdjustmentBatchWriter_({
         numeric_value: null,
         raw_value: null,
         formula: "",
+        ...(cashSemanticReady ? { semantic_formula: "" } : {}),
         cell_note: "",
       };
     if (!cashReady) {
       delete entry.section_key;
       delete entry.semantic_line_key;
+    }
+    if (!cashSemanticReady) {
+      delete entry.semantic_formula;
     }
     pendingByKey.set(key, entry);
     return entry;
@@ -4516,7 +4581,7 @@ export async function createCashAdjustmentBatchWriter_({
     }
   };
 
-  return { getOrInitAdj, flush };
+  return { getOrInitAdj, flush, compileCashSemanticFormula, cashSemanticReady };
 }
 
 export async function saveCashBatchDirect({
@@ -4622,7 +4687,7 @@ export async function saveCashBatchDirect({
     return { handled: true, success: true, savedValuesCount: 0, savedNotesCount: 0, clientName: sbCtx.clientName };
   }
 
-  const { getOrInitAdj, flush } = await createCashAdjustmentBatchWriter_({
+  const { getOrInitAdj, flush, compileCashSemanticFormula, cashSemanticReady } = await createCashAdjustmentBatchWriter_({
     supabase,
     sbCtx,
     existingRows: adjResp.data || [],
@@ -4636,6 +4701,9 @@ export async function saveCashBatchDirect({
     const norm = applyNormalizedCellWrite_(tmpValObj, tmpFormObj, "v", "Cash", vItem.rowNum - 1, vItem.colIdx, vItem.value);
     if (norm.formula) {
       rec.formula = norm.formula;
+      if (cashSemanticReady) {
+        rec.semantic_formula = compileCashSemanticFormula(norm.formula, vItem.rowNum, vItem.colIdx);
+      }
       const ev = evaluateSafeArithmetic(norm.formula);
       if (typeof ev === "number" && Number.isFinite(ev)) {
         const rounded = Math.round(ev * 100) / 100;
@@ -4647,6 +4715,9 @@ export async function saveCashBatchDirect({
       }
     } else {
       rec.formula = "";
+      if (cashSemanticReady) {
+        rec.semantic_formula = "";
+      }
       rec.raw_value = norm.value === "" ? null : norm.value;
       rec.numeric_value = norm.value === "" ? null : parseNullableNumeric_(norm.value);
     }
@@ -6724,7 +6795,15 @@ export async function reconcileAndPersistJobSlotsDirect_({
   mutateProjectedGridFn,
 }) {
   const { data: bp } = await getLiveClientTabGrid_(sbCtx, tabName);
-  const headerRow = Array.isArray(bp?.values_grid?.[0]) ? [...bp.values_grid[0]] : [];
+  let headerRow = Array.isArray(bp?.values_grid?.[0]) ? [...bp.values_grid[0]] : [];
+  if (
+    headerRow.length === 0 &&
+    (sbCtx?.phase8Mode === "pure_relational" || sbCtx?.phase9CalcMode === "pure_relational" || sbCtx?.gridStorageRetired)
+  ) {
+    headerRow = buildCanonicalJobTabHeaderRow(tabName, {
+      isJobCosting: Boolean(job?.is_job_costing || sbCtx?.metadata?.jobCosting),
+    });
+  }
   if (headerRow.length === 0) return { handled: false };
 
   const layoutSelectCols =
@@ -7058,6 +7137,18 @@ export async function reconcileAndPersistJobSlotsDirect_({
     }
   }
 
+  if (Array.isArray(mutRes?.rowOffsetRelocations)) {
+    for (const rel of mutRes.rowOffsetRelocations) {
+      const fromOff = Number(rel?.fromOffset);
+      const toOff = Number(rel?.toOffset);
+      if (!Number.isInteger(fromOff) || !Number.isInteger(toOff) || fromOff < 0 || toOff < 0) continue;
+      for (let s = 0; s < 3; s++) {
+        invRelocMap.set(`${toOff}:${s}`, `${fromOff}:${s}`);
+        expRelocMap.set(`${toOff}:${s}`, `${fromOff}:${s}`);
+      }
+    }
+  }
+
   // Also clear A:B:AI on any newly appended extra child row left completely empty after normalization,
   // and prune trailing empty child rows when bulk-rewriting/shrinking slots (e.g. hasInvoices: true)
   const hasRowOtherData_ = (r0) => {
@@ -7225,8 +7316,18 @@ export async function reconcileAndPersistJobSlotsDirect_({
       record: pInv,
       tabName,
     });
-    const resolvedAccInvId = !pInv.is_placeholder && refLow
-      ? (invFkByRef.get(refLow) ?? (matchedPre && String(matchedPre.invoice_ref || "").trim().toLowerCase() === refLow ? matchedPre.accounting_invoice_id : null) ?? null)
+    const stInvLow = String(pInv.status || "").trim().toLowerCase();
+    const isRealInvNoRef = Boolean(
+      !refLow &&
+      matchedPre &&
+      !matchedPre.is_placeholder &&
+      (stInvLow.includes("sent") || stInvLow.includes("paid"))
+    );
+    const effectiveInvIsPlaceholder = isRealInvNoRef ? false : Boolean(pInv.is_placeholder);
+    const resolvedAccInvId = !effectiveInvIsPlaceholder
+      ? (refLow
+          ? (invFkByRef.get(refLow) ?? (matchedPre && String(matchedPre.invoice_ref || "").trim().toLowerCase() === refLow ? matchedPre.accounting_invoice_id : null) ?? null)
+          : (matchedPre && !matchedPre.is_placeholder ? (matchedPre.accounting_invoice_id ?? null) : null))
       : null;
 
     const payload = {
@@ -7246,7 +7347,7 @@ export async function reconcileAndPersistJobSlotsDirect_({
       status: pInv.status || "",
       cost_month: pInv.cost_month || "",
       description: matchedPre?.description || pInv.description || "",
-      is_placeholder: Boolean(pInv.is_placeholder),
+      is_placeholder: effectiveInvIsPlaceholder,
       raw_cells: Array.isArray(pInv.raw_cells) ? pInv.raw_cells : [],
       custom_formulas: pInv.custom_formulas || {},
       field_formulas: invSplit.fieldFormulas,
@@ -7319,8 +7420,18 @@ export async function reconcileAndPersistJobSlotsDirect_({
       record: pExp,
       tabName,
     });
-    const resolvedAccDcId = !pExp.is_placeholder && extLow
-      ? (expFkByExtId.get(extLow) ?? (matchedPre && String(matchedPre.external_app_id || "").trim().toLowerCase() === extLow ? matchedPre.accounting_direct_cost_id : null) ?? null)
+    const stExpLow = String(pExp.status || "").trim().toLowerCase();
+    const isRealExpNoId = Boolean(
+      !extLow &&
+      matchedPre &&
+      !matchedPre.is_placeholder &&
+      (stExpLow.includes("received") || stExpLow.includes("paid") || stExpLow.includes("approved") || stExpLow.includes("bill"))
+    );
+    const effectiveExpIsPlaceholder = isRealExpNoId ? false : Boolean(pExp.is_placeholder);
+    const resolvedAccDcId = !effectiveExpIsPlaceholder
+      ? (extLow
+          ? (expFkByExtId.get(extLow) ?? (matchedPre && String(matchedPre.external_app_id || "").trim().toLowerCase() === extLow ? matchedPre.accounting_direct_cost_id : null) ?? null)
+          : (matchedPre && !matchedPre.is_placeholder ? (matchedPre.accounting_direct_cost_id ?? null) : null))
       : null;
 
     const payload = {
@@ -7339,7 +7450,7 @@ export async function reconcileAndPersistJobSlotsDirect_({
       days_to_pay: pExp.days_to_pay ?? null,
       status: pExp.status || "",
       external_app_id: pExp.external_app_id || "",
-      is_placeholder: Boolean(pExp.is_placeholder),
+      is_placeholder: effectiveExpIsPlaceholder,
       raw_cells: Array.isArray(pExp.raw_cells) ? pExp.raw_cells : [],
       custom_formulas: pExp.custom_formulas || {},
       field_formulas: expSplit.fieldFormulas,

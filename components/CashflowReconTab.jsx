@@ -4246,7 +4246,7 @@ export default function CashflowReconTab({
                               }}>
                                 <div style={{ height: "1px", flex: 1, background: "#e2e8f0" }} />
                                 <span style={{ fontSize: "11px", fontWeight: "700", color: "#64748b", textTransform: "uppercase", letterSpacing: "0.05em" }}>
-                                  Reconciliation & Cash Balance
+                                  Reconciliation & cash balance
                                 </span>
                                 <div style={{ height: "1px", flex: 1, background: "#e2e8f0" }} />
                               </div>
@@ -4256,6 +4256,7 @@ export default function CashflowReconTab({
                                 {groupedElements.filter(e => e.isSummary).map((elem) => {
                                   const row = elem.row;
                                   const isDiff = elem.isDifference;
+                                  const isActualClosing = elem.title.toLowerCase().includes("actual closing balance");
                                   const isClosing = elem.title.toLowerCase().includes("closing balance");
                                   const isOpening = elem.title.toLowerCase().includes("opening balance");
                                   const isNet = elem.title.toLowerCase().includes("net cash movement");
@@ -4263,12 +4264,18 @@ export default function CashflowReconTab({
                                   let cardBg = "#ffffff";
                                   let cardBorder = "1px solid #e2e8f0";
                                   const targetCell = row.cells.find((_, cIdx) => reconData.selectedCols[cIdx]?.type === "target");
+                                  const hasTargetVal = targetCell?.v !== undefined && targetCell?.v !== null && String(targetCell.v).trim() !== "";
                                   const valNum = parseAmount(targetCell?.v);
+                                  const isTargetInBalance = isDiff && hasTargetVal && Math.abs(valNum) < 0.005;
+                                  const isTargetMissingActual = isDiff && !hasTargetVal;
 
                                   if (isDiff) {
-                                    if (valNum === 0) {
+                                    if (isTargetInBalance) {
                                       cardBg = "#f0fdf4";
                                       cardBorder = "1px solid #86efac";
+                                    } else if (isTargetMissingActual) {
+                                      cardBg = "#fffbeb";
+                                      cardBorder = "1px solid #fde68a";
                                     } else {
                                       cardBg = "#fef2f2";
                                       cardBorder = "1px solid #fca5a5";
@@ -4283,6 +4290,8 @@ export default function CashflowReconTab({
                                     cardBg = "#fafbfc";
                                     cardBorder = "1px solid #e2e8f0";
                                   }
+
+                                  const targetDiffColor = isTargetInBalance ? "#166534" : (isTargetMissingActual ? "#92400e" : "#991b1b");
 
                                   return (
                                     <div
@@ -4328,14 +4337,14 @@ export default function CashflowReconTab({
                                           padding: "9px 14px",
                                           fontWeight: elem.isSummary ? "700" : "500",
                                           fontSize: "12px",
-                                          color: isDiff ? (valNum === 0 ? "#166534" : "#991b1b") : (isClosing || isNet ? "#1e40af" : "#1e293b"),
+                                          color: isDiff ? targetDiffColor : (isClosing || isNet ? "#1e40af" : "#1e293b"),
                                           display: "flex",
                                           alignItems: "center",
                                           gap: "8px"
                                         }}
                                       >
                                         <span>{elem.title}</span>
-                                        {isDiff && valNum === 0 && (
+                                        {isTargetInBalance && (
                                           <span style={{
                                             fontSize: "9px",
                                             padding: "1px 6px",
@@ -4345,7 +4354,19 @@ export default function CashflowReconTab({
                                             fontWeight: "800",
                                             textTransform: "uppercase"
                                           }}>
-                                            In Balance ✓
+                                            In balance ✓
+                                          </span>
+                                        )}
+                                        {isTargetMissingActual && (
+                                          <span style={{
+                                            fontSize: "9px",
+                                            padding: "1px 6px",
+                                            background: "#fef3c7",
+                                            color: "#92400e",
+                                            borderRadius: "4px",
+                                            fontWeight: "700"
+                                          }}>
+                                            Actual balance missing
                                           </span>
                                         )}
                                       </div>
@@ -4354,7 +4375,13 @@ export default function CashflowReconTab({
                                       {row.cells.map((cell, cIndex) => {
                                         const isTargetCol = reconData.selectedCols[cIndex]?.type === "target";
                                         const gridCol = colPositions[cIndex];
+                                        const hasCellVal = cell?.v !== undefined && cell?.v !== null && String(cell.v).trim() !== "";
                                         const cellValNum = parseAmount(cell.v);
+                                        const cellInBalance = isDiff && hasCellVal && Math.abs(cellValNum) < 0.005;
+                                        const cellMissingActual = isDiff && !hasCellVal;
+                                        const cellColor = isDiff
+                                          ? (cellInBalance ? "#166534" : (cellMissingActual ? (isTargetCol ? "#92400e" : "#94a3b8") : "#991b1b"))
+                                          : (isClosing || isNet ? "#1e40af" : "#1e293b");
 
                                         if (isTargetCol) {
                                           return (
@@ -4370,24 +4397,44 @@ export default function CashflowReconTab({
                                                 gap: "8px",
                                                 fontWeight: elem.isSummary ? "700" : "500",
                                                 fontSize: "12px",
-                                                color: isDiff ? (cellValNum === 0 ? "#166534" : "#991b1b") : (isClosing || isNet ? "#1e40af" : "#1e293b")
+                                                color: cellColor
                                               }}
                                             >
                                               {renderNoteButton(row, cell)}
-                                              <span
-                                                style={{
-                                                  display: "inline-block",
-                                                  minWidth: "80px",
-                                                  textAlign: "right",
-                                                  padding: "3px 8px",
-                                                  border: "1px solid transparent",
-                                                  boxSizing: "border-box",
-                                                  fontVariantNumeric: "tabular-nums",
-                                                  whiteSpace: "nowrap"
-                                                }}
-                                              >
-                                                {isDiff && cellValNum === 0 ? "✓ £0.00" : (cell.v || "")}
-                                              </span>
+                                              {isActualClosing && !hasCellVal ? (
+                                                <span
+                                                  style={{
+                                                    display: "inline-block",
+                                                    minWidth: "80px",
+                                                    textAlign: "right",
+                                                    padding: "3px 8px",
+                                                    border: "1px solid transparent",
+                                                    boxSizing: "border-box",
+                                                    color: "#94a3b8",
+                                                    fontWeight: "500",
+                                                    fontStyle: "italic",
+                                                    fontSize: "11px",
+                                                    whiteSpace: "nowrap"
+                                                  }}
+                                                >
+                                                  Not entered
+                                                </span>
+                                              ) : (
+                                                <span
+                                                  style={{
+                                                    display: "inline-block",
+                                                    minWidth: "80px",
+                                                    textAlign: "right",
+                                                    padding: "3px 8px",
+                                                    border: "1px solid transparent",
+                                                    boxSizing: "border-box",
+                                                    fontVariantNumeric: "tabular-nums",
+                                                    whiteSpace: "nowrap"
+                                                  }}
+                                                >
+                                                  {cellInBalance ? "✓ £0.00" : (cellMissingActual ? "—" : (cell.v || ""))}
+                                                </span>
+                                              )}
                                             </div>
                                           );
                                         }
@@ -4405,7 +4452,7 @@ export default function CashflowReconTab({
                                               gap: "6px",
                                               fontWeight: elem.isSummary ? "700" : "500",
                                               fontSize: "12px",
-                                              color: isDiff ? (cellValNum === 0 ? "#166534" : "#991b1b") : (isClosing || isNet ? "#1e40af" : "#1e293b")
+                                              color: cellColor
                                             }}
                                           >
                                             {renderNoteButton(row, cell)}
@@ -4418,10 +4465,11 @@ export default function CashflowReconTab({
                                                 border: "1px solid transparent",
                                                 boxSizing: "border-box",
                                                 fontVariantNumeric: "tabular-nums",
-                                                whiteSpace: "nowrap"
+                                                whiteSpace: "nowrap",
+                                                ...(isActualClosing && !hasCellVal ? { color: "#94a3b8", fontWeight: "500" } : {})
                                               }}
                                             >
-                                              {isDiff && cellValNum === 0 ? "✓ £0.00" : (cell.v || "")}
+                                              {cellInBalance ? "✓ £0.00" : (cellMissingActual ? "—" : (isActualClosing && !hasCellVal ? "—" : (cell.v || "")))}
                                             </span>
                                           </div>
                                         );

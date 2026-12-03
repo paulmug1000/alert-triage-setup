@@ -1103,7 +1103,7 @@ export async function saveCashflowReconCellsDirect({
     : cashValuesGrid.map((r) => [...r]);
   const headerRow = Array.isArray(cashValuesGrid[0]) ? cashValuesGrid[0] : [];
 
-  const { getOrInitAdj, flush } = await createCashAdjustmentBatchWriter_({
+  const { getOrInitAdj, flush, compileCashSemanticFormula, cashSemanticReady } = await createCashAdjustmentBatchWriter_({
     supabase,
     sbCtx,
     existingRows: adjRows || [],
@@ -1133,6 +1133,9 @@ export async function saveCashflowReconCellsDirect({
     const norm = applyNormalizedCellWrite_(tmpValObj, tmpFormObj, "v", "Cash", rowNum - 1, colIdx, safeValue);
     if (norm.formula) {
       rec.formula = norm.formula;
+      if (cashSemanticReady) {
+        rec.semantic_formula = compileCashSemanticFormula(norm.formula, rowNum, colIdx);
+      }
       const ev = evaluateSafeArithmetic(norm.formula);
       if (typeof ev === "number" && Number.isFinite(ev)) {
         const rounded = Math.round(ev * 100) / 100;
@@ -1144,6 +1147,9 @@ export async function saveCashflowReconCellsDirect({
       }
     } else {
       rec.formula = "";
+      if (cashSemanticReady) {
+        rec.semantic_formula = "";
+      }
       const CASH_USER_ADJ_ROWS = new Set([7, 9, 11, 13, 15, 17, 20, 22, 25, 27, 29, 30, 36]);
       const isClearedCoreRow = norm.value === "" && !CASH_USER_ADJ_ROWS.has(rowNum);
       rec.raw_value = norm.value === "" ? (isClearedCoreRow ? "" : null) : norm.value;

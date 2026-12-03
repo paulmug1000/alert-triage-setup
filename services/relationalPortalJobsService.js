@@ -18,6 +18,7 @@ import { getSupabaseAdmin } from "./supabaseClient.js";
 import { sanitizeFormulaInput, sanitizeJobSlice } from "./userPermissions.js";
 import { commitDirectRelationalProjectionToEngine_ } from "./masterEngineService.js";
 import {
+  buildCanonicalJobTabHeaderRow,
   parseTabGridToRelationalModel,
   projectPhase8ModelToTabGrid,
   resolveAuthoritativeJobAnchor,
@@ -1984,8 +1985,25 @@ export async function confirmPortalJobDirect({
     getLiveClientTabGrid_(sbCtx, "Confirmed"),
   ]);
 
-  const pipeHeaderRow = pipeGridRes?.data?.values_grid?.[0] || [];
-  const confHeaderRow = confGridRes?.data?.values_grid?.[0] || pipeHeaderRow;
+  let pipeHeaderRow = pipeGridRes?.data?.values_grid?.[0] || [];
+  let confHeaderRow = confGridRes?.data?.values_grid?.[0] || [];
+  const isJcHint =
+    Boolean(pipeJob.is_job_costing) ||
+    isJobCostingStyle({ headers: confHeaderRow }) ||
+    isJobCostingStyle({ headers: pipeHeaderRow });
+  const isPureRel = Boolean(
+    sbCtx?.phase8Mode === "pure_relational" ||
+    sbCtx?.phase9CalcMode === "pure_relational" ||
+    sbCtx?.gridStorageRetired
+  );
+  if (pipeHeaderRow.length === 0 && (isPureRel || confHeaderRow.length > 0)) {
+    pipeHeaderRow = confHeaderRow.length > 0 ? confHeaderRow : buildCanonicalJobTabHeaderRow("Pipeline", { isJobCosting: isJcHint });
+  }
+  if (confHeaderRow.length === 0) {
+    confHeaderRow = isPureRel
+      ? buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: isJcHint })
+      : pipeHeaderRow;
+  }
   const keyInfoGrid = keyInfoRes?.data?.values_grid || [];
   const pRow =
     pipeJob.sheet_row_num !== null &&
@@ -2043,7 +2061,7 @@ export async function confirmPortalJobDirect({
     }
   }
 
-  const isJobCosting = isJobCostingStyle({ headers: confHeaderRow });
+  const isJobCosting = Boolean(pipeJob.is_job_costing) || isJobCostingStyle({ headers: confHeaderRow });
   const isRetainer = String(parentValRow[35] || pipeJob.job_type || "").trim().toLowerCase().includes("retainer");
   const varRetMeta = isRetainer ? parseVariableRetainerTag(parentValRow[30] || pipeJob.uneven_split) : null;
 

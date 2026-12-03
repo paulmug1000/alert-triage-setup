@@ -73,6 +73,7 @@ export default async function handler(req, res) {
   let sheets = null;
   let verifiedClientName = "";
   let directHandled = false;
+  const isPortalAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
   try {
     sheets = await getSheetsClient();
 
@@ -81,7 +82,7 @@ export default async function handler(req, res) {
     if (!auth.authorized) {
       return res.status(auth.status || 403).json({
         success: false,
-        error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
+        error: isPortalAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
       });
     }
     verifiedClientName = auth.clientName;
@@ -101,9 +102,10 @@ export default async function handler(req, res) {
         expectedJobName: jobName || "",
       });
       if (directDel?.blockedByCrmGuard) {
+        const rawBlocked = directDel.error || "Cannot delete a CRM-linked job directly.";
         return res.status(directDel.statusCode || 409).json({
           success: false,
-          error: directDel.error || "Cannot delete a CRM-linked job directly.",
+          error: isPortalAdmin ? rawBlocked : sanitizeSpreadsheetTerms(rawBlocked),
         });
       }
       if (directDel?.handled) {
@@ -225,7 +227,10 @@ export default async function handler(req, res) {
         }
       } catch (varErr) {
         if (varErr?.statusCode === 400) {
-          return res.status(400).json({ success: false, error: varErr.message });
+          return res.status(400).json({
+            success: false,
+            error: isPortalAdmin ? (varErr.detailError || varErr.message) : sanitizeSpreadsheetTerms(varErr.message),
+          });
         }
         throw varErr;
       }
@@ -763,7 +768,7 @@ export default async function handler(req, res) {
     const status = err?.statusCode || 500;
     return res.status(status).json({
       success: false,
-      error: sessionUser?.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed."),
+      error: isPortalAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed."),
     });
   } finally {
     if (!directHandled) {

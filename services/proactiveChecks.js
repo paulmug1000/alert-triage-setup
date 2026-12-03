@@ -3516,6 +3516,9 @@ export async function handleClassifyPLCategory(sheets, {
     if (!targetMasterSheetId) targetMasterSheetId = clientObj?.masterSheetId;
     if (!targetClientSheetId) targetClientSheetId = clientObj?.clientSheetId;
   }
+  if (!targetMasterSheetId && supaCtx?.masterMode === "supabase" && supaCtx?.clientId) {
+    targetMasterSheetId = `rel:${supaCtx.clientId}`;
+  }
   if (!targetMasterSheetId) {
     throw new Error(`Could not find Master Sheet ID for client "${clientName}"`);
   }
@@ -3576,7 +3579,8 @@ export async function handleClassifyPLCategory(sheets, {
   };
 
   const needsOutgoingsProvision = Boolean(
-    targetClientSheetId && (classification === "non_delivery_expense" || classification === "delivery_expense")
+    (targetClientSheetId || (supaCtx?.clientMode === "supabase" && isDirectRelationalWriteEnabled(supaCtx, "inputs"))) &&
+      (classification === "non_delivery_expense" || classification === "delivery_expense")
   );
   const needsContractorKeyInfo = classification === "contractor";
   const needsSectionKeyInfo = !needsContractorKeyInfo && classification !== "non_delivery_expense";
@@ -3967,13 +3971,13 @@ export async function handleClassifyPLCategory(sheets, {
       spreadsheetId: masterSheetId,
       ranges: masterRanges,
     })),
-    needsOutgoingsProvision && !directOutgoingsReady
+    needsOutgoingsProvision && !directOutgoingsReady && targetClientSheetId
       ? withRetry(() => sheets.spreadsheets.values.batchGet({
         spreadsheetId: targetClientSheetId,
         ranges: ["Outgoings!A124:A225", "Outgoings!1:1"],
       }))
       : Promise.resolve(null),
-    needsOutgoingsProvision && !directOutgoingsReady
+    needsOutgoingsProvision && !directOutgoingsReady && targetClientSheetId
       ? withRetry(() => sheets.spreadsheets.values.get({
         spreadsheetId: targetClientSheetId,
         range: "Outgoings!126:126",

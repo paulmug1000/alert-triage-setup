@@ -973,18 +973,20 @@ export async function saveEmployeeDataDirect({
     if (error) throw new Error(`Failed loading employee ${anchor.entityUuid}: ${error.message}`);
     existing = data;
   }
-  let rowNum = parseInt(anchor.rowNum ?? existing?.sheet_row_num ?? sheetRow, 10);
-  if ((!rowNum || Number.isNaN(rowNum)) && !employeeUuid && !existing) {
+  const resolvedExistingRow = anchor.rowNum ?? existing?.sheet_row_num;
+  const rawRowNum = existing?.id ? resolvedExistingRow : (resolvedExistingRow ?? sheetRow);
+  let rowNum = rawRowNum !== null && rawRowNum !== undefined && rawRowNum !== "" ? parseInt(rawRowNum, 10) : NaN;
+  if (Number.isNaN(rowNum) && !employeeUuid && !existing) {
     const allocated = await allocateSheetRowsAtomic(sbCtx, "salaries", 1, 4, 53);
     rowNum = allocated[0];
   }
-  if (Number.isInteger(rowNum) && (rowNum < 4 || rowNum > 53)) {
+  if (!Number.isNaN(rowNum) && (rowNum < 4 || rowNum > 53)) {
     throw new Error("sheetRow must be between 4 and 53.");
   }
-  if (!existing && (!rowNum || Number.isNaN(rowNum))) {
+  if (!existing && Number.isNaN(rowNum)) {
     throw new Error("sheetRow must be between 4 and 53.");
   }
-  const effectiveSheetRow = Number.isInteger(rowNum) ? rowNum : null;
+  const effectiveSheetRow = !Number.isNaN(rowNum) ? rowNum : null;
   if (!existing && effectiveSheetRow !== null) {
     const { data, error: fetchErr } = await supabase
       .from("pulse_employees")
@@ -1003,7 +1005,7 @@ export async function saveEmployeeDataDirect({
     entityType: "employee",
     ymLookup: salLookup,
   });
-  const r0 = effectiveSheetRow !== null ? effectiveSheetRow - 1 : 0;
+  const r0 = effectiveSheetRow !== null && effectiveSheetRow >= 4 ? effectiveSheetRow - 1 : 3;
 
   const colInputs = [
     formatTextForSheetUserEntered(sanitizeFormulaInput(employeeData.name || "")),
@@ -1212,13 +1214,6 @@ export async function saveSalaryForecastOverrideDirect({
     entityUuid: employeeUuid,
     fallbackRowNum: sheetRow,
   });
-  const rowNum = parseInt(anchor.rowNum ?? sheetRow, 10);
-  if (!rowNum || rowNum < 4 || rowNum > 53) {
-    const err = new Error("Employee row reference must be between 4 and 53.");
-    err.statusCode = 400;
-    throw err;
-  }
-
   const supabase = getSupabaseAdmin();
   let existing = null;
   if (anchor?.resolved && anchor.entityUuid && UUID_REGEX.test(anchor.entityUuid)) {
@@ -1231,7 +1226,15 @@ export async function saveSalaryForecastOverrideDirect({
     if (error) throw new Error(`Failed loading employee ${anchor.entityUuid}: ${error.message}`);
     existing = data;
   }
-  if (!existing) {
+  const resolvedExistingRow = anchor.rowNum ?? existing?.sheet_row_num;
+  const rawRowNum = existing?.id ? resolvedExistingRow : (resolvedExistingRow ?? sheetRow);
+  const rowNum = rawRowNum !== null && rawRowNum !== undefined && rawRowNum !== "" ? parseInt(rawRowNum, 10) : NaN;
+  if ((!existing?.id && (Number.isNaN(rowNum) || rowNum < 4 || rowNum > 53)) || (!Number.isNaN(rowNum) && (rowNum < 4 || rowNum > 53))) {
+    const err = new Error("Employee row reference must be between 4 and 53.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!existing && !Number.isNaN(rowNum)) {
     const { data, error: fetchErr } = await supabase
       .from("pulse_employees")
       .select("*")
@@ -1261,7 +1264,7 @@ export async function saveSalaryForecastOverrideDirect({
   });
   const rawScalars = existing?.raw_scalars && typeof existing.raw_scalars === "object" ? { ...existing.raw_scalars } : {};
   const forecastMap = readForecastOverrideMonths_(rawScalars);
-  const r0 = rowNum - 1;
+  const r0 = !Number.isNaN(rowNum) && rowNum >= 4 ? rowNum - 1 : 3;
 
   const hasStudentLoan = String(existing.student_loan_plan ?? "").trim().toLowerCase() === "yes";
   const hasPension = String(existing.pension_pct ?? "").trim().toLowerCase() !== "no";
@@ -1360,7 +1363,7 @@ export async function saveSalaryForecastOverrideDirect({
         handled: true,
         success: true,
         employeeUuid: existing.id,
-        sheetRow: rowNum,
+        sheetRow: !Number.isNaN(rowNum) ? rowNum : null,
         updatedMonths: [],
         skippedActualMonths,
         skippedInactiveMonths,
@@ -1408,7 +1411,7 @@ export async function saveSalaryForecastOverrideDirect({
     handled: true,
     success: true,
     employeeUuid: existing.id,
-    sheetRow: rowNum,
+    sheetRow: !Number.isNaN(rowNum) ? rowNum : null,
     updatedMonths,
     skippedActualMonths,
     skippedInactiveMonths,
@@ -1454,12 +1457,13 @@ export async function saveSalaryAmountOverrideDirect({
     if (error) throw new Error(`Failed loading employee ${anchor.entityUuid}: ${error.message}`);
     existing = data;
   }
-  const rawRowNum = anchor.rowNum ?? existing?.sheet_row_num ?? sheetRow;
+  const resolvedExistingRow = anchor.rowNum ?? existing?.sheet_row_num;
+  const rawRowNum = existing?.id ? resolvedExistingRow : (resolvedExistingRow ?? sheetRow);
   const rowNum = rawRowNum !== null && rawRowNum !== undefined && rawRowNum !== "" ? parseInt(rawRowNum, 10) : NaN;
-  if (!Number.isNaN(rowNum) && (rowNum < 4 || rowNum > 53)) {
+  if (!existing?.id && !Number.isNaN(rowNum) && (rowNum < 4 || rowNum > 53)) {
     throw new Error("sheetRow must be between 4 and 53.");
   }
-  if (!existing && Number.isNaN(rowNum) && !employeeName) {
+  if (!existing?.id && Number.isNaN(rowNum) && !employeeName) {
     throw new Error("sheetRow must be between 4 and 53.");
   }
 
@@ -1530,7 +1534,7 @@ export async function saveSalaryAmountOverrideDirect({
     entityType: "employee",
     ymLookup: ymLookups.Salaries,
   });
-  const r0 = !Number.isNaN(rowNum) ? rowNum - 1 : 0;
+  const r0 = !Number.isNaN(rowNum) && rowNum >= 4 ? rowNum - 1 : 3;
 
   for (let i = 0; i < amounts.length; i++) {
     const colIdx = startColIdx + i;
@@ -7227,7 +7231,7 @@ export async function updateJobFieldsDirect({
 // PHASE 8C: IN-MEMORY JOB SLOT RECONCILER & SHARED HELPERS
 // ============================================================================
 
-export function writeVirtualGridCell_(valuesGrid, formulasGrid, tabName, r0, c0, rawInput) {
+export function writeVirtualGridCell_(valuesGrid, formulasGrid, tabName, r0, c0, rawInput, { preserveFormulaEscape = false } = {}) {
   while (valuesGrid.length <= r0) valuesGrid.push([]);
   while (formulasGrid.length <= r0) formulasGrid.push([]);
   if (!Array.isArray(valuesGrid[r0])) valuesGrid[r0] = [];
@@ -7252,7 +7256,10 @@ export function writeVirtualGridCell_(valuesGrid, formulasGrid, tabName, r0, c0,
   }
   const stored = normalizeCellForStorage("client", tabName, r0, c0, strRaw, "USER_ENTERED", null, null);
   if (isEscapedText) {
-    const lit = stored === null || stored === undefined ? "" : stored;
+    let lit = stored === null || stored === undefined ? "" : stored;
+    if (preserveFormulaEscape && typeof lit === "string" && /^[\s'’]*[=+\-@]/.test(lit) && isNaN(Number(lit.trim()))) {
+      lit = sanitizeFormulaInput(lit);
+    }
     valuesGrid[r0][c0] = lit;
     formulasGrid[r0][c0] = typeof lit === "string" && lit.startsWith("=") ? strRaw : lit;
     return;
@@ -7307,7 +7314,7 @@ export function shiftIsolatedGridFormulas_(formulasGrid, minRow1, maxRow1, delta
   }
 }
 
-export function applyA1BatchToVirtualGrid_(valuesGrid, formulasGrid, batchData, tabName) {
+export function applyA1BatchToVirtualGrid_(valuesGrid, formulasGrid, batchData, tabName, { preserveFormulaEscape = false } = {}) {
   if (!Array.isArray(batchData) || batchData.length === 0) return;
   for (const item of batchData) {
     const rangeStr = String(item?.range || "").trim();
@@ -7322,7 +7329,7 @@ export function applyA1BatchToVirtualGrid_(valuesGrid, formulasGrid, batchData, 
     for (let r = r1; r <= r2; r++) {
       const rowVals = Array.isArray(rows[r - r1]) ? rows[r - r1] : [];
       for (let c = c1; c <= c2; c++) {
-        writeVirtualGridCell_(valuesGrid, formulasGrid, tabName, r, c, rowVals[c - c1] ?? "");
+        writeVirtualGridCell_(valuesGrid, formulasGrid, tabName, r, c, rowVals[c - c1] ?? "", { preserveFormulaEscape });
       }
     }
   }
@@ -7882,7 +7889,8 @@ export async function reconcileAndPersistJobSlotsDirect_({
     return newVRowNum;
   };
 
-  const writeCell = (r0, c0, rawInput) => writeVirtualGridCell_(valuesGrid, formulasGrid, tabName, r0, c0, rawInput);
+  const writeCell = (r0, c0, rawInput, cellOpts) =>
+    writeVirtualGridCell_(valuesGrid, formulasGrid, tabName, r0, c0, rawInput, cellOpts);
 
   const mutRes = await mutateProjectedGridFn({
     group,

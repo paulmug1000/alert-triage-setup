@@ -1232,6 +1232,7 @@ export function buildPhase8PlacedJobsList_({
       String(job.uneven_split || "").trim() === "";
 
     const periodBaseOffByIdx = new Map();
+    const periodSpanByIdx = new Map();
     if (periods.length > 0) {
       const invCountByPeriodIdx = new Map();
       for (const inv of rawInvs) {
@@ -1251,16 +1252,21 @@ export function buildPhase8PlacedJobsList_({
         const rowSpan = Math.max(1, Math.ceil(maxItemsInPeriod / 3));
         const baseOff = Math.max(nextPeriodOff, pIdx + 1);
         periodBaseOffByIdx.set(pIdx, baseOff);
+        periodSpanByIdx.set(pIdx, rowSpan);
         nextPeriodOff = baseOff + rowSpan;
       }
     }
 
     const pinChild = parseValidNonNegInt_(jobPin?.child_row_count);
     const jobChild = parseValidNonNegInt_(job.sheet_child_row_count);
-    let maxChild = Math.max(
-      periods.length > 0 ? Math.max(periods.length, ...(periodBaseOffByIdx.size ? [...periodBaseOffByIdx.values()] : [0])) : 0,
-      pinChild ?? jobChild ?? 0
-    );
+    const maxPeriodEnd =
+      periods.length > 0
+        ? Math.max(
+            periods.length,
+            ...[...periodBaseOffByIdx.entries()].map(([pIdx, b]) => b + (periodSpanByIdx.get(pIdx) || 1) - 1)
+          )
+        : 0;
+    let maxChild = Math.max(maxPeriodEnd, pinChild ?? jobChild ?? 0);
 
     const sortSlotItems_ = (list) =>
       [...list].sort(
@@ -1350,6 +1356,15 @@ export function buildPhase8PlacedJobsList_({
 
     const mappedInvMeta = placeSlotItems_(rawInvs, "job_invoice");
     const mappedExpMeta = placeSlotItems_(rawExps, "job_expense");
+    for (const { item, rowOffset } of [...mappedInvMeta, ...mappedExpMeta]) {
+      const pIdx = item.retainer_period_id ? periodIdxById.get(item.retainer_period_id) : undefined;
+      if (Number.isInteger(pIdx) && periodBaseOffByIdx.has(pIdx)) {
+        const bOff = periodBaseOffByIdx.get(pIdx);
+        if (rowOffset >= bOff) {
+          periodSpanByIdx.set(pIdx, Math.max(periodSpanByIdx.get(pIdx) || 1, rowOffset - bOff + 1));
+        }
+      }
+    }
     maxChild = Math.max(0, maxChild);
     cursorRow = Math.max(cursorRow + maxChild + 1, baseRow + maxChild + 1);
 
@@ -1360,6 +1375,7 @@ export function buildPhase8PlacedJobsList_({
       maxChild,
       periods,
       periodBaseOffByIdx,
+      periodSpanByIdx,
       mappedInvMeta,
       mappedExpMeta,
     });
@@ -1397,7 +1413,7 @@ export function projectPhase8ModelToTabGrid({
   const enrichedExpMap = new Map();
 
   for (const pj of placedJobs) {
-    const { job, jobPin, baseRow, maxChild, periods, periodBaseOffByIdx, mappedInvMeta, mappedExpMeta } = pj;
+    const { job, jobPin, baseRow, maxChild, periods, periodBaseOffByIdx, periodSpanByIdx, mappedInvMeta, mappedExpMeta } = pj;
 
     const mergedJobFormulas = { ...(jobPin?.sheet_cell_formulas || {}), ...(job.custom_formulas || {}) };
     for (const [fName, expr] of Object.entries(job.field_formulas || {})) {
@@ -1411,12 +1427,44 @@ export function projectPhase8ModelToTabGrid({
       const off = Number.isInteger(pIdx) && periodBaseOffByIdx.has(pIdx)
         ? periodBaseOffByIdx.get(pIdx)
         : (Number(p.period_index || 0) + 1);
+      const span = Number.isInteger(pIdx) && periodSpanByIdx?.has(pIdx)
+        ? Math.max(1, periodSpanByIdx.get(pIdx))
+        : 1;
       const origCols = p.metadata?.childCols || {};
-      for (const [cStr, val] of Object.entries(origCols)) {
-        const key = `${off}:${cStr}`;
-        if (!Object.prototype.hasOwnProperty.call(synthExtra, key)) {
-          synthExtra[key] = val;
+      const ovClient = origCols["0"] || p.customer_name || job.customer_name || "";
+      const ovJob = origCols["1"] || p.job_name || job.job_name || "";
+      const ovVat = origCols["34"] ?? p.vat_applicable ?? job.vat_applicable ?? "";
+
+      for (let k = 0; k < span; k++) {
+        const ovOff = off + k;
+        for (const ek of Object.keys(synthExtra)) {
+          if (ek.startsWith(`${ovOff}:`)) delete synthExtra[ek];
         }
+      }
+      for (const [cStr, val] of Object.entries(origCols)) {
+        if (cStr === "__proto__" || cStr === "constructor" || cStr === "prototype") continue;
+        synthExtra[`${off}:${cStr}`] = val;
+      }
+      if ((synthExtra[`${off}:0`] === undefined || synthExtra[`${off}:0`] === "") && ovClient) {
+        synthExtra[`${off}:0`] = ovClient;
+      }
+      if ((synthExtra[`${off}:1`] === undefined || synthExtra[`${off}:1`] === "") && ovJob) {
+        synthExtra[`${off}:1`] = ovJob;
+      }
+      if (
+        !Object.prototype.hasOwnProperty.call(origCols, "34") &&
+        (synthExtra[`${off}:34`] === undefined || synthExtra[`${off}:34`] === "") &&
+        ovVat !== "" &&
+        ovVat !== undefined &&
+        ovVat !== null
+      ) {
+        synthExtra[`${off}:34`] = ovVat;
+      }
+      for (let k = 1; k < span; k++) {
+        const ovOff = off + k;
+        if (ovClient) synthExtra[`${ovOff}:0`] = ovClient;
+        if (ovJob) synthExtra[`${ovOff}:1`] = ovJob;
+        if (ovVat !== "" && ovVat !== undefined && ovVat !== null) synthExtra[`${ovOff}:34`] = ovVat;
       }
       const pPin = layoutByEntity.get(`retainer_period:${p.id}`);
       const pForms = pPin?.sheet_cell_formulas || p.metadata?.sheetCellFormulas || {};
@@ -4373,7 +4421,7 @@ export function buildRelationalFormattedTabRowsFromBundle(
   const notesByRowCol = {};
 
   for (const pj of placedJobs) {
-    const { job, jobPin, baseRow, maxChild: maxOff, periods, periodBaseOffByIdx, mappedInvMeta, mappedExpMeta } = pj;
+    const { job, jobPin, baseRow, maxChild: maxOff, periods, periodBaseOffByIdx, periodSpanByIdx, mappedInvMeta, mappedExpMeta } = pj;
     const baseRow0 = baseRow - 1;
     if (!Number.isInteger(baseRow0) || baseRow0 < 1) continue;
 
@@ -4402,12 +4450,44 @@ export function buildRelationalFormattedTabRowsFromBundle(
       const off = Number.isInteger(pIdx) && periodBaseOffByIdx.has(pIdx)
         ? periodBaseOffByIdx.get(pIdx)
         : (Number(p.period_index || 0) + 1);
+      const span = Number.isInteger(pIdx) && periodSpanByIdx?.has(pIdx)
+        ? Math.max(1, periodSpanByIdx.get(pIdx))
+        : 1;
       const origCols = p.metadata?.childCols || {};
-      for (const [cStr, val] of Object.entries(origCols)) {
-        const key = `${off}:${cStr}`;
-        if (!Object.prototype.hasOwnProperty.call(extraFields, key)) {
-          extraFields[key] = val;
+      const ovClient = origCols["0"] || p.customer_name || job.customer_name || "";
+      const ovJob = origCols["1"] || p.job_name || job.job_name || "";
+      const ovVat = origCols["34"] ?? p.vat_applicable ?? job.vat_applicable ?? "";
+
+      for (let k = 0; k < span; k++) {
+        const ovOff = off + k;
+        for (const ek of Object.keys(extraFields)) {
+          if (ek.startsWith(`${ovOff}:`)) delete extraFields[ek];
         }
+      }
+      for (const [cStr, val] of Object.entries(origCols)) {
+        if (cStr === "__proto__" || cStr === "constructor" || cStr === "prototype") continue;
+        extraFields[`${off}:${cStr}`] = val;
+      }
+      if ((extraFields[`${off}:0`] === undefined || extraFields[`${off}:0`] === "") && ovClient) {
+        extraFields[`${off}:0`] = ovClient;
+      }
+      if ((extraFields[`${off}:1`] === undefined || extraFields[`${off}:1`] === "") && ovJob) {
+        extraFields[`${off}:1`] = ovJob;
+      }
+      if (
+        !Object.prototype.hasOwnProperty.call(origCols, "34") &&
+        (extraFields[`${off}:34`] === undefined || extraFields[`${off}:34`] === "") &&
+        ovVat !== "" &&
+        ovVat !== undefined &&
+        ovVat !== null
+      ) {
+        extraFields[`${off}:34`] = ovVat;
+      }
+      for (let k = 1; k < span; k++) {
+        const ovOff = off + k;
+        if (ovClient) extraFields[`${ovOff}:0`] = ovClient;
+        if (ovJob) extraFields[`${ovOff}:1`] = ovJob;
+        if (ovVat !== "" && ovVat !== undefined && ovVat !== null) extraFields[`${ovOff}:34`] = ovVat;
       }
     }
     const cellNotes = {

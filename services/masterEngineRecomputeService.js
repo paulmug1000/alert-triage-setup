@@ -2287,10 +2287,12 @@ export async function commitDirectRelationalProjectionToEngine_(
         invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId)
       )
       .catch(() => { });
+    let nativeCompMod = null;
     if (ctx.masterComputeMode === "native") {
-      import("./nativeMasterComparisonService.js")
-        .then(({ invalidateClientNativeMasterCompCache }) => invalidateClientNativeMasterCompCache(ctx.clientName))
-        .catch(() => { });
+      nativeCompMod = await import("./nativeMasterComparisonService.js").catch(() => null);
+      if (nativeCompMod?.invalidateClientNativeMasterCompCache) {
+        nativeCompMod.invalidateClientNativeMasterCompCache(ctx.clientName);
+      }
     }
     if (
       (ctx.masterComputeMode === "native" || ctx.comparisonExecMode === "relational") &&
@@ -2299,7 +2301,8 @@ export async function commitDirectRelationalProjectionToEngine_(
       const compDomains = mapClientTabsToMasterCompDomains_(tabs);
       if (compDomains === null || (Array.isArray(compDomains) && compDomains.length > 0)) {
         try {
-          const { computeAndPersistNativeMasterComparisons } = await import("./nativeMasterComparisonService.js");
+          const { computeAndPersistNativeMasterComparisons } =
+            nativeCompMod || (await import("./nativeMasterComparisonService.js"));
           await computeAndPersistNativeMasterComparisons(ctx, {
             source: "db",
             ...(compDomains ? { domains: compDomains } : {}),

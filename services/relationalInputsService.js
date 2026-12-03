@@ -3743,11 +3743,19 @@ export async function resolveAuthoritativeInputAnchor({
     throw err;
   }
 
+  const parsedRowNum =
+    rec.sheet_row_num !== null &&
+    rec.sheet_row_num !== undefined &&
+    rec.sheet_row_num !== "" &&
+    Number.isFinite(Number(rec.sheet_row_num))
+      ? Number(rec.sheet_row_num)
+      : null;
+
   return {
     isRelational: true,
     resolved: true,
     entityUuid: rec.id,
-    rowNum: Number(rec.sheet_row_num),
+    rowNum: parsedRowNum,
     record: rec,
   };
 }

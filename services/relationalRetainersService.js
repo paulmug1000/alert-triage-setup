@@ -3190,16 +3190,17 @@ export async function createFixedRetainerJobDirect({
   // Project parent & child rows via parseTabGridToRelationalModel for exact fidelity
   const vGrid = [headerRow];
   const fGrid = [headerRow];
-  writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 0, sanitizeFormulaInput(client));
-  writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 1, sanitizeFormulaInput(jobName));
-  if (projectCode) writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 2, sanitizeFormulaInput(projectCode));
-  writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 3, todayFormatted);
-  if (leadSource) writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 4, sanitizeFormulaInput(leadSource));
-  if (rechNum > 0) writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 17, rechNum);
-  if (rawSplitInput) writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 30, rawSplitInput);
-  writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 34, sanitizeFormulaInput(vat || "No"));
-  writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 35, "Retainer");
-  if (productLine) writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 36, sanitizeFormulaInput(productLine));
+  const wOpts = { preserveFormulaEscape: true };
+  writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 0, sanitizeFormulaInput(client), wOpts);
+  writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 1, sanitizeFormulaInput(jobName), wOpts);
+  if (projectCode) writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 2, sanitizeFormulaInput(projectCode), wOpts);
+  writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 3, todayFormatted, wOpts);
+  if (leadSource) writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 4, sanitizeFormulaInput(leadSource), wOpts);
+  if (rechNum > 0) writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 17, rechNum, wOpts);
+  if (rawSplitInput) writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 30, rawSplitInput, wOpts);
+  writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 34, sanitizeFormulaInput(vat || "No"), wOpts);
+  writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 35, "Retainer", wOpts);
+  if (productLine) writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 36, sanitizeFormulaInput(productLine), wOpts);
 
   let jcFixedVar = "";
   let jcContractor = null;
@@ -3209,30 +3210,30 @@ export async function createFixedRetainerJobDirect({
   let jcInvNo = "";
 
   if (isJobCosting) {
-    writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 5, startFormatted);
-    writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 6, formattedEnd);
-    writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 8, revNum);
+    writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 5, startFormatted, wOpts);
+    writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 6, formattedEnd, wOpts);
+    writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 8, revNum, wOpts);
     if (fixedVariable !== undefined) {
       jcFixedVar = sanitizeFormulaInput(fixedVariable || "");
-      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 7, jcFixedVar);
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 7, jcFixedVar, wOpts);
     }
     const hasExplicitContractor =
       (contractorCosts !== undefined && String(contractorCosts).trim() !== "") ||
       (contractorCosts === undefined && dcNum > 0);
     if (hasExplicitContractor) {
       jcContractor = contractorCosts !== undefined ? (parseFloat(contractorCosts) || 0) : dcNum;
-      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 10, jcContractor);
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 10, jcContractor, wOpts);
     }
     if (externalCosts !== undefined && String(externalCosts).trim() !== "") {
       jcExt = parseFloat(externalCosts) || 0;
-      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 16, jcExt);
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 16, jcExt, wOpts);
     }
     if (propSuccFeePct !== undefined && String(propSuccFeePct).trim() !== "") {
       let pVal = parseFloat(String(propSuccFeePct).replace(/%/g, ""));
       if (!Number.isNaN(pVal)) {
         if (pVal > 1) pVal = pVal / 100;
         jcPct = pVal;
-        writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 19, pVal);
+        writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 19, pVal, wOpts);
       }
     }
     if (propSuccFeeRec !== undefined && String(propSuccFeeRec).trim() !== "") {
@@ -3240,30 +3241,30 @@ export async function createFixedRetainerJobDirect({
       if (!Number.isNaN(rVal)) {
         if (rVal > 1) rVal = rVal / 100;
         jcRec = String(rVal);
-        writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 21, rVal);
+        writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 21, rVal, wOpts);
       }
     }
     if (invNo !== undefined) {
       jcInvNo = sanitizeFormulaInput(invNo || "");
-      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 27, jcInvNo);
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 27, jcInvNo, wOpts);
     }
     const jcFormulas = getJobCostingRowFormulasLetterMap("Confirmed", newParentRowNum, { hasExplicitContractorCosts: hasExplicitContractor });
     for (const [fCol, fStr] of Object.entries(jcFormulas)) {
-      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, colLetterToNum(fCol) - 1, fStr);
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, colLetterToNum(fCol) - 1, fStr, wOpts);
     }
     vGrid[1][32] = revNum;
     vGrid[1][33] = dcNum;
     vGrid[1][37] = startFormatted;
     vGrid[1][38] = formattedEnd;
   } else {
-    writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 32, revNum);
-    writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 33, dcNum);
-    writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 37, startFormatted);
-    writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 38, formattedEnd);
+    writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 32, revNum, wOpts);
+    writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 33, dcNum, wOpts);
+    writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 37, startFormatted, wOpts);
+    writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 38, formattedEnd, wOpts);
   }
 
   if (plan?.writeData?.length > 0) {
-    applyA1BatchToVirtualGrid_(vGrid, fGrid, plan.writeData, "Confirmed");
+    applyA1BatchToVirtualGrid_(vGrid, fGrid, plan.writeData, "Confirmed", wOpts);
   }
 
   // Also map initialExpenses if any (4-tier YM match across created child rows)
@@ -3296,13 +3297,13 @@ export async function createFixedRetainerJobDirect({
       const rawDays = exp.days ?? exp.daysToPay;
       const parsedDays = parseInt(String(rawDays ?? "").replace(/[^\d-]/g, ""), 10);
       const finalExpDays = !Number.isNaN(parsedDays) && parsedDays >= 0 && parsedDays <= 365 ? parsedDays : defaultDaysToPay;
-      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", r0, eBase, sanitizeFormulaInput(exp.desc || exp.description || ""));
-      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", r0, eBase + 1, parseFloat(exp.amount) || 0);
-      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", r0, eBase + 2, sanitizeFormulaInput(exp.vat || vat || "No"));
-      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", r0, eBase + 3, toSheetDateFormat(exp.recDate || exp.date));
-      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", r0, eBase + 4, finalExpDays);
-      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", r0, eBase + 5, sanitizeFormulaInput(canonicalizeExpenseStatus(exp.status || "")));
-      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", r0, eBase + 6, sanitizeFormulaInput(exp.appId || exp.transactionId || ""));
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", r0, eBase, sanitizeFormulaInput(exp.desc || exp.description || ""), wOpts);
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", r0, eBase + 1, parseFloat(exp.amount) || 0, wOpts);
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", r0, eBase + 2, sanitizeFormulaInput(exp.vat || vat || "No"), wOpts);
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", r0, eBase + 3, toSheetDateFormat(exp.recDate || exp.date), wOpts);
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", r0, eBase + 4, finalExpDays, wOpts);
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", r0, eBase + 5, sanitizeFormulaInput(canonicalizeExpenseStatus(exp.status || "")), wOpts);
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", r0, eBase + 6, sanitizeFormulaInput(exp.appId || exp.transactionId || ""), wOpts);
     }
   }
 
@@ -3329,19 +3330,19 @@ export async function createFixedRetainerJobDirect({
       sort_order: newParentRowNum,
       sheet_row_num: newParentRowNum,
       sheet_child_row_count: rowsToCreate,
-      customer_name: pj.customer_name || String(client).trim(),
-      job_name: pj.job_name || String(jobName).trim(),
-      project_code: pj.project_code || "",
+      customer_name: pj.customer_name || sanitizeFormulaInput(String(client).trim()),
+      job_name: pj.job_name || sanitizeFormulaInput(String(jobName).trim()),
+      project_code: pj.project_code || (projectCode ? sanitizeFormulaInput(String(projectCode).trim()) : ""),
       lead_owner: "",
       date_confirmed: pj.date_confirmed || todayFormatted,
-      lead_source: pj.lead_source || "",
+      lead_source: pj.lead_source || (leadSource ? sanitizeFormulaInput(String(leadSource).trim()) : ""),
       uneven_split: String(rawSplitInput || pj.uneven_split || "").trim(),
       revenue: revNum,
       direct_costs: dcNum,
       recharged_expenses: rechNum,
       vat_applicable: pj.vat_applicable || sanitizeFormulaInput(vat || "No"),
       job_type: "Retainer",
-      product_line: pj.product_line || "",
+      product_line: pj.product_line || (productLine ? sanitizeFormulaInput(String(productLine).trim()) : ""),
       start_date: startFormatted,
       end_date: formattedEnd,
       no_end_date: !hasFiniteEnd || endYearInt >= 2035 || isNoEndDateSentinel(formattedEnd),

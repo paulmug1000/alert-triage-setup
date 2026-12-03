@@ -15,7 +15,7 @@
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { colLetterToNum } from "./sheetsClient.js";
 import { getToleranceValues } from "./sharedHelpers.js";
-import { canViewSalariesAndDividends } from "./userPermissions.js";
+import { canViewSalariesAndDividends, stripSheetTextEscape } from "./userPermissions.js";
 import {
   applyNormalizedCellWrite_,
   allocateSheetRowsAtomic,
@@ -32,7 +32,12 @@ import {
   resolveSlotFkMapsDirect_,
   syncOutgoingsContractorEntriesForCells_,
 } from "./relationalWorkspaceService.js";
-import { buildCanonicalJobTabHeaderRow, parseTabGridToRelationalModel } from "./relationalJobsService.js";
+import {
+  buildCanonicalJobTabHeaderRow,
+  buildPhase8PlacedJobsList_,
+  parseTabGridToRelationalModel,
+  preloadClientRelationalJobsBundle,
+} from "./relationalJobsService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import {
   convertColMapToYmMap,
@@ -424,8 +429,19 @@ export async function deleteExtraJobAndAdjustInvoiceDirect({
   }
 
   const newAmountNum = round2(Number(keepInv?.newAmount) || 0);
-  const nextRawCells = keptInv.raw_cells && typeof keptInv.raw_cells === "object" ? { ...keptInv.raw_cells } : {};
-  nextRawCells["0"] = newAmountNum;
+  const nextRawCells = Array.isArray(keptInv.raw_cells)
+    ? [...keptInv.raw_cells]
+    : [
+        keptInv.amount ?? "",
+        keptInv.invoice_ref || "",
+        keptInv.send_date || "",
+        keptInv.days_to_pay ?? 30,
+        keptInv.status || "",
+        keptInv.of_which_recharged || "",
+        keptInv.cost_month || "",
+      ];
+  while (nextRawCells.length < 7) nextRawCells.push("");
+  nextRawCells[0] = newAmountNum;
   const nextCustomFormulas = keptInv.custom_formulas && typeof keptInv.custom_formulas === "object" ? { ...keptInv.custom_formulas } : {};
   delete nextCustomFormulas["0"];
   const invSplit = splitEntityFormulasAndNotes({
@@ -773,16 +789,30 @@ export async function createTriageJobDirect({
     return { handled: false };
   }
 
-  const invRefs = (parsedModel.invoices || []).filter((i) => i.job_temp_key === jobModel.temp_key).map((i) => i.invoice_ref);
-  const expIds = (parsedModel.expenses || []).filter((e) => e.job_temp_key === jobModel.temp_key).map((e) => e.external_app_id);
+  const jobInvs = Array.isArray(jobModel.invoices)
+    ? jobModel.invoices
+    : (parsedModel.invoices || []).filter((i) => i.job_temp_key === jobModel.temp_key);
+  const jobExps = Array.isArray(jobModel.expenses)
+    ? jobModel.expenses
+    : (parsedModel.expenses || []).filter((e) => e.job_temp_key === jobModel.temp_key);
+
+  const invRefs = jobInvs.map((i) => i.invoice_ref);
+  const expIds = jobExps.map((e) => e.external_app_id);
   const { invFkByRef, expFkByExtId } = await resolveSlotFkMapsDirect_(supabase, sbCtx.clientId, {
     invoiceRefs: invRefs,
     expenseIds: expIds,
   });
 
-  const { temp_key, ...jobInsert } = jobModel;
+  const jobSplit = splitEntityFormulasAndNotes({
+    entityType: "job",
+    record: jobModel,
+    tabName: writeTab,
+  });
+  const { temp_key: _dropTempKey, series_key: _dropSeriesKey, invoices: _dropInvs, expenses: _dropExps, ...jobInsert } = jobModel;
   jobInsert.sheet_row_num = newRow;
   jobInsert.sheet_child_row_count = maxOffset;
+  jobInsert.field_formulas = jobSplit.fieldFormulas;
+  jobInsert.field_notes = jobSplit.fieldNotes;
 
   const { data: insertedJob, error: jInsErr } = await supabase
     .from("pulse_jobs")
@@ -791,24 +821,44 @@ export async function createTriageJobDirect({
     .single();
   if (jInsErr) throw new Error(`Failed creating triage job: ${jInsErr.message}`);
 
-  const jobInvs = (parsedModel.invoices || []).filter((i) => i.job_temp_key === temp_key);
   if (jobInvs.length > 0) {
-    const invInserts = jobInvs.map(({ job_temp_key, ...rest }) => ({
-      ...rest,
-      job_id: insertedJob.id,
-      accounting_invoice_id: invFkByRef.get(String(rest.invoice_ref || "").trim().toLowerCase()) || null,
-    }));
+    const invInserts = jobInvs.map(({ job_temp_key: _dropJtk, ...rest }) => {
+      const invSplit = splitEntityFormulasAndNotes({
+        entityType: "job_invoice",
+        record: rest,
+        tabName: writeTab,
+      });
+      return {
+        client_id: sbCtx.clientId,
+        client_name: sbCtx.clientName,
+        ...rest,
+        job_id: insertedJob.id,
+        accounting_invoice_id: invFkByRef.get(String(rest.invoice_ref || "").trim().toLowerCase()) || null,
+        field_formulas: invSplit.fieldFormulas,
+        field_notes: invSplit.fieldNotes,
+      };
+    });
     const { error: iInsErr } = await supabase.from("pulse_job_invoices").insert(invInserts);
     if (iInsErr) throw new Error(`Failed creating triage job invoices: ${iInsErr.message}`);
   }
 
-  const jobExps = (parsedModel.expenses || []).filter((e) => e.job_temp_key === temp_key);
   if (jobExps.length > 0) {
-    const expInserts = jobExps.map(({ job_temp_key, ...rest }) => ({
-      ...rest,
-      job_id: insertedJob.id,
-      accounting_direct_cost_id: expFkByExtId.get(String(rest.external_app_id || "").trim()) || null,
-    }));
+    const expInserts = jobExps.map(({ job_temp_key: _dropJtk, ...rest }) => {
+      const expSplit = splitEntityFormulasAndNotes({
+        entityType: "job_expense",
+        record: rest,
+        tabName: writeTab,
+      });
+      return {
+        client_id: sbCtx.clientId,
+        client_name: sbCtx.clientName,
+        ...rest,
+        job_id: insertedJob.id,
+        accounting_direct_cost_id: expFkByExtId.get(String(rest.external_app_id || "").trim()) || null,
+        field_formulas: expSplit.fieldFormulas,
+        field_notes: expSplit.fieldNotes,
+      };
+    });
     const { error: eInsErr } = await supabase.from("pulse_job_expenses").insert(expInserts);
     if (eInsErr) throw new Error(`Failed creating triage job expenses: ${eInsErr.message}`);
   }
@@ -883,6 +933,17 @@ export async function applyTriageCellUpdatesDirect({
     for (const cell of option.vatUpdate.cells) {
       if (!cellUpdates.some((u) => u.cell === cell)) {
         cellUpdates.push({ cell, value: option.vatUpdate.newValue });
+      }
+    }
+  }
+  if (Array.isArray(option?.cellUpdates)) {
+    for (const u of option.cellUpdates) {
+      if (u && u.cell && !cellUpdates.some((x) => x.cell === u.cell)) {
+        cellUpdates.push({
+          cell: u.cell,
+          value: u.value,
+          ...(u.note !== undefined ? { note: u.note } : {}),
+        });
       }
     }
   }
@@ -1067,23 +1128,49 @@ export async function applyTriageCellUpdatesDirect({
       }
 
       const cleanVal = forceTextForTriageCol_(colLetters, formatTriageCellValue_(u.value, colLetters, "Outgoings"), "Outgoings");
+      const isFormulaTriggerEscape =
+        typeof cleanVal === "string" &&
+        /^'[\s'’]*[=+\-@]/.test(cleanVal) &&
+        isNaN(Number(cleanVal.replace(/^[\s'’]+/, "").trim()));
+      const sqlVal =
+        typeof cleanVal === "string" && !cleanVal.startsWith("=")
+          ? (isFormulaTriggerEscape ? sanitizeFormulaInput(cleanVal) : stripSheetTextEscape(cleanVal))
+          : cleanVal;
       if (colIdx <= 5) {
-        applyNormalizedCellWrite_(st.rawScalars, st.customFormulas, String(colIdx), "Outgoings", rowNum - 1, colIdx, cleanVal);
+        const { value: writtenVal } = applyNormalizedCellWrite_(
+          st.rawScalars,
+          st.customFormulas,
+          String(colIdx),
+          "Outgoings",
+          rowNum - 1,
+          colIdx,
+          sqlVal,
+          { preserveFormulaEscape: true }
+        );
         if (colIdx === 0) {
-          st.patch.name = String(cleanVal ?? "").trim();
+          st.patch.name = String(writtenVal ?? "").trim();
           st.patch.is_hidden = st.patch.name.toLowerCase() === "hide";
         } else if (colIdx === 1) {
-          st.patch.vat_applicable = String(cleanVal ?? "No").trim() || "No";
+          st.patch.vat_applicable = String(writtenVal ?? "No").trim() || "No";
         } else if (colIdx === 2) {
-          st.patch.invoice_timing = String(cleanVal ?? "Curr").trim() || "Curr";
+          st.patch.invoice_timing = String(writtenVal ?? "Curr").trim() || "Curr";
         } else if (colIdx === 3) {
-          st.patch.payment_timing = String(cleanVal ?? "Curr").trim() || "Curr";
+          st.patch.payment_timing = String(writtenVal ?? "Curr").trim() || "Curr";
         } else if (colIdx === 4) {
-          const pctNum = parseFloat(String(cleanVal ?? "").replace(/%/g, "").trim());
+          const pctNum = parseFloat(String(writtenVal ?? "").replace(/%/g, "").trim());
           st.patch.delivery_pct = Number.isFinite(pctNum) ? (pctNum > 1 ? pctNum / 100 : pctNum) : (st.existing.delivery_pct ?? 0);
         }
       } else {
-        applyNormalizedCellWrite_(st.monthlyAmounts, st.customFormulas, String(colIdx), "Outgoings", rowNum - 1, colIdx, cleanVal);
+        applyNormalizedCellWrite_(
+          st.monthlyAmounts,
+          st.customFormulas,
+          String(colIdx),
+          "Outgoings",
+          rowNum - 1,
+          colIdx,
+          sqlVal,
+          { preserveFormulaEscape: true }
+        );
         if (OUTGOINGS_MONTHLY_COL_SET.has(colIdx)) {
           touchedMonthlyCols.add(colIdx);
           if (rowNum >= 13 && rowNum <= 111) st.contractorCols.add(colIdx);
@@ -1227,6 +1314,34 @@ export async function applyTriageCellUpdatesDirect({
   }
   const isJobCostingWriteTab = isJobCostingStyle({ headers: headerRow });
 
+  const parseValidRow_ = (v) =>
+    v !== null && v !== undefined && v !== "" && Number.isInteger(Number(v)) && Number(v) >= 2 ? Number(v) : null;
+  const placedByJobId = new Map();
+  if ((jobs || []).some((j) => parseValidRow_(j?.sheet_row_num) === null)) {
+    const jobsBundle = await preloadClientRelationalJobsBundle(sbCtx, {
+      includeConfirmed: writeTab === "Confirmed",
+      includePipeline: writeTab === "Pipeline",
+    });
+    const placed = buildPhase8PlacedJobsList_({
+      jobs: jobs || [],
+      invoicesByJobId: jobsBundle?.invoicesByJobId,
+      expensesByJobId: jobsBundle?.expensesByJobId,
+      retainerPeriodsByJobId: jobsBundle?.retainerPeriodsByJobId,
+      seriesById: jobsBundle?.relLookup?.seriesById,
+      bridgeLayoutByEntityKey: jobsBundle?.bridgeLayoutByTab?.[writeTab] || null,
+    });
+    for (const pj of placed) {
+      if (pj?.job?.id) placedByJobId.set(pj.job.id, { baseRow: pj.baseRow, maxChild: pj.maxChild });
+    }
+  }
+  const getJobSpan_ = (j) => {
+    if (!j) return null;
+    const placed = placedByJobId.get(j.id);
+    if (placed) return placed;
+    const r = parseValidRow_(j.sheet_row_num);
+    return r !== null ? { baseRow: r, maxChild: Math.max(0, Number(j.sheet_child_row_count) || 0) } : null;
+  };
+
   // SQL row re-verification (verbatim triageEngine.js:12530-12619)
   const alertType = alert?.type || alert?.sheetName;
   let primaryJob = null;
@@ -1273,10 +1388,24 @@ export async function applyTriageCellUpdatesDirect({
     };
 
     if (expectedJobName) {
-      const ownerAtExpected = (jobs || []).find(
-        (j) => expectedRow >= Number(j.sheet_row_num) && expectedRow <= Number(j.sheet_row_num) + Math.max(0, Number(j.sheet_child_row_count) || 0)
-      );
-      if (ownerAtExpected && jobMatchesSql(ownerAtExpected, { requireParentFields: false })) {
+      const pSpan = primaryJob ? getJobSpan_(primaryJob) : null;
+      const ownerAtExpected = (jobs || []).find((j) => {
+        const s = getJobSpan_(j);
+        return s && expectedRow >= s.baseRow && expectedRow <= s.baseRow + s.maxChild;
+      });
+      if (primaryJob && jobMatchesSql(primaryJob, { requireParentFields: false }) && pSpan) {
+        if (expectedRow < pSpan.baseRow || expectedRow > pSpan.baseRow + pSpan.maxChild) {
+          const rowShift =
+            parseValidRow_(primaryJob.sheet_row_num) === null && expectedRow >= 2 && expectedRow <= 2 + pSpan.maxChild
+              ? pSpan.baseRow - 2
+              : pSpan.baseRow - expectedRow;
+          if (rowShift !== 0) {
+            for (const u of cellUpdates) {
+              u.cell = u.cell.replace(/^([A-Z]+)(\d+)$/, (_, col, r) => `${col}${parseInt(r, 10) + rowShift}`);
+            }
+          }
+        }
+      } else if (ownerAtExpected && jobMatchesSql(ownerAtExpected, { requireParentFields: false })) {
         primaryJob = ownerAtExpected;
       } else {
         const matchedMoved =
@@ -1291,11 +1420,28 @@ export async function applyTriageCellUpdatesDirect({
           };
         }
         primaryJob = matchedMoved;
-        const rowShift = Number(matchedMoved.sheet_row_num) - expectedRow;
-        if (rowShift !== 0) {
-          for (const u of cellUpdates) {
-            u.cell = u.cell.replace(/^([A-Z]+)(\d+)$/, (_, col, r) => `${col}${parseInt(r, 10) + rowShift}`);
+        const targetBaseRow = getJobSpan_(matchedMoved)?.baseRow;
+        if (targetBaseRow !== null && targetBaseRow !== undefined) {
+          const rowShift =
+            parseValidRow_(matchedMoved.sheet_row_num) === null && !ownerAtExpected && expectedRow >= 2 && expectedRow <= 2 + (getJobSpan_(matchedMoved)?.maxChild || 0)
+              ? targetBaseRow - 2
+              : targetBaseRow - expectedRow;
+          if (rowShift !== 0) {
+            for (const u of cellUpdates) {
+              u.cell = u.cell.replace(/^([A-Z]+)(\d+)$/, (_, col, r) => `${col}${parseInt(r, 10) + rowShift}`);
+            }
           }
+        }
+      }
+    }
+  } else if (firstRowMatch && primaryJob && parseValidRow_(primaryJob.sheet_row_num) === null) {
+    const expectedRow = parseInt(firstRowMatch[1], 10);
+    const pSpan = getJobSpan_(primaryJob);
+    if (pSpan && (expectedRow < pSpan.baseRow || expectedRow > pSpan.baseRow + pSpan.maxChild)) {
+      const rowShift = expectedRow >= 2 && expectedRow <= 2 + pSpan.maxChild ? pSpan.baseRow - 2 : pSpan.baseRow - expectedRow;
+      if (rowShift !== 0) {
+        for (const u of cellUpdates) {
+          u.cell = u.cell.replace(/^([A-Z]+)(\d+)$/, (_, col, r) => `${col}${parseInt(r, 10) + rowShift}`);
         }
       }
     }
@@ -1303,9 +1449,10 @@ export async function applyTriageCellUpdatesDirect({
 
   // Group updates by owning job
   const findOwningJob = (rowNum) => {
-    const exact = (jobs || []).find(
-      (j) => rowNum >= Number(j.sheet_row_num) && rowNum <= Number(j.sheet_row_num) + Math.max(0, Number(j.sheet_child_row_count) || 0)
-    );
+    const exact = (jobs || []).find((j) => {
+      const s = getJobSpan_(j);
+      return s && rowNum >= s.baseRow && rowNum <= s.baseRow + s.maxChild;
+    });
     return exact || primaryJob || null;
   };
 
@@ -1382,7 +1529,7 @@ export async function applyTriageCellUpdatesDirect({
   for (let gIdx = 0; gIdx < jobGroups.length; gIdx++) {
     const { job, updates: jobUpdatesRaw } = jobGroups[gIdx];
     const isLastGroup = gIdx === jobGroups.length - 1;
-    const realParent = Number(job.sheet_row_num);
+    const realParent = getJobSpan_(job)?.baseRow ?? parseValidRow_(job.sheet_row_num) ?? 2;
     const jobUpdates = jobUpdatesRaw.map((u) => ({ ...u }));
 
     const nonBlank = jobUpdates.filter((u) => String(u.value ?? "").trim() !== "");
@@ -1535,7 +1682,7 @@ export async function applyTriageCellUpdatesDirect({
           if (u.skipWrite) continue;
           const cIdx = colLetterToNum(u.colLetters) - 1;
           const rawToWrite = u.isFormulaWrite ? u.writeValue : forceTextForTriageCol_(u.colLetters, u.writeValue, writeTab);
-          writeCell(u.vRow - 1, cIdx, rawToWrite);
+          writeCell(u.vRow - 1, cIdx, rawToWrite, { preserveFormulaEscape: true });
         }
 
         // Variable retainer auto-adjust verbatim (triageEngine.js:13023-13079)

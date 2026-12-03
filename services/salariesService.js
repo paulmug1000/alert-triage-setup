@@ -1449,7 +1449,14 @@ export async function applySalaryForecastResolution_({
         null;
       if (matchedEmp) {
         resolvedEmployeeUuid = matchedEmp.id;
-        if (Number.isNaN(rowNum) && Number.isInteger(Number(matchedEmp.sheet_row_num))) {
+        if (
+          Number.isNaN(rowNum) &&
+          matchedEmp.sheet_row_num !== null &&
+          matchedEmp.sheet_row_num !== undefined &&
+          matchedEmp.sheet_row_num !== "" &&
+          Number.isInteger(Number(matchedEmp.sheet_row_num)) &&
+          Number(matchedEmp.sheet_row_num) >= 4
+        ) {
           rowNum = Number(matchedEmp.sheet_row_num);
         }
         const rs = matchedEmp.raw_scalars && typeof matchedEmp.raw_scalars === "object" ? matchedEmp.raw_scalars : {};
@@ -1482,7 +1489,7 @@ export async function applySalaryForecastResolution_({
       clientSheetId,
       clientName: clientName || "Client",
       employeeUuid: resolvedEmployeeUuid || undefined,
-      sheetRow: rowNum,
+      sheetRow: Number.isNaN(rowNum) ? null : rowNum,
       employeeData: {
         name: existing[0] || "",
         role: existing[1] || "",

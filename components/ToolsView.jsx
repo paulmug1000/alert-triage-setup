@@ -1471,7 +1471,7 @@ export default function ToolsView({
                               )}
                               {t.linkedFunction === "create_backup" && (
                                 <button onClick={() => handleEomCreateBackup(t.taskId, c.clientName)} disabled={eomBackupRunning === t.taskId}
-                                  title={isAdmin ? `Copies the Dashboard tab to the backup sheet as values only` : `Creates a snapshot backup of the current Dashboard`}
+                                  title={isAdmin ? `Makes a full backup of the current snapshot` : `Creates a snapshot backup of the current Dashboard`}
                                   className="eom-task-action-btn"
                                   style={{
                                     marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px",
@@ -2202,7 +2202,7 @@ export default function ToolsView({
                       )}
                       {t.linkedFunction === "create_backup" && (
                         <button onClick={() => handleEomCreateBackup(t.taskId)} disabled={eomBackupRunning === t.taskId}
-                          title={isAdmin ? `Copies the Dashboard tab to the backup sheet as values only` : "Creates a snapshot backup of the client dashboard"}
+                          title={isAdmin ? `Makes a full backup of the current snapshot` : "Creates a snapshot backup of the client dashboard"}
                           className="eom-task-action-btn"
                           style={{
                             marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px",
@@ -2531,271 +2531,240 @@ export default function ToolsView({
                       f.result.allMatch === false
                     );
                     return (
-                    <div>
-                      {f.processStatus === "action_required" ? (
-                        <div style={{ fontSize: "13px", color: "#92400e", background: "#fffbeb", border: "1px solid #fcd34d", borderRadius: "6px", padding: "8px 12px", marginBottom: "12px" }}>
-                          <strong>Action required before completing:</strong> {f.client} updated {f.result.updateCount} {isAdmin ? `row${f.result.updateCount !== 1 ? "s" : ""} in column ${f.result.startCol}` : `record${f.result.updateCount !== 1 ? "s" : ""}`} for {f.result.targetMonthStr}
-                          {f.result.blockingForecastEmployees?.length > 0 && blockingWarnings.length > 0 ? (
-                            <>
-                              , but {(f.result.blockingForecastEmployees || []).length} employee{(f.result.blockingForecastEmployees || []).length !== 1 ? "s" : ""} missing from the document still have a non-zero forecast and {blockingWarnings.length} validation issue{blockingWarnings.length !== 1 ? "s were" : " was"} detected. Review the details below before marking the End of Month task complete.
-                            </>
-                          ) : f.result.blockingForecastEmployees?.length > 0 ? (
-                            <>
-                              , but {(f.result.blockingForecastEmployees || []).length} employee{(f.result.blockingForecastEmployees || []).length !== 1 ? "s" : ""} missing from the document still {(f.result.blockingForecastEmployees || []).length !== 1 ? "have" : "has"} a non-zero forecast for {f.result.targetMonthStr}. Choose an action for each person below to complete the import.
-                            </>
-                          ) : (
-                            <>
-                              , but {blockingWarnings.length} validation issue{blockingWarnings.length !== 1 ? "s require" : " requires"} review below. The linked End of Month salaries task was not auto-completed.
-                            </>
-                          )}
-                        </div>
-                      ) : (
-                        <div style={{ fontSize: "13px", color: "#166534", background: "#f0fdf4", border: "1px solid #bbf7d0", borderRadius: "6px", padding: "6px 10px", marginBottom: "12px" }}>
-                          ✓ {f.client} - updated {f.result.updateCount} {isAdmin ? `row${f.result.updateCount !== 1 ? "s" : ""} in column ${f.result.startCol}` : `record${f.result.updateCount !== 1 ? "s" : ""}`} for {f.result.targetMonthStr}{f.result.extractionRetryImproved ? " (verified on second pass)" : ""}
-                        </div>
-                      )}
-
-                      {blockingWarnings.length > 0 && (
-                        <div style={{ marginBottom: "14px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", padding: "10px 14px" }}>
-                          <div style={{ fontSize: "13px", fontWeight: "700", color: "#991b1b", marginBottom: "6px" }}>
-                            Validation issues requiring review ({blockingWarnings.length})
+                      <div>
+                        {f.processStatus === "action_required" ? (
+                          <div style={{ fontSize: "13px", color: "#92400e", background: "#fffbeb", border: "1px solid #fcd34d", borderRadius: "6px", padding: "8px 12px", marginBottom: "12px" }}>
+                            <strong>Action required before completing:</strong> {f.client} updated {f.result.updateCount} {isAdmin ? `row${f.result.updateCount !== 1 ? "s" : ""} in column ${f.result.startCol}` : `record${f.result.updateCount !== 1 ? "s" : ""}`} for {f.result.targetMonthStr}
+                            {f.result.blockingForecastEmployees?.length > 0 && blockingWarnings.length > 0 ? (
+                              <>
+                                , but {(f.result.blockingForecastEmployees || []).length} employee{(f.result.blockingForecastEmployees || []).length !== 1 ? "s" : ""} missing from the document still have a non-zero forecast and {blockingWarnings.length} validation issue{blockingWarnings.length !== 1 ? "s were" : " was"} detected. Review the details below before marking the End of Month task complete.
+                              </>
+                            ) : f.result.blockingForecastEmployees?.length > 0 ? (
+                              <>
+                                , but {(f.result.blockingForecastEmployees || []).length} employee{(f.result.blockingForecastEmployees || []).length !== 1 ? "s" : ""} missing from the document still {(f.result.blockingForecastEmployees || []).length !== 1 ? "have" : "has"} a non-zero forecast for {f.result.targetMonthStr}. Choose an action for each person below to complete the import.
+                              </>
+                            ) : (
+                              <>
+                                , but {blockingWarnings.length} validation issue{blockingWarnings.length !== 1 ? "s require" : " requires"} review below. The linked End of Month salaries task was not auto-completed.
+                              </>
+                            )}
                           </div>
-                          <ul style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "4px" }}>
-                            {blockingWarnings.map((w, idx) => (
-                              <li key={idx} style={{ fontSize: "12px", color: "#7f1d1d" }}>{w.message}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-
-                      {advisoryWarnings.length > 0 && (
-                        <div style={{ marginBottom: "14px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "8px", padding: "10px 14px" }}>
-                          <div style={{ fontSize: "13px", fontWeight: "700", color: "#92400e", marginBottom: "6px" }}>
-                            Checks to note ({advisoryWarnings.length})
+                        ) : (
+                          <div style={{ fontSize: "13px", color: "#166534", background: "#f0fdf4", border: "1px solid #bbf7d0", borderRadius: "6px", padding: "6px 10px", marginBottom: "12px" }}>
+                            ✓ {f.client} - updated {f.result.updateCount} {isAdmin ? `row${f.result.updateCount !== 1 ? "s" : ""} in column ${f.result.startCol}` : `record${f.result.updateCount !== 1 ? "s" : ""}`} for {f.result.targetMonthStr}{f.result.extractionRetryImproved ? " (verified on second pass)" : ""}
                           </div>
-                          <ul style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "4px" }}>
-                            {advisoryWarnings.map((w, idx) => (
-                              <li key={idx} style={{ fontSize: "12px", color: "#78350f" }}>{w.message}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
+                        )}
 
-                      {f.result.blockingForecastEmployees?.length > 0 && (
-                        <div style={{ marginBottom: "16px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", padding: "12px 14px" }}>
-                          <div style={{ fontSize: "13px", fontWeight: "700", color: "#991b1b", marginBottom: "8px" }}>
-                            Employees missing from payroll document but still counted in {f.result.targetMonthStr} forecast ({f.result.blockingForecastEmployees.length})
+                        {blockingWarnings.length > 0 && (
+                          <div style={{ marginBottom: "14px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", padding: "10px 14px" }}>
+                            <div style={{ fontSize: "13px", fontWeight: "700", color: "#991b1b", marginBottom: "6px" }}>
+                              Validation issues requiring review ({blockingWarnings.length})
+                            </div>
+                            <ul style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "4px" }}>
+                              {blockingWarnings.map((w, idx) => (
+                                <li key={idx} style={{ fontSize: "12px", color: "#7f1d1d" }}>{w.message}</li>
+                              ))}
+                            </ul>
                           </div>
-                          <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                            {f.result.blockingForecastEmployees.map((emp) => {
-                              const empKey = `${f.id}:${emp.sheetRow}`;
-                              const isBusy = resolvingForecastKey === empKey;
-                              const chosenStart = forecastStartDates[empKey] ?? emp.suggestedNextStartIso ?? "";
-                              const errText = forecastResolveErrors[empKey];
-                              const runResolve = async (actionType) => {
-                                setResolvingForecastKey(empKey);
-                                setForecastResolveErrors(prev => ({ ...prev, [empKey]: "" }));
-                                try {
-                                  await resolvePayrollForecastEmployee(f.id, emp, actionType, chosenStart);
-                                } catch (err) {
-                                  setForecastResolveErrors(prev => ({ ...prev, [empKey]: err.message || "Failed to update." }));
-                                } finally {
-                                  setResolvingForecastKey(null);
-                                }
-                              };
-                              return (
-                                <div key={emp.sheetRow} style={{ background: "#fff", border: "1px solid #fca5a5", borderRadius: "6px", padding: "10px 12px" }}>
-                                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px", flexWrap: "wrap", marginBottom: "6px" }}>
-                                    <div>
-                                      <span style={{ fontSize: "13px", fontWeight: "700", color: "#0f172a" }}>{emp.name}</span>
-                                      {emp.role && <span style={{ fontSize: "12px", color: "#64748b", marginLeft: "6px" }}>({emp.role})</span>}
-                                      {emp.startDate && <span style={{ fontSize: "11px", color: "#64748b", marginLeft: "8px" }}>Start date: {emp.startDate}</span>}
-                                      {emp.contractorAmount > 0 && (
-                                        <span style={{ marginLeft: "8px", fontSize: "11px", padding: "1px 7px", borderRadius: "10px", background: "#fffbeb", border: "1px solid #fde68a", color: "#92400e", fontWeight: "700" }}>
-                                          Also in Contractors: {fmtCurrency(emp.contractorAmount)}
+                        )}
+
+                        {advisoryWarnings.length > 0 && (
+                          <div style={{ marginBottom: "14px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "8px", padding: "10px 14px" }}>
+                            <div style={{ fontSize: "13px", fontWeight: "700", color: "#92400e", marginBottom: "6px" }}>
+                              Checks to note ({advisoryWarnings.length})
+                            </div>
+                            <ul style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "4px" }}>
+                              {advisoryWarnings.map((w, idx) => (
+                                <li key={idx} style={{ fontSize: "12px", color: "#78350f" }}>{w.message}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                        {f.result.blockingForecastEmployees?.length > 0 && (
+                          <div style={{ marginBottom: "16px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", padding: "12px 14px" }}>
+                            <div style={{ fontSize: "13px", fontWeight: "700", color: "#991b1b", marginBottom: "8px" }}>
+                              Employees missing from payroll document but still counted in {f.result.targetMonthStr} forecast ({f.result.blockingForecastEmployees.length})
+                            </div>
+                            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                              {f.result.blockingForecastEmployees.map((emp) => {
+                                const empKey = `${f.id}:${emp.sheetRow}`;
+                                const isBusy = resolvingForecastKey === empKey;
+                                const chosenStart = forecastStartDates[empKey] ?? emp.suggestedNextStartIso ?? "";
+                                const errText = forecastResolveErrors[empKey];
+                                const runResolve = async (actionType) => {
+                                  setResolvingForecastKey(empKey);
+                                  setForecastResolveErrors(prev => ({ ...prev, [empKey]: "" }));
+                                  try {
+                                    await resolvePayrollForecastEmployee(f.id, emp, actionType, chosenStart);
+                                  } catch (err) {
+                                    setForecastResolveErrors(prev => ({ ...prev, [empKey]: err.message || "Failed to update." }));
+                                  } finally {
+                                    setResolvingForecastKey(null);
+                                  }
+                                };
+                                return (
+                                  <div key={emp.sheetRow} style={{ background: "#fff", border: "1px solid #fca5a5", borderRadius: "6px", padding: "10px 12px" }}>
+                                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px", flexWrap: "wrap", marginBottom: "6px" }}>
+                                      <div>
+                                        <span style={{ fontSize: "13px", fontWeight: "700", color: "#0f172a" }}>{emp.name}</span>
+                                        {emp.role && <span style={{ fontSize: "12px", color: "#64748b", marginLeft: "6px" }}>({emp.role})</span>}
+                                        {emp.startDate && <span style={{ fontSize: "11px", color: "#64748b", marginLeft: "8px" }}>Start date: {emp.startDate}</span>}
+                                        {emp.contractorAmount > 0 && (
+                                          <span style={{ marginLeft: "8px", fontSize: "11px", padding: "1px 7px", borderRadius: "10px", background: "#fffbeb", border: "1px solid #fde68a", color: "#92400e", fontWeight: "700" }}>
+                                            Also in Contractors: {fmtCurrency(emp.contractorAmount)}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div style={{ fontSize: "12px", fontWeight: "700", color: "#b91c1c" }}>
+                                        Forecast cost: {fmtCurrency(emp.forecastEmployerCost)}
+                                        <span style={{ fontWeight: "400", color: "#64748b", marginLeft: "6px" }}>
+                                          (Salary {fmtCurrency(emp.forecastSalary)} + Er NICs {fmtCurrency(emp.forecastErNic)} + Er pension {fmtCurrency(emp.forecastErPen)})
                                         </span>
-                                      )}
+                                      </div>
                                     </div>
-                                    <div style={{ fontSize: "12px", fontWeight: "700", color: "#b91c1c" }}>
-                                      Forecast cost: {fmtCurrency(emp.forecastEmployerCost)}
-                                      <span style={{ fontWeight: "400", color: "#64748b", marginLeft: "6px" }}>
-                                        (Salary {fmtCurrency(emp.forecastSalary)} + Er NICs {fmtCurrency(emp.forecastErNic)} + Er pension {fmtCurrency(emp.forecastErPen)})
-                                      </span>
-                                    </div>
-                                  </div>
-                                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginTop: "8px" }}>
-                                    <button
-                                      type="button"
-                                      disabled={isBusy}
-                                      onClick={() => runResolve("zero_out")}
-                                      style={{ padding: "5px 11px", background: "#dc2626", color: "#fff", border: "none", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
-                                    >
-                                      {isBusy ? "Saving..." : `Zero out for ${f.result.targetMonthStr}`}
-                                    </button>
-                                    <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-                                      <DateInput
-                                        outputFormat="iso"
-                                        value={chosenStart}
-                                        disabled={isBusy}
-                                        onChange={e => setForecastStartDates(prev => ({ ...prev, [empKey]: e.target.value }))}
-                                        style={{ width: "auto", padding: "4px 6px", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "12px", color: "#1e293b" }}
-                                      />
+                                    <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginTop: "8px" }}>
                                       <button
                                         type="button"
-                                        disabled={isBusy || !chosenStart}
-                                        onClick={() => runResolve("update_start_date")}
-                                        style={{ padding: "5px 11px", background: "#0369a1", color: "#fff", border: "none", borderRadius: "5px", cursor: (isBusy || !chosenStart) ? "default" : "pointer", fontSize: "12px", fontWeight: "600", opacity: (isBusy || !chosenStart) ? 0.65 : 1 }}
+                                        disabled={isBusy}
+                                        onClick={() => runResolve("zero_out")}
+                                        style={{ padding: "5px 11px", background: "#dc2626", color: "#fff", border: "none", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
                                       >
-                                        Move start date
+                                        {isBusy ? "Saving..." : `Zero out for ${f.result.targetMonthStr}`}
                                       </button>
-                                    </div>
-                                    <button
-                                      type="button"
-                                      disabled={isBusy}
-                                      onClick={() => runResolve("keep_forecast")}
-                                      style={{ padding: "5px 11px", background: "#fff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
-                                    >
-                                      Keep on forecast
-                                    </button>
-                                    {errText && <span style={{ fontSize: "12px", color: "#dc2626", fontWeight: "600" }}>{errText}</span>}
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-
-                      {f.result.resolvedForecastEmployees?.length > 0 && (
-                        <div style={{ marginBottom: "12px", background: "#f0fdf4", border: "1px solid #bbf7d0", borderRadius: "6px", padding: "8px 12px" }}>
-                          <div style={{ fontSize: "12px", fontWeight: "700", color: "#166534", marginBottom: "4px" }}>
-                            Resolved forecast items
-                          </div>
-                          {f.result.resolvedForecastEmployees.map((r, idx) => (
-                            <div key={idx} style={{ fontSize: "12px", color: "#166534" }}>
-                              ✓ <strong>{r.name}</strong>: {r.resolutionSummary}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {f.result.importedEmployees && f.result.importedEmployees.length > 0 && (
-                        <div style={{ marginBottom: "16px", overflowX: "auto" }}>
-                          <div style={{ fontSize: "13px", fontWeight: "700", color: "#1e293b", marginBottom: "8px" }}>
-                            Imported employee data ({f.result.importedEmployees.length} employee{f.result.importedEmployees.length !== 1 ? "s" : ""})
-                          </div>
-                          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", border: "1px solid #e2e8f0", borderRadius: "8px", overflow: "hidden", background: "#fff" }}>
-                            <thead>
-                              <tr style={{ background: "#f8fafc", borderBottom: "2px solid #e2e8f0" }}>
-                                <th style={{ padding: "8px 10px", textAlign: "left", fontWeight: "700", color: "#475569" }}>Employee</th>
-                                <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#475569" }}>Salary</th>
-                                <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#475569" }}>Ee NICs</th>
-                                <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#475569" }}>Er NICs</th>
-                                <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#475569" }}>Student Loan</th>
-                                <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#475569" }}>Er Pension</th>
-                                <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#475569" }}>Ee Pension</th>
-                                <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#475569" }}>PAYE</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {f.result.importedEmployees.map((emp, idx) => {
-                                const hasNetMismatch = emp.netPayDiff !== null && emp.netPayDiff !== undefined && Math.abs(emp.netPayDiff) > 1.0 && emp.netPayReconciled === false;
-                                const flagZeroEePension = emp.written && (Number(emp.eePension) || 0) === 0 && (Number(emp.erPension) || 0) > 0.01;
-                                return (
-                                <tr key={idx} style={{ borderBottom: "1px solid #f1f5f9", background: idx % 2 === 0 ? "#ffffff" : "#fafafa" }}>
-                                  <td style={{ padding: "6px 10px", fontWeight: 600, color: "#1e293b" }}>
-                                    <div style={{ whiteSpace: "nowrap" }}>
-                                      {emp.name}
-                                      {emp.status === "new_starter" && (
-                                        <span style={{ marginLeft: "6px", fontSize: "10px", padding: "1px 6px", borderRadius: "10px", background: "#fef2f2", color: "#dc2626", fontWeight: 700 }}>
-                                          New Starter
-                                        </span>
-                                      )}
-                                      {emp.status === "unmatched" && (
-                                        <span style={{ marginLeft: "6px", fontSize: "10px", padding: "1px 6px", borderRadius: "10px", background: "#fffbeb", color: "#b45309", fontWeight: 700 }}>
-                                          Unmatched
-                                        </span>
-                                      )}
-                                    </div>
-                                    {hasNetMismatch && (
-                                      <div style={{ marginTop: "2px", fontSize: "11px", fontWeight: 600, color: "#b91c1c" }}>
-                                        Net pay differs from document take-home pay by {fmtCurrency(Math.abs(emp.netPayDiff))}
+                                      <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                                        <DateInput
+                                          outputFormat="iso"
+                                          value={chosenStart}
+                                          disabled={isBusy}
+                                          onChange={e => setForecastStartDates(prev => ({ ...prev, [empKey]: e.target.value }))}
+                                          style={{ width: "auto", padding: "4px 6px", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "12px", color: "#1e293b" }}
+                                        />
+                                        <button
+                                          type="button"
+                                          disabled={isBusy || !chosenStart}
+                                          onClick={() => runResolve("update_start_date")}
+                                          style={{ padding: "5px 11px", background: "#0369a1", color: "#fff", border: "none", borderRadius: "5px", cursor: (isBusy || !chosenStart) ? "default" : "pointer", fontSize: "12px", fontWeight: "600", opacity: (isBusy || !chosenStart) ? 0.65 : 1 }}
+                                        >
+                                          Move start date
+                                        </button>
                                       </div>
-                                    )}
-                                  </td>
-                                  <td style={{ padding: "6px 10px", textAlign: "right", color: "#0f172a", fontFamily: "monospace" }}>{fmtCurrency(emp.salary)}</td>
-                                  <td style={{ padding: "6px 10px", textAlign: "right", color: "#475569", fontFamily: "monospace" }}>{fmtCurrency(emp.eeNic)}</td>
-                                  <td style={{ padding: "6px 10px", textAlign: "right", color: "#475569", fontFamily: "monospace" }}>{fmtCurrency(emp.erNic)}</td>
-                                  <td style={{ padding: "6px 10px", textAlign: "right", color: "#475569", fontFamily: "monospace" }}>{fmtCurrency(emp.studLoan)}</td>
-                                  <td style={{ padding: "6px 10px", textAlign: "right", color: "#475569", fontFamily: "monospace" }}>{fmtCurrency(emp.erPension)}</td>
-                                  <td style={{ padding: "6px 10px", textAlign: "right", color: flagZeroEePension ? "#b45309" : "#475569", background: flagZeroEePension ? "#fffbeb" : undefined, fontWeight: flagZeroEePension ? 700 : undefined, fontFamily: "monospace" }}>{fmtCurrency(emp.eePension)}</td>
-                                  <td style={{ padding: "6px 10px", textAlign: "right", color: "#475569", fontFamily: "monospace" }}>{fmtCurrency(emp.paye)}</td>
-                                </tr>
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={() => runResolve("keep_forecast")}
+                                        style={{ padding: "5px 11px", background: "#fff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
+                                      >
+                                        Keep on forecast
+                                      </button>
+                                      {errText && <span style={{ fontSize: "12px", color: "#dc2626", fontWeight: "600" }}>{errText}</span>}
+                                    </div>
+                                  </div>
                                 );
                               })}
-                            </tbody>
-                            <tfoot>
-                              <tr style={{ background: "#f8fafc", borderTop: "2px solid #cbd5e1", fontWeight: 700 }}>
-                                <td style={{ padding: "8px 10px", color: "#0f172a" }}>Total imported</td>
-                                {f.result.columnsSummary ? (
-                                  f.result.columnsSummary.map(col => (
-                                    <td key={col.key} style={{ padding: "8px 10px", textAlign: "right", color: "#0f172a", fontFamily: "monospace" }}>
-                                      {fmtCurrency(col.importedTotal)}
-                                    </td>
-                                  ))
-                                ) : (
-                                  <td colSpan={7} />
-                                )}
-                              </tr>
-                              <tr style={{ background: "#f1f5f9", fontWeight: 700 }}>
-                                <td style={{ padding: "8px 10px", color: "#334155" }}>{isAdmin ? "Sheet total (Row 55)" : "Pulse total"}</td>
-                                {f.result.columnsSummary ? (
-                                  f.result.columnsSummary.map(col => (
-                                    <td key={col.key} style={{ padding: "8px 10px", textAlign: "right", color: "#334155", fontFamily: "monospace" }}>
-                                      {col.sheetFormatted || fmtCurrency(col.sheetTotal)}
-                                    </td>
-                                  ))
-                                ) : (
-                                  <td colSpan={7} />
-                                )}
-                              </tr>
-                              <tr style={{ background: "#f8fafc", borderTop: "1px solid #e2e8f0", fontWeight: 700 }}>
-                                <td style={{ padding: "8px 10px", color: "#475569" }}>{isAdmin ? "Difference vs Pulse" : "Difference vs Pulse"}</td>
-                                {f.result.columnsSummary ? (
-                                  f.result.columnsSummary.map(col => {
-                                    const diffVal = Math.round((col.importedTotal - col.sheetTotal) * 100) / 100;
-                                    const matches = Math.abs(diffVal) <= 0.01;
-                                    return (
-                                      <td key={col.key} style={{
-                                        padding: "8px 10px",
-                                        textAlign: "right",
-                                        fontFamily: "monospace",
-                                        color: matches ? "#166534" : "#dc2626",
-                                        background: matches ? "#f0fdf4" : "#fef2f2"
-                                      }}>
-                                        {matches ? "✓ £0.00" : `⚠️ ${diffVal > 0 ? "+" : ""}${fmtCurrency(diffVal)}`}
+                            </div>
+                          </div>
+                        )}
+
+                        {f.result.resolvedForecastEmployees?.length > 0 && (
+                          <div style={{ marginBottom: "12px", background: "#f0fdf4", border: "1px solid #bbf7d0", borderRadius: "6px", padding: "8px 12px" }}>
+                            <div style={{ fontSize: "12px", fontWeight: "700", color: "#166534", marginBottom: "4px" }}>
+                              Resolved forecast items
+                            </div>
+                            {f.result.resolvedForecastEmployees.map((r, idx) => (
+                              <div key={idx} style={{ fontSize: "12px", color: "#166534" }}>
+                                ✓ <strong>{r.name}</strong>: {r.resolutionSummary}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {f.result.importedEmployees && f.result.importedEmployees.length > 0 && (
+                          <div style={{ marginBottom: "16px", overflowX: "auto" }}>
+                            <div style={{ fontSize: "13px", fontWeight: "700", color: "#1e293b", marginBottom: "8px" }}>
+                              Imported employee data ({f.result.importedEmployees.length} employee{f.result.importedEmployees.length !== 1 ? "s" : ""})
+                            </div>
+                            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", border: "1px solid #e2e8f0", borderRadius: "8px", overflow: "hidden", background: "#fff" }}>
+                              <thead>
+                                <tr style={{ background: "#f8fafc", borderBottom: "2px solid #e2e8f0" }}>
+                                  <th style={{ padding: "8px 10px", textAlign: "left", fontWeight: "700", color: "#475569" }}>Employee</th>
+                                  <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#475569" }}>Salary</th>
+                                  <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#475569" }}>Ee NICs</th>
+                                  <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#475569" }}>Er NICs</th>
+                                  <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#475569" }}>Student Loan</th>
+                                  <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#475569" }}>Er Pension</th>
+                                  <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#475569" }}>Ee Pension</th>
+                                  <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#475569" }}>PAYE</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {f.result.importedEmployees.map((emp, idx) => {
+                                  const hasNetMismatch = emp.netPayDiff !== null && emp.netPayDiff !== undefined && Math.abs(emp.netPayDiff) > 1.0 && emp.netPayReconciled === false;
+                                  const flagZeroEePension = emp.written && (Number(emp.eePension) || 0) === 0 && (Number(emp.erPension) || 0) > 0.01;
+                                  return (
+                                    <tr key={idx} style={{ borderBottom: "1px solid #f1f5f9", background: idx % 2 === 0 ? "#ffffff" : "#fafafa" }}>
+                                      <td style={{ padding: "6px 10px", fontWeight: 600, color: "#1e293b" }}>
+                                        <div style={{ whiteSpace: "nowrap" }}>
+                                          {emp.name}
+                                          {emp.status === "new_starter" && (
+                                            <span style={{ marginLeft: "6px", fontSize: "10px", padding: "1px 6px", borderRadius: "10px", background: "#fef2f2", color: "#dc2626", fontWeight: 700 }}>
+                                              New Starter
+                                            </span>
+                                          )}
+                                          {emp.status === "unmatched" && (
+                                            <span style={{ marginLeft: "6px", fontSize: "10px", padding: "1px 6px", borderRadius: "10px", background: "#fffbeb", color: "#b45309", fontWeight: 700 }}>
+                                              Unmatched
+                                            </span>
+                                          )}
+                                        </div>
+                                        {hasNetMismatch && (
+                                          <div style={{ marginTop: "2px", fontSize: "11px", fontWeight: 600, color: "#b91c1c" }}>
+                                            Net pay differs from document take-home pay by {fmtCurrency(Math.abs(emp.netPayDiff))}
+                                          </div>
+                                        )}
                                       </td>
-                                    );
-                                  })
-                                ) : (
-                                  <td colSpan={7} />
-                                )}
-                              </tr>
-                              {hasDocTotalsRow && (
-                                <>
-                                  <tr style={{ background: "#f8fafc", borderTop: "1px solid #cbd5e1", fontWeight: 700 }}>
-                                    <td style={{ padding: "8px 10px", color: "#334155" }}>Document total</td>
-                                    {f.result.columnsSummary.map(col => (
+                                      <td style={{ padding: "6px 10px", textAlign: "right", color: "#0f172a", fontFamily: "monospace" }}>{fmtCurrency(emp.salary)}</td>
+                                      <td style={{ padding: "6px 10px", textAlign: "right", color: "#475569", fontFamily: "monospace" }}>{fmtCurrency(emp.eeNic)}</td>
+                                      <td style={{ padding: "6px 10px", textAlign: "right", color: "#475569", fontFamily: "monospace" }}>{fmtCurrency(emp.erNic)}</td>
+                                      <td style={{ padding: "6px 10px", textAlign: "right", color: "#475569", fontFamily: "monospace" }}>{fmtCurrency(emp.studLoan)}</td>
+                                      <td style={{ padding: "6px 10px", textAlign: "right", color: "#475569", fontFamily: "monospace" }}>{fmtCurrency(emp.erPension)}</td>
+                                      <td style={{ padding: "6px 10px", textAlign: "right", color: flagZeroEePension ? "#b45309" : "#475569", background: flagZeroEePension ? "#fffbeb" : undefined, fontWeight: flagZeroEePension ? 700 : undefined, fontFamily: "monospace" }}>{fmtCurrency(emp.eePension)}</td>
+                                      <td style={{ padding: "6px 10px", textAlign: "right", color: "#475569", fontFamily: "monospace" }}>{fmtCurrency(emp.paye)}</td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                              <tfoot>
+                                <tr style={{ background: "#f8fafc", borderTop: "2px solid #cbd5e1", fontWeight: 700 }}>
+                                  <td style={{ padding: "8px 10px", color: "#0f172a" }}>Total imported</td>
+                                  {f.result.columnsSummary ? (
+                                    f.result.columnsSummary.map(col => (
+                                      <td key={col.key} style={{ padding: "8px 10px", textAlign: "right", color: "#0f172a", fontFamily: "monospace" }}>
+                                        {fmtCurrency(col.importedTotal)}
+                                      </td>
+                                    ))
+                                  ) : (
+                                    <td colSpan={7} />
+                                  )}
+                                </tr>
+                                <tr style={{ background: "#f1f5f9", fontWeight: 700 }}>
+                                  <td style={{ padding: "8px 10px", color: "#334155" }}>{isAdmin ? "Sheet total (Row 55)" : "Pulse total"}</td>
+                                  {f.result.columnsSummary ? (
+                                    f.result.columnsSummary.map(col => (
                                       <td key={col.key} style={{ padding: "8px 10px", textAlign: "right", color: "#334155", fontFamily: "monospace" }}>
-                                        {col.documentTotal !== undefined && col.documentTotal !== null ? fmtCurrency(col.documentTotal) : "-"}
+                                        {col.sheetFormatted || fmtCurrency(col.sheetTotal)}
                                       </td>
-                                    ))}
-                                  </tr>
-                                  <tr style={{ background: "#f8fafc", borderTop: "1px solid #e2e8f0", fontWeight: 700 }}>
-                                    <td style={{ padding: "8px 10px", color: "#475569" }}>Difference vs document</td>
-                                    {f.result.columnsSummary.map(col => {
-                                      const diffVal = Math.round(((col.documentDiff ?? (col.importedTotal - (col.documentTotal || 0))) || 0) * 100) / 100;
-                                      const matches = col.documentReconciled ?? (Math.abs(diffVal) <= 1.0);
+                                    ))
+                                  ) : (
+                                    <td colSpan={7} />
+                                  )}
+                                </tr>
+                                <tr style={{ background: "#f8fafc", borderTop: "1px solid #e2e8f0", fontWeight: 700 }}>
+                                  <td style={{ padding: "8px 10px", color: "#475569" }}>{isAdmin ? "Difference vs Pulse" : "Difference vs Pulse"}</td>
+                                  {f.result.columnsSummary ? (
+                                    f.result.columnsSummary.map(col => {
+                                      const diffVal = Math.round((col.importedTotal - col.sheetTotal) * 100) / 100;
+                                      const matches = Math.abs(diffVal) <= 0.01;
                                       return (
                                         <td key={col.key} style={{
                                           padding: "8px 10px",
@@ -2804,40 +2773,71 @@ export default function ToolsView({
                                           color: matches ? "#166534" : "#dc2626",
                                           background: matches ? "#f0fdf4" : "#fef2f2"
                                         }}>
-                                          {Math.abs(diffVal) <= 0.01 ? "£0.00" : `${diffVal > 0 ? "+" : ""}${fmtCurrency(diffVal)}`}
+                                          {matches ? "✓ £0.00" : `⚠️ ${diffVal > 0 ? "+" : ""}${fmtCurrency(diffVal)}`}
                                         </td>
                                       );
-                                    })}
-                                  </tr>
-                                </>
-                              )}
-                            </tfoot>
-                          </table>
-                        </div>
-                      )}
+                                    })
+                                  ) : (
+                                    <td colSpan={7} />
+                                  )}
+                                </tr>
+                                {hasDocTotalsRow && (
+                                  <>
+                                    <tr style={{ background: "#f8fafc", borderTop: "1px solid #cbd5e1", fontWeight: 700 }}>
+                                      <td style={{ padding: "8px 10px", color: "#334155" }}>Document total</td>
+                                      {f.result.columnsSummary.map(col => (
+                                        <td key={col.key} style={{ padding: "8px 10px", textAlign: "right", color: "#334155", fontFamily: "monospace" }}>
+                                          {col.documentTotal !== undefined && col.documentTotal !== null ? fmtCurrency(col.documentTotal) : "-"}
+                                        </td>
+                                      ))}
+                                    </tr>
+                                    <tr style={{ background: "#f8fafc", borderTop: "1px solid #e2e8f0", fontWeight: 700 }}>
+                                      <td style={{ padding: "8px 10px", color: "#475569" }}>Difference vs document</td>
+                                      {f.result.columnsSummary.map(col => {
+                                        const diffVal = Math.round(((col.documentDiff ?? (col.importedTotal - (col.documentTotal || 0))) || 0) * 100) / 100;
+                                        const matches = col.documentReconciled ?? (Math.abs(diffVal) <= 1.0);
+                                        return (
+                                          <td key={col.key} style={{
+                                            padding: "8px 10px",
+                                            textAlign: "right",
+                                            fontFamily: "monospace",
+                                            color: matches ? "#166534" : "#dc2626",
+                                            background: matches ? "#f0fdf4" : "#fef2f2"
+                                          }}>
+                                            {Math.abs(diffVal) <= 0.01 ? "£0.00" : `${diffVal > 0 ? "+" : ""}${fmtCurrency(diffVal)}`}
+                                          </td>
+                                        );
+                                      })}
+                                    </tr>
+                                  </>
+                                )}
+                              </tfoot>
+                            </table>
+                          </div>
+                        )}
 
-                      {f.result.newStarters?.length > 0 && (
-                        <div style={{ marginBottom: "8px" }}>
-                          <div style={{ fontSize: "12px", fontWeight: "700", color: "#dc2626", marginBottom: "4px" }}>🔴 {isAdmin ? "In document, not in sheet:" : "In document, not in Pulse:"}</div>
-                          {f.result.newStarters.map((n, i) => <div key={i} style={{ fontSize: "12px", color: "#555" }}>{n}</div>)}
-                        </div>
-                      )}
-                      {f.result.unmatched?.length > 0 && (
-                        <div style={{ marginBottom: "8px" }}>
-                          <div style={{ fontSize: "12px", fontWeight: "700", color: "#b45309", marginBottom: "4px" }}>⚠️ Unmatched:</div>
-                          {f.result.unmatched.map((n, i) => <div key={i} style={{ fontSize: "12px", color: "#555" }}>{n}</div>)}
-                        </div>
-                      )}
-                      {(f.result.inactiveMissingFromDoc ?? f.result.missingFromDoc)?.length > 0 && (
-                        <div>
-                          <div style={{ fontSize: "12px", fontWeight: "700", color: "#888", marginBottom: "4px" }}>Inactive or £0 forecast in {f.result.targetMonthStr}, missing from document:</div>
-                          {(f.result.inactiveMissingFromDoc ?? f.result.missingFromDoc).map((n, i) => <div key={i} style={{ fontSize: "12px", color: "#555" }}>{n}</div>)}
-                        </div>
-                      )}
-                      {!hasAnyIssues && (
-                        <div style={{ fontSize: "12px", color: "#166534" }}>✓ Every employee matched cleanly - no discrepancies.</div>
-                      )}
-                    </div>
+                        {f.result.newStarters?.length > 0 && (
+                          <div style={{ marginBottom: "8px" }}>
+                            <div style={{ fontSize: "12px", fontWeight: "700", color: "#dc2626", marginBottom: "4px" }}>🔴 {isAdmin ? "In document, not in sheet:" : "In document, not in Pulse:"}</div>
+                            {f.result.newStarters.map((n, i) => <div key={i} style={{ fontSize: "12px", color: "#555" }}>{n}</div>)}
+                          </div>
+                        )}
+                        {f.result.unmatched?.length > 0 && (
+                          <div style={{ marginBottom: "8px" }}>
+                            <div style={{ fontSize: "12px", fontWeight: "700", color: "#b45309", marginBottom: "4px" }}>⚠️ Unmatched:</div>
+                            {f.result.unmatched.map((n, i) => <div key={i} style={{ fontSize: "12px", color: "#555" }}>{n}</div>)}
+                          </div>
+                        )}
+                        {(f.result.inactiveMissingFromDoc ?? f.result.missingFromDoc)?.length > 0 && (
+                          <div>
+                            <div style={{ fontSize: "12px", fontWeight: "700", color: "#888", marginBottom: "4px" }}>Inactive or £0 forecast in {f.result.targetMonthStr}, missing from document:</div>
+                            {(f.result.inactiveMissingFromDoc ?? f.result.missingFromDoc).map((n, i) => <div key={i} style={{ fontSize: "12px", color: "#555" }}>{n}</div>)}
+                          </div>
+                        )}
+                        {!hasAnyIssues && (
+                          <div style={{ fontSize: "12px", color: "#166534" }}>✓ Every employee matched cleanly - no discrepancies.</div>
+                        )}
+                      </div>
                     );
                   })()}
                 </>

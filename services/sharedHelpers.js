@@ -117,8 +117,39 @@ export async function getToleranceValues(sheets, masterSheetId, { clientName = "
   }
 }
 
-export async function getCRMMatchingMode(sheets, masterSheetId) {
+export async function getCRMMatchingMode(sheets, masterSheetId, { clientName = "", clientId = "" } = {}) {
   try {
+    const cleanId = masterSheetId
+      ? String(masterSheetId).replace(/.*\/d\/([a-zA-Z0-9-_]+).*/, "$1")
+      : "";
+    if (cleanId || clientName || clientId) {
+      const sbCtx = await resolveSupabaseSheetContext({
+        spreadsheetId: cleanId || "",
+        clientName: clientName || "",
+        clientId: clientId || "",
+      }).catch(() => null);
+      if (sbCtx?.clientId && sbCtx.masterMode === "supabase" && isSupabaseConfigured()) {
+        const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+        const supabase = getSupabaseAdmin();
+        const [tki, cfgRes] = await Promise.all([
+          loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+          supabase
+            ? Promise.resolve(
+                supabase
+                  .from("pulse_master_sync_configs")
+                  .select("crm_comp_controls")
+                  .eq("client_id", sbCtx.clientId)
+                  .maybeSingle()
+              ).catch(() => ({ data: null }))
+            : Promise.resolve({ data: null }),
+        ]);
+        const mode = String(tki?.crm_drives || cfgRes?.data?.crm_comp_controls?.[1]?.[1] || "").trim();
+        if (mode) {
+          return mode === "Confirmed" ? "Confirmed" : "Pipeline";
+        }
+      }
+    }
+    if (!sheets || !masterSheetId) return "Confirmed";
     const response = await sheets.spreadsheets.values.get({
       spreadsheetId: masterSheetId,
       range: "CRMComp!B2:B2",
@@ -319,16 +350,21 @@ export async function checkAllGASLocks(sheets, masterSheetId, cachedData = null)
   return result;
 }
 
-export async function fetchJobRowsForDisplay(sheets, spreadsheetId, tabName, parentRowNum, highlightSlot, sharedData = null) {
-  if (!spreadsheetId || !parentRowNum) return null;
+export async function fetchJobRowsForDisplay(sheets, spreadsheetId, tabName, parentRowNum, highlightSlot, sharedData = null, opts = {}) {
+  const { jobUuid = null, clientName = "" } = opts || {};
+  if ((!spreadsheetId && !clientName) || (!parentRowNum && !jobUuid)) return null;
   try {
+    let effectiveParentRowNum = parentRowNum ? Number(parentRowNum) : null;
     let rows = [];
-    if (sharedData && tabName === "Confirmed" && sharedData.confirmedDataWide) {
+    if (sharedData && tabName === "Confirmed" && sharedData.confirmedDataWide && effectiveParentRowNum) {
       rows = sharedData.confirmedDataWide;
-    } else if (sharedData && tabName === "Pipeline" && sharedData.pipelineData) {
+    } else if (sharedData && tabName === "Pipeline" && sharedData.pipelineData && effectiveParentRowNum) {
       rows = sharedData.pipelineData;
     } else {
-      const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId }).catch(() => null);
+      const sbCtx = await resolveSupabaseSheetContext({
+        spreadsheetId: spreadsheetId || "",
+        clientName: clientName || "",
+      }).catch(() => null);
       if (
         sbCtx?.clientId &&
         (sbCtx.phase9CalcMode === "pure_relational" || (sbCtx.jobsMode === "relational" && sbCtx.jobsReadMode === "relational"))
@@ -340,18 +376,31 @@ export async function fetchJobRowsForDisplay(sheets, spreadsheetId, tabName, par
         });
         if (relBundle) {
           rows = buildRelationalFormattedTabRowsFromBundle(relBundle, tabName)?.rows || [];
+          if (!effectiveParentRowNum && jobUuid && relBundle.relLookup?.jobsByTabAndRow instanceof Map) {
+            const prefix = `${String(tabName || "").toLowerCase()}:`;
+            for (const [k, j] of relBundle.relLookup.jobsByTabAndRow.entries()) {
+              if (k.startsWith(prefix) && j?.id === jobUuid) {
+                const parsed = parseInt(k.slice(prefix.length), 10);
+                if (Number.isInteger(parsed) && parsed >= 2) {
+                  effectiveParentRowNum = parsed;
+                  break;
+                }
+              }
+            }
+          }
         }
-      } else {
+      } else if (sheets && spreadsheetId && effectiveParentRowNum) {
         const rangeEndCol = tabName === "Pipeline" ? "DD" : "CR";
         const resp = await withRetry(() => sheets.spreadsheets.values.get({
           spreadsheetId,
-          range: `${tabName}!A1:${rangeEndCol}${parentRowNum + 30}`,
+          range: `${tabName}!A1:${rangeEndCol}${effectiveParentRowNum + 30}`,
           valueRenderOption: "FORMATTED_VALUE",
         }));
         rows = resp.data.values || [];
       }
     }
-    let targetRowIndex = parentRowNum - 1;
+    if (!effectiveParentRowNum) return null;
+    let targetRowIndex = effectiveParentRowNum - 1;
     let targetRow = rows[targetRowIndex] || [];
     let curClient = String(targetRow[0] || "").trim();
     let curJob = String(targetRow[1] || "").trim();

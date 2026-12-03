@@ -220,9 +220,9 @@ export function scanLiveConfirmedMatchesForInvoice_(invConfirmedRows, invoiceNo,
  * Live-scans Outgoings cell notes and Confirmed direct cost slots for all placements
  * matching `transactionId` (App ID) to power the duplicate contractor/expense breakdown UI.
  */
-export async function scanLiveExpenseMatchesForAppId_(sheets, clientSheetId, transactionId, { vatAmount = 0, netAmount = 0 } = {}) {
+export async function scanLiveExpenseMatchesForAppId_(sheets, clientSheetId, transactionId, { vatAmount = 0, netAmount = 0, clientName = "" } = {}) {
   const normTxId = String(transactionId || "").trim().toLowerCase();
-  if (!clientSheetId || !normTxId) {
+  if ((!clientSheetId && !clientName) || !normTxId) {
     return {
       liveExpenseItems: [],
       livePulseAmounts: { net: 0, vat: 0, gross: 0 },
@@ -246,62 +246,73 @@ export async function scanLiveExpenseMatchesForAppId_(sheets, clientSheetId, tra
   const vatRate = netAmount > 0 && vatAmount > 0 ? vatAmount / netAmount : 0.2;
 
   const { resolveSupabaseSheetContext } = await import("./masterEngineService.js");
-  const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: clientSheetId }).catch(() => null);
+  const sbCtx = await resolveSupabaseSheetContext({
+    spreadsheetId: clientSheetId || "",
+    clientName: clientName || "",
+  }).catch(() => null);
+  const useRelInputs = Boolean(
+    sbCtx?.clientId &&
+    (sbCtx.phase9CalcMode === "pure_relational" || (sbCtx.inputsMode === "relational" && sbCtx.inputsReadMode === "relational"))
+  );
+  const useRelJobs = Boolean(
+    sbCtx?.clientId &&
+    (sbCtx.phase9CalcMode === "pure_relational" || (sbCtx.jobsMode === "relational" && sbCtx.jobsReadMode === "relational"))
+  );
+
   let outgoingsResp = null;
   let confirmedResp = null;
-  if (
-    sbCtx?.clientId &&
-    (sbCtx.phase9CalcMode === "pure_relational" ||
-      (sbCtx.inputsMode === "relational" && sbCtx.inputsReadMode === "relational" && sbCtx.jobsMode === "relational" && sbCtx.jobsReadMode === "relational"))
-  ) {
-    const [
-      { preloadClientRelationalInputsBundle, reconstructRelationalTabFromBundle },
-      { preloadClientRelationalJobsBundle, buildRelationalFormattedTabRowsFromBundle },
-    ] = await Promise.all([
-      import("./relationalInputsService.js"),
-      import("./relationalJobsService.js"),
-    ]);
-    const [inputsBundle, jobsBundle] = await Promise.all([
-      preloadClientRelationalInputsBundle(sbCtx, { includeOutgoings: true, includeOutgNotes: true }).catch(() => null),
-      preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: false }).catch(() => null),
-    ]);
-    if (inputsBundle) {
-      const outTab = reconstructRelationalTabFromBundle(inputsBundle, "Outgoings");
-      const vals = outTab?.values_grid || [];
-      const notes = outTab?.notes_grid || {};
-      const hdrCells = (vals[0] || []).slice(0, 52).map((v) => ({ formattedValue: v ?? "" }));
-      const rowData13to110 = [];
-      for (let r0 = 12; r0 <= 109; r0++) {
-        const rVals = vals[r0] || [];
-        const maxC = Math.max(52, rVals.length);
-        const cells = [];
-        for (let c = 0; c < maxC; c++) {
-          cells.push({
-            formattedValue: rVals[c] ?? "",
-            note: notes[`${r0}:${c}`] || "",
-          });
-        }
-        rowData13to110.push({ values: cells });
+
+  const loadRelOutgoings = async () => {
+    const { preloadClientRelationalInputsBundle, reconstructRelationalTabFromBundle } = await import("./relationalInputsService.js");
+    const inputsBundle = await preloadClientRelationalInputsBundle(sbCtx, { includeOutgoings: true, includeOutgNotes: true }).catch(() => null);
+    if (!inputsBundle) return null;
+    const outTab = reconstructRelationalTabFromBundle(inputsBundle, "Outgoings");
+    const vals = outTab?.valuesGrid || outTab?.values_grid || [];
+    const notes = outTab?.notesGrid || outTab?.notes_grid || {};
+    const hdrCells = (vals[0] || []).slice(0, 52).map((v) => ({ formattedValue: v ?? "" }));
+    const rowData13to110 = [];
+    for (let r0 = 12; r0 <= 109; r0++) {
+      const rVals = vals[r0] || [];
+      const maxC = Math.max(52, rVals.length);
+      const cells = [];
+      for (let c = 0; c < maxC; c++) {
+        cells.push({
+          formattedValue: rVals[c] ?? "",
+          note: notes[`${r0}:${c}`] || "",
+        });
       }
-      outgoingsResp = { data: { sheets: [{ data: [{ rowData: [hdrCells] }, { rowData: rowData13to110 }] }] } };
+      rowData13to110.push({ values: cells });
     }
-    if (jobsBundle) {
-      const confAllRows = buildRelationalFormattedTabRowsFromBundle(jobsBundle, "Confirmed")?.rows || [];
-      confirmedResp = { data: { values: confAllRows.slice(1) } };
-    }
-  } else {
-    [outgoingsResp, confirmedResp] = await Promise.all([
-      sheets.spreadsheets.get({
-        spreadsheetId: clientSheetId,
-        ranges: ["Outgoings!A1:AZ1", "Outgoings!A13:AZ110"],
-        fields: "sheets(data(rowData(values(formattedValue,note))))",
-      }).catch(() => null),
-      sheets.spreadsheets.values.get({
-        spreadsheetId: clientSheetId,
-        range: "Confirmed!A2:CR5000",
-      }).catch(() => null),
-    ]);
-  }
+    return { data: { sheets: [{ data: [{ rowData: [{ values: hdrCells }] }, { rowData: rowData13to110 }] }] } };
+  };
+
+  const loadRelConfirmed = async () => {
+    const { preloadClientRelationalJobsBundle, buildRelationalFormattedTabRowsFromBundle } = await import("./relationalJobsService.js");
+    const jobsBundle = await preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: false }).catch(() => null);
+    if (!jobsBundle) return null;
+    const confAllRows = buildRelationalFormattedTabRowsFromBundle(jobsBundle, "Confirmed")?.rows || [];
+    return { data: { values: confAllRows.slice(1) } };
+  };
+
+  [outgoingsResp, confirmedResp] = await Promise.all([
+    useRelInputs
+      ? loadRelOutgoings()
+      : (sheets && clientSheetId
+          ? sheets.spreadsheets.get({
+              spreadsheetId: clientSheetId,
+              ranges: ["Outgoings!A1:AZ1", "Outgoings!A13:AZ110"],
+              fields: "sheets(data(rowData(values(formattedValue,note))))",
+            }).catch(() => null)
+          : Promise.resolve(null)),
+    useRelJobs
+      ? loadRelConfirmed()
+      : (sheets && clientSheetId
+          ? sheets.spreadsheets.values.get({
+              spreadsheetId: clientSheetId,
+              range: "Confirmed!A2:CR5000",
+            }).catch(() => null)
+          : Promise.resolve(null)),
+  ]);
 
   const liveExpenseItems = [];
 
@@ -722,6 +733,149 @@ export function analyzeRechargedExpenseDiscrepancy_({
  * and re-exported at top of this module to eliminate duplicate logic.
  */
 
+function createRelAnalyzerLoader_(alert) {
+  let sbCtxPromise = null;
+  const getSbCtx = () => {
+    if (!sbCtxPromise) {
+      sbCtxPromise = import("./masterEngineService.js")
+        .then(async ({ resolveSupabaseSheetContext }) => {
+          const sheetRef = alert?.clientId || alert?.masterSheetId || "";
+          if (sheetRef) {
+            const bySheet = await resolveSupabaseSheetContext({ spreadsheetId: sheetRef }).catch(() => null);
+            if (bySheet?.clientId) return bySheet;
+          }
+          if (alert?.clientName) {
+            const byName = await resolveSupabaseSheetContext({
+              clientName: alert.clientName,
+              spreadsheetId: sheetRef,
+            }).catch(() => null);
+            if (byName?.clientId && sheetRef && !sheetRef.startsWith("rel:")) {
+              const matchesSheet =
+                byName.clientSheetId === sheetRef ||
+                byName.masterSheetId === sheetRef ||
+                (!byName.clientSheetId && !byName.masterSheetId);
+              if (!matchesSheet) return null;
+            }
+            return byName;
+          }
+          return null;
+        })
+        .catch(() => null);
+    }
+    return sbCtxPromise;
+  };
+
+  let jobsBundlePromise = null;
+  const formattedTabCache = new Map();
+  let inputsBundlePromise = null;
+  let masterMetaPromise = null;
+  let invAppRowsPromise = null;
+
+  const isRelJobsCtx = (sbCtx) =>
+    Boolean(sbCtx?.clientId && (sbCtx.phase9CalcMode === "pure_relational" || (sbCtx.jobsMode === "relational" && sbCtx.jobsReadMode === "relational")));
+  const isRelInputsCtx = (sbCtx) =>
+    Boolean(sbCtx?.clientId && (sbCtx.phase9CalcMode === "pure_relational" || (sbCtx.inputsMode === "relational" && sbCtx.inputsReadMode === "relational")));
+  const isRelMasterCtx = (sbCtx) =>
+    Boolean(sbCtx?.clientId && (sbCtx.phase9CalcMode === "pure_relational" || sbCtx.masterMode === "supabase" || sbCtx.masterReadMode === "relational"));
+
+  const getJobRows = async (tabName) => {
+    const sbCtx = await getSbCtx();
+    if (!isRelJobsCtx(sbCtx)) return null;
+    if (formattedTabCache.has(tabName)) return formattedTabCache.get(tabName);
+    if (!jobsBundlePromise) {
+      jobsBundlePromise = import("./relationalJobsService.js")
+        .then(({ preloadClientRelationalJobsBundle }) =>
+          preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: true })
+        )
+        .catch(() => null);
+    }
+    const bundle = await jobsBundlePromise;
+    if (!bundle) return null;
+    const { buildRelationalFormattedTabRowsFromBundle } = await import("./relationalJobsService.js");
+    const rows = buildRelationalFormattedTabRowsFromBundle(bundle, tabName)?.rows || [];
+    formattedTabCache.set(tabName, rows);
+    return rows;
+  };
+
+  const getOutgoingsTab = async () => {
+    const sbCtx = await getSbCtx();
+    if (!isRelInputsCtx(sbCtx)) return null;
+    if (!inputsBundlePromise) {
+      inputsBundlePromise = import("./relationalInputsService.js")
+        .then(({ preloadClientRelationalInputsBundle }) =>
+          preloadClientRelationalInputsBundle(sbCtx, { includeOutgoings: true, includeOutgNotes: true })
+        )
+        .catch(() => null);
+    }
+    const bundle = await inputsBundlePromise;
+    if (!bundle) return null;
+    const { reconstructRelationalTabFromBundle } = await import("./relationalInputsService.js");
+    return reconstructRelationalTabFromBundle(bundle, "Outgoings");
+  };
+
+  const getMasterMeta = async () => {
+    const sbCtx = await getSbCtx();
+    if (!isRelMasterCtx(sbCtx)) return null;
+    if (!masterMetaPromise) {
+      masterMetaPromise = (async () => {
+        const [{ getSupabaseAdmin, isSupabaseConfigured }, { loadTenantKeyInfo }] = await Promise.all([
+          import("./supabaseClient.js"),
+          import("./tenantKeyInfoService.js"),
+        ]);
+        const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
+        if (!supabase) return null;
+        const [tki, cfgRes] = await Promise.all([
+          loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+          Promise.resolve(
+            supabase
+              .from("pulse_master_sync_configs")
+              .select("master_key_info_grid")
+              .eq("client_id", sbCtx.clientId)
+              .maybeSingle()
+          ).catch(() => ({ data: null })),
+        ]);
+        return {
+          tki,
+          masterKeyInfoGrid: Array.isArray(cfgRes?.data?.master_key_info_grid) ? cfgRes.data.master_key_info_grid : [],
+        };
+      })();
+    }
+    return masterMetaPromise;
+  };
+
+  const getInvAppRows = async () => {
+    const sbCtx = await getSbCtx();
+    if (!isRelMasterCtx(sbCtx)) return null;
+    if (!invAppRowsPromise) {
+      invAppRowsPromise = (async () => {
+        const { getSupabaseAdmin, isSupabaseConfigured, fetchAllPagedRows } = await import("./supabaseClient.js");
+        const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
+        if (!supabase) return null;
+        const { data } = await fetchAllPagedRows(() =>
+          supabase
+            .from("accounting_invoices")
+            .select("tax_total, invoice_number, issue_date, raw_row")
+            .eq("client_id", sbCtx.clientId)
+            .eq("record_kind", "invoice")
+            .order("id", { ascending: true })
+        ).catch(() => ({ data: [] }));
+        return (data || []).map((r) => [
+          "",
+          "",
+          "",
+          "",
+          r.tax_total ?? r.raw_row?.[4] ?? 0,
+          r.invoice_number ?? r.raw_row?.[5] ?? "",
+          r.issue_date ?? r.raw_row?.[6] ?? "",
+        ]);
+      })();
+    }
+    return invAppRowsPromise;
+  };
+
+  return { getSbCtx, getJobRows, getOutgoingsTab, getMasterMeta, getInvAppRows };
+}
+
 export async function handleAnalyzeAlert(req, res, sheets) {
   // Generate matching options for an alert
   const { alert, sharedData, automationCommanderSheetId = req.body.automationCommanderSheetId } = req.body;
@@ -742,6 +896,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
     console.log(`\n🤖 Generating options for ${alert.type || alert.flagType} alert (${alert.clientName})`);
 
     const sheets = await getSheetsClient();
+    const relLoader = createRelAnalyzerLoader_(alert);
 
     // ── AlertMemory cache check ──────────────────────────────────────────
     // Compute fingerprint (may already be set from start_triage, but
@@ -825,16 +980,12 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           // For crmPipeAppDiscr Pipeline alerts, re-fetch copiedToConf live
           // since it can change in the sheet independently of the cached options
           let liveCopiedToConf = null;
-          if ((alert.alertType === "crmPipeAppDiscr") && alert.clientId) {
+          if ((alert.alertType === "crmPipeAppDiscr") && (alert.clientId || alert.clientName)) {
             try {
               const cachedJobRow = validCachedOptions[0]?.jobRow;
               const cachedJobUuid = validCachedOptions[0]?.jobUuid || alert.jobUuid || null;
               if (cachedJobRow || cachedJobUuid) {
-                const { resolveSupabaseSheetContext } = await import("./masterEngineService.js");
-                const sbCtx = await resolveSupabaseSheetContext({
-                  clientName: alert.clientName || "",
-                  spreadsheetId: alert.clientId,
-                }).catch(() => null);
+                const sbCtx = await relLoader.getSbCtx();
                 if (
                   sbCtx?.clientId &&
                   (sbCtx.phase9CalcMode === "pure_relational" || (sbCtx.jobsMode === "relational" && sbCtx.jobsReadMode === "relational"))
@@ -893,9 +1044,10 @@ export async function handleAnalyzeAlert(req, res, sheets) {
             const jrdSheetId = alert.clientId;
             const jrdCache = new Map();
             optionsToReturn = await Promise.all(optionsToReturn.map(async (opt) => {
-              if (!opt.jobRow || (opt.matchType !== "existing_job" && opt.matchType !== "job" && opt.matchType !== "pipeline_info")) return opt;
+              if ((!opt.jobRow && !opt.jobUuid) || (opt.matchType !== "existing_job" && opt.matchType !== "job" && opt.matchType !== "pipeline_info")) return opt;
               if (opt.jobRowsData && opt.jobRowsData.length > 0) return opt;
               const optTabName = opt.tabName || opt.jobDetails?.tabName || (opt.matchType === "pipeline_info" ? "Pipeline" : jrdTabName);
+              const optJobUuid = opt.jobUuid || alert.jobUuid || null;
               // Prefer explicit target fields (set at generation time) over parsing
               // recommendedActions text - explicit fields can't be mismatched.
               let highlightSlot = null;
@@ -909,9 +1061,15 @@ export async function handleAnalyzeAlert(req, res, sheets) {
                 if (expSlotMatch) highlightSlot = { type: "expense", rowNum: opt.jobRow, slotNum: parseInt(expSlotMatch[1]) };
                 else if (invSlotMatch) highlightSlot = { type: "invoice", rowNum: opt.jobRow, slotNum: parseInt(invSlotMatch[1]) };
               }
-              const cacheKey = `${optTabName}-${opt.jobRow}-${highlightSlot?.slotNum ?? "none"}`;
+              const cacheKey = `${optTabName}-${opt.jobRow || optJobUuid}-${highlightSlot?.slotNum ?? "none"}`;
               if (!jrdCache.has(cacheKey)) {
-                jrdCache.set(cacheKey, await fetchJobRowsForDisplay(sheets, jrdSheetId, optTabName, opt.jobRow, highlightSlot, sharedData));
+                jrdCache.set(
+                  cacheKey,
+                  await fetchJobRowsForDisplay(sheets, jrdSheetId, optTabName, opt.jobRow, highlightSlot, sharedData, {
+                    jobUuid: optJobUuid,
+                    clientName: alert.clientName || "",
+                  })
+                );
               }
               return { ...opt, jobRowsData: jrdCache.get(cacheKey) };
             }));
@@ -930,7 +1088,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
             alert.alertType === "passThroughDashboardDiscr"
           ) && String(alert.data?.flags?.[0] || "").trim() !== "1";
           let cacheUpdatedAlertPatch = null;
-          if (isExpCacheHit && alert.clientId) {
+          if (isExpCacheHit && (alert.clientId || alert.clientName)) {
             const expTxId = String(alert.data?.confirmed?.[0] || alert.data?.accounting?.[6] || alert.summary?.transactionId || "").trim();
             const hasDupOrAmtFlag =
               Boolean(alert.isDuplicateExpense) ||
@@ -943,6 +1101,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
                 const expLive = await scanLiveExpenseMatchesForAppId_(sheets, alert.clientId, expTxId, {
                   vatAmount: expAccVat,
                   netAmount: expAccNet,
+                  clientName: alert.clientName || "",
                 });
                 cacheUpdatedAlertPatch = {
                   isDuplicateExpense: expLive.liveIsDuplicateExpense || String(alert.data?.flags?.[1] || "").trim() === "1",
@@ -1045,11 +1204,12 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           Boolean(alert.isDuplicateExpense) ||
           String(flags[1] || "").trim() === "1" ||
           String(flags[3] || "").trim() === "1";
-        if (transactionId && alert.clientId && hasDupOrAmtFlag) {
+        if (transactionId && (alert.clientId || alert.clientName) && hasDupOrAmtFlag) {
           try {
             const expLive = await scanLiveExpenseMatchesForAppId_(sheets, alert.clientId, transactionId, {
               vatAmount,
               netAmount: expAmount,
+              clientName: alert.clientName || "",
             });
             expenseDuplicatePatch = {
               isDuplicateExpense: expLive.liveIsDuplicateExpense || String(flags[1] || "").trim() === "1",
@@ -1076,13 +1236,15 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           let confirmedRow = -1;
 
           // 1. Search Confirmed tab across all 3 direct cost slots (BX:CR) so multi-tranche/part-paid expenses target the balance/latest slot
+          const relConfirmedRows = await relLoader.getJobRows("Confirmed");
           if (transactionId) {
             try {
-              const confirmedResp = await sheets.spreadsheets.values.get({
-                spreadsheetId: alert.clientId,
-                range: `Confirmed!BX2:CR5000`,
-              });
-              const expRows = confirmedResp.data.values || [];
+              const expRows = relConfirmedRows
+                ? relConfirmedRows.slice(1).map((r) => (r || []).slice(75, 96))
+                : ((await sheets.spreadsheets.values.get({
+                    spreadsheetId: alert.clientId,
+                    range: `Confirmed!BX2:CR5000`,
+                  }))?.data?.values || []);
               const matchingSlots = [];
               for (let i = 0; i < expRows.length; i++) {
                 const r = expRows[i] || [];
@@ -1129,11 +1291,12 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           // 2. If not found by txId, search by job name + client name in Confirmed A:B
           if (confirmedRow === -1 && jobName) {
             try {
-              const confJobResp = await sheets.spreadsheets.values.get({
-                spreadsheetId: alert.clientId,
-                range: `Confirmed!A2:B5000`,
-              });
-              const jobRows = confJobResp.data.values || [];
+              const jobRows = relConfirmedRows
+                ? relConfirmedRows.slice(1).map((r) => [r?.[0] ?? "", r?.[1] ?? ""])
+                : ((await sheets.spreadsheets.values.get({
+                    spreadsheetId: alert.clientId,
+                    range: `Confirmed!A2:B5000`,
+                  }))?.data?.values || []);
               const normJob = jobName.toLowerCase().trim();
               const normClient = clientName.toLowerCase().trim();
               for (let i = 0; i < jobRows.length; i++) {
@@ -1153,11 +1316,13 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           // 3. If still not found, search by vendor/description in this slot's description column
           if (confirmedRow === -1 && (vendorDesc || expDescription)) {
             try {
-              const confDescResp = await sheets.spreadsheets.values.get({
-                spreadsheetId: alert.clientId,
-                range: `Confirmed!${cols.d}2:${cols.d}2000`,
-              });
-              const descRows = confDescResp.data.values || [];
+              const descColIdx = cols.d === "BX" ? 75 : cols.d === "CE" ? 82 : 89;
+              const descRows = relConfirmedRows
+                ? relConfirmedRows.slice(1).map((r) => [r?.[descColIdx] ?? ""])
+                : ((await sheets.spreadsheets.values.get({
+                    spreadsheetId: alert.clientId,
+                    range: `Confirmed!${cols.d}2:${cols.d}2000`,
+                  }))?.data?.values || []);
               const searchDesc = (vendorDesc || expDescription).toLowerCase().trim();
               for (let i = 0; i < descRows.length; i++) {
                 if (String(descRows[i]?.[0] || "").toLowerCase().trim() === searchDesc) {
@@ -1244,13 +1409,14 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           let verifyJobName = jobName;
           let verifyRevenue = "";
           let verifyStartDate = "";
-          if (confirmedRow !== -1 && alert.clientId) {
+          if (confirmedRow !== -1 && (alert.clientId || alert.clientName)) {
             try {
-              const rowMetaResp = await sheets.spreadsheets.values.get({
-                spreadsheetId: alert.clientId,
-                range: `Confirmed!A${confirmedRow}:AM${confirmedRow}`,
-              });
-              const rMeta = rowMetaResp.data.values?.[0] || [];
+              const rMeta = relConfirmedRows
+                ? (relConfirmedRows[confirmedRow - 1] || []).slice(0, 39)
+                : ((await sheets.spreadsheets.values.get({
+                    spreadsheetId: alert.clientId,
+                    range: `Confirmed!A${confirmedRow}:AM${confirmedRow}`,
+                  }))?.data?.values?.[0] || []);
               if (rMeta[0]) verifyClientName = String(rMeta[0]).trim();
               if (rMeta[1]) verifyJobName = String(rMeta[1]).trim();
               if (rMeta[32] !== undefined && rMeta[32] !== "") verifyRevenue = String(rMeta[32]).trim();
@@ -1331,12 +1497,27 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           try {
             // 1. Search Outgoings tab (A13:AV110) with cell notes to match by transactionId / App ID
             // Every Outgoings expense cell has a note containing {App ID: <transactionId>}
-            const outgoingsResp = await sheets.spreadsheets.get({
-              spreadsheetId: alert.clientId,
-              ranges: ["Outgoings!A13:AV110"],
-              fields: "sheets(data(rowData(values(note,formattedValue))))",
-            });
-            const rowData = outgoingsResp?.data?.sheets?.[0]?.data?.[0]?.rowData || [];
+            const relOutTab = await relLoader.getOutgoingsTab();
+            let rowData = [];
+            if (relOutTab) {
+              const vals = relOutTab.valuesGrid || relOutTab.values_grid || [];
+              const notes = relOutTab.notesGrid || relOutTab.notes_grid || {};
+              for (let r0 = 12; r0 <= 109; r0++) {
+                const rVals = vals[r0] || [];
+                const cells = [];
+                for (let c = 0; c < 48; c++) {
+                  cells.push({ formattedValue: rVals[c] ?? "", note: notes[`${r0}:${c}`] || "" });
+                }
+                rowData.push({ values: cells });
+              }
+            } else {
+              const outgoingsResp = await sheets.spreadsheets.get({
+                spreadsheetId: alert.clientId,
+                ranges: ["Outgoings!A13:AV110"],
+                fields: "sheets(data(rowData(values(note,formattedValue))))",
+              });
+              rowData = outgoingsResp?.data?.sheets?.[0]?.data?.[0]?.rowData || [];
+            }
 
             if (transactionId) {
               for (let i = 0; i < rowData.length; i++) {
@@ -1571,17 +1752,34 @@ export async function handleAnalyzeAlert(req, res, sheets) {
       let expCategoryType = alert.expenseCategoryType || (alert.flagType === "passThroughDashboardDiscr" ? "passthrough" : "");
       if (!expDirectCostsMode || !expCategoryType) {
         try {
-          const cfgSheetId = alert.masterSheetId || alert.clientId;
-          const cfgResp = await sheets.spreadsheets.values.batchGet({
-            spreadsheetId: cfgSheetId,
-            ranges: ["KeyInfo!B15", "KeyInfo!D8", "KeyInfo!AT4:AT22", "KeyInfo!AT24:AT40"],
-          });
-          const cfgRanges = cfgResp.data.valueRanges || [];
-          const revFocus = String(cfgRanges[0]?.values?.[0]?.[0] || "Revenue").trim();
-          const rawDcMode = String(cfgRanges[1]?.values?.[0]?.[0] || "Contractors").trim();
+          const masterMeta = await relLoader.getMasterMeta();
+          let revFocus = "Revenue";
+          let rawDcMode = "Contractors";
+          let contractorsList = [];
+          let passThroughList = [];
+          if (masterMeta) {
+            const { tki, masterKeyInfoGrid } = masterMeta;
+            revFocus = String(tki?.revenue_or_income_mode || masterKeyInfoGrid?.[14]?.[1] || "Revenue").trim();
+            rawDcMode = String(tki?.direct_costs_mode || masterKeyInfoGrid?.[7]?.[3] || "Contractors").trim();
+            contractorsList = Array.isArray(tki?.contractor_categories) && tki.contractor_categories.length > 0
+              ? tki.contractor_categories.map((v) => String(v || "").trim()).filter(Boolean)
+              : (masterKeyInfoGrid || []).slice(3, 22).map((r) => String(r?.[45] || "").trim()).filter(Boolean);
+            passThroughList = Array.isArray(tki?.passthrough_categories) && tki.passthrough_categories.length > 0
+              ? tki.passthrough_categories.map((v) => String(v || "").trim()).filter(Boolean)
+              : (masterKeyInfoGrid || []).slice(23, 40).map((r) => String(r?.[45] || "").trim()).filter(Boolean);
+          } else {
+            const cfgSheetId = alert.masterSheetId || alert.clientId;
+            const cfgResp = await sheets.spreadsheets.values.batchGet({
+              spreadsheetId: cfgSheetId,
+              ranges: ["KeyInfo!B15", "KeyInfo!D8", "KeyInfo!AT4:AT22", "KeyInfo!AT24:AT40"],
+            });
+            const cfgRanges = cfgResp.data.valueRanges || [];
+            revFocus = String(cfgRanges[0]?.values?.[0]?.[0] || "Revenue").trim();
+            rawDcMode = String(cfgRanges[1]?.values?.[0]?.[0] || "Contractors").trim();
+            contractorsList = (cfgRanges[2]?.values || []).map(r => String(r?.[0] || "").trim()).filter(Boolean);
+            passThroughList = (cfgRanges[3]?.values || []).map(r => String(r?.[0] || "").trim()).filter(Boolean);
+          }
           expDirectCostsMode = revFocus.toLowerCase() === "income" ? "Contractors" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors");
-          const contractorsList = (cfgRanges[2]?.values || []).map(r => String(r?.[0] || "").trim()).filter(Boolean);
-          const passThroughList = (cfgRanges[3]?.values || []).map(r => String(r?.[0] || "").trim()).filter(Boolean);
           const classified = classifyExpenseCategory(alert.data?.accounting?.[4] || alert.summary?.accountName || "", contractorsList, passThroughList, expDirectCostsMode);
           expCategoryType = classified.expenseCategoryType;
           if (!alert.flagType || alert.flagType === "expenseDashboardDiscr" || alert.flagType === "expense") {
@@ -1599,11 +1797,17 @@ export async function handleAnalyzeAlert(req, res, sheets) {
 
       console.log(`  📊 Fetching Outgoings tab for expense matching...`);
 
-      const outgoingsResponse = await sheets.spreadsheets.values.get({
-        spreadsheetId: alert.clientId,
-        range: "Outgoings!A1:F112",
-      });
-      const outgoingsRows = outgoingsResponse.data.values || [];
+      const relOutTab1 = await relLoader.getOutgoingsTab();
+      let outgoingsRows = [];
+      if (relOutTab1) {
+        outgoingsRows = (relOutTab1.valuesGrid || relOutTab1.values_grid || []).slice(0, 112).map((r) => (r || []).slice(0, 6));
+      } else {
+        const outgoingsResponse = await sheets.spreadsheets.values.get({
+          spreadsheetId: alert.clientId,
+          range: "Outgoings!A1:F112",
+        });
+        outgoingsRows = outgoingsResponse.data.values || [];
+      }
       console.log(`  ✓ Loaded ${outgoingsRows.length} rows from Outgoings (rows 1-112)`);
 
       // Build vendor list for Claude - rows 13-110 are the contractor section
@@ -1630,11 +1834,16 @@ export async function handleAnalyzeAlert(req, res, sheets) {
         confirmedData = sharedData.confirmedDataWide;
         console.log(`  ✓ Used cached Confirmed data (${confirmedData.length} rows)`);
       } else {
-        const confirmedResponse = await withRetry(() => sheets.spreadsheets.values.get({
-          spreadsheetId: alert.clientId,
-          range: "Confirmed!A1:CR5000",
-        }));
-        confirmedData = confirmedResponse.data.values || [];
+        const relConf = await relLoader.getJobRows("Confirmed");
+        if (relConf) {
+          confirmedData = relConf;
+        } else {
+          const confirmedResponse = await withRetry(() => sheets.spreadsheets.values.get({
+            spreadsheetId: alert.clientId,
+            range: "Confirmed!A1:CR5000",
+          }));
+          confirmedData = confirmedResponse.data.values || [];
+        }
       }
 
       console.log(`  ✓ Loaded ${confirmedData.length} rows from Confirmed`);
@@ -1662,7 +1871,11 @@ export async function handleAnalyzeAlert(req, res, sheets) {
       console.log(`  ✓ Found ${activeConfirmedData.length} non-blank rows in Confirmed`);
 
       // Read tolerance values for expenses
-      const tolerances = await getToleranceValues(sheets, alert.masterSheetId || alert.clientId);
+      const relSbCtxExp = await relLoader.getSbCtx();
+      const tolerances = await getToleranceValues(sheets, alert.masterSheetId || alert.clientId, {
+        clientName: alert.clientName || "",
+        clientId: relSbCtxExp?.clientId || "",
+      });
 
       // Extract expense details
       const expenseAmount = parseFloat(alert.summary?.amount) || 0;
@@ -1886,7 +2099,8 @@ export async function handleAnalyzeAlert(req, res, sheets) {
         tier1ExpOption.jobRowsData = await fetchJobRowsForDisplay(
           sheets, alert.clientId, "Confirmed", parentRow,
           { type: "expense", rowNum: row, slotNum: emSlot.slotNum },
-          sharedData
+          sharedData,
+          { jobUuid: tier1ExpOption.jobUuid || null, clientName: alert.clientName || "" }
         );
         const expSummary1 = `Expense ${expenseDescription} £${expenseAmount} - ${alert.clientName}`;
         await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
@@ -1954,11 +2168,13 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         2: { d: "CE", a: "CF", v: "CG", dt: "CH", dp: "CI", st: "CJ", id: "CK" },
         3: { d: "CL", a: "CM", v: "CN", dt: "CO", dp: "CP", st: "CQ", id: "CR" },
       };
-      const outgoingsResp2 = await sheets.spreadsheets.values.get({
-        spreadsheetId: alert.clientId,
-        range: "Outgoings!A1:F112",
-      });
-      const ogRows2 = outgoingsResp2.data.values || [];
+      const relOutTab2 = await relLoader.getOutgoingsTab();
+      const ogRows2 = relOutTab2
+        ? (relOutTab2.valuesGrid || relOutTab2.values_grid || []).slice(0, 112).map((r) => (r || []).slice(0, 6))
+        : ((await sheets.spreadsheets.values.get({
+            spreadsheetId: alert.clientId,
+            range: "Outgoings!A1:F112",
+          }))?.data?.values || []);
       const vendorMatches = [];
       let lastVendorRow2 = 12;
       for (let i = 12; i <= Math.min(ogRows2.length - 1, 109); i++) {
@@ -2289,12 +2505,17 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           let pipelineData = [];
           if (sharedData && Array.isArray(sharedData.pipelineData)) {
             pipelineData = sharedData.pipelineData;
-          } else if (alert.clientId) {
-            const pipeResp = await withRetry(() => sheets.spreadsheets.values.get({
-              spreadsheetId: alert.clientId,
-              range: "Pipeline!A1:DD5000",
-            }));
-            pipelineData = pipeResp.data.values || [];
+          } else {
+            const relPipe = await relLoader.getJobRows("Pipeline");
+            if (relPipe) {
+              pipelineData = relPipe;
+            } else if (alert.clientId) {
+              const pipeResp = await withRetry(() => sheets.spreadsheets.values.get({
+                spreadsheetId: alert.clientId,
+                range: "Pipeline!A1:DD5000",
+              }));
+              pipelineData = pipeResp.data.values || [];
+            }
           }
           if (pipelineData.length > 0) {
             pipelineInfoExpOptions = findPipelineExpenseInfoMatches_({
@@ -2324,14 +2545,20 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
       // (Outgoings vendor/category matches don't have a Confirmed/Pipeline job row to show)
       const expJobRowCache = new Map();
       for (const opt of options) {
-        if ((opt.matchType !== "job" && opt.matchType !== "pipeline_info") || !opt.jobRow) continue;
+        if ((opt.matchType !== "job" && opt.matchType !== "pipeline_info") || (!opt.jobRow && !opt.jobUuid)) continue;
         const optTab = opt.tabName || opt.jobDetails?.tabName || (opt.matchType === "pipeline_info" ? "Pipeline" : "Confirmed");
         const highlightSlot = (opt.targetSlotType && opt.targetSlotNum)
           ? { type: opt.targetSlotType, rowNum: opt.targetRowNum || opt.jobRow, slotNum: opt.targetSlotNum }
           : null;
-        const cacheKey = `${optTab}-${opt.jobRow}-${highlightSlot?.rowNum ?? "same"}-${highlightSlot?.slotNum ?? "none"}`;
+        const cacheKey = `${optTab}-${opt.jobRow || opt.jobUuid}-${highlightSlot?.rowNum ?? "same"}-${highlightSlot?.slotNum ?? "none"}`;
         if (!expJobRowCache.has(cacheKey)) {
-          expJobRowCache.set(cacheKey, await fetchJobRowsForDisplay(sheets, alert.clientId, optTab, opt.jobRow, highlightSlot, sharedData));
+          expJobRowCache.set(
+            cacheKey,
+            await fetchJobRowsForDisplay(sheets, alert.clientId, optTab, opt.jobRow, highlightSlot, sharedData, {
+              jobUuid: opt.jobUuid || null,
+              clientName: alert.clientName || "",
+            })
+          );
         }
         opt.jobRowsData = expJobRowCache.get(cacheKey);
       }
@@ -2417,11 +2644,16 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           } else if (sharedData && tabName === "Pipeline" && sharedData.pipelineData) {
             tabRows = sharedData.pipelineData;
           } else {
-            const tabResp = await sheets.spreadsheets.values.get({
-              spreadsheetId: alert.clientId,
-              range: `${tabName}!A1:AM5000`,
-            });
-            tabRows = tabResp.data.values || [];
+            const relTabRows = await relLoader.getJobRows(tabName);
+            if (relTabRows) {
+              tabRows = relTabRows;
+            } else {
+              const tabResp = await sheets.spreadsheets.values.get({
+                spreadsheetId: alert.clientId,
+                range: `${tabName}!A1:AM5000`,
+              });
+              tabRows = tabResp.data.values || [];
+            }
           }
           const codeToFindRaw = (projectCode || crmCode).trim().toLowerCase();
           const codeToFind = ["-", "n/a", "none"].includes(codeToFindRaw) ? "" : codeToFindRaw;
@@ -2562,11 +2794,16 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
               } else if (sharedData && tabName === "Pipeline" && sharedData.pipelineData) {
                 tabSearchRows = sharedData.pipelineData;
               } else {
-                const tabSearchResp = await sheets.spreadsheets.values.get({
-                  spreadsheetId: alert.clientId,
-                  range: `${tabName}!A1:C5000`,
-                });
-                tabSearchRows = tabSearchResp.data.values || [];
+                const relSearchRows = await relLoader.getJobRows(tabName);
+                if (relSearchRows) {
+                  tabSearchRows = relSearchRows;
+                } else {
+                  const tabSearchResp = await sheets.spreadsheets.values.get({
+                    spreadsheetId: alert.clientId,
+                    range: `${tabName}!A1:C5000`,
+                  });
+                  tabSearchRows = tabSearchResp.data.values || [];
+                }
               }
               const codeToFindRaw2 = (projectCode || "").trim().toLowerCase();
               const codeToFind2 = ["-", "n/a", "none"].includes(codeToFindRaw2) ? "" : codeToFindRaw2;
@@ -2635,11 +2872,16 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         // For Pipeline tab: fetch Copied to Confirmed? (col DD, index 107) for matched row
         if (tabName === "Pipeline" && jobRow) {
           try {
-            const ddResp = await sheets.spreadsheets.values.get({
-              spreadsheetId: alert.clientId,
-              range: `Pipeline!DD${jobRow}`,
-            });
-            copiedToConf = String(ddResp.data.values?.[0]?.[0] || "").trim();
+            const relPipeRows = await relLoader.getJobRows("Pipeline");
+            if (relPipeRows) {
+              copiedToConf = String(relPipeRows[jobRow - 1]?.[107] || "").trim();
+            } else {
+              const ddResp = await sheets.spreadsheets.values.get({
+                spreadsheetId: alert.clientId,
+                range: `Pipeline!DD${jobRow}`,
+              });
+              copiedToConf = String(ddResp.data.values?.[0]?.[0] || "").trim();
+            }
           } catch (e) { console.log("  copiedToConf read failed:", e.message); }
         }
 
@@ -2651,8 +2893,11 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         }
 
         // Attach jobRowsData for spreadsheet-style display
-        if (jobRow) {
-          const notFoundJobRows = await fetchJobRowsForDisplay(sheets, alert.clientId, tabName, jobRow, null, sharedData);
+        if (jobRow || alert.jobUuid || alert.meta?.jobUuid) {
+          const notFoundJobRows = await fetchJobRowsForDisplay(sheets, alert.clientId, tabName, jobRow, null, sharedData, {
+            jobUuid: alert.jobUuid || alert.meta?.jobUuid || null,
+            clientName: alert.clientName || "",
+          });
           options = options.map(o => ({ ...o, jobRowsData: notFoundJobRows }));
         }
 
@@ -2712,11 +2957,16 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         } else if (sharedData && tabName === "Pipeline" && sharedData.pipelineData) {
           tabRows = sharedData.pipelineData;
         } else {
-          const tabResp = await sheets.spreadsheets.values.get({
-            spreadsheetId: alert.clientId,
-            range: `${tabName}!A1:BJ5000`,
-          });
-          tabRows = tabResp.data.values || [];
+          const relTabRows2 = await relLoader.getJobRows(tabName);
+          if (relTabRows2) {
+            tabRows = relTabRows2;
+          } else {
+            const tabResp = await sheets.spreadsheets.values.get({
+              spreadsheetId: alert.clientId,
+              range: `${tabName}!A1:BJ5000`,
+            });
+            tabRows = tabResp.data.values || [];
+          }
         }
         let jobRow = null;
         let copiedToConf = "";
@@ -2910,17 +3160,25 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         // For Pipeline tab: fetch Copied to Confirmed? (col DD, index 107) for matched row
         if (tabName === "Pipeline" && jobRow) {
           try {
-            const ddResp = await sheets.spreadsheets.values.get({
-              spreadsheetId: alert.clientId,
-              range: `Pipeline!DD${jobRow}`,
-            });
-            copiedToConf = String(ddResp.data.values?.[0]?.[0] || "").trim();
+            const relPipeRows2 = await relLoader.getJobRows("Pipeline");
+            if (relPipeRows2) {
+              copiedToConf = String(relPipeRows2[jobRow - 1]?.[107] || "").trim();
+            } else {
+              const ddResp = await sheets.spreadsheets.values.get({
+                spreadsheetId: alert.clientId,
+                range: `Pipeline!DD${jobRow}`,
+              });
+              copiedToConf = String(ddResp.data.values?.[0]?.[0] || "").trim();
+            }
           } catch (e) { console.log("  copiedToConf read failed:", e.message); }
         }
 
-        if (jobRow && alert.clientId) {
+        if ((jobRow || alert.jobUuid || alert.meta?.jobUuid) && (alert.clientId || alert.clientName)) {
           try {
-            const jrd = await fetchJobRowsForDisplay(sheets, alert.clientId, tabName, jobRow, null, sharedData);
+            const jrd = await fetchJobRowsForDisplay(sheets, alert.clientId, tabName, jobRow, null, sharedData, {
+              jobUuid: alert.jobUuid || alert.meta?.jobUuid || null,
+              clientName: alert.clientName || "",
+            });
             if (jrd && jrd.length > 0 && options[0]) {
               options[0].jobRowsData = jrd;
             }
@@ -2955,7 +3213,11 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
       // If forceAI is set, skip system options - return a simple AI-generated response
       if (req.body.forceAI === true) {
         console.log("  🤖 forceAI=true - using Claude for CRM dashboard options");
-        const crmModeAI = await getCRMMatchingMode(sheets, alert.masterSheetId || alert.clientId);
+        const relSbCtxCrmAi = await relLoader.getSbCtx();
+        const crmModeAI = await getCRMMatchingMode(sheets, alert.masterSheetId || alert.clientId, {
+          clientName: alert.clientName || "",
+          clientId: relSbCtxCrmAi?.clientId || "",
+        });
         const crmTabAI = crmModeAI === "Pipeline" ? "Pipeline" : "Confirmed";
         const crmSrcAI = alert.data?.crmData || [];
         const aiCrmPrompt = `You are a financial reconciliation assistant. A CRM job is missing from the ${crmTabAI} tab. Generate options: IGNORE or CREATE NEW job. CRM data: Client=${crmSrcAI[0] || ""}, Job=${crmSrcAI[1] || ""}, Code=${crmSrcAI[2] || ""}, Revenue=${crmSrcAI[3] || ""}, Start=${crmSrcAI[5] || ""}, End=${crmSrcAI[6] || ""}. Return JSON array with optionId, title, matchType (ignore|create_new), matchingDetails, newJobData (for create_new), recommendedActions.`;
@@ -2976,7 +3238,11 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
       }
       // A job exists in CRM but is absent from Pipeline/Confirmed.
       // Options: Ignore, or Create new job in the sheet.
-      const crmMode = await getCRMMatchingMode(sheets, alert.masterSheetId || alert.clientId);
+      const relSbCtxCrm = await relLoader.getSbCtx();
+      const crmMode = await getCRMMatchingMode(sheets, alert.masterSheetId || alert.clientId, {
+        clientName: alert.clientName || "",
+        clientId: relSbCtxCrm?.clientId || "",
+      });
       console.log(`  Mode: ${crmMode}`);
       const dashTabName = crmMode === "Pipeline" ? "Pipeline" : "Confirmed";
 
@@ -3144,12 +3410,17 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         invConfirmedRows = sharedData.confirmedDataWide;
         console.log(`  ✓ Used cached Confirmed data (${invConfirmedRows.length} rows)`);
       } else {
-        console.log(`  Fetching Confirmed tab to find invoice #${invoiceNo}...`);
-        const invConfirmedResp = await withRetry(() => sheets.spreadsheets.values.get({
-          spreadsheetId: alert.clientId,
-          range: "Confirmed!A1:BJ5000",
-        }));
-        invConfirmedRows = invConfirmedResp.data.values || [];
+        const relInvConf = await relLoader.getJobRows("Confirmed");
+        if (relInvConf) {
+          invConfirmedRows = relInvConf;
+        } else {
+          console.log(`  Fetching Confirmed tab to find invoice #${invoiceNo}...`);
+          const invConfirmedResp = await withRetry(() => sheets.spreadsheets.values.get({
+            spreadsheetId: alert.clientId,
+            range: "Confirmed!A1:BJ5000",
+          }));
+          invConfirmedRows = invConfirmedResp.data.values || [];
+        }
       }
 
       const correctAmount = totalExclVAT > 0 ? totalExclVAT : grossAmount;
@@ -3425,17 +3696,11 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         let invAppRowsForVat = [];
         if (vatPlausible) {
           try {
-            const masterIdForVat =
-              alert.masterSheetId ||
-              alert.masterId ||
-              req.body?.masterSheetId ||
-              (await resolveMasterSheetIdForClient_(sheets, alert.clientId, alert.clientName).catch(() => ""));
-            if (masterIdForVat) {
-              const vatMetaResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
-                spreadsheetId: masterIdForVat,
-                ranges: ["KeyInfo!B9", "InvAppList!A4:K5000"],
-              }));
-              const rawRateStr = String(vatMetaResp.data.valueRanges?.[0]?.values?.[0]?.[0] ?? "").trim();
+            const masterMetaVat = await relLoader.getMasterMeta();
+            if (masterMetaVat) {
+              const rawRateStr = String(
+                masterMetaVat.tki?.vat_rate ?? masterMetaVat.masterKeyInfoGrid?.[8]?.[1] ?? ""
+              ).trim();
               if (rawRateStr) {
                 const hadPct = rawRateStr.includes("%");
                 let parsedRate = parseFloat(rawRateStr.replace(/[%£$€,\s]/g, ""));
@@ -3444,7 +3709,29 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
                   vatRate = parsedRate;
                 }
               }
-              invAppRowsForVat = vatMetaResp.data.valueRanges?.[1]?.values || [];
+              invAppRowsForVat = (await relLoader.getInvAppRows()) || [];
+            } else {
+              const masterIdForVat =
+                alert.masterSheetId ||
+                alert.masterId ||
+                req.body?.masterSheetId ||
+                (await resolveMasterSheetIdForClient_(sheets, alert.clientId, alert.clientName).catch(() => ""));
+              if (masterIdForVat) {
+                const vatMetaResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
+                  spreadsheetId: masterIdForVat,
+                  ranges: ["KeyInfo!B9", "InvAppList!A4:K5000"],
+                }));
+                const rawRateStr = String(vatMetaResp.data.valueRanges?.[0]?.values?.[0]?.[0] ?? "").trim();
+                if (rawRateStr) {
+                  const hadPct = rawRateStr.includes("%");
+                  let parsedRate = parseFloat(rawRateStr.replace(/[%£$€,\s]/g, ""));
+                  if (!isNaN(parsedRate) && parsedRate > 0) {
+                    if (hadPct || parsedRate > 1) parsedRate = parsedRate / 100;
+                    vatRate = parsedRate;
+                  }
+                }
+                invAppRowsForVat = vatMetaResp.data.valueRanges?.[1]?.values || [];
+              }
             }
           } catch (vatMetaErr) {
             console.warn(`  ⚠ Could not fetch KeyInfo!B9 / InvAppList for VAT scope check: ${vatMetaErr.message}`);
@@ -3836,18 +4123,23 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
     }
 
     // ── Missing invoice - existing Claude path ─────────────────────────
-    console.log(`  Fetching Confirmed tab from CLIENT sheet ${alert.clientId.substring(0, 16)}...`);
+    console.log(`  Fetching Confirmed tab from CLIENT sheet ${(alert.clientId || alert.clientName || "").substring(0, 16)}...`);
 
     let confirmedData = [];
     if (sharedData && sharedData.confirmedDataWide) {
       confirmedData = sharedData.confirmedDataWide;
       console.log(`  ✓ Used cached Confirmed data (${confirmedData.length} rows)`);
     } else {
-      const confirmedResponse = await withRetry(() => sheets.spreadsheets.values.get({
-        spreadsheetId: alert.clientId,
-        range: "Confirmed!A1:CR5000",
-      }));
-      confirmedData = confirmedResponse.data.values || [];
+      const relInvConf2 = await relLoader.getJobRows("Confirmed");
+      if (relInvConf2) {
+        confirmedData = relInvConf2;
+      } else {
+        const confirmedResponse = await withRetry(() => sheets.spreadsheets.values.get({
+          spreadsheetId: alert.clientId,
+          range: "Confirmed!A1:CR5000",
+        }));
+        confirmedData = confirmedResponse.data.values || [];
+      }
     }
 
     console.log(`  📊 Loaded ${confirmedData.length} rows of job data`);
@@ -3875,7 +4167,11 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
     console.log(`  📊 Using ${activeData.length} non-blank rows for Claude analysis`);
 
     // Fetch tolerances here - needed by both the pre-check and the prompt builder below
-    const tolerances = await getToleranceValues(sheets, alert.masterSheetId || alert.clientId);
+    const relSbCtxInv = await relLoader.getSbCtx();
+    const tolerances = await getToleranceValues(sheets, alert.masterSheetId || alert.clientId, {
+      clientName: alert.clientName || "",
+      clientId: relSbCtxInv?.clientId || "",
+    });
 
     // Extract invoice details - declared here so they're available to both the
     // pre-check block and the prompt builder below (avoids temporal dead zone in prod build)
@@ -3962,13 +4258,23 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
     let primaryCurrency = "GBP";
     let retainerDurationMode = "Raw date rounding";
     try {
-      const keyInfoResp = await sheets.spreadsheets.values.batchGet({
-        spreadsheetId: alert.clientId,
-        ranges: ["KeyInfo!B17", "KeyInfo!F18"],
-      });
-      const vRanges = keyInfoResp.data?.valueRanges || [];
-      primaryCurrency = String(vRanges[0]?.values?.[0]?.[0] || "GBP").trim().toUpperCase();
-      retainerDurationMode = String(vRanges[1]?.values?.[0]?.[0] || "Raw date rounding").trim() || "Raw date rounding";
+      const masterMetaInv = await relLoader.getMasterMeta();
+      if (masterMetaInv) {
+        primaryCurrency = String(
+          masterMetaInv.tki?.primary_currency || masterMetaInv.masterKeyInfoGrid?.[16]?.[1] || "GBP"
+        ).trim().toUpperCase();
+        retainerDurationMode = String(
+          masterMetaInv.masterKeyInfoGrid?.[17]?.[5] || tolerances.retainerDurationMode || "Raw date rounding"
+        ).trim() || "Raw date rounding";
+      } else {
+        const keyInfoResp = await sheets.spreadsheets.values.batchGet({
+          spreadsheetId: alert.clientId,
+          ranges: ["KeyInfo!B17", "KeyInfo!F18"],
+        });
+        const vRanges = keyInfoResp.data?.valueRanges || [];
+        primaryCurrency = String(vRanges[0]?.values?.[0]?.[0] || "GBP").trim().toUpperCase();
+        retainerDurationMode = String(vRanges[1]?.values?.[0]?.[0] || "Raw date rounding").trim() || "Raw date rounding";
+      }
     } catch (e) {
       console.log(`  ⚠️ Could not read KeyInfo!B17/F18 - defaulting to GBP / Raw date rounding`);
     }
@@ -4890,12 +5196,17 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
         let pipelineData = [];
         if (sharedData && Array.isArray(sharedData.pipelineData)) {
           pipelineData = sharedData.pipelineData;
-        } else if (alert.clientId) {
-          const pipeResp = await withRetry(() => sheets.spreadsheets.values.get({
-            spreadsheetId: alert.clientId,
-            range: "Pipeline!A1:DD5000",
-          }));
-          pipelineData = pipeResp.data.values || [];
+        } else {
+          const relPipeInv = await relLoader.getJobRows("Pipeline");
+          if (relPipeInv) {
+            pipelineData = relPipeInv;
+          } else if (alert.clientId) {
+            const pipeResp = await withRetry(() => sheets.spreadsheets.values.get({
+              spreadsheetId: alert.clientId,
+              range: "Pipeline!A1:DD5000",
+            }));
+            pipelineData = pipeResp.data.values || [];
+          }
         }
         if (pipelineData.length > 0) {
           options = findPipelineInvoiceInfoMatches_({
@@ -4923,14 +5234,20 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
     // different options can target different tabs or slots
     const invJobRowCache = new Map();
     for (const opt of options) {
-      if (!opt.jobRow) continue;
+      if (!opt.jobRow && !opt.jobUuid) continue;
       const optTab = opt.tabName || opt.jobDetails?.tabName || (opt.matchType === "pipeline_info" ? "Pipeline" : "Confirmed");
       const highlightSlot = (opt.targetSlotType && opt.targetSlotNum)
         ? { type: opt.targetSlotType, rowNum: opt.targetRowNum || opt.jobRow, slotNum: opt.targetSlotNum }
         : null;
-      const cacheKey = `${optTab}-${opt.jobRow}-${highlightSlot?.rowNum ?? "same"}-${highlightSlot?.slotNum ?? "none"}`;
+      const cacheKey = `${optTab}-${opt.jobRow || opt.jobUuid}-${highlightSlot?.rowNum ?? "same"}-${highlightSlot?.slotNum ?? "none"}`;
       if (!invJobRowCache.has(cacheKey)) {
-        invJobRowCache.set(cacheKey, await fetchJobRowsForDisplay(sheets, alert.clientId, optTab, opt.jobRow, highlightSlot, sharedData));
+        invJobRowCache.set(
+          cacheKey,
+          await fetchJobRowsForDisplay(sheets, alert.clientId, optTab, opt.jobRow, highlightSlot, sharedData, {
+            jobUuid: opt.jobUuid || null,
+            clientName: alert.clientName || "",
+          })
+        );
       }
       opt.jobRowsData = invJobRowCache.get(cacheKey);
     }

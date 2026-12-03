@@ -4,6 +4,14 @@ import DeferredSearchInput from "./DeferredSearchInput";
 import Skeleton, { PmaExpensesTableSkeleton } from "./Skeleton";
 import CellNoteIndicator from "./CellNoteIndicator";
 import EditClientSelector from "./EditClientSelector";
+import DeepDivePopover from "./portal/DeepDivePopover";
+import {
+  parseMoney,
+  buildExpenseCategoryDeepDiveData,
+  buildDeepDiveData,
+  DeepDiveEngine,
+  buildPmaExpensesOutgoingsAdapter,
+} from "../services/deepDiveHelper";
 import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
@@ -34,6 +42,26 @@ const detectCurrencySymbol = (data) => {
   }
   return "£";
 };
+
+const detectThousandsSeparator = (data, currencySymbol = "£") => {
+  const expenses = data?.expenses || [];
+  for (const exp of expenses) {
+    for (const fyEntry of Object.values(exp?.fyData || {})) {
+      for (const m of fyEntry?.months || []) {
+        const s = String(m?.value || "").trim();
+        if (/\d\.\d{3}(?:,\d{1,2})?\)?$/.test(s)) return ".";
+        if (/\d,\d{3}(?:\.\d{1,2})?\)?$/.test(s)) return ",";
+      }
+    }
+  }
+  return currencySymbol === "€" ? "." : ",";
+};
+
+const normalizeTxnCategoryName = (s) =>
+  String(s || "")
+    .replace(/^\d+\s*[-–]\s*/, "")
+    .trim()
+    .toLowerCase();
 
 const formatCurrency = (val, currencySymbol = "£") => {
   const sym = currencySymbol || "£";
@@ -352,7 +380,8 @@ export default function ExpensesView({
   const [copiedColumn, setCopiedColumn] = useState(null); // { fyIdx, fyId, fyLabel, colLetter, monthLabel, isoMonth, monthIdx, valuesByRow, categoryCount }
   const [columnMenu, setColumnMenu] = useState(null); // { x, y, fyIdx, fyId, monthIdx, colLetter, monthLabel, isoMonth, isReconciled }
   const [dragRange, setDragRange] = useState(null); // { startRowIdx, startMonthIdx, endRowIdx, endMonthIdx, axis }
-  const [contextMenu, setContextMenu] = useState(null); // { x, y, sheetRow, colLetter, monthLabel, category, value, note, canEdit }
+  const [contextMenu, setContextMenu] = useState(null); // { x, y, sheetRow, colLetter, monthLabel, monthIdx, category, value, note, canEdit, canViewBreakdown, targetRect }
+  const [activePopover, setActivePopover] = useState(null);
   const [undoStack, setUndoStack] = useState([]);
   const [redoStack, setRedoStack] = useState([]);
 
@@ -457,6 +486,7 @@ export default function ExpensesView({
     setColumnMenu(null);
     setDragRange(null);
     setContextMenu(null);
+    setActivePopover(null);
     setUndoStack([]);
     setRedoStack([]);
     setSaveStatus("idle");
@@ -491,7 +521,7 @@ export default function ExpensesView({
         setSelectedFyIdx(cached.data.defaultFyIndex ?? 0);
       }
       setLoading(false);
-      if (!cached.isStale) return;
+      if (!cached.isStale && cached.data?.transactionsByMonth) return;
     } else if (!silent) {
       setLoading(true);
     }
@@ -1108,6 +1138,10 @@ export default function ExpensesView({
 
       // Close menus/modals or clear selection on Escape
       if (e.key === "Escape") {
+        if (activePopover?.isOpen) {
+          setActivePopover(null);
+          return;
+        }
         if (copyModal.isOpen) {
           setCopyModal((prev) => ({ ...prev, isOpen: false }));
           return;
@@ -1134,7 +1168,7 @@ export default function ExpensesView({
         return;
       }
 
-      if (copyModal.isOpen) return;
+      if (copyModal.isOpen || activePopover?.isOpen) return;
 
       // Undo: Ctrl+Z / Cmd+Z
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
@@ -1301,6 +1335,7 @@ export default function ExpensesView({
     };
   }, [
     activeCell,
+    activePopover?.isOpen,
     copiedCell,
     copiedColumn,
     columnMenu,
@@ -1338,6 +1373,139 @@ export default function ExpensesView({
 
   // ── COLUMN / FY / BUDGET BULK COPY ENGINE ──────────────────────────────────
   const currencySymbol = useMemo(() => detectCurrencySymbol(expensesData), [expensesData]);
+  const thousandsSeparator = useMemo(
+    () => detectThousandsSeparator(expensesData, currencySymbol),
+    [expensesData, currencySymbol]
+  );
+
+  const outgoingsAdapter = useMemo(
+    () => buildPmaExpensesOutgoingsAdapter(expensesData, thousandsSeparator),
+    [expensesData, thousandsSeparator]
+  );
+
+  const txnCategoriesByFyMonth = useMemo(() => {
+    const map = {};
+    const txByMonth = expensesData?.transactionsByMonth || {};
+    [1, 2, 3].forEach((yr) => {
+      const monthsArr = Array.isArray(txByMonth[yr]) ? txByMonth[yr] : [];
+      map[yr] = monthsArr.map((txns) => {
+        const set = new Set();
+        (Array.isArray(txns) ? txns : []).forEach((t) => {
+          const norm = normalizeTxnCategoryName(t?.c);
+          if (norm) set.add(norm);
+        });
+        return set;
+      });
+    });
+    return map;
+  }, [expensesData?.transactionsByMonth]);
+
+  const { allPopulatedDelivery, allPopulatedNonDelivery } = useMemo(() => {
+    const del = [];
+    const nonDel = [];
+    (expensesData?.expenses || []).forEach((exp) => {
+      if (!exp?.isPopulated) return;
+      if (exp.isDelivery) del.push(exp);
+      else nonDel.push(exp);
+    });
+    return { allPopulatedDelivery: del, allPopulatedNonDelivery: nonDel };
+  }, [expensesData?.expenses]);
+
+  const computePopoverPayload = useCallback((params) => {
+    if (!outgoingsAdapter || !params) return null;
+    if (params.kind === "total") {
+      return buildDeepDiveData({
+        ddType: params.isDelivery ? "expDel" : "expNonDel",
+        periodLabel: params.periodLabel,
+        monthIndex: params.monthIdx,
+        cellValue: parseMoney(params.cellValue, thousandsSeparator),
+        yearIndex: params.yearIndex,
+        targetDate: DeepDiveEngine.parseHeaderDate(params.periodLabel),
+        keyData: { outgoings: outgoingsAdapter },
+      });
+    }
+    return buildExpenseCategoryDeepDiveData({
+      categoryName: params.categoryName,
+      periodLabel: params.periodLabel,
+      monthIndex: params.monthIdx,
+      yearIndex: params.yearIndex,
+      cellValue: parseMoney(params.cellValue, thousandsSeparator),
+      outgoingsData: outgoingsAdapter,
+    });
+  }, [outgoingsAdapter, thousandsSeparator]);
+
+  const openCategoryBreakdownPopover = useCallback((rect, { categoryName, periodLabel, monthIdx, cellValue }) => {
+    if (!outgoingsAdapter) return;
+    const params = {
+      kind: "category",
+      categoryName,
+      periodLabel,
+      monthIdx,
+      yearIndex: selectedFyIdx + 1,
+      cellValue,
+    };
+    const ddData = computePopoverPayload(params);
+    if (!ddData) return;
+    setActivePopover({
+      isOpen: true,
+      targetRect: rect,
+      title: ddData.title,
+      period: ddData.period,
+      total: ddData.total,
+      items: ddData.items || [],
+      sections: null,
+      isLoading: false,
+      _clickParams: params,
+    });
+  }, [outgoingsAdapter, selectedFyIdx, computePopoverPayload]);
+
+  const openTotalBreakdownPopover = useCallback((rect, { isDelivery, periodLabel, monthIdx, cellValue }) => {
+    if (!outgoingsAdapter) return;
+    const params = {
+      kind: "total",
+      isDelivery: Boolean(isDelivery),
+      periodLabel,
+      monthIdx,
+      yearIndex: selectedFyIdx + 1,
+      cellValue,
+    };
+    const ddData = computePopoverPayload(params);
+    if (!ddData) return;
+    setActivePopover({
+      isOpen: true,
+      targetRect: rect,
+      title: ddData.title,
+      period: ddData.period,
+      total: ddData.total,
+      items: ddData.items || [],
+      sections: null,
+      isLoading: false,
+      _clickParams: params,
+    });
+  }, [outgoingsAdapter, selectedFyIdx, computePopoverPayload]);
+
+  // Close popover when switching FY, filter tab, search, or opening copy/context menus
+  useEffect(() => {
+    setActivePopover(null);
+  }, [selectedFyIdx, activeTab, searchTerm, copyModal.isOpen]);
+
+  // Keep open popover synced if expensesData refreshes
+  useEffect(() => {
+    setActivePopover((prev) => {
+      if (!prev?.isOpen || !prev._clickParams || !outgoingsAdapter) return prev;
+      const ddData = computePopoverPayload(prev._clickParams);
+      if (!ddData) return prev;
+      return {
+        ...prev,
+        title: ddData.title,
+        period: ddData.period,
+        total: ddData.total,
+        items: ddData.items || [],
+        sections: null,
+        isLoading: false,
+      };
+    });
+  }, [outgoingsAdapter, computePopoverPayload]);
 
   const allEditableExpenses = useMemo(
     () =>
@@ -2055,6 +2223,16 @@ export default function ExpensesView({
           const canEditCell = isAdmin && !isLocked && !isSystemRow;
           const isActive = activeCell?.sheetRow === exp.sheetRow && activeCell?.colLetter === m.colLetter;
           const isCopied = copiedCell?.sheetRow === exp.sheetRow && copiedCell?.colLetter === m.colLetter;
+          const yearIndex = selectedFyIdx + 1;
+          const parsedVal = parseMoney(m.value, thousandsSeparator);
+          const hasCatTxns = Boolean(
+            txnCategoriesByFyMonth?.[yearIndex]?.[monthIdx]?.has(normalizeTxnCategoryName(exp.category))
+          );
+          const canViewBreakdown = Boolean(
+            isLocked &&
+            outgoingsAdapter &&
+            ((m.value && m.value !== "—" && m.value !== "" && Math.abs(parsedVal) >= 0.001) || hasCatTxns)
+          );
 
           const isDragTarget = Boolean(
             dragRange &&
@@ -2116,10 +2294,18 @@ export default function ExpensesView({
               onMouseDown={() => {
                 dragOriginWasMonthCellRef.current = true;
               }}
-              onClick={() => {
+              onClick={(e) => {
                 setContextMenu(null);
                 setColumnMenu(null);
                 setActiveCell({ sheetRow: exp.sheetRow, colLetter: m.colLetter });
+                if (canViewBreakdown) {
+                  openCategoryBreakdownPopover(e.currentTarget.getBoundingClientRect(), {
+                    categoryName: exp.category,
+                    periodLabel: m.monthLabel,
+                    monthIdx,
+                    cellValue: m.value,
+                  });
+                }
               }}
               onDoubleClick={() => {
                 setContextMenu(null);
@@ -2130,9 +2316,10 @@ export default function ExpensesView({
                 if (!isAdmin) return;
                 e.preventDefault();
                 setColumnMenu(null);
+                setActivePopover(null);
                 setActiveCell({ sheetRow: exp.sheetRow, colLetter: m.colLetter });
-                const menuW = 210;
-                const menuH = 165;
+                const menuW = 220;
+                const menuH = canViewBreakdown ? 200 : 165;
                 const x = typeof window !== "undefined" ? Math.min(e.clientX, window.innerWidth - menuW - 8) : e.clientX;
                 const y = typeof window !== "undefined" ? Math.min(e.clientY, window.innerHeight - menuH - 8) : e.clientY;
                 setContextMenu({
@@ -2141,10 +2328,13 @@ export default function ExpensesView({
                   sheetRow: exp.sheetRow,
                   colLetter: m.colLetter,
                   monthLabel: m.monthLabel,
+                  monthIdx,
                   category: exp.category,
                   value: m.value || "£0",
                   note: m.note || "",
                   canEdit: canEditCell,
+                  canViewBreakdown,
+                  targetRect: e.currentTarget.getBoundingClientRect(),
                 });
               }}
               style={{
@@ -2155,13 +2345,19 @@ export default function ExpensesView({
                 fontWeight: isLocked || isSystemRow ? 400 : 500,
                 background: cellBg,
                 boxShadow: cellShadow,
-                cursor: isAdmin ? (canEditCell ? "cell" : "default") : "default",
+                cursor: canViewBreakdown ? "pointer" : isAdmin ? (canEditCell ? "cell" : "default") : "default",
+                textDecoration: canViewBreakdown ? "underline dashed #94a3b8 1px" : "none",
+                textUnderlineOffset: "2px",
                 transition: "background 0.08s",
                 userSelect: "none",
               }}
               onMouseEnter={(e) => {
-                if (!isActive && !isDragTarget && canEditCell) {
-                  e.currentTarget.style.background = "#f1f7ff";
+                if (!isActive && !isDragTarget) {
+                  if (canViewBreakdown) {
+                    e.currentTarget.style.background = "#eef2ff";
+                  } else if (canEditCell) {
+                    e.currentTarget.style.background = "#f1f7ff";
+                  }
                 }
               }}
               onMouseLeave={(e) => {
@@ -2170,12 +2366,18 @@ export default function ExpensesView({
                 }
               }}
               title={
-                isSystemRow
-                  ? "Calculated automatically (read-only · Ctrl+C to copy)"
-                  : isLocked
-                    ? `${m.monthLabel} is reconciled (locked · Ctrl+C or drag corner handle to copy)`
+                canViewBreakdown
+                  ? isSystemRow
+                    ? `${m.monthLabel} is reconciled — click to view transaction breakdown · Ctrl+C to copy`
                     : isAdmin
-                      ? `${m.monthLabel}: Click to select · Double-click to edit · Right-click or Ctrl+C/V to copy & paste · Drag corner handle to fill`
+                      ? `${m.monthLabel} is reconciled (locked) — click to view transaction breakdown · Ctrl+C or drag corner handle to copy`
+                      : `${m.monthLabel} — click to view transaction breakdown`
+                  : isSystemRow
+                    ? "Calculated automatically (read-only · Ctrl+C to copy)"
+                    : isAdmin
+                      ? isLocked
+                        ? `${m.monthLabel} is reconciled (locked · Ctrl+C or drag corner handle to copy)`
+                        : `${m.monthLabel}: Click to select · Double-click to edit · Right-click or Ctrl+C/V to copy & paste · Drag corner handle to fill`
                       : undefined
               }
             >
@@ -2185,6 +2387,7 @@ export default function ExpensesView({
               {/* Bottom-right Drag Fill Handle on Active Cell */}
               {isActive && isAdmin && !isSystemRow && rowIdx !== undefined && (
                 <div
+                  onClick={(e) => e.stopPropagation()}
                   onMouseDown={(e) => handleDragFillMouseDown(e, exp, m, rowIdx, monthIdx)}
                   style={{
                     position: "absolute",
@@ -2843,7 +3046,7 @@ export default function ExpensesView({
               }}
             >
               <span>
-                Click an amount to select, double-click or press Enter to edit, Ctrl+C / Ctrl+V (or right-click) to copy and paste, drag the corner handle to fill, or click a month header to copy a full month.
+                Click an amount in a reconciled month to view its transaction breakdown, double-click or press Enter to edit an unlocked amount, Ctrl+C / Ctrl+V (or right-click) to copy and paste, drag the corner handle to fill, or click a month header to copy a full month.
               </span>
               <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
                 {copiedColumn && (
@@ -2991,6 +3194,7 @@ export default function ExpensesView({
                         e.preventDefault();
                         e.stopPropagation();
                         setContextMenu(null);
+                        setActivePopover(null);
                         const rect = e.currentTarget.getBoundingClientRect();
                         const menuW = 240;
                         const menuH = 210;
@@ -3217,11 +3421,55 @@ export default function ExpensesView({
                           {currentTotals.delivery.label}
                         </td>
                         <td style={{ background: "#f8fafc" }}></td>
-                        {currentTotals.delivery.months.map((val, idx) => (
-                          <td key={"tot_del_" + idx} style={{ padding: "7px 10px", background: "#f8fafc" }}>
-                            {val}
-                          </td>
-                        ))}
+                        {currentTotals.delivery.months.map((val, idx) => {
+                          const monthCol = currentFy.monthCols[idx];
+                          const isLocked = Boolean(monthCol?.isReconciled);
+                          const yearIndex = selectedFyIdx + 1;
+                          const parsedTot = parseMoney(val, thousandsSeparator);
+                          const monthCatSet = txnCategoriesByFyMonth?.[yearIndex]?.[idx];
+                          const hasSectionTxns = Boolean(
+                            monthCatSet &&
+                            allPopulatedDelivery.some((e) => monthCatSet.has(normalizeTxnCategoryName(e.category)))
+                          );
+                          const canViewTotalBreakdown = Boolean(
+                            isLocked &&
+                            outgoingsAdapter &&
+                            ((val && val !== "—" && val !== "" && Math.abs(parsedTot) >= 0.001) || hasSectionTxns)
+                          );
+                          return (
+                            <td
+                              key={"tot_del_" + idx}
+                              onClick={(e) => {
+                                if (!canViewTotalBreakdown) return;
+                                setContextMenu(null);
+                                setColumnMenu(null);
+                                openTotalBreakdownPopover(e.currentTarget.getBoundingClientRect(), {
+                                  isDelivery: true,
+                                  periodLabel: monthCol?.label || "",
+                                  monthIdx: idx,
+                                  cellValue: val,
+                                });
+                              }}
+                              onMouseEnter={(e) => {
+                                if (canViewTotalBreakdown) e.currentTarget.style.background = "#eef2ff";
+                              }}
+                              onMouseLeave={(e) => {
+                                if (canViewTotalBreakdown) e.currentTarget.style.background = "#f8fafc";
+                              }}
+                              style={{
+                                padding: "7px 10px",
+                                background: "#f8fafc",
+                                cursor: canViewTotalBreakdown ? "pointer" : "default",
+                                textDecoration: canViewTotalBreakdown ? "underline dashed #94a3b8 1px" : "none",
+                                textUnderlineOffset: "2px",
+                                transition: "background 0.08s",
+                              }}
+                              title={canViewTotalBreakdown ? `${monthCol.label} is reconciled — click to view transaction breakdown` : undefined}
+                            >
+                              {val}
+                            </td>
+                          );
+                        })}
                         <td style={{ padding: "7px 12px", fontWeight: 700, background: "#f8fafc", color: "#166534" }}>
                           {currentTotals.delivery.total}
                         </td>
@@ -3242,11 +3490,55 @@ export default function ExpensesView({
                           {currentTotals.nonDelivery.label}
                         </td>
                         <td style={{ background: "#f8fafc" }}></td>
-                        {currentTotals.nonDelivery.months.map((val, idx) => (
-                          <td key={"tot_nondel_" + idx} style={{ padding: "7px 10px", background: "#f8fafc" }}>
-                            {val}
-                          </td>
-                        ))}
+                        {currentTotals.nonDelivery.months.map((val, idx) => {
+                          const monthCol = currentFy.monthCols[idx];
+                          const isLocked = Boolean(monthCol?.isReconciled);
+                          const yearIndex = selectedFyIdx + 1;
+                          const parsedTot = parseMoney(val, thousandsSeparator);
+                          const monthCatSet = txnCategoriesByFyMonth?.[yearIndex]?.[idx];
+                          const hasSectionTxns = Boolean(
+                            monthCatSet &&
+                            allPopulatedNonDelivery.some((e) => monthCatSet.has(normalizeTxnCategoryName(e.category)))
+                          );
+                          const canViewTotalBreakdown = Boolean(
+                            isLocked &&
+                            outgoingsAdapter &&
+                            ((val && val !== "—" && val !== "" && Math.abs(parsedTot) >= 0.001) || hasSectionTxns)
+                          );
+                          return (
+                            <td
+                              key={"tot_nondel_" + idx}
+                              onClick={(e) => {
+                                if (!canViewTotalBreakdown) return;
+                                setContextMenu(null);
+                                setColumnMenu(null);
+                                openTotalBreakdownPopover(e.currentTarget.getBoundingClientRect(), {
+                                  isDelivery: false,
+                                  periodLabel: monthCol?.label || "",
+                                  monthIdx: idx,
+                                  cellValue: val,
+                                });
+                              }}
+                              onMouseEnter={(e) => {
+                                if (canViewTotalBreakdown) e.currentTarget.style.background = "#eef2ff";
+                              }}
+                              onMouseLeave={(e) => {
+                                if (canViewTotalBreakdown) e.currentTarget.style.background = "#f8fafc";
+                              }}
+                              style={{
+                                padding: "7px 10px",
+                                background: "#f8fafc",
+                                cursor: canViewTotalBreakdown ? "pointer" : "default",
+                                textDecoration: canViewTotalBreakdown ? "underline dashed #94a3b8 1px" : "none",
+                                textUnderlineOffset: "2px",
+                                transition: "background 0.08s",
+                              }}
+                              title={canViewTotalBreakdown ? `${monthCol.label} is reconciled — click to view transaction breakdown` : undefined}
+                            >
+                              {val}
+                            </td>
+                          );
+                        })}
                         <td style={{ padding: "7px 12px", fontWeight: 700, background: "#f8fafc", color: "#334155" }}>
                           {currentTotals.nonDelivery.total}
                         </td>
@@ -3586,6 +3878,39 @@ export default function ExpensesView({
             color: "#1e293b",
           }}
         >
+          {contextMenu.canViewBreakdown && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = contextMenu;
+                  setContextMenu(null);
+                  openCategoryBreakdownPopover(target.targetRect, {
+                    categoryName: target.category,
+                    periodLabel: target.monthLabel,
+                    monthIdx: target.monthIdx,
+                    cellValue: target.value,
+                  });
+                }}
+                style={{
+                  width: "100%",
+                  padding: "7px 12px",
+                  background: "transparent",
+                  border: "none",
+                  textAlign: "left",
+                  cursor: "pointer",
+                  color: "#0047AB",
+                  fontWeight: 600,
+                }}
+                onMouseEnter={(e) => { e.currentTarget.style.background = "#eff6ff"; }}
+                onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
+              >
+                View transaction breakdown
+              </button>
+              <div style={{ height: "1px", background: "#e2e8f0", margin: "4px 0" }} />
+            </>
+          )}
+
           <button
             type="button"
             onClick={() => {
@@ -4432,6 +4757,22 @@ export default function ExpensesView({
           </div>
         );
       })()}
+
+      {/* ── TRANSACTION BREAKDOWN POPOVER (REUSED FROM PULSE) ── */}
+      <DeepDivePopover
+        isOpen={Boolean(activePopover?.isOpen)}
+        targetRect={activePopover?.targetRect}
+        title={activePopover?.title}
+        period={activePopover?.period}
+        total={activePopover?.total}
+        items={activePopover?.items || []}
+        sections={activePopover?.sections || null}
+        currencySymbol={currencySymbol}
+        thousandsSeparator={thousandsSeparator}
+        onClose={() => setActivePopover(null)}
+        isLoading={Boolean(activePopover?.isLoading)}
+        noteTarget={null}
+      />
     </div>
   );
 }

@@ -2905,6 +2905,55 @@ export function buildExpenseCategoryDeepDiveData({
 }
 
 /**
+ * Adapts the PMA `/api/pma/expenses` payload into the `outgoingsData` shape
+ * consumed by `buildExpenseCategoryDeepDiveData` and `buildDeepDiveData`.
+ */
+export function buildPmaExpensesOutgoingsAdapter(expensesData, thousandsSeparator = ",") {
+  if (!expensesData) return null;
+
+  const fyConfigs = Array.isArray(expensesData.fyConfigs) ? expensesData.fyConfigs : [];
+  const headers = {};
+  const reconciledMonths = {};
+  for (let i = 0; i < 3; i++) {
+    const yearNum = i + 1;
+    const cols = fyConfigs[i]?.monthCols || [];
+    headers[yearNum] = cols.map((m) => m.label || "");
+    reconciledMonths[yearNum] = cols.map((m) => Boolean(m.isReconciled));
+  }
+
+  const expenses = (expensesData.expenses || [])
+    .filter((e) => e && e.isPopulated)
+    .map((e) => {
+      const m1 = e.fyData?.fy1?.months || [];
+      const m2 = e.fyData?.fy2?.months || [];
+      const m3 = e.fyData?.fy3?.months || [];
+      return {
+        rowNumber: e.sheetRow,
+        name: e.category,
+        isDelivery: Boolean(e.isDelivery),
+        isSystemRow: Boolean(e.isSystemRow),
+        allocations: {
+          1: m1.map((m) => m.value),
+          2: m2.map((m) => m.value),
+          3: m3.map((m) => m.value),
+        },
+        rawAllocations: {
+          1: m1.map((m) => parseMoney(m.value, thousandsSeparator)),
+          2: m2.map((m) => parseMoney(m.value, thousandsSeparator)),
+          3: m3.map((m) => parseMoney(m.value, thousandsSeparator)),
+        },
+      };
+    });
+
+  return {
+    headers,
+    reconciledMonths,
+    expenses,
+    transactionsByMonth: expensesData.transactionsByMonth || { 1: [], 2: [], 3: [] },
+  };
+}
+
+/**
  * mutateFYDataForScenarios
  * Direct algebraic resolution engine ported from client-GAS-scripts/WebApp.html (lines 14512-14910)
  */

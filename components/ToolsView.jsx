@@ -2517,15 +2517,67 @@ export default function ToolsView({
                     <div style={{ fontSize: "13px", color: "#dc2626" }}>{f.processMsg}</div>
                   )}
 
-                  {(f.processStatus === "complete" || f.processStatus === "action_required") && f.result && (
+                  {(f.processStatus === "complete" || f.processStatus === "action_required") && f.result && (() => {
+                    const blockingWarnings = (f.result.validationWarnings || []).filter(w => w.severity === "blocking");
+                    const advisoryWarnings = (f.result.validationWarnings || []).filter(w => w.severity !== "blocking");
+                    const hasDocTotalsRow = f.result.totalsSource === "document" && f.result.columnsSummary?.some(c => c.documentTotal !== undefined && c.documentTotal !== null);
+                    const hasAnyIssues = Boolean(
+                      f.result.newStarters?.length ||
+                      f.result.unmatched?.length ||
+                      (f.result.inactiveMissingFromDoc ?? f.result.missingFromDoc)?.length ||
+                      f.result.blockingForecastEmployees?.length ||
+                      blockingWarnings.length ||
+                      advisoryWarnings.length ||
+                      f.result.allMatch === false
+                    );
+                    return (
                     <div>
                       {f.processStatus === "action_required" ? (
                         <div style={{ fontSize: "13px", color: "#92400e", background: "#fffbeb", border: "1px solid #fcd34d", borderRadius: "6px", padding: "8px 12px", marginBottom: "12px" }}>
-                          <strong>Action required before completing:</strong> {f.client} updated {f.result.updateCount} {isAdmin ? `row${f.result.updateCount !== 1 ? "s" : ""} in column ${f.result.startCol}` : `record${f.result.updateCount !== 1 ? "s" : ""}`} for {f.result.targetMonthStr}, but {(f.result.blockingForecastEmployees || []).length} employee{(f.result.blockingForecastEmployees || []).length !== 1 ? "s" : ""} missing from the document still {(f.result.blockingForecastEmployees || []).length !== 1 ? "have" : "has"} a non-zero forecast for {f.result.targetMonthStr}. Choose an action for each person below to complete the import.
+                          <strong>Action required before completing:</strong> {f.client} updated {f.result.updateCount} {isAdmin ? `row${f.result.updateCount !== 1 ? "s" : ""} in column ${f.result.startCol}` : `record${f.result.updateCount !== 1 ? "s" : ""}`} for {f.result.targetMonthStr}
+                          {f.result.blockingForecastEmployees?.length > 0 && blockingWarnings.length > 0 ? (
+                            <>
+                              , but {(f.result.blockingForecastEmployees || []).length} employee{(f.result.blockingForecastEmployees || []).length !== 1 ? "s" : ""} missing from the document still have a non-zero forecast and {blockingWarnings.length} validation issue{blockingWarnings.length !== 1 ? "s were" : " was"} detected. Review the details below before marking the End of Month task complete.
+                            </>
+                          ) : f.result.blockingForecastEmployees?.length > 0 ? (
+                            <>
+                              , but {(f.result.blockingForecastEmployees || []).length} employee{(f.result.blockingForecastEmployees || []).length !== 1 ? "s" : ""} missing from the document still {(f.result.blockingForecastEmployees || []).length !== 1 ? "have" : "has"} a non-zero forecast for {f.result.targetMonthStr}. Choose an action for each person below to complete the import.
+                            </>
+                          ) : (
+                            <>
+                              , but {blockingWarnings.length} validation issue{blockingWarnings.length !== 1 ? "s require" : " requires"} review below. The linked End of Month salaries task was not auto-completed.
+                            </>
+                          )}
                         </div>
                       ) : (
                         <div style={{ fontSize: "13px", color: "#166534", background: "#f0fdf4", border: "1px solid #bbf7d0", borderRadius: "6px", padding: "6px 10px", marginBottom: "12px" }}>
-                          ✓ {f.client} - updated {f.result.updateCount} {isAdmin ? `row${f.result.updateCount !== 1 ? "s" : ""} in column ${f.result.startCol}` : `record${f.result.updateCount !== 1 ? "s" : ""}`} for {f.result.targetMonthStr}
+                          ✓ {f.client} - updated {f.result.updateCount} {isAdmin ? `row${f.result.updateCount !== 1 ? "s" : ""} in column ${f.result.startCol}` : `record${f.result.updateCount !== 1 ? "s" : ""}`} for {f.result.targetMonthStr}{f.result.extractionRetryImproved ? " (verified on second pass)" : ""}
+                        </div>
+                      )}
+
+                      {blockingWarnings.length > 0 && (
+                        <div style={{ marginBottom: "14px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", padding: "10px 14px" }}>
+                          <div style={{ fontSize: "13px", fontWeight: "700", color: "#991b1b", marginBottom: "6px" }}>
+                            Validation issues requiring review ({blockingWarnings.length})
+                          </div>
+                          <ul style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "4px" }}>
+                            {blockingWarnings.map((w, idx) => (
+                              <li key={idx} style={{ fontSize: "12px", color: "#7f1d1d" }}>{w.message}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {advisoryWarnings.length > 0 && (
+                        <div style={{ marginBottom: "14px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "8px", padding: "10px 14px" }}>
+                          <div style={{ fontSize: "13px", fontWeight: "700", color: "#92400e", marginBottom: "6px" }}>
+                            Checks to note ({advisoryWarnings.length})
+                          </div>
+                          <ul style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "4px" }}>
+                            {advisoryWarnings.map((w, idx) => (
+                              <li key={idx} style={{ fontSize: "12px", color: "#78350f" }}>{w.message}</li>
+                            ))}
+                          </ul>
                         </div>
                       )}
 
@@ -2646,19 +2698,29 @@ export default function ToolsView({
                               </tr>
                             </thead>
                             <tbody>
-                              {f.result.importedEmployees.map((emp, idx) => (
+                              {f.result.importedEmployees.map((emp, idx) => {
+                                const hasNetMismatch = emp.netPayDiff !== null && emp.netPayDiff !== undefined && Math.abs(emp.netPayDiff) > 1.0 && emp.netPayReconciled === false;
+                                const flagZeroEePension = emp.written && (Number(emp.eePension) || 0) === 0 && (Number(emp.erPension) || 0) > 0.01;
+                                return (
                                 <tr key={idx} style={{ borderBottom: "1px solid #f1f5f9", background: idx % 2 === 0 ? "#ffffff" : "#fafafa" }}>
-                                  <td style={{ padding: "6px 10px", fontWeight: 600, color: "#1e293b", whiteSpace: "nowrap" }}>
-                                    {emp.name}
-                                    {emp.status === "new_starter" && (
-                                      <span style={{ marginLeft: "6px", fontSize: "10px", padding: "1px 6px", borderRadius: "10px", background: "#fef2f2", color: "#dc2626", fontWeight: 700 }}>
-                                        New Starter
-                                      </span>
-                                    )}
-                                    {emp.status === "unmatched" && (
-                                      <span style={{ marginLeft: "6px", fontSize: "10px", padding: "1px 6px", borderRadius: "10px", background: "#fffbeb", color: "#b45309", fontWeight: 700 }}>
-                                        Unmatched
-                                      </span>
+                                  <td style={{ padding: "6px 10px", fontWeight: 600, color: "#1e293b" }}>
+                                    <div style={{ whiteSpace: "nowrap" }}>
+                                      {emp.name}
+                                      {emp.status === "new_starter" && (
+                                        <span style={{ marginLeft: "6px", fontSize: "10px", padding: "1px 6px", borderRadius: "10px", background: "#fef2f2", color: "#dc2626", fontWeight: 700 }}>
+                                          New Starter
+                                        </span>
+                                      )}
+                                      {emp.status === "unmatched" && (
+                                        <span style={{ marginLeft: "6px", fontSize: "10px", padding: "1px 6px", borderRadius: "10px", background: "#fffbeb", color: "#b45309", fontWeight: 700 }}>
+                                          Unmatched
+                                        </span>
+                                      )}
+                                    </div>
+                                    {hasNetMismatch && (
+                                      <div style={{ marginTop: "2px", fontSize: "11px", fontWeight: 600, color: "#b91c1c" }}>
+                                        Net pay differs from document take-home pay by {fmtCurrency(Math.abs(emp.netPayDiff))}
+                                      </div>
                                     )}
                                   </td>
                                   <td style={{ padding: "6px 10px", textAlign: "right", color: "#0f172a", fontFamily: "monospace" }}>{fmtCurrency(emp.salary)}</td>
@@ -2666,10 +2728,11 @@ export default function ToolsView({
                                   <td style={{ padding: "6px 10px", textAlign: "right", color: "#475569", fontFamily: "monospace" }}>{fmtCurrency(emp.erNic)}</td>
                                   <td style={{ padding: "6px 10px", textAlign: "right", color: "#475569", fontFamily: "monospace" }}>{fmtCurrency(emp.studLoan)}</td>
                                   <td style={{ padding: "6px 10px", textAlign: "right", color: "#475569", fontFamily: "monospace" }}>{fmtCurrency(emp.erPension)}</td>
-                                  <td style={{ padding: "6px 10px", textAlign: "right", color: "#475569", fontFamily: "monospace" }}>{fmtCurrency(emp.eePension)}</td>
+                                  <td style={{ padding: "6px 10px", textAlign: "right", color: flagZeroEePension ? "#b45309" : "#475569", background: flagZeroEePension ? "#fffbeb" : undefined, fontWeight: flagZeroEePension ? 700 : undefined, fontFamily: "monospace" }}>{fmtCurrency(emp.eePension)}</td>
                                   <td style={{ padding: "6px 10px", textAlign: "right", color: "#475569", fontFamily: "monospace" }}>{fmtCurrency(emp.paye)}</td>
                                 </tr>
-                              ))}
+                                );
+                              })}
                             </tbody>
                             <tfoot>
                               <tr style={{ background: "#f8fafc", borderTop: "2px solid #cbd5e1", fontWeight: 700 }}>
@@ -2718,6 +2781,36 @@ export default function ToolsView({
                                   <td colSpan={7} />
                                 )}
                               </tr>
+                              {hasDocTotalsRow && (
+                                <>
+                                  <tr style={{ background: "#f8fafc", borderTop: "1px solid #cbd5e1", fontWeight: 700 }}>
+                                    <td style={{ padding: "8px 10px", color: "#334155" }}>Document total</td>
+                                    {f.result.columnsSummary.map(col => (
+                                      <td key={col.key} style={{ padding: "8px 10px", textAlign: "right", color: "#334155", fontFamily: "monospace" }}>
+                                        {col.documentTotal !== undefined && col.documentTotal !== null ? fmtCurrency(col.documentTotal) : "-"}
+                                      </td>
+                                    ))}
+                                  </tr>
+                                  <tr style={{ background: "#f8fafc", borderTop: "1px solid #e2e8f0", fontWeight: 700 }}>
+                                    <td style={{ padding: "8px 10px", color: "#475569" }}>Difference vs document</td>
+                                    {f.result.columnsSummary.map(col => {
+                                      const diffVal = Math.round(((col.documentDiff ?? (col.importedTotal - (col.documentTotal || 0))) || 0) * 100) / 100;
+                                      const matches = col.documentReconciled ?? (Math.abs(diffVal) <= 1.0);
+                                      return (
+                                        <td key={col.key} style={{
+                                          padding: "8px 10px",
+                                          textAlign: "right",
+                                          fontFamily: "monospace",
+                                          color: matches ? "#166534" : "#dc2626",
+                                          background: matches ? "#f0fdf4" : "#fef2f2"
+                                        }}>
+                                          {Math.abs(diffVal) <= 0.01 ? "£0.00" : `${diffVal > 0 ? "+" : ""}${fmtCurrency(diffVal)}`}
+                                        </td>
+                                      );
+                                    })}
+                                  </tr>
+                                </>
+                              )}
                             </tfoot>
                           </table>
                         </div>
@@ -2741,11 +2834,12 @@ export default function ToolsView({
                           {(f.result.inactiveMissingFromDoc ?? f.result.missingFromDoc).map((n, i) => <div key={i} style={{ fontSize: "12px", color: "#555" }}>{n}</div>)}
                         </div>
                       )}
-                      {!f.result.newStarters?.length && !f.result.unmatched?.length && !(f.result.inactiveMissingFromDoc ?? f.result.missingFromDoc)?.length && !f.result.blockingForecastEmployees?.length && (
+                      {!hasAnyIssues && (
                         <div style={{ fontSize: "12px", color: "#166534" }}>✓ Every employee matched cleanly - no discrepancies.</div>
                       )}
                     </div>
-                  )}
+                    );
+                  })()}
                 </>
               )}
             </div>

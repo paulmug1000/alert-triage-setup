@@ -128,8 +128,11 @@ export async function fetchOutgoingsReconciledColLetters(clientName, clientSheet
         for (const r of reconRes.data) {
           const tab = String(r.month_key || "").trim();
           if (!/^\d{4}$/.test(tab)) continue;
+          const rawCr2Val = r.raw_cr2 && typeof r.raw_cr2 === "object" ? r.raw_cr2.value : r.raw_cr2;
           const isRecon = Boolean(
-            r.is_complete === true || String(r.raw_cr2 || "").trim().toUpperCase() === "TRUE"
+            r.is_complete === true ||
+            rawCr2Val === true ||
+            String(rawCr2Val || "").trim().toUpperCase() === "TRUE"
           );
           reconMap[tab] = isRecon;
           const yy = parseInt(tab.slice(0, 2), 10);
@@ -281,9 +284,11 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
             for (const row of reconRows) {
               const tab = String(row.month_key || "").trim();
               if (!/^\d{4}$/.test(tab)) continue;
+              const rawCr2Val = row.raw_cr2 && typeof row.raw_cr2 === "object" ? row.raw_cr2.value : row.raw_cr2;
               const isRecon = Boolean(
                 row.is_complete === true ||
-                String(row.raw_cr2 || "").trim().toUpperCase() === "TRUE"
+                rawCr2Val === true ||
+                String(rawCr2Val || "").trim().toUpperCase() === "TRUE"
               );
               map[tab] = isRecon;
               const yy = parseInt(tab.slice(0, 2), 10);
@@ -328,6 +333,7 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
     };
 
     let row1 = [];
+    let row300 = [];
     let rowData = [];
     let reconStatusMap = {};
     let relLookup = null;
@@ -343,6 +349,7 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
         usedRelReads = true;
         const outState = reconstructRelationalTabFromBundle(relBundle, "Outgoings");
         row1 = sliceRelationalTabValues(outState, "Outgoings", { startRow0: 0, endRow0: 1, startCol0: 0, endCol0: 51, formatted: true })?.[0] || [];
+        row300 = sliceRelationalTabValues(outState, "Outgoings", { startRow0: 299, endRow0: 299, startCol0: 0, endCol0: 51, formatted: true })?.[0] || [];
         rowData = buildRelationalSheetRowData(outState, "Outgoings", { startRow0: 125, endRow0: 227, startCol0: 0, endCol0: 51, notesOnly: false });
         relLookup = relBundle.relLookup;
       }
@@ -351,11 +358,23 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
     if (!usedRelReads) {
       const [headerResp, gridResp, reconMap, fetchedLookup] = await Promise.all([
         withRetry(async () => {
-          return await sheets.spreadsheets.values.get({
-            spreadsheetId: cleanClientId,
-            range: "Outgoings!A1:AZ2",
-            valueRenderOption: "FORMATTED_VALUE",
-          });
+          try {
+            return await sheets.spreadsheets.values.batchGet({
+              spreadsheetId: cleanClientId,
+              ranges: ["Outgoings!A1:AZ2", "Outgoings!A300:AZ300"],
+              valueRenderOption: "FORMATTED_VALUE",
+            });
+          } catch (batchErr) {
+            if (/exceeds grid limits/i.test(String(batchErr?.message || ""))) {
+              const single = await sheets.spreadsheets.values.get({
+                spreadsheetId: cleanClientId,
+                range: "Outgoings!A1:AZ2",
+                valueRenderOption: "FORMATTED_VALUE",
+              });
+              return { data: { valueRanges: [{ values: single.data?.values || [] }, { values: [] }] } };
+            }
+            throw batchErr;
+          }
         }),
         withRetry(async () => {
           return await sheets.spreadsheets.get({
@@ -370,7 +389,8 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
           ? getClientRelationalInputsLookup(sbCtx, { includeEmployees: false, includeOutgoing: true }).catch(() => null)
           : Promise.resolve(null),
       ]);
-      row1 = headerResp.data.values?.[0] || [];
+      row1 = headerResp.data?.valueRanges?.[0]?.values?.[0] || [];
+      row300 = headerResp.data?.valueRanges?.[1]?.values?.[0] || [];
       rowData = gridResp.data.sheets?.[0]?.data?.[0]?.rowData || [];
       reconStatusMap = reconMap;
       relLookup = fetchedLookup;
@@ -536,6 +556,24 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
       };
     });
 
+    const parseJsonCell = (cellVal) => {
+      if (!cellVal) return [];
+      try {
+        const parsed = typeof cellVal === "string" ? JSON.parse(cellVal) : cellVal;
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    };
+
+    const transactionsByMonth = {};
+    fyConfigs.forEach((fy, idx) => {
+      const yearNum = idx + 1;
+      transactionsByMonth[yearNum] = Array.from({ length: fy.count }, (_, j) =>
+        parseJsonCell(row300[fy.startCol + j])
+      );
+    });
+
     const result = {
       success: true,
       clientName,
@@ -546,6 +584,7 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
       fyConfigs,
       expenses,
       totals,
+      transactionsByMonth,
       firstAvailableRow: firstEmptyRow || null,
       inputsReadMode: usedRelReads ? "relational" : "grid",
       lastUpdated: new Date().toISOString(),
@@ -564,7 +603,8 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
     minBypassAgeMs: options?.minBypassAgeMs || 0,
     l1TtlSecs: 120,
     redisTtlSecs: 86400,
-    isValidPayload: (p) => Boolean(p && p.success && Array.isArray(p.expenses)),
+    isValidPayload: (p) =>
+      Boolean(p && p.success && Array.isArray(p.expenses) && p.transactionsByMonth && typeof p.transactionsByMonth === "object"),
     fetchFreshFn,
   });
 

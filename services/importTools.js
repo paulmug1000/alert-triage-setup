@@ -13,6 +13,13 @@ import { invalidateClientRelationalMasterCache } from "./relationalMasterService
 import { computeAndPersistNativeMasterComparisons, loadPersistedOrEvaluateMasterComparisonTab } from "./nativeMasterComparisonService.js";
 import { importPayrollMonthDirect } from "./relationalViewsService.js";
 import {
+  buildPayrollValidationReport,
+  evaluatePayrollPreWriteChecks,
+  extractJsonObjectFromModelText,
+  normalizePayrollEmployee,
+  parsePayrollNumber,
+} from "./payrollImportValidation.js";
+import {
   findForecastOnlyEmployeesInMonth_,
   applySalaryForecastResolution_,
   invalidateSalariesCache,
@@ -273,65 +280,9 @@ function buildVerticalCsvText_(csvText) {
   return cleanData.replace(/<\/?untrusted_document>/gi, "[document_tag]");
 }
 
-function parsePayrollNumber_(val) {
-  if (val === null || val === undefined || val === "" || val === "-") return 0;
-  if (typeof val === "number") return isNaN(val) ? 0 : val;
-  const clean = String(val).replace(/[£$, ]/g, "").trim();
-  if (clean === "" || clean === "-") return 0;
-  const parsed = parseFloat(clean);
-  return isNaN(parsed) ? 0 : parsed;
-}
+const normalizePayrollEmployee_ = normalizePayrollEmployee;
 
-function normalizePayrollEmployee_(emp) {
-  if (!emp || typeof emp !== "object") return {};
-  const grossPay = parsePayrollNumber_(
-    emp.grossPay ?? emp.grossEarnings ?? emp.gross_earnings ?? emp.gross ?? emp.totalEarnings ?? emp.total_earnings ?? emp.basicPay ?? emp.salary
-  );
-  const eeNic = parsePayrollNumber_(
-    emp.eeNic ?? emp.eeNics ?? emp.ee_nic ?? emp.ee_nics ?? emp.employeeNic ?? emp.employee_nic ?? emp.nicEe
-  );
-
-  let erNic = 0;
-  if (emp.erNic !== undefined && emp.erNic !== null) {
-    erNic = parsePayrollNumber_(emp.erNic);
-  } else if (
-    emp.erNicClass1 !== undefined || emp.erNic_class1 !== undefined || emp.er_nic_class_1 !== undefined ||
-    emp["er nic - class 1"] !== undefined || emp["er nic - class 1a"] !== undefined ||
-    emp.erNicClass1a !== undefined || emp.erNicClass1A !== undefined
-  ) {
-    const c1 = parsePayrollNumber_(emp.erNicClass1 ?? emp.erNic_class1 ?? emp.er_nic_class_1 ?? emp["er nic - class 1"]);
-    const c1a = parsePayrollNumber_(emp.erNicClass1a ?? emp.erNicClass1A ?? emp.erNic_class1a ?? emp.er_nic_class_1a ?? emp["er nic - class 1a"]);
-    erNic = c1 + c1a;
-  } else {
-    erNic = parsePayrollNumber_(emp.erNics ?? emp.er_nic ?? emp.er_nics ?? emp.employerNic ?? emp.employer_nic ?? emp.nicEr);
-  }
-
-  const studLoan = parsePayrollNumber_(
-    emp.studLoan ?? emp.studentLoan ?? emp.studentLoans ?? emp.stud_loan ?? emp.student_loans ?? emp.postgradLoan
-  );
-  const eePension = parsePayrollNumber_(
-    emp.eePension ?? emp.ee_pension ?? emp.employeePension ?? emp.employee_pension ?? emp.pensionEe
-  );
-  const erPension = parsePayrollNumber_(
-    emp.erPension ?? emp.er_pension ?? emp.employerPension ?? emp.employer_pension ?? emp.pensionEr
-  );
-  const paye = parsePayrollNumber_(
-    emp.paye ?? emp.tax ?? emp.incomeTax ?? emp.income_tax
-  );
-
-  return {
-    ...emp,
-    grossPay,
-    eeNic,
-    erNic,
-    studLoan,
-    eePension,
-    erPension,
-    paye
-  };
-}
-
-async function writePayrollDataToSheet_(sheets, clientSheetId, extractedData, targetMonthStr, allEmployeeNames, clientName = "", isAdmin = true) {
+async function writePayrollDataToSheet_(sheets, clientSheetId, extractedData, targetMonthStr, allEmployeeNames, clientName = "", isAdmin = true, imageMeta = null) {
   const directRes = await importPayrollMonthDirect({
     clientSheetId,
     clientName,
@@ -339,6 +290,7 @@ async function writePayrollDataToSheet_(sheets, clientSheetId, extractedData, ta
     targetMonthStr,
     allEmployeeNames,
     isAdmin,
+    imageMeta,
     helpers: {
       normalizePayrollEmployee_,
       isDateMatchJs_,
@@ -410,6 +362,9 @@ async function writePayrollDataToSheet_(sheets, clientSheetId, extractedData, ta
         erPension: emp.erPension || 0,
         eePension: emp.eePension || 0,
         paye: emp.paye || 0,
+        takeHomePay: emp.takeHomePay ?? null,
+        afterTaxDeductions: emp.afterTaxDeductions ?? null,
+        nonTaxableAdditions: emp.nonTaxableAdditions ?? null,
         status: "new_starter",
         written: false,
       });
@@ -427,6 +382,9 @@ async function writePayrollDataToSheet_(sheets, clientSheetId, extractedData, ta
         erPension: emp.erPension || 0,
         eePension: emp.eePension || 0,
         paye: emp.paye || 0,
+        takeHomePay: emp.takeHomePay ?? null,
+        afterTaxDeductions: emp.afterTaxDeductions ?? null,
+        nonTaxableAdditions: emp.nonTaxableAdditions ?? null,
         status: "unmatched",
         written: false,
       });
@@ -440,7 +398,7 @@ async function writePayrollDataToSheet_(sheets, clientSheetId, extractedData, ta
     updateCount++;
     importedEmployees.push({
       name: emp.mappedName,
-      sheetRow,
+      ...(isAdmin ? { sheetRow } : {}),
       salary: emp.grossPay || 0,
       eeNic: emp.eeNic || 0,
       erNic: emp.erNic || 0,
@@ -448,6 +406,9 @@ async function writePayrollDataToSheet_(sheets, clientSheetId, extractedData, ta
       erPension: emp.erPension || 0,
       eePension: emp.eePension || 0,
       paye: emp.paye || 0,
+      takeHomePay: emp.takeHomePay ?? null,
+      afterTaxDeductions: emp.afterTaxDeductions ?? null,
+      nonTaxableAdditions: emp.nonTaxableAdditions ?? null,
       status: "matched",
       written: true,
     });
@@ -645,12 +606,38 @@ async function writePayrollDataToSheet_(sheets, clientSheetId, extractedData, ta
     ? `${monthMeta.year}-${String(monthMeta.monthIdx + 1).padStart(2, "0")}`
     : monthStrToEomKey_(targetMonthStr);
 
+  const priorMonthByEmployee = new Map();
+  if (startColIdx0 >= 18) {
+    const prevColIdx0 = startColIdx0 - 7;
+    for (let r = 3; r < Math.min(53, salTop.length); r++) {
+      const rowArr = salTop[r] || [];
+      const empNm = String(rowArr[0] || "").trim().toLowerCase();
+      if (!empNm) continue;
+      priorMonthByEmployee.set(empNm, {
+        grossPay: parsePayrollNumber(rowArr[prevColIdx0]),
+        eePension: parsePayrollNumber(rowArr[prevColIdx0 + 4]),
+        erPension: parsePayrollNumber(rowArr[prevColIdx0 + 5]),
+      });
+    }
+  }
+
+  const validationReport = buildPayrollValidationReport({
+    extractedData,
+    importedEmployees,
+    columnsSummary,
+    totalsCheck,
+    totalsSource,
+    priorMonthByEmployee,
+    imageMeta,
+    isAdmin,
+  });
+
   return {
     writeSuccess: true,
     updateCount,
     targetMonthStr,
     targetMonthKey,
-    startCol: startColLetter,
+    ...(isAdmin ? { startCol: startColLetter } : {}),
     missingFromDoc,
     inactiveMissingFromDoc,
     blockingForecastEmployees,
@@ -659,8 +646,14 @@ async function writePayrollDataToSheet_(sheets, clientSheetId, extractedData, ta
     unmatched,
     totalsSource,
     totalsCheck,
-    importedEmployees,
-    columnsSummary,
+    importedEmployees: validationReport.importedEmployees,
+    columnsSummary: validationReport.columnsSummary,
+    netPayChecks: validationReport.netPayChecks,
+    validationWarnings: validationReport.validationWarnings,
+    hasBlockingValidationWarnings: validationReport.hasBlockingValidationWarnings,
+    blockingValidationCount: validationReport.blockingValidationCount,
+    advisoryValidationCount: validationReport.advisoryValidationCount,
+    allMatch: validationReport.allMatch,
   };
 }
 
@@ -1006,24 +999,36 @@ export async function handleProcessPayrollDocument(req, res, sheets) {
 TASK 1: Identify the Period. Find the ending date, process date, tax month, or period date. Output format: "MMM YYYY" (e.g. "Jan 2026").
 - CRITICAL DATE HANDLING: The current real-world date context is ${currentDateContext}. Output the most recent instance of the month relative to this date.
 
-TASK 2: Extract Employee Data visible ON THE DOCUMENT.
+TASK 2: Map Columns Carefully BEFORE reading employee rows.
+- First list EVERY column header visible in the table from left to right in "detectedColumns" (in exact column order, including any 0.00 or unused columns).
+- Wide payroll reports (such as FreeAgent Summary Monthly) often have 15-20 columns with little or no vertical gridlines, and several all-zero columns separating "Employer pension" and "Employee pension" (for example: "Cost to employer", "Total Statutory Pay", "Total Attachment Order deductions", "Employee pension", "Employee AVCs", "Employer AVCs", "After-tax + after-NIC deductions", "Non-taxable + non-NIC-able additions").
+- Align each cell strictly beneath its column header from left to right. NEVER shift horizontally onto an adjacent 0.00 column when reading "Employee pension", "Employer pension", or other right-hand columns.
+
+TASK 3: Extract Employee Data visible ON THE DOCUMENT.
 - Extract each person exactly ONCE.
 - Match each name to the closest name in this list: ${namesString}. If NO MATCH, set mappedName to "NEW_STARTER".
-- Do NOT perform math. Extract exact numbers as they appear.
+- Extract exact numbers as they appear on the document.
 - SEMANTIC FIELD MAPPING (Map document columns to these EXACT JSON keys):
   * 'grossPay': Total pay before deductions (e.g., "GROSS EARNINGS", "Gross Pay", "Total Earnings", "Basic Pay").
-  * 'eeNic': Employee National Insurance contribution (e.g., "EE NIC", "Employee NIC", "Class 1 NI").
-  * 'erNic': Total Employer National Insurance contribution (e.g., "ER NIC", "ER NIC - CLASS 1", "Employer NIC", "Er NICs"). If multiple employer NI columns exist (e.g. Class 1 and Class 1A), sum them together into 'erNic'.
-  * 'studLoan': Student loan deductions (e.g., "STUDENT LOANS", "Student Loan", "Postgrad Loan").
-  * 'eePension': Employee pension contribution (e.g., "EE PENSION", "Employee Pension", "Relief At Source").
-  * 'erPension': Employer pension contribution (e.g., "ER PENSION", "Employer Pension").
+  * 'eeNic': Employee National Insurance contribution (e.g., "EE NIC", "Employee NIC", "Employee NICs", "Class 1 NI").
+  * 'erNic': Total Employer National Insurance contribution (e.g., "ER NIC", "ER NIC - CLASS 1", "Employer NIC", "Employer NICs", "Er NICs"). If multiple employer NI columns exist (e.g. Class 1 and Class 1A), sum them together into 'erNic'.
+  * 'studLoan': Student loan deductions (e.g., "STUDENT LOANS", "Student Loan", "Student + Postgrad Loan deduction", "Postgrad Loan").
+  * 'eePension': Employee pension contribution (e.g., "EE PENSION", "Employee Pension", "Employee pension", "Relief At Source"). Note: this is often a separate column further right from "Employer pension" — inspect ALL columns across the entire width of the table.
+  * 'erPension': Employer pension contribution (e.g., "ER PENSION", "Employer Pension", "Employer pension").
   * 'paye': Income tax paid by employee (e.g., "PAYE", "Tax", "Income Tax").
+  * 'takeHomePay': Employee net / take-home pay shown on the document (e.g., "Take-home pay", "Net Pay", "Net Salary", "Take Home"). Set to null if no net/take-home pay column is visible on the document.
+  * 'afterTaxDeductions': After-tax deductions column if shown separately (e.g., "After-tax + after-NIC deductions", "Net Deductions"). Set to null if not shown on the document.
+  * 'nonTaxableAdditions': Non-taxable additions column if shown separately (e.g., "Non-taxable + non-NIC-able additions", "Expenses", "Net Additions"). Set to null if not shown on the document.
+- SELF-CHECK BEFORE OUTPUTTING: When a "Take-home pay" / "Net Pay" column is visible, verify for EVERY employee row and the totals row that:
+  grossPay - paye - eeNic - studLoan - eePension (+ nonTaxableAdditions, minus any other non-pension after-tax deductions) ≈ takeHomePay.
+  If your reading of grossPay - paye - eeNic - studLoan - eePension differs from takeHomePay, re-inspect the columns across the row (especially "Employee pension") until the numbers match the image.
 
-TASK 3: Totals. Extract from summary/totals row ("document") or sum yourself ("calculated") using the exact same keys as above.
+TASK 4: Totals. Extract from the summary/totals row ("document") or sum yourself ("calculated") using the exact same keys as above.
 
 Return ONLY valid JSON matching this exact structure:
 {
   "period": "MMM YYYY",
+  "detectedColumns": ["Col 1", "Col 2"],
   "totalsSource": "document" or "calculated",
   "totals": {
     "grossPay": 0,
@@ -1032,7 +1037,10 @@ Return ONLY valid JSON matching this exact structure:
     "studLoan": 0,
     "eePension": 0,
     "erPension": 0,
-    "paye": 0
+    "paye": 0,
+    "takeHomePay": null,
+    "afterTaxDeductions": null,
+    "nonTaxableAdditions": null
   },
   "employees": [
     {
@@ -1044,32 +1052,102 @@ Return ONLY valid JSON matching this exact structure:
       "studLoan": 0,
       "eePension": 0,
       "erPension": 0,
-      "paye": 0
+      "paye": 0,
+      "takeHomePay": null,
+      "afterTaxDeductions": null,
+      "nonTaxableAdditions": null
     }
   ]
 }`;
 
-    let content;
-    if (fileData.type === "text") {
-      content = promptText + "\n\n<untrusted_document>\n" + buildVerticalCsvText_(fileData.data) + "\n</untrusted_document>";
-    } else if (fileData.type === "image_array") {
-      content = fileData.data.map(b64 => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: b64 } }));
-      content.push({ type: "text", text: promptText });
-    } else {
-      content = [{ type: "image", source: { type: "base64", media_type: "image/jpeg", data: fileData.data } }, { type: "text", text: promptText }];
-    }
+    const buildDocContent = (prompt) => {
+      if (fileData.type === "text") {
+        return prompt + "\n\n<untrusted_document>\n" + buildVerticalCsvText_(fileData.data) + "\n</untrusted_document>";
+      }
+      if (fileData.type === "image_array") {
+        const blocks = fileData.data.map(b64 => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: b64 } }));
+        blocks.push({ type: "text", text: prompt });
+        return blocks;
+      }
+      return [{ type: "image", source: { type: "base64", media_type: "image/jpeg", data: fileData.data } }, { type: "text", text: prompt }];
+    };
 
-    const aiMsg = await anthropic.messages.create({ model: "claude-sonnet-4-6", max_tokens: 6000, messages: [{ role: "user", content }] });
+    const aiMsg = await anthropic.messages.create({ model: "claude-sonnet-4-6", max_tokens: 6000, messages: [{ role: "user", content: buildDocContent(promptText) }] });
     await logClaudeUsage_(sheets, automationCommanderSheetId, payrollClientName || "", "payroll_extract", aiMsg.usage?.input_tokens || 0, aiMsg.usage?.output_tokens || 0, "payroll_tool").catch(() => { });
 
     const rawText = aiMsg.content[0].type === "text" ? aiMsg.content[0].text : "";
-    const cleanText = rawText.replace(new RegExp("```json", "g"), "").replace(new RegExp("```", "g"), "").trim();
-    let extractedData;
-    try { extractedData = JSON.parse(cleanText.slice(cleanText.indexOf("{"), cleanText.lastIndexOf("}") + 1)); } catch (e) {
-      return res.status(500).json({ success: false, error: "AI generated malformed JSON" });
+    let extractedData = extractJsonObjectFromModelText(rawText);
+
+    // Pre-write verification pass: if an image/PDF extraction fails net-pay or document-totals reconciliation,
+    // ask Claude once to re-verify column alignment before saving.
+    let extractionRetried = false;
+    let extractionRetryImproved = false;
+    const preCheck = evaluatePayrollPreWriteChecks(extractedData);
+    if ((fileData.type === "image" || fileData.type === "image_array") && preCheck.blockingCount > 0) {
+      extractionRetried = true;
+      try {
+        const discrepancyList = preCheck.summaryLines.slice(0, 12).map((line) => `- ${line}`).join("\n");
+        const verifyPrompt = `You previously extracted payroll figures from this document, but cross-column arithmetic checks flagged possible column-alignment errors:
+${discrepancyList}
+
+Please re-inspect EVERY column header and value across the ENTIRE width of the document carefully from left to right.
+Common pitfall on wide borderless payroll reports: "Employee pension" is often located several columns to the right of "Employer pension" and adjacent to all-zero columns such as Statutory Pay, Attachment Orders, or AVCs — do not read an adjacent 0.00 column instead of "Employee pension".
+Keep valid employee mappings from this list: ${namesString} (or "NEW_STARTER").
+Verify every employee row and the totals row so grossPay - paye - eeNic - studLoan - eePension equals takeHomePay (when shown).
+
+Return ONLY valid JSON matching the exact schema below:
+{
+  "period": "MMM YYYY",
+  "detectedColumns": ["Col 1", "Col 2"],
+  "totalsSource": "document" or "calculated",
+  "totals": {
+    "grossPay": 0,
+    "eeNic": 0,
+    "erNic": 0,
+    "studLoan": 0,
+    "eePension": 0,
+    "erPension": 0,
+    "paye": 0,
+    "takeHomePay": null,
+    "afterTaxDeductions": null,
+    "nonTaxableAdditions": null
+  },
+  "employees": [
+    {
+      "originalName": "Name on document",
+      "mappedName": "Matched Name from list or NEW_STARTER",
+      "grossPay": 0,
+      "eeNic": 0,
+      "erNic": 0,
+      "studLoan": 0,
+      "eePension": 0,
+      "erPension": 0,
+      "paye": 0,
+      "takeHomePay": null,
+      "afterTaxDeductions": null,
+      "nonTaxableAdditions": null
+    }
+  ]
+}`;
+        const retryMsg = await anthropic.messages.create({
+          model: "claude-sonnet-4-6",
+          max_tokens: 6000,
+          messages: [{ role: "user", content: buildDocContent(verifyPrompt) }],
+        });
+        await logClaudeUsage_(sheets, automationCommanderSheetId, payrollClientName || "", "payroll_extract_verify", retryMsg.usage?.input_tokens || 0, retryMsg.usage?.output_tokens || 0, "payroll_tool").catch(() => { });
+        const retryRaw = retryMsg.content[0].type === "text" ? retryMsg.content[0].text : "";
+        const retryData = extractJsonObjectFromModelText(retryRaw);
+        const retryCheck = evaluatePayrollPreWriteChecks(retryData);
+        if (Array.isArray(retryData?.employees) && retryData.employees.length > 0 && retryCheck.blockingCount < preCheck.blockingCount) {
+          extractedData = retryData;
+          extractionRetryImproved = true;
+        }
+      } catch (retryErr) {
+        console.warn("[Payroll Import] Non-fatal verification retry warning:", retryErr?.message || retryErr);
+      }
     }
 
-    console.log(`[Payroll Import] Client: ${payrollClientName}, Period: ${extractedData.period}, Employees: ${extractedData.employees?.length || 0}`);
+    console.log(`[Payroll Import] Client: ${payrollClientName}, Period: ${extractedData.period}, Employees: ${extractedData.employees?.length || 0}${extractionRetryImproved ? " (improved on retry)" : ""}`);
     if (extractedData.employees?.length > 0) {
       console.log("[Payroll Import] Sample extracted employee:", JSON.stringify(extractedData.employees[0], null, 2));
     }
@@ -1081,8 +1159,15 @@ Return ONLY valid JSON matching this exact structure:
       return res.status(200).json({ success: true, status: "CONFIRM_PERIOD", extractedData, fallback: `${months[d.getMonth()]} ${d.getFullYear()}` });
     }
 
+    const imageMeta = {
+      type: fileData.type,
+      width: Number.isFinite(Number(fileData.imageWidth)) ? Number(fileData.imageWidth) : null,
+      height: Number.isFinite(Number(fileData.imageHeight)) ? Number(fileData.imageHeight) : null,
+      pageCount: fileData.type === "image_array" && Array.isArray(fileData.data) ? fileData.data.length : 1,
+    };
+
     const resolvedClientName = targetClient || String(payrollClientName || "").trim();
-    const writeResult = await writePayrollDataToSheet_(sheets, payrollClientSheetId, extractedData, targetMonthStr, allEmployeeNames, resolvedClientName, Boolean(sessionUser?.isAdmin));
+    const writeResult = await writePayrollDataToSheet_(sheets, payrollClientSheetId, extractedData, targetMonthStr, allEmployeeNames, resolvedClientName, Boolean(sessionUser?.isAdmin), imageMeta);
     await redisClient.del(scopedKey).catch(() => { });
 
     const targetMonthKey = writeResult.targetMonthKey || monthStrToEomKey_(targetMonthStr);
@@ -1094,20 +1179,33 @@ Return ONLY valid JSON matching this exact structure:
       }).catch((e) => console.warn("[Payroll Import] Non-fatal recordEomPayrollImport_ warning:", e?.message));
     }
 
-    if (writeResult.writeSuccess && writeResult.requiresForecastResolution) {
+    if (writeResult.writeSuccess && (writeResult.requiresForecastResolution || writeResult.hasBlockingValidationWarnings)) {
       return res.status(200).json({
         success: true,
         status: "ACTION_REQUIRED",
+        eomTaskAutoCompleted: false,
+        extractionRetried,
+        extractionRetryImproved,
         extractedData,
         ...writeResult,
       });
     }
 
+    let eomTaskAutoCompleted = false;
     if (writeResult.writeSuccess && automationCommanderSheetId) {
       const payrollWorkMonthKey = eomTargetMonthToWorkMonth_(targetMonthKey);
       await autoCompleteLinkedEomTask_(sheets, automationCommanderSheetId, resolvedClientName, "salaries", payrollWorkMonthKey);
+      eomTaskAutoCompleted = true;
     }
-    return res.status(200).json({ success: true, status: "COMPLETE", extractedData, ...writeResult });
+    return res.status(200).json({
+      success: true,
+      status: "COMPLETE",
+      eomTaskAutoCompleted,
+      extractionRetried,
+      extractionRetryImproved,
+      extractedData,
+      ...writeResult,
+    });
   } catch (err) {
     if (scopedKey) await redisClient.del(scopedKey).catch(() => { });
     return res.status(500).json({ success: false, error: sessionUser?.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.") });

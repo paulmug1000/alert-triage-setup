@@ -176,8 +176,13 @@ export function useTools({
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
-          const b64 = canvas.toDataURL("image/jpeg").split(",")[1];
-          uploadAndDetect(id, { data: b64, type: "image", fileName: file.name }, file.name, toolType);
+          const b64 = canvas.toDataURL("image/jpeg", 0.95).split(",")[1];
+          uploadAndDetect(
+            id,
+            { data: b64, type: "image", fileName: file.name, imageWidth: img.width, imageHeight: img.height },
+            file.name,
+            toolType
+          );
         } finally {
           URL.revokeObjectURL(objectUrl);
         }
@@ -244,7 +249,7 @@ export function useTools({
         updateToolsFile(id, { processStatus: "confirm_period", pendingConfirm: { extractedData: d.extractedData, fallback: d.fallback }, processMsg: "" });
         return;
       }
-      if (d.status === "ACTION_REQUIRED" || d.requiresForecastResolution) {
+      if (d.status === "ACTION_REQUIRED" || d.requiresForecastResolution || d.hasBlockingValidationWarnings) {
         updateToolsFile(id, {
           processStatus: "action_required",
           result: { ...d, resolvedForecastEmployees: [] },
@@ -295,7 +300,7 @@ export function useTools({
 
     const currentBlocking = targetFile.result.blockingForecastEmployees || [];
     const remainingAfter = currentBlocking.filter(b => b.sheetRow !== emp.sheetRow);
-    const completeTask = remainingAfter.length === 0;
+    const completeTask = remainingAfter.length === 0 && !targetFile.result.hasBlockingValidationWarnings;
 
     const res = await fetch("/api/triage", {
       method: "POST",
@@ -334,7 +339,7 @@ export function useTools({
       ];
       return {
         ...f,
-        processStatus: nextBlocking.length === 0 ? "complete" : "action_required",
+        processStatus: (nextBlocking.length === 0 && !f.result.hasBlockingValidationWarnings) ? "complete" : "action_required",
         result: {
           ...f.result,
           blockingForecastEmployees: nextBlocking,

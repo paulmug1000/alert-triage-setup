@@ -45,6 +45,12 @@ import {
 } from "./phase8BridgeLayoutService.js";
 import { commitDirectRelationalProjectionToEngine_ } from "./masterEngineService.js";
 import { evaluateSafeArithmetic, sanitizeFormulaInput } from "../utils/helpers.js";
+import {
+  buildPayrollValidationReport,
+  computePreviousYearMonthKey,
+  normalizePayrollEmployee,
+  parsePayrollNumber,
+} from "./payrollImportValidation.js";
 
 const VIEW_PAGE_SIZE = 1000;
 async function fetchAllClientRowsPaged_(buildQuery) {
@@ -1236,64 +1242,6 @@ export async function saveCashflowReconCellsDirect({
   };
 }
 
-function parsePayrollNumberLocal_(val) {
-  if (val === null || val === undefined || val === "") return 0;
-  if (typeof val === "number") return Number.isNaN(val) ? 0 : val;
-  const clean = String(val).replace(/[£$, ]/g, "").trim();
-  if (clean === "" || clean === "-") return 0;
-  const parsed = parseFloat(clean);
-  return Number.isNaN(parsed) ? 0 : parsed;
-}
-
-function normalizePayrollEmployeeLocal_(emp) {
-  if (!emp || typeof emp !== "object") return {};
-  const grossPay = parsePayrollNumberLocal_(
-    emp.grossPay ?? emp.grossEarnings ?? emp.gross_earnings ?? emp.gross ?? emp.totalEarnings ?? emp.total_earnings ?? emp.basicPay ?? emp.salary
-  );
-  const eeNic = parsePayrollNumberLocal_(
-    emp.eeNic ?? emp.eeNics ?? emp.ee_nic ?? emp.ee_nics ?? emp.employeeNic ?? emp.employee_nic ?? emp.nicEe
-  );
-
-  let erNic = 0;
-  if (emp.erNic !== undefined && emp.erNic !== null) {
-    erNic = parsePayrollNumberLocal_(emp.erNic);
-  } else if (
-    emp.erNicClass1 !== undefined || emp.erNic_class1 !== undefined || emp.er_nic_class_1 !== undefined ||
-    emp["er nic - class 1"] !== undefined || emp["er nic - class 1a"] !== undefined ||
-    emp.erNicClass1a !== undefined || emp.erNicClass1A !== undefined
-  ) {
-    const c1 = parsePayrollNumberLocal_(emp.erNicClass1 ?? emp.erNic_class1 ?? emp.er_nic_class_1 ?? emp["er nic - class 1"]);
-    const c1a = parsePayrollNumberLocal_(emp.erNicClass1a ?? emp.erNicClass1A ?? emp.erNic_class1a ?? emp.er_nic_class_1a ?? emp["er nic - class 1a"]);
-    erNic = c1 + c1a;
-  } else {
-    erNic = parsePayrollNumberLocal_(emp.erNics ?? emp.er_nic ?? emp.er_nics ?? emp.employerNic ?? emp.employer_nic ?? emp.nicEr);
-  }
-
-  const studLoan = parsePayrollNumberLocal_(
-    emp.studLoan ?? emp.studentLoan ?? emp.studentLoans ?? emp.stud_loan ?? emp.student_loans ?? emp.postgradLoan
-  );
-  const eePension = parsePayrollNumberLocal_(
-    emp.eePension ?? emp.ee_pension ?? emp.employeePension ?? emp.employee_pension ?? emp.pensionEe
-  );
-  const erPension = parsePayrollNumberLocal_(
-    emp.erPension ?? emp.er_pension ?? emp.employerPension ?? emp.employer_pension ?? emp.pensionEr
-  );
-  const paye = parsePayrollNumberLocal_(
-    emp.paye ?? emp.tax ?? emp.incomeTax ?? emp.income_tax
-  );
-
-  return {
-    ...emp,
-    grossPay,
-    eeNic,
-    erNic,
-    studLoan,
-    eePension,
-    erPension,
-    paye,
-  };
-}
-
 function isDateMatchLocal_(sheetHeader, aiDate) {
   if (!sheetHeader || !aiDate) return false;
   const s1 = String(sheetHeader).toLowerCase();
@@ -1324,6 +1272,7 @@ export async function importPayrollMonthDirect({
   allEmployeeNames = [],
   helpers = {},
   isAdmin = true,
+  imageMeta = null,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
@@ -1336,7 +1285,7 @@ export async function importPayrollMonthDirect({
       helpers.monthStrToEomKey_ ? Promise.resolve(helpers) : import("./eomTools.js"),
     ]);
 
-  const normalizePayrollEmployee_ = helpers.normalizePayrollEmployee_ || normalizePayrollEmployeeLocal_;
+  const normalizePayrollEmployee_ = helpers.normalizePayrollEmployee_ || normalizePayrollEmployee;
   const isDateMatchJs_ = helpers.isDateMatchJs_ || isDateMatchLocal_;
   const parseHeaderMonthMeta_ = helpers.parseHeaderMonthMeta_ || salParseHeaderMeta;
   const findForecastOnlyEmployeesInMonth_ = helpers.findForecastOnlyEmployeesInMonth_ || salFindForecastOnly;
@@ -1415,6 +1364,9 @@ export async function importPayrollMonthDirect({
         erPension: emp.erPension || 0,
         eePension: emp.eePension || 0,
         paye: emp.paye || 0,
+        takeHomePay: emp.takeHomePay ?? null,
+        afterTaxDeductions: emp.afterTaxDeductions ?? null,
+        nonTaxableAdditions: emp.nonTaxableAdditions ?? null,
         status: "new_starter",
         written: false,
       });
@@ -1439,6 +1391,9 @@ export async function importPayrollMonthDirect({
         erPension: emp.erPension || 0,
         eePension: emp.eePension || 0,
         paye: emp.paye || 0,
+        takeHomePay: emp.takeHomePay ?? null,
+        afterTaxDeductions: emp.afterTaxDeductions ?? null,
+        nonTaxableAdditions: emp.nonTaxableAdditions ?? null,
         status: "unmatched",
         written: false,
       });
@@ -1527,6 +1482,9 @@ export async function importPayrollMonthDirect({
       erPension: emp.erPension || 0,
       eePension: emp.eePension || 0,
       paye: emp.paye || 0,
+      takeHomePay: emp.takeHomePay ?? null,
+      afterTaxDeductions: emp.afterTaxDeductions ?? null,
+      nonTaxableAdditions: emp.nonTaxableAdditions ?? null,
       status: "matched",
       written: true,
     });
@@ -1621,6 +1579,38 @@ export async function importPayrollMonthDirect({
   });
 
   const targetMonthKey = monthMeta ? `${monthMeta.year}-${String(monthMeta.monthIdx + 1).padStart(2, "0")}` : monthStrToEomKey_(targetMonthStr);
+
+  // Build prior-month actuals map for pension continuity validation (zero extra queries).
+  const priorMonthByEmployee = new Map();
+  const prevYm = computePreviousYearMonthKey(targetMonthKey);
+  const prevStartColIdx =
+    (prevYm && ymLookups.Salaries?.baseYmToCol?.get(prevYm)) ??
+    (startColIdx0 >= 18 ? startColIdx0 - 7 : -1);
+  if (Number.isInteger(prevStartColIdx) && prevStartColIdx >= 11) {
+    for (const e of empRows || []) {
+      const prevOverrides = resolveSemanticSalariesColMap_(e, "monthly_ym_overrides", "monthly_overrides", ymLookups.Salaries);
+      const prevData = {
+        grossPay: parsePayrollNumber(prevOverrides[String(prevStartColIdx)]),
+        eePension: parsePayrollNumber(prevOverrides[String(prevStartColIdx + 4)]),
+        erPension: parsePayrollNumber(prevOverrides[String(prevStartColIdx + 5)]),
+      };
+      if (e.id) priorMonthByEmployee.set(e.id, prevData);
+      const empNm = String(e.employee_name || e.raw_scalars?.["0"] || "").trim().toLowerCase();
+      if (empNm && !priorMonthByEmployee.has(empNm)) priorMonthByEmployee.set(empNm, prevData);
+    }
+  }
+
+  const validationReport = buildPayrollValidationReport({
+    extractedData,
+    importedEmployees,
+    columnsSummary,
+    totalsCheck,
+    totalsSource,
+    priorMonthByEmployee,
+    imageMeta,
+    isAdmin,
+  });
+
   const blockingForecastEmployees = forecastOnlyEmployees.map((emp) => {
     const matchedEmp =
       (emp.sheetRow ? empByRow.get(Number(emp.sheetRow)) : null) ||
@@ -1657,9 +1647,14 @@ export async function importPayrollMonthDirect({
     unmatched,
     totalsSource,
     totalsCheck,
-    importedEmployees,
-    columnsSummary,
-    allMatch: totalsCheck.every((c) => c.reconciled) && columnsSummary.every((c) => c.reconciled),
+    importedEmployees: validationReport.importedEmployees,
+    columnsSummary: validationReport.columnsSummary,
+    netPayChecks: validationReport.netPayChecks,
+    validationWarnings: validationReport.validationWarnings,
+    hasBlockingValidationWarnings: validationReport.hasBlockingValidationWarnings,
+    blockingValidationCount: validationReport.blockingValidationCount,
+    advisoryValidationCount: validationReport.advisoryValidationCount,
+    allMatch: validationReport.allMatch,
   };
 }
 

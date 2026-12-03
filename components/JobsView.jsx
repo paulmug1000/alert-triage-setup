@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import dynamic from "next/dynamic";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import Skeleton, { PmaJobsTableSkeleton } from "./Skeleton";
@@ -15,6 +16,8 @@ import NoteIndicatorButton from "./NoteIndicatorButton";
 import CrmSyncBadge, { CrmSyncIcon } from "./CrmSyncBadge";
 import ExternalSheetLinkModal, { ExternalSheetSyncIcon } from "./ExternalSheetLinkModal";
 import PlaceholderPill, { isAutoPlaceholder, generatePlaceholderInvoiceRef, generateManualPlaceholderInvoiceRef } from "./PlaceholderPill";
+
+const JobDetailModal = dynamic(() => import("./JobDetailModal"), { ssr: false });
 import { useJobs } from "../hooks/useJobs";
 import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
@@ -1519,6 +1522,7 @@ export default function JobsView({
   const [assignModalConfig, setAssignModalConfig] = useState(null); // null | { itemType, job }
   const [retainersEditJob, setRetainersEditJob] = useState(null);
   const [convertVarRetainerTarget, setConvertVarRetainerTarget] = useState(null);
+  const [selectedJobForDetail, setSelectedJobForDetail] = useState(null);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [searchScope, setSearchScope] = useState("all");
@@ -1942,6 +1946,7 @@ export default function JobsView({
       jobClient: parentRow.client || job.client,
       slotLabel: "New placeholder",
       tabName: parentRow.tabName || job.tabName || (filterType === "pipeline" ? "Pipeline" : "Confirmed"),
+      jobUuid: parentRow.jobUuid || job.jobUuid || null,
       job
     });
   };
@@ -3188,10 +3193,13 @@ export default function JobsView({
         return {
           ...p,
           jobUuid: m.jobUuid || p.jobUuid || null,
+          isJobCosting: Boolean(m.isJobCosting),
           externalSheetLinks: m.externalSheetLinks || p.externalSheetLinks || null,
           isRevOverridden: Boolean(m.varRetainerMeta?.overrideRev),
           isDcOverridden: Boolean(m.varRetainerMeta?.overrideDc),
           varRetainerMeta: m.varRetainerMeta,
+          sourceRows: m.rows || [p],
+          invoiceSlots: (m.rows || []).flatMap((rr) => (rr.invoiceSlots || []).map((is) => ({ ...is, rowNum: rr.rowNum }))),
           expenseSlots: (m.rows || []).flatMap((rr) => (rr.expenseSlots || []).map((es) => ({ ...es, rowNum: rr.rowNum }))),
         };
       });
@@ -3961,8 +3969,21 @@ export default function JobsView({
         <DirectCostsEditModal
           editSlot={directCostsEditSlot}
           client={jobsClient}
+          availableJobs={(jobsData || []).filter(
+            (j) => String(j.tabName || j.rows?.[0]?.tabName || "Confirmed").toLowerCase() === String(directCostsEditSlot.tabName || "Confirmed").toLowerCase()
+          )}
+          isAdmin={isAdmin}
+          hasAccountingIntegration={hasAccountingIntegration}
           onClose={() => setDirectCostsEditSlot(null)}
           onMarkPullPending={(masterId) => (outgoingsPullPendingRef.current = masterId)}
+          onExpenseMoved={async () => {
+            invalidateClientJobCaches();
+            await loadJobsData(jobsClient, "All", true);
+          }}
+          onExpenseDeleted={async () => {
+            invalidateClientJobCaches();
+            await loadJobsData(jobsClient, "All", true);
+          }}
           onUpdateJobs={(rNum, sNum, newData, resData) => {
             invalidateClientJobCaches();
             if (directCostsEditSlot?.createNewRow || resData?.placeholderAdjustment?.newChildRowCreated) {
@@ -5986,16 +6007,40 @@ export default function JobsView({
                                                 <th style={{ padding: "6px 8px", textAlign: "right" }}>Direct costs</th>
                                                 <th style={{ padding: "6px 8px" }}>Invoices</th>
                                                 <th style={{ padding: "6px 8px" }}>Direct bills</th>
+                                                <th style={{ padding: "6px 8px", textAlign: "right" }}>Actions</th>
                                               </tr>
                                             </thead>
                                             <tbody>
                                               {(job.varSeriesMonths || []).map((mr, mIdx) => {
                                                 const mLabel = getRetainerRowMonthLabel(mr, mIdx, job);
+                                                const mrSourceRows = mr.sourceRows || [mr];
+                                                const mrJobObj = {
+                                                  ...mr,
+                                                  client: mr.client || job.client,
+                                                  jobName: mr.jobName || job.jobName,
+                                                  rows: mrSourceRows,
+                                                  isJobCosting: Boolean(mr.isJobCosting || job.isJobCosting),
+                                                };
                                                 const realInvs = (mr.invoiceSlots || []).filter((s) => {
                                                   const r = String(s.ref || "").trim();
                                                   const st = String(s.status || "").trim().toLowerCase();
                                                   return (r && !isPlaceholderInvoice(r, st)) || st.includes("sent") || st.includes("paid");
                                                 });
+                                                const realExpsTotal = (mr.expenseSlots || []).reduce((sum, es) => {
+                                                  const d = String(es.description || "").trim();
+                                                  const tid = String(es.transactionId || "").trim();
+                                                  if ((tid || d) && !isPlaceholderExpense(tid, d, es.status)) {
+                                                    return sum + (parseFloat(stripCurrency(es.amount)) || 0);
+                                                  }
+                                                  return sum;
+                                                }, 0);
+                                                const mrMetrics = {
+                                                  revenue: parseFloat(stripCurrency(mr.revenue)) || 0,
+                                                  rechargedExpenses: parseFloat(stripCurrency(mr.rechargedExpenses)) || 0,
+                                                  directCosts: parseFloat(stripCurrency(mr.directCosts)) || 0,
+                                                  realInvoiced: realInvs.reduce((sum, s) => sum + (parseFloat(stripCurrency(s.amount)) || 0), 0),
+                                                  realCostsReceived: realExpsTotal,
+                                                };
                                                 const visibleExpSlots = (mr.expenseSlots || []).filter((es) =>
                                                   (es.description && String(es.description).trim() !== "") ||
                                                   (es.transactionId && String(es.transactionId).trim() !== "") ||
@@ -6123,7 +6168,9 @@ export default function JobsView({
                                                                     jobName: mr.jobName || job.jobName,
                                                                     slotLabel: s.ref ? `#${s.ref}` : "Placeholder",
                                                                     tabName: "Confirmed",
-                                                                    job,
+                                                                    jobUuid: mr.jobUuid || null,
+                                                                    invoiceUuid: s.invoiceUuid || null,
+                                                                    job: mrJobObj,
                                                                   });
                                                                 }}
                                                                 style={{
@@ -6165,6 +6212,9 @@ export default function JobsView({
                                                                     jobName: mr.jobName || job.jobName,
                                                                     slotLabel: billLabel,
                                                                     tabName: "Confirmed",
+                                                                    jobUuid: mr.jobUuid || null,
+                                                                    expenseUuid: es.expenseUuid || null,
+                                                                    job: mrJobObj,
                                                                   });
                                                                 }}
                                                                 style={{
@@ -6186,6 +6236,70 @@ export default function JobsView({
                                                       ) : (
                                                         <span style={{ color: "#94a3b8" }}>—</span>
                                                       )}
+                                                    </td>
+                                                    <td style={{ padding: "7px 8px", textAlign: "right", whiteSpace: "nowrap" }}>
+                                                      <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                                                        {hasAccountingIntegration && !auth?.user?.isReadOnly && (
+                                                          <button
+                                                            type="button"
+                                                            onClick={(e) => {
+                                                              e.stopPropagation();
+                                                              setAssignModalConfig({
+                                                                itemType: "directCost",
+                                                                job: mrJobObj,
+                                                                metrics: mrMetrics,
+                                                                isRetainer: false,
+                                                              });
+                                                            }}
+                                                            style={{
+                                                              padding: "3px 8px",
+                                                              borderRadius: "5px",
+                                                              border: "1px solid #bfdbfe",
+                                                              background: "#eff6ff",
+                                                              color: "#1d4ed8",
+                                                              fontSize: "11px",
+                                                              fontWeight: "600",
+                                                              cursor: "pointer",
+                                                            }}
+                                                          >
+                                                            Assign direct cost
+                                                          </button>
+                                                        )}
+                                                        <button
+                                                          type="button"
+                                                          onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            const rawCode = String(mr.projectCode || job.projectCode || "").trim();
+                                                            const cleanCode = ["-", "n/a", "none"].includes(rawCode.toLowerCase()) ? "" : rawCode;
+                                                            setSelectedJobForDetail({
+                                                              client: mr.client || job.client,
+                                                              endClientName: mr.client || job.client,
+                                                              jobName: mr.jobName || job.jobName,
+                                                              projectCode: cleanCode,
+                                                              jobUuid: mr.jobUuid || null,
+                                                              rowNum: mr.rowNum,
+                                                              tabName: "Confirmed",
+                                                              clientSheetId: jobsClient?.clientSheetId,
+                                                              masterSheetId: jobsClient?.masterSheetId,
+                                                              clientName: jobsClient?.clientName,
+                                                              crmTool: jobsClient?.crmTool,
+                                                              crmDrives: jobsClient?.crmDrives,
+                                                            });
+                                                          }}
+                                                          style={{
+                                                            padding: "3px 8px",
+                                                            borderRadius: "5px",
+                                                            border: "1px solid #cbd5e1",
+                                                            background: "#ffffff",
+                                                            color: "#475569",
+                                                            fontSize: "11px",
+                                                            fontWeight: "600",
+                                                            cursor: "pointer",
+                                                          }}
+                                                        >
+                                                          Edit job
+                                                        </button>
+                                                      </div>
                                                     </td>
                                                   </tr>
                                                 );
@@ -7131,6 +7245,9 @@ export default function JobsView({
                                                               jobClient: targetSlotItem.row?.client || parentRow.client || job.client,
                                                               slotLabel: item.label,
                                                               tabName: item.row?.tabName || parentRow.tabName || job.tabName || (filterType === "pipeline" ? "Pipeline" : "Confirmed"),
+                                                              jobUuid: parentRow.jobUuid || job.jobUuid || null,
+                                                              expenseUuid: targetSlotItem.slot?.expenseUuid || null,
+                                                              job,
                                                             });
                                                           }}
                                                           style={{
@@ -7238,6 +7355,9 @@ export default function JobsView({
                                                             jobClient: item.row?.client || parentRow.client || job.client,
                                                             slotLabel: item.label,
                                                             tabName: item.row?.tabName || parentRow.tabName || job.tabName || (filterType === "pipeline" ? "Pipeline" : "Confirmed"),
+                                                            jobUuid: parentRow.jobUuid || job.jobUuid || null,
+                                                            expenseUuid: slot?.expenseUuid || null,
+                                                            job,
                                                           });
                                                         }}
                                                         style={{
@@ -7892,6 +8012,24 @@ export default function JobsView({
             }
             invalidateClientJobCaches();
             await loadJobsData(jobsClient, effectiveViewMode === "legacy" ? (jobsTab || "Confirmed") : "All", true);
+          }}
+        />
+      )}
+      {selectedJobForDetail && (
+        <JobDetailModal
+          isOpen={Boolean(selectedJobForDetail)}
+          target={selectedJobForDetail}
+          isAdmin={isAdmin}
+          onMarkPullPending={(masterId) => (outgoingsPullPendingRef.current = masterId)}
+          onClose={async (saved) => {
+            setSelectedJobForDetail(null);
+            if (saved && jobsClient) {
+              invalidateClientJobCaches();
+              await loadJobsData(jobsClient, effectiveViewMode === "legacy" ? (jobsTab || "Confirmed") : "All", true);
+            }
+          }}
+          onJobSaved={() => {
+            invalidateClientJobCaches();
           }}
         />
       )}

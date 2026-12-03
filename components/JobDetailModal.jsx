@@ -1149,7 +1149,9 @@ export default function JobDetailModal({
       jobName: parentRow.jobName || job.jobName,
       jobClient: parentRow.client || job.client,
       slotLabel: "New placeholder",
-      tabName
+      tabName,
+      jobUuid: parentRow.jobUuid || job.jobUuid || null,
+      job
     });
   };
 
@@ -1741,8 +1743,29 @@ export default function JobDetailModal({
         <DirectCostsEditModal
           editSlot={directCostsEditSlot}
           client={resolvedClientInfo.client || target.client}
+          availableJobs={(allJobs || []).filter(
+            (j) => String(j.tabName || j.rows?.[0]?.tabName || "Confirmed").toLowerCase() === String(directCostsEditSlot.tabName || tabName || "Confirmed").toLowerCase()
+          )}
+          isAdmin={isAdmin}
+          hasAccountingIntegration={hasAccountingIntegration}
           onClose={() => setDirectCostsEditSlot(null)}
           onMarkPullPending={(masterId) => onMarkPullPending && onMarkPullPending(masterId)}
+          onExpenseMoved={() => {
+            hasSavedChangesRef.current = true;
+            if (typeof onJobSaved === "function") onJobSaved({ rowNum: parentRow?.rowNum, subModalSaved: true });
+            if (typeof onSaved === "function") onSaved({ rowNum: parentRow?.rowNum, subModalSaved: true });
+            setRecentlySaved(true);
+            setTimeout(() => setRecentlySaved(false), 3000);
+            setReloadTrigger((prev) => prev + 1);
+          }}
+          onExpenseDeleted={() => {
+            hasSavedChangesRef.current = true;
+            if (typeof onJobSaved === "function") onJobSaved({ rowNum: parentRow?.rowNum, subModalSaved: true });
+            if (typeof onSaved === "function") onSaved({ rowNum: parentRow?.rowNum, subModalSaved: true });
+            setRecentlySaved(true);
+            setTimeout(() => setRecentlySaved(false), 3000);
+            setReloadTrigger((prev) => prev + 1);
+          }}
           onUpdateJobs={(rNum, sNum, newData) => {
             hasSavedChangesRef.current = true;
             if (typeof onJobSaved === "function") onJobSaved({ rowNum: rNum, subModalSaved: true });
@@ -3924,7 +3947,10 @@ export default function JobDetailModal({
                                     jobName: targetSlotItem.row?.jobName || parentRow.jobName || job.jobName,
                                     jobClient: targetSlotItem.row?.client || parentRow.client || job.client,
                                     slotLabel: item.label,
-                                    tabName
+                                    tabName,
+                                    jobUuid: parentRow.jobUuid || job.jobUuid || null,
+                                    expenseUuid: targetSlotItem.slot?.expenseUuid || null,
+                                    job,
                                   });
                                 }}
                                 style={{
@@ -4031,7 +4057,10 @@ export default function JobDetailModal({
                                   jobName: item.row.jobName || parentRow.jobName || job.jobName,
                                   jobClient: item.row.client || parentRow.client || job.client,
                                   slotLabel: item.label,
-                                  tabName
+                                  tabName,
+                                  jobUuid: parentRow.jobUuid || job.jobUuid || null,
+                                  expenseUuid: slot?.expenseUuid || null,
+                                  job,
                                 });
                               }}
                               style={{

@@ -2317,6 +2317,60 @@ export default function CashflowWorkbenchView({
     return list;
   }, [bankTxns, filterAccount, filterCategory, searchTerm, groupByAccount, defaultAccount, getResolvedCategory]);
 
+  // Search-filtered non-cash P&L additions
+  const filteredNonCashUnreconItems = useMemo(() => {
+    if (!searchTerm) return nonCashUnreconItems;
+    const q = searchTerm.toLowerCase().trim();
+    const tokens = q.split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return nonCashUnreconItems;
+
+    return nonCashUnreconItems.filter(u => {
+      const outNum = parseAmount(u.outAmount || u.outAmt);
+      const inNum = parseAmount(u.inAmount || u.inAmt);
+      const rawNum = parseAmount(u.amount);
+      const displayNum = outNum || inNum || rawNum;
+      const outStr = outNum > 0 ? formatAmount2DP(outNum).toLowerCase() : "";
+      const inStr = inNum > 0 ? formatAmount2DP(inNum).toLowerCase() : "";
+      const amtStr = displayNum > 0 ? formatAmount2DP(displayNum).toLowerCase() : "";
+      const searchableText = [
+        u.payee,
+        u.particulars,
+        u.reference,
+        u.plCategory,
+        u.category,
+        u.accountName,
+        formatDateDMmmYy(u.date),
+        u.date,
+        outStr,
+        inStr,
+        amtStr,
+        outNum > 0 ? String(outNum) : "",
+        inNum > 0 ? String(inNum) : "",
+        displayNum > 0 ? String(displayNum) : "",
+        "non-cash",
+        "unreconciled",
+        "p&l"
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+
+      return tokens.every(token => {
+        if (searchableText.includes(token)) return true;
+        const cleanToken = token.replace(/[£,]/g, "");
+        if (/^\d+(\.\d{1,2})?$/.test(cleanToken)) {
+          const searchVal = parseFloat(cleanToken);
+          if (!isNaN(searchVal)) {
+            if (outNum > 0 && Math.abs(outNum - searchVal) < 0.009) return true;
+            if (inNum > 0 && Math.abs(inNum - searchVal) < 0.009) return true;
+            if (displayNum > 0 && Math.abs(displayNum - searchVal) < 0.009) return true;
+          }
+        }
+        return false;
+      });
+    });
+  }, [nonCashUnreconItems, searchTerm]);
+
   // Dynamic Category Counts
   const catCounts = useMemo(() => {
     const counts = { ALL: bankTxns.length, Unreconciled: 0 };
@@ -2328,11 +2382,16 @@ export default function CashflowWorkbenchView({
     return counts;
   }, [bankTxns, getResolvedCategory]);
 
-  // Categories shown as quick filter chips: standard plus any active category with transactions
-  const availableFilterCategories = useMemo(() => {
-    const standard = ["ALL", "Revenue", "Outgoings", "Contractors", "Direct costs", "Salaries", "Transfer", "Pension", "Unreconciled"];
-    const extras = Object.keys(catCounts).filter(k => k !== "ALL" && k !== "Unreconciled" && !standard.includes(k) && catCounts[k] > 0);
-    return [...standard, ...extras];
+  // Options for the Cashflow category filter drop-down
+  const categoryFilterOptions = useMemo(() => {
+    const extras = Object.keys(catCounts).filter(
+      k => k !== "ALL" && k !== "Unreconciled" && !VALID_RECON_CATEGORIES.includes(k) && catCounts[k] > 0
+    );
+    const list = [...VALID_RECON_CATEGORIES, ...extras];
+    if ((catCounts.Unreconciled || 0) > 0) {
+      list.push("Unreconciled");
+    }
+    return list;
   }, [catCounts]);
 
   // Review Transactions for Guided Setup Step 4
@@ -2544,6 +2603,30 @@ export default function CashflowWorkbenchView({
                     <span>Bank transactions</span>
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                    <select
+                      value={filterCategory}
+                      onChange={e => setFilterCategory(e.target.value)}
+                      aria-label="Filter by cashflow category"
+                      title="Filter transactions by cashflow category"
+                      style={{
+                        padding: "4px 8px",
+                        fontSize: "11px",
+                        fontWeight: "600",
+                        borderRadius: "5px",
+                        border: "1px solid #cbd5e1",
+                        background: "#ffffff",
+                        color: "#1e293b",
+                        cursor: "pointer",
+                        maxWidth: "170px"
+                      }}
+                    >
+                      <option value="ALL">All categories ({bankTxns.length})</option>
+                      {categoryFilterOptions.map(cat => (
+                        <option key={cat} value={cat}>
+                          {cat} ({catCounts[cat] || 0})
+                        </option>
+                      ))}
+                    </select>
                     {distinctAccounts.length > 0 && (
                       <select
                         value={filterAccount}
@@ -2618,7 +2701,11 @@ export default function CashflowWorkbenchView({
                   </div>
                   {searchTerm && (
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "4px", fontSize: "10px", color: "#64748b" }}>
-                      <span>Showing {filteredTxns.length} of {bankTxns.length} transactions for &ldquo;{searchTerm}&rdquo;</span>
+                      <span>
+                        {nonCashUnreconItems.length > 0
+                          ? `Showing ${filteredTxns.length} of ${bankTxns.length} transactions and ${filteredNonCashUnreconItems.length} of ${nonCashUnreconItems.length} non-cash additions for “${searchTerm}”`
+                          : `Showing ${filteredTxns.length} of ${bankTxns.length} transactions for “${searchTerm}”`}
+                      </span>
                       <button
                         type="button"
                         onClick={() => setSearchTerm("")}
@@ -2633,158 +2720,12 @@ export default function CashflowWorkbenchView({
 
               {/* Table */}
               <div style={{ flex: 1, minHeight: 0, overflowY: "auto", overflowX: "hidden" }}>
-                {nonCashUnreconItems.length > 0 && (
-                  <div style={{
-                    margin: "10px",
-                    border: "1px solid #ddd6fe",
-                    borderRadius: "8px",
-                    background: "#faf5ff",
-                    overflow: "hidden"
-                  }}>
-                    <div style={{
-                      padding: "8px 10px",
-                      background: "#f5f3ff",
-                      borderBottom: "1px solid #ddd6fe",
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      gap: "8px",
-                      flexWrap: "wrap"
-                    }}>
-                      <div>
-                        <div style={{ fontSize: "11.5px", fontWeight: "700", color: "#5b21b6" }}>
-                          Non-cash P&amp;L additions ({nonCashUnreconItems.length})
-                        </div>
-                        <div style={{ fontSize: "10px", color: "#6d28d9" }}>
-                          Excluded from cash flow totals; included in P&amp;L expenses until reconciled.
-                        </div>
-                      </div>
-                    </div>
-                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "10.5px", tableLayout: "fixed", background: "#ffffff" }}>
-                      <thead>
-                        <tr style={{ color: "#5b21b6", background: "#faf5ff", borderBottom: "1px solid #ede9fe" }}>
-                          <th style={{ padding: "5px 6px", textAlign: "left", width: "65px" }}>Date</th>
-                          <th style={{ padding: "5px 6px", textAlign: "left" }}>Payee &amp; account</th>
-                          <th style={{ padding: "5px 4px", textAlign: "right", width: "68px" }}>Amount</th>
-                          <th style={{ padding: "5px 6px", textAlign: "left", width: "165px" }}>P&amp;L category &amp; VAT</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {nonCashUnreconItems.map((u, uIdx) => {
-                          const isOutflow = parseAmount(u.outAmount) > 0 || (parseAmount(u.inAmount) === 0 && u.isNegative !== false);
-                          const displayAmt = parseAmount(u.outAmount) || parseAmount(u.inAmount) || parseAmount(u.amount);
-                          return (
-                            <tr key={u.id || u.rowNum || `nc_${uIdx}`} style={{ borderBottom: "1px solid #f3e8ff" }}>
-                              <td style={{ padding: "5px 6px", color: "#64748b", whiteSpace: "nowrap", fontSize: "10px" }}>
-                                <div>{formatDateDMmmYy(u.date)}</div>
-                                <button
-                                  type="button"
-                                  onClick={() => handlePromptDeleteUnrecon(u)}
-                                  title="Remove unreconciled item"
-                                  style={{
-                                    marginTop: "2px",
-                                    background: "transparent",
-                                    border: "none",
-                                    color: "#dc2626",
-                                    cursor: "pointer",
-                                    padding: "1px 4px",
-                                    fontSize: "11px",
-                                    fontWeight: "700",
-                                    borderRadius: "3px",
-                                    display: "inline-flex",
-                                    alignItems: "center",
-                                    justifyContent: "center",
-                                    lineHeight: 1
-                                  }}
-                                  onMouseEnter={e => e.currentTarget.style.backgroundColor = "#fee2e2"}
-                                  onMouseLeave={e => e.currentTarget.style.backgroundColor = "transparent"}
-                                >
-                                  ✕
-                                </button>
-                              </td>
-                              <td style={{ padding: "5px 6px", color: "#1e293b", minWidth: 0, overflow: "hidden" }}>
-                                <div style={{ fontWeight: "600", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                  {u.payee || u.particulars || "—"}
-                                </div>
-                                {u.particulars && u.particulars !== u.payee && (
-                                  <div style={{ fontSize: "9.5px", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                    {u.particulars}
-                                  </div>
-                                )}
-                                <div style={{ display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap", marginTop: "2px" }}>
-                                  {u.accountName && (
-                                    <span style={{ fontSize: "9px", padding: "1px 5px", background: "#f5f3ff", color: "#6d28d9", borderRadius: "3px", border: "1px solid #ddd6fe", fontWeight: "600" }}>
-                                      {u.accountName}
-                                    </span>
-                                  )}
-                                  <span style={{ fontSize: "9px", padding: "1px 5px", background: "#ede9fe", color: "#5b21b6", borderRadius: "3px", fontWeight: "700" }}>
-                                    P&amp;L only
-                                  </span>
-                                </div>
-                              </td>
-                              <td style={{ padding: "5px 4px", textAlign: "right", fontWeight: "600", whiteSpace: "nowrap", color: isOutflow ? "#b91c1c" : "#15803d" }}>
-                                {formatAmount2DP(displayAmt)}
-                              </td>
-                              <td style={{ padding: "5px 6px" }}>
-                                <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-                                  <select
-                                    value={u.plCategory || ""}
-                                    onChange={e => handleUnreconCategoryChange(u, e.target.value)}
-                                    title="Assign P&L category"
-                                    style={{
-                                      flex: 1,
-                                      minWidth: 0,
-                                      padding: "2px 3px",
-                                      fontSize: "9.5px",
-                                      borderRadius: "4px",
-                                      border: `1px solid ${!u.plCategory ? "#fca5a5" : "#cbd5e1"}`,
-                                      background: u.plCategory ? "#f0fdf4" : "#ffffff",
-                                      color: u.plCategory ? "#166534" : "#334155",
-                                      fontWeight: u.plCategory ? "600" : "400",
-                                      cursor: "pointer"
-                                    }}
-                                  >
-                                    <option value=""></option>
-                                    <option value="Not an expense">Not an expense</option>
-                                    {Array.from(new Set([
-                                      ...(reconData?.plAccountOptions || []).filter(c => c && c !== "Not an expense" && c !== "Outgoings"),
-                                      ...(u.plCategory && u.plCategory !== "Not an expense" && u.plCategory !== "Outgoings" ? [u.plCategory] : [])
-                                    ])).map(catOpt => (
-                                      <option key={catOpt} value={catOpt}>{catOpt}</option>
-                                    ))}
-                                  </select>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleUnreconVatToggle(u)}
-                                    title="Toggle whether VAT applies to this expense"
-                                    style={{
-                                      padding: "2px 4px",
-                                      fontSize: "8.5px",
-                                      fontWeight: "700",
-                                      borderRadius: "3px",
-                                      border: "1px solid #cbd5e1",
-                                      background: u.vatApplies === "Yes" ? "#dcfce7" : "#f1f5f9",
-                                      color: u.vatApplies === "Yes" ? "#166534" : "#475569",
-                                      cursor: "pointer",
-                                      whiteSpace: "nowrap",
-                                      flexShrink: 0
-                                    }}
-                                  >
-                                    {u.vatApplies === "Yes" ? "VAT: Yes" : "VAT: No"}
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
                 {filteredTxns.length === 0 ? (
-                  <div style={{ textAlign: "center", padding: "50px 20px", color: "#94a3b8", fontSize: "12px" }}>
-                    No transactions match the selected filters.
-                  </div>
+                  filteredNonCashUnreconItems.length === 0 ? (
+                    <div style={{ textAlign: "center", padding: "50px 20px", color: "#94a3b8", fontSize: "12px" }}>
+                      No transactions match the selected filters.
+                    </div>
+                  ) : null
                 ) : (
                   <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11px", tableLayout: "fixed" }}>
                     <thead style={{ position: "sticky", top: 0, background: "#f1f5f9", zIndex: 1 }}>
@@ -2976,6 +2917,154 @@ export default function CashflowWorkbenchView({
                       })}
                     </tbody>
                   </table>
+                )}
+                {filteredNonCashUnreconItems.length > 0 && (
+                  <div style={{
+                    margin: "10px",
+                    border: "1px solid #ddd6fe",
+                    borderRadius: "8px",
+                    background: "#faf5ff",
+                    overflow: "hidden"
+                  }}>
+                    <div style={{
+                      padding: "8px 10px",
+                      background: "#f5f3ff",
+                      borderBottom: "1px solid #ddd6fe",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: "8px",
+                      flexWrap: "wrap"
+                    }}>
+                      <div>
+                        <div style={{ fontSize: "11.5px", fontWeight: "700", color: "#5b21b6" }}>
+                          Non-cash P&amp;L additions ({searchTerm ? `${filteredNonCashUnreconItems.length} of ${nonCashUnreconItems.length}` : filteredNonCashUnreconItems.length})
+                        </div>
+                        <div style={{ fontSize: "10px", color: "#6d28d9" }}>
+                          Excluded from cash flow totals; included in P&amp;L expenses until reconciled.
+                        </div>
+                      </div>
+                    </div>
+                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "10.5px", tableLayout: "fixed", background: "#ffffff" }}>
+                      <thead>
+                        <tr style={{ color: "#5b21b6", background: "#faf5ff", borderBottom: "1px solid #ede9fe" }}>
+                          <th style={{ padding: "5px 6px", textAlign: "left", width: "65px" }}>Date</th>
+                          <th style={{ padding: "5px 6px", textAlign: "left" }}>Payee &amp; account</th>
+                          <th style={{ padding: "5px 4px", textAlign: "right", width: "68px" }}>Amount</th>
+                          <th style={{ padding: "5px 6px", textAlign: "left", width: "165px" }}>P&amp;L category &amp; VAT</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredNonCashUnreconItems.map((u, uIdx) => {
+                          const isOutflow = parseAmount(u.outAmount) > 0 || (parseAmount(u.inAmount) === 0 && u.isNegative !== false);
+                          const displayAmt = parseAmount(u.outAmount) || parseAmount(u.inAmount) || parseAmount(u.amount);
+                          return (
+                            <tr key={u.id || u.rowNum || `nc_${uIdx}`} style={{ borderBottom: "1px solid #f3e8ff" }}>
+                              <td style={{ padding: "5px 6px", color: "#64748b", whiteSpace: "nowrap", fontSize: "10px" }}>
+                                <div>{formatDateDMmmYy(u.date)}</div>
+                                <button
+                                  type="button"
+                                  onClick={() => handlePromptDeleteUnrecon(u)}
+                                  title="Remove unreconciled item"
+                                  style={{
+                                    marginTop: "2px",
+                                    background: "transparent",
+                                    border: "none",
+                                    color: "#dc2626",
+                                    cursor: "pointer",
+                                    padding: "1px 4px",
+                                    fontSize: "11px",
+                                    fontWeight: "700",
+                                    borderRadius: "3px",
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    lineHeight: 1
+                                  }}
+                                  onMouseEnter={e => e.currentTarget.style.backgroundColor = "#fee2e2"}
+                                  onMouseLeave={e => e.currentTarget.style.backgroundColor = "transparent"}
+                                >
+                                  ✕
+                                </button>
+                              </td>
+                              <td style={{ padding: "5px 6px", color: "#1e293b", minWidth: 0, overflow: "hidden" }}>
+                                <div style={{ fontWeight: "600", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                  {u.payee || u.particulars || "—"}
+                                </div>
+                                {u.particulars && u.particulars !== u.payee && (
+                                  <div style={{ fontSize: "9.5px", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                    {u.particulars}
+                                  </div>
+                                )}
+                                <div style={{ display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap", marginTop: "2px" }}>
+                                  {u.accountName && (
+                                    <span style={{ fontSize: "9px", padding: "1px 5px", background: "#f5f3ff", color: "#6d28d9", borderRadius: "3px", border: "1px solid #ddd6fe", fontWeight: "600" }}>
+                                      {u.accountName}
+                                    </span>
+                                  )}
+                                  <span style={{ fontSize: "9px", padding: "1px 5px", background: "#ede9fe", color: "#5b21b6", borderRadius: "3px", fontWeight: "700" }}>
+                                    P&amp;L only
+                                  </span>
+                                </div>
+                              </td>
+                              <td style={{ padding: "5px 4px", textAlign: "right", fontWeight: "600", whiteSpace: "nowrap", color: isOutflow ? "#b91c1c" : "#15803d" }}>
+                                {formatAmount2DP(displayAmt)}
+                              </td>
+                              <td style={{ padding: "5px 6px" }}>
+                                <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                                  <select
+                                    value={u.plCategory || ""}
+                                    onChange={e => handleUnreconCategoryChange(u, e.target.value)}
+                                    title="Assign P&L category"
+                                    style={{
+                                      flex: 1,
+                                      minWidth: 0,
+                                      padding: "2px 3px",
+                                      fontSize: "9.5px",
+                                      borderRadius: "4px",
+                                      border: `1px solid ${!u.plCategory ? "#fca5a5" : "#cbd5e1"}`,
+                                      background: u.plCategory ? "#f0fdf4" : "#ffffff",
+                                      color: u.plCategory ? "#166534" : "#334155",
+                                      fontWeight: u.plCategory ? "600" : "400",
+                                      cursor: "pointer"
+                                    }}
+                                  >
+                                    <option value=""></option>
+                                    <option value="Not an expense">Not an expense</option>
+                                    {Array.from(new Set([
+                                      ...(reconData?.plAccountOptions || []).filter(c => c && c !== "Not an expense" && c !== "Outgoings"),
+                                      ...(u.plCategory && u.plCategory !== "Not an expense" && u.plCategory !== "Outgoings" ? [u.plCategory] : [])
+                                    ])).map(catOpt => (
+                                      <option key={catOpt} value={catOpt}>{catOpt}</option>
+                                    ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUnreconVatToggle(u)}
+                                    title="Toggle whether VAT applies to this expense"
+                                    style={{
+                                      padding: "2px 4px",
+                                      fontSize: "8.5px",
+                                      fontWeight: "700",
+                                      borderRadius: "3px",
+                                      border: "1px solid #cbd5e1",
+                                      background: u.vatApplies === "Yes" ? "#dcfce7" : "#f1f5f9",
+                                      color: u.vatApplies === "Yes" ? "#166534" : "#475569",
+                                      cursor: "pointer",
+                                      whiteSpace: "nowrap",
+                                      flexShrink: 0
+                                    }}
+                                  >
+                                    {u.vatApplies === "Yes" ? "VAT: Yes" : "VAT: No"}
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                 )}
               </div>
               </div>

@@ -5,6 +5,7 @@ import Skeleton, { PmaRetainersTableSkeleton } from "./Skeleton";
 import RetainersEditModal from "./RetainersEditModal";
 import CreateRetainerModal from "./CreateRetainerModal";
 import InvoicesEditModal from "./InvoicesEditModal";
+import DirectCostsEditModal from "./DirectCostsEditModal";
 import EditClientSelector from "./EditClientSelector";
 import PlaceholderPill, { isAutoPlaceholder } from "./PlaceholderPill";
 import { formatCurrency, toSheetDateFormat } from "./JobsView";
@@ -16,6 +17,7 @@ import {
   formatJobEndDateDisplay,
   stripCurrency,
   isPlaceholderInvoice,
+  isPlaceholderExpense,
   getRetainerRowMonthLabel,
   calculatePaymentDate,
   groupSlotItemsForDisplay,
@@ -111,6 +113,7 @@ export default function RetainersView({
   const [showCreateRetainerModal, setShowCreateRetainerModal] = useState(false);
   const [retainersEditJob, setRetainersEditJob] = useState(null);
   const [invoicesEditSlot, setInvoicesEditSlot] = useState(null);
+  const [directCostsEditSlot, setDirectCostsEditSlot] = useState(null);
   const [expandedRetainerJobs, setExpandedRetainerJobs] = useState(new Set());
   const [searchQuery, setSearchQuery] = useState("");
   const [sortBy, setSortBy] = useState("client_asc");
@@ -305,6 +308,31 @@ export default function RetainersView({
                 };
               })
             );
+          }}
+        />
+      )}
+      {directCostsEditSlot && (
+        <DirectCostsEditModal
+          editSlot={directCostsEditSlot}
+          client={retainersClient}
+          onClose={() => setDirectCostsEditSlot(null)}
+          onExpenseMoved={() => {
+            if (retainersClient?.clientSheetId) {
+              invalidateCachedClientData?.(retainersClient.clientSheetId);
+            }
+            loadRetainersJobs(retainersClient, true);
+          }}
+          onExpenseDeleted={() => {
+            if (retainersClient?.clientSheetId) {
+              invalidateCachedClientData?.(retainersClient.clientSheetId);
+            }
+            loadRetainersJobs(retainersClient, true);
+          }}
+          onUpdateJobs={() => {
+            if (retainersClient?.clientSheetId) {
+              invalidateCachedClientData?.(retainersClient.clientSheetId);
+            }
+            loadRetainersJobs(retainersClient, true);
           }}
         />
       )}
@@ -677,14 +705,17 @@ export default function RetainersView({
                                           const st = String(s.status || "").trim().toLowerCase();
                                           return (r && !isPlaceholderInvoice(r, st)) || st.includes("sent") || st.includes("paid");
                                         });
-                                        const realBills = (mr.expenseSlots || []).filter((es) => {
-                                          const amt = parseFloat(stripCurrency(es.amount)) || 0;
-                                          const desc = String(es.description || "").trim().toLowerCase();
-                                          const tid = String(es.transactionId || "").trim().toLowerCase();
-                                          const st = String(es.status || "").trim().toLowerCase();
-                                          return amt > 0 && ((!tid.startsWith("place-exp") && !desc.startsWith("placeholder")) || st === "paid" || st === "received");
-                                        });
-                                        const billsTotal = realBills.reduce((sum, es) => sum + (parseFloat(stripCurrency(es.amount)) || 0), 0);
+                                        const visibleExpSlots = (mr.expenseSlots || []).filter((es) =>
+                                          (es.description && String(es.description).trim() !== "") ||
+                                          (es.transactionId && String(es.transactionId).trim() !== "") ||
+                                          (parseFloat(stripCurrency(es.amount)) || 0) > 0
+                                        );
+                                        const mrJobObj = {
+                                          ...mr,
+                                          client: mr.client || job.client,
+                                          jobName: mr.jobName || job.jobName,
+                                          rows: [mr],
+                                        };
                                         const isOverridden = Boolean(mr.isRevOverridden || mr.isDcOverridden);
                                         const statusLabel = realInvs.length > 0 ? "Invoiced" : (isOverridden ? "Overridden" : "Base forecast");
                                         const statusStyle = realInvs.length > 0
@@ -750,10 +781,52 @@ export default function RetainersView({
                                                   })}
                                               </div>
                                             </td>
-                                            <td style={{ padding: "7px 8px", color: "#475569", whiteSpace: "nowrap" }}>
-                                              {realBills.length > 0
-                                                ? `${realBills.length} ${realBills.length === 1 ? "bill" : "bills"} (${formatCurrency(billsTotal)})`
-                                                : "—"}
+                                            <td style={{ padding: "7px 8px" }}>
+                                              {visibleExpSlots.length > 0 ? (
+                                                <div style={{ display: "flex", flexWrap: "wrap", gap: "4px" }}>
+                                                  {visibleExpSlots.map((es, eIdx) => {
+                                                    const isPlace = isPlaceholderExpense(es.transactionId, es.description, es.status);
+                                                    const billLabel = isPlace
+                                                      ? "Forecast"
+                                                      : (es.description || es.transactionId || `Bill ${eIdx + 1}`);
+                                                    return (
+                                                      <button
+                                                        key={`${es.rowNum || mr.rowNum}_${es.slotNum}_${eIdx}`}
+                                                        type="button"
+                                                        onClick={(e) => {
+                                                          e.stopPropagation();
+                                                          setDirectCostsEditSlot({
+                                                            rowNum: es.rowNum || mr.rowNum,
+                                                            slotNum: es.slotNum,
+                                                            slot: es,
+                                                            jobClient: mr.client || job.client,
+                                                            jobName: mr.jobName || job.jobName,
+                                                            slotLabel: billLabel,
+                                                            tabName: "Confirmed",
+                                                            jobUuid: mr.jobUuid || null,
+                                                            expenseUuid: es.expenseUuid || null,
+                                                            job: mrJobObj,
+                                                          });
+                                                        }}
+                                                        style={{
+                                                          fontSize: "10px",
+                                                          padding: "1px 6px",
+                                                          borderRadius: "6px",
+                                                          border: "1px solid #cbd5e1",
+                                                          background: isPlace ? "#faf5ff" : "#f0fdf4",
+                                                          color: isPlace ? "#6b21a8" : "#166534",
+                                                          cursor: "pointer",
+                                                          fontWeight: "600"
+                                                        }}
+                                                      >
+                                                        {billLabel} ({formatCurrency(es.amount)})
+                                                      </button>
+                                                    );
+                                                  })}
+                                                </div>
+                                              ) : (
+                                                <span style={{ color: "#94a3b8" }}>—</span>
+                                              )}
                                             </td>
                                           </tr>
                                         );

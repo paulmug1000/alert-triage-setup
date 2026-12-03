@@ -11,11 +11,12 @@ import {
   toSheetDateFormat,
   parseSheetDate,
   canonicalizeInvoiceStatus,
+  canonicalizeExpenseStatus,
   isJobCostingStyle,
   isVariableRetainerRow,
   isFixedScheduleRetainer,
 } from "../utils/helpers.js";
-import { sanitizeFormulaInput, resolveClientNameBySheetId } from "./userPermissions.js";
+import { sanitizeFormulaInput, resolveClientNameBySheetId, unwrapSheetId } from "./userPermissions.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { resolveAuthoritativeJobAnchor, resolveAuthoritativeSlotItemAnchor } from "./relationalJobsService.js";
 import {
@@ -26,6 +27,7 @@ import {
   assignInvoiceToJobDirect,
   assignExpenseToJobDirect,
   moveInvoiceToJobDirect,
+  moveExpenseToJobDirect,
 } from "./relationalWorkspaceService.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "./masterEngineService.js";
@@ -113,6 +115,7 @@ export async function handleAssignExpenseToJob(req, res, sheets) {
       jobUuid: jobUuid || null,
       expenseUuid: expenseUuid || null,
       jobBudget: req.body.jobBudget,
+      fromTriage: Boolean(req.body.fromTriage),
     });
     if (directAssignExp?.handled) {
       const placed = directAssignExp.placed || [];
@@ -121,7 +124,7 @@ export async function handleAssignExpenseToJob(req, res, sheets) {
       const effectiveJob = directAssignExp.jobName || jobName || "";
       const jobIdentifier = (effectiveClient && effectiveJob) ? `"${effectiveClient} - ${effectiveJob}"` : `"${effectiveJob || effectiveClient || "Job"}"`;
       const summaryStr = placed.length === 1
-        ? `Placed expense '${expenseList[0]?.description || ""}' (£${firstPlaced.amt || 0}) into ${jobIdentifier} (Row ${firstPlaced.rowNum}, Slot ${firstPlaced.slotNum})`
+        ? `Placed expense '${firstPlaced.description || expenseList[0]?.description || ""}' (£${firstPlaced.amount ?? firstPlaced.amt ?? 0}) into ${jobIdentifier} (Row ${firstPlaced.rowNum}, Slot ${firstPlaced.slotNum})`
         : `Placed ${placed.length} expenses into ${jobIdentifier} sequentially starting at Row ${firstPlaced.rowNum}, Slot ${firstPlaced.slotNum}`;
       const assignedExpenseIds = placed.map((p) => p.appId).filter(Boolean);
       const tenantClient = directAssignExp.clientName || req.body.clientName || "";
@@ -155,7 +158,7 @@ export async function handleAssignExpenseToJob(req, res, sheets) {
         success: true,
         placed,
         newRowNum: createNewRow ? directAssignExp.targetRowNum : undefined,
-        newRowsCreated: Boolean(directAssignExp.firstNewRowNum),
+        newRowsCreated: Boolean(directAssignExp.firstNewRowNum || directAssignExp.placeholderAdjustment?.newChildRowCreated),
         placeholderAdjustment: directAssignExp.placeholderAdjustment,
         normalizedSlots: directAssignExp.normalizedSlots,
         ...(directAssignExp.updatedDirectCosts !== undefined ? { updatedDirectCosts: directAssignExp.updatedDirectCosts } : {}),
@@ -525,11 +528,12 @@ export async function handleAssignExpenseToJob(req, res, sheets) {
 }
 
 export async function handleUpdateExpenseSlot(req, res, sheets) {
-  let { clientSheetId, masterSheetId, rowNum, slotNum, expense, deleteSlot, tabName, jobClient, jobName, createNewRow, jobUuid, expenseUuid } = req.body;
+  let { clientSheetId, masterSheetId, rowNum, slotNum, expense, deleteSlot, tabName, jobClient, jobName, createNewRow, jobUuid, expenseUuid, expenseRef, clearAllSiblingTranches } = req.body;
   if (!clientSheetId || (!expenseUuid && !jobUuid && (!rowNum || (!slotNum && !createNewRow)))) return res.status(400).json({ success: false, error: "Missing clientSheetId, rowNum, or slotNum" });
   if (!deleteSlot && !expense) return res.status(400).json({ success: false, error: "Missing expense (or set deleteSlot: true)" });
   try {
-    const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const sheetIdClean = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
+    const masterIdClean = masterSheetId ? unwrapSheetId(extractSheetIdFromUrl(masterSheetId) || masterSheetId) : "";
     let targetTab = tabName ? String(tabName).trim() : "Confirmed";
     if (targetTab !== "Confirmed" && targetTab !== "Pipeline") {
       return res.status(400).json({ success: false, error: "Invalid tabName" });
@@ -592,13 +596,23 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
       expense,
       deleteSlot: Boolean(deleteSlot),
       createNewRow: Boolean(createNewRow),
+      expenseRef: expenseRef || "",
+      clearAllSiblingTranches: Boolean(clearAllSiblingTranches),
       jobClient: jobClient || "",
       jobName: jobName || "",
       jobBudget: req.body.jobBudget,
-      masterSheetId: masterSheetId || "",
+      fromTriage: Boolean(req.body.fromTriage),
+      masterSheetId: masterIdClean,
     });
     if (directExpRes?.handled) {
-      await invalidatePmaClientCache(sheetIdClean, masterSheetId || directExpRes.masterSheetId, ["outgoings", "jobs"]).catch(() => { });
+      if (directExpRes.alreadyDeleted) {
+        return res.status(200).json({
+          success: true,
+          alreadyDeleted: true,
+          message: directExpRes.message || "Expense was not found on this job. It appears to have already been removed.",
+        });
+      }
+      await invalidatePmaClientCache(sheetIdClean, masterIdClean || directExpRes.masterSheetId, ["outgoings", "jobs", "retainers", "cash"]).catch(() => { });
       const tenantClient = directExpRes.clientName || req.body.clientName || "";
       const incomingExpId = String(expense?.transactionId || expense?.appId || "").trim();
       const incomingIsReal = !deleteSlot && incomingExpId && !isPlaceholderExpense(incomingExpId, expense?.description || "", expense?.status || "");
@@ -623,6 +637,13 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
         }).catch(() => { });
       }
       const bgExpLog = (async () => {
+        if (tenantClient && replacedRealExp) {
+          await import("./masterSyncEngine.js")
+            .then(({ recomputeClientComparisonsInSupabase }) =>
+              recomputeClientComparisonsInSupabase(sheets, tenantClient)
+            )
+            .catch(() => { });
+        }
         const endClient = req.body.endClientName || directExpRes.endClient || "";
         const job = req.body.jobName || directExpRes.jobName || "";
         const jobIdentifier = (endClient && job) ? `"${endClient} - ${job}"` : `"${job || endClient || `Row ${directExpRes.rowNum}`}"`;
@@ -664,18 +685,14 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
       return res.status(400).json({ success: false, error: "Invalid rowNum" });
     }
 
-    if (isNaN(actualRowNum) || actualRowNum < 2) {
-      return res.status(400).json({ success: false, error: "Invalid rowNum" });
-    }
-
     let resolvedExpenseJobRows = Array.isArray(req.body.jobRowNums) && req.body.jobRowNums.length > 0
       ? req.body.jobRowNums
       : (resolvedAnchorRowNums || [actualRowNum]);
 
     const [liveGroup, preloadedTolerances] = await Promise.all([
       resolveFullJobRowGroup_(sheets, sheetIdClean, targetTab, resolvedExpenseJobRows).catch(() => null),
-      masterSheetId
-        ? getToleranceValues(sheets, masterSheetId).catch(() => null)
+      masterIdClean
+        ? getToleranceValues(sheets, masterIdClean).catch(() => null)
         : Promise.resolve(null),
     ]);
 
@@ -795,6 +812,30 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
       },
     ];
 
+    if (deleteSlot && clearAllSiblingTranches && prevSlotAppId && liveGroup?.allRowNums) {
+      const slotColsByNum = {
+        1: { d: "BX", id: "CD", base: 75 },
+        2: { d: "CE", id: "CK", base: 82 },
+        3: { d: "CL", id: "CR", base: 89 },
+      };
+      const prevLower = prevSlotAppId.toLowerCase();
+      for (const rNum of liveGroup.allRowNums) {
+        const rArr = liveGroup.allRows?.[rNum - 1] || [];
+        for (const sNum of [1, 2, 3]) {
+          if (Number(rNum) === Number(actualRowNum) && Number(sNum) === Number(actualSlotNum)) continue;
+          const sc = slotColsByNum[sNum];
+          const sId = String(rArr[sc.base + 6] ?? "").trim();
+          if (sId && sId.toLowerCase() === prevLower) {
+            for (let k = 0; k < 7; k++) rArr[sc.base + k] = "";
+            allWriteData.push({
+              range: `${targetTab}!${sc.d}${rNum}:${sc.id}${rNum}`,
+              values: [["", "", "", "", "", "", ""]],
+            });
+          }
+        }
+      }
+    }
+
     let varRetAutoBumpedDc = null;
     if (
       targetTab === "Confirmed" &&
@@ -849,7 +890,7 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
           targetTab,
           liveGroup,
           "expense",
-          { jobBudgetOrRevenue: effectiveBudgetArg, masterSheetId, preloadedTolerances }
+          { jobBudgetOrRevenue: effectiveBudgetArg, masterSheetId: masterIdClean, preloadedTolerances }
         );
         placeholderAdjustment = normRes.placeholderAdjustment;
         normalizedSlots = normRes.normalizedSlots;
@@ -862,7 +903,7 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
           targetTab,
           resolvedExpenseJobRows,
           req.body.jobBudget,
-          masterSheetId,
+          masterIdClean,
           null,
           { preloadedTolerances, returnBatchDataOnly: true }
         );
@@ -918,7 +959,7 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
         await applySlotNoteAndFormattingRelocations_(sheets, sheetIdClean, targetTab, liveGroup, "expense", slotRelocations);
       }
       try {
-        await invalidatePmaClientCache(sheetIdClean, masterSheetId, ["outgoings", "jobs"]);
+        await invalidatePmaClientCache(sheetIdClean, masterIdClean, ["outgoings", "jobs", "retainers", "cash"]);
       } catch (_) { }
       try {
         if (!tenantClient) {
@@ -926,9 +967,13 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
         }
         if (tenantClient) {
           await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, tenantClient).catch(() => { });
-        }
-        if (tenantClient) {
-          await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, tenantClient).catch(() => { });
+          if (replacedLegacyExp) {
+            await import("./masterSyncEngine.js")
+              .then(({ recomputeClientComparisonsInSupabase }) =>
+                recomputeClientComparisonsInSupabase(sheets, tenantClient)
+              )
+              .catch(() => { });
+          }
         }
         let endClient = req.body.endClientName || String(liveGroup?.parentRow?.[0] || "").trim() || "";
         let job = req.body.jobName || String(liveGroup?.parentRow?.[1] || "").trim() || "";
@@ -1061,6 +1106,7 @@ export async function handleAssignInvoiceToJob(req, res, sheets) {
       explicitSlotSelection: Boolean(req.body.explicitSlotSelection),
       keepManualPlaceholders: req.body.keepManualPlaceholders !== undefined ? Boolean(req.body.keepManualPlaceholders) : undefined,
       allowReplaceBlankStatusRef: Boolean(req.body.allowReplaceBlankStatusRef),
+      fromTriage: Boolean(req.body.fromTriage),
       jobUuid: jobUuid || null,
       invoiceUuid: invoiceUuid || null,
     });
@@ -1073,7 +1119,7 @@ export async function handleAssignInvoiceToJob(req, res, sheets) {
       const endClient = directAssignInv.endClient || jobClient || "";
       const effectiveJob = directAssignInv.jobName || jobName || "";
       const jobIdentifier = (endClient && effectiveJob) ? `"${endClient} - ${effectiveJob}"` : `"${effectiveJob || endClient || "Job"}"`;
-      const placedInvoiceNos = invoiceList.map((i) => i?.invoiceNo).filter(Boolean);
+      const placedInvoiceNos = invoiceList.map((i) => i?.invoiceNo || i?.ref).filter(Boolean);
       const tenantClient = directAssignInv.clientName || req.body.clientName || "";
       if (placedInvoiceNos.length > 0) {
         await resolveAssignedAlertsInMemoryAndCache(sheets, {
@@ -2326,6 +2372,550 @@ export async function handleMoveInvoiceToJob(req, res, sheets) {
   }
 }
 
+export async function handleMoveExpenseToJob(req, res, sheets) {
+  let {
+    clientSheetId, masterSheetId, tabName,
+    sourceRowNum, sourceSlotNum, sourceJobClient, sourceJobName,
+    targetJobClient, targetJobName, targetRowNum, targetSlotNum, createNewRow, targetJobLastRow,
+    updateTargetBudget, newTargetBudget, moveAllSiblingTranches,
+    expense,
+    sourceJobUuid, sourceExpenseUuid, targetJobUuid, targetExpenseUuid
+  } = req.body;
+
+  if (!clientSheetId || !expense) {
+    return res.status(400).json({ success: false, error: "Missing clientSheetId or expense" });
+  }
+  if (!sourceExpenseUuid && (!sourceRowNum || !sourceSlotNum)) {
+    return res.status(400).json({ success: false, error: "Missing sourceRowNum or sourceSlotNum" });
+  }
+
+  try {
+    const sheetIdClean = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
+    const masterIdClean = masterSheetId ? unwrapSheetId(extractSheetIdFromUrl(masterSheetId) || masterSheetId) : "";
+    let targetTab = tabName ? String(tabName).trim() : "Confirmed";
+    if (targetTab !== "Confirmed" && targetTab !== "Pipeline") {
+      return res.status(400).json({ success: false, error: "Invalid tabName" });
+    }
+
+    if (sourceExpenseUuid) {
+      const sAnchor = await resolveAuthoritativeSlotItemAnchor({
+        spreadsheetId: sheetIdClean,
+        clientName: req.body.clientName || "",
+        entityType: "job_expense",
+        itemUuid: sourceExpenseUuid,
+        expectedTabName: targetTab,
+        fallbackRowNum: sourceRowNum,
+        fallbackSlotNum: sourceSlotNum,
+      });
+      if (sAnchor?.resolved) {
+        if (sAnchor.rowNum) sourceRowNum = sAnchor.rowNum;
+        if (sAnchor.slotNum) sourceSlotNum = sAnchor.slotNum;
+        if (sAnchor.jobUuid && !sourceJobUuid) sourceJobUuid = sAnchor.jobUuid;
+        if (sAnchor.tabName && !tabName) targetTab = sAnchor.tabName;
+      }
+    } else if (sourceJobUuid && !sourceRowNum) {
+      const sjAnchor = await resolveAuthoritativeJobAnchor({
+        spreadsheetId: sheetIdClean,
+        clientName: req.body.clientName || "",
+        jobUuid: sourceJobUuid,
+        expectedTabName: targetTab,
+        fallbackRowNum: sourceRowNum,
+      });
+      if (sjAnchor?.resolved && sjAnchor.parentRowNum) {
+        sourceRowNum = sjAnchor.parentRowNum;
+      }
+    }
+    if ((!sourceRowNum && !sourceExpenseUuid && !sourceJobUuid) || !sourceSlotNum) {
+      return res.status(400).json({ success: false, error: "Missing sourceRowNum or sourceSlotNum" });
+    }
+
+    if (targetExpenseUuid) {
+      const tSlotAnchor = await resolveAuthoritativeSlotItemAnchor({
+        spreadsheetId: sheetIdClean,
+        clientName: req.body.clientName || "",
+        entityType: "job_expense",
+        itemUuid: targetExpenseUuid,
+        expectedTabName: targetTab,
+        fallbackRowNum: targetRowNum,
+        fallbackSlotNum: targetSlotNum,
+      });
+      if (tSlotAnchor?.resolved) {
+        if (tSlotAnchor.rowNum) targetRowNum = tSlotAnchor.rowNum;
+        if (tSlotAnchor.slotNum) targetSlotNum = tSlotAnchor.slotNum;
+        if (tSlotAnchor.jobUuid && !targetJobUuid) targetJobUuid = tSlotAnchor.jobUuid;
+      }
+    }
+    if (targetJobUuid) {
+      const tAnchor = await resolveAuthoritativeJobAnchor({
+        spreadsheetId: sheetIdClean,
+        clientName: req.body.clientName || "",
+        jobUuid: targetJobUuid,
+        expectedTabName: targetTab,
+        fallbackRowNum: targetRowNum,
+      });
+      if (tAnchor?.resolved) {
+        if (!targetRowNum && tAnchor.parentRowNum) targetRowNum = tAnchor.parentRowNum;
+        targetJobLastRow = tAnchor.lastRowNum || targetJobLastRow || targetRowNum;
+        if (!targetSlotNum) targetSlotNum = 1;
+      }
+    }
+
+    const directMoveRes = await moveExpenseToJobDirect({
+      clientSheetId: sheetIdClean,
+      clientName: req.body.clientName || "",
+      masterSheetId: masterIdClean,
+      tabName: targetTab,
+      sourceRowNum,
+      sourceSlotNum,
+      sourceJobClient,
+      sourceJobName,
+      targetJobClient,
+      targetJobName,
+      targetRowNum,
+      targetSlotNum,
+      createNewRow: Boolean(createNewRow),
+      updateTargetBudget: Boolean(updateTargetBudget),
+      newTargetBudget,
+      moveAllSiblingTranches: Boolean(moveAllSiblingTranches),
+      expense,
+      sourceJobUuid: sourceJobUuid || null,
+      sourceExpenseUuid: sourceExpenseUuid || null,
+      targetJobUuid: targetJobUuid || null,
+      targetExpenseUuid: targetExpenseUuid || null,
+    });
+    if (directMoveRes?.handled) {
+      const expAmt = Math.round((parseFloat(String(expense.amount ?? "").replace(/[£$€,\s]/g, "")) || 0) * 100) / 100;
+      const expLabel = String(expense.description || expense.transactionId || "Expense").trim();
+      const effectiveMasterId = masterIdClean || directMoveRes.masterSheetId || "";
+      await invalidatePmaClientCache(sheetIdClean, effectiveMasterId, ["outgoings", "jobs", "retainers", "cash", "views"]).catch(() => { });
+      const bgMoveLog = (async () => {
+        const tenantClient = directMoveRes.clientName || req.body.clientName || "";
+        if (tenantClient) {
+          await import("./masterSyncEngine.js")
+            .then(({ recomputeClientComparisonsInSupabase }) =>
+              recomputeClientComparisonsInSupabase(sheets, tenantClient)
+            )
+            .catch(() => { });
+        }
+        await logPmaActivity(sheets, {
+          automationCommanderSheetId: req.body.automationCommanderSheetId,
+          clientName: tenantClient,
+          category: "EXPENSES",
+          action: "Expense Moved",
+          summary: `Moved expense "${expLabel}" (£${expAmt}) from "${sourceJobName || directMoveRes.sourceJobName || ""}" to "${targetJobName || directMoveRes.targetJobName || ""}"`,
+          details: {
+            description: expense.description || "",
+            transactionId: expense.transactionId || "",
+            amount: expAmt,
+            movedTrancheCount: directMoveRes.movedTrancheCount || 1,
+            sourceJobName: sourceJobName || directMoveRes.sourceJobName || "",
+            targetJobName: targetJobName || directMoveRes.targetJobName || "",
+            sourceRowNum,
+            targetRowNum: directMoveRes.targetRowNum,
+            targetSlotNum: directMoveRes.targetSlotNum,
+            clientName: tenantClient,
+          },
+        }).catch(e => console.error("PMA log failed:", e));
+      })();
+      try { waitUntil(bgMoveLog); } catch (_) { }
+      return res.status(200).json({
+        success: true,
+        targetRowNum: directMoveRes.targetRowNum,
+        targetSlotNum: directMoveRes.targetSlotNum,
+        isNewRow: directMoveRes.isNewRow,
+        movedTrancheCount: directMoveRes.movedTrancheCount || 1,
+        sourcePlaceholderAdjustment: directMoveRes.sourcePlaceholderAdjustment,
+        targetPlaceholderAdjustment: directMoveRes.targetPlaceholderAdjustment,
+        sourceNormalizedSlots: directMoveRes.sourceNormalizedSlots,
+        targetNormalizedSlots: directMoveRes.targetNormalizedSlots,
+        updatedTargetBudget: directMoveRes.updatedTargetBudget,
+      });
+    }
+
+    if (!sourceRowNum) {
+      return res.status(400).json({ success: false, error: "Missing sourceRowNum or sourceSlotNum" });
+    }
+    const expSlotCols = {
+      1: { d: "BX", a: "BY", v: "BZ", dt: "CA", dp: "CB", st: "CC", id: "CD", base: 75 },
+      2: { d: "CE", a: "CF", v: "CG", dt: "CH", dp: "CI", st: "CJ", id: "CK", base: 82 },
+      3: { d: "CL", a: "CM", v: "CN", dt: "CO", dp: "CP", st: "CQ", id: "CR", base: 89 },
+    };
+    const sSlotCols = expSlotCols[sourceSlotNum];
+    if (!sSlotCols) return res.status(400).json({ success: false, error: "Invalid sourceSlotNum" });
+
+    const [sourceGroup, rawTargetGroup, preloadedTolerances, catalogMod] = await Promise.all([
+      resolveFullJobRowGroup_(sheets, sheetIdClean, targetTab, [sourceRowNum]).catch(() => null),
+      resolveFullJobRowGroup_(sheets, sheetIdClean, targetTab, [targetRowNum || targetJobLastRow].filter(Boolean)).catch(() => null),
+      masterIdClean
+        ? getToleranceValues(sheets, masterIdClean).catch(() => null)
+        : Promise.resolve(null),
+      import("./accountingCatalogService.js"),
+    ]);
+    const { findAvailableSlotInGroup_ } = catalogMod;
+    let targetGroup = rawTargetGroup;
+    const isSameJobMove = Boolean(
+      sourceGroup?.parentRowNum &&
+      targetGroup?.parentRowNum &&
+      sourceGroup.parentRowNum === targetGroup.parentRowNum
+    );
+    if (isSameJobMove) {
+      targetGroup = sourceGroup;
+    }
+
+    const daysToPay = parseInt(expense.daysToPay, 10) || 30;
+    const expAmt = Math.round((parseFloat(String(expense.amount ?? "").replace(/[£$€,\s]/g, "")) || 0) * 100) / 100;
+    const expDesc = String(expense.description || "").trim();
+    const expVat = String(expense.vat || "No").trim() || "No";
+    const expTxId = String(expense.transactionId || expense.appId || "").trim();
+    const isRealSynced = Boolean(expTxId && !isPlaceholderExpense(expTxId, expDesc, expense.status || ""));
+    const expStatus = isRealSynced
+      ? canonicalizeExpenseStatus(expense.status || "Received")
+      : (String(expense.status || "").trim().toLowerCase() === "placeholder"
+        ? ""
+        : canonicalizeExpenseStatus(expense.status || ""));
+    const formattedExpDate = expense.date ? (toSheetDateFormat(expense.date) || expense.date) : "";
+
+    const buildSheetExpVals = ({ desc, amt, vat, dt, dp, st, id }) => [
+      formatTextForSheetUserEntered(desc || ""),
+      Math.round((parseFloat(String(amt ?? "").replace(/[£$€,\s]/g, "")) || 0) * 100) / 100,
+      formatTextForSheetUserEntered(vat || "No"),
+      dt ? (toSheetDateFormat(dt) || dt) : "",
+      parseInt(dp, 10) || 30,
+      formatTextForSheetUserEntered(st || ""),
+      formatTextForSheetUserEntered(id || ""),
+    ];
+
+    let preparedPlacements = [];
+    if (!isSameJobMove && moveAllSiblingTranches && isRealSynced && sourceGroup?.allRowNums) {
+      const cleanTxLower = expTxId.toLowerCase();
+      for (const rNum of sourceGroup.allRowNums) {
+        const rawRow = sourceGroup.allRows?.[rNum - 1] || [];
+        for (const sNum of [1, 2, 3]) {
+          const sc = expSlotCols[sNum];
+          const sId = String(rawRow[sc.base + 6] ?? "").trim();
+          if (sId && sId.toLowerCase() === cleanTxLower) {
+            const dtRaw = rawRow[sc.base + 3] ? (toSheetDateFormat(rawRow[sc.base + 3]) || rawRow[sc.base + 3]) : "";
+            const dObj = parseSheetDate(dtRaw);
+            const targetMonthKey = dObj ? `${dObj.getFullYear()}-${String(dObj.getMonth() + 1).padStart(2, "0")}` : "";
+            preparedPlacements.push({
+              rowNum: rNum,
+              slotNum: sNum,
+              vals: buildSheetExpVals({
+                desc: String(rawRow[sc.base] ?? "").trim(),
+                amt: rawRow[sc.base + 1],
+                vat: String(rawRow[sc.base + 2] ?? "").trim() || "No",
+                dt: dtRaw,
+                dp: rawRow[sc.base + 4] || 30,
+                st: canonicalizeExpenseStatus(String(rawRow[sc.base + 5] ?? "")),
+                id: sId,
+              }),
+              targetMonthKey,
+            });
+          }
+        }
+      }
+    }
+    if (preparedPlacements.length === 0) {
+      const dObj = parseSheetDate(formattedExpDate);
+      const targetMonthKey = dObj ? `${dObj.getFullYear()}-${String(dObj.getMonth() + 1).padStart(2, "0")}` : "";
+      preparedPlacements = [{
+        rowNum: Number(sourceRowNum),
+        slotNum: Number(sourceSlotNum),
+        vals: buildSheetExpVals({
+          desc: expDesc,
+          amt: expAmt,
+          vat: expVat,
+          dt: formattedExpDate,
+          dp: daysToPay,
+          st: expStatus,
+          id: expTxId,
+        }),
+        targetMonthKey,
+      }];
+    }
+
+    const allWriteData = [];
+    const touchedTargetSlots = [];
+    let actualTargetRowNum = targetRowNum;
+    let actualTargetSlotNum = targetSlotNum || 1;
+    let createdChildRow = Boolean(createNewRow);
+
+    for (let idx = 0; idx < preparedPlacements.length; idx++) {
+      const entry = preparedPlacements[idx];
+      let destRow = null;
+      let destSlot = null;
+
+      if (idx === 0 && preparedPlacements.length === 1 && !createNewRow && targetRowNum && targetSlotNum && targetGroup?.allRows) {
+        const sc = expSlotCols[targetSlotNum];
+        const rowArr = targetGroup.allRows[targetRowNum - 1] || [];
+        const curDesc = String(rowArr[sc.base] ?? "").trim();
+        const curId = String(rowArr[sc.base + 6] ?? "").trim();
+        const curSt = String(rowArr[sc.base + 5] ?? "").trim();
+        const curReal = Boolean(curId && !isPlaceholderExpense(curId, curDesc, curSt));
+        if (!curReal) {
+          destRow = Number(targetRowNum);
+          destSlot = Number(targetSlotNum);
+        }
+      }
+
+      if (!destRow && targetGroup) {
+        const available = (!createNewRow || idx > 0) ? findAvailableSlotInGroup_(targetGroup, "directCost", entry.targetMonthKey) : null;
+        if (available) {
+          destRow = available.rowNum;
+          destSlot = available.slotNum;
+        } else {
+          const childResult = await insertChildJobRow_(
+            sheets,
+            sheetIdClean,
+            targetGroup.lastRowNum || targetJobLastRow || targetRowNum,
+            targetJobClient,
+            targetJobName,
+            { cachedAllRows: targetGroup.allRows, deferValueWrites: true, tabName: targetTab }
+          );
+          const newRowNum = typeof childResult === "object" ? childResult.targetRowNum : childResult;
+          if (childResult?.valueUpdates) allWriteData.push(...childResult.valueUpdates);
+          createdChildRow = true;
+          destRow = newRowNum;
+          destSlot = 1;
+
+          if (!targetGroup.allRowNums.includes(newRowNum)) targetGroup.allRowNums.push(newRowNum);
+          targetGroup.allRowNums.sort((a, b) => a - b);
+          targetGroup.lastRowNum = Math.max(targetGroup.lastRowNum, newRowNum);
+          if (Array.isArray(targetGroup.allRows)) {
+            targetGroup.allRows.splice(newRowNum - 1, 0, [targetJobClient || "", targetJobName || ""]);
+          }
+          if (!isSameJobMove && sourceGroup) {
+            for (const pItem of preparedPlacements) {
+              if (pItem.rowNum >= newRowNum) pItem.rowNum += 1;
+            }
+            if (sourceGroup.parentRowNum >= newRowNum) sourceGroup.parentRowNum += 1;
+            if (sourceGroup.lastRowNum >= newRowNum) sourceGroup.lastRowNum += 1;
+            sourceGroup.allRowNums = (sourceGroup.allRowNums || []).map((rn) => (rn >= newRowNum ? rn + 1 : rn));
+            if (Array.isArray(sourceGroup.allRows) && newRowNum - 1 <= sourceGroup.allRows.length) {
+              sourceGroup.allRows.splice(newRowNum - 1, 0, []);
+            }
+            sourceGroup.parentRow = sourceGroup.allRows?.[sourceGroup.parentRowNum - 1] || sourceGroup.parentRow;
+          }
+        }
+      } else if (!destRow) {
+        if (createNewRow && idx === 0) {
+          const childResult = await insertChildJobRow_(
+            sheets,
+            sheetIdClean,
+            targetJobLastRow || targetRowNum,
+            targetJobClient,
+            targetJobName,
+            { deferValueWrites: true, tabName: targetTab }
+          );
+          const newRowNum = typeof childResult === "object" ? childResult.targetRowNum : childResult;
+          if (childResult?.valueUpdates) allWriteData.push(...childResult.valueUpdates);
+          destRow = newRowNum;
+          destSlot = 1;
+        } else {
+          destRow = Number(targetRowNum);
+          destSlot = Number(targetSlotNum || 1);
+        }
+      }
+
+      const tSlotCols = expSlotCols[destSlot];
+      if (!tSlotCols) return res.status(400).json({ success: false, error: "Invalid targetSlotNum" });
+
+      allWriteData.push({
+        range: `${targetTab}!${tSlotCols.d}${destRow}:${tSlotCols.id}${destRow}`,
+        values: [entry.vals],
+      });
+      if (targetGroup?.allRows) {
+        if (!targetGroup.allRows[destRow - 1]) targetGroup.allRows[destRow - 1] = [];
+        for (let k = 0; k < entry.vals.length; k++) {
+          targetGroup.allRows[destRow - 1][tSlotCols.base + k] = entry.vals[k];
+        }
+      }
+      touchedTargetSlots.push({ rowNum: destRow, slotNum: destSlot });
+      if (idx === 0) {
+        actualTargetRowNum = destRow;
+        actualTargetSlotNum = destSlot;
+      }
+    }
+
+    for (const entry of preparedPlacements) {
+      const srcCols = expSlotCols[entry.slotNum];
+      if (!srcCols) continue;
+      allWriteData.push({
+        range: `${targetTab}!${srcCols.d}${entry.rowNum}:${srcCols.id}${entry.rowNum}`,
+        values: [["", "", "", "", "", "", ""]],
+      });
+      if (sourceGroup?.allRows?.[entry.rowNum - 1]) {
+        for (let k = 0; k < 7; k++) sourceGroup.allRows[entry.rowNum - 1][srcCols.base + k] = "";
+      }
+    }
+
+    let effectiveTargetBudget = undefined;
+    if (updateTargetBudget && newTargetBudget !== undefined) {
+      const budgetTargetRow = targetGroup?.parentRowNum || actualTargetRowNum;
+      const isJobCosting = isJobCostingStyle({ headers: targetGroup?.allRows?.[0] || [] });
+      if (!isJobCosting && budgetTargetRow) {
+        let canWriteBudget = true;
+        if (targetGroup?.parentRow && isVariableRetainerRow(targetGroup.parentRow)) {
+          const fResp = await sheets.spreadsheets.values.get({
+            spreadsheetId: sheetIdClean,
+            range: `${targetTab}!AH${budgetTargetRow}`,
+            valueRenderOption: "FORMULA",
+          }).catch(() => null);
+          const existingF = String(fResp?.data?.values?.[0]?.[0] ?? "").trim();
+          if (existingF.startsWith("=")) canWriteBudget = false;
+        }
+        if (canWriteBudget) {
+          const budgetNum = Math.max(0, Math.round((parseFloat(String(newTargetBudget).replace(/[£$€,\s]/g, "")) || 0) * 100) / 100);
+          allWriteData.push({
+            range: `${targetTab}!AH${budgetTargetRow}`,
+            values: [[budgetNum]],
+          });
+          if (targetGroup?.allRows?.[budgetTargetRow - 1]) {
+            targetGroup.allRows[budgetTargetRow - 1][33] = budgetNum;
+          }
+          effectiveTargetBudget = budgetNum;
+        }
+      }
+    }
+
+    let sourcePlaceholderAdjustment = null;
+    let targetPlaceholderAdjustment = null;
+    let sourceNormalizedSlots = [];
+    let targetNormalizedSlots = [];
+    let sourceRelocations = [];
+    let targetRelocations = [];
+    let mergedMoveWrites = allWriteData;
+
+    if (isSameJobMove && sourceGroup) {
+      const sameNorm = await runAdjustAndNormalizeJobSlots_(
+        sheets,
+        sheetIdClean,
+        targetTab,
+        sourceGroup,
+        "expense",
+        { jobBudgetOrRevenue: effectiveTargetBudget, masterSheetId: masterIdClean, preloadedTolerances }
+      ).catch(err => {
+        console.warn("Same-job expense move slot normalization failed:", err.message);
+        return { placeholderAdjustment: null, batchData: [], relocations: [], normalizedSlots: [] };
+      });
+      sourcePlaceholderAdjustment = sameNorm.placeholderAdjustment;
+      targetPlaceholderAdjustment = sameNorm.placeholderAdjustment;
+      sourceNormalizedSlots = sameNorm.normalizedSlots;
+      targetNormalizedSlots = sameNorm.normalizedSlots;
+      sourceRelocations = sameNorm.relocations;
+      mergedMoveWrites = mergeSlotBatchWrites_(allWriteData, sameNorm.batchData);
+    } else {
+      const [srcNorm, tgtNorm] = await Promise.all([
+        sourceGroup
+          ? runAdjustAndNormalizeJobSlots_(sheets, sheetIdClean, targetTab, sourceGroup, "expense", { preloadedTolerances })
+            .catch(sErr => {
+              console.warn("Source job expense placeholder/normalization check failed:", sErr.message);
+              return { placeholderAdjustment: null, batchData: [], relocations: [], normalizedSlots: [] };
+            })
+          : Promise.resolve({ placeholderAdjustment: null, batchData: [], relocations: [], normalizedSlots: [] }),
+        targetGroup
+          ? runAdjustAndNormalizeJobSlots_(sheets, sheetIdClean, targetTab, targetGroup, "expense", { jobBudgetOrRevenue: effectiveTargetBudget, masterSheetId: masterIdClean, preloadedTolerances })
+            .catch(tErr => {
+              console.warn("Target job expense placeholder/normalization check failed:", tErr.message);
+              return { placeholderAdjustment: null, batchData: [], relocations: [], normalizedSlots: [] };
+            })
+          : Promise.resolve({ placeholderAdjustment: null, batchData: [], relocations: [], normalizedSlots: [] }),
+      ]);
+      sourcePlaceholderAdjustment = srcNorm.placeholderAdjustment;
+      targetPlaceholderAdjustment = tgtNorm.placeholderAdjustment;
+      sourceNormalizedSlots = srcNorm.normalizedSlots;
+      targetNormalizedSlots = tgtNorm.normalizedSlots;
+      sourceRelocations = srcNorm.relocations;
+      targetRelocations = tgtNorm.relocations;
+      mergedMoveWrites = mergeSlotBatchWrites_(allWriteData, srcNorm.batchData, tgtNorm.batchData);
+    }
+
+    await Promise.all([
+      ...preparedPlacements.map((p) => resetExpenseSlotFormatting_(sheets, sheetIdClean, targetTab, p.rowNum, p.slotNum)),
+      ...touchedTargetSlots.map((ts) => resetExpenseSlotFormatting_(sheets, sheetIdClean, targetTab, ts.rowNum, ts.slotNum)),
+    ]);
+
+    await withRetry(() =>
+      sheets.spreadsheets.values.batchUpdate({
+        spreadsheetId: sheetIdClean,
+        requestBody: {
+          valueInputOption: "USER_ENTERED",
+          data: mergedMoveWrites,
+        },
+      })
+    );
+
+    const bgTasks = (async () => {
+      if ((sourceGroup && sourceRelocations.length > 0) || (!isSameJobMove && targetGroup && targetRelocations.length > 0)) {
+        await Promise.all([
+          sourceGroup && sourceRelocations.length > 0
+            ? applySlotNoteAndFormattingRelocations_(sheets, sheetIdClean, targetTab, sourceGroup, "expense", sourceRelocations)
+            : Promise.resolve(),
+          !isSameJobMove && targetGroup && targetRelocations.length > 0
+            ? applySlotNoteAndFormattingRelocations_(sheets, sheetIdClean, targetTab, targetGroup, "expense", targetRelocations)
+            : Promise.resolve(),
+        ]);
+      }
+      try {
+        await invalidatePmaClientCache(sheetIdClean, masterIdClean, ["outgoings", "jobs", "retainers", "cash", "views"]);
+      } catch (_) { }
+      try {
+        let tenantClient = req.body.clientName || "";
+        if (!tenantClient) {
+          tenantClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId);
+        }
+        if (tenantClient) {
+          await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, tenantClient).catch(() => { });
+          await import("./masterSyncEngine.js")
+            .then(({ recomputeClientComparisonsInSupabase }) =>
+              recomputeClientComparisonsInSupabase(sheets, tenantClient)
+            )
+            .catch(() => { });
+        }
+
+        await logPmaActivity(sheets, {
+          automationCommanderSheetId: req.body.automationCommanderSheetId,
+          clientName: tenantClient,
+          category: "EXPENSES",
+          action: "Expense Moved",
+          summary: `Moved expense "${expDesc || expTxId || "Expense"}" (£${expAmt}) from "${sourceJobName}" to "${targetJobName}"`,
+          details: {
+            description: expDesc,
+            transactionId: expTxId,
+            amount: expAmt,
+            movedTrancheCount: preparedPlacements.length,
+            sourceJobName,
+            targetJobName,
+            sourceRowNum,
+            targetRowNum: actualTargetRowNum,
+            targetSlotNum: actualTargetSlotNum,
+            clientName: tenantClient
+          }
+        });
+      } catch (e) {
+        console.error("PMA log failed:", e);
+      }
+    })();
+    try { waitUntil(bgTasks); } catch (_) { }
+
+    return res.status(200).json({
+      success: true,
+      targetRowNum: actualTargetRowNum,
+      targetSlotNum: actualTargetSlotNum,
+      isNewRow: createdChildRow,
+      movedTrancheCount: preparedPlacements.length,
+      sourcePlaceholderAdjustment,
+      targetPlaceholderAdjustment,
+      sourceNormalizedSlots,
+      targetNormalizedSlots,
+      updatedTargetBudget: effectiveTargetBudget,
+    });
+  } catch (err) {
+    console.error("❌ handleMoveExpenseToJob error:", err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+}
+
 export async function handleVerifyInvoiceSlot(req, res, sheets) {
   const { clientSheetId, rowNum, slotNum, invoiceRef, tabName } = req.body;
   if (!clientSheetId || !invoiceRef) {
@@ -2334,6 +2924,11 @@ export async function handleVerifyInvoiceSlot(req, res, sheets) {
 
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const targetTab = tabName ? String(tabName).trim() : "Confirmed";
+    if (targetTab !== "Confirmed" && targetTab !== "Pipeline") {
+      return res.status(400).json({ success: false, error: "Invalid tabName" });
+    }
+
     const directVerifyInv = await verifyInvoiceSlotDirect({
       clientSheetId: sheetIdClean,
       clientName: req.body?.clientName || "",
@@ -2341,16 +2936,12 @@ export async function handleVerifyInvoiceSlot(req, res, sheets) {
       jobUuid: req.body?.jobUuid || null,
       invoiceUuid: req.body?.invoiceUuid || null,
       invoiceRef,
-      tabName: tabName || "Confirmed",
+      tabName: targetTab,
     }).catch(() => ({ handled: false }));
     if (directVerifyInv?.handled && directVerifyInv.payload) {
       return res.status(200).json(directVerifyInv.payload);
     }
 
-    const targetTab = tabName ? String(tabName).trim() : "Confirmed";
-    if (targetTab !== "Confirmed" && targetTab !== "Pipeline") {
-      return res.status(400).json({ success: false, error: "Invalid tabName" });
-    }
     const cleanTargetRef = String(invoiceRef).trim().toLowerCase();
     const parsedRowNum = rowNum ? parseInt(rowNum, 10) : null;
 
@@ -2732,10 +3323,14 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
           automationCommanderSheetId: req.body.automationCommanderSheetId,
           clientName: tenantClient,
           category: "INVOICES",
-          action: deleteSlot ? "Invoice Slot Cleared" : "Invoice Slot Updated",
-          summary: deleteSlot
-            ? `Cleared invoice slot #${directInvRes.slotNum} on ${targetTab} Row ${directInvRes.rowNum} for ${jobIdentifier}`
-            : `Updated invoice slot #${directInvRes.slotNum} on ${targetTab} Row ${directInvRes.rowNum} for ${jobIdentifier} (Inv #${invoice?.invoiceNo || ""}, £${invoice?.amount || 0})`,
+          action: directInvRes.restoredPlaceholderSlot
+            ? "Invoice Cleared & Retainer Placeholder Restored"
+            : (deleteSlot ? "Invoice Slot Cleared" : "Invoice Slot Updated"),
+          summary: directInvRes.restoredPlaceholderSlot
+            ? `Cleared invoice slot #${directInvRes.slotNum} on ${targetTab} Row ${directInvRes.rowNum} for ${jobIdentifier} and restored manual retainer placeholder`
+            : (deleteSlot
+              ? `Cleared invoice slot #${directInvRes.slotNum} on ${targetTab} Row ${directInvRes.rowNum} for ${jobIdentifier}`
+              : `Updated invoice slot #${directInvRes.slotNum} on ${targetTab} Row ${directInvRes.rowNum} for ${jobIdentifier} (Inv #${invoice?.invoiceNo || ""}, £${invoice?.amount || 0})`),
           details: {
             slotNum: directInvRes.slotNum,
             rowNum: directInvRes.rowNum,

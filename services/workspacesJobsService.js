@@ -463,6 +463,7 @@ export async function handleGetDirectCostsJobs(req, res, sheets) {
         }
         const extLinksMap = await extLinksPromise.catch(() => ({ byJobId: {}, byTabRow: {} }));
 
+        const isJobCosting = isJobCostingStyle({ headers: rows[0] || [] });
         const parseSheetDateLocal = (d) => {
           if (!d) return null;
           const m = String(d).match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})$/);
@@ -586,6 +587,7 @@ export async function handleGetDirectCostsJobs(req, res, sheets) {
               client,
               jobName,
               projectCode: row[2] || "",
+              isJobCosting,
               ...(relJob ? { jobUuid: relJob.id, retainerSeriesId: relJob.retainer_series_id || null } : {}),
               isVariableRetainer: isVarRet,
               ...(vrMeta ? { varRetainerMeta: vrMeta } : {}),
@@ -678,6 +680,7 @@ export async function handleGetInvoiceJobs(req, res, sheets) {
         const crmDrives = shared.crmDrives || "NA";
         const hasAccountingIntegration = ["xero", "quickbooks", "qb"].some(t => accountingTool.toLowerCase().includes(t));
 
+        const isJobCosting = isJobCostingStyle({ headers: rows[0] || [] });
         const parseSheetDateLocal = (d) => {
           if (!d) return null;
           const m = String(d).match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})$/);
@@ -772,6 +775,7 @@ export async function handleGetInvoiceJobs(req, res, sheets) {
               client,
               jobName,
               projectCode: row[2] || "",
+              isJobCosting,
               ...(relJob ? { jobUuid: relJob.id, retainerSeriesId: relJob.retainer_series_id || null } : {}),
               isVariableRetainer: isVarRet,
               ...(vrMeta ? { varRetainerMeta: vrMeta } : {}),

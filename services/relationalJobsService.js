@@ -1223,10 +1223,12 @@ export function buildPhase8PlacedJobsList_({
 
     const periodIdxById = new Map(periods.map((p) => [p.id, Number(p.period_index)]));
     const seriesRec = seriesById instanceof Map && job.retainer_series_id ? seriesById.get(job.retainer_series_id) : null;
+    const seriesTypeLow = String(seriesRec?.series_type || "").trim().toLowerCase();
     const isFixedRet =
       periods.length > 0 &&
-      (String(job.job_type || "").trim().toLowerCase() === "retainer" ||
-        String(seriesRec?.series_type || "").toLowerCase() === "fixed_schedule") &&
+      (String(job.job_type || "").trim().toLowerCase().includes("retainer") ||
+        seriesTypeLow === "fixed" ||
+        seriesTypeLow === "fixed_schedule") &&
       String(job.uneven_split || "").trim() === "";
 
     const periodBaseOffByIdx = new Map();

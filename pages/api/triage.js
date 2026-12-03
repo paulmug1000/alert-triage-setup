@@ -39,7 +39,7 @@ import {
   handlePruneAssignedExpenses, handleGetOutgoingsInbox, handleGetInvoicesInbox, handleGetInvoiceDetails,
   handleCreateOutgoingsVendor, handleUpdateOutgoingsVendor, handleGetOutgoings, handleGetDirectCostsJobs,
   handleGetInvoiceJobs, handleGetAllClientJobs, handleUpdateJobField, handleUpdateJobFields,
-  handleAssignExpenseToJob, handleUpdateExpenseSlot, handleAssignInvoiceToJob,
+  handleAssignExpenseToJob, handleUpdateExpenseSlot, handleMoveExpenseToJob, handleAssignInvoiceToJob,
   handleUpdateInvoiceSlot, handleMoveInvoiceToJob, handleVerifyInvoiceSlot, handleVerifyExpenseInPulse, handleCreateJobFromInvoice, handleAddNewJob, handleUpdateOutgoingNote, handleUpdateOutgoingNotesBatch, handleSetMakingUpCosZero, handleSetMakingUpCosTarget,
   handleFireOutgoingsPull, handleMarkPipelineCopied, handleDeleteDirectJob, handleMarkPipelineAlreadyConfirmed, handleGetDefaultDaysToPay, handleTidyJobLayout, getClientWebAppUrl
 } from "../../services/workspaces";
@@ -275,7 +275,8 @@ export default async function handler(req, res) {
       update_job_field: ["jobs", "retainers", "invoices", "cash"],
       update_job_fields: ["jobs", "retainers", "invoices", "cash"],
       assign_expense_to_job: ["outgoings", "jobs", "cash"],
-      update_expense_slot: ["outgoings", "jobs", "cash"],
+      update_expense_slot: ["outgoings", "jobs", "retainers", "cash", "views"],
+      move_expense_to_job: ["outgoings", "jobs", "retainers", "cash", "views"],
       assign_invoice_to_job: ["invoices", "jobs", "cash"],
       update_invoice_slot: ["invoices", "jobs", "cash"],
       move_invoice_to_job: ["invoices", "jobs", "cash"],
@@ -873,6 +874,8 @@ export default async function handler(req, res) {
       return await handleUpdateInvoiceSlot(req, res, sheets);
     } else if (action === "move_invoice_to_job") {
       return await handleMoveInvoiceToJob(req, res, sheets);
+    } else if (action === "move_expense_to_job") {
+      return await handleMoveExpenseToJob(req, res, sheets);
     } else if (action === "get_accounting_catalog" || action === "refresh_accounting_catalog" || action === "batch_assign_job_items" || action === "move_job_item") {
       const b = req.body || {};
       const sheetIdsToBind = [b.clientSheetId, b.masterSheetId].filter(Boolean);

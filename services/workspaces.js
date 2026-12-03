@@ -81,6 +81,7 @@ export {
 export {
   handleAssignExpenseToJob,
   handleUpdateExpenseSlot,
+  handleMoveExpenseToJob,
   handleAssignInvoiceToJob,
   handleMoveInvoiceToJob,
   handleVerifyInvoiceSlot,

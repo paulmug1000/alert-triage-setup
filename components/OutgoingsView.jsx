@@ -2151,9 +2151,21 @@ export default function OutgoingsView({
         <DirectCostsEditModal
           editSlot={directCostsEditSlot}
           client={outgoingsClient}
+          availableJobs={directCostsShowAll ? (directCostsJobs || []) : undefined}
           isAdmin={isAdmin}
           onClose={() => setDirectCostsEditSlot(null)}
           onMarkPullPending={(masterId) => outgoingsPullPendingRef.current = masterId}
+          onExpenseMoved={async () => {
+            if (effectiveSheetId) invalidateCachedClientData?.(effectiveSheetId);
+            await loadDirectCostsJobs(effectiveClientObj, directCostsShowAll, true);
+          }}
+          onExpenseDeleted={async () => {
+            if (effectiveSheetId) invalidateCachedClientData?.(effectiveSheetId);
+            await Promise.all([
+              loadDirectCostsJobs(effectiveClientObj, directCostsShowAll, true),
+              loadOutgoings(effectiveClientObj, true),
+            ]);
+          }}
           onUpdateJobs={(rNum, sNum, newData, resData) => {
             const placeholderUpdates = Array.isArray(resData?.placeholderAdjustment?.slotUpdates)
               ? resData.placeholderAdjustment.slotUpdates
@@ -4368,6 +4380,7 @@ export default function OutgoingsView({
                                                   endClientName: mrJob.client,
                                                   jobName: mrJob.jobName,
                                                   projectCode: cleanCode,
+                                                  jobUuid: mrJob.jobUuid || jr.jobUuid || null,
                                                   rowNum: jr.rowNum,
                                                   tabName: "Confirmed",
                                                   clientSheetId: effectiveSheetId,
@@ -4428,7 +4441,17 @@ export default function OutgoingsView({
                                                     onClick={(e) => {
                                                       e.stopPropagation();
                                                       if (isSaving) return;
-                                                      setDirectCostsEditSlot({ rowNum: expItem.rowNum, slotNum: expItem.slotNum, slot: expItem, jobClient: mrJob.client, jobName: mrJob.jobName, job: mrJob });
+                                                      setDirectCostsEditSlot({
+                                                        rowNum: expItem.rowNum,
+                                                        slotNum: expItem.slotNum,
+                                                        slot: expItem,
+                                                        jobClient: mrJob.client,
+                                                        jobName: mrJob.jobName,
+                                                        tabName: "Confirmed",
+                                                        jobUuid: mrJob.jobUuid || jr.jobUuid || null,
+                                                        expenseUuid: expItem.expenseUuid || null,
+                                                        job: mrJob,
+                                                      });
                                                     }}
                                                     style={{ padding: "6px 8px", borderRadius: "6px", border: isPlhdr ? "1px dashed #c084fc" : "1px solid #e2e8f0", background: isPlhdr ? "#faf5ff" : "#ffffff", boxShadow: "0 1px 2px rgba(0,0,0,0.03)", cursor: isSaving ? "default" : "pointer", width: "100%", boxSizing: "border-box", display: "flex", flexDirection: "column", gap: "3px" }}
                                                     title="Click to edit direct cost details"
@@ -4593,6 +4616,7 @@ export default function OutgoingsView({
                                           endClientName: job.client,
                                           jobName: job.jobName,
                                           projectCode: cleanCode,
+                                          jobUuid: job.jobUuid || jr.jobUuid || null,
                                           rowNum: jr.rowNum,
                                           tabName: "Confirmed",
                                           clientSheetId: effectiveSheetId,
@@ -4729,6 +4753,9 @@ export default function OutgoingsView({
                                                   slot: expItem,
                                                   jobClient: job.client,
                                                   jobName: job.jobName,
+                                                  tabName: "Confirmed",
+                                                  jobUuid: job.jobUuid || jr.jobUuid || null,
+                                                  expenseUuid: expItem.expenseUuid || null,
                                                   job,
                                                 });
                                               }}

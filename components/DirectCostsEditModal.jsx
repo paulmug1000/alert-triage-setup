@@ -1,13 +1,21 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useCallback } from "react";
 import Spinner from "./Spinner";
+import DeferredSearchInput from "./DeferredSearchInput";
 import {
   stripCurrency,
   isPlaceholderExpense,
   hasActiveAccountingIntegration,
   EXPENSE_STATUS_OPTIONS,
   canonicalizeExpenseStatus,
-  calculatePaymentDate
+  calculatePaymentDate,
+  sanitizeSpreadsheetTerms,
+  getRetainerRowMonthLabel,
 } from "../utils/helpers";
+import {
+  groupAssignmentJobsForDisplay,
+  getVisibleVarSeriesMonths,
+  formatAssignmentMonthYear,
+} from "../utils/jobItemsHelpers";
 import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import DateInput from "./DateInput";
@@ -26,11 +34,17 @@ export default function DirectCostsEditModal({
   onMarkPullPending,
   onUpdateJobs,
   isAdmin: propIsAdmin,
+  availableJobs = [],
+  onExpenseMoved,
+  onExpenseDeleted,
+  hasAccountingIntegration: propHasAccountingIntegration,
 }) {
   const auth = useAuth();
-  const { allClientsMap } = useAppGlobals();
-  const isAdmin = propIsAdmin !== undefined ? propIsAdmin : (!auth.user?.isReadOnly && !!(auth.user?.isAdmin || auth.user?.role === "Admin"));
-  const { rowNum, slotNum, slot, jobName, jobClient, tabName } = editSlot;
+  const { allClientsMap, removeAssignedAppId, invalidateCachedClientData } = useAppGlobals();
+  const isReadOnly = Boolean(auth.user?.isReadOnly);
+  const isAdmin = propIsAdmin !== undefined ? propIsAdmin : (!isReadOnly && !!(auth.user?.isAdmin || auth.user?.role === "Admin"));
+  const { rowNum, slotNum, slot, jobName, jobClient, tabName, job } = editSlot;
+
   const [description, setDescription] = useState(slot.description || "");
   const [amount, setAmount] = useState(stripCurrency(slot.amount));
   const [vat, setVat] = useState(/^[£$€]?\d/.test(String(slot.vat || "")) ? "" : (slot.vat || "No"));
@@ -41,10 +55,24 @@ export default function DirectCostsEditModal({
   const [saving, setSaving] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
+  // Move expense state
+  const [movingExpense, setMovingExpense] = useState(false);
+  const [jobSearch, setJobSearch] = useState("");
+  const [jobsList, setJobsList] = useState(availableJobs || []);
+  const [loadingJobs, setLoadingJobs] = useState(false);
+  const [selectedTargetJob, setSelectedTargetJob] = useState(null);
+  const [expandedVarSeriesKeys, setExpandedVarSeriesKeys] = useState(() => new Set());
+  const [expandedAllFutureSeriesKeys, setExpandedAllFutureSeriesKeys] = useState(() => new Set());
+  const [budgetPrompt, setBudgetPrompt] = useState(null);
+
+  const effectiveTabName = tabName || editSlot.tabName || "Confirmed";
+
   // Accounting integration status and locking
   const hasAccounting = useMemo(() => {
+    if (propHasAccountingIntegration) return true;
     if (client?.hasAccountingIntegration) return true;
     if (hasActiveAccountingIntegration(client?.accountingTool)) return true;
+    if (job?.hasAccountingIntegration) return true;
     if (editSlot?.hasAccountingIntegration) return true;
     const clientName = client?.clientName || client?.name || jobClient || editSlot?.jobClient;
     if (clientName && allClientsMap) {
@@ -52,8 +80,10 @@ export default function DirectCostsEditModal({
       if (match?.hasAccountingIntegration) return true;
       if (hasActiveAccountingIntegration(match?.accountingTool)) return true;
     }
+    if (propHasAccountingIntegration !== undefined) return Boolean(propHasAccountingIntegration);
+    if (client?.hasAccountingIntegration !== undefined) return Boolean(client.hasAccountingIntegration);
     return false;
-  }, [client, editSlot, jobClient, allClientsMap]);
+  }, [propHasAccountingIntegration, client, job, editSlot, jobClient, allClientsMap]);
 
   const isPlaceholder = useMemo(() => {
     return isPlaceholderExpense(slot?.transactionId || transactionId, slot?.description || description, slot?.status || status);
@@ -79,28 +109,129 @@ export default function DirectCostsEditModal({
       ? "Synced from accounting software. To modify description, amount, VAT, or date, update directly in your accounting software."
       : undefined;
 
-  const close = React.useCallback(() => { if (!saving) onClose(); }, [saving, onClose]);
+  const partPaidOverview = useMemo(() => {
+    const rawTx = String(slot?.transactionId || transactionId || "").trim();
+    if (!rawTx || isPlaceholder) return null;
+    const key = rawTx.toUpperCase();
 
-  React.useEffect(() => {
+    const siblingSlots = [];
+    (job?.rows || []).forEach((r) => {
+      (r.expenseSlots || []).forEach((s) => {
+        if (s && String(s.transactionId || "").trim().toUpperCase() === key) {
+          siblingSlots.push({ ...s, rowNum: r.rowNum });
+        }
+      });
+    });
+
+    if (siblingSlots.length < 2) return null;
+
+    let totalAmount = 0;
+    let paidAmount = 0;
+    let balanceAmount = 0;
+    let balanceSlot = null;
+    const paidSlots = [];
+
+    siblingSlots.forEach((s) => {
+      const amt = parseFloat(stripCurrency(s.amount)) || 0;
+      totalAmount += amt;
+      const st = String(s.status || "").toLowerCase();
+      if (st.includes("balance")) {
+        balanceAmount += amt;
+        balanceSlot = s;
+      } else {
+        paidAmount += amt;
+        paidSlots.push(s);
+      }
+    });
+
+    const allMarkedPaid = siblingSlots.every((s) => {
+      const st = String(s.status || "").toLowerCase();
+      return st === "paid" || st.includes("paid in full");
+    });
+
+    if (allMarkedPaid || (!balanceSlot && balanceAmount <= 0.005)) {
+      paidAmount = totalAmount;
+      balanceAmount = 0;
+      balanceSlot = null;
+    } else if (balanceAmount === 0 && balanceSlot) {
+      balanceAmount = Math.max(0, totalAmount - paidAmount);
+    }
+
+    const percentPaid = totalAmount > 0 ? Math.min(100, Math.max(0, (paidAmount / totalAmount) * 100)) : (allMarkedPaid ? 100 : 0);
+
+    return {
+      totalAmount: Math.round(totalAmount * 100) / 100,
+      paidAmount: Math.round(paidAmount * 100) / 100,
+      balanceAmount: Math.round(balanceAmount * 100) / 100,
+      isFullyPaid: allMarkedPaid || balanceAmount <= 0.005 || !balanceSlot || String(balanceSlot.status || "").toLowerCase() === "paid",
+      siblingSlots,
+      paidSlots,
+      balanceSlot,
+      percentPaid,
+    };
+  }, [slot, transactionId, isPlaceholder, job]);
+
+  const fullExpenseAmount = partPaidOverview ? partPaidOverview.totalAmount : (parseFloat(amount) || 0);
+
+  const close = useCallback(() => { if (!saving) onClose(); }, [saving, onClose]);
+
+  useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === "Escape") close();
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [saving, close]);
+  }, [close]);
+
+  // If availableJobs wasn't passed, load all confirmed jobs for this client on demand
+  useEffect(() => {
+    if (movingExpense && (!jobsList || jobsList.length === 0) && client?.clientSheetId) {
+      setLoadingJobs(true);
+      fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "get_direct_costs_jobs",
+          clientSheetId: client.clientSheetId,
+          showAll: true,
+        }),
+      })
+        .then((res) => res.json())
+        .then((data) => {
+          if (data.success && Array.isArray(data.jobs)) {
+            setJobsList(data.jobs);
+          }
+        })
+        .catch((err) => console.error("Error loading jobs for expense move:", err))
+        .finally(() => setLoadingJobs(false));
+    }
+  }, [movingExpense, jobsList, client]);
+
+  const toggleVarSeriesExpand = (seriesKey) => {
+    setExpandedVarSeriesKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(seriesKey)) next.delete(seriesKey);
+      else next.add(seriesKey);
+      return next;
+    });
+  };
 
   const save = async () => {
+    if (isReadOnly) return;
     setSaving(true);
     try {
       const res = await fetch("/api/triage", {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_expense_slot",
           clientSheetId: client?.clientSheetId,
+          masterSheetId: client?.masterSheetId || "",
           clientName: client?.clientName || client?.name || "",
-          tabName: tabName || editSlot.tabName || "Confirmed",
-          rowNum, slotNum,
-          ...(editSlot.jobUuid || editSlot.job?.jobUuid ? { jobUuid: editSlot.jobUuid || editSlot.job?.jobUuid } : {}),
+          tabName: effectiveTabName,
+          rowNum,
+          slotNum,
+          ...(editSlot.jobUuid || job?.jobUuid ? { jobUuid: editSlot.jobUuid || job?.jobUuid } : {}),
           ...(editSlot.expenseUuid || slot?.expenseUuid ? { expenseUuid: editSlot.expenseUuid || slot?.expenseUuid } : {}),
           createNewRow: !!editSlot.createNewRow,
           jobClient: editSlot.jobClient || client?.clientName || "",
@@ -116,11 +247,16 @@ export default function DirectCostsEditModal({
           },
         }),
       });
-      const data = await res.json();
-      if (client?.masterSheetId) {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        const rawErr = data.error || "Failed to update expense";
+        alert(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
+        return;
+      }
+      if (client?.masterSheetId && typeof onMarkPullPending === "function") {
         onMarkPullPending(client.masterSheetId);
       }
-      onUpdateJobs(rowNum, slotNum, {
+      onUpdateJobs?.(rowNum, slotNum, {
         description: isLocked ? (slot.description || description) : description,
         amount: isLocked ? (parseFloat(slot.amount) || parseFloat(amount) || 0) : (parseFloat(amount) || 0),
         vat: isLocked ? (slot.vat || vat) : vat,
@@ -130,38 +266,257 @@ export default function DirectCostsEditModal({
         transactionId: isLocked ? (slot.transactionId || transactionId) : transactionId,
       }, data);
       onClose();
-    } catch (e) { console.error("update_expense_slot save error:", e); }
-    finally { setSaving(false); }
+    } catch (e) {
+      console.error("update_expense_slot save error:", e);
+      const errMsg = e?.message || "Failed to update expense";
+      alert(isAdmin ? errMsg : sanitizeSpreadsheetTerms(errMsg));
+    } finally {
+      setSaving(false);
+    }
   };
 
   const doDelete = async () => {
-    if (isLocked) return;
+    if (isReadOnly) return;
     setSaving(true);
     try {
+      const deletedTxId = String(slot?.transactionId || transactionId || "").trim();
+      const targetClientName = client?.clientName || client?.name || "";
+      const isSyncedReal = Boolean(deletedTxId && !isPlaceholder);
       const res = await fetch("/api/triage", {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_expense_slot",
           clientSheetId: client?.clientSheetId,
-          clientName: client?.clientName || client?.name || "",
-          tabName: tabName || editSlot.tabName || "Confirmed",
-          rowNum, slotNum,
-          ...(editSlot.jobUuid || editSlot.job?.jobUuid ? { jobUuid: editSlot.jobUuid || editSlot.job?.jobUuid } : {}),
+          masterSheetId: client?.masterSheetId || "",
+          clientName: targetClientName,
+          tabName: effectiveTabName,
+          rowNum,
+          slotNum,
+          ...(editSlot.jobUuid || job?.jobUuid ? { jobUuid: editSlot.jobUuid || job?.jobUuid } : {}),
           ...(editSlot.expenseUuid || slot?.expenseUuid ? { expenseUuid: editSlot.expenseUuid || slot?.expenseUuid } : {}),
+          ...(isSyncedReal ? { expenseRef: deletedTxId, clearAllSiblingTranches: true } : {}),
           deleteSlot: true,
+          jobClient: jobClient || "",
+          jobName: jobName || "",
+          jobRowNums: Array.isArray(job?.rows) ? job.rows.map((r) => r.rowNum).filter(Boolean) : undefined,
         }),
       });
-      const data = await res.json();
-      if (client?.masterSheetId) {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        const rawErr = data.error || "Failed to delete expense";
+        alert(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
+        return;
+      }
+      if (isSyncedReal && removeAssignedAppId) {
+        removeAssignedAppId(deletedTxId, targetClientName);
+      }
+      if (client?.clientSheetId && invalidateCachedClientData) {
+        invalidateCachedClientData(client.clientSheetId, "outgoings_inbox");
+      }
+      if (client?.masterSheetId && typeof onMarkPullPending === "function") {
         onMarkPullPending(client.masterSheetId);
       }
-      onUpdateJobs(rowNum, slotNum, {
+      if (data.alreadyDeleted) {
+        alert(data.message || "This expense had already changed or been removed. Refreshing job details.");
+        onExpenseDeleted?.({ rowNum, slotNum, transactionId: deletedTxId, resData: data });
+        onClose();
+        return;
+      }
+      onUpdateJobs?.(rowNum, slotNum, {
         description: "", amount: "", vat: "", date: "", daysToPay: "", status: "", transactionId: ""
       }, data);
+      onExpenseDeleted?.({ rowNum, slotNum, transactionId: deletedTxId, resData: data });
       onClose();
-    } catch (e) { console.error("update_expense_slot delete error:", e); }
-    finally { setSaving(false); }
+    } catch (e) {
+      console.error("update_expense_slot delete error:", e);
+      const errMsg = e?.message || "Failed to delete expense";
+      alert(isAdmin ? errMsg : sanitizeSpreadsheetTerms(errMsg));
+    } finally {
+      setSaving(false);
+    }
   };
+
+  const executeMove = async (targetJob, updateTargetBudget = false, newTargetBudget = undefined) => {
+    if (isReadOnly) return;
+    setSaving(true);
+    setBudgetPrompt(null);
+    try {
+      const targetRows = targetJob.rows || [];
+      const targetParentRow = targetRows[0];
+      const targetJobLastRow = targetRows[targetRows.length - 1]?.rowNum || targetParentRow?.rowNum;
+
+      // Find first available slot on target job (empty or auto-placeholder)
+      let foundTargetRowNum = null;
+      let foundTargetSlotNum = null;
+      for (const r of targetRows) {
+        for (const sl of (r.expenseSlots || [])) {
+          const slId = String(sl.transactionId || "").trim();
+          const slDesc = String(sl.description || "").trim();
+          const slAmt = parseFloat(stripCurrency(sl.amount)) || 0;
+          const slAuto = isAutoPlaceholder(slId || slDesc);
+          const slEmpty = !slId && !slDesc && Math.abs(slAmt) < 0.005;
+          if (slAuto || slEmpty) {
+            foundTargetRowNum = r.rowNum;
+            foundTargetSlotNum = sl.slotNum;
+            break;
+          }
+        }
+        if (foundTargetRowNum) break;
+      }
+
+      const createNewRow = !foundTargetRowNum;
+      const moveTxId = String(slot?.transactionId || transactionId || "").trim();
+      const moveAllSiblingTranches = Boolean(!isPlaceholder && moveTxId);
+      const res = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "move_expense_to_job",
+          clientSheetId: client?.clientSheetId,
+          masterSheetId: client?.masterSheetId || "",
+          clientName: client?.clientName || client?.name || "",
+          tabName: effectiveTabName,
+          sourceRowNum: rowNum,
+          sourceSlotNum: slotNum,
+          ...(editSlot.jobUuid || job?.jobUuid ? { sourceJobUuid: editSlot.jobUuid || job?.jobUuid } : {}),
+          ...(editSlot.expenseUuid || slot?.expenseUuid ? { sourceExpenseUuid: editSlot.expenseUuid || slot?.expenseUuid } : {}),
+          sourceJobClient: jobClient,
+          sourceJobName: jobName,
+          targetJobClient: targetJob.client,
+          targetJobName: targetJob.jobName,
+          ...(targetJob?.jobUuid ? { targetJobUuid: targetJob.jobUuid } : {}),
+          targetRowNum: foundTargetRowNum || targetJobLastRow,
+          targetSlotNum: foundTargetSlotNum || 1,
+          createNewRow,
+          targetJobLastRow,
+          updateTargetBudget,
+          newTargetBudget,
+          moveAllSiblingTranches,
+          expense: {
+            description: isLocked ? (slot.description || description) : description,
+            amount: isLocked ? (parseFloat(stripCurrency(slot.amount)) || parseFloat(amount) || 0) : (parseFloat(amount) || 0),
+            vat: isLocked ? (slot.vat || vat) : vat,
+            date: isLocked ? (slot.date || date) : date,
+            daysToPay: isPaid ? (parseInt(slot.daysToPay, 10) || parseInt(daysToPay, 10) || 30) : (parseInt(daysToPay, 10) || 30),
+            status: isLocked ? (slot.status || status) : (isPlaceholder ? (slot.status || "") : status),
+            transactionId: isLocked ? (slot.transactionId || transactionId) : transactionId,
+          },
+        }),
+      });
+
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok || !resData.success) {
+        const rawErr = resData.error || "Failed to move expense";
+        alert(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
+        return;
+      }
+
+      if (client?.masterSheetId && typeof onMarkPullPending === "function") {
+        onMarkPullPending(client.masterSheetId);
+      }
+
+      if (onExpenseMoved) {
+        await onExpenseMoved({
+          sourceRowNum: rowNum,
+          sourceSlotNum: slotNum,
+          targetJob,
+          targetRowNum: resData.targetRowNum,
+          targetSlotNum: resData.targetSlotNum,
+          resData,
+        });
+      } else {
+        onUpdateJobs?.(rowNum, slotNum, {
+          description: "", amount: "", vat: "", date: "", daysToPay: "", status: "", transactionId: ""
+        }, resData);
+      }
+
+      onClose();
+    } catch (e) {
+      console.error("move_expense_to_job error:", e);
+      const errMsg = "Error moving expense: " + (e?.message || "Unknown error");
+      alert(isAdmin ? errMsg : sanitizeSpreadsheetTerms(errMsg));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSelectTargetJob = (targetJob) => {
+    setSelectedTargetJob(targetJob);
+    const targetBudget = parseFloat(String(targetJob.rows?.[0]?.directCosts || "0").replace(/[£$€,\s]/g, "")) || 0;
+
+    let targetRealCostsTotal = 0;
+    (targetJob.rows || []).forEach((r) => {
+      (r.expenseSlots || []).forEach((sl) => {
+        const slId = String(sl.transactionId || "").trim();
+        const slDesc = String(sl.description || "").trim();
+        const slStatus = String(sl.status || "").trim();
+        if ((slId || slDesc) && !isPlaceholderExpense(slId, slDesc, slStatus)) {
+          targetRealCostsTotal += parseFloat(String(sl.amount).replace(/[£$€,\s]/g, "")) || 0;
+        }
+      });
+    });
+
+    const projectedTotal = Math.round((targetRealCostsTotal + fullExpenseAmount) * 100) / 100;
+    if (!targetJob.isJobCosting && targetBudget > 0 && projectedTotal > targetBudget + 0.01) {
+      setBudgetPrompt({
+        targetJobName: targetJob.jobName,
+        projectedTotal,
+        currentBudget: targetBudget,
+        onConfirmYes: () => executeMove(targetJob, true, projectedTotal),
+        onConfirmNo: () => executeMove(targetJob, false),
+      });
+      return;
+    }
+
+    executeMove(targetJob, false);
+  };
+
+  const filteredTargetJobs = useMemo(() => {
+    const cleanSearch = jobSearch.trim().toLowerCase();
+    const targetTabLower = String(effectiveTabName || "Confirmed").toLowerCase();
+    const sourceUuid = editSlot.jobUuid || job?.jobUuid || null;
+
+    return (jobsList || []).filter((j) => {
+      if (j.isVariableRetainerSeries) return false;
+      const jTab = String(j.tabName || j.rows?.[0]?.tabName || "Confirmed").toLowerCase();
+      if (jTab !== targetTabLower) return false;
+
+      if (sourceUuid && j.jobUuid) {
+        if (String(j.jobUuid) === String(sourceUuid)) return false;
+      } else if (rowNum && (j.rows || []).some((r) => Number(r.rowNum) === Number(rowNum))) {
+        return false;
+      } else if (j.jobName === jobName && (j.client === jobClient || !j.client)) {
+        return false;
+      }
+
+      if (!cleanSearch) return true;
+      const mLabel = getRetainerRowMonthLabel(j.rows?.[0] || j, 0, j) || "";
+      const fMonth = formatAssignmentMonthYear(j.rows?.[0]?.startDate || j.startDate) || "";
+      return (
+        String(j.jobName || "").toLowerCase().includes(cleanSearch) ||
+        String(j.client || "").toLowerCase().includes(cleanSearch) ||
+        String(j.projectCode || "").toLowerCase().includes(cleanSearch) ||
+        mLabel.toLowerCase().includes(cleanSearch) ||
+        fMonth.toLowerCase().includes(cleanSearch)
+      );
+    });
+  }, [jobsList, jobSearch, effectiveTabName, editSlot.jobUuid, job?.jobUuid, rowNum, jobName, jobClient]);
+
+  const groupedTargetJobs = useMemo(() => {
+    return groupAssignmentJobsForDisplay(filteredTargetJobs);
+  }, [filteredTargetJobs]);
+
+  const cleanModalLabel = useMemo(() => {
+    const rawLabel = editSlot.slotLabel || "";
+    const isGeneric = !rawLabel || /^slot\s*\d+$/i.test(rawLabel.trim()) || /^direct\s*cost\s*\d+$/i.test(rawLabel.trim());
+    return isGeneric
+      ? (description || (transactionId ? `#${transactionId}` : (isPlaceholder ? "Placeholder" : "Direct cost")))
+      : rawLabel.replace(/\s*\(Row\s*\d+\)/gi, "").replace(/\bRow\s*\d+\b,?\s*/gi, "").trim();
+  }, [editSlot.slotLabel, description, transactionId, isPlaceholder]);
+
+  const canDeleteSlot = !isReadOnly && !editSlot?.isNewPlaceholder && !editSlot?.createNewRow;
+  const canMoveSlot = !isReadOnly && !editSlot?.isNewPlaceholder && !editSlot?.createNewRow && !isAutoLocked;
 
   const inputStyle = { width: "100%", padding: "7px 9px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "14px", boxSizing: "border-box" };
   const labelStyle = { display: "block", fontSize: "11px", fontWeight: "600", color: "#666", marginBottom: "3px" };
@@ -169,246 +524,534 @@ export default function DirectCostsEditModal({
   return (
     <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 1200, display: "flex", alignItems: "center", justifyContent: "center" }}
       onClick={e => { if (e.target === e.currentTarget) close(); }}>
-      <div style={{ background: "#fff", borderRadius: "12px", padding: "24px", width: "min(92vw, 480px)", maxHeight: "85vh", overflowY: "auto", boxShadow: "0 20px 60px rgba(0,0,0,0.3)" }}>
+      <div style={{ background: "#fff", borderRadius: "12px", padding: "24px", width: "min(92vw, 520px)", maxHeight: "88vh", overflowY: "auto", boxShadow: "0 20px 60px rgba(0,0,0,0.3)" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "16px" }}>
           <div>
             <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#1e293b" }}>
-              {(() => {
-                if (editSlot.isNewPlaceholder) {
-                  return jobName ? `${jobName} · New placeholder` : "New placeholder";
-                }
-                const rawLabel = editSlot.slotLabel || "";
-                const isGeneric = !rawLabel || /^slot\s*\d+$/i.test(rawLabel.trim()) || /^direct\s*cost\s*\d+$/i.test(rawLabel.trim());
-                const cleanLabel = isGeneric
-                  ? (description || (transactionId ? `#${transactionId}` : (isPlaceholder ? "Placeholder" : "Direct cost")))
-                  : rawLabel.replace(/\s*\(Row\s*\d+\)/gi, "").replace(/\bRow\s*\d+\b,?\s*/gi, "").trim();
-                return jobName ? `${jobName} · ${cleanLabel}` : `Edit expense: ${cleanLabel}`;
-              })()}
+              {movingExpense
+                ? `Move expense${cleanModalLabel ? ` · ${cleanModalLabel}` : ""}`
+                : editSlot.isNewPlaceholder
+                  ? (jobName ? `${jobName} · New placeholder` : "New placeholder")
+                  : (jobName ? `${jobName} · ${cleanModalLabel}` : `Edit expense: ${cleanModalLabel}`)}
             </h3>
             {jobClient && <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>Client: <strong>{jobClient}</strong></div>}
           </div>
           <button onClick={close} style={{ background: "none", border: "none", fontSize: "22px", cursor: "pointer", color: "#999" }}>×</button>
         </div>
 
-        {isAutoLocked && (
-          <div style={{
-            fontSize: "12px",
-            color: "#4338ca",
-            background: "#f5f3ff",
-            border: "1px solid #ddd6fe",
-            borderRadius: "6px",
-            padding: "8px 12px",
-            marginBottom: "14px",
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
-            lineHeight: "1.4"
-          }}>
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#6366f1" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-              <circle cx="12" cy="12" r="10" />
-              <line x1="12" y1="16" x2="12" y2="12" />
-              <line x1="12" y1="8" x2="12.01" y2="8" />
-            </svg>
-            <span>This is an automatic placeholder expense, and the details are locked. To enable editing, click the &quot;Placeholder - auto&quot; button to convert it to a manual placeholder.</span>
+        {/* DIRECT COSTS BUDGET INCREASE PROMPT */}
+        {budgetPrompt && (
+          <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "8px", padding: "14px", marginBottom: "16px" }}>
+            <div style={{ fontSize: "13.5px", fontWeight: "600", color: "#1e40af", marginBottom: "6px" }}>
+              Increase job direct costs to match?
+            </div>
+            <div style={{ fontSize: "12.5px", color: "#334155", lineHeight: "1.5", marginBottom: "12px" }}>
+              Moving this expense brings total direct costs on <strong>&ldquo;{budgetPrompt.targetJobName}&rdquo;</strong> to <strong>£{budgetPrompt.projectedTotal.toFixed(2)}</strong>, which exceeds its current direct costs budget of <strong>£{budgetPrompt.currentBudget.toFixed(2)}</strong>.
+              <br />Would you like to increase the job&apos;s direct costs budget to match?
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                onClick={() => setBudgetPrompt(null)}
+                disabled={saving}
+                style={{ padding: "6px 12px", background: "#ffffff", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "12px", cursor: "pointer", color: "#475569" }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={budgetPrompt.onConfirmNo}
+                disabled={saving}
+                style={{ padding: "6px 12px", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "12px", fontWeight: "600", cursor: "pointer", color: "#334155" }}
+              >
+                No, keep current budget
+              </button>
+              <button
+                type="button"
+                onClick={budgetPrompt.onConfirmYes}
+                disabled={saving}
+                style={{ padding: "6px 14px", background: "#2563eb", border: "none", borderRadius: "5px", fontSize: "12px", fontWeight: "600", color: "#ffffff", cursor: "pointer" }}
+              >
+                Yes, increase direct costs
+              </button>
+            </div>
           </div>
         )}
 
-        {isLocked && (
-          <div style={{
-            fontSize: "12px",
-            color: "#334155",
-            background: "#f8fafc",
-            border: "1px solid #e2e8f0",
-            borderRadius: "6px",
-            padding: "8px 12px",
-            marginBottom: "14px",
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
-            lineHeight: "1.4"
-          }}>
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#64748b" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-              <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-              <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-            </svg>
-            <span>This direct cost is synced from accounting software. The vendor, amount, VAT, date, and status are locked here to prevent sync conflicts{isPaid ? ", and days to pay is locked because the bill is paid." : ", but days to pay remains editable."}</span>
-          </div>
-        )}
-
-        <div style={{ display: "grid", gap: "12px" }}>
-          <div style={{ padding: "10px 12px", background: isFieldLocked ? "#f8fafc" : "#ffffff", borderRadius: "8px", border: isFieldLocked ? "1px solid #e2e8f0" : "1.5px solid #cbd5e1" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
-              <label style={{ ...labelStyle, color: "#1e293b", fontSize: "12px", letterSpacing: "0.02em", marginBottom: 0 }}>Item description</label>
-              {isPlaceholder && (
-                <PlaceholderPill
-                  isAuto={isAuto}
-                  onToggle={(targetAuto) => {
-                    if (targetAuto) {
-                      setTransactionId(generatePlaceholderExpenseId(date));
-                    } else {
-                      setTransactionId(generateManualPlaceholderExpenseId(date));
-                    }
-                  }}
-                />
-              )}
-            </div>
-            <input
-              style={{
-                ...inputStyle,
-                fontSize: "14px",
-                fontWeight: "600",
-                color: isFieldLocked ? "#64748b" : "#0f172a",
-                border: "1px solid #94a3b8",
-                ...(isFieldLocked ? { background: "#f8fafc", cursor: "not-allowed", borderColor: "#e2e8f0" } : {})
-              }}
-              placeholder="e.g. Photography & Studio hire"
-              value={description}
-              onChange={e => setDescription(e.target.value)}
-              disabled={isFieldLocked}
-              title={fieldLockTitle}
-            />
-          </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
-            <div>
-              <label style={labelStyle}>Amount (£)</label>
-              <input
-                style={{
-                  ...inputStyle,
-                  ...(isFieldLocked ? { background: "#f8fafc", color: "#64748b", cursor: "not-allowed", borderColor: "#e2e8f0" } : {})
-                }}
-                type="number"
-                step="0.01"
-                value={amount}
-                onChange={e => setAmount(e.target.value)}
-                disabled={isFieldLocked}
-                title={fieldLockTitle}
-              />
-            </div>
-            <div>
-              <label style={labelStyle}>VAT charged?</label>
-              <select
-                style={{
-                  ...inputStyle,
-                  ...(isFieldLocked ? { background: "#f8fafc", color: "#64748b", cursor: "not-allowed", borderColor: "#e2e8f0" } : {})
-                }}
-                value={vat}
-                onChange={e => setVat(e.target.value)}
-                disabled={isFieldLocked}
-                title={fieldLockTitle || (isLocked ? "VAT treatment is determined upstream in your accounting software." : undefined)}
-              >
-                <option value="No">No</option>
-                <option value="Yes">Yes</option>
-              </select>
-            </div>
-          </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
-            <div>
-              <label style={labelStyle}>Received date</label>
-              <DateInput
-                style={{
-                  ...inputStyle,
-                  ...(isFieldLocked ? { background: "#f8fafc", color: "#64748b", cursor: "not-allowed", borderColor: "#e2e8f0" } : {})
-                }}
-                value={date}
-                onChange={e => setDate(e.target.value)}
-                disabled={isFieldLocked}
-                title={fieldLockTitle}
-              />
-            </div>
-            <div>
-              <label style={labelStyle}>Days to pay</label>
-              <input
-                style={{
-                  ...inputStyle,
-                  ...(isPaid || isAutoLocked ? { background: "#f8fafc", color: "#64748b", cursor: "not-allowed", borderColor: "#e2e8f0" } : {})
-                }}
-                type="number"
-                value={daysToPay}
-                onChange={e => setDaysToPay(e.target.value)}
-                disabled={isPaid || isAutoLocked}
-                title={isAutoLocked ? "Automatic placeholder. Convert to manual placeholder to edit." : (isPaid ? "Days to pay is determined once a bill is marked as paid." : undefined)}
-              />
-              {calculatePaymentDate(date, daysToPay) && (
-                <div style={{ fontSize: "11px", color: "#64748b", marginTop: "4px" }}>
-                  Expected payment date: <strong style={{ color: "#0f172a", fontWeight: "600" }}>{calculatePaymentDate(date, daysToPay)}</strong>
-                </div>
-              )}
-            </div>
-          </div>
-          {!isPlaceholder && (
-            <div>
-              <label style={labelStyle}>Status</label>
-              <select
-                style={{
-                  ...inputStyle,
-                  ...(isFieldLocked ? { background: "#f8fafc", color: "#64748b", cursor: "not-allowed", borderColor: "#e2e8f0" } : {})
-                }}
-                value={canonicalStatus}
-                onChange={e => setStatus(e.target.value)}
-                disabled={isFieldLocked}
-                title={fieldLockTitle}
-              >
-                <option value="">Select...</option>
-                {EXPENSE_STATUS_OPTIONS.map((st) => (
-                  <option key={st} value={st}>{st}</option>
-                ))}
-                {canonicalStatus && !EXPENSE_STATUS_OPTIONS.includes(canonicalStatus) && (
-                  <option value={canonicalStatus}>{canonicalStatus}</option>
-                )}
-              </select>
-            </div>
-          )}
+        {movingExpense ? (
           <div>
-            <label style={labelStyle}>Transaction ID</label>
-            <input
-              style={{
-                ...inputStyle,
-                ...(isLocked ? { background: "#f8fafc", color: "#64748b", cursor: "not-allowed", borderColor: "#e2e8f0" } : {})
-              }}
-              value={transactionId}
-              onChange={e => setTransactionId(e.target.value)}
-              disabled={isLocked}
-            />
-          </div>
-        </div>
+            <div style={{ fontSize: "13px", color: "#475569", marginBottom: "12px" }}>
+              Select a new destination job for <strong>{cleanModalLabel || "this expense"}</strong> (£{fullExpenseAmount.toFixed(2)}):
+            </div>
 
-        {confirmingDelete ? (
-          <div style={{ marginTop: "18px", padding: "12px", background: "#fff5f5", border: "1px solid #fecaca", borderRadius: "8px" }}>
-            <div style={{ fontSize: "13px", color: "#991b1b", marginBottom: "10px" }}>Delete this direct cost? This cannot be undone from here.</div>
-            <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
-              <button onClick={() => setConfirmingDelete(false)} disabled={saving}
-                style={{ padding: "7px 14px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>Cancel</button>
-              <button onClick={doDelete} disabled={saving}
-                style={{ padding: "7px 14px", background: "#dc2626", color: "#fff", border: "none", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "13px", fontWeight: "600", opacity: saving ? 0.7 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}>
-                {saving ? <><Spinner size={12} color="#fff" /> Deleting...</> : "Yes, delete"}
+            {partPaidOverview && (
+              <div style={{ fontSize: "12px", color: "#0369a1", background: "#f0f9ff", border: "1px solid #bae6fd", borderRadius: "6px", padding: "8px 10px", marginBottom: "12px" }}>
+                Part-paid bill ({partPaidOverview.siblingSlots.length} entries, total £{partPaidOverview.totalAmount.toFixed(2)}) — moving applies to all entries together.
+              </div>
+            )}
+
+            <div style={{ marginBottom: "12px" }}>
+              <DeferredSearchInput
+                type="text"
+                placeholder="Search jobs by name, client, or code..."
+                value={jobSearch}
+                onChange={(e) => setJobSearch(e.target.value)}
+                showClearButton
+                style={{ ...inputStyle, padding: "8px 12px" }}
+                autoFocus
+              />
+            </div>
+
+            <div style={{ maxHeight: "280px", overflowY: "auto", border: "1px solid #e2e8f0", borderRadius: "8px", background: "#f8fafc", marginBottom: "16px" }}>
+              {loadingJobs ? (
+                <div style={{ padding: "24px", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+                  <Spinner size={14} color="#2563eb" /> Loading available jobs...
+                </div>
+              ) : groupedTargetJobs.length === 0 ? (
+                <div style={{ padding: "24px", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+                  No available jobs found.
+                </div>
+              ) : (
+                groupedTargetJobs.map((j) => {
+                  if (j.isVariableRetainerSeries) {
+                    const seriesKey = j.seriesKey;
+                    const isSeriesExpanded = expandedVarSeriesKeys.has(seriesKey) || Boolean(jobSearch.trim());
+                    const { visibleMonths, hiddenFutureCount } = getVisibleVarSeriesMonths(j.varSeriesMonths || [], {
+                      showAllFuture: expandedAllFutureSeriesKeys.has(seriesKey),
+                      searchTerm: jobSearch,
+                    });
+
+                    return (
+                      <div key={seriesKey} style={{ borderBottom: "1px solid #e2e8f0", background: "#ffffff" }}>
+                        <div
+                          onClick={() => toggleVarSeriesExpand(seriesKey)}
+                          style={{
+                            padding: "10px 14px",
+                            cursor: "pointer",
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            backgroundColor: isSeriesExpanded ? "#f8fafc" : "#ffffff",
+                          }}
+                        >
+                          <div>
+                            <div style={{ fontWeight: "600", fontSize: "13px", color: "#1e293b", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                              <span style={{ fontSize: "10px", color: "#64748b" }}>{isSeriesExpanded ? "▼" : "▶"}</span>
+                              <span>{j.seriesName}</span>
+                              <span style={{ fontSize: "10.5px", padding: "1px 7px", borderRadius: "999px", background: "#f0fdf4", color: "#166534", border: "1px solid #bbf7d0", fontWeight: "600" }}>
+                                Retainer (variable · {j.varSeriesMonths.length}m)
+                              </span>
+                            </div>
+                            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px", paddingLeft: "16px" }}>
+                              {j.client}{j.projectCode ? ` · ${j.projectCode}` : ""}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleVarSeriesExpand(seriesKey);
+                            }}
+                            style={{ padding: "4px 9px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "11px", fontWeight: "600", cursor: "pointer", whiteSpace: "nowrap" }}
+                          >
+                            {isSeriesExpanded ? "Hide months" : "Choose month"}
+                          </button>
+                        </div>
+
+                        {isSeriesExpanded && (
+                          <div style={{ background: "#f8fafc", borderTop: "1px solid #f1f5f9" }}>
+                            {visibleMonths.map((mrJob, mIdx) => {
+                              const jr = mrJob.rows?.[0] || {};
+                              const mLabel = formatAssignmentMonthYear(jr.startDate) || getRetainerRowMonthLabel(jr, mIdx, mrJob);
+                              const dcBudget = parseFloat(String(jr.directCosts || "0").replace(/[£$€,\s]/g, "")) || 0;
+                              const isMovingToThis = Boolean(
+                                saving &&
+                                selectedTargetJob &&
+                                ((selectedTargetJob.jobUuid && mrJob.jobUuid && selectedTargetJob.jobUuid === mrJob.jobUuid) ||
+                                  (selectedTargetJob.jobName === mrJob.jobName && selectedTargetJob.client === mrJob.client))
+                              );
+                              return (
+                                <div
+                                  key={mrJob.jobUuid || jr.rowNum || `${seriesKey}_${mIdx}`}
+                                  onClick={() => !saving && handleSelectTargetJob(mrJob)}
+                                  style={{
+                                    padding: "8px 14px 8px 28px",
+                                    borderTop: "1px solid #f1f5f9",
+                                    cursor: saving ? "default" : "pointer",
+                                    backgroundColor: isMovingToThis ? "#eff6ff" : "#f8fafc",
+                                    display: "flex",
+                                    justifyContent: "space-between",
+                                    alignItems: "center",
+                                  }}
+                                  onMouseEnter={(e) => { if (!saving) e.currentTarget.style.backgroundColor = "#eff6ff"; }}
+                                  onMouseLeave={(e) => { if (!saving && !isMovingToThis) e.currentTarget.style.backgroundColor = "#f8fafc"; }}
+                                >
+                                  <div>
+                                    <div style={{ fontWeight: "600", fontSize: "12.5px", color: "#0f172a", display: "flex", alignItems: "center", gap: "6px" }}>
+                                      <span>↳ {mLabel}</span>
+                                      {isMovingToThis && <span style={{ fontSize: "11px", color: "#2563eb", display: "inline-flex", alignItems: "center", gap: "4px" }}><Spinner size={11} color="#2563eb" /> Moving...</span>}
+                                    </div>
+                                    <div style={{ fontSize: "11px", color: "#64748b" }}>{mrJob.jobName}</div>
+                                  </div>
+                                  <div style={{ textAlign: "right" }}>
+                                    <div style={{ fontSize: "12px", fontWeight: "600", color: "#0f172a" }}>
+                                      {dcBudget > 0 ? `£${dcBudget.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "—"}
+                                    </div>
+                                    <div style={{ fontSize: "10px", color: "#64748b" }}>Direct costs</div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+
+                            {hiddenFutureCount > 0 && (
+                              <div style={{ padding: "8px 14px 8px 28px", borderTop: "1px solid #f1f5f9" }}>
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedAllFutureSeriesKeys((prev) => new Set(prev).add(seriesKey))}
+                                  style={{ padding: "4px 10px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "11px", fontWeight: "600", cursor: "pointer" }}
+                                >
+                                  Show {hiddenFutureCount} more future {hiddenFutureCount === 1 ? "month" : "months"}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  const jKey = j.jobUuid || `${j.client}|||${j.jobName}|||${j.rows?.[0]?.rowNum || ""}`;
+                  const dcBudget = parseFloat(String(j.rows?.[0]?.directCosts || "0").replace(/[£$€,\s]/g, "")) || 0;
+                  const isMovingToThis = Boolean(
+                    saving &&
+                    selectedTargetJob &&
+                    ((selectedTargetJob.jobUuid && j.jobUuid && selectedTargetJob.jobUuid === j.jobUuid) ||
+                      (selectedTargetJob.jobName === j.jobName && selectedTargetJob.client === j.client))
+                  );
+                  return (
+                    <div
+                      key={jKey}
+                      onClick={() => !saving && handleSelectTargetJob(j)}
+                      style={{
+                        padding: "10px 14px",
+                        borderBottom: "1px solid #e2e8f0",
+                        cursor: saving ? "default" : "pointer",
+                        backgroundColor: isMovingToThis ? "#eff6ff" : "#ffffff",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        transition: "background-color 0.1s ease",
+                      }}
+                      onMouseEnter={(e) => { if (!saving) e.currentTarget.style.backgroundColor = "#eff6ff"; }}
+                      onMouseLeave={(e) => { if (!saving && !isMovingToThis) e.currentTarget.style.backgroundColor = "#ffffff"; }}
+                    >
+                      <div>
+                        <div style={{ fontWeight: "600", fontSize: "13px", color: "#1e293b", display: "flex", alignItems: "center", gap: "6px" }}>
+                          {j.jobName}
+                          {isMovingToThis && <span style={{ fontSize: "11px", color: "#2563eb", display: "inline-flex", alignItems: "center", gap: "4px" }}><Spinner size={11} color="#2563eb" /> Moving...</span>}
+                        </div>
+                        <div style={{ fontSize: "11px", color: "#64748b" }}>
+                          {j.client}{j.projectCode ? ` · ${j.projectCode}` : ""}
+                        </div>
+                      </div>
+                      <div style={{ textAlign: "right" }}>
+                        <div style={{ fontSize: "12px", fontWeight: "600", color: "#0f172a" }}>
+                          {dcBudget > 0 ? `£${dcBudget.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "—"}
+                        </div>
+                        <div style={{ fontSize: "10.5px", color: "#64748b" }}>Direct costs</div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+              <button
+                type="button"
+                onClick={() => setMovingExpense(false)}
+                disabled={saving}
+                style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}
+              >
+                Back to edit
               </button>
             </div>
           </div>
         ) : (
-          <div style={{ display: "flex", justifyContent: "space-between", marginTop: "20px" }}>
-            {isLocked ? (
-              <span style={{ fontSize: "11px", color: "#94a3b8", display: "inline-flex", alignItems: "center", gap: "4px" }} title="Actual synced bills cannot be deleted directly from Pulse.">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <>
+            {partPaidOverview && (
+              <div style={{
+                fontSize: "12px",
+                color: partPaidOverview.isFullyPaid ? "#166534" : "#0369a1",
+                background: partPaidOverview.isFullyPaid ? "#f0fdf4" : "#f0f9ff",
+                border: `1px solid ${partPaidOverview.isFullyPaid ? "#bbf7d0" : "#bae6fd"}`,
+                borderRadius: "6px",
+                padding: "8px 12px",
+                marginBottom: "14px",
+                lineHeight: "1.4",
+              }}>
+                Part-paid bill ({partPaidOverview.siblingSlots.length} entries, total £{partPaidOverview.totalAmount.toFixed(2)}) — deleting or moving applies to all entries together.
+              </div>
+            )}
+
+            {isAutoLocked && (
+              <div style={{
+                fontSize: "12px",
+                color: "#4338ca",
+                background: "#f5f3ff",
+                border: "1px solid #ddd6fe",
+                borderRadius: "6px",
+                padding: "8px 12px",
+                marginBottom: "14px",
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+                lineHeight: "1.4"
+              }}>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#6366f1" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+                  <circle cx="12" cy="12" r="10" />
+                  <line x1="12" y1="16" x2="12" y2="12" />
+                  <line x1="12" y1="8" x2="12.01" y2="8" />
+                </svg>
+                <span>This is an automatic placeholder expense, and the details are locked. To enable editing, click the &quot;Placeholder - auto&quot; button to convert it to a manual placeholder.</span>
+              </div>
+            )}
+
+            {isLocked && (
+              <div style={{
+                fontSize: "12px",
+                color: "#334155",
+                background: "#f8fafc",
+                border: "1px solid #e2e8f0",
+                borderRadius: "6px",
+                padding: "8px 12px",
+                marginBottom: "14px",
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+                lineHeight: "1.4"
+              }}>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#64748b" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
                   <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
                   <path d="M7 11V7a5 5 0 0 1 10 0v4" />
                 </svg>
-                Synced bill cannot be deleted
-              </span>
-            ) : (
-              <button onClick={() => setConfirmingDelete(true)} disabled={saving}
-                style={{ padding: "8px 16px", background: "#fff", color: "#dc2626", border: "1px solid #fecaca", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}>
-                Delete expense
-              </button>
+                <span>This direct cost is synced from accounting software. The vendor, amount, VAT, date, and status are locked here to prevent sync conflicts{isPaid ? ", and days to pay is locked because the bill is paid." : ", but days to pay remains editable."}</span>
+              </div>
             )}
-            <div style={{ display: "flex", gap: "8px" }}>
-              <button onClick={close} disabled={saving}
-                style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>Cancel</button>
-              <button onClick={save} disabled={saving}
-                style={{ padding: "8px 22px", background: saving ? "#4caf50" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "13px", fontWeight: "600", opacity: saving ? 0.8 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}>
-                {saving ? <><Spinner size={12} color="#fff" /> Saving...</> : "Save changes"}
-              </button>
+
+            <div style={{ display: "grid", gap: "12px" }}>
+              <div style={{ padding: "10px 12px", background: isFieldLocked ? "#f8fafc" : "#ffffff", borderRadius: "8px", border: isFieldLocked ? "1px solid #e2e8f0" : "1.5px solid #cbd5e1" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
+                  <label style={{ ...labelStyle, color: "#1e293b", fontSize: "12px", letterSpacing: "0.02em", marginBottom: 0 }}>Item description</label>
+                  {isPlaceholder && (
+                    <PlaceholderPill
+                      isAuto={isAuto}
+                      onToggle={(targetAuto) => {
+                        if (targetAuto) {
+                          setTransactionId(generatePlaceholderExpenseId(date));
+                        } else {
+                          setTransactionId(generateManualPlaceholderExpenseId(date));
+                        }
+                      }}
+                    />
+                  )}
+                </div>
+                <input
+                  style={{
+                    ...inputStyle,
+                    fontSize: "14px",
+                    fontWeight: "600",
+                    color: isFieldLocked ? "#64748b" : "#0f172a",
+                    border: "1px solid #94a3b8",
+                    ...(isFieldLocked ? { background: "#f8fafc", cursor: "not-allowed", borderColor: "#e2e8f0" } : {})
+                  }}
+                  placeholder="e.g. Photography & Studio hire"
+                  value={description}
+                  onChange={e => setDescription(e.target.value)}
+                  disabled={isFieldLocked}
+                  title={fieldLockTitle}
+                />
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+                <div>
+                  <label style={labelStyle}>Amount (£)</label>
+                  <input
+                    style={{
+                      ...inputStyle,
+                      ...(isFieldLocked ? { background: "#f8fafc", color: "#64748b", cursor: "not-allowed", borderColor: "#e2e8f0" } : {})
+                    }}
+                    type="number"
+                    step="0.01"
+                    value={amount}
+                    onChange={e => setAmount(e.target.value)}
+                    disabled={isFieldLocked}
+                    title={fieldLockTitle}
+                  />
+                </div>
+                <div>
+                  <label style={labelStyle}>VAT charged?</label>
+                  <select
+                    style={{
+                      ...inputStyle,
+                      ...(isFieldLocked ? { background: "#f8fafc", color: "#64748b", cursor: "not-allowed", borderColor: "#e2e8f0" } : {})
+                    }}
+                    value={vat}
+                    onChange={e => setVat(e.target.value)}
+                    disabled={isFieldLocked}
+                    title={fieldLockTitle || (isLocked ? "VAT treatment is determined upstream in your accounting software." : undefined)}
+                  >
+                    <option value="No">No</option>
+                    <option value="Yes">Yes</option>
+                  </select>
+                </div>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+                <div>
+                  <label style={labelStyle}>Received date</label>
+                  <DateInput
+                    style={{
+                      ...inputStyle,
+                      ...(isFieldLocked ? { background: "#f8fafc", color: "#64748b", cursor: "not-allowed", borderColor: "#e2e8f0" } : {})
+                    }}
+                    value={date}
+                    onChange={e => setDate(e.target.value)}
+                    disabled={isFieldLocked}
+                    title={fieldLockTitle}
+                  />
+                </div>
+                <div>
+                  <label style={labelStyle}>Days to pay</label>
+                  <input
+                    style={{
+                      ...inputStyle,
+                      ...(isPaid || isAutoLocked ? { background: "#f8fafc", color: "#64748b", cursor: "not-allowed", borderColor: "#e2e8f0" } : {})
+                    }}
+                    type="number"
+                    value={daysToPay}
+                    onChange={e => setDaysToPay(e.target.value)}
+                    disabled={isPaid || isAutoLocked}
+                    title={isAutoLocked ? "Automatic placeholder. Convert to manual placeholder to edit." : (isPaid ? "Days to pay is determined once a bill is marked as paid." : undefined)}
+                  />
+                  {calculatePaymentDate(date, daysToPay) && (
+                    <div style={{ fontSize: "11px", color: "#64748b", marginTop: "4px" }}>
+                      Expected payment date: <strong style={{ color: "#0f172a", fontWeight: "600" }}>{calculatePaymentDate(date, daysToPay)}</strong>
+                    </div>
+                  )}
+                </div>
+              </div>
+              {!isPlaceholder && (
+                <div>
+                  <label style={labelStyle}>Status</label>
+                  <select
+                    style={{
+                      ...inputStyle,
+                      ...(isFieldLocked ? { background: "#f8fafc", color: "#64748b", cursor: "not-allowed", borderColor: "#e2e8f0" } : {})
+                    }}
+                    value={canonicalStatus}
+                    onChange={e => setStatus(e.target.value)}
+                    disabled={isFieldLocked}
+                    title={fieldLockTitle}
+                  >
+                    <option value="">Select...</option>
+                    {EXPENSE_STATUS_OPTIONS.map((st) => (
+                      <option key={st} value={st}>{st}</option>
+                    ))}
+                    {canonicalStatus && !EXPENSE_STATUS_OPTIONS.includes(canonicalStatus) && (
+                      <option value={canonicalStatus}>{canonicalStatus}</option>
+                    )}
+                  </select>
+                </div>
+              )}
+              <div>
+                <label style={labelStyle}>Transaction ID</label>
+                <input
+                  style={{
+                    ...inputStyle,
+                    ...(isLocked ? { background: "#f8fafc", color: "#64748b", cursor: "not-allowed", borderColor: "#e2e8f0" } : {})
+                  }}
+                  value={transactionId}
+                  onChange={e => setTransactionId(e.target.value)}
+                  disabled={isLocked}
+                />
+              </div>
             </div>
-          </div>
+
+            {confirmingDelete ? (
+              <div style={{ marginTop: "18px", padding: "14px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px" }}>
+                <div style={{ fontSize: "13px", fontWeight: "600", color: "#0f172a", marginBottom: "4px" }}>
+                  Delete expense from this job?
+                </div>
+                <div style={{ fontSize: "12px", color: "#64748b", marginBottom: "12px", lineHeight: "1.4" }}>
+                  {isLocked
+                    ? "Would you prefer to move this expense to another job instead? Deleting a synced expense from this job will unassign it and return it to your unmatched expenses list."
+                    : "Would you prefer to move this expense to another job instead?"}
+                </div>
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", justifyContent: "flex-end" }}>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingDelete(false)}
+                    disabled={saving}
+                    style={{ padding: "7px 12px", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "12.5px", color: "#334155" }}
+                  >
+                    Cancel
+                  </button>
+                  {canMoveSlot && (
+                    <button
+                      type="button"
+                      onClick={() => { setConfirmingDelete(false); setMovingExpense(true); }}
+                      disabled={saving}
+                      style={{ padding: "7px 12px", background: "#ffffff", border: "1px solid #bfdbfe", borderRadius: "6px", cursor: "pointer", fontSize: "12.5px", color: "#1d4ed8", fontWeight: "500" }}
+                    >
+                      Move to a different job
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={doDelete}
+                    disabled={saving}
+                    style={{ padding: "7px 12px", background: "#fee2e2", border: "1px solid #fecaca", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "12.5px", color: "#b91c1c", fontWeight: "600", opacity: saving ? 0.7 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}
+                  >
+                    {saving ? <><Spinner size={12} color="#b91c1c" /> Deleting...</> : "Delete from job anyway"}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "20px", flexWrap: "wrap", gap: "10px" }}>
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                  {canDeleteSlot && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingDelete(true)}
+                      disabled={saving}
+                      style={{ padding: "8px 14px", background: "#fff", color: "#dc2626", border: "1px solid #fecaca", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}
+                    >
+                      Delete expense
+                    </button>
+                  )}
+                  {canMoveSlot && (
+                    <button
+                      type="button"
+                      onClick={() => setMovingExpense(true)}
+                      disabled={saving}
+                      style={{ padding: "8px 14px", background: "#ffffff", color: "#2563eb", border: "1px solid #bfdbfe", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}
+                    >
+                      Move to a different job
+                    </button>
+                  )}
+                </div>
+                <div style={{ display: "flex", gap: "8px" }}>
+                  <button onClick={close} disabled={saving}
+                    style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>Cancel</button>
+                  {!isReadOnly && (
+                    <button onClick={save} disabled={saving}
+                      style={{ padding: "8px 22px", background: saving ? "#4caf50" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "13px", fontWeight: "600", opacity: saving ? 0.8 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                      {saving ? <><Spinner size={12} color="#fff" /> Saving...</> : "Save changes"}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>

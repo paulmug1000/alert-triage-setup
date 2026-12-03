@@ -13,6 +13,7 @@
  */
 
 import { getSupabaseAdmin } from "./supabaseClient.js";
+import { getSheetsClient } from "./sheetsClient.js";
 import { resolveBrokerTokenInProcess } from "./brokerTokenService.js";
 import { dateToSerial, serialToDate, formatGasDate } from "./gasRuntime/sheetValueUtils.js";
 import { compactGrid2D } from "./gasRuntime/masterFormulaEngine.js";
@@ -4217,12 +4218,16 @@ export async function runNativeRevenueComparisonDirect(ctx, options = {}) {
   const { keyInfoGrid, cfgRow } = await loadConnectorContextState(ctx, keyInfoOverride);
 
   let revCompGrid = Array.isArray(revCompGridOverride) ? revCompGridOverride.map((r) => [...r]) : null;
+  const useNativeRevComp =
+    ["native", "relational"].includes(ctx?.syncOrchestratorMode) || Boolean(ctx?.gridStorageRetired);
   if (!Array.isArray(revCompGrid)) {
-    if (ctx?.syncOrchestratorMode === "native" && Array.isArray(cfgRow?.master_rev_comp_grid)) {
+    if (useNativeRevComp && Array.isArray(cfgRow?.master_rev_comp_grid)) {
       revCompGrid = cfgRow.master_rev_comp_grid.map((r) => [...r]);
-    } else {
+    } else if (!ctx?.gridStorageRetired) {
       const rcRec = await getOrLoadVirtualTabGrid_(ctx, "master", "RevComp", sheets).catch(() => null);
       revCompGrid = Array.isArray(rcRec?.values_grid) ? rcRec.values_grid.map((r) => [...r]) : [];
+    } else {
+      revCompGrid = [];
     }
   }
 
@@ -4277,10 +4282,15 @@ export async function runNativeRevenueComparisonDirect(ctx, options = {}) {
     : ctx?.clientId && ctx?.clientMode === "supabase"
       ? extractDashboardRevenueDataFromRelationalJobs(ctx, targetDate)
       : (async () => {
+        const cleanClientId = String(ctx?.clientSheetId || "").trim();
+        if (ctx?.gridStorageRetired || /^sb-/i.test(cleanClientId) || !cleanClientId) {
+          throw new Error("Monthly revenue lookup requires relational jobs or a physical Client Sheet.");
+        }
+        const activeSheets = sheets || (await getSheetsClient());
         let monthlyGrid = null;
-        if (sheets && ctx?.clientSheetId) {
-          const mResp = await sheets.spreadsheets.values.get({
-            spreadsheetId: ctx.clientSheetId,
+        if (activeSheets && cleanClientId) {
+          const mResp = await activeSheets.spreadsheets.values.get({
+            spreadsheetId: cleanClientId,
             range: "Monthly!A1:H3000",
             valueRenderOption: "UNFORMATTED_VALUE",
             _bypassSupabaseVirtualSheet: ctx.clientMode !== "supabase",
@@ -4353,10 +4363,10 @@ export async function runNativeRevenueComparisonDirect(ctx, options = {}) {
         skipConfigUpsert: true,
       });
     }
-    if (ctx.connectorPullMode !== "native") {
+    if (ctx.connectorPullMode !== "native" && !ctx.gridStorageRetired) {
       await saveVirtualTabGrid_(ctx, "master", "RevFromApp", revFromAppGrid, revFromAppGrid, {}).catch(() => { });
     }
-    if (ctx.syncOrchestratorMode === "native") {
+    if (["native", "relational"].includes(ctx.syncOrchestratorMode) || ctx.gridStorageRetired) {
       await saveConnectorConfigPatch(ctx, { master_rev_comp_grid: nextRevCompGrid });
     } else {
       await saveVirtualTabGrid_(ctx, "master", "RevComp", nextRevCompGrid, nextRevCompGrid, {}).catch(() => { });

@@ -825,7 +825,8 @@ export async function getCashflowReconData({
         const da1PlatformRaw = String(vRanges[10]?.values?.[0]?.[0] || "").trim();
         da1Platform = da1PlatformRaw.toLowerCase().includes("quick") ? "Quickbooks" : "Xero";
 
-        // Parse [8] Tracked Bank Accounts from KeyInfo!H12:H21 early (prefer canonical tenant_key_info when present)
+        // Parse [8] Tracked Bank Accounts from KeyInfo!H12:H21 early (prefer canonical tenant_key_info when present;
+        // in legacy grid mode, fall back to Client Sheet KeyInfo!H12:H21 if Recon Sheet KeyInfo is blank/#REF!)
         const tkiRecord = finPrefetch?.kiCtx?.tki || null;
         const rawAccounts = vRanges[8]?.values || [];
         if (Array.isArray(tkiRecord?.tracked_bank_accounts) && tkiRecord.tracked_bank_accounts.length > 0) {
@@ -849,6 +850,31 @@ export async function getCashflowReconData({
             .filter(a => a.name && !a.name.toLowerCase().includes("non-cash bank accounts") && !a.name.endsWith(":"));
         } else {
           trackedNonCashBankAccounts = rawNonCashAccounts
+            .map(r => ({
+              name: String(r[0] || "").trim(),
+              id: String(r[1] || "").trim()
+            }))
+            .filter(a => a.name && !a.name.toLowerCase().includes("non-cash bank accounts") && !a.name.endsWith(":"));
+        }
+
+        if (
+          !tkiRecord &&
+          trackedBankAccounts.length === 0 &&
+          trackedNonCashBankAccounts.length === 0 &&
+          cleanClientSheetId &&
+          !String(cleanClientSheetId).startsWith("sb-") &&
+          sheets
+        ) {
+          const clientKiFallback = await withRetry(() => sheets.spreadsheets.values.batchGet({
+            spreadsheetId: cleanClientSheetId,
+            ranges: ["KeyInfo!H12:H21", "KeyInfo!H23:I28"],
+            valueRenderOption: "FORMATTED_VALUE"
+          })).catch(() => null);
+          const fbRanges = clientKiFallback?.data?.valueRanges || [];
+          trackedBankAccounts = (fbRanges[0]?.values || [])
+            .map(r => String(r[0] || "").trim())
+            .filter(acc => acc && !acc.toLowerCase().includes("non-cash") && !acc.endsWith(":"));
+          trackedNonCashBankAccounts = (fbRanges[1]?.values || [])
             .map(r => ({
               name: String(r[0] || "").trim(),
               id: String(r[1] || "").trim()

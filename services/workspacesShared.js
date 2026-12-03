@@ -169,7 +169,7 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
         ]);
         const finCfgSet = new Set((finCfgRows || []).map((r) => String(r.client_name || "").trim().toLowerCase()).filter(Boolean));
         const missingKiClients = (sbClients || [])
-          .filter((c) => c.client_mode === "supabase" && !finCfgSet.has(String(c.client_name || "").trim().toLowerCase()))
+          .filter((c) => c.client_mode === "supabase" && !c.grid_storage_retired && !finCfgSet.has(String(c.client_name || "").trim().toLowerCase()))
           .map((c) => c.client_name);
         const kiGridRows = missingKiClients.length > 0
           ? (await sb.from("master_sheet_grids").select("client_name, values_grid").eq("tab_name", "KeyInfo").eq("sheet_role", "client").in("client_name", missingKiClients).then((r) => r).catch(() => ({ data: [] })))?.data || []
@@ -243,6 +243,7 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
             const hasAccountingIntegration = ["xero", "quickbooks", "qb"].some(t => String(accountingTool).toLowerCase().includes(t));
             const item = {
               clientName,
+              normalizedKey: normKey,
               clientSheetId,
               masterSheetId,
               scriptId,
@@ -260,6 +261,9 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
               clientMode: c.client_mode || "sheet",
               masterMode: c.master_mode || "sheet",
               sheetBridgeMode: c.sheet_bridge_mode || "off",
+              phase9CalcMode: c.phase9_calc_mode || "",
+              gridStorageRetired: Boolean(c.grid_storage_retired),
+              mgmtReportsFolderUrl: String(c.metadata?.mgmtReportsFolderUrl || "").trim(),
             };
             clientsArray.push(item);
             clientsObj[clientName] = { ...item };

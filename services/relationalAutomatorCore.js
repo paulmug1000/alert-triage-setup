@@ -551,13 +551,19 @@ export async function loadRelationalAutomatorWorkspace(
     const nGrid = cloneNotes_(rec.notes_grid || {});
     const isCalc = tName === "ConfCalcs" || tName === "PipeCalcs";
 
+    let tabSheetKey = sheetGidByTabName.get(tName);
+    if (tabSheetKey === null || tabSheetKey === undefined || tabSheetKey === "") {
+      tabSheetKey = `__virtual_tab__:${tName}`;
+      sheetGidByTabName.set(tName, tabSheetKey);
+    }
+
     const tabObj = new NativeGridTab({
       sheetRole: "client",
       name: tName,
       valuesGrid: vGrid,
       formulasGrid: fGrid,
       notesGrid: nGrid,
-      sheetId: sheetGidByTabName.get(tName) ?? 0,
+      sheetId: typeof tabSheetKey === "number" ? tabSheetKey : 0,
       maxRows: Math.max(isCalc ? 500 : 300, vGrid.length + 25),
       maxCols: Math.max(isCalc ? 267 : 120, vGrid.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0)),
       isRemote: false,
@@ -570,7 +576,7 @@ export async function loadRelationalAutomatorWorkspace(
         tabObj,
         () => jobsByTab[tName]?.rowToJobId,
         structuralRequests,
-        sheetGidByTabName.get(tName) ?? null
+        tabSheetKey
       );
     }
 
@@ -1028,8 +1034,8 @@ export function computeRelationalJobsTabDelta_(ctx, tabName, tabObj, trackingEnt
         retainer_period_id: periodId,
         accounting_invoice_id:
           !inv.is_placeholder &&
-          matchedInv?.accounting_invoice_id &&
-          normalizeTextKey_(matchedInv.invoice_ref) === normalizeTextKey_(inv.invoice_ref)
+            matchedInv?.accounting_invoice_id &&
+            normalizeTextKey_(matchedInv.invoice_ref) === normalizeTextKey_(inv.invoice_ref)
             ? matchedInv.accounting_invoice_id
             : null,
         slot_order: inv.slot_order,
@@ -1134,8 +1140,8 @@ export function computeRelationalJobsTabDelta_(ctx, tabName, tabObj, trackingEnt
         retainer_period_id: periodId,
         accounting_direct_cost_id:
           !exp.is_placeholder &&
-          matchedExp?.accounting_direct_cost_id &&
-          normalizeTextKey_(matchedExp.external_app_id) === normalizeTextKey_(exp.external_app_id)
+            matchedExp?.accounting_direct_cost_id &&
+            normalizeTextKey_(matchedExp.external_app_id) === normalizeTextKey_(exp.external_app_id)
             ? matchedExp.accounting_direct_cost_id
             : null,
         slot_order: exp.slot_order,
@@ -2032,11 +2038,16 @@ export async function commitRelationalAutomatorWorkspace(
       notesChangedSet.add("Outgoings");
     }
     if (outDelta.bgColorsChanged) {
+      let outSheetKey = tracking.sheetGidByTabName?.get("Outgoings");
+      if (outSheetKey === null || outSheetKey === undefined || outSheetKey === "") {
+        outSheetKey = "__virtual_tab__:Outgoings";
+        tracking.sheetGidByTabName?.set?.("Outgoings", outSheetKey);
+      }
       const bgReqs = collectBgColorBridgeRequests_(
         outTab,
         tracking.outgoings?.originalBgColors || {},
         outDelta.nextOutgoingsRollups?.bgColors || {},
-        tracking.sheetGidByTabName?.get("Outgoings") ?? null
+        outSheetKey
       );
       if (bgReqs.length > 0) structuralRequests.push(...bgReqs);
       notesChangedSet.add("Outgoings");

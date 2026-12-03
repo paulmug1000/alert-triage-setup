@@ -1627,14 +1627,21 @@ export async function loadNativeClientTabRecordsBatch(
         tenantKeyInfo: tenantKeyInfo || {},
         fyCalendar: fyCal,
       });
-      const monthlyVals = synthesizeMonthlyGrid({ monthlyBreakdown: bd, fyCalendar: fyCal });
+      const monthlySynth = synthesizeMonthlyGrid({
+        monthlyBreakdown: bd,
+        fyCalendar: fyCal,
+        includeContractorFormulas: !valuesOnly,
+      });
+      const monthlyVals = !valuesOnly ? monthlySynth.valuesGrid : monthlySynth;
+      const monthlyForms = !valuesOnly ? monthlySynth.formulasGrid : [];
+      const monthlyCols = !valuesOnly ? monthlySynth.colCount : 15;
       outByTab[tabName] = {
         sheet_role: "client",
         tab_name: tabName,
         row_count: monthlyVals.length,
-        col_count: 15,
+        col_count: monthlyCols,
         values_grid: monthlyVals,
-        formulas_grid: !valuesOnly ? monthlyVals : [],
+        formulas_grid: monthlyForms,
         notes_grid: {},
         updated_at: new Date().toISOString(),
       };

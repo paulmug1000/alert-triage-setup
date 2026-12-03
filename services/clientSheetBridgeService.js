@@ -3892,17 +3892,40 @@ export async function checkAndSyncClientSheetBridge(
         wantsInbound &&
         (effectiveMode === "live" || allowDryRunApplyInbound);
 
-      // Mirror Outgoings notes (outbound AND applied inbound edits) into OutgNotes!A1:AV111 on Google Sheet
+      // Mirror Outgoings notes (outbound, applied inbound, and any blank/drifted OutgNotes!G13:AV111 cells) into OutgNotes on Google Sheet
       const combinedOutgNoteChangesForSheet = [
         ...outboundOutgoingsNoteChanges,
         ...(shouldApplyInboundNow ? inboundOutgoingsNoteChanges : []),
       ];
-      if (wantsOutbound && combinedOutgNoteChangesForSheet.length > 0 && sheetBundle?.resultByTab?.OutgNotes) {
-        const outgNotesRanges = buildOutgNotesMirrorUpdates(
-          combinedOutgNoteChangesForSheet,
-          sheetBundle.resultByTab.OutgNotes.values || []
-        );
-        outboundValueRanges.push(...outgNotesRanges);
+      if (wantsOutbound && sheetBundle?.resultByTab?.OutgNotes) {
+        const outgMirrorByCoord = new Map();
+        for (const ch of combinedOutgNoteChangesForSheet) {
+          if (!ch || !Number.isInteger(ch.row0) || !Number.isInteger(ch.col0)) continue;
+          outgMirrorByCoord.set(`${ch.row0}:${ch.col0}`, ch);
+        }
+        const outgMr = mergeResults.find((mr) => mr.tabName === "Outgoings");
+        if (outgMr?.merge?.mergedNotes) {
+          const authOutNotes = outgMr.merge.mergedNotes;
+          const curOutgNotesVals = sheetBundle.resultByTab.OutgNotes.values || [];
+          for (let r0 = 12; r0 <= 110; r0++) {
+            for (let c0 = 6; c0 <= 47; c0++) {
+              const coordKey = `${r0}:${c0}`;
+              if (outgMirrorByCoord.has(coordKey)) continue;
+              const expectedNote = String(authOutNotes[coordKey] || "");
+              const sheetOnVal = String(curOutgNotesVals?.[r0]?.[c0] || "");
+              if (expectedNote !== sheetOnVal) {
+                outgMirrorByCoord.set(coordKey, { row0: r0, col0: c0, to: expectedNote });
+              }
+            }
+          }
+        }
+        if (outgMirrorByCoord.size > 0) {
+          const outgNotesRanges = buildOutgNotesMirrorUpdates(
+            [...outgMirrorByCoord.values()],
+            sheetBundle.resultByTab.OutgNotes.values || []
+          );
+          outboundValueRanges.push(...outgNotesRanges);
+        }
       }
 
       let finalDriveVersion = driveMeta.version;

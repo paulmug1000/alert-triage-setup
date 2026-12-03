@@ -164,7 +164,7 @@ export function formatGBP(num) {
 
 function darkenHex(hex, factor = 0.72) {
   const clean = sanitizeSvgColor(hex, "#4472c4").replace("#", "");
-  if (clean.length !== 6) return "#4472c4";
+  if (!/^[0-9a-f]{6}$/i.test(clean)) return "#4472c4";
   const r = Math.max(0, Math.min(255, Math.round(parseInt(clean.slice(0, 2), 16) * factor)));
   const g = Math.max(0, Math.min(255, Math.round(parseInt(clean.slice(2, 4), 16) * factor)));
   const b = Math.max(0, Math.min(255, Math.round(parseInt(clean.slice(4, 6), 16) * factor)));
@@ -172,9 +172,11 @@ function darkenHex(hex, factor = 0.72) {
 }
 
 function computeNiceAxisScale(minVal, maxVal, forceZero = true) {
-  let lo = forceZero ? Math.min(0, minVal) : minVal;
-  let hi = forceZero ? Math.max(0, maxVal) : maxVal;
-  if (hi === lo) {
+  const safeMin = Number.isFinite(minVal) ? minVal : 0;
+  const safeMax = Number.isFinite(maxVal) ? maxVal : 1000;
+  let lo = forceZero ? Math.min(0, safeMin) : safeMin;
+  let hi = forceZero ? Math.max(0, safeMax) : safeMax;
+  if (hi <= lo) {
     hi = lo + 1000;
   }
   const rawSpan = hi - lo;
@@ -187,11 +189,12 @@ function computeNiceAxisScale(minVal, maxVal, forceZero = true) {
   else if (residual <= 2.5) step = 2.5 * mag;
   else if (residual <= 5) step = 5 * mag;
   else step = 10 * mag;
+  if (!Number.isFinite(step) || step <= 0) step = 1000;
 
   const niceMin = Math.floor(lo / step) * step;
   const niceMax = Math.ceil(hi / step) * step;
   const ticks = [];
-  for (let v = niceMin; v <= niceMax + step * 0.001; v += step) {
+  for (let v = niceMin; v <= niceMax + step * 0.001 && ticks.length < 50; v += step) {
     ticks.push(Math.round(v));
   }
   return { min: niceMin, max: niceMax, step, ticks };
@@ -575,8 +578,8 @@ export function renderStackedColumnSvg({
   const padRight = 275;
   const padTop = 36;
   const padBottom = 56;
-  const plotW = width - padLeft - padRight;
-  const plotH = height - padTop - padBottom;
+  const plotW = Math.max(100, width - padLeft - padRight);
+  const plotH = Math.max(80, height - padTop - padBottom);
 
   const yForVal = (v) => padTop + plotH - ((v - scale.min) / (scale.max - scale.min || 1)) * plotH;
 
@@ -733,7 +736,7 @@ export function renderClusteredColumnSvg({
   const slotW = plotW / Math.max(1, colCount);
   const groupW = Math.min(62, slotW * 0.64);
   const gap = 3;
-  const singleBarW = (groupW - gap * (activeSeries.length - 1)) / Math.max(1, activeSeries.length);
+  const singleBarW = Math.max(1, (groupW - gap * (activeSeries.length - 1)) / Math.max(1, activeSeries.length));
 
   const barEls = [];
   for (let cIdx = 0; cIdx < colCount; cIdx++) {
@@ -887,9 +890,10 @@ export function renderRevenueTrendLineSvg({
   });
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
+    <defs><clipPath id="plotClip"><rect x="${padLeft}" y="${padTop}" width="${plotW}" height="${plotH}"/></clipPath></defs>
     <rect width="${width}" height="${height}" fill="#ffffff"/>
     ${gridEls.join("\n    ")}
-    ${trendEls.join("\n    ")}
+    <g clip-path="url(#plotClip)">${trendEls.join("\n    ")}</g>
     ${lineEls.join("\n    ")}
     ${xEls.join("\n    ")}
     ${legendEls.join("\n    ")}
@@ -920,8 +924,8 @@ export function renderCashflowLineSvg({
   }));
 
   const allNums = activeSeries.flatMap((s) => s.values.filter((v) => v !== null));
-  const minVal = Math.min(-20000, ...allNums);
-  const maxVal = Math.max(20000, ...allNums);
+  const minVal = allNums.length ? Math.min(0, ...allNums) : -20000;
+  const maxVal = allNums.length ? Math.max(20000, ...allNums) : 20000;
   const scale = computeNiceAxisScale(minVal, maxVal, true);
 
   const padLeft = 86;
@@ -1032,9 +1036,9 @@ export function renderMgmtRepChartsFromGrid(mgmtGrid = []) {
   const sparkOpProfit = renderSparklineSvg({ values: extractTrendRow(29) });
   const sparkOpMargin = renderSparklineSvg({ values: extractTrendRow(30) });
 
-  // 2. Slide 4: Income by client for the month (A1450:D1475)
+  // 2. Slide 4: Income by client for the month (A1450:D1650)
   const monthClientItems = [];
-  for (let r = 1450; r <= 1475; r++) {
+  for (let r = 1450; r <= 1650; r++) {
     const label = String(cell(r, 1) || "").trim();
     const val = parseChartNumber(cell(r, 4));
     if (label && label.toLowerCase() !== "client" && val && val > 0) {
@@ -1060,7 +1064,7 @@ export function renderMgmtRepChartsFromGrid(mgmtGrid = []) {
     labelColor: "#1a1a1a",
   });
 
-  // 4. Slide 9: YTD revenue breakdown by client Stacked Column (A1679:M1693)
+  // 4. Slide 9: YTD revenue breakdown by client Stacked Column (A1679:M1709)
   const ytdColMonths = [];
   const ytdColIndices = [];
   for (let c = 2; c <= 13; c++) {
@@ -1071,7 +1075,7 @@ export function renderMgmtRepChartsFromGrid(mgmtGrid = []) {
     }
   }
   const ytdClientSeries = [];
-  for (let r = 1680; r <= 1710; r++) {
+  for (let r = 1680; r <= 1709; r++) {
     const name = String(cell(r, 1) || "").trim();
     if (!name) continue;
     ytdClientSeries.push({
@@ -1117,24 +1121,40 @@ export function renderMgmtRepChartsFromGrid(mgmtGrid = []) {
   });
 
   // 7. Slide 13: Cashflow forecast (AC831:AO835)
-  const cashMonths = rowSlice(831, 30, 41).map((m) => String(m || "").trim()).filter(Boolean);
+  const cashMonths = [];
+  const cashColIndices = [];
+  for (let c = 30; c <= 41; c++) {
+    const m = String(cell(831, c) || "").trim();
+    if (m) {
+      cashMonths.push(m);
+      cashColIndices.push(c);
+    }
+  }
   const chartCashflow = renderCashflowLineSvg({
     categories: cashMonths,
     series: [
-      { name: String(cell(833, 29) || "Actual"), values: rowSlice(833, 30, 29 + cashMonths.length), color: "#4472c4", dashed: false },
-      { name: String(cell(834, 29) || "Forecast excl pipeline"), values: rowSlice(834, 30, 29 + cashMonths.length), color: "#ff9900", dashed: true },
-      { name: String(cell(835, 29) || "Forecast incl pipeline"), values: rowSlice(835, 30, 29 + cashMonths.length), color: "#9900ff", dashed: true },
+      { name: String(cell(833, 29) || "Actual"), values: cashColIndices.map((c) => cell(833, c)), color: "#4472c4", dashed: false },
+      { name: String(cell(834, 29) || "Forecast excl pipeline"), values: cashColIndices.map((c) => cell(834, c)), color: "#ff9900", dashed: true },
+      { name: String(cell(835, 29) || "Forecast incl pipeline"), values: cashColIndices.map((c) => cell(835, c)), color: "#9900ff", dashed: true },
     ],
   });
 
   // 8. Slide 14 & 15: Bookings per month & by source (12m: A1963:N2004)
-  const bookingsMonths = rowSlice(1963, 2, 13).map((m) => String(m || "").trim()).filter(Boolean);
+  const bookingsMonths = [];
+  const bookingsColIndices = [];
+  for (let c = 2; c <= 13; c++) {
+    const m = String(cell(1963, c) || "").trim();
+    if (m) {
+      bookingsMonths.push(m);
+      bookingsColIndices.push(c);
+    }
+  }
   const bookingsSeries = [];
   const bookingsPieItems = [];
   for (let r = 1964; r <= 2004; r++) {
     const name = String(cell(r, 1) || "").trim();
     if (!name || name.toUpperCase() === "TOTAL") continue;
-    const vals = rowSlice(r, 2, 1 + bookingsMonths.length);
+    const vals = bookingsColIndices.map((c) => cell(r, c));
     const total12m = parseChartNumber(cell(r, 14)) || 0;
     const color = PULSE_CHART_PALETTE[(r - 1964) % PULSE_CHART_PALETTE.length];
     bookingsSeries.push({ name, values: vals, color });
@@ -1154,13 +1174,21 @@ export function renderMgmtRepChartsFromGrid(mgmtGrid = []) {
   });
 
   // 9. Slide 16 & 17: Pipeline additions per month & by source (12m: A2269:N2310)
-  const pipelineMonths = rowSlice(2269, 2, 13).map((m) => String(m || "").trim()).filter(Boolean);
+  const pipelineMonths = [];
+  const pipelineColIndices = [];
+  for (let c = 2; c <= 13; c++) {
+    const m = String(cell(2269, c) || "").trim();
+    if (m) {
+      pipelineMonths.push(m);
+      pipelineColIndices.push(c);
+    }
+  }
   const pipelineSeries = [];
   const pipelinePieItems = [];
   for (let r = 2270; r <= 2310; r++) {
     const name = String(cell(r, 1) || "").trim();
     if (!name || name.toUpperCase() === "TOTAL") continue;
-    const vals = rowSlice(r, 2, 1 + pipelineMonths.length);
+    const vals = pipelineColIndices.map((c) => cell(r, c));
     const total12m = parseChartNumber(cell(r, 14)) || 0;
     const color = PULSE_CHART_PALETTE[(r - 2270) % PULSE_CHART_PALETTE.length];
     pipelineSeries.push({ name, values: vals, color });
@@ -1305,9 +1333,9 @@ export function buildMgmtRepChartIdMapFromGrid(mgmtGrid = []) {
     }
   }
 
-  // 2. Quarter Snapshot sparklines (rows 35, 39, 40, 44, 45 across cols 29..58)
+  // 2. Quarter Snapshot sparklines (rows 35, 39, 40, 44, 45 across AB33:BX45)
   const qtrColIndices1 = [];
-  for (let c = 29; c <= 58; c++) {
+  for (let c = 29; c <= 76; c++) {
     const hdr = String(cell(33, c) || "").trim();
     const revCell = String(cell(35, c) || "").trim();
     if (hdr && revCell !== "") qtrColIndices1.push(c);
@@ -1331,13 +1359,21 @@ export function buildMgmtRepChartIdMapFromGrid(mgmtGrid = []) {
 
   // 3. Helper for Bookings & Pipeline 6m / 3m / 1m sub-tables (rows 2057..2098 & 2363..2404)
   const buildSourceSubBlockCharts = ({ headerRow1, startRow1, endRow1, labelCol1, monthStartCol1, monthEndCol1, totalCol1 }) => {
-    const months = rowSlice(headerRow1, monthStartCol1, monthEndCol1).map((m) => String(m || "").trim()).filter(Boolean);
+    const months = [];
+    const monthColIndices = [];
+    for (let c = monthStartCol1; c <= monthEndCol1; c++) {
+      const m = String(cell(headerRow1, c) || "").trim();
+      if (m) {
+        months.push(m);
+        monthColIndices.push(c);
+      }
+    }
     const series = [];
     const pieItems = [];
     for (let r = startRow1; r <= endRow1; r++) {
       const name = String(cell(r, labelCol1) || "").trim();
       if (!name || name.toUpperCase() === "TOTAL") continue;
-      const vals = rowSlice(r, monthStartCol1, monthStartCol1 + months.length - 1);
+      const vals = monthColIndices.map((c) => cell(r, c));
       const tot = parseChartNumber(cell(r, totalCol1)) || 0;
       const color = PULSE_CHART_PALETTE[(r - startRow1) % PULSE_CHART_PALETTE.length];
       series.push({ name, values: vals, color });

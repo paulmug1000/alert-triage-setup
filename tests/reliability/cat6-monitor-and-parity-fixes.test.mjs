@@ -1,9 +1,13 @@
 import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { makeSyntheticUuid, makeClientRowRecord } from "./fixtures/format-v2-snapshots.mjs";
+import {
+  buildPureRelationalPhase9TenantFixture,
+  makeSyntheticUuid,
+  makeClientRowRecord,
+} from "./fixtures/format-v2-snapshots.mjs";
 
-const { computeFyCalendar } = await import("../../services/tenantKeyInfoService.js");
+const { computeFyCalendar, invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
 const { utcYmdToSerial } = await import("../../services/calcEngine/jobVectors.js");
 const { computeSalariesRollups } = await import("../../services/calcEngine/salariesCalc.js");
 const { computeNbToFind, computeOutgoingsRollups } = await import("../../services/calcEngine/outgoingsCalc.js");
@@ -24,6 +28,8 @@ const {
   loadNativeClientTabRecordsBatch,
 } = await import("../../services/nativeClientCalcService.js");
 const { recalculateClientGrids } = await import("../../services/gasRuntime/clientFormulaEngine.js");
+const { synthesizeMonthlyGrid } = await import("../../services/calcEngine/jobCalcsGridSynthesizer.js");
+const { recalculateClientPureRelational } = await import("../../services/calcEngine/pureRelationalCalcEngine.js");
 const { isSafetyAbortExecLogSummary } = await import("../../services/systemHealthWatchdog.js");
 const { isTestParityClient, normalizeRelationalDbDiff_ } = await import("../../services/dailyAlertsNotifier.js");
 const {
@@ -33,8 +39,18 @@ const {
 } = await import("../../services/relationalComparisonEngine.js");
 const {
   invalidateMasterEngineCache,
+  invalidateSheetContextCache,
   resolveSupabaseSheetContext,
 } = await import("../../services/masterEngineService.js");
+const {
+  loadRelationalAutomatorWorkspace,
+  commitRelationalAutomatorWorkspace,
+} = await import("../../services/relationalAutomatorCore.js");
+const {
+  BRIDGE_BIDIRECTIONAL_TABS,
+  checkAndSyncClientSheetBridge,
+} = await import("../../services/clientSheetBridgeService.js");
+const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
 
 function makeTki(overrides = {}) {
   const taxBand25a = {
@@ -854,4 +870,297 @@ test("11. recalculateClientGrids preserves OutgNotes spills past compact stored 
   recalculateClientGrids(grids, { changedTabs: ["OutgNotes"] });
   // Sum of 1..40 = 820; previously truncated at row 20 (1..18 = 171)
   assert.equal(grids.Cash.values[0][0], 820, "OutgNotes spill past stored blueprint rowCount must not clip in recalculateClientGrids");
+});
+
+test("12. loadRelationalAutomatorWorkspace + commitRelationalAutomatorWorkspace enqueue structural ops even without sheet_bridge_tab_gids in metadata", async () => {
+  const clientId = makeSyntheticUuid(6901);
+  const clientName = "Client Cat6 Struct Ops";
+  const clientSheetId = "sheet-cat6-struct-ops-client";
+  const masterSheetId = "sheet-cat6-struct-ops-master";
+
+  const { supabase } = resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        {
+          ...makeClientRowRecord({
+            clientId,
+            clientName,
+            clientSheetId,
+            masterSheetId,
+            modes: {
+              client_mode: "supabase",
+              master_mode: "supabase",
+              inputs_mode: "relational",
+              inputs_read_mode: "relational",
+              client_compute_mode: "native",
+              master_compute_mode: "native",
+              comparison_exec_mode: "relational",
+              phase8_mode: "pure_relational",
+              sheet_bridge_mode: "live",
+            },
+          }),
+          phase9_calc_mode: "pure_relational",
+        },
+      ],
+      tenant_key_info: [
+        {
+          client_id: clientId,
+          client_name: clientName,
+          normalized_key: "client_cat6_struct_ops",
+          fy_start_date: 45748,
+          revenue_or_income_mode: "Revenue",
+          direct_costs_mode: "Contractors",
+          accounting_tool: "Xero",
+        },
+      ],
+      pulse_jobs: [
+        {
+          id: makeSyntheticUuid(6902),
+          client_id: clientId,
+          client_name: clientName,
+          tab_type: "confirmed",
+          sort_order: 0,
+          sheet_row_num: 2,
+          customer_name: "Alpha",
+          job_name: "Job 1",
+          project_code: "A-1",
+          revenue: 1000,
+          direct_costs: 0,
+          vat_applicable: "Yes",
+          job_type: "Project",
+          start_date: "1-May-26",
+          end_date: "31-May-26",
+          likelihood_pct: 1,
+          raw_scalars: { "0": "Alpha", "1": "Job 1", "2": "A-1", "32": 1000, "34": "Yes", "35": "Project", "37": "1-May-26", "38": "31-May-26", "39": 1 },
+        },
+        {
+          id: makeSyntheticUuid(6903),
+          client_id: clientId,
+          client_name: clientName,
+          tab_type: "confirmed",
+          sort_order: 1,
+          sheet_row_num: 3,
+          customer_name: "Beta",
+          job_name: "Job 2",
+          project_code: "B-1",
+          revenue: 2000,
+          direct_costs: 0,
+          vat_applicable: "Yes",
+          job_type: "Project",
+          start_date: "1-May-26",
+          end_date: "31-May-26",
+          likelihood_pct: 1,
+          raw_scalars: { "0": "Beta", "1": "Job 2", "2": "B-1", "32": 2000, "34": "Yes", "35": "Project", "37": "1-May-26", "38": "31-May-26", "39": 1 },
+        },
+      ],
+      pulse_sheet_bridge_baselines: [
+        {
+          client_id: clientId,
+          client_name: clientName,
+          drive_version: "1",
+          note_bounds_version: 3,
+          tabs: {},
+        },
+      ],
+    },
+  });
+
+  invalidateMasterEngineCache();
+  invalidateSheetContextCache();
+  invalidateClientNativeCalcCache();
+  invalidateClientRelationalFinancialsCache();
+  invalidateTenantKeyInfoCache();
+
+  const ctx = await resolveSupabaseSheetContext({ clientName });
+  const ws = await loadRelationalAutomatorWorkspace(ctx, ["Confirmed"]);
+  ws.Confirmed.insertRowsAfter(ws.Confirmed.getMaxRows(), 3);
+  ws.Confirmed.moveRows(4, 1, 3);
+  ws.Confirmed.setCell(3, 1, "Alpha");
+  ws.Confirmed.setCell(3, 2, "Job 1");
+
+  await commitRelationalAutomatorWorkspace(ctx, ws, { skipRecompute: true });
+
+  const baselines = supabase.__getRows("pulse_sheet_bridge_baselines");
+  const pendingOps = baselines[0]?.tabs?.__pending_structural_ops || [];
+  assert.ok(pendingOps.length >= 2, `Expected >=2 pending structural ops, got ${pendingOps.length}`);
+  assert.ok(
+    pendingOps.some((op) => op.tabName === "Confirmed" && op.req?.insertDimension?.range?.dimension === "ROWS"),
+    "Expected insertDimension structural op for Confirmed"
+  );
+  assert.ok(
+    pendingOps.some((op) => op.tabName === "Confirmed" && op.req?.moveDimension?.source?.dimension === "ROWS"),
+    "Expected moveDimension structural op for Confirmed"
+  );
+});
+
+test("13. synthesizeMonthlyGrid with includeContractorFormulas feeds Monthly!$FW to Outgoings!R243 across all 36 months including Month 36", () => {
+  const fyCalendar = computeFyCalendar(utcYmdToSerial(2025, 4, 1));
+  const monthlyBreakdown = fyCalendar.months.map(() => ({ confirmedItems: [], pipelineItems: [] }));
+  const synth = synthesizeMonthlyGrid({
+    monthlyBreakdown,
+    fyCalendar,
+    includeContractorFormulas: true,
+  });
+
+  assert.equal(synth.colCount, 180);
+  // Seed OutgNotes!GW3:HG3 with a contractor payment matching Month 0 (Apr-25) and Month 35 (Mar-28)
+  const outgNotesVals = Array.from({ length: 10 }, () => []);
+  const outgNotesForms = Array.from({ length: 10 }, () => []);
+  const putOutgRow = (r0, clientName, amtGross, payDateSerial, tag) => {
+    outgNotesVals[r0][204] = clientName; // GW
+    outgNotesVals[r0][205] = "Contractor job"; // GX
+    outgNotesVals[r0][206] = "Work"; // GY
+    outgNotesVals[r0][207] = amtGross; // GZ (col 207)
+    outgNotesVals[r0][208] = amtGross; // HA
+    outgNotesVals[r0][211] = payDateSerial; // HD
+    outgNotesVals[r0][214] = tag; // HG
+  };
+  putOutgRow(2, "Contractor A", 1200, fyCalendar.months[0].startSerial + 14, "OG-15-Apr-25");
+  putOutgRow(3, "Contractor B", 3450, fyCalendar.months[35].startSerial + 10, "OG-11-Mar-28");
+
+  const outgVals = Array.from({ length: 248 }, () => []);
+  const outgForms = Array.from({ length: 248 }, () => []);
+  const m0HdrSerial = fyCalendar.months[0].startSerial + 15;
+  const m35HdrSerial = fyCalendar.months[35].startSerial + 15;
+  outgVals[0][6] = m0HdrSerial;
+  outgVals[0][47] = m35HdrSerial;
+  const r243Template = (colLet) =>
+    `=IFERROR(LET(_Date,EOMONTH(${colLet}$1,-1)+1,_NextDate,EDATE(_Date,1),_CheckStart,XMATCH(_Date,Monthly!$E:$E),_CheckEnd,XMATCH(_NextDate,Monthly!$E:$E),_StartRow,_CheckStart+4,_EndRow,_CheckEnd-3,_RowSeq,SEQUENCE(_EndRow-_StartRow+1,1,_StartRow),SUM(CHOOSEROWS(Monthly!$FW:$FW,_RowSeq))),0)`;
+  outgForms[242][6] = r243Template("G");
+  outgForms[242][47] = r243Template("AV");
+
+  const grids = {
+    OutgNotes: { values: outgNotesVals, formulas: outgNotesForms, notes: {} },
+    Monthly: { values: structuredClone(synth.valuesGrid), formulas: structuredClone(synth.formulasGrid), notes: {} },
+    Outgoings: { values: outgVals, formulas: outgForms, notes: {} },
+  };
+  recalculateClientGrids(grids, { changedTabs: ["OutgNotes", "Monthly", "Outgoings"] });
+
+  assert.equal(grids.Outgoings.values[242][6], 1200, "Month 1 Outgoings!G243 should sum Monthly!$FW contractor cashflow");
+  assert.equal(grids.Outgoings.values[242][47], 3450, "Month 36 Outgoings!AV243 should resolve using 37th sentinel month header");
+});
+
+test("14. checkAndSyncClientSheetBridge repairs blank/drifted OutgNotes!G13:AV111 cells from Outgoings notes even when Outgoings notes match baseline", async () => {
+  const f = buildPureRelationalPhase9TenantFixture({
+    clientId: makeSyntheticUuid(6951),
+    clientName: "Client Cat6 OutgNotes Mirror",
+    clientSheetId: "real-sheet-cat6-mirror",
+    masterSheetId: "sb-master-cat6-mirror",
+    reconSheetId: "sb-recon-cat6-mirror",
+  });
+  f.tables.clients[0].metadata = {
+    ...(f.tables.clients[0].metadata || {}),
+    sheet_bridge_mode: "live",
+  };
+  const h = resetOfflineHarness({
+    supabaseSeed: f.tables,
+    supabaseOptions: { strictSchema: true },
+    sheetsOptions: { emulateUserEnteredCoercion: true },
+  });
+
+  await recalculateClientPureRelational({
+    clientId: f.clientId,
+    clientName: f.clientName,
+    persist: true,
+  });
+  invalidateMasterEngineCache();
+  invalidateSheetContextCache();
+  invalidateClientNativeCalcCache();
+  invalidateClientRelationalFinancialsCache();
+  invalidateTenantKeyInfoCache();
+
+  const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
+  const initialTabs = [...BRIDGE_BIDIRECTIONAL_TABS, "KeyInfo", "OutgNotes"];
+  const initialRecs = await loadNativeClientTabRecordsBatch(ctx, initialTabs, {
+    source: "db",
+    includeNotes: true,
+  });
+
+  // Inject a valid contractor note into Supabase Outgoings!AM23 (r0=22, c0=38) AND baseline,
+  // while leaving Google Sheet OutgNotes!AM23 blank to simulate an unmirrored cell.
+  const testNote = "{App ID: PLACE-EXP-Jun-27-Test-3441}{Amt: 4032.00}{Status: }{Rec date: 5-Jul-27}{Pay date: 28-Jul-27}{Description: Placeholder Entry}";
+  const { error: itemErr } = await h.supabase.from("pulse_outgoing_items").insert({
+    id: makeSyntheticUuid(6952),
+    client_id: f.clientId,
+    client_name: f.clientName,
+    section: "contractor",
+    sort_order: 0,
+    sheet_row_num: 23,
+    name: "Contractor J1",
+    vat_applicable: "No",
+    delivery_pct: 1,
+    is_hidden: false,
+    is_system_row: false,
+    monthly_amounts: { "38": 4032 },
+    monthly_ym_amounts: { "2027-06": 4032 },
+    raw_scalars: { "0": "Contractor J1", "1": "No", "4": 1 },
+    cell_notes: { "38": testNote },
+    field_notes: { "ym:2027-06": testNote },
+  });
+  assert.equal(itemErr, null);
+  invalidateClientNativeCalcCache();
+
+  const reloadedOutg = await loadNativeClientTabRecordsBatch(ctx, ["Outgoings"], {
+    source: "db",
+    includeNotes: true,
+  });
+  initialRecs.Outgoings = reloadedOutg.Outgoings;
+
+  const baselineTabs = {};
+  const sheetTabs = {};
+  let nextGid = 1;
+  for (const t of initialTabs) {
+    const rec = initialRecs[t] || { values_grid: [], formulas_grid: [], notes_grid: {} };
+    const vals = structuredClone(rec.values_grid || []);
+    const forms = structuredClone(
+      Array.isArray(rec.formulas_grid) && rec.formulas_grid.length > 0 ? rec.formulas_grid : vals
+    );
+    const notes = {};
+    for (const [k, v] of Object.entries(rec.notes_grid || {})) {
+      if (!k.startsWith("__") && v) notes[k] = String(v);
+    }
+    baselineTabs[t] = {
+      values: structuredClone(vals),
+      notes: structuredClone(notes),
+      noteBoundsVersion: 3,
+    };
+    sheetTabs[t] = {
+      sheetId: nextGid++,
+      values: structuredClone(vals),
+      formulas: forms,
+      notes: structuredClone(notes),
+      rowCount: Math.max(vals.length, t === "Confirmed" || t === "Pipeline" ? 50 : 310),
+      colCount: Math.max(60, vals.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0)),
+    };
+  }
+  // Break ONLY Google Sheet OutgNotes!AM23 (r0=22, c0=38) -> "" while Outgoings!AM23 note matches baseline
+  while (sheetTabs.OutgNotes.values.length <= 22) sheetTabs.OutgNotes.values.push([]);
+  sheetTabs.OutgNotes.values[22][38] = "";
+
+  h.supabase.__setRows("pulse_sheet_bridge_baselines", [
+    {
+      client_id: f.clientId,
+      client_name: f.clientName,
+      drive_version: "0",
+      note_bounds_version: 3,
+      tabs: baselineTabs,
+    },
+  ]);
+  h.rawSheets.__setBook(f.clientSheetId, { tabs: sheetTabs });
+
+  const syncRes = await checkAndSyncClientSheetBridge(f.clientName, {
+    direction: "both",
+    force: true,
+    trigger: "manual",
+  });
+  assert.equal(syncRes.success, true);
+
+  const repairedOutgNotes = h.rawSheets
+    .__getBook(f.clientSheetId)
+    ?.sheets?.find((s) => s.properties.title === "OutgNotes");
+  assert.equal(
+    repairedOutgNotes?.values?.[22]?.[38],
+    testNote,
+    "OutgNotes!AM23 must self-heal from Outgoings note even when Outgoings notes match baseline"
+  );
 });

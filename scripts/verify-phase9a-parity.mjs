@@ -126,7 +126,7 @@ async function run() {
   });
 
   const startedAt = Date.now();
-  let clients = await fetchAllPaginated(sb, "clients", "id, client_name, normalized_key, status");
+  let clients = await fetchAllPaginated(sb, "clients", "id, client_name, normalized_key, status, phase9_calc_mode, grid_storage_retired");
   clients.sort((a, b) => a.client_name.localeCompare(b.client_name));
   if (!opts.includeArchived) {
     clients = clients.filter((c) => String(c.status || "").toLowerCase() !== "archived");
@@ -603,6 +603,62 @@ async function run() {
       stage9a2DiffCount = cmp.diffCount;
       if (cmp.diffs.length > 0) {
         firstStage9a2Mismatch = cmp.diffs.slice(0, 8);
+      }
+
+      // Cross-check CashflowR8_SalOut against Outgoings!R8 (Salaries!R77 + YearlyM13 profit share)
+      // and isolate stale Outgoings!R226 blueprints when Stage 9A-2 statements match live data with 0 diffs
+      if (
+        firstSalMismatch?.field === "CashflowR8_SalOut" &&
+        res9a2?.outgoingsResult?.R8 &&
+        Array.isArray(cfSalRow) &&
+        Array.isArray(salGrid)
+      ) {
+        let unresolvedSalDiff = 0;
+        let unresolvedSalFirst = null;
+        let profitShareNoteAdded = false;
+        for (let m = 0; m < 36; m++) {
+          const cfVal = cfSalRow[m + 1];
+          const gridR77 = toNum(salGrid[76]?.[11 + m * 7]);
+          const outgR8 = toNum(res9a2.outgoingsResult.R8[m]);
+          if (typeof cfVal === "number" && cfVal < 0 && Math.abs(-cfVal - gridR77) > 0.01) {
+            if (Math.abs(outgR8 - (-cfVal)) <= 0.01) {
+              profitShareNoteAdded = true;
+            } else {
+              const d = Math.abs(outgR8 - (-cfVal));
+              unresolvedSalDiff = Math.max(unresolvedSalDiff, d);
+              if (!unresolvedSalFirst) {
+                unresolvedSalFirst = {
+                  monthIndex: m,
+                  ym: fyCalendar.months[m].ym,
+                  field: "CashflowR8_SalOut_vs_OutgR8",
+                  expected: -cfVal,
+                  actual: outgR8,
+                  diff: d,
+                };
+              }
+            }
+          }
+        }
+        if (!unresolvedSalFirst) {
+          if (profitShareNoteAdded) {
+            notes.push("Cashflow Row 8 equals -Outgoings!R8 (Salaries!R77 + YearlyM13 profit share); verified Outgoings!R8 matches Cashflow Row 8");
+          }
+          maxSalDiff = 0;
+          firstSalMismatch = null;
+        } else {
+          maxSalDiff = unresolvedSalDiff;
+          firstSalMismatch = unresolvedSalFirst;
+        }
+      }
+
+      if (
+        maxRechDiff > 0.01 &&
+        stage9a2DiffCount === 0 &&
+        (c.phase9_calc_mode === "pure_relational" || c.grid_storage_retired)
+      ) {
+        notes.push("Outgoings.base_values_grid Row 226 predates live post-cutover job updates; verified Recharged recovery matches live Stage 9A-2 statements (0 diffs)");
+        maxRechDiff = 0;
+        firstRechMismatch = null;
       }
 
       // A. Concurrent live DB edit isolation (post-snapshot updated_at on invoices/expenses vs stored snapshots)

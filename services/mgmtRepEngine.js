@@ -13,13 +13,22 @@ import fs from "fs";
 import path from "path";
 import { Resvg } from "@resvg/resvg-js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
-import { getSlidesClient } from "./sheetsClient.js";
-import { resolveSupabaseSheetContext, invalidateMasterEngineCache } from "./masterEngineService.js";
+import { getSlidesClient, getSheetsClient } from "./sheetsClient.js";
+import {
+  resolveSupabaseSheetContext,
+  invalidateMasterEngineCache,
+  isVirtualSupabaseSheetId,
+} from "./masterEngineService.js";
+import { unwrapSheetId } from "./sheetTokenService.js";
 import {
   renderMgmtRepChartsFromGrid,
   buildMgmtRepChartIdMapFromGrid,
   normalizeReportLabel,
 } from "./mgmtRepChartRenderer.js";
+
+if (typeof window !== "undefined") {
+  throw new Error("SECURITY VIOLATION: services/mgmtRepEngine.js must never run in browser code.");
+}
 
 const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const EOM_CHART_STORAGE_BUCKET = "eom-report-charts";
@@ -30,18 +39,29 @@ let _cachedTemplateStyles = null;
 let _cachedSupabaseStylesPayload = null; // { styles, isCustomised, updatedAt }
 let _cachedSupabaseStylesAt = 0;
 
+function cloneTemplateStylesObj_(stylesObj) {
+  if (!stylesObj || typeof stylesObj !== "object") {
+    return { blocks: [], conditionalFormats: [] };
+  }
+  try {
+    return structuredClone(stylesObj);
+  } catch {
+    return JSON.parse(JSON.stringify(stylesObj));
+  }
+}
+
 function getTemplateStyles_() {
-  if (_cachedTemplateStyles) return _cachedTemplateStyles;
+  if (_cachedTemplateStyles) return cloneTemplateStylesObj_(_cachedTemplateStyles);
   try {
     const filePath = path.join(process.cwd(), "services", "mgmtRepTemplateStyles.json");
     const altPath = path.join(process.cwd(), "pulse-management-system", "services", "mgmtRepTemplateStyles.json");
     const target = fs.existsSync(filePath) ? filePath : altPath;
     _cachedTemplateStyles = JSON.parse(fs.readFileSync(target, "utf8"));
+    return cloneTemplateStylesObj_(_cachedTemplateStyles);
   } catch (err) {
     console.warn("[mgmtRepEngine] Could not load mgmtRepTemplateStyles.json:", err?.message);
-    _cachedTemplateStyles = { blocks: [], conditionalFormats: [] };
+    return { blocks: [], conditionalFormats: [] };
   }
-  return _cachedTemplateStyles;
 }
 
 export function invalidateTemplateStylesCache() {
@@ -55,7 +75,11 @@ export function invalidateTemplateStylesCache() {
  */
 export async function loadMgmtRepTemplateStyles({ withMeta = false } = {}) {
   if (_cachedSupabaseStylesPayload && Date.now() - _cachedSupabaseStylesAt < TEMPLATE_STYLES_CACHE_TTL_MS) {
-    return withMeta ? _cachedSupabaseStylesPayload : _cachedSupabaseStylesPayload.styles;
+    const cloned = {
+      ..._cachedSupabaseStylesPayload,
+      styles: cloneTemplateStylesObj_(_cachedSupabaseStylesPayload.styles),
+    };
+    return withMeta ? cloned : cloned.styles;
   }
   const bundled = getTemplateStyles_();
   const sb = getSupabaseAdmin();
@@ -79,7 +103,8 @@ export async function loadMgmtRepTemplateStyles({ withMeta = false } = {}) {
         };
         _cachedSupabaseStylesPayload = payload;
         _cachedSupabaseStylesAt = Date.now();
-        return withMeta ? payload : payload.styles;
+        const cloned = { ...payload, styles: cloneTemplateStylesObj_(payload.styles) };
+        return withMeta ? cloned : cloned.styles;
       }
     } catch (err) {
       console.warn("[mgmtRepEngine] Could not load Supabase template styles:", err?.message);
@@ -92,7 +117,48 @@ export async function loadMgmtRepTemplateStyles({ withMeta = false } = {}) {
   };
   _cachedSupabaseStylesPayload = fallbackPayload;
   _cachedSupabaseStylesAt = Date.now();
-  return withMeta ? fallbackPayload : bundled;
+  const cloned = { ...fallbackPayload, styles: cloneTemplateStylesObj_(fallbackPayload.styles) };
+  return withMeta ? cloned : cloned.styles;
+}
+
+function sanitizeTemplateHex_(val, fallback) {
+  const s = String(val || "").trim();
+  return /^#[0-9a-f]{6}$/i.test(s) ? s.toLowerCase() : fallback;
+}
+
+function sanitizeTemplateStylesPayload_(stylesObj, fallbackCond = []) {
+  const rawBlocks = Array.isArray(stylesObj?.blocks) ? stylesObj.blocks.slice(0, 100) : [];
+  const blocks = rawBlocks.map((blk) => {
+    const rawRows = Array.isArray(blk?.rows) ? blk.rows.slice(0, 250) : [];
+    const safeRows = rawRows.map((rowArr) =>
+      (Array.isArray(rowArr) ? rowArr.slice(0, 60) : []).map((cell) => {
+        const c = cell && typeof cell === "object" ? cell : {};
+        return {
+          bg: sanitizeTemplateHex_(c.bg, "#ffffff"),
+          fg: sanitizeTemplateHex_(c.fg, "#000000"),
+          bold: Boolean(c.bold),
+          italic: Boolean(c.italic),
+          underline: Boolean(c.underline),
+          fontSize: Math.max(6, Math.min(36, Number(c.fontSize) || 10)),
+          fontFamily: String(c.fontFamily || "Arial").slice(0, 60),
+          align: ["LEFT", "CENTER", "RIGHT", ""].includes(String(c.align || "").toUpperCase())
+            ? String(c.align || "").toUpperCase()
+            : "",
+          valign: ["TOP", "MIDDLE", "BOTTOM"].includes(String(c.valign || "").toUpperCase())
+            ? String(c.valign || "").toUpperCase()
+            : "MIDDLE",
+        };
+      })
+    );
+    return {
+      ...(blk && typeof blk === "object" ? { code: String(blk.code || "").slice(0, 64), range: String(blk.range || "").slice(0, 64), startRow: Number(blk.startRow) || 0, startCol: Number(blk.startCol) || 0 } : { startRow: 0, startCol: 0 }),
+      rows: safeRows,
+    };
+  });
+  const conditionalFormats = Array.isArray(stylesObj?.conditionalFormats)
+    ? stylesObj.conditionalFormats.slice(0, 200)
+    : fallbackCond;
+  return { blocks, conditionalFormats };
 }
 
 /**
@@ -107,11 +173,10 @@ export async function saveMgmtRepTemplateStyles(stylesObj = {}) {
   }
   const bundled = getTemplateStyles_();
   const nowIso = new Date().toISOString();
+  const sanitized = sanitizeTemplateStylesPayload_(stylesObj, bundled.conditionalFormats || []);
   const valueToSave = {
-    blocks: stylesObj.blocks,
-    conditionalFormats: Array.isArray(stylesObj.conditionalFormats)
-      ? stylesObj.conditionalFormats
-      : bundled.conditionalFormats || [],
+    blocks: sanitized.blocks,
+    conditionalFormats: sanitized.conditionalFormats,
     updatedAt: nowIso,
   };
   const { error } = await sb
@@ -120,9 +185,12 @@ export async function saveMgmtRepTemplateStyles(stylesObj = {}) {
       { key: MGMT_REP_TEMPLATE_STYLES_KEY, value: valueToSave, updated_at: nowIso },
       { onConflict: "key" }
     );
-  if (error) throw new Error(error.message || "Failed to save template styles");
+  if (error) {
+    console.warn("[mgmtRepEngine] saveMgmtRepTemplateStyles error:", error.message);
+    throw new Error("Failed to save template styles.");
+  }
   invalidateTemplateStylesCache();
-  return { styles: valueToSave, isCustomised: true, updatedAt: nowIso };
+  return { styles: cloneTemplateStylesObj_(valueToSave), isCustomised: true, updatedAt: nowIso };
 }
 
 /**
@@ -135,7 +203,10 @@ export async function resetMgmtRepTemplateStyles() {
     .from("system_config")
     .delete()
     .eq("key", MGMT_REP_TEMPLATE_STYLES_KEY);
-  if (error) throw new Error(error.message || "Failed to reset template styles");
+  if (error) {
+    console.warn("[mgmtRepEngine] resetMgmtRepTemplateStyles error:", error.message);
+    throw new Error("Failed to reset template styles.");
+  }
   invalidateTemplateStylesCache();
   return { styles: getTemplateStyles_(), isCustomised: false, updatedAt: null };
 }
@@ -150,7 +221,7 @@ export function parseNumber(val) {
   const s = String(val).trim();
   if (!s || s === "-" || s === "—" || s.startsWith("#")) return 0;
   const isParenNeg = /^\(.*\)$/.test(s);
-  const cleaned = s.replace(/[£$,%\s▲▼+]/g, "").replace(/^\((.*)\)$/, "$1");
+  const cleaned = s.replace(/[£$€,\s▲▼+]/g, "").replace(/%/g, "").replace(/^\((.*)\)$/, "$1");
   const n = Number(cleaned);
   if (!Number.isFinite(n)) return 0;
   return isParenNeg ? -Math.abs(n) : n;
@@ -161,7 +232,7 @@ export function hasNumericValue(val) {
   if (typeof val === "number") return Number.isFinite(val);
   const s = String(val).trim();
   if (!s || s.startsWith("#")) return false;
-  const cleaned = s.replace(/[£$,%\s▲▼+]/g, "").replace(/^\((.*)\)$/, "$1");
+  const cleaned = s.replace(/[£$€,\s▲▼+]/g, "").replace(/%/g, "").replace(/^\((.*)\)$/, "$1");
   return cleaned !== "" && Number.isFinite(Number(cleaned));
 }
 
@@ -200,13 +271,11 @@ export function formatPercentWhole(val) {
 
 export function parseRatioValue(val) {
   if (val === null || val === undefined || val === "") return 0;
-  if (typeof val === "number") {
-    return Math.abs(val) > 2.5 ? val / 100 : val;
-  }
+  if (typeof val === "number") return Number.isFinite(val) ? val : 0;
   const s = String(val).trim();
   if (!s || s.startsWith("#")) return 0;
   const n = parseNumber(s);
-  return s.includes("%") || Math.abs(n) > 2.5 ? n / 100 : n;
+  return s.includes("%") ? n / 100 : n;
 }
 
 export function formatSnapshotDeltaArrow(pctVal) {
@@ -229,9 +298,18 @@ export function parseMonthInfo(raw) {
     const d = new Date(utcMs);
     return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1 };
   }
-  // YYYY-MM
-  let m = s.match(/^(\d{4})-(\d{1,2})(?:-\d{1,2})?$/);
+  // YYYY-MM or ISO timestamp (e.g. YYYY-MM-DDTHH:mm:ssZ)
+  let m = s.match(/^(\d{4})-(\d{1,2})(?:-\d{1,2})?(?:[T\s].*)?$/);
   if (m) return { year: Number(m[1]), month: Number(m[2]) };
+
+  // UK slash dates DD/MM/YYYY or D/M/YY
+  m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+  if (m) {
+    const mon = Number(m[2]);
+    let yr = Number(m[3]);
+    if (yr < 100) yr += 2000;
+    if (mon >= 1 && mon <= 12) return { year: yr, month: mon };
+  }
 
   // 1-Jan-2026 or 01-Oct-26
   m = s.match(/^(\d{1,2})[-\/\s]([A-Za-z]{3,9})[-\/\s](\d{2,4})$/);
@@ -358,25 +436,56 @@ export async function computeNativeMgmtRepForClient({
   forceMode = null,
 }) {
   const sb = getSupabaseAdmin();
+  const cleanClientSheetIdInput = unwrapSheetId(clientSheetId || "");
+  const cleanMasterSheetIdInput = unwrapSheetId(masterSheetId || "");
 
-  // 1. Resolve client context in Supabase
+  // 1. Resolve client context in Supabase & enforce multi-parameter tenant binding
   const ctx = await resolveSupabaseSheetContext({
     clientName: clientName || undefined,
-    spreadsheetId: clientSheetId || masterSheetId || undefined,
+    spreadsheetId: cleanClientSheetIdInput || cleanMasterSheetIdInput || undefined,
   });
-  const resolvedClientId = clientId || ctx?.clientId || null;
-  const resolvedClientName = clientName || ctx?.clientName || "";
-  const resolvedClientSheetId = clientSheetId || ctx?.clientSheetId;
+  if (ctx?.clientId) {
+    if (clientId && String(clientId).trim() !== String(ctx.clientId).trim()) {
+      throw new Error("Tenant mismatch: clientId does not match resolved client.");
+    }
+    if (clientName && ctx.clientName && String(clientName).trim().toLowerCase() !== String(ctx.clientName).trim().toLowerCase()) {
+      throw new Error("Tenant mismatch: clientName does not match resolved client.");
+    }
+    if (cleanClientSheetIdInput && ctx.clientSheetId && !isVirtualSupabaseSheetId(cleanClientSheetIdInput) && !isVirtualSupabaseSheetId(ctx.clientSheetId) && cleanClientSheetIdInput !== unwrapSheetId(ctx.clientSheetId)) {
+      throw new Error("Tenant mismatch: clientSheetId does not match resolved client.");
+    }
+    if (cleanMasterSheetIdInput && ctx.masterSheetId && !isVirtualSupabaseSheetId(cleanMasterSheetIdInput) && !isVirtualSupabaseSheetId(ctx.masterSheetId) && cleanMasterSheetIdInput !== unwrapSheetId(ctx.masterSheetId)) {
+      throw new Error("Tenant mismatch: masterSheetId does not match resolved client.");
+    }
+  }
+  const resolvedClientId = ctx?.clientId || clientId || null;
+  const resolvedClientName = ctx?.clientName || clientName || "";
+  const resolvedClientSheetId = ctx?.clientSheetId || cleanClientSheetIdInput;
 
   const useRelational =
     forceMode !== "grid" &&
     (forceMode === "relational" ||
       Boolean(
         ctx?.clientId &&
-          ctx.clientMode === "supabase" &&
-          (ctx.phase9CalcMode === "pure_relational" ||
-            ctx.financialsReadMode === "relational")
+          (ctx.gridStorageRetired ||
+            (ctx.clientMode === "supabase" &&
+              (ctx.phase9CalcMode === "pure_relational" ||
+                ctx.financialsReadMode === "relational")))
       ));
+  const isNativeMasterCompute = Boolean(
+    ctx &&
+      (["native", "relational"].includes(ctx.masterComputeMode) ||
+        ctx.gridStorageRetired ||
+        ctx.phase9CalcMode === "pure_relational" ||
+        useRelational)
+  );
+  const isNativeSyncOrch = Boolean(
+    ctx &&
+      (["native", "relational"].includes(ctx.syncOrchestratorMode) ||
+        ctx.gridStorageRetired ||
+        ctx.phase9CalcMode === "pure_relational" ||
+        useRelational)
+  );
 
   // 2 & 3. Load Master tabs + Client Sheet tabs in parallel
   const clientRanges = [
@@ -389,10 +498,10 @@ export async function computeNativeMgmtRepForClient({
 
   const loadMasterPromise = (async () => {
     const mg = {};
-    if (ctx && (ctx.syncOrchestratorMode === "native" || ctx.masterComputeMode === "native")) {
+    if (ctx && (isNativeSyncOrch || isNativeMasterCompute)) {
       try {
         const subTasks = [];
-        if (ctx.masterComputeMode === "native") {
+        if (isNativeMasterCompute) {
           subTasks.push((async () => {
             const {
               loadMasterContextTabFromConfig,
@@ -406,7 +515,7 @@ export async function computeNativeMgmtRepForClient({
             if (Array.isArray(tcGrid) && tcGrid.length > 0) mg.TimeComp = tcGrid;
           })());
         }
-        if (ctx.syncOrchestratorMode === "native") {
+        if (isNativeSyncOrch) {
           subTasks.push((async () => {
             const { loadMasterAuxTabFromConfig } = await import("./nativeSyncOrchestratorService.js");
             const [mgmtRec, y0Rec] = await Promise.all([
@@ -422,12 +531,21 @@ export async function computeNativeMgmtRepForClient({
           })());
         }
         await Promise.all(subTasks);
-      } catch (_) { }
+      } catch (err) {
+        console.warn("[mgmtRepEngine] Native master tab load warning:", err?.message || err);
+      }
     }
     const missingMasterTabs = ["MgmtRep", "KeyInfo", "Year0Data", "TimeComp"].filter(
       (t) => !Array.isArray(mg[t]) || mg[t].length === 0
     );
-    if (missingMasterTabs.length > 0 && sb && (resolvedClientName || resolvedClientId) && ctx?.syncOrchestratorMode !== "native") {
+    if (
+      missingMasterTabs.length > 0 &&
+      sb &&
+      (resolvedClientName || resolvedClientId) &&
+      !isNativeSyncOrch &&
+      !ctx?.gridStorageRetired &&
+      !useRelational
+    ) {
       let q = sb
         .from("master_sheet_grids")
         .select("tab_name, values_grid")
@@ -453,6 +571,7 @@ export async function computeNativeMgmtRepForClient({
         .maybeSingle();
       if (Array.isArray(tplCfg?.value?.values_grid)) {
         mg.MgmtRep = tplCfg.value.values_grid;
+        mg._isTemplateMgmtRepFallback = true;
       }
     }
     return mg;
@@ -512,8 +631,10 @@ export async function computeNativeMgmtRepForClient({
     ]);
 
     masterGrids = loadedMaster;
-    if ((!Array.isArray(masterGrids.KeyInfo) || masterGrids.KeyInfo.length === 0) && tki) {
-      masterGrids.KeyInfo = tkiMod.patchMasterGridsFromTenantKeyInfo(tki).masterKeyInfoGrid;
+    if (tki) {
+      masterGrids.KeyInfo = tkiMod.patchMasterGridsFromTenantKeyInfo(tki, {
+        masterKeyInfoGrid: masterGrids.KeyInfo,
+      }).masterKeyInfoGrid;
     }
     if ((!Array.isArray(masterGrids.Year0Data) || masterGrids.Year0Data.length === 0) && finRes?.tabs?.Year0Data) {
       masterGrids.Year0Data = finRes.tabs.Year0Data.values_grid || [];
@@ -546,6 +667,7 @@ export async function computeNativeMgmtRepForClient({
       invoicesByJobId: jobsBundle?.invoicesByJobId,
       expensesByJobId: jobsBundle?.expensesByJobId,
       retainerPeriodsByJobId: jobsBundle?.retainerPeriodsByJobId,
+      seriesById: jobsBundle?.seriesById || null,
       bridgeLayoutByEntityKey: jobsBundle?.bridgeLayoutByTab?.Confirmed || null,
       baseValuesGrid: [jobsMod.buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: isJobCostingTenant })],
     });
@@ -555,6 +677,7 @@ export async function computeNativeMgmtRepForClient({
       invoicesByJobId: jobsBundle?.invoicesByJobId,
       expensesByJobId: jobsBundle?.expensesByJobId,
       retainerPeriodsByJobId: jobsBundle?.retainerPeriodsByJobId,
+      seriesById: jobsBundle?.seriesById || null,
       bridgeLayoutByEntityKey: jobsBundle?.bridgeLayoutByTab?.Pipeline || null,
       baseValuesGrid: [jobsMod.buildCanonicalJobTabHeaderRow("Pipeline", { isJobCosting: isJobCostingTenant })],
     });
@@ -569,10 +692,10 @@ export async function computeNativeMgmtRepForClient({
       sourceValuesGrid: projPipe.valuesGrid,
       tenantKeyInfo: tki || {},
     });
-    confLeadCol = confCalcs.slice(0, 5000).map((r) => [r?.[4] ?? ""]);
-    confDatesVals = confCalcs.slice(0, 5000).map((r) => [r?.[218] ?? "", r?.[219] ?? "", r?.[220] ?? "", r?.[221] ?? ""]);
-    pipeLeadCol = pipeCalcs.slice(0, 5000).map((r) => [r?.[4] ?? ""]);
-    pipeDatesVals = pipeCalcs.slice(0, 5000).map((r) => [r?.[218] ?? "", r?.[219] ?? "", r?.[220] ?? "", r?.[221] ?? ""]);
+    confLeadCol = confCalcs.map((r) => [r?.[4] ?? ""]);
+    confDatesVals = confCalcs.map((r) => [r?.[218] ?? "", r?.[219] ?? "", r?.[220] ?? "", r?.[221] ?? ""]);
+    pipeLeadCol = pipeCalcs.map((r) => [r?.[4] ?? ""]);
+    pipeDatesVals = pipeCalcs.map((r) => [r?.[218] ?? "", r?.[219] ?? "", r?.[220] ?? "", r?.[221] ?? ""]);
 
     const allInvoices = [];
     for (const invList of jobsBundle?.invoicesByJobId?.values?.() || []) {
@@ -602,7 +725,9 @@ export async function computeNativeMgmtRepForClient({
       tenantKeyInfo: tki || {},
       tabType: "pipeline",
     });
-    const fyCal = tkiMod.computeFyCalendar(tki?.fy_start_date);
+    const fyCal = tkiMod.computeFyCalendar(
+      tki?.fy_start_date || masterGrids.KeyInfo?.[1]?.[1]
+    );
     const bd = jobVecMod.computeMonthlyClientBreakdown({
       confirmedVectors: confVecs,
       pipelineVectors: pipeVecs,
@@ -612,21 +737,28 @@ export async function computeNativeMgmtRepForClient({
     monthlyGrid = synthMod.synthesizeMonthlyGrid({ monthlyBreakdown: bd, fyCalendar: fyCal });
     monthlyUnfmt = monthlyGrid;
   } else {
+    if (ctx?.gridStorageRetired || isVirtualSupabaseSheetId(resolvedClientSheetId)) {
+      throw new Error(`Google Sheets MgmtRep read blocked for retired/virtual client "${resolvedClientName}".`);
+    }
+    const sheetsApi = sheets || (await getSheetsClient());
+    if (!sheetsApi || !resolvedClientSheetId) {
+      throw new Error(`Client Sheet is required for legacy MgmtRep calculation ("${resolvedClientName}").`);
+    }
     const [loadedMaster, clientFmtRes, clientUnfmtRes] = await Promise.all([
       loadMasterPromise,
-      sheets.spreadsheets.values.batchGet({
+      sheetsApi.spreadsheets.values.batchGet({
         spreadsheetId: resolvedClientSheetId,
         ranges: clientRanges,
         valueRenderOption: "FORMATTED_VALUE",
       }),
-      sheets.spreadsheets.values.batchGet({
+      sheetsApi.spreadsheets.values.batchGet({
         spreadsheetId: resolvedClientSheetId,
         ranges: [
           ...clientRanges,
-          "ConfCalcs!E1:E5000",
-          "ConfCalcs!HK1:HN5000",
-          "PipeCalcs!E1:E5000",
-          "PipeCalcs!HK1:HN5000",
+          "ConfCalcs!E1:E5002",
+          "ConfCalcs!HK1:HN5002",
+          "PipeCalcs!E1:E5002",
+          "PipeCalcs!HK1:HN5002",
         ],
         valueRenderOption: "UNFORMATTED_VALUE",
       }),
@@ -704,7 +836,7 @@ export async function computeNativeMgmtRepForClient({
   const K2 = G2 > 0 && J2 > 0 ? G2 - J2 : Math.max(0, monthIndex(targetYm) - monthIndex(currFyStartYm));
   const M2 = G2 < 21 ? 1 : G2 < 36 ? 2 : 3;
   const nextMonthYm = addMonths(targetYm, 1);
-  const O2 = G2 > 0 ? G2 + 1 : -1;
+  const O2 = findDashCol1(nextMonthYm);
 
   setCell(2, 7, G2);
   setCell(2, 8, currFyStartYear);
@@ -746,8 +878,8 @@ export async function computeNativeMgmtRepForClient({
     { mgmtRow: 22, dashRow: 16, isPct: false }, // Total costs of sale
     { mgmtRow: 24, dashRow: 18, isPct: false }, // Gross profit
     { mgmtRow: 25, dashRow: 20, isPct: true },  // Gross profit margin %
-    { mgmtRow: 27, dashRow: 24, isPct: false }, // Salaries
-    { mgmtRow: 28, dashRow: 26, isPct: false }, // Total overheads
+    { mgmtRow: 27, dashRow: 26, isPct: false }, // Total non-delivery costs (MgmtRep!AB27 = Dashboard!A26)
+    { mgmtRow: 28, dashRow: 28, isPct: true },  // Non-delivery costs % (helper/optional)
     { mgmtRow: 29, dashRow: 30, isPct: false }, // Operating profit
     { mgmtRow: 30, dashRow: 32, isPct: true },  // Operating profit %
   ];
@@ -797,35 +929,71 @@ export async function computeNativeMgmtRepForClient({
     }
   }
 
-  // Quarterly rollup in AB33:BF45 (16 quarters across cols 29..44)
+  // Quarterly rollup in AB33:BX45 (16 quarters in verbatim stride-3 cols: 29, 32, 35, ..., 74)
+  const qtrNumeric = {};
+  const qtrRowsToClear = [33, 35, 37, 39, 40, 41, 42, 43, 44, 45];
+  for (let c = 29; c <= 76; c++) {
+    for (const r of qtrRowsToClear) setCell(r, c, "");
+  }
+  const qtrRowMeta = [
+    { row: 35, dashRow: 9, labelSuffix: " - quarter" },
+    { row: 37, dashRow: 16, labelSuffix: " - quarter" },
+    { row: 39, dashRow: 18, labelSuffix: " - quarter" },
+    { row: 40, dashRow: 20, labelSuffix: " - quarter" },
+    { row: 42, dashRow: 26, labelSuffix: " - quarter" },
+    { row: 43, dashRow: 28, labelSuffix: " - quarter" },
+    { row: 44, dashRow: 30, labelSuffix: " - quarter" },
+    { row: 45, dashRow: 32, labelSuffix: " - quarter" },
+  ];
+  for (const qm of qtrRowMeta) {
+    const baseLbl = getCell(dashGrid, qm.dashRow, 1);
+    if (baseLbl) setCell(qm.row, 28, `${baseLbl}${qm.labelSuffix}`);
+  }
+  setCell(33, 28, "Quarters");
+
+  let latestCompletedQIdx = -1;
   for (let q = 0; q < 16; q++) {
-    const qCol1 = 29 + q;
+    const qCol1 = 29 + q * 3; // Verbatim to AC33, AF33, AI33...
     const m1Col = 29 + q * 3;
     const m2Col = m1Col + 1;
     const m3Col = m1Col + 2;
+    const fyEndYear = addMonths(year0StartYm, Math.floor(q / 4) * 12 + 11).year;
+    const qLabel = `Q${(q % 4) + 1} FY${fyEndYear}`;
+    setCell(33, qCol1, qLabel);
+
     const m3Ym = addMonths(year0StartYm, q * 3 + 2);
     if (monthIndex(m3Ym) <= monthIndex(targetYm)) {
+      latestCompletedQIdx = q;
       const revSum = (trendNumeric[20][m1Col] || 0) + (trendNumeric[20][m2Col] || 0) + (trendNumeric[20][m3Col] || 0);
       const cosSum = (trendNumeric[22][m1Col] || 0) + (trendNumeric[22][m2Col] || 0) + (trendNumeric[22][m3Col] || 0);
       const gpSum = (trendNumeric[24][m1Col] || 0) + (trendNumeric[24][m2Col] || 0) + (trendNumeric[24][m3Col] || 0);
       const gpPct = revSum !== 0 ? gpSum / revSum : 0;
-      const salSum = (trendNumeric[27][m1Col] || 0) + (trendNumeric[27][m2Col] || 0) + (trendNumeric[27][m3Col] || 0);
-      const ovhSum = (trendNumeric[28][m1Col] || 0) + (trendNumeric[28][m2Col] || 0) + (trendNumeric[28][m3Col] || 0);
-      const ovhPct = revSum !== 0 ? ovhSum / revSum : 0;
+      const nonDelSum = (trendNumeric[27][m1Col] || 0) + (trendNumeric[27][m2Col] || 0) + (trendNumeric[27][m3Col] || 0);
+      const nonDelPct = revSum !== 0 ? nonDelSum / revSum : 0;
       const opSum = (trendNumeric[29][m1Col] || 0) + (trendNumeric[29][m2Col] || 0) + (trendNumeric[29][m3Col] || 0);
-      const opPct = revSum !== 0 ? opSum / revSum : 0;
+      const opPct = revSum !== 0 ? (opSum / revSum) * (opSum < 0 && revSum < 0 ? -1 : 1) : 0;
+
+      qtrNumeric[q] = {
+        label: qLabel,
+        mYms: [addMonths(year0StartYm, q * 3), addMonths(year0StartYm, q * 3 + 1), m3Ym],
+        rev: revSum,
+        cos: cosSum,
+        gp: gpSum,
+        gpPct,
+        nonDel: nonDelSum,
+        nonDelPct,
+        op: opSum,
+        opPct,
+      };
 
       setCell(35, qCol1, formatCurrencyGBP(revSum));
       setCell(37, qCol1, formatCurrencyGBP(cosSum));
       setCell(39, qCol1, formatCurrencyGBP(gpSum));
       setCell(40, qCol1, formatPercentWhole(gpPct));
-      setCell(41, qCol1, formatCurrencyGBP(salSum));
-      setCell(42, qCol1, formatCurrencyGBP(ovhSum));
-      setCell(43, qCol1, formatPercentWhole(ovhPct));
+      setCell(42, qCol1, formatCurrencyGBP(nonDelSum));
+      setCell(43, qCol1, formatPercentWhole(nonDelPct));
       setCell(44, qCol1, formatCurrencyGBP(opSum));
       setCell(45, qCol1, formatPercentWhole(opPct));
-    } else {
-      for (const r of [35, 37, 39, 40, 41, 42, 43, 44, 45]) setCell(r, qCol1, "");
     }
   }
 
@@ -923,8 +1091,176 @@ export async function computeNativeMgmtRepForClient({
   setCell(44, 6, `${gpPctDiffY.dir === "Up" ? "▲" : "▼"} from ${formatPercentWhole(gpPctPrevY)}`);
   setCell(44, 9, `${opPctDiffY.dir === "Up" ? "▲" : "▼"} from ${formatPercentWhole(opPctPrevY)}`);
 
+  // ============================================================================
+  // SECTION B2: [QuarterOutcome] (U202:AA224) & [QuarterSnapshot] (C204:H220 & C231:J243)
+  // ============================================================================
+  {
+    const curQ = latestCompletedQIdx >= 0 ? qtrNumeric[latestCompletedQIdx] : null;
+    const prevQ = latestCompletedQIdx - 1 >= 0 ? qtrNumeric[latestCompletedQIdx - 1] : null;
+    const prevFyQ = latestCompletedQIdx - 4 >= 0 ? qtrNumeric[latestCompletedQIdx - 4] : null;
+
+    // Clear QuarterOutcome & QuarterSnapshot regions first so template snapshot cells never leak
+    for (let r = 202; r <= 224; r++) {
+      for (let c = 21; c <= 27; c++) setCell(r, c, "");
+    }
+    for (let r = 204; r <= 220; r++) {
+      for (let c = 3; c <= 8; c++) setCell(r, c, "");
+    }
+    for (let r = 231; r <= 243; r++) {
+      for (let c = 3; c <= 10; c++) setCell(r, c, "");
+    }
+
+    if (curQ) {
+      // Populate QuarterOutcome U202:AA224
+      setCell(202, 21, curQ.label);
+      setCell(202, 22, "Actual");
+      setCell(202, 24, "Budget");
+      setCell(202, 26, "Var £");
+      setCell(202, 27, "Var %");
+
+      const qBudCols1 = curQ.mYms.map((ym) => findDashCol1(ym));
+      const getQtrBudget = (dRow) => {
+        const bRow = getBudgetRowForDashRow(dRow);
+        if (bRow <= 0) return { val: 0, hasNum: false };
+        let sum = 0;
+        let hasAny = false;
+        for (const c1 of qBudCols1) {
+          if (c1 > 0) {
+            const raw = getCell(budgetUnfmt, bRow, c1);
+            if (hasNumericValue(raw)) {
+              sum += parseNumber(raw);
+              hasAny = true;
+            }
+          }
+        }
+        return { val: sum, hasNum: hasAny };
+      };
+
+      const qOutcomeRows = [
+        { mRow: 204, dRow: 3, headerOnly: true },
+        { mRow: 206, dRow: 9, actVal: curQ.rev, isPct: false, isExpense: false },
+        { mRow: 208, dRow: 11, headerOnly: true },
+        { mRow: 210, dRow: 16, actVal: curQ.cos, isPct: false, isExpense: true },
+        { mRow: 211, dRow: 17, headerOnly: true },
+        { mRow: 212, dRow: 18, actVal: curQ.gp, isPct: false, isExpense: false },
+        { mRow: 213, dRow: 19, headerOnly: true },
+        { mRow: 214, dRow: 20, actVal: curQ.gpPct, isPct: true },
+        { mRow: 216, dRow: 22, headerOnly: true },
+        { mRow: 218, dRow: 26, actVal: curQ.nonDel, isPct: false, isExpense: true },
+        { mRow: 219, dRow: 25, headerOnly: true },
+        { mRow: 220, dRow: 28, actVal: curQ.nonDelPct, isPct: true },
+        { mRow: 221, dRow: 27, headerOnly: true },
+        { mRow: 222, dRow: 30, actVal: curQ.op, isPct: false, isExpense: false },
+        { mRow: 223, dRow: 31, headerOnly: true },
+        { mRow: 224, dRow: 32, actVal: curQ.opPct, isPct: true },
+      ];
+      const qBudRev = getQtrBudget(9);
+      const qBudGp = getQtrBudget(18);
+      const qBudNonDel = getQtrBudget(26);
+      const qBudOp = getQtrBudget(30);
+
+      for (const qr of qOutcomeRows) {
+        const lbl = getCell(dashGrid, qr.dRow, 1);
+        setCell(qr.mRow, 21, lbl);
+        if (qr.headerOnly) continue;
+        if (qr.isPct) {
+          setCell(qr.mRow, 22, formatPercentWhole(qr.actVal));
+          let budPct = 0;
+          if (qBudRev.hasNum && Math.abs(qBudRev.val) > 0.0001) {
+            if (qr.dRow === 20) budPct = qBudGp.val / qBudRev.val;
+            else if (qr.dRow === 28) budPct = qBudNonDel.val / qBudRev.val;
+            else if (qr.dRow === 32) budPct = qBudOp.val / qBudRev.val;
+          }
+          setCell(qr.mRow, 24, qBudRev.hasNum ? formatPercentWhole(budPct) : "");
+        } else {
+          const qb = getQtrBudget(qr.dRow);
+          setCell(qr.mRow, 22, formatCurrencyGBP(qr.actVal));
+          setCell(qr.mRow, 24, qb.hasNum ? formatCurrencyGBP(qb.val) : "");
+          if (qb.hasNum || hasNumericValue(qr.actVal)) {
+            const varGbp = qr.isExpense ? qb.val - qr.actVal : qr.actVal - qb.val;
+            const varPct = qb.val !== 0 ? varGbp / qb.val : 0;
+            setCell(qr.mRow, 26, formatCurrencyGBP(varGbp));
+            setCell(qr.mRow, 27, qb.val !== 0 ? formatPercentWhole(varPct) : "0%");
+          }
+        }
+      }
+
+      // Populate QuarterSnapshot helpers (C204:H220) & display block (C231:J243)
+      setCell(204, 3, curQ.label);
+      setCell(205, 3, prevQ ? prevQ.label : "");
+      setCell(206, 3, prevFyQ ? prevFyQ.label : "");
+      setCell(207, 3, curQ.mYms[2] && monthIndex(curQ.mYms[2]) < monthIndex(fyStartYm) ? "TRUE" : "FALSE");
+
+      const qRevPrevM = prevQ ? prevQ.rev : 0;
+      const qRevPrevY = prevFyQ ? prevFyQ.rev : 0;
+      const qRevDiffM = computeSnapDiff(curQ.rev, qRevPrevM);
+      const qRevDiffY = computeSnapDiff(curQ.rev, qRevPrevY);
+
+      const qGpPrevM = prevQ ? prevQ.gp : 0;
+      const qGpPrevY = prevFyQ ? prevFyQ.gp : 0;
+      const qGpDiffM = computeSnapDiff(curQ.gp, qGpPrevM);
+      const qGpDiffY = computeSnapDiff(curQ.gp, qGpPrevY, true);
+
+      const qGpPctPrevM = prevQ ? prevQ.gpPct : 0;
+      const qGpPctPrevY = prevFyQ ? prevFyQ.gpPct : 0;
+      const qGpPctDiffM = computeSnapDiff(curQ.gpPct, qGpPctPrevM);
+      const qGpPctDiffY = computeSnapDiff(curQ.gpPct, qGpPctPrevY);
+
+      const qOpPrevM = prevQ ? prevQ.op : 0;
+      const qOpPrevY = prevFyQ ? prevFyQ.op : 0;
+      const qOpDiffM = computeSnapDiff(curQ.op, qOpPrevM);
+      const qOpDiffY = computeSnapDiff(curQ.op, qOpPrevY);
+
+      const qOpPctPrevM = prevQ ? prevQ.opPct : 0;
+      const qOpPctPrevY = prevFyQ ? prevFyQ.opPct : 0;
+      const qOpPctDiffM = computeSnapDiff(curQ.opPct, qOpPctPrevM);
+      const qOpPctDiffY = computeSnapDiff(curQ.opPct, qOpPctPrevY);
+
+      writeSnapHelperBlock(204, curQ.rev, qRevPrevM, qRevPrevY, qRevDiffM, qRevDiffY, false);
+      writeSnapHelperBlock(207, curQ.gp, qGpPrevM, qGpPrevY, qGpDiffM, qGpDiffY, false);
+      writeSnapHelperBlock(210, curQ.gpPct, qGpPctPrevM, qGpPctPrevY, qGpPctDiffM, qGpPctDiffY, true);
+      writeSnapHelperBlock(213, curQ.op, qOpPrevM, qOpPrevY, qOpDiffM, qOpDiffY, false);
+      writeSnapHelperBlock(216, curQ.opPct, qOpPctPrevM, qOpPctPrevY, qOpPctDiffM, qOpPctDiffY, true);
+
+      setCell(231, 6, "Gross profit");
+      setCell(231, 9, "Operating profit");
+      setCell(233, 3, revOrIncLabel);
+      setCell(233, 6, formatCurrencyGBP(curQ.gp));
+      setCell(233, 9, formatCurrencyGBP(curQ.op));
+
+      setCell(235, 3, formatCurrencyGBP(curQ.rev));
+      setCell(235, 6, formatSnapshotDeltaArrow(qGpDiffM.pct));
+      setCell(235, 7, "prev quarter");
+      setCell(235, 9, formatSnapshotDeltaArrow(qOpDiffM.pct));
+      setCell(235, 10, "prev quarter");
+
+      setCell(236, 6, formatSnapshotDeltaArrow(qGpDiffY.pct));
+      setCell(236, 7, "prev year");
+      setCell(236, 9, formatSnapshotDeltaArrow(qOpDiffY.pct));
+      setCell(236, 10, "prev year");
+
+      setCell(237, 3, formatSnapshotDeltaArrow(qRevDiffM.pct));
+      setCell(237, 4, "prev quarter");
+      setCell(238, 3, formatSnapshotDeltaArrow(qRevDiffY.pct));
+      setCell(238, 4, "prev year");
+
+      setCell(240, 6, formatPercentWhole(curQ.gpPct));
+      setCell(240, 9, formatPercentWhole(curQ.opPct));
+
+      setCell(242, 6, `${qGpPctDiffM.dir === "Up" ? "▲" : "▼"} from ${formatPercentWhole(qGpPctPrevM)}`);
+      setCell(242, 7, "prev quarter");
+      setCell(242, 9, `${qOpPctDiffM.dir === "Up" ? "▲" : "▼"} from ${formatPercentWhole(qOpPctPrevM)}`);
+      setCell(242, 10, "prev quarter");
+
+      setCell(243, 6, `${qGpPctDiffY.dir === "Up" ? "▲" : "▼"} from ${formatPercentWhole(qGpPctPrevY)}`);
+      setCell(243, 7, "prev year");
+      setCell(243, 9, `${qOpPctDiffY.dir === "Up" ? "▲" : "▼"} from ${formatPercentWhole(qOpPctPrevY)}`);
+      setCell(243, 10, "prev year");
+    }
+  }
+
   // Helper mapping Dashboard row (4..32) to Budget row (5..10 / 21..26 for Revenue/Income, 29..49 for COS..OP)
-  const getBudgetRowForDashRow = (dRow) => {
+  function getBudgetRowForDashRow(dRow) {
     if (dRow >= 4 && dRow <= 9) {
       return isIncomeMode ? dRow + 17 : dRow + 1;
     }
@@ -932,7 +1268,7 @@ export async function computeNativeMgmtRepForClient({
       return dRow + 17;
     }
     return -1;
-  };
+  }
 
   // ============================================================================
   // SECTION C: BUSINESS PERFORMANCE (U106:AA137) & CURR/NEXT MONTH (U502:AA533)
@@ -951,17 +1287,33 @@ export async function computeNativeMgmtRepForClient({
     setCell(startRow1 + 1, 22, ""); // Col V (22): empty spacer row matching MgmtRep
     setCell(startRow1 + 2, 21, sectionHeader);
 
-    if (dashCol1 <= 0) return;
+    if (dashCol1 <= 0) {
+      for (let dRow = 4; dRow <= 32; dRow++) {
+        const mRow = startRow1 + (dRow - 1);
+        setCell(mRow, 22, "");
+        setCell(mRow, 24, "");
+        setCell(mRow, 26, "");
+        setCell(mRow, 27, "");
+      }
+      return;
+    }
 
     // Rows dashRow 4..32 map to startRow1 + 3 .. startRow1 + 31
     for (let dRow = 4; dRow <= 32; dRow++) {
       const mRow = startRow1 + (dRow - 1);
       const bRow = getBudgetRowForDashRow(dRow);
       const label = getCell(dashGrid, dRow, 1);
-      const actFmt = getCell(dashGrid, dRow, dashCol1);
-      const budFmt = bRow > 0 ? getCell(budgetGrid, bRow, dashCol1) : "";
+      const isMarginPctRow = dRow === 20 || dRow === 28 || dRow === 32;
+      let actFmt = getCell(dashGrid, dRow, dashCol1);
+      let budFmt = bRow > 0 ? getCell(budgetGrid, bRow, dashCol1) : "";
       const actUnfmt = getCell(dashUnfmt, dRow, dashCol1);
       const budUnfmt = bRow > 0 ? getCell(budgetUnfmt, bRow, dashCol1) : "";
+      if (isMarginPctRow && hasNumericValue(actUnfmt) && !String(actFmt).includes("%")) {
+        actFmt = formatPercentWhole(actUnfmt);
+      }
+      if (isMarginPctRow && hasNumericValue(budUnfmt) && !String(budFmt).includes("%")) {
+        budFmt = formatPercentWhole(budUnfmt);
+      }
 
       setCell(mRow, 21, label);
       setCell(mRow, 22, actFmt);
@@ -972,14 +1324,11 @@ export async function computeNativeMgmtRepForClient({
         !label ||
         dRow === 10 || dRow === 11 || dRow === 17 || dRow === 19 ||
         dRow === 21 || dRow === 22 || dRow === 27 || dRow === 29 || dRow === 31;
-      const isMarginPctRow = dRow === 20 || dRow === 28 || dRow === 32;
       const isPipelineOrNbRow = dRow === 5 || dRow === 6 || dRow === 7 || dRow === 8;
 
       if (isSpacerOrHeader || isMarginPctRow || isPipelineOrNbRow) {
-        if (!isPipelineOrNbRow) {
-          setCell(mRow, 26, "");
-          setCell(mRow, 27, "");
-        }
+        setCell(mRow, 26, "");
+        setCell(mRow, 27, "");
         continue;
       }
 
@@ -1046,6 +1395,20 @@ export async function computeNativeMgmtRepForClient({
       });
     }
 
+    const isTemplateFallback = Boolean(masterGrids._isTemplateMgmtRepFallback);
+    const prevCheckedByCatLower = new Map();
+    if (!isTemplateFallback) {
+      for (let r1 = 372; r1 <= 493; r1++) {
+        const prevCat = String(getCell(baseMgmt, r1, 1) || "").trim().toLowerCase();
+        if (!prevCat) continue;
+        const rawChk = String(getCell(baseMgmt, r1, 6) || "").trim().toUpperCase();
+        const wasChecked = rawChk === "TRUE" || rawChk === "1" || rawChk === "YES";
+        if (!prevCheckedByCatLower.has(prevCat)) {
+          prevCheckedByCatLower.set(prevCat, wasChecked);
+        }
+      }
+    }
+
     const overrideIsArray = Array.isArray(checkedCategoriesOverride);
     const overrideIsMap = !overrideIsArray && checkedCategoriesOverride && typeof checkedCategoriesOverride === "object";
     const overrideArraySet = overrideIsArray
@@ -1074,9 +1437,7 @@ export async function computeNativeMgmtRepForClient({
         setCell(mgmtR, 3, "");
         setCell(mgmtR, 4, "");
         setCell(mgmtR, 5, "");
-        if (overrideIsArray || overrideIsMap) {
-          setCell(mgmtR, 6, "FALSE");
-        }
+        setCell(mgmtR, 6, "FALSE");
         continue;
       }
 
@@ -1117,7 +1478,7 @@ export async function computeNativeMgmtRepForClient({
       let isChecked = false;
       if (isTotalRow) {
         isChecked = false;
-        if (overrideIsArray || overrideIsMap) setCell(mgmtR, 6, "FALSE");
+        setCell(mgmtR, 6, "FALSE");
       } else if (overrideIsArray) {
         isChecked = overrideArraySet.has(catLower);
         setCell(mgmtR, 6, isChecked ? "TRUE" : "FALSE");
@@ -1125,13 +1486,12 @@ export async function computeNativeMgmtRepForClient({
         if (overrideMapLower.has(catLower)) {
           isChecked = overrideMapLower.get(catLower);
         } else {
-          const rawChk = String(getCell(mgmtGrid, mgmtR, 6) || "").trim().toUpperCase();
-          isChecked = rawChk === "TRUE" || rawChk === "1" || rawChk === "YES";
+          isChecked = isTemplateFallback ? false : Boolean(prevCheckedByCatLower.get(catLower));
         }
         setCell(mgmtR, 6, isChecked ? "TRUE" : "FALSE");
       } else {
-        const rawChk = String(getCell(mgmtGrid, mgmtR, 6) || "").trim().toUpperCase();
-        isChecked = rawChk === "TRUE" || rawChk === "1" || rawChk === "YES";
+        isChecked = isTemplateFallback ? false : Boolean(prevCheckedByCatLower.get(catLower));
+        setCell(mgmtR, 6, isChecked ? "TRUE" : "FALSE");
       }
 
       if (isChecked) {
@@ -1185,6 +1545,7 @@ export async function computeNativeMgmtRepForClient({
   // ============================================================================
   // SECTION E: PERFORMANCE YTD (A540:T574)
   // ============================================================================
+  setCell(546, 1, getCell(dashGrid, 3, 1));
   if (J2 > 0 && G2 >= J2) {
     const ytdMonthsCount = Math.min(12, K2 + 1);
     const totalCol1 = 2 + ytdMonthsCount + 1;
@@ -1306,6 +1667,8 @@ export async function computeNativeMgmtRepForClient({
   // ============================================================================
   // SECTION F: FY FORECAST (A643:T674) & NEXT FY FORECAST (AH643:AV674)
   // ============================================================================
+  setCell(645, 1, getCell(dashGrid, 3, 1));
+  setCell(645, 34, getCell(dashGrid, 3, 1));
   if (J2 > 0) {
     // Current FY: 12 months in cols B..M (2..13) = Dashboard cols J2..J2+11, Col O (15) = Dashboard col J2+13 ("FY total")
     for (let m = 0; m < 12; m++) {
@@ -1332,13 +1695,24 @@ export async function computeNativeMgmtRepForClient({
       setCell(mRow, 1, label);
 
       for (let m = 0; m < 12; m++) {
-        setCell(mRow, 2 + m, getCell(dashGrid, dRow, J2 + m));
+        const dUnfmt = getCell(dashUnfmt, dRow, J2 + m);
+        let dFmt = getCell(dashGrid, dRow, J2 + m);
+        if ((dRow === 20 || dRow === 28 || dRow === 32) && hasNumericValue(dUnfmt) && !String(dFmt).includes("%")) {
+          dFmt = formatPercentWhole(dUnfmt);
+        }
+        setCell(mRow, 2 + m, dFmt);
       }
       setCell(mRow, 14, "");
-      const fyActFmt = getCell(dashGrid, dRow, fyTotalDashCol1);
-      const fyBudFmt = bRow > 0 ? getCell(budgetGrid, bRow, fyTotalDashCol1) : "";
       const fyActUnfmt = getCell(dashUnfmt, dRow, fyTotalDashCol1);
       const fyBudUnfmt = bRow > 0 ? getCell(budgetUnfmt, bRow, fyTotalDashCol1) : "";
+      let fyActFmt = getCell(dashGrid, dRow, fyTotalDashCol1);
+      let fyBudFmt = bRow > 0 ? getCell(budgetGrid, bRow, fyTotalDashCol1) : "";
+      if ((dRow === 20 || dRow === 28 || dRow === 32) && hasNumericValue(fyActUnfmt) && !String(fyActFmt).includes("%")) {
+        fyActFmt = formatPercentWhole(fyActUnfmt);
+      }
+      if ((dRow === 20 || dRow === 28 || dRow === 32) && hasNumericValue(fyBudUnfmt) && !String(fyBudFmt).includes("%")) {
+        fyBudFmt = formatPercentWhole(fyBudUnfmt);
+      }
       setCell(mRow, 15, fyActFmt);
 
       const isSpacerOrHeader =
@@ -1399,6 +1773,13 @@ export async function computeNativeMgmtRepForClient({
     } else {
       for (let m = 0; m < 12; m++) {
         setCell(643, 35 + m, formatShortMonth(addMonths(nextFyStartYm, m)));
+        setCell(644, 35 + m, "");
+      }
+      setCell(643, 48, "");
+      setCell(644, 48, "");
+      for (let dRow = 4; dRow <= 32; dRow++) {
+        const mRow = 642 + dRow;
+        for (let c = 34; c <= 48; c++) setCell(mRow, c, "");
       }
     }
   }
@@ -1407,15 +1788,20 @@ export async function computeNativeMgmtRepForClient({
   // SECTION G: TARGETS (A789:M797 & A801:N803)
   // ============================================================================
   if (J2 > 0) {
+    const fmtTargetCell = (dRow, dCol) => {
+      const raw = getCell(dashUnfmt, dRow, dCol);
+      if (hasNumericValue(raw)) return formatCurrencyGBP(raw);
+      return getCell(dashGrid, dRow, dCol);
+    };
     for (let m = 0; m < 12; m++) {
       const c1 = 2 + m; // B..M
       const dCol = J2 + m;
       const mHdr =
         formatSerialDateIfNumeric(getCell(dashGrid, 1, dCol)) ||
         formatShortMonth(addMonths(currFyStartYm, m));
-      const tRaw = getCell(dashGrid, 88, dCol);
-      const aRaw = getCell(dashGrid, 89, dCol);
-      const dRaw = getCell(dashGrid, 90, dCol);
+      const tRaw = fmtTargetCell(88, dCol);
+      const aRaw = fmtTargetCell(89, dCol);
+      const dRaw = fmtTargetCell(90, dCol);
 
       setCell(789, c1, mHdr);
       setCell(790, c1, tRaw);
@@ -1441,9 +1827,9 @@ export async function computeNativeMgmtRepForClient({
       const c1 = 2 + q * 3;
       const dCol = J2 + q * 3;
       setCell(794, c1, `Q${q + 1}`);
-      setCell(795, c1, getCell(dashGrid, 93, dCol));
-      setCell(796, c1, getCell(dashGrid, 94, dCol));
-      setCell(797, c1, getCell(dashGrid, 95, dCol));
+      setCell(795, c1, fmtTargetCell(93, dCol));
+      setCell(796, c1, fmtTargetCell(94, dCol));
+      setCell(797, c1, fmtTargetCell(95, dCol));
     }
   }
 
@@ -1687,9 +2073,9 @@ export async function computeNativeMgmtRepForClient({
         setCell(1679, c1, "");
       }
     }
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 31; i++) {
       const r1 = 1680 + i;
-      if (i < ytdActiveClients.length) {
+      if (i < 30 && i < ytdActiveClients.length) {
         const c = ytdActiveClients[i];
         setCell(r1, 1, c.name);
         for (let m = 0; m < 12; m++) {
@@ -1727,32 +2113,38 @@ export async function computeNativeMgmtRepForClient({
         endSerial: ymToSerialEndOfMonth(ym),
       }));
 
-      // Pre-parse rows from ConfCalcs / PipeCalcs
+      // Pre-parse rows from ConfCalcs / PipeCalcs (row 2+, 0-based index 1+)
+      const toSerialVal = (v, isEnd) => {
+        if (typeof v === "number" && Number.isFinite(v) && v > 25000) return v;
+        if (typeof v === "string" && /^\s*\d{5}(?:\.\d+)?\s*$/.test(v)) return Number(v);
+        const ym = parseMonthInfo(v);
+        if (!ym) return NaN;
+        return isEnd ? ymToSerialEndOfMonth(ym) : ymToSerialFirstOfMonth(ym);
+      };
       const records = [];
       const rowCount = Math.max(leadCol.length, datesVals.length);
-      for (let r0 = 5; r0 < rowCount; r0++) {
+      for (let r0 = 1; r0 < rowCount; r0++) {
         const src = String(leadCol[r0]?.[0] || "").trim();
         if (!src) continue;
         const dv = datesVals[r0] || [];
-        const hkStart = Number(dv[0]); // Col HK: Start of month serial
-        const hlEnd = Number(dv[1]);   // Col HL: End of month serial
+        const hkStart = toSerialVal(dv[0], false); // Col HK: Start of month serial
+        const hlEnd = toSerialVal(dv[1], true);    // Col HL: End of month serial
         const hmInc = parseNumber(dv[2]); // Col HM: Income
         const hnRev = parseNumber(dv[3]); // Col HN: Revenue
         const amount = isIncomeMode ? hmInc : hnRev;
         if (!Number.isFinite(hkStart) || !Number.isFinite(hlEnd) || amount === 0) continue;
-        records.push({ src, hkStart, hlEnd, amount });
+        records.push({ srcLower: src.toLowerCase(), hkStart, hlEnd, amount });
       }
 
-      // Compute 41 sources × 12 months exactly matching Calcs SUMIFS formula:
-      // SUMIFS(amount, HL >= monthStart, E == src) - SUMIFS(amount, HK > monthEnd, E == src)
-      // which equals: sum of amount where E == src AND HL >= monthStart AND HK <= monthEnd
+      // Compute 41 sources × 12 months exactly matching Calcs SUMIFS (case-insensitive):
       const sourceRows = rawSources.map((fullSrc) => {
         const shortLabel = fullSrc.length > 6 ? fullSrc.slice(6) : fullSrc;
+        const fullSrcLower = fullSrc.toLowerCase();
         const values12 = monthBounds.map((mb) => {
-          if (!fullSrc) return 0;
+          if (!fullSrcLower) return 0;
           let sum = 0;
           for (const rec of records) {
-            if (rec.src === fullSrc && rec.hlEnd >= mb.startSerial && rec.hkStart <= mb.endSerial) {
+            if (rec.srcLower === fullSrcLower && rec.hlEnd >= mb.startSerial && rec.hkStart <= mb.endSerial) {
               sum += rec.amount;
             }
           }
@@ -1935,6 +2327,28 @@ export async function computeNativeMgmtRepForClient({
   // ============================================================================
   // SECTION K: UTILISATION (A1223:J1244) FROM TIMECOMP
   // ============================================================================
+  const clearUtilRows_ = () => {
+    for (let i = 0; i < 50; i++) {
+      const r1 = 1224 + i;
+      for (let c = 1; c <= 10; c++) setCell(r1, c, "");
+    }
+  };
+  const fmtUtilHours_ = (raw) => {
+    if (raw === null || raw === undefined || raw === "") return "0";
+    if (typeof raw === "number") return Number.isFinite(raw) ? String(Math.round(raw * 10) / 10) : "0";
+    const s = String(raw).trim();
+    if (!s || s.startsWith("#")) return s.startsWith("#DIV/0!") ? "#DIV/0!" : s || "0";
+    const n = Number(s.replace(/,/g, ""));
+    return Number.isFinite(n) ? String(Math.round(n * 10) / 10) : s;
+  };
+  const fmtUtilPct_ = (raw) => {
+    if (raw === null || raw === undefined || raw === "") return "";
+    const s = String(raw).trim();
+    if (/^#DIV\/0!/i.test(s)) return "#DIV/0!";
+    if (s.startsWith("#")) return "";
+    return hasNumericValue(raw) ? formatPercentWhole(parseRatioValue(raw)) : s;
+  };
+  let utilPopulated = false;
   if (timeCompGrid.length >= 10) {
     // Find targetYm block in TimeComp row 4 (index 3)
     const tcRow4 = timeCompGrid[3] || [];
@@ -1976,13 +2390,13 @@ export async function computeNativeMgmtRepForClient({
         if (!name) return null;
         return {
           name,
-          billable: colBillable >= 0 ? r[colBillable] ?? "0" : "0",
-          totalLogged: colTotalLogged >= 0 ? r[colTotalLogged] ?? "0" : "0",
-          actualWorking: colActualWorking >= 0 ? r[colActualWorking] ?? "0" : "0",
-          missingHrs: colMissingHrs >= 0 ? r[colMissingHrs] ?? "0" : "0",
-          utilPct: colUtilPct >= 0 ? r[colUtilPct] ?? "" : "",
-          utilTarget: colUtilTarget >= 0 ? r[colUtilTarget] ?? "" : "",
-          utilTargetAch: colUtilTargetAch >= 0 ? r[colUtilTargetAch] ?? "" : "",
+          billable: fmtUtilHours_(colBillable >= 0 ? r[colBillable] : "0"),
+          totalLogged: fmtUtilHours_(colTotalLogged >= 0 ? r[colTotalLogged] : "0"),
+          actualWorking: fmtUtilHours_(colActualWorking >= 0 ? r[colActualWorking] : "0"),
+          missingHrs: fmtUtilHours_(colMissingHrs >= 0 ? r[colMissingHrs] : "0"),
+          utilPct: fmtUtilPct_(colUtilPct >= 0 ? r[colUtilPct] : ""),
+          utilTarget: fmtUtilPct_(colUtilTarget >= 0 ? r[colUtilTarget] : ""),
+          utilTargetAch: fmtUtilPct_(colUtilTargetAch >= 0 ? r[colUtilTargetAch] : ""),
         };
       };
 
@@ -2026,12 +2440,16 @@ export async function computeNativeMgmtRepForClient({
           for (let c = 1; c <= 10; c++) setCell(r1, c, "");
         }
       }
+      utilPopulated = true;
     }
+  }
+  if (!utilPopulated) {
+    clearUtilRows_();
   }
 
   // Persist updated MgmtRep virtual grid back to Supabase
   if (persistToSupabase && sb && resolvedClientName) {
-    if (ctx?.syncOrchestratorMode === "native" || ctx?.gridStorageRetired) {
+    if (isNativeSyncOrch) {
       const { saveMasterAuxTabsToConfig } = await import("./nativeSyncOrchestratorService.js");
       await saveMasterAuxTabsToConfig(ctx, { MgmtRep: mgmtGrid });
     } else {
@@ -2077,7 +2495,8 @@ function parseThresholdNumber_(raw, mgmtGrid) {
   if (m) {
     const coords = parseA1RangeCoords(`${m[1]}${m[2]}`);
     if (coords) {
-      return parseNumber(mgmtGrid?.[coords.startRow0]?.[coords.startCol0]);
+      const parsed = parseCellValueForCond_(mgmtGrid?.[coords.startRow0]?.[coords.startCol0]);
+      return Number.isFinite(parsed.num) ? parsed.num : 0;
     }
   }
   if (s.endsWith("%")) {
@@ -2091,7 +2510,7 @@ function parseCellValueForCond_(rawVal, isPctHint = false) {
   const str = String(rawVal).trim();
   if (!str) return { isBlank: true, num: NaN, str: "" };
   if (str.endsWith("%") || str.includes("%")) {
-    const cleaned = str.replace(/[▲▼%\s+]/g, "");
+    const cleaned = str.replace(/[▲▼%,\s+]/g, "");
     const n = Number(cleaned);
     return { isBlank: false, num: Number.isFinite(n) ? n / 100 : NaN, str };
   }
@@ -2102,10 +2521,10 @@ function parseCellValueForCond_(rawVal, isPctHint = false) {
 }
 
 function rgbObjToHex_(c) {
-  if (!c || (c.red === undefined && c.green === undefined && c.blue === undefined)) return null;
-  const r = Math.round((c.red ?? 0) * 255);
-  const g = Math.round((c.green ?? 0) * 255);
-  const b = Math.round((c.blue ?? 0) * 255);
+  if (!c || typeof c !== "object") return null;
+  const r = Math.max(0, Math.min(255, Math.round((c.red ?? 0) * 255)));
+  const g = Math.max(0, Math.min(255, Math.round((c.green ?? 0) * 255)));
+  const b = Math.max(0, Math.min(255, Math.round((c.blue ?? 0) * 255)));
   return "#" + [r, g, b].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 
@@ -2196,13 +2615,28 @@ function evaluateConditionalRuleAtCell_(cf, r0, c0, mgmtGrid) {
       const dNum = parseNumber(mgmtGrid?.[r0]?.[3]); // D: Actual working hrs
       const eNum = parseNumber(mgmtGrid?.[r0]?.[4]); // E: Hours not tracked
       const jInfo = parseCellValueForCond_(mgmtGrid?.[r0]?.[9]); // J: Actual v target %
-      const ratioED = dNum > 0 ? eNum / dNum : 0;
-      if (f.includes("(E1224/D1224)>$M$1226")) return ratioED > 0.1;
-      if (f.includes("(E1224/D1224)<$M$1228")) return ratioED < 0.05;
-      if (f.includes("(E1224/D1224)<$M$1226")) return ratioED <= 0.1;
-      if (f.includes("J1224>$M$1232")) return jInfo.num > 0.85;
-      if (f.includes("J1224>$M$1230")) return jInfo.num >= 0.75;
-      if (f.includes("J1224<$M$1230")) return jInfo.num < 0.75;
+      const resolveUtilThreshold = (cellA1, fallback) => {
+        const raw = mgmtGrid?.[Number(cellA1.slice(1)) - 1]?.[12]; // Col M (idx 12)
+        if (raw === undefined || raw === null || String(raw).trim() === "") return fallback;
+        const parsed = parseCellValueForCond_(raw);
+        return Number.isFinite(parsed.num) ? parsed.num : fallback;
+      };
+      const tHighMissing = resolveUtilThreshold("M1226", 0.1);
+      const tLowMissing = resolveUtilThreshold("M1228", 0.05);
+      const tMinTarget = resolveUtilThreshold("M1230", 0.75);
+      const tHighTarget = resolveUtilThreshold("M1232", 0.85);
+      if (f.includes("E1224/D1224")) {
+        if (dNum <= 0) return false;
+        const ratioED = eNum / dNum;
+        if (f.includes("(E1224/D1224)>$M$1226")) return ratioED > tHighMissing;
+        if (f.includes("(E1224/D1224)<$M$1228")) return ratioED < tLowMissing;
+        if (f.includes("(E1224/D1224)<$M$1226")) return ratioED <= tHighMissing;
+      }
+      if (Number.isFinite(jInfo.num)) {
+        if (f.includes("J1224>$M$1232")) return jInfo.num > tHighTarget;
+        if (f.includes("J1224>$M$1230")) return jInfo.num >= tMinTarget;
+        if (f.includes("J1224<$M$1230")) return jInfo.num < tMinTarget;
+      }
     }
   }
   return false;
@@ -2282,8 +2716,8 @@ export function buildNativeStyledTables(mgmtGrid = [], chartRefsList = [], templ
             if (!evaluateConditionalRuleAtCell_(cf, r0, c0, mgmtGrid)) continue;
 
             const fmt = cf.booleanRule?.format || {};
-            const cfBg = rgbObjToHex_(fmt.backgroundColorStyle?.rgbColor || fmt.backgroundColor);
-            const cfFg = rgbObjToHex_(fmt.textFormat?.foregroundColorStyle?.rgbColor || fmt.textFormat?.foregroundColor);
+            const cfBg = rgbObjToHex_(fmt.backgroundColorStyle?.rgbColor ?? fmt.backgroundColor);
+            const cfFg = rgbObjToHex_(fmt.textFormat?.foregroundColorStyle?.rgbColor ?? fmt.textFormat?.foregroundColor);
             if (cfBg && !bgApplied) {
               cellStyle.bg = cfBg;
               bgApplied = true;
@@ -2296,6 +2730,8 @@ export function buildNativeStyledTables(mgmtGrid = [], chartRefsList = [], templ
               cellStyle.bold = fmt.textFormat.bold;
               boldApplied = true;
             }
+            // Google Sheets stops after the first matching conditional formatting rule
+            break;
           }
 
           if (isHideRow) {
@@ -2305,7 +2741,7 @@ export function buildNativeStyledTables(mgmtGrid = [], chartRefsList = [], templ
 
           let align = String(cellStyle.align || "").toUpperCase();
           if (!align) {
-            align = /^[£$-\d(▲▼+]/.test(text.trim()) && c0 > startCol0 ? "RIGHT" : "LEFT";
+            align = /^[£$€\-\d(▲▼+]/.test(text.trim()) && c0 > startCol0 ? "RIGHT" : "LEFT";
           }
 
           rowCells.push({
@@ -2378,7 +2814,7 @@ async function ensureChartStorageBucket_(sb) {
 
 function hexToRgbColor_(hex) {
   const clean = String(hex || "#000000").replace("#", "").trim();
-  if (clean.length !== 6) return { red: 0, green: 0, blue: 0 };
+  if (!/^[0-9a-f]{6}$/i.test(clean)) return { red: 0, green: 0, blue: 0 };
   return {
     red: parseInt(clean.slice(0, 2), 16) / 255,
     green: parseInt(clean.slice(2, 4), 16) / 255,
@@ -2460,18 +2896,13 @@ export function resolveCanonicalChartIdForSlideElement(slide, pe, slideChartElem
   if (
     slideTextLower.includes("revenue and profit over time") ||
     slideTextLower.includes("revenue & profit over time") ||
-    slideTextLower.includes("income and profit over time")
+    slideTextLower.includes("income and profit over time") ||
+    slideTextLower.includes("income & profit over time")
   ) {
     return 891278136;
   }
   if (notesLower.includes("[targets]") || slideTextLower.includes("targets vs actual") || slideTextLower.includes("target vs actual")) {
     return 1834105746;
-  }
-  if (
-    (slideTextLower.includes("income by client") || slideTextLower.includes("revenue by client")) &&
-    slideTextLower.includes("month")
-  ) {
-    return 937912976;
   }
   if (slideTextLower.includes("ytd") && (slideTextLower.includes("breakdown") || slideTextLower.includes("by client"))) {
     if (
@@ -2483,28 +2914,37 @@ export function resolveCanonicalChartIdForSlideElement(slide, pe, slideChartElem
     }
     return 2003233270;
   }
+  if (
+    (slideTextLower.includes("income by client") || slideTextLower.includes("revenue by client")) &&
+    slideTextLower.includes("month") &&
+    !slideTextLower.includes("ytd")
+  ) {
+    return 937912976;
+  }
   if (notesLower.includes("[bookings") || slideTextLower.includes("bookings")) {
     const isPie = slideTextLower.includes("by source");
-    if (notesLower.includes("[bookings6]") || slideTextLower.includes("6 month") || slideTextLower.includes("six month")) {
+    const hasExplicitBookingTag = /\[bookings(12|6|3|1)\]/.test(notesLower);
+    if (notesLower.includes("[bookings6]") || (!hasExplicitBookingTag && (slideTextLower.includes("6 month") || slideTextLower.includes("six month")))) {
       return isPie ? 1757937705 : 661522736;
     }
-    if (notesLower.includes("[bookings3]") || slideTextLower.includes("3 month") || slideTextLower.includes("three month")) {
+    if (notesLower.includes("[bookings3]") || (!hasExplicitBookingTag && (slideTextLower.includes("3 month") || slideTextLower.includes("three month")))) {
       return isPie ? 905909944 : 757133711;
     }
-    if (notesLower.includes("[bookings1]") || slideTextLower.includes("1 month") || slideTextLower.includes("one month")) {
+    if (notesLower.includes("[bookings1]") || (!hasExplicitBookingTag && (slideTextLower.includes("1 month") || slideTextLower.includes("one month")))) {
       return isPie ? 1102489229 : 1748368202;
     }
     return isPie ? 1829375263 : 854929283;
   }
   if (notesLower.includes("[pipeline") || slideTextLower.includes("pipeline")) {
     const isPie = slideTextLower.includes("by source");
-    if (notesLower.includes("[pipeline6]") || slideTextLower.includes("6 month") || slideTextLower.includes("six month")) {
+    const hasExplicitPipelineTag = /\[pipeline(12|6|3|1)\]/.test(notesLower);
+    if (notesLower.includes("[pipeline6]") || (!hasExplicitPipelineTag && (slideTextLower.includes("6 month") || slideTextLower.includes("six month")))) {
       return isPie ? 612915003 : 1243978213;
     }
-    if (notesLower.includes("[pipeline3]") || slideTextLower.includes("3 month") || slideTextLower.includes("three month")) {
+    if (notesLower.includes("[pipeline3]") || (!hasExplicitPipelineTag && (slideTextLower.includes("3 month") || slideTextLower.includes("three month")))) {
       return isPie ? 80464875 : 289470252;
     }
-    if (notesLower.includes("[pipeline1]") || slideTextLower.includes("1 month") || slideTextLower.includes("one month")) {
+    if (notesLower.includes("[pipeline1]") || (!hasExplicitPipelineTag && (slideTextLower.includes("1 month") || slideTextLower.includes("one month")))) {
       return isPie ? 488146559 : 107213514;
     }
     return isPie ? 1403245524 : 591554962;
@@ -2528,14 +2968,22 @@ export async function updateGoogleSlidesPresentationNative({
   mode = "UPDATE",
   skipChartRefresh = false,
 }) {
+  const cleanPresId = String(presentationId || "").trim();
+  if (!/^[A-Za-z0-9_-]{10,128}$/.test(cleanPresId)) {
+    throw new Error("Invalid presentationId.");
+  }
   const slidesApi = await getSlidesClient();
   const sb = getSupabaseAdmin();
 
-  const presRes = await slidesApi.presentations.get({ presentationId });
+  const presRes = await slidesApi.presentations.get({ presentationId: cleanPresId });
   const presentation = presRes.data;
   const slides = presentation.slides || [];
 
-  const targetYm = parseMonthInfo(targetMonthKey) || parseMonthInfo(mgmtGrid?.[0]?.[1]) || { year: 2026, month: 10 };
+  const nowUtc = new Date();
+  const targetYm =
+    parseMonthInfo(targetMonthKey) ||
+    parseMonthInfo(mgmtGrid?.[0]?.[1]) ||
+    { year: nowUtc.getUTCFullYear(), month: nowUtc.getUTCMonth() + 1 };
   const prevYm = addMonths(targetYm, -1);
   const fullMonthNames = [
     "January", "February", "March", "April", "May", "June",
@@ -2561,337 +3009,359 @@ export async function updateGoogleSlidesPresentationNative({
 
   const chartIdMap = buildMgmtRepChartIdMapFromGrid(mgmtGrid);
 
-  const batchRequests = [];
+  const opGroups = [];
   let chartsUpdated = 0;
   const tablesUpdatedList = [];
   const uploadedChartPaths = [];
 
-  // 1. Placeholder and prior-month date replacement on GENERATE
-  if (String(mode).toUpperCase() === "GENERATE") {
-    batchRequests.push(
-      {
-        replaceAllText: {
-          containsText: { text: "{{Month Year}}", matchCase: false },
-          replaceText: monthYearText,
+  try {
+    // 1. Rollover prior-month text BEFORE replacing template placeholders so {{Previous Month Year}} is not overwritten
+    if (String(mode).toUpperCase() === "GENERATE") {
+      opGroups.push([
+        {
+          replaceAllText: {
+            containsText: { text: prevMonthYearText, matchCase: false },
+            replaceText: monthYearText,
+          },
         },
-      },
-      {
-        replaceAllText: {
-          containsText: { text: "{{Previous Month Year}}", matchCase: false },
-          replaceText: prevMonthYearText,
+        {
+          replaceAllText: {
+            containsText: { text: prevFileStr, matchCase: false },
+            replaceText: targetFileStr,
+          },
         },
-      },
-      {
-        replaceAllText: {
-          containsText: { text: prevMonthYearText, matchCase: false },
-          replaceText: monthYearText,
+        {
+          replaceAllText: {
+            containsText: { text: prevCompactStr, matchCase: false },
+            replaceText: targetCompactStr,
+          },
         },
-      },
-      {
-        replaceAllText: {
-          containsText: { text: prevFileStr, matchCase: false },
-          replaceText: targetFileStr,
+        {
+          replaceAllText: {
+            containsText: { text: "{{Month Year}}", matchCase: false },
+            replaceText: monthYearText,
+          },
         },
-      },
-      {
-        replaceAllText: {
-          containsText: { text: prevCompactStr, matchCase: false },
-          replaceText: targetCompactStr,
+        {
+          replaceAllText: {
+            containsText: { text: "{{Previous Month Year}}", matchCase: false },
+            replaceText: prevMonthYearText,
+          },
         },
-      }
-    );
-  }
-
-  // 2. Prepare chart PNG signed URLs for all chart elements present in the deck
-  const chartSignedUrlByChartId = new Map();
-  const resolvedChartIdByElementId = new Map();
-  if (!skipChartRefresh && sb) {
-    await ensureChartStorageBucket_(sb);
-    const neededChartIds = new Set();
-
-    for (const slide of slides) {
-      const slideChartElements = (slide.pageElements || []).filter(
-        (el) => el.sheetsChart || (el.image && /PULSE_CHART:\d+/.test(String(el.title || el.description || "")))
-      );
-      for (const pe of slideChartElements) {
-        const cid = resolveCanonicalChartIdForSlideElement(slide, pe, slideChartElements, chartIdMap);
-        if (cid && chartIdMap.has(cid)) {
-          resolvedChartIdByElementId.set(pe.objectId, cid);
-          neededChartIds.add(cid);
-        }
-      }
+      ]);
     }
 
-    const runStamp = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    await Promise.all(
-      [...neededChartIds].map(async (cid) => {
-        const chartDef = chartIdMap.get(cid);
-        if (!chartDef || !chartDef.svg) return;
-        const isSparkline = chartDef.id.startsWith("sparkline");
-        const pngBuffer = rasterizeSvgToPngBuffer(chartDef.svg, isSparkline ? 3 : 2);
-        const storagePath = `${presentationId}/${runStamp}_chart_${cid}.png`;
-        const { error: upErr } = await sb.storage
-          .from(EOM_CHART_STORAGE_BUCKET)
-          .upload(storagePath, pngBuffer, { contentType: "image/png", upsert: true });
-        if (!upErr) {
-          uploadedChartPaths.push(storagePath);
-          const { data: signed } = await sb.storage
+    // 2. Prepare chart PNG signed URLs for all chart elements present in the deck
+    const chartSignedUrlByChartId = new Map();
+    const resolvedChartIdByElementId = new Map();
+    if (!skipChartRefresh && sb) {
+      await ensureChartStorageBucket_(sb);
+      const neededChartIds = new Set();
+
+      for (const slide of slides) {
+        const slideChartElements = (slide.pageElements || []).filter(
+          (el) => el.sheetsChart || (el.image && /PULSE_CHART:\d+/.test(String(el.title || el.description || "")))
+        );
+        for (const pe of slideChartElements) {
+          const cid = resolveCanonicalChartIdForSlideElement(slide, pe, slideChartElements, chartIdMap);
+          if (cid && chartIdMap.has(cid)) {
+            resolvedChartIdByElementId.set(pe.objectId, cid);
+            neededChartIds.add(cid);
+          }
+        }
+      }
+
+      const runStamp = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      await Promise.all(
+        [...neededChartIds].map(async (cid) => {
+          const chartDef = chartIdMap.get(cid);
+          if (!chartDef || !chartDef.svg) return;
+          const isSparkline = chartDef.id.startsWith("sparkline");
+          const pngBuffer = rasterizeSvgToPngBuffer(chartDef.svg, isSparkline ? 3 : 2);
+          const storagePath = `${cleanPresId}/${runStamp}_chart_${cid}.png`;
+          const { error: upErr } = await sb.storage
             .from(EOM_CHART_STORAGE_BUCKET)
-            .createSignedUrl(storagePath, 300);
-          if (signed?.signedUrl) {
-            chartSignedUrlByChartId.set(cid, signed.signedUrl);
-          }
-        }
-      })
-    );
-  }
-
-  // 3. Walk slides and generate chart replacement + table cell formatting requests
-  for (let sIdx = 0; sIdx < slides.length; sIdx++) {
-    const slide = slides[sIdx];
-    const slideId = slide.objectId;
-
-    // Extract speaker notes text
-    let notesText = "";
-    for (const ne of slide.slideProperties?.notesPage?.pageElements || []) {
-      for (const te of ne.shape?.text?.textElements || []) {
-        if (te.textRun?.content) notesText += te.textRun.content;
-      }
-    }
-
-    // 3a. Replace chart elements on this slide
-    if (!skipChartRefresh) {
-      for (const pe of slide.pageElements || []) {
-        const matchedChartId = resolvedChartIdByElementId.get(pe.objectId) || null;
-
-        if (matchedChartId && chartSignedUrlByChartId.has(matchedChartId)) {
-          const signedUrl = chartSignedUrlByChartId.get(matchedChartId);
-          const chartDef = chartIdMap.get(matchedChartId);
-          const newObjId = `pulse_ch_${sIdx}_${matchedChartId}_${Date.now().toString(36).slice(-4)}`;
-
-          // Restore canonical 2.56:1 (256x100) bounding box if a previous sparkline PNG run altered the height
-          let targetSize = pe.size;
-          let targetTransform = pe.transform;
-          if (chartDef?.id?.startsWith("sparkline") && pe.size?.width?.magnitude && pe.size?.height?.magnitude) {
-            const sx = Number(pe.transform?.scaleX) || 1;
-            const sy = Number(pe.transform?.scaleY) || 1;
-            const curW = pe.size.width.magnitude * sx;
-            const curH = pe.size.height.magnitude * sy;
-            const curRatio = curH > 0 ? curW / curH : 0;
-            if (curRatio > 2.7 && sy > 0) {
-              const targetH = curW / 2.56;
-              const deltaY = (targetH - curH) / 2;
-              targetSize = {
-                width: { ...pe.size.width },
-                height: { magnitude: Math.round(targetH / sy), unit: pe.size.height.unit || "EMU" },
-              };
-              targetTransform = {
-                ...pe.transform,
-                translateY: (pe.transform?.translateY ?? 0) - deltaY,
-              };
+            .upload(storagePath, pngBuffer, { contentType: "image/png", upsert: true });
+          if (!upErr) {
+            uploadedChartPaths.push(storagePath);
+            const { data: signed } = await sb.storage
+              .from(EOM_CHART_STORAGE_BUCKET)
+              .createSignedUrl(storagePath, 300);
+            if (signed?.signedUrl) {
+              chartSignedUrlByChartId.set(cid, signed.signedUrl);
             }
           }
+        })
+      );
+    }
 
-          batchRequests.push(
-            {
-              createImage: {
-                objectId: newObjId,
-                url: signedUrl,
-                elementProperties: {
-                  pageObjectId: slideId,
-                  size: targetSize,
-                  transform: targetTransform,
-                },
-              },
-            },
-            {
-              updatePageElementAltText: {
-                objectId: newObjId,
-                title: `PULSE_CHART:${matchedChartId}`,
-                description: `PULSE_CHART:${matchedChartId}`,
-              },
-            },
-            {
-              deleteObject: {
-                objectId: pe.objectId,
-              },
-            }
-          );
-          chartsUpdated++;
+    const collectSlideTables_ = (elements = [], out = []) => {
+      for (const el of elements) {
+        if (el?.table) out.push(el);
+        if (el?.elementGroup?.children) collectSlideTables_(el.elementGroup.children, out);
+      }
+      return out;
+    };
+
+    // 3. Walk slides and generate chart replacement + table cell formatting requests
+    for (let sIdx = 0; sIdx < slides.length; sIdx++) {
+      const slide = slides[sIdx];
+      const slideId = slide.objectId;
+
+      // Extract speaker notes text
+      let notesText = "";
+      for (const ne of slide.slideProperties?.notesPage?.pageElements || []) {
+        for (const te of ne.shape?.text?.textElements || []) {
+          if (te.textRun?.content) notesText += te.textRun.content;
         }
       }
-    }
 
-    // 3b. Update slide tables matching speaker notes [Code]
-    const notesLower = notesText.toLowerCase();
-    let matchedTableDef = null;
-    for (const [codeLower, st] of styledTableByCode.entries()) {
-      if (codeLower && notesLower.includes(codeLower)) {
-        matchedTableDef = st;
-        break;
-      }
-    }
+      // 3a. Replace chart elements on this slide
+      if (!skipChartRefresh) {
+        const pageElements = slide.pageElements || [];
+        for (let peIdx = 0; peIdx < pageElements.length; peIdx++) {
+          const pe = pageElements[peIdx];
+          const matchedChartId = resolvedChartIdByElementId.get(pe.objectId) || null;
 
-    if (matchedTableDef) {
-      const tableElements = (slide.pageElements || []).filter((pe) => pe.table);
-      if (tableElements.length === 1) {
-        const tblEl = tableElements[0];
-        const tblObjId = tblEl.objectId;
-        const slideRows = tblEl.table.rows || 0;
-        const slideCols = tblEl.table.columns || 0;
-        const maxR = Math.min(slideRows, matchedTableDef.rowCount);
-        const maxC = Math.min(slideCols, matchedTableDef.colCount);
+          if (matchedChartId && chartSignedUrlByChartId.has(matchedChartId)) {
+            const signedUrl = chartSignedUrlByChartId.get(matchedChartId);
+            const chartDef = chartIdMap.get(matchedChartId);
+            const newObjId = `pulse_ch_${sIdx}_${peIdx}_${matchedChartId}_${Date.now().toString(36).slice(-4)}`;
 
-        // Google Slides omits covered subordinate cells from tableRows[].tableCells[]
-        // and uses sparse coordinates in cell.location; map head cells by actual (rowIndex, columnIndex).
-        const headCellMap = new Map();
-        const coveredSubordinateSet = new Set();
-        (tblEl.table.tableRows || []).forEach((tRow, rIdx) => {
-          (tRow.tableCells || []).forEach((cell) => {
-            const cellR = cell.location?.rowIndex ?? rIdx;
-            const cellC = cell.location?.columnIndex ?? 0;
-            const rSpan = cell.rowSpan ?? 1;
-            const cSpan = cell.columnSpan ?? 1;
-            headCellMap.set(`${cellR}:${cellC}`, cell);
-            for (let dr = 0; dr < rSpan; dr++) {
-              for (let dc = 0; dc < cSpan; dc++) {
-                if (dr > 0 || dc > 0) {
-                  coveredSubordinateSet.add(`${cellR + dr}:${cellC + dc}`);
-                }
+            // Restore canonical 2.56:1 (256x100) bounding box if a previous sparkline PNG run altered the height
+            let targetSize = pe.size;
+            let targetTransform = pe.transform;
+            if (chartDef?.id?.startsWith("sparkline") && pe.size?.width?.magnitude && pe.size?.height?.magnitude) {
+              const sx = Number(pe.transform?.scaleX) || 1;
+              const sy = Number(pe.transform?.scaleY) || 1;
+              const curW = pe.size.width.magnitude * sx;
+              const curH = pe.size.height.magnitude * sy;
+              const curRatio = curH > 0 ? curW / curH : 0;
+              if (curRatio > 2.7 && sy > 0) {
+                const targetH = curW / 2.56;
+                const deltaY = (targetH - curH) / 2;
+                targetSize = {
+                  width: { ...pe.size.width },
+                  height: { magnitude: Math.round(targetH / sy), unit: pe.size.height.unit || "EMU" },
+                };
+                targetTransform = {
+                  ...pe.transform,
+                  translateY: (pe.transform?.translateY ?? 0) - deltaY,
+                };
               }
             }
-          });
-        });
 
-        for (let r = 0; r < maxR; r++) {
-          for (let c = 0; c < maxC; c++) {
-            const cellDef = matchedTableDef.rows[r]?.[c];
-            if (!cellDef) continue;
-            if (coveredSubordinateSet.has(`${r}:${c}`)) continue;
-
-            const existingCell = headCellMap.get(`${r}:${c}`);
-            if (!existingCell) continue;
-            const existingText = (existingCell?.text?.textElements || [])
-              .map((te) => te.textRun?.content || "")
-              .join("")
-              .replace(/\n$/, "");
-
-            // Clear existing text if non-empty
-            if (existingText.length > 0) {
-              batchRequests.push({
-                deleteText: {
-                  objectId: tblObjId,
-                  cellLocation: { rowIndex: r, columnIndex: c },
-                  textRange: { type: "ALL" },
-                },
-              });
-            }
-
-            // Update cell background color
-            if (cellDef.bg) {
-              batchRequests.push({
-                updateTableCellProperties: {
-                  objectId: tblObjId,
-                  tableRange: {
-                    location: { rowIndex: r, columnIndex: c },
-                    rowSpan: 1,
-                    columnSpan: 1,
-                  },
-                  tableCellProperties: {
-                    tableCellBackgroundFill: {
-                      solidFill: {
-                        color: { rgbColor: hexToRgbColor_(cellDef.bg) },
-                      },
-                    },
-                  },
-                  fields: "tableCellBackgroundFill.solidFill.color",
-                },
-              });
-            }
-
-            // Insert new text and style it
-            const newText = String(cellDef.text ?? "");
-            if (newText.length > 0) {
-              batchRequests.push({
-                insertText: {
-                  objectId: tblObjId,
-                  cellLocation: { rowIndex: r, columnIndex: c },
-                  insertionIndex: 0,
-                  text: newText,
-                },
-              });
-
-              const alignMap = {
-                LEFT: "START",
-                CENTER: "CENTER",
-                RIGHT: "END",
-              };
-              const slideAlign = alignMap[String(cellDef.align || "").toUpperCase()] || "START";
-
-              batchRequests.push(
-                {
-                  updateParagraphStyle: {
-                    objectId: tblObjId,
-                    cellLocation: { rowIndex: r, columnIndex: c },
-                    style: { alignment: slideAlign },
-                    textRange: { type: "ALL" },
-                    fields: "alignment",
+            opGroups.push([
+              {
+                createImage: {
+                  objectId: newObjId,
+                  url: signedUrl,
+                  elementProperties: {
+                    pageObjectId: slideId,
+                    size: targetSize,
+                    transform: targetTransform,
                   },
                 },
-                {
-                  updateTextStyle: {
-                    objectId: tblObjId,
-                    cellLocation: { rowIndex: r, columnIndex: c },
-                    style: {
-                      bold: Boolean(cellDef.bold),
-                      italic: Boolean(cellDef.italic),
-                      underline: Boolean(cellDef.underline),
-                      foregroundColor: {
-                        opaqueColor: { rgbColor: hexToRgbColor_(cellDef.fg || "#000000") },
-                      },
-                    },
-                    textRange: { type: "ALL" },
-                    fields: "bold,italic,underline,foregroundColor",
-                  },
-                }
-              );
-            }
+              },
+              {
+                updatePageElementAltText: {
+                  objectId: newObjId,
+                  title: `PULSE_CHART:${matchedChartId}`,
+                  description: `PULSE_CHART:${matchedChartId}`,
+                },
+              },
+              {
+                deleteObject: {
+                  objectId: pe.objectId,
+                },
+              },
+            ]);
+            chartsUpdated++;
           }
         }
-        tablesUpdatedList.push({
-          code: matchedTableDef.code,
-          slideNumber: sIdx + 1,
-        });
+      }
+
+      // 3b. Update slide tables matching speaker notes [Code]
+      const notesLower = notesText.toLowerCase();
+      let matchedTableDef = null;
+      for (const [codeLower, st] of styledTableByCode.entries()) {
+        if (codeLower && notesLower.includes(codeLower)) {
+          matchedTableDef = st;
+          break;
+        }
+      }
+
+      if (matchedTableDef) {
+        const tableElements = collectSlideTables_(slide.pageElements || []);
+        if (tableElements.length >= 1) {
+          const tblEl = tableElements[0];
+          const tblObjId = tblEl.objectId;
+          const slideRows = tblEl.table.rows || 0;
+          const slideCols = tblEl.table.columns || 0;
+          const alignMap = Object.assign(Object.create(null), {
+            LEFT: "START",
+            CENTER: "CENTER",
+            RIGHT: "END",
+          });
+
+          // Google Slides omits covered subordinate cells from tableRows[].tableCells[]
+          // and uses sparse coordinates in cell.location; map head cells by actual (rowIndex, columnIndex).
+          const headCellMap = new Map();
+          const coveredSubordinateSet = new Set();
+          (tblEl.table.tableRows || []).forEach((tRow, rIdx) => {
+            (tRow.tableCells || []).forEach((cell) => {
+              const cellR = cell.location?.rowIndex ?? rIdx;
+              const cellC = cell.location?.columnIndex ?? 0;
+              const rSpan = cell.rowSpan ?? 1;
+              const cSpan = cell.columnSpan ?? 1;
+              headCellMap.set(`${cellR}:${cellC}`, cell);
+              for (let dr = 0; dr < rSpan; dr++) {
+                for (let dc = 0; dc < cSpan; dc++) {
+                  if (dr > 0 || dc > 0) {
+                    coveredSubordinateSet.add(`${cellR + dr}:${cellC + dc}`);
+                  }
+                }
+              }
+            });
+          });
+
+          for (let r = 0; r < slideRows; r++) {
+            for (let c = 0; c < slideCols; c++) {
+              if (coveredSubordinateSet.has(`${r}:${c}`)) continue;
+              const existingCell = headCellMap.get(`${r}:${c}`);
+              if (!existingCell) continue;
+              const existingText = (existingCell?.text?.textElements || [])
+                .map((te) => te.textRun?.content || "")
+                .join("")
+                .replace(/\n$/, "");
+
+              const inDef = r < matchedTableDef.rowCount && c < matchedTableDef.colCount;
+              const cellDef = inDef ? matchedTableDef.rows[r]?.[c] : null;
+
+              const cellOps = [];
+              if (existingText.length > 0) {
+                cellOps.push({
+                  deleteText: {
+                    objectId: tblObjId,
+                    cellLocation: { rowIndex: r, columnIndex: c },
+                    textRange: { type: "ALL" },
+                  },
+                });
+              }
+
+              if (cellDef) {
+                if (cellDef.bg) {
+                  cellOps.push({
+                    updateTableCellProperties: {
+                      objectId: tblObjId,
+                      tableRange: {
+                        location: { rowIndex: r, columnIndex: c },
+                        rowSpan: 1,
+                        columnSpan: 1,
+                      },
+                      tableCellProperties: {
+                        tableCellBackgroundFill: {
+                          solidFill: {
+                            color: { rgbColor: hexToRgbColor_(cellDef.bg) },
+                          },
+                        },
+                      },
+                      fields: "tableCellBackgroundFill.solidFill.color",
+                    },
+                  });
+                }
+
+                const newText = String(cellDef.text ?? "");
+                if (newText.length > 0) {
+                  const slideAlign = alignMap[String(cellDef.align || "").toUpperCase()] || "START";
+                  cellOps.push(
+                    {
+                      insertText: {
+                        objectId: tblObjId,
+                        cellLocation: { rowIndex: r, columnIndex: c },
+                        insertionIndex: 0,
+                        text: newText,
+                      },
+                    },
+                    {
+                      updateParagraphStyle: {
+                        objectId: tblObjId,
+                        cellLocation: { rowIndex: r, columnIndex: c },
+                        style: { alignment: slideAlign },
+                        textRange: { type: "ALL" },
+                        fields: "alignment",
+                      },
+                    },
+                    {
+                      updateTextStyle: {
+                        objectId: tblObjId,
+                        cellLocation: { rowIndex: r, columnIndex: c },
+                        style: {
+                          bold: Boolean(cellDef.bold),
+                          italic: Boolean(cellDef.italic),
+                          underline: Boolean(cellDef.underline),
+                          foregroundColor: {
+                            opaqueColor: { rgbColor: hexToRgbColor_(cellDef.fg || "#000000") },
+                          },
+                        },
+                        textRange: { type: "ALL" },
+                        fields: "bold,italic,underline,foregroundColor",
+                      },
+                    }
+                  );
+                }
+              }
+
+              if (cellOps.length > 0) {
+                opGroups.push(cellOps);
+              }
+            }
+          }
+          tablesUpdatedList.push({
+            code: matchedTableDef.code,
+            slideNumber: sIdx + 1,
+          });
+        }
       }
     }
-  }
 
-  // Execute batchUpdate in chunks of 450 requests to stay well within Google Slides API limits
-  const CHUNK_SIZE = 450;
-  for (let i = 0; i < batchRequests.length; i += CHUNK_SIZE) {
-    const chunk = batchRequests.slice(i, i + CHUNK_SIZE);
-    await slidesApi.presentations.batchUpdate({
-      presentationId,
-      requestBody: { requests: chunk },
-    });
-  }
+    // Execute batchUpdate in atomic operation chunks within Google Slides 450-request limit
+    const CHUNK_SIZE = 450;
+    let totalRequests = 0;
+    let curChunk = [];
+    const flushChunk = async () => {
+      if (curChunk.length === 0) return;
+      await slidesApi.presentations.batchUpdate({
+        presentationId: cleanPresId,
+        requestBody: { requests: curChunk },
+      });
+      totalRequests += curChunk.length;
+      curChunk = [];
+    };
+    for (const grp of opGroups) {
+      if (curChunk.length > 0 && curChunk.length + grp.length > CHUNK_SIZE) {
+        await flushChunk();
+      }
+      curChunk.push(...grp);
+    }
+    await flushChunk();
 
-  // Clean up temporary chart PNGs from Supabase Storage
-  if (uploadedChartPaths.length > 0 && sb) {
-    sb.storage
-      .from(EOM_CHART_STORAGE_BUCKET)
-      .remove(uploadedChartPaths)
-      .catch(() => { });
+    return {
+      success: true,
+      presentationId: cleanPresId,
+      reportUrl: `https://docs.google.com/presentation/d/${cleanPresId}/edit`,
+      reportName: presentation.title || "",
+      chartsUpdated,
+      tablesUpdated: tablesUpdatedList,
+      tablesUpdatedCount: tablesUpdatedList.length,
+      totalRequests,
+    };
+  } finally {
+    if (uploadedChartPaths.length > 0 && sb) {
+      await sb.storage
+        .from(EOM_CHART_STORAGE_BUCKET)
+        .remove(uploadedChartPaths)
+        .catch(() => { });
+    }
   }
-
-  return {
-    success: true,
-    presentationId,
-    reportUrl: `https://docs.google.com/presentation/d/${presentationId}/edit`,
-    reportName: presentation.title || "",
-    chartsUpdated,
-    tablesUpdated: tablesUpdatedList,
-    tablesUpdatedCount: tablesUpdatedList.length,
-    totalRequests: batchRequests.length,
-  };
 }

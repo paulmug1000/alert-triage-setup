@@ -494,7 +494,7 @@ export function formatCellForDisplay(sheetRole, tabName, row0, col0, val, fullGr
       if (row0 === 19 || row0 === 27 || row0 === 31 || row0 === 33 || row0 === 41 || row0 === 45) {
         return `${Math.round(val * 100)}%`;
       }
-      if (row0 >= 2 && row0 <= 46) {
+      if ((row0 >= 2 && row0 <= 46) || (row0 >= 87 && row0 <= 89) || (row0 >= 92 && row0 <= 94)) {
         return formatWholeCurrency_(val);
       }
     }
@@ -549,7 +549,7 @@ export function formatCellForDisplay(sheetRole, tabName, row0, col0, val, fullGr
       }
     }
     if (tabName === "Budget" && col0 >= 6) {
-      if (row0 === 36 || row0 === 44) {
+      if (row0 === 36 || row0 === 44 || row0 === 48) {
         return `${Math.round(val * 100)}%`;
       }
       if (row0 >= 2 && row0 <= 46) {

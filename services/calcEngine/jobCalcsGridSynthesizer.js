@@ -570,13 +570,20 @@ export function synthesizeJobCalcsGrid({
 /**
  * Builds the 36-month `Monthly` tab grid matching `mgmtRepEngine.js:1357-1435`
  * from `computeMonthlyClientBreakdown` output.
+ * When `includeContractorFormulas` is true, also emits verbatim Google Sheets
+ * `Monthly!FT:FX` (`$FW` contractor cash metadata `=FILTER(OutgNotes!...)`)
+ * formulas, 70+ row blocks with 3 trailing blank rows, and a 37th sentinel
+ * month header so `Outgoings!R243` (`XMATCH`/`CHOOSEROWS`/`SEQUENCE`) matches
+ * across all 36 months.
  */
 export function synthesizeMonthlyGrid({
   monthlyBreakdown = [],
   fyCalendar = null,
+  includeContractorFormulas = false,
 } = {}) {
   const months = fyCalendar?.months || [];
   const grid = [];
+  const formulasGrid = includeContractorFormulas ? [] : null;
 
   for (let m = 0; m < months.length; m++) {
     const mInfo = months[m];
@@ -586,26 +593,43 @@ export function synthesizeMonthlyGrid({
 
     const mStart = mInfo.startSerial;
     const mEnd = mInfo.endSerial;
+    const monthRow1 = grid.length + 1;
     const hdr0 = new Array(15).fill("");
     hdr0[0] = mStart;
     hdr0[4] = mStart;
     hdr0[5] = mEnd;
     grid.push(hdr0);
+    if (formulasGrid) formulasGrid.push([...hdr0]);
     grid.push([]);
+    if (formulasGrid) formulasGrid.push([]);
 
-    const banner = new Array(15).fill("");
+    const banner = new Array(includeContractorFormulas ? 180 : 15).fill("");
     banner[1] = "Confirmed";
     banner[9] = "Pipeline";
+    if (includeContractorFormulas) {
+      banner[175] = "Contractors paid in the month (notes metadata version)";
+    }
     grid.push(banner);
+    if (formulasGrid) formulasGrid.push([...banner]);
 
     const colHdr = [
       "", "Client", "", "Job", "Type", "Sales", "Income", "Costs",
       "", "Client", "", "Job", "Type", "Sales", "Income",
     ];
+    if (includeContractorFormulas) {
+      while (colHdr.length < 180) colHdr.push("");
+      colHdr[175] = "Client";
+      colHdr[176] = "Job";
+      colHdr[177] = "Dir cost. description";
+      colHdr[178] = "Gross Amount";
+      colHdr[179] = "Total excl VAT";
+    }
     grid.push(colHdr);
+    if (formulasGrid) formulasGrid.push([...colHdr]);
 
-    const rowCount = Math.max(confItems.length, pipeItems.length);
-    for (let i = 0; i < rowCount; i++) {
+    const rawRowCount = Math.max(confItems.length, pipeItems.length);
+    const blockDataRows = includeContractorFormulas ? Math.max(rawRowCount, 70) : rawRowCount;
+    for (let i = 0; i < blockDataRows; i++) {
       const r = new Array(15).fill("");
       const cIt = confItems[i];
       if (cIt) {
@@ -625,9 +649,49 @@ export function synthesizeMonthlyGrid({
         r[14] = Number(pIt.income) || 0;
       }
       grid.push(r);
+
+      if (formulasGrid) {
+        const fRow = [...r];
+        if (i === 0) {
+          while (fRow.length < 180) fRow.push("");
+          const dateCond = `(OutgNotes!$HD$3:$HD$1002<=$F$${monthRow1})*(OutgNotes!$HD$3:$HD$1002>=$E$${monthRow1})*REGEXMATCH(OutgNotes!$HG$3:$HG$1002,"OG")`;
+          fRow[175] = `=FILTER(OutgNotes!$GW$3:$GW$1002,${dateCond})`;
+          fRow[176] = `=FILTER(OutgNotes!$GX$3:$GX$1002,${dateCond})`;
+          fRow[177] = `=FILTER(OutgNotes!$GY$3:$GY$1002,${dateCond})`;
+          fRow[178] = `=FILTER(OutgNotes!$GZ$3:$GZ$1002,${dateCond})`;
+          fRow[179] = `=FILTER(OutgNotes!$HA$3:$HA$1002,${dateCond})`;
+        }
+        formulasGrid.push(fRow);
+      }
     }
 
-    grid.push([]);
+    if (includeContractorFormulas) {
+      // Three blank rows so _EndRow = _CheckEnd - 3 spans all data rows cleanly
+      grid.push([], [], []);
+      formulasGrid.push([], [], []);
+    } else {
+      grid.push([]);
+    }
+  }
+
+  if (includeContractorFormulas) {
+    if (months.length > 0) {
+      // 37th sentinel month header row so Month 36 XMATCH(_NextDate, Monthly!$E:$E) resolves
+      const nextStart = edateSerial(months[months.length - 1].startSerial, 1);
+      const nextEnd = eomonthSerial(nextStart, 0);
+      const sentinel = new Array(15).fill("");
+      sentinel[0] = nextStart;
+      sentinel[4] = nextStart;
+      sentinel[5] = nextEnd;
+      grid.push(sentinel);
+      formulasGrid.push([...sentinel], [], [], []);
+      grid.push([], [], []);
+    }
+    return {
+      valuesGrid: grid,
+      formulasGrid,
+      colCount: 180,
+    };
   }
 
   return grid;

@@ -1,9 +1,13 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import SplitMonthCard from "./SplitMonthCard";
+import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
+import { useAuth } from "../hooks/useAuth";
 import { parseSplitString, formatSplitString } from "../services/splitHelper";
 import { parseVariableRetainerTag } from "../utils/helpers";
 
 export default function UnevenSplitModal({ editSplit, client, tabName, allowEnableSplit, onClose, onUpdateJobsData }) {
+  const auth = useAuth();
+  const isSysAdmin = Boolean(!auth?.user?.isReadOnly && (auth?.user?.isAdmin || auth?.user?.role === "Admin"));
   const { jobRow } = editSplit;
   const canEnableSplit = allowEnableSplit !== undefined
     ? Boolean(allowEnableSplit)
@@ -11,6 +15,7 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
   const [isActive, setIsActive] = useState(String(jobRow.unevenSplit || "").toLowerCase().startsWith("[split]"));
   const [saving, setSaving] = useState(false);
   const [serverError, setServerError] = useState("");
+  const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
 
   const parseJobDate = (d) => {
     if (!d) return null;
@@ -153,7 +158,8 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
 
   const errorMsg = serverError || validationError;
 
-  const handleSave = async () => {
+  const handleSave = async (confirmFormulaOverride = false) => {
+    const isConfirmedOverride = confirmFormulaOverride === true;
     if (isActive && errorMsg) return;
     setSaving(true);
     setServerError("");
@@ -241,10 +247,18 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
           jobName: jobRow.jobName,
           isRetainer: isFixedRetainer,
           deferSheetWrite: true,
-          updates
+          updates,
+          ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
         })
       });
       const data = await res.json().catch(() => ({}));
+      if (data?.requiresFormulaOverride) {
+        setFormulaOverridePrompt({
+          conflicts: data.formulaConflicts || [],
+          message: data.error || "",
+        });
+        return;
+      }
       if (!res.ok || !data?.success) {
         throw new Error(data?.error || "Failed to save revenue split");
       }
@@ -358,11 +372,23 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
 
         <div style={{ display: "flex", gap: "8px", marginTop: "20px", justifyContent: "flex-end" }}>
           <button onClick={onClose} style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>Cancel</button>
-          <button onClick={handleSave} disabled={saving || (isActive && !!errorMsg)} style={{ padding: "8px 22px", background: (saving || (isActive && !!errorMsg)) ? "#ccc" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}>
+          <button onClick={() => handleSave(false)} disabled={saving || (isActive && !!errorMsg)} style={{ padding: "8px 22px", background: (saving || (isActive && !!errorMsg)) ? "#ccc" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}>
             {saving ? "Saving..." : "Save changes"}
           </button>
         </div>
       </div>
+      <FormulaOverrideConfirmModal
+        isOpen={Boolean(formulaOverridePrompt)}
+        conflicts={formulaOverridePrompt?.conflicts || []}
+        message={formulaOverridePrompt?.message || ""}
+        isAdmin={isSysAdmin}
+        saving={saving}
+        onCancel={() => setFormulaOverridePrompt(null)}
+        onConfirm={() => {
+          setFormulaOverridePrompt(null);
+          handleSave(true);
+        }}
+      />
     </div>
   );
 }

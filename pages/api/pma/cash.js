@@ -2,7 +2,6 @@ import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../.
 import { fetchCashData, saveCashBatch, saveCashCellNote, saveCashBankBreakdown } from "../../../services/cashEditService.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import { assertSetupClientSheetBinding, canAccessPma, isReadOnlySession, getCanonicalAcSheetId } from "../../../services/userPermissions.js";
-import { getSheetsClient } from "../../../services/sheetsClient.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
@@ -45,11 +44,9 @@ export default async function handler(req, res) {
       });
     }
 
-    const sheets = await getSheetsClient();
     const binding = await assertSetupClientSheetBinding(sessionUser, {
       clientName: clientName || "",
       clientSheetId,
-      sheets,
     });
     if (!binding.authorized) {
       return res.status(binding.status || 403).json({ success: false, error: binding.error || "Access denied to this client." });
@@ -122,11 +119,9 @@ export default async function handler(req, res) {
       return res.status(400).json({ success: false, error: "Missing required clientSheetId." });
     }
 
-    const sheets = await getSheetsClient();
     const binding = await assertSetupClientSheetBinding(sessionUser, {
       clientName: clientName || "",
       clientSheetId,
-      sheets,
     });
     if (!binding.authorized) {
       return res.status(binding.status || 403).json({ success: false, error: binding.error || "Access denied to this client." });

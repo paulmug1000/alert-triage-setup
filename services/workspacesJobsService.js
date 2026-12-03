@@ -1371,6 +1371,11 @@ export async function handleUpdateJobField(req, res, sheets) {
       : (targetCol === "AN" ? normalizeLikelihoodInput(value) : value);
     const safeValue = sanitizeFormulaInput(normalizedVal);
 
+    const isSysAdmin = Boolean(
+      !req._liveSessionUser?.isReadOnly && (req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin")
+    );
+    const confirmFormulaOverride = req.body?.confirmFormulaOverride === true;
+
     const directFieldRes = await updateJobFieldDirect({
       clientSheetId: sheetIdClean,
       masterSheetId: req.body.masterSheetId || "",
@@ -1382,11 +1387,19 @@ export async function handleUpdateJobField(req, res, sheets) {
       safeValue,
       endClientName: endClientName || "",
       jobName: jobName || "",
+      confirmFormulaOverride,
+      isSysAdmin,
     });
     if (directFieldRes?.handled) {
       if (!directFieldRes.success) {
         return res.status(directFieldRes.statusCode || 400).json({
           success: false,
+          ...(directFieldRes.requiresFormulaOverride
+            ? {
+              requiresFormulaOverride: true,
+              formulaConflicts: directFieldRes.formulaConflicts || [],
+            }
+            : {}),
           error: directFieldRes.error || "Failed updating job field.",
         });
       }
@@ -1849,6 +1862,7 @@ export async function handleUpdateJobFields(req, res, sheets) {
     }
 
     const isSysAdmin = Boolean(!req._liveSessionUser?.isReadOnly && (req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin"));
+    const confirmFormulaOverride = req.body?.confirmFormulaOverride === true;
     const directFieldsRes = await updateJobFieldsDirect({
       clientSheetId: sheetIdClean,
       masterSheetId: req.body.masterSheetId || "",
@@ -1863,6 +1877,7 @@ export async function handleUpdateJobFields(req, res, sheets) {
       endClientName: endClientName || "",
       jobName: jobName || "",
       isSysAdmin,
+      confirmFormulaOverride,
     });
     if (directFieldsRes?.handled) {
       if (directFieldsRes.noOp) {
@@ -1882,6 +1897,12 @@ export async function handleUpdateJobFields(req, res, sheets) {
         return res.status(directFieldsRes.statusCode || 400).json({
           success: false,
           ...(directFieldsRes.blocked ? { blocked: true } : {}),
+          ...(directFieldsRes.requiresFormulaOverride
+            ? {
+              requiresFormulaOverride: true,
+              formulaConflicts: directFieldsRes.formulaConflicts || [],
+            }
+            : {}),
           error: directFieldsRes.error || "Failed updating job fields.",
         });
       }

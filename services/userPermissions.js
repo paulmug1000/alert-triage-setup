@@ -662,7 +662,7 @@ export async function verifyUserAuthorizedForSheet(arg1, arg2, arg3, arg4, _igno
   ) {
     return { authorized: false, status: 403, error: "Forbidden: Invalid workspace token" };
   }
-  if (!sheetId && clientNameClaim && sheets) {
+  if (!sheetId && clientNameClaim) {
     sheetId =
       (await resolveClientSheetIdByClientName(sheets, clientNameClaim)) ||
       (await resolveMasterSheetIdByClientName(sheets, clientNameClaim));
@@ -712,7 +712,13 @@ export async function assertSetupClientSheetBinding(
   if (!sessionUser) {
     return { authorized: false, status: 401, error: "Unauthorized: Active session required" };
   }
-  const activeSheets = sheets || (await getSheetsClient());
+  let activeSheets = sheets || null;
+  const getLazyFallbackSheets = async () => {
+    if (activeSheets) return activeSheets;
+    if (await isSupabaseControlPlaneActive()) return null;
+    activeSheets = await getSheetsClient();
+    return activeSheets;
+  };
   const isSysAdmin = Boolean(
     !isReadOnlySession(sessionUser) &&
     sessionUser.authProvider !== "EmailOTP" &&
@@ -736,9 +742,17 @@ export async function assertSetupClientSheetBinding(
 
   if (cleanIds.length > 0) {
     if (!isSysAdmin) {
-      const authResults = await Promise.all(
+      let authResults = await Promise.all(
         cleanIds.map((cleanId) => verifyUserAuthorizedForSheet(sessionUser, cleanId, boundClient, activeSheets))
       );
+      if (!activeSheets && authResults.some((a) => !a.authorized && a.status === 403)) {
+        const fallbackSheets = await getLazyFallbackSheets();
+        if (fallbackSheets) {
+          authResults = await Promise.all(
+            cleanIds.map((cleanId) => verifyUserAuthorizedForSheet(sessionUser, cleanId, boundClient, fallbackSheets))
+          );
+        }
+      }
       for (const auth of authResults) {
         if (!auth.authorized) {
           return auth;
@@ -751,9 +765,17 @@ export async function assertSetupClientSheetBinding(
         }
       }
     } else {
-      const resolvedClients = await Promise.all(
+      let resolvedClients = await Promise.all(
         cleanIds.map((cleanId) => resolveClientNameBySheetId(activeSheets, cleanId))
       );
+      if (!activeSheets && resolvedClients.some((rc) => !rc)) {
+        const fallbackSheets = await getLazyFallbackSheets();
+        if (fallbackSheets) {
+          resolvedClients = await Promise.all(
+            cleanIds.map((cleanId) => resolveClientNameBySheetId(fallbackSheets, cleanId))
+          );
+        }
+      }
       for (const resolvedClient of resolvedClients) {
         if (!resolvedClient) {
           return { authorized: false, status: 403, error: "Forbidden: Unrecognized or unmapped client spreadsheet" };

@@ -1454,7 +1454,8 @@ export async function getSetupProcessTemplate(sheets, forceRefresh = false) {
   let templateData = null;
 
   try {
-    const activeSheets = sheets || (await getSheetsClient().catch(() => null));
+    const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
+    const activeSheets = sheets || (!supaControlPlane ? await getSheetsClient().catch(() => null) : null);
     if (activeSheets && acId) {
       await ensureClientSetupTabs(activeSheets);
       const res = await withRetry(() =>
@@ -2408,8 +2409,8 @@ export async function updateClientSetupOverviewRow(sheets, { clientName, status,
 export async function getMasterKeyInfoSettings(sheets, masterSheetId) {
   if (!masterSheetId) return null;
   const ctx = await resolveSupabaseSheetContext({ spreadsheetId: masterSheetId }).catch(() => null);
-  if (ctx?.masterMode === "supabase" && ctx?.phase9CalcMode === "pure_relational" && ctx?.clientId) {
-    const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+  if (ctx?.masterMode === "supabase" && (ctx?.phase9CalcMode === "pure_relational" || ctx?.gridStorageRetired) && ctx?.clientId) {
+    const { loadTenantKeyInfo, excelSerialToYmd } = await import("./tenantKeyInfoService.js");
     const sb = getSupabaseAdmin();
     const [tki, syncCfgRes, schedRes, clientRes] = await Promise.all([
       loadTenantKeyInfo(ctx.clientId),
@@ -2427,6 +2428,14 @@ export async function getMasterKeyInfoSettings(sheets, masterSheetId) {
         }
         return String(rawVal).trim();
       };
+      const rawStart = String(tki.fy_start_date || "").trim();
+      let formattedStart = rawStart;
+      if (/^\d{4,6}(\.\d+)?$/.test(rawStart)) {
+        const ymd = excelSerialToYmd(Number(rawStart));
+        if (ymd) {
+          formattedStart = `${String(ymd.day).padStart(2, "0")}/${String(ymd.month1).padStart(2, "0")}/${ymd.year}`;
+        }
+      }
       const invMeta = syncCfgRes?.data?.inv_app_list_meta || {};
       const hdrF1 = Array.isArray(invMeta.headerRows) && invMeta.headerRows.length > 0 ? invMeta.headerRows[0]?.[5] : null;
       const invoiceNumberFormatting =
@@ -2443,7 +2452,7 @@ export async function getMasterKeyInfoSettings(sheets, masterSheetId) {
       const dcMode = revFocus === "Income" ? "Pass-through" : (String(tki.direct_costs_mode || "Contractors").trim() === "Pass-through" ? "Pass-through" : "Contractors");
       const freqCfg = tki.automation_config?.frequencies || {};
       return {
-        startDate: String(tki.fy_start_date || "").trim(),
+        startDate: formattedStart,
         vatQuarters: String(tki.vat_quarters || "").trim(),
         vatMonths: String(tki.vat_payment_months || "").trim(),
         vatScheme: String(tki.vat_payment_scheme || "").trim(),
@@ -2466,8 +2475,9 @@ export async function getMasterKeyInfoSettings(sheets, masterSheetId) {
       };
     }
   }
+  const activeSheets = sheets || (await getSheetsClient());
   const res = await withRetry(() =>
-    sheets.spreadsheets.values.batchGet({
+    activeSheets.spreadsheets.values.batchGet({
       spreadsheetId: masterSheetId,
       ranges: ["KeyInfo!A1:X29", "DataChgAlert!Y2:Y4", "InvAppList!F1", "InvAppList!N4:N20"]
     })
@@ -2514,6 +2524,221 @@ export async function getMasterKeyInfoSettings(sheets, masterSheetId) {
  */
 export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientName, settings, userEmail }) {
   if (!masterSheetId) throw new Error("Missing masterSheetId");
+
+  const supaCtx = await resolveSupabaseSheetContext({ spreadsheetId: masterSheetId, masterSheetId, clientName }).catch(() => null);
+  const isPureRelMaster = Boolean(
+    supaCtx?.clientId &&
+    supaCtx?.masterMode === "supabase" &&
+    (supaCtx?.phase9CalcMode === "pure_relational" || supaCtx?.gridStorageRetired)
+  );
+
+  if (isPureRelMaster && isSupabaseConfigured()) {
+    const {
+      loadTenantKeyInfo,
+      upsertTenantKeyInfo,
+      computeDerivedKeyInfoFields,
+      parsePercentOrDecimal,
+      invalidateTenantKeyInfoCache,
+      projectTenantKeyInfoToClientKeyInfoGrid,
+      patchMasterGridsFromTenantKeyInfo,
+    } = await import("./tenantKeyInfoService.js");
+    const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
+    const { invalidateSheetContextCache } = await import("./masterEngineService.js");
+    const { invalidatePmaClientCache } = await import("./cacheService.js");
+
+    const sb = getSupabaseAdmin();
+    const targetClientName = supaCtx.clientName || clientName || "";
+    const currentTki = await loadTenantKeyInfo(supaCtx.clientId).catch(() => null);
+
+    const nextFyStart = settings.startDate !== undefined
+      ? String(sanitizeFormulaInput(String(settings.startDate))).trim()
+      : (currentTki?.fy_start_date || "");
+    const nextVatQuarters = settings.vatQuarters !== undefined
+      ? String(sanitizeFormulaInput(String(settings.vatQuarters))).trim()
+      : (currentTki?.vat_quarters || "");
+    const nextRevFocus = settings.revenueFocus !== undefined
+      ? String(sanitizeFormulaInput(String(settings.revenueFocus))).trim()
+      : (currentTki?.revenue_or_income_mode || "Revenue");
+    const nextDcMode = (settings.directCostsMode !== undefined || settings.revenueFocus !== undefined)
+      ? (nextRevFocus === "Income" ? "Pass-through" : (settings.directCostsMode === "Pass-through" ? "Pass-through" : "Contractors"))
+      : (currentTki?.direct_costs_mode || "Contractors");
+
+    const derived = computeDerivedKeyInfoFields({
+      fy_start_date: nextFyStart,
+      vat_quarters: nextVatQuarters,
+      revenue_or_income_mode: nextRevFocus,
+      direct_costs_mode: nextDcMode,
+      existingCorpTaxDeadline: currentTki?.corp_tax_deadline || "",
+      fyStartSerial: currentTki?.key_info_extra?.fyStartSerial ?? null,
+    });
+
+    const typedPatch = {
+      fy_start_date: nextFyStart,
+      vat_quarters: nextVatQuarters,
+      revenue_or_income_mode: nextRevFocus,
+      direct_costs_mode: nextDcMode,
+      start_month_pattern: {
+        ...(currentTki?.start_month_pattern && typeof currentTki.start_month_pattern === "object" ? currentTki.start_month_pattern : {}),
+        vatPatternA: derived.e6,
+        ...(derived.f6 !== null ? { vatPatternB: derived.f6 } : {}),
+      },
+      key_info_extra: {
+        ...(currentTki?.key_info_extra && typeof currentTki.key_info_extra === "object" ? currentTki.key_info_extra : {}),
+        ...(derived.fyStartSerial ? { fyStartSerial: derived.fyStartSerial } : {}),
+      },
+    };
+    if (derived.corp_tax_deadline) typedPatch.corp_tax_deadline = derived.corp_tax_deadline;
+    if (settings.vatMonths !== undefined) typedPatch.vat_payment_months = String(sanitizeFormulaInput(String(settings.vatMonths))).trim();
+    if (settings.vatScheme !== undefined) typedPatch.vat_payment_scheme = String(sanitizeFormulaInput(String(settings.vatScheme))).trim();
+    if (settings.vatRate !== undefined) typedPatch.vat_rate = parsePercentOrDecimal(settings.vatRate, 0.2);
+    if (settings.taxPaymentMethod !== undefined) typedPatch.tax_payment_method = String(sanitizeFormulaInput(String(settings.taxPaymentMethod))).trim();
+    if (settings.payeCycle !== undefined) typedPatch.paye_cycle = String(sanitizeFormulaInput(String(settings.payeCycle))).trim();
+    if (settings.payeQuarterMonths !== undefined) typedPatch.paye_quarterly_months = String(sanitizeFormulaInput(String(settings.payeQuarterMonths))).trim();
+    if (settings.invoiceMethod !== undefined) typedPatch.invoice_method = settings.invoiceMethod === "Whole" ? "Whole" : "Lines";
+    if (settings.profitShare !== undefined) typedPatch.profit_share_pct = parsePercentOrDecimal(settings.profitShare, 0);
+    if (settings.contractorMethod !== undefined) typedPatch.cashflow_contractors_method = String(sanitizeFormulaInput(String(settings.contractorMethod))).trim();
+    if (settings.rechargedExpensesDeliveryPct !== undefined) {
+      const rawPct = String(settings.rechargedExpensesDeliveryPct ?? "").trim();
+      typedPatch.recharged_expenses_delivery_pct = rawPct === "0" || rawPct === "0%" || rawPct === "0.0%" ? 0 : 1;
+    }
+
+    const existingAuto = currentTki?.automation_config && typeof currentTki.automation_config === "object"
+      ? currentTki.automation_config
+      : {};
+    const nextFreqs = { ...(existingAuto.frequencies || {}) };
+    let freqChanged = false;
+    if (settings.invoicesFrequency !== undefined) {
+      nextFreqs.invoices = String(sanitizeFormulaInput(String(settings.invoicesFrequency || "").trim()));
+      freqChanged = true;
+    }
+    if (settings.crmFrequency !== undefined) {
+      nextFreqs.crm = String(sanitizeFormulaInput(String(settings.crmFrequency || "").trim()));
+      freqChanged = true;
+    }
+    if (settings.expensesFrequency !== undefined) {
+      nextFreqs.expenses = String(sanitizeFormulaInput(String(settings.expensesFrequency || "").trim()));
+      freqChanged = true;
+    }
+    const nextInvFmt = settings.invoiceNumberFormatting !== undefined
+      ? (String(sanitizeFormulaInput(String(settings.invoiceNumberFormatting || "StripPre").trim())) || "StripPre")
+      : existingAuto.invoiceNumberFormatting;
+    if (freqChanged || settings.invoiceNumberFormatting !== undefined) {
+      typedPatch.automation_config = {
+        ...existingAuto,
+        ...(freqChanged ? { frequencies: nextFreqs } : {}),
+        ...(nextInvFmt !== undefined ? { invoiceNumberFormatting: nextInvFmt } : {}),
+      };
+    }
+
+    await upsertTenantKeyInfo(supaCtx, typedPatch, { supabase: sb });
+    const mergedTki = { ...(currentTki || {}), ...typedPatch };
+
+    // Keep pulse_financial_configs / pulse_master_sync_configs grids & inv_app_list_meta aligned
+    try {
+      const [finCfgRes, syncCfgRes] = await Promise.all([
+        sb.from("pulse_financial_configs").select("client_id, client_key_info_grid").eq("client_id", supaCtx.clientId).maybeSingle(),
+        sb.from("pulse_master_sync_configs").select("client_id, master_key_info_grid, data_chg_alert_grid, inv_app_list_meta").eq("client_id", supaCtx.clientId).maybeSingle(),
+      ]);
+      if (finCfgRes?.data?.client_id) {
+        const nextClientGrid = projectTenantKeyInfoToClientKeyInfoGrid(mergedTki, finCfgRes.data.client_key_info_grid || []);
+        await sb
+          .from("pulse_financial_configs")
+          .update({ client_key_info_grid: nextClientGrid })
+          .eq("client_id", supaCtx.clientId);
+      }
+      if (syncCfgRes?.data?.client_id) {
+        const patchedMaster = patchMasterGridsFromTenantKeyInfo(mergedTki, {
+          masterKeyInfoGrid: syncCfgRes.data.master_key_info_grid || [],
+          dataChgAlertGrid: syncCfgRes.data.data_chg_alert_grid || [],
+        });
+        const nextSyncUpdate = {
+          master_key_info_grid: patchedMaster.masterKeyInfoGrid,
+          data_chg_alert_grid: patchedMaster.dataChgAlertGrid,
+        };
+        if (settings.invoiceNumberFormatting !== undefined) {
+          const prevMeta = syncCfgRes.data.inv_app_list_meta && typeof syncCfgRes.data.inv_app_list_meta === "object"
+            ? { ...syncCfgRes.data.inv_app_list_meta }
+            : {};
+          const hdrRows = Array.isArray(prevMeta.headerRows) ? prevMeta.headerRows.map((r) => (Array.isArray(r) ? [...r] : [])) : [[]];
+          if (!Array.isArray(hdrRows[0])) hdrRows[0] = [];
+          hdrRows[0][5] = nextInvFmt;
+          nextSyncUpdate.inv_app_list_meta = { ...prevMeta, headerRows: hdrRows };
+        }
+        await sb.from("pulse_master_sync_configs").update(nextSyncUpdate).eq("client_id", supaCtx.clientId);
+      }
+    } catch (_) { }
+
+    if (freqChanged && targetClientName) {
+      await mirrorAutomationFrequenciesToSyncSchedules(targetClientName, {
+        invoices: settings.invoicesFrequency,
+        crm: settings.crmFrequency,
+        expenses: settings.expensesFrequency,
+      }).catch(() => { });
+    }
+
+    if (targetClientName && (settings.directCostsMode !== undefined || settings.revenueFocus !== undefined)) {
+      try {
+        const normKey = normalizeKey(targetClientName);
+        const { data: curClient } = await sb.from("clients").select("metadata").eq("id", supaCtx.clientId).maybeSingle();
+        const existingMeta = curClient?.metadata && typeof curClient.metadata === "object" ? curClient.metadata : {};
+        await sb
+          .from("clients")
+          .update({ metadata: { ...existingMeta, revenueFocus: nextRevFocus, directCostsMode: nextDcMode } })
+          .eq("id", supaCtx.clientId);
+        if (redisClient?.isOpen) {
+          const setupKey = getSetupRedisKey(targetClientName);
+          let existingSetup = {};
+          const rawSetup = await redisClient.get(setupKey).catch(() => null);
+          if (rawSetup) existingSetup = JSON.parse(rawSetup);
+          await redisClient.set(setupKey, JSON.stringify({
+            ...existingSetup,
+            clientName: targetClientName,
+            masterSheetId,
+            revenueFocus: nextRevFocus,
+            directCostsMode: nextDcMode,
+            sheetSyncedAt: new Date().toISOString(),
+          })).catch(() => { });
+        }
+        await invalidateAllClientsRedisKeys().catch(() => { });
+        clearAllClientsMemoryCache();
+        clearSsrClientsMemoryCache();
+      } catch (_) { }
+    }
+
+    if (targetClientName && redisClient?.isOpen) {
+      await redisClient.del(`pulse:client_settings:${normalizeKey(targetClientName)}`).catch(() => { });
+    }
+    invalidateTenantKeyInfoCache(targetClientName, supaCtx.clientId);
+    invalidateSheetContextCache(masterSheetId);
+
+    if (targetClientName) {
+      await updateClientChecklistTask(null, {
+        clientName: targetClientName,
+        taskId: "p2_keyinfo_settings",
+        isCompleted: true,
+        metadata: "Configured via PMA Settings Form",
+        userEmail,
+      }).catch(() => { });
+    }
+
+    await recalculateClientPureRelational({
+      clientId: supaCtx.clientId,
+      clientName: targetClientName,
+      persist: true,
+    });
+    await invalidatePmaClientCache(supaCtx.clientSheetId || null, masterSheetId, ["setup", "settings", "vat", "cash", "views", "dashboard", "performance", "all"]).catch(() => { });
+
+    logPmaActivity({
+      action: "master_keyinfo_settings_updated",
+      details: `Updated Master Sheet KeyInfo financial parameters for ${targetClientName}`,
+      clientName: targetClientName,
+      userEmail: userEmail || "Admin",
+    }).catch(() => { });
+
+    return await getMasterKeyInfoSettings(null, masterSheetId);
+  }
+
+  const activeSheets = sheets || (await getSheetsClient());
 
   const updates = [];
   if (settings.startDate !== undefined) updates.push({ range: "KeyInfo!B2", values: [[sanitizeFormulaInput(String(settings.startDate))]] });
@@ -2563,7 +2788,7 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
   const allMasterUpdates = [...updates, ...dcaUpdates, ...invAppUpdates];
   if (allMasterUpdates.length > 0) {
     await withRetry(() =>
-      sheets.spreadsheets.values.batchUpdate({
+      activeSheets.spreadsheets.values.batchUpdate({
         spreadsheetId: masterSheetId,
         requestBody: {
           valueInputOption: "USER_ENTERED",
@@ -2578,7 +2803,7 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
         const ctx = await resolveSupabaseSheetContext({ spreadsheetId: masterSheetId, clientName }).catch(() => null);
         if (ctx && ctx.masterMode === "sheet" && ctx.clientMode === "supabase" && ctx.clientSheetId) {
           await withRetry(() =>
-            sheets.spreadsheets.values.batchUpdate({
+            activeSheets.spreadsheets.values.batchUpdate({
               spreadsheetId: ctx.clientSheetId,
               requestBody: { valueInputOption: "USER_ENTERED", data: updates },
             })
@@ -2605,7 +2830,7 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
       let clientSheetId = ctx?.clientSheetId || "";
       if (!clientSheetId && masterSheetId) {
         const { resolveClientSheetIdFromMaster } = await import("./masterEngineService.js");
-        clientSheetId = await resolveClientSheetIdFromMaster(sheets, masterSheetId, clientName).catch(() => "");
+        clientSheetId = await resolveClientSheetIdFromMaster(activeSheets, masterSheetId, clientName).catch(() => "");
       }
       if (
         clientSheetId &&
@@ -2613,7 +2838,7 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
         !(ctx?.masterMode === "supabase" && ctx?.clientMode === "supabase")
       ) {
         await withRetry(() =>
-          sheets.spreadsheets.values.batchUpdate({
+          activeSheets.spreadsheets.values.batchUpdate({
             spreadsheetId: clientSheetId,
             requestBody: { valueInputOption: "USER_ENTERED", data: [rechargedRow21Payload] },
           })
@@ -2649,7 +2874,7 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
           .eq("normalized_key", normKey);
       } catch (_) { }
     }
-    await updateClientChecklistTask(sheets, {
+    await updateClientChecklistTask(activeSheets, {
       clientName,
       taskId: "p2_keyinfo_settings",
       isCompleted: true,
@@ -2686,7 +2911,7 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
     userEmail: userEmail || "Admin"
   }).catch(() => { });
 
-  return await getMasterKeyInfoSettings(sheets, masterSheetId);
+  return await getMasterKeyInfoSettings(activeSheets, masterSheetId);
 }
 
 const CLIENT_PROVISIONING_TEMPLATES_KEY = "client_provisioning_templates";

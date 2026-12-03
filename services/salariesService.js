@@ -39,6 +39,7 @@ import {
   saveSalaryAmountOverrideDirect,
   saveDividendsDataDirect,
 } from "./relationalWorkspaceService.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 
 export function colIdxToLetter(colIdx) {
   let temp = colIdx + 1;
@@ -225,16 +226,23 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
   const cacheKey = `salaries_data:${cleanClientId}`;
 
   const fetchFreshFn = async () => {
-    const sheets = await getSheetsClient();
     const sbCtx = await resolveSupabaseSheetContext({
       spreadsheetId: cleanClientId,
       clientName: clientName && clientName !== "Client" ? clientName : "",
     }).catch(() => null);
 
     const forceMode = _forceInputsReadMode === "grid" || _forceInputsReadMode === "relational" ? _forceInputsReadMode : null;
+    const isPureRel = Boolean(
+      sbCtx?.phase9CalcMode === "pure_relational" ||
+      sbCtx?.gridStorageRetired === true ||
+      forceMode === "relational"
+    );
     const useRelReads = forceMode
       ? forceMode === "relational"
-      : Boolean(sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational" && sbCtx?.clientId);
+      : Boolean(
+          (isPureRel || (sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational")) &&
+          sbCtx?.clientId
+        );
 
     let outgoingsHeaders = [];
     let outgoingsDividendsRaw = [];
@@ -255,13 +263,39 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
 
     if (useRelReads && sbCtx?.clientId) {
       const bundle = await preloadClientRelationalInputsBundle(sbCtx, { includeSalaries: true, includeOutgoings: true });
-      if (bundle?.rollups?._salariesRollups && bundle?.rollups?._outgoingsRollups) {
+      if ((bundle?.rollups?._salariesRollups && bundle?.rollups?._outgoingsRollups) || (isPureRel && bundle)) {
         usedRelReads = true;
         const salState = reconstructRelationalTabFromBundle(bundle, "Salaries");
         const outState = reconstructRelationalTabFromBundle(bundle, "Outgoings");
         outgoingsHeaders = sliceRelationalTabValues(outState, "Outgoings", { startRow0: 0, endRow0: 0, startCol0: 0, endCol0: 52, formatted: true })[0] || [];
         outgoingsDividendsRaw = sliceRelationalTabValues(outState, "Outgoings", { startRow0: 117, endRow0: 120, startCol0: 0, endCol0: 52, formatted: true });
         clientHeaders = sliceRelationalTabValues(salState, "Salaries", { startRow0: 0, endRow0: 2, startCol0: 0, endCol0: 262, formatted: true });
+        if (isPureRel) {
+          const hasSalHdr = Array.isArray(clientHeaders[0]) && clientHeaders[0].slice(11).some((v) => String(v || "").trim());
+          const hasOutHdr = Array.isArray(outgoingsHeaders) && outgoingsHeaders.slice(6).some((v) => String(v || "").trim());
+          if (!hasSalHdr || !hasOutHdr) {
+            const tki = await loadTenantKeyInfo(sbCtx.clientId).catch(() => null);
+            const fyMonths = Array.isArray(tki?.fyCalendar?.months) ? tki.fyCalendar.months : [];
+            if (!hasSalHdr && fyMonths.length > 0) {
+              if (!Array.isArray(clientHeaders[0])) clientHeaders[0] = [];
+              for (let m = 0; m < Math.min(36, fyMonths.length); m++) {
+                const lbl = String(fyMonths[m]?.label || "").trim();
+                if (lbl) clientHeaders[0][11 + m * 7] = lbl;
+              }
+            }
+            if (!hasOutHdr && fyMonths.length > 0) {
+              const fyStarts = [6, 21, 36];
+              const fyTotals = [19, 34, 49];
+              for (let f = 0; f < 3; f++) {
+                outgoingsHeaders[fyTotals[f]] = `FY${f + 1}`;
+                for (let j = 0; j < 12; j++) {
+                  const lbl = String(fyMonths[f * 12 + j]?.label || "").trim();
+                  if (lbl) outgoingsHeaders[fyStarts[f] + j] = lbl;
+                }
+              }
+            }
+          }
+        }
         clientEmployeesRaw = sliceRelationalTabValues(salState, "Salaries", { startRow0: 3, endRow0: 52, startCol0: 0, endCol0: 8, formatted: true });
         clientActualAmountsRaw = sliceRelationalTabValues(salState, "Salaries", { startRow0: 3, endRow0: 52, startCol0: 11, endCol0: 262, formatted: true });
         clientSummaryRaw = sliceRelationalTabValues(salState, "Salaries", { startRow0: 59, endRow0: 76, startCol0: 11, endCol0: 262, formatted: true });
@@ -278,6 +312,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
     }
 
     if (!usedRelReads) {
+      const sheets = await getSheetsClient();
       // 1. Fetch Salaries & Dividends directly from Client Sheet
       const [clientBatchResp, clientNumBatchResp, employeesGetResp, fetchedLookup] = await Promise.all([
         withRetry(() =>
@@ -1291,7 +1326,7 @@ export async function applySalaryForecastResolution_({
   }
 
   const targetSheetId = clientSheetId || masterSheetId;
-  const effectiveSheets = sheets || (await getSheetsClient());
+  let effectiveSheets = sheets || null;
 
   if (resolutionAction === "zero_out") {
     if (!colStartLetter) throw new Error("colStartLetter is required to zero out monthly actuals.");
@@ -1354,6 +1389,7 @@ export async function applySalaryForecastResolution_({
       }
     }
     if (!existing) {
+      if (!effectiveSheets) effectiveSheets = await getSheetsClient();
       const rowResp = await withRetry(() =>
         effectiveSheets.spreadsheets.values.get({
           spreadsheetId: targetSheetId,

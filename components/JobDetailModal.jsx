@@ -9,6 +9,7 @@ import InvoiceDetailsModal from "./InvoiceDetailsModal";
 import RetainerChangeSendDatesModal from "./RetainerChangeSendDatesModal";
 import ConvertVariableRetainerModal from "./ConvertVariableRetainerModal";
 import InvoiceCostMonthControl from "./InvoiceCostMonthControl";
+import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import { extractSplitMonths } from "../services/splitHelper";
 import CellNoteModal from "./CellNoteModal";
 import NoteIndicatorButton from "./NoteIndicatorButton";
@@ -258,6 +259,7 @@ export default function JobDetailModal({
   const [cellNoteModalConfig, setCellNoteModalConfig] = useState(null);
   const [retainerChangeSendDates, setRetainerChangeSendDates] = useState(null);
   const [showConvertVarModal, setShowConvertVarModal] = useState(false);
+  const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
   const [draftInvoices, setDraftInvoices] = useState([]);
   const [invoicesModified, setInvoicesModified] = useState(false);
   const [hasRechargedExpenses, setHasRechargedExpenses] = useState(false);
@@ -1264,7 +1266,8 @@ export default function JobDetailModal({
   };
 
   // Save changes handler
-  const handleSaveJob = async () => {
+  const handleSaveJob = async (confirmFormulaOverride = false) => {
+    const isConfirmedOverride = confirmFormulaOverride === true;
     if (isJobLocked && !(isConfirmed && !isReadOnly)) return;
     const { clientSheetId, client } = resolvedClientInfo;
     if (!job || !isDirty || !clientSheetId) return;
@@ -1383,11 +1386,19 @@ export default function JobDetailModal({
           jobName: draftEdits.jobName || parentRow.jobName || job.jobName,
           isRetainer: isFixedRetainer,
           updates,
-          invoices: savedInvoicesModified ? activeDraftInvoices : undefined
+          invoices: savedInvoicesModified ? activeDraftInvoices : undefined,
+          ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
         })
       });
 
       const data = await res.json();
+      if (data?.requiresFormulaOverride) {
+        setFormulaOverridePrompt({
+          conflicts: data.formulaConflicts || [],
+          message: data.error || "",
+        });
+        return;
+      }
       if (!data.success) throw new Error(data.error || "Failed to update job");
 
       setInvoicesModified(false);
@@ -4444,6 +4455,19 @@ export default function JobDetailModal({
           />
         );
       })()}
+
+      <FormulaOverrideConfirmModal
+        isOpen={Boolean(formulaOverridePrompt)}
+        conflicts={formulaOverridePrompt?.conflicts || []}
+        message={formulaOverridePrompt?.message || ""}
+        isAdmin={isAdmin}
+        saving={saving}
+        onCancel={() => setFormulaOverridePrompt(null)}
+        onConfirm={() => {
+          setFormulaOverridePrompt(null);
+          handleSaveJob(true);
+        }}
+      />
 
       <style jsx>{`
         .job-detail-cards-grid {

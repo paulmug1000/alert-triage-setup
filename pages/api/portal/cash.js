@@ -4,7 +4,7 @@ import { verifyUserAuthorizedForSheet, unwrapSheetId } from "../../../services/u
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { resolvePortalCache } from "../../../services/cacheService.js";
 import { formatMoney as formatPortalMoney } from "../../../services/deepDiveHelper.js";
-import { getSupabaseAdmin, isSupabaseConfigured } from "../../../services/supabaseClient.js";
+import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import {
@@ -134,7 +134,12 @@ export async function buildPortalCashPayload({
       : null;
 
   const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: cleanSheetId, clientName }).catch(() => null);
-  const useRel = canUseRelationalFinancialViewReads(sbCtx, forceMode);
+  const isPureRel = Boolean(
+    sbCtx?.phase9CalcMode === "pure_relational" ||
+    sbCtx?.gridStorageRetired === true ||
+    forceMode === "relational"
+  );
+  const useRel = isPureRel || canUseRelationalFinancialViewReads(sbCtx, forceMode);
 
   let rawRows = [];
   let b146Val = "";
@@ -145,14 +150,16 @@ export async function buildPortalCashPayload({
     const { bundle, tabs } = await loadRelationalFinancialGrids(sbCtx, ["Cash"], {
       includeCashAdjustments: true,
     });
-    if (tabs.Cash) {
+    if (tabs.Cash || isPureRel) {
       usedRel = true;
-      rawRows = buildFinancialSheetRowData(tabs.Cash, "Cash", {
-        startRow0: 0,
-        endRow0: 79,
-        startCol0: 0,
-        endCol0: 51,
-      });
+      rawRows = tabs.Cash
+        ? buildFinancialSheetRowData(tabs.Cash, "Cash", {
+            startRow0: 0,
+            endRow0: 79,
+            startCol0: 0,
+            endCol0: 51,
+          })
+        : [];
       const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: bundle });
       b146Val = String(kiCtx?.portalFeatureFlags?.showCashflowChart || "yes").trim().toLowerCase();
       b10Val = String(kiCtx?.taxPaymentMethod || "").trim().toLowerCase();
@@ -300,8 +307,8 @@ export async function buildPortalCashPayload({
     return sectionRows;
   };
 
-  const excludingPipelineRows = parseTableSection(2, 37);
-  const includingPipelineRows = parseTableSection(43, 77);
+  const excludingPipelineRows = parseTableSection(2, 36);
+  const includingPipelineRows = parseTableSection(43, 75);
 
   return {
     _cachedAt: new Date().toISOString(),
@@ -346,10 +353,13 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, error: "Invalid clientSheetId" });
   }
 
-  const sheets = await getSheetsClient();
-
-  // Universal Fail-Closed Authorization Guard: binds sheetId to tenant identity
-  const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
+  // Universal Fail-Closed Authorization Guard: binds sheetId to tenant identity (Supabase-first, zero-Sheets in pure_relational)
+  let sheets = null;
+  let auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
+  if (!auth.authorized && auth.status === 403 && !(await isSupabaseControlPlaneActive().catch(() => false))) {
+    sheets = await getSheetsClient();
+    auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
+  }
   if (!auth.authorized) {
     return res.status(auth.status || 403).json({
       success: false,

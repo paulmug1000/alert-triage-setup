@@ -6,7 +6,6 @@ import {
 } from "../../../services/nbToFindService.js";
 import { getClients } from "../../../services/workspaces.js";
 import { assertSetupClientSheetBinding, canAccessPma, isReadOnlySession } from "../../../services/userPermissions.js";
-import { getSheetsClient } from "../../../services/sheetsClient.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
@@ -50,11 +49,9 @@ export default async function handler(req, res) {
       });
     }
 
-    const sheets = await getSheetsClient();
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
       clientName,
       clientSheetId,
-      sheets,
     });
     if (!bindAuth.authorized) {
       return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
@@ -69,10 +66,43 @@ export default async function handler(req, res) {
         { minBypassAgeMs: sessionUser.isAdmin ? 0 : 15000 }
       );
       if (!sessionUser.isAdmin && data) {
+        const redactedSections = data.sections && typeof data.sections === "object"
+          ? Object.fromEntries(
+              Object.entries(data.sections).map(([secKey, secVal]) => {
+                if (!secVal || typeof secVal !== "object") return [secKey, secVal];
+                const { sheetRow: _sr, fyData, ...secRest } = secVal;
+                const cleanFyData = fyData && typeof fyData === "object"
+                  ? Object.fromEntries(
+                      Object.entries(fyData).map(([fyId, fyObj]) => [
+                        fyId,
+                        fyObj && typeof fyObj === "object"
+                          ? {
+                              ...fyObj,
+                              months: Array.isArray(fyObj.months)
+                                ? fyObj.months.map(({ colLetter: _cl, ...mRest }) => mRest)
+                                : fyObj.months,
+                            }
+                          : fyObj,
+                      ])
+                    )
+                  : fyData;
+                return [secKey, { ...secRest, ...(cleanFyData !== undefined ? { fyData: cleanFyData } : {}) }];
+              })
+            )
+          : data.sections;
         const cleanData = {
           ...data,
+          fyConfigs: Array.isArray(data.fyConfigs)
+            ? data.fyConfigs.map(({ totalColLetter: _tcl, monthCols, ...fyRest }) => ({
+                ...fyRest,
+                monthCols: Array.isArray(monthCols)
+                  ? monthCols.map(({ colLetter: _cl, colIdx: _ci, ...mcRest }) => mcRest)
+                  : monthCols,
+              }))
+            : data.fyConfigs,
+          sections: redactedSections,
           fyYears: Array.isArray(data.fyYears)
-            ? data.fyYears.map(({ totalColLetter, ...fyRest }) => fyRest)
+            ? data.fyYears.map(({ totalColLetter: _tcl2, ...fyRest }) => fyRest)
             : data.fyYears,
         };
         return res.status(200).json(cleanData);
@@ -119,11 +149,9 @@ export default async function handler(req, res) {
       return res.status(400).json({ success: false, error: "Missing required clientSheetId." });
     }
 
-    const sheets = await getSheetsClient();
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
       clientName,
       clientSheetId,
-      sheets,
     });
     if (!bindAuth.authorized) {
       return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
@@ -176,7 +204,7 @@ export default async function handler(req, res) {
         error: sessionUser.isAdmin ? (err.message || "Failed to save NB to find data") : sanitizeSpreadsheetTerms(err.message || "Failed to save NB to find data")
       });
     } finally {
-      await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, clientName || "").catch(() => {});
+      await flushImmediateAndScheduleBackgroundClientRecomputes(null, clientName || "").catch(() => {});
     }
   }
 

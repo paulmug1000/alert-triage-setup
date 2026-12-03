@@ -41,11 +41,13 @@ import {
   buildRow36FormulaFromAccounts,
 } from "./cashBankBreakdownService.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
-import { invalidateTenantKeyInfoCache, upsertTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { invalidateTenantKeyInfoCache, loadTenantKeyInfo, upsertTenantKeyInfo } from "./tenantKeyInfoService.js";
 import {
   invalidateClientRelationalReconCache,
   syncBankAccountsToReconKeyInfoGrid,
 } from "./relationalReconService.js";
+import { loadRelationalFinancialGrids } from "./relationalFinancialViewHelper.js";
+import { isDirectRelationalWriteEnabled, saveCashBatchDirect } from "./relationalWorkspaceService.js";
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -132,48 +134,123 @@ export async function detectCashOpeningBalances({ clientName, masterSheetId }) {
   const cleanMasterId = resolveCleanId(masterSheetId);
   if (!cleanMasterId) throw new Error("Master workspace ID is required.");
 
-  const sheets = await getSheetsClient();
-  const kiResp = await withRetry(() =>
-    sheets.spreadsheets.values.batchGet({
-      spreadsheetId: cleanMasterId,
-      ranges: [
-        "KeyInfo!B2",
-        "KeyInfo!B17",
-        "KeyInfo!X28",
-        "KeyInfo!H12:I21",
-        "KeyInfo!H23:I29",
-      ],
-      valueRenderOption: "UNFORMATTED_VALUE",
-    })
+  const sbCtx = await resolveSupabaseSheetContext({
+    spreadsheetId: cleanMasterId,
+    clientName: clientName || "",
+  }).catch(() => null);
+  const usePureRelReads = Boolean(
+    sbCtx?.clientId &&
+    (sbCtx.phase9CalcMode === "pure_relational" ||
+      sbCtx.gridStorageRetired ||
+      (sbCtx.inputsReadMode === "relational" && sbCtx.financialsReadMode === "relational"))
   );
-  const vr = kiResp.data?.valueRanges || [];
-  const startDate = parseYear0Date(vr[0]?.values?.[0]?.[0]);
-  const currency = String(vr[1]?.values?.[0]?.[0] || "GBP").trim() || "GBP";
-  const cleanClientId = await resolveClientSheetIdFromMaster({
-    clientName,
-    masterSheetId: cleanMasterId,
-    rawKeyInfoX28: vr[2]?.values?.[0]?.[0] || "",
-  });
-  if (!cleanClientId) throw new Error("Client workspace sheet ID is not configured.");
 
-  const cashAcctPairs = (vr[3]?.values || [])
-    .map((r) => ({ name: String(r?.[0] || "").trim(), id: String(r?.[1] || "").trim() }))
-    .filter((p) => p.name || p.id);
-  const nonCashAcctPairs = (vr[4]?.values || [])
-    .map((r) => ({ name: String(r?.[0] || "").trim(), id: String(r?.[1] || "").trim() }))
-    .filter((p) => p.name || p.id);
+  let startDate = null;
+  let currency = "GBP";
+  let cleanClientId = sbCtx?.clientSheetId ? resolveCleanId(sbCtx.clientSheetId) : "";
+  let cashAcctPairs = [];
+  let nonCashAcctPairs = [];
+  let cashHdrRow = [];
+  let cashRow4 = [];
+  let cashRow36 = [];
 
-  // Read Client!Cash headers (Row 1), Opening row (Row 4), and Actual closing row (Row 36)
-  const cashResp = await withRetry(() =>
-    sheets.spreadsheets.values.batchGet({
-      spreadsheetId: cleanClientId,
-      ranges: ["Cash!A1:AK1", "Cash!A4:AK4", "Cash!A36:AK36"],
-      valueRenderOption: "UNFORMATTED_VALUE",
-    })
-  );
-  const cashHdrRow = cashResp.data?.valueRanges?.[0]?.values?.[0] || [];
-  const cashRow4 = cashResp.data?.valueRanges?.[1]?.values?.[0] || [];
-  const cashRow36 = cashResp.data?.valueRanges?.[2]?.values?.[0] || [];
+  if (usePureRelReads) {
+    const sb = isSupabaseConfigured() ? getSupabaseAdmin() : null;
+    const [tki, finRes, adjRows] = await Promise.all([
+      loadTenantKeyInfo(sbCtx.clientId),
+      loadRelationalFinancialGrids(sbCtx, ["Cash"]),
+      sb
+        ? sb
+            .from("pulse_cash_adjustments")
+            .select("sheet_row_num, sheet_col_idx, period_ym, raw_value, numeric_value, formula")
+            .eq("client_id", sbCtx.clientId)
+            .in("sheet_row_num", [4, 36])
+            .then((r) => (r.error ? [] : r.data || []))
+        : Promise.resolve([]),
+    ]);
+
+    startDate = parseYear0Date(tki?.fy_start_date);
+    currency = String(tki?.primary_currency || "GBP").trim() || "GBP";
+    if (!cleanClientId) cleanClientId = `sb-client-${sbCtx.normalizedKey || sbCtx.clientId}`;
+
+    cashAcctPairs = (Array.isArray(tki?.bank_account_details) ? tki.bank_account_details : [])
+      .map((a) => ({ name: String(a?.name || "").trim(), id: String(a?.id || "").trim() }))
+      .filter((p) => p.name || p.id);
+    nonCashAcctPairs = (Array.isArray(tki?.tracked_non_cash_accounts) ? tki.tracked_non_cash_accounts : [])
+      .map((a) => ({ name: String(a?.name || "").trim(), id: String(a?.id || "").trim() }))
+      .filter((p) => p.name || p.id);
+
+    const cashValues = Array.isArray(finRes?.tabs?.Cash?.values) ? finRes.tabs.Cash.values : [];
+    cashHdrRow = Array.isArray(cashValues[0]) ? [...cashValues[0]] : [];
+    if (!cashHdrRow.slice(1).some((v) => String(v || "").trim())) {
+      const fyMonths = Array.isArray(tki?.fyCalendar?.months) ? tki.fyCalendar.months : [];
+      cashHdrRow = [""];
+      for (let m = 0; m < Math.min(36, fyMonths.length); m++) {
+        cashHdrRow[1 + m] = fyMonths[m]?.label || fyMonths[m]?.ym || "";
+      }
+    }
+    cashRow4 = Array.isArray(cashValues[3]) ? [...cashValues[3]] : [];
+    cashRow36 = Array.isArray(cashValues[35]) ? [...cashValues[35]] : [];
+    const ymToCol = new Map();
+    for (let c = 1; c < cashHdrRow.length && c <= 36; c++) {
+      const parsed = parseHeaderMonthMeta_(cashHdrRow[c]);
+      if (parsed) ymToCol.set(monthKeyFromDate(new Date(parsed.year, parsed.monthIdx, 1)), c);
+    }
+    for (const adj of adjRows || []) {
+      const rn = Number(adj.sheet_row_num);
+      const col = adj.period_ym && ymToCol.has(String(adj.period_ym).trim())
+        ? ymToCol.get(String(adj.period_ym).trim())
+        : Number(adj.sheet_col_idx);
+      if (!Number.isInteger(col) || col < 1 || col > 36) continue;
+      const val = adj.numeric_value ?? adj.raw_value;
+      if (val === null || val === undefined || val === "") continue;
+      if (rn === 4) cashRow4[col] = val;
+      if (rn === 36) cashRow36[col] = val;
+    }
+  } else {
+    const sheets = await getSheetsClient();
+    const kiResp = await withRetry(() =>
+      sheets.spreadsheets.values.batchGet({
+        spreadsheetId: cleanMasterId,
+        ranges: [
+          "KeyInfo!B2",
+          "KeyInfo!B17",
+          "KeyInfo!X28",
+          "KeyInfo!H12:I21",
+          "KeyInfo!H23:I29",
+        ],
+        valueRenderOption: "UNFORMATTED_VALUE",
+      })
+    );
+    const vr = kiResp.data?.valueRanges || [];
+    startDate = parseYear0Date(vr[0]?.values?.[0]?.[0]);
+    currency = String(vr[1]?.values?.[0]?.[0] || "GBP").trim() || "GBP";
+    cleanClientId = await resolveClientSheetIdFromMaster({
+      clientName,
+      masterSheetId: cleanMasterId,
+      rawKeyInfoX28: vr[2]?.values?.[0]?.[0] || "",
+    });
+    if (!cleanClientId) throw new Error("Client workspace sheet ID is not configured.");
+
+    cashAcctPairs = (vr[3]?.values || [])
+      .map((r) => ({ name: String(r?.[0] || "").trim(), id: String(r?.[1] || "").trim() }))
+      .filter((p) => p.name || p.id);
+    nonCashAcctPairs = (vr[4]?.values || [])
+      .map((r) => ({ name: String(r?.[0] || "").trim(), id: String(r?.[1] || "").trim() }))
+      .filter((p) => p.name || p.id);
+
+    // Read Client!Cash headers (Row 1), Opening row (Row 4), and Actual closing row (Row 36)
+    const cashResp = await withRetry(() =>
+      sheets.spreadsheets.values.batchGet({
+        spreadsheetId: cleanClientId,
+        ranges: ["Cash!A1:AK1", "Cash!A4:AK4", "Cash!A36:AK36"],
+        valueRenderOption: "UNFORMATTED_VALUE",
+      })
+    );
+    cashHdrRow = cashResp.data?.valueRanges?.[0]?.values?.[0] || [];
+    cashRow4 = cashResp.data?.valueRanges?.[1]?.values?.[0] || [];
+    cashRow36 = cashResp.data?.valueRanges?.[2]?.values?.[0] || [];
+  }
 
   const cashColsByKey = new Map();
   for (let c = 1; c < cashHdrRow.length; c++) {
@@ -379,30 +456,65 @@ export async function saveCashOpeningBalances({ clientName, masterSheetId, updat
   const cleanMasterId = resolveCleanId(masterSheetId);
   if (!cleanMasterId) throw new Error("Master workspace ID is required.");
 
-  const sheets = await getSheetsClient();
-  const kiResp = await withRetry(() =>
-    sheets.spreadsheets.values.get({
-      spreadsheetId: cleanMasterId,
-      range: "KeyInfo!X28",
-      valueRenderOption: "UNFORMATTED_VALUE",
-    })
+  const sbCtx = await resolveSupabaseSheetContext({
+    spreadsheetId: cleanMasterId,
+    clientName: clientName || "",
+  }).catch(() => null);
+  const useDirectRel = Boolean(
+    sbCtx?.clientId &&
+    (sbCtx.phase9CalcMode === "pure_relational" ||
+      sbCtx.gridStorageRetired ||
+      isDirectRelationalWriteEnabled(sbCtx, "inputs"))
   );
-  const cleanClientId = await resolveClientSheetIdFromMaster({
-    clientName,
-    masterSheetId: cleanMasterId,
-    rawKeyInfoX28: kiResp.data?.values?.[0]?.[0] || "",
-  });
-  if (!cleanClientId) throw new Error("Client workspace sheet ID is not configured.");
 
-  // Resolve valid monthly column letters strictly server-side from Client!Cash row 1 headers
-  const cashHdrResp = await withRetry(() =>
-    sheets.spreadsheets.values.get({
-      spreadsheetId: cleanClientId,
-      range: "Cash!A1:AK1",
-      valueRenderOption: "UNFORMATTED_VALUE",
-    })
-  );
-  const cashHdrRow = cashHdrResp.data?.values?.[0] || [];
+  let sheets = null;
+  let cleanClientId = sbCtx?.clientSheetId ? resolveCleanId(sbCtx.clientSheetId) : "";
+  let cashHdrRow = [];
+
+  if (useDirectRel) {
+    if (!cleanClientId) cleanClientId = `sb-client-${sbCtx.normalizedKey || sbCtx.clientId}`;
+    const [tki, finRes] = await Promise.all([
+      loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
+      loadRelationalFinancialGrids(sbCtx, ["Cash"]).catch(() => null),
+    ]);
+    const finHdr = Array.isArray(finRes?.tabs?.Cash?.values?.[0]) ? finRes.tabs.Cash.values[0] : [];
+    if (finHdr.slice(1).some((v) => String(v || "").trim())) {
+      cashHdrRow = finHdr;
+    } else {
+      const fyMonths = Array.isArray(tki?.fyCalendar?.months) ? tki.fyCalendar.months : [];
+      cashHdrRow = [""];
+      for (let m = 0; m < Math.min(36, fyMonths.length); m++) {
+        cashHdrRow[1 + m] = fyMonths[m]?.label || fyMonths[m]?.ym || "";
+      }
+    }
+  } else {
+    sheets = await getSheetsClient();
+    const kiResp = await withRetry(() =>
+      sheets.spreadsheets.values.get({
+        spreadsheetId: cleanMasterId,
+        range: "KeyInfo!X28",
+        valueRenderOption: "UNFORMATTED_VALUE",
+      })
+    );
+    cleanClientId = await resolveClientSheetIdFromMaster({
+      clientName,
+      masterSheetId: cleanMasterId,
+      rawKeyInfoX28: kiResp.data?.values?.[0]?.[0] || "",
+    });
+    if (!cleanClientId) throw new Error("Client workspace sheet ID is not configured.");
+
+    // Resolve valid monthly column letters strictly server-side from Client!Cash row 1 headers
+    const cashHdrResp = await withRetry(() =>
+      sheets.spreadsheets.values.get({
+        spreadsheetId: cleanClientId,
+        range: "Cash!A1:AK1",
+        valueRenderOption: "UNFORMATTED_VALUE",
+      })
+    );
+    cashHdrRow = cashHdrResp.data?.values?.[0] || [];
+  }
+
+  const resolvedClientForSave = sbCtx?.clientName || clientName || "";
   const cashColsByOpenKey = new Map();
   const cashColsByCloseKey = new Map();
   const cashColsByColLetter = new Map();
@@ -419,6 +531,7 @@ export async function saveCashOpeningBalances({ clientName, masterSheetId, updat
   }
 
   const batchData = [];
+  const directUpdates = [];
   const breakdownSaves = [];
   for (const item of updates || []) {
     if (!item || item.amount === "" || item.amount === null || item.amount === undefined) continue;
@@ -455,12 +568,9 @@ export async function saveCashOpeningBalances({ clientName, masterSheetId, updat
       if (cleanAccounts.length > 0) {
         const accountsSum = round2(cleanAccounts.reduce((s, a) => s + a.amount, 0));
         if (Math.abs(accountsSum - val) <= 0.02) {
-          const nonZeroCount = cleanAccounts.filter((a) => Math.abs(a.amount) > 0.0001).length;
-          if (nonZeroCount >= 2) {
-            sheetCellVal = buildRow36FormulaFromAccounts(cleanAccounts);
-          }
+          sheetCellVal = buildRow36FormulaFromAccounts(cleanAccounts);
           breakdownSaves.push({
-            clientName: clientName || "",
+            clientName: resolvedClientForSave,
             monthKey: resolvedClosingMonthKey,
             accounts: cleanAccounts,
             total: val,
@@ -476,10 +586,50 @@ export async function saveCashOpeningBalances({ clientName, masterSheetId, updat
       range: `Cash!${colLet}${rowNum}`,
       values: [[sheetCellVal]],
     });
+    directUpdates.push({
+      sheetRow: rowNum,
+      colLetter: colLet,
+      monthKey: resolvedClosingMonthKey,
+      value: sheetCellVal,
+    });
   }
 
   if (batchData.length === 0) {
     throw new Error("No valid cash opening balances supplied to save.");
+  }
+
+  if (useDirectRel) {
+    const directRes = await saveCashBatchDirect({
+      clientName: resolvedClientForSave,
+      clientSheetId: cleanClientId,
+      updates: directUpdates,
+      isAdmin: true,
+      preserveBankBreakdown: breakdownSaves.length > 0,
+    });
+    if (!directRes?.handled) {
+      throw new Error("Failed to save relational cash opening balances.");
+    }
+    for (const bd of breakdownSaves) {
+      if (bd.clientName) {
+        await saveClientCashBankBreakdownMonth(bd).catch((err) => {
+          console.warn("Failed to persist setup cash bank breakdown:", err.message);
+        });
+      }
+    }
+    await invalidatePmaClientCache(cleanClientId, cleanMasterId, ["cash", "dashboard", "views", "all"]).catch(() => { });
+    await logPmaActivity(null, {
+      clientName: resolvedClientForSave,
+      category: "SETUP",
+      action: "CASH_OPENING_SAVED",
+      summary: `Updated Cash opening figures (${batchData.map((b) => `${b.range}=${b.values[0][0]}`).join(", ")})`,
+      details: { updates: batchData },
+    }).catch(() => { });
+
+    return {
+      success: true,
+      writtenCount: batchData.length,
+      rangesWritten: batchData.map((b) => b.range),
+    };
   }
 
   await withRetry(() =>
@@ -500,7 +650,7 @@ export async function saveCashOpeningBalances({ clientName, masterSheetId, updat
     }
   }
 
-  const flushCtx = await resolveSupabaseSheetContext({
+  const flushCtx = sbCtx || await resolveSupabaseSheetContext({
     clientName: clientName || "",
     spreadsheetId: cleanClientId || cleanMasterId,
   }).catch(() => null);
@@ -533,25 +683,52 @@ export async function getSetupBankAccounts({ clientName, masterSheetId }) {
   const cleanMasterId = resolveCleanId(masterSheetId);
   if (!cleanMasterId) throw new Error("Master workspace ID is required.");
 
-  const sheets = await getSheetsClient();
-  const [auth, kiResp] = await Promise.all([
-    resolveAccountingToolAuth(clientName, cleanMasterId),
-    withRetry(() =>
-      sheets.spreadsheets.values.batchGet({
-        spreadsheetId: cleanMasterId,
-        ranges: ["KeyInfo!B17", "KeyInfo!H12:I21", "KeyInfo!H23:I28"],
-        valueRenderOption: "UNFORMATTED_VALUE",
-      })
-    ),
-  ]);
+  const sbCtx = await resolveSupabaseSheetContext({
+    spreadsheetId: cleanMasterId,
+    clientName: clientName || "",
+  }).catch(() => null);
+  const usePureRelReads = Boolean(
+    sbCtx?.clientId &&
+    (sbCtx.phase9CalcMode === "pure_relational" ||
+      sbCtx.gridStorageRetired ||
+      sbCtx.masterMode === "supabase")
+  );
+
+  let auth = null;
+  let currency = "GBP";
+  let cashRows = [];
+  let nonCashRows = [];
+
+  if (usePureRelReads) {
+    const [authRes, tki] = await Promise.all([
+      resolveAccountingToolAuth(clientName, cleanMasterId),
+      loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
+    ]);
+    auth = authRes;
+    currency = String(tki?.primary_currency || "GBP").trim() || "GBP";
+    cashRows = (Array.isArray(tki?.bank_account_details) ? tki.bank_account_details : []).map((a) => [a?.name || "", a?.id || ""]);
+    nonCashRows = (Array.isArray(tki?.tracked_non_cash_accounts) ? tki.tracked_non_cash_accounts : []).map((a) => [a?.name || "", a?.id || ""]);
+  } else {
+    const sheets = await getSheetsClient();
+    const [authRes, kiResp] = await Promise.all([
+      resolveAccountingToolAuth(clientName, cleanMasterId),
+      withRetry(() =>
+        sheets.spreadsheets.values.batchGet({
+          spreadsheetId: cleanMasterId,
+          ranges: ["KeyInfo!B17", "KeyInfo!H12:I21", "KeyInfo!H23:I28"],
+          valueRenderOption: "UNFORMATTED_VALUE",
+        })
+      ),
+    ]);
+    auth = authRes;
+    currency = String(kiResp.data?.valueRanges?.[0]?.values?.[0]?.[0] || "GBP").trim() || "GBP";
+    cashRows = kiResp.data?.valueRanges?.[1]?.values || [];
+    nonCashRows = kiResp.data?.valueRanges?.[2]?.values || [];
+  }
 
   if (!auth) {
     throw new Error("No active Xero or QuickBooks connection found for this client.");
   }
-
-  const currency = String(kiResp.data?.valueRanges?.[0]?.values?.[0]?.[0] || "GBP").trim() || "GBP";
-  const cashRows = kiResp.data?.valueRanges?.[1]?.values || [];
-  const nonCashRows = kiResp.data?.valueRanges?.[2]?.values || [];
 
   const rawAccounts =
     auth.tool === "Xero"
@@ -797,25 +974,34 @@ export async function saveSetupBankAccounts({
     );
   }
 
-  const sheets = await getSheetsClient();
-  await withRetry(() =>
-    sheets.spreadsheets.values.batchUpdate({
-      spreadsheetId: cleanMasterId,
-      requestBody: {
-        valueInputOption: "USER_ENTERED",
-        data: [
-          { range: "KeyInfo!H12:I21", values: cashRows },
-          { range: "KeyInfo!H23:I28", values: nonCashRows },
-        ],
-      },
-    })
-  );
-
   const flushCtx = await resolveSupabaseSheetContext({
     clientName: clientName || "",
     spreadsheetId: cleanMasterId,
   }).catch(() => null);
   const flushTargetClient = flushCtx?.clientName || clientName || "";
+  const skipLegacySheets = Boolean(
+    flushCtx?.clientId &&
+    (flushCtx.phase9CalcMode === "pure_relational" ||
+      flushCtx.gridStorageRetired ||
+      flushCtx.masterMode === "supabase")
+  );
+
+  let sheets = null;
+  if (!skipLegacySheets) {
+    sheets = await getSheetsClient();
+    await withRetry(() =>
+      sheets.spreadsheets.values.batchUpdate({
+        spreadsheetId: cleanMasterId,
+        requestBody: {
+          valueInputOption: "USER_ENTERED",
+          data: [
+            { range: "KeyInfo!H12:I21", values: cashRows },
+            { range: "KeyInfo!H23:I28", values: nonCashRows },
+          ],
+        },
+      })
+    );
+  }
 
   if (flushCtx?.clientId && isSupabaseConfigured()) {
     try {

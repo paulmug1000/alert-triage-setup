@@ -280,10 +280,16 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
     const curYear = now.getFullYear();
 
     const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: targetId }).catch(() => null);
+    const isPureRel = Boolean(
+      sbCtx?.phase9CalcMode === "pure_relational" ||
+      sbCtx?.gridStorageRetired === true ||
+      forceMode === "relational" ||
+      forceFinMode === "relational"
+    );
     const useRelReads = forceMode
       ? forceMode === "relational"
-      : Boolean(sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational" && sbCtx?.clientId);
-    const useRelFinReads = canUseRelationalFinancialViewReads(sbCtx, forceFinMode);
+      : Boolean((isPureRel || (sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational")) && sbCtx?.clientId);
+    const useRelFinReads = isPureRel || canUseRelationalFinancialViewReads(sbCtx, forceFinMode);
     const sheets = (!useRelReads || !useRelFinReads) ? await getSheetsClient() : null;
 
     if (tab === "dashboard") {
@@ -498,14 +504,20 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
 
     if (tab === "budget") {
       let targetBudgetSheetId = cleanClientId;
+      if (!targetBudgetSheetId && sbCtx?.clientSheetId) {
+        targetBudgetSheetId = unwrapSheetId(extractSheetIdFromUrl(sbCtx.clientSheetId) || sbCtx.clientSheetId);
+      }
       if (!targetBudgetSheetId && cleanMasterId) {
         try {
-          const c1Res = await withRetry(() => sheets.spreadsheets.values.get({
-            spreadsheetId: cleanMasterId,
-            range: "KeyInfo!C1",
-          }));
-          const c1Val = c1Res.data.values?.[0]?.[0];
-          if (c1Val) targetBudgetSheetId = extractSheetIdFromUrl(c1Val) || String(c1Val).trim();
+          const activeSheets = sheets || (isPureRel ? null : await getSheetsClient());
+          if (activeSheets) {
+            const c1Res = await withRetry(() => activeSheets.spreadsheets.values.get({
+              spreadsheetId: cleanMasterId,
+              range: "KeyInfo!C1",
+            }));
+            const c1Val = c1Res.data.values?.[0]?.[0];
+            if (c1Val) targetBudgetSheetId = extractSheetIdFromUrl(c1Val) || String(c1Val).trim();
+          }
         } catch (e) {
           console.warn("Could not read KeyInfo!C1 for clientSheetId fallback:", e);
         }
@@ -542,7 +554,7 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         } else {
           keyInfoRes = kiCtx || { data: { valueRanges: [] } };
         }
-        if (relBundle?.rollups?._budgetRollups) {
+        if (relBundle?.rollups?._budgetRollups || (isPureRel && relBundle)) {
           usedRelReads = true;
           const budState = reconstructRelationalTabFromBundle(relBundle, "Budget");
           rowData = buildRelationalSheetRowData(budState, "Budget", { startRow0: 0, endRow0: 252, startCol0: 0, endCol0: 49, notesOnly: false });
@@ -652,14 +664,12 @@ export async function handleUpdateViewCell(req, res, sheets) {
   }
 
   let resolvedClient = req.body.clientName || "";
-  if (!sessionUser.isAdmin) {
-    for (const sid of [clientSheetId, masterSheetId].filter(Boolean)) {
-      const auth = await verifyUserAuthorizedForSheet(sessionUser, sid, resolvedClient, sheets);
-      if (!auth.authorized) {
-        return res.status(auth.status || 403).json({ success: false, error: auth.error || "Access denied to this client" });
-      }
-      resolvedClient = auth.clientName || resolvedClient;
+  for (const sid of [clientSheetId, masterSheetId].filter(Boolean)) {
+    const auth = await verifyUserAuthorizedForSheet(sessionUser, sid, resolvedClient, sheets || null);
+    if (!auth.authorized) {
+      return res.status(auth.status || 403).json({ success: false, error: auth.error || "Access denied to this client" });
     }
+    resolvedClient = auth.clientName || resolvedClient;
   }
 
   const cleanColLetter = String(colLetter || "").trim().toUpperCase();
@@ -1018,14 +1028,12 @@ export async function handleSpreadViewRow(req, res, sheets) {
   }
 
   let resolvedClient = req.body.clientName || "";
-  if (!sessionUser.isAdmin) {
-    for (const sid of [clientSheetId, masterSheetId].filter(Boolean)) {
-      const auth = await verifyUserAuthorizedForSheet(sessionUser, sid, resolvedClient, sheets);
-      if (!auth.authorized) {
-        return res.status(auth.status || 403).json({ success: false, error: auth.error || "Access denied to this client" });
-      }
-      resolvedClient = auth.clientName || resolvedClient;
+  for (const sid of [clientSheetId, masterSheetId].filter(Boolean)) {
+    const auth = await verifyUserAuthorizedForSheet(sessionUser, sid, resolvedClient, sheets || null);
+    if (!auth.authorized) {
+      return res.status(auth.status || 403).json({ success: false, error: auth.error || "Access denied to this client" });
     }
+    resolvedClient = auth.clientName || resolvedClient;
   }
 
   const spreadValidation = validateSpreadViewRowRequest_({
@@ -1194,15 +1202,13 @@ export async function handleUpdateCellNote(req, res, sheets) {
     return res.status(400).json({ success: false, error: "Missing sheetRow" });
   }
 
-  if (!sessionUser.isAdmin) {
-    let boundClient = clientName || "";
-    for (const sid of [clientSheetId, masterSheetId].filter(Boolean)) {
-      const auth = await verifyUserAuthorizedForSheet(sessionUser, sid, boundClient, sheets);
-      if (!auth.authorized) {
-        return res.status(auth.status || 403).json({ success: false, error: auth.error || "Access denied to this client" });
-      }
-      boundClient = auth.clientName || boundClient;
+  let boundClient = clientName || "";
+  for (const sid of [clientSheetId, masterSheetId].filter(Boolean)) {
+    const auth = await verifyUserAuthorizedForSheet(sessionUser, sid, boundClient, sheets || null);
+    if (!auth.authorized) {
+      return res.status(auth.status || 403).json({ success: false, error: auth.error || "Access denied to this client" });
     }
+    boundClient = auth.clientName || boundClient;
   }
 
   const rowNum = parseInt(sheetRow, 10);

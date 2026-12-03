@@ -38,6 +38,7 @@ import {
   canUseRelationalFinancialViewReads,
   loadRelationalKeyInfoContext,
 } from "./relationalFinancialViewHelper.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 
 export function colIdxToLetter(colIdx) {
   let temp = colIdx + 1;
@@ -86,9 +87,17 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
       spreadsheetId: cleanClientId,
       clientName: clientName && clientName !== "Client" ? clientName : "",
     }).catch(() => null);
+    const isPureRel = Boolean(
+      sbCtx?.phase9CalcMode === "pure_relational" ||
+      sbCtx?.gridStorageRetired === true ||
+      forceMode === "relational"
+    );
     const useRelReads = forceMode
       ? forceMode === "relational"
-      : Boolean(sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational" && sbCtx?.clientId);
+      : Boolean(
+          (isPureRel || (sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational")) &&
+          sbCtx?.clientId
+        );
     const useRelFinReads = canUseRelationalFinancialViewReads(sbCtx, forceFinMode);
 
     let rows = [];
@@ -100,7 +109,7 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
 
     if (useRelReads && sbCtx?.clientId) {
       const [keyInfoOrBatch, relBundle] = await Promise.all([
-        useRelFinReads
+        (useRelFinReads || isPureRel)
           ? loadRelationalKeyInfoContext(sbCtx).catch(() => null)
           : getSheetsClient().then((sheets) =>
               withRetry(() =>
@@ -127,11 +136,27 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
         keyInfoD8 = String(kiRanges[2]?.values?.[0]?.[0] || "").trim();
       }
 
-      if (relBundle?.nbRecord?.reconciled_rollups?._nbMeta) {
+      if (relBundle?.nbRecord?.reconciled_rollups?._nbMeta || (isPureRel && relBundle)) {
         usedRelReads = true;
         const nbState = reconstructRelationalTabFromBundle(relBundle, "NBtoFind");
         rows = sliceRelationalTabValues(nbState, "NBtoFind", { startRow0: 0, endRow0: 24, startCol0: 0, endCol0: 47, formatted: true });
         gridRowData = buildRelationalSheetRowData(nbState, "NBtoFind", { startRow0: 0, endRow0: 24, startCol0: 0, endCol0: 47, notesOnly: false });
+        if (isPureRel && (!rows[0] || !rows[0].slice(6).some((v) => String(v || "").trim()))) {
+          const tki = await loadTenantKeyInfo(sbCtx.clientId).catch(() => null);
+          const fyMonths = Array.isArray(tki?.fyCalendar?.months) ? tki.fyCalendar.months : [];
+          if (fyMonths.length > 0) {
+            if (!Array.isArray(rows[0])) rows[0] = [];
+            const fyStarts = [6, 21, 36];
+            const fyTotals = [19, 34, 49];
+            for (let f = 0; f < 3; f++) {
+              rows[0][fyTotals[f]] = `FY${f + 1}`;
+              for (let j = 0; j < 12; j++) {
+                const lbl = String(fyMonths[f * 12 + j]?.label || "").trim();
+                if (lbl) rows[0][fyStarts[f] + j] = lbl;
+              }
+            }
+          }
+        }
       }
     }
 

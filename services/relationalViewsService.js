@@ -23,7 +23,10 @@ import {
   applyNormalizedCellWrite_,
   colIdxToLetter_,
   createCashAdjustmentBatchWriter_,
+  ensureNbToFindRowDirect_,
+  formatExcelSerialOrDateText_,
   getLiveClientTabGrid_,
+  hydrateEntityFormulasAndNotes_,
   isDirectRelationalWriteEnabled,
   loadClientYmLookups_,
   OUTGOINGS_MONTHLY_COL_SET,
@@ -44,7 +47,7 @@ import {
   syncJobBridgeLayoutAfterDirectWrite,
 } from "./phase8BridgeLayoutService.js";
 import { commitDirectRelationalProjectionToEngine_ } from "./masterEngineService.js";
-import { evaluateSafeArithmetic, sanitizeFormulaInput } from "../utils/helpers.js";
+import { evaluateSafeArithmetic, formatTextForSheetUserEntered, sanitizeFormulaInput, stripSheetTextEscape } from "../utils/helpers.js";
 import {
   buildPayrollValidationReport,
   computePreviousYearMonthKey,
@@ -109,6 +112,26 @@ export function validateSpreadViewRowRequest_({ screenTab, rowNum, startColLette
   return { allowed: true, statusCode: 200, startColLetter: cleanStart, endColLetter: cleanEnd, rowNum: rn };
 }
 
+function mergeBudgetFieldFormulas_(row, ymToCol) {
+  const cf = row?.custom_formulas && typeof row.custom_formulas === "object" ? { ...row.custom_formulas } : {};
+  const ff = row?.field_formulas && typeof row.field_formulas === "object" ? row.field_formulas : {};
+  const scalarMap = { name: 0, equiv_or_pct: 1, start_date: 2, end_date: 3, delivery_pct: 4 };
+  for (const [semKey, fVal] of Object.entries(ff)) {
+    if (!fVal || typeof fVal !== "string" || !fVal.trim().startsWith("=")) continue;
+    let cIdx = null;
+    if (Object.prototype.hasOwnProperty.call(scalarMap, semKey)) {
+      cIdx = scalarMap[semKey];
+    } else if (semKey.startsWith("ym:") && ymToCol instanceof Map) {
+      const ym = semKey.slice(3);
+      if (ymToCol.has(ym)) cIdx = ymToCol.get(ym);
+    }
+    if (Number.isInteger(cIdx) && !Object.prototype.hasOwnProperty.call(cf, String(cIdx))) {
+      cf[String(cIdx)] = fVal;
+    }
+  }
+  return cf;
+}
+
 /**
  * Pure planner reproducing `eomTools.js:6907-6976` verbatim for Budget £0 category inserts
  * and blank-month fills (preserving existing formulas & values untouched).
@@ -127,7 +150,7 @@ export function planZeroBudgetCategoryWrites_({ existingRows = [], categories = 
       existingCategoryRowMap.set(catName.toLowerCase(), sRow);
     }
     const mv = resolveSemanticMonthlyColMap_(row, "monthly_ym_values", "monthly_values", ymToCol);
-    const cf = row.custom_formulas && typeof row.custom_formulas === "object" ? row.custom_formulas : {};
+    const cf = mergeBudgetFieldFormulas_(row, ymToCol);
     const hasMonthData = MONTHLY_48_COLS.some((cIdx) => {
       const k = String(cIdx);
       const val = mv[k];
@@ -157,7 +180,7 @@ export function planZeroBudgetCategoryWrites_({ existingRows = [], categories = 
     } else {
       const row = byRow.get(existingRowNum) || {};
       const mv = resolveSemanticMonthlyColMap_(row, "monthly_ym_values", "monthly_values", ymToCol);
-      const cf = row.custom_formulas && typeof row.custom_formulas === "object" ? row.custom_formulas : {};
+      const cf = mergeBudgetFieldFormulas_(row, ymToCol);
       const fillCols = [];
       for (const cIdx of MONTHLY_48_COLS) {
         const k = String(cIdx);
@@ -339,7 +362,10 @@ export async function updateViewCellDirect({
 
     const rawScalars = existing.raw_scalars && typeof existing.raw_scalars === "object" ? { ...existing.raw_scalars } : {};
     const monthlyAmounts = resolveSemanticMonthlyColMap_(existing, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
-    const customFormulas = existing.custom_formulas && typeof existing.custom_formulas === "object" ? { ...existing.custom_formulas } : {};
+    const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(existing, {
+      entityType: "outgoing_item",
+      ymLookup: ymLookups.Outgoings,
+    });
     const r0 = rowNum - 1;
     const updatePatch = {};
 
@@ -355,7 +381,8 @@ export async function updateViewCellDirect({
       } else if (colIdx === 3) {
         updatePatch.payment_timing = String(rawScalars["3"] ?? safeValue).trim() || "Curr";
       } else if (colIdx === 4) {
-        updatePatch.delivery_pct = parseDeliveryFraction_(rawScalars["4"] ?? safeValue, existing.delivery_pct ?? 0);
+        const clearedDel = !Object.prototype.hasOwnProperty.call(rawScalars, "4") && String(safeValue ?? "").trim() === "";
+        updatePatch.delivery_pct = clearedDel ? 0 : parseDeliveryFraction_(rawScalars["4"] ?? safeValue, existing.delivery_pct ?? 0);
       }
     } else {
       applyNormalizedCellWrite_(monthlyAmounts, customFormulas, String(colIdx), "Outgoings", r0, colIdx, safeValue);
@@ -363,7 +390,7 @@ export async function updateViewCellDirect({
 
     const split = splitEntityFormulasAndNotes({
       entityType: "outgoing_item",
-      record: { custom_formulas: customFormulas, cell_notes: existing.cell_notes || {} },
+      record: { custom_formulas: customFormulas, cell_notes: cellNotes },
       tabName: "Outgoings",
       colToYm: ymLookups.Outgoings.colToYm,
     });
@@ -376,6 +403,7 @@ export async function updateViewCellDirect({
         monthly_amounts: monthlyAmounts,
         monthly_ym_amounts: convertColMapToYmMap(monthlyAmounts, ymLookups.Outgoings.colToYm),
         custom_formulas: customFormulas,
+        cell_notes: cellNotes,
         field_formulas: split.fieldFormulas,
         field_notes: split.fieldNotes,
       })
@@ -433,7 +461,10 @@ export async function updateViewCellDirect({
 
     const rawScalars = existing.raw_scalars && typeof existing.raw_scalars === "object" ? { ...existing.raw_scalars } : {};
     const monthlyValues = resolveSemanticMonthlyColMap_(existing, "monthly_ym_values", "monthly_values", ymLookups.Budget.ymToCol);
-    const customFormulas = existing.custom_formulas && typeof existing.custom_formulas === "object" ? { ...existing.custom_formulas } : {};
+    const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(existing, {
+      entityType: "budget_item",
+      ymLookup: ymLookups.Budget,
+    });
     const r0 = rowNum - 1;
     const updatePatch = {};
 
@@ -445,11 +476,12 @@ export async function updateViewCellDirect({
         if (existing.section === "salary") updatePatch.equiv_salary = parseNumericOrDefault_(rawScalars["1"], 0);
         else if (existing.section === "making_up_cos") updatePatch.making_up_cos_pct = parseDeliveryFraction_(rawScalars["1"], 0);
       } else if (colIdx === 2 && existing.section === "salary") {
-        updatePatch.start_date = String(rawScalars["2"] ?? "").trim();
+        updatePatch.start_date = formatExcelSerialOrDateText_(rawScalars["2"] ?? "");
       } else if (colIdx === 3 && existing.section === "salary") {
-        updatePatch.end_date = String(rawScalars["3"] ?? "").trim();
+        updatePatch.end_date = formatExcelSerialOrDateText_(rawScalars["3"] ?? "");
       } else if (colIdx === 4) {
-        updatePatch.delivery_pct = parseDeliveryFraction_(rawScalars["4"] ?? safeValue, existing.delivery_pct ?? 0);
+        const clearedDel = !Object.prototype.hasOwnProperty.call(rawScalars, "4") && String(safeValue ?? "").trim() === "";
+        updatePatch.delivery_pct = clearedDel ? 0 : parseDeliveryFraction_(rawScalars["4"] ?? safeValue, existing.delivery_pct ?? 0);
       }
     } else {
       applyNormalizedCellWrite_(monthlyValues, customFormulas, String(colIdx), "Budget", r0, colIdx, safeValue);
@@ -462,7 +494,7 @@ export async function updateViewCellDirect({
 
     const split = splitEntityFormulasAndNotes({
       entityType: "budget_item",
-      record: { custom_formulas: customFormulas, cell_notes: existing.cell_notes || {} },
+      record: { custom_formulas: customFormulas, cell_notes: cellNotes },
       tabName: "Budget",
       colToYm: ymLookups.Budget.colToYm,
     });
@@ -475,6 +507,7 @@ export async function updateViewCellDirect({
         monthly_values: monthlyValues,
         monthly_ym_values: convertColMapToYmMap(monthlyValues, ymLookups.Budget.colToYm),
         custom_formulas: customFormulas,
+        cell_notes: cellNotes,
         field_formulas: split.fieldFormulas,
         field_notes: split.fieldNotes,
       })
@@ -520,6 +553,7 @@ export async function spreadViewRowDirect({
   startColIdx,
   endColIdx,
   values = [],
+  budgetItemUuid = null,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
@@ -527,17 +561,34 @@ export async function spreadViewRowDirect({
   const supabase = getSupabaseAdmin();
   const ymLookups = await loadClientYmLookups_(sbCtx, supabase);
 
-  let { data: existing, error: fErr } = await supabase
-    .from("pulse_budget_items")
-    .select("*")
-    .eq("client_id", sbCtx.clientId)
-    .eq("sheet_row_num", rowNum)
-    .maybeSingle();
-  if (fErr) throw new Error(`Failed loading Budget row ${rowNum}: ${fErr.message}`);
+  let existing = null;
+  if (budgetItemUuid && UUID_REGEX.test(String(budgetItemUuid))) {
+    const { data, error: uErr } = await supabase
+      .from("pulse_budget_items")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", budgetItemUuid)
+      .maybeSingle();
+    if (uErr) throw new Error(`Failed loading Budget item ${budgetItemUuid}: ${uErr.message}`);
+    existing = data;
+  }
+  if (!existing) {
+    const { data, error: fErr } = await supabase
+      .from("pulse_budget_items")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .eq("sheet_row_num", rowNum)
+      .maybeSingle();
+    if (fErr) throw new Error(`Failed loading Budget row ${rowNum}: ${fErr.message}`);
+    existing = data;
+  }
   if (!existing?.id) existing = await ensureBudgetRowDirect_(supabase, sbCtx, rowNum);
 
   const monthlyValues = resolveSemanticMonthlyColMap_(existing, "monthly_ym_values", "monthly_values", ymLookups.Budget.ymToCol);
-  const customFormulas = existing.custom_formulas && typeof existing.custom_formulas === "object" ? { ...existing.custom_formulas } : {};
+  const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(existing, {
+    entityType: "budget_item",
+    ymLookup: ymLookups.Budget,
+  });
   const safeValues = (values || []).map((v) => sanitizeFormulaInput(v ?? ""));
 
   for (let i = 0; i < safeValues.length; i++) {
@@ -548,7 +599,7 @@ export async function spreadViewRowDirect({
 
   const split = splitEntityFormulasAndNotes({
     entityType: "budget_item",
-    record: { custom_formulas: customFormulas, cell_notes: existing.cell_notes || {} },
+    record: { custom_formulas: customFormulas, cell_notes: cellNotes },
     tabName: "Budget",
     colToYm: ymLookups.Budget.colToYm,
   });
@@ -559,6 +610,7 @@ export async function spreadViewRowDirect({
       monthly_values: monthlyValues,
       monthly_ym_values: convertColMapToYmMap(monthlyValues, ymLookups.Budget.colToYm),
       custom_formulas: customFormulas,
+      cell_notes: cellNotes,
       field_formulas: split.fieldFormulas,
       field_notes: split.fieldNotes,
     })
@@ -656,35 +708,67 @@ export async function updateCellNoteDirect({
 
   if (targetTab === "Budget") {
     const ymLookups = await loadClientYmLookups_(sbCtx, supabase);
-    let { data: existing, error } = await supabase
-      .from("pulse_budget_items")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .eq("sheet_row_num", rowNum)
-      .maybeSingle();
-    if (error) throw new Error(`Failed loading Budget row ${rowNum}: ${error.message}`);
-    if (!existing?.id && BUDGET_SECTION_FOR_ROW_.has(rowNum)) {
-      existing = await ensureBudgetRowDirect_(supabase, sbCtx, rowNum);
+    if (BUDGET_SECTION_FOR_ROW_.has(rowNum)) {
+      let { data: existing, error } = await supabase
+        .from("pulse_budget_items")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .eq("sheet_row_num", rowNum)
+        .maybeSingle();
+      if (error) throw new Error(`Failed loading Budget row ${rowNum}: ${error.message}`);
+      if (!existing?.id) {
+        existing = await ensureBudgetRowDirect_(supabase, sbCtx, rowNum);
+      }
+
+      const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(existing, {
+        entityType: "budget_item",
+        ymLookup: ymLookups.Budget,
+      });
+      if (cleanNote) cellNotes[String(colIdx)] = cleanNote;
+      else delete cellNotes[String(colIdx)];
+
+      const split = splitEntityFormulasAndNotes({
+        entityType: "budget_item",
+        record: { custom_formulas: customFormulas, cell_notes: cellNotes },
+        tabName: "Budget",
+        colToYm: ymLookups.Budget.colToYm,
+      });
+
+      const { error: updErr } = await supabase
+        .from("pulse_budget_items")
+        .update({ cell_notes: cellNotes, custom_formulas: customFormulas, field_formulas: split.fieldFormulas, field_notes: split.fieldNotes })
+        .eq("id", existing.id)
+        .eq("client_id", sbCtx.clientId);
+      if (updErr) throw new Error(`Failed updating Budget note: ${updErr.message}`);
+    } else {
+      if (rowNum < 2 || rowNum > 300 || colIdx < 0 || colIdx > 60) return { handled: false };
+      let { data: nbRec, error: nbFetchErr } = await supabase
+        .from("pulse_nb_to_find")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .maybeSingle();
+      if (nbFetchErr) throw new Error(`Failed loading Budget rollup notes: ${nbFetchErr.message}`);
+      if (!nbRec?.id) {
+        nbRec = await ensureNbToFindRowDirect_(supabase, sbCtx);
+      }
+      const prevBudRollups = nbRec.budget_rollups && typeof nbRec.budget_rollups === "object"
+        ? JSON.parse(JSON.stringify(nbRec.budget_rollups))
+        : { rowCount: 260, rows: {} };
+      const notesMap = prevBudRollups.notes && typeof prevBudRollups.notes === "object"
+        ? { ...prevBudRollups.notes }
+        : {};
+      const noteKey = `${rowNum - 1}:${colIdx}`;
+      if (cleanNote) notesMap[noteKey] = cleanNote;
+      else delete notesMap[noteKey];
+      prevBudRollups.notes = notesMap;
+
+      const { error: nbUpdErr } = await supabase
+        .from("pulse_nb_to_find")
+        .update({ budget_rollups: prevBudRollups })
+        .eq("id", nbRec.id)
+        .eq("client_id", sbCtx.clientId);
+      if (nbUpdErr) throw new Error(`Failed updating Budget rollup note: ${nbUpdErr.message}`);
     }
-    if (!existing?.id) return { handled: false };
-
-    const cellNotes = existing.cell_notes && typeof existing.cell_notes === "object" ? { ...existing.cell_notes } : {};
-    if (cleanNote) cellNotes[String(colIdx)] = cleanNote;
-    else delete cellNotes[String(colIdx)];
-
-    const split = splitEntityFormulasAndNotes({
-      entityType: "budget_item",
-      record: { custom_formulas: existing.custom_formulas || {}, cell_notes: cellNotes },
-      tabName: "Budget",
-      colToYm: ymLookups.Budget.colToYm,
-    });
-
-    const { error: updErr } = await supabase
-      .from("pulse_budget_items")
-      .update({ cell_notes: cellNotes, field_notes: split.fieldNotes })
-      .eq("id", existing.id)
-      .eq("client_id", sbCtx.clientId);
-    if (updErr) throw new Error(`Failed updating Budget note: ${updErr.message}`);
 
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
       notesChangedTabs: ["Budget"],
@@ -706,20 +790,23 @@ export async function updateCellNoteDirect({
     if (error) throw new Error(`Failed loading Salaries row ${rowNum}: ${error.message}`);
     if (!existing?.id) return { handled: false };
 
-    const cellNotes = existing.cell_notes && typeof existing.cell_notes === "object" ? { ...existing.cell_notes } : {};
+    const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(existing, {
+      entityType: "employee",
+      ymLookup: ymLookups.Salaries,
+    });
     if (cleanNote) cellNotes[String(colIdx)] = cleanNote;
     else delete cellNotes[String(colIdx)];
 
     const split = splitEntityFormulasAndNotes({
       entityType: "employee",
-      record: { custom_formulas: existing.custom_formulas || {}, cell_notes: cellNotes },
+      record: { custom_formulas: customFormulas, cell_notes: cellNotes },
       tabName: "Salaries",
       colToYm: ymLookups.Salaries.colToKey,
     });
 
     const { error: updErr } = await supabase
       .from("pulse_employees")
-      .update({ cell_notes: cellNotes, field_notes: split.fieldNotes })
+      .update({ cell_notes: cellNotes, custom_formulas: customFormulas, field_formulas: split.fieldFormulas, field_notes: split.fieldNotes })
       .eq("id", existing.id)
       .eq("client_id", sbCtx.clientId);
     if (updErr) throw new Error(`Failed updating Salaries note: ${updErr.message}`);
@@ -734,29 +821,34 @@ export async function updateCellNoteDirect({
 
   if (targetTab === "NBtoFind") {
     const ymLookups = await loadClientYmLookups_(sbCtx, supabase);
-    const { data: nbRec, error } = await supabase
+    let { data: nbRec, error } = await supabase
       .from("pulse_nb_to_find")
       .select("*")
       .eq("client_id", sbCtx.clientId)
       .maybeSingle();
     if (error) throw new Error(`Failed loading NBtoFind record: ${error.message}`);
-    if (!nbRec?.id) return { handled: false };
+    if (!nbRec?.id) {
+      nbRec = await ensureNbToFindRowDirect_(supabase, sbCtx);
+    }
 
-    const cellNotes = nbRec.cell_notes && typeof nbRec.cell_notes === "object" ? { ...nbRec.cell_notes } : {};
+    const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(nbRec, {
+      entityType: "nb_to_find",
+      ymLookup: ymLookups.NBtoFind,
+    });
     const noteKey = `${rowNum - 1}:${colIdx}`;
     if (cleanNote) cellNotes[noteKey] = cleanNote;
     else delete cellNotes[noteKey];
 
     const split = splitEntityFormulasAndNotes({
       entityType: "nb_to_find",
-      record: { custom_formulas: nbRec.custom_formulas || {}, cell_notes: cellNotes },
+      record: { custom_formulas: customFormulas, cell_notes: cellNotes },
       tabName: "NBtoFind",
       colToYm: ymLookups.NBtoFind.colToYm,
     });
 
     const { error: updErr } = await supabase
       .from("pulse_nb_to_find")
-      .update({ cell_notes: cellNotes, field_notes: split.fieldNotes })
+      .update({ cell_notes: cellNotes, custom_formulas: customFormulas, field_formulas: split.fieldFormulas, field_notes: split.fieldNotes })
       .eq("id", nbRec.id)
       .eq("client_id", sbCtx.clientId);
     if (updErr) throw new Error(`Failed updating NBtoFind note: ${updErr.message}`);
@@ -941,7 +1033,7 @@ export async function updateCellNoteDirect({
   }
 
   if (targetTab === "Cash") {
-    if (rowNum < 1 || rowNum > 80 || colIdx < 1 || colIdx > 50) return { handled: false };
+    if (rowNum < 2 || rowNum > 76 || colIdx < 1 || colIdx > 36) return { handled: false };
     const [{ data: cashBp }, adjRows] = await Promise.all([
       getLiveClientTabGrid_(sbCtx, "Cash", { valuesOnly: false, includeNotes: true }).catch(() => ({ data: null })),
       fetchAllClientRowsPaged_(() =>
@@ -1010,10 +1102,23 @@ export async function addZeroBudgetCategoriesDirect({
     if (op.mode === "insert") {
       const monthlyValues = {};
       for (const cIdx of op.fillCols) monthlyValues[String(cIdx)] = 0;
-      const rawScalars = { "0": sanitizeFormulaInput(op.category), "4": 0 };
+      const rawScalars = { "4": 0 };
+      const customFormulas = {};
+      applyNormalizedCellWrite_(
+        rawScalars,
+        customFormulas,
+        "0",
+        "Budget",
+        op.sheetRow - 1,
+        0,
+        formatTextForSheetUserEntered(sanitizeFormulaInput(op.category))
+      );
+      delete customFormulas["0"];
+      delete customFormulas["fg:0"];
+      const cleanCategoryName = stripSheetTextEscape(String(rawScalars["0"] ?? op.category ?? "")).trim();
       const split = splitEntityFormulasAndNotes({
         entityType: "budget_item",
-        record: { custom_formulas: {}, cell_notes: {} },
+        record: { custom_formulas: customFormulas, cell_notes: {} },
         tabName: "Budget",
         colToYm: ymLookups.Budget.colToYm,
       });
@@ -1023,7 +1128,7 @@ export async function addZeroBudgetCategoriesDirect({
         section: "expense",
         sort_order: op.sheetRow,
         sheet_row_num: op.sheetRow,
-        name: sanitizeFormulaInput(op.category),
+        name: cleanCategoryName,
         equiv_salary: 0,
         start_date: "",
         end_date: "",
@@ -1033,7 +1138,7 @@ export async function addZeroBudgetCategoriesDirect({
         monthly_ym_values: convertColMapToYmMap(monthlyValues, ymLookups.Budget.colToYm),
         fy_totals: {},
         raw_scalars: rawScalars,
-        custom_formulas: {},
+        custom_formulas: customFormulas,
         cell_notes: {},
         field_formulas: split.fieldFormulas,
         field_notes: split.fieldNotes,
@@ -1132,6 +1237,7 @@ export async function saveCashflowReconCellsDirect({
     const tmpFormObj = {};
     const norm = applyNormalizedCellWrite_(tmpValObj, tmpFormObj, "v", "Cash", rowNum - 1, colIdx, safeValue);
     if (norm.formula) {
+      delete rec._preserveTombstone;
       rec.formula = norm.formula;
       if (cashSemanticReady) {
         rec.semantic_formula = compileCashSemanticFormula(norm.formula, rowNum, colIdx);
@@ -1152,7 +1258,13 @@ export async function saveCashflowReconCellsDirect({
       }
       const CASH_USER_ADJ_ROWS = new Set([7, 9, 11, 13, 15, 17, 20, 22, 25, 27, 29, 30, 36]);
       const isClearedCoreRow = norm.value === "" && !CASH_USER_ADJ_ROWS.has(rowNum);
-      rec.raw_value = norm.value === "" ? (isClearedCoreRow ? "" : null) : norm.value;
+      if (isClearedCoreRow) {
+        rec._preserveTombstone = true;
+        rec.raw_value = "";
+      } else {
+        delete rec._preserveTombstone;
+        rec.raw_value = norm.value === "" ? null : norm.value;
+      }
       rec.numeric_value = norm.value === "" ? null : parseNullableNumeric_(norm.value);
     }
   }
@@ -1415,10 +1527,28 @@ export async function importPayrollMonthDirect({
         .insert({
           client_id: sbCtx.clientId,
           client_name: sbCtx.clientName,
-          sort_order: sheetRow,
+          sort_order: Math.max(0, sheetRow - 4),
           sheet_row_num: sheetRow,
           employee_name: emp.mappedName,
+          role_title: "",
+          fte_salary: 0,
+          fte: 1,
+          start_date: "",
+          end_date: "",
+          delivery_pct: 0,
+          student_loan_plan: "",
+          pension_pct: "",
+          monthly_overrides: {},
+          monthly_forecasts: {},
+          monthly_effective: {},
+          monthly_ym_overrides: {},
+          monthly_ym_forecasts: {},
+          monthly_ym_effective: {},
           raw_scalars: { "0": emp.mappedName },
+          custom_formulas: {},
+          cell_notes: {},
+          field_formulas: {},
+          field_notes: {},
         })
         .select("*")
         .single();
@@ -1516,15 +1646,26 @@ export async function importPayrollMonthDirect({
     (await getLiveClientTabGrid_(sbCtx, "Salaries", { includeNotes: true }).catch(() => null))?.data?.values_grid ||
     salTop;
 
+  let salCurrencySymbol = "£";
+  try {
+    const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+    const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
+    const symRaw = String(tki?.currency_symbol || "").trim();
+    const curRaw = String(tki?.primary_currency || "").trim().toUpperCase();
+    if (symRaw === "$" || curRaw === "USD") salCurrencySymbol = "$";
+    else if (symRaw === "€" || curRaw === "EUR") salCurrencySymbol = "€";
+    else if (symRaw) salCurrencySymbol = symRaw;
+  } catch { }
+
   const parseNum = (v) => (typeof v === "number" ? v : parseFloat(String(v || "").replace(/[^0-9.-]/g, "")) || 0);
   const rawRow55 = [0, 1, 2, 3, 4, 5, 6].map((idx) => parseNum(updatedSalGrid[54]?.[startColIdx0 + idx]));
   let sheetTotalsRawValues = [0, 0, 0, 0, 0, 0, 0];
-  let sheetTotalsFormattedValues = ["£0.00", "£0.00", "£0.00", "£0.00", "£0.00", "£0.00", "£0.00"];
+  let sheetTotalsFormattedValues = Array(7).fill(`${salCurrencySymbol}0.00`);
   const maxEmpEndRowIdx = Math.min(updatedSalGrid.length - 1, Math.max(52, maxAssignedSheetRow - 1));
   if (rawRow55.some((v) => Math.abs(v) > 0.001)) {
     sheetTotalsRawValues = rawRow55.map((v) => Math.round(v * 100) / 100);
     sheetTotalsFormattedValues = sheetTotalsRawValues.map(
-      (v) => `£${v.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+      (v) => `${salCurrencySymbol}${v.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
     );
   } else {
     const computedSums = [0, 0, 0, 0, 0, 0, 0];
@@ -1534,7 +1675,7 @@ export async function importPayrollMonthDirect({
     }
     sheetTotalsRawValues = computedSums.map((v) => Math.round(v * 100) / 100);
     sheetTotalsFormattedValues = sheetTotalsRawValues.map(
-      (v) => `£${v.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+      (v) => `${salCurrencySymbol}${v.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
     );
   }
 

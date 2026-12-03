@@ -2,6 +2,7 @@ import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../.
 import { getSheetsClient, withRetry, getSheetTitles, extractSheetIdFromUrl } from "../../../services/sheetsClient.js";
 import { verifyUserAuthorizedForSheet, unwrapSheetId, canViewSalariesAndDividends } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
+import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { resolvePortalCache } from "../../../services/cacheService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { hasNBToFindInBudget } from "../../../services/deepDiveHelper.js";
@@ -48,10 +49,16 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
     _forceFinancialsReadMode === "grid" || _forceFinancialsReadMode === "relational"
       ? _forceFinancialsReadMode
       : forceMode;
+  const isPureRel = Boolean(
+    sbCtx?.phase9CalcMode === "pure_relational" ||
+    sbCtx?.gridStorageRetired === true ||
+    forceMode === "relational" ||
+    forceFinMode === "relational"
+  );
   const useRelReads = forceMode
     ? forceMode === "relational"
-    : Boolean(sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational" && sbCtx?.clientId);
-  const useRelFinReads = canUseRelationalFinancialViewReads(sbCtx, forceFinMode);
+    : Boolean((isPureRel || (sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational")) && sbCtx?.clientId);
+  const useRelFinReads = isPureRel || canUseRelationalFinancialViewReads(sbCtx, forceFinMode);
 
   let budgetDisp = [];
   let actualsDisp = [];
@@ -74,10 +81,10 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
       if (b?.sheet_row_num && b?.id) budgetUuidByRow.set(Number(b.sheet_row_num), b.id);
     }
 
-    if (finRes?.tabs?.Performance) {
-      const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: finRes.bundle });
+    if (finRes?.tabs?.Performance || isPureRel) {
+      const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: finRes?.bundle });
       const hasBudgetMeta = kiCtx?.tabMeta?.Budget?.present;
-      if (hasBudgetMeta === false && !relBundle?.rollups?._budgetRollups) {
+      if (!isPureRel && hasBudgetMeta === false && !relBundle?.rollups?._budgetRollups) {
         return {
           _skipCache: true,
           _noBudgetTab: true,
@@ -85,20 +92,23 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
         };
       }
       usedRelActuals = true;
-      actualsDisp = sliceFinancialTabValues(finRes.tabs.Performance, "Performance", {
-        startRow0: 0,
-        endRow0: 46,
-        startCol0: 0,
-        endCol0: 49,
-        formatted: true,
-      });
+      actualsDisp = finRes?.tabs?.Performance
+        ? sliceFinancialTabValues(finRes.tabs.Performance, "Performance", {
+            startRow0: 0,
+            endRow0: 46,
+            startCol0: 0,
+            endCol0: 49,
+            formatted: true,
+          })
+        : [];
       mode = kiCtx.revenueFocus || "Revenue";
       rawDirectCostsMode = kiCtx.directCostsMode || "Contractors";
     } else {
+      const activeSheets = sheets || (await getSheetsClient());
       const [existingTitles, formattedBatchResp] = await Promise.all([
-        getSheetTitles(sheets, clientSheetId),
+        getSheetTitles(activeSheets, clientSheetId),
         withRetry(() =>
-          sheets.spreadsheets.values.batchGet({
+          activeSheets.spreadsheets.values.batchGet({
             spreadsheetId: clientSheetId,
             ranges: ["Performance!A1:AX47", "KeyInfo!B15", "KeyInfo!D8"],
             valueRenderOption: "FORMATTED_VALUE",
@@ -117,14 +127,15 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
       rawDirectCostsMode = String(formattedBatchResp.data?.valueRanges?.[2]?.values?.[0]?.[0] || "Contractors").trim();
     }
 
-    if (relBundle?.rollups?._budgetRollups) {
+    if (relBundle?.rollups?._budgetRollups || (isPureRel && relBundle)) {
       usedRelReads = true;
       const budState = reconstructRelationalTabFromBundle(relBundle, "Budget");
       budgetDisp = sliceRelationalTabValues(budState, "Budget", { startRow0: 0, endRow0: 46, startCol0: 0, endCol0: 49, formatted: true });
       budgetMath = sliceRelationalTabValues(budState, "Budget", { startRow0: 0, endRow0: 46, startCol0: 0, endCol0: 49, formatted: false });
     }
   } else {
-    const existingTitles = await getSheetTitles(sheets, clientSheetId);
+    const activeSheets = sheets || (await getSheetsClient());
+    const existingTitles = await getSheetTitles(activeSheets, clientSheetId);
     if (!existingTitles.has("Budget")) {
       return {
         _skipCache: true,
@@ -135,9 +146,10 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
   }
 
   if (!usedRelReads) {
+    const activeSheets = sheets || (await getSheetsClient());
     const [formattedBatchResp, mathResp, fetchedLookup] = await Promise.all([
       withRetry(() =>
-        sheets.spreadsheets.values.batchGet({
+        activeSheets.spreadsheets.values.batchGet({
           spreadsheetId: clientSheetId,
           ranges: usedRelActuals
             ? ["Budget!A1:AX47"]
@@ -146,7 +158,7 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
         })
       ),
       withRetry(() =>
-        sheets.spreadsheets.values.get({
+        activeSheets.spreadsheets.values.get({
           spreadsheetId: clientSheetId,
           range: "Budget!A1:AX47",
           valueRenderOption: "UNFORMATTED_VALUE",
@@ -325,10 +337,13 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, error: "Invalid clientSheetId" });
   }
 
-  const sheets = await getSheetsClient();
-
-  // Universal Fail-Closed Authorization Guard: binds sheetId to tenant identity
-  const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
+  // Universal Fail-Closed Authorization Guard: binds sheetId to tenant identity (Supabase-first, zero-Sheets in pure_relational)
+  let sheets = null;
+  let auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
+  if (!auth.authorized && auth.status === 403 && !(await isSupabaseControlPlaneActive().catch(() => false))) {
+    sheets = await getSheetsClient();
+    auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
+  }
   if (!auth.authorized) {
     return res.status(auth.status || 403).json({
       success: false,

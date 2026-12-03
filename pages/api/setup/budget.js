@@ -14,7 +14,6 @@ import {
   canAccessPma,
   isReadOnlySession,
 } from "../../../services/userPermissions.js";
-import { getSheetsClient } from "../../../services/sheetsClient.js";
 import {
   pullBudgetSetupData,
   saveBudgetSetupData,
@@ -47,8 +46,8 @@ export default async function handler(req, res) {
     return res.status(403).json({ success: false, error: "Access denied: PMA configuration requires staff privileges." });
   }
 
-  if (!assertTrustedOrigin(req)) {
-    return res.status(403).json({ success: false, error: "Untrusted request origin." });
+  if (!assertTrustedOrigin(req, res)) {
+    return;
   }
 
   if (isReadOnlySession(sessionUser)) {
@@ -93,11 +92,9 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, error: "No Master workspace configured for this client." });
   }
 
-  const sheets = await getSheetsClient();
   const binding = await assertSetupClientSheetBinding(sessionUser, {
     clientName,
     masterSheetId: resolvedMasterId,
-    sheets,
   });
   if (!binding.authorized) {
     return res.status(binding.status || 403).json({ success: false, error: binding.error || "Access denied to this client." });

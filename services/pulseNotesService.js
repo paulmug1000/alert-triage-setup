@@ -1499,7 +1499,7 @@ export async function relinkNotesForJobChange({
     const activeJobKey = newJobKey || oldJobKey;
     if (!activeJobKey) return;
 
-    // 1. Relink job notes & child parent_entity_key if job key changed
+    // 1. Relink job notes & child parent_entity_key if job key changed, or refresh entity_label when job renamed
     if (oldJobKey && newJobKey && oldJobKey !== newJobKey) {
       await sb
         .from("pulse_notes")
@@ -1534,6 +1534,16 @@ export async function relinkNotesForJobChange({
           })
           .eq("id", ch.id);
       }
+    } else if (newJobLabel) {
+      await sb
+        .from("pulse_notes")
+        .update({
+          entity_label: String(newJobLabel).slice(0, MAX_LABEL_LEN),
+        })
+        .ilike("client_name", escapeIlikeExact(clientName))
+        .eq("entity_type", "job")
+        .eq("entity_key", activeJobKey)
+        .is("deleted_at", null);
     }
 
     // 2. Re-sync slot & fingerprint metadata for child invoice / expense notes under activeJobKey
@@ -1547,6 +1557,8 @@ export async function relinkNotesForJobChange({
 
     if (!Array.isArray(children) || children.length === 0) return;
 
+    const claimedInvoiceIndices = new Set();
+    const claimedExpenseIndices = new Set();
     for (const note of children) {
       const meta = note.context_meta && typeof note.context_meta === "object" ? { ...note.context_meta } : {};
       if (note.entity_type === "invoice" && Array.isArray(invoices) && invoices.length > 0) {
@@ -1557,19 +1569,21 @@ export async function relinkNotesForJobChange({
 
         let matchIdx = -1;
         if (noteRef) {
-          matchIdx = invoices.findIndex((inv) => normalizeNoteSegment(inv?.ref) === noteRef);
+          matchIdx = invoices.findIndex((inv, idx) => !claimedInvoiceIndices.has(idx) && normalizeNoteSegment(inv?.ref) === noteRef);
         }
         if (matchIdx === -1 && nAmt && nDate) {
           matchIdx = invoices.findIndex(
-            (inv) =>
+            (inv, idx) =>
+              !claimedInvoiceIndices.has(idx) &&
               normalizeAmountFingerprint(inv?.amount) === nAmt &&
               normalizeDateFingerprint(inv?.sendDate) === nDate
           );
         }
-        if (matchIdx === -1 && nSlot && invoices[nSlot - 1]) {
+        if (matchIdx === -1 && nSlot && invoices[nSlot - 1] && !claimedInvoiceIndices.has(nSlot - 1)) {
           matchIdx = nSlot - 1;
         }
         if (matchIdx !== -1) {
+          claimedInvoiceIndices.add(matchIdx);
           const inv = invoices[matchIdx];
           const nextSlot = matchIdx + 1;
           const newRef = normalizeNoteSegment(inv?.ref || "");
@@ -1599,26 +1613,29 @@ export async function relinkNotesForJobChange({
 
         let matchIdx = -1;
         if (noteAppId) {
-          matchIdx = directExpenses.findIndex((exp) => normalizeNoteSegment(exp?.appId) === noteAppId);
+          matchIdx = directExpenses.findIndex((exp, idx) => !claimedExpenseIndices.has(idx) && normalizeNoteSegment(exp?.appId) === noteAppId);
         }
         if (matchIdx === -1 && nDesc && nAmt) {
           matchIdx = directExpenses.findIndex(
-            (exp) =>
+            (exp, idx) =>
+              !claimedExpenseIndices.has(idx) &&
               normalizeNoteSegment(exp?.desc || exp?.description) === nDesc &&
               normalizeAmountFingerprint(exp?.amount) === nAmt
           );
         }
         if (matchIdx === -1 && nAmt && nDate) {
           matchIdx = directExpenses.findIndex(
-            (exp) =>
+            (exp, idx) =>
+              !claimedExpenseIndices.has(idx) &&
               normalizeAmountFingerprint(exp?.amount) === nAmt &&
               normalizeDateFingerprint(exp?.recDate || exp?.sendDate) === nDate
           );
         }
-        if (matchIdx === -1 && nSlot && directExpenses[nSlot - 1]) {
+        if (matchIdx === -1 && nSlot && directExpenses[nSlot - 1] && !claimedExpenseIndices.has(nSlot - 1)) {
           matchIdx = nSlot - 1;
         }
         if (matchIdx !== -1) {
+          claimedExpenseIndices.add(matchIdx);
           const exp = directExpenses[matchIdx];
           const nextSlot = matchIdx + 1;
           const newAppId = normalizeNoteSegment(exp?.appId || "");

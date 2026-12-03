@@ -35,6 +35,7 @@ const {
 const {
   handleGetRetainerJobs,
   executeChangeRetainerStartDate,
+  handleChangeRetainerMonthlyAmount,
   handleTidyUpRetainers,
   handleDeleteRetainer,
 } = await import("../../services/retainers.js");
@@ -484,7 +485,7 @@ test("Cat14.2: Fixed Start/End date shifts (relocations, notes, 0-day, JC), Send
       raw_scalars: {},
       custom_formulas: {},
       extra_fields: {},
-      cell_notes: {},
+      cell_notes: { "1:34": "KEEP_OFFSET_1_NOTE", "2:34": "STALE_OFFSET_2_NOTE" },
       field_formulas: {},
       field_notes: {},
     },
@@ -769,12 +770,12 @@ test("Cat14.2: Fixed Start/End date shifts (relocations, notes, 0-day, JC), Send
   assert.equal(shiftedLead.cell_notes?.["0"], "Lead cell note");
   assert.ok(retAInvs.some((i) => i.id !== realNoRefInvId && i.days_to_pay === 0), "0-day defaultDaysToPay preserved");
 
-  // 2. Non-admin blocked start date move later than Mar real invoice -> Rule 13 clean error
+  // 2. Non-admin blocked start date move later than Mar real invoice (beyond 1-month grace window) -> Rule 13 clean error
   const blockedStartRes = await changeRetainerStartDateDirect({
     clientSheetId: f.clientSheetId,
     clientName: f.clientName,
     jobUuid: retAId,
-    newStartDate: "1-Apr-2026",
+    newStartDate: "1-May-2026",
     isAdmin: false,
   });
   assert.equal(blockedStartRes.success, false);
@@ -807,10 +808,10 @@ test("Cat14.2: Fixed Start/End date shifts (relocations, notes, 0-day, JC), Send
   assert.equal(endRes.success, true);
   assert.equal(endRes.trimmed, 1);
   const retBAfter = supabase.__getRows("pulse_jobs").find((j) => j.id === retBId);
-  assert.equal(retBAfter.jc_end_date, "31-Jan-2026");
+  assert.equal(retBAfter.jc_end_date, "31-Jan-26");
   assert.equal(retBAfter.custom_formulas?.["0:38"], "=G12", "JC AM formula preserved");
 
-  // 5. changeRetainerMonthlyAmountDirect Mode A non-admin block (Rule 13) + Mode B split (post-repack source deletion preserves neighbor!)
+  // 5. changeRetainerMonthlyAmountDirect Mode A & Mode B non-admin block (Rule 13 via handleChangeRetainerMonthlyAmount) + Mode B split (post-repack source deletion preserves neighbor & prunes oldJob.cell_notes!)
   const amtBlocked = await changeRetainerMonthlyAmountDirect({
     clientSheetId: f.clientSheetId,
     clientName: f.clientName,
@@ -821,6 +822,28 @@ test("Cat14.2: Fixed Start/End date shifts (relocations, notes, 0-day, JC), Send
   });
   assert.equal(amtBlocked.success, false);
   assert.equal(/\brow\s+\d+/i.test(amtBlocked.error), false);
+
+  const amtFutureRes = makeMockRes();
+  await handleChangeRetainerMonthlyAmount(
+    {
+      body: {
+        clientSheetId: f.clientSheetId,
+        clientName: f.clientName,
+        jobUuid: retCId,
+        changeMonth: 5, // Jun 2026 (unprovisioned future month)
+        changeYear: 2026,
+        newMonthlyAmount: 1500,
+      },
+      _liveSessionUser: { email: "cm@test.co", isAdmin: false, role: "ClientManager" },
+    },
+    amtFutureRes,
+    rawSheets
+  );
+  assert.equal(amtFutureRes.statusCode, 400);
+  assert.equal(amtFutureRes.body.success, false);
+  assert.equal(amtFutureRes.body.blocked, true);
+  assert.equal(/\brow\b/i.test(amtFutureRes.body.error), false, "Non-admin Mode B error must not leak 'row'");
+  assert.equal(/parent row|invoice row/i.test(amtFutureRes.body.error), false);
 
   const splitAmtRes = await changeRetainerMonthlyAmountDirect({
     clientSheetId: f.clientSheetId,
@@ -841,8 +864,13 @@ test("Cat14.2: Fixed Start/End date shifts (relocations, notes, 0-day, JC), Send
   const allJobsAfterSplit = supabase.__getRows("pulse_jobs");
   assert.equal(allJobsAfterSplit.some((j) => j.id === standaloneSrcId), false, "Source standalone job deleted cleanly");
   assert.equal(allJobsAfterSplit.some((j) => j.id === neighborJobId), true, "Neighbor job at row 26 MUST NOT be deleted!");
+  const oldSplitJob = allJobsAfterSplit.find((j) => j.id === retCId);
+  assert.ok(oldSplitJob, "Old retainer job still present");
+  assert.equal(oldSplitJob.cell_notes?.["2:34"], undefined, "Mode B split must prune split-row cell_notes on oldJob");
+  assert.equal(oldSplitJob.cell_notes?.["1:34"], "KEEP_OFFSET_1_NOTE", "Mode B split preserves cell_notes before splitOffset");
   const newSplitJob = allJobsAfterSplit.find((j) => j.job_name === "Split Retainer (Feb 2026-)");
   assert.ok(newSplitJob, "Split child job created");
+  assert.equal(newSplitJob.cell_notes?.["1:34"], "STALE_OFFSET_2_NOTE", "Moved child row note retained on newJob");
   const movedSplitInv = supabase.__getRows("pulse_job_invoices").find((i) => i.id === cInv2Id);
   assert.equal(movedSplitInv.job_id, newSplitJob.id);
   assert.equal(movedSplitInv.days_to_pay, 0);
@@ -854,13 +882,13 @@ test("Cat14.2: Fixed Start/End date shifts (relocations, notes, 0-day, JC), Send
   assert.equal(rawSheets.__calls.length, 0);
 });
 
-test("Cat14.3: computeRetainerAlertResolutionDirect (Slot 2 match, unmatched null, labels) + computeRetainerSplitInvoicePreviewDirect + applyRetainerSplitInvoiceDirect (JC Mode 3, 0-day, periodId)", async () => {
+test("Cat14.3: computeRetainerAlertResolutionDirect (Slot 2 match, unmatched null, labels) + computeRetainerSplitInvoicePreviewDirect + applyRetainerSplitInvoiceDirect (JC Mode 3, tolerance lookup, periodId)", async () => {
   const f = buildPureRelationalPhase9TenantFixture();
   f.tables.pulse_master_sync_configs = [
     {
       client_id: f.clientId,
       client_name: f.clientName,
-      data_chg_alert_grid: makeBlankDataChgGrid(28, 0, 28), // B52 = 0
+      data_chg_alert_grid: makeBlankDataChgGrid(28, 14, 28), // B52 = 14 (non-default tolerance verification)
     },
   ];
   const jcRetId = makeSyntheticUuid(94201);
@@ -1095,7 +1123,7 @@ test("Cat14.3: computeRetainerAlertResolutionDirect (Slot 2 match, unmatched nul
   assert.equal(preview.missingRowPeriodLabel, "Apr 2026");
   assert.equal(typeof preview.existingJobInfo.currentRevenue, "string");
 
-  // 4. applyRetainerSplitInvoiceDirect Mode 3 on JobCosting via retainerPeriodId + 0-day tolerance
+  // 4. applyRetainerSplitInvoiceDirect Mode 3 on JobCosting via retainerPeriodId + tolerance lookup (B52=14)
   const applyRes = await applyRetainerSplitInvoiceDirect({
     clientSheetId: f.clientSheetId,
     clientName: f.clientName,
@@ -1117,7 +1145,7 @@ test("Cat14.3: computeRetainerAlertResolutionDirect (Slot 2 match, unmatched nul
   assert.equal(extraJob.is_job_costing, true);
   assert.equal(extraJob.jc_job_revenue, 600);
   const extraInv = supabase.__getRows("pulse_job_invoices").find((i) => i.job_id === extraJob.id);
-  assert.equal(extraInv.days_to_pay, 0);
+  assert.equal(extraInv.days_to_pay, 14);
 
   assert.equal(rawSheets.__calls.length, 0);
 });
@@ -1183,6 +1211,7 @@ test("Cat14.4: Variable Retainer empty pure_relational JC create, confirmPortalJ
     field_notes: {},
   });
 
+  const pipeVarSeed = structuredClone(f.tables.pulse_jobs[0]);
   const { rawSheets, supabase } = makeStrictHarness(f);
   rawSheets.__failNext({ method: "*", error: new Error("FATAL: Sheets called in Cat14.4") });
 
@@ -1196,6 +1225,9 @@ test("Cat14.4: Variable Retainer empty pure_relational JC create, confirmPortalJ
   assert.equal(confVarRes.handled, true);
   assert.equal(confVarRes.success, true);
   assert.equal(confVarRes.isVariableRetainer, true);
+  const confirmedFromPipeJc = supabase.__getRows("pulse_jobs").filter((j) => j.tab_type === "confirmed");
+  assert.ok(confirmedFromPipeJc.length >= 2);
+  assert.ok(confirmedFromPipeJc.every((j) => j.is_job_costing === true), "JC PipeVar promotion preserves is_job_costing");
 
   // 2. createVariableRetainerSeriesDirect with 0-day invoice on JC pure_relational
   const createVarRes = await createVariableRetainerSeriesDirect({
@@ -1288,6 +1320,35 @@ test("Cat14.4: Variable Retainer empty pure_relational JC create, confirmPortalJ
   assert.equal(marAfter.jc_contractor_costs, 450);
 
   assert.equal(rawSheets.__calls.length, 0);
+
+  // 5. Confirm Pipeline Variable Retainer (is_job_costing: true) into empty Confirmed when tenant_key_info.job_costing_style = "Standard"!
+  {
+    const fStdKi = buildPureRelationalPhase9TenantFixture();
+    fStdKi.tables.pulse_jobs = [{ ...pipeVarSeed, raw_scalars: {} }];
+    fStdKi.tables.pulse_job_invoices = [];
+    fStdKi.tables.tenant_key_info[0].job_costing_style = "Standard";
+    fStdKi.tables.pulse_master_sync_configs = f.tables.pulse_master_sync_configs;
+    const { rawSheets: stdRawSheets, supabase: stdSb } = makeStrictHarness(fStdKi);
+    stdRawSheets.__failNext({ method: "*", error: new Error("FATAL: Sheets called in Cat14.4 (Standard KeyInfo JC PipeVar)") });
+    const confStdRes = await confirmPortalJobDirect({
+      clientSheetId: fStdKi.clientSheetId,
+      clientName: fStdKi.clientName,
+      jobUuid: pipeVarId,
+      isAdmin: true,
+    });
+    assert.equal(confStdRes.handled, true);
+    assert.equal(confStdRes.success, true);
+    assert.equal(confStdRes.isVariableRetainer, true);
+    const stdConfirmedJobs = stdSb.__getRows("pulse_jobs").filter((j) => j.tab_type === "confirmed");
+    assert.ok(stdConfirmedJobs.length >= 2, "Confirmed month jobs created");
+    for (const cm of stdConfirmedJobs) {
+      assert.equal(cm.is_job_costing, true, "useJobCostingCols preserves is_job_costing even when tenant_key_info is Standard");
+      assert.ok(cm.jc_start_date, "jc_start_date populated");
+      assert.ok(cm.jc_end_date, "jc_end_date populated");
+      assert.equal(cm.jc_job_revenue, 2000);
+    }
+    assert.equal(stdRawSheets.__calls.length, 0);
+  }
 });
 
 test("Cat14.5: saveVariableRetainerSeriesDirect (in-place UUID/note preservation, relinkNotesForJobChange, 0-day, JC, trim) & convertJobToVariableRetainerDirect (Month 1 note relink, Pipeline null likelihood)", async () => {

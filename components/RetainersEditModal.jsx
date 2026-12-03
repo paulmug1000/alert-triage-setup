@@ -2,6 +2,7 @@ import React from "react";
 import Spinner from "./Spinner";
 import DateInput from "./DateInput";
 import ConvertVariableRetainerModal from "./ConvertVariableRetainerModal";
+import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import { useAuth } from "../hooks/useAuth";
 import {
   isPlaceholderInvoice,
@@ -154,6 +155,7 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
     return init;
   });
   const [savingMonthRow, setSavingMonthRow] = React.useState(null);
+  const [formulaOverridePrompt, setFormulaOverridePrompt] = React.useState(null);
 
   const close = () => { if (!saving && !deleting) onClose(); };
 
@@ -446,7 +448,8 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
     }
   };
 
-  const saveVariableMonthOverride = async (mr, resetToBase = false) => {
+  const saveVariableMonthOverride = async (mr, resetToBase = false, confirmFormulaOverride = false) => {
+    const isConfirmedOverride = confirmFormulaOverride === true;
     setError("");
     const draft = monthDrafts[mr.rowNum] || {};
     const revVal = parseFloat(draft.revenue);
@@ -472,9 +475,19 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
           revenue: resetToBase ? undefined : revVal,
           directCosts: resetToBase ? undefined : dcVal,
           resetToBase,
+          ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
         }),
       });
       const data = await res.json();
+      if (data?.requiresFormulaOverride) {
+        setFormulaOverridePrompt({
+          conflicts: data.formulaConflicts || [],
+          message: data.error || "",
+          mr,
+          resetToBase,
+        });
+        return;
+      }
       if (!data.success) {
         setError(data.error || "Failed to update month.");
         return;
@@ -990,6 +1003,21 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
           />
         );
       })()}
+      <FormulaOverrideConfirmModal
+        isOpen={Boolean(formulaOverridePrompt)}
+        conflicts={formulaOverridePrompt?.conflicts || []}
+        message={formulaOverridePrompt?.message || ""}
+        isAdmin={isSysAdmin}
+        saving={savingMonthRow !== null}
+        onCancel={() => setFormulaOverridePrompt(null)}
+        onConfirm={() => {
+          const prompt = formulaOverridePrompt;
+          setFormulaOverridePrompt(null);
+          if (prompt?.mr) {
+            saveVariableMonthOverride(prompt.mr, Boolean(prompt.resetToBase), true);
+          }
+        }}
+      />
     </div>
   );
 }

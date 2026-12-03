@@ -7,7 +7,6 @@ import {
 } from "../../../services/salariesService.js";
 import { getClients } from "../../../services/workspaces.js";
 import { assertSetupClientSheetBinding, canAccessPma, isReadOnlySession } from "../../../services/userPermissions.js";
-import { getSheetsClient } from "../../../services/sheetsClient.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
@@ -54,12 +53,10 @@ export default async function handler(req, res) {
       });
     }
 
-    const sheets = await getSheetsClient();
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
       clientName,
       masterSheetId,
       clientSheetId,
-      sheets,
     });
     if (!bindAuth.authorized) {
       return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
@@ -78,8 +75,33 @@ export default async function handler(req, res) {
       if (!sessionUser.isAdmin && data) {
         const cleanData = {
           ...data,
+          employees: Array.isArray(data.employees)
+            ? data.employees.map(({ sheetRow: _sr, ...empRest }) => empRest)
+            : data.employees,
+          months: Array.isArray(data.months)
+            ? data.months.map(({ colStartLetter: _csl, colEndLetter: _cel, ...mRest }) => mRest)
+            : data.months,
+          dividends: data.dividends
+            ? {
+                ...data.dividends,
+                fyConfigs: Array.isArray(data.dividends.fyConfigs)
+                  ? data.dividends.fyConfigs.map(({ totalColLetter: _tcl, monthCols, ...fyRest }) => ({
+                      ...fyRest,
+                      monthCols: Array.isArray(monthCols)
+                        ? monthCols.map(({ colLetter: _cl, ...mcRest }) => mcRest)
+                        : monthCols,
+                    }))
+                  : data.dividends.fyConfigs,
+                row118: data.dividends.row118
+                  ? (({ sheetRow: _sr1, ...rRest }) => rRest)(data.dividends.row118)
+                  : data.dividends.row118,
+                row119: data.dividends.row119
+                  ? (({ sheetRow: _sr2, ...rRest }) => rRest)(data.dividends.row119)
+                  : data.dividends.row119,
+              }
+            : data.dividends,
           fyYears: Array.isArray(data.fyYears)
-            ? data.fyYears.map(({ totalColLetter, ...fyRest }) => fyRest)
+            ? data.fyYears.map(({ totalColLetter: _tcl2, ...fyRest }) => fyRest)
             : data.fyYears,
         };
         return res.status(200).json(cleanData);
@@ -110,12 +132,10 @@ export default async function handler(req, res) {
       });
     }
 
-    const sheets = await getSheetsClient();
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
       clientName,
       masterSheetId,
       clientSheetId,
-      sheets,
     });
     if (!bindAuth.authorized) {
       return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
@@ -139,7 +159,10 @@ export default async function handler(req, res) {
 
       if (action === "save_amount_override") {
         const { sheetRow, employeeUuid, colLetterStart, monthKey, amounts } = req.body;
-        if (Array.isArray(amounts) && amounts.length > 500) {
+        const amtCount = Array.isArray(amounts)
+          ? amounts.length
+          : (amounts && typeof amounts === "object" ? Object.keys(amounts).length : 0);
+        if (amtCount > 500) {
           return res.status(400).json({ success: false, error: "Too many salary override entries (max 500)." });
         }
         const result = await saveSalaryAmountOverride({
@@ -158,7 +181,10 @@ export default async function handler(req, res) {
 
       if (action === "save_dividends") {
         const { sheetRow, outgoingItemUuid, deliveryPct, monthlyAmounts, description } = req.body;
-        if (Array.isArray(monthlyAmounts) && monthlyAmounts.length > 500) {
+        const divCount = Array.isArray(monthlyAmounts)
+          ? monthlyAmounts.length
+          : (monthlyAmounts && typeof monthlyAmounts === "object" ? Object.keys(monthlyAmounts).length : 0);
+        if (divCount > 500) {
           return res.status(400).json({ success: false, error: "Too many monthly dividend entries (max 500)." });
         }
         const result = await saveDividendsData({
@@ -184,7 +210,7 @@ export default async function handler(req, res) {
         error: sessionUser.isAdmin ? (err.message || "Failed to save salaries data") : sanitizeSpreadsheetTerms(err.message || "Failed to save salaries data")
       });
     } finally {
-      await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, clientName || "").catch(() => { });
+      await flushImmediateAndScheduleBackgroundClientRecomputes(null, clientName || "").catch(() => { });
     }
   }
 

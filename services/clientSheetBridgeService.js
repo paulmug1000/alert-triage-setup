@@ -32,7 +32,6 @@ import {
   colIdx0ToLetter,
   getTabWriteRevision_,
   getLastClientEditTimestamp,
-  CORE_CLIENT_TABS,
 } from "./masterEngineService.js";
 import { isCashCellEditable } from "./cashEditService.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
@@ -41,6 +40,10 @@ import { verifyRelationalJobsParity } from "./relationalJobsService.js";
 import { verifyRelationalInputsParity } from "./relationalInputsService.js";
 import { isJobCostingStyle, mapWithConcurrency, toSheetDateFormat } from "../utils/helpers.js";
 import { BRIDGE_RELATIONAL_SYNC_TABLES } from "./relationalDomainTables.js";
+import {
+  formulaRefsExternalOrCustomTab_,
+  isOverridableJobCostingDefaultFormula_,
+} from "./formulaOverrideHelper.js";
 
 export { BRIDGE_RELATIONAL_SYNC_TABLES };
 
@@ -234,13 +237,6 @@ async function isSheetBridgeBaselinesTableReady_(supabase, retryOpts = {}) {
   }
   throw new Error(`pulse_sheet_bridge_baselines readiness check failed: ${error.message}`);
 }
-let _coreClientTabSet = null;
-function getCoreClientTabSet_() {
-  if (!_coreClientTabSet) {
-    _coreClientTabSet = new Set([...CORE_CLIENT_TABS, "REF", "AppData", "FormCheck"]);
-  }
-  return _coreClientTabSet;
-}
 
 const CURRENT_NOTE_BOUNDS_VERSION = 3;
 
@@ -294,19 +290,6 @@ function isCoordWithinFetchedNoteBounds_(tabName, r0, c0, fetchedNoteBounds = nu
     return r0 >= 0 && r0 <= 250 && c0 >= 0 && c0 <= 49;
   }
   return true;
-}
-
-function formulaRefsExternalOrCustomTab_(formulaStr) {
-  if (typeof formulaStr !== "string" || !formulaStr.startsWith("=")) return false;
-  if (/IMPORTRANGE\s*\(/i.test(formulaStr)) return true;
-  const stripped = formulaStr.replace(/"(?:""|[^"])*"/g, "");
-  const coreTabs = getCoreClientTabSet_();
-  const matches = stripped.matchAll(/(?:'([^']+)'|([A-Za-z0-9_]+))!/g);
-  for (const m of matches) {
-    const refTab = m[1] || m[2];
-    if (refTab && !coreTabs.has(refTab)) return true;
-  }
-  return false;
 }
 
 async function loadExternallyLinkedCellsByTab_(supabase, clientId) {
@@ -368,14 +351,127 @@ async function loadExternallyLinkedCellsByTab_(supabase, clientId) {
   }
 }
 
-function isOverridableJobCostingDefaultFormula_(tabName, col0, formulaStr, isJobCosting) {
-  if (!isJobCosting || (tabName !== "Confirmed" && tabName !== "Pipeline") || col0 !== 10) {
-    return false;
+async function loadFormulaOverridesByTab_(supabase, clientId) {
+  const empty = { Confirmed: new Map(), Pipeline: new Map() };
+  if (!supabase || !clientId) return empty;
+  try {
+    const layoutRowByJobId = new Map();
+    const PAGE_SIZE = 1000;
+    const rawOverridden = [];
+    for (let from = 0; ; from += PAGE_SIZE) {
+      const { data, error } = await supabase
+        .from("pulse_jobs")
+        .select("id, tab_type, sheet_row_num, extra_fields")
+        .eq("client_id", clientId)
+        .not("extra_fields->_formulaOverrides", "is", null)
+        .order("id", { ascending: true })
+        .range(from, from + PAGE_SIZE - 1);
+      if (error || !Array.isArray(data)) {
+        if (from === 0) return empty;
+        break;
+      }
+      rawOverridden.push(...data);
+      if (data.length < PAGE_SIZE) break;
+    }
+
+    const nullRowJobIds = rawOverridden
+      .filter((r) => !(Number.isInteger(Number(r.sheet_row_num)) && Number(r.sheet_row_num) >= 2) && r.id)
+      .map((r) => r.id);
+    if (nullRowJobIds.length > 0) {
+      for (let i = 0; i < nullRowJobIds.length; i += 200) {
+        const { data: lmRows } = await supabase
+          .from("pulse_sheet_bridge_layout_map")
+          .select("entity_id, sheet_row_num")
+          .eq("client_id", clientId)
+          .eq("entity_type", "job")
+          .in("entity_id", nullRowJobIds.slice(i, i + 200));
+        for (const lm of lmRows || []) {
+          if (lm?.entity_id && Number.isInteger(Number(lm.sheet_row_num)) && Number(lm.sheet_row_num) >= 2) {
+            layoutRowByJobId.set(lm.entity_id, Number(lm.sheet_row_num));
+          }
+        }
+      }
+    }
+
+    for (const row of rawOverridden) {
+      const overrides = row?.extra_fields?._formulaOverrides;
+      if (!overrides || typeof overrides !== "object" || Array.isArray(overrides)) continue;
+      const rawRow = row.sheet_row_num ?? layoutRowByJobId.get(row.id) ?? null;
+      const r1 = rawRow !== null && rawRow !== undefined && rawRow !== "" ? Number(rawRow) : NaN;
+      if (!Number.isInteger(r1) || r1 < 2) continue;
+      const tab = String(row.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
+      const baseR0 = r1 - 1;
+      for (const [k, entry] of Object.entries(overrides)) {
+        if (PROTOTYPE_KEYS.has(k)) continue;
+        const parsed = parseNoteKey_(k);
+        if (!parsed) continue;
+        const r0 = baseR0 + parsed.r0;
+        const c0 = parsed.c0;
+        empty[tab].set(`${r0}:${c0}`, {
+          jobId: row.id,
+          key: k,
+          formula: String(entry?.formula || "").trim(),
+        });
+      }
+    }
+    return empty;
+  } catch {
+    return empty;
   }
-  return (
-    typeof formulaStr === "string" &&
-    /^=\s*\$?M\$?\d+\s*\*\s*KeyInfo!\$?D\$?13\s*$/i.test(formulaStr.trim())
-  );
+}
+
+async function clearConsumedFormulaOverrides_(supabase, clientId, consumedEntries = []) {
+  if (!supabase || !clientId || !Array.isArray(consumedEntries) || consumedEntries.length === 0) return;
+  const keysByJobId = new Map();
+  for (const item of consumedEntries) {
+    if (!item?.jobId || !item?.key || PROTOTYPE_KEYS.has(item.key)) continue;
+    if (!keysByJobId.has(item.jobId)) keysByJobId.set(item.jobId, new Set());
+    keysByJobId.get(item.jobId).add(item.key);
+  }
+  const jobIds = [...keysByJobId.keys()];
+  if (jobIds.length === 0) return;
+
+  try {
+    for (let i = 0; i < jobIds.length; i += 100) {
+      const chunk = jobIds.slice(i, i + 100);
+      const { data: rows, error } = await supabase
+        .from("pulse_jobs")
+        .select("id, extra_fields")
+        .eq("client_id", clientId)
+        .in("id", chunk)
+        .limit(chunk.length);
+      if (error || !Array.isArray(rows)) continue;
+
+      for (const row of rows) {
+        const keysToDel = keysByJobId.get(row.id);
+        if (!keysToDel || !row.extra_fields || typeof row.extra_fields !== "object") continue;
+        const curOverrides = row.extra_fields._formulaOverrides;
+        if (!curOverrides || typeof curOverrides !== "object" || Array.isArray(curOverrides)) continue;
+        const nextOverrides = { ...curOverrides };
+        let changed = false;
+        for (const k of keysToDel) {
+          if (Object.prototype.hasOwnProperty.call(nextOverrides, k)) {
+            delete nextOverrides[k];
+            changed = true;
+          }
+        }
+        if (!changed) continue;
+        const nextExtra = { ...row.extra_fields };
+        if (Object.keys(nextOverrides).length > 0) {
+          nextExtra._formulaOverrides = nextOverrides;
+        } else {
+          delete nextExtra._formulaOverrides;
+        }
+        await supabase
+          .from("pulse_jobs")
+          .update({ extra_fields: nextExtra })
+          .eq("id", row.id)
+          .eq("client_id", clientId);
+      }
+    }
+  } catch (err) {
+    console.warn(`[clientSheetBridge] Failed clearing consumed formula overrides:`, err?.message || err);
+  }
 }
 
 const NOTE_FETCH_RANGES = {
@@ -933,6 +1029,7 @@ export function computeThreeWayTabMerge({
   maxRowBound = null,
   baselineNoteBoundsVersion = CURRENT_NOTE_BOUNDS_VERSION,
   externallyLinkedCells = null,
+  formulaOverrideCells = null,
 }) {
   const isOutboundOnly = !allowInbound || BRIDGE_OUTBOUND_ONLY_SET.has(tabName);
   const effectiveForceHeal =
@@ -965,6 +1062,7 @@ export function computeThreeWayTabMerge({
   const inboundCellChanges = [];
   const outboundCellChanges = [];
   const conflicts = [];
+  const consumedFormulaOverrides = [];
   let formulaCellsProtectedCount = 0;
 
   for (let r = 0; r < scanRows; r++) {
@@ -1007,6 +1105,36 @@ export function computeThreeWayTabMerge({
         (c === 32 || c === 33) &&
         externallyLinkedCells.has(`${r}:${c}`)
       );
+      const formulaOverrideEntry =
+        formulaOverrideCells && (tabName === "Confirmed" || tabName === "Pipeline")
+          ? (formulaOverrideCells instanceof Map
+            ? formulaOverrideCells.get(`${r}:${c}`)
+            : (formulaOverrideCells.has(`${r}:${c}`) ? { formula: "" } : null))
+          : null;
+      const isAuthorizedFormulaOverride = Boolean(
+        formulaOverrideEntry &&
+        isEditablePos &&
+        isSheetFormula &&
+        !isSupaFormula &&
+        (!formulaOverrideEntry.formula ||
+          String(sheetForm || "").trim() === String(formulaOverrideEntry.formula).trim())
+      );
+      if (
+        formulaOverrideEntry &&
+        formulaOverrideEntry.jobId &&
+        (!isSheetFormula ||
+          (formulaOverrideEntry.formula &&
+            String(sheetForm || "").trim() !== String(formulaOverrideEntry.formula).trim()))
+      ) {
+        consumedFormulaOverrides.push({
+          jobId: formulaOverrideEntry.jobId,
+          key: formulaOverrideEntry.key,
+          tabName,
+          row0: r,
+          col0: c,
+          reason: "stale",
+        });
+      }
       const isSystemFormulaCell = isSheetFormula && !isEditablePos;
       const isExternalSheetFormula = isSheetFormula && formulaRefsExternalOrCustomTab_(sheetForm);
       const isSheetErrorVal = typeof sheetVal === "string" && sheetVal.trim().startsWith("#");
@@ -1041,6 +1169,7 @@ export function computeThreeWayTabMerge({
         isSheetFormula &&
         !isSupaFormula &&
         (isExternallyLinkedCell ||
+          isAuthorizedFormulaOverride ||
           (!isExternalSheetFormula &&
             !areBridgeCellsEquivalent(supaVal, baseVal, eqOpts) &&
             areBridgeCellsEquivalent(sheetVal, baseVal, eqOpts)));
@@ -1112,6 +1241,7 @@ export function computeThreeWayTabMerge({
       const inChanged =
         !isCoercedSheetArtifact &&
         !isExternallyLinkedCell &&
+        !isAuthorizedFormulaOverride &&
         !isOutboundOnly &&
         isEditablePos &&
         (editableSheetFormulaNeedsPull ||
@@ -1121,6 +1251,7 @@ export function computeThreeWayTabMerge({
       const unpulledHumanSheetEdit =
         !isCoercedSheetArtifact &&
         !isExternallyLinkedCell &&
+        !isAuthorizedFormulaOverride &&
         !allowInbound &&
         !BRIDGE_OUTBOUND_ONLY_SET.has(tabName) &&
         isEditablePos &&
@@ -1136,6 +1267,7 @@ export function computeThreeWayTabMerge({
       const outChanged =
         isCoercedSheetArtifact ||
         extNeedsSheetUpdate ||
+        isAuthorizedFormulaOverride ||
         (!isPureFormulaRecalcDrift &&
           !unpulledHumanSheetEdit &&
           !isHarmlessJobCostingTailDefault &&
@@ -1184,7 +1316,10 @@ export function computeThreeWayTabMerge({
           row0: r,
           col0: c,
           cellA1: `${colIdx0ToLetter(c)}${r + 1}`,
-          from: baseVal,
+          from:
+            editableSheetFormulaNeedsPull && !areBridgeCellsEquivalent(supaVal, sheetVal, eqOpts)
+              ? supaVal
+              : baseVal,
           to: sheetVal,
         });
       } else if (outChanged) {
@@ -1193,7 +1328,8 @@ export function computeThreeWayTabMerge({
         const allowed = isCellAllowedForOutboundBridgeWrite(tabName, r, c, sheetForm, nextCandidate, {
           isJobCosting,
           headerRow,
-          allowOverrideEditableFormula: didSupaOverrideEditableFormula || isExternallyLinkedCell,
+          allowOverrideEditableFormula:
+            didSupaOverrideEditableFormula || isExternallyLinkedCell || isAuthorizedFormulaOverride,
         });
         if (!allowed) {
           if (isSheetFormula) formulaCellsProtectedCount++;
@@ -1211,6 +1347,16 @@ export function computeThreeWayTabMerge({
             to: isAllowedFormula ? supaForm : supaVal,
             isFormula: isAllowedFormula,
           });
+          if (isAuthorizedFormulaOverride && formulaOverrideEntry?.jobId) {
+            consumedFormulaOverrides.push({
+              jobId: formulaOverrideEntry.jobId,
+              key: formulaOverrideEntry.key,
+              tabName,
+              row0: r,
+              col0: c,
+              reason: "pushed",
+            });
+          }
           nextBaseRow[c] = applyOutboundToBaseline ? supaVal : baseVal;
         }
       } else {
@@ -1314,6 +1460,7 @@ export function computeThreeWayTabMerge({
     outboundNoteChanges,
     conflicts,
     formulaCellsProtectedCount,
+    consumedFormulaOverrides,
   };
 }
 
@@ -3598,10 +3745,14 @@ export async function checkAndSyncClientSheetBridge(
           ? BRIDGE_ALL_SYNCED_TABS
           : BRIDGE_BIDIRECTIONAL_TABS;
 
-      const extLinksByTab =
-        tabsToProcess.includes("Confirmed") || tabsToProcess.includes("Pipeline")
-          ? await loadExternallyLinkedCellsByTab_(supabase, ctx.clientId)
-          : { Confirmed: new Set(), Pipeline: new Set() };
+      const hasJobsTabInPass = tabsToProcess.includes("Confirmed") || tabsToProcess.includes("Pipeline");
+      const [extLinksByTab, formulaOverridesByTab] = hasJobsTabInPass
+        ? await Promise.all([
+          loadExternallyLinkedCellsByTab_(supabase, ctx.clientId),
+          loadFormulaOverridesByTab_(supabase, ctx.clientId),
+        ])
+        : [{ Confirmed: new Set(), Pipeline: new Set() }, { Confirmed: new Map(), Pipeline: new Map() }];
+      const allConsumedFormulaOverrides = [];
 
       let bootstrappedBaselineTab = false;
 
@@ -3659,8 +3810,12 @@ export async function checkAndSyncClientSheetBridge(
           maxRowBound: sheetTab.scannedRowLimit || null,
           baselineNoteBoundsVersion: tabNoteBoundsVer,
           externallyLinkedCells: extLinksByTab[tabName]?.size ? extLinksByTab[tabName] : null,
+          formulaOverrideCells: formulaOverridesByTab[tabName]?.size ? formulaOverridesByTab[tabName] : null,
         });
         mergeResults.push({ tabName, merge, supaRec, sheetTab });
+        if (Array.isArray(merge.consumedFormulaOverrides) && merge.consumedFormulaOverrides.length > 0) {
+          allConsumedFormulaOverrides.push(...merge.consumedFormulaOverrides);
+        }
 
         if (merge.inboundCellChanges.length > 0 || merge.inboundNoteChanges.length > 0) {
           allInboundDiffs.push(
@@ -3877,6 +4032,10 @@ export async function checkAndSyncClientSheetBridge(
           }
         }
 
+        if (allConsumedFormulaOverrides.length > 0) {
+          await clearConsumedFormulaOverrides_(supabase, ctx.clientId, allConsumedFormulaOverrides);
+        }
+
         if (safeOutboundNoteRequests.length > 0) {
           for (let i = 0; i < safeOutboundNoteRequests.length; i += 50) {
             const noteChunk = safeOutboundNoteRequests.slice(i, i + 50);
@@ -3949,6 +4108,11 @@ export async function checkAndSyncClientSheetBridge(
         if (postMeta?.version) {
           finalDriveVersion = postMeta.version;
           finalModifiedTime = postMeta.modifiedTime;
+        }
+      } else if (wantsOutbound && effectiveMode === "live") {
+        const staleOverrides = allConsumedFormulaOverrides.filter((o) => o.reason === "stale");
+        if (staleOverrides.length > 0) {
+          await clearConsumedFormulaOverrides_(supabase, ctx.clientId, staleOverrides);
         }
       }
 
@@ -4537,7 +4701,11 @@ export async function pushSupabaseClientToSheet(clientName) {
     const nextBaselineTabs = createSafeMap_();
     let totalFormulaProtected = 0;
     let tabsSyncedCount = 0;
-    const extLinksByTab = await loadExternallyLinkedCellsByTab_(supabase, ctx.clientId);
+    const [extLinksByTab, formulaOverridesByTab] = await Promise.all([
+      loadExternallyLinkedCellsByTab_(supabase, ctx.clientId),
+      loadFormulaOverridesByTab_(supabase, ctx.clientId),
+    ]);
+    const allConsumedFormulaOverrides = [];
 
     for (const tabName of BRIDGE_ALL_SYNCED_TABS) {
       const sheetTab = sheetBundle?.resultByTab?.[tabName];
@@ -4577,7 +4745,11 @@ export async function pushSupabaseClientToSheet(clientName) {
         fetchedNoteBounds: sheetBundle?.fetchedNoteBoundsByTab || null,
         maxRowBound: sheetTab.scannedRowLimit || null,
         externallyLinkedCells: extLinksByTab[tabName]?.size ? extLinksByTab[tabName] : null,
+        formulaOverrideCells: formulaOverridesByTab[tabName]?.size ? formulaOverridesByTab[tabName] : null,
       });
+      if (Array.isArray(merge.consumedFormulaOverrides) && merge.consumedFormulaOverrides.length > 0) {
+        allConsumedFormulaOverrides.push(...merge.consumedFormulaOverrides);
+      }
 
       totalFormulaProtected += merge.formulaCellsProtectedCount;
       if (merge.outboundCellChanges.length > 0) {
@@ -4666,6 +4838,10 @@ export async function pushSupabaseClientToSheet(clientName) {
           },
         })
       );
+    }
+
+    if (allConsumedFormulaOverrides.length > 0) {
+      await clearConsumedFormulaOverrides_(supabase, ctx.clientId, allConsumedFormulaOverrides);
     }
 
     for (let i = 0; i < outboundNoteRequests.length; i += 400) {

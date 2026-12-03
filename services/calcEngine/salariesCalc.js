@@ -321,6 +321,9 @@ export function computeSalariesRollups({
     const totals = { salary: 0, ee_nic: 0, er_nic: 0, student_loan: 0, ee_pension: 0, er_pension: 0, paye: 0 };
     const deliveryTotals = { salary: 0, ee_nic: 0, er_nic: 0, student_loan: 0, ee_pension: 0, er_pension: 0, paye: 0 };
     const nonDeliveryTotals = { salary: 0, ee_nic: 0, er_nic: 0, student_loan: 0, ee_pension: 0, er_pension: 0, paye: 0 };
+    const actualTotals = { salary: 0, ee_nic: 0, er_nic: 0, student_loan: 0, ee_pension: 0, er_pension: 0, paye: 0 };
+    const actualDeliveryTotals = { salary: 0, ee_nic: 0, er_nic: 0, student_loan: 0, ee_pension: 0, er_pension: 0, paye: 0 };
+    const actualNonDeliveryTotals = { salary: 0, ee_nic: 0, er_nic: 0, student_loan: 0, ee_pension: 0, er_pension: 0, paye: 0 };
 
     for (let eIdx = 0; eIdx < empContexts.length; eIdx++) {
       const ctx = empContexts[eIdx];
@@ -334,6 +337,10 @@ export function computeSalariesRollups({
         eff[f.key] = val;
         totals[f.key] += val;
         deliveryTotals[f.key] += val * ctx.deliveryPct;
+        if (ov !== null) {
+          actualTotals[f.key] += ov;
+          actualDeliveryTotals[f.key] += ov * ctx.deliveryPct;
+        }
       }
 
       employeeBreakdowns[eIdx].months.push({
@@ -346,6 +353,7 @@ export function computeSalariesRollups({
 
     for (const f of SAL_FIELDS) {
       nonDeliveryTotals[f.key] = totals[f.key] - deliveryTotals[f.key];
+      actualNonDeliveryTotals[f.key] = actualTotals[f.key] - actualDeliveryTotals[f.key];
     }
 
     // R60 / O60 / Q60 (`gross_staff_cost = salary + er_nic + er_pension`)
@@ -425,6 +433,9 @@ export function computeSalariesRollups({
       totals,
       deliveryTotals,
       nonDeliveryTotals,
+      actualTotals,
+      actualDeliveryTotals,
+      actualNonDeliveryTotals,
       grossStaffCost, // R60
       deliveryGrossStaffCost, // O60
       nonDeliveryGrossStaffCost, // Q60

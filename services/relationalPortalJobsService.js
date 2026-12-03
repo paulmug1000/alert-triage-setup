@@ -2126,6 +2126,7 @@ export async function confirmPortalJobDirect({
       initialInvoices,
       setDateConf: true,
       preservedExtraFields: pipeJob.extra_fields || null,
+      useJobCostingCols: isJobCosting,
     });
     if (!varRes.success) {
       return {

@@ -24,6 +24,7 @@ import {
   loadRelationalKeyInfoContext,
   sliceFinancialTabValues,
 } from "./relationalFinancialViewHelper.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 
 const MONTH_NAMES = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -433,7 +434,12 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         options?._forceFinancialsReadMode === "grid" || options?._forceFinancialsReadMode === "relational"
           ? options._forceFinancialsReadMode
           : null;
-      const useRelReads = canUseRelationalFinancialViewReads(sbCtx, forceMode);
+      const isPureRel = Boolean(
+        sbCtx?.phase9CalcMode === "pure_relational" ||
+        sbCtx?.gridStorageRetired === true ||
+        forceMode === "relational"
+      );
+      const useRelReads = isPureRel || canUseRelationalFinancialViewReads(sbCtx, forceMode);
 
       let formattedRows = [];
       let keyInfoB6B8 = [];
@@ -445,13 +451,37 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
 
       if (useRelReads && sbCtx?.clientId) {
         const { bundle, tabs } = await loadRelationalFinancialGrids(sbCtx, ["VAT", "Performance"]);
-        if (tabs.VAT && tabs.Performance) {
+        if ((tabs.VAT && tabs.Performance) || isPureRel) {
           const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: bundle });
           usedRel = true;
-          formattedRows = sliceFinancialTabValues(tabs.VAT, "VAT", { startRow0: 0, endRow0: 28, startCol0: 0, endCol0: 49, formatted: true });
-          unformattedRows = sliceFinancialTabValues(tabs.VAT, "VAT", { startRow0: 3, endRow0: 28, startCol0: 6, endCol0: 49, formatted: false });
-          perfFormattedRows = sliceFinancialTabValues(tabs.Performance, "Performance", { startRow0: 54, endRow0: 82, startCol0: 0, endCol0: 49, formatted: true });
-          perfUnformattedRows = sliceFinancialTabValues(tabs.Performance, "Performance", { startRow0: 54, endRow0: 82, startCol0: 6, endCol0: 49, formatted: false });
+          formattedRows = tabs.VAT
+            ? sliceFinancialTabValues(tabs.VAT, "VAT", { startRow0: 0, endRow0: 28, startCol0: 0, endCol0: 49, formatted: true })
+            : [];
+          unformattedRows = tabs.VAT
+            ? sliceFinancialTabValues(tabs.VAT, "VAT", { startRow0: 3, endRow0: 28, startCol0: 6, endCol0: 49, formatted: false })
+            : [];
+          if (isPureRel && (!formattedRows[0] || !formattedRows[0].slice(6).some((v) => String(v || "").trim()))) {
+            const tki = await loadTenantKeyInfo(sbCtx.clientId).catch(() => null);
+            const fyMonths = Array.isArray(tki?.fyCalendar?.months) ? tki.fyCalendar.months : [];
+            if (fyMonths.length > 0) {
+              while (formattedRows.length < 29) formattedRows.push([]);
+              const fyStarts = [6, 21, 36];
+              const fyTotals = [19, 34, 49];
+              for (let f = 0; f < 3; f++) {
+                formattedRows[0][fyTotals[f]] = `FY${f + 1}`;
+                for (let j = 0; j < 12; j++) {
+                  const lbl = String(fyMonths[f * 12 + j]?.label || "").trim();
+                  if (lbl) formattedRows[0][fyStarts[f] + j] = lbl;
+                }
+              }
+            }
+          }
+          perfFormattedRows = tabs.Performance
+            ? sliceFinancialTabValues(tabs.Performance, "Performance", { startRow0: 54, endRow0: 82, startCol0: 0, endCol0: 49, formatted: true })
+            : [];
+          perfUnformattedRows = tabs.Performance
+            ? sliceFinancialTabValues(tabs.Performance, "Performance", { startRow0: 54, endRow0: 82, startCol0: 6, endCol0: 49, formatted: false })
+            : [];
           keyInfoB6B8 = [[kiCtx.vatQuarters], [], [kiCtx.vatScheme]];
           currencyRows = [
             ["Tracker currency", kiCtx.currencySymbol],

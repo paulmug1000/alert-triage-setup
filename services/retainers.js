@@ -40,6 +40,11 @@ import {
   resolveAuthoritativeSlotItemAnchor,
 } from "./relationalJobsService.js";
 import { getExternalSheetLinksMapForClient, getJobExternalSheetLinks } from "./externalSheetLinksService.js";
+import {
+  formulaRefsExternalOrCustomTab_,
+  isOverridableJobCostingDefaultFormula_,
+  buildFormulaOverrideWarningResponse,
+} from "./formulaOverrideHelper.js";
 import { deleteJobDirect, deleteVariableRetainerSeriesDirect } from "./relationalWorkspaceService.js";
 import {
   renameRetainerJobDirect,
@@ -3157,10 +3162,11 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
     });
     if (directAmt?.handled) {
       if (!directAmt.success) {
+        const rawErr = directAmt.error || "Failed changing retainer monthly amount";
         return res.status(directAmt.statusCode || 400).json({
           success: false,
           ...(directAmt.blocked ? { blocked: true } : {}),
-          error: directAmt.error || "Failed changing retainer monthly amount",
+          error: isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
         });
       }
       const tenantClient = directAmt.clientName || clientName || "";
@@ -7494,6 +7500,10 @@ export async function handleUpdateVariableRetainerMonth(req, res, sheets) {
 
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const isSysAdmin = Boolean(
+      !req._liveSessionUser?.isReadOnly && (req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin")
+    );
+    const confirmFormulaOverride = req.body?.confirmFormulaOverride === true;
     const directMonth = await updateVariableRetainerMonthDirect({
       clientSheetId: sheetIdClean,
       masterSheetId: masterSheetId || "",
@@ -7505,10 +7515,21 @@ export async function handleUpdateVariableRetainerMonth(req, res, sheets) {
       jobUuid: jobUuid || null,
       retainerSeriesId: retainerSeriesId || null,
       retainerPeriodId: retainerPeriodId || null,
+      confirmFormulaOverride,
+      isSysAdmin,
     });
     if (directMonth?.handled) {
       if (!directMonth.success) {
-        return res.status(directMonth.statusCode || 400).json({ success: false, error: directMonth.error || "Failed updating variable retainer month" });
+        return res.status(directMonth.statusCode || 400).json({
+          success: false,
+          ...(directMonth.requiresFormulaOverride
+            ? {
+              requiresFormulaOverride: true,
+              formulaConflicts: directMonth.formulaConflicts || [],
+            }
+            : {}),
+          error: directMonth.error || "Failed updating variable retainer month",
+        });
       }
       await flushAndInvalidateRetainerCache_(sheets, sheetIdClean, masterSheetId || directMonth.masterSheetId, ["retainers", "jobs", "invoices", "outgoings", "cash", "views"], directMonth.clientName || req.body?.clientName || "").catch(() => { });
       return res.status(200).json({
@@ -7585,6 +7606,48 @@ export async function handleUpdateVariableRetainerMonth(req, res, sheets) {
       return res.status(400).json({ success: false, error: "Revenue and direct costs cannot be negative." });
     }
 
+    const revColIdx0 = isJobCosting ? 8 : 32;
+    const dcColIdx0 = isJobCosting ? 10 : 33;
+    const revFormula = String(fRow[revColIdx0] ?? "").trim();
+    const dcFormula = String(fRow[dcColIdx0] ?? "").trim();
+    const revHasFormula = revFormula.startsWith("=");
+    const dcHasFormula = dcFormula.startsWith("=");
+    const dcIsDefaultJcFormula = isOverridableJobCostingDefaultFormula_("Confirmed", dcColIdx0, dcFormula, isJobCosting);
+    const revChanged = !extLinksForRow?.revenue && Math.abs(targetRev - curRevNum) > 0.005;
+    const dcChanged = !extLinksForRow?.directCosts && Math.abs(targetDC - curDCNum) > 0.005;
+
+    const formulaConflicts = [];
+    if (revChanged && revHasFormula) {
+      formulaConflicts.push({
+        fieldName: "Revenue",
+        colLetter: isJobCosting ? "I" : "AG",
+        rowNum: rNum,
+        formula: revFormula,
+        isExternalOrCustomTab: formulaRefsExternalOrCustomTab_(revFormula),
+      });
+    }
+    if (dcChanged && dcHasFormula && !dcIsDefaultJcFormula) {
+      formulaConflicts.push({
+        fieldName: "Direct costs",
+        colLetter: isJobCosting ? "K" : "AH",
+        rowNum: rNum,
+        formula: dcFormula,
+        isExternalOrCustomTab: formulaRefsExternalOrCustomTab_(dcFormula),
+      });
+    }
+    if (formulaConflicts.length > 0 && !confirmFormulaOverride) {
+      const warn = buildFormulaOverrideWarningResponse({
+        conflicts: formulaConflicts,
+        isSysAdmin,
+      });
+      return res.status(warn.statusCode || 409).json({
+        success: false,
+        requiresFormulaOverride: true,
+        formulaConflicts: warn.formulaConflicts || [],
+        error: warn.error,
+      });
+    }
+
     const newOverrideRev = extLinksForRow?.revenue ? Boolean(vrMeta.overrideRev) : (resetToBase ? false : Math.abs(targetRev - vrMeta.baseRev) > 0.005);
     const newOverrideDc = extLinksForRow?.directCosts ? Boolean(vrMeta.overrideDc) : (resetToBase ? false : Math.abs(targetDC - vrMeta.baseDC) > 0.005);
     const newTag = formatVariableRetainerTag({
@@ -7597,12 +7660,10 @@ export async function handleUpdateVariableRetainerMonth(req, res, sheets) {
       { range: `Confirmed!AE${rNum}`, values: [[newTag]] },
     ];
 
-    const revFormula = String(fRow[isJobCosting ? 8 : 32] ?? "").trim();
-    if (!extLinksForRow?.revenue && !revFormula.startsWith("=")) {
+    if (!extLinksForRow?.revenue && (!revHasFormula || (revChanged && confirmFormulaOverride))) {
       batchData.push({ range: `Confirmed!${isJobCosting ? "I" : "AG"}${rNum}`, values: [[targetRev]] });
     }
-    const dcFormula = String(fRow[isJobCosting ? 10 : 33] ?? "").trim();
-    if (!extLinksForRow?.directCosts && !dcFormula.startsWith("=")) {
+    if (!extLinksForRow?.directCosts && (!dcHasFormula || (dcChanged && confirmFormulaOverride && !dcIsDefaultJcFormula))) {
       batchData.push({ range: `Confirmed!${isJobCosting ? "K" : "AH"}${rNum}`, values: [[targetDC]] });
     }
 

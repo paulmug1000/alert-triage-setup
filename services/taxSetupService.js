@@ -32,10 +32,16 @@ import {
   flushImmediateAndScheduleBackgroundClientRecomputes,
   resolveClientSheetIdFromMaster,
   resolveSupabaseSheetContext,
+  commitDirectRelationalProjectionToEngine_,
 } from "./masterEngineService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { calculateUkTieredCorpTax } from "../utils/helpers.js";
+import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { loadRelationalFinancialGrids } from "./relationalFinancialViewHelper.js";
+import { buildCashSemanticKeys_ } from "./relationalInputsService.js";
+import { isDirectRelationalWriteEnabled } from "./relationalWorkspaceService.js";
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const LONG_MONTHS = [
@@ -722,6 +728,77 @@ async function fetchAccountingActualVatPayments(auth, slotSpecs, todayStr) {
   return bySlotKey;
 }
 
+function buildYear0SummaryFromRelationalRows_(y0Rows = [], isIncomeMode = false, splitDelivery = true) {
+  if (!Array.isArray(y0Rows) || y0Rows.length <= 1) return null;
+  const byR = new Map(y0Rows.map((r) => [Number(r.row_index), r]));
+  const readSummary12 = (row1) => {
+    const rec = byR.get(row1);
+    const src = Array.isArray(rec?.fy0_months) && rec.fy0_months.length > 0
+      ? rec.fy0_months
+      : (Array.isArray(rec?.raw_row) ? rec.raw_row.slice(6, 18) : []);
+    return Array.from({ length: 12 }, (_, m) => round2(parseYear0Number(src[m])));
+  };
+  const readBd12 = (row1) => {
+    const rec = byR.get(row1);
+    const src = Array.isArray(rec?.raw_row) && rec.raw_row.length >= 68
+      ? rec.raw_row.slice(56, 68)
+      : (Array.isArray(rec?.fy0_months) ? rec.fy0_months : []);
+    return Array.from({ length: 12 }, (_, m) => round2(parseYear0Number(src[m])));
+  };
+  const revAdj = readSummary12(7);
+  const cosAdj = readSummary12(15);
+  const ohAdj = readSummary12(25);
+  const cosDiv = readBd12(35);
+  const nonCosDiv = readBd12(49);
+  const monthlyDividends = Array.from({ length: 12 }, (_, m) => round2(cosDiv[m] + nonCosDiv[m]));
+  const be20 = readBd12(20);
+  const be36 = readBd12(36);
+  const be50 = readBd12(50);
+  const be73 = readBd12(73);
+  const be76 = readBd12(76);
+  const sumRev4 = readSummary12(4);
+  const sumRev5 = readSummary12(5);
+  const sumRev6 = readSummary12(6);
+  const sumRev8 = readSummary12(8);
+  const baseRevenue = Array.from({ length: 12 }, (_, m) => {
+    const sumSide = round2(sumRev4[m] + sumRev5[m] + sumRev6[m] + sumRev8[m]);
+    return sumSide !== 0 ? sumSide : be20[m];
+  });
+  const cosStaffBase = Array.from({ length: 12 }, (_, m) => round2(be36[m] - cosDiv[m]));
+  const nonCosStaffBase = Array.from({ length: 12 }, (_, m) => round2(be50[m] - nonCosDiv[m]));
+  const sumCos13 = readSummary12(13);
+  const sumCos14 = readSummary12(14);
+  const cosOther = Array.from({ length: 12 }, (_, m) => {
+    if (!splitDelivery) return 0;
+    const sumSide = round2(sumCos13[m] + sumCos14[m]);
+    return sumSide !== 0 ? sumSide : isIncomeMode ? be73[m] : 0;
+  });
+  const sumOh24 = readSummary12(24);
+  const overheadsOther = Array.from({ length: 12 }, (_, m) => {
+    const sumSide = round2(sumOh24[m]);
+    if (sumSide !== 0) return sumSide;
+    return splitDelivery ? be76[m] : round2(be73[m] + be76[m]);
+  });
+  return {
+    hasYear0PL: true,
+    baseData: {
+      revenue: baseRevenue,
+      cosStaff: cosStaffBase,
+      cosOther,
+      nonCosStaff: nonCosStaffBase,
+      overheadsOther,
+    },
+    adjustments: {
+      revenue: revAdj,
+      costOfSales: cosAdj,
+      overheads: ohAdj,
+    },
+    dividends: {
+      monthly: monthlyDividends,
+    },
+  };
+}
+
 /**
  * Loads initial Corporation Tax & initial VAT payment estimates for Step 2 Setup.
  */
@@ -729,69 +806,200 @@ export async function loadInitialTaxSetupData({ clientName, masterSheetId }) {
   const cleanMasterId = resolveCleanId(masterSheetId);
   if (!cleanMasterId) throw new Error("Master workspace ID is required.");
 
-  const sheets = await getSheetsClient();
-  const kiResp = await withRetry(() =>
-    sheets.spreadsheets.values.batchGet({
-      spreadsheetId: cleanMasterId,
-      ranges: [
-        "KeyInfo!B2",   // [0] Start date
-        "KeyInfo!B4",   // [1] Corp tax deadline formula/val
-        "KeyInfo!B6:B10", // [2] B6 quarters, B7 months, B8 scheme, B9 rate, B10 tax payment method
-        "KeyInfo!F6",   // [3] VAT stagger 1|2|3
-        "KeyInfo!X28",  // [4] Client sheet ID
-        "KeyInfo!D4",   // [5] Currency symbol
-      ],
-      valueRenderOption: "UNFORMATTED_VALUE",
-    })
+  const sbCtx = await resolveSupabaseSheetContext({
+    spreadsheetId: cleanMasterId,
+    clientName: clientName || "",
+  }).catch(() => null);
+  const usePureRelReads = Boolean(
+    sbCtx?.clientId &&
+    (sbCtx.phase9CalcMode === "pure_relational" ||
+      sbCtx.gridStorageRetired ||
+      (sbCtx.inputsReadMode === "relational" && sbCtx.financialsReadMode === "relational"))
   );
 
-  const mvr = kiResp.data?.valueRanges || [];
-  const startDate = parseYear0Date(mvr[0]?.values?.[0]?.[0]);
-  if (!startDate) throw new Error("A valid start date is required in KeyInfo!B2.");
+  let startDate = null;
+  let vatQuarters = "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec";
+  let vatMonths = "";
+  let vatScheme = "Accrual";
+  let vatRate = 0.2;
+  let taxPaymentMethod = "Standard";
+  let f6 = 1;
+  let cleanClientId = sbCtx?.clientSheetId ? resolveCleanId(sbCtx.clientSheetId) : "";
+  let currencySymbol = "£";
+  let currency = "GBP";
+  let cashJ19Raw = null;
+  let cashB21toE21 = [];
+  let vatG8toI8 = [];
+  let vatG22toI22 = [];
+  let vatScheduleGrid = [];
+  let vatTabMonthlyNet = [0, 0, 0];
+  let year0Data = null;
+  let auth = null;
 
-  const b6to10 = mvr[2]?.values || [];
-  const vatQuarters = String(b6to10[0]?.[0] || "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec").trim();
-  const vatMonths = String(b6to10[1]?.[0] || "").trim();
-  const vatScheme = String(b6to10[2]?.[0] || "Accrual").trim();
-  const rawVatRate = parseYear0Number(b6to10[3]?.[0]);
-  const vatRate = rawVatRate > 1 ? rawVatRate / 100 : rawVatRate > 0 ? rawVatRate : 0.2;
-  const taxPaymentMethod = String(b6to10[4]?.[0] || "Standard").trim() || "Standard";
-  const rawF6 = parseInt(mvr[3]?.values?.[0]?.[0], 10);
-  const f6 = [1, 2, 3].includes(rawF6) ? rawF6 : computeVatCycleIndexF6(startDate, vatQuarters);
-  const cleanClientId = await resolveClientSheetIdFromMaster({
-    clientName,
-    masterSheetId: cleanMasterId,
-    rawKeyInfoX28: mvr[4]?.values?.[0]?.[0] || "",
-  });
-  if (!cleanClientId) throw new Error("Client workspace sheet ID is not configured.");
-  const currencySymbol = String(mvr[5]?.values?.[0]?.[0] || "£").trim() || "£";
-  const currency = currencySymbol === "$" ? "USD" : currencySymbol === "€" ? "EUR" : "GBP";
+  if (usePureRelReads) {
+    const sb = isSupabaseConfigured() ? getSupabaseAdmin() : null;
+    const [tki, finRes, adjRows, y0Rows, authRes] = await Promise.all([
+      loadTenantKeyInfo(sbCtx.clientId),
+      loadRelationalFinancialGrids(sbCtx, ["Cash", "VAT", "Performance"]),
+      sb
+        ? sb
+            .from("pulse_cash_adjustments")
+            .select("sheet_row_num, sheet_col_idx, period_ym, raw_value, numeric_value, formula")
+            .eq("client_id", sbCtx.clientId)
+            .in("sheet_row_num", [19, 21, 61, 63])
+            .then((r) => (r.error ? [] : r.data || []))
+        : Promise.resolve([]),
+      sb
+        ? sb
+            .from("pulse_year0_lines")
+            .select("row_index, line_label, fy0_months, raw_row")
+            .eq("client_id", sbCtx.clientId)
+            .order("row_index", { ascending: true })
+            .then((r) => (r.error ? [] : r.data || []))
+        : Promise.resolve([]),
+      resolveAccountingToolAuth(clientName, cleanMasterId).catch(() => null),
+    ]);
 
-  const [clientResp, year0Data, auth] = await Promise.all([
-    withRetry(() =>
+    auth = authRes;
+    startDate = parseYear0Date(tki?.fy_start_date);
+    if (!startDate) throw new Error("A valid start date is required in KeyInfo!B2.");
+    vatQuarters = String(tki?.vat_quarters || "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec").trim();
+    vatMonths = String(tki?.vat_payment_months || "").trim();
+    vatScheme = String(tki?.vat_payment_scheme || "Accrual").trim();
+    const rawVatRate = parseYear0Number(tki?.vat_rate);
+    vatRate = rawVatRate > 1 ? rawVatRate / 100 : rawVatRate > 0 ? rawVatRate : 0.2;
+    taxPaymentMethod = String(tki?.tax_payment_method || "Standard").trim() || "Standard";
+    const rawF6 = parseInt(tki?.start_month_pattern?.vatPatternB, 10);
+    f6 = [1, 2, 3].includes(rawF6) ? rawF6 : computeVatCycleIndexF6(startDate, vatQuarters);
+    if (!cleanClientId) cleanClientId = `sb-client-${sbCtx.normalizedKey || sbCtx.clientId}`;
+    currency = String(tki?.primary_currency || "GBP").trim() || "GBP";
+    currencySymbol = String(tki?.currency_symbol || (currency === "USD" ? "$" : currency === "EUR" ? "€" : "£")).trim() || "£";
+
+    const isIncomeMode = String(tki?.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income";
+    const splitDelivery = String(tki?.use_gross_profit_method || "Yes").trim().toLowerCase() !== "no";
+    year0Data = buildYear0SummaryFromRelationalRows_(y0Rows, isIncomeMode, splitDelivery);
+
+    const fyMonths = Array.isArray(tki?.fyCalendar?.months) ? tki.fyCalendar.months : [];
+    const ymToCol = new Map();
+    for (let m = 0; m < Math.min(36, fyMonths.length); m++) {
+      if (fyMonths[m]?.ym) ymToCol.set(String(fyMonths[m].ym).trim(), m + 1);
+    }
+    const adjByCoord = new Map();
+    for (const a of adjRows || []) {
+      const rn = Number(a.sheet_row_num);
+      const col = a.period_ym && ymToCol.has(String(a.period_ym).trim())
+        ? ymToCol.get(String(a.period_ym).trim())
+        : Number(a.sheet_col_idx);
+      if (Number.isInteger(rn) && Number.isInteger(col)) {
+        adjByCoord.set(`${rn}:${col}`, a);
+      }
+    }
+    const pickAdjRaw = (rn, col, gridFallbackVal) => {
+      const a = adjByCoord.get(`${rn}:${col}`);
+      if (!a) return gridFallbackVal;
+      if (a.formula) return a.formula;
+      if (a.raw_value !== null && a.raw_value !== undefined && a.raw_value !== "") return a.raw_value;
+      if (a.numeric_value !== null && a.numeric_value !== undefined) return a.numeric_value;
+      return gridFallbackVal;
+    };
+
+    const cashValues = finRes?.tabs?.Cash?.values || [];
+    cashJ19Raw = pickAdjRaw(19, 9, cashValues[18]?.[9] ?? null);
+    cashB21toE21 = [1, 2, 3, 4].map((c) => pickAdjRaw(21, c, cashValues[20]?.[c] ?? null));
+
+    const vatValues = finRes?.tabs?.VAT?.values || [];
+    vatG8toI8 = (vatValues[7] || []).slice(6, 9);
+    vatG22toI22 = (vatValues[21] || []).slice(6, 9);
+    vatScheduleGrid = [31, 32, 33, 34].map((rIdx) => (vatValues[rIdx] || []).slice(6, 10));
+    vatTabMonthlyNet = [0, 1, 2].map((idx) => {
+      const rawCell = vatScheme === "Cash" ? vatG22toI22[idx] : vatG8toI8[idx];
+      return round2(parseYear0Number(rawCell));
+    });
+  } else {
+    const sheets = await getSheetsClient();
+    const kiResp = await withRetry(() =>
       sheets.spreadsheets.values.batchGet({
-        spreadsheetId: cleanClientId,
+        spreadsheetId: cleanMasterId,
         ranges: [
-          "Cash!A19:R22",   // [0] R19 Corp tax, R21 VAT
-          "Cash!A61:R64",   // [1] R61 Corp tax incl pipe, R63 VAT incl pipe
-          "VAT!A8:I8",      // [2] Confirmed accrual net VAT (M1..M3 = G..I)
-          "VAT!A22:I22",    // [3] Confirmed cash net VAT (M1..M3 = G..I)
-          "VAT!G32:J35",    // [4] Initial VAT payment schedule cells
-          "Performance!G55" // [5] Corp tax rate
+          "KeyInfo!B2",   // [0] Start date
+          "KeyInfo!B4",   // [1] Corp tax deadline formula/val
+          "KeyInfo!B6:B10", // [2] B6 quarters, B7 months, B8 scheme, B9 rate, B10 tax payment method
+          "KeyInfo!F6",   // [3] VAT stagger 1|2|3
+          "KeyInfo!X28",  // [4] Client sheet ID
+          "KeyInfo!D4",   // [5] Currency symbol
         ],
-        valueRenderOption: "FORMULA",
+        valueRenderOption: "UNFORMATTED_VALUE",
       })
-    ),
-    getYear0SetupData({ clientName, masterSheetId: cleanMasterId }).catch(() => null),
-    resolveAccountingToolAuth(clientName, cleanMasterId).catch(() => null),
-  ]);
+    );
 
-  const cvr = clientResp.data?.valueRanges || [];
-  const cashJ19Raw = cvr[0]?.values?.[0]?.[9]; // Col J = index 9
-  const cashB21toE21 = (cvr[0]?.values?.[2] || []).slice(1, 5); // Cols B..E = idx 1..4
-  const vatG8toI8 = (cvr[2]?.values?.[0] || []).slice(6, 9);
-  const vatG22toI22 = (cvr[3]?.values?.[0] || []).slice(6, 9);
-  const vatScheduleGrid = cvr[4]?.values || [];
+    const mvr = kiResp.data?.valueRanges || [];
+    startDate = parseYear0Date(mvr[0]?.values?.[0]?.[0]);
+    if (!startDate) throw new Error("A valid start date is required in KeyInfo!B2.");
+
+    const b6to10 = mvr[2]?.values || [];
+    vatQuarters = String(b6to10[0]?.[0] || "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec").trim();
+    vatMonths = String(b6to10[1]?.[0] || "").trim();
+    vatScheme = String(b6to10[2]?.[0] || "Accrual").trim();
+    const rawVatRate = parseYear0Number(b6to10[3]?.[0]);
+    vatRate = rawVatRate > 1 ? rawVatRate / 100 : rawVatRate > 0 ? rawVatRate : 0.2;
+    taxPaymentMethod = String(b6to10[4]?.[0] || "Standard").trim() || "Standard";
+    const rawF6 = parseInt(mvr[3]?.values?.[0]?.[0], 10);
+    f6 = [1, 2, 3].includes(rawF6) ? rawF6 : computeVatCycleIndexF6(startDate, vatQuarters);
+    cleanClientId = await resolveClientSheetIdFromMaster({
+      clientName,
+      masterSheetId: cleanMasterId,
+      rawKeyInfoX28: mvr[4]?.values?.[0]?.[0] || "",
+    });
+    if (!cleanClientId) throw new Error("Client workspace sheet ID is not configured.");
+    currencySymbol = String(mvr[5]?.values?.[0]?.[0] || "£").trim() || "£";
+    currency = currencySymbol === "$" ? "USD" : currencySymbol === "€" ? "EUR" : "GBP";
+
+    const [clientResp, y0Res, authRes] = await Promise.all([
+      withRetry(() =>
+        sheets.spreadsheets.values.batchGet({
+          spreadsheetId: cleanClientId,
+          ranges: [
+            "Cash!A19:R22",   // [0] R19 Corp tax, R21 VAT
+            "Cash!A61:R64",   // [1] R61 Corp tax incl pipe, R63 VAT incl pipe
+            "VAT!A8:I8",      // [2] Confirmed accrual net VAT (M1..M3 = G..I)
+            "VAT!A22:I22",    // [3] Confirmed cash net VAT (M1..M3 = G..I)
+            "VAT!G32:J35",    // [4] Initial VAT payment schedule cells
+            "Performance!G55" // [5] Corp tax rate
+          ],
+          valueRenderOption: "FORMULA",
+        })
+      ),
+      getYear0SetupData({ clientName, masterSheetId: cleanMasterId }).catch(() => null),
+      resolveAccountingToolAuth(clientName, cleanMasterId).catch(() => null),
+    ]);
+    year0Data = y0Res;
+    auth = authRes;
+
+    const cvr = clientResp.data?.valueRanges || [];
+    cashJ19Raw = cvr[0]?.values?.[0]?.[9]; // Col J = index 9
+    cashB21toE21 = (cvr[0]?.values?.[2] || []).slice(1, 5); // Cols B..E = idx 1..4
+    vatG8toI8 = (cvr[2]?.values?.[0] || []).slice(6, 9);
+    vatG22toI22 = (cvr[3]?.values?.[0] || []).slice(6, 9);
+    vatScheduleGrid = cvr[4]?.values || [];
+
+    // Read client VAT! tab monthly values (if non-formula static/evaluated or read UNFORMATTED_VALUE too)
+    try {
+      const vatValResp = await withRetry(() =>
+        sheets.spreadsheets.values.batchGet({
+          spreadsheetId: cleanClientId,
+          ranges: [vatScheme === "Cash" ? "VAT!G22:I22" : "VAT!G8:I8"],
+          valueRenderOption: "UNFORMATTED_VALUE",
+        })
+      );
+      const rowVals = vatValResp.data?.valueRanges?.[0]?.values?.[0] || [];
+      vatTabMonthlyNet = [0, 1, 2].map((idx) => round2(parseYear0Number(rowVals[idx])));
+    } catch {
+      vatTabMonthlyNet = [0, 1, 2].map((idx) => {
+        const rawCell = vatScheme === "Cash" ? vatG22toI22[idx] : vatG8toI8[idx];
+        return typeof rawCell === "number" ? round2(rawCell) : 0;
+      });
+    }
+  }
 
   // ── 1. CORPORATION TAX ESTIMATION ──────────────────────────────────────────
   const year0EndDate = new Date(startDate.getFullYear(), startDate.getMonth(), 0);
@@ -886,25 +1094,6 @@ export async function loadInitialTaxSetupData({ clientName, masterSheetId }) {
     : bsCorpTaxBalance > 0
       ? bsCorpTaxBalance
       : ukTieredEstimate.tax;
-
-  // Read client VAT! tab monthly values (if non-formula static/evaluated or read UNFORMATTED_VALUE too)
-  let vatTabMonthlyNet = [0, 0, 0];
-  try {
-    const vatValResp = await withRetry(() =>
-      sheets.spreadsheets.values.batchGet({
-        spreadsheetId: cleanClientId,
-        ranges: [vatScheme === "Cash" ? "VAT!G22:I22" : "VAT!G8:I8"],
-        valueRenderOption: "UNFORMATTED_VALUE",
-      })
-    );
-    const rowVals = vatValResp.data?.valueRanges?.[0]?.values?.[0] || [];
-    vatTabMonthlyNet = [0, 1, 2].map((idx) => round2(parseYear0Number(rowVals[idx])));
-  } catch {
-    vatTabMonthlyNet = [0, 1, 2].map((idx) => {
-      const rawCell = vatScheme === "Cash" ? vatG22toI22[idx] : vatG8toI8[idx];
-      return typeof rawCell === "number" ? round2(rawCell) : 0;
-    });
-  }
 
   const vatSlots = slotSpecs.map((spec, idx) => {
     const schedRowIdx = vatScheme === "Cash" ? 2 : 0; // row 32 (0) or row 34 (2)
@@ -1061,6 +1250,204 @@ export async function saveInitialTaxSetupData({
   const cleanMasterId = resolveCleanId(masterSheetId);
   if (!cleanMasterId) throw new Error("Master workspace ID is required.");
 
+  const sbCtx = await resolveSupabaseSheetContext({
+    spreadsheetId: cleanMasterId,
+    clientName: clientName || "",
+  }).catch(() => null);
+  const useDirectRel = Boolean(
+    sbCtx?.clientId &&
+    (sbCtx.phase9CalcMode === "pure_relational" ||
+      sbCtx.gridStorageRetired ||
+      isDirectRelationalWriteEnabled(sbCtx, "inputs"))
+  );
+
+  const b21Formulas = [
+    '=if(KeyInfo!$B$10="Transfers",0,if(KeyInfo!$B$8="Accrual",VAT!G$32,VAT!G$34))',
+    '=if(KeyInfo!$B$10="Transfers",if(KeyInfo!$B$8="Accrual",-VAT!G$8,-VAT!G$22),if(KeyInfo!$B$8="Accrual",VAT!H$32,VAT!H$34))',
+    '=if(KeyInfo!$B$10="Transfers",if(KeyInfo!$B$8="Accrual",-VAT!H$8,-VAT!H$22),if(KeyInfo!$B$8="Accrual",VAT!I$32,VAT!I$34))',
+    '=if(KeyInfo!$B$10="Transfers",if(KeyInfo!$B$8="Accrual",-VAT!I$8,-VAT!I$22),if(KeyInfo!$B$8="Accrual",VAT!J$32,VAT!J$34))',
+  ];
+  const b63Formulas = [
+    '=if(KeyInfo!$B$10="Transfers",0,if(KeyInfo!$B$8="Accrual",VAT!G$33,VAT!G$35))',
+    '=if(KeyInfo!$B$10="Transfers",if(KeyInfo!$B$8="Accrual",-VAT!G$15,-VAT!G$29),if(KeyInfo!$B$8="Accrual",VAT!H$33,VAT!H$35))',
+    '=if(KeyInfo!$B$10="Transfers",if(KeyInfo!$B$8="Accrual",-VAT!H$15,-VAT!H$29),if(KeyInfo!$B$8="Accrual",VAT!I$33,VAT!I$35))',
+    '=if(KeyInfo!$B$10="Transfers",if(KeyInfo!$B$8="Accrual",-VAT!I$15,-VAT!I$29),if(KeyInfo!$B$8="Accrual",VAT!J$33,VAT!J$35))',
+  ];
+
+  const ctSigned = round2(-parseYear0Number(corpTaxAmount));
+  const validCols = new Set(["G", "H", "I", "J"]);
+
+  if (useDirectRel && isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    const cleanClientId = resolveCleanId(sbCtx.clientSheetId || "") || `sb-client-${sbCtx.normalizedKey || sbCtx.clientId}`;
+    const resolvedClientName = sbCtx.clientName || clientName || "";
+
+    const [tki, { data: existingAdj }, { data: existingVatRows }] = await Promise.all([
+      loadTenantKeyInfo(sbCtx.clientId),
+      supabase
+        .from("pulse_cash_adjustments")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .in("sheet_row_num", [19, 21, 61, 63]),
+      supabase
+        .from("pulse_vat_schedules")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .in("row_index", [32, 33, 34, 35]),
+    ]);
+
+    const startDate = parseYear0Date(tki?.fy_start_date);
+    const vatQuarters = String(tki?.vat_quarters || "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec").trim();
+    const rawF6 = parseInt(tki?.start_month_pattern?.vatPatternB, 10);
+    const f6 = [1, 2, 3].includes(rawF6) ? rawF6 : (startDate ? computeVatCycleIndexF6(startDate, vatQuarters) : 1);
+    const authoritativeSpecs = startDate ? buildInitialVatSlotSpecs(f6, startDate) : null;
+    const specByKey = new Map((authoritativeSpecs || []).map((s) => [s.slotKey, s]));
+
+    const fyMonths = Array.isArray(tki?.fyCalendar?.months) ? tki.fyCalendar.months : [];
+    const resolveYm = (colIdx) => String(fyMonths[colIdx - 1]?.ym || `col-${colIdx}`).trim();
+
+    const adjByCoord = new Map();
+    for (const a of existingAdj || []) {
+      adjByCoord.set(`${Number(a.sheet_row_num)}:${Number(a.sheet_col_idx)}`, a);
+    }
+
+    const adjToUpsert = [];
+    const adjToInsert = [];
+    const stageAdj = (rowNum, colIdx, defaultLineKey, { formula, rawValue, numericValue }) => {
+      const ex = adjByCoord.get(`${rowNum}:${colIdx}`);
+      const periodYm = resolveYm(colIdx);
+      const lineKey = ex?.line_key || defaultLineKey;
+      const sem = buildCashSemanticKeys_({ rowNum, colIdx, lineKey, periodYm });
+      const rec = {
+        client_id: sbCtx.clientId,
+        client_name: resolvedClientName,
+        sheet_row_num: rowNum,
+        sheet_col_idx: colIdx,
+        period_ym: periodYm,
+        line_key: lineKey,
+        section_key: rowNum >= 43 ? "secondary" : "primary",
+        semantic_line_key: ex?.semantic_line_key || sem.semantic_line_key,
+        formula: formula ?? "",
+        raw_value: rawValue,
+        numeric_value: numericValue,
+        cell_note: ex?.cell_note || "",
+      };
+      if (ex?.id) adjToUpsert.push({ id: ex.id, ...rec });
+      else adjToInsert.push(rec);
+    };
+
+    // Guard against statementsCalc.js isCanonicalCashBlueprintFormula (,0) matching when corpTaxAmount === 0
+    stageAdj(19, 9, "Corp tax", {
+      formula: ctSigned === 0 ? "" : `=if(KeyInfo!$B$10="Transfers",-Performance!N63,${ctSigned})`,
+      rawValue: ctSigned,
+      numericValue: ctSigned,
+    });
+    stageAdj(61, 9, "Corp tax incl pipeline", {
+      formula: ctSigned === 0 ? "" : `=if(KeyInfo!$B$10="Transfers",-Performance!N58,${ctSigned})`,
+      rawValue: ctSigned,
+      numericValue: ctSigned,
+    });
+    for (let i = 0; i < 4; i++) {
+      const colIdx = 1 + i;
+      stageAdj(21, colIdx, "VAT", { formula: b21Formulas[i], rawValue: null, numericValue: null });
+      stageAdj(63, colIdx, "VAT incl pipeline", { formula: b63Formulas[i], rawValue: null, numericValue: null });
+    }
+
+    if (adjToUpsert.length > 0) {
+      const { error } = await supabase.from("pulse_cash_adjustments").upsert(adjToUpsert, { onConflict: "id" });
+      if (error) throw new Error(`Failed updating initial tax Cash adjustments: ${error.message}`);
+    }
+    if (adjToInsert.length > 0) {
+      const { error } = await supabase.from("pulse_cash_adjustments").insert(adjToInsert);
+      if (error) throw new Error(`Failed inserting initial tax Cash adjustments: ${error.message}`);
+    }
+
+    const vatByRow = new Map((existingVatRows || []).map((r) => [Number(r.row_index), r]));
+    const ensureVatRow = (rNum) => {
+      if (vatByRow.has(rNum)) {
+        const cur = vatByRow.get(rNum);
+        const fy1 = Array.isArray(cur.fy1_months) ? [...cur.fy1_months] : Array(12).fill(0);
+        const rawRow = Array.isArray(cur.raw_row) ? [...cur.raw_row] : Array(50).fill("");
+        while (fy1.length < 12) fy1.push(0);
+        while (rawRow.length < 50) rawRow.push("");
+        return { ...cur, fy1_months: fy1, raw_row: rawRow };
+      }
+      const scheme = rNum === 32 || rNum === 33 ? "accrual" : "cash";
+      const created = {
+        client_id: sbCtx.clientId,
+        client_name: resolvedClientName,
+        row_index: rNum,
+        scheme,
+        line_label: `VAT payment schedule (row ${rNum})`,
+        fy1_months: Array(12).fill(0),
+        fy2_months: Array(12).fill(0),
+        fy3_months: Array(12).fill(0),
+        raw_row: Array(50).fill(""),
+      };
+      vatByRow.set(rNum, created);
+      return created;
+    };
+
+    const savedVatSummary = [];
+    for (const slot of vatSlots || []) {
+      const slotKey = String(slot?.slotKey || "").trim().toLowerCase();
+      const authSpec = slotKey ? specByKey.get(slotKey) : null;
+      const vatCol = authSpec ? authSpec.vatCol : String(slot?.vatCol || "").trim().toUpperCase();
+      const f6Num = authSpec ? authSpec.f6Num : Number(slot?.f6Num);
+      if (!validCols.has(vatCol) || ![1, 2, 3].includes(f6Num)) continue;
+      if (authoritativeSpecs && !authoritativeSpecs.some((s) => s.vatCol === vatCol && s.f6Num === f6Num)) continue;
+      const colOffset = ["G", "H", "I", "J"].indexOf(vatCol);
+      const vatSigned = round2(-parseYear0Number(slot.amount));
+      const effVal = f6Num === f6 ? vatSigned : 0;
+      for (const rNum of [32, 33, 34, 35]) {
+        const vr = ensureVatRow(rNum);
+        vr.fy1_months[colOffset] = effVal;
+        vr.raw_row[6 + colOffset] = effVal;
+        vatByRow.set(rNum, vr);
+      }
+      savedVatSummary.push(`${authSpec?.paymentMonthShort || slot.paymentMonthShort || vatCol}: ${round2(parseYear0Number(slot.amount))}`);
+    }
+
+    if (savedVatSummary.length > 0) {
+      const vatPayload = [32, 33, 34, 35].map((rNum) => {
+        const vr = vatByRow.get(rNum);
+        const rowOut = {
+          client_id: sbCtx.clientId,
+          client_name: resolvedClientName,
+          row_index: rNum,
+          scheme: vr.scheme || (rNum <= 33 ? "accrual" : "cash"),
+          line_label: vr.line_label || "",
+          fy1_months: vr.fy1_months,
+          fy2_months: vr.fy2_months || Array(12).fill(0),
+          fy3_months: vr.fy3_months || Array(12).fill(0),
+          raw_row: vr.raw_row,
+        };
+        if (vr.id) rowOut.id = vr.id;
+        return rowOut;
+      });
+      const { error: vatErr } = await supabase
+        .from("pulse_vat_schedules")
+        .upsert(vatPayload, { onConflict: "client_id,row_index" });
+      if (vatErr) throw new Error(`Failed saving initial VAT schedule: ${vatErr.message}`);
+    }
+
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Cash", "VAT"]);
+    await invalidatePmaClientCache(cleanClientId, cleanMasterId, ["cash", "views", "dashboard", "all"]).catch(() => {});
+    await logPmaActivity(null, {
+      clientName: resolvedClientName,
+      category: "SETUP",
+      action: "INITIAL_TAX_ESTIMATES_UPDATED",
+      summary: `Updated initial tax estimates (Corp Tax: ${round2(parseYear0Number(corpTaxAmount))}; VAT: ${savedVatSummary.join(", ") || "none"})`,
+      details: { corpTaxAmount: round2(parseYear0Number(corpTaxAmount)), vatSlots },
+    }).catch(() => {});
+
+    return {
+      success: true,
+      corpTaxAmount: round2(parseYear0Number(corpTaxAmount)),
+      vatSlotsSaved: savedVatSummary.length,
+    };
+  }
+
   const sheets = await getSheetsClient();
   const kiResp = await withRetry(() =>
     sheets.spreadsheets.values.batchGet({
@@ -1084,7 +1471,6 @@ export async function saveInitialTaxSetupData({
   const authoritativeSpecs = startDate ? buildInitialVatSlotSpecs(f6, startDate) : null;
   const specByKey = new Map((authoritativeSpecs || []).map((s) => [s.slotKey, s]));
 
-  const ctSigned = round2(-parseYear0Number(corpTaxAmount));
   const dataWrites = [
     {
       range: "Cash!J19",
@@ -1097,25 +1483,14 @@ export async function saveInitialTaxSetupData({
     // Ensure Cash!B21:E21 & Cash!B63:E63 cleanly point to VAT!G32:J35 (fixes B63=0 template bug and any manual overwrites)
     {
       range: "Cash!B21:E21",
-      values: [[
-        '=if(KeyInfo!$B$10="Transfers",0,if(KeyInfo!$B$8="Accrual",VAT!G$32,VAT!G$34))',
-        '=if(KeyInfo!$B$10="Transfers",if(KeyInfo!$B$8="Accrual",-VAT!G$8,-VAT!G$22),if(KeyInfo!$B$8="Accrual",VAT!H$32,VAT!H$34))',
-        '=if(KeyInfo!$B$10="Transfers",if(KeyInfo!$B$8="Accrual",-VAT!H$8,-VAT!H$22),if(KeyInfo!$B$8="Accrual",VAT!I$32,VAT!I$34))',
-        '=if(KeyInfo!$B$10="Transfers",if(KeyInfo!$B$8="Accrual",-VAT!I$8,-VAT!I$22),if(KeyInfo!$B$8="Accrual",VAT!J$32,VAT!J$34))',
-      ]],
+      values: [b21Formulas],
     },
     {
       range: "Cash!B63:E63",
-      values: [[
-        '=if(KeyInfo!$B$10="Transfers",0,if(KeyInfo!$B$8="Accrual",VAT!G$33,VAT!G$35))',
-        '=if(KeyInfo!$B$10="Transfers",if(KeyInfo!$B$8="Accrual",-VAT!G$15,-VAT!G$29),if(KeyInfo!$B$8="Accrual",VAT!H$33,VAT!H$35))',
-        '=if(KeyInfo!$B$10="Transfers",if(KeyInfo!$B$8="Accrual",-VAT!H$15,-VAT!H$29),if(KeyInfo!$B$8="Accrual",VAT!I$33,VAT!I$35))',
-        '=if(KeyInfo!$B$10="Transfers",if(KeyInfo!$B$8="Accrual",-VAT!I$15,-VAT!I$29),if(KeyInfo!$B$8="Accrual",VAT!J$33,VAT!J$35))',
-      ]],
+      values: [b63Formulas],
     },
   ];
 
-  const validCols = new Set(["G", "H", "I", "J"]);
   const savedVatSummary = [];
   for (const slot of vatSlots || []) {
     const slotKey = String(slot?.slotKey || "").trim().toLowerCase();

@@ -959,7 +959,7 @@ export async function recalculateClientPureRelational({
     });
   }
 
-  // 6. Employees `monthly_ym_effective` updates (changed employees only)
+  // 6. Employees `monthly_ym_effective` & `monthly_ym_forecasts` updates (changed employees only)
   const sortedEmps = [...(inputs.employees || [])].sort(
     (a, b) => (Number(a.sheet_row_num) || Number(a.sort_order) || 0) - (Number(b.sheet_row_num) || Number(b.sort_order) || 0)
   );
@@ -970,128 +970,364 @@ export async function recalculateClientPureRelational({
     const bd = result.salariesResult?.employeeBreakdowns?.[eIdx];
     if (!emp?.id || !bd) continue;
     const prevEff = emp.monthly_ym_effective && typeof emp.monthly_ym_effective === "object" ? emp.monthly_ym_effective : {};
+    const prevFc = emp.monthly_ym_forecasts && typeof emp.monthly_ym_forecasts === "object" ? emp.monthly_ym_forecasts : {};
     const nextEff = { ...prevEff };
-    let changed = false;
+    const nextFc = { ...prevFc };
+    let effChanged = false;
+    let fcChanged = false;
     for (let m = 0; m < bd.months.length; m++) {
       const mInfo = bd.months[m];
       if (!mInfo?.ym) continue;
       for (const fKey of SAL_EFF_FIELDS) {
         const val = mInfo.effective?.[fKey];
-        if (val === undefined || val === null || !Number.isFinite(Number(val))) continue;
-        const nextVal = Math.round(Number(val) * 10000) / 10000;
-        const k = `${mInfo.ym}:${fKey}`;
-        if (Math.abs(toNumOrZero(prevEff[k]) - nextVal) > 1e-6 || !Object.prototype.hasOwnProperty.call(prevEff, k)) {
-          nextEff[k] = nextVal;
-          changed = true;
+        if (val !== undefined && val !== null && Number.isFinite(Number(val))) {
+          const nextVal = Math.round(Number(val) * 10000) / 10000;
+          const k = `${mInfo.ym}:${fKey}`;
+          if (Math.abs(toNumOrZero(prevEff[k]) - nextVal) > 1e-6 || !Object.prototype.hasOwnProperty.call(prevEff, k)) {
+            nextEff[k] = nextVal;
+            effChanged = true;
+          }
+        }
+        const fcVal = mInfo.forecast?.[fKey];
+        if (fcVal !== undefined && fcVal !== null && Number.isFinite(Number(fcVal))) {
+          const nextFcVal = Math.round(Number(fcVal) * 10000) / 10000;
+          const k = `${mInfo.ym}:${fKey}`;
+          if (Math.abs(toNumOrZero(prevFc[k]) - nextFcVal) > 1e-6 || !Object.prototype.hasOwnProperty.call(prevFc, k)) {
+            nextFc[k] = nextFcVal;
+            fcChanged = true;
+          }
         }
       }
     }
-    if (changed) {
-      empUpdates.push({ id: emp.id, monthly_ym_effective: nextEff });
+    if (effChanged || fcChanged) {
+      empUpdates.push({
+        id: emp.id,
+        ...(effChanged ? { monthly_ym_effective: nextEff } : {}),
+        ...(fcChanged ? { monthly_ym_forecasts: nextFc } : {}),
+      });
     }
   }
 
-  // 7. Patch `pulse_nb_to_find` (`salaries_rollups` & `outgoings_rollups`) if row exists
+  // 7. Patch (or initialize) `pulse_nb_to_find` (`salaries_rollups`, `outgoings_rollups`, `budget_rollups`, `reconciled_rollups`)
   let nbRollupsUpdated = false;
   let nbPatchPayload = null;
-  if (inputs.nbToFindRow?.id) {
-    const nbPrev = inputs.nbToFindRow;
-    const salRollupPatch =
-      nbPrev.salaries_rollups && typeof nbPrev.salaries_rollups === "object"
-        ? JSON.parse(JSON.stringify(nbPrev.salaries_rollups))
-        : null;
-    if (salRollupPatch?.rows && typeof salRollupPatch.rows === "object") {
-      const salSummaryMap = [
-        ["59", "grossStaffCost", true],
-        ["61", "netDeliveryStaffCost", false],
-        ["62", "netNonDeliveryStaffCost", false],
-        ["66", "eaClaimed", false],
-        ["67", "erNicPayable", false],
-        ["68", "eaRemaining", false],
-        ["70", "hmrcPayable", false],
-        ["72", "netPayCash", false],
-        ["73", "hmrcCash", false],
-        ["74", "pensionCash", false],
-        ["76", "totalSalariesCash", false],
-      ];
-      for (let m = 0; m < 36; m++) {
-        const sr = result.salariesResult?.monthlyRollups?.[m];
-        if (!sr) continue;
-        const baseCol = 11 + m * 7;
-        for (const [r0Str, prop, hasDelNonDel] of salSummaryMap) {
-          if (!salRollupPatch.rows[r0Str] || typeof salRollupPatch.rows[r0Str] !== "object") {
-            salRollupPatch.rows[r0Str] = {};
-          }
-          salRollupPatch.rows[r0Str][String(baseCol)] = sr[prop];
-          if (hasDelNonDel) {
-            salRollupPatch.rows[r0Str][String(baseCol + 3)] = sr.deliveryGrossStaffCost;
-            salRollupPatch.rows[r0Str][String(baseCol + 5)] = sr.nonDeliveryGrossStaffCost;
-          }
+  const nbPrev = inputs.nbToFindRow || null;
+  const fyMonths = result.fyCalendar?.months || [];
+
+  const salRollupPatch =
+    nbPrev?.salaries_rollups && typeof nbPrev.salaries_rollups === "object"
+      ? JSON.parse(JSON.stringify(nbPrev.salaries_rollups))
+      : { rowCount: 368, rows: {} };
+  if (!salRollupPatch.rows || typeof salRollupPatch.rows !== "object") salRollupPatch.rows = {};
+  salRollupPatch.rowCount = Math.max(368, Number(salRollupPatch.rowCount) || 368);
+  if (!salRollupPatch.rows["0"] || Object.keys(salRollupPatch.rows["0"]).length <= 2) {
+    const salHdr = { ...(salRollupPatch.rows["0"] || {}), "0": "Name", "1": "Role" };
+    for (let m = 0; m < 36; m++) {
+      if (fyMonths[m]?.label) salHdr[String(11 + m * 7)] = fyMonths[m].label;
+    }
+    salRollupPatch.rows["0"] = salHdr;
+  }
+  {
+    const salSummaryMap = [
+      ["59", "grossStaffCost", true],
+      ["61", "netDeliveryStaffCost", false],
+      ["62", "netNonDeliveryStaffCost", false],
+      ["66", "eaClaimed", false],
+      ["67", "erNicPayable", false],
+      ["68", "eaRemaining", false],
+      ["70", "hmrcPayable", false],
+      ["72", "netPayCash", false],
+      ["73", "hmrcCash", false],
+      ["74", "pensionCash", false],
+      ["76", "totalSalariesCash", false],
+    ];
+    for (let m = 0; m < 36; m++) {
+      const sr = result.salariesResult?.monthlyRollups?.[m];
+      if (!sr) continue;
+      const baseCol = 11 + m * 7;
+      for (const [r0Str, prop, hasDelNonDel] of salSummaryMap) {
+        if (!salRollupPatch.rows[r0Str] || typeof salRollupPatch.rows[r0Str] !== "object") {
+          salRollupPatch.rows[r0Str] = {};
         }
-        if (!salRollupPatch.rows["354"] || typeof salRollupPatch.rows["354"] !== "object") {
-          salRollupPatch.rows["354"] = {};
+        salRollupPatch.rows[r0Str][String(baseCol)] = sr[prop];
+        if (hasDelNonDel) {
+          salRollupPatch.rows[r0Str][String(baseCol + 3)] = sr.deliveryGrossStaffCost;
+          salRollupPatch.rows[r0Str][String(baseCol + 5)] = sr.nonDeliveryGrossStaffCost;
+        }
+      }
+      const totalRowPairs = [
+        ["54", sr.actualTotals],
+        ["56", sr.actualDeliveryTotals],
+        ["57", sr.actualNonDeliveryTotals],
+        ["354", sr.totals],
+        ["356", sr.deliveryTotals],
+        ["357", sr.nonDeliveryTotals],
+      ];
+      for (const [r0Str, srcObj] of totalRowPairs) {
+        if (!salRollupPatch.rows[r0Str] || typeof salRollupPatch.rows[r0Str] !== "object") {
+          salRollupPatch.rows[r0Str] = {};
         }
         for (let fIdx = 0; fIdx < SAL_EFF_FIELDS.length; fIdx++) {
-          salRollupPatch.rows["354"][String(baseCol + fIdx)] = toNumOrZero(sr.totals?.[SAL_EFF_FIELDS[fIdx]]);
+          salRollupPatch.rows[r0Str][String(baseCol + fIdx)] = toNumOrZero(srcObj?.[SAL_EFF_FIELDS[fIdx]]);
         }
       }
-    }
-
-    const outgRollupPatch =
-      nbPrev.outgoings_rollups && typeof nbPrev.outgoings_rollups === "object"
-        ? JSON.parse(JSON.stringify(nbPrev.outgoings_rollups))
-        : null;
-    if (outgRollupPatch?.rows && typeof outgRollupPatch.rows === "object") {
-      const outgRes = result.outgoingsResult || {};
-      for (const [key, arr36] of Object.entries(outgRes)) {
-        if (!/^R\d+$/.test(key) || !Array.isArray(arr36) || arr36.length < 36) continue;
-        const rNum = Number(key.slice(1));
-        if (!Number.isInteger(rNum) || rNum <= 0) continue;
-        const r0Str = String(rNum - 1);
-        const existingRow = outgRollupPatch.rows[r0Str];
-        if (!existingRow || typeof existingRow !== "object") continue;
-        for (let m = 0; m < 36; m++) {
-          const colStr = String(colIdxForMonth36(m));
-          const v = arr36[m];
-          if (v === "" || v === null || v === undefined) {
-            delete existingRow[colStr];
-          } else {
-            existingRow[colStr] = v;
-          }
-        }
-        const sumSlice = (start, end) => {
-          let tot = 0;
-          let anyNum = false;
-          for (let i = start; i < end; i++) {
-            const v = arr36[i];
-            if (typeof v === "number" && Number.isFinite(v)) {
-              tot += v;
-              anyNum = true;
-            }
-          }
-          return anyNum ? tot : "";
-        };
-        const fyCols = [
-          [19, 0, 12],
-          [34, 12, 24],
-          [49, 24, 36],
-        ];
-        for (const [totCol, sIdx, eIdx] of fyCols) {
-          const totVal = sumSlice(sIdx, eIdx);
-          if (totVal === "") delete existingRow[String(totCol)];
-          else existingRow[String(totCol)] = totVal;
-        }
-      }
-    }
-
-    if (salRollupPatch || outgRollupPatch) {
-      nbPatchPayload = {
-        ...(salRollupPatch ? { salaries_rollups: salRollupPatch } : {}),
-        ...(outgRollupPatch ? { outgoings_rollups: outgRollupPatch } : {}),
-        updated_at: nowIso,
-      };
     }
   }
+
+  const outgRollupPatch =
+    nbPrev?.outgoings_rollups && typeof nbPrev.outgoings_rollups === "object"
+      ? JSON.parse(JSON.stringify(nbPrev.outgoings_rollups))
+      : { rowCount: 305, rows: {} };
+  if (!outgRollupPatch.rows || typeof outgRollupPatch.rows !== "object") outgRollupPatch.rows = {};
+  outgRollupPatch.rowCount = Math.max(305, Number(outgRollupPatch.rowCount) || 305);
+  if (!outgRollupPatch.rows["0"] || Object.keys(outgRollupPatch.rows["0"]).length <= 2) {
+    const outHdr = { ...(outgRollupPatch.rows["0"] || {}), "0": "Category", "19": "FY1", "34": "FY2", "49": "FY3" };
+    for (let m = 0; m < 36; m++) {
+      if (fyMonths[m]?.label) outHdr[String(colIdxForMonth36(m))] = fyMonths[m].label;
+    }
+    outgRollupPatch.rows["0"] = outHdr;
+  }
+  {
+    const outgRes = result.outgoingsResult || {};
+    for (const [key, arr36] of Object.entries(outgRes)) {
+      if (!/^R\d+$/.test(key) || !Array.isArray(arr36) || arr36.length < 36) continue;
+      const rNum = Number(key.slice(1));
+      if (!Number.isInteger(rNum) || rNum <= 0) continue;
+      const r0Str = String(rNum - 1);
+      const existingRow = outgRollupPatch.rows[r0Str];
+      if (!existingRow || typeof existingRow !== "object") continue;
+      for (let m = 0; m < 36; m++) {
+        const colStr = String(colIdxForMonth36(m));
+        const v = arr36[m];
+        if (v === "" || v === null || v === undefined) {
+          delete existingRow[colStr];
+        } else {
+          existingRow[colStr] = v;
+        }
+      }
+      const sumSlice = (start, end) => {
+        let tot = 0;
+        let anyNum = false;
+        for (let i = start; i < end; i++) {
+          const v = arr36[i];
+          if (typeof v === "number" && Number.isFinite(v)) {
+            tot += v;
+            anyNum = true;
+          }
+        }
+        return anyNum ? tot : "";
+      };
+      const fyCols = [
+        [19, 0, 12],
+        [34, 12, 24],
+        [49, 24, 36],
+      ];
+      for (const [totCol, sIdx, eIdx] of fyCols) {
+        const totVal = sumSlice(sIdx, eIdx);
+        if (totVal === "") delete existingRow[String(totCol)];
+        else existingRow[String(totCol)] = totVal;
+      }
+    }
+  }
+
+  // Persist `budget_rollups` (rows R5..R260, calculated salary rows 58..112, FY totals cols 19/34/49, quarters)
+  const sumArr36Slice_ = (arr, s, e) => {
+    let tot = 0;
+    let anyNum = false;
+    for (let i = s; i < e; i++) {
+      const v = arr?.[i];
+      if (typeof v === "number" && Number.isFinite(v)) {
+        tot += v;
+        anyNum = true;
+      }
+    }
+    return anyNum ? tot : "";
+  };
+  const fyTotalBands = [
+    { fyIdx: 0, fyNum: 1, col: 19, s: 0, e: 12 },
+    { fyIdx: 1, fyNum: 2, col: 34, s: 12, e: 24 },
+    { fyIdx: 2, fyNum: 3, col: 49, s: 24, e: 36 },
+  ];
+  const budgetRollupPatch =
+    nbPrev?.budget_rollups && typeof nbPrev.budget_rollups === "object"
+      ? JSON.parse(JSON.stringify(nbPrev.budget_rollups))
+      : { rowCount: 260, rows: {} };
+  if (!budgetRollupPatch.rows || typeof budgetRollupPatch.rows !== "object") budgetRollupPatch.rows = {};
+  budgetRollupPatch.rowCount = Math.max(260, Number(budgetRollupPatch.rowCount) || 260);
+  if (!budgetRollupPatch.rows["0"] || Object.keys(budgetRollupPatch.rows["0"]).length <= 2) {
+    const budHdr = { ...(budgetRollupPatch.rows["0"] || {}), "0": "Budget", "19": "FY1", "34": "FY2", "49": "FY3" };
+    for (let m = 0; m < 36; m++) {
+      if (fyMonths[m]?.label) budHdr[String(colIdxForMonth36(m))] = fyMonths[m].label;
+    }
+    budgetRollupPatch.rows["0"] = budHdr;
+  }
+  if (!budgetRollupPatch.rows["1"] || Object.keys(budgetRollupPatch.rows["1"]).length === 0) {
+    const budStatus = {};
+    for (let m = 0; m < 36; m++) budStatus[String(colIdxForMonth36(m))] = "Budget";
+    budgetRollupPatch.rows["1"] = budStatus;
+  }
+  for (const [rKey, arr36] of Object.entries(result.budgetResult?.rows || {})) {
+    if (!/^R\d+$/.test(rKey) || !Array.isArray(arr36) || arr36.length < 36) continue;
+    const rNum = Number(rKey.slice(1));
+    if (!Number.isInteger(rNum) || rNum <= 0) continue;
+    const r0Str = String(rNum - 1);
+    if (!budgetRollupPatch.rows[r0Str] || typeof budgetRollupPatch.rows[r0Str] !== "object") {
+      budgetRollupPatch.rows[r0Str] = {};
+    }
+    const rowObj = budgetRollupPatch.rows[r0Str];
+    for (let m = 0; m < 36; m++) {
+      const colStr = String(colIdxForMonth36(m));
+      const v = arr36[m];
+      if (v === "" || v === null || v === undefined) delete rowObj[colStr];
+      else rowObj[colStr] = v;
+    }
+    for (const b of fyTotalBands) {
+      const preFy = result.budgetResult?.fyTotals?.[b.fyIdx]?.[rKey];
+      const totVal = preFy !== undefined ? preFy : sumArr36Slice_(arr36, b.s, b.e);
+      if (totVal === "" || totVal === null || totVal === undefined) delete rowObj[String(b.col)];
+      else rowObj[String(b.col)] = totVal;
+    }
+  }
+  if (result.budgetResult?.salaryItemMonthlyByRow instanceof Map) {
+    for (const [sRowNum, arr36] of result.budgetResult.salaryItemMonthlyByRow.entries()) {
+      const r0Str = String(sRowNum - 1);
+      if (!budgetRollupPatch.rows[r0Str] || typeof budgetRollupPatch.rows[r0Str] !== "object") {
+        budgetRollupPatch.rows[r0Str] = {};
+      }
+      const rowObj = budgetRollupPatch.rows[r0Str];
+      for (let m = 0; m < 36; m++) {
+        const colStr = String(colIdxForMonth36(m));
+        const v = arr36[m];
+        if (v === "" || v === null || v === undefined) delete rowObj[colStr];
+        else rowObj[colStr] = v;
+      }
+      for (const b of fyTotalBands) {
+        const totVal = sumArr36Slice_(arr36, b.s, b.e);
+        if (totVal === "") delete rowObj[String(b.col)];
+        else rowObj[String(b.col)] = totVal;
+      }
+    }
+  }
+  if (Array.isArray(result.budgetResult?.quarters)) {
+    budgetRollupPatch.quarters = result.budgetResult.quarters;
+  }
+
+  // Keep `pulse_budget_items.fy_totals` in sync
+  const budgetItemUpdates = [];
+  for (const bItem of inputs.budgetItems || []) {
+    const rn = Number(bItem?.sheet_row_num);
+    if (!bItem?.id || !Number.isInteger(rn) || rn <= 0) continue;
+    let vec36 = null;
+    if (bItem.section === "salary" && result.budgetResult?.salaryItemMonthlyByRow?.has(rn)) {
+      vec36 = result.budgetResult.salaryItemMonthlyByRow.get(rn);
+    } else if (Array.isArray(result.budgetResult?.rows?.[`R${rn}`])) {
+      vec36 = result.budgetResult.rows[`R${rn}`];
+    } else {
+      vec36 = new Array(36).fill("");
+      for (let m = 0; m < 36; m++) {
+        const ym = fyMonths[m]?.ym || "";
+        const colStr = String(colIdxForMonth36(m));
+        const raw =
+          (ym && bItem.monthly_ym_values && Object.prototype.hasOwnProperty.call(bItem.monthly_ym_values, ym))
+            ? bItem.monthly_ym_values[ym]
+            : bItem.monthly_values?.[colStr];
+        if (raw !== "" && raw !== null && raw !== undefined && Number.isFinite(Number(raw))) {
+          vec36[m] = Number(raw);
+        }
+      }
+    }
+    const nextFyTotals = {};
+    for (const b of fyTotalBands) {
+      const tVal = sumArr36Slice_(vec36, b.s, b.e);
+      if (tVal !== "" && Number.isFinite(Number(tVal))) {
+        nextFyTotals[String(b.fyNum)] = Math.round(Number(tVal) * 100) / 100;
+      }
+    }
+    const prevFy = bItem.fy_totals && typeof bItem.fy_totals === "object" ? bItem.fy_totals : {};
+    const changed = ["1", "2", "3"].some(
+      (k) => (prevFy[k] ?? null) !== (nextFyTotals[k] ?? null) && Math.abs(toNumOrZero(prevFy[k]) - toNumOrZero(nextFyTotals[k])) > 1e-6
+    ) || Object.keys(prevFy).some((k) => !Object.prototype.hasOwnProperty.call(nextFyTotals, k));
+    if (changed) {
+      budgetItemUpdates.push({ id: bItem.id, fy_totals: nextFyTotals });
+    }
+  }
+
+  // Persist `reconciled_rollups` & `budget_targets`/`ym_budget_targets` for NBtoFind
+  const reconciledRollupPatch =
+    nbPrev?.reconciled_rollups && typeof nbPrev.reconciled_rollups === "object"
+      ? JSON.parse(JSON.stringify(nbPrev.reconciled_rollups))
+      : {};
+  const prevNbMeta =
+    reconciledRollupPatch._nbMeta && typeof reconciledRollupPatch._nbMeta === "object"
+      ? reconciledRollupPatch._nbMeta
+      : {};
+  reconciledRollupPatch._nbMeta = {
+    ...prevNbMeta,
+    rowCount: Math.max(25, Number(prevNbMeta.rowCount) || 25),
+  };
+  if (!reconciledRollupPatch["0"] || Object.keys(reconciledRollupPatch["0"]).length <= 2) {
+    const nbHdr = { ...(reconciledRollupPatch["0"] || {}), "0": "NB to find", "19": "FY1", "34": "FY2", "49": "FY3" };
+    for (let m = 0; m < 36; m++) {
+      if (fyMonths[m]?.label) nbHdr[String(colIdxForMonth36(m))] = fyMonths[m].label;
+    }
+    reconciledRollupPatch["0"] = nbHdr;
+  }
+  if (!reconciledRollupPatch["7"]?.["0"]) reconciledRollupPatch["7"] = { ...(reconciledRollupPatch["7"] || {}), "0": "Use targets?" };
+  if (!reconciledRollupPatch["8"]?.["0"]) reconciledRollupPatch["8"] = { ...(reconciledRollupPatch["8"] || {}), "0": nbPrev?.use_targets || "No" };
+  if (!reconciledRollupPatch["10"]?.["0"]) reconciledRollupPatch["10"] = { ...(reconciledRollupPatch["10"] || {}), "0": "Use budget for revenue targets?" };
+  if (!reconciledRollupPatch["20"]?.["0"]) reconciledRollupPatch["20"] = { ...(reconciledRollupPatch["20"] || {}), "0": nbPrev?.direct_costs_pct || "0%" };
+
+  const nbRes = result.nbToFindResult || {};
+  const nbRowSpec = [
+    ["2", nbRes.R3, true],
+    ["4", nbRes.R5, true],
+    ["9", nbRes.R10, true],
+    ["11", nbRes.R12, true],
+    ["13", nbRes.R14, true],
+    ["17", nbRes.R18, true],
+    ["19", nbRes.R20, true],
+    ["22", nbRes.R23, true],
+    ["24", nbRes.R25, false],
+  ];
+  for (const [r0Str, arr36, hasFyTot] of nbRowSpec) {
+    if (!Array.isArray(arr36)) continue;
+    if (!reconciledRollupPatch[r0Str] || typeof reconciledRollupPatch[r0Str] !== "object") {
+      reconciledRollupPatch[r0Str] = {};
+    }
+    const rowObj = reconciledRollupPatch[r0Str];
+    for (let m = 0; m < 36; m++) {
+      const colStr = String(colIdxForMonth36(m));
+      const v = arr36[m];
+      if (v === "" || v === null || v === undefined) delete rowObj[colStr];
+      else rowObj[colStr] = v;
+    }
+    if (hasFyTot) {
+      for (const b of fyTotalBands) {
+        const totVal = sumArr36Slice_(arr36, b.s, b.e);
+        if (totVal === "") delete rowObj[String(b.col)];
+        else rowObj[String(b.col)] = totVal;
+      }
+    }
+  }
+  const budgetTargetsCol = {};
+  const ymBudgetTargets = {};
+  for (let m = 0; m < 36; m++) {
+    const v = nbRes.R12?.[m];
+    if (v !== "" && v !== null && v !== undefined) {
+      budgetTargetsCol[String(colIdxForMonth36(m))] = v;
+      if (fyMonths[m]?.ym) ymBudgetTargets[fyMonths[m].ym] = v;
+    }
+  }
+
+  nbPatchPayload = {
+    salaries_rollups: salRollupPatch,
+    outgoings_rollups: outgRollupPatch,
+    budget_rollups: budgetRollupPatch,
+    reconciled_rollups: reconciledRollupPatch,
+    budget_targets: budgetTargetsCol,
+    ym_budget_targets: ymBudgetTargets,
+    updated_at: nowIso,
+  };
 
   await Promise.all([
     upsertInChunks_(supabase, "pulse_job_monthly_rollups", rollupUpserts, "client_id,month_index"),
@@ -1105,26 +1341,65 @@ export async function recalculateClientPureRelational({
     for (let i = 0; i < empUpdates.length; i += 25) {
       const slice = empUpdates.slice(i, i + 25);
       const resList = await Promise.all(
+        slice.map((u) => {
+          const { id: empId, ...fields } = u;
+          return supabase
+            .from("pulse_employees")
+            .update({ ...fields, updated_at: nowIso })
+            .eq("id", empId)
+            .eq("client_id", clientId);
+        })
+      );
+      const err = resList.find((r) => r.error)?.error;
+      if (err) throw new Error(`pulse_employees monthly_ym updates failed: ${err.message}`);
+    }
+  }
+
+  if (budgetItemUpdates.length > 0) {
+    for (let i = 0; i < budgetItemUpdates.length; i += 25) {
+      const slice = budgetItemUpdates.slice(i, i + 25);
+      const resList = await Promise.all(
         slice.map((u) =>
           supabase
-            .from("pulse_employees")
-            .update({ monthly_ym_effective: u.monthly_ym_effective, updated_at: nowIso })
+            .from("pulse_budget_items")
+            .update({ fy_totals: u.fy_totals, updated_at: nowIso })
             .eq("id", u.id)
             .eq("client_id", clientId)
         )
       );
       const err = resList.find((r) => r.error)?.error;
-      if (err) throw new Error(`pulse_employees monthly_ym_effective update failed: ${err.message}`);
+      if (err) throw new Error(`pulse_budget_items fy_totals update failed: ${err.message}`);
     }
   }
 
-  if (nbPatchPayload && inputs.nbToFindRow?.id) {
-    const { error: nbErr } = await supabase
-      .from("pulse_nb_to_find")
-      .update(nbPatchPayload)
-      .eq("id", inputs.nbToFindRow.id)
-      .eq("client_id", clientId);
-    if (nbErr) throw new Error(`pulse_nb_to_find rollup patch failed: ${nbErr.message}`);
+  if (nbPatchPayload) {
+    if (inputs.nbToFindRow?.id) {
+      const { error: nbErr } = await supabase
+        .from("pulse_nb_to_find")
+        .update(nbPatchPayload)
+        .eq("id", inputs.nbToFindRow.id)
+        .eq("client_id", clientId);
+      if (nbErr) throw new Error(`pulse_nb_to_find rollup patch failed: ${nbErr.message}`);
+      Object.assign(inputs.nbToFindRow, nbPatchPayload);
+    } else {
+      const { data: upsertedNb, error: nbErr } = await supabase
+        .from("pulse_nb_to_find")
+        .upsert(
+          {
+            client_id: clientId,
+            client_name: resolvedName,
+            use_targets: "No",
+            use_budget_for_targets: "No",
+            direct_costs_pct: "0%",
+            ...nbPatchPayload,
+          },
+          { onConflict: "client_id" }
+        )
+        .select("*")
+        .single();
+      if (nbErr) throw new Error(`pulse_nb_to_find rollup upsert failed: ${nbErr.message}`);
+      inputs.nbToFindRow = upsertedNb || inputs.nbToFindRow;
+    }
     nbRollupsUpdated = true;
   }
 

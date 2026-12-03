@@ -1,0 +1,378 @@
+/**
+ * Shared formula-protection and opt-in override helpers for Pulse job fields
+ * and the Google Sheet bidirectional bridge.
+ *
+ * Strictly server-only (imports masterEngineCore).
+ */
+
+import { CORE_CLIENT_TABS, colLetterToIdx0 } from "./masterEngineCore.js";
+import {
+  isJobCostingColJLikelihoodFormula,
+  parseSheetDate,
+  isNoEndDateSentinel,
+  normalizeLikelihoodInput,
+} from "../utils/helpers.js";
+
+const CORE_CLIENT_TAB_SET_EXTRA = ["REF", "AppData", "FormCheck"];
+let _coreClientTabSet = null;
+function getCoreClientTabSet_() {
+  if (!_coreClientTabSet) {
+    _coreClientTabSet = new Set([...CORE_CLIENT_TABS, ...CORE_CLIENT_TAB_SET_EXTRA]);
+  }
+  return _coreClientTabSet;
+}
+
+const JOB_COL_TO_SQL_FIELD = new Map([
+  [0, "customer_name"],
+  [1, "job_name"],
+  [2, "project_code"],
+  [3, "date_confirmed"],
+  [4, "lead_source"],
+  [5, "jc_start_date"],
+  [6, "jc_end_date"],
+  [7, "jc_fixed_variable"],
+  [8, "jc_job_revenue"],
+  [9, "jc_likelihood_input"],
+  [10, "jc_contractor_costs"],
+  [16, "jc_external_costs"],
+  [17, "recharged_expenses"],
+  [19, "jc_prop_succ_fee_pct"],
+  [21, "jc_prop_succ_fee_rec"],
+  [27, "jc_inv_no"],
+  [30, "uneven_split"],
+  [32, "revenue"],
+  [33, "direct_costs"],
+  [34, "vat_applicable"],
+  [35, "job_type"],
+  [36, "product_line"],
+  [37, "start_date"],
+  [38, "end_date"],
+  [39, "likelihood_pct"],
+  [107, "copied_to_confirmed"],
+]);
+
+const MONEY_COLS = new Set(["AG", "I", "AH", "K", "R"]);
+const DATE_COLS = new Set(["D", "F", "G", "AL", "AM"]);
+const LIKELIHOOD_COLS = new Set(["AN", "J"]);
+
+/**
+ * Returns true when a formula string references `IMPORTRANGE(...)` or any
+ * tab outside the core Pulse Client Sheet tabs.
+ */
+export function formulaRefsExternalOrCustomTab_(formulaStr) {
+  if (typeof formulaStr !== "string" || !formulaStr.startsWith("=")) return false;
+  if (/IMPORTRANGE\s*\(/i.test(formulaStr)) return true;
+  const stripped = formulaStr.replace(/"(?:""|[^"])*"/g, "");
+  const coreTabs = getCoreClientTabSet_();
+  const matches = stripped.matchAll(/(?:'([^']+)'|([A-Za-z0-9_]+))!/g);
+  for (const m of matches) {
+    const refTab = m[1] || m[2];
+    if (refTab && !coreTabs.has(refTab)) return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true for JobCosting's default contractor-cost formula `=M{row}*KeyInfo!$D$13`
+ * on Confirmed/Pipeline column K (`col0 === 10`), which is automatically replaced
+ * when explicit contractor costs are saved.
+ */
+export function isOverridableJobCostingDefaultFormula_(tabName, col0, formulaStr, isJobCosting) {
+  if (!isJobCosting || (tabName !== "Confirmed" && tabName !== "Pipeline") || col0 !== 10) {
+    return false;
+  }
+  return (
+    typeof formulaStr === "string" &&
+    /^=\s*\$?M\$?\d+\s*\*\s*KeyInfo!\$?D\$?13\s*$/i.test(formulaStr.trim())
+  );
+}
+
+/**
+ * Maps a job column letter to a clean sentence-case UI label.
+ */
+export function getJobFieldLabelByColLetter_(colLetters, tabName = "Confirmed") {
+  const up = String(colLetters || "").trim().toUpperCase();
+  if (up === "A") return "Client";
+  if (up === "B") return "Job name";
+  if (up === "C") return "Project code";
+  if (up === "D") return tabName === "Pipeline" ? "Date added" : "Date confirmed";
+  if (up === "E") return "Lead source";
+  if (up === "F" || up === "AL") return "Start date";
+  if (up === "G" || up === "AM") return "End date";
+  if (up === "I" || up === "AG") return "Revenue";
+  if (up === "K" || up === "AH") return "Direct costs";
+  if (up === "R") return "Recharged expenses";
+  if (up === "AE") return "Revenue split";
+  if (up === "AI") return "VAT";
+  if (up === "AJ") return "Type";
+  if (up === "AK") return "Product line";
+  if (up === "AN" || up === "J") return "Likelihood";
+  return `Field ${up || "unknown"}`;
+}
+
+/**
+ * Resolves the effective write column after applying JobCosting parent-row redirects.
+ */
+export function resolveEffectiveJobWriteCol_({ tabName, colLetters, rowOffset = 0, job = null, isJobCosting = false }) {
+  const colUp = String(colLetters || "").trim().toUpperCase();
+  let writeCol = colUp;
+  if (isJobCosting && rowOffset === 0) {
+    if (colUp === "AL") writeCol = "F";
+    else if (colUp === "AM") writeCol = "G";
+    else if (colUp === "AG") writeCol = "I";
+    else if (colUp === "AH") writeCol = "K";
+  }
+  if (
+    tabName === "Pipeline" &&
+    colUp === "AN" &&
+    rowOffset === 0 &&
+    isJobCosting &&
+    isJobCostingColJLikelihoodFormula(job?.custom_formulas?.["0:39"])
+  ) {
+    writeCol = "J";
+  }
+  const writeColIdx0 = colLetterToIdx0(writeCol);
+  return { writeCol, writeColIdx0 };
+}
+
+function parseMoneyVal_(v) {
+  if (typeof v === "number") return Number.isFinite(v) ? v : NaN;
+  const s = String(v ?? "").replace(/[£$€,\s]/g, "").trim();
+  if (!s) return 0;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+function parseLikelihoodNum_(v) {
+  if (v === null || v === undefined || String(v).trim() === "") return NaN;
+  const norm = normalizeLikelihoodInput(v);
+  if (typeof norm === "number") return norm;
+  const s = String(norm).trim();
+  if (s.endsWith("%")) {
+    const n = parseFloat(s.slice(0, -1));
+    return Number.isFinite(n) ? n / 100 : NaN;
+  }
+  const n = parseFloat(s);
+  if (!Number.isFinite(n)) return NaN;
+  return n > 1 ? n / 100 : n;
+}
+
+/**
+ * Returns true if `incomingVal` represents the same semantic value as `existingVal`,
+ * so unchanged fields bundled into a multi-field save do not trigger formula warnings.
+ */
+export function isEquivalentJobEditValue_(writeCol, incomingVal, existingVal) {
+  const up = String(writeCol || "").trim().toUpperCase();
+  if (typeof incomingVal === "string" && incomingVal.trim().startsWith("=")) {
+    return false;
+  }
+
+  if (MONEY_COLS.has(up)) {
+    const a = parseMoneyVal_(incomingVal);
+    const b = parseMoneyVal_(existingVal);
+    if (Number.isFinite(a) && Number.isFinite(b)) {
+      return Math.abs(a - b) <= 0.005;
+    }
+  }
+
+  if (DATE_COLS.has(up)) {
+    const aNoEnd = isNoEndDateSentinel(incomingVal);
+    const bNoEnd = isNoEndDateSentinel(existingVal);
+    if (aNoEnd && bNoEnd) return true;
+    if (aNoEnd !== bNoEnd) return false;
+    const da = parseSheetDate(incomingVal);
+    const db = parseSheetDate(existingVal);
+    if (da && db) {
+      return da.getTime() === db.getTime();
+    }
+    if (!da && !db) {
+      return String(incomingVal ?? "").trim() === String(existingVal ?? "").trim();
+    }
+    return false;
+  }
+
+  if (LIKELIHOOD_COLS.has(up)) {
+    const la = parseLikelihoodNum_(incomingVal);
+    const lb = parseLikelihoodNum_(existingVal);
+    if (Number.isFinite(la) && Number.isFinite(lb)) {
+      return Math.abs(la - lb) <= 0.0005;
+    }
+  }
+
+  return String(incomingVal ?? "").trim() === String(existingVal ?? "").trim();
+}
+
+/**
+ * Reads an existing active formula (starting with `=`) for `(rowOffset, writeColIdx0)`.
+ */
+export function getExistingJobCellFormula_(job, rowOffset, writeColIdx0) {
+  if (!job || !Number.isInteger(rowOffset) || rowOffset < 0 || !Number.isInteger(writeColIdx0) || writeColIdx0 < 0) {
+    return "";
+  }
+  const key = `${rowOffset}:${writeColIdx0}`;
+  const fromCustom = job.custom_formulas?.[key];
+  if (typeof fromCustom === "string" && fromCustom.trim().startsWith("=")) {
+    return fromCustom.trim();
+  }
+  if (rowOffset === 0 && job.field_formulas && typeof job.field_formulas === "object") {
+    const sqlField = JOB_COL_TO_SQL_FIELD.get(writeColIdx0);
+    if (sqlField) {
+      const fromField = job.field_formulas[sqlField];
+      if (typeof fromField === "string" && fromField.trim().startsWith("=")) {
+        return fromField.trim();
+      }
+    }
+  }
+  return "";
+}
+
+/**
+ * Reads the current evaluated scalar value for `(rowOffset, writeCol, writeColIdx0)`.
+ */
+export function getExistingJobCellValue_(job, rowOffset, writeCol, writeColIdx0) {
+  if (!job || !Number.isInteger(rowOffset) || rowOffset < 0 || !Number.isInteger(writeColIdx0) || writeColIdx0 < 0) {
+    return "";
+  }
+  if (rowOffset === 0) {
+    if (job.raw_scalars && Object.prototype.hasOwnProperty.call(job.raw_scalars, String(writeColIdx0))) {
+      return job.raw_scalars[String(writeColIdx0)];
+    }
+    const sqlField = JOB_COL_TO_SQL_FIELD.get(writeColIdx0);
+    if (sqlField && job[sqlField] !== undefined && job[sqlField] !== null) {
+      return job[sqlField];
+    }
+    if (writeCol === "I" && job.revenue !== undefined && job.revenue !== null) return job.revenue;
+    if (writeCol === "K" && job.direct_costs !== undefined && job.direct_costs !== null) return job.direct_costs;
+    if (writeCol === "F" && job.start_date !== undefined && job.start_date !== null) return job.start_date;
+    if (writeCol === "G" && job.end_date !== undefined && job.end_date !== null) return job.end_date;
+    return "";
+  }
+  const key = `${rowOffset}:${writeColIdx0}`;
+  if (job.extra_fields && Object.prototype.hasOwnProperty.call(job.extra_fields, key)) {
+    return job.extra_fields[key];
+  }
+  return "";
+}
+
+/**
+ * Detects any job updates that would overwrite an active Google Sheet formula cell.
+ * Returns `{ conflicts, overridesToRecord }`.
+ */
+export function detectJobFormulaConflicts_({ job, tabName = "Confirmed", updates = [], isJobCosting = false }) {
+  const conflicts = [];
+  const overridesToRecord = {};
+  if (!job || !Array.isArray(updates) || updates.length === 0) {
+    return { conflicts, overridesToRecord };
+  }
+
+  const seenKeys = new Set();
+  const nowIso = new Date().toISOString();
+
+  for (const u of updates) {
+    if (!u || !u.colLetters) continue;
+    const rowOffset = Number.isInteger(u.rowOffset) ? u.rowOffset : 0;
+    if (rowOffset < 0) continue;
+
+    const { writeCol, writeColIdx0 } = resolveEffectiveJobWriteCol_({
+      tabName,
+      colLetters: u.colLetters,
+      rowOffset,
+      job,
+      isJobCosting,
+    });
+
+    const existingFormula = getExistingJobCellFormula_(job, rowOffset, writeColIdx0);
+    if (!existingFormula) continue;
+
+    const incomingStr = String(u.value ?? "").trim();
+    if (incomingStr === existingFormula) continue;
+
+    if (isOverridableJobCostingDefaultFormula_(tabName, writeColIdx0, existingFormula, isJobCosting)) {
+      continue;
+    }
+
+    const existingVal = getExistingJobCellValue_(job, rowOffset, writeCol, writeColIdx0);
+    if (isEquivalentJobEditValue_(writeCol, u.value, existingVal)) {
+      continue;
+    }
+
+    const key = `${rowOffset}:${writeColIdx0}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+
+    const fieldName = getJobFieldLabelByColLetter_(writeCol, tabName);
+    const isExternalOrCustomTab = formulaRefsExternalOrCustomTab_(existingFormula);
+    const rowNum = Number.isInteger(Number(u.rowNum)) && Number(u.rowNum) >= 2 ? Number(u.rowNum) : null;
+
+    conflicts.push({
+      fieldName,
+      colLetter: writeCol,
+      rowNum,
+      rowOffset,
+      colIdx0: writeColIdx0,
+      formula: existingFormula,
+      isExternalOrCustomTab,
+    });
+    overridesToRecord[key] = {
+      formula: existingFormula,
+      overriddenAt: nowIso,
+    };
+  }
+
+  return { conflicts, overridesToRecord };
+}
+
+/**
+ * Builds the standardized HTTP 409 payload when an edit would overwrite one or
+ * more formula cells. Enforces strict non-admin zero-spreadsheet redaction.
+ */
+export function buildFormulaOverrideWarningResponse({ conflicts = [], isSysAdmin = false }) {
+  const safeConflicts = (Array.isArray(conflicts) ? conflicts : []).map((c) => {
+    if (isSysAdmin) {
+      return {
+        fieldName: c.fieldName,
+        formula: c.formula,
+        isExternalOrCustomTab: Boolean(c.isExternalOrCustomTab),
+        ...(c.colLetter && c.rowNum ? { cellRef: `${c.colLetter}${c.rowNum}` } : {}),
+      };
+    }
+    return {
+      fieldName: c.fieldName,
+      isExternalOrCustomTab: Boolean(c.isExternalOrCustomTab),
+    };
+  });
+
+  let error = "";
+  if (safeConflicts.length === 1) {
+    const c = safeConflicts[0];
+    if (isSysAdmin) {
+      const linkDesc = c.isExternalOrCustomTab ? " linked to another tab" : "";
+      error = `${c.fieldName} is currently populated by a Google Sheet formula (${c.formula})${linkDesc}. Overwriting it will replace that formula with a static value and stop it updating automatically.`;
+    } else {
+      const sourceDesc = c.isExternalOrCustomTab
+        ? "from a linked data source"
+        : "by an automatic calculation";
+      error = `${c.fieldName} is currently populated automatically ${sourceDesc}. Saving a manual value will replace the automatic calculation so it no longer updates automatically.`;
+    }
+  } else if (safeConflicts.length > 1) {
+    const names = safeConflicts.map((c) => c.fieldName).join(", ");
+    if (isSysAdmin) {
+      error = `${names} are currently populated by Google Sheet formulas. Overwriting them will replace those formulas with static values and stop them updating automatically.`;
+    } else {
+      error = `${names} are currently populated automatically. Saving manual values will replace the automatic calculations so they no longer update automatically.`;
+    }
+  } else {
+    error = isSysAdmin
+      ? "One or more fields are populated by Google Sheet formulas. Overwriting them will replace those formulas with static values."
+      : "One or more fields are populated automatically. Saving manual values will replace the automatic calculations.";
+  }
+
+  return {
+    handled: true,
+    statusCode: 409,
+    success: false,
+    requiresFormulaOverride: true,
+    formulaConflicts: safeConflicts,
+    error,
+  };
+}

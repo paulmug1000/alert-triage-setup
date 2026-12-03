@@ -10,6 +10,7 @@ import AssignAccountingItemsModal from "./AssignAccountingItemsModal";
 import RetainersEditModal from "./RetainersEditModal";
 import JobsNewJobModal from "./JobsNewJobModal";
 import ConvertVariableRetainerModal from "./ConvertVariableRetainerModal";
+import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import EditClientSelector from "./EditClientSelector";
 import CellNoteModal from "./CellNoteModal";
 import NoteIndicatorButton from "./NoteIndicatorButton";
@@ -1730,6 +1731,7 @@ export default function JobsView({
   const [newJobModalInitialData, setNewJobModalInitialData] = useState(null);
   const [crmWarningPrompt, setCrmWarningPrompt] = useState(null);
   const [cellNoteModalConfig, setCellNoteModalConfig] = useState(null);
+  const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
 
   const openJobNoteModal = (job) => {
     const parentRow = job.rows?.[0] || {};
@@ -2109,7 +2111,8 @@ export default function JobsView({
   };
 
   // Helper to persist non-excluded draft fields to the current tab row before moving tabs
-  const saveJobFieldsDirect = async (job, fieldsToExclude = []) => {
+  const saveJobFieldsDirect = async (job, fieldsToExclude = [], options = {}) => {
+    const isConfirmedOverride = options?.confirmFormulaOverride === true;
     const jobKey = getJobKey(job);
     const parentRow = job?.rows?.[0];
     if (!parentRow || !isJobDirty(jobKey)) return;
@@ -2213,10 +2216,17 @@ export default function JobsView({
           ...(job.jobUuid ? { jobUuid: job.jobUuid } : {}),
           endClientName: currentDraft.client || parentRow.client || job.client,
           jobName: currentDraft.jobName || parentRow.jobName || job.jobName,
-          updates
+          updates,
+          ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
         })
       });
       const data = await res.json();
+      if (data?.requiresFormulaOverride) {
+        const overrideErr = new Error(data.error || "Formula override confirmation required.");
+        overrideErr.requiresFormulaOverride = true;
+        overrideErr.formulaConflicts = data.formulaConflicts || [];
+        throw overrideErr;
+      }
       if (!data.success) {
         throw new Error(data.error || "Failed to update job fields");
       }
@@ -2224,7 +2234,8 @@ export default function JobsView({
   };
 
   // Confirm a Pipeline job (moves to Confirmed tab)
-  const handleConfirmJob = async (job) => {
+  const handleConfirmJob = async (job, options = {}) => {
+    const isConfirmedOverride = options?.confirmFormulaOverride === true;
     const jobKey = getJobKey(job);
     const parentRow = job?.rows?.[0];
     if (!parentRow || !jobsClient?.clientSheetId) return;
@@ -2243,7 +2254,7 @@ export default function JobsView({
     try {
       // 1. If non-likelihood fields are modified, save them first to Pipeline
       if (isJobDirty(jobKey)) {
-        await saveJobFieldsDirect(job, ["likelihood"]);
+        await saveJobFieldsDirect(job, ["likelihood"], { confirmFormulaOverride: isConfirmedOverride });
       }
 
       // 2. Call confirm endpoint
@@ -2304,6 +2315,14 @@ export default function JobsView({
         setTimeout(() => loadJobsData(jobsClient, "All", true, true), 8000);
       }
     } catch (err) {
+      if (err?.requiresFormulaOverride) {
+        setFormulaOverridePrompt({
+          conflicts: err.formulaConflicts || [],
+          message: err.message || "",
+          onConfirmAction: () => handleConfirmJob(job, { confirmFormulaOverride: true }),
+        });
+        return;
+      }
       console.error("Confirm job error:", err);
       setActionError(`Failed to confirm ${job.jobName || "job"}: ${err.message}`);
     } finally {
@@ -2316,7 +2335,8 @@ export default function JobsView({
   };
 
   // Unconfirm a Confirmed job (moves to Pipeline tab)
-  const handleUnconfirmJob = async (job, optionalLikelihood) => {
+  const handleUnconfirmJob = async (job, optionalLikelihood, options = {}) => {
+    const isConfirmedOverride = options?.confirmFormulaOverride === true;
     const jobKey = getJobKey(job);
     const parentRow = job?.rows?.[0];
     if (!parentRow || !jobsClient?.clientSheetId) return;
@@ -2335,7 +2355,7 @@ export default function JobsView({
     try {
       // 1. If non-likelihood fields are modified, save them first to Confirmed
       if (isJobDirty(jobKey)) {
-        await saveJobFieldsDirect(job, ["likelihood"]);
+        await saveJobFieldsDirect(job, ["likelihood"], { confirmFormulaOverride: isConfirmedOverride });
       }
 
       const currentDraft = draftEdits[jobKey] || {};
@@ -2400,6 +2420,14 @@ export default function JobsView({
       invalidateClientJobCaches();
       loadJobsData(jobsClient, "All", true, true);
     } catch (err) {
+      if (err?.requiresFormulaOverride) {
+        setFormulaOverridePrompt({
+          conflicts: err.formulaConflicts || [],
+          message: err.message || "",
+          onConfirmAction: () => handleUnconfirmJob(job, optionalLikelihood, { confirmFormulaOverride: true }),
+        });
+        return;
+      }
       console.error("Unconfirm job error:", err);
       setActionError(`Failed to unconfirm ${job.jobName || "job"}: ${err.message}`);
     } finally {
@@ -2762,7 +2790,8 @@ export default function JobsView({
   };
 
   // Save changes for a single job (with automatic confirm/unconfirm triggers when likelihood is edited)
-  const handleSaveJob = async (job) => {
+  const handleSaveJob = async (job, options = {}) => {
+    const isConfirmedOverride = options?.confirmFormulaOverride === true;
     const jobKey = getJobKey(job);
     const parentRow = job?.rows?.[0];
     if (!parentRow || !isJobDirty(jobKey)) return;
@@ -2997,11 +3026,29 @@ export default function JobsView({
           isRetainer: isRetainerJob,
           endClientName: currentDraft.client || parentRow.client || job.client,
           jobName: currentDraft.jobName || parentRow.jobName || job.jobName,
-          updates
+          updates,
+          ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
         })
       });
 
       const data = await res.json();
+      if (data?.requiresFormulaOverride) {
+        if (preSaveJobSnapshot) {
+          setJobsData((prevJobs) => {
+            if (!prevJobs) return prevJobs;
+            return prevJobs.map((j) => (getJobKey(j) === jobKey ? preSaveJobSnapshot : j));
+          });
+        }
+        if (preSaveDraftSnapshot) {
+          setDraftEdits((prev) => ({ ...prev, [jobKey]: preSaveDraftSnapshot }));
+        }
+        setFormulaOverridePrompt({
+          conflicts: data.formulaConflicts || [],
+          message: data.error || "",
+          onConfirmAction: () => handleSaveJob(job, { confirmFormulaOverride: true }),
+        });
+        return;
+      }
       if (!data.success) {
         throw new Error(data.error || "Failed to update job");
       }
@@ -8033,6 +8080,19 @@ export default function JobsView({
           }}
         />
       )}
+      <FormulaOverrideConfirmModal
+        isOpen={Boolean(formulaOverridePrompt)}
+        conflicts={formulaOverridePrompt?.conflicts || []}
+        message={formulaOverridePrompt?.message || ""}
+        isAdmin={isSysAdmin}
+        saving={savingJobKeys.size > 0 || confirmingJobKeys.size > 0}
+        onCancel={() => setFormulaOverridePrompt(null)}
+        onConfirm={() => {
+          const actionFn = formulaOverridePrompt?.onConfirmAction;
+          setFormulaOverridePrompt(null);
+          if (typeof actionFn === "function") actionFn();
+        }}
+      />
     </>
   );
 }

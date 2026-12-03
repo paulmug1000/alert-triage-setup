@@ -49,11 +49,11 @@ async function resolveClientBankBalanceMeta_(sb, cleanName) {
   try {
     let { data, error } = await sb
       .from("clients")
-      .select("id, client_name, inputs_mode, inputs_read_mode, metadata")
+      .select("id, client_name, inputs_mode, inputs_read_mode, phase9_calc_mode, grid_storage_retired, metadata")
       .ilike("client_name", escapeIlikeLocal_(safeName))
       .limit(1)
       .maybeSingle();
-    if (error && String(error.message || "").includes("inputs_read_mode")) {
+    if (error && (String(error.message || "").includes("inputs_read_mode") || String(error.message || "").includes("phase9_calc_mode") || String(error.message || "").includes("grid_storage_retired"))) {
       ({ data, error } = await sb
         .from("clients")
         .select("id, client_name, metadata")
@@ -64,11 +64,16 @@ async function resolveClientBankBalanceMeta_(sb, cleanName) {
     if (error || !data?.id) return null;
     const inputsMode = String(data.inputs_mode || data.metadata?.inputs_mode || "grid").trim().toLowerCase();
     const inputsReadMode = String(data.inputs_read_mode || data.metadata?.inputs_read_mode || "grid").trim().toLowerCase();
+    const phase9CalcMode = String(data.phase9_calc_mode || data.metadata?.phase9CalcMode || "legacy").trim().toLowerCase();
+    const gridStorageRetired = Boolean(data.grid_storage_retired ?? data.metadata?.gridStorageRetired);
     return {
       id: data.id,
       client_name: data.client_name || safeName,
       inputsMode: inputsMode === "relational" ? "relational" : "grid",
       inputsReadMode: inputsReadMode === "relational" ? "relational" : "grid",
+      phase9CalcMode,
+      gridStorageRetired,
+      isPureRelational: phase9CalcMode === "pure_relational" || gridStorageRetired,
     };
   } catch {
     return null;
@@ -324,6 +329,7 @@ export async function saveClientCashBankBreakdownMonth({
   }
 
   if (clRow?.id) {
+    const strictRel = Boolean(clRow.isPureRelational || clRow.inputsMode === "relational");
     try {
       const { error: relErr } = await sb
         .from("pulse_cash_bank_balances")
@@ -341,9 +347,13 @@ export async function saveClientCashBankBreakdownMonth({
           { onConflict: "client_id,period_ym" }
         );
       if (relErr) {
+        if (strictRel) {
+          throw new Error(`Failed to persist relational cash bank balance: ${relErr.message}`);
+        }
         console.warn("[cashBankBreakdownService] Relational upsert warning:", relErr.message);
       }
     } catch (relEx) {
+      if (strictRel) throw relEx;
       console.warn("[cashBankBreakdownService] Relational upsert exception:", relEx?.message);
     }
   }
@@ -377,14 +387,23 @@ export async function deleteClientCashBankBreakdownMonth({
 
   let relDeleted = false;
   if (clRow?.id) {
+    const strictRel = Boolean(clRow.isPureRelational || clRow.inputsMode === "relational");
     try {
       const { error: delRelErr, count } = await sb
         .from("pulse_cash_bank_balances")
         .delete({ count: "exact" })
         .eq("client_id", clRow.id)
         .eq("period_ym", cleanMonth);
-      if (!delRelErr && (count || 0) > 0) relDeleted = true;
-    } catch { }
+      if (delRelErr) {
+        if (strictRel) {
+          throw new Error(`Failed to delete relational cash bank balance: ${delRelErr.message}`);
+        }
+      } else if ((count || 0) > 0) {
+        relDeleted = true;
+      }
+    } catch (delEx) {
+      if (strictRel) throw delEx;
+    }
   }
 
   if (!existing.months || !Object.prototype.hasOwnProperty.call(existing.months, cleanMonth)) {

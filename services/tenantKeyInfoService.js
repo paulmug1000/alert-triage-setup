@@ -1196,7 +1196,7 @@ export async function loadTenantKeyInfo(clientNameOrId, { bypassCache = false, s
       .limit(1);
     const clientKiGrid = cfgRows?.[0]?.client_key_info_grid;
     if (Array.isArray(clientKiGrid) && clientKiGrid.length > 0) {
-      enriched = extractTypedKeyInfoFromGrids({
+      const hydrated = extractTypedKeyInfoFromGrids({
         clientId: row.client_id,
         clientName: row.client_name,
         normalizedKey: row.normalized_key,
@@ -1204,6 +1204,26 @@ export async function loadTenantKeyInfo(clientNameOrId, { bypassCache = false, s
         existingTenantKeyInfo: row,
         preserveMasterOnlyFields: true,
       });
+      // Typed tenant_key_info columns take precedence over stale client_key_info_grid cells
+      enriched = { ...hydrated };
+      for (const [k, v] of Object.entries(row)) {
+        if (PROTOTYPE_KEYS.has(k) || v === null || v === undefined || v === "") continue;
+        if (k === "payroll_tax_tables" && (!v || typeof v !== "object" || Object.keys(v).length === 0)) {
+          continue;
+        }
+        if (
+          typeof v === "object" &&
+          !Array.isArray(v) &&
+          Object.keys(v).length === 0 &&
+          hydrated[k] &&
+          typeof hydrated[k] === "object" &&
+          Object.keys(hydrated[k]).length > 0 &&
+          !status.tenantKeyInfoExpandedReady
+        ) {
+          continue;
+        }
+        enriched[k] = v;
+      }
     }
   }
 

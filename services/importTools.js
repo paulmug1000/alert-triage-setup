@@ -1,12 +1,12 @@
-import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClient";
-import { redisClient } from "./redisClient";
-import { anthropic } from "./claudeClient";
-import { logClaudeUsage_ } from "./systemConfig";
-import { monthStrToEomKey_, eomTargetMonthToWorkMonth_, autoCompleteLinkedEomTask_, recordEomPayrollImport_ } from "./eomTools";
-import { getSessionUser } from "./authService";
-import { DEFAULT_AC_SHEET_ID, isUserAuthorizedForClient, resolveClientNameBySheetId, verifyUserAuthorizedForSheet, isReadOnlySession, canViewSalariesAndDividends } from "./userPermissions";
-import { sanitizeSpreadsheetTerms } from "../utils/helpers";
-import { getAllClients } from "./workspaces";
+import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
+import { redisClient } from "./redisClient.js";
+import { anthropic } from "./claudeClient.js";
+import { logClaudeUsage_ } from "./systemConfig.js";
+import { monthStrToEomKey_, eomTargetMonthToWorkMonth_, autoCompleteLinkedEomTask_, recordEomPayrollImport_ } from "./eomTools.js";
+import { getSessionUser } from "./authService.js";
+import { DEFAULT_AC_SHEET_ID, isUserAuthorizedForClient, resolveClientNameBySheetId, verifyUserAuthorizedForSheet, isReadOnlySession, canViewSalariesAndDividends } from "./userPermissions.js";
+import { sanitizeSpreadsheetTerms } from "../utils/helpers.js";
+import { getAllClients } from "./workspaces.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { invalidateClientRelationalMasterCache } from "./relationalMasterService.js";
@@ -25,7 +25,7 @@ import {
   invalidateSalariesCache,
   parseMonthYearHeader,
   parseHeaderMonthMeta_,
-} from "./salariesService";
+} from "./salariesService.js";
 
 const SAFE_UPLOAD_ID_REGEX = /^[a-zA-Z0-9_-]{4,80}$/;
 
@@ -966,7 +966,12 @@ export async function handleProcessPayrollDocument(req, res, sheets) {
       spreadsheetId: payrollClientSheetId,
       clientName: targetClient || payrollClientName || "",
     }).catch(() => null);
-    if (payrollSupaCtx?.clientId && payrollSupaCtx?.inputsReadMode === "relational" && isSupabaseConfigured()) {
+    const isRelPayrollReads = Boolean(
+      payrollSupaCtx?.clientId &&
+      (payrollSupaCtx?.inputsReadMode === "relational" || payrollSupaCtx?.phase9CalcMode === "pure_relational" || payrollSupaCtx?.gridStorageRetired) &&
+      isSupabaseConfigured()
+    );
+    if (isRelPayrollReads) {
       const sb = getSupabaseAdmin();
       const { data: relEmpRows } = await sb
         .from("pulse_employees")
@@ -985,7 +990,7 @@ export async function handleProcessPayrollDocument(req, res, sheets) {
         }
       }
     }
-    if (allEmployeeNames.length === 0) {
+    if (!isRelPayrollReads && allEmployeeNames.length === 0) {
       const empResp = await withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: payrollClientSheetId, range: "Salaries!A4:A53" }));
       allEmployeeNames = (empResp.data.values || []).map(r => String(r[0] || "").trim());
     }

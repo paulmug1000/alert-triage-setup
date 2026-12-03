@@ -107,16 +107,22 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
     }).catch(() => null);
     if (sbCtx?.clientName) {
       resolvedClientName = sbCtx.clientName;
-    } else if (!resolvedClientName || resolvedClientName === "Client") {
+    } else if ((!resolvedClientName || resolvedClientName === "Client") && !(sbCtx?.phase9CalcMode === "pure_relational" || sbCtx?.gridStorageRetired)) {
       const sheets = await getSheetsClient();
       const lookedUp = await resolveClientNameBySheetId(sheets, cleanId).catch(() => "");
       if (lookedUp) resolvedClientName = lookedUp;
     }
 
+    const isPureRel = Boolean(
+      sbCtx?.phase9CalcMode === "pure_relational" ||
+      sbCtx?.gridStorageRetired === true ||
+      forceMode === "relational" ||
+      forceFinMode === "relational"
+    );
     const useRelReads = forceMode
       ? forceMode === "relational"
-      : Boolean(sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational" && sbCtx?.clientId);
-    const useRelFinReads = canUseRelationalFinancialViewReads(sbCtx, forceFinMode);
+      : Boolean((isPureRel || (sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational")) && sbCtx?.clientId);
+    const useRelFinReads = isPureRel || canUseRelationalFinancialViewReads(sbCtx, forceFinMode);
 
     let rowData = [];
     let currencyRaw = "GBP";
@@ -150,16 +156,18 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
       ]);
       storedBreakdowns = breakdownsRes;
       relCashAdjustments = adjRes;
-      if (finRes?.tabs?.Cash) {
-        const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: finRes.bundle });
+      if (finRes?.tabs?.Cash || isPureRel) {
+        const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: finRes?.bundle });
         usedRelCashGrid = true;
-        rowData = buildFinancialSheetRowData(finRes.tabs.Cash, "Cash", {
-          startRow0: 0,
-          endRow0: 75,
-          startCol0: 0,
-          endCol0: 36,
-          includeFormulas: true,
-        });
+        rowData = finRes?.tabs?.Cash
+          ? buildFinancialSheetRowData(finRes.tabs.Cash, "Cash", {
+              startRow0: 0,
+              endRow0: 75,
+              startCol0: 0,
+              endCol0: 36,
+              includeFormulas: true,
+            })
+          : [];
         currencyRaw = kiCtx?.currencyRawB17 || "GBP";
         bankAccounts = Array.isArray(kiCtx?.bankAccounts) ? kiCtx.bankAccounts : [];
       }
@@ -331,14 +339,15 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
               const isNum =
                 typeof rawVal === "number" ||
                 (strVal !== "" && !isNaN(numClean) && /^[-+]?[£$€]?\s*[\d,]+(\.\d+)?%?$/.test(strVal.trim()));
-              numericValue = isNum ? numClean : null;
               if (strVal !== "") {
+                numericValue = isNum ? numClean : null;
                 if (isNum && !strVal.trim().endsWith("%") && currencySymbol !== "£") {
                   formattedValue = universalFormatMoney(numClean, 0, currencySymbol, ",");
                 } else {
                   formattedValue = String(formatCellForDisplay("client", "Cash", r - 1, m.colIdx, rawVal) || "").trim();
                 }
-              } else {
+              } else if (!formula) {
+                numericValue = null;
                 formattedValue = "";
               }
             }

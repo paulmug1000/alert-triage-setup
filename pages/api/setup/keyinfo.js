@@ -10,7 +10,6 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { assertSetupClientSheetBinding, canAccessPma, isReadOnlySession } from "../../../services/userPermissions.js";
-import { getSheetsClient } from "../../../services/sheetsClient.js";
 import { getMasterKeyInfoSettings, saveMasterKeyInfoSettings } from "../../../services/setupService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
@@ -30,8 +29,6 @@ export default async function handler(req, res) {
     return res.status(429).json({ success: false, error: "Too many requests. Please slow down." });
   }
 
-  const sheets = await getSheetsClient();
-
   if (req.method === "GET") {
     const { masterSheetId, clientName } = req.query;
     if (!masterSheetId) {
@@ -41,14 +38,13 @@ export default async function handler(req, res) {
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
       clientName: clientName || "",
       masterSheetId,
-      sheets,
     });
     if (!bindAuth.authorized) {
       return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
     }
 
     try {
-      const settings = await getMasterKeyInfoSettings(sheets, masterSheetId);
+      const settings = await getMasterKeyInfoSettings(null, masterSheetId);
       return res.status(200).json({ success: true, settings });
     } catch (err) {
       console.error("GET /api/setup/keyinfo error:", err);
@@ -69,23 +65,22 @@ export default async function handler(req, res) {
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
       clientName: clientName || "",
       masterSheetId,
-      sheets,
     });
     if (!bindAuth.authorized) {
       return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
     }
 
     try {
-      const updated = await saveMasterKeyInfoSettings(sheets, {
+      const updated = await saveMasterKeyInfoSettings(null, {
         masterSheetId,
-        clientName,
+        clientName: bindAuth.clientName || clientName,
         settings,
         userEmail: sessionUser.email
       });
       return res.status(200).json({ success: true, settings: updated });
     } catch (err) {
       console.error("POST /api/setup/keyinfo error:", err);
-      return res.status(500).json({ success: false, error: err.message });
+      return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.") });
     }
   }
 

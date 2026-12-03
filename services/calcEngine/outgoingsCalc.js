@@ -315,6 +315,14 @@ export function computeBudgetModel({
     R257: zeros36(), R258: blanks36(), R259: zeros36(), R260: zeros36(),
   };
 
+  const salaryItemMonthlyByRow = new Map();
+  for (const sItem of salaryItems) {
+    const rn = Number(sItem?.sheet_row_num);
+    if (Number.isInteger(rn) && rn >= 58 && rn <= 112) {
+      salaryItemMonthlyByRow.set(rn, blanks36());
+    }
+  }
+
   for (let m = 0; m < 36; m++) {
     const mInfo = months[m];
     if (!mInfo) continue;
@@ -362,8 +370,10 @@ export function computeBudgetModel({
       const delPct = toNumOrZero(sItem.delivery_pct);
       const explicit = resolveMonthlyLineCell_(sItem, m, ym);
       let salVal = 0;
+      let hasSalVal = false;
       if (!explicit.isBlank) {
         salVal = explicit.value;
+        hasSalVal = true;
       } else {
         const eqSal = toNumOrZero(sItem.equiv_salary);
         const sStart = parseDateToExcelSerial(sItem.start_date);
@@ -378,7 +388,12 @@ export function computeBudgetModel({
                 ? (taxTbl.pensionUpperMonthly - taxTbl.pensionLowerMonthly) * taxTbl.erPensionRate
                 : (pm - taxTbl.pensionLowerMonthly) * taxTbl.erPensionRate;
           salVal = pm + nic + pen;
+          hasSalVal = true;
         }
+      }
+      const sRowNum = Number(sItem?.sheet_row_num);
+      if (hasSalVal && Number.isInteger(sRowNum) && salaryItemMonthlyByRow.has(sRowNum)) {
+        salaryItemMonthlyByRow.get(sRowNum)[m] = salVal;
       }
       r113 += salVal * delPct;
       r114 += salVal * (1 - delPct);
@@ -546,7 +561,7 @@ export function computeBudgetModel({
     });
   }
 
-  return { rows, fyTotals, quarters };
+  return { rows, fyTotals, quarters, salaryItemMonthlyByRow };
 }
 
 // ============================================================================

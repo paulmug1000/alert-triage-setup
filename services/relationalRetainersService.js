@@ -40,6 +40,11 @@ import {
 } from "./phase8BridgeLayoutService.js";
 import { getToleranceValues } from "./sharedHelpers.js";
 import { getExternalSheetLinksMapForClient, getJobExternalSheetLinks } from "./externalSheetLinksService.js";
+import {
+  formulaRefsExternalOrCustomTab_,
+  isOverridableJobCostingDefaultFormula_,
+  buildFormulaOverrideWarningResponse,
+} from "./formulaOverrideHelper.js";
 import { relinkNotesForJobChange } from "./pulseNotesService.js";
 import { buildJobNoteKey, buildJobNoteLabel } from "../utils/pulseNotesKeys.js";
 import {
@@ -2253,14 +2258,31 @@ export async function changeRetainerMonthlyAmountDirect({
   }
 
   if (!matchedRow) {
-    return { handled: true, success: false, statusCode: 400, error: "Could not find a row covering that month" };
+    return {
+      handled: true,
+      success: false,
+      statusCode: 400,
+      error: isAdmin ? "Could not find a row covering that month" : "Could not find a billing period covering that month.",
+    };
   }
   if (matchedRow.isParent || matchedRow.rowOffset === 0) {
-    return { handled: true, success: false, statusCode: 400, error: "Change month falls within parent row" };
+    return {
+      handled: true,
+      success: false,
+      statusCode: 400,
+      error: isAdmin ? "Change month falls within parent row" : "Change month falls within the initial period.",
+    };
   }
   const matchedRowPeriodEndVal = matchedRowPeriodStartVal + intervalMonths - 1;
   if (changeMonthVal > matchedRowPeriodEndVal) {
-    return { handled: true, success: false, blocked: true, error: "Requested month doesn't have an invoice row yet." };
+    return {
+      handled: true,
+      success: false,
+      blocked: true,
+      error: isAdmin
+        ? "Requested month doesn't have an invoice row yet."
+        : "Requested month doesn't have a scheduled invoice yet.",
+    };
   }
   if (intervalMonths > 1 && changeMonthVal !== matchedRowPeriodStartVal) {
     return { handled: true, success: false, blocked: true, error: "Change falls in the middle of an invoicing period." };
@@ -2364,7 +2386,9 @@ export async function changeRetainerMonthlyAmountDirect({
         splitNotesGrid[`${dstR0}:${nk.slice(srcPrefix.length)}`] = nv;
       }
     }
+    writeVirtualGridCell_(splitVGrid, splitFGrid, "Confirmed", dstR0, 0, sanitizeFormulaInput(effClient));
     writeVirtualGridCell_(splitVGrid, splitFGrid, "Confirmed", dstR0, 1, sanitizeFormulaInput(newJobName));
+    writeVirtualGridCell_(splitVGrid, splitFGrid, "Confirmed", dstR0, 34, sanitizeFormulaInput(String(parentRow[34] ?? "")));
     writeVirtualGridCell_(splitVGrid, splitFGrid, "Confirmed", dstR0, 41, newPerInvoiceAmount);
 
     if (k === 0 && (sourceInvoiceRef || sourceInvoiceSentDate)) {
@@ -2623,6 +2647,18 @@ export async function changeRetainerMonthlyAmountDirect({
     const colIdx = k.indexOf(":");
     if (colIdx > 0 && parseInt(k.slice(0, colIdx), 10) >= splitOffset) delete oldExtra[k];
   }
+  const prunedOldNotes = job.cell_notes && typeof job.cell_notes === "object" ? { ...job.cell_notes } : {};
+  for (const k of Object.keys(prunedOldNotes)) {
+    if (PROTOTYPE_KEYS.has(k)) {
+      delete prunedOldNotes[k];
+      continue;
+    }
+    const colonIdx = k.indexOf(":");
+    if (colonIdx > 0) {
+      const off = parseInt(k.slice(0, colonIdx), 10);
+      if (!Number.isNaN(off) && off >= splitOffset) delete prunedOldNotes[k];
+    }
+  }
   const oldScalars = { ...(job.raw_scalars || {}) };
   const oldFormulas = { ...(job.custom_formulas || {}) };
   applyNormalizedCellWrite_(oldScalars, oldFormulas, String(endDateColIdx), "Confirmed", realParent - 1, endDateColIdx, oldJobEndFormatted);
@@ -2630,7 +2666,14 @@ export async function changeRetainerMonthlyAmountDirect({
 
   const oldSp = splitEntityFormulasAndNotes({
     entityType: "job",
-    record: { ...job, end_date: oldJobEndFormatted, no_end_date: false, raw_scalars: oldScalars, custom_formulas: oldFormulas },
+    record: {
+      ...job,
+      end_date: oldJobEndFormatted,
+      no_end_date: false,
+      raw_scalars: oldScalars,
+      custom_formulas: oldFormulas,
+      cell_notes: prunedOldNotes,
+    },
     tabName: "Confirmed",
   });
 
@@ -2644,6 +2687,7 @@ export async function changeRetainerMonthlyAmountDirect({
       raw_scalars: oldScalars,
       custom_formulas: oldFormulas,
       field_formulas: oldSp.fieldFormulas,
+      cell_notes: prunedOldNotes,
       field_notes: oldSp.fieldNotes,
       extra_fields: oldExtra,
     })
@@ -3536,7 +3580,7 @@ export async function computeRetainerAlertResolutionDirect({
   for (const rItem of [{ row: parentRow }, ...childRows]) {
     for (const sc of retMod.RET_INV_SLOTS) {
       const ref = String(rItem.row[sc.ref] ?? "").trim();
-      const st = String(rItem.row[sc.st] ?? "").trim().toLowerCase();
+      const st = String(rItem.row[sc.status] ?? "").trim().toLowerCase();
       if (ref && !isPlaceholderInvoice(ref) && (st.includes("sent") || st.includes("paid"))) {
         const d = retMod.retParseSheetDate(rItem.row[sc.sent]);
         if (d && (!sheetLastSent || d > sheetLastSent)) sheetLastSent = d;
@@ -3745,7 +3789,7 @@ export async function computeRetainerSplitInvoicePreviewDirect({
   for (const rItem of [{ row: parentRow }, ...childRows]) {
     for (const sc of retMod.RET_INV_SLOTS) {
       const ref = String(rItem.row[sc.ref] ?? "").trim();
-      const st = String(rItem.row[sc.st] ?? "").trim().toLowerCase();
+      const st = String(rItem.row[sc.status] ?? "").trim().toLowerCase();
       if (ref && !isPlaceholderInvoice(ref) && (st.includes("sent") || st.includes("paid"))) {
         const d = retMod.retParseSheetDate(rItem.row[sc.sent]);
         if (d && (!sheetLastSent || d > sheetLastSent)) sheetLastSent = d;
@@ -4485,6 +4529,7 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
     initialRechargedExpenses = 0,
     preserveJobCellNotes = null,
     preservedExtraFields = null,
+    useJobCostingCols = false,
   } = params;
 
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
@@ -4529,7 +4574,7 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
 
   let headerRow = Array.isArray(headerRes?.data?.values_grid?.[0]) ? headerRes.data.values_grid[0] : [];
   const isJcKeyInfo = Boolean(
-    isJobCostingKeyInfoStyle_(kiStyleRes?.data?.job_costing_style) || sbCtx?.metadata?.jobCosting
+    useJobCostingCols || isJobCostingKeyInfoStyle_(kiStyleRes?.data?.job_costing_style) || sbCtx?.metadata?.jobCosting
   );
   if (headerRow.length === 0 && isPureRelationalCtx_(sbCtx)) {
     headerRow = buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: isJcKeyInfo });
@@ -5564,6 +5609,8 @@ export async function updateVariableRetainerMonthDirect({
   jobUuid = null,
   retainerSeriesId = null,
   retainerPeriodId = null,
+  confirmFormulaOverride = false,
+  isSysAdmin = false,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
@@ -5685,6 +5732,43 @@ export async function updateVariableRetainerMonthDirect({
     return { handled: true, statusCode: 400, success: false, error: "Revenue and direct costs cannot be negative." };
   }
 
+  const revColIdx0 = isJobCosting ? 8 : 32;
+  const dcColIdx0 = isJobCosting ? 10 : 33;
+  const revFormula = String(fRow[revColIdx0] ?? job.custom_formulas?.[`0:${revColIdx0}`] ?? "").trim();
+  const dcFormula = String(fRow[dcColIdx0] ?? job.custom_formulas?.[`0:${dcColIdx0}`] ?? "").trim();
+  const revHasFormula = revFormula.startsWith("=");
+  const dcHasFormula = dcFormula.startsWith("=");
+  const dcIsDefaultJcFormula = isOverridableJobCostingDefaultFormula_("Confirmed", dcColIdx0, dcFormula, isJobCosting);
+
+  const revChanged = !extLinksForRow?.revenue && Math.abs(targetRev - curRevNum) > 0.005;
+  const dcChanged = !extLinksForRow?.directCosts && Math.abs(targetDC - curDCNum) > 0.005;
+
+  const formulaConflicts = [];
+  if (revChanged && revHasFormula) {
+    formulaConflicts.push({
+      fieldName: "Revenue",
+      colLetter: isJobCosting ? "I" : "AG",
+      rowNum: safeJobRow,
+      formula: revFormula,
+      isExternalOrCustomTab: formulaRefsExternalOrCustomTab_(revFormula),
+    });
+  }
+  if (dcChanged && dcHasFormula && !dcIsDefaultJcFormula) {
+    formulaConflicts.push({
+      fieldName: "Direct costs",
+      colLetter: isJobCosting ? "K" : "AH",
+      rowNum: safeJobRow,
+      formula: dcFormula,
+      isExternalOrCustomTab: formulaRefsExternalOrCustomTab_(dcFormula),
+    });
+  }
+  if (formulaConflicts.length > 0 && !confirmFormulaOverride) {
+    return buildFormulaOverrideWarningResponse({
+      conflicts: formulaConflicts,
+      isSysAdmin: Boolean(isSysAdmin),
+    });
+  }
+
   const newOverrideRev = extLinksForRow?.revenue
     ? Boolean(vrMeta.overrideRev)
     : resetToBase
@@ -5703,16 +5787,32 @@ export async function updateVariableRetainerMonthDirect({
   });
 
   const nextScalars = { ...(job.raw_scalars || {}), "30": newTag };
+  const nextCustomFormulas = { ...(job.custom_formulas || {}) };
+  const nextExtra = job.extra_fields && typeof job.extra_fields === "object" ? { ...job.extra_fields } : {};
+  const nextOverrides =
+    nextExtra._formulaOverrides && typeof nextExtra._formulaOverrides === "object"
+      ? { ...nextExtra._formulaOverrides }
+      : {};
+  let formulaOverridden = false;
+  const nowIso = new Date().toISOString();
+
   const nextJobPatch = { uneven_split: newTag, raw_scalars: nextScalars };
 
-  const revFormula = String(fRow[isJobCosting ? 8 : 32] ?? "").trim();
-  if (!extLinksForRow?.revenue && !revFormula.startsWith("=")) {
+  const shouldOverrideRevFormula = Boolean(revHasFormula && revChanged && confirmFormulaOverride);
+  if (!extLinksForRow?.revenue && (!revHasFormula || shouldOverrideRevFormula)) {
     nextJobPatch.revenue = targetRev;
     if (isJobCosting) nextJobPatch.jc_job_revenue = targetRev;
-    nextScalars[isJobCosting ? "8" : "32"] = String(targetRev);
+    nextScalars[String(revColIdx0)] = String(targetRev);
+    if (shouldOverrideRevFormula) {
+      delete nextCustomFormulas[`0:${revColIdx0}`];
+      delete nextCustomFormulas[`fg:0:${revColIdx0}`];
+      nextOverrides[`0:${revColIdx0}`] = { formula: revFormula, overriddenAt: nowIso };
+      formulaOverridden = true;
+    }
   }
-  const dcFormula = String(fRow[isJobCosting ? 10 : 33] ?? "").trim();
-  if (!extLinksForRow?.directCosts && !dcFormula.startsWith("=")) {
+
+  const shouldOverrideDcFormula = Boolean(dcHasFormula && dcChanged && confirmFormulaOverride && !dcIsDefaultJcFormula);
+  if (!extLinksForRow?.directCosts && (!dcHasFormula || shouldOverrideDcFormula)) {
     nextJobPatch.direct_costs = targetDC;
     if (isJobCosting) {
       nextJobPatch.jc_contractor_costs = targetDC > 0 ? targetDC : null;
@@ -5721,6 +5821,18 @@ export async function updateVariableRetainerMonthDirect({
     } else {
       nextScalars["33"] = String(targetDC);
     }
+    if (shouldOverrideDcFormula) {
+      delete nextCustomFormulas[`0:${dcColIdx0}`];
+      delete nextCustomFormulas[`fg:0:${dcColIdx0}`];
+      nextOverrides[`0:${dcColIdx0}`] = { formula: dcFormula, overriddenAt: nowIso };
+      formulaOverridden = true;
+    }
+  }
+
+  if (formulaOverridden) {
+    nextExtra._formulaOverrides = nextOverrides;
+    nextJobPatch.custom_formulas = nextCustomFormulas;
+    nextJobPatch.extra_fields = nextExtra;
   }
 
   const spMonth = splitEntityFormulasAndNotes({

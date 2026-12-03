@@ -104,6 +104,30 @@ const parseNum = (val) => {
   return isNeg ? -Math.abs(num) : num;
 };
 
+const formatSignedCurrency = (num, sym = "£") => {
+  const n = Number(num);
+  if (!Number.isFinite(n)) return `${sym}0.00`;
+  const rounded = Math.sign(n) * (Math.round(Math.abs(n) * 100 + 1e-7) / 100);
+  if (rounded === 0) return `${sym}0.00`;
+  const sign = rounded < 0 ? "-" : "";
+  return `${sign}${sym}${Math.abs(rounded).toLocaleString("en-GB", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+};
+
+const detectMonthCurrencySymbol = (month) => {
+  const candidates = [month?.summary?.totalLeavingBankPayroll, ...(month?.colTotals?.all || [])];
+  for (const v of candidates) {
+    const s = String(v || "").trim();
+    if (!s) continue;
+    if (s.includes("$")) return "$";
+    if (s.includes("€")) return "€";
+    if (s.includes("£")) return "£";
+  }
+  return "£";
+};
+
 const detectDividendCurrencySymbol = (dividends) => {
   for (const fy of dividends?.fyConfigs || []) {
     const candidates = [
@@ -938,6 +962,19 @@ export default function SalariesView({
   // Derived current month and FY
   const currentMonth = salariesData?.months?.[selectedMonthIdx] || null;
   const currentFy = salariesData?.dividends?.fyConfigs?.[selectedFyIdx] || null;
+  const monthCurrencySym = detectMonthCurrencySymbol(currentMonth);
+  const getTotalNetPayment = (tierKey) => {
+    const precomputed = currentMonth?.netPaymentTotals?.[tierKey];
+    if (precomputed !== undefined && precomputed !== null && precomputed !== "") {
+      return precomputed;
+    }
+    const arr = currentMonth?.colTotals?.[tierKey];
+    if (!Array.isArray(arr) || arr.length < 7) return `${monthCurrencySym}0.00`;
+    return formatSignedCurrency(
+      parseNum(arr[0]) - parseNum(arr[1]) - parseNum(arr[3]) - parseNum(arr[4]) - parseNum(arr[6]),
+      monthCurrencySym
+    );
+  };
 
   // Determine whether an employee is a former employee (end date before today)
   const isFormerEmployee = useCallback((emp) => {
@@ -1580,7 +1617,7 @@ export default function SalariesView({
               </div>
             </div>
 
-            {/* ── RIGHT PANEL: MONTHLY AMOUNTS (7 COLUMNS) + TOTALS & SUMMARY ── */}
+            {/* ── RIGHT PANEL: MONTHLY AMOUNTS (7 COLUMNS + NET PAYMENT) + TOTALS & SUMMARY ── */}
             <div
               style={{
                 flex: "1 1 540px",
@@ -1744,19 +1781,31 @@ export default function SalariesView({
                       <th style={{ padding: "8px 8px", fontWeight: 700, color: "#475569" }}>Ee Pens.</th>
                       <th style={{ padding: "8px 8px", fontWeight: 700, color: "#475569" }}>Er Pens.</th>
                       <th style={{ padding: "8px 8px", fontWeight: 700, color: "#475569" }}>PAYE</th>
+                      <th style={{ padding: "8px 8px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>Net payment</th>
                       <th style={{ padding: "8px 8px", textAlign: "center", fontWeight: 700, color: "#475569" }}>Type</th>
                     </tr>
                   </thead>
                   <tbody>
                     {activeMonthAmounts.length === 0 ? (
                       <tr>
-                        <td colSpan={9} style={{ textAlign: "center", padding: "28px", color: "#64748b", fontStyle: "italic" }}>
+                        <td colSpan={10} style={{ textAlign: "center", padding: "28px", color: "#64748b", fontStyle: "italic" }}>
                           No employees with recorded amounts for {currentMonth?.label || "this month"}
                         </td>
                       </tr>
                     ) : (
                       activeMonthAmounts.map((ea) => {
                         const isHovered = hoveredRowIndex === ea.employeeIndex;
+                        const empNetPayment =
+                          ea.netPayment !== undefined && ea.netPayment !== null && ea.netPayment !== ""
+                            ? ea.netPayment
+                            : formatSignedCurrency(
+                                parseNum(ea.salary) -
+                                  parseNum(ea.eeNic) -
+                                  parseNum(ea.studentLoan) -
+                                  parseNum(ea.eePension) -
+                                  parseNum(ea.paye),
+                                monthCurrencySym
+                              );
                         return (
                           <tr
                             key={ea.sheetRow}
@@ -1782,6 +1831,9 @@ export default function SalariesView({
                             <td style={{ padding: "6px 8px", color: "#475569" }}>{ea.eePension || "-"}</td>
                             <td style={{ padding: "6px 8px", color: "#475569" }}>{ea.erPension || "-"}</td>
                             <td style={{ padding: "6px 8px", color: "#475569" }}>{ea.paye || "-"}</td>
+                            <td style={{ padding: "6px 8px", color: "#0f172a", fontWeight: 600, whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
+                              {empNetPayment}
+                            </td>
                             <td style={{ padding: "6px 8px", textAlign: "center", whiteSpace: "nowrap" }}>
                               <span
                                 style={{
@@ -1833,6 +1885,9 @@ export default function SalariesView({
                           {val}
                         </td>
                       ))}
+                      <td style={{ padding: "8px 8px", color: "#a21caf", background: "#fdf4ff", whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
+                        {getTotalNetPayment("all")}
+                      </td>
                       <td></td>
                     </tr>
                     {/* Row 57: Totals (delivery) */}
@@ -1843,6 +1898,9 @@ export default function SalariesView({
                           {val}
                         </td>
                       ))}
+                      <td style={{ padding: "6px 8px", whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
+                        {getTotalNetPayment("delivery")}
+                      </td>
                       <td></td>
                     </tr>
                     {/* Row 58: Totals (non-delivery) */}
@@ -1853,6 +1911,9 @@ export default function SalariesView({
                           {val}
                         </td>
                       ))}
+                      <td style={{ padding: "6px 8px", whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
+                        {getTotalNetPayment("nonDelivery")}
+                      </td>
                       <td></td>
                     </tr>
                   </tfoot>

@@ -245,6 +245,10 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
     let clientForecastAmountsRaw = [];
     let clientEffectiveAmountsRaw = [];
     let clientEffectiveTotalsRaw = [];
+    let clientActualAmountsNum = [];
+    let clientForecastAmountsNum = [];
+    let clientEffectiveAmountsNum = [];
+    let clientEffectiveTotalsNum = [];
     let employeeRowData = [];
     let relLookup = null;
     let usedRelReads = false;
@@ -264,6 +268,10 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         clientForecastAmountsRaw = sliceRelationalTabValues(salState, "Salaries", { startRow0: 153, endRow0: 202, startCol0: 11, endCol0: 262, formatted: true });
         clientEffectiveAmountsRaw = sliceRelationalTabValues(salState, "Salaries", { startRow0: 303, endRow0: 352, startCol0: 11, endCol0: 262, formatted: true });
         clientEffectiveTotalsRaw = sliceRelationalTabValues(salState, "Salaries", { startRow0: 353, endRow0: 357, startCol0: 11, endCol0: 262, formatted: true });
+        clientActualAmountsNum = sliceRelationalTabValues(salState, "Salaries", { startRow0: 3, endRow0: 52, startCol0: 11, endCol0: 262, formatted: false });
+        clientForecastAmountsNum = sliceRelationalTabValues(salState, "Salaries", { startRow0: 153, endRow0: 202, startCol0: 11, endCol0: 262, formatted: false });
+        clientEffectiveAmountsNum = sliceRelationalTabValues(salState, "Salaries", { startRow0: 303, endRow0: 352, startCol0: 11, endCol0: 262, formatted: false });
+        clientEffectiveTotalsNum = sliceRelationalTabValues(salState, "Salaries", { startRow0: 353, endRow0: 357, startCol0: 11, endCol0: 262, formatted: false });
         employeeRowData = buildRelationalSheetRowData(salState, "Salaries", { startRow0: 3, endRow0: 52, startCol0: 0, endCol0: 8, notesOnly: false });
         relLookup = bundle.relLookup;
       }
@@ -271,7 +279,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
 
     if (!usedRelReads) {
       // 1. Fetch Salaries & Dividends directly from Client Sheet
-      const [clientBatchResp, employeesGetResp, fetchedLookup] = await Promise.all([
+      const [clientBatchResp, clientNumBatchResp, employeesGetResp, fetchedLookup] = await Promise.all([
         withRetry(() =>
           sheets.spreadsheets.values.batchGet({
             spreadsheetId: cleanClientId,
@@ -287,6 +295,18 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
               "Salaries!L354:JC358",  // Client Sheet: Effective totals (row 355 all, 357 delivery, 358 non-delivery)
             ],
             valueRenderOption: "FORMATTED_VALUE",
+          })
+        ),
+        withRetry(() =>
+          sheets.spreadsheets.values.batchGet({
+            spreadsheetId: cleanClientId,
+            ranges: [
+              "Salaries!L4:JC53",
+              "Salaries!L154:JC203",
+              "Salaries!L304:JC353",
+              "Salaries!L354:JC358",
+            ],
+            valueRenderOption: "UNFORMATTED_VALUE",
           })
         ),
         withRetry(() =>
@@ -311,6 +331,11 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
       clientForecastAmountsRaw = clientRanges[6]?.values || [];
       clientEffectiveAmountsRaw = clientRanges[7]?.values || [];
       clientEffectiveTotalsRaw = clientRanges[8]?.values || [];
+      const clientNumRanges = clientNumBatchResp.data.valueRanges || [];
+      clientActualAmountsNum = clientNumRanges[0]?.values || [];
+      clientForecastAmountsNum = clientNumRanges[1]?.values || [];
+      clientEffectiveAmountsNum = clientNumRanges[2]?.values || [];
+      clientEffectiveTotalsNum = clientNumRanges[3]?.values || [];
       employeeRowData = employeesGetResp.data?.sheets?.[0]?.data?.[0]?.rowData || [];
       relLookup = fetchedLookup;
     }
@@ -476,6 +501,32 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         totalLeavingBankMonth: getSummVal(77),
       };
 
+      const monthCurrencySym = detectSalaryCurrencySymbol_([summary.totalLeavingBankPayroll, ...colTotals.all]);
+      const row55Num = clientEffectiveTotalsNum[1] || [];
+      const row57Num = clientEffectiveTotalsNum[3] || [];
+      const row58Num = clientEffectiveTotalsNum[4] || [];
+      const pickTotalCell = (numRow, fmtArr, subIdx) => {
+        const raw = numRow[colOffset + subIdx];
+        if (raw !== undefined && raw !== null && raw !== "") return raw;
+        return fmtArr[subIdx];
+      };
+      const computeTierNetPayment = (numRow, fmtArr) =>
+        formatSalaryTwoDecCurrency_(
+          computeSalaryNetPaymentNumeric_(
+            pickTotalCell(numRow, fmtArr, 0),
+            pickTotalCell(numRow, fmtArr, 1),
+            pickTotalCell(numRow, fmtArr, 3),
+            pickTotalCell(numRow, fmtArr, 4),
+            pickTotalCell(numRow, fmtArr, 6)
+          ),
+          monthCurrencySym
+        );
+      const netPaymentTotals = {
+        all: computeTierNetPayment(row55Num, colTotals.all),
+        delivery: computeTierNetPayment(row57Num, colTotals.delivery),
+        nonDelivery: computeTierNetPayment(row58Num, colTotals.nonDelivery),
+      };
+
       // Employee amounts for this month
       let monthHasActuals = false;
       const employeeAmounts = [];
@@ -485,6 +536,9 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         const effRow = effectiveAmountsRaw[i] || [];
         const actRow = actualAmountsRaw[i] || [];
         const fcRow = forecastAmountsRaw[i] || [];
+        const effNumRow = clientEffectiveAmountsNum[i] || [];
+        const actNumRow = clientActualAmountsNum[i] || [];
+        const fcNumRow = clientForecastAmountsNum[i] || [];
 
         // Check whether this employee row has actuals in row 304:353
         const actSalary = actRow[colOffset + 0];
@@ -509,6 +563,30 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         const erPension = effRow[colOffset + 5] ?? (hasAct ? actErPen : fcRow[colOffset + 5]) ?? "";
         const paye = effRow[colOffset + 6] ?? (hasAct ? actPaye : fcRow[colOffset + 6]) ?? "";
 
+        const pickEmpNum = (subIdx, fmtFallback) => {
+          const effN = effNumRow[colOffset + subIdx];
+          if (effN !== undefined && effN !== null && effN !== "") return effN;
+          const srcN = hasAct ? actNumRow[colOffset + subIdx] : fcNumRow[colOffset + subIdx];
+          if (srcN !== undefined && srcN !== null && srcN !== "") return srcN;
+          return fmtFallback;
+        };
+
+        const hasAnyNetVal = [salary, eeNic, studentLoan, eePension, paye].some(
+          (v) => v !== undefined && v !== null && String(v).trim() !== ""
+        );
+        const netPayment = hasAnyNetVal
+          ? formatSalaryTwoDecCurrency_(
+              computeSalaryNetPaymentNumeric_(
+                pickEmpNum(0, salary),
+                pickEmpNum(1, eeNic),
+                pickEmpNum(3, studentLoan),
+                pickEmpNum(4, eePension),
+                pickEmpNum(6, paye)
+              ),
+              monthCurrencySym
+            )
+          : "";
+
         employeeAmounts.push({
           employeeIndex: i,
           sheetRow: emp.sheetRow,
@@ -523,6 +601,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
           eePension,
           erPension,
           paye,
+          netPayment,
         });
       }
 
@@ -540,6 +619,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         colEndLetter: endColLetter,
         isActualMonth: monthHasActuals,
         colTotals,
+        netPaymentTotals,
         summary,
         employeeAmounts,
       });
@@ -580,7 +660,14 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
     minBypassAgeMs: Number(minBypassAgeMs) || 0,
     l1TtlSecs: 120,
     redisTtlSecs: 86400,
-    isValidPayload: (p) => Boolean(p && p.success && Array.isArray(p.employees)),
+    isValidPayload: (p) =>
+      Boolean(
+        p &&
+          p.success &&
+          Array.isArray(p.employees) &&
+          Array.isArray(p.months) &&
+          (p.months.length === 0 || Boolean(p.months[0]?.netPaymentTotals))
+      ),
     fetchFreshFn,
   });
 
@@ -1013,13 +1100,50 @@ export async function saveDividendsData({
   };
 }
 
-function parseSalaryCellNum_(val) {
+export function parseSalaryCellNum_(val) {
   if (val === null || val === undefined || val === "") return 0;
-  if (typeof val === "number") return isNaN(val) ? 0 : val;
-  const cleaned = String(val).replace(/[£$€,\s]/g, "").trim();
+  if (typeof val === "number") return Number.isFinite(val) ? val : 0;
+  const s = String(val).trim();
+  if (!s || s === "-" || s === "£-" || s === "$-" || s === "€-") return 0;
+  const isParenNeg = s.startsWith("(") && s.endsWith(")");
+  const cleaned = s.replace(/[£$€,\s()]/g, "").trim();
   if (!cleaned || cleaned === "-") return 0;
   const n = parseFloat(cleaned);
-  return isNaN(n) ? 0 : n;
+  if (!Number.isFinite(n)) return 0;
+  return isParenNeg ? -Math.abs(n) : n;
+}
+
+export function computeSalaryNetPaymentNumeric_(salary, eeNic, studentLoan, eePension, paye) {
+  return (
+    parseSalaryCellNum_(salary) -
+    parseSalaryCellNum_(eeNic) -
+    parseSalaryCellNum_(studentLoan) -
+    parseSalaryCellNum_(eePension) -
+    parseSalaryCellNum_(paye)
+  );
+}
+
+export function formatSalaryTwoDecCurrency_(val, sym = "£") {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return `${sym}0.00`;
+  const rounded = Math.sign(num) * (Math.round(Math.abs(num) * 100 + 1e-7) / 100);
+  if (rounded === 0) return `${sym}0.00`;
+  const sign = rounded < 0 ? "-" : "";
+  return `${sign}${sym}${Math.abs(rounded).toLocaleString("en-GB", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+export function detectSalaryCurrencySymbol_(samples = []) {
+  for (const v of samples) {
+    const s = String(v || "").trim();
+    if (!s) continue;
+    if (s.includes("$")) return "$";
+    if (s.includes("€")) return "€";
+    if (s.includes("£")) return "£";
+  }
+  return "£";
 }
 
 function normalizePersonName_(name) {

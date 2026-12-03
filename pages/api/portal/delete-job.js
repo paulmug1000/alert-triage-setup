@@ -72,6 +72,7 @@ export default async function handler(req, res) {
 
   let sheets = null;
   let verifiedClientName = "";
+  let directHandled = false;
   try {
     sheets = await getSheetsClient();
 
@@ -106,6 +107,7 @@ export default async function handler(req, res) {
         });
       }
       if (directDel?.handled) {
+        directHandled = true;
         const delCacheKey = `deleted_job_rows:${clientSheetId}:${expectedTabCanonical.toLowerCase()}`;
         const prevDel = memoryCache.get(delCacheKey) || [];
         const newSigs = (directDel.rowsToClear || []).map(
@@ -171,6 +173,7 @@ export default async function handler(req, res) {
           endClientName: endClientName || "",
         });
         if (directVarDel?.handled) {
+          directHandled = true;
           if (directVarDel.invalidSeries) {
             return res.status(400).json({ success: false, error: "Could not identify variable retainer series to delete." });
           }
@@ -215,7 +218,7 @@ export default async function handler(req, res) {
 
           return res.status(200).json({
             success: true,
-            deletedRowNumber: directVarDel.rowsToClear?.[0] || (!isNaN(parsedRow) ? parsedRow : 2),
+            deletedRowNumber: directVarDel.rowsToClear?.[0] ?? (!isNaN(parsedRow) ? parsedRow : null),
             clearedRowsCount: directVarDel.clearedRowsCount,
             unassignedInvoices: [],
           });
@@ -763,6 +766,8 @@ export default async function handler(req, res) {
       error: sessionUser?.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed."),
     });
   } finally {
-    await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, verifiedClientName || clientName || "").catch(() => { });
+    if (!directHandled) {
+      await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, verifiedClientName || clientName || "").catch(() => { });
+    }
   }
 }

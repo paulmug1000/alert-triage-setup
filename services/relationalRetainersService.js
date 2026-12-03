@@ -30,6 +30,7 @@ import {
   buildRelationalFormattedTabRowsFromBundle,
   projectPhase8ModelToTabGrid,
   parseTabGridToRelationalModel,
+  buildCanonicalJobTabHeaderRow,
 } from "./relationalJobsService.js";
 import {
   extractFixedRetainerPeriodsForJob,
@@ -2493,11 +2494,21 @@ export async function provisionRetainerChildRowsDirect({
   });
 
   if (!plan || plan.rowsToCreate <= 0) {
+    if (!skipCommit) {
+      await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: job.id, repackSlots: false });
+      await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
+    }
+    const validParentRow =
+      job.sheet_row_num !== null && job.sheet_row_num !== undefined && Number.isInteger(Number(job.sheet_row_num)) && Number(job.sheet_row_num) >= 2
+        ? Number(job.sheet_row_num)
+        : null;
     return {
       handled: true,
       success: true,
-      parentRowNum: Number(job.sheet_row_num),
+      parentRowNum: validParentRow,
       childRowCount: 0,
+      clientName: sbCtx.clientName,
+      masterSheetId: sbCtx.masterSheetId,
     };
   }
 
@@ -2624,6 +2635,7 @@ export async function createFixedRetainerJobDirect({
   projectCode = "",
   leadSource = "",
   productLine = "",
+  unevenSplit = "",
   dateConfirmed = null,
   monthlyRevenue = 0,
   monthlyDirectCosts = 0,
@@ -2637,6 +2649,12 @@ export async function createFixedRetainerJobDirect({
   initialInvoices = [],
   initialExpenses = [],
   useJobCostingCols = false,
+  fixedVariable = undefined,
+  contractorCosts = undefined,
+  externalCosts = undefined,
+  propSuccFeePct = undefined,
+  propSuccFeeRec = undefined,
+  invNo = undefined,
 }) {
   if (!clientSheetId || !client || !jobName) return { handled: false };
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
@@ -2660,16 +2678,39 @@ export async function createFixedRetainerJobDirect({
     endYearInt = endD.getFullYear();
   }
 
-  const [{ data: bp }, tolerances] = await Promise.all([
+  const rawSplitInput = sanitizeFormulaInput(unevenSplit || "");
+  const needsSplitGuard = Boolean(rawSplitInput && String(rawSplitInput).trim().toLowerCase().startsWith("[split]"));
+
+  const [{ data: bp }, kiRes, tolerances] = await Promise.all([
     getLiveClientTabGrid_(sbCtx, "Confirmed"),
-    getToleranceValues(null, sbCtx.masterSheetId || clientSheetId).catch(() => null),
+    needsSplitGuard ? getLiveClientTabGrid_(sbCtx, "KeyInfo").catch(() => ({ data: null })) : Promise.resolve({ data: null }),
+    getToleranceValues(null, sbCtx.masterSheetId || clientSheetId, {
+      clientName: sbCtx.clientName,
+      clientId: sbCtx.clientId,
+    }).catch(() => null),
   ]);
-  const headerRow = Array.isArray(bp?.values_grid?.[0]) ? bp.values_grid[0] : [];
+  if (needsSplitGuard) {
+    const d16Val = String(kiRes?.data?.values_grid?.[15]?.[3] ?? "").trim().toLowerCase();
+    if (d16Val !== "yes") {
+      return {
+        handled: true,
+        success: false,
+        statusCode: 400,
+        error: "Uneven revenue splits are not enabled for this client.",
+      };
+    }
+  }
+
+  let headerRow = Array.isArray(bp?.values_grid?.[0]) ? bp.values_grid[0] : [];
+  if (headerRow.length === 0 && sbCtx.storageMode === "pure_relational") {
+    headerRow = buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: false });
+  }
   if (headerRow.length === 0) return { handled: false };
 
   const isJobCosting = Boolean(useJobCostingCols && isJobCostingStyle({ headers: headerRow }));
   const b51TargetDay = parseInt(tolerances?.retainerInvoiceDay, 10) > 0 ? parseInt(tolerances.retainerInvoiceDay, 10) : 28;
-  const defaultDaysToPay = parseInt(tolerances?.defaultDaysToPay, 10) > 0 ? parseInt(tolerances.defaultDaysToPay, 10) : 30;
+  const parsedDefaultDays = parseInt(tolerances?.defaultDaysToPay, 10);
+  const defaultDaysToPay = !Number.isNaN(parsedDefaultDays) && parsedDefaultDays >= 0 && parsedDefaultDays <= 365 ? parsedDefaultDays : 30;
   const revNum = parseFloat(monthlyRevenue) || 0;
   const dcNum = parseFloat(monthlyDirectCosts) || 0;
   const rechNum = Math.round((parseFloat(rechargedExpenses) || 0) * 100) / 100;
@@ -2707,16 +2748,58 @@ export async function createFixedRetainerJobDirect({
   writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 3, todayFormatted);
   if (leadSource) writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 4, sanitizeFormulaInput(leadSource));
   if (rechNum > 0) writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 17, rechNum);
+  if (rawSplitInput) writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 30, rawSplitInput);
   writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 34, sanitizeFormulaInput(vat || "No"));
   writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 35, "Retainer");
   if (productLine) writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 36, sanitizeFormulaInput(productLine));
+
+  let jcFixedVar = "";
+  let jcContractor = null;
+  let jcExt = null;
+  let jcPct = null;
+  let jcRec = "";
+  let jcInvNo = "";
 
   if (isJobCosting) {
     writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 5, startFormatted);
     writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 6, formattedEnd);
     writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 8, revNum);
-    if (dcNum > 0) writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 10, dcNum);
-    const jcFormulas = getJobCostingRowFormulasLetterMap("Confirmed", newParentRowNum, { hasExplicitContractorCosts: dcNum > 0 });
+    if (fixedVariable !== undefined) {
+      jcFixedVar = sanitizeFormulaInput(fixedVariable || "");
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 7, jcFixedVar);
+    }
+    const hasExplicitContractor =
+      (contractorCosts !== undefined && String(contractorCosts).trim() !== "") ||
+      (contractorCosts === undefined && dcNum > 0);
+    if (hasExplicitContractor) {
+      jcContractor = contractorCosts !== undefined ? (parseFloat(contractorCosts) || 0) : dcNum;
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 10, jcContractor);
+    }
+    if (externalCosts !== undefined && String(externalCosts).trim() !== "") {
+      jcExt = parseFloat(externalCosts) || 0;
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 16, jcExt);
+    }
+    if (propSuccFeePct !== undefined && String(propSuccFeePct).trim() !== "") {
+      let pVal = parseFloat(String(propSuccFeePct).replace(/%/g, ""));
+      if (!Number.isNaN(pVal)) {
+        if (pVal > 1) pVal = pVal / 100;
+        jcPct = pVal;
+        writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 19, pVal);
+      }
+    }
+    if (propSuccFeeRec !== undefined && String(propSuccFeeRec).trim() !== "") {
+      let rVal = parseFloat(String(propSuccFeeRec).replace(/%/g, ""));
+      if (!Number.isNaN(rVal)) {
+        if (rVal > 1) rVal = rVal / 100;
+        jcRec = String(rVal);
+        writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 21, rVal);
+      }
+    }
+    if (invNo !== undefined) {
+      jcInvNo = sanitizeFormulaInput(invNo || "");
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 27, jcInvNo);
+    }
+    const jcFormulas = getJobCostingRowFormulasLetterMap("Confirmed", newParentRowNum, { hasExplicitContractorCosts: hasExplicitContractor });
     for (const [fCol, fStr] of Object.entries(jcFormulas)) {
       writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, colLetterToNum(fCol) - 1, fStr);
     }
@@ -2762,11 +2845,14 @@ export async function createFixedRetainerJobDirect({
       occ.set(target.vRowNum, used + 1);
       const eBase = used === 0 ? 75 : used === 1 ? 82 : 89;
       const r0 = target.vRowNum - 1;
+      const rawDays = exp.days ?? exp.daysToPay;
+      const parsedDays = parseInt(String(rawDays ?? "").replace(/[^\d-]/g, ""), 10);
+      const finalExpDays = !Number.isNaN(parsedDays) && parsedDays >= 0 && parsedDays <= 365 ? parsedDays : defaultDaysToPay;
       writeVirtualGridCell_(vGrid, fGrid, "Confirmed", r0, eBase, sanitizeFormulaInput(exp.desc || exp.description || ""));
       writeVirtualGridCell_(vGrid, fGrid, "Confirmed", r0, eBase + 1, parseFloat(exp.amount) || 0);
       writeVirtualGridCell_(vGrid, fGrid, "Confirmed", r0, eBase + 2, sanitizeFormulaInput(exp.vat || vat || "No"));
       writeVirtualGridCell_(vGrid, fGrid, "Confirmed", r0, eBase + 3, toSheetDateFormat(exp.recDate || exp.date));
-      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", r0, eBase + 4, parseInt(exp.daysToPay, 10) || defaultDaysToPay);
+      writeVirtualGridCell_(vGrid, fGrid, "Confirmed", r0, eBase + 4, finalExpDays);
       writeVirtualGridCell_(vGrid, fGrid, "Confirmed", r0, eBase + 5, sanitizeFormulaInput(canonicalizeExpenseStatus(exp.status || "")));
       writeVirtualGridCell_(vGrid, fGrid, "Confirmed", r0, eBase + 6, sanitizeFormulaInput(exp.appId || exp.transactionId || ""));
     }
@@ -2801,7 +2887,7 @@ export async function createFixedRetainerJobDirect({
       lead_owner: "",
       date_confirmed: pj.date_confirmed || todayFormatted,
       lead_source: pj.lead_source || "",
-      uneven_split: "",
+      uneven_split: String(rawSplitInput || pj.uneven_split || "").trim(),
       revenue: revNum,
       direct_costs: dcNum,
       recharged_expenses: rechNum,
@@ -2816,8 +2902,13 @@ export async function createFixedRetainerJobDirect({
       is_job_costing: isJobCosting,
       jc_start_date: isJobCosting ? startFormatted : "",
       jc_end_date: isJobCosting ? formattedEnd : "",
+      jc_fixed_variable: jcFixedVar,
       jc_job_revenue: isJobCosting ? revNum : null,
-      jc_contractor_costs: isJobCosting && dcNum > 0 ? dcNum : null,
+      jc_contractor_costs: jcContractor,
+      jc_external_costs: jcExt,
+      jc_prop_succ_fee_pct: jcPct,
+      jc_prop_succ_fee_rec: jcRec,
+      jc_inv_no: jcInvNo,
       raw_scalars: pj.raw_scalars || {},
       custom_formulas: pj.custom_formulas || {},
       field_formulas: jobSplit.fieldFormulas,

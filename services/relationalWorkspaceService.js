@@ -5363,8 +5363,10 @@ export async function updateJobFieldDirect({
     }
   }
 
-  // Fast scalar path for simple metadata fields
-  const colDef = SIMPLE_JOB_SCALAR_COLS.get(targetCol);
+  // Fast scalar path for simple metadata fields (formulas route through full path for in-memory evaluation)
+  const isSafeValueFormula =
+    typeof safeValue === "string" && !safeValue.startsWith("'") && safeValue.trim().startsWith("=");
+  const colDef = !isSafeValueFormula ? SIMPLE_JOB_SCALAR_COLS.get(targetCol) : null;
   if (colDef) {
     const applied = applySimpleJobScalarField_({
       job,
@@ -5376,14 +5378,15 @@ export async function updateJobFieldDirect({
     });
     if (!applied.canApply) return { handled: false };
 
-    if (targetCol === "AI" && rowOffset === 0 && (Number(job.sheet_child_row_count) || 0) > 0) {
+    if (rowOffset === 0 && ["A", "B", "AI"].includes(targetCol) && (Number(job.sheet_child_row_count) || 0) > 0) {
       const nextExtra = { ...(applied.patch.extra_fields || {}) };
       const nextForms = { ...(applied.patch.custom_formulas || {}) };
+      const cIdx = colDef.colIdx;
       for (let off = 1; off <= Number(job.sheet_child_row_count); off++) {
-        delete nextForms[`${off}:34`];
-        delete nextForms[`fg:${off}:34`];
-        if (applied.storedVal === "") delete nextExtra[`${off}:34`];
-        else nextExtra[`${off}:34`] = applied.storedVal;
+        delete nextForms[`${off}:${cIdx}`];
+        delete nextForms[`fg:${off}:${cIdx}`];
+        if (applied.storedVal === "") delete nextExtra[`${off}:${cIdx}`];
+        else nextExtra[`${off}:${cIdx}`] = applied.storedVal;
       }
       applied.patch.extra_fields = nextExtra;
       applied.patch.custom_formulas = nextForms;
@@ -5404,8 +5407,9 @@ export async function updateJobFieldDirect({
       .eq("client_id", sbCtx.clientId);
     if (error) throw new Error(`Failed updating job field ${targetCol}: ${error.message}`);
 
-    if (rowOffset === 0 && (targetCol === "A" || targetCol === "B" || targetCol === "AI")) {
+    if (rowOffset === 0 && (targetCol === "A" || targetCol === "B" || targetCol === "AI" || targetCol === "C" || targetCol === "E" || targetCol === "AK")) {
       await syncRetainerPeriodMetadataOnParentEdit_(supabase, sbCtx, job.id, applied.patch);
+      await syncRetainerSeriesOnParentEdit_(supabase, sbCtx, job, applied.patch);
     }
 
     await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName, jobId: job.id, repackSlots: false });
@@ -5414,8 +5418,8 @@ export async function updateJobFieldDirect({
       handled: true,
       success: true,
       backgroundProvisioning: false,
-      invoiceSlotUpdates: null,
-      expenseSlotUpdates: null,
+      invoiceSlotUpdates: [],
+      expenseSlotUpdates: [],
       resolvedClient: sbCtx.clientName,
       resolvedEndClient: applied.patch.customer_name ?? job.customer_name ?? "",
       resolvedJobName: applied.patch.job_name ?? job.job_name ?? "",
@@ -5442,15 +5446,26 @@ export async function updateJobFieldDirect({
     });
     if (!parseVariableRetainerTag(job.uneven_split || job.raw_scalars?.["30"])) {
       const retSvc = await import("./relationalRetainersService.js");
-      await retSvc.provisionRetainerChildRowsDirect({
+      const provRes = await retSvc.provisionRetainerChildRowsDirect({
         clientSheetId: sbCtx.clientSheetId || clientSheetId,
         masterSheetId: sbCtx.masterSheetId || masterSheetId || "",
         clientName: sbCtx.clientName,
         jobUuid: job.id,
-        parentRowNum: job.sheet_row_num,
+        parentRowNum: reconcAj.job?.sheet_row_num ?? job.sheet_row_num,
         client: reconcAj.job?.customer_name || job.customer_name || endClientName || "",
         jobName: reconcAj.job?.job_name || job.job_name || jobName || "",
       });
+      if (!provRes?.handled || !provRes.success || (provRes.childRowCount || 0) <= 0) {
+        await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
+      }
+      if (provRes?.handled && !provRes.success) {
+        return {
+          handled: true,
+          success: false,
+          statusCode: provRes.statusCode || 400,
+          error: provRes.error || "Failed provisioning retainer child rows.",
+        };
+      }
     }
     return {
       handled: true,
@@ -5459,14 +5474,17 @@ export async function updateJobFieldDirect({
       invoiceSlotUpdates: [],
       expenseSlotUpdates: [],
       resolvedClient: sbCtx.clientName,
-      resolvedEndClient: job.customer_name || "",
-      resolvedJobName: job.job_name || "",
+      resolvedEndClient: reconcAj.job?.customer_name || job.customer_name || "",
+      resolvedJobName: reconcAj.job?.job_name || job.job_name || "",
       normalizedVal: safeValue,
     };
   }
 
-  // Full path for AG/I, AH/K, R, AL/F, AM/G, AJ, AE, and all editable JobCosting columns
-  const tolerances = await getToleranceValues(null, sbCtx.masterSheetId || clientSheetId).catch(() => null);
+  // Full path for AG/I, AH/K, R, AL/F, AM/G, AJ, AE, formulas, and all editable JobCosting columns
+  const tolerances = await getToleranceValues(null, sbCtx.masterSheetId || clientSheetId, {
+    clientName: sbCtx.clientName,
+    clientId: sbCtx.clientId,
+  }).catch(() => null);
   const needsInvoiceAdj =
     (tabName === "Confirmed" || tabName === "Pipeline") &&
     rowOffset === 0 &&
@@ -5486,9 +5504,13 @@ export async function updateJobFieldDirect({
 
   const parseNumField_ = (v) => parseFloat(String(v ?? "").replace(/[£$€,\s]/g, "")) || 0;
   let jobBudgetOrRevenue;
-  if (targetCol === "AG" || targetCol === "I") jobBudgetOrRevenue = parseNumField_(safeValue);
-  else if (targetCol === "AH" || targetCol === "K") jobBudgetOrRevenue = parseNumField_(safeValue);
-  else if (tabName === "Confirmed" && targetCol === "R") jobBudgetOrRevenue = Number(job.revenue) || 0;
+  if (targetCol === "AG" || targetCol === "I") {
+    jobBudgetOrRevenue = isSafeValueFormula ? undefined : parseNumField_(safeValue);
+  } else if (targetCol === "AH" || targetCol === "K") {
+    jobBudgetOrRevenue = isSafeValueFormula ? undefined : parseNumField_(safeValue);
+  } else if (tabName === "Confirmed" && targetCol === "R") {
+    jobBudgetOrRevenue = undefined;
+  }
 
   const rowDelta = Number(job.sheet_row_num);
   const effectiveParentRow =
@@ -5504,7 +5526,7 @@ export async function updateJobFieldDirect({
     jobBudgetOrRevenue,
     tolerances,
     repackSlots: false,
-    mutateProjectedGridFn: async ({ writeCell, valuesGrid }) => {
+    mutateProjectedGridFn: async ({ writeCell, valuesGrid, formulasGrid }) => {
       const isJobCosting = Boolean(job.is_job_costing) || isJobCostingStyle({ headers: valuesGrid?.[0] || [] });
       let writeCol = targetCol;
       if (isJobCosting && rowOffset === 0) {
@@ -5512,18 +5534,33 @@ export async function updateJobFieldDirect({
         else if (targetCol === "AM") writeCol = "G";
         else if (targetCol === "AG") writeCol = "I";
         else if (targetCol === "AH") writeCol = "K";
+      } else if (tabName === "Pipeline" && targetCol === "AN" && rowOffset === 0 && isJobCosting && isJobCostingColJLikelihoodFormula(job.custom_formulas?.["0:39"])) {
+        writeCol = "J";
       }
+      const writeVal = writeCol === "AN" || writeCol === "J" ? normalizeLikelihoodInput(safeValue) : safeValue;
+      const hadExistingExplicitContractor =
+        String(valuesGrid?.[1]?.[10] ?? "").trim() !== "" &&
+        !(typeof formulasGrid?.[1]?.[10] === "string" && formulasGrid[1][10].trim().startsWith("="));
+      const hasExplicitContractorCosts = writeCol === "K"
+        ? (String(safeValue || "").trim() !== "" && !isSafeValueFormula)
+        : hadExistingExplicitContractor;
+
       const writeColIdx0 = colLetterToNum(writeCol) - 1;
       const vRowIdx = 1 + rowOffset;
-      writeCell(vRowIdx, writeColIdx0, safeValue);
+      writeCell(vRowIdx, writeColIdx0, writeVal);
+      if (rowOffset === 0 && ["A", "B", "AI"].includes(writeCol) && (Number(job.sheet_child_row_count) || 0) > 0) {
+        for (let off = 1; off <= Number(job.sheet_child_row_count); off++) {
+          writeCell(1 + off, writeColIdx0, writeVal);
+        }
+      }
 
       if (isJobCosting && rowOffset === 0) {
         const jcFormulas = getJobCostingRowFormulasLetterMap(tabName, 2, {
-          hasExplicitContractorCosts: writeCol === "K" && String(safeValue || "").trim() !== "",
+          hasExplicitContractorCosts,
         });
         for (const [fCol, fStr] of Object.entries(jcFormulas)) {
           if (fCol === writeCol) continue;
-          if (["AG", "AH", "AL", "AM", "M", "N", "O", "U", "AO"].includes(fCol)) {
+          if (["K", "AG", "AH", "AL", "AM", "M", "N", "O", "U", "AO"].includes(fCol)) {
             const fIdx = colLetterToNum(fCol) - 1;
             if (fIdx >= 0) writeCell(1, fIdx, fStr);
           }
@@ -5726,11 +5763,16 @@ export async function updateJobFieldsDirect({
     (tabName === "Confirmed" || tabName === "Pipeline") &&
     (isChangingToRetainer || (isExistingRetainer && (startDateUpdate || endDateUpdate)));
 
-  // Fast pure scalar path (when no invoices, no retainer structural op, and all columns are simple scalars)
+  // Fast pure scalar path (when no invoices, no retainer structural op, no formula writes, and all columns are simple scalars)
   const isPureSimpleScalars =
     !hasInvoices &&
     !isRetainerStructuralOp &&
-    workingUpdates.every((u) => SIMPLE_JOB_SCALAR_COLS.has(u?._coord?.colLetters));
+    workingUpdates.every((u) => {
+      const colL = u?._coord?.colLetters;
+      const v = u?.value;
+      const isF = typeof v === "string" && !v.startsWith("'") && v.trim().startsWith("=");
+      return !isF && SIMPLE_JOB_SCALAR_COLS.has(colL);
+    });
 
   if (isPureSimpleScalars) {
     let mutableJob = {
@@ -5742,8 +5784,9 @@ export async function updateJobFieldsDirect({
     let mergedPatch = {};
     const mutParentRow = parseValidSheetRow_(mutableJob.sheet_row_num);
     for (const u of workingUpdates) {
-      const rowOffset =
-        mutParentRow !== null && u._coord.rowNum
+      const rowOffset = Number.isInteger(u?._coord?.rowOffset)
+        ? u._coord.rowOffset
+        : mutParentRow !== null && u._coord.rowNum
           ? Number(u._coord.rowNum) - mutParentRow
           : !u._coord.rowNum || Number(mutableJob.sheet_child_row_count || 0) === 0
             ? 0
@@ -5761,14 +5804,15 @@ export async function updateJobFieldsDirect({
         rowOffset,
       });
       if (!applied.canApply) return { handled: false };
-      if (u._coord.colLetters === "AI" && rowOffset === 0 && (Number(mutableJob.sheet_child_row_count) || 0) > 0) {
+      if (rowOffset === 0 && ["A", "B", "AI"].includes(u._coord.colLetters) && (Number(mutableJob.sheet_child_row_count) || 0) > 0) {
         const nextExtra = { ...(applied.patch.extra_fields || {}) };
         const nextForms = { ...(applied.patch.custom_formulas || {}) };
+        const cIdx = colDef.colIdx;
         for (let off = 1; off <= Number(mutableJob.sheet_child_row_count); off++) {
-          delete nextForms[`${off}:34`];
-          delete nextForms[`fg:${off}:34`];
-          if (applied.storedVal === "") delete nextExtra[`${off}:34`];
-          else nextExtra[`${off}:34`] = applied.storedVal;
+          delete nextForms[`${off}:${cIdx}`];
+          delete nextForms[`fg:${off}:${cIdx}`];
+          if (applied.storedVal === "") delete nextExtra[`${off}:${cIdx}`];
+          else nextExtra[`${off}:${cIdx}`] = applied.storedVal;
         }
         applied.patch.extra_fields = nextExtra;
         applied.patch.custom_formulas = nextForms;
@@ -5793,19 +5837,20 @@ export async function updateJobFieldsDirect({
     if (error) throw new Error(`Failed updating job fields directly: ${error.message}`);
 
     await syncRetainerPeriodMetadataOnParentEdit_(supabase, sbCtx, job.id, mergedPatch);
+    await syncRetainerSeriesOnParentEdit_(supabase, sbCtx, job, mergedPatch);
     await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName, jobId: job.id, repackSlots: false });
     await commitDirectRelationalProjectionToEngine_(sbCtx, [tabName]);
     return {
       handled: true,
       success: true,
-      invoiceSlotUpdates: null,
-      expenseSlotUpdates: null,
-      trimmed: false,
-      grown: false,
+      invoiceSlotUpdates: [],
+      expenseSlotUpdates: [],
+      trimmed: 0,
+      grown: 0,
       trimmedRowNums: [],
-      addedChildRows: 0,
+      addedChildRows: [],
       shiftedExistingRows: false,
-      isRetainer: false,
+      isRetainer: isRetainerJob,
       resolvedClient: sbCtx.clientName,
       effectiveClient: mutableJob.customer_name || "",
       effectiveJobName: mutableJob.job_name || "",
@@ -5822,20 +5867,32 @@ export async function updateJobFieldsDirect({
     return true;
   });
 
-  const tolerances = await getToleranceValues(null, sbCtx.masterSheetId || clientSheetId).catch(() => null);
-  const rowDelta = realParentRow - 2;
+  const tolerances = await getToleranceValues(null, sbCtx.masterSheetId || clientSheetId, {
+    clientName: sbCtx.clientName,
+    clientId: sbCtx.clientId,
+  }).catch(() => null);
 
   // Apply non-invoice updates onto projected job grid
-  const applyInitialUpdatesOnGrid_ = (writeCell, valuesGrid) => {
+  const applyInitialUpdatesOnGrid_ = (writeCell, valuesGrid, formulasGrid) => {
     const isJobCosting = Boolean(job.is_job_costing) || isJobCostingStyle({ headers: valuesGrid?.[0] || [] });
     const touchedAnyParentMeta = { a: false, b: false, ai: false };
-    let vatValToBroadcast = null;
+    const writtenColsParent = new Set();
+    const childCount = Math.max(0, Number(job.sheet_child_row_count) || 0);
+    const hadExistingExplicitContractor =
+      String(valuesGrid?.[1]?.[10] ?? "").trim() !== "" &&
+      !(typeof formulasGrid?.[1]?.[10] === "string" && formulasGrid[1][10].trim().startsWith("="));
 
     for (const u of initialUpdates) {
       const colUp = u._coord.colLetters;
       const uRowNum = u._coord.rowNum;
-      const rowOff = uRowNum - realParentRow;
-      if (rowOff < 0 || rowOff > Math.max(0, Number(job.sheet_child_row_count) || 0)) {
+      const rowOff = Number.isInteger(u?._coord?.rowOffset)
+        ? u._coord.rowOffset
+        : realParentRow !== null && uRowNum
+          ? Number(uRowNum) - realParentRow
+          : !uRowNum || childCount === 0
+            ? 0
+            : -1;
+      if (rowOff < 0 || rowOff > childCount) {
         throw new Error(`Update row ${uRowNum} out of job range`);
       }
       let v = u.value;
@@ -5865,27 +5922,28 @@ export async function updateJobFieldsDirect({
       writeCell(1 + rowOff, writeColIdx0, safeVal);
 
       if (rowOff === 0) {
+        writtenColsParent.add(writeCol);
         if (writeCol === "A") touchedAnyParentMeta.a = true;
         if (writeCol === "B") touchedAnyParentMeta.b = true;
-        if (writeCol === "AI") {
-          touchedAnyParentMeta.ai = true;
-          vatValToBroadcast = safeVal;
+        if (writeCol === "AI") touchedAnyParentMeta.ai = true;
+        if ((writeCol === "A" || writeCol === "B" || writeCol === "AI") && childCount > 0) {
+          for (let off = 1; off <= childCount; off++) {
+            writeCell(1 + off, writeColIdx0, safeVal);
+          }
         }
       }
     }
 
-    if (vatValToBroadcast !== null && (Number(job.sheet_child_row_count) || 0) > 0) {
-      for (let off = 1; off <= Number(job.sheet_child_row_count); off++) {
-        writeCell(1 + off, 34, vatValToBroadcast);
-      }
-    }
-
     if (isJobCosting) {
+      const hasExplicitContractorCosts = costUpdate
+        ? (String(costUpdate.value || "").trim() !== "" && !(typeof costUpdate.value === "string" && costUpdate.value.trim().startsWith("=")))
+        : hadExistingExplicitContractor;
       const jcFormulas = getJobCostingRowFormulasLetterMap(tabName, 2, {
-        hasExplicitContractorCosts: Boolean(costUpdate && String(costUpdate.value || "").trim() !== ""),
+        hasExplicitContractorCosts,
       });
       for (const [fCol, fStr] of Object.entries(jcFormulas)) {
-        if (["AG", "AH", "AL", "AM", "M", "N", "O", "U", "AO"].includes(fCol)) {
+        if (writtenColsParent.has(fCol)) continue;
+        if (["K", "AG", "AH", "AL", "AM", "M", "N", "O", "U", "AO"].includes(fCol)) {
           const fIdx = colLetterToNum(fCol) - 1;
           if (fIdx >= 0) writeCell(1, fIdx, fStr);
         }
@@ -5906,17 +5964,24 @@ export async function updateJobFieldsDirect({
         repackSlots: false,
         skipBridgeSync: true,
         skipCommit: true,
-        mutateProjectedGridFn: async ({ writeCell, valuesGrid }) => {
-          applyInitialUpdatesOnGrid_(writeCell, valuesGrid);
+        mutateProjectedGridFn: async ({ writeCell, valuesGrid, formulasGrid }) => {
+          applyInitialUpdatesOnGrid_(writeCell, valuesGrid, formulasGrid);
           return {};
         },
       });
       if (preReconc?.job?.id) curJobForRet = preReconc.job;
     }
 
+    const ensurePreReconcCommitted_ = async () => {
+      if (initialUpdates.length > 0) {
+        await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName, jobId: curJobForRet.id, repackSlots: false });
+        await commitDirectRelationalProjectionToEngine_(sbCtx, [tabName]);
+      }
+    };
+
     const retSvc = await import("./relationalRetainersService.js");
     if (isChangingToRetainer) {
-      await retSvc.provisionRetainerChildRowsDirect({
+      const provRes = await retSvc.provisionRetainerChildRowsDirect({
         clientSheetId: sbCtx.clientSheetId || clientSheetId,
         masterSheetId: sbCtx.masterSheetId || masterSheetId || "",
         clientName: sbCtx.clientName,
@@ -5925,6 +5990,20 @@ export async function updateJobFieldsDirect({
         client: effectiveClient,
         jobName: effectiveJobName,
       });
+      if (!provRes?.handled || !provRes.success || (provRes.childRowCount || 0) <= 0) {
+        await ensurePreReconcCommitted_();
+      }
+      if (provRes?.handled && !provRes.success) {
+        return {
+          handled: true,
+          statusCode: provRes.statusCode || 400,
+          success: false,
+          error: provRes.error || "Failed provisioning retainer child rows.",
+          resolvedClient: sbCtx.clientName,
+          effectiveClient,
+          effectiveJobName,
+        };
+      }
       return {
         handled: true,
         success: true,
@@ -5937,8 +6016,8 @@ export async function updateJobFieldsDirect({
         shiftedExistingRows: false,
         isRetainer: isRetainerJob,
         resolvedClient: sbCtx.clientName,
-        effectiveClient,
-        effectiveJobName,
+        effectiveClient: curJobForRet.customer_name || effectiveClient,
+        effectiveJobName: curJobForRet.job_name || effectiveJobName,
       };
     }
 
@@ -5959,7 +6038,9 @@ export async function updateJobFieldsDirect({
         jobUuid: curJobForRet.id,
         retainerSeriesId: curJobForRet.retainer_series_id || null,
       });
-      if (retStartResult?.handled && !retStartResult.success) {
+      if (!retStartResult?.handled || !retStartResult.success) {
+        await ensurePreReconcCommitted_();
+        if (!retStartResult?.handled) return { handled: false };
         return {
           handled: true,
           statusCode: 200,
@@ -6003,7 +6084,9 @@ export async function updateJobFieldsDirect({
         jobUuid: curJobForRet.id,
         retainerSeriesId: curJobForRet.retainer_series_id || null,
       });
-      if (retEndResult?.handled && !retEndResult.success) {
+      if (!retEndResult?.handled || !retEndResult.success) {
+        await ensurePreReconcCommitted_();
+        if (!retEndResult?.handled) return { handled: false };
         return {
           handled: true,
           statusCode: 200,
@@ -6039,15 +6122,17 @@ export async function updateJobFieldsDirect({
   const normalizeKind = needInvNorm && needExpNorm ? "both" : needInvNorm ? "invoice" : needExpNorm ? "expense" : null;
 
   const parseMoneyField_ = (v) => parseFloat(String(v ?? "").replace(/[£$€,\s]/g, "")) || 0;
+  const revIsFormula = Boolean(revUpdate && typeof revUpdate.value === "string" && !revUpdate.value.startsWith("'") && revUpdate.value.trim().startsWith("="));
+  const costIsFormula = Boolean(costUpdate && typeof costUpdate.value === "string" && !costUpdate.value.startsWith("'") && costUpdate.value.trim().startsWith("="));
   let jobBudgetOrRevenue;
   if (needInvNorm && !needExpNorm) {
-    jobBudgetOrRevenue = revUpdate ? parseMoneyField_(revUpdate.value) : Number(job.revenue) || 0;
+    jobBudgetOrRevenue = revUpdate && !revIsFormula ? parseMoneyField_(revUpdate.value) : undefined;
   } else if (needExpNorm && !needInvNorm) {
-    jobBudgetOrRevenue = costUpdate ? parseMoneyField_(costUpdate.value) : undefined;
+    jobBudgetOrRevenue = costUpdate && !costIsFormula ? parseMoneyField_(costUpdate.value) : undefined;
   } else if (needInvNorm && needExpNorm) {
     jobBudgetOrRevenue = {
-      invoice: revUpdate ? parseMoneyField_(revUpdate.value) : Number(job.revenue) || 0,
-      expense: costUpdate ? parseMoneyField_(costUpdate.value) : undefined,
+      invoice: revUpdate && !revIsFormula ? parseMoneyField_(revUpdate.value) : undefined,
+      expense: costUpdate && !costIsFormula ? parseMoneyField_(costUpdate.value) : undefined,
     };
   }
 
@@ -6066,8 +6151,9 @@ export async function updateJobFieldsDirect({
     jobBudgetOrRevenue,
     tolerances,
     repackSlots: hasInvoices,
-    mutateProjectedGridFn: async ({ group, valuesGrid, writeCell, appendVirtualChildRow }) => {
-      const touched = applyInitialUpdatesOnGrid_(writeCell, valuesGrid);
+    mutateProjectedGridFn: async ({ group, valuesGrid, formulasGrid, existingInvs, writeCell, appendVirtualChildRow }) => {
+      const touched = applyInitialUpdatesOnGrid_(writeCell, valuesGrid, formulasGrid);
+      const removedInvoiceNos = [];
 
       if (hasInvoices) {
         const activeInvoices = invoices.filter(
@@ -6078,7 +6164,24 @@ export async function updateJobFieldsDirect({
               (inv.ref && String(inv.ref).trim() !== "") ||
               inv.sentDate)
         );
-        const effectiveRev = revUpdate
+        if (tabName === "Confirmed") {
+          const keptInvRefsLower = new Set(
+            activeInvoices
+              .filter((inv) => inv.ref && !isPlaceholderInvoice(inv.ref, inv.status))
+              .map((inv) => String(inv.ref).trim().replace(/^#/, "").toLowerCase())
+          );
+          for (const prevInv of existingInvs || []) {
+            const prevRef = String(prevInv?.invoice_ref || "").trim();
+            const prevSt = String(prevInv?.status || "").trim();
+            if (prevRef && !isPlaceholderInvoice(prevRef, prevSt)) {
+              const normPrev = prevRef.replace(/^#/, "").toLowerCase();
+              if (!keptInvRefsLower.has(normPrev)) {
+                removedInvoiceNos.push(prevRef);
+              }
+            }
+          }
+        }
+        const effectiveRev = revUpdate && !revIsFormula
           ? parseMoneyField_(revUpdate.value)
           : parseMoneyField_(valuesGrid[1]?.[32] ?? job.revenue);
         const effectiveRechgd =
@@ -6105,7 +6208,8 @@ export async function updateJobFieldsDirect({
 
         const isConfTab = tabName === "Confirmed";
         const slotColsIdx = [41, 48, 55];
-        const daysToPayDefault = parseInt(tolerances?.defaultDaysToPay, 10) || 30;
+        const b52Int = parseInt(tolerances?.defaultDaysToPay, 10);
+        const daysToPayDefault = !Number.isNaN(b52Int) && b52Int >= 0 && b52Int <= 365 ? b52Int : 30;
         const jobStartDate = valuesGrid[1]?.[37] ? parseSheetDate(valuesGrid[1][37]) : new Date();
 
         group.allRowNums.forEach((vRowNum, rowIdx) => {
@@ -6117,9 +6221,10 @@ export async function updateJobFieldsDirect({
             if (slotGlobalIdx < activeInvoices.length) {
               const inv = activeInvoices[slotGlobalIdx];
               const amt = parseMoneyField_(inv.amount);
-              const ref = stripSheetTextEscape(inv.ref || "");
+              const ref = sanitizeFormulaInput(stripSheetTextEscape(inv.ref || ""));
               const sent = toSheetDateFormat(inv.sentDate) || "";
-              const days = parseInt(inv.daysToPay, 10) || daysToPayDefault;
+              const parsedDays = parseInt(String(inv.daysToPay ?? "").replace(/[^\d-]/g, ""), 10);
+              const days = !Number.isNaN(parsedDays) && parsedDays >= 0 && parsedDays <= 365 ? parsedDays : daysToPayDefault;
               const st = sanitizeFormulaInput(canonicalizeInvoiceStatus(inv.status) || "");
               writeCell(r0, cStart, amt);
               writeCell(r0, cStart + 1, ref);
@@ -6150,7 +6255,11 @@ export async function updateJobFieldsDirect({
         });
       }
 
-      return { touched };
+      return {
+        touched,
+        removedInvoiceNos,
+        pruneEmptyChildRows: Boolean(hasInvoices && !isExistingRetainer),
+      };
     },
   });
 
@@ -6162,11 +6271,12 @@ export async function updateJobFieldsDirect({
     });
   }
 
+  const respParentRow = parseValidSheetRow_(reconcRes.job?.sheet_row_num) ?? realParentRow ?? 2;
   const invNorm = reconcRes.normRes?.byKind?.invoice
-    ? remapNormResForResponse_(reconcRes.normRes.byKind.invoice, rowDelta)
+    ? remapNormResForResponse_(reconcRes.normRes.byKind.invoice, respParentRow, 2)
     : null;
   const expNorm = reconcRes.normRes?.byKind?.expense
-    ? remapNormResForResponse_(reconcRes.normRes.byKind.expense, rowDelta)
+    ? remapNormResForResponse_(reconcRes.normRes.byKind.expense, respParentRow, 2)
     : null;
 
   return {
@@ -6174,6 +6284,7 @@ export async function updateJobFieldsDirect({
     success: true,
     invoiceSlotUpdates: invNorm?.placeholderAdjustment?.slotUpdates || [],
     expenseSlotUpdates: expNorm?.placeholderAdjustment?.slotUpdates || [],
+    removedInvoiceNos: reconcRes.mutRes?.removedInvoiceNos || [],
     trimmed: 0,
     grown: 0,
     trimmedRowNums: [],
@@ -6912,6 +7023,8 @@ export async function reconcileAndPersistJobSlotsDirect_({
         }
       );
       applyA1BatchToVirtualGrid_(valuesGrid, formulasGrid, nRes?.batchData, tabName);
+      group.allRows = valuesGrid;
+      group.lastRowNum = group.allRowNums.length > 0 ? Math.max(...group.allRowNums) : 2;
       if (relocateVirtualGridNotes_(notesGrid, nRes?.relocations, k, tabName)) {
         notesDidChange = true;
       }
@@ -6945,19 +7058,33 @@ export async function reconcileAndPersistJobSlotsDirect_({
     }
   }
 
-  // Also clear A:B:AI on any newly appended extra child row left completely empty after normalization
-  for (let r0 = 2; r0 < valuesGrid.length; r0++) {
+  // Also clear A:B:AI on any newly appended extra child row left completely empty after normalization,
+  // and prune trailing empty child rows when bulk-rewriting/shrinking slots (e.g. hasInvoices: true)
+  const hasRowOtherData_ = (r0) => {
     const vRow = valuesGrid[r0] || [];
     const fRow = formulasGrid[r0] || [];
-    const hasOtherColData = vRow.some((val, idx) => idx > 1 && idx !== 34 && String(val ?? "").trim() !== "")
-      || fRow.some((val, idx) => idx > 1 && idx !== 34 && typeof val === "string" && val.startsWith("="));
-    if (!hasOtherColData && r0 > 1 + maxExistingOffset) {
-      valuesGrid[r0][0] = "";
-      valuesGrid[r0][1] = "";
-      valuesGrid[r0][34] = "";
-      formulasGrid[r0][0] = "";
-      formulasGrid[r0][1] = "";
-      formulasGrid[r0][34] = "";
+    return (
+      vRow.some((val, idx) => idx > 1 && idx !== 34 && String(val ?? "").trim() !== "") ||
+      fRow.some((val, idx) => idx > 1 && idx !== 34 && typeof val === "string" && val.startsWith("="))
+    );
+  };
+  const clearChildMetaCols_ = (r0) => {
+    valuesGrid[r0][0] = "";
+    valuesGrid[r0][1] = "";
+    valuesGrid[r0][34] = "";
+    formulasGrid[r0][0] = "";
+    formulasGrid[r0][1] = "";
+    formulasGrid[r0][34] = "";
+  };
+  for (let r0 = 2; r0 < valuesGrid.length; r0++) {
+    if (!hasRowOtherData_(r0) && r0 > 1 + maxExistingOffset) {
+      clearChildMetaCols_(r0);
+    }
+  }
+  if (mutRes?.pruneEmptyChildRows && existingRetPeriods.length === 0) {
+    for (let r0 = valuesGrid.length - 1; r0 >= 2; r0--) {
+      if (hasRowOtherData_(r0)) break;
+      clearChildMetaCols_(r0);
     }
   }
 
@@ -7057,6 +7184,8 @@ export async function reconcileAndPersistJobSlotsDirect_({
     );
   }
 
+  await syncRetainerSeriesOnParentEdit_(supabase, sbCtx, job, jobUpdatePayload);
+
   // Batch lookup FKs for any parsed invoice refs / expense external IDs
   const periodIdByIdx = new Map(existingRetPeriods.map((p) => [Number(p.period_index), p.id]));
   const parsedInvs = Array.isArray(parsedJob.invoices) ? parsedJob.invoices : [];
@@ -7113,7 +7242,7 @@ export async function reconcileAndPersistJobSlotsDirect_({
       of_which_recharged: pInv.of_which_recharged ?? 0,
       invoice_ref: pInv.invoice_ref || "",
       send_date: pInv.send_date || "",
-      days_to_pay: pInv.days_to_pay ?? 30,
+      days_to_pay: pInv.days_to_pay ?? null,
       status: pInv.status || "",
       cost_month: pInv.cost_month || "",
       description: matchedPre?.description || pInv.description || "",
@@ -7207,7 +7336,7 @@ export async function reconcileAndPersistJobSlotsDirect_({
       amount: pExp.amount ?? 0,
       vat_applicable: pExp.vat_applicable || "",
       received_date: pExp.received_date || "",
-      days_to_pay: pExp.days_to_pay ?? 30,
+      days_to_pay: pExp.days_to_pay ?? null,
       status: pExp.status || "",
       external_app_id: pExp.external_app_id || "",
       is_placeholder: Boolean(pExp.is_placeholder),
@@ -7306,9 +7435,15 @@ export async function addNewJobDirect({
     getLiveClientTabGrid_(sbCtx, "KeyInfo").catch(() => ({ data: null })),
     tolerances
       ? Promise.resolve(tolerances)
-      : getToleranceValues(null, sbCtx.masterSheetId || clientSheetId).catch(() => null),
+      : getToleranceValues(null, sbCtx.masterSheetId || clientSheetId, {
+          clientName: sbCtx.clientName,
+          clientId: sbCtx.clientId,
+        }).catch(() => null),
   ]);
-  const headerRow = Array.isArray(bp?.values_grid?.[0]) ? bp.values_grid[0] : [];
+  let headerRow = Array.isArray(bp?.values_grid?.[0]) ? bp.values_grid[0] : [];
+  if (headerRow.length === 0 && sbCtx.storageMode === "pure_relational") {
+    headerRow = buildCanonicalJobTabHeaderRow(effectiveTab, { isJobCosting: false });
+  }
   if (headerRow.length === 0) return { handled: false };
   const isJobCosting = isJobCostingStyle({ headers: headerRow });
 
@@ -7340,8 +7475,15 @@ export async function addNewJobDirect({
   const parsedRev = parseFloat(jobData.jobRevenue ?? jobData.revenue) || 0;
   const parsedDir = parseFloat(jobData.directCosts) || 0;
   const parsedRechgd = isConfTarget ? Math.round((parseFloat(jobData.rechargedExpenses) || 0) * 100) / 100 : 0;
+  const hasExplicitLikelihood =
+    effectiveTab === "Pipeline" &&
+    jobData.likelihood !== undefined &&
+    jobData.likelihood !== null &&
+    String(jobData.likelihood).trim() !== "";
   const formattedLikelihood =
-    effectiveTab === "Pipeline" ? (normalizeLikelihoodInput(jobData.likelihood) || "50%") : "100%";
+    effectiveTab === "Pipeline"
+      ? (hasExplicitLikelihood ? (normalizeLikelihoodInput(jobData.likelihood) || "") : "")
+      : "100%";
 
   const invArrRaw = Array.isArray(jobData?.invoices) ? jobData.invoices : [];
   const finalInvoicesList = [];
@@ -7349,7 +7491,7 @@ export async function addNewJobDirect({
     const amt = parseFloat(inv.amount) || 0;
     const rechAmt = isConfTarget ? Math.round((parseFloat(inv.ofWhichRechgd) || 0) * 100) / 100 : 0;
     const costMonth = isConfTarget && rechAmt > 0 ? sanitizeFormulaInput(String(inv.costMonth || "").trim()) : "";
-    const ref = stripSheetTextEscape(inv.invoiceNo || "");
+    const ref = sanitizeFormulaInput(stripSheetTextEscape(inv.invoiceNo || ""));
     const sent = toSheetDateFormat(inv.sentDate);
     let days = clientDefaultDays;
     if (inv.daysToPay !== undefined && inv.daysToPay !== null && inv.daysToPay !== "") {
@@ -7510,7 +7652,7 @@ export async function addNewJobDirect({
   if (rawSplitInput) {
     scalarEntries.push([30, rawSplitInput]);
   }
-  if (effectiveTab === "Pipeline" && jobData.likelihood !== undefined && jobData.likelihood !== null && jobData.likelihood !== "") {
+  if (effectiveTab === "Pipeline" && formattedLikelihood) {
     scalarEntries.push([39, formattedLikelihood]);
   }
 
@@ -7630,7 +7772,7 @@ export async function addNewJobDirect({
     start_date: resolvedStartStr,
     end_date: resolvedEndDate,
     no_end_date: isNoEndDateSentinel(resolvedEndDate),
-    likelihood_pct: effectiveTab === "Pipeline" ? parseNullableLikelihood_(formattedLikelihood) : null,
+    likelihood_pct: effectiveTab === "Pipeline" ? (formattedLikelihood ? parseNullableLikelihood_(formattedLikelihood) : null) : null,
     copied_to_confirmed: "",
     is_job_costing: isJobCosting,
     jc_start_date: jcStart,
@@ -10054,9 +10196,15 @@ export async function createJobFromInvoiceDirect({
   const supabase = getSupabaseAdmin();
   const [{ data: bp }, tols] = await Promise.all([
     getLiveClientTabGrid_(sbCtx, "Confirmed"),
-    getToleranceValues(null, sbCtx.masterSheetId || clientSheetId).catch(() => null),
+    getToleranceValues(null, sbCtx.masterSheetId || clientSheetId, {
+      clientName: sbCtx.clientName,
+      clientId: sbCtx.clientId,
+    }).catch(() => null),
   ]);
-  const headerRow = Array.isArray(bp?.values_grid?.[0]) ? bp.values_grid[0] : [];
+  let headerRow = Array.isArray(bp?.values_grid?.[0]) ? bp.values_grid[0] : [];
+  if (headerRow.length === 0 && sbCtx.storageMode === "pure_relational") {
+    headerRow = buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: false });
+  }
   if (headerRow.length === 0) return { handled: false };
   const isJobCosting = isJobCostingStyle({ headers: headerRow });
 
@@ -10108,9 +10256,9 @@ export async function createJobFromInvoiceDirect({
   const newRow = allocatedRows[0];
   const r0 = newRow - 1;
 
-  const cleanCust = sanitizeFormulaInput(invoice.client || "");
-  const cleanJob = sanitizeFormulaInput(jobName || invoice.job || "");
-  const cleanCode = sanitizeFormulaInput(projectCode || "");
+  const cleanCust = sanitizeFormulaInput(String(invoice.client || "").trim());
+  const cleanJob = sanitizeFormulaInput(String(jobName || invoice.job || "").trim());
+  const cleanCode = sanitizeFormulaInput(String(projectCode || "").trim());
   const cleanVat = sanitizeFormulaInput(vatYesNo || (invoice.vatAmount > 0 ? "Yes" : "No"));
   const cleanType = sanitizeFormulaInput(projectType || "Project");
 
@@ -10176,7 +10324,7 @@ export async function createJobFromInvoiceDirect({
       product_line: "",
       start_date: resolvedStartStr,
       end_date: resolvedEndStr,
-      no_end_date: false,
+      no_end_date: isNoEndDateSentinel(resolvedEndStr),
       likelihood_pct: null,
       copied_to_confirmed: "",
       is_job_costing: isJobCosting,
@@ -10196,7 +10344,7 @@ export async function createJobFromInvoiceDirect({
   if (insJobErr) throw new Error(`Failed inserting job from invoice: ${insJobErr.message}`);
 
   const invAmt = parseFloat(invoice.amount) || 0;
-  const invRef = stripSheetTextEscape(invoice.invoiceNo || "");
+  const invRef = sanitizeFormulaInput(stripSheetTextEscape(invoice.invoiceNo || ""));
   const invSent = toSheetDateFormat(invoice.sentDate);
   const invStatus = sanitizeFormulaInput(canonicalizeInvoiceStatus(invoice.status) || "");
   const invCm = invRechgd > 0 ? sanitizeFormulaInput(String(invoice.costMonth || "").trim()) : "";
@@ -10262,6 +10410,7 @@ export async function markPipelineAlreadyConfirmedDirect({
   clientSheetId,
   clientName = "",
   rowNum = null,
+  originalRowNum = null,
   jobUuid = null,
   endClientName = "",
   jobName = "",
@@ -10299,7 +10448,7 @@ export async function markPipelineAlreadyConfirmedDirect({
     }
   }
 
-  const parsedOrigRow = parseInt(rowNum, 10);
+  const parsedOrigRow = parseInt(originalRowNum ?? rowNum, 10);
   const realPRow = parseValidSheetRow_(job.sheet_row_num);
   const rowDelta = realPRow !== null && !Number.isNaN(parsedOrigRow) && parsedOrigRow >= 2 ? realPRow - parsedOrigRow : 0;
 
@@ -10330,6 +10479,7 @@ export async function markPipelineAlreadyConfirmedDirect({
 
       if (Array.isArray(updates) && updates.length > 0) {
         const ALLOWED_UPDATE_COLS = new Set(["A", "B", "C", "D", "E", "F", "G", "H", "I", "K", "Q", "R", "T", "V", "AB", "AE", "AG", "AH", "AI", "AJ", "AK", "AL", "AM", "AN", "DD"]);
+        const PIPE_TEXT_COLS = new Set(["A", "B", "C", "E", "H", "AB", "AE", "AI", "AJ", "AK"]);
         for (const u of updates) {
           const match = String(u?.cellRef || "").trim().toUpperCase().match(/^([A-Z]{1,2})(\d{1,4})$/);
           const shiftedMatchRow = match ? parseInt(match[2], 10) + rowDelta : NaN;
@@ -10343,7 +10493,9 @@ export async function markPipelineAlreadyConfirmedDirect({
               else if (targetCol === "AH") targetCol = "K";
             }
             const colIdx = colLetterToNum(targetCol) - 1;
-            const safeVal = typeof u.value === "number" ? u.value : sanitizeFormulaInput(String(u.value));
+            const safeVal = typeof u.value === "number"
+              ? (PIPE_TEXT_COLS.has(targetCol) ? formatTextForSheetUserEntered(u.value) : u.value)
+              : (PIPE_TEXT_COLS.has(targetCol) ? formatTextForSheetUserEntered(String(u.value)) : sanitizeFormulaInput(String(u.value)));
             writeCell(1, colIdx, safeVal);
           }
         }
@@ -11542,15 +11694,19 @@ export async function deleteJobDirect({
       .eq("job_id", job.id),
   ]);
 
+  const childCount = Math.max(0, Number(job.sheet_child_row_count) || 0);
+  const validJobRow = parseValidSheetRow_(job.sheet_row_num);
+  const rowsToClear = validJobRow !== null ? Array.from({ length: childCount + 1 }, (_, i) => validJobRow + i) : [];
+
   if (allowFixedRetainerWithGuard) {
     for (const inv of invRows || []) {
       const ref = String(inv.invoice_ref || "").trim();
       const st = String(inv.status || "").trim();
       const stLower = st.toLowerCase();
       if ((ref && !isPlaceholderInvoice(ref, st)) || stLower.includes("sent") || stLower.includes("paid")) {
-        const errRow = Number(job.sheet_row_num || 0) + Number(inv.row_offset || 0);
+        const errRow = validJobRow !== null ? validJobRow + Number(inv.row_offset || 0) : null;
         throw Object.assign(
-          new Error(`Cannot delete retainer: Found real invoice "${ref || st}" on row ${errRow}`),
+          new Error(`Cannot delete retainer: Found real invoice "${ref || st}"${errRow !== null ? ` on row ${errRow}` : ""}`),
           { statusCode: 400 }
         );
       }
@@ -11568,17 +11724,10 @@ export async function deleteJobDirect({
         sentDate: inv.send_date || "",
         status: st,
         slotNum: Number(inv.slot_index || 0) + 1,
-        rowNum: Number(job.sheet_row_num || 0) + Number(inv.row_offset || 0),
+        rowNum: validJobRow !== null ? validJobRow + Number(inv.row_offset || 0) : null,
       });
     }
   }
-
-  const childCount = Math.max(0, Number(job.sheet_child_row_count) || 0);
-  const validJobRow =
-    job.sheet_row_num !== null && job.sheet_row_num !== undefined && Number.isInteger(Number(job.sheet_row_num)) && Number(job.sheet_row_num) >= 2
-      ? Number(job.sheet_row_num)
-      : null;
-  const rowsToClear = validJobRow ? Array.from({ length: childCount + 1 }, (_, i) => validJobRow + i) : [];
 
   await bumpCrossInstanceTabRevision_(sbCtx.clientName, "client", jobEffectiveTab).catch(() => { });
 
@@ -11616,10 +11765,11 @@ export async function deleteJobDirect({
       .eq("client_id", sbCtx.clientId)
       .eq("job_id", job.id),
   ]);
-  const invDelErr = childDelResults[3]?.error;
-  if (invDelErr) throw new Error(`Failed deleting job invoices: ${invDelErr.message}`);
-  const expDelErr = childDelResults[4]?.error;
-  if (expDelErr) throw new Error(`Failed deleting job expenses: ${expDelErr.message}`);
+  for (const delRes of childDelResults) {
+    if (delRes?.error) {
+      throw new Error(`Failed deleting job child records: ${delRes.error.message}`);
+    }
+  }
 
   const { error: delJobErr } = await supabase
     .from("pulse_jobs")
@@ -11656,7 +11806,7 @@ export async function deleteJobDirect({
         amount: parseNumericOrDefault_(exp.amount, 0),
         status: st,
         slotNum: Number(exp.slot_index || 0) + 1,
-        rowNum: Number(job.sheet_row_num || 0) + Number(exp.row_offset || 0),
+        rowNum: validJobRow !== null ? validJobRow + Number(exp.row_offset || 0) : null,
       });
     }
   }
@@ -11664,8 +11814,8 @@ export async function deleteJobDirect({
   return {
     handled: true,
     success: true,
-    deletedRowNumber: Number(job.sheet_row_num),
-    clearedRowsCount: rowsToClear.length,
+    deletedRowNumber: validJobRow,
+    clearedRowsCount: rowsToClear.length > 0 ? rowsToClear.length : 1 + childCount,
     rowsToClear,
     jobUuid: job.id,
     tabName: jobEffectiveTab,
@@ -11785,10 +11935,11 @@ export async function deleteVariableRetainerSeriesDirect({
     const stLower = st.toLowerCase();
     if ((ref && !isPlaceholderInvoice(ref, st)) || stLower.includes("sent") || stLower.includes("paid")) {
       const j = jobById.get(inv.job_id);
-      const rNum = Number(j?.sheet_row_num || 0) + Number(inv.row_offset || 0);
+      const validJRow = parseValidSheetRow_(j?.sheet_row_num);
+      const rNum = validJRow !== null ? validJRow + Number(inv.row_offset || 0) : null;
       throw Object.assign(
         new Error("Cannot delete this variable retainer because it has actual invoices or expenses assigned to it."),
-        { statusCode: 400, detailError: `Cannot delete variable retainer: Found real invoice "${ref || st}" on row ${rNum}` }
+        { statusCode: 400, detailError: `Cannot delete variable retainer: Found real invoice "${ref || st}"${rNum !== null ? ` on row ${rNum}` : ""}` }
       );
     }
   }
@@ -11799,19 +11950,22 @@ export async function deleteVariableRetainerSeriesDirect({
     const stLower = st.toLowerCase();
     if ((id && !isPlaceholderExpense(id, desc, st)) || stLower === "paid" || stLower === "received") {
       const j = jobById.get(exp.job_id);
-      const rNum = Number(j?.sheet_row_num || 0) + Number(exp.row_offset || 0);
+      const validJRow = parseValidSheetRow_(j?.sheet_row_num);
+      const rNum = validJRow !== null ? validJRow + Number(exp.row_offset || 0) : null;
       throw Object.assign(
         new Error("Cannot delete this variable retainer because it has actual invoices or expenses assigned to it."),
-        { statusCode: 400, detailError: `Cannot delete variable retainer: Found real expense "${desc || id}" on row ${rNum}` }
+        { statusCode: 400, detailError: `Cannot delete variable retainer: Found real expense "${desc || id}"${rNum !== null ? ` on row ${rNum}` : ""}` }
       );
     }
   }
 
   const rowsToClear = [];
+  let totalLogicalRows = 0;
   for (const j of seriesJobs) {
-    const baseRow = Number(j.sheet_row_num || 0);
+    const baseRow = parseValidSheetRow_(j.sheet_row_num);
     const ch = Math.max(0, Number(j.sheet_child_row_count) || 0);
-    if (baseRow >= 2) {
+    totalLogicalRows += 1 + ch;
+    if (baseRow !== null) {
       for (let off = 0; off <= ch; off++) rowsToClear.push(baseRow + off);
     }
   }
@@ -11852,10 +12006,11 @@ export async function deleteVariableRetainerSeriesDirect({
       .eq("client_id", sbCtx.clientId)
       .in("job_id", seriesJobIds),
   ]);
-  const delInvErr = childDelResults[3]?.error;
-  if (delInvErr) throw new Error(`Failed deleting variable retainer invoices: ${delInvErr.message}`);
-  const delExpErr = childDelResults[4]?.error;
-  if (delExpErr) throw new Error(`Failed deleting variable retainer expenses: ${delExpErr.message}`);
+  for (const delRes of childDelResults) {
+    if (delRes?.error) {
+      throw new Error(`Failed deleting variable retainer child records: ${delRes.error.message}`);
+    }
+  }
 
   const { error: delJobsErr } = await supabase
     .from("pulse_jobs")
@@ -11884,7 +12039,7 @@ export async function deleteVariableRetainerSeriesDirect({
   return {
     handled: true,
     success: true,
-    clearedRowsCount: rowsToClear.length,
+    clearedRowsCount: rowsToClear.length > 0 ? rowsToClear.length : totalLogicalRows,
     rowsToClear: rowsToClear.sort((a, b) => a - b),
     seriesJobIds,
     endClient: seriesJobs[0]?.customer_name || endClientName || "",

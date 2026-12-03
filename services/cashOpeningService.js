@@ -40,6 +40,12 @@ import {
   sanitizeBreakdownAccounts,
   buildRow36FormulaFromAccounts,
 } from "./cashBankBreakdownService.js";
+import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { invalidateTenantKeyInfoCache, upsertTenantKeyInfo } from "./tenantKeyInfoService.js";
+import {
+  invalidateClientRelationalReconCache,
+  syncBankAccountsToReconKeyInfoGrid,
+} from "./relationalReconService.js";
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -810,6 +816,48 @@ export async function saveSetupBankAccounts({
     spreadsheetId: cleanMasterId,
   }).catch(() => null);
   const flushTargetClient = flushCtx?.clientName || clientName || "";
+
+  if (flushCtx?.clientId && isSupabaseConfigured()) {
+    try {
+      const sb = getSupabaseAdmin();
+      if (sb) {
+        const cleanCashDetails = (cashAccounts || [])
+          .filter((a) => a?.name && String(a.name).trim())
+          .slice(0, 10)
+          .map((a) => ({ name: String(a.name).trim(), id: String(a.id || "").trim() }));
+        const cleanNonCashDetails = (nonCashAccounts || [])
+          .filter((a) => a?.name && String(a.name).trim())
+          .slice(0, 6)
+          .map((a) => ({ name: String(a.name).trim(), id: String(a.id || "").trim() }));
+
+        await Promise.all([
+          upsertTenantKeyInfo(
+            flushCtx,
+            {
+              tracked_bank_accounts: cleanCashDetails.map((a) => a.name),
+              bank_account_details: cleanCashDetails,
+              tracked_non_cash_accounts: cleanNonCashDetails,
+            },
+            { supabase: sb }
+          ).catch((tkiErr) => {
+            console.warn("⚠️ saveSetupBankAccounts tenant_key_info sync warning:", tkiErr.message);
+          }),
+          syncBankAccountsToReconKeyInfoGrid(sb, flushCtx.clientId, {
+            cashDetails: cleanCashDetails,
+            nonCashDetails: cleanNonCashDetails,
+            clientName: flushTargetClient,
+          }).catch((reconErr) => {
+            console.warn("⚠️ saveSetupBankAccounts pulse_recon_configs sync warning:", reconErr.message);
+          }),
+        ]);
+        invalidateTenantKeyInfoCache(flushTargetClient, flushCtx.clientId);
+        invalidateClientRelationalReconCache(flushTargetClient);
+      }
+    } catch (sbErr) {
+      console.warn("⚠️ saveSetupBankAccounts Supabase mirror warning:", sbErr.message);
+    }
+  }
+
   if (flushTargetClient) {
     await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, flushTargetClient).catch(() => { });
   }

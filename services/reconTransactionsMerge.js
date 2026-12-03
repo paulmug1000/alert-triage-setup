@@ -185,8 +185,24 @@ export function isPaymentProcessorText(str) {
   });
 }
 
+export function isUnreconCompatibleWithTx_(un, tx, isNonCashPass = null) {
+  const txIsNonCash = isNonCashPass !== null ? Boolean(isNonCashPass) : Boolean(tx?.isNonCash);
+  if (un?.isNonCash === true && !txIsNonCash) {
+    return false;
+  }
+  if (txIsNonCash && un?.isNonCash === false && String(un?.accountName || "").trim()) {
+    const txAcc = String(tx?.accountName || "").trim().toLowerCase();
+    const unAcc = String(un.accountName || "").trim().toLowerCase();
+    if (!txAcc || txAcc !== unAcc) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function matchAndRemoveFromUnreconPool(tx, unreconPool, options = {}) {
   const minScoreThreshold = options.minScore || 25;
+  const isNonCashPass = options.isNonCashPass ?? null;
   const o = parseAmount(tx.outAmount || tx.outAmt);
   const i = parseAmount(tx.inAmount || tx.inAmt);
   const txTotal = o > 0 ? o : i;
@@ -201,6 +217,7 @@ export function matchAndRemoveFromUnreconPool(tx, unreconPool, options = {}) {
   let bestScore = 0;
 
   unreconPool.forEach((un, unIdx) => {
+    if (!isUnreconCompatibleWithTx_(un, tx, isNonCashPass)) return;
     const unO = parseAmount(un.outAmount || un.outAmt || un.amount);
     const unI = parseAmount(un.inAmount || un.inAmt);
     const unTotal = unO > 0 ? unO : unI;
@@ -261,6 +278,7 @@ export function matchAndRemoveFromUnreconPool(tx, unreconPool, options = {}) {
   if (unreconPool.length >= 2 && txTotal > 0) {
     for (let a = 0; a < unreconPool.length; a++) {
       const unA = unreconPool[a];
+      if (!isUnreconCompatibleWithTx_(unA, tx, isNonCashPass)) continue;
       const unOA = parseAmount(unA.outAmount || unA.outAmt || unA.amount);
       const unIA = parseAmount(unA.inAmount || unA.inAmt);
       const totalA = unOA > 0 ? unOA : unIA;
@@ -269,6 +287,7 @@ export function matchAndRemoveFromUnreconPool(tx, unreconPool, options = {}) {
 
       for (let b = a + 1; b < unreconPool.length; b++) {
         const unB = unreconPool[b];
+        if (!isUnreconCompatibleWithTx_(unB, tx, isNonCashPass)) continue;
         const unOB = parseAmount(unB.outAmount || unB.outAmt || unB.amount);
         const unIB = parseAmount(unB.inAmount || unB.inAmt);
         const totalB = unOB > 0 ? unOB : unIB;
@@ -410,6 +429,7 @@ export function matchReverseSplitTransactionsToUnreconPool(candidateTxns = [], u
   }
 
   const claimed = new Set(options.excludedIndices || []);
+  const isNonCashPass = options.isNonCashPass ?? null;
   const cleanStr = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
   const matches = [];
 
@@ -436,6 +456,7 @@ export function matchReverseSplitTransactionsToUnreconPool(candidateTxns = [], u
     for (let txIdx = 0; txIdx < candidateTxns.length; txIdx++) {
       if (claimed.has(txIdx)) continue;
       const tx = candidateTxns[txIdx];
+      if (!isUnreconCompatibleWithTx_(un, tx, isNonCashPass)) continue;
       const txOut = parseAmount(tx.outAmount || tx.outAmt);
       const txIn = parseAmount(tx.inAmount || tx.inAmt);
       const txTotal = txOut > 0 ? txOut : txIn;
@@ -727,7 +748,7 @@ export function performTransactionsUpdate({
     const exTx = matchedExIdx !== -1 ? currentBankTxns[matchedExIdx] : null;
 
     // Check if this matched transaction was an unreconciled item
-    const matchedUn = matchAndRemoveFromUnreconPool(apiTx, unreconPool);
+    const matchedUn = matchAndRemoveFromUnreconPool(apiTx, unreconPool, { isNonCashPass: false });
     const wasUnreconciled = Boolean(matchedUn || (exTx && exTx.isReconciled === false));
 
     if (wasUnreconciled) {
@@ -787,7 +808,7 @@ export function performTransactionsUpdate({
     if (matchedIncomingIndices.has(apiIdx)) return;
 
     // Check if this incoming transaction matches an unreconciled statement item (minScore: 40)
-    const matchedUn = matchAndRemoveFromUnreconPool(apiTx, unreconPool, { minScore: 40 });
+    const matchedUn = matchAndRemoveFromUnreconPool(apiTx, unreconPool, { minScore: 40, isNonCashPass: false });
     if (matchedUn) {
       matchedFromUnreconCount++;
     }
@@ -836,7 +857,7 @@ export function performTransactionsUpdate({
     const reverseSplitMatches = matchReverseSplitTransactionsToUnreconPool(
       nextBankTxns,
       unreconPool,
-      { excludedIndices: alreadyUnreconMatchedBankIndices }
+      { excludedIndices: alreadyUnreconMatchedBankIndices, isNonCashPass: false }
     );
     for (const match of reverseSplitMatches) {
       matchedFromUnreconCount++;
@@ -866,7 +887,7 @@ export function performTransactionsUpdate({
 
   // Step 2b: Non-Cash API Transactions matched against unreconciled items
   incomingNonCashTxns.forEach((ncTx, ncIdx) => {
-    const matchedUn = matchAndRemoveFromUnreconPool(ncTx, unreconPool);
+    const matchedUn = matchAndRemoveFromUnreconPool(ncTx, unreconPool, { isNonCashPass: true });
     if (matchedUn) {
       matchedNonCashCount++;
       alreadyUnreconMatchedNonCashIndices.add(ncIdx);
@@ -876,7 +897,7 @@ export function performTransactionsUpdate({
     const ncSplitMatches = matchReverseSplitTransactionsToUnreconPool(
       incomingNonCashTxns,
       unreconPool,
-      { excludedIndices: alreadyUnreconMatchedNonCashIndices }
+      { excludedIndices: alreadyUnreconMatchedNonCashIndices, isNonCashPass: true }
     );
     matchedNonCashCount += ncSplitMatches.length;
   }
@@ -885,6 +906,7 @@ export function performTransactionsUpdate({
   // Unreconciled transactions remain in the list until they are reconciled!
   currentBankTxns.forEach((ex, exIdx) => {
     if (matchedExistingIndices.has(exIdx)) return;
+    if (ex.isNonCash === true) return;
 
     // Check if this existing transaction is in the unreconciled list
     const isInUnreconList = unreconPool.some(un => {

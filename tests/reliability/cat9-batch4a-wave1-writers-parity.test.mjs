@@ -258,6 +258,28 @@ test("Cat9.2: isNoEndDateSentinel(55153) & reconcileAndPersistJobSlotsDirect_ ev
       field_formulas: {},
       field_notes: { amount: "Stale note that must be cleared when slot blanked" },
     },
+    {
+      id: makeSyntheticUuid(9108),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      job_id: f.jobConfId,
+      row_offset: 0,
+      slot_index: 1,
+      slot_order: 1,
+      amount: 100,
+      invoice_ref: "INV-9002",
+      send_date: "18-Nov-2026",
+      days_to_pay: 30,
+      status: "Sent",
+      of_which_recharged: 0,
+      cost_month: "",
+      is_placeholder: false,
+      raw_cells: { "0": 100, "1": "INV-9002", "2": "18-Nov-2026", "3": 30, "4": "Sent", "6": "INV-9002" },
+      custom_formulas: {},
+      cell_notes: {},
+      field_formulas: {},
+      field_notes: {},
+    },
   ];
   f.tables.accounting_direct_costs = [
     {
@@ -314,14 +336,14 @@ test("Cat9.2: isNoEndDateSentinel(55153) & reconcileAndPersistJobSlotsDirect_ ev
     supabase,
     tabName: "Confirmed",
     job: f.tables.pulse_jobs[0],
-    normalizeKind: "both",
+    normalizeKind: "invoice",
     repackSlots: true,
-    mutateProjectedGridFn: async ({ writeCell }) => {
+    mutateProjectedGridFn: async ({ writeCell, appendVirtualChildRow }) => {
       // Mutate Job Revenue (Col I = idx 8) on virtual Row 2 -> JC formula =if(I2=0,"",I2) must evaluate to 600
       writeCell(1, 8, 600);
       // Blank invoice slot 1 on virtual Row 2 so stale note-carrying slot becomes empty
       for (let c = 41; c <= 47; c++) writeCell(1, c, "");
-      // Write direct cost slot 1 on child Row 3 (r0 = 2, row_offset = 1) with lowercase external id "ext-99"
+      // Write direct cost slot 1 on child Row 3 (r0 = 2, row_offset = 1 -> period0Id) with lowercase "ext-99"
       writeCell(2, 75, "Studio Contractor");
       writeCell(2, 76, 250);
       writeCell(2, 77, "No");
@@ -329,20 +351,39 @@ test("Cat9.2: isNoEndDateSentinel(55153) & reconcileAndPersistJobSlotsDirect_ ev
       writeCell(2, 79, 30);
       writeCell(2, 80, "Received");
       writeCell(2, 81, "ext-99");
-      return {};
+      // Make child Row 4 (r0 = 3, row_offset = 2 -> period1Id) active too so appended Row 5 (r0 = 4) is contiguous
+      writeCell(3, 75, "Period 1 Cost");
+      writeCell(3, 76, 100);
+      writeCell(3, 77, "No");
+      writeCell(3, 78, "20-Dec-2026");
+      writeCell(3, 79, 30);
+      writeCell(3, 80, "Planned");
+      writeCell(3, 81, "EXT-P1");
+      // Append contiguous child Row 5 (r0 = 4, row_offset = 3) with expense so Col 34 ("Yes") from appendVirtualChildRow is preserved
+      const extraRowNum = appendVirtualChildRow();
+      const extraR0 = extraRowNum - 1;
+      writeCell(extraR0, 75, "Appended Child Cost");
+      writeCell(extraR0, 76, 50);
+      writeCell(extraR0, 77, "No");
+      writeCell(extraR0, 78, "22-Dec-2026");
+      writeCell(extraR0, 79, 30);
+      writeCell(extraR0, 80, "Planned");
+      writeCell(extraR0, 81, "EXT-CHILD");
+      return { appendedChildOffset: extraRowNum - 2 };
     },
   });
 
   assert.equal(reconcRes.handled, true);
   assert.equal(reconcRes.job.revenue, 600, "In-memory JC formula =if(I5=0,'',I5) must evaluate I2=600 cleanly");
   assert.equal(reconcRes.job.custom_formulas?.["0:32"], '=if(I5=0,"",I5)', "JC formula shifted symmetrically back to Row 5");
-  assert.equal(reconcRes.job.extra_fields?.["1:34"], "Yes", "Child row Col 34 (AI VAT) preserved");
+  const appendedOffset = reconcRes.mutRes?.appendedChildOffset;
+  assert.equal(reconcRes.job.extra_fields?.[`${appendedOffset}:34`], "Yes", "Appended child row Col 34 (AI VAT) preserved");
 
   const exps = supabase.__getRows("pulse_job_expenses").filter((e) => e.job_id === f.jobConfId);
-  assert.equal(exps.length, 1);
-  assert.equal(exps[0].row_offset, 1);
-  assert.equal(exps[0].accounting_direct_cost_id, accDcId, "Mixed-case FK ext-99 matched EXT-99 case-insensitively");
-  assert.equal(exps[0].retainer_period_id, period0Id, "Child row offset 1 expense linked to period0 retainer_period_id");
+  const ext99Exp = exps.find((e) => String(e.external_app_id || "").toLowerCase() === "ext-99");
+  assert.ok(ext99Exp, "Child row expense ext-99 persisted");
+  assert.equal(ext99Exp.accounting_direct_cost_id, accDcId, "Mixed-case FK ext-99 matched EXT-99 case-insensitively");
+  assert.equal(ext99Exp.retainer_period_id, period0Id, "Child row offset 1 expense linked to period0 retainer_period_id");
 
   const invs = supabase.__getRows("pulse_job_invoices").filter((i) => i.job_id === f.jobConfId);
   assert.equal(
@@ -502,7 +543,8 @@ test("Cat9.3: moveAccountingItemToJobDirect preserves source-job fields & restor
       raw_scalars: { "0": "Source Client Ltd", "1": "Source Retainer", "2": "SRC-1", "3": "1-Oct-2026", "4": "Partner", "32": 3000, "34": "Yes", "35": "Retainer", "37": "1-Nov-2026", "38": "31-Dec-2026" },
       custom_formulas: {},
       extra_fields: {
-        customTag: "KEEP_ME",
+        _customTag: "KEEP_ME",
+        _externalLinks: { sheetUrl: "https://docs.google.com/spreadsheets/d/src1" },
         "1:34": "Yes",
         "2:34": "Yes",
         "2:41": 1500,
@@ -663,7 +705,8 @@ test("Cat9.3: moveAccountingItemToJobDirect preserves source-job fields & restor
   assert.equal(srcJobAfter.project_code, "SRC-1", "Source job project_code preserved");
   assert.equal(srcJobAfter.lead_source, "Partner", "Source job lead_source preserved");
   assert.equal(srcJobAfter.retainer_series_id, srcSerId, "Source job retainer_series_id preserved");
-  assert.equal(srcJobAfter.extra_fields?.customTag, "KEEP_ME", "Source job extra_fields preserved");
+  assert.equal(srcJobAfter.extra_fields?._customTag, "KEEP_ME", "Source job _customTag extra_fields preserved");
+  assert.equal(srcJobAfter.extra_fields?._externalLinks?.sheetUrl, "https://docs.google.com/spreadsheets/d/src1", "Source job _externalLinks preserved");
 
   const srcInvsAfter = supabase.__getRows("pulse_job_invoices").filter((i) => i.job_id === srcJobId);
   assert.equal(

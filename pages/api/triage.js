@@ -1363,7 +1363,8 @@ export default async function handler(req, res) {
           plAccountOptions,
           existingTransactions,
           knownContractors,
-          knownCustomers
+          knownCustomers,
+          isNonCash
         } = req.body;
         if ((Array.isArray(rows) && rows.length > 5000) || (Array.isArray(existingTransactions) && existingTransactions.length > 5000)) {
           return res.status(400).json({ success: false, error: "Input exceeds maximum allowed row count (5000 rows)." });
@@ -1381,7 +1382,8 @@ export default async function handler(req, res) {
             plAccountOptions: plAccountOptions || [],
             existingTransactions: existingTransactions || [],
             knownContractors: knownContractors || [],
-            knownCustomers: knownCustomers || []
+            knownCustomers: knownCustomers || [],
+            isNonCash: Boolean(isNonCash)
           });
           result.items = enrichedItems;
           result.validItems = enrichedItems.filter(it => it.isInTargetMonth && it.isUnreconSection !== false);

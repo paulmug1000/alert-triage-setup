@@ -56,6 +56,10 @@ import {
 import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
 import { invalidateClientRelationalFinancialsCache } from "./relationalFinancialsService.js";
 import { invalidateClientRelationalMasterCache } from "./relationalMasterService.js";
+import {
+  invalidateClientRelationalReconCache,
+  syncBankAccountsToReconKeyInfoGrid,
+} from "./relationalReconService.js";
 import { computeAndPersistNativeMasterComparisons } from "./nativeMasterComparisonService.js";
 
 const REDIS_SETTINGS_PREFIX = "pulse:client_settings:";
@@ -2606,6 +2610,24 @@ async function saveClientSettingsRelational_({
         .eq("client_id", sbCtx.clientId);
       if (finUpdErr) {
         console.warn("⚠️ Failed patching pulse_financial_configs.client_key_info_grid:", finUpdErr.message);
+      }
+    })());
+  }
+
+  if (
+    settings.accounting &&
+    (Array.isArray(settings.accounting.bankAccounts) || Array.isArray(settings.accounting.nonCashBankAccounts))
+  ) {
+    persistOps.push((async () => {
+      try {
+        await syncBankAccountsToReconKeyInfoGrid(sb, sbCtx.clientId, {
+          cashDetails: Array.isArray(settings.accounting.bankAccounts) ? bankAccountDetails : null,
+          nonCashDetails: Array.isArray(settings.accounting.nonCashBankAccounts) ? trackedNonCashAccounts : null,
+          clientName: resolvedName,
+        });
+        invalidateClientRelationalReconCache(resolvedName);
+      } catch (reconSyncErr) {
+        console.warn("⚠️ Failed patching pulse_recon_configs.key_info_grid from saveClientSettings:", reconSyncErr.message);
       }
     })());
   }

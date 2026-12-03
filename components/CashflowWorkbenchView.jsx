@@ -728,6 +728,37 @@ export default function CashflowWorkbenchView({
     return [defaultAccount || "Primary bank account"];
   }, [reconData, defaultAccount]);
 
+  // Non-cash bank accounts (e.g. corporate credit cards — P&L additions only, excluded from cashflow totals)
+  const nonCashAccounts = useMemo(() => {
+    return (reconData?.trackedNonCashBankAccounts || [])
+      .map(a => String(a?.name || a || "").trim())
+      .filter(Boolean);
+  }, [reconData]);
+
+  const nonCashAccountSet = useMemo(() => {
+    return new Set(nonCashAccounts.map(a => a.toLowerCase()));
+  }, [nonCashAccounts]);
+
+  const isNonCashAccountName = useCallback((accName) => {
+    const clean = String(accName || "").trim().toLowerCase();
+    return Boolean(clean && nonCashAccountSet.has(clean));
+  }, [nonCashAccountSet]);
+
+  const guidedUnreconAccounts = useMemo(() => {
+    return [
+      ...cashAccounts.map(name => ({ name, isNonCash: false })),
+      ...nonCashAccounts.map(name => ({ name, isNonCash: true }))
+    ];
+  }, [cashAccounts, nonCashAccounts]);
+
+  const nonCashUnreconItems = useMemo(() => {
+    return (unreconItems || []).filter(u => Boolean(u.isNonCash || isNonCashAccountName(u.accountName)));
+  }, [unreconItems, isNonCashAccountName]);
+
+  const cashUnreconItems = useMemo(() => {
+    return (unreconItems || []).filter(u => !Boolean(u.isNonCash || isNonCashAccountName(u.accountName)));
+  }, [unreconItems, isNonCashAccountName]);
+
   // Brand new recon sheet check (no bank transactions and no unreconciled additions; stay on Get Started while Guided Setup is open)
   const hasStartedRecon = !isGuidedSetupOpen && ((bankTxns && bankTxns.length > 0) || (unreconItems && unreconItems.length > 0));
 
@@ -790,15 +821,22 @@ export default function CashflowWorkbenchView({
     if (isGuidedSetupOpen) return;
     if (reconData?.bankTransactions || reconData?.unreconciledItems) {
       const rawBankTxns = reconData.bankTransactions || [];
-      const rawUnreconItems = (reconData.unreconciledItems || []).map((item, idx) => ({
-        ...item,
-        id: item.id || (item.rowNum ? `unrec_${item.rowNum}` : `unrec_${idx}_${Date.now()}`),
-        accountName: item.accountName || defaultAccount,
-        vatApplies: item.vatApplies || "No",
-        isReconciled: false
-      }));
+      const rawUnreconItems = (reconData.unreconciledItems || []).map((item, idx) => {
+        const itemIsNonCash = Boolean(item.isNonCash || isNonCashAccountName(item.accountName));
+        const rawCat = String(item.category || "").trim();
+        const resolvedPl = item.plCategory || (rawCat && rawCat !== "Outgoings" && rawCat !== "Revenue" ? rawCat : "");
+        return {
+          ...item,
+          id: item.id || (item.rowNum ? `unrec_${item.rowNum}` : `unrec_${idx}_${Date.now()}`),
+          accountName: item.accountName || (itemIsNonCash ? "" : defaultAccount),
+          isNonCash: itemIsNonCash,
+          ...(itemIsNonCash ? { cashflowCategory: "", plCategory: resolvedPl } : {}),
+          vatApplies: item.vatApplies || "No",
+          isReconciled: false
+        };
+      });
 
-      // Match rawBankTxns with rawUnreconItems to identify which bank transactions are unreconciled
+      // Match rawBankTxns with cash-only rawUnreconItems to identify which bank transactions are unreconciled
       const unreconMatchedIndices = new Set();
       const mappedBankTxns = rawBankTxns.map((tx, idx) => {
         const txOut = Math.abs(parseAmount(tx.outAmount || tx.outAmt));
@@ -808,6 +846,7 @@ export default function CashflowWorkbenchView({
 
         const unrecIdx = rawUnreconItems.findIndex((u, uIdx) => {
           if (unreconMatchedIndices.has(uIdx)) return false;
+          if (u.isNonCash) return false;
           const uRawAmt = parseAmount(u.amount || u.outAmount);
           const uAbsAmt = Math.abs(uRawAmt);
           const amtMatch = Math.abs(txAbsAmt - uAbsAmt) < 0.01;
@@ -852,9 +891,9 @@ export default function CashflowWorkbenchView({
         };
       });
 
-      // Add any unreconciled items that were not present in rawBankTxns (e.g. non-cash, or in CD:CN only)
+      // Add any cash unreconciled items that were not present in rawBankTxns (non-cash items stay in unreconItems only)
       rawUnreconItems.forEach((u, uIdx) => {
-        if (!unreconMatchedIndices.has(uIdx)) {
+        if (!unreconMatchedIndices.has(uIdx) && !u.isNonCash) {
           const rawUAmt = parseAmount(u.amount);
           const isNeg = u.isNegative !== undefined ? u.isNegative : (rawUAmt < 0 || String(u.amount || "").includes("-"));
           const absAmt = Math.abs(rawUAmt);
@@ -892,7 +931,7 @@ export default function CashflowWorkbenchView({
       setUnreconItems(rawUnreconItems);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reconData?.bankTransactions, reconData?.unreconciledItems, defaultAccount]);
+  }, [reconData?.bankTransactions, reconData?.unreconciledItems, defaultAccount, isNonCashAccountName]);
 
   useEffect(() => {
     if (reconData?.hasTargetTab !== undefined) {
@@ -910,39 +949,41 @@ export default function CashflowWorkbenchView({
     setAutoSaveStatus("saving");
     try {
       // 1. Sync bank transactions (Filter to only reconciled bank transactions)
-      const reconciledOnly = (txnsToSave || []).filter(t => t.isReconciled !== false && !t.unreconRowNum && t.source !== "unreconciled_pasted");
-      const txResp = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "sync_recon_bank_transactions",
-          reconSheetId: clientInfo.reconSheetId,
-          tabName,
-          transactions: reconciledOnly,
-          clientName: selectedClient
-        })
-      });
-      const txData = await txResp.json();
-      if (!txData.success) throw new Error(txData.error || "Failed to auto-sync transactions");
-
-      // Assign rowNum (idx + 3) in memory ONLY for reconciled bank transactions
-      if (Array.isArray(reconciledOnly) && reconciledOnly.length > 0) {
-        setBankTxns(prev => {
-          let reconIdx = 0;
-          return prev.map((t) => {
-            if (t.isReconciled !== false && !t.unreconRowNum && t.source !== "unreconciled_pasted") {
-              const assigned = { ...t, rowNum: reconIdx + 3 };
-              reconIdx++;
-              return assigned;
-            }
-            return t;
-          });
+      if (!options.unreconOnly) {
+        const reconciledOnly = (txnsToSave || []).filter(t => t.isReconciled !== false && !t.unreconRowNum && t.source !== "unreconciled_pasted");
+        const txResp = await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "sync_recon_bank_transactions",
+            reconSheetId: clientInfo.reconSheetId,
+            tabName,
+            transactions: reconciledOnly,
+            clientName: selectedClient
+          })
         });
+        const txData = await txResp.json();
+        if (!txData.success) throw new Error(txData.error || "Failed to auto-sync transactions");
+
+        // Assign rowNum (idx + 3) in memory ONLY for reconciled bank transactions
+        if (Array.isArray(reconciledOnly) && reconciledOnly.length > 0) {
+          setBankTxns(prev => {
+            let reconIdx = 0;
+            return prev.map((t) => {
+              if (t.isReconciled !== false && !t.unreconRowNum && t.source !== "unreconciled_pasted") {
+                const assigned = { ...t, rowNum: reconIdx + 3 };
+                reconIdx++;
+                return assigned;
+              }
+              return t;
+            });
+          });
+        }
       }
 
       // 2. Sync unreconciled items if present (including empty array when all items are cleared)
       if (Array.isArray(unreconToSave)) {
-        await fetch("/api/triage", {
+        const unrecResp = await fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -953,6 +994,8 @@ export default function CashflowWorkbenchView({
             clientName: selectedClient
           })
         });
+        const unrecData = await unrecResp.json();
+        if (!unrecData.success) throw new Error(unrecData.error || "Failed to auto-sync unreconciled items");
       }
       setAutoSaveStatus("saved");
     } catch (err) {
@@ -1239,9 +1282,9 @@ export default function CashflowWorkbenchView({
 
   useEffect(() => {
     if (onLiveUnreconItemsChange && !isGuidedSetupOpen) {
-      onLiveUnreconItemsChange(unreconItems);
+      onLiveUnreconItemsChange(cashUnreconItems);
     }
-  }, [unreconItems, onLiveUnreconItemsChange, isGuidedSetupOpen]);
+  }, [cashUnreconItems, onLiveUnreconItemsChange, isGuidedSetupOpen]);
 
   // Matches a cashflow comparison label to liveCategoryTotals
   const getLiveBankActual = useCallback((c) => {
@@ -1508,19 +1551,21 @@ export default function CashflowWorkbenchView({
   };
 
   const unassignedOutgoingsCount = useMemo(() => {
-    return bankTxns.filter(t => {
+    const unassignedCashCount = bankTxns.filter(t => {
       if (t.isReconciled !== false) return false;
       const cat = t.category || t.suggestedCategory || (parseAmount(t.outAmount) > 0 ? "Outgoings" : "Revenue");
       return cat === "Outgoings" && (!t.plCategory || !t.plCategory.trim());
     }).length;
-  }, [bankTxns]);
+    const unassignedNonCashCount = nonCashUnreconItems.filter(u => !u.plCategory || !u.plCategory.trim()).length;
+    return unassignedCashCount + unassignedNonCashCount;
+  }, [bankTxns, nonCashUnreconItems]);
 
   // Finish Guided Setup Handler
   const handleFinishGuidedSetup = async () => {
     if (unassignedOutgoingsCount > 0) {
       setCustomModal({
         title: "Category required",
-        message: `Please select a category for each unreconciled outgoing item (${unassignedOutgoingsCount} remaining) and then confirm.`,
+        message: `Please select a P&L category for each unassigned unreconciled item (${unassignedOutgoingsCount} remaining) and then confirm.`,
         type: "warning"
       });
       return;
@@ -1571,8 +1616,8 @@ export default function CashflowWorkbenchView({
 
       const incomingTxns = data.transactions || [];
 
-      // If no bank transactions currently loaded, perform initial population
-      if (bankTxns.length === 0) {
+      // If no bank transactions or unreconciled items currently loaded, perform initial population
+      if (bankTxns.length === 0 && unreconItems.length === 0) {
         const mapped = incomingTxns.map((tx, idx) => ({
           ...tx,
           id: tx.id || `api_${Date.now()}_${idx}`,
@@ -1582,7 +1627,7 @@ export default function CashflowWorkbenchView({
         }));
         setBankTxns(mapped);
         setApiMsg(`✓ Loaded ${mapped.length} reconciled transactions via ${data.tool?.toUpperCase()} API.`);
-        triggerAutoSync(mapped, unreconItems && unreconItems.length > 0 ? unreconItems : undefined);
+        triggerAutoSync(mapped, undefined);
         return;
       }
 
@@ -1621,23 +1666,39 @@ export default function CashflowWorkbenchView({
     }
   };
 
+  const handleOpenAddUnreconciled = useCallback(() => {
+    setPasteRawText("");
+    setParsedPreview(null);
+    setParsedItems([]);
+    setShowSkippedAccordion(false);
+    setSelectedUploadAccount(prev => {
+      if (prev) return prev;
+      return nonCashAccounts[0] || cashAccounts[0] || "";
+    });
+    setShowPasteModal(true);
+  }, [nonCashAccounts, cashAccounts]);
+
   // Register action triggers with parent header bar via always-fresh refs (prevents stale bankTxns=[] closures)
   const updateTxnsRef = useRef(handleUpdateBankTransactions);
   const restartMonthRef = useRef(handleRestartMonth);
+  const addUnreconRef = useRef(handleOpenAddUnreconciled);
   updateTxnsRef.current = handleUpdateBankTransactions;
   restartMonthRef.current = handleRestartMonth;
+  addUnreconRef.current = handleOpenAddUnreconciled;
 
   useEffect(() => {
     if (onRegisterActions) {
       onRegisterActions({
         onUpdateBankTransactions: () => updateTxnsRef.current?.(),
         onRestartMonth: () => restartMonthRef.current?.(),
+        onAddUnreconciled: () => addUnreconRef.current?.(),
+        canAddUnreconciled: hasStartedRecon,
         updatingTxns,
         fetchingApi,
         disabled: updatingTxns || fetchingApi
       });
     }
-  }, [onRegisterActions, updatingTxns, fetchingApi]);
+  }, [onRegisterActions, updatingTxns, fetchingApi, hasStartedRecon]);
 
   useEffect(() => {
     return () => {
@@ -1647,6 +1708,7 @@ export default function CashflowWorkbenchView({
 
   // 3a. Helper to match unreconciled entries in the Bank Feed List
   const isSameUnreconEntry = (u, tx) => {
+    if (u === tx) return true;
     if (tx.id && u.id && u.id === tx.id) return true;
     const txUnrecRow = tx.unreconRowNum ?? tx.rowNum;
     if (txUnrecRow != null && u.rowNum != null && txUnrecRow === u.rowNum) return true;
@@ -1743,10 +1805,11 @@ export default function CashflowWorkbenchView({
     });
     const updatedUnrecon = unreconItems.map(u => {
       if (isSameUnreconEntry(u, tx)) {
+        const itemIsNonCash = Boolean(u.isNonCash || isNonCashAccountName(u.accountName));
         return {
           ...u,
           category: newPlCategory,
-          cashflowCategory: "Outgoings",
+          cashflowCategory: itemIsNonCash ? "" : "Outgoings",
           plCategory: newPlCategory,
           isPlSuggested: false
         };
@@ -1755,7 +1818,7 @@ export default function CashflowWorkbenchView({
     });
     setBankTxns(updatedBank);
     setUnreconItems(updatedUnrecon);
-    triggerAutoSync(updatedBank, updatedUnrecon);
+    triggerAutoSync(updatedBank, updatedUnrecon, { unreconOnly: true });
   };
 
   const handleUnreconVatToggle = (tx) => {
@@ -1775,7 +1838,7 @@ export default function CashflowWorkbenchView({
     });
     setBankTxns(updatedBank);
     setUnreconItems(updatedUnrecon);
-    triggerAutoSync(updatedBank, updatedUnrecon);
+    triggerAutoSync(updatedBank, updatedUnrecon, { unreconOnly: true });
   };
 
   const handleRemoveUnreconItem = (tx) => {
@@ -1783,7 +1846,7 @@ export default function CashflowWorkbenchView({
     const updatedUnrecon = unreconItems.filter(u => !isSameUnreconEntry(u, tx));
     setBankTxns(updatedBank);
     setUnreconItems(updatedUnrecon);
-    triggerAutoSync(updatedBank, updatedUnrecon);
+    triggerAutoSync(updatedBank, updatedUnrecon, { unreconOnly: true });
     setApiMsg(`✓ Cleared unreconciled item: ${tx.payee || tx.particulars || "Item"}`);
   };
 
@@ -1890,7 +1953,8 @@ export default function CashflowWorkbenchView({
           plAccountOptions: reconData?.plAccountOptions || [],
           existingTransactions: bankTxns,
           knownContractors: reconData?.contractorsBreakdown?.pulseContractors || [],
-          knownCustomers: reconData?.revenueBreakdown?.pulseInvoices || []
+          knownCustomers: reconData?.revenueBreakdown?.pulseInvoices || [],
+          isNonCash: isNonCashAccountName(selectedUploadAccount)
         })
       });
       const res = await resp.json();
@@ -1938,7 +2002,8 @@ export default function CashflowWorkbenchView({
           plAccountOptions: reconData?.plAccountOptions || [],
           existingTransactions: bankTxns,
           knownContractors: reconData?.contractorsBreakdown?.pulseContractors || [],
-          knownCustomers: reconData?.revenueBreakdown?.pulseInvoices || []
+          knownCustomers: reconData?.revenueBreakdown?.pulseInvoices || [],
+          isNonCash: isNonCashAccountName(selectedUploadAccount)
         })
       });
       const data = await resp.json();
@@ -2000,8 +2065,39 @@ export default function CashflowWorkbenchView({
     }
     const taggedBankItems = [];
     const taggedUnreconItems = [];
+    const batchStamp = Date.now();
+    let addedCashCount = 0;
+    let addedNonCashCount = 0;
 
-    selectedItems.forEach(it => {
+    selectedItems.forEach((it, idx) => {
+      const targetAcc = selectedUploadAccount || it.accountName || defaultAccount;
+      const itemIsNonCash = Boolean(isNonCashAccountName(targetAcc) || it.isNonCash);
+      const itemId = it.id || `unrec_add_${batchStamp}_${idx}`;
+
+      if (itemIsNonCash) {
+        const resolvedPl = (it.plCategory && it.plCategory !== "Outgoings" && it.plCategory !== "Revenue")
+          ? it.plCategory
+          : "";
+        taggedUnreconItems.push({
+          ...it,
+          id: itemId,
+          date: formatDateDMmmYy(it.date || it.displayDate),
+          accountName: targetAcc,
+          isNonCash: true,
+          isReconciled: false,
+          vatApplies: it.vatApplies || "No",
+          plCategory: resolvedPl,
+          category: resolvedPl,
+          suggestedCategory: "",
+          cashflowCategory: "",
+          isCategorySuggested: false,
+          isPlSuggested: Boolean(it.isPlSuggested && resolvedPl),
+          predictionSource: it.predictionSource || ""
+        });
+        addedNonCashCount++;
+        return;
+      }
+
       const fallbackCat = (it.outAmount > 0 || it.isNegative) ? "Outgoings" : "Revenue";
       const resolvedCat = it.category || it.suggestedCategory || fallbackCat;
       const resolvedPl = (resolvedCat === "Outgoings" && it.plCategory && it.plCategory !== "Outgoings" && it.plCategory !== "Revenue")
@@ -2009,8 +2105,10 @@ export default function CashflowWorkbenchView({
         : "";
       const baseItem = {
         ...it,
+        id: itemId,
         date: formatDateDMmmYy(it.date || it.displayDate),
-        accountName: selectedUploadAccount || it.accountName || defaultAccount,
+        accountName: targetAcc,
+        isNonCash: false,
         isReconciled: false,
         vatApplies: it.vatApplies || "No",
         plCategory: resolvedPl,
@@ -2029,15 +2127,18 @@ export default function CashflowWorkbenchView({
         category: resolvedPl,
         suggestedCategory: it.suggestedCategory || resolvedCat
       });
+      addedCashCount++;
     });
 
     const nextUnrecon = [...unreconItems, ...taggedUnreconItems];
-    const nextBankTxns = [...bankTxns, ...taggedBankItems];
+    const nextBankTxns = taggedBankItems.length > 0 ? [...bankTxns, ...taggedBankItems] : bankTxns;
     setUnreconItems(nextUnrecon);
-    setBankTxns(nextBankTxns);
+    if (taggedBankItems.length > 0) {
+      setBankTxns(nextBankTxns);
+    }
 
-    // Automatically background-sync to Google Sheet
-    triggerAutoSync(nextBankTxns, nextUnrecon);
+    // Automatically background-sync unreconciled items (non-cash items stay excluded from cash transactions)
+    triggerAutoSync(nextBankTxns, nextUnrecon, { unreconOnly: true });
 
     setShowPasteModal(false);
     setPasteRawText("");
@@ -2054,9 +2155,13 @@ export default function CashflowWorkbenchView({
         ? allAccs[currentIdx + 1]
         : (allAccs.length > 0 ? allAccs[0] : "");
 
+      const targetSummary = addedNonCashCount > 0 && addedCashCount === 0
+        ? "non-cash P&L additions"
+        : (addedNonCashCount > 0 ? "bank transactions and non-cash P&L additions" : "the bank transactions list");
+
       setCustomModal({
         title: "Unreconciled items added",
-        message: `✓ Added ${selectedItems.length} unreconciled statement line${selectedItems.length > 1 ? "s" : ""} to the bank transactions list and auto-saved${isAdmin ? " to sheet" : ""}.`,
+        message: `✓ Added ${selectedItems.length} unreconciled statement line${selectedItems.length > 1 ? "s" : ""} to ${targetSummary} and auto-saved.`,
         type: "success",
         secondaryAction: {
           label: "Add unreconciled items from another account",

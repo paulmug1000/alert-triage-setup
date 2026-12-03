@@ -782,20 +782,36 @@ export async function getCashflowReconData({
         const da1PlatformRaw = String(vRanges[10]?.values?.[0]?.[0] || "").trim();
         da1Platform = da1PlatformRaw.toLowerCase().includes("quick") ? "Quickbooks" : "Xero";
 
-        // Parse [8] Tracked Bank Accounts from KeyInfo!H12:H21 early
+        // Parse [8] Tracked Bank Accounts from KeyInfo!H12:H21 early (prefer canonical tenant_key_info when present)
+        const tkiRecord = finPrefetch?.kiCtx?.tki || null;
         const rawAccounts = vRanges[8]?.values || [];
-        trackedBankAccounts = rawAccounts
-          .map(r => String(r[0] || "").trim())
-          .filter(acc => acc && !acc.toLowerCase().includes("non-cash") && !acc.endsWith(":"));
+        if (Array.isArray(tkiRecord?.tracked_bank_accounts) && tkiRecord.tracked_bank_accounts.length > 0) {
+          trackedBankAccounts = tkiRecord.tracked_bank_accounts
+            .map(a => String(a || "").trim())
+            .filter(acc => acc && !acc.toLowerCase().includes("non-cash") && !acc.endsWith(":"));
+        } else {
+          trackedBankAccounts = rawAccounts
+            .map(r => String(r[0] || "").trim())
+            .filter(acc => acc && !acc.toLowerCase().includes("non-cash") && !acc.endsWith(":"));
+        }
 
-        // Parse [9] Tracked Non-Cash Bank Accounts from KeyInfo!H23:I28
+        // Parse [9] Tracked Non-Cash Bank Accounts from KeyInfo!H23:I28 (prefer canonical tenant_key_info when present)
         const rawNonCashAccounts = vRanges[9]?.values || [];
-        trackedNonCashBankAccounts = rawNonCashAccounts
-          .map(r => ({
-            name: String(r[0] || "").trim(),
-            id: String(r[1] || "").trim()
-          }))
-          .filter(a => a.name && !a.name.toLowerCase().includes("non-cash bank accounts") && !a.name.endsWith(":"));
+        if (Array.isArray(tkiRecord?.tracked_non_cash_accounts)) {
+          trackedNonCashBankAccounts = tkiRecord.tracked_non_cash_accounts
+            .map(a => ({
+              name: String(a?.name || "").trim(),
+              id: String(a?.id || "").trim()
+            }))
+            .filter(a => a.name && !a.name.toLowerCase().includes("non-cash bank accounts") && !a.name.endsWith(":"));
+        } else {
+          trackedNonCashBankAccounts = rawNonCashAccounts
+            .map(r => ({
+              name: String(r[0] || "").trim(),
+              id: String(r[1] || "").trim()
+            }))
+            .filter(a => a.name && !a.name.toLowerCase().includes("non-cash bank accounts") && !a.name.endsWith(":"));
+        }
 
         // Parse [0] U3:X16 Totals
         const rawReconRows = vRanges[0]?.values || [];
@@ -1116,8 +1132,25 @@ export async function getCashflowReconData({
         // Parse [6] Unreconciled Items CD4:CN60
         const rawUnreconRows = vRanges[6]?.values || [];
         const isQbDa1 = da1Platform.toLowerCase().includes("quick");
+        const nonCashNameSet = new Set(
+          (trackedNonCashBankAccounts || [])
+            .map(a => String(a?.name || a || "").trim().toLowerCase())
+            .filter(Boolean)
+        );
         unreconciledItems = rawUnreconRows.map((r, i) => {
-          const date = r[2] || "";
+          const rawCd = String(r[0] || "").trim();
+          const rawCe = String(r[1] || "").trim();
+          const hasCfDate = r[2] !== "" && r[2] !== undefined && r[2] !== null && String(r[2]).trim() !== "";
+          const cdLooksLikeLegacyDate =
+            !hasCfDate &&
+            rawCd !== "" &&
+            (/^\d{5}$/.test(rawCd) ||
+              /^\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}$|^\d{4}-\d{2}-\d{2}$|^\d{1,2}[\s-][A-Za-z]{3}[\s-]\d{2,4}$/.test(rawCd));
+          const date = hasCfDate ? r[2] : (cdLooksLikeLegacyDate ? rawCd : "");
+          const accountName = cdLooksLikeLegacyDate ? "" : rawCd;
+          const isNonCash =
+            rawCe.toLowerCase() === "non-cash" ||
+            Boolean(accountName && nonCashNameSet.has(accountName.toLowerCase()));
           const payee = r[3] || "";
           const particulars = r[4] || "";
           const amount = r[5] || "";
@@ -1131,6 +1164,8 @@ export async function getCashflowReconData({
           return {
             rowNum: i + 4,
             date,
+            accountName,
+            isNonCash,
             payee,
             particulars,
             amount: absAmt || amount,
@@ -1934,9 +1969,18 @@ export async function syncReconUnreconciledItems({
       cat = rawPl && rawPl !== "Outgoings" && rawPl !== "Revenue" ? rawPl : "";
     }
     const vat = u.vatApplies || "No";
+    const accountName = String(u.accountName || "").trim();
+    const isNonCash = Boolean(u.isNonCash);
 
-    // CD:CI: [CD: '', CE: '', CF: Date, CG: Payee, CH: Particulars, CI: Amount]
-    rowsCD.push(["", "", sanitizeFormulaInput(date), formatTextForSheetUserEntered(payee), formatTextForSheetUserEntered(particulars), sanitizeFormulaInput(amt)]);
+    // CD:CI: [CD: accountName, CE: 'Non-cash' | '', CF: Date, CG: Payee, CH: Particulars, CI: Amount]
+    rowsCD.push([
+      accountName ? formatTextForSheetUserEntered(accountName) : "",
+      isNonCash ? "Non-cash" : "",
+      sanitizeFormulaInput(date),
+      formatTextForSheetUserEntered(payee),
+      formatTextForSheetUserEntered(particulars),
+      sanitizeFormulaInput(amt)
+    ]);
     // CM:CN: [CM: Category, CN: VAT?]
     rowsCM.push([formatTextForSheetUserEntered(cat), formatTextForSheetUserEntered(vat)]);
   });

@@ -130,6 +130,18 @@ export function didPersistedUnreconItemsChange(rawUnreconRows = [], nextUnreconI
     const u = nextList[i] || {};
     const r = existingRows[i];
 
+    const rawCd = String(r[0] || "").trim();
+    const rawCe = String(r[1] || "").trim();
+    const hasCfDate = r[2] !== "" && r[2] !== undefined && r[2] !== null && String(r[2]).trim() !== "";
+    const cdLooksLikeLegacyDate =
+      !hasCfDate &&
+      rawCd !== "" &&
+      (/^\d{5}$/.test(rawCd) ||
+        /^\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}$|^\d{4}-\d{2}-\d{2}$|^\d{1,2}[\s-][A-Za-z]{3}[\s-]\d{2,4}$/.test(rawCd));
+    const existingAccount = cdLooksLikeLegacyDate ? "" : rawCd;
+    const existingIsNonCash = rawCe.toLowerCase() === "non-cash";
+    const existingDate = hasCfDate ? r[2] : (cdLooksLikeLegacyDate ? rawCd : "");
+
     const rawCents = Math.abs(toReconCents_(u.amount || u.outAmount || u.inAmount));
     const isOutflow =
       u.isNegative !== undefined
@@ -146,7 +158,9 @@ export function didPersistedUnreconItemsChange(rawUnreconRows = [], nextUnreconI
     }
     const nextVat = String(u.vatApplies || "No").trim();
 
-    if (normalizeReconDateKey_(u.date) !== normalizeReconDateKey_(r[2])) return true;
+    if (String(u.accountName || "").trim() !== existingAccount) return true;
+    if (Boolean(u.isNonCash) !== existingIsNonCash) return true;
+    if (normalizeReconDateKey_(u.date) !== normalizeReconDateKey_(existingDate)) return true;
     if (String(u.payee || "").trim() !== String(r[3] || "").trim()) return true;
     if (String(u.particulars || "").trim() !== String(r[4] || "").trim()) return true;
     if (nextSignedCents !== toReconCents_(r[5])) return true;
@@ -1412,7 +1426,8 @@ export async function enrichUnreconciledItemPredictions({
   plAccountOptions = [],
   existingTransactions = [],
   knownContractors = [],
-  knownCustomers = []
+  knownCustomers = [],
+  isNonCash = false
 }) {
   if (!Array.isArray(items) || items.length === 0) return items;
 
@@ -1836,11 +1851,36 @@ export async function enrichUnreconciledItemPredictions({
   };
 
   return items.map(it => {
-    const primary = predictPrimary(it);
-    const assignedCat = primary.category;
     let plCategory = it.plCategory || "";
     let vatApplies = it.vatApplies || "No";
     let isPlSuggested = false;
+
+    if (isNonCash) {
+      const plPred = predictPlAndVat(it);
+      if (plPred.plCategory) {
+        plCategory = plPred.plCategory;
+        isPlSuggested = true;
+        if (!it.hasExplicitVat && plPred.vatApplies) {
+          vatApplies = plPred.vatApplies;
+        }
+      }
+      return {
+        ...it,
+        isNonCash: true,
+        category: "",
+        suggestedCategory: "",
+        cashflowCategory: "",
+        isCategorySuggested: false,
+        categoryReason: "",
+        plCategory,
+        suggestedPlCategory: plCategory,
+        isPlSuggested,
+        vatApplies
+      };
+    }
+
+    const primary = predictPrimary(it);
+    const assignedCat = primary.category;
 
     if (assignedCat === "Outgoings") {
       const plPred = predictPlAndVat(it);
@@ -2198,7 +2238,17 @@ export async function autoReconcileClientBankTransactions({
     }).filter(t => t.date || t.payee || t.outAmount || t.inAmount);
 
     const currentUnreconItems = rawUnrecon.map((r, i) => {
-      const date = r[2] || "";
+      const rawCd = String(r[0] || "").trim();
+      const rawCe = String(r[1] || "").trim();
+      const hasCfDate = r[2] !== "" && r[2] !== undefined && r[2] !== null && String(r[2]).trim() !== "";
+      const cdLooksLikeLegacyDate =
+        !hasCfDate &&
+        rawCd !== "" &&
+        (/^\d{5}$/.test(rawCd) ||
+          /^\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}$|^\d{4}-\d{2}-\d{2}$|^\d{1,2}[\s-][A-Za-z]{3}[\s-]\d{2,4}$/.test(rawCd));
+      const date = hasCfDate ? r[2] : (cdLooksLikeLegacyDate ? rawCd : "");
+      const accountName = cdLooksLikeLegacyDate ? "" : rawCd;
+      const isNonCash = rawCe.toLowerCase() === "non-cash";
       const payee = r[3] || "";
       const particulars = r[4] || "";
       const amount = r[5] || "";
@@ -2210,6 +2260,8 @@ export async function autoReconcileClientBankTransactions({
       return {
         rowNum: i + 4,
         date,
+        accountName,
+        isNonCash,
         payee,
         particulars,
         amount: absAmt || amount,
@@ -2247,6 +2299,18 @@ export async function autoReconcileClientBankTransactions({
 
     const incomingApiTxns = apiData.transactions || [];
     const incomingNonCashTxns = apiData.nonCashTransactions || [];
+    const nonCashNamesSet = new Set(
+      (apiData.trackedNonCashAccountNames || [])
+        .map(n => String(n || "").trim().toLowerCase())
+        .filter(Boolean)
+    );
+    if (nonCashNamesSet.size > 0) {
+      currentUnreconItems.forEach(u => {
+        if (u.accountName && nonCashNamesSet.has(u.accountName.toLowerCase())) {
+          u.isNonCash = true;
+        }
+      });
+    }
 
     // Perform intelligent delta reconciliation update
     const updateResult = performTransactionsUpdate({

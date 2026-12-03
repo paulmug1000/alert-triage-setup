@@ -96,6 +96,71 @@ export function invalidateClientRelationalReconCache(clientName) {
   _reconBundleCache.delete(key);
 }
 
+/**
+ * Mirrors cash (`KeyInfo!H12:I21`) and non-cash (`KeyInfo!H23:I28`) bank account
+ * lists into `pulse_recon_configs.key_info_grid` when a Recon config row exists.
+ */
+export async function syncBankAccountsToReconKeyInfoGrid(
+  supabase,
+  clientId,
+  { cashDetails = null, nonCashDetails = null, clientName = "" } = {}
+) {
+  if (!supabase || !clientId) return { updated: false };
+  const { data: cfg, error: readErr } = await supabase
+    .from("pulse_recon_configs")
+    .select("key_info_grid")
+    .eq("client_id", clientId)
+    .maybeSingle();
+  if (readErr) {
+    throw new Error(`pulse_recon_configs read failed: ${readErr.message}`);
+  }
+  if (!cfg) return { updated: false };
+
+  const grid = Array.isArray(cfg.key_info_grid)
+    ? cfg.key_info_grid.map((r) => (Array.isArray(r) ? [...r] : []))
+    : [];
+  while (grid.length < 28) grid.push([]);
+  for (let r = 11; r <= 27; r++) {
+    while (grid[r].length < 9) grid[r].push("");
+  }
+
+  if (Array.isArray(cashDetails)) {
+    for (let i = 0; i < 10; i++) {
+      const item = cashDetails[i];
+      const name = String(item?.name || "").trim();
+      const id = String(item?.id || "").trim();
+      grid[11 + i][7] = name;
+      grid[11 + i][8] = name ? id : "";
+    }
+  }
+
+  if (Array.isArray(nonCashDetails)) {
+    for (let i = 0; i < 6; i++) {
+      const item = nonCashDetails[i];
+      const name = String(item?.name || "").trim();
+      const id = String(item?.id || "").trim();
+      grid[22 + i][7] = name;
+      grid[22 + i][8] = name ? id : "";
+    }
+  }
+
+  const { error: updErr } = await supabase
+    .from("pulse_recon_configs")
+    .update({
+      key_info_grid: grid,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("client_id", clientId);
+  if (updErr) {
+    throw new Error(`pulse_recon_configs key_info_grid update failed: ${updErr.message}`);
+  }
+
+  if (clientName) {
+    invalidateClientRelationalReconCache(clientName);
+  }
+  return { updated: true };
+}
+
 // ============================================================================
 // 1. PRIMITIVES & PAGINATED DB HELPERS
 // ============================================================================
@@ -343,7 +408,15 @@ export function parseReconPeriodTab({
     if (r >= 3) {
       const rawUnrec = trimTrailingEmptyCells_(row.slice(81, 92));
       if (!isRowEmpty_(rawUnrec)) {
-        const dateVal = row[83] !== "" && row[83] !== undefined && row[83] !== null ? row[83] : row[81];
+        const hasCfDate = row[83] !== "" && row[83] !== undefined && row[83] !== null;
+        const rawCdStr = str_(row[81]);
+        const cdLooksLikeLegacyDate =
+          !hasCfDate &&
+          (typeof row[81] === "number" ||
+            /^\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}$|^\d{4}-\d{2}-\d{2}$|^\d{1,2}[\s-][A-Za-z]{3}[\s-]\d{2,4}$/.test(rawCdStr));
+        const dateVal = hasCfDate ? row[83] : (cdLooksLikeLegacyDate ? row[81] : "");
+        const accountNameVal = cdLooksLikeLegacyDate ? "" : rawCdStr;
+        const isNonCashFlag = str_(row[82]).toLowerCase() === "non-cash";
         let txnDate = "";
         try {
           txnDate = dateVal !== "" && dateVal !== undefined && dateVal !== null
@@ -368,7 +441,7 @@ export function parseReconPeriodTab({
           row_index: r + 1,
           is_reconciled: false,
           txn_date: txnDate,
-          account_name: "",
+          account_name: accountNameVal,
           payee: str_(row[84]),
           particulars: str_(row[85]),
           reference: "",
@@ -382,7 +455,7 @@ export function parseReconPeriodTab({
           is_excluded: false,
           matched_cell_coord: "",
           is_resolved: false,
-          metadata: {},
+          metadata: isNonCashFlag ? { isNonCash: true } : {},
           raw_row: rawUnrec,
           raw_cp: { value: rawCpVal !== undefined && rawCpVal !== "" && rawCpVal !== null ? rawCpVal : null },
           updated_at: nowIso,
@@ -2814,10 +2887,12 @@ export async function syncReconUnreconciledItemsDirect({
           cat = rawPl && rawPl !== "Outgoings" && rawPl !== "Revenue" ? rawPl : "";
         }
         const vat = u.vatApplies || "No";
+        const accountName = String(u.accountName || "").trim();
+        const isNonCash = Boolean(u.isNonCash);
 
         rowsCD.push([
-          "",
-          "",
+          accountName ? formatTextForSheetUserEntered(accountName) : "",
+          isNonCash ? "Non-cash" : "",
           sanitizeFormulaInput(date),
           formatTextForSheetUserEntered(payee),
           formatTextForSheetUserEntered(particulars),

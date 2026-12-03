@@ -387,27 +387,30 @@ export default async function handler(req, res) {
       /dividend|director|salar|wages|remuneration|paye|\bnic\b|pension|payroll|net\s*pay|staff\s*cost|staff\s*ratio|retained\s*profit/i;
     const isSenior = !canViewSalariesAndDividends(sessionUser);
     let responseData = result.data;
-    if (isSenior && responseData && typeof responseData === "object") {
+    if (!sessionUser?.isAdmin && responseData && typeof responseData === "object") {
       responseData = { ...responseData };
-      if (Array.isArray(responseData.years)) {
-        responseData.years = responseData.years.map((yr) => ({
-          ...yr,
-          rows: Array.isArray(yr.rows)
-            ? yr.rows.filter((r) => !SENSITIVE_BUDGET_RE.test(String(r?.label || "")))
-            : yr.rows,
-        }));
+      delete responseData.inputsReadMode;
+      if (isSenior) {
+        if (Array.isArray(responseData.years)) {
+          responseData.years = responseData.years.map((yr) => ({
+            ...yr,
+            rows: Array.isArray(yr.rows)
+              ? yr.rows.filter((r) => !SENSITIVE_BUDGET_RE.test(String(r?.label || "")))
+              : yr.rows,
+          }));
+        }
+        const maskBudgetGrid = (grid) =>
+          Array.isArray(grid)
+            ? grid.map((r, rIdx) => {
+              if (rIdx >= 2 && Array.isArray(r) && SENSITIVE_BUDGET_RE.test(String(r[0] || ""))) {
+                return [r[0], ...r.slice(1).map(() => "")];
+              }
+              return r;
+            })
+            : grid;
+        if (Array.isArray(responseData.rawVals)) responseData.rawVals = maskBudgetGrid(responseData.rawVals);
+        if (Array.isArray(responseData.mathVals)) responseData.mathVals = maskBudgetGrid(responseData.mathVals);
       }
-      const maskBudgetGrid = (grid) =>
-        Array.isArray(grid)
-          ? grid.map((r, rIdx) => {
-            if (rIdx >= 2 && Array.isArray(r) && SENSITIVE_BUDGET_RE.test(String(r[0] || ""))) {
-              return [r[0], ...r.slice(1).map(() => "")];
-            }
-            return r;
-          })
-          : grid;
-      if (Array.isArray(responseData.rawVals)) responseData.rawVals = maskBudgetGrid(responseData.rawVals);
-      if (Array.isArray(responseData.mathVals)) responseData.mathVals = maskBudgetGrid(responseData.mathVals);
     }
 
     return res.status(200).json({

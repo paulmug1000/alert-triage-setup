@@ -33,6 +33,8 @@ import { getIntegrationTokens, updateRefreshedTokens, getSharedXeroGrant, update
 import { refreshXeroTokens } from "./xeroService.js";
 import { refreshQBTokens, assertValidQBRealmId } from "./quickbooksService.js";
 import { saveClientSettings } from "./clientSettingsService.js";
+import { resolveSupabaseSheetContext } from "./masterEngineService.js";
+import { loadTenantKeyInfo, computeRemainingPlCategories } from "./tenantKeyInfoService.js";
 
 const MONTH_NAMES_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -434,12 +436,30 @@ export async function suggestAccountingSettings({ clientName, masterSheetId, isA
   const cleanMasterId = unwrappedId ? (extractSheetIdFromUrl(unwrappedId) || unwrappedId) : "";
 
   const auth = await resolveAccountingToolAuth(clientName, cleanMasterId);
-  const sheets = await getSheetsClient();
+  const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: cleanMasterId }).catch(() => null);
+  const isPureRel = Boolean(
+    supaCtx?.clientId &&
+    (supaCtx.masterMode === "supabase" || supaCtx.gridStorageRetired || supaCtx.phase9CalcMode === "pure_relational")
+  );
 
-  // Read existing KeyInfo!B1:B20 for context
+  // Read existing KeyInfo!B1:B20 (or tenant_key_info in relational mode) for context
   let currentKeyInfo = {};
-  if (cleanMasterId) {
+  if (isPureRel) {
     try {
+      const tki = await loadTenantKeyInfo(supaCtx.clientId);
+      if (tki) {
+        if (tki.fy_start_date) currentKeyInfo["Start date"] = String(tki.fy_start_date).trim();
+        if (tki.vat_quarters) currentKeyInfo["VAT quarters"] = String(tki.vat_quarters).trim();
+        if (tki.vat_payment_scheme) currentKeyInfo["VAT payment scheme"] = String(tki.vat_payment_scheme).trim();
+        if (tki.paye_cycle) currentKeyInfo["PAYE cycle"] = String(tki.paye_cycle).trim();
+        if (tki.primary_currency) currentKeyInfo["Primary currency"] = String(tki.primary_currency).trim();
+      }
+    } catch (err) {
+      console.warn("⚠️ Could not read relational KeyInfo settings:", err.message);
+    }
+  } else if (cleanMasterId) {
+    try {
+      const sheets = await getSheetsClient();
       const res = await withRetry(() =>
         sheets.spreadsheets.values.get({
           spreadsheetId: cleanMasterId,
@@ -887,26 +907,86 @@ export async function suggestCategoryMappings({ clientName, masterSheetId, isAdm
   if (!clientName) throw new Error("Missing clientName parameter.");
   const unwrappedId = masterSheetId ? unwrapSheetId(String(masterSheetId).trim()) : "";
   const cleanMasterId = unwrappedId ? (extractSheetIdFromUrl(unwrappedId) || unwrappedId) : "";
-  const sheets = await getSheetsClient();
+  const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: cleanMasterId }).catch(() => null);
+  const isPureRel = Boolean(
+    supaCtx?.clientId &&
+    (supaCtx.masterMode === "supabase" || supaCtx.gridStorageRetired || supaCtx.phase9CalcMode === "pure_relational")
+  );
 
-  // Read existing categories and current mappings from Master Sheet
-  const [beResp, bgResp, baResp] = await Promise.all([
-    withRetry(() => sheets.spreadsheets.values.get({
-      spreadsheetId: cleanMasterId,
-      range: "KeyInfo!BE2:BE"
-    })).catch(() => ({ data: { values: [] } })),
-    withRetry(() => sheets.spreadsheets.values.get({
-      spreadsheetId: cleanMasterId,
-      range: "KeyInfo!BG2:BG"
-    })).catch(() => ({ data: { values: [] } })),
-    withRetry(() => sheets.spreadsheets.values.get({
-      spreadsheetId: cleanMasterId,
-      range: "KeyInfo!BA2:BA180"
-    })).catch(() => ({ data: { values: [] } }))
-  ]);
+  let rawPlCategories = [];
+  let remainingCategories = [];
+  let currentMappings = {
+    revenue: [],
+    cosStaffCosts: [],
+    nonCosStaffCosts: [],
+    corporationTax: [],
+    depreciation: [],
+    otherCostOfSale: [],
+    nonOperatingIncome: [],
+    nonOperatingExpenses: [],
+    ignore: [],
+  };
 
-  const rawPlCategories = (beResp.data.values || []).map(r => String(r[0] || "").trim()).filter(Boolean);
-  const remainingCategories = (bgResp.data.values || []).map(r => String(r[0] || "").trim()).filter(Boolean);
+  if (isPureRel) {
+    const tki = await loadTenantKeyInfo(supaCtx.clientId).catch(() => null);
+    rawPlCategories = Array.isArray(tki?.pl_categories) ? tki.pl_categories.map(v => String(v || "").trim()).filter(Boolean) : [];
+    const saved = tki?.accounting_category_mappings && typeof tki.accounting_category_mappings === "object"
+      ? tki.accounting_category_mappings
+      : {};
+    currentMappings = {
+      revenue: Array.isArray(saved.revenue) ? saved.revenue.filter(Boolean) : [],
+      cosStaffCosts: Array.isArray(saved.cosStaffCosts) ? saved.cosStaffCosts.filter(Boolean) : [],
+      nonCosStaffCosts: Array.isArray(saved.nonCosStaffCosts) ? saved.nonCosStaffCosts.filter(Boolean) : [],
+      corporationTax: Array.isArray(saved.corporationTax) ? saved.corporationTax.filter(Boolean) : [],
+      depreciation: Array.isArray(saved.depreciation) ? saved.depreciation.filter(Boolean) : [],
+      otherCostOfSale: Array.isArray(saved.otherCostOfSale) ? saved.otherCostOfSale.filter(Boolean) : [],
+      nonOperatingIncome: Array.isArray(saved.nonOperatingIncome) ? saved.nonOperatingIncome.filter(Boolean) : [],
+      nonOperatingExpenses: Array.isArray(saved.nonOperatingExpenses) ? saved.nonOperatingExpenses.filter(Boolean) : [],
+      ignore: Array.isArray(saved.ignore) ? saved.ignore.filter(Boolean) : [],
+    };
+    remainingCategories = computeRemainingPlCategories(rawPlCategories, currentMappings);
+  } else {
+    const sheets = await getSheetsClient();
+    // Read existing categories and current mappings from Master Sheet
+    const [beResp, bgResp, baResp] = await Promise.all([
+      withRetry(() => sheets.spreadsheets.values.get({
+        spreadsheetId: cleanMasterId,
+        range: "KeyInfo!BE2:BE"
+      })).catch(() => ({ data: { values: [] } })),
+      withRetry(() => sheets.spreadsheets.values.get({
+        spreadsheetId: cleanMasterId,
+        range: "KeyInfo!BG2:BG"
+      })).catch(() => ({ data: { values: [] } })),
+      withRetry(() => sheets.spreadsheets.values.get({
+        spreadsheetId: cleanMasterId,
+        range: "KeyInfo!BA2:BA180"
+      })).catch(() => ({ data: { values: [] } }))
+    ]);
+
+    rawPlCategories = (beResp.data.values || []).map(r => String(r[0] || "").trim()).filter(Boolean);
+    remainingCategories = (bgResp.data.values || []).map(r => String(r[0] || "").trim()).filter(Boolean);
+    const baValues = baResp.data.values || [];
+    const getSliceValues = (startRow, endRow) => {
+      const list = [];
+      for (let r = startRow; r <= endRow; r++) {
+        const idx = r - 2;
+        const v = String(baValues[idx]?.[0] || "").trim();
+        if (v) list.push(v);
+      }
+      return list;
+    };
+    currentMappings = {
+      revenue: getSliceValues(2, 17),
+      cosStaffCosts: getSliceValues(19, 28),
+      nonCosStaffCosts: getSliceValues(35, 43),
+      corporationTax: getSliceValues(50, 52),
+      depreciation: getSliceValues(54, 56),
+      otherCostOfSale: getSliceValues(59, 78),
+      nonOperatingIncome: getSliceValues(81, 93),
+      nonOperatingExpenses: getSliceValues(101, 110),
+      ignore: getSliceValues(128, 180)
+    };
+  }
 
   // Pull 4-year P&L (for all historical categories + section headers/subtotals) & full Chart of Accounts
   const candidateEntries = [];
@@ -920,7 +1000,7 @@ export async function suggestCategoryMappings({ clientName, masterSheetId, isAdm
     candidateEntries.push({ name: cleanName, isStructural, sectionHint, accountType });
   };
 
-  let sourceOrigin = isAdmin ? "Master Sheet P&L (KeyInfo!BE)" : "Saved P&L categories";
+  let sourceOrigin = isAdmin ? (isPureRel ? "Saved P&L categories (Supabase)" : "Master Sheet P&L (KeyInfo!BE)") : "Saved P&L categories";
   let liveAccountTypeMap = new Map();
 
   const auth = await resolveAccountingToolAuth(clientName, cleanMasterId);
@@ -964,30 +1044,6 @@ export async function suggestCategoryMappings({ clientName, masterSheetId, isAdm
 
   // Ensure any existing KeyInfo!BE2:BE categories are included (e.g. if no tool connected or live fetch failed)
   rawPlCategories.forEach(name => addCandidate({ name, accountType: liveAccountTypeMap.get(name.toLowerCase()) || "" }));
-
-  // Current BA mappings (BA2:BA180)
-  const baValues = baResp.data.values || [];
-  const getSliceValues = (startRow, endRow) => {
-    const list = [];
-    for (let r = startRow; r <= endRow; r++) {
-      const idx = r - 2;
-      const v = String(baValues[idx]?.[0] || "").trim();
-      if (v) list.push(v);
-    }
-    return list;
-  };
-
-  const currentMappings = {
-    revenue: getSliceValues(2, 17),
-    cosStaffCosts: getSliceValues(19, 28),
-    nonCosStaffCosts: getSliceValues(35, 43),
-    corporationTax: getSliceValues(50, 52),
-    depreciation: getSliceValues(54, 56),
-    otherCostOfSale: getSliceValues(59, 78),
-    nonOperatingIncome: getSliceValues(81, 93),
-    nonOperatingExpenses: getSliceValues(101, 110),
-    ignore: getSliceValues(128, 180)
-  };
 
   // Rule-based classification buckets
   const suggested = {

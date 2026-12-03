@@ -66,6 +66,8 @@ const CANONICAL_COMPARISON_SEED_ROWS = [
   [52, 20, "Corp tax + VAT:"],
   [53, 20, "(Compared to Transfer amount)"],
   [55, 20, "Third party + contractors:"],
+  [58, 20, "Non-operating income:"],
+  [61, 20, "Non-operating expenses:"],
 ];
 
 function str_(v) {
@@ -243,10 +245,10 @@ function readActualsByCategoryFromU3X16_(valuesGrid) {
     if (label.includes("non-operating income")) out.nonOpIncome += val;
     else if (label.includes("non-operating expense")) out.nonOpExpenses += val;
     else if (label.includes("revenue")) out.revenue += val;
+    else if (label.includes("dividend")) out.dividends += val;
     else if (label === "salaries" || label === "salary" || (label.includes("salar") && !label.includes("total"))) out.salaries += val;
     else if (label.includes("paye")) out.paye += val;
     else if (label.includes("pension")) out.pension += val;
-    else if (label.includes("dividend")) out.dividends += val;
     else if (label.includes("contractor")) out.contractors += val;
     else if (label.includes("direct cost")) out.directCosts += val;
     else if (label.includes("outgoing")) out.outgoings += val;
@@ -288,6 +290,7 @@ function readCashForecastsForSerial_(cashValuesGrid = [], startSerial) {
   if (colIdx < 0) return out;
   out.foundCol = true;
 
+  let capturedVatForecast = false;
   for (let r = 1; r <= 35 && r < cashValuesGrid.length; r++) {
     const row = cashValuesGrid[r] || [];
     const lbl = str_(row[0]).toLowerCase();
@@ -295,12 +298,15 @@ function readCashForecastsForSerial_(cashValuesGrid = [], startSerial) {
     const val = num_(row[colIdx]);
     if (lbl.includes("confirmed cash incoming")) out.revForecast = round2_(val);
     else if (lbl.includes("salaries outgoing")) out.salTotalForecast = round2_(-val);
-    else if (lbl.includes("dividends as salary outgoing")) out.divForecast = round2_(-val);
+    else if (lbl.includes("dividends as salary")) out.divForecast = round2_(-val);
     else if (lbl.includes("contractors outgoing")) out.contrForecast = round2_(-val);
     else if (lbl.includes("direct costs outgoing")) out.dcForecast = round2_(-val);
     else if (lbl.includes("other expenses outgoing")) out.otherExpForecast = round2_(-val);
     else if (lbl.includes("corporation tax")) out.corpTaxForecast = round2_(-val);
-    else if (lbl === "vat" || lbl.startsWith("vat ")) out.vatForecast = round2_(-val);
+    else if ((lbl === "vat" || lbl.startsWith("vat ")) && r !== 22 && !capturedVatForecast && str_(row[colIdx]).toLowerCase() !== "vat") {
+      out.vatForecast = round2_(-val);
+      capturedVatForecast = true;
+    }
     else if (lbl.includes("non-operating income")) out.nonOpIncForecast = round2_(val);
     else if (lbl.includes("non-operating expense")) out.nonOpExpForecast = round2_(-val);
     else if (lbl.includes("other cash movement")) out.otherForecast = round2_(val);
@@ -481,6 +487,9 @@ export function hydrateLiveReconPeriodGrid({
       if (uLabel.includes("revenue")) {
         if (cashFc.foundCol) forecast = cashFc.revForecast;
         above = round2_(actuals.revenue);
+      } else if (uLabel.includes("dividend")) {
+        if (cashFc.foundCol) forecast = cashFc.divForecast;
+        above = round2_(-actuals.dividends);
       } else if (uLabel.includes("salaries total") || (uLabel.includes("salar") && !vLabel)) {
         if (cashFc.foundCol) forecast = cashFc.salTotalForecast;
         above = round2_(-(actuals.salaries + actuals.paye + actuals.pension));
@@ -493,9 +502,6 @@ export function hydrateLiveReconPeriodGrid({
       } else if (vLabel.includes("pension") || uLabel.includes("pension")) {
         if (salFc.foundCol) forecast = salFc.pensionForecast;
         above = round2_(-actuals.pension);
-      } else if (uLabel.includes("dividend")) {
-        if (cashFc.foundCol) forecast = cashFc.divForecast;
-        above = round2_(-actuals.dividends);
       } else if (uLabel.includes("third party + contractors")) {
         if (cashFc.foundCol) forecast = round2_(cashFc.dcForecast + cashFc.contrForecast);
         above = round2_((-actuals.directCosts) + (-actuals.contractors));
@@ -553,10 +559,10 @@ export function hydrateLiveReconPeriodGrid({
     const catLower = str_(row[16]).toLowerCase();
     if (!catLower) continue;
     const txObj = {
-      date: row[1] ?? "",
-      payee: row[3] ?? "",
+      date: row[1] || row[0] || "",
+      payee: row[3] || row[4] || "",
       particulars: row[4] ?? "",
-      reference: row[6] ?? "",
+      reference: row[6] || row[5] || "",
       outAmt: row[8] ?? "",
       inAmt: row[9] ?? "",
     };

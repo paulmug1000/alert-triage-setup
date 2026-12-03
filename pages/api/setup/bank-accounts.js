@@ -15,12 +15,13 @@ import {
   isReadOnlySession,
 } from "../../../services/userPermissions.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
+import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import {
   getSetupBankAccounts,
   saveSetupBankAccounts,
 } from "../../../services/cashOpeningService.js";
 import { getClientSetupConfig } from "../../../services/setupService.js";
-import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import { assertTrustedOrigin } from "../../../utils/helpers.js";
 
 export const config = {
   maxDuration: 60,
@@ -75,7 +76,7 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, error: "No Master workspace configured for this client." });
   }
 
-  const sheets = await getSheetsClient();
+  const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
   const binding = await assertSetupClientSheetBinding(sessionUser, {
     clientName,
     masterSheetId: resolvedMasterId,
@@ -107,7 +108,7 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, error: "Invalid action specified." });
   } catch (err) {
     console.error("POST /api/setup/bank-accounts error:", err);
-    const msg = isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to process bank accounts.");
+    const msg = isAdmin ? err.message : "Failed to process bank accounts.";
     return res.status(500).json({ success: false, error: msg });
   }
 }

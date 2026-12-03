@@ -29,7 +29,7 @@ import {
   saveClientSetupConfig,
 } from "../../../services/setupService.js";
 import { logPmaActivity } from "../../../services/pmaLogger.js";
-import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import { assertTrustedOrigin } from "../../../utils/helpers.js";
 
 const SINGLE_EMAIL_REGEX = /^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/;
 
@@ -133,7 +133,7 @@ export default async function handler(req, res) {
       console.error("GET /api/setup/client-invite error:", err);
       return res.status(500).json({
         success: false,
-        error: isSysAdmin ? (err.message || "Failed to load client contacts.") : sanitizeSpreadsheetTerms(err.message || "Failed to load client contacts."),
+        error: isSysAdmin ? (err.message || "Failed to load client contacts.") : "Failed to load client contacts.",
       });
     }
   }
@@ -337,7 +337,7 @@ export default async function handler(req, res) {
     console.error("POST /api/setup/client-invite error:", err);
     return res.status(500).json({
       success: false,
-      error: isSysAdmin ? (err.message || "Internal server error.") : sanitizeSpreadsheetTerms(err.message || "Request failed."),
+      error: isSysAdmin ? (err.message || "Internal server error.") : "Request failed.",
     });
   }
 }

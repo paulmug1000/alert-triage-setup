@@ -26,6 +26,22 @@ import {
   resolveClientSheetIdFromMaster,
   resolveSupabaseSheetContext,
 } from "./masterEngineService.js";
+import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import {
+  DEFAULT_KPI_COLOUR_RULES,
+  kpiColourRulesTo18SlotArray,
+  loadTenantKeyInfo,
+  patchMasterGridsFromTenantKeyInfo,
+} from "./tenantKeyInfoService.js";
+import {
+  invalidateClientRelationalMasterCache,
+  parsePLTabGrid,
+  projectPLLinesToGrid,
+  syncMasterIngestionRowsAdaptive_,
+} from "./relationalMasterService.js";
+import { evaluateYear0Data } from "./gasRuntime/masterFormulaEngine.js";
+import { invalidateClientRelationalFinancialsCache } from "./relationalFinancialsService.js";
+import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 
@@ -500,74 +516,296 @@ function extractBreakdownRows(bdToBrRows, startRow1, endRow1, offsetRow1 = 1) {
   return items;
 }
 
+function isYear0PureRelational_(sbCtx) {
+  return Boolean(
+    sbCtx?.clientId &&
+      (sbCtx.gridStorageRetired || sbCtx.phase9CalcMode === "pure_relational")
+  );
+}
+
+function buildYear0FullGridFromRelational_(baseGrid = [], year0Rows = []) {
+  const rowCount = Math.max(205, Array.isArray(baseGrid) ? baseGrid.length : 0);
+  const grid = Array.from({ length: rowCount }, (_, r0) => {
+    const src = Array.isArray(baseGrid?.[r0]) ? [...baseGrid[r0]] : [];
+    while (src.length < 81) src.push("");
+    return src;
+  });
+  for (const rec of year0Rows || []) {
+    const rNum = Number(rec?.row_index);
+    if (!Number.isInteger(rNum) || rNum < 1) continue;
+    while (grid.length < rNum) grid.push(new Array(81).fill(""));
+    const target = grid[rNum - 1];
+    if (Array.isArray(rec.raw_row)) {
+      for (let c = 0; c < rec.raw_row.length; c++) {
+        const v = rec.raw_row[c];
+        if (v !== undefined && v !== null) {
+          if (v !== "" || target[c] === undefined || target[c] === "") {
+            target[c] = v;
+          }
+        }
+      }
+    }
+    if (Array.isArray(rec.fy0_months)) {
+      for (let m = 0; m < Math.min(12, rec.fy0_months.length); m++) {
+        const v = rec.fy0_months[m];
+        if (v !== undefined && v !== null) target[6 + m] = v;
+      }
+    }
+    if (rec.line_label && !target[0]) {
+      target[0] = rec.line_label;
+    }
+  }
+  return grid;
+}
+
+function compactYear0Grid_(grid = []) {
+  const out = [];
+  for (const row of grid || []) {
+    if (!Array.isArray(row)) {
+      out.push([]);
+      continue;
+    }
+    let last = row.length - 1;
+    while (last >= 0 && (row[last] === "" || row[last] === null || row[last] === undefined)) {
+      last--;
+    }
+    out.push(last >= 0 ? row.slice(0, last + 1) : []);
+  }
+  while (out.length > 0 && out[out.length - 1].length === 0) {
+    out.pop();
+  }
+  return out;
+}
+
+async function persistEvaluatedYear0Relational_({
+  supabase,
+  sbCtx,
+  resolvedName,
+  year0Grid,
+  existingYear0Rows = [],
+  year0PlHeaders = null,
+}) {
+  const nowIso = new Date().toISOString();
+  const compacted = compactYear0Grid_(year0Grid);
+  const existingByRow = new Map(
+    (existingYear0Rows || []).map((r) => [Number(r.row_index), r])
+  );
+
+  const upserts = [];
+  const maxRows = Math.max(205, compacted.length);
+  for (let r1 = 1; r1 <= maxRows; r1++) {
+    const row = year0Grid[r1 - 1] || [];
+    const prev = existingByRow.get(r1);
+    const hasContent =
+      Boolean(prev) ||
+      r1 <= 36 ||
+      r1 === 49 ||
+      r1 === 50 ||
+      r1 === 73 ||
+      r1 === 76 ||
+      row.some((c) => c !== "" && c !== null && c !== undefined);
+    if (!hasContent) continue;
+
+    const rawRow = [];
+    const rowLen = Math.max(20, row.length, Array.isArray(prev?.raw_row) ? prev.raw_row.length : 0);
+    let lastNonEmpty = -1;
+    for (let c = 0; c < rowLen; c++) {
+      const val = row[c] !== undefined ? row[c] : "";
+      rawRow.push(val);
+      if (val !== "" && val !== null && val !== undefined) lastNonEmpty = c;
+    }
+    const trimmedRaw = lastNonEmpty >= 0 ? rawRow.slice(0, Math.max(20, lastNonEmpty + 1)) : [];
+    const fy0Months = Array.from({ length: 12 }, (_, m) => row[6 + m] ?? "");
+    const tVal = parseYear0Number(row[19]);
+    const hasTotal = row[19] !== "" && row[19] !== null && row[19] !== undefined;
+
+    upserts.push({
+      client_id: sbCtx.clientId,
+      client_name: resolvedName,
+      row_index: r1,
+      line_label: String(row[0] ?? prev?.line_label ?? "").trim(),
+      fy0_months: fy0Months,
+      fy0_total: hasTotal ? tVal : prev?.fy0_total ?? null,
+      raw_row: trimmedRaw,
+      updated_at: nowIso,
+    });
+  }
+
+  for (let i = 0; i < upserts.length; i += 200) {
+    const { error: y0Err } = await supabase
+      .from("pulse_year0_lines")
+      .upsert(upserts.slice(i, i + 200), { onConflict: "client_id,row_index" });
+    if (y0Err) throw new Error(`pulse_year0_lines upsert failed: ${y0Err.message}`);
+  }
+
+  const syncPatch = {
+    client_id: sbCtx.clientId,
+    client_name: resolvedName,
+    master_year0_data_grid: compacted,
+    updated_at: nowIso,
+  };
+  if (Array.isArray(year0PlHeaders)) {
+    syncPatch.year0_pl_headers = year0PlHeaders;
+  }
+  const { error: syncErr } = await supabase
+    .from("pulse_master_sync_configs")
+    .upsert(syncPatch, { onConflict: "client_id" });
+  if (syncErr) throw new Error(`pulse_master_sync_configs upsert failed: ${syncErr.message}`);
+
+  invalidateClientRelationalFinancialsCache(resolvedName);
+  invalidateClientRelationalMasterCache(resolvedName);
+}
+
 /**
  * Reads the current Year 0 P&L, Dividends in lieu of salary, and Category Adjustments.
  */
 export async function getYear0SetupData({ clientName, masterSheetId }) {
   const cleanMasterId = resolveCleanId(masterSheetId);
-  if (!cleanMasterId) {
+  const sbCtx = await resolveSupabaseSheetContext({
+    clientName: clientName || "",
+    spreadsheetId: cleanMasterId || "",
+  }).catch(() => null);
+  if (!cleanMasterId && !sbCtx?.clientId) {
     throw new Error("Master workspace ID is required.");
   }
+  const resolvedName = sbCtx?.clientName || clientName || "";
+  const effectiveMasterId = cleanMasterId || sbCtx?.masterSheetId || (sbCtx?.normalizedKey ? `sb-master-${sbCtx.normalizedKey}` : "");
+  const usePureRel = isYear0PureRelational_(sbCtx);
 
-  const sheets = await getSheetsClient();
-  const [batchValResp, adjFormResp, auth] = await Promise.all([
-    withRetry(() =>
-      sheets.spreadsheets.values.batchGet({
-        spreadsheetId: cleanMasterId,
-        ranges: [
-          "KeyInfo!B2",
-          "KeyInfo!B15:B17",
-          "KeyInfo!D8",
-          "KeyInfo!X28",
-          "Year0Data!A1:T35",
-          "Year0Data!BD1:BR77",
-          "Year0Data!BD82:BR205",
-          "Year0PLFromApp!A1:M10",
-          "KeyInfo!D4:D5",
-          "KeyInfo!B123:B140",
-        ],
-        valueRenderOption: "UNFORMATTED_VALUE",
-      })
-    ),
-    withRetry(() =>
-      sheets.spreadsheets.values.batchGet({
-        spreadsheetId: cleanMasterId,
-        ranges: [
-          "Year0Data!G7:R7",
-          "Year0Data!G15:R15",
-          "Year0Data!G25:R25",
-        ],
-        valueRenderOption: "FORMULA",
-      })
-    ),
-    resolveAccountingToolAuth(clientName, cleanMasterId).catch(() => null),
-  ]);
+  let rawB2 = "";
+  let revOrInc = "Revenue";
+  let splitDelivery = true;
+  let currency = "GBP";
+  let basis = "Accrual";
+  let clientSheetId = "";
+  let rawSym = "";
+  let thousandsSeparatorRaw = "";
+  let thresholds = [];
+  let summaryGrid = [];
+  let bdTopGrid = [];
+  let bdOhGrid = [];
+  let hasYear0PL = false;
+  let adjFormVR = [];
+  let auth = null;
 
-  const vr = batchValResp.data?.valueRanges || [];
-  const rawB2 = vr[0]?.values?.[0]?.[0] || "";
-  const b15to17 = vr[1]?.values || [];
-  const revOrInc = String(b15to17[0]?.[0] || "Revenue").trim();
-  const splitDelivery = String(b15to17[1]?.[0] || "Yes").trim().toLowerCase() !== "no";
-  const currency = String(b15to17[2]?.[0] || "GBP").trim() || "GBP";
-  const basis = String(vr[2]?.values?.[0]?.[0] || "Accrual").trim() || "Accrual";
-  const clientSheetId = String(vr[3]?.values?.[0]?.[0] || "").trim();
+  if (usePureRel) {
+    const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
+    if (!supabase) throw new Error("Supabase admin client unavailable.");
 
-  const d4to5 = vr[8]?.values || [];
-  const rawSym = String(d4to5[0]?.[0] || "").trim();
+    const [tki, syncRes, y0Res, y0PlRes, authRes] = await Promise.all([
+      loadTenantKeyInfo(sbCtx.clientId),
+      supabase
+        .from("pulse_master_sync_configs")
+        .select("master_year0_data_grid, master_year0_formulas_grid, year0_pl_headers, master_key_info_grid")
+        .eq("client_id", sbCtx.clientId)
+        .maybeSingle(),
+      supabase
+        .from("pulse_year0_lines")
+        .select("row_index, line_label, fy0_months, fy0_total, raw_row")
+        .eq("client_id", sbCtx.clientId)
+        .order("row_index", { ascending: true }),
+      supabase
+        .from("accounting_pl_lines")
+        .select("id")
+        .eq("client_id", sbCtx.clientId)
+        .eq("source_tab", "Year0PLFromApp")
+        .limit(1),
+      resolveAccountingToolAuth(resolvedName, effectiveMasterId).catch(() => null),
+    ]);
+
+    auth = authRes;
+    const syncCfg = syncRes?.error ? null : syncRes?.data || null;
+    const y0Rows = y0Res?.error ? [] : y0Res?.data || [];
+    const mki = Array.isArray(syncCfg?.master_key_info_grid) ? syncCfg.master_key_info_grid : [];
+    rawB2 = tki?.fy_start_date || mki[1]?.[1] || "";
+    revOrInc = String(tki?.revenue_or_income_mode || mki[14]?.[1] || "Revenue").trim() || "Revenue";
+    splitDelivery = String(tki?.use_gross_profit_method || mki[15]?.[1] || "Yes").trim().toLowerCase() !== "no";
+    currency = String(tki?.primary_currency || mki[16]?.[1] || "GBP").trim() || "GBP";
+    basis = String(tki?.accounting_basis || mki[7]?.[3] || "Accrual").trim() || "Accrual";
+    clientSheetId = sbCtx.clientSheetId || (sbCtx.normalizedKey ? `sb-client-${sbCtx.normalizedKey}` : "");
+    rawSym = String(tki?.currency_symbol || mki[3]?.[3] || "").trim();
+    thousandsSeparatorRaw = String(tki?.thousands_separator || mki[4]?.[3] || "").trim();
+    thresholds = kpiColourRulesTo18SlotArray(tki?.kpi_colour_rules || DEFAULT_KPI_COLOUR_RULES);
+    hasYear0PL =
+      (Array.isArray(y0PlRes?.data) && y0PlRes.data.length > 0) ||
+      (Array.isArray(syncCfg?.year0_pl_headers) && syncCfg.year0_pl_headers.length > 1);
+
+    const fullY0 = buildYear0FullGridFromRelational_(syncCfg?.master_year0_data_grid || [], y0Rows);
+    summaryGrid = fullY0.slice(0, 35).map((r) => (r || []).slice(0, 20));
+    bdTopGrid = fullY0.slice(0, 77).map((r) => (r || []).slice(55, 70));
+    bdOhGrid = fullY0.slice(81, 205).map((r) => (r || []).slice(55, 70));
+
+    const formGrid = Array.isArray(syncCfg?.master_year0_formulas_grid) ? syncCfg.master_year0_formulas_grid : [];
+    adjFormVR = [
+      { values: [(formGrid[6] || []).slice(6, 18)] },
+      { values: [(formGrid[14] || []).slice(6, 18)] },
+      { values: [(formGrid[24] || []).slice(6, 18)] },
+    ];
+  } else {
+    const sheets = await getSheetsClient();
+    const [batchValResp, adjFormResp, authRes] = await Promise.all([
+      withRetry(() =>
+        sheets.spreadsheets.values.batchGet({
+          spreadsheetId: effectiveMasterId,
+          ranges: [
+            "KeyInfo!B2",
+            "KeyInfo!B15:B17",
+            "KeyInfo!D8",
+            "KeyInfo!X28",
+            "Year0Data!A1:T35",
+            "Year0Data!BD1:BR77",
+            "Year0Data!BD82:BR205",
+            "Year0PLFromApp!A1:M10",
+            "KeyInfo!D4:D5",
+            "KeyInfo!B123:B140",
+          ],
+          valueRenderOption: "UNFORMATTED_VALUE",
+        })
+      ),
+      withRetry(() =>
+        sheets.spreadsheets.values.batchGet({
+          spreadsheetId: effectiveMasterId,
+          ranges: [
+            "Year0Data!G7:R7",
+            "Year0Data!G15:R15",
+            "Year0Data!G25:R25",
+          ],
+          valueRenderOption: "FORMULA",
+        })
+      ),
+      resolveAccountingToolAuth(resolvedName, effectiveMasterId).catch(() => null),
+    ]);
+
+    auth = authRes;
+    const vr = batchValResp.data?.valueRanges || [];
+    rawB2 = vr[0]?.values?.[0]?.[0] || "";
+    const b15to17 = vr[1]?.values || [];
+    revOrInc = String(b15to17[0]?.[0] || "Revenue").trim();
+    splitDelivery = String(b15to17[1]?.[0] || "Yes").trim().toLowerCase() !== "no";
+    currency = String(b15to17[2]?.[0] || "GBP").trim() || "GBP";
+    basis = String(vr[2]?.values?.[0]?.[0] || "Accrual").trim() || "Accrual";
+    clientSheetId = String(vr[3]?.values?.[0]?.[0] || "").trim();
+
+    const d4to5 = vr[8]?.values || [];
+    rawSym = String(d4to5[0]?.[0] || "").trim();
+    thousandsSeparatorRaw = String(d4to5[1]?.[0] || "").trim();
+    const b123to140 = vr[9]?.values || [];
+    thresholds = Array.from({ length: 18 }, (_, i) => b123to140[i]?.[0] ?? "");
+
+    summaryGrid = vr[4]?.values || [];
+    bdTopGrid = vr[5]?.values || []; // Rows 1..77
+    bdOhGrid = vr[6]?.values || [];  // Rows 82..205
+    const y0PlSample = vr[7]?.values || [];
+    hasYear0PL = y0PlSample.length > 1;
+    adjFormVR = adjFormResp.data?.valueRanges || [];
+  }
+
   const upperCurr = currency.toUpperCase();
   const fallbackSym = upperCurr === "EUR" ? "€" : upperCurr === "USD" ? "$" : "£";
   const currencySymbol = rawSym
     ? (rawSym.toUpperCase() === "EUR" ? "€" : rawSym.toUpperCase() === "USD" ? "$" : rawSym.toUpperCase() === "GBP" ? "£" : rawSym)
     : fallbackSym;
-  const thousandsSeparator = String(d4to5[1]?.[0] || "").trim() || (currencySymbol === "€" ? "." : ",");
-  const b123to140 = vr[9]?.values || [];
-  const thresholds = Array.from({ length: 18 }, (_, i) => b123to140[i]?.[0] ?? "");
-
-  const summaryGrid = vr[4]?.values || [];
-  const bdTopGrid = vr[5]?.values || []; // Rows 1..77
-  const bdOhGrid = vr[6]?.values || [];  // Rows 82..205
-  const y0PlSample = vr[7]?.values || [];
-  const hasYear0PL = y0PlSample.length > 1;
+  const thousandsSeparator = thousandsSeparatorRaw || (currencySymbol === "€" ? "." : ",");
 
   const startDateObj = parseYear0Date(rawB2);
   const startDateFormatted = startDateObj
@@ -604,7 +842,6 @@ export async function getYear0SetupData({ clientName, masterSheetId }) {
   };
 
   // Manual adjustments live in G7:R7 (Rev), G15:R15 (CoS), G25:R25 (Overheads)
-  const adjFormVR = adjFormResp.data?.valueRanges || [];
   const revAdj = readSummary12(7);
   const cosAdj = readSummary12(15);
   const ohAdj = readSummary12(25);
@@ -673,8 +910,8 @@ export async function getYear0SetupData({ clientName, masterSheetId }) {
   };
 
   return {
-    clientName: clientName || "",
-    masterSheetId: cleanMasterId,
+    clientName: resolvedName || "",
+    masterSheetId: effectiveMasterId,
     clientSheetId,
     startDate: startDateFormatted,
     currency,
@@ -716,17 +953,119 @@ export async function getYear0SetupData({ clientName, masterSheetId }) {
  */
 export async function pullYear0PL({ clientName, masterSheetId }) {
   const cleanMasterId = resolveCleanId(masterSheetId);
-  if (!cleanMasterId) throw new Error("Master workspace ID is required.");
+  const sbCtx = await resolveSupabaseSheetContext({
+    clientName: clientName || "",
+    spreadsheetId: cleanMasterId || "",
+  }).catch(() => null);
+  if (!cleanMasterId && !sbCtx?.clientId) throw new Error("Master workspace ID is required.");
+  const resolvedName = sbCtx?.clientName || clientName || "";
+  const effectiveMasterId = cleanMasterId || sbCtx?.masterSheetId || (sbCtx?.normalizedKey ? `sb-master-${sbCtx.normalizedKey}` : "");
+  const usePureRel = isYear0PureRelational_(sbCtx);
 
-  const auth = await resolveAccountingToolAuth(clientName, cleanMasterId);
+  const auth = await resolveAccountingToolAuth(resolvedName, effectiveMasterId);
   if (!auth) {
     throw new Error("No active Xero or QuickBooks connection found for this client.");
+  }
+
+  if (usePureRel) {
+    const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
+    if (!supabase) throw new Error("Supabase admin client unavailable.");
+
+    const [tki, syncRes, y0Res] = await Promise.all([
+      loadTenantKeyInfo(sbCtx.clientId),
+      supabase
+        .from("pulse_master_sync_configs")
+        .select("master_key_info_grid, master_year0_data_grid")
+        .eq("client_id", sbCtx.clientId)
+        .maybeSingle(),
+      supabase
+        .from("pulse_year0_lines")
+        .select("row_index, line_label, fy0_months, fy0_total, raw_row")
+        .eq("client_id", sbCtx.clientId)
+        .order("row_index", { ascending: true }),
+    ]);
+
+    const syncCfg = syncRes?.error ? null : syncRes?.data || null;
+    const rawB2 = tki?.fy_start_date || syncCfg?.master_key_info_grid?.[1]?.[1];
+    const monthColumns = buildYear0MonthColumns(rawB2);
+    if (monthColumns.length !== 12) {
+      throw new Error("A valid start date is required in company settings before pulling Year 0 figures.");
+    }
+
+    const reportData =
+      auth.tool === "Xero"
+        ? await fetchXeroYear0PL(auth, monthColumns)
+        : await fetchQuickBooksYear0PL(auth, monthColumns);
+
+    if (!reportData || reportData.rowOrder.length === 0) {
+      throw new Error(`No Year 0 P&L data was returned from ${auth.tool} for the 12 months prior to start date.`);
+    }
+
+    const matrix = buildYear0PLMatrix(reportData);
+    const parsedPl = parsePLTabGrid({
+      clientId: sbCtx.clientId,
+      clientName: resolvedName,
+      sourceTab: "Year0PLFromApp",
+      grid: matrix,
+    });
+
+    await syncMasterIngestionRowsAdaptive_(supabase, {
+      table: "accounting_pl_lines",
+      clientId: sbCtx.clientId,
+      rows: parsedPl.rows,
+      partitionFilter: { source_tab: "Year0PLFromApp" },
+      semanticOnConflict: "client_id,source_tab,source_record_key",
+      legacyOnConflict: "client_id,source_tab,sheet_row_num",
+      staleKeyFnSemantic: (r) => r.source_record_key,
+      staleKeyFnLegacy: (r) => String(r.sheet_row_num),
+      selectColsSemantic: "id, source_record_key",
+      selectColsLegacy: "id, sheet_row_num",
+    });
+
+    const { masterKeyInfoGrid: patchedKeyInfo } = patchMasterGridsFromTenantKeyInfo(tki || {}, {
+      masterKeyInfoGrid: syncCfg?.master_key_info_grid || [],
+    });
+    const y0Rows = y0Res?.error ? [] : y0Res?.data || [];
+    const year0Grid = buildYear0FullGridFromRelational_(syncCfg?.master_year0_data_grid || [], y0Rows);
+    evaluateYear0Data({
+      KeyInfo: patchedKeyInfo,
+      Year0Data: year0Grid,
+      Year0PLFromApp: matrix,
+    });
+
+    await persistEvaluatedYear0Relational_({
+      supabase,
+      sbCtx,
+      resolvedName,
+      year0Grid,
+      existingYear0Rows: y0Rows,
+      year0PlHeaders: matrix[0] || [],
+    });
+
+    await recalculateClientPureRelational({
+      clientId: sbCtx.clientId,
+      clientName: resolvedName,
+      persist: true,
+    }).catch((err) => {
+      console.warn("[year0SetupService] recalculateClientPureRelational warning:", err?.message || err);
+    });
+
+    const cleanClientId = sbCtx.clientSheetId || (sbCtx.normalizedKey ? `sb-client-${sbCtx.normalizedKey}` : null);
+    await invalidatePmaClientCache(cleanClientId, effectiveMasterId, ["setup", "dashboard", "mgmtRep", "all"]).catch(() => { });
+    await logPmaActivity(null, {
+      clientName: resolvedName,
+      category: "SETUP",
+      action: "YEAR0_PL_PULLED",
+      summary: `Pulled Year 0 P&L (${reportData.rowOrder.length} rows) from ${auth.tool}`,
+    }).catch(() => { });
+
+    return await getYear0SetupData({ clientName: resolvedName, masterSheetId: effectiveMasterId });
   }
 
   const sheets = await getSheetsClient();
   const keyInfoResp = await withRetry(() =>
     sheets.spreadsheets.values.batchGet({
-      spreadsheetId: cleanMasterId,
+      spreadsheetId: effectiveMasterId,
       ranges: ["KeyInfo!B2", "KeyInfo!X28"],
       valueRenderOption: "UNFORMATTED_VALUE",
     })
@@ -756,14 +1095,14 @@ export async function pullYear0PL({ clientName, masterSheetId }) {
   // Clear existing Year0PLFromApp contents and write updated matrix using explicit end bounds
   await withRetry(() =>
     sheets.spreadsheets.values.clear({
-      spreadsheetId: cleanMasterId,
+      spreadsheetId: effectiveMasterId,
       range: "Year0PLFromApp!A1:Z600",
     })
   ).catch(() => { });
 
   await withRetry(() =>
     sheets.spreadsheets.values.update({
-      spreadsheetId: cleanMasterId,
+      spreadsheetId: effectiveMasterId,
       range: targetRange,
       valueInputOption: "USER_ENTERED",
       requestBody: { values: matrix },
@@ -772,32 +1111,28 @@ export async function pullYear0PL({ clientName, masterSheetId }) {
 
   // Ensure Client Sheet gets evaluated Year0Data snapshot (for Sheet and Supabase modes)
   const cleanClientId = await resolveClientSheetIdFromMaster({
-    clientName,
-    masterSheetId: cleanMasterId,
+    clientName: resolvedName,
+    masterSheetId: effectiveMasterId,
     rawKeyInfoX28: rawClientSheetId,
   });
-  const flushCtx = await resolveSupabaseSheetContext({
-    clientName: clientName || "",
-    spreadsheetId: cleanMasterId,
-  }).catch(() => null);
-  const flushTargetClient = flushCtx?.clientName || clientName || "";
+  const flushTargetClient = sbCtx?.clientName || resolvedName || "";
   if (flushTargetClient) {
     await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, flushTargetClient).catch(() => { });
   }
   if (cleanClientId) {
-    await syncYear0DataToClientSheet(sheets, cleanMasterId, cleanClientId);
+    await syncYear0DataToClientSheet(sheets, effectiveMasterId, cleanClientId);
   }
 
-  await invalidatePmaClientCache(cleanClientId || null, cleanMasterId, ["setup", "dashboard", "mgmtRep", "all"]).catch(() => { });
+  await invalidatePmaClientCache(cleanClientId || null, effectiveMasterId, ["setup", "dashboard", "mgmtRep", "all"]).catch(() => { });
 
   await logPmaActivity(sheets, {
-    clientName: clientName || "",
+    clientName: resolvedName,
     category: "SETUP",
     action: "YEAR0_PL_PULLED",
     summary: `Pulled Year 0 P&L (${reportData.rowOrder.length} rows) from ${auth.tool}`,
   }).catch(() => { });
 
-  return await getYear0SetupData({ clientName, masterSheetId: cleanMasterId });
+  return await getYear0SetupData({ clientName: resolvedName, masterSheetId: effectiveMasterId });
 }
 
 /**
@@ -1061,22 +1396,44 @@ export async function extractQuickBooksDividendCandidates(auth, monthColumns) {
  */
 export async function detectYear0Dividends({ clientName, masterSheetId }) {
   const cleanMasterId = resolveCleanId(masterSheetId);
-  if (!cleanMasterId) throw new Error("Master workspace ID is required.");
+  const sbCtx = await resolveSupabaseSheetContext({
+    clientName: clientName || "",
+    spreadsheetId: cleanMasterId || "",
+  }).catch(() => null);
+  if (!cleanMasterId && !sbCtx?.clientId) throw new Error("Master workspace ID is required.");
+  const resolvedName = sbCtx?.clientName || clientName || "";
+  const effectiveMasterId = cleanMasterId || sbCtx?.masterSheetId || (sbCtx?.normalizedKey ? `sb-master-${sbCtx.normalizedKey}` : "");
+  const usePureRel = isYear0PureRelational_(sbCtx);
 
-  const auth = await resolveAccountingToolAuth(clientName, cleanMasterId);
+  const auth = await resolveAccountingToolAuth(resolvedName, effectiveMasterId);
   if (!auth) {
     throw new Error("No active Xero or QuickBooks connection found for this client.");
   }
 
-  const sheets = await getSheetsClient();
-  const keyResp = await withRetry(() =>
-    sheets.spreadsheets.values.batchGet({
-      spreadsheetId: cleanMasterId,
-      ranges: ["KeyInfo!B2"],
-      valueRenderOption: "UNFORMATTED_VALUE",
-    })
-  );
-  const rawB2 = keyResp.data?.valueRanges?.[0]?.values?.[0]?.[0];
+  let rawB2 = null;
+  if (usePureRel) {
+    const tki = await loadTenantKeyInfo(sbCtx.clientId);
+    rawB2 = tki?.fy_start_date || null;
+    if (!rawB2 && isSupabaseConfigured()) {
+      const supabase = getSupabaseAdmin();
+      const { data: syncCfg } = await supabase
+        .from("pulse_master_sync_configs")
+        .select("master_key_info_grid")
+        .eq("client_id", sbCtx.clientId)
+        .maybeSingle();
+      rawB2 = syncCfg?.master_key_info_grid?.[1]?.[1] || null;
+    }
+  } else {
+    const sheets = await getSheetsClient();
+    const keyResp = await withRetry(() =>
+      sheets.spreadsheets.values.batchGet({
+        spreadsheetId: effectiveMasterId,
+        ranges: ["KeyInfo!B2"],
+        valueRenderOption: "UNFORMATTED_VALUE",
+      })
+    );
+    rawB2 = keyResp.data?.valueRanges?.[0]?.values?.[0]?.[0];
+  }
   const monthColumns = buildYear0MonthColumns(rawB2);
   if (monthColumns.length !== 12) {
     throw new Error("A valid start date is required before checking accounting dividend accounts.");
@@ -1106,27 +1463,15 @@ export async function saveYear0Adjustments({
   categoryAdjustments = {},
 }) {
   const cleanMasterId = resolveCleanId(masterSheetId);
-  if (!cleanMasterId) throw new Error("Master workspace ID is required.");
+  const sbCtx = await resolveSupabaseSheetContext({
+    clientName: clientName || "",
+    spreadsheetId: cleanMasterId || "",
+  }).catch(() => null);
+  if (!cleanMasterId && !sbCtx?.clientId) throw new Error("Master workspace ID is required.");
+  const resolvedName = sbCtx?.clientName || clientName || "";
+  const effectiveMasterId = cleanMasterId || sbCtx?.masterSheetId || (sbCtx?.normalizedKey ? `sb-master-${sbCtx.normalizedKey}` : "");
+  const usePureRel = isYear0PureRelational_(sbCtx);
 
-  const sheets = await getSheetsClient();
-  const [keyResp, existingFormResp] = await Promise.all([
-    withRetry(() =>
-      sheets.spreadsheets.values.batchGet({
-        spreadsheetId: cleanMasterId,
-        ranges: ["KeyInfo!X28"],
-        valueRenderOption: "UNFORMATTED_VALUE",
-      })
-    ),
-    withRetry(() =>
-      sheets.spreadsheets.values.batchGet({
-        spreadsheetId: cleanMasterId,
-        ranges: ["Year0Data!G7:R7", "Year0Data!G15:R15", "Year0Data!G25:R25"],
-        valueRenderOption: "FORMULA",
-      })
-    ),
-  ]);
-
-  const rawClientSheetId = keyResp.data?.valueRanges?.[0]?.values?.[0]?.[0] || "";
   const { cosDividends, nonCosDividends } = splitDividendsByDeliveryPct(monthlyDividends, deliveryPct);
 
   const normalizeAdjRow = (arr) =>
@@ -1135,10 +1480,121 @@ export async function saveYear0Adjustments({
   const revAdj = normalizeAdjRow(categoryAdjustments.revenue);
   const cosAdj = normalizeAdjRow(categoryAdjustments.costOfSales);
   const ohAdj = normalizeAdjRow(categoryAdjustments.overheads);
+  const isAllZero = (arr) => arr.every((v) => Math.abs(v) < 0.005);
+
+  if (usePureRel) {
+    const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
+    if (!supabase) throw new Error("Supabase admin client unavailable.");
+
+    const [tki, syncRes, y0Res, y0PlRes] = await Promise.all([
+      loadTenantKeyInfo(sbCtx.clientId),
+      supabase
+        .from("pulse_master_sync_configs")
+        .select("master_key_info_grid, master_year0_data_grid, master_year0_formulas_grid, year0_pl_headers")
+        .eq("client_id", sbCtx.clientId)
+        .maybeSingle(),
+      supabase
+        .from("pulse_year0_lines")
+        .select("row_index, line_label, fy0_months, fy0_total, raw_row")
+        .eq("client_id", sbCtx.clientId)
+        .order("row_index", { ascending: true }),
+      supabase
+        .from("accounting_pl_lines")
+        .select("client_id, source_tab, sheet_row_num, raw_row")
+        .eq("client_id", sbCtx.clientId)
+        .eq("source_tab", "Year0PLFromApp")
+        .order("sheet_row_num", { ascending: true }),
+    ]);
+
+    const syncCfg = syncRes?.error ? null : syncRes?.data || null;
+    const y0Rows = y0Res?.error ? [] : y0Res?.data || [];
+    const y0PlRows = y0PlRes?.error ? [] : y0PlRes?.data || [];
+    const formGrid = Array.isArray(syncCfg?.master_year0_formulas_grid) ? syncCfg.master_year0_formulas_grid : [];
+    const hasFormula = (row0) =>
+      (formGrid[row0] || []).slice(6, 18).some((c) => typeof c === "string" && c.startsWith("="));
+
+    const year0Grid = buildYear0FullGridFromRelational_(syncCfg?.master_year0_data_grid || [], y0Rows);
+    for (let m = 0; m < 12; m++) {
+      year0Grid[34][56 + m] = cosDividends[m];
+      year0Grid[48][56 + m] = nonCosDividends[m];
+      if (!isAllZero(revAdj) || !hasFormula(6)) {
+        year0Grid[6][6 + m] = revAdj[m] === 0 ? "" : revAdj[m];
+      }
+      if (!isAllZero(cosAdj) || !hasFormula(14)) {
+        year0Grid[14][6 + m] = cosAdj[m] === 0 ? "" : cosAdj[m];
+      }
+      if (!isAllZero(ohAdj) || !hasFormula(24)) {
+        year0Grid[24][6 + m] = ohAdj[m] === 0 ? "" : ohAdj[m];
+      }
+    }
+
+    const { masterKeyInfoGrid: patchedKeyInfo } = patchMasterGridsFromTenantKeyInfo(tki || {}, {
+      masterKeyInfoGrid: syncCfg?.master_key_info_grid || [],
+    });
+    const y0PlGrid = projectPLLinesToGrid({
+      headers: syncCfg?.year0_pl_headers || [],
+      records: y0PlRows,
+      sourceTab: "Year0PLFromApp",
+    });
+
+    evaluateYear0Data({
+      KeyInfo: patchedKeyInfo,
+      Year0Data: year0Grid,
+      Year0PLFromApp: y0PlGrid,
+    });
+
+    await persistEvaluatedYear0Relational_({
+      supabase,
+      sbCtx,
+      resolvedName,
+      year0Grid,
+      existingYear0Rows: y0Rows,
+    });
+
+    await recalculateClientPureRelational({
+      clientId: sbCtx.clientId,
+      clientName: resolvedName,
+      persist: true,
+    }).catch((err) => {
+      console.warn("[year0SetupService] recalculateClientPureRelational warning:", err?.message || err);
+    });
+
+    const cleanClientId = sbCtx.clientSheetId || (sbCtx.normalizedKey ? `sb-client-${sbCtx.normalizedKey}` : null);
+    await invalidatePmaClientCache(cleanClientId, effectiveMasterId, ["setup", "dashboard", "mgmtRep", "all"]).catch(() => { });
+
+    const divTotal = monthlyDividends.reduce((s, v) => s + parseYear0Number(v), 0);
+    await logPmaActivity(null, {
+      clientName: resolvedName,
+      category: "SETUP",
+      action: "YEAR0_ADJUSTMENTS_SAVED",
+      summary: `Saved Year 0 adjustments (Dividends in lieu of salary: ${round2(divTotal)}, Delivery split: ${round2(deliveryPct)}%)`,
+    }).catch(() => { });
+
+    return await getYear0SetupData({ clientName: resolvedName, masterSheetId: effectiveMasterId });
+  }
+
+  const sheets = await getSheetsClient();
+  const [keyResp, existingFormResp] = await Promise.all([
+    withRetry(() =>
+      sheets.spreadsheets.values.batchGet({
+        spreadsheetId: effectiveMasterId,
+        ranges: ["KeyInfo!X28"],
+        valueRenderOption: "UNFORMATTED_VALUE",
+      })
+    ),
+    withRetry(() =>
+      sheets.spreadsheets.values.batchGet({
+        spreadsheetId: effectiveMasterId,
+        ranges: ["Year0Data!G7:R7", "Year0Data!G15:R15", "Year0Data!G25:R25"],
+        valueRenderOption: "FORMULA",
+      })
+    ),
+  ]);
+
+  const rawClientSheetId = keyResp.data?.valueRanges?.[0]?.values?.[0]?.[0] || "";
 
   const formRanges = existingFormResp.data?.valueRanges || [];
   const hasFormula = (idx) => (formRanges[idx]?.values?.[0] || []).some((c) => typeof c === "string" && c.startsWith("="));
-  const isAllZero = (arr) => arr.every((v) => Math.abs(v) < 0.005);
 
   const batchData = [
     { range: "Year0Data!BE35:BP35", values: [cosDividends] },
@@ -1158,7 +1614,7 @@ export async function saveYear0Adjustments({
 
   await withRetry(() =>
     sheets.spreadsheets.values.batchUpdate({
-      spreadsheetId: cleanMasterId,
+      spreadsheetId: effectiveMasterId,
       requestBody: {
         valueInputOption: "USER_ENTERED",
         data: batchData,
@@ -1167,31 +1623,27 @@ export async function saveYear0Adjustments({
   );
 
   const cleanClientId = await resolveClientSheetIdFromMaster({
-    clientName,
-    masterSheetId: cleanMasterId,
+    clientName: resolvedName,
+    masterSheetId: effectiveMasterId,
     rawKeyInfoX28: rawClientSheetId,
   });
-  const flushCtx = await resolveSupabaseSheetContext({
-    clientName: clientName || "",
-    spreadsheetId: cleanMasterId,
-  }).catch(() => null);
-  const flushTargetClient = flushCtx?.clientName || clientName || "";
+  const flushTargetClient = sbCtx?.clientName || resolvedName || "";
   if (flushTargetClient) {
     await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, flushTargetClient).catch(() => { });
   }
   if (cleanClientId) {
-    await syncYear0DataToClientSheet(sheets, cleanMasterId, cleanClientId);
+    await syncYear0DataToClientSheet(sheets, effectiveMasterId, cleanClientId);
   }
 
-  await invalidatePmaClientCache(cleanClientId || null, cleanMasterId, ["setup", "dashboard", "mgmtRep", "all"]).catch(() => { });
+  await invalidatePmaClientCache(cleanClientId || null, effectiveMasterId, ["setup", "dashboard", "mgmtRep", "all"]).catch(() => { });
 
   const divTotal = monthlyDividends.reduce((s, v) => s + parseYear0Number(v), 0);
   await logPmaActivity(sheets, {
-    clientName: clientName || "",
+    clientName: resolvedName,
     category: "SETUP",
     action: "YEAR0_ADJUSTMENTS_SAVED",
     summary: `Saved Year 0 adjustments (Dividends in lieu of salary: ${round2(divTotal)}, Delivery split: ${round2(deliveryPct)}%)`,
   }).catch(() => { });
 
-  return await getYear0SetupData({ clientName, masterSheetId: cleanMasterId });
+  return await getYear0SetupData({ clientName: resolvedName, masterSheetId: effectiveMasterId });
 }

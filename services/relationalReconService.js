@@ -161,6 +161,7 @@ export async function syncBankAccountsToReconKeyInfoGrid(
 
   if (clientName) {
     invalidateClientRelationalReconCache(clientName);
+    invalidateMasterEngineCache(clientName, "recon", ["KeyInfo"]);
   }
   return { updated: true };
 }
@@ -2370,6 +2371,9 @@ function runSerializedDirectReconWrite_(clientId, fn) {
 async function resolveDirectReconContext_({ reconSheetId, clientName = "" } = {}) {
   if (!isSupabaseConfigured()) return null;
   const cleanId = unwrapSheetId(extractSheetIdFromUrl(reconSheetId) || reconSheetId);
+  if (cleanId === "__INVALID_WS_TOKEN__") {
+    throw new Error("Invalid workspace token");
+  }
   if (!cleanId && !clientName) return null;
   const ctx = await resolveSupabaseSheetContext({
     spreadsheetId: cleanId || undefined,
@@ -2450,7 +2454,7 @@ async function refreshReconPlAddsAndNativeMasterPl_(
     throw new Error(`pulse_recon_configs upsert failed: ${cfgUpsertErr.message}`);
   }
 
-  if (ctx.masterComputeMode === "native" && rebuiltPlAddsGrid.length > 0) {
+  if ((ctx.masterComputeMode === "native" || ctx.comparisonExecMode === "relational") && rebuiltPlAddsGrid.length > 0) {
     try {
       const {
         syncMasterContextGridsToConfig,
@@ -2609,6 +2613,9 @@ export async function updateReconTransactionCategoryDirect({
 
   const cleanTab = String(tabName || "").trim();
   const cleanRow = parseInt(rowNum, 10);
+  if (isNaN(cleanRow) || cleanRow < 3 || cleanRow > 500) {
+    throw new Error(`Invalid bank transaction row number: ${rowNum}`);
+  }
   await mutateReconPeriodGridDirect_(
     ctx,
     cleanTab,
@@ -2682,7 +2689,7 @@ export async function syncReconBankTransactionsDirect({
         .reduce((mx, it) => Math.max(mx, Number(it.row_index) || 0), 0);
       const clearEndRow = Math.max(200, maxExistingRecRow + 5, 2 + bankOnlyTxns.length + 5);
 
-      if (bankOnlyTxns.length > 0 || transactions.length > 0) {
+      if (bankOnlyTxns.length > 0 || transactions.length > 0 || allowEmpty) {
         const nextBg = Object.create(null);
         const prevBg =
           notesGrid.__bg_colors && typeof notesGrid.__bg_colors === "object"
@@ -3246,11 +3253,39 @@ export async function ensureReconTabExistsDirect({
       tplMeta.notes_grid && typeof tplMeta.notes_grid === "object"
         ? structuredClone(tplMeta.notes_grid)
         : {};
+    if (notesGrid.__bg_colors && typeof notesGrid.__bg_colors === "object") {
+      const cleanedBg = Object.create(null);
+      for (const [k, v] of Object.entries(notesGrid.__bg_colors)) {
+        if (PROTOTYPE_KEYS_RECON.has(k) || !v || typeof v !== "object") continue;
+        const m = /^(\d+):(\d+)$/.exec(k);
+        if (m) {
+          const r0 = Number(m[1]);
+          const c0 = Number(m[2]);
+          if (r0 >= 2 && c0 >= 1 && c0 <= 15) continue;
+        }
+        cleanedBg[k] = v;
+      }
+      if (Object.keys(cleanedBg).length > 0) {
+        notesGrid.__bg_colors = cleanedBg;
+      } else {
+        delete notesGrid.__bg_colors;
+      }
+    }
 
     while (grid.length < 1) grid.push([]);
     while (grid[0].length < 1) grid[0].push("");
+    const effectiveRawDate =
+      rawDate instanceof Date && !Number.isNaN(rawDate.getTime())
+        ? rawDate
+        : new Date(
+            Date.UTC(
+              2000 + parseInt(cleanTab.slice(0, 2), 10),
+              parseInt(cleanTab.slice(2, 4), 10) - 1,
+              1
+            )
+          );
     const serialDateDays = Math.floor(
-      (rawDate.getTime() - Date.UTC(1899, 11, 30)) / 86400000
+      (effectiveRawDate.getTime() - Date.UTC(1899, 11, 30)) / 86400000
     );
     grid[0][0] = serialDateDays;
 

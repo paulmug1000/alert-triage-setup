@@ -28,7 +28,7 @@ import {
   commitDirectRelationalProjectionToEngine_,
 } from "./masterEngineService.js";
 import { logPmaActivity } from "./pmaLogger.js";
-import { sanitizeFormulaInput } from "./userPermissions.js";
+import { sanitizeFormulaInput, stripSheetTextEscape } from "./userPermissions.js";
 import { toSheetDateFormat } from "../utils/helpers.js";
 import {
   computeBudgetEmployeeCostPm,
@@ -41,7 +41,10 @@ import {
   reconstructRelationalTabFromBundle,
 } from "./relationalInputsService.js";
 import { loadRelationalFinancialGrids } from "./relationalFinancialViewHelper.js";
-import { isDirectRelationalWriteEnabled } from "./relationalWorkspaceService.js";
+import {
+  hydrateEntityFormulasAndNotes_,
+  isDirectRelationalWriteEnabled,
+} from "./relationalWorkspaceService.js";
 import {
   buildClientHeaderYmLookups,
   convertColMapToYmMap,
@@ -531,18 +534,41 @@ export async function saveBudgetSetupData({
 
     const headerGridRow = [];
     const tkiMonths = Array.isArray(tki?.fyCalendar?.months) ? tki.fyCalendar.months : [];
+    const shiftYmYears = (ym, yrs) => {
+      if (!/^\d{4}-\d{2}$/.test(String(ym || ""))) return "";
+      const [y, m] = ym.split("-");
+      return `${Number(y) + yrs}-${m}`;
+    };
+    const fy1MatchesTki = Boolean(mCols[0]?.monthKey && tkiMonths[0]?.ym === mCols[0].monthKey);
     for (let i = 0; i < 12; i++) {
-      headerGridRow[6 + i] = mCols[i]?.monthKey || tkiMonths[i]?.ym || "";
-      if (tkiMonths[12 + i]?.ym) headerGridRow[21 + i] = tkiMonths[12 + i].ym;
-      if (tkiMonths[24 + i]?.ym) headerGridRow[36 + i] = tkiMonths[24 + i].ym;
+      const fy1Ym = mCols[i]?.monthKey || tkiMonths[i]?.ym || "";
+      headerGridRow[6 + i] = fy1Ym;
+      headerGridRow[21 + i] = (fy1MatchesTki ? tkiMonths[12 + i]?.ym : shiftYmYears(fy1Ym, 1)) || tkiMonths[12 + i]?.ym || "";
+      headerGridRow[36 + i] = (fy1MatchesTki ? tkiMonths[24 + i]?.ym : shiftYmYears(fy1Ym, 2)) || tkiMonths[24 + i]?.ym || "";
     }
     const ymLookup = buildClientHeaderYmLookups({
-      inputsBundle: { budgetHeaderRow: headerGridRow },
+      rollups: {
+        _budgetRollups: {
+          rows: {
+            "0": Object.fromEntries(
+              headerGridRow.map((v, idx) => (v ? [String(idx), v] : null)).filter(Boolean)
+            ),
+          },
+        },
+      },
     }).Budget;
     for (let i = 0; i < 12; i++) {
-      if (/^\d{4}-\d{2}$/.test(mCols[i].monthKey)) {
-        ymLookup.colToYm.set(6 + i, mCols[i].monthKey);
-        ymLookup.ymToCol.set(mCols[i].monthKey, 6 + i);
+      if (/^\d{4}-\d{2}$/.test(headerGridRow[6 + i])) {
+        ymLookup.colToYm.set(6 + i, headerGridRow[6 + i]);
+        ymLookup.ymToCol.set(headerGridRow[6 + i], 6 + i);
+      }
+      if (/^\d{4}-\d{2}$/.test(headerGridRow[21 + i])) {
+        ymLookup.colToYm.set(21 + i, headerGridRow[21 + i]);
+        if (!ymLookup.ymToCol.has(headerGridRow[21 + i])) ymLookup.ymToCol.set(headerGridRow[21 + i], 21 + i);
+      }
+      if (/^\d{4}-\d{2}$/.test(headerGridRow[36 + i])) {
+        ymLookup.colToYm.set(36 + i, headerGridRow[36 + i]);
+        if (!ymLookup.ymToCol.has(headerGridRow[36 + i])) ymLookup.ymToCol.set(headerGridRow[36 + i], 36 + i);
       }
     }
 
@@ -553,9 +579,16 @@ export async function saveBudgetSetupData({
     const stageRow = (rowNum, { section, sortOrder, defaultName, name, equivSalary = 0, startDate = "", endDate = "", deliveryPct = 0, makingUpCosPctVal = 0, monthlyPatch = {}, clearFy1Blank = false, rawScalarsPatch = {} }) => {
       const ex = byRow.get(rowNum);
       const nextRawScalars = { ...(ex?.raw_scalars || {}), ...rawScalarsPatch };
+      const rawResolvedName = name ?? ex?.name ?? defaultName ?? "";
+      const resolvedName = stripSheetTextEscape(rawResolvedName);
+      if (!Object.prototype.hasOwnProperty.call(nextRawScalars, "0") && rawResolvedName) {
+        nextRawScalars["0"] = sanitizeFormulaInput(String(rawResolvedName));
+      }
       const nextMonthly = { ...(ex?.monthly_values || {}) };
-      const nextFormulas = { ...(ex?.custom_formulas || {}) };
-      const nextNotes = { ...(ex?.cell_notes || {}) };
+      const { customFormulas: nextFormulas, cellNotes: nextNotes } = hydrateEntityFormulasAndNotes_(ex, {
+        entityType: "budget_item",
+        ymLookup,
+      });
       for (let i = 0; i < 12; i++) {
         const cKey = String(6 + i);
         const mk = mCols[i].monthKey;
@@ -574,10 +607,9 @@ export async function saveBudgetSetupData({
       }
       const split = splitEntityFormulasAndNotes({
         entityType: "budget_item",
-        customFormulas: nextFormulas,
-        cellNotes: nextNotes,
+        record: { custom_formulas: nextFormulas, cell_notes: nextNotes },
+        tabName: "Budget",
         colToYm: ymLookup.colToYm,
-        rowIndex1: rowNum,
       });
       const base = {
         client_id: sbCtx.clientId,
@@ -585,7 +617,7 @@ export async function saveBudgetSetupData({
         section,
         sort_order: sortOrder,
         sheet_row_num: rowNum,
-        name: name ?? ex?.name ?? defaultName ?? "",
+        name: resolvedName,
         equiv_salary: equivSalary,
         start_date: startDate,
         end_date: endDate,
@@ -644,7 +676,7 @@ export async function saveBudgetSetupData({
       stageRow(rowNum, {
         section: "salary",
         sortOrder: idx,
-        name: cleanName,
+        name: stripSheetTextEscape(cleanName),
         equivSalary,
         startDate: startFormatted,
         endDate: endFormatted,
@@ -689,7 +721,7 @@ export async function saveBudgetSetupData({
       stageRow(rowNum, {
         section: "contractor",
         sortOrder: i,
-        name: cleanName,
+        name: stripSheetTextEscape(cleanName),
         deliveryPct: delRatio,
         monthlyPatch: patch,
         clearFy1Blank: true,
@@ -723,7 +755,7 @@ export async function saveBudgetSetupData({
       stageRow(rowNum, {
         section: "expense",
         sortOrder: i,
-        name: cleanName,
+        name: stripSheetTextEscape(cleanName),
         deliveryPct: delRatio,
         monthlyPatch: patch,
         clearFy1Blank: true,

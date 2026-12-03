@@ -10,6 +10,7 @@
 
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
+import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import {
   getSetupProcessTemplate,
   saveSetupProcessTemplate,
@@ -38,7 +39,7 @@ export default async function handler(req, res) {
     return res.status(429).json({ success: false, error: "Too many requests. Please slow down." });
   }
 
-  const sheets = await getSheetsClient();
+  const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
 
   if (req.method === "GET") {
     try {

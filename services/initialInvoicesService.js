@@ -27,6 +27,16 @@ import {
   resolveClientSheetIdFromMaster,
   resolveSupabaseSheetContext,
 } from "./masterEngineService.js";
+import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import {
+  buildCanonicalJobTabHeaderRow,
+  preloadClientRelationalJobsBundle,
+  buildRelationalFormattedTabRowsFromBundle,
+} from "./relationalJobsService.js";
+import { createFixedRetainerJobDirect } from "./relationalRetainersService.js";
+import { addNewJobDirect } from "./relationalWorkspaceService.js";
+import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { sanitizeFormulaInput, formatTextForSheetUserEntered } from "./userPermissions.js";
 import {
@@ -1239,56 +1249,153 @@ async function fetchQuickBooksContactHistory(auth, customerId, { importMode = "W
  * Step 1 helper: imports 12 months of invoices prior to startDate and returns
  * suggested retainer jobs plus all imported invoices so Step 2 can filter dynamically.
  */
+function isInitialInvoicesPureRelational_(sbCtx) {
+  return Boolean(
+    sbCtx?.clientId &&
+      (sbCtx.gridStorageRetired || sbCtx.phase9CalcMode === "pure_relational")
+  );
+}
+
+async function readConfirmedMetadataRelational_(sbCtx, tki = null) {
+  const bundle = await preloadClientRelationalJobsBundle(sbCtx, { source: "db" });
+  const rec = buildRelationalFormattedTabRowsFromBundle(bundle, "Confirmed");
+  const rows = Array.isArray(rec?.rows) ? rec.rows : [];
+  let headers = Array.isArray(rows[0]) ? rows[0] : [];
+  const isJcHint = Boolean(
+    isJobCostingStyle({ keyInfoStyle: tki?.job_costing_style || sbCtx?.metadata?.jobCosting || "" })
+  );
+  if (headers.length === 0) {
+    headers = buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: isJcHint });
+  }
+  const isJobCosting = Boolean(isJcHint || isJobCostingStyle({ headers }));
+
+  const refColIndices = [];
+  headers.forEach((h, idx) => {
+    const str = String(h || "").trim().toLowerCase();
+    if (/^inv\s*\d*\s*ref$/i.test(str)) refColIndices.push(idx);
+  });
+  if (refColIndices.length === 0) refColIndices.push(42, 49, 56);
+
+  const trueLastRow = await retFindTrueLastRow(null, null, rows);
+  const { existingRefs, existingRefInfo, existingRetainers, existingProjectJobsCount } =
+    summarizeExistingConfirmedJobs(rows, refColIndices);
+
+  return {
+    rows,
+    headers,
+    isJobCosting,
+    existingRefs,
+    existingRefInfo,
+    existingRetainers,
+    existingProjectJobsCount,
+    trueLastRow,
+    sheetId: null,
+    maxRows: 5000,
+  };
+}
+
+/**
+ * Imports trailing 12-month sales invoices, excludes already-recorded invoices on Confirmed,
+ * and returns suggested recurring Retainers + remaining Project invoices.
+ */
 export async function importAndAnalyseInitialInvoices({ clientName, masterSheetId }) {
   const cleanMasterId = resolveCleanId(masterSheetId);
-  if (!cleanMasterId) throw new Error("Master workspace ID is required.");
+  const sbCtx = await resolveSupabaseSheetContext({
+    clientName: clientName || "",
+    spreadsheetId: cleanMasterId || "",
+  }).catch(() => null);
+  if (!cleanMasterId && !sbCtx?.clientId) throw new Error("Master workspace ID is required.");
+  const resolvedName = sbCtx?.clientName || clientName || "";
+  const effectiveMasterId = cleanMasterId || sbCtx?.masterSheetId || (sbCtx?.normalizedKey ? `sb-master-${sbCtx.normalizedKey}` : "");
+  const usePureRel = isInitialInvoicesPureRelational_(sbCtx);
 
-  const auth = await resolveAccountingToolAuth(clientName, cleanMasterId);
+  const auth = await resolveAccountingToolAuth(resolvedName, effectiveMasterId);
   if (!auth) {
     throw new Error("No active Xero or QuickBooks connection found for this client.");
   }
 
-  const sheets = await getSheetsClient();
-  const [keyResp, tolerance] = await Promise.all([
-    withRetry(() =>
-      sheets.spreadsheets.values.batchGet({
-        spreadsheetId: cleanMasterId,
-        ranges: ["KeyInfo!B2", "KeyInfo!B17", "KeyInfo!X28", "KeyInfo!F8", "InvAppList!F1"],
-        valueRenderOption: "UNFORMATTED_VALUE",
-      })
-    ),
-    getToleranceValues(sheets, cleanMasterId).catch(() => ({})),
-  ]);
+  let startDate = null;
+  let currency = "GBP";
+  let cleanClientId = "";
+  let importMode = "Whole";
+  let invFormatRule = "Default";
+  let tolerance = {};
+  let confirmedMeta = null;
 
-  const vr = keyResp.data?.valueRanges || [];
-  const startDate = parseYear0Date(vr[0]?.values?.[0]?.[0]);
-  if (!startDate) {
-    throw new Error("A valid start date is required in company settings before importing invoices.");
-  }
-  const currency = String(vr[1]?.values?.[0]?.[0] || "GBP").trim() || "GBP";
-  const cleanClientId = await resolveClientSheetIdFromMaster({
-    clientName,
-    masterSheetId: cleanMasterId,
-    rawKeyInfoX28: vr[2]?.values?.[0]?.[0] || "",
-  });
-  if (!cleanClientId) {
-    throw new Error("Client workspace sheet ID is not configured in settings.");
-  }
+  if (usePureRel) {
+    const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
+    if (!supabase) throw new Error("Supabase admin client unavailable.");
 
-  const importMode = resolveImportMode(vr[3]?.values?.[0]?.[0]);
-  const invFormatRule = resolveInvFormatRule(vr[4]?.values?.[0]?.[0]);
+    const [tki, syncRes, tolRes] = await Promise.all([
+      loadTenantKeyInfo(sbCtx.clientId),
+      supabase
+        .from("pulse_master_sync_configs")
+        .select("inv_app_list_meta, master_key_info_grid")
+        .eq("client_id", sbCtx.clientId)
+        .maybeSingle(),
+      getToleranceValues(null, effectiveMasterId, {
+        clientName: resolvedName,
+        clientId: sbCtx.clientId,
+      }).catch(() => ({})),
+    ]);
+
+    const syncCfg = syncRes?.error ? null : syncRes?.data || null;
+    startDate = parseYear0Date(tki?.fy_start_date || syncCfg?.master_key_info_grid?.[1]?.[1]);
+    if (!startDate) {
+      throw new Error("A valid start date is required in company settings before importing invoices.");
+    }
+    currency = String(tki?.primary_currency || syncCfg?.master_key_info_grid?.[16]?.[1] || "GBP").trim() || "GBP";
+    cleanClientId = sbCtx.clientSheetId || (sbCtx.normalizedKey ? `sb-client-${sbCtx.normalizedKey}` : "");
+    if (!cleanClientId) {
+      throw new Error("Client workspace sheet ID is not configured in settings.");
+    }
+    importMode = resolveImportMode(tki?.invoice_method || syncCfg?.master_key_info_grid?.[7]?.[5]);
+    invFormatRule = resolveInvFormatRule(syncCfg?.inv_app_list_meta?.headerRows?.[0]?.[5]);
+    tolerance = { ...(tki?.tolerance_rules || {}), ...(tolRes || {}) };
+    confirmedMeta = await readConfirmedMetadataRelational_(sbCtx, tki);
+  } else {
+    const sheets = await getSheetsClient();
+    const [keyResp, tolRes] = await Promise.all([
+      withRetry(() =>
+        sheets.spreadsheets.values.batchGet({
+          spreadsheetId: effectiveMasterId,
+          ranges: ["KeyInfo!B2", "KeyInfo!B17", "KeyInfo!X28", "KeyInfo!F8", "InvAppList!F1"],
+          valueRenderOption: "UNFORMATTED_VALUE",
+        })
+      ),
+      getToleranceValues(sheets, effectiveMasterId).catch(() => ({})),
+    ]);
+
+    const vr = keyResp.data?.valueRanges || [];
+    startDate = parseYear0Date(vr[0]?.values?.[0]?.[0]);
+    if (!startDate) {
+      throw new Error("A valid start date is required in company settings before importing invoices.");
+    }
+    currency = String(vr[1]?.values?.[0]?.[0] || "GBP").trim() || "GBP";
+    cleanClientId = await resolveClientSheetIdFromMaster({
+      clientName: resolvedName,
+      masterSheetId: effectiveMasterId,
+      rawKeyInfoX28: vr[2]?.values?.[0]?.[0] || "",
+    });
+    if (!cleanClientId) {
+      throw new Error("Client workspace sheet ID is not configured in settings.");
+    }
+
+    importMode = resolveImportMode(vr[3]?.values?.[0]?.[0]);
+    invFormatRule = resolveInvFormatRule(vr[4]?.values?.[0]?.[0]);
+    tolerance = tolRes || {};
+    confirmedMeta = await readConfirmedMetadataAndExistingRefs(sheets, cleanClientId);
+  }
 
   const cutoff12m = addMonthsSafe(startDate, -12);
   const cutoff3m = addMonthsSafe(startDate, -3);
   const defaultDaysToPay =
     parseInt(String(tolerance?.defaultDaysToPay || "").replace(/[^\d.-]/g, ""), 10) || 30;
 
-  const [rawInvoices, confirmedMeta] = await Promise.all([
+  const rawInvoices =
     auth.tool === "Xero"
-      ? fetchXeroInvoicesForWindow(auth, cutoff12m, defaultDaysToPay, { importMode, invFormatRule })
-      : fetchQuickBooksInvoicesForWindow(auth, cutoff12m, defaultDaysToPay, { importMode, invFormatRule }),
-    readConfirmedMetadataAndExistingRefs(sheets, cleanClientId),
-  ]);
+      ? await fetchXeroInvoicesForWindow(auth, cutoff12m, defaultDaysToPay, { importMode, invFormatRule })
+      : await fetchQuickBooksInvoicesForWindow(auth, cutoff12m, defaultDaysToPay, { importMode, invFormatRule });
 
   const annotatedInvoices = rawInvoices.map((inv) => {
     const refMeta = confirmedMeta.existingRefInfo?.get(inv.invoiceNoKey);
@@ -1429,20 +1536,150 @@ export async function createInitialRetainerJobs({
   retainers = [],
 }) {
   const cleanMasterId = resolveCleanId(masterSheetId);
-  if (!cleanMasterId) throw new Error("Master workspace ID is required.");
+  const sbCtx = await resolveSupabaseSheetContext({
+    clientName: clientName || "",
+    spreadsheetId: cleanMasterId || "",
+  }).catch(() => null);
+  if (!cleanMasterId && !sbCtx?.clientId) throw new Error("Master workspace ID is required.");
+  const resolvedName = sbCtx?.clientName || clientName || "";
+  const effectiveMasterId = cleanMasterId || sbCtx?.masterSheetId || (sbCtx?.normalizedKey ? `sb-master-${sbCtx.normalizedKey}` : "");
+  const usePureRel = isInitialInvoicesPureRelational_(sbCtx);
+
+  if (usePureRel) {
+    const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
+    if (!supabase) throw new Error("Supabase admin client unavailable.");
+
+    const [tki, syncRes] = await Promise.all([
+      loadTenantKeyInfo(sbCtx.clientId),
+      supabase
+        .from("pulse_master_sync_configs")
+        .select("inv_app_list_meta, master_key_info_grid")
+        .eq("client_id", sbCtx.clientId)
+        .maybeSingle(),
+    ]);
+    const syncCfg = syncRes?.error ? null : syncRes?.data || null;
+    const startDate = parseYear0Date(tki?.fy_start_date || syncCfg?.master_key_info_grid?.[1]?.[1]);
+    const cleanClientId = sbCtx.clientSheetId || (sbCtx.normalizedKey ? `sb-client-${sbCtx.normalizedKey}` : "");
+    if (!cleanClientId) throw new Error("Client workspace sheet ID is not configured.");
+    const invFormatRule = resolveInvFormatRule(syncCfg?.inv_app_list_meta?.headerRows?.[0]?.[5]);
+    const cutoff3m = startDate ? addMonthsSafe(startDate, -3) : null;
+    const meta = await readConfirmedMetadataRelational_(sbCtx, tki);
+
+    if (!Array.isArray(retainers) || retainers.length === 0) {
+      return { createdCount: 0, assignedInvoiceCount: 0, assignedInvoiceRefs: [] };
+    }
+
+    let createdCount = 0;
+    let totalAssigned = 0;
+    const assignedRefs = [];
+    const seenRefs = new Set(meta.existingRefs);
+
+    const periodFreq = (pm) => {
+      const n = Number(pm) || 1;
+      if (n === 2) return "bi-monthly";
+      if (n === 3) return "quarterly";
+      if (n === 6) return "semi-annual";
+      if (n === 12) return "annual";
+      return "monthly";
+    };
+
+    for (const ret of retainers) {
+      const rawStart = parseYear0Date(ret.startDateIso || ret.startDateFormatted) || cutoff3m || new Date();
+      const clampedStart =
+        cutoff3m && rawStart.getTime() < cutoff3m.getTime()
+          ? new Date(cutoff3m.getFullYear(), cutoff3m.getMonth(), cutoff3m.getDate())
+          : rawStart;
+      const jobName = String(ret.jobName || formatRetainerJobName(clampedStart)).trim();
+      const monthlyFee = round2(ret.monthlyFee);
+      const vat = ret.vat === "No" ? "No" : "Yes";
+
+      const assignedInvoices = (ret.relevantInvoices || [])
+        .map((inv) => {
+          if (!inv) return null;
+          const resolvedRef = inv.isFormatted
+            ? String(inv.invoiceNo || "").trim()
+            : applyInvFormat(inv.rawInvoiceNo || inv.invoiceNo, invFormatRule);
+          return { ...inv, resolvedRef };
+        })
+        .filter((inv) => {
+          if (!inv || !inv.resolvedRef) return false;
+          const key = inv.resolvedRef.toLowerCase();
+          if (seenRefs.has(key)) return false;
+          seenRefs.add(key);
+          return true;
+        });
+
+      const initialInvoices = assignedInvoices.map((inv) => ({
+        amount: round2(inv.subTotal),
+        ref: inv.resolvedRef,
+        sendDate: inv.sendDateFormatted,
+        days: inv.daysToPay || 30,
+        status: inv.status || "Sent",
+      }));
+
+      const res = await createFixedRetainerJobDirect({
+        clientSheetId: cleanClientId,
+        masterSheetId: effectiveMasterId,
+        clientName: resolvedName,
+        client: ret.client,
+        jobName,
+        monthlyRevenue: monthlyFee,
+        vat,
+        startDate: formatDMmmYyyy(clampedStart),
+        endDate: NO_END_DATE_SHEET_VALUE,
+        noEndDate: true,
+        invoiceFrequency: periodFreq(ret.periodMonths),
+        invoiceSendDay: ret.invoiceSendDay || 28,
+        initialInvoices,
+        useJobCostingCols: meta.isJobCosting,
+      });
+
+      if (!res?.handled || !res?.success) {
+        throw new Error(
+          `Failed to create retainer "${ret.client} - ${jobName}": ${res?.error || "Unknown error"}`
+        );
+      }
+      createdCount++;
+      for (const inv of initialInvoices) {
+        totalAssigned++;
+        assignedRefs.push(inv.ref);
+      }
+    }
+
+    await recalculateClientPureRelational({
+      clientId: sbCtx.clientId,
+      clientName: resolvedName,
+      persist: true,
+    }).catch((err) => {
+      console.warn("[initialInvoicesService] recalculateClientPureRelational warning:", err?.message || err);
+    });
+    await invalidatePmaClientCache(cleanClientId, effectiveMasterId, ["jobs", "invoices", "retainers", "cash", "dashboard"]).catch(() => { });
+    await logPmaActivity(null, {
+      clientName: resolvedName,
+      category: "SETUP",
+      action: "INITIAL_RETAINERS_CREATED",
+      summary: `Created ${createdCount} retainer job(s) with ${totalAssigned} assigned invoice(s)`,
+    }).catch(() => { });
+
+    return {
+      createdCount,
+      assignedInvoiceCount: totalAssigned,
+      assignedInvoiceRefs: assignedRefs,
+    };
+  }
 
   const sheets = await getSheetsClient();
   const keyResp = await withRetry(() =>
     sheets.spreadsheets.values.batchGet({
-      spreadsheetId: cleanMasterId,
+      spreadsheetId: effectiveMasterId,
       ranges: ["KeyInfo!B2", "KeyInfo!X28", "InvAppList!F1"],
       valueRenderOption: "UNFORMATTED_VALUE",
     })
   );
   const startDate = parseYear0Date(keyResp.data?.valueRanges?.[0]?.values?.[0]?.[0]);
   const cleanClientId = await resolveClientSheetIdFromMaster({
-    clientName,
-    masterSheetId: cleanMasterId,
+    clientName: resolvedName,
+    masterSheetId: effectiveMasterId,
     rawKeyInfoX28: keyResp.data?.valueRanges?.[1]?.values?.[0]?.[0] || "",
   });
   if (!cleanClientId) throw new Error("Client workspace sheet ID is not configured.");
@@ -1541,8 +1778,8 @@ export async function createInitialRetainerJobs({
     const job = provisionedJobs[i];
     const provRes = await provisionRetainerChildRows_(sheets, {
       clientSheetId: cleanClientId,
-      masterSheetId: cleanMasterId,
-      clientName,
+      masterSheetId: effectiveMasterId,
+      clientName: resolvedName,
       ...job,
     });
     if (!provRes?.success) {
@@ -1556,18 +1793,14 @@ export async function createInitialRetainerJobs({
     }
   }
 
-  const flushCtx = await resolveSupabaseSheetContext({
-    clientName: clientName || "",
-    spreadsheetId: cleanClientId || cleanMasterId,
-  }).catch(() => null);
-  const flushTargetClient = flushCtx?.clientName || clientName || "";
+  const flushTargetClient = sbCtx?.clientName || resolvedName || "";
   if (flushTargetClient) {
     await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, flushTargetClient).catch(() => { });
   }
-  await invalidatePmaClientCache(cleanClientId, cleanMasterId, ["jobs", "invoices", "retainers", "cash", "dashboard"]).catch(() => { });
+  await invalidatePmaClientCache(cleanClientId, effectiveMasterId, ["jobs", "invoices", "retainers", "cash", "dashboard"]).catch(() => { });
 
   await logPmaActivity(sheets, {
-    clientName: clientName || "",
+    clientName: resolvedName,
     category: "SETUP",
     action: "INITIAL_RETAINERS_CREATED",
     summary: `Created ${provisionedJobs.length} retainer job(s) with ${totalAssigned} assigned invoice(s)`,
@@ -1589,19 +1822,128 @@ export async function createInitialProjectJobs({
   invoices = [],
 }) {
   const cleanMasterId = resolveCleanId(masterSheetId);
-  if (!cleanMasterId) throw new Error("Master workspace ID is required.");
+  const sbCtx = await resolveSupabaseSheetContext({
+    clientName: clientName || "",
+    spreadsheetId: cleanMasterId || "",
+  }).catch(() => null);
+  if (!cleanMasterId && !sbCtx?.clientId) throw new Error("Master workspace ID is required.");
+  const resolvedName = sbCtx?.clientName || clientName || "";
+  const effectiveMasterId = cleanMasterId || sbCtx?.masterSheetId || (sbCtx?.normalizedKey ? `sb-master-${sbCtx.normalizedKey}` : "");
+  const usePureRel = isInitialInvoicesPureRelational_(sbCtx);
+
+  if (usePureRel) {
+    const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
+    if (!supabase) throw new Error("Supabase admin client unavailable.");
+
+    const [tki, syncRes] = await Promise.all([
+      loadTenantKeyInfo(sbCtx.clientId),
+      supabase
+        .from("pulse_master_sync_configs")
+        .select("inv_app_list_meta")
+        .eq("client_id", sbCtx.clientId)
+        .maybeSingle(),
+    ]);
+    const cleanClientId = sbCtx.clientSheetId || (sbCtx.normalizedKey ? `sb-client-${sbCtx.normalizedKey}` : "");
+    if (!cleanClientId) throw new Error("Client workspace sheet ID is not configured.");
+    const invFormatRule = resolveInvFormatRule(syncRes?.data?.inv_app_list_meta?.headerRows?.[0]?.[5]);
+    const meta = await readConfirmedMetadataRelational_(sbCtx, tki);
+
+    const seenRefs = new Set(meta.existingRefs);
+    const pending = (invoices || [])
+      .map((inv) => {
+        if (!inv) return null;
+        const resolvedRef = inv.isFormatted
+          ? String(inv.invoiceNo || "").trim()
+          : applyInvFormat(inv.rawInvoiceNo || inv.invoiceNo, invFormatRule);
+        return { ...inv, resolvedRef };
+      })
+      .filter((inv) => {
+        if (!inv || round2(inv.subTotal) <= 0.005 || !inv.resolvedRef) return false;
+        const k = inv.resolvedRef.toLowerCase();
+        if (seenRefs.has(k)) return false;
+        seenRefs.add(k);
+        return true;
+      });
+
+    if (pending.length === 0) {
+      return { createdCount: 0, createdInvoiceRefs: [] };
+    }
+
+    const createdRefs = [];
+    for (const inv of pending) {
+      const sendDateObj = parseYear0Date(inv.sendDateIso || inv.sendDateFormatted) || new Date();
+      const monthStart = new Date(sendDateObj.getFullYear(), sendDateObj.getMonth(), 1);
+      const monthEnd = new Date(sendDateObj.getFullYear(), sendDateObj.getMonth() + 1, 0);
+      const jobStartObj = parseYear0Date(inv.startDateIso || inv.startDate) || monthStart;
+      const jobEndObj = parseYear0Date(inv.endDateIso || inv.endDate) || monthEnd;
+      const jobName =
+        String(inv.jobName || inv.description || "").trim() ||
+        `Invoice ${inv.resolvedRef}`;
+
+      const res = await addNewJobDirect({
+        clientSheetId: cleanClientId,
+        clientName: resolvedName,
+        targetTab: "Confirmed",
+        jobData: {
+          client: inv.client,
+          jobName,
+          revenue: round2(inv.subTotal),
+          vat: inv.vat === "No" ? "No" : "Yes",
+          projectRetainer: "Project",
+          startDate: formatDMmmYyyy(jobStartObj),
+          endDate: formatDMmmYyyy(jobEndObj),
+          invoices: [
+            {
+              amount: round2(inv.subTotal),
+              invoiceNo: inv.resolvedRef,
+              sentDate: formatDMmmYyyy(sendDateObj),
+              daysToPay: inv.daysToPay || 30,
+              status: inv.status || "Sent",
+            },
+          ],
+        },
+        defaultDaysToPay: inv.daysToPay || 30,
+        tolerances: tki?.tolerance_rules || null,
+      });
+
+      if (!res?.handled || !res?.success) {
+        throw new Error(`Failed to create project job for invoice "${inv.resolvedRef}": ${res?.error || "Unknown error"}`);
+      }
+      createdRefs.push(inv.resolvedRef);
+    }
+
+    await recalculateClientPureRelational({
+      clientId: sbCtx.clientId,
+      clientName: resolvedName,
+      persist: true,
+    }).catch((err) => {
+      console.warn("[initialInvoicesService] recalculateClientPureRelational warning:", err?.message || err);
+    });
+    await invalidatePmaClientCache(cleanClientId, effectiveMasterId, ["jobs", "invoices", "retainers", "cash", "dashboard"]).catch(() => { });
+    await logPmaActivity(null, {
+      clientName: resolvedName,
+      category: "SETUP",
+      action: "INITIAL_PROJECT_JOBS_CREATED",
+      summary: `Created ${createdRefs.length} initial project job(s) from remaining invoices`,
+    }).catch(() => { });
+
+    return {
+      createdCount: createdRefs.length,
+      createdInvoiceRefs: createdRefs,
+    };
+  }
 
   const sheets = await getSheetsClient();
   const keyResp = await withRetry(() =>
     sheets.spreadsheets.values.batchGet({
-      spreadsheetId: cleanMasterId,
+      spreadsheetId: effectiveMasterId,
       ranges: ["KeyInfo!X28", "InvAppList!F1"],
       valueRenderOption: "UNFORMATTED_VALUE",
     })
   );
   const cleanClientId = await resolveClientSheetIdFromMaster({
-    clientName,
-    masterSheetId: cleanMasterId,
+    clientName: resolvedName,
+    masterSheetId: effectiveMasterId,
     rawKeyInfoX28: keyResp.data?.valueRanges?.[0]?.values?.[0]?.[0] || "",
   });
   if (!cleanClientId) throw new Error("Client workspace sheet ID is not configured.");
@@ -1681,18 +2023,14 @@ export async function createInitialProjectJobs({
     })
   );
 
-  const flushCtx = await resolveSupabaseSheetContext({
-    clientName: clientName || "",
-    spreadsheetId: cleanClientId || cleanMasterId,
-  }).catch(() => null);
-  const flushTargetClient = flushCtx?.clientName || clientName || "";
+  const flushTargetClient = sbCtx?.clientName || resolvedName || "";
   if (flushTargetClient) {
     await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, flushTargetClient).catch(() => { });
   }
-  await invalidatePmaClientCache(cleanClientId, cleanMasterId, ["jobs", "invoices", "retainers", "cash", "dashboard"]).catch(() => { });
+  await invalidatePmaClientCache(cleanClientId, effectiveMasterId, ["jobs", "invoices", "retainers", "cash", "dashboard"]).catch(() => { });
 
   await logPmaActivity(sheets, {
-    clientName: clientName || "",
+    clientName: resolvedName,
     category: "SETUP",
     action: "INITIAL_PROJECT_JOBS_CREATED",
     summary: `Created ${createdRefs.length} initial project job(s) from remaining invoices`,

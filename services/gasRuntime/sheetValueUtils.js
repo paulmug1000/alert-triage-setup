@@ -174,8 +174,15 @@ export function isDateCellCoord(sheetRole, tabName, row0, col0, val, fullGrid = 
   const isPlausibleSerial = typeof val === "number" && val >= 20000 && val <= 75000;
 
   if (sheetRole === "recon" || /^\d{4}$/.test(tabName) || tabName === "Template") {
+    if (row0 === 0 && col0 === 0 && isPlausibleSerial) return true; // A1 period month ("mmm yy")
     if (row0 >= 2 && col0 === 1 && isPlausibleSerial) return true;
     if (row0 >= 3 && (col0 === 81 || col0 === 83) && isPlausibleSerial) return true;
+    // Revenue breakdown: Z5:Z104 (col0=25) & AN5:AN104 (col0=39)
+    if (row0 >= 4 && row0 <= 103 && (col0 === 25 || col0 === 39) && isPlausibleSerial) return true;
+    // Contractors breakdown: AT5:AT44 (col0=45) & BH5:BH44 (col0=59)
+    if (row0 >= 4 && row0 <= 43 && (col0 === 45 || col0 === 59) && isPlausibleSerial) return true;
+    // Direct costs breakdown: AT49:AT88 (col0=45) & BH49:BH88 (col0=59)
+    if (row0 >= 48 && row0 <= 87 && (col0 === 45 || col0 === 59) && isPlausibleSerial) return true;
     if (tabName === "PLAdds" && row0 === 2 && col0 >= 3 && isPlausibleSerial) return true;
     return false;
   }
@@ -591,6 +598,7 @@ function formatSerialForCell_(sheetRole, tabName, row0, col0, serial) {
   }
 
   if (
+    ((sheetRole === "recon" || /^\d{4}$/.test(tabName) || tabName === "Template") && row0 === 0 && col0 === 0) ||
     (MONTH_ROW0_TABS.has(tabName) && row0 === 0 && col0 >= 6) ||
     (tabName === "AppData" && (row0 === 42 || row0 === 60 || row0 === 71 || row0 === 86) && col0 >= 6) ||
     (tabName === "Cash" && row0 === 0 && col0 >= 1) ||

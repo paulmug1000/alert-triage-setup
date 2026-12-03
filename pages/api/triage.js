@@ -135,7 +135,7 @@ import {
   flushPendingClientRecomputes,
   flushImmediateAndScheduleBackgroundClientRecomputes,
 } from "../../services/masterEngineService";
-import { getSupabaseAdmin } from "../../services/supabaseClient";
+import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "../../services/supabaseClient";
 import { syncExpenseBreakdownToClientSheetNative } from "../../services/masterSyncEngine";
 import { resolveLiveSessionUser, safeCompareSecret, sendOtp, verifyOtp, clearSessionCookie, revokeRequestSessionJti, getTrustedClientIp, checkRateLimit } from "../../services/authService";
 import {
@@ -346,6 +346,9 @@ export default async function handler(req, res) {
       delete copy.cellRef;
       delete copy.reconSheetId;
       delete copy.reconSheetUrl;
+      if (Array.isArray(copy.availableReconTabs)) {
+        copy.availableReconTabs = copy.availableReconTabs.filter((t) => /^\d{4}$/.test(String(t || "").trim()));
+      }
       for (const [k, v] of Object.entries(copy)) {
         if (v && typeof v === "object") copy[k] = redactNonAdminReconPayload_(v);
       }
@@ -484,7 +487,12 @@ export default async function handler(req, res) {
       "get_system_health",
     ]);
 
-    const sheets = FAST_NO_SHEETS_ACTIONS.has(action)
+    const isEomAction = typeof action === "string" && action.startsWith("eom_");
+    const skipEagerSheets =
+      FAST_NO_SHEETS_ACTIONS.has(action) ||
+      (isEomAction && (await isSupabaseControlPlaneActive().catch(() => false)));
+
+    const sheets = skipEagerSheets
       ? null
       : await getSheetsClient({
         pool: BACKGROUND_POOL_ACTIONS.has(action) ? "background" : "interactive",

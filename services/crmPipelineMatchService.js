@@ -12,6 +12,10 @@ import { logPmaActivity } from "./pmaLogger.js";
 import { resolveMasterSheetIdByClientName } from "./userPermissions.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { applyBlankCodePipelineMatchesDirect } from "./relationalViewsService.js";
+import { preloadClientRelationalMasterBundle, reconstructRelationalMasterTabFromBundle } from "./relationalMasterService.js";
+import { preloadClientRelationalJobsBundle, buildRelationalFormattedTabRowsFromBundle } from "./relationalJobsService.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { isSupabaseControlPlaneActive } from "./supabaseClient.js";
 import { sanitizeFormulaInput } from "../utils/helpers.js";
 import {
   findBlankCodePipelineMatches,
@@ -176,56 +180,118 @@ function formatPreviewRow(deal) {
 }
 
 export async function scanBlankCodePipelineMatches({ clientName, masterSheetId }) {
-  const sheets = await getSheetsClient();
   const rawMasterId = unwrapSheetId(extractSheetIdFromUrl(masterSheetId) || masterSheetId);
+  if (rawMasterId === "__INVALID_WS_TOKEN__") {
+    throw new Error("Invalid workspace token");
+  }
   const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: rawMasterId });
   const cleanClientName = supaCtx?.clientName || clientName;
   let cleanMasterId = supaCtx?.masterSheetId || (rawMasterId && rawMasterId !== "__INVALID_WS_TOKEN__" ? rawMasterId : "");
+
+  const isRelMaster = Boolean(
+    supaCtx?.clientId &&
+    (supaCtx.masterMode === "supabase" ||
+      supaCtx.masterReadMode === "relational" ||
+      supaCtx.gridStorageRetired ||
+      supaCtx.phase9CalcMode === "pure_relational")
+  );
+  const isRelJobs = Boolean(
+    supaCtx?.clientId &&
+    (supaCtx.jobsReadMode === "relational" ||
+      supaCtx.clientMode === "supabase" ||
+      supaCtx.gridStorageRetired ||
+      supaCtx.phase9CalcMode === "pure_relational")
+  );
+
+  let sheets = null;
+  const ensureSheets = async () => {
+    if (!sheets) sheets = await getSheetsClient();
+    return sheets;
+  };
+
   if (!cleanMasterId) {
-    cleanMasterId = await resolveMasterSheetIdByClientName(sheets, cleanClientName);
+    cleanMasterId = await resolveMasterSheetIdByClientName(await ensureSheets(), cleanClientName);
   }
   if (!cleanMasterId) {
     throw new Error(`Could not resolve Master configuration for "${cleanClientName}".`);
   }
 
-  const masterResp = await withRetry(() =>
-    sheets.spreadsheets.values.batchGet({
-      spreadsheetId: cleanMasterId,
-      valueRenderOption: "UNFORMATTED_VALUE",
-      ranges: [
-        "KeyInfo!Q8:X45",
-        "CRMList!AB2:AN2",
-        "DataFromCRM!A1:ZZ500",
-        "CRMComp!A5:M500",
-      ],
-    })
-  );
+  let crmTool = "None";
+  let crmDrives = "NA";
+  let crmListMappedHeaders = [];
+  let dataFromCrmRows = [];
+  let crmCompRows = [];
+  let cleanClientId = supaCtx?.clientSheetId || "";
 
-  const vRanges = masterResp.data?.valueRanges || [];
-  const kiRows = vRanges[0]?.values || [];
-  const crmTool = String(kiRows[0]?.[0] || "").trim() || "None"; // KeyInfo!Q8
-  const crmDrives = String(kiRows[1]?.[0] || "").trim() || "NA"; // KeyInfo!Q9
-  const clientSheetUrlOrId = String(kiRows[20]?.[7] || "").trim(); // KeyInfo!X28
-  const cleanClientId = supaCtx?.clientSheetId || extractSheetIdFromUrl(clientSheetUrlOrId) || clientSheetUrlOrId;
+  if (isRelMaster) {
+    const [tki, masterBundle] = await Promise.all([
+      loadTenantKeyInfo(supaCtx.clientId).catch(() => null),
+      preloadClientRelationalMasterBundle(supaCtx, { source: "db", tabs: ["DataFromCRM", "CRMList", "CRMComp"] }),
+    ]);
+    crmTool = String(tki?.crm_tool || "").trim() || "None";
+    crmDrives = String(tki?.crm_drives || "").trim() || "NA";
+    const [dfcGrid, crmListGrid, crmCompGrid] = await Promise.all([
+      reconstructRelationalMasterTabFromBundle(masterBundle, "DataFromCRM", supaCtx),
+      reconstructRelationalMasterTabFromBundle(masterBundle, "CRMList", supaCtx),
+      reconstructRelationalMasterTabFromBundle(masterBundle, "CRMComp", supaCtx),
+    ]);
+    dataFromCrmRows = Array.isArray(dfcGrid) ? dfcGrid.slice(0, 500) : [];
+    crmListMappedHeaders = Array.isArray(crmListGrid?.[1]) ? crmListGrid[1].slice(27, 40) : [];
+    crmCompRows = Array.isArray(crmCompGrid)
+      ? crmCompGrid.slice(4, 500).map((r) => (Array.isArray(r) ? r.slice(0, 13) : []))
+      : [];
+  } else {
+    const activeSheets = await ensureSheets();
+    const masterResp = await withRetry(() =>
+      activeSheets.spreadsheets.values.batchGet({
+        spreadsheetId: cleanMasterId,
+        valueRenderOption: "UNFORMATTED_VALUE",
+        ranges: [
+          "KeyInfo!Q8:X45",
+          "CRMList!AB2:AN2",
+          "DataFromCRM!A1:ZZ500",
+          "CRMComp!A5:M500",
+        ],
+      })
+    );
+    const vRanges = masterResp.data?.valueRanges || [];
+    const kiRows = vRanges[0]?.values || [];
+    crmTool = String(kiRows[0]?.[0] || "").trim() || "None"; // KeyInfo!Q8
+    crmDrives = String(kiRows[1]?.[0] || "").trim() || "NA"; // KeyInfo!Q9
+    const clientSheetUrlOrId = String(kiRows[20]?.[7] || "").trim(); // KeyInfo!X28
+    cleanClientId = cleanClientId || extractSheetIdFromUrl(clientSheetUrlOrId) || clientSheetUrlOrId;
+    crmListMappedHeaders = vRanges[1]?.values?.[0] || [];
+    dataFromCrmRows = vRanges[2]?.values || [];
+    crmCompRows = vRanges[3]?.values || [];
+  }
+
   if (!cleanClientId) {
     throw new Error(`Could not locate Client dashboard sheet for "${cleanClientName}".`);
   }
 
-  const pipeResp = await withRetry(() =>
-    sheets.spreadsheets.values.get({
-      spreadsheetId: cleanClientId,
-      range: "Pipeline!A1:DP2000",
-      valueRenderOption: "UNFORMATTED_VALUE",
-    })
-  );
+  let rawPipeGrid = [];
+  if (isRelJobs) {
+    const jobsBundle = await preloadClientRelationalJobsBundle(supaCtx, { source: "db" });
+    rawPipeGrid = buildRelationalFormattedTabRowsFromBundle(jobsBundle, "Pipeline")?.rows || [];
+  } else {
+    const activeSheets = await ensureSheets();
+    const pipeResp = await withRetry(() =>
+      activeSheets.spreadsheets.values.get({
+        spreadsheetId: cleanClientId,
+        range: "Pipeline!A1:DP2000",
+        valueRenderOption: "UNFORMATTED_VALUE",
+      })
+    );
+    rawPipeGrid = pipeResp.data?.values || [];
+  }
 
   const crmDeals = extractCrmDeals({
-    crmCompRows: vRanges[3]?.values || [],
-    dataFromCrmRows: vRanges[2]?.values || [],
-    crmListMappedHeaders: vRanges[1]?.values?.[0] || [],
+    crmCompRows,
+    dataFromCrmRows,
+    crmListMappedHeaders,
   });
 
-  const { rows: pipelineRows } = extractPipelineRows(pipeResp.data?.values || []);
+  const { rows: pipelineRows } = extractPipelineRows(rawPipeGrid);
   const result = findBlankCodePipelineMatches({ crmDeals, pipelineRows });
 
   const blankCodePipelineOptions = pipelineRows
@@ -273,18 +339,26 @@ export async function applyBlankCodePipelineMatches({
     throw new Error("Too many pipeline matches in a single request (max 500).");
   }
 
-  const sheets = await getSheetsClient();
+  let sheets = null;
+  const ensureSheets = async () => {
+    if (!sheets) sheets = await getSheetsClient();
+    return sheets;
+  };
   const rawMasterId = unwrapSheetId(extractSheetIdFromUrl(masterSheetId) || masterSheetId);
+  if (rawMasterId === "__INVALID_WS_TOKEN__") {
+    throw new Error("Invalid workspace token");
+  }
   const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: rawMasterId });
   const cleanClientName = supaCtx?.clientName || clientName;
   let cleanMasterId = supaCtx?.masterSheetId || (rawMasterId && rawMasterId !== "__INVALID_WS_TOKEN__" ? rawMasterId : "");
   if (!cleanMasterId) {
-    cleanMasterId = await resolveMasterSheetIdByClientName(sheets, cleanClientName);
+    cleanMasterId = await resolveMasterSheetIdByClientName(await ensureSheets(), cleanClientName);
   }
   let cleanClientId = supaCtx?.clientSheetId || "";
-  if (!cleanClientId) {
+  if (!cleanClientId && cleanMasterId && !cleanMasterId.startsWith("sb-")) {
+    const activeSheets = await ensureSheets();
     const kiResp = await withRetry(() =>
-      sheets.spreadsheets.values.get({
+      activeSheets.spreadsheets.values.get({
         spreadsheetId: cleanMasterId,
         range: "KeyInfo!X28",
       })
@@ -311,8 +385,9 @@ export async function applyBlankCodePipelineMatches({
     appliedCount = directRes.appliedCount || 0;
     skipped = directRes.skipped || [];
   } else {
+    const activeSheets = await ensureSheets();
     const pipeCheckResp = await withRetry(() =>
-      sheets.spreadsheets.values.get({
+      activeSheets.spreadsheets.values.get({
         spreadsheetId: cleanClientId,
         range: "Pipeline!A1:F2000",
         valueRenderOption: "UNFORMATTED_VALUE",
@@ -355,7 +430,7 @@ export async function applyBlankCodePipelineMatches({
     appliedCount = updates.length;
     if (updates.length > 0) {
       await withRetry(() =>
-        sheets.spreadsheets.values.batchUpdate({
+        activeSheets.spreadsheets.values.batchUpdate({
           spreadsheetId: cleanClientId,
           requestBody: {
             valueInputOption: "RAW",
@@ -366,7 +441,7 @@ export async function applyBlankCodePipelineMatches({
     }
 
     if (supaCtx?.masterMode === "supabase") {
-      await recomputeClientComparisonsInSupabase(sheets, cleanClientName).catch((err) => {
+      await recomputeClientComparisonsInSupabase(activeSheets, cleanClientName).catch((err) => {
         console.warn(`[crmPipelineMatchService] Supabase recompute warning for ${cleanClientName}:`, err.message);
       });
     }
@@ -374,7 +449,10 @@ export async function applyBlankCodePipelineMatches({
 
   await invalidatePmaClientCache(cleanClientId, supaCtx?.masterSheetId || cleanMasterId || null, ["jobs", "views"]).catch(() => { });
 
-  await updateClientChecklistTask(sheets, {
+  const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
+  const logSheets = supaControlPlane ? null : await ensureSheets();
+
+  await updateClientChecklistTask(logSheets, {
     clientName: cleanClientName,
     taskId: "p4_review_crm",
     isCompleted: true,
@@ -382,7 +460,7 @@ export async function applyBlankCodePipelineMatches({
     userEmail,
   }).catch(() => { });
 
-  await logPmaActivity(sheets, {
+  await logPmaActivity(logSheets, {
     clientName: cleanClientName,
     category: "SETUP",
     action: "CRM_PIPELINE_CODES_LINKED",

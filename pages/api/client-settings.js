@@ -16,8 +16,9 @@ import {
   assertSetupClientSheetBinding
 } from "../../services/userPermissions.js";
 import { getSheetsClient } from "../../services/sheetsClient.js";
+import { isSupabaseControlPlaneActive } from "../../services/supabaseClient.js";
 import { installSheetIdBoundary } from "../../services/sheetTokenService.js";
-import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../utils/helpers.js";
+import { assertTrustedOrigin } from "../../utils/helpers.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../services/masterEngineService.js";
 import {
   getClientSettings,
@@ -65,7 +66,7 @@ export default async function handler(req, res) {
   const targetClient = req.method === "GET" ? req.query.clientName : req.body?.clientName;
   const reqMasterSheetId = req.method === "GET" ? req.query.masterSheetId : req.body?.masterSheetId;
   const reqClientSheetId = req.method === "GET" ? req.query.clientSheetId : req.body?.clientSheetId;
-  const sheetsForAuth = await getSheetsClient();
+  const sheetsForAuth = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
   const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
     clientName: targetClient || "",
     masterSheetId: reqMasterSheetId || "",
@@ -102,7 +103,7 @@ export default async function handler(req, res) {
         console.error("GET /api/client-settings (crm_preview) error:", err);
         return res.status(500).json({
           success: false,
-          error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to load CRM preview.")
+          error: sessionUser.isAdmin ? err.message : "Failed to load CRM preview."
         });
       }
     }
@@ -146,7 +147,7 @@ export default async function handler(req, res) {
       console.error("GET /api/client-settings error:", err);
       return res.status(500).json({
         success: false,
-        error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to load settings.")
+        error: sessionUser.isAdmin ? err.message : "Failed to load settings."
       });
     }
   }
@@ -206,40 +207,40 @@ export default async function handler(req, res) {
           return res.status(200).json(previewResult);
         } catch (err) {
           console.error("POST /api/client-settings (test_crm_mappings) error:", err);
-          return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message) });
+          return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : "Failed to test CRM mappings." });
         }
       }
 
       // Handle Check CRM data for statuses from CRMList
       if (action === "fetch_crm_statuses") {
         try {
-          const statuses = await fetchCrmStatusesFromSheet({ masterSheetId });
+          const statuses = await fetchCrmStatusesFromSheet({ clientName, masterSheetId });
           return res.status(200).json({ success: true, statuses });
         } catch (err) {
           console.error("POST /api/client-settings (fetch_crm_statuses) error:", err);
-          return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message) });
+          return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : "Failed to load CRM statuses." });
         }
       }
 
       // Handle Check CRM data for product lines
       if (action === "fetch_crm_product_lines") {
         try {
-          const productLines = await fetchCrmProductLinesFromSheet({ masterSheetId });
+          const productLines = await fetchCrmProductLinesFromSheet({ clientName, masterSheetId });
           return res.status(200).json({ success: true, productLines });
         } catch (err) {
           console.error("POST /api/client-settings (fetch_crm_product_lines) error:", err);
-          return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message) });
+          return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : "Failed to load CRM product lines." });
         }
       }
 
       // Handle Check CRM data for lead sources
       if (action === "fetch_crm_lead_sources") {
         try {
-          const leadSources = await fetchCrmLeadSourcesFromSheet({ masterSheetId });
+          const leadSources = await fetchCrmLeadSourcesFromSheet({ clientName, masterSheetId });
           return res.status(200).json({ success: true, leadSources });
         } catch (err) {
           console.error("POST /api/client-settings (fetch_crm_lead_sources) error:", err);
-          return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message) });
+          return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : "Failed to load CRM lead sources." });
         }
       }
 
@@ -250,7 +251,7 @@ export default async function handler(req, res) {
           return res.status(200).json(result);
         } catch (err) {
           console.error("POST /api/client-settings (refresh_chart_of_accounts) error:", err);
-          return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message) });
+          return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : "Failed to refresh chart of accounts." });
         }
       }
 
@@ -261,7 +262,7 @@ export default async function handler(req, res) {
           return res.status(200).json(result);
         } catch (err) {
           console.error("POST /api/client-settings (pull_fresh_pl) error:", err);
-          return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message) });
+          return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : "Failed to pull P&L categories." });
         }
       }
 
@@ -276,7 +277,7 @@ export default async function handler(req, res) {
           return res.status(200).json(result);
         } catch (err) {
           console.error("POST /api/client-settings (pull_crm_data) error:", err);
-          return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message) });
+          return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : "Failed to pull CRM data." });
         }
       }
 
@@ -294,7 +295,7 @@ export default async function handler(req, res) {
         console.error("POST /api/client-settings error:", err);
         return res.status(500).json({
           success: false,
-          error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to save settings.")
+          error: sessionUser.isAdmin ? err.message : "Failed to save settings."
         });
       }
     } finally {

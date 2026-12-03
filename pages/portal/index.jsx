@@ -242,6 +242,7 @@ export default function PortalPage({
   const inFlightPerfSheetIdRef = useRef(null);
   const inFlightCashSheetIdRef = useRef(null);
   const inFlightKeyDataSheetIdRef = useRef(null);
+  const keyDataLoadingVisibleRef = useRef(false);
   const keyDataReqSeqRef = useRef(0);
   const inFlightBudgetSheetIdRef = useRef(null);
 
@@ -327,10 +328,13 @@ export default function PortalPage({
     }
     if (lastFetchedPayloadSheetIdRef.current !== sheetId) {
       lastFetchedPayloadSheetIdRef.current = sheetId;
+      inFlightKeyDataSheetIdRef.current = null;
+      keyDataLoadingVisibleRef.current = false;
       setPayload(null);
       setPerformanceData(null);
       setCashflowData(null);
       setKeyData(null);
+      setKeyDataError(null);
       setBudgetData(null);
       fetchPayload(selectedClient, false);
     } else if (!ssrSilentRevalidatedRef.current && initialPayload) {
@@ -460,9 +464,17 @@ export default function PortalPage({
   const fetchKeyData = useCallback(async (client, bypassCache = false, isSilent = false) => {
     if (!client || !client.clientSheetId) return;
     if (client.clientSheetId !== activeClientSheetIdRef.current) return;
-    if (!bypassCache && inFlightKeyDataSheetIdRef.current === client.clientSheetId) return;
+    if (!bypassCache && inFlightKeyDataSheetIdRef.current === client.clientSheetId) {
+      if (!isSilent) {
+        keyDataLoadingVisibleRef.current = true;
+        setLoadingKeyData(true);
+        setKeyDataError(null);
+      }
+      return;
+    }
     const reqSeq = ++keyDataReqSeqRef.current;
     inFlightKeyDataSheetIdRef.current = client.clientSheetId;
+    keyDataLoadingVisibleRef.current = !isSilent;
     if (!isSilent) {
       setLoadingKeyData(true);
       setKeyDataError(null);
@@ -483,14 +495,14 @@ export default function PortalPage({
       if (reqSeq !== keyDataReqSeqRef.current) return;
       if (data.success && data.data) {
         setKeyData(data.data);
-      } else if (!isSilent) {
+      } else if (!isSilent || keyDataLoadingVisibleRef.current) {
         throw new Error(data.error || "Failed to load key data");
       }
     } catch (err) {
       if (client.clientSheetId !== activeClientSheetIdRef.current) return;
       if (reqSeq !== keyDataReqSeqRef.current) return;
       console.error("Key data fetch error:", err);
-      if (!isSilent) {
+      if (!isSilent || keyDataLoadingVisibleRef.current) {
         setKeyDataError(err.name === "AbortError" ? "Request timed out" : (err.message || "Failed to load key data"));
       }
     } finally {
@@ -499,7 +511,9 @@ export default function PortalPage({
         if (inFlightKeyDataSheetIdRef.current === client.clientSheetId) {
           inFlightKeyDataSheetIdRef.current = null;
         }
-        if (!isSilent) {
+        const wasVisible = !isSilent || keyDataLoadingVisibleRef.current;
+        keyDataLoadingVisibleRef.current = false;
+        if (wasVisible) {
           setLoadingKeyData(false);
         }
       }
@@ -512,11 +526,11 @@ export default function PortalPage({
       ["jobs", "contractors", "expenses", "salaries", "dividends", "nbtofind", "cashBreakdown", "scenarios", "perfBreakdown"].includes(activeView) &&
       selectedClient?.clientSheetId
     ) {
-      if (!keyData && !loadingKeyData) {
+      if (!keyData && !loadingKeyData && !keyDataError) {
         fetchKeyData(selectedClient, false);
       }
     }
-  }, [activeView, selectedClient, keyData, loadingKeyData, fetchKeyData]);
+  }, [activeView, selectedClient, keyData, loadingKeyData, keyDataError, fetchKeyData]);
 
   const handleRefreshPayload = () => {
     if (selectedClient) {
@@ -610,10 +624,10 @@ export default function PortalPage({
   // For Scenarios, we ensure both performance and key data are loaded
   useEffect(() => {
     if (activeView === "scenarios" && selectedClient?.clientSheetId) {
-      if (!performanceData && !loadingPerformance) fetchPerformance(selectedClient, false);
-      if (!keyData && !loadingKeyData) fetchKeyData(selectedClient, false);
+      if (!performanceData && !loadingPerformance && !perfError) fetchPerformance(selectedClient, false);
+      if (!keyData && !loadingKeyData && !keyDataError) fetchKeyData(selectedClient, false);
     }
-  }, [activeView, selectedClient, performanceData, loadingPerformance, keyData, loadingKeyData, fetchPerformance, fetchKeyData]);
+  }, [activeView, selectedClient, performanceData, loadingPerformance, perfError, keyData, loadingKeyData, keyDataError, fetchPerformance, fetchKeyData]);
 
   // Background preloading queue: ONLY after the Pulse Home Page (payload + performanceData) has 100% finished
   // loading, preload secondary sections promptly so switching views is instant without contesting Home paint.
@@ -1000,6 +1014,8 @@ export default function PortalPage({
     setLoadingCashflow(false);
     setCashError(null);
 
+    inFlightKeyDataSheetIdRef.current = null;
+    keyDataLoadingVisibleRef.current = false;
     setKeyData(null);
     setLoadingKeyData(false);
     setKeyDataError(null);
@@ -1087,6 +1103,8 @@ export default function PortalPage({
     setCashflowData(null);
     setLoadingCashflow(false);
     setCashError(null);
+    inFlightKeyDataSheetIdRef.current = null;
+    keyDataLoadingVisibleRef.current = false;
     setKeyData(null);
     setLoadingKeyData(false);
     setKeyDataError(null);

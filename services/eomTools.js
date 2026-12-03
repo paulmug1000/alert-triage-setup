@@ -18,7 +18,8 @@ import { logPmaActivity } from "./pmaLogger.js";
 import { getSessionUser } from "./authService.js";
 import { isUserAuthorizedForClient, sanitizeFormulaInput, getCanonicalAcSheetId, verifyUserAuthorizedForSheet } from "./userPermissions.js";
 import { getAllClients, DEFAULT_AC_SHEET_ID } from "./workspaces.js";
-import { matchesClientName, sanitizeSpreadsheetTerms, isPlaceholderInvoice, parseSheetDate, postGasWebAppLocked } from "../utils/helpers.js";
+import { matchesClientName, sanitizeSpreadsheetTerms, isPlaceholderInvoice, parseSheetDate, postGasWebAppLocked, escapeIlikeExact } from "../utils/helpers.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { resolveSupabaseSheetContext, resolveClientSheetIdFromMaster, flushImmediateAndScheduleBackgroundClientRecomputes } from "./masterEngineService.js";
 import {
   saveCashBatchDirect,
@@ -157,7 +158,7 @@ async function resolveClientRoutingRow_(sheets, automationCommanderSheetId, clie
 
     let matched = null;
     if (cleanTarget) {
-      const escapedExact = cleanTarget.replace(/[,()]/g, "");
+      const escapedExact = escapeIlikeExact(cleanTarget).replace(/[,()]/g, "");
       const { data: fastRows } = await sb
         .from("clients")
         .select(selectCols)
@@ -210,6 +211,64 @@ function invalidateEomMemoryCache_() {
   try {
     memoryCache.del(`${EOM_SB_CACHE_PREFIX}*`);
   } catch (_) { }
+}
+
+function eomErrorMsg_(req, err, fallbackMsg = "Operation failed. Please try again.") {
+  const user = getSessionUser(req);
+  if (user && (user.isAdmin || user.role === "Admin") && !user.isReadOnly) {
+    return err?.message || fallbackMsg;
+  }
+  return fallbackMsg;
+}
+
+function buildCanonicalFyHeaderRow_(tki) {
+  const months = Array.isArray(tki?.fyCalendar?.months) ? tki.fyCalendar.months : [];
+  if (months.length === 0) return [];
+  const row = new Array(50).fill("");
+  for (let m = 0; m < Math.min(36, months.length); m++) {
+    const col0 = m < 12 ? 6 + m : m < 24 ? 21 + (m - 12) : 36 + (m - 24);
+    const lbl = months[m]?.label || months[m]?.ym || "";
+    if (lbl) row[col0] = lbl;
+  }
+  return row;
+}
+
+const MONTHLY_FY_HEADER_COLS_ = [
+  6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+  21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+  36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+];
+
+function hasAllFyHeaderMonths_(headers) {
+  return (
+    Array.isArray(headers) &&
+    MONTHLY_FY_HEADER_COLS_.every((c) => String(headers[c] ?? "").trim() !== "")
+  );
+}
+
+function mergeCanonicalFyHeaderRow_(headers, tki) {
+  const canonicalHeaders = buildCanonicalFyHeaderRow_(tki);
+  if (canonicalHeaders.length === 0) return Array.isArray(headers) ? headers : [];
+  const mergedHeaders = Array.isArray(headers) ? [...headers] : [];
+  while (mergedHeaders.length < canonicalHeaders.length) mergedHeaders.push("");
+  for (const c of MONTHLY_FY_HEADER_COLS_) {
+    if (String(mergedHeaders[c] ?? "").trim() === "" && canonicalHeaders[c]) {
+      mergedHeaders[c] = canonicalHeaders[c];
+    }
+  }
+  return mergedHeaders;
+}
+
+function buildCanonicalCashFyHeaderRow_(tki) {
+  const months = Array.isArray(tki?.fyCalendar?.months) ? tki.fyCalendar.months : [];
+  if (months.length === 0) return [];
+  const row = new Array(38).fill("");
+  for (let m = 0; m < Math.min(36, months.length); m++) {
+    const col0 = 1 + m;
+    const lbl = months[m]?.label || months[m]?.ym || "";
+    if (lbl) row[col0] = lbl;
+  }
+  return row;
 }
 
 function columnIndexToLetter_(colNum1Indexed) {
@@ -1186,7 +1245,7 @@ export async function handleEomGetOverviewBootstrap(req, res, sheets) {
       source: "sheets",
     });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -1222,7 +1281,7 @@ export async function handleEomGetTemplates(req, res, sheets) {
     })).sort((a, b) => a.sortOrder - b.sortOrder);
     return res.status(200).json({ success: true, templates: sanitizeEomTaskListForUser_(templates, isAdminSession) });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -1255,7 +1314,7 @@ export async function handleEomGetExcludedClients(req, res, sheets) {
       }));
     return res.status(200).json({ success: true, clients });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -1301,7 +1360,7 @@ export async function handleEomToggleClientExcluded(req, res, sheets) {
     await mirrorSheets();
     return res.status(200).json({ success: true });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -1364,7 +1423,7 @@ export async function handleEomReorderClients(req, res, sheets) {
     await mirrorSheets();
     return res.status(200).json({ success: true });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -1466,7 +1525,7 @@ export async function handleEomSaveTemplate(req, res, sheets) {
     });
     return res.status(200).json({ success: true, templateId: newId });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -1522,7 +1581,7 @@ export async function handleEomGetClientTasks(req, res, sheets) {
       .sort((a, b) => a.sortOrder - b.sortOrder);
     return res.status(200).json({ success: true, tasks: sanitizeEomTaskListForUser_(tasks, isAdminSession) });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -1588,7 +1647,7 @@ export async function handleEomGetClientDetail(req, res, sheets) {
       statusOverrides: sanitizeEomTaskListForUser_(statusOverrides, isAdminSession),
     });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -1756,7 +1815,7 @@ export async function handleEomSaveClientTask(req, res, sheets) {
     }));
     return res.status(200).json({ success: true, taskId: newId });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -1834,7 +1893,7 @@ export async function handleEomGetMonthStatus(req, res, sheets) {
 
     return res.status(200).json({ success: true, monthKey, activeTasks, statusOverrides: sanitizeEomTaskListForUser_(statusOverrides, isAdminSession) });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -1885,7 +1944,7 @@ export async function handleEomUpdateTaskStatus(req, res, sheets) {
 
     return res.status(200).json({ success: true });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -2016,7 +2075,7 @@ export async function handleEomUpdateTaskStatusBatch(req, res, sheets) {
     await mirrorSheetsBatch();
     return res.status(200).json({ success: true });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -2062,7 +2121,7 @@ export async function handleEomUpdateTaskNotelet(req, res, sheets) {
     await mirrorSheets();
     return res.status(200).json({ success: true });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -2112,7 +2171,7 @@ export async function handleEomReorderTasks(req, res, sheets) {
     await mirrorSheets();
     return res.status(200).json({ success: true });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -2156,7 +2215,7 @@ export async function handleEomReorderTemplates(req, res, sheets) {
     await mirrorSheets();
     return res.status(200).json({ success: true });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -2346,7 +2405,7 @@ export async function handleEomLoadBankAccounts(req, res, sheets) {
 
     return res.status(200).json({ success: true, clientsProcessed: clients.length, accountsLoaded: newRows.length, failedClients });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -2385,7 +2444,7 @@ export async function handleEomGetBankAccounts(req, res, sheets) {
     });
     return res.status(200).json({ success: true, accountsByClient, loadedAt });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -2442,7 +2501,7 @@ export async function handleEomGetCashBalanceProgress(req, res, sheets) {
     });
     return res.status(200).json({ success: true, completedClients, hasLinkedTemplate: cashTemplateIds.size > 0 });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -2470,6 +2529,10 @@ export async function handleEomSaveCashBalance(req, res, sheets) {
       spreadsheetId: cashClientSheetId,
     }).catch(() => null);
     const useDirectCash = isDirectRelationalWriteEnabled(cashCtx, "inputs");
+    const isPureRelCash = Boolean(
+      cashCtx?.clientId &&
+        (cashCtx.phase9CalcMode === "pure_relational" || cashCtx.gridStorageRetired)
+    );
 
     let headers = [];
     let colAValues = [];
@@ -2480,11 +2543,38 @@ export async function handleEomSaveCashBalance(req, res, sheets) {
         headers = grid[0] || [];
         colAValues = grid.map((r) => [r?.[0]]);
       }
+      const hasAllHeaderMonths =
+        headers.length >= 37 &&
+        headers.slice(1, 37).every((h) => String(h ?? "").trim() !== "");
+      const actualRowIdx = colAValues.findIndex(
+        (r) => String(r?.[0] || "").trim().toLowerCase() === "actual closing balance"
+      );
+      if ((!hasAllHeaderMonths || actualRowIdx === -1) && isPureRelCash) {
+        const tki = await loadTenantKeyInfo(cashCtx.clientId).catch(() => null);
+        if (!hasAllHeaderMonths) {
+          const canonicalHeaders = buildCanonicalCashFyHeaderRow_(tki);
+          if (canonicalHeaders.length > 0) {
+            const mergedHeaders = Array.isArray(headers) ? [...headers] : [];
+            while (mergedHeaders.length < canonicalHeaders.length) mergedHeaders.push("");
+            for (let c = 1; c <= 36; c++) {
+              if (String(mergedHeaders[c] ?? "").trim() === "" && canonicalHeaders[c]) {
+                mergedHeaders[c] = canonicalHeaders[c];
+              }
+            }
+            headers = mergedHeaders;
+          }
+        }
+        if (actualRowIdx === -1) {
+          while (colAValues.length < 40) colAValues.push([""]);
+          colAValues[35] = ["Actual closing balance"];
+        }
+      }
     }
-    if (!headers.length || !colAValues.length) {
+    if ((!headers.length || !colAValues.length) && !isPureRelCash) {
+      const sheetsApi = sheets || (await getSheetsClient());
       const [headerResp, colAResp] = await Promise.all([
-        sheets.spreadsheets.values.get({ spreadsheetId: cashClientSheetId, range: "Cash!1:1" }),
-        sheets.spreadsheets.values.get({ spreadsheetId: cashClientSheetId, range: "Cash!A1:A200" }),
+        sheetsApi.spreadsheets.values.get({ spreadsheetId: cashClientSheetId, range: "Cash!1:1" }),
+        sheetsApi.spreadsheets.values.get({ spreadsheetId: cashClientSheetId, range: "Cash!A1:A200" }),
       ]);
       headers = headerResp.data.values?.[0] || [];
       colAValues = colAResp.data.values || [];
@@ -2524,7 +2614,8 @@ export async function handleEomSaveCashBalance(req, res, sheets) {
     }
 
     if (!directRes?.handled) {
-      await sheets.spreadsheets.values.update({
+      const sheetsApi = sheets || (await getSheetsClient());
+      await sheetsApi.spreadsheets.values.update({
         spreadsheetId: cashClientSheetId, range: `Cash!${targetColLetter}${targetRow}`,
         valueInputOption: "USER_ENTERED", requestBody: { values: [[formula]] },
       });
@@ -2571,7 +2662,7 @@ export async function handleEomSaveCashBalance(req, res, sheets) {
       completedTaskId: typeof completedTaskId === "string" ? completedTaskId : null
     });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -2590,9 +2681,13 @@ export async function handleEomCreateDashboardBackup(req, res, sheets) {
     const routing = await resolveClientRoutingRow_(sheets, automationCommanderSheetId, backupClientName);
     const backupSheetId = routing?.backupSheetId || "";
     const clientCtx = await resolveSupabaseSheetContext({ spreadsheetId: clientSheetId, clientName: backupClientName }).catch(() => null);
-    const isVirtualClient = Boolean(clientCtx?.sheetRole === "client" && clientCtx?.clientMode === "supabase");
+    const isVirtualClient = Boolean(
+      clientCtx?.clientMode === "supabase" ||
+        clientCtx?.phase9CalcMode === "pure_relational" ||
+        clientCtx?.gridStorageRetired
+    );
 
-    if (!backupSheetId) {
+    if (!backupSheetId || clientCtx?.phase9CalcMode === "pure_relational" || clientCtx?.gridStorageRetired) {
       if (!isVirtualClient) {
         return res.status(400).json({ success: false, error: "No backup destination is configured for this client." });
       }
@@ -2615,40 +2710,41 @@ export async function handleEomCreateDashboardBackup(req, res, sheets) {
       return res.status(200).json({ success: true, cloudSnapshot: true, snapshotId: snap?.id || null });
     }
 
+    const sheetsApi = sheets || (await getSheetsClient());
     const now = new Date();
     const yy = String(now.getFullYear()).slice(2);
     const mm = String(now.getMonth() + 1).padStart(2, "0");
     const dd = String(now.getDate()).padStart(2, "0");
     const tabName = `${yy}${mm}${dd}`;
 
-    const backupMeta = await withRetry(() => sheets.spreadsheets.get({ spreadsheetId: backupSheetId, fields: "sheets.properties" }));
+    const backupMeta = await withRetry(() => sheetsApi.spreadsheets.get({ spreadsheetId: backupSheetId, fields: "sheets.properties" }));
     const existingSheet = backupMeta.data.sheets.find(s => s.properties.title === tabName);
     if (existingSheet) {
-      await withRetry(() => sheets.spreadsheets.batchUpdate({
+      await withRetry(() => sheetsApi.spreadsheets.batchUpdate({
         spreadsheetId: backupSheetId,
         requestBody: { requests: [{ deleteSheet: { sheetId: existingSheet.properties.sheetId } }] }
       }));
     }
 
     if (isVirtualClient) {
-      await withRetry(() => sheets.spreadsheets.batchUpdate({
+      await withRetry(() => sheetsApi.spreadsheets.batchUpdate({
         spreadsheetId: backupSheetId,
         requestBody: {
           requests: [{ addSheet: { properties: { title: tabName, index: 0 } } }]
         }
       }));
     } else {
-      const sourceMeta = await withRetry(() => sheets.spreadsheets.get({ spreadsheetId: clientSheetId, fields: "sheets.properties" }));
+      const sourceMeta = await withRetry(() => sheetsApi.spreadsheets.get({ spreadsheetId: clientSheetId, fields: "sheets.properties" }));
       const sourceSheet = sourceMeta.data.sheets.find(s => s.properties.title === "Dashboard");
       if (!sourceSheet) return res.status(400).json({ success: false, error: "Client dashboard configuration not found." });
       const sourceSheetId = sourceSheet.properties.sheetId;
 
-      const copyResp = await withRetry(() => sheets.spreadsheets.sheets.copyTo({
+      const copyResp = await withRetry(() => sheetsApi.spreadsheets.sheets.copyTo({
         spreadsheetId: clientSheetId, sheetId: sourceSheetId, requestBody: { destinationSpreadsheetId: backupSheetId }
       }));
       const newSheetId = copyResp.data.sheetId;
 
-      await withRetry(() => sheets.spreadsheets.batchUpdate({
+      await withRetry(() => sheetsApi.spreadsheets.batchUpdate({
         spreadsheetId: backupSheetId,
         requestBody: {
           requests: [{ updateSheetProperties: { properties: { sheetId: newSheetId, title: tabName, index: 0 }, fields: "title,index" } }]
@@ -2691,7 +2787,7 @@ export async function handleEomCreateDashboardBackup(req, res, sheets) {
 
     return res.status(200).json({ success: true, tabName });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -2713,6 +2809,10 @@ export async function handleEomMarkMonthActual(req, res, sheets) {
       spreadsheetId: perfClientSheetId,
     }).catch(() => null);
     const useDirectPerf = isDirectRelationalWriteEnabled(perfCtx, "inputs");
+    const isPureRelPerf = Boolean(
+      perfCtx?.clientId &&
+        (perfCtx.phase9CalcMode === "pure_relational" || perfCtx.gridStorageRetired)
+    );
 
     let headers = [];
     if (useDirectPerf) {
@@ -2720,9 +2820,14 @@ export async function handleEomMarkMonthActual(req, res, sheets) {
       if (Array.isArray(perfBp?.data?.values_grid?.[0]) && perfBp.data.values_grid[0].length > 0) {
         headers = perfBp.data.values_grid[0];
       }
+      if (!hasAllFyHeaderMonths_(headers) && isPureRelPerf) {
+        const tki = await loadTenantKeyInfo(perfCtx.clientId).catch(() => null);
+        headers = mergeCanonicalFyHeaderRow_(headers, tki);
+      }
     }
-    if (!headers.length) {
-      const headerResp = await sheets.spreadsheets.values.get({ spreadsheetId: perfClientSheetId, range: "Performance!1:1" });
+    if (!headers.length && !isPureRelPerf) {
+      const sheetsApi = sheets || (await getSheetsClient());
+      const headerResp = await sheetsApi.spreadsheets.values.get({ spreadsheetId: perfClientSheetId, range: "Performance!1:1" });
       headers = headerResp.data.values?.[0] || [];
     }
 
@@ -2744,11 +2849,12 @@ export async function handleEomMarkMonthActual(req, res, sheets) {
       });
     }
     if (!directRes?.handled) {
-      await sheets.spreadsheets.values.update({
+      const sheetsApi = sheets || (await getSheetsClient());
+      await sheetsApi.spreadsheets.values.update({
         spreadsheetId: perfClientSheetId, range: `Performance!${targetColLetter}2`,
         valueInputOption: "USER_ENTERED", requestBody: { values: [["Actual"]] },
       });
-      await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, perfCtx?.clientName || perfClientName).catch(() => { });
+      await flushImmediateAndScheduleBackgroundClientRecomputes(sheetsApi, perfCtx?.clientName || perfClientName).catch(() => { });
     }
 
     await invalidatePmaClientCache(perfClientSheetId, perfCtx?.masterSheetId || null, ["views", "dashboard", "jobs"]).catch(() => { });
@@ -2771,7 +2877,7 @@ export async function handleEomMarkMonthActual(req, res, sheets) {
       ...(isAdmin ? { targetCol: targetColLetter } : {}),
     });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -2828,6 +2934,10 @@ export async function handleEomMarkNbExclude(req, res, sheets) {
       spreadsheetId: clientSheetId,
     }).catch(() => null);
     const useDirectNb = isDirectRelationalWriteEnabled(nbCtx, "inputs");
+    const isPureRelNb = Boolean(
+      nbCtx?.clientId &&
+        (nbCtx.phase9CalcMode === "pure_relational" || nbCtx.gridStorageRetired)
+    );
 
     let headers = [];
     if (useDirectNb) {
@@ -2835,9 +2945,14 @@ export async function handleEomMarkNbExclude(req, res, sheets) {
       if (Array.isArray(nbBp?.data?.values_grid?.[0]) && nbBp.data.values_grid[0].length > 0) {
         headers = nbBp.data.values_grid[0];
       }
+      if (!hasAllFyHeaderMonths_(headers) && isPureRelNb) {
+        const tki = await loadTenantKeyInfo(nbCtx.clientId).catch(() => null);
+        headers = mergeCanonicalFyHeaderRow_(headers, tki);
+      }
     }
-    if (!headers.length) {
-      const headerResp = await sheets.spreadsheets.values.get({
+    if (!headers.length && !isPureRelNb) {
+      const sheetsApi = sheets || (await getSheetsClient());
+      const headerResp = await sheetsApi.spreadsheets.values.get({
         spreadsheetId: clientSheetId,
         range: "NBtoFind!1:1",
         valueRenderOption: "FORMATTED_VALUE"
@@ -2857,9 +2972,13 @@ export async function handleEomMarkNbExclude(req, res, sheets) {
     }
 
     const updates = [];
-    const directMonthlyValues = { [String(targetColIdx0)]: "No" };
-    const markedMonths = [];
+    const targetMonthlyKeyOrLetter = /^\d{4}-\d{2}$/.test(String(targetMonthKey || "").trim())
+      ? String(targetMonthKey).trim()
+      : columnIndexToLetter_(targetColIdx0 + 1);
     const targetColLetter = columnIndexToLetter_(targetColIdx0 + 1);
+    const directMonthlyValues = { [targetMonthlyKeyOrLetter]: "No" };
+    const directMonthlyLetters = { [targetColLetter]: "No" };
+    const markedMonths = [];
     updates.push({
       range: `NBtoFind!${targetColLetter}25`,
       values: [["No"]]
@@ -2876,11 +2995,15 @@ export async function handleEomMarkNbExclude(req, res, sheets) {
         });
       }
       const currentColLetter = columnIndexToLetter_(currentColIdx0 + 1);
+      const currentMonthlyKeyOrLetter = /^\d{4}-\d{2}$/.test(String(currentMonthKey || "").trim())
+        ? String(currentMonthKey).trim()
+        : currentColLetter;
       updates.push({
         range: `NBtoFind!${currentColLetter}25`,
         values: [["No"]]
       });
-      directMonthlyValues[String(currentColIdx0)] = "No";
+      directMonthlyValues[currentMonthlyKeyOrLetter] = "No";
+      directMonthlyLetters[currentColLetter] = "No";
       markedMonths.push(currentMonthLabel);
     }
 
@@ -2892,9 +3015,18 @@ export async function handleEomMarkNbExclude(req, res, sheets) {
         sheetRow: 25,
         monthlyValues: directMonthlyValues,
       });
+      if (directRes?.handled && Number(directRes.updated || 0) === 0) {
+        directRes = await saveNBToFindMonthlyValuesDirect({
+          clientName,
+          clientSheetId,
+          sheetRow: 25,
+          monthlyValues: directMonthlyLetters,
+        });
+      }
     }
     if (!directRes?.handled) {
-      await sheets.spreadsheets.values.batchUpdate({
+      const sheetsApi = sheets || (await getSheetsClient());
+      await sheetsApi.spreadsheets.values.batchUpdate({
         spreadsheetId: clientSheetId,
         requestBody: {
           valueInputOption: "USER_ENTERED",
@@ -2903,7 +3035,7 @@ export async function handleEomMarkNbExclude(req, res, sheets) {
       });
       const flushName = clientName || (await resolveSupabaseSheetContext({ spreadsheetId: clientSheetId }).catch(() => null))?.clientName || "";
       if (flushName) {
-        await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, flushName).catch(() => { });
+        await flushImmediateAndScheduleBackgroundClientRecomputes(sheetsApi, flushName).catch(() => { });
       }
     }
 
@@ -2937,7 +3069,7 @@ export async function handleEomMarkNbExclude(req, res, sheets) {
       ...(isAdmin ? { ranges: updates.map(u => u.range) } : {}),
     });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -3437,7 +3569,7 @@ export async function handleEomSeedFromChecklist(req, res, sheets) {
     });
   } catch (err) {
     console.error("❌ eom_seed_from_checklist error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -4212,7 +4344,8 @@ export async function handleEomPushOutgoings(req, res, sheets) {
           .slice(cStart, cStart + 6)
           .map((h) => (typeof h === "number" ? formatSerialDateIfNumeric(h) : (h ?? "")));
       } else {
-        const headersResp = await withRetry(() => sheets.spreadsheets.values.get({
+        const sheetsApi = sheets || (await getSheetsClient());
+        const headersResp = await withRetry(() => sheetsApi.spreadsheets.values.get({
           spreadsheetId: masterSheetId,
           range: headerRange,
           valueRenderOption: "FORMATTED_VALUE"
@@ -4247,7 +4380,8 @@ export async function handleEomPushOutgoings(req, res, sheets) {
     const checkboxRow = targetCols.map(col => resolvedSelectedCols.includes(col));
 
     if (!isPureRelMaster) {
-      await withRetry(() => sheets.spreadsheets.values.update({
+      const sheetsApi = sheets || (await getSheetsClient());
+      await withRetry(() => sheetsApi.spreadsheets.values.update({
         spreadsheetId: masterSheetId,
         range: checkboxRange,
         valueInputOption: "USER_ENTERED",
@@ -4344,7 +4478,7 @@ export async function handleEomPushOutgoings(req, res, sheets) {
     });
   } catch (err) {
     console.error("❌ eom_push_outgoings error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -4460,7 +4594,7 @@ export async function handleEomGetDefaultTasks(req, res, sheets) {
 
     return res.status(200).json({ success: true, defaultTasks: sanitizeEomTaskListForUser_(defaultTasks, isAdminSession) });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -4623,7 +4757,7 @@ export async function handleEomSaveDefaultTask(req, res, sheets) {
     }));
     return res.status(200).json({ success: true, defaultTaskId: newId });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -4680,7 +4814,7 @@ export async function handleEomDeleteDefaultTask(req, res, sheets) {
 
     return res.status(200).json({ success: true });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -4751,7 +4885,7 @@ export async function handleEomReorderDefaultTasks(req, res, sheets) {
     }
     return res.status(200).json({ success: true });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -4866,7 +5000,7 @@ export async function handleEomSeedDefaultTasksFromTemplates(req, res, sheets) {
 
     return res.status(200).json({ success: true, seededCount: newRows.length });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -5004,7 +5138,7 @@ export async function handleEomApplyDefaultTasks(req, res, sheets) {
     const result = await applyDefaultEomTasksToClient_(sheets, automationCommanderSheetId, clientName);
     return res.status(200).json(result);
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -5381,7 +5515,7 @@ export async function handleEomGetReportingData(req, res, sheets) {
     });
   } catch (err) {
     console.error("❌ handleEomGetReportingData error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -5553,7 +5687,7 @@ export async function handleEomSaveReportingConfig(req, res, sheets) {
     return res.status(200).json({ success: true, clientName });
   } catch (err) {
     console.error("❌ handleEomSaveReportingConfig error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -5599,7 +5733,7 @@ export async function handleEomSaveChartRef(req, res, sheets) {
     });
   } catch (err) {
     console.error("❌ handleEomSaveChartRef error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -5631,7 +5765,7 @@ export async function handleEomDeleteChartRef(req, res, sheets) {
     return res.status(200).json({ success: true, message: `Reference ${code} deleted successfully.` });
   } catch (err) {
     console.error("❌ handleEomDeleteChartRef error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -6380,7 +6514,7 @@ export async function handleEomRunReportingAction(req, res, sheets) {
     });
   } catch (err) {
     console.error("❌ handleEomRunReportingAction error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -7225,7 +7359,7 @@ export async function handleEomGetOverheadExpenses(req, res, sheets) {
     });
   } catch (err) {
     console.error("❌ handleEomGetOverheadExpenses error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -7246,7 +7380,7 @@ export async function handleEomPreviewOverheadExpenses(req, res) {
     });
   } catch (err) {
     console.error("❌ handleEomPreviewOverheadExpenses error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -7427,7 +7561,7 @@ export async function handleEomAddZeroBudgetCategory(req, res, sheets) {
     });
   } catch (err) {
     console.error("❌ handleEomAddZeroBudgetCategory error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -7480,8 +7614,9 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
       }
       rawRows = mgmtGrid.slice(371, 493).map((r) => (Array.isArray(r) ? r.slice(0, 6) : []));
     } else {
+      const sheetsApi = sheets || (await getSheetsClient());
       // Read MgmtRep!A372:F493 (from Supabase virtual grid or Google Sheet) to build the exact 122-row boolean column
-      const currentResp = await withRetry(() => sheets.spreadsheets.values.get({
+      const currentResp = await withRetry(() => sheetsApi.spreadsheets.values.get({
         spreadsheetId: mId,
         range: "MgmtRep!A372:F493",
         valueRenderOption: "UNFORMATTED_VALUE"
@@ -7515,7 +7650,8 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
 
     if (!supaCtx || supaCtx.masterMode !== "supabase") {
       try {
-        await withRetry(() => sheets.spreadsheets.values.update({
+        const sheetsApi = sheets || (await getSheetsClient());
+        await withRetry(() => sheetsApi.spreadsheets.values.update({
           spreadsheetId: mId,
           range: "MgmtRep!F372:F493",
           valueInputOption: "RAW",
@@ -7578,7 +7714,7 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
     });
   } catch (err) {
     console.error("❌ handleEomConfirmOverheadExpenses error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -8610,7 +8746,7 @@ export async function handleEomGetRevenueCheck(req, res, sheets) {
     });
   } catch (err) {
     console.error("❌ handleEomGetRevenueCheck error:", err);
-    return res.status(500).json({ success: false, error: sanitizeSpreadsheetTerms(err.message) });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -8821,7 +8957,7 @@ export async function handleEomRunRevenueComparison(req, res, sheets) {
     });
   } catch (err) {
     console.error("❌ handleEomRunRevenueComparison error:", err);
-    return res.status(500).json({ success: false, error: sanitizeSpreadsheetTerms(err.message) });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -8884,7 +9020,7 @@ export async function handleEomSaveRevenueCheckNotes(req, res, sheets) {
     return res.status(200).json({ success: true, comparison: stored });
   } catch (err) {
     console.error("❌ handleEomSaveRevenueCheckNotes error:", err);
-    return res.status(500).json({ success: false, error: sanitizeSpreadsheetTerms(err.message) });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -9008,7 +9144,7 @@ export async function handleEomPreviewMgmtReport(req, res, sheets) {
     });
   } catch (err) {
     console.error("❌ handleEomPreviewMgmtReport error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -9092,7 +9228,7 @@ export async function handleEomGetTemplateStyles(req, res, sheets) {
     });
   } catch (err) {
     console.error("❌ handleEomGetTemplateStyles error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -9156,7 +9292,7 @@ export async function handleEomSaveTemplateStyles(req, res, sheets) {
     });
   } catch (err) {
     console.error("❌ handleEomSaveTemplateStyles error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 
@@ -9189,7 +9325,7 @@ export async function handleEomResetTemplateStyles(req, res, sheets) {
     });
   } catch (err) {
     console.error("❌ handleEomResetTemplateStyles error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
 }
 

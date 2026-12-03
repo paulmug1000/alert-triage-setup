@@ -188,7 +188,8 @@ async function readClaudeUsageFromAcSheet_(sheets, acId) {
       usageRows: [],
     };
   }
-  const activeSheets = sheets || (await getSheetsClient().catch(() => null));
+  const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
+  const activeSheets = sheets || (!supaControlPlane ? await getSheetsClient().catch(() => null) : null);
   if (!activeSheets) {
     return {
       config: { hourlyLimit: 10, dailyLimit: 30, anomalyThreshold: 15 },
@@ -234,15 +235,23 @@ export async function getOrSeedClaudeUsageState_(sheets, automationCommanderShee
     console.warn("[getOrSeedClaudeUsageState_] Read error:", err.message);
   }
 
+  const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
   let seeded;
-  try {
-    seeded = await readClaudeUsageFromAcSheet_(sheets, automationCommanderSheetId);
-  } catch (sheetErr) {
-    console.warn("[getOrSeedClaudeUsageState_] AC sheet seed fallback:", sheetErr.message);
+  if (supaControlPlane && !sheets) {
     seeded = {
       config: { hourlyLimit: 10, dailyLimit: 30, anomalyThreshold: 15 },
       usageRows: [],
     };
+  } else {
+    try {
+      seeded = await readClaudeUsageFromAcSheet_(sheets, automationCommanderSheetId);
+    } catch (sheetErr) {
+      console.warn("[getOrSeedClaudeUsageState_] AC sheet seed fallback:", sheetErr.message);
+      seeded = {
+        config: { hourlyLimit: 10, dailyLimit: 30, anomalyThreshold: 15 },
+        usageRows: [],
+      };
+    }
   }
 
   const nowIso = new Date().toISOString();

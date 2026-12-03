@@ -28,6 +28,12 @@
 import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { CRM_PULSE_FIELDS, saveClientSettings } from "./clientSettingsService.js";
+import { resolveSupabaseSheetContext } from "./masterEngineService.js";
+import {
+  preloadClientRelationalMasterBundle,
+  reconstructRelationalMasterTabFromBundle,
+} from "./relationalMasterService.js";
+import { loadTenantKeyInfo, CRM_LIST_FIELD_KEYS_ORDER } from "./tenantKeyInfoService.js";
 
 /**
  * Known standard headers across supported CRMs for high-confidence mapping.
@@ -236,42 +242,86 @@ export async function suggestCrmMappings({ clientName, masterSheetId }) {
   }
   const unwrappedId = unwrapSheetId(String(masterSheetId).trim());
   const cleanMasterId = extractSheetIdFromUrl(unwrappedId) || unwrappedId;
-  const sheets = await getSheetsClient();
+  const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: cleanMasterId }).catch(() => null);
+  const isPureRel = Boolean(
+    supaCtx?.clientId &&
+    (supaCtx.masterMode === "supabase" ||
+      supaCtx.masterReadMode === "relational" ||
+      supaCtx.gridStorageRetired ||
+      supaCtx.phase9CalcMode === "pure_relational")
+  );
 
-  // 1. Fetch available CRM headers and up to 150 rows of data from DataFromCRM!A1:ZZ150
-  // Also read existing CRMList mappings (CRMList!AB2:AN2, CRMList!A2:M2, CRMList!DD2:DH2, CRMList!EE2)
-  const [dataResp, crmListResp] = await Promise.all([
-    withRetry(() => sheets.spreadsheets.values.get({
-      spreadsheetId: cleanMasterId,
-      range: "DataFromCRM!A1:ZZ150"
-    })).catch(() => ({ data: { values: [] } })),
-    withRetry(() => sheets.spreadsheets.values.batchGet({
-      spreadsheetId: cleanMasterId,
-      ranges: [
-        "CRMList!AB2:AN2",
-        "CRMList!A2:M2",
-        "CRMList!DD2:DH2",
-        "CRMList!EE2"
-      ]
-    })).catch(() => ({ data: { valueRanges: [] } }))
-  ]);
+  let rawRows = [];
+  let existingMappedCols = [];
+  let existingFormatRules = [];
+  let existingConfirmedLikelihood = "";
+  let existingConfirmedStatus = "";
+  let existingConfirmedOperator = "Or";
+  let existingPipelineExcluded = "";
 
-  const rawRows = dataResp.data.values || [];
+  if (isPureRel) {
+    const [bundle, tki] = await Promise.all([
+      preloadClientRelationalMasterBundle(supaCtx, { source: "db", tabs: ["DataFromCRM"] }),
+      loadTenantKeyInfo(supaCtx.clientId).catch(() => null),
+    ]);
+    const dfcGrid = await reconstructRelationalMasterTabFromBundle(bundle, "DataFromCRM", supaCtx);
+    rawRows = Array.isArray(dfcGrid) ? dfcGrid.slice(0, 150) : [];
+
+    const crmRow2 = bundle?.config?.crm_list_config?.headerRows?.[1];
+    if (Array.isArray(crmRow2)) {
+      for (let c = 27; c <= 39; c++) existingMappedCols.push(String(crmRow2[c] || "").trim());
+      for (let c = 0; c <= 12; c++) existingFormatRules.push(String(crmRow2[c] || "").trim());
+      existingConfirmedLikelihood = String(crmRow2[107] || "").trim();
+      existingConfirmedStatus = String(crmRow2[109] || "").trim();
+      existingConfirmedOperator = String(crmRow2[111] || "Or").trim();
+      existingPipelineExcluded = String(crmRow2[134] || "").trim();
+    } else if (tki) {
+      const fm = tki.crm_field_mappings && typeof tki.crm_field_mappings === "object" ? tki.crm_field_mappings : {};
+      existingMappedCols = CRM_LIST_FIELD_KEYS_ORDER.map((k) => String(fm[k]?.crmField || "").trim());
+      existingFormatRules = CRM_LIST_FIELD_KEYS_ORDER.map((k) => String(fm[k]?.formatRule || "").trim());
+      const jd = tki.automation_config?.crmJobDefinitions || {};
+      existingConfirmedLikelihood = String(jd.confirmedLikelihood || "").trim();
+      existingConfirmedStatus = String(jd.confirmedStatus || "").trim();
+      existingConfirmedOperator = String(jd.confirmedOperator || "Or").trim();
+      existingPipelineExcluded = String(jd.pipelineExcludedStatuses || "").trim();
+    }
+  } else {
+    const sheets = await getSheetsClient();
+
+    // 1. Fetch available CRM headers and up to 150 rows of data from DataFromCRM!A1:ZZ150
+    // Also read existing CRMList mappings (CRMList!AB2:AN2, CRMList!A2:M2, CRMList!DD2:DH2, CRMList!EE2)
+    const [dataResp, crmListResp] = await Promise.all([
+      withRetry(() => sheets.spreadsheets.values.get({
+        spreadsheetId: cleanMasterId,
+        range: "DataFromCRM!A1:ZZ150"
+      })).catch(() => ({ data: { values: [] } })),
+      withRetry(() => sheets.spreadsheets.values.batchGet({
+        spreadsheetId: cleanMasterId,
+        ranges: [
+          "CRMList!AB2:AN2",
+          "CRMList!A2:M2",
+          "CRMList!DD2:DH2",
+          "CRMList!EE2"
+        ]
+      })).catch(() => ({ data: { valueRanges: [] } }))
+    ]);
+
+    rawRows = dataResp.data.values || [];
+    const valRanges = crmListResp.data.valueRanges || [];
+    existingMappedCols = (valRanges[0]?.values?.[0] || []).map(c => String(c || "").trim());
+    existingFormatRules = (valRanges[1]?.values?.[0] || []).map(c => String(c || "").trim());
+    const dd2dh2 = valRanges[2]?.values?.[0] || [];
+    existingConfirmedLikelihood = String(dd2dh2[0] || "").trim();
+    existingConfirmedStatus = String(dd2dh2[2] || "").trim();
+    existingConfirmedOperator = String(dd2dh2[4] || "Or").trim();
+    existingPipelineExcluded = String(valRanges[3]?.values?.[0]?.[0] || "").trim();
+  }
+
   const rawHeaders = (rawRows[0] || []).map(h => String(h || "").trim());
   const sampleDataRows = rawRows.slice(1);
 
   // Available non-empty headers
   const availableHeaders = rawHeaders.filter(Boolean);
-
-  // Read existing mappings
-  const valRanges = crmListResp.data.valueRanges || [];
-  const existingMappedCols = (valRanges[0]?.values?.[0] || []).map(c => String(c || "").trim());
-  const existingFormatRules = (valRanges[1]?.values?.[0] || []).map(c => String(c || "").trim());
-  const dd2dh2 = valRanges[2]?.values?.[0] || [];
-  const existingConfirmedLikelihood = String(dd2dh2[0] || "").trim();
-  const existingConfirmedStatus = String(dd2dh2[2] || "").trim();
-  const existingConfirmedOperator = String(dd2dh2[4] || "Or").trim();
-  const existingPipelineExcluded = String(valRanges[3]?.values?.[0]?.[0] || "").trim();
 
   // Column inspection cache (index in rawHeaders -> inspected details)
   const columnDataMap = new Map();

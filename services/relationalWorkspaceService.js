@@ -272,7 +272,7 @@ export function formatExcelSerialOrDateText_(val) {
   return String(val ?? "").trim();
 }
 
-export function applyNormalizedCellWrite_(targetObj, formulaObj, key, tabName, r0, c0, rawInput) {
+export function applyNormalizedCellWrite_(targetObj, formulaObj, key, tabName, r0, c0, rawInput, { preserveFormulaEscape = false } = {}) {
   const strRaw = rawInput === null || rawInput === undefined ? "" : rawInput;
   const isEscapedText = typeof strRaw === "string" && strRaw.startsWith("'");
   if (!isEscapedText && typeof strRaw === "string" && strRaw.trim().startsWith("=")) {
@@ -280,8 +280,9 @@ export function applyNormalizedCellWrite_(targetObj, formulaObj, key, tabName, r
     if (DANGEROUS_FORMULA_FN_RE.test(cleanF)) {
       delete formulaObj[key];
       delete formulaObj[`fg:${key}`];
-      targetObj[key] = cleanF;
-      return { value: cleanF, formula: "" };
+      const safeLit = preserveFormulaEscape ? `'${cleanF}` : cleanF;
+      targetObj[key] = safeLit;
+      return { value: safeLit, formula: "" };
     }
     formulaObj[key] = cleanF;
     delete formulaObj[`fg:${key}`];
@@ -292,7 +293,7 @@ export function applyNormalizedCellWrite_(targetObj, formulaObj, key, tabName, r
   delete formulaObj[key];
   delete formulaObj[`fg:${key}`];
   const stored = normalizeCellForStorage("client", tabName, r0, c0, strRaw, "USER_ENTERED", null, null);
-  const finalVal =
+  let finalVal =
     stored === null || stored === undefined
       ? ""
       : isEscapedText
@@ -300,6 +301,9 @@ export function applyNormalizedCellWrite_(targetObj, formulaObj, key, tabName, r
         : typeof stored === "string" && stored.startsWith("=")
           ? ""
           : stored;
+  if (preserveFormulaEscape && typeof finalVal === "string" && /^[\s'’]*[=+\-@]/.test(finalVal) && isNaN(Number(finalVal.trim()))) {
+    finalVal = sanitizeFormulaInput(finalVal);
+  }
   if (finalVal === "") {
     delete targetObj[key];
   } else {
@@ -351,13 +355,22 @@ export async function getLiveClientTabGrid_(
         });
         const { valuesGrid, notesGrid } = reconstructRelationalTabFromBundle(bundle, tabName);
         if (Array.isArray(valuesGrid) && valuesGrid.length > 0) {
+          const formulasGrid = valuesGrid.map((row) =>
+            Array.isArray(row)
+              ? row.map((cell) =>
+                  typeof cell === "string" && /^[\s'’]*[=+\-@]/.test(cell) && isNaN(Number(cell.trim()))
+                    ? sanitizeFormulaInput(cell)
+                    : cell
+                )
+              : row
+          );
           return {
             data: {
               tab_name: tabName,
               row_count: valuesGrid.length,
               col_count: Array.isArray(valuesGrid[0]) ? valuesGrid[0].length : 0,
               values_grid: valuesGrid,
-              formulas_grid: valuesGrid,
+              formulas_grid: formulasGrid,
               notes_grid: notesGrid || {},
             },
           };
@@ -898,7 +911,7 @@ export async function saveEmployeeDataDirect({
     sanitizeFormulaInput(employeeData.pension ?? ""),
   ];
   for (let c = 0; c <= 8; c++) {
-    applyNormalizedCellWrite_(rawScalars, customFormulas, String(c), "Salaries", r0, c, colInputs[c]);
+    applyNormalizedCellWrite_(rawScalars, customFormulas, String(c), "Salaries", r0, c, colInputs[c], { preserveFormulaEscape: true });
     if (c === 0 || c === 1) {
       delete customFormulas[String(c)];
       delete customFormulas[`fg:${c}`];
@@ -1078,7 +1091,7 @@ export async function saveSalaryAmountOverrideDirect({
   for (let i = 0; i < amounts.length; i++) {
     const colIdx = startColIdx + i;
     const rawV = sanitizeFormulaInput(amounts[i] === null || amounts[i] === undefined ? "" : amounts[i]);
-    applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, rawV);
+    applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, rawV, { preserveFormulaEscape: true });
   }
 
   const split = splitEntityFormulasAndNotes({
@@ -4510,13 +4523,41 @@ export async function saveNBToFindMonthlyValuesDirect({
     existing = await ensureNbToFindRowDirect_(supabase, sbCtx);
   }
 
-  const nbtfYmToCol = ymLookups?.NBtoFind?.ymToCol || new Map();
-  const nbtfColToYm = ymLookups?.NBtoFind?.colToYm || new Map();
+  const nbtfYmToCol = new Map(ymLookups?.NBtoFind?.ymToCol || []);
+  const nbtfColToYm = new Map(ymLookups?.NBtoFind?.colToYm || []);
+  if ((nbtfYmToCol.size < 36 || nbtfColToYm.size < 36) && sbCtx?.clientId) {
+    try {
+      const {
+        loadTenantKeyInfo,
+        computeFyCalendar,
+        MONTHLY_36_BAND_COLS,
+        ymToMonthlyTabColIdx,
+        monthlyTabColIdxToYm,
+      } = await import("./tenantKeyInfoService.js");
+      const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase });
+      const fyCal = tki?.fyCalendar || (tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date) : null);
+      if (fyCal?.months?.length) {
+        for (const m of fyCal.months) {
+          if (!m?.ym) continue;
+          const colIdx = ymToMonthlyTabColIdx(m.ym, fyCal);
+          if (colIdx >= 0 && !nbtfYmToCol.has(m.ym)) {
+            nbtfYmToCol.set(m.ym, colIdx);
+          }
+        }
+        for (const colIdx of MONTHLY_36_BAND_COLS) {
+          const ym = monthlyTabColIdxToYm(colIdx, fyCal);
+          if (ym && !nbtfColToYm.has(colIdx)) {
+            nbtfColToYm.set(colIdx, ym);
+          }
+        }
+      }
+    } catch { }
+  }
 
   const rawCells = existing.raw_cells && typeof existing.raw_cells === "object" ? { ...existing.raw_cells } : {};
   const { customFormulas, cellNotes: notesMap } = hydrateEntityFormulasAndNotes_(existing, {
     entityType: "nb_to_find",
-    ymLookup: ymLookups?.NBtoFind,
+    ymLookup: { ymToCol: nbtfYmToCol, colToYm: nbtfColToYm },
   });
 
   const revTargets = resolveSemanticMonthlyColMap_(existing, "ym_manual_revenue_targets", "manual_revenue_targets", nbtfYmToCol);
@@ -4611,7 +4652,7 @@ export async function createCashAdjustmentBatchWriter_({
 }) {
   const [
     { checkPhase8efSchemaStatus },
-    { checkPhase9FoundationSchemaStatus, computeFyCalendar, loadTenantKeyInfo },
+    { checkPhase9FoundationSchemaStatus, computeFyCalendar, loadTenantKeyInfo, cashColIdxToYm },
     { compileA1FormulaToSemantic },
     { isCanonicalCashBlueprintFormula },
   ] = await Promise.all([
@@ -4639,9 +4680,7 @@ export async function createCashAdjustmentBatchWriter_({
   if (!fyCalendar && sbCtx?.clientId) {
     try {
       const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase });
-      if (tki?.fy_start_date) {
-        fyCalendar = computeFyCalendar(tki.fy_start_date);
-      }
+      fyCalendar = tki?.fyCalendar || (tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date) : null);
     } catch {
       fyCalendar = null;
     }
@@ -4694,7 +4733,7 @@ export async function createCashAdjustmentBatchWriter_({
   const getOrInitAdj = (rowNum, colIdx) => {
     const key = `${rowNum}:${colIdx}`;
     if (pendingByKey.has(key)) return pendingByKey.get(key);
-    const derivedYm = parseHeaderYearMonth_(headerRow[colIdx]);
+    const derivedYm = parseHeaderYearMonth_(headerRow[colIdx]) || cashColIdxToYm(colIdx, fyCalendar);
     const derivedLineKey = String(cashValuesGrid[rowNum - 1]?.[0] ?? "").trim();
     const sem = buildCashSemanticKeys_({ rowNum, colIdx, lineKey: derivedLineKey, periodYm: derivedYm });
     const sk = `${sem.section_key}::${sem.period_ym}::${sem.semantic_line_key}`;
@@ -4775,7 +4814,7 @@ export async function createCashAdjustmentBatchWriter_({
     }
   };
 
-  return { getOrInitAdj, flush, compileCashSemanticFormula, cashSemanticReady };
+  return { getOrInitAdj, flush, compileCashSemanticFormula, cashSemanticReady, fyCalendar, cashColIdxToYm };
 }
 
 export async function saveCashBatchDirect({
@@ -4881,7 +4920,7 @@ export async function saveCashBatchDirect({
     return { handled: true, success: true, savedValuesCount: 0, savedNotesCount: 0, clientName: sbCtx.clientName };
   }
 
-  const { getOrInitAdj, flush, compileCashSemanticFormula, cashSemanticReady } = await createCashAdjustmentBatchWriter_({
+  const { getOrInitAdj, flush, compileCashSemanticFormula, cashSemanticReady, fyCalendar, cashColIdxToYm } = await createCashAdjustmentBatchWriter_({
     supabase,
     sbCtx,
     existingRows: adjResp.data || [],
@@ -4893,7 +4932,7 @@ export async function saveCashBatchDirect({
     const rec = getOrInitAdj(vItem.rowNum, vItem.colIdx);
     const tmpValObj = {};
     const tmpFormObj = {};
-    const norm = applyNormalizedCellWrite_(tmpValObj, tmpFormObj, "v", "Cash", vItem.rowNum - 1, vItem.colIdx, vItem.value);
+    const norm = applyNormalizedCellWrite_(tmpValObj, tmpFormObj, "v", "Cash", vItem.rowNum - 1, vItem.colIdx, vItem.value, { preserveFormulaEscape: true });
     if (norm.formula) {
       delete rec._preserveTombstone;
       rec.formula = norm.formula;
@@ -4943,7 +4982,7 @@ export async function saveCashBatchDirect({
   const row36Cols = preserveBankBreakdown ? [] : validValues.filter((v) => v.rowNum === 36);
   if (row36Cols.length > 0) {
     for (const u of row36Cols) {
-      const mKey = parseHeaderYearMonth_(headerRow[u.colIdx]);
+      const mKey = parseHeaderYearMonth_(headerRow[u.colIdx]) || cashColIdxToYm(u.colIdx, fyCalendar);
       if (mKey) {
         await deleteClientCashBankBreakdownMonth({
           clientName: sbCtx.clientName,
@@ -5280,7 +5319,10 @@ export async function updatePerformanceInputCellDirect({
     valuesOnly: false,
     includeNotes: true,
   }).catch(() => ({ data: null }));
-  const isPureRelFin = sbCtx.financialsMode === "relational" || sbCtx.phase9CalcMode === "pure_relational";
+  const isPureRelFin =
+    sbCtx.financialsMode === "relational" ||
+    sbCtx.phase9CalcMode === "pure_relational" ||
+    sbCtx.gridStorageRetired === true;
   if (!bp && !isPureRelFin) return { handled: false };
 
   const valuesGrid = Array.isArray(bp?.values_grid) ? bp.values_grid.map((r) => (Array.isArray(r) ? [...r] : [])) : [];
@@ -5297,6 +5339,7 @@ export async function updatePerformanceInputCellDirect({
 
   const rawStr = value === null || value === undefined ? "" : value;
   const isFormulaCandidate = typeof rawStr === "string" && rawStr.trim().startsWith("=");
+  const isTriggerLike = typeof rawStr === "string" && /^[\s'’]*[=+\-@]/.test(rawStr) && isNaN(Number(rawStr.trim()));
   const isFormulaWrite = isFormulaCandidate && !DANGEROUS_FORMULA_FN_RE.test(rawStr);
   if (isFormulaWrite) {
     const cleanFormula = rawStr.trim();
@@ -5308,7 +5351,7 @@ export async function updatePerformanceInputCellDirect({
       : normalizeCellForStorage("client", "Performance", r0, targetCol, sanitized, "USER_ENTERED", null, null);
     const rawStored = normalized === null || normalized === undefined ? "" : normalized;
     const storedVal =
-      typeof rawStored === "string" && rawStored.trim().startsWith("=")
+      typeof rawStored === "string" && /^[\s'’]*[=+\-@]/.test(rawStored) && isNaN(Number(rawStored.trim()))
         ? sanitizeFormulaInput(rawStored)
         : rawStored;
     valuesGrid[r0][targetCol] = storedVal;
@@ -5316,8 +5359,7 @@ export async function updatePerformanceInputCellDirect({
   }
 
   const supabase = getSupabaseAdmin();
-  if (supabase && sbCtx.financialsMode === "relational") {
-    const updatedRow = Array.isArray(valuesGrid[r0]) ? [...valuesGrid[r0]] : [];
+  if (supabase && isPureRelFin) {
     const sliceFixed = (arr, start, count) => {
       const out = [];
       for (let i = 0; i < count; i++) {
@@ -5326,9 +5368,9 @@ export async function updatePerformanceInputCellDirect({
       }
       return out;
     };
-    const parseTotalOrNull = (primaryCol, altCol) => {
+    const parseTotalOrNull = (arr, primaryCol, altCol) => {
       for (const c of [primaryCol, altCol]) {
-        const raw = updatedRow[c];
+        const raw = arr[c];
         if (typeof raw === "number" && Number.isFinite(raw)) return raw;
         let s = String(raw ?? "").replace(/[£$€,\s]/g, "").trim();
         if (!s) continue;
@@ -5344,12 +5386,22 @@ export async function updatePerformanceInputCellDirect({
     };
     const { data: existingStmt, error: stFetchErr } = await supabase
       .from("pulse_financial_statements")
-      .select("id, section, line_label")
+      .select("id, section, line_label, raw_row")
       .eq("client_id", sbCtx.clientId)
       .eq("statement_type", "performance")
       .eq("row_index", targetRow)
       .maybeSingle();
     if (stFetchErr) throw new Error(`Failed loading Performance row ${targetRow}: ${stFetchErr.message}`);
+
+    const updatedRow = Array.isArray(valuesGrid[r0]) ? [...valuesGrid[r0]] : [];
+    if (!bp && Array.isArray(existingStmt?.raw_row)) {
+      for (let ci = 0; ci < existingStmt.raw_row.length; ci++) {
+        if (ci !== targetCol && (updatedRow[ci] === undefined || updatedRow[ci] === "")) {
+          updatedRow[ci] = existingStmt.raw_row[ci];
+        }
+      }
+      updatedRow[targetCol] = valuesGrid[r0][targetCol];
+    }
 
     const DEFAULT_PERF_ROW_META = {
       2: { section: "header", line_label: "Forecast / Actual" },
@@ -5366,11 +5418,11 @@ export async function updatePerformanceInputCellDirect({
       section: existingStmt?.section || defaultMeta.section,
       line_label: existingStmt?.line_label || String(updatedRow[0] || defaultMeta.line_label).trim(),
       fy1_months: sliceFixed(updatedRow, 6, 12),
-      fy1_total: parseTotalOrNull(18, 19),
+      fy1_total: parseTotalOrNull(updatedRow, 18, 19),
       fy2_months: sliceFixed(updatedRow, 21, 12),
-      fy2_total: parseTotalOrNull(33, 34),
+      fy2_total: parseTotalOrNull(updatedRow, 33, 34),
       fy3_months: sliceFixed(updatedRow, 36, 12),
-      fy3_total: parseTotalOrNull(48, 49),
+      fy3_total: parseTotalOrNull(updatedRow, 48, 49),
       raw_row: updatedRow,
       updated_at: nowIso,
     };
@@ -5386,12 +5438,22 @@ export async function updatePerformanceInputCellDirect({
       .maybeSingle();
     const prevTabMeta = finCfg?.tab_meta && typeof finCfg.tab_meta === "object" ? finCfg.tab_meta : {};
     const prevPerfFormulas = prevTabMeta?.Performance?.formulas_grid;
-    if (isFormulaWrite || isFormulaCandidate || (Array.isArray(prevPerfFormulas) && prevPerfFormulas.length > 0)) {
+    if (isFormulaWrite || isFormulaCandidate || isTriggerLike || (Array.isArray(prevPerfFormulas) && prevPerfFormulas.length > 0)) {
+      const mergedFormulasGrid =
+        Array.isArray(prevPerfFormulas) && prevPerfFormulas.length > 0
+          ? prevPerfFormulas.map((r) => (Array.isArray(r) ? [...r] : []))
+          : formulasGrid.map((r) => (Array.isArray(r) ? [...r] : []));
+      while (mergedFormulasGrid.length <= r0) mergedFormulasGrid.push([]);
+      while (mergedFormulasGrid[r0].length <= targetCol) mergedFormulasGrid[r0].push("");
+      mergedFormulasGrid[r0][targetCol] = formulasGrid[r0][targetCol];
       const nextTabMeta = {
         ...prevTabMeta,
         Performance: {
           ...(prevTabMeta.Performance || {}),
-          formulas_grid: formulasGrid,
+          present: true,
+          row_count: Math.max(Number(prevTabMeta?.Performance?.row_count) || 0, mergedFormulasGrid.length),
+          col_count: Math.max(Number(prevTabMeta?.Performance?.col_count) || 0, mergedFormulasGrid[r0].length),
+          formulas_grid: mergedFormulasGrid,
           updated_at: nowIso,
         },
       };

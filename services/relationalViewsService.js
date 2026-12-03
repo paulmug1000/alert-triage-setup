@@ -1111,7 +1111,8 @@ export async function addZeroBudgetCategoriesDirect({
         "Budget",
         op.sheetRow - 1,
         0,
-        formatTextForSheetUserEntered(sanitizeFormulaInput(op.category))
+        formatTextForSheetUserEntered(sanitizeFormulaInput(op.category)),
+        { preserveFormulaEscape: true }
       );
       delete customFormulas["0"];
       delete customFormulas["fg:0"];
@@ -1235,7 +1236,7 @@ export async function saveCashflowReconCellsDirect({
     const rec = getOrInitAdj(rowNum, colIdx);
     const tmpValObj = {};
     const tmpFormObj = {};
-    const norm = applyNormalizedCellWrite_(tmpValObj, tmpFormObj, "v", "Cash", rowNum - 1, colIdx, safeValue);
+    const norm = applyNormalizedCellWrite_(tmpValObj, tmpFormObj, "v", "Cash", rowNum - 1, colIdx, safeValue, { preserveFormulaEscape: true });
     if (norm.formula) {
       delete rec._preserveTombstone;
       rec.formula = norm.formula;
@@ -1258,13 +1259,9 @@ export async function saveCashflowReconCellsDirect({
       }
       const CASH_USER_ADJ_ROWS = new Set([7, 9, 11, 13, 15, 17, 20, 22, 25, 27, 29, 30, 36]);
       const isClearedCoreRow = norm.value === "" && !CASH_USER_ADJ_ROWS.has(rowNum);
-      if (isClearedCoreRow) {
-        rec._preserveTombstone = true;
-        rec.raw_value = "";
-      } else {
-        delete rec._preserveTombstone;
-        rec.raw_value = norm.value === "" ? null : norm.value;
-      }
+      if (isClearedCoreRow) rec._preserveTombstone = true;
+      else delete rec._preserveTombstone;
+      rec.raw_value = norm.value === "" ? (isClearedCoreRow ? "" : null) : norm.value;
       rec.numeric_value = norm.value === "" ? null : parseNullableNumeric_(norm.value);
     }
   }

@@ -11,7 +11,7 @@ import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../.
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { assertSetupClientSheetBinding, canAccessPma, isReadOnlySession } from "../../../services/userPermissions.js";
 import { getMasterKeyInfoSettings, saveMasterKeyInfoSettings } from "../../../services/setupService.js";
-import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import { assertTrustedOrigin } from "../../../utils/helpers.js";
 
 export default async function handler(req, res) {
   const sessionUser = await resolveLiveSessionUser(req, res);
@@ -48,7 +48,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true, settings });
     } catch (err) {
       console.error("GET /api/setup/keyinfo error:", err);
-      return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.") });
+      return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : "Request failed." });
     }
   }
 
@@ -80,7 +80,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true, settings: updated });
     } catch (err) {
       console.error("POST /api/setup/keyinfo error:", err);
-      return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.") });
+      return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : "Request failed." });
     }
   }
 

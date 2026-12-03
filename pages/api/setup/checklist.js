@@ -11,6 +11,7 @@ import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../.
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { assertSetupClientSheetBinding, canAccessPma, isReadOnlySession } from "../../../services/userPermissions.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
+import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { getClientChecklistState, updateClientChecklistTask } from "../../../services/setupService.js";
 import { sanitizeSpreadsheetTerms, assertTrustedOrigin } from "../../../utils/helpers.js";
 
@@ -85,7 +86,7 @@ export default async function handler(req, res) {
     return res.status(429).json({ success: false, error: "Too many requests. Please slow down." });
   }
 
-  const sheets = await getSheetsClient();
+  const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
 
   if (req.method === "GET") {
     const { clientName, masterSheetId } = req.query;
@@ -107,7 +108,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true, ...sanitizeChecklistStateForUser(state, sessionUser) });
     } catch (err) {
       console.error("GET /api/setup/checklist error:", err);
-      return res.status(500).json({ success: false, error: sessionUser?.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.") });
+      return res.status(500).json({ success: false, error: sessionUser?.isAdmin ? err.message : "Request failed." });
     }
   }
 
@@ -144,7 +145,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true, ...sanitizeChecklistStateForUser(updatedState, sessionUser) });
     } catch (err) {
       console.error("POST /api/setup/checklist error:", err);
-      return res.status(500).json({ success: false, error: sessionUser?.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.") });
+      return res.status(500).json({ success: false, error: sessionUser?.isAdmin ? err.message : "Request failed." });
     }
   }
 

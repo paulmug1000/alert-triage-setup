@@ -10,6 +10,7 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { isUserAuthorizedForClient, isReadOnlySession } from "../../../services/userPermissions.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
+import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { saveScriptIdsToTracker } from "../../../services/setupService.js";
 import { assertTrustedOrigin } from "../../../utils/helpers.js";
 
@@ -43,7 +44,7 @@ export default async function handler(req, res) {
   }
 
   try {
-    const sheets = await getSheetsClient();
+    const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
     const result = await saveScriptIdsToTracker(sheets, {
       clientName,
       clientScriptId,

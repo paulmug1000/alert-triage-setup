@@ -11,6 +11,7 @@ import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../.
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { assertSetupClientSheetBinding, isReadOnlySession } from "../../../services/userPermissions.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
+import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { saveDeploymentUrl } from "../../../services/setupService.js";
 import { assertTrustedOrigin } from "../../../utils/helpers.js";
 
@@ -41,7 +42,7 @@ export default async function handler(req, res) {
   }
 
   try {
-    const sheets = await getSheetsClient();
+    const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
       clientName,
       masterSheetId: masterSheetId || "",

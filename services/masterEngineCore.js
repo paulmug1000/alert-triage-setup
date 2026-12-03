@@ -394,9 +394,13 @@ export function applyWriteToGrid2D_(
           nextGrid,
           notesGrid
         );
-        // Never persist an unevaluated formula string ("=...") into values_grid; formulas belong in formulas_grid only.
+        // Never persist an unevaluated formula string ("=...") into values_grid unless caller explicitly escaped it with "'=".
+        const isEscapedLiteral = typeof val === "string" && val.startsWith("'");
         nextGrid[targetR][targetC] =
-          valueInputOption !== "RAW" && typeof normalized === "string" && normalized.startsWith("=")
+          valueInputOption !== "RAW" &&
+          !isEscapedLiteral &&
+          typeof normalized === "string" &&
+          normalized.startsWith("=")
             ? ""
             : normalized;
       }

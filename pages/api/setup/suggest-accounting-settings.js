@@ -13,11 +13,12 @@ import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../.
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { isUserAuthorizedForClient, assertSetupClientSheetBinding, canAccessPma, isReadOnlySession } from "../../../services/userPermissions.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
+import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import {
   suggestAccountingSettings,
   applyAccountingSettings
 } from "../../../services/accountingSuggestionsService.js";
-import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import { assertTrustedOrigin } from "../../../utils/helpers.js";
 
 export const config = {
   maxDuration: 120,
@@ -49,7 +50,7 @@ export default async function handler(req, res) {
       return res.status(403).json({ success: false, error: "Access denied to this client." });
     }
     if (masterSheetId) {
-      const sheets = await getSheetsClient();
+      const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
       const binding = await assertSetupClientSheetBinding(sessionUser, { clientName, masterSheetId, sheets });
       if (!binding.authorized) {
         return res.status(binding.status || 403).json({ success: false, error: binding.error || "Access denied to this client." });
@@ -61,7 +62,7 @@ export default async function handler(req, res) {
       return res.status(200).json(suggestions);
     } catch (err) {
       console.error("GET /api/setup/suggest-accounting-settings error:", err);
-      return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.") });
+      return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : "Request failed." });
     }
   }
 
@@ -76,7 +77,7 @@ export default async function handler(req, res) {
     }
 
     if (masterSheetId) {
-      const sheets = await getSheetsClient();
+      const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
       const binding = await assertSetupClientSheetBinding(sessionUser, { clientName, masterSheetId, sheets });
       if (!binding.authorized) {
         return res.status(binding.status || 403).json({ success: false, error: binding.error || "Access denied to this client." });

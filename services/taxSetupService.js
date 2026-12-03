@@ -1336,16 +1336,19 @@ export async function saveInitialTaxSetupData({
       else adjToInsert.push(rec);
     };
 
-    // Guard against statementsCalc.js isCanonicalCashBlueprintFormula (,0) matching when corpTaxAmount === 0
+    // Guard against statementsCalc.js isCanonicalCashBlueprintFormula (,0) matching when corpTaxAmount === 0 in Standard mode,
+    // while retaining the live Transfers formula (=if(KeyInfo!$B$10="Transfers",-Performance!N63,0)) in Transfers mode.
+    const isTransfersMethod = String(tki?.tax_payment_method || "Standard").trim().toLowerCase() === "transfers";
+    const keepTransfersFormula = isTransfersMethod && ctSigned === 0;
     stageAdj(19, 9, "Corp tax", {
-      formula: ctSigned === 0 ? "" : `=if(KeyInfo!$B$10="Transfers",-Performance!N63,${ctSigned})`,
-      rawValue: ctSigned,
-      numericValue: ctSigned,
+      formula: ctSigned === 0 && !isTransfersMethod ? "" : `=if(KeyInfo!$B$10="Transfers",-Performance!N63,${ctSigned})`,
+      rawValue: keepTransfersFormula ? null : ctSigned,
+      numericValue: keepTransfersFormula ? null : ctSigned,
     });
     stageAdj(61, 9, "Corp tax incl pipeline", {
-      formula: ctSigned === 0 ? "" : `=if(KeyInfo!$B$10="Transfers",-Performance!N58,${ctSigned})`,
-      rawValue: ctSigned,
-      numericValue: ctSigned,
+      formula: ctSigned === 0 && !isTransfersMethod ? "" : `=if(KeyInfo!$B$10="Transfers",-Performance!N58,${ctSigned})`,
+      rawValue: keepTransfersFormula ? null : ctSigned,
+      numericValue: keepTransfersFormula ? null : ctSigned,
     });
     for (let i = 0; i < 4; i++) {
       const colIdx = 1 + i;

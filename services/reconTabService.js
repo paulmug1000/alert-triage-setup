@@ -285,7 +285,6 @@ export async function autoProvisionAllReconTabs({
   automationCommanderSheetId = "12B2zv_2GVqFvjCECIPTF-CMzSwTAD3dZU-R5INy0X9M",
   targetDateInput = new Date()
 } = {}) {
-  const sheets = await getSheetsClient();
   const monthInfo = getReconMonthInfo(targetDateInput);
 
   const targetReconClients = [];
@@ -323,6 +322,7 @@ export async function autoProvisionAllReconTabs({
     }
   } else {
     // Legacy Sheets fallback: Read clients from AutoUpdates sheet
+    const sheets = await getSheetsClient();
     const resp = await withRetry(() => sheets.spreadsheets.values.get({
       spreadsheetId: automationCommanderSheetId,
       range: "AutoUpdates!A3:J50"

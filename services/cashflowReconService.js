@@ -749,13 +749,13 @@ export async function getCashflowReconData({
           const reconKiRec = reconstructRelationalReconTabFromBundle(reconBundle, "KeyInfo");
           vRanges = [
             { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 2, endRow0: 15, startCol0: 20, endCol0: 23, formatted: true }) },
-            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 2, endRow0: 199, startCol0: 0, endCol0: 16, formatted: true }) },
+            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 2, endRow0: 1499, startCol0: 0, endCol0: 16, formatted: true }) },
             { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 19, endRow0: 64, startCol0: 20, endCol0: 23, formatted: true }) },
             { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 3, endRow0: 103, startCol0: 25, endCol0: 43, formatted: true }) },
             { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 3, endRow0: 43, startCol0: 45, endCol0: 63, formatted: true }) },
             { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 47, endRow0: 87, startCol0: 45, endCol0: 62, formatted: true }) },
-            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 3, endRow0: 59, startCol0: 81, endCol0: 91, formatted: true }) },
-            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 2, endRow0: 59, startCol0: 103, endCol0: 104, formatted: true }) },
+            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 3, endRow0: 299, startCol0: 81, endCol0: 91, formatted: true }) },
+            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 2, endRow0: 119, startCol0: 103, endCol0: 104, formatted: true }) },
             { values: sliceReconTabValues(reconKiRec, "KeyInfo", { startRow0: 11, endRow0: 20, startCol0: 7, endCol0: 7, formatted: true }) },
             { values: sliceReconTabValues(reconKiRec, "KeyInfo", { startRow0: 22, endRow0: 27, startCol0: 7, endCol0: 8, formatted: true }) },
             { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 0, endRow0: 0, startCol0: 104, endCol0: 104, formatted: true }) },
@@ -1349,7 +1349,8 @@ async function ensureClientReconSheetUrl_(sheets, cleanClientSheetId, automation
       return "";
     }
 
-    const res = await withRetry(() => sheets.spreadsheets.values.get({
+    const activeSheets = sheets || await getSheetsClient();
+    const res = await withRetry(() => activeSheets.spreadsheets.values.get({
       spreadsheetId: cleanClientSheetId,
       range: "KeyInfo!G1"
     }));
@@ -1380,7 +1381,7 @@ async function ensureClientReconSheetUrl_(sheets, cleanClientSheetId, automation
     }
 
     if (reconUrl && !skipSheetIo) {
-      await withRetry(() => sheets.spreadsheets.values.update({
+      await withRetry(() => activeSheets.spreadsheets.values.update({
         spreadsheetId: cleanClientSheetId,
         range: "KeyInfo!G1",
         valueInputOption: "USER_ENTERED",
@@ -2068,7 +2069,11 @@ export async function updateCashAdjustment({
     throw new Error("Missing clientSheetId, colLetter, or sheetRow");
   }
 
-  const sheets = await getSheetsClient();
+  let sheets = null;
+  const ensureSheets = async () => {
+    if (!sheets) sheets = await getSheetsClient();
+    return sheets;
+  };
   const cleanClientSheetId = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
   const rowNum = parseInt(sheetRow, 10);
   const ALLOWED_ADJUSTMENT_ROWS = new Set([7, 9, 11, 13, 14, 15, 17, 19, 20, 21, 22, 25, 27, 29, 30]);
@@ -2092,7 +2097,7 @@ export async function updateCashAdjustment({
 
   // Ensure KeyInfo!G1 in Client Sheet has the Recon Sheet URL if dynamic IMPORTRANGE is used
   if (typeof safeValue === "string" && safeValue.includes("KeyInfo!$G$1")) {
-    await ensureClientReconSheetUrl_(sheets, cleanClientSheetId, automationCommanderSheetId, clientName);
+    await ensureClientReconSheetUrl_(null, cleanClientSheetId, automationCommanderSheetId, clientName);
   }
 
   const resolvedColIdx =
@@ -2120,11 +2125,12 @@ export async function updateCashAdjustment({
   let formattedValue = directRes?.handled ? (directRes.formattedValue ?? (value ?? "")) : (value ?? "");
 
   if (!directRes?.handled) {
+    const activeSheets = await ensureSheets();
     // Update cell note first (if provided) so formatting/notes do not wait on formula recalculation
     if (note !== undefined && cashTabSheetId !== undefined && cashTabSheetId !== null && colIdx !== undefined) {
       const tColIdx = parseInt(colIdx, 10);
       if (!isNaN(tColIdx) && tColIdx >= 1 && tColIdx <= 50) {
-        await withRetry(() => sheets.spreadsheets.batchUpdate({
+        await withRetry(() => activeSheets.spreadsheets.batchUpdate({
           spreadsheetId: cleanClientSheetId,
           requestBody: {
             requests: [{
@@ -2146,7 +2152,7 @@ export async function updateCashAdjustment({
       }
     }
 
-    const updateRes = await withRetry(() => sheets.spreadsheets.values.update({
+    const updateRes = await withRetry(() => activeSheets.spreadsheets.values.update({
       spreadsheetId: cleanClientSheetId,
       range: cellRange,
       valueInputOption: "USER_ENTERED",
@@ -2164,7 +2170,7 @@ export async function updateCashAdjustment({
     waitUntil((async () => {
       let resolvedClient = directRes?.clientName || clientName || "";
       if (!resolvedClient) {
-        resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
+        resolvedClient = await resolveClientNameBySheetId(await ensureSheets(), cleanClientSheetId, automationCommanderSheetId);
       }
       await logPmaActivity(sheets, {
         automationCommanderSheetId,
@@ -2203,7 +2209,11 @@ export async function toggleCashCellResolved({
     throw new Error("Missing clientSheetId, sheetRow, or colIdx");
   }
 
-  const sheets = await getSheetsClient();
+  let sheets = null;
+  const ensureSheets = async () => {
+    if (!sheets) sheets = await getSheetsClient();
+    return sheets;
+  };
   const cleanClientSheetId = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
   const rowNum = parseInt(sheetRow, 10);
   const colIndex = parseInt(colIdx, 10);
@@ -2221,7 +2231,8 @@ export async function toggleCashCellResolved({
   });
 
   if (!directRes?.handled) {
-    await withRetry(() => sheets.spreadsheets.batchUpdate({
+    const activeSheets = await ensureSheets();
+    await withRetry(() => activeSheets.spreadsheets.batchUpdate({
       spreadsheetId: cleanClientSheetId,
       requestBody: {
         requests: [{
@@ -2252,7 +2263,7 @@ export async function toggleCashCellResolved({
     waitUntil((async () => {
       let resolvedClient = directRes?.clientName || clientName || "";
       if (!resolvedClient) {
-        resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
+        resolvedClient = await resolveClientNameBySheetId(await ensureSheets(), cleanClientSheetId, automationCommanderSheetId);
       }
       await logPmaActivity(sheets, {
         automationCommanderSheetId,
@@ -2291,7 +2302,11 @@ export async function updateCashCellNote({
     throw new Error("Missing clientSheetId, sheetRow, or colIdx");
   }
 
-  const sheets = await getSheetsClient();
+  let sheets = null;
+  const ensureSheets = async () => {
+    if (!sheets) sheets = await getSheetsClient();
+    return sheets;
+  };
   const cleanClientSheetId = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
   const rowNum = parseInt(sheetRow, 10);
   const colIndex = parseInt(colIdx, 10);
@@ -2309,7 +2324,8 @@ export async function updateCashCellNote({
   });
 
   if (!directRes?.handled) {
-    await withRetry(() => sheets.spreadsheets.batchUpdate({
+    const activeSheets = await ensureSheets();
+    await withRetry(() => activeSheets.spreadsheets.batchUpdate({
       spreadsheetId: cleanClientSheetId,
       requestBody: {
         requests: [{
@@ -2339,7 +2355,7 @@ export async function updateCashCellNote({
     waitUntil((async () => {
       let resolvedClient = directRes?.clientName || clientName || "";
       if (!resolvedClient) {
-        resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
+        resolvedClient = await resolveClientNameBySheetId(await ensureSheets(), cleanClientSheetId, automationCommanderSheetId);
       }
       await logPmaActivity(sheets, {
         automationCommanderSheetId,
@@ -2386,7 +2402,11 @@ export async function applyCashFutureOffset({
     throw new Error("Missing clientSheetId, sheetRow, or nextColLetter");
   }
 
-  const sheets = await getSheetsClient();
+  let sheets = null;
+  const ensureSheets = async () => {
+    if (!sheets) sheets = await getSheetsClient();
+    return sheets;
+  };
   const cleanClientSheetId = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
   const rowNum = parseInt(sheetRow, 10);
   const ALLOWED_ADJUSTMENT_ROWS = new Set([7, 9, 11, 13, 14, 15, 17, 19, 20, 21, 22, 25, 27, 29, 30]);
@@ -2451,6 +2471,7 @@ export async function applyCashFutureOffset({
   });
 
   if (!directRes?.handled) {
+    const activeSheets = await ensureSheets();
     // 1. Update cell notes first (if provided) via spreadsheets.batchUpdate
     const noteRequests = [];
     if (targetNote !== undefined && targetColIdx !== undefined && cashTabSheetId !== undefined) {
@@ -2492,7 +2513,7 @@ export async function applyCashFutureOffset({
     }
 
     if (noteRequests.length > 0) {
-      await withRetry(() => sheets.spreadsheets.batchUpdate({
+      await withRetry(() => activeSheets.spreadsheets.batchUpdate({
         spreadsheetId: cleanClientSheetId,
         requestBody: { requests: noteRequests },
         _skipFormulaRecompute: true,
@@ -2505,12 +2526,16 @@ export async function applyCashFutureOffset({
       const cleanTargetVal = typeof targetValue === "string" ? targetValue.trim().replace(/^['’]=/, "=") : targetValue;
       let safeTargetVal = sanitizeCashAdjustmentInput(cleanTargetVal ?? "");
       if (!isAdmin && typeof safeTargetVal === "string" && safeTargetVal.startsWith("=")) {
-        const evT = evaluateSafeArithmetic(safeTargetVal);
-        const resolvedTarget =
-          typeof evT === "number" && isFinite(evT)
-            ? Math.round(evT * 100) / 100
-            : null;
-        safeTargetVal = resolvedTarget !== null ? resolvedTarget : sanitizeFormulaInput(safeTargetVal.replace(/^=+/, ""));
+        if (/^=[0-9+\-*/().\s]+$/.test(safeTargetVal)) {
+          const evT = evaluateSafeArithmetic(safeTargetVal);
+          const resolvedTarget =
+            typeof evT === "number" && isFinite(evT)
+              ? Math.round(evT * 100) / 100
+              : null;
+          safeTargetVal = resolvedTarget !== null ? resolvedTarget : sanitizeFormulaInput(safeTargetVal.replace(/^=+/, ""));
+        } else if (!isAllowedNonAdminReconFormula_(safeTargetVal)) {
+          safeTargetVal = sanitizeFormulaInput(safeTargetVal.replace(/^=+/, ""));
+        }
       }
       valueData.push({
         range: `Cash!${cleanTargetCol}${rowNum}`,
@@ -2523,7 +2548,7 @@ export async function applyCashFutureOffset({
       values: [[safeNextVal]]
     });
 
-    await withRetry(() => sheets.spreadsheets.values.batchUpdate({
+    await withRetry(() => activeSheets.spreadsheets.values.batchUpdate({
       spreadsheetId: cleanClientSheetId,
       requestBody: {
         valueInputOption: "USER_ENTERED",
@@ -2538,7 +2563,7 @@ export async function applyCashFutureOffset({
     waitUntil((async () => {
       let resolvedClient = directRes?.clientName || clientName || "";
       if (!resolvedClient) {
-        resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
+        resolvedClient = await resolveClientNameBySheetId(await ensureSheets(), cleanClientSheetId, automationCommanderSheetId);
       }
       await logPmaActivity(sheets, {
         automationCommanderSheetId,
@@ -2585,7 +2610,11 @@ export async function batchMatchCashflowActuals({
     throw new Error("Missing clientSheetId, colLetter, or colIdx");
   }
 
-  const sheets = await getSheetsClient();
+  let sheets = null;
+  const ensureSheets = async () => {
+    if (!sheets) sheets = await getSheetsClient();
+    return sheets;
+  };
   const cleanClientSheetId = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
   const colIndex = parseInt(colIdx, 10);
   const cleanCol = String(colLetter).trim().toUpperCase();
@@ -2637,6 +2666,7 @@ export async function batchMatchCashflowActuals({
   });
 
   if (!directRes?.handled) {
+    const activeSheets = await ensureSheets();
     // 1. Batch update resolved background colors and optional cell notes FIRST while the sheet is idle (<1s)
     const formatRequests = validResolvedRows.map(rowNum => ({
       repeatCell: {
@@ -2677,7 +2707,7 @@ export async function batchMatchCashflowActuals({
 
     const cellRequests = [...formatRequests, ...noteRequests];
     if (cellRequests.length > 0 && cashTabSheetId !== undefined && cashTabSheetId !== null) {
-      await withRetry(() => sheets.spreadsheets.batchUpdate({
+      await withRetry(() => activeSheets.spreadsheets.batchUpdate({
         spreadsheetId: cleanClientSheetId,
         requestBody: {
           requests: cellRequests
@@ -2708,7 +2738,7 @@ export async function batchMatchCashflowActuals({
         });
 
       if (dataUpdates.length > 0) {
-        await withRetry(() => sheets.spreadsheets.values.batchUpdate({
+        await withRetry(() => activeSheets.spreadsheets.values.batchUpdate({
           spreadsheetId: cleanClientSheetId,
           requestBody: {
             valueInputOption: "USER_ENTERED",
@@ -2725,7 +2755,7 @@ export async function batchMatchCashflowActuals({
     waitUntil((async () => {
       let resolvedClient = directRes?.clientName || clientName || "";
       if (!resolvedClient) {
-        resolvedClient = await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId);
+        resolvedClient = await resolveClientNameBySheetId(await ensureSheets(), cleanClientSheetId, automationCommanderSheetId);
       }
       await logPmaActivity(sheets, {
         automationCommanderSheetId,

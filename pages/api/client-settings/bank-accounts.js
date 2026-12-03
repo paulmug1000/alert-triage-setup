@@ -10,7 +10,7 @@
  */
 
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
-import { sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import {
   canAccessPma,
   isUserAuthorizedForClient,
@@ -69,7 +69,7 @@ export default async function handler(req, res) {
     });
   }
   if (masterSheetId) {
-    const sheets = await getSheetsClient();
+    const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
     const binding = await assertSetupClientSheetBinding(sessionUser, { clientName, masterSheetId, sheets });
     if (!binding.authorized) {
       return res.status(binding.status || 403).json({
@@ -177,7 +177,7 @@ export default async function handler(req, res) {
       const rawErr = failureReason || `No active Xero or QuickBooks integration connection found for "${clientName}". Please ensure the accounting tool is connected in PMA > Integrations.`;
       return res.status(404).json({
         success: false,
-        error: sessionUser.isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr)
+        error: sessionUser.isAdmin ? rawErr : "Failed to load bank accounts."
       });
     }
 
@@ -191,7 +191,7 @@ export default async function handler(req, res) {
     console.error("GET /api/client-settings/bank-accounts fatal error:", err);
     return res.status(500).json({
       success: false,
-      error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to load bank accounts.")
+      error: sessionUser.isAdmin ? err.message : "Failed to load bank accounts."
     });
   } finally {
     await flushImmediateAndScheduleBackgroundClientRecomputes().catch(() => {});

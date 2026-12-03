@@ -93,7 +93,8 @@ export default function ScenariosView({
   const [confirmedJobIds, setConfirmedJobIds] = useState(new Set());
 
   // Master checkboxes status (matching WebApp.html updateMasterStates lines 15171-15187)
-  const isJobsLoading = !keyData || Boolean(isLoading);
+  const isScenarioDataReady = Boolean(keyData);
+  const isJobsLoading = (!keyData && !error) || Boolean(isLoading);
   const unconfirmedJobs = useMemo(
     () => pipelineJobs.filter((j) => !confirmedJobIds.has(j.id)),
     [pipelineJobs, confirmedJobIds]
@@ -112,7 +113,7 @@ export default function ScenariosView({
   const someConfirmed = confirmedCount > 0 && confirmedCount < pipelineJobs.length;
 
   const toggleAllIncluded = () => {
-    if (isYear0 || unconfirmedJobs.length === 0) return;
+    if (isYear0 || !isScenarioDataReady || unconfirmedJobs.length === 0) return;
     if (allIncluded) {
       // Exclude all unconfirmed jobs
       setDisabledJobIds((prev) => {
@@ -131,7 +132,7 @@ export default function ScenariosView({
   };
 
   const toggleAllConfirmed = () => {
-    if (isYear0) return;
+    if (isYear0 || !isScenarioDataReady) return;
     if (allConfirmed) {
       setConfirmedJobIds(new Set());
       setDisabledJobIds(new Set());
@@ -142,7 +143,7 @@ export default function ScenariosView({
   };
 
   const toggleJobIncluded = (id) => {
-    if (isYear0 || confirmedJobIds.has(id)) return; // disabled if confirmed or Year 0
+    if (isYear0 || !isScenarioDataReady || confirmedJobIds.has(id)) return; // disabled if confirmed, loading, or Year 0
     setDisabledJobIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -152,7 +153,7 @@ export default function ScenariosView({
   };
 
   const toggleJobConfirmed = (id) => {
-    if (isYear0) return;
+    if (isYear0 || !isScenarioDataReady) return;
     setConfirmedJobIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) {
@@ -175,6 +176,7 @@ export default function ScenariosView({
   };
 
   const handleAdjMonthChange = (category, mIdx, val) => {
+    if (isYear0 || !isScenarioDataReady) return;
     setRawAdjInputsByYear((prev) => {
       const current = prev[activeYearIdx] || createEmptyRawInputs();
       const copy = [...current[category]];
@@ -197,7 +199,7 @@ export default function ScenariosView({
   };
 
   const handleToggleNBMonth = (mIdx) => {
-    if (isYear0) return;
+    if (isYear0 || !isScenarioDataReady) return;
     setAdjsByYear((prev) => {
       const current = prev[activeYearIdx] || createEmptyAdjs();
       const copy = [...current.nbChecked];
@@ -210,7 +212,7 @@ export default function ScenariosView({
   };
 
   const handleToggleMasterNB = () => {
-    if (isYear0) return;
+    if (isYear0 || !isScenarioDataReady) return;
     const anyUnchecked = adjs.nbChecked.some((c) => !c);
     setAdjsByYear((prev) => {
       const current = prev[activeYearIdx] || createEmptyAdjs();
@@ -363,7 +365,7 @@ export default function ScenariosView({
   // Calculate Scenario Deltas using the exact algebraic resolution engine from WebApp.html
   const mutatedYearData = useMemo(() => {
     if (!activeYear?.rows) return null;
-    if (isYear0) return activeYear;
+    if (isYear0 || !isScenarioDataReady) return activeYear;
     return mutateFYDataForScenarios(activeYear, {
       confirmedJobs: confirmedJobIds,
       disabledJobs: disabledJobIds,
@@ -380,7 +382,7 @@ export default function ScenariosView({
       currencySymbol,
       thousandsSeparator,
     });
-  }, [activeYear, isYear0, confirmedJobIds, disabledJobIds, adjs, pipelineJobs, performanceData?.mode, directCostsMode, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, activeYearIdx, currencySymbol, thousandsSeparator]);
+  }, [activeYear, isYear0, isScenarioDataReady, confirmedJobIds, disabledJobIds, adjs, pipelineJobs, performanceData?.mode, directCostsMode, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, activeYearIdx, currencySymbol, thousandsSeparator]);
 
   const mutatedRows = mutatedYearData?.rows || activeYear?.rows || [];
   const showNBToFind = hasNBToFindInPerformance(performanceData) !== false;
@@ -649,7 +651,8 @@ export default function ScenariosView({
           <button
             type="button"
             onClick={handleResetScenarios}
-            title="Reset scenario inputs"
+            disabled={!isScenarioDataReady}
+            title={isScenarioDataReady ? "Reset scenario inputs" : "Loading scenario data"}
             style={{
               background: "#ffffff",
               border: "1px solid #cbd5e1",
@@ -658,7 +661,8 @@ export default function ScenariosView({
               borderRadius: "6px",
               fontSize: "12.5px",
               fontWeight: 600,
-              cursor: "pointer",
+              cursor: isScenarioDataReady ? "pointer" : "not-allowed",
+              opacity: isScenarioDataReady ? 1 : 0.6,
             }}
           >
             Reset scenario
@@ -1248,13 +1252,42 @@ export default function ScenariosView({
                     style={{
                       padding: "8px 12px",
                       fontSize: "11px",
-                      color: "#64748b",
+                      color: !isScenarioDataReady && error ? "#b91c1c" : "#64748b",
                       background: "#f8fafc",
                     }}
                   >
-                    {isYear0
-                      ? "Historical year — scenario adjustments are available for forecast financial years."
-                      : "Enter adjustments (+/-) to build your scenario"}
+                    {isYear0 ? (
+                      "Historical year — scenario adjustments are available for forecast financial years."
+                    ) : !isScenarioDataReady && error ? (
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                        <span>Unable to load scenario data.</span>
+                        {onRefresh && (
+                          <button
+                            type="button"
+                            onClick={onRefresh}
+                            style={{
+                              padding: "2px 8px",
+                              fontSize: "11px",
+                              fontWeight: 600,
+                              color: "#ffffff",
+                              background: "#dc2626",
+                              border: "none",
+                              borderRadius: "4px",
+                              cursor: "pointer",
+                            }}
+                          >
+                            Try again
+                          </button>
+                        )}
+                      </span>
+                    ) : !isScenarioDataReady ? (
+                      <span style={{ display: "inline-flex", alignItems: "center" }}>
+                        <Spinner size={12} color="#0047AB" />
+                        <span>Loading scenario data...</span>
+                      </span>
+                    ) : (
+                      "Enter adjustments (+/-) to build your scenario"
+                    )}
                   </td>
                   <td
                     style={{
@@ -1275,6 +1308,7 @@ export default function ScenariosView({
                             <input
                               type="checkbox"
                               checked={adjs.nbChecked.every(Boolean)}
+                              disabled={!isScenarioDataReady}
                               ref={(el) => {
                                 if (el) {
                                   const checkedCount = adjs.nbChecked.filter(Boolean).length;
@@ -1282,8 +1316,14 @@ export default function ScenariosView({
                                 }
                               }}
                               onChange={handleToggleMasterNB}
-                              style={{ cursor: "pointer", width: "14px", height: "14px", accentColor: "#0047AB" }}
-                              title="Toggle all months"
+                              style={{
+                                cursor: isScenarioDataReady ? "pointer" : "wait",
+                                opacity: isScenarioDataReady ? 1 : 0.5,
+                                width: "14px",
+                                height: "14px",
+                                accentColor: "#0047AB",
+                              }}
+                              title={isScenarioDataReady ? "Toggle all months" : "Loading scenario data"}
                             />
                             <span>Include NB to find?</span>
                           </div>
@@ -1296,8 +1336,15 @@ export default function ScenariosView({
                               <input
                                 type="checkbox"
                                 checked={adjs.nbChecked[mIdx]}
+                                disabled={!isScenarioDataReady}
                                 onChange={() => handleToggleNBMonth(mIdx)}
-                                style={{ cursor: "pointer", width: "14px", height: "14px", accentColor: "#0047AB" }}
+                                style={{
+                                  cursor: isScenarioDataReady ? "pointer" : "wait",
+                                  opacity: isScenarioDataReady ? 1 : 0.5,
+                                  width: "14px",
+                                  height: "14px",
+                                  accentColor: "#0047AB",
+                                }}
                               />
                             </td>
                           );
@@ -1308,140 +1355,82 @@ export default function ScenariosView({
                       </tr>
                     )}
 
-                    {/* Additional Revenue Inputs */}
-                    <tr style={{ borderBottom: "1px solid #f1f5f9", background: "#ffffff" }}>
-                      <td className="scenario-col-first" style={{ padding: "6px 10px", color: "#0047AB", position: "sticky", left: 0, background: "#ffffff", zIndex: 2, whiteSpace: "nowrap", width: "240px", minWidth: "240px", maxWidth: "240px", boxShadow: "2px 0 3px rgba(0,0,0,0.02)" }}>
-                        {isIncomeMode ? "Addl. income" : "Addl. revenue"}
-                      </td>
-                      {headerMonths.map((_, mIdx) => {
-                        const st = String(activeYear?.statusValues?.[mIdx] || "").trim().toLowerCase();
-                        const isAct = st === "actual";
-                        const rawStr = rawAdjInputs.rev[mIdx];
-                        const inputVal = rawStr !== undefined && rawStr !== "" ? rawStr : (adjs.rev[mIdx] ? String(adjs.rev[mIdx]) : "");
-                        return (
-                          <td key={mIdx} style={{ padding: "3px 3px", background: isAct ? "#f4f7fa" : "#ffffff" }}>
-                            <input
-                              type="text"
-                              value={inputVal}
-                              onChange={(e) => handleAdjMonthChange("rev", mIdx, e.target.value)}
-                              placeholder="0"
-                              style={{ ...gridInputStyle, background: "#ffffff" }}
-                            />
-                          </td>
-                        );
-                      })}
-                      <td style={{ padding: "6px 10px", textAlign: "right", fontWeight: 700, color: "#0047AB", background: "rgba(0, 71, 171, 0.04)", borderLeft: "1px solid #cbd5e1" }}>
-                        {formatMoney(adjs.rev.reduce((a, b) => a + b, 0))}
-                      </td>
-                    </tr>
-
-                    {/* Additional delivery staff costs */}
-                    <tr style={{ borderBottom: "1px solid #f1f5f9", background: "#ffffff" }}>
-                      <td className="scenario-col-first" style={{ padding: "6px 10px", color: "#0047AB", position: "sticky", left: 0, background: "#ffffff", zIndex: 2, whiteSpace: "nowrap", width: "240px", minWidth: "240px", maxWidth: "240px", boxShadow: "2px 0 3px rgba(0,0,0,0.02)" }}>
-                        Addl. delivery staff costs
-                      </td>
-                      {headerMonths.map((_, mIdx) => {
-                        const st = String(activeYear?.statusValues?.[mIdx] || "").trim().toLowerCase();
-                        const isAct = st === "actual";
-                        const rawStr = rawAdjInputs.delStaff[mIdx];
-                        const inputVal = rawStr !== undefined && rawStr !== "" ? rawStr : (adjs.delStaff[mIdx] ? String(adjs.delStaff[mIdx]) : "");
-                        return (
-                          <td key={mIdx} style={{ padding: "3px 3px", background: isAct ? "#f4f7fa" : "#ffffff" }}>
-                            <input
-                              type="text"
-                              value={inputVal}
-                              onChange={(e) => handleAdjMonthChange("delStaff", mIdx, e.target.value)}
-                              placeholder="0"
-                              style={{ ...gridInputStyle, background: "#ffffff" }}
-                            />
-                          </td>
-                        );
-                      })}
-                      <td style={{ padding: "6px 10px", textAlign: "right", fontWeight: 700, color: "#0047AB", background: "rgba(0, 71, 171, 0.04)", borderLeft: "1px solid #cbd5e1" }}>
-                        {formatMoney(adjs.delStaff.reduce((a, b) => a + b, 0))}
-                      </td>
-                    </tr>
-
-                    {/* Additional delivery expenses */}
-                    <tr style={{ borderBottom: "1px solid #f1f5f9", background: "#ffffff" }}>
-                      <td className="scenario-col-first" style={{ padding: "6px 10px", color: "#0047AB", position: "sticky", left: 0, background: "#ffffff", zIndex: 2, whiteSpace: "nowrap", width: "240px", minWidth: "240px", maxWidth: "240px", boxShadow: "2px 0 3px rgba(0,0,0,0.02)" }}>
-                        Addl. delivery expenses
-                      </td>
-                      {headerMonths.map((_, mIdx) => {
-                        const st = String(activeYear?.statusValues?.[mIdx] || "").trim().toLowerCase();
-                        const isAct = st === "actual";
-                        const rawStr = rawAdjInputs.delExp[mIdx];
-                        const inputVal = rawStr !== undefined && rawStr !== "" ? rawStr : (adjs.delExp[mIdx] ? String(adjs.delExp[mIdx]) : "");
-                        return (
-                          <td key={mIdx} style={{ padding: "3px 3px", background: isAct ? "#f4f7fa" : "#ffffff" }}>
-                            <input
-                              type="text"
-                              value={inputVal}
-                              onChange={(e) => handleAdjMonthChange("delExp", mIdx, e.target.value)}
-                              placeholder="0"
-                              style={{ ...gridInputStyle, background: "#ffffff" }}
-                            />
-                          </td>
-                        );
-                      })}
-                      <td style={{ padding: "6px 10px", textAlign: "right", fontWeight: 700, color: "#0047AB", background: "rgba(0, 71, 171, 0.04)", borderLeft: "1px solid #cbd5e1" }}>
-                        {formatMoney(adjs.delExp.reduce((a, b) => a + b, 0))}
-                      </td>
-                    </tr>
-
-                    {/* Additional non-delivery staff costs */}
-                    <tr style={{ borderBottom: "1px solid #f1f5f9", background: "#ffffff" }}>
-                      <td className="scenario-col-first" style={{ padding: "6px 10px", color: "#0047AB", position: "sticky", left: 0, background: "#ffffff", zIndex: 2, whiteSpace: "nowrap", width: "240px", minWidth: "240px", maxWidth: "240px", boxShadow: "2px 0 3px rgba(0,0,0,0.02)" }}>
-                        Addl. non-delivery staff costs
-                      </td>
-                      {headerMonths.map((_, mIdx) => {
-                        const st = String(activeYear?.statusValues?.[mIdx] || "").trim().toLowerCase();
-                        const isAct = st === "actual";
-                        const rawStr = rawAdjInputs.nonDelStaff[mIdx];
-                        const inputVal = rawStr !== undefined && rawStr !== "" ? rawStr : (adjs.nonDelStaff[mIdx] ? String(adjs.nonDelStaff[mIdx]) : "");
-                        return (
-                          <td key={mIdx} style={{ padding: "3px 3px", background: isAct ? "#f4f7fa" : "#ffffff" }}>
-                            <input
-                              type="text"
-                              value={inputVal}
-                              onChange={(e) => handleAdjMonthChange("nonDelStaff", mIdx, e.target.value)}
-                              placeholder="0"
-                              style={{ ...gridInputStyle, background: "#ffffff" }}
-                            />
-                          </td>
-                        );
-                      })}
-                      <td style={{ padding: "6px 10px", textAlign: "right", fontWeight: 700, color: "#0047AB", background: "rgba(0, 71, 171, 0.04)", borderLeft: "1px solid #cbd5e1" }}>
-                        {formatMoney(adjs.nonDelStaff.reduce((a, b) => a + b, 0))}
-                      </td>
-                    </tr>
-
-                    {/* Additional non-delivery expenses */}
-                    <tr style={{ background: "#ffffff" }}>
-                      <td className="scenario-col-first" style={{ padding: "6px 10px", color: "#0047AB", position: "sticky", left: 0, background: "#ffffff", zIndex: 2, whiteSpace: "nowrap", width: "240px", minWidth: "240px", maxWidth: "240px", boxShadow: "2px 0 3px rgba(0,0,0,0.02)" }}>
-                        Addl. non-delivery expenses
-                      </td>
-                      {headerMonths.map((_, mIdx) => {
-                        const st = String(activeYear?.statusValues?.[mIdx] || "").trim().toLowerCase();
-                        const isAct = st === "actual";
-                        const rawStr = rawAdjInputs.nonDelExp[mIdx];
-                        const inputVal = rawStr !== undefined && rawStr !== "" ? rawStr : (adjs.nonDelExp[mIdx] ? String(adjs.nonDelExp[mIdx]) : "");
-                        return (
-                          <td key={mIdx} style={{ padding: "3px 3px", background: isAct ? "#f4f7fa" : "#ffffff" }}>
-                            <input
-                              type="text"
-                              value={inputVal}
-                              onChange={(e) => handleAdjMonthChange("nonDelExp", mIdx, e.target.value)}
-                              placeholder="0"
-                              style={{ ...gridInputStyle, background: "#ffffff" }}
-                            />
-                          </td>
-                        );
-                      })}
-                      <td style={{ padding: "6px 10px", textAlign: "right", fontWeight: 700, color: "#0047AB", background: "rgba(0, 71, 171, 0.04)", borderLeft: "1px solid #cbd5e1" }}>
-                        {formatMoney(adjs.nonDelExp.reduce((a, b) => a + b, 0))}
-                      </td>
-                    </tr>
+                    {/* Monthly Scenario Adjustment Inputs */}
+                    {[
+                      { key: "rev", label: isIncomeMode ? "Addl. income" : "Addl. revenue", hasBottomBorder: true },
+                      { key: "delStaff", label: "Addl. delivery staff costs", hasBottomBorder: true },
+                      { key: "delExp", label: "Addl. delivery expenses", hasBottomBorder: true },
+                      { key: "nonDelStaff", label: "Addl. non-delivery staff costs", hasBottomBorder: true },
+                      { key: "nonDelExp", label: "Addl. non-delivery expenses", hasBottomBorder: false },
+                    ].map((adjRow) => (
+                      <tr
+                        key={adjRow.key}
+                        style={{
+                          ...(adjRow.hasBottomBorder ? { borderBottom: "1px solid #f1f5f9" } : {}),
+                          background: "#ffffff",
+                        }}
+                      >
+                        <td
+                          className="scenario-col-first"
+                          style={{
+                            padding: "6px 10px",
+                            color: "#0047AB",
+                            position: "sticky",
+                            left: 0,
+                            background: "#ffffff",
+                            zIndex: 2,
+                            whiteSpace: "nowrap",
+                            width: "240px",
+                            minWidth: "240px",
+                            maxWidth: "240px",
+                            boxShadow: "2px 0 3px rgba(0,0,0,0.02)",
+                          }}
+                        >
+                          {adjRow.label}
+                        </td>
+                        {headerMonths.map((_, mIdx) => {
+                          const st = String(activeYear?.statusValues?.[mIdx] || "").trim().toLowerCase();
+                          const isAct = st === "actual";
+                          const rawStr = rawAdjInputs[adjRow.key][mIdx];
+                          const inputVal =
+                            rawStr !== undefined && rawStr !== ""
+                              ? rawStr
+                              : adjs[adjRow.key][mIdx]
+                                ? String(adjs[adjRow.key][mIdx])
+                                : "";
+                          return (
+                            <td key={mIdx} style={{ padding: "3px 3px", background: isAct ? "#f4f7fa" : "#ffffff" }}>
+                              <input
+                                type="text"
+                                value={inputVal}
+                                disabled={!isScenarioDataReady}
+                                onChange={(e) => handleAdjMonthChange(adjRow.key, mIdx, e.target.value)}
+                                placeholder="0"
+                                title={isScenarioDataReady ? undefined : "Loading scenario data"}
+                                style={{
+                                  ...gridInputStyle,
+                                  background: isScenarioDataReady ? "#ffffff" : "#f1f5f9",
+                                  cursor: isScenarioDataReady ? "text" : "wait",
+                                  opacity: isScenarioDataReady ? 1 : 0.65,
+                                }}
+                              />
+                            </td>
+                          );
+                        })}
+                        <td
+                          style={{
+                            padding: "6px 10px",
+                            textAlign: "right",
+                            fontWeight: 700,
+                            color: "#0047AB",
+                            background: "rgba(0, 71, 171, 0.04)",
+                            borderLeft: "1px solid #cbd5e1",
+                          }}
+                        >
+                          {formatMoney(adjs[adjRow.key].reduce((a, b) => a + b, 0))}
+                        </td>
+                      </tr>
+                    ))}
                   </>
                 )}
               </tbody>
@@ -1684,6 +1673,32 @@ export default function ScenariosView({
                       </td>
                     </tr>
                   ))
+                ) : !keyData && error ? (
+                  <tr>
+                    <td colSpan={10} style={{ padding: "2.5rem", textAlign: "center", color: "#b91c1c" }}>
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: "10px" }}>
+                        <span>Unable to load pipeline data.</span>
+                        {onRefresh && (
+                          <button
+                            type="button"
+                            onClick={onRefresh}
+                            style={{
+                              padding: "5px 12px",
+                              background: "#dc2626",
+                              color: "#ffffff",
+                              border: "none",
+                              borderRadius: "6px",
+                              cursor: "pointer",
+                              fontSize: "12px",
+                              fontWeight: 600,
+                            }}
+                          >
+                            Try again
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
                 ) : (
                   <tr>
                     <td colSpan={10} style={{ padding: "3rem", textAlign: "center", color: "#64748b" }}>

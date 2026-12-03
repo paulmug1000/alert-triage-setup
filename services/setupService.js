@@ -559,40 +559,19 @@ export async function saveClientSetupConfig({
     throw err;
   }
 
-  // 2. Persist tool selections to Master Sheet KeyInfo!Q4, Q8, Q9 (if spreadsheet-backed) and Supabase
+  // 2. Persist tool selections to Supabase (primary) and Master Sheet KeyInfo!Q4, Q8, Q9 (legacy sheet-backed only)
   const realMasterSheetId = unwrapSheetId(masterSheetId || record.masterSheetId);
-  if (realMasterSheetId) {
-    try {
-      const sheets = await getSheetsClient();
-      await withRetry(() =>
-        sheets.spreadsheets.values.batchUpdate({
-          spreadsheetId: realMasterSheetId,
-          requestBody: {
-            valueInputOption: "USER_ENTERED",
-            data: [
-              { range: "KeyInfo!Q4", values: [[sanitizeFormulaInput(String(record.accountingTool || "None"))]] },
-              { range: "KeyInfo!Q8", values: [[sanitizeFormulaInput(String(record.crmTool || "None"))]] },
-              { range: "KeyInfo!Q9", values: [[sanitizeFormulaInput(String(record.crmDrives || "NA"))]] }
-            ]
-          }
-        })
-      );
-      console.log(`✅ Saved KeyInfo Q4/Q8/Q9 for ${clientName}: Accounting=${record.accountingTool}, CRM=${record.crmTool}, Drives=${record.crmDrives}`);
-    } catch (sheetErr) {
-      console.error(`Warning: Failed to update KeyInfo Q4/Q8/Q9 for ${clientName}:`, sheetErr.message);
-      // Non-fatal for the web response, but logged
-    }
-  }
-
+  let sbClientRow = null;
   if (isSupabaseConfigured()) {
     try {
       const sb = getSupabaseAdmin();
       const norm = normalizeKey(clientName);
       const { data: existingClient } = await sb
         .from("clients")
-        .select("id, client_mode, master_mode, phase8_mode, metadata")
+        .select("id, client_mode, master_mode, phase8_mode, grid_storage_retired, metadata")
         .eq("normalized_key", norm)
         .maybeSingle();
+      sbClientRow = existingClient || null;
       if (existingClient?.id) {
         const nextMeta = {
           ...(existingClient.metadata || {}),
@@ -631,9 +610,40 @@ export async function saveClientSetupConfig({
     }
   }
 
+  const skipMasterSheetWrite =
+    !realMasterSheetId ||
+    realMasterSheetId === "__INVALID_WS_TOKEN__" ||
+    isVirtualSupabaseSheetId(realMasterSheetId) ||
+    sbClientRow?.master_mode === "supabase" ||
+    Boolean(sbClientRow?.grid_storage_retired);
+
+  if (!skipMasterSheetWrite) {
+    try {
+      const sheets = await getSheetsClient();
+      await withRetry(() =>
+        sheets.spreadsheets.values.batchUpdate({
+          spreadsheetId: realMasterSheetId,
+          requestBody: {
+            valueInputOption: "USER_ENTERED",
+            data: [
+              { range: "KeyInfo!Q4", values: [[sanitizeFormulaInput(String(record.accountingTool || "None"))]] },
+              { range: "KeyInfo!Q8", values: [[sanitizeFormulaInput(String(record.crmTool || "None"))]] },
+              { range: "KeyInfo!Q9", values: [[sanitizeFormulaInput(String(record.crmDrives || "NA"))]] }
+            ]
+          }
+        })
+      );
+      console.log(`✅ Saved KeyInfo Q4/Q8/Q9 for ${clientName}: Accounting=${record.accountingTool}, CRM=${record.crmTool}, Drives=${record.crmDrives}`);
+    } catch (sheetErr) {
+      console.error(`Warning: Failed to update KeyInfo Q4/Q8/Q9 for ${clientName}:`, sheetErr.message);
+      // Non-fatal for the web response, but logged
+    }
+  }
+
   // 3. Update setup status in Supabase client_setup_state (and AC in legacy mode)
   try {
-    const sheets = await getSheetsClient().catch(() => null);
+    const supaActive = await isSupabaseControlPlaneActive().catch(() => false);
+    const sheets = supaActive ? null : await getSheetsClient().catch(() => null);
     if (!record.setupMode) {
       await updateClientSetupOverviewRow(sheets, {
         clientName,
@@ -673,13 +683,91 @@ export async function getClientSetupStatusForPortal({ clientName, masterSheetId,
     console.error(`Error querying Redis setup config for ${clientName}:`, err);
   }
 
-  // If no Redis config yet, attempt reading KeyInfo!Q4:Q9 from Client Sheet (falling back to Master Sheet)
+  // If no Redis config yet, check Supabase clients + tenant_key_info BEFORE hitting Google Sheets
   let resolvedMasterSheetId = unwrapSheetId(masterSheetId || config?.masterSheetId || "");
   let resolvedClientSheetId = unwrapSheetId(clientSheetId || config?.clientSheetId || "");
   let accountingTool = config?.accountingTool || "None";
   let crmTool = config?.crmTool || "None";
+  let isSupabaseBackedClient = false;
 
-  const needsInitialSync = !config || (!config.sheetSyncedAt && accountingTool === "None" && crmTool === "None");
+  if (isSupabaseConfigured()) {
+    try {
+      const sb = getSupabaseAdmin();
+      const norm = normalizeKey(clientName);
+      const { data: dbClient } = await sb
+        .from("clients")
+        .select("id, master_sheet_id, client_sheet_id, master_mode, client_mode, grid_storage_retired, metadata")
+        .eq("normalized_key", norm)
+        .maybeSingle();
+      if (dbClient) {
+        isSupabaseBackedClient = Boolean(
+          dbClient.master_mode === "supabase" ||
+          dbClient.grid_storage_retired ||
+          isVirtualSupabaseSheetId(dbClient.master_sheet_id)
+        );
+        if (!resolvedMasterSheetId && dbClient.master_sheet_id) {
+          resolvedMasterSheetId = unwrapSheetId(dbClient.master_sheet_id);
+        }
+        if (!resolvedClientSheetId && dbClient.client_sheet_id) {
+          resolvedClientSheetId = unwrapSheetId(dbClient.client_sheet_id);
+        }
+        if (!config && dbClient.metadata && typeof dbClient.metadata === "object") {
+          config = {
+            clientName,
+            masterSheetId: resolvedMasterSheetId || dbClient.master_sheet_id || "",
+            clientSheetId: resolvedClientSheetId || dbClient.client_sheet_id || "",
+            setupMode: dbClient.metadata.setupMode === true,
+            pulseLive: dbClient.metadata.pulseLive === true || dbClient.metadata.setupMode !== true,
+            requestConnections: dbClient.metadata.requestConnections === true,
+            accountingTool: dbClient.metadata.accountingTool || accountingTool,
+            crmTool: dbClient.metadata.crmTool || crmTool,
+            crmDrives: dbClient.metadata.crmDrives || "NA",
+          };
+          accountingTool = config.accountingTool;
+          crmTool = config.crmTool;
+        }
+        if (dbClient.id && (!config?.googleSheetUrl || !config?.excel?.fileId || accountingTool === "None" || crmTool === "None")) {
+          const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+          const tki = await loadTenantKeyInfo(dbClient.id, { supabase: sb }).catch(() => null);
+          if (tki) {
+            if (accountingTool === "None" && tki.accounting_tool && tki.accounting_tool !== "None") {
+              accountingTool = tki.accounting_tool;
+            }
+            if (crmTool === "None" && tki.crm_tool && tki.crm_tool !== "None") {
+              crmTool = tki.crm_tool;
+            }
+            const crmCfg = tki.crm_connection_config || {};
+            config = {
+              ...(config || { clientName }),
+              masterSheetId: resolvedMasterSheetId || config?.masterSheetId || "",
+              clientSheetId: resolvedClientSheetId || config?.clientSheetId || "",
+              accountingTool,
+              crmTool,
+              crmDrives: config?.crmDrives || tki.crm_drives || "NA",
+              ...(crmCfg.googleSheetUrl ? { googleSheetUrl: crmCfg.googleSheetUrl, googleSheetTab: crmCfg.googleSheetTab || "" } : {}),
+              ...(crmCfg.excel?.driveId || crmCfg.excel?.fileId
+                ? {
+                    excel: {
+                      ...(config?.excel || {}),
+                      driveId: crmCfg.excel.driveId || "",
+                      fileId: crmCfg.excel.fileId || "",
+                      sheetName: crmCfg.excel.worksheetName || "",
+                    },
+                  }
+                : {}),
+            };
+          }
+        }
+      }
+    } catch (_) { }
+  }
+
+  const skipSheetsFallback =
+    isSupabaseBackedClient ||
+    isVirtualSupabaseSheetId(resolvedMasterSheetId) ||
+    isVirtualSupabaseSheetId(resolvedClientSheetId);
+
+  const needsInitialSync = !skipSheetsFallback && (!config || (!config.sheetSyncedAt && accountingTool === "None" && crmTool === "None"));
 
   if (needsInitialSync) {
     try {
@@ -691,7 +779,7 @@ export async function getClientSetupStatusForPortal({ clientName, masterSheetId,
         resolvedMasterSheetId = await resolveMasterSheetIdByClientName(sheets, clientName);
       }
       const targetKeyInfoSheetId = resolvedClientSheetId || resolvedMasterSheetId;
-      if (targetKeyInfoSheetId) {
+      if (targetKeyInfoSheetId && !isVirtualSupabaseSheetId(targetKeyInfoSheetId)) {
         const res = await withRetry(() =>
           sheets.spreadsheets.values.get({
             spreadsheetId: targetKeyInfoSheetId,
@@ -723,33 +811,6 @@ export async function getClientSetupStatusForPortal({ clientName, masterSheetId,
     } catch (sheetErr) {
       // Non-fatal sheet read note
     }
-  }
-
-  // Also load Supabase metadata fallback if Redis has no config yet
-  if (!config && isSupabaseConfigured()) {
-    try {
-      const sb = getSupabaseAdmin();
-      const { data: dbClient } = await sb
-        .from("clients")
-        .select("master_sheet_id, client_sheet_id, metadata")
-        .eq("normalized_key", normalizeKey(clientName))
-        .maybeSingle();
-      if (dbClient?.metadata && typeof dbClient.metadata === "object") {
-        config = {
-          clientName,
-          masterSheetId: dbClient.master_sheet_id || resolvedMasterSheetId,
-          clientSheetId: dbClient.client_sheet_id || resolvedClientSheetId,
-          setupMode: dbClient.metadata.setupMode === true,
-          pulseLive: dbClient.metadata.pulseLive === true || dbClient.metadata.setupMode !== true,
-          requestConnections: dbClient.metadata.requestConnections === true,
-          accountingTool: dbClient.metadata.accountingTool || accountingTool,
-          crmTool: dbClient.metadata.crmTool || crmTool,
-          crmDrives: dbClient.metadata.crmDrives || "NA",
-        };
-        accountingTool = config.accountingTool;
-        crmTool = config.crmTool;
-      }
-    } catch (_) { }
   }
 
   const setupMode = config?.setupMode === true;
@@ -799,8 +860,8 @@ export async function getClientSetupStatusForPortal({ clientName, masterSheetId,
 
     hasLinkedSpreadsheet = computeHasLinkedSpreadsheet();
 
-    // Fallback: if Redis config/Vault metadata hasn't cached KeyInfo spreadsheet coords yet, read once from Master Sheet
-    if (!hasLinkedSpreadsheet && (cleanTool === "excel" || cleanTool === "googlesheet")) {
+    // Fallback: if Redis config/Vault metadata hasn't cached KeyInfo spreadsheet coords yet, read once from Master Sheet (non-Supabase only)
+    if (!skipSheetsFallback && !hasLinkedSpreadsheet && (cleanTool === "excel" || cleanTool === "googlesheet")) {
       try {
         const sheets = await getSheetsClient();
         if (!resolvedMasterSheetId) {
@@ -954,21 +1015,50 @@ export function revalidateClientsSetupInBackground(clients = []) {
 
         if (isStale) {
           try {
-            const sheets = await getSheetsClient();
-            const res = await withRetry(() =>
-              sheets.spreadsheets.values.batchGet({
-                spreadsheetId: c.masterSheetId,
-                ranges: ["KeyInfo!Q4:Q9", "KeyInfo!B15", "KeyInfo!D8"]
-              })
-            );
-            const valueRanges = res.data.valueRanges || [];
-            const rows = valueRanges[0]?.values || [];
-            const sheetQ4 = (rows[0] && rows[0][0]) ? String(rows[0][0]).trim() : "None";
-            const sheetQ8 = (rows[4] && rows[4][0]) ? String(rows[4][0]).trim() : "None";
-            const sheetQ9 = (rows[5] && rows[5][0]) ? String(rows[5][0]).trim() : "NA";
-            const sheetB15 = String(valueRanges[1]?.values?.[0]?.[0] || "Revenue").trim();
-            const rawD8 = String(valueRanges[2]?.values?.[0]?.[0] || "Contractors").trim();
-            const sheetD8 = sheetB15 === "Income" ? "Pass-through" : (rawD8 === "Pass-through" ? "Pass-through" : "Contractors");
+            let sheetQ4 = "None";
+            let sheetQ8 = "None";
+            let sheetQ9 = "NA";
+            let sheetB15 = "Revenue";
+            let sheetD8 = "Contractors";
+            let resolvedFromRel = false;
+
+            const cleanMasterId = unwrapSheetId(c.masterSheetId);
+            const isVirtualMaster = !cleanMasterId || isVirtualSupabaseSheetId(cleanMasterId) || c.masterMode === "supabase";
+            if (isSupabaseConfigured()) {
+              try {
+                const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+                const tki = await loadTenantKeyInfo(c.clientName).catch(() => null);
+                if (tki) {
+                  sheetQ4 = String(tki.accounting_tool || "None").trim() || "None";
+                  sheetQ8 = String(tki.crm_tool || "None").trim() || "None";
+                  sheetQ9 = String(tki.crm_drives || "NA").trim() || "NA";
+                  sheetB15 = String(tki.revenue_or_income_mode || "Revenue").trim() || "Revenue";
+                  const rawD8 = String(tki.direct_costs_mode || "Contractors").trim();
+                  sheetD8 = sheetB15 === "Income" ? "Pass-through" : (rawD8 === "Pass-through" ? "Pass-through" : "Contractors");
+                  resolvedFromRel = true;
+                }
+              } catch (_) { }
+            }
+
+            if (!resolvedFromRel && !isVirtualMaster) {
+              const sheets = await getSheetsClient();
+              const res = await withRetry(() =>
+                sheets.spreadsheets.values.batchGet({
+                  spreadsheetId: cleanMasterId,
+                  ranges: ["KeyInfo!Q4:Q9", "KeyInfo!B15", "KeyInfo!D8"]
+                })
+              );
+              const valueRanges = res.data.valueRanges || [];
+              const rows = valueRanges[0]?.values || [];
+              sheetQ4 = (rows[0] && rows[0][0]) ? String(rows[0][0]).trim() : "None";
+              sheetQ8 = (rows[4] && rows[4][0]) ? String(rows[4][0]).trim() : "None";
+              sheetQ9 = (rows[5] && rows[5][0]) ? String(rows[5][0]).trim() : "NA";
+              sheetB15 = String(valueRanges[1]?.values?.[0]?.[0] || "Revenue").trim();
+              const rawD8 = String(valueRanges[2]?.values?.[0]?.[0] || "Contractors").trim();
+              sheetD8 = sheetB15 === "Income" ? "Pass-through" : (rawD8 === "Pass-through" ? "Pass-through" : "Contractors");
+            } else if (!resolvedFromRel) {
+              continue;
+            }
 
             if (
               sheetQ4 !== config?.accountingTool ||
@@ -3111,16 +3201,31 @@ export async function saveDeploymentUrl(sheets, { clientName, masterSheetId, dep
     throw new Error("Invalid deployment URL: Must be a deployed Google Apps Script Web App URL (https://script.google.com/macros/s/<id>/exec).");
   }
 
-  // 1. Write to Master Sheet KeyInfo!X29
-  if (masterSheetId && sheets) {
-    await withRetry(() =>
-      sheets.spreadsheets.values.update({
-        spreadsheetId: masterSheetId,
-        range: "KeyInfo!X29",
-        valueInputOption: "RAW",
-        requestBody: { values: [[trimmedUrl]] }
-      })
-    );
+  // 1. Write to Master Sheet KeyInfo!X29 (legacy sheet-backed masters only)
+  const cleanMasterId = unwrapSheetId(masterSheetId);
+  if (cleanMasterId && cleanMasterId !== "__INVALID_WS_TOKEN__" && !isVirtualSupabaseSheetId(cleanMasterId) && sheets) {
+    let isSupaMaster = false;
+    if (isSupabaseConfigured()) {
+      try {
+        const sb = getSupabaseAdmin();
+        const { data: cl } = await sb
+          .from("clients")
+          .select("master_mode, grid_storage_retired")
+          .eq("normalized_key", normalizeKey(clientName))
+          .maybeSingle();
+        isSupaMaster = Boolean(cl?.master_mode === "supabase" || cl?.grid_storage_retired);
+      } catch (_) { }
+    }
+    if (!isSupaMaster) {
+      await withRetry(() =>
+        sheets.spreadsheets.values.update({
+          spreadsheetId: cleanMasterId,
+          range: "KeyInfo!X29",
+          valueInputOption: "RAW",
+          requestBody: { values: [[trimmedUrl]] }
+        })
+      );
+    }
   }
 
   // 2. Write to Supabase public.clients (primary)
@@ -3230,10 +3335,10 @@ export async function provisionNewClientSystem({
   const needsMasterSheet = masterMode === "sheet";
   const needsDriveFolder = needsClientSheet || needsMasterSheet;
 
-  const sheets = await getSheetsClient();
-  const drive = needsDriveFolder ? await getDriveClient() : null;
   const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
-  if (!supaControlPlane) {
+  const sheets = (needsDriveFolder || !supaControlPlane) ? await getSheetsClient() : null;
+  const drive = needsDriveFolder ? await getDriveClient() : null;
+  if (!supaControlPlane && sheets) {
     await ensureClientSetupTabs(sheets);
   }
 

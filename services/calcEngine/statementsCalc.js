@@ -1368,6 +1368,39 @@ export function computeCash({
       }
     }
 
+    // Bounded 2-pass convergence over custom primary formula overrides so core->adj and adj->core/adj->adj same-month refs converge
+    const primDefMap = {
+      4: 0,
+      6: def6,
+      8: def8,
+      10: def10,
+      12: def12,
+      14: def14,
+      16: def16,
+      19: def19,
+      21: def21,
+      24: toNumOrZero(outgoingsResult?.R273?.[m]),
+      26: -toNumOrZero(outgoingsResult?.R293?.[m]),
+    };
+    const primCandidates = [...new Set([
+      ...(m === 0 ? [4] : []),
+      6, 8, 10, 12, 14, 16, 19, 21, 24, 26,
+      7, 9, 11, 13, 15, 17, 20, 22, 25, 27, 29, 30,
+      ...extraPrimaryRowNums,
+    ])];
+    for (let pass = 0; pass < 2; pass++) {
+      for (const rn of primCandidates) {
+        const entry = adjMap.get(`${rn}:${m}`);
+        if (!entry) continue;
+        const f = String(entry.formula || "").trim();
+        if (!f.startsWith("=") || isCanonicalCashBlueprintFormula(f, rn)) continue;
+        const nextVal = resolveOverride(rn, m, Object.prototype.hasOwnProperty.call(primDefMap, rn) ? primDefMap[rn] : 0);
+        rowArrays.get(rn)[m] = nextVal;
+        if (rn === 4 && m === 0) r4 = nextVal;
+        if (Object.prototype.hasOwnProperty.call(primSet, rn)) primSet[rn] = nextVal;
+      }
+    }
+
     let r32 = 0;
     for (let rn = 5; rn <= 31; rn++) {
       const v = Object.prototype.hasOwnProperty.call(primSet, rn) ? primSet[rn] : 0;
@@ -1416,32 +1449,32 @@ export function computeCash({
       def63 = isAccrualVat ? toNumOrZero(vRows.R33?.[m]) : toNumOrZero(vRows.R35?.[m]);
     }
 
-    // Evaluate secondary core rows BEFORE secondary adjustment rows
-    const s47 = r6; rowArrays.get(47)[m] = s47;
+    // Evaluate secondary core rows BEFORE secondary adjustment rows (reading mirrored primary values from rowArrays)
+    const s47 = rowArrays.get(6)[m]; rowArrays.get(47)[m] = s47;
     const s48 = resolveOverride(48, m, def48); rowArrays.get(48)[m] = s48;
-    const s50 = r8; rowArrays.get(50)[m] = s50;
-    const s52 = r10; rowArrays.get(52)[m] = s52;
+    const s50 = rowArrays.get(8)[m]; rowArrays.get(50)[m] = s50;
+    const s52 = rowArrays.get(10)[m]; rowArrays.get(52)[m] = s52;
     const s54 = resolveOverride(54, m, def54); rowArrays.get(54)[m] = s54;
     const s56 = resolveOverride(56, m, def56); rowArrays.get(56)[m] = s56;
-    const s58 = r16; rowArrays.get(58)[m] = s58;
+    const s58 = rowArrays.get(16)[m]; rowArrays.get(58)[m] = s58;
     const s61 = resolveOverride(61, m, def61); rowArrays.get(61)[m] = s61;
     const s63 = resolveOverride(63, m, def63); rowArrays.get(63)[m] = s63;
-    const s65 = cashStaticMeta?.clearedCells?.has(`65:${m}`) ? "" : r23; rowArrays.get(65)[m] = s65;
-    const s66 = r24; rowArrays.get(66)[m] = s66;
-    const s68 = r26; rowArrays.get(68)[m] = s68;
+    const s65 = cashStaticMeta?.clearedCells?.has(`65:${m}`) ? "" : rowArrays.get(23)[m]; rowArrays.get(65)[m] = s65;
+    const s66 = rowArrays.get(24)[m]; rowArrays.get(66)[m] = s66;
+    const s68 = rowArrays.get(26)[m]; rowArrays.get(68)[m] = s68;
 
-    const s49 = r7; rowArrays.get(49)[m] = s49;
-    const s51 = r9; rowArrays.get(51)[m] = s51;
-    const s53 = r11; rowArrays.get(53)[m] = s53;
-    const s55 = r13; rowArrays.get(55)[m] = s55;
-    const s57 = r15; rowArrays.get(57)[m] = s57;
-    const s59 = r17; rowArrays.get(59)[m] = s59;
-    const s62 = r20; rowArrays.get(62)[m] = s62;
-    const s64 = r22; rowArrays.get(64)[m] = s64;
-    const s67 = r25; rowArrays.get(67)[m] = s67;
-    const s69 = r27; rowArrays.get(69)[m] = s69;
-    const s71 = r29; rowArrays.get(71)[m] = s71;
-    const s72 = r30; rowArrays.get(72)[m] = s72;
+    const s49 = rowArrays.get(7)[m]; rowArrays.get(49)[m] = s49;
+    const s51 = rowArrays.get(9)[m]; rowArrays.get(51)[m] = s51;
+    const s53 = rowArrays.get(11)[m]; rowArrays.get(53)[m] = s53;
+    const s55 = rowArrays.get(13)[m]; rowArrays.get(55)[m] = s55;
+    const s57 = rowArrays.get(15)[m]; rowArrays.get(57)[m] = s57;
+    const s59 = rowArrays.get(17)[m]; rowArrays.get(59)[m] = s59;
+    const s62 = rowArrays.get(20)[m]; rowArrays.get(62)[m] = s62;
+    const s64 = rowArrays.get(22)[m]; rowArrays.get(64)[m] = s64;
+    const s67 = rowArrays.get(25)[m]; rowArrays.get(67)[m] = s67;
+    const s69 = rowArrays.get(27)[m]; rowArrays.get(69)[m] = s69;
+    const s71 = rowArrays.get(29)[m]; rowArrays.get(71)[m] = s71;
+    const s72 = rowArrays.get(30)[m]; rowArrays.get(72)[m] = s72;
 
     const secSet = {
       47: s47, 48: s48, 49: s49, 50: s50, 51: s51, 52: s52, 53: s53, 54: s54,
@@ -1453,6 +1486,52 @@ export function computeCash({
         const val = resolveOverride(rn, m, 0);
         secSet[rn] = val;
         rowArrays.get(rn)[m] = val;
+      }
+    }
+
+    // Bounded 2-pass convergence over custom secondary formula overrides
+    const secDefMap = {
+      45: r45,
+      47: rowArrays.get(6)[m],
+      48: def48,
+      49: rowArrays.get(7)[m],
+      50: rowArrays.get(8)[m],
+      51: rowArrays.get(9)[m],
+      52: rowArrays.get(10)[m],
+      53: rowArrays.get(11)[m],
+      54: def54,
+      55: rowArrays.get(13)[m],
+      56: def56,
+      57: rowArrays.get(15)[m],
+      58: rowArrays.get(16)[m],
+      59: rowArrays.get(17)[m],
+      61: def61,
+      62: rowArrays.get(20)[m],
+      63: def63,
+      64: rowArrays.get(22)[m],
+      66: rowArrays.get(24)[m],
+      67: rowArrays.get(25)[m],
+      68: rowArrays.get(26)[m],
+      69: rowArrays.get(27)[m],
+      71: rowArrays.get(29)[m],
+      72: rowArrays.get(30)[m],
+    };
+    const secCandidates = [...new Set([
+      ...(m === 0 ? [45] : []),
+      47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59,
+      61, 62, 63, 64, 66, 67, 68, 69, 71, 72,
+      ...extraSecondaryRowNums,
+    ])];
+    for (let pass = 0; pass < 2; pass++) {
+      for (const rn of secCandidates) {
+        const entry = adjMap.get(`${rn}:${m}`);
+        if (!entry) continue;
+        const f = String(entry.formula || "").trim();
+        if (!f.startsWith("=") || isCanonicalCashBlueprintFormula(f, rn)) continue;
+        const nextVal = resolveOverride(rn, m, Object.prototype.hasOwnProperty.call(secDefMap, rn) ? secDefMap[rn] : 0);
+        rowArrays.get(rn)[m] = nextVal;
+        if (rn === 45 && m === 0) r45 = nextVal;
+        if (Object.prototype.hasOwnProperty.call(secSet, rn)) secSet[rn] = nextVal;
       }
     }
 

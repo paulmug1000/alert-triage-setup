@@ -31,7 +31,7 @@ import {
 import { memoryCache, del2TierCache, invalidatePmaClientCache, invalidateAllClientsRedisKeys } from "./cacheService.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { clearPortalFeatureFlagsMemoryCache } from "./portalDataService.js";
-import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
+import { formatCellForDisplay, formatGridForDisplay } from "./gasRuntime/sheetValueUtils.js";
 import {
   refreshNativeChartOfAccounts,
   pullLivePLToSupabaseNative,
@@ -55,7 +55,11 @@ import {
 } from "./tenantKeyInfoService.js";
 import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
 import { invalidateClientRelationalFinancialsCache } from "./relationalFinancialsService.js";
-import { invalidateClientRelationalMasterCache } from "./relationalMasterService.js";
+import {
+  invalidateClientRelationalMasterCache,
+  preloadClientRelationalMasterBundle,
+  reconstructRelationalMasterTabFromBundle,
+} from "./relationalMasterService.js";
 import {
   invalidateClientRelationalReconCache,
   syncBankAccountsToReconKeyInfoGrid,
@@ -739,23 +743,27 @@ function buildSettingsObjectFromRelational_({
       ? normalizeCosPercentDisplay_(out112Raw)
       : normalizeCosPercentDisplay_(effectiveTki?.making_up_cos_pct);
 
-  const vatRateDisplay =
-    effectiveTki?.vat_rate !== undefined && effectiveTki?.vat_rate !== null
-      ? String(mkCell(9, 1) !== undefined && String(mkCell(9, 1)).includes("%") ? mkCell(9, 1) : effectiveTki.vat_rate)
-      : "";
-  const psPctDisplay =
-    effectiveTki?.profit_share_pct !== undefined && effectiveTki?.profit_share_pct !== null
-      ? String(mkCell(11, 5) !== undefined && String(mkCell(11, 5)).includes("%") ? mkCell(11, 5) : effectiveTki.profit_share_pct)
-      : "0%";
+  const formatPctFromDecimal_ = (rawGridVal, decVal, fallback = "") => {
+    if (rawGridVal !== undefined && rawGridVal !== null && String(rawGridVal).includes("%")) {
+      return String(rawGridVal);
+    }
+    if (decVal === undefined || decVal === null) return fallback;
+    const n = Number(decVal);
+    if (!Number.isFinite(n)) return String(decVal);
+    const pct = Math.round(n * 10000) / 100;
+    return `${pct}%`;
+  };
+  const vatRateDisplay = formatPctFromDecimal_(mkCell(9, 1), effectiveTki?.vat_rate, "");
+  const psPctDisplay = formatPctFromDecimal_(mkCell(11, 5), effectiveTki?.profit_share_pct, "0%");
 
   const stdRateVal = effectiveTki?.standard_charge_out_rate;
   const conRateVal = effectiveTki?.contractor_day_rate;
   const stdRateStr =
-    stdRateVal === undefined || stdRateVal === null || (stdRateVal === 0 && !mkCell(12, 3))
+    stdRateVal === undefined || stdRateVal === null
       ? "2750"
       : String(stdRateVal);
   const conRateStr =
-    conRateVal === undefined || conRateVal === null || (conRateVal === 0 && !mkCell(13, 3))
+    conRateVal === undefined || conRateVal === null
       ? "2000"
       : String(conRateVal);
 
@@ -1657,6 +1665,48 @@ export async function getClientSettings({
   return { ...settings, fromCache: false };
 }
 
+async function loadRelationalCrmPreviewGrids_(supaCtx) {
+  const bundle = await preloadClientRelationalMasterBundle(supaCtx, {
+    source: "db",
+    tabs: ["DataFromCRM", "CRMList"],
+  });
+  const [rawDfc, rawCrmList] = await Promise.all([
+    reconstructRelationalMasterTabFromBundle(bundle, "DataFromCRM", supaCtx),
+    reconstructRelationalMasterTabFromBundle(bundle, "CRMList", supaCtx),
+  ]);
+  const dfcGrid = Array.isArray(rawDfc) ? formatGridForDisplay("master", "DataFromCRM", rawDfc, 0, 0, rawDfc) : [];
+  const crmListGrid = Array.isArray(rawCrmList) ? formatGridForDisplay("master", "CRMList", rawCrmList, 0, 0, rawCrmList) : [];
+  return { dfcGrid, crmListGrid, bundle };
+}
+
+function sliceNonEmptyCrmColumns_(grid, startRow0, startCol0, endCol0) {
+  const out = [];
+  for (let r = startRow0; r < (grid?.length || 0); r++) {
+    const row = Array.isArray(grid[r]) ? grid[r] : [];
+    const sliced = [];
+    let lastNonEmpty = -1;
+    for (let c = startCol0; c <= endCol0; c++) {
+      const val = row[c] ?? "";
+      sliced.push(val);
+      if (String(val).trim() !== "") lastNonEmpty = sliced.length - 1;
+    }
+    if (lastNonEmpty >= 0) {
+      out.push(sliced.slice(0, lastNonEmpty + 1));
+    }
+  }
+  return out;
+}
+
+function isPureRelationalMasterCtx_(supaCtx) {
+  return Boolean(
+    supaCtx?.clientId &&
+    (supaCtx.masterMode === "supabase" ||
+      supaCtx.masterReadMode === "relational" ||
+      supaCtx.gridStorageRetired ||
+      supaCtx.phase9CalcMode === "pure_relational")
+  );
+}
+
 /**
  * Lazily loads heavy CRM raw rows and preview job tables (DataFromCRM + CRMList)
  * on demand when the user navigates to the CRM or Jobs settings sections.
@@ -1691,25 +1741,43 @@ export async function getClientCrmPreview({ clientName, masterSheetId, bypassCac
     }
   }
 
-  const sheets = await getSheetsClient();
-  const crmResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
-    spreadsheetId: masterSheetId,
-    ranges: [
-      "DataFromCRM!A1:ZZ",
-      "CRMList!A4:M",
-      "CRMList!CZ4:DL",
-      "CRMList!DU4:EG"
-    ],
-    valueRenderOption: "FORMATTED_VALUE"
-  }));
+  const cleanMasterId = unwrapSheetId(masterSheetId);
+  const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: cleanMasterId }).catch(() => null);
 
-  const cVals = crmResp.data.valueRanges || [];
-  const rawCrmData = cVals[0]?.values || [];
-  const availableCrmHeaders = (rawCrmData[0] || []).map(h => String(h || "").trim()).filter(Boolean);
-  const rawCrmRows = rawCrmData.slice(1);
-  const previewMappedJobs = (cVals[1]?.values || []).filter(r => r && r.some(cell => String(cell).trim() !== ""));
-  const previewConfirmedJobs = (cVals[2]?.values || []).filter(r => r && r.some(cell => String(cell).trim() !== ""));
-  const previewPipelineJobs = (cVals[3]?.values || []).filter(r => r && r.some(cell => String(cell).trim() !== ""));
+  let availableCrmHeaders = [];
+  let rawCrmRows = [];
+  let previewMappedJobs = [];
+  let previewConfirmedJobs = [];
+  let previewPipelineJobs = [];
+
+  if (isPureRelationalMasterCtx_(supaCtx)) {
+    const { dfcGrid, crmListGrid } = await loadRelationalCrmPreviewGrids_(supaCtx);
+    availableCrmHeaders = (dfcGrid[0] || []).map(h => String(h || "").trim()).filter(Boolean);
+    rawCrmRows = dfcGrid.slice(1);
+    previewMappedJobs = sliceNonEmptyCrmColumns_(crmListGrid, 3, 0, 12);
+    previewConfirmedJobs = sliceNonEmptyCrmColumns_(crmListGrid, 3, 103, 115);
+    previewPipelineJobs = sliceNonEmptyCrmColumns_(crmListGrid, 3, 124, 136);
+  } else {
+    const sheets = await getSheetsClient();
+    const crmResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
+      spreadsheetId: cleanMasterId,
+      ranges: [
+        "DataFromCRM!A1:ZZ",
+        "CRMList!A4:M",
+        "CRMList!CZ4:DL",
+        "CRMList!DU4:EG"
+      ],
+      valueRenderOption: "FORMATTED_VALUE"
+    }));
+
+    const cVals = crmResp.data.valueRanges || [];
+    const rawCrmData = cVals[0]?.values || [];
+    availableCrmHeaders = (rawCrmData[0] || []).map(h => String(h || "").trim()).filter(Boolean);
+    rawCrmRows = rawCrmData.slice(1);
+    previewMappedJobs = (cVals[1]?.values || []).filter(r => r && r.some(cell => String(cell).trim() !== ""));
+    previewConfirmedJobs = (cVals[2]?.values || []).filter(r => r && r.some(cell => String(cell).trim() !== ""));
+    previewPipelineJobs = (cVals[3]?.values || []).filter(r => r && r.some(cell => String(cell).trim() !== ""));
+  }
 
   const payload = {
     availableCrmHeaders,
@@ -1906,9 +1974,10 @@ async function saveClientSettingsRelational_({
   const employmentAllowanceEligible = settings.main?.employmentAllowanceEligible !== undefined
     ? sTrim(settings.main.employmentAllowanceEligible)
     : String(tki.employment_allowance_eligible || "No").trim();
-  const employmentAllowanceAmount = settings.main?.employmentAllowanceAmount
-    ? parseNumberLoose(settings.main.employmentAllowanceAmount, tki.employment_allowance_amount ?? 0)
-    : (tki.employment_allowance_amount ?? 0);
+  const employmentAllowanceAmount =
+    settings.main?.employmentAllowanceAmount !== undefined
+      ? (sTrim(settings.main.employmentAllowanceAmount) === "" ? 0 : parseNumberLoose(settings.main.employmentAllowanceAmount, 0))
+      : (tki.employment_allowance_amount ?? 0);
   const externalSheetLinking = settings.main?.externalSheetLinking !== undefined
     ? (String(settings.main.externalSheetLinking || "No").trim().toLowerCase() === "yes" ? "Yes" : "No")
     : (String(tki.external_sheet_linking || "No").trim().toLowerCase() === "yes" ? "Yes" : "No");
@@ -2250,9 +2319,17 @@ async function saveClientSettingsRelational_({
       j.standardChargeOutRate !== undefined ||
       j.contractorDayRate !== undefined
     ) {
-      jobCostingStyle = String(j.jobCostingStyle || "Standard").trim() === "JobCosting" ? "JobCosting" : "Standard";
-      standardChargeOutRate = parseNumberLoose(sTrim(j.standardChargeOutRate ?? "2750") || "2750", 2750);
-      contractorDayRate = parseNumberLoose(sTrim(j.contractorDayRate ?? "2000") || "2000", 2000);
+      if (j.jobCostingStyle !== undefined) {
+        jobCostingStyle = String(j.jobCostingStyle).trim() === "JobCosting" ? "JobCosting" : "Standard";
+      }
+      if (j.standardChargeOutRate !== undefined) {
+        const rawStd = sTrim(j.standardChargeOutRate);
+        standardChargeOutRate = rawStd === "" ? 2750 : parseNumberLoose(rawStd, 2750);
+      }
+      if (j.contractorDayRate !== undefined) {
+        const rawCon = sTrim(j.contractorDayRate);
+        contractorDayRate = rawCon === "" ? 2000 : parseNumberLoose(rawCon, 2000);
+      }
 
       if (jobCostingStyle === "JobCosting") {
         const headerRows = Array.isArray(nextCrmCompControls?.headerRows)
@@ -3394,15 +3471,26 @@ export async function testCrmMappingsAndGetPreview({
     deferMasterRecompute: false
   });
 
+  const cleanMasterId = unwrapSheetId(masterSheetId);
+  const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: cleanMasterId }).catch(() => null);
+  if (isPureRelationalMasterCtx_(supaCtx)) {
+    const { crmListGrid } = await loadRelationalCrmPreviewGrids_(supaCtx);
+    return {
+      success: true,
+      previewMappedJobs: sliceNonEmptyCrmColumns_(crmListGrid, 3, 0, 12),
+      previewConfirmedJobs: sliceNonEmptyCrmColumns_(crmListGrid, 3, 103, 115),
+      previewPipelineJobs: sliceNonEmptyCrmColumns_(crmListGrid, 3, 124, 136),
+    };
+  }
+
   // Short pause only for live Google Sheets formula engine to recalculate array formulas in CRMList
-  const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId }).catch(() => null);
   if (supaCtx?.masterMode !== "supabase") {
     await new Promise(resolve => setTimeout(resolve, 1400));
   }
 
   const sheets = await getSheetsClient();
   const previewResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
-    spreadsheetId: masterSheetId,
+    spreadsheetId: cleanMasterId,
     ranges: [
       "CRMList!A4:M",
       "CRMList!CZ4:DL",
@@ -3425,18 +3513,27 @@ export async function testCrmMappingsAndGetPreview({
 }
 
 /**
- * Fetches distinct opportunity status values directly from CRMList!I4:I5004 in the Master Sheet.
+ * Fetches distinct opportunity status values directly from CRMList!I4:I5004 in the Master Sheet (or relational CRMList).
  */
-export async function fetchCrmStatusesFromSheet({ masterSheetId }) {
-  if (!masterSheetId) return [];
-  const sheets = await getSheetsClient();
-  const resp = await withRetry(() => sheets.spreadsheets.values.get({
-    spreadsheetId: masterSheetId,
-    range: "CRMList!I4:I5004",
-    valueRenderOption: "FORMATTED_VALUE"
-  }));
+export async function fetchCrmStatusesFromSheet({ clientName = "", masterSheetId }) {
+  if (!masterSheetId && !clientName) return [];
+  const cleanMasterId = masterSheetId ? unwrapSheetId(masterSheetId) : "";
+  const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: cleanMasterId }).catch(() => null);
+  let rawVals = [];
 
-  const rawVals = (resp.data.values || []).map(r => String(r[0] || "").trim()).filter(Boolean);
+  if (isPureRelationalMasterCtx_(supaCtx)) {
+    const { crmListGrid } = await loadRelationalCrmPreviewGrids_(supaCtx);
+    rawVals = crmListGrid.slice(3, 5004).map(r => String(r?.[8] || "").trim()).filter(Boolean);
+  } else {
+    const sheets = await getSheetsClient();
+    const resp = await withRetry(() => sheets.spreadsheets.values.get({
+      spreadsheetId: cleanMasterId,
+      range: "CRMList!I4:I5004",
+      valueRenderOption: "FORMATTED_VALUE"
+    }));
+    rawVals = (resp.data.values || []).map(r => String(r[0] || "").trim()).filter(Boolean);
+  }
+
   const seen = new Set();
   const uniqueStatuses = [];
   rawVals.forEach(s => {
@@ -3461,32 +3558,49 @@ function colToA1Letter(colIndex) {
 }
 
 /**
- * Fetches distinct raw CRM product line values from DataFromCRM / CRMList in the Master Sheet.
+ * Fetches distinct raw CRM product line values from DataFromCRM / CRMList in the Master Sheet (or relational CRM tables).
  */
-export async function fetchCrmProductLinesFromSheet({ masterSheetId }) {
-  if (!masterSheetId) return [];
-  const sheets = await getSheetsClient();
-  const resp = await withRetry(() => sheets.spreadsheets.values.batchGet({
-    spreadsheetId: masterSheetId,
-    ranges: ["CRMList!AN2", "DataFromCRM!A1:ZZ1", "CRMList!AN4:AN5004"],
-    valueRenderOption: "FORMATTED_VALUE"
-  }));
-
-  const prodLineHeader = String(resp.data.valueRanges?.[0]?.values?.[0]?.[0] || "").trim();
-  const allHeaders = (resp.data.valueRanges?.[1]?.values?.[0] || []).map(h => String(h || "").trim());
-  const fallbackM = (resp.data.valueRanges?.[2]?.values || []).map(r => String(r[0] || "").trim()).filter(Boolean);
-
+export async function fetchCrmProductLinesFromSheet({ clientName = "", masterSheetId }) {
+  if (!masterSheetId && !clientName) return [];
+  const cleanMasterId = masterSheetId ? unwrapSheetId(masterSheetId) : "";
+  const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: cleanMasterId }).catch(() => null);
   let rawValues = [];
-  if (prodLineHeader) {
-    const colIdx = allHeaders.indexOf(prodLineHeader);
-    if (colIdx >= 0) {
-      const colLetter = colToA1Letter(colIdx);
-      const colResp = await withRetry(() => sheets.spreadsheets.values.get({
-        spreadsheetId: masterSheetId,
-        range: `DataFromCRM!${colLetter}2:${colLetter}`,
-        valueRenderOption: "FORMATTED_VALUE"
-      }));
-      rawValues = (colResp.data.values || []).map(r => String(r[0] || "").trim()).filter(Boolean);
+  let fallbackM = [];
+
+  if (isPureRelationalMasterCtx_(supaCtx)) {
+    const { dfcGrid, crmListGrid } = await loadRelationalCrmPreviewGrids_(supaCtx);
+    const prodLineHeader = String(crmListGrid?.[1]?.[39] || "").trim(); // AN2 (col0=39)
+    const allHeaders = (dfcGrid?.[0] || []).map(h => String(h || "").trim());
+    fallbackM = crmListGrid.slice(3, 5004).map(r => String(r?.[39] || "").trim()).filter(Boolean);
+    if (prodLineHeader) {
+      const colIdx = allHeaders.indexOf(prodLineHeader);
+      if (colIdx >= 0) {
+        rawValues = dfcGrid.slice(1).map(r => String(r?.[colIdx] || "").trim()).filter(Boolean);
+      }
+    }
+  } else {
+    const sheets = await getSheetsClient();
+    const resp = await withRetry(() => sheets.spreadsheets.values.batchGet({
+      spreadsheetId: cleanMasterId,
+      ranges: ["CRMList!AN2", "DataFromCRM!A1:ZZ1", "CRMList!AN4:AN5004"],
+      valueRenderOption: "FORMATTED_VALUE"
+    }));
+
+    const prodLineHeader = String(resp.data.valueRanges?.[0]?.values?.[0]?.[0] || "").trim();
+    const allHeaders = (resp.data.valueRanges?.[1]?.values?.[0] || []).map(h => String(h || "").trim());
+    fallbackM = (resp.data.valueRanges?.[2]?.values || []).map(r => String(r[0] || "").trim()).filter(Boolean);
+
+    if (prodLineHeader) {
+      const colIdx = allHeaders.indexOf(prodLineHeader);
+      if (colIdx >= 0) {
+        const colLetter = colToA1Letter(colIdx);
+        const colResp = await withRetry(() => sheets.spreadsheets.values.get({
+          spreadsheetId: cleanMasterId,
+          range: `DataFromCRM!${colLetter}2:${colLetter}`,
+          valueRenderOption: "FORMATTED_VALUE"
+        }));
+        rawValues = (colResp.data.values || []).map(r => String(r[0] || "").trim()).filter(Boolean);
+      }
     }
   }
 
@@ -3504,32 +3618,49 @@ export async function fetchCrmProductLinesFromSheet({ masterSheetId }) {
 }
 
 /**
- * Fetches distinct raw CRM lead sources from DataFromCRM / CRMList in the Master Sheet.
+ * Fetches distinct raw CRM lead sources from DataFromCRM / CRMList in the Master Sheet (or relational CRM tables).
  */
-export async function fetchCrmLeadSourcesFromSheet({ masterSheetId }) {
-  if (!masterSheetId) return [];
-  const sheets = await getSheetsClient();
-  const resp = await withRetry(() => sheets.spreadsheets.values.batchGet({
-    spreadsheetId: masterSheetId,
-    ranges: ["CRMList!AL2", "DataFromCRM!A1:ZZ1", "CRMList!AL4:AL5004"],
-    valueRenderOption: "FORMATTED_VALUE"
-  }));
-
-  const leadSourceHeader = String(resp.data.valueRanges?.[0]?.values?.[0]?.[0] || "").trim();
-  const allHeaders = (resp.data.valueRanges?.[1]?.values?.[0] || []).map(h => String(h || "").trim());
-  const fallbackK = (resp.data.valueRanges?.[2]?.values || []).map(r => String(r[0] || "").trim()).filter(Boolean);
-
+export async function fetchCrmLeadSourcesFromSheet({ clientName = "", masterSheetId }) {
+  if (!masterSheetId && !clientName) return [];
+  const cleanMasterId = masterSheetId ? unwrapSheetId(masterSheetId) : "";
+  const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: cleanMasterId }).catch(() => null);
   let rawValues = [];
-  if (leadSourceHeader) {
-    const colIdx = allHeaders.indexOf(leadSourceHeader);
-    if (colIdx >= 0) {
-      const colLetter = colToA1Letter(colIdx);
-      const colResp = await withRetry(() => sheets.spreadsheets.values.get({
-        spreadsheetId: masterSheetId,
-        range: `DataFromCRM!${colLetter}2:${colLetter}`,
-        valueRenderOption: "FORMATTED_VALUE"
-      }));
-      rawValues = (colResp.data.values || []).map(r => String(r[0] || "").trim()).filter(Boolean);
+  let fallbackK = [];
+
+  if (isPureRelationalMasterCtx_(supaCtx)) {
+    const { dfcGrid, crmListGrid } = await loadRelationalCrmPreviewGrids_(supaCtx);
+    const leadSourceHeader = String(crmListGrid?.[1]?.[37] || "").trim(); // AL2 (col0=37)
+    const allHeaders = (dfcGrid?.[0] || []).map(h => String(h || "").trim());
+    fallbackK = crmListGrid.slice(3, 5004).map(r => String(r?.[37] || "").trim()).filter(Boolean);
+    if (leadSourceHeader) {
+      const colIdx = allHeaders.indexOf(leadSourceHeader);
+      if (colIdx >= 0) {
+        rawValues = dfcGrid.slice(1).map(r => String(r?.[colIdx] || "").trim()).filter(Boolean);
+      }
+    }
+  } else {
+    const sheets = await getSheetsClient();
+    const resp = await withRetry(() => sheets.spreadsheets.values.batchGet({
+      spreadsheetId: cleanMasterId,
+      ranges: ["CRMList!AL2", "DataFromCRM!A1:ZZ1", "CRMList!AL4:AL5004"],
+      valueRenderOption: "FORMATTED_VALUE"
+    }));
+
+    const leadSourceHeader = String(resp.data.valueRanges?.[0]?.values?.[0]?.[0] || "").trim();
+    const allHeaders = (resp.data.valueRanges?.[1]?.values?.[0] || []).map(h => String(h || "").trim());
+    fallbackK = (resp.data.valueRanges?.[2]?.values || []).map(r => String(r[0] || "").trim()).filter(Boolean);
+
+    if (leadSourceHeader) {
+      const colIdx = allHeaders.indexOf(leadSourceHeader);
+      if (colIdx >= 0) {
+        const colLetter = colToA1Letter(colIdx);
+        const colResp = await withRetry(() => sheets.spreadsheets.values.get({
+          spreadsheetId: cleanMasterId,
+          range: `DataFromCRM!${colLetter}2:${colLetter}`,
+          valueRenderOption: "FORMATTED_VALUE"
+        }));
+        rawValues = (colResp.data.values || []).map(r => String(r[0] || "").trim()).filter(Boolean);
+      }
     }
   }
 
@@ -3776,16 +3907,29 @@ export async function pullCrmDataService({ clientName, masterSheetId, userEmail 
     throw new Error("No CRM tool is configured for this client. Connect a CRM integration first.");
   }
 
-  const sheets = await getSheetsClient();
   let pullResult = null;
+  let availableCrmHeaders = [];
+  let rawCrmRows = [];
+  let previewMappedJobs = [];
+  let previewConfirmedJobs = [];
+  let previewPipelineJobs = [];
+
   if (supaCtx && supaCtx.masterMode === "supabase") {
     pullResult = await runNativeMasterAmdAction({
-      sheets,
+      sheets: null,
       clientName: supaCtx.clientName || clientName,
       amdAction: "pull_crm",
       userEmail: userEmail || "Admin",
     });
+    invalidateClientRelationalMasterCache(supaCtx.clientName || clientName);
+    const { dfcGrid, crmListGrid } = await loadRelationalCrmPreviewGrids_(supaCtx);
+    availableCrmHeaders = (dfcGrid[0] || []).map(h => String(h || "").trim()).filter(Boolean);
+    rawCrmRows = dfcGrid.slice(1);
+    previewMappedJobs = sliceNonEmptyCrmColumns_(crmListGrid, 3, 0, 12);
+    previewConfirmedJobs = sliceNonEmptyCrmColumns_(crmListGrid, 3, 103, 115);
+    previewPipelineJobs = sliceNonEmptyCrmColumns_(crmListGrid, 3, 124, 136);
   } else {
+    const sheets = await getSheetsClient();
     const webAppUrl = await getClientWebAppUrl(sheets, clientName, "12B2zv_2GVqFvjCECIPTF-CMzSwTAD3dZU-R5INy0X9M");
     if (!webAppUrl) {
       throw new Error("Master sheet automation URL not found for this client.");
@@ -3799,26 +3943,26 @@ export async function pullCrmDataService({ clientName, masterSheetId, userEmail 
     if (!resp.ok || (pullResult && pullResult.success === false)) {
       throw new Error(pullResult?.error || "Failed to pull CRM data from Master sheet.");
     }
+
+    const crmResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
+      spreadsheetId: masterSheetId,
+      ranges: [
+        "DataFromCRM!A1:ZZ",
+        "CRMList!A4:M",
+        "CRMList!CZ4:DL",
+        "CRMList!DU4:EG"
+      ],
+      valueRenderOption: "FORMATTED_VALUE"
+    }));
+
+    const cVals = crmResp.data.valueRanges || [];
+    const rawCrmData = cVals[0]?.values || [];
+    availableCrmHeaders = (rawCrmData[0] || []).map(h => String(h || "").trim()).filter(Boolean);
+    rawCrmRows = rawCrmData.slice(1);
+    previewMappedJobs = (cVals[1]?.values || []).filter(r => r && r.some(cell => String(cell).trim() !== ""));
+    previewConfirmedJobs = (cVals[2]?.values || []).filter(r => r && r.some(cell => String(cell).trim() !== ""));
+    previewPipelineJobs = (cVals[3]?.values || []).filter(r => r && r.some(cell => String(cell).trim() !== ""));
   }
-
-  const crmResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
-    spreadsheetId: masterSheetId,
-    ranges: [
-      "DataFromCRM!A1:ZZ",
-      "CRMList!A4:M",
-      "CRMList!CZ4:DL",
-      "CRMList!DU4:EG"
-    ],
-    valueRenderOption: "FORMATTED_VALUE"
-  }));
-
-  const cVals = crmResp.data.valueRanges || [];
-  const rawCrmData = cVals[0]?.values || [];
-  const availableCrmHeaders = (rawCrmData[0] || []).map(h => String(h || "").trim()).filter(Boolean);
-  const rawCrmRows = rawCrmData.slice(1);
-  const previewMappedJobs = (cVals[1]?.values || []).filter(r => r && r.some(cell => String(cell).trim() !== ""));
-  const previewConfirmedJobs = (cVals[2]?.values || []).filter(r => r && r.some(cell => String(cell).trim() !== ""));
-  const previewPipelineJobs = (cVals[3]?.values || []).filter(r => r && r.some(cell => String(cell).trim() !== ""));
 
   clearClientSettingsMemoryCache_(clientName, { includeCrmPreview: true });
   if (redisClient?.isOpen && clientName) {

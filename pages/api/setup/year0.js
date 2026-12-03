@@ -16,6 +16,7 @@ import {
   isReadOnlySession,
 } from "../../../services/userPermissions.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
+import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import {
   getYear0SetupData,
   pullYear0PL,
@@ -23,7 +24,7 @@ import {
   detectYear0Dividends,
 } from "../../../services/year0SetupService.js";
 import { getClientSetupConfig } from "../../../services/setupService.js";
-import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import { assertTrustedOrigin } from "../../../utils/helpers.js";
 
 export const config = {
   maxDuration: 120,
@@ -86,7 +87,7 @@ export default async function handler(req, res) {
       return res.status(400).json({ success: false, error: "No Master workspace configured for this client." });
     }
 
-    const sheets = await getSheetsClient();
+    const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
     const binding = await assertSetupClientSheetBinding(sessionUser, {
       clientName,
       masterSheetId: resolvedMasterId,
@@ -102,7 +103,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true, ...redactYear0ForRole(data, isAdmin) });
     } catch (err) {
       console.error("GET /api/setup/year0 error:", err);
-      const msg = isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to load Year 0 data.");
+      const msg = isAdmin ? err.message : "Failed to load Year 0 data.";
       return res.status(500).json({ success: false, error: msg });
     }
   }
@@ -132,7 +133,7 @@ export default async function handler(req, res) {
       return res.status(400).json({ success: false, error: "No Master workspace configured for this client." });
     }
 
-    const sheets = await getSheetsClient();
+    const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
     const binding = await assertSetupClientSheetBinding(sessionUser, {
       clientName,
       masterSheetId: resolvedMasterId,
@@ -160,12 +161,12 @@ export default async function handler(req, res) {
           monthlyDividends,
           categoryAdjustments,
         });
-        return res.status(200).json({ success: true, ...data });
+        return res.status(200).json({ success: true, ...redactYear0ForRole(data, isAdmin) });
       }
       return res.status(400).json({ success: false, error: "Invalid action specified." });
     } catch (err) {
       console.error("POST /api/setup/year0 error:", err);
-      const msg = isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to update Year 0 setup.");
+      const msg = isAdmin ? err.message : "Failed to update Year 0 setup.";
       return res.status(500).json({ success: false, error: msg });
     }
   }

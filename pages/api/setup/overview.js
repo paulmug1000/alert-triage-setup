@@ -10,8 +10,9 @@ import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../.
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { canAccessPma } from "../../../services/userPermissions.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
+import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { getAllClientsSetupOverview } from "../../../services/setupService.js";
-import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import { assertTrustedOrigin } from "../../../utils/helpers.js";
 
 export default async function handler(req, res) {
   if (req.method === "POST" && !assertTrustedOrigin(req, res)) return;
@@ -39,12 +40,12 @@ export default async function handler(req, res) {
     if (Array.isArray(rawClients) && rawClients.length > 500) {
       return res.status(400).json({ success: false, error: "Client filter list exceeds maximum limit (500)." });
     }
-    const sheets = await getSheetsClient();
+    const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
     const allOutgoingsClients = Array.isArray(rawClients) ? rawClients : [];
     const overview = await getAllClientsSetupOverview(sheets, sessionUser, allOutgoingsClients);
     return res.status(200).json({ success: true, clients: overview });
   } catch (err) {
     console.error("GET /api/setup/overview error:", err);
-    return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.") });
+    return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : "Request failed." });
   }
 }

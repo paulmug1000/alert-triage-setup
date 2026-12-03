@@ -12,9 +12,10 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { assertSetupClientSheetBinding, canAccessPma, isReadOnlySession } from "../../../services/userPermissions.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
+import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { getClientSetupConfig, saveClientSetupConfig } from "../../../services/setupService.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
-import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import { assertTrustedOrigin } from "../../../utils/helpers.js";
 
 export default async function handler(req, res) {
   const sessionUser = await resolveLiveSessionUser(req, res);
@@ -39,7 +40,7 @@ export default async function handler(req, res) {
     }
 
     try {
-      const sheets = await getSheetsClient();
+      const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
       const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
         clientName,
         masterSheetId: masterSheetId || "",
@@ -71,7 +72,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true, config });
     } catch (err) {
       console.error("GET /api/setup/config error:", err);
-      return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.") });
+      return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : "Request failed." });
     }
   }
 
@@ -96,7 +97,7 @@ export default async function handler(req, res) {
     }
 
     try {
-      const sheets = await getSheetsClient();
+      const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
       const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
         clientName,
         masterSheetId: masterSheetId || "",
@@ -139,7 +140,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true, config: updatedConfig });
     } catch (err) {
       console.error("POST /api/setup/config error:", err);
-      return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.") });
+      return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : "Request failed." });
     }
   }
 

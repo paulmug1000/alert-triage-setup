@@ -44,6 +44,27 @@ import {
   resolveClientSheetIdFromMaster,
   resolveSupabaseSheetContext,
 } from "./masterEngineService.js";
+import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import {
+  invalidateTenantKeyInfoCache,
+  loadTenantKeyInfo,
+  patchMasterGridsFromTenantKeyInfo,
+  projectTenantKeyInfoToClientKeyInfoGrid,
+  upsertTenantKeyInfo,
+} from "./tenantKeyInfoService.js";
+import {
+  invalidateClientRelationalMasterCache,
+  parsePLTabGrid,
+  syncMasterIngestionRowsAdaptive_,
+} from "./relationalMasterService.js";
+import {
+  preloadClientRelationalInputsBundle,
+  reconcileClientOperatingInputsFromGrids,
+  reconstructRelationalTabFromBundle,
+} from "./relationalInputsService.js";
+import { loadRelationalFinancialGrids } from "./relationalFinancialViewHelper.js";
+import { invalidateClientRelationalFinancialsCache } from "./relationalFinancialsService.js";
+import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { toSheetDateFormat } from "../utils/helpers.js";
@@ -863,120 +884,257 @@ async function fetchQuickBooksCostAndPayrollTransactions(
   return { contractorTxns, bankPayrollTxns };
 }
 
+function isStarterPlPureRelational_(sbCtx) {
+  return Boolean(
+    sbCtx?.clientId &&
+      (sbCtx.gridStorageRetired || sbCtx.phase9CalcMode === "pure_relational")
+  );
+}
+
 /**
  * Pulls P&L + Contractors + Salaries + Dividends data for the StarterPL modal.
  */
 export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
   const cleanMasterId = resolveCleanId(masterSheetId);
-  if (!cleanMasterId) throw new Error("Master workspace ID is required.");
+  const sbCtx = await resolveSupabaseSheetContext({
+    clientName: clientName || "",
+    spreadsheetId: cleanMasterId || "",
+  }).catch(() => null);
+  if (!cleanMasterId && !sbCtx?.clientId) throw new Error("Master workspace ID is required.");
+  const resolvedName = sbCtx?.clientName || clientName || "";
+  const effectiveMasterId = cleanMasterId || sbCtx?.masterSheetId || (sbCtx?.normalizedKey ? `sb-master-${sbCtx.normalizedKey}` : "");
+  const usePureRel = isStarterPlPureRelational_(sbCtx);
 
-  const auth = await resolveAccountingToolAuth(clientName, cleanMasterId);
+  const auth = await resolveAccountingToolAuth(resolvedName, effectiveMasterId);
   if (!auth) {
     throw new Error("No active Xero or QuickBooks connection found for this client.");
   }
 
-  const sheets = await getSheetsClient();
-  const kiResp = await withRetry(() =>
-    sheets.spreadsheets.values.batchGet({
-      spreadsheetId: cleanMasterId,
-      ranges: [
-        "KeyInfo!B2",
-        "KeyInfo!B15:B17",
-        "KeyInfo!X28",
-        "KeyInfo!AT4:AT40",
-        "KeyInfo!BA2:BA180",
-        "KeyInfo!BE2:BE502",
-        "Year0Data!BD35:BP35",
-        "Year0Data!BD49:BP49",
-      ],
-      valueRenderOption: "UNFORMATTED_VALUE",
-    })
-  );
-  const vr = kiResp.data?.valueRanges || [];
-  const startDate = parseYear0Date(vr[0]?.values?.[0]?.[0]);
-  if (!startDate) throw new Error("A valid start date is required in KeyInfo!B2.");
-  const b15to17 = vr[1]?.values || [];
-  const splitDelivery = String(b15to17[1]?.[0] || "Yes").trim().toLowerCase() !== "no";
-  const currency = String(b15to17[2]?.[0] || "GBP").trim() || "GBP";
-  const cleanClientId = await resolveClientSheetIdFromMaster({
-    clientName,
-    masterSheetId: cleanMasterId,
-    rawKeyInfoX28: vr[2]?.values?.[0]?.[0] || "",
-  });
-  if (!cleanClientId) throw new Error("Client workspace sheet ID is not configured.");
+  let startDate = null;
+  let splitDelivery = true;
+  let currency = "GBP";
+  let cleanClientId = "";
+  let trackedRawList = [];
+  let mappedSections = {
+    revenue: [],
+    cosStaff: [],
+    nonCosStaff: [],
+    corpTax: [],
+    depreciation: [],
+    otherCos: [],
+    nonOpIncome: [],
+    nonOpExpenses: [],
+    ignore: [],
+  };
+  let overheadsCats = [];
+  let y0CosDiv = new Array(12).fill(0);
+  let y0NonDiv = new Array(12).fill(0);
+  let outgoingsHdrs = [];
+  let hasExistingOutgoings = false;
+  let hasExistingSalaries = false;
+  let keyInfoTaxGrid = [];
+  let taxTable = null;
+  let dashRows = [];
+  let sheets = null;
 
-  const trackedRawList = (vr[3]?.values || []).map((r) => String(r[0] || "").trim()).filter(Boolean);
+  if (usePureRel) {
+    const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
+    if (!supabase) throw new Error("Supabase admin client unavailable.");
+
+    const [tki, syncRes, y0Res, inpBundle, finRes] = await Promise.all([
+      loadTenantKeyInfo(sbCtx.clientId),
+      supabase
+        .from("pulse_master_sync_configs")
+        .select("master_year0_data_grid, master_key_info_grid")
+        .eq("client_id", sbCtx.clientId)
+        .maybeSingle(),
+      supabase
+        .from("pulse_year0_lines")
+        .select("row_index, raw_row")
+        .eq("client_id", sbCtx.clientId)
+        .in("row_index", [35, 49]),
+      preloadClientRelationalInputsBundle(sbCtx, {
+        source: "db",
+        includeOutgoings: true,
+        includeSalaries: true,
+      }),
+      loadRelationalFinancialGrids(sbCtx, ["Dashboard"]).catch(() => null),
+    ]);
+
+    const syncCfg = syncRes?.error ? null : syncRes?.data || null;
+    const mki = Array.isArray(syncCfg?.master_key_info_grid) ? syncCfg.master_key_info_grid : [];
+    startDate = parseYear0Date(tki?.fy_start_date || mki[1]?.[1]);
+    if (!startDate) throw new Error("A valid start date is required in KeyInfo!B2.");
+    splitDelivery = String(tki?.use_gross_profit_method || mki[15]?.[1] || "Yes").trim().toLowerCase() !== "no";
+    currency = String(tki?.primary_currency || mki[16]?.[1] || "GBP").trim() || "GBP";
+    cleanClientId = sbCtx.clientSheetId || (sbCtx.normalizedKey ? `sb-client-${sbCtx.normalizedKey}` : "");
+
+    const rawContractors = Array.isArray(tki?.contractor_categories) && tki.contractor_categories.length > 0
+      ? tki.contractor_categories
+      : mki.slice(3, 40).map((r) => r?.[45]).filter(Boolean);
+    trackedRawList = rawContractors.map((v) => String(v || "").trim()).filter(Boolean);
+
+    const accMap = tki?.accounting_category_mappings && typeof tki.accounting_category_mappings === "object"
+      ? tki.accounting_category_mappings
+      : {};
+    const cleanArr = (arr) => (Array.isArray(arr) ? arr : []).map((v) => String(v || "").trim()).filter(Boolean);
+    mappedSections = {
+      revenue: cleanArr(accMap.revenue),
+      cosStaff: cleanArr(accMap.cosStaffCosts),
+      nonCosStaff: cleanArr(accMap.nonCosStaffCosts),
+      corpTax: cleanArr(accMap.corporationTax),
+      depreciation: cleanArr(accMap.depreciation),
+      otherCos: cleanArr(accMap.otherCostOfSale),
+      nonOpIncome: cleanArr(accMap.nonOperatingIncome),
+      nonOpExpenses: cleanArr(accMap.nonOperatingExpenses),
+      ignore: cleanArr(accMap.ignore),
+    };
+    const allMappedLower = new Set(Object.values(mappedSections).flat().map((x) => x.toLowerCase()));
+    const beList = Array.isArray(tki?.pl_categories) && tki.pl_categories.length > 0
+      ? tki.pl_categories.map((v) => String(v || "").trim()).filter(Boolean)
+      : mki.slice(1, 502).map((r) => String(r?.[56] || "").trim()).filter(Boolean);
+    for (const cat of beList) {
+      if (!allMappedLower.has(cat.toLowerCase()) && !overheadsCats.includes(cat)) {
+        overheadsCats.push(cat);
+      }
+    }
+
+    const y0Grid = Array.isArray(syncCfg?.master_year0_data_grid) ? syncCfg.master_year0_data_grid : [];
+    const y0RowsByIdx = new Map((y0Res?.error ? [] : y0Res?.data || []).map((r) => [Number(r.row_index), r]));
+    const readY0DivRow = (row1) => {
+      const dbRaw = y0RowsByIdx.get(row1)?.raw_row;
+      const gRow = Array.isArray(dbRaw) && dbRaw.length >= 68 ? dbRaw : y0Grid[row1 - 1] || [];
+      return Array.from({ length: 12 }, (_, m) => parseYear0Number(gRow[56 + m]));
+    };
+    y0CosDiv = readY0DivRow(35);
+    y0NonDiv = readY0DivRow(49);
+
+    const outgGrid = reconstructRelationalTabFromBundle(inpBundle, "Outgoings")?.valuesGrid || [];
+    outgoingsHdrs = outgGrid[0] || [];
+    hasExistingOutgoings = (inpBundle?.outgoingItems || []).some((it) => {
+      const rn = Number(it.sheet_row_num);
+      return ((rn >= 13 && rn <= 30) || (rn >= 126 && rn <= 145)) && String(it.name || "").trim() !== "";
+    });
+    hasExistingSalaries = (inpBundle?.employees || []).some((emp) => {
+      const rn = Number(emp.sheet_row_num);
+      return rn >= 4 && rn <= 10 && String(emp.name || "").trim() !== "";
+    });
+
+    const projClientKi = projectTenantKeyInfoToClientKeyInfoGrid(tki || {});
+    keyInfoTaxGrid = projClientKi.slice(76, 105).map((r) => (r || []).slice(0, 20));
+    if (!keyInfoTaxGrid.length && mki.length > 76) {
+      keyInfoTaxGrid = mki.slice(76, 105).map((r) => (r || []).slice(0, 20));
+    }
+    taxTable = tki?.payroll_tax_tables && Object.keys(tki.payroll_tax_tables).length > 0
+      ? parseKeyInfoTaxTable({ paramsByPrefix: tki.payroll_tax_tables })
+      : parseKeyInfoTaxTable(keyInfoTaxGrid);
+
+    dashRows = finRes?.tabs?.Dashboard?.values || [];
+  } else {
+    sheets = await getSheetsClient();
+    const kiResp = await withRetry(() =>
+      sheets.spreadsheets.values.batchGet({
+        spreadsheetId: effectiveMasterId,
+        ranges: [
+          "KeyInfo!B2",
+          "KeyInfo!B15:B17",
+          "KeyInfo!X28",
+          "KeyInfo!AT4:AT40",
+          "KeyInfo!BA2:BA180",
+          "KeyInfo!BE2:BE502",
+          "Year0Data!BD35:BP35",
+          "Year0Data!BD49:BP49",
+        ],
+        valueRenderOption: "UNFORMATTED_VALUE",
+      })
+    );
+    const vr = kiResp.data?.valueRanges || [];
+    startDate = parseYear0Date(vr[0]?.values?.[0]?.[0]);
+    if (!startDate) throw new Error("A valid start date is required in KeyInfo!B2.");
+    const b15to17 = vr[1]?.values || [];
+    splitDelivery = String(b15to17[1]?.[0] || "Yes").trim().toLowerCase() !== "no";
+    currency = String(b15to17[2]?.[0] || "GBP").trim() || "GBP";
+    cleanClientId = await resolveClientSheetIdFromMaster({
+      clientName: resolvedName,
+      masterSheetId: effectiveMasterId,
+      rawKeyInfoX28: vr[2]?.values?.[0]?.[0] || "",
+    });
+    if (!cleanClientId) throw new Error("Client workspace sheet ID is not configured.");
+
+    trackedRawList = (vr[3]?.values || []).map((r) => String(r[0] || "").trim()).filter(Boolean);
+
+    const baGrid = vr[4]?.values || [];
+    const readBaSeg = (rStart, rEnd) => {
+      const out = [];
+      for (let r = rStart; r <= rEnd; r++) {
+        const val = String(baGrid[r - 2]?.[0] || "").trim();
+        if (val) out.push(val);
+      }
+      return out;
+    };
+    mappedSections = {
+      revenue: readBaSeg(2, 17),
+      cosStaff: readBaSeg(19, 28),
+      nonCosStaff: readBaSeg(35, 43),
+      corpTax: readBaSeg(50, 52),
+      depreciation: readBaSeg(54, 56),
+      otherCos: readBaSeg(59, 78),
+      nonOpIncome: readBaSeg(81, 93),
+      nonOpExpenses: readBaSeg(101, 110),
+      ignore: readBaSeg(128, 180),
+    };
+
+    const allMappedLower = new Set(Object.values(mappedSections).flat().map((x) => x.toLowerCase()));
+    const beList = (vr[5]?.values || []).map((r) => String(r[0] || "").trim()).filter(Boolean);
+    for (const cat of beList) {
+      if (!allMappedLower.has(cat.toLowerCase()) && !overheadsCats.includes(cat)) {
+        overheadsCats.push(cat);
+      }
+    }
+
+    // Year 0 dividends (for inheritance if Year 1 dividends = 0)
+    y0CosDiv = (vr[6]?.values?.[0] || []).slice(1, 13).map((v) => parseYear0Number(v));
+    y0NonDiv = (vr[7]?.values?.[0] || []).slice(1, 13).map((v) => parseYear0Number(v));
+
+    // Read Client Sheet headers (Outgoings FY1+FY2, KeyInfo tax table, existing data flags, Dashboard revenue)
+    const clientResp = await withRetry(() =>
+      sheets.spreadsheets.values.batchGet({
+        spreadsheetId: cleanClientId,
+        ranges: [
+          "Outgoings!A1:BF1",
+          "Outgoings!A13:D30",
+          "Outgoings!A126:D145",
+          "Salaries!A4:A10",
+          "KeyInfo!A77:T105",
+          "Dashboard!A1:BF12",
+        ],
+        valueRenderOption: "UNFORMATTED_VALUE",
+      })
+    );
+    const cvr = clientResp.data?.valueRanges || [];
+    outgoingsHdrs = cvr[0]?.values?.[0] || [];
+    hasExistingOutgoings =
+      (cvr[1]?.values || []).some((r) => String(r?.[0] || "").trim() !== "") ||
+      (cvr[2]?.values || []).some((r) => String(r?.[0] || "").trim() !== "");
+    hasExistingSalaries = (cvr[3]?.values || []).some((r) => String(r?.[0] || "").trim() !== "");
+    keyInfoTaxGrid = cvr[4]?.values || [];
+    taxTable = parseKeyInfoTaxTable(keyInfoTaxGrid);
+    dashRows = cvr[5]?.values || [];
+  }
+
   const trackedNameSet = new Set();
   for (const t of trackedRawList) {
     trackedNameSet.add(t.toLowerCase());
     trackedNameSet.add(stripAccountCodePrefix(t).name.toLowerCase());
   }
 
-  const baGrid = vr[4]?.values || [];
-  const readBaSeg = (rStart, rEnd) => {
-    const out = [];
-    for (let r = rStart; r <= rEnd; r++) {
-      const val = String(baGrid[r - 2]?.[0] || "").trim();
-      if (val) out.push(val);
-    }
-    return out;
-  };
-  const mappedSections = {
-    revenue: readBaSeg(2, 17),
-    cosStaff: readBaSeg(19, 28),
-    nonCosStaff: readBaSeg(35, 43),
-    corpTax: readBaSeg(50, 52),
-    depreciation: readBaSeg(54, 56),
-    otherCos: readBaSeg(59, 78),
-    nonOpIncome: readBaSeg(81, 93),
-    nonOpExpenses: readBaSeg(101, 110),
-    ignore: readBaSeg(128, 180),
-  };
-
-  const allMappedLower = new Set(Object.values(mappedSections).flat().map((x) => x.toLowerCase()));
-  const beList = (vr[5]?.values || []).map((r) => String(r[0] || "").trim()).filter(Boolean);
-  const overheadsCats = [];
-  for (const cat of beList) {
-    if (!allMappedLower.has(cat.toLowerCase()) && !overheadsCats.includes(cat)) {
-      overheadsCats.push(cat);
-    }
-  }
-
-  // Year 0 dividends (for inheritance if Year 1 dividends = 0)
-  const y0CosDiv = (vr[6]?.values?.[0] || []).slice(1, 13).map((v) => parseYear0Number(v));
-  const y0NonDiv = (vr[7]?.values?.[0] || []).slice(1, 13).map((v) => parseYear0Number(v));
   const y0CosSum = y0CosDiv.reduce((a, b) => a + b, 0);
   const y0NonSum = y0NonDiv.reduce((a, b) => a + b, 0);
   const y0TotalDiv = y0CosSum + y0NonSum;
   const y0DeliveryPct = y0TotalDiv > 0.01 ? round2((y0CosSum / y0TotalDiv) * 100) : 0;
   const y0MonthlyAvg = y0TotalDiv > 0.01 ? round2(y0TotalDiv / 12) : 0;
 
-  // Read Client Sheet headers (Outgoings FY1+FY2, KeyInfo tax table, existing data flags, Dashboard revenue)
-  const clientResp = await withRetry(() =>
-    sheets.spreadsheets.values.batchGet({
-      spreadsheetId: cleanClientId,
-      ranges: [
-        "Outgoings!A1:BF1",
-        "Outgoings!A13:D30",
-        "Outgoings!A126:D145",
-        "Salaries!A4:A10",
-        "KeyInfo!A77:T105",
-        "Dashboard!A1:BF12",
-      ],
-      valueRenderOption: "UNFORMATTED_VALUE",
-    })
-  );
-  const cvr = clientResp.data?.valueRanges || [];
-  const outgoingsHdrs = cvr[0]?.values?.[0] || [];
-  const hasExistingOutgoings =
-    (cvr[1]?.values || []).some((r) => String(r?.[0] || "").trim() !== "") ||
-    (cvr[2]?.values || []).some((r) => String(r?.[0] || "").trim() !== "");
-  const hasExistingSalaries = (cvr[3]?.values || []).some((r) => String(r?.[0] || "").trim() !== "");
-  const keyInfoTaxGrid = cvr[4]?.values || [];
-  const taxTable = parseKeyInfoTaxTable(keyInfoTaxGrid);
-
   // Parse Dashboard forecast revenue (Confirmed + Pipeline + NBtoFind / Total revenue)
-  const dashRows = cvr[5]?.values || [];
   const dashHdr = dashRows[0] || [];
   const totalRevRowIdx = dashRows.findIndex((r) =>
     /^total\s+revenue$/i.test(String(r?.[0] || "").trim())
@@ -1121,17 +1279,51 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
     }
     const colCount = Math.max(...matrix.map((r) => r.length), 1);
     const plRange = `PLFromApp!A1:${colIndexToLetter(colCount)}${matrix.length}`;
-    await withRetry(() =>
-      sheets.spreadsheets.values.clear({ spreadsheetId: cleanMasterId, range: "PLFromApp!A1:Z600" })
-    ).catch(() => {});
-    await withRetry(() =>
-      sheets.spreadsheets.values.update({
-        spreadsheetId: cleanMasterId,
-        range: plRange,
-        valueInputOption: "USER_ENTERED",
-        requestBody: { values: matrix },
-      })
-    );
+    if (usePureRel) {
+      const supabase = getSupabaseAdmin();
+      const parsedPl = parsePLTabGrid({
+        clientId: sbCtx.clientId,
+        clientName: resolvedName,
+        sourceTab: "PLFromApp",
+        grid: matrix,
+      });
+      await syncMasterIngestionRowsAdaptive_(supabase, {
+        table: "accounting_pl_lines",
+        clientId: sbCtx.clientId,
+        rows: parsedPl.rows,
+        partitionFilter: { source_tab: "PLFromApp" },
+        semanticOnConflict: "client_id,source_tab,source_record_key",
+        legacyOnConflict: "client_id,source_tab,sheet_row_num",
+        staleKeyFnSemantic: (r) => r.source_record_key,
+        staleKeyFnLegacy: (r) => String(r.sheet_row_num),
+        selectColsSemantic: "id, source_record_key",
+        selectColsLegacy: "id, sheet_row_num",
+      });
+      await supabase
+        .from("pulse_master_sync_configs")
+        .upsert(
+          {
+            client_id: sbCtx.clientId,
+            client_name: resolvedName,
+            pl_headers: matrix[0] || [],
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "client_id" }
+        );
+      invalidateClientRelationalMasterCache(resolvedName);
+    } else {
+      await withRetry(() =>
+        sheets.spreadsheets.values.clear({ spreadsheetId: effectiveMasterId, range: "PLFromApp!A1:Z600" })
+      ).catch(() => {});
+      await withRetry(() =>
+        sheets.spreadsheets.values.update({
+          spreadsheetId: effectiveMasterId,
+          range: plRange,
+          valueInputOption: "USER_ENTERED",
+          requestBody: { values: matrix },
+        })
+      );
+    }
   }
 
   // Helper reading a category's monthly value from pulled reportData
@@ -1365,7 +1557,7 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
   }
 
   return {
-    clientName: clientName || "",
+    clientName: resolvedName || "",
     currency,
     startDateFormatted: startFormatted,
     prevCalendarMonthLabel: shortMonthLabel(prevCalMonthFirst),
@@ -1455,6 +1647,41 @@ function findOutgoingsLandmarks(colA = []) {
   };
 }
 
+function applyA1GridWrite_(valuesGrid, formulasGrid, cellRange, values2D) {
+  const m = /^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/i.exec(String(cellRange || "").trim());
+  if (!m) return;
+  const colLetterTo0 = (letters) => {
+    let n = 0;
+    for (const ch of String(letters).toUpperCase()) {
+      n = n * 26 + (ch.charCodeAt(0) - 64);
+    }
+    return n - 1;
+  };
+  const startC0 = colLetterTo0(m[1]);
+  const startR0 = Number(m[2]) - 1;
+  const rows = Array.isArray(values2D) ? values2D : [];
+  for (let r = 0; r < rows.length; r++) {
+    const r0 = startR0 + r;
+    while (valuesGrid.length <= r0) valuesGrid.push([]);
+    if (formulasGrid) {
+      while (formulasGrid.length <= r0) formulasGrid.push([]);
+    }
+    const srcRow = Array.isArray(rows[r]) ? rows[r] : [];
+    for (let c = 0; c < srcRow.length; c++) {
+      const c0 = startC0 + c;
+      const val = srcRow[c];
+      valuesGrid[r0][c0] = val;
+      if (formulasGrid) {
+        if (typeof val === "string" && val.startsWith("=")) {
+          formulasGrid[r0][c0] = val;
+        } else {
+          formulasGrid[r0][c0] = "";
+        }
+      }
+    }
+  }
+}
+
 /**
  * Pushes approved StarterPL setup (Other expenses, Non-operating, Contractors + notes/OutgNotes,
  * Dividends in lieu of salary, and Salaries) to Client Outgoings & Salaries tabs.
@@ -1474,64 +1701,187 @@ export async function pushStarterPlSetup({
   combineSalariesAsSingleRow = false,
 }) {
   const cleanMasterId = resolveCleanId(masterSheetId);
-  if (!cleanMasterId) throw new Error("Master workspace ID is required.");
+  const sbCtx = await resolveSupabaseSheetContext({
+    clientName: clientName || "",
+    spreadsheetId: cleanMasterId || "",
+  }).catch(() => null);
+  if (!cleanMasterId && !sbCtx?.clientId) throw new Error("Master workspace ID is required.");
+  const resolvedName = sbCtx?.clientName || clientName || "";
+  const effectiveMasterId = cleanMasterId || sbCtx?.masterSheetId || (sbCtx?.normalizedKey ? `sb-master-${sbCtx.normalizedKey}` : "");
+  const usePureRel = isStarterPlPureRelational_(sbCtx);
 
-  const sheets = await getSheetsClient();
-  const kiResp = await withRetry(() =>
-    sheets.spreadsheets.values.batchGet({
-      spreadsheetId: cleanMasterId,
-      ranges: ["KeyInfo!B2", "KeyInfo!X28"],
-      valueRenderOption: "UNFORMATTED_VALUE",
-    })
-  );
-  const startDate = parseYear0Date(kiResp.data?.valueRanges?.[0]?.values?.[0]?.[0]);
-  const cleanClientId = await resolveClientSheetIdFromMaster({
-    clientName,
-    masterSheetId: cleanMasterId,
-    rawKeyInfoX28: kiResp.data?.valueRanges?.[1]?.values?.[0]?.[0] || "",
-  });
-  if (!cleanClientId) throw new Error("Client workspace sheet ID is not configured.");
+  let sheets = null;
+  let startDate = null;
+  let cleanClientId = "";
+  let outgHdr1 = [];
+  let colA = [];
+  let existingExpFormulas = [];
+  let salHdrRow1 = [];
+  let outgoingsGid = 0;
+  let relState = null;
 
-  // Read Client Outgoings headers (UNFORMATTED_VALUE), landmarks/formulas (FORMULA), Salaries headers, and sheet GIDs
-  const [outgHdrResp, outgResp, salHdrResp, metaResp] = await Promise.all([
-    withRetry(() =>
-      sheets.spreadsheets.values.get({
-        spreadsheetId: cleanClientId,
-        range: "Outgoings!A1:AV1",
+  if (usePureRel) {
+    const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
+    if (!supabase) throw new Error("Supabase admin client unavailable.");
+    const [tki, inpBundle, syncRes] = await Promise.all([
+      loadTenantKeyInfo(sbCtx.clientId),
+      preloadClientRelationalInputsBundle(sbCtx, {
+        source: "db",
+        includeOutgoings: true,
+        includeSalaries: true,
+        includeNbToFind: true,
+      }),
+      supabase
+        .from("pulse_master_sync_configs")
+        .select("master_starter_pl_grid")
+        .eq("client_id", sbCtx.clientId)
+        .maybeSingle(),
+    ]);
+
+    startDate = parseYear0Date(tki?.fy_start_date);
+    if (!startDate) throw new Error("A valid start date is required in KeyInfo!B2.");
+    cleanClientId = sbCtx.clientSheetId || (sbCtx.normalizedKey ? `sb-client-${sbCtx.normalizedKey}` : "");
+    if (!cleanClientId) throw new Error("Client workspace sheet ID is not configured.");
+
+    const outgRec = reconstructRelationalTabFromBundle(inpBundle, "Outgoings");
+    const salRec = reconstructRelationalTabFromBundle(inpBundle, "Salaries");
+    const outgValuesGrid = Array.from({ length: Math.max(305, outgRec?.valuesGrid?.length || 0) }, (_, r0) =>
+      Array.isArray(outgRec?.valuesGrid?.[r0]) ? [...outgRec.valuesGrid[r0]] : []
+    );
+    const outgFormulasGrid = Array.from({ length: outgValuesGrid.length }, () => []);
+    const outgNotesMap = { ...(outgRec?.notesGrid || {}) };
+    const salValuesGrid = Array.from({ length: Math.max(60, salRec?.valuesGrid?.length || 0) }, (_, r0) =>
+      Array.isArray(salRec?.valuesGrid?.[r0]) ? [...salRec.valuesGrid[r0]] : []
+    );
+    const salFormulasGrid = Array.from({ length: salValuesGrid.length }, () => []);
+    const salNotesMap = { ...(salRec?.notesGrid || {}) };
+
+    // Preserve any existing custom_formulas from relational items
+    for (const it of inpBundle?.outgoingItems || []) {
+      const r0 = Number(it.sheet_row_num) - 1;
+      if (!Number.isInteger(r0) || r0 < 0) continue;
+      while (outgFormulasGrid.length <= r0) outgFormulasGrid.push([]);
+      for (const [cStr, f] of Object.entries(it.custom_formulas || {})) {
+        const c0 = Number(cStr);
+        if (Number.isInteger(c0) && typeof f === "string" && f.startsWith("=")) {
+          outgFormulasGrid[r0][c0] = f;
+        }
+      }
+    }
+    for (const emp of inpBundle?.employees || []) {
+      const r0 = Number(emp.sheet_row_num) - 1;
+      if (!Number.isInteger(r0) || r0 < 0) continue;
+      while (salFormulasGrid.length <= r0) salFormulasGrid.push([]);
+      for (const [cStr, f] of Object.entries(emp.custom_formulas || {})) {
+        const c0 = Number(cStr);
+        if (Number.isInteger(c0) && typeof f === "string" && f.startsWith("=")) {
+          salFormulasGrid[r0][c0] = f;
+        }
+      }
+    }
+
+    // Ensure Outgoings!A1:AV1 and Salaries!L1:JC1 headers exist when blueprint is absent
+    const validOutgMonthCols = [
+      ...Array.from({ length: 12 }, (_, i) => 6 + i),
+      ...Array.from({ length: 12 }, (_, i) => 21 + i),
+      ...Array.from({ length: 12 }, (_, i) => 36 + i),
+    ];
+    for (let m = 0; m < validOutgMonthCols.length; m++) {
+      const c0 = validOutgMonthCols[m];
+      if (!parseHeaderMonthMeta_(outgValuesGrid[0]?.[c0])) {
+        const dObj = new Date(startDate.getFullYear(), startDate.getMonth() + m, 1);
+        outgValuesGrid[0][c0] = shortMonthLabel(dObj);
+      }
+    }
+    for (let m = 0; m < 36; m++) {
+      const c0 = 11 + m * 7;
+      if (!parseHeaderMonthMeta_(salValuesGrid[0]?.[c0])) {
+        const dObj = new Date(startDate.getFullYear(), startDate.getMonth() + m, 1);
+        salValuesGrid[0][c0] = longMonthLabel(dObj);
+      }
+    }
+
+    outgHdr1 = outgValuesGrid[0] || [];
+    colA = Array.from({ length: 300 }, (_, r0) => outgValuesGrid[r0]?.[0] ?? "");
+    existingExpFormulas = Array.from({ length: 168 }, (_, idx) => outgFormulasGrid[125 + idx] || []);
+    salHdrRow1 = salValuesGrid[0] || [];
+
+    const outgNotesTabValuesGrid = Array.from({ length: 112 }, () => []);
+    outgNotesTabValuesGrid[0] = [...outgHdr1];
+
+    relState = {
+      supabase,
+      inpBundle,
+      starterPlGrid: Array.isArray(syncRes?.data?.master_starter_pl_grid)
+        ? syncRes.data.master_starter_pl_grid.map((r) => (Array.isArray(r) ? [...r] : []))
+        : [],
+      outgValuesGrid,
+      outgFormulasGrid,
+      outgNotesMap,
+      outgNotesTabValuesGrid,
+      salValuesGrid,
+      salFormulasGrid,
+      salNotesMap,
+    };
+  } else {
+    sheets = await getSheetsClient();
+    const kiResp = await withRetry(() =>
+      sheets.spreadsheets.values.batchGet({
+        spreadsheetId: effectiveMasterId,
+        ranges: ["KeyInfo!B2", "KeyInfo!X28"],
         valueRenderOption: "UNFORMATTED_VALUE",
       })
-    ),
-    withRetry(() =>
-      sheets.spreadsheets.values.batchGet({
-        spreadsheetId: cleanClientId,
-        range: undefined,
-        ranges: ["Outgoings!A1:A300", "Outgoings!A126:BF293"],
-        valueRenderOption: "FORMULA",
-      })
-    ),
-    withRetry(() =>
-      sheets.spreadsheets.values.get({
-        spreadsheetId: cleanClientId,
-        range: "Salaries!A1:JC1",
-        valueRenderOption: "FORMATTED_VALUE",
-      })
-    ),
-    withRetry(() =>
-      sheets.spreadsheets.get({
-        spreadsheetId: cleanClientId,
-        fields: "sheets(properties.sheetId,properties.title)",
-      })
-    ),
-  ]);
+    );
+    startDate = parseYear0Date(kiResp.data?.valueRanges?.[0]?.values?.[0]?.[0]);
+    cleanClientId = await resolveClientSheetIdFromMaster({
+      clientName: resolvedName,
+      masterSheetId: effectiveMasterId,
+      rawKeyInfoX28: kiResp.data?.valueRanges?.[1]?.values?.[0]?.[0] || "",
+    });
+    if (!cleanClientId) throw new Error("Client workspace sheet ID is not configured.");
 
-  const outgHdr1 = outgHdrResp.data?.values?.[0] || [];
-  const colA = (outgResp.data?.valueRanges?.[0]?.values || []).map((r) => r?.[0] ?? "");
-  const existingExpFormulas = outgResp.data?.valueRanges?.[1]?.values || [];
+    // Read Client Outgoings headers (UNFORMATTED_VALUE), landmarks/formulas (FORMULA), Salaries headers, and sheet GIDs
+    const [outgHdrResp, outgResp, salHdrResp, metaResp] = await Promise.all([
+      withRetry(() =>
+        sheets.spreadsheets.values.get({
+          spreadsheetId: cleanClientId,
+          range: "Outgoings!A1:AV1",
+          valueRenderOption: "UNFORMATTED_VALUE",
+        })
+      ),
+      withRetry(() =>
+        sheets.spreadsheets.values.batchGet({
+          spreadsheetId: cleanClientId,
+          range: undefined,
+          ranges: ["Outgoings!A1:A300", "Outgoings!A126:BF293"],
+          valueRenderOption: "FORMULA",
+        })
+      ),
+      withRetry(() =>
+        sheets.spreadsheets.values.get({
+          spreadsheetId: cleanClientId,
+          range: "Salaries!A1:JC1",
+          valueRenderOption: "FORMATTED_VALUE",
+        })
+      ),
+      withRetry(() =>
+        sheets.spreadsheets.get({
+          spreadsheetId: cleanClientId,
+          fields: "sheets(properties.sheetId,properties.title)",
+        })
+      ),
+    ]);
+
+    outgHdr1 = outgHdrResp.data?.values?.[0] || [];
+    colA = (outgResp.data?.valueRanges?.[0]?.values || []).map((r) => r?.[0] ?? "");
+    existingExpFormulas = outgResp.data?.valueRanges?.[1]?.values || [];
+    salHdrRow1 = salHdrResp.data?.values?.[0] || [];
+    outgoingsGid =
+      (metaResp.data?.sheets || []).find((s) => s.properties?.title === "Outgoings")?.properties?.sheetId ?? 0;
+  }
+
   const landmarks = findOutgoingsLandmarks(colA);
   const checkedSet = new Set(checkedMonthKeys);
-
-  const outgoingsGid =
-    (metaResp.data?.sheets || []).find((s) => s.properties?.title === "Outgoings")?.properties?.sheetId ?? 0;
 
   const valueWrites = [];
   const noteRequests = [];
@@ -1808,7 +2158,6 @@ export async function pushStarterPlSetup({
   valueWrites.push({ range: "Salaries!A4:I53", values: empMetaGrid });
 
   // Match Salaries!L1:JC1 headers and write checked historical months only
-  const salHdrRow1 = salHdrResp.data?.values?.[0] || [];
   for (let c = 11; c < salHdrRow1.length; c += 7) {
     const parsedHdr = parseHeaderMonthMeta_(salHdrRow1[c]);
     if (!parsedHdr) continue;
@@ -1839,95 +2188,192 @@ export async function pushStarterPlSetup({
     }
   }
 
-  // Execute Client value writes
-  await withRetry(() =>
-    sheets.spreadsheets.values.batchUpdate({
-      spreadsheetId: cleanClientId,
-      _deferBackgroundRecompute: true,
-      requestBody: {
-        valueInputOption: "USER_ENTERED",
-        data: valueWrites,
-      },
-    })
-  );
+  const masterChkVals = Array.from({ length: 12 }, (_, i) => {
+    const fm = serverOutgoingsMonths[i];
+    return Boolean(fm && checkedSet.has(fm.monthKey));
+  });
 
-  // Execute Client Outgoings cell notes + mirror to OutgNotes tab (Client & Master)
-  if (noteRequests.length > 0) {
-    const BATCH_MAX = 400;
-    for (let i = 0; i < noteRequests.length; i += BATCH_MAX) {
-      await withRetry(() =>
-        sheets.spreadsheets.batchUpdate({
-          spreadsheetId: cleanClientId,
-          _skipFormulaRecompute: true,
-          requestBody: { requests: noteRequests.slice(i, i + BATCH_MAX) },
-        })
-      ).catch((e) => console.warn("StarterPL Outgoings note write warning:", e.message));
+  if (usePureRel && relState) {
+    for (const w of valueWrites) {
+      const rawRange = String(w.range || "");
+      const bangIdx = rawRange.indexOf("!");
+      if (bangIdx === -1) continue;
+      const tab = rawRange.slice(0, bangIdx);
+      const cellRange = rawRange.slice(bangIdx + 1);
+      if (tab === "Outgoings") {
+        applyA1GridWrite_(relState.outgValuesGrid, relState.outgFormulasGrid, cellRange, w.values);
+      } else if (tab === "Salaries") {
+        applyA1GridWrite_(relState.salValuesGrid, relState.salFormulasGrid, cellRange, w.values);
+      }
     }
 
-    // Build OutgNotes tab updates cleanly (A1:AV110 for contractor rows 13..contractorEndRow)
-    const outgNotesData = [];
     for (let row1 = landmarks.contractorStartRow; row1 <= landmarks.contractorEndRow; row1++) {
       const mapRow = outgNotesGridRows[row1];
       if (!mapRow) continue;
       for (const m of activeMonths) {
         if (m.col0 <= 47 && mapRow[m.col0] !== undefined) {
-          outgNotesData.push({
-            range: `OutgNotes!${m.colLetter}${row1}`,
-            values: [[mapRow[m.col0]]],
-          });
+          const noteStr = String(mapRow[m.col0] || "");
+          const r0 = row1 - 1;
+          const noteKey = `${r0}:${m.col0}`;
+          if (noteStr) relState.outgNotesMap[noteKey] = noteStr;
+          else delete relState.outgNotesMap[noteKey];
+          while (relState.outgNotesTabValuesGrid.length <= r0) relState.outgNotesTabValuesGrid.push([]);
+          relState.outgNotesTabValuesGrid[r0][m.col0] = noteStr;
         }
       }
     }
-    if (outgNotesData.length > 0) {
-      await Promise.allSettled([
-        sheets.spreadsheets.values.batchUpdate({
-          spreadsheetId: cleanClientId,
-          _skipFormulaRecompute: true,
-          requestBody: { valueInputOption: "RAW", data: outgNotesData },
-        }),
-        sheets.spreadsheets.values.batchUpdate({
-          spreadsheetId: cleanMasterId,
-          _skipFormulaRecompute: true,
-          requestBody: { valueInputOption: "RAW", data: outgNotesData },
-        }),
-      ]);
+
+    await reconcileClientOperatingInputsFromGrids(
+      sbCtx,
+      ["Outgoings", "OutgNotes", "Salaries"],
+      {
+        preloadedGrids: {
+          Outgoings: {
+            values_grid: relState.outgValuesGrid,
+            formulas_grid: relState.outgFormulasGrid,
+            notes_grid: relState.outgNotesMap,
+          },
+          OutgNotes: {
+            values_grid: relState.outgNotesTabValuesGrid,
+            formulas_grid: [],
+            notes_grid: {},
+          },
+          Salaries: {
+            values_grid: relState.salValuesGrid,
+            formulas_grid: relState.salFormulasGrid,
+            notes_grid: relState.salNotesMap,
+          },
+        },
+        preloadedInputsBundle: relState.inpBundle,
+        allowClearAllNotes: true,
+      }
+    );
+
+    const nextStarterGrid = relState.starterPlGrid;
+    while (nextStarterGrid.length <= 81) nextStarterGrid.push([]);
+    while (nextStarterGrid[81].length < 28) nextStarterGrid[81].push("");
+    for (let i = 0; i < 12; i++) nextStarterGrid[81][16 + i] = masterChkVals[i];
+
+    await relState.supabase
+      .from("pulse_master_sync_configs")
+      .upsert(
+        {
+          client_id: sbCtx.clientId,
+          client_name: resolvedName,
+          master_starter_pl_grid: nextStarterGrid,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "client_id" }
+      );
+
+    await recalculateClientPureRelational({
+      clientId: sbCtx.clientId,
+      clientName: resolvedName,
+      persist: true,
+    }).catch((err) => {
+      console.warn("[starterPlService] recalculateClientPureRelational warning:", err?.message || err);
+    });
+
+    invalidateClientRelationalFinancialsCache(resolvedName);
+    await Promise.allSettled([
+      invalidateSalariesCache(effectiveMasterId, cleanClientId),
+      invalidatePmaClientCache(cleanClientId, effectiveMasterId, ["outgoings", "budget", "cash", "dashboard", "expenses", "views", "all"]),
+    ]);
+
+    await logPmaActivity(null, {
+      clientName: resolvedName,
+      category: "SETUP",
+      action: "STARTER_PL_PUSHED",
+      summary: `Applied StarterPL setup (${checkedMonthKeys.length} actual month(s), ${activeContractors.length} contractor(s), ${finalEmps.length} salary row(s), ${combinedExpenses.length} expense line(s))`,
+      details: { combineSalariesAsSingleRow },
+    }).catch(() => {});
+  } else {
+    // Execute Client value writes
+    await withRetry(() =>
+      sheets.spreadsheets.values.batchUpdate({
+        spreadsheetId: cleanClientId,
+        _deferBackgroundRecompute: true,
+        requestBody: {
+          valueInputOption: "USER_ENTERED",
+          data: valueWrites,
+        },
+      })
+    );
+
+    // Execute Client Outgoings cell notes + mirror to OutgNotes tab (Client & Master)
+    if (noteRequests.length > 0) {
+      const BATCH_MAX = 400;
+      for (let i = 0; i < noteRequests.length; i += BATCH_MAX) {
+        await withRetry(() =>
+          sheets.spreadsheets.batchUpdate({
+            spreadsheetId: cleanClientId,
+            _skipFormulaRecompute: true,
+            requestBody: { requests: noteRequests.slice(i, i + BATCH_MAX) },
+          })
+        ).catch((e) => console.warn("StarterPL Outgoings note write warning:", e.message));
+      }
+
+      // Build OutgNotes tab updates cleanly (A1:AV110 for contractor rows 13..contractorEndRow)
+      const outgNotesData = [];
+      for (let row1 = landmarks.contractorStartRow; row1 <= landmarks.contractorEndRow; row1++) {
+        const mapRow = outgNotesGridRows[row1];
+        if (!mapRow) continue;
+        for (const m of activeMonths) {
+          if (m.col0 <= 47 && mapRow[m.col0] !== undefined) {
+            outgNotesData.push({
+              range: `OutgNotes!${m.colLetter}${row1}`,
+              values: [[mapRow[m.col0]]],
+            });
+          }
+        }
+      }
+      if (outgNotesData.length > 0) {
+        await Promise.allSettled([
+          sheets.spreadsheets.values.batchUpdate({
+            spreadsheetId: cleanClientId,
+            _skipFormulaRecompute: true,
+            requestBody: { valueInputOption: "RAW", data: outgNotesData },
+          }),
+          sheets.spreadsheets.values.batchUpdate({
+            spreadsheetId: effectiveMasterId,
+            _skipFormulaRecompute: true,
+            requestBody: { valueInputOption: "RAW", data: outgNotesData },
+          }),
+        ]);
+      }
     }
+
+    // Update Master StarterPL row 82 checkboxes for audit parity
+    await withRetry(() =>
+      sheets.spreadsheets.values.update({
+        spreadsheetId: effectiveMasterId,
+        range: "StarterPL!Q82:AB82",
+        valueInputOption: "USER_ENTERED",
+        requestBody: { values: [masterChkVals] },
+      })
+    ).catch(() => {});
+
+    const flushCtx = sbCtx || await resolveSupabaseSheetContext({
+      clientName: resolvedName,
+      spreadsheetId: cleanClientId || effectiveMasterId,
+    }).catch(() => null);
+    const flushTargetClient = flushCtx?.clientName || resolvedName || "";
+    if (flushTargetClient) {
+      await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, flushTargetClient).catch(() => {});
+    }
+    await Promise.allSettled([
+      invalidateSalariesCache(effectiveMasterId, cleanClientId),
+      invalidatePmaClientCache(cleanClientId, effectiveMasterId, ["outgoings", "budget", "cash", "dashboard", "expenses", "views", "all"]),
+    ]);
+
+    await logPmaActivity(sheets, {
+      clientName: resolvedName,
+      category: "SETUP",
+      action: "STARTER_PL_PUSHED",
+      summary: `Applied StarterPL setup (${checkedMonthKeys.length} actual month(s), ${activeContractors.length} contractor(s), ${finalEmps.length} salary row(s), ${combinedExpenses.length} expense line(s))`,
+      details: { combineSalariesAsSingleRow },
+    }).catch(() => {});
   }
-
-  // Update Master StarterPL row 82 checkboxes for audit parity
-  const masterChkVals = Array.from({ length: 12 }, (_, i) => {
-    const fm = serverOutgoingsMonths[i];
-    return Boolean(fm && checkedSet.has(fm.monthKey));
-  });
-  await withRetry(() =>
-    sheets.spreadsheets.values.update({
-      spreadsheetId: cleanMasterId,
-      range: "StarterPL!Q82:AB82",
-      valueInputOption: "USER_ENTERED",
-      requestBody: { values: [masterChkVals] },
-    })
-  ).catch(() => {});
-
-  const flushCtx = await resolveSupabaseSheetContext({
-    clientName: clientName || "",
-    spreadsheetId: cleanClientId || cleanMasterId,
-  }).catch(() => null);
-  const flushTargetClient = flushCtx?.clientName || clientName || "";
-  if (flushTargetClient) {
-    await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, flushTargetClient).catch(() => {});
-  }
-  await Promise.allSettled([
-    invalidateSalariesCache(cleanMasterId, cleanClientId),
-    invalidatePmaClientCache(cleanClientId, cleanMasterId, ["outgoings", "budget", "cash", "dashboard", "expenses", "views", "all"]),
-  ]);
-
-  await logPmaActivity(sheets, {
-    clientName: clientName || "",
-    category: "SETUP",
-    action: "STARTER_PL_PUSHED",
-    summary: `Applied StarterPL setup (${checkedMonthKeys.length} actual month(s), ${activeContractors.length} contractor(s), ${finalEmps.length} salary row(s), ${combinedExpenses.length} expense line(s))`,
-    details: { combineSalariesAsSingleRow },
-  }).catch(() => {});
 
   return {
     success: true,
@@ -1951,6 +2397,18 @@ export const STARTER_PL_MAPPING_SECTIONS = {
   ignore: { label: "Ignore", fallbackStart: 128, fallbackEnd: 180 },
 };
 
+const STARTER_PL_SECTION_TKI_KEY = {
+  cos_staff: "cosStaffCosts",
+  non_cos_staff: "nonCosStaffCosts",
+  other_cos: "otherCostOfSale",
+  depreciation: "depreciation",
+  non_op_income: "nonOperatingIncome",
+  non_op_expenses: "nonOperatingExpenses",
+  corp_tax: "corporationTax",
+  revenue: "revenue",
+  ignore: "ignore",
+};
+
 /**
  * Writes an accounting category to the first blank cell in the chosen mapping section
  * of Column BA on Master KeyInfo tab (KeyInfo!AZ1:BA185), clearing any previous BA slot
@@ -1963,7 +2421,14 @@ export async function assignStarterPlCategoryMapping({
   targetSection,
 }) {
   const cleanMasterId = resolveCleanId(masterSheetId);
-  if (!cleanMasterId) throw new Error("Master workspace ID is required.");
+  const sbCtx = await resolveSupabaseSheetContext({
+    clientName: clientName || "",
+    spreadsheetId: cleanMasterId || "",
+  }).catch(() => null);
+  if (!cleanMasterId && !sbCtx?.clientId) throw new Error("Master workspace ID is required.");
+  const resolvedName = sbCtx?.clientName || clientName || "";
+  const effectiveMasterId = cleanMasterId || sbCtx?.masterSheetId || (sbCtx?.normalizedKey ? `sb-master-${sbCtx.normalizedKey}` : "");
+  const usePureRel = isStarterPlPureRelational_(sbCtx);
 
   const rawCat = String(categoryName || "").trim();
   if (!rawCat) throw new Error("Category name is required.");
@@ -1975,10 +2440,113 @@ export async function assignStarterPlCategoryMapping({
   const cleanLower = cleanCat.toLowerCase();
   const rawLower = rawCat.toLowerCase();
 
+  if (usePureRel) {
+    const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
+    if (!supabase) throw new Error("Supabase admin client unavailable.");
+
+    const [tki, syncRes] = await Promise.all([
+      loadTenantKeyInfo(sbCtx.clientId),
+      supabase
+        .from("pulse_master_sync_configs")
+        .select("master_key_info_grid")
+        .eq("client_id", sbCtx.clientId)
+        .maybeSingle(),
+    ]);
+
+    const tkiKey = STARTER_PL_SECTION_TKI_KEY[targetSection];
+    const prevMap =
+      tki?.accounting_category_mappings && typeof tki.accounting_category_mappings === "object"
+        ? tki.accounting_category_mappings
+        : {};
+    const nextMap = {};
+    const oldRowsToClear = [];
+    for (const [secKey, propName] of Object.entries(STARTER_PL_SECTION_TKI_KEY)) {
+      const cfg = STARTER_PL_MAPPING_SECTIONS[secKey];
+      const arr = Array.isArray(prevMap[propName]) ? prevMap[propName].map((v) => String(v || "").trim()).filter(Boolean) : [];
+      if (secKey === targetSection) {
+        nextMap[propName] = arr;
+      } else {
+        const filtered = [];
+        arr.forEach((item, idx) => {
+          const itemLower = item.toLowerCase();
+          if (itemLower === cleanLower || itemLower === rawLower) {
+            oldRowsToClear.push(cfg.fallbackStart + idx);
+          } else {
+            filtered.push(item);
+          }
+        });
+        nextMap[propName] = filtered;
+      }
+    }
+
+    const targetArr = nextMap[tkiKey] || [];
+    const existingIdx = targetArr.findIndex((item) => {
+      const il = item.toLowerCase();
+      return il === cleanLower || il === rawLower;
+    });
+    const maxCap = targetConfig.fallbackEnd - targetConfig.fallbackStart + 1;
+    let targetBaRow = -1;
+    if (existingIdx !== -1) {
+      targetBaRow = targetConfig.fallbackStart + existingIdx;
+    } else if (targetArr.length < maxCap) {
+      targetArr.push(sanitizeFormulaInput(cleanCat));
+      targetBaRow = targetConfig.fallbackStart + targetArr.length - 1;
+    } else {
+      throw new Error(`No blank cell available in "${targetConfig.label}".`);
+    }
+    nextMap[tkiKey] = targetArr;
+
+    await upsertTenantKeyInfo(sbCtx, {
+      accounting_category_mappings: nextMap,
+    }, { supabase });
+    const nextTki = { ...(tki || {}), accounting_category_mappings: nextMap };
+    const { masterKeyInfoGrid: patchedKeyInfo } = patchMasterGridsFromTenantKeyInfo(nextTki, {
+      masterKeyInfoGrid: syncRes?.data?.master_key_info_grid || [],
+    });
+    await supabase
+      .from("pulse_master_sync_configs")
+      .upsert(
+        {
+          client_id: sbCtx.clientId,
+          client_name: resolvedName,
+          master_key_info_grid: patchedKeyInfo,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "client_id" }
+      );
+
+    invalidateTenantKeyInfoCache(sbCtx.clientId);
+    invalidateClientRelationalMasterCache(resolvedName);
+    await recalculateClientPureRelational({
+      clientId: sbCtx.clientId,
+      clientName: resolvedName,
+      persist: true,
+    }).catch((err) => {
+      console.warn("[starterPlService] recalculateClientPureRelational warning:", err?.message || err);
+    });
+    await invalidatePmaClientCache(sbCtx.clientSheetId || null, effectiveMasterId, ["setup", "all"]).catch(() => {});
+    await logPmaActivity(null, {
+      clientName: resolvedName,
+      category: "SETUP",
+      action: "STARTER_PL_CATEGORY_MAPPED",
+      summary: `Mapped category "${cleanCat}" to ${targetConfig.label} (KeyInfo!BA${targetBaRow})`,
+      details: { categoryName: cleanCat, targetSection, targetBaRow, clearedOldRows: oldRowsToClear },
+    }).catch(() => {});
+
+    return {
+      success: true,
+      categoryName: cleanCat,
+      targetSection,
+      sectionLabel: targetConfig.label,
+      targetBaRow,
+      clearedOldRows: oldRowsToClear,
+    };
+  }
+
   const sheets = await getSheetsClient();
   const res = await withRetry(() =>
     sheets.spreadsheets.values.get({
-      spreadsheetId: cleanMasterId,
+      spreadsheetId: effectiveMasterId,
       range: "KeyInfo!AZ1:BA185",
       valueRenderOption: "UNFORMATTED_VALUE",
     })
@@ -2052,7 +2620,7 @@ export async function assignStarterPlCategoryMapping({
   if (batchData.length > 0) {
     await withRetry(() =>
       sheets.spreadsheets.values.batchUpdate({
-        spreadsheetId: cleanMasterId,
+        spreadsheetId: effectiveMasterId,
         requestBody: {
           valueInputOption: "USER_ENTERED",
           data: batchData,
@@ -2061,13 +2629,13 @@ export async function assignStarterPlCategoryMapping({
     );
   }
 
-  const capCtx = await resolveSupabaseSheetContext({
-    clientName: clientName || "",
-    spreadsheetId: cleanMasterId,
+  const capCtx = sbCtx || await resolveSupabaseSheetContext({
+    clientName: resolvedName,
+    spreadsheetId: effectiveMasterId,
   }).catch(() => null);
-  await invalidatePmaClientCache(capCtx?.clientSheetId || null, cleanMasterId, ["setup", "all"]).catch(() => {});
+  await invalidatePmaClientCache(capCtx?.clientSheetId || null, effectiveMasterId, ["setup", "all"]).catch(() => {});
   await logPmaActivity(sheets, {
-    clientName: clientName || "",
+    clientName: resolvedName,
     category: "SETUP",
     action: "STARTER_PL_CATEGORY_MAPPED",
     summary: `Mapped category "${cleanCat}" to ${targetConfig.label} (KeyInfo!BA${targetBaRow})`,

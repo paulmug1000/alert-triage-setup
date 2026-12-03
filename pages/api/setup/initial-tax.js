@@ -19,7 +19,7 @@ import {
   saveInitialTaxSetupData,
 } from "../../../services/taxSetupService.js";
 import { getClientSetupConfig } from "../../../services/setupService.js";
-import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import { assertTrustedOrigin } from "../../../utils/helpers.js";
 
 export const config = {
   maxDuration: 60,
@@ -114,7 +114,7 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, error: "Invalid action specified." });
   } catch (err) {
     console.error("POST /api/setup/initial-tax error:", err);
-    const msg = isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to process initial tax setup.");
+    const msg = isAdmin ? err.message : "Failed to process initial tax setup.";
     return res.status(500).json({ success: false, error: msg });
   }
 }

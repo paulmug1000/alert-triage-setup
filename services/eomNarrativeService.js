@@ -1,11 +1,22 @@
 import zlib from "zlib";
-import { getDriveClient, getSlidesClient, getGoogleAuth, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
+import { getDriveClient, getSlidesClient, getSheetsClient, getGoogleAuth, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { redisClient, scanRedisKeys } from "./redisClient.js";
 import { anthropic } from "./claudeClient.js";
 import { logClaudeUsage_ } from "./systemConfig.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSessionUser } from "./authService.js";
 import { getAllClients, DEFAULT_AC_SHEET_ID } from "./workspaces.js";
+import { resolveSupabaseSheetContext } from "./masterEngineService.js";
+import {
+  preloadClientRelationalInputsBundle,
+  reconstructRelationalTabFromBundle,
+} from "./relationalInputsService.js";
+import {
+  preloadClientRelationalReconBundle,
+  reconstructRelationalReconTabFromBundle,
+  sliceReconTabValues,
+} from "./relationalReconService.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import {
   REPORTING_CONTROL_SHEET_ID,
   CLIENT_VERSION_TRACKER_SHEET_ID,
@@ -758,7 +769,8 @@ function formatGbpShort_(num) {
  * 2. Recon Sheet `'yyMM'!CD1:CR160` (unreconciled expenses: CF=Date, CG=Payee, CH=Desc, CI=Gross, CM=Category, CP=Net)
  *    and `'yyMM'!A3:Q200` (bank statement Outgoings lines).
  */
-async function fetchOverheadTransactionContext_(sheets, {
+export async function fetchOverheadTransactionContext_(sheets, {
+  clientName = "",
   reconSheetId,
   clientSheetId,
   masterSheetId,
@@ -775,9 +787,22 @@ async function fetchOverheadTransactionContext_(sheets, {
 
   if (!yyMm) return result;
 
-  let resolvedReconId = reconSheetId;
-  let resolvedClientSheetId = clientSheetId;
-  if (!resolvedReconId || !resolvedClientSheetId) {
+  const sbCtx = await resolveSupabaseSheetContext({
+    clientName: clientName || "",
+    spreadsheetId: masterSheetId || clientSheetId || reconSheetId || "",
+  }).catch(() => null);
+  const usePureRelOutgoings = Boolean(
+    sbCtx?.clientId &&
+      (sbCtx.gridStorageRetired || sbCtx.phase9CalcMode === "pure_relational" || sbCtx.clientMode === "supabase")
+  );
+  const useRelationalRecon = Boolean(
+    sbCtx?.clientId &&
+      (sbCtx.reconMode === "relational" || sbCtx.gridStorageRetired || sbCtx.phase9CalcMode === "pure_relational")
+  );
+
+  let resolvedReconId = reconSheetId || sbCtx?.reconSheetId || "";
+  let resolvedClientSheetId = clientSheetId || sbCtx?.clientSheetId || "";
+  if ((!resolvedReconId || !resolvedClientSheetId) && !usePureRelOutgoings) {
     try {
       const allClientsData = await getAllClients(sheets, { isAdmin: true }, false);
       const found = (allClientsData.clientsArray || []).find(
@@ -805,9 +830,71 @@ async function fetchOverheadTransactionContext_(sheets, {
   };
 
   // 1. Read Client Sheet Outgoings Row 300 JSON breakdown for the target month
-  if (resolvedClientSheetId) {
+  if (usePureRelOutgoings) {
     try {
-      const outResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
+      const [inpBundle, tki] = await Promise.all([
+        preloadClientRelationalInputsBundle(sbCtx, { source: "db", includeOutgoings: true, includeNbToFind: true }),
+        loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
+      ]);
+      const outgGrid = reconstructRelationalTabFromBundle(inpBundle, "Outgoings")?.valuesGrid || [];
+      const headerRow = outgGrid[0] || [];
+      const jsonRow = outgGrid[299] || [];
+
+      let targetColIdx = -1;
+      for (let c = 1; c < headerRow.length; c++) {
+        if (parseHeaderToMonthKeyLocal_(headerRow[c]) === reportMonthKey) {
+          targetColIdx = c;
+          break;
+        }
+      }
+      if (targetColIdx === -1 && Array.isArray(tki?.fyCalendar?.months)) {
+        const mIdx = tki.fyCalendar.months.findIndex((m) => m?.ym === reportMonthKey);
+        if (mIdx >= 0 && mIdx < 36) {
+          targetColIdx = mIdx < 12 ? 6 + mIdx : mIdx < 24 ? 21 + (mIdx - 12) : 36 + (mIdx - 24);
+        }
+      }
+
+      const rawCell =
+        targetColIdx !== -1
+          ? (jsonRow[targetColIdx] ?? inpBundle?.nbToFind?.outgoings_rollups?.rows?.["299"]?.[String(targetColIdx)] ?? "")
+          : "";
+      const rawJson = String(rawCell || "").trim();
+      if (rawJson.startsWith("[")) {
+        const parsedTx = JSON.parse(rawJson);
+        if (Array.isArray(parsedTx)) {
+          result.reconAvailable = true;
+          for (const tx of parsedTx) {
+            const netAmount = Number(tx.n ?? tx.g ?? 0);
+            if (!Number.isFinite(netAmount) || Math.abs(netAmount) < 1) continue;
+            const rawSupplier = String(tx.s || "").trim();
+            let payee = rawSupplier;
+            let description = "";
+            const parenIdx = rawSupplier.indexOf(" (");
+            if (parenIdx > 0 && rawSupplier.endsWith(")")) {
+              payee = rawSupplier.slice(0, parenIdx).trim();
+              description = rawSupplier.slice(parenIdx + 2, -1).trim();
+              if (/^no desc$/i.test(description)) description = "";
+            }
+            addCategorisedTx({
+              date: String(tx.d || "").trim(),
+              payee: payee || "Supplier",
+              description,
+              category: String(tx.c || "Uncategorised").trim(),
+              netAmount,
+              netFormatted: formatGbpShort_(netAmount),
+              grossFormatted: formatGbpShort_(Number(tx.g ?? netAmount)),
+              isUnreconciled: Boolean(tx.u)
+            });
+          }
+        }
+      }
+    } catch (clientErr) {
+      console.warn(`[fetchOverheadTransactionContext_] Relational Outgoings row 300 note:`, clientErr.message);
+    }
+  } else if (resolvedClientSheetId) {
+    try {
+      const sheetsApi = sheets || await getSheetsClient();
+      const outResp = await withRetry(() => sheetsApi.spreadsheets.values.batchGet({
         spreadsheetId: resolvedClientSheetId,
         ranges: ["Outgoings!A1:AZ1", "Outgoings!A300:AZ300"],
         valueRenderOption: "FORMATTED_VALUE"
@@ -862,20 +949,36 @@ async function fetchOverheadTransactionContext_(sheets, {
   }
 
   // 2. Read Recon Sheet tab `yyMM` (CD1:CR160 unreconciled expenses + A3:Q200 bank lines)
-  if (resolvedReconId) {
+  if (useRelationalRecon || resolvedReconId) {
     try {
-      const reconBatch = await withRetry(() => sheets.spreadsheets.values.batchGet({
-        spreadsheetId: resolvedReconId,
-        ranges: [
-          `'${yyMm}'!CD1:CR160`,
-          `'${yyMm}'!A3:Q200`
-        ],
-        valueRenderOption: "FORMATTED_VALUE"
-      }));
-
-      const expRows = reconBatch.data.valueRanges?.[0]?.values || [];
-      const bankRows = reconBatch.data.valueRanges?.[1]?.values || [];
-      result.reconAvailable = expRows.length > 0 || bankRows.length > 0;
+      let expRows = [];
+      let bankRows = [];
+      if (useRelationalRecon) {
+        const reconBundle = await preloadClientRelationalReconBundle(sbCtx, {
+          source: "db",
+          targetMonthKeys: [yyMm],
+        });
+        const rec = reconstructRelationalReconTabFromBundle(reconBundle, yyMm);
+        expRows = rec
+          ? sliceReconTabValues(rec, yyMm, { startRow0: 0, endRow0: 159, startCol0: 81, endCol0: 95, formatted: true })
+          : [];
+        bankRows = rec
+          ? sliceReconTabValues(rec, yyMm, { startRow0: 2, endRow0: 199, startCol0: 0, endCol0: 16, formatted: true })
+          : [];
+      } else {
+        const sheetsApi = sheets || await getSheetsClient();
+        const reconBatch = await withRetry(() => sheetsApi.spreadsheets.values.batchGet({
+          spreadsheetId: resolvedReconId,
+          ranges: [
+            `'${yyMm}'!CD1:CR160`,
+            `'${yyMm}'!A3:Q200`
+          ],
+          valueRenderOption: "FORMATTED_VALUE"
+        }));
+        expRows = reconBatch.data.valueRanges?.[0]?.values || [];
+        bankRows = reconBatch.data.valueRanges?.[1]?.values || [];
+      }
+      result.reconAvailable = result.reconAvailable || expRows.length > 0 || bankRows.length > 0;
 
       // In CD1:CR160 (CD=0, CE=1, CF=2 Date, CG=3 Payee, CH=4 Description, CI=5 Gross Amount, CM=9 Category, CP=12 Amt excl VAT)
       // Rows 1..3 (indices 0..2) are header/subheader rows; data begins at row 4 (i = 3).
@@ -1276,6 +1379,7 @@ export async function handleEomGetNarrativeWorkbench(req, res, sheets) {
       ),
       readSavedNarrativeDrafts_(sheets, clientName, effectiveMonthKey, controlState),
       fetchOverheadTransactionContext_(sheets, {
+        clientName,
         reconSheetId: resolved.reconSheetId,
         clientSheetId: resolved.clientSheetId,
         masterSheetId,

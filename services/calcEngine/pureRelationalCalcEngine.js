@@ -46,10 +46,69 @@ import {
   computeCash,
   computeYear0,
 } from "./statementsCalc.js";
+import { CASH_ROW_TO_SEMANTIC } from "../semanticFormulaService.js";
 
 if (typeof window !== "undefined") {
   throw new Error("calcEngine/pureRelationalCalcEngine.js is server-only and must not be imported in client code.");
 }
+
+const CASH_ROW_LABELS = Object.freeze({
+  4: "Opening bank balance",
+  6: "Confirmed cash incoming",
+  7: "Cash incoming adjustment",
+  8: "Salaries outgoing",
+  9: "Salaries adjustment",
+  10: "Dividends as salary",
+  11: "Dividends as salary adjustment",
+  12: "Contractors outgoing",
+  13: "Contractors adjustment",
+  14: "Direct costs outgoing",
+  15: "Direct costs adjustment",
+  16: "Other expenses outgoing",
+  17: "Other expenses adjustment",
+  19: "Corporation tax",
+  20: "Corporation tax adjustment",
+  21: "VAT",
+  22: "VAT adjustment",
+  23: "VAT",
+  24: "Non-operating income",
+  25: "Non-operating income adjustment",
+  26: "Non-operating expenses",
+  27: "Non-operating expenses adjustment",
+  29: "Other cash movements",
+  30: "Other adjustments",
+  32: "Net cash movement",
+  34: "Closing bank balance",
+  36: "Actual closing balance",
+  37: "Difference",
+  45: "Opening bank balance",
+  47: "Confirmed cash incoming",
+  48: "Pipeline cash incoming",
+  49: "Cash incoming adjustment",
+  50: "Salaries outgoing",
+  51: "Salaries adjustment",
+  52: "Dividends as salary",
+  53: "Dividends as salary adjustment",
+  54: "Contractors outgoing",
+  55: "Contractors adjustment",
+  56: "Direct costs outgoing",
+  57: "Direct costs adjustment",
+  58: "Other expenses outgoing",
+  59: "Other expenses adjustment",
+  61: "Corporation tax",
+  62: "Corporation tax adjustment",
+  63: "VAT",
+  64: "VAT adjustment",
+  65: "VAT",
+  66: "Non-operating income",
+  67: "Non-operating income adjustment",
+  68: "Non-operating expenses",
+  69: "Non-operating expenses adjustment",
+  71: "Other cash movements",
+  72: "Other adjustments",
+  74: "Net cash movement",
+  76: "Closing bank balance",
+});
 
 export const VALID_PHASE9_CALC_MODES = new Set(["blueprint_ast", "shadow", "pure_relational"]);
 
@@ -918,18 +977,39 @@ export async function recalculateClientPureRelational({
   // 4. Cashflow rows
   const cashByRow = new Map((inputs.existingCashRows || []).map((r) => [Number(r.row_index), r]));
   const cashUpserts = [];
+  if (!cashByRow.has(1) && Array.isArray(result.fyCalendar?.months) && result.fyCalendar.months.length >= 36) {
+    const hdrMonths = result.fyCalendar.months.slice(0, 36).map((m) => m?.label || "");
+    cashUpserts.push({
+      client_id: clientId,
+      client_name: resolvedName,
+      row_index: 1,
+      section: "header",
+      line_label: "Cashflow",
+      monthly_values: hdrMonths,
+      raw_row: ["Cashflow", ...hdrMonths],
+      updated_at: nowIso,
+    });
+  }
   for (const [rKey, arr36] of Object.entries(result.cashResult.rows)) {
     const rNum = Number(rKey.slice(1));
     const prev = cashByRow.get(rNum);
-    if (!prev) continue;
-    const rawRow = Array.isArray(prev.raw_row) ? [...prev.raw_row] : new Array(37).fill("");
+    const isCanonicalRow = Object.prototype.hasOwnProperty.call(CASH_ROW_TO_SEMANTIC, rNum) || rNum === 23 || rNum === 65;
+    const hasNonZero = Array.isArray(arr36) && arr36.some((v) => v !== "" && v !== 0 && v !== null && v !== undefined);
+    if (!prev && !isCanonicalRow && !hasNonZero) continue;
+    const label =
+      prev?.line_label ||
+      (Array.isArray(prev?.raw_row) && prev.raw_row[0] ? String(prev.raw_row[0]) : "") ||
+      CASH_ROW_LABELS[rNum] ||
+      "";
+    const rawRow = Array.isArray(prev?.raw_row) ? [...prev.raw_row] : new Array(37).fill("");
+    if (!rawRow[0] && label) rawRow[0] = label;
     for (let m = 0; m < 36; m++) rawRow[1 + m] = arr36[m];
     cashUpserts.push({
       client_id: clientId,
       client_name: resolvedName,
       row_index: rNum,
-      section: prev.section || (rNum >= 43 ? "including_pipeline" : "excluding_pipeline"),
-      line_label: prev.line_label || "",
+      section: prev?.section || (rNum >= 43 ? "including_pipeline" : "excluding_pipeline"),
+      line_label: label,
       monthly_values: arr36,
       raw_row: rawRow,
       updated_at: nowIso,

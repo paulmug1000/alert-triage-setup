@@ -2991,6 +2991,7 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
 
   const confirmedJobs = scenariosConfig.confirmedJobs || new Set();
   const disabledJobs = scenariosConfig.disabledJobs || new Set();
+  const hasPipelineToggles = confirmedJobs.size > 0 || disabledJobs.size > 0;
   const adjs = scenariosConfig.adjs || {
     rev: Array(12).fill(0),
     delStaff: Array(12).fill(0),
@@ -3136,10 +3137,12 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
 
       const exactOldPipeRev = getOldVal(4);
       let exactNewPipeRev = exactOldPipeRev - exactPipeRevDeduction;
-      if (isRevMode && exactNewPipeRev < 0.001) {
-        exactNewPipeRev = 0;
-      } else if (!hasActivePipeJobs || Math.abs(exactNewPipeRev) < 0.001) {
-        exactNewPipeRev = 0;
+      if (hasPipelineToggles) {
+        if (isRevMode && exactNewPipeRev < 0.001) {
+          exactNewPipeRev = 0;
+        } else if ((jobsList.length > 0 && !hasActivePipeJobs) || Math.abs(exactNewPipeRev) < 0.001) {
+          exactNewPipeRev = 0;
+        }
       }
 
       const exactOldNB = getOldVal(5);

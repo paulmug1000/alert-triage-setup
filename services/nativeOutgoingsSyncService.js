@@ -2528,7 +2528,9 @@ export async function pushOutgoingsToClientSheetDirect(
   ctx,
   { sheets = null, includeUnreconciled = false, selectedCheckboxes = null, dryRun = false } = {}
 ) {
-  const sheetsApi = sheets || (await getSheetsClient());
+  const sheetsApi =
+    sheets ||
+    (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const clientSheetId = await getClientSpreadsheetIdFromSheets_(sheetsApi, ctx);
   if (!clientSheetId) {
     return { success: false, error: `Missing Client Sheet ID for "${ctx.clientName}".` };
@@ -2601,7 +2603,9 @@ export async function pushOutgoingsToClientSheetDirect(
 }
 
 export async function pullOutgoingsNotesDirect(ctx, { sheets = null, dryRun = false } = {}) {
-  const sheetsApi = sheets || (await getSheetsClient());
+  let sheetsApi =
+    sheets ||
+    (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const clientSheetId = await getClientSpreadsheetIdFromSheets_(sheetsApi, ctx);
   if (!clientSheetId) {
     return { success: false, error: `Missing Client Sheet ID for "${ctx.clientName}".` };
@@ -2664,7 +2668,15 @@ export async function syncExpenseTransactionBreakdownDirect(
   ctx,
   { sheets = null, injectedExpenseRows = null, skipBankAutoRecon = false, dryRun = false } = {}
 ) {
-  const sheetsApi = sheets || (await getSheetsClient());
+  let sheetsApi =
+    sheets ||
+    (dryRun || (ctx.clientMode === "supabase" && ctx.reconMode === "relational")
+      ? null
+      : await getSheetsClient());
+  const getSheetsApi_ = async () => {
+    if (!sheetsApi) sheetsApi = await getSheetsClient();
+    return sheetsApi;
+  };
   const clientSheetId = await getClientSpreadsheetIdFromSheets_(sheetsApi, ctx);
   if (!clientSheetId) {
     return { success: false, error: "No Client Sheet ID configured." };
@@ -2886,7 +2898,8 @@ export async function syncExpenseTransactionBreakdownDirect(
         clearRanges.push(`'Outgoings'!${colLet}304:${colLet}305`);
       }
       if (clearRanges.length > 0) {
-        await sheetsApi.spreadsheets.values.batchClear({
+        const api = await getSheetsApi_();
+        await api.spreadsheets.values.batchClear({
           spreadsheetId: clientSheetId,
           requestBody: { ranges: clearRanges },
           _bypassSupabaseVirtualSheet: true,
@@ -2922,7 +2935,8 @@ export async function syncExpenseTransactionBreakdownDirect(
       }
 
       if (batchData.length > 0) {
-        await sheetsApi.spreadsheets.values.batchUpdate({
+        const api = await getSheetsApi_();
+        await api.spreadsheets.values.batchUpdate({
           spreadsheetId: clientSheetId,
           requestBody: { valueInputOption: "USER_ENTERED", data: batchData },
           _bypassSupabaseVirtualSheet: true,
@@ -2934,7 +2948,8 @@ export async function syncExpenseTransactionBreakdownDirect(
     // Stamp CR1 on Recon tabs if needed in relational mode
     if (evalRes.reconCr1Updates.length > 0 && ctx.reconMode !== "relational" && rawReconUrl) {
       try {
-        await sheetsApi.spreadsheets.values.batchUpdate({
+        const api = await getSheetsApi_();
+        await api.spreadsheets.values.batchUpdate({
           spreadsheetId: rawReconUrl,
           requestBody: {
             valueInputOption: "USER_ENTERED",
@@ -2985,7 +3000,11 @@ export async function pushOutgoingsAndExpenseBreakdownDirect(
   ctx,
   { sheets = null, includeUnreconciled = false, selectedCheckboxes = null, dryRun = false } = {}
 ) {
-  const sheetsApi = sheets || (await getSheetsClient());
+  const sheetsApi =
+    sheets ||
+    (dryRun || (ctx.clientMode === "supabase" && ctx.reconMode === "relational")
+      ? null
+      : await getSheetsClient());
   let pushRes = null;
   try {
     pushRes = await pushOutgoingsToClientSheetDirect(ctx, { sheets: sheetsApi, includeUnreconciled, selectedCheckboxes, dryRun });

@@ -228,14 +228,34 @@ export async function fetchClientReconciledBankTransactions({
     throw new Error("Missing clientName or masterSheetId");
   }
 
-  const sheets = await getSheetsClient();
-  const cleanMasterId = extractSheetIdFromUrl(masterSheetId) || masterSheetId;
+  let sheets = null;
+  const ensureSheets = async () => {
+    if (!sheets) sheets = await getSheetsClient();
+    return sheets;
+  };
+  const cleanMasterId = masterSheetId ? unwrapSheetId(extractSheetIdFromUrl(masterSheetId) || masterSheetId) : null;
+  const cleanReconId = reconSheetId ? unwrapSheetId(extractSheetIdFromUrl(reconSheetId) || reconSheetId) : null;
+  if (cleanMasterId === "__INVALID_WS_TOKEN__" || cleanReconId === "__INVALID_WS_TOKEN__") {
+    throw new Error("Invalid workspace token");
+  }
 
-  // Defensive fallback: resolve clientName from KeyInfo!B1 if missing
-  let resolvedClient = clientName ? String(clientName).trim() : "";
-  if (!resolvedClient && cleanMasterId) {
+  let sbCtx = null;
+  if (isSupabaseConfigured()) {
     try {
-      const b1Resp = await withRetry(() => sheets.spreadsheets.values.get({
+      const { resolveSupabaseSheetContext } = await import("./masterEngineService.js");
+      sbCtx = await resolveSupabaseSheetContext({
+        spreadsheetId: cleanMasterId || cleanReconId || undefined,
+        clientName: clientName ? String(clientName).trim() : undefined,
+      });
+    } catch (_) { }
+  }
+
+  // Defensive fallback: resolve clientName from sbCtx or KeyInfo!B1 if missing
+  let resolvedClient = clientName ? String(clientName).trim() : (sbCtx?.clientName ? String(sbCtx.clientName).trim() : "");
+  if (!resolvedClient && cleanMasterId && !cleanMasterId.startsWith("sb-")) {
+    try {
+      const activeSheets = await ensureSheets();
+      const b1Resp = await withRetry(() => activeSheets.spreadsheets.values.get({
         spreadsheetId: cleanMasterId,
         range: "KeyInfo!B1"
       }));
@@ -252,28 +272,88 @@ export async function fetchClientReconciledBankTransactions({
 
   const { startDate, endDate } = getMonthDateRange(monthKey);
 
-  // 1. Read tracked bank accounts from KeyInfo!H12:H21 (Cash) and KeyInfo!H23:I28 (Non-Cash)
+  // 1. Read tracked bank accounts from TenantKeyInfo / pulse_recon_configs (relational) or KeyInfo!H12:H21 + H23:I28
   let trackedAccountNames = prefetchedContext?.trackedAccountNames;
   let trackedNonCashAccountNames = prefetchedContext?.trackedNonCashAccountNames;
   if (!Array.isArray(trackedAccountNames) || !Array.isArray(trackedNonCashAccountNames)) {
-    const [cashKeyResp, nonCashKeyResp] = await Promise.all([
-      withRetry(() => sheets.spreadsheets.values.get({
-        spreadsheetId: cleanMasterId,
-        range: "KeyInfo!H12:H21"
-      })),
-      withRetry(() => sheets.spreadsheets.values.get({
-        spreadsheetId: cleanMasterId,
-        range: "KeyInfo!H23:I28"
-      })).catch(() => ({ data: { values: [] } }))
-    ]);
+    const useRelationalKeyInfo = Boolean(
+      sbCtx?.clientId &&
+      (sbCtx.reconReadMode === "relational" ||
+        sbCtx.masterMode === "supabase" ||
+        sbCtx.gridStorageRetired ||
+        sbCtx.phase9CalcMode === "pure_relational")
+    );
 
-    trackedAccountNames = (cashKeyResp.data.values || [])
-      .map(r => String(r[0] || "").trim())
-      .filter(name => name && !name.toLowerCase().includes("non-cash") && !name.endsWith(":"));
+    if (useRelationalKeyInfo) {
+      let relCash = [];
+      let relNonCash = [];
+      try {
+        const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+        const tki = await loadTenantKeyInfo(sbCtx.clientId);
+        if (tki) {
+          const rawCash = Array.isArray(tki.tracked_bank_accounts) && tki.tracked_bank_accounts.length > 0
+            ? tki.tracked_bank_accounts
+            : (Array.isArray(tki.bank_account_details) ? tki.bank_account_details : []);
+          relCash = rawCash
+            .map(a => String(typeof a === "string" ? a : (a?.name || "")).trim())
+            .filter(name => name && !name.toLowerCase().includes("non-cash") && !name.endsWith(":"));
+          relNonCash = (Array.isArray(tki.tracked_non_cash_accounts) ? tki.tracked_non_cash_accounts : [])
+            .map(a => String(typeof a === "string" ? a : (a?.name || "")).trim())
+            .filter(name => name && !name.toLowerCase().includes("non-cash bank accounts") && !name.endsWith(":"));
+        }
+      } catch (tkiErr) {
+        console.warn("⚠️ Could not load tenant_key_info bank accounts:", tkiErr?.message);
+      }
 
-    trackedNonCashAccountNames = (nonCashKeyResp.data.values || [])
-      .map(r => String(r[0] || "").trim())
-      .filter(name => name && !name.toLowerCase().includes("non-cash bank accounts") && !name.endsWith(":"));
+      if (relCash.length === 0 && relNonCash.length === 0) {
+        try {
+          const sb = getSupabaseAdmin();
+          const { data: cfg } = await sb
+            .from("pulse_recon_configs")
+            .select("key_info_grid")
+            .eq("client_id", sbCtx.clientId)
+            .maybeSingle();
+          const kiGrid = Array.isArray(cfg?.key_info_grid) ? cfg.key_info_grid : [];
+          for (let r = 11; r <= 20 && r < kiGrid.length; r++) {
+            const name = String(kiGrid[r]?.[7] || "").trim();
+            if (name && !name.toLowerCase().includes("non-cash") && !name.endsWith(":")) {
+              relCash.push(name);
+            }
+          }
+          for (let r = 22; r <= 27 && r < kiGrid.length; r++) {
+            const name = String(kiGrid[r]?.[7] || "").trim();
+            if (name && !name.toLowerCase().includes("non-cash bank accounts") && !name.endsWith(":")) {
+              relNonCash.push(name);
+            }
+          }
+        } catch (cfgErr) {
+          console.warn("⚠️ Could not load pulse_recon_configs.key_info_grid bank accounts:", cfgErr?.message);
+        }
+      }
+
+      trackedAccountNames = relCash;
+      trackedNonCashAccountNames = relNonCash;
+    } else {
+      const activeSheets = await ensureSheets();
+      const [cashKeyResp, nonCashKeyResp] = await Promise.all([
+        withRetry(() => activeSheets.spreadsheets.values.get({
+          spreadsheetId: cleanMasterId,
+          range: "KeyInfo!H12:H21"
+        })),
+        withRetry(() => activeSheets.spreadsheets.values.get({
+          spreadsheetId: cleanMasterId,
+          range: "KeyInfo!H23:I28"
+        })).catch(() => ({ data: { values: [] } }))
+      ]);
+
+      trackedAccountNames = (cashKeyResp.data.values || [])
+        .map(r => String(r[0] || "").trim())
+        .filter(name => name && !name.toLowerCase().includes("non-cash") && !name.endsWith(":"));
+
+      trackedNonCashAccountNames = (nonCashKeyResp.data.values || [])
+        .map(r => String(r[0] || "").trim())
+        .filter(name => name && !name.toLowerCase().includes("non-cash bank accounts") && !name.endsWith(":"));
+    }
 
     if (prefetchedContext) {
       prefetchedContext.trackedAccountNames = trackedAccountNames;
@@ -1270,27 +1350,39 @@ export function autoCategorizeTransaction(tx, learningMap = new Map()) {
 /**
  * Builds learning maps from historical monthly tabs in the Recon Sheet
  */
-export async function buildLearningMapFromReconSheet(reconSheetId, sheetsClient) {
+export async function buildLearningMapFromReconSheet(reconSheetId, sheetsClient = null) {
   const learningMap = new Map();
   if (!reconSheetId) return learningMap;
 
+  const cleanReconId = unwrapSheetId(extractSheetIdFromUrl(reconSheetId) || reconSheetId);
+  if (!cleanReconId || cleanReconId === "__INVALID_WS_TOKEN__") return learningMap;
+
+  let ctx = null;
   try {
     const { resolveSupabaseSheetContext } = await import("./masterEngineService.js");
-    const ctx = await resolveSupabaseSheetContext({ spreadsheetId: reconSheetId });
+    ctx = await resolveSupabaseSheetContext({ spreadsheetId: cleanReconId });
     if (ctx && ctx.reconReadMode === "relational") {
       try {
         const { loadRelationalLearningMap } = await import("./relationalReconService.js");
         const relMap = await loadRelationalLearningMap(ctx, { source: "db" });
         if (relMap instanceof Map) return relMap;
       } catch (relErr) {
-        console.warn(`[bankTransactionsService] Relational learning map fallback (${ctx.clientName}):`, relErr?.message);
+        console.warn(`[bankTransactionsService] Relational learning map warning (${ctx.clientName}):`, relErr?.message);
+        if (ctx.gridStorageRetired || ctx.phase9CalcMode === "pure_relational" || ctx.reconMode === "relational") {
+          return learningMap;
+        }
       }
     }
   } catch (_) { }
 
+  if (ctx && (ctx.gridStorageRetired || ctx.phase9CalcMode === "pure_relational")) {
+    return learningMap;
+  }
+
   try {
-    const meta = await withRetry(() => sheetsClient.spreadsheets.get({
-      spreadsheetId: reconSheetId,
+    const activeSheets = sheetsClient || await getSheetsClient();
+    const meta = await withRetry(() => activeSheets.spreadsheets.get({
+      spreadsheetId: cleanReconId,
       fields: "sheets.properties.title"
     }));
 
@@ -1302,8 +1394,8 @@ export async function buildLearningMapFromReconSheet(reconSheetId, sheetsClient)
 
     if (candidateTabs.length === 0) return learningMap;
 
-    const cr2Resp = await withRetry(() => sheetsClient.spreadsheets.values.batchGet({
-      spreadsheetId: reconSheetId,
+    const cr2Resp = await withRetry(() => activeSheets.spreadsheets.values.batchGet({
+      spreadsheetId: cleanReconId,
       ranges: candidateTabs.map(t => `'${t}'!CR2`),
       valueRenderOption: "FORMATTED_VALUE"
     }));
@@ -1314,8 +1406,8 @@ export async function buildLearningMapFromReconSheet(reconSheetId, sheetsClient)
     if (validTabs.length === 0) return learningMap;
 
     const ranges = validTabs.map(t => `'${t}'!A3:Q150`);
-    const batchResp = await withRetry(() => sheetsClient.spreadsheets.values.batchGet({
-      spreadsheetId: reconSheetId,
+    const batchResp = await withRetry(() => activeSheets.spreadsheets.values.batchGet({
+      spreadsheetId: cleanReconId,
       ranges,
       valueRenderOption: "UNFORMATTED_VALUE"
     }));
@@ -1380,12 +1472,13 @@ export async function recategoriseTransactions({
   reconSheetId,
   transactions = []
 }) {
-  const sheets = await getSheetsClient();
   let learningMap = new Map();
   if (reconSheetId) {
     try {
-      const cleanReconId = extractSheetIdFromUrl(reconSheetId) || reconSheetId;
-      learningMap = await buildLearningMapFromReconSheet(cleanReconId, sheets);
+      const cleanReconId = unwrapSheetId(extractSheetIdFromUrl(reconSheetId) || reconSheetId);
+      if (cleanReconId && cleanReconId !== "__INVALID_WS_TOKEN__") {
+        learningMap = await buildLearningMapFromReconSheet(cleanReconId, null);
+      }
     } catch (e) {
       console.warn("⚠️ Could not build learning map for recategorisation:", e.message);
     }
@@ -1540,21 +1633,109 @@ export async function enrichUnreconciledItemPredictions({
     if (name) recordPrimaryObservation(name, "", "", "Revenue", 3);
   });
 
-  let sheets = null;
-  try {
-    if (reconSheetId || clientSheetId) {
-      sheets = await getSheetsClient();
-    }
-  } catch (e) {
-    console.warn("⚠️ Could not init sheets client for unreconciled predictions:", e.message);
+  const cleanReconId = reconSheetId ? unwrapSheetId(extractSheetIdFromUrl(reconSheetId) || reconSheetId) : "";
+  const cleanClientId = clientSheetId ? unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId) : "";
+  let sbCtx = null;
+  if ((cleanReconId || cleanClientId) && isSupabaseConfigured()) {
+    try {
+      const { resolveSupabaseSheetContext } = await import("./masterEngineService.js");
+      sbCtx = await resolveSupabaseSheetContext({
+        spreadsheetId: (cleanReconId && cleanReconId !== "__INVALID_WS_TOKEN__" ? cleanReconId : cleanClientId) || undefined,
+      });
+    } catch (_) { }
   }
 
-  // 2. Fetch last 6 monthly tabs from Recon Sheet (A3:Q150 + CD4:CN60) and Client Sheet Outgoings Row 300 in parallel
-  if (sheets) {
-    const tasks = [];
+  const useRelRecon = Boolean(
+    sbCtx?.clientId &&
+    ((sbCtx.reconMode === "relational" && sbCtx.reconReadMode === "relational") ||
+      sbCtx.gridStorageRetired ||
+      sbCtx.phase9CalcMode === "pure_relational")
+  );
+  const useRelInputs = Boolean(
+    sbCtx?.clientId &&
+    ((sbCtx.inputsMode === "relational" && sbCtx.inputsReadMode === "relational") ||
+      sbCtx.gridStorageRetired ||
+      sbCtx.phase9CalcMode === "pure_relational")
+  );
 
-    if (reconSheetId) {
-      const cleanReconId = extractSheetIdFromUrl(reconSheetId) || reconSheetId;
+  let sheets = null;
+  const needsSheetsRecon = Boolean(cleanReconId && cleanReconId !== "__INVALID_WS_TOKEN__" && !cleanReconId.startsWith("sb-") && !useRelRecon);
+  const needsSheetsClient = Boolean(cleanClientId && cleanClientId !== "__INVALID_WS_TOKEN__" && !cleanClientId.startsWith("sb-") && !useRelInputs);
+  if (needsSheetsRecon || needsSheetsClient) {
+    try {
+      sheets = await getSheetsClient();
+    } catch (e) {
+      console.warn("⚠️ Could not init sheets client for unreconciled predictions:", e.message);
+    }
+  }
+
+  // 2. Fetch last 6 monthly tabs from Recon (A3:Q150 + CD4:CN60) and Client Outgoings Row 300 in parallel
+  const tasks = [];
+
+  if (cleanReconId && cleanReconId !== "__INVALID_WS_TOKEN__") {
+    if (useRelRecon) {
+      tasks.push((async () => {
+        try {
+          const {
+            preloadClientRelationalReconBundle,
+            reconstructRelationalReconTabFromBundle,
+            getAvailableReconTabsFromBundle,
+            isHistoricalReconMonthTab,
+            isReconPeriodComplete,
+            sliceReconTabValues,
+          } = await import("./relationalReconService.js");
+          const reconBundle = await preloadClientRelationalReconBundle(sbCtx, { source: "db" });
+          if (!reconBundle) return;
+          const candidateTabs = sortReconMonthTabsNewestFirst_(
+            getAvailableReconTabsFromBundle(reconBundle).filter(t => isHistoricalReconMonthTab(t))
+          );
+          const validTabs = candidateTabs
+            .filter(t => isReconPeriodComplete(reconBundle.periodByMonth?.get(t)))
+            .slice(0, 6);
+          for (const t of validTabs) {
+            const tabRec = reconstructRelationalReconTabFromBundle(reconBundle, t);
+            if (!tabRec) continue;
+            const recRows = sliceReconTabValues(tabRec, t, {
+              startRow0: 2,
+              endRow0: 149,
+              startCol0: 0,
+              endCol0: 16,
+              formatted: false,
+            });
+            recRows.forEach(r => {
+              const cat = String(r[16] || "").trim();
+              if (!cat || !VALID_RECON_CATEGORIES.includes(cat)) return;
+              const outVal = parseFloat(r[8]) || 0;
+              const inVal = parseFloat(r[9]) || 0;
+              if (outVal === 0 && inVal === 0) return;
+              if (outVal > 0 && inVal === 0 && cat === "Revenue") return;
+              if (inVal > 0 && outVal === 0 && !["Revenue", "Transfer", "Non-operating income", "Other"].includes(cat)) return;
+              recordPrimaryObservation(r[3], r[4], `${r[5] || ""} ${r[6] || ""}`.trim(), cat, 1);
+            });
+
+            const unrecRows = sliceReconTabValues(tabRec, t, {
+              startRow0: 3,
+              endRow0: 59,
+              startCol0: 81,
+              endCol0: 91,
+              formatted: false,
+            });
+            unrecRows.forEach(r => {
+              const payee = String(r[3] || "").trim();
+              const particulars = String(r[4] || "").trim();
+              const plCat = String(r[9] || "").trim();
+              const vatStr = String(r[10] || "").trim().toLowerCase();
+              if (plCat) {
+                const vatBool = vatStr === "yes" ? true : (vatStr === "no" ? false : null);
+                recordPlObservation(payee, particulars, plCat, vatBool, 2);
+              }
+            });
+          }
+        } catch (err) {
+          console.warn("⚠️ Relational recon history lookup warning:", err.message);
+        }
+      })());
+    } else if (sheets) {
       tasks.push((async () => {
         try {
           const meta = await withRetry(() => sheets.spreadsheets.get({
@@ -1626,9 +1807,40 @@ export async function enrichUnreconciledItemPredictions({
         }
       })());
     }
+  }
 
-    if (clientSheetId) {
-      const cleanClientId = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+  if (cleanClientId && cleanClientId !== "__INVALID_WS_TOKEN__") {
+    if (useRelInputs) {
+      tasks.push((async () => {
+        try {
+          const {
+            preloadClientRelationalInputsBundle,
+            reconstructRelationalTabFromBundle,
+          } = await import("./relationalInputsService.js");
+          const inputsBundle = await preloadClientRelationalInputsBundle(sbCtx, { includeOutgoings: true });
+          const outTab = reconstructRelationalTabFromBundle(inputsBundle, "Outgoings");
+          const fullRow300 = Array.isArray(outTab?.valuesGrid?.[299]) ? outTab.valuesGrid[299] : [];
+          const row300 = fullRow300.slice(6, 52);
+          const populatedCells = row300.filter(cell => typeof cell === "string" && cell.trim().startsWith("[")).slice(-8);
+          populatedCells.forEach(cellStr => {
+            try {
+              const txList = JSON.parse(cellStr);
+              if (!Array.isArray(txList)) return;
+              txList.forEach(entry => {
+                const supplier = String(entry?.s || "").trim();
+                const catName = String(entry?.c || "").trim();
+                if (!supplier || !catName || supplier.toLowerCase().includes("journal / adjustment")) return;
+                const vatAmt = parseFloat(entry?.v) || 0;
+                const hasVat = Math.abs(vatAmt) > 0.005;
+                recordPlObservation(supplier, entry?.r || "", catName, hasVat, 1.5);
+              });
+            } catch (_) { }
+          });
+        } catch (err) {
+          console.warn("⚠️ Relational Outgoings Row 300 lookup warning:", err.message);
+        }
+      })());
+    } else if (sheets) {
       tasks.push((async () => {
         try {
           const outResp = await withRetry(() => sheets.spreadsheets.values.get({
@@ -1658,7 +1870,9 @@ export async function enrichUnreconciledItemPredictions({
         }
       })());
     }
+  }
 
+  if (tasks.length > 0) {
     await Promise.all(tasks);
   }
 
@@ -1934,15 +2148,39 @@ export async function autoReconcileClientBankTransactions({
     throw new Error("Missing clientName or masterSheetId");
   }
 
-  const sheets = sheetsOverride || await getSheetsClient();
+  let sheets = sheetsOverride || null;
+  const ensureSheets = async () => {
+    if (!sheets) sheets = await getSheetsClient();
+    return sheets;
+  };
   let cleanMasterId = masterSheetId ? unwrapSheetId(extractSheetIdFromUrl(masterSheetId) || masterSheetId) : null;
   let cleanReconId = reconSheetId ? unwrapSheetId(extractSheetIdFromUrl(reconSheetId) || reconSheetId) : null;
+  if (cleanMasterId === "__INVALID_WS_TOKEN__" || cleanReconId === "__INVALID_WS_TOKEN__") {
+    throw new Error("Invalid workspace token");
+  }
   let resolvedClient = clientName ? String(clientName).trim() : "";
 
-  // 1. Resolve missing clientName from Master Sheet KeyInfo!B1
-  if (!resolvedClient && cleanMasterId) {
+  let sbCtx = null;
+  if (isSupabaseConfigured()) {
     try {
-      const b1Resp = await withRetry(() => sheets.spreadsheets.values.get({
+      const { resolveSupabaseSheetContext } = await import("./masterEngineService.js");
+      sbCtx = await resolveSupabaseSheetContext({
+        spreadsheetId: cleanMasterId || cleanReconId || undefined,
+        clientName: resolvedClient || undefined,
+      });
+      if (sbCtx) {
+        if (!resolvedClient && sbCtx.clientName) resolvedClient = String(sbCtx.clientName).trim();
+        if (!cleanMasterId && sbCtx.masterSheetId) cleanMasterId = sbCtx.masterSheetId;
+        if (!cleanReconId && sbCtx.reconSheetId) cleanReconId = sbCtx.reconSheetId;
+      }
+    } catch (_) { }
+  }
+
+  // 1. Resolve missing clientName from Master Sheet KeyInfo!B1
+  if (!resolvedClient && cleanMasterId && !cleanMasterId.startsWith("sb-")) {
+    try {
+      const activeSheets = await ensureSheets();
+      const b1Resp = await withRetry(() => activeSheets.spreadsheets.values.get({
         spreadsheetId: cleanMasterId,
         range: "KeyInfo!B1"
       }));
@@ -1999,8 +2237,9 @@ export async function autoReconcileClientBankTransactions({
 
     if (!resolvedFromSupa) {
       try {
+        const activeSheets = await ensureSheets();
         const acId = automationCommanderSheetId || process.env.AUTOMATION_COMMANDER_SHEET_ID || "12B2zv_2GVqFvjCECIPTF-CMzSwTAD3dZU-R5INy0X9M";
-        const resp = await withRetry(() => sheets.spreadsheets.values.get({
+        const resp = await withRetry(() => activeSheets.spreadsheets.values.get({
           spreadsheetId: acId,
           range: "AutoUpdates!A2:M500"
         }));
@@ -2025,9 +2264,10 @@ export async function autoReconcileClientBankTransactions({
   }
 
   // Fallback: Read Recon Sheet URL from KeyInfo!G1 on Master Sheet
-  if (!cleanReconId && cleanMasterId) {
+  if (!cleanReconId && cleanMasterId && !cleanMasterId.startsWith("sb-")) {
     try {
-      const g1Resp = await withRetry(() => sheets.spreadsheets.values.get({
+      const activeSheets = await ensureSheets();
+      const g1Resp = await withRetry(() => activeSheets.spreadsheets.values.get({
         spreadsheetId: cleanMasterId,
         range: "KeyInfo!G1"
       }));
@@ -2042,31 +2282,68 @@ export async function autoReconcileClientBankTransactions({
     throw new Error(`Recon Sheet ID not configured for client: ${resolvedClient || masterSheetId}`);
   }
 
-  // 2. Determine target tabs in the Recon Sheet
-  const reconMeta = await withRetry(() => sheets.spreadsheets.get({
-    spreadsheetId: cleanReconId,
-    fields: "sheets.properties.title"
-  }));
-  const allTabs = (reconMeta.data.sheets || []).map(s => s.properties.title);
+  if (!sbCtx && isSupabaseConfigured()) {
+    try {
+      const { resolveSupabaseSheetContext } = await import("./masterEngineService.js");
+      sbCtx = await resolveSupabaseSheetContext({
+        spreadsheetId: cleanReconId || cleanMasterId || undefined,
+        clientName: resolvedClient || undefined,
+      });
+    } catch (_) { }
+  }
+
+  const useRelationalRecon = Boolean(
+    !sheetsOverride &&
+    sbCtx?.clientId &&
+    sbCtx.reconMode === "relational" &&
+    sbCtx.reconReadMode === "relational"
+  );
+
+  let reconBundle = null;
+  let reconHelpers = null;
+  let allTabs = [];
+  if (useRelationalRecon) {
+    reconHelpers = await import("./relationalReconService.js");
+    reconBundle = await reconHelpers.preloadClientRelationalReconBundle(sbCtx, { source: "db" });
+    allTabs = reconHelpers.getAvailableReconTabsFromBundle(reconBundle || {});
+  } else {
+    const activeSheets = await ensureSheets();
+    // 2. Determine target tabs in the Recon Sheet
+    const reconMeta = await withRetry(() => activeSheets.spreadsheets.get({
+      spreadsheetId: cleanReconId,
+      fields: "sheets.properties.title"
+    }));
+    allTabs = (reconMeta.data.sheets || []).map(s => s.properties.title);
+  }
   const monthlyTabs = sortReconMonthTabsNewestFirst_(allTabs.filter(t => isHistoricalReconMonthTab_(t)));
 
   // Gate auto-reconcile to periods marked ready (CR2 = TRUE / bank_recon_periods.is_complete = true)
   const readyTabs = new Set();
   if (requireMonthReady && monthlyTabs.length > 0) {
     let readyTabsLoaded = false;
-    if (!sheetsOverride && isSupabaseConfigured() && await isSupabaseControlPlaneActive()) {
+    if (useRelationalRecon && reconBundle && reconHelpers) {
+      for (const tab of monthlyTabs) {
+        const p = reconBundle.periodByMonth?.get(tab);
+        if (reconHelpers.isReconPeriodComplete(p)) {
+          readyTabs.add(tab);
+        }
+      }
+      readyTabsLoaded = true;
+    } else if (!sheetsOverride && isSupabaseConfigured() && await isSupabaseControlPlaneActive()) {
       try {
-        const { resolveSupabaseSheetContext } = await import("./masterEngineService.js");
-        const sbCtx = await resolveSupabaseSheetContext({
-          spreadsheetId: cleanReconId,
-          clientName: resolvedClient,
-        }).catch(() => null);
-        if (sbCtx?.reconReadMode === "relational" && sbCtx?.clientId) {
+        const ctxForReady = sbCtx || await (async () => {
+          const { resolveSupabaseSheetContext } = await import("./masterEngineService.js");
+          return resolveSupabaseSheetContext({
+            spreadsheetId: cleanReconId,
+            clientName: resolvedClient,
+          }).catch(() => null);
+        })();
+        if (ctxForReady?.reconReadMode === "relational" && ctxForReady?.clientId) {
           const sb = getSupabaseAdmin();
           const { data: perRows, error: perErr } = await sb
             .from("bank_recon_periods")
             .select("month_key, is_complete, raw_cr2")
-            .eq("client_id", sbCtx.clientId);
+            .eq("client_id", ctxForReady.clientId);
           if (!perErr && Array.isArray(perRows)) {
             for (const p of perRows) {
               const mk = String(p?.month_key || "").trim();
@@ -2086,7 +2363,8 @@ export async function autoReconcileClientBankTransactions({
 
     if (!readyTabsLoaded) {
       try {
-        const cr2Batch = await withRetry(() => sheets.spreadsheets.values.batchGet({
+        const activeSheets = await ensureSheets();
+        const cr2Batch = await withRetry(() => activeSheets.spreadsheets.values.batchGet({
           spreadsheetId: cleanReconId,
           ranges: monthlyTabs.map(t => `'${t}'!CR2`),
           valueRenderOption: "FORMATTED_VALUE"
@@ -2134,24 +2412,42 @@ export async function autoReconcileClientBankTransactions({
     }
 
     // Auto-detect: inspect which eligible tabs have unreconciled items in CD4:CN, plus the latest 2 monthly tabs (if completed)
-    const checkRanges = eligibleTabs.map(t => `'${t}'!CD4:CI10`);
     const tabsWithUnrecon = new Set();
-    if (checkRanges.length > 0) {
-      try {
-        const batchCheck = await withRetry(() => sheets.spreadsheets.values.batchGet({
-          spreadsheetId: cleanReconId,
-          ranges: checkRanges,
-          valueRenderOption: "FORMATTED_VALUE"
-        }));
-        (batchCheck.data.valueRanges || []).forEach((vr, idx) => {
-          const tabName = eligibleTabs[idx];
-          const hasRows = (vr.values || []).some(row => (row[2] || row[3] || row[5]));
-          if (hasRows) {
-            tabsWithUnrecon.add(tabName);
-          }
+    if (useRelationalRecon && reconBundle && reconHelpers) {
+      for (const tabName of eligibleTabs) {
+        const tabRec = reconHelpers.reconstructRelationalReconTabFromBundle(reconBundle, tabName);
+        if (!tabRec) continue;
+        const rows = reconHelpers.sliceReconTabValues(tabRec, tabName, {
+          startRow0: 3,
+          endRow0: 9,
+          startCol0: 81,
+          endCol0: 86,
+          formatted: true,
         });
-      } catch (err) {
-        console.warn("⚠️ Could not batch check unreconciled ranges:", err.message);
+        if (rows.some(row => (row[2] || row[3] || row[5]))) {
+          tabsWithUnrecon.add(tabName);
+        }
+      }
+    } else {
+      const checkRanges = eligibleTabs.map(t => `'${t}'!CD4:CI10`);
+      if (checkRanges.length > 0) {
+        try {
+          const activeSheets = await ensureSheets();
+          const batchCheck = await withRetry(() => activeSheets.spreadsheets.values.batchGet({
+            spreadsheetId: cleanReconId,
+            ranges: checkRanges,
+            valueRenderOption: "FORMATTED_VALUE"
+          }));
+          (batchCheck.data.valueRanges || []).forEach((vr, idx) => {
+            const tabName = eligibleTabs[idx];
+            const hasRows = (vr.values || []).some(row => (row[2] || row[3] || row[5]));
+            if (hasRows) {
+              tabsWithUnrecon.add(tabName);
+            }
+          });
+        } catch (err) {
+          console.warn("⚠️ Could not batch check unreconciled ranges:", err.message);
+        }
       }
     }
 
@@ -2181,34 +2477,77 @@ export async function autoReconcileClientBankTransactions({
     const fullYear = yy < 100 ? 2000 + yy : yy;
     const tabMonthKey = `${fullYear}-${String(mm).padStart(2, "0")}`;
 
-    // Read existing bank transactions, unreconciled items, tracked bank accounts (cached after iteration 1), and DA1 platform
-    const rangesToFetch = [
-      `'${tabName}'!A3:Q200`,
-      `'${tabName}'!CD4:CN60`,
-      ...(Array.isArray(sharedReconcileContext.loopTrackedAccounts) ? [] : [`'KeyInfo'!H12:H21`]),
-      `'${tabName}'!DA1`
-    ];
-
-    const batchRes = await withRetry(() => sheets.spreadsheets.values.batchGet({
-      spreadsheetId: cleanReconId,
-      ranges: rangesToFetch,
-      valueRenderOption: "FORMATTED_VALUE"
-    }));
-
-    const vRanges = batchRes.data.valueRanges || [];
-    const rawTx = vRanges[0]?.values || [];
-    const rawUnrecon = vRanges[1]?.values || [];
+    let rawTx = [];
+    let rawUnrecon = [];
     let trackedBankAccounts = sharedReconcileContext.loopTrackedAccounts;
     let da1Raw = "";
-    if (!Array.isArray(trackedBankAccounts)) {
-      const rawAccounts = vRanges[2]?.values || [];
-      trackedBankAccounts = rawAccounts
-        .map(r => String(r[0] || "").trim())
-        .filter(acc => acc && !acc.toLowerCase().includes("non-cash") && !acc.endsWith(":"));
-      sharedReconcileContext.loopTrackedAccounts = trackedBankAccounts;
-      da1Raw = String(vRanges[3]?.values?.[0]?.[0] || "").trim();
+
+    if (useRelationalRecon && reconBundle && reconHelpers) {
+      const tabRec = reconHelpers.reconstructRelationalReconTabFromBundle(reconBundle, tabName);
+      rawTx = tabRec
+        ? reconHelpers.sliceReconTabValues(tabRec, tabName, { startRow0: 2, endRow0: 1499, startCol0: 0, endCol0: 16, formatted: true })
+        : [];
+      rawUnrecon = tabRec
+        ? reconHelpers.sliceReconTabValues(tabRec, tabName, { startRow0: 3, endRow0: 299, startCol0: 81, endCol0: 91, formatted: true })
+        : [];
+      da1Raw = tabRec
+        ? String(reconHelpers.sliceReconTabValues(tabRec, tabName, { startRow0: 0, endRow0: 0, startCol0: 104, endCol0: 104, formatted: true })?.[0]?.[0] || "").trim()
+        : "";
+      if (!Array.isArray(trackedBankAccounts)) {
+        let relCash = [];
+        try {
+          const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+          const tki = await loadTenantKeyInfo(sbCtx.clientId);
+          if (tki) {
+            const rawCash = Array.isArray(tki.tracked_bank_accounts) && tki.tracked_bank_accounts.length > 0
+              ? tki.tracked_bank_accounts
+              : (Array.isArray(tki.bank_account_details) ? tki.bank_account_details : []);
+            relCash = rawCash
+              .map(a => String(typeof a === "string" ? a : (a?.name || "")).trim())
+              .filter(acc => acc && !acc.toLowerCase().includes("non-cash") && !acc.endsWith(":"));
+          }
+        } catch (_) { }
+        if (relCash.length === 0) {
+          const kiGrid = Array.isArray(reconBundle.config?.key_info_grid) ? reconBundle.config.key_info_grid : [];
+          for (let r = 11; r <= 20 && r < kiGrid.length; r++) {
+            const acc = String(kiGrid[r]?.[7] || "").trim();
+            if (acc && !acc.toLowerCase().includes("non-cash") && !acc.endsWith(":")) {
+              relCash.push(acc);
+            }
+          }
+        }
+        trackedBankAccounts = relCash;
+        sharedReconcileContext.loopTrackedAccounts = trackedBankAccounts;
+      }
     } else {
-      da1Raw = String(vRanges[2]?.values?.[0]?.[0] || "").trim();
+      const activeSheets = await ensureSheets();
+      // Read existing bank transactions, unreconciled items, tracked bank accounts (cached after iteration 1), and DA1 platform
+      const rangesToFetch = [
+        `'${tabName}'!A3:Q200`,
+        `'${tabName}'!CD4:CN60`,
+        ...(Array.isArray(sharedReconcileContext.loopTrackedAccounts) ? [] : [`'KeyInfo'!H12:H21`]),
+        `'${tabName}'!DA1`
+      ];
+
+      const batchRes = await withRetry(() => activeSheets.spreadsheets.values.batchGet({
+        spreadsheetId: cleanReconId,
+        ranges: rangesToFetch,
+        valueRenderOption: "FORMATTED_VALUE"
+      }));
+
+      const vRanges = batchRes.data.valueRanges || [];
+      rawTx = vRanges[0]?.values || [];
+      rawUnrecon = vRanges[1]?.values || [];
+      if (!Array.isArray(trackedBankAccounts)) {
+        const rawAccounts = vRanges[2]?.values || [];
+        trackedBankAccounts = rawAccounts
+          .map(r => String(r[0] || "").trim())
+          .filter(acc => acc && !acc.toLowerCase().includes("non-cash") && !acc.endsWith(":"));
+        sharedReconcileContext.loopTrackedAccounts = trackedBankAccounts;
+        da1Raw = String(vRanges[3]?.values?.[0]?.[0] || "").trim();
+      } else {
+        da1Raw = String(vRanges[2]?.values?.[0]?.[0] || "").trim();
+      }
     }
     const isQbDa1 = da1Raw.toLowerCase().includes("quick");
 
@@ -2252,7 +2591,8 @@ export async function autoReconcileClientBankTransactions({
       const payee = r[3] || "";
       const particulars = r[4] || "";
       const amount = r[5] || "";
-      const category = String(r[9] || "").trim();
+      const rawCmCat = String(r[9] || "").trim();
+      const plCategory = rawCmCat === "Outgoings" || rawCmCat === "Revenue" ? "" : rawCmCat;
       const vatApplies = String(r[10] || "").trim() || "No";
       const numAmt = parseCellNumber(amount) ?? 0;
       const absAmt = Math.abs(numAmt);
@@ -2268,7 +2608,8 @@ export async function autoReconcileClientBankTransactions({
         outAmount: isNegative ? absAmt : 0,
         inAmount: !isNegative ? absAmt : 0,
         isNegative,
-        category,
+        category: plCategory,
+        plCategory,
         vatApplies
       };
     }).filter(u => u.date || u.payee || u.amount);
@@ -2368,14 +2709,16 @@ export async function autoReconcileClientBankTransactions({
         await syncReconBankTransactions({
           reconSheetId: cleanReconId,
           tabName,
-          transactions: updateResult.nextBankTxns
+          transactions: updateResult.nextBankTxns,
+          clientName: resolvedClient,
         });
       }
       if (unreconChanged) {
         await syncReconUnreconciledItems({
           reconSheetId: cleanReconId,
           tabName,
-          unreconciledItems: updateResult.nextUnreconItems
+          unreconciledItems: updateResult.nextUnreconItems,
+          clientName: resolvedClient,
         });
       }
     }
@@ -2411,8 +2754,8 @@ export async function autoReconcileClientBankTransactions({
       }).catch(e => console.error("PMA log failed:", e));
     }
 
-    // If transactions were added via the high-bar safety fallback, log to Master Sheet AutoLog to raise PMA alert
-    if (!skipSheetWrite && updateResult.fallbackAddedTxns && updateResult.fallbackAddedTxns.length > 0 && cleanMasterId) {
+    // If transactions were added via the high-bar safety fallback, log to Master AutoLog to raise PMA alert
+    if (!skipSheetWrite && updateResult.fallbackAddedTxns && updateResult.fallbackAddedTxns.length > 0 && (cleanMasterId || sbCtx?.clientId)) {
       try {
         const nowStr = new Date().toISOString().replace("T", " ").substring(0, 19);
         const txListStr = updateResult.fallbackAddedTxns.map(t =>
@@ -2422,18 +2765,38 @@ export async function autoReconcileClientBankTransactions({
         const summary = `P&L Outgoings updated: Bank transaction added from unreconciled item (${tabName})`;
         const details = `Added ${updateResult.fallbackAddedTxns.length} transaction(s) to bank transactions list from unreconciled items as a fallback:\n${txListStr}\nCleared from unreconciled list to prevent double counting.`;
 
-        await withRetry(() =>
-          sheets.spreadsheets.values.append({
-            spreadsheetId: cleanMasterId,
-            range: "AutoLog!A:D",
-            valueInputOption: "USER_ENTERED",
-            insertDataOption: "INSERT_ROWS",
-            requestBody: {
-              values: [[nowStr, "EXPENSES", summary, details]]
-            }
-          })
+        const useRelAutoLog = Boolean(
+          !sheetsOverride &&
+          sbCtx?.clientId &&
+          (sbCtx.syncOrchestratorMode === "native" ||
+            sbCtx.syncOrchestratorMode === "relational" ||
+            sbCtx.gridStorageRetired ||
+            sbCtx.phase9CalcMode === "pure_relational")
         );
-        console.log(`[Bank Recon] Logged fallback bank transaction alert to Master AutoLog for ${resolvedClient} (${tabName})`);
+
+        if (useRelAutoLog) {
+          const { insertAutomationLogEntries } = await import("./nativeSyncOrchestratorService.js");
+          await insertAutomationLogEntries(
+            sbCtx,
+            [[nowStr, "EXPENSES", summary, details]],
+            { source: "bank_recon" }
+          );
+          console.log(`[Bank Recon] Logged fallback bank transaction alert to pulse_automation_logs for ${resolvedClient} (${tabName})`);
+        } else {
+          const activeSheets = await ensureSheets();
+          await withRetry(() =>
+            activeSheets.spreadsheets.values.append({
+              spreadsheetId: cleanMasterId,
+              range: "AutoLog!A:D",
+              valueInputOption: "USER_ENTERED",
+              insertDataOption: "INSERT_ROWS",
+              requestBody: {
+                values: [[nowStr, "EXPENSES", summary, details]]
+              }
+            })
+          );
+          console.log(`[Bank Recon] Logged fallback bank transaction alert to Master AutoLog for ${resolvedClient} (${tabName})`);
+        }
       } catch (logErr) {
         console.warn("⚠️ Could not write fallback bank transaction to AutoLog:", logErr.message);
       }

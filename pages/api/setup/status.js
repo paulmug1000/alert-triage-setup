@@ -11,9 +11,9 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { assertSetupClientSheetBinding, canAccessPma } from "../../../services/userPermissions.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
+import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { getClientSetupStatusForPortal } from "../../../services/setupService.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
-import { sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
 export default async function handler(req, res) {
   if (req.method !== "GET") {
@@ -37,7 +37,7 @@ export default async function handler(req, res) {
   }
 
   try {
-    const sheets = await getSheetsClient();
+    const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
       clientName,
       masterSheetId: masterSheetId || "",
@@ -68,6 +68,6 @@ export default async function handler(req, res) {
     });
   } catch (err) {
     console.error("GET /api/setup/status error:", err);
-    return res.status(500).json({ success: false, error: sessionUser?.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to load setup status.") });
+    return res.status(500).json({ success: false, error: sessionUser?.isAdmin ? err.message : "Failed to load setup status." });
   }
 }

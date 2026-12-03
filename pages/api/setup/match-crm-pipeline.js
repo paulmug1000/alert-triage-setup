@@ -12,6 +12,7 @@ import {
   installSheetIdBoundary,
 } from "../../../services/userPermissions.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
+import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { scanBlankCodePipelineMatches, applyBlankCodePipelineMatches } from "../../../services/crmPipelineMatchService.js";
 import { runNativeMasterAmdAction } from "../../../services/masterSyncEngine.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
@@ -95,7 +96,7 @@ export default async function handler(req, res) {
     return res.status(403).json({ success: false, error: "Access denied to this client." });
   }
   if (masterSheetId) {
-    const sheets = await getSheetsClient();
+    const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
     const binding = await assertSetupClientSheetBinding(sessionUser, {
       clientName,
       masterSheetId,
@@ -112,7 +113,7 @@ export default async function handler(req, res) {
       return res.status(200).json(redactMatchScanForUser_(scanResult, isSysAdmin));
     } catch (err) {
       console.error("GET /api/setup/match-crm-pipeline error:", err);
-      return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.") });
+      return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : "Request failed." });
     }
   }
 
@@ -126,11 +127,10 @@ export default async function handler(req, res) {
 
     try {
       if (action === "pull_and_scan") {
-        const sheets = await getSheetsClient();
         const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId });
         if (supaCtx?.masterMode === "supabase") {
           await runNativeMasterAmdAction({
-            sheets,
+            sheets: null,
             clientName: supaCtx.clientName || clientName,
             amdAction: "pull_crm",
             userEmail: sessionUser.email || "Admin",
@@ -151,7 +151,7 @@ export default async function handler(req, res) {
       return res.status(200).json(redactMatchScanForUser_(result, isSysAdmin));
     } catch (err) {
       console.error("POST /api/setup/match-crm-pipeline error:", err);
-      return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.") });
+      return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : "Request failed." });
     }
   }
 

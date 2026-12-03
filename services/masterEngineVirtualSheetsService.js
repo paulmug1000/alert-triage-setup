@@ -1123,7 +1123,13 @@ export async function handleVirtualSheetsCall({
     }
     const valueInputOption = params.valueInputOption || "USER_ENTERED";
     const parsed = parseA1Range(rangeStr);
-    if (sheetRole === "master" && parsed.tabName === "AutoLog" && ctx.syncOrchestratorMode === "native") {
+    if (
+      sheetRole === "master" &&
+      parsed.tabName === "AutoLog" &&
+      (ctx.syncOrchestratorMode === "native" ||
+        ctx.syncOrchestratorMode === "relational" ||
+        ctx.gridStorageRetired)
+    ) {
       const { insertAutomationLogEntries } = await import("./nativeSyncOrchestratorService.js");
       const normAppendRows = incomingValues.map((row) =>
         (Array.isArray(row) ? row : [row]).map((v, cIdx) =>

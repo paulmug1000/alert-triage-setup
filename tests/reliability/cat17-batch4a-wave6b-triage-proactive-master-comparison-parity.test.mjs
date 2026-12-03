@@ -214,16 +214,93 @@ function makeWave6bPureRelFixture({ clientPatch = {}, includeJobs = true } = {})
     f.tables.pulse_retainer_periods = [];
   }
 
+  const invHeaders = [
+    "Contact", "Job", "", "", "", "Inv No", "Date", "Due", "", "", "Type",
+    "CurrencyCode", "CurrencyRate", "", "Paid Date", "Status", "Sent", "Total", "Net", "VAT",
+  ];
+  const invAppHeader2 = new Array(85).fill("");
+  invAppHeader2[72] = "Client";
+  invAppHeader2[73] = "Job";
+  invAppHeader2[74] = "Total incl VAT";
+  invAppHeader2[75] = "Total excl VAT";
+  invAppHeader2[76] = "VAT included";
+  invAppHeader2[77] = "Invoice no";
+  invAppHeader2[78] = "Sent date";
+  invAppHeader2[79] = "Due date";
+  invAppHeader2[80] = "Fully paid on";
+  invAppHeader2[81] = "Status";
+  invAppHeader2[82] = "Type";
+  invAppHeader2[83] = "Currency";
+
+  const dashRow1 = new Array(90).fill("");
+  dashRow1[76] = "Client";
+  dashRow1[77] = "Job";
+  dashRow1[78] = "Total incl VAT";
+  dashRow1[79] = "Total excl VAT";
+  dashRow1[80] = "VAT included";
+  dashRow1[81] = "Invoice no";
+  dashRow1[82] = "Sent date";
+  dashRow1[83] = "Fully paid on";
+  dashRow1[84] = "Status";
+  dashRow1[85] = "Seq";
+
+  const invCompHeader4 = new Array(56).fill("");
+  invCompHeader4[0] = "Client";
+  invCompHeader4[1] = "Job";
+  invCompHeader4[2] = "Total incl VAT";
+  invCompHeader4[3] = "Total excl VAT";
+  invCompHeader4[4] = "VAT included";
+  invCompHeader4[5] = "Invoice no";
+  invCompHeader4[6] = "Sent date";
+  invCompHeader4[7] = "Due date";
+  invCompHeader4[8] = "Fully paid on";
+  invCompHeader4[9] = "Status";
+  invCompHeader4[10] = "Type";
+  invCompHeader4[11] = "Currency";
+  invCompHeader4[12] = "Invoice no";
+  invCompHeader4[13] = "Client";
+  invCompHeader4[14] = "Total incl VAT";
+  invCompHeader4[15] = "Sent date";
+  invCompHeader4[16] = "Fully paid on";
+  invCompHeader4[17] = "Status";
+  invCompHeader4[18] = "Missing invoice?";
+  invCompHeader4[19] = "Client mismatch";
+  invCompHeader4[20] = "Inv amt mismatch?";
+  invCompHeader4[21] = "Sent date mismatch?";
+  invCompHeader4[22] = "Duplicate inv no ?";
+  invCompHeader4[23] = "Fully paid on mismatch?";
+  invCompHeader4[24] = "Status mismatch?";
+  invCompHeader4[25] = "Push?";
+  invCompHeader4[45] = "Client";
+  invCompHeader4[46] = "Job";
+  invCompHeader4[47] = "Total incl VAT";
+  invCompHeader4[48] = "Total excl VAT";
+  invCompHeader4[49] = "VAT included";
+  invCompHeader4[50] = "Invoice no";
+  invCompHeader4[51] = "Sent date";
+  invCompHeader4[52] = "Fully paid on";
+  invCompHeader4[53] = "Status";
+  invCompHeader4[54] = "Seq";
+
   const nowIso = new Date().toISOString();
   f.tables.pulse_master_sync_configs = [
     {
       client_id: f.clientId,
       client_name: f.clientName,
-      inv_headers: ["Client", "Job", "Ref", "Amount", "VAT", "Date", "Due", "Days", "Status"],
+      inv_headers: invHeaders,
       jnl_headers: ["Vendor", "Description", "Amount", "VAT", "Date", "Status", "Account"],
       crm_raw_headers: ["Deal Name", "Amount", "Stage", "Deal ID", "Close Date"],
-      inv_app_list_meta: { headerRows: [["", "", "", "", "", "Full"]], extraCells: [] },
-      inv_comp_controls: { headerRows: [[], []] },
+      inv_app_list_meta: {
+        headerRows: [["", "", "", "", "", "Full"], invHeaders, invAppHeader2],
+        rowCount: 3,
+        dashHeaderRows: [[], dashRow1],
+        dashRowCount: 2,
+        extraCells: [],
+      },
+      inv_comp_controls: {
+        headerRows: [[], ["All", "Sent date", "", "", true], [], [], invCompHeader4],
+        rowCount: 5,
+      },
       jnl_app_list_meta: { headerRows: [[], ["", "", "", "", "", "Actual"]] },
       dir_comp_controls: { headerRows: [[], []] },
       crm_list_config: { headerRows: [[], new Array(135).fill("")] },
@@ -485,16 +562,16 @@ test("Cat17.1: Triage Direct parity — canonical header fallback, inv2/inv3 ret
         projectType: "Retainer",
         revenue: "3000",
         startDate: "1-Nov-26",
-        endDate: "30-Nov-26",
+        endDate: "31-Jan-27",
         inv1Amount: "1000",
         inv1Ref: "INV-R1",
         inv1SentDate: "1-Nov-26",
         inv2Amount: "1000",
         inv2Ref: "INV-R2",
-        inv2SentDate: "15-Nov-26",
+        inv2SentDate: "1-Dec-26",
         inv3Amount: "1000",
         inv3Ref: "INV-R3",
-        inv3SentDate: "28-Nov-26",
+        inv3SentDate: "1-Jan-27",
       },
     },
     alert: { type: "invoice" },
@@ -724,6 +801,10 @@ test("Cat17.2: Proactive Checks parity — handleClassifyPLCategory relational M
 
   const { req: salReq, res: salRes } = createMockReqRes({
     method: "POST",
+    headers: {
+      origin: "http://localhost:3000",
+      host: "localhost:3000",
+    },
     body: {
       action: "resolve_salary_forecast_mismatch",
       clientName: f.clientName,
@@ -781,19 +862,25 @@ test("Cat17.3: saveClientBlueprintCellRangeDirect_ positional args preservation 
   assert.equal(delivBp.base_values_grid[80][3], 7, "Delivered!D81 cell updated to 7");
 
   // refreshNativeChartOfAccountsDirect + pure_relational KeyInfo skip
-  const mockFetch = async () => ({
-    ok: true,
-    status: 200,
-    headers: { get: () => "application/json" },
-    async json() {
-      return {
-        Accounts: [
-          { Code: "200", Name: "Sales", Class: "REVENUE", Type: "SALES" },
-          { Code: "405", Name: "Cloud Hosting", Class: "EXPENSE", Type: "OVERHEADS" },
-        ],
-      };
-    },
-  });
+  const mockFetch = async () => {
+    const payload = {
+      Accounts: [
+        { Code: "200", Name: "Sales", Class: "REVENUE", Type: "SALES" },
+        { Code: "405", Name: "Cloud Hosting", Class: "EXPENSE", Type: "OVERHEADS" },
+      ],
+    };
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => "application/json" },
+      async text() {
+        return JSON.stringify(payload);
+      },
+      async json() {
+        return payload;
+      },
+    };
+  };
   const coaRes = await refreshNativeChartOfAccountsDirect(ctx, {
     tokenOverride: { accessToken: "mock-token", tenantOrRealmId: "tenant-xero-1" },
     fetchImpl: mockFetch,
@@ -891,12 +978,12 @@ test("Cat17.4: extractDashboardRevenueDataFromRelationalJobs reads retainer chil
   const h = makeStrictHarness(f);
   const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
   const revData = await extractDashboardRevenueDataFromRelationalJobs(ctx, new Date(Date.UTC(2026, 10, 1)));
-  assert.ok(Array.isArray(revData?.rows), "extractDashboardRevenueDataFromRelationalJobs returned rows");
-  const retParent = revData.rows.find((r) => r.job === "Monthly Retainer" && Number(r.revenue || 0) > 0);
-  const retChild = revData.rows.find((r) => Number(r.expTotal || 0) > 0 || Number(r.invTotal || 0) > 0);
-  assert.ok(retParent || retChild, "Retainer rows extracted");
-  const totalExp = revData.rows.reduce((s, r) => s + (Number(r.expTotal) || 0), 0);
-  assert.equal(totalExp, 450, "Expense amount read from raw_cells[1] = 450 (not raw_cells[0] description)");
+  assert.ok(Array.isArray(revData?.dashboardData), "extractDashboardRevenueDataFromRelationalJobs returned dashboardData");
+  const retRow = revData.dashboardData.find((r) => r[0] === "Retainer Client" && r[1] === "Monthly Retainer");
+  assert.ok(retRow, `Retainer child row extracted (got ${JSON.stringify(revData.dashboardData)})`);
+  assert.equal(Number(retRow[3]), 2000, "Retainer revenue = 2000");
+  assert.equal(Number(retRow[4]), 1550, "Retainer net income = 1550");
+  assert.equal(Number(retRow[5]), 450, "Expense amount read from raw_cells[1] = 450 (not raw_cells[0] description)");
   assert.equal(h.rawSheets.__calls.length, 0, "Cat17.4 must make 0 Google Sheets API calls");
 });
 
@@ -942,7 +1029,7 @@ test("Cat17.5: Invoice Automator runNativeInvoiceSequenceDirect with sheets=null
       status: "AUTHORISED",
       sheet_row_num: 2,
       sort_order: 1,
-      raw_row: [job1.customer_name, job1.job_name, "", 1000, 200, "INV-M5-1", "15-Nov-26", "15-Dec-26", 30, "Sent", "", ""],
+      raw_row: [job1.customer_name, job1.job_name, "", "", "", "INV-M5-1", "15-Nov-26", "15-Dec-26", "", "", "ACCREC", "GBP", 1, "", "", "AUTHORISED", true, 1200, 1000, 200],
     },
   ];
   const h = makeStrictHarness(f);
@@ -957,6 +1044,15 @@ test("Cat17.5: Invoice Automator runNativeInvoiceSequenceDirect with sheets=null
 
 test("Cat17.6: Expense Automator & Outgoings Sync with sheets=null and blank clientSheetId", async () => {
   const f = makeWave6bPureRelFixture({ clientPatch: { client_sheet_id: "" } });
+  const existingOutRows = f.tables.pulse_nb_to_find[0]?.outgoings_rollups?.rows || {};
+  f.tables.pulse_nb_to_find[0].outgoings_rollups = {
+    rowCount: 305,
+    rows: {
+      ...existingOutRows,
+      120: { 0: "Other expenses" },
+      224: { 0: "Total other expenses" },
+    },
+  };
   const h = makeStrictHarness(f);
   const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
 
@@ -980,9 +1076,9 @@ test("Cat17.7: runNativeMasterSync flag concurrency (catch clearInFlightFlagsSaf
   f.tables.pulse_master_comparisons = []; // stale / empty so ensureFreshMasterComparisons refreshes
   const h = makeStrictHarness(f);
 
-  // Inject failure during runNativeMasterSync (e.g., on pulse_master_sync_configs update or pulse_jobs read inside invoice sequence)
+  // Inject failure during runNativeMasterSync inside try (after in_flight_since is set)
   h.supabase.__failNext({
-    table: "pulse_jobs",
+    table: "accounting_invoices",
     op: "select",
     error: new Error("Injected sequence failure to verify catch clearInFlightFlagsSafe_"),
   });
@@ -1091,12 +1187,12 @@ test("Cat17.9: Relational Comparison Engine (Inv/Dir/CRM) + unpinned job_id + te
       record_kind: "invoice",
       invoice_number: "INV-UNP-1",
       contact_name: "Unpinned Client",
-      sub_total: 1800, // amount mismatch (1800 vs 1500)
-      tax_total: 360,
+      sub_total: 2000, // amount mismatch (gross 2400 vs 1800)
+      tax_total: 400,
       status: "AUTHORISED",
       sheet_row_num: 2,
       sort_order: 1,
-      raw_row: ["Unpinned Client", "Unpinned Job", "", 1800, 360, "INV-UNP-1", "15-Nov-26", "15-Dec-26", 30, "Sent", "", ""],
+      raw_row: ["Unpinned Client", "Unpinned Job", "", "", "", "INV-UNP-1", "15-Nov-26", "15-Dec-26", "", "", "ACCREC", "GBP", 1, "", "", "AUTHORISED", true, 2400, 2000, 400],
     },
   ];
   const h = makeStrictHarness(f);

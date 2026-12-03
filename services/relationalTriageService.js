@@ -568,13 +568,13 @@ export async function createTriageJobDirect({
       jobName: d.jobName,
       projectCode: d.projectCode || "",
       dateConfirmed: toSheetDateFormat(new Date()),
-      revenue: parseFloat(String(d.revenue || "0").replace(/[£,]/g, "")) || 0,
-      directCosts: parseFloat(String(d.directCosts || "0").replace(/[£,]/g, "")) || 0,
+      monthlyRevenue: parseFloat(String(d.revenue || "0").replace(/[£,]/g, "")) || 0,
+      monthlyDirectCosts: parseFloat(String(d.directCosts || "0").replace(/[£,]/g, "")) || 0,
       rechargedExpenses: parseFloat(String(d.rechargedExpenses || "0").replace(/[£,]/g, "")) || 0,
       vat: d.vatYesNo || "No",
       startDate: d.startDate || d.inv1SentDate || toSheetDateFormat(new Date()),
       endDate: d.endDate || "",
-      invoices: invoicesList,
+      initialInvoices: invoicesList,
       defaultDaysToPay: clientDefaultDays,
     });
     if (createdRet?.handled) {

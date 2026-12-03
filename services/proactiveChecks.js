@@ -3613,12 +3613,14 @@ export async function handleClassifyPLCategory(sheets, {
       const tPrefetchStart = Date.now();
       const [
         { loadTenantKeyInfo, upsertTenantKeyInfo, patchMasterGridsFromTenantKeyInfo },
-        { saveConnectorConfigPatch, preloadClientRelationalMasterBundle, buildBaseRawMasterTabsFromBundle },
+        { preloadClientRelationalMasterBundle, buildBaseRawMasterTabsFromBundle },
+        { saveConnectorConfigPatch },
         { invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons, loadPersistedOrEvaluateMasterComparisonTab },
         { insertAutomationLogEntries },
       ] = await Promise.all([
         import("./tenantKeyInfoService.js"),
         import("./relationalMasterService.js"),
+        import("./nativeConnectorUtils.js"),
         import("./nativeMasterComparisonService.js"),
         import("./nativeSyncOrchestratorService.js"),
       ]);

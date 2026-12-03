@@ -24,7 +24,7 @@ function validateStrictColumns(cols, allowedSet, tableName, op) {
   return null;
 }
 
-function parseStrictSelectCols(selectCols) {
+function splitTopLevelSelectItems(selectCols) {
   if (!selectCols || String(selectCols).trim() === "*") return [];
   const raw = String(selectCols);
   const items = [];
@@ -34,13 +34,17 @@ function parseStrictSelectCols(selectCols) {
     if (raw[i] === "(") depth++;
     else if (raw[i] === ")" && depth > 0) depth--;
     else if (raw[i] === "," && depth === 0) {
-      items.push(raw.slice(start, i));
+      items.push(raw.slice(start, i).trim());
       start = i + 1;
     }
   }
-  items.push(raw.slice(start));
-  return items
-    .map((it) => it.trim())
+  const last = raw.slice(start).trim();
+  if (last) items.push(last);
+  return items.filter(Boolean);
+}
+
+function parseStrictSelectCols(selectCols) {
+  return splitTopLevelSelectItems(selectCols)
     .filter((it) => it && it !== "*" && !it.includes("("))
     .map((it) => {
       const colPart = it.includes(":") ? it.split(":").pop().trim() : it;
@@ -48,6 +52,44 @@ function parseStrictSelectCols(selectCols) {
     })
     .filter((c) => c && c !== "*" && /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(c));
 }
+
+function parseEmbeddedRelations(selectCols) {
+  const rels = [];
+  for (const item of splitTopLevelSelectItems(selectCols)) {
+    const openIdx = item.indexOf("(");
+    if (openIdx === -1 || !item.endsWith(")")) continue;
+    const head = item.slice(0, openIdx).trim();
+    const inner = item.slice(openIdx + 1, -1).trim();
+    const m = head.match(/^(?:([a-zA-Z_][a-zA-Z0-9_]*)\s*:\s*)?([a-zA-Z_][a-zA-Z0-9_]*)(?:!(inner|left))?$/);
+    if (!m) continue;
+    const [, alias, relTable, qualifier] = m;
+    const cols = splitTopLevelSelectItems(inner)
+      .filter((c) => c && c !== "*")
+      .map((c) => {
+        const colPart = c.includes(":") ? c.split(":").pop().trim() : c;
+        return colPart.split("::")[0].split("->")[0].split("!")[0].trim();
+      })
+      .filter((c) => /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(c));
+    rels.push({
+      propName: alias || relTable,
+      tableName: relTable,
+      isInner: qualifier === "inner",
+      cols,
+      rawInner: inner,
+    });
+  }
+  return rels;
+}
+
+const EMBEDDED_REL_FK_BY_TABLE = new Map([
+  ["pulse_jobs", "job_id"],
+  ["pulse_retainer_series", "retainer_series_id"],
+  ["pulse_retainer_periods", "retainer_period_id"],
+  ["bank_recon_periods", "period_id"],
+  ["clients", "client_id"],
+  ["accounting_invoices", "accounting_invoice_id"],
+  ["accounting_direct_costs", "accounting_direct_cost_id"],
+]);
 
 function clone(val) {
   if (val === undefined) return undefined;
@@ -99,6 +141,12 @@ function readColumnOrJsonPath(row, colSpec) {
     }
     if (cur === undefined || cur === null) return cur;
     return isText ? String(cur) : cur;
+  }
+  if (!s.includes("->") && s.includes(".")) {
+    const dotIdx = s.indexOf(".");
+    const relKey = s.slice(0, dotIdx).trim();
+    const relCol = s.slice(dotIdx + 1).trim();
+    return row?.[relKey]?.[relCol];
   }
   return row?.[s];
 }
@@ -177,11 +225,27 @@ function parsePostgrestScalar(rawVal, op) {
 function projectRow(row, selectCols) {
   if (!selectCols || String(selectCols).trim() === "*") return clone(row);
   const colsText = String(selectCols).trim();
-  if (colsText.includes("(") || colsText.includes("!")) {
+  const topItems = splitTopLevelSelectItems(colsText);
+  if (topItems.length === 0 || topItems.includes("*")) {
     return clone(row);
   }
-  const parts = colsText
-    .split(",")
+  if (colsText.includes("(") || colsText.includes("!")) {
+    const out = {};
+    const embeddedRels = parseEmbeddedRelations(colsText);
+    for (const rel of embeddedRels) {
+      if (Object.prototype.hasOwnProperty.call(row, rel.propName)) {
+        out[rel.propName] = clone(row[rel.propName]);
+      }
+    }
+    for (const part of topItems.filter((it) => !it.includes("("))) {
+      const colonIdx = part.indexOf(":");
+      const srcCol = colonIdx !== -1 ? part.slice(colonIdx + 1).trim() : part;
+      const dstCol = colonIdx !== -1 ? part.slice(0, colonIdx).trim() : part;
+      out[dstCol] = Object.prototype.hasOwnProperty.call(row, srcCol) ? clone(row[srcCol]) : null;
+    }
+    return out;
+  }
+  const parts = topItems
     .map((s) => s.trim())
     .filter(Boolean);
   if (parts.length === 0 || parts.includes("*")) return clone(row);
@@ -280,6 +344,7 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
         return { data: null, error: err, count: null, status: 500 };
       }
 
+      const embeddedRels = state.op === "select" ? parseEmbeddedRelations(state.selectCols) : [];
       if (strictSchema && schemaTables) {
         const tableKey = String(state.table || "").toLowerCase();
         const allowedCols = schemaTables.get(tableKey);
@@ -294,9 +359,54 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
             status: 404,
           };
         }
+        const dottedFilterCols = [];
+        const baseFilterCols = [];
+        for (const fc of state.filterCols) {
+          if (typeof fc === "string" && !fc.includes("->") && fc.includes(".")) {
+            dottedFilterCols.push(fc);
+          } else {
+            baseFilterCols.push(fc);
+          }
+        }
+        for (const rel of embeddedRels) {
+          const relAllowedCols = schemaTables.get(String(rel.tableName || "").toLowerCase());
+          if (!relAllowedCols) {
+            return {
+              data: null,
+              error: {
+                message: `Could not find the table 'public.${rel.tableName}' in the schema cache`,
+                code: "PGRST205",
+              },
+              count: null,
+              status: 404,
+            };
+          }
+          const relColErr = validateStrictColumns(rel.cols, relAllowedCols, rel.tableName, state.op);
+          if (relColErr) {
+            return { data: null, error: relColErr, count: null, status: 400 };
+          }
+        }
+        for (const dfc of dottedFilterCols) {
+          const dotIdx = dfc.indexOf(".");
+          const relKey = dfc.slice(0, dotIdx).trim();
+          const relCol = dfc.slice(dotIdx + 1).trim();
+          const matchedRel = embeddedRels.find((r) => r.propName === relKey || r.tableName === relKey);
+          const relAllowedCols = matchedRel ? schemaTables.get(String(matchedRel.tableName || "").toLowerCase()) : null;
+          if (!matchedRel || !relAllowedCols || !relAllowedCols.has(relCol.toLowerCase())) {
+            return {
+              data: null,
+              error: {
+                message: `column ${state.table}.${dfc} does not exist (strictSchema ${state.op})`,
+                code: "42703",
+              },
+              count: null,
+              status: 400,
+            };
+          }
+        }
         const checkCols = [
           ...parseStrictSelectCols(state.selectCols),
-          ...state.filterCols,
+          ...baseFilterCols,
           ...state.orders.map((o) => o.col),
         ];
         if (state.payload && typeof state.payload === "object") {
@@ -330,7 +440,27 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
       const matchesFilters = (row) => state.filters.every((fn) => fn(row));
 
       if (state.op === "select") {
-        let matched = rows.filter(matchesFilters);
+        let joinedRows = rows;
+        if (embeddedRels.length > 0) {
+          joinedRows = [];
+          for (const baseRow of rows) {
+            const enriched = { ...baseRow };
+            let keep = true;
+            for (const rel of embeddedRels) {
+              const fkCol = EMBEDDED_REL_FK_BY_TABLE.get(rel.tableName) || `${String(rel.tableName).replace(/s$/, "")}_id`;
+              const fkVal = baseRow?.[fkCol];
+              const targetRows = ensureTable(rel.tableName);
+              const joined = fkVal != null ? targetRows.find((tr) => tr?.id === fkVal) || null : null;
+              if (rel.isInner && !joined) {
+                keep = false;
+                break;
+              }
+              enriched[rel.propName] = joined ? projectRow(joined, rel.rawInner || "*") : null;
+            }
+            if (keep) joinedRows.push(enriched);
+          }
+        }
+        let matched = joinedRows.filter(matchesFilters);
         const totalMatched = matched.length;
 
         if (state.orders.length > 0) {

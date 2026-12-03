@@ -2770,8 +2770,8 @@ export async function updateOutgoingNoteDirect({
 
   const newAppIds = blocks !== undefined
     ? resolvedBlocks
-        .filter((b) => b?.appId && !isPlaceholderExpense(b.appId, b.description, b.status))
-        .map((b) => String(b.appId).trim())
+      .filter((b) => b?.appId && !isPlaceholderExpense(b.appId, b.description, b.status))
+      .map((b) => String(b.appId).trim())
     : prevAppIds;
   const newAppIdsLower = new Set(newAppIds.map((id) => id.toLowerCase()));
   const removedAppIds = blocks !== undefined
@@ -6336,15 +6336,37 @@ export async function reconcileAndPersistJobSlotsDirect_({
   const existingExps = expRes.data || [];
   const existingRetPeriods = retRes.data || [];
 
+  const jobPinLayout = bridgeLayoutByEntityKey.get(`job:${job.id}`);
+  const jobPinRow = parseValidSheetRow_(jobPinLayout?.sheet_row_num);
+  const jobPinChild = Number(jobPinLayout?.child_row_count) || 0;
   const maxExistingOffset = Math.max(
     0,
     Number(job.sheet_child_row_count) || 0,
+    jobPinChild,
+    existingRetPeriods.length,
     ...existingInvs.map((i) => Number(i.row_offset) || 0),
     ...existingExps.map((e) => Number(e.row_offset) || 0)
   );
   const isolatedChildCount = maxExistingOffset + Math.max(0, extraChildRows);
-  const realParentRow = parseValidSheetRow_(job.sheet_row_num) ?? 2;
+  const realParentRow = jobPinRow ?? parseValidSheetRow_(job.sheet_row_num) ?? 2;
   const isoRowDelta = realParentRow - 2;
+  const isolatedBridgeLayoutByEntityKey = new Map();
+  for (const [lk, lv] of bridgeLayoutByEntityKey.entries()) {
+    if (!lv || typeof lv !== "object") continue;
+    if (lv.entity_type === "job" && lv.entity_id === job.id) {
+      isolatedBridgeLayoutByEntityKey.set(lk, {
+        ...lv,
+        sheet_row_num: 2,
+        child_row_count: maxExistingOffset,
+      });
+    } else {
+      const lvRow = parseValidSheetRow_(lv.sheet_row_num);
+      isolatedBridgeLayoutByEntityKey.set(lk, {
+        ...lv,
+        ...(lvRow !== null ? { sheet_row_num: Math.max(2, lvRow - isoRowDelta) } : {}),
+      });
+    }
+  }
   const isolatedJob = {
     ...job,
     sheet_row_num: 2,
@@ -6357,7 +6379,7 @@ export async function reconcileAndPersistJobSlotsDirect_({
     invoicesByJobId: new Map([[job.id, existingInvs]]),
     expensesByJobId: new Map([[job.id, existingExps]]),
     retainerPeriodsByJobId: new Map([[job.id, existingRetPeriods]]),
-    bridgeLayoutByEntityKey,
+    bridgeLayoutByEntityKey: isolatedBridgeLayoutByEntityKey,
     baseValuesGrid: [[...headerRow]],
     baseFormulasGrid: [[...headerRow]],
     baseNotesGrid: {},

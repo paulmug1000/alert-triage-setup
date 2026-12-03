@@ -342,7 +342,7 @@ test("Cat9.2: isNoEndDateSentinel(55153) & reconcileAndPersistJobSlotsDirect_ ev
   assert.equal(exps.length, 1);
   assert.equal(exps[0].row_offset, 1);
   assert.equal(exps[0].accounting_direct_cost_id, accDcId, "Mixed-case FK ext-99 matched EXT-99 case-insensitively");
-  assert.equal(exps[0].retainer_period_id, period1Id, "Child row expense linked to period1 retainer_period_id");
+  assert.equal(exps[0].retainer_period_id, period0Id, "Child row offset 1 expense linked to period0 retainer_period_id");
 
   const invs = supabase.__getRows("pulse_job_invoices").filter((i) => i.job_id === f.jobConfId);
   assert.equal(
@@ -898,6 +898,10 @@ test("Cat9.6: addNewJobDirect persists prefixed '0:...' custom_formulas, sets no
       startDate: "2026-11-01",
       endDate: "31-Dec-50",
       dateConfirmed: "2026-10-15",
+      invoices: [
+        { amount: 900, sentDate: "2026-11-28", daysToPay: 30, status: "Expected", rowOffset: 0, slotNum: 1 },
+        { amount: 900, sentDate: "2026-12-28", daysToPay: 30, status: "Expected", rowOffset: 1, slotNum: 1 },
+      ],
     },
   });
 

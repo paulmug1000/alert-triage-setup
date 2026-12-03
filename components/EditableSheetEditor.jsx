@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import Spinner from "./Spinner";
+import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 
 function colIndexToLetter(colNum) {
   let letter = "";
@@ -62,6 +63,7 @@ export default function EditableSheetEditor({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [budgetFyIdx, setBudgetFyIdx] = useState(0);
+  const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
 
   const cacheRef = useRef({});
   const clientKey = client?.clientSheetId || "";
@@ -121,8 +123,9 @@ export default function EditableSheetEditor({
     fetchData("budget");
   }, [fetchData]);
 
-  const handleUpdateCell = async (tabName, sheetRow, colIdx, newValue) => {
+  const handleUpdateCell = async (tabName, sheetRow, colIdx, newValue, confirmFormulaOverride = false) => {
     if (!client || !client.clientSheetId) return;
+    const isConfirmedOverride = confirmFormulaOverride === true;
     const clientKey = client.clientSheetId;
     const colLetter = colIndexToLetter(colIdx + 1);
 
@@ -189,10 +192,20 @@ export default function EditableSheetEditor({
           value: newValue,
           rowDescription: rowDesc,
           clientName: client.clientName,
+          ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
         }),
       });
 
       const data = await res.json();
+      if (data?.requiresFormulaOverride) {
+        setFormulaOverridePrompt({
+          conflicts: data.formulaConflicts || [],
+          message: data.error || "",
+          onConfirmAction: () => handleUpdateCell(tabName, sheetRow, colIdx, newValue, true),
+          onCancelAction: () => fetchData(tabName, true),
+        });
+        return;
+      }
       if (!res.ok || !data.success) {
         throw new Error(data?.error || `Failed to update cell (status ${res.status})`);
       }
@@ -380,6 +393,23 @@ export default function EditableSheetEditor({
           )}
         </div>
       </div>
+
+      <FormulaOverrideConfirmModal
+        isOpen={Boolean(formulaOverridePrompt)}
+        conflicts={formulaOverridePrompt?.conflicts || []}
+        message={formulaOverridePrompt?.message || ""}
+        isAdmin={Boolean(isAdmin)}
+        onCancel={() => {
+          const cancelFn = formulaOverridePrompt?.onCancelAction;
+          setFormulaOverridePrompt(null);
+          if (typeof cancelFn === "function") cancelFn();
+        }}
+        onConfirm={() => {
+          const actionFn = formulaOverridePrompt?.onConfirmAction;
+          setFormulaOverridePrompt(null);
+          if (typeof actionFn === "function") actionFn();
+        }}
+      />
     </div>
   );
 }

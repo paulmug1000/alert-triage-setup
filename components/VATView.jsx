@@ -6,6 +6,7 @@ import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import { formatMoney as universalFormatMoney } from "../services/deepDiveHelper";
+import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 
 function isCompleteTaxesPayload_(data) {
   return Boolean(
@@ -68,6 +69,7 @@ export default function VATView({
   const [rateDrafts, setRateDrafts] = useState({});
   const [savingSection, setSavingSection] = useState(null);
   const [saveFeedback, setSaveFeedback] = useState({});
+  const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
 
   // Sync client selection from managedClient or initialClient
   useEffect(() => {
@@ -241,8 +243,9 @@ export default function VATView({
     return `${months[0].label} – ${months[months.length - 1].label}`;
   }, [currentFy]);
 
-  const handleSaveCorpTaxRate = async (section) => {
+  const handleSaveCorpTaxRate = async (section, confirmFormulaOverride = false) => {
     if (!selectedClient?.clientSheetId || !currentFy?.id || !canEditCorpTax) return;
+    const isConfirmedOverride = confirmFormulaOverride === true;
     const fyId = currentFy.id;
     const draftKey = `${section.key}_${fyId}`;
     const rawDraft = rateDrafts[draftKey];
@@ -274,9 +277,18 @@ export default function VATView({
           fyId,
           fyLabel: currentFy.label,
           ratePct: parsedPct,
+          ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
         }),
       });
       const resData = await res.json();
+      if (resData?.requiresFormulaOverride) {
+        setFormulaOverridePrompt({
+          conflicts: resData.formulaConflicts || [],
+          message: resData.error || "",
+          onConfirmAction: () => handleSaveCorpTaxRate(section, true),
+        });
+        return;
+      }
       if (!res.ok || !resData.success) {
         throw new Error(resData.error || "Failed to update corporation tax rate");
       }
@@ -1331,6 +1343,20 @@ export default function VATView({
           )}
         </>
       )}
+
+      <FormulaOverrideConfirmModal
+        isOpen={Boolean(formulaOverridePrompt)}
+        conflicts={formulaOverridePrompt?.conflicts || []}
+        message={formulaOverridePrompt?.message || ""}
+        isAdmin={isSysAdmin}
+        saving={Boolean(savingSection)}
+        onCancel={() => setFormulaOverridePrompt(null)}
+        onConfirm={() => {
+          const actionFn = formulaOverridePrompt?.onConfirmAction;
+          setFormulaOverridePrompt(null);
+          if (typeof actionFn === "function") actionFn();
+        }}
+      />
     </div>
   );
 }

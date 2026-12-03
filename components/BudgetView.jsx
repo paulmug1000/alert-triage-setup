@@ -10,6 +10,7 @@ import { downloadCsv } from "../utils/helpers";
 import CellNoteIndicator from "./CellNoteIndicator";
 import CellNoteModal from "./CellNoteModal";
 import EditClientSelector from "./EditClientSelector";
+import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // HELPERS
@@ -204,6 +205,7 @@ export default function BudgetView({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState("");
+  const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
 
   // Cell Note Modal State
   const [noteModalData, setNoteModalData] = useState(null); // { sheetRow, colIdx, title, subtitle, initialNote }
@@ -831,8 +833,9 @@ export default function BudgetView({
   // ───────────────────────────────────────────────────────────────────────────
   // CELL UPDATE HANDLER (OPTIMISTIC + PERSIST TO GOOGLE SHEETS)
   // ───────────────────────────────────────────────────────────────────────────
-  const handleUpdateCell = async (sheetRow, colIdx, newValue) => {
+  const handleUpdateCell = async (sheetRow, colIdx, newValue, confirmFormulaOverride = false) => {
     if (!selectedClient) return;
+    const isConfirmedOverride = confirmFormulaOverride === true;
     const clientKey = selectedClient.clientSheetId;
     const masterKey = selectedClient.masterSheetId;
     const colLetter = colIndexToLetter(colIdx + 1);
@@ -892,10 +895,20 @@ export default function BudgetView({
           value: newValue,
           rowDescription: rowDesc,
           clientName: selectedClient.clientName,
+          ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
         }),
       });
 
       const data = await res.json();
+      if (data?.requiresFormulaOverride) {
+        setFormulaOverridePrompt({
+          conflicts: data.formulaConflicts || [],
+          message: data.error || "",
+          onConfirmAction: () => handleUpdateCell(sheetRow, colIdx, newValue, true),
+          onCancelAction: () => fetchBudgetData(selectedClient, true),
+        });
+        return;
+      }
       if (!res.ok || !data.success) {
         throw new Error(data?.error || `Failed to update cell (status ${res.status})`);
       }
@@ -984,8 +997,9 @@ export default function BudgetView({
   // ───────────────────────────────────────────────────────────────────────────
   // SPREAD ROW HANDLER (FOR ROWS 5 & 13 ACROSS ACTIVE FY)
   // ───────────────────────────────────────────────────────────────────────────
-  const handleSpreadRow = async (sheetRow, annualValStr) => {
+  const handleSpreadRow = async (sheetRow, annualValStr, confirmFormulaOverride = false) => {
     if (!selectedClient || !sheetRow) return;
+    const isConfirmedOverride = confirmFormulaOverride === true;
     const cleanNum = parseNum(annualValStr);
     const monthlyVal = Math.round(cleanNum / 12);
     const startColIdx = fyCols[0];
@@ -1040,10 +1054,22 @@ export default function BudgetView({
                 ? "Pass-through costs"
                 : "Direct costs",
           clientName: selectedClient.clientName,
+          ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
         }),
       });
 
       const data = await res.json();
+      if (data?.requiresFormulaOverride) {
+        setSavingSpread(false);
+        setSpreadModal((prev) => ({ ...prev, isOpen: false }));
+        setFormulaOverridePrompt({
+          conflicts: data.formulaConflicts || [],
+          message: data.error || "",
+          onConfirmAction: () => handleSpreadRow(sheetRow, annualValStr, true),
+          onCancelAction: () => fetchBudgetData(selectedClient, true),
+        });
+        return;
+      }
       if (!res.ok || !data.success) {
         throw new Error(data?.error || "Failed to spread row across months");
       }
@@ -3042,6 +3068,24 @@ export default function BudgetView({
         initialNote={noteModalData?.initialNote || ""}
         onSave={handleSaveCellNote}
         onClose={() => setNoteModalData(null)}
+      />
+
+      <FormulaOverrideConfirmModal
+        isOpen={Boolean(formulaOverridePrompt)}
+        conflicts={formulaOverridePrompt?.conflicts || []}
+        message={formulaOverridePrompt?.message || ""}
+        isAdmin={isSysAdmin}
+        saving={savingSpread}
+        onCancel={() => {
+          const cancelFn = formulaOverridePrompt?.onCancelAction;
+          setFormulaOverridePrompt(null);
+          if (typeof cancelFn === "function") cancelFn();
+        }}
+        onConfirm={() => {
+          const actionFn = formulaOverridePrompt?.onConfirmAction;
+          setFormulaOverridePrompt(null);
+          if (typeof actionFn === "function") actionFn();
+        }}
       />
     </div>
   );

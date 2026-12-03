@@ -9,6 +9,7 @@ import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import PmaClientNoteBadge from "./PmaClientNoteBadge";
+import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 
 export const parseSheetDate = (dStr) => {
   if (!dStr) return null;
@@ -330,6 +331,7 @@ export default function SalariesView({
   const [dividendDragState, setDividendDragState] = useState(null); // { sheetRow, startIdx, currentIdx, sourceValue, colLetters }
   const [dividendSaveStatus, setDividendSaveStatus] = useState("idle"); // "idle" | "saving" | "saved" | "error"
   const [dividendSaveError, setDividendSaveError] = useState("");
+  const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
   const [pendingDividendCells, setPendingDividendCells] = useState(() => new Set());
   const [recentlySavedDividendCells, setRecentlySavedDividendCells] = useState(() => new Set());
   const dividendDragRef = useRef(null);
@@ -598,9 +600,10 @@ export default function SalariesView({
   };
 
   // ── SAVE DIVIDEND PERCENTAGE HANDLER ───────────────────────────────────────
-  const handleSaveDividendPct = async (pctOverride = undefined) => {
+  const handleSaveDividendPct = async (pctOverride = undefined, confirmFormulaOverride = false) => {
     const clientSnapshot = selectedClient;
     if (!clientSnapshot) return;
+    const isConfirmedOverride = confirmFormulaOverride === true;
     const nextPct = typeof pctOverride === "string" || typeof pctOverride === "number" ? pctOverride : dividendPctInput;
     const clientKeyAtStart = clientSnapshot.clientSheetId || "";
     const curData = salariesDataRef.current;
@@ -644,9 +647,16 @@ export default function SalariesView({
           sheetRow: 118,
           ...(row118Uuid ? { outgoingItemUuid: row118Uuid } : {}),
           deliveryPct: nextPct,
+          ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
         }),
       });
       const data = await res.json();
+      if (data?.requiresFormulaOverride) {
+        const overrideErr = new Error(data.error || "Formula override required");
+        overrideErr.requiresFormulaOverride = true;
+        overrideErr.formulaConflicts = data.formulaConflicts || [];
+        throw overrideErr;
+      }
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to save delivery %");
       }
@@ -695,6 +705,15 @@ export default function SalariesView({
           setCachedClientData(clientSnapshot.clientSheetId, "salaries", rolledBack);
         }
       }
+      if (err?.requiresFormulaOverride) {
+        setDividendSaveStatus("idle");
+        setFormulaOverridePrompt({
+          conflicts: err.formulaConflicts || [],
+          message: err.message || "",
+          onConfirmAction: () => handleSaveDividendPct(nextPct, true),
+        });
+        return;
+      }
       lastFailedDividendActionRef.current = { type: "pct", deliveryPct: nextPct };
       const errMsg = err.message || "Error saving delivery %";
       setDividendSaveError(errMsg);
@@ -708,9 +727,10 @@ export default function SalariesView({
   };
 
   // ── SAVE DIVIDEND MONTHLY AMOUNTS (SINGLE OR DRAG BATCH) ───────────────────
-  const saveDividendsBatch = async (targetRow, monthlyAmounts, successMsg) => {
+  const saveDividendsBatch = async (targetRow, monthlyAmounts, successMsg, confirmFormulaOverride = false) => {
     const clientSnapshot = selectedClient;
     if (!clientSnapshot || !monthlyAmounts || Object.keys(monthlyAmounts).length === 0) return;
+    const isConfirmedOverride = confirmFormulaOverride === true;
     const clientKeyAtStart = clientSnapshot.clientSheetId || "";
     const curData = salariesDataRef.current;
     const prevDividends = curData?.dividends || null;
@@ -771,9 +791,16 @@ export default function SalariesView({
           sheetRow: targetRow,
           ...(outgoingItemUuid ? { outgoingItemUuid } : {}),
           monthlyAmounts: semanticMonthlyAmounts,
+          ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
         }),
       });
       const data = await res.json();
+      if (data?.requiresFormulaOverride) {
+        const overrideErr = new Error(data.error || "Formula override required");
+        overrideErr.requiresFormulaOverride = true;
+        overrideErr.formulaConflicts = data.formulaConflicts || [];
+        throw overrideErr;
+      }
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to save dividend amount");
       }
@@ -842,6 +869,15 @@ export default function SalariesView({
           setSalariesData(rolledBack);
           setCachedClientData(clientSnapshot.clientSheetId, "salaries", rolledBack);
         }
+      }
+      if (err?.requiresFormulaOverride) {
+        setDividendSaveStatus("idle");
+        setFormulaOverridePrompt({
+          conflicts: err.formulaConflicts || [],
+          message: err.message || "",
+          onConfirmAction: () => saveDividendsBatch(targetRow, monthlyAmounts, successMsg, true),
+        });
+        return;
       }
       lastFailedDividendActionRef.current = {
         type: "batch",
@@ -1048,8 +1084,9 @@ export default function SalariesView({
     return activeMonthAmounts.filter((ea) => !ea.isActual);
   }, [currentMonth?.isActualMonth, activeMonthAmounts]);
 
-  const handleZeroOutMonthEmployee = async (ea) => {
+  const handleZeroOutMonthEmployee = async (ea, confirmFormulaOverride = false) => {
     if (!selectedClient || !currentMonth?.colStartLetter || !ea?.sheetRow) return;
+    const isConfirmedOverride = confirmFormulaOverride === true;
     setZeroingRow(ea.sheetRow);
     setError(null);
     try {
@@ -1066,9 +1103,18 @@ export default function SalariesView({
           colLetterStart: currentMonth.colStartLetter,
           ...(currentMonth.isoMonth ? { monthKey: currentMonth.isoMonth } : {}),
           amounts: [0, 0, 0, 0, 0, 0, 0],
+          ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
         }),
       });
       const data = await res.json();
+      if (data?.requiresFormulaOverride) {
+        setFormulaOverridePrompt({
+          conflicts: data.formulaConflicts || [],
+          message: data.error || "",
+          onConfirmAction: () => handleZeroOutMonthEmployee(ea, true),
+        });
+        return;
+      }
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to zero out employee amounts");
       }
@@ -3313,6 +3359,20 @@ export default function SalariesView({
           </div>
         </div>
       )}
+
+      <FormulaOverrideConfirmModal
+        isOpen={Boolean(formulaOverridePrompt)}
+        conflicts={formulaOverridePrompt?.conflicts || []}
+        message={formulaOverridePrompt?.message || ""}
+        isAdmin={isSysAdmin}
+        saving={savingDividendPct || zeroingRow !== null}
+        onCancel={() => setFormulaOverridePrompt(null)}
+        onConfirm={() => {
+          const actionFn = formulaOverridePrompt?.onConfirmAction;
+          setFormulaOverridePrompt(null);
+          if (typeof actionFn === "function") actionFn();
+        }}
+      />
     </div>
   );
 }

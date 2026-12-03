@@ -4,6 +4,7 @@ import { CashflowSkeleton } from "./Skeleton";
 import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
+import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import CellNoteIndicator from "./CellNoteIndicator";
 import CellNoteModal from "./CellNoteModal";
 import CashBankBreakdownModal from "./CashBankBreakdownModal";
@@ -95,6 +96,7 @@ export default function CashEditView({
 
   // Auto-Save Status: "idle" | "saving" | "saved" | "error"
   const [saveStatus, setSaveStatus] = useState("idle");
+  const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
   const saveTimeoutRef = useRef(null);
   const pendingUpdatesRef = useRef(new Map()); // key: `${sheetRow}_${colIdx}` -> { sheetRow, colIdx, colLetter, value }
   const pendingNotesRef = useRef(new Map()); // key: `${sheetRow}_${colIdx}` -> { sheetRow, colIdx, colLetter, note }
@@ -453,13 +455,14 @@ export default function CashEditView({
   // ─────────────────────────────────────────────────────────────────────────────
   // AUTO-SAVE DISPATCHER (DEBOUNCED BATCHING)
   // ─────────────────────────────────────────────────────────────────────────────
-  const triggerBatchSave = useCallback(async () => {
+  const triggerBatchSave = useCallback(async ({ confirmFormulaOverride = false } = {}) => {
     if (!selectedClient?.clientSheetId) return;
     const updates = Array.from(pendingUpdatesRef.current.values());
     const cellNotes = Array.from(pendingNotesRef.current.values());
 
     if (updates.length === 0 && cellNotes.length === 0) return;
 
+    const isConfirmedOverride = confirmFormulaOverride === true;
     setSaveStatus("saving");
 
     try {
@@ -472,9 +475,19 @@ export default function CashEditView({
           clientSheetId: selectedClient.clientSheetId,
           updates,
           cellNotes,
+          ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
         }),
       });
       const data = await res.json();
+      if (data?.requiresFormulaOverride) {
+        setSaveStatus("idle");
+        setFormulaOverridePrompt({
+          conflicts: data.formulaConflicts || [],
+          message: data.error || "",
+          onConfirmAction: () => triggerBatchSave({ confirmFormulaOverride: true }),
+        });
+        return;
+      }
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to save cash changes");
       }
@@ -1734,6 +1747,28 @@ export default function CashEditView({
         onSave={handleSaveNote}
         onDelete={() => handleSaveNote("")}
         onClose={() => setNoteModal((prev) => ({ ...prev, isOpen: false }))}
+      />
+
+      <FormulaOverrideConfirmModal
+        isOpen={Boolean(formulaOverridePrompt)}
+        conflicts={formulaOverridePrompt?.conflicts || []}
+        message={formulaOverridePrompt?.message || ""}
+        isAdmin={isSysAdmin}
+        saving={saveStatus === "saving"}
+        onCancel={() => {
+          setFormulaOverridePrompt(null);
+          pendingUpdatesRef.current.clear();
+          pendingNotesRef.current.clear();
+          setSaveStatus("idle");
+          if (selectedClient) {
+            loadCashData(selectedClient, true);
+          }
+        }}
+        onConfirm={() => {
+          const actionFn = formulaOverridePrompt?.onConfirmAction;
+          setFormulaOverridePrompt(null);
+          if (typeof actionFn === "function") actionFn();
+        }}
       />
     </div>
   );

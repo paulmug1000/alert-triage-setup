@@ -3,6 +3,7 @@ import Spinner from "./Spinner";
 import CellNoteIndicator from "./CellNoteIndicator";
 import EditClientSelector from "./EditClientSelector";
 import { PmaNBToFindSkeleton } from "./Skeleton";
+import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
@@ -60,6 +61,7 @@ export default function NBToFindView({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState("");
+  const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
 
   // FY Navigation
   const [selectedFyIdx, setSelectedFyIdx] = useState(() => nbData?.defaultFyIndex ?? 0);
@@ -318,10 +320,11 @@ export default function NBToFindView({
   };
 
   // ── SAVE ROW 25 YES/NO DROPDOWN (Underneath Each Month) ───────────────────
-  const handleToggleMonthActive = async (colLetter, currentVal) => {
+  const handleToggleMonthActive = async (colLetter, currentVal, confirmFormulaOverride = false) => {
     if (!selectedClient || !isAdmin) return;
     const nextVal = currentVal === "Yes" ? "No" : "Yes";
     const monthKey = resolveIsoMonthForCol(nbData, colLetter);
+    const isConfirmedOverride = confirmFormulaOverride === true;
     setSaving(true);
     setSavingAction(`month-${colLetter}`);
     setError(null);
@@ -338,9 +341,18 @@ export default function NBToFindView({
           monthlyValues: {
             [monthKey]: nextVal,
           },
+          ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
         }),
       });
       const data = await res.json();
+      if (data?.requiresFormulaOverride) {
+        setFormulaOverridePrompt({
+          conflicts: data.formulaConflicts || [],
+          message: data.error || "",
+          onConfirmAction: () => handleToggleMonthActive(colLetter, currentVal, true),
+        });
+        return;
+      }
       if (!res.ok || !data.success) throw new Error(data.error || "Failed to update month status");
       setNbData((prev) => {
         if (!prev?.sections?.row25?.fyData) return prev;
@@ -379,8 +391,9 @@ export default function NBToFindView({
   };
 
   // ── SAVE ROW 3 OR ROW 10 TARGETS ───────────────────────────────────────────
-  const handleSaveAllTargets = async () => {
+  const handleSaveAllTargets = async (confirmFormulaOverride = false) => {
     if (!selectedClient || !isAdmin) return;
+    const isConfirmedOverride = confirmFormulaOverride === true;
     setSaving(true);
     setSavingAction("all-targets");
     setError(null);
@@ -399,9 +412,18 @@ export default function NBToFindView({
           sheetRow: editingTargetsRow,
           fieldKey: nbFieldKeyForRow(editingTargetsRow),
           monthlyValues: semanticTargetInputs,
+          ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
         }),
       });
       const data = await res.json();
+      if (data?.requiresFormulaOverride) {
+        setFormulaOverridePrompt({
+          conflicts: data.formulaConflicts || [],
+          message: data.error || "",
+          onConfirmAction: () => handleSaveAllTargets(true),
+        });
+        return;
+      }
       if (!res.ok || !data.success) throw new Error(data.error || "Failed to save targets");
       const rowKey = `row${editingTargetsRow}`;
       setNbData((prev) => {
@@ -444,8 +466,9 @@ export default function NBToFindView({
   };
 
   // ── SAVE SINGLE CELL (Row 3, Row 5, or Row 10) ────────────────────────────
-  const handleSaveSingleCell = async () => {
+  const handleSaveSingleCell = async (confirmFormulaOverride = false) => {
     if (!selectedClient || !editingSingleCell || !isAdmin) return;
+    const isConfirmedOverride = confirmFormulaOverride === true;
     setSaving(true);
     setSavingAction("single-cell");
     setError(null);
@@ -466,9 +489,18 @@ export default function NBToFindView({
           cellNotes: {
             [semanticCellKey]: singleCellNoteValue,
           },
+          ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
         }),
       });
       const data = await res.json();
+      if (data?.requiresFormulaOverride) {
+        setFormulaOverridePrompt({
+          conflicts: data.formulaConflicts || [],
+          message: data.error || "",
+          onConfirmAction: () => handleSaveSingleCell(true),
+        });
+        return;
+      }
       if (!res.ok || !data.success) throw new Error(data.error || "Failed to update value");
       const rowKey = `row${editingSingleCell.rowNum}`;
       setNbData((prev) => {
@@ -1790,6 +1822,20 @@ export default function NBToFindView({
           </div>
         </div>
       )}
+
+      <FormulaOverrideConfirmModal
+        isOpen={Boolean(formulaOverridePrompt)}
+        conflicts={formulaOverridePrompt?.conflicts || []}
+        message={formulaOverridePrompt?.message || ""}
+        isAdmin={isSysAdmin}
+        saving={saving}
+        onCancel={() => setFormulaOverridePrompt(null)}
+        onConfirm={() => {
+          const actionFn = formulaOverridePrompt?.onConfirmAction;
+          setFormulaOverridePrompt(null);
+          if (typeof actionFn === "function") actionFn();
+        }}
+      />
     </div>
   );
 }

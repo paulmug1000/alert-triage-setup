@@ -9,6 +9,7 @@ import { eomWorkMonthToTargetMonth, sanitizeSpreadsheetTerms } from "../utils/he
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useTriage } from "../contexts/TriageContext";
 import { useAuth } from "../hooks/useAuth";
+import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 
 const PushOutgoingsTab = dynamic(() => import("./PushOutgoingsTab"), {
   ssr: false,
@@ -114,6 +115,7 @@ export default function ToolsView({
   const [eomNbExcludeMode, setEomNbExcludeMode] = useState("target"); // "target" | "both"
   const [eomNbExcludeRunning, setEomNbExcludeRunning] = useState(false);
   const [eomNbExcludeError, setEomNbExcludeError] = useState("");
+  const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
 
   const {
     toolsScriptsLoaded,
@@ -566,16 +568,32 @@ export default function ToolsView({
     handleEomStatusChange(targetTaskId, "done", targetClient);
   };
 
-  const handleEomMarkActual = (taskId, targetClientName = eomDetailClient) => {
+  const handleEomMarkActual = (taskId, targetClientName = eomDetailClient, confirmFormulaOverride = false) => {
     const client = (allOutgoingsClients || []).find(c => c.clientName === targetClientName);
     if (!client) return;
+    const isConfirmedOverride = confirmFormulaOverride === true;
     setEomMarkActualRunning(taskId);
     fetch("/api/triage", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "eom_mark_month_actual", clientSheetId: client.clientSheetId, clientName: targetClientName, workMonthKey: eomMonthKey, automationCommanderSheetId })
+      body: JSON.stringify({
+        action: "eom_mark_month_actual",
+        clientSheetId: client.clientSheetId,
+        clientName: targetClientName,
+        workMonthKey: eomMonthKey,
+        automationCommanderSheetId,
+        ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
+      })
     })
       .then(r => r.json())
       .then(d => {
+        if (d?.requiresFormulaOverride) {
+          setFormulaOverridePrompt({
+            conflicts: d.formulaConflicts || [],
+            message: d.error || "",
+            onConfirmAction: () => handleEomMarkActual(taskId, targetClientName, true),
+          });
+          return;
+        }
         if (!d.success) { setEomClientTasksError(d.error || "Failed to mark month actual"); return; }
         setEomStatusOverrides(prev => {
           const withoutThis = (prev || []).filter(s => !(s.clientName === targetClientName && s.taskId === taskId));
@@ -3419,6 +3437,20 @@ export default function ToolsView({
           </div>
         );
       })()}
+
+      <FormulaOverrideConfirmModal
+        isOpen={Boolean(formulaOverridePrompt)}
+        conflicts={formulaOverridePrompt?.conflicts || []}
+        message={formulaOverridePrompt?.message || ""}
+        isAdmin={Boolean(isAdmin)}
+        saving={Boolean(eomMarkActualRunning)}
+        onCancel={() => setFormulaOverridePrompt(null)}
+        onConfirm={() => {
+          const actionFn = formulaOverridePrompt?.onConfirmAction;
+          setFormulaOverridePrompt(null);
+          if (typeof actionFn === "function") actionFn();
+        }}
+      />
     </div>
   );
 }

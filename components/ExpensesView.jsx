@@ -5,6 +5,7 @@ import Skeleton, { PmaExpensesTableSkeleton } from "./Skeleton";
 import CellNoteIndicator from "./CellNoteIndicator";
 import EditClientSelector from "./EditClientSelector";
 import DeepDivePopover from "./portal/DeepDivePopover";
+import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import {
   parseMoney,
   buildExpenseCategoryDeepDiveData,
@@ -366,6 +367,7 @@ export default function ExpensesView({
   const [error, setError] = useState(null);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState("");
   const [saveStatus, setSaveStatus] = useState("idle"); // "idle" | "saving" | "saved" | "error"
+  const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
 
   // FY Navigation & Filters
   const [selectedFyIdx, setSelectedFyIdx] = useState(() => expensesData?.defaultFyIndex ?? 0);
@@ -701,7 +703,7 @@ export default function ExpensesView({
   }, [budgetExpensesData]);
 
   // ── BATCH SAVE ENGINE (DEBOUNCED OR IMMEDIATE) ─────────────────────────────
-  const triggerBatchSave = useCallback(async () => {
+  const triggerBatchSave = useCallback(async ({ confirmFormulaOverride = false } = {}) => {
     const client = selectedClientRef.current;
     if (!client?.clientSheetId) return;
 
@@ -710,6 +712,7 @@ export default function ExpensesView({
     const noteEntries = Array.from(pendingNotesRef.current.entries()).slice(0, BATCH_CHUNK_LIMIT);
     if (updateEntries.length === 0 && noteEntries.length === 0) return;
 
+    const isConfirmedOverride = confirmFormulaOverride === true;
     setSaveStatus("saving");
     setError(null);
 
@@ -723,9 +726,19 @@ export default function ExpensesView({
           clientSheetId: client.clientSheetId,
           updates: updateEntries.map(([, v]) => v),
           cellNotes: noteEntries.map(([, v]) => v),
+          ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
         }),
       });
       const data = await res.json();
+      if (data?.requiresFormulaOverride) {
+        setSaveStatus("idle");
+        setFormulaOverridePrompt({
+          conflicts: data.formulaConflicts || [],
+          message: data.error || "",
+          onConfirmAction: () => triggerBatchSave({ confirmFormulaOverride: true }),
+        });
+        return;
+      }
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to save expense changes");
       }
@@ -4772,6 +4785,28 @@ export default function ExpensesView({
         onClose={() => setActivePopover(null)}
         isLoading={Boolean(activePopover?.isLoading)}
         noteTarget={null}
+      />
+
+      <FormulaOverrideConfirmModal
+        isOpen={Boolean(formulaOverridePrompt)}
+        conflicts={formulaOverridePrompt?.conflicts || []}
+        message={formulaOverridePrompt?.message || ""}
+        isAdmin={isSysAdmin}
+        saving={saveStatus === "saving"}
+        onCancel={() => {
+          setFormulaOverridePrompt(null);
+          pendingUpdatesRef.current.clear();
+          pendingNotesRef.current.clear();
+          setSaveStatus("idle");
+          if (selectedClientRef.current) {
+            fetchExpenses(selectedClientRef.current, true, true);
+          }
+        }}
+        onConfirm={() => {
+          const actionFn = formulaOverridePrompt?.onConfirmAction;
+          setFormulaOverridePrompt(null);
+          if (typeof actionFn === "function") actionFn();
+        }}
       />
     </div>
   );

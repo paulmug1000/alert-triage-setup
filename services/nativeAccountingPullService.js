@@ -1467,6 +1467,63 @@ export async function pullNativeAccountingInvoices(ctx, options = {}) {
 // DIRECT COSTS HELPERS (100% VERBATIM PORT OF 7_Cost_Sync.gs:316-420, 3269-3842)
 // ============================================================================
 
+function extractLegacyParentId_(rawId) {
+  const s = String(rawId || "").trim();
+  if (!s || /^(PLACE-|MANUAL-|UNRECON-)/i.test(s)) return "";
+  const withoutPart = s.replace(/(?:-P1|-bal)$/i, "");
+  if (/-L[a-zA-Z0-9_]+$/i.test(withoutPart)) return "";
+  const m = withoutPart.match(/^(.+)-(\d{1,3})$/);
+  if (m && Number(m[2]) >= 2) {
+    return m[1].toLowerCase();
+  }
+  return withoutPart.toLowerCase();
+}
+
+function formatQBStableLineId_(txnId, lineId) {
+  const parent = String(txnId || "").trim();
+  const lid = String(lineId || "").trim();
+  if (!parent || !lid) return "";
+  const safeLine = /^\d+$/.test(lid) ? lid.padStart(4, "0") : lid.replace(/[^a-zA-Z0-9_]/g, "");
+  return safeLine ? `${parent}-L${safeLine}` : "";
+}
+
+function resolveCostLineId_({ parentId, stableLineId, legacyParentIds }) {
+  const parent = String(parentId || "").trim();
+  const stable = String(stableLineId || "").trim();
+  if (!parent) return stable;
+  const isLegacy =
+    legacyParentIds instanceof Set &&
+    legacyParentIds.size > 0 &&
+    legacyParentIds.has(parent.toLowerCase());
+  return isLegacy || !stable ? parent : stable;
+}
+
+function buildLegacyParentIdSet_({ existingGrid = [], extraAppIds = [] } = {}) {
+  const legacyParents = new Set();
+  const addId = (rawId) => {
+    const parent = extractLegacyParentId_(rawId);
+    if (parent) legacyParents.add(parent);
+  };
+  if (Array.isArray(existingGrid)) {
+    for (let r = 1; r < existingGrid.length; r++) {
+      addId(existingGrid[r]?.[8]);
+    }
+  }
+  if (extraAppIds) {
+    for (const rawId of extraAppIds) {
+      addId(rawId);
+    }
+  }
+  return legacyParents;
+}
+
+export {
+  extractLegacyParentId_,
+  formatQBStableLineId_,
+  resolveCostLineId_,
+  buildLegacyParentIdSet_,
+};
+
 function makeIdsUnique_(rows) {
   const idCounts = Object.create(null);
   const idIndex = 8;
@@ -1628,6 +1685,7 @@ async function fetchXeroCostTransactions_({
   tenantId,
   timeZone,
   cutoffDate = null,
+  legacyParentIds = null,
   fetchImpl,
   sleepImpl,
 }) {
@@ -1777,7 +1835,11 @@ async function fetchXeroCostTransactions_({
             inv.Reference || inv.InvoiceNumber || "",
             `${line.AccountCode} - ${accName}`,
             inv.Status,
-            inv.InvoiceID,
+            resolveCostLineId_({
+              parentId: inv.InvoiceID,
+              stableLineId: line.LineItemID,
+              legacyParentIds,
+            }),
             datePaid,
             currencyCode,
             currencyRate,
@@ -1850,7 +1912,11 @@ async function fetchXeroCostTransactions_({
             txn.Reference || "",
             `${line.AccountCode} - ${accName}`,
             "PAID",
-            txn.BankTransactionID,
+            resolveCostLineId_({
+              parentId: txn.BankTransactionID,
+              stableLineId: line.LineItemID,
+              legacyParentIds,
+            }),
             datePaid,
             currencyCode,
             currencyRate,
@@ -1988,6 +2054,7 @@ async function fetchQBCostTransactions_({
   accessToken,
   realmId,
   cutoffDate = null,
+  legacyParentIds = null,
   fetchImpl,
   sleepImpl,
 }) {
@@ -2165,7 +2232,11 @@ async function fetchQBCostTransactions_({
             qbRef,
             displayAccName,
             status,
-            item.Id,
+            resolveCostLineId_({
+              parentId: item.Id,
+              stableLineId: type === "Journal" ? "" : formatQBStableLineId_(item.Id, line.Id),
+              legacyParentIds,
+            }),
             datePaid,
             qbCurrencyCode,
             qbCurrencyRate,
@@ -2236,6 +2307,32 @@ async function fetchQBCostTransactions_({
 // PUBLIC ENGINE #2: NATIVE DIRECT COSTS SYNC (`JnlsFromApp`)
 // ============================================================================
 
+async function loadPlacedDirectCostAppIds_(supabase, clientId) {
+  if (!supabase || !clientId) return [];
+  const ids = [];
+  for (const table of ["pulse_job_expenses", "pulse_contractor_entries"]) {
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await supabase
+        .from(table)
+        .select("id, external_app_id")
+        .eq("client_id", clientId)
+        .neq("external_app_id", "")
+        .order("id", { ascending: true })
+        .range(from, from + 999);
+      if (error) {
+        throw new Error(`${table} legacy ID lookup failed: ${error.message}`);
+      }
+      if (!Array.isArray(data) || data.length === 0) break;
+      for (const row of data) {
+        const val = String(row?.external_app_id || "").trim();
+        if (val) ids.push(val);
+      }
+      if (data.length < 1000) break;
+    }
+  }
+  return ids;
+}
+
 export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
   const {
     tokenOverride = null,
@@ -2244,6 +2341,8 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
     persistToDb = true,
     keyInfoOverride = null,
     existingGridOverride = null,
+    legacyParentIdsOverride = null,
+    includeDbLegacyIds = false,
     nowDate = new Date(),
   } = options;
 
@@ -2322,67 +2421,7 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
     await saveConnectorConfigPatch(ctx, { master_key_info_grid: keyInfoGrid });
   }
 
-  const costCutoffDate = new Date(
-    nowDate.getFullYear(),
-    nowDate.getMonth() - NATIVE_COST_CONFIG.HISTORY_MONTHS,
-    1
-  );
-  const xeroCostCutoffDate = new Date(
-    nowDate.getFullYear(),
-    nowDate.getMonth() - (NATIVE_COST_CONFIG.HISTORY_MONTHS + 1),
-    1
-  );
-  const allExpenseData =
-    tool === "quickbooks"
-      ? await fetchQBCostTransactions_({
-        targetCodes,
-        accessToken: auth.accessToken,
-        realmId: auth.tenantOrRealmId,
-        cutoffDate: costCutoffDate,
-        fetchImpl,
-        sleepImpl,
-      })
-      : await fetchXeroCostTransactions_({
-        targetCodes,
-        accessToken: auth.accessToken,
-        tenantId: auth.tenantOrRealmId,
-        timeZone: state.timeZone,
-        cutoffDate: xeroCostCutoffDate,
-        fetchImpl,
-        sleepImpl,
-      });
-
-  const transactionData = allExpenseData.filter((row) => {
-    const ref = String(row[5] || "").trim().toLowerCase();
-    if (ref === "manual journal" || ref.startsWith("manual journal")) return false;
-    const rawAccount = String(row[6] || "").trim();
-    if (rawAccount.startsWith("[Item]")) return true;
-    const code = rawAccount.split(" - ")[0].trim();
-    return targetCodes.includes(code);
-  });
-
-  const cutoffDate = new Date(
-    nowDate.getFullYear(),
-    nowDate.getMonth() - NATIVE_COST_CONFIG.HISTORY_MONTHS,
-    1
-  );
-  const recentData = transactionData.filter((row) => new Date(row[0]) >= cutoffDate);
-
-  if (recentData.length === 0) {
-    return {
-      success: true,
-      tool,
-      newExpenses: [],
-      updatedExpenses: [],
-      allExpenseData,
-      dataChanged: false,
-      rowsCount: 0,
-      nextGrid: [NATIVE_COST_CONFIG.HEADERS],
-      lastError: "",
-    };
-  }
-
-  // Load existing JnlsFromApp grid for PRE-SYNC DELTA SNAPSHOT
+  // Load existing JnlsFromApp grid + placed App IDs BEFORE fetching so legacy bills preserve their IDs
   let existingGrid = Array.isArray(existingGridOverride) ? existingGridOverride : null;
   let costLoadErr = null;
   if (!existingGrid) {
@@ -2425,6 +2464,97 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
       throw new Error(errMsg);
     }
     if (!existingGrid) existingGrid = [];
+  }
+
+  let extraLegacyIds = [];
+  if (legacyParentIdsOverride != null) {
+    extraLegacyIds = Array.from(legacyParentIdsOverride);
+  } else if (!Array.isArray(existingGridOverride) && ctx?.clientId && (persistToDb || includeDbLegacyIds === true)) {
+    const supabase = getSupabaseAdmin();
+    if (supabase) {
+      try {
+        extraLegacyIds = await loadPlacedDirectCostAppIds_(supabase, ctx.clientId);
+      } catch (legErr) {
+        const errMsg = `Failed loading placed direct cost legacy IDs (${legErr?.message || legErr}); aborting direct cost sync.`;
+        import("./systemHealthWatchdog.js")
+          .then(({ recordCircuitBreakerTripTelemetry }) =>
+            recordCircuitBreakerTripTelemetry({
+              clientName: ctx?.clientName || "",
+              subsystem: "accounting_direct_costs",
+              tabName: NATIVE_COST_CONFIG.TARGET_SHEET_NAME,
+              reason: errMsg,
+            })
+          )
+          .catch(() => {});
+        throw new Error(errMsg);
+      }
+    }
+  }
+  const legacyParentIds = buildLegacyParentIdSet_({
+    existingGrid,
+    extraAppIds: extraLegacyIds,
+  });
+
+  const costCutoffDate = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth() - NATIVE_COST_CONFIG.HISTORY_MONTHS,
+    1
+  );
+  const xeroCostCutoffDate = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth() - (NATIVE_COST_CONFIG.HISTORY_MONTHS + 1),
+    1
+  );
+  const allExpenseData =
+    tool === "quickbooks"
+      ? await fetchQBCostTransactions_({
+        targetCodes,
+        accessToken: auth.accessToken,
+        realmId: auth.tenantOrRealmId,
+        cutoffDate: costCutoffDate,
+        legacyParentIds,
+        fetchImpl,
+        sleepImpl,
+      })
+      : await fetchXeroCostTransactions_({
+        targetCodes,
+        accessToken: auth.accessToken,
+        tenantId: auth.tenantOrRealmId,
+        timeZone: state.timeZone,
+        cutoffDate: xeroCostCutoffDate,
+        legacyParentIds,
+        fetchImpl,
+        sleepImpl,
+      });
+
+  const transactionData = allExpenseData.filter((row) => {
+    const ref = String(row[5] || "").trim().toLowerCase();
+    if (ref === "manual journal" || ref.startsWith("manual journal")) return false;
+    const rawAccount = String(row[6] || "").trim();
+    if (rawAccount.startsWith("[Item]")) return true;
+    const code = rawAccount.split(" - ")[0].trim();
+    return targetCodes.includes(code);
+  });
+
+  const cutoffDate = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth() - NATIVE_COST_CONFIG.HISTORY_MONTHS,
+    1
+  );
+  const recentData = transactionData.filter((row) => new Date(row[0]) >= cutoffDate);
+
+  if (recentData.length === 0) {
+    return {
+      success: true,
+      tool,
+      newExpenses: [],
+      updatedExpenses: [],
+      allExpenseData,
+      dataChanged: false,
+      rowsCount: 0,
+      nextGrid: [NATIVE_COST_CONFIG.HEADERS],
+      lastError: "",
+    };
   }
 
   const existingCostCount = Math.max(0, (Array.isArray(existingGrid) ? existingGrid.length : 0) - 1);

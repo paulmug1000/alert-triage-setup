@@ -2823,10 +2823,10 @@ export async function isExpensePlaceholderStillActive_(line, clientSheetId, shar
         const valNum = parseFloat(String(cell?.formattedValue || "").replace(/[^0-9.-]/g, ""));
         if (isNaN(valNum) || Math.abs(valNum) < 0.001) continue;
         const note = String(cell?.note || "");
-        if (note.includes("PLACE-EXP") || note.includes("MANUAL-ENTRY") || note.includes("UNRECON-GAP") || note.includes("PLACE-GAP") || note.includes("MANUAL-GAP")) {
+        if (note.includes("PLACE-EXP") || note.includes("MANUAL-EXP") || note.includes("MANUAL-ENTRY") || note.includes("UNRECON-GAP") || note.includes("PLACE-GAP") || note.includes("MANUAL-GAP")) {
           const rawBlocks = note.split(/(?=\{App ID:)/i);
           for (const blk of rawBlocks) {
-            if (blk.includes("PLACE-EXP") || blk.includes("MANUAL-ENTRY") || blk.includes("UNRECON-GAP") || blk.includes("PLACE-GAP") || blk.includes("MANUAL-GAP")) {
+            if (blk.includes("PLACE-EXP") || blk.includes("MANUAL-EXP") || blk.includes("MANUAL-ENTRY") || blk.includes("UNRECON-GAP") || blk.includes("PLACE-GAP") || blk.includes("MANUAL-GAP")) {
               const statusMatch = blk.match(/\{Status:\s*(.*?)\}/i);
               const st = statusMatch ? statusMatch[1].trim().toLowerCase() : "";
               if (st !== "paid" && st !== "complete") {

@@ -99,6 +99,7 @@ export function isPlaceholderExpenseId_(id) {
   const s = String(id).toUpperCase();
   return (
     s.includes("PLACE-EXP") ||
+    s.includes("MANUAL-EXP") ||
     s.includes("MANUAL-ENTRY") ||
     s.includes("UNRECON-GAP") ||
     s.includes("PLACE-GAP") ||
@@ -182,7 +183,7 @@ export function isFuzzyMatch_(appStr, sheetStr) {
 export function getCellCurrentSum_(note) {
   if (!note || !note.includes("{Amt:")) return 0;
   let sumRealApps = 0;
-  const amtRegex = /\{App ID: (?!UNRECON-GAP|PLACE-GAP|MANUAL-GAP|PLACE-EXP|MANUAL-ENTRY).*?\}.*?\{Amt:\s*(.*?)\}/g;
+  const amtRegex = /\{App ID: (?!UNRECON-GAP|PLACE-GAP|MANUAL-GAP|PLACE-EXP|MANUAL-EXP|MANUAL-ENTRY).*?\}.*?\{Amt:\s*(.*?)\}/g;
   let match;
   while ((match = amtRegex.exec(note)) !== null) {
     const val = parseFloat(match[1]);
@@ -412,7 +413,7 @@ function findOutgoingsMatch_(data, headers, notes, appData, tolerance, searchSta
 
         let candidateAmtDiff = null;
         const manualMatches = note.match(
-          /\{App ID: (?:PLACE-EXP|MANUAL-ENTRY|PLACE-GAP|MANUAL-GAP|UNRECON-GAP).*?\}.*?\{Amt:\s*(.*?)\}/gs
+          /\{App ID: (?:PLACE-EXP|MANUAL-EXP|MANUAL-ENTRY|PLACE-GAP|MANUAL-GAP|UNRECON-GAP).*?\}.*?\{Amt:\s*(.*?)\}/gs
         );
         if (manualMatches) {
           for (const block of manualMatches) {
@@ -430,7 +431,7 @@ function findOutgoingsMatch_(data, headers, notes, appData, tolerance, searchSta
         let sheetAmt = data[r][c];
         if (typeof sheetAmt !== "number") sheetAmt = 0;
         const sheetAmtCent = Math.round(sheetAmt * 100);
-        const hasRealApps = note.match(/\{App ID: (?!UNRECON-GAP|PLACE-GAP|MANUAL-GAP|PLACE-EXP|MANUAL-ENTRY).*?\}/);
+        const hasRealApps = note.match(/\{App ID: (?!UNRECON-GAP|PLACE-GAP|MANUAL-GAP|PLACE-EXP|MANUAL-EXP|MANUAL-ENTRY).*?\}/);
         const rawDiff = Math.abs(sheetAmtCent - appAmt);
         const isExactRawValue = !hasRealApps && sheetAmtCent !== 0 && rawDiff <= 500;
 
@@ -826,13 +827,14 @@ function updateOutgoingsExpense_(
   let replacingManualAmount = 0;
   if (
     bottomDataText.includes("{App ID: PLACE-EXP") ||
+    bottomDataText.includes("{App ID: MANUAL-EXP") ||
     bottomDataText.includes("{App ID: MANUAL-ENTRY") ||
     bottomDataText.includes("{App ID: UNRECON-GAP") ||
     bottomDataText.includes("{App ID: PLACE-GAP") ||
     bottomDataText.includes("{App ID: MANUAL-GAP")
   ) {
     const manualMatches = bottomDataText.match(
-      /\{App ID: (?:PLACE-EXP|MANUAL-ENTRY|PLACE-GAP|MANUAL-GAP|UNRECON-GAP).*?\}.*?\{Amt:\s*(.*?)\}/gs
+      /\{App ID: (?:PLACE-EXP|MANUAL-EXP|MANUAL-ENTRY|PLACE-GAP|MANUAL-GAP|UNRECON-GAP).*?\}.*?\{Amt:\s*(.*?)\}/gs
     );
     if (manualMatches) {
       manualMatches.forEach((block) => {
@@ -876,6 +878,7 @@ function updateOutgoingsExpense_(
     rawBlocks = rawBlocks.filter(
       (b) =>
         !b.includes("{App ID: PLACE-EXP") &&
+        !b.includes("{App ID: MANUAL-EXP") &&
         !b.includes("{App ID: MANUAL-ENTRY") &&
         !b.includes("{App ID: UNRECON-GAP") &&
         !b.includes("{App ID: PLACE-GAP") &&
@@ -997,6 +1000,7 @@ function updateOutgoingsExpense_(
       block.includes("PLACE-GAP") ||
       block.includes("MANUAL-GAP") ||
       block.includes("PLACE-EXP") ||
+      block.includes("MANUAL-EXP") ||
       block.includes("MANUAL-ENTRY")
     ) {
       return;
@@ -1012,6 +1016,7 @@ function updateOutgoingsExpense_(
       b.includes("{App ID: PLACE-GAP") ||
       b.includes("{App ID: MANUAL-GAP") ||
       b.includes("{App ID: PLACE-EXP") ||
+      b.includes("{App ID: MANUAL-EXP") ||
       b.includes("{App ID: MANUAL-ENTRY")
   );
   if (Math.abs(gap) > 0.05) {
@@ -2777,8 +2782,8 @@ export function evaluateAuditAllOutgoingsGaps_({
           !note.includes("{App ID: PLACE-GAP") &&
           !note.includes("{App ID: MANUAL-GAP")
         ) {
-          const manualMatches = note.match(/\{App ID: (?:PLACE-EXP|MANUAL-ENTRY).*?\}/g);
-          const realMatches = note.match(/\{App ID: (?!UNRECON-GAP|PLACE-GAP|MANUAL-GAP|PLACE-EXP|MANUAL-ENTRY).*?\}/g);
+          const manualMatches = note.match(/\{App ID: (?:PLACE-EXP|MANUAL-EXP|MANUAL-ENTRY).*?\}/g);
+          const realMatches = note.match(/\{App ID: (?!UNRECON-GAP|PLACE-GAP|MANUAL-GAP|PLACE-EXP|MANUAL-EXP|MANUAL-ENTRY).*?\}/g);
 
           if (manualMatches && manualMatches.length === 1 && (!realMatches || realMatches.length === 0)) {
             const amtMatch = note.match(/\{Amt:\s*(.*?)\}/);
@@ -2868,13 +2873,13 @@ export function evaluateAuditAllOutgoingsGaps_({
         // Step 5: Gap Calculation (UNRECON-GAP)
         if (!note || !note.includes("{App ID:")) continue;
         let sumRealApps = 0;
-        const amtRegex = /\{App ID: (?!UNRECON-GAP|PLACE-GAP|MANUAL-GAP|PLACE-EXP|MANUAL-ENTRY).*?\}.*?\{Amt:\s*(.*?)\}/g;
+        const amtRegex = /\{App ID: (?!UNRECON-GAP|PLACE-GAP|MANUAL-GAP|PLACE-EXP|MANUAL-EXP|MANUAL-ENTRY).*?\}.*?\{Amt:\s*(.*?)\}/g;
         let match;
         while ((match = amtRegex.exec(note)) !== null) {
           const val = parseFloat(match[1]);
           if (!Number.isNaN(val)) sumRealApps += val;
         }
-        const manRegex = /\{App ID: (?:PLACE-EXP|MANUAL-ENTRY).*?\}.*?\{Amt:\s*(.*?)\}/g;
+        const manRegex = /\{App ID: (?:PLACE-EXP|MANUAL-EXP|MANUAL-ENTRY).*?\}.*?\{Amt:\s*(.*?)\}/g;
         while ((match = manRegex.exec(note)) !== null) {
           const val = parseFloat(match[1]);
           if (!Number.isNaN(val)) sumRealApps += val;
@@ -3184,6 +3189,7 @@ export function evaluateUpdateOverdueExpensesInOutgoings_({
         note &&
         (note.includes("{App ID:") ||
           note.includes("PLACE-EXP") ||
+          note.includes("MANUAL-EXP") ||
           note.includes("MANUAL-ENTRY") ||
           note.includes("UNRECON-GAP") ||
           note.includes("PLACE-GAP") ||
@@ -3220,6 +3226,7 @@ export function evaluateUpdateOverdueExpensesInOutgoings_({
             const hasNonPlaceholderOrPaid = rawBlocks.some((blk) => {
               const isPl =
                 blk.includes("PLACE-EXP") ||
+                blk.includes("MANUAL-EXP") ||
                 blk.includes("MANUAL-ENTRY") ||
                 blk.includes("UNRECON-GAP") ||
                 blk.includes("PLACE-GAP") ||
@@ -3243,6 +3250,7 @@ export function evaluateUpdateOverdueExpensesInOutgoings_({
             let block = rawBlocks[b];
             const isPlaceholder =
               block.includes("PLACE-EXP") ||
+              block.includes("MANUAL-EXP") ||
               block.includes("MANUAL-ENTRY") ||
               block.includes("UNRECON-GAP") ||
               block.includes("PLACE-GAP") ||

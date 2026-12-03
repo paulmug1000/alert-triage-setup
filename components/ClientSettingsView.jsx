@@ -49,6 +49,10 @@ const REVENUE_FOCUS_OPTIONS = ["Revenue", "Income"];
 const DIRECT_COSTS_MODE_OPTIONS = ["Contractors", "Pass-through"];
 const PAYE_CYCLE_OPTIONS = ["Monthly", "Quarterly"];
 const YES_NO_OPTIONS = ["Yes", "No"];
+const CONTRACTORS_HANDLING_OPTIONS = [
+  { value: "Notes metadata", label: "Metadata notes (default)" },
+  { value: "Cell values", label: "Cell values" }
+];
 
 const PROFIT_SHARE_ACCRUE_OPTIONS = ["None", "Monthly"];
 const PROFIT_SHARE_PAYMENT_OPTIONS = [
@@ -3228,6 +3232,27 @@ export default function ClientSettingsView({
                           style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
                         />
                         {renderCellRef("KeyInfo!B19")}
+                      </div>
+
+                      <div>
+                        <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
+                          <span>Contractors handling</span>
+                          {renderAdminNote("main.contractorsHandling")}
+                        </label>
+                        <select
+                          value={
+                            String(settings.main?.contractorsHandling || "").toLowerCase().includes("cell")
+                              ? "Cell values"
+                              : "Notes metadata"
+                          }
+                          onChange={(e) => updateSettingsField(prev => ({ ...prev, main: { ...prev.main, contractorsHandling: e.target.value } }))}
+                          style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
+                        >
+                          {CONTRACTORS_HANDLING_OPTIONS.map(opt => (
+                            <option key={opt.value} value={opt.value}>{opt.label}</option>
+                          ))}
+                        </select>
+                        {renderCellRef("KeyInfo!B20")}
                       </div>
 
                       <div>

@@ -40,7 +40,7 @@ export function isPlaceholderExpense(appId, description, status) {
   // A blank, missing, or fallback reference makes the expense a placeholder / manual entry
   if (!id || id === "NO REF" || id === "REF" || id === "-") return true;
 
-  const tags = ["PLACE-EXP", "MANUAL-ENTRY", "UNRECON-GAP", "PLACE-GAP", "MANUAL-GAP", "PLACEHOLDER"];
+  const tags = ["PLACE-EXP", "MANUAL-EXP", "MANUAL-ENTRY", "UNRECON-GAP", "PLACE-GAP", "MANUAL-GAP", "PLACEHOLDER"];
   return (
     tags.some((t) => id.includes(t) || desc.includes(t) || st.includes(t)) ||
     id.startsWith("PLACE") ||

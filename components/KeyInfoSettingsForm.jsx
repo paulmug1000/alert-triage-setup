@@ -66,7 +66,9 @@ export default function KeyInfoSettingsForm({ masterSheetId, clientName, onSaved
           if (s.invoiceMethod) setInvoiceMethod(s.invoiceMethod);
           if (s.directCostsMode) setDirectCostsMode(s.revenueFocus === "Income" ? "Pass-through" : s.directCostsMode);
           if (s.profitShare) setProfitShare(s.profitShare);
-          if (s.contractorMethod) setContractorMethod(s.contractorMethod);
+          if (s.contractorMethod) {
+            setContractorMethod(String(s.contractorMethod).toLowerCase().includes("cell") ? "Cell values" : "Notes metadata");
+          }
           if (s.rechargedExpensesDeliveryPct) setRechargedExpensesDeliveryPct(s.rechargedExpensesDeliveryPct);
           if (s.invoiceNumberFormatting) setInvoiceNumberFormatting(s.invoiceNumberFormatting);
           if (Array.isArray(s.sampleInvoiceNumbers)) setSampleInvoiceNumbers(s.sampleInvoiceNumbers);
@@ -343,8 +345,8 @@ export default function KeyInfoSettingsForm({ masterSheetId, clientName, onSaved
             onChange={(e) => setContractorMethod(e.target.value)}
             style={{ width: "100%", padding: "8px 10px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", background: "#FFFFFF", boxSizing: "border-box" }}
           >
-            <option value="Notes metadata">Metadata notes (Default)</option>
-            <option value="Cell value">{isAdmin ? "Cell values" : "Fixed values"}</option>
+            <option value="Notes metadata">Metadata notes (default)</option>
+            <option value="Cell values">{isAdmin ? "Cell values" : "Fixed values"}</option>
           </select>
         </div>
 

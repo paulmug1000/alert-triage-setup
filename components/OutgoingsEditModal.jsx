@@ -1,7 +1,6 @@
 import React, { useState, useRef, useEffect } from "react";
 import Spinner from "./Spinner";
 import { isPlaceholderExpense, toSheetDateFormat, toInputDateFormat, isValidCalendarIsoDate, MIN_INPUT_DATE, MAX_INPUT_DATE } from "../utils/helpers";
-import PlaceholderPill, { isAutoPlaceholder } from "./PlaceholderPill";
 
 const STATUS_COLOURS = {
   "Paid": { bg: "#e8f5e9", border: "#4caf50", text: "#2e7d32" },
@@ -85,18 +84,11 @@ function computeTargetDate(baseDate, timingStr, dayOfMonth) {
   return `${d.getDate()}-${MONTH_NAMES[d.getMonth()]}-${String(d.getFullYear()).slice(-2)}`;
 }
 
-function generateAutoPlaceholderId(contractorName, dateStr) {
+function generatePlaceholderId(contractorName, dateStr) {
   const cleanName = String(contractorName || "Row").trim().replace(/[^a-zA-Z0-9]/g, "");
   const shortCode = cleanName.slice(0, 5) || "Vend";
   const rand = Math.floor(1000 + Math.random() * 9000);
   return `PLACE-EXP-${dateStr || "Entry"}-${shortCode}-${rand}`;
-}
-
-function generateManualPlaceholderId(contractorName, dateStr) {
-  const cleanName = String(contractorName || "Row").trim().replace(/[^a-zA-Z0-9]/g, "");
-  const shortCode = cleanName.slice(0, 5) || "Vend";
-  const rand = Math.floor(1000 + Math.random() * 9000);
-  return `MANUAL-EXP-${dateStr || "Entry"}-${shortCode}-${rand}`;
 }
 
 function LockIcon({ size = 11, color = "#64748b" }) {
@@ -213,6 +205,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
   const [newPayDate, setNewPayDate] = useState(defaultPayDate);
   const [showAddForm, setShowAddForm] = useState(false);
   const [addError, setAddError] = useState("");
+  const [editError, setEditError] = useState("");
 
   // Track whether blocks or note have been modified since last write
   const dirtyRef = useRef(false);
@@ -221,10 +214,12 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
 
   const updateBlock = (i, field, val) => {
     dirtyRef.current = true;
+    setEditError("");
     setBlocks(prev => prev.map((b, idx) => idx === i ? { ...b, [field]: val } : b));
   };
   const removeBlock = (i) => {
     dirtyRef.current = true;
+    setEditError("");
     setBlocks(prev => prev.filter((_, idx) => idx !== i));
   };
 
@@ -235,7 +230,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
       return;
     }
     const newBlock = {
-      appId: generateManualPlaceholderId(contractor.name, dateStr),
+      appId: generatePlaceholderId(contractor.name, dateStr),
       amount: amt,
       status: "",
       recDate: defaultRecDate,
@@ -255,6 +250,21 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
 
   const save = async () => {
     let currentBlocks = [...blocksRef.current];
+    for (let i = 0; i < currentBlocks.length; i++) {
+      const b = currentBlocks[i];
+      const stLower = String(b.status || "").trim().toLowerCase();
+      const isPaidBlock = stLower === "paid" || stLower.includes("part-paid (paid)");
+      const isRealBlock = Boolean(b.appId && !isPlaceholderExpense(b.appId));
+      if (!isRealBlock && !isPaidBlock) {
+        const parsedAmt = parseFloat(String(b.amount ?? "").replace(/[£$€,\s]/g, ""));
+        if (isNaN(parsedAmt) || parsedAmt <= 0) {
+          setEditError("Please enter a valid amount greater than 0 for all expenses.");
+          return;
+        }
+        currentBlocks[i] = { ...b, amount: Math.round(parsedAmt * 100) / 100 };
+      }
+    }
+
     if (newAmount.trim() !== "") {
       const pendingAmt = parseFloat(newAmount);
       if (isNaN(pendingAmt) || pendingAmt <= 0) {
@@ -262,7 +272,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
         return;
       }
       const newBlock = {
-        appId: generateManualPlaceholderId(contractor.name, dateStr),
+        appId: generatePlaceholderId(contractor.name, dateStr),
         amount: pendingAmt,
         status: "",
         recDate: defaultRecDate,
@@ -283,6 +293,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
     if (!dirtyRef.current) { onClose(); return; }
     setSaving(true);
     setSavedMsg("");
+    setEditError("");
     await updateCell(contractor, colLetter, currentBlocks, topNote);
     setSaving(false);
     setSavedMsg("Saved ✓");
@@ -296,11 +307,12 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
 
   const doSplit = async (blockIdx, targetCol, amt) => {
     const b = blocks[blockIdx];
+    const curAmt = parseFloat(String(b?.amount ?? "").replace(/[£$€,\s]/g, "")) || 0;
     const splitAmt = parseFloat(amt);
-    if (!splitAmt || splitAmt <= 0 || splitAmt >= b.amount) return;
+    if (!splitAmt || splitAmt <= 0 || splitAmt >= curAmt) return;
     setSaving(true);
     try {
-      const newSrcAmt = parseFloat((b.amount - splitAmt).toFixed(2));
+      const newSrcAmt = parseFloat((curAmt - splitAmt).toFixed(2));
       const newBlocks = blocks.map((bl, i) => i === blockIdx ? { ...bl, amount: newSrcAmt } : bl);
       blocksRef.current = newBlocks;
       dirtyRef.current = false;
@@ -414,20 +426,17 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
           const stLower = String(b.status || "").trim().toLowerCase();
           const isPaid = stLower === "paid" || stLower.includes("part-paid (paid)");
           const isRealBill = Boolean(b.appId && !isPlaceholderExpense(b.appId));
-          const isPlaceholder = !isRealBill;
-          const isAuto = isPlaceholder && isAutoPlaceholder(b.appId || b.description);
-          const isAutoLocked = isPlaceholder && isAuto;
-          const isAmountLocked = isRealBill || isPaid || isAutoLocked;
-          const isDescriptionLocked = isRealBill || isPaid || isAutoLocked;
-          const canEditPayDate = !isPaid && !isAutoLocked;
+          const isAmountLocked = isRealBill || isPaid;
+          const isDescriptionLocked = isRealBill || isPaid;
+          const canEditRecDate = !isRealBill && !isPaid;
+          const canEditPayDate = !isPaid;
+          const curBlockAmt = parseFloat(String(b.amount ?? "").replace(/[£$€,\s]/g, "")) || 0;
 
-          const lockTooltip = isAutoLocked
-            ? "Automatic placeholder. Convert to manual placeholder to edit."
-            : isRealBill
-              ? "Synced from accounting software and cannot be modified."
-              : isPaid
-                ? "Paid expense cannot be modified."
-                : undefined;
+          const lockTooltip = isRealBill
+            ? "Synced from accounting software and cannot be modified."
+            : isPaid
+              ? "Paid expense cannot be modified."
+              : undefined;
 
           const lockedBoxStyle = {
             padding: "7px 9px",
@@ -456,15 +465,22 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
                         {b.appId}
                       </span>
                     ) : (
-                      <PlaceholderPill
-                        isAuto={isAuto}
-                        onToggle={(targetAuto) => {
-                          const newId = targetAuto
-                            ? generateAutoPlaceholderId(contractor.name, dateStr)
-                            : generateManualPlaceholderId(contractor.name, dateStr);
-                          updateBlock(i, "appId", newId);
+                      <span
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          background: "#f0f9ff",
+                          color: "#0369a1",
+                          border: "1px solid #bae6fd",
+                          borderRadius: "12px",
+                          padding: "2px 8px",
+                          fontSize: "11px",
+                          fontWeight: 600,
+                          lineHeight: 1.3,
                         }}
-                      />
+                      >
+                        Placeholder
+                      </span>
                     )}
                   </div>
                 </div>
@@ -498,17 +514,12 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
                   )}
                   <button
                     type="button"
-                    onClick={() => {
-                      if (isAutoLocked) return;
-                      removeBlock(i);
-                    }}
-                    disabled={isAutoLocked}
-                    title={isAutoLocked ? "Automatic placeholder. Convert to manual placeholder to remove." : undefined}
+                    onClick={() => removeBlock(i)}
                     style={{
                       background: "none",
                       border: "none",
-                      color: isAutoLocked ? "#94a3b8" : "#e53935",
-                      cursor: isAutoLocked ? "not-allowed" : "pointer",
+                      color: "#e53935",
+                      cursor: "pointer",
                       fontSize: "12px",
                       fontWeight: "500"
                     }}
@@ -517,27 +528,6 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
                   </button>
                 </div>
               </div>
-
-              {isAutoLocked && (
-                <div
-                  style={{
-                    background: "#f5f3ff",
-                    border: "1px solid #ddd6fe",
-                    borderRadius: "6px",
-                    padding: "8px 12px",
-                    color: "#6b21a8",
-                    fontSize: "12px",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "8px",
-                    marginBottom: "12px",
-                    lineHeight: "1.4",
-                  }}
-                >
-                  <LockIcon size={14} color="#6b21a8" />
-                  <span>This is an automatic placeholder expense, and the details are locked. To enable editing, click the &quot;Placeholder - auto&quot; button to convert it to a manual placeholder.</span>
-                </div>
-              )}
 
               {/* Prominent Description View/Edit */}
               {isDescriptionLocked ? (
@@ -604,14 +594,14 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
                       }}
                       title={lockTooltip}
                     >
-                      £{Number(b.amount || 0).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      £{curBlockAmt.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </div>
                   ) : (
                     <input
                       type="number"
                       step="0.01"
-                      value={b.amount}
-                      onChange={(e) => updateBlock(i, "amount", parseFloat(e.target.value) || 0)}
+                      value={b.amount ?? ""}
+                      onChange={(e) => updateBlock(i, "amount", e.target.value)}
                       style={{ width: "100%", padding: "7px 9px", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "13px", backgroundColor: "#ffffff", boxSizing: "border-box" }}
                     />
                   )}
@@ -634,16 +624,21 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
                 <div>
                   <div style={{ display: "flex", alignItems: "center", gap: "4px", marginBottom: "3px" }}>
                     <label style={{ fontSize: "11px", color: "#64748b" }}>Rec date</label>
-                    {isRealBill ? <SyncIcon /> : <LockIcon />}
+                    {!canEditRecDate && (isRealBill ? <SyncIcon /> : <LockIcon />)}
                   </div>
-                  <div
-                    style={{
-                      ...lockedBoxStyle,
-                      color: "#334155",
-                    }}
-                  >
-                    {b.recDate ? toSheetDateFormat(b.recDate) : "-"}
-                  </div>
+                  {canEditRecDate ? (
+                    <CalendarDatePicker value={b.recDate} onChange={(val) => updateBlock(i, "recDate", val)} />
+                  ) : (
+                    <div
+                      style={{
+                        ...lockedBoxStyle,
+                        color: "#334155",
+                      }}
+                      title={lockTooltip}
+                    >
+                      {b.recDate ? toSheetDateFormat(b.recDate) : "-"}
+                    </div>
+                  )}
                 </div>
                 <div>
                   <div style={{ display: "flex", alignItems: "center", gap: "4px", marginBottom: "3px" }}>
@@ -658,7 +653,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
                         ...lockedBoxStyle,
                         color: "#334155",
                       }}
-                      title={isAutoLocked ? "Automatic placeholder. Convert to manual placeholder to edit." : "Pay date is recorded in accounting software for paid bills."}
+                      title="Pay date is recorded in accounting software for paid bills."
                     >
                       {b.payDate ? toSheetDateFormat(b.payDate) : "-"}
                     </div>
@@ -680,16 +675,13 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
                           value={splitAmts[key] || ""}
                           onChange={e => setSplitAmts(prev => ({ ...prev, [key]: e.target.value }))}
                           placeholder="amt"
-                          disabled={isAutoLocked}
-                          title={isAutoLocked ? "Convert to manual placeholder to split" : undefined}
-                          style={{ width: "70px", padding: "4px 6px", border: "1px solid #ddd", borderRadius: "4px", fontSize: "12px", backgroundColor: isAutoLocked ? "#f8fafc" : "#ffffff", cursor: isAutoLocked ? "not-allowed" : "text" }}
+                          style={{ width: "70px", padding: "4px 6px", border: "1px solid #ddd", borderRadius: "4px", fontSize: "12px", backgroundColor: "#ffffff" }}
                         />
                         <button
                           type="button"
                           onClick={() => doSplit(i, m.colLetter, splitAmts[key])}
-                          disabled={isAutoLocked || !splitAmts[key] || parseFloat(splitAmts[key]) <= 0 || parseFloat(splitAmts[key]) >= b.amount}
-                          title={isAutoLocked ? "Convert to manual placeholder to split" : undefined}
-                          style={{ padding: "4px 8px", background: isAutoLocked ? "#f1f5f9" : "#f0f4ff", border: "1px solid #c5cff0", borderRadius: "4px", cursor: isAutoLocked ? "not-allowed" : "pointer", fontSize: "11px", color: isAutoLocked ? "#94a3b8" : "#3a57c4" }}
+                          disabled={!splitAmts[key] || parseFloat(splitAmts[key]) <= 0 || parseFloat(splitAmts[key]) >= curBlockAmt}
+                          style={{ padding: "4px 8px", background: "#f0f4ff", border: "1px solid #c5cff0", borderRadius: "4px", cursor: "pointer", fontSize: "11px", color: "#3a57c4" }}
                         >
                           Split
                         </button>
@@ -851,6 +843,11 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
         </div>
 
         {/* ── FOOTER ACTIONS ───────────────────────────────────────────── */}
+        {editError && (
+          <div style={{ fontSize: "12px", color: "#dc2626", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", padding: "8px 12px", marginTop: "8px" }}>
+            {editError}
+          </div>
+        )}
         <div style={{ display: "flex", gap: "8px", marginTop: "16px", justifyContent: "flex-end", borderTop: "1px solid #f0f0f0", paddingTop: "16px", alignItems: "center" }}>
           {savedMsg && <span style={{ fontSize: "13px", color: "#2e7d32", fontWeight: "600", marginRight: "auto" }}>{savedMsg}</span>}
           <button onClick={() => onClose()}

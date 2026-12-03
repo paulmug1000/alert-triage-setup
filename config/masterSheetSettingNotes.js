@@ -12,6 +12,12 @@ export const MASTER_SHEET_SETTING_NOTES = {
       text: "NOT USED YET"
     }
   ],
+  "main.contractorsHandling": [
+    {
+      source: "KeyInfo!B20",
+      text: "Controls how contractor payments flow into Cashflow. \"Notes metadata\" uses transaction pay dates stored in Outgoings notes (rows 243 / 247, default); \"Cell values\" uses the monthly Outgoings cell values directly (rows 242 / 246)."
+    }
+  ],
   "main.revenueFocus": [
     {
       source: "KeyInfo!C9",

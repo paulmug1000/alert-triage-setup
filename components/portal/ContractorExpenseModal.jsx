@@ -1,7 +1,6 @@
 import React, { useState } from "react";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
-import PlaceholderPill, { isAutoPlaceholder } from "../PlaceholderPill";
 import { isPlaceholderExpense, toSheetDateFormat, toInputDateFormat, isValidDateInputValue } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
@@ -43,18 +42,11 @@ function computeDefaultContractorDates(monthLabel, recTimingStr, payTimingStr) {
   return { rec: fmt(recDate), pay: fmt(payDate) };
 }
 
-function generateAutoPlaceholderId(contractorName, dateStr) {
+function generatePlaceholderId(contractorName, dateStr) {
   const cleanName = String(contractorName || "Row").trim().replace(/[^a-zA-Z0-9]/g, "");
   const shortCode = cleanName.slice(0, 5) || "Vend";
   const rand = Math.floor(1000 + Math.random() * 9000);
   return `PLACE-EXP-${dateStr || "Entry"}-${shortCode}-${rand}`;
-}
-
-function generateManualPlaceholderId(contractorName, dateStr) {
-  const cleanName = String(contractorName || "Row").trim().replace(/[^a-zA-Z0-9]/g, "");
-  const shortCode = cleanName.slice(0, 5) || "Vend";
-  const rand = Math.floor(1000 + Math.random() * 9000);
-  return `MANUAL-EXP-${dateStr || "Entry"}-${shortCode}-${rand}`;
 }
 
 export default function ContractorExpenseModal({
@@ -99,7 +91,7 @@ export default function ContractorExpenseModal({
       setPayDate(toInputDateFormat(item?.payDate || defaults.pay) || "");
       const dateMatch = String(monthLabel || "").match(/([a-zA-Z]{3})[\s\-]?(\d{2,4})/);
       const dateStr = dateMatch ? `${dateMatch[1]}-${dateMatch[2].slice(-2)}` : "Entry";
-      setCurrentAppId(item?.appId !== undefined ? item.appId : generateManualPlaceholderId(contractor.name, dateStr));
+      setCurrentAppId(item?.appId !== undefined ? item.appId : generatePlaceholderId(contractor.name, dateStr));
       setError(null);
       setIsSaving(false);
       setIsDeleting(false);
@@ -109,15 +101,13 @@ export default function ContractorExpenseModal({
   if (!isOpen || !contractor) return null;
 
   const isPlaceholder = isNew || isPlaceholderExpense(currentAppId, description, item?.status);
-  const isAuto = isPlaceholder && isAutoPlaceholder(currentAppId || description);
-  const isAutoLocked = isPlaceholder && isAuto;
   const isLocked = !isNew && !isPlaceholder && Boolean(currentAppId && String(currentAppId).trim() !== "");
   const isPaid = !isNew && String(item?.status || "").toLowerCase() === "paid";
-  const isFieldLocked = isLocked || isAutoLocked;
-  const isSaveBlocked = isAutoLocked || (isLocked && isPaid);
+  const isFieldLocked = isLocked || isPaid;
+  const isSaveBlocked = isPaid;
 
-  const lockTooltip = isAutoLocked
-    ? "Automatic placeholder. Convert to manual placeholder to edit."
+  const lockTooltip = isPaid
+    ? "Paid expenses cannot be modified."
     : isLocked
       ? "Synced from accounting software. To modify description, amount, VAT, or date, update directly in your accounting software."
       : undefined;
@@ -165,7 +155,7 @@ export default function ContractorExpenseModal({
     if (isNew) {
       const dateMatch = String(monthLabel || "").match(/([a-zA-Z]{3})[\s\-]?(\d{2,4})/);
       const dateStr = dateMatch ? `${dateMatch[1]}-${dateMatch[2].slice(-2)}` : "Entry";
-      const finalAppId = currentAppId || generateManualPlaceholderId(contractor.name, dateStr);
+      const finalAppId = currentAppId || generatePlaceholderId(contractor.name, dateStr);
       const newBlock = {
         appId: finalAppId,
         amount: parsedAmt,
@@ -409,46 +399,27 @@ export default function ContractorExpenseModal({
             </div>
           )}
 
-          {isAutoLocked && (
-            <div
-              style={{
-                background: "#f5f3ff",
-                border: "1px solid #ddd6fe",
-                borderRadius: "6px",
-                padding: "8px 12px",
-                color: "#6b21a8",
-                fontSize: "12px",
-                display: "flex",
-                alignItems: "center",
-                gap: "8px",
-                lineHeight: "1.4",
-              }}
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-              </svg>
-              <span>This is an automatic placeholder expense, and the details are locked. To enable editing, click the &quot;Placeholder - auto&quot; button to convert it to a manual placeholder.</span>
-            </div>
-          )}
-
           {/* Description */}
           <div title={lockTooltip}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
               <label style={{ ...labelStyle, marginBottom: 0 }}>Description *</label>
               {isPlaceholder && (
-                <PlaceholderPill
-                  isAuto={isAuto}
-                  onToggle={(targetAuto) => {
-                    const dateMatch = String(monthLabel || "").match(/([a-zA-Z]{3})[\s\-]?(\d{2,4})/);
-                    const dateStr = dateMatch ? `${dateMatch[1]}-${dateMatch[2].slice(-2)}` : "Entry";
-                    if (targetAuto) {
-                      setCurrentAppId(generateAutoPlaceholderId(contractor.name, dateStr));
-                    } else {
-                      setCurrentAppId(generateManualPlaceholderId(contractor.name, dateStr));
-                    }
+                <span
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    background: "#f0f9ff",
+                    color: "#0369a1",
+                    border: "1px solid #bae6fd",
+                    borderRadius: "12px",
+                    padding: "2px 8px",
+                    fontSize: "11px",
+                    fontWeight: 600,
+                    lineHeight: 1.3,
                   }}
-                />
+                >
+                  Placeholder
+                </span>
               )}
             </div>
             <input

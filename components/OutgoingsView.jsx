@@ -226,15 +226,21 @@ function analyzeContractorCell(contractor, colLetter) {
   const realBlocks = (cell.blocks || []).filter(b => !String(b.appId || "").startsWith("UNRECON-GAP"));
   const syncedBills = realBlocks.filter(b => b.appId && !isPlaceholderExpense(b.appId));
   const placeholderBlocks = realBlocks.filter(b => !b.appId || isPlaceholderExpense(b.appId));
+  const paidBlocks = realBlocks.filter(b => {
+    const st = String(b.status || "").trim().toLowerCase();
+    return st === "paid" || st.includes("part-paid (paid)");
+  });
   const total = realBlocks.reduce((s, b) => s + (parseFloat(b.amount) || 0), 0);
   return {
     cell,
     realBlocks,
     syncedBills,
     placeholderBlocks,
+    paidBlocks,
     total,
     hasSyncedBills: syncedBills.length > 0,
     hasPlaceholders: placeholderBlocks.length > 0,
+    hasPaidBlocks: paidBlocks.length > 0,
   };
 }
 
@@ -521,6 +527,8 @@ export default function OutgoingsView({
   const [contractorUndoStack, setContractorUndoStack] = useState([]);
   const [contractorRedoStack, setContractorRedoStack] = useState([]);
   const [contractorSaveStatus, setContractorSaveStatus] = useState("idle"); // "idle" | "saving" | "saved" | "error"
+  const [inlineEditCell, setInlineEditCell] = useState(null); // { sheetRow, colLetter, rowIdx, monthIdx }
+  const [inlineEditValue, setInlineEditValue] = useState("");
 
   const outgoingsDataRef = useRef(outgoingsData);
   outgoingsDataRef.current = outgoingsData;
@@ -529,6 +537,9 @@ export default function OutgoingsView({
 
   const isDraggingContractorFillRef = useRef(false);
   const latestContractorDragRangeRef = useRef(null);
+  const inlineEditCellRef = useRef(null);
+  const inlineEditValueRef = useRef("");
+  const inlineEditCancelledRef = useRef(false);
   const internalContractorClipboardRef = useRef(null); // { amount, formattedAmount, topNote, syncedToSystem }
   const pendingContractorUpdatesRef = useRef(new Map()); // `${sheetRow}_${colLetter}` -> { sheetRow, colLetter, contractorName, blocks, topNote }
   const contractorSaveTimeoutRef = useRef(null);
@@ -1277,6 +1288,8 @@ export default function OutgoingsView({
   const shiftOutgoingsMonths = useCallback((delta) => {
     setContractorDragRange(null);
     setContractorContextMenu(null);
+    inlineEditCellRef.current = null;
+    setInlineEditCell(null);
     setOutgoingsMonthOffset(prev => Math.max(0, Math.min(maxOutgoingsMonthOffset, prev + delta)));
   }, [maxOutgoingsMonthOffset, setOutgoingsMonthOffset]);
 
@@ -1319,6 +1332,11 @@ export default function OutgoingsView({
     setCopiedContractorCell(null);
     setContractorDragRange(null);
     setContractorContextMenu(null);
+    inlineEditCellRef.current = null;
+    inlineEditValueRef.current = "";
+    inlineEditCancelledRef.current = false;
+    setInlineEditCell(null);
+    setInlineEditValue("");
     setContractorUndoStack([]);
     setContractorRedoStack([]);
     setContractorSaveStatus("idle");
@@ -1603,10 +1621,10 @@ export default function OutgoingsView({
 
     if (useInternal) {
       const info = analyzeContractorCell(targetContractor, targetMonth.colLetter);
-      if (info.hasSyncedBills) {
+      if (info.hasSyncedBills || info.hasPaidBlocks) {
         setOutgoingsNotice({
-          title: "Cannot overwrite synced expenses",
-          message: `${targetContractor.name} (${fmtMonthLabel(targetMonth.isoMonth || targetMonth.label)}) contains synced accounting bills and cannot be overwritten by pasting.`,
+          title: "Cannot overwrite protected expenses",
+          message: `${targetContractor.name} (${fmtMonthLabel(targetMonth.isoMonth || targetMonth.label)}) contains ${info.hasSyncedBills ? "synced accounting bills" : "paid entries"} and cannot be overwritten by pasting.`,
         });
         return;
       }
@@ -1642,7 +1660,7 @@ export default function OutgoingsView({
         const parsedAmt = parseContractorAmount(grid[rOff][cOff]);
         if (isNaN(parsedAmt)) continue;
         const info = analyzeContractorCell(rowContractor, colMonth.colLetter);
-        if (info.hasSyncedBills) {
+        if (info.hasSyncedBills || info.hasPaidBlocks) {
           skippedProtected++;
           continue;
         }
@@ -1686,11 +1704,121 @@ export default function OutgoingsView({
     applyPasteToActiveContractorCell(clipText, true);
   }, [canEditContractors, activeContractorCell, applyPasteToActiveContractorCell]);
 
+  const startInlineContractorEdit = useCallback((contractor, colLetter, rowIdx, monthIdx, initialText = null) => {
+    if (!canEditContractors || !contractor || !colLetter) return;
+    const info = analyzeContractorCell(contractor, colLetter);
+    const monthObj = (outgoingsDataRef.current?.months || []).find(m => m.colLetter === colLetter);
+    const monthDisplay = monthObj ? fmtMonthLabel(monthObj.isoMonth || monthObj.label) : colLetter;
+    if (info.hasSyncedBills || info.hasPaidBlocks) {
+      setOutgoingsNotice({
+        title: "Cannot edit inline",
+        message: `${contractor.name} (${monthDisplay}) contains ${info.hasSyncedBills ? "synced accounting bills" : "paid entries"} and cannot be edited inline. Double-click the cell to view details or add another expense.`,
+      });
+      return;
+    }
+    const seedVal = initialText !== null
+      ? String(initialText)
+      : (info.total > 0 ? String(Math.round(info.total * 100) / 100) : "");
+    const nextCell = { sheetRow: contractor.sheetRow, colLetter, rowIdx, monthIdx };
+    inlineEditCancelledRef.current = false;
+    inlineEditCellRef.current = nextCell;
+    inlineEditValueRef.current = seedVal;
+    setContractorContextMenu(null);
+    setInlineEditCell(nextCell);
+    setInlineEditValue(seedVal);
+  }, [canEditContractors]);
+
+  const commitInlineContractorEdit = useCallback((navDir = null) => {
+    const activeInline = inlineEditCellRef.current;
+    if (!activeInline) return;
+    inlineEditCellRef.current = null;
+    setInlineEditCell(null);
+
+    if (inlineEditCancelledRef.current) {
+      inlineEditCancelledRef.current = false;
+      return;
+    }
+
+    const rawVal = inlineEditValueRef.current;
+    const trimmed = String(rawVal ?? "").trim();
+    const data = outgoingsDataRef.current;
+    const contractor = (data?.contractors || []).find(c => c.sheetRow === activeInline.sheetRow);
+    const monthObj = (data?.months || []).find(m => m.colLetter === activeInline.colLetter);
+
+    if (contractor && monthObj) {
+      const info = analyzeContractorCell(contractor, monthObj.colLetter);
+      if (!info.hasSyncedBills && !info.hasPaidBlocks) {
+        if (trimmed === "") {
+          if (info.realBlocks.length > 0) {
+            applyContractorCellChanges([{
+              sheetRow: contractor.sheetRow,
+              colLetter: monthObj.colLetter,
+              targetBlocks: [],
+            }]);
+          }
+        } else {
+          const parsedAmt = parseContractorAmount(trimmed);
+          if (!isNaN(parsedAmt)) {
+            if (parsedAmt <= 0) {
+              if (info.realBlocks.length > 0) {
+                applyContractorCellChanges([{
+                  sheetRow: contractor.sheetRow,
+                  colLetter: monthObj.colLetter,
+                  targetBlocks: [],
+                }]);
+              }
+            } else {
+              const roundedAmt = Math.round(parsedAmt * 100) / 100;
+              const prevRounded = Math.round((parseFloat(info.total) || 0) * 100) / 100;
+              if (info.realBlocks.length !== 1 || Math.abs(prevRounded - roundedAmt) >= 0.005) {
+                let targetBlocks = [];
+                if (info.realBlocks.length === 1) {
+                  targetBlocks = [{ ...info.realBlocks[0], amount: roundedAmt }];
+                } else {
+                  const firstPlaceholder = info.placeholderBlocks[0];
+                  const newBlock = createContractorPlaceholderBlock(contractor, monthObj, roundedAmt);
+                  if (newBlock && firstPlaceholder) {
+                    if (firstPlaceholder.recDate) newBlock.recDate = firstPlaceholder.recDate;
+                    if (firstPlaceholder.payDate) newBlock.payDate = firstPlaceholder.payDate;
+                  }
+                  targetBlocks = newBlock ? [newBlock] : [];
+                }
+                applyContractorCellChanges([{
+                  sheetRow: contractor.sheetRow,
+                  colLetter: monthObj.colLetter,
+                  targetBlocks,
+                }]);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (navDir === "down" && activeInline.rowIdx !== undefined) {
+      const nextContractor = filteredContractors[activeInline.rowIdx + 1];
+      if (nextContractor) {
+        setActiveContractorCell({ sheetRow: nextContractor.sheetRow, colLetter: activeInline.colLetter });
+      }
+    } else if (navDir === "right" && activeInline.monthIdx !== undefined) {
+      const nextMonthObj = visibleMonths[activeInline.monthIdx + 1];
+      if (nextMonthObj) {
+        setActiveContractorCell({ sheetRow: activeInline.sheetRow, colLetter: nextMonthObj.colLetter });
+      }
+    } else if (navDir === "left" && activeInline.monthIdx !== undefined) {
+      const prevMonthObj = visibleMonths[activeInline.monthIdx - 1];
+      if (prevMonthObj) {
+        setActiveContractorCell({ sheetRow: activeInline.sheetRow, colLetter: prevMonthObj.colLetter });
+      }
+    }
+  }, [applyContractorCellChanges, filteredContractors, visibleMonths]);
+
   // Keyboard shortcuts, clipboard events & arrow navigation for Contractors grid
   useEffect(() => {
     if (effectiveSubTab !== "contractors" || noClient) return;
 
     const anyModalOpen = Boolean(
+      inlineEditCell ||
       outgoingsEditCell ||
       outgoingsEstimate ||
       outgoingsNewVendor ||
@@ -1844,10 +1972,10 @@ export default function OutgoingsView({
       if (e.key === "Delete" || e.key === "Backspace") {
         e.preventDefault();
         const info = analyzeContractorCell(contractor, monthObj.colLetter);
-        if (info.hasSyncedBills) {
+        if (info.hasSyncedBills || info.hasPaidBlocks) {
           setOutgoingsNotice({
-            title: "Cannot clear synced expenses",
-            message: `${contractor.name} (${fmtMonthLabel(monthObj.isoMonth || monthObj.label)}) contains synced accounting bills. Open the cell to manage them.`,
+            title: "Cannot clear protected expenses",
+            message: `${contractor.name} (${fmtMonthLabel(monthObj.isoMonth || monthObj.label)}) contains ${info.hasSyncedBills ? "synced accounting bills" : "paid entries"}. Open the cell to manage them.`,
           });
           return;
         }
@@ -1858,6 +1986,18 @@ export default function OutgoingsView({
             targetBlocks: [],
           }]);
         }
+        return;
+      }
+
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && /^[0-9.£]$/.test(e.key)) {
+        e.preventDefault();
+        startInlineContractorEdit(
+          contractor,
+          monthObj.colLetter,
+          curRowIdx,
+          curMonthIdx,
+          e.key === "£" ? "" : e.key
+        );
       }
     };
 
@@ -1913,6 +2053,7 @@ export default function OutgoingsView({
     activeContractorCell,
     copiedContractorCell,
     contractorContextMenu,
+    inlineEditCell,
     outgoingsEditCell,
     outgoingsEstimate,
     outgoingsNewVendor,
@@ -1938,6 +2079,7 @@ export default function OutgoingsView({
     applyContractorCellChanges,
     handleContractorUndo,
     handleContractorRedo,
+    startInlineContractorEdit,
     setOutgoingsEditCell,
   ]);
 
@@ -2033,7 +2175,7 @@ export default function OutgoingsView({
           const targetMonth = visibleMonths[mIdx];
           if (!targetMonth) continue;
           const targetInfo = analyzeContractorCell(srcContractor, targetMonth.colLetter);
-          if (targetInfo.hasSyncedBills) continue;
+          if (targetInfo.hasSyncedBills || targetInfo.hasPaidBlocks) continue;
           const newBlock = createContractorPlaceholderBlock(srcContractor, targetMonth, srcAmount);
           changes.push({
             sheetRow: srcContractor.sheetRow,
@@ -2052,7 +2194,7 @@ export default function OutgoingsView({
             const targetContractor = filteredContractors[rIdx];
             if (!targetContractor) continue;
             const targetInfo = analyzeContractorCell(targetContractor, targetMonth.colLetter);
-            if (targetInfo.hasSyncedBills) continue;
+            if (targetInfo.hasSyncedBills || targetInfo.hasPaidBlocks) continue;
             const newBlock = createContractorPlaceholderBlock(targetContractor, targetMonth, srcAmount);
             changes.push({
               sheetRow: targetContractor.sheetRow,
@@ -2090,6 +2232,7 @@ export default function OutgoingsView({
       pendingContractorUpdatesRef.current.size === 0 &&
       selectedInboxAppIds.size === 0 &&
       !outgoingsPlacing &&
+      !inlineEditCell &&
       !outgoingsEditCell &&
       !outgoingsEstimate &&
       !outgoingsNewVendor &&
@@ -3629,14 +3772,15 @@ export default function OutgoingsView({
                       </td>
                       {visibleMonths.map((m, monthIdx) => {
                         const cellInfo = analyzeContractorCell(contractor, m.colLetter);
-                        const { cell, realBlocks, total, hasSyncedBills, hasPlaceholders } = cellInfo;
+                        const { cell, realBlocks, total, hasSyncedBills, hasPlaceholders, hasPaidBlocks } = cellInfo;
                         const isEmpty = realBlocks.length === 0;
                         const isTarget = selectedInboxAppIds.size > 0 || !!outgoingsPlacing;
                         const isCurr = isCurrentMonth(m.isoMonth || m.label);
 
                         const isActive = !isTarget && activeContractorCell?.sheetRow === contractor.sheetRow && activeContractorCell?.colLetter === m.colLetter;
+                        const isInlineEditing = !isTarget && inlineEditCell?.sheetRow === contractor.sheetRow && inlineEditCell?.colLetter === m.colLetter;
                         const isCopied = copiedContractorCell?.sheetRow === contractor.sheetRow && copiedContractorCell?.colLetter === m.colLetter;
-                        const canOverwrite = canEditContractors && !hasSyncedBills;
+                        const canOverwrite = canEditContractors && !hasSyncedBills && !hasPaidBlocks;
 
                         const isDragTarget = Boolean(
                           contractorDragRange &&
@@ -3729,12 +3873,15 @@ export default function OutgoingsView({
                                 y,
                                 sheetRow: contractor.sheetRow,
                                 colLetter: m.colLetter,
+                                rowIdx,
+                                monthIdx,
                                 monthLabel: m.label,
                                 contractor,
                                 cell,
                                 total,
                                 canOverwrite,
                                 hasSyncedBills,
+                                hasPaidBlocks,
                                 hasPlaceholders,
                               });
                             }}
@@ -3757,9 +3904,9 @@ export default function OutgoingsView({
                             title={
                               isTarget
                                 ? "Click to allocate selected expense"
-                                : hasSyncedBills
-                                  ? "Contains synced accounting bills · Click to select, double-click to view/edit, Ctrl+C to copy amount, or drag corner handle to copy as placeholder"
-                                  : "Click to select · Double-click to edit · Right-click or Ctrl+C/V to copy & paste · Drag corner handle to fill"
+                                : hasSyncedBills || hasPaidBlocks
+                                  ? "Contains synced or paid bills · Click to select, double-click to view details, Ctrl+C to copy amount, or drag corner handle to copy as placeholder"
+                                  : "Click to select · Type a number to edit inline · Double-click for details · Ctrl+C/V or drag corner handle to fill"
                             }
                           >
                             <CellNoteIndicator note={cell.topNote} />
@@ -3768,7 +3915,55 @@ export default function OutgoingsView({
                                 <Spinner size={10} color="#2563eb" /> Saving...
                               </div>
                             )}
-                            {!isEmpty ? (
+                            {isInlineEditing ? (
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                autoFocus
+                                value={inlineEditValue}
+                                onFocus={(e) => {
+                                  if (e.target.value.length > 1) e.target.select();
+                                }}
+                                onChange={(e) => {
+                                  inlineEditValueRef.current = e.target.value;
+                                  setInlineEditValue(e.target.value);
+                                }}
+                                onClick={(e) => e.stopPropagation()}
+                                onDoubleClick={(e) => e.stopPropagation()}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    commitInlineContractorEdit("down");
+                                  } else if (e.key === "Tab") {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    commitInlineContractorEdit(e.shiftKey ? "left" : "right");
+                                  } else if (e.key === "Escape") {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    inlineEditCancelledRef.current = true;
+                                    inlineEditCellRef.current = null;
+                                    setInlineEditCell(null);
+                                  }
+                                }}
+                                onBlur={() => commitInlineContractorEdit(null)}
+                                placeholder="0.00"
+                                style={{
+                                  width: "100%",
+                                  boxSizing: "border-box",
+                                  padding: "4px 6px",
+                                  fontSize: "12px",
+                                  fontWeight: "700",
+                                  color: "#0f172a",
+                                  background: "#ffffff",
+                                  border: "1.5px solid #2563eb",
+                                  borderRadius: "4px",
+                                  outline: "none",
+                                  textAlign: "right",
+                                }}
+                              />
+                            ) : !isEmpty ? (
                               <>
                                 <div style={{ fontWeight: "700", fontSize: "12px", color: "#1a56db", marginBottom: "3px" }}>
                                   £{total.toLocaleString("en-GB", { minimumFractionDigits: 2 })}
@@ -4998,6 +5193,35 @@ export default function OutgoingsView({
 
           <button
             type="button"
+            disabled={!contractorContextMenu.canOverwrite}
+            onClick={() => {
+              if (!contractorContextMenu.canOverwrite) return;
+              const target = contractorContextMenu;
+              setContractorContextMenu(null);
+              startInlineContractorEdit(target.contractor, target.colLetter, target.rowIdx, target.monthIdx, null);
+            }}
+            title={!contractorContextMenu.canOverwrite ? "Contains synced or paid expenses" : undefined}
+            style={{
+              width: "100%",
+              padding: "7px 12px",
+              background: "transparent",
+              border: "none",
+              textAlign: "left",
+              cursor: contractorContextMenu.canOverwrite ? "pointer" : "not-allowed",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              color: contractorContextMenu.canOverwrite ? "#1e293b" : "#94a3b8",
+            }}
+            onMouseEnter={(e) => { if (contractorContextMenu.canOverwrite) e.currentTarget.style.background = "#f1f5f9"; }}
+            onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
+          >
+            <span>Quick edit amount</span>
+            <span style={{ fontSize: "11px", color: "#94a3b8" }}>0–9</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               const target = contractorContextMenu;
               setContractorContextMenu(null);
@@ -5023,7 +5247,7 @@ export default function OutgoingsView({
             onMouseEnter={(e) => { e.currentTarget.style.background = "#f1f5f9"; }}
             onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
           >
-            <span>Edit cell</span>
+            <span>Edit cell details</span>
             <span style={{ fontSize: "11px", color: "#94a3b8" }}>Enter</span>
           </button>
 

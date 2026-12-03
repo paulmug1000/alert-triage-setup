@@ -1544,6 +1544,7 @@ export default function PortalPage({
                   error={keyDataError}
                   onRefresh={handleRefreshKeyData}
                   isReadOnly={isReadOnly}
+                  isAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
                 />
               )}
 
@@ -1559,6 +1560,7 @@ export default function PortalPage({
                   error={keyDataError}
                   onRefresh={handleRefreshKeyData}
                   isReadOnly={isReadOnly}
+                  isAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
                 />
               )}
 
@@ -1574,6 +1576,7 @@ export default function PortalPage({
                   error={keyDataError}
                   onRefresh={handleRefreshKeyData}
                   isReadOnly={isReadOnly}
+                  isAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
                 />
               )}
 

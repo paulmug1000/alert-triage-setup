@@ -21,12 +21,6 @@ import { useAppGlobals } from "../hooks/useAppGlobals";
 import DateInput from "./DateInput";
 import PlaceholderPill, { isAutoPlaceholder, generatePlaceholderExpenseId } from "./PlaceholderPill";
 
-function generateManualPlaceholderExpenseId(dateStr) {
-  const d = dateStr ? String(dateStr).replace(/[^a-zA-Z0-9]/g, "").slice(0, 6) : "Entry";
-  const rand = Math.floor(1000 + Math.random() * 9000);
-  return `MANUAL-EXP-${d}-${rand}`;
-}
-
 export default function DirectCostsEditModal({
   editSlot,
   client,
@@ -85,18 +79,25 @@ export default function DirectCostsEditModal({
     return false;
   }, [propHasAccountingIntegration, client, job, editSlot, jobClient, allClientsMap]);
 
-  const isPlaceholder = useMemo(() => {
-    return isPlaceholderExpense(slot?.transactionId || transactionId, slot?.description || description, slot?.status || status);
-  }, [slot, transactionId, description, status]);
+  const initialIsPlaceholder = useMemo(() => {
+    return isPlaceholderExpense(slot?.transactionId, slot?.description, slot?.status);
+  }, [slot]);
 
-  const isAuto = isPlaceholder && isAutoPlaceholder(transactionId || slot?.transactionId || description || slot?.description);
+  const isPlaceholder = useMemo(() => {
+    return isPlaceholderExpense(transactionId, description, status);
+  }, [transactionId, description, status]);
+
+  const isAuto =
+    isPlaceholder &&
+    (isAutoPlaceholder(transactionId) ||
+      (!String(transactionId || "").trim() && /^placeholder/i.test(String(description || "").trim())));
   const isAutoLocked = isPlaceholder && isAuto;
 
   const isLocked = Boolean(
     hasAccounting &&
-    !isPlaceholder &&
-    (slot?.transactionId || transactionId) &&
-    String(slot?.transactionId || transactionId).trim() !== ""
+    !initialIsPlaceholder &&
+    slot?.transactionId &&
+    String(slot.transactionId).trim() !== ""
   );
   const isFieldLocked = isLocked || isAutoLocked;
 
@@ -850,7 +851,10 @@ export default function DirectCostsEditModal({
                         if (targetAuto) {
                           setTransactionId(generatePlaceholderExpenseId(date));
                         } else {
-                          setTransactionId(generateManualPlaceholderExpenseId(date));
+                          setTransactionId("");
+                          if (/^placeholder/i.test(String(description || "").trim())) {
+                            setDescription("");
+                          }
                         }
                       }}
                     />
@@ -967,11 +971,13 @@ export default function DirectCostsEditModal({
                 <input
                   style={{
                     ...inputStyle,
-                    ...(isLocked ? { background: "#f8fafc", color: "#64748b", cursor: "not-allowed", borderColor: "#e2e8f0" } : {})
+                    ...(isFieldLocked ? { background: "#f8fafc", color: "#64748b", cursor: "not-allowed", borderColor: "#e2e8f0" } : {})
                   }}
                   value={transactionId}
                   onChange={e => setTransactionId(e.target.value)}
-                  disabled={isLocked}
+                  disabled={isFieldLocked}
+                  title={fieldLockTitle}
+                  placeholder="Leave blank for manual placeholder"
                 />
               </div>
             </div>

@@ -1348,6 +1348,7 @@ export function isExpensePlaceholderActiveFromBundle(line, bundle) {
       const note = String(cell?.note || "");
       if (
         note.includes("PLACE-EXP") ||
+        note.includes("MANUAL-EXP") ||
         note.includes("MANUAL-ENTRY") ||
         note.includes("UNRECON-GAP") ||
         note.includes("PLACE-GAP") ||
@@ -1357,6 +1358,7 @@ export function isExpensePlaceholderActiveFromBundle(line, bundle) {
         for (const blk of rawBlocks) {
           if (
             blk.includes("PLACE-EXP") ||
+            blk.includes("MANUAL-EXP") ||
             blk.includes("MANUAL-ENTRY") ||
             blk.includes("UNRECON-GAP") ||
             blk.includes("PLACE-GAP") ||

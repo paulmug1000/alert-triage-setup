@@ -621,6 +621,7 @@ export default function ViewsScreen({
                 error={keyDataError}
                 onRefresh={() => handleRefreshCurrentView("contractors")}
                 isReadOnly={false}
+                isAdmin={Boolean(isAdmin)}
               />
             )}
 
@@ -637,6 +638,7 @@ export default function ViewsScreen({
                 error={keyDataError}
                 onRefresh={() => handleRefreshCurrentView("expenses")}
                 isReadOnly={false}
+                isAdmin={Boolean(isAdmin)}
               />
             )}
 
@@ -683,6 +685,7 @@ export default function ViewsScreen({
                 error={keyDataError}
                 onRefresh={() => handleRefreshCurrentView("dividends")}
                 isReadOnly={false}
+                isAdmin={Boolean(isAdmin)}
               />
             )}
 

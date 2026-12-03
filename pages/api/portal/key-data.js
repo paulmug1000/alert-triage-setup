@@ -967,12 +967,14 @@ export async function buildPortalKeyDataPayload({
     3: parseYearRow(row305, 36, 48, formatMoneyVal),
   };
 
-  // In Notes metadata mode, parse transactions from Client Sheet's preloaded OutgNotes tab
+  // Parse OutgNotes into contractor monthlyBlocks & lockedCells for all clients so
+  // individual contractor expenses appear when expanded regardless of B20 mode,
+  // while keeping Cashflow contractorTransactions gated on isNotesMode.
   let contractorTransactions = [];
   const contractorLockedMap = {};
   const contractorBlocksMap = {};
 
-  if (isNotesMode && clientSheetId) {
+  if (clientSheetId && Array.isArray(outgNotesPreloadedRows) && outgNotesPreloadedRows.length > 0) {
     try {
       const notesRows = outgNotesPreloadedRows || [];
 
@@ -1063,50 +1065,56 @@ export async function buildPortalKeyDataPayload({
                 sheetRow: r + 1,
               }));
 
-              // If ANY block in this cell is an actual accounting bill (not a placeholder),
-              // then this cell is NOT exclusively made up of placeholders -> locked!
-              const hasActualBill = cellBlocks.some((b) => !isPlaceholderExpense(b.appId, b.rawDesc, b.status));
-              if (hasActualBill) {
+              // If ANY block in this cell is an actual accounting bill (not a placeholder) or paid,
+              // then this cell is NOT exclusively made up of editable placeholders -> locked!
+              const hasActualOrPaidBill = cellBlocks.some((b) => {
+                if (!isPlaceholderExpense(b.appId, b.rawDesc, b.status)) return true;
+                const st = String(b.status || "").trim().toLowerCase();
+                return st === "paid" || st.includes("part-paid (paid)");
+              });
+              if (hasActualOrPaidBill) {
                 locked[yrRange.yr][mIdx] = true;
               }
 
-              // Add to contractorTransactions
-              cellBlocks.forEach((b, bIdx) => {
-                let vendor = contractorName;
-                let itemDesc = b.rawDesc;
-                const parenMatch = b.rawDesc.match(/^(.*?)\s*\((.*)\)$/);
-                if (parenMatch && parenMatch[1].trim() && parenMatch[2].trim()) {
-                  vendor = parenMatch[1].trim();
-                  itemDesc = parenMatch[2].trim();
-                } else if (b.rawDesc.startsWith("Placeholder Entry - ")) {
-                  vendor = b.rawDesc.replace("Placeholder Entry - ", "").trim() || vendor;
-                  itemDesc = "Placeholder Entry";
-                } else if (b.rawDesc === "Placeholder Entry") {
-                  vendor = contractorName;
-                  itemDesc = "Placeholder Entry";
-                }
+              // Add to contractorTransactions only in Notes metadata mode (preserves Cell Values cashflow behavior)
+              if (isNotesMode) {
+                cellBlocks.forEach((b, bIdx) => {
+                  let vendor = contractorName;
+                  let itemDesc = b.rawDesc;
+                  const parenMatch = b.rawDesc.match(/^(.*?)\s*\((.*)\)$/);
+                  if (parenMatch && parenMatch[1].trim() && parenMatch[2].trim()) {
+                    vendor = parenMatch[1].trim();
+                    itemDesc = parenMatch[2].trim();
+                  } else if (b.rawDesc.startsWith("Placeholder Entry - ")) {
+                    vendor = b.rawDesc.replace("Placeholder Entry - ", "").trim() || vendor;
+                    itemDesc = "Placeholder Entry";
+                  } else if (b.rawDesc === "Placeholder Entry") {
+                    vendor = contractorName;
+                    itemDesc = "Placeholder Entry";
+                  }
 
-                const vatAmount = isVat ? Math.round(b.netAmount * 0.20 * 100) / 100 : 0;
-                const grossAmount = Math.round((b.netAmount + vatAmount) * 100) / 100;
+                  const vatAmount = isVat ? Math.round(b.netAmount * 0.20 * 100) / 100 : 0;
+                  const grossAmount = Math.round((b.netAmount + vatAmount) * 100) / 100;
 
-                contractorTransactions.push({
-                  appId: b.appId,
-                  contractorEntryUuid: resolveEntryUuid(b, bIdx),
-                  vendor,
-                  itemDesc,
-                  rawDesc: b.rawDesc,
-                  contractorName,
-                  netAmount: b.netAmount,
-                  vatAmount,
-                  grossAmount,
-                  amount: -Math.abs(grossAmount),
-                  vatSetting: isVat ? "Yes" : "No",
-                  status: b.status,
-                  recDate: b.recDate,
-                  payDate: b.payDate,
-                  rowNumber: r + 1,
+                  contractorTransactions.push({
+                    appId: b.appId,
+                    contractorEntryUuid: resolveEntryUuid(b, bIdx),
+                    vendor,
+                    itemDesc,
+                    rawDesc: b.rawDesc,
+                    contractorName,
+                    netAmount: b.netAmount,
+                    vatAmount,
+                    grossAmount,
+                    amount: -Math.abs(grossAmount),
+                    vatSetting: isVat ? "Yes" : "No",
+                    status: b.status,
+                    recDate: b.recDate,
+                    payDate: b.payDate,
+                    rowNumber: r + 1,
+                  });
                 });
-              });
+              }
             }
           }
         }

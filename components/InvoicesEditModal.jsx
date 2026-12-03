@@ -9,7 +9,7 @@ import { useAppGlobals } from "../hooks/useAppGlobals";
 import DateInput from "./DateInput";
 import InvoicesNewJobModal from "./InvoicesNewJobModal";
 import { InvoiceDetailsContent } from "./InvoiceDetailsModal";
-import PlaceholderPill, { isAutoPlaceholder, generatePlaceholderInvoiceRef, generateManualPlaceholderInvoiceRef } from "./PlaceholderPill";
+import PlaceholderPill, { isAutoPlaceholder, generatePlaceholderInvoiceRef } from "./PlaceholderPill";
 
 export default function InvoicesEditModal({
   editSlot,
@@ -58,18 +58,22 @@ export default function InvoicesEditModal({
     return false;
   }, [propHasAccountingIntegration, invoicesClient, job, editSlot, jobClient, allClientsMap]);
 
-  const isPlaceholder = useMemo(() => {
-    return isPlaceholderInvoice(slot?.ref || invoiceNo, slot?.status || status);
-  }, [slot, invoiceNo, status]);
+  const initialIsPlaceholder = useMemo(() => {
+    return isPlaceholderInvoice(slot?.ref, slot?.status);
+  }, [slot]);
 
-  const isAuto = isPlaceholder && isAutoPlaceholder(invoiceNo || slot?.ref);
+  const isPlaceholder = useMemo(() => {
+    return isPlaceholderInvoice(invoiceNo, status);
+  }, [invoiceNo, status]);
+
+  const isAuto = isPlaceholder && isAutoPlaceholder(invoiceNo);
   const isAutoLocked = isPlaceholder && isAuto;
 
   const isLocked = Boolean(
     hasAccounting &&
-    !isPlaceholder &&
-    (slot?.ref || invoiceNo) &&
-    String(slot?.ref || invoiceNo).trim() !== ""
+    !initialIsPlaceholder &&
+    slot?.ref &&
+    String(slot.ref).trim() !== ""
   );
   const isFieldLocked = isLocked || isAutoLocked;
   const isPaid = String(slot?.status || status || "").trim().toLowerCase() === "paid";
@@ -1061,7 +1065,7 @@ export default function InvoicesEditModal({
                           if (targetAuto) {
                             setInvoiceNo(generatePlaceholderInvoiceRef(sentDate));
                           } else {
-                            setInvoiceNo(generateManualPlaceholderInvoiceRef(sentDate));
+                            setInvoiceNo("");
                           }
                         }}
                       />
@@ -1071,7 +1075,7 @@ export default function InvoicesEditModal({
                         style={inputStyle}
                         value={invoiceNo}
                         onChange={e => setInvoiceNo(e.target.value)}
-                        placeholder="e.g. INV-1001 (optional for manual placeholder)"
+                        placeholder="e.g. INV-1001 (leave blank for manual placeholder)"
                       />
                     ) : (
                       <div style={{ fontSize: "12px", color: "#64748b", background: "#f8fafc", padding: "7px 10px", borderRadius: "5px", border: "1px solid #e2e8f0" }}>

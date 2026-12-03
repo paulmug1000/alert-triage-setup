@@ -2244,6 +2244,7 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
           values_grid: preloaded[tabName].values || preloaded[tabName].values_grid || [],
           formulas_grid: preloaded[tabName].formulas || preloaded[tabName].formulas_grid || [],
           notes_grid: preloaded[tabName].notes || preloaded[tabName].notes_grid || {},
+          _notesLoaded: preloaded[tabName]._notesLoaded !== false,
         };
       } else {
         const strictNative = Boolean(ctx.gridStorageRetired || ctx.clientComputeMode === "native");

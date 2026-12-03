@@ -505,6 +505,15 @@ function sanitizeCrmGoogleSheetUrl_(val) {
   return trimmed;
 }
 
+function normalizeContractorsHandling_(val, fallback = "Notes metadata") {
+  const raw = String(val ?? "").trim();
+  if (!raw) return fallback;
+  const lower = raw.toLowerCase();
+  if (lower.includes("notes")) return "Notes metadata";
+  if (lower.includes("cell")) return "Cell values";
+  return fallback;
+}
+
 /**
  * Reads all client settings for a given client from Redis or Google Sheets.
  */
@@ -783,6 +792,7 @@ function buildSettingsObjectFromRelational_({
         effectiveTki?.employment_allowance_amount !== undefined && effectiveTki?.employment_allowance_amount !== null
           ? String(effectiveTki.employment_allowance_amount)
           : "",
+      contractorsHandling: normalizeContractorsHandling_(effectiveTki?.cashflow_contractors_method, "Notes metadata"),
       primaryCurrency: String(effectiveTki?.primary_currency || "").trim(),
       externalSheetLinking:
         String(effectiveTki?.external_sheet_linking || "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
@@ -1438,6 +1448,7 @@ export async function getClientSettings({
       payeCycle: String(keyA1F20[11]?.[1] || "").trim(),     // B12
       employmentAllowanceEligible: String(keyA1F20[17]?.[1] || "").trim(), // B18
       employmentAllowanceAmount: String(keyA1F20[18]?.[1] || "").trim(),   // B19
+      contractorsHandling: normalizeContractorsHandling_(keyA1F20[19]?.[1], "Notes metadata"), // B20
       primaryCurrency: String(keyA1F20[16]?.[1] || "").trim(), // B17
       externalSheetLinking: String(keyA1F20[2]?.[8] || "No").trim().toLowerCase() === "yes" ? "Yes" : "No" // I3
     },
@@ -1978,6 +1989,9 @@ async function saveClientSettingsRelational_({
     settings.main?.employmentAllowanceAmount !== undefined
       ? (sTrim(settings.main.employmentAllowanceAmount) === "" ? 0 : parseNumberLoose(settings.main.employmentAllowanceAmount, 0))
       : (tki.employment_allowance_amount ?? 0);
+  const cashflowContractorsMethod = settings.main?.contractorsHandling !== undefined
+    ? normalizeContractorsHandling_(settings.main.contractorsHandling, "Notes metadata")
+    : normalizeContractorsHandling_(tki.cashflow_contractors_method, "Notes metadata");
   const externalSheetLinking = settings.main?.externalSheetLinking !== undefined
     ? (String(settings.main.externalSheetLinking || "No").trim().toLowerCase() === "yes" ? "Yes" : "No")
     : (String(tki.external_sheet_linking || "No").trim().toLowerCase() === "yes" ? "Yes" : "No");
@@ -2551,6 +2565,7 @@ async function saveClientSettingsRelational_({
     primary_currency: primaryCurrency,
     employment_allowance_eligible: employmentAllowanceEligible,
     employment_allowance_amount: employmentAllowanceAmount,
+    cashflow_contractors_method: cashflowContractorsMethod,
     external_sheet_linking: externalSheetLinking,
     revenue_or_income_mode: revFocus,
     direct_costs_mode: dcMode,
@@ -2914,6 +2929,9 @@ export async function saveClientSettings({
     addMasterCell("KeyInfo!B18", settings.main.employmentAllowanceEligible);
     if (settings.main.employmentAllowanceAmount) {
       addMasterCell("KeyInfo!B19", settings.main.employmentAllowanceAmount);
+    }
+    if (settings.main.contractorsHandling !== undefined) {
+      addMasterCell("KeyInfo!B20", normalizeContractorsHandling_(settings.main.contractorsHandling, "Notes metadata"));
     }
     if (settings.main.externalSheetLinking !== undefined) {
       const normExtLink = String(settings.main.externalSheetLinking || "No").trim().toLowerCase() === "yes" ? "Yes" : "No";

@@ -2146,10 +2146,10 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
                   const valNum = parseFloat(String(cell?.formattedValue || "").replace(/[^0-9.-]/g, ""));
                   if (isNaN(valNum) || Math.abs(valNum) < 0.001) continue;
                   const note = String(cell?.note || "");
-                  if (note.includes("PLACE-EXP") || note.includes("MANUAL-ENTRY") || note.includes("UNRECON-GAP") || note.includes("PLACE-GAP") || note.includes("MANUAL-GAP")) {
+                  if (note.includes("PLACE-EXP") || note.includes("MANUAL-EXP") || note.includes("MANUAL-ENTRY") || note.includes("UNRECON-GAP") || note.includes("PLACE-GAP") || note.includes("MANUAL-GAP")) {
                     const rawBlocks = note.split(/(?=\{App ID:)/i);
                     for (const blk of rawBlocks) {
-                      if (blk.includes("PLACE-EXP") || blk.includes("MANUAL-ENTRY") || blk.includes("UNRECON-GAP") || blk.includes("PLACE-GAP") || blk.includes("MANUAL-GAP")) {
+                      if (blk.includes("PLACE-EXP") || blk.includes("MANUAL-EXP") || blk.includes("MANUAL-ENTRY") || blk.includes("UNRECON-GAP") || blk.includes("PLACE-GAP") || blk.includes("MANUAL-GAP")) {
                         foundPlaceholderCount++;
                         const statusMatch = blk.match(/\{Status:\s*(.*?)\}/i);
                         const status = statusMatch ? statusMatch[1].trim().toLowerCase() : "";

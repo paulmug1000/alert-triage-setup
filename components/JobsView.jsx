@@ -16,7 +16,7 @@ import CellNoteModal from "./CellNoteModal";
 import NoteIndicatorButton from "./NoteIndicatorButton";
 import CrmSyncBadge, { CrmSyncIcon } from "./CrmSyncBadge";
 import ExternalSheetLinkModal, { ExternalSheetSyncIcon } from "./ExternalSheetLinkModal";
-import PlaceholderPill, { isAutoPlaceholder, generatePlaceholderInvoiceRef, generateManualPlaceholderInvoiceRef } from "./PlaceholderPill";
+import PlaceholderPill, { isAutoPlaceholder, generatePlaceholderInvoiceRef } from "./PlaceholderPill";
 
 const JobDetailModal = dynamic(() => import("./JobDetailModal"), { ssr: false });
 import { useJobs } from "../hooks/useJobs";

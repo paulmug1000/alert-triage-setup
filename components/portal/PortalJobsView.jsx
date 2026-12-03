@@ -5641,7 +5641,7 @@ export default function PortalJobsView({
 
                         const idx = exp.originalIndex;
                         const isPlaceholder = isPlaceholderExpense(exp.appId, exp.desc, exp.status);
-                        const isAuto = isPlaceholder && isAutoPlaceholder(exp.appId || exp.desc);
+                        const isAuto = isPlaceholder && (isAutoPlaceholder(exp.appId) || (!String(exp.appId || "").trim() && /^placeholder/i.test(String(exp.desc || "").trim())));
                         const isActual = Boolean(
                           hasAccounting &&
                           !isPlaceholder &&
@@ -5687,6 +5687,9 @@ export default function PortalJobsView({
                                           updateExpense(idx, "appId", generatePlaceholderExpenseId(exp.recDate));
                                         } else {
                                           updateExpense(idx, "appId", "");
+                                          if (/^placeholder/i.test(String(exp.desc || "").trim())) {
+                                            updateExpense(idx, "desc", "");
+                                          }
                                         }
                                       }}
                                     />

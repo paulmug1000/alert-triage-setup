@@ -15,7 +15,7 @@ import CellNoteModal from "./CellNoteModal";
 import NoteIndicatorButton from "./NoteIndicatorButton";
 import PmaClientNoteBadge from "./PmaClientNoteBadge";
 import { buildJobNoteKey, buildJobNoteLabel } from "../utils/pulseNotesKeys";
-import PlaceholderPill, { isAutoPlaceholder, generatePlaceholderInvoiceRef, generateManualPlaceholderInvoiceRef } from "./PlaceholderPill";
+import PlaceholderPill, { isAutoPlaceholder, generatePlaceholderInvoiceRef } from "./PlaceholderPill";
 import {
   JobDateInput,
   parseSheetDate,

@@ -16,10 +16,6 @@ import {
   validateDateRange,
   isValidDateInputValue
 } from "../utils/helpers";
-import {
-  generateManualPlaceholderInvoiceRef,
-  generateManualPlaceholderExpenseId
-} from "./PlaceholderPill";
 
 export default function JobsNewJobModal({
   jobsClient,
@@ -1671,30 +1667,32 @@ export default function JobsNewJobModal({
                             <div>
                               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
                                 <label style={{ ...labelStyle, marginBottom: 0 }}>Transaction ID</label>
-                                <button
-                                  type="button"
-                                  onClick={() => updateExpense(index, "transactionId", generateManualPlaceholderExpenseId(exp.date || todayISO))}
-                                  style={{
-                                    background: "none",
-                                    border: "none",
-                                    color: "#854d0e",
-                                    fontSize: "10px",
-                                    fontWeight: "500",
-                                    cursor: "pointer",
-                                    padding: 0,
-                                    textDecoration: "underline"
-                                  }}
-                                  title="Insert manual placeholder transaction ID"
-                                >
-                                  Placeholder
-                                </button>
+                                {exp.transactionId && (
+                                  <button
+                                    type="button"
+                                    onClick={() => updateExpense(index, "transactionId", "")}
+                                    style={{
+                                      background: "none",
+                                      border: "none",
+                                      color: "#854d0e",
+                                      fontSize: "10px",
+                                      fontWeight: "500",
+                                      cursor: "pointer",
+                                      padding: 0,
+                                      textDecoration: "underline"
+                                    }}
+                                    title="Clear transaction ID to leave as a manual placeholder"
+                                  >
+                                    Clear
+                                  </button>
+                                )}
                               </div>
                               <input
                                 type="text"
                                 style={inputStyle}
                                 value={exp.transactionId}
                                 onChange={e => updateExpense(index, "transactionId", e.target.value)}
-                                placeholder="e.g. TX-492"
+                                placeholder="Leave blank for manual placeholder"
                               />
                             </div>
                           </div>

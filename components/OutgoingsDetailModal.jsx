@@ -750,7 +750,7 @@ export default function OutgoingsDetailModal({
               <div style={{ marginTop: "12px", paddingTop: "10px", borderTop: "1px solid #f1f5f9", fontSize: "11px", color: "#64748b" }}>
                 <strong>App ID:</strong>{" "}
                 <span style={{ fontFamily: isPlaceholderExpense(appIdVal || target.appId) ? "inherit" : "monospace", color: isPlaceholderExpense(appIdVal || target.appId) ? "#6b21a8" : "#334155", fontWeight: isPlaceholderExpense(appIdVal || target.appId) ? 600 : "normal" }}>
-                  {isPlaceholderExpense(appIdVal || target.appId) ? "Placeholder - auto" : (appIdVal || target.appId)}
+                  {isPlaceholderExpense(appIdVal || target.appId) ? "Placeholder" : (appIdVal || target.appId)}
                 </span>
               </div>
             )}

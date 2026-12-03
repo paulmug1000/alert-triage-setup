@@ -2155,6 +2155,26 @@ export function recomputeReconTabFormulasSync_(grid) {
   }
 }
 
+const PURE_RELATIONAL_NO_BLUEPRINT_TABS_ = new Set([
+  "KeyInfo",
+  "Confirmed",
+  "Pipeline",
+  "ConfCalcs",
+  "PipeCalcs",
+  "Monthly",
+  "Salaries",
+  "Outgoings",
+  "OutgNotes",
+  "NBtoFind",
+  "Budget",
+  "Performance",
+  "Dashboard",
+  "GPbyPL",
+  "VAT",
+  "Cash",
+  "Year0Data",
+]);
+
 export async function saveVirtualTabGrid_(
   ctx,
   sheetRole,
@@ -2180,6 +2200,17 @@ export async function saveVirtualTabGrid_(
       fullValues.reduce((acc, r) => Math.max(acc, Array.isArray(r) ? r.length : 0), 0),
       fullFormulas.reduce((acc, r) => Math.max(acc, Array.isArray(r) ? r.length : 0), 0)
     );
+    const resolvedNotesLoaded =
+      options.notesLoaded !== undefined
+        ? Boolean(options.notesLoaded)
+        : notesGrid !== null
+          ? true
+          : existing._notesLoaded !== false;
+    const isPureRelCanonicalTab =
+      ctx.phase9CalcMode === "pure_relational" && PURE_RELATIONAL_NO_BLUEPRINT_TABS_.has(tabName);
+    const markUnreconciledPureRel = Boolean(
+      isPureRelCanonicalTab && !options.skipPureRelationalReconcile
+    );
 
     if (options.memoryOnly) {
       const inMemoryRecord = {
@@ -2197,7 +2228,10 @@ export async function saveVirtualTabGrid_(
         _hasMigratedFormulasCol: existing._hasMigratedFormulasCol,
         _dbNotesJson: existing._dbNotesJson,
         _dbFormulasJson: existing._dbFormulasJson,
-        _notesLoaded: existing._notesLoaded !== false,
+        _notesLoaded: resolvedNotesLoaded,
+        _allowClearAllNotes: Boolean(options.allowClearAllNotes || existing._allowClearAllNotes),
+        _unreconciledPureRelationalWrite:
+          markUnreconciledPureRel || Boolean(existing._unreconciledPureRelationalWrite),
         _crossInstanceRev: existing._crossInstanceRev ?? null,
         _persistedImmediate: Boolean(options.markPersistedImmediate),
         _persistedToDbImmediate: Boolean(options.markPersistedToDbImmediate),
@@ -2222,7 +2256,10 @@ export async function saveVirtualTabGrid_(
         col_count: maxCols,
         updated_at: new Date().toISOString(),
         _hasMigratedFormulasCol: true,
-        _notesLoaded: true,
+        _notesLoaded: resolvedNotesLoaded,
+        _allowClearAllNotes: Boolean(options.allowClearAllNotes || existing._allowClearAllNotes),
+        _unreconciledPureRelationalWrite:
+          markUnreconciledPureRel || Boolean(existing._unreconciledPureRelationalWrite),
         _crossInstanceRev: existing._crossInstanceRev ?? null,
         _persistedImmediate: Boolean(options.markPersistedImmediate),
         _persistedToDbImmediate: Boolean(options.markPersistedToDbImmediate || options.markPersistedImmediate),
@@ -2231,13 +2268,15 @@ export async function saveVirtualTabGrid_(
       delete inMemoryRecord.notes_grid.__formulas_grid;
       delete inMemoryRecord.notes_grid.__compact_meta;
       setGridMemoryCache_(cacheKey, inMemoryRecord);
-      const {
-        saveNativeClientTabBlueprint,
-      } = await import("./nativeClientCalcService.js");
-      await saveNativeClientTabBlueprint(ctx, tabName, fullValues, fullFormulas, baseNotes, {
-        ...options,
-        notesLoaded: options.notesLoaded !== undefined ? options.notesLoaded : (notesGrid !== null ? true : existing._notesLoaded !== false),
-      });
+      if (!isPureRelCanonicalTab) {
+        const {
+          saveNativeClientTabBlueprint,
+        } = await import("./nativeClientCalcService.js");
+        await saveNativeClientTabBlueprint(ctx, tabName, fullValues, fullFormulas, baseNotes, {
+          ...options,
+          notesLoaded: resolvedNotesLoaded,
+        });
+      }
       const nextCrossRev = await bumpCrossInstanceTabRevision_(ctx.clientName, "client", tabName);
       if (nextCrossRev !== null) {
         inMemoryRecord._crossInstanceRev = nextCrossRev;

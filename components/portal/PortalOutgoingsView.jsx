@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import Spinner from "../Spinner";
 import { PortalTableSkeleton } from "../Skeleton";
 import DeepDivePopover from "./DeepDivePopover";
@@ -19,6 +19,95 @@ import {
   buildDividendRowNoteKey,
   buildDividendCellNoteKey,
 } from "../../utils/pulseNotesKeys";
+
+const CONTRACTOR_MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function computeDefaultContractorDates(monthLabel, recTimingStr, payTimingStr) {
+  const mMatch = String(monthLabel || "").trim().match(/([a-zA-Z]{3})[\s\-]?(\d{2,4})/);
+  if (!mMatch) return { rec: "", pay: "" };
+  const mIdx = CONTRACTOR_MONTH_NAMES.findIndex((m) => m.toLowerCase() === mMatch[1].toLowerCase());
+  let yr = parseInt(mMatch[2], 10);
+  if (yr < 100) yr += 2000;
+  if (mIdx === -1 || isNaN(yr)) return { rec: "", pay: "" };
+
+  const today = new Date();
+  const currentMonthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+
+  const recDate = new Date(yr, mIdx, 1);
+  if (String(recTimingStr || "Curr").trim().toLowerCase().includes("next")) {
+    recDate.setMonth(recDate.getMonth() + 1);
+  }
+  recDate.setDate(5);
+  if (recDate < currentMonthStart) {
+    recDate.setFullYear(today.getFullYear(), today.getMonth(), 5);
+  }
+
+  const payDate = new Date(yr, mIdx, 1);
+  if (String(payTimingStr || "Curr").trim().toLowerCase().includes("next")) {
+    payDate.setMonth(payDate.getMonth() + 1);
+  }
+  payDate.setDate(28);
+  if (payDate < currentMonthStart) {
+    const targetPayMonth = today.getDate() > 20 ? today.getMonth() + 1 : today.getMonth();
+    payDate.setFullYear(today.getFullYear(), targetPayMonth, 28);
+  }
+
+  const fmt = (d) => `${d.getDate()}-${CONTRACTOR_MONTH_NAMES[d.getMonth()]}-${String(d.getFullYear()).slice(-2)}`;
+  return { rec: fmt(recDate), pay: fmt(payDate) };
+}
+
+function generateContractorPlaceholderId(contractorName, monthLabel) {
+  const cleanName = String(contractorName || "Row").trim().replace(/[^a-zA-Z0-9]/g, "");
+  const shortCode = cleanName.slice(0, 5) || "Vend";
+  const dateMatch = String(monthLabel || "").match(/([a-zA-Z]{3})[\s\-]?(\d{2,4})/);
+  const dateStr = dateMatch ? `${dateMatch[1]}-${dateMatch[2].slice(-2)}` : "Entry";
+  const rand = Math.floor(1000 + Math.random() * 9000);
+  return `PLACE-EXP-${dateStr}-${shortCode}-${rand}`;
+}
+
+function resolveContractorPeriodYm(monthLabel) {
+  const raw = String(monthLabel || "").trim();
+  if (/^\d{4}-\d{2}$/.test(raw)) return raw;
+  const m = raw.match(/([a-zA-Z]{3})[\s'\-]*(\d{2,4})/);
+  if (!m) return "";
+  const mIdx = CONTRACTOR_MONTH_NAMES.findIndex((x) => x.toLowerCase() === m[1].toLowerCase());
+  if (mIdx === -1) return "";
+  let yr = parseInt(m[2], 10);
+  if (yr < 100) yr += 2000;
+  return `${yr}-${String(mIdx + 1).padStart(2, "0")}`;
+}
+
+function buildInlineContractorBlocks(existingBlocks = [], newAmount, contractor, monthLabel) {
+  const roundedAmt = Math.round((parseFloat(newAmount) || 0) * 100) / 100;
+  if (Number.isNaN(roundedAmt) || roundedAmt <= 0) return [];
+  const cleanExisting = Array.isArray(existingBlocks)
+    ? existingBlocks.filter((b) => !String(b?.appId || "").startsWith("UNRECON-GAP"))
+    : [];
+  const st = String(cleanExisting[0]?.status || "").trim().toLowerCase();
+  const isSingleEditablePlaceholder =
+    cleanExisting.length === 1 &&
+    isPlaceholderExpense(cleanExisting[0]?.appId, cleanExisting[0]?.description, cleanExisting[0]?.status) &&
+    st !== "paid" &&
+    !st.includes("part-paid (paid)");
+  if (isSingleEditablePlaceholder) {
+    return [{ ...cleanExisting[0], amount: roundedAmt }];
+  }
+  const defaults = computeDefaultContractorDates(
+    monthLabel,
+    contractor?.invoiceTiming || contractor?.invTiming || "Curr",
+    contractor?.paymentTiming || contractor?.payTiming || "Curr"
+  );
+  const firstPh = cleanExisting.find((b) => isPlaceholderExpense(b?.appId, b?.description, b?.status));
+  return [{
+    appId: generateContractorPlaceholderId(contractor?.name, monthLabel),
+    amount: roundedAmt,
+    status: "",
+    recDate: firstPh?.recDate || defaults.rec,
+    payDate: firstPh?.payDate || defaults.pay,
+    description: `Placeholder Entry - ${contractor?.name || "Contractor"}`,
+    vat: contractor?.vat || "Yes",
+  }];
+}
 
 function getContractorColLetter(year, mIdx) {
   let colIndex = 6 + mIdx; // Year 1: cols G-R (6 to 17)
@@ -57,6 +146,7 @@ export default function PortalOutgoingsView({
   error,
   onRefresh,
   isReadOnly = false,
+  isAdmin = false,
 }) {
   const outgoingsData = data?.outgoings;
   const [selectedYear, setSelectedYear] = useState(outgoingsData?.currentYear || 2); // 1, 2, 3
@@ -79,6 +169,14 @@ export default function PortalOutgoingsView({
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState(null);
   const [optimisticAllocs, setOptimisticAllocs] = useState({}); // { [year]: { [rowNumber]: string[] } }
+  const [optimisticBlocks, setOptimisticBlocks] = useState({}); // { [year]: { [rowNumber]: { [mIdx]: blocks[] } } }
+  const [activeContractorCell, setActiveContractorCell] = useState(null); // { rowNumber, mIdx }
+  const [inlineContractorEdit, setInlineContractorEdit] = useState(null); // { rowNumber, mIdx, contractor, monthLabel }
+  const [inlineContractorValue, setInlineContractorValue] = useState("");
+  const [savingInlineCellKey, setSavingInlineCellKey] = useState(null);
+  const inlineContractorEditRef = useRef(null);
+  const inlineContractorValueRef = useRef("");
+  const inlineEditCancelledRef = useRef(false);
 
   // Modals for adding items in edit mode
   const [showAddContractorModal, setShowAddContractorModal] = useState(false);
@@ -105,9 +203,13 @@ export default function PortalOutgoingsView({
   // Clear optimistic allocations and local new items when fresh server data arrives
   useEffect(() => {
     setOptimisticAllocs({});
+    setOptimisticBlocks({});
     setOptimisticDeliveryPcts({});
     setLocalNewItems([]);
     setLocalContractorUpdates({});
+    setActiveContractorCell(null);
+    inlineContractorEditRef.current = null;
+    setInlineContractorEdit(null);
   }, [outgoingsData]);
 
   // Keep open popover updated when outgoingsData refreshes
@@ -267,6 +369,13 @@ export default function PortalOutgoingsView({
       }
     });
 
+    if (category === "contractors") {
+      setExpandedRows(new Set());
+      setActiveContractorCell(null);
+      inlineContractorEditRef.current = null;
+      setInlineContractorEdit(null);
+    }
+
     setEditValues(initial);
     setEditDeliveryPcts(initialDeliveryPcts);
     setIsEditing(true);
@@ -286,7 +395,10 @@ export default function PortalOutgoingsView({
       return;
     }
     const targetItem = itemsList.find((it) => it.rowNumber === rowNumber);
-    if (category === "contractors" && targetItem?.lockedCells?.[selectedYear]?.[mIdx]) {
+    if (
+      category === "contractors" &&
+      (targetItem?.lockedCells?.[selectedYear]?.[mIdx] || (!isAdmin && outgoingsData?.reconciledMonths?.[selectedYear]?.[mIdx]))
+    ) {
       return;
     }
     setEditValues((prev) => {
@@ -307,12 +419,271 @@ export default function PortalOutgoingsView({
     }));
   };
 
+  const startInlineContractorCellEdit = useCallback((contractor, mIdx, monthLabel, initialText = null) => {
+    if (isReadOnly || !contractor) return;
+    const isLocked =
+      Boolean(contractor.lockedCells?.[selectedYear]?.[mIdx]) ||
+      (!isAdmin && Boolean(outgoingsData?.reconciledMonths?.[selectedYear]?.[mIdx]));
+    if (isLocked) return;
+
+    const optAllocs = optimisticAllocs[selectedYear]?.[contractor.rowNumber];
+    const origAllocs = optAllocs || contractor.allocations?.[selectedYear] || contractor.monthlyAllocations || [];
+    const curVal = origAllocs[mIdx] !== undefined ? origAllocs[mIdx] : `${currencySymbol}0`;
+    const curNum = Math.round(parseMoney(curVal, thousandsSeparator) * 100) / 100;
+    const seedVal = initialText !== null ? String(initialText) : (curNum > 0 ? String(curNum) : "");
+
+    const nextEdit = { rowNumber: contractor.rowNumber, mIdx, contractor, monthLabel };
+    inlineEditCancelledRef.current = false;
+    inlineContractorEditRef.current = nextEdit;
+    inlineContractorValueRef.current = seedVal;
+    setInlineContractorEdit(nextEdit);
+    setInlineContractorValue(seedVal);
+    setSaveError(null);
+  }, [isReadOnly, selectedYear, isAdmin, outgoingsData?.reconciledMonths, optimisticAllocs, currencySymbol, thousandsSeparator]);
+
+  const commitInlineContractorCellEdit = useCallback(async (navDir = null) => {
+    const activeEdit = inlineContractorEditRef.current;
+    if (!activeEdit) return;
+    inlineContractorEditRef.current = null;
+    setInlineContractorEdit(null);
+
+    if (inlineEditCancelledRef.current) {
+      inlineEditCancelledRef.current = false;
+      return;
+    }
+
+    const rawVal = String(inlineContractorValueRef.current ?? "").trim();
+    const { rowNumber, mIdx, contractor, monthLabel } = activeEdit;
+    const isEmptyInput = rawVal === "";
+    const hasDigit = /[0-9]/.test(rawVal);
+
+    if (isEmptyInput || hasDigit) {
+      const parsedNum = isEmptyInput ? 0 : Math.round(parseMoney(rawVal, thousandsSeparator) * 100) / 100;
+      const optAllocs = optimisticAllocs[selectedYear]?.[rowNumber];
+      const origAllocs = optAllocs || contractor.allocations?.[selectedYear] || contractor.monthlyAllocations || [];
+      const prevRaw = origAllocs[mIdx] !== undefined ? origAllocs[mIdx] : `${currencySymbol}0`;
+      const prevNum = Math.round(parseMoney(prevRaw, thousandsSeparator) * 100) / 100;
+
+      if (parsedNum >= 0 && Math.abs(parsedNum - prevNum) >= 0.005) {
+        const colLetter = getContractorColLetter(selectedYear, mIdx);
+        const existingBlocks = optimisticBlocks[selectedYear]?.[rowNumber]?.[mIdx] ?? contractor.monthlyBlocks?.[selectedYear]?.[mIdx] ?? [];
+        const updatedBlocks = buildInlineContractorBlocks(existingBlocks, parsedNum, contractor, monthLabel);
+        const periodYm = resolveContractorPeriodYm(monthLabel);
+        const cellKey = `${rowNumber}-${mIdx}`;
+        setSavingInlineCellKey(cellKey);
+        setSaveError(null);
+        try {
+          const res = await fetch("/api/portal/update-outgoing-note", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              clientSheetId,
+              clientName,
+              contractorName: contractor.name,
+              sheetRow: contractor.rowNumber,
+              ...(contractor.outgoingItemUuid ? { outgoingItemUuid: contractor.outgoingItemUuid } : {}),
+              ...(periodYm ? { periodYm } : {}),
+              colLetter,
+              blocks: updatedBlocks,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data?.success) {
+            throw new Error(data?.error || "Failed to update contractor expense");
+          }
+          setOptimisticBlocks((prev) => ({
+            ...prev,
+            [selectedYear]: {
+              ...(prev[selectedYear] || {}),
+              [rowNumber]: {
+                ...(prev[selectedYear]?.[rowNumber] || {}),
+                [mIdx]: updatedBlocks,
+              },
+            },
+          }));
+          setOptimisticAllocs((prev) => {
+            const yrAllocs = prev[selectedYear] || {};
+            const curRowAllocs = [...(yrAllocs[rowNumber] || contractor.allocations?.[selectedYear] || contractor.monthlyAllocations || [])];
+            curRowAllocs[mIdx] = formatMoney(parsedNum, 0, currencySymbol, thousandsSeparator);
+            return {
+              ...prev,
+              [selectedYear]: {
+                ...yrAllocs,
+                [rowNumber]: curRowAllocs,
+              },
+            };
+          });
+          if (onRefresh) onRefresh();
+        } catch (err) {
+          console.error("Inline contractor save error:", err);
+          setSaveError(err?.message || "Failed to update contractor expense.");
+        } finally {
+          setSavingInlineCellKey((prev) => (prev === cellKey ? null : prev));
+        }
+      }
+    }
+
+    if (navDir === "down") {
+      const curIdx = itemsList.findIndex((it) => it.rowNumber === rowNumber);
+      if (curIdx >= 0 && curIdx + 1 < itemsList.length) {
+        setActiveContractorCell({ rowNumber: itemsList[curIdx + 1].rowNumber, mIdx });
+      }
+    } else if (navDir === "right" && mIdx + 1 < monthHeaders.length) {
+      setActiveContractorCell({ rowNumber, mIdx: mIdx + 1 });
+    } else if (navDir === "left" && mIdx > 0) {
+      setActiveContractorCell({ rowNumber, mIdx: mIdx - 1 });
+    }
+  }, [
+    thousandsSeparator,
+    optimisticAllocs,
+    optimisticBlocks,
+    selectedYear,
+    currencySymbol,
+    clientSheetId,
+    clientName,
+    onRefresh,
+    itemsList,
+    monthHeaders.length,
+  ]);
+
+  useEffect(() => {
+    if (category !== "contractors" || isEditing || isReadOnly) return;
+    const anyModalOpen = Boolean(contractorModalConfig || showAddContractorModal || editingContractor || inlineContractorEdit);
+    const isTyping = () => {
+      const el = document.activeElement;
+      if (!el) return false;
+      const tag = el.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+    };
+    const handleKeyDown = (e) => {
+      if (anyModalOpen || isTyping() || !activeContractorCell) return;
+      if (e.key === "Escape") {
+        setActiveContractorCell(null);
+        return;
+      }
+      const contractor = itemsList.find((it) => it.rowNumber === activeContractorCell.rowNumber);
+      if (!contractor) return;
+      const mIdx = activeContractorCell.mIdx;
+      const mLabel = monthHeaders[mIdx] || "";
+      if (e.key === "Enter" || e.key === "F2") {
+        e.preventDefault();
+        startInlineContractorCellEdit(contractor, mIdx, mLabel, null);
+        return;
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && (/^[0-9.]$/.test(e.key) || e.key === currencySymbol)) {
+        e.preventDefault();
+        startInlineContractorCellEdit(contractor, mIdx, mLabel, e.key === currencySymbol ? "" : e.key);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    category,
+    isEditing,
+    isReadOnly,
+    contractorModalConfig,
+    showAddContractorModal,
+    editingContractor,
+    inlineContractorEdit,
+    activeContractorCell,
+    itemsList,
+    monthHeaders,
+    currencySymbol,
+    startInlineContractorCellEdit,
+  ]);
+
   const handleSaveData = async () => {
     if (isReadOnly) return;
     setIsSaving(true);
     setSaveError(null);
 
     try {
+      if (category === "contractors") {
+        const contractorUpdates = [];
+        for (const item of itemsList) {
+          const edits = editValues[item.rowNumber];
+          if (!edits) continue;
+          const optAllocs = optimisticAllocs[selectedYear]?.[item.rowNumber];
+          const origAlloc = optAllocs || item.allocations?.[selectedYear] || item.monthlyAllocations || [];
+          for (let mIdx = 0; mIdx < monthHeaders.length; mIdx++) {
+            const isLocked =
+              Boolean(item.lockedCells?.[selectedYear]?.[mIdx]) ||
+              (!isAdmin && Boolean(outgoingsData?.reconciledMonths?.[selectedYear]?.[mIdx]));
+            if (isLocked) continue;
+            const newRaw = edits[mIdx];
+            const origRaw = origAlloc[mIdx] !== undefined ? origAlloc[mIdx] : `${currencySymbol}0`;
+            const hasDigitOrBlank = String(newRaw ?? "").trim() === "" || /[0-9]/.test(String(newRaw ?? ""));
+            if (!hasDigitOrBlank) continue;
+            const newNum = Math.round(parseMoney(newRaw, thousandsSeparator) * 100) / 100;
+            const origNum = Math.round(parseMoney(origRaw, thousandsSeparator) * 100) / 100;
+            if (newNum < 0 || Number.isNaN(newNum) || Math.abs(newNum - origNum) < 0.005) continue;
+
+            const mLabel = monthHeaders[mIdx] || "";
+            const colLetter = getContractorColLetter(selectedYear, mIdx);
+            const existingBlocks = optimisticBlocks[selectedYear]?.[item.rowNumber]?.[mIdx] ?? item.monthlyBlocks?.[selectedYear]?.[mIdx] ?? [];
+            const updatedBlocks = buildInlineContractorBlocks(existingBlocks, newNum, item, mLabel);
+            contractorUpdates.push({
+              item,
+              mIdx,
+              mLabel,
+              colLetter,
+              updatedBlocks,
+              newNum,
+            });
+          }
+        }
+
+        if (contractorUpdates.length > 0) {
+          for (const upd of contractorUpdates) {
+            const periodYm = resolveContractorPeriodYm(upd.mLabel);
+            const res = await fetch("/api/portal/update-outgoing-note", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                clientSheetId,
+                clientName,
+                contractorName: upd.item.name,
+                sheetRow: upd.item.rowNumber,
+                ...(upd.item.outgoingItemUuid ? { outgoingItemUuid: upd.item.outgoingItemUuid } : {}),
+                ...(periodYm ? { periodYm } : {}),
+                colLetter: upd.colLetter,
+                blocks: upd.updatedBlocks,
+              }),
+            });
+            const resData = await res.json().catch(() => ({}));
+            if (!res.ok || !resData?.success) {
+              throw new Error(resData?.error || "Failed to update contractor expenses");
+            }
+            setOptimisticBlocks((prev) => ({
+              ...prev,
+              [selectedYear]: {
+                ...(prev[selectedYear] || {}),
+                [upd.item.rowNumber]: {
+                  ...(prev[selectedYear]?.[upd.item.rowNumber] || {}),
+                  [upd.mIdx]: upd.updatedBlocks,
+                },
+              },
+            }));
+            setOptimisticAllocs((prev) => {
+              const yrAllocs = prev[selectedYear] || {};
+              const curRowAllocs = [...(yrAllocs[upd.item.rowNumber] || upd.item.allocations?.[selectedYear] || upd.item.monthlyAllocations || [])];
+              curRowAllocs[upd.mIdx] = formatGBP(upd.newNum);
+              return {
+                ...prev,
+                [selectedYear]: {
+                  ...yrAllocs,
+                  [upd.item.rowNumber]: curRowAllocs,
+                },
+              };
+            });
+          }
+        }
+
+        setIsEditing(false);
+        if (onRefresh) onRefresh();
+        return;
+      }
+
       const updates = [];
       const colRange = selectedYear === 1 ? "G:R" : selectedYear === 2 ? "V:AG" : "AK:AV";
       const [startCol, endCol] = colRange.split(":");
@@ -642,7 +1013,10 @@ export default function PortalOutgoingsView({
                 )}
 
                 {monthHeaders.map((m, idx) => {
-                  const isMonthReconciled = category === "expenses" && Boolean(outgoingsData?.reconciledMonths?.[selectedYear]?.[idx]);
+                  const isMonthReconciled = Boolean(
+                    (category === "expenses" || (category === "contractors" && !isAdmin)) &&
+                    outgoingsData?.reconciledMonths?.[selectedYear]?.[idx]
+                  );
                   return (
                     <th
                       key={idx}
@@ -848,11 +1222,12 @@ export default function PortalOutgoingsView({
 
                       {/* 12 monthly columns */}
                       {monthHeaders.map((mLabel, mIdx) => {
-                        const isRowExpanded = category === "contractors" && expandedRows.has(item.rowNumber || idx);
+                        const isRowExpanded = category === "contractors" && !isEditing && expandedRows.has(item.rowNumber || idx);
+                        const isMonthLockedForNonAdmin = !isAdmin && Boolean(outgoingsData?.reconciledMonths?.[selectedYear]?.[mIdx]);
                         const isCellLocked = category === "expenses"
                           ? Boolean(outgoingsData?.reconciledMonths?.[selectedYear]?.[mIdx])
                           : category === "contractors"
-                            ? Boolean(item.lockedCells?.[selectedYear]?.[mIdx])
+                            ? (Boolean(item.lockedCells?.[selectedYear]?.[mIdx]) || isMonthLockedForNonAdmin)
                             : false;
 
                         const rawCell = currentAllocs[mIdx] !== undefined ? currentAllocs[mIdx] : `${currencySymbol}0`;
@@ -860,12 +1235,12 @@ export default function PortalOutgoingsView({
                           ? formatMoney(parseMoney(rawCell, thousandsSeparator), 0, currencySymbol, thousandsSeparator)
                           : rawCell;
 
-                        const lockTooltip = category === "expenses"
-                          ? "This month contains actuals and is locked"
-                          : "Synced from accounting software. Only cells exclusively made up of placeholders can be edited.";
+                        const lockTooltip = category === "expenses" || isMonthLockedForNonAdmin
+                          ? "This month contains actuals and is locked."
+                          : "Contains synced or paid expenses. Only placeholder entries can be edited inline.";
 
                         if (category === "contractors" && isRowExpanded) {
-                          const monthBlocks = item.monthlyBlocks?.[selectedYear]?.[mIdx] || [];
+                          const monthBlocks = optimisticBlocks[selectedYear]?.[item.rowNumber]?.[mIdx] ?? item.monthlyBlocks?.[selectedYear]?.[mIdx] ?? [];
                           const colLetter = getContractorColLetter(selectedYear, mIdx);
                           const cCellKey = buildCellNoteKey(item.name, mLabel);
                           const cCellSum = getEntitySummary(cCellKey);
@@ -969,40 +1344,42 @@ export default function PortalOutgoingsView({
                                 })}
 
                                 {/* Add amount / item button */}
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setContractorModalConfig({
-                                      item: null,
-                                      contractor: item,
-                                      colLetter,
-                                      monthLabel: mLabel,
-                                      allBlocks: monthBlocks,
-                                      selectedYear,
-                                      mIdx,
-                                    });
-                                  }}
-                                  title={`Add expense for ${item.name} (${mLabel})`}
-                                  style={{
-                                    marginTop: "2px",
-                                    padding: "2px 4px",
-                                    background: "#ffffff",
-                                    border: "1px dashed #cbd5e1",
-                                    borderRadius: "4px",
-                                    color: "#0047AB",
-                                    fontSize: "10px",
-                                    fontWeight: 700,
-                                    cursor: "pointer",
-                                    display: "flex",
-                                    alignItems: "center",
-                                    justifyContent: "center",
-                                    gap: "2px",
-                                    width: "100%",
-                                    boxSizing: "border-box",
-                                  }}
-                                >
-                                  <span>+</span>
-                                </button>
+                                {!isReadOnly && !isMonthLockedForNonAdmin && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setContractorModalConfig({
+                                        item: null,
+                                        contractor: item,
+                                        colLetter,
+                                        monthLabel: mLabel,
+                                        allBlocks: monthBlocks,
+                                        selectedYear,
+                                        mIdx,
+                                      });
+                                    }}
+                                    title={`Add expense for ${item.name} (${mLabel})`}
+                                    style={{
+                                      marginTop: "2px",
+                                      padding: "2px 4px",
+                                      background: "#ffffff",
+                                      border: "1px dashed #cbd5e1",
+                                      borderRadius: "4px",
+                                      color: "#0047AB",
+                                      fontSize: "10px",
+                                      fontWeight: 700,
+                                      cursor: "pointer",
+                                      display: "flex",
+                                      alignItems: "center",
+                                      justifyContent: "center",
+                                      gap: "2px",
+                                      width: "100%",
+                                      boxSizing: "border-box",
+                                    }}
+                                  >
+                                    <span>+</span>
+                                  </button>
+                                )}
                               </div>
                             </td>
                           );
@@ -1011,43 +1388,120 @@ export default function PortalOutgoingsView({
                         if (category === "contractors") {
                           const cCellKey = buildCellNoteKey(item.name, mLabel);
                           const cCellSum = getEntitySummary(cCellKey);
-                          // Unexpanded contractor cell: clicking on amount expands the row!
+                          const isActiveCell = !isEditing && activeContractorCell?.rowNumber === item.rowNumber && activeContractorCell?.mIdx === mIdx;
+                          const isInlineEditingCell = !isEditing && inlineContractorEdit?.rowNumber === item.rowNumber && inlineContractorEdit?.mIdx === mIdx;
+                          const isSavingThisCell = savingInlineCellKey === `${item.rowNumber}-${mIdx}`;
+
                           return (
                             <td
                               key={mIdx}
-                              className="pulse-note-cell"
-                              onClick={() => toggleRowExpand(item.rowNumber || idx)}
+                              className={!isEditing ? "pulse-note-cell" : ""}
+                              onClick={() => {
+                                if (isEditing || isInlineEditingCell) return;
+                                if (isReadOnly || isCellLocked) {
+                                  toggleRowExpand(item.rowNumber || idx);
+                                  return;
+                                }
+                                setActiveContractorCell({ rowNumber: item.rowNumber, mIdx });
+                              }}
+                              onDoubleClick={() => {
+                                if (isEditing || isReadOnly || isCellLocked) return;
+                                setActiveContractorCell({ rowNumber: item.rowNumber, mIdx });
+                                startInlineContractorCellEdit(item, mIdx, mLabel, null);
+                              }}
                               style={{
                                 position: "relative",
                                 padding: "4px 4px",
                                 textAlign: "right",
                                 fontSize: "11px",
-                                background: isCellLocked ? "#f8fafc" : "transparent",
-                                color: "#0f172a",
-                                cursor: "pointer",
+                                background: isCellLocked ? "#f8fafc" : isActiveCell ? "#eff6ff" : "transparent",
+                                boxShadow: isActiveCell ? "inset 0 0 0 1.5px #0047AB" : "none",
+                                color: isCellLocked ? "#64748b" : "#0f172a",
+                                cursor: isEditing && isCellLocked ? "not-allowed" : "pointer",
                                 verticalAlign: "top",
+                                whiteSpace: "nowrap",
+                                fontVariantNumeric: "tabular-nums",
                               }}
-                              title="Click to view item breakdown"
+                              title={
+                                isEditing && isCellLocked
+                                  ? lockTooltip
+                                  : isCellLocked
+                                    ? isMonthLockedForNonAdmin
+                                      ? "This month contains actuals and is locked — click to view breakdown"
+                                      : "Contains synced or paid expenses — click to view breakdown"
+                                    : isReadOnly
+                                      ? "Click to view breakdown"
+                                      : "Click to select, double-click or type a number to edit, or click ▶ on contractor to expand"
+                              }
                             >
-                              <PulseNoteTrigger
-                                variant="cell"
-                                count={cCellSum?.count || 0}
-                                openNotifyCount={cCellSum?.openNotifyCount || 0}
-                                unreadReplyCount={cCellSum?.unreadReplyCount || 0}
-                                latestSnippet={cCellSum?.latestSnippet || ""}
-                                onClick={() =>
-                                  openNotes({
-                                    scopeType: "entity",
-                                    entityType: "contractor",
-                                    entityKey: cCellKey,
-                                    parentEntityKey: buildRowNoteKey(item.name),
-                                    entityLabel: `${item.name} — ${mLabel}`,
-                                    drawerTitle: "Contractor month notes",
-                                    contextMeta: { category, itemName: item.name, monthLabel: mLabel },
-                                  })
-                                }
-                              />
-                              {formatGBP(val)}
+                              {!isEditing && (
+                                <PulseNoteTrigger
+                                  variant="cell"
+                                  count={cCellSum?.count || 0}
+                                  openNotifyCount={cCellSum?.openNotifyCount || 0}
+                                  unreadReplyCount={cCellSum?.unreadReplyCount || 0}
+                                  latestSnippet={cCellSum?.latestSnippet || ""}
+                                  onClick={() =>
+                                    openNotes({
+                                      scopeType: "entity",
+                                      entityType: "contractor",
+                                      entityKey: cCellKey,
+                                      parentEntityKey: buildRowNoteKey(item.name),
+                                      entityLabel: `${item.name} — ${mLabel}`,
+                                      drawerTitle: "Contractor month notes",
+                                      contextMeta: { category, itemName: item.name, monthLabel: mLabel },
+                                    })
+                                  }
+                                />
+                              )}
+                              {isEditing && !isCellLocked ? (
+                                <input
+                                  type="text"
+                                  value={val}
+                                  onChange={(e) => handleCellChange(item.rowNumber, mIdx, e.target.value)}
+                                  style={inlineInputStyle}
+                                />
+                              ) : isInlineEditingCell ? (
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  autoFocus
+                                  value={inlineContractorValue}
+                                  onFocus={(e) => {
+                                    if (e.target.value.length > 1) e.target.select();
+                                  }}
+                                  onChange={(e) => {
+                                    inlineContractorValueRef.current = e.target.value;
+                                    setInlineContractorValue(e.target.value);
+                                  }}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onDoubleClick={(e) => e.stopPropagation()}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      commitInlineContractorCellEdit("down");
+                                    } else if (e.key === "Tab") {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      commitInlineContractorCellEdit(e.shiftKey ? "left" : "right");
+                                    } else if (e.key === "Escape") {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      inlineEditCancelledRef.current = true;
+                                      inlineContractorEditRef.current = null;
+                                      setInlineContractorEdit(null);
+                                    }
+                                  }}
+                                  onBlur={() => commitInlineContractorCellEdit(null)}
+                                  placeholder="0"
+                                  style={{ ...inlineInputStyle, border: "1.5px solid #0047AB", fontWeight: 600 }}
+                                />
+                              ) : isSavingThisCell ? (
+                                <span style={{ color: "#0047AB", fontSize: "10px", fontWeight: 600 }}>Saving...</span>
+                              ) : (
+                                formatGBP(val)
+                              )}
                             </td>
                           );
                         }
@@ -1321,7 +1775,7 @@ export default function PortalOutgoingsView({
             </button>
           )}
 
-          {category !== "contractors" && isEditing && (
+          {isEditing && (
             <>
               {category === "expenses" && (
                 <button
@@ -1390,7 +1844,7 @@ export default function PortalOutgoingsView({
             </>
           )}
 
-          {category !== "contractors" && !isEditing && !isReadOnly && (
+          {!isEditing && !isReadOnly && (
             <button
               type="button"
               onClick={handleStartEdit}
@@ -1515,6 +1969,9 @@ export default function PortalOutgoingsView({
             onClick={() => {
               setSelectedYear((prev) => Math.max(1, prev - 1));
               setIsEditing(false);
+              setActiveContractorCell(null);
+              inlineContractorEditRef.current = null;
+              setInlineContractorEdit(null);
             }}
             title="Previous Year"
             style={{
@@ -1565,6 +2022,9 @@ export default function PortalOutgoingsView({
             onClick={() => {
               setSelectedYear((prev) => Math.min(3, prev + 1));
               setIsEditing(false);
+              setActiveContractorCell(null);
+              inlineContractorEditRef.current = null;
+              setInlineContractorEdit(null);
             }}
             title="Next Year"
             style={{
@@ -1627,13 +2087,16 @@ export default function PortalOutgoingsView({
           onSaveSuccess={(updatedBlocks) => {
             const { contractor, selectedYear: sYr, mIdx } = contractorModalConfig;
             if (contractor) {
-              if (!contractor.monthlyBlocks) {
-                contractor.monthlyBlocks = { 1: Array.from({ length: 12 }, () => []), 2: Array.from({ length: 12 }, () => []), 3: Array.from({ length: 12 }, () => []) };
-              }
-              if (!contractor.monthlyBlocks[sYr]) {
-                contractor.monthlyBlocks[sYr] = Array.from({ length: 12 }, () => []);
-              }
-              contractor.monthlyBlocks[sYr][mIdx] = updatedBlocks;
+              setOptimisticBlocks((prev) => ({
+                ...prev,
+                [sYr]: {
+                  ...(prev[sYr] || {}),
+                  [contractor.rowNumber]: {
+                    ...(prev[sYr]?.[contractor.rowNumber] || {}),
+                    [mIdx]: updatedBlocks,
+                  },
+                },
+              }));
 
               const newTotal = updatedBlocks.reduce((sum, b) => sum + (parseFloat(b.amount) || 0), 0);
               const formattedVal = formatGBP(newTotal);

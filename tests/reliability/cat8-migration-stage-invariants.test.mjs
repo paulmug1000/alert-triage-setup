@@ -1012,6 +1012,7 @@ test("Cat8.9: Stage 9B-2b clientSettings relational round-trip, Azure secret red
         payeCycle: "Quarterly",
         employmentAllowanceEligible: "Yes",
         employmentAllowanceAmount: "5000",
+        contractorsHandling: "Cell values",
         primaryCurrency: "GBP",
         externalSheetLinking: "No",
       },
@@ -1148,6 +1149,7 @@ test("Cat8.9: Stage 9B-2b clientSettings relational round-trip, Azure secret red
   assert.equal(JSON.stringify(savedTki).includes(AZURE_SECRET), false, "Plaintext Azure secret leaked into tenant_key_info!");
   assert.equal(savedTki.crm_connection_config?.excel?.hasAzureClientSecret, true);
   assert.equal(savedTki.making_up_cos_pct, 0.125);
+  assert.equal(savedTki.cashflow_contractors_method, "Cell values");
 
   // Outgoings!A112 synchronized
   const { data: out112 } = await supabase
@@ -1167,6 +1169,7 @@ test("Cat8.9: Stage 9B-2b clientSettings relational round-trip, Azure secret red
     .single();
   assert.equal(savedSyncCfg.crm_comp_controls?.headerRows?.[4]?.[66], "Date job will start");
   assert.equal(savedSyncCfg.master_key_info_grid?.[34]?.[23], AZURE_SECRET);
+  assert.equal(savedSyncCfg.master_key_info_grid?.[19]?.[1], "Cell values");
 
   // Read back via getClientSettings with 0 Google Sheets calls
   const readBack = await getClientSettings({
@@ -1177,6 +1180,7 @@ test("Cat8.9: Stage 9B-2b clientSettings relational round-trip, Azure secret red
   });
   assert.equal(readBack.main.vatPaymentScheme, "Cash");
   assert.equal(readBack.main.employmentAllowanceAmount, "5000");
+  assert.equal(readBack.main.contractorsHandling, "Cell values");
   assert.equal(readBack.customisation.makingUpCostOfSalePercent, "12.5%");
   assert.equal(readBack.customisation.kpiColouring.grossProfit.greenAbove, "52.00%");
   assert.equal(readBack.accounting.invoiceNumberFormatting, "Actual");

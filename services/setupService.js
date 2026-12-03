@@ -2686,7 +2686,12 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
     if (settings.payeQuarterMonths !== undefined) typedPatch.paye_quarterly_months = String(sanitizeFormulaInput(String(settings.payeQuarterMonths))).trim();
     if (settings.invoiceMethod !== undefined) typedPatch.invoice_method = settings.invoiceMethod === "Whole" ? "Whole" : "Lines";
     if (settings.profitShare !== undefined) typedPatch.profit_share_pct = parsePercentOrDecimal(settings.profitShare, 0);
-    if (settings.contractorMethod !== undefined) typedPatch.cashflow_contractors_method = String(sanitizeFormulaInput(String(settings.contractorMethod))).trim();
+    if (settings.contractorMethod !== undefined) {
+      const normMethod = String(sanitizeFormulaInput(String(settings.contractorMethod))).trim().toLowerCase().includes("cell")
+        ? "Cell values"
+        : "Notes metadata";
+      typedPatch.cashflow_contractors_method = normMethod;
+    }
     if (settings.rechargedExpensesDeliveryPct !== undefined) {
       const rawPct = String(settings.rechargedExpensesDeliveryPct ?? "").trim();
       typedPatch.recharged_expenses_delivery_pct = rawPct === "0" || rawPct === "0%" || rawPct === "0.0%" ? 0 : 1;
@@ -2845,7 +2850,12 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
     updates.push({ range: "KeyInfo!D8", values: [[sanitizeFormulaInput(String(dcm))]] });
   }
   if (settings.profitShare !== undefined) updates.push({ range: "KeyInfo!F11", values: [[sanitizeFormulaInput(String(settings.profitShare))]] });
-  if (settings.contractorMethod !== undefined) updates.push({ range: "KeyInfo!B20", values: [[sanitizeFormulaInput(String(settings.contractorMethod))]] });
+  if (settings.contractorMethod !== undefined) {
+    const normMethod = String(sanitizeFormulaInput(String(settings.contractorMethod))).trim().toLowerCase().includes("cell")
+      ? "Cell values"
+      : "Notes metadata";
+    updates.push({ range: "KeyInfo!B20", values: [[normMethod]] });
+  }
   let rechargedRow21Payload = null;
   if (settings.rechargedExpensesDeliveryPct !== undefined) {
     const rawPct = String(settings.rechargedExpensesDeliveryPct ?? "").trim();

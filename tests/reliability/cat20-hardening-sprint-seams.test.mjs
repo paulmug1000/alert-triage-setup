@@ -1103,3 +1103,44 @@ test("Cat20.5: Production-shaped clients.metadata (no tab_gids) queues Confirmed
   );
   assert.equal(h.rawSheets.__calls.length, 0, "Cat20.5: Zero Google Sheets API calls during commitRelationalAutomatorWorkspace");
 });
+
+test("Cat20.6: All 8 non-job PMA editor views wire FormulaOverrideConfirmModal, handle requiresFormulaOverride, and pass Rule 13 isSysAdmin", () => {
+  const viewsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../components");
+  const broadenedAdminViews = [
+    "ExpensesView.jsx",
+    "SalariesView.jsx",
+    "CashEditView.jsx",
+    "NBToFindView.jsx",
+    "BudgetView.jsx",
+    "VATView.jsx",
+  ];
+  const adminOnlyViews = ["EditableSheetEditor.jsx", "ToolsView.jsx"];
+
+  for (const file of [...broadenedAdminViews, ...adminOnlyViews]) {
+    const src = fs.readFileSync(path.join(viewsDir, file), "utf8");
+    assert.ok(
+      src.includes("import FormulaOverrideConfirmModal from \"./FormulaOverrideConfirmModal\""),
+      `${file} imports FormulaOverrideConfirmModal`
+    );
+    assert.ok(
+      src.includes("requiresFormulaOverride"),
+      `${file} checks data.requiresFormulaOverride`
+    );
+    assert.ok(
+      src.includes("confirmFormulaOverride: true"),
+      `${file} sends confirmFormulaOverride: true on confirmation`
+    );
+    assert.ok(
+      src.includes("<FormulaOverrideConfirmModal"),
+      `${file} renders <FormulaOverrideConfirmModal>`
+    );
+  }
+
+  for (const file of broadenedAdminViews) {
+    const src = fs.readFileSync(path.join(viewsDir, file), "utf8");
+    assert.ok(
+      src.includes("isAdmin={isSysAdmin}"),
+      `${file} gates FormulaOverrideConfirmModal spreadsheet details behind isAdmin={isSysAdmin} (Rule 13)`
+    );
+  }
+});

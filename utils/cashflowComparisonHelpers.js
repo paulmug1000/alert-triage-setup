@@ -40,6 +40,94 @@ export function formatDateDMmmYy(val) {
   return s;
 }
 
+const UUID_REF_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:-\d+)?$/i;
+
+export function isUuidLikeRef(val) {
+  return Boolean(val && UUID_REF_RE.test(String(val).trim()));
+}
+
+export function getPulseBaseBillUuid(val) {
+  if (!val) return null;
+  const m = String(val).trim().match(UUID_REF_RE);
+  return m ? m[1].toLowerCase() : null;
+}
+
+/**
+ * Splits `"<Vendor Name> (<Bill description>)"` in linear time, handling nested
+ * parentheses in the detail as well as vendor names containing parentheses.
+ */
+export function parseContractorDescription(rawDesc) {
+  const str = String(rawDesc || "").trim();
+  if (!str) return { vendorName: "", detail: "" };
+
+  if (str.endsWith(")")) {
+    let depth = 0;
+    let matchIdx = -1;
+    for (let i = str.length - 1; i >= 0; i--) {
+      const ch = str[i];
+      if (ch === ")") {
+        depth += 1;
+      } else if (ch === "(") {
+        depth -= 1;
+        if (depth === 0) {
+          matchIdx = i;
+          break;
+        }
+      }
+    }
+    if (matchIdx > 0 && /\s/.test(str[matchIdx - 1])) {
+      const vendorName = str.slice(0, matchIdx).trim();
+      const detail = str.slice(matchIdx + 1, str.length - 1).trim();
+      if (vendorName) return { vendorName, detail };
+    }
+  }
+
+  const openIdx = str.indexOf(" (");
+  if (openIdx > 0) {
+    const vendorName = str.slice(0, openIdx).trim();
+    const rawDetail = str.slice(openIdx + 2).trim();
+    const detail = rawDetail.endsWith(")") ? rawDetail.slice(0, -1).trim() : rawDetail;
+    if (vendorName) return { vendorName, detail };
+  }
+
+  return { vendorName: str, detail: "" };
+}
+
+export function formatPulseRefLabel(p, type = "revenue", fallback = "Pulse item") {
+  const ref = String(p?.ref || "").trim();
+  if (ref && !isUuidLikeRef(ref)) {
+    return type === "contractors" ? `Bill ${ref}` : `Inv ${ref}`;
+  }
+  const dateStr = formatDateDMmmYy(p?.payDate || p?.expDate || p?.date);
+  if (dateStr) return dateStr;
+  return fallback;
+}
+
+export function getPulseCardDisplay(p, type = "revenue") {
+  const rawClient = String(p?.client || "").trim();
+  const rawJob = String(p?.job || "").trim();
+  const rawDesc = String(p?.description || "").trim();
+
+  if (type === "contractors") {
+    if (rawClient) {
+      return { header: rawClient, subtext: rawDesc || rawJob || "" };
+    }
+    const { vendorName, detail } = parseContractorDescription(rawDesc);
+    return {
+      header: vendorName || rawJob || "Contractor payment",
+      subtext: detail || (vendorName ? rawJob : ""),
+    };
+  }
+
+  if (rawClient && rawJob) {
+    return { header: `${rawClient} — ${rawJob}`, subtext: "" };
+  }
+  return {
+    header: rawClient || rawJob || (type === "direct_costs" ? "Direct cost" : "Pulse item"),
+    subtext: "",
+  };
+}
+
 /**
  * Pairs bank transactions with Pulse items based on spreadsheet row cross-references
  * or heuristic amount matches, separating cleanly into matched pairs and unmatched lists.
@@ -119,7 +207,7 @@ export function buildAlignedComparison(bankItems = [], pulseItems = [], options 
   };
 
   const getPulseRef = (p) => {
-    if (!p.ref) return null;
+    if (!p.ref || isUuidLikeRef(p.ref)) return null;
     const refs = extractCandidateRefs(p.ref);
     return refs.length > 0 ? refs[0] : String(p.ref).trim().replace(/\D/g, "") || String(p.ref).trim();
   };
@@ -140,12 +228,45 @@ export function buildAlignedComparison(bankItems = [], pulseItems = [], options 
     return false;
   };
 
+  const stripLegalSuffixes = (s) =>
+    String(s || "")
+      .toLowerCase()
+      .replace(/\b(?:limited|ltd|llp|llc|inc|plc)\b\.?/g, " ")
+      .replace(/[^a-z0-9]/g, "");
+
   const namesMatch = (nameA, nameB) => {
     if (!nameA || !nameB) return false;
     const a = String(nameA).toLowerCase().replace(/[^a-z0-9]/g, "");
     const b = String(nameB).toLowerCase().replace(/[^a-z0-9]/g, "");
     if (!a || !b) return false;
-    return a.includes(b) || b.includes(a);
+    if (a.includes(b) || b.includes(a)) return true;
+    const coreA = stripLegalSuffixes(nameA);
+    const coreB = stripLegalSuffixes(nameB);
+    return coreA.length >= 3 && coreB.length >= 3 && (coreA.includes(coreB) || coreB.includes(coreA));
+  };
+
+  const getPulseMatchNames = (p) => {
+    const names = [];
+    const client = String(p?.client || "").trim();
+    if (client) names.push(client);
+
+    if (type === "contractors") {
+      const { vendorName } = parseContractorDescription(p?.description);
+      if (vendorName && !names.includes(vendorName)) {
+        names.push(vendorName);
+      }
+    } else if (type === "direct_costs") {
+      const { vendorName } = parseContractorDescription(p?.type || p?.description);
+      if (vendorName && !names.includes(vendorName)) {
+        names.push(vendorName);
+      }
+    }
+    return names;
+  };
+
+  const pulseMatchesPayee = (p, bPayee) => {
+    if (!bPayee) return false;
+    return getPulseMatchNames(p).some((n) => namesMatch(bPayee, n));
   };
 
   const findCombo = (items, k, target, tolerance) => {
@@ -317,7 +438,7 @@ export function buildAlignedComparison(bankItems = [], pulseItems = [], options 
       if (usedPulseIndices.has(idx)) return false;
       const pAmt = parseAmt(p.amount);
       if (Math.abs(bAmt - pAmt) > 0.01) return false;
-      if (!namesMatch(bPayee, p.client)) return false;
+      if (!pulseMatchesPayee(p, bPayee)) return false;
       const pDateStr = formatDateDMmmYy(p.expDate || p.payDate || p.date);
       return Boolean(pDateStr && pDateStr === bDateStr);
     });
@@ -340,7 +461,7 @@ export function buildAlignedComparison(bankItems = [], pulseItems = [], options 
       if (usedPulseIndices.has(idx)) return false;
       const pAmt = parseAmt(p.amount);
       if (Math.abs(bAmt - pAmt) > 0.01) return false;
-      return namesMatch(bPayee, p.client);
+      return pulseMatchesPayee(p, bPayee);
     });
 
     if (pIdx !== -1) {
@@ -350,7 +471,7 @@ export function buildAlignedComparison(bankItems = [], pulseItems = [], options 
     }
   });
 
-  // 4A. 1 Bank item matches MULTIPLE Pulse items for the same client
+  // 4A. 1 Bank item matches MULTIPLE Pulse items for the same client/contractor
   cleanBank.forEach((b, bIdx) => {
     if (usedBankIndices.has(bIdx)) return;
     const bAmt = parseAmt(b.inAmt || b.outAmt || b.amount);
@@ -362,13 +483,39 @@ export function buildAlignedComparison(bankItems = [], pulseItems = [], options 
     let sumPulse = 0;
     cleanPulse.forEach((p, pIdx) => {
       if (usedPulseIndices.has(pIdx)) return;
-      if (namesMatch(bPayee, p.client)) {
+      if (pulseMatchesPayee(p, bPayee)) {
         candidatePulseIndices.push(pIdx);
         sumPulse += parseAmt(p.amount);
       }
     });
 
     if (candidatePulseIndices.length > 1) {
+      // Prioritise Pulse line items sharing the exact same base Xero bill UUID
+      const uuidGroups = new Map();
+      candidatePulseIndices.forEach((pIdx) => {
+        const baseUuid = getPulseBaseBillUuid(cleanPulse[pIdx]?.ref);
+        if (!baseUuid) return;
+        if (!uuidGroups.has(baseUuid)) uuidGroups.set(baseUuid, []);
+        uuidGroups.get(baseUuid).push(pIdx);
+      });
+
+      for (const groupIndices of uuidGroups.values()) {
+        if (groupIndices.length > 1) {
+          const groupSum = groupIndices.reduce((acc, i) => acc + parseAmt(cleanPulse[i].amount), 0);
+          if (Math.abs(groupSum - bAmt) < 0.05) {
+            matchedPairs.push({
+              bank: b,
+              pulse: groupIndices.map((i) => cleanPulse[i]),
+              isMultiPulse: true,
+              matchType: "payee_bill_uuid_multi_pulse",
+            });
+            usedBankIndices.add(bIdx);
+            groupIndices.forEach((i) => usedPulseIndices.add(i));
+            return;
+          }
+        }
+      }
+
       if (Math.abs(sumPulse - bAmt) < 0.05) {
         const matchedPulseItems = candidatePulseIndices.map((i) => cleanPulse[i]);
         matchedPairs.push({
@@ -401,8 +548,7 @@ export function buildAlignedComparison(bankItems = [], pulseItems = [], options 
   cleanPulse.forEach((p, pIdx) => {
     if (usedPulseIndices.has(pIdx)) return;
     const pAmt = parseAmt(p.amount);
-    const pClient = String(p.client || "").trim();
-    if (!pClient || pAmt <= 0) return;
+    if (getPulseMatchNames(p).length === 0 || pAmt <= 0) return;
 
     const candidateBankIndices = [];
     let sumBank = 0;
@@ -411,7 +557,7 @@ export function buildAlignedComparison(bankItems = [], pulseItems = [], options 
       const bAmt = parseAmt(b.inAmt || b.outAmt || b.amount);
       if (bAmt <= 0) return;
       const bPayee = b.payee || b.particulars || "";
-      if (bPayee && namesMatch(bPayee, pClient)) {
+      if (bPayee && pulseMatchesPayee(p, bPayee)) {
         candidateBankIndices.push(bIdx);
         sumBank += bAmt;
       }
@@ -472,7 +618,7 @@ export function buildAlignedComparison(bankItems = [], pulseItems = [], options 
           if (!isSettledPulseItem(p) || pAmt <= 0) {
             allSettledAndPositive = false;
           }
-          if (namesMatch(bPayee, p.client) || hasExplicitRefToken(b, ref)) {
+          if (pulseMatchesPayee(p, bPayee) || hasExplicitRefToken(b, ref)) {
             hasPayeeOrExplicitRef = true;
           }
           candidatePulseIndices.push(pIdx);
@@ -516,7 +662,7 @@ export function buildAlignedComparison(bankItems = [], pulseItems = [], options 
       const bRefs = getBankRefs(b);
       if (!bRefs.includes(pRef)) return;
       const bPayee = b.payee || b.particulars || "";
-      if (namesMatch(bPayee, p.client) || hasExplicitRefToken(b, pRef)) {
+      if (pulseMatchesPayee(p, bPayee) || hasExplicitRefToken(b, pRef)) {
         candidateBankIndices.push(bIdx);
         sumBank += bAmt;
       }
@@ -554,7 +700,7 @@ export function buildAlignedComparison(bankItems = [], pulseItems = [], options 
       if (pAmt <= 0) return;
       const pRef = getPulseRef(p);
       if (!pRef || !bRefs.includes(pRef)) return;
-      if (!namesMatch(bPayee, p.client) && !hasExplicitRefToken(b, pRef)) return;
+      if (!pulseMatchesPayee(p, bPayee) && !hasExplicitRefToken(b, pRef)) return;
 
       const diff = Math.abs(bAmt - pAmt);
       if (diff >= 0.05 && diff / pAmt <= maxVariancePct && diff < bestDiff) {
@@ -626,10 +772,21 @@ export function summarizeSettlementVariances(comparison, type = "revenue") {
   const items = variancePairs.map((pair) => {
     const bankArr = Array.isArray(pair.bank) ? pair.bank : [pair.bank];
     const pulseArr = Array.isArray(pair.pulse) ? pair.pulse : [pair.pulse];
+    const firstPulse = pulseArr[0];
+    const hasPulseParty = Boolean(
+      firstPulse &&
+      (String(firstPulse.client || "").trim() ||
+        (type === "contractors" && parseContractorDescription(firstPulse.description).vendorName) ||
+        (type === "direct_costs" && parseContractorDescription(firstPulse.type || firstPulse.description).vendorName))
+    );
+    const pulseHeader = hasPulseParty ? getPulseCardDisplay(firstPulse, type).header : "";
     const clientOrPayee = String(
-      pulseArr[0]?.client || bankArr[0]?.payee || bankArr[0]?.particulars || (type === "revenue" ? "Customer" : "Supplier")
+      pulseHeader || bankArr[0]?.payee || bankArr[0]?.particulars || (type === "revenue" ? "Customer" : "Supplier")
     ).trim();
-    const ref = String(pulseArr[0]?.ref || bankArr[0]?.ref || "").trim();
+    const rawPulseRef = String(firstPulse?.ref || "").trim();
+    const ref = String(
+      (rawPulseRef && !isUuidLikeRef(rawPulseRef) ? rawPulseRef : "") || bankArr[0]?.ref || rawPulseRef
+    ).trim();
     return {
       clientOrPayee,
       ref,

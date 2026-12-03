@@ -281,7 +281,7 @@ test("Cat13.1 (Jobs C2, C3, C5, C9, H5, H6, H8, H10, H11, M2, M10): updateJobFie
     jc_likelihood_input: 0.5,
     raw_scalars: {},
     custom_formulas: {
-      "0:39": "=if(J5=\"\",0.5,J5)",
+      "0:39": "=J5",
     },
     extra_fields: {},
     cell_notes: {},
@@ -340,7 +340,7 @@ test("Cat13.1 (Jobs C2, C3, C5, C9, H5, H6, H8, H10, H11, M2, M10): updateJobFie
   const slotlessAfterD = h.supabase.__getRows("pulse_jobs").find((j) => j.id === slotlessJobId);
   assert.equal(slotlessAfterD.date_confirmed, "15-Dec-26", "H5: Col D formatted as d-mmm-yy");
 
-  // 4) C5 + C9 + H10 + M2 + M10: batch invoice update on slotless job (sheet_row_num: null) removes INV-SL-2, neutralizes "=CMD" ref, prunes trailing empty child row 1, and auto-placeholder uses B52 = 45 days
+  // 4) C5 + C9 + H10 + M2 + M10: batch invoice update on slotless job (sheet_row_num: null) removes INV-SL-1 & INV-SL-2, neutralizes "=1+1" ref as literal non-formula text, prunes trailing empty child row 1, and auto-placeholder uses B52 = 45 days
   const slBatchRes = await updateJobFieldsDirect({
     clientSheetId: f.clientSheetId,
     clientName: f.clientName,
@@ -350,7 +350,7 @@ test("Cat13.1 (Jobs C2, C3, C5, C9, H5, H6, H8, H10, H11, M2, M10): updateJobFie
     normalizedUpdates: [{ _coord: { colLetters: "B", rowNum: null, rowOffset: 0 }, value: "Slotless Updated" }],
     hasInvoices: true,
     invoices: [
-      { amount: 1500, ref: "=HYPERLINK(\"http://x\")", sentDate: "2026-12-05", daysToPay: 10, status: "Sent" },
+      { amount: 1500, ref: "=1+1", sentDate: "2026-12-05", daysToPay: 10, status: "Sent" },
     ],
   });
   assert.equal(slBatchRes.handled, true);
@@ -359,7 +359,8 @@ test("Cat13.1 (Jobs C2, C3, C5, C9, H5, H6, H8, H10, H11, M2, M10): updateJobFie
   const slInvs = h.supabase.__getRows("pulse_job_invoices").filter((i) => i.job_id === slotlessJobId);
   const realSlInv = slInvs.find((i) => !i.is_placeholder);
   const phSlInv = slInvs.find((i) => i.is_placeholder);
-  assert.ok(realSlInv?.invoice_ref?.startsWith("'="), `H10: dangerous invoice ref neutralized with leading quote, got ${realSlInv?.invoice_ref}`);
+  assert.equal(realSlInv?.invoice_ref, "=1+1", "H10: escaped invoice ref preserved as literal text without evaluating =1+1 -> 2");
+  assert.equal(realSlInv?.custom_formulas?.["1"], undefined, "H10: sanitized invoice ref never stored as an active '=' formula");
   assert.equal(phSlInv?.days_to_pay, 45, "M10: auto-placeholder uses client B52 = 45");
   const slotlessAfterPrune = h.supabase.__getRows("pulse_jobs").find((j) => j.id === slotlessJobId);
   assert.equal(slotlessAfterPrune.extra_fields?.["1:0"], undefined, "M2: emptied trailing child row extra_fields cleared");

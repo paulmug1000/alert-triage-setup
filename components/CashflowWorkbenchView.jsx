@@ -6,6 +6,8 @@ import {
   formatDateDMmmYy,
   buildAlignedComparison,
   summarizeSettlementVariances,
+  getPulseCardDisplay,
+  formatPulseRefLabel,
 } from "../utils/cashflowComparisonHelpers";
 export { buildAlignedComparison, summarizeSettlementVariances };
 
@@ -132,10 +134,6 @@ function AlignedBreakdownView({
     if (outVal > 0) return outVal;
     if (inVal > 0) return -inVal;
     return b?.amount || 0;
-  };
-  const getPulseDesc = (p) => {
-    if (type === "contractors") return `${p.client || "Client"} — ${p.description || p.job || "Contractor payment"}`;
-    return `${p.client || "Client"} — ${p.job || "Job"}`;
   };
 
   const renderBankStatusBadge = (pair, isSum = false) => {
@@ -357,7 +355,11 @@ function AlignedBreakdownView({
                         </div>
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "11px", color: "#64748b", marginTop: "2px", gap: "6px", flexWrap: "wrap" }}>
                           <span>
-                            Combined match to {Array.isArray(pair.pulse) ? (pair.pulse[0]?.ref ? `Inv ${pair.pulse[0].ref}` : "Pulse items") : (pair.pulse.ref ? `Inv ${pair.pulse.ref}` : "Pulse item")}
+                            Combined match to {formatPulseRefLabel(
+                              Array.isArray(pair.pulse) ? pair.pulse[0] : pair.pulse,
+                              type,
+                              Array.isArray(pair.pulse) ? "Pulse items" : "Pulse item"
+                            )}
                           </span>
                           {renderBankStatusBadge(pair, true)}
                         </div>
@@ -405,7 +407,7 @@ function AlignedBreakdownView({
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
                           <div>
                             <span style={{ fontWeight: "700", fontSize: "12px", color: "#1e293b" }}>
-                              {pair.pulse[0]?.client || "Multiple items"}
+                              {getPulseCardDisplay(pair.pulse[0], type).header || "Multiple items"}
                             </span>
                             <span style={{ display: "inline-block", marginLeft: "6px", fontSize: "10px", background: "#dbeafe", color: "#1e40af", padding: "1px 5px", borderRadius: "4px", fontWeight: "700" }}>
                               {pair.pulse.length} items
@@ -416,38 +418,56 @@ function AlignedBreakdownView({
                           </span>
                         </div>
                         <div style={{ display: "flex", flexDirection: "column", gap: "3px", background: "rgba(255,255,255,0.7)", padding: "4px 6px", borderRadius: "4px", border: "1px solid rgba(0,0,0,0.06)" }}>
-                          {pair.pulse.map((p, pIdx) => (
-                            <div key={pIdx} style={{ display: "flex", justifyContent: "space-between", fontSize: "11px", color: "#475569" }}>
-                              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginRight: "8px" }} title={p.job || p.description}>
-                                {p.job || p.description || (p.ref ? `Inv ${p.ref}` : "Pulse item")}
-                              </span>
-                              <strong style={{ color: "#1e293b", whiteSpace: "nowrap" }}>{formatAmount2DP(p.amount) || "£0.00"}</strong>
-                            </div>
-                          ))}
+                          {pair.pulse.map((p, pIdx) => {
+                            const itemDisplay = getPulseCardDisplay(p, type);
+                            const lineLabel = type === "contractors"
+                              ? (itemDisplay.subtext || itemDisplay.header)
+                              : (p.job || p.description || formatPulseRefLabel(p, type, "Pulse item"));
+                            return (
+                              <div key={pIdx} style={{ display: "flex", justifyContent: "space-between", fontSize: "11px", color: "#475569" }}>
+                                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginRight: "8px" }} title={lineLabel}>
+                                  {lineLabel}
+                                </span>
+                                <strong style={{ color: "#1e293b", whiteSpace: "nowrap" }}>{formatAmount2DP(p.amount) || "£0.00"}</strong>
+                              </div>
+                            );
+                          })}
                         </div>
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "11px", color: "#64748b", marginTop: "2px", gap: "6px", flexWrap: "wrap" }}>
                           <span>
-                            {pair.pulse[0]?.ref ? `Inv ${pair.pulse[0].ref}` : "Combined Pulse items"} • {pair.pulse[0]?.status || "Paid"}
+                            {formatPulseRefLabel(pair.pulse[0], type, type === "contractors" ? "Combined contractor bill" : "Combined Pulse items")} • {pair.pulse[0]?.status || "Paid"}
                           </span>
                           {renderPulseStatusBadge(pair, true)}
                         </div>
                       </div>
-                    ) : (
-                      <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
-                          <span style={{ fontWeight: "600", fontSize: "12px", color: "#1e293b", wordBreak: "break-word" }}>
-                            {getPulseDesc(pair.pulse)}
-                          </span>
-                          <span style={{ fontWeight: "700", fontSize: "12px", color: pulseTheme.text, whiteSpace: "nowrap" }}>
-                            {formatAmount2DP(pair.pulse.amount) || "£0.00"}
-                          </span>
+                    ) : (() => {
+                      const display = getPulseCardDisplay(pair.pulse, type);
+                      return (
+                        <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
+                            <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+                              <span style={{ fontWeight: "700", fontSize: "12px", color: "#1e293b", wordBreak: "break-word" }}>
+                                {display.header}
+                              </span>
+                              {display.subtext && (
+                                <span style={{ fontSize: "11px", color: "#64748b", marginTop: "1px", wordBreak: "break-word" }}>
+                                  {display.subtext}
+                                </span>
+                              )}
+                            </div>
+                            <span style={{ fontWeight: "700", fontSize: "12px", color: pulseTheme.text, whiteSpace: "nowrap" }}>
+                              {formatAmount2DP(pair.pulse.amount) || "£0.00"}
+                            </span>
+                          </div>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "11px", color: "#64748b", marginTop: "4px", gap: "6px", flexWrap: "wrap" }}>
+                            <span>
+                              {formatPulseRefLabel(pair.pulse, type, type === "contractors" ? "Contractor bill" : "Pulse item")} • {pair.pulse.status || "Paid"}
+                            </span>
+                            {renderPulseStatusBadge(pair, false)}
+                          </div>
                         </div>
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "11px", color: "#64748b", marginTop: "4px", gap: "6px", flexWrap: "wrap" }}>
-                          <span>{pair.pulse.ref ? `Inv ${pair.pulse.ref}` : "Pulse item"} • {pair.pulse.status || "Paid"}</span>
-                          {renderPulseStatusBadge(pair, false)}
-                        </div>
-                      </div>
-                    )}
+                      );
+                    })()}
                   </div>
                 </div>
               );
@@ -536,24 +556,34 @@ function AlignedBreakdownView({
                   ✓ All pulse items matched
                 </div>
               ) : (
-                unmatchedPulse.map((p, i) => (
-                  <div key={i} style={{ padding: "8px 10px", background: "#fff1f2", border: "1px solid #fecdd3", borderRadius: "6px" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-                      <span style={{ fontWeight: "600", fontSize: "12px", color: "#1e293b" }}>
-                        {getPulseDesc(p)}
-                      </span>
-                      <span style={{ fontWeight: "700", fontSize: "12px", color: "#e11d48" }}>
-                        {formatAmount2DP(p.amount) || "£0.00"}
-                      </span>
+                unmatchedPulse.map((p, i) => {
+                  const display = getPulseCardDisplay(p, type);
+                  return (
+                    <div key={i} style={{ padding: "8px 10px", background: "#fff1f2", border: "1px solid #fecdd3", borderRadius: "6px" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
+                        <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+                          <span style={{ fontWeight: "700", fontSize: "12px", color: "#1e293b", wordBreak: "break-word" }}>
+                            {display.header}
+                          </span>
+                          {display.subtext && (
+                            <span style={{ fontSize: "11px", color: "#64748b", marginTop: "1px", wordBreak: "break-word" }}>
+                              {display.subtext}
+                            </span>
+                          )}
+                        </div>
+                        <span style={{ fontWeight: "700", fontSize: "12px", color: "#e11d48", whiteSpace: "nowrap" }}>
+                          {formatAmount2DP(p.amount) || "£0.00"}
+                        </span>
+                      </div>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "11px", color: "#64748b", marginTop: "6px" }}>
+                        <span>{formatPulseRefLabel(p, type, type === "contractors" ? "Contractor bill" : "Invoice")} • {p.status || "Paid"}</span>
+                        <span style={{ padding: "2px 6px", background: "#fee2e2", color: "#991b1b", borderRadius: "4px", fontSize: "10px", fontWeight: "700", border: "1px solid #fca5a5" }}>
+                          Unmatched
+                        </span>
+                      </div>
                     </div>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "11px", color: "#64748b", marginTop: "6px" }}>
-                      <span>{p.ref ? `Inv ${p.ref}` : "Invoice"} • {p.status || "Paid"}</span>
-                      <span style={{ padding: "2px 6px", background: "#fee2e2", color: "#991b1b", borderRadius: "4px", fontSize: "10px", fontWeight: "700", border: "1px solid #fca5a5" }}>
-                        Unmatched
-                      </span>
-                    </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

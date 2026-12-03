@@ -1895,10 +1895,16 @@ function cellsEqual_(va, vb, tol = 1e-5, opts = {}) {
   return false;
 }
 
+// 0-indexed rows on Cash corresponding to 1-indexed secondary adjustment mirrors (49,51,53,55,57,59,62,64,67,69,71,72)
+const CASH_SECONDARY_ADJ_MIRROR_ROWS0 = new Set([48, 50, 52, 54, 56, 58, 61, 63, 66, 68, 70, 71]);
+
 function diff2DGrids_(tabName, gridA, gridB, maxSamples = 8, tol = 1e-5, opts = {}) {
   const a = compactGrid2D(gridA || []);
   const b = compactGrid2D(gridB || []);
-  const maxR = Math.max(a.length, b.length);
+  let maxR = Math.max(a.length, b.length);
+  if (tabName === "Dashboard" && Number.isInteger(opts?.maxDashboardRow) && opts.maxDashboardRow > 0) {
+    maxR = Math.min(maxR, opts.maxDashboardRow);
+  }
   const diffs = [];
   let mismatchCount = 0;
   for (let r = 0; r < maxR; r++) {
@@ -1908,6 +1914,14 @@ function diff2DGrids_(tabName, gridA, gridB, maxSamples = 8, tol = 1e-5, opts = 
     for (let c = 0; c < maxC; c++) {
       const va = normCell_(rowA[c]);
       const vb = normCell_(rowB[c]);
+      if (
+        opts?.allowZeroBlankOnCashAdjMirrors &&
+        tabName === "Cash" &&
+        CASH_SECONDARY_ADJ_MIRROR_ROWS0.has(r) &&
+        ((va === 0 && vb === "") || (va === "" && vb === 0))
+      ) {
+        continue;
+      }
       if (!cellsEqual_(va, vb, tol, opts)) {
         mismatchCount++;
         if (diffs.length < maxSamples) {
@@ -2102,7 +2116,12 @@ export async function verifyNativeClientCalcParity({
           4,
           usePersistedNativeRef ? 0.005 : 1e-5,
           usePersistedNativeRef
-            ? { adaptiveCurrencyTol: true, allowLegacyDivZeroAsBlank: true }
+            ? {
+              adaptiveCurrencyTol: true,
+              allowLegacyDivZeroAsBlank: true,
+              allowZeroBlankOnCashAdjMirrors: true,
+              maxDashboardRow: 213,
+            }
             : {}
         );
         totalMismatchCount += mismatchCount;

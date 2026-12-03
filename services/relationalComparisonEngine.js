@@ -3054,6 +3054,20 @@ function normalizeDiscrepancyRowForInsert_(r = {}, defaultComputedAt = new Date(
   };
 }
 
+function buildDiscrepancyDomainWriteRows_(domainResult, computedAt) {
+  const flaggedRows = Array.isArray(domainResult?.flaggedRows) ? domainResult.flaggedRows : [];
+  const baseMeta = domainResult?.meta && typeof domainResult.meta === "object" ? domainResult.meta : {};
+  const metaWithCount = {
+    ...baseMeta,
+    app_snapshot: {
+      ...(baseMeta.app_snapshot && typeof baseMeta.app_snapshot === "object" ? baseMeta.app_snapshot : {}),
+      persistedFlaggedCount: flaggedRows.length,
+    },
+  };
+  // Write meta LAST so an interrupted chunk leaves meta missing and triggers automatic self-heal.
+  return [...flaggedRows, metaWithCount].map((r) => ({ ...r, computed_at: computedAt }));
+}
+
 async function replaceDomainDiscrepanciesRows_(supabase, clientId, domain, crmMode, rows) {
   let delQuery = supabase
     .from("pulse_discrepancies")
@@ -3068,9 +3082,14 @@ async function replaceDomainDiscrepanciesRows_(supabase, clientId, domain, crmMo
 
   if (!Array.isArray(rows) || rows.length === 0) return;
   const fallbackComputedAt = new Date().toISOString();
-  for (let i = 0; i < rows.length; i += 250) {
-    const chunk = rows.slice(i, i + 250).map((r) => normalizeDiscrepancyRowForInsert_(r, fallbackComputedAt));
-    const { error: insErr } = await supabase.from("pulse_discrepancies").insert(chunk);
+  const CHUNK_SIZE = 500;
+  for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
+    const chunk = rows.slice(i, i + CHUNK_SIZE).map((r) => normalizeDiscrepancyRowForInsert_(r, fallbackComputedAt));
+    let { error: insErr } = await supabase.from("pulse_discrepancies").insert(chunk);
+    if (insErr) {
+      await new Promise((r) => setTimeout(r, 300));
+      ({ error: insErr } = await supabase.from("pulse_discrepancies").insert(chunk));
+    }
     if (insErr) throw new Error(`Failed inserting pulse_discrepancies (${domain}/${crmMode}): ${insErr.message}`);
   }
 }
@@ -3116,7 +3135,7 @@ export async function computeAndPersistRelationalDiscrepancies(
         invCompSeed: loaded.seedTabs.InvComp || [],
         confirmedJobsByRow: loaded.confirmedJobsByRow,
       });
-      const rowsToWrite = [invRes.meta, ...invRes.flaggedRows].map((r) => ({ ...r, computed_at: computedAt }));
+      const rowsToWrite = buildDiscrepancyDomainWriteRows_(invRes, computedAt);
       await replaceDomainDiscrepanciesRows_(supabase, ctx.clientId, "inv", "", rowsToWrite);
       summaryStats.inv = invRes.meta.app_snapshot;
     }
@@ -3135,7 +3154,7 @@ export async function computeAndPersistRelationalDiscrepancies(
         dirCompSeed: loaded.seedTabs.DirComp || [],
         confirmedJobsByRow: loaded.confirmedJobsByRow,
       });
-      const rowsToWrite = [dirRes.meta, ...dirRes.flaggedRows].map((r) => ({ ...r, computed_at: computedAt }));
+      const rowsToWrite = buildDiscrepancyDomainWriteRows_(dirRes, computedAt);
       await replaceDomainDiscrepanciesRows_(supabase, ctx.clientId, "dir", "", rowsToWrite);
       summaryStats.dir = dirRes.meta.app_snapshot;
     }
@@ -3156,7 +3175,7 @@ export async function computeAndPersistRelationalDiscrepancies(
           crmMode: cleanMode,
           jobsByRow: loaded.jobsByRow,
         });
-        const rowsToWrite = [crmRes.meta, ...crmRes.flaggedRows].map((r) => ({ ...r, computed_at: computedAt }));
+        const rowsToWrite = buildDiscrepancyDomainWriteRows_(crmRes, computedAt);
         await replaceDomainDiscrepanciesRows_(supabase, ctx.clientId, "crm", cleanMode, rowsToWrite);
         summaryStats[`crm_${cleanMode.toLowerCase()}`] = crmRes.meta.app_snapshot;
       }
@@ -3249,8 +3268,25 @@ export async function loadRelationalDiscrepancies(
     else if (!side || r.side === side) rows.push(r);
   }
 
-  // Fallback self-heal if table is empty for this domain/crmMode yet
-  if (!metaRow && !_didSelfHeal) {
+  // Fallback self-heal if table is empty for this domain/crmMode yet OR snapshot was partially truncated mid-chunk
+  const snap = metaRow?.app_snapshot && typeof metaRow.app_snapshot === "object" ? metaRow.app_snapshot : {};
+  const legacyMinFlagged =
+    domain === "inv"
+      ? Number(snap.invDiscrepancyCount || 0) + Number(snap.rightDiscrepancyCount || 0)
+      : domain === "dir"
+        ? Number(snap.dirDiscrepancyCount || 0) + Number(snap.rightDiscrepancyCount || 0)
+        : domain === "crm"
+          ? Number(snap.crmDiscrepancyCount || 0)
+          : 0;
+  const expectedMinFlagged = Number.isInteger(snap.persistedFlaggedCount)
+    ? snap.persistedFlaggedCount
+    : legacyMinFlagged;
+  const isTruncatedSnapshot =
+    !side &&
+    onlyFlagged &&
+    Number.isInteger(expectedMinFlagged) &&
+    expectedMinFlagged > rows.length;
+  if ((!metaRow || isTruncatedSnapshot) && !_didSelfHeal) {
     const computeRes = await computeAndPersistRelationalDiscrepancies(ctx, {
       domains: [domain],
       ...(domain === "crm" ? { crmModes: [crmMode || "Pipeline"] } : {}),

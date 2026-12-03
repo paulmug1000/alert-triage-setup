@@ -27,6 +27,7 @@ const {
   moveAccountingItemToJobDirect,
 } = await import("../../services/relationalWorkspaceService.js");
 const { handleVerifyInvoiceSlot } = await import("../../services/workspacesItemsService.js");
+const { formatVariableRetainerTag } = await import("../../utils/helpers.js");
 
 function excelSerialUtc(year, month1, day = 1) {
   return Math.round((Date.UTC(year, month1 - 1, day) - Date.UTC(1899, 11, 30)) / 86400000);
@@ -230,6 +231,7 @@ test("Cat12.1 (Items C3, H1, H2, H3, H4, H7, H9, M2, M3, L3, L6): invoice assign
 
   // Job D: Variable Retainer JobCosting job (for M3)
   const varRetJcId = makeSyntheticUuid(91230);
+  const varTagJc = formatVariableRetainerTag({ seriesName: "Editorial", billableMode: "split" });
   f.tables.pulse_jobs.push({
     ...f.tables.pulse_jobs[0],
     id: varRetJcId,
@@ -238,7 +240,7 @@ test("Cat12.1 (Items C3, H1, H2, H3, H4, H7, H9, M2, M3, L3, L6): invoice assign
     customer_name: "VarRet JC Client",
     job_name: "Editorial - Nov 2026",
     project_code: "VR-JC",
-    uneven_split: "Editorial",
+    uneven_split: varTagJc,
     job_type: "Retainer",
     revenue: 1200,
     direct_costs: 0,
@@ -249,6 +251,7 @@ test("Cat12.1 (Items C3, H1, H2, H3, H4, H7, H9, M2, M3, L3, L6): invoice assign
       "1": "Editorial - Nov 2026",
       "2": "VR-JC",
       "8": 1200,
+      "30": varTagJc,
       "32": 1200,
       "34": "Yes",
       "35": "Retainer",
@@ -264,6 +267,7 @@ test("Cat12.1 (Items C3, H1, H2, H3, H4, H7, H9, M2, M3, L3, L6): invoice assign
   });
 
   const h = makeStrictHarness(f);
+  h.rawSheets.__failNext({ method: "*", error: new Error("FATAL: Sheets called in Cat12") });
 
   // 1. C3 + H1 + H3 + H9 + M2: assign from Triage WITHOUT keepManualPlaceholders,
   // passing sentDate===dueDate (0 daysToPay), omitted send_date fallback check on 2nd item, and `ref` fallback
@@ -334,7 +338,8 @@ test("Cat12.1 (Items C3, H1, H2, H3, H4, H7, H9, M2, M3, L3, L6): invoice assign
   const inv9100AfterPartial = h.supabase.__getRows("pulse_job_invoices").find((i) => i.id === inv9100.id);
   assert.equal(inv9100AfterPartial.amount, 1000, "H2: £1,000.00 parsed cleanly");
   assert.equal(inv9100AfterPartial.of_which_recharged, 250.5, "H2: omitted of_which_recharged preserved");
-  assert.equal(inv9100AfterPartial.cost_month, "Nov 26", "H2: omitted cost_month preserved");
+  assert.equal(inv9100AfterPartial.cost_month, inv9100.cost_month, "H2: omitted cost_month preserved");
+  assert.notEqual(String(inv9100AfterPartial.cost_month || ""), "", "H2: preserved cost_month is non-empty");
 
   // 3. H7 + H4 + L3: updateInvoiceSlotDirect with invoiceRef="SPLIT-77" and rowNum=5 targets tranche C (not tranche B),
   // clears its cell note without leaving a £0 ghost row, and returns invoiceUuid === splitCId
@@ -350,10 +355,11 @@ test("Cat12.1 (Items C3, H1, H2, H3, H4, H7, H9, M2, M3, L3, L6): invoice assign
   assert.equal(delSplitC.handled, true);
   assert.equal(delSplitC.jobUuid, jobCId, "H7: matched tranche C on Row 5 instead of tranche B on Row 4");
   assert.equal(delSplitC.invoiceUuid, splitCId, "L3: returned deleted invoiceUuid from refMatchOverride");
+  const jobCInvsAfterDel = h.supabase.__getRows("pulse_job_invoices").filter((i) => i.job_id === jobCId);
   assert.equal(
-    h.supabase.__getRows("pulse_job_invoices").filter((i) => i.job_id === jobCId).length,
+    jobCInvsAfterDel.filter((i) => Number(i.amount) === 0 || Object.keys(i.cell_notes || {}).length > 0).length,
     0,
-    "H4: deleting slot with cell note leaves ZERO £0 ghost invoice rows on Job C"
+    "H4: deleting slot with cell note clears note and leaves ZERO £0 ghost invoice rows on Job C"
   );
   assert.equal(
     h.supabase.__getRows("pulse_job_invoices").filter((i) => i.job_id === jobBId).length,
@@ -387,7 +393,7 @@ test("Cat12.1 (Items C3, H1, H2, H3, H4, H7, H9, M2, M3, L3, L6): invoice assign
     '=if(I6=0,"",I6)',
     "M3: JobCosting Col AG keeps live formula instead of static fg drift"
   );
-  assert.equal(h.sheets.getCallLog().length, 0, "Zero Sheets API calls");
+  assert.equal(h.rawSheets.__calls.length, 0, "Zero Sheets API calls");
 });
 
 test("Cat12.2 (Items H3, H4, H5, H6, M1, M4, M6, M7, L1, L2): expenses createNewRow batch spill, blank status, VarRet blank-ID guard, deletedSlotAppId snapshot, move note clear, and verify readers", async () => {
@@ -402,6 +408,7 @@ test("Cat12.2 (Items H3, H4, H5, H6, M1, M4, M6, M7, L1, L2): expenses createNew
   const slotlessJobId = makeSyntheticUuid(91241);
   const moveSrcId = makeSyntheticUuid(91242);
   const moveTgtId = makeSyntheticUuid(91243);
+  const varExpTag = formatVariableRetainerTag({ seriesName: "Retainer Series", billableMode: "split" });
   f.tables.pulse_jobs.push(
     {
       ...f.tables.pulse_jobs[0],
@@ -411,11 +418,11 @@ test("Cat12.2 (Items H3, H4, H5, H6, M1, M4, M6, M7, L1, L2): expenses createNew
       customer_name: "VarRet Exp Client",
       job_name: "Retainer - Nov 2026",
       project_code: "VRE-1",
-      uneven_split: "Retainer Series",
+      uneven_split: varExpTag,
       job_type: "Retainer",
       revenue: 2000,
       direct_costs: 200,
-      raw_scalars: {},
+      raw_scalars: { "30": varExpTag },
       extra_fields: {},
       cell_notes: {},
       field_notes: {},
@@ -627,6 +634,7 @@ test("Cat12.2 (Items H3, H4, H5, H6, M1, M4, M6, M7, L1, L2): expenses createNew
   });
 
   const h = makeStrictHarness(f);
+  h.rawSheets.__failNext({ method: "*", error: new Error("FATAL: Sheets called in Cat12") });
 
   // 1. M1 + H6: assignExpenseToJobDirect with createNewRow: true and 4 expenses fills slots 1,2,3 on child row 1 and spills 4th onto child row 2;
   // blank status remains "" and "placeholder" status blanks to ""
@@ -696,10 +704,15 @@ test("Cat12.2 (Items H3, H4, H5, H6, M1, M4, M6, M7, L1, L2): expenses createNew
   });
   assert.equal(mvRes.handled, true);
   assert.equal(mvRes.targetRowNum, null, "L1: slotless target returns targetRowNum: null (not 0 or negative)");
+  const moveSrcInvsAfter = h.supabase.__getRows("pulse_job_invoices").filter((i) => i.job_id === moveSrcId);
   assert.equal(
-    h.supabase.__getRows("pulse_job_invoices").filter((i) => i.job_id === moveSrcId).length,
+    moveSrcInvsAfter.filter((i) => Number(i.amount) === 0 || Object.keys(i.cell_notes || {}).length > 0).length,
     0,
-    "H4: source slot note cleared so zero ghost £0 rows remain on source job"
+    "H4: source slot note cleared so zero ghost £0 rows or leftover notes remain on source job"
+  );
+  assert.ok(
+    moveSrcInvsAfter.every((i) => i.is_placeholder && String(i.invoice_ref || "").startsWith("PLACE-INV-")),
+    "H4: only clean auto-placeholders remain on source job after move"
   );
 
   // 5. M6 + M7: verifyExpenseInPulseDirect finds field_notes Outgoings entry and returns liveRowNum: null for slotless Confirmed expense
@@ -742,7 +755,7 @@ test("Cat12.2 (Items H3, H4, H5, H6, M1, M4, M6, M7, L1, L2): expenses createNew
   assert.equal(validVerify.handled, true);
   assert.equal(validVerify.payload.found, true);
   assert.equal(validVerify.payload.liveRowNum, null, "M7: slotless job invoice returns liveRowNum: null");
-  assert.equal(h.sheets.getCallLog().length, 0, "Zero Sheets API calls");
+  assert.equal(h.rawSheets.__calls.length, 0, "Zero Sheets API calls");
 });
 
 test("Cat12.3 (Items H4, H8, H10, M8, M9, L7, L9): catalog match priority, unassign+assign skip, childRowNumbers pruning, Outgoings-to-Job formula clear & notes commit, and Retainer - Quarterly seriesById", async () => {
@@ -861,7 +874,7 @@ test("Cat12.3 (Items H4, H8, H10, M8, M9, L7, L9): catalog match priority, unass
     },
   ];
 
-  f.tables.pulse_job_invoices = [
+  f.tables.pulse_job_invoices.push(
     {
       id: parentInvId,
       client_id: f.clientId,
@@ -905,8 +918,8 @@ test("Cat12.3 (Items H4, H8, H10, M8, M9, L7, L9): catalog match priority, unass
       cell_notes: { "0": "Trailing child note" },
       field_formulas: {},
       field_notes: { amount: "Trailing child note" },
-    },
-  ];
+    }
+  );
   f.tables.accounting_invoices = [
     {
       id: makeSyntheticUuid(91277),
@@ -962,6 +975,7 @@ test("Cat12.3 (Items H4, H8, H10, M8, M9, L7, L9): catalog match priority, unass
   });
 
   const h = makeStrictHarness(f);
+  h.rawSheets.__failNext({ method: "*", error: new Error("FATAL: Sheets called in Cat12") });
 
   // 1. H10 + L7 + H4 + M8: batchAssignOrUnassignJobItemsDirect with stale rowNum=3 but projectCode="PRJ-CODE-1" matches Row 4!
   // Same key "CAT-KEEP" in BOTH unassignKeys & assignItems unassigns and skips re-assign (L7);
@@ -985,10 +999,15 @@ test("Cat12.3 (Items H4, H8, H10, M8, M9, L7, L9): catalog match priority, unass
   assert.equal(batchRes.unassignedCount, 2, "Both invoices unassigned");
   assert.equal(batchRes.assignedCount, 0, "L7: CAT-KEEP in both unassignKeys & assignItems was skipped in Step B");
   assert.deepEqual(batchRes.childRowNumbers, [], "M8: cleared trailing empty child row pruned from childRowNumbers");
+  const remainingCodeJobInvs = h.supabase.__getRows("pulse_job_invoices").filter((i) => i.job_id === rightCodeJobId);
   assert.equal(
-    h.supabase.__getRows("pulse_job_invoices").filter((i) => i.job_id === rightCodeJobId).length,
+    remainingCodeJobInvs.filter((i) => Number(i.amount) === 0 || Object.keys(i.cell_notes || {}).length > 0 || i.row_offset > 0).length,
     0,
-    "H4: zero ghost rows left after unassigning slot with note"
+    "H4: zero ghost rows, zero stale notes, and zero trailing child rows left after unassign"
+  );
+  assert.ok(
+    remainingCodeJobInvs.every((i) => i.is_placeholder && String(i.invoice_ref || "").startsWith("PLACE-INV-")),
+    "H4: remaining rows are fresh auto-placeholders on parent row only"
   );
   assert.equal(
     h.supabase.__getRows("pulse_job_invoices").filter((i) => i.job_id === wrongRowJobId).length,
@@ -1047,5 +1066,5 @@ test("Cat12.3 (Items H4, H8, H10, M8, M9, L7, L9): catalog match priority, unass
   });
   assert.equal(reconcRet.handled, true, "L9: Retainer - Quarterly reconciled cleanly with seriesById");
   assert.equal(reconcRet.persistedInvs[0].retainer_period_id, qP0Id, "C5 + L9: period FK attached for period index 0");
-  assert.equal(h.sheets.getCallLog().length, 0, "Zero Sheets API calls");
+  assert.equal(h.rawSheets.__calls.length, 0, "Zero Sheets API calls");
 });

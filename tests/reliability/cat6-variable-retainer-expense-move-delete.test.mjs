@@ -233,8 +233,8 @@ test("moveExpenseToJobDirect and updateExpenseSlotDirect: move synced part-paid 
           start_date: "01-Feb-26",
           end_date: "28-Feb-26",
           raw_scalars: { "30": varTag, "32": 4000, "33": 400, "34": "Yes", "35": "Retainer", "37": "01-Feb-26", "38": "28-Feb-26" },
-          custom_formulas: { "33": "=400" },
-          field_formulas: { directCosts: "=400" },
+          custom_formulas: { "0:33": "=400" },
+          field_formulas: { direct_costs: "=400" },
         },
         {
           id: projJobId,
@@ -272,6 +272,8 @@ test("moveExpenseToJobDirect and updateExpenseSlotDirect: move synced part-paid 
           external_app_id: "BILL-PART-99",
           is_placeholder: false,
           raw_cells: ["Designer Co", 300, "Yes", "10-Jan-26", 30, "Part-paid (paid)", "BILL-PART-99"],
+          cell_notes: { "0": "Check supplier credit" },
+          field_notes: { description: "Check supplier credit" },
         },
         {
           id: expTranche2Id,
@@ -315,7 +317,7 @@ test("moveExpenseToJobDirect and updateExpenseSlotDirect: move synced part-paid 
           col_count: 108,
           base_values_grid: baseValuesGrid,
           formulas_blueprint: baseFormulasGrid,
-          notes_meta: {},
+          notes_meta: { "9:75": "Check supplier credit" },
           blueprint_format_version: 2,
           updated_at: "2026-01-15T00:00:00.000Z",
         },
@@ -379,9 +381,15 @@ test("moveExpenseToJobDirect and updateExpenseSlotDirect: move synced part-paid 
     (e) => e.job_id === m2JobId && String(e.external_app_id || "").trim() === "BILL-PART-99"
   );
   assert.equal(m1RealAfterMove.length, 0, "Source variable retainer month cleared of both tranches");
+  const m1ResidualWithNotesOrZero = expsAfterM2Move.filter(
+    (e) => e.job_id === m1JobId && (Number(e.amount) === 0 || Object.keys(e.cell_notes || {}).length > 0)
+  );
+  assert.equal(m1ResidualWithNotesOrZero.length, 0, "Source month has zero ghost £0 or noted rows after move");
   assert.equal(m2RealAfterMove.length, 2, "Target variable retainer month received both tranches");
+  const m2NotedTranche = m2RealAfterMove.find((e) => e.cell_notes?.["0"] === "Check supplier credit");
+  assert.ok(m2NotedTranche, "Moved expense cell_notes transferred to Month 2");
   const m2JobAfterMove = supabase.__getRows("pulse_jobs").find((j) => j.id === m2JobId);
-  assert.equal(m2JobAfterMove.field_formulas?.directCosts, "=400", "Variable retainer AH formula preserved");
+  assert.equal(m2JobAfterMove.field_formulas?.direct_costs, "=400", "Variable retainer AH formula preserved");
 
   // 2. Move manual placeholder expense from Month 1 -> Website Build Project (testing standard job move + budget update)
   const moveManualToProj = await moveExpenseToJobDirect({
@@ -507,7 +515,7 @@ test("moveExpenseToJobDirect and updateExpenseSlotDirect: move synced part-paid 
   assert.equal(delRepeatRes.handled, true);
   assert.equal(delRepeatRes.success, true);
   assert.equal(delRepeatRes.alreadyDeleted, true);
-  assert.ok(rawSheets);
+  assert.equal(rawSheets.__calls.length, 0, "Zero Google Sheets API calls for pure-relational move/delete");
 });
 
 test("handleMoveExpenseToJob legacy Sheets fallback moves expense from Variable Retainer Month 1 -> Month 2", async () => {

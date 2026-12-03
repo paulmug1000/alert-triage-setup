@@ -360,7 +360,7 @@ function computeScenarioBlock_({
         : rRev - dOh - dSalDel - dSalNon - g13 - g14 - g24 - out6 - out7 - cSumAll - out118 - rMuCos;
       const psBase = scenarioIdx === 1 || !row170ForPsRef ? toNumOrZero(rPrePs) : toNumOrZero(row170ForPsRef[m]);
       rPsTot = profitShareNone ? 0 : psBase * profitSharePct;
-      rPsDel = profitShareNone || salTot === 0 ? "" : rPsTot * (out6 / salTot);
+      rPsDel = salTot === 0 ? "" : rPsTot * (out6 / salTot);
       const rawMu = rRev * a112 - g13 - g14 - dSalDel - out6 - toNumOrZero(rPsDel) - cDel - out120;
       const nextMu = rawMu < 0 ? 0 : rawMu;
       if (Math.abs(nextMu - rMuCos) < 1e-10) {
@@ -374,7 +374,7 @@ function computeScenarioBlock_({
           : rRev - dOh - dSalDel - dSalNon - g13 - g14 - g24 - out6 - out7 - cSumAll - out118 - rMuCos;
         const psBase2 = scenarioIdx === 1 || !row170ForPsRef ? toNumOrZero(rPrePs) : toNumOrZero(row170ForPsRef[m]);
         rPsTot = profitShareNone ? 0 : psBase2 * profitSharePct;
-        rPsDel = profitShareNone || salTot === 0 ? "" : rPsTot * (out6 / salTot);
+        rPsDel = salTot === 0 ? "" : rPsTot * (out6 / salTot);
         break;
       }
       rMuCos = nextMu;

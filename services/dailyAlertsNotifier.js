@@ -880,17 +880,21 @@ function formatParityCellSnippet_(val) {
   return s.length > 80 ? `${s.slice(0, 77)}...` : s;
 }
 
-function normalizeRelationalDbDiff_(suiteLabel, d = {}) {
+export function normalizeRelationalDbDiff_(suiteLabel, d = {}) {
+  const tabSuffix = d.tabName || d.tab || "";
   const cellCoord =
     d.cellKey ||
-    (Number.isInteger(d.r0) && Number.isInteger(d.c0) ? `R${d.r0 + 1}C${d.c0 + 1}` : d.kind || "table");
+    d.cell ||
+    (Number.isInteger(d.r0) && Number.isInteger(d.c0) ? `R${d.r0 + 1}C${d.c0 + 1}` : d.kind || d.rowLabel || "table");
+  const rawExpected = d.expected !== undefined ? d.expected : d.sheetValue;
+  const rawActual = d.actual !== undefined ? d.actual : d.supabaseValue;
   return {
-    tab: `${suiteLabel}${d.tabName ? ` (${d.tabName})` : ""}`,
+    tab: `${suiteLabel}${tabSuffix ? ` (${tabSuffix})` : ""}`,
     cell: cellCoord,
-    rowLabel: d.kind ? `${d.kind} (${cellCoord})` : cellCoord,
-    colLabel: "Grid vs DB",
-    sheetValue: formatParityCellSnippet_(d.expected),
-    supabaseValue: formatParityCellSnippet_(d.actual),
+    rowLabel: d.rowLabel || (d.kind ? `${d.kind} (${cellCoord})` : cellCoord),
+    colLabel: d.colLabel || "Grid vs DB",
+    sheetValue: formatParityCellSnippet_(rawExpected),
+    supabaseValue: formatParityCellSnippet_(rawActual),
   };
 }
 
@@ -1027,13 +1031,13 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
       fetchAllRowsForHealth_(sb, "pulse_jobs", "id, client_id, cell_notes, field_notes", (q) => q.eq("tab_type", "confirmed")),
       pureRelClientIds.length > 0
         ? fetchAllRowsForHealth_(sb, "pulse_job_invoices", "client_id, job_id, cell_notes, field_notes", (q) =>
-            q.in("client_id", pureRelClientIds)
-          )
+          q.in("client_id", pureRelClientIds)
+        )
         : Promise.resolve([]),
       pureRelClientIds.length > 0
         ? fetchAllRowsForHealth_(sb, "pulse_job_expenses", "client_id, job_id, cell_notes, field_notes", (q) =>
-            q.in("client_id", pureRelClientIds)
-          )
+          q.in("client_id", pureRelClientIds)
+        )
         : Promise.resolve([]),
       allClientsRelComp
         ? Promise.resolve({ data: [], error: null })

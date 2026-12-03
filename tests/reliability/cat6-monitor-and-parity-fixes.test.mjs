@@ -1,6 +1,7 @@
-import "./helpers/offline-harness.mjs";
+import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { makeSyntheticUuid, makeClientRowRecord } from "./fixtures/format-v2-snapshots.mjs";
 
 const { computeFyCalendar } = await import("../../services/tenantKeyInfoService.js");
 const { utcYmdToSerial } = await import("../../services/calcEngine/jobVectors.js");
@@ -14,11 +15,50 @@ const {
   computeYear0,
 } = await import("../../services/calcEngine/statementsCalc.js");
 const { projectCashAdjustmentsToGrid } = await import("../../services/relationalInputsService.js");
-const { diffNativeCalcGridsForTest } = await import("../../services/nativeClientCalcService.js");
+const {
+  diffNativeCalcGridsForTest,
+  invalidateClientNativeCalcCache,
+} = await import("../../services/nativeClientCalcService.js");
 const { isSafetyAbortExecLogSummary } = await import("../../services/systemHealthWatchdog.js");
-const { isTestParityClient } = await import("../../services/dailyAlertsNotifier.js");
+const { isTestParityClient, normalizeRelationalDbDiff_ } = await import("../../services/dailyAlertsNotifier.js");
+const {
+  computeAndPersistRelationalDiscrepancies,
+  loadRelationalDiscrepancies,
+  invalidateClientRelationalDiscrepanciesCache,
+} = await import("../../services/relationalComparisonEngine.js");
+const {
+  invalidateMasterEngineCache,
+  resolveSupabaseSheetContext,
+} = await import("../../services/masterEngineService.js");
 
 function makeTki(overrides = {}) {
+  const taxBand25a = {
+    eeNicPrimaryThreshold: 1048,
+    eeNicUel: 4189,
+    eeNicRateMain: 0.08,
+    eeNicMaxMain: (4189 - 1048) * 0.08,
+    eeNicRateAboveUel: 0.02,
+    erNicSecondaryThreshold: 417,
+    erNicRateAboveSt: 0.15,
+    studentLoanThreshold: 2172,
+    studentLoanRate: 0.09,
+    pensionMinThreshold: 520,
+    pensionMaxThreshold: 4189,
+    pensionEeRate: 0.05,
+    pensionErRate: 0.03,
+    payePersonalAllowance: 1047.5,
+    payeBasicLimit: 4189,
+    payeBasicRate: 0.2,
+    payeBasicTaxMax: (4189 - 1047.5) * 0.2,
+    payeHigherLimit: 10428.33,
+    payeHigherRate: 0.4,
+    payeHigherTaxMax: (10428.33 - 4189) * 0.4,
+    payeAdditionalRate: 0.45,
+    payeTaperStart: 8333.33,
+    payeTaperEnd: 10428.33,
+    payeTaperMaxReduction: 1047.5,
+    payeTaperRate: 0.5,
+  };
   return {
     fy_start_date: utcYmdToSerial(2025, 4, 1),
     revenue_or_income_mode: "Revenue",
@@ -35,7 +75,12 @@ function makeTki(overrides = {}) {
     profit_share_accrual: "None",
     profit_share_pct: 0,
     making_up_cos_pct: 0,
-    payroll_tax_tables: { 25: {}, 26: {} },
+    payroll_tax_tables: {
+      "25a": taxBand25a,
+      "26a": { ...taxBand25a },
+      "27a": { ...taxBand25a },
+      "28a": { ...taxBand25a },
+    },
     ...overrides,
   };
 }
@@ -251,13 +296,56 @@ test("3. computeDashboard R172/R210 and computeYear0 R13 match verbatim sheet bl
     },
   });
 
-  // Zero salaries + profitShareNone -> R172/R192/R212 are "" (iferror(x * (0/(0+0)))), not 0
+  // Zero salaries -> R172/R192/R212 are "" (iferror(x * (0/(0+0)))), not 0 (e.g. The Anteroom)
   assert.equal(dash.rows.R172[0], "");
   assert.equal(dash.rows.R192[0], "");
   assert.equal(dash.rows.R212[0], "");
   // legacyStaffRatioRow with rRev === 0 -> "" (iferror(.../0)), not 0
   assert.equal(dash.rows.R190[0], "");
   assert.equal(dash.rows.R210[0], "");
+
+  // When profit_share_accrual = "None" AND salTot > 0 (e.g. Get Better, Incredibble, Rascal, Orinoco),
+  // Google Sheets coerces blank R171 * (Outgoings!G6 / salTot) => 0 (not "").
+  const salWithStaff = computeSalariesRollups({
+    employees: [
+      {
+        employee_name: "Dev",
+        fte_salary: 48000,
+        fte: 1,
+        delivery_pct: 1,
+        start_date: "2024-01-01",
+        end_date: "",
+        sheet_row_num: 4,
+      },
+    ],
+    tenantKeyInfo: tki,
+    fyCalendar,
+  });
+  const outgWithStaff = computeOutgoingsRollups({
+    outgoingItems: [],
+    salariesResult: salWithStaff,
+    calcsRollups: calcs,
+    nbToFindResult: nb,
+    rechargedByMonth: Array(36).fill(0),
+    tenantKeyInfo: tki,
+    fyCalendar,
+  });
+  const perfWithStaff = computePerformance({
+    calcsRollups: calcs,
+    nbToFindResult: nb,
+    outgoingsResult: outgWithStaff,
+    tenantKeyInfo: tki,
+    fyCalendar,
+  });
+  const dashWithStaff = computeDashboard({
+    performanceResult: perfWithStaff,
+    calcsRollups: calcs,
+    outgoingsResult: outgWithStaff,
+    tenantKeyInfo: tki,
+  });
+  assert.equal(dashWithStaff.rows.R172[0], 0, "R172 is 0 when profitShareNone && salTot > 0");
+  assert.equal(dashWithStaff.rows.R192[0], 0, "R192 is 0 when profitShareNone && salTot > 0");
+  assert.equal(dashWithStaff.rows.R212[0], 0, "R212 is 0 when profitShareNone && salTot > 0");
 
   // When Year0Data row 73 does not exist and BE73 sum is 0, R13 matches sheet "" (Rascal Ventures)
   const y0NoR73 = computeYear0({
@@ -298,6 +386,32 @@ test("4. diffNativeCalcGridsForTest applies 0.005 currency tolerance, keeps tigh
     allowLegacyDivZeroAsBlank: true,
   });
   assert.equal(resFail.mismatchCount, 3, "0.017 currency diff, 0.001 ratio diff, and #REF! must all still fail");
+
+  // maxDashboardRow: 213 ignores obsolete rows > 213 (e.g. Beyond the Blueprint R217)
+  const dashPersisted = Array.from({ length: 220 }, () => [""]);
+  const dashRecomputed = Array.from({ length: 220 }, () => [""]);
+  dashPersisted[216] = ["Adjusted income", 3307.54]; // Row 217 (0-indexed 216)
+  dashRecomputed[216] = ["Adjusted income", 1653.77];
+  const resMaxRow = diffNativeCalcGridsForTest("Dashboard", dashPersisted, dashRecomputed, 8, 0.005, {
+    maxDashboardRow: 213,
+  });
+  assert.equal(resMaxRow.mismatchCount, 0, "Legacy Dashboard rows > 213 are ignored when maxDashboardRow=213");
+
+  // allowZeroBlankOnCashAdjMirrors ignores 0 vs "" on Cash row 51 (0-indexed 50), rejects non-zero
+  const cashPersisted = Array.from({ length: 76 }, () => [""]);
+  const cashRecomputed = Array.from({ length: 76 }, () => [""]);
+  cashPersisted[50] = ["Salaries adjustment", 0, 0];
+  cashRecomputed[50] = ["Salaries adjustment", "", ""];
+  const resCashMirrorPass = diffNativeCalcGridsForTest("Cash", cashPersisted, cashRecomputed, 8, 0.005, {
+    allowZeroBlankOnCashAdjMirrors: true,
+  });
+  assert.equal(resCashMirrorPass.mismatchCount, 0, "0 vs '' on Cash R51 mirror is accepted");
+
+  cashRecomputed[50][1] = 250;
+  const resCashMirrorFail = diffNativeCalcGridsForTest("Cash", cashPersisted, cashRecomputed, 8, 0.005, {
+    allowZeroBlankOnCashAdjMirrors: true,
+  });
+  assert.equal(resCashMirrorFail.mismatchCount, 1, "Non-zero Cash R51 diff still fails");
 });
 
 test("5. Watchdog isSafetyAbortExecLogSummary and parity isTestParityClient filter timeout false-positives and APPTEST", () => {
@@ -317,4 +431,209 @@ test("5. Watchdog isSafetyAbortExecLogSummary and parity isTestParityClient filt
   assert.equal(isTestParityClient(" apptest "), true);
   assert.equal(isTestParityClient("Incredibble"), false);
   assert.equal(isTestParityClient("ANRPR"), false);
+});
+
+test("6. normalizeRelationalDbDiff_ preserves Phase 7A sheetValue/supabaseValue and labels instead of 'blank vs blank'", () => {
+  const normalized = normalizeRelationalDbDiff_("Phase 7A discrepancies", {
+    tab: "db_inv",
+    rowLabel: "Persisted count",
+    colLabel: "Rows",
+    sheetValue: "516",
+    supabaseValue: "249",
+  });
+  assert.equal(normalized.tab, "Phase 7A discrepancies (db_inv)");
+  assert.equal(normalized.rowLabel, "Persisted count");
+  assert.equal(normalized.colLabel, "Rows");
+  assert.equal(normalized.sheetValue, "516");
+  assert.equal(normalized.supabaseValue, "249");
+});
+
+test("7. pulse_discrepancies persists meta LAST with persistedFlaggedCount and self-heals truncated snapshots", async () => {
+  const clientId = makeSyntheticUuid(6701);
+  const clientName = "Client Cat6 SelfHeal";
+  const clientSheetId = "sheet-cat6-sh-client";
+  const masterSheetId = "sheet-cat6-sh-master";
+
+  const invHeaders = new Array(85).fill("");
+  invHeaders[0] = "Contact";
+  invHeaders[1] = "Job";
+  invHeaders[5] = "Inv No";
+  invHeaders[6] = "Date";
+  invHeaders[7] = "Due";
+  invHeaders[10] = "Type";
+  invHeaders[14] = "Paid Date";
+  invHeaders[15] = "Status";
+  invHeaders[17] = "Total";
+  invHeaders[18] = "Net";
+  invHeaders[19] = "VAT";
+
+  const confCalcsVals = Array.from({ length: 6 }, () => new Array(190).fill(""));
+  confCalcsVals[0][0] = "Client";
+  confCalcsVals[0][1] = "Job";
+  confCalcsVals[0][41] = "Net";
+  confCalcsVals[0][42] = "Inv No";
+  confCalcsVals[0][43] = "Sent";
+  confCalcsVals[0][45] = "Status";
+  confCalcsVals[0][173] = "Net";
+  confCalcsVals[2][0] = "Acme";
+  confCalcsVals[2][1] = "Project A";
+  confCalcsVals[2][41] = 500;
+  confCalcsVals[2][42] = "INV-MISSING-1";
+  confCalcsVals[2][43] = 46023;
+  confCalcsVals[2][45] = "Sent";
+  confCalcsVals[2][173] = 500;
+
+  const ki = Array.from({ length: 40 }, () => new Array(30).fill(""));
+  ki[3][16] = "Xero";
+  ki[16][1] = 45658;
+
+  const dashRow1 = new Array(90).fill("");
+  dashRow1[76] = "Client";
+  dashRow1[77] = "Job name";
+  dashRow1[78] = "Gross";
+  dashRow1[79] = "Net";
+  dashRow1[80] = "VAT";
+  dashRow1[81] = "Inv No";
+  dashRow1[82] = "Sent Date";
+  dashRow1[83] = "Paid Date";
+  dashRow1[84] = "Status";
+  dashRow1[85] = "Seq";
+
+  const invCompHeader4 = new Array(56).fill("");
+  invCompHeader4[0] = "Client";
+  invCompHeader4[1] = "Job name";
+  invCompHeader4[2] = "Gross";
+  invCompHeader4[5] = "Inv No";
+  invCompHeader4[6] = "Sent Date";
+  invCompHeader4[9] = "Status";
+  invCompHeader4[45] = "Client";
+  invCompHeader4[46] = "Job name";
+  invCompHeader4[47] = "Gross";
+  invCompHeader4[48] = "Net";
+  invCompHeader4[49] = "VAT";
+  invCompHeader4[50] = "Inv No";
+  invCompHeader4[51] = "Sent Date";
+  invCompHeader4[52] = "Paid Date";
+  invCompHeader4[53] = "Status";
+  invCompHeader4[54] = "Seq";
+
+  const invAppHeader1 = ["Contact", "Job", "", "", "", "Inv No", "Date", "Due", "", "", "Type", "", "", "", "Paid Date", "Status", "Sent", "Total", "Net", "VAT"];
+  const invAppHeader2 = new Array(85).fill("");
+  invAppHeader2[72] = "Client";
+  invAppHeader2[73] = "Job name";
+  invAppHeader2[74] = "Gross";
+  invAppHeader2[77] = "Inv No";
+  invAppHeader2[78] = "Sent Date";
+  invAppHeader2[81] = "Status";
+
+  const { supabase } = resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        makeClientRowRecord({
+          clientId,
+          clientName,
+          clientSheetId,
+          masterSheetId,
+          modes: {
+            comparison_exec_mode: "relational",
+            master_read_mode: "relational",
+            sheet_bridge_mode: "off",
+          },
+        }),
+      ],
+      pulse_jobs: [
+        {
+          id: makeSyntheticUuid(6702),
+          client_id: clientId,
+          client_name: clientName,
+          tab_type: "confirmed",
+          sheet_row_num: 3,
+          customer_name: "Acme",
+          job_name: "Project A",
+          job_type: "Project",
+        },
+      ],
+      accounting_invoices: [],
+      pulse_master_sync_configs: [
+        {
+          client_id: clientId,
+          inv_headers: invHeaders,
+          master_key_info_grid: ki,
+          inv_app_list_meta: {
+            headerRows: [["", "", "", "", "", "Full"], invAppHeader1, invAppHeader2],
+            rowCount: 3,
+            dashHeaderRows: [[], dashRow1],
+            dashRowCount: 2,
+          },
+          inv_comp_controls: {
+            headerRows: [[], ["All", "Sent date", "", "", true], [], [], invCompHeader4],
+            rowCount: 5,
+          },
+        },
+      ],
+      pulse_client_tab_blueprints: [
+        {
+          client_id: clientId,
+          client_name: clientName,
+          tab_name: "ConfCalcs",
+          row_count: confCalcsVals.length,
+          col_count: 190,
+          base_values_grid: confCalcsVals,
+          formulas_blueprint: [],
+          notes_meta: {},
+        },
+      ],
+      pulse_discrepancies: [],
+    },
+    sheetsBooks: {
+      [masterSheetId]: { tabs: { KeyInfo: { values: ki } } },
+    },
+  });
+  invalidateMasterEngineCache();
+  invalidateClientNativeCalcCache();
+  invalidateClientRelationalDiscrepanciesCache();
+
+  // 1. computeAndPersistRelationalDiscrepancies writes meta LAST and records persistedFlaggedCount
+  await computeAndPersistRelationalDiscrepancies(clientName, { domains: ["inv"], source: "db" });
+  const persisted = supabase.__getRows("pulse_discrepancies");
+  assert.ok(persisted.length >= 2, "Expected at least 1 flagged row + meta row");
+  const lastRow = persisted[persisted.length - 1];
+  assert.equal(lastRow.side, "meta", "meta row must be persisted LAST so partial chunk failure leaves meta missing");
+  const flaggedCount = persisted.filter((r) => r.side !== "meta").length;
+  assert.equal(lastRow.app_snapshot?.persistedFlaggedCount, flaggedCount);
+
+  // 2. Simulate truncated snapshot where meta says persistedFlaggedCount = flaggedCount + 10
+  await supabase
+    .from("pulse_discrepancies")
+    .update({
+      app_snapshot: { ...(lastRow.app_snapshot || {}), persistedFlaggedCount: flaggedCount + 10 },
+    })
+    .eq("id", lastRow.id);
+
+  invalidateClientRelationalDiscrepanciesCache(clientName);
+  const ctx = await resolveSupabaseSheetContext({ clientName });
+  const healed = await loadRelationalDiscrepancies(ctx, { domain: "inv", crmMode: "", onlyFlagged: true, bypassCache: true });
+  assert.equal(
+    healed.meta?.app_snapshot?.persistedFlaggedCount,
+    healed.rows.length,
+    "Truncated pulse_discrepancies snapshot triggers automatic self-heal recompute"
+  );
+
+  // 3. Simulate legacy pre-fix truncated snapshot (no persistedFlaggedCount, invDiscrepancyCount > rows.length)
+  const healedMetaRow = supabase.__getRows("pulse_discrepancies").find((r) => r.side === "meta");
+  const { persistedFlaggedCount: _omit, ...legacySnap } = healedMetaRow.app_snapshot || {};
+  await supabase
+    .from("pulse_discrepancies")
+    .update({
+      app_snapshot: { ...legacySnap, invDiscrepancyCount: flaggedCount + 5, rightDiscrepancyCount: 0 },
+    })
+    .eq("id", healedMetaRow.id);
+
+  invalidateClientRelationalDiscrepanciesCache(clientName);
+  const healedLegacy = await loadRelationalDiscrepancies(ctx, { domain: "inv", crmMode: "", onlyFlagged: true, bypassCache: true });
+  assert.equal(
+    healedLegacy.meta?.app_snapshot?.persistedFlaggedCount,
+    healedLegacy.rows.length,
+    "Legacy pre-fix truncated pulse_discrepancies snapshot also triggers automatic self-heal"
+  );
 });

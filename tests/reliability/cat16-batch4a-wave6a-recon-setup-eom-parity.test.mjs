@@ -45,6 +45,7 @@ const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyI
 const { invalidateMasterEngineCache, applyWriteToGrid2D_ } = await import("../../services/masterEngineCore.js");
 const {
   invalidateClientYmLookupsCache,
+  saveNBToFindSettingsDirect,
   saveNBToFindMonthlyValuesDirect,
   saveCashBatchDirect,
 } = await import("../../services/relationalWorkspaceService.js");
@@ -1733,6 +1734,48 @@ test("Cat16.E3: fyCalendar fallback for empty NBtoFind rollups, empty Cash heade
     "Direct V/W write with partial rollups must not emit col:* keys into ym_use_nb_flags"
   );
   assert.equal(hNbPartialDirect.rawSheets.__calls.length, 0);
+
+  // Also verify saveNBToFindSettingsDirect preserves Month 13+ semantic field_notes & field_formulas
+  // when pulse_nb_to_find rollups only cover 12 months (cols 6..17) and cell_notes/custom_formulas are {}
+  const fNbSettingsPartial = makeWave6PureRelFixture();
+  fNbSettingsPartial.tables.pulse_nb_to_find = [
+    {
+      ...fNbSettingsPartial.tables.pulse_nb_to_find[0],
+      use_targets: "No",
+      use_nb_flags: {},
+      ym_use_nb_flags: {},
+      reconciled_rollups: {},
+      salaries_rollups: {},
+      outgoings_rollups: { rowCount: 305, rows: { "0": { ...partialNbRow0 } } },
+      budget_rollups: {},
+      cell_notes: {},
+      custom_formulas: {},
+      field_notes: { "use_nb_flags:2026-04": "Prior semantic NB note" },
+      field_formulas: { "manual_revenue_targets:2026-04": "=100+200" },
+    },
+  ];
+  const hNbSettingsPartial = makeStrictHarness(fNbSettingsPartial);
+  const nbSettingsRes = await saveNBToFindSettingsDirect({
+    clientName: fNbSettingsPartial.clientName,
+    clientSheetId: fNbSettingsPartial.clientSheetId,
+    useTargets: "Yes",
+  });
+  assert.equal(nbSettingsRes.handled, true);
+  assert.equal(nbSettingsRes.success, true);
+  assert.equal(nbSettingsRes.updated, 1);
+  const nbSettingsRow = hNbSettingsPartial.supabase.__getRows("pulse_nb_to_find")[0];
+  assert.equal(nbSettingsRow?.use_targets, "Yes");
+  assert.equal(
+    nbSettingsRow?.field_notes?.["use_nb_flags:2026-04"],
+    "Prior semantic NB note",
+    "saveNBToFindSettingsDirect must preserve Month 13+ semantic field_notes when rollups < 36 months"
+  );
+  assert.equal(
+    nbSettingsRow?.field_formulas?.["manual_revenue_targets:2026-04"],
+    "=100+200",
+    "saveNBToFindSettingsDirect must preserve Month 13+ semantic field_formulas when rollups < 36 months"
+  );
+  assert.equal(hNbSettingsPartial.rawSheets.__calls.length, 0);
 
   // 5. Partial 12-month Performance headers (cols 6..17 populated, cols 21..47 blank):
   //    POST /api/triage eom_mark_month_actual for workMonthKey "2026-05" (target Month 13 = "2026-04", col V)

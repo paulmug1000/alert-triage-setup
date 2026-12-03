@@ -4402,6 +4402,40 @@ export async function ensureNbToFindRowDirect_(supabase, sbCtx) {
   return inserted;
 }
 
+async function resolveNbtfYmLookupWithFyFallback_(sbCtx, supabase, ymLookups) {
+  const ymToCol = new Map(ymLookups?.NBtoFind?.ymToCol || []);
+  const colToYm = new Map(ymLookups?.NBtoFind?.colToYm || []);
+  if ((ymToCol.size < 36 || colToYm.size < 36) && sbCtx?.clientId) {
+    try {
+      const {
+        loadTenantKeyInfo,
+        computeFyCalendar,
+        MONTHLY_36_BAND_COLS,
+        ymToMonthlyTabColIdx,
+        monthlyTabColIdxToYm,
+      } = await import("./tenantKeyInfoService.js");
+      const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase });
+      const fyCal = tki?.fyCalendar || (tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date) : null);
+      if (fyCal?.months?.length) {
+        for (const m of fyCal.months) {
+          if (!m?.ym) continue;
+          const colIdx = ymToMonthlyTabColIdx(m.ym, fyCal);
+          if (colIdx >= 0 && !ymToCol.has(m.ym)) {
+            ymToCol.set(m.ym, colIdx);
+          }
+        }
+        for (const colIdx of MONTHLY_36_BAND_COLS) {
+          const ym = monthlyTabColIdxToYm(colIdx, fyCal);
+          if (ym && !colToYm.has(colIdx)) {
+            colToYm.set(colIdx, ym);
+          }
+        }
+      }
+    } catch { }
+  }
+  return { ymToCol, colToYm };
+}
+
 export async function saveNBToFindSettingsDirect({
   clientName,
   clientSheetId,
@@ -4424,10 +4458,15 @@ export async function saveNBToFindSettingsDirect({
   }
 
   const ymLookups = await loadClientYmLookups_(sbCtx, supabase).catch(() => null);
+  const { ymToCol: nbtfYmToCol, colToYm: nbtfColToYm } = await resolveNbtfYmLookupWithFyFallback_(
+    sbCtx,
+    supabase,
+    ymLookups
+  );
   const rawCells = existing.raw_cells && typeof existing.raw_cells === "object" ? { ...existing.raw_cells } : {};
   const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(existing, {
     entityType: "nb_to_find",
-    ymLookup: ymLookups?.NBtoFind,
+    ymLookup: { ymToCol: nbtfYmToCol, colToYm: nbtfColToYm },
   });
   let updated = 0;
 
@@ -4462,7 +4501,7 @@ export async function saveNBToFindSettingsDirect({
       cell_notes: cellNotes,
     },
     tabName: "NBtoFind",
-    colToYm: ymLookups?.NBtoFind?.colToYm,
+    colToYm: nbtfColToYm,
   });
 
   const { error } = await supabase
@@ -4523,36 +4562,11 @@ export async function saveNBToFindMonthlyValuesDirect({
     existing = await ensureNbToFindRowDirect_(supabase, sbCtx);
   }
 
-  const nbtfYmToCol = new Map(ymLookups?.NBtoFind?.ymToCol || []);
-  const nbtfColToYm = new Map(ymLookups?.NBtoFind?.colToYm || []);
-  if ((nbtfYmToCol.size < 36 || nbtfColToYm.size < 36) && sbCtx?.clientId) {
-    try {
-      const {
-        loadTenantKeyInfo,
-        computeFyCalendar,
-        MONTHLY_36_BAND_COLS,
-        ymToMonthlyTabColIdx,
-        monthlyTabColIdxToYm,
-      } = await import("./tenantKeyInfoService.js");
-      const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase });
-      const fyCal = tki?.fyCalendar || (tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date) : null);
-      if (fyCal?.months?.length) {
-        for (const m of fyCal.months) {
-          if (!m?.ym) continue;
-          const colIdx = ymToMonthlyTabColIdx(m.ym, fyCal);
-          if (colIdx >= 0 && !nbtfYmToCol.has(m.ym)) {
-            nbtfYmToCol.set(m.ym, colIdx);
-          }
-        }
-        for (const colIdx of MONTHLY_36_BAND_COLS) {
-          const ym = monthlyTabColIdxToYm(colIdx, fyCal);
-          if (ym && !nbtfColToYm.has(colIdx)) {
-            nbtfColToYm.set(colIdx, ym);
-          }
-        }
-      }
-    } catch { }
-  }
+  const { ymToCol: nbtfYmToCol, colToYm: nbtfColToYm } = await resolveNbtfYmLookupWithFyFallback_(
+    sbCtx,
+    supabase,
+    ymLookups
+  );
 
   const rawCells = existing.raw_cells && typeof existing.raw_cells === "object" ? { ...existing.raw_cells } : {};
   const { customFormulas, cellNotes: notesMap } = hydrateEntityFormulasAndNotes_(existing, {

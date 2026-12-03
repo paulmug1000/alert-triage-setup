@@ -748,7 +748,7 @@ test("Cat19.2: Full GENERATE -> SLIDES_BATCH (cached + stale month recompute) ->
   const prevUrl = process.env.REPORTING_WEBAPP_URL;
   const prevFetch = globalThis.fetch;
   try {
-    process.env.REPORTING_WEBAPP_SECRET = "e2e-rep-secret";
+    process.env.REPORTING_WEBAPP_SECRET = "test-secret";
     process.env.REPORTING_WEBAPP_URL = "https://script.google.com/macros/s/LOCKED_E2E/exec";
     globalThis.fetch = async (_url, init) => {
       const payload = JSON.parse(init?.body || "{}");
@@ -1168,8 +1168,8 @@ test("Cat19.5: Revenue comparison get -> run (Xero invoices + recharged expenses
       masterSheetId: f.masterSheetId,
       tool: "xero",
       tokens: {
-        accessToken: "xero-access-19050",
-        refreshToken: "xero-refresh-19050",
+        accessToken: "mock-xero-tok",
+        refreshToken: "mock-xero-ref",
         expiresAt: Date.now() + 3600_000,
       },
       metadata: {

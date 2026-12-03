@@ -567,6 +567,7 @@ export default function CashflowReconTab({
     const l = String(rowLabel || "").toLowerCase();
 
     return list.filter(u => {
+      if (u.isNonCash) return false;
       const cat = String(u.cashflowCategory || u.suggestedCategory || u.category || "").toLowerCase();
       const rawAmt = parseAmount(u.amount || u.inAmount || u.outAmount);
       const isOutflow = u.isNegative !== undefined ? Boolean(u.isNegative) : (parseAmount(u.outAmount) > 0 || rawAmt < 0);
@@ -2464,7 +2465,7 @@ export default function CashflowReconTab({
                   )}
                 </div>
 
-                {/* Sub-row directly underneath: Check for updated transactions + Restart month */}
+                {/* Sub-row directly underneath: Check for updated transactions + Add unreconciled items + Restart month */}
                 {workbenchActions && (
                   <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", justifyContent: "flex-end" }}>
                     <button
@@ -2490,6 +2491,31 @@ export default function CashflowReconTab({
                       {workbenchActions.updatingTxns ? <Spinner size={11} /> : null}
                       <span>Check for updated transactions</span>
                     </button>
+
+                    {workbenchActions.canAddUnreconciled && (
+                      <button
+                        type="button"
+                        onClick={workbenchActions.onAddUnreconciled}
+                        disabled={workbenchActions.disabled}
+                        title="Upload or paste unreconciled statement lines for a cash or non-cash account"
+                        style={{
+                          padding: "5px 10px",
+                          background: "#f8fafc",
+                          color: "#0369a1",
+                          border: "1px solid #cbd5e1",
+                          borderRadius: "6px",
+                          fontSize: "11.5px",
+                          fontWeight: "600",
+                          cursor: workbenchActions.disabled ? "default" : "pointer",
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "5px",
+                          transition: "all 0.15s ease"
+                        }}
+                      >
+                        Add unreconciled items
+                      </button>
+                    )}
 
                     <button
                       type="button"

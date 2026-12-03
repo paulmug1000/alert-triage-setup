@@ -5925,7 +5925,7 @@ export function writeVirtualGridCell_(valuesGrid, formulasGrid, tabName, r0, c0,
 
 const SHEET_ERROR_CELL_RE_ = /^#(REF!|ERROR!|NAME\?|VALUE!|DIV\/0!|N\/A|NUM!|NULL!)/i;
 
-function isSheetErrorCellVal_(v) {
+export function isSheetErrorCellVal_(v) {
   if (typeof v === "number") return !Number.isFinite(v);
   if (typeof v !== "string") return false;
   const s = v.trim();
@@ -5949,7 +5949,7 @@ function shiftFormulaRowsForIsolatedJob_(formula, minRow1, maxRow1, delta) {
   return segs.join("");
 }
 
-function shiftIsolatedGridFormulas_(formulasGrid, minRow1, maxRow1, delta) {
+export function shiftIsolatedGridFormulas_(formulasGrid, minRow1, maxRow1, delta) {
   if (!Array.isArray(formulasGrid) || !delta) return;
   for (let r0 = 1; r0 < formulasGrid.length; r0++) {
     const fRow = formulasGrid[r0];
@@ -10814,6 +10814,49 @@ export async function deleteVariableRetainerSeriesDirect({
   };
 }
 
+const formatTableDateCellText_ = (val) => {
+  if (typeof val === "number" && Number.isFinite(val) && val > 25000 && val < 90000) {
+    const dt = new Date(Date.UTC(1899, 11, 30) + Math.round(val) * 86400000);
+    if (!Number.isNaN(dt.getTime())) {
+      return toSheetDateFormat(new Date(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate())) || "";
+    }
+  }
+  return String(val ?? "").trim();
+};
+
+const formatTablePctCellText_ = (val, fallback = "") => {
+  if (val === undefined || val === null || String(val).trim() === "") return fallback;
+  if (typeof val === "number" && Number.isFinite(val)) {
+    return `${Math.round(val * 10000) / 100}%`;
+  }
+  const s = String(val).trim();
+  return s || fallback;
+};
+
+const mergePreservedOutOfWindowYmMap_ = (existingYmMap, newInWindowYmMap, inWindowYmMapOrSet) => {
+  const out = {};
+  const hasInWindow = (ym) => {
+    if (!inWindowYmMapOrSet) return true;
+    if (inWindowYmMapOrSet instanceof Map || inWindowYmMapOrSet instanceof Set) return inWindowYmMapOrSet.has(ym);
+    return Object.prototype.hasOwnProperty.call(inWindowYmMapOrSet, ym);
+  };
+  if (existingYmMap && typeof existingYmMap === "object") {
+    for (const [ym, v] of Object.entries(existingYmMap)) {
+      if (ym === "__proto__" || ym === "constructor" || ym === "prototype") continue;
+      if (!hasInWindow(ym)) out[ym] = v;
+    }
+  }
+  if (newInWindowYmMap && typeof newInWindowYmMap === "object") {
+    for (const [ym, v] of Object.entries(newInWindowYmMap)) {
+      if (ym === "__proto__" || ym === "constructor" || ym === "prototype") continue;
+      out[ym] = v;
+    }
+  }
+  return out;
+};
+
+const isEmptyObj_ = (obj) => !obj || typeof obj !== "object" || Object.keys(obj).length === 0;
+
 export async function saveTableDataDirect({
   clientSheetId,
   clientName,
@@ -10848,14 +10891,14 @@ export async function saveTableDataDirect({
             client_id: sbCtx.clientId,
             client_name: sbCtx.clientName,
             sheet_row_num: r,
-            sort_order: r,
+            sort_order: Math.max(0, r - 4),
             employee_name: "",
             role_title: "",
-            fte_salary: null,
-            fte: null,
+            fte_salary: 0,
+            fte: 1,
             start_date: "",
             end_date: "",
-            delivery_pct: 1,
+            delivery_pct: 0,
             student_loan_plan: "",
             pension_pct: "",
             raw_scalars: {},
@@ -10879,13 +10922,13 @@ export async function saveTableDataDirect({
           const sv = norm.value;
           if (c === 0) emp.employee_name = String(sv ?? "").trim();
           else if (c === 1) emp.role_title = String(sv ?? "").trim();
-          else if (c === 2) emp.fte_salary = parseNullableNumeric_(sv);
-          else if (c === 3) emp.fte = parseNullableNumeric_(sv);
-          else if (c === 4) emp.start_date = String(sv ?? "").trim();
-          else if (c === 5) emp.end_date = String(sv ?? "").trim();
-          else if (c === 6) emp.delivery_pct = parseDeliveryFraction_(sv, 1);
+          else if (c === 2) emp.fte_salary = parseNullableNumeric_(sv) ?? 0;
+          else if (c === 3) emp.fte = parseNullableNumeric_(sv) ?? 1;
+          else if (c === 4) emp.start_date = formatTableDateCellText_(sv);
+          else if (c === 5) emp.end_date = formatTableDateCellText_(sv);
+          else if (c === 6) emp.delivery_pct = parseDeliveryFraction_(sv, 0);
           else if (c === 7) emp.student_loan_plan = String(sv ?? "").trim();
-          else if (c === 8) emp.pension_pct = String(sv ?? "").trim();
+          else if (c === 8) emp.pension_pct = formatTablePctCellText_(sv, "");
         }
         emp.raw_scalars = rawScalars;
         emp.custom_formulas = customFormulas;
@@ -10903,10 +10946,26 @@ export async function saveTableDataDirect({
 
     const toUpsert = [];
     const toInsert = [];
+    const toDeleteIds = [];
     for (const r of modifiedRows) {
       const emp = empByRow.get(r);
-      if (emp?.id) toUpsert.push(emp);
-      else if (emp) toInsert.push(emp);
+      if (!emp) continue;
+      const isRowEmpty =
+        isEmptyObj_(emp.raw_scalars) &&
+        isEmptyObj_(emp.monthly_overrides) &&
+        isEmptyObj_(emp.monthly_ym_overrides) &&
+        isEmptyObj_(emp.monthly_forecasts) &&
+        isEmptyObj_(emp.monthly_ym_forecasts) &&
+        isEmptyObj_(emp.monthly_effective) &&
+        isEmptyObj_(emp.monthly_ym_effective) &&
+        isEmptyObj_(emp.custom_formulas) &&
+        isEmptyObj_(emp.cell_notes);
+      if (isRowEmpty) {
+        if (emp.id) toDeleteIds.push(emp.id);
+        continue;
+      }
+      if (emp.id) toUpsert.push(emp);
+      else toInsert.push(emp);
     }
     if (toUpsert.length > 0) {
       const { error } = await supabase.from("pulse_employees").upsert(toUpsert, { onConflict: "id" });
@@ -10915,6 +10974,10 @@ export async function saveTableDataDirect({
     if (toInsert.length > 0) {
       const { error } = await supabase.from("pulse_employees").insert(toInsert);
       if (error) throw new Error(`Failed inserting Salaries table rows: ${error.message}`);
+    }
+    if (toDeleteIds.length > 0) {
+      const { error } = await supabase.from("pulse_employees").delete().eq("client_id", sbCtx.clientId).in("id", toDeleteIds);
+      if (error) throw new Error(`Failed deleting cleared Salaries rows: ${error.message}`);
     }
     affectedTabs.push("Salaries");
   }
@@ -10926,28 +10989,35 @@ export async function saveTableDataDirect({
       .eq("client_id", sbCtx.clientId);
     const outByRow = new Map((existingOut || []).map((o) => [Number(o.sheet_row_num), o]));
     const modifiedRows = new Set();
+    const newRowsSet = new Set();
+    const wroteDelColSet = new Set();
 
     const sectionForRow_ = (r) => {
       if (r >= 13 && r <= 110) return "contractor";
-      if (r >= 115 && r <= 123) return "dividend";
-      return "expense";
+      if (r === 118 || r === 119) return "dividend";
+      if (r >= 126 && r <= 224) return "expense";
+      return null;
     };
 
     for (const w of outWrites) {
       for (let r = w.minRow; r <= w.maxRow; r++) {
+        const rowSec = sectionForRow_(r);
+        if (!rowSec) {
+          throw Object.assign(new Error("This row is not within an editable section."), { statusCode: 403 });
+        }
         let item = outByRow.get(r);
         if (!item) {
           item = {
             client_id: sbCtx.clientId,
             client_name: sbCtx.clientName,
-            section: sectionForRow_(r),
+            section: rowSec,
             sort_order: r,
             sheet_row_num: r,
             name: "",
             vat_applicable: "No",
             invoice_timing: "Curr",
             payment_timing: "Curr",
-            delivery_pct: r >= 13 && r <= 110 ? 1 : 0,
+            delivery_pct: rowSec === "contractor" ? 1 : 0,
             is_hidden: false,
             is_system_row: false,
             raw_scalars: {},
@@ -10958,7 +11028,9 @@ export async function saveTableDataDirect({
             cell_notes: {},
           };
           outByRow.set(r, item);
+          newRowsSet.add(r);
         }
+        const origYmAmounts = item.monthly_ym_amounts && typeof item.monthly_ym_amounts === "object" ? item.monthly_ym_amounts : {};
         const rawScalars = item.raw_scalars && typeof item.raw_scalars === "object" ? { ...item.raw_scalars } : {};
         const monthlyAmounts = resolveSemanticMonthlyColMap_(item, "monthly_ym_amounts", "monthly_amounts", ymLookups?.Outgoings?.ymToCol);
         const customFormulas = item.custom_formulas && typeof item.custom_formulas === "object" ? { ...item.custom_formulas } : {};
@@ -10974,14 +11046,27 @@ export async function saveTableDataDirect({
             } else if (c === 1) item.vat_applicable = String(sv ?? "").trim() || "No";
             else if (c === 2) item.invoice_timing = String(sv ?? "").trim() || "Curr";
             else if (c === 3) item.payment_timing = String(sv ?? "").trim() || "Curr";
-            else if (c === 4) item.delivery_pct = parseDeliveryFraction_(sv, r >= 13 && r <= 110 ? 1 : 0);
+            else if (c === 4) {
+              wroteDelColSet.add(r);
+              item.delivery_pct = parseDeliveryFraction_(sv, rowSec === "contractor" ? 1 : 0);
+            }
           } else if (OUTGOINGS_MONTHLY_COL_SET.has(c)) {
             applyNormalizedCellWrite_(monthlyAmounts, customFormulas, String(c), "Outgoings", r - 1, c, val);
           }
         }
+        const inWindowYm = convertColMapToYmMap(monthlyAmounts, ymLookups?.Outgoings?.colToYm);
+        const mergedYm = mergePreservedOutOfWindowYmMap_(origYmAmounts, inWindowYm, ymLookups?.Outgoings?.ymToCol);
+        if (
+          newRowsSet.has(r) &&
+          !wroteDelColSet.has(r) &&
+          (rowSec === "contractor" || rowSec === "expense") &&
+          (!isEmptyObj_(monthlyAmounts) || !isEmptyObj_(mergedYm) || !isEmptyObj_(rawScalars))
+        ) {
+          rawScalars["4"] = rowSec === "contractor" ? 1 : 0;
+        }
         item.raw_scalars = rawScalars;
         item.monthly_amounts = monthlyAmounts;
-        item.monthly_ym_amounts = convertColMapToYmMap(monthlyAmounts, ymLookups?.Outgoings?.colToYm);
+        item.monthly_ym_amounts = mergedYm;
         item.custom_formulas = customFormulas;
         const split = splitEntityFormulasAndNotes({
           entityType: "outgoing_item",
@@ -10997,10 +11082,23 @@ export async function saveTableDataDirect({
 
     const toUpsert = [];
     const toInsert = [];
+    const toDeleteIds = [];
     for (const r of modifiedRows) {
       const item = outByRow.get(r);
-      if (item?.id) toUpsert.push(item);
-      else if (item) toInsert.push(item);
+      if (!item) continue;
+      const isRowEmpty =
+        !item.is_system_row &&
+        isEmptyObj_(item.raw_scalars) &&
+        isEmptyObj_(item.monthly_amounts) &&
+        isEmptyObj_(item.monthly_ym_amounts) &&
+        isEmptyObj_(item.custom_formulas) &&
+        isEmptyObj_(item.cell_notes);
+      if (isRowEmpty) {
+        if (item.id) toDeleteIds.push(item.id);
+        continue;
+      }
+      if (item.id) toUpsert.push(item);
+      else toInsert.push(item);
     }
     if (toUpsert.length > 0) {
       const { error } = await supabase.from("pulse_outgoing_items").upsert(toUpsert, { onConflict: "id" });
@@ -11009,6 +11107,10 @@ export async function saveTableDataDirect({
     if (toInsert.length > 0) {
       const { error } = await supabase.from("pulse_outgoing_items").insert(toInsert);
       if (error) throw new Error(`Failed inserting Outgoings table rows: ${error.message}`);
+    }
+    if (toDeleteIds.length > 0) {
+      const { error } = await supabase.from("pulse_outgoing_items").delete().eq("client_id", sbCtx.clientId).in("id", toDeleteIds);
+      if (error) throw new Error(`Failed deleting cleared Outgoings rows: ${error.message}`);
     }
     affectedTabs.push("Outgoings");
   }
@@ -11040,8 +11142,8 @@ export async function saveTableDataDirect({
           const val = w.values?.[rowOffset]?.[c - w.minColIdx] ?? "";
           const norm = applyNormalizedCellWrite_(rawCells, customFormulas, `${r0}:${c}`, "NBtoFind", r0, c, val);
           if (r === 9 && c === 0) useTargets = String(norm.value ?? "").trim().toLowerCase() === "yes" ? "Yes" : "No";
-          if (r === 12 && c === 0) useBudget = String(norm.value ?? "").trim() || "No";
-          if (r === 21 && c === 0) dcPct = String(norm.value ?? "").trim() || "0%";
+          if (r === 12 && c === 0) useBudget = String(norm.value ?? "").trim().toLowerCase() === "yes" ? "Yes" : "No";
+          if (r === 21 && c === 0) dcPct = formatTablePctCellText_(norm.value, "0%");
           if (r === 3 && NBTF_MONTHLY_COL_SET.has(c)) {
             if (norm.value === "" && !norm.formula) delete revTargets[String(c)];
             else revTargets[String(c)] = norm.value;
@@ -11069,6 +11171,7 @@ export async function saveTableDataDirect({
       colToYm: ymLookups?.NBtoFind?.colToYm,
     });
 
+    const nbColToYm = ymLookups?.NBtoFind?.colToYm;
     const { error: updNbErr } = await supabase
       .from("pulse_nb_to_find")
       .update({
@@ -11076,13 +11179,13 @@ export async function saveTableDataDirect({
         use_budget_for_targets: useBudget,
         direct_costs_pct: dcPct,
         manual_revenue_targets: revTargets,
-        ym_manual_revenue_targets: convertColMapToYmMap(revTargets, ymLookups?.NBtoFind?.colToYm),
+        ym_manual_revenue_targets: mergePreservedOutOfWindowYmMap_(nbRec.ym_manual_revenue_targets, convertColMapToYmMap(revTargets, nbColToYm), nbYmToCol),
         manual_direct_costs: manualDirectCosts,
-        ym_manual_direct_costs: convertColMapToYmMap(manualDirectCosts, ymLookups?.NBtoFind?.colToYm),
+        ym_manual_direct_costs: mergePreservedOutOfWindowYmMap_(nbRec.ym_manual_direct_costs, convertColMapToYmMap(manualDirectCosts, nbColToYm), nbYmToCol),
         total_income_targets: totalIncomeTargets,
-        ym_total_income_targets: convertColMapToYmMap(totalIncomeTargets, ymLookups?.NBtoFind?.colToYm),
+        ym_total_income_targets: mergePreservedOutOfWindowYmMap_(nbRec.ym_total_income_targets, convertColMapToYmMap(totalIncomeTargets, nbColToYm), nbYmToCol),
         use_nb_flags: useNbFlags,
-        ym_use_nb_flags: convertColMapToYmMap(useNbFlags, ymLookups?.NBtoFind?.colToYm),
+        ym_use_nb_flags: mergePreservedOutOfWindowYmMap_(nbRec.ym_use_nb_flags, convertColMapToYmMap(useNbFlags, nbColToYm), nbYmToCol),
         raw_cells: rawCells,
         custom_formulas: customFormulas,
         field_formulas: nbSplit.fieldFormulas,

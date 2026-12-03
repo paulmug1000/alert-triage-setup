@@ -26,8 +26,11 @@ import {
   allocateSheetRowsAtomic,
   getLiveClientTabGrid_,
   isDirectRelationalWriteEnabled,
+  isSheetErrorCellVal_,
+  mergePreservedJobExtraFields_,
   resolveDirectWriteContext_,
   resolveSlotFkMapsDirect_,
+  shiftIsolatedGridFormulas_,
 } from "./relationalWorkspaceService.js";
 import {
   syncFixedRetainerPeriodsAndSeriesDirect_,
@@ -79,18 +82,19 @@ function parseMoneyOrBlank_(val) {
   if (val === undefined || val === null || val === "") return "";
   if (typeof val === "string" && val.trim().startsWith("=")) return sanitizeFormulaInput(val);
   const num = parseFloat(String(val).replace(/[£$€,\s]/g, ""));
-  return Number.isNaN(num) ? "" : num;
+  return Number.isNaN(num) ? sanitizeFormulaInput(String(val).trim()) : num;
 }
 
 function parseNumberOrFallback_(val, defaultVal = "") {
   if (val === undefined || val === null || val === "") return defaultVal;
-  const num = parseFloat(val);
-  return Number.isNaN(num) ? defaultVal : num;
+  const num = parseFloat(String(val).replace(/[£$€,\s%]/g, ""));
+  if (!Number.isNaN(num)) return num;
+  return defaultVal !== "" ? defaultVal : sanitizeFormulaInput(String(val).trim());
 }
 
 function parseTextVal_(val) {
   if (val === undefined || val === null) return "";
-  return sanitizeFormulaInput(val);
+  return sanitizeFormulaInput(String(val).trim());
 }
 
 function parseInvoiceStatusVal_(val) {
@@ -488,8 +492,18 @@ function splitMixedRowToValuesAndFormulas_(mixedRow) {
   for (let c = 0; c < len; c++) {
     const v = mixedRow[c];
     if (typeof v === "string" && v.trim().startsWith("=")) {
-      formulas[c] = v.trim();
-      values[c] = "";
+      const trimmedF = v.trim();
+      if (isDangerousFormulaStr_(trimmedF)) {
+        values[c] = trimmedF;
+        formulas[c] = `'${trimmedF}`;
+      } else {
+        formulas[c] = trimmedF;
+        values[c] = "";
+      }
+    } else if (typeof v === "string" && /^'[=+\-@]/.test(v)) {
+      const lit = v.slice(1);
+      values[c] = lit;
+      formulas[c] = lit.startsWith("=") ? v : lit;
     } else {
       const normalized = v === undefined || v === null ? "" : v;
       values[c] = normalized;
@@ -497,6 +511,52 @@ function splitMixedRowToValuesAndFormulas_(mixedRow) {
     }
   }
   return { values, formulas };
+}
+
+/**
+ * Reconciles new slot payloads against existing SQL slot rows in-place so existing
+ * UUIDs (`pulse_discrepancies` FKs / bridge pins) are preserved across edits.
+ */
+function reconcileSlotPayloadsWithExistingUuids_(payloads, existingRows, { keyField, tabName }) {
+  const usedIds = new Set();
+  const upserts = [];
+  const inserts = [];
+  const normKey = (v) => String(v || "").trim().toLowerCase();
+
+  for (const rec of payloads) {
+    const recKey = normKey(rec[keyField]);
+    const recPh = Boolean(rec.is_placeholder);
+
+    let match = existingRows.find(
+      (ex) =>
+        !usedIds.has(ex.id) &&
+        Number(ex.row_offset) === Number(rec.row_offset) &&
+        Number(ex.slot_index) === Number(rec.slot_index) &&
+        normKey(ex[keyField]) === recKey &&
+        Boolean(ex.is_placeholder) === recPh
+    );
+    if (!match && recKey && !recPh) {
+      match = existingRows.find((ex) => !usedIds.has(ex.id) && !ex.is_placeholder && normKey(ex[keyField]) === recKey);
+    }
+    if (!match) {
+      match = existingRows.find(
+        (ex) =>
+          !usedIds.has(ex.id) &&
+          Number(ex.row_offset) === Number(rec.row_offset) &&
+          Number(ex.slot_index) === Number(rec.slot_index)
+      );
+    }
+
+    if (match?.id) {
+      usedIds.add(match.id);
+      upserts.push({ id: match.id, ...rec });
+    } else {
+      inserts.push(rec);
+    }
+  }
+
+  const idsToDelete = existingRows.filter((ex) => ex?.id && !usedIds.has(ex.id)).map((ex) => ex.id);
+  return { upserts, inserts, idsToDelete, tabName };
 }
 
 /**
@@ -512,6 +572,7 @@ async function persistSingleIsolatedJobGridDirect_({
   mixedRows, // array starting at offset 0 = parentRow, offset 1.. = childRows
   retainerSeriesId = null,
   preservedNotesGrid = {},
+  preservedExtraFields = null,
 }) {
   const vGrid = [headerRow];
   const fGrid = [headerRow];
@@ -519,6 +580,51 @@ async function persistSingleIsolatedJobGridDirect_({
     const { values, formulas } = splitMixedRowToValuesAndFormulas_(mixedRows[idx] || []);
     vGrid.push(values);
     fGrid.push(formulas);
+  }
+
+  let hasActiveFormula = false;
+  for (let r0 = 1; r0 < fGrid.length && !hasActiveFormula; r0++) {
+    const fRow = fGrid[r0];
+    if (!Array.isArray(fRow)) continue;
+    for (let c0 = 0; c0 < fRow.length; c0++) {
+      if (typeof fRow[c0] === "string" && fRow[c0].trim().startsWith("=")) {
+        hasActiveFormula = true;
+        break;
+      }
+    }
+  }
+  if (hasActiveFormula) {
+    const beforeEvalValues = vGrid.map((r) => (Array.isArray(r) ? [...r] : []));
+    const evalFormulasGrid = fGrid.map((r) => (Array.isArray(r) ? [...r] : []));
+    const isoRowDelta = (Number.isInteger(Number(realParentRowNum)) && Number(realParentRowNum) >= 2 ? Number(realParentRowNum) : 2) - 2;
+    if (isoRowDelta !== 0) {
+      shiftIsolatedGridFormulas_(evalFormulasGrid, realParentRowNum, realParentRowNum + mixedRows.length + 5, -isoRowDelta);
+    }
+    const { evaluateJobCostingTabFormulasInMemory } = await import("./nativeGridWorkspace.js");
+    const evalTabObj = {
+      name: tabName,
+      valuesGrid: vGrid.map((r) => (Array.isArray(r) ? [...r] : [])),
+      formulasGrid: evalFormulasGrid,
+      notesGrid: preservedNotesGrid || {},
+    };
+    await evaluateJobCostingTabFormulasInMemory(sbCtx, {}, evalTabObj, { maxRow1: vGrid.length + 2 }).catch(() => false);
+    const evaluatedGrid = evalTabObj.valuesGrid || [];
+    for (let r0 = 1; r0 < evaluatedGrid.length; r0++) {
+      if (!Array.isArray(vGrid[r0])) vGrid[r0] = [];
+      const eRow = evaluatedGrid[r0] || [];
+      const efRow = evalFormulasGrid[r0] || [];
+      const prevRow = beforeEvalValues[r0] || [];
+      for (let c0 = 0; c0 < eRow.length; c0++) {
+        let nextV = eRow[c0];
+        if (typeof efRow[c0] === "string" && efRow[c0].trim().startsWith("=")) {
+          const prevV = prevRow[c0];
+          if (isSheetErrorCellVal_(nextV) && prevV !== undefined && prevV !== null && prevV !== "" && !isSheetErrorCellVal_(prevV)) {
+            nextV = prevV;
+          }
+        }
+        vGrid[r0][c0] = nextV;
+      }
+    }
   }
 
   const parsed = parseTabGridToRelationalModel({
@@ -532,10 +638,23 @@ async function persistSingleIsolatedJobGridDirect_({
   const pj = parsed?.jobs?.[0];
   if (!pj) throw new Error(`Failed parsing ${tabName} job at row ${realParentRowNum}`);
 
-  const { invFkByRef, expFkByExtId } = await resolveSlotFkMapsDirect_(supabase, sbCtx.clientId, {
-    invoiceRefs: (pj.invoices || []).filter((i) => !i.is_placeholder && i.invoice_ref).map((i) => i.invoice_ref),
-    expenseIds: (pj.expenses || []).filter((e) => !e.is_placeholder && e.external_app_id).map((e) => e.external_app_id),
-  });
+  const [{ invFkByRef, expFkByExtId }, existingSlotMeta] = await Promise.all([
+    resolveSlotFkMapsDirect_(supabase, sbCtx.clientId, {
+      invoiceRefs: (pj.invoices || []).filter((i) => !i.is_placeholder && i.invoice_ref).map((i) => i.invoice_ref),
+      expenseIds: (pj.expenses || []).filter((e) => !e.is_placeholder && e.external_app_id).map((e) => e.external_app_id),
+    }),
+    existingJob?.id
+      ? Promise.all([
+          supabase.from("pulse_job_invoices").select("id, row_offset, slot_index, invoice_ref, is_placeholder").eq("client_id", sbCtx.clientId).eq("job_id", existingJob.id),
+          supabase.from("pulse_job_expenses").select("id, row_offset, slot_index, external_app_id, is_placeholder").eq("client_id", sbCtx.clientId).eq("job_id", existingJob.id),
+          supabase.from("pulse_retainer_periods").select("id, period_index").eq("client_id", sbCtx.clientId).eq("job_id", existingJob.id),
+        ]).then(([ir, er, pr]) => ({
+          existingInvs: ir.data || [],
+          existingExps: er.data || [],
+          existingPeriods: pr.data || [],
+        }))
+      : Promise.resolve({ existingInvs: [], existingExps: [], existingPeriods: [] }),
+  ]);
 
   const jobSplit = splitEntityFormulasAndNotes({ entityType: "job", record: pj, tabName });
   const tabType = tabName === "Pipeline" ? "pipeline" : "confirmed";
@@ -580,7 +699,7 @@ async function persistSingleIsolatedJobGridDirect_({
     raw_scalars: pj.raw_scalars || {},
     custom_formulas: pj.custom_formulas || {},
     field_formulas: jobSplit.fieldFormulas,
-    extra_fields: pj.extra_fields || {},
+    extra_fields: mergePreservedJobExtraFields_(preservedExtraFields ?? existingJob?.extra_fields, pj.extra_fields || {}),
     cell_notes: pj.cell_notes || {},
     field_notes: jobSplit.fieldNotes,
   };
@@ -596,16 +715,13 @@ async function persistSingleIsolatedJobGridDirect_({
       .single();
     if (error) throw new Error(`Failed updating ${tabName} job: ${error.message}`);
     savedJob = data;
-    await Promise.all([
-      supabase.from("pulse_job_invoices").delete().eq("client_id", sbCtx.clientId).eq("job_id", existingJob.id),
-      supabase.from("pulse_job_expenses").delete().eq("client_id", sbCtx.clientId).eq("job_id", existingJob.id),
-    ]);
   } else {
     const { data, error } = await supabase.from("pulse_jobs").insert(jobPayload).select("*").single();
     if (error) throw new Error(`Failed inserting ${tabName} job: ${error.message}`);
     savedJob = data;
   }
 
+  const periodIdByIdx = new Map((existingSlotMeta.existingPeriods || []).map((p) => [Number(p.period_index), p.id]));
   const invPayloads = (pj.invoices || []).map((inv, idx) => {
     const sp = splitEntityFormulasAndNotes({ entityType: "job_invoice", record: inv, tabName });
     const rl = String(inv.invoice_ref || "").trim().toLowerCase();
@@ -613,6 +729,7 @@ async function persistSingleIsolatedJobGridDirect_({
       job_id: savedJob.id,
       client_id: sbCtx.clientId,
       client_name: sbCtx.clientName,
+      retainer_period_id: Number(inv.row_offset) >= 1 ? (periodIdByIdx.get(Number(inv.row_offset) - 1) || null) : null,
       accounting_invoice_id: !inv.is_placeholder && rl ? (invFkByRef.get(rl) || null) : null,
       row_offset: inv.row_offset,
       slot_index: inv.slot_index,
@@ -641,6 +758,7 @@ async function persistSingleIsolatedJobGridDirect_({
       job_id: savedJob.id,
       client_id: sbCtx.clientId,
       client_name: sbCtx.clientName,
+      retainer_period_id: Number(exp.row_offset) >= 1 ? (periodIdByIdx.get(Number(exp.row_offset) - 1) || null) : null,
       accounting_direct_cost_id: !exp.is_placeholder && el ? (expFkByExtId.get(el) || null) : null,
       row_offset: exp.row_offset,
       slot_index: exp.slot_index,
@@ -661,17 +779,39 @@ async function persistSingleIsolatedJobGridDirect_({
     };
   });
 
-  const [invInsRes, expInsRes] = await Promise.all([
-    invPayloads.length > 0 ? supabase.from("pulse_job_invoices").insert(invPayloads).select("*") : Promise.resolve({ data: [], error: null }),
-    expPayloads.length > 0 ? supabase.from("pulse_job_expenses").insert(expPayloads).select("*") : Promise.resolve({ data: [], error: null }),
+  const invRec = reconcileSlotPayloadsWithExistingUuids_(invPayloads, existingSlotMeta.existingInvs, {
+    keyField: "invoice_ref",
+    tabName,
+  });
+  const expRec = reconcileSlotPayloadsWithExistingUuids_(expPayloads, existingSlotMeta.existingExps, {
+    keyField: "external_app_id",
+    tabName,
+  });
+
+  const [invUpsRes, invInsRes, expUpsRes, expInsRes] = await Promise.all([
+    invRec.upserts.length > 0 ? supabase.from("pulse_job_invoices").upsert(invRec.upserts, { onConflict: "id" }).select("*") : Promise.resolve({ data: [], error: null }),
+    invRec.inserts.length > 0 ? supabase.from("pulse_job_invoices").insert(invRec.inserts).select("*") : Promise.resolve({ data: [], error: null }),
+    expRec.upserts.length > 0 ? supabase.from("pulse_job_expenses").upsert(expRec.upserts, { onConflict: "id" }).select("*") : Promise.resolve({ data: [], error: null }),
+    expRec.inserts.length > 0 ? supabase.from("pulse_job_expenses").insert(expRec.inserts).select("*") : Promise.resolve({ data: [], error: null }),
   ]);
+  if (invUpsRes.error) throw new Error(`Failed updating ${tabName} invoices: ${invUpsRes.error.message}`);
   if (invInsRes.error) throw new Error(`Failed inserting ${tabName} invoices: ${invInsRes.error.message}`);
+  if (expUpsRes.error) throw new Error(`Failed updating ${tabName} expenses: ${expUpsRes.error.message}`);
   if (expInsRes.error) throw new Error(`Failed inserting ${tabName} expenses: ${expInsRes.error.message}`);
+
+  if (invRec.idsToDelete.length > 0) {
+    const { error } = await supabase.from("pulse_job_invoices").delete().eq("client_id", sbCtx.clientId).in("id", invRec.idsToDelete);
+    if (error) throw new Error(`Failed deleting stale ${tabName} invoices: ${error.message}`);
+  }
+  if (expRec.idsToDelete.length > 0) {
+    const { error } = await supabase.from("pulse_job_expenses").delete().eq("client_id", sbCtx.clientId).in("id", expRec.idsToDelete);
+    if (error) throw new Error(`Failed deleting stale ${tabName} expenses: ${error.message}`);
+  }
 
   return {
     savedJob,
-    persistedInvs: invInsRes.data || [],
-    persistedExps: expInsRes.data || [],
+    persistedInvs: [...(invUpsRes.data || []), ...(invInsRes.data || [])],
+    persistedExps: [...(expUpsRes.data || []), ...(expInsRes.data || [])],
   };
 }
 
@@ -835,8 +975,8 @@ export async function savePortalJobDirect({
 
   const isEffectiveNewTarget = isNewJobFlag || isSheetChange;
 
-  // CRM guard on manual Pipeline -> Confirmed promotion or creating new Confirmed CRM deal
-  if (isSheetChange || (isNewJobFlag && isTargetConfirmed)) {
+  // CRM guard on manual Pipeline -> Confirmed promotion only (matches legacy save-job.js)
+  if (wasPipeline && isTargetConfirmed) {
     let code = String(job.projectCode || "").trim();
     if (!code && sourceJob?.project_code) code = String(sourceJob.project_code).trim();
     if (code) {
@@ -859,6 +999,7 @@ export async function savePortalJobDirect({
       : pipeGridRes?.data?.values_grid?.[0] || targetHeaderRow;
   let existingParentMixed = [];
   let existingChildMixed = [];
+  let existingSourceNotesGrid = {};
   if (sourceJob) {
     const srcProj = projectPhase8ModelToTabGrid({
       tabName: expectedSourceTab,
@@ -871,6 +1012,9 @@ export async function savePortalJobDirect({
       baseFormulasGrid: [sourceHeaderRow],
       baseNotesGrid: {},
     });
+    if (!isSheetChange && srcProj?.notesGrid && typeof srcProj.notesGrid === "object") {
+      existingSourceNotesGrid = { ...srcProj.notesGrid };
+    }
     const maxCols = Math.max(108, sourceHeaderRow.length);
     const mergeRow = (r0) => {
       const vR = srcProj.valuesGrid[r0] || [];
@@ -958,6 +1102,7 @@ export async function savePortalJobDirect({
       initialExpenses: isSheetChange ? promoElig.realExpenses : validExpenses,
       ...(isSheetChange && promoElig?.actualMonthYm ? { initialActualsMonthYm: promoElig.actualMonthYm } : {}),
       setDateConf: true,
+      preservedExtraFields: sourceJob?.extra_fields || null,
     });
     if (!varRes.success) {
       return {
@@ -974,7 +1119,7 @@ export async function savePortalJobDirect({
       const oldSeriesId = sourceJob.retainer_series_id;
       await supabase.from("pulse_jobs").delete().eq("id", sourceJob.id).eq("client_id", sbCtx.clientId);
       await cleanupOrphanFixedSeriesIfUnusedDirect_(supabase, sbCtx, oldSeriesId);
-      await repackClientBridgeLayoutMap(sbCtx, { tabNames: [expectedSourceTab], recompute: false });
+      await repackClientBridgeLayoutMap(sbCtx, { tabNames: [expectedSourceTab], recompute: false, forceForOffBridge: true });
       await commitDirectRelationalProjectionToEngine_(sbCtx, [expectedSourceTab]);
     }
     return {
@@ -1025,24 +1170,25 @@ export async function savePortalJobDirect({
     return !isPaid && (wsMod.isAutoExpensePlaceholderId_(id) || (!id && /^placeholder/i.test(desc)));
   };
 
-  const tols = !isRetainer
-    ? await getToleranceValues(null, sbCtx.masterSheetId || "", {
-        clientName: sbCtx.clientName,
-        clientId: sbCtx.clientId,
-      }).catch(() => ({
-        invoiceLogicMode: "50-50",
-        expenseLogicMode: "100 at start",
-        retainerInvoiceDay: 28,
-        retainerExpenseDay: 28,
-        defaultDaysToPay: 30,
-      }))
-    : {
-        invoiceLogicMode: "50-50",
-        expenseLogicMode: "100 at start",
-        retainerInvoiceDay: 28,
-        retainerExpenseDay: 28,
-        defaultDaysToPay: 30,
-      };
+  const tols =
+    !isRetainer || !isTargetConfirmed
+      ? await getToleranceValues(null, sbCtx.masterSheetId || "", {
+          clientName: sbCtx.clientName,
+          clientId: sbCtx.clientId,
+        }).catch(() => ({
+          invoiceLogicMode: "50-50",
+          expenseLogicMode: "100 at start",
+          retainerInvoiceDay: 28,
+          retainerExpenseDay: 28,
+          defaultDaysToPay: 30,
+        }))
+      : {
+          invoiceLogicMode: "50-50",
+          expenseLogicMode: "100 at start",
+          retainerInvoiceDay: 28,
+          retainerExpenseDay: 28,
+          defaultDaysToPay: 30,
+        };
 
   if (!isRetainer) {
     const nonAutoInvoices = validInvoices.filter((inv) => !isAutoInvItem(inv));
@@ -1171,7 +1317,7 @@ export async function savePortalJobDirect({
     const nonAutoInvoices = validInvoices.filter((inv) => !isAutoInvItem(inv));
     const existingAutoInvoices = validInvoices.filter((inv) => isAutoInvItem(inv));
     const nonAutoInvoicesTotal = nonAutoInvoices.reduce((sum, inv) => sum + Math.max(0, parseMoneyVal_(inv.amount)), 0);
-    const remainingToInvoice = Math.max(0, Math.round((Math.max(0, parseMoneyVal_(workingJob.revenue)) - nonAutoInvoicesTotal) * 100) / 100);
+    const remainingToInvoice = Math.max(0, Math.round((Math.max(0, parseMoneyVal_(workingJob.revenue ?? workingJob.jobRevenue)) - nonAutoInvoicesTotal) * 100) / 100);
     if (nonAutoInvoices.length === 0 && remainingToInvoice > 0.01) {
       const startDate = (workingJob.startDate && parseSheetDate(workingJob.startDate)) || new Date();
       const now = new Date();
@@ -1241,13 +1387,13 @@ export async function savePortalJobDirect({
   const prevStartStr = sourceJob ? toSheetDateFormat(sourceJob.start_date || sourceJob.jc_start_date || "") : "";
   const prevEndRaw = sourceJob ? (sourceJob.no_end_date ? NO_END_DATE_SHEET_VALUE : (sourceJob.end_date || sourceJob.jc_end_date || "")) : "";
   const prevEndStr = isNoEndDateSentinel(prevEndRaw) ? NO_END_DATE_SHEET_VALUE : toSheetDateFormat(prevEndRaw);
-  const prevRevNum = sourceJob ? (Number(sourceJob.revenue) || 0) : 0;
+  const prevRevNum = sourceJob ? (Number(sourceJob.revenue) || Number(sourceJob.jc_job_revenue) || 0) : 0;
   const nextStartStr = toSheetDateFormat(workingJob.startDate);
   const nextEndStr =
     workingJob.noEndDate || isNoEndDateSentinel(workingJob.endDate)
       ? NO_END_DATE_SHEET_VALUE
       : toSheetDateFormat(workingJob.endDate);
-  const nextRevNum = parseMoneyVal_(workingJob.revenue);
+  const nextRevNum = parseMoneyVal_(workingJob.revenue ?? workingJob.jobRevenue);
   const isEditingExistingConfirmedRetainer =
     isTargetConfirmed && isFixedRetainer && !isEffectiveNewTarget && wasPreviouslyFixedRetainer && existingChildCount > 0;
   const didPortalRetainerStartChange =
@@ -1365,8 +1511,9 @@ export async function savePortalJobDirect({
   const totalChildRowsNeeded = Math.max(childInvoices.length, childExpenses.length);
 
   // Check external links if editing existing job
+  let extLinks = null;
   if (!isEffectiveNewTarget && sourceJob?.id) {
-    const extLinks = await getJobExternalSheetLinks({
+    extLinks = await getJobExternalSheetLinks({
       clientId: sbCtx.clientId,
       jobUuid: sourceJob.id,
       tabName: sheetName,
@@ -1380,14 +1527,6 @@ export async function savePortalJobDirect({
           success: false,
           error: "Remove external Google Sheet links before enabling an uneven revenue split.",
         };
-      }
-      if (extLinks.revenue && cols.revenue !== -1 && existingParentMixed[cols.revenue] !== undefined) {
-        workingJob.revenue = existingParentMixed[cols.revenue];
-        if (workingJob.jobRevenue !== undefined) workingJob.jobRevenue = existingParentMixed[cols.revenue];
-      }
-      if (extLinks.directCosts && cols.directCosts !== -1 && existingParentMixed[cols.directCosts] !== undefined) {
-        workingJob.directCosts = existingParentMixed[cols.directCosts];
-        if (workingJob.contractorCosts !== undefined) workingJob.contractorCosts = existingParentMixed[cols.directCosts];
       }
     }
   }
@@ -1461,6 +1600,13 @@ export async function savePortalJobDirect({
       if (existingParentMixed[c] !== undefined) updatedParentRow[c] = existingParentMixed[c];
     }
     if (isSheetChange) {
+      if (!isTargetConfirmed) {
+        updatedParentRow[17] = "";
+        for (const clrIdx of [46, 47, 53, 54, 60, 61]) updatedParentRow[clrIdx] = "";
+      } else {
+        updatedParentRow[39] = "";
+        updatedParentRow[107] = "";
+      }
       const oldRowNum = existingValidSourceRow || 2;
       const rewritten = rewriteRowFormulasToTargetRow(
         updatedParentRow.slice(0, 39),
@@ -1481,11 +1627,30 @@ export async function savePortalJobDirect({
     canEnterFormulas,
   });
 
-  if (didPortalRetainerStartChange && cols.startDate !== -1 && existingParentMixed[cols.startDate] !== undefined) {
-    updatedParentRow[cols.startDate] = existingParentMixed[cols.startDate];
+  if (extLinks) {
+    if (extLinks.revenue && cols.revenue !== -1 && existingParentMixed[cols.revenue] !== undefined) {
+      updatedParentRow[cols.revenue] = existingParentMixed[cols.revenue];
+    }
+    if (extLinks.directCosts && cols.directCosts !== -1 && existingParentMixed[cols.directCosts] !== undefined) {
+      updatedParentRow[cols.directCosts] = existingParentMixed[cols.directCosts];
+    }
   }
-  if (didPortalRetainerEndChange && cols.endDate !== -1 && existingParentMixed[cols.endDate] !== undefined) {
-    updatedParentRow[cols.endDate] = existingParentMixed[cols.endDate];
+
+  if (didPortalRetainerStartChange) {
+    if (cols.startDate !== -1 && existingParentMixed[cols.startDate] !== undefined) {
+      updatedParentRow[cols.startDate] = existingParentMixed[cols.startDate];
+    }
+    if (isJobCosting && cols.jobStartDate !== -1 && existingParentMixed[cols.jobStartDate] !== undefined) {
+      updatedParentRow[cols.jobStartDate] = existingParentMixed[cols.jobStartDate];
+    }
+  }
+  if (didPortalRetainerEndChange) {
+    if (cols.endDate !== -1 && existingParentMixed[cols.endDate] !== undefined) {
+      updatedParentRow[cols.endDate] = existingParentMixed[cols.endDate];
+    }
+    if (isJobCosting && cols.jobEndDate !== -1 && existingParentMixed[cols.jobEndDate] !== undefined) {
+      updatedParentRow[cols.jobEndDate] = existingParentMixed[cols.jobEndDate];
+    }
   }
 
   // Sanitize parent bands verbatim per save-job.js
@@ -1522,6 +1687,10 @@ export async function savePortalJobDirect({
         if (existingChildMixed[k][c] !== undefined) baseChild[c] = existingChildMixed[k][c];
       }
       if (isSheetChange && sourceJob) {
+        if (!isTargetConfirmed) {
+          baseChild[17] = "";
+          for (const clrIdx of [46, 47, 53, 54, 60, 61]) baseChild[clrIdx] = "";
+        }
         const oldChildNum = Number.isInteger(Number(sourceJob.sheet_row_num)) && Number(sourceJob.sheet_row_num) >= 2
           ? Number(sourceJob.sheet_row_num) + 1 + k
           : 2 + 1 + k;
@@ -1548,6 +1717,8 @@ export async function savePortalJobDirect({
     headerRow: targetHeaderRow,
     mixedRows,
     retainerSeriesId: !isSheetChange && sourceJob ? sourceJob.retainer_series_id : null,
+    preservedNotesGrid: !isSheetChange ? existingSourceNotesGrid : {},
+    preservedExtraFields: sourceJob?.extra_fields || null,
   });
 
   const savedJobId = persistRes.savedJob.id;
@@ -1562,6 +1733,18 @@ export async function savePortalJobDirect({
   let actualChildRows = Array.from({ length: totalChildRowsNeeded }, (_, idx) => finalParentRow + 1 + idx);
 
   if (shouldProvisionRetainerSchedule) {
+    const nonFormulaDateCell_ = (idx) => {
+      if (idx === -1) return "";
+      const v = String(updatedParentRow[idx] ?? "").trim();
+      return v && !v.startsWith("=") ? v : "";
+    };
+    const resolvedProvEnd =
+      workingJob.noEndDate || isNoEndDateSentinel(workingJob.endDate)
+        ? NO_END_DATE_SHEET_VALUE
+        : toSheetDateFormat(workingJob.endDate) ||
+          nonFormulaDateCell_(isJobCosting ? cols.jobEndDate : cols.endDate) ||
+          nonFormulaDateCell_(cols.endDate) ||
+          NO_END_DATE_SHEET_VALUE;
     const provRes = await provisionRetainerChildRowsDirect({
       clientSheetId: sbCtx.clientSheetId || clientSheetId,
       masterSheetId: sbCtx.masterSheetId || masterSheetId || "",
@@ -1570,16 +1753,48 @@ export async function savePortalJobDirect({
       parentRowNum: finalParentRow,
       client: workingJob.client || "",
       jobName: workingJob.jobName || "",
-      monthlyRevenue: parseMoneyVal_(workingJob.revenue) || 0,
+      monthlyRevenue:
+        parseMoneyVal_(workingJob.revenue ?? workingJob.jobRevenue) ||
+        persistRes.savedJob.revenue ||
+        persistRes.savedJob.jc_job_revenue ||
+        0,
       vat: workingJob.vat || "Yes",
       startDate: toSheetDateFormat(workingJob.startDate),
-      endDate: (cols.endDate !== -1 ? updatedParentRow[cols.endDate] : toSheetDateFormat(workingJob.endDate)) || NO_END_DATE_SHEET_VALUE,
+      endDate: resolvedProvEnd,
       initialInvoices: validInvoices,
       initialExpenses: validExpenses,
+      skipCommit: true,
     });
-    if (provRes?.handled && provRes.success) {
+    if (provRes?.handled && !provRes.success) {
+      return {
+        handled: true,
+        statusCode: 400,
+        success: false,
+        error: provRes.error || "Failed to provision retainer schedule.",
+      };
+    }
+    if (provRes?.handled && provRes.success && Number(provRes.childRowCount) > 0) {
       finalParentRow = Number(provRes.parentRowNum || finalParentRow);
       actualChildRows = Array.from({ length: Number(provRes.childRowCount) || 0 }, (_, idx) => finalParentRow + 1 + idx);
+      if (isSheetChange || totalChildRowsNeeded !== existingChildCount) {
+        await repackClientBridgeLayoutMap(sbCtx, {
+          tabNames: isSheetChange ? [expectedSourceTab, "Confirmed"] : ["Confirmed"],
+          recompute: false,
+          forceForOffBridge: true,
+        });
+      }
+      await commitDirectRelationalProjectionToEngine_(sbCtx, isSheetChange ? [expectedSourceTab, "Confirmed"] : ["Confirmed"]);
+    } else {
+      if (isSheetChange || totalChildRowsNeeded !== existingChildCount) {
+        await repackClientBridgeLayoutMap(sbCtx, {
+          tabNames: isSheetChange ? [expectedSourceTab, "Confirmed"] : ["Confirmed"],
+          recompute: false,
+          forceForOffBridge: true,
+        });
+      } else {
+        await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: savedJobId, repackSlots: false });
+      }
+      await commitDirectRelationalProjectionToEngine_(sbCtx, isSheetChange ? [expectedSourceTab, "Confirmed"] : ["Confirmed"]);
     }
   } else if (willSyncPortalRetainerSchedule) {
     let portalScheduleRes = null;
@@ -1644,6 +1859,7 @@ export async function savePortalJobDirect({
       await repackClientBridgeLayoutMap(sbCtx, {
         tabNames: isSheetChange ? [expectedSourceTab, sheetName] : [sheetName],
         recompute: false,
+        forceForOffBridge: true,
       });
     } else {
       await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: sheetName, jobId: savedJobId, repackSlots: false });
@@ -1842,7 +2058,9 @@ export async function confirmPortalJobDirect({
     };
     if (isJCLikeFormula) {
       patch.jc_likelihood_input = 1;
+      patch.likelihood_pct = 1;
       nextScalars["9"] = 1;
+      nextScalars["39"] = 1;
       delete nextForms["0:9"];
     } else {
       patch.likelihood_pct = 1;
@@ -1889,6 +2107,7 @@ export async function confirmPortalJobDirect({
       invoiceSendDay: varRetMeta.sendDay,
       initialInvoices,
       setDateConf: true,
+      preservedExtraFields: pipeJob.extra_fields || null,
     });
     if (!varRes.success) {
       return {
@@ -2014,6 +2233,7 @@ export async function confirmPortalJobDirect({
     existingJob: null,
     headerRow: confHeaderRow,
     mixedRows,
+    preservedExtraFields: pipeJob.extra_fields || null,
   });
 
   let finalParentRow = Number(persistConf.savedJob.sheet_row_num || targetParentRow);
@@ -2028,7 +2248,12 @@ export async function confirmPortalJobDirect({
       parentRowNum: finalParentRow,
       client: parentClient,
       jobName: parentJobName,
-      monthlyRevenue: persistConf.savedJob.revenue || parseMoneyVal_(parentValRow[32]),
+      monthlyRevenue:
+        persistConf.savedJob.revenue ||
+        persistConf.savedJob.jc_job_revenue ||
+        parseMoneyVal_(parentValRow[32]) ||
+        parseMoneyVal_(parentValRow[8]) ||
+        0,
       vat: parentValRow[34] || "No",
       startDate: persistConf.savedJob.start_date || toSheetDateFormat(parentValRow[isJobCosting ? 5 : 37]),
       endDate:
@@ -2036,12 +2261,22 @@ export async function confirmPortalJobDirect({
           ? NO_END_DATE_SHEET_VALUE
           : persistConf.savedJob.end_date || NO_END_DATE_SHEET_VALUE,
       initialInvoices: initialRetainerInvoices,
+      preserveParentPlaceholderExpenses: true,
       skipCommit: true,
     });
+    if (provRes?.handled && !provRes.success) {
+      return {
+        handled: true,
+        statusCode: 400,
+        success: false,
+        error: provRes.error || "Failed to provision retainer child rows",
+      };
+    }
     if (provRes?.handled && provRes.success) {
       finalParentRow = Number(provRes.parentRowNum || finalParentRow);
       confirmedChildRows = Array.from({ length: Number(provRes.childRowCount) || 0 }, (_, idx) => finalParentRow + 1 + idx);
     }
+    await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Confirmed"], recompute: false, forceForOffBridge: true });
   } else {
     if (isRetainer) {
       await syncFixedRetainerPeriodsAndSeriesDirect_(supabase, sbCtx, {
@@ -2051,7 +2286,7 @@ export async function confirmPortalJobDirect({
         expenses: persistConf.persistedExps,
       });
     }
-    await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Confirmed"], recompute: false });
+    await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Confirmed"], recompute: false, forceForOffBridge: true });
   }
 
   await markPipelineCopiedHelper_();
@@ -2162,6 +2397,7 @@ export async function unconfirmPortalJobDirect({
           .select("*")
           .eq("client_id", sbCtx.clientId)
           .eq("tab_type", "pipeline")
+          .order("sheet_row_num", { ascending: true })
           .order("id", { ascending: true })
           .range(from, from + 999);
         if (error || !Array.isArray(data) || data.length === 0) break;
@@ -2320,9 +2556,11 @@ export async function unconfirmPortalJobDirect({
     const normalized = normalizeLikelihoodInput(likelihood);
     if (normalized) targetLikelihood = normalized;
   } else if (isExistingJob) {
-    const currL = String(existingPipeJob.raw_scalars?.["39"] ?? existingPipeJob.likelihood_pct ?? "");
-    if (!currL.includes("100") && currL !== "1" && currL !== "") {
-      targetLikelihood = formatLikelihood(currL) || "50%";
+    const rawL = String(existingPipeJob.raw_scalars?.["39"] ?? existingPipeJob.likelihood_pct ?? "").trim();
+    const parsedL = parseFloat(rawL.replace(/[%,\s]/g, ""));
+    const is100 = !Number.isNaN(parsedL) && (rawL.includes("%") ? parsedL >= 99.99 : parsedL >= 0.9999);
+    if (rawL !== "" && !is100) {
+      targetLikelihood = formatLikelihood(rawL) || "50%";
     }
   }
 
@@ -2331,7 +2569,9 @@ export async function unconfirmPortalJobDirect({
   parentA_AM[17] = ""; // Strip Col R recharged expenses
   parentA_AM = rewriteRowFormulasToTargetRow(parentA_AM, cRow, targetPipelineRow, "Pipeline", isJobCosting, true).slice(0, 39);
   if (!isExistingJob) {
-    parentA_AM[3] = new Date().toISOString().split("T")[0];
+    const nowDt = new Date();
+    const mNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    parentA_AM[3] = `${nowDt.getDate()}-${mNames[nowDt.getMonth()]}-${String(nowDt.getFullYear()).slice(-2)}`;
   }
   parentA_AM = sanitizeJobSlice(parentA_AM, { isJobCosting, isPrimaryRange: true });
 
@@ -2392,6 +2632,29 @@ export async function unconfirmPortalJobDirect({
     mixedRows.push(childMixed);
   }
 
+  let existingPipeNotesGrid = {};
+  if (existingPipeJob?.id) {
+    const [pInvRes, pExpRes, pPerRes] = await Promise.all([
+      supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId).eq("job_id", existingPipeJob.id),
+      supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId).eq("job_id", existingPipeJob.id),
+      supabase.from("pulse_retainer_periods").select("*").eq("client_id", sbCtx.clientId).eq("job_id", existingPipeJob.id),
+    ]);
+    const pipeProj = projectPhase8ModelToTabGrid({
+      tabName: "Pipeline",
+      jobs: [{ ...existingPipeJob, sheet_row_num: 2 }],
+      invoicesByJobId: new Map([[existingPipeJob.id, pInvRes.data || []]]),
+      expensesByJobId: new Map([[existingPipeJob.id, pExpRes.data || []]]),
+      retainerPeriodsByJobId: new Map([[existingPipeJob.id, pPerRes.data || []]]),
+      bridgeLayoutByEntityKey: new Map(),
+      baseValuesGrid: [pipeHeaderRow],
+      baseFormulasGrid: [pipeHeaderRow],
+      baseNotesGrid: {},
+    });
+    if (pipeProj?.notesGrid && typeof pipeProj.notesGrid === "object") {
+      existingPipeNotesGrid = { ...pipeProj.notesGrid };
+    }
+  }
+
   const persistPipe = await persistSingleIsolatedJobGridDirect_({
     supabase,
     sbCtx,
@@ -2400,7 +2663,21 @@ export async function unconfirmPortalJobDirect({
     existingJob: existingPipeJob || null,
     headerRow: pipeHeaderRow,
     mixedRows,
+    preservedNotesGrid: isExistingJob ? existingPipeNotesGrid : {},
+    preservedExtraFields: confJob.extra_fields || existingPipeJob?.extra_fields || null,
   });
+
+  if (
+    String(persistPipe.savedJob.job_type || "").trim().toLowerCase() === "retainer" &&
+    !parseVariableRetainerTag(persistPipe.savedJob.uneven_split)
+  ) {
+    await syncFixedRetainerPeriodsAndSeriesDirect_(supabase, sbCtx, {
+      tabName: "Pipeline",
+      job: persistPipe.savedJob,
+      invoices: persistPipe.persistedInvs,
+      expenses: persistPipe.persistedExps,
+    });
+  }
 
   const oldSeriesId = confJob.retainer_series_id;
   await relinkPulseNotesJobIdDirect_(supabase, sbCtx, confJob.id, persistPipe.savedJob.id);
@@ -2412,7 +2689,7 @@ export async function unconfirmPortalJobDirect({
   if (delConfErr) throw new Error(`Failed deleting Confirmed job during unconfirm: ${delConfErr.message}`);
   await cleanupOrphanFixedSeriesIfUnusedDirect_(supabase, sbCtx, oldSeriesId);
 
-  await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Pipeline", "Confirmed"], recompute: false });
+  await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Pipeline", "Confirmed"], recompute: false, forceForOffBridge: true });
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Pipeline", "Confirmed"]);
 
   const { data: postPipeJob } = await supabase

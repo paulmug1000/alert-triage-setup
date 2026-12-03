@@ -172,7 +172,7 @@ export default async function handler(req, res) {
         }
         for (let r = minRow; r <= maxRow; r++) {
           const isContractorRow = r >= 13 && r <= 110;
-          const isDividendRow = !isSenior && r >= 115 && r <= 123;
+          const isDividendRow = !isSenior && (r === 118 || r === 119);
           const isExpenseRow = r >= 126 && r <= 224;
           if (!isContractorRow && !isDividendRow && !isExpenseRow) {
             return res.status(403).json({

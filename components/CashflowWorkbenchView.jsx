@@ -2336,42 +2336,51 @@ export default function CashflowWorkbenchView({
   }, [catCounts]);
 
   // Review Transactions for Guided Setup Step 4
+  const matchesReviewSearch = useCallback((t, q) => {
+    if (!q) return true;
+    const tokens = q.split(/\s+/).filter(Boolean);
+    const outNum = parseAmount(t.outAmount || t.outAmt);
+    const inNum = parseAmount(t.inAmount || t.inAmt);
+    const outStr = outNum > 0 ? formatAmount2DP(outNum).toLowerCase() : "";
+    const inStr = inNum > 0 ? formatAmount2DP(inNum).toLowerCase() : "";
+    const outRaw = outNum > 0 ? String(outNum) : "";
+    const inRaw = inNum > 0 ? String(inNum) : "";
+    const resolvedCat = (t.category || t.suggestedCategory || (inNum > 0 ? "Revenue" : "Outgoings")).toLowerCase();
+    const plCat = String(t.plCategory || "").toLowerCase();
+    const dateFormatted = formatDateDMmmYy(t.date).toLowerCase();
+    const dateRaw = String(t.date || "").toLowerCase();
+    const payeeText = String(t.payee || "").toLowerCase();
+    const particularsText = String(t.particulars || "").toLowerCase();
+    const refText = String(t.reference || "").toLowerCase();
+    const accText = String(t.accountName || defaultAccount || "").toLowerCase();
+
+    const searchableText = `${payeeText} ${particularsText} ${refText} ${resolvedCat} ${plCat} ${dateFormatted} ${dateRaw} ${accText} ${outStr} ${inStr} ${outRaw} ${inRaw}`;
+
+    return tokens.every(token => {
+      if (searchableText.includes(token)) return true;
+      const cleanToken = token.replace(/[£,]/g, "");
+      if (/^\d+(\.\d{1,2})?$/.test(cleanToken)) {
+        const searchVal = parseFloat(cleanToken);
+        if (!isNaN(searchVal)) {
+          if (outNum > 0 && Math.abs(outNum - searchVal) < 0.009) return true;
+          if (inNum > 0 && Math.abs(inNum - searchVal) < 0.009) return true;
+        }
+      }
+      return false;
+    });
+  }, [defaultAccount]);
+
   const reviewTxns = useMemo(() => {
     if (!guidedReviewSearch) return bankTxns;
     const q = guidedReviewSearch.toLowerCase().trim();
-    const tokens = q.split(/\s+/).filter(Boolean);
-    return bankTxns.filter(t => {
-      const outNum = parseAmount(t.outAmount || t.outAmt);
-      const inNum = parseAmount(t.inAmount || t.inAmt);
-      const outStr = outNum > 0 ? formatAmount2DP(outNum).toLowerCase() : "";
-      const inStr = inNum > 0 ? formatAmount2DP(inNum).toLowerCase() : "";
-      const outRaw = outNum > 0 ? String(outNum) : "";
-      const inRaw = inNum > 0 ? String(inNum) : "";
-      const resolvedCat = (t.category || t.suggestedCategory || (inNum > 0 ? "Revenue" : "Outgoings")).toLowerCase();
-      const plCat = String(t.plCategory || "").toLowerCase();
-      const dateFormatted = formatDateDMmmYy(t.date).toLowerCase();
-      const dateRaw = String(t.date || "").toLowerCase();
-      const payeeText = String(t.payee || "").toLowerCase();
-      const particularsText = String(t.particulars || "").toLowerCase();
-      const refText = String(t.reference || "").toLowerCase();
-      const accText = String(t.accountName || defaultAccount || "").toLowerCase();
+    return bankTxns.filter(t => matchesReviewSearch(t, q));
+  }, [bankTxns, guidedReviewSearch, matchesReviewSearch]);
 
-      const searchableText = `${payeeText} ${particularsText} ${refText} ${resolvedCat} ${plCat} ${dateFormatted} ${dateRaw} ${accText} ${outStr} ${inStr} ${outRaw} ${inRaw}`;
-
-      return tokens.every(token => {
-        if (searchableText.includes(token)) return true;
-        const cleanToken = token.replace(/[£,]/g, "");
-        if (/^\d+(\.\d{1,2})?$/.test(cleanToken)) {
-          const searchVal = parseFloat(cleanToken);
-          if (!isNaN(searchVal)) {
-            if (outNum > 0 && Math.abs(outNum - searchVal) < 0.009) return true;
-            if (inNum > 0 && Math.abs(inNum - searchVal) < 0.009) return true;
-          }
-        }
-        return false;
-      });
-    });
-  }, [bankTxns, guidedReviewSearch, defaultAccount]);
+  const reviewNonCashItems = useMemo(() => {
+    if (!guidedReviewSearch) return nonCashUnreconItems;
+    const q = guidedReviewSearch.toLowerCase().trim();
+    return nonCashUnreconItems.filter(t => matchesReviewSearch(t, q));
+  }, [nonCashUnreconItems, guidedReviewSearch, matchesReviewSearch]);
 
   if (!hasTargetTab || creatingTab) {
     return (
@@ -2624,6 +2633,154 @@ export default function CashflowWorkbenchView({
 
               {/* Table */}
               <div style={{ flex: 1, minHeight: 0, overflowY: "auto", overflowX: "hidden" }}>
+                {nonCashUnreconItems.length > 0 && (
+                  <div style={{
+                    margin: "10px",
+                    border: "1px solid #ddd6fe",
+                    borderRadius: "8px",
+                    background: "#faf5ff",
+                    overflow: "hidden"
+                  }}>
+                    <div style={{
+                      padding: "8px 10px",
+                      background: "#f5f3ff",
+                      borderBottom: "1px solid #ddd6fe",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: "8px",
+                      flexWrap: "wrap"
+                    }}>
+                      <div>
+                        <div style={{ fontSize: "11.5px", fontWeight: "700", color: "#5b21b6" }}>
+                          Non-cash P&amp;L additions ({nonCashUnreconItems.length})
+                        </div>
+                        <div style={{ fontSize: "10px", color: "#6d28d9" }}>
+                          Excluded from cash flow totals; included in P&amp;L expenses until reconciled.
+                        </div>
+                      </div>
+                    </div>
+                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "10.5px", tableLayout: "fixed", background: "#ffffff" }}>
+                      <thead>
+                        <tr style={{ color: "#5b21b6", background: "#faf5ff", borderBottom: "1px solid #ede9fe" }}>
+                          <th style={{ padding: "5px 6px", textAlign: "left", width: "65px" }}>Date</th>
+                          <th style={{ padding: "5px 6px", textAlign: "left" }}>Payee &amp; account</th>
+                          <th style={{ padding: "5px 4px", textAlign: "right", width: "68px" }}>Amount</th>
+                          <th style={{ padding: "5px 6px", textAlign: "left", width: "165px" }}>P&amp;L category &amp; VAT</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {nonCashUnreconItems.map((u, uIdx) => {
+                          const isOutflow = parseAmount(u.outAmount) > 0 || (parseAmount(u.inAmount) === 0 && u.isNegative !== false);
+                          const displayAmt = parseAmount(u.outAmount) || parseAmount(u.inAmount) || parseAmount(u.amount);
+                          return (
+                            <tr key={u.id || u.rowNum || `nc_${uIdx}`} style={{ borderBottom: "1px solid #f3e8ff" }}>
+                              <td style={{ padding: "5px 6px", color: "#64748b", whiteSpace: "nowrap", fontSize: "10px" }}>
+                                <div>{formatDateDMmmYy(u.date)}</div>
+                                <button
+                                  type="button"
+                                  onClick={() => handlePromptDeleteUnrecon(u)}
+                                  title="Remove unreconciled item"
+                                  style={{
+                                    marginTop: "2px",
+                                    background: "transparent",
+                                    border: "none",
+                                    color: "#dc2626",
+                                    cursor: "pointer",
+                                    padding: "1px 4px",
+                                    fontSize: "11px",
+                                    fontWeight: "700",
+                                    borderRadius: "3px",
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    lineHeight: 1
+                                  }}
+                                  onMouseEnter={e => e.currentTarget.style.backgroundColor = "#fee2e2"}
+                                  onMouseLeave={e => e.currentTarget.style.backgroundColor = "transparent"}
+                                >
+                                  ✕
+                                </button>
+                              </td>
+                              <td style={{ padding: "5px 6px", color: "#1e293b", minWidth: 0, overflow: "hidden" }}>
+                                <div style={{ fontWeight: "600", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                  {u.payee || u.particulars || "—"}
+                                </div>
+                                {u.particulars && u.particulars !== u.payee && (
+                                  <div style={{ fontSize: "9.5px", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                    {u.particulars}
+                                  </div>
+                                )}
+                                <div style={{ display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap", marginTop: "2px" }}>
+                                  {u.accountName && (
+                                    <span style={{ fontSize: "9px", padding: "1px 5px", background: "#f5f3ff", color: "#6d28d9", borderRadius: "3px", border: "1px solid #ddd6fe", fontWeight: "600" }}>
+                                      {u.accountName}
+                                    </span>
+                                  )}
+                                  <span style={{ fontSize: "9px", padding: "1px 5px", background: "#ede9fe", color: "#5b21b6", borderRadius: "3px", fontWeight: "700" }}>
+                                    P&amp;L only
+                                  </span>
+                                </div>
+                              </td>
+                              <td style={{ padding: "5px 4px", textAlign: "right", fontWeight: "600", whiteSpace: "nowrap", color: isOutflow ? "#b91c1c" : "#15803d" }}>
+                                {formatAmount2DP(displayAmt)}
+                              </td>
+                              <td style={{ padding: "5px 6px" }}>
+                                <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                                  <select
+                                    value={u.plCategory || ""}
+                                    onChange={e => handleUnreconCategoryChange(u, e.target.value)}
+                                    title="Assign P&L category"
+                                    style={{
+                                      flex: 1,
+                                      minWidth: 0,
+                                      padding: "2px 3px",
+                                      fontSize: "9.5px",
+                                      borderRadius: "4px",
+                                      border: `1px solid ${!u.plCategory ? "#fca5a5" : "#cbd5e1"}`,
+                                      background: u.plCategory ? "#f0fdf4" : "#ffffff",
+                                      color: u.plCategory ? "#166534" : "#334155",
+                                      fontWeight: u.plCategory ? "600" : "400",
+                                      cursor: "pointer"
+                                    }}
+                                  >
+                                    <option value=""></option>
+                                    <option value="Not an expense">Not an expense</option>
+                                    {Array.from(new Set([
+                                      ...(reconData?.plAccountOptions || []).filter(c => c && c !== "Not an expense" && c !== "Outgoings"),
+                                      ...(u.plCategory && u.plCategory !== "Not an expense" && u.plCategory !== "Outgoings" ? [u.plCategory] : [])
+                                    ])).map(catOpt => (
+                                      <option key={catOpt} value={catOpt}>{catOpt}</option>
+                                    ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUnreconVatToggle(u)}
+                                    title="Toggle whether VAT applies to this expense"
+                                    style={{
+                                      padding: "2px 4px",
+                                      fontSize: "8.5px",
+                                      fontWeight: "700",
+                                      borderRadius: "3px",
+                                      border: "1px solid #cbd5e1",
+                                      background: u.vatApplies === "Yes" ? "#dcfce7" : "#f1f5f9",
+                                      color: u.vatApplies === "Yes" ? "#166534" : "#475569",
+                                      cursor: "pointer",
+                                      whiteSpace: "nowrap",
+                                      flexShrink: 0
+                                    }}
+                                  >
+                                    {u.vatApplies === "Yes" ? "VAT: Yes" : "VAT: No"}
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
                 {filteredTxns.length === 0 ? (
                   <div style={{ textAlign: "center", padding: "50px 20px", color: "#94a3b8", fontSize: "12px" }}>
                     No transactions match the selected filters.
@@ -4968,6 +5125,14 @@ export default function CashflowWorkbenchView({
                         {cashAccounts.join(", ")}
                       </span>
                     </div>
+                    {nonCashAccounts.length > 0 && (
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <span style={{ fontSize: "12px", color: "#64748b", fontWeight: "600" }}>Tracked non-cash accounts (P&amp;L only):</span>
+                        <span style={{ fontSize: "12px", fontWeight: "600", color: "#6d28d9" }}>
+                          {nonCashAccounts.join(", ")}
+                        </span>
+                      </div>
+                    )}
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                       <span style={{ fontSize: "12px", color: "#64748b", fontWeight: "600" }}>Current imported transactions:</span>
                       <span style={{
@@ -5035,13 +5200,15 @@ export default function CashflowWorkbenchView({
                 </div>
               )}
 
-              {/* STEP 2: ADD UNRECONCILED ITEMS FOR EACH CASH BANK ACCOUNT */}
+              {/* STEP 2: ADD UNRECONCILED ITEMS FOR EACH CASH & NON-CASH BANK ACCOUNT */}
               {guidedStep === 2 && (
                 <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
                   {(() => {
-                    const currentAccount = cashAccounts[guidedCashAccountIdx] || "";
+                    const currentAccObj = guidedUnreconAccounts[guidedCashAccountIdx] || { name: cashAccounts[0] || "", isNonCash: false };
+                    const currentAccount = currentAccObj.name;
+                    const currentIsNonCash = Boolean(currentAccObj.isNonCash);
                     const itemsForThisAcc = unreconItems.filter(i => {
-                      const acc = (i.accountName || defaultAccount || "").trim().toLowerCase();
+                      const acc = (i.accountName || (i.isNonCash ? "" : defaultAccount) || "").trim().toLowerCase();
                       return acc === currentAccount.trim().toLowerCase();
                     });
 
@@ -5050,22 +5217,24 @@ export default function CashflowWorkbenchView({
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px", flexWrap: "wrap" }}>
                           <div>
                             <h4 style={{ margin: "0 0 6px", fontSize: "15px", fontWeight: "700", color: "#1e293b" }}>
-                              Step 2: Add unreconciled items for cash bank accounts
+                              Step 2: Add unreconciled items
                             </h4>
                             <p style={{ margin: 0, fontSize: "13px", color: "#64748b", lineHeight: "1.5" }}>
-                              Add any statement lines for each cash bank account that have not yet been reconciled in {da1Platform}.
+                              {currentIsNonCash
+                                ? `Add any statement lines for ${currentAccount} that have not yet been reconciled in ${da1Platform}. Non-cash items feed P&L additions only and do not affect cash flow totals.`
+                                : `Add any statement lines for each tracked account that have not yet been reconciled in ${da1Platform}.`}
                             </p>
                           </div>
                           <div style={{
                             padding: "4px 12px",
-                            background: "#eff6ff",
-                            border: "1px solid #bfdbfe",
+                            background: currentIsNonCash ? "#f5f3ff" : "#eff6ff",
+                            border: `1px solid ${currentIsNonCash ? "#ddd6fe" : "#bfdbfe"}`,
                             borderRadius: "20px",
                             fontSize: "12px",
                             fontWeight: "700",
-                            color: "#0369a1"
+                            color: currentIsNonCash ? "#6d28d9" : "#0369a1"
                           }}>
-                            Account {guidedCashAccountIdx + 1} of {cashAccounts.length}
+                            Account {guidedCashAccountIdx + 1} of {guidedUnreconAccounts.length}
                           </div>
                         </div>
 
@@ -5073,20 +5242,28 @@ export default function CashflowWorkbenchView({
                         <div style={{
                           padding: "20px",
                           background: "#ffffff",
-                          border: "1px solid #cbd5e1",
+                          border: `1px solid ${currentIsNonCash ? "#ddd6fe" : "#cbd5e1"}`,
+                          borderLeft: currentIsNonCash ? "4px solid #7c3aed" : "1px solid #cbd5e1",
                           borderRadius: "10px",
                           boxShadow: "0 1px 3px rgba(0,0,0,0.03)"
                         }}>
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px", flexWrap: "wrap", gap: "8px" }}>
                             <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                              <div style={{ width: "32px", height: "32px", borderRadius: "6px", background: "#f1f5f9", display: "flex", alignItems: "center", justifyContent: "center", color: "#475569" }}>
-                                🏛️
-                              </div>
                               <div>
-                                <h5 style={{ margin: 0, fontSize: "14px", fontWeight: "700", color: "#0f172a" }}>
+                                <h5 style={{ margin: "0 0 2px", fontSize: "14px", fontWeight: "700", color: "#0f172a" }}>
                                   {currentAccount}
                                 </h5>
-                                <span style={{ fontSize: "11px", color: "#64748b" }}>Cash bank account</span>
+                                <span style={{
+                                  fontSize: "11px",
+                                  fontWeight: "600",
+                                  color: currentIsNonCash ? "#6d28d9" : "#64748b",
+                                  background: currentIsNonCash ? "#f5f3ff" : "transparent",
+                                  padding: currentIsNonCash ? "1px 6px" : 0,
+                                  borderRadius: "4px",
+                                  border: currentIsNonCash ? "1px solid #ddd6fe" : "none"
+                                }}>
+                                  {currentIsNonCash ? "Non-cash account · P&L additions only" : "Cash bank account"}
+                                </span>
                               </div>
                             </div>
                             <span style={{
@@ -5111,7 +5288,7 @@ export default function CashflowWorkbenchView({
                                       <th style={{ padding: "6px 10px", textAlign: "left" }}>Date</th>
                                       <th style={{ padding: "6px 10px", textAlign: "left" }}>Payee / Particulars</th>
                                       <th style={{ padding: "6px 10px", textAlign: "right" }}>Amount</th>
-                                      <th style={{ padding: "6px 10px", textAlign: "left" }}>Category</th>
+                                      <th style={{ padding: "6px 10px", textAlign: "left" }}>{currentIsNonCash ? "P&L category" : "Category"}</th>
                                     </tr>
                                   </thead>
                                   <tbody>
@@ -5122,7 +5299,9 @@ export default function CashflowWorkbenchView({
                                         <td style={{ padding: "6px 10px", textAlign: "right", fontWeight: "600", color: it.outAmount > 0 ? "#b91c1c" : "#15803d" }}>
                                           {formatAmount2DP(it.outAmount || it.inAmount || it.amount)}
                                         </td>
-                                        <td style={{ padding: "6px 10px", color: "#475569" }}>{it.category || "Outgoings"}</td>
+                                        <td style={{ padding: "6px 10px", color: "#475569" }}>
+                                          {currentIsNonCash ? (it.plCategory || "Unassigned") : (it.category || "Outgoings")}
+                                        </td>
                                       </tr>
                                     ))}
                                   </tbody>
@@ -5148,7 +5327,7 @@ export default function CashflowWorkbenchView({
                               }}
                               style={{
                                 padding: "8px 16px",
-                                background: "#0284c7",
+                                background: currentIsNonCash ? "#7c3aed" : "#0284c7",
                                 color: "#ffffff",
                                 border: "none",
                                 borderRadius: "6px",
@@ -5163,7 +5342,7 @@ export default function CashflowWorkbenchView({
                             <button
                               type="button"
                               onClick={() => {
-                                if (guidedCashAccountIdx < cashAccounts.length - 1) {
+                                if (guidedCashAccountIdx < guidedUnreconAccounts.length - 1) {
                                   setGuidedCashAccountIdx(prev => prev + 1);
                                 } else {
                                   setGuidedStep(3);
@@ -5182,8 +5361,8 @@ export default function CashflowWorkbenchView({
                               }}
                             >
                               {itemsForThisAcc.length > 0
-                                ? (guidedCashAccountIdx < cashAccounts.length - 1 ? "Next account →" : "Proceed to verify unreconciled items →")
-                                : (guidedCashAccountIdx < cashAccounts.length - 1 ? "No unreconciled transactions for this account" : "No unreconciled transactions (proceed to verify) →")
+                                ? (guidedCashAccountIdx < guidedUnreconAccounts.length - 1 ? "Next account →" : "Proceed to verify unreconciled items →")
+                                : (guidedCashAccountIdx < guidedUnreconAccounts.length - 1 ? "No unreconciled transactions for this account" : "No unreconciled transactions (proceed to verify) →")
                               }
                             </button>
                           </div>
@@ -5228,7 +5407,9 @@ export default function CashflowWorkbenchView({
                       Step 3: Verify all unreconciled transactions
                     </h4>
                     <p style={{ margin: 0, fontSize: "13px", color: "#64748b", lineHeight: "1.5" }}>
-                      Review all unreconciled transactions added across your cash bank accounts before proceeding to category verification.
+                      {nonCashAccounts.length > 0
+                        ? "Review all unreconciled transactions added across your cash and non-cash accounts before proceeding to category verification."
+                        : "Review all unreconciled transactions added across your cash bank accounts before proceeding to category verification."}
                     </p>
                   </div>
 
@@ -5262,7 +5443,7 @@ export default function CashflowWorkbenchView({
                     </div>
                     {unreconItems.length === 0 ? (
                       <div style={{ padding: "30px", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
-                        No unreconciled transactions added across all cash bank accounts.
+                        No unreconciled transactions added across all tracked accounts.
                       </div>
                     ) : (
                       <div style={{ maxHeight: "240px", overflowY: "auto" }}>
@@ -5279,14 +5460,32 @@ export default function CashflowWorkbenchView({
                           </thead>
                           <tbody>
                             {unreconItems.map((u, idx) => {
-                              const primaryCat = u.cashflowCategory || u.suggestedCategory || (u.outAmount > 0 ? "Outgoings" : "Revenue");
-                              const displayCat = u.plCategory
-                                ? `${primaryCat} → ${u.plCategory}`
-                                : primaryCat;
+                              const itemIsNonCash = Boolean(u.isNonCash || isNonCashAccountName(u.accountName));
+                              const primaryCat = itemIsNonCash ? "" : (u.cashflowCategory || u.suggestedCategory || (u.outAmount > 0 ? "Outgoings" : "Revenue"));
+                              const displayCat = itemIsNonCash
+                                ? (u.plCategory || "P&L category required")
+                                : (u.plCategory ? `${primaryCat} → ${u.plCategory}` : primaryCat);
                               return (
                                 <tr key={idx} style={{ borderBottom: "1px solid #f1f5f9" }}>
                                   <td style={{ padding: "6px 12px", color: "#64748b" }}>{formatDateDMmmYy(u.date)}</td>
-                                  <td style={{ padding: "6px 12px", color: "#0369a1", fontWeight: "600" }}>{u.accountName || defaultAccount}</td>
+                                  <td style={{ padding: "6px 12px", color: itemIsNonCash ? "#6d28d9" : "#0369a1", fontWeight: "600" }}>
+                                    <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                      <span>{u.accountName || (itemIsNonCash ? "Non-cash account" : defaultAccount)}</span>
+                                      {itemIsNonCash && (
+                                        <span style={{
+                                          padding: "1px 5px",
+                                          borderRadius: "4px",
+                                          fontSize: "9.5px",
+                                          fontWeight: "700",
+                                          background: "#f5f3ff",
+                                          color: "#6d28d9",
+                                          border: "1px solid #ddd6fe"
+                                        }}>
+                                          Non-cash · P&amp;L only
+                                        </span>
+                                      )}
+                                    </div>
+                                  </td>
                                   <td style={{ padding: "6px 12px", color: "#1e293b", minWidth: 0 }}>
                                     <div style={{ fontWeight: "600" }}>{u.payee || u.particulars || "—"}</div>
                                     {(u.particulars && u.particulars !== u.payee) ? (
@@ -5302,7 +5501,7 @@ export default function CashflowWorkbenchView({
                                   <td style={{ padding: "6px 12px", textAlign: "right", fontWeight: "600", color: u.outAmount > 0 ? "#b91c1c" : "#15803d" }}>
                                     {formatAmount2DP(u.outAmount || u.inAmount || u.amount)}
                                   </td>
-                                  <td style={{ padding: "6px 12px", color: "#475569" }}>
+                                  <td style={{ padding: "6px 12px", color: (itemIsNonCash && !u.plCategory) ? "#b45309" : "#475569" }}>
                                     <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                                       <span>{displayCat || "—"}</span>
                                       {(u.isCategorySuggested || u.isPlSuggested) && (
@@ -5338,7 +5537,7 @@ export default function CashflowWorkbenchView({
                       type="button"
                       onClick={() => {
                         setGuidedStep(2);
-                        setGuidedCashAccountIdx(Math.max(0, cashAccounts.length - 1));
+                        setGuidedCashAccountIdx(Math.max(0, guidedUnreconAccounts.length - 1));
                       }}
                       style={{
                         padding: "8px 16px",
@@ -5408,11 +5607,150 @@ export default function CashflowWorkbenchView({
                     </div>
                   </div>
 
+                  {/* Non-cash unreconciled items review table (P&L additions only) */}
+                  {nonCashUnreconItems.length > 0 && (
+                    <div style={{ border: "1px solid #ddd6fe", borderRadius: "8px", overflow: "hidden", background: "#ffffff" }}>
+                      <div style={{ padding: "8px 12px", background: "#f5f3ff", borderBottom: "1px solid #ddd6fe", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
+                        <span style={{ fontSize: "12px", fontWeight: "700", color: "#5b21b6" }}>
+                          Non-cash unreconciled items (P&amp;L additions only) ({reviewNonCashItems.length} of {nonCashUnreconItems.length})
+                        </span>
+                        <span style={{ fontSize: "10.5px", color: "#6d28d9" }}>
+                          Excluded from cash flow totals
+                        </span>
+                      </div>
+                      <div style={{ maxHeight: "220px", overflowY: "auto" }}>
+                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11.5px" }}>
+                          <thead>
+                            <tr style={{ background: "#faf5ff", borderBottom: "1px solid #ede9fe", color: "#5b21b6" }}>
+                              <th style={{ padding: "6px 8px", textAlign: "left" }}>Date</th>
+                              <th style={{ padding: "6px 8px", textAlign: "left" }}>Account</th>
+                              <th style={{ padding: "6px 8px", textAlign: "left" }}>Payee / Particulars</th>
+                              <th style={{ padding: "6px 8px", textAlign: "right" }}>Amount</th>
+                              <th style={{ padding: "6px 8px", textAlign: "left", width: "220px" }}>P&amp;L category &amp; VAT</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {reviewNonCashItems.map((u, idx) => {
+                              const isOutflow = parseAmount(u.outAmount) > 0 || (parseAmount(u.inAmount) === 0 && u.isNegative !== false);
+                              const displayAmt = parseAmount(u.outAmount) || parseAmount(u.inAmount) || parseAmount(u.amount);
+                              return (
+                                <tr key={u.id || idx} style={{ borderBottom: "1px solid #f3e8ff" }}>
+                                  <td style={{ padding: "6px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{formatDateDMmmYy(u.date)}</td>
+                                  <td style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>
+                                    <span style={{
+                                      padding: "2px 6px",
+                                      borderRadius: "4px",
+                                      fontSize: "10px",
+                                      fontWeight: "600",
+                                      background: "#f5f3ff",
+                                      color: "#6d28d9",
+                                      border: "1px solid #ddd6fe"
+                                    }}>
+                                      {u.accountName || "Non-cash account"}
+                                    </span>
+                                  </td>
+                                  <td style={{ padding: "6px 8px", color: "#1e293b", minWidth: 0 }}>
+                                    <div style={{ fontWeight: "600", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                      {u.payee || u.particulars || "—"}
+                                    </div>
+                                    {(u.particulars && u.particulars !== u.payee) ? (
+                                      <div style={{ fontSize: "10px", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginTop: "2px" }}>
+                                        {u.particulars}
+                                      </div>
+                                    ) : (u.reference && u.reference !== u.payee) ? (
+                                      <div style={{ fontSize: "10px", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginTop: "2px" }}>
+                                        {u.reference}
+                                      </div>
+                                    ) : null}
+                                  </td>
+                                  <td style={{
+                                    padding: "6px 8px",
+                                    textAlign: "right",
+                                    fontWeight: "600",
+                                    whiteSpace: "nowrap",
+                                    color: isOutflow ? "#b91c1c" : "#15803d"
+                                  }}>
+                                    {formatAmount2DP(displayAmt)}
+                                  </td>
+                                  <td style={{ padding: "6px 8px" }}>
+                                    <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                                      <select
+                                        value={u.plCategory || ""}
+                                        onChange={e => handleUnreconCategoryChange(u, e.target.value)}
+                                        title="Assign P&L category"
+                                        style={{
+                                          flex: 1,
+                                          minWidth: 0,
+                                          padding: "2px 4px",
+                                          fontSize: "10px",
+                                          borderRadius: "3px",
+                                          border: `1px solid ${!u.plCategory ? "#fca5a5" : "#cbd5e1"}`,
+                                          background: u.plCategory ? "#f0fdf4" : "#ffffff",
+                                          color: u.plCategory ? "#166534" : "#334155"
+                                        }}
+                                      >
+                                        <option value=""></option>
+                                        <option value="Not an expense">Not an expense</option>
+                                        {Array.from(new Set([
+                                          ...(reconData?.plAccountOptions || []).filter(c => c && c !== "Not an expense" && c !== "Outgoings"),
+                                          ...(u.plCategory && u.plCategory !== "Not an expense" && u.plCategory !== "Outgoings" ? [u.plCategory] : [])
+                                        ])).map(catOpt => (
+                                          <option key={catOpt} value={catOpt}>{catOpt}</option>
+                                        ))}
+                                      </select>
+                                      {u.isPlSuggested && (
+                                        <span
+                                          title="Predicted from previous transactions"
+                                          style={{
+                                            padding: "1px 5px",
+                                            borderRadius: "4px",
+                                            fontSize: "9px",
+                                            fontWeight: "700",
+                                            background: "#eff6ff",
+                                            color: "#1d4ed8",
+                                            border: "1px solid #bfdbfe",
+                                            whiteSpace: "nowrap",
+                                            flexShrink: 0
+                                          }}
+                                        >
+                                          Suggested
+                                        </span>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => handleUnreconVatToggle(u)}
+                                        title="Toggle whether VAT applies to this expense"
+                                        style={{
+                                          padding: "2px 5px",
+                                          fontSize: "9px",
+                                          fontWeight: "700",
+                                          borderRadius: "3px",
+                                          border: "1px solid #cbd5e1",
+                                          background: u.vatApplies === "Yes" ? "#dcfce7" : "#f1f5f9",
+                                          color: u.vatApplies === "Yes" ? "#166534" : "#475569",
+                                          cursor: "pointer",
+                                          whiteSpace: "nowrap",
+                                          flexShrink: 0
+                                        }}
+                                      >
+                                        {u.vatApplies === "Yes" ? "VAT: Yes" : "VAT: No"}
+                                      </button>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Review Table */}
                   <div style={{ border: "1px solid #cbd5e1", borderRadius: "8px", overflow: "hidden" }}>
                     <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                       <span style={{ fontSize: "12px", fontWeight: "700", color: "#1e293b" }}>
-                        All transactions ({reviewTxns.length} of {bankTxns.length})
+                        {nonCashUnreconItems.length > 0 ? "Cash bank transactions" : "All transactions"} ({reviewTxns.length} of {bankTxns.length})
                       </span>
                     </div>
                     <div style={{ maxHeight: "340px", overflowY: "auto" }}>
@@ -5587,7 +5925,7 @@ export default function CashflowWorkbenchView({
                     }}>
                       <span>⚠️</span>
                       <span>
-                        Please select a category for each unreconciled outgoing item ({unassignedOutgoingsCount} remaining) and then confirm.
+                        Please select a P&amp;L category for each unassigned unreconciled item ({unassignedOutgoingsCount} remaining) and then confirm.
                       </span>
                     </div>
                   )}

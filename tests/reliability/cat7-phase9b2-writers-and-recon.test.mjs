@@ -22,6 +22,8 @@ const {
 } = await import("../../services/relationalReconService.js");
 const {
   didPersistedBankTxnsChange,
+  didPersistedUnreconItemsChange,
+  enrichUnreconciledItemPredictions,
   autoReconcileClientBankTransactions,
 } = await import("../../services/bankTransactionsService.js");
 const { performTransactionsUpdate } = await import("../../services/reconTransactionsMerge.js");
@@ -760,4 +762,298 @@ test("Stage 9B-2b: All 7 Cashflow Recon writers execute direct relational SQL wi
   assert.ok(supabase.__getRows("bank_recon_learning_map").some((r) => r.match_pattern === "clientz" && r.category === "Revenue"), "Learning map must rebuild on CR2=true");
 
   assert.equal(rawSheets.__calls.length, 0, "Zero Google Sheets calls permitted across all 7 direct Recon writers");
+});
+
+test("Non-cash unreconciled attribution: syncReconUnreconciledItems persists CD/CE, updates PLAdds, and preserves U3:X16 cash actuals", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture({ includeTabHeaders: true });
+  fixture.tables.pulse_recon_configs[0].pl_adds_grid = [
+    ["Account", "Nov 26"],
+    ["600 - Office", 0],
+    ["[Total for month]", 0],
+  ];
+
+  invalidateSheetContextCache();
+  invalidateClientRelationalReconCache();
+  const { rawSheets, supabase } = resetOfflineHarness({
+    supabaseSeed: fixture.tables,
+    supabaseOptions: { strictSchema: true },
+    sheetsOptions: { emulateUserEnteredCoercion: true },
+  });
+  rawSheets.__failNext({ method: "*", error: new Error("FATAL: Google Sheets called during non-cash direct Recon write") });
+  await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+
+  await syncReconBankTransactions({
+    reconSheetId: fixture.reconSheetId,
+    tabName: "2611",
+    clientName: fixture.clientName,
+    transactions: [
+      {
+        date: "2026-11-12",
+        accountName: "Main Bank",
+        payee: "Stationery Shop",
+        particulars: "Paper & ink",
+        reference: "REF-1",
+        outAmount: "500.00",
+        inAmount: "",
+        category: "Other expenses",
+        isNew: false,
+      },
+    ],
+  });
+
+  const periodBefore = supabase.__getRows("bank_recon_periods").find((p) => p.month_key === "2611");
+  const actualsBefore = structuredClone(periodBefore.actuals_summary);
+
+  const res = await syncReconUnreconciledItems({
+    reconSheetId: fixture.reconSheetId,
+    tabName: "2611",
+    clientName: fixture.clientName,
+    unreconciledItems: [
+      {
+        date: "2026-11-22",
+        accountName: "Capital on Tap - Credit Card",
+        isNonCash: true,
+        payee: "Adobe Systems",
+        particulars: "Creative Cloud",
+        outAmount: "120.00",
+        plCategory: "600 - Office",
+        vatApplies: "Yes",
+      },
+    ],
+  });
+  assert.equal(res.success, true);
+
+  const unrecRows = supabase
+    .__getRows("bank_recon_items")
+    .filter((it) => it.month_key === "2611" && it.item_type === "unreconciled");
+  assert.equal(unrecRows.length, 1);
+  assert.equal(unrecRows[0].account_name, "Capital on Tap - Credit Card");
+  assert.equal(unrecRows[0].metadata?.isNonCash, true);
+  assert.equal(unrecRows[0].raw_row[0], "Capital on Tap - Credit Card");
+  assert.equal(unrecRows[0].raw_row[1], "Non-cash");
+
+  const periodAfter = supabase.__getRows("bank_recon_periods").find((p) => p.month_key === "2611");
+  assert.deepEqual(periodAfter.actuals_summary, actualsBefore, "U3:X16 cash actuals must be untouched by non-cash unreconciled items");
+  const plCfg = supabase.__getRows("pulse_recon_configs")[0];
+  assert.equal(plCfg.pl_adds_grid[1][1], 100, "PLAdds Nov 26 must reflect 120 / 1.2 = 100 net");
+
+  // Round-trip via projectReconPeriodToGrid -> parseReconPeriodTab
+  const projected = projectReconPeriodToGrid(periodAfter, unrecRows);
+  const reparsed = parseReconPeriodTab({
+    clientId: fixture.clientId,
+    clientName: fixture.clientName,
+    monthKey: "2611",
+    grid: projected,
+    notesGrid: periodAfter.notes_grid,
+  });
+  const reparsedUnrec = reparsed.items.find((it) => it.item_type === "unreconciled");
+  assert.equal(reparsedUnrec.account_name, "Capital on Tap - Credit Card");
+  assert.equal(reparsedUnrec.metadata?.isNonCash, true);
+});
+
+test("Non-cash isolation: performTransactionsUpdate isolates cash vs non-cash pools and keeps non-cash items out of nextBankTxns", () => {
+  const res = performTransactionsUpdate({
+    currentBankTxns: [
+      {
+        id: "cash_1",
+        date: "2026-11-10",
+        accountName: "Main Bank",
+        payee: "Existing Cash",
+        outAmount: 50,
+        inAmount: 0,
+        category: "Outgoings",
+        isReconciled: true,
+        source: "xero",
+      },
+      {
+        id: "leaked_nc",
+        date: "2026-11-12",
+        accountName: "Capital on Tap - Credit Card",
+        payee: "Old Non-Cash",
+        outAmount: 30,
+        inAmount: 0,
+        isReconciled: false,
+        isNonCash: true,
+      },
+    ],
+    currentUnreconItems: [
+      {
+        id: "u_nc_1",
+        date: "2026-11-12",
+        accountName: "Capital on Tap - Credit Card",
+        isNonCash: true,
+        payee: "Adobe Systems",
+        outAmount: 120,
+        inAmount: 0,
+        isNegative: true,
+        plCategory: "IT Software",
+      },
+      {
+        id: "u_cash_1",
+        date: "2026-11-14",
+        accountName: "Main Bank",
+        isNonCash: false,
+        payee: "Cloud Host",
+        outAmount: 75,
+        inAmount: 0,
+        isNegative: true,
+        plCategory: "IT Software",
+      },
+      {
+        id: "u_legacy_1",
+        date: "2026-11-16",
+        accountName: "",
+        payee: "Legacy Coffee",
+        outAmount: 15,
+        inAmount: 0,
+        isNegative: true,
+        plCategory: "Subsistence",
+      },
+    ],
+    incomingApiTxns: [
+      {
+        id: "api_cash_1",
+        date: "2026-11-10",
+        accountName: "Main Bank",
+        payee: "Existing Cash",
+        outAmount: 50,
+        inAmount: 0,
+        source: "xero",
+      },
+      // Cash API tx with same payee/amount/date as non-cash unreconciled MUST NOT clear u_nc_1
+      {
+        id: "api_cash_lookalike",
+        date: "2026-11-12",
+        accountName: "Main Bank",
+        payee: "Adobe Systems",
+        outAmount: 120,
+        inAmount: 0,
+        source: "xero",
+      },
+    ],
+    incomingNonCashTxns: [
+      // Non-cash API tx with same payee/amount/date as explicitly-cash unreconciled MUST NOT clear u_cash_1
+      {
+        id: "api_nc_lookalike",
+        date: "2026-11-14",
+        accountName: "Capital on Tap - Credit Card",
+        payee: "Cloud Host",
+        outAmount: 75,
+        inAmount: 0,
+        isNonCash: true,
+        source: "xero",
+      },
+      // Non-cash API tx CAN clear legacy untagged row
+      {
+        id: "api_nc_legacy",
+        date: "2026-11-16",
+        accountName: "Capital on Tap - Credit Card",
+        payee: "Legacy Coffee",
+        outAmount: 15,
+        inAmount: 0,
+        isNonCash: true,
+        source: "xero",
+      },
+    ],
+    defaultAccount: "Main Bank",
+  });
+
+  // u_nc_1 and u_cash_1 must BOTH survive; only u_legacy_1 cleared by api_nc_legacy
+  assert.equal(res.matchedNonCashCount, 1);
+  assert.equal(res.matchedFromUnreconCount, 0);
+  assert.deepEqual(res.nextUnreconItems.map((u) => u.id), ["u_nc_1", "u_cash_1"]);
+  assert.equal(res.nextBankTxns.some((t) => t.isNonCash === true || t.id === "leaked_nc"), false, "No non-cash items allowed in nextBankTxns");
+
+  // Now test matching u_nc_1 via matching incomingNonCashTxns
+  const res2 = performTransactionsUpdate({
+    currentBankTxns: res.nextBankTxns,
+    currentUnreconItems: res.nextUnreconItems,
+    incomingApiTxns: [],
+    incomingNonCashTxns: [
+      {
+        id: "api_nc_adobe",
+        date: "2026-11-12",
+        accountName: "Capital on Tap - Credit Card",
+        payee: "Adobe Systems",
+        outAmount: 120,
+        inAmount: 0,
+        isNonCash: true,
+        source: "xero",
+      },
+    ],
+    defaultAccount: "Main Bank",
+  });
+  assert.equal(res2.matchedNonCashCount, 1);
+  assert.deepEqual(res2.nextUnreconItems.map((u) => u.id), ["u_cash_1"]);
+});
+
+test("didPersistedUnreconItemsChange tracks accountName/isNonCash while ignoring unchanged legacy rows", () => {
+  const legacyRaw = [["", "", "12-Nov-26", "Vercel", "Hosting", "-30.16", "", "", "", "IT Software", "No"]];
+  const legacyParsed = [
+    {
+      date: "12-Nov-26",
+      accountName: "",
+      isNonCash: false,
+      payee: "Vercel",
+      particulars: "Hosting",
+      outAmount: 30.16,
+      inAmount: 0,
+      isNegative: true,
+      plCategory: "IT Software",
+      vatApplies: "No",
+    },
+  ];
+  assert.equal(didPersistedUnreconItemsChange(legacyRaw, legacyParsed, false), false);
+
+  const taggedParsed = [{ ...legacyParsed[0], accountName: "Capital on Tap - Credit Card", isNonCash: true }];
+  assert.equal(didPersistedUnreconItemsChange(legacyRaw, taggedParsed, false), true);
+
+  const taggedRaw = [["Capital on Tap - Credit Card", "Non-cash", "12-Nov-26", "Vercel", "Hosting", "-30.16", "", "", "", "IT Software", "No"]];
+  assert.equal(didPersistedUnreconItemsChange(taggedRaw, taggedParsed, false), false);
+});
+
+test("enrichUnreconciledItemPredictions with isNonCash=true predicts P&L category & VAT for both outflows and refunds", async () => {
+  const existingTxns = [
+    {
+      date: "2026-11-01",
+      payee: "Adobe Systems",
+      particulars: "Software",
+      outAmount: 60,
+      inAmount: 0,
+      category: "Outgoings",
+      plCategory: "IT Software",
+      vatApplies: "Yes",
+    },
+    {
+      date: "2026-11-02",
+      payee: "Adobe Systems",
+      particulars: "Software",
+      outAmount: 60,
+      inAmount: 0,
+      category: "Outgoings",
+      plCategory: "IT Software",
+      vatApplies: "Yes",
+    },
+  ];
+  const items = [
+    { id: "out_1", date: "2026-11-20", payee: "Adobe Systems", particulars: "Monthly plan", outAmount: 60, inAmount: 0, isNegative: true },
+    { id: "ref_1", date: "2026-11-21", payee: "Adobe Systems", particulars: "Refund", outAmount: 0, inAmount: 30, isNegative: false },
+  ];
+
+  const enriched = await enrichUnreconciledItemPredictions({
+    items,
+    plAccountOptions: ["IT Software", "Office"],
+    existingTransactions: existingTxns,
+    isNonCash: true,
+  });
+
+  assert.equal(enriched.length, 2);
+  for (const it of enriched) {
+    assert.equal(it.isNonCash, true);
+    assert.equal(it.category, "");
+    assert.equal(it.cashflowCategory, "");
+    assert.equal(it.plCategory, "IT Software");
+    assert.equal(it.vatApplies, "Yes");
+    assert.equal(it.isPlSuggested, true);
+  }
 });

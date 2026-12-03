@@ -47,6 +47,7 @@ import {
   applyNormalizedCellWrite_,
   getLiveClientTabGrid_,
   isDirectRelationalWriteEnabled,
+  mergePreservedJobExtraFields_,
   reconcileAndPersistJobSlotsDirect_,
   remapNormResForResponse_,
   resolveDirectWriteContext_,
@@ -714,7 +715,10 @@ export async function changeRetainerEndDateDirect({
 
   const tolerance =
     preloadedTolerances ||
-    (await getToleranceValues(null, sbCtx.masterSheetId || clientSheetId).catch(() => ({
+    (await getToleranceValues(null, sbCtx.masterSheetId || clientSheetId, {
+      clientName: sbCtx.clientName,
+      clientId: sbCtx.clientId,
+    }).catch(() => ({
       retainerDurationMode: "Raw date rounding",
       retainerInvoiceDay: 28,
       defaultDaysToPay: 30,
@@ -929,7 +933,7 @@ export async function changeRetainerEndDateDirect({
         else writeCell(1, 38, formattedNewEndDate);
       }
 
-      const baseNewVRow = 2 + childRows.length;
+      const baseNewVRow = 3 + childRows.length;
       const newChildInfos = [];
       for (let k = 0; k < newRowDates.length; k++) {
         const vRowNum = baseNewVRow + k;
@@ -1075,7 +1079,10 @@ export async function changeRetainerStartDateDirect({
 
   const tolerance =
     preloadedTolerances ||
-    (await getToleranceValues(null, sbCtx.masterSheetId || clientSheetId).catch(() => ({
+    (await getToleranceValues(null, sbCtx.masterSheetId || clientSheetId, {
+      clientName: sbCtx.clientName,
+      clientId: sbCtx.clientId,
+    }).catch(() => ({
       retainerDurationMode: "Raw date rounding",
       retainerInvoiceDay: 28,
       defaultDaysToPay: 30,
@@ -2330,6 +2337,7 @@ export async function provisionRetainerChildRowsDirect({
   invoiceSendDay = undefined,
   initialInvoices = [],
   initialExpenses = [],
+  preserveParentPlaceholderExpenses = false,
   skipCommit = false,
 }) {
   if (!clientSheetId) return { handled: false };
@@ -2352,12 +2360,25 @@ export async function provisionRetainerChildRowsDirect({
   const proj = projectSingleConfirmedRetainerGrid_(ctx, 2);
   const pRow = proj.parentRow;
 
+  const nonFormulaStr_ = (v) => {
+    const s = String(v ?? "").trim();
+    return s && !s.startsWith("=") ? s : "";
+  };
+
   const effectiveClient = String(pRow[0] || client || job.customer_name || "").trim();
   const effectiveJobName = String(pRow[1] || jobName || job.job_name || "").trim();
-  const effectiveMonthlyRev = parseFloat(monthlyRevenue) || retMod.retParseMoney(pRow[32]) || Number(job.revenue) || 0;
+  const effectiveMonthlyRev =
+    parseFloat(monthlyRevenue) ||
+    retMod.retParseMoney(pRow[32]) ||
+    Number(job.revenue) ||
+    Number(job.jc_job_revenue) ||
+    retMod.retParseMoney(pRow[8]) ||
+    0;
   const effectiveVat = String(pRow[34] || vat || job.vat_applicable || "Yes").trim() || "Yes";
 
-  let effectiveStartDate = String(pRow[37] || startDate || job.start_date || "").trim();
+  let effectiveStartDate = ctx.isJobCosting
+    ? nonFormulaStr_(pRow[5]) || nonFormulaStr_(pRow[37]) || nonFormulaStr_(startDate) || nonFormulaStr_(job.jc_start_date) || nonFormulaStr_(job.start_date)
+    : nonFormulaStr_(pRow[37]) || nonFormulaStr_(startDate) || nonFormulaStr_(job.start_date);
   let wroteFallbackStart = false;
   if (!retMod.retParseSheetDate(effectiveStartDate)) {
     const fallbackStart = retMod.retParseSheetDate(pRow[3] || job.date_confirmed) || new Date();
@@ -2365,9 +2386,11 @@ export async function provisionRetainerChildRowsDirect({
     wroteFallbackStart = true;
   }
 
-  let effectiveEndDate = String(pRow[38] || endDate || job.end_date || "").trim();
+  let effectiveEndDate = ctx.isJobCosting
+    ? (job.no_end_date ? NO_END_DATE_SHEET_VALUE : (nonFormulaStr_(pRow[6]) || nonFormulaStr_(pRow[38]) || nonFormulaStr_(endDate) || nonFormulaStr_(job.jc_end_date) || nonFormulaStr_(job.end_date)))
+    : (job.no_end_date ? NO_END_DATE_SHEET_VALUE : (nonFormulaStr_(pRow[38]) || nonFormulaStr_(endDate) || nonFormulaStr_(job.end_date)));
   let wroteFallbackEnd = false;
-  if (!effectiveEndDate || !retMod.retParseSheetDate(effectiveEndDate)) {
+  if (!effectiveEndDate || (!isNoEndDateSentinel(effectiveEndDate) && !retMod.retParseSheetDate(effectiveEndDate))) {
     effectiveEndDate = NO_END_DATE_SHEET_VALUE;
     wroteFallbackEnd = true;
   }
@@ -2409,7 +2432,7 @@ export async function provisionRetainerChildRowsDirect({
       const dp = String(rItem.row[base + 4] ?? "").trim();
       const st = String(rItem.row[base + 5] ?? "").trim();
       const id = String(rItem.row[base + 6] ?? "").trim();
-      if ((desc || amt !== 0 || id) && (!isPlaceholderExpense(id, desc, st) || (rItem.rowOffset > 0))) {
+      if ((desc || amt !== 0 || id) && (!isPlaceholderExpense(id, desc, st) || rItem.rowOffset > 0 || preserveParentPlaceholderExpenses)) {
         expsFromParentAndChildren.push({ desc, amount: amt, vat: eVat, recDate: dt, daysToPay: dp || 30, status: st, appId: id });
       }
     }
@@ -2419,12 +2442,27 @@ export async function provisionRetainerChildRowsDirect({
     ...(Array.isArray(initialInvoices) ? initialInvoices : []),
     ...invsFromParentAndChildren,
   ];
-  const combinedInitialExpenses = [
+  const seenExpKeys = new Set();
+  const combinedInitialExpenses = [];
+  for (const exp of [
     ...(Array.isArray(initialExpenses) ? initialExpenses : []),
     ...expsFromParentAndChildren,
-  ];
+  ]) {
+    const eId = String(exp?.appId || exp?.transactionId || "").trim().toLowerCase();
+    const eDesc = String(exp?.desc || exp?.description || "").trim().toLowerCase();
+    const eAmt = retMod.retParseMoney(exp?.amount);
+    const eDtObj = retMod.retParseSheetDate(exp?.recDate || exp?.date);
+    const eDt = eDtObj ? retMod.retFmtDate(eDtObj) : String(exp?.recDate || exp?.date || "").trim();
+    const dedupKey = eId ? `id:${eId}` : `raw:${eDesc}|${eAmt}|${eDt}|${String(exp?.status || "").trim().toLowerCase()}`;
+    if (seenExpKeys.has(dedupKey)) continue;
+    seenExpKeys.add(dedupKey);
+    combinedInitialExpenses.push(exp);
+  }
 
-  const tolerances = await getToleranceValues(null, sbCtx.masterSheetId || clientSheetId).catch(() => null);
+  const tolerances = await getToleranceValues(null, sbCtx.masterSheetId || clientSheetId, {
+    clientName: sbCtx.clientName,
+    clientId: sbCtx.clientId,
+  }).catch(() => null);
   const b51TargetDay = parseInt(tolerances?.retainerInvoiceDay, 10) > 0 ? parseInt(tolerances.retainerInvoiceDay, 10) : 28;
   const defaultDaysToPay = parseInt(tolerances?.defaultDaysToPay, 10) > 0 ? parseInt(tolerances.defaultDaysToPay, 10) : 30;
   const effectiveFreq = invoiceIntervalMonths
@@ -2530,11 +2568,14 @@ export async function provisionRetainerChildRowsDirect({
         expSlotOccupancy.set(chosenRow.vRowNum, curUsed + 1);
         const eBase = curUsed === 0 ? 75 : curUsed === 1 ? 82 : 89;
         const r0 = chosenRow.vRowNum - 1;
+        const parsedRecDt = retMod.retParseSheetDate(exp.recDate || exp.date);
+        const rawDays = exp.days ?? exp.daysToPay;
+        const parsedDays = parseInt(String(rawDays ?? "").replace(/[^\d-]/g, ""), 10);
         writeCell(r0, eBase, sanitizeFormulaInput(exp.desc || exp.description || ""));
-        writeCell(r0, eBase + 1, exp.amount ?? 0);
+        writeCell(r0, eBase + 1, retMod.retParseMoney(exp.amount));
         writeCell(r0, eBase + 2, sanitizeFormulaInput(exp.vat || effectiveVat));
-        writeCell(r0, eBase + 3, exp.recDate || exp.date || "");
-        writeCell(r0, eBase + 4, parseInt(exp.daysToPay, 10) || defaultDaysToPay);
+        writeCell(r0, eBase + 3, parsedRecDt ? retMod.retFmtDate(parsedRecDt) : (exp.recDate || exp.date || ""));
+        writeCell(r0, eBase + 4, !Number.isNaN(parsedDays) && parsedDays >= 0 && parsedDays <= 365 ? parsedDays : defaultDaysToPay);
         writeCell(r0, eBase + 5, sanitizeFormulaInput(canonicalizeExpenseStatus(exp.status || "")));
         writeCell(r0, eBase + 6, sanitizeFormulaInput(exp.appId || exp.transactionId || ""));
       }
@@ -3811,6 +3852,7 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
     dateConfirmedOverride = "",
     initialRechargedExpenses = 0,
     preserveJobCellNotes = null,
+    preservedExtraFields = null,
   } = params;
 
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
@@ -3835,7 +3877,10 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
   }
 
   const [tolerance, headerRes] = await Promise.all([
-    getToleranceValues(null, sbCtx.masterSheetId || clientSheetId).catch(() => ({
+    getToleranceValues(null, sbCtx.masterSheetId || clientSheetId, {
+      clientName: sbCtx.clientName,
+      clientId: sbCtx.clientId,
+    }).catch(() => ({
       retainerInvoiceDay: 28,
       retainerExpenseDay: 28,
       defaultDaysToPay: 30,
@@ -4137,7 +4182,7 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
         : {}),
       raw_scalars: rawScalars,
       custom_formulas: customFormulas,
-      extra_fields: extraFields,
+      extra_fields: idx === 0 && preservedExtraFields ? mergePreservedJobExtraFields_(preservedExtraFields, extraFields) : extraFields,
       cell_notes: idx === 0 && preserveJobCellNotes && typeof preserveJobCellNotes === "object" ? { ...preserveJobCellNotes } : {},
     };
     const jobSplit = splitEntityFormulasAndNotes({ entityType: "job", record: baseJobRecord, tabName: "Confirmed" });

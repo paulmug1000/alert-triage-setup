@@ -2531,7 +2531,7 @@ export async function handleEomSaveCashBalance(req, res, sheets) {
     const useDirectCash = isDirectRelationalWriteEnabled(cashCtx, "inputs");
     const isPureRelCash = Boolean(
       cashCtx?.clientId &&
-        (cashCtx.phase9CalcMode === "pure_relational" || cashCtx.gridStorageRetired)
+      (cashCtx.phase9CalcMode === "pure_relational" || cashCtx.gridStorageRetired)
     );
 
     let headers = [];
@@ -2683,8 +2683,8 @@ export async function handleEomCreateDashboardBackup(req, res, sheets) {
     const clientCtx = await resolveSupabaseSheetContext({ spreadsheetId: clientSheetId, clientName: backupClientName }).catch(() => null);
     const isVirtualClient = Boolean(
       clientCtx?.clientMode === "supabase" ||
-        clientCtx?.phase9CalcMode === "pure_relational" ||
-        clientCtx?.gridStorageRetired
+      clientCtx?.phase9CalcMode === "pure_relational" ||
+      clientCtx?.gridStorageRetired
     );
 
     if (!backupSheetId || clientCtx?.phase9CalcMode === "pure_relational" || clientCtx?.gridStorageRetired) {
@@ -2811,7 +2811,7 @@ export async function handleEomMarkMonthActual(req, res, sheets) {
     const useDirectPerf = isDirectRelationalWriteEnabled(perfCtx, "inputs");
     const isPureRelPerf = Boolean(
       perfCtx?.clientId &&
-        (perfCtx.phase9CalcMode === "pure_relational" || perfCtx.gridStorageRetired)
+      (perfCtx.phase9CalcMode === "pure_relational" || perfCtx.gridStorageRetired)
     );
 
     let headers = [];
@@ -2936,7 +2936,7 @@ export async function handleEomMarkNbExclude(req, res, sheets) {
     const useDirectNb = isDirectRelationalWriteEnabled(nbCtx, "inputs");
     const isPureRelNb = Boolean(
       nbCtx?.clientId &&
-        (nbCtx.phase9CalcMode === "pure_relational" || nbCtx.gridStorageRetired)
+      (nbCtx.phase9CalcMode === "pure_relational" || nbCtx.gridStorageRetired)
     );
 
     let headers = [];
@@ -3677,13 +3677,13 @@ export async function handleEomGetPlCompData(req, res, sheets) {
         loadPersistedOrEvaluateMasterComparisonTab(supaCtx, "PLComp"),
         clientSheetId
           ? loadNativeClientTabRecordsBatch(supaCtx, ["Outgoings"], {
-              source: "db",
-              valuesOnly: true,
-              includeNotes: false,
-            }).catch((e) => {
-              console.warn("Could not read relational Outgoings tab:", e?.message);
-              return null;
-            })
+            source: "db",
+            valuesOnly: true,
+            includeNotes: false,
+          }).catch((e) => {
+            console.warn("Could not read relational Outgoings tab:", e?.message);
+            return null;
+          })
           : Promise.resolve(null),
       ]);
       const safePl = Array.isArray(plCompGrid) ? plCompGrid : [];
@@ -7213,7 +7213,7 @@ async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOver
   const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId }).catch(() => null);
   const isPureRelMaster = Boolean(
     supaCtx?.masterMode === "supabase" &&
-      (supaCtx?.phase9CalcMode === "pure_relational" || supaCtx?.gridStorageRetired)
+    (supaCtx?.phase9CalcMode === "pure_relational" || supaCtx?.gridStorageRetired)
   );
 
   let currentMonthFormatted = "";
@@ -7342,116 +7342,116 @@ async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOver
       }
     }
   } else {
-  const [fmtResp, unfmtResp] = await Promise.all([
-    withRetry(() => sheets.spreadsheets.values.batchGet({
-      spreadsheetId: masterSheetId,
-      ranges: ["MgmtRep!B1", "MgmtRep!A371:F493"],
-      valueRenderOption: "FORMATTED_VALUE"
-    })),
-    withRetry(() => sheets.spreadsheets.values.batchGet({
-      spreadsheetId: masterSheetId,
-      ranges: ["MgmtRep!G2", "MgmtRep!A371:F493"],
-      valueRenderOption: "UNFORMATTED_VALUE"
-    }))
-  ]);
+    const [fmtResp, unfmtResp] = await Promise.all([
+      withRetry(() => sheets.spreadsheets.values.batchGet({
+        spreadsheetId: masterSheetId,
+        ranges: ["MgmtRep!B1", "MgmtRep!A371:F493"],
+        valueRenderOption: "FORMATTED_VALUE"
+      })),
+      withRetry(() => sheets.spreadsheets.values.batchGet({
+        spreadsheetId: masterSheetId,
+        ranges: ["MgmtRep!G2", "MgmtRep!A371:F493"],
+        valueRenderOption: "UNFORMATTED_VALUE"
+      }))
+    ]);
 
-  currentMonthFormatted = String(fmtResp.data.valueRanges?.[0]?.values?.[0]?.[0] || "").trim();
-  fmtRows = fmtResp.data.valueRanges?.[1]?.values || [];
-  rawG2 = unfmtResp.data.valueRanges?.[0]?.values?.[0]?.[0];
-  unfmtRows = unfmtResp.data.valueRanges?.[1]?.values || [];
+    currentMonthFormatted = String(fmtResp.data.valueRanges?.[0]?.values?.[0]?.[0] || "").trim();
+    fmtRows = fmtResp.data.valueRanges?.[1]?.values || [];
+    rawG2 = unfmtResp.data.valueRanges?.[0]?.values?.[0]?.[0];
+    unfmtRows = unfmtResp.data.valueRanges?.[1]?.values || [];
 
-  if (clientSheetId) {
-    try {
-      const [outFmtResp, outUnfmtResp] = await Promise.all([
-        withRetry(() => sheets.spreadsheets.values.batchGet({
-          spreadsheetId: clientSheetId,
-          ranges: ["Outgoings!A1:BC1", "Outgoings!A125:BC228"],
-          valueRenderOption: "FORMATTED_VALUE"
-        })),
-        withRetry(() => sheets.spreadsheets.values.batchGet({
-          spreadsheetId: clientSheetId,
-          ranges: ["Outgoings!A1:BC1", "Outgoings!A125:BC228", "Budget!A149:BO253"],
-          valueRenderOption: "UNFORMATTED_VALUE"
-        }))
-      ]);
+    if (clientSheetId) {
+      try {
+        const [outFmtResp, outUnfmtResp] = await Promise.all([
+          withRetry(() => sheets.spreadsheets.values.batchGet({
+            spreadsheetId: clientSheetId,
+            ranges: ["Outgoings!A1:BC1", "Outgoings!A125:BC228"],
+            valueRenderOption: "FORMATTED_VALUE"
+          })),
+          withRetry(() => sheets.spreadsheets.values.batchGet({
+            spreadsheetId: clientSheetId,
+            ranges: ["Outgoings!A1:BC1", "Outgoings!A125:BC228", "Budget!A149:BO253"],
+            valueRenderOption: "UNFORMATTED_VALUE"
+          }))
+        ]);
 
-      const outHdrFmt = outFmtResp.data.valueRanges?.[0]?.values?.[0] || [];
-      const outRowsFmt = outFmtResp.data.valueRanges?.[1]?.values || [];
-      const outHdrUnfmt = outUnfmtResp.data.valueRanges?.[0]?.values?.[0] || [];
-      const outRowsUnfmt = outUnfmtResp.data.valueRanges?.[1]?.values || [];
-      const budgetRowsUnfmt = outUnfmtResp.data.valueRanges?.[2]?.values || [];
+        const outHdrFmt = outFmtResp.data.valueRanges?.[0]?.values?.[0] || [];
+        const outRowsFmt = outFmtResp.data.valueRanges?.[1]?.values || [];
+        const outHdrUnfmt = outUnfmtResp.data.valueRanges?.[0]?.values?.[0] || [];
+        const outRowsUnfmt = outUnfmtResp.data.valueRanges?.[1]?.values || [];
+        const budgetRowsUnfmt = outUnfmtResp.data.valueRanges?.[2]?.values || [];
 
-      let g2Col1 = Number.isFinite(Number(rawG2)) && Number(rawG2) >= 1 ? Math.round(Number(rawG2)) : -1;
-      if (g2Col1 <= 0 && currentMonthFormatted) {
-        const targetKey = parseOutgoingsHeaderMonthKey_(currentMonthFormatted);
-        if (targetKey) {
-          const maxCols = Math.max(outHdrFmt.length, outHdrUnfmt.length);
-          for (let c = 0; c < maxCols; c++) {
-            const k = parseOutgoingsHeaderMonthKey_(outHdrFmt[c]) || parseOutgoingsHeaderMonthKey_(outHdrUnfmt[c]);
-            if (k === targetKey) {
-              g2Col1 = c + 1;
-              break;
+        let g2Col1 = Number.isFinite(Number(rawG2)) && Number(rawG2) >= 1 ? Math.round(Number(rawG2)) : -1;
+        if (g2Col1 <= 0 && currentMonthFormatted) {
+          const targetKey = parseOutgoingsHeaderMonthKey_(currentMonthFormatted);
+          if (targetKey) {
+            const maxCols = Math.max(outHdrFmt.length, outHdrUnfmt.length);
+            for (let c = 0; c < maxCols; c++) {
+              const k = parseOutgoingsHeaderMonthKey_(outHdrFmt[c]) || parseOutgoingsHeaderMonthKey_(outHdrUnfmt[c]);
+              if (k === targetKey) {
+                g2Col1 = c + 1;
+                break;
+              }
             }
           }
         }
-      }
 
-      if (g2Col1 > 0) {
-        for (let r = 0; r < Math.max(outRowsFmt.length, outRowsUnfmt.length); r++) {
-          const fR = outRowsFmt[r] || [];
-          const uR = outRowsUnfmt[r] || [];
-          const rawCat = String(fR[0] ?? uR[0] ?? "").trim();
-          if (!rawCat) continue;
+        if (g2Col1 > 0) {
+          for (let r = 0; r < Math.max(outRowsFmt.length, outRowsUnfmt.length); r++) {
+            const fR = outRowsFmt[r] || [];
+            const uR = outRowsUnfmt[r] || [];
+            const rawCat = String(fR[0] ?? uR[0] ?? "").trim();
+            if (!rawCat) continue;
 
-          const isTotal = /^total other expenses/i.test(rawCat);
-          const isNonDelTotal = /total other expenses\s*-\s*non-del/i.test(rawCat) || /^total other expenses$/i.test(rawCat);
-          const isDelTotal = /total other expenses\s*-\s*delivery/i.test(rawCat);
+            const isTotal = /^total other expenses/i.test(rawCat);
+            const isNonDelTotal = /total other expenses\s*-\s*non-del/i.test(rawCat) || /^total other expenses$/i.test(rawCat);
+            const isDelTotal = /total other expenses\s*-\s*delivery/i.test(rawCat);
 
-          let delInfo;
-          if (isDelTotal) {
-            delInfo = { deliveryPct: "100%", isDelivery: true };
-          } else if (isNonDelTotal || isTotal) {
-            delInfo = { deliveryPct: "0%", isDelivery: false };
-          } else if (/^recharged expenses/i.test(rawCat) && String(fR[4] ?? "").trim() === "" && (uR[4] === "" || uR[4] === undefined || uR[4] === null)) {
-            delInfo = { deliveryPct: "100%", isDelivery: true };
-          } else {
-            delInfo = parseDeliveryPctInfo_(fR[4], uR[4]);
+            let delInfo;
+            if (isDelTotal) {
+              delInfo = { deliveryPct: "100%", isDelivery: true };
+            } else if (isNonDelTotal || isTotal) {
+              delInfo = { deliveryPct: "0%", isDelivery: false };
+            } else if (/^recharged expenses/i.test(rawCat) && String(fR[4] ?? "").trim() === "" && (uR[4] === "" || uR[4] === undefined || uR[4] === null)) {
+              delInfo = { deliveryPct: "100%", isDelivery: true };
+            } else {
+              delInfo = parseDeliveryPctInfo_(fR[4], uR[4]);
+            }
+
+            const rawActCell = uR[g2Col1 - 1];
+            const unroundedActual = (rawActCell === "" || rawActCell === undefined || rawActCell === null)
+              ? 0
+              : (parseNumericValue_(rawActCell) ?? 0);
+
+            const entry = {
+              category: rawCat,
+              categoryLower: rawCat.toLowerCase(),
+              unroundedActual,
+              deliveryPct: delInfo.deliveryPct,
+              isDelivery: delInfo.isDelivery
+            };
+            outgoingsEntries.push(entry);
+            if (!outgoingsQueuesByCat.has(entry.categoryLower)) {
+              outgoingsQueuesByCat.set(entry.categoryLower, []);
+            }
+            outgoingsQueuesByCat.get(entry.categoryLower).push(entry);
           }
 
-          const rawActCell = uR[g2Col1 - 1];
-          const unroundedActual = (rawActCell === "" || rawActCell === undefined || rawActCell === null)
-            ? 0
-            : (parseNumericValue_(rawActCell) ?? 0);
-
-          const entry = {
-            category: rawCat,
-            categoryLower: rawCat.toLowerCase(),
-            unroundedActual,
-            deliveryPct: delInfo.deliveryPct,
-            isDelivery: delInfo.isDelivery
-          };
-          outgoingsEntries.push(entry);
-          if (!outgoingsQueuesByCat.has(entry.categoryLower)) {
-            outgoingsQueuesByCat.set(entry.categoryLower, []);
+          hasUnroundedBudget = true;
+          for (let r = 0; r < budgetRowsUnfmt.length; r++) {
+            const bRow = budgetRowsUnfmt[r] || [];
+            const bCat = String(bRow[0] ?? "").trim();
+            if (!bCat) continue;
+            const bKey = bCat.toLowerCase();
+            if (!budgetByCatLower.has(bKey)) {
+              budgetByCatLower.set(bKey, bRow[g2Col1 - 1]);
+            }
           }
-          outgoingsQueuesByCat.get(entry.categoryLower).push(entry);
         }
-
-        hasUnroundedBudget = true;
-        for (let r = 0; r < budgetRowsUnfmt.length; r++) {
-          const bRow = budgetRowsUnfmt[r] || [];
-          const bCat = String(bRow[0] ?? "").trim();
-          if (!bCat) continue;
-          const bKey = bCat.toLowerCase();
-          if (!budgetByCatLower.has(bKey)) {
-            budgetByCatLower.set(bKey, bRow[g2Col1 - 1]);
-          }
-        }
+      } catch (outErr) {
+        console.warn(`readAndParseOverheadExpenses_ client sheet Outgoings/Budget warning for ${clientSheetId}:`, outErr.message);
       }
-    } catch (outErr) {
-      console.warn(`readAndParseOverheadExpenses_ client sheet Outgoings/Budget warning for ${clientSheetId}:`, outErr.message);
     }
-  }
   }
 
   const leftHeaders = fmtRows[0] || ["", "Actual", "Budget", "Variance", "%"];
@@ -7827,7 +7827,7 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
     const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: mId }).catch(() => null);
     const isPureRelMaster = Boolean(
       supaCtx?.masterMode === "supabase" &&
-        (supaCtx?.phase9CalcMode === "pure_relational" || supaCtx?.gridStorageRetired)
+      (supaCtx?.phase9CalcMode === "pure_relational" || supaCtx?.gridStorageRetired)
     );
 
     let rawRows = [];
@@ -8411,7 +8411,7 @@ export async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId,
   const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId }).catch(() => null);
   const isPureRelMaster = Boolean(
     supaCtx?.masterMode === "supabase" &&
-      (supaCtx?.phase9CalcMode === "pure_relational" || supaCtx?.gridStorageRetired)
+    (supaCtx?.phase9CalcMode === "pure_relational" || supaCtx?.gridStorageRetired)
   );
 
   let resolvedClientSheetId = clientSheetId || supaCtx?.clientSheetId || "";
@@ -8433,10 +8433,10 @@ export async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId,
       preloadClientRelationalMasterBundle(supaCtx, { tables: ["invoices"], source: "db" }),
       hasValidMonth
         ? loadNativeClientTabRecordsBatch(supaCtx, ["Monthly", "Confirmed"], {
-            source: "db",
-            valuesOnly: true,
-            includeNotes: false,
-          })
+          source: "db",
+          valuesOnly: true,
+          includeNotes: false,
+        })
         : Promise.resolve(null),
     ]);
     if (!mBundle) {
@@ -8713,12 +8713,15 @@ export async function getOrSeedEomRevenueChecksState_(sheets, automationCommande
   const nowIso = new Date().toISOString();
   const payload = { checks, seededAt: nowIso, updatedAt: nowIso };
   if (sb) {
-    await sb.from("system_config").upsert({
-      key: EOM_REVENUE_CHECKS_STATE_KEY,
-      value: payload,
-      description: "EOM revenue comparison checks migrated from EomRevenueChecks tab",
-      updated_by: "System (Migration Seed)",
-    });
+    await sb.from("system_config").upsert(
+      {
+        key: EOM_REVENUE_CHECKS_STATE_KEY,
+        value: payload,
+        description: "EOM revenue comparison checks migrated from EomRevenueChecks tab",
+        updated_by: "System (Migration Seed)",
+      },
+      { onConflict: "key" }
+    );
   }
   return payload;
 }
@@ -8753,16 +8756,19 @@ async function saveRevenueCheckToStore_(sheets, automationCommanderSheetId, clie
         targetMonthLabel: resultPayload.targetMonthLabel || "",
       };
       state.checks[makeRevCheckKey_(clientName, monthKey)] = record;
-      await sb.from("system_config").upsert({
-        key: EOM_REVENUE_CHECKS_STATE_KEY,
-        value: {
-          checks: state.checks,
-          seededAt: state.seededAt || nowIso,
-          updatedAt: nowIso,
+      await sb.from("system_config").upsert(
+        {
+          key: EOM_REVENUE_CHECKS_STATE_KEY,
+          value: {
+            checks: state.checks,
+            seededAt: state.seededAt || nowIso,
+            updatedAt: nowIso,
+          },
+          description: "EOM revenue comparison checks migrated from EomRevenueChecks tab",
+          updated_by: userEmail || "System (EOM)",
         },
-        description: "EOM revenue comparison checks migrated from EomRevenueChecks tab",
-        updated_by: userEmail || "System (EOM)",
-      });
+        { onConflict: "key" }
+      );
     } catch (sbErr) {
       console.error("Failed to persist revenue check to Supabase system_config:", sbErr.message);
     }

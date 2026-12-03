@@ -69,9 +69,9 @@ test("Cat18.1: AST Shadow synthesizeMonthlyGrid emits Monthly!$FW contractor for
   const m0Breakdown = Array.from({ length: 36 }, (_, idx) =>
     idx === 0
       ? {
-          confirmedItems: [{ client: "Acme", job: "Retainer A", type: "Retainer", revenue: 12000 }],
-          pipelineItems: [],
-        }
+        confirmedItems: [{ client: "Acme", job: "Retainer A", type: "Retainer", revenue: 12000 }],
+        pipelineItems: [],
+      }
       : { confirmedItems: [], pipelineItems: [] }
   );
 
@@ -487,8 +487,14 @@ test("Cat18.3: MgmtRep pure-relational parity, Month 12 O2, Section J, QuarterOu
   );
   assert.ok(uploadedPaths.length > 0, "Chart PNG uploaded to storage before Slides failure");
   assert.deepEqual(removedPaths, uploadedPaths, "try...finally removed all uploaded Storage PNGs even on Slides error");
-  assert.equal(replaceAllRequests[0]?.replaceText, "Dec 2025", "2026-01 previous month replaces to Dec 2025");
-  assert.equal(replaceAllRequests[1]?.replaceText, "Jan 2026", "2026-01 current month replaces to Jan 2026");
+  const prevRolloverIdx = replaceAllRequests.findIndex(
+    (r) => r.containsText?.text === "December 2025" && r.replaceText === "January 2026"
+  );
+  const prevPlaceholderIdx = replaceAllRequests.findIndex(
+    (r) => r.containsText?.text === "{{Previous Month Year}}" && r.replaceText === "December 2025"
+  );
+  assert.ok(prevRolloverIdx >= 0, "2026-01 rolls over 'December 2025' -> 'January 2026'");
+  assert.ok(prevPlaceholderIdx > prevRolloverIdx, "Substitutes '{{Previous Month Year}}' -> 'December 2025' after rollover");
 
   assert.equal(h.rawSheets.__calls.length, 0, "MgmtRep tests made strictly zero Sheets calls");
 });

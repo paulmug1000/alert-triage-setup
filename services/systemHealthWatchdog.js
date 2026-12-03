@@ -327,6 +327,212 @@ export function isSafetyAbortExecLogSummary(summary) {
   return /\baborted\s+safely\b|\b(?:write|sync|automator)\s+aborted\b/i.test(s);
 }
 
+const CIRCUIT_BREAKER_LOOKBACK_MS = 24 * 3600 * 1000;
+const NON_CLEAN_EXEC_SUMMARY_RE =
+  /(?:^|[\s|:;(])(?:error\s*[:\-]|failed\b|sync paused\b|paused\b|blocked\b|abort(?:ed|ing)?\b|circuit breaker\b|collapsed\b|fail-closed\b)|\bwith\s+errors?\b|\berror\s+during\s+run\b/i;
+
+function isTestWatchdogClient_(clientName) {
+  return /^apptest$/i.test(String(clientName || "").trim());
+}
+
+function getLatestCleanBridgeMs_(bridgeState) {
+  if (!bridgeState || typeof bridgeState !== "object") return 0;
+  if (String(bridgeState.lastError || "").trim()) return 0;
+
+  let maxMs = Math.max(
+    parseTimestampMs_(bridgeState.lastSuccessAt),
+    parseTimestampMs_(bridgeState.lastOutboundAt),
+    parseTimestampMs_(bridgeState.lastInboundAt)
+  );
+  const recentLogs = Array.isArray(bridgeState.recentLogs) ? bridgeState.recentLogs : [];
+  for (const entry of recentLogs) {
+    if (!entry || entry.error) continue;
+    const summary = String(entry.summary || "").trim();
+    if (/^bridge error:/i.test(summary)) continue;
+    const tsMs = parseTimestampMs_(entry.timestamp);
+    if (tsMs > maxMs) maxMs = tsMs;
+  }
+  return maxMs;
+}
+
+const KNOWN_EXEC_RECOVERABLE_SUBSYSTEMS = new Set([
+  "accounting_invoices",
+  "accounting_direct_costs",
+  "accounting_pl",
+  "crm_pull",
+  "invoice_inputs",
+  "outgoings_push",
+  "outgoings_breakdown",
+]);
+
+function matchesCircuitBreakerSubsystemExecLog_(subsystem, functionName) {
+  const sub = String(subsystem || "").trim().toLowerCase();
+  const fn = String(functionName || "").trim();
+  if (!sub || !fn) return false;
+
+  const isAutomator = /^runAgencyAutomator\b/i.test(fn);
+  const seqMatch = isAutomator ? fn.match(/\(([^)]*)\)/) : null;
+  const seqText = seqMatch ? seqMatch[1] : "";
+
+  switch (sub) {
+    case "accounting_invoices":
+      return /^PullInvoicesBasedOn$/i.test(fn) || (isAutomator && /\bInvoice\b/i.test(seqText));
+    case "accounting_direct_costs":
+      return /^syncAccountingDataToSheet$/i.test(fn) || (isAutomator && /\bExpense\b/i.test(seqText));
+    case "accounting_pl":
+      return (
+        /^(?:PullPLBasedOn|syncExpenseTransactionBreakdownToClientSheet_)$/i.test(fn) ||
+        /syncExpenseBreakdown/i.test(fn) ||
+        (isAutomator && /\bExpense\b/i.test(seqText))
+      );
+    case "crm_pull":
+      return /^PullCRMBasedOn$/i.test(fn) || (isAutomator && /\bCRM\b/i.test(seqText));
+    case "invoice_inputs":
+      return (
+        (isAutomator && /\bInvoice\b/i.test(seqText)) ||
+        /^(?:RetainerInvoiceFix|PushInvDetailsToConfirmed|runManualInvoiceGapScan|processPartPaidInvoices|updateStaleUnsentInvoices|updateOverdueInvoicesInConfirmed)$/i.test(
+          fn
+        )
+      );
+    case "outgoings_push":
+      return /^pushOutgoings(?:WithPLAdds)?ToClientSheet(?:\s*\+\s*syncExpenseBreakdown)?$/i.test(fn);
+    case "outgoings_breakdown":
+      return (
+        /^syncExpenseTransactionBreakdownToClientSheet_$/i.test(fn) ||
+        /syncExpenseBreakdown/i.test(fn) ||
+        (isAutomator && /\bExpense\b/i.test(seqText))
+      );
+    default:
+      return false;
+  }
+}
+
+function extractSubsystemExecSummarySection_(subsystem, summary) {
+  const raw = String(summary || "");
+  const sub = String(subsystem || "").trim().toLowerCase();
+  let prefix = "";
+  if (sub === "accounting_invoices" || sub === "invoice_inputs") {
+    prefix = "INVOICES:";
+  } else if (sub === "crm_pull") {
+    prefix = "CRM:";
+  } else if (sub === "accounting_direct_costs" || sub === "accounting_pl" || sub === "outgoings_breakdown") {
+    prefix = "EXPENSES:";
+  }
+  if (!prefix) return raw;
+  const sections = raw.split("|").map((s) => s.trim());
+  const matched = sections.find((s) => s.toUpperCase().startsWith(prefix));
+  return matched || raw;
+}
+
+function isCleanSubsystemExecLog_(subsystem, log) {
+  if (!log || typeof log !== "object") return false;
+  if (String(log.status || "").trim().toLowerCase() !== "completed") return false;
+  if (isSafetyAbortExecLogSummary(log.summary)) return false;
+  const section = extractSubsystemExecSummarySection_(subsystem, log.summary);
+  if (NON_CLEAN_EXEC_SUMMARY_RE.test(section)) return false;
+  return true;
+}
+
+/**
+ * Filters Check #11 `system_circuit_breaker_telemetry.recentTrips` to unresolved
+ * trips for live non-test clients, auto-recovering any client/subsystem whose
+ * subsequent clean run completed strictly after the trip timestamp.
+ */
+export function filterActiveCircuitBreakerTrips_({
+  recentTrips = [],
+  now = Date.now(),
+  liveClientNames = null,
+  bridgeStateByClient = new Map(),
+  execLogs = [],
+  lookbackMs = CIRCUIT_BREAKER_LOOKBACK_MS,
+} = {}) {
+  const candidates = [];
+  for (const trip of Array.isArray(recentTrips) ? recentTrips : []) {
+    const tripMs = parseTimestampMs_(trip?.at);
+    if (!tripMs || now - tripMs > lookbackMs) continue;
+    const clientName = String(trip?.clientName || "").trim();
+    const clientKey = clientName.toLowerCase();
+    if (clientKey) {
+      if (isTestWatchdogClient_(clientName)) continue;
+      if (liveClientNames instanceof Set && !liveClientNames.has(clientKey)) continue;
+    }
+    const subsystemKey = String(trip?.subsystem || "").trim().toLowerCase();
+    candidates.push({ trip, tripMs, clientKey, subsystemKey });
+  }
+
+  if (candidates.length === 0) return [];
+
+  // Keep only the newest trip per (clientKey, subsystemKey) so repeated trips don't duplicate or crowd out other clients.
+  candidates.sort((a, b) => b.tripMs - a.tripMs);
+  const deduped = [];
+  const seenKeys = new Set();
+  for (const item of candidates) {
+    const dedupKey = `${item.clientKey || "__global__"}::${item.subsystemKey}`;
+    if (seenKeys.has(dedupKey)) continue;
+    seenKeys.add(dedupKey);
+    deduped.push(item);
+  }
+
+  const sortedExecLogs = Array.isArray(execLogs)
+    ? [...execLogs].sort((a, b) => parseTimestampMs_(b?.executed_at) - parseTimestampMs_(a?.executed_at))
+    : [];
+
+  const active = [];
+  for (const { trip, tripMs, clientKey, subsystemKey } of deduped) {
+    if (subsystemKey === "sheet_bridge" && clientKey) {
+      const bridgeState =
+        bridgeStateByClient instanceof Map
+          ? bridgeStateByClient.get(clientKey)
+          : bridgeStateByClient && typeof bridgeStateByClient === "object"
+            ? bridgeStateByClient[clientKey]
+            : null;
+      if (getLatestCleanBridgeMs_(bridgeState) > tripMs) {
+        continue;
+      }
+    } else if (clientKey && KNOWN_EXEC_RECOVERABLE_SUBSYSTEMS.has(subsystemKey)) {
+      const latestPostTripLog = sortedExecLogs.find((log) => {
+        const logClient = String(log?.client_name || "").trim().toLowerCase();
+        if (logClient !== clientKey) return false;
+        const execMs = parseTimestampMs_(log?.executed_at);
+        if (!execMs || execMs <= tripMs) return false;
+        return matchesCircuitBreakerSubsystemExecLog_(subsystemKey, log?.function_name);
+      });
+      if (latestPostTripLog && isCleanSubsystemExecLog_(subsystemKey, latestPostTripLog)) {
+        continue;
+      }
+    }
+    active.push(trip);
+  }
+
+  return active;
+}
+
+/**
+ * Deduplicates `pulse_execution_logs` to the latest run per `(client_name, function_name)`
+ * for live non-test clients and retains only rows whose latest run aborted safely.
+ */
+export function filterActiveSafetyAbortExecLogs_({ execLogs = [], liveClientNames = null } = {}) {
+  const sorted = Array.isArray(execLogs)
+    ? [...execLogs].sort((a, b) => parseTimestampMs_(b?.executed_at) - parseTimestampMs_(a?.executed_at))
+    : [];
+  const seenLatest = new Set();
+  const active = [];
+  for (const log of sorted) {
+    const clientName = String(log?.client_name || "").trim();
+    const clientKey = clientName.toLowerCase();
+    if (!clientKey || isTestWatchdogClient_(clientName)) continue;
+    if (liveClientNames instanceof Set && !liveClientNames.has(clientKey)) continue;
+    const funcKey = String(log?.function_name || "").trim().toLowerCase();
+    const dedupKey = `${clientKey}::${funcKey}`;
+    if (seenLatest.has(dedupKey)) continue;
+    seenLatest.add(dedupKey);
+    if (isSafetyAbortExecLogSummary(log?.summary)) {
+      active.push(log);
+    }
+  }
+  return active;
+}
+
 export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = {}) {
   const client = sb || getSupabaseAdmin();
   if (!client) return null;
@@ -1070,7 +1276,7 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
         .select("client_name, function_name, status, summary, executed_at")
         .gte("executed_at", new Date(now - 2 * 3600 * 1000).toISOString())
         .order("executed_at", { ascending: false })
-        .limit(80)
+        .limit(200)
       : Promise.resolve({ data: [] }),
   ]);
 
@@ -1085,13 +1291,18 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
   }
 
   const liveClientNames = new Set();
+  const bridgeStateByClient = new Map();
+  const canonicalClientNameByKey = new Map();
   for (const c of clientsRes?.data || []) {
     const effStatus = String(c?.metadata?.statusOverride || c?.status || "live").trim().toLowerCase();
     if (effStatus !== "live") continue;
-    const key = String(c.client_name || "").trim().toLowerCase();
+    const cleanName = String(c.client_name || "").trim();
+    const key = cleanName.toLowerCase();
     if (!key) continue;
     if (isClientRecordInSetupMode(c, setupByName.get(key))) continue;
     liveClientNames.add(key);
+    canonicalClientNameByKey.set(key, cleanName);
+    bridgeStateByClient.set(key, c?.metadata?.sheet_bridge_state || null);
   }
 
   const dcaByName = new Map();
@@ -1442,12 +1653,48 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
   }
 
   // 11. Pre-write circuit-breaker trips & fail-closed automator aborts
-  const recentTrips = (Array.isArray(breakerTelemetry?.recentTrips) ? breakerTelemetry.recentTrips : []).filter(
-    (t) => t?.at && now - parseTimestampMs_(t.at) <= 24 * 3600 * 1000
-  );
-  const abortedExecLogs = (execLogRes?.data || []).filter((log) =>
-    isSafetyAbortExecLogSummary(log?.summary)
-  );
+  const rawRecentTrips = Array.isArray(breakerTelemetry?.recentTrips) ? breakerTelemetry.recentTrips : [];
+  const nonBridgeTripClientNames = [];
+  const seenNonBridgeClients = new Set();
+  for (const t of rawRecentTrips) {
+    const tripMs = parseTimestampMs_(t?.at);
+    if (!tripMs || now - tripMs > CIRCUIT_BREAKER_LOOKBACK_MS) continue;
+    const cName = String(t?.clientName || "").trim();
+    const cKey = cName.toLowerCase();
+    const subKey = String(t?.subsystem || "").trim().toLowerCase();
+    if (!cKey || subKey === "sheet_bridge" || isTestWatchdogClient_(cName)) continue;
+    if (!liveClientNames.has(cKey) || seenNonBridgeClients.has(cKey)) continue;
+    seenNonBridgeClients.add(cKey);
+    nonBridgeTripClientNames.push(canonicalClientNameByKey.get(cKey) || cName);
+  }
+  let breakerRecoveryLogs = execLogRes?.data || [];
+  if (sb && nonBridgeTripClientNames.length > 0) {
+    try {
+      const { data: extExecLogs, error: extExecErr } = await sb
+        .from("pulse_execution_logs")
+        .select("client_name, function_name, status, summary, executed_at")
+        .gte("executed_at", new Date(now - CIRCUIT_BREAKER_LOOKBACK_MS).toISOString())
+        .in("client_name", nonBridgeTripClientNames)
+        .order("executed_at", { ascending: false })
+        .limit(200);
+      if (!extExecErr && Array.isArray(extExecLogs)) {
+        breakerRecoveryLogs = extExecLogs;
+      }
+    } catch (_) {
+      breakerRecoveryLogs = execLogRes?.data || [];
+    }
+  }
+  const recentTrips = filterActiveCircuitBreakerTrips_({
+    recentTrips: rawRecentTrips,
+    now,
+    liveClientNames,
+    bridgeStateByClient,
+    execLogs: breakerRecoveryLogs,
+  });
+  const abortedExecLogs = filterActiveSafetyAbortExecLogs_({
+    execLogs: execLogRes?.data || [],
+    liveClientNames,
+  });
   if (recentTrips.length > 0 || abortedExecLogs.length > 0) {
     const samples = [
       ...recentTrips.slice(0, 3).map((t) => `${t.clientName || "Global"} [${t.subsystem || "breaker"}]: ${t.reason}`),

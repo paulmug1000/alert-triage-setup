@@ -30,7 +30,11 @@ const {
 const { recalculateClientGrids } = await import("../../services/gasRuntime/clientFormulaEngine.js");
 const { synthesizeMonthlyGrid } = await import("../../services/calcEngine/jobCalcsGridSynthesizer.js");
 const { recalculateClientPureRelational } = await import("../../services/calcEngine/pureRelationalCalcEngine.js");
-const { isSafetyAbortExecLogSummary } = await import("../../services/systemHealthWatchdog.js");
+const {
+  isSafetyAbortExecLogSummary,
+  filterActiveCircuitBreakerTrips_,
+  filterActiveSafetyAbortExecLogs_,
+} = await import("../../services/systemHealthWatchdog.js");
 const { isTestParityClient, normalizeRelationalDbDiff_ } = await import("../../services/dailyAlertsNotifier.js");
 const {
   computeAndPersistRelationalDiscrepancies,
@@ -1163,4 +1167,199 @@ test("14. checkAndSyncClientSheetBridge repairs blank/drifted OutgNotes!G13:AV11
     testNote,
     "OutgNotes!AM23 must self-heal from Outgoings note even when Outgoings notes match baseline"
   );
+});
+
+test("15. filterActiveCircuitBreakerTrips_ auto-recovers sheet_bridge trips after clean sync and filters non-live/test clients", () => {
+  const now = Date.parse("2026-12-03T20:30:00.000Z");
+  const liveClientNames = new Set(["rascal ventures", "eleven", "orinoco communications"]);
+
+  const recentTrips = [
+    // Recovered Rascal Ventures repeated 10-min trips (latest at 20:00:39Z; clean outbound sync at 20:09:28Z)
+    { at: "2026-12-03T20:00:39.226Z", clientName: "Rascal Ventures", subsystem: "sheet_bridge", tabName: "Confirmed", reason: "Row-shift trip" },
+    { at: "2026-12-03T19:50:40.367Z", clientName: "Rascal Ventures", subsystem: "sheet_bridge", tabName: "Confirmed", reason: "Row-shift trip" },
+    // Clean no-op sync via lastSuccessAt on Eleven
+    { at: "2026-12-03T18:00:00.000Z", clientName: "Eleven", subsystem: "sheet_bridge", tabName: "Outgoings", reason: "Trip" },
+    // Active unrecovered trip on Orinoco Communications (lastError still set + older clean sync)
+    { at: "2026-12-03T19:00:00.000Z", clientName: "Orinoco Communications", subsystem: "sheet_bridge", tabName: "Confirmed", reason: "Still broken latest" },
+    { at: "2026-12-03T18:50:00.000Z", clientName: "Orinoco Communications", subsystem: "sheet_bridge", tabName: "Confirmed", reason: "Older duplicate trip" },
+    // Ignored APPTEST & non-live/archived client
+    { at: "2026-12-03T20:10:00.000Z", clientName: "APPTEST", subsystem: "sheet_bridge", tabName: "Confirmed", reason: "Test trip" },
+    { at: "2026-12-03T20:10:00.000Z", clientName: "Archived Co", subsystem: "sheet_bridge", tabName: "Confirmed", reason: "Archived trip" },
+    // Expired (>24h) trip
+    { at: "2026-12-02T19:00:00.000Z", clientName: "Eleven", subsystem: "sheet_bridge", tabName: "Confirmed", reason: "Old trip" },
+  ];
+
+  const bridgeStateByClient = new Map([
+    [
+      "rascal ventures",
+      {
+        lastError: "",
+        lastOutboundAt: "2026-12-03T20:09:28.462Z",
+      },
+    ],
+    [
+      "eleven",
+      {
+        lastError: "",
+        lastSuccessAt: "2026-12-03T18:10:00.000Z",
+      },
+    ],
+    [
+      "orinoco communications",
+      {
+        lastError: "Bridge error: Row-shift trip",
+        lastSuccessAt: "2026-12-03T19:05:00.000Z",
+      },
+    ],
+  ]);
+
+  const active = filterActiveCircuitBreakerTrips_({
+    recentTrips,
+    now,
+    liveClientNames,
+    bridgeStateByClient,
+  });
+
+  assert.equal(active.length, 1, "Only unresolved live client trip should remain active and deduplicated");
+  assert.equal(active[0].clientName, "Orinoco Communications");
+  assert.equal(active[0].reason, "Still broken latest");
+
+  // Clean non-error recentLogs entry also marks recovery when lastError is cleared
+  const viaRecentLog = filterActiveCircuitBreakerTrips_({
+    recentTrips: [{ at: "2026-12-03T19:00:00.000Z", clientName: "Orinoco Communications", subsystem: "sheet_bridge", reason: "Trip" }],
+    now,
+    liveClientNames,
+    bridgeStateByClient: new Map([
+      [
+        "orinoco communications",
+        {
+          lastError: "",
+          recentLogs: [{ timestamp: "2026-12-03T19:15:00.000Z", summary: "In sync — no differences found" }],
+        },
+      ],
+    ]),
+  });
+  assert.equal(viaRecentLog.length, 0, "Clean non-error recentLogs entry after trip recovers sheet_bridge");
+});
+
+test("16. filterActiveCircuitBreakerTrips_ auto-recovers non-bridge subsystems only after a clean matching post-trip run", () => {
+  const now = Date.parse("2026-12-03T20:30:00.000Z");
+  const liveClientNames = new Set(["ayefour design", "get better", "anrpr", "the anteroom", "beyond the blueprint"]);
+
+  const recentTrips = [
+    // Cleared by clean matching run
+    { at: "2026-12-03T10:00:00.000Z", clientName: "Ayefour Design", subsystem: "accounting_invoices", reason: "Inv collapsed" },
+    { at: "2026-12-03T10:00:00.000Z", clientName: "Get Better", subsystem: "crm_pull", reason: "CRM swing" },
+    // Different subsystem ran cleanly after trip -> must NOT clear accounting_invoices
+    { at: "2026-12-03T10:00:00.000Z", clientName: "ANRPR", subsystem: "accounting_invoices", reason: "Still unresolved inv" },
+    // Latest matching run completed "with errors" or paused -> must NOT clear
+    { at: "2026-12-03T10:00:00.000Z", clientName: "The Anteroom", subsystem: "accounting_direct_costs", reason: "Exp truncated" },
+    // Clean run at 12:00 followed by a Failed run at 14:00 -> latest run failed so trip remains active
+    { at: "2026-12-03T10:00:00.000Z", clientName: "Beyond the Blueprint", subsystem: "outgoings_push", reason: "Push aborted" },
+  ];
+
+  const execLogs = [
+    {
+      client_name: "Ayefour Design",
+      function_name: "runAgencyAutomator (Invoice, CRM)",
+      status: "Completed",
+      summary: "INVOICES: No changes required. | CRM: CRM sync paused (job count changed by >25%)",
+      executed_at: "2026-12-03T12:00:00.000Z",
+    },
+    {
+      client_name: "Get Better",
+      function_name: "PullCRMBasedOn",
+      status: "Completed",
+      summary: "Pull CRM completed in 2.4s",
+      executed_at: "2026-12-03T11:30:00.000Z",
+    },
+    {
+      client_name: "ANRPR",
+      function_name: "runAgencyAutomator (Expense)",
+      status: "Completed",
+      summary: "EXPENSES: No changes required.",
+      executed_at: "2026-12-03T15:00:00.000Z",
+    },
+    {
+      client_name: "The Anteroom",
+      function_name: "runAgencyAutomator (Expense)",
+      status: "Completed",
+      summary: "EXPENSES: Adjustments made with errors.",
+      executed_at: "2026-12-03T15:00:00.000Z",
+    },
+    {
+      client_name: "Beyond the Blueprint",
+      function_name: "pushOutgoingsToClientSheet",
+      status: "Completed",
+      summary: "Pushed Outgoings to Client Sheet",
+      executed_at: "2026-12-03T12:00:00.000Z",
+    },
+    {
+      client_name: "Beyond the Blueprint",
+      function_name: "pushOutgoingsToClientSheet",
+      status: "Failed",
+      summary: "Push Outgoings aborted safely",
+      executed_at: "2026-12-03T14:00:00.000Z",
+    },
+  ];
+
+  const active = filterActiveCircuitBreakerTrips_({
+    recentTrips,
+    now,
+    liveClientNames,
+    execLogs,
+  });
+
+  assert.deepEqual(
+    active.map((t) => `${t.clientName}:${t.subsystem}`).sort(),
+    [
+      "ANRPR:accounting_invoices",
+      "Beyond the Blueprint:outgoings_push",
+      "The Anteroom:accounting_direct_costs",
+    ],
+    "Clean matching runs recover their own subsystem without false positives on unrelated or errored runs"
+  );
+});
+
+test("17. filterActiveSafetyAbortExecLogs_ deduplicates to latest run per (client_name, function_name) and skips APPTEST", () => {
+  const liveClientNames = new Set(["rascal ventures", "eleven"]);
+  const active = filterActiveSafetyAbortExecLogs_({
+    liveClientNames,
+    execLogs: [
+      // Rascal Ventures aborted at 18:00 then succeeded cleanly at 19:00 -> resolved
+      {
+        client_name: "Rascal Ventures",
+        function_name: "runAgencyAutomator (Invoice)",
+        status: "Completed",
+        summary: "INVOICES: No changes required.",
+        executed_at: "2026-12-03T19:00:00.000Z",
+      },
+      {
+        client_name: "Rascal Ventures",
+        function_name: "runAgencyAutomator (Invoice)",
+        status: "Failed",
+        summary: "Row-shift circuit breaker tripped",
+        executed_at: "2026-12-03T18:00:00.000Z",
+      },
+      // Eleven aborted latest run on CRM -> still active
+      {
+        client_name: "Eleven",
+        function_name: "runAgencyAutomator (CRM)",
+        status: "Failed",
+        summary: "CRM field-collapse circuit breaker tripped",
+        executed_at: "2026-12-03T18:30:00.000Z",
+      },
+      // APPTEST ignored
+      {
+        client_name: "APPTEST",
+        function_name: "runAgencyAutomator (Invoice)",
+        status: "Failed",
+        summary: "Write aborted safely",
+        executed_at: "2026-12-03T19:10:00.000Z",
+      },
+    ],
+  });
+
+  assert.equal(active.length, 1);
+  assert.equal(active[0].client_name, "Eleven");
 });

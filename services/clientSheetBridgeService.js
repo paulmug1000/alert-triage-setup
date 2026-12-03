@@ -2369,6 +2369,7 @@ export async function seedSheetBridgeBaselineFromSheetSeed(ctx, gridsByTab = {})
     await updateClientBridgeState_(supabase, ctx.clientName, {
       lastSyncedDriveVersion: driveVersion,
       lastSyncedModifiedTime: modifiedTime,
+      lastSuccessAt: new Date().toISOString(),
       lastError: "",
       lastSummary: `Baseline seeded (${Object.keys(baselineTabs).length} tabs${driveVersion ? `, Drive v${driveVersion}` : ""})`,
     });
@@ -4334,6 +4335,7 @@ export async function checkAndSyncClientSheetBridge(
       const statePatch = {
         lastSyncedDriveVersion: shouldSaveBaseline ? finalDriveVersion : (baseline.driveVersion || finalDriveVersion),
         lastSyncedModifiedTime: finalModifiedTime || driveMeta.modifiedTime,
+        lastSuccessAt: nowIso,
         lastError: "",
         lastSummary: summaryText,
         ...(shouldApplyInboundNow ? { lastInboundAt: nowIso } : {}),
@@ -4981,6 +4983,7 @@ export async function pushSupabaseClientToSheet(clientName) {
         lastSyncedModifiedTime: finalDriveMeta.modifiedTime,
         lastPulseWrittenVersion: finalDriveMeta.version,
         lastOutboundAt: nowIso,
+        lastSuccessAt: nowIso,
         lastError: "",
         lastSummary: summaryText,
       },

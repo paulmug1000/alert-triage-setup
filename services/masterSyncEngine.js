@@ -591,11 +591,15 @@ export async function pushOutgoingsToClientSheetNative(
   const fnName = includeUnreconciled ? "pushOutgoingsWithPLAddsToClientSheet" : "pushOutgoingsToClientSheet";
   const startMs = Date.now();
   const res = await pushOutgoingsToClientSheetDirect(ctx, { sheets, includeUnreconciled, selectedCheckboxes });
+  const ok = res?.success !== false;
   await recordNativeExecutionLogSafe_(ctx, {
     fnName,
     triggerSource: "Manual (PMA)",
     startMs,
-    summary: res?.message || "Pushed Outgoings to Client Sheet",
+    status: ok ? "Completed" : "Failed",
+    summary: ok
+      ? res?.message || "Pushed Outgoings to Client Sheet"
+      : res?.error || res?.message || "Push Outgoings aborted",
   });
   await invalidateClientActivityCache(ctx.clientName);
   return res || { success: true };
@@ -610,11 +614,15 @@ export async function syncExpenseBreakdownToClientSheetNative(sheets, clientName
 
   const startMs = Date.now();
   const res = await syncExpenseTransactionBreakdownDirect(ctx, { sheets });
+  const ok = res?.success !== false;
   await recordNativeExecutionLogSafe_(ctx, {
     fnName: "syncExpenseTransactionBreakdownToClientSheet_",
     triggerSource: "Manual (PMA)",
     startMs,
-    summary: "Synced expense breakdown to Client Sheet",
+    status: ok ? "Completed" : "Failed",
+    summary: ok
+      ? res?.message || "Synced expense breakdown to Client Sheet"
+      : res?.error || res?.message || "Expense breakdown sync aborted",
   });
   await invalidateClientActivityCache(ctx.clientName).catch(() => { });
   return res || { success: true };
@@ -639,11 +647,21 @@ export async function pushOutgoingsAndExpenseBreakdownNative(
     includeUnreconciled,
     selectedCheckboxes,
   });
+  const ok = pushRes?.success !== false && breakdownRes?.success !== false;
+  const errSummary = !ok
+    ? [
+        pushRes?.success === false ? pushRes?.error || "Push Outgoings aborted" : null,
+        breakdownRes?.success === false ? breakdownRes?.error || "Expense breakdown sync aborted" : null,
+      ]
+        .filter(Boolean)
+        .join("; ")
+    : "";
   await recordNativeExecutionLogSafe_(ctx, {
     fnName: `${fnName} + syncExpenseBreakdown`,
     triggerSource: "Manual (PMA)",
     startMs,
-    summary: pushRes?.message || "Pushed Outgoings & synced expense breakdown to Client Sheet",
+    status: ok ? "Completed" : "Failed",
+    summary: ok ? pushRes?.message || "Pushed Outgoings & synced expense breakdown to Client Sheet" : errSummary,
   });
   await invalidateClientActivityCache(ctx.clientName);
   return { success: true, pushRes, breakdownRes };

@@ -252,6 +252,7 @@ const applyOptimisticDividendUpdate = (prevData, { sheetRow = 118, monthlyAmount
 
 const hasMonthAmounts = (ea) => {
   if (!ea.name || !ea.name.trim()) return false;
+  if (ea.isForecastOverride) return true;
   return (
     parseNum(ea.salary) !== 0 ||
     parseNum(ea.eeNic) !== 0 ||
@@ -316,6 +317,10 @@ export default function SalariesView({
 
   // Modals / Edit States
   const [editingEmployee, setEditingEmployee] = useState(null); // { sheetRow, employeeData }
+  const [editingForecastSalary, setEditingForecastSalary] = useState(null); // { employee, monthIndex, monthLabel, isoMonth, salaryInput, applyScope, endMonthIndex }
+  const [savingForecast, setSavingForecast] = useState(false);
+  const [resettingRow, setResettingRow] = useState(null);
+  const [hoveredSalaryCell, setHoveredSalaryCell] = useState(null);
   const [editingDividendMonth, setEditingDividendMonth] = useState(null); // { sheetRow, colLetter, label, value }
   const [editingDividendPct, setEditingDividendPct] = useState(false);
   const [savingDividendPct, setSavingDividendPct] = useState(false);
@@ -502,9 +507,12 @@ export default function SalariesView({
     canRevalidate: () =>
       !loading &&
       !saving &&
+      !savingForecast &&
+      resettingRow === null &&
       !savingDividendPct &&
       dividendSaveStatus !== "saving" &&
       !editingEmployee &&
+      !editingForecastSalary &&
       !editingDividendMonth &&
       !editingDividendPct &&
       !dividendDragState,
@@ -1070,6 +1078,113 @@ export default function SalariesView({
       setError(err.message || "Failed to zero out employee amounts");
     } finally {
       setZeroingRow(null);
+    }
+  };
+
+  const resolveSelectedForecastMonthKeys = (draft) => {
+    const allMonths = salariesData?.months || [];
+    if (!draft) return [];
+    const startIdx = Math.max(0, Number(draft.monthIndex ?? selectedMonthIdx));
+    if (draft.applyScope === "range") {
+      const endIdx = Math.max(startIdx, Math.min(allMonths.length - 1, Number(draft.endMonthIndex ?? startIdx)));
+      return allMonths.slice(startIdx, endIdx + 1).map((m) => m.isoMonth).filter(Boolean);
+    }
+    if (draft.applyScope === "onwards") {
+      return allMonths.slice(startIdx).map((m) => m.isoMonth).filter(Boolean);
+    }
+    const singleKey = draft.isoMonth || allMonths[startIdx]?.isoMonth;
+    return singleKey ? [singleKey] : [];
+  };
+
+  const handleSaveForecastOverride = async ({ clear = false } = {}) => {
+    if (!selectedClient || !editingForecastSalary?.employee) return;
+    const emp = editingForecastSalary.employee;
+    const monthKeys = resolveSelectedForecastMonthKeys(editingForecastSalary);
+    if (monthKeys.length === 0) {
+      setError("Could not determine the selected month(s).");
+      return;
+    }
+
+    setSavingForecast(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/pma/salaries", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "save_forecast_override",
+          clientName: selectedClient.clientName,
+          masterSheetId: selectedClient.masterSheetId,
+          clientSheetId: selectedClient.clientSheetId,
+          sheetRow: emp.sheetRow ?? 4 + Number(emp.employeeIndex ?? 0),
+          ...(emp.employeeUuid ? { employeeUuid: emp.employeeUuid } : {}),
+          employeeName: emp.name || "",
+          monthKeys,
+          ...(clear ? { clear: true } : { salaryAmount: editingForecastSalary.salaryInput }),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to update salary forecast");
+      }
+      const updatedCount = Array.isArray(data.updatedMonths) ? data.updatedMonths.length : monthKeys.length;
+      const skippedNotes = [];
+      if (Array.isArray(data.skippedActualMonths) && data.skippedActualMonths.length > 0) {
+        skippedNotes.push(`${data.skippedActualMonths.length} with actuals skipped`);
+      }
+      if (Array.isArray(data.skippedInactiveMonths) && data.skippedInactiveMonths.length > 0) {
+        skippedNotes.push(`${data.skippedInactiveMonths.length} inactive skipped`);
+      }
+      const suffix = skippedNotes.length > 0 ? ` (${skippedNotes.join(", ")})` : "";
+      setEditingForecastSalary(null);
+      if (updatedCount === 0 && clear) {
+        showSuccess(`No edited forecast months to reset for ${emp.name}.`);
+      } else {
+        showSuccess(
+          clear
+            ? `Reset salary forecast for ${emp.name} across ${updatedCount} month${updatedCount === 1 ? "" : "s"}${suffix}.`
+            : `Updated salary forecast for ${emp.name} across ${updatedCount} month${updatedCount === 1 ? "" : "s"}${suffix}.`
+        );
+      }
+      fetchSalaries(selectedClient, true, true);
+    } catch (err) {
+      setError(err.message || "Failed to update salary forecast");
+    } finally {
+      setSavingForecast(false);
+    }
+  };
+
+  const handleResetSingleForecastOverride = async (ea) => {
+    if (!selectedClient || !currentMonth?.isoMonth || !ea) return;
+    const rowKey = ea.employeeUuid || ea.sheetRow || ea.employeeIndex;
+    setResettingRow(rowKey);
+    setError(null);
+    try {
+      const res = await fetch("/api/pma/salaries", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "save_forecast_override",
+          clientName: selectedClient.clientName,
+          masterSheetId: selectedClient.masterSheetId,
+          clientSheetId: selectedClient.clientSheetId,
+          sheetRow: ea.sheetRow ?? 4 + Number(ea.employeeIndex ?? 0),
+          ...(ea.employeeUuid ? { employeeUuid: ea.employeeUuid } : {}),
+          employeeName: ea.name || "",
+          monthKeys: [currentMonth.isoMonth],
+          clear: true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to reset salary forecast");
+      }
+      showSuccess(`Reset ${ea.name} for ${currentMonth.label} to default forecast.`);
+      fetchSalaries(selectedClient, true, true);
+    } catch (err) {
+      setError(err.message || "Failed to reset salary forecast");
+    } finally {
+      setResettingRow(null);
     }
   };
 
@@ -1661,6 +1776,21 @@ export default function SalariesView({
                       {currentMonth.isActualMonth ? "Actuals" : "Forecast"}
                     </span>
                   )}
+                  {currentMonth && !currentMonth.isActualMonth && currentMonth.hasForecastOverrides && (
+                    <span
+                      style={{
+                        padding: "2px 8px",
+                        borderRadius: "12px",
+                        fontSize: "11px",
+                        fontWeight: 700,
+                        background: "#e0e7ff",
+                        color: "#3730a3",
+                        border: "1px solid #c7d2fe",
+                      }}
+                    >
+                      Edited forecasts
+                    </span>
+                  )}
                   {forecastInActualRows.length > 0 && (
                     <span
                       style={{
@@ -1719,7 +1849,7 @@ export default function SalariesView({
                   >
                     {salariesData.months.map((m, idx) => (
                       <option key={m.label + idx} value={idx}>
-                        {m.label} ({m.isActualMonth ? "Actuals" : "Forecast"})
+                        {m.label} ({m.isActualMonth ? "Actuals" : m.hasForecastOverrides ? "Forecast · edited" : "Forecast"})
                       </option>
                     ))}
                   </select>
@@ -1795,6 +1925,9 @@ export default function SalariesView({
                     ) : (
                       activeMonthAmounts.map((ea) => {
                         const isHovered = hoveredRowIndex === ea.employeeIndex;
+                        const rowKey = ea.employeeUuid || ea.sheetRow || ea.employeeIndex;
+                        const canEditForecast = Boolean(isAdmin && !user?.isReadOnly && !ea.isActual && currentMonth?.isoMonth);
+                        const isSalaryHovered = canEditForecast && hoveredSalaryCell === rowKey;
                         const empNetPayment =
                           ea.netPayment !== undefined && ea.netPayment !== null && ea.netPayment !== ""
                             ? ea.netPayment
@@ -1808,7 +1941,7 @@ export default function SalariesView({
                               );
                         return (
                           <tr
-                            key={ea.sheetRow}
+                            key={rowKey}
                             onMouseEnter={() => setHoveredRowIndex(ea.employeeIndex)}
                             onMouseLeave={() => setHoveredRowIndex(null)}
                             style={{
@@ -1824,7 +1957,56 @@ export default function SalariesView({
                             <td style={{ padding: "6px 10px", textAlign: "left", fontWeight: 600, color: "#1e293b", whiteSpace: "nowrap" }}>
                               {ea.name}
                             </td>
-                            <td style={{ padding: "6px 8px", color: "#0f172a", fontWeight: 600 }}>{ea.salary || "-"}</td>
+                            <td
+                              onClick={() => {
+                                if (!canEditForecast || savingForecast) return;
+                                const numSal = parseNum(ea.salary);
+                                setEditingForecastSalary({
+                                  employee: ea,
+                                  monthIndex: selectedMonthIdx,
+                                  monthLabel: currentMonth?.label || "",
+                                  isoMonth: currentMonth?.isoMonth || "",
+                                  salaryInput: Number.isFinite(numSal) ? String(numSal) : "",
+                                  applyScope: "single",
+                                  endMonthIndex: selectedMonthIdx,
+                                });
+                              }}
+                              onMouseEnter={() => {
+                                if (canEditForecast) setHoveredSalaryCell(rowKey);
+                              }}
+                              onMouseLeave={() => {
+                                setHoveredSalaryCell((prev) => (prev === rowKey ? null : prev));
+                              }}
+                              title={canEditForecast ? `Click to edit forecast salary for ${ea.name}` : undefined}
+                              style={{
+                                padding: "6px 8px",
+                                color: ea.isForecastOverride ? "#3730a3" : "#0f172a",
+                                fontWeight: 600,
+                                cursor: canEditForecast ? "pointer" : "default",
+                                background: isSalaryHovered
+                                  ? "#dbeafe"
+                                  : ea.isForecastOverride
+                                    ? "#eef2ff"
+                                    : "transparent",
+                                borderRadius: canEditForecast ? "4px" : undefined,
+                                transition: "background 0.15s",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              <span>{ea.salary || "-"}</span>
+                              {canEditForecast && (
+                                <span
+                                  style={{
+                                    marginLeft: "5px",
+                                    fontSize: "10px",
+                                    color: isSalaryHovered ? "#1d4ed8" : "#94a3b8",
+                                    opacity: isSalaryHovered || ea.isForecastOverride ? 1 : 0.65,
+                                  }}
+                                >
+                                  ✎
+                                </span>
+                              )}
+                            </td>
                             <td style={{ padding: "6px 8px", color: "#475569" }}>{ea.eeNic || "-"}</td>
                             <td style={{ padding: "6px 8px", color: "#475569" }}>{ea.erNic || "-"}</td>
                             <td style={{ padding: "6px 8px", color: "#475569" }}>{ea.studentLoan || "-"}</td>
@@ -1842,13 +2024,42 @@ export default function SalariesView({
                                   borderRadius: "10px",
                                   fontSize: "10px",
                                   fontWeight: 700,
-                                  background: ea.isActual ? "#dcfce7" : "#eff6ff",
-                                  color: ea.isActual ? "#166534" : "#2563eb",
+                                  background: ea.isActual
+                                    ? "#dcfce7"
+                                    : ea.isForecastOverride
+                                      ? "#e0e7ff"
+                                      : "#eff6ff",
+                                  color: ea.isActual
+                                    ? "#166534"
+                                    : ea.isForecastOverride
+                                      ? "#3730a3"
+                                      : "#2563eb",
                                 }}
                               >
-                                {ea.isActual ? "Actual" : "Forecast"}
+                                {ea.isActual ? "Actual" : ea.isForecastOverride ? "Edited forecast" : "Forecast"}
                               </span>
-                              {currentMonth?.isActualMonth && !ea.isActual && !user?.isReadOnly && isAdmin && (
+                              {ea.isForecastOverride && !user?.isReadOnly && isAdmin && (
+                                <button
+                                  type="button"
+                                  disabled={resettingRow === rowKey}
+                                  onClick={() => handleResetSingleForecastOverride(ea)}
+                                  style={{
+                                    marginLeft: "6px",
+                                    padding: "1px 6px",
+                                    fontSize: "10px",
+                                    fontWeight: 700,
+                                    borderRadius: "4px",
+                                    border: "1px solid #c7d2fe",
+                                    background: "#eef2ff",
+                                    color: "#3730a3",
+                                    cursor: resettingRow === rowKey ? "default" : "pointer",
+                                  }}
+                                  title={`Reset ${ea.name} for ${currentMonth.label} to default forecast`}
+                                >
+                                  {resettingRow === rowKey ? "Resetting..." : "Reset"}
+                                </button>
+                              )}
+                              {currentMonth?.isActualMonth && !ea.isActual && !ea.isForecastOverride && !user?.isReadOnly && isAdmin && (
                                 <button
                                   type="button"
                                   disabled={zeroingRow === ea.sheetRow}
@@ -2754,6 +2965,252 @@ export default function SalariesView({
                   {saving && <Spinner size={14} color="#ffffff" />}
                   Save
                 </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ── MODAL: EDIT SALARY FORECAST ── */}
+      {editingForecastSalary && (
+        <div
+          style={{
+            position: "fixed",
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            background: "rgba(0, 0, 0, 0.45)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 1000,
+            padding: "20px",
+          }}
+          onClick={() => !savingForecast && setEditingForecastSalary(null)}
+        >
+          <div
+            style={{
+              background: "#ffffff",
+              borderRadius: "10px",
+              boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.2)",
+              width: "100%",
+              maxWidth: "430px",
+              padding: "22px",
+              position: "relative",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "14px" }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#1e293b" }}>
+                  Edit salary forecast
+                </h3>
+                <div style={{ fontSize: "13px", fontWeight: 600, color: "#0047AB", marginTop: "3px" }}>
+                  {editingForecastSalary.employee.name} · {editingForecastSalary.monthLabel}
+                </div>
+                <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+                  Default forecast: {editingForecastSalary.employee.defaultForecastSalary || formatSignedCurrency(0, monthCurrencySym)}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={savingForecast}
+                onClick={() => setEditingForecastSalary(null)}
+                style={{ background: "none", border: "none", fontSize: "18px", color: "#64748b", cursor: "pointer" }}
+              >
+                ✕
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSaveForecastOverride({ clear: false });
+              }}
+            >
+              <div style={{ marginBottom: "14px" }}>
+                <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
+                  Monthly salary ({monthCurrencySym})
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  required
+                  value={editingForecastSalary.salaryInput}
+                  onChange={(e) => setEditingForecastSalary({ ...editingForecastSalary, salaryInput: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape" && !savingForecast) {
+                      setEditingForecastSalary(null);
+                    }
+                  }}
+                  style={{
+                    width: "100%",
+                    padding: "8px 10px",
+                    fontSize: "14px",
+                    fontWeight: 600,
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    boxSizing: "border-box",
+                  }}
+                  placeholder="e.g. 3500"
+                />
+              </div>
+
+              <div style={{ marginBottom: "12px" }}>
+                <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#475569", marginBottom: "6px" }}>
+                  Apply to
+                </label>
+                <div style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "12.5px", color: "#334155" }}>
+                  <label style={{ display: "flex", alignItems: "center", gap: "8px", cursor: "pointer" }}>
+                    <input
+                      type="radio"
+                      name="forecastApplyScope"
+                      checked={editingForecastSalary.applyScope === "single"}
+                      onChange={() => setEditingForecastSalary({ ...editingForecastSalary, applyScope: "single" })}
+                    />
+                    <span>This month only ({editingForecastSalary.monthLabel})</span>
+                  </label>
+                  <label style={{ display: "flex", alignItems: "center", gap: "8px", cursor: "pointer" }}>
+                    <input
+                      type="radio"
+                      name="forecastApplyScope"
+                      checked={editingForecastSalary.applyScope === "range"}
+                      onChange={() =>
+                        setEditingForecastSalary({
+                          ...editingForecastSalary,
+                          applyScope: "range",
+                          endMonthIndex: Math.max(editingForecastSalary.monthIndex, editingForecastSalary.endMonthIndex ?? editingForecastSalary.monthIndex),
+                        })
+                      }
+                    />
+                    <span>Date range</span>
+                  </label>
+                  {editingForecastSalary.applyScope === "range" && (
+                    <div style={{ marginLeft: "22px", display: "flex", alignItems: "center", gap: "8px" }}>
+                      <span style={{ fontSize: "12px", color: "#64748b" }}>Through month:</span>
+                      <select
+                        value={editingForecastSalary.endMonthIndex}
+                        onChange={(e) =>
+                          setEditingForecastSalary({
+                            ...editingForecastSalary,
+                            endMonthIndex: parseInt(e.target.value, 10),
+                          })
+                        }
+                        style={{
+                          padding: "4px 8px",
+                          borderRadius: "5px",
+                          border: "1px solid #cbd5e1",
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          color: "#0f172a",
+                          background: "#fff",
+                        }}
+                      >
+                        {(salariesData.months || [])
+                          .slice(editingForecastSalary.monthIndex)
+                          .map((m, offset) => {
+                            const idx = editingForecastSalary.monthIndex + offset;
+                            return (
+                              <option key={m.label + idx} value={idx}>
+                                {m.label}
+                              </option>
+                            );
+                          })}
+                      </select>
+                    </div>
+                  )}
+                  <label style={{ display: "flex", alignItems: "center", gap: "8px", cursor: "pointer" }}>
+                    <input
+                      type="radio"
+                      name="forecastApplyScope"
+                      checked={editingForecastSalary.applyScope === "onwards"}
+                      onChange={() => setEditingForecastSalary({ ...editingForecastSalary, applyScope: "onwards" })}
+                    />
+                    <span>
+                      This month onwards ({editingForecastSalary.monthLabel} –{" "}
+                      {salariesData.months?.[salariesData.months.length - 1]?.label || ""})
+                    </span>
+                  </label>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  background: "#f8fafc",
+                  border: "1px solid #e2e8f0",
+                  borderRadius: "6px",
+                  padding: "8px 10px",
+                  fontSize: "11.5px",
+                  color: "#475569",
+                  lineHeight: 1.45,
+                  marginBottom: "16px",
+                }}
+              >
+                Employee NIC, employer NIC, student loan, pension, and PAYE recalculate automatically. Any months with actuals or where the employee is inactive are skipped. Imported payroll actuals will replace this forecast automatically.
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                {(editingForecastSalary.employee.isForecastOverride || editingForecastSalary.applyScope !== "single") ? (
+                  <button
+                    type="button"
+                    disabled={savingForecast}
+                    onClick={() => handleSaveForecastOverride({ clear: true })}
+                    style={{
+                      padding: "7px 11px",
+                      borderRadius: "6px",
+                      border: "1px solid #c7d2fe",
+                      background: "#eef2ff",
+                      color: "#3730a3",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      cursor: savingForecast ? "default" : "pointer",
+                    }}
+                  >
+                    Reset to default
+                  </button>
+                ) : (
+                  <span />
+                )}
+
+                <div style={{ display: "flex", gap: "8px" }}>
+                  <button
+                    type="button"
+                    disabled={savingForecast}
+                    onClick={() => setEditingForecastSalary(null)}
+                    style={{
+                      padding: "7px 12px",
+                      borderRadius: "6px",
+                      border: "1px solid #cbd5e1",
+                      background: "#f8fafc",
+                      fontSize: "12.5px",
+                      fontWeight: 600,
+                      color: "#475569",
+                      cursor: "pointer",
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingForecast}
+                    style={{
+                      padding: "7px 14px",
+                      borderRadius: "6px",
+                      border: "none",
+                      background: "#0047AB",
+                      color: "#fff",
+                      fontSize: "12.5px",
+                      fontWeight: 600,
+                      cursor: savingForecast ? "default" : "pointer",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                    }}
+                  >
+                    {savingForecast ? <><Spinner size={12} color="#fff" /> Saving...</> : "Save forecast"}
+                  </button>
+                </div>
               </div>
             </form>
           </div>

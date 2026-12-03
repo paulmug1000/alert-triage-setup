@@ -26,17 +26,24 @@ import {
   OUTGOINGS_MONTHLY_COL_SET,
   parseHeaderYearMonth_,
   parseNumericOrDefault_,
+  recomputeMakingUpCosNotesForCols_,
   reconcileAndPersistJobSlotsDirect_,
   resolveDirectWriteContext_,
   resolveSlotFkMapsDirect_,
+  syncOutgoingsContractorEntriesForCells_,
 } from "./relationalWorkspaceService.js";
-import { parseTabGridToRelationalModel } from "./relationalJobsService.js";
+import { buildCanonicalJobTabHeaderRow, parseTabGridToRelationalModel } from "./relationalJobsService.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import {
   convertColMapToYmMap,
   splitEntityFormulasAndNotes,
   syncJobBridgeLayoutAfterDirectWrite,
 } from "./phase8BridgeLayoutService.js";
-import { commitDirectRelationalProjectionToEngine_ } from "./masterEngineService.js";
+import {
+  bumpCrossInstanceTabRevision_,
+  commitDirectRelationalProjectionToEngine_,
+  flushImmediateAndScheduleBackgroundClientRecomputes,
+} from "./masterEngineService.js";
 import {
   formatTextForSheetUserEntered,
   getJobCostingRowFormulasMap,
@@ -383,27 +390,36 @@ export async function deleteExtraJobAndAdjustInvoiceDirect({
   }
 
   const childCount = Math.max(0, Number(extraJob.sheet_child_row_count) || 0);
-  const rowsToClear = Array.from({ length: childCount + 1 }, (_, i) => Number(extraJob.sheet_row_num) + i);
+  const extraRowNum = Number(extraJob.sheet_row_num);
+  const rowsToClear = Number.isInteger(extraRowNum) && extraRowNum >= 2
+    ? Array.from({ length: childCount + 1 }, (_, i) => extraRowNum + i)
+    : [];
 
-  await supabase.from("pulse_sheet_bridge_layout_map").delete().eq("client_id", sbCtx.clientId).eq("tab_name", "Confirmed").eq("entity_id", extraJob.id);
-  await supabase.from("pulse_sheet_bridge_layout_map").delete().eq("client_id", sbCtx.clientId).eq("tab_name", "Confirmed").eq("parent_entity_id", extraJob.id);
-  await supabase.from("pulse_retainer_periods").delete().eq("client_id", sbCtx.clientId).eq("job_id", extraJob.id);
+  const { error: delMap1Err } = await supabase.from("pulse_sheet_bridge_layout_map").delete().eq("client_id", sbCtx.clientId).eq("tab_name", "Confirmed").eq("entity_id", extraJob.id);
+  if (delMap1Err) throw new Error(`Failed deleting extra job bridge layout: ${delMap1Err.message}`);
+  const { error: delMap2Err } = await supabase.from("pulse_sheet_bridge_layout_map").delete().eq("client_id", sbCtx.clientId).eq("tab_name", "Confirmed").eq("parent_entity_id", extraJob.id);
+  if (delMap2Err) throw new Error(`Failed deleting extra job child bridge layout: ${delMap2Err.message}`);
+  const { error: delPerErr } = await supabase.from("pulse_retainer_periods").delete().eq("client_id", sbCtx.clientId).eq("job_id", extraJob.id);
+  if (delPerErr) throw new Error(`Failed deleting extra job retainer periods: ${delPerErr.message}`);
   const { error: delInvErr } = await supabase.from("pulse_job_invoices").delete().eq("client_id", sbCtx.clientId).eq("job_id", extraJob.id);
   if (delInvErr) throw new Error(`Failed deleting extra job invoices: ${delInvErr.message}`);
   const { error: delExpErr } = await supabase.from("pulse_job_expenses").delete().eq("client_id", sbCtx.clientId).eq("job_id", extraJob.id);
   if (delExpErr) throw new Error(`Failed deleting extra job expenses: ${delExpErr.message}`);
-  await supabase.from("pulse_notes").delete().eq("client_id", sbCtx.clientId).eq("job_id", extraJob.id);
+  const { error: delNotesErr } = await supabase.from("pulse_notes").delete().eq("client_id", sbCtx.clientId).eq("job_id", extraJob.id);
+  if (delNotesErr) throw new Error(`Failed deleting extra job notes: ${delNotesErr.message}`);
   const { error: delJobErr } = await supabase.from("pulse_jobs").delete().eq("client_id", sbCtx.clientId).eq("id", extraJob.id);
   if (delJobErr) throw new Error(`Failed deleting extra job: ${delJobErr.message}`);
 
   if (extraJob.retainer_series_id) {
-    const { count } = await supabase
+    const { count, error: cntErr } = await supabase
       .from("pulse_jobs")
       .select("id", { count: "exact", head: true })
       .eq("client_id", sbCtx.clientId)
       .eq("retainer_series_id", extraJob.retainer_series_id);
+    if (cntErr) throw new Error(`Failed checking retainer series references: ${cntErr.message}`);
     if ((count || 0) === 0) {
-      await supabase.from("pulse_retainer_series").delete().eq("client_id", sbCtx.clientId).eq("id", extraJob.retainer_series_id);
+      const { error: delSerErr } = await supabase.from("pulse_retainer_series").delete().eq("client_id", sbCtx.clientId).eq("id", extraJob.retainer_series_id);
+      if (delSerErr) throw new Error(`Failed deleting orphaned retainer series: ${delSerErr.message}`);
     }
   }
 
@@ -432,10 +448,21 @@ export async function deleteExtraJobAndAdjustInvoiceDirect({
   if (updInvErr) throw new Error(`Failed updating kept invoice amount: ${updInvErr.message}`);
 
   await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: keptInv.job_id, repackSlots: false });
+  await bumpCrossInstanceTabRevision_(sbCtx.clientName, "client", "Confirmed").catch(() => { });
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferBackgroundRecompute: false });
+  if (sbCtx.masterMode === "supabase") {
+    await import("./masterSyncEngine.js")
+      .then(({ recomputeClientComparisonsInSupabase }) =>
+        recomputeClientComparisonsInSupabase(null, sbCtx.clientName)
+      )
+      .catch(() => { });
+  }
+  await flushImmediateAndScheduleBackgroundClientRecomputes(null, sbCtx.clientName).catch(() => { });
 
   const amtColBySlot = { 1: "AP", 2: "AW", 3: "BD" };
-  const verifiedAmtCell = `${amtColBySlot[(Number(keptInv.slot_index) || 0) + 1] || "AP"}${Number(keptInv._jobSheetRowNum || 2) + Number(keptInv.row_offset || 0)}`;
+  const verifiedAmtCell = Number.isInteger(Number(keptInv._jobSheetRowNum)) && Number(keptInv._jobSheetRowNum) >= 2
+    ? `${amtColBySlot[(Number(keptInv.slot_index) || 0) + 1] || "AP"}${Number(keptInv._jobSheetRowNum) + Number(keptInv.row_offset || 0)}`
+    : null;
 
   return {
     handled: true,
@@ -482,7 +509,17 @@ export async function createTriageJobDirect({
 
   const supabase = getSupabaseAdmin();
   const { data: bp } = await getLiveClientTabGrid_(sbCtx, writeTab);
-  const headerRow = Array.isArray(bp?.values_grid?.[0]) ? bp.values_grid[0] : [];
+  let headerRow = Array.isArray(bp?.values_grid?.[0]) ? bp.values_grid[0] : [];
+  if (
+    headerRow.length === 0 &&
+    (sbCtx.phase9CalcMode === "pure_relational" || sbCtx.storageMode === "pure_relational" || sbCtx.jobsMode === "relational")
+  ) {
+    const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
+    const jcFlag =
+      String(tki?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
+      Boolean(sbCtx?.metadata?.jobCosting);
+    headerRow = buildCanonicalJobTabHeaderRow(writeTab, { isJobCosting: jcFlag });
+  }
   if (headerRow.length === 0) return { handled: false };
   const isJobCosting = isJobCostingStyle({ headers: headerRow });
 
@@ -507,16 +544,21 @@ export async function createTriageJobDirect({
     const retSvc = await import("./relationalRetainersService.js");
     const d = option.newJobData;
     const invoicesList = [];
-    if (d.inv1Amount || d.inv1Ref || d.inv1SentDate) {
-      invoicesList.push({
-        amount: d.inv1Amount || 0,
-        invoiceNo: d.inv1Ref || "",
-        sentDate: d.inv1SentDate || "",
-        daysToPay: Number(daysVal(d.inv1DaysToPay)),
-        status: d.inv1Status || (d.inv1Amount ? "Sent" : ""),
-        ofWhichRechgd: d.inv1OfWhichRechgd || 0,
-        costMonth: d.inv1CostMonth || "",
-      });
+    for (const sNum of [1, 2, 3]) {
+      const amt = d[`inv${sNum}Amount`];
+      const ref = d[`inv${sNum}Ref`];
+      const sent = d[`inv${sNum}SentDate`];
+      if (amt || ref || sent) {
+        invoicesList.push({
+          amount: amt || 0,
+          invoiceNo: ref || "",
+          sentDate: sent || "",
+          daysToPay: Number(daysVal(d[`inv${sNum}DaysToPay`])),
+          status: d[`inv${sNum}Status`] || (amt ? "Sent" : ""),
+          ofWhichRechgd: d[`inv${sNum}OfWhichRechgd`] || 0,
+          costMonth: d[`inv${sNum}CostMonth`] || "",
+        });
+      }
     }
     const createdRet = await retSvc.createFixedRetainerJobDirect({
       clientSheetId: sbCtx.clientSheetId || clientSheetId,
@@ -667,7 +709,7 @@ export async function createTriageJobDirect({
     return !isProtectedTriageJobCol_(col, writeTab, isJobCosting);
   });
 
-  if (safeCreateUpdates.length === 0 && !isJobCosting) {
+  if (safeCreateUpdates.length === 0 && !(isJobCosting && option?.newJobData)) {
     return {
       handled: true,
       statusCode: 400,
@@ -966,26 +1008,62 @@ export async function applyTriageCellUpdatesDirect({
       callerCanViewSalaries,
     });
 
-    const touchedItemIds = new Map();
+    const resolveOutgSection_ = (rNum) => {
+      if (rNum >= 13 && rNum <= 110) return "contractor";
+      if (rNum === 111 || rNum === 112) return "making_up_cos";
+      if (rNum >= 115 && rNum <= 123) return "dividend";
+      if (rNum >= 126 && rNum <= 224) return "expense";
+      return null;
+    };
+    const isPureOrRelInputs =
+      sbCtx.phase9CalcMode === "pure_relational" ||
+      sbCtx.storageMode === "pure_relational" ||
+      sbCtx.inputsMode === "relational";
+
+    const touchedItemStates = new Map();
+    const touchedMonthlyCols = new Set();
+    const contractorEntryPayloads = [];
     for (const u of safeUpdates) {
       const m = String(u.cell || "").match(/^([A-Z]{1,3})(\d+)$/);
       if (!m) continue;
       const colLetters = m[1].toUpperCase();
       const colIdx = colLetterToNum(colLetters) - 1;
       const rowNum = parseInt(m[2], 10);
-      const existing = ogByRow.get(rowNum);
-      if (!existing?.id) return { handled: false };
+      let existing = ogByRow.get(rowNum);
+      const outgSection = resolveOutgSection_(rowNum);
+      if (!existing?.id && (!isPureOrRelInputs || !outgSection)) {
+        return { handled: false };
+      }
 
-      let st = touchedItemIds.get(existing.id);
+      const stateKey = existing?.id || `new:${rowNum}`;
+      let st = touchedItemStates.get(stateKey);
       if (!st) {
-        st = {
-          existing,
-          rawScalars: existing.raw_scalars && typeof existing.raw_scalars === "object" ? { ...existing.raw_scalars } : {},
-          monthlyAmounts: existing.monthly_amounts && typeof existing.monthly_amounts === "object" ? { ...existing.monthly_amounts } : {},
-          customFormulas: existing.custom_formulas && typeof existing.custom_formulas === "object" ? { ...existing.custom_formulas } : {},
-          patch: {},
+        const baseRec = existing || {
+          id: null,
+          sheet_row_num: rowNum,
+          section: outgSection,
+          sort_order: rowNum,
+          name: "",
+          vat_applicable: "No",
+          invoice_timing: "Curr",
+          payment_timing: "Curr",
+          delivery_pct: outgSection === "contractor" ? 1 : 0,
+          raw_scalars: outgSection === "contractor" ? { "4": 1 } : outgSection === "expense" ? { "4": 0 } : {},
+          monthly_amounts: {},
+          custom_formulas: {},
+          cell_notes: {},
         };
-        touchedItemIds.set(existing.id, st);
+        st = {
+          isNew: !existing?.id,
+          existing: baseRec,
+          rawScalars: baseRec.raw_scalars && typeof baseRec.raw_scalars === "object" ? { ...baseRec.raw_scalars } : {},
+          monthlyAmounts: baseRec.monthly_amounts && typeof baseRec.monthly_amounts === "object" ? { ...baseRec.monthly_amounts } : {},
+          customFormulas: baseRec.custom_formulas && typeof baseRec.custom_formulas === "object" ? { ...baseRec.custom_formulas } : {},
+          cellNotes: baseRec.cell_notes && typeof baseRec.cell_notes === "object" ? { ...baseRec.cell_notes } : {},
+          patch: {},
+          contractorCols: new Set(),
+        };
+        touchedItemStates.set(stateKey, st);
       }
 
       const cleanVal = forceTextForTriageCol_(colLetters, formatTriageCellValue_(u.value, colLetters, "Outgoings"), "Outgoings");
@@ -1006,33 +1084,104 @@ export async function applyTriageCellUpdatesDirect({
         }
       } else {
         applyNormalizedCellWrite_(st.monthlyAmounts, st.customFormulas, String(colIdx), "Outgoings", rowNum - 1, colIdx, cleanVal);
+        if (OUTGOINGS_MONTHLY_COL_SET.has(colIdx)) {
+          touchedMonthlyCols.add(colIdx);
+          if (rowNum >= 13 && rowNum <= 111) st.contractorCols.add(colIdx);
+        }
+      }
+      if (u.note !== undefined) {
+        const noteStr = String(u.note ?? "");
+        if (noteStr.trim()) st.cellNotes[String(colIdx)] = noteStr;
+        else delete st.cellNotes[String(colIdx)];
+        if (OUTGOINGS_MONTHLY_COL_SET.has(colIdx)) {
+          touchedMonthlyCols.add(colIdx);
+          if (rowNum >= 13 && rowNum <= 111) st.contractorCols.add(colIdx);
+        }
       }
     }
 
-    for (const st of touchedItemIds.values()) {
+    let anyNoteChanged = false;
+    for (const st of touchedItemStates.values()) {
       const split = splitEntityFormulasAndNotes({
         entityType: "outgoing_item",
-        record: { custom_formulas: st.customFormulas, cell_notes: st.existing.cell_notes || {} },
+        record: { custom_formulas: st.customFormulas, cell_notes: st.cellNotes },
         tabName: "Outgoings",
         colToYm: ymLookups.Outgoings.colToYm,
       });
-      const { error: upErr } = await supabase
-        .from("pulse_outgoing_items")
-        .update({
-          ...st.patch,
-          raw_scalars: st.rawScalars,
-          monthly_amounts: st.monthlyAmounts,
-          monthly_ym_amounts: convertColMapToYmMap(st.monthlyAmounts, ymLookups.Outgoings.colToYm),
-          custom_formulas: st.customFormulas,
-          field_formulas: split.fieldFormulas,
-          field_notes: split.fieldNotes,
-        })
-        .eq("id", st.existing.id)
-        .eq("client_id", sbCtx.clientId);
-      if (upErr) throw new Error(`Failed updating Outgoings triage row ${st.existing.sheet_row_num}: ${upErr.message}`);
+      let savedItemId = st.existing.id;
+      if (st.isNew) {
+        const { data: insRow, error: insErr } = await supabase
+          .from("pulse_outgoing_items")
+          .insert({
+            client_id: sbCtx.clientId,
+            client_name: sbCtx.clientName,
+            section: st.existing.section,
+            sort_order: st.existing.sort_order,
+            sheet_row_num: st.existing.sheet_row_num,
+            name: st.patch.name ?? st.existing.name,
+            vat_applicable: st.patch.vat_applicable ?? st.existing.vat_applicable,
+            invoice_timing: st.patch.invoice_timing ?? st.existing.invoice_timing,
+            payment_timing: st.patch.payment_timing ?? st.existing.payment_timing,
+            delivery_pct: st.patch.delivery_pct ?? st.existing.delivery_pct,
+            is_hidden: st.patch.is_hidden ?? false,
+            raw_scalars: st.rawScalars,
+            monthly_amounts: st.monthlyAmounts,
+            monthly_ym_amounts: convertColMapToYmMap(st.monthlyAmounts, ymLookups.Outgoings.colToYm),
+            custom_formulas: st.customFormulas,
+            cell_notes: st.cellNotes,
+            field_formulas: split.fieldFormulas,
+            field_notes: split.fieldNotes,
+          })
+          .select("id")
+          .single();
+        if (insErr) throw new Error(`Failed inserting Outgoings triage row ${st.existing.sheet_row_num}: ${insErr.message}`);
+        savedItemId = insRow?.id || null;
+      } else {
+        const { error: upErr } = await supabase
+          .from("pulse_outgoing_items")
+          .update({
+            ...st.patch,
+            raw_scalars: st.rawScalars,
+            monthly_amounts: st.monthlyAmounts,
+            monthly_ym_amounts: convertColMapToYmMap(st.monthlyAmounts, ymLookups.Outgoings.colToYm),
+            custom_formulas: st.customFormulas,
+            cell_notes: st.cellNotes,
+            field_formulas: split.fieldFormulas,
+            field_notes: split.fieldNotes,
+          })
+          .eq("id", st.existing.id)
+          .eq("client_id", sbCtx.clientId);
+        if (upErr) throw new Error(`Failed updating Outgoings triage row ${st.existing.sheet_row_num}: ${upErr.message}`);
+      }
+      if (st.contractorCols.size > 0 && savedItemId) {
+        anyNoteChanged = true;
+        for (const cIdx of st.contractorCols) {
+          contractorEntryPayloads.push({
+            outgoingItemId: savedItemId,
+            rowNum: st.existing.sheet_row_num,
+            colIdx: cIdx,
+            noteStr: String(st.cellNotes[String(cIdx)] || ""),
+            customFormula: String(st.customFormulas[String(cIdx)] || ""),
+          });
+        }
+      }
     }
 
-    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], { deferBackgroundRecompute: true });
+    if (contractorEntryPayloads.length > 0) {
+      const { data: ogBp } = await getLiveClientTabGrid_(sbCtx, "Outgoings");
+      const ogHeaderRow = Array.isArray(ogBp?.values_grid?.[0]) ? ogBp.values_grid[0] : [];
+      await syncOutgoingsContractorEntriesForCells_(supabase, sbCtx, ymLookups, contractorEntryPayloads, ogHeaderRow);
+    }
+    if (touchedMonthlyCols.size > 0) {
+      const cosRes = await recomputeMakingUpCosNotesForCols_(supabase, sbCtx, ymLookups, [...touchedMonthlyCols]).catch(() => null);
+      if (cosRes?.cosNoteChanged) anyNoteChanged = true;
+    }
+
+    const commitTabs = anyNoteChanged ? ["Outgoings", "OutgNotes"] : ["Outgoings"];
+    await commitDirectRelationalProjectionToEngine_(sbCtx, commitTabs, {
+      ...(anyNoteChanged ? { notesChangedTabs: ["Outgoings"] } : {}),
+      deferBackgroundRecompute: true,
+    });
     return {
       handled: true,
       success: true,
@@ -1068,7 +1217,14 @@ export async function applyTriageCellUpdatesDirect({
   ]);
   if (jobsErr) throw new Error(`Failed loading ${writeTab} jobs: ${jobsErr.message}`);
 
-  const headerRow = Array.isArray(bp?.values_grid?.[0]) ? bp.values_grid[0] : [];
+  let headerRow = Array.isArray(bp?.values_grid?.[0]) ? bp.values_grid[0] : [];
+  if (
+    headerRow.length === 0 &&
+    (sbCtx.phase9CalcMode === "pure_relational" || sbCtx.storageMode === "pure_relational" || sbCtx.jobsMode === "relational")
+  ) {
+    const jcFlag = Boolean((jobs || []).some((j) => Boolean(j?.is_job_costing)) || sbCtx?.metadata?.jobCosting);
+    headerRow = buildCanonicalJobTabHeaderRow(writeTab, { isJobCosting: jcFlag });
+  }
   const isJobCostingWriteTab = isJobCostingStyle({ headers: headerRow });
 
   // SQL row re-verification (verbatim triageEngine.js:12530-12619)

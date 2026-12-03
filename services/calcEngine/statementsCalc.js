@@ -551,6 +551,22 @@ export function computeDashboard({
   rows.R94 = expandQ(q94);
   rows.R95 = expandQ(q95);
 
+  if (dashboardMeta.hasCustomH1SummaryW77) {
+    const makeW77Row = (val) => {
+      const arr = blanks36();
+      arr[13] = val; // Col W (FY2 month index 1)
+      return arr;
+    };
+    const w77 = toNumOrZero(q63[4]) + toNumOrZero(q63[5]);
+    const w78 = toNumOrZero(q67[4]) + toNumOrZero(q67[5]);
+    const w80 = toNumOrZero(q73[4]) + toNumOrZero(q73[5]);
+    rows.R77 = makeW77Row(w77);
+    rows.R78 = makeW77Row(w78);
+    rows.R79 = makeW77Row(w77 === 0 ? "" : w78 / w77);
+    rows.R80 = makeW77Row(w80);
+    rows.R81 = makeW77Row(w77 === 0 ? "" : w80 / w77);
+  }
+
   // Scenarios 1..3 (if inputs supplied in dashboardMeta)
   const sc1 = computeScenarioBlock_({
     scenarioIdx: 1,
@@ -641,6 +657,7 @@ export function computeDashboard({
       R44: f44, R45: f45, R46: f44 === 0 ? 0 : calcSignedMargin(f45, f44, false), R47: f47, R48: f44 === 0 ? 0 : calcSignedMargin(f47, f44, false),
       R50: pf.R74, R52: pf.R83, R54: pf.R77,
       R88: f88, R89: f89, R90: f90,
+      ...(dashboardMeta.hasR98FyTotals ? { R98: sumRange36(rows.R98, s, e) } : {}),
       R106: f106, R107: f107, R108: f108, R109: rpTot === 0 ? "" : f108 / rpTot,
       R111: f111, R112: f112, R113: f113, R114: rpTot === 0 ? "" : f113 / rpTot,
     };

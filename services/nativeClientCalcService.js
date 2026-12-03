@@ -935,21 +935,40 @@ async function loadDbBlueprintRowsMap_(supabase, ctx, tabNames, { valuesOnly = f
   return map;
 }
 
-function overlaySparseReconForValuesOnly_(projectedVals = [], projectedForms = [], reconVals = []) {
+function overlaySparseReconForValuesOnly_(projectedVals = [], projectedForms = [], reconVals = [], opts = {}) {
   const out = clone2D_(projectedVals);
-  for (let r = 0; r < reconVals.length; r++) {
-    const rRow = reconVals[r];
-    if (!Array.isArray(rRow)) continue;
+  const authStaticRows = opts?.authoritativeStaticRows0 instanceof Set ? opts.authoritativeStaticRows0 : null;
+  const authRowsPresent = opts?.authoritativeRowsPresent instanceof Set ? opts.authoritativeRowsPresent : null;
+  const maxRows = Math.max(
+    reconVals.length,
+    authRowsPresent ? Math.max(-1, ...authRowsPresent) + 1 : 0
+  );
+  for (let r = 0; r < maxRows; r++) {
+    const isAuthStatic = Boolean(authStaticRows && authStaticRows.has(r));
+    const isAuthPresent = Boolean(authRowsPresent && authRowsPresent.has(r));
+    const rRow = Array.isArray(reconVals[r]) ? reconVals[r] : [];
+    if (rRow.length === 0 && !isAuthPresent) continue;
     while (out.length <= r) out.push([]);
     const pFormRow = projectedForms[r] || [];
-    for (let c = 0; c < rRow.length; c++) {
+    const maxC = isAuthPresent ? Math.max(out[r]?.length || 0, rRow.length) : rRow.length;
+    for (let c = 0; c < maxC; c++) {
       const rv = rRow[c];
-      if (rv === "" || rv === null || rv === undefined) continue;
       const cur = out[r][c];
       const fStr = pFormRow[c];
       const isFormulaCell = typeof fStr === "string" && fStr.startsWith("=");
       const isCurEmpty = cur === "" || cur === null || cur === undefined;
-      if (isFormulaCell || isCurEmpty) {
+      if (rv === "" || rv === null || rv === undefined) {
+        if (isAuthPresent && !isFormulaCell && c >= 1 && !isCurEmpty) {
+          out[r][c] = "";
+        }
+        continue;
+      }
+      if (isAuthStatic) {
+        if (!isFormulaCell && (c >= 1 || isCurEmpty)) {
+          while (out[r].length < c) out[r].push("");
+          out[r][c] = rv;
+        }
+      } else if (isFormulaCell || isCurEmpty) {
         while (out[r].length < c) out[r].push("");
         out[r][c] = rv;
       }
@@ -1328,9 +1347,21 @@ export async function loadNativeClientTabRecordsBatch(
         ymLookups: inputsYmLookups,
       });
       const recon = reconstructRelationalTabFromBundle(inputsBundle, "Outgoings");
-      const finalVals = recon?.valuesGrid?.length > 0
-        ? overlaySparseReconForValuesOnly_(projected.valuesGrid, projected.formulasGrid, recon.valuesGrid)
-        : projected.valuesGrid;
+      const outRollupsRows = inputsBundle?.rollups?._outgoingsRollups?.rows;
+      const authoritativeRowsPresent = new Set(
+        [299, 303, 304].filter(
+          (r0) => outRollupsRows && Object.prototype.hasOwnProperty.call(outRollupsRows, String(r0))
+        )
+      );
+      const finalVals =
+        recon?.valuesGrid?.length > 0 || authoritativeRowsPresent.size > 0
+          ? overlaySparseReconForValuesOnly_(
+            projected.valuesGrid,
+            projected.formulasGrid,
+            recon?.valuesGrid || [],
+            { authoritativeStaticRows0: new Set([299, 303, 304]), authoritativeRowsPresent }
+          )
+          : projected.valuesGrid;
       const finalNotes = {
         ...(recon?.notesGrid || {}),
         ...(projected.notesGrid || {}),

@@ -193,9 +193,9 @@ export async function ensureFreshMasterComparisons(
   sheets,
   { clientName = "", spreadsheetId = "", maxAgeMs = 15000 } = {}
 ) {
-  if (!sheets) return null;
   const ctx = await resolveSupabaseSheetContext({ clientName, spreadsheetId });
   if (!ctx || ctx.masterMode !== "supabase") return null;
+  if (!sheets && ctx.masterMode !== "supabase") return null;
 
   const key = String(ctx.clientName || "").trim().toLowerCase();
   const lastAt = _lastComparisonRecomputeMap.get(key) || 0;
@@ -510,18 +510,20 @@ export async function refreshNativeChartOfAccounts(sheets, clientName) {
 
   if (categories.length > 0) {
     if (ctx.clientMode === "supabase") {
-      try {
-        const colValues = Array.from({ length: Math.max(categories.length, 200) }, (_, idx) => [
-          categories[idx] || "",
-        ]);
-        await saveClientBlueprintCellRangeDirect_(ctx, {
-          tabName: "KeyInfo",
-          startRow0: 1,
-          startCol0: 48,
-          values2D: colValues,
-          triggerRecompute: false,
-        });
-      } catch (_) { }
+      if (ctx.phase9CalcMode !== "pure_relational") {
+        try {
+          const colValues = Array.from({ length: Math.max(categories.length, 200) }, (_, idx) => [
+            categories[idx] || "",
+          ]);
+          await saveClientBlueprintCellRangeDirect_(ctx, {
+            tabName: "KeyInfo",
+            startRow0: 1,
+            startCol0: 48,
+            values2D: colValues,
+            triggerRecompute: false,
+          });
+        } catch (_) { }
+      }
     } else if (sheets && ctx.clientSheetId) {
       try {
         const colValues = Array.from({ length: Math.max(categories.length, 200) }, (_, idx) => [
@@ -1116,9 +1118,22 @@ export async function runNativeMasterSync({
     markMasterComparisonsFresh(ctx.clientName);
     await invalidateClientActivityCache(ctx.clientName).catch(() => { });
 
+    let latestSuccessFlags = baseFlags;
+    if (hasSchedRow) {
+      try {
+        const { data: latestSched } = await supabase
+          .from("sync_schedules")
+          .select("flags")
+          .eq("client_name", ctx.clientName)
+          .maybeSingle();
+        if (latestSched?.flags && typeof latestSched.flags === "object") {
+          latestSuccessFlags = latestSched.flags;
+        }
+      } catch (_) { }
+    }
     const schedulePatch = {
       flags: {
-        ...baseFlags,
+        ...latestSuccessFlags,
         in_flight_since: null,
         in_flight_seqs: null,
         ...(capturedInvPreflightState ? { inv_preflight: capturedInvPreflightState } : {}),
@@ -1181,16 +1196,7 @@ export async function runNativeMasterSync({
       summary: `Error: ${nativeSeqErr.message}`,
     });
     if (hasSchedRow) {
-      await supabase
-        .from("sync_schedules")
-        .update({
-          flags: {
-            ...baseFlags,
-            in_flight_since: null,
-            in_flight_seqs: null,
-          },
-        })
-        .eq("client_name", ctx.clientName);
+      await clearInFlightFlagsSafe_(supabase, ctx.clientName, baseFlags);
     }
     await invalidateClientActivityCache(ctx.clientName).catch(() => { });
     throw nativeSeqErr;

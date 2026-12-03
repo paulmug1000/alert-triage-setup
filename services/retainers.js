@@ -772,9 +772,11 @@ export async function handleGetRetainerJobs(req, res, sheets) {
           const isNoEnd = isNoEndDateSentinel(rawEnd);
           const isCompleted = Boolean(!isNoEnd && job.endDate && job.endDate < todayStart);
           const relJob = relLookup?.jobsByTabAndRow?.get(`confirmed:${job.parentRowNum}`) || null;
+          const jobPeriods = relJob?.id ? (relLookup?.retainerPeriodsByJobId?.get(relJob.id) || []) : [];
           const parentPeriod = relJob?.id
-            ? (relLookup?.retainerPeriodsByJobOffset?.get(`${relJob.id}:0`) ||
-               relLookup?.retainerPeriodsByJobOffset?.get(`${relJob.id}:1`) ||
+            ? (relLookup?.retainerPeriodsByJobOffset?.get(`${relJob.id}:1`) ||
+               jobPeriods.find((p) => Number(p.period_index) === 0) ||
+               jobPeriods[0] ||
                null)
             : null;
           return {

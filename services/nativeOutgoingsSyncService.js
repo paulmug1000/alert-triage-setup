@@ -2532,7 +2532,7 @@ export async function pushOutgoingsToClientSheetDirect(
     sheets ||
     (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const clientSheetId = await getClientSpreadsheetIdFromSheets_(sheetsApi, ctx);
-  if (!clientSheetId) {
+  if (!clientSheetId && ctx.clientMode !== "supabase") {
     return { success: false, error: `Missing Client Sheet ID for "${ctx.clientName}".` };
   }
 
@@ -2607,7 +2607,7 @@ export async function pullOutgoingsNotesDirect(ctx, { sheets = null, dryRun = fa
     sheets ||
     (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const clientSheetId = await getClientSpreadsheetIdFromSheets_(sheetsApi, ctx);
-  if (!clientSheetId) {
+  if (!clientSheetId && ctx.clientMode !== "supabase") {
     return { success: false, error: `Missing Client Sheet ID for "${ctx.clientName}".` };
   }
 
@@ -2670,7 +2670,7 @@ export async function syncExpenseTransactionBreakdownDirect(
 ) {
   let sheetsApi =
     sheets ||
-    (dryRun || (ctx.clientMode === "supabase" && ctx.reconMode === "relational")
+    (dryRun || ctx.clientMode === "supabase"
       ? null
       : await getSheetsClient());
   const getSheetsApi_ = async () => {
@@ -2678,7 +2678,7 @@ export async function syncExpenseTransactionBreakdownDirect(
     return sheetsApi;
   };
   const clientSheetId = await getClientSpreadsheetIdFromSheets_(sheetsApi, ctx);
-  if (!clientSheetId) {
+  if (!clientSheetId && ctx.clientMode !== "supabase") {
     return { success: false, error: "No Client Sheet ID configured." };
   }
 

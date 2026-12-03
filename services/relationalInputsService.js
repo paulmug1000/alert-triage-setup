@@ -622,8 +622,9 @@ export function projectEmployeesToSalariesGrid({
       ymLookup: salLookup,
     });
 
+    const hasNonMetaScalars = Object.keys(rawScalars).some((k) => !k.startsWith("_"));
     const useScalarFallback =
-      Object.keys(rawScalars).length === 0 &&
+      !hasNonMetaScalars &&
       Object.keys(monthlyOverrides).length === 0 &&
       Object.keys(customFormulas).length === 0 &&
       Object.keys(cellNotes).length === 0;
@@ -2342,6 +2343,15 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
     const salLookups = buildClientHeaderYmLookups({
       rollups: { ...fallbackRollupsSnapshot, _salariesRollups: salRollups },
     });
+    const existingByName = new Map();
+    const existingByRow = new Map();
+    for (const ex of existing || []) {
+      const nk = ex.employee_name ? normalizeTextKey_(ex.employee_name) : "";
+      if (nk && !existingByName.has(nk)) existingByName.set(nk, ex);
+      if (Number.isInteger(Number(ex.sheet_row_num))) existingByRow.set(Number(ex.sheet_row_num), ex);
+    }
+    const SAL_FORECAST_SUBCOLS = ["salary", "ee_nic", "er_nic", "student_loan", "ee_pension", "er_pension", "paye"];
+
     for (const emp of desired) {
       emp.monthly_ym_overrides = convertSalariesColMapToSemanticMap(emp.monthly_overrides, salLookups.Salaries);
       emp.monthly_ym_forecasts = convertSalariesColMapToSemanticMap(emp.monthly_forecasts, salLookups.Salaries);
@@ -2354,6 +2364,56 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       });
       emp.field_formulas = split.fieldFormulas;
       emp.field_notes = split.fieldNotes;
+
+      const matchedEx =
+        (emp.employee_name ? existingByName.get(normalizeTextKey_(emp.employee_name)) : null) ||
+        existingByRow.get(Number(emp.sheet_row_num)) ||
+        null;
+      const prevFcOv = matchedEx?.raw_scalars?._forecastOverrideMonths;
+      if (prevFcOv && typeof prevFcOv === "object" && !Array.isArray(prevFcOv)) {
+        const prevSemOv =
+          matchedEx?.monthly_ym_overrides &&
+            typeof matchedEx.monthly_ym_overrides === "object" &&
+            Object.keys(matchedEx.monthly_ym_overrides).length > 0
+            ? matchedEx.monthly_ym_overrides
+            : convertSalariesColMapToSemanticMap(matchedEx?.monthly_overrides || {}, salLookups.Salaries);
+        const nextFcOv = {};
+        for (const [ym, meta] of Object.entries(prevFcOv)) {
+          if (PROTOTYPE_KEYS.has(ym) || !/^\d{4}-\d{2}$/.test(ym) || !meta || typeof meta !== "object") continue;
+          let hasAnyNonEmpty = false;
+          let allMatched = true;
+          for (const sk of SAL_FORECAST_SUBCOLS) {
+            const semK = `${ym}:${sk}`;
+            const curV = emp.monthly_ym_overrides?.[semK];
+            const prevV = prevSemOv?.[semK];
+            const curEmpty = curV === undefined || curV === null || String(curV).trim() === "";
+            const prevEmpty = prevV === undefined || prevV === null || String(prevV).trim() === "";
+            if (curEmpty && prevEmpty) continue;
+            if (curEmpty !== prevEmpty) {
+              allMatched = false;
+              break;
+            }
+            hasAnyNonEmpty = true;
+            const curN = Number(curV);
+            const prevN = Number(prevV);
+            if (Number.isFinite(curN) && Number.isFinite(prevN)) {
+              if (Math.abs(curN - prevN) > 0.01) {
+                allMatched = false;
+                break;
+              }
+            } else if (String(curV).trim() !== String(prevV).trim()) {
+              allMatched = false;
+              break;
+            }
+          }
+          if (hasAnyNonEmpty && allMatched) {
+            nextFcOv[ym] = { ...meta };
+          }
+        }
+        if (Object.keys(nextFcOv).length > 0) {
+          emp.raw_scalars = { ...(emp.raw_scalars || {}), _forecastOverrideMonths: nextFcOv };
+        }
+      }
     }
     const r = await reconcileRowBasedTable_(
       supabase,
@@ -2481,7 +2541,39 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
     }
   }
 
-  if (tabSet.has("OutgNotes")) {
+  const outgGridForNotes = loadedGrids.Outgoings || {};
+  const hasOutgNotesLoaded =
+    tabSet.has("Outgoings") &&
+    outgGridForNotes._notesLoaded !== false &&
+    outgGridForNotes.notes_grid &&
+    typeof outgGridForNotes.notes_grid === "object";
+  let synthOutgValuesGrid = null;
+  let synthNoteCount = 0;
+  if (!tabSet.has("OutgNotes") && hasOutgNotesLoaded) {
+    synthOutgValuesGrid = [];
+    synthOutgValuesGrid[0] = Array.isArray(outgGridForNotes.values_grid?.[0])
+      ? [...outgGridForNotes.values_grid[0]]
+      : [];
+    for (let rowNum = 13; rowNum <= 111; rowNum++) {
+      const item = outgoingItemByRow.get(rowNum);
+      const cn = item?.cell_notes && typeof item.cell_notes === "object" ? item.cell_notes : null;
+      if (!cn) continue;
+      const r0 = rowNum - 1;
+      for (const c of MONTHLY_48_COLS) {
+        const txt = cn[String(c)];
+        if (txt !== undefined && txt !== null && String(txt).trim() !== "") {
+          if (!synthOutgValuesGrid[r0]) synthOutgValuesGrid[r0] = [];
+          synthOutgValuesGrid[r0][c] = String(txt);
+          synthNoteCount++;
+        }
+      }
+    }
+  }
+
+  if (
+    tabSet.has("OutgNotes") ||
+    (tabSet.has("Outgoings") && hasOutgNotesLoaded && (synthNoteCount > 0 || Boolean(options?.allowClearAllNotes)))
+  ) {
     const g = loadedGrids.OutgNotes || {};
     const [existingEntries, accDirectRows] = await Promise.all([
       fetchAllRowsForClient_(supabase, "pulse_contractor_entries", ctx.clientId),
@@ -2502,8 +2594,8 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
     const desiredEntries = parseOutgNotesTabToContractorEntries({
       clientId: ctx.clientId,
       clientName: ctx.clientName,
-      valuesGrid: g.values_grid,
-      formulasGrid: g.formulas_grid,
+      valuesGrid: tabSet.has("OutgNotes") ? g.values_grid : synthOutgValuesGrid,
+      formulasGrid: tabSet.has("OutgNotes") ? g.formulas_grid : [],
       outgoingItemByRow,
       accCostFkByExtId,
       colToYm: outgNotesLookups.Outgoings.colToYm,
@@ -3819,8 +3911,9 @@ export function reconstructRelationalTabFromBundle(bundle, tabName) {
       const customFormulas = emp.custom_formulas && typeof emp.custom_formulas === "object" ? emp.custom_formulas : {};
       const cellNotes = emp.cell_notes && typeof emp.cell_notes === "object" ? emp.cell_notes : {};
 
+      const hasNonMetaScalars = Object.keys(rawScalars).some((k) => !k.startsWith("_"));
       const useScalarFallback =
-        Object.keys(rawScalars).length === 0 &&
+        !hasNonMetaScalars &&
         Object.keys(monthlyOverrides).length === 0 &&
         Object.keys(customFormulas).length === 0 &&
         Object.keys(cellNotes).length === 0;

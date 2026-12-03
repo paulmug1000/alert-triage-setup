@@ -3,6 +3,7 @@ import {
   getSalariesData,
   saveEmployeeData,
   saveSalaryAmountOverride,
+  saveSalaryForecastOverride,
   saveDividendsData,
 } from "../../../services/salariesService.js";
 import { getClients } from "../../../services/workspaces.js";
@@ -189,6 +190,27 @@ export default async function handler(req, res) {
           colLetterStart,
           monthKey: monthKey || null,
           amounts,
+          sessionUser,
+        });
+        return res.status(200).json(result);
+      }
+
+      if (action === "save_forecast_override") {
+        const { sheetRow, employeeUuid, employeeName, monthKey, monthKeys, salaryAmount, clear } = req.body;
+        const resolvedMonthKeys = Array.isArray(monthKeys) ? monthKeys : (monthKey ? [monthKey] : []);
+        if (resolvedMonthKeys.length < 1 || resolvedMonthKeys.length > 36) {
+          return res.status(400).json({ success: false, error: "Please select between 1 and 36 months." });
+        }
+        const result = await saveSalaryForecastOverride({
+          masterSheetId,
+          clientSheetId,
+          clientName: clientName || "Client",
+          sheetRow: sheetRow !== undefined && sheetRow !== null ? parseInt(sheetRow, 10) : null,
+          employeeUuid: employeeUuid || null,
+          employeeName: employeeName || "",
+          monthKeys: resolvedMonthKeys,
+          salaryAmount,
+          clear: Boolean(clear),
           sessionUser,
         });
         return res.status(200).json(result);

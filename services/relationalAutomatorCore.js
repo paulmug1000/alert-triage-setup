@@ -2305,11 +2305,7 @@ export async function saveClientBlueprintCellRangeDirect_(
     }
   }
 
-  await saveNativeClientTabBlueprint(ctx, tabName, {
-    valuesGrid: nextVals,
-    formulasGrid: nextForms,
-    notesGrid: rec.notes_grid || {},
-  });
+  await saveNativeClientTabBlueprint(ctx, tabName, nextVals, nextForms, rec.notes_grid || {});
 
   const { commitDirectRelationalProjectionToEngine_ } = await import("./masterEngineService.js");
   await commitDirectRelationalProjectionToEngine_(ctx, [tabName], {

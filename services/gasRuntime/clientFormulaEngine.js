@@ -1371,7 +1371,12 @@ export function recalculateClientGrids(grids, options = {}) {
     if (!t || typeof t !== "object") continue;
     if (!Array.isArray(t.values)) t.values = [];
     if (!Array.isArray(t.formulas)) t.formulas = [];
-    const numRows = Math.max(t.values.length, t.formulas.length);
+    let numRows = Math.max(t.values.length, t.formulas.length);
+    if (tab === "OutgNotes") {
+      // OutgNotes spills DM3:HG1002 (SORT/FILTER across up to 1000 contractor entries);
+      // ensure compacted/retired blueprints (e.g. 126 or 158 rows) never clip growing spills.
+      numRows = Math.max(numRows, 1005);
+    }
     let numCols = 0;
     for (let r = 0; r < numRows; r++) {
       const rv = t.values[r] ? t.values[r].length : 0;

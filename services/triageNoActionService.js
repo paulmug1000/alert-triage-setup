@@ -165,15 +165,30 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
   }
 
   try {
-    const sheets = initialSheets || await getSheetsClient();
+    let sheets = initialSheets || null;
+    const ensureSheets_ = async () => {
+      if (!sheets) sheets = await getSheetsClient();
+      return sheets;
+    };
     let masterSheetIdClean = extractSheetIdFromUrl(masterSheetId) || masterSheetId;
     let clientSheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
     const acIdClean = extractSheetIdFromUrl(acId) || acId;
 
+    const { resolveSupabaseSheetContext } = await import("./masterEngineService.js");
+    const sbCtx = await resolveSupabaseSheetContext({
+      clientName: clientName || "",
+      spreadsheetId: masterSheetIdClean || clientSheetIdClean || "",
+    }).catch(() => null);
+    if (sbCtx) {
+      if (!clientSheetIdClean && sbCtx.clientSheetId) clientSheetIdClean = sbCtx.clientSheetId;
+      if (!masterSheetIdClean && sbCtx.masterSheetId) masterSheetIdClean = sbCtx.masterSheetId;
+      if (!clientName && sbCtx.clientName) clientName = sbCtx.clientName;
+    }
+
     // Auto-resolve missing sheet IDs using clientName from Automation Commander
     if ((!masterSheetIdClean || !clientSheetIdClean) && (clientName || acIdClean)) {
       try {
-        const { clientRows } = await readAutoUpdatesClientRows_(sheets, acIdClean);
+        const { clientRows } = await readAutoUpdatesClientRows_(await ensureSheets_(), acIdClean);
         let matchedClient = null;
         if (clientName) {
           matchedClient = clientRows.find(c => c.clientName?.toLowerCase().trim() === clientName.toLowerCase().trim());
@@ -194,7 +209,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
       }
     }
 
-    const sessionUser = getSessionUser(req);
+    const sessionUser = req?._liveSessionUser || getSessionUser(req);
     if (!req.isSystemAuthorized && sessionUser && !sessionUser.isAdmin) {
       let boundClient = clientName || "";
       for (const sid of [clientSheetIdClean, masterSheetIdClean].filter(Boolean)) {
@@ -216,6 +231,70 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
       ].filter(Boolean);
       return res.status(400).json({ success: false, error: `Missing required fields: ${missing.join(", ")}` });
     }
+
+    const useRelMaster = Boolean(sbCtx?.clientId && sbCtx.masterMode === "supabase");
+    const useRelJobs = Boolean(
+      sbCtx?.clientId &&
+      (sbCtx.phase9CalcMode === "pure_relational" || (sbCtx.jobsMode === "relational" && sbCtx.jobsReadMode === "relational"))
+    );
+    const useRelInputs = Boolean(
+      sbCtx?.clientId &&
+      (sbCtx.phase9CalcMode === "pure_relational" || (sbCtx.inputsMode === "relational" && sbCtx.inputsReadMode === "relational"))
+    );
+
+    let _cachedRelJobsBundle = null;
+    const loadJobsTabRows_ = async (tabName) => {
+      if (useRelJobs) {
+        if (!_cachedRelJobsBundle) {
+          const { preloadClientRelationalJobsBundle } = await import("./relationalJobsService.js");
+          _cachedRelJobsBundle = await preloadClientRelationalJobsBundle(sbCtx, {
+            includeConfirmed: true,
+            includePipeline: true,
+          });
+        }
+        if (_cachedRelJobsBundle) {
+          const { buildRelationalFormattedTabRowsFromBundle } = await import("./relationalJobsService.js");
+          return buildRelationalFormattedTabRowsFromBundle(_cachedRelJobsBundle, tabName)?.rows || [];
+        }
+      }
+      const sApi = await ensureSheets_();
+      const range = tabName === "Pipeline" ? "Pipeline!A1:DE5000" : "Confirmed!A1:CR5000";
+      const resp = await withRetry(() => sApi.spreadsheets.values.get({
+        spreadsheetId: clientSheetIdClean,
+        range,
+      }));
+      return resp.data.values || [];
+    };
+
+    let _cachedRelOutgTab = null;
+    const loadOutgoingsTab_ = async () => {
+      if (useRelInputs) {
+        if (!_cachedRelOutgTab) {
+          const { preloadClientRelationalInputsBundle, reconstructRelationalTabFromBundle } = await import("./relationalInputsService.js");
+          const inputsBundle = await preloadClientRelationalInputsBundle(sbCtx, {
+            includeOutgoings: true,
+            includeOutgNotes: true,
+          });
+          _cachedRelOutgTab = reconstructRelationalTabFromBundle(inputsBundle, "Outgoings") || { values_grid: [], notes_grid: {} };
+        }
+        return _cachedRelOutgTab;
+      }
+      return null;
+    };
+
+    const loadRetainerDurationMode_ = async () => {
+      if (useRelMaster) {
+        const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+        const tki = await loadTenantKeyInfo(sbCtx.clientId).catch(() => null);
+        return String(tki?.date_adjustment_rules?.retainerDur || "Raw date rounding").trim() || "Raw date rounding";
+      }
+      const sApi = await ensureSheets_();
+      const r = await withRetry(() => sApi.spreadsheets.values.get({
+        spreadsheetId: clientSheetIdClean,
+        range: "KeyInfo!F18",
+      }));
+      return String(r.data?.values?.[0]?.[0] || "Raw date rounding").trim() || "Raw date rounding";
+    };
 
     console.log(`\n🔍 Analyzing non-actionable flag: ${flagType} for ${clientName}${targetLine ? " (targeted instance)" : ""}`);
 
@@ -257,13 +336,48 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
 
     // ── Step 2: Read AutoLog and filter to entries after windowStart ──────────
     // AutoLog col A=Timestamp, B=Category, C=Summary, D=Details
-    console.log(`  📖 Reading AutoLog from master sheet...`);
-    const autoLogResp = await withRetry(() => sheets.spreadsheets.values.get({
-      spreadsheetId: masterSheetIdClean,
-      range: "AutoLog!A2:D5000",
-      valueRenderOption: "UNFORMATTED_VALUE",
-    }));
-    const allAutoLogRows = autoLogResp.data.values || [];
+    let allAutoLogRows = [];
+    if (useRelMaster) {
+      const { getSupabaseAdmin } = await import("./supabaseClient.js");
+      const supabase = getSupabaseAdmin();
+      if (supabase) {
+        const PAGE_SIZE = 1000;
+        const rows = [];
+        for (let from = 0; from < 5000; from += PAGE_SIZE) {
+          const { data, error } = await supabase
+            .from("pulse_automation_logs")
+            .select("raw_timestamp_cell, timestamp_display, category, summary, details")
+            .eq("client_id", sbCtx.clientId)
+            .order("sort_seq", { ascending: false })
+            .order("id", { ascending: false })
+            .range(from, from + PAGE_SIZE - 1);
+          if (error) throw new Error(`Failed loading pulse_automation_logs: ${error.message}`);
+          if (!Array.isArray(data) || data.length === 0) break;
+          rows.push(...data);
+          if (data.length < PAGE_SIZE) break;
+        }
+        allAutoLogRows = rows.map((row) => {
+          const rawTs = row.raw_timestamp_cell;
+          let tsVal = row.timestamp_display || "";
+          if (typeof rawTs === "number" && Number.isFinite(rawTs)) {
+            tsVal = rawTs;
+          } else if (rawTs !== null && rawTs !== undefined && String(rawTs).trim() !== "") {
+            const numTs = Number(rawTs);
+            tsVal = !Number.isNaN(numTs) && /^\d+(\.\d+)?$/.test(String(rawTs).trim()) ? numTs : String(rawTs);
+          }
+          return [tsVal, row.category || "", row.summary || "", row.details || ""];
+        });
+      }
+    } else {
+      console.log(`  📖 Reading AutoLog from master sheet...`);
+      const sApi = await ensureSheets_();
+      const autoLogResp = await withRetry(() => sApi.spreadsheets.values.get({
+        spreadsheetId: masterSheetIdClean,
+        range: "AutoLog!A2:D5000",
+        valueRenderOption: "UNFORMATTED_VALUE",
+      }));
+      allAutoLogRows = autoLogResp.data.values || [];
+    }
     // Convert serial numbers to JS Dates (same approach as log tab reading)
     const autoLogSerialToDate = (val) => {
       if (!val) return null;
@@ -444,17 +558,10 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
         });
       } else {
         // Read Pipeline and Confirmed tabs to verify
-        const pipelineResp = await withRetry(() => sheets.spreadsheets.values.get({
-          spreadsheetId: clientSheetIdClean,
-          range: "Pipeline!A1:DE5000",
-        }));
-        const pipelineRows = pipelineResp.data.values || [];
-
-        const confirmedResp = await withRetry(() => sheets.spreadsheets.values.get({
-          spreadsheetId: clientSheetIdClean,
-          range: "Confirmed!A1:AN5000",
-        }));
-        const confirmedRows = confirmedResp.data.values || [];
+        const [pipelineRows, confirmedRows] = await Promise.all([
+          loadJobsTabRows_("Pipeline"),
+          loadJobsTabRows_("Confirmed"),
+        ]);
 
         const extractJobExtras = (row) => {
           if (!row) return {};
@@ -903,13 +1010,11 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
         console.log(`  ✓ Parsed ${dedupedJobs.length} affected retainer jobs: ${JSON.stringify(dedupedJobs)}`);
 
         // Read Confirmed, Pipeline, and KeyInfo!F18
-        const retBatchResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
-          spreadsheetId: clientSheetIdClean,
-          ranges: ["Confirmed!A1:BJ5000", "Pipeline!A1:BH5000", "KeyInfo!F18"],
-        }));
-        const retConfirmedRows = retBatchResp.data.valueRanges?.[0]?.values || [];
-        const retPipelineRows = retBatchResp.data.valueRanges?.[1]?.values || [];
-        const createdRetainerDurMode = String(retBatchResp.data.valueRanges?.[2]?.values?.[0]?.[0] || "Raw date rounding").trim() || "Raw date rounding";
+        const [retConfirmedRows, retPipelineRows, createdRetainerDurMode] = await Promise.all([
+          loadJobsTabRows_("Confirmed"),
+          loadJobsTabRows_("Pipeline"),
+          loadRetainerDurationMode_(),
+        ]);
 
         const retainerChecks = [];
 
@@ -1265,13 +1370,11 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
         console.log(`  ✓ Parsed ${dedupedJobs.length} affected retainer jobs: ${JSON.stringify(dedupedJobs)}`);
 
         // Read Confirmed, Pipeline, and KeyInfo!F18
-        const delBatchResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
-          spreadsheetId: clientSheetIdClean,
-          ranges: ["Confirmed!A1:BJ5000", "Pipeline!A1:BH5000", "KeyInfo!F18"],
-        }));
-        const delConfirmedRows = delBatchResp.data.valueRanges?.[0]?.values || [];
-        const delPipelineRows = delBatchResp.data.valueRanges?.[1]?.values || [];
-        const deletedRetainerDurMode = String(delBatchResp.data.valueRanges?.[2]?.values?.[0]?.[0] || "Raw date rounding").trim() || "Raw date rounding";
+        const [delConfirmedRows, delPipelineRows, deletedRetainerDurMode] = await Promise.all([
+          loadJobsTabRows_("Confirmed"),
+          loadJobsTabRows_("Pipeline"),
+          loadRetainerDurationMode_(),
+        ]);
         const retainerChecks = [];
 
         for (const job of dedupedJobs) {
@@ -1494,11 +1597,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
         });
       } else {
         // Read Confirmed tab for live sheet verification
-        const confirmedResp = await withRetry(() => sheets.spreadsheets.values.get({
-          spreadsheetId: clientSheetIdClean,
-          range: "Confirmed!A1:CR5000",
-        }));
-        const confirmedRows = confirmedResp.data.values || [];
+        const confirmedRows = await loadJobsTabRows_("Confirmed");
 
         // Each AutoLog row may contain multiple stale invoice lines in col D (details)
         // Parse each line of the form:
@@ -1705,11 +1804,20 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
       if (entriesToUse.length === 0) {
         results.push({ status: "info", message: "No expense added entries found in AutoLog." });
       } else {
-        const outgoingsResp = await withRetry(() => sheets.spreadsheets.values.get({
-          spreadsheetId: clientSheetIdClean,
-          range: "Outgoings!A13:A110",
-        }));
-        const outgoingsVendors = (outgoingsResp.data.values || []).map(r => String(r[0] || "").trim().toLowerCase());
+        let outgoingsVendors = [];
+        const relOutgTab = await loadOutgoingsTab_();
+        if (relOutgTab) {
+          outgoingsVendors = (relOutgTab.values_grid || [])
+            .slice(12, 110)
+            .map((r) => String(r?.[0] || "").trim().toLowerCase());
+        } else {
+          const sApi = await ensureSheets_();
+          const outgoingsResp = await withRetry(() => sApi.spreadsheets.values.get({
+            spreadsheetId: clientSheetIdClean,
+            range: "Outgoings!A13:A110",
+          }));
+          outgoingsVendors = (outgoingsResp.data.values || []).map(r => String(r[0] || "").trim().toLowerCase());
+        }
 
         // Regex matches: [Outgoings] Created New Row: {Vendor Name} (£{Amount})
         const pattern = /\[Outgoings\] Created New Row:\s+(.+?)\s+\(£([0-9.,]+)\)/gi;
@@ -1815,11 +1923,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
             const newDate = cMatch[6].trim();
 
             if (!confirmedRows) {
-              const confirmedResp = await withRetry(() => sheets.spreadsheets.values.get({
-                spreadsheetId: clientSheetIdClean,
-                range: "Confirmed!A1:CR5000",
-              }));
-              confirmedRows = confirmedResp.data.values || [];
+              confirmedRows = await loadJobsTabRows_("Confirmed");
             }
 
             let resultStatus = "issue";
@@ -1951,11 +2055,17 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
             }
 
             if (!outgoingsRows) {
-              const outgoingsResp = await withRetry(() => sheets.spreadsheets.values.get({
-                spreadsheetId: clientSheetIdClean,
-                range: "Outgoings!A1:AZ300",
-              }));
-              outgoingsRows = outgoingsResp.data.values || [];
+              const relOutgTab = await loadOutgoingsTab_();
+              if (relOutgTab) {
+                outgoingsRows = relOutgTab.values_grid || [];
+              } else {
+                const sApi = await ensureSheets_();
+                const outgoingsResp = await withRetry(() => sApi.spreadsheets.values.get({
+                  spreadsheetId: clientSheetIdClean,
+                  range: "Outgoings!A1:AZ300",
+                }));
+                outgoingsRows = outgoingsResp.data.values || [];
+              }
             }
 
             let resultStatus = "issue";
@@ -1987,13 +2097,28 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
               // Inspect cell notes in that row (scoped to the alert's month column when present) to check if placeholder is still active
               try {
                 const isBlankDateBackfill = (!oldRec && !oldPay) && (/Rec:\s*->/i.test(changeText) || /Pay:\s*->/i.test(changeText));
-                const noteResp = await withRetry(() => sheets.spreadsheets.get({
-                  spreadsheetId: clientSheetIdClean,
-                  ranges: [`Outgoings!A${actualRowNum}:AZ${actualRowNum}`],
-                  includeGridData: true,
-                  fields: "sheets(data(rowData(values(note,formattedValue))))",
-                }));
-                const rowData = noteResp?.data?.sheets?.[0]?.data?.[0]?.rowData?.[0]?.values || [];
+                let rowData = [];
+                const relOutgTab = await loadOutgoingsTab_();
+                if (relOutgTab) {
+                  const r0 = actualRowNum - 1;
+                  const rVals = relOutgTab.values_grid?.[r0] || [];
+                  const notesMap = relOutgTab.notes_grid || {};
+                  for (let c = 0; c < 52; c++) {
+                    rowData.push({
+                      formattedValue: rVals[c] ?? "",
+                      note: notesMap[`${r0}:${c}`] || "",
+                    });
+                  }
+                } else {
+                  const sApi = await ensureSheets_();
+                  const noteResp = await withRetry(() => sApi.spreadsheets.get({
+                    spreadsheetId: clientSheetIdClean,
+                    ranges: [`Outgoings!A${actualRowNum}:AZ${actualRowNum}`],
+                    includeGridData: true,
+                    fields: "sheets(data(rowData(values(note,formattedValue))))",
+                  }));
+                  rowData = noteResp?.data?.sheets?.[0]?.data?.[0]?.rowData?.[0]?.values || [];
+                }
                 const headerRow = outgoingsRows[0] || [];
                 const normMonthKey = (mStr) => {
                   const m = String(mStr || "").trim().match(/^([A-Za-z]{3})[\s\-]*(\d{2,4})$/);
@@ -2178,20 +2303,11 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
         } else {
           console.log(`  ✓ Parsed ${deletedJobs.length} deleted job(s): ${JSON.stringify(deletedJobs.map(j => j.projectCode))}`);
 
-          // Read Confirmed tab (cols A:C = client, job, project code)
-          const confirmedResp = await withRetry(() => sheets.spreadsheets.values.get({
-            spreadsheetId: clientSheetIdClean,
-            range: "Confirmed!A1:C5000",
-          }));
-          const confirmedRows = confirmedResp.data.values || [];
-
-          // Read Pipeline tab (cols A:C for lookup, AN for % likelihood, DD for copied status)
-          // DD = col 110 (0-indexed), AN = col 39 (0-indexed)
-          const pipelineResp = await withRetry(() => sheets.spreadsheets.values.get({
-            spreadsheetId: clientSheetIdClean,
-            range: "Pipeline!A1:DD5000",
-          }));
-          const pipelineRows = pipelineResp.data.values || [];
+          // Read Confirmed tab and Pipeline tab
+          const [confirmedRows, pipelineRows] = await Promise.all([
+            loadJobsTabRows_("Confirmed"),
+            loadJobsTabRows_("Pipeline"),
+          ]);
 
           for (const job of deletedJobs) {
             const checks = [];

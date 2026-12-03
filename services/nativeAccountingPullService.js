@@ -3674,7 +3674,7 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
       let expTotal = 0;
       for (const { item: expSlot } of offExps) {
         if (!expSlot) continue;
-        expTotal += revToNumOrZero_(expSlot.raw_cells?.[0] ?? expSlot.amount);
+        expTotal += revToNumOrZero_(expSlot.raw_cells?.[1] ?? expSlot.amount);
       }
 
       // Recharged expenses extraction (verbatim eomTools Step 2b, uncapped slots)

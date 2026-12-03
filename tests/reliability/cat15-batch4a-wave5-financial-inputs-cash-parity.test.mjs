@@ -184,6 +184,77 @@ function makeStrictHarness(fixture, extraOpts = {}) {
   return h;
 }
 
+const VERCEL_REQUEST_CONTEXT_SYMBOL = Symbol.for("@vercel/request-context");
+const pendingWaitUntilTasks = new Set();
+let prevVercelRequestContext;
+let vercelContextInstalled = false;
+let prevConsoleLog = null;
+
+function trackWaitUntilPromise(promise) {
+  if (!promise || typeof promise.then !== "function") return;
+  const tracked = Promise.resolve(promise)
+    .catch(() => {})
+    .finally(() => {
+      pendingWaitUntilTasks.delete(tracked);
+    });
+  pendingWaitUntilTasks.add(tracked);
+}
+
+async function drainPendingWaitUntilTasks() {
+  while (pendingWaitUntilTasks.size > 0) {
+    await Promise.allSettled([...pendingWaitUntilTasks]);
+  }
+}
+
+test.before(() => {
+  // Prevent Node v24 node:test FileTest.#processRawBuffer stdout/v8-frame interleaving crashes
+  // from multi-byte UTF-8 console.log output (e.g. logPmaActivity emojis) while preserving errors/warnings.
+  prevConsoleLog = console.log;
+  console.log = () => {};
+
+  prevVercelRequestContext = globalThis[VERCEL_REQUEST_CONTEXT_SYMBOL];
+  const prevGet = prevVercelRequestContext?.get;
+  globalThis[VERCEL_REQUEST_CONTEXT_SYMBOL] = {
+    get() {
+      const base = (typeof prevGet === "function" ? prevGet.call(prevVercelRequestContext) : null) || {};
+      const origWaitUntil = base.waitUntil;
+      return {
+        ...base,
+        waitUntil(promise) {
+          trackWaitUntilPromise(promise);
+          if (typeof origWaitUntil === "function") {
+            return origWaitUntil.call(base, promise);
+          }
+        },
+      };
+    },
+  };
+  vercelContextInstalled = true;
+});
+
+test.afterEach(async () => {
+  await drainPendingWaitUntilTasks();
+});
+
+test.after(async () => {
+  try {
+    await drainPendingWaitUntilTasks();
+  } finally {
+    if (prevConsoleLog) {
+      console.log = prevConsoleLog;
+      prevConsoleLog = null;
+    }
+    if (vercelContextInstalled) {
+      if (prevVercelRequestContext === undefined) {
+        delete globalThis[VERCEL_REQUEST_CONTEXT_SYMBOL];
+      } else {
+        globalThis[VERCEL_REQUEST_CONTEXT_SYMBOL] = prevVercelRequestContext;
+      }
+      vercelContextInstalled = false;
+    }
+  }
+});
+
 test("Cat15.1: BUG-X1 pure_relational calc persistence + Salaries S1-S6 API/writes, Rule 13 redaction, formula neutralization & currency detection", async () => {
   const f = makeWave5PureRelFixture();
   f.tables.pulse_budget_items[0].monthly_values = { "6": 500 };

@@ -5149,7 +5149,7 @@ async function persistConfirmedMutationsAndComparisons_(sheetsApi, ctx, workspac
 }
 
 export async function pushMatchedInvoicesToConfirmedDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date() } = {}) {
-  const sheetsApi = sheets || (await getSheetsClient());
+  const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const [{ keyInfoGrid, alertGrid }, clientTabs, invCompGrid] = await Promise.all([
     loadInvoiceContextBundle_(ctx),
     loadRelationalAutomatorWorkspace(ctx, ["Confirmed"], { sheetsApi }),
@@ -5171,7 +5171,7 @@ export async function pushMatchedInvoicesToConfirmedDirect(ctx, { sheets = null,
 }
 
 export async function processPartPaidInvoicesDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date() } = {}) {
-  const sheetsApi = sheets || (await getSheetsClient());
+  const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const [{ keyInfoGrid, invFromAppGrid, invAppListGrid }, clientTabs] = await Promise.all([
     loadInvoiceContextBundle_(ctx),
     loadRelationalAutomatorWorkspace(ctx, ["Confirmed"], { sheetsApi }),
@@ -5192,7 +5192,7 @@ export async function processPartPaidInvoicesDirect(ctx, { sheets = null, dryRun
 }
 
 export async function updateStaleUnsentInvoicesDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date() } = {}) {
-  const sheetsApi = sheets || (await getSheetsClient());
+  const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const [{ keyInfoGrid }, clientTabs] = await Promise.all([
     loadInvoiceContextBundle_(ctx),
     loadRelationalAutomatorWorkspace(ctx, ["Confirmed"], { sheetsApi }),
@@ -5211,7 +5211,7 @@ export async function updateStaleUnsentInvoicesDirect(ctx, { sheets = null, dryR
 }
 
 export async function updateOverdueInvoicesInConfirmedDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date() } = {}) {
-  const sheetsApi = sheets || (await getSheetsClient());
+  const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const [{ keyInfoGrid, alertGrid }, clientTabs] = await Promise.all([
     loadInvoiceContextBundle_(ctx),
     loadRelationalAutomatorWorkspace(ctx, ["Confirmed"], { sheetsApi }),
@@ -5231,7 +5231,7 @@ export async function updateOverdueInvoicesInConfirmedDirect(ctx, { sheets = nul
 }
 
 export async function runRetainerInvoiceFixDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date() } = {}) {
-  const sheetsApi = sheets || (await getSheetsClient());
+  const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const [{ keyInfoGrid, alertGrid }, clientTabs] = await Promise.all([
     loadInvoiceContextBundle_(ctx),
     loadRelationalAutomatorWorkspace(ctx, ["Confirmed"], { sheetsApi }),
@@ -5257,7 +5257,7 @@ export async function runRetainerInvoiceFixDirect(ctx, { sheets = null, dryRun =
 }
 
 export async function runManualInvoiceGapScanDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date() } = {}) {
-  const sheetsApi = sheets || (await getSheetsClient());
+  const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const [{ keyInfoGrid, alertGrid }, clientTabs] = await Promise.all([
     loadInvoiceContextBundle_(ctx),
     loadRelationalAutomatorWorkspace(ctx, ["Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs"], { sheetsApi }),
@@ -5304,7 +5304,7 @@ export async function runNativeInvoiceSequenceDirect(
     nowDate = new Date(),
   } = {}
 ) {
-  const sheetsApi = sheets || (await getSheetsClient());
+  const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const progress = async (msg) => {
     if (typeof onProgress === "function") {
       await Promise.resolve(onProgress({ phase: "invoice", message: msg })).catch(() => { });
@@ -5571,7 +5571,9 @@ export async function runNativeInvoiceSequenceDirect(
       const allAppIdx = getIndices(["Sent date mismatch?", "Fully paid on mismatch?", "Status mismatch?"]);
       invStats.dashDisc = countRowsWithFlags_(finalData, 5, allDashIdx);
       invStats.appDisc = countRowsWithFlags_(finalData, 5, allAppIdx);
-      postMatchGrids = evalB32;
+      // Persist B33 ("Months for others") to inv_comp_controls / pulse_discrepancies for PMA reporting,
+      // matching DirComp persisting B102 while auto-matching continues using B32 ("Months to compare").
+      postMatchGrids = evalB33;
 
       updateCount += invStats.updated || 0;
       alertTab.setCell(2, 32, invStats.dashDisc, { recordRemote: false }); // AF2

@@ -3313,7 +3313,7 @@ export async function runNativeCrmSequenceDirect(
     nowDate = new Date(),
   } = {}
 ) {
-  const sheetsApi = sheets || (await getSheetsClient());
+  const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const progress = async (message) => {
     if (typeof onProgress === "function") {
       await Promise.resolve(onProgress({ stage: "crm", message, done: false })).catch(() => { });

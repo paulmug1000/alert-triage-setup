@@ -1881,7 +1881,7 @@ export default async function handler(req, res) {
       }
       const {
         clientName, clientSheetId, masterSheetId, sheetRow,
-        colStartLetter, monthLabel, resolutionAction, newStartDate
+        employeeUuid, employeeName, colStartLetter, monthKey, monthLabel, resolutionAction, newStartDate
       } = req.body || {};
       const authorized = await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId, masterSheetId]);
       if (!authorized) {
@@ -1889,7 +1889,7 @@ export default async function handler(req, res) {
       }
       const result = await handleResolveSalaryForecastMismatch(sheets, {
         clientName, clientSheetId, masterSheetId, sheetRow,
-        colStartLetter, monthLabel, resolutionAction, newStartDate, sessionUser
+        employeeUuid, employeeName, colStartLetter, monthKey, monthLabel, resolutionAction, newStartDate, sessionUser
       });
       return res.status(200).json(result);
     } else if (action === "bulk_create_tasks") {

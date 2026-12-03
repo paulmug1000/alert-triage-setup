@@ -59,7 +59,7 @@ export async function getToleranceValues(sheets, masterSheetId, { clientName = "
           const relResult = {
             invoiceMonthsTolerance: dca[38]?.[5] || 2,
             expenseMonthsTolerance: dca[110]?.[9] || 1,
-            defaultDaysToPay: !isNaN(b52Val) && b52Val > 0 ? b52Val : 30,
+            defaultDaysToPay: !isNaN(b52Val) && b52Val >= 0 && b52Val <= 365 ? b52Val : 30,
             invoiceLogicMode: String(dca[49]?.[1] || "50-50").trim(),
             retainerInvoiceDay: !isNaN(b51Val) && b51Val > 0 ? b51Val : 28,
             expenseLogicMode: String(dca[104]?.[1] || "100 at start").trim(),
@@ -100,7 +100,7 @@ export async function getToleranceValues(sheets, masterSheetId, { clientName = "
     const result = {
       invoiceMonthsTolerance: ranges[0]?.values?.[0]?.[0] || 2,
       expenseMonthsTolerance: ranges[1]?.values?.[0]?.[0] || 1,
-      defaultDaysToPay: !isNaN(b52Val) && b52Val > 0 ? b52Val : 30,
+      defaultDaysToPay: !isNaN(b52Val) && b52Val >= 0 && b52Val <= 365 ? b52Val : 30,
       invoiceLogicMode: String(ranges[3]?.values?.[0]?.[0] || "50-50").trim(),
       retainerInvoiceDay: !isNaN(b51Val) && b51Val > 0 ? b51Val : 28,
       expenseLogicMode: String(ranges[5]?.values?.[0]?.[0] || "100 at start").trim(),
@@ -328,13 +328,28 @@ export async function fetchJobRowsForDisplay(sheets, spreadsheetId, tabName, par
     } else if (sharedData && tabName === "Pipeline" && sharedData.pipelineData) {
       rows = sharedData.pipelineData;
     } else {
-      const rangeEndCol = tabName === "Pipeline" ? "DD" : "CR";
-      const resp = await withRetry(() => sheets.spreadsheets.values.get({
-        spreadsheetId,
-        range: `${tabName}!A1:${rangeEndCol}${parentRowNum + 30}`,
-        valueRenderOption: "FORMATTED_VALUE",
-      }));
-      rows = resp.data.values || [];
+      const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId }).catch(() => null);
+      if (
+        sbCtx?.clientId &&
+        (sbCtx.phase9CalcMode === "pure_relational" || (sbCtx.jobsMode === "relational" && sbCtx.jobsReadMode === "relational"))
+      ) {
+        const { preloadClientRelationalJobsBundle, buildRelationalFormattedTabRowsFromBundle } = await import("./relationalJobsService.js");
+        const relBundle = await preloadClientRelationalJobsBundle(sbCtx, {
+          includeConfirmed: tabName === "Confirmed",
+          includePipeline: tabName === "Pipeline",
+        });
+        if (relBundle) {
+          rows = buildRelationalFormattedTabRowsFromBundle(relBundle, tabName)?.rows || [];
+        }
+      } else {
+        const rangeEndCol = tabName === "Pipeline" ? "DD" : "CR";
+        const resp = await withRetry(() => sheets.spreadsheets.values.get({
+          spreadsheetId,
+          range: `${tabName}!A1:${rangeEndCol}${parentRowNum + 30}`,
+          valueRenderOption: "FORMATTED_VALUE",
+        }));
+        rows = resp.data.values || [];
+      }
     }
     let targetRowIndex = parentRowNum - 1;
     let targetRow = rows[targetRowIndex] || [];

@@ -14,11 +14,16 @@ const {
   computeCash,
   computeYear0,
 } = await import("../../services/calcEngine/statementsCalc.js");
-const { projectCashAdjustmentsToGrid } = await import("../../services/relationalInputsService.js");
+const {
+  projectCashAdjustmentsToGrid,
+  reconcileClientOperatingInputsFromGrids,
+} = await import("../../services/relationalInputsService.js");
 const {
   diffNativeCalcGridsForTest,
   invalidateClientNativeCalcCache,
+  loadNativeClientTabRecordsBatch,
 } = await import("../../services/nativeClientCalcService.js");
+const { recalculateClientGrids } = await import("../../services/gasRuntime/clientFormulaEngine.js");
 const { isSafetyAbortExecLogSummary } = await import("../../services/systemHealthWatchdog.js");
 const { isTestParityClient, normalizeRelationalDbDiff_ } = await import("../../services/dailyAlertsNotifier.js");
 const {
@@ -636,4 +641,217 @@ test("7. pulse_discrepancies persists meta LAST with persistedFlaggedCount and s
     healedLegacy.rows.length,
     "Legacy pre-fix truncated pulse_discrepancies snapshot also triggers automatic self-heal"
   );
+});
+
+test("8. reconcileClientOperatingInputsFromGrids syncs Outgoings Row 13..111 notes into pulse_contractor_entries even without OutgNotes in tabSet", async () => {
+  const clientId = makeSyntheticUuid(6801);
+  const clientName = "Client Cat6 Inbound OutgNotes";
+  const row111Note = "{App ID: PLACE-EXP-Jan-27-Makin-4270}{Amt: 2149.89}{Status: }{Rec date: 5-Jan-27}{Pay date: 28-Feb-27}{Description: Placeholder Entry - Making up CoS}";
+
+  const headerRow = new Array(50).fill("");
+  headerRow[0] = "Outgoings";
+  headerRow[6] = 45748; // Apr-25
+  headerRow[21] = 46113; // Apr-26
+  headerRow[28] = 46327; // Nov-26
+  headerRow[30] = 46388; // Jan-27
+
+  const outgVals = Array.from({ length: 115 }, () => new Array(50).fill(""));
+  outgVals[0] = headerRow;
+  outgVals[110][0] = "Making up CoS to 50%";
+  outgVals[110][1] = "Yes";
+  outgVals[110][2] = "Curr";
+  outgVals[110][3] = "Next";
+  outgVals[110][4] = 1;
+  outgVals[110][30] = 2149.89;
+
+  const { supabase } = resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        makeClientRowRecord({
+          clientId,
+          clientName,
+          clientSheetId: "sheet-cat6-8-client",
+          masterSheetId: "sheet-cat6-8-master",
+          modes: { client_compute_mode: "native", inputs_read_mode: "relational", sheet_bridge_mode: "live" },
+        }),
+      ],
+      pulse_outgoing_items: [],
+      pulse_contractor_entries: [],
+      pulse_nb_to_find: [],
+    },
+  });
+
+  const ctx = { clientId, clientName };
+  await reconcileClientOperatingInputsFromGrids(ctx, ["Outgoings"], {
+    deferClientMetadataUpdate: true,
+    preloadedGrids: {
+      Outgoings: {
+        values: outgVals,
+        formulas: outgVals,
+        notes: { "110:30": row111Note },
+      },
+    },
+  });
+
+  const ceRows = supabase.__getRows("pulse_contractor_entries");
+  assert.equal(ceRows.length, 1, "Row 111 placeholder note must sync to pulse_contractor_entries when only Outgoings is passed");
+  assert.equal(ceRows[0].sheet_row_num, 111);
+  assert.equal(ceRows[0].sheet_col_idx, 30);
+  assert.equal(ceRows[0].external_app_id, "PLACE-EXP-Jan-27-Makin-4270");
+  assert.equal(ceRows[0].amount, 2149.89);
+
+  // Calling again with empty notes_grid and allowClearAllNotes:false must not wipe the existing row 111 entry
+  await reconcileClientOperatingInputsFromGrids(ctx, ["Outgoings"], {
+    deferClientMetadataUpdate: true,
+    allowClearAllNotes: false,
+    preloadedGrids: {
+      Outgoings: {
+        values: outgVals,
+        formulas: outgVals,
+        notes: {},
+      },
+    },
+  });
+  assert.equal(supabase.__getRows("pulse_contractor_entries").length, 1, "Empty Outgoings notes without allowClearAllNotes must preserve pulse_contractor_entries");
+});
+
+test("9. loadNativeClientTabRecordsBatch overrides stale Outgoings Row 300/304/305 blueprint actuals with authoritative relational outgoings_rollups", async () => {
+  const clientId = makeSyntheticUuid(6802);
+  const clientName = "Client Cat6 Auth OutgActuals";
+
+  const outgVals = Array.from({ length: 306 }, () => new Array(52).fill(""));
+  outgVals[0][28] = 46327; // Nov-26
+  outgVals[0][29] = 46357; // Dec-26
+  outgVals[304][0] = "Actual VAT accrual";
+  outgVals[304][28] = 1397.52; // Stale blueprint value
+  outgVals[304][29] = 888.88; // Stale extra month value that was cleared in relational
+
+  const outgForms = outgVals.map((r) => [...r]);
+
+  resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        makeClientRowRecord({
+          clientId,
+          clientName,
+          clientSheetId: "sheet-cat6-9-client",
+          masterSheetId: "sheet-cat6-9-master",
+          modes: { client_compute_mode: "native", inputs_read_mode: "relational" },
+        }),
+      ],
+      pulse_outgoing_items: [],
+      pulse_nb_to_find: [
+        {
+          id: makeSyntheticUuid(6803),
+          client_id: clientId,
+          client_name: clientName,
+          outgoings_rollups: {
+            rowCount: 306,
+            rows: {
+              "0": { "28": 46327, "29": 46357 },
+              "304": { "0": "Actual VAT accrual", "28": 997.52 },
+            },
+          },
+        },
+      ],
+      pulse_client_tab_blueprints: [
+        {
+          client_id: clientId,
+          client_name: clientName,
+          tab_name: "Outgoings",
+          row_count: outgVals.length,
+          col_count: 52,
+          base_values_grid: outgVals,
+          formulas_blueprint: outgForms,
+          notes_meta: {},
+        },
+      ],
+    },
+  });
+  invalidateClientNativeCalcCache();
+
+  const ctx = { clientId, clientName, clientComputeMode: "native" };
+  const recs = await loadNativeClientTabRecordsBatch(ctx, ["Outgoings"], {
+    source: "db",
+    valuesOnly: false,
+    includeNotes: false,
+    skipDerivedHydration: true,
+  });
+  assert.equal(recs.Outgoings.values_grid[304][28], 997.52, "Row 305 static value must reflect fresh outgoings_rollups (997.52) instead of stale blueprint (1397.52)");
+  assert.equal(recs.Outgoings.values_grid[304][29], "", "Cleared cell on Row 305 in outgoings_rollups must clear stale blueprint value");
+});
+
+test("10. computeDashboard populates fyTotals.R98 and W77..W81 H1 summary rows when enabled in dashboardMeta and leaves them absent otherwise", () => {
+  const tki = makeTki({ profit_share_accrual: "None", profit_share_pct: 0 });
+  const fyCalendar = computeFyCalendar(tki.fy_start_date);
+  const calcs = makeCalcs(fyCalendar, 0);
+  // Put FY2 booked income values on Calcs (m=12..23) and Revenue (R9/R16/R18/R26/R30 via rev)
+  for (let m = 12; m < 18; m++) {
+    calcs[m].confirmed_revenue = 10000;
+    calcs[m].confirmed_income = 10000;
+    calcs[m].confirmed_income_booked = 5000 + m;
+  }
+  const sal = computeSalariesRollups({ employees: [], tenantKeyInfo: tki, fyCalendar });
+  const nb = computeNbToFind({ calcsRollups: calcs, tenantKeyInfo: tki, fyCalendar });
+  const outg = computeOutgoingsRollups({
+    outgoingItems: [],
+    salariesResult: sal,
+    calcsRollups: calcs,
+    nbToFindResult: nb,
+    rechargedByMonth: Array(36).fill(0),
+    tenantKeyInfo: tki,
+    fyCalendar,
+  });
+  const perf = computePerformance({ calcsRollups: calcs, nbToFindResult: nb, outgoingsResult: outg, tenantKeyInfo: tki, fyCalendar });
+
+  const dashDefault = computeDashboard({
+    performanceResult: perf,
+    calcsRollups: calcs,
+    outgoingsResult: outg,
+    tenantKeyInfo: tki,
+    dashboardMeta: {},
+  });
+  assert.equal(dashDefault.fyTotals[1].R98, undefined, "R98 FY total stays omitted for clients without sheet R98 totals");
+  assert.equal(dashDefault.rows.R77, undefined, "R77 stays omitted for clients without custom W77 summary");
+
+  const dashEnabled = computeDashboard({
+    performanceResult: perf,
+    calcsRollups: calcs,
+    outgoingsResult: outg,
+    tenantKeyInfo: tki,
+    dashboardMeta: { hasR98FyTotals: true, hasCustomH1SummaryW77: true },
+  });
+  const expectedR98Fy2 = [12, 13, 14, 15, 16, 17].reduce((s, m) => s + 5000 + m, 0);
+  assert.equal(dashEnabled.fyTotals[1].R98, expectedR98Fy2, "R98 FY total is computed when hasR98FyTotals=true");
+  assert.equal(dashEnabled.rows.R77[13], 60000, "R77 col W sums FY2 Q1+Q2 revenue");
+  assert.equal(dashEnabled.rows.R78[13], 60000, "R78 col W sums FY2 Q1+Q2 gross profit");
+  assert.equal(dashEnabled.rows.R79[13], 1, "R79 col W equals W78/W77");
+  assert.equal(dashEnabled.rows.R80[13], 60000, "R80 col W sums FY2 Q1+Q2 operating profit");
+  assert.equal(dashEnabled.rows.R81[13], 1, "R81 col W equals W80/W77");
+});
+
+test("11. recalculateClientGrids preserves OutgNotes spills past compact stored blueprint row count (prevents 126/158 row clipping)", () => {
+  const outgNotesVals = Array.from({ length: 20 }, () => []);
+  const outgNotesForms = Array.from({ length: 20 }, () => []);
+  outgNotesVals[0][0] = "Src";
+  // Populate 40 source rows in OutgNotes col 0 (A3:A42), exceeding the 20-row initial grid length
+  for (let r = 2; r < 42; r++) {
+    if (!outgNotesVals[r]) outgNotesVals[r] = [];
+    if (!outgNotesForms[r]) outgNotesForms[r] = [];
+    outgNotesVals[r][0] = r - 1;
+    outgNotesForms[r][0] = r - 1;
+  }
+  // Formula in OutgNotes!C3 spills 40 rows past row 20
+  outgNotesForms[2][2] = "=SORT(A3:A42, 1, TRUE)";
+
+  const summaryVals = [[""]];
+  const summaryForms = [["=SUM(OutgNotes!$C$3:$C$50)"]];
+
+  const grids = {
+    OutgNotes: { values: outgNotesVals, formulas: outgNotesForms, notes: {} },
+    Cash: { values: summaryVals, formulas: summaryForms, notes: {} },
+  };
+  recalculateClientGrids(grids, { changedTabs: ["OutgNotes"] });
+  // Sum of 1..40 = 820; previously truncated at row 20 (1..18 = 171)
+  assert.equal(grids.Cash.values[0][0], 820, "OutgNotes spill past stored blueprint rowCount must not clip in recalculateClientGrids");
 });

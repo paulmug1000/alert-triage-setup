@@ -87,37 +87,53 @@ function resolveTaxTable_(taxTables, ukTaxYearCode) {
   return taxTables[codes[codes.length - 1]];
 }
 
-function computeEmployeeForecastForMonth_(empCtx, mInfo, tbl) {
-  const { fteSalary, fte, startSerial, endSerial, hasStudentLoan, hasPension } = empCtx;
+/**
+ * Determines whether an employee is active in `mInfo` using the verbatim `Salaries!L154`
+ * date-window activity check (`startSerial` / `endSerial` vs `mInfo.startSerial` / `mInfo.endSerial`).
+ */
+export function isEmployeeActiveInMonth(empCtxOrRow, mInfo) {
+  if (!empCtxOrRow || !mInfo) return false;
+  const startSerial =
+    empCtxOrRow.startSerial !== undefined
+      ? empCtxOrRow.startSerial
+      : parseDateToExcelSerial(empCtxOrRow.start_date ?? empCtxOrRow.raw_scalars?.["4"]);
+  const endSerial =
+    empCtxOrRow.endSerial !== undefined
+      ? empCtxOrRow.endSerial
+      : parseDateToExcelSerial(empCtxOrRow.end_date ?? empCtxOrRow.raw_scalars?.["5"]);
+
   const mStart = mInfo.startSerial;
   const mEnd = mInfo.endSerial;
-  const daysInM = mInfo.daysInMonth;
 
-  // Verbatim Salaries!L154 proration logic:
   if (startSerial === null || startSerial > mEnd) {
-    return { active: false, salary: 0, ee_nic: 0, er_nic: 0, student_loan: 0, ee_pension: 0, er_pension: 0, paye: 0 };
+    return false;
   }
   if (endSerial !== null && startSerial < mStart && endSerial < mStart) {
-    return { active: false, salary: 0, ee_nic: 0, er_nic: 0, student_loan: 0, ee_pension: 0, er_pension: 0, paye: 0 };
+    return false;
   }
+  return true;
+}
 
-  const baseMonthly = (fteSalary * fte) / 12;
-  let salary = 0;
-  if (startSerial <= mStart && (endSerial === null || endSerial >= mEnd)) {
-    salary = baseMonthly;
-  } else if (startSerial < mStart && endSerial !== null && endSerial < mEnd) {
-    salary = baseMonthly * ((endSerial - mStart + 1) / daysInM);
-  } else if (startSerial > mStart && (endSerial === null || endSerial > mEnd)) {
-    salary = baseMonthly * ((mEnd - startSerial + 1) / daysInM);
-  } else if (endSerial !== null) {
-    salary = baseMonthly * ((endSerial - startSerial + 1) / daysInM);
-  } else {
-    // startSerial === mStart && endSerial === null (covered above, fallback safe)
-    salary = baseMonthly;
-  }
+/**
+ * Computes monthly UK payroll taxes (EE NIC, ER NIC, Student Loan, EE/ER Pension, PAYE w/ PA taper)
+ * for a given monthly gross salary using the exact `Salaries!M154:R154` formulas.
+ */
+export function computePayrollTaxesForMonthlySalary(
+  monthlySalary,
+  { hasStudentLoan = false, hasPension = true } = {},
+  taxTablesOrTable = null,
+  ukTaxYearCode = ""
+) {
+  const salary = Number.isFinite(Number(monthlySalary)) ? Number(monthlySalary) : 0;
+  const isSingleTable =
+    taxTablesOrTable &&
+    typeof taxTablesOrTable === "object" &&
+    (Object.prototype.hasOwnProperty.call(taxTablesOrTable, "eeNicPrimaryThreshold") ||
+      Object.prototype.hasOwnProperty.call(taxTablesOrTable, "payePersonalAllowance"));
+  const tbl = isSingleTable ? taxTablesOrTable : resolveTaxTable_(taxTablesOrTable, ukTaxYearCode);
 
-  if (!tbl) {
-    return { active: true, salary, ee_nic: 0, er_nic: 0, student_loan: 0, ee_pension: 0, er_pension: 0, paye: 0 };
+  if (!tbl || salary <= 0) {
+    return { salary, ee_nic: 0, er_nic: 0, student_loan: 0, ee_pension: 0, er_pension: 0, paye: 0 };
   }
 
   // EE NIC (`M154`)
@@ -172,7 +188,6 @@ function computeEmployeeForecastForMonth_(empCtx, mInfo, tbl) {
   }
 
   return {
-    active: true,
     salary,
     ee_nic,
     er_nic,
@@ -180,6 +195,39 @@ function computeEmployeeForecastForMonth_(empCtx, mInfo, tbl) {
     ee_pension,
     er_pension,
     paye: payeBand + payeTaper,
+  };
+}
+
+function computeEmployeeForecastForMonth_(empCtx, mInfo, tbl) {
+  const { fteSalary, fte, startSerial, endSerial, hasStudentLoan, hasPension } = empCtx;
+  const mStart = mInfo.startSerial;
+  const mEnd = mInfo.endSerial;
+  const daysInM = mInfo.daysInMonth;
+
+  // Verbatim Salaries!L154 proration logic:
+  if (!isEmployeeActiveInMonth(empCtx, mInfo)) {
+    return { active: false, salary: 0, ee_nic: 0, er_nic: 0, student_loan: 0, ee_pension: 0, er_pension: 0, paye: 0 };
+  }
+
+  const baseMonthly = (fteSalary * fte) / 12;
+  let salary = 0;
+  if (startSerial <= mStart && (endSerial === null || endSerial >= mEnd)) {
+    salary = baseMonthly;
+  } else if (startSerial < mStart && endSerial !== null && endSerial < mEnd) {
+    salary = baseMonthly * ((endSerial - mStart + 1) / daysInM);
+  } else if (startSerial > mStart && (endSerial === null || endSerial > mEnd)) {
+    salary = baseMonthly * ((mEnd - startSerial + 1) / daysInM);
+  } else if (endSerial !== null) {
+    salary = baseMonthly * ((endSerial - startSerial + 1) / daysInM);
+  } else {
+    // startSerial === mStart && endSerial === null (covered above, fallback safe)
+    salary = baseMonthly;
+  }
+
+  const taxes = computePayrollTaxesForMonthlySalary(salary, { hasStudentLoan, hasPension }, tbl);
+  return {
+    active: true,
+    ...taxes,
   };
 }
 

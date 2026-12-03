@@ -273,9 +273,22 @@ function buildSeedMetaGrid_(headerRows = [], minRows = 0, extraCells = []) {
   return grid;
 }
 
-function buildInvCompCandidateRows_(syncCfg, accountingInvoices = []) {
+function addActiveInvRefVariants_(set, val) {
+  const s = String(val ?? "").replace(/^'/, "").trim().toLowerCase();
+  if (!s) return;
+  set.add(s);
+  const noHash = s.replace(/^#/, "");
+  if (noHash) set.add(noHash);
+}
+
+/**
+ * Builds both the date-windowed `InvComp` candidate rows and the full set of
+ * active (non-deleted, non-voided) formatted & raw invoice references across
+ * all `accounting_invoices` rows regardless of `InvComp!A2` lookback cutoff.
+ */
+export function buildInvCompCandidatesAndActiveRefs_(syncCfg, accountingInvoices = []) {
   if (!syncCfg || !Array.isArray(accountingInvoices) || accountingInvoices.length === 0) {
-    return [];
+    return { invCompCandidateRows: [], activeAccountingInvRefs: new Set() };
   }
   const keyInfoGrid = Array.isArray(syncCfg.master_key_info_grid) ? syncCfg.master_key_info_grid : [];
   const invAppMeta = syncCfg.inv_app_list_meta || {};
@@ -293,14 +306,30 @@ function buildInvCompCandidateRows_(syncCfg, accountingInvoices = []) {
     invCompSeed,
   });
 
-  if (leftSide.isOff || !Array.isArray(leftSide.leftBaseObjs)) return [];
-  return leftSide.leftBaseObjs.map((obj, rIdx) => {
+  const activeAccountingInvRefs = new Set();
+  for (const obj of leftSide.buSourceObjects || []) {
+    const st = String(obj?.cells?.[9] ?? "").trim().toLowerCase();
+    if (st === "deleted" || st === "voided") continue;
+    addActiveInvRefVariants_(activeAccountingInvRefs, obj?.cells?.[5]);
+    addActiveInvRefVariants_(activeAccountingInvRefs, obj?.rawInvoiceNo);
+  }
+
+  if (leftSide.isOff || !Array.isArray(leftSide.leftBaseObjs)) {
+    return { invCompCandidateRows: [], activeAccountingInvRefs };
+  }
+  const invCompCandidateRows = leftSide.leftBaseObjs.map((obj, rIdx) => {
     const row0 = 5 + rIdx;
     return (obj.mapped || []).map((v, cIdx) => {
       const formatted = formatCellForDisplay("master", "InvComp", row0, cIdx, v);
       return formatted === null || formatted === undefined ? "" : String(formatted);
     });
   });
+
+  return { invCompCandidateRows, activeAccountingInvRefs };
+}
+
+function buildInvCompCandidateRows_(syncCfg, accountingInvoices = []) {
+  return buildInvCompCandidatesAndActiveRefs_(syncCfg, accountingInvoices).invCompCandidateRows;
 }
 
 function buildOutgoingsRowData_(headerRow = [], outgoingItems = [], outLookup = null) {
@@ -374,7 +403,7 @@ function buildOutgoingsRowData_(headerRow = [], outgoingItems = [], outLookup = 
   return rowData;
 }
 
-function buildSalaryCheckData_({
+export function buildSalaryCheckData_({
   salHeaderRow = [],
   outgHeaderRow = [],
   employees = [],
@@ -386,10 +415,35 @@ function buildSalaryCheckData_({
   const employeesRows = Array.from({ length: 50 }, () => []);
   const actualsRows = Array.from({ length: 50 }, () => []);
   const salForecast = Array.from({ length: 50 }, () => []);
+  const employeeMetaBySlot = Array.from({ length: 50 }, () => null);
 
+  const pinnedEmps = [];
+  const unpinnedEmps = [];
   for (const emp of employees || []) {
-    const idx = Number(emp.sheet_row_num) - 4;
-    if (!Number.isInteger(idx) || idx < 0 || idx >= 50) continue;
+    const idx = emp.sheet_row_num !== null && emp.sheet_row_num !== undefined ? Number(emp.sheet_row_num) - 4 : NaN;
+    if (Number.isInteger(idx) && idx >= 0 && idx < 50) {
+      pinnedEmps.push({ emp, idx });
+    } else {
+      unpinnedEmps.push(emp);
+    }
+  }
+  const usedSlots = new Set(pinnedEmps.map((p) => p.idx));
+  const placedEmps = [...pinnedEmps];
+  let nextSlot = 0;
+  for (const emp of unpinnedEmps) {
+    while (nextSlot < 50 && usedSlots.has(nextSlot)) nextSlot++;
+    if (nextSlot >= 50) break;
+    usedSlots.add(nextSlot);
+    placedEmps.push({ emp, idx: nextSlot });
+    nextSlot++;
+  }
+
+  for (const { emp, idx } of placedEmps) {
+    const rawRowNum = emp.sheet_row_num !== null && emp.sheet_row_num !== undefined ? Number(emp.sheet_row_num) : NaN;
+    employeeMetaBySlot[idx] = {
+      employeeUuid: emp.id || null,
+      sheetRow: Number.isInteger(rawRowNum) && rawRowNum >= 4 && rawRowNum <= 53 ? rawRowNum : null,
+    };
 
     const rawScalars = emp.raw_scalars && typeof emp.raw_scalars === "object" ? emp.raw_scalars : {};
     const semOverrides =
@@ -414,7 +468,25 @@ function buildSalaryCheckData_({
       ...(emp.monthly_forecasts && typeof emp.monthly_forecasts === "object" ? emp.monthly_forecasts : {}),
       ...(semForecasts || {}),
     };
-    const useScalarFallback = Object.keys(rawScalars).length === 0 && Object.keys(monthlyOverrides).length === 0;
+    const hasNonMetaScalars = Object.keys(rawScalars).some((k) => !k.startsWith("_"));
+    const useScalarFallback = !hasNonMetaScalars && Object.keys(monthlyOverrides).length === 0;
+
+    const fcOvMap =
+      rawScalars._forecastOverrideMonths && typeof rawScalars._forecastOverrideMonths === "object"
+        ? rawScalars._forecastOverrideMonths
+        : null;
+    const forecastOverrideCols = new Set();
+    if (fcOvMap && salLookup?.baseYmToCol instanceof Map) {
+      for (const ym of Object.keys(fcOvMap)) {
+        if (PROTOTYPE_KEYS.has(ym)) continue;
+        const baseCol = salLookup.baseYmToCol.get(ym);
+        if (Number.isInteger(baseCol) && baseCol >= 11) {
+          for (let sub = 0; sub < 7; sub++) {
+            forecastOverrideCols.add(baseCol + sub);
+          }
+        }
+      }
+    }
 
     const scalarFallback = {
       0: emp.employee_name || "",
@@ -443,7 +515,7 @@ function buildSalaryCheckData_({
     for (const [k, v] of Object.entries(monthlyOverrides)) {
       if (PROTOTYPE_KEYS.has(k)) continue;
       const c = parseInt(k, 10);
-      if (Number.isInteger(c) && c >= 11 && isNonEmptyCell_(v)) {
+      if (Number.isInteger(c) && c >= 11 && !forecastOverrideCols.has(c) && isNonEmptyCell_(v)) {
         aRow[c - 11] = v;
       }
     }
@@ -493,6 +565,7 @@ function buildSalaryCheckData_({
     employeesRows,
     actualsRows,
     salForecast,
+    employeeMetaBySlot,
     perfHeaderRow: Array.isArray(row1?.raw_row) ? row1.raw_row : [],
     perfStatusRow: Array.isArray(row2?.raw_row) ? row2.raw_row : [],
     outgHeaderRow: Array.isArray(outgHeaderRow) ? outgHeaderRow : [],
@@ -818,13 +891,22 @@ export async function preloadClientRelationalProactiveBundle(
       }
       return arr;
     };
+    const buildSalariesBandHeader_ = () => {
+      const cal = tkiLoaded ? computeFyCalendar(tkiLoaded.fy_start_date) : null;
+      if (!cal?.months?.length) return [];
+      const arr = [];
+      for (let i = 0; i < cal.months.length && i < 36; i++) {
+        arr[11 + i * 7] = cal.months[i].startSerial;
+      }
+      return arr;
+    };
     if (!headerByTab.has("Outgoings")) {
       const outR0 = rowMapToArray_(nbRollupsRes?.data?.outgoings_rollups?.rows?.["0"]);
       headerByTab.set("Outgoings", outR0.length > 0 ? outR0 : buildMonthlyBandHeader_());
     }
     if (!headerByTab.has("Salaries") && includeFinancials) {
       const salR0 = rowMapToArray_(nbRollupsRes?.data?.salaries_rollups?.rows?.["0"]);
-      headerByTab.set("Salaries", salR0.length > 0 ? salR0 : buildMonthlyBandHeader_());
+      headerByTab.set("Salaries", salR0.length > 0 ? salR0 : buildSalariesBandHeader_());
     }
   }
 
@@ -929,6 +1011,25 @@ export async function preloadClientRelationalProactiveBundle(
       ...(nbRec?.outgoings_rollups && Object.keys(nbRec.outgoings_rollups).length > 0 ? { _outgoingsRollups: nbRec.outgoings_rollups } : {}),
       ...(nbRec?.budget_rollups && Object.keys(nbRec.budget_rollups).length > 0 ? { _budgetRollups: nbRec.budget_rollups } : {}),
     };
+    if ((!combinedRollups._outgoingsRollups || !combinedRollups._salariesRollups) && tkiLoaded?.fy_start_date) {
+      const cal = computeFyCalendar(tkiLoaded.fy_start_date);
+      if (cal?.months?.length) {
+        if (!combinedRollups._outgoingsRollups) {
+          const outRow0 = {};
+          for (let i = 0; i < cal.months.length && i < MONTHLY_36_BAND_COLS.length; i++) {
+            outRow0[String(MONTHLY_36_BAND_COLS[i])] = cal.months[i].startSerial;
+          }
+          combinedRollups._outgoingsRollups = { rows: { "0": outRow0 } };
+        }
+        if (!combinedRollups._salariesRollups) {
+          const salRow0 = {};
+          for (let i = 0; i < cal.months.length && i < 36; i++) {
+            salRow0[String(11 + i * 7)] = cal.months[i].startSerial;
+          }
+          combinedRollups._salariesRollups = { rows: { "0": salRow0 } };
+        }
+      }
+    }
     ymLookups = buildClientHeaderYmLookups({ rollups: combinedRollups });
   }
 
@@ -948,9 +1049,11 @@ export async function preloadClientRelationalProactiveBundle(
     })
     : null;
 
-  const invCompCandidateRows = includeInvoices
-    ? buildInvCompCandidateRows_(syncCfg, accInvRows || [])
+  const invCompEval = includeInvoices
+    ? buildInvCompCandidatesAndActiveRefs_(syncCfg, accInvRows || [])
     : null;
+  const invCompCandidateRows = invCompEval ? invCompEval.invCompCandidateRows : null;
+  const activeAccountingInvRefs = invCompEval ? invCompEval.activeAccountingInvRefs : null;
 
   let plCompQuarantineRows = null;
   let plFromAppColA = null;
@@ -994,6 +1097,7 @@ export async function preloadClientRelationalProactiveBundle(
     outgoingsData,
     salaryCheckData,
     invCompCandidateRows,
+    activeAccountingInvRefs,
     plCompQuarantineRows,
     plFromAppColA,
     plCompLoadFailed,
@@ -1297,6 +1401,7 @@ export function buildRelationalSharedDataFromBundle(bundle, gasLocks) {
     expensesByJobId: bundle.expensesByJobId || null,
     retainerPeriodsByJobId: bundle.retainerPeriodsByJobId || null,
     outgoingItems: bundle.outgoingItems || null,
+    activeAccountingInvRefs: bundle.activeAccountingInvRefs || null,
     _failedProactiveTypes: failedProactiveTypes,
   };
 }

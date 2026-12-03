@@ -2828,12 +2828,13 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
   }
   const confirmedJobsByRow = new Map();
   const jobsByRow = new Map();
-  let nextUnpinnedVirtualRow = -1;
+  const unpinnedJobs = [];
   for (const jr of jobRowsRes?.data || []) {
     const rawR = jr.sheet_row_num !== null && jr.sheet_row_num !== undefined ? Number(jr.sheet_row_num) : null;
-    let effR = (rawR !== null && Number.isInteger(rawR) && rawR >= 2) ? rawR : (layoutRowByJobId.get(jr.id) ?? null);
+    const effR = (rawR !== null && Number.isInteger(rawR) && rawR >= 2) ? rawR : (layoutRowByJobId.get(jr.id) ?? null);
     if (effR === null) {
-      effR = nextUnpinnedVirtualRow--;
+      unpinnedJobs.push(jr);
+      continue;
     }
     const tabLower = String(jr.tab_type || "").toLowerCase();
     const key = `${tabLower}:${effR}`;
@@ -2842,12 +2843,57 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
       confirmedJobsByRow.set(effR, jr);
     }
   }
+  if (needJobs && unpinnedJobs.length > 0) {
+    const {
+      preloadClientRelationalJobsBundle,
+      buildPhase8PlacedJobsList_,
+    } = await import("./relationalJobsService.js");
+    const jobsBundle = await preloadClientRelationalJobsBundle(ctx, {
+      includeConfirmed: true,
+      includePipeline: needCrm,
+    }).catch(() => null);
+    if (jobsBundle) {
+      const placeTab_ = (tabName, tabLower) => {
+        const list = jobsBundle.jobsByTab?.[tabName] || [];
+        if (list.length === 0) return;
+        const placed = buildPhase8PlacedJobsList_({
+          jobs: list,
+          invoicesByJobId: jobsBundle.invoicesByJobId,
+          expensesByJobId: jobsBundle.expensesByJobId,
+          retainerPeriodsByJobId: jobsBundle.retainerPeriodsByJobId,
+          seriesById: jobsBundle.relLookup?.seriesById || null,
+          bridgeLayoutByEntityKey: jobsBundle.bridgeLayoutByTab?.[tabName] || null,
+        });
+        for (const p of placed) {
+          if (!p?.job?.id || !Number.isInteger(p.baseRow) || p.baseRow < 2) continue;
+          const spanEnd = p.baseRow + Math.max(0, Number(p.childCount) || 0);
+          for (let rNum = p.baseRow; rNum <= spanEnd; rNum++) {
+            const key = `${tabLower}:${rNum}`;
+            if (!jobsByRow.has(key)) jobsByRow.set(key, p.job);
+            if (tabLower === "confirmed" && !confirmedJobsByRow.has(rNum)) {
+              confirmedJobsByRow.set(rNum, p.job);
+            }
+          }
+        }
+      };
+      placeTab_("Confirmed", "confirmed");
+      if (needCrm) placeTab_("Pipeline", "pipeline");
+    } else {
+      let nextUnpinnedVirtualRow = -1;
+      for (const jr of unpinnedJobs) {
+        const effR = nextUnpinnedVirtualRow--;
+        const tabLower = String(jr.tab_type || "").toLowerCase();
+        jobsByRow.set(`${tabLower}:${effR}`, jr);
+        if (tabLower === "confirmed") confirmedJobsByRow.set(effR, jr);
+      }
+    }
+  }
 
   const seedTabs = buildMasterComparisonSeedGridsFromBundle(masterBundle);
   const cfg = masterBundle?.config || {};
   let keyInfoGrid = clone2D_(cfg.master_key_info_grid || []);
   let dataChgAlertGrid = clone2D_(needCrm ? cfg.data_chg_alert_grid || [] : []);
-  if ((keyInfoGrid.length === 0 || (needCrm && dataChgAlertGrid.length === 0)) && ctx.clientId) {
+  if ((ctx.phase9CalcMode === "pure_relational" || keyInfoGrid.length === 0 || (needCrm && dataChgAlertGrid.length === 0)) && ctx.clientId) {
     const { loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } = await import("./tenantKeyInfoService.js");
     const tki = await loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => null);
     if (tki) {
@@ -2855,10 +2901,10 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
         masterKeyInfoGrid: keyInfoGrid,
         dataChgAlertGrid,
       });
-      if (keyInfoGrid.length === 0 && Array.isArray(patched.masterKeyInfoGrid)) {
+      if ((ctx.phase9CalcMode === "pure_relational" || keyInfoGrid.length === 0) && Array.isArray(patched.masterKeyInfoGrid)) {
         keyInfoGrid = patched.masterKeyInfoGrid;
       }
-      if (needCrm && dataChgAlertGrid.length === 0 && Array.isArray(patched.dataChgAlertGrid)) {
+      if (needCrm && (ctx.phase9CalcMode === "pure_relational" || dataChgAlertGrid.length === 0) && Array.isArray(patched.dataChgAlertGrid)) {
         dataChgAlertGrid = patched.dataChgAlertGrid;
       }
     }

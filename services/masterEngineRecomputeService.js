@@ -2296,28 +2296,17 @@ export async function commitDirectRelationalProjectionToEngine_(
       (ctx.masterComputeMode === "native" || ctx.comparisonExecMode === "relational") &&
       Array.isArray(tabs)
     ) {
-      const domainSet = new Set();
-      if (tabs.includes("Confirmed")) {
-        domainSet.add("inv");
-        domainSet.add("dir");
-        domainSet.add("crm");
-      }
-      if (tabs.includes("Pipeline")) domainSet.add("crm");
-      if (tabs.includes("Outgoings")) domainSet.add("dir");
-      if (domainSet.size > 0) {
-        const compPromise = import("./nativeMasterComparisonService.js")
-          .then(({ computeAndPersistNativeMasterComparisons }) =>
-            computeAndPersistNativeMasterComparisons(ctx, {
-              source: "db",
-              domains: [...domainSet],
-            })
-          )
-          .catch((compErr) => {
-            console.warn(`[masterEngineService] Direct comparison refresh warning (${ctx.clientName}):`, compErr?.message);
-          });
+      const compDomains = mapClientTabsToMasterCompDomains_(tabs);
+      if (compDomains === null || (Array.isArray(compDomains) && compDomains.length > 0)) {
         try {
-          if (typeof waitUntil === "function") waitUntil(compPromise);
-        } catch (_) { }
+          const { computeAndPersistNativeMasterComparisons } = await import("./nativeMasterComparisonService.js");
+          await computeAndPersistNativeMasterComparisons(ctx, {
+            source: "db",
+            ...(compDomains ? { domains: compDomains } : {}),
+          });
+        } catch (compErr) {
+          console.warn(`[masterEngineService] Direct comparison refresh warning (${ctx.clientName}):`, compErr?.message);
+        }
       }
     }
     if (!ctx._suppressBridgeOutbound && ctx.sheetBridgeMode && ctx.sheetBridgeMode !== "off") {
@@ -2559,6 +2548,28 @@ export async function recomputeClientFormulasForBridge(
   const tabs = Array.isArray(changedTabs) && changedTabs.length > 0 ? changedTabs : ["Confirmed"];
   const clearSet = new Set(Array.isArray(allowClearAllNotesTabs) ? allowClearAllNotesTabs : []);
   const suppressedCtx = { ...ctx, sheetRole: "client", _suppressBridgeOutbound: true, _fromInboundSheetBridge: true };
+  if (
+    ctx.phase9CalcMode === "pure_relational" &&
+    ctx.clientId &&
+    !tabs.includes("Report") &&
+    !tabs.includes("DataForReport")
+  ) {
+    const clientKey = String(ctx.clientName || "").toLowerCase();
+    const passRes = await executeClientFormulaRecomputePass_(suppressedCtx, clientKey, tabs, null);
+    if (
+      passRes?.affectsMasterComparisons &&
+      (ctx.masterComputeMode === "native" || ctx.comparisonExecMode === "relational")
+    ) {
+      const { computeAndPersistNativeMasterComparisons } = await import("./nativeMasterComparisonService.js");
+      await computeAndPersistNativeMasterComparisons(ctx, {
+        source: "db",
+        ...(passRes.masterCompDomains?.length ? { domains: passRes.masterCompDomains } : {}),
+      }).catch((compErr) => {
+        console.warn(`[masterEngineService] Bridge comparison refresh warning (${ctx.clientName}):`, compErr?.message);
+      });
+    }
+    return;
+  }
   await recomputeAndPersistImmediateClientTabs_(
     suppressedCtx,
     tabs,

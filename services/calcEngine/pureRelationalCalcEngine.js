@@ -305,7 +305,26 @@ function extractDashboardMeta_(dashRows = [], outgoingItems = []) {
     };
   });
 
-  return { a112, targetRow88, scenarios };
+  const row98 = byR.get(98);
+  const hasR98FyTotals = Boolean(
+    row98 &&
+      ((row98.fy1_total !== null && row98.fy1_total !== undefined) ||
+        (row98.fy2_total !== null && row98.fy2_total !== undefined) ||
+        (row98.fy3_total !== null && row98.fy3_total !== undefined))
+  );
+
+  const row77 = byR.get(77);
+  const row78 = byR.get(78);
+  const row80 = byR.get(80);
+  const hasCustomH1SummaryW77 = Boolean(
+    row77 &&
+      row78 &&
+      row80 &&
+      typeof row77.fy2_months?.[1] === "number" &&
+      Number.isFinite(row77.fy2_months[1])
+  );
+
+  return { a112, targetRow88, scenarios, hasR98FyTotals, hasCustomH1SummaryW77 };
 }
 
 function extractGpByPlMeta_(gpRows = []) {

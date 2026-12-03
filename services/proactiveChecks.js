@@ -10,7 +10,7 @@ import { applyAlertRemovalToTriageData, PRECOMPUTED_KEY, scheduleWaitUntil_, wri
 import { invalidatePrecomputedMemoryCache } from "./triageEngine.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { logPmaActivity } from "./pmaLogger.js";
-import { isSupabaseControlPlaneActive } from "./supabaseClient.js";
+import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "./supabaseClient.js";
 import {
   resolveSupabaseSheetContext,
   recomputeMasterFormulasForTabs,
@@ -1417,6 +1417,93 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
 }
 
 
+function formatAccountingInvRefForMatch_(rawN, f1Format) {
+  const nText = String(rawN ?? "").trim();
+  if (!nText) return "";
+  const fmt = String(f1Format || "Full").trim().toLowerCase();
+  if (fmt === "full") return nText;
+  if (fmt === "strippre") return nText.replace(/^[^-]+-/, "");
+  if (fmt === "right4") {
+    const m = nText.match(/(\d+)/);
+    return m ? m[1].slice(-4) : "";
+  }
+  if (fmt === "right5") return nText.slice(-5);
+  const m = nText.match(/(\d+)/);
+  return m ? m[1].slice(-3) : "";
+}
+
+function addActiveInvRefToSet_(set, val) {
+  const s = String(val ?? "").replace(/^'/, "").trim().toLowerCase();
+  if (!s) return;
+  set.add(s);
+  const noHash = s.replace(/^#/, "");
+  if (noHash) set.add(noHash);
+}
+
+/**
+ * Filters out deleted-invoice candidates whose reference still exists as an active
+ * (non-deleted, non-voided) invoice in `accounting_invoices` (for example when
+ * Pulse send_date falls inside the comparison window while accounting issue_date
+ * is older than the comparison cutoff).
+ */
+export function filterDeletedInvoiceCandidatesAgainstActiveRefs_(candidateRefs = [], activeAccountingInvRefs = null) {
+  if (!Array.isArray(candidateRefs) || candidateRefs.length === 0) return [];
+  if (!(activeAccountingInvRefs instanceof Set) || activeAccountingInvRefs.size === 0) {
+    return candidateRefs;
+  }
+  return candidateRefs.filter((ref) => {
+    const low = String(ref || "").replace(/^'/, "").trim().toLowerCase();
+    if (!low) return false;
+    return !activeAccountingInvRefs.has(low) && !activeAccountingInvRefs.has(low.replace(/^#/, ""));
+  });
+}
+
+async function loadActiveAccountingInvRefsFromDb_(sbCtx) {
+  try {
+    const supabase = getSupabaseAdmin();
+    if (!supabase || !sbCtx?.clientId) return null;
+
+    const { data: cfg, error: cfgErr } = await supabase
+      .from("pulse_master_sync_configs")
+      .select("inv_app_list_meta")
+      .eq("client_id", sbCtx.clientId)
+      .maybeSingle();
+    if (cfgErr) {
+      console.warn(`[checkDeletedInvoices_] Failed loading inv_app_list_meta (${sbCtx.clientName}):`, cfgErr.message);
+      return null;
+    }
+
+    const f1Format = String(cfg?.inv_app_list_meta?.headerRows?.[0]?.[5] || "Full").trim();
+    const refs = new Set();
+    const PAGE_SIZE = 1000;
+    for (let from = 0; ; from += PAGE_SIZE) {
+      const { data, error } = await supabase
+        .from("accounting_invoices")
+        .select("id, invoice_number, status")
+        .eq("client_id", sbCtx.clientId)
+        .eq("record_kind", "invoice")
+        .order("id", { ascending: true })
+        .range(from, from + PAGE_SIZE - 1);
+      if (error) {
+        console.warn(`[checkDeletedInvoices_] Failed loading accounting_invoices (${sbCtx.clientName}):`, error.message);
+        return null;
+      }
+      const rows = Array.isArray(data) ? data : [];
+      for (const row of rows) {
+        const st = String(row?.status || "").trim().toLowerCase();
+        if (st === "deleted" || st === "voided") continue;
+        addActiveInvRefToSet_(refs, row?.invoice_number);
+        addActiveInvRefToSet_(refs, formatAccountingInvRefForMatch_(row?.invoice_number, f1Format));
+      }
+      if (rows.length < PAGE_SIZE) break;
+    }
+    return refs;
+  } catch (err) {
+    console.warn(`[checkDeletedInvoices_] Unexpected DB fallback error (${sbCtx?.clientName}):`, err?.message);
+    return null;
+  }
+}
+
 export async function checkDeletedInvoices_(clientName, clientSheetId, masterSheetId, sharedData, sheets) {
   const alerts = [];
   try {
@@ -1451,6 +1538,15 @@ export async function checkDeletedInvoices_(clientName, clientSheetId, masterShe
       }
     }
     if (candidateRefs.length === 0) return alerts;
+
+    let activeRefs = sharedData?.activeAccountingInvRefs instanceof Set ? sharedData.activeAccountingInvRefs : null;
+    if (!activeRefs && sbCtx?.clientId && sbCtx.masterMode === "supabase") {
+      activeRefs = await loadActiveAccountingInvRefsFromDb_(sbCtx);
+    }
+    if (activeRefs instanceof Set && activeRefs.size > 0) {
+      candidateRefs = filterDeletedInvoiceCandidatesAgainstActiveRefs_(candidateRefs, activeRefs);
+      if (candidateRefs.length === 0) return alerts;
+    }
 
     let confData = sharedData?.confirmedData;
     if (!confData && sheets) {
@@ -2843,7 +2939,7 @@ export async function checkQuarantinedPLCategories_(clientName, masterSheetId, s
         plSection: sectionInfo?.rawSection || null,
         plSectionType: sectionInfo?.sectionType || null,
         suggestedClassification: suggestedChoice,
-        detail: `The nominal account "${catName}" was detected in the P&L report${sectionInfo?.sectionType ? ` under ${sectionInfo.sectionType}` : ""} but has not yet been classified. It has been temporarily quarantined in PLComp!B${q.rowNum} to protect Outgoings from unverified expenses. Please choose how this account should be classified.`,
+        detail: `The nominal account "${catName}" was detected in the P&L report${sectionInfo?.sectionType ? ` under ${sectionInfo.sectionType}` : ""} but has not yet been classified. It has been temporarily quarantined to protect expenses from unverified accounts. Please choose how this account should be classified.`,
         clientName,
         timestamp: tsStr,
         metadata: {
@@ -3407,10 +3503,14 @@ export async function handleClassifyPLCategory(sheets, {
     throw new Error(`Cannot classify invalid error value as category: "${categoryName}"`);
   }
 
-  // 1. Resolve masterSheetId and clientSheetId
-  let targetMasterSheetId = masterSheetId;
-  let targetClientSheetId = clientSheetId;
-  if (!targetMasterSheetId || !targetClientSheetId) {
+  // 1. Resolve masterSheetId and clientSheetId (Supabase context first to avoid Sheets calls in pure_relational)
+  const supaCtx = await resolveSupabaseSheetContext({
+    clientName,
+    spreadsheetId: masterSheetId || clientSheetId || "",
+  }).catch(() => null);
+  let targetMasterSheetId = masterSheetId || supaCtx?.masterSheetId || "";
+  let targetClientSheetId = clientSheetId || supaCtx?.clientSheetId || "";
+  if ((!targetMasterSheetId || (!targetClientSheetId && supaCtx?.masterMode !== "supabase")) && sheets) {
     const clientsData = await getAllClients(sheets, { isAdmin: true }, false, automationCommanderSheetId);
     const clientObj = clientsData?.clientsObj?.[clientName];
     if (!targetMasterSheetId) targetMasterSheetId = clientObj?.masterSheetId;
@@ -3421,7 +3521,7 @@ export async function handleClassifyPLCategory(sheets, {
   }
   masterSheetId = targetMasterSheetId;
 
-  if (!targetClientSheetId) {
+  if (!targetClientSheetId && supaCtx?.masterMode !== "supabase" && sheets) {
     try {
       const x28Res = await withRetry(() => sheets.spreadsheets.values.get({
         spreadsheetId: masterSheetId,
@@ -3494,7 +3594,352 @@ export async function handleClassifyPLCategory(sheets, {
     ? (process.env.AUTOMATION_COMMANDER_SHEET_ID || "12B2zv_2GVqFvjCECIPTF-CMzSwTAD3dZU-R5INy0X9M")
     : automationCommanderSheetId;
 
-  // Stage 1: Single parallel prefetch across Master Sheet, Client Sheet, AlertMemory, Supabase context, and caller Redis session
+  // Stage 1: Direct relational Master path when masterMode === "supabase" (zero Sheets calls)
+  if (supaCtx && supaCtx.masterMode === "supabase" && supaCtx.clientId && isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    if (supabase) {
+      const SECTION_TO_ACC_MAP = {
+        revenue: { key: "revenue", maxSlots: 16, label: "Revenue" },
+        cos_staff: { key: "cosStaffCosts", maxSlots: 10, label: "CoS staff costs" },
+        non_cos_staff: { key: "nonCosStaffCosts", maxSlots: 9, label: "Non-CoS staff costs" },
+        corporation_tax: { key: "corporationTax", maxSlots: 3, label: "Corporation tax" },
+        depreciation: { key: "depreciation", maxSlots: 3, label: "Depreciation" },
+        delivery_expense: { key: "otherCostOfSale", maxSlots: 20, label: "Other costs of sale" },
+        non_operating_income: { key: "nonOperatingIncome", maxSlots: 13, label: "Non-operating income" },
+        non_operating_expense: { key: "nonOperatingExpenses", maxSlots: 10, label: "Non-operating expenses" },
+        ignore: { key: "ignore", maxSlots: 53, label: "Ignore" },
+      };
+
+      const tPrefetchStart = Date.now();
+      const [
+        { loadTenantKeyInfo, upsertTenantKeyInfo, patchMasterGridsFromTenantKeyInfo },
+        { saveConnectorConfigPatch, preloadClientRelationalMasterBundle, buildBaseRawMasterTabsFromBundle },
+        { invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons, loadPersistedOrEvaluateMasterComparisonTab },
+        { insertAutomationLogEntries },
+      ] = await Promise.all([
+        import("./tenantKeyInfoService.js"),
+        import("./relationalMasterService.js"),
+        import("./nativeMasterComparisonService.js"),
+        import("./nativeSyncOrchestratorService.js"),
+      ]);
+
+      const [
+        tki,
+        syncCfgRes,
+        plPrefetch,
+        supabaseActive,
+        callerSessionRaw,
+      ] = await Promise.all([
+        loadTenantKeyInfo(supaCtx.clientId, { supabase }),
+        supabase
+          .from("pulse_master_sync_configs")
+          .select("pl_comp_meta, accounting_coa_categories, master_key_info_grid, data_chg_alert_grid")
+          .eq("client_id", supaCtx.clientId)
+          .maybeSingle(),
+        needsOutgoingsProvision
+          ? Promise.all([
+            preloadClientRelationalMasterBundle(supaCtx, { source: "db", tabs: ["PLFromApp"] })
+              .then((mb) => buildBaseRawMasterTabsFromBundle(mb, ["PLFromApp"])?.PLFromApp || [])
+              .catch(() => []),
+            loadPersistedOrEvaluateMasterComparisonTab(supaCtx, "PLComp").catch(() => []),
+          ])
+          : Promise.resolve([null, null]),
+        isSupabaseControlPlaneActive(),
+        sessionId && redisClient?.isOpen
+          ? redisClient.get(`triage_alerts:${sessionId}`).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      if (syncCfgRes?.error) {
+        throw new Error(`Failed loading pulse_master_sync_configs: ${syncCfgRes.error.message}`);
+      }
+      const prefetchedMemoryRows = acId && supabaseActive
+        ? await queryAlertMemoryTargeted(null, acId, {
+          hashes: [fp, legacyFp],
+          clientName,
+          alertType: "unmapped_pl_category",
+        }).catch((amErr) => {
+          console.warn("Could not query AlertMemory row for classified category:", amErr.message);
+          return [];
+        })
+        : [];
+      timings.prefetchMs = Date.now() - tPrefetchStart;
+
+      const syncCfg = syncCfgRes?.data || {};
+      const tkiPatch = {};
+      if (needsContractorKeyInfo) {
+        const coaList = (
+          Array.isArray(tki?.chart_of_accounts) && tki.chart_of_accounts.length > 0
+            ? tki.chart_of_accounts
+            : Array.isArray(syncCfg.accounting_coa_categories)
+              ? syncCfg.accounting_coa_categories
+              : []
+        ).map((v) => String(v || "").trim()).filter(Boolean);
+
+        let contractorEntry = coaList.find((item) => {
+          const itemClean = item.replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
+          return itemClean === cleanName.toLowerCase() || item.toLowerCase() === categoryName.toLowerCase();
+        });
+        if (!contractorEntry) {
+          contractorEntry = coaList.find((item) => item.toLowerCase().includes(cleanName.toLowerCase())) || categoryName;
+        }
+
+        const existingContractors = Array.isArray(tki?.contractor_categories) ? [...tki.contractor_categories] : [];
+        const alreadyInContractors = existingContractors.some(
+          (v) => String(v || "").trim().toLowerCase() === String(contractorEntry || "").trim().toLowerCase()
+        );
+        if (!alreadyInContractors) {
+          const emptyIdx = existingContractors.findIndex((v) => !String(v || "").trim());
+          if (emptyIdx !== -1 && emptyIdx < 19) {
+            existingContractors[emptyIdx] = contractorEntry;
+          } else if (existingContractors.length < 19) {
+            existingContractors.push(contractorEntry);
+          } else {
+            throw new Error("No empty slots available in KeyInfo!AT4:AT22 for Contractors.");
+          }
+          tkiPatch.contractor_categories = existingContractors;
+        }
+      } else if (needsSectionKeyInfo) {
+        const secCfg = SECTION_TO_ACC_MAP[classification];
+        const existingAccMap =
+          tki?.accounting_category_mappings && typeof tki.accounting_category_mappings === "object"
+            ? { ...tki.accounting_category_mappings }
+            : {};
+        const secList = Array.isArray(existingAccMap[secCfg.key]) ? [...existingAccMap[secCfg.key]] : [];
+        const alreadyInSection = secList.some(
+          (v) => String(v || "").trim().toLowerCase() === cleanName.toLowerCase()
+        );
+        if (!alreadyInSection) {
+          const emptyIdx = secList.findIndex((v) => !String(v || "").trim());
+          if (emptyIdx !== -1 && emptyIdx < secCfg.maxSlots) {
+            secList[emptyIdx] = cleanName;
+          } else if (secList.length < secCfg.maxSlots) {
+            secList.push(cleanName);
+          } else {
+            throw new Error(`No available slots in KeyInfo section "${secCfg.label}".`);
+          }
+          existingAccMap[secCfg.key] = secList;
+          tkiPatch.accounting_category_mappings = existingAccMap;
+        }
+      }
+
+      if (Object.keys(tkiPatch).length > 0) {
+        await upsertTenantKeyInfo(supaCtx, tkiPatch, { supabase });
+      }
+
+      // Remove classified category from PLComp quarantine (`pl_comp_meta.seedColsAtoE` rows 180..229)
+      const prevMeta = syncCfg?.pl_comp_meta && typeof syncCfg.pl_comp_meta === "object" ? syncCfg.pl_comp_meta : {};
+      const nextSeed = Array.isArray(prevMeta.seedColsAtoE)
+        ? prevMeta.seedColsAtoE.map((r) => (Array.isArray(r) ? [...r] : []))
+        : [];
+      let seedCleared = false;
+      for (let r0 = 179; r0 < Math.min(nextSeed.length, 229); r0++) {
+        const val = String(nextSeed[r0]?.[1] || "").trim();
+        const valClean = val.replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
+        if (val && (valClean === cleanName.toLowerCase() || val.toLowerCase() === categoryName.toLowerCase())) {
+          nextSeed[r0][1] = "";
+          seedCleared = true;
+        }
+      }
+      const cfgPatch = {};
+      if (seedCleared) {
+        cfgPatch.pl_comp_meta = { ...prevMeta, seedColsAtoE: nextSeed };
+      }
+      if (Object.keys(tkiPatch).length > 0 && supaCtx.phase9CalcMode !== "pure_relational" && Array.isArray(syncCfg?.master_key_info_grid)) {
+        const updatedTki = { ...(tki || {}), ...tkiPatch };
+        const patched = patchMasterGridsFromTenantKeyInfo(updatedTki, {
+          masterKeyInfoGrid: syncCfg.master_key_info_grid,
+          dataChgAlertGrid: syncCfg.data_chg_alert_grid || [],
+        });
+        if (Array.isArray(patched?.masterKeyInfoGrid)) {
+          cfgPatch.master_key_info_grid = patched.masterKeyInfoGrid;
+        }
+      }
+      if (Object.keys(cfgPatch).length > 0) {
+        await saveConnectorConfigPatch(supaCtx, cfgPatch);
+      }
+
+      const [plAppRows, plCompRows] = plPrefetch;
+      const outgoingsPrefetchedRel = needsOutgoingsProvision
+        ? { plAppRows: plAppRows || [], plCompRows: plCompRows || [] }
+        : null;
+
+      const memoryRows = Array.isArray(prefetchedMemoryRows) ? prefetchedMemoryRows : [];
+      const matchingRows = memoryRows.filter((r) =>
+        r.alertType === "unmapped_pl_category" &&
+        r.clientName === clientName &&
+        (r.fingerprintHash === fp ||
+          r.fingerprintHash === legacyFp ||
+          r.alertSummary.toLowerCase().includes(cleanName.toLowerCase()) ||
+          r.alertSummary.toLowerCase().includes(categoryName.toLowerCase()))
+      );
+      const targetIds = [alertKey, legacyAlertKey, fp, legacyFp].filter(Boolean);
+      for (const mr of matchingRows) {
+        if (mr.fingerprintHash) targetIds.push(mr.fingerprintHash);
+        if (mr.rowIndex != null) targetIds.push(String(mr.rowIndex));
+      }
+
+      const tWriteStart = Date.now();
+      await Promise.all([
+        needsOutgoingsProvision
+          ? ensureCategoryInOutgoings_(
+            null,
+            targetClientSheetId || supaCtx.clientSheetId || `rel:${supaCtx.clientId}`,
+            cleanName,
+            classification === "delivery_expense",
+            masterSheetId,
+            { clientName: supaCtx.clientName, prefetched: outgoingsPrefetchedRel }
+          )
+          : Promise.resolve(),
+        (acId && supabaseActive)
+          ? (async () => {
+            try {
+              const alreadyCoveredHashes = new Set();
+              if (matchingRows.length > 0) {
+                const nowIso = new Date().toISOString();
+                for (const mr of matchingRows) {
+                  if (mr.fingerprintHash) alreadyCoveredHashes.add(mr.fingerprintHash);
+                }
+                await updateAlertMemoryRowsBatch(
+                  null,
+                  acId,
+                  matchingRows.map((row) => ({
+                    rowIndex: row.rowIndex,
+                    updates: { ...row, status: "accepted", lastRechecked: nowIso },
+                  }))
+                );
+              } else {
+                alreadyCoveredHashes.add(fp);
+                await appendAlertMemoryRow(null, acId, {
+                  fingerprintHash: fp,
+                  alertType: "unmapped_pl_category",
+                  clientName,
+                  alertSummary: `Unmapped P&L category: "${cleanName}"`,
+                  cachedOptionsJSON: "",
+                  status: "accepted",
+                  category: "proactive",
+                  dataSnapshot: JSON.stringify({
+                    alertType: "unmapped_pl_category",
+                    alertKey,
+                    legacyAlertKey,
+                    clientName,
+                    categoryName: cleanName,
+                    cleanName,
+                    status: "accepted",
+                  }),
+                });
+              }
+              const missingHandledByHash = {};
+              if (fp && !alreadyCoveredHashes.has(fp)) missingHandledByHash[fp] = "accepted";
+              if (legacyFp && legacyFp !== fp && !alreadyCoveredHashes.has(legacyFp)) missingHandledByHash[legacyFp] = "accepted";
+              if (Object.keys(missingHandledByHash).length > 0) {
+                await updateHandledAlertHashesBatch(acId, missingHandledByHash);
+              }
+            } catch (amErr) {
+              console.warn("Could not update AlertMemory row for classified category:", amErr.message);
+            }
+          })()
+          : Promise.resolve(),
+        (sessionId && redisClient?.isOpen && callerSessionRaw)
+          ? (async () => {
+            try {
+              const parsed = JSON.parse(callerSessionRaw);
+              const { removedCount } = applyAlertRemovalToTriageData(parsed, targetIds);
+              if (removedCount > 0) {
+                await redisClient.set(`triage_alerts:${sessionId}`, JSON.stringify(parsed), { EX: 86400 * 7 });
+              }
+            } catch (sErr) {
+              console.warn("Could not prune classified category from session:", sErr.message);
+            }
+          })()
+          : Promise.resolve(),
+      ]);
+
+      invalidateClientNativeMasterCompCache(supaCtx.clientName);
+      await computeAndPersistNativeMasterComparisons(supaCtx, { domains: ["pl"], source: "db" }).catch(() => { });
+      timings.writeMs = Date.now() - tWriteStart;
+      invalidatePrecomputedMemoryCache();
+
+      const nowStr = new Date().toLocaleString("en-GB", { timeZone: "Europe/London" });
+      const runRelBackground = async () => {
+        try {
+          await insertAutomationLogEntries(supaCtx, [[
+            nowStr,
+            "EXPENSES",
+            `P&L Category Classified: "${cleanName}" -> ${classificationLabel}`,
+            `User ${userEmail || "admin"} classified quarantined category "${categoryName}" as ${classificationLabel}. Updated settings and cleared from quarantine.`,
+          ]], { source: "triage" });
+        } catch (logErr) {
+          console.warn("⚠️ Could not write classification to pulse_automation_logs:", logErr.message);
+        }
+        await logPmaActivity(null, {
+          clientName: supaCtx.clientName || clientName,
+          category: "EXPENSES",
+          action: "CLASSIFY_PL_CATEGORY",
+          summary: `Classified P&L category "${cleanName}" as ${classificationLabel}`,
+          details: `User ${userEmail || "admin"} classified "${categoryName}" as ${classificationLabel}.`,
+          user: userEmail || "admin",
+        }).catch(() => { });
+
+        if (redisClient?.isOpen) {
+          try {
+            const preRaw = await redisClient.get(PRECOMPUTED_KEY);
+            if (preRaw) {
+              const pre = JSON.parse(preRaw);
+              const { removedCount } = applyAlertRemovalToTriageData(pre, targetIds);
+              if (removedCount > 0) await writePrecomputedCache(pre);
+            }
+          } catch (_) { }
+          try {
+            const allSessionKeys = await scanRedisKeys("triage_alerts:*");
+            const otherKeys = allSessionKeys.filter((sk) => sk && sk !== `triage_alerts:${sessionId}`);
+            for (let i = 0; i < otherKeys.length; i += 10) {
+              await Promise.all(
+                otherKeys.slice(i, i + 10).map(async (sk) => {
+                  try {
+                    const sData = await redisClient.get(sk);
+                    if (sData) {
+                      const parsed = JSON.parse(sData);
+                      const { removedCount } = applyAlertRemovalToTriageData(parsed, targetIds);
+                      if (removedCount > 0) await redisClient.set(sk, JSON.stringify(parsed), { EX: 86400 * 7 });
+                    }
+                  } catch (_) { }
+                })
+              );
+            }
+          } catch (_) { }
+        }
+
+        try {
+          await pushOutgoingsAndExpenseBreakdownNative(null, supaCtx.clientName || clientName);
+        } catch (err) {
+          console.warn("⚠️ Native combined Outgoings & ExpenseBreakdown sync error:", err.message);
+        }
+        try {
+          await flushImmediateAndScheduleBackgroundClientRecomputes(null, supaCtx.clientName || clientName);
+        } catch (_) { }
+        await invalidatePmaClientCache(
+          supaCtx?.clientSheetId || null,
+          supaCtx?.masterSheetId || masterSheetId || null,
+          ["outgoings", "budget", "expenses", "cash", "views", "dashboard"]
+        ).catch(() => { });
+      };
+
+      await runRelBackground();
+      await invalidatePmaClientCache(
+        supaCtx?.clientSheetId || null,
+        supaCtx?.masterSheetId || masterSheetId || null,
+        ["outgoings", "expenses", "cash", "views"]
+      ).catch(() => { });
+
+      return {
+        success: true,
+        handledRelational: true,
+        message: `Successfully classified "${cleanName}" as ${classificationLabel} and triggered Outgoings sync.`,
+      };
+    }
+  }
+
+  // Stage 1 (Legacy Google Sheets path): Single parallel prefetch across Master Sheet, Client Sheet, AlertMemory, and caller Redis session
   const tPrefetchStart = Date.now();
   const masterRanges = ["PLComp!B180:B229"];
   if (needsContractorKeyInfo) {
@@ -3506,7 +3951,6 @@ export async function handleClassifyPLCategory(sheets, {
     masterRanges.push("JnlsFromApp!A2:G500", "PLFromApp!A1:AZ100", "PLComp!A1:AZ200");
   }
 
-  const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId }).catch(() => null);
   const directOutgoingsReady = needsOutgoingsProvision && isDirectRelationalWriteEnabled(supaCtx, "inputs");
 
   const [
@@ -4703,6 +5147,7 @@ export async function checkSalaryForecastInActualMonth_(clientName, clientSheetI
         monthMeta: mMeta,
         contractorsRows,
         outgoingsMonthColIdx,
+        employeeMetaBySlot: relSalaryData?.employeeMetaBySlot || [],
       });
 
       if (actualEmployeeCount < 1) continue;
@@ -4745,7 +5190,7 @@ export async function checkSalaryForecastInActualMonth_(clientName, clientSheetI
       const hasPayrollBeenRun = payrollRunTargetMonths.has(cm.targetMonthKey);
       if (!hasPayrollBeenRun && !cm.isOnOrAfter15thOfNextMonth) continue;
 
-      const { c, mMeta, actualEmployeeCount, forecastOnlyEmployees } = cm;
+      const { c, mMeta, targetMonthKey, actualEmployeeCount, forecastOnlyEmployees } = cm;
       const colStartLetter = colIdxToLetter(c);
 
       for (const emp of forecastOnlyEmployees) {
@@ -4757,15 +5202,17 @@ export async function checkSalaryForecastInActualMonth_(clientName, clientSheetI
 
         alerts.push({
           alertType: "salary_forecast_in_actual_month",
-          alertKey: `salary_forecast_in_actual_month|${clientName}|${emp.sheetRow}|${mMeta.label}`,
+          alertKey: `salary_forecast_in_actual_month|${clientName}|${emp.sheetRow ?? emp.employeeUuid ?? emp.name}|${mMeta.label}`,
           legacyAlertKey: `salary_forecast_in_actual_month|${clientName}|${emp.name}|${mMeta.label}`,
           heading: `${emp.name} still on salary forecast in ${mMeta.label}`,
           detail: `${emp.name}${rolePart} has no salary actuals recorded for ${mMeta.label} and is still contributing £${costFmt} from forecast.${contractorNote}`,
           explanation: `Salary actuals are recorded for ${actualEmployeeCount} team member${actualEmployeeCount !== 1 ? "s" : ""} in ${mMeta.label}, but ${emp.name} has no actuals entered so Pulse is still including £${costFmt} from forecast (Salary £${emp.forecastSalary.toFixed(2)}, Er NICs £${emp.forecastErNic.toFixed(2)}, Er pension £${emp.forecastErPen.toFixed(2)}).${contractorNote}`,
           clientName,
           employeeName: emp.name,
+          employeeUuid: emp.employeeUuid || null,
           role: emp.role,
           monthLabel: mMeta.label,
+          monthKey: targetMonthKey,
           sheetRow: emp.sheetRow,
           colStartLetter,
           forecastSalary: emp.forecastSalary,
@@ -4783,8 +5230,10 @@ export async function checkSalaryForecastInActualMonth_(clientName, clientSheetI
             clientSheetId,
             masterSheetId,
             employeeName: emp.name,
+            employeeUuid: emp.employeeUuid || null,
             role: emp.role,
             monthLabel: mMeta.label,
+            monthKey: targetMonthKey,
             sheetRow: emp.sheetRow,
             colStartLetter,
             forecastSalary: emp.forecastSalary,
@@ -4814,7 +5263,10 @@ export async function handleResolveSalaryForecastMismatch(sheets, {
   clientSheetId,
   masterSheetId,
   sheetRow,
+  employeeUuid = null,
+  employeeName = "",
   colStartLetter,
+  monthKey = null,
   monthLabel,
   resolutionAction,
   newStartDate,
@@ -4826,7 +5278,10 @@ export async function handleResolveSalaryForecastMismatch(sheets, {
     masterSheetId,
     clientName,
     sheetRow,
+    employeeUuid,
+    employeeName,
     colStartLetter,
+    monthKey,
     monthLabel,
     resolutionAction,
     newStartDate,

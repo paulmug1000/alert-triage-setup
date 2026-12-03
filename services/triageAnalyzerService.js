@@ -245,17 +245,63 @@ export async function scanLiveExpenseMatchesForAppId_(sheets, clientSheetId, tra
   };
   const vatRate = netAmount > 0 && vatAmount > 0 ? vatAmount / netAmount : 0.2;
 
-  const [outgoingsResp, confirmedResp] = await Promise.all([
-    sheets.spreadsheets.get({
-      spreadsheetId: clientSheetId,
-      ranges: ["Outgoings!A1:AZ1", "Outgoings!A13:AZ110"],
-      fields: "sheets(data(rowData(values(formattedValue,note))))",
-    }).catch(() => null),
-    sheets.spreadsheets.values.get({
-      spreadsheetId: clientSheetId,
-      range: "Confirmed!A2:CR5000",
-    }).catch(() => null),
-  ]);
+  const { resolveSupabaseSheetContext } = await import("./masterEngineService.js");
+  const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: clientSheetId }).catch(() => null);
+  let outgoingsResp = null;
+  let confirmedResp = null;
+  if (
+    sbCtx?.clientId &&
+    (sbCtx.phase9CalcMode === "pure_relational" ||
+      (sbCtx.inputsMode === "relational" && sbCtx.inputsReadMode === "relational" && sbCtx.jobsMode === "relational" && sbCtx.jobsReadMode === "relational"))
+  ) {
+    const [
+      { preloadClientRelationalInputsBundle, reconstructRelationalTabFromBundle },
+      { preloadClientRelationalJobsBundle, buildRelationalFormattedTabRowsFromBundle },
+    ] = await Promise.all([
+      import("./relationalInputsService.js"),
+      import("./relationalJobsService.js"),
+    ]);
+    const [inputsBundle, jobsBundle] = await Promise.all([
+      preloadClientRelationalInputsBundle(sbCtx, { includeOutgoings: true, includeOutgNotes: true }).catch(() => null),
+      preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: false }).catch(() => null),
+    ]);
+    if (inputsBundle) {
+      const outTab = reconstructRelationalTabFromBundle(inputsBundle, "Outgoings");
+      const vals = outTab?.values_grid || [];
+      const notes = outTab?.notes_grid || {};
+      const hdrCells = (vals[0] || []).slice(0, 52).map((v) => ({ formattedValue: v ?? "" }));
+      const rowData13to110 = [];
+      for (let r0 = 12; r0 <= 109; r0++) {
+        const rVals = vals[r0] || [];
+        const maxC = Math.max(52, rVals.length);
+        const cells = [];
+        for (let c = 0; c < maxC; c++) {
+          cells.push({
+            formattedValue: rVals[c] ?? "",
+            note: notes[`${r0}:${c}`] || "",
+          });
+        }
+        rowData13to110.push({ values: cells });
+      }
+      outgoingsResp = { data: { sheets: [{ data: [{ rowData: [hdrCells] }, { rowData: rowData13to110 }] }] } };
+    }
+    if (jobsBundle) {
+      const confAllRows = buildRelationalFormattedTabRowsFromBundle(jobsBundle, "Confirmed")?.rows || [];
+      confirmedResp = { data: { values: confAllRows.slice(1) } };
+    }
+  } else {
+    [outgoingsResp, confirmedResp] = await Promise.all([
+      sheets.spreadsheets.get({
+        spreadsheetId: clientSheetId,
+        ranges: ["Outgoings!A1:AZ1", "Outgoings!A13:AZ110"],
+        fields: "sheets(data(rowData(values(formattedValue,note))))",
+      }).catch(() => null),
+      sheets.spreadsheets.values.get({
+        spreadsheetId: clientSheetId,
+        range: "Confirmed!A2:CR5000",
+      }).catch(() => null),
+    ]);
+  }
 
   const liveExpenseItems = [];
 
@@ -781,15 +827,50 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           let liveCopiedToConf = null;
           if ((alert.alertType === "crmPipeAppDiscr") && alert.clientId) {
             try {
-              // Find jobRow from cached option
               const cachedJobRow = validCachedOptions[0]?.jobRow;
-              if (cachedJobRow) {
-                const ddResp = await sheets.spreadsheets.values.get({
+              const cachedJobUuid = validCachedOptions[0]?.jobUuid || alert.jobUuid || null;
+              if (cachedJobRow || cachedJobUuid) {
+                const { resolveSupabaseSheetContext } = await import("./masterEngineService.js");
+                const sbCtx = await resolveSupabaseSheetContext({
+                  clientName: alert.clientName || "",
                   spreadsheetId: alert.clientId,
-                  range: `Pipeline!DD${cachedJobRow}`,
-                });
-                liveCopiedToConf = String(ddResp.data.values?.[0]?.[0] || "").trim();
-                console.log(`  📋 Live copiedToConf for row ${cachedJobRow}: "${liveCopiedToConf}"`);
+                }).catch(() => null);
+                if (
+                  sbCtx?.clientId &&
+                  (sbCtx.phase9CalcMode === "pure_relational" || (sbCtx.jobsMode === "relational" && sbCtx.jobsReadMode === "relational"))
+                ) {
+                  const { getSupabaseAdmin } = await import("./supabaseClient.js");
+                  const supabase = getSupabaseAdmin();
+                  if (supabase) {
+                    const { data: pJob } = cachedJobUuid
+                      ? await supabase
+                        .from("pulse_jobs")
+                        .select("copied_to_confirmed, raw_scalars")
+                        .eq("client_id", sbCtx.clientId)
+                        .eq("tab_type", "pipeline")
+                        .eq("id", cachedJobUuid)
+                        .limit(1)
+                        .maybeSingle()
+                      : await supabase
+                        .from("pulse_jobs")
+                        .select("copied_to_confirmed, raw_scalars")
+                        .eq("client_id", sbCtx.clientId)
+                        .eq("tab_type", "pipeline")
+                        .eq("sheet_row_num", Number(cachedJobRow))
+                        .limit(1)
+                        .maybeSingle();
+                    if (pJob) {
+                      liveCopiedToConf = String(pJob.raw_scalars?.["107"] ?? pJob.copied_to_confirmed ?? "").trim();
+                    }
+                  }
+                } else if (cachedJobRow) {
+                  const ddResp = await sheets.spreadsheets.values.get({
+                    spreadsheetId: alert.clientId,
+                    range: `Pipeline!DD${cachedJobRow}`,
+                  });
+                  liveCopiedToConf = String(ddResp.data.values?.[0]?.[0] || "").trim();
+                  console.log(`  📋 Live copiedToConf for row ${cachedJobRow}: "${liveCopiedToConf}"`);
+                }
               }
             } catch (e) {
               console.log(`  copiedToConf live fetch failed: ${e.message}`);

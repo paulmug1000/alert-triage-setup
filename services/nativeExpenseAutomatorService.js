@@ -4118,7 +4118,7 @@ async function persistExpenseMutationsAndComparisons_(
 }
 
 export async function pushMatchedDirectCostsDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date() } = {}) {
-  const sheetsApi = sheets || (await getSheetsClient());
+  const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const [{ keyInfoGrid, alertGrid, dirCompGrid }, clientTabs] = await Promise.all([
     loadExpenseContextBundle_(ctx),
     loadRelationalAutomatorWorkspace(ctx, ["Confirmed", "Outgoings"], { sheetsApi }),
@@ -4143,7 +4143,7 @@ export async function pushMatchedDirectCostsDirect(ctx, { sheets = null, dryRun 
 }
 
 export async function runManualExpenseGapScanDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date() } = {}) {
-  const sheetsApi = sheets || (await getSheetsClient());
+  const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const [{ keyInfoGrid, alertGrid }, clientTabs] = await Promise.all([
     loadExpenseContextBundle_(ctx),
     loadRelationalAutomatorWorkspace(ctx, ["Outgoings", "Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs"], { sheetsApi }),
@@ -4179,7 +4179,7 @@ export async function runManualExpenseGapScanDirect(ctx, { sheets = null, dryRun
 }
 
 export async function processPartPaidExpensesDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date() } = {}) {
-  const sheetsApi = sheets || (await getSheetsClient());
+  const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const [{ keyInfoGrid, jnlsFromAppGrid }, clientTabs] = await Promise.all([
     loadExpenseContextBundle_(ctx),
     loadRelationalAutomatorWorkspace(ctx, ["Outgoings", "Confirmed"], { sheetsApi }),
@@ -4202,7 +4202,7 @@ export async function updateStaleExpensesInConfirmedDirect(
   ctx,
   { sheets = null, dryRun = false, nowDate = new Date() } = {}
 ) {
-  const sheetsApi = sheets || (await getSheetsClient());
+  const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const [{ keyInfoGrid, alertGrid }, clientTabs] = await Promise.all([
     loadExpenseContextBundle_(ctx),
     loadRelationalAutomatorWorkspace(ctx, ["Confirmed"], { sheetsApi }),
@@ -4224,7 +4224,7 @@ export async function updateOverdueExpensesInOutgoingsDirect(
   ctx,
   { sheets = null, dryRun = false, nowDate = new Date() } = {}
 ) {
-  const sheetsApi = sheets || (await getSheetsClient());
+  const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const [{ keyInfoGrid }, clientTabs] = await Promise.all([
     loadExpenseContextBundle_(ctx),
     loadRelationalAutomatorWorkspace(ctx, ["Outgoings"], { sheetsApi }),
@@ -4254,7 +4254,7 @@ export async function runNativeExpenseSequenceDirect(
     nowDate = new Date(),
   } = {}
 ) {
-  const sheetsApi = sheets || (await getSheetsClient());
+  const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const progress = async (msg) => {
     if (typeof onProgress === "function") {
       await Promise.resolve(onProgress({ phase: "expense", message: msg })).catch(() => { });

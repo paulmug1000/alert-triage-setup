@@ -1440,6 +1440,9 @@ export async function importPayrollMonthDirect({
     return { handled: true, writeSuccess: false, error: `Could not find column for '${targetMonthStr}' in the Salaries header row.` };
   }
   const startColLetter = colIdxToLetter_(startColIdx0);
+  const targetYm =
+    ymLookups.Salaries?.baseColToYm?.get(startColIdx0) ||
+    (targetMeta ? `${targetMeta.year}-${String(targetMeta.monthIdx + 1).padStart(2, "0")}` : monthStrToEomKey_(targetMonthStr));
 
   const empByRow = new Map();
   const empByName = new Map();
@@ -1466,6 +1469,24 @@ export async function importPayrollMonthDirect({
   let updateCount = 0;
   const importedEmployees = [];
   const pendingEmpUpdates = [];
+  const writtenEmpIds = new Set();
+
+  const clearTargetYmForecastOverrideTag_ = (rawScalars) => {
+    if (!targetYm || !rawScalars || typeof rawScalars !== "object") return null;
+    const fcOv = rawScalars._forecastOverrideMonths;
+    if (!fcOv || typeof fcOv !== "object" || !Object.prototype.hasOwnProperty.call(fcOv, targetYm)) {
+      return null;
+    }
+    const nextRaw = { ...rawScalars };
+    const nextFc = { ...fcOv };
+    delete nextFc[targetYm];
+    if (Object.keys(nextFc).length > 0) {
+      nextRaw._forecastOverrideMonths = nextFc;
+    } else {
+      delete nextRaw._forecastOverrideMonths;
+    }
+    return nextRaw;
+  };
 
   for (const rawEmp of extractedData?.employees || []) {
     const emp = normalizePayrollEmployee_(rawEmp);
@@ -1584,12 +1605,16 @@ export async function importPayrollMonthDirect({
       colToYm: ymLookups.Salaries.colToKey,
     });
 
+    writtenEmpIds.add(existing.id);
+    const nextRawScalarsMatched = clearTargetYmForecastOverrideTag_(existing.raw_scalars);
+
     pendingEmpUpdates.push({
       id: existing.id,
       sheetRow,
       payload: {
         monthly_overrides: monthlyOverrides,
         monthly_ym_overrides: convertSalariesColMapToSemanticMap(monthlyOverrides, ymLookups.Salaries),
+        ...(nextRawScalarsMatched ? { raw_scalars: nextRawScalarsMatched } : {}),
         custom_formulas: customFormulas,
         field_formulas: split.fieldFormulas,
         field_notes: split.fieldNotes,
@@ -1620,6 +1645,55 @@ export async function importPayrollMonthDirect({
       nonTaxableAdditions: emp.nonTaxableAdditions ?? null,
       status: "matched",
       written: true,
+    });
+  }
+
+  // Clear temporary forecast overrides on employees absent from the imported payroll document
+  // so Row 55 totals match the imported payroll and missing employees are surfaced for resolution.
+  for (const e of empRows || []) {
+    if (!e?.id || writtenEmpIds.has(e.id)) continue;
+    const nextRawScalarsAbsent = clearTargetYmForecastOverrideTag_(e.raw_scalars);
+    if (!nextRawScalarsAbsent) continue;
+
+    const absentRowNum = Number(e.sheet_row_num) || 4;
+    const absentOverrides = resolveSemanticSalariesColMap_(
+      e,
+      "monthly_ym_overrides",
+      "monthly_overrides",
+      ymLookups.Salaries
+    );
+    const { customFormulas: absentFormulas, cellNotes: absentNotes } = hydrateEntityFormulasAndNotes_(e, {
+      entityType: "employee",
+      ymLookup: ymLookups.Salaries,
+    });
+    for (let k = 0; k < 7; k++) {
+      applyNormalizedCellWrite_(
+        absentOverrides,
+        absentFormulas,
+        String(startColIdx0 + k),
+        "Salaries",
+        absentRowNum - 1,
+        startColIdx0 + k,
+        ""
+      );
+    }
+    const absentSplit = splitEntityFormulasAndNotes({
+      entityType: "employee",
+      record: { custom_formulas: absentFormulas, cell_notes: absentNotes },
+      tabName: "Salaries",
+      colToYm: ymLookups.Salaries.colToKey,
+    });
+    pendingEmpUpdates.push({
+      id: e.id,
+      sheetRow: absentRowNum,
+      payload: {
+        monthly_overrides: absentOverrides,
+        monthly_ym_overrides: convertSalariesColMapToSemanticMap(absentOverrides, ymLookups.Salaries),
+        raw_scalars: nextRawScalarsAbsent,
+        custom_formulas: absentFormulas,
+        field_formulas: absentSplit.fieldFormulas,
+        field_notes: absentSplit.fieldNotes,
+      },
     });
   }
 
@@ -1862,6 +1936,7 @@ export async function applyExternalSheetJobUpdatesDirect({
         custom_formulas: customFormulas,
         field_formulas: sp.fieldFormulas,
         field_notes: sp.fieldNotes,
+        updated_at: new Date().toISOString(),
       })
       .eq("id", job.id)
       .eq("client_id", sbCtx.clientId);
@@ -1962,6 +2037,7 @@ export async function applyBlankCodePipelineMatchesDirect({
         custom_formulas: customFormulas,
         field_formulas: sp.fieldFormulas,
         field_notes: sp.fieldNotes,
+        updated_at: new Date().toISOString(),
       })
       .eq("id", job.id)
       .eq("client_id", sbCtx.clientId);

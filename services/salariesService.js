@@ -37,6 +37,7 @@ import {
 import {
   saveEmployeeDataDirect,
   saveSalaryAmountOverrideDirect,
+  saveSalaryForecastOverrideDirect,
   saveDividendsDataDirect,
 } from "./relationalWorkspaceService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
@@ -562,8 +563,13 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         nonDelivery: computeTierNetPayment(row58Num, colTotals.nonDelivery),
       };
 
+      const isoMonth = parsedM
+        ? `${parsedM.year}-${String(parsedM.monthIdx + 1).padStart(2, "0")}`
+        : null;
+
       // Employee amounts for this month
       let monthHasActuals = false;
+      let monthHasForecastOverrides = false;
       const employeeAmounts = [];
 
       for (let i = 0; i < 50; i++) {
@@ -575,7 +581,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         const actNumRow = clientActualAmountsNum[i] || [];
         const fcNumRow = clientForecastAmountsNum[i] || [];
 
-        // Check whether this employee row has actuals in row 304:353
+        // Check whether this employee row has overrides/actuals in rows 4..53 (relocated to 304..353 in effective)
         const actSalary = actRow[colOffset + 0];
         const actEeNic = actRow[colOffset + 1];
         const actErNic = actRow[colOffset + 2];
@@ -588,7 +594,18 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
           (v) => v !== undefined && v !== null && String(v).trim() !== ""
         );
 
-        if (hasAct) monthHasActuals = true;
+        const relEmp = relLookup?.employeesByRow?.get(emp.sheetRow) || null;
+        const fcOvMap =
+          relEmp?.raw_scalars?._forecastOverrideMonths && typeof relEmp.raw_scalars._forecastOverrideMonths === "object"
+            ? relEmp.raw_scalars._forecastOverrideMonths
+            : null;
+        const isForecastOverride = Boolean(
+          hasAct && isoMonth && fcOvMap && Object.prototype.hasOwnProperty.call(fcOvMap, isoMonth)
+        );
+        const isActual = Boolean(hasAct && !isForecastOverride);
+
+        if (isActual) monthHasActuals = true;
+        if (isForecastOverride) monthHasForecastOverrides = true;
 
         const salary = effRow[colOffset + 0] ?? (hasAct ? actSalary : fcRow[colOffset + 0]) ?? "";
         const eeNic = effRow[colOffset + 1] ?? (hasAct ? actEeNic : fcRow[colOffset + 1]) ?? "";
@@ -627,8 +644,10 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
           sheetRow: emp.sheetRow,
           employeeUuid: emp.employeeUuid || null,
           name: emp.name,
-          isActual: hasAct,
-          type: hasAct ? "actual" : "forecast",
+          isActual,
+          isForecastOverride,
+          type: isActual ? "actual" : isForecastOverride ? "forecast_override" : "forecast",
+          defaultForecastSalary: fcRow[colOffset + 0] ?? "",
           salary,
           eeNic,
           erNic,
@@ -640,10 +659,6 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         });
       }
 
-      const isoMonth = parsedM
-        ? `${parsedM.year}-${String(parsedM.monthIdx + 1).padStart(2, "0")}`
-        : null;
-
       months.push({
         monthIndex: months.length,
         label: monthLabel,
@@ -653,6 +668,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         colStartLetter: startColLetter,
         colEndLetter: endColLetter,
         isActualMonth: monthHasActuals,
+        hasForecastOverrides: monthHasForecastOverrides,
         colTotals,
         netPaymentTotals,
         summary,
@@ -968,6 +984,65 @@ export async function saveSalaryAmountOverride({
   return { success: true, message: "Salary amount override saved." };
 }
 
+export async function saveSalaryForecastOverride({
+  masterSheetId,
+  clientSheetId,
+  clientName,
+  sheetRow,
+  employeeUuid = null,
+  employeeName = "",
+  monthKeys = [],
+  salaryAmount = null,
+  clear = false,
+  sessionUser,
+}) {
+  if ((!masterSheetId && !clientSheetId) || !Array.isArray(monthKeys) || monthKeys.length === 0) {
+    const err = new Error("Client identifier and month keys are required.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const directRes = await saveSalaryForecastOverrideDirect({
+    masterSheetId,
+    clientSheetId,
+    clientName,
+    sheetRow,
+    employeeUuid,
+    monthKeys,
+    salaryAmount,
+    clear: Boolean(clear),
+    sessionUserEmail: sessionUser?.email || "",
+  });
+
+  if (!directRes?.handled) {
+    const err = new Error("Salary forecast overrides are only supported in relational mode.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  await invalidateSalariesCache(masterSheetId, clientSheetId, { skipRecomputeFlush: true });
+  const targetLabel = employeeName || "employee";
+  const monthDesc = (directRes.updatedMonths || monthKeys).join(", ");
+  scheduleWaitUntil_(
+    () =>
+      logPmaActivity({
+        clientName: clientName || "Client",
+        category: "SALARIES",
+        userEmail: sessionUser?.email || "unknown",
+        action: clear ? "RESET_SALARY_FORECAST_OVERRIDE" : "UPDATE_SALARY_FORECAST_OVERRIDE",
+        summary: clear
+          ? `Reset salary forecast for ${targetLabel} (${clientName || "Client"})`
+          : `Updated salary forecast for ${targetLabel} (${clientName || "Client"})`,
+        details: clear
+          ? `Reset edited salary forecast for ${targetLabel} across ${monthDesc}`
+          : `Updated salary forecast for ${targetLabel} to ${salaryAmount} across ${monthDesc}`,
+      }).catch(() => { }),
+    25
+  );
+
+  return { success: true, ...directRes };
+}
+
 export async function saveDividendsData({
   clientSheetId,
   masterSheetId,
@@ -1213,6 +1288,7 @@ export function findForecastOnlyEmployeesInMonth_({
   contractorsRows = [],
   outgoingsMonthColIdx = -1,
   excludeEmployeeNames = null,
+  employeeMetaBySlot = [],
 }) {
   const results = [];
   let actualEmployeeCount = 0;
@@ -1272,8 +1348,10 @@ export function findForecastOnlyEmployeesInMonth_({
     const parsedStart = parseSheetDate(empRow[4]);
     const parsedEnd = parseSheetDate(empRow[5]);
 
+    const slotMeta = Array.isArray(employeeMetaBySlot) ? employeeMetaBySlot[i] : null;
     results.push({
-      sheetRow: 4 + i,
+      sheetRow: slotMeta ? slotMeta.sheetRow : (4 + i),
+      ...(slotMeta?.employeeUuid ? { employeeUuid: slotMeta.employeeUuid } : {}),
       name,
       role: String(empRow[1] || "").trim(),
       startDate: parsedStart ? toSheetDateFormat(parsedStart) : String(empRow[4] || "").trim(),
@@ -1329,12 +1407,12 @@ export async function applySalaryForecastResolution_({
   let effectiveSheets = sheets || null;
 
   if (resolutionAction === "zero_out") {
-    if (!colStartLetter) throw new Error("colStartLetter is required to zero out monthly actuals.");
+    if (!colStartLetter && !monthKey) throw new Error("colStartLetter or monthKey is required to zero out monthly actuals.");
     await saveSalaryAmountOverride({
       masterSheetId: masterSheetId || clientSheetId,
       clientSheetId,
       clientName: clientName || "Client",
-      sheetRow: rowNum,
+      sheetRow: Number.isNaN(rowNum) ? null : rowNum,
       employeeUuid: employeeUuid || null,
       employeeName: employeeName || "",
       colLetterStart: colStartLetter,
@@ -1345,7 +1423,7 @@ export async function applySalaryForecastResolution_({
     return {
       success: true,
       resolutionAction,
-      message: `Zeroed out ${monthLabel || "month"} actuals for row ${rowNum}.`,
+      message: `Zeroed out ${monthLabel || "month"} actuals${!Number.isNaN(rowNum) ? ` for row ${rowNum}` : employeeName ? ` for ${employeeName}` : ""}.`,
     };
   }
 

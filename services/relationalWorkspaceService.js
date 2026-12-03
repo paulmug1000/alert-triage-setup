@@ -102,7 +102,8 @@ import {
   saveVirtualTabGrid_,
 } from "./masterEngineService.js";
 import { scheduleBackgroundClientRecompute_ } from "./masterEngineRecomputeService.js";
-import { upsertTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { upsertTenantKeyInfo, loadTenantKeyInfo, computeFyCalendar, MONTHLY_36_BAND_COLS } from "./tenantKeyInfoService.js";
+import { computePayrollTaxesForMonthlySalary, isEmployeeActiveInMonth } from "./calcEngine/salariesCalc.js";
 import {
   detectJobFormulaConflicts_,
   buildFormulaOverrideWarningResponse,
@@ -683,7 +684,28 @@ export async function loadClientYmLookups_(sbCtx, supabase) {
     ...(nbRec?.outgoings_rollups && Object.keys(nbRec.outgoings_rollups).length > 0 ? { _outgoingsRollups: nbRec.outgoings_rollups } : {}),
     ...(nbRec?.budget_rollups && Object.keys(nbRec.budget_rollups).length > 0 ? { _budgetRollups: nbRec.budget_rollups } : {}),
   };
-  const lookups = buildClientHeaderYmLookups({ rollups });
+  let lookups = buildClientHeaderYmLookups({ rollups });
+  if (lookups.Outgoings.colToYm.size === 0 || lookups.Salaries.baseColToYm.size === 0) {
+    const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
+    const cal = tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date) : null;
+    if (cal?.months?.length) {
+      if (!rollups._outgoingsRollups) {
+        const outRow0 = {};
+        for (let i = 0; i < cal.months.length && i < MONTHLY_36_BAND_COLS.length; i++) {
+          outRow0[String(MONTHLY_36_BAND_COLS[i])] = cal.months[i].startSerial;
+        }
+        rollups._outgoingsRollups = { rows: { "0": outRow0 } };
+      }
+      if (!rollups._salariesRollups) {
+        const salRow0 = {};
+        for (let i = 0; i < cal.months.length && i < 36; i++) {
+          salRow0[String(11 + i * 7)] = cal.months[i].startSerial;
+        }
+        rollups._salariesRollups = { rows: { "0": salRow0 } };
+      }
+      lookups = buildClientHeaderYmLookups({ rollups });
+    }
+  }
   if (lookups.Outgoings.colToYm.size > 0 || lookups.Salaries.baseColToYm.size > 0) {
     _ymLookupsCache.set(cacheKey, {
       expiresAt: Date.now() + YM_LOOKUPS_CACHE_TTL_MS,
@@ -838,6 +860,86 @@ export function hydrateEntityFormulasAndNotes_(record, { entityType, ymLookup = 
   return { customFormulas, cellNotes };
 }
 
+const YM_KEY_RE = /^\d{4}-\d{2}$/;
+const SALARIES_FORECAST_SUBCOL_KEYS = [
+  "salary",
+  "ee_nic",
+  "er_nic",
+  "student_loan",
+  "ee_pension",
+  "er_pension",
+  "paye",
+];
+
+function readForecastOverrideMonths_(rawScalars) {
+  const out = {};
+  const src = rawScalars && typeof rawScalars === "object" ? rawScalars._forecastOverrideMonths : null;
+  if (!src || typeof src !== "object" || Array.isArray(src)) return out;
+  for (const [k, v] of Object.entries(src)) {
+    if (PROTOTYPE_KEYS.has(k) || !YM_KEY_RE.test(k)) continue;
+    if (v && typeof v === "object" && !Array.isArray(v)) {
+      out[k] = { ...v };
+    }
+  }
+  return out;
+}
+
+function writeForecastOverrideMonths_(rawScalars, mapObj) {
+  if (!rawScalars || typeof rawScalars !== "object") return;
+  const clean = {};
+  for (const [k, v] of Object.entries(mapObj || {})) {
+    if (PROTOTYPE_KEYS.has(k) || !YM_KEY_RE.test(k)) continue;
+    if (v && typeof v === "object" && !Array.isArray(v)) {
+      clean[k] = v;
+    }
+  }
+  if (Object.keys(clean).length > 0) {
+    rawScalars._forecastOverrideMonths = clean;
+  } else {
+    delete rawScalars._forecastOverrideMonths;
+  }
+}
+
+function roundTwoDec_(val) {
+  const r = Math.round((Number(val) || 0) * 100) / 100;
+  return r === 0 ? 0 : r;
+}
+
+function buildAutoCalculatedSalaryAmounts_(salaryNum, { hasStudentLoan, hasPension }, payrollTaxTables, ukTaxYearCode) {
+  const res = computePayrollTaxesForMonthlySalary(
+    salaryNum,
+    { hasStudentLoan, hasPension },
+    payrollTaxTables,
+    ukTaxYearCode
+  );
+  return [
+    roundTwoDec_(res.salary),
+    roundTwoDec_(res.ee_nic),
+    roundTwoDec_(res.er_nic),
+    roundTwoDec_(res.student_loan),
+    roundTwoDec_(res.ee_pension),
+    roundTwoDec_(res.er_pension),
+    roundTwoDec_(res.paye),
+  ];
+}
+
+function cloneSalariesLookupWithMonth_(salLookup, startColIdx, ym) {
+  const colToKey = new Map(salLookup?.colToKey instanceof Map ? salLookup.colToKey : []);
+  const keyToCol = new Map(salLookup?.keyToCol instanceof Map ? salLookup.keyToCol : []);
+  const baseColToYm = new Map(salLookup?.baseColToYm instanceof Map ? salLookup.baseColToYm : []);
+  const baseYmToCol = new Map(salLookup?.baseYmToCol instanceof Map ? salLookup.baseYmToCol : []);
+  if (Number.isInteger(startColIdx) && startColIdx >= 11 && ym && YM_KEY_RE.test(ym)) {
+    if (!baseColToYm.has(startColIdx)) baseColToYm.set(startColIdx, ym);
+    if (!baseYmToCol.has(ym)) baseYmToCol.set(ym, startColIdx);
+    for (let sub = 0; sub < SALARIES_FORECAST_SUBCOL_KEYS.length; sub++) {
+      const semKey = `${ym}:${SALARIES_FORECAST_SUBCOL_KEYS[sub]}`;
+      if (!colToKey.has(startColIdx + sub)) colToKey.set(startColIdx + sub, semKey);
+      if (!keyToCol.has(semKey)) keyToCol.set(semKey, startColIdx + sub);
+    }
+  }
+  return { colToKey, keyToCol, baseColToYm, baseYmToCol };
+}
+
 export async function saveEmployeeDataDirect({
   masterSheetId,
   clientSheetId,
@@ -859,15 +961,6 @@ export async function saveEmployeeDataDirect({
     entityUuid: employeeUuid,
     fallbackRowNum: sheetRow,
   });
-  let rowNum = parseInt(anchor.rowNum ?? sheetRow, 10);
-  if ((!rowNum || Number.isNaN(rowNum)) && !employeeUuid) {
-    const allocated = await allocateSheetRowsAtomic(sbCtx, "salaries", 1, 4, 53);
-    rowNum = allocated[0];
-  }
-  if (!rowNum || rowNum < 4 || rowNum > 53) {
-    throw new Error("sheetRow must be between 4 and 53.");
-  }
-
   const supabase = getSupabaseAdmin();
   let existing = null;
   if (anchor?.resolved && anchor.entityUuid && UUID_REGEX.test(anchor.entityUuid)) {
@@ -880,24 +973,37 @@ export async function saveEmployeeDataDirect({
     if (error) throw new Error(`Failed loading employee ${anchor.entityUuid}: ${error.message}`);
     existing = data;
   }
-  if (!existing) {
+  let rowNum = parseInt(anchor.rowNum ?? existing?.sheet_row_num ?? sheetRow, 10);
+  if ((!rowNum || Number.isNaN(rowNum)) && !employeeUuid && !existing) {
+    const allocated = await allocateSheetRowsAtomic(sbCtx, "salaries", 1, 4, 53);
+    rowNum = allocated[0];
+  }
+  if (Number.isInteger(rowNum) && (rowNum < 4 || rowNum > 53)) {
+    throw new Error("sheetRow must be between 4 and 53.");
+  }
+  if (!existing && (!rowNum || Number.isNaN(rowNum))) {
+    throw new Error("sheetRow must be between 4 and 53.");
+  }
+  const effectiveSheetRow = Number.isInteger(rowNum) ? rowNum : null;
+  if (!existing && effectiveSheetRow !== null) {
     const { data, error: fetchErr } = await supabase
       .from("pulse_employees")
       .select("*")
       .eq("client_id", sbCtx.clientId)
-      .eq("sheet_row_num", rowNum)
+      .eq("sheet_row_num", effectiveSheetRow)
       .maybeSingle();
-    if (fetchErr) throw new Error(`Failed loading employee row ${rowNum}: ${fetchErr.message}`);
+    if (fetchErr) throw new Error(`Failed loading employee row ${effectiveSheetRow}: ${fetchErr.message}`);
     existing = data;
   }
 
   const ymLookups = await loadClientYmLookups_(sbCtx, supabase);
+  let salLookup = ymLookups.Salaries;
   const rawScalars = existing?.raw_scalars && typeof existing.raw_scalars === "object" ? { ...existing.raw_scalars } : {};
   const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(existing, {
     entityType: "employee",
-    ymLookup: ymLookups.Salaries,
+    ymLookup: salLookup,
   });
-  const r0 = rowNum - 1;
+  const r0 = effectiveSheetRow !== null ? effectiveSheetRow - 1 : 0;
 
   const colInputs = [
     formatTextForSheetUserEntered(sanitizeFormulaInput(employeeData.name || "")),
@@ -927,20 +1033,75 @@ export async function saveEmployeeDataDirect({
     notesChanged = true;
   }
 
+  const normalizedName = stripSheetTextEscape(String(rawScalars["0"] ?? employeeData.name ?? "")).trim();
+  const normalizedRole = stripSheetTextEscape(String(rawScalars["1"] ?? employeeData.role ?? "")).trim();
+  const nextStudentLoanPlan = String(rawScalars["7"] ?? employeeData.studentLoan ?? "").trim();
+  const nextPensionPct = String(rawScalars["8"] ?? employeeData.pension ?? "").trim();
+
+  let monthlyOverrides = existing?.monthly_overrides ? { ...existing.monthly_overrides } : {};
+  let monthlyYmOverrides = existing?.monthly_ym_overrides
+    ? { ...existing.monthly_ym_overrides }
+    : convertSalariesColMapToSemanticMap(monthlyOverrides, salLookup);
+
+  const fcOvMap = readForecastOverrideMonths_(rawScalars);
+  if (existing && Object.keys(fcOvMap).length > 0) {
+    monthlyOverrides = resolveSemanticSalariesColMap_(existing, "monthly_ym_overrides", "monthly_overrides", salLookup);
+    const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
+    const fyCalendar = computeFyCalendar(tki?.fy_start_date);
+    const hasStudentLoan = nextStudentLoanPlan.toLowerCase() === "yes";
+    const hasPension = nextPensionPct.toLowerCase() !== "no";
+
+    for (const [ym, meta] of Object.entries(fcOvMap)) {
+      const mInfo = fyCalendar?.monthByYm?.get(ym) || null;
+      const startColIdx = salLookup.baseYmToCol.get(ym) ?? (Number.isInteger(mInfo?.index) ? 11 + mInfo.index * 7 : undefined);
+      if (!Number.isInteger(startColIdx) || startColIdx < 11) continue;
+      salLookup = cloneSalariesLookupWithMonth_(salLookup, startColIdx, ym);
+
+      const hasAnyExistingCell = SALARIES_FORECAST_SUBCOL_KEYS.some((_, k) => {
+        const colKey = String(startColIdx + k);
+        const v = monthlyOverrides[colKey];
+        const f = customFormulas[colKey];
+        return (v !== undefined && v !== null && String(v).trim() !== "") || (typeof f === "string" && f.trim().startsWith("="));
+      });
+      if (!hasAnyExistingCell) {
+        delete fcOvMap[ym];
+        continue;
+      }
+
+      const salNum = Number.isFinite(Number(meta?.salary))
+        ? Number(meta.salary)
+        : parseNullableNumeric_(monthlyOverrides[String(startColIdx)]);
+      if (salNum === null || !Number.isFinite(salNum) || salNum < 0) continue;
+
+      const amounts7 = buildAutoCalculatedSalaryAmounts_(
+        salNum,
+        { hasStudentLoan, hasPension },
+        tki?.payroll_tax_tables || {},
+        mInfo?.ukTaxYearCode || ""
+      );
+      for (let k = 0; k < 7; k++) {
+        const colIdx = startColIdx + k;
+        applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, amounts7[k], {
+          preserveFormulaEscape: true,
+        });
+      }
+    }
+    writeForecastOverrideMonths_(rawScalars, fcOvMap);
+    monthlyYmOverrides = convertSalariesColMapToSemanticMap(monthlyOverrides, salLookup);
+  }
+
   const split = splitEntityFormulasAndNotes({
     entityType: "employee",
     record: { custom_formulas: customFormulas, cell_notes: cellNotes },
     tabName: "Salaries",
-    colToYm: ymLookups.Salaries.colToKey,
+    colToYm: salLookup.colToKey,
   });
 
-  const normalizedName = stripSheetTextEscape(String(rawScalars["0"] ?? employeeData.name ?? "")).trim();
-  const normalizedRole = stripSheetTextEscape(String(rawScalars["1"] ?? employeeData.role ?? "")).trim();
   const payload = {
     client_id: sbCtx.clientId,
     client_name: sbCtx.clientName,
-    sort_order: existing?.sort_order ?? rowNum - 4,
-    sheet_row_num: rowNum,
+    sort_order: existing?.sort_order ?? (effectiveSheetRow !== null ? effectiveSheetRow - 4 : 0),
+    sheet_row_num: effectiveSheetRow,
     employee_name: normalizedName,
     role_title: normalizedRole,
     fte_salary: parseNumericOrDefault_(rawScalars["2"] ?? employeeData.fteSalary, 0),
@@ -948,14 +1109,14 @@ export async function saveEmployeeDataDirect({
     start_date: formatExcelSerialOrDateText_(rawScalars["4"] ?? employeeData.startDate),
     end_date: formatExcelSerialOrDateText_(rawScalars["5"] ?? employeeData.endDate),
     delivery_pct: parseDeliveryFraction_(rawScalars["6"] ?? employeeData.deliveryPct, 0),
-    student_loan_plan: String(rawScalars["7"] ?? employeeData.studentLoan ?? "").trim(),
-    pension_pct: String(rawScalars["8"] ?? employeeData.pension ?? "").trim(),
-    monthly_overrides: existing?.monthly_overrides || {},
+    student_loan_plan: nextStudentLoanPlan,
+    pension_pct: nextPensionPct,
+    monthly_overrides: monthlyOverrides,
     monthly_forecasts: existing?.monthly_forecasts || {},
     monthly_effective: existing?.monthly_effective || {},
-    monthly_ym_overrides: existing?.monthly_ym_overrides || convertSalariesColMapToSemanticMap(existing?.monthly_overrides || {}, ymLookups.Salaries),
-    monthly_ym_forecasts: existing?.monthly_ym_forecasts || convertSalariesColMapToSemanticMap(existing?.monthly_forecasts || {}, ymLookups.Salaries),
-    monthly_ym_effective: existing?.monthly_ym_effective || convertSalariesColMapToSemanticMap(existing?.monthly_effective || {}, ymLookups.Salaries),
+    monthly_ym_overrides: monthlyYmOverrides,
+    monthly_ym_forecasts: existing?.monthly_ym_forecasts || convertSalariesColMapToSemanticMap(existing?.monthly_forecasts || {}, salLookup),
+    monthly_ym_effective: existing?.monthly_ym_effective || convertSalariesColMapToSemanticMap(existing?.monthly_effective || {}, salLookup),
     raw_scalars: rawScalars,
     custom_formulas: customFormulas,
     cell_notes: cellNotes,
@@ -977,7 +1138,286 @@ export async function saveEmployeeDataDirect({
     notesChangedTabs: notesChanged ? ["Salaries"] : [],
   });
 
-  return { handled: true, success: true, sheetRow: rowNum, employeeUuid: savedUuid, message: "Employee updated successfully." };
+  return { handled: true, success: true, sheetRow: effectiveSheetRow, employeeUuid: savedUuid, message: "Employee updated successfully." };
+}
+
+export async function saveSalaryForecastOverrideDirect({
+  masterSheetId,
+  clientSheetId,
+  clientName,
+  sheetRow,
+  employeeUuid = null,
+  monthKeys = [],
+  salaryAmount = null,
+  clear = false,
+  sessionUserEmail = "",
+}) {
+  if (!clientSheetId && !masterSheetId) return { handled: false };
+  const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId || masterSheetId, clientName });
+  if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
+
+  const dedupedMonthKeys = [];
+  const seenMonthKeys = new Set();
+  for (const rawKey of Array.isArray(monthKeys) ? monthKeys : []) {
+    const k = String(rawKey || "").trim();
+    if (!YM_KEY_RE.test(k)) {
+      const err = new Error("Invalid month key format. Expected YYYY-MM.");
+      err.statusCode = 400;
+      throw err;
+    }
+    if (!seenMonthKeys.has(k)) {
+      seenMonthKeys.add(k);
+      dedupedMonthKeys.push(k);
+    }
+  }
+  if (dedupedMonthKeys.length === 0 || dedupedMonthKeys.length > 36) {
+    const err = new Error("Between 1 and 36 valid month keys are required.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let roundedSalary = null;
+  if (!clear) {
+    if (salaryAmount === null || salaryAmount === undefined || String(salaryAmount).trim() === "") {
+      const err = new Error("Monthly salary amount is required.");
+      err.statusCode = 400;
+      throw err;
+    }
+    if (typeof salaryAmount === "string" && salaryAmount.trim().startsWith("=")) {
+      const err = new Error("Please enter a numeric salary amount.");
+      err.statusCode = 400;
+      throw err;
+    }
+    let parsedSalary = NaN;
+    if (typeof salaryAmount === "number") {
+      parsedSalary = salaryAmount;
+    } else {
+      const cleaned = String(salaryAmount).replace(/[£$€,\s]/g, "").trim();
+      if (/^-?\d+(?:\.\d+)?$/.test(cleaned)) {
+        parsedSalary = Number(cleaned);
+      }
+    }
+    if (!Number.isFinite(parsedSalary) || parsedSalary < 0 || parsedSalary > 10_000_000) {
+      const err = new Error("Monthly salary must be a valid non-negative number up to 10,000,000.");
+      err.statusCode = 400;
+      throw err;
+    }
+    roundedSalary = roundTwoDec_(parsedSalary);
+  }
+
+  const anchor = await resolveAuthoritativeInputAnchor({
+    spreadsheetId: clientSheetId || masterSheetId,
+    clientName: sbCtx.clientName,
+    entityType: "employee",
+    entityUuid: employeeUuid,
+    fallbackRowNum: sheetRow,
+  });
+  const rowNum = parseInt(anchor.rowNum ?? sheetRow, 10);
+  if (!rowNum || rowNum < 4 || rowNum > 53) {
+    const err = new Error("Employee row reference must be between 4 and 53.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const supabase = getSupabaseAdmin();
+  let existing = null;
+  if (anchor?.resolved && anchor.entityUuid && UUID_REGEX.test(anchor.entityUuid)) {
+    const { data, error } = await supabase
+      .from("pulse_employees")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", anchor.entityUuid)
+      .maybeSingle();
+    if (error) throw new Error(`Failed loading employee ${anchor.entityUuid}: ${error.message}`);
+    existing = data;
+  }
+  if (!existing) {
+    const { data, error: fetchErr } = await supabase
+      .from("pulse_employees")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .eq("sheet_row_num", rowNum)
+      .maybeSingle();
+    if (fetchErr) throw new Error(`Failed loading employee row ${rowNum}: ${fetchErr.message}`);
+    existing = data;
+  }
+  if (!existing?.id) {
+    const err = new Error("Employee not found.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const [ymLookups, tki] = await Promise.all([
+    loadClientYmLookups_(sbCtx, supabase),
+    loadTenantKeyInfo(sbCtx.clientId, { supabase }),
+  ]);
+  const fyCalendar = computeFyCalendar(tki?.fy_start_date);
+  let salLookup = ymLookups.Salaries;
+
+  const monthlyOverrides = resolveSemanticSalariesColMap_(existing, "monthly_ym_overrides", "monthly_overrides", salLookup);
+  const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(existing, {
+    entityType: "employee",
+    ymLookup: salLookup,
+  });
+  const rawScalars = existing?.raw_scalars && typeof existing.raw_scalars === "object" ? { ...existing.raw_scalars } : {};
+  const forecastMap = readForecastOverrideMonths_(rawScalars);
+  const r0 = rowNum - 1;
+
+  const hasStudentLoan = String(existing.student_loan_plan ?? "").trim().toLowerCase() === "yes";
+  const hasPension = String(existing.pension_pct ?? "").trim().toLowerCase() !== "no";
+  const fteSalaryVal = parseNumericOrDefault_(existing.fte_salary ?? rawScalars["2"], 0);
+  const fteVal = parseNumericOrDefault_(existing.fte ?? rawScalars["3"], 1);
+  const isSingleMonth = dedupedMonthKeys.length === 1;
+  const nowIso = new Date().toISOString();
+
+  const updatedMonths = [];
+  const skippedActualMonths = [];
+  const skippedInactiveMonths = [];
+  const skippedOutOfRangeMonths = [];
+
+  for (const ym of dedupedMonthKeys) {
+    const mInfo = fyCalendar?.monthByYm?.get(ym) || null;
+    const startColIdx = salLookup.baseYmToCol.get(ym) ?? (Number.isInteger(mInfo?.index) ? 11 + mInfo.index * 7 : undefined);
+    if (!Number.isInteger(startColIdx) || startColIdx < 11 || startColIdx + 6 > 263 || !mInfo) {
+      if (isSingleMonth) {
+        const err = new Error(`Month ${ym} is outside the forecast window.`);
+        err.statusCode = 400;
+        throw err;
+      }
+      skippedOutOfRangeMonths.push(ym);
+      continue;
+    }
+
+    salLookup = cloneSalariesLookupWithMonth_(salLookup, startColIdx, ym);
+
+    const hasExistingOv = SALARIES_FORECAST_SUBCOL_KEYS.some((_, k) => {
+      const colKey = String(startColIdx + k);
+      const v = monthlyOverrides[colKey];
+      const f = customFormulas[colKey];
+      return (v !== undefined && v !== null && String(v).trim() !== "") || (typeof f === "string" && f.trim().startsWith("="));
+    });
+    const isExistingFcOv = Object.prototype.hasOwnProperty.call(forecastMap, ym);
+
+    if (hasExistingOv && !isExistingFcOv) {
+      if (isSingleMonth) {
+        const err = new Error("Cannot change salary forecast for a month that already has actuals.");
+        err.statusCode = 400;
+        throw err;
+      }
+      skippedActualMonths.push(ym);
+      continue;
+    }
+
+    const activeInMonth = isEmployeeActiveInMonth(existing, mInfo);
+    const hasForecastAmt = Number(existing.monthly_ym_forecasts?.[`${ym}:salary`] || 0) > 0 || fteSalaryVal * fteVal > 0;
+    if (!clear && !(activeInMonth && hasForecastAmt) && !isExistingFcOv) {
+      if (isSingleMonth) {
+        const err = new Error("Employee is not active in this month.");
+        err.statusCode = 400;
+        throw err;
+      }
+      skippedInactiveMonths.push(ym);
+      continue;
+    }
+
+    if (clear) {
+      if (!isExistingFcOv) {
+        continue;
+      }
+      for (let k = 0; k < 7; k++) {
+        const colIdx = startColIdx + k;
+        applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, "", {
+          preserveFormulaEscape: true,
+        });
+      }
+      delete forecastMap[ym];
+      updatedMonths.push(ym);
+    } else {
+      const amounts7 = buildAutoCalculatedSalaryAmounts_(
+        roundedSalary,
+        { hasStudentLoan, hasPension },
+        tki?.payroll_tax_tables || {},
+        mInfo.ukTaxYearCode
+      );
+      for (let k = 0; k < 7; k++) {
+        const colIdx = startColIdx + k;
+        applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, amounts7[k], {
+          preserveFormulaEscape: true,
+        });
+      }
+      forecastMap[ym] = {
+        salary: roundedSalary,
+        updatedAt: nowIso,
+        updatedBy: String(sessionUserEmail || "").trim(),
+      };
+      updatedMonths.push(ym);
+    }
+  }
+
+  if (updatedMonths.length === 0) {
+    if (clear) {
+      return {
+        handled: true,
+        success: true,
+        employeeUuid: existing.id,
+        sheetRow: rowNum,
+        updatedMonths: [],
+        skippedActualMonths,
+        skippedInactiveMonths,
+        skippedOutOfRangeMonths,
+        cleared: true,
+        message: "No edited forecast months to reset.",
+      };
+    }
+    const reason =
+      skippedActualMonths.length > 0 && skippedInactiveMonths.length === 0
+        ? "All selected months already have actuals."
+        : skippedInactiveMonths.length > 0 && skippedActualMonths.length === 0
+          ? "Employee is not active in any of the selected months."
+          : "No eligible forecast months were found to update.";
+    const err = new Error(reason);
+    err.statusCode = 400;
+    throw err;
+  }
+
+  writeForecastOverrideMonths_(rawScalars, forecastMap);
+  const split = splitEntityFormulasAndNotes({
+    entityType: "employee",
+    record: { custom_formulas: customFormulas, cell_notes: cellNotes },
+    tabName: "Salaries",
+    colToYm: salLookup.colToKey,
+  });
+
+  const { error } = await supabase
+    .from("pulse_employees")
+    .update({
+      monthly_overrides: monthlyOverrides,
+      monthly_ym_overrides: convertSalariesColMapToSemanticMap(monthlyOverrides, salLookup),
+      raw_scalars: rawScalars,
+      custom_formulas: customFormulas,
+      cell_notes: cellNotes,
+      field_formulas: split.fieldFormulas,
+      field_notes: split.fieldNotes,
+    })
+    .eq("id", existing.id)
+    .eq("client_id", sbCtx.clientId);
+  if (error) throw new Error(`Failed updating salary forecast override: ${error.message}`);
+
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"]);
+  return {
+    handled: true,
+    success: true,
+    employeeUuid: existing.id,
+    sheetRow: rowNum,
+    updatedMonths,
+    skippedActualMonths,
+    skippedInactiveMonths,
+    skippedOutOfRangeMonths,
+    cleared: Boolean(clear),
+    message: clear
+      ? `Reset salary forecast for ${updatedMonths.length} month${updatedMonths.length === 1 ? "" : "s"}.`
+      : `Updated salary forecast for ${updatedMonths.length} month${updatedMonths.length === 1 ? "" : "s"}.`,
+  };
 }
 
 export async function saveSalaryAmountOverrideDirect({
@@ -1002,12 +1442,27 @@ export async function saveSalaryAmountOverrideDirect({
     entityUuid: employeeUuid,
     fallbackRowNum: sheetRow,
   });
-  const rowNum = parseInt(anchor.rowNum ?? sheetRow, 10);
-  if (!rowNum || rowNum < 4 || rowNum > 53) {
+  const supabase = getSupabaseAdmin();
+  let existing = null;
+  if (anchor?.resolved && anchor.entityUuid && UUID_REGEX.test(anchor.entityUuid)) {
+    const { data, error } = await supabase
+      .from("pulse_employees")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", anchor.entityUuid)
+      .maybeSingle();
+    if (error) throw new Error(`Failed loading employee ${anchor.entityUuid}: ${error.message}`);
+    existing = data;
+  }
+  const rawRowNum = anchor.rowNum ?? existing?.sheet_row_num ?? sheetRow;
+  const rowNum = rawRowNum !== null && rawRowNum !== undefined && rawRowNum !== "" ? parseInt(rawRowNum, 10) : NaN;
+  if (!Number.isNaN(rowNum) && (rowNum < 4 || rowNum > 53)) {
+    throw new Error("sheetRow must be between 4 and 53.");
+  }
+  if (!existing && Number.isNaN(rowNum) && !employeeName) {
     throw new Error("sheetRow must be between 4 and 53.");
   }
 
-  const supabase = getSupabaseAdmin();
   const ymLookups = await loadClientYmLookups_(sbCtx, supabase);
   const cleanMonthKey = monthKey ? String(monthKey).trim() : "";
   const resolvedFromYm =
@@ -1029,18 +1484,7 @@ export async function saveSalaryAmountOverrideDirect({
     throw new Error("Invalid salary override column range.");
   }
 
-  let existing = null;
-  if (anchor?.resolved && anchor.entityUuid && UUID_REGEX.test(anchor.entityUuid)) {
-    const { data, error } = await supabase
-      .from("pulse_employees")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .eq("id", anchor.entityUuid)
-      .maybeSingle();
-    if (error) throw new Error(`Failed loading employee ${anchor.entityUuid}: ${error.message}`);
-    existing = data;
-  }
-  if (!existing) {
+  if (!existing && !Number.isNaN(rowNum)) {
     const { data, error: fetchErr } = await supabase
       .from("pulse_employees")
       .select("*")
@@ -1062,7 +1506,7 @@ export async function saveSalaryAmountOverrideDirect({
     );
     if (matches.length === 1) existing = matches[0];
   }
-  if (!existing && rowNum >= 4 && rowNum <= 53) {
+  if (!existing && !Number.isNaN(rowNum) && rowNum >= 4 && rowNum <= 53) {
     const cleanName = stripSheetTextEscape(sanitizeFormulaInput(String(employeeName || "").trim()));
     const { data: inserted, error: insErr } = await supabase
       .from("pulse_employees")
@@ -1086,12 +1530,22 @@ export async function saveSalaryAmountOverrideDirect({
     entityType: "employee",
     ymLookup: ymLookups.Salaries,
   });
-  const r0 = rowNum - 1;
+  const r0 = !Number.isNaN(rowNum) ? rowNum - 1 : 0;
 
   for (let i = 0; i < amounts.length; i++) {
     const colIdx = startColIdx + i;
     const rawV = sanitizeFormulaInput(amounts[i] === null || amounts[i] === undefined ? "" : amounts[i]);
     applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, rawV, { preserveFormulaEscape: true });
+  }
+
+  const resolvedYm = cleanMonthKey || ymLookups.Salaries.baseColToYm.get(startColIdx) || null;
+  const existingFcMap = readForecastOverrideMonths_(existing.raw_scalars);
+  let rawScalarsUpdate = null;
+  if (resolvedYm && Object.prototype.hasOwnProperty.call(existingFcMap, resolvedYm)) {
+    const nextRawScalars = existing?.raw_scalars && typeof existing.raw_scalars === "object" ? { ...existing.raw_scalars } : {};
+    delete existingFcMap[resolvedYm];
+    writeForecastOverrideMonths_(nextRawScalars, existingFcMap);
+    rawScalarsUpdate = nextRawScalars;
   }
 
   const split = splitEntityFormulasAndNotes({
@@ -1106,6 +1560,7 @@ export async function saveSalaryAmountOverrideDirect({
     .update({
       monthly_overrides: monthlyOverrides,
       monthly_ym_overrides: convertSalariesColMapToSemanticMap(monthlyOverrides, ymLookups.Salaries),
+      ...(rawScalarsUpdate ? { raw_scalars: rawScalarsUpdate } : {}),
       custom_formulas: customFormulas,
       cell_notes: cellNotes,
       field_formulas: split.fieldFormulas,
@@ -1119,7 +1574,7 @@ export async function saveSalaryAmountOverrideDirect({
     handled: true,
     success: true,
     employeeUuid: existing.id,
-    monthKey: cleanMonthKey || ymLookups.Salaries.baseColToYm.get(startColIdx) || null,
+    monthKey: resolvedYm,
     message: "Salary amount override saved.",
   };
 }
@@ -2517,7 +2972,7 @@ export async function syncOutgoingsContractorEntriesForCells_(supabase, sbCtx, y
   }
 }
 
-async function recomputeMakingUpCosNotesForCols_(supabase, sbCtx, ymLookups, touchedColIndices = []) {
+export async function recomputeMakingUpCosNotesForCols_(supabase, sbCtx, ymLookups, touchedColIndices = []) {
   const uniqueCols = [...new Set((touchedColIndices || []).filter((c) => OUTGOINGS_MONTHLY_COL_SET.has(c)))];
   if (uniqueCols.length === 0) return { updatedCosCells: {}, cosNoteChanged: false };
 

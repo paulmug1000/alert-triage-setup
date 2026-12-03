@@ -1910,7 +1910,7 @@ async function saveClientSettingsRelational_({
     loadTenantKeyInfo(sbCtx.clientId, { bypassCache: true, supabase: sb }),
     sb
       .from("pulse_master_sync_configs")
-      .select("master_key_info_grid, data_chg_alert_grid, inv_app_list_meta, jnl_app_list_meta, crm_list_config, crm_comp_controls")
+      .select("master_key_info_grid, data_chg_alert_grid, inv_app_list_meta, jnl_app_list_meta, crm_list_config, crm_comp_controls, inv_comp_controls, dir_comp_controls")
       .eq("client_id", sbCtx.clientId)
       .maybeSingle(),
     sb
@@ -2665,6 +2665,45 @@ async function saveClientSettingsRelational_({
   if (jnlMetaChanged && nextJnlMeta) syncPatch.jnl_app_list_meta = nextJnlMeta;
   if (crmListConfigChanged && nextCrmListConfig) syncPatch.crm_list_config = nextCrmListConfig;
   if (crmCompControlsChanged && nextCrmCompControls) syncPatch.crm_comp_controls = nextCrmCompControls;
+
+  const toControlMonthsVal_ = (raw) => {
+    const s = String(raw ?? "").trim();
+    if (!s) return "";
+    const n = Number(s);
+    return Number.isFinite(n) ? n : s;
+  };
+  if (
+    settings.automation?.invoices?.monthsForOthers !== undefined &&
+    Array.isArray(syncCfg.inv_comp_controls?.headerRows?.[1])
+  ) {
+    syncPatch.inv_comp_controls = {
+      ...syncCfg.inv_comp_controls,
+      headerRows: syncCfg.inv_comp_controls.headerRows.map((row, idx) => {
+        if (idx === 1 && Array.isArray(row)) {
+          const copy = [...row];
+          copy[0] = toControlMonthsVal_(automationConfig.invoices.monthsForOthers);
+          return copy;
+        }
+        return row;
+      }),
+    };
+  }
+  if (
+    settings.automation?.expenses?.monthsForOthers !== undefined &&
+    Array.isArray(syncCfg.dir_comp_controls?.headerRows?.[1])
+  ) {
+    syncPatch.dir_comp_controls = {
+      ...syncCfg.dir_comp_controls,
+      headerRows: syncCfg.dir_comp_controls.headerRows.map((row, idx) => {
+        if (idx === 1 && Array.isArray(row)) {
+          const copy = [...row];
+          copy[0] = toControlMonthsVal_(automationConfig.expenses.monthsForOthers);
+          return copy;
+        }
+        return row;
+      }),
+    };
+  }
 
   persistOps.push((async () => {
     const { error: syncUpdErr } = await sb

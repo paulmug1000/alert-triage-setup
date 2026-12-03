@@ -3229,6 +3229,66 @@ export async function syncRelationalJobCalcsOnlyFromGrids(
   };
 }
 
+function buildRetainerPeriodsByJobOffsetMap_(
+  retainerPeriods = [],
+  invoicesByJobId = new Map(),
+  expensesByJobId = new Map(),
+  { bridgeLayoutByTab = null, jobsByUuid = null } = {}
+) {
+  const retainerPeriodsByJobId = new Map();
+  const retainerPeriodsByJobOffset = new Map();
+  for (const p of retainerPeriods || []) {
+    if (!p?.job_id) continue;
+    if (!retainerPeriodsByJobId.has(p.job_id)) retainerPeriodsByJobId.set(p.job_id, []);
+    retainerPeriodsByJobId.get(p.job_id).push(p);
+  }
+  for (const [jobId, periods] of retainerPeriodsByJobId.entries()) {
+    periods.sort((a, b) => (Number(a.period_index) || 0) - (Number(b.period_index) || 0));
+    const tabName = jobsByUuid?.get(jobId)?.tab_type === "pipeline" ? "Pipeline" : "Confirmed";
+    const tabLayout = bridgeLayoutByTab?.[tabName] || null;
+    const invCountByPId = new Map();
+    const expCountByPId = new Map();
+    const minLayoutOffByPId = new Map();
+    for (const inv of invoicesByJobId.get(jobId) || []) {
+      const pId = inv?.retainer_period_id;
+      if (!pId) continue;
+      invCountByPId.set(pId, (invCountByPId.get(pId) || 0) + 1);
+      const lOff = Number(tabLayout?.get(`job_invoice:${inv.id}`)?.row_offset);
+      if (Number.isInteger(lOff) && lOff >= 1) {
+        const prev = minLayoutOffByPId.get(pId);
+        if (prev === undefined || lOff < prev) minLayoutOffByPId.set(pId, lOff);
+      }
+    }
+    for (const exp of expensesByJobId.get(jobId) || []) {
+      const pId = exp?.retainer_period_id;
+      if (!pId) continue;
+      expCountByPId.set(pId, (expCountByPId.get(pId) || 0) + 1);
+      const lOff = Number(tabLayout?.get(`job_expense:${exp.id}`)?.row_offset);
+      if (Number.isInteger(lOff) && lOff >= 1) {
+        const prev = minLayoutOffByPId.get(pId);
+        if (prev === undefined || lOff < prev) minLayoutOffByPId.set(pId, lOff);
+      }
+    }
+    let nextPeriodOff = 1;
+    for (const p of periods) {
+      const pIdx = Number(p.period_index);
+      const safePIdx = Number.isInteger(pIdx) && pIdx >= 0 ? pIdx : 0;
+      const maxItems = Math.max(invCountByPId.get(p.id) || 0, expCountByPId.get(p.id) || 0);
+      const rowSpan = Math.max(1, Math.ceil(maxItems / 3));
+      const layoutMinOff = minLayoutOffByPId.get(p.id);
+      const baseOff = Number.isInteger(layoutMinOff) && layoutMinOff >= 1
+        ? layoutMinOff
+        : Math.max(nextPeriodOff, safePIdx + 1);
+      for (let k = 0; k < rowSpan; k++) {
+        const key = `${jobId}:${baseOff + k}`;
+        if (!retainerPeriodsByJobOffset.has(key)) retainerPeriodsByJobOffset.set(key, p);
+      }
+      nextPeriodOff = Math.max(nextPeriodOff, baseOff) + rowSpan;
+    }
+  }
+  return { retainerPeriodsByJobId, retainerPeriodsByJobOffset };
+}
+
 /**
  * Fast relational identity lookup map for hydrating PMA & Portal job payloads with canonical UUIDs.
  */
@@ -3258,7 +3318,7 @@ export async function getClientRelationalJobsLookup(ctxOrClientName) {
     }),
     fetchAllRowsForClient_(supabase, "pulse_retainer_periods", ctx.clientId, {
       selectCols: "id, job_id, retainer_series_id, period_index, period_ym",
-    }).catch(() => []),
+    }),
   ]);
 
   const jobsByTabAndRow = new Map();
@@ -3269,25 +3329,30 @@ export async function getClientRelationalJobsLookup(ctxOrClientName) {
   }
 
   const invoicesByJobRowSlot = new Map();
+  const invoicesByJobId = new Map();
   for (const inv of invoices) {
     invoicesByJobRowSlot.set(`${inv.job_id}:${inv.row_offset}:${inv.slot_index}`, inv);
+    if (!invoicesByJobId.has(inv.job_id)) invoicesByJobId.set(inv.job_id, []);
+    invoicesByJobId.get(inv.job_id).push(inv);
   }
 
   const expensesByJobRowSlot = new Map();
+  const expensesByJobId = new Map();
   for (const exp of expenses) {
     expensesByJobRowSlot.set(`${exp.job_id}:${exp.row_offset}:${exp.slot_index}`, exp);
+    if (!expensesByJobId.has(exp.job_id)) expensesByJobId.set(exp.job_id, []);
+    expensesByJobId.get(exp.job_id).push(exp);
   }
 
   const seriesById = new Map();
   for (const s of series) seriesById.set(s.id, s);
 
-  const retainerPeriodsByJobId = new Map();
-  const retainerPeriodsByJobOffset = new Map();
-  for (const p of retainerPeriods || []) {
-    if (!retainerPeriodsByJobId.has(p.job_id)) retainerPeriodsByJobId.set(p.job_id, []);
-    retainerPeriodsByJobId.get(p.job_id).push(p);
-    retainerPeriodsByJobOffset.set(`${p.job_id}:${Number(p.period_index) + 1}`, p);
-  }
+  const { retainerPeriodsByJobId, retainerPeriodsByJobOffset } = buildRetainerPeriodsByJobOffsetMap_(
+    retainerPeriods,
+    invoicesByJobId,
+    expensesByJobId,
+    { jobsByUuid }
+  );
 
   return {
     clientId: ctx.clientId,
@@ -4061,7 +4126,7 @@ export async function preloadClientRelationalJobsBundle(
       fetchAllRowsForClient_(supabase, "pulse_job_invoices", ctx.clientId),
       fetchAllRowsForClient_(supabase, "pulse_job_expenses", ctx.clientId),
       fetchAllRowsForClient_(supabase, "pulse_retainer_series", ctx.clientId, { tabType: tabFilter }),
-      fetchAllRowsForClient_(supabase, "pulse_retainer_periods", ctx.clientId, { tabType: tabFilter }).catch(() => []),
+      fetchAllRowsForClient_(supabase, "pulse_retainer_periods", ctx.clientId, { tabType: tabFilter }),
       fetchAllRowsForClient_(supabase, "pulse_sheet_bridge_layout_map", ctx.clientId, {
         extraFilter: (q) => q.eq("tab_name", tabNameFilter),
       }).catch(() => []),
@@ -4076,7 +4141,7 @@ export async function preloadClientRelationalJobsBundle(
       fetchAllRowsForClient_(supabase, "pulse_job_invoices", ctx.clientId),
       fetchAllRowsForClient_(supabase, "pulse_job_expenses", ctx.clientId),
       fetchAllRowsForClient_(supabase, "pulse_retainer_series", ctx.clientId),
-      fetchAllRowsForClient_(supabase, "pulse_retainer_periods", ctx.clientId).catch(() => []),
+      fetchAllRowsForClient_(supabase, "pulse_retainer_periods", ctx.clientId),
       fetchAllRowsForClient_(supabase, "pulse_sheet_bridge_layout_map", ctx.clientId, {
         extraFilter: (q) => q.in("tab_name", ["Confirmed", "Pipeline"]),
       }).catch(() => []),
@@ -4123,13 +4188,12 @@ export async function preloadClientRelationalJobsBundle(
   const seriesById = new Map();
   for (const s of series) seriesById.set(s.id, s);
 
-  const retainerPeriodsByJobId = new Map();
-  const retainerPeriodsByJobOffset = new Map();
-  for (const p of retainerPeriods || []) {
-    if (!retainerPeriodsByJobId.has(p.job_id)) retainerPeriodsByJobId.set(p.job_id, []);
-    retainerPeriodsByJobId.get(p.job_id).push(p);
-    retainerPeriodsByJobOffset.set(`${p.job_id}:${Number(p.period_index) + 1}`, p);
-  }
+  const { retainerPeriodsByJobId, retainerPeriodsByJobOffset } = buildRetainerPeriodsByJobOffsetMap_(
+    retainerPeriods,
+    invoicesByJobId,
+    expensesByJobId,
+    { bridgeLayoutByTab, jobsByUuid }
+  );
 
   const tabHeaders = clMetaResp?.data?.metadata?.relational_jobs_state?.tabHeaders || {};
 

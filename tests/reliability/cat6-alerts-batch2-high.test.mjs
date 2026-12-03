@@ -6,7 +6,7 @@ const { reopenUnassignedAlertsInMemory, handleGetProactiveAlerts } = await impor
 const { queryAlertMemoryTargeted, findPreviousIgnoreReason, readAlertMemory } = await import("../../services/alertMemory.js");
 const { checkAllGASLocks } = await import("../../services/sharedHelpers.js");
 const { readCRMCompAlerts, isExpensePlaceholderStillActive_ } = await import("../../services/triageSweepService.js");
-const { isExpensePlaceholderActiveFromBundle } = await import("../../services/relationalProactiveService.js");
+const { isExpensePlaceholderActiveFromBundle, buildInvCompCandidatesAndActiveRefs_ } = await import("../../services/relationalProactiveService.js");
 const { computeAndPersistNativeMasterComparisons } = await import("../../services/nativeMasterComparisonService.js");
 const { formatCellForDisplay } = await import("../../services/gasRuntime/sheetValueUtils.js");
 const { evaluateAutomationStatus_ } = await import("../../services/triageShared.js");
@@ -771,4 +771,140 @@ test("Batch 2 Fix 2.8: non-VAT Outgoings emits info review option (never dead ex
   assert.equal(createdJobs.length, 1);
   assert.equal(Number(createdJobs[0].direct_costs), 3500);
   assert.equal(createdJobs[0].likelihood_pct, 0.75);
+});
+
+test("Cat6: checkDeletedInvoices_ suppresses historical active Xero invoices while flagging genuinely deleted ones", async () => {
+  resetOfflineHarness({
+    supabaseSeed: {
+      clients: [],
+    },
+    sheetsBooks: {},
+    redisOpen: false,
+    controlPlaneSource: "sheets",
+  });
+  invalidateSheetContextCache();
+
+  // Confirmed rows: 0011 (historical paid in Xero, sent date pushed into window) + 1337 (genuinely DELETED in Xero)
+  const confHeader = Array(70).fill("");
+  confHeader[0] = "Client";
+  confHeader[1] = "Job name";
+  confHeader[41] = "Project invoice 1 / monthly retainer (excl VAT)";
+  confHeader[42] = "Inv 1 ref";
+  confHeader[43] = "Inv 1 SEND date";
+
+  const row0011 = Array(70).fill("");
+  row0011[0] = "Fern Connect Ltd";
+  row0011[1] = "Project Saturn";
+  row0011[41] = 10000;
+  row0011[42] = "0011";
+  row0011[43] = "28-Jan-26";
+
+  const row1337 = Array(70).fill("");
+  row1337[0] = "Madison's Niche";
+  row1337[1] = "Triple Whale";
+  row1337[41] = 155;
+  row1337[42] = "1337";
+  row1337[43] = "03-Dec-25";
+
+  // InvComp!AT6:BS5000 mock rows: col index 5 = ref, col index 21 = missing flag ("1")
+  const invCompRow0011 = Array(26).fill("");
+  invCompRow0011[5] = "0011";
+  invCompRow0011[21] = "1";
+  const invCompRow1337 = Array(26).fill("");
+  invCompRow1337[5] = "1337";
+  invCompRow1337[21] = "1";
+
+  const mockSheets = {
+    spreadsheets: {
+      values: {
+        get: async ({ range }) => {
+          if (String(range).startsWith("InvComp!AT6")) {
+            return { data: { values: [invCompRow0011, invCompRow1337] } };
+          }
+          return { data: { values: [] } };
+        },
+      },
+    },
+  };
+
+  const alerts = await checkDeletedInvoices_(
+    CLIENT_NAME,
+    CLIENT_SHEET_ID,
+    MASTER_SHEET_ID,
+    {
+      confirmedData: [confHeader, row0011, row1337],
+      activeAccountingInvRefs: new Set(["0011", "inv-0011"]),
+    },
+    mockSheets
+  );
+
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].alertType, "deleted_invoice");
+  assert.equal(alerts[0].invoiceRef, "1337");
+
+  // Also verify buildInvCompCandidatesAndActiveRefs_ includes older PAID rows and excludes DELETED rows
+  const invHeaders = ["InvoiceID", "ContactName", "InvoiceNumber", "Reference", "Type", "Date", "DueDate", "Status", "AmountDue", "AmountPaid", "Total", "FullyPaidOnDate", "SentToContact", "SubTotal", "TotalTax", "CurrencyCode", "CurrencyRate"];
+  const invAppHeaderRow0 = Array(80).fill("");
+  invAppHeaderRow0[5] = "Right4";
+  invAppHeaderRow0[78] = "Yes";
+  const invAppHeaderRow1 = Array(20).fill("");
+  invAppHeaderRow1[0] = "ContactName";
+  invAppHeaderRow1[1] = "Reference";
+  invAppHeaderRow1[5] = "InvoiceNumber";
+  invAppHeaderRow1[6] = "Date";
+  invAppHeaderRow1[7] = "DueDate";
+  invAppHeaderRow1[10] = "Type";
+  invAppHeaderRow1[11] = "CurrencyCode";
+  invAppHeaderRow1[12] = "CurrencyRate";
+  invAppHeaderRow1[14] = "FullyPaidOnDate";
+  invAppHeaderRow1[15] = "Status";
+  invAppHeaderRow1[16] = "SentToContact";
+  invAppHeaderRow1[17] = "Total";
+  invAppHeaderRow1[18] = "SubTotal";
+  invAppHeaderRow1[19] = "TotalTax";
+
+  const syncCfg = {
+    inv_headers: invHeaders,
+    master_key_info_grid: [
+      [],
+      ["", 45748],
+      [],
+      ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Xero"],
+    ],
+    inv_app_list_meta: {
+      rowCount: 3,
+      headerRows: [invAppHeaderRow0, invAppHeaderRow1, []],
+    },
+    inv_comp_controls: {
+      rowCount: 5,
+      headerRows: [[], [12, "Sent date", 0, 0, true], [], [], []],
+    },
+  };
+
+  const accRows = [
+    {
+      id: "acc-1",
+      sort_order: 1,
+      sheet_row_num: 2,
+      raw_row: ["x1", "Fern Connect", "INV-0011", "SAT", "ACCREC", 45404, 45418, "PAID", 0, 10000, 10000, 45420, true, 10000, 0, "GBP", 1],
+    },
+    {
+      id: "acc-2",
+      sort_order: 2,
+      sheet_row_num: 3,
+      raw_row: ["x2", "Fern Connect", "INV-0011", "SAT", "ACCREC", 45384, 45398, "DELETED", 0, 0, 0, "", false, 0, 0, "GBP", 1],
+    },
+    {
+      id: "acc-3",
+      sort_order: 3,
+      sheet_row_num: 4,
+      raw_row: ["x3", "Madison's Niche", "INV-1337", "TW", "ACCREC", 45994, 46008, "DELETED", 155, 0, 155, "", false, 155, 0, "GBP", 1],
+    },
+  ];
+
+  const { activeAccountingInvRefs } = buildInvCompCandidatesAndActiveRefs_(syncCfg, accRows);
+  assert.equal(activeAccountingInvRefs.has("0011"), true);
+  assert.equal(activeAccountingInvRefs.has("inv-0011"), true);
+  assert.equal(activeAccountingInvRefs.has("1337"), false);
+  assert.equal(activeAccountingInvRefs.has("inv-1337"), false);
 });

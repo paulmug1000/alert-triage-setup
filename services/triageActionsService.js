@@ -612,7 +612,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         dataSnapshot = JSON.stringify({ alertType: alert.type || alert.flagType || "", flagType: alert.flagType || "", masterSheetId: alert.masterSheetId || "" });
       }
 
-      const callerUser = sessionUserArg || getSessionUser(req);
+      const callerUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
       if (
         mr?.clientName &&
         !req.isSystemAuthorized &&
@@ -760,7 +760,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
           sanitizeFormulaInput(String(option.title || ""))
         ]);
         try {
-          const sessionUser = getSessionUser(req);
+          const sessionUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
           const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
           const targetIds = [fp2, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
           invalidatePrecomputedMemoryCache();
@@ -922,7 +922,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
       ]);
 
       try {
-        const sessionUser = getSessionUser(req);
+        const sessionUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
         const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
         const targetIds = [fp2, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
         invalidatePrecomputedMemoryCache();
@@ -991,7 +991,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
           sanitizeFormulaInput(String(option.title || ""))
         ]);
         try {
-          const sessionUser = getSessionUser(req);
+          const sessionUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
           const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
           const targetIds = [fp2, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
           invalidatePrecomputedMemoryCache();
@@ -1155,7 +1155,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
       ]);
 
       try {
-        const sessionUser = getSessionUser(req);
+        const sessionUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
         const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
         const targetIds = [fp2, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
         invalidatePrecomputedMemoryCache();
@@ -1260,7 +1260,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
       const alertId = `${alert.sheetName}-${alert.rowNumber}`;
       const targetIds = [alertId, fp, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`, String(rawTxnId).trim()].filter(Boolean);
       try {
-        const sessionUser = getSessionUser(req);
+        const sessionUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
         const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
         if (req.body.sessionId) {
           const sRaw = await redisClient?.get(`triage_alerts:${req.body.sessionId}`);
@@ -1395,7 +1395,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         const fingerprintHash2 = alert.fingerprintHash || buildAlertFingerprint(alert);
         await updateHandledAlertHash(automationCommanderSheetId, fingerprintHash2, "accepted").catch(() => { });
         try {
-          const sessionUser = getSessionUser(req);
+          const sessionUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
           const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
           const targetIds = [fingerprintHash2, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
           invalidatePrecomputedMemoryCache();
@@ -1443,7 +1443,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         })();
         if (typeof waitUntil === "function") waitUntil(postLogPromise);
         else await postLogPromise;
-        const isAdminCallerCreate = Boolean(req.isSystemAuthorized || getSessionUser(req)?.isAdmin);
+        const isAdminCallerCreate = Boolean(req.isSystemAuthorized || (req?._liveSessionUser || sessionUserArg || getSessionUser(req))?.isAdmin);
         return res.status(200).json({
           success: true,
           message: isAdminCallerCreate
@@ -1752,7 +1752,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
       const fingerprintHash2 = alert.fingerprintHash || buildAlertFingerprint(alert);
       await updateHandledAlertHash(automationCommanderSheetId, fingerprintHash2, "accepted").catch(() => { });
       try {
-        const sessionUser = getSessionUser(req);
+        const sessionUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
         const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
         const targetIds = [fingerprintHash2, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
         invalidatePrecomputedMemoryCache();
@@ -1808,7 +1808,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         await postLogPromise;
       }
 
-      const isAdminCallerCreate = Boolean(req.isSystemAuthorized || getSessionUser(req)?.isAdmin);
+      const isAdminCallerCreate = Boolean(req.isSystemAuthorized || (req?._liveSessionUser || sessionUserArg || getSessionUser(req))?.isAdmin);
       return res.status(200).json({
         success: true,
         message: isAdminCallerCreate
@@ -2754,7 +2754,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
     }
 
     try {
-      const sessionUser = getSessionUser(req);
+      const sessionUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
       const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
       const targetIds = [fpHashFinal, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
       invalidatePrecomputedMemoryCache();
@@ -2796,7 +2796,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
       ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
     ).catch(() => { });
 
-    const isAdminCallerFinal = Boolean(req.isSystemAuthorized || getSessionUser(req)?.isAdmin);
+    const isAdminCallerFinal = Boolean(req.isSystemAuthorized || (req?._liveSessionUser || sessionUserArg || getSessionUser(req))?.isAdmin);
     return res.status(200).json({
       success: true,
       message: isAdminCallerFinal ? "Option accepted and written to sheet" : "Option accepted and applied",
@@ -2804,7 +2804,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
     });
   } catch (err) {
     console.error(`❌ Error accepting option:`, err);
-    const isAdminCallerErr = Boolean(req.isSystemAuthorized || getSessionUser(req)?.isAdmin);
+    const isAdminCallerErr = Boolean(req.isSystemAuthorized || (req?._liveSessionUser || sessionUserArg || getSessionUser(req))?.isAdmin);
     const rawMsg = `Failed to apply option: ${err.message}`;
     return res.status(500).json({
       success: false,
@@ -2919,7 +2919,7 @@ export async function handleDeleteJob(req, res, sheets) {
         }
 
         try {
-          const sessionUser = getSessionUser(req);
+          const sessionUser = req?._liveSessionUser || getSessionUser(req);
           const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
           const targetIds = [delFpHash, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
           invalidatePrecomputedMemoryCache();
@@ -2977,7 +2977,7 @@ export async function handleDeleteJob(req, res, sheets) {
           ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
         ).catch(() => { });
 
-        const isAdminCallerDelOk = Boolean(req.isSystemAuthorized || getSessionUser(req)?.isAdmin);
+        const isAdminCallerDelOk = Boolean(req.isSystemAuthorized || (req?._liveSessionUser || getSessionUser(req))?.isAdmin);
         return res.status(200).json({
           success: true,
           message: isAdminCallerDelOk
@@ -3006,7 +3006,7 @@ export async function handleDeleteJob(req, res, sheets) {
     });
 
     if (parentRowIdx === -1) {
-      const isAdminCallerDel = Boolean(req.isSystemAuthorized || getSessionUser(req)?.isAdmin);
+      const isAdminCallerDel = Boolean(req.isSystemAuthorized || (req?._liveSessionUser || getSessionUser(req))?.isAdmin);
       const sample = tabRows.slice(1, 4).map(r => `"${r[0] || ""}/${r[1] || ""}"`).join(", ");
       return res.status(404).json({
         success: false,
@@ -3126,7 +3126,7 @@ export async function handleDeleteJob(req, res, sheets) {
     }
 
     try {
-      const sessionUser = getSessionUser(req);
+      const sessionUser = req?._liveSessionUser || getSessionUser(req);
       const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
       const targetIds = [delFpHash, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
       invalidatePrecomputedMemoryCache();
@@ -3168,7 +3168,7 @@ export async function handleDeleteJob(req, res, sheets) {
       ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
     ).catch(() => { });
 
-    const isAdminCallerDelOk = Boolean(req.isSystemAuthorized || getSessionUser(req)?.isAdmin);
+    const isAdminCallerDelOk = Boolean(req.isSystemAuthorized || (req?._liveSessionUser || getSessionUser(req))?.isAdmin);
     return res.status(200).json({
       success: true,
       message: isAdminCallerDelOk
@@ -3178,7 +3178,7 @@ export async function handleDeleteJob(req, res, sheets) {
     });
   } catch (err) {
     console.error(`❌ Error in delete_job:`, err);
-    const isAdminCallerDelErr = Boolean(req.isSystemAuthorized || getSessionUser(req)?.isAdmin);
+    const isAdminCallerDelErr = Boolean(req.isSystemAuthorized || (req?._liveSessionUser || getSessionUser(req))?.isAdmin);
     const rawMsg = `Failed to delete job: ${err.message}`;
     return res.status(500).json({
       success: false,

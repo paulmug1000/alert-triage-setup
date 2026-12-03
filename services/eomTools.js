@@ -1,5 +1,5 @@
 import { waitUntil } from "@vercel/functions";
-import { getSheetsClient, getDriveClient, withRetry, extractSheetIdFromUrl, colIndexToLetter } from "./sheetsClient.js";
+import { getSheetsClient, getDriveClient, getSlidesClient, withRetry, extractSheetIdFromUrl, colIndexToLetter } from "./sheetsClient.js";
 import { redisClient } from "./redisClient.js";
 import {
   getSupabaseAdmin,
@@ -5173,18 +5173,18 @@ function resolveAcSheetId_(providedId) {
 }
 
 export const DEFAULT_CHART_REFS = [
-  { code: "[MonthSnapshot]", range: "C31:J47", label: "Month Snapshot" },
-  { code: "[BusinessPerformance]", range: "U106:AA137", label: "Business Performance" },
-  { code: "[QuarterOutcome]", range: "U202:AA224", label: "Quarter Outcome" },
-  { code: "[QuarterSnapshot]", range: "C231:J243", label: "Quarter Snapshot" },
+  { code: "[MonthSnapshot]", range: "C31:J47", label: "Month snapshot" },
+  { code: "[BusinessPerformance]", range: "U106:AA137", label: "Business performance" },
+  { code: "[QuarterOutcome]", range: "U202:AA224", label: "Quarter outcome" },
+  { code: "[QuarterSnapshot]", range: "C231:J243", label: "Quarter snapshot" },
   { code: "[Overheads20]", range: "AB371:AG391", label: "Overheads 20" },
   { code: "[Overheads30]", range: "AB371:AG401", label: "Overheads 30" },
   { code: "[Overheads40]", range: "AB371:AG411", label: "Overheads 40" },
   { code: "[Overheads60]", range: "AB371:AG431", label: "Overheads 60" },
-  { code: "[CurrMonth]", range: "U502:AA533", label: "Current Month" },
+  { code: "[CurrMonth]", range: "U502:AA533", label: "Current month" },
   { code: "[PerfYTD]", range: "A544:T574", label: "Performance YTD" },
-  { code: "[FYForecast]", range: "A643:T674", label: "FY Forecast" },
-  { code: "[NextFYForecast]", range: "AH643:AV674", label: "Next FY Forecast" },
+  { code: "[FYForecast]", range: "A643:T674", label: "FY forecast" },
+  { code: "[NextFYForecast]", range: "AH643:AV674", label: "Next FY forecast" },
   { code: "[Targets]", range: "A789:M797", label: "Targets" },
   { code: "[Cashflow]", range: "A831:H843", label: "Cashflow" },
   { code: "[Bookings3]", range: "A1016:C1016", label: "Bookings 3m" },
@@ -5425,10 +5425,17 @@ export async function saveEomReportingControlState(state) {
 }
 
 function findClientKeyCaseInsensitive_(objMap, clientName) {
-  if (!objMap || !clientName) return clientName;
-  const target = String(clientName).trim().toLowerCase();
-  const found = Object.keys(objMap).find((k) => k.trim().toLowerCase() === target);
-  return found || String(clientName).trim();
+  const cleaned = String(clientName || "").trim();
+  if (!cleaned || FORBIDDEN_ALLOWLIST_KEYS.has(cleaned.toLowerCase())) return "";
+  if (!objMap || typeof objMap !== "object") return cleaned;
+  const target = cleaned.toLowerCase();
+  const found = Object.keys(objMap).find(
+    (k) =>
+      Object.prototype.hasOwnProperty.call(objMap, k) &&
+      !FORBIDDEN_ALLOWLIST_KEYS.has(k.toLowerCase()) &&
+      k.trim().toLowerCase() === target
+  );
+  return found || cleaned;
 }
 
 /**
@@ -5477,12 +5484,15 @@ export async function handleEomGetReportingData(req, res, sheets) {
       const narrativeStatusByMonth = conf.narrativeStatusByMonth || {};
       const narrativeStatusForMonth = targetReportMonth ? narrativeStatusByMonth[targetReportMonth] || null : null;
 
+      const normKey = String(
+        c.normalizedKey || String(name || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_")
+      ).trim();
       const synthesizedClientId =
         c.clientSheetId ||
-        (c.clientMode === "supabase" && c.normalizedKey ? `sb-client-${c.normalizedKey}` : "");
+        (c.clientMode === "supabase" && normKey ? `sb-client-${normKey}` : "");
       const synthesizedMasterId =
         c.masterSheetId ||
-        (c.masterMode === "supabase" && c.normalizedKey ? `sb-master-${c.normalizedKey}` : "");
+        (c.masterMode === "supabase" && normKey ? `sb-master-${normKey}` : "");
 
       return {
         clientName: name,
@@ -5496,7 +5506,7 @@ export async function handleEomGetReportingData(req, res, sheets) {
         emailTo: conf.emailTo || "",
         emailSubj: conf.emailSubj || "End of month queries",
         emailBody: conf.emailBody || "",
-        webAppUrl: conf.webAppUrl || systemWebAppUrl || c.webAppUrl || "",
+        webAppUrl: conf.webAppUrl || systemWebAppUrl || "",
         latestReport,
         reportHistory: history,
         overheadFinalisedByMonth,
@@ -5634,6 +5644,107 @@ export async function handleEomGetReportingAllowlists(req, res, sheets) {
 }
 
 /**
+ * Verifies a Google Slides presentation ID belongs to the target client via
+ * reportsLog / narrativeDrafts allowlists or Drive folder parent verification.
+ * Fails closed if the presentation cannot be proven to belong to `clientName`.
+ */
+export async function assertPresentationOwnedByClient_({
+  sheets = null,
+  drive = null,
+  clientName = "",
+  presentationId = "",
+  preloadedState = null,
+  preloadedClientsData = null,
+} = {}) {
+  const cleanPresId = extractRealDriveId_(presentationId);
+  if (!cleanPresId || !/^[a-zA-Z0-9_-]{15,128}$/.test(cleanPresId)) {
+    return { ok: false, error: "Invalid presentation ID." };
+  }
+  const cleanClient = normalizeClientAllowlistKey_(clientName);
+  if (!cleanClient) {
+    return { ok: false, error: "Invalid client name." };
+  }
+
+  const [state, clientsData] = await Promise.all([
+    preloadedState ? Promise.resolve(preloadedState) : getEomReportingControlState(sheets),
+    preloadedClientsData ? Promise.resolve(preloadedClientsData) : getAllClients(sheets, { isAdmin: true }, false),
+  ]);
+
+  const allowedPresentationIds = new Set();
+  const allowedFolderIds = new Set();
+
+  for (const c of clientsData?.clientsArray || []) {
+    if (normalizeClientAllowlistKey_(c?.clientName) !== cleanClient) continue;
+    const fId = extractRealDriveId_(c.mgmtReportsFolderUrl);
+    if (fId) allowedFolderIds.add(fId);
+  }
+
+  for (const [cName, conf] of Object.entries(state?.configsByClient || {})) {
+    if (cName === "__SYSTEM__" || !conf || typeof conf !== "object") continue;
+    if (normalizeClientAllowlistKey_(cName) !== cleanClient) continue;
+    const fId = extractRealDriveId_(conf.folderUrl);
+    if (fId) allowedFolderIds.add(fId);
+  }
+
+  for (const [cName, history] of Object.entries(state?.reportsLogByClient || {})) {
+    if (normalizeClientAllowlistKey_(cName) !== cleanClient) continue;
+    for (const item of Array.isArray(history) ? history : []) {
+      const pId = extractRealDriveId_(item?.reportUrl);
+      if (pId) allowedPresentationIds.add(pId);
+    }
+  }
+
+  for (const draft of Object.values(state?.narrativeDrafts || {})) {
+    if (!draft?.clientName || normalizeClientAllowlistKey_(draft.clientName) !== cleanClient) continue;
+    const pId = extractRealDriveId_(draft.presentationId);
+    if (pId) allowedPresentationIds.add(pId);
+  }
+
+  if (allowedPresentationIds.has(cleanPresId)) {
+    return { ok: true, presentationId: cleanPresId, verifiedBy: "allowlist" };
+  }
+
+  if (allowedFolderIds.size > 0) {
+    try {
+      const driveClient = drive || (await getDriveClient());
+      const fileMeta = await withRetry(() =>
+        driveClient.files.get({
+          fileId: cleanPresId,
+          fields: "id,parents,trashed",
+          supportsAllDrives: true,
+        })
+      );
+      if (!fileMeta?.data?.id || fileMeta.data.trashed) {
+        return { ok: false, error: "Forbidden: presentation is missing or trashed." };
+      }
+      const parents = Array.isArray(fileMeta.data.parents) ? fileMeta.data.parents : [];
+      if (parents.some((p) => allowedFolderIds.has(p))) {
+        return { ok: true, presentationId: cleanPresId, verifiedBy: "drive_folder" };
+      }
+      // Check 1 ancestor parent hop for nested month/archive subfolders inside the client folder
+      for (const pId of parents) {
+        if (!/^[a-zA-Z0-9_-]{10,128}$/.test(String(pId || ""))) continue;
+        const parentMeta = await withRetry(() =>
+          driveClient.files.get({
+            fileId: pId,
+            fields: "id,parents,trashed",
+            supportsAllDrives: true,
+          })
+        ).catch(() => null);
+        const grandParents = Array.isArray(parentMeta?.data?.parents) ? parentMeta.data.parents : [];
+        if (parentMeta?.data?.id && !parentMeta.data.trashed && grandParents.some((gp) => allowedFolderIds.has(gp))) {
+          return { ok: true, presentationId: cleanPresId, verifiedBy: "drive_subfolder" };
+        }
+      }
+    } catch (driveErr) {
+      console.warn(`[assertPresentationOwnedByClient_] Drive check note for ${cleanPresId}:`, driveErr?.message || driveErr);
+    }
+  }
+
+  return { ok: false, error: "Forbidden: presentation is not authorized for this client." };
+}
+
+/**
  * Saves reporting email template, folder, or system web app URL to Supabase `eom_reporting_control_state`
  */
 export async function handleEomSaveReportingConfig(req, res, sheets) {
@@ -5643,15 +5754,16 @@ export async function handleEomSaveReportingConfig(req, res, sheets) {
   }
 
   const { clientName, emailTo, emailSubj, emailBody, folderUrl, webAppUrl } = req.body;
-  if (!clientName) {
-    return res.status(400).json({ success: false, error: "Missing clientName" });
+  const cleanClientName = String(clientName || "").trim();
+  if (!cleanClientName || FORBIDDEN_ALLOWLIST_KEYS.has(cleanClientName.toLowerCase())) {
+    return res.status(400).json({ success: false, error: "Missing or invalid clientName." });
   }
 
   try {
     const state = await getEomReportingControlState(sheets);
     const now = new Date().toISOString();
 
-    if (clientName === "__SYSTEM__") {
+    if (cleanClientName === "__SYSTEM__") {
       if (webAppUrl !== undefined) {
         const lockedUrl = resolveLockedReportingWebAppUrl(webAppUrl);
         if (!lockedUrl) {
@@ -5664,27 +5776,40 @@ export async function handleEomSaveReportingConfig(req, res, sheets) {
       }
     } else {
       const cleanedWebAppUrl = webAppUrl !== undefined ? String(webAppUrl).trim() : undefined;
-      if (cleanedWebAppUrl && !isValidGoogleScriptUrl(cleanedWebAppUrl)) {
-        return res.status(400).json({
-          success: false,
-          error: "Invalid Web App URL: Target URL must strictly be a Google Apps Script Web App ending with /exec.",
-        });
+      let nextWebAppUrl = cleanedWebAppUrl;
+      if (cleanedWebAppUrl !== undefined && cleanedWebAppUrl !== "") {
+        const lockedUrl = resolveLockedReportingWebAppUrl(cleanedWebAppUrl);
+        if (!lockedUrl) {
+          return res.status(403).json({
+            success: false,
+            error: "Forbidden: Client Reporting Web App URL must strictly match the server-configured REPORTING_WEBAPP_URL.",
+          });
+        }
+        nextWebAppUrl = lockedUrl;
       }
-      const confKey = findClientKeyCaseInsensitive_(state.configsByClient, clientName);
-      const prev = state.configsByClient[confKey] || {};
+      if (!state.configsByClient || typeof state.configsByClient !== "object") {
+        state.configsByClient = Object.create(null);
+      }
+      const confKey = findClientKeyCaseInsensitive_(state.configsByClient, cleanClientName);
+      if (!confKey || FORBIDDEN_ALLOWLIST_KEYS.has(confKey.toLowerCase())) {
+        return res.status(400).json({ success: false, error: "Invalid clientName." });
+      }
+      const prev = Object.prototype.hasOwnProperty.call(state.configsByClient, confKey)
+        ? state.configsByClient[confKey] || {}
+        : {};
       state.configsByClient[confKey] = {
         ...prev,
         emailTo: emailTo !== undefined ? emailTo : prev.emailTo || "",
         emailSubj: emailSubj !== undefined ? emailSubj : prev.emailSubj || "",
         emailBody: emailBody !== undefined ? emailBody : prev.emailBody || "",
         folderUrl: folderUrl !== undefined ? folderUrl : prev.folderUrl || "",
-        webAppUrl: cleanedWebAppUrl !== undefined ? cleanedWebAppUrl : prev.webAppUrl || "",
+        webAppUrl: nextWebAppUrl !== undefined ? nextWebAppUrl : prev.webAppUrl || "",
         updatedAt: now,
       };
     }
 
     await saveEomReportingControlState(state);
-    return res.status(200).json({ success: true, clientName });
+    return res.status(200).json({ success: true, clientName: cleanClientName });
   } catch (err) {
     console.error("❌ handleEomSaveReportingConfig error:", err);
     return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
@@ -5708,6 +5833,12 @@ export async function handleEomSaveChartRef(req, res, sheets) {
   const rawCode = String(code).trim();
   const cleanCode = rawCode.startsWith("[") && rawCode.endsWith("]") ? rawCode : `[${rawCode.replace(/^\[+|\]+$/g, "")}]`;
   const cleanRange = String(range).trim();
+  const parsedRange = /^(?:MgmtRep!)?[A-Z]{1,3}\d{1,5}:[A-Z]{1,3}\d{1,5}$/i.test(cleanRange)
+    ? parseA1RangeCoords(cleanRange)
+    : null;
+  if (!parsedRange || parsedRange.endRow0 < parsedRange.startRow0 || parsedRange.endCol0 < parsedRange.startCol0) {
+    return res.status(400).json({ success: false, error: "Range must be a valid MgmtRep A1 cell range (e.g. C31:J47)." });
+  }
   const cleanLabel = String(label || "").trim() || cleanCode.replace(/^\[|\]$/g, "");
 
   try {
@@ -5901,9 +6032,15 @@ async function updateReportsLogMatrix_(sheets, rcId, clientName, reportUrl, effe
   if (!clientName || !reportUrl || !effectiveReportMonth) return;
   try {
     const state = await getEomReportingControlState(sheets);
-    if (!state.reportsLogByClient) state.reportsLogByClient = {};
+    if (!state.reportsLogByClient || typeof state.reportsLogByClient !== "object") {
+      state.reportsLogByClient = Object.create(null);
+    }
     const logKey = findClientKeyCaseInsensitive_(state.reportsLogByClient, clientName);
-    const list = Array.isArray(state.reportsLogByClient[logKey]) ? [...state.reportsLogByClient[logKey]] : [];
+    if (!logKey || FORBIDDEN_ALLOWLIST_KEYS.has(logKey.toLowerCase())) return;
+    const existingList = Object.prototype.hasOwnProperty.call(state.reportsLogByClient, logKey)
+      ? state.reportsLogByClient[logKey]
+      : [];
+    const list = Array.isArray(existingList) ? [...existingList] : [];
     const shortHeader = formatMonthKeyShort_(effectiveReportMonth);
     const entry = {
       month: effectiveReportMonth,
@@ -5930,9 +6067,9 @@ async function updateReportsLogMatrix_(sheets, rcId, clientName, reportUrl, effe
  * Ensures the `yyMM` tab exists on the client's Recon Sheet by duplicating `Template`,
  * moving it to index 1, setting A1 to `${reportMonthKey}-01`, and formatting A1 as `mmm yy`.
  */
-async function updateReconTabNative_(sheets, reconSheetId, reportMonthKey) {
+export async function updateReconTabNative_(sheets, reconSheetId, reportMonthKey, clientName = "") {
   const cleanReconId = extractDriveResourceIdLocal_(reconSheetId);
-  if (!cleanReconId || !reportMonthKey || !/^\d{4}-\d{2}$/.test(reportMonthKey)) return;
+  if ((!cleanReconId && !clientName) || !reportMonthKey || !/^\d{4}-\d{2}$/.test(reportMonthKey)) return;
   try {
     const [yStr, mStr] = reportMonthKey.split("-");
     const targetTabName = `${yStr.slice(-2)}${mStr}`;
@@ -5942,13 +6079,23 @@ async function updateReconTabNative_(sheets, reconSheetId, reportMonthKey) {
       reconSheetId: cleanReconId,
       targetCode: targetTabName,
       rawDate,
+      clientName: clientName || "Client",
     });
     if (directRes?.handled) {
       return;
     }
 
+    const supaCtx = await resolveSupabaseSheetContext({
+      clientName,
+      spreadsheetId: cleanReconId,
+    }).catch(() => null);
+    if (!cleanReconId || /^sb-/i.test(cleanReconId) || supaCtx?.gridStorageRetired) {
+      return;
+    }
+
+    const activeSheets = sheets || (await getSheetsClient());
     const meta = await withRetry(() =>
-      sheets.spreadsheets.get({
+      activeSheets.spreadsheets.get({
         spreadsheetId: cleanReconId,
         fields: "sheets.properties(sheetId,title,index)",
       })
@@ -5961,7 +6108,7 @@ async function updateReconTabNative_(sheets, reconSheetId, reportMonthKey) {
     if (!templateSheet) return;
 
     const copyResp = await withRetry(() =>
-      sheets.spreadsheets.sheets.copyTo({
+      activeSheets.spreadsheets.sheets.copyTo({
         spreadsheetId: cleanReconId,
         sheetId: templateSheet.properties.sheetId,
         requestBody: { destinationSpreadsheetId: cleanReconId },
@@ -5970,7 +6117,7 @@ async function updateReconTabNative_(sheets, reconSheetId, reportMonthKey) {
     const newSheetId = copyResp.data.sheetId;
 
     await withRetry(() =>
-      sheets.spreadsheets.batchUpdate({
+      activeSheets.spreadsheets.batchUpdate({
         spreadsheetId: cleanReconId,
         requestBody: {
           requests: [
@@ -6007,7 +6154,7 @@ async function updateReconTabNative_(sheets, reconSheetId, reportMonthKey) {
     );
 
     await withRetry(() =>
-      sheets.spreadsheets.values.update({
+      activeSheets.spreadsheets.values.update({
         spreadsheetId: cleanReconId,
         range: `'${targetTabName}'!A1`,
         valueInputOption: "USER_ENTERED",
@@ -6015,7 +6162,7 @@ async function updateReconTabNative_(sheets, reconSheetId, reportMonthKey) {
       })
     );
   } catch (err) {
-    console.warn(`[updateReconTabNative_] Note for ${cleanReconId}:`, err.message);
+    console.warn(`[updateReconTabNative_] Note for ${cleanReconId || clientName}:`, err.message);
   }
 }
 
@@ -6035,12 +6182,15 @@ async function resolveOrCreateClientPresentation_({
   targetWebAppUrl,
   candidateSecrets,
 }) {
-  const folderId = extractDriveResourceIdLocal_(folderUrl);
+  const folderId = extractRealDriveId_(folderUrl);
   if (!folderId) {
     throw new Error(`Missing Management Reports folder URL for ${clientName}.`);
   }
 
-  const [yNum, mNum] = String(reportMonthKey || "2026-10").split("-").map(Number);
+  const nowUtc = new Date();
+  const fallbackYm = `${nowUtc.getUTCFullYear()}-${String(nowUtc.getUTCMonth() + 1).padStart(2, "0")}`;
+  const validMonthKey = /^\d{4}-\d{2}$/.test(String(reportMonthKey || "")) ? String(reportMonthKey) : fallbackYm;
+  const [yNum, mNum] = validMonthKey.split("-").map(Number);
   const prevY = mNum === 1 ? yNum - 1 : yNum;
   const prevM = mNum === 1 ? 12 : mNum - 1;
   const shortMonths = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -6076,7 +6226,7 @@ async function resolveOrCreateClientPresentation_({
     }
     const logKey = findClientKeyCaseInsensitive_(state?.reportsLogByClient, clientName);
     const logHit = (state?.reportsLogByClient?.[logKey] || []).find((h) => h.month === reportMonthKey);
-    const logPresId = extractDriveResourceIdLocal_(logHit?.reportUrl);
+    const logPresId = extractRealDriveId_(logHit?.reportUrl);
     if (logPresId) {
       return {
         presentationId: logPresId,
@@ -6104,10 +6254,24 @@ async function resolveOrCreateClientPresentation_({
     throw new Error(`No template presentation (${templateCode}) found in folder for ${clientName}.`);
   }
 
-  const newName = String(templateFile.name || `${clientName} ${targetCode} Management Report ${targetCompactStr}`)
-    .replace(templateCode, targetCode)
-    .replace(templateFileStr, targetFileStr)
-    .replace(templateCompactStr, targetCompactStr);
+  const rawTplName = String(templateFile.name || `${clientName} ${targetCode} Management Report ${targetCompactStr}`);
+  const actualCodeMatch = rawTplName.match(/\b(2\d(?:0[1-9]|1[0-2]))\b/);
+  let sourceCode = templateCode;
+  let sourceFileStr = templateFileStr;
+  let sourceCompactStr = templateCompactStr;
+  if (actualCodeMatch && actualCodeMatch[1] !== templateCode) {
+    sourceCode = actualCodeMatch[1];
+    const srcM = Number(sourceCode.slice(2, 4));
+    const srcY2 = sourceCode.slice(0, 2);
+    if (srcM >= 1 && srcM <= 12) {
+      sourceFileStr = `${shortMonths[srcM - 1]} ${srcY2}`;
+      sourceCompactStr = `${shortMonths[srcM - 1]}${srcY2}`;
+    }
+  }
+  const newName = rawTplName
+    .replace(sourceCode, targetCode)
+    .replace(sourceFileStr, targetFileStr)
+    .replace(sourceCompactStr, targetCompactStr);
 
   // 1. Try direct Google Drive API copy first
   try {
@@ -6194,6 +6358,9 @@ export async function handleEomRunReportingAction(req, res, sheets) {
   if (!Array.isArray(clients) || clients.length === 0) {
     return res.status(400).json({ success: false, error: "No clients selected to process." });
   }
+  if (clients.length > 100) {
+    return res.status(400).json({ success: false, error: "Too many clients in a single request (max 100)." });
+  }
 
   const effectiveReportMonth = reportMonthKey || eomMonthKey;
   const effectiveWorkMonth = eomMonthKey || reportMonthKey;
@@ -6205,11 +6372,14 @@ export async function handleEomRunReportingAction(req, res, sheets) {
       rawTargetDate = new Date(Date.UTC(y, m - 1, 1));
     } else {
       const now = new Date();
-      rawTargetDate = new Date(Date.UTC(now.getFullYear(), now.getMonth(), 1));
+      rawTargetDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
     }
     const targetDateFormatted = rawTargetDate.toISOString().slice(0, 10);
 
-    const state = await getEomReportingControlState(sheets);
+    const [state, allClientsData] = await Promise.all([
+      getEomReportingControlState(sheets),
+      getAllClients(sheets, { isAdmin: true }, false),
+    ]);
     const chartRefsList = Array.isArray(state.chartRefs) && state.chartRefs.length > 0 ? state.chartRefs : [...DEFAULT_CHART_REFS];
 
     // ── STAGE 1: PREPARE_MASTER ────────────────────────────────────────────────
@@ -6259,14 +6429,23 @@ export async function handleEomRunReportingAction(req, res, sheets) {
 
     // ── STAGE 3: FINALIZE ──────────────────────────────────────────────────────
     if (step === "FINALIZE") {
-      const resultsToProcess = Array.isArray(incomingClientResults) ? incomingClientResults : [];
+      const resultsToProcess = Array.isArray(incomingClientResults) ? incomingClientResults.slice(0, 100) : [];
       let tasksCompletedCount = 0;
 
       for (const resItem of resultsToProcess) {
         const cName = resItem.clientName;
         if (resItem.success) {
           if ((mode === "GENERATE" || mode === "UPDATE") && resItem.reportUrl) {
-            await updateReportsLogMatrix_(sheets, REPORTING_CONTROL_SHEET_ID, cName, resItem.reportUrl, effectiveReportMonth);
+            const ownCheck = await assertPresentationOwnedByClient_({
+              sheets,
+              clientName: cName,
+              presentationId: resItem.reportUrl,
+              preloadedState: state,
+              preloadedClientsData: allClientsData,
+            });
+            if (ownCheck.ok) {
+              await updateReportsLogMatrix_(sheets, REPORTING_CONTROL_SHEET_ID, cName, resItem.reportUrl, effectiveReportMonth);
+            }
             try {
               const done = await autoCompleteTaskByKeyword_(sheets, acId, cName, effectiveWorkMonth, "monthly management report");
               if (done) tasksCompletedCount++;
@@ -6287,7 +6466,7 @@ export async function handleEomRunReportingAction(req, res, sheets) {
       logPmaActivity(sheets, {
         automationCommanderSheetId: acId,
         category: "REPORTING",
-        action: mode === "GENERATE" ? "Generated Management Reports" : mode === "UPDATE" ? "Updated Management Decks" : "Drafted End of Month Emails",
+        action: mode === "GENERATE" ? "Generated management reports" : mode === "UPDATE" ? "Updated management decks" : "Sent management report email",
         summary: `${mode === "GENERATE" ? "Generated reports" : mode === "UPDATE" ? "Updated decks" : "Drafted emails"} for ${clients.map((c) => c.clientName).join(", ")} (Report: ${effectiveReportMonth}, Cycle: ${effectiveWorkMonth})`,
         details: { mode, reportMonthKey: effectiveReportMonth, eomMonthKey: effectiveWorkMonth, clients: clients.map((c) => c.clientName), clientResults: resultsToProcess },
       }).catch((e) => console.error("PMA log failed:", e));
@@ -6371,6 +6550,14 @@ export async function handleEomRunReportingAction(req, res, sheets) {
         }
       }
 
+      logPmaActivity(sheets, {
+        automationCommanderSheetId: acId,
+        category: "REPORTING",
+        action: "Sent management report email",
+        summary: `Drafted emails for ${clients.map((c) => c.clientName).join(", ")} (Report: ${effectiveReportMonth}, Cycle: ${effectiveWorkMonth})`,
+        details: { mode: "EMAIL", reportMonthKey: effectiveReportMonth, eomMonthKey: effectiveWorkMonth, clients: clients.map((c) => c.clientName), clientResults },
+      }).catch((e) => console.error("PMA log failed:", e));
+
       return res.status(200).json({
         success: true,
         message: `Successfully drafted ${clientResults.filter((r) => r.success).length} email(s) in Gmail.`,
@@ -6399,9 +6586,14 @@ export async function handleEomRunReportingAction(req, res, sheets) {
       const cName = c.clientName;
       try {
         const confKey = findClientKeyCaseInsensitive_(state.configsByClient, cName);
-        const clientConf = state.configsByClient?.[confKey] || {};
-        const folderUrl = c.folderUrl || clientConf.folderUrl || "";
-        const reconSheetId = c.reconSheetId || clientConf.reconSheetId || "";
+        const clientConf = Object.prototype.hasOwnProperty.call(state.configsByClient || {}, confKey)
+          ? state.configsByClient[confKey] || {}
+          : {};
+        const matchedClientRecord = (allClientsData?.clientsArray || []).find(
+          (row) => normalizeClientAllowlistKey_(row?.clientName) === normalizeClientAllowlistKey_(cName)
+        );
+        const folderUrl = clientConf.folderUrl || matchedClientRecord?.mgmtReportsFolderUrl || "";
+        const reconSheetId = clientConf.reconSheetId || matchedClientRecord?.reconSheetId || "";
 
         // 1. Load or compute MgmtRep grid (relational pulse_master_sync_configs; retired master_sheet_grids fallback)
         let mgmtGrid = null;
@@ -6412,7 +6604,10 @@ export async function handleEomRunReportingAction(req, res, sheets) {
             .eq("client_name", cName)
             .maybeSingle();
           if (Array.isArray(cfgRow?.master_mgmt_rep_grid) && cfgRow.master_mgmt_rep_grid.length > 500) {
-            mgmtGrid = cfgRow.master_mgmt_rep_grid;
+            const cachedYm = parseOutgoingsHeaderMonthKey_(cfgRow.master_mgmt_rep_grid?.[0]?.[1]);
+            if (!effectiveReportMonth || cachedYm === effectiveReportMonth) {
+              mgmtGrid = cfgRow.master_mgmt_rep_grid;
+            }
           }
         }
         if (!mgmtGrid) {
@@ -6428,8 +6623,8 @@ export async function handleEomRunReportingAction(req, res, sheets) {
         }
 
         // 2. Update Recon Sheet tab (creating YYMM period in relational bank_recon_periods or Google Recon Sheet)
-        if (mode === "GENERATE" && isFirstBatch && reconSheetId) {
-          await updateReconTabNative_(sheets, reconSheetId, effectiveReportMonth);
+        if (mode === "GENERATE" && isFirstBatch) {
+          await updateReconTabNative_(sheets, reconSheetId, effectiveReportMonth, cName);
         }
 
         // 3. Resolve or create target presentation
@@ -6454,6 +6649,10 @@ export async function handleEomRunReportingAction(req, res, sheets) {
           mode: mode === "GENERATE" && isFirstBatch ? "GENERATE" : "UPDATE",
           skipChartRefresh,
         });
+
+        if (step === "SLIDES_BATCH" && presInfo.reportUrl) {
+          await updateReportsLogMatrix_(sheets, REPORTING_CONTROL_SHEET_ID, cName, presInfo.reportUrl, effectiveReportMonth);
+        }
 
         clientResults.push({
           clientName: cName,
@@ -6498,7 +6697,7 @@ export async function handleEomRunReportingAction(req, res, sheets) {
     logPmaActivity(sheets, {
       automationCommanderSheetId: acId,
       category: "REPORTING",
-      action: mode === "GENERATE" ? "Generated Management Reports" : "Updated Management Decks",
+      action: mode === "GENERATE" ? "Generated management reports" : "Updated management decks",
       summary: `${mode === "GENERATE" ? "Generated reports" : "Updated decks"} for ${clients.map((c) => c.clientName).join(", ")} (Report: ${effectiveReportMonth}, Cycle: ${effectiveWorkMonth})`,
       details: { mode, reportMonthKey: effectiveReportMonth, eomMonthKey: effectiveWorkMonth, clients: clients.map((c) => c.clientName), clientResults },
     }).catch((e) => console.error("PMA log failed:", e));
@@ -6710,14 +6909,18 @@ async function ensureOverheadAlignmentAndMonth_(sheets, masterSheetId, reportMon
       await syncVirtualMgmtRepGridNative(sheets, supaCtx.clientName, reportMonthKey, isoDateToWrite);
       return;
     }
+    if (/^sb-/i.test(String(masterSheetId || "")) || supaCtx?.gridStorageRetired) {
+      return;
+    }
 
+    const activeSheets = sheets || (await getSheetsClient());
     const [checkRes, currentB1Resp] = await Promise.all([
-      withRetry(() => sheets.spreadsheets.values.batchGet({
+      withRetry(() => activeSheets.spreadsheets.values.batchGet({
         spreadsheetId: masterSheetId,
         ranges: ["MgmtRep!B372", "Outgoings!A227:AZ250"],
         valueRenderOption: "FORMULA"
       })),
-      withRetry(() => sheets.spreadsheets.values.get({
+      withRetry(() => activeSheets.spreadsheets.values.get({
         spreadsheetId: masterSheetId,
         range: "MgmtRep!B1",
         valueRenderOption: "FORMATTED_VALUE"
@@ -6743,7 +6946,7 @@ async function ensureOverheadAlignmentAndMonth_(sheets, masterSheetId, reportMon
       });
     }
     if (updates.length > 0) {
-      await withRetry(() => sheets.spreadsheets.values.batchUpdate({
+      await withRetry(() => activeSheets.spreadsheets.values.batchUpdate({
         spreadsheetId: masterSheetId,
         requestBody: {
           valueInputOption: "USER_ENTERED",
@@ -6757,7 +6960,7 @@ async function ensureOverheadAlignmentAndMonth_(sheets, masterSheetId, reportMon
       outBlock.slice(1).some(r => (r || []).some(c => c !== "" && c !== undefined))
     );
     if (hasBlockingOutgoingsCells) {
-      await withRetry(() => sheets.spreadsheets.values.batchClear({
+      await withRetry(() => activeSheets.spreadsheets.values.batchClear({
         spreadsheetId: masterSheetId,
         requestBody: {
           ranges: ["Outgoings!B227:AZ227", "Outgoings!A228:AZ250"]
@@ -6772,7 +6975,7 @@ async function ensureOverheadAlignmentAndMonth_(sheets, masterSheetId, reportMon
 /**
  * Subset-sum helper to suggest which unchecked/checked rows account for a difference.
  */
-function findSubsetMatchingSum_(candidates, targetAmount) {
+export function findSubsetMatchingSum_(candidates, targetAmount) {
   const target = Math.abs(Number(targetAmount) || 0);
   if (target < 0.01 || !Array.isArray(candidates) || candidates.length === 0) return [];
 
@@ -6794,13 +6997,14 @@ function findSubsetMatchingSum_(candidates, targetAmount) {
     });
 
   // 1. Check single-item exact match first, then rounded match
-  for (const item of valid) {
+  const boundedValid = valid.slice(0, 40);
+  for (const item of boundedValid) {
     if (Math.abs(item.actualNum - target) < 0.02) {
       return [item];
     }
   }
   if (matchTolerance > 0.02) {
-    for (const item of valid) {
+    for (const item of boundedValid) {
       if (Math.abs(item.actualNum - target) < matchTolerance) {
         return [item];
       }
@@ -6808,30 +7012,35 @@ function findSubsetMatchingSum_(candidates, targetAmount) {
   }
 
   // 2. Check combinations of size 2..6 via bounded backtracking (exact match first, then rounded fallback)
-  const maxItems = Math.min(6, valid.length);
+  const MAX_STEPS = 25000;
+  let steps = 0;
+  const maxItems = Math.min(6, boundedValid.length);
   const tolerancesToTry = matchTolerance > 0.02 ? [0.02, matchTolerance] : [0.02];
   for (const tol of tolerancesToTry) {
     for (let size = 2; size <= maxItems; size++) {
       let found = null;
       const search = (startIdx, chosen, currentSum) => {
-        if (found) return;
+        if (found || steps >= MAX_STEPS) return;
+        steps++;
         if (chosen.length === size) {
           if (Math.abs(currentSum - target) < tol) {
             found = [...chosen];
           }
           return;
         }
-        for (let i = startIdx; i < valid.length; i++) {
-          const nextSum = currentSum + valid[i].actualNum;
-          if (nextSum - target > 2 && valid[i].actualNum > 0) continue;
-          chosen.push(valid[i]);
+        for (let i = startIdx; i < boundedValid.length; i++) {
+          if (steps >= MAX_STEPS) return;
+          const nextSum = currentSum + boundedValid[i].actualNum;
+          if (nextSum - target > 2 && boundedValid[i].actualNum > 0) continue;
+          chosen.push(boundedValid[i]);
           search(i + 1, chosen, nextSum);
           chosen.pop();
-          if (found) return;
+          if (found || steps >= MAX_STEPS) return;
         }
       };
       search(0, [], 0);
       if (found) return found;
+      if (steps >= MAX_STEPS) return [];
     }
   }
 
@@ -7000,9 +7209,12 @@ export function computeOverheadRightTableAndAnalysis_(leftRows = []) {
  * Reads MgmtRep!A371:F493 from the Master Sheet (and unrounded Actual/Budget/Delivery%
  * from Client Sheet Outgoings & Budget) and builds leftRows + rightRows + analysis.
  */
-async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOverrides = null, clientName = "", explicitClientSheetId = "") {
+async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOverrides = null, clientName = "", explicitClientSheetId = "", reportMonthKey = null) {
   const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId }).catch(() => null);
-  const isPureRelMaster = Boolean(supaCtx?.masterMode === "supabase" && supaCtx?.phase9CalcMode === "pure_relational");
+  const isPureRelMaster = Boolean(
+    supaCtx?.masterMode === "supabase" &&
+      (supaCtx?.phase9CalcMode === "pure_relational" || supaCtx?.gridStorageRetired)
+  );
 
   let currentMonthFormatted = "";
   let fmtRows = [];
@@ -7015,7 +7227,7 @@ async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOver
     clientSheetId = supaCtx.clientSheetId;
   }
   if (!clientSheetId && masterSheetId && !isPureRelMaster) {
-    clientSheetId = await resolveClientSheetIdFromMaster(sheets, masterSheetId).catch(() => "");
+    clientSheetId = await resolveClientSheetIdFromMaster({ clientName, masterSheetId }).catch(() => "");
   }
 
   let outgoingsEntries = [];
@@ -7033,7 +7245,10 @@ async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOver
         .eq("client_id", supaCtx.clientId)
         .maybeSingle();
       if (Array.isArray(cfgRow?.master_mgmt_rep_grid) && cfgRow.master_mgmt_rep_grid.length > 490) {
-        mgmtGrid = cfgRow.master_mgmt_rep_grid;
+        const cachedYm = parseOutgoingsHeaderMonthKey_(cfgRow.master_mgmt_rep_grid?.[0]?.[1]);
+        if (!reportMonthKey || cachedYm === reportMonthKey) {
+          mgmtGrid = cfgRow.master_mgmt_rep_grid;
+        }
       }
     }
     if (!mgmtGrid) {
@@ -7042,6 +7257,7 @@ async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOver
         clientName: supaCtx.clientName || clientName,
         clientSheetId: supaCtx.clientSheetId || clientSheetId,
         masterSheetId: supaCtx.masterSheetId || masterSheetId,
+        reportMonthKey,
         persistToSupabase: true,
       });
       mgmtGrid = computed?.mgmtGrid || [];
@@ -7056,7 +7272,7 @@ async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOver
     fmtRows = slicedBlock;
     unfmtRows = slicedBlock;
 
-    if (clientSheetId) {
+    if (supaCtx?.clientId || clientSheetId) {
       const { loadNativeClientTabRecordsBatch } = await import("./nativeClientCalcService.js");
       const clientRecs = await loadNativeClientTabRecordsBatch(supaCtx, ["Outgoings", "Budget"], {
         source: "db",
@@ -7337,6 +7553,10 @@ async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOver
  * POST /api/triage { action: "eom_get_overhead_expenses", masterSheetId, clientName, reportMonthKey }
  */
 export async function handleEomGetOverheadExpenses(req, res, sheets) {
+  const sessionUser = getSessionUser(req);
+  if (!sessionUser?.isAdmin) {
+    return res.status(403).json({ success: false, error: "Admin access required." });
+  }
   try {
     const { masterSheetId, clientName, reportMonthKey } = req.body || {};
     let mId = extractSheetIdFromUrl(masterSheetId) || masterSheetId;
@@ -7349,7 +7569,7 @@ export async function handleEomGetOverheadExpenses(req, res, sheets) {
     }
 
     await ensureOverheadAlignmentAndMonth_(sheets, mId, reportMonthKey);
-    const data = await readAndParseOverheadExpenses_(sheets, mId, null, clientName);
+    const data = await readAndParseOverheadExpenses_(sheets, mId, null, clientName, "", reportMonthKey || null);
 
     return res.status(200).json({
       success: true,
@@ -7368,10 +7588,17 @@ export async function handleEomGetOverheadExpenses(req, res, sheets) {
  * Recalculates the right-hand table (AB371:AG493) and difference suggestions on the server.
  */
 export async function handleEomPreviewOverheadExpenses(req, res) {
+  const sessionUser = getSessionUser(req);
+  if (!sessionUser?.isAdmin) {
+    return res.status(403).json({ success: false, error: "Admin access required." });
+  }
   try {
     const { leftRows } = req.body || {};
     if (!Array.isArray(leftRows)) {
       return res.status(400).json({ success: false, error: "leftRows array is required." });
+    }
+    if (leftRows.length > 250) {
+      return res.status(400).json({ success: false, error: "Too many leftRows (max 250)." });
     }
     const computed = computeOverheadRightTableAndAnalysis_(leftRows);
     return res.status(200).json({
@@ -7390,6 +7617,10 @@ export async function handleEomPreviewOverheadExpenses(req, res) {
  * assigning £0 across all 3 financial years (G:R, V:AG, AK:AV).
  */
 export async function handleEomAddZeroBudgetCategory(req, res, sheets) {
+  const sessionUser = getSessionUser(req);
+  if (!sessionUser?.isAdmin) {
+    return res.status(403).json({ success: false, error: "Admin access required." });
+  }
   try {
     const { masterSheetId, clientSheetId, clientName, reportMonthKey = null, category, categories, checkboxOverrides, automationCommanderSheetId } = req.body || {};
     const mId = extractSheetIdFromUrl(masterSheetId) || masterSheetId;
@@ -7399,12 +7630,11 @@ export async function handleEomAddZeroBudgetCategory(req, res, sheets) {
 
     let targetBudgetSheetId = extractSheetIdFromUrl(clientSheetId) || clientSheetId || "";
     if (!targetBudgetSheetId) {
-      targetBudgetSheetId = await resolveClientSheetIdFromMaster(sheets, mId, clientName).catch(() => "");
+      targetBudgetSheetId = await resolveClientSheetIdFromMaster({ clientName, masterSheetId: mId }).catch(() => "");
     }
     if (!targetBudgetSheetId) {
       return res.status(400).json({ success: false, error: "Client workspace sheet ID could not be resolved." });
     }
-    const sessionUser = getSessionUser(req);
     if (sessionUser) {
       const mAuth = await verifyUserAuthorizedForSheet(sessionUser, mId, clientName, sheets);
       if (!mAuth.authorized) {
@@ -7422,6 +7652,9 @@ export async function handleEomAddZeroBudgetCategory(req, res, sheets) {
 
     if (catsToAdd.length === 0) {
       return res.status(400).json({ success: false, error: "At least one category name is required." });
+    }
+    if (catsToAdd.length > 100) {
+      return res.status(400).json({ success: false, error: "Too many categories in one request (max 100)." });
     }
 
     let addedRowsInfo = [];
@@ -7536,12 +7769,12 @@ export async function handleEomAddZeroBudgetCategory(req, res, sheets) {
     if (supaCtx && supaCtx.masterMode === "supabase") {
       await syncVirtualMgmtRepGridNative(sheets, supaCtx.clientName, reportMonthKey || null, null);
     }
-    const refreshed = await readAndParseOverheadExpenses_(sheets, mId, checkboxOverrides || null, clientName, targetBudgetSheetId);
+    const refreshed = await readAndParseOverheadExpenses_(sheets, mId, checkboxOverrides || null, clientName, targetBudgetSheetId, reportMonthKey || null);
 
     logPmaActivity(sheets, {
       automationCommanderSheetId: automationCommanderSheetId || DEFAULT_AC_SHEET_ID,
       category: "REPORTING",
-      action: "Added £0 Budget Category",
+      action: "Added £0 budget category",
       summary: `Added £0 budget category (${catsToAdd.join(", ")}) for ${clientName || mId}`,
       details: { clientName, masterSheetId: mId, addedRowsInfo }
     }).catch(() => { });
@@ -7570,6 +7803,10 @@ export async function handleEomAddZeroBudgetCategory(req, res, sheets) {
  * Commits the checked boxes from the modal to column F (MgmtRep!F372:F493) in the client's Master Sheet.
  */
 export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
+  const sessionUser = getSessionUser(req);
+  if (!sessionUser?.isAdmin) {
+    return res.status(403).json({ success: false, error: "Admin access required." });
+  }
   try {
     const { masterSheetId, clientName, reportMonthKey, checkboxOverrides, automationCommanderSheetId } = req.body || {};
     let mId = extractSheetIdFromUrl(masterSheetId) || masterSheetId;
@@ -7583,9 +7820,15 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
     if (!checkboxOverrides || typeof checkboxOverrides !== "object") {
       return res.status(400).json({ success: false, error: "checkboxOverrides map is required." });
     }
+    if (Object.keys(checkboxOverrides).length > 250) {
+      return res.status(400).json({ success: false, error: "Too many checkboxOverrides entries (max 250)." });
+    }
 
     const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: mId }).catch(() => null);
-    const isPureRelMaster = Boolean(supaCtx?.masterMode === "supabase" && supaCtx?.phase9CalcMode === "pure_relational");
+    const isPureRelMaster = Boolean(
+      supaCtx?.masterMode === "supabase" &&
+        (supaCtx?.phase9CalcMode === "pure_relational" || supaCtx?.gridStorageRetired)
+    );
 
     let rawRows = [];
     if (isPureRelMaster) {
@@ -7598,7 +7841,10 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
           .eq("client_id", supaCtx.clientId)
           .maybeSingle();
         if (Array.isArray(cfgRow?.master_mgmt_rep_grid) && cfgRow.master_mgmt_rep_grid.length > 490) {
-          mgmtGrid = cfgRow.master_mgmt_rep_grid;
+          const cachedYm = parseOutgoingsHeaderMonthKey_(cfgRow.master_mgmt_rep_grid?.[0]?.[1]);
+          if (!reportMonthKey || cachedYm === reportMonthKey) {
+            mgmtGrid = cfgRow.master_mgmt_rep_grid;
+          }
         }
       }
       if (!mgmtGrid) {
@@ -7648,9 +7894,9 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
       }
     }
 
-    if (!supaCtx || supaCtx.masterMode !== "supabase") {
+    const sheetsApi = isPureRelMaster ? null : (sheets || (await getSheetsClient()));
+    if (!isPureRelMaster && (!supaCtx || supaCtx.masterMode !== "supabase")) {
       try {
-        const sheetsApi = sheets || (await getSheetsClient());
         await withRetry(() => sheetsApi.spreadsheets.values.update({
           spreadsheetId: mId,
           range: "MgmtRep!F372:F493",
@@ -7661,7 +7907,7 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
     }
 
     await computeNativeMgmtRepForClient({
-      sheets: isPureRelMaster ? null : sheets,
+      sheets: sheetsApi,
       clientName: supaCtx?.clientName || clientName,
       masterSheetId: mId,
       reportMonthKey,
@@ -7669,25 +7915,29 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
       persistToSupabase: true,
     });
 
-    const refreshed = await readAndParseOverheadExpenses_(sheets, mId, null, supaCtx?.clientName || clientName, supaCtx?.clientSheetId || "");
+    const refreshed = await readAndParseOverheadExpenses_(sheetsApi, mId, null, supaCtx?.clientName || clientName, supaCtx?.clientSheetId || "", reportMonthKey || null);
     const effectiveMonthKey = reportMonthKey || monthStrToEomKey_(refreshed.currentMonthFormatted) || "";
     const finalisedAt = new Date().toISOString();
-    let overheadFinalisedByMonth = {};
+    let overheadFinalisedByMonth = Object.create(null);
 
     // Persist finalised status per client + report month in Supabase eom_reporting_control_state
-    if (clientName && effectiveMonthKey) {
+    if (clientName && effectiveMonthKey && !FORBIDDEN_ALLOWLIST_KEYS.has(effectiveMonthKey.toLowerCase())) {
       try {
         const state = await getEomReportingControlState(sheets);
         const confKey = findClientKeyCaseInsensitive_(state.configsByClient, clientName);
-        const prevConf = state.configsByClient[confKey] || {};
-        overheadFinalisedByMonth = { ...(prevConf.overheadFinalisedByMonth || {}) };
-        overheadFinalisedByMonth[effectiveMonthKey] = finalisedAt;
-        state.configsByClient[confKey] = {
-          ...prevConf,
-          overheadFinalisedByMonth,
-          updatedAt: finalisedAt,
-        };
-        await saveEomReportingControlState(state);
+        if (confKey && !FORBIDDEN_ALLOWLIST_KEYS.has(confKey.toLowerCase())) {
+          const prevConf = Object.prototype.hasOwnProperty.call(state.configsByClient || {}, confKey)
+            ? state.configsByClient[confKey] || {}
+            : {};
+          overheadFinalisedByMonth = Object.assign(Object.create(null), prevConf.overheadFinalisedByMonth || {});
+          overheadFinalisedByMonth[effectiveMonthKey] = finalisedAt;
+          state.configsByClient[confKey] = {
+            ...prevConf,
+            overheadFinalisedByMonth: { ...overheadFinalisedByMonth },
+            updatedAt: finalisedAt,
+          };
+          await saveEomReportingControlState(state);
+        }
       } catch (cfgErr) {
         console.warn("Could not persist overhead finalised status to Supabase state:", cfgErr.message);
       }
@@ -7696,7 +7946,7 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
     logPmaActivity(sheets, {
       automationCommanderSheetId: automationCommanderSheetId || DEFAULT_AC_SHEET_ID,
       category: "REPORTING",
-      action: "Confirmed Overhead Expenses",
+      action: "Confirmed overhead expenses",
       summary: `Confirmed ${checkedCount} overhead expense rows in MgmtRep!F372:F493 for ${clientName || mId} (${effectiveMonthKey})`,
       details: { clientName, masterSheetId: mId, checkedCount, reportMonthKey: effectiveMonthKey, finalisedAt }
     }).catch(() => { });
@@ -7780,44 +8030,51 @@ function revenueNamesMatch_(name1, name2) {
   return false;
 }
 
-function findRevenueSubsetSum_(items, targetAmount, tolerance = 0.05) {
-  if (!items || items.length === 0) return null;
+export function findRevenueSubsetSum_(items, targetAmount, tolerance = 0.05) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  const bounded = items.slice(0, 40);
   // If all items sum to target
-  const allSum = items.reduce((s, it) => s + (parseFloat(it.amount) || 0), 0);
+  const allSum = bounded.reduce((s, it) => s + (parseFloat(it.amount) || 0), 0);
   if (Math.abs(allSum - targetAmount) <= tolerance) {
-    return items;
+    return bounded;
   }
+  const MAX_STEPS = 25000;
+  let steps = 0;
   // 1 item
-  for (let i = 0; i < items.length; i++) {
-    if (Math.abs(items[i].amount - targetAmount) <= tolerance) {
-      return [items[i]];
+  for (let i = 0; i < bounded.length; i++) {
+    if (++steps > MAX_STEPS) return null;
+    if (Math.abs(bounded[i].amount - targetAmount) <= tolerance) {
+      return [bounded[i]];
     }
   }
   // 2 items
-  for (let i = 0; i < items.length; i++) {
-    for (let j = i + 1; j < items.length; j++) {
-      if (Math.abs(items[i].amount + items[j].amount - targetAmount) <= tolerance) {
-        return [items[i], items[j]];
+  for (let i = 0; i < bounded.length; i++) {
+    for (let j = i + 1; j < bounded.length; j++) {
+      if (++steps > MAX_STEPS) return null;
+      if (Math.abs(bounded[i].amount + bounded[j].amount - targetAmount) <= tolerance) {
+        return [bounded[i], bounded[j]];
       }
     }
   }
   // 3 items
-  for (let i = 0; i < items.length; i++) {
-    for (let j = i + 1; j < items.length; j++) {
-      for (let k = j + 1; k < items.length; k++) {
-        if (Math.abs(items[i].amount + items[j].amount + items[k].amount - targetAmount) <= tolerance) {
-          return [items[i], items[j], items[k]];
+  for (let i = 0; i < bounded.length; i++) {
+    for (let j = i + 1; j < bounded.length; j++) {
+      for (let k = j + 1; k < bounded.length; k++) {
+        if (++steps > MAX_STEPS) return null;
+        if (Math.abs(bounded[i].amount + bounded[j].amount + bounded[k].amount - targetAmount) <= tolerance) {
+          return [bounded[i], bounded[j], bounded[k]];
         }
       }
     }
   }
   // 4 items
-  for (let i = 0; i < items.length; i++) {
-    for (let j = i + 1; j < items.length; j++) {
-      for (let k = j + 1; k < items.length; k++) {
-        for (let l = k + 1; l < items.length; l++) {
-          if (Math.abs(items[i].amount + items[j].amount + items[k].amount + items[l].amount - targetAmount) <= tolerance) {
-            return [items[i], items[j], items[k], items[l]];
+  for (let i = 0; i < bounded.length; i++) {
+    for (let j = i + 1; j < bounded.length; j++) {
+      for (let k = j + 1; k < bounded.length; k++) {
+        for (let l = k + 1; l < bounded.length; l++) {
+          if (++steps > MAX_STEPS) return null;
+          if (Math.abs(bounded[i].amount + bounded[j].amount + bounded[k].amount + bounded[l].amount - targetAmount) <= tolerance) {
+            return [bounded[i], bounded[j], bounded[k], bounded[l]];
           }
         }
       }
@@ -8142,7 +8399,7 @@ function parseRevFromAppRowsToAccountingItems_(rfaRows = [], monthKey) {
   return accountingItems;
 }
 
-async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId, monthKey, clientSheetId = null, clientName = "") {
+export async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId, monthKey, clientSheetId = null, clientName = "") {
   let accountingItems = [];
   const pulseItems = [];
 
@@ -8152,11 +8409,14 @@ async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId, monthK
   const hasValidMonth = !isNaN(targetYear) && !isNaN(targetMonth);
 
   const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId }).catch(() => null);
-  const isPureRelMaster = Boolean(supaCtx?.masterMode === "supabase" && supaCtx?.phase9CalcMode === "pure_relational");
+  const isPureRelMaster = Boolean(
+    supaCtx?.masterMode === "supabase" &&
+      (supaCtx?.phase9CalcMode === "pure_relational" || supaCtx?.gridStorageRetired)
+  );
 
   let resolvedClientSheetId = clientSheetId || supaCtx?.clientSheetId || "";
   if (hasValidMonth && !resolvedClientSheetId && masterSheetId && !isPureRelMaster) {
-    resolvedClientSheetId = await resolveClientSheetIdFromMaster(sheets, masterSheetId).catch(() => "");
+    resolvedClientSheetId = await resolveClientSheetIdFromMaster({ clientName, masterSheetId }).catch(() => "");
   }
 
   let rfaResp = null;
@@ -8170,54 +8430,47 @@ async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId, monthK
         import("./nativeClientCalcService.js"),
       ]);
     const [mBundle, clientRecs] = await Promise.all([
-      preloadClientRelationalMasterBundle(supaCtx, { tables: ["invoices"], source: "db" }).catch((e) => {
-        console.warn("Could not load relational RevFromApp:", e?.message);
-        return null;
-      }),
+      preloadClientRelationalMasterBundle(supaCtx, { tables: ["invoices"], source: "db" }),
       hasValidMonth
         ? loadNativeClientTabRecordsBatch(supaCtx, ["Monthly", "Confirmed"], {
             source: "db",
             valuesOnly: true,
             includeNotes: false,
-          }).catch((e) => {
-            console.warn("Could not load relational Monthly/Confirmed:", e?.message);
-            return null;
           })
         : Promise.resolve(null),
     ]);
-    if (mBundle) {
-      const built = buildBaseRawMasterTabsFromBundle(mBundle, ["RevFromApp"]);
-      rfaResp = { data: { values: (built?.RevFromApp || []).slice(1, 5000) } };
+    if (!mBundle) {
+      throw new Error("Could not load relational accounting invoices.");
     }
-    if (clientRecs?.Monthly?.values_grid) {
+    const built = buildBaseRawMasterTabsFromBundle(mBundle, ["RevFromApp"]);
+    rfaResp = { data: { values: (built?.RevFromApp || []).slice(1, 5000) } };
+    if (hasValidMonth) {
+      if (!clientRecs?.Monthly?.values_grid) {
+        throw new Error("Could not load relational Monthly revenue data.");
+      }
       monthlyResp = { data: { values: clientRecs.Monthly.values_grid.slice(0, 2850) } };
-    }
-    if (clientRecs?.Confirmed?.values_grid) {
-      confResp = { data: { values: clientRecs.Confirmed.values_grid.slice(1, 5000) } };
+      if (clientRecs?.Confirmed?.values_grid) {
+        confResp = { data: { values: clientRecs.Confirmed.values_grid.slice(1, 5000) } };
+      }
     }
   } else {
+    const activeSheets = sheets || (await getSheetsClient());
     [rfaResp, monthlyResp, confResp] = await Promise.all([
-      withRetry(() => sheets.spreadsheets.values.get({
+      withRetry(() => activeSheets.spreadsheets.values.get({
         spreadsheetId: masterSheetId,
         range: "RevFromApp!A2:H5000",
         valueRenderOption: "FORMATTED_VALUE"
-      })).catch((rfaErr) => {
-        console.warn("Could not read RevFromApp:", rfaErr.message);
-        return null;
-      }),
+      })),
       hasValidMonth
-        ? withRetry(() => sheets.spreadsheets.values.get({
+        ? withRetry(() => activeSheets.spreadsheets.values.get({
           spreadsheetId: resolvedClientSheetId || masterSheetId,
           range: resolvedClientSheetId ? "Monthly!A1:H2850" : "MthlyClient!A1:H2850",
           valueRenderOption: "UNFORMATTED_VALUE",
           dateTimeRenderOption: "SERIAL_NUMBER"
-        })).catch((mErr) => {
-          console.warn("Could not read Monthly tab:", mErr.message);
-          return null;
-        })
+        }))
         : Promise.resolve(null),
       hasValidMonth && resolvedClientSheetId
-        ? withRetry(() => sheets.spreadsheets.values.get({
+        ? withRetry(() => activeSheets.spreadsheets.values.get({
           spreadsheetId: resolvedClientSheetId,
           range: "Confirmed!A2:BJ5000",
           valueRenderOption: "UNFORMATTED_VALUE",
@@ -8717,9 +8970,15 @@ export async function handleEomGetRevenueCheck(req, res, sheets) {
     clientName = clientName.clientName || clientName.name || "";
   }
   clientName = String(clientName || "").trim();
+  const cleanMonthKey = String(monthKey || "").trim();
   const automationCommanderSheetId = getCanonicalAcSheetId();
-  if (!clientName || !monthKey || !automationCommanderSheetId) {
+  const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
+  const needsLegacyAcId = !supaControlPlane || shouldDualWriteLegacyControlPlaneSheets();
+  if (!clientName || !cleanMonthKey || (needsLegacyAcId && !automationCommanderSheetId)) {
     return res.status(400).json({ success: false, error: "Missing clientName or monthKey" });
+  }
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(cleanMonthKey)) {
+    return res.status(400).json({ success: false, error: "Invalid monthKey. Expected YYYY-MM." });
   }
 
   const sessionUser = getSessionUser(req);
@@ -8729,7 +8988,7 @@ export async function handleEomGetRevenueCheck(req, res, sheets) {
 
   try {
     if (!forceRefresh) {
-      const stored = await getRevenueCheckFromStore_(sheets, automationCommanderSheetId, clientName, monthKey);
+      const stored = await getRevenueCheckFromStore_(sheets, automationCommanderSheetId, clientName, cleanMonthKey);
       if (stored) {
         return res.status(200).json({ success: true, comparison: stored });
       }
@@ -8742,7 +9001,7 @@ export async function handleEomGetRevenueCheck(req, res, sheets) {
       notRunYet: true,
       comparison: null,
       clientName,
-      monthKey
+      monthKey: cleanMonthKey
     });
   } catch (err) {
     console.error("❌ handleEomGetRevenueCheck error:", err);
@@ -8756,11 +9015,16 @@ export async function handleEomRunRevenueComparison(req, res, sheets) {
     clientName = clientName.clientName || clientName.name || "";
   }
   clientName = String(clientName || "").trim();
+  const cleanMonthKey = String(monthKey || "").trim();
   const automationCommanderSheetId = getCanonicalAcSheetId();
   const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
+  const needsLegacyAcId = !supaControlPlane || shouldDualWriteLegacyControlPlaneSheets();
   const sb = getSupabaseAdmin();
-  if (!clientName || !monthKey || (!automationCommanderSheetId && !supaControlPlane)) {
+  if (!clientName || !cleanMonthKey || (needsLegacyAcId && !automationCommanderSheetId)) {
     return res.status(400).json({ success: false, error: "Missing clientName or monthKey" });
+  }
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(cleanMonthKey)) {
+    return res.status(400).json({ success: false, error: "Invalid monthKey. Expected YYYY-MM." });
   }
 
   const sessionUser = getSessionUser(req);
@@ -8833,7 +9097,7 @@ export async function handleEomRunRevenueComparison(req, res, sheets) {
     let lastError = null;
 
     if (isSupabaseMaster) {
-      gasData = await runNativeRevenueComparison(sheets, supaCtx.clientName || resolvedName, monthKey);
+      gasData = await runNativeRevenueComparison(sheets, supaCtx.clientName || resolvedName, cleanMonthKey);
       if (!gasData || !gasData.success) {
         lastError = gasData?.error || "Native revenue comparison failed";
       }
@@ -8853,8 +9117,8 @@ export async function handleEomRunRevenueComparison(req, res, sheets) {
           const gasResp = await postGasWebAppLocked_(webAppUrl, {
             secret,
             action: "run_revenue_comparison",
-            targetMonth: monthKey,
-            clientName
+            targetMonth: cleanMonthKey,
+            clientName: resolvedName
           });
           const gasText = await gasResp.text();
           let parsed = null;
@@ -8876,13 +9140,16 @@ export async function handleEomRunRevenueComparison(req, res, sheets) {
     }
 
     if (!gasData || !gasData.success) {
-      return res.status(502).json({ success: false, error: sanitizeSpreadsheetTerms(lastError || "Failed to run revenue comparison") });
+      const errMsg = sessionUser?.isAdmin
+        ? (lastError || "Failed to run revenue comparison")
+        : "Failed to run revenue comparison";
+      return res.status(502).json({ success: false, error: sanitizeSpreadsheetTerms(errMsg) });
     }
 
     let accountingItems = [];
     let pulseItems = [];
     if (isSupabaseMaster && Array.isArray(gasData.revFromAppGrid) && Array.isArray(gasData.dashboardData)) {
-      accountingItems = parseRevFromAppRowsToAccountingItems_(gasData.revFromAppGrid.slice(1), monthKey);
+      accountingItems = parseRevFromAppRowsToAccountingItems_(gasData.revFromAppGrid.slice(1), cleanMonthKey);
       gasData.dashboardData.forEach((row, i) => {
         const client = row?.[0];
         const job = row?.[1];
@@ -8903,46 +9170,46 @@ export async function handleEomRunRevenueComparison(req, res, sheets) {
       }
     } else {
       // Extract fresh data from Client Sheet (Monthly) & Master Sheet (RevFromApp)
-      const extracted = await extractRevenueItemsFromMasterSheet_(sheets, masterSheetId, monthKey, clientSheetId, clientName);
+      const extracted = await extractRevenueItemsFromMasterSheet_(sheets, masterSheetId, cleanMonthKey, clientSheetId, resolvedName);
       accountingItems = extracted.accountingItems;
       pulseItems = extracted.pulseItems;
     }
 
-    const [y, m] = monthKey.split("-").map(Number);
-    const targetMonthLabel = new Date(y, m - 1, 1).toLocaleDateString("en-GB", { month: "long", year: "numeric" });
+    const [y, m] = cleanMonthKey.split("-").map(Number);
+    const targetMonthLabel = new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
 
     // Preserve existing notes
-    const prevStored = await getRevenueCheckFromStore_(sheets, automationCommanderSheetId, clientName, monthKey);
+    const prevStored = await getRevenueCheckFromStore_(sheets, automationCommanderSheetId, resolvedName, cleanMonthKey);
     const existingNotes = prevStored?.notes || {};
 
     const freshComp = buildRevenueComparison_(accountingItems, pulseItems, existingNotes, targetMonthLabel);
     const payloadToSave = {
-      clientName,
-      monthKey,
+      clientName: resolvedName,
+      monthKey: cleanMonthKey,
       comparedAt: new Date().toISOString(),
       ...freshComp,
       updatedBy: sessionUser?.email || "System"
     };
 
-    await saveRevenueCheckToStore_(sheets, automationCommanderSheetId, clientName, monthKey, payloadToSave, sessionUser?.email);
+    await saveRevenueCheckToStore_(sheets, automationCommanderSheetId, resolvedName, cleanMonthKey, payloadToSave, sessionUser?.email);
 
     // Auto-complete linked EoM task (workMonthKey is month following EoM target month)
     await autoCompleteRevenueCheckTask_(
       sheets,
       automationCommanderSheetId,
-      clientName,
-      eomTargetMonthToWorkMonth_(monthKey) || monthKey
+      resolvedName,
+      eomTargetMonthToWorkMonth_(cleanMonthKey) || cleanMonthKey
     );
 
     logPmaActivity(sheets, {
       automationCommanderSheetId,
-      clientName,
+      clientName: resolvedName,
       category: "EOM",
-      action: "Revenue Comparison Run",
-      summary: `Completed revenue comparison for ${clientName} (${targetMonthLabel})`,
+      action: "Ran revenue comparison",
+      summary: `Completed revenue comparison for ${resolvedName} (${targetMonthLabel})`,
       details: {
-        clientName,
-        monthKey,
+        clientName: resolvedName,
+        monthKey: cleanMonthKey,
         pulseTotal: freshComp.totalPulseRevenue,
         accountingTotal: freshComp.totalAccountingRevenue,
         variance: freshComp.totalVariance,
@@ -8967,9 +9234,25 @@ export async function handleEomSaveRevenueCheckNotes(req, res, sheets) {
     clientName = clientName.clientName || clientName.name || "";
   }
   clientName = String(clientName || "").trim();
+  const cleanMonthKey = String(monthKey || "").trim();
   const automationCommanderSheetId = getCanonicalAcSheetId();
-  if (!clientName || !monthKey || !automationCommanderSheetId || !notes) {
+  const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
+  const needsLegacyAcId = !supaControlPlane || shouldDualWriteLegacyControlPlaneSheets();
+  if (!clientName || !cleanMonthKey || (needsLegacyAcId && !automationCommanderSheetId) || !notes) {
     return res.status(400).json({ success: false, error: "Missing required fields" });
+  }
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(cleanMonthKey)) {
+    return res.status(400).json({ success: false, error: "Invalid monthKey. Expected YYYY-MM." });
+  }
+  if (typeof notes !== "object" || Array.isArray(notes)) {
+    return res.status(400).json({ success: false, error: "notes must be a plain object." });
+  }
+  const noteKeys = Object.keys(notes);
+  if (noteKeys.length > 500) {
+    return res.status(400).json({ success: false, error: "Too many note entries (max 500)." });
+  }
+  if (noteKeys.some((k) => FORBIDDEN_ALLOWLIST_KEYS.has(k.toLowerCase()))) {
+    return res.status(400).json({ success: false, error: "Invalid note key." });
   }
 
   const sessionUser = getSessionUser(req);
@@ -8978,44 +9261,55 @@ export async function handleEomSaveRevenueCheckNotes(req, res, sheets) {
   }
 
   try {
-    const stored = await getRevenueCheckFromStore_(sheets, automationCommanderSheetId, clientName, monthKey);
+    const stored = await getRevenueCheckFromStore_(sheets, automationCommanderSheetId, clientName, cleanMonthKey);
     if (!stored) {
       return res.status(404).json({ success: false, error: "Revenue comparison not found for this month." });
     }
 
-    const mergedNotes = { ...(stored.notes || {}), ...notes };
-    stored.notes = mergedNotes;
+    const mergedNotes = Object.assign(Object.create(null), stored.notes || {});
+    for (const k of noteKeys) {
+      const rawNote = notes[k];
+      if (!rawNote || typeof rawNote !== "object" || Array.isArray(rawNote)) continue;
+      mergedNotes[k] = {
+        reasonTag: rawNote.reasonTag !== undefined ? String(rawNote.reasonTag || "") : String(mergedNotes[k]?.reasonTag || ""),
+        noteText: rawNote.noteText !== undefined ? String(rawNote.noteText || "") : String(mergedNotes[k]?.noteText || ""),
+      };
+    }
+    stored.notes = { ...mergedNotes };
 
     // Apply notes into clientVariances, unmatchedAccounting, and unmatchedPulse
     if (stored.comparisonData?.clientVariances) {
       stored.comparisonData.clientVariances.forEach(v => {
         const k = v.itemKey || v.id;
-        if (mergedNotes[k] || mergedNotes[v.id]) {
-          const n = mergedNotes[k] || mergedNotes[v.id];
-          v.reasonTag = n.reasonTag || v.reasonTag || "";
-          v.noteText = n.noteText || v.noteText || "";
+        const n = (k && Object.prototype.hasOwnProperty.call(mergedNotes, k) ? mergedNotes[k] : null) ||
+          (v.id && Object.prototype.hasOwnProperty.call(mergedNotes, v.id) ? mergedNotes[v.id] : null);
+        if (n) {
+          if (n.reasonTag !== undefined) v.reasonTag = String(n.reasonTag || "");
+          if (n.noteText !== undefined) v.noteText = String(n.noteText || "");
         }
       });
     }
     if (stored.comparisonData?.unmatchedAccounting) {
       stored.comparisonData.unmatchedAccounting.forEach(a => {
-        if (mergedNotes[a.itemKey]) {
-          a.reasonTag = mergedNotes[a.itemKey].reasonTag || a.reasonTag || "";
-          a.noteText = mergedNotes[a.itemKey].noteText || a.noteText || "";
+        const n = a.itemKey && Object.prototype.hasOwnProperty.call(mergedNotes, a.itemKey) ? mergedNotes[a.itemKey] : null;
+        if (n) {
+          if (n.reasonTag !== undefined) a.reasonTag = String(n.reasonTag || "");
+          if (n.noteText !== undefined) a.noteText = String(n.noteText || "");
         }
       });
     }
     if (stored.comparisonData?.unmatchedPulse) {
       stored.comparisonData.unmatchedPulse.forEach(p => {
-        if (mergedNotes[p.itemKey]) {
-          p.reasonTag = mergedNotes[p.itemKey].reasonTag || p.reasonTag || "";
-          p.noteText = mergedNotes[p.itemKey].noteText || p.noteText || "";
+        const n = p.itemKey && Object.prototype.hasOwnProperty.call(mergedNotes, p.itemKey) ? mergedNotes[p.itemKey] : null;
+        if (n) {
+          if (n.reasonTag !== undefined) p.reasonTag = String(n.reasonTag || "");
+          if (n.noteText !== undefined) p.noteText = String(n.noteText || "");
         }
       });
     }
 
     stored.updatedBy = sessionUser?.email || "User";
-    await saveRevenueCheckToStore_(sheets, automationCommanderSheetId, clientName, monthKey, stored, sessionUser?.email);
+    await saveRevenueCheckToStore_(sheets, automationCommanderSheetId, clientName, cleanMonthKey, stored, sessionUser?.email);
 
     return res.status(200).json({ success: true, comparison: stored });
   } catch (err) {
@@ -9058,24 +9352,23 @@ export async function handleEomPreviewMgmtReport(req, res, sheets) {
       persistToSupabase: true,
     });
 
-    // 2. If reportUrl is available, fetch legacy Google Sheets chart PNGs from the Google Slides deck for side-by-side comparison
-    const legacyPngByChartId = {};
+    // 2. If reportUrl is available, verify client ownership and fetch legacy Google Sheets chart PNGs for side-by-side comparison
+    const legacyPngByChartId = Object.create(null);
     if (reportUrl) {
-      const m = String(reportUrl).match(/[-\w]{25,}/);
-      const presentationId = m ? m[0] : "";
+      const presentationId = extractRealDriveId_(reportUrl);
       if (presentationId) {
-        try {
-          const { google } = await import("googleapis");
-          const auth = new google.auth.GoogleAuth({
-            credentials: {
-              type: "service_account",
-              project_id: process.env.SERVICE_ACCOUNT_PROJECT_ID || "default-project",
-              private_key: String(process.env.SERVICE_ACCOUNT_PRIVATE_KEY || "").replace(/\\n/g, "\n"),
-              client_email: process.env.SERVICE_ACCOUNT_EMAIL,
-            },
-            scopes: ["https://www.googleapis.com/auth/presentations.readonly"],
+        if (clientName) {
+          const ownCheck = await assertPresentationOwnedByClient_({
+            sheets,
+            clientName,
+            presentationId,
           });
-          const slidesClient = google.slides({ version: "v1", auth });
+          if (!ownCheck.ok) {
+            return res.status(403).json({ success: false, error: ownCheck.error || "Forbidden." });
+          }
+        }
+        try {
+          const slidesClient = await getSlidesClient();
           const pres = await slidesClient.presentations.get({ presentationId });
           const urlMap = [];
           for (const s of pres.data.slides || []) {
@@ -9190,7 +9483,7 @@ export async function handleEomGetTemplateStyles(req, res, sheets) {
     const chartRefs = Array.isArray(state?.chartRefs) && state.chartRefs.length > 0 ? state.chartRefs : DEFAULT_CHART_REFS;
 
     // Fetch sample display labels/values from template_snapshot::master::MgmtRep so the editor shows real row labels
-    const sampleValuesByRange = {};
+    const sampleValuesByRange = Object.create(null);
     const sb = getSupabaseAdmin();
     if (sb) {
       const { data: tplSnap } = await sb
@@ -9201,7 +9494,9 @@ export async function handleEomGetTemplateStyles(req, res, sheets) {
       const grid = tplSnap?.value?.values_grid;
       if (Array.isArray(grid)) {
         for (const blk of styles?.blocks || []) {
-          const coords = parseA1RangeCoords(blk.range);
+          const blkRange = String(blk?.range || "").trim();
+          if (!blkRange || FORBIDDEN_ALLOWLIST_KEYS.has(blkRange.toLowerCase())) continue;
+          const coords = parseA1RangeCoords(blkRange);
           if (!coords) continue;
           const rows = [];
           for (let r0 = coords.startRow0; r0 <= coords.endRow0; r0++) {
@@ -9213,7 +9508,7 @@ export async function handleEomGetTemplateStyles(req, res, sheets) {
             }
             rows.push(rVals);
           }
-          sampleValuesByRange[blk.range] = rows;
+          sampleValuesByRange[blkRange] = rows;
         }
       }
     }
@@ -9222,7 +9517,7 @@ export async function handleEomGetTemplateStyles(req, res, sheets) {
       success: true,
       styles,
       chartRefs,
-      sampleValuesByRange,
+      sampleValuesByRange: { ...sampleValuesByRange },
       isCustomised,
       updatedAt,
     });
@@ -9248,20 +9543,52 @@ export async function handleEomSaveTemplateStyles(req, res, sheets) {
     let nextBlocks = Array.isArray(currentStyles?.blocks) ? [...currentStyles.blocks] : [];
 
     if (Array.isArray(blocks) && blocks.length > 0) {
-      nextBlocks = blocks.map((blk) => ({
-        range: String(blk.range || "").trim(),
-        startRow: Number(blk.startRow) || 0,
-        startCol: Number(blk.startCol) || 0,
-        rows: (blk.rows || []).map((rowArr) => (rowArr || []).map((cell) => sanitizeCellStyleObj_(cell))),
-      }));
+      if (blocks.length > 50) {
+        return res.status(400).json({ success: false, error: "Too many template style blocks (max 50)." });
+      }
+      nextBlocks = [];
+      for (const blk of blocks) {
+        const range = String(blk?.range || "").trim();
+        const coords = parseA1RangeCoords(range);
+        if (!coords || FORBIDDEN_ALLOWLIST_KEYS.has(range.toLowerCase())) {
+          return res.status(400).json({ success: false, error: `Invalid template style range: ${range || "(empty)"}` });
+        }
+        const blkRows = Array.isArray(blk.rows) ? blk.rows : [];
+        if (blkRows.length > 200) {
+          return res.status(400).json({ success: false, error: `Too many rows in block ${range} (max 200).` });
+        }
+        for (const rowArr of blkRows) {
+          if (Array.isArray(rowArr) && rowArr.length > 50) {
+            return res.status(400).json({ success: false, error: `Too many columns in block ${range} (max 50).` });
+          }
+        }
+        nextBlocks.push({
+          range,
+          startRow: Number(blk.startRow) || 0,
+          startCol: Number(blk.startCol) || 0,
+          rows: blkRows.map((rowArr) => (Array.isArray(rowArr) ? rowArr : []).map((cell) => sanitizeCellStyleObj_(cell))),
+        });
+      }
     } else if (blockRange && Array.isArray(rows)) {
-      const idx = nextBlocks.findIndex((b) => b.range === blockRange);
+      const cleanBlockRange = String(blockRange || "").trim();
+      if (!parseA1RangeCoords(cleanBlockRange)) {
+        return res.status(400).json({ success: false, error: "Invalid blockRange format." });
+      }
+      if (rows.length > 200) {
+        return res.status(400).json({ success: false, error: `Too many rows in block ${cleanBlockRange} (max 200).` });
+      }
+      for (const rowArr of rows) {
+        if (Array.isArray(rowArr) && rowArr.length > 50) {
+          return res.status(400).json({ success: false, error: `Too many columns in block ${cleanBlockRange} (max 50).` });
+        }
+      }
+      const idx = nextBlocks.findIndex((b) => b.range === cleanBlockRange);
       if (idx < 0) {
-        return res.status(404).json({ success: false, error: `Template block ${blockRange} not found.` });
+        return res.status(404).json({ success: false, error: `Template block ${cleanBlockRange} not found.` });
       }
       nextBlocks[idx] = {
         ...nextBlocks[idx],
-        rows: rows.map((rowArr) => (rowArr || []).map((cell) => sanitizeCellStyleObj_(cell))),
+        rows: rows.map((rowArr) => (Array.isArray(rowArr) ? rowArr : []).map((cell) => sanitizeCellStyleObj_(cell))),
       };
     } else {
       return res.status(400).json({ success: false, error: "Either blocks array or (blockRange + rows) is required." });

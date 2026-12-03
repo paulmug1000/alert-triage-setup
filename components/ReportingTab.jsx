@@ -28,6 +28,26 @@ function formatMonthKey(monthKey) {
 
 const HARDCODED_REPORTING_WEBAPP_URL = "";
 
+function FlagIcon({ active = false }) {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill={active ? "currentColor" : "none"}
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      style={{ opacity: active ? 1 : 0.55, flexShrink: 0 }}
+    >
+      <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" />
+      <line x1="4" y1="22" x2="4" y2="15" />
+    </svg>
+  );
+}
+
 export default function ReportingTab({
   automationCommanderSheetId = "",
   eomMonthKey = "",
@@ -116,6 +136,7 @@ export default function ReportingTab({
 
   const [selectedReportMonthKey, setSelectedReportMonthKey] = useState(defaultReportMonthKey);
   const prevEomMonthRef = useRef(eomMonthKey);
+  const overheadPreviewSeqRef = useRef(0);
 
   // When parent EoM cycle changes, synchronize the default report month
   useEffect(() => {
@@ -273,8 +294,8 @@ export default function ReportingTab({
 
           if (stageMeta.stageIdx === 1 && stageElapsedSec < 5) {
             nextSubStep = prev.mode === "GENERATE"
-              ? `Creating ${reportMonthLabel} presentation from template & refreshing linked Google Sheets charts...`
-              : `Opening ${reportMonthLabel} presentation in Google Slides & refreshing linked charts...`;
+              ? `Creating ${reportMonthLabel} presentation from template & syncing native charts...`
+              : `Opening ${reportMonthLabel} presentation & syncing native charts...`;
           } else {
             const effectiveRefElapsed = stageMeta.stageIdx === 1 ? Math.max(0, stageElapsedSec - 5) : stageElapsedSec;
             const refIdx = Math.min(
@@ -360,16 +381,16 @@ export default function ReportingTab({
       return [
         {
           id: "prepare",
-          title: "Step 1: Master sheet preparation",
-          detail: `Setting MgmtRep!B1 to ${reportMonthLabel} and verifying populated table ranges`,
+          title: "Step 1: Prepare report data",
+          detail: `Computing ${reportMonthLabel} report tables and verifying populated ranges`,
           status: "pending"
         },
         {
           id: "batch1",
           title: forMode === "GENERATE"
-            ? "Step 2: Create presentation, refresh charts & sync core tables"
-            : "Step 2: Refresh linked charts & sync core performance tables",
-          detail: "Refreshing linked Google Sheets charts and updating snapshot, performance & overhead tables",
+            ? "Step 2: Create presentation, render charts & sync core tables"
+            : "Step 2: Render charts & sync core performance tables",
+          detail: "Rendering native charts and updating snapshot, performance & overhead tables",
           status: "pending"
         },
         {
@@ -381,7 +402,7 @@ export default function ReportingTab({
         {
           id: "finalize",
           title: "Step 4: Finalising & logging",
-          detail: "Recording presentation link in ReportsLog and completing EoM checklist task",
+          detail: "Recording presentation link and completing EoM checklist task",
           status: "pending"
         }
       ];
@@ -393,7 +414,7 @@ export default function ReportingTab({
       initialStatuses[c.clientName] = {
         status: idx === 0 ? "running" : "queued",
         message: idx === 0 ? "Starting..." : "Queued",
-        subDetail: idx === 0 ? "Preparing master sheet..." : `Waiting (${idx + 1} of ${targetClients.length})`,
+        subDetail: idx === 0 ? "Preparing report data..." : `Waiting (${idx + 1} of ${targetClients.length})`,
         percent: idx === 0 ? 5 : 0,
         elapsedSec: 0
       };
@@ -523,20 +544,20 @@ export default function ReportingTab({
           updateStage(
             0,
             "running",
-            `Setting MgmtRep!B1 to ${reportMonthLabel} & scanning active table ranges...`,
+            `Preparing ${reportMonthLabel} report data & scanning active table ranges...`,
             10,
-            `${client.clientName}: Updating Master Sheet MgmtRep!B1 to ${reportMonthLabel}...`
+            `${client.clientName}: Computing ${reportMonthLabel} report data...`
           );
           setClientStatuses(prev => ({
             ...prev,
             [client.clientName]: {
               status: "running",
-              message: "Step 1/4: Master sheet",
-              subDetail: `Setting MgmtRep!B1 to ${reportMonthLabel}...`,
+              message: "Step 1/4: Preparing report data",
+              subDetail: `Computing ${reportMonthLabel} report data...`,
               percent: 10
             }
           }));
-          appendLog(`${client.clientName}: Setting Master Sheet MgmtRep!B1 to ${reportMonthLabel} and verifying table ranges...`);
+          appendLog(`${client.clientName}: Computing ${reportMonthLabel} report data and verifying table ranges...`);
 
           const prepResp = await fetch("/api/triage", {
             method: "POST",
@@ -554,7 +575,7 @@ export default function ReportingTab({
             })
           });
           const prepData = await prepResp.json();
-          if (!prepData.success) throw new Error(prepData.error || "Master sheet preparation failed");
+          if (!prepData.success) throw new Error(prepData.error || "Report data preparation failed");
 
           const activeRefs = Array.isArray(prepData.activeChartRefs) && prepData.activeChartRefs.length > 0
             ? prepData.activeChartRefs
@@ -563,13 +584,13 @@ export default function ReportingTab({
           updateStage(
             0,
             "done",
-            `MgmtRep!B1 set to ${prepData.targetDateFormatted} (${activeRefs.length} populated table ranges ready)`,
+            `Report date ${prepData.targetDateFormatted} ready (${activeRefs.length} populated table ranges)`,
             15,
-            `${client.clientName}: Master sheet updated (${activeRefs.length} active table ranges).`
+            `${client.clientName}: Report data prepared (${activeRefs.length} active table ranges).`
           );
-          appendLog(`${client.clientName}: Master sheet updated (${prepData.targetDateFormatted}). Found ${activeRefs.length} populated table ranges.`);
+          appendLog(`${client.clientName}: Report data prepared (${prepData.targetDateFormatted}). Found ${activeRefs.length} populated table ranges.`);
 
-          // Split activeRefs into 2 balanced batches so each GAS Web App pass completes in ~28-35s
+          // Split activeRefs into 2 balanced batches so each Slides batch pass completes smoothly
           const midIdx = Math.ceil(activeRefs.length / 2);
           const batch1Refs = activeRefs.slice(0, midIdx);
           const batch2Refs = activeRefs.slice(midIdx);
@@ -592,11 +613,11 @@ export default function ReportingTab({
           updateStage(
             1,
             "running",
-            `Refreshing linked Google Sheets charts & syncing ${batch1Refs.length} tables (${batch1CodesPreview})`,
+            `Rendering native charts & syncing ${batch1Refs.length} tables (${batch1CodesPreview})`,
             18,
             mode === "GENERATE"
-              ? `${client.clientName}: Creating ${reportMonthLabel} presentation from template & refreshing charts...`
-              : `${client.clientName}: Opening ${reportMonthLabel} presentation & refreshing linked charts...`
+              ? `${client.clientName}: Creating ${reportMonthLabel} presentation from template & syncing charts...`
+              : `${client.clientName}: Opening ${reportMonthLabel} presentation & syncing charts...`
           );
           setClientStatuses(prev => ({
             ...prev,
@@ -728,22 +749,22 @@ export default function ReportingTab({
           updateStage(
             3,
             "running",
-            "Recording presentation link in ReportsLog & updating EoM checklist task...",
+            "Recording presentation link & updating EoM checklist task...",
             95,
-            `${client.clientName}: Saving deck link to ReportsLog & updating EoM checklist...`
+            `${client.clientName}: Saving deck link & updating EoM checklist...`
           );
           setClientStatuses(prev => ({
             ...prev,
             [client.clientName]: {
               status: "running",
               message: "Step 4/4: Finalising & logging",
-              subDetail: "Updating ReportsLog & EoM checklist...",
+              subDetail: "Updating presentation log & EoM checklist...",
               percent: 95,
               reportUrl: finalClientRes.reportUrl || null
             }
           }));
 
-          await fetch("/api/triage", {
+          const finResp = await fetch("/api/triage", {
             method: "POST",
             signal: controller.signal,
             headers: { "Content-Type": "application/json" },
@@ -758,13 +779,17 @@ export default function ReportingTab({
               automationCommanderSheetId
             })
           });
+          const finData = await finResp.json();
+          if (!finResp.ok || !finData?.success) {
+            throw new Error(finData?.error || "Failed to finalise report log and checklist task");
+          }
 
           const totalClientSec = Math.max(1, Math.round((Date.now() - clientStartMs) / 1000));
           const completedTimeStr = nowTime();
           updateStage(
             3,
             "done",
-            `Logged to ReportsLog & completed EoM task (total time: ${totalClientSec}s)`,
+            `Logged report & completed EoM task (total time: ${totalClientSec}s)`,
             100,
             `${client.clientName}: ${mode === "GENERATE" ? "Report generated" : "Deck updated"} successfully (${totalClientSec}s).`
           );
@@ -997,6 +1022,7 @@ export default function ReportingTab({
         body: JSON.stringify({
           action: "eom_get_overhead_expenses",
           masterSheetId: client.masterSheetId || client.masterSheetUrl,
+          clientSheetId: client.clientSheetId || client.clientSheetUrl || "",
           clientName: client.clientName,
           reportMonthKey: selectedReportMonthKey
         })
@@ -1021,6 +1047,7 @@ export default function ReportingTab({
   };
 
   const applyLeftRowsAndServerPreview = async (nextLeftRows) => {
+    const seq = ++overheadPreviewSeqRef.current;
     setOverheadData(prev => ({
       ...prev,
       leftRows: nextLeftRows
@@ -1036,6 +1063,7 @@ export default function ReportingTab({
         })
       });
       const data = await resp.json();
+      if (seq !== overheadPreviewSeqRef.current) return;
       if (!data.success) throw new Error(data.error || "Failed to update preview");
 
       setOverheadData(prev => ({
@@ -1046,10 +1074,13 @@ export default function ReportingTab({
         analysis: data.analysis || null
       }));
     } catch (err) {
+      if (seq !== overheadPreviewSeqRef.current) return;
       console.error("Error updating overhead preview:", err);
       setOverheadError(err.message);
     } finally {
-      setOverheadPreviewing(false);
+      if (seq === overheadPreviewSeqRef.current) {
+        setOverheadPreviewing(false);
+      }
     }
   };
 
@@ -1112,6 +1143,7 @@ export default function ReportingTab({
         body: JSON.stringify({
           action: "eom_add_zero_budget_category",
           masterSheetId: overheadModalClient.masterSheetId || overheadModalClient.masterSheetUrl,
+          clientSheetId: overheadModalClient.clientSheetId || overheadModalClient.clientSheetUrl || "",
           clientName: overheadModalClient.clientName,
           reportMonthKey: selectedReportMonthKey,
           categories: list,
@@ -1162,6 +1194,7 @@ export default function ReportingTab({
         body: JSON.stringify({
           action: "eom_confirm_overhead_expenses",
           masterSheetId: overheadModalClient.masterSheetId || overheadModalClient.masterSheetUrl,
+          clientSheetId: overheadModalClient.clientSheetId || overheadModalClient.clientSheetUrl || "",
           clientName: overheadModalClient.clientName,
           reportMonthKey: selectedReportMonthKey,
           checkboxOverrides,
@@ -1451,8 +1484,12 @@ export default function ReportingTab({
     setNarrativeError("");
     setNarrativeNotice(null);
 
-    // Natural slide order: always start on the earliest slide available in the deck
-    const orderedQueue = [...allSlides].sort((a, b) => Number(a.slideNumber) - Number(b.slideNumber));
+    // Draft detail slides before key takeaways slides so takeaways can summarise all slide commentary
+    const orderedQueue = [...allSlides].sort(
+      (a, b) =>
+        Number(Boolean(a.isTakeawaysSlide)) - Number(Boolean(b.isTakeawaysSlide)) ||
+        Number(a.slideNumber) - Number(b.slideNumber)
+    );
 
     let workingSlides = [...allSlides];
     let completed = 0;
@@ -1696,6 +1733,7 @@ export default function ReportingTab({
         body: JSON.stringify({
           action: "eom_preview_mgmt_report",
           clientName: client.clientName,
+          clientSheetId: client.clientSheetId || "",
           masterSheetId: client.masterSheetId,
           reportMonthKey: selectedReportMonthKey,
           reportUrl: activeReportEntry?.reportUrl || ""
@@ -2906,7 +2944,7 @@ export default function ReportingTab({
                   Chart &amp; table references
                 </h2>
                 <p style={{ margin: 0, fontSize: "12px", color: "#64748b" }}>
-                  Mapped slide speaker notes codes to Master Sheet cell ranges (tab: MgmtRep). Stored in Reporting Control sheet.
+                  Mapped slide speaker notes codes to report table cell ranges (stored in Supabase).
                 </p>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
@@ -3158,7 +3196,7 @@ export default function ReportingTab({
                     )}
                   </div>
                   <p style={{ margin: "4px 0 0", fontSize: "12px", color: "#64748b" }}>
-                    Check or uncheck non-delivery categories on the left (MgmtRep!A371:F493) to preview the report table on the right (MgmtRep!AB371:AG493). Only non-delivery (0% delivery) expenses are compared against the report total. Click Confirm when ready to save to the Master Sheet.
+                    Check or uncheck non-delivery categories on the left to preview the report table on the right. Only non-delivery (0% delivery) expenses are compared against the report total. Click Confirm when ready to save.
                   </p>
                 </div>
 
@@ -4300,7 +4338,7 @@ export default function ReportingTab({
                                   gap: "3px"
                                 }}
                               >
-                                <span style={{ opacity: slide.hasFlag ? 1 : 0.45 }}>🚩</span>
+                                <FlagIcon active={Boolean(slide.hasFlag)} />
                                 <span>{slide.hasFlag ? "Flag" : "Off"}</span>
                               </button>
                               <span style={{
@@ -4721,9 +4759,13 @@ export default function ReportingTab({
                                           borderRadius: "999px",
                                           background: "#fef2f2",
                                           color: "#b91c1c",
-                                          border: "1px solid #fecaca"
+                                          border: "1px solid #fecaca",
+                                          display: "inline-flex",
+                                          alignItems: "center",
+                                          gap: "4px"
                                         }}>
-                                          🚩 Flagged
+                                          <FlagIcon active />
+                                          <span>Flagged</span>
                                         </span>
                                       )}
                                       <span style={{
@@ -4798,7 +4840,7 @@ export default function ReportingTab({
                         <button
                           type="button"
                           onClick={(e) => handleToggleSlideFlag(activeSlide.slideNumber, e)}
-                          title="Click to turn the red flag on or off for this slide (updates both the AI 'The flag:' bullet and the 🚩 shape in Google Slides when applied)"
+                          title="Click to turn the red flag on or off for this slide (updates both the 'The flag:' bullet and the slide flag indicator when applied)"
                           style={{
                             display: "inline-flex",
                             alignItems: "center",
@@ -4814,7 +4856,7 @@ export default function ReportingTab({
                             transition: "all 0.12s ease"
                           }}
                         >
-                          <span style={{ opacity: activeSlide.hasFlag ? 1 : 0.45 }}>🚩</span>
+                          <FlagIcon active={Boolean(activeSlide.hasFlag)} />
                           <span>
                             {activeSlide.hasFlag
                               ? "Red flag: On (includes 'The flag:' bullet)"
@@ -5265,7 +5307,7 @@ export default function ReportingTab({
                   </span>
                 </div>
                 <div style={{ fontSize: "12px", color: "#64748b", marginTop: "3px" }}>
-                  Side-by-side comparison of current Google Sheets charts vs. the new 100% spreadsheet-free Pulse SVG Chart Engine, plus all styled report tables.
+                  Side-by-side comparison of current deck charts against the native Pulse SVG Chart Engine, plus all styled report tables.
                 </div>
               </div>
 

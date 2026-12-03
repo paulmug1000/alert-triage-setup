@@ -637,7 +637,9 @@ export default function ReportStyleEditorModal({
       });
       const data = await resp.json();
       if (!data.success) throw new Error(data.error || "Failed to save snapshot formatting");
-      setOriginalBlocksJson(JSON.stringify(data.styles?.blocks || blocks));
+      const savedBlocks = normalizeBlockRows(data.styles?.blocks || blocks);
+      setBlocks(savedBlocks);
+      setOriginalBlocksJson(JSON.stringify(savedBlocks));
       setIsCustomised(true);
       setUpdatedAt(data.updatedAt || new Date().toISOString());
       setNotice({
@@ -966,7 +968,7 @@ export default function ReportStyleEditorModal({
                 <div style={{ display: "inline-flex", gap: "3px" }}>
                   {[
                     { val: "LEFT", label: "Left" },
-                    { val: "CENTER", label: "Center" },
+                    { val: "CENTER", label: "Centre" },
                     { val: "RIGHT", label: "Right" },
                     { val: "", label: "Auto" },
                   ].map((opt) => {

@@ -311,7 +311,7 @@ export default async function handler(req, res) {
       mark_expense_assigned: ["outgoings", "cash"],
       prune_assigned_expenses: ["outgoings", "cash"],
       delete_invoice_from_pulse: ["invoices", "jobs", "cash"],
-      eom_add_zero_budget_category: ["budget"],
+      eom_add_zero_budget_category: ["budget", "expenses", "views"],
       set_recon_month_ready: ["outgoings", "expenses", "cash", "views"],
       sync_client_expense_breakdown: ["outgoings", "expenses", "cash", "views"],
       update_part_paid_date: ["invoices", "jobs", "cash"],
@@ -485,6 +485,7 @@ export default async function handler(req, res) {
       "get_alerts",
       "get_precomputed",
       "get_system_health",
+      "get_reporting_allowlists",
     ]);
 
     const isEomAction = typeof action === "string" && action.startsWith("eom_");
@@ -757,6 +758,34 @@ export default async function handler(req, res) {
               );
               if (!updAllowed) {
                 return res.status(403).json({ success: false, error: "Forbidden: Access denied to one or more clients in batch update." });
+              }
+            }
+          }
+        }
+
+        if (Array.isArray(b.clients) && b.clients.length > 0) {
+          if (b.clients.length > 100) {
+            return res.status(400).json({ success: false, error: "Too many client items in batch (max 100)." });
+          }
+          for (const item of b.clients) {
+            if (!item || typeof item !== "object") continue;
+            const cSheets = [
+              item.clientSheetId,
+              item.masterSheetId,
+              item.masterId,
+              item.reconSheetId,
+              item.reconId,
+              item.clientId,
+            ].filter(Boolean);
+            if (cSheets.length > 0 || (item.clientName && !sessionUser.isAdmin)) {
+              const cAllowed = await checkTriageClientAuth(
+                sheets,
+                sessionUser,
+                item.clientName || targetClientClaim,
+                cSheets
+              );
+              if (!cAllowed) {
+                return res.status(403).json({ success: false, error: "Forbidden: Access denied to one or more clients in batch." });
               }
             }
           }
@@ -2009,6 +2038,11 @@ export default async function handler(req, res) {
     } else if (action === "eom_save_reporting_config") {
       return await handleEomSaveReportingConfig(req, res, sheets);
     } else if (action === "eom_run_reporting_action") {
+      const rlKey = sessionUser?.email || getTrustedClientIp(req);
+      const rl = await checkRateLimit("eom-reporting-action", rlKey, 60, 60);
+      if (!rl.allowed) {
+        return res.status(429).json({ success: false, error: "Too many reporting action requests. Please slow down and try again." });
+      }
       return await handleEomRunReportingAction(req, res, sheets);
     } else if (action === "eom_test_reporting_webapp") {
       return await handleEomTestReportingWebApp(req, res);
@@ -2027,6 +2061,11 @@ export default async function handler(req, res) {
     } else if (action === "eom_get_narrative_workbench") {
       return await handleEomGetNarrativeWorkbench(req, res, sheets);
     } else if (action === "eom_generate_narrative") {
+      const rlKey = sessionUser?.email || getTrustedClientIp(req);
+      const rl = await checkRateLimit("eom-generate-narrative", rlKey, 30, 60);
+      if (!rl.allowed) {
+        return res.status(429).json({ success: false, error: "Too many narrative generation requests. Please slow down and try again." });
+      }
       return await handleEomGenerateNarrative(req, res, sheets);
     } else if (action === "eom_save_narrative_draft") {
       return await handleEomSaveNarrativeDraft(req, res, sheets);
@@ -2035,6 +2074,11 @@ export default async function handler(req, res) {
     } else if (action === "eom_get_revenue_check") {
       return await handleEomGetRevenueCheck(req, res, sheets);
     } else if (action === "eom_run_revenue_comparison") {
+      const rlKey = sessionUser?.email || getTrustedClientIp(req);
+      const rl = await checkRateLimit("eom-revenue-comparison", rlKey, 30, 60);
+      if (!rl.allowed) {
+        return res.status(429).json({ success: false, error: "Too many revenue comparison requests. Please slow down and try again." });
+      }
       return await handleEomRunRevenueComparison(req, res, sheets);
     } else if (action === "eom_save_revenue_check_notes") {
       return await handleEomSaveRevenueCheckNotes(req, res, sheets);
@@ -2073,7 +2117,8 @@ export default async function handler(req, res) {
     console.error("Triage API error:", error);
     const sessionUser = await resolveLiveSessionUser(req, res).catch(() => null);
     installSheetIdBoundary(req, res, sessionUser);
-    const safeMsg = sessionUser?.isAdmin ? error.message : sanitizeSpreadsheetTerms(error.message || "Internal server error");
+    const canSeeDetails = Boolean(sessionUser && sessionUser.isAdmin && !sessionUser.isReadOnly);
+    const safeMsg = canSeeDetails ? error.message : "An internal error occurred while processing the request.";
     res.status(500).json({
       success: false,
       error: safeMsg,

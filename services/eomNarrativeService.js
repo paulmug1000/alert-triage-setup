@@ -26,7 +26,8 @@ import {
   saveEomReportingControlState,
   isValidGoogleScriptUrl,
   resolveLockedReportingWebAppUrl,
-  postGasWebAppLocked_
+  postGasWebAppLocked_,
+  assertPresentationOwnedByClient_,
 } from "./eomTools.js";
 
 // ============================================================================
@@ -115,7 +116,10 @@ function unzipBufferToMap_(zipBuf) {
         files.set(fileName, inflated);
       }
     } catch (zlibErr) {
-      if (String(zlibErr?.message || "").includes("cumulative uncompressed size")) {
+      if (
+        zlibErr?.code === "ERR_BUFFER_TOO_LARGE" ||
+        /cumulative uncompressed size|maxOutputLength|buffer length/i.test(String(zlibErr?.message || ""))
+      ) {
         throw zlibErr;
       }
       console.warn(`[unzipBufferToMap_] Could not inflate ${fileName}:`, zlibErr.message);
@@ -127,9 +131,10 @@ function unzipBufferToMap_(zipBuf) {
 
 function decodeXmlEntities_(str) {
   if (!str) return "";
+  const safeCodePoint_ = (cp) => (Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "");
   return String(str)
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => safeCodePoint_(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => safeCodePoint_(parseInt(dec, 10)))
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
     .replace(/&lt;/g, "<")
@@ -555,15 +560,19 @@ export function parsePptxBuffer(pptxBuffer, options = { includeImages: true }) {
 // 2. PRESENTATION DISCOVERY & HISTORICAL DECK MATCHING
 // ============================================================================
 
+const FORBIDDEN_PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 export function extractDriveIdFromUrl_(urlOrId) {
   if (!urlOrId) return "";
   const s = String(urlOrId).trim();
+  if (/^sb-/i.test(s)) return "";
   const folderMatch = s.match(/\/folders\/([a-zA-Z0-9-_]+)/);
-  if (folderMatch) return folderMatch[1];
+  if (folderMatch && !/^sb-/i.test(folderMatch[1])) return folderMatch[1];
   const fileMatch = s.match(/\/d\/([a-zA-Z0-9-_]+)/);
-  if (fileMatch) return fileMatch[1];
+  if (fileMatch && !/^sb-/i.test(fileMatch[1])) return fileMatch[1];
   const idMatch = s.match(/([a-zA-Z0-9-_]{25,})/);
-  return idMatch ? idMatch[1] : "";
+  if (idMatch && !/^sb-/i.test(idMatch[1])) return idMatch[1];
+  return "";
 }
 
 function monthKeyToYyMm_(monthKey) {
@@ -623,9 +632,9 @@ function normalizeTextForComparison_(text) {
  * using Supabase `eom_reporting_control_state` (`reportsLogByClient` + `configsByClient`)
  * and the client's Mgmt Reports Drive folder.
  */
-async function resolveClientPresentations_(sheets, drive, clientName, reportMonthKey, providedFolderUrl, preloadedState = null) {
+async function resolveClientPresentations_(sheets, drive, clientName, reportMonthKey, _ignoredFolderUrl, preloadedState = null) {
   const deckMap = new Map(); // monthKey ("YYYY-MM") -> { monthKey, presentationId, reportUrl, title }
-  let folderUrl = providedFolderUrl || "";
+  let folderUrl = "";
   let reconSheetId = "";
   let clientSheetId = "";
   let masterSheetId = "";
@@ -675,7 +684,7 @@ async function resolveClientPresentations_(sheets, drive, clientName, reportMont
 
   // 2. Also scan the client's Mgmt Reports Drive folder for presentations containing a 4-digit yyMM code (e.g. "Eleven 2609 Management Report Sep26")
   const folderId = extractDriveIdFromUrl_(folderUrl);
-  if (folderId) {
+  if (folderId && /^[a-zA-Z0-9_-]{10,128}$/.test(folderId)) {
     try {
       const listResp = await withRetry(() => drive.files.list({
         q: `'${folderId}' in parents and mimeType = 'application/vnd.google-apps.presentation' and trashed = false`,
@@ -780,7 +789,7 @@ export async function fetchOverheadTransactionContext_(sheets, {
   const result = {
     yyMm,
     reconAvailable: false,
-    categoriesMap: {}, // categoryName -> [{ date, payee, description, netAmount, netFormatted, grossFormatted, isUnreconciled }]
+    categoriesMap: Object.create(null), // categoryName -> [{ date, payee, description, netAmount, netFormatted, grossFormatted, isUnreconciled }]
     categorisedTransactions: [],
     outgoingsBankLines: []
   };
@@ -822,7 +831,8 @@ export async function fetchOverheadTransactionContext_(sheets, {
     seenTxKeys.add(dedupeKey);
 
     result.categorisedTransactions.push(item);
-    const catKey = item.category || "Uncategorised";
+    let catKey = String(item.category || "Uncategorised").trim() || "Uncategorised";
+    if (FORBIDDEN_PROTO_KEYS.has(catKey.toLowerCase())) catKey = "Other";
     if (!result.categoriesMap[catKey]) {
       result.categoriesMap[catKey] = [];
     }
@@ -856,7 +866,7 @@ export async function fetchOverheadTransactionContext_(sheets, {
 
       const rawCell =
         targetColIdx !== -1
-          ? (jsonRow[targetColIdx] ?? inpBundle?.nbToFind?.outgoings_rollups?.rows?.["299"]?.[String(targetColIdx)] ?? "")
+          ? (jsonRow[targetColIdx] || inpBundle?.nbRecord?.outgoings_rollups?.rows?.["299"]?.[String(targetColIdx)] || "")
           : "";
       const rawJson = String(rawCell || "").trim();
       if (rawJson.startsWith("[")) {
@@ -891,7 +901,7 @@ export async function fetchOverheadTransactionContext_(sheets, {
     } catch (clientErr) {
       console.warn(`[fetchOverheadTransactionContext_] Relational Outgoings row 300 note:`, clientErr.message);
     }
-  } else if (resolvedClientSheetId) {
+  } else if (resolvedClientSheetId && !/^sb-/i.test(resolvedClientSheetId) && !sbCtx?.gridStorageRetired) {
     try {
       const sheetsApi = sheets || await getSheetsClient();
       const outResp = await withRetry(() => sheetsApi.spreadsheets.values.batchGet({
@@ -949,7 +959,7 @@ export async function fetchOverheadTransactionContext_(sheets, {
   }
 
   // 2. Read Recon Sheet tab `yyMM` (CD1:CR160 unreconciled expenses + A3:Q200 bank lines)
-  if (useRelationalRecon || resolvedReconId) {
+  if (useRelationalRecon || (resolvedReconId && !/^sb-/i.test(resolvedReconId) && !sbCtx?.gridStorageRetired)) {
     try {
       let expRows = [];
       let bankRows = [];
@@ -965,7 +975,7 @@ export async function fetchOverheadTransactionContext_(sheets, {
         bankRows = rec
           ? sliceReconTabValues(rec, yyMm, { startRow0: 2, endRow0: 199, startCol0: 0, endCol0: 16, formatted: true })
           : [];
-      } else {
+      } else if (resolvedReconId && !/^sb-/i.test(resolvedReconId) && !sbCtx?.gridStorageRetired) {
         const sheetsApi = sheets || await getSheetsClient();
         const reconBatch = await withRetry(() => sheetsApi.spreadsheets.values.batchGet({
           spreadsheetId: resolvedReconId,
@@ -1105,37 +1115,57 @@ async function saveNarrativeDraftsRecord_(
 ) {
   const now = new Date().toISOString();
   const state = await getEomReportingControlState(sheets);
-  if (!state.narrativeDrafts) state.narrativeDrafts = {};
-  if (!state.configsByClient) state.configsByClient = {};
+  if (!state.narrativeDrafts || typeof state.narrativeDrafts !== "object") state.narrativeDrafts = Object.create(null);
+  if (!state.configsByClient || typeof state.configsByClient !== "object") state.configsByClient = Object.create(null);
 
-  const draftKey = `${String(clientName || "").trim().toLowerCase()}::${String(reportMonthKey || "").trim()}`;
+  const safeClientLower = String(clientName || "").trim().toLowerCase();
+  const safeMonth = String(reportMonthKey || "").trim();
+  const draftKey = `${safeClientLower}::${safeMonth}`;
+  if (!safeClientLower || FORBIDDEN_PROTO_KEYS.has(safeClientLower) || FORBIDDEN_PROTO_KEYS.has(draftKey)) {
+    throw new Error("Invalid clientName or reportMonthKey.");
+  }
+  const safeDrafts = Object.create(null);
+  for (const [k, v] of Object.entries(draftsBySlide || {})) {
+    if (FORBIDDEN_PROTO_KEYS.has(String(k).toLowerCase())) continue;
+    safeDrafts[k] = v;
+  }
   state.narrativeDrafts[draftKey] = {
     clientName,
     reportMonthKey,
     presentationId: presentationId || "",
     status: status || "drafted",
-    draftsBySlide: draftsBySlide || {},
-    totalNarrativeSlides: totalNarrativeSlides || Object.keys(draftsBySlide || {}).length,
+    draftsBySlide: { ...safeDrafts },
+    totalNarrativeSlides: totalNarrativeSlides || Object.keys(safeDrafts).length,
     updatedAt: now,
   };
 
   // Also update narrativeStatusByMonth in configsByClient so ReportingTab shows the status badge immediately
-  const cTarget = String(clientName || "").trim().toLowerCase();
-  const confKey = Object.keys(state.configsByClient).find((k) => k.trim().toLowerCase() === cTarget) || clientName;
-  const prevConf = state.configsByClient[confKey] || {};
-  const statusByMonth = { ...(prevConf.narrativeStatusByMonth || {}) };
-  const draftedCount = Object.values(draftsBySlide || {}).filter((d) => d && d.text && String(d.text).trim()).length;
-  statusByMonth[reportMonthKey] = {
-    status: status || "drafted",
-    draftedCount,
-    totalSlides: totalNarrativeSlides || draftedCount,
-    updatedAt: now,
-  };
-  state.configsByClient[confKey] = {
-    ...prevConf,
-    narrativeStatusByMonth: statusByMonth,
-    updatedAt: now,
-  };
+  const cTarget = safeClientLower;
+  const confKey =
+    Object.keys(state.configsByClient).find(
+      (k) =>
+        Object.prototype.hasOwnProperty.call(state.configsByClient, k) &&
+        !FORBIDDEN_PROTO_KEYS.has(k.toLowerCase()) &&
+        k.trim().toLowerCase() === cTarget
+    ) || clientName;
+  if (confKey && !FORBIDDEN_PROTO_KEYS.has(confKey.toLowerCase()) && safeMonth && !FORBIDDEN_PROTO_KEYS.has(safeMonth.toLowerCase())) {
+    const prevConf = Object.prototype.hasOwnProperty.call(state.configsByClient, confKey)
+      ? state.configsByClient[confKey] || {}
+      : {};
+    const statusByMonth = Object.assign(Object.create(null), prevConf.narrativeStatusByMonth || {});
+    const draftedCount = Object.values(safeDrafts).filter((d) => d && d.text && String(d.text).trim()).length;
+    statusByMonth[safeMonth] = {
+      status: status || "drafted",
+      draftedCount,
+      totalSlides: totalNarrativeSlides || draftedCount,
+      updatedAt: now,
+    };
+    state.configsByClient[confKey] = {
+      ...prevConf,
+      narrativeStatusByMonth: { ...statusByMonth },
+      updatedAt: now,
+    };
+  }
 
   await saveEomReportingControlState(state);
   return { updatedAt: now };
@@ -1341,7 +1371,7 @@ export async function handleEomGetNarrativeWorkbench(req, res, sheets) {
     return res.status(403).json({ success: false, error: "Admin access required." });
   }
 
-  const { clientName, reportMonthKey, folderUrl: incomingFolderUrl, masterSheetId: incomingMasterId, forceRefresh = false } = req.body || {};
+  const { clientName, reportMonthKey, masterSheetId: incomingMasterId, presentationId: requestedPresentationId, forceRefresh = false } = req.body || {};
   if (!clientName) {
     return res.status(400).json({ success: false, error: "Client name is required." });
   }
@@ -1351,13 +1381,35 @@ export async function handleEomGetNarrativeWorkbench(req, res, sheets) {
       getDriveClient(),
       getEomReportingControlState(sheets).catch(() => null),
     ]);
-    const resolved = await resolveClientPresentations_(sheets, drive, clientName, reportMonthKey, incomingFolderUrl, controlState);
+    if (requestedPresentationId) {
+      const ownCheck = await assertPresentationOwnedByClient_({
+        sheets,
+        drive,
+        clientName,
+        presentationId: requestedPresentationId,
+        preloadedState: controlState,
+      });
+      if (!ownCheck.ok) {
+        return res.status(403).json({ success: false, error: ownCheck.error || "Forbidden." });
+      }
+    }
+    const resolved = await resolveClientPresentations_(sheets, drive, clientName, reportMonthKey, null, controlState);
 
     if (!resolved.targetDeck?.presentationId) {
       return res.status(404).json({
         success: false,
         error: `No Google Slides management report found for ${clientName} (${reportMonthKey || "latest"}). Generate the report deck first or verify the client's management reports folder.`
       });
+    }
+    const deckOwnCheck = await assertPresentationOwnedByClient_({
+      sheets,
+      drive,
+      clientName,
+      presentationId: resolved.targetDeck.presentationId,
+      preloadedState: controlState,
+    });
+    if (!deckOwnCheck.ok) {
+      return res.status(403).json({ success: false, error: deckOwnCheck.error || "Forbidden." });
     }
 
     const effectiveMonthKey = resolved.effectiveMonthKey;
@@ -1489,9 +1541,10 @@ export async function handleEomGetNarrativeWorkbench(req, res, sheets) {
             .map(r => String(r[0] || "").trim())
             .filter(c => c && !/^total/i.test(c));
 
-          const matchedByCategory = {};
+          const matchedByCategory = Object.create(null);
           const allCatsMap = overheadTxContext.categoriesMap || {};
           for (const cat of tableCategories) {
+            if (!cat || FORBIDDEN_PROTO_KEYS.has(cat.toLowerCase())) continue;
             const exactOrPartial = Object.keys(allCatsMap).find(
               k =>
                 k.toLowerCase() === cat.toLowerCase() ||
@@ -1504,6 +1557,7 @@ export async function handleEomGetNarrativeWorkbench(req, res, sheets) {
           }
           // Also include any remaining categories in allCatsMap that weren't matched by exact table row name
           for (const [rawCat, txList] of Object.entries(allCatsMap)) {
+            if (!rawCat || FORBIDDEN_PROTO_KEYS.has(rawCat.toLowerCase())) continue;
             const alreadyIncluded = Object.keys(matchedByCategory).some(
               mc => mc.toLowerCase() === rawCat.toLowerCase()
             );
@@ -1515,7 +1569,7 @@ export async function handleEomGetNarrativeWorkbench(req, res, sheets) {
           slideTransactions = {
             yyMm: overheadTxContext.yyMm,
             reconAvailable: Boolean(overheadTxContext.reconAvailable),
-            matchedByCategory,
+            matchedByCategory: { ...matchedByCategory },
             topTransactions: (overheadTxContext.categorisedTransactions || []).slice(0, 30),
             outgoingsBankLines: (overheadTxContext.outgoingsBankLines || []).slice(0, 15)
           };
@@ -2034,6 +2088,19 @@ export async function handleEomGenerateNarrative(req, res, sheets) {
     if (slidesList.length === 0) {
       return res.status(400).json({ success: false, error: "Slide data is required to generate narrative." });
     }
+    if (slidesList.length > 40) {
+      return res.status(400).json({ success: false, error: "Too many slides in one request (max 40)." });
+    }
+    if (presentationId) {
+      const ownCheck = await assertPresentationOwnedByClient_({
+        sheets,
+        clientName,
+        presentationId,
+      });
+      if (!ownCheck.ok) {
+        return res.status(403).json({ success: false, error: ownCheck.error || "Forbidden." });
+      }
+    }
 
     const savedRecord = await readSavedNarrativeDrafts_(sheets, clientName, reportMonthKey);
     const draftsBySlide = { ...(savedRecord.draftsBySlide || {}) };
@@ -2254,17 +2321,34 @@ export async function handleEomSaveNarrativeDraft(req, res, sheets) {
   }
 
   const { clientName, reportMonthKey, presentationId, draftsMap, totalNarrativeSlides } = req.body || {};
-  if (!clientName || !reportMonthKey || !draftsMap || typeof draftsMap !== "object") {
+  if (!clientName || !reportMonthKey || !draftsMap || typeof draftsMap !== "object" || Array.isArray(draftsMap)) {
     return res.status(400).json({ success: false, error: "clientName, reportMonthKey, and draftsMap are required." });
+  }
+  const draftEntries = Object.entries(draftsMap);
+  if (draftEntries.length > 50) {
+    return res.status(400).json({ success: false, error: "Too many slide drafts in one request (max 50)." });
+  }
+  if (draftEntries.some(([k]) => FORBIDDEN_PROTO_KEYS.has(String(k).toLowerCase()))) {
+    return res.status(400).json({ success: false, error: "Invalid slide draft key." });
   }
 
   try {
+    if (presentationId) {
+      const ownCheck = await assertPresentationOwnedByClient_({
+        sheets,
+        clientName,
+        presentationId,
+      });
+      if (!ownCheck.ok) {
+        return res.status(403).json({ success: false, error: ownCheck.error || "Forbidden." });
+      }
+    }
     const existing = await readSavedNarrativeDrafts_(sheets, clientName, reportMonthKey);
-    const mergedDrafts = { ...(existing.draftsBySlide || {}) };
+    const mergedDrafts = Object.assign(Object.create(null), existing.draftsBySlide || {});
     const now = new Date().toISOString();
 
-    for (const [sNum, item] of Object.entries(draftsMap)) {
-      if (!item || typeof item !== "object") continue;
+    for (const [sNum, item] of draftEntries) {
+      if (!item || typeof item !== "object" || FORBIDDEN_PROTO_KEYS.has(String(sNum).toLowerCase())) continue;
       const rawText = item.text !== undefined ? String(item.text) : (mergedDrafts[sNum]?.text || "");
       const newText = sanitizeNarrativePunctuation_(rawText);
       mergedDrafts[sNum] = {
@@ -2280,19 +2364,20 @@ export async function handleEomSaveNarrativeDraft(req, res, sheets) {
       };
     }
 
-    const nextStatus = existing.status === "applied" ? "drafted" : "drafted";
+    const nextStatus = "drafted";
+    const plainMergedDrafts = { ...mergedDrafts };
     await saveNarrativeDraftsRecord_(sheets, {
       clientName,
       reportMonthKey,
       presentationId,
       status: nextStatus,
-      draftsBySlide: mergedDrafts,
-      totalNarrativeSlides: totalNarrativeSlides || Object.keys(mergedDrafts).length
+      draftsBySlide: plainMergedDrafts,
+      totalNarrativeSlides: totalNarrativeSlides || Object.keys(plainMergedDrafts).length
     });
 
     return res.status(200).json({
       success: true,
-      draftsBySlide: mergedDrafts,
+      draftsBySlide: plainMergedDrafts,
       status: nextStatus,
       updatedAt: now
     });
@@ -2463,18 +2548,31 @@ async function applyNarrativeToSlidesNative_(presentationId, slideUpdates = []) 
       });
     }
 
-    const rawLines = rawNewText
+    const rawLinesList = rawNewText
       .replace(/\r\n/g, "\n")
       .split("\n")
-      .map((l) => l.trim())
-      .filter(Boolean);
+      .map((l) => l.trim());
+    // Trim leading/trailing blank lines and collapse consecutive blank lines, preserving single section separators
+    const rawLines = [];
+    for (const l of rawLinesList) {
+      if (!l) {
+        if (rawLines.length > 0 && rawLines[rawLines.length - 1] !== "") rawLines.push("");
+      } else {
+        rawLines.push(l);
+      }
+    }
+    while (rawLines.length > 0 && rawLines[rawLines.length - 1] === "") rawLines.pop();
 
     const formattedLines = rawLines.map((line) => {
+      if (!line) return "";
       const stripped = line.replace(/^[•■▪●\-–*]\s*/, "").trim();
-      const isHdr = /^month in review$/i.test(stripped) || /^key takeaways/i.test(stripped);
-      return isHdr ? stripped : `■  ${stripped}`;
+      return stripped;
     });
+    const totalTakeawayBullets = formattedLines.filter(
+      (l) => l && !/^month in review$/i.test(l) && !/^key takeaways/i.test(l)
+    ).length;
     const fullText = formattedLines.join("\n");
+    const dark1Color = { opaqueColor: { themeColor: "DARK1" } };
 
     requests.push(
       {
@@ -2491,7 +2589,7 @@ async function applyNarrativeToSlidesNative_(presentationId, slideUpdates = []) 
             fontFamily: "Manrope",
             fontSize: { magnitude: isTakeawaysSlide ? 8 : 9, unit: "PT" },
             bold: false,
-            foregroundColor: { opaqueColor: { rgbColor: pulseDarkBlueRgb } },
+            foregroundColor: dark1Color,
           },
           textRange: { type: "ALL" },
           fields: "fontFamily,fontSize,bold,foregroundColor",
@@ -2499,41 +2597,86 @@ async function applyNarrativeToSlidesNative_(presentationId, slideUpdates = []) 
       }
     );
 
-    // Bold section headers and "The flag:" prefix
+    // Clear any inherited bullets first so headers and blank separators stay unbulleted
+    if (fullText.length > 0) {
+      requests.push({
+        deleteParagraphBullets: {
+          objectId: targetShapeId,
+          textRange: { type: "ALL" },
+        },
+      });
+    }
+
+    // Apply per-paragraph styles, native square bullets, paragraph spacing, section headers & "The flag:" bolding
     let cursor = 0;
-    for (const line of formattedLines) {
-      const isHdr = /^month in review$/i.test(line) || /^key takeaways/i.test(line);
-      if (isHdr && line.length > 0) {
-        requests.push({
-          updateTextStyle: {
-            objectId: targetShapeId,
-            style: {
-              bold: true,
-              fontSize: { magnitude: 9, unit: "PT" },
-            },
-            textRange: {
-              type: "FIXED_RANGE",
-              startIndex: cursor,
-              endIndex: cursor + line.length,
-            },
-            fields: "bold,fontSize",
-          },
-        });
-      } else {
-        const flagMatch = line.match(/^(■\s+The flag\s*:)/i);
-        if (flagMatch) {
+    for (let li = 0; li < formattedLines.length; li++) {
+      const line = formattedLines[li];
+      const paraEnd = cursor + line.length + 1;
+      const isLast = li === formattedLines.length - 1;
+      const isHdr = Boolean(line) && (/^month in review$/i.test(line) || /^key takeaways/i.test(line));
+
+      if (line.length > 0) {
+        const paraRange = {
+          type: "FIXED_RANGE",
+          startIndex: cursor,
+          endIndex: cursor + line.length,
+        };
+        if (isHdr) {
           requests.push({
             updateTextStyle: {
               objectId: targetShapeId,
-              style: { bold: true },
+              style: {
+                bold: true,
+                fontSize: { magnitude: 9, unit: "PT" },
+              },
+              textRange: paraRange,
+              fields: "bold,fontSize",
+            },
+          });
+        } else {
+          requests.push({
+            createParagraphBullets: {
+              objectId: targetShapeId,
               textRange: {
                 type: "FIXED_RANGE",
                 startIndex: cursor,
-                endIndex: cursor + flagMatch[1].length,
+                endIndex: Math.min(paraEnd, fullText.length),
               },
-              fields: "bold",
+              bulletPreset: "BULLET_DISC_CIRCLE_SQUARE",
             },
           });
+          const spaceAbove = isTakeawaysSlide ? (totalTakeawayBullets >= 8 ? 7 : 10) : (li === 0 ? 0 : 10);
+          const spaceBelow = isTakeawaysSlide ? 0 : (isLast ? 10 : 0);
+          requests.push({
+            updateParagraphStyle: {
+              objectId: targetShapeId,
+              style: {
+                spaceAbove: { magnitude: spaceAbove, unit: "PT" },
+                spaceBelow: { magnitude: spaceBelow, unit: "PT" },
+              },
+              textRange: {
+                type: "FIXED_RANGE",
+                startIndex: cursor,
+                endIndex: Math.min(paraEnd, fullText.length),
+              },
+              fields: "spaceAbove,spaceBelow",
+            },
+          });
+          const flagMatch = line.match(/^(The flag\s*:)/i);
+          if (flagMatch) {
+            requests.push({
+              updateTextStyle: {
+                objectId: targetShapeId,
+                style: { bold: true },
+                textRange: {
+                  type: "FIXED_RANGE",
+                  startIndex: cursor,
+                  endIndex: cursor + flagMatch[1].length,
+                },
+                fields: "bold",
+              },
+            });
+          }
         }
       }
       cursor += line.length + 1;
@@ -2580,6 +2723,12 @@ export async function handleEomApplyNarrativeToDeck(req, res, sheets) {
       error: "clientName, presentationId, and non-empty slideUpdates array are required."
     });
   }
+  if (slideUpdates.length > 50) {
+    return res.status(400).json({
+      success: false,
+      error: "Too many slide updates in a single request (max 50)."
+    });
+  }
 
   if (webAppUrl && !resolveLockedReportingWebAppUrl(webAppUrl)) {
     return res.status(403).json({
@@ -2594,15 +2743,20 @@ export async function handleEomApplyNarrativeToDeck(req, res, sheets) {
     (process.env.REPORTING_WEBAPP_SECRET || "").trim(),
   ].filter(Boolean);
 
-  if (webAppUrl && isValidGoogleScriptUrl(targetWebAppUrl) && candidateSecrets.length === 0) {
-    return res.status(500).json({
-      success: false,
-      error: "Reporting Web App secret is not configured on the server."
-    });
-  }
-
   try {
+    const ownCheck = await assertPresentationOwnedByClient_({
+      sheets,
+      clientName,
+      presentationId,
+    });
+    if (!ownCheck.ok) {
+      return res.status(403).json({ success: false, error: ownCheck.error || "Forbidden." });
+    }
+    const verifiedPresId = ownCheck.presentationId;
+
     let gasData = null;
+    let gasForbidden = false;
+    let gasForbiddenMsg = "";
 
     if (isValidGoogleScriptUrl(targetWebAppUrl) && candidateSecrets.length > 0) {
       for (const secret of candidateSecrets) {
@@ -2611,9 +2765,8 @@ export async function handleEomApplyNarrativeToDeck(req, res, sheets) {
             action: "APPLY_NARRATIVE",
             secret,
             clientName,
-            presentationId,
+            presentationId: verifiedPresId,
             donorPresentationId: donorPresentationId || "",
-            folderUrl: folderUrl || "",
             slideUpdates: slideUpdates.map(u => ({
               slideNumber: Number(u.slideNumber),
               shapeName: u.shapeName || "",
@@ -2626,6 +2779,15 @@ export async function handleEomApplyNarrativeToDeck(req, res, sheets) {
           try {
             gasData = JSON.parse(gasText);
           } catch (_) { }
+          if (
+            gasResp.status === 401 ||
+            gasResp.status === 403 ||
+            /unauthorized|forbidden/i.test(String(gasData?.error || ""))
+          ) {
+            gasForbidden = true;
+            gasForbiddenMsg = String(gasData?.error || "Forbidden.");
+            break;
+          }
           if (!gasData || gasData.success || !String(gasData.error || "").includes("Invalid secret token")) {
             break;
           }
@@ -2633,9 +2795,13 @@ export async function handleEomApplyNarrativeToDeck(req, res, sheets) {
       }
     }
 
-    // If GAS Web App was unavailable or returned an error, execute 100% natively via Google Slides API
+    if (gasForbidden) {
+      return res.status(403).json({ success: false, error: gasForbiddenMsg || "Forbidden." });
+    }
+
+    // If GAS Web App is unconfigured/unavailable (and did not reject with 401/403), execute 100% natively via Google Slides API
     if (!gasData || !gasData.success) {
-      gasData = await applyNarrativeToSlidesNative_(presentationId, slideUpdates);
+      gasData = await applyNarrativeToSlidesNative_(verifiedPresId, slideUpdates);
     }
 
     // Persist applied status in EomNarrativeDrafts and EomReportingConfig!I
@@ -2673,9 +2839,9 @@ export async function handleEomApplyNarrativeToDeck(req, res, sheets) {
 
     // Invalidate stale Redis slide preview cache for updated slides (single SCAN before matching pageIds)
     const targetPageIds = new Set(previewInput.map((item) => item?.pageId).filter(Boolean));
-    if (targetPageIds.size > 0 && redisClient && redisClient.isOpen) {
+    if (targetPageIds.size > 0 && /^[a-zA-Z0-9_-]{15,128}$/.test(verifiedPresId) && redisClient && redisClient.isOpen) {
       try {
-        const allPreviewKeys = await scanRedisKeys(`slide_preview:${presentationId}:*`);
+        const allPreviewKeys = await scanRedisKeys(`slide_preview:${verifiedPresId}:*`);
         const matchingKeys = allPreviewKeys.filter((k) => {
           const lastColon = k.lastIndexOf(":");
           const pId = lastColon >= 0 ? k.slice(lastColon + 1) : "";
@@ -2687,7 +2853,7 @@ export async function handleEomApplyNarrativeToDeck(req, res, sheets) {
       } catch (_) { }
     }
 
-    const refreshedPreviewMap = await fetchSlidePreviewsMap_(presentationId, previewInput);
+    const refreshedPreviewMap = await fetchSlidePreviewsMap_(verifiedPresId, previewInput);
     const updatedPreviewsBySlide = {};
     for (const [sNum, b64] of refreshedPreviewMap.entries()) {
       updatedPreviewsBySlide[sNum] = b64;
@@ -2696,7 +2862,7 @@ export async function handleEomApplyNarrativeToDeck(req, res, sheets) {
     await saveNarrativeDraftsRecord_(sheets, {
       clientName,
       reportMonthKey,
-      presentationId,
+      presentationId: verifiedPresId,
       status: "applied",
       draftsBySlide: mergedDrafts,
       totalNarrativeSlides: totalNarrativeSlides || Object.keys(mergedDrafts).length
@@ -2706,9 +2872,9 @@ export async function handleEomApplyNarrativeToDeck(req, res, sheets) {
     logPmaActivity(sheets, {
       automationCommanderSheetId: acId,
       category: "REPORTING",
-      action: "Applied Management Report Narrative",
+      action: "Applied management report narrative",
       summary: `Applied narrative commentary to ${slideUpdates.length} slides in Google Slides deck for ${clientName} (${reportMonthKey})`,
-      details: { clientName, reportMonthKey, presentationId, updatedCount: gasData.updatedCount || slideUpdates.length }
+      details: { clientName, reportMonthKey, presentationId: verifiedPresId, updatedCount: gasData.updatedCount || slideUpdates.length }
     }).catch(() => { });
 
     return res.status(200).json({

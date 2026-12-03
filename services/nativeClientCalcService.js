@@ -101,6 +101,9 @@ function extractMetaOnlyNotes_(notesGrid) {
   if (notesGrid.__bg_colors && typeof notesGrid.__bg_colors === "object") {
     out.__bg_colors = notesGrid.__bg_colors;
   }
+  if (notesGrid.__cashStaticOverrideCells && typeof notesGrid.__cashStaticOverrideCells === "object") {
+    out.__cashStaticOverrideCells = notesGrid.__cashStaticOverrideCells;
+  }
   return out;
 }
 

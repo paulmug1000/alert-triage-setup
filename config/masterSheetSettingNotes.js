@@ -18,6 +18,36 @@ export const MASTER_SHEET_SETTING_NOTES = {
       text: "Controls how contractor payments flow into Cashflow. \"Notes metadata\" uses transaction pay dates stored in Outgoings notes (rows 243 / 247, default); \"Cell values\" uses the monthly Outgoings cell values directly (rows 242 / 246)."
     }
   ],
+  "main.useGrossProfitMethod": [
+    {
+      source: "KeyInfo!B16",
+      text: "Controls whether delivery salaries, direct costs, and delivery expenses are split into Cost of Sales (\"Yes\") or rolled into Overheads (\"No\") across Performance, Budget, Starter P&L, Year 0, and Outgoings."
+    }
+  ],
+  "main.revenueSpreadMethod": [
+    {
+      source: "KeyInfo!D15",
+      text: "Controls how project revenue is spread across active months (\"EvenByMonth\", \"EvenByDay\", or \"EvenByDayFlatMonths\"). In legacy spreadsheets, only \"EvenByMonth\" was enabled due to Calcs tab speed constraints."
+    }
+  ],
+  "main.unevenSplit": [
+    {
+      source: "KeyInfo!D16",
+      text: "Enables or disables custom [SPLIT] uneven monthly revenue allocations on Confirmed and Pipeline jobs."
+    }
+  ],
+  "main.qbTaxRegion": [
+    {
+      source: "KeyInfo!X5",
+      text: "QuickBooks tax region (UK or US). Used by QuickBooks settings and tax code mapping (for example mapping TAX / NON when set to US)."
+    }
+  ],
+  "main.hoursPerWorkday": [
+    {
+      source: "KeyInfo!B22",
+      text: "Standard working hours per day (7, 7.5, or 8) used in time tracking and capacity calculations."
+    }
+  ],
   "main.revenueFocus": [
     {
       source: "KeyInfo!C9",
@@ -438,6 +468,12 @@ export const MASTER_SHEET_SETTING_NOTES = {
     {
       source: "DataChgAlert!D48",
       text: "If \"Yes\" is selected here, the invoice update automation will check for any Retainer jobs in the Confirmed tab that don't have any invoice rows created, and will then create them"
+    }
+  ],
+  "automation.inv.selectDuplicateOverride": [
+    {
+      source: "DataChgAlert!D46",
+      text: "This selects what to do if there are invoice amount mismatches with duplicate invoice numbers. Selecting \"Yes\" will override any \"inv amt mismatch\" above - but invoice amounts will NOT change (just dates and statuses, etc)."
     }
   ],
   "automation.inv.invAmtMismatch": [

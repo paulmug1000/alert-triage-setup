@@ -39,6 +39,11 @@ const {
   recomputeClientFormulasForBridge,
   recomputeClientFinancialsForDateRollover,
 } = await import("../../services/masterEngineService.js");
+const {
+  BRIDGE_BIDIRECTIONAL_TABS,
+  checkAndSyncClientSheetBridge,
+} = await import("../../services/clientSheetBridgeService.js");
+const { recalculateClientPureRelational } = await import("../../services/calcEngine/pureRelationalCalcEngine.js");
 const { invalidateMasterEngineCache } = await import("../../services/masterEngineCore.js");
 const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
 const { invalidateClientRelationalReconCache } = await import("../../services/relationalReconService.js");
@@ -2592,4 +2597,556 @@ test("Cat17.13: triageAnalyzerService pure_relational cache-hit (scanLiveExpense
   assert.ok(res4.body?.options?.some((o) => o.matchType === "pipeline_info"), "Missing expense fallthrough found Pipeline job");
 
   assert.equal(h.rawSheets.__calls.length, 0, "Cat17.13 must make 0 Google Sheets API calls");
+});
+
+test("Cat17.14: pure_relational inbound Sheet Bridge round-trips all tabs without blueprints or outbound reverts and ignores canonical Cash!AH19 recalc", async () => {
+  clearAllCaches();
+  const realClientSheetId = "sheet-cat17-14-client";
+  const realMasterSheetId = "sheet-cat17-14-master";
+  const f = makeWave6bPureRelFixture({
+    clientPatch: {
+      client_sheet_id: realClientSheetId,
+      master_sheet_id: realMasterSheetId,
+    },
+  });
+  f.clientSheetId = realClientSheetId;
+  f.masterSheetId = realMasterSheetId;
+  const SHORT_M = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const monthLabels = [];
+  for (let i = 0; i < 36; i++) {
+    const dt = new Date(Date.UTC(2025, 3 + i, 1));
+    monthLabels.push(`${SHORT_M[dt.getUTCMonth()]} ${String(dt.getUTCFullYear()).slice(-2)}`);
+  }
+  const MONTH_COLS = [];
+  for (const s of [6, 21, 36]) {
+    for (let i = 0; i < 12; i++) MONTH_COLS.push(s + i);
+  }
+  const canonOutHdr0 = { "0": "Category", "19": "FY1", "34": "FY2", "49": "FY3" };
+  MONTH_COLS.forEach((c, idx) => {
+    canonOutHdr0[String(c)] = monthLabels[idx];
+  });
+  const canonBudHdr0 = { "0": "Budget", "19": "FY1", "34": "FY2", "49": "FY3" };
+  MONTH_COLS.forEach((c, idx) => {
+    canonBudHdr0[String(c)] = monthLabels[idx];
+  });
+  const canonNbHdr0 = { "0": "NB to find", "19": "FY1", "34": "FY2", "49": "FY3" };
+  MONTH_COLS.forEach((c, idx) => {
+    canonNbHdr0[String(c)] = monthLabels[idx];
+  });
+
+  f.tables.clients[0].metadata = {
+    ...(f.tables.clients[0].metadata || {}),
+    sheet_bridge_mode: "live",
+  };
+  f.tables.pulse_nb_to_find[0].use_targets = "Yes";
+  f.tables.pulse_nb_to_find[0].use_budget_for_targets = "No";
+  f.tables.pulse_nb_to_find[0].direct_costs_pct = "0%";
+  f.tables.pulse_nb_to_find[0].outgoings_rollups = { rowCount: 305, rows: { "0": canonOutHdr0 } };
+  f.tables.pulse_nb_to_find[0].budget_rollups = { rowCount: 260, rows: { "0": canonBudHdr0 } };
+  f.tables.pulse_nb_to_find[0].reconciled_rollups = { rowCount: 30, rows: { "0": canonNbHdr0 } };
+
+  const noteToby1 = "{App ID: PLACE-T1}{Amt: 100.00}{Status: }{Rec date: 5-Dec-26}{Pay date: 28-Dec-26}{Description: Toby init}";
+  const noteClear3 = "{App ID: PLACE-C3}{Amt: 50.00}{Status: }{Rec date: 5-Dec-26}{Pay date: 28-Dec-26}{Description: To clear}";
+  f.tables.pulse_outgoing_items.push(
+    {
+      id: makeSyntheticUuid(9881),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      section: "contractor",
+      sort_order: 15,
+      sheet_row_num: 15,
+      name: "Toby Contractor",
+      vat_applicable: "No",
+      invoice_timing: "Curr",
+      payment_timing: "Curr",
+      delivery_pct: 1,
+      is_hidden: false,
+      is_system_row: false,
+      monthly_amounts: { "28": 100 },
+      monthly_ym_amounts: { "2026-11": 100 },
+      fy_totals: {},
+      raw_scalars: { "0": "Toby Contractor", "1": "No", "2": "Curr", "3": "Curr", "4": 1 },
+      custom_formulas: {},
+      cell_notes: { "28": noteToby1 },
+      field_formulas: {},
+      field_notes: {},
+    },
+    {
+      id: makeSyntheticUuid(9882),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      section: "contractor",
+      sort_order: 16,
+      sheet_row_num: 16,
+      name: "Ruby Contractor",
+      vat_applicable: "No",
+      invoice_timing: "Curr",
+      payment_timing: "Curr",
+      delivery_pct: 1,
+      is_hidden: false,
+      is_system_row: false,
+      monthly_amounts: {},
+      monthly_ym_amounts: {},
+      fy_totals: {},
+      raw_scalars: { "0": "Ruby Contractor", "1": "No", "2": "Curr", "3": "Curr", "4": 1 },
+      custom_formulas: {},
+      cell_notes: {},
+      field_formulas: {},
+      field_notes: {},
+    },
+    {
+      id: makeSyntheticUuid(9883),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      section: "contractor",
+      sort_order: 17,
+      sheet_row_num: 17,
+      name: "Cleared Note Contractor",
+      vat_applicable: "No",
+      invoice_timing: "Curr",
+      payment_timing: "Curr",
+      delivery_pct: 1,
+      is_hidden: false,
+      is_system_row: false,
+      monthly_amounts: { "28": 50 },
+      monthly_ym_amounts: { "2026-11": 50 },
+      fy_totals: {},
+      raw_scalars: { "0": "Cleared Note Contractor", "1": "No", "2": "Curr", "3": "Curr", "4": 1 },
+      custom_formulas: {},
+      cell_notes: { "28": noteClear3 },
+      field_formulas: {},
+      field_notes: {},
+    }
+  );
+  f.tables.pulse_contractor_entries = [
+    {
+      id: makeSyntheticUuid(9885),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      outgoing_item_id: makeSyntheticUuid(9881),
+      sheet_row_num: 15,
+      sheet_col_idx: 28,
+      fy_index: 2,
+      month_index: 8,
+      period_ym: "2026-11",
+      block_order: 0,
+      external_app_id: "PLACE-T1",
+      amount: 100,
+      status: "",
+      received_date: "5-Dec-26",
+      payment_date: "28-Dec-26",
+      description: "Toby init",
+      is_placeholder: true,
+      raw_block: noteToby1,
+      custom_formula: "",
+    },
+    {
+      id: makeSyntheticUuid(9886),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      outgoing_item_id: makeSyntheticUuid(9883),
+      sheet_row_num: 17,
+      sheet_col_idx: 28,
+      fy_index: 2,
+      month_index: 8,
+      period_ym: "2026-11",
+      block_order: 0,
+      external_app_id: "PLACE-C3",
+      amount: 50,
+      status: "",
+      received_date: "5-Dec-26",
+      payment_date: "28-Dec-26",
+      description: "To clear",
+      is_placeholder: true,
+      raw_block: noteClear3,
+      custom_formula: "",
+    },
+  ];
+  f.tables.pulse_financial_statements.push(
+    {
+      client_id: f.clientId,
+      client_name: f.clientName,
+      statement_type: "performance",
+      row_index: 2,
+      section: "header",
+      line_label: "Forecast / Actual",
+      fy1_months: new Array(12).fill("Forecast"),
+      fy2_months: new Array(12).fill("Forecast"),
+      fy3_months: new Array(12).fill("Forecast"),
+      raw_row: (() => {
+        const r = new Array(50).fill("");
+        for (const c of MONTH_COLS) r[c] = "Forecast";
+        return r;
+      })(),
+    },
+    {
+      client_id: f.clientId,
+      client_name: f.clientName,
+      statement_type: "performance",
+      row_index: 55,
+      section: "tax",
+      line_label: "Corporation tax rate (cashflow)",
+      fy1_months: [0.2, ...new Array(11).fill("")],
+      fy2_months: [0.2, ...new Array(11).fill("")],
+      fy3_months: [0.2, ...new Array(11).fill("")],
+      raw_row: (() => {
+        const r = new Array(50).fill("");
+        r[6] = 0.2;
+        r[21] = 0.2;
+        r[36] = 0.2;
+        return r;
+      })(),
+    },
+    {
+      client_id: f.clientId,
+      client_name: f.clientName,
+      statement_type: "performance",
+      row_index: 72,
+      section: "tax",
+      line_label: "Corporation tax rate (actual)",
+      fy1_months: [0.19, ...new Array(11).fill("")],
+      fy2_months: [0.19, ...new Array(11).fill("")],
+      fy3_months: [0.19, ...new Array(11).fill("")],
+      raw_row: (() => {
+        const r = new Array(50).fill("");
+        r[6] = 0.19;
+        r[21] = 0.19;
+        r[36] = 0.19;
+        return r;
+      })(),
+    }
+  );
+  // Seed standard Cash Row 7 adjustment row so Cash projection includes full editable grid height
+  f.tables.pulse_cashflow_lines.push({
+    client_id: f.clientId,
+    client_name: f.clientName,
+    row_index: 7,
+    section: "excluding_pipeline",
+    line_label: "Other cash in adj",
+    monthly_values: new Array(36).fill(0),
+    raw_row: ["Other cash in adj", ...new Array(36).fill(0)],
+  });
+
+  const h = resetOfflineHarness({
+    supabaseSeed: f.tables,
+    supabaseOptions: { strictSchema: true },
+    sheetsOptions: { emulateUserEnteredCoercion: true },
+  });
+
+  await recalculateClientPureRelational({
+    clientId: f.clientId,
+    clientName: f.clientName,
+    persist: true,
+  });
+  clearAllCaches();
+
+  const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
+  const initialTabs = [...BRIDGE_BIDIRECTIONAL_TABS, "KeyInfo", "OutgNotes"];
+  const initialRecs = await loadNativeClientTabRecordsBatch(ctx, initialTabs, {
+    source: "db",
+    includeNotes: true,
+  });
+
+  const baselineTabs = {};
+  const sheetTabs = {};
+  let nextGid = 1;
+  for (const t of initialTabs) {
+    const rec = initialRecs[t] || { values_grid: [], formulas_grid: [], notes_grid: {} };
+    const vals = structuredClone(rec.values_grid || []);
+    const forms = structuredClone(
+      Array.isArray(rec.formulas_grid) && rec.formulas_grid.length > 0 ? rec.formulas_grid : vals
+    );
+    const notes = {};
+    for (const [k, v] of Object.entries(rec.notes_grid || {})) {
+      if (!k.startsWith("__") && v) notes[k] = String(v);
+    }
+    baselineTabs[t] = {
+      values: structuredClone(vals),
+      notes: structuredClone(notes),
+      noteBoundsVersion: 3,
+    };
+    sheetTabs[t] = {
+      sheetId: nextGid++,
+      values: structuredClone(vals),
+      formulas: structuredClone(forms),
+      notes: structuredClone(notes),
+      rowCount: Math.max(vals.length, t === "Confirmed" || t === "Pipeline" ? 50 : 310),
+      colCount: Math.max(60, vals.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0)),
+    };
+  }
+
+  // Canonical Cash!AH19 (r0=18, c0=33) starts matching baseline value and canonical template formula
+  while (sheetTabs.Cash.values.length <= 18) sheetTabs.Cash.values.push([]);
+  while (sheetTabs.Cash.formulas.length <= 18) sheetTabs.Cash.formulas.push([]);
+  const initAh19Val = sheetTabs.Cash.values[18]?.[33] ?? 0;
+  sheetTabs.Cash.values[18][33] = initAh19Val;
+  sheetTabs.Cash.formulas[18][33] = '=IF(KeyInfo!$B$10="Transfers",-Performance!AG63,-Performance!$AI$63)';
+  baselineTabs.Cash.values[18] = baselineTabs.Cash.values[18] || [];
+  baselineTabs.Cash.values[18][33] = initAh19Val;
+
+  h.supabase.__setRows("pulse_sheet_bridge_baselines", [
+    {
+      client_id: f.clientId,
+      client_name: f.clientName,
+      drive_version: "0",
+      note_bounds_version: 3,
+      tabs: baselineTabs,
+    },
+  ]);
+
+  // Simulate human Google Sheet edits across bidirectional tabs:
+  // 1) Outgoings: Toby R15 (225 + multi-block note), Ruby R16 new entry (660 + note), R17 clear note
+  const nextTobyNote =
+    "{App ID: MANUAL-T2}{Amt: 125.00}{Status:}{Rec date: 5-Dec-26}{Pay date: 28-Dec-26}{Description: Toby extra}\n\n" +
+    "{App ID: PLACE-T1}{Amt: 100.00}{Status: }{Rec date: 5-Dec-26}{Pay date: 28-Dec-26}{Description: Toby init}";
+  const nextRubyNote =
+    "{App ID: PLACE-R2}{Amt: 660.00}{Status: }{Rec date: 5-Dec-26}{Pay date: 28-Dec-26}{Description: Ruby new}";
+  sheetTabs.Outgoings.values[14][28] = 225;
+  sheetTabs.Outgoings.formulas[14][28] = 225;
+  sheetTabs.Outgoings.notes["14:28"] = nextTobyNote;
+  sheetTabs.Outgoings.values[15][28] = 660;
+  sheetTabs.Outgoings.formulas[15][28] = 660;
+  sheetTabs.Outgoings.notes["15:28"] = nextRubyNote;
+  delete sheetTabs.Outgoings.notes["16:28"];
+
+  // 2) Salaries: Alice R4 (r0=3, c=2) fte_salary 60000 -> 66000
+  sheetTabs.Salaries.values[3][2] = 66000;
+  sheetTabs.Salaries.formulas[3][2] = 66000;
+
+  // 3) Budget: R150 (r0=149, c=6) -> 900 (new expense item on row 150)
+  while (sheetTabs.Budget.values.length <= 149) sheetTabs.Budget.values.push([]);
+  while (sheetTabs.Budget.formulas.length <= 149) sheetTabs.Budget.formulas.push([]);
+  sheetTabs.Budget.values[149][0] = "700 - Software";
+  sheetTabs.Budget.formulas[149][0] = "700 - Software";
+  sheetTabs.Budget.values[149][6] = 900;
+  sheetTabs.Budget.formulas[149][6] = 900;
+
+  // 4) NBtoFind: R3 (r0=2, c=6) manual revenue target -> 12500
+  while (sheetTabs.NBtoFind.values.length <= 2) sheetTabs.NBtoFind.values.push([]);
+  while (sheetTabs.NBtoFind.formulas.length <= 2) sheetTabs.NBtoFind.formulas.push([]);
+  sheetTabs.NBtoFind.values[2][6] = 12500;
+  sheetTabs.NBtoFind.formulas[2][6] = 12500;
+
+  // 5) Cash: R7 adjustment (r0=6, c=6) -> 750 + note; canonical Cash!AH19 formula value drifted (-1455)
+  while (sheetTabs.Cash.values.length <= 6) sheetTabs.Cash.values.push([]);
+  while (sheetTabs.Cash.formulas.length <= 6) sheetTabs.Cash.formulas.push([]);
+  sheetTabs.Cash.values[6][6] = 750;
+  sheetTabs.Cash.formulas[6][6] = 750;
+  sheetTabs.Cash.notes["6:6"] = "Manual cash boost";
+  sheetTabs.Cash.values[18][33] = -1455;
+
+  // 6) Performance: R2 (r0=1, c=6) Forecast -> Actual, R55 (r0=54, c=6) 0.2 -> 0.21
+  while (sheetTabs.Performance.values.length <= 54) sheetTabs.Performance.values.push([]);
+  while (sheetTabs.Performance.formulas.length <= 54) sheetTabs.Performance.formulas.push([]);
+  sheetTabs.Performance.values[1][6] = "Actual";
+  sheetTabs.Performance.formulas[1][6] = "Actual";
+  sheetTabs.Performance.values[54][6] = 0.21;
+  sheetTabs.Performance.formulas[54][6] = 0.21;
+
+  // 7) Confirmed: Alpha Ltd R3 (r0=2, c=32) revenue 5000 -> 6200
+  sheetTabs.Confirmed.values[2][32] = 6200;
+  sheetTabs.Confirmed.formulas[2][32] = 6200;
+
+  h.rawSheets.__setBook(f.clientSheetId, { tabs: sheetTabs });
+  clearAllCaches();
+
+  // PASS 1: Inbound Sheet -> Supabase SQL
+  const res1 = await checkAndSyncClientSheetBridge(f.clientName, {
+    direction: "both",
+    force: true,
+    trigger: "manual",
+  });
+  assert.ok(res1.inboundCount > 0, "Pass 1 pulled inbound edits");
+  assert.equal(
+    (res1.sampleDiffs || []).some((d) => d.direction === "in" && d.tab === "Cash" && d.cell === "AH19"),
+    false,
+    "Canonical Cash!AH19 recalculated formula must not trigger inbound pull"
+  );
+  assert.equal(
+    h.supabase.__getRows("pulse_client_tab_blueprints").length,
+    0,
+    "Pure-relational inbound bridge sync must write 0 blueprints"
+  );
+
+  // Verify every relational table received its edit
+  const afterOuts = h.supabase.__getRows("pulse_outgoing_items");
+  const tobyAfter = afterOuts.find((r) => Number(r.sheet_row_num) === 15);
+  const rubyAfter = afterOuts.find((r) => Number(r.sheet_row_num) === 16);
+  const clearedAfter = afterOuts.find((r) => Number(r.sheet_row_num) === 17);
+  assert.equal(tobyAfter?.monthly_amounts?.["28"], 225);
+  assert.equal(tobyAfter?.cell_notes?.["28"], nextTobyNote);
+  assert.equal(rubyAfter?.monthly_amounts?.["28"], 660);
+  assert.equal(rubyAfter?.cell_notes?.["28"], nextRubyNote);
+  assert.equal(clearedAfter?.cell_notes?.["28"] || "", "");
+
+  const afterEntries = h.supabase.__getRows("pulse_contractor_entries");
+  const tobyEntries = afterEntries.filter((e) => Number(e.sheet_row_num) === 15 && e.period_ym === "2026-11");
+  const rubyEntries = afterEntries.filter((e) => Number(e.sheet_row_num) === 16 && e.period_ym === "2026-11");
+  const clearedEntries = afterEntries.filter((e) => Number(e.sheet_row_num) === 17 && e.period_ym === "2026-11");
+  assert.equal(tobyEntries.length, 2, "Toby multi-block note synced 2 pulse_contractor_entries rows");
+  assert.equal(rubyEntries.length, 1, "Ruby new note synced 1 pulse_contractor_entries row");
+  assert.equal(clearedEntries.length, 0, "Cleared contractor note removed from pulse_contractor_entries");
+
+  const aliceAfter = h.supabase.__getRows("pulse_employees").find((e) => Number(e.sheet_row_num) === 4);
+  assert.equal(aliceAfter?.fte_salary, 66000);
+
+  const budAfter = h.supabase.__getRows("pulse_budget_items").find((b) => Number(b.sheet_row_num) === 150);
+  assert.equal(budAfter?.monthly_values?.["6"], 900);
+
+  const nbAfter = h.supabase.__getRows("pulse_nb_to_find")[0];
+  assert.equal(nbAfter?.manual_revenue_targets?.["6"], 12500);
+
+  const cashAdjAfter = h.supabase.__getRows("pulse_cash_adjustments");
+  const adj7 = cashAdjAfter.find((a) => Number(a.sheet_row_num) === 7 && Number(a.sheet_col_idx) === 6);
+  assert.equal(adj7?.numeric_value, 750);
+  assert.equal(adj7?.cell_note, "Manual cash boost");
+  const ah19Adj = cashAdjAfter.find((a) => Number(a.sheet_row_num) === 19 && Number(a.sheet_col_idx) === 33);
+  assert.notEqual(ah19Adj?.numeric_value, -1455, "Drifted Cash!AH19 recalculated value must not be saved as override");
+
+  const perfStmtsAfter = h.supabase
+    .__getRows("pulse_financial_statements")
+    .filter((s) => s.statement_type === "performance");
+  const perfRow2After = perfStmtsAfter.find((s) => Number(s.row_index) === 2);
+  const perfRow55After = perfStmtsAfter.find((s) => Number(s.row_index) === 55);
+  assert.equal(perfRow2After?.fy1_months?.[0], "Actual");
+  assert.equal(perfRow55After?.fy1_months?.[0], 0.21);
+
+  const jobConfAfter = h.supabase.__getRows("pulse_jobs").find((j) => j.tab_type === "confirmed");
+  assert.equal(jobConfAfter?.revenue, 6200);
+
+  // PASS 2: Re-run bridge against live Sheet state -> 0 diffs & 0 reverts!
+  clearAllCaches();
+  const res2 = await checkAndSyncClientSheetBridge(f.clientName, {
+    direction: "both",
+    force: true,
+    trigger: "manual",
+  });
+  assert.equal(res2.inboundCount, 0, "Pass 2 must have 0 inbound diffs");
+  assert.equal(res2.outboundCount, 0, "Pass 2 must have 0 outbound diffs (no reverts)");
+
+  const finalOutgSheet = h.rawSheets.__getBook(f.clientSheetId)?.sheets?.find((s) => s.properties.title === "Outgoings");
+  assert.equal(finalOutgSheet?.values?.[14]?.[28], 225, "Sheet Outgoings!AC15 preserved");
+  assert.equal(finalOutgSheet?.values?.[15]?.[28], 660, "Sheet Outgoings!AC16 preserved");
+  assert.equal(finalOutgSheet?.notes?.["14:28"], nextTobyNote, "Sheet Outgoings!AC15 note preserved");
+});
+
+test("Cat17.15: checkAndSyncClientSheetBridge read-after-write baseline guard aborts baseline update when relational persistence fails", async () => {
+  clearAllCaches();
+  const realClientSheetId = "sheet-cat17-15-client";
+  const realMasterSheetId = "sheet-cat17-15-master";
+  const f = makeWave6bPureRelFixture({
+    clientPatch: {
+      client_sheet_id: realClientSheetId,
+      master_sheet_id: realMasterSheetId,
+    },
+  });
+  f.clientSheetId = realClientSheetId;
+  f.masterSheetId = realMasterSheetId;
+  f.tables.clients[0].metadata = {
+    ...(f.tables.clients[0].metadata || {}),
+    sheet_bridge_mode: "live",
+  };
+  f.tables.pulse_outgoing_items.push({
+    id: makeSyntheticUuid(9891),
+    client_id: f.clientId,
+    client_name: f.clientName,
+    section: "contractor",
+    sort_order: 15,
+    sheet_row_num: 15,
+    name: "Toby Contractor",
+    vat_applicable: "No",
+    invoice_timing: "Curr",
+    payment_timing: "Curr",
+    delivery_pct: 1,
+    is_hidden: false,
+    is_system_row: false,
+    monthly_amounts: { "28": 100 },
+    monthly_ym_amounts: { "2026-11": 100 },
+    fy_totals: {},
+    raw_scalars: { "0": "Toby Contractor", "1": "No", "2": "Curr", "3": "Curr", "4": 1 },
+    custom_formulas: {},
+    cell_notes: {},
+    field_formulas: {},
+    field_notes: {},
+  });
+
+  const h = resetOfflineHarness({
+    supabaseSeed: f.tables,
+    supabaseOptions: { strictSchema: true },
+    sheetsOptions: { emulateUserEnteredCoercion: true },
+  });
+
+  await recalculateClientPureRelational({
+    clientId: f.clientId,
+    clientName: f.clientName,
+    persist: true,
+  });
+  clearAllCaches();
+
+  const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
+  const initialTabs = [...BRIDGE_BIDIRECTIONAL_TABS, "KeyInfo", "OutgNotes"];
+  const initialRecs = await loadNativeClientTabRecordsBatch(ctx, initialTabs, {
+    source: "db",
+    includeNotes: true,
+  });
+
+  const baselineTabs = {};
+  const sheetTabs = {};
+  let nextGid = 1;
+  for (const t of initialTabs) {
+    const rec = initialRecs[t] || { values_grid: [], formulas_grid: [], notes_grid: {} };
+    const vals = structuredClone(rec.values_grid || []);
+    const forms = structuredClone(
+      Array.isArray(rec.formulas_grid) && rec.formulas_grid.length > 0 ? rec.formulas_grid : vals
+    );
+    baselineTabs[t] = { values: structuredClone(vals), notes: {}, noteBoundsVersion: 3 };
+    sheetTabs[t] = {
+      sheetId: nextGid++,
+      values: structuredClone(vals),
+      formulas: structuredClone(forms),
+      notes: {},
+      rowCount: Math.max(vals.length, t === "Confirmed" || t === "Pipeline" ? 50 : 310),
+      colCount: Math.max(60, vals.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0)),
+    };
+  }
+
+  h.supabase.__setRows("pulse_sheet_bridge_baselines", [
+    {
+      client_id: f.clientId,
+      client_name: f.clientName,
+      drive_version: "0",
+      note_bounds_version: 3,
+      tabs: baselineTabs,
+    },
+  ]);
+
+  // Human edits Outgoings!AC15 to 999.50 on Sheet
+  sheetTabs.Outgoings.values[14][28] = 999.5;
+  sheetTabs.Outgoings.formulas[14][28] = 999.5;
+  h.rawSheets.__setBook(f.clientSheetId, { tabs: sheetTabs });
+  clearAllCaches();
+
+  // Simulate SQL failure on pulse_outgoing_items upsert
+  h.supabase.__failNext({
+    table: "pulse_outgoing_items",
+    op: "upsert",
+    error: new Error("Simulated pulse_outgoing_items failure"),
+  });
+
+  await assert.rejects(
+    () =>
+      checkAndSyncClientSheetBridge(f.clientName, {
+        direction: "both",
+        force: true,
+        trigger: "manual",
+      }),
+    /Simulated pulse_outgoing_items failure|Inbound persistence verification failed/
+  );
+
+  // Baseline MUST still retain the old value (100), never 999.5, and Sheet MUST still keep 999.5
+  const baseAfter = h.supabase.__getRows("pulse_sheet_bridge_baselines")[0];
+  assert.equal(baseAfter?.drive_version, "0", "Baseline drive_version must not advance on failed inbound sync");
+  assert.equal(baseAfter?.tabs?.Outgoings?.values?.[14]?.[28], 100, "Baseline value must stay at 100");
+  const sheetAfter = h.rawSheets.__getBook(f.clientSheetId)?.sheets?.find((s) => s.properties.title === "Outgoings");
+  assert.equal(sheetAfter?.values?.[14]?.[28], 999.5, "Sheet edit 999.5 must never be overwritten on failure");
 });

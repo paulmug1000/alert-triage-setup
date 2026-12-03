@@ -44,6 +44,8 @@ import {
   formulaRefsExternalOrCustomTab_,
   isOverridableJobCostingDefaultFormula_,
 } from "./formulaOverrideHelper.js";
+import { isCanonicalCashBlueprintFormula } from "./calcEngine/statementsCalc.js";
+import { invalidateClientNativeCalcCache } from "./nativeClientCalcService.js";
 
 export { BRIDGE_RELATIONAL_SYNC_TABLES };
 
@@ -1139,6 +1141,17 @@ export function computeThreeWayTabMerge({
       const isExternalSheetFormula = isSheetFormula && formulaRefsExternalOrCustomTab_(sheetForm);
       const isSheetErrorVal = typeof sheetVal === "string" && sheetVal.trim().startsWith("#");
       const isSupaErrorVal = typeof supaVal === "string" && supaVal.trim().startsWith("#");
+      const hasExplicitCashStaticOverride = Boolean(
+        tabName === "Cash" &&
+        supaNotes?.__cashStaticOverrideCells &&
+        supaNotes.__cashStaticOverrideCells[`${r}:${c}`]
+      );
+      const isCanonicalCashTemplateFormula =
+        tabName === "Cash" &&
+        isSheetFormula &&
+        isCanonicalCashBlueprintFormula(sheetForm, r + 1) &&
+        (!isSupaFormula || isCanonicalCashBlueprintFormula(supaForm, r + 1)) &&
+        !hasExplicitCashStaticOverride;
 
       const isTextOnlyCell = isBridgeTextOnlyCell_(tabName, r, c);
       const eqOpts = isTextOnlyCell ? { strictText: true } : undefined;
@@ -1168,6 +1181,7 @@ export function computeThreeWayTabMerge({
         isEditablePos &&
         isSheetFormula &&
         !isSupaFormula &&
+        !isCanonicalCashTemplateFormula &&
         (isExternallyLinkedCell ||
           isAuthorizedFormulaOverride ||
           (!isExternalSheetFormula &&
@@ -1215,6 +1229,7 @@ export function computeThreeWayTabMerge({
         !isOutboundOnly &&
         isEditablePos &&
         isSheetFormula &&
+        !isCanonicalCashTemplateFormula &&
         !isSheetErrorVal &&
         !didSupaEditFormula &&
         !didSupaOverrideDefaultFormula &&
@@ -1246,7 +1261,9 @@ export function computeThreeWayTabMerge({
         isEditablePos &&
         (editableSheetFormulaNeedsPull ||
           editableSheetClearedFormula ||
-          (!isPureFormulaRecalcDrift && !areBridgeCellsEquivalent(sheetVal, baseVal, eqOpts)));
+          (!isPureFormulaRecalcDrift &&
+            !isCanonicalCashTemplateFormula &&
+            !areBridgeCellsEquivalent(sheetVal, baseVal, eqOpts)));
 
       const unpulledHumanSheetEdit =
         !isCoercedSheetArtifact &&
@@ -1255,6 +1272,7 @@ export function computeThreeWayTabMerge({
         !allowInbound &&
         !BRIDGE_OUTBOUND_ONLY_SET.has(tabName) &&
         isEditablePos &&
+        !isCanonicalCashTemplateFormula &&
         !areBridgeCellsEquivalent(sheetVal, baseVal, eqOpts) &&
         areBridgeCellsEquivalent(supaVal, baseVal, eqOpts);
 
@@ -1360,7 +1378,7 @@ export function computeThreeWayTabMerge({
           nextBaseRow[c] = applyOutboundToBaseline ? supaVal : baseVal;
         }
       } else {
-        nextBaseRow[c] = baseVal;
+        nextBaseRow[c] = isCanonicalCashTemplateFormula && !isSheetErrorVal ? sheetVal : baseVal;
       }
     }
 
@@ -3941,10 +3959,58 @@ export async function checkAndSyncClientSheetBridge(
           }
           await recomputeClientFormulasForBridge(ctx.clientName, inboundAppliedTabs, {
             allowClearAllNotesTabs,
-          }).catch((e) =>
-            console.warn(`[clientSheetBridge] Post-inbound recompute warning (${ctx.clientName}):`, e.message)
-          );
+          });
           invalidateMasterEngineCache(ctx.clientName, "client");
+          invalidateClientNativeCalcCache(ctx.clientName);
+
+          // Hard read-after-write guard: reload from persistent Supabase storage and confirm
+          // every inbound cell & note survived before saveBaselineRecord_ can advance the baseline.
+          for (const item of mergeResults) {
+            if (!inboundAppliedTabs.includes(item.tabName)) continue;
+            const cellChanges = item.merge.inboundCellChanges || [];
+            const noteChanges = item.merge.inboundNoteChanges || [];
+            if (cellChanges.length === 0 && noteChanges.length === 0) continue;
+
+            const freshSupaRec = await getOrLoadVirtualTabGrid_(ctx, "client", item.tabName, rawSheets, {
+              includeNotes: noteChanges.length > 0,
+            });
+            for (const chg of cellChanges) {
+              const actualVal = freshSupaRec?.values_grid?.[chg.row0]?.[chg.col0] ?? "";
+              const actualForm = freshSupaRec?.formulas_grid?.[chg.row0]?.[chg.col0] ?? "";
+              const expectedVal = chg.to ?? "";
+              const mergedForm = item.merge.mergedFormulas?.[chg.row0]?.[chg.col0] ?? "";
+              const eqOpts = isBridgeTextOnlyCell_(item.tabName, chg.row0, chg.col0)
+                ? { strictText: true }
+                : undefined;
+
+              const matchesValue = areBridgeCellsEquivalent(actualVal, expectedVal, eqOpts);
+              const matchesFormula =
+                typeof mergedForm === "string" &&
+                mergedForm.trim().startsWith("=") &&
+                String(actualForm || "").trim() === mergedForm.trim();
+              const isClearedRowTemplateDefault =
+                String(expectedVal ?? "").trim() === "" &&
+                String(freshSupaRec?.values_grid?.[chg.row0]?.[0] ?? "").trim() === "" &&
+                ((item.tabName === "Outgoings" && chg.col0 === 4 && (actualVal === 1 || actualVal === 0)) ||
+                  (item.tabName === "Budget" && (chg.col0 === 1 || chg.col0 === 4) && (actualVal === 1 || actualVal === 0)));
+
+              if (!matchesValue && !matchesFormula && !isClearedRowTemplateDefault) {
+                throw new Error(
+                  `[clientSheetBridge] Inbound persistence verification failed for ${ctx.clientName} on ${item.tabName}!${chg.cellA1}: expected ${JSON.stringify(expectedVal)}, got ${JSON.stringify(actualVal)}. Aborting baseline update to protect Google Sheet edits.`
+                );
+              }
+            }
+            for (const nChg of noteChanges) {
+              const expectedNote = String(nChg.to ?? "").trim();
+              const actualNote = String(freshSupaRec?.notes_grid?.[`${nChg.row0}:${nChg.col0}`] ?? "").trim();
+              if (actualNote !== expectedNote) {
+                throw new Error(
+                  `[clientSheetBridge] Inbound note persistence verification failed for ${ctx.clientName} on ${item.tabName}!${nChg.cellA1}. Aborting baseline update to protect Google Sheet notes.`
+                );
+              }
+            }
+          }
+
           await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId).catch(() => { });
           try {
             const { invalidatePrecomputedMemoryCache } = await import("./triageEngine.js");

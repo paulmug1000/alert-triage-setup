@@ -1679,6 +1679,10 @@ export function projectCashAdjustmentsToGrid({
       const rawVal = adj.raw_value !== undefined && adj.raw_value !== null ? adj.raw_value : "";
       const origBaseVal = Array.isArray(baseValuesGrid?.[r0]) ? baseValuesGrid[r0][c] : undefined;
       if (isNonEmptyCell_(rawVal) || fStr) {
+        if (!fStr && CASH_FORMULA_CORE_EDITABLE_ROWS.has(rowNum)) {
+          if (!notesGrid.__cashStaticOverrideCells) notesGrid.__cashStaticOverrideCells = {};
+          notesGrid.__cashStaticOverrideCells[`${r0}:${c}`] = true;
+        }
         // When overlaid onto freshly computed Cash rollups, never clobber formula cells with stale adjustment snapshots.
         const effectiveVal =
           preferComputedFormulaValues && fStr && isNonEmptyCell_(origBaseVal)
@@ -1687,6 +1691,10 @@ export function projectCashAdjustmentsToGrid({
         writeCellToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, c, effectiveVal, fStr, undefined, adj.cell_note || "");
       } else {
         if (preferComputedFormulaValues && (adj.raw_value === "" || origBaseVal === "")) {
+          if (CASH_FORMULA_CORE_EDITABLE_ROWS.has(rowNum)) {
+            if (!notesGrid.__cashStaticOverrideCells) notesGrid.__cashStaticOverrideCells = {};
+            notesGrid.__cashStaticOverrideCells[`${r0}:${c}`] = true;
+          }
           if (Array.isArray(valuesGrid[r0]) && c < valuesGrid[r0].length) valuesGrid[r0][c] = "";
           if (Array.isArray(formulasGrid[r0]) && c < formulasGrid[r0].length) formulasGrid[r0][c] = "";
         }

@@ -8,6 +8,7 @@ import { MASTER_SHEET_SETTING_NOTES } from "../config/masterSheetSettingNotes";
 import { AUTOMATION_FREQUENCY_OPTIONS } from "../utils/helpers";
 import InvoiceNumberFormattingControl from "./setup/InvoiceNumberFormattingControl";
 import AutomationSettingsPanel from "./AutomationSettingsPanel";
+import { searchClientSettings } from "../config/clientSettingsSearchIndex";
 
 const SECTIONS = [
   { id: "main", label: "Main", icon: "🏢", adminOnly: true },
@@ -52,6 +53,13 @@ const YES_NO_OPTIONS = ["Yes", "No"];
 const CONTRACTORS_HANDLING_OPTIONS = [
   { value: "Notes metadata", label: "Metadata notes (default)" },
   { value: "Cell values", label: "Cell values" }
+];
+const REVENUE_SPREAD_OPTIONS = ["EvenByMonth", "EvenByDay", "EvenByDayFlatMonths"];
+const HOURS_PER_WORKDAY_OPTIONS = ["7", "7.5", "8"];
+const QB_TAX_REGION_OPTIONS = [
+  { value: "", label: "-- Not set --" },
+  { value: "UK", label: "UK" },
+  { value: "US", label: "US" }
 ];
 
 const PROFIT_SHARE_ACCRUE_OPTIONS = ["None", "Monthly"];
@@ -917,6 +925,58 @@ export default function ClientSettingsView({
   const [plMsg, setPlMsg] = useState("");
   const [plError, setPlError] = useState("");
 
+  // Settings search filter bar
+  const [settingsSearchQuery, setSettingsSearchQuery] = useState("");
+  const [highlightedSettingId, setHighlightedSettingId] = useState("");
+  const highlightTimerRef = useRef(null);
+
+  const settingMatches = useMemo(
+    () => searchClientSettings(settingsSearchQuery, { isAdmin: effectiveIsAdmin }),
+    [settingsSearchQuery, effectiveIsAdmin]
+  );
+
+  const matchCountsBySection = useMemo(() => {
+    const counts = {};
+    for (const m of settingMatches) {
+      counts[m.section] = (counts[m.section] || 0) + 1;
+    }
+    return counts;
+  }, [settingMatches]);
+
+  const jumpToSetting = useCallback((item) => {
+    if (!item) return;
+    setActiveSection(item.section);
+    onSelectSection?.(item.section);
+    setHighlightedSettingId(item.id);
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    setTimeout(() => {
+      const target = document.querySelector(`[data-setting-id="${item.id}"]`);
+      if (target) {
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }, 60);
+    highlightTimerRef.current = setTimeout(() => {
+      setHighlightedSettingId("");
+    }, 2200);
+  }, [onSelectSection]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    };
+  }, []);
+
+  const settingHighlightStyle = (settingId) =>
+    highlightedSettingId && settingId && highlightedSettingId === settingId
+      ? {
+          outline: "2px solid #2563EB",
+          outlineOffset: "4px",
+          borderRadius: "8px",
+          background: "#EFF6FF",
+          transition: "all 0.2s ease"
+        }
+      : { transition: "all 0.2s ease" };
+
   // Live dynamic CRM transformation engine - only runs when CRM or Jobs tab is active
   const dynamicCrmData = useMemo(() => {
     if (activeSection !== "crm" && activeSection !== "jobs") {
@@ -1534,8 +1594,19 @@ export default function ClientSettingsView({
   };
 
   // Switch helper
-  const renderToggle = (label, checked, onChange, subtitle = null, cell = null) => (
-    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 0", borderBottom: "1px solid #F1F5F9", gap: "12px" }}>
+  const renderToggle = (label, checked, onChange, subtitle = null, cell = null, settingId = "") => (
+    <div
+      data-setting-id={settingId || undefined}
+      style={{
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center",
+        padding: "12px 8px",
+        borderBottom: "1px solid #F1F5F9",
+        gap: "12px",
+        ...settingHighlightStyle(settingId)
+      }}
+    >
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{ fontSize: "13px", fontWeight: "600", color: "#1E293B" }}>{label}</div>
         {subtitle && <div style={{ fontSize: "12px", color: "#64748B", marginTop: "2px" }}>{subtitle}</div>}
@@ -2984,6 +3055,129 @@ export default function ClientSettingsView({
         </div>
       )}
 
+      {/* ── SETTINGS SEARCH FILTER BAR ──────────────────────────────────────── */}
+      {settings && (
+        <div style={{
+          background: "#FFFFFF",
+          border: "1px solid #E2E8F0",
+          borderRadius: "10px",
+          padding: "10px 14px",
+          marginBottom: "16px",
+          boxShadow: "0 1px 2px rgba(0,0,0,0.02)"
+        }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#64748B" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
+              <circle cx="11" cy="11" r="8" />
+              <line x1="21" y1="21" x2="16.65" y2="16.65" />
+            </svg>
+            <input
+              type="text"
+              value={settingsSearchQuery}
+              onChange={(e) => setSettingsSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && settingMatches.length > 0) {
+                  e.preventDefault();
+                  jumpToSetting(settingMatches[0]);
+                } else if (e.key === "Escape") {
+                  setSettingsSearchQuery("");
+                }
+              }}
+              placeholder={
+                effectiveIsAdmin
+                  ? "Filter settings by keyword or cell ref (e.g. VAT, contractors, B20, duplicate)..."
+                  : "Filter settings by keyword (e.g. KPI, bank accounts, CRM, budget)..."
+              }
+              style={{
+                flex: 1,
+                border: "none",
+                outline: "none",
+                fontSize: "13px",
+                color: "#0F172A",
+                background: "transparent",
+                minWidth: 0
+              }}
+            />
+            {settingsSearchQuery.trim() && (
+              <span style={{ fontSize: "11px", fontWeight: "600", color: settingMatches.length > 0 ? "#0369A1" : "#94A3B8", whiteSpace: "nowrap" }}>
+                {settingMatches.length} {settingMatches.length === 1 ? "match" : "matches"}
+              </span>
+            )}
+            {settingsSearchQuery && (
+              <button
+                type="button"
+                onClick={() => setSettingsSearchQuery("")}
+                title="Clear filter"
+                style={{
+                  border: "none",
+                  background: "#F1F5F9",
+                  color: "#475569",
+                  borderRadius: "6px",
+                  padding: "3px 8px",
+                  fontSize: "11px",
+                  fontWeight: "600",
+                  cursor: "pointer"
+                }}
+              >
+                Clear
+              </button>
+            )}
+          </div>
+
+          {settingsSearchQuery.trim() && (
+            <div style={{
+              marginTop: "10px",
+              paddingTop: "10px",
+              borderTop: "1px solid #F1F5F9",
+              maxHeight: "190px",
+              overflowY: "auto",
+              display: "flex",
+              flexWrap: "wrap",
+              gap: "6px"
+            }}>
+              {settingMatches.length === 0 ? (
+                <div style={{ fontSize: "12px", color: "#64748B", padding: "2px 4px" }}>
+                  No matching settings found for &quot;{settingsSearchQuery.trim()}&quot;.
+                </div>
+              ) : (
+                settingMatches.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => jumpToSetting(item)}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      padding: "5px 10px",
+                      borderRadius: "7px",
+                      border: highlightedSettingId === item.id ? "1px solid #2563EB" : "1px solid #CBD5E1",
+                      background: highlightedSettingId === item.id ? "#EFF6FF" : "#F8FAFC",
+                      color: "#0F172A",
+                      fontSize: "12px",
+                      cursor: "pointer",
+                      textAlign: "left"
+                    }}
+                  >
+                    <span style={{ fontSize: "11px", fontWeight: "700", color: "#0066CC" }}>
+                      {item.sectionLabel}
+                    </span>
+                    <span style={{ color: "#94A3B8" }}>›</span>
+                    <span style={{ color: "#475569", fontSize: "11px" }}>{item.group}</span>
+                    <span style={{ color: "#94A3B8" }}>›</span>
+                    <span style={{ fontWeight: "600" }}>{item.label}</span>
+                    {effectiveIsAdmin && showCellRefs && item.cellRef && (
+                      <span style={{ fontSize: "10px", fontFamily: "monospace", color: "#64748B", background: "#E2E8F0", padding: "1px 5px", borderRadius: "4px" }}>
+                        {item.cellRef}
+                      </span>
+                    )}
+                  </button>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* ── TWO-COLUMN SETTINGS LAYOUT ──────────────────────────────────────── */}
       {settings && (
         <div style={{
@@ -3039,6 +3233,8 @@ export default function ClientSettingsView({
             }}>
               {visibleSections.map(s => {
                 const active = activeSection === s.id;
+                const hasQuery = Boolean(settingsSearchQuery.trim());
+                const matchCount = matchCountsBySection[s.id] || 0;
                 return (
                   <button
                     key={s.id}
@@ -3062,6 +3258,7 @@ export default function ClientSettingsView({
                       cursor: "pointer",
                       textAlign: "left",
                       marginBottom: "2px",
+                      opacity: hasQuery && matchCount === 0 && !active ? 0.55 : 1,
                       transition: "all 0.1s ease"
                     }}
                     onMouseEnter={(e) => {
@@ -3075,11 +3272,18 @@ export default function ClientSettingsView({
                       <span>{s.icon}</span>
                       <span>{s.label}</span>
                     </span>
-                    {s.adminOnly && (
-                      <span style={{ fontSize: "10px", fontWeight: "700", color: "#64748B", background: "#F1F5F9", padding: "1px 5px", borderRadius: "4px" }}>
-                        Admin
-                      </span>
-                    )}
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                      {hasQuery && matchCount > 0 && (
+                        <span style={{ fontSize: "10px", fontWeight: "700", color: "#0369A1", background: "#E0F2FE", padding: "1px 6px", borderRadius: "10px" }}>
+                          {matchCount}
+                        </span>
+                      )}
+                      {s.adminOnly && (
+                        <span style={{ fontSize: "10px", fontWeight: "700", color: "#64748B", background: "#F1F5F9", padding: "1px 5px", borderRadius: "4px" }}>
+                          Admin
+                        </span>
+                      )}
+                    </span>
                   </button>
                 );
               })}

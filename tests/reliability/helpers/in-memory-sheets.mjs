@@ -176,6 +176,24 @@ export function createInMemorySheets(initialBooks = {}, options = {}) {
     return book.sheets.find((s) => Number(s.properties.sheetId) === Number(sheetId)) || null;
   }
 
+  function parseBookRange(book, rangeStr, defaultTab = book.sheets[0]?.properties?.title) {
+    const raw = String(rangeStr || "").trim();
+    if (raw && !raw.includes("!")) {
+      const unquoted = raw.replace(/^'(.*)'$/, "$1").replace(/''/g, "'");
+      const matched = findTab(book, unquoted);
+      if (matched) {
+        return {
+          tabName: matched.properties.title,
+          startRow0: 0,
+          endRow0: null,
+          startCol0: 0,
+          endCol0: null,
+        };
+      }
+    }
+    return parseA1Range(raw, defaultTab);
+  }
+
   function maybeFail(method) {
     const idx = failureQueue.findIndex((f) => f.method === method || f.method === "*");
     if (idx !== -1) {
@@ -185,7 +203,7 @@ export function createInMemorySheets(initialBooks = {}, options = {}) {
   }
 
   function readRange(book, rangeStr, valueRenderOption = "FORMATTED_VALUE") {
-    const parsed = parseA1Range(rangeStr, book.sheets[0]?.properties?.title);
+    const parsed = parseBookRange(book, rangeStr, book.sheets[0]?.properties?.title);
     const tab = findTab(book, parsed.tabName);
     if (!tab) return [];
     const maxR = tab.values.length;
@@ -213,7 +231,7 @@ export function createInMemorySheets(initialBooks = {}, options = {}) {
   }
 
   function writeRange(book, rangeStr, values, valueInputOption = "RAW") {
-    const parsed = parseA1Range(rangeStr, book.sheets[0]?.properties?.title);
+    const parsed = parseBookRange(book, rangeStr, book.sheets[0]?.properties?.title);
     const tab = findTab(book, parsed.tabName);
     if (!tab) throw new Error(`Unable to parse range: ${rangeStr}`);
     const rows = Array.isArray(values) ? values : [];
@@ -261,7 +279,7 @@ export function createInMemorySheets(initialBooks = {}, options = {}) {
   }
 
   function clearRange(book, rangeStr) {
-    const parsed = parseA1Range(rangeStr, book.sheets[0]?.properties?.title);
+    const parsed = parseBookRange(book, rangeStr, book.sheets[0]?.properties?.title);
     const tab = findTab(book, parsed.tabName);
     if (!tab) return;
     const r0End = parsed.endRow0 != null ? Math.min(parsed.endRow0, tab.values.length - 1) : tab.values.length - 1;
@@ -332,9 +350,13 @@ export function createInMemorySheets(initialBooks = {}, options = {}) {
         maybeFail("spreadsheets.get");
         const book = getBook(params.spreadsheetId);
         const rangeTabs = Array.isArray(params.ranges)
-          ? params.ranges.map((r) => parseA1Range(r).tabName).filter(Boolean)
+          ? params.ranges.map((r) => parseBookRange(book, r).tabName).filter(Boolean)
           : null;
 
+        const includeGridData = Boolean(
+          params.includeGridData ||
+            (typeof params.fields === "string" && /\bdata\b/.test(params.fields))
+        );
         const outSheets = book.sheets
           .filter((s) => !rangeTabs || rangeTabs.includes(s.properties.title))
           .map((s) => {
@@ -342,12 +364,12 @@ export function createInMemorySheets(initialBooks = {}, options = {}) {
               properties: clone(s.properties),
               rowGroups: clone(s.rowGroups),
             };
-            if (params.includeGridData) {
+            if (includeGridData) {
               const matchedRanges = (params.ranges || [`${s.properties.title}`]).filter(
-                (r) => parseA1Range(r, s.properties.title).tabName === s.properties.title
+                (r) => parseBookRange(book, r, s.properties.title).tabName === s.properties.title
               );
               entry.data = matchedRanges.map((rStr) => {
-                const parsed = parseA1Range(rStr, s.properties.title);
+                const parsed = parseBookRange(book, rStr, s.properties.title);
                 const maxR =
                   parsed.endRow0 != null
                     ? Math.min(parsed.endRow0, s.properties.gridProperties.rowCount - 1)

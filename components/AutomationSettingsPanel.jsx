@@ -63,7 +63,18 @@ export default function AutomationSettingsPanel({
   isAdmin = false,
   showCellRefs = true,
   showHeader = true,
+  highlightedSettingId = "",
 }) {
+  const highlightStyle = (settingId) =>
+    highlightedSettingId && settingId && highlightedSettingId === settingId
+      ? {
+          outline: "2px solid #2563EB",
+          outlineOffset: "4px",
+          borderRadius: "8px",
+          background: "#EFF6FF",
+          transition: "all 0.2s ease",
+        }
+      : { transition: "all 0.2s ease" };
   const renderCellRef = (cell) => {
     if (!isAdmin || !showCellRefs || !cell) return null;
     return (
@@ -103,8 +114,8 @@ export default function AutomationSettingsPanel({
     }));
   };
 
-  const renderSelectField = (label, value, options, onChange, { cell, noteKey, suffix = "" } = {}) => (
-    <div>
+  const renderSelectField = (label, value, options, onChange, { cell, noteKey, suffix = "", settingId = "" } = {}) => (
+    <div data-setting-id={settingId || undefined} style={highlightStyle(settingId)}>
       <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "3px" }}>
         <span>{label}</span>
         {noteKey && renderAdminNote(noteKey)}
@@ -120,8 +131,8 @@ export default function AutomationSettingsPanel({
     </div>
   );
 
-  const renderTextField = (label, value, onChange, { cell, noteKey } = {}) => (
-    <div>
+  const renderTextField = (label, value, onChange, { cell, noteKey, settingId = "" } = {}) => (
+    <div data-setting-id={settingId || undefined} style={highlightStyle(settingId)}>
       <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "3px" }}>
         <span>{label}</span>
         {noteKey && renderAdminNote(noteKey)}
@@ -174,42 +185,47 @@ export default function AutomationSettingsPanel({
       <div style={{ marginBottom: "28px" }}>
         <h4 style={{ margin: "0 0 12px", fontSize: "14px", fontWeight: "700", color: "#0F172A" }}>Invoices</h4>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "14px", marginBottom: "20px" }}>
-          {renderSelectField("Months to compare", String(automation?.invoices?.monthsToCompare || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionField("invoices", "monthsToCompare", v), { cell: "DataChgAlert!B32", noteKey: "automation.inv.monthsToCompare", suffix: " months" })}
-          {renderSelectField("Months for others", String(automation?.invoices?.monthsForOthers || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionField("invoices", "monthsForOthers", v), { cell: "DataChgAlert!B33", noteKey: "automation.inv.monthsForOthers", suffix: " months" })}
-          {renderSelectField("Handling method", automation?.invoices?.handlingMethod || INVOICE_HANDLING_METHOD_OPTIONS[1], INVOICE_HANDLING_METHOD_OPTIONS, (v) => updateSectionField("invoices", "handlingMethod", v), { cell: "DataChgAlert!D39" })}
-          {renderTextField("Month tolerance", automation?.invoices?.monthTolerance || "0", (v) => updateSectionField("invoices", "monthTolerance", v), { cell: "DataChgAlert!F39", noteKey: "automation.inv.monthTolerance" })}
-          {renderSelectField("Include half/third amounts?", automation?.invoices?.includeHalfThird || "Yes", YES_NO_OPTIONS, (v) => updateSectionField("invoices", "includeHalfThird", v), { cell: "DataChgAlert!H39", noteKey: "automation.inv.includeHalfThird" })}
-          {renderSelectField("Default project invoicing", automation?.invoices?.defaultProjectInvoiceDetails || DEFAULT_INVOICING_DETAILS_OPTIONS[2], DEFAULT_INVOICING_DETAILS_OPTIONS, (v) => updateSectionField("invoices", "defaultProjectInvoiceDetails", v), { cell: "DataChgAlert!B50", noteKey: "automation.inv.defaultProjectInvoicing" })}
-          {renderTextField("Default retainer invoice date", automation?.invoices?.defaultRetainerInvoiceDate || "28", (v) => updateSectionField("invoices", "defaultRetainerInvoiceDate", v), { cell: "DataChgAlert!B51", noteKey: "automation.inv.defaultRetainerInvoiceDate" })}
-          {renderTextField("Default days to pay", automation?.invoices?.defaultDaysToPay || "30", (v) => updateSectionField("invoices", "defaultDaysToPay", v), { cell: "DataChgAlert!B52", noteKey: "automation.inv.defaultDaysToPay" })}
-          {renderSelectField("Update days to pay on new month", automation?.invoices?.updateDaysToPayNewMonth || "Yes", YES_NO_OPTIONS, (v) => updateSectionField("invoices", "updateDaysToPayNewMonth", v), { cell: "DataChgAlert!B47", noteKey: "automation.inv.updateDaysToPayNewMonth" })}
-          {renderSelectField("Create invoices for retainers", automation?.invoices?.createInvoiceRowsRetainers || "Yes", YES_NO_OPTIONS, (v) => updateSectionField("invoices", "createInvoiceRowsRetainers", v), { cell: "DataChgAlert!B48", noteKey: "automation.inv.createInvoiceRowsRetainers" })}
+          {renderSelectField("Months to compare", String(automation?.invoices?.monthsToCompare || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionField("invoices", "monthsToCompare", v), { cell: "DataChgAlert!B32", noteKey: "automation.inv.monthsToCompare", suffix: " months", settingId: "setting-automation-inv-monthsToCompare" })}
+          {renderSelectField("Months for others", String(automation?.invoices?.monthsForOthers || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionField("invoices", "monthsForOthers", v), { cell: "DataChgAlert!B33", noteKey: "automation.inv.monthsForOthers", suffix: " months", settingId: "setting-automation-inv-monthsForOthers" })}
+          {renderSelectField("Handling method", automation?.invoices?.handlingMethod || INVOICE_HANDLING_METHOD_OPTIONS[1], INVOICE_HANDLING_METHOD_OPTIONS, (v) => updateSectionField("invoices", "handlingMethod", v), { cell: "DataChgAlert!D39", settingId: "setting-automation-inv-handlingMethod" })}
+          {renderTextField("Month tolerance", automation?.invoices?.monthTolerance || "0", (v) => updateSectionField("invoices", "monthTolerance", v), { cell: "DataChgAlert!F39", noteKey: "automation.inv.monthTolerance", settingId: "setting-automation-inv-monthTolerance" })}
+          {renderSelectField("Include half/third amounts?", automation?.invoices?.includeHalfThird || "Yes", YES_NO_OPTIONS, (v) => updateSectionField("invoices", "includeHalfThird", v), { cell: "DataChgAlert!H39", noteKey: "automation.inv.includeHalfThird", settingId: "setting-automation-inv-includeHalfThird" })}
+          {renderSelectField("Default project invoicing", automation?.invoices?.defaultProjectInvoiceDetails || DEFAULT_INVOICING_DETAILS_OPTIONS[2], DEFAULT_INVOICING_DETAILS_OPTIONS, (v) => updateSectionField("invoices", "defaultProjectInvoiceDetails", v), { cell: "DataChgAlert!B50", noteKey: "automation.inv.defaultProjectInvoicing", settingId: "setting-automation-inv-defaultProjectInvoicing" })}
+          {renderTextField("Default retainer invoice date", automation?.invoices?.defaultRetainerInvoiceDate || "28", (v) => updateSectionField("invoices", "defaultRetainerInvoiceDate", v), { cell: "DataChgAlert!B51", noteKey: "automation.inv.defaultRetainerInvoiceDate", settingId: "setting-automation-inv-defaultRetainerInvoiceDate" })}
+          {renderTextField("Default days to pay", automation?.invoices?.defaultDaysToPay || "30", (v) => updateSectionField("invoices", "defaultDaysToPay", v), { cell: "DataChgAlert!B52", noteKey: "automation.inv.defaultDaysToPay", settingId: "setting-automation-inv-defaultDaysToPay" })}
+          {renderSelectField("Select rows with invoice mismatches if duplicate invoice number?", automation?.invoices?.discrepancies?.selectDuplicateOverride || "Yes", YES_NO_OPTIONS, (v) => updateDiscrepancy("invoices", "selectDuplicateOverride", v), { cell: "DataChgAlert!B46", noteKey: "automation.inv.selectDuplicateOverride", settingId: "setting-automation-inv-selectDuplicateOverride" })}
+          {renderSelectField("Update days to pay on new month", automation?.invoices?.updateDaysToPayNewMonth || "Yes", YES_NO_OPTIONS, (v) => updateSectionField("invoices", "updateDaysToPayNewMonth", v), { cell: "DataChgAlert!B47", noteKey: "automation.inv.updateDaysToPayNewMonth", settingId: "setting-automation-inv-updateDaysToPayNewMonth" })}
+          {renderSelectField("Create invoices for retainers", automation?.invoices?.createInvoiceRowsRetainers || "Yes", YES_NO_OPTIONS, (v) => updateSectionField("invoices", "createInvoiceRowsRetainers", v), { cell: "DataChgAlert!B48", noteKey: "automation.inv.createInvoiceRowsRetainers", settingId: "setting-automation-inv-createInvoiceRowsRetainers" })}
         </div>
 
-        {renderDiscrepancyBox("Invoice discrepancy rules (dashboard compare)", "invoices", INVOICE_DISCREPANCY_RULES)}
+        <div data-setting-id="setting-automation-inv-discrepancies" style={highlightStyle("setting-automation-inv-discrepancies")}>
+          {renderDiscrepancyBox("Invoice discrepancy rules (dashboard compare)", "invoices", INVOICE_DISCREPANCY_RULES)}
+        </div>
       </div>
 
       {/* Sub-section 2: Expenses */}
       <div style={{ marginBottom: "28px", paddingTop: "20px", borderTop: "1px solid #F1F5F9" }}>
         <h4 style={{ margin: "0 0 12px", fontSize: "14px", fontWeight: "700", color: "#0F172A" }}>Expenses</h4>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "14px", marginBottom: "20px" }}>
-          {renderSelectField("Months to compare", String(automation?.expenses?.monthsToCompare || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionField("expenses", "monthsToCompare", v), { cell: "DataChgAlert!B101", suffix: " months" })}
-          {renderSelectField("Months for others", String(automation?.expenses?.monthsForOthers || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionField("expenses", "monthsForOthers", v), { cell: "DataChgAlert!B102", suffix: " months" })}
-          {renderSelectField("Default direct cost receiving", automation?.expenses?.defaultDirectCostDetails || DEFAULT_INVOICING_DETAILS_OPTIONS[2], DEFAULT_INVOICING_DETAILS_OPTIONS, (v) => updateSectionField("expenses", "defaultDirectCostDetails", v), { cell: "DataChgAlert!B105", noteKey: "automation.exp.defaultDirectCostDetails" })}
-          {renderTextField("Default retainer expense date", automation?.expenses?.defaultRetainerExpenseDate || "28", (v) => updateSectionField("expenses", "defaultRetainerExpenseDate", v), { cell: "DataChgAlert!B106", noteKey: "automation.exp.defaultRetainerExpenseDate" })}
-          {renderSelectField("Handling method", automation?.expenses?.handlingMethod || EXPENSE_HANDLING_METHOD_OPTIONS[1], EXPENSE_HANDLING_METHOD_OPTIONS, (v) => updateSectionField("expenses", "handlingMethod", v), { cell: "DataChgAlert!H111" })}
-          {renderTextField("Month tolerance", automation?.expenses?.monthTolerance || "0", (v) => updateSectionField("expenses", "monthTolerance", v), { cell: "DataChgAlert!J111", noteKey: "automation.exp.monthTolerance" })}
+          {renderSelectField("Months to compare", String(automation?.expenses?.monthsToCompare || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionField("expenses", "monthsToCompare", v), { cell: "DataChgAlert!B101", suffix: " months", settingId: "setting-automation-exp-monthsToCompare" })}
+          {renderSelectField("Months for others", String(automation?.expenses?.monthsForOthers || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionField("expenses", "monthsForOthers", v), { cell: "DataChgAlert!B102", suffix: " months", settingId: "setting-automation-exp-monthsForOthers" })}
+          {renderSelectField("Default direct cost receiving", automation?.expenses?.defaultDirectCostDetails || DEFAULT_INVOICING_DETAILS_OPTIONS[2], DEFAULT_INVOICING_DETAILS_OPTIONS, (v) => updateSectionField("expenses", "defaultDirectCostDetails", v), { cell: "DataChgAlert!B105", noteKey: "automation.exp.defaultDirectCostDetails", settingId: "setting-automation-exp-defaultDirectCostDetails" })}
+          {renderTextField("Default retainer expense date", automation?.expenses?.defaultRetainerExpenseDate || "28", (v) => updateSectionField("expenses", "defaultRetainerExpenseDate", v), { cell: "DataChgAlert!B106", noteKey: "automation.exp.defaultRetainerExpenseDate", settingId: "setting-automation-exp-defaultRetainerExpenseDate" })}
+          {renderSelectField("Handling method", automation?.expenses?.handlingMethod || EXPENSE_HANDLING_METHOD_OPTIONS[1], EXPENSE_HANDLING_METHOD_OPTIONS, (v) => updateSectionField("expenses", "handlingMethod", v), { cell: "DataChgAlert!H111", settingId: "setting-automation-exp-handlingMethod" })}
+          {renderTextField("Month tolerance", automation?.expenses?.monthTolerance || "0", (v) => updateSectionField("expenses", "monthTolerance", v), { cell: "DataChgAlert!J111", noteKey: "automation.exp.monthTolerance", settingId: "setting-automation-exp-monthTolerance" })}
         </div>
 
-        {renderDiscrepancyBox("Expense discrepancy rules (dashboard compare)", "expenses", EXPENSE_DISCREPANCY_RULES)}
+        <div data-setting-id="setting-automation-exp-discrepancies" style={highlightStyle("setting-automation-exp-discrepancies")}>
+          {renderDiscrepancyBox("Expense discrepancy rules (dashboard compare)", "expenses", EXPENSE_DISCREPANCY_RULES)}
+        </div>
       </div>
 
       {/* Sub-section 3: CRM Discrepancy Rules */}
       <div style={{ paddingTop: "20px", borderTop: "1px solid #F1F5F9" }}>
         <h4 style={{ margin: "0 0 12px", fontSize: "14px", fontWeight: "700", color: "#0F172A" }}>CRM discrepancy rules</h4>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "14px", marginBottom: "18px" }}>
-          {renderSelectField("CRM months to compare", String(automation?.crm?.monthsToCompare || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionField("crm", "monthsToCompare", v), { cell: "DataChgAlert!B55", noteKey: "automation.crm.monthsToCompare", suffix: " months" })}
-          {renderSelectField("Pipeline mode - add jobs to confirmed?", automation?.crm?.pipelineAddJobsToConf || "Yes", YES_NO_OPTIONS, (v) => updateSectionField("crm", "pipelineAddJobsToConf", v), { cell: "DataChgAlert!B82", noteKey: "automation.crm.pipelineAddJobsToConf" })}
+          {renderSelectField("CRM months to compare", String(automation?.crm?.monthsToCompare || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionField("crm", "monthsToCompare", v), { cell: "DataChgAlert!B55", noteKey: "automation.crm.monthsToCompare", suffix: " months", settingId: "setting-automation-crm-monthsToCompare" })}
+          {renderSelectField("Pipeline mode - add jobs to confirmed?", automation?.crm?.pipelineAddJobsToConf || "Yes", YES_NO_OPTIONS, (v) => updateSectionField("crm", "pipelineAddJobsToConf", v), { cell: "DataChgAlert!B82", noteKey: "automation.crm.pipelineAddJobsToConf", settingId: "setting-automation-crm-pipelineAddJobsToConf" })}
         </div>
 
         {CRM_RULE_TABLES.map((table) => {

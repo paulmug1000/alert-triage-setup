@@ -1075,6 +1075,7 @@ export function extractTypedKeyInfoFromGrids({
           currencyRanges: cell(6, "D") || existingExtra.currencyRanges || "",
           fyStartSerial: typeof rawFyStart === "number" ? rawFyStart : existingExtra.fyStartSerial ?? null,
           parentTemplateUrl: (extractMasterFields ? mCell(1, "E") : "") || existingExtra.parentTemplateUrl || "",
+          qbTaxRegion: (extractMasterFields ? mCell(5, "X") : "") || existingExtra.qbTaxRegion || "",
           clientLeadSources,
         }
       : existingExtra,
@@ -1645,6 +1646,7 @@ function applySharedKeyInfoCellsToGrid_(grid, tki, derived, { resetKpiToParent =
   setGridCell1_(grid, 19, "B", tki.employment_allowance_amount ?? 0);
   setGridCell1_(grid, 20, "B", tki.cashflow_contractors_method || "Notes metadata");
   setGridCell1_(grid, 21, "B", tki.personal_income_tax_managed || "Yes");
+  setGridCell1_(grid, 22, "B", tki.hours_per_workday ?? 7.5);
 
   setGridCell1_(grid, 3, "H", "Revenue / direct costs external sheet linking");
   setGridCell1_(grid, 3, "I", String(tki.external_sheet_linking || "No").trim().toLowerCase() === "yes" ? "Yes" : "No");
@@ -1770,6 +1772,9 @@ export function patchMasterGridsFromTenantKeyInfo(
     if (tki.key_info_extra?.parentTemplateUrl !== undefined) {
       setGridCell1_(keyInfoGrid, 1, "E", tki.key_info_extra.parentTemplateUrl || "");
     }
+    if (tki.key_info_extra?.qbTaxRegion !== undefined) {
+      setGridCell1_(keyInfoGrid, 5, "X", tki.key_info_extra.qbTaxRegion || "");
+    }
     setGridCell1_(keyInfoGrid, 4, "Q", tki.accounting_tool || "None");
     setGridCell1_(keyInfoGrid, 8, "Q", tki.crm_tool || "None");
     setGridCell1_(keyInfoGrid, 9, "Q", tki.crm_drives || "NA");
@@ -1888,8 +1893,9 @@ export function patchMasterGridsFromTenantKeyInfo(
     }
     if (auto.crm) {
       const crmAuto = auto.crm;
-      setGridCell1_(dcaGrid, 55, "B", crmAuto.monthsToCompare ?? "6");
-      setGridCell1_(dcaGrid, 56, "B", crmAuto.monthsForOthers ?? "6");
+      const crmMonths = crmAuto.monthsToCompare ?? crmAuto.monthsForOthers ?? "6";
+      setGridCell1_(dcaGrid, 55, "B", crmMonths);
+      setGridCell1_(dcaGrid, 56, "B", crmMonths);
       setGridCell1_(dcaGrid, 82, "B", crmAuto.pipelineAddJobsToConf ?? "Yes");
       const rules = crmAuto.rules || {};
       const patchRuleList = (startR1, nameCol, gasCol, pmaCol, list) => {

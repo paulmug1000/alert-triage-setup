@@ -514,6 +514,36 @@ function normalizeContractorsHandling_(val, fallback = "Notes metadata") {
   return fallback;
 }
 
+function normalizeYesNo_(val, fallback = "Yes") {
+  const raw = String(val ?? "").trim().toLowerCase();
+  if (!raw) return fallback;
+  if (raw === "no" || raw === "false" || raw === "0") return "No";
+  if (raw === "yes" || raw === "true" || raw === "1") return "Yes";
+  return fallback;
+}
+
+function normalizeRevenueSpreadMethod_(val, fallback = "EvenByMonth") {
+  const raw = String(val ?? "").trim();
+  if (!raw) return fallback;
+  const lower = raw.toLowerCase().replace(/\s+/g, "");
+  if (lower === "evenbymonth") return "EvenByMonth";
+  if (lower === "evenbyday") return "EvenByDay";
+  if (lower === "evenbydayflatmonths") return "EvenByDayFlatMonths";
+  return fallback;
+}
+
+function normalizeQbTaxRegion_(val) {
+  const raw = String(sanitizeFormulaInput(String(val ?? ""))).trim().toUpperCase();
+  if (!raw) return "";
+  return /^[A-Z]{2,5}$/.test(raw) ? raw : "";
+}
+
+function normalizeHoursPerWorkday_(val, fallback = 7.5) {
+  const n = typeof val === "number" ? val : parseNumberLoose(String(val ?? "").trim(), NaN);
+  if (Number.isFinite(n) && n > 0 && n <= 24) return n;
+  return fallback;
+}
+
 /**
  * Reads all client settings for a given client from Redis or Google Sheets.
  */
@@ -793,6 +823,11 @@ function buildSettingsObjectFromRelational_({
           ? String(effectiveTki.employment_allowance_amount)
           : "",
       contractorsHandling: normalizeContractorsHandling_(effectiveTki?.cashflow_contractors_method, "Notes metadata"),
+      useGrossProfitMethod: normalizeYesNo_(effectiveTki?.use_gross_profit_method, "Yes"),
+      revenueSpreadMethod: normalizeRevenueSpreadMethod_(effectiveTki?.revenue_spread_method, "EvenByMonth"),
+      unevenSplit: normalizeYesNo_(effectiveTki?.uneven_split, "Yes"),
+      qbTaxRegion: normalizeQbTaxRegion_(effectiveTki?.key_info_extra?.qbTaxRegion ?? mkCell(5, 23)),
+      hoursPerWorkday: String(normalizeHoursPerWorkday_(effectiveTki?.hours_per_workday, 7.5)),
       primaryCurrency: String(effectiveTki?.primary_currency || "").trim(),
       externalSheetLinking:
         String(effectiveTki?.external_sheet_linking || "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
@@ -939,7 +974,7 @@ function buildSettingsObjectFromRelational_({
       },
       crm: {
         monthsToCompare: String(auto.crm?.monthsToCompare || "6").trim(),
-        monthsForOthers: String(auto.crm?.monthsForOthers || "6").trim(),
+        monthsForOthers: String(auto.crm?.monthsToCompare || "6").trim(),
         pipelineAddJobsToConf: String(auto.crm?.pipelineAddJobsToConf || "Yes").trim(),
         rules: {
           dashPipe: Array.isArray(auto.crm?.rules?.dashPipe) ? auto.crm.rules.dashPipe : [],
@@ -1113,9 +1148,9 @@ export async function getClientSettings({
   // 2. Legacy Sheets / Virtual Proxy path
   const sheets = await getSheetsClient();
 
-  // Indices 0..23 correspond to KeyInfo and DataChgAlert ranges only (fast & lightweight)
+  // Indices 0..24 correspond to KeyInfo and DataChgAlert ranges only (fast & lightweight)
   const coreMasterRanges = [
-    "KeyInfo!A1:I21",         // [0] Main (incl. external sheet linking H3:I3), Customisation, Date Adjust, Recharged expenses delivery % (C21:D21)
+    "KeyInfo!A1:I22",         // [0] Main (incl. external sheet linking H3:I3 & hours per workday B22), Customisation, Date Adjust, Recharged expenses delivery % (C21:D21)
     "KeyInfo!Q1:Q10",         // [1] Q4 tool, Q8 CRM, Q9 drives
     "KeyInfo!X11:X41",        // [2] CRM connection parameters
     "KeyInfo!A120:B148",      // [3] KPI Colouring rules (120..140) & Pulse portal settings (142..148)
@@ -1138,7 +1173,8 @@ export async function getClientSettings({
     "KeyInfo!AW2:AW",         // [20] Chart of Accounts from accounting tool
     "KeyInfo!BE2:BE",         // [21] Full list of P&L categories
     "KeyInfo!G32:G60",        // [22] Standard lead sources
-    "KeyInfo!BG2:BG"          // [23] Remaining unmapped P&L categories
+    "KeyInfo!BG2:BG",         // [23] Remaining unmapped P&L categories
+    "KeyInfo!X5"              // [24] QuickBooks tax region
   ];
 
   const [masterResp, masterFormulaResp, sparse] = await Promise.all([
@@ -1229,6 +1265,7 @@ export async function getClientSettings({
   const dcaB82 = mVals[17]?.values?.[0]?.[0] || "";
   const keyH12I21 = mVals[18]?.values || [];
   const keyH23I28 = mVals[19]?.values || [];
+  const keyX5 = String(mVals[24]?.values?.[0]?.[0] || "").trim();
 
   const invF1 = sparse.invAppList
     ? sparse.invAppList.invF1
@@ -1449,6 +1486,11 @@ export async function getClientSettings({
       employmentAllowanceEligible: String(keyA1F20[17]?.[1] || "").trim(), // B18
       employmentAllowanceAmount: String(keyA1F20[18]?.[1] || "").trim(),   // B19
       contractorsHandling: normalizeContractorsHandling_(keyA1F20[19]?.[1], "Notes metadata"), // B20
+      useGrossProfitMethod: normalizeYesNo_(keyA1F20[15]?.[1], "Yes"),     // B16
+      revenueSpreadMethod: normalizeRevenueSpreadMethod_(keyA1F20[14]?.[3], "EvenByMonth"), // D15
+      unevenSplit: normalizeYesNo_(keyA1F20[15]?.[3], "Yes"),              // D16
+      qbTaxRegion: normalizeQbTaxRegion_(keyX5),                           // X5
+      hoursPerWorkday: String(normalizeHoursPerWorkday_(keyA1F20[21]?.[1], 7.5)), // B22
       primaryCurrency: String(keyA1F20[16]?.[1] || "").trim(), // B17
       externalSheetLinking: String(keyA1F20[2]?.[8] || "No").trim().toLowerCase() === "yes" ? "Yes" : "No" // I3
     },
@@ -1645,7 +1687,7 @@ export async function getClientSettings({
       },
       crm: {
         monthsToCompare: String(dcaInv[24]?.[1] || "6").trim(), // B55
-        monthsForOthers: String(dcaInv[25]?.[1] || "6").trim(), // B56 (approx)
+        monthsForOthers: String(dcaInv[24]?.[1] || "6").trim(), // Automatically matches B55
         pipelineAddJobsToConf: String(dcaB82 || "Yes").trim(),  // B82
         rules: crmDiscrepancyRules
       }
@@ -1817,7 +1859,7 @@ export async function getClientCrmPreview({ clientName, masterSheetId, bypassCac
   return { ...payload, fromCache: false };
 }
 
-async function invalidateClientSettingsCaches_({
+export async function invalidateClientSettingsCaches_({
   clientName,
   clientId = null,
   masterSheetId,
@@ -1992,6 +2034,21 @@ async function saveClientSettingsRelational_({
   const cashflowContractorsMethod = settings.main?.contractorsHandling !== undefined
     ? normalizeContractorsHandling_(settings.main.contractorsHandling, "Notes metadata")
     : normalizeContractorsHandling_(tki.cashflow_contractors_method, "Notes metadata");
+  const useGrossProfitMethod = settings.main?.useGrossProfitMethod !== undefined
+    ? normalizeYesNo_(settings.main.useGrossProfitMethod, "Yes")
+    : normalizeYesNo_(tki.use_gross_profit_method, "Yes");
+  const revenueSpreadMethod = settings.main?.revenueSpreadMethod !== undefined
+    ? normalizeRevenueSpreadMethod_(settings.main.revenueSpreadMethod, "EvenByMonth")
+    : normalizeRevenueSpreadMethod_(tki.revenue_spread_method, "EvenByMonth");
+  const unevenSplit = settings.main?.unevenSplit !== undefined
+    ? normalizeYesNo_(settings.main.unevenSplit, "Yes")
+    : normalizeYesNo_(tki.uneven_split, "Yes");
+  const hoursPerWorkday = settings.main?.hoursPerWorkday !== undefined
+    ? normalizeHoursPerWorkday_(settings.main.hoursPerWorkday, 7.5)
+    : normalizeHoursPerWorkday_(tki.hours_per_workday, 7.5);
+  const qbTaxRegion = settings.main?.qbTaxRegion !== undefined
+    ? normalizeQbTaxRegion_(settings.main.qbTaxRegion)
+    : normalizeQbTaxRegion_(tki.key_info_extra?.qbTaxRegion);
   const externalSheetLinking = settings.main?.externalSheetLinking !== undefined
     ? (String(settings.main.externalSheetLinking || "No").trim().toLowerCase() === "yes" ? "Yes" : "No")
     : (String(tki.external_sheet_linking || "No").trim().toLowerCase() === "yes" ? "Yes" : "No");
@@ -2055,13 +2112,9 @@ async function saveClientSettingsRelational_({
   };
   let kpiParentFormula = Boolean(tki.key_info_extra?.kpiParentFormula);
   if (resetKpiToParent) {
-    kpiColourRules = {
-      grossProfit: { ...DEFAULT_KPI_COLOUR_RULES.grossProfit },
-      overheads: { ...DEFAULT_KPI_COLOUR_RULES.overheads },
-      operatingProfit: { ...DEFAULT_KPI_COLOUR_RULES.operatingProfit },
-      staffCostsRatio: { ...DEFAULT_KPI_COLOUR_RULES.staffCostsRatio },
-    };
-    kpiParentFormula = false;
+    const { getGlobalDefaultKpiColourRules } = await import("./globalSettingsService.js");
+    kpiColourRules = await getGlobalDefaultKpiColourRules(sb);
+    kpiParentFormula = true;
   } else if (settings.customisation?.kpiColouring) {
     const k = settings.customisation.kpiColouring;
     const prevRules = Array.isArray(kpiColourRules) ? {} : (kpiColourRules || {});
@@ -2505,10 +2558,13 @@ async function saveClientSettingsRelational_({
           };
         });
       };
+      const nextCrmMtc = crmA.monthsToCompare !== undefined
+        ? sTrim(crmA.monthsToCompare)
+        : (prevCrmA.monthsToCompare || "6");
       automationConfig.crm = {
         ...prevCrmA,
-        ...(crmA.monthsToCompare !== undefined ? { monthsToCompare: sTrim(crmA.monthsToCompare) } : {}),
-        ...(crmA.monthsForOthers !== undefined ? { monthsForOthers: sTrim(crmA.monthsForOthers) } : {}),
+        monthsToCompare: nextCrmMtc,
+        monthsForOthers: nextCrmMtc,
         ...(crmA.pipelineAddJobsToConf !== undefined ? { pipelineAddJobsToConf: sTrim(crmA.pipelineAddJobsToConf) } : {}),
         ...(crmA.rules ? {
           rules: {
@@ -2566,6 +2622,10 @@ async function saveClientSettingsRelational_({
     employment_allowance_eligible: employmentAllowanceEligible,
     employment_allowance_amount: employmentAllowanceAmount,
     cashflow_contractors_method: cashflowContractorsMethod,
+    use_gross_profit_method: useGrossProfitMethod,
+    revenue_spread_method: revenueSpreadMethod,
+    uneven_split: unevenSplit,
+    hours_per_workday: hoursPerWorkday,
     external_sheet_linking: externalSheetLinking,
     revenue_or_income_mode: revFocus,
     direct_costs_mode: dcMode,
@@ -2608,6 +2668,7 @@ async function saveClientSettingsRelational_({
       fyStartSerial: derived.fyStartSerial,
       setupWarning: derived.setupWarning,
       parentTemplateUrl: existingExtra.parentTemplateUrl || "",
+      qbTaxRegion,
       clientLeadSources,
       kpiParentFormula,
     },
@@ -2932,6 +2993,21 @@ export async function saveClientSettings({
     }
     if (settings.main.contractorsHandling !== undefined) {
       addMasterCell("KeyInfo!B20", normalizeContractorsHandling_(settings.main.contractorsHandling, "Notes metadata"));
+    }
+    if (settings.main.useGrossProfitMethod !== undefined) {
+      addMasterCell("KeyInfo!B16", normalizeYesNo_(settings.main.useGrossProfitMethod, "Yes"));
+    }
+    if (settings.main.revenueSpreadMethod !== undefined) {
+      addMasterCell("KeyInfo!D15", normalizeRevenueSpreadMethod_(settings.main.revenueSpreadMethod, "EvenByMonth"));
+    }
+    if (settings.main.unevenSplit !== undefined) {
+      addMasterCell("KeyInfo!D16", normalizeYesNo_(settings.main.unevenSplit, "Yes"));
+    }
+    if (settings.main.qbTaxRegion !== undefined) {
+      addMasterCell("KeyInfo!X5", normalizeQbTaxRegion_(settings.main.qbTaxRegion));
+    }
+    if (settings.main.hoursPerWorkday !== undefined) {
+      addMasterCell("KeyInfo!B22", String(normalizeHoursPerWorkday_(settings.main.hoursPerWorkday, 7.5)));
     }
     if (settings.main.externalSheetLinking !== undefined) {
       const normExtLink = String(settings.main.externalSheetLinking || "No").trim().toLowerCase() === "yes" ? "Yes" : "No";
@@ -3376,8 +3452,10 @@ export async function saveClientSettings({
       }
     }
     if (a.crm) {
-      addMasterCell("DataChgAlert!B55", a.crm.monthsToCompare);
-      addMasterCell("DataChgAlert!B56", a.crm.monthsForOthers);
+      if (a.crm.monthsToCompare !== undefined) {
+        addMasterCell("DataChgAlert!B55", a.crm.monthsToCompare);
+        addMasterCell("DataChgAlert!B56", a.crm.monthsToCompare);
+      }
       addMasterCell("DataChgAlert!B82", a.crm.pipelineAddJobsToConf);
       if (a.crm.rules) {
         // Save dual-action CRM rules

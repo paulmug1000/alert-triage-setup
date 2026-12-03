@@ -20,6 +20,18 @@ const ClientSettingsView = dynamic(() => import("./ClientSettingsView"), {
   ),
 });
 
+const GlobalSettingsView = dynamic(() => import("./GlobalSettingsView"), {
+  ssr: false,
+  loading: () => (
+    <div style={{ padding: "48px 24px", textAlign: "center", background: "#FFFFFF", borderRadius: "10px", border: "1px solid #E2E8F0" }}>
+      <Spinner size={24} color="#0066CC" />
+      <div style={{ marginTop: "10px", fontSize: "13px", color: "#64748B" }}>
+        Loading global settings...
+      </div>
+    </div>
+  ),
+});
+
 import { SYSTEM_VERSION, getSystemCopyright } from "../config/version";
 
 // Re-export for backwards compatibility
@@ -45,10 +57,11 @@ export default function SettingsView({
   // Only Admin is an internal staff role able to see all clients
   const effectiveIsAdmin = !!(isAdmin || user?.isAdmin || user?.role === "Admin");
 
-  // Navigation guard ref forwarded from ClientSettingsView
+  // Navigation guard refs forwarded from ClientSettingsView and GlobalSettingsView
   const clientNavGuardRef = useRef(null);
+  const globalNavGuardRef = useRef(null);
 
-  // Top tab mode: "system" vs "client" (for admin), or "client" vs "notifications" (for non-admin)
+  // Top tab mode: "system" | "client" | "global" (for admin), or "client" | "notifications" (for non-admin)
   const [settingsMode, setSettingsMode] = useState(() => {
     if (!effectiveIsAdmin) return "client";
     if (managedClient || initialClientName) return "client";
@@ -63,6 +76,8 @@ export default function SettingsView({
     if (targetMode === settingsMode) return;
     if (settingsMode === "client" && clientNavGuardRef.current) {
       clientNavGuardRef.current(() => setSettingsMode(targetMode));
+    } else if (settingsMode === "global" && globalNavGuardRef.current) {
+      globalNavGuardRef.current(() => setSettingsMode(targetMode));
     } else {
       setSettingsMode(targetMode);
     }
@@ -347,6 +362,24 @@ export default function SettingsView({
                   Client settings
                 </span>
               </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchMode("global")}
+                style={{
+                  padding: "6px 14px",
+                  borderRadius: "6px",
+                  border: "none",
+                  background: settingsMode === "global" ? "#ffffff" : "transparent",
+                  color: settingsMode === "global" ? "#0047AB" : "#64748b",
+                  fontWeight: settingsMode === "global" ? "700" : "500",
+                  fontSize: "13px",
+                  cursor: "pointer",
+                  boxShadow: settingsMode === "global" ? "0 1px 3px rgba(0,0,0,0.1)" : "none",
+                  transition: "all 0.15s ease"
+                }}
+              >
+                Global settings
+              </button>
             </>
           ) : (
             <>
@@ -410,6 +443,16 @@ export default function SettingsView({
           isAdmin={effectiveIsAdmin}
           onRegisterNavGuard={(guardFn) => {
             clientNavGuardRef.current = guardFn;
+            onRegisterNavGuard?.(guardFn);
+          }}
+          onClientsChanged={onClientsChanged}
+        />
+      ) : effectiveIsAdmin && settingsMode === "global" ? (
+        <GlobalSettingsView
+          user={user}
+          isAdmin={effectiveIsAdmin}
+          onRegisterNavGuard={(guardFn) => {
+            globalNavGuardRef.current = guardFn;
             onRegisterNavGuard?.(guardFn);
           }}
           onClientsChanged={onClientsChanged}

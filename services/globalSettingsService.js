@@ -580,8 +580,9 @@ export async function saveGlobalSettings({
         Boolean(existingExtra.kpiParentFormula) ||
         kpiColourRulesEqual(tki.kpi_colour_rules, prevDefaultKpi);
       const shouldUpdateKpi =
-        Boolean(overwriteCustomKpiOverrides) ||
-        (Boolean(applyKpiToMatchingDefaults) && matchesPrevDefaultKpi);
+        kpiChanged &&
+        (Boolean(overwriteCustomKpiOverrides) ||
+          (Boolean(applyKpiToMatchingDefaults) && matchesPrevDefaultKpi));
 
       const nextTki = {
         ...tki,
@@ -638,7 +639,12 @@ export async function saveGlobalSettings({
       }
 
       if (gridWrites.length > 0) {
-        await Promise.all(gridWrites);
+        const writeResults = await Promise.all(gridWrites);
+        for (const wr of writeResults) {
+          if (wr?.error) {
+            console.warn(`⚠️ Grid patch warning during global settings propagation (${client.client_name}):`, wr.error.message);
+          }
+        }
       }
 
       invalidateTenantKeyInfoCache(client.client_name, client.id);

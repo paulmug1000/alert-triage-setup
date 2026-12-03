@@ -3316,7 +3316,7 @@ export default function ClientSettingsView({
                   <div style={{ marginBottom: "24px" }}>
                     <h4 style={{ margin: "0 0 12px", fontSize: "14px", fontWeight: "700", color: "#0F172A" }}>Core financial settings</h4>
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))", gap: "16px" }}>
-                      <div>
+                      <div data-setting-id="setting-main-pulseStartDate" style={settingHighlightStyle("setting-main-pulseStartDate")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "block", marginBottom: "4px" }}>
                           Pulse start date
                         </label>
@@ -3330,7 +3330,7 @@ export default function ClientSettingsView({
                         {renderCellRef("KeyInfo!B2")}
                       </div>
 
-                      <div>
+                      <div data-setting-id="setting-main-primaryCurrency" style={settingHighlightStyle("setting-main-primaryCurrency")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "block", marginBottom: "4px" }}>
                           Primary currency
                         </label>
@@ -3346,7 +3346,7 @@ export default function ClientSettingsView({
                         {renderCellRef("KeyInfo!B17")}
                       </div>
 
-                      <div>
+                      <div data-setting-id="setting-main-vatQuarters" style={settingHighlightStyle("setting-main-vatQuarters")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "block", marginBottom: "4px" }}>
                           VAT quarters
                         </label>
@@ -3362,7 +3362,7 @@ export default function ClientSettingsView({
                         {renderCellRef("KeyInfo!B6")}
                       </div>
 
-                      <div>
+                      <div data-setting-id="setting-main-vatPaymentScheme" style={settingHighlightStyle("setting-main-vatPaymentScheme")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
                           <span>VAT payment scheme</span>
                           {renderAdminNote("main.vatPaymentScheme")}
@@ -3379,7 +3379,7 @@ export default function ClientSettingsView({
                         {renderCellRef("KeyInfo!B8")}
                       </div>
 
-                      <div>
+                      <div data-setting-id="setting-main-vatRate" style={settingHighlightStyle("setting-main-vatRate")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
                           <span>VAT rate</span>
                           {renderAdminNote("main.vatRate")}
@@ -3393,7 +3393,7 @@ export default function ClientSettingsView({
                         {renderCellRef("KeyInfo!B9")}
                       </div>
 
-                      <div>
+                      <div data-setting-id="setting-main-payeCycle" style={settingHighlightStyle("setting-main-payeCycle")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "block", marginBottom: "4px" }}>
                           PAYE cycle
                         </label>
@@ -3409,7 +3409,7 @@ export default function ClientSettingsView({
                         {renderCellRef("KeyInfo!B12")}
                       </div>
 
-                      <div>
+                      <div data-setting-id="setting-main-employmentAllowanceEligible" style={settingHighlightStyle("setting-main-employmentAllowanceEligible")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "block", marginBottom: "4px" }}>
                           Eligible for employment allowance?
                         </label>
@@ -3425,7 +3425,7 @@ export default function ClientSettingsView({
                         {renderCellRef("KeyInfo!B18")}
                       </div>
 
-                      <div>
+                      <div data-setting-id="setting-main-employmentAllowanceAmount" style={settingHighlightStyle("setting-main-employmentAllowanceAmount")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "block", marginBottom: "4px" }}>
                           Employment allowance amount
                         </label>
@@ -3438,7 +3438,7 @@ export default function ClientSettingsView({
                         {renderCellRef("KeyInfo!B19")}
                       </div>
 
-                      <div>
+                      <div data-setting-id="setting-main-contractorsHandling" style={settingHighlightStyle("setting-main-contractorsHandling")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
                           <span>Contractors handling</span>
                           {renderAdminNote("main.contractorsHandling")}
@@ -3459,7 +3459,98 @@ export default function ClientSettingsView({
                         {renderCellRef("KeyInfo!B20")}
                       </div>
 
-                      <div>
+                      <div data-setting-id="setting-main-useGrossProfitMethod" style={settingHighlightStyle("setting-main-useGrossProfitMethod")}>
+                        <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
+                          <span>Use gross profit method?</span>
+                          {renderAdminNote("main.useGrossProfitMethod")}
+                        </label>
+                        <select
+                          value={settings.main?.useGrossProfitMethod || "Yes"}
+                          onChange={(e) => updateSettingsField(prev => ({ ...prev, main: { ...prev.main, useGrossProfitMethod: e.target.value } }))}
+                          style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
+                        >
+                          {YES_NO_OPTIONS.map(opt => (
+                            <option key={opt} value={opt}>{opt}</option>
+                          ))}
+                        </select>
+                        {renderCellRef("KeyInfo!B16")}
+                      </div>
+
+                      <div data-setting-id="setting-main-revenueSpreadMethod" style={settingHighlightStyle("setting-main-revenueSpreadMethod")}>
+                        <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
+                          <span>Revenue spread method</span>
+                          {renderAdminNote("main.revenueSpreadMethod")}
+                        </label>
+                        <select
+                          value={settings.main?.revenueSpreadMethod || "EvenByMonth"}
+                          onChange={(e) => updateSettingsField(prev => ({ ...prev, main: { ...prev.main, revenueSpreadMethod: e.target.value } }))}
+                          style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
+                        >
+                          {REVENUE_SPREAD_OPTIONS.map(opt => (
+                            <option key={opt} value={opt}>{opt}</option>
+                          ))}
+                        </select>
+                        {renderCellRef("KeyInfo!D15")}
+                      </div>
+
+                      <div data-setting-id="setting-main-unevenSplit" style={settingHighlightStyle("setting-main-unevenSplit")}>
+                        <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
+                          <span>Uneven split?</span>
+                          {renderAdminNote("main.unevenSplit")}
+                        </label>
+                        <select
+                          value={settings.main?.unevenSplit || "Yes"}
+                          onChange={(e) => updateSettingsField(prev => ({ ...prev, main: { ...prev.main, unevenSplit: e.target.value } }))}
+                          style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
+                        >
+                          {YES_NO_OPTIONS.map(opt => (
+                            <option key={opt} value={opt}>{opt}</option>
+                          ))}
+                        </select>
+                        {renderCellRef("KeyInfo!D16")}
+                      </div>
+
+                      <div data-setting-id="setting-main-qbTaxRegion" style={settingHighlightStyle("setting-main-qbTaxRegion")}>
+                        <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
+                          <span>QuickBooks tax region</span>
+                          {renderAdminNote("main.qbTaxRegion")}
+                        </label>
+                        <select
+                          value={settings.main?.qbTaxRegion || ""}
+                          onChange={(e) => updateSettingsField(prev => ({ ...prev, main: { ...prev.main, qbTaxRegion: e.target.value } }))}
+                          style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
+                        >
+                          {QB_TAX_REGION_OPTIONS.map(opt => (
+                            <option key={opt.value || "none"} value={opt.value}>{opt.label}</option>
+                          ))}
+                          {settings.main?.qbTaxRegion && !QB_TAX_REGION_OPTIONS.some(o => o.value === settings.main.qbTaxRegion) && (
+                            <option value={settings.main.qbTaxRegion}>{settings.main.qbTaxRegion}</option>
+                          )}
+                        </select>
+                        {renderCellRef("KeyInfo!X5")}
+                      </div>
+
+                      <div data-setting-id="setting-main-hoursPerWorkday" style={settingHighlightStyle("setting-main-hoursPerWorkday")}>
+                        <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
+                          <span>Hours per workday</span>
+                          {renderAdminNote("main.hoursPerWorkday")}
+                        </label>
+                        <select
+                          value={String(settings.main?.hoursPerWorkday || "7.5")}
+                          onChange={(e) => updateSettingsField(prev => ({ ...prev, main: { ...prev.main, hoursPerWorkday: e.target.value } }))}
+                          style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
+                        >
+                          {HOURS_PER_WORKDAY_OPTIONS.map(opt => (
+                            <option key={opt} value={opt}>{opt}</option>
+                          ))}
+                          {settings.main?.hoursPerWorkday && !HOURS_PER_WORKDAY_OPTIONS.includes(String(settings.main.hoursPerWorkday)) && (
+                            <option value={String(settings.main.hoursPerWorkday)}>{String(settings.main.hoursPerWorkday)}</option>
+                          )}
+                        </select>
+                        {renderCellRef("KeyInfo!B22")}
+                      </div>
+
+                      <div data-setting-id="setting-main-externalSheetLinking" style={settingHighlightStyle("setting-main-externalSheetLinking")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "block", marginBottom: "4px" }}>
                           Revenue / direct costs external sheet linking
                         </label>
@@ -3481,7 +3572,7 @@ export default function ClientSettingsView({
                   <div style={{ marginTop: "24px", paddingTop: "20px", borderTop: "1px solid #F1F5F9", marginBottom: "24px" }}>
                     <h4 style={{ margin: "0 0 12px", fontSize: "14px", fontWeight: "700", color: "#0F172A" }}>Reporting & customisation</h4>
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))", gap: "16px" }}>
-                      <div>
+                      <div data-setting-id="setting-main-revenueFocus" style={settingHighlightStyle("setting-main-revenueFocus")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
                           <span>Revenue or income focus</span>
                           {renderAdminNote("main.revenueFocus")}
@@ -3508,7 +3599,7 @@ export default function ClientSettingsView({
                         {renderCellRef("KeyInfo!B15")}
                       </div>
 
-                      <div>
+                      <div data-setting-id="setting-main-directCostsMode" style={settingHighlightStyle("setting-main-directCostsMode")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
                           <span>Direct costs considered as</span>
                           {renderAdminNote("main.directCostsMode")}
@@ -3542,7 +3633,7 @@ export default function ClientSettingsView({
                         {renderCellRef("KeyInfo!D8")}
                       </div>
 
-                      <div>
+                      <div data-setting-id="setting-main-taxPaymentMethod" style={settingHighlightStyle("setting-main-taxPaymentMethod")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
                           <span>Tax payment method</span>
                           {renderAdminNote("main.taxPaymentMethod")}
@@ -3559,7 +3650,7 @@ export default function ClientSettingsView({
                         {renderCellRef("KeyInfo!B10")}
                       </div>
 
-                      <div>
+                      <div data-setting-id="setting-main-currencySymbol" style={settingHighlightStyle("setting-main-currencySymbol")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
                           <span>Currency symbol</span>
                           {renderAdminNote("main.currencySymbol")}
@@ -3576,7 +3667,7 @@ export default function ClientSettingsView({
                         {renderCellRef("KeyInfo!D4")}
                       </div>
 
-                      <div>
+                      <div data-setting-id="setting-main-thousandsSeparator" style={settingHighlightStyle("setting-main-thousandsSeparator")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
                           <span>Thousands separator</span>
                           {renderAdminNote("main.thousandsSeparator")}
@@ -3593,7 +3684,7 @@ export default function ClientSettingsView({
                         {renderCellRef("KeyInfo!D5")}
                       </div>
 
-                      <div>
+                      <div data-setting-id="setting-main-invoiceMethod" style={settingHighlightStyle("setting-main-invoiceMethod")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
                           <span>Invoice method</span>
                           {renderAdminNote("main.invoiceMethod")}
@@ -3610,7 +3701,7 @@ export default function ClientSettingsView({
                         {renderCellRef("KeyInfo!F8")}
                       </div>
 
-                      <div>
+                      <div data-setting-id="setting-main-profitSharePercent" style={settingHighlightStyle("setting-main-profitSharePercent")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
                           <span>Profit share %</span>
                           {renderAdminNote("main.profitSharePercent")}
@@ -3624,7 +3715,7 @@ export default function ClientSettingsView({
                         {renderCellRef("KeyInfo!F11")}
                       </div>
 
-                      <div>
+                      <div data-setting-id="setting-main-profitShareAccrual" style={settingHighlightStyle("setting-main-profitShareAccrual")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
                           <span>Profit share accrual method</span>
                           {renderAdminNote("main.profitShareAccrual")}
@@ -3641,7 +3732,7 @@ export default function ClientSettingsView({
                         {renderCellRef("KeyInfo!F12")}
                       </div>
 
-                      <div>
+                      <div data-setting-id="setting-main-profitSharePayment" style={settingHighlightStyle("setting-main-profitSharePayment")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
                           <span>Profit share payment</span>
                           {renderAdminNote("main.profitSharePayment")}
@@ -3658,7 +3749,7 @@ export default function ClientSettingsView({
                         {renderCellRef("KeyInfo!F13")}
                       </div>
 
-                      <div>
+                      <div data-setting-id="setting-main-jobCostingStyle" style={settingHighlightStyle("setting-main-jobCostingStyle")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
                           <span>Job table style</span>
                           {renderAdminNote("main.jobTableStyle")}
@@ -3679,7 +3770,7 @@ export default function ClientSettingsView({
 
                       {settings.jobs?.jobCostingStyle === "JobCosting" && (
                         <>
-                          <div>
+                          <div data-setting-id="setting-main-standardChargeOutRate" style={settingHighlightStyle("setting-main-standardChargeOutRate")}>
                             <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "block", marginBottom: "4px" }}>
                               Standard charge-out day rate
                             </label>
@@ -3696,7 +3787,7 @@ export default function ClientSettingsView({
                             {renderCellRef("KeyInfo!D12")}
                           </div>
 
-                          <div>
+                          <div data-setting-id="setting-main-contractorDayRate" style={settingHighlightStyle("setting-main-contractorDayRate")}>
                             <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "block", marginBottom: "4px" }}>
                               Contractor day rate
                             </label>
@@ -3721,7 +3812,7 @@ export default function ClientSettingsView({
                   <div id="settings-integration-tools" style={{ marginTop: "24px", paddingTop: "20px", borderTop: "1px solid #F1F5F9", marginBottom: "24px" }}>
                     <h4 style={{ margin: "0 0 12px", fontSize: "14px", fontWeight: "700", color: "#0F172A" }}>Integration tools</h4>
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "16px", marginBottom: "16px" }}>
-                      <div>
+                      <div data-setting-id="setting-main-accountingTool" style={settingHighlightStyle("setting-main-accountingTool")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "block", marginBottom: "4px" }}>
                           Accounting tool in use
                         </label>
@@ -3737,7 +3828,7 @@ export default function ClientSettingsView({
                         {renderCellRef("KeyInfo!Q4")}
                       </div>
 
-                      <div>
+                      <div data-setting-id="setting-main-crmTool" style={settingHighlightStyle("setting-main-crmTool")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
                           <span>CRM in use</span>
                           {renderAdminNote("main.crmInUse")}
@@ -3754,7 +3845,7 @@ export default function ClientSettingsView({
                         {renderCellRef("KeyInfo!Q8")}
                       </div>
 
-                      <div>
+                      <div data-setting-id="setting-main-crmDrives" style={settingHighlightStyle("setting-main-crmDrives")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
                           <span>CRM drives</span>
                           {renderAdminNote("main.crmDrives")}
@@ -3975,7 +4066,7 @@ export default function ClientSettingsView({
                   </div>
 
                   {/* Sub-group D: Automation frequencies (Admin only) */}
-                  <div style={{ marginTop: "24px", paddingTop: "20px", borderTop: "1px solid #F1F5F9" }}>
+                  <div data-setting-id="setting-main-frequencies" style={{ marginTop: "24px", paddingTop: "20px", borderTop: "1px solid #F1F5F9", ...settingHighlightStyle("setting-main-frequencies") }}>
                     <h4 style={{ margin: "0 0 12px", fontSize: "14px", fontWeight: "700", color: "#0F172A" }}>Automation frequencies</h4>
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "16px" }}>
                       {[
@@ -4027,7 +4118,7 @@ export default function ClientSettingsView({
                   </div>
 
                   {/* Making up Cost of Sale % (Client Sheet Outgoings!A112) */}
-                  <div style={{ background: "#F8FAFC", borderRadius: "10px", border: "1px solid #E2E8F0", padding: "18px", marginBottom: "20px" }}>
+                  <div data-setting-id="setting-customisation-makingUpCos" style={{ background: "#F8FAFC", borderRadius: "10px", border: "1px solid #E2E8F0", padding: "18px", marginBottom: "20px", ...settingHighlightStyle("setting-customisation-makingUpCos") }}>
                     <div style={{ maxWidth: "360px" }}>
                       <label style={{ fontSize: "13px", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "5px", marginBottom: "6px" }}>
                         <span>Making up Cost of Sale %</span>
@@ -4051,7 +4142,7 @@ export default function ClientSettingsView({
                   </div>
 
                   {/* KPI Colouring Rules Card */}
-                  <div style={{ background: "#F8FAFC", borderRadius: "10px", border: "1px solid #E2E8F0", padding: "18px" }}>
+                  <div data-setting-id="setting-customisation-kpiColouring" style={{ background: "#F8FAFC", borderRadius: "10px", border: "1px solid #E2E8F0", padding: "18px", ...settingHighlightStyle("setting-customisation-kpiColouring") }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "16px", flexWrap: "wrap", gap: "10px" }}>
                       <div>
                         <h4 style={{ margin: "0 0 4px", fontSize: "15px", fontWeight: "700", color: "#0F172A" }}>
@@ -4328,7 +4419,7 @@ export default function ClientSettingsView({
                     )}
 
                     {/* ── Sub-section 1: Cash bank accounts ── */}
-                    <div style={{ marginBottom: "24px" }}>
+                    <div data-setting-id="setting-accounting-cashBankAccounts" style={{ marginBottom: "24px", ...settingHighlightStyle("setting-accounting-cashBankAccounts") }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "12px", marginBottom: "14px" }}>
                         <div>
                           <h5 style={{ margin: "0 0 4px", fontSize: "14px", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
@@ -4551,7 +4642,7 @@ export default function ClientSettingsView({
                     <div style={{ borderTop: "1px solid #E2E8F0", margin: "24px 0" }} />
 
                     {/* ── Sub-section 2: Non-cash bank accounts ── */}
-                    <div>
+                    <div data-setting-id="setting-accounting-nonCashBankAccounts" style={settingHighlightStyle("setting-accounting-nonCashBankAccounts")}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "12px", marginBottom: "14px" }}>
                         <div>
                           <h5 style={{ margin: "0 0 4px", fontSize: "14px", fontWeight: "700", color: "#0F172A" }}>
@@ -4760,7 +4851,7 @@ export default function ClientSettingsView({
                   </div>
 
                   {/* Recharged expenses treatment (KeyInfo!C21:D21) */}
-                  <div style={{ marginBottom: "28px", background: "#FFFFFF", borderRadius: "10px", padding: "20px", border: "1px solid #E2E8F0", boxShadow: "0 1px 3px rgba(0,0,0,0.02)" }}>
+                  <div data-setting-id="setting-accounting-rechargedExpenses" style={{ marginBottom: "28px", background: "#FFFFFF", borderRadius: "10px", padding: "20px", border: "1px solid #E2E8F0", boxShadow: "0 1px 3px rgba(0,0,0,0.02)", ...settingHighlightStyle("setting-accounting-rechargedExpenses") }}>
                     <div style={{ marginBottom: "16px", borderBottom: "1px solid #F1F5F9", paddingBottom: "12px" }}>
                       <h4 style={{ margin: "0 0 4px", fontSize: "16px", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
                         <span>Recharged expenses treatment</span>
@@ -4840,7 +4931,7 @@ export default function ClientSettingsView({
                   </div>
 
                   {/* Invoice number formatting (InvAppList!F1) */}
-                  <div style={{ marginBottom: "28px", background: "#FFFFFF", borderRadius: "10px", padding: "20px", border: "1px solid #E2E8F0", boxShadow: "0 1px 3px rgba(0,0,0,0.02)" }}>
+                  <div data-setting-id="setting-accounting-invoiceNumberFormatting" style={{ marginBottom: "28px", background: "#FFFFFF", borderRadius: "10px", padding: "20px", border: "1px solid #E2E8F0", boxShadow: "0 1px 3px rgba(0,0,0,0.02)", ...settingHighlightStyle("setting-accounting-invoiceNumberFormatting") }}>
                     <div style={{ marginBottom: "16px", borderBottom: "1px solid #F1F5F9", paddingBottom: "12px" }}>
                       <h4 style={{ margin: "0 0 4px", fontSize: "16px", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
                         <span>Invoice number formatting</span>
@@ -4871,7 +4962,7 @@ export default function ClientSettingsView({
 
                   {/* Expense status mapping (JnlAppList!F2) - Admin only */}
                   {effectiveIsAdmin && (
-                    <div style={{ marginBottom: "28px", background: "#FFFFFF", borderRadius: "10px", padding: "20px", border: "1px solid #E2E8F0", boxShadow: "0 1px 3px rgba(0,0,0,0.02)" }}>
+                    <div data-setting-id="setting-accounting-expenseStatusMapping" style={{ marginBottom: "28px", background: "#FFFFFF", borderRadius: "10px", padding: "20px", border: "1px solid #E2E8F0", boxShadow: "0 1px 3px rgba(0,0,0,0.02)", ...settingHighlightStyle("setting-accounting-expenseStatusMapping") }}>
                       <div style={{ marginBottom: "16px", borderBottom: "1px solid #F1F5F9", paddingBottom: "12px" }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                           <h4 style={{ margin: "0 0 4px", fontSize: "16px", fontWeight: "700", color: "#0F172A" }}>
@@ -4929,7 +5020,7 @@ export default function ClientSettingsView({
                   )}
 
                   {/* Manual Tracking Categories (KeyInfo!AT4:AT40) */}
-                  <div style={{ marginBottom: "28px", background: "#F8FAFC", borderRadius: "10px", padding: "16px", border: "1px solid #E2E8F0" }}>
+                  <div data-setting-id="setting-accounting-manualCategories" style={{ marginBottom: "28px", background: "#F8FAFC", borderRadius: "10px", padding: "16px", border: "1px solid #E2E8F0", ...settingHighlightStyle("setting-accounting-manualCategories") }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "12px", marginBottom: "14px" }}>
                       <div>
                         <h4 style={{ margin: "0 0 4px", fontSize: "14px", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
@@ -5025,7 +5116,7 @@ export default function ClientSettingsView({
                   </div>
 
                   {/* Accounting Categories Mapping (KeyInfo!BA2:BA180) */}
-                  <div style={{ background: "#FFFFFF", borderRadius: "10px", border: "1px solid #E2E8F0", padding: "16px", boxSizing: "border-box", width: "100%", minWidth: 0, overflow: "hidden" }}>
+                  <div data-setting-id="setting-accounting-plCategoryMapping" style={{ background: "#FFFFFF", borderRadius: "10px", border: "1px solid #E2E8F0", padding: "16px", boxSizing: "border-box", width: "100%", minWidth: 0, overflow: "hidden", ...settingHighlightStyle("setting-accounting-plCategoryMapping") }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "12px", marginBottom: "16px", borderBottom: "1px solid #F1F5F9", paddingBottom: "12px" }}>
                       <div>
                         <h4 style={{ margin: "0 0 4px", fontSize: "14px", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
@@ -5265,7 +5356,7 @@ export default function ClientSettingsView({
                   })()}
 
                   {/* ── Subsection 1: CRM field mapping & live preview ── */}
-                  <div style={{ marginBottom: "32px", background: "#FFFFFF", borderRadius: "10px", padding: "20px", border: "1px solid #E2E8F0", boxShadow: "0 1px 3px rgba(0,0,0,0.02)", boxSizing: "border-box", maxWidth: "100%", minWidth: 0 }}>
+                  <div data-setting-id="setting-crm-fieldMappings" style={{ marginBottom: "32px", background: "#FFFFFF", borderRadius: "10px", padding: "20px", border: "1px solid #E2E8F0", boxShadow: "0 1px 3px rgba(0,0,0,0.02)", boxSizing: "border-box", maxWidth: "100%", minWidth: 0, ...settingHighlightStyle("setting-crm-fieldMappings") }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "12px", marginBottom: "16px", borderBottom: "1px solid #F1F5F9", paddingBottom: "12px" }}>
                       <div>
                         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -5519,7 +5610,7 @@ export default function ClientSettingsView({
                   </div>
 
                   {/* ── Subsection 2: Confirmed / pipeline job definitions (CRMList!DD2, DF2, DH2, EE2) ── */}
-                  <div style={{ marginBottom: "32px", background: "#FFFFFF", borderRadius: "10px", padding: "20px", border: "1px solid #E2E8F0", boxShadow: "0 1px 3px rgba(0,0,0,0.02)", boxSizing: "border-box", maxWidth: "100%", minWidth: 0 }}>
+                  <div data-setting-id="setting-crm-jobDefinitions" style={{ marginBottom: "32px", background: "#FFFFFF", borderRadius: "10px", padding: "20px", border: "1px solid #E2E8F0", boxShadow: "0 1px 3px rgba(0,0,0,0.02)", boxSizing: "border-box", maxWidth: "100%", minWidth: 0, ...settingHighlightStyle("setting-crm-jobDefinitions") }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "12px", marginBottom: "18px", borderBottom: "1px solid #F1F5F9", paddingBottom: "12px" }}>
                       <div>
                         <h4 style={{ margin: "0 0 4px", fontSize: "16px", fontWeight: "700", color: "#0F172A" }}>
@@ -5866,7 +5957,7 @@ export default function ClientSettingsView({
                   </div>
 
                   {/* ── Subsection 3: Existing CRM status mapping ── */}
-                  <div style={{ marginBottom: "20px", borderBottom: "1px solid #F1F5F9", paddingBottom: "12px", display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "12px" }}>
+                  <div data-setting-id="setting-crm-statusMapping" style={{ marginBottom: "20px", borderBottom: "1px solid #F1F5F9", paddingBottom: "12px", display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "12px", ...settingHighlightStyle("setting-crm-statusMapping") }}>
                     <div>
                       <h3 style={{ margin: "0 0 4px", fontSize: "18px", fontWeight: "700", color: "#0F172A" }}>CRM status mapping</h3>
                       <p style={{ margin: 0, fontSize: "13px", color: "#64748B" }}>
@@ -6092,7 +6183,7 @@ export default function ClientSettingsView({
                   </div>
 
                   {/* Sub-section 1: Date adjustments */}
-                  <div style={{ marginBottom: "28px" }}>
+                  <div data-setting-id="setting-jobs-dateAdjustment" style={{ marginBottom: "28px", ...settingHighlightStyle("setting-jobs-dateAdjustment") }}>
                     <h4 style={{ margin: "0 0 12px", fontSize: "14px", fontWeight: "700", color: "#0F172A" }}>Date adjustments</h4>
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))", gap: "16px" }}>
                       <div>
@@ -6223,7 +6314,7 @@ export default function ClientSettingsView({
                   </div>
 
                   {/* Sub-section 2: Product lines */}
-                  <div style={{ marginBottom: "28px", paddingTop: "20px", borderTop: "1px solid #F1F5F9" }}>
+                  <div data-setting-id="setting-jobs-productLines" style={{ marginBottom: "28px", paddingTop: "20px", borderTop: "1px solid #F1F5F9", ...settingHighlightStyle("setting-jobs-productLines") }}>
                     <h4 style={{ margin: "0 0 12px", fontSize: "14px", fontWeight: "700", color: "#0F172A" }}>Product lines</h4>
 
                     {/* 15 Product Lines */}
@@ -6407,7 +6498,7 @@ export default function ClientSettingsView({
                   </div>
 
                   {/* Sub-section 3: Lead sources */}
-                  <div style={{ paddingTop: "20px", borderTop: "1px solid #F1F5F9" }}>
+                  <div data-setting-id="setting-jobs-leadSources" style={{ paddingTop: "20px", borderTop: "1px solid #F1F5F9", ...settingHighlightStyle("setting-jobs-leadSources") }}>
                     <h4 style={{ margin: "0 0 12px", fontSize: "14px", fontWeight: "700", color: "#0F172A" }}>Lead sources</h4>
 
                     {/* Client-specific lead sources */}
@@ -6599,6 +6690,7 @@ export default function ClientSettingsView({
                   isAdmin={isSysAdmin}
                   showCellRefs={effectiveIsAdmin && showCellRefs}
                   showHeader
+                  highlightedSettingId={highlightedSettingId}
                 />
               )}
 
@@ -6618,7 +6710,8 @@ export default function ClientSettingsView({
                       settings.pulse?.showStaffCostsRatio === "Yes",
                       (v) => updateSettingsField(prev => ({ ...prev, pulse: { ...prev.pulse, showStaffCostsRatio: v ? "Yes" : "No" } })),
                       "Controls visibility of the staff costs efficiency ratio card in the client portal.",
-                      "KeyInfo!B143"
+                      "KeyInfo!B143",
+                      "setting-pulse-showStaffCostsRatio"
                     )}
 
                     {renderToggle(
@@ -6626,7 +6719,8 @@ export default function ClientSettingsView({
                       settings.pulse?.showCashMenu === "Yes",
                       (v) => updateSettingsField(prev => ({ ...prev, pulse: { ...prev.pulse, showCashMenu: v ? "Yes" : "No" } })),
                       "Enables access to the rolling cash forecast screen in the client navigation.",
-                      "KeyInfo!B144"
+                      "KeyInfo!B144",
+                      "setting-pulse-showCashMenu"
                     )}
 
                     {renderToggle(
@@ -6634,7 +6728,8 @@ export default function ClientSettingsView({
                       settings.pulse?.showBudget === "Yes",
                       (v) => updateSettingsField(prev => ({ ...prev, pulse: { ...prev.pulse, showBudget: v ? "Yes" : "No" } })),
                       "Enables the annual budget and variance reporting view.",
-                      "KeyInfo!B145"
+                      "KeyInfo!B145",
+                      "setting-pulse-showBudget"
                     )}
 
                     {renderToggle(
@@ -6642,7 +6737,8 @@ export default function ClientSettingsView({
                       settings.pulse?.showCashflowChart === "Yes",
                       (v) => updateSettingsField(prev => ({ ...prev, pulse: { ...prev.pulse, showCashflowChart: v ? "Yes" : "No" } })),
                       "Renders the interactive cashflow chart on the Cash screen.",
-                      "KeyInfo!B146"
+                      "KeyInfo!B146",
+                      "setting-pulse-showCashflowChart"
                     )}
 
                     {renderToggle(
@@ -6650,7 +6746,8 @@ export default function ClientSettingsView({
                       settings.pulse?.showLast12MonthsChart === "Yes",
                       (v) => updateSettingsField(prev => ({ ...prev, pulse: { ...prev.pulse, showLast12MonthsChart: v ? "Yes" : "No" } })),
                       "Displays historical 12-month performance trajectory charts.",
-                      "KeyInfo!B147"
+                      "KeyInfo!B147",
+                      "setting-pulse-showLast12MonthsChart"
                     )}
 
                     {renderToggle(
@@ -6658,7 +6755,8 @@ export default function ClientSettingsView({
                       settings.pulse?.showTrendlines === "Yes",
                       (v) => updateSettingsField(prev => ({ ...prev, pulse: { ...prev.pulse, showTrendlines: v ? "Yes" : "No" } })),
                       "Plots trendline regressions across monthly performance charts.",
-                      "KeyInfo!B148"
+                      "KeyInfo!B148",
+                      "setting-pulse-showTrendlines"
                     )}
                   </div>
                 </div>

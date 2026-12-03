@@ -6387,7 +6387,15 @@ export async function resolveJobAndSlotDirect_({
     const nc = norm(jobClient);
     const nj = norm(jobName);
     if (cleanCode && !["-", "n/a", "none"].includes(cleanCode)) {
-      job = (tabJobs || []).find((j) => norm(j.project_code) === cleanCode) || null;
+      const codeMatches = (tabJobs || []).filter((j) => norm(j.project_code) === cleanCode);
+      if (codeMatches.length === 1) {
+        job = codeMatches[0];
+      } else if (codeMatches.length > 1) {
+        job =
+          codeMatches.find((j) => (!nc || norm(j.customer_name) === nc) && (!nj || norm(j.job_name) === nj)) ||
+          (nj ? codeMatches.find((j) => norm(j.job_name) === nj) : null) ||
+          codeMatches[0];
+      }
     }
     if (!job && (nc || nj)) {
       job =

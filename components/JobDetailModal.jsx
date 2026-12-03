@@ -61,19 +61,60 @@ function matchTargetJob(jobs, target) {
   const targetEndClient = String(target?.endClientName || (target?.client && typeof target.client === "string" ? target.client : "")).trim().toLowerCase();
   const targetRow = target?.rowNum ? Number(target.rowNum) : null;
   const targetTab = String(target?.tabName || "").trim().toLowerCase();
+  const targetJobUuid = String(target?.jobUuid || "").trim();
 
   let found = null;
   const tabMatches = (j) => !targetTab || String(j.tabName || "").toLowerCase() === targetTab;
 
-  // 1. Match by Project Code (Highest fidelity, unique ID)
+  // 0. Match by authoritative Job UUID when present
+  if (targetJobUuid) {
+    const matchesUuid = (j) =>
+      j.jobUuid === targetJobUuid || (j.rows || []).some((r) => r.jobUuid === targetJobUuid);
+    found = jobs.find((j) => tabMatches(j) && matchesUuid(j)) || jobs.find(matchesUuid) || null;
+    if (found) return found;
+  }
+
+  // 1. Match by Project Code (disambiguated when shared across variable-rate retainer months)
   if (targetProjectCode) {
-    found = jobs.find(
+    let codeMatches = jobs.filter(
       (j) => tabMatches(j) && String(j.projectCode || j.rows?.[0]?.projectCode || "").trim().toLowerCase() === targetProjectCode
     );
-    if (!found) {
-      found = jobs.find(
+    if (codeMatches.length === 0) {
+      codeMatches = jobs.filter(
         (j) => String(j.projectCode || j.rows?.[0]?.projectCode || "").trim().toLowerCase() === targetProjectCode
       );
+    }
+    if (codeMatches.length === 1) {
+      found = codeMatches[0];
+    } else if (codeMatches.length > 1) {
+      const disambiguate = (list) => {
+        if (list.length === 1) return list[0];
+        if (list.length > 1 && targetRow) {
+          return list.find((j) => (j.rows || []).some((r) => Number(r.rowNum) === targetRow)) || list[0];
+        }
+        return list[0] || null;
+      };
+      if (targetEndClient && targetJobName) {
+        const byClientAndJob = codeMatches.filter((j) => {
+          const jClient = String(j.client || j.rows?.[0]?.client || "").trim().toLowerCase();
+          const jJob = String(j.jobName || j.rows?.[0]?.jobName || "").trim().toLowerCase();
+          return jClient === targetEndClient && jJob === targetJobName;
+        });
+        if (byClientAndJob.length > 0) found = disambiguate(byClientAndJob);
+      }
+      if (!found && targetJobName) {
+        const byJobName = codeMatches.filter((j) => {
+          const jJob = String(j.jobName || j.rows?.[0]?.jobName || "").trim().toLowerCase();
+          return jJob === targetJobName;
+        });
+        if (byJobName.length > 0) found = disambiguate(byJobName);
+      }
+      if (!found && targetRow) {
+        found = codeMatches.find((j) => (j.rows || []).some((r) => Number(r.rowNum) === targetRow)) || null;
+      }
+      if (!found) {
+        found = codeMatches[0];
+      }
     }
   }
 
@@ -360,6 +401,7 @@ export default function JobDetailModal({
     const targetKey = JSON.stringify({
       sheetId: clientSheetId || "",
       tabName: target?.tabName || "",
+      jobUuid: target?.jobUuid || "",
       rowNum: target?.rowNum || "",
       jobName: target?.jobName || "",
       endClientName: target?.endClientName || (typeof target?.client === "string" ? target.client : "") || "",

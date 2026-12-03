@@ -477,7 +477,7 @@ function parseConfirmedJobsAndSlots_(confRows = []) {
   return { jobs, invoiceSlotMap, expenseSlotMap };
 }
 
-function matchJobRecord_(jobs, targetJob) {
+export function matchJobRecord_(jobs, targetJob) {
   if (!Array.isArray(jobs) || !targetJob) return null;
   const targetCode = cleanProjectCode_(targetJob.projectCode);
   const targetClient = normalizeKey_(targetJob.client);
@@ -485,8 +485,25 @@ function matchJobRecord_(jobs, targetJob) {
   const targetRowNum = Number(targetJob.rowNum || targetJob.rowNumber || 0) || null;
 
   if (targetCode) {
-    const byCode = jobs.find((j) => cleanProjectCode_(j.projectCode) === targetCode);
-    if (byCode) return byCode;
+    const codeMatches = jobs.filter((j) => cleanProjectCode_(j.projectCode) === targetCode);
+    if (codeMatches.length === 1) return codeMatches[0];
+    if (codeMatches.length > 1) {
+      if (targetRowNum) {
+        const byRow = codeMatches.find((j) => j.rowNums.includes(targetRowNum));
+        if (byRow) return byRow;
+      }
+      if (targetClient && targetName) {
+        const byClientName = codeMatches.find(
+          (j) => normalizeKey_(j.client) === targetClient && normalizeKey_(j.jobName) === targetName
+        );
+        if (byClientName) return byClientName;
+      }
+      if (targetName) {
+        const byName = codeMatches.find((j) => normalizeKey_(j.jobName) === targetName);
+        if (byName) return byName;
+      }
+      return codeMatches[0];
+    }
   }
   if (targetClient && targetName) {
     const matches = jobs.filter(

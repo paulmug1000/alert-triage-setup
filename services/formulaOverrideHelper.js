@@ -376,3 +376,143 @@ export function buildFormulaOverrideWarningResponse({ conflicts = [], isSysAdmin
     error,
   };
 }
+
+export const NON_JOB_FORMULA_OVERRIDE_TABS = new Set([
+  "Outgoings",
+  "Budget",
+  "Salaries",
+  "NBtoFind",
+  "Cash",
+  "Performance",
+]);
+
+const NON_JOB_PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+/**
+ * Detects edits on non-job tabs (`Outgoings`, `Budget`, `Salaries`, `NBtoFind`, `Cash`, `Performance`)
+ * that would overwrite an external-tab or IMPORTRANGE formula (`=OtherTab!A1` / `=IMPORTRANGE(...)`).
+ * Ordinary local formulas (e.g. `=1120`) remain freely overridable by the Sheet Bridge without prompting.
+ */
+export function detectNonJobExternalFormulaConflicts_({
+  tabName = "",
+  edits = [],
+  isSysAdmin = false,
+} = {}) {
+  const conflicts = [];
+  const overridesToRecord = Object.create(null);
+  if (!NON_JOB_FORMULA_OVERRIDE_TABS.has(tabName) || !Array.isArray(edits) || edits.length === 0) {
+    return { conflicts, overridesToRecord, warningResponse: null };
+  }
+
+  const seenKeys = new Set();
+  const nowIso = new Date().toISOString();
+
+  for (const edit of edits) {
+    if (!edit || typeof edit !== "object") continue;
+    const rowNum = Number(edit.rowNum);
+    const colIdx0 = Number(edit.colIdx0);
+    if (!Number.isInteger(rowNum) || rowNum < 1 || !Number.isInteger(colIdx0) || colIdx0 < 0) continue;
+
+    const existingFormula = typeof edit.existingFormula === "string" ? edit.existingFormula.trim() : "";
+    if (!existingFormula || !formulaRefsExternalOrCustomTab_(existingFormula)) continue;
+
+    const incomingStr = String(edit.incomingVal ?? "").trim();
+    if (incomingStr === existingFormula) continue;
+
+    // Skip unchanged numeric/text edits bundled in multi-cell saves
+    const existingMoney = parseMoneyVal_(edit.existingVal);
+    const incomingMoney = parseMoneyVal_(edit.incomingVal);
+    if (Number.isFinite(existingMoney) && Number.isFinite(incomingMoney) && incomingStr !== "") {
+      if (Math.abs(existingMoney - incomingMoney) <= 0.005) continue;
+    } else if (incomingStr === String(edit.existingVal ?? "").trim()) {
+      continue;
+    }
+
+    const key = `${rowNum - 1}:${colIdx0}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+
+    const colLetter = String(edit.colLetter || "").trim().toUpperCase();
+    const fieldName = String(edit.fieldName || "").trim() || `${tabName} cell`;
+    conflicts.push({
+      fieldName,
+      colLetter,
+      rowNum,
+      rowOffset: rowNum - 1,
+      colIdx0,
+      formula: existingFormula,
+      isExternalOrCustomTab: true,
+    });
+    overridesToRecord[key] = {
+      formula: existingFormula,
+      overriddenAt: nowIso,
+    };
+  }
+
+  return {
+    conflicts,
+    overridesToRecord,
+    warningResponse:
+      conflicts.length > 0
+        ? buildFormulaOverrideWarningResponse({ conflicts, isSysAdmin })
+        : null,
+  };
+}
+
+/**
+ * Persists authorized non-job formula overrides into `clients.metadata.bridge_formula_overrides[tabName]`
+ * so the outbound Google Sheet Bridge allows replacing protected external-tab formulas.
+ */
+export async function recordNonJobFormulaOverrides_(supabase, clientId, tabName, overridesToRecord) {
+  if (
+    !supabase ||
+    !clientId ||
+    !NON_JOB_FORMULA_OVERRIDE_TABS.has(tabName) ||
+    !overridesToRecord ||
+    typeof overridesToRecord !== "object"
+  ) {
+    return false;
+  }
+  const entries = Object.entries(overridesToRecord).filter(
+    ([k, v]) => !NON_JOB_PROTOTYPE_KEYS.has(k) && v && typeof v === "object"
+  );
+  if (entries.length === 0) return false;
+
+  const { data: row, error: readErr } = await supabase
+    .from("clients")
+    .select("metadata")
+    .eq("id", clientId)
+    .maybeSingle();
+  if (readErr) {
+    throw new Error(`Failed reading client metadata for formula overrides: ${readErr.message}`);
+  }
+
+  const prevMeta = row?.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata)
+    ? { ...row.metadata }
+    : {};
+  const prevByTab =
+    prevMeta.bridge_formula_overrides &&
+    typeof prevMeta.bridge_formula_overrides === "object" &&
+    !Array.isArray(prevMeta.bridge_formula_overrides)
+      ? { ...prevMeta.bridge_formula_overrides }
+      : {};
+  const prevTabMap =
+    prevByTab[tabName] && typeof prevByTab[tabName] === "object" && !Array.isArray(prevByTab[tabName])
+      ? { ...prevByTab[tabName] }
+      : {};
+
+  for (const [k, v] of entries) {
+    prevTabMap[k] = v;
+  }
+  prevByTab[tabName] = prevTabMap;
+  prevMeta.bridge_formula_overrides = prevByTab;
+
+  const { error: updErr } = await supabase
+    .from("clients")
+    .update({ metadata: prevMeta })
+    .eq("id", clientId);
+  if (updErr) {
+    throw new Error(`Failed saving client formula overrides: ${updErr.message}`);
+  }
+  return true;
+}

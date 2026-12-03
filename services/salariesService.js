@@ -903,11 +903,17 @@ export async function saveSalaryAmountOverride({
   monthKey = null,
   amounts,
   sessionUser,
+  confirmFormulaOverride = false,
+  isSysAdmin = null,
 }) {
   if ((!masterSheetId && !clientSheetId) || (!colLetterStart && !monthKey) || !Array.isArray(amounts)) {
     throw new Error("masterSheetId or clientSheetId, colLetterStart or monthKey, and amounts array are required.");
   }
 
+  const resolvedSysAdmin =
+    isSysAdmin !== null && isSysAdmin !== undefined
+      ? Boolean(isSysAdmin)
+      : Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
   const directRes = await saveSalaryAmountOverrideDirect({
     masterSheetId,
     clientSheetId,
@@ -918,7 +924,12 @@ export async function saveSalaryAmountOverride({
     colLetterStart,
     monthKey,
     amounts,
+    confirmFormulaOverride,
+    isSysAdmin: resolvedSysAdmin,
   });
+  if (directRes?.requiresFormulaOverride) {
+    return directRes;
+  }
   if (directRes?.handled) {
     await invalidateSalariesCache(masterSheetId, clientSheetId, { skipRecomputeFlush: true });
     scheduleWaitUntil_(() =>
@@ -1053,11 +1064,17 @@ export async function saveDividendsData({
   monthlyAmounts, // { colLetter: value }
   description,
   sessionUser,
+  confirmFormulaOverride = false,
+  isSysAdmin = null,
 }) {
   if (!clientSheetId) {
     throw new Error("clientSheetId is required.");
   }
 
+  const resolvedSysAdmin =
+    isSysAdmin !== null && isSysAdmin !== undefined
+      ? Boolean(isSysAdmin)
+      : Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
   const directRes = await saveDividendsDataDirect({
     clientSheetId,
     clientName,
@@ -1066,7 +1083,12 @@ export async function saveDividendsData({
     deliveryPct,
     monthlyAmounts,
     description,
+    confirmFormulaOverride,
+    isSysAdmin: resolvedSysAdmin,
   });
+  if (directRes?.requiresFormulaOverride) {
+    return directRes;
+  }
   if (directRes?.handled) {
     let dividends = null;
     if (directRes.outgoingsGrid?.values?.length) {

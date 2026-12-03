@@ -192,7 +192,12 @@ export default async function handler(req, res) {
           monthlyValues,
           cellNotes: req.body?.cellNotes,
           userEmail: sessionUser.email,
+          confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
+          isSysAdmin: Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")),
         });
+        if (result?.requiresFormulaOverride) {
+          return res.status(result.statusCode || 409).json(result);
+        }
         return res.status(200).json(result);
       }
 

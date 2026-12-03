@@ -526,6 +526,8 @@ export async function saveNBToFindMonthlyValues({
   monthlyValues, // { [colLetter | YYYY-MM]: value }
   cellNotes, // { [colLetter | YYYY-MM]: note }
   userEmail,
+  confirmFormulaOverride = false,
+  isSysAdmin = false,
 }) {
   if (!clientSheetId) throw new Error("Client identifier is required.");
   const FIELD_TO_ROW = {
@@ -549,7 +551,12 @@ export async function saveNBToFindMonthlyValues({
     fieldKey,
     monthlyValues,
     cellNotes,
+    confirmFormulaOverride,
+    isSysAdmin,
   });
+  if (directRes?.requiresFormulaOverride) {
+    return directRes;
+  }
   if (directRes?.handled) {
     if (directRes.updated > 0 || (cellNotes && Object.keys(cellNotes).length > 0)) {
       const cleanId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);

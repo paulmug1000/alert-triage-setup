@@ -2838,6 +2838,9 @@ export async function handleEomMarkMonthActual(req, res, sheets) {
     if (targetColIdx0 === -1) return res.status(400).json({ success: false, error: `Could not find period ${monthLabel} in Performance.` });
     const targetColLetter = columnIndexToLetter_(targetColIdx0 + 1);
 
+    const isSysAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
+    const confirmFormulaOverride = Boolean(req.body?.confirmFormulaOverride);
+
     let directRes = { handled: false };
     if (useDirectPerf) {
       directRes = await updatePerformanceInputCellDirect({
@@ -2846,7 +2849,12 @@ export async function handleEomMarkMonthActual(req, res, sheets) {
         rowNum: 2,
         colIdx: targetColIdx0,
         value: "Actual",
+        confirmFormulaOverride,
+        isSysAdmin,
       });
+    }
+    if (directRes?.requiresFormulaOverride) {
+      return res.status(directRes.statusCode || 409).json(directRes);
     }
     if (!directRes?.handled) {
       const sheetsApi = sheets || (await getSheetsClient());

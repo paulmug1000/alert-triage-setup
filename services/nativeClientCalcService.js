@@ -1166,7 +1166,7 @@ export async function loadNativeClientTabRecordsBatch(
     }
   } else {
     const bpSkipSet = isPureRel
-      ? (valuesOnly && !includeNotes) || skipBlueprints
+      ? valuesOnly || skipBlueprints
         ? new Set([
           "KeyInfo",
           "Confirmed",
@@ -1314,8 +1314,20 @@ export async function loadNativeClientTabRecordsBatch(
         ymLookups: inputsYmLookups,
       });
       const recon = reconstructRelationalTabFromBundle(inputsBundle, "Salaries");
+      const salAuthStaticRows0 = new Set();
+      if (isPureRel && inputsBundle?.rollups?._salariesRollups?.rows) {
+        for (const k of Object.keys(inputsBundle.rollups._salariesRollups.rows)) {
+          const r0 = Number(k);
+          if (Number.isInteger(r0) && (r0 < 3 || r0 > 52)) salAuthStaticRows0.add(r0);
+        }
+      }
       const finalVals = recon?.valuesGrid?.length > 0
-        ? overlaySparseReconForValuesOnly_(projected.valuesGrid, projected.formulasGrid, recon.valuesGrid)
+        ? overlaySparseReconForValuesOnly_(
+          projected.valuesGrid,
+          projected.formulasGrid,
+          recon.valuesGrid,
+          salAuthStaticRows0.size > 0 ? { authoritativeStaticRows0: salAuthStaticRows0 } : undefined
+        )
         : projected.valuesGrid;
       const finalNotes = {
         ...(recon?.notesGrid || {}),
@@ -1356,13 +1368,22 @@ export async function loadNativeClientTabRecordsBatch(
           (r0) => outRollupsRows && Object.prototype.hasOwnProperty.call(outRollupsRows, String(r0))
         )
       );
+      const outAuthStaticRows0 = new Set([299, 303, 304]);
+      if (isPureRel && outRollupsRows && typeof outRollupsRows === "object") {
+        for (const k of Object.keys(outRollupsRows)) {
+          const r0 = Number(k);
+          if (Number.isInteger(r0) && (r0 < 12 || (r0 >= 111 && r0 <= 116) || r0 > 226)) {
+            outAuthStaticRows0.add(r0);
+          }
+        }
+      }
       const finalVals =
         recon?.valuesGrid?.length > 0 || authoritativeRowsPresent.size > 0
           ? overlaySparseReconForValuesOnly_(
             projected.valuesGrid,
             projected.formulasGrid,
             recon?.valuesGrid || [],
-            { authoritativeStaticRows0: new Set([299, 303, 304]), authoritativeRowsPresent }
+            { authoritativeStaticRows0: outAuthStaticRows0, authoritativeRowsPresent }
           )
           : projected.valuesGrid;
       const finalNotes = {
@@ -1421,8 +1442,20 @@ export async function loadNativeClientTabRecordsBatch(
         ymLookups: inputsYmLookups,
       });
       const recon = reconstructRelationalTabFromBundle(inputsBundle, "NBtoFind");
+      const nbAuthStaticRows0 = new Set();
+      if (isPureRel && inputsBundle?.nbRecord?.reconciled_rollups) {
+        for (const k of Object.keys(inputsBundle.nbRecord.reconciled_rollups)) {
+          const r0 = Number(k);
+          if (Number.isInteger(r0) && r0 >= 0) nbAuthStaticRows0.add(r0);
+        }
+      }
       const finalVals = recon?.valuesGrid?.length > 0
-        ? overlaySparseReconForValuesOnly_(projected.valuesGrid, projected.formulasGrid, recon.valuesGrid)
+        ? overlaySparseReconForValuesOnly_(
+          projected.valuesGrid,
+          projected.formulasGrid,
+          recon.valuesGrid,
+          nbAuthStaticRows0.size > 0 ? { authoritativeStaticRows0: nbAuthStaticRows0 } : undefined
+        )
         : projected.valuesGrid;
       const finalNotes = {
         ...(recon?.notesGrid || {}),
@@ -1477,8 +1510,28 @@ export async function loadNativeClientTabRecordsBatch(
         ymLookups: inputsYmLookups,
       });
       const recon = reconstructRelationalTabFromBundle(inputsBundle, "Budget");
+      const budAuthStaticRows0 = new Set();
+      if (isPureRel && inputsBundle?.rollups?._budgetRollups?.rows) {
+        const isBudgetInputRow1 = (rn) =>
+          (rn >= 5 && rn <= 9) ||
+          (rn >= 13 && rn <= 17) ||
+          (rn >= 21 && rn <= 25) ||
+          (rn >= 58 && rn <= 112) ||
+          (rn >= 118 && rn <= 120) ||
+          (rn >= 126 && rn <= 143) ||
+          (rn >= 149 && rn <= 251);
+        for (const k of Object.keys(inputsBundle.rollups._budgetRollups.rows)) {
+          const r0 = Number(k);
+          if (Number.isInteger(r0) && r0 >= 0 && !isBudgetInputRow1(r0 + 1)) budAuthStaticRows0.add(r0);
+        }
+      }
       const finalVals = recon?.valuesGrid?.length > 0
-        ? overlaySparseReconForValuesOnly_(projected.valuesGrid, projected.formulasGrid, recon.valuesGrid)
+        ? overlaySparseReconForValuesOnly_(
+          projected.valuesGrid,
+          projected.formulasGrid,
+          recon.valuesGrid,
+          budAuthStaticRows0.size > 0 ? { authoritativeStaticRows0: budAuthStaticRows0 } : undefined
+        )
         : projected.valuesGrid;
       const finalNotes = {
         ...(recon?.notesGrid || {}),

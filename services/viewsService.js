@@ -804,6 +804,7 @@ export async function handleUpdateViewCell(req, res, sheets) {
     let rawHeader = req.body.headerLabel || req.body.monthLabel || "";
     let updatedMatrix = null;
 
+    const isSysAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
     const directRes = await updateViewCellDirect({
       clientSheetId: sheetIdClean,
       clientName: req.body.clientName || "",
@@ -813,7 +814,13 @@ export async function handleUpdateViewCell(req, res, sheets) {
       value: safeValue,
       outgoingItemUuid: req.body.outgoingItemUuid || null,
       budgetItemUuid: req.body.budgetItemUuid || null,
+      confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
+      isSysAdmin,
     });
+
+    if (directRes?.requiresFormulaOverride) {
+      return res.status(directRes.statusCode || 409).json(directRes);
+    }
 
     if (directRes?.handled) {
       if (directRes.formattedValue !== undefined) {
@@ -1088,6 +1095,7 @@ export async function handleSpreadViewRow(req, res, sheets) {
     const safeValues = values.map((v) => sanitizeFormulaInput(v ?? ""));
 
     let updatedMatrix = null;
+    const isSysAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
     const directRes = await spreadViewRowDirect({
       clientSheetId: sheetIdClean,
       clientName: resolvedClient || req.body.clientName || "",
@@ -1095,7 +1103,13 @@ export async function handleSpreadViewRow(req, res, sheets) {
       startColIdx,
       endColIdx,
       values: safeValues,
+      confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
+      isSysAdmin,
     });
+
+    if (directRes?.requiresFormulaOverride) {
+      return res.status(directRes.statusCode || 409).json(directRes);
+    }
 
     if (directRes?.handled) {
       updatedMatrix = directRes.updatedMatrix || null;

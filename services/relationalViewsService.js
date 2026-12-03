@@ -54,6 +54,10 @@ import {
   normalizePayrollEmployee,
   parsePayrollNumber,
 } from "./payrollImportValidation.js";
+import {
+  detectNonJobExternalFormulaConflicts_,
+  recordNonJobFormulaOverrides_,
+} from "./formulaOverrideHelper.js";
 
 const VIEW_PAGE_SIZE = 1000;
 async function fetchAllClientRowsPaged_(buildQuery) {
@@ -325,6 +329,8 @@ export async function updateViewCellDirect({
   value,
   outgoingItemUuid = null,
   budgetItemUuid = null,
+  confirmFormulaOverride = false,
+  isSysAdmin = false,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
@@ -367,6 +373,26 @@ export async function updateViewCellDirect({
       ymLookup: ymLookups.Outgoings,
     });
     const r0 = rowNum - 1;
+    const { conflicts: formulaConflicts, overridesToRecord, warningResponse } =
+      detectNonJobExternalFormulaConflicts_({
+        tabName: "Outgoings",
+        edits: [
+          {
+            rowNum,
+            colIdx0: colIdx,
+            colLetter: colIdxToLetter_(colIdx),
+            fieldName: `${existing.name || `Outgoings row ${rowNum}`} (${colIdxToLetter_(colIdx)})`,
+            existingFormula: customFormulas[String(colIdx)] || "",
+            incomingVal: safeValue,
+            existingVal: colIdx <= 5 ? (rawScalars[String(colIdx)] ?? "") : (monthlyAmounts[String(colIdx)] ?? ""),
+          },
+        ],
+        isSysAdmin,
+      });
+    if (formulaConflicts.length > 0 && !confirmFormulaOverride) {
+      return warningResponse;
+    }
+
     const updatePatch = {};
 
     if (colIdx <= 5) {
@@ -410,6 +436,10 @@ export async function updateViewCellDirect({
       .eq("id", existing.id)
       .eq("client_id", sbCtx.clientId);
     if (updErr) throw new Error(`Failed updating Outgoings cell: ${updErr.message}`);
+
+    if (formulaConflicts.length > 0 && confirmFormulaOverride) {
+      await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, "Outgoings", overridesToRecord);
+    }
 
     const projRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], { deferBackgroundRecompute: true });
     const outRecord = projRes?.grids?.Outgoings || (await getLiveClientTabGrid_(sbCtx, "Outgoings", { includeNotes: true }))?.data;
@@ -466,6 +496,26 @@ export async function updateViewCellDirect({
       ymLookup: ymLookups.Budget,
     });
     const r0 = rowNum - 1;
+    const { conflicts: formulaConflicts, overridesToRecord, warningResponse } =
+      detectNonJobExternalFormulaConflicts_({
+        tabName: "Budget",
+        edits: [
+          {
+            rowNum,
+            colIdx0: colIdx,
+            colLetter: colIdxToLetter_(colIdx),
+            fieldName: `${existing.name || `Budget row ${rowNum}`} (${colIdxToLetter_(colIdx)})`,
+            existingFormula: customFormulas[String(colIdx)] || "",
+            incomingVal: safeValue,
+            existingVal: colIdx <= 4 ? (rawScalars[String(colIdx)] ?? "") : (monthlyValues[String(colIdx)] ?? ""),
+          },
+        ],
+        isSysAdmin,
+      });
+    if (formulaConflicts.length > 0 && !confirmFormulaOverride) {
+      return warningResponse;
+    }
+
     const updatePatch = {};
 
     if (colIdx <= 4) {
@@ -515,6 +565,10 @@ export async function updateViewCellDirect({
       .eq("client_id", sbCtx.clientId);
     if (updErr) throw new Error(`Failed updating Budget cell: ${updErr.message}`);
 
+    if (formulaConflicts.length > 0 && confirmFormulaOverride) {
+      await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, "Budget", overridesToRecord);
+    }
+
     const projRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], { deferBackgroundRecompute: true });
     const budRecord = projRes?.grids?.Budget || (await getLiveClientTabGrid_(sbCtx, "Budget", { includeNotes: true }))?.data;
     const rawGrid = budRecord?.values_grid || [];
@@ -554,6 +608,8 @@ export async function spreadViewRowDirect({
   endColIdx,
   values = [],
   budgetItemUuid = null,
+  confirmFormulaOverride = false,
+  isSysAdmin = false,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
@@ -591,6 +647,30 @@ export async function spreadViewRowDirect({
   });
   const safeValues = (values || []).map((v) => sanitizeFormulaInput(v ?? ""));
 
+  const spreadEdits = [];
+  for (let i = 0; i < safeValues.length; i++) {
+    const cIdx = startColIdx + i;
+    if (cIdx > endColIdx) break;
+    spreadEdits.push({
+      rowNum,
+      colIdx0: cIdx,
+      colLetter: colIdxToLetter_(cIdx),
+      fieldName: `${existing.name || `Budget row ${rowNum}`} (${colIdxToLetter_(cIdx)})`,
+      existingFormula: customFormulas[String(cIdx)] || "",
+      incomingVal: safeValues[i],
+      existingVal: monthlyValues[String(cIdx)] ?? "",
+    });
+  }
+  const { conflicts: formulaConflicts, overridesToRecord, warningResponse } =
+    detectNonJobExternalFormulaConflicts_({
+      tabName: "Budget",
+      edits: spreadEdits,
+      isSysAdmin,
+    });
+  if (formulaConflicts.length > 0 && !confirmFormulaOverride) {
+    return warningResponse;
+  }
+
   for (let i = 0; i < safeValues.length; i++) {
     const cIdx = startColIdx + i;
     if (cIdx > endColIdx) break;
@@ -617,6 +697,10 @@ export async function spreadViewRowDirect({
     .eq("id", existing.id)
     .eq("client_id", sbCtx.clientId);
   if (updErr) throw new Error(`Failed spreading Budget row ${rowNum}: ${updErr.message}`);
+
+  if (formulaConflicts.length > 0 && confirmFormulaOverride) {
+    await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, "Budget", overridesToRecord);
+  }
 
   const projRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], { deferBackgroundRecompute: true });
   const budRecord = projRes?.grids?.Budget || (await getLiveClientTabGrid_(sbCtx, "Budget", { includeNotes: true }))?.data;
@@ -1152,12 +1236,27 @@ export async function addZeroBudgetCategoriesDirect({
         "monthly_values",
         ymLookups.Budget.ymToCol
       );
-      for (const cIdx of op.fillCols) monthlyValues[String(cIdx)] = 0;
+      const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(op.existingRow, {
+        entityType: "budget_item",
+        ymLookup: ymLookups.Budget,
+      });
+      for (const cIdx of op.fillCols) {
+        monthlyValues[String(cIdx)] = 0;
+        delete customFormulas[String(cIdx)];
+      }
+      const splitExisting = splitEntityFormulasAndNotes({
+        entityType: "budget_item",
+        record: { custom_formulas: customFormulas, cell_notes: cellNotes },
+        tabName: "Budget",
+        colToYm: ymLookups.Budget.colToYm,
+      });
       const { error: updErr } = await supabase
         .from("pulse_budget_items")
         .update({
           monthly_values: monthlyValues,
           monthly_ym_values: convertColMapToYmMap(monthlyValues, ymLookups.Budget.colToYm),
+          custom_formulas: customFormulas,
+          field_formulas: splitExisting.fieldFormulas,
         })
         .eq("id", op.existingRow.id)
         .eq("client_id", sbCtx.clientId);

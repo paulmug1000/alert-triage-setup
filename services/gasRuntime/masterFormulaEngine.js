@@ -1,6 +1,6 @@
 /**
  * Master Sheet Formula Engine (100% Verbatim 1:1 Implementation)
- * Version: 1.06 — Treat blank CRM Revenue / % Likelihood as 0 in Pipeline evaluateCRMComp comparison
+ * Version: 1.07 — Exempt still-unpaid Pulse invoices/bills from InvComp/DirComp lookback cutoffs
  *
  * Evaluates the exact Google Sheets formulas on the Master Sheet tabs:
  *   1. Outgoings (Row 1 dates from KeyInfo!B2 + IMPORTRANGEs A4:AX8, A12:AX114)
@@ -787,6 +787,28 @@ export function classifyExpenseCategory_(accountName, cfg) {
   return "contractor";
 }
 
+export function isUnpaidPulseInvoiceStatus_(statusVal) {
+  const s = String(statusVal ?? "").trim().toLowerCase();
+  if (!s) return false;
+  if (s === "paid" || s === "paid (part)") return false;
+  if (s.includes("void") || s.includes("deleted") || s.includes("cancel")) return false;
+  return true;
+}
+
+export function isUnpaidPulseBillStatus_(statusVal) {
+  const s = String(statusVal ?? "").trim().toLowerCase();
+  if (!s) return false;
+  if (s === "paid" || s === "paid (part)" || s === "auto") return false;
+  if (s.includes("void") || s.includes("deleted") || s.includes("cancel")) return false;
+  return true;
+}
+
+export function isRealNonPlaceholderRef_(refVal) {
+  const s = String(refVal ?? "").trim();
+  if (!s) return false;
+  return !/^(?:PLACE-|MANUAL-ENTRY|UNRECON-GAP)/i.test(s);
+}
+
 export function evaluateInvComp(grids) {
   const invComp = grids.InvComp;
   const invAppList = grids.InvAppList;
@@ -817,7 +839,37 @@ export function evaluateInvComp(grids) {
     return;
   }
 
-  // Left side A6:K (cols 0..10) from InvAppList!BU4:CF5004 where CA >= effectiveStart (CA is col 78, offset 6 in BU..CF)
+  // Right side AT6:BD (cols 45..55) from InvDashList!BY3:CL3005 where CE >= effectiveStart or still unpaid
+  const byHeaders = (invDashList[1] || []).slice(76, 90); // BY2:CL2
+  const rightHeaderRow = (invComp[4] || []).slice(45, 56); // AT5:BD5
+  const rightColMap = rightHeaderRow.map((h) => matchInRow0(h, byHeaders));
+
+  const rightBaseRows = [];
+  const unpaidPulseInvKeys = new Set();
+  for (let r = 2; r < invDashList.length && r < 3005; r++) {
+    const row = invDashList[r];
+    if (!Array.isArray(row)) continue;
+    const ceDate = toSerialOrNull(row[82]); // CE
+    if (ceDate === null) continue;
+    const mapped = rightColMap.map((idx) => (idx >= 0 ? (row[76 + idx] ?? "") : ""));
+    if (mapped.every(isBlankCell)) continue;
+    const invNoStr = String(mapped[5] ?? "").trim();
+    const statusStr = String(mapped[8] ?? "").trim();
+    const isUnpaidOpenInv =
+      isRealNonPlaceholderRef_(invNoStr) &&
+      isUnpaidPulseInvoiceStatus_(statusStr) &&
+      (preStartFloor === null || ceDate >= preStartFloor);
+    if (ceDate < effectiveStart && !isUnpaidOpenInv) continue;
+    rightBaseRows.push(mapped);
+    if (isUnpaidOpenInv) {
+      const lo = invNoStr.toLowerCase();
+      unpaidPulseInvKeys.add(lo);
+      const stripped = lo.replace(/^#/, "");
+      if (stripped) unpaidPulseInvKeys.add(stripped);
+    }
+  }
+
+  // Left side A6:K (cols 0..10) from InvAppList!BU4:CF5004 where CA >= effectiveStart or matches unpaid Pulse invoice
   const buHeaders = (invAppList[2] || []).slice(72, 84); // BU3:CF3
   const leftHeaderRow = (invComp[4] || []).slice(0, 11); // A5:K5
   const leftColMap = leftHeaderRow.map((h) => matchInRow0(h, buHeaders));
@@ -827,26 +879,18 @@ export function evaluateInvComp(grids) {
     const row = invAppList[r];
     if (!Array.isArray(row)) continue;
     const caDate = toSerialOrNull(row[78]); // CA
-    if (caDate === null || caDate < effectiveStart) continue;
+    if (caDate === null) continue;
     const mapped = leftColMap.map((idx) => (idx >= 0 ? (row[72 + idx] ?? "") : ""));
     if (mapped.every(isBlankCell)) continue;
+    const fKey = String(mapped[5] ?? "").trim().toLowerCase();
+    const fStripped = fKey.replace(/^#/, "");
+    const matchesUnpaidPulse = Boolean(
+      (preStartFloor === null || caDate >= preStartFloor) &&
+      fKey &&
+      (unpaidPulseInvKeys.has(fKey) || unpaidPulseInvKeys.has(fStripped))
+    );
+    if (caDate < effectiveStart && !matchesUnpaidPulse) continue;
     leftBaseRows.push(mapped);
-  }
-
-  // Right side AT6:BD (cols 45..55) from InvDashList!BY3:CL3005 where CE >= effectiveStart (CE is col 82, offset 6 in BY..CL)
-  const byHeaders = (invDashList[1] || []).slice(76, 90); // BY2:CL2
-  const rightHeaderRow = (invComp[4] || []).slice(45, 56); // AT5:BD5
-  const rightColMap = rightHeaderRow.map((h) => matchInRow0(h, byHeaders));
-
-  const rightBaseRows = [];
-  for (let r = 2; r < invDashList.length && r < 3005; r++) {
-    const row = invDashList[r];
-    if (!Array.isArray(row)) continue;
-    const ceDate = toSerialOrNull(row[82]); // CE
-    if (ceDate === null || ceDate < effectiveStart) continue;
-    const mapped = rightColMap.map((idx) => (idx >= 0 ? (row[76 + idx] ?? "") : ""));
-    if (mapped.every(isBlankCell)) continue;
-    rightBaseRows.push(mapped);
   }
 
   // Write base left (A6:K) and base right (AT6:BD)
@@ -1420,6 +1464,7 @@ export function evaluateDirComp(grids) {
 
   const rightBaseRows = [];
   const confirmedSlotAppIds = new Set();
+  const unpaidPulseBillAppIds = new Set();
   let hasPreStartConfirmedSlot = false;
   for (let r = 2; r < dirDashList.length && r < 1009; r++) {
     const row = dirDashList[r];
@@ -1433,10 +1478,16 @@ export function evaluateDirComp(grids) {
     const srcStr = String(mapped[10] ?? "").trim().toUpperCase();
     const isOutgoingsRow = srcStr.startsWith("OG-") || (!srcStr && isBlankCell(mapped[0]) && isBlankCell(mapped[1]));
     const rowCutoff = isOutgoingsRow ? contractorCutoff : passThroughCutoff;
-    if (hcDate < rowCutoff) continue;
+    const floorCutoff = isOutgoingsRow ? trackerStart : ptFloor;
+    const dpKey = String(mapped[9] ?? "").trim().toLowerCase();
+    const isUnpaidOpenBill =
+      isRealNonPlaceholderRef_(mapped[9]) &&
+      isUnpaidPulseBillStatus_(mapped[8]) &&
+      (floorCutoff === null || hcDate >= floorCutoff);
+    if (hcDate < rowCutoff && !isUnpaidOpenBill) continue;
     rightBaseRows.push(mapped);
+    if (isUnpaidOpenBill && dpKey) unpaidPulseBillAppIds.add(dpKey);
     if (!isOutgoingsRow) {
-      const dpKey = String(mapped[9] ?? "").trim().toLowerCase();
       if (dpKey) confirmedSlotAppIds.add(dpKey);
       if (hcDate < contractorCutoff) hasPreStartConfirmedSlot = true;
     }
@@ -1449,7 +1500,7 @@ export function evaluateDirComp(grids) {
   setCell(dirComp, 1, 3, d2Effective); // D2
 
   // 2. Left base A6:N (cols 0..13) from JnlAppList!CA4:CN1000 filtered by pre-start cutoff
-  // (B2-3m for pass-through categories or Confirmed-linked slots, B2 for unmatched contractor bills)
+  // (B2-3m for pass-through categories or Confirmed-linked slots, B2 for unmatched contractor bills; still-unpaid Pulse bills exempted down to tracker floor)
   const caHeaders = (jnlAppList[2] || []).slice(78, 92); // CA3:CN3
   const leftHeaders = (dirComp[4] || []).slice(0, 14); // A5:N5
   const leftColMap = leftHeaders.map((h) => matchInRow0(h, caHeaders));
@@ -1466,7 +1517,13 @@ export function evaluateDirComp(grids) {
     const txKey = String(mapped[6] ?? "").trim().toLowerCase();
     const isLinkedConfirmedSlot = Boolean(txKey && confirmedSlotAppIds.has(txKey));
     const rowCutoff = (isPassThrough || isLinkedConfirmedSlot) ? passThroughCutoff : contractorCutoff;
-    if (caDate < rowCutoff) continue;
+    const leftFloor = (isPassThrough || isLinkedConfirmedSlot) ? ptFloor : trackerStart;
+    const matchesUnpaidPulse = Boolean(
+      txKey &&
+      unpaidPulseBillAppIds.has(txKey) &&
+      (leftFloor === null || caDate >= leftFloor)
+    );
+    if (caDate < rowCutoff && !matchesUnpaidPulse) continue;
     leftBaseRows.push(mapped);
   }
   writeRect(dirComp, 5, 0, leftBaseRows, 14);

@@ -64,6 +64,9 @@ import {
   classifyExpenseCategory_,
   getExpenseCategoryConfig_,
   evaluateOutgoingsMasterTab,
+  isUnpaidPulseInvoiceStatus_,
+  isUnpaidPulseBillStatus_,
+  isRealNonPlaceholderRef_,
 } from "./gasRuntime/masterFormulaEngine.js";
 import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
 
@@ -260,6 +263,7 @@ export function buildInvCompLeftRows({
   keyInfoGrid = [],
   invAppListSeed = [],
   invCompSeed = [],
+  unpaidPulseInvKeys = null,
 } = {}) {
   const f1Format = String(getCell(invAppListSeed, 0, 5) || "Full").trim();
   const ca1Excl = String(getCell(invAppListSeed, 0, 78) || "").trim();
@@ -385,9 +389,18 @@ export function buildInvCompLeftRows({
   for (let i = 0; i < buSourceObjects.length && i < 5001; i++) {
     const obj = buSourceObjects[i];
     const caDate = toSerialOrNull(obj.cells[6]);
-    if (caDate === null || caDate < effectiveStart) continue;
+    if (caDate === null) continue;
     const mapped = leftColMap.map((idx) => (idx >= 0 ? (obj.cells[idx] ?? "") : ""));
     if (mapped.every(isBlankCell)) continue;
+    const fKey = String(mapped[5] ?? "").trim().toLowerCase();
+    const fStripped = fKey.replace(/^#/, "");
+    const matchesUnpaidPulse = Boolean(
+      unpaidPulseInvKeys &&
+      (preStartFloor === null || caDate >= preStartFloor) &&
+      fKey &&
+      (unpaidPulseInvKeys.has(fKey) || unpaidPulseInvKeys.has(fStripped))
+    );
+    if (caDate < effectiveStart && !matchesUnpaidPulse) continue;
     leftBaseObjs.push({
       mapped,
       accountingId: obj.accountingId,
@@ -425,11 +438,138 @@ export function evaluateRelationalInvDomain({
   invCompSeed = [],
   confirmedJobsByRow = new Map(),
 } = {}) {
+  const sortHeaderPre = getCell(invCompSeed, 1, 1) || "Sent date";
+  const by2Headers = (invDashListSeed[1] || []).slice(76, 90);
+  const cd1Match0 = matchInRow0(sortHeaderPre, by2Headers);
+  const cd1Col1 = cd1Match0 >= 0 ? cd1Match0 + 1 : 7;
+
+  const todayPre = todaySerial();
+  const a2Months = getCell(invCompSeed, 1, 0);
+  const monthsOffset = gsEq(a2Months, "All") ? -720 : -toNumOrZero(a2Months);
+  const d2Start = edateSerial(todayPre, monthsOffset);
+  const trackerStart = getTrackerStartSerial_(keyInfoGrid);
+  const preStartFloor = trackerStart !== null ? edateSerial(trackerStart, -3) : null;
+  const effectiveStartPre = typeof preStartFloor === "number" ? Math.max(d2Start, preStartFloor) : d2Start;
+  const e2On = getCell(invCompSeed, 1, 4);
+  const isOffPre = e2On === false || gsEq(e2On, "FALSE");
+
+  // Build ConfCalcs Slots 1..3 and right-hand Pulse rows BEFORE filtering left accounting rows,
+  // so still-unpaid Pulse invoices aged past effectiveStart exempt their matching accounting invoice too.
+  const slot1 = [];
+  const slot2 = [];
+  const slot3 = [];
+  let invDashSortedObjs = [];
+  const rightBaseObjs = [];
+  const unpaidPulseInvKeys = new Set();
+
+  if (!isOffPre) {
+    const maxConfRow = Math.min(confCalcsGrid.length, 5001);
+    for (let r = 1; r < maxConfRow; r++) {
+      const row = confCalcsGrid[r];
+      if (!Array.isArray(row)) continue;
+      const A = row[0] ?? "";
+      const B = row[1] ?? "";
+      const jobRec = confirmedJobsByRow.get(r + 1) || null;
+      const pushSlot = (target, arr, slotIdx) => {
+        target.push({
+          cells: arr,
+          jobId: jobRec?.id || null,
+          sheetRowNum: r + 1,
+          slotIndex: slotIdx,
+        });
+      };
+
+      if (!isBlankCell(row[41])) {
+        pushSlot(
+          slot1,
+          [A, B, row[173] ?? "", row[41], row[186] ?? "", String(row[42] ?? ""), row[43] ?? "", row[174] ?? "", row[45] ?? "", !isBlankCell(A) ? 1 : "", "", "", "", ""],
+          0
+        );
+      }
+      if (!isBlankCell(row[48])) {
+        pushSlot(
+          slot2,
+          [A, B, row[177] ?? "", row[48], row[189] ?? "", String(row[49] ?? ""), row[50] ?? "", row[178] ?? "", row[52] ?? "", !isBlankCell(A) ? 2 : "", "", "", "", ""],
+          1
+        );
+      }
+      if (!isBlankCell(row[55])) {
+        pushSlot(
+          slot3,
+          [A, B, row[181] ?? "", row[55], row[192] ?? "", String(row[56] ?? ""), row[57] ?? "", row[182] ?? "", row[59] ?? "", !isBlankCell(A) ? 3 : "", "", "", "", ""],
+          2
+        );
+      }
+    }
+
+    const combinedDash = [...slot1, ...slot2, ...slot3]
+      .filter((item) => !isBlankCell(item.cells[0]) || !isBlankCell(item.cells[1]))
+      .map((item) => {
+        const r = item.cells;
+        return {
+          ...item,
+          cells: [
+            r[0],
+            r[1],
+            gsRound(r[2], 2),
+            gsRound(r[3], 2),
+            gsRound(r[4], 2),
+            r[5],
+            typeof r[6] === "number" ? r[6] : (toSerialOrNull(r[6]) ?? ""),
+            typeof r[7] === "number" ? r[7] : (toSerialOrNull(r[7]) ?? ""),
+            r[8],
+            r[9],
+            r[10],
+            r[11],
+            r[12],
+            r[13],
+          ],
+        };
+      });
+
+    const bySortIdx0 = Math.max(0, cd1Col1 - 1);
+    invDashSortedObjs = [...combinedDash].sort((a, b) =>
+      gsSortCompare(a.cells[bySortIdx0], b.cells[bySortIdx0], false)
+    );
+
+    const byHeaders = (invDashListSeed[1] || []).slice(76, 90);
+    const rightHeaderRow = (invCompSeed[4] || []).slice(45, 56);
+    const rightColMap = rightHeaderRow.map((h) => matchInRow0(h, byHeaders));
+
+    for (let i = 0; i < invDashSortedObjs.length && i < 3003; i++) {
+      const obj = invDashSortedObjs[i];
+      const ceDate = toSerialOrNull(obj.cells[6]);
+      if (ceDate === null) continue;
+      const mapped = rightColMap.map((idx) => (idx >= 0 ? (obj.cells[idx] ?? "") : ""));
+      if (mapped.every(isBlankCell)) continue;
+      const invNoStr = String(mapped[5] ?? "").trim();
+      const statusStr = String(mapped[8] ?? "").trim();
+      const isUnpaidOpenInv =
+        isRealNonPlaceholderRef_(invNoStr) &&
+        isUnpaidPulseInvoiceStatus_(statusStr) &&
+        (preStartFloor === null || ceDate >= preStartFloor);
+      if (ceDate < effectiveStartPre && !isUnpaidOpenInv) continue;
+      rightBaseObjs.push({
+        mapped,
+        jobId: obj.jobId,
+        sheetRowNum: obj.sheetRowNum,
+        slotIndex: obj.slotIndex,
+      });
+      if (isUnpaidOpenInv) {
+        const lo = invNoStr.toLowerCase();
+        unpaidPulseInvKeys.add(lo);
+        const stripped = lo.replace(/^#/, "");
+        if (stripped) unpaidPulseInvKeys.add(stripped);
+      }
+    }
+  }
+
   const leftSide = buildInvCompLeftRows({
     masterBundle,
     keyInfoGrid,
     invAppListSeed,
     invCompSeed,
+    unpaidPulseInvKeys,
   });
   const {
     f1Format,
@@ -444,10 +584,6 @@ export function evaluateRelationalInvDomain({
     buSourceObjects,
     leftBaseObjs,
   } = leftSide;
-
-  const by2Headers = (invDashListSeed[1] || []).slice(76, 90);
-  const cd1Match0 = matchInRow0(sortHeader, by2Headers);
-  const cd1Col1 = cd1Match0 >= 0 ? cd1Match0 + 1 : 7;
 
   const controls = {
     sortHeader,
@@ -503,99 +639,6 @@ export function evaluateRelationalInvDomain({
       flaggedRows: [],
       meta,
     };
-  }
-
-  // Build ConfCalcs Slots 1..3 (rows 2..5001)
-  const slot1 = [];
-  const slot2 = [];
-  const slot3 = [];
-  const maxConfRow = Math.min(confCalcsGrid.length, 5001);
-  for (let r = 1; r < maxConfRow; r++) {
-    const row = confCalcsGrid[r];
-    if (!Array.isArray(row)) continue;
-    const A = row[0] ?? "";
-    const B = row[1] ?? "";
-    const jobRec = confirmedJobsByRow.get(r + 1) || null;
-    const pushSlot = (target, arr, slotIdx) => {
-      target.push({
-        cells: arr,
-        jobId: jobRec?.id || null,
-        sheetRowNum: r + 1,
-        slotIndex: slotIdx,
-      });
-    };
-
-    if (!isBlankCell(row[41])) {
-      pushSlot(
-        slot1,
-        [A, B, row[173] ?? "", row[41], row[186] ?? "", String(row[42] ?? ""), row[43] ?? "", row[174] ?? "", row[45] ?? "", !isBlankCell(A) ? 1 : "", "", "", "", ""],
-        0
-      );
-    }
-    if (!isBlankCell(row[48])) {
-      pushSlot(
-        slot2,
-        [A, B, row[177] ?? "", row[48], row[189] ?? "", String(row[49] ?? ""), row[50] ?? "", row[178] ?? "", row[52] ?? "", !isBlankCell(A) ? 2 : "", "", "", "", ""],
-        1
-      );
-    }
-    if (!isBlankCell(row[55])) {
-      pushSlot(
-        slot3,
-        [A, B, row[181] ?? "", row[55], row[192] ?? "", String(row[56] ?? ""), row[57] ?? "", row[182] ?? "", row[59] ?? "", !isBlankCell(A) ? 3 : "", "", "", "", ""],
-        2
-      );
-    }
-  }
-
-  const combinedDash = [...slot1, ...slot2, ...slot3]
-    .filter((item) => !isBlankCell(item.cells[0]) || !isBlankCell(item.cells[1]))
-    .map((item) => {
-      const r = item.cells;
-      return {
-        ...item,
-        cells: [
-          r[0],
-          r[1],
-          gsRound(r[2], 2),
-          gsRound(r[3], 2),
-          gsRound(r[4], 2),
-          r[5],
-          typeof r[6] === "number" ? r[6] : (toSerialOrNull(r[6]) ?? ""),
-          typeof r[7] === "number" ? r[7] : (toSerialOrNull(r[7]) ?? ""),
-          r[8],
-          r[9],
-          r[10],
-          r[11],
-          r[12],
-          r[13],
-        ],
-      };
-    });
-
-  const bySortIdx0 = Math.max(0, cd1Col1 - 1);
-  const invDashSortedObjs = [...combinedDash].sort((a, b) =>
-    gsSortCompare(a.cells[bySortIdx0], b.cells[bySortIdx0], false)
-  );
-
-  // Right filtered InvComp base (leftBaseObjs already computed in buildInvCompLeftRows)
-  const byHeaders = (invDashListSeed[1] || []).slice(76, 90);
-  const rightHeaderRow = (invCompSeed[4] || []).slice(45, 56);
-  const rightColMap = rightHeaderRow.map((h) => matchInRow0(h, byHeaders));
-
-  const rightBaseObjs = [];
-  for (let i = 0; i < invDashSortedObjs.length && i < 3003; i++) {
-    const obj = invDashSortedObjs[i];
-    const ceDate = toSerialOrNull(obj.cells[6]);
-    if (ceDate === null || ceDate < effectiveStart) continue;
-    const mapped = rightColMap.map((idx) => (idx >= 0 ? (obj.cells[idx] ?? "") : ""));
-    if (mapped.every(isBlankCell)) continue;
-    rightBaseObjs.push({
-      mapped,
-      jobId: obj.jobId,
-      sheetRowNum: obj.sheetRowNum,
-      slotIndex: obj.slotIndex,
-    });
   }
 
   let c2Count = 0;
@@ -1287,6 +1330,7 @@ export function evaluateRelationalDirDomain({
 
   const rightBaseObjs = [];
   const confirmedSlotAppIds = new Set();
+  const unpaidPulseBillAppIds = new Set();
   let hasPreStartConfirmedSlot = false;
 
   for (let i = 0; i < gwObjs.length && i < 1007; i++) {
@@ -1300,10 +1344,16 @@ export function evaluateRelationalDirDomain({
     const srcStr = String(mapped[10] ?? "").trim().toUpperCase();
     const isOutgoingsRow = srcStr.startsWith("OG-") || (!srcStr && isBlankCell(mapped[0]) && isBlankCell(mapped[1]));
     const rowCutoff = isOutgoingsRow ? contractorCutoff : passThroughCutoff;
-    if (hcDate < rowCutoff) continue;
+    const floorCutoff = isOutgoingsRow ? trackerStart : ptFloor;
+    const dpKey = String(mapped[9] ?? "").trim().toLowerCase();
+    const isUnpaidOpenBill =
+      isRealNonPlaceholderRef_(mapped[9]) &&
+      isUnpaidPulseBillStatus_(mapped[8]) &&
+      (floorCutoff === null || hcDate >= floorCutoff);
+    if (hcDate < rowCutoff && !isUnpaidOpenBill) continue;
     rightBaseObjs.push({ mapped, jobId: obj.jobId });
+    if (isUnpaidOpenBill && dpKey) unpaidPulseBillAppIds.add(dpKey);
     if (!isOutgoingsRow) {
-      const dpKey = String(mapped[9] ?? "").trim().toLowerCase();
       if (dpKey) confirmedSlotAppIds.add(dpKey);
       if (hcDate < contractorCutoff) hasPreStartConfirmedSlot = true;
     }
@@ -1331,7 +1381,13 @@ export function evaluateRelationalDirDomain({
     const txKey = String(mapped[6] ?? "").trim().toLowerCase();
     const isLinkedConfirmedSlot = Boolean(txKey && confirmedSlotAppIds.has(txKey));
     const rowCutoff = isPassThrough || isLinkedConfirmedSlot ? passThroughCutoff : contractorCutoff;
-    if (caDate < rowCutoff) continue;
+    const leftFloor = isPassThrough || isLinkedConfirmedSlot ? ptFloor : trackerStart;
+    const matchesUnpaidPulse = Boolean(
+      txKey &&
+      unpaidPulseBillAppIds.has(txKey) &&
+      (leftFloor === null || caDate >= leftFloor)
+    );
+    if (caDate < rowCutoff && !matchesUnpaidPulse) continue;
     leftBaseObjs.push({ mapped, accountingId: obj.accountingId });
   }
 

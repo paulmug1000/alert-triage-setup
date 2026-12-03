@@ -1001,6 +1001,8 @@ export async function saveExpenseAmount({
   cellNotes, // { [colLetter]: note }
   userEmail,
   prefetchedData = null,
+  confirmFormulaOverride = false,
+  isSysAdmin = false,
 }) {
   if (!clientSheetId) throw new Error("Client identifier is required.");
   const anchor = await resolveAuthoritativeInputAnchor({
@@ -1049,7 +1051,12 @@ export async function saveExpenseAmount({
     cellNotes,
     reconciledColLetters,
     reconciledMonths,
+    confirmFormulaOverride,
+    isSysAdmin,
   });
+  if (directRes?.requiresFormulaOverride) {
+    return directRes;
+  }
   if (directRes?.handled) {
     if (directRes.updated > 0 || (cellNotes && Object.keys(cellNotes).length > 0)) {
       await invalidateExpensesCaches(clientSheetId);
@@ -1173,6 +1180,8 @@ export async function saveExpenseBatch({
   updates = [], // [{ sheetRow, colLetter, value }]
   cellNotes = [], // [{ sheetRow, colLetter, note }]
   userEmail,
+  confirmFormulaOverride = false,
+  isSysAdmin = false,
 }) {
   if (!clientSheetId) throw new Error("Client identifier is required.");
 
@@ -1202,7 +1211,12 @@ export async function saveExpenseBatch({
     cellNotes: filteredBatchNotes,
     reconciledColLetters,
     reconciledMonths,
+    confirmFormulaOverride,
+    isSysAdmin,
   });
+  if (directBatchRes?.requiresFormulaOverride) {
+    return directBatchRes;
+  }
   if (directBatchRes?.handled) {
     if (directBatchRes.savedValuesCount > 0 || directBatchRes.savedNotesCount > 0) {
       await invalidateExpensesCaches(clientSheetId);

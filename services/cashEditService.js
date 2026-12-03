@@ -450,6 +450,8 @@ export async function saveCashBatch({
   userEmail,
   automationCommanderSheetId,
   isAdmin = true,
+  isSysAdmin = null,
+  confirmFormulaOverride = false,
 }) {
   if (!clientSheetId) throw new Error("Client Sheet ID is required");
   const cleanId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || String(clientSheetId).trim());
@@ -460,7 +462,12 @@ export async function saveCashBatch({
     updates,
     cellNotes,
     isAdmin,
+    isSysAdmin,
+    confirmFormulaOverride,
   });
+  if (directRes?.requiresFormulaOverride) {
+    return directRes;
+  }
   if (directRes?.handled) {
     try {
       const cacheKey = `pma_cash_${cleanId}`;

@@ -799,6 +799,8 @@ export async function saveCorpTaxRate({
   fyLabel = "",
   ratePct,
   userEmail = "",
+  confirmFormulaOverride = false,
+  isSysAdmin = false,
 }) {
   if (!clientSheetId) throw new Error("Client Sheet ID is required.");
   const cleanSection = String(section || "").trim();
@@ -830,7 +832,12 @@ export async function saveCorpTaxRate({
     colIdx: colLetterToNum(colLetter) - 1,
     value: decimalRate,
     deferBackgroundRecompute: true,
+    confirmFormulaOverride,
+    isSysAdmin,
   });
+  if (directPerfRes?.requiresFormulaOverride) {
+    return directPerfRes;
+  }
 
   let sheets = null;
   if (!directPerfRes?.handled) {

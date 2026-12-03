@@ -187,7 +187,12 @@ export default async function handler(req, res) {
         userEmail: sessionUser.email,
         automationCommanderSheetId,
         isAdmin: Boolean(sessionUser.isAdmin),
+        isSysAdmin: Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")),
+        confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
       });
+      if (result?.requiresFormulaOverride) {
+        return res.status(result.statusCode || 409).json(result);
+      }
       return res.status(200).json(result);
     } catch (err) {
       console.error("Error in POST /api/pma/cash:", err);

@@ -77,6 +77,13 @@ const {
   saveClientSettings,
 } = await import("../../services/clientSettingsService.js");
 const {
+  DEFAULT_STANDARD_LEAD_SOURCES,
+  getGlobalSettings,
+  invalidateGlobalSettingsCache,
+  recomputeDerivedPayrollTaxYear,
+  saveGlobalSettings,
+} = await import("../../services/globalSettingsService.js");
+const {
   loadTenantKeyInfo,
   upsertTenantKeyInfo,
   extractTypedKeyInfoFromGrids,
@@ -1013,6 +1020,11 @@ test("Cat8.9: Stage 9B-2b clientSettings relational round-trip, Azure secret red
         employmentAllowanceEligible: "Yes",
         employmentAllowanceAmount: "5000",
         contractorsHandling: "Cell values",
+        useGrossProfitMethod: "No",
+        revenueSpreadMethod: "EvenByDayFlatMonths",
+        unevenSplit: "No",
+        qbTaxRegion: "US",
+        hoursPerWorkday: "8",
         primaryCurrency: "GBP",
         externalSheetLinking: "No",
       },
@@ -1124,9 +1136,12 @@ test("Cat8.9: Stage 9B-2b clientSettings relational round-trip, Azure secret red
       },
       automation: {
         frequencies: { invoices: "1 hr", crm: "15 mins", expenses: "2 hrs" },
-        invoices: { monthsToCompare: "12", discrepancies: { missingInvoice: "Ignore" } },
+        invoices: {
+          monthsToCompare: "12",
+          discrepancies: { missingInvoice: "Ignore", selectDuplicateOverride: "No" },
+        },
         expenses: { monthsToCompare: "9", discrepancies: { missingCost: "Ignore" } },
-        crm: { monthsToCompare: "4", pipelineAddJobsToConf: "No" },
+        crm: { monthsToCompare: "4", monthsForOthers: "12", pipelineAddJobsToConf: "No" },
       },
       pulse: {
         showStaffCostsRatio: "Yes",
@@ -1150,6 +1165,11 @@ test("Cat8.9: Stage 9B-2b clientSettings relational round-trip, Azure secret red
   assert.equal(savedTki.crm_connection_config?.excel?.hasAzureClientSecret, true);
   assert.equal(savedTki.making_up_cos_pct, 0.125);
   assert.equal(savedTki.cashflow_contractors_method, "Cell values");
+  assert.equal(savedTki.use_gross_profit_method, "No");
+  assert.equal(savedTki.revenue_spread_method, "EvenByDayFlatMonths");
+  assert.equal(savedTki.uneven_split, "No");
+  assert.equal(savedTki.hours_per_workday, 8);
+  assert.equal(savedTki.key_info_extra?.qbTaxRegion, "US");
 
   // Outgoings!A112 synchronized
   const { data: out112 } = await supabase
@@ -1170,6 +1190,8 @@ test("Cat8.9: Stage 9B-2b clientSettings relational round-trip, Azure secret red
   assert.equal(savedSyncCfg.crm_comp_controls?.headerRows?.[4]?.[66], "Date job will start");
   assert.equal(savedSyncCfg.master_key_info_grid?.[34]?.[23], AZURE_SECRET);
   assert.equal(savedSyncCfg.master_key_info_grid?.[19]?.[1], "Cell values");
+  assert.equal(savedSyncCfg.master_key_info_grid?.[4]?.[23], "US");
+  assert.equal(savedSyncCfg.master_key_info_grid?.[21]?.[1], 8);
 
   // Read back via getClientSettings with 0 Google Sheets calls
   const readBack = await getClientSettings({
@@ -1181,6 +1203,11 @@ test("Cat8.9: Stage 9B-2b clientSettings relational round-trip, Azure secret red
   assert.equal(readBack.main.vatPaymentScheme, "Cash");
   assert.equal(readBack.main.employmentAllowanceAmount, "5000");
   assert.equal(readBack.main.contractorsHandling, "Cell values");
+  assert.equal(readBack.main.useGrossProfitMethod, "No");
+  assert.equal(readBack.main.revenueSpreadMethod, "EvenByDayFlatMonths");
+  assert.equal(readBack.main.unevenSplit, "No");
+  assert.equal(readBack.main.qbTaxRegion, "US");
+  assert.equal(readBack.main.hoursPerWorkday, "8");
   assert.equal(readBack.customisation.makingUpCostOfSalePercent, "12.5%");
   assert.equal(readBack.customisation.kpiColouring.grossProfit.greenAbove, "52.00%");
   assert.equal(readBack.accounting.invoiceNumberFormatting, "Actual");
@@ -1193,6 +1220,9 @@ test("Cat8.9: Stage 9B-2b clientSettings relational round-trip, Azure secret red
   assert.equal(readBack.jobs.standardChargeOutRate, "3000");
   assert.equal(readBack.jobs.dateAdjustment.noEndDateRetainerMonths, "12");
   assert.equal(readBack.automation.frequencies.invoices, "1 hr");
+  assert.equal(readBack.automation.invoices.discrepancies.selectDuplicateOverride, "No");
+  assert.equal(readBack.automation.crm.monthsToCompare, "4");
+  assert.equal(readBack.automation.crm.monthsForOthers, "4");
   assert.equal(readBack.pulse.showCashMenu, "No");
 
   // Master-owned fields must prefer masterKeyInfoGrid over stale clientKeyInfoGrid (The Anteroom CoA / Get Better #REF!)
@@ -2321,4 +2351,149 @@ test("Cat8.15: relinkAccountingForeignKeysForClient_ supports dryRun preview, re
     dryRun: false,
   });
   assert.equal(pass2.plannedChanges.length, 0, "Second pass performs 0 updates");
+});
+
+test("Cat8.16: Global settings service computes unrounded tax formulas, propagates defaults cleanly, and feeds resetKpiToParent", async () => {
+  invalidateGlobalSettingsCache();
+
+  // 1. Exact formula recomputation & unrounded annual/12 precision
+  const calcYear = recomputeDerivedPayrollTaxYear({
+    eeNicPrimaryThreshold: 1048,
+    eeNicUel: 4189,
+    eeNicRateMain: 0.08,
+    eeNicRateAboveUel: 0.02,
+    erNicSecondaryThreshold: 417,
+    erNicRateAboveSt: 0.15,
+    studentLoanThreshold: 2728,
+    studentLoanRate: 0.09,
+    pensionMinThreshold: 520,
+    pensionMaxThreshold: 4189,
+    pensionEeRate: 0.05,
+    pensionErRate: 0.03,
+    payePersonalAllowance: "12570/12",
+    payeBasicLimit: "50270/12",
+    payeBasicRate: 0.2,
+    payeHigherLimit: "125140/12",
+    payeHigherRate: 0.4,
+    payeAdditionalRate: 0.45,
+    payeTaperStart: "100000/12",
+    payeTaperEnd: "125140/12",
+    payeTaperRate: 0.5,
+  });
+  assert.ok(Math.abs(calcYear.eeNicMaxMain - 251.28) < 1e-9);
+  assert.ok(Math.abs(calcYear.payeBasicLimit - 50270 / 12) < 1e-12);
+  assert.ok(Math.abs(calcYear.payeBasicTaxMax - (50270 / 12 - 12570 / 12) * 0.2) < 1e-12);
+  assert.ok(Math.abs(calcYear.payeHigherTaxMax - (125140 / 12 - 50270 / 12) * 0.4) < 1e-12);
+  assert.ok(Math.abs(calcYear.payeTaperMaxReduction - 1047.5) < 1e-12);
+
+  // 2. Two-client fleet: one matching global KPI defaults, one with custom KPI override
+  const fDefault = buildPureRelationalPhase9TenantFixture({
+    clientId: makeSyntheticUuid(9601),
+    clientName: "Global Default Tenant",
+  });
+  const fCustom = buildPureRelationalPhase9TenantFixture({
+    clientId: makeSyntheticUuid(9602),
+    clientName: "Global Custom KPI Tenant",
+  });
+  fDefault.tables.clients[0].phase9_calc_mode = "blueprint_ast";
+  fCustom.tables.clients[0].phase9_calc_mode = "blueprint_ast";
+  fDefault.tables.tenant_key_info[0].key_info_extra = {
+    ...(fDefault.tables.tenant_key_info[0].key_info_extra || {}),
+    clientLeadSources: ["Custom Partner A"],
+  };
+  fDefault.tables.tenant_key_info[0].lead_sources = [...DEFAULT_STANDARD_LEAD_SOURCES, "Custom Partner A"];
+  fCustom.tables.tenant_key_info[0].kpi_colour_rules = {
+    grossProfit: { greenAbove: 0.62, orangeAbove: 0.55 },
+    overheads: { redAbove: 0.25, greenAbove: 0 },
+    operatingProfit: { greenAbove: 0.22, orangeAbove: 0.12 },
+    staffCostsRatio: { redAbove: 0.65, orangeAbove: 0.6, greenAbove: 0.5 },
+  };
+  fCustom.tables.tenant_key_info[0].key_info_extra = {
+    ...(fCustom.tables.tenant_key_info[0].key_info_extra || {}),
+    kpiParentFormula: false,
+  };
+
+  for (const tblName of Object.keys(fCustom.tables)) {
+    if (Array.isArray(fDefault.tables[tblName])) {
+      fDefault.tables[tblName].push(...fCustom.tables[tblName]);
+    } else {
+      fDefault.tables[tblName] = [...fCustom.tables[tblName]];
+    }
+  }
+
+  const { rawSheets, supabase } = makeStrictHarness(fDefault);
+  rawSheets.__failNext({
+    method: "*",
+    error: new Error("FATAL: Google Sheets called during Global settings propagation"),
+  });
+
+  const initialGlobal = await getGlobalSettings({ supabase });
+  assert.equal(initialGlobal.fleetStats.totalActiveClients, 2);
+  assert.equal(initialGlobal.fleetStats.kpiMatchingDefaultCount, 1);
+  assert.equal(initialGlobal.fleetStats.kpiCustomOverrideCount, 1);
+
+  const nextLeadSources = ["STN - Stretch (updated)", ...DEFAULT_STANDARD_LEAD_SOURCES.slice(1), "AIQ - Inbound Quiz"];
+  const nextKpiDefaults = {
+    grossProfit: { greenAbove: "51%", orangeAbove: "46%" },
+    overheads: { redAbove: "30%", greenAbove: "0%" },
+    operatingProfit: { greenAbove: "16%", orangeAbove: "6%" },
+    staffCostsRatio: { redAbove: "69%", orangeAbove: "64%", greenAbove: "53%" },
+  };
+
+  const saveGlobalRes = await saveGlobalSettings({
+    payrollTaxTables: {
+      ...initialGlobal.settings.payrollTaxTables,
+      "26": { ...calcYear, eeNicPrimaryThreshold: 1100 },
+    },
+    standardLeadSources: nextLeadSources,
+    defaultKpiColourRules: nextKpiDefaults,
+    propagateToClients: true,
+    applyKpiToMatchingDefaults: true,
+    overwriteCustomKpiOverrides: false,
+    updatedBy: "admin@thrive.test",
+    supabase,
+  });
+  assert.equal(saveGlobalRes.success, true);
+  assert.equal(saveGlobalRes.propagation.updatedClients, 2);
+  assert.equal(saveGlobalRes.propagation.kpiUpdatedClients, 1);
+  assert.equal(saveGlobalRes.settings.payrollTaxTables["26"].eeNicMaxMain, (4189 - 1100) * 0.08);
+
+  const { data: sysCfgRow } = await supabase
+    .from("system_config")
+    .select("key, value")
+    .eq("key", "pulse_global_settings")
+    .single();
+  assert.equal(sysCfgRow.key, "pulse_global_settings");
+  assert.equal(sysCfgRow.value.standardLeadSources[0], "STN - Stretch (updated)");
+
+  const { data: updatedTkis } = await supabase
+    .from("tenant_key_info")
+    .select("client_id, payroll_tax_tables, standard_lead_sources, lead_sources, kpi_colour_rules, key_info_extra");
+
+  const defTki = updatedTkis.find((r) => r.client_id === fDefault.clientId);
+  const custTki = updatedTkis.find((r) => r.client_id === fCustom.clientId);
+  assert.equal(defTki.payroll_tax_tables["26"].eeNicPrimaryThreshold, 1100);
+  assert.equal(custTki.payroll_tax_tables["26"].eeNicPrimaryThreshold, 1100);
+  assert.equal(defTki.standard_lead_sources[0], "STN - Stretch (updated)");
+  assert.equal(defTki.lead_sources[defTki.lead_sources.length - 1], "Custom Partner A", "Client-specific lead sources preserved");
+  assert.equal(defTki.kpi_colour_rules.grossProfit.greenAbove, 0.51);
+  assert.equal(custTki.kpi_colour_rules.grossProfit.greenAbove, 0.62, "Custom KPI override preserved when overwriteCustomKpiOverrides=false");
+
+  // 3. resetKpiToParent adopts updated Global KPI defaults
+  await saveClientSettings({
+    clientName: fCustom.clientName,
+    masterSheetId: fCustom.masterSheetId,
+    clientSheetId: fCustom.clientSheetId,
+    resetKpiToParent: true,
+    deferMasterRecompute: true,
+    settings: { customisation: {} },
+  });
+  const resetReadBack = await getClientSettings({
+    clientName: fCustom.clientName,
+    masterSheetId: fCustom.masterSheetId,
+    clientSheetId: fCustom.clientSheetId,
+    bypassCache: true,
+  });
+  assert.equal(resetReadBack.customisation.kpiColouring.isParentFormula, true);
+  assert.equal(resetReadBack.customisation.kpiColouring.grossProfit.greenAbove, "51.00%");
 });

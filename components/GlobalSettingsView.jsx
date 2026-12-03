@@ -314,7 +314,10 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
     [formState?.payrollTaxTables]
   );
 
-  const activeTaxObj = formState?.payrollTaxTables?.[activeTaxYear] || {};
+  const activeTaxObj = useMemo(
+    () => formState?.payrollTaxTables?.[activeTaxYear] || {},
+    [formState?.payrollTaxTables, activeTaxYear]
+  );
   const derivedPreview = useMemo(() => computeDerivedPreview(activeTaxObj), [activeTaxObj]);
 
   const commitTaxFieldValue = (fieldKey, kind, rawInput) => {

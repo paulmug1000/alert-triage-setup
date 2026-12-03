@@ -68,12 +68,12 @@ export default function AutomationSettingsPanel({
   const highlightStyle = (settingId) =>
     highlightedSettingId && settingId && highlightedSettingId === settingId
       ? {
-          outline: "2px solid #2563EB",
-          outlineOffset: "4px",
-          borderRadius: "8px",
-          background: "#EFF6FF",
-          transition: "all 0.2s ease",
-        }
+        outline: "2px solid #2563EB",
+        outlineOffset: "4px",
+        borderRadius: "8px",
+        background: "#EFF6FF",
+        transition: "all 0.2s ease",
+      }
       : { transition: "all 0.2s ease" };
   const renderCellRef = (cell) => {
     if (!isAdmin || !showCellRefs || !cell) return null;

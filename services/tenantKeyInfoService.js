@@ -713,25 +713,25 @@ export function extractTypedKeyInfoFromGrids({
     (rawX14.includes("docs.google.com") || /^[A-Za-z0-9_-]{15,120}$/.test(rawX14));
   const crmConnectionConfig = extractMasterFields
     ? {
-        googleSheetUrl: rawX11 || (isX14LegacyUrl ? rawX14 : ""),
-        googleSheetTab: mCell(12, "X") || mCell(15, "X"),
-        googleSheetKeyHeaders: mCell(13, "X"),
-        googleSheetHeaderRow: /^\d{1,4}$/.test(rawX14) ? rawX14 : "1",
-        clickUpListId: mCell(16, "X"),
-        clickUpViewId: mCell(17, "X"),
-        mondayBoardId: mCell(24, "X"),
-        excel: {
-          azureTenantId: mCell(33, "X"),
-          azureClientId: mCell(34, "X"),
-          hasAzureClientSecret: Boolean(mCell(35, "X")) || Boolean(existing.crm_connection_config?.excel?.hasAzureClientSecret),
-          driveId: mCell(36, "X"),
-          fileId: mCell(37, "X"),
-          worksheetName: mCell(38, "X"),
-          range: mCell(39, "X"),
-          columnRow: mCell(40, "X"),
-          keyHeaders: mCell(41, "X"),
-        },
-      }
+      googleSheetUrl: rawX11 || (isX14LegacyUrl ? rawX14 : ""),
+      googleSheetTab: mCell(12, "X") || mCell(15, "X"),
+      googleSheetKeyHeaders: mCell(13, "X"),
+      googleSheetHeaderRow: /^\d{1,4}$/.test(rawX14) ? rawX14 : "1",
+      clickUpListId: mCell(16, "X"),
+      clickUpViewId: mCell(17, "X"),
+      mondayBoardId: mCell(24, "X"),
+      excel: {
+        azureTenantId: mCell(33, "X"),
+        azureClientId: mCell(34, "X"),
+        hasAzureClientSecret: Boolean(mCell(35, "X")) || Boolean(existing.crm_connection_config?.excel?.hasAzureClientSecret),
+        driveId: mCell(36, "X"),
+        fileId: mCell(37, "X"),
+        worksheetName: mCell(38, "X"),
+        range: mCell(39, "X"),
+        columnRow: mCell(40, "X"),
+        keyHeaders: mCell(41, "X"),
+      },
+    }
     : existing.crm_connection_config || {};
 
   // Portal feature flags (`KeyInfo!B143:B148`)
@@ -1069,15 +1069,15 @@ export function extractTypedKeyInfoFromGrids({
     automation_config: automationConfig,
     key_info_extra: hasAnyGrid
       ? {
-          ...existingExtra,
-          templateVersion: cell(1, "A") || existingExtra.templateVersion || "",
-          setupWarning: cell(9, "D"),
-          currencyRanges: cell(6, "D") || existingExtra.currencyRanges || "",
-          fyStartSerial: typeof rawFyStart === "number" ? rawFyStart : existingExtra.fyStartSerial ?? null,
-          parentTemplateUrl: (extractMasterFields ? mCell(1, "E") : "") || existingExtra.parentTemplateUrl || "",
-          qbTaxRegion: (extractMasterFields ? mCell(5, "X") : "") || existingExtra.qbTaxRegion || "",
-          clientLeadSources,
-        }
+        ...existingExtra,
+        templateVersion: cell(1, "A") || existingExtra.templateVersion || "",
+        setupWarning: cell(9, "D"),
+        currencyRanges: cell(6, "D") || existingExtra.currencyRanges || "",
+        fyStartSerial: typeof rawFyStart === "number" ? rawFyStart : existingExtra.fyStartSerial ?? null,
+        parentTemplateUrl: (extractMasterFields ? mCell(1, "E") : "") || existingExtra.parentTemplateUrl || "",
+        qbTaxRegion: (extractMasterFields ? mCell(5, "X") : "") || existingExtra.qbTaxRegion || "",
+        clientLeadSources,
+      }
       : existingExtra,
     updated_at: new Date().toISOString(),
   };

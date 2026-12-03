@@ -2876,8 +2876,23 @@ export async function checkQuarantinedPLCategories_(clientName, masterSheetId, s
  * Parses P&L / Outgoings header strings like "Jul 26", "July 2026", or ISO dates into "YYYY-MM".
  */
 function parsePLHeaderToMonthKey_(str) {
-  if (!str) return null;
+  if (str === null || str === undefined || str === "") return null;
+  if (typeof str === "number" && Number.isFinite(str) && str > 20000 && str < 80000) {
+    const dt = new Date(Date.UTC(1899, 11, 30) + Math.round(str) * 86400000);
+    if (!Number.isNaN(dt.getTime()) && dt.getUTCFullYear() > 2010) {
+      return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
+    }
+  }
   const s = String(str).trim();
+  if (/^\d{5}(?:\.\d+)?$/.test(s)) {
+    const serial = Number(s);
+    if (serial > 20000 && serial < 80000) {
+      const dt = new Date(Date.UTC(1899, 11, 30) + Math.round(serial) * 86400000);
+      if (!Number.isNaN(dt.getTime()) && dt.getUTCFullYear() > 2010) {
+        return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
+      }
+    }
+  }
   const m = s.match(/^([A-Za-z]{3})[\s\-_]*(\d{2})$/);
   if (m) {
     const monthNames = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];

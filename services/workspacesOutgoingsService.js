@@ -187,7 +187,7 @@ export async function handleCreateOutgoingsVendor(req, res, sheets) {
     return res.status(200).json({ success: true, sheetRow: newRow, vendor: newVendorObj });
   } catch (err) {
     console.error("❌ create_outgoings_vendor error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(err?.statusCode || 500).json({ success: false, error: err.message });
   }
 }
 
@@ -322,7 +322,7 @@ export async function handleUpdateOutgoingsVendor(req, res, sheets) {
     return res.status(200).json({ success: true, sheetRow: rowNum, vendor: updatedVendorObj });
   } catch (err) {
     console.error("❌ update_outgoings_vendor error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(err?.statusCode || 500).json({ success: false, error: err.message });
   }
 }
 
@@ -775,6 +775,7 @@ export async function handleUpdateOutgoingNote(req, res, sheets) {
       blocks,
       topNote,
       isAdmin: Boolean(sessionUser?.isAdmin),
+      canViewSalaries: canViewSalariesAndDividends(sessionUser),
     });
     if (directOut?.handled) {
       const contractorIdentifier = directOut.contractorName
@@ -1102,7 +1103,7 @@ export async function handleUpdateOutgoingNote(req, res, sheets) {
     });
   } catch (err) {
     console.error("❌ update_outgoing_note error:", err);
-    return res.status(500).json({ success: false, error: sessionUser?.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message) });
+    return res.status(err?.statusCode || 500).json({ success: false, error: sessionUser?.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message) });
   }
 }
 
@@ -1162,6 +1163,7 @@ export async function handleUpdateOutgoingNotesBatch(req, res, sheets) {
       clientSheetId: sheetIdClean,
       clientName: clientName || "",
       validUpdates,
+      canViewSalaries: canViewSalariesAndDividends(sessionUser),
     });
     if (directBatchOut?.handled) {
       const bgBatchTasks = logPmaActivity(sheets, {
@@ -1486,7 +1488,7 @@ export async function handleUpdateOutgoingNotesBatch(req, res, sheets) {
     });
   } catch (err) {
     console.error("❌ update_outgoing_notes_batch error:", err);
-    return res.status(500).json({
+    return res.status(err?.statusCode || 500).json({
       success: false,
       error: sessionUser?.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message),
     });
@@ -1517,6 +1519,7 @@ export async function handleSetMakingUpCosZero(req, res, sheets) {
       clientSheetId: sheetIdClean,
       clientName: clientName || "",
       colLetter: cleanColLetter,
+      monthKey: req.body.monthKey || req.body.periodYm || null,
       zero: Boolean(zero),
     });
     if (directCosZero?.handled) {
@@ -1619,7 +1622,7 @@ export async function handleSetMakingUpCosZero(req, res, sheets) {
     });
   } catch (err) {
     console.error("❌ set_making_up_cos_zero error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(err?.statusCode || 500).json({ success: false, error: err.message });
   }
 }
 
@@ -1664,7 +1667,7 @@ export async function handleSetMakingUpCosTarget(req, res, sheets) {
           }
         } catch { }
       }
-      await invalidatePmaClientCache(sheetIdClean, null, ["views"]).catch(() => { });
+      await invalidatePmaClientCache(sheetIdClean, null, ["outgoings", "views", "cash"]).catch(() => { });
       const bgTargetLog = logPmaActivity(sheets, {
         automationCommanderSheetId,
         clientName: directCosTarget.clientName || clientName || "",
@@ -1826,7 +1829,7 @@ export async function handleSetMakingUpCosTarget(req, res, sheets) {
     });
   } catch (err) {
     console.error("❌ set_making_up_cos_target error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(err?.statusCode || 500).json({ success: false, error: err.message });
   }
 }
 

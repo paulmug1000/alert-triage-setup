@@ -644,6 +644,7 @@ function isKnownTextOnlyCell_(tabName, row0, col0) {
     return row0 >= 1 && KNOWN_TEXT_ONLY_CONF_PIPE_COLS.has(col0);
   }
   if (tabName === "Outgoings") {
+    if (row0 === 111 && col0 === 0) return false;
     return (row0 >= 1 && col0 >= 0 && col0 <= 3) || row0 === 299;
   }
   if (tabName === "Salaries") {

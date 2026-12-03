@@ -222,7 +222,7 @@ export async function handleVirtualSheetsCall({
       }
     } else if (
       sheetRole === "recon" &&
-      ctx.reconReadMode === "relational" &&
+      (ctx.reconReadMode === "relational" || ctx.syncOrchestratorMode === "native") &&
       !isFormulaReq
     ) {
       try {
@@ -234,7 +234,23 @@ export async function handleVirtualSheetsCall({
         if (isManagedReconTab(parsed.tabName)) {
           const bundle = await preloadClientRelationalReconBundle(ctx, { source: "db" });
           const reconstructed = reconstructRelationalReconTabFromBundle(bundle, parsed.tabName);
-          if (reconstructed) rec = reconstructed;
+          if (reconstructed) {
+            if (
+              /^\d{4}$/.test(parsed.tabName) &&
+              ctx.financialsReadMode === "relational" &&
+              Array.isArray(reconstructed.values_grid)
+            ) {
+              const {
+                rangeTouchesLiveReconOverlay_,
+                hydrateLiveReconPeriodGridForClient,
+              } = await import("./relationalReconLiveService.js");
+              if (rangeTouchesLiveReconOverlay_(parsed)) {
+                await hydrateLiveReconPeriodGridForClient(ctx, parsed.tabName, reconstructed.values_grid)
+                  .catch((hErr) => console.warn(`[masterEngineService] Live recon get hydration warning (${ctx.clientName}/${parsed.tabName}):`, hErr?.message));
+              }
+            }
+            rec = reconstructed;
+          }
         }
       } catch (relErr) {
         console.warn(`[masterEngineService] Relational recon read fallback for ${ctx.clientName}/${parsed.tabName}:`, relErr?.message);
@@ -654,9 +670,25 @@ export async function handleVirtualSheetsCall({
           const managedTabs = uniqueTabs.filter((t) => isManagedReconTab(t));
           if (managedTabs.length > 0) {
             const bundle = await preloadClientRelationalReconBundle(ctx, { source: "db" });
+            const liveOverlayHelper =
+              ctx.financialsReadMode === "relational"
+                ? await import("./relationalReconLiveService.js")
+                : null;
             for (const t of managedTabs) {
               const reconstructed = reconstructRelationalReconTabFromBundle(bundle, t);
-              if (reconstructed) byTab.set(t, reconstructed);
+              if (reconstructed) {
+                if (
+                  liveOverlayHelper &&
+                  /^\d{4}$/.test(t) &&
+                  Array.isArray(reconstructed.values_grid) &&
+                  parsedList.some((p) => p.parsed.tabName === t && liveOverlayHelper.rangeTouchesLiveReconOverlay_(p.parsed))
+                ) {
+                  await liveOverlayHelper
+                    .hydrateLiveReconPeriodGridForClient(ctx, t, reconstructed.values_grid)
+                    .catch((hErr) => console.warn(`[masterEngineService] Live recon batchGet hydration warning (${ctx.clientName}/${t}):`, hErr?.message));
+                }
+                byTab.set(t, reconstructed);
+              }
             }
           }
         } catch (relErr) {

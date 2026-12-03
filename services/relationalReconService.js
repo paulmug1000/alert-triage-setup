@@ -31,6 +31,10 @@ import { invalidatePmaClientCache } from "./cacheService.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { extractSheetIdFromUrl } from "./sheetsClient.js";
 import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
+import {
+  sanitizeReconTemplateCloneGrid,
+  hydrateLiveReconPeriodGridForClient,
+} from "./relationalReconLiveService.js";
 
 export const RECON_CONFIG_TABS = ["PLAdds", "Data", "KeyInfo", "Template"];
 
@@ -303,7 +307,7 @@ export function parseReconPeriodTab({
     }
   }
 
-  // 3. Breakdowns (Revenue Z4:AR60, Contractors AT4:BL40, Direct Costs AT48:BK75)
+  // 3. Breakdowns (Revenue Z4:AR104, Contractors AT4:BL44, Direct Costs AT48:BK88)
   const extractRangeSlice = (rStart, rEnd, cStart, cEnd) => {
     const out = [];
     for (let r = rStart; r <= rEnd && r < grid.length; r++) {
@@ -317,9 +321,9 @@ export function parseReconPeriodTab({
     return out;
   };
   const breakdownsJson = {
-    revenue: extractRangeSlice(3, 59, 25, 43),
-    contractors: extractRangeSlice(3, 39, 45, 63),
-    directCosts: extractRangeSlice(47, 74, 45, 62),
+    revenue: extractRangeSlice(3, 103, 25, 43),
+    contractors: extractRangeSlice(3, 43, 45, 63),
+    directCosts: extractRangeSlice(47, 87, 45, 62),
   };
 
   // 4. P&L Adds CZ3:DA120 (rows 2..119, cols 103..104)
@@ -3258,7 +3262,13 @@ export async function ensureReconTabExistsDirect({
       grid[0][104] = cleanPlatform;
     }
 
+    sanitizeReconTemplateCloneGrid(grid, cleanTab);
     recomputeReconTabFormulasSync_(grid);
+    if (ctx.financialsReadMode === "relational" || ctx.clientMode === "supabase") {
+      await hydrateLiveReconPeriodGridForClient(ctx, cleanTab, grid).catch((hErr) =>
+        console.warn(`[relationalReconService] New period live hydration warning (${ctx.clientName}/${cleanTab}):`, hErr?.message)
+      );
+    }
     const parsed = parseReconPeriodTab({
       clientId: ctx.clientId,
       clientName: ctx.clientName,

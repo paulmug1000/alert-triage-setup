@@ -34,6 +34,8 @@ import {
   reconstructRelationalTabFromBundle,
   sliceRelationalTabValues,
 } from "./relationalInputsService.js";
+import { preloadClientRelationalJobsBundle } from "./relationalJobsService.js";
+import { hydrateLiveReconPeriodGrid } from "./relationalReconLiveService.js";
 import { loadPersistedOrEvaluateMasterComparisonTab } from "./nativeMasterComparisonService.js";
 
 
@@ -316,9 +318,9 @@ export async function getCashflowReconData({
     `'${reconTabName}'!U3:X16`,
     `'${reconTabName}'!A3:Q200`,
     `'${reconTabName}'!U20:X65`,
-    `'${reconTabName}'!Z4:AR60`,
-    `'${reconTabName}'!AT4:BL40`,
-    `'${reconTabName}'!AT48:BK75`,
+    `'${reconTabName}'!Z4:AR104`,
+    `'${reconTabName}'!AT4:BL44`,
+    `'${reconTabName}'!AT48:BK88`,
     `'${reconTabName}'!CD4:CN60`,
     `'${reconTabName}'!CZ3:DA60`,
     `'KeyInfo'!H12:H21`,
@@ -327,7 +329,7 @@ export async function getCashflowReconData({
     `'${reconTabName}'!CR1:CR2`,
   ];
 
-  const [finPrefetch, prefetchedReconData, prefetchedPlCompRes, prefetchedSalRes] = await Promise.all([
+  const [finPrefetch, prefetchedReconData, prefetchedPlCompRes, salAndInputsPrefetch, prefetchedJobsBundle] = await Promise.all([
     useRelFinReads
       ? (async () => {
         const finGridsRes = await loadRelationalFinancialGrids(sbCtx, ["Cash", "KeyInfo"], {
@@ -379,28 +381,51 @@ export async function getCashflowReconData({
           valueRenderOption: "FORMATTED_VALUE",
         })).catch(() => null)
       : Promise.resolve(null),
-    useRelInputReads && sbCtx?.clientId
-      ? preloadClientRelationalInputsBundle(sbCtx, { includeSalaries: true })
-        .then((inputsBundle) => {
+    (useRelInputReads || (useRelReconReads && useRelFinReads)) && sbCtx?.clientId
+      ? Promise.all([
+        preloadClientRelationalInputsBundle(sbCtx, {
+          includeSalaries: true,
+          includeOutgoings: true,
+          includeOutgNotes: true,
+        }).catch(() => null),
+        !useRelInputReads
+          ? withRetry(() => sheets.spreadsheets.values.batchGet({
+            spreadsheetId: cleanClientSheetId,
+            ranges: ["Salaries!A1:JC3", "Salaries!A304:JC353", "Salaries!A4:JC53"],
+            valueRenderOption: "FORMATTED_VALUE",
+          })).catch(() => null)
+          : Promise.resolve(null),
+      ]).then(([inputsBundle, sheetSalRes]) => {
+        let salRes = sheetSalRes;
+        if (useRelInputReads) {
           const salRec = inputsBundle ? reconstructRelationalTabFromBundle(inputsBundle, "Salaries") : null;
-          if (!salRec) return null;
-          return {
-            data: {
-              valueRanges: [
-                { values: sliceRelationalTabValues(salRec, "Salaries", { startRow0: 0, endRow0: 2, startCol0: 0, endCol0: 262, formatted: true }) },
-                { values: sliceRelationalTabValues(salRec, "Salaries", { startRow0: 303, endRow0: 352, startCol0: 0, endCol0: 262, formatted: true }) },
-                { values: sliceRelationalTabValues(salRec, "Salaries", { startRow0: 3, endRow0: 52, startCol0: 0, endCol0: 262, formatted: true }) },
-              ],
-            },
-          };
-        })
-        .catch(() => null)
+          salRes = salRec
+            ? {
+              data: {
+                valueRanges: [
+                  { values: sliceRelationalTabValues(salRec, "Salaries", { startRow0: 0, endRow0: 2, startCol0: 0, endCol0: 262, formatted: true }) },
+                  { values: sliceRelationalTabValues(salRec, "Salaries", { startRow0: 303, endRow0: 352, startCol0: 0, endCol0: 262, formatted: true }) },
+                  { values: sliceRelationalTabValues(salRec, "Salaries", { startRow0: 3, endRow0: 52, startCol0: 0, endCol0: 262, formatted: true }) },
+                ],
+              },
+            }
+            : null;
+        }
+        return { salRes, inputsBundle };
+      })
       : withRetry(() => sheets.spreadsheets.values.batchGet({
         spreadsheetId: cleanClientSheetId,
         ranges: ["Salaries!A1:JC3", "Salaries!A304:JC353", "Salaries!A4:JC53"],
         valueRenderOption: "FORMATTED_VALUE",
       })).catch(() => null),
+    useRelReconReads && useRelFinReads && sbCtx?.clientId
+      ? preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: false }).catch(() => null)
+      : Promise.resolve(null),
   ]);
+  const prefetchedSalRes = salAndInputsPrefetch && Object.prototype.hasOwnProperty.call(salAndInputsPrefetch, "salRes")
+    ? salAndInputsPrefetch.salRes
+    : salAndInputsPrefetch;
+  const prefetchedInputsBundle = salAndInputsPrefetch?.inputsBundle ?? null;
 
   let cashTabSheetId = 0;
   let rowData = [];
@@ -703,14 +728,32 @@ export async function getCashflowReconData({
         let vRanges = [];
         if (useSqlReconData) {
           reconTabRec = reconstructRelationalReconTabFromBundle(reconBundle, reconTabName);
+          if (reconTabRec?.values_grid && useRelFinReads) {
+            try {
+              hydrateLiveReconPeriodGrid({
+                monthKey: reconTabName,
+                valuesGrid: reconTabRec.values_grid,
+                cashValuesGrid: finPrefetch?.finGridsRes?.tabs?.Cash?.values_grid || [],
+                salariesRollups:
+                  prefetchedInputsBundle?.rollups?._salariesRollups ||
+                  prefetchedInputsBundle?.nbRecord?.salaries_rollups ||
+                  null,
+                jobsBundle: prefetchedJobsBundle,
+                inputsBundle: prefetchedInputsBundle,
+                tenantKeyInfo: finPrefetch?.kiCtx?.tki || null,
+              });
+            } catch (hydrateErr) {
+              console.warn(`[cashflowReconService] Live relational recon hydration warning (${clientName}/${reconTabName}):`, hydrateErr?.message);
+            }
+          }
           const reconKiRec = reconstructRelationalReconTabFromBundle(reconBundle, "KeyInfo");
           vRanges = [
             { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 2, endRow0: 15, startCol0: 20, endCol0: 23, formatted: true }) },
             { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 2, endRow0: 199, startCol0: 0, endCol0: 16, formatted: true }) },
             { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 19, endRow0: 64, startCol0: 20, endCol0: 23, formatted: true }) },
-            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 3, endRow0: 59, startCol0: 25, endCol0: 43, formatted: true }) },
-            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 3, endRow0: 39, startCol0: 45, endCol0: 63, formatted: true }) },
-            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 47, endRow0: 74, startCol0: 45, endCol0: 62, formatted: true }) },
+            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 3, endRow0: 103, startCol0: 25, endCol0: 43, formatted: true }) },
+            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 3, endRow0: 43, startCol0: 45, endCol0: 63, formatted: true }) },
+            { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 47, endRow0: 87, startCol0: 45, endCol0: 62, formatted: true }) },
             { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 3, endRow0: 59, startCol0: 81, endCol0: 91, formatted: true }) },
             { values: sliceReconTabValues(reconTabRec, reconTabName, { startRow0: 2, endRow0: 59, startCol0: 103, endCol0: 104, formatted: true }) },
             { values: sliceReconTabValues(reconKiRec, "KeyInfo", { startRow0: 11, endRow0: 20, startCol0: 7, endCol0: 7, formatted: true }) },
@@ -724,9 +767,9 @@ export async function getCashflowReconData({
             `'${reconTabName}'!U3:X16`,    // [0] Totals (categories U3:X16, excludes U17 Total)
             `'${reconTabName}'!A3:Q200`,   // [1] Bank transactions
             `'${reconTabName}'!U20:X65`,   // [2] Comparisons (includes U59 Non-operating income, U62 Non-operating expenses)
-            `'${reconTabName}'!Z4:AR60`,   // [3] Revenue breakdown
-            `'${reconTabName}'!AT4:BL40`,  // [4] Contractors breakdown
-            `'${reconTabName}'!AT48:BK75`, // [5] Direct costs breakdown
+            `'${reconTabName}'!Z4:AR104`,  // [3] Revenue breakdown
+            `'${reconTabName}'!AT4:BL44`,  // [4] Contractors breakdown
+            `'${reconTabName}'!AT48:BK88`, // [5] Direct costs breakdown
             `'${reconTabName}'!CD4:CN60`,  // [6] Unreconciled items
             `'${reconTabName}'!CZ3:DA60`,  // [7] P&L Adds by account & categories
             `'KeyInfo'!H12:H21`,           // [8] Tracked bank accounts (cash, max 10 rows 12-21)

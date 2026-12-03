@@ -779,7 +779,12 @@ export function computeOutgoingsRollups({
   if (!row118Item) row118Item = (outgoingItems || []).find((r) => r && r.section === "dividend") || null;
 
   const a112 = toNumOrZero(row112Item?.raw_scalars?.["0"] ?? row112Item?.name ?? 0);
-  const del111 = row111Item ? toNumOrZero(row111Item.delivery_pct ?? 1) : 1;
+  const row111HasCustomDel =
+    row111Item?.raw_scalars &&
+    Object.prototype.hasOwnProperty.call(row111Item.raw_scalars, "4") &&
+    !isBlankCell_(row111Item.raw_scalars["4"]) &&
+    !String(row111Item?.custom_formulas?.["4"] || "").trim().startsWith("=");
+  const del111 = a112 === 0 ? 0 : (row111HasCustomDel ? toNumOrZero(row111Item.delivery_pct ?? 1) : 1);
   const del118 = row118Item ? toNumOrZero(row118Item.delivery_pct ?? 0.5) : 0.5;
 
   // Pre-resolve every contractor (R12..R110) and expense (R125..R224) monthly vector once
@@ -1016,8 +1021,26 @@ export function computeOutgoingsRollups({
   }
 
   // Contractors R242, R246, R247 & Other expenses R250 (cash timing across Curr/Next)
-  const vatMult111 = isYes_(row111Item?.vat_applicable) ? 1 + vatRate : 1;
-  const pay111Next = String(row111Item?.payment_timing || "Next").trim() === "Next";
+  const row111HasCustomVat =
+    row111Item?.raw_scalars &&
+    Object.prototype.hasOwnProperty.call(row111Item.raw_scalars, "1") &&
+    !isBlankCell_(row111Item.raw_scalars["1"]) &&
+    !String(row111Item?.custom_formulas?.["1"] || "").trim().startsWith("=");
+  const row111VatYes = a112 === 0 ? false : (row111HasCustomVat ? isYes_(row111Item?.vat_applicable) : true);
+  const row111HasCustomPay =
+    row111Item?.raw_scalars &&
+    Object.prototype.hasOwnProperty.call(row111Item.raw_scalars, "3") &&
+    !isBlankCell_(row111Item.raw_scalars["3"]) &&
+    !String(row111Item?.custom_formulas?.["3"] || "").trim().startsWith("=");
+  const row111PayTiming = a112 === 0 ? "Curr" : (row111HasCustomPay ? String(row111Item.payment_timing || "Next").trim() : "Next");
+  const row111HasCustomInv =
+    row111Item?.raw_scalars &&
+    Object.prototype.hasOwnProperty.call(row111Item.raw_scalars, "2") &&
+    !isBlankCell_(row111Item.raw_scalars["2"]) &&
+    !String(row111Item?.custom_formulas?.["2"] || "").trim().startsWith("=");
+  const row111InvTiming = a112 === 0 ? "Curr" : (row111HasCustomInv ? String(row111Item.invoice_timing || "Curr").trim() : "Curr");
+  const vatMult111 = row111VatYes ? 1 + vatRate : 1;
+  const pay111Next = row111PayTiming === "Next";
   const row111ColFRaw = row111Item?.raw_scalars?.["5"];
   const row111ColF = isBlankCell_(row111ColFRaw) ? 0 : toNumOrZero(row111ColFRaw);
 
@@ -1025,9 +1048,9 @@ export function computeOutgoingsRollups({
   const contr12_111ForCash = [
     ...resolvedContr12_110,
     {
-      vatYes: isYes_(row111Item?.vat_applicable),
-      payTiming: String(row111Item?.payment_timing || "Next").trim(),
-      invTiming: String(row111Item?.invoice_timing || "Curr").trim(),
+      vatYes: row111VatYes,
+      payTiming: row111PayTiming,
+      invTiming: row111InvTiming,
       colF: row111ColF,
       vals: R111.map(toNumOrZero),
     },
@@ -1112,6 +1135,7 @@ export function computeOutgoingsRollups({
     rowValuesBySheetNum,
     contr12_111ForCash,
     exp125_226ForCash,
+    a112,
     del118,
   };
 }

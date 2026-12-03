@@ -10,10 +10,12 @@
  * Usage:
  *   node --env-file=.env.local scripts/repair-wave1-sentinels-and-ghost-notes.mjs
  *   node --env-file=.env.local scripts/repair-wave1-sentinels-and-ghost-notes.mjs --client "Get Better"
- *   node --env-file=.env.local scripts/repair-wave1-sentinels-and-ghost-notes.mjs --apply
+ *   node --env-file=.env.local scripts/repair-wave1-sentinels-and-ghost-notes.mjs --normalize-job-id <uuid> --apply
  */
 
 import { getSupabaseAdmin } from "../services/supabaseClient.js";
+import { resolveSupabaseSheetContext } from "../services/masterEngineCore.js";
+import { commitDirectRelationalProjectionToEngine_ } from "../services/masterEngineRecomputeService.js";
 import { isActiveClientRow, isNoEndDateSentinel } from "../utils/helpers.js";
 
 const argv = process.argv.slice(2);
@@ -23,6 +25,16 @@ const INCLUDE_HUMAN_NOTES = argv.includes("--include-human-notes");
 
 const clientArgIdx = argv.indexOf("--client");
 const FILTER_CLIENT = clientArgIdx !== -1 && argv[clientArgIdx + 1] ? String(argv[clientArgIdx + 1]).trim().toLowerCase() : "";
+
+const NORMALIZE_JOB_IDS = new Set();
+for (let i = 0; i < argv.length; i++) {
+  if (argv[i] === "--normalize-job-id" && argv[i + 1]) {
+    for (const part of String(argv[i + 1]).split(",")) {
+      const clean = part.trim();
+      if (clean) NORMALIZE_JOB_IDS.add(clean);
+    }
+  }
+}
 
 const AUTOMATOR_NOTE_RE =
   /(Auto-set to|Budget adjustment:|updated from Xero|synced with Xero|Days calculated from|updated to match|Moved from|Placeholder|Auto-populated|Send date of stale unsent invoice changed from|Receive date changed from)/i;
@@ -66,11 +78,16 @@ async function main() {
   });
   const targetClientIds = new Set(targetClients.map((c) => c.id));
 
-  const [allJobs, allInvs, allExps] = await Promise.all([
+  const [allJobs, allSeries, allInvs, allExps] = await Promise.all([
     fetchPaged(
       supabase,
       "pulse_jobs",
-      "id, client_id, client_name, tab_type, sheet_row_num, customer_name, job_name, job_type, end_date, no_end_date, raw_scalars"
+      "id, client_id, client_name, tab_type, sheet_row_num, customer_name, job_name, job_type, is_job_costing, end_date, jc_end_date, no_end_date, raw_scalars, retainer_series_id"
+    ),
+    fetchPaged(
+      supabase,
+      "pulse_retainer_series",
+      "id, client_id, client_name, series_name, end_date, no_end_date"
     ),
     fetchPaged(
       supabase,
@@ -85,12 +102,41 @@ async function main() {
   ]);
 
   const jobs = allJobs.filter((j) => targetClientIds.has(j.client_id));
+  const seriesList = allSeries.filter((s) => targetClientIds.has(s.client_id));
   const jobById = new Map(jobs.map((j) => [j.id, j]));
+  const seriesById = new Map(seriesList.map((s) => [s.id, s]));
 
   // Part A: True 31-Dec-50 / 55153 sentinels with no_end_date = false
   const sentinelRepairs = [];
   const excludedNonSentinel2050 = [];
+  const normalizeTargets = [];
+  const sentinelSeriesIdSet = new Set();
+
   for (const j of jobs) {
+    if (NORMALIZE_JOB_IDS.has(j.id)) {
+      const linkedSeries = j.retainer_series_id ? seriesById.get(j.retainer_series_id) : null;
+      if (!j.no_end_date || !isNoEndDateSentinel(j.end_date) || Number(j.raw_scalars?.["38"]) !== 55153 || (linkedSeries && (!linkedSeries.no_end_date || !isNoEndDateSentinel(linkedSeries.end_date)))) {
+        normalizeTargets.push({
+          id: j.id,
+          client_id: j.client_id,
+          client_name: j.client_name,
+          tab_type: j.tab_type,
+          sheet_row_num: j.sheet_row_num,
+          customer_name: j.customer_name,
+          job_name: j.job_name,
+          is_job_costing: Boolean(j.is_job_costing),
+          end_date: j.end_date,
+          no_end_date: Boolean(j.no_end_date),
+          r38: j.raw_scalars?.["38"],
+          raw_scalars: j.raw_scalars || {},
+          retainer_series_id: j.retainer_series_id || null,
+          series_end_date: linkedSeries?.end_date || null,
+          series_no_end_date: linkedSeries ? Boolean(linkedSeries.no_end_date) : null,
+        });
+      }
+      continue;
+    }
+
     if (j.no_end_date) continue;
     const endStr = String(j.end_date || "");
     const r38 = j.raw_scalars?.["38"];
@@ -112,7 +158,9 @@ async function main() {
         job_name: j.job_name,
         end_date: j.end_date,
         r38,
+        retainer_series_id: j.retainer_series_id || null,
       });
+      if (j.retainer_series_id) sentinelSeriesIdSet.add(j.retainer_series_id);
     } else {
       excludedNonSentinel2050.push({
         id: j.id,
@@ -123,6 +171,22 @@ async function main() {
         job_name: j.job_name,
         end_date: j.end_date,
         r38,
+      });
+    }
+  }
+
+  const normalizeSeriesIds = new Set(normalizeTargets.map((n) => n.retainer_series_id).filter(Boolean));
+  const seriesSentinelRepairs = [];
+  for (const s of seriesList) {
+    if (normalizeSeriesIds.has(s.id)) continue;
+    if (s.no_end_date) continue;
+    if (sentinelSeriesIdSet.has(s.id) || isNoEndDateSentinel(s.end_date)) {
+      seriesSentinelRepairs.push({
+        id: s.id,
+        client_id: s.client_id,
+        client_name: s.client_name,
+        series_name: s.series_name,
+        end_date: s.end_date,
       });
     }
   }
@@ -183,6 +247,8 @@ async function main() {
   const ghostExp = classifyGhostSlots(allExps, false);
 
   let appliedSentinelUpdates = 0;
+  let appliedSeriesSentinelUpdates = 0;
+  let appliedNormalizedJobs = 0;
   let appliedGhostInvDeletes = 0;
   let appliedGhostExpDeletes = 0;
   let appliedLayoutDeletes = 0;
@@ -197,6 +263,50 @@ async function main() {
         .in("id", ids);
       if (error) throw new Error(`Failed updating no_end_date batch: ${error.message}`);
       appliedSentinelUpdates += ids.length;
+    }
+
+    for (let i = 0; i < seriesSentinelRepairs.length; i += 100) {
+      const batch = seriesSentinelRepairs.slice(i, i + 100);
+      const ids = batch.map((b) => b.id);
+      const { error } = await supabase
+        .from("pulse_retainer_series")
+        .update({ no_end_date: true })
+        .in("id", ids);
+      if (error) throw new Error(`Failed updating pulse_retainer_series no_end_date batch: ${error.message}`);
+      appliedSeriesSentinelUpdates += ids.length;
+    }
+
+    for (const nt of normalizeTargets) {
+      const nextScalars = { ...(nt.raw_scalars || {}), "38": 55153 };
+      if (nt.is_job_costing) nextScalars["6"] = 55153;
+      const jobPatch = {
+        end_date: "31-Dec-50",
+        no_end_date: true,
+        raw_scalars: nextScalars,
+        ...(nt.is_job_costing ? { jc_end_date: "31-Dec-50" } : {}),
+      };
+      const { error: nJobErr } = await supabase
+        .from("pulse_jobs")
+        .update(jobPatch)
+        .eq("id", nt.id)
+        .eq("client_id", nt.client_id);
+      if (nJobErr) throw new Error(`Failed normalizing job ${nt.id}: ${nJobErr.message}`);
+      appliedNormalizedJobs++;
+
+      if (nt.retainer_series_id) {
+        const { error: nSerErr } = await supabase
+          .from("pulse_retainer_series")
+          .update({ end_date: "31-Dec-50", no_end_date: true })
+          .eq("id", nt.retainer_series_id)
+          .eq("client_id", nt.client_id);
+        if (nSerErr) throw new Error(`Failed normalizing retainer series ${nt.retainer_series_id}: ${nSerErr.message}`);
+      }
+
+      const tabName = nt.tab_type === "pipeline" ? "Pipeline" : "Confirmed";
+      const sbCtx = await resolveSupabaseSheetContext({ clientName: nt.client_name });
+      if (sbCtx?.clientId) {
+        await commitDirectRelationalProjectionToEngine_(sbCtx, [tabName]);
+      }
     }
 
     const deleteGhostBatch = async (table, entityType, items) => {
@@ -236,6 +346,10 @@ async function main() {
       count: sentinelRepairs.length,
       byClient: summarizeByClient(sentinelRepairs),
       sample: sentinelRepairs.slice(0, 5),
+      seriesCount: seriesSentinelRepairs.length,
+      seriesByClient: summarizeByClient(seriesSentinelRepairs),
+      normalizeTargetsCount: normalizeTargets.length,
+      normalizeTargets: normalizeTargets.map(({ raw_scalars, ...rest }) => rest),
       excludedNonSentinel2050Count: excludedNonSentinel2050.length,
       excludedNonSentinel2050: excludedNonSentinel2050,
     },
@@ -258,6 +372,8 @@ async function main() {
     applied: APPLY
       ? {
           noEndDateUpdated: appliedSentinelUpdates,
+          seriesNoEndDateUpdated: appliedSeriesSentinelUpdates,
+          normalizedJobsUpdated: appliedNormalizedJobs,
           ghostInvoicesDeleted: appliedGhostInvDeletes,
           ghostExpensesDeleted: appliedGhostExpDeletes,
           layoutRowsDeleted: appliedLayoutDeletes,

@@ -4191,10 +4191,13 @@ export function buildRelationalSheetRowData(
       const cellVal = rArr[cOffset];
       const strVal = cellVal == null ? "" : String(cellVal);
       const dispVal = formatCellForDisplay("client", tabName, absR, absC, cellVal, grid, notesGrid);
-      const numClean = typeof cellVal === "number" ? cellVal : parseFloat(strVal.replace(/[£$€,\s]/g, ""));
+      const trimmedStr = strVal.trim();
+      const isPctStr = typeof cellVal !== "number" && trimmedStr.endsWith("%");
+      const rawParsedNum = typeof cellVal === "number" ? cellVal : parseFloat(trimmedStr.replace(/[£$€,\s%]/g, ""));
+      const numClean = isPctStr && Number.isFinite(rawParsedNum) ? rawParsedNum / 100 : rawParsedNum;
       const isNumeric =
         typeof cellVal === "number" ||
-        (strVal !== "" && !isNaN(numClean) && /^[-+]?[£$€]?\s*[\d,]+(\.\d+)?%?$/.test(strVal.trim()));
+        (trimmedStr !== "" && !isNaN(numClean) && /^[-+]?[£$€]?\s*[\d,]+(\.\d+)?%?$/.test(trimmedStr));
       const noteKey = `${absR}:${absC}`;
       const noteStr = notesGrid[noteKey] || "";
       const baseEffFmt = { backgroundColor: { red: 1, green: 1, blue: 1 } };

@@ -1719,7 +1719,7 @@ export async function createOutgoingsVendorDirect({
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
 
   const cleanVendorName = String(vendorName || "").trim();
-  if (!cleanVendorName) throw new Error("Contractor name cannot be blank");
+  if (!cleanVendorName) throw Object.assign(new Error("Contractor name cannot be blank"), { statusCode: 400 });
 
   const pctNum = parseFloat(String(deliveryPct !== undefined && deliveryPct !== "" ? deliveryPct : "100").replace(/%/g, ""));
   const pctString = `${Number.isFinite(pctNum) ? Math.max(0, Math.min(100, pctNum)) : 100}%`;
@@ -1736,6 +1736,19 @@ export async function createOutgoingsVendorDirect({
   for (const existing of contractors || []) {
     const exName = String(existing.name || "").trim();
     if (exName && exName.toLowerCase() === cleanVendorName.toLowerCase()) {
+      const rawDel = existing.raw_scalars?.["4"];
+      let formattedDelPct = pctString;
+      if (rawDel !== undefined && rawDel !== null && String(rawDel).trim() !== "") {
+        const s = String(rawDel).trim();
+        if (s.endsWith("%")) {
+          formattedDelPct = s;
+        } else {
+          const n = Number(s);
+          formattedDelPct = Number.isFinite(n) ? `${Math.round((n <= 1 ? n * 100 : n) * 100) / 100}%` : pctString;
+        }
+      } else if (typeof existing.delivery_pct === "number" && Number.isFinite(existing.delivery_pct)) {
+        formattedDelPct = `${Math.round((existing.delivery_pct <= 1 ? existing.delivery_pct * 100 : existing.delivery_pct) * 100) / 100}%`;
+      }
       return {
         handled: true,
         alreadyExisted: true,
@@ -1748,7 +1761,7 @@ export async function createOutgoingsVendorDirect({
           vatFlag: String(existing.vat_applicable || vatFlag || "Yes").trim(),
           invTiming: String(existing.invoice_timing || invTiming || "Next").trim(),
           payTiming: String(existing.payment_timing || payTiming || "Next").trim(),
-          deliveryPct: String(existing.raw_scalars?.["4"] ?? pctString),
+          deliveryPct: formattedDelPct,
           cells: {},
         },
         tenantClient: sbCtx.clientName,
@@ -1900,6 +1913,11 @@ export async function updateOutgoingsVendorDirect({
     colToYm: ymLookups.Outgoings.colToYm,
   });
 
+  const existingYmMap =
+    existing?.monthly_ym_amounts && Object.keys(existing.monthly_ym_amounts).length > 0
+      ? existing.monthly_ym_amounts
+      : convertColMapToYmMap(existing?.monthly_amounts || {}, ymLookups.Outgoings.colToYm);
+
   const payload = {
     client_id: sbCtx.clientId,
     client_name: sbCtx.clientName,
@@ -1914,7 +1932,7 @@ export async function updateOutgoingsVendorDirect({
     is_hidden: cleanVendorName.toLowerCase() === "hide",
     is_system_row: false,
     monthly_amounts: existing?.monthly_amounts || {},
-    monthly_ym_amounts: existing?.monthly_ym_amounts || convertColMapToYmMap(existing?.monthly_amounts || {}, ymLookups.Outgoings.colToYm),
+    monthly_ym_amounts: existingYmMap,
     fy_totals: existing?.fy_totals || {},
     raw_scalars: rawScalars,
     custom_formulas: customFormulas,
@@ -1995,11 +2013,11 @@ export async function setMakingUpCosZeroDirect({
     section: "making_up_cos",
     sort_order: existing?.sort_order ?? 112,
     sheet_row_num: 112,
-    name: existing?.name || String(existing?.raw_scalars?.["0"] || ""),
-    vat_applicable: "No",
-    invoice_timing: "Curr",
-    payment_timing: "Curr",
-    delivery_pct: 0,
+    name: existing?.name !== undefined ? existing.name : String(existing?.raw_scalars?.["0"] ?? ""),
+    vat_applicable: existing?.vat_applicable || "No",
+    invoice_timing: existing?.invoice_timing || "Curr",
+    payment_timing: existing?.payment_timing || "Curr",
+    delivery_pct: existing?.delivery_pct ?? 0,
     is_hidden: false,
     is_system_row: false,
     monthly_amounts: monthlyMap,
@@ -2020,18 +2038,21 @@ export async function setMakingUpCosZeroDirect({
     if (error) throw new Error(`Failed inserting Making up CoS row 112: ${error.message}`);
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], { skipPrimaryRelationalInputsSync: true });
+  const commitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], { skipPrimaryRelationalInputsSync: true });
 
-  // Read recalculated Row 111 directly from Outgoings blueprint
+  // Read recalculated Row 111 (preferring fresh evaluated grid in blueprint_ast/shadow mode)
   let recalculatedAmount = 0;
   let recalculatedFormatted = "£0";
   try {
-    const { data: bp } = await getLiveClientTabGrid_(sbCtx, "Outgoings");
-    const raw111 = bp?.values_grid?.[110]?.[colIdx];
+    let raw111 = commitRes?.grids?.Outgoings?.values?.[110]?.[colIdx];
+    if (raw111 === undefined) {
+      const { data: bp } = await getLiveClientTabGrid_(sbCtx, "Outgoings");
+      raw111 = bp?.values_grid?.[110]?.[colIdx];
+    }
     recalculatedAmount = parseNumericOrDefault_(raw111, 0);
     recalculatedFormatted =
       formatCellForDisplay("client", "Outgoings", 110, colIdx, raw111) ||
-      (recalculatedAmount ? `£${recalculatedAmount.toLocaleString("en-GB")}` : "£0");
+      (recalculatedAmount ? `£${Math.round(recalculatedAmount).toLocaleString("en-GB")}` : "£0");
   } catch { }
 
   return {
@@ -2080,6 +2101,11 @@ export async function setMakingUpCosTargetDirect({
     colToYm: ymLookups.Outgoings.colToYm,
   });
 
+  const existingYmMap =
+    existing?.monthly_ym_amounts && Object.keys(existing.monthly_ym_amounts).length > 0
+      ? existing.monthly_ym_amounts
+      : convertColMapToYmMap(existing?.monthly_amounts || {}, ymLookups.Outgoings.colToYm);
+
   const payload = {
     client_id: sbCtx.clientId,
     client_name: sbCtx.clientName,
@@ -2087,14 +2113,14 @@ export async function setMakingUpCosTargetDirect({
     sort_order: existing?.sort_order ?? 112,
     sheet_row_num: 112,
     name: formattedPct,
-    vat_applicable: "No",
-    invoice_timing: "Curr",
-    payment_timing: "Curr",
-    delivery_pct: 0,
+    vat_applicable: existing?.vat_applicable || "No",
+    invoice_timing: existing?.invoice_timing || "Curr",
+    payment_timing: existing?.payment_timing || "Curr",
+    delivery_pct: existing?.delivery_pct ?? 0,
     is_hidden: false,
     is_system_row: false,
     monthly_amounts: existing?.monthly_amounts || {},
-    monthly_ym_amounts: existing?.monthly_ym_amounts || convertColMapToYmMap(existing?.monthly_amounts || {}, ymLookups.Outgoings.colToYm),
+    monthly_ym_amounts: existingYmMap,
     fy_totals: existing?.fy_totals || {},
     raw_scalars: rawScalars,
     custom_formulas: customFormulas,
@@ -2115,13 +2141,18 @@ export async function setMakingUpCosTargetDirect({
     console.warn("[setMakingUpCosTargetDirect] tenant_key_info sync warning:", e.message)
   );
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], { skipPrimaryRelationalInputsSync: true });
+  const commitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], { skipPrimaryRelationalInputsSync: true });
 
-  // Read recalculated rows 111 & 112 directly from Outgoings blueprint
+  // Read recalculated rows 111 & 112 (preferring fresh evaluated grid in blueprint_ast/shadow mode)
+  const commitOutValues = Array.isArray(commitRes?.grids?.Outgoings?.values) && commitRes.grids.Outgoings.values.length > 111
+    ? commitRes.grids.Outgoings.values
+    : null;
   const { data: bp } = await getLiveClientTabGrid_(sbCtx, "Outgoings", { includeNotes: true });
 
-  const vGrid = Array.isArray(bp?.values_grid) ? bp.values_grid : [];
-  const notesGrid = bp?.notes_grid && typeof bp.notes_grid === "object" ? bp.notes_grid : {};
+  const vGrid = commitOutValues || (Array.isArray(bp?.values_grid) ? bp.values_grid : []);
+  const notesGrid = (commitRes?.grids?.Outgoings?.notes && typeof commitRes.grids.Outgoings.notes === "object" && Object.keys(commitRes.grids.Outgoings.notes).length > 0)
+    ? commitRes.grids.Outgoings.notes
+    : (bp?.notes_grid && typeof bp.notes_grid === "object" ? bp.notes_grid : {});
   const hdrRow = Array.isArray(vGrid[0]) ? vGrid[0] : [];
   const row111 = Array.isArray(vGrid[110]) ? vGrid[110] : [];
   const row112 = Array.isArray(vGrid[111]) ? vGrid[111] : [];
@@ -2140,11 +2171,18 @@ export async function setMakingUpCosTargetDirect({
     } else if (parseMonthYearHeader_(hStr)) {
       const p = parseMonthYearHeader_(hStr);
       dateObj = new Date(Date.UTC(p.year, p.monthIdx, 1));
+    } else {
+      const parsedDate = new Date(hStr);
+      if (!Number.isNaN(parsedDate.getTime()) && parsedDate.getFullYear() > 2020) {
+        dateObj = parsedDate;
+      }
     }
     if (!dateObj) continue;
     const cLetter = colIdxToLetter_(i);
     const val111Num = parseNumericOrDefault_(row111[i], 0);
-    const val111Str = val111Num ? `£${val111Num.toLocaleString("en-GB")}` : "£0";
+    const val111Str =
+      formatCellForDisplay("client", "Outgoings", 110, i, row111[i]) ||
+      (val111Num ? `£${Math.round(val111Num).toLocaleString("en-GB")}` : "£0");
     const raw112 = String(row112[i] ?? "").trim();
     makingUpCosCells[cLetter] = {
       amount: val111Num,
@@ -2265,11 +2303,14 @@ export async function syncOutgoingsContractorEntriesForCells_(supabase, sbCtx, y
   }
   const accCostFkByExtId = new Map();
   if (candidateAppIds.size > 0) {
-    const { data: accRows } = await supabase
-      .from("accounting_direct_costs")
-      .select("id, external_id")
-      .eq("client_id", sbCtx.clientId)
-      .in("external_id", [...candidateAppIds]);
+    const { data: accRows, error: accErr } = await fetchAllPagedRows(() =>
+      supabase
+        .from("accounting_direct_costs")
+        .select("id, external_id")
+        .eq("client_id", sbCtx.clientId)
+        .order("id", { ascending: true })
+    );
+    if (accErr) throw new Error(`Failed loading accounting_direct_costs FKs: ${accErr.message}`);
     for (const r of accRows || []) {
       const k = String(r.external_id || "").trim().toLowerCase();
       if (k) accCostFkByExtId.set(k, r.id);
@@ -2284,6 +2325,17 @@ export async function syncOutgoingsContractorEntriesForCells_(supabase, sbCtx, y
       .eq("sheet_row_num", p.rowNum)
       .eq("sheet_col_idx", p.colIdx);
     if (delErr) throw new Error(`Failed clearing contractor entries row ${p.rowNum} col ${p.colIdx}: ${delErr.message}`);
+
+    const resolvedPeriodYm = ymLookups?.Outgoings?.colToYm?.get(p.colIdx) || "";
+    if (p.outgoingItemId && resolvedPeriodYm) {
+      const { error: delItemErr } = await supabase
+        .from("pulse_contractor_entries")
+        .delete()
+        .eq("client_id", sbCtx.clientId)
+        .eq("outgoing_item_id", p.outgoingItemId)
+        .eq("period_ym", resolvedPeriodYm);
+      if (delItemErr) throw new Error(`Failed clearing contractor entries item ${p.outgoingItemId} ym ${resolvedPeriodYm}: ${delItemErr.message}`);
+    }
 
     const cleanNote = String(p.noteStr || "");
     if (!cleanNote.trim()) continue;
@@ -2314,7 +2366,7 @@ async function recomputeMakingUpCosNotesForCols_(supabase, sbCtx, ymLookups, tou
   const uniqueCols = [...new Set((touchedColIndices || []).filter((c) => OUTGOINGS_MONTHLY_COL_SET.has(c)))];
   if (uniqueCols.length === 0) return { updatedCosCells: {}, cosNoteChanged: false };
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings", "OutgNotes"], {
+  const commitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings", "OutgNotes"], {
     notesChangedTabs: ["Outgoings"],
     deferBackgroundRecompute: true,
     skipPrimaryRelationalInputsSync: true,
@@ -2332,24 +2384,30 @@ async function recomputeMakingUpCosNotesForCols_(supabase, sbCtx, ymLookups, tou
   ]);
   if (rErr || !row111?.id) return { updatedCosCells: {}, cosNoteChanged: false };
 
-  const headerRow = Array.isArray(bp?.values_grid?.[0]) ? bp.values_grid[0] : [];
+  const commitOutValues =
+    Array.isArray(commitRes?.grids?.Outgoings?.values) && commitRes.grids.Outgoings.values.length > 110
+      ? commitRes.grids.Outgoings.values
+      : null;
+  const headerRow = Array.isArray((commitOutValues || bp?.values_grid)?.[0]) ? (commitOutValues || bp?.values_grid)[0] : [];
   const row111Notes = row111.cell_notes && typeof row111.cell_notes === "object" ? { ...row111.cell_notes } : {};
-  const cosInvTiming = row111.invoice_timing || "Curr";
-  const cosPayTiming = row111.payment_timing || "Curr";
+  const cosInvTiming = commitOutValues?.[110]?.[2] ?? row111.invoice_timing ?? "Curr";
+  const cosPayTiming = commitOutValues?.[110]?.[3] ?? row111.payment_timing ?? "Curr";
   const updatedCosCells = {};
   const cellPayloads = [];
   let cosNoteChanged = false;
 
   for (const colIdx of uniqueCols) {
     const colLetter = colIdxToLetter_(colIdx);
-    const raw111Amt = bp?.values_grid?.[110]?.[colIdx] ?? row111.monthly_amounts?.[String(colIdx)] ?? 0;
+    const raw111Amt = commitOutValues?.[110]?.[colIdx] ?? bp?.values_grid?.[110]?.[colIdx] ?? row111.monthly_amounts?.[String(colIdx)] ?? 0;
     const cosVal = parseNumericOrDefault_(raw111Amt, 0);
     const existingCosNote = String(row111Notes[String(colIdx)] || "");
     const hCellStr = formatOutgoingsHeaderLabel_(headerRow, colIdx, ymLookups?.Outgoings?.colToYm?.get(colIdx) || "");
 
     updatedCosCells[colLetter] = {
       amount: cosVal,
-      formatted: cosVal ? `£${cosVal.toLocaleString("en-GB")}` : "£0",
+      formatted:
+        formatCellForDisplay("client", "Outgoings", 110, colIdx, raw111Amt) ||
+        (cosVal ? `£${Math.round(cosVal).toLocaleString("en-GB")}` : "£0"),
     };
 
     const newCosNote = buildUpdatedCosNote_(
@@ -2592,6 +2650,7 @@ export async function updateOutgoingNoteDirect({
   blocks,
   topNote,
   isAdmin = false,
+  canViewSalaries = true,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
@@ -2610,6 +2669,20 @@ export async function updateOutgoingNoteDirect({
     });
     if (anchor?.rowNum) rowNum = anchor.rowNum;
     if (anchor?.entityUuid) resolvedUuid = anchor.entityUuid;
+  }
+
+  if (!Number.isNaN(rowNum)) {
+    if (!canViewSalaries && ((rowNum >= 115 && rowNum <= 123) || (rowNum >= 230 && rowNum <= 238))) {
+      throw Object.assign(new Error("Forbidden: Access to salary and dividend rows is restricted."), { statusCode: 403 });
+    }
+    const isEditableRow =
+      rowNum === 111 ||
+      (rowNum >= 13 && rowNum <= 110) ||
+      (rowNum >= 126 && rowNum <= 224) ||
+      ((rowNum === 118 || rowNum === 119) && canViewSalaries);
+    if (!isEditableRow) {
+      throw Object.assign(new Error("Selected row is not editable."), { statusCode: 400 });
+    }
   }
 
   const colIdx = resolveMonthlyColIdx_(periodYm || colLetter, ymLookups.Outgoings.ymToCol);
@@ -2636,8 +2709,8 @@ export async function updateOutgoingNoteDirect({
   const existingNote = String(existing.cell_notes?.[String(colIdx)] || "");
   const prevNoteBlocks = existingNote ? (parseOutgoingsNotePartsLocal_(existingNote).blocks || []) : [];
   const prevAppIds = prevNoteBlocks
-    .filter((b) => b?.appId && !isPlaceholderExpense(b.appId, b.description, b.status))
-    .map((b) => String(b.appId).trim());
+    .map((b) => String(b?.appId || b?.transactionId || "").trim())
+    .filter(Boolean);
   let finalTopNote = typeof topNote === "string" ? topNote.trim() : "";
   if (topNote === undefined) {
     finalTopNote = parseOutgoingsNotePartsLocal_(existingNote).topNote;
@@ -2684,27 +2757,47 @@ export async function updateOutgoingNoteDirect({
           .eq("client_id", sbCtx.clientId)
           .eq("sheet_row_num", 112)
           .maybeSingle();
+        const m112 = resolveSemanticMonthlyColMap_(row112, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
+        const f112 = row112?.custom_formulas && typeof row112.custom_formulas === "object" ? { ...row112.custom_formulas } : {};
+        applyNormalizedCellWrite_(m112, f112, String(colIdx), "Outgoings", 111, colIdx, "ZERO");
+        const s112 = splitEntityFormulasAndNotes({
+          entityType: "outgoing_item",
+          record: { custom_formulas: f112, cell_notes: row112?.cell_notes || {} },
+          tabName: "Outgoings",
+          colToYm: ymLookups.Outgoings.colToYm,
+        });
+        const row112Payload = {
+          client_id: sbCtx.clientId,
+          client_name: sbCtx.clientName,
+          section: "making_up_cos",
+          sort_order: row112?.sort_order ?? 112,
+          sheet_row_num: 112,
+          name: row112?.name !== undefined ? row112.name : String(row112?.raw_scalars?.["0"] ?? ""),
+          vat_applicable: row112?.vat_applicable || "No",
+          invoice_timing: row112?.invoice_timing || "Curr",
+          payment_timing: row112?.payment_timing || "Curr",
+          delivery_pct: row112?.delivery_pct ?? 0,
+          is_hidden: false,
+          is_system_row: false,
+          monthly_amounts: m112,
+          monthly_ym_amounts: convertColMapToYmMap(m112, ymLookups.Outgoings.colToYm),
+          fy_totals: row112?.fy_totals || {},
+          raw_scalars: row112?.raw_scalars || {},
+          custom_formulas: f112,
+          cell_notes: row112?.cell_notes || {},
+          field_formulas: s112.fieldFormulas,
+          field_notes: s112.fieldNotes,
+        };
         if (row112?.id) {
-          const m112 = resolveSemanticMonthlyColMap_(row112, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
-          const f112 = row112.custom_formulas && typeof row112.custom_formulas === "object" ? { ...row112.custom_formulas } : {};
-          applyNormalizedCellWrite_(m112, f112, String(colIdx), "Outgoings", 111, colIdx, "ZERO");
-          const s112 = splitEntityFormulasAndNotes({
-            entityType: "outgoing_item",
-            record: { custom_formulas: f112, cell_notes: row112.cell_notes || {} },
-            tabName: "Outgoings",
-            colToYm: ymLookups.Outgoings.colToYm,
-          });
-          await supabase
+          const { error: u112Err } = await supabase
             .from("pulse_outgoing_items")
-            .update({
-              monthly_amounts: m112,
-              monthly_ym_amounts: convertColMapToYmMap(m112, ymLookups.Outgoings.colToYm),
-              custom_formulas: f112,
-              field_formulas: s112.fieldFormulas,
-              field_notes: s112.fieldNotes,
-            })
+            .update(row112Payload)
             .eq("id", row112.id)
             .eq("client_id", sbCtx.clientId);
+          if (u112Err) throw new Error(`Failed updating Making up CoS row 112 ZERO: ${u112Err.message}`);
+        } else {
+          const { error: i112Err } = await supabase.from("pulse_outgoing_items").insert(row112Payload);
+          if (i112Err) throw new Error(`Failed inserting Making up CoS row 112 ZERO: ${i112Err.message}`);
         }
       }
     } else {
@@ -2770,9 +2863,9 @@ export async function updateOutgoingNoteDirect({
 
   const newAppIds = blocks !== undefined
     ? resolvedBlocks
-      .filter((b) => b?.appId && !isPlaceholderExpense(b.appId, b.description, b.status))
-      .map((b) => String(b.appId).trim())
-    : prevAppIds;
+      .map((b) => String(b?.appId || b?.transactionId || "").trim())
+      .filter(Boolean)
+    : [];
   const newAppIdsLower = new Set(newAppIds.map((id) => id.toLowerCase()));
   const removedAppIds = blocks !== undefined
     ? prevAppIds.filter((id) => !newAppIdsLower.has(id.toLowerCase()))
@@ -2800,54 +2893,100 @@ export async function updateOutgoingNotesBatchDirect({
   clientSheetId,
   clientName,
   validUpdates = [],
+  canViewSalaries = true,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
   if (!Array.isArray(validUpdates) || validUpdates.length === 0) {
-    return { handled: true, success: true, updatedCount: 0, updatedCosCells: {}, clientName: sbCtx.clientName, masterSheetId: sbCtx.masterSheetId };
+    return { handled: true, success: true, updatedCount: 0, updatedCosCells: {}, assignedAppIds: [], removedAppIds: [], clientName: sbCtx.clientName, masterSheetId: sbCtx.masterSheetId };
   }
 
   const supabase = getSupabaseAdmin();
   const ymLookups = await loadClientYmLookups_(sbCtx, supabase);
   const rowNums = [...new Set(validUpdates.map((u) => Number(u.sheetRow)).filter((n) => Number.isInteger(n)))];
+  const uuidList = [
+    ...new Set(
+      validUpdates
+        .map((u) => String(u.outgoingItemUuid || "").trim())
+        .filter((id) => id && UUID_REGEX.test(id))
+    ),
+  ];
 
-  const [{ data: existingRows, error: fetchErr }, { data: bp }, { computeOutgoingsDefaultDates_ }] = await Promise.all([
-    supabase.from("pulse_outgoing_items").select("*").eq("client_id", sbCtx.clientId).in("sheet_row_num", rowNums),
+  const [byRowRes, byUuidRes, { data: bp }, { computeOutgoingsDefaultDates_ }] = await Promise.all([
+    rowNums.length > 0
+      ? supabase.from("pulse_outgoing_items").select("*").eq("client_id", sbCtx.clientId).in("sheet_row_num", rowNums)
+      : Promise.resolve({ data: [], error: null }),
+    uuidList.length > 0
+      ? supabase.from("pulse_outgoing_items").select("*").eq("client_id", sbCtx.clientId).in("id", uuidList)
+      : Promise.resolve({ data: [], error: null }),
     getLiveClientTabGrid_(sbCtx, "Outgoings"),
     import("./workspaces.js"),
   ]);
-  if (fetchErr) throw new Error(`Failed loading Outgoings batch rows: ${fetchErr.message}`);
+  if (byRowRes.error) throw new Error(`Failed loading Outgoings batch rows: ${byRowRes.error.message}`);
+  if (byUuidRes.error) throw new Error(`Failed loading Outgoings batch rows by UUID: ${byUuidRes.error.message}`);
 
   const headerRow = Array.isArray(bp?.values_grid?.[0]) ? bp.values_grid[0] : [];
-  const byRow = new Map((existingRows || []).map((r) => [Number(r.sheet_row_num), r]));
+  const byRow = new Map((byRowRes.data || []).map((r) => [Number(r.sheet_row_num), r]));
+  const byUuid = new Map((byUuidRes.data || []).map((r) => [r.id, r]));
+
+  // Pre-validate & deduplicate resolved updates BEFORE any DB inserts (no partial leaks!)
+  const resolvedQueueMap = new Map();
+  const pendingMissingRows = new Map();
+
+  for (const u of validUpdates) {
+    const colIdx = resolveMonthlyColIdx_(u.periodYm || u.colLetter, ymLookups.Outgoings.ymToCol);
+    if (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx)) continue;
+
+    let rec = null;
+    const uIdStr = String(u.outgoingItemUuid || "").trim();
+    if (uIdStr && UUID_REGEX.test(uIdStr)) {
+      rec = byUuid.get(uIdStr) || null;
+    }
+    const parsedFallbackRow = u.sheetRow !== null && u.sheetRow !== undefined && String(u.sheetRow).trim() !== ""
+      ? parseInt(u.sheetRow, 10)
+      : NaN;
+    if (!rec && Number.isInteger(parsedFallbackRow)) {
+      rec = byRow.get(parsedFallbackRow) || null;
+    }
+
+    const effRowNum = rec && Number.isInteger(Number(rec.sheet_row_num)) ? Number(rec.sheet_row_num) : parsedFallbackRow;
+    if (!Number.isInteger(effRowNum)) continue;
+
+    if (!canViewSalaries && ((effRowNum >= 115 && effRowNum <= 123) || (effRowNum >= 230 && effRowNum <= 238))) {
+      throw Object.assign(new Error("Forbidden: Access to salary and dividend rows is restricted."), { statusCode: 403 });
+    }
+    const isBatchEditable =
+      (effRowNum >= 13 && effRowNum <= 110) ||
+      (effRowNum >= 126 && effRowNum <= 224) ||
+      ((effRowNum === 118 || effRowNum === 119) && canViewSalaries);
+    if (!isBatchEditable) continue;
+
+    if (!rec?.id && !pendingMissingRows.has(effRowNum)) {
+      pendingMissingRows.set(effRowNum, u.contractorName || "");
+    }
+
+    const dedupeKey = `${rec?.id || `r:${effRowNum}`}:${colIdx}`;
+    resolvedQueueMap.set(dedupeKey, { u, colIdx, rec, effRowNum });
+  }
+
+  for (const [missingRowNum, fallbackName] of pendingMissingRows.entries()) {
+    if (!byRow.has(missingRowNum)) {
+      const created = await ensureOutgoingItemRowDirect_(supabase, sbCtx, missingRowNum, fallbackName);
+      if (created?.id) byRow.set(missingRowNum, created);
+    }
+  }
+
   const touched = new Map();
   const entryPayloads = [];
   const touchedCosColIndices = new Set();
   const batchPrevAppIds = [];
   const batchAssignedAppIds = [];
+  let appliedCount = 0;
 
-  for (const u of validUpdates) {
-    const colIdx = resolveMonthlyColIdx_(u.periodYm || u.colLetter, ymLookups.Outgoings.ymToCol);
-    if (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx)) continue;
-    let rec = null;
-    if (u.outgoingItemUuid && UUID_REGEX.test(String(u.outgoingItemUuid))) {
-      rec = (existingRows || []).find((r) => r.id === u.outgoingItemUuid) || null;
-      if (!rec) {
-        const { data: directRec } = await supabase
-          .from("pulse_outgoing_items")
-          .select("*")
-          .eq("client_id", sbCtx.clientId)
-          .eq("id", u.outgoingItemUuid)
-          .maybeSingle();
-        if (directRec?.id) rec = directRec;
-      }
-    }
-    if (!rec) rec = byRow.get(Number(u.sheetRow));
-    if (!rec?.id) {
-      rec = await ensureOutgoingItemRowDirect_(supabase, sbCtx, Number(u.sheetRow), u.contractorName || "");
-      if (rec?.id) byRow.set(Number(u.sheetRow), rec);
-    }
-    if (!rec?.id) return { handled: false };
+  for (const entry of resolvedQueueMap.values()) {
+    const { u, colIdx, effRowNum } = entry;
+    const rec = entry.rec || byRow.get(effRowNum) || null;
+    if (!rec?.id) continue;
 
     let st = touched.get(rec.id);
     if (!st) {
@@ -2883,38 +3022,37 @@ export async function updateOutgoingNotesBatchDirect({
     const prevCellNote = String(st.cell_notes?.[String(colIdx)] || "");
     if (prevCellNote) {
       for (const pb of parseOutgoingsNotePartsLocal_(prevCellNote).blocks || []) {
-        if (pb?.appId && !isPlaceholderExpense(pb.appId, pb.description, pb.status)) {
-          batchPrevAppIds.push(String(pb.appId).trim());
-        }
+        const prevId = String(pb?.appId || pb?.transactionId || "").trim();
+        if (prevId) batchPrevAppIds.push(prevId);
       }
     }
 
     const noteStr = formatOutgoingsNoteBlocksLocal_(u.topNote || "", resolvedBlocks, { blankLineBeforeBlocks: false, normalizeDates: true });
     for (const nb of resolvedBlocks) {
-      if (nb?.appId && !isPlaceholderExpense(nb.appId, nb.description, nb.status)) {
-        batchAssignedAppIds.push(String(nb.appId).trim());
-      }
+      const nextId = String(nb?.appId || nb?.transactionId || "").trim();
+      if (nextId) batchAssignedAppIds.push(nextId);
     }
     const cellTotal = resolvedBlocks
       .filter((b) => !String(b?.appId || "").startsWith("UNRECON-GAP"))
       .reduce((sum, b) => sum + (parseFloat(b?.amount) || 0), 0);
 
-    applyNormalizedCellWrite_(st.monthly_amounts, st.custom_formulas, String(colIdx), "Outgoings", Number(u.sheetRow) - 1, colIdx, cellTotal || "");
+    applyNormalizedCellWrite_(st.monthly_amounts, st.custom_formulas, String(colIdx), "Outgoings", effRowNum - 1, colIdx, cellTotal || "");
     if (noteStr) st.cell_notes[String(colIdx)] = noteStr;
     else delete st.cell_notes[String(colIdx)];
 
-    if (Number(u.sheetRow) >= 13 && Number(u.sheetRow) <= 111) {
+    if (effRowNum >= 13 && effRowNum <= 111) {
       entryPayloads.push({
         outgoingItemId: rec.id,
-        rowNum: Number(u.sheetRow),
+        rowNum: effRowNum,
         colIdx,
         noteStr,
         customFormula: "",
       });
     }
-    if (Number(u.sheetRow) >= 13 && Number(u.sheetRow) <= 110) {
+    if (effRowNum >= 13 && effRowNum <= 110) {
       touchedCosColIndices.add(colIdx);
     }
+    appliedCount++;
   }
 
   await Promise.all(
@@ -2953,13 +3091,15 @@ export async function updateOutgoingNotesBatchDirect({
     cosNoteChanged = Boolean(cosRes.cosNoteChanged);
   }
 
-  if (!didRunCosProjection || cosNoteChanged) {
-    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings", "OutgNotes"], {
-      notesChangedTabs: ["Outgoings"],
-      skipPrimaryRelationalInputsSync: true,
-    });
-  } else {
-    scheduleBackgroundClientRecompute_(sbCtx);
+  if (appliedCount > 0) {
+    if (!didRunCosProjection || cosNoteChanged) {
+      await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings", "OutgNotes"], {
+        notesChangedTabs: ["Outgoings"],
+        skipPrimaryRelationalInputsSync: true,
+      });
+    } else {
+      scheduleBackgroundClientRecompute_(sbCtx);
+    }
   }
 
   const assignedAppIdSetLower = new Set(batchAssignedAppIds.map((id) => id.toLowerCase()));
@@ -2968,7 +3108,7 @@ export async function updateOutgoingNotesBatchDirect({
   return {
     handled: true,
     success: true,
-    updatedCount: validUpdates.length,
+    updatedCount: appliedCount,
     updatedCosCells,
     assignedAppIds: [...new Set(batchAssignedAppIds)],
     removedAppIds,
@@ -3030,11 +3170,21 @@ export async function writeOutgoingsExpenseDirect({
   if (matchedItem) {
     sheetRow = Number(matchedItem.sheet_row_num);
   } else {
-    const nextBlankRow = lastFilledRow + 1;
-    if (lastFilledRow < 12 || nextBlankRow > 110) {
+    const minCandidateRow = Math.max(13, lastFilledRow + 1);
+    if (lastFilledRow < 12 || minCandidateRow > 110) {
       throw new Error(`No existing row for "${categoryName}" and no blank rows available in contractor section (rows 13-110)`);
     }
-    sheetRow = nextBlankRow;
+    const candidateBlank = byRow.get(minCandidateRow) || null;
+    if (candidateBlank?.id && !String(candidateBlank.name || "").trim()) {
+      sheetRow = minCandidateRow;
+    } else {
+      try {
+        const [allocated] = await allocateSheetRowsAtomic(sbCtx, "outgoings", 1, minCandidateRow, 110);
+        sheetRow = allocated;
+      } catch {
+        throw new Error(`No existing row for "${categoryName}" and no blank rows available in contractor section (rows 13-110)`);
+      }
+    }
     isNewVendor = true;
     const existingBlank = byRow.get(sheetRow) || null;
     const rawScalars = {};
@@ -3046,6 +3196,12 @@ export async function writeOutgoingsExpenseDirect({
     applyNormalizedCellWrite_(rawScalars, customFormulas, "3", "Outgoings", r0, 3, "Next");
     applyNormalizedCellWrite_(rawScalars, customFormulas, "4", "Outgoings", r0, 4, "100%");
     applyNormalizedCellWrite_(rawScalars, customFormulas, "5", "Outgoings", r0, 5, "100%");
+    const blankSplit = splitEntityFormulasAndNotes({
+      entityType: "outgoing_item",
+      record: { custom_formulas: customFormulas, cell_notes: existingBlank?.cell_notes || {} },
+      tabName: "Outgoings",
+      colToYm: ymLookups.Outgoings.colToYm,
+    });
     const basePayload = {
       client_id: sbCtx.clientId,
       client_name: sbCtx.clientName,
@@ -3065,8 +3221,8 @@ export async function writeOutgoingsExpenseDirect({
       raw_scalars: rawScalars,
       custom_formulas: customFormulas,
       cell_notes: existingBlank?.cell_notes || {},
-      field_formulas: {},
-      field_notes: {},
+      field_formulas: blankSplit.fieldFormulas,
+      field_notes: blankSplit.fieldNotes,
     };
     if (existingBlank?.id) {
       const { data: upd, error: uErr } = await supabase.from("pulse_outgoing_items").update(basePayload).eq("id", existingBlank.id).select("*").single();
@@ -3422,14 +3578,21 @@ export async function updatePartPaidDateDirect({
       if (Number.isNaN(rowNum)) rowNum = parseInt(coordMatch[2], 10);
       if (Number.isNaN(colIdx)) colIdx = colLetterToNum(coordMatch[1].toUpperCase()) - 1;
     }
-    if ((!resolvedUuid || Number.isNaN(colIdx)) && appId) {
+    if ((Number.isNaN(rowNum) || Number.isNaN(colIdx)) && appId) {
       const { data: ceRows } = await supabase
         .from("pulse_contractor_entries")
-        .select("outgoing_item_id, period_ym, sheet_row_num, sheet_col_idx")
+        .select("outgoing_item_id, period_ym, sheet_row_num, sheet_col_idx, status")
         .eq("client_id", sbCtx.clientId)
         .eq("external_app_id", String(appId).trim())
-        .limit(5);
-      const ceMatch = (ceRows || []).find((r) => r?.outgoing_item_id);
+        .limit(20);
+      const candidates = (ceRows || []).filter((r) => r?.outgoing_item_id);
+      const ceMatch =
+        (!Number.isNaN(rowNum) &&
+          candidates.find((r) => Number(r.sheet_row_num) === rowNum && String(r.status || "").toLowerCase().includes("balance"))) ||
+        (!Number.isNaN(rowNum) && candidates.find((r) => Number(r.sheet_row_num) === rowNum)) ||
+        candidates.find((r) => String(r.status || "").toLowerCase().includes("balance")) ||
+        candidates[0] ||
+        null;
       if (ceMatch) {
         if (!resolvedUuid) resolvedUuid = ceMatch.outgoing_item_id;
         if (Number.isNaN(rowNum) && Number.isInteger(Number(ceMatch.sheet_row_num))) {
@@ -3608,11 +3771,13 @@ export async function provisionPlCategoryInOutgoingsDirect({
       vatSetting = hasVat ? "Yes" : "No";
     }
   } else if (masterSheetId && resolvedMasterCtx?.masterMode === "supabase") {
-    const { data: jnls } = await supabase
-      .from("accounting_direct_costs")
-      .select("account_name, description, vat_amount")
-      .eq("client_id", sbCtx.clientId)
-      .limit(500);
+    const { data: jnls } = await fetchAllPagedRows(() =>
+      supabase
+        .from("accounting_direct_costs")
+        .select("account_name, description, vat_amount")
+        .eq("client_id", sbCtx.clientId)
+        .order("id", { ascending: true })
+    );
     const matchingTxns = (jnls || []).filter((r) => {
       const acc = String(r.account_name || "").replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
       const desc = String(r.description || "").toLowerCase();
@@ -3626,7 +3791,29 @@ export async function provisionPlCategoryInOutgoingsDirect({
 
   let computedPL = null;
   const outHeaders = prefetched?.outHeaders || bp?.values_grid?.[0] || [];
-  const templateRow = prefetched?.templateRow || bp?.formulas_grid?.[125] || bp?.values_grid?.[125] || [];
+  let templateRow = Array.isArray(prefetched?.templateRow) && prefetched.templateRow.length > 0 ? prefetched.templateRow : null;
+  if (!templateRow) {
+    const hasBpFormulas =
+      Array.isArray(bp?.formulas_grid?.[125]) &&
+      bp.formulas_grid[125].some((v) => typeof v === "string" && v.trim().startsWith("="));
+    if (hasBpFormulas) {
+      templateRow = bp.formulas_grid[125];
+    } else {
+      const r126Formulas = rowMap.get(126)?.custom_formulas && typeof rowMap.get(126).custom_formulas === "object"
+        ? rowMap.get(126).custom_formulas
+        : {};
+      templateRow = new Array(50).fill("");
+      for (const [k, v] of Object.entries(r126Formulas)) {
+        const ci = parseInt(k, 10);
+        if (Number.isInteger(ci) && ci >= 0 && ci < 60 && typeof v === "string" && v.trim().startsWith("=")) {
+          templateRow[ci] = v;
+        }
+      }
+      if (!String(templateRow[19] || "").trim().startsWith("=")) templateRow[19] = "=SUM(G126:R126)";
+      if (!String(templateRow[34] || "").trim().startsWith("=")) templateRow[34] = "=SUM(V126:AG126)";
+      if (!String(templateRow[49] || "").trim().startsWith("=")) templateRow[49] = "=SUM(AK126:AV126)";
+    }
+  }
   if (masterSheetId && Array.isArray(outHeaders) && outHeaders.length > 0 && Array.isArray(templateRow)) {
     let plAppRows = prefetched?.plAppRows ?? null;
     let plCompRows = prefetched?.plCompRows ?? null;
@@ -3640,6 +3827,16 @@ export async function provisionPlCategoryInOutgoingsDirect({
           }
         } catch { }
       }
+      if (plAppRows === null) {
+        try {
+          const { preloadClientRelationalMasterBundle, buildBaseRawMasterTabsFromBundle } = await import("./relationalMasterService.js");
+          const mBundle = await preloadClientRelationalMasterBundle(resolvedMasterCtx, { source: "db", tabs: ["PLFromApp"] });
+          const rawTabs = mBundle ? buildBaseRawMasterTabsFromBundle(mBundle, ["PLFromApp"]) : null;
+          if (Array.isArray(rawTabs?.PLFromApp) && rawTabs.PLFromApp.length > 0) {
+            plAppRows = rawTabs.PLFromApp;
+          }
+        } catch { }
+      }
       if ((plAppRows === null || plCompRows === null) && !resolvedMasterCtx.gridStorageRetired) {
         const [plAppRec, plCompRec] = await Promise.all([
           plAppRows === null ? getOrLoadVirtualTabGrid_(resolvedMasterCtx, "master", "PLFromApp").catch(() => null) : null,
@@ -3649,6 +3846,7 @@ export async function provisionPlCategoryInOutgoingsDirect({
         if (plCompRows === null) plCompRows = plCompRec?.values_grid || [];
       }
       if (plAppRows === null) plAppRows = [];
+      if (plCompRows === null) plCompRows = [];
     }
     if (Array.isArray(plAppRows) && Array.isArray(plCompRows)) {
       try {
@@ -3665,6 +3863,8 @@ export async function provisionPlCategoryInOutgoingsDirect({
   const rawScalars = {};
   const customFormulas = {};
   const monthlyAmounts = {};
+  const fyTotals = existingRow?.fy_totals && typeof existingRow.fy_totals === "object" ? { ...existingRow.fy_totals } : {};
+  const OUTG_FY_COL_TO_IDX = { 19: "1", 34: "2", 49: "3" };
 
   const metaCells = [sanitizeFormulaInput(cleanName), vatSetting, "Curr", "Curr", isDeliveryExpense ? "100%" : "0%", "100%"];
   metaCells.forEach((v, c) => {
@@ -3674,8 +3874,16 @@ export async function provisionPlCategoryInOutgoingsDirect({
     for (let i = 0; i < computedPL.rowValues.length; i++) {
       const c = 6 + i;
       const val = computedPL.rowValues[i];
-      if (OUTGOINGS_MONTHLY_COL_SET.has(c) || c >= 6) {
+      if (OUTGOINGS_MONTHLY_COL_SET.has(c)) {
         applyNormalizedCellWrite_(monthlyAmounts, customFormulas, String(c), "Outgoings", r0, c, val);
+      } else if (OUTG_FY_COL_TO_IDX[c]) {
+        const fyKey = OUTG_FY_COL_TO_IDX[c];
+        if (typeof val === "string" && val.trim().startsWith("=")) {
+          customFormulas[String(c)] = val.trim();
+          delete customFormulas[`fg:${c}`];
+        } else if (val !== "" && val !== null && val !== undefined) {
+          fyTotals[fyKey] = val;
+        }
       }
     }
   }
@@ -3702,7 +3910,7 @@ export async function provisionPlCategoryInOutgoingsDirect({
     is_system_row: false,
     monthly_amounts: monthlyAmounts,
     monthly_ym_amounts: convertColMapToYmMap(monthlyAmounts, ymLookups.Outgoings.colToYm),
-    fy_totals: existingRow?.fy_totals || {},
+    fy_totals: fyTotals,
     raw_scalars: rawScalars,
     custom_formulas: customFormulas,
     cell_notes: existingRow?.cell_notes || {},
@@ -3719,7 +3927,7 @@ export async function provisionPlCategoryInOutgoingsDirect({
   }
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], {
-    deferBackgroundRecompute: true,
+    deferBackgroundRecompute: resolvedMasterCtx?.masterMode === "supabase",
     skipPrimaryRelationalInputsSync: true,
   });
 

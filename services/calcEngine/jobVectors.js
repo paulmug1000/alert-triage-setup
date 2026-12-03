@@ -1379,6 +1379,9 @@ export function computeContractorCashScheduleFromEntries({
           netAmount: netAmt,
           grossAmount: grossRounded,
           paySerial,
+          status: String(blk.status || "").trim(),
+          recSerial: parseDateToExcelSerial(blk.received_date),
+          isSingleBlock: false,
         });
       }
     } else if (structuredBlocks.length === 1) {
@@ -1392,6 +1395,9 @@ export function computeContractorCashScheduleFromEntries({
         ? Number(blkAmtRaw)
         : toNum_(outgCellRaw, 0);
       const grossRounded = round2_(netAmt * vatMult);
+      const recSerial =
+        parseDateToExcelSerial(blk.received_date) ??
+        (mInfo ? eomonthSerial(mInfo.startSerial, 0) : null);
       scheduleEntries.push({
         outgoingRowNum: rowNum,
         contractorName: item.name,
@@ -1401,6 +1407,9 @@ export function computeContractorCashScheduleFromEntries({
         netAmount: netAmt,
         grossAmount: grossRounded,
         paySerial,
+        status: String(blk.status || "").trim(),
+        recSerial,
+        isSingleBlock: true,
       });
     } else {
       // Pure text/note cell without `{App ID:...}` -> pay date is blank -> OutgNotes C123 returns ""

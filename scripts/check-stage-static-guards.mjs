@@ -46,6 +46,7 @@ const SERVER_ONLY_IMPORTS = [
   "supabaseClient",
   "relationalFinancialViewHelper",
   "relationalReconService",
+  "relationalReconLiveService",
   "relationalFinancialsService",
   "relationalInputsService",
   "relationalJobsService",

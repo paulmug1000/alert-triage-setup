@@ -1131,6 +1131,7 @@ export async function recalculateClientPureRelational({
   // 8. Sync calculated system Outgoings rows (`111` Making up CoS, `225` Recharged forecast, `226` Recharged recovery)
   let systemOutgoingRowsUpdated = 0;
   const sysOutUpdates = [];
+  const a112Num = Number(result.outgoingsResult?.a112) || 0;
   for (const sysRowNum of [111, 225, 226]) {
     const item = (inputs.outgoingItems || []).find((it) => Number(it?.sheet_row_num) === sysRowNum);
     const arr36 = result.outgoingsResult?.[`R${sysRowNum}`];
@@ -1161,19 +1162,79 @@ export async function recalculateClientPureRelational({
         if (ymStr) nextYmMap[ymStr] = nextVal;
       }
     }
+
+    let extraMetaPatch = null;
+    if (sysRowNum === 111) {
+      const prevRaw = item.raw_scalars && typeof item.raw_scalars === "object" ? item.raw_scalars : {};
+      const nextRaw = { ...prevRaw };
+      let targetMeta;
+      if (a112Num === 0) {
+        targetMeta = {
+          name: "",
+          vat_applicable: "No",
+          invoice_timing: "Curr",
+          payment_timing: "Curr",
+          delivery_pct: 0,
+        };
+        nextRaw["0"] = "";
+        nextRaw["1"] = "";
+        nextRaw["2"] = "";
+        nextRaw["3"] = "";
+        nextRaw["4"] = "";
+      } else {
+        const pctDisplay = Math.round(a112Num * 100 * 1000) / 1000;
+        const targetName = `Making up CoS to ${pctDisplay}%`;
+        targetMeta = {
+          name: targetName,
+          vat_applicable: "Yes",
+          invoice_timing: "Curr",
+          payment_timing: "Next",
+          delivery_pct: 1,
+        };
+        nextRaw["0"] = targetName;
+        nextRaw["1"] = "Yes";
+        nextRaw["2"] = "Curr";
+        nextRaw["3"] = "Next";
+        nextRaw["4"] = 1;
+      }
+      const metaChanged =
+        String(item.name || "") !== targetMeta.name ||
+        String(item.vat_applicable || "") !== targetMeta.vat_applicable ||
+        String(item.invoice_timing || "") !== targetMeta.invoice_timing ||
+        String(item.payment_timing || "") !== targetMeta.payment_timing ||
+        Math.abs((Number(item.delivery_pct) || 0) - targetMeta.delivery_pct) > 1e-9 ||
+        ["0", "1", "2", "3", "4"].some((k) => prevRaw[k] !== nextRaw[k]);
+      if (metaChanged) {
+        changed = true;
+        extraMetaPatch = { ...targetMeta, raw_scalars: nextRaw };
+      }
+    }
+
     if (changed) {
-      sysOutUpdates.push({ id: item.id, monthly_amounts: nextColMap, monthly_ym_amounts: nextYmMap });
+      const updObj = {
+        id: item.id,
+        monthly_amounts: nextColMap,
+        monthly_ym_amounts: nextYmMap,
+        ...(extraMetaPatch || {}),
+      };
+      sysOutUpdates.push(updObj);
+      Object.assign(item, {
+        monthly_amounts: nextColMap,
+        monthly_ym_amounts: nextYmMap,
+        ...(extraMetaPatch || {}),
+      });
     }
   }
   if (sysOutUpdates.length > 0) {
     const sysRes = await Promise.all(
-      sysOutUpdates.map((u) =>
-        supabase
+      sysOutUpdates.map((u) => {
+        const { id: _id, ...fields } = u;
+        return supabase
           .from("pulse_outgoing_items")
-          .update({ monthly_amounts: u.monthly_amounts, monthly_ym_amounts: u.monthly_ym_amounts, updated_at: nowIso })
+          .update({ ...fields, updated_at: nowIso })
           .eq("id", u.id)
-          .eq("client_id", clientId)
-      )
+          .eq("client_id", clientId);
+      })
     );
     const sysErr = sysRes.find((r) => r.error)?.error;
     if (sysErr) throw new Error(`pulse_outgoing_items system row update failed: ${sysErr.message}`);

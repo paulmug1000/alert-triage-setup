@@ -37,6 +37,11 @@ const {
   dismissNewBankTransactions,
 } = await import("../../services/cashflowReconService.js");
 const { ensureReconTabExists } = await import("../../services/reconTabService.js");
+const {
+  hydrateLiveReconPeriodGrid,
+  sanitizeReconTemplateCloneGrid,
+} = await import("../../services/relationalReconLiveService.js");
+const { utcYmdToSerial } = await import("../../services/calcEngine/jobVectors.js");
 
 test.after(async () => {
   try {
@@ -1056,4 +1061,357 @@ test("enrichUnreconciledItemPredictions with isNonCash=true predicts P&L categor
     assert.equal(it.vatApplies, "Yes");
     assert.equal(it.isPlSuggested, true);
   }
+});
+
+test("Live relational recon hydration replaces stale 2025 Template comparisons with live Cash + Salaries R73/R74/R75", () => {
+  const nov25Serial = utcYmdToSerial(2025, 11, 1); // 45962
+  const nov26Serial = utcYmdToSerial(2026, 11, 1); // 46327
+  const apr25Serial = utcYmdToSerial(2025, 4, 1); // 45748
+
+  const grid = Array.from({ length: 65 }, () => []);
+  grid[0][0] = nov25Serial; // Stale A1 from Template
+  // U3:X16 actuals (net = in - out)
+  grid[2][20] = "Revenue"; grid[2][23] = 86287.11;
+  grid[3][20] = "Outgoings"; grid[3][23] = -7681.44;
+  grid[4][20] = "Contractors"; grid[4][23] = -22246.82;
+  grid[5][20] = "Direct costs"; grid[5][23] = 0;
+  grid[6][20] = "Dividends"; grid[6][23] = -7000;
+  grid[7][20] = "Salaries"; grid[7][23] = -12915.24;
+  grid[8][20] = "PAYE"; grid[8][23] = -5483.06;
+  grid[9][20] = "Pension"; grid[9][23] = -513.66;
+  grid[10][20] = "Transfer"; grid[10][23] = -941.25;
+  grid[11][20] = "Corp tax"; grid[11][23] = 0;
+  grid[12][20] = "VAT"; grid[12][23] = -16258.75;
+  grid[13][20] = "Non-operating income"; grid[13][23] = 500;
+  grid[14][20] = "Non-operating expenses"; grid[14][23] = -125;
+
+  // Stale 2025 Template U20:X65 snapshot
+  grid[20][22] = "Cashflow"; grid[20][23] = "Above";
+  grid[21][20] = "Revenue:"; grid[21][22] = 16632.88; grid[21][23] = 0;
+  grid[22][23] = -16632.88;
+  grid[24][20] = "Salaries total:"; grid[24][22] = 7694.58; grid[24][23] = 0;
+  grid[25][23] = -7694.58;
+  grid[27][21] = "Payroll"; grid[27][22] = 6122.23; grid[27][23] = 0;
+  grid[28][23] = -6122.23;
+  grid[29][21] = "PAYE"; grid[29][22] = 1436.66; grid[29][23] = 0;
+  grid[30][23] = -1436.66;
+  grid[31][21] = "Pension"; grid[31][22] = 135.69; grid[31][23] = 0;
+  grid[32][23] = -135.69;
+  grid[52][20] = "Corp tax + VAT:"; grid[52][22] = 6261.58; grid[52][23] = 0;
+  grid[53][20] = "(Compared to Transfer amount)"; grid[53][23] = -6261.58;
+  grid[58][20] = "Non-operating income:"; grid[58][22] = 10; grid[58][23] = 0;
+  grid[59][23] = -10;
+  grid[61][20] = "Non-operating expenses:"; grid[61][22] = 20; grid[61][23] = 0;
+  grid[62][23] = -20;
+
+  const cashValuesGrid = Array.from({ length: 30 }, () => []);
+  cashValuesGrid[0][1] = apr25Serial;
+  cashValuesGrid[0][20] = nov26Serial;
+  cashValuesGrid[5][0] = "Confirmed cash incoming"; cashValuesGrid[5][20] = 86287.11;
+  cashValuesGrid[7][0] = "Salaries outgoing"; cashValuesGrid[7][20] = -19278.02;
+  cashValuesGrid[9][0] = "Dividends as salary outgoing"; cashValuesGrid[9][20] = -7000;
+  cashValuesGrid[11][0] = "Contractors outgoing"; cashValuesGrid[11][20] = -23426.63;
+  cashValuesGrid[13][0] = "Direct costs outgoing"; cashValuesGrid[13][20] = 0;
+  cashValuesGrid[15][0] = "Other expenses outgoing"; cashValuesGrid[15][20] = -11276.63;
+  cashValuesGrid[18][0] = "Corporation tax"; cashValuesGrid[18][20] = -9166;
+  cashValuesGrid[20][0] = "VAT"; cashValuesGrid[20][20] = -8414.17;
+  cashValuesGrid[23][0] = "Non-operating income"; cashValuesGrid[23][20] = 500;
+  cashValuesGrid[25][0] = "Non-operating expenses"; cashValuesGrid[25][20] = -100;
+
+  const salCol19 = String(11 + 19 * 7);
+  const salariesRollups = {
+    rows: {
+      "0": { [salCol19]: nov26Serial },
+      "72": { [salCol19]: 13281.3 },
+      "73": { [salCol19]: 5483.06 },
+      "74": { [salCol19]: 513.66 },
+    },
+  };
+
+  hydrateLiveReconPeriodGrid({
+    monthKey: "2611",
+    valuesGrid: grid,
+    cashValuesGrid,
+    salariesRollups,
+    tenantKeyInfo: { fy_start_date: apr25Serial, vat_rate: 0.2 },
+  });
+
+  assert.equal(grid[0][0], nov26Serial);
+  assert.equal(grid[24][22], 19278.02);
+  assert.equal(grid[24][23], 18911.96);
+  assert.equal(grid[25][23], -366.06);
+  assert.equal(grid[27][22], 13281.3);
+  assert.equal(grid[27][23], 12915.24);
+  assert.equal(grid[28][23], -366.06);
+  assert.equal(grid[29][22], 5483.06);
+  assert.equal(grid[29][23], 5483.06);
+  assert.equal(grid[30][23], 0);
+  assert.equal(grid[31][22], 513.66);
+  assert.equal(grid[31][23], 513.66);
+  assert.equal(grid[32][23], 0);
+  assert.equal(grid[53][20], "(Compared to Transfer amount)", "Row 54 label must be preserved");
+  assert.equal(grid[53][23], -16638.92);
+  assert.equal(grid[58][22], 500);
+  assert.equal(grid[58][23], 500);
+  assert.equal(grid[59][23], 0);
+  assert.equal(grid[61][22], 100);
+  assert.equal(grid[61][23], 125);
+  assert.equal(grid[62][23], 25);
+});
+
+test("Live relational recon hydration builds Revenue (>56 rows), Contractors (OutgNotes sorted), Direct costs & clears stale #N/A / Matched IDs", () => {
+  const apr25Serial = utcYmdToSerial(2025, 4, 1);
+  const grid = Array.from({ length: 110 }, () => []);
+  // Seed stale Template rows with #N/A and stale Matched? IDs
+  grid[4][31] = "99";
+  grid[4][34] = "#N/A";
+  grid[4][41] = 1;
+  grid[4][42] = "Matched";
+  grid[4][51] = "88";
+  grid[4][54] = "Stale Nov 25 Contractor";
+  grid[48][54] = "Stale Nov 25 Direct Cost";
+  // Live bank transactions in A3:Q
+  grid[2] = ["", 46340, "Main Bank", "Client 1", "Inv 1", "", "INV-1", "", "", 1200, "", "", "", "", "", "", "Revenue"];
+  grid[3] = ["", 46341, "Main Bank", "Builder Co", "Nov Bill", "", "BILL-1", "", 600, "", "", "", "", "", "", "", "Contractors"];
+  grid[4][1] = 46342;
+  grid[4][3] = "Print Shop";
+  grid[4][8] = 240;
+  grid[4][16] = "Direct costs";
+
+  // Build 62 confirmed jobs (tests >56 row capacity up to 100 rows) + 1 retainer child row + 1 direct cost
+  const confirmedJobs = [];
+  const invoices = [];
+  for (let i = 1; i <= 62; i++) {
+    const jid = `job-${i}`;
+    confirmedJobs.push({
+      id: jid,
+      tab_type: "confirmed",
+      sheet_row_num: i + 1,
+      customer_name: `Customer ${i}`,
+      job_name: `Project ${i}`,
+      job_type: "Project",
+      vat_applicable: "Yes",
+      revenue: 1000,
+      direct_costs: 0,
+      start_date: "2026-11-01",
+      end_date: "2026-11-30",
+      raw_cells: [],
+    });
+    invoices.push({
+      job_id: jid,
+      row_offset: 0,
+      slot_index: 0,
+      amount: 1000,
+      invoice_ref: `INV-${i}`,
+      send_date: "2026-11-05",
+      days_to_pay: 5,
+      status: "Paid",
+      raw_cells: [],
+    });
+  }
+  // Retainer parent + child row (child row must emit blank type)
+  confirmedJobs.push({
+    id: "ret-1",
+    tab_type: "confirmed",
+    sheet_row_num: 70,
+    customer_name: "Retainer Co",
+    job_name: "Monthly Retainer",
+    job_type: "Retainer",
+    vat_applicable: "No",
+    revenue: 500,
+    direct_costs: 200,
+    start_date: "2026-11-01",
+    end_date: "2026-12-31",
+    raw_cells: [],
+  });
+  invoices.push({
+    job_id: "ret-1",
+    row_offset: 1,
+    slot_index: 0,
+    amount: 500,
+    invoice_ref: "RET-1",
+    send_date: "2026-11-01",
+    days_to_pay: 10,
+    status: "Sent",
+    raw_cells: [],
+  });
+  const expenses = [
+    {
+      job_id: "ret-1",
+      row_offset: 1,
+      slot_index: 0,
+      description: "Subcontractor Print",
+      amount: 200,
+      vat_applicable: "Yes",
+      received_date: "2026-11-10",
+      days_to_pay: 5,
+      status: "Paid",
+      raw_cells: [],
+    },
+  ];
+
+  const outgoingItems = [
+    {
+      id: "outg-13",
+      sheet_row_num: 13,
+      name: "Contractor A",
+      vat_applicable: "Yes",
+      monthly_ym_amounts: { "2026-10": 1000, "2026-11": 500 },
+    },
+  ];
+  const contractorEntries = [
+    {
+      outgoing_item_id: "outg-13",
+      sheet_row_num: 13,
+      period_ym: "2026-11",
+      block_order: 0,
+      external_app_id: "APP-LATE-REC",
+      amount: 500,
+      status: "Paid",
+      received_date: "2026-11-20",
+      payment_date: "2026-11-25",
+      description: "Later Rec Entry",
+    },
+    {
+      outgoing_item_id: "outg-13",
+      sheet_row_num: 13,
+      period_ym: "2026-10",
+      block_order: 0,
+      external_app_id: "APP-EARLY-REC",
+      amount: 1000,
+      status: "Paid",
+      received_date: "2026-10-31",
+      payment_date: "2026-11-15",
+      description: "",
+    },
+  ];
+
+  hydrateLiveReconPeriodGrid({
+    monthKey: "2611",
+    valuesGrid: grid,
+    cashValuesGrid: [[ "", apr25Serial ]],
+    jobsBundle: { confirmedJobs, invoices, expenses, retainerPeriods: [] },
+    inputsBundle: { outgoingItems, contractorEntries },
+    tenantKeyInfo: { fy_start_date: apr25Serial, vat_rate: 0.2 },
+  });
+
+  // Bank sides hydrated & stale Matched? IDs cleared
+  assert.equal(grid[4][26], "Client 1");
+  assert.equal(grid[4][31], "");
+  assert.equal(grid[4][46], "Builder Co");
+  assert.equal(grid[4][51], "");
+  assert.equal(grid[48][46], "Print Shop");
+
+  // Revenue Pulse: 62 projects + 1 retainer child = 63 rows (> 56 row old cap!)
+  assert.equal(grid[4][34], "Customer 1");
+  assert.equal(grid[65][34], "Customer 62");
+  assert.equal(grid[66][34], "Retainer Co");
+  assert.equal(grid[66][36], "", "Retainer child row Type must be blank");
+  assert.equal(grid[66][41], 63);
+  assert.equal(grid[4][42], "", "Stale Matched? must be cleared");
+
+  // Contractors Pulse: sorted ascending by rec_date (Oct 31 before Nov 20), description fallback to contractorName
+  assert.equal(grid[4][56], "Contractor A");
+  assert.equal(grid[4][57], "APP-EARLY-REC");
+  assert.equal(grid[4][58], 1200);
+  assert.equal(grid[5][56], "Later Rec Entry");
+  assert.equal(grid[5][57], "APP-LATE-REC");
+  assert.equal(grid[5][58], 600);
+
+  // Direct Costs Pulse: row 49 (r0 = 48)
+  assert.equal(grid[48][54], "Retainer Co");
+  assert.equal(grid[48][56], "Subcontractor Print");
+  assert.equal(grid[48][57], "", "Retainer child row Type/Ref must be blank");
+  assert.equal(grid[48][58], 240);
+
+  // Also verify preloadClientRelationalJobsBundle shape (`jobsByTab.Confirmed`, `invoicesByJobId`, `expensesByJobId`, `relLookup`)
+  const bundleShapeGrid = Array.from({ length: 110 }, () => []);
+  const invByJob = new Map();
+  for (const inv of invoices) {
+    if (!invByJob.has(inv.job_id)) invByJob.set(inv.job_id, []);
+    invByJob.get(inv.job_id).push(inv);
+  }
+  const expByJob = new Map();
+  for (const exp of expenses) {
+    if (!expByJob.has(exp.job_id)) expByJob.set(exp.job_id, []);
+    expByJob.get(exp.job_id).push(exp);
+  }
+  hydrateLiveReconPeriodGrid({
+    monthKey: "2611",
+    valuesGrid: bundleShapeGrid,
+    cashValuesGrid: [["", apr25Serial]],
+    jobsBundle: {
+      jobsByTab: { Confirmed: confirmedJobs },
+      invoicesByJobId: invByJob,
+      expensesByJobId: expByJob,
+      retainerPeriodsByJobId: new Map(),
+      relLookup: {},
+    },
+    inputsBundle: { outgoingItems, contractorEntries },
+    tenantKeyInfo: { fy_start_date: apr25Serial, vat_rate: 0.2 },
+  });
+  assert.equal(bundleShapeGrid[4][34], "Customer 1");
+  assert.equal(bundleShapeGrid[66][34], "Retainer Co");
+  assert.equal(bundleShapeGrid[48][54], "Retainer Co");
+});
+
+test("ensureReconTabExistsDirect sanitizes stale Template comparisons/breakdowns and sets exact A1 serial with zero Sheets calls", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture({ includeTabHeaders: true });
+  const nov25Serial = utcYmdToSerial(2025, 11, 1);
+  const dec26Serial = utcYmdToSerial(2026, 12, 1);
+
+  const tplGrid = Array.from({ length: 65 }, () => []);
+  tplGrid[0][0] = nov25Serial;
+  tplGrid[20][22] = "Cashflow"; tplGrid[20][23] = "Above";
+  tplGrid[24][20] = "Salaries total:"; tplGrid[24][22] = 7694.58; tplGrid[24][23] = 0;
+  tplGrid[25][23] = -7694.58;
+  tplGrid[27][21] = "Payroll"; tplGrid[27][22] = 6122.23; tplGrid[27][23] = 0;
+  tplGrid[4][34] = "Stale Nov 25 Customer";
+  tplGrid[4][38] = 3600;
+  fixture.tables.pulse_recon_configs[0].template_meta = { values_grid: tplGrid, notes_grid: {} };
+
+  // Seed Dec 26 Cash & Salaries data in fixture
+  const dec26CashCol = 21; // m=20 (Apr 25 + 20 months = Dec 26)
+  const cashSalariesRow = fixture.tables.pulse_cashflow_lines.find((r) => r.line_label === "Salaries outgoing");
+  if (cashSalariesRow) {
+    cashSalariesRow.monthly_values[dec26CashCol - 1] = -18873.8;
+  }
+  const salCol20 = String(11 + 20 * 7);
+  fixture.tables.pulse_nb_to_find[0].salaries_rollups.rows["0"][salCol20] = dec26Serial;
+  fixture.tables.pulse_nb_to_find[0].salaries_rollups.rows["72"] = { [salCol20]: 12717.8 };
+  fixture.tables.pulse_nb_to_find[0].salaries_rollups.rows["73"] = { [salCol20]: 5881.46 };
+  fixture.tables.pulse_nb_to_find[0].salaries_rollups.rows["74"] = { [salCol20]: 274.54 };
+
+  invalidateSheetContextCache();
+  invalidateClientRelationalReconCache();
+  const { rawSheets, supabase } = resetOfflineHarness({
+    supabaseSeed: fixture.tables,
+    supabaseOptions: { strictSchema: true },
+    sheetsOptions: { emulateUserEnteredCoercion: true },
+  });
+  rawSheets.__failNext({ method: "*", error: new Error("FATAL: Google Sheets called during ensureReconTabExists") });
+
+  const createRes = await ensureReconTabExists({
+    reconSheetId: fixture.reconSheetId,
+    tabName: "2612",
+    clientName: fixture.clientName,
+  });
+  assert.equal(createRes.created, true);
+  assert.equal(rawSheets.__calls.length, 0);
+
+  const p2612 = supabase.__getRows("bank_recon_periods").find((p) => p.month_key === "2612");
+  assert.ok(p2612, "2612 period row must exist");
+  assert.equal(p2612.period_frame?.headerRows?.[0]?.[0], dec26Serial);
+  const payrollComp = (p2612.comparisons_json || []).find((r) => r.cells?.[1] === "Payroll");
+  assert.equal(payrollComp?.cells?.[2], 12717.8);
+  const staleRev = (p2612.breakdowns_json?.revenue || []).slice(1).find((r) => r.cells?.[9] === "Stale Nov 25 Customer");
+  assert.equal(staleRev, undefined, "Stale Template revenue row must be cleared");
+
+  // Also test sanitizeReconTemplateCloneGrid directly
+  const cloneTest = Array.from({ length: 10 }, () => []);
+  cloneTest[0][0] = nov25Serial;
+  cloneTest[4][34] = "Stale";
+  sanitizeReconTemplateCloneGrid(cloneTest, "2612");
+  assert.equal(cloneTest[0][0], dec26Serial);
+  assert.equal(cloneTest[4][34], "");
 });

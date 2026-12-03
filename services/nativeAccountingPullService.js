@@ -36,6 +36,7 @@ import {
   invalidateClientRelationalMasterCache,
   reconcileClientMasterIngestionFromGrids,
   syncMasterIngestionRowsAdaptive_,
+  relinkAccountingForeignKeysForClient_,
 } from "./relationalMasterService.js";
 import { preloadClientRelationalJobsBundle } from "./relationalJobsService.js";
 import {
@@ -1419,6 +1420,9 @@ export async function pullNativeAccountingInvoices(ctx, options = {}) {
         selectColsSemantic: "id, source_record_key",
         selectColsLegacy: "id, sheet_row_num",
       });
+      await relinkAccountingForeignKeysForClient_(supabase, ctx.clientId, { domains: ["inv"] }).catch((fkErr) => {
+        console.warn(`[nativeAccountingPull] Invoice FK relink warning (${ctx.clientName}):`, fkErr?.message);
+      });
       await saveConnectorConfigPatch(ctx, {
         inv_headers: nextGrid[0] || NATIVE_INVOICE_DEFAULT_HEADERS,
       });
@@ -2492,6 +2496,9 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
         staleKeyFnLegacy: (r) => String(r.sheet_row_num),
         selectColsSemantic: "id, source_record_key",
         selectColsLegacy: "id, sheet_row_num",
+      });
+      await relinkAccountingForeignKeysForClient_(supabase, ctx.clientId, { domains: ["dir"] }).catch((fkErr) => {
+        console.warn(`[nativeAccountingPull] Direct cost FK relink warning (${ctx.clientName}):`, fkErr?.message);
       });
     }
 

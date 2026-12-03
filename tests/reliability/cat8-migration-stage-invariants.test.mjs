@@ -2171,3 +2171,150 @@ test("Cat8.14: Blueprint-free custom formulas (Confirmed/Pipeline, Salaries, NBt
   assert.equal(reconNb.valuesGrid[7]?.[0], "Use targets?", "NBtoFind A8 defaulted");
   assert.equal(reconNb.valuesGrid[10]?.[0], "Use budget for revenue targets?", "NBtoFind A11 defaulted");
 });
+
+test("Cat8.15: relinkAccountingForeignKeysForClient_ supports dryRun preview, repairs stale expense FKs, links unlinked invoice FKs, preserves placeholders, and is idempotent", async () => {
+  const { relinkAccountingForeignKeysForClient_ } = await import("../../services/relationalMasterService.js");
+  const f = buildPureRelationalPhase9TenantFixture({ includeTabHeaders: true });
+
+  const dc1Id = makeSyntheticUuid(8151);
+  const dc2Id = makeSyntheticUuid(8152);
+  const ai1Id = makeSyntheticUuid(8153);
+  const expStaleId = makeSyntheticUuid(8154);
+  const expDanglingId = makeSyntheticUuid(8155);
+  const expPlaceholderId = makeSyntheticUuid(8156);
+  const invUnlinkedId = makeSyntheticUuid(8157);
+  const jobId = f.tables.pulse_jobs[0].id;
+
+  f.tables.accounting_direct_costs = [
+    {
+      id: dc1Id,
+      client_id: f.clientId,
+      client_name: f.clientName,
+      external_id: "7466",
+      sheet_row_num: 8,
+      net_amount: 2200,
+      vat_amount: 0,
+    },
+    {
+      id: dc2Id,
+      client_id: f.clientId,
+      client_name: f.clientName,
+      external_id: "7459",
+      sheet_row_num: 9,
+      net_amount: 1012,
+      vat_amount: 0,
+    },
+  ];
+  f.tables.pulse_job_expenses = [
+    {
+      id: expStaleId,
+      client_id: f.clientId,
+      client_name: f.clientName,
+      job_id: jobId,
+      accounting_direct_cost_id: dc1Id, // stale: points to 7466 instead of 7459
+      external_app_id: "7459",
+      is_placeholder: false,
+      amount: 1012,
+      description: "Lucidity 7459",
+      raw_cells: ["Lucidity 7459", 1012, "No", "28-Oct-26", 30, "Paid", "7459"],
+    },
+    {
+      id: expDanglingId,
+      client_id: f.clientId,
+      client_name: f.clientName,
+      job_id: jobId,
+      accounting_direct_cost_id: dc1Id, // dangling/mismatched: external_app_id 9999 not in accounting_direct_costs
+      external_app_id: "9999",
+      is_placeholder: false,
+      amount: 500,
+      description: "Missing 9999",
+      raw_cells: ["Missing 9999", 500, "No", "28-Oct-26", 30, "Received", "9999"],
+    },
+    {
+      id: expPlaceholderId,
+      client_id: f.clientId,
+      client_name: f.clientName,
+      job_id: jobId,
+      accounting_direct_cost_id: null,
+      external_app_id: "7466",
+      is_placeholder: true,
+      amount: 0,
+      description: "PLACE-EXP-1",
+      raw_cells: ["PLACE-EXP-1", 0, "No", "", 30, "Planned", "7466"],
+    },
+  ];
+  f.tables.accounting_invoices = [
+    {
+      id: ai1Id,
+      client_id: f.clientId,
+      client_name: f.clientName,
+      invoice_number: "6577-1",
+      record_kind: "invoice",
+      sheet_row_num: 2,
+      sub_total: 2500,
+      tax_total: 500,
+    },
+  ];
+  f.tables.pulse_job_invoices = [
+    {
+      id: invUnlinkedId,
+      client_id: f.clientId,
+      client_name: f.clientName,
+      job_id: jobId,
+      accounting_invoice_id: null,
+      invoice_ref: "6577-1",
+      is_placeholder: false,
+      amount: 2500,
+      status: "Sent",
+      raw_cells: [2500, "6577-1", "1-May-26", 30, "Sent", 0, ""],
+    },
+  ];
+
+  const { supabase } = makeStrictHarness(f);
+
+  // 1. dryRun: true previews exact counts without mutating DB
+  const dryRes = await relinkAccountingForeignKeysForClient_(supabase, f.clientId, {
+    domains: ["inv", "dir"],
+    dryRun: true,
+  });
+  assert.equal(dryRes.repairedJobExpenses, 1);
+  assert.equal(dryRes.clearedJobExpenses, 1);
+  assert.equal(dryRes.linkedJobInvoices, 1);
+  assert.equal(dryRes.plannedChanges.length, 3);
+
+  const { data: afterDryExp } = await supabase
+    .from("pulse_job_expenses")
+    .select("id, accounting_direct_cost_id")
+    .eq("client_id", f.clientId);
+  assert.equal(afterDryExp.find((r) => r.id === expStaleId).accounting_direct_cost_id, dc1Id, "dryRun must not mutate DB");
+
+  // 2. dryRun: false applies repairs cleanly
+  const applyRes = await relinkAccountingForeignKeysForClient_(supabase, f.clientId, {
+    domains: ["inv", "dir"],
+    dryRun: false,
+  });
+  assert.equal(applyRes.repairedJobExpenses, 1);
+  assert.equal(applyRes.clearedJobExpenses, 1);
+  assert.equal(applyRes.linkedJobInvoices, 1);
+
+  const { data: afterExp } = await supabase
+    .from("pulse_job_expenses")
+    .select("id, accounting_direct_cost_id")
+    .eq("client_id", f.clientId);
+  const { data: afterInv } = await supabase
+    .from("pulse_job_invoices")
+    .select("id, accounting_invoice_id")
+    .eq("client_id", f.clientId);
+
+  assert.equal(afterExp.find((r) => r.id === expStaleId).accounting_direct_cost_id, dc2Id, "Stale FK repaired from dc1 -> dc2");
+  assert.equal(afterExp.find((r) => r.id === expDanglingId).accounting_direct_cost_id, null, "Dangling mismatched FK cleared to null");
+  assert.equal(afterExp.find((r) => r.id === expPlaceholderId).accounting_direct_cost_id, null, "Placeholder FK remains null");
+  assert.equal(afterInv.find((r) => r.id === invUnlinkedId).accounting_invoice_id, ai1Id, "Unlinked invoice linked to ai1");
+
+  // 3. Second pass is 100% idempotent
+  const pass2 = await relinkAccountingForeignKeysForClient_(supabase, f.clientId, {
+    domains: ["inv", "dir"],
+    dryRun: false,
+  });
+  assert.equal(pass2.plannedChanges.length, 0, "Second pass performs 0 updates");
+});

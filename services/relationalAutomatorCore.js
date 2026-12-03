@@ -1026,7 +1026,12 @@ export function computeRelationalJobsTabDelta_(ctx, tabName, tabObj, trackingEnt
         client_name: ctx.clientName,
         job_id: jobId,
         retainer_period_id: periodId,
-        accounting_invoice_id: matchedInv?.accounting_invoice_id || null,
+        accounting_invoice_id:
+          !inv.is_placeholder &&
+          matchedInv?.accounting_invoice_id &&
+          normalizeTextKey_(matchedInv.invoice_ref) === normalizeTextKey_(inv.invoice_ref)
+            ? matchedInv.accounting_invoice_id
+            : null,
         slot_order: inv.slot_order,
         row_offset: inv.row_offset,
         slot_index: inv.slot_index,
@@ -1127,7 +1132,12 @@ export function computeRelationalJobsTabDelta_(ctx, tabName, tabObj, trackingEnt
         client_name: ctx.clientName,
         job_id: jobId,
         retainer_period_id: periodId,
-        accounting_direct_cost_id: matchedExp?.accounting_direct_cost_id || null,
+        accounting_direct_cost_id:
+          !exp.is_placeholder &&
+          matchedExp?.accounting_direct_cost_id &&
+          normalizeTextKey_(matchedExp.external_app_id) === normalizeTextKey_(exp.external_app_id)
+            ? matchedExp.accounting_direct_cost_id
+            : null,
         slot_order: exp.slot_order,
         row_offset: exp.row_offset,
         slot_index: exp.slot_index,

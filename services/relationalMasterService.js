@@ -1297,34 +1297,241 @@ export async function getPhase4MasterOverviewStats() {
 // 6. FK AUTO-LINKER & IDEMPOTENT RECONCILE ENGINE
 // ============================================================================
 
-async function linkRelationalMasterForeignKeys_(supabase, clientId) {
-  const [invRows, dirRows, crmRows, timeRows, jobInvRows, jobExpRows, contrRows, jobsRows, empRows] =
-    await Promise.all([
-      fetchAllSelectByClientId_(supabase, "accounting_invoices", "id, invoice_number", clientId, {
-        record_kind: "invoice",
-      }),
-      fetchAllSelectByClientId_(supabase, "accounting_direct_costs", "id, external_id", clientId),
-      fetchAllSelectByClientId_(supabase, "crm_deals_raw", "id, project_code, matched_job_id", clientId),
-      fetchAllSelectByClientId_(supabase, "time_entries_raw", "id, staff_name, employee_id", clientId, {
-        entry_kind: ["staff_config", "staff_month"],
-      }),
-      fetchAllSelectByClientId_(supabase, "pulse_job_invoices", "id, invoice_ref, accounting_invoice_id", clientId),
-      fetchAllSelectByClientId_(supabase, "pulse_job_expenses", "id, external_app_id, accounting_direct_cost_id", clientId),
-      fetchAllSelectByClientId_(supabase, "pulse_contractor_entries", "id, external_app_id, accounting_direct_cost_id", clientId),
-      fetchAllSelectByClientId_(supabase, "pulse_jobs", "id, project_code, tab_type", clientId),
-      fetchAllSelectByClientId_(supabase, "pulse_employees", "id, employee_name", clientId),
-    ]);
+function planFkRelinkUpdates_({
+  table,
+  fkCol,
+  keyCol,
+  rows = [],
+  targetByKey,
+  keyById,
+  dryRun = false,
+  supabase,
+  clientId,
+  updateOps,
+  plannedChanges,
+}) {
+  let repaired = 0;
+  let linked = 0;
+  let cleared = 0;
+  let totalLinked = 0;
 
-  const invByRef = new Map();
-  for (const r of invRows) {
-    const k = normKey_(r.invoice_number);
-    if (k && !invByRef.has(k)) invByRef.set(k, r.id);
+  for (const row of rows) {
+    const rawKey = row[keyCol];
+    const normK = normKey_(rawKey);
+    const currentFk = row[fkCol] || null;
+    const isPlaceholder = Boolean(row.is_placeholder);
+
+    if (isPlaceholder) {
+      if (currentFk) {
+        cleared++;
+        plannedChanges.push({ table, id: row.id, key: rawKey || "", action: "clear_placeholder", oldFk: currentFk, newFk: null });
+        if (!dryRun) {
+          updateOps.push(() =>
+            supabase.from(table).update({ [fkCol]: null }).eq("client_id", clientId).eq("id", row.id)
+          );
+        }
+      }
+      continue;
+    }
+
+    const targetId = normK ? targetByKey.get(normK) || null : null;
+    if (targetId && currentFk !== targetId) {
+      const action = currentFk ? "repair_stale" : "link_unlinked";
+      if (action === "repair_stale") repaired++;
+      else linked++;
+      totalLinked++;
+      plannedChanges.push({ table, id: row.id, key: rawKey || "", action, oldFk: currentFk, newFk: targetId });
+      if (!dryRun) {
+        updateOps.push(() =>
+          supabase.from(table).update({ [fkCol]: targetId }).eq("client_id", clientId).eq("id", row.id)
+        );
+      }
+    } else if (targetId && currentFk === targetId) {
+      totalLinked++;
+    } else if (!targetId && currentFk) {
+      const fkKey = keyById.get(currentFk);
+      if (!fkKey || (normK && fkKey !== normK)) {
+        cleared++;
+        plannedChanges.push({ table, id: row.id, key: rawKey || "", action: "clear_dangling", oldFk: currentFk, newFk: null });
+        if (!dryRun) {
+          updateOps.push(() =>
+            supabase.from(table).update({ [fkCol]: null }).eq("client_id", clientId).eq("id", row.id)
+          );
+        }
+      } else {
+        totalLinked++;
+      }
+    }
   }
-  const dirByExt = new Map();
-  for (const r of dirRows) {
-    const k = normKey_(r.external_id);
-    if (k && !dirByExt.has(k)) dirByExt.set(k, r.id);
+
+  return { repaired, linked, cleared, totalLinked };
+}
+
+/**
+ * Verifies and (unless `dryRun: true`) repairs/links `accounting_invoice_id` and
+ * `accounting_direct_cost_id` FKs for a single tenant against normalized accounting tables.
+ */
+export async function relinkAccountingForeignKeysForClient_(
+  supabase,
+  clientId,
+  { domains = ["inv", "dir"], dryRun = false } = {}
+) {
+  const result = {
+    repairedJobInvoices: 0,
+    linkedJobInvoices: 0,
+    clearedJobInvoices: 0,
+    totalLinkedJobInvoices: 0,
+    repairedJobExpenses: 0,
+    linkedJobExpenses: 0,
+    clearedJobExpenses: 0,
+    totalLinkedJobExpenses: 0,
+    repairedContractorEntries: 0,
+    linkedContractorEntries: 0,
+    clearedContractorEntries: 0,
+    totalLinkedContractorEntries: 0,
+    plannedChanges: [],
+  };
+  if (!supabase || !clientId) return result;
+
+  const domainSet = new Set(
+    (Array.isArray(domains) ? domains : [domains]).map((d) => str_(d).toLowerCase()).filter(Boolean)
+  );
+  const doInv = domainSet.has("inv");
+  const doDir = domainSet.has("dir");
+  if (!doInv && !doDir) return result;
+
+  const [invRows, jobInvRows, dirRows, jobExpRows, contrRows] = await Promise.all([
+    doInv
+      ? fetchAllSelectByClientId_(supabase, "accounting_invoices", "id, invoice_number", clientId, {
+        record_kind: "invoice",
+      })
+      : Promise.resolve([]),
+    doInv
+      ? fetchAllSelectByClientId_(
+        supabase,
+        "pulse_job_invoices",
+        "id, invoice_ref, accounting_invoice_id, is_placeholder",
+        clientId
+      )
+      : Promise.resolve([]),
+    doDir ? fetchAllSelectByClientId_(supabase, "accounting_direct_costs", "id, external_id", clientId) : Promise.resolve([]),
+    doDir
+      ? fetchAllSelectByClientId_(
+        supabase,
+        "pulse_job_expenses",
+        "id, external_app_id, accounting_direct_cost_id, is_placeholder",
+        clientId
+      )
+      : Promise.resolve([]),
+    doDir
+      ? fetchAllSelectByClientId_(
+        supabase,
+        "pulse_contractor_entries",
+        "id, external_app_id, accounting_direct_cost_id, is_placeholder",
+        clientId
+      )
+      : Promise.resolve([]),
+  ]);
+
+  const updateOps = [];
+
+  if (doInv) {
+    const invById = new Map();
+    const invByRef = new Map();
+    for (const r of invRows) {
+      const k = normKey_(r.invoice_number);
+      if (r.id) invById.set(r.id, k);
+      if (k && !invByRef.has(k)) invByRef.set(k, r.id);
+    }
+    const jiPlan = planFkRelinkUpdates_({
+      table: "pulse_job_invoices",
+      fkCol: "accounting_invoice_id",
+      keyCol: "invoice_ref",
+      rows: jobInvRows,
+      targetByKey: invByRef,
+      keyById: invById,
+      dryRun,
+      supabase,
+      clientId,
+      updateOps,
+      plannedChanges: result.plannedChanges,
+    });
+    result.repairedJobInvoices = jiPlan.repaired;
+    result.linkedJobInvoices = jiPlan.linked;
+    result.clearedJobInvoices = jiPlan.cleared;
+    result.totalLinkedJobInvoices = jiPlan.totalLinked;
   }
+
+  if (doDir) {
+    const dirById = new Map();
+    const dirByExt = new Map();
+    for (const r of dirRows) {
+      const k = normKey_(r.external_id);
+      if (r.id) dirById.set(r.id, k);
+      if (k && !dirByExt.has(k)) dirByExt.set(k, r.id);
+    }
+    const jePlan = planFkRelinkUpdates_({
+      table: "pulse_job_expenses",
+      fkCol: "accounting_direct_cost_id",
+      keyCol: "external_app_id",
+      rows: jobExpRows,
+      targetByKey: dirByExt,
+      keyById: dirById,
+      dryRun,
+      supabase,
+      clientId,
+      updateOps,
+      plannedChanges: result.plannedChanges,
+    });
+    result.repairedJobExpenses = jePlan.repaired;
+    result.linkedJobExpenses = jePlan.linked;
+    result.clearedJobExpenses = jePlan.cleared;
+    result.totalLinkedJobExpenses = jePlan.totalLinked;
+
+    const cePlan = planFkRelinkUpdates_({
+      table: "pulse_contractor_entries",
+      fkCol: "accounting_direct_cost_id",
+      keyCol: "external_app_id",
+      rows: contrRows,
+      targetByKey: dirByExt,
+      keyById: dirById,
+      dryRun,
+      supabase,
+      clientId,
+      updateOps,
+      plannedChanges: result.plannedChanges,
+    });
+    result.repairedContractorEntries = cePlan.repaired;
+    result.linkedContractorEntries = cePlan.linked;
+    result.clearedContractorEntries = cePlan.cleared;
+    result.totalLinkedContractorEntries = cePlan.totalLinked;
+  }
+
+  if (!dryRun && updateOps.length > 0) {
+    for (let i = 0; i < updateOps.length; i += 25) {
+      const chunkRes = await Promise.all(updateOps.slice(i, i + 25).map((fn) => fn()));
+      for (const r of chunkRes) {
+        if (r?.error) {
+          throw new Error(`Accounting FK relink update failed: ${r.error.message}`);
+        }
+      }
+    }
+  }
+
+  return result;
+}
+
+async function linkRelationalMasterForeignKeys_(supabase, clientId) {
+  const [fkRes, crmRows, timeRows, jobsRows, empRows] = await Promise.all([
+    relinkAccountingForeignKeysForClient_(supabase, clientId, { domains: ["inv", "dir"], dryRun: false }),
+    fetchAllSelectByClientId_(supabase, "crm_deals_raw", "id, project_code, matched_job_id", clientId),
+    fetchAllSelectByClientId_(supabase, "time_entries_raw", "id, staff_name, employee_id", clientId, {
+      entry_kind: ["staff_config", "staff_month"],
+    }),
+    fetchAllSelectByClientId_(supabase, "pulse_jobs", "id, project_code, tab_type", clientId),
+    fetchAllSelectByClientId_(supabase, "pulse_employees", "id, employee_name", clientId),
+  ]);
+
   const jobByCode = new Map();
   for (const j of jobsRows) {
     const k = normKey_(j.project_code);
@@ -1340,61 +1547,16 @@ async function linkRelationalMasterForeignKeys_(supabase, clientId) {
     if (k && !empByName.has(k)) empByName.set(k, e.id);
   }
 
-  let linkedJobInvoices = 0;
-  let linkedJobExpenses = 0;
-  let linkedContractorEntries = 0;
   let linkedCrmDeals = 0;
   let linkedTimeEntries = 0;
 
   const updatePromises = [];
-  for (const ji of jobInvRows) {
-    const targetId = invByRef.get(normKey_(ji.invoice_ref)) || null;
-    if (targetId && ji.accounting_invoice_id !== targetId) {
-      linkedJobInvoices++;
-      updatePromises.push(
-        supabase
-          .from("pulse_job_invoices")
-          .update({ accounting_invoice_id: targetId })
-          .eq("id", ji.id)
-      );
-    } else if (ji.accounting_invoice_id) {
-      linkedJobInvoices++;
-    }
-  }
-  for (const je of jobExpRows) {
-    const targetId = dirByExt.get(normKey_(je.external_app_id)) || null;
-    if (targetId && je.accounting_direct_cost_id !== targetId) {
-      linkedJobExpenses++;
-      updatePromises.push(
-        supabase
-          .from("pulse_job_expenses")
-          .update({ accounting_direct_cost_id: targetId })
-          .eq("id", je.id)
-      );
-    } else if (je.accounting_direct_cost_id) {
-      linkedJobExpenses++;
-    }
-  }
-  for (const ce of contrRows) {
-    const targetId = dirByExt.get(normKey_(ce.external_app_id)) || null;
-    if (targetId && ce.accounting_direct_cost_id !== targetId) {
-      linkedContractorEntries++;
-      updatePromises.push(
-        supabase
-          .from("pulse_contractor_entries")
-          .update({ accounting_direct_cost_id: targetId })
-          .eq("id", ce.id)
-      );
-    } else if (ce.accounting_direct_cost_id) {
-      linkedContractorEntries++;
-    }
-  }
   for (const cd of crmRows) {
     const targetId = jobByCode.get(normKey_(cd.project_code)) || null;
     if (targetId !== (cd.matched_job_id || null)) {
       if (targetId) linkedCrmDeals++;
       updatePromises.push(
-        supabase.from("crm_deals_raw").update({ matched_job_id: targetId }).eq("id", cd.id)
+        supabase.from("crm_deals_raw").update({ matched_job_id: targetId }).eq("client_id", clientId).eq("id", cd.id)
       );
     } else if (cd.matched_job_id) {
       linkedCrmDeals++;
@@ -1405,7 +1567,7 @@ async function linkRelationalMasterForeignKeys_(supabase, clientId) {
     if (targetId !== (te.employee_id || null)) {
       if (targetId) linkedTimeEntries++;
       updatePromises.push(
-        supabase.from("time_entries_raw").update({ employee_id: targetId }).eq("id", te.id)
+        supabase.from("time_entries_raw").update({ employee_id: targetId }).eq("client_id", clientId).eq("id", te.id)
       );
     } else if (te.employee_id) {
       linkedTimeEntries++;
@@ -1417,9 +1579,9 @@ async function linkRelationalMasterForeignKeys_(supabase, clientId) {
   }
 
   return {
-    linkedJobInvoices,
-    linkedJobExpenses,
-    linkedContractorEntries,
+    linkedJobInvoices: fkRes.totalLinkedJobInvoices,
+    linkedJobExpenses: fkRes.totalLinkedJobExpenses,
+    linkedContractorEntries: fkRes.totalLinkedContractorEntries,
     linkedCrmDeals,
     linkedTimeEntries,
   };

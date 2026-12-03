@@ -318,6 +318,15 @@ export async function recordCircuitBreakerTripTelemetry({
  * live clients using paginated Supabase queries (no live Google Sheets API calls)
  * and persists cached telemetry to `system_config[key="system_integrity_telemetry"]`.
  */
+export function isSafetyAbortExecLogSummary(summary) {
+  const s = String(summary || "");
+  if (/circuit breaker|collapsed|fail-closed|row-shift/i.test(s)) return true;
+  if (/\baborted\s+due\s+to\s+timeout\b|\boperation\s+was\s+aborted\b|\bsignal\s+is\s+aborted\b/i.test(s)) {
+    return false;
+  }
+  return /\baborted\s+safely\b|\b(?:write|sync|automator)\s+aborted\b/i.test(s);
+}
+
 export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = {}) {
   const client = sb || getSupabaseAdmin();
   if (!client) return null;
@@ -1437,7 +1446,7 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
     (t) => t?.at && now - parseTimestampMs_(t.at) <= 24 * 3600 * 1000
   );
   const abortedExecLogs = (execLogRes?.data || []).filter((log) =>
-    /circuit breaker|collapsed|aborted|fail-closed|row-shift/i.test(String(log?.summary || ""))
+    isSafetyAbortExecLogSummary(log?.summary)
   );
   if (recentTrips.length > 0 || abortedExecLogs.length > 0) {
     const samples = [
@@ -1733,6 +1742,11 @@ export async function checkAndNotifySystemHealth({
         user: "Pulse System",
         action: "System Health Watchdog Alert",
         summary: emailSubject,
+        details: {
+          checkedAt: nowIso,
+          issues: issuesToNotify.map((i) => ({ id: i.id, severity: i.severity, title: i.title, detail: i.detail })),
+          resolved: resolvedIncidents,
+        },
       }).catch(() => { });
     }
   }

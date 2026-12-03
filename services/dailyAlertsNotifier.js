@@ -2189,6 +2189,10 @@ async function runFullActiveClientsParityCheck_({
   };
 }
 
+export function isTestParityClient(clientName) {
+  return /^apptest$/i.test(String(clientName || "").trim());
+}
+
 function buildParityFingerprint_(row) {
   if (row?.error) {
     return `read_error:${String(row.error).slice(0, 120)}`;
@@ -2454,6 +2458,13 @@ export async function checkAndNotifyClientParity({
         }
         : row;
       evalResults.push(enrichedRow);
+
+      // Keep test clients (e.g. APPTEST) in telemetry, but never send production parity disparity emails for them.
+      if (isTestParityClient(name)) {
+        delete nextClients[name];
+        delete nextTransientErrors[name];
+        continue;
+      }
 
       if (enrichedRow.error) {
         const failCount = (Number(nextTransientErrors[name]) || 0) + 1;

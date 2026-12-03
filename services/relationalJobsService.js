@@ -713,7 +713,7 @@ export function parseTabGridToRelationalModel({
     const endRaw = isJobCosting ? vRow[6] || vRow[38] : vRow[38];
     const startDate = parseCellDateText_(startRaw);
     const endDate = parseCellDateText_(endRaw);
-    const noEndDate = isNoEndDateSentinel(endRaw) || isNoEndDateSentinel(vRow[38]);
+    const noEndDate = isNoEndDateSentinel(endRaw) || isNoEndDateSentinel(endDate) || isNoEndDateSentinel(vRow[38]);
     const jobType = String(vRow[35] ?? "").trim();
     const productLine = String(vRow[36] ?? "").trim();
     const vatVal = String(vRow[34] ?? "").trim();

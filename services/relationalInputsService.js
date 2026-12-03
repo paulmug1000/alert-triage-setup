@@ -1613,11 +1613,14 @@ export function parseCashTabToAdjustments({
   return rows;
 }
 
+const CASH_FORMULA_CORE_EDITABLE_ROWS = new Set([4, 8, 12, 14, 16, 19, 21, 61, 63]);
+
 export function projectCashAdjustmentsToGrid({
   adjustments = [],
   baseValuesGrid = [],
   baseFormulasGrid = [],
   baseNotesGrid = {},
+  preferComputedFormulaValues = false,
 }) {
   const valuesGrid = (Array.isArray(baseValuesGrid) ? baseValuesGrid : []).map((r) => (Array.isArray(r) ? [...r] : []));
   const formulasGrid = (Array.isArray(baseFormulasGrid) && baseFormulasGrid.length ? baseFormulasGrid : valuesGrid).map((r) =>
@@ -1647,8 +1650,9 @@ export function projectCashAdjustmentsToGrid({
 
   for (let r0 = 0; r0 < 76; r0++) {
     const rowNum = r0 + 1;
+    const keepComputedCore = preferComputedFormulaValues && CASH_FORMULA_CORE_EDITABLE_ROWS.has(rowNum);
     for (let c = 1; c <= 36; c++) {
-      if (isCashCellEditable(rowNum, c)) {
+      if (isCashCellEditable(rowNum, c) && !keepComputedCore) {
         if (Array.isArray(valuesGrid[r0]) && c < valuesGrid[r0].length) valuesGrid[r0][c] = "";
         if (Array.isArray(formulasGrid[r0]) && c < formulasGrid[r0].length) formulasGrid[r0][c] = "";
       }
@@ -1672,10 +1676,22 @@ export function projectCashAdjustmentsToGrid({
     if (isCashCellEditable(rowNum, c)) {
       const fStr = isFormulaStr_(adj.formula) ? adj.formula : undefined;
       const rawVal = adj.raw_value !== undefined && adj.raw_value !== null ? adj.raw_value : "";
+      const origBaseVal = Array.isArray(baseValuesGrid?.[r0]) ? baseValuesGrid[r0][c] : undefined;
       if (isNonEmptyCell_(rawVal) || fStr) {
-        writeCellToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, c, rawVal, fStr, undefined, adj.cell_note || "");
-      } else if (adj.cell_note) {
-        notesGrid[`${r0}:${c}`] = adj.cell_note;
+        // When overlaid onto freshly computed Cash rollups, never clobber formula cells with stale adjustment snapshots.
+        const effectiveVal =
+          preferComputedFormulaValues && fStr && isNonEmptyCell_(origBaseVal)
+            ? origBaseVal
+            : rawVal;
+        writeCellToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, c, effectiveVal, fStr, undefined, adj.cell_note || "");
+      } else {
+        if (preferComputedFormulaValues && (adj.raw_value === "" || origBaseVal === "")) {
+          if (Array.isArray(valuesGrid[r0]) && c < valuesGrid[r0].length) valuesGrid[r0][c] = "";
+          if (Array.isArray(formulasGrid[r0]) && c < formulasGrid[r0].length) formulasGrid[r0][c] = "";
+        }
+        if (adj.cell_note) {
+          notesGrid[`${r0}:${c}`] = adj.cell_note;
+        }
       }
     } else if (adj.cell_note) {
       notesGrid[`${r0}:${c}`] = adj.cell_note;

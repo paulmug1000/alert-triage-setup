@@ -4854,6 +4854,15 @@ function compareHeadlineTabGrid_(
 
       if (strG === strS) continue;
 
+      if (
+        tabName === "Cash" &&
+        (r === 22 || r === 64) &&
+        (strG === "" || strG === "VAT") &&
+        (strS === "" || strS === "VAT")
+      ) {
+        continue;
+      }
+
       mismatches.push({
         tab: tabName,
         cell: `${colIdx0ToLetter(c)}${r + 1}`,

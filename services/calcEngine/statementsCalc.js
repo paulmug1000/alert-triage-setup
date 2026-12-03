@@ -302,7 +302,7 @@ function computeScenarioBlock_({
   const adjOpm = blanks36();
   const adjPrePsOp = zeros36();
   const adjPsTot = profitShareNone ? blanks36() : zeros36();
-  const adjPsDel = zeros36();
+  const adjPsDel = blanks36();
   const adjMakingUpCos = zeros36();
 
   // Compute direct sumproduct inputs on Outgoings R12..R110 * E12..E110 * F12..F110
@@ -353,34 +353,34 @@ function computeScenarioBlock_({
     for (let iter = 0; iter < 40; iter++) {
       rPrePs = s.legacyStaffRatioRow
         ? rRev === 0
-          ? 0
+          ? ""
           : useGpNo
             ? (g23Perf + dSalDel) / rRev
             : (g12Perf + g23Perf + dSalDel + dSalNon) / rRev
         : rRev - dOh - dSalDel - dSalNon - g13 - g14 - g24 - out6 - out7 - cSumAll - out118 - rMuCos;
-      const psBase = scenarioIdx === 1 || !row170ForPsRef ? rPrePs : toNumOrZero(row170ForPsRef[m]);
+      const psBase = scenarioIdx === 1 || !row170ForPsRef ? toNumOrZero(rPrePs) : toNumOrZero(row170ForPsRef[m]);
       rPsTot = profitShareNone ? 0 : psBase * profitSharePct;
-      rPsDel = salTot === 0 ? 0 : rPsTot * (out6 / salTot);
-      const rawMu = rRev * a112 - g13 - g14 - dSalDel - out6 - rPsDel - cDel - out120;
+      rPsDel = profitShareNone || salTot === 0 ? "" : rPsTot * (out6 / salTot);
+      const rawMu = rRev * a112 - g13 - g14 - dSalDel - out6 - toNumOrZero(rPsDel) - cDel - out120;
       const nextMu = rawMu < 0 ? 0 : rawMu;
       if (Math.abs(nextMu - rMuCos) < 1e-10) {
         rMuCos = nextMu;
         rPrePs = s.legacyStaffRatioRow
           ? rRev === 0
-            ? 0
+            ? ""
             : useGpNo
               ? (g23Perf + dSalDel) / rRev
               : (g12Perf + g23Perf + dSalDel + dSalNon) / rRev
           : rRev - dOh - dSalDel - dSalNon - g13 - g14 - g24 - out6 - out7 - cSumAll - out118 - rMuCos;
-        const psBase2 = scenarioIdx === 1 || !row170ForPsRef ? rPrePs : toNumOrZero(row170ForPsRef[m]);
+        const psBase2 = scenarioIdx === 1 || !row170ForPsRef ? toNumOrZero(rPrePs) : toNumOrZero(row170ForPsRef[m]);
         rPsTot = profitShareNone ? 0 : psBase2 * profitSharePct;
-        rPsDel = salTot === 0 ? 0 : rPsTot * (out6 / salTot);
+        rPsDel = profitShareNone || salTot === 0 ? "" : rPsTot * (out6 / salTot);
         break;
       }
       rMuCos = nextMu;
     }
 
-    const rCos = g13 + g14 + dSalDel + out6 + cDel + out120 + rPsDel + rMuCos;
+    const rCos = g13 + g14 + dSalDel + out6 + cDel + out120 + toNumOrZero(rPsDel) + rMuCos;
     const rGp = useGpNo ? "" : rRev - rCos;
     const rGpm = useGpNo ? "" : calcSignedMargin(rGp, rRev, true);
     const rOp = useGpNo ? rRev - g26 - dOh - dSalDel : toNumOrZero(rGp) - g26 - dOh - dSalNon;
@@ -1267,7 +1267,12 @@ export function computeCash({
     rowArrays.get(19)[m] = r19;
     const r21 = resolveOverride(21, m, def21);
     rowArrays.get(21)[m] = r21;
-    const r23 = isAccrualVat || !isTransfers ? "" : vatQIdx === (m % 3) + 1 ? "VAT" : "";
+    const r23 =
+      cashStaticMeta?.clearedCells?.has(`23:${m}`) || taxMethod.toLowerCase() === "accrual"
+        ? ""
+        : vatQIdx === (m % 3) + 1
+          ? "VAT"
+          : "";
     rowArrays.get(23)[m] = r23;
     const r24 = resolveOverride(24, m, toNumOrZero(outgoingsResult?.R273?.[m]));
     rowArrays.get(24)[m] = r24;
@@ -1366,7 +1371,7 @@ export function computeCash({
     const s58 = r16; rowArrays.get(58)[m] = s58;
     const s61 = resolveOverride(61, m, def61); rowArrays.get(61)[m] = s61;
     const s63 = resolveOverride(63, m, def63); rowArrays.get(63)[m] = s63;
-    const s65 = r23; rowArrays.get(65)[m] = s65;
+    const s65 = cashStaticMeta?.clearedCells?.has(`65:${m}`) ? "" : r23; rowArrays.get(65)[m] = s65;
     const s66 = r24; rowArrays.get(66)[m] = s66;
     const s68 = r26; rowArrays.get(68)[m] = s68;
 
@@ -1447,6 +1452,7 @@ export function computeYear0({ year0Lines = [], tenantKeyInfo = {} } = {}) {
   };
 
   // BE73..BP73 = SUM(BE55..BE72) (cols 56..67 on raw_row)
+  const hasRow73 = byRowIdx.has(73);
   const col73 = new Array(12).fill(0);
   for (let rn = 55; rn <= 72; rn++) {
     const vals = get12(rn, 56);
@@ -1493,7 +1499,7 @@ export function computeYear0({ year0Lines = [], tenantKeyInfo = {} } = {}) {
 
   for (let m = 0; m < 12; m++) {
     r9[m] = r4[m] + r5[m] + r6[m] + r7[m] + r8[m];
-    r13[m] = useGpNo ? "" : (isIncome || isContrDC ? col73[m] : 0);
+    r13[m] = useGpNo ? "" : (isIncome || isContrDC ? (hasRow73 || col73[m] !== 0 ? col73[m] : "") : 0);
     r14[m] = useGpNo ? "" : (isIncome || isContrDC ? "" : col73[m]);
     r16[m] = useGpNo ? "" : r12[m] + toNumOrZero(r13[m]) + toNumOrZero(r14[m]) + r15[m];
     r18[m] = useGpNo ? "" : r9[m] - toNumOrZero(r16[m]);

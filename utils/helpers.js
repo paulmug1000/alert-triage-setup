@@ -2807,12 +2807,15 @@ export const NO_END_DATE_DISPLAY_LABEL = "No end date";
  */
 export function isNoEndDateSentinel(val) {
   if (!val) return false;
+  if (typeof val === "number") {
+    return Number.isFinite(val) && Math.abs(val - 55153) < 1e-6;
+  }
   if (val instanceof Date && !isNaN(val.getTime())) {
     return val.getFullYear() === 2050 && val.getMonth() === 11 && val.getDate() === 31;
   }
   const s = String(val).trim().toLowerCase();
   if (!s) return false;
-  if (s === "no end date") return true;
+  if (s === "no end date" || s === "55153") return true;
   if (
     s === "31-dec-2050" ||
     s === "31-dec-50" ||

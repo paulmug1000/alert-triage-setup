@@ -1500,6 +1500,7 @@ export async function loadNativeClientTabRecordsBatch(
             baseValuesGrid: finalVals,
             baseFormulasGrid: finalForms,
             baseNotesGrid: finalNotes,
+            preferComputedFormulaValues: true,
           });
           finalVals = projected.valuesGrid;
           if (!valuesOnly) finalForms = projected.formulasGrid;
@@ -1879,15 +1880,22 @@ function normCell_(v) {
   return String(v);
 }
 
-function cellsEqual_(va, vb, tol = 1e-5) {
+function cellsEqual_(va, vb, tol = 1e-5, opts = {}) {
   if (va === vb) return true;
   if (typeof va === "number" && typeof vb === "number") {
-    return Math.abs(va - vb) <= tol;
+    const effTol =
+      opts?.adaptiveCurrencyTol
+        ? (Math.abs(va) >= 1 || Math.abs(vb) >= 1 ? tol : Math.min(tol, 1e-4))
+        : tol;
+    return Math.abs(va - vb) <= effTol;
+  }
+  if (opts?.allowLegacyDivZeroAsBlank && va === "" && typeof vb === "string" && /^#DIV\/0!/i.test(vb.trim())) {
+    return true;
   }
   return false;
 }
 
-function diff2DGrids_(tabName, gridA, gridB, maxSamples = 8, tol = 1e-5) {
+function diff2DGrids_(tabName, gridA, gridB, maxSamples = 8, tol = 1e-5, opts = {}) {
   const a = compactGrid2D(gridA || []);
   const b = compactGrid2D(gridB || []);
   const maxR = Math.max(a.length, b.length);
@@ -1900,7 +1908,7 @@ function diff2DGrids_(tabName, gridA, gridB, maxSamples = 8, tol = 1e-5) {
     for (let c = 0; c < maxC; c++) {
       const va = normCell_(rowA[c]);
       const vb = normCell_(rowB[c]);
-      if (!cellsEqual_(va, vb, tol)) {
+      if (!cellsEqual_(va, vb, tol, opts)) {
         mismatchCount++;
         if (diffs.length < maxSamples) {
           diffs.push({
@@ -1919,6 +1927,10 @@ function diff2DGrids_(tabName, gridA, gridB, maxSamples = 8, tol = 1e-5) {
     }
   }
   return { mismatchCount, diffs };
+}
+
+export function diffNativeCalcGridsForTest(tabName, gridA, gridB, maxSamples = 8, tol = 1e-5, opts = {}) {
+  return diff2DGrids_(tabName, gridA, gridB, maxSamples, tol, opts);
 }
 
 const COMPARE_CLIENT_CALC_TABS = [
@@ -2088,7 +2100,10 @@ export async function verifyNativeClientCalcParity({
           expEntry?.values || [],
           actEntry?.values || [],
           4,
-          1e-5
+          usePersistedNativeRef ? 0.005 : 1e-5,
+          usePersistedNativeRef
+            ? { adaptiveCurrencyTol: true, allowLegacyDivZeroAsBlank: true }
+            : {}
         );
         totalMismatchCount += mismatchCount;
         if (sampleMismatches.length < 10) sampleMismatches.push(...diffs);

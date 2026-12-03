@@ -2338,6 +2338,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
     const categoryChanges = [];
     let monthNetDelta = 0;
     let categoriesDirty = false;
+    const overwrittenFormulaRows = new Set();
 
     for (const cat of outgoingsCategoryRows) {
       let targetVal = 0;
@@ -2407,9 +2408,19 @@ export async function computeExpenseTransactionBreakdownEdits_({
         }
       }
 
+      const isSystemRecharged = cat.rowNum === 225 || cat.rowNum === 226;
+      const isPlAuthoritative = cat.isDepreciation
+        ? Boolean(plMonthData && plMonthData.depreciation > 0)
+        : Boolean(hasPlForMonth);
+      const existingCellF = formulasGrid[cat.rowIdx]?.[c];
+      const hasExistingFormula = typeof existingCellF === "string" && existingCellF.startsWith("=");
+
       if (Math.abs(curCatVal - targetVal) > 0.01) {
         nextOutgoingsValues[cat.rowIdx][c] = targetVal;
         categoriesDirty = true;
+        if (isPlAuthoritative && !isSystemRecharged) {
+          overwrittenFormulaRows.add(cat.rowIdx);
+        }
         const delta = targetVal - curCatVal;
         const sign = delta < 0 ? "-" : "+";
         const reasonLines = buildOutgoingsCategoryChangeLines_(
@@ -2425,6 +2436,10 @@ export async function computeExpenseTransactionBreakdownEdits_({
           `• ${cat.name}: £${curCatVal.toFixed(2)} → £${targetVal.toFixed(2)} (Δ ${sign}£${Math.abs(delta).toFixed(2)})${reasonBlock}`
         );
         monthNetDelta += delta;
+      } else if (isPlAuthoritative && !isSystemRecharged && hasExistingFormula) {
+        nextOutgoingsValues[cat.rowIdx][c] = targetVal;
+        categoriesDirty = true;
+        overwrittenFormulaRows.add(cat.rowIdx);
       }
     }
 
@@ -2449,7 +2464,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
         const existingF = formulasGrid[r]?.[c];
         const hasFormula = typeof existingF === "string" && existingF.startsWith("=");
         const row1 = r + 1;
-        if (hasFormula || row1 === 225 || row1 === 226) {
+        if (row1 === 225 || row1 === 226 || (hasFormula && !overwrittenFormulaRows.has(r))) {
           categorySlice.push([hasFormula ? existingF : nextOutgoingsValues[r][c]]);
         } else {
           const rawVal = nextOutgoingsValues[r][c];

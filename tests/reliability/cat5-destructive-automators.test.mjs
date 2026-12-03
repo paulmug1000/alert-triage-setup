@@ -1656,3 +1656,92 @@ test("F5.13 (Guarded): loadRelationalAutomatorWorkspace makes zero pulse_client_
   assert.ok(ws.Confirmed && ws.Pipeline && ws.Outgoings && ws.ConfCalcs && ws.PipeCalcs, "All requested automator tabs loaded");
   assert.equal(ws.Outgoings.getNote(20, 28), noteText, "Outgoings contractor note preserved without blueprint load");
 });
+
+test("F5.14: computeExpenseTransactionBreakdownEdits_ clears stale forecast formulas on finalized P&L expense cells while protecting rows 225-226 and untouched formulas", async () => {
+  const outVals = Array.from({ length: 310 }, () => new Array(50).fill(""));
+  const outForms = Array.from({ length: 310 }, () => new Array(50).fill(""));
+
+  // Populate FY2 headers (cols 21..32 = Apr 2026..Mar 2027); Oct 2026 = col 27, Nov 2026 = col 28
+  for (let i = 0; i < 12; i++) {
+    outVals[0][21 + i] = new Date(2026, 3 + i, 1);
+  }
+
+  outVals[123][0] = "Other expenses"; // row 124 -> dataStartRow = 126 (r0 = 125)
+  outVals[125][0] = "Advertising & Marketing"; // row 126 (r0 = 125)
+  outVals[125][28] = 500;
+
+  // 1. Forecast formula overwritten by P&L actual (Consulting: 1120 / "=1120" -> 1030)
+  outVals[133][0] = "Consulting"; // row 134 (r0 = 133)
+  outVals[133][28] = 1120;
+  outForms[133][28] = "=1120";
+  // Prior finalized month outside P&L window (Oct 2026 = col 27) must remain untouched
+  outVals[133][27] = 999;
+  outForms[133][27] = "=999";
+
+  // 2. Self-healing split-brain cell (Sundry expenses: value already matches P&L 284.96, stale formula "=500+800")
+  outVals[134][0] = "Sundry expenses"; // row 135 (r0 = 134)
+  outVals[134][28] = 284.96;
+  outForms[134][28] = "=500+800";
+
+  // 3. Untouched non-category formula inside the slice (blank Col A row 136 with manual formula)
+  outVals[135][0] = ""; // row 136 (r0 = 135)
+  outVals[135][28] = 275;
+  outForms[135][28] = "=3300/12";
+
+  // 4. Protected system rows 225-226 inside the slice (depreciationTargetRow at 227 -> slice covers 126..226)
+  outVals[224][0] = "Recharged expenses (forecast)"; // row 225 (r0 = 224)
+  outVals[224][28] = 0;
+  outForms[224][28] = "=IF(1=1,0,0)";
+  outVals[225][0] = "Recharged expenses recovery"; // row 226 (r0 = 225)
+  outVals[225][28] = -100;
+  outForms[225][28] = "=-100";
+
+  outVals[226][0] = "Depreciation Expense"; // row 227 (r0 = 226)
+  outVals[227][0] = "Total other expenses"; // row 228 (r0 = 227)
+
+  // PLComp grid covering only Nov 2026 (col 5 = Nov 2026)
+  const plCompGrid = Array.from({ length: 120 }, () => new Array(15).fill(""));
+  plCompGrid[0][5] = new Date(2026, 10, 1); // Nov 2026
+  plCompGrid[86][5] = true;
+  plCompGrid[89][4] = "Advertising & Marketing";
+  plCompGrid[89][5] = 500;
+  plCompGrid[90][4] = "Consulting";
+  plCompGrid[90][5] = 1030;
+  plCompGrid[91][4] = "Sundry expenses";
+  plCompGrid[91][5] = 284.96;
+
+  // Finalized recon tabs for Oct 2026 (2610) & Nov 2026 (2611)
+  const makeReconDone = () => {
+    const t = Array.from({ length: 20 }, () => new Array(106).fill(""));
+    t[1][95] = true; // CR2 = true
+    return t;
+  };
+
+  const res = await computeExpenseTransactionBreakdownEdits_({
+    outgoingsValues: outVals,
+    outgoingsFormulas: outForms,
+    plCompGrid,
+    reconTabsMap: { "2610": makeReconDone(), "2611": makeReconDone() },
+    nowDate: new Date(2026, 11, 3),
+    allowQuarantine: false,
+  });
+
+  assert.equal(res.success, true);
+  assert.equal(res.nextOutgoingsValues[133][28], 1030, "Consulting value updated to P&L actual 1030");
+  assert.equal(res.nextOutgoingsValues[134][28], 284.96, "Sundry expenses value remains 284.96");
+  assert.equal(res.nextOutgoingsValues[133][27], 999, "Oct 2026 outside P&L window untouched");
+
+  const novColChange = res.changedMonthColumns.find((m) => m.monthKey === "2026-11");
+  assert.ok(novColChange, "Nov 2026 month change emitted");
+  assert.equal(novColChange.categoriesDirty, true, "categoriesDirty is true");
+  assert.equal(novColChange.categoryRangeStartRow, 126);
+  assert.equal(novColChange.categoryRangeEndRow, 226);
+
+  const sliceAtRow = (row1) => novColChange.categorySlice[row1 - novColChange.categoryRangeStartRow][0];
+  assert.equal(sliceAtRow(134), 1030, "Stale forecast formula =1120 cleared in categorySlice when overwritten by P&L actual");
+  assert.equal(sliceAtRow(135), 284.96, "Split-brain stale formula =500+800 self-healed in categorySlice even when value already matched");
+  assert.equal(sliceAtRow(136), "=3300/12", "Non-category formula inside slice preserved");
+  assert.equal(sliceAtRow(225), "=IF(1=1,0,0)", "System row 225 formula protected");
+  assert.equal(sliceAtRow(226), "=-100", "System row 226 formula protected");
+  assert.equal(outForms[133][27], "=999", "Outgoings formula outside P&L window untouched");
+});

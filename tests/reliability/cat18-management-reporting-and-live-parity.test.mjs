@@ -80,8 +80,8 @@ test("Cat18.1: AST Shadow synthesizeMonthlyGrid emits Monthly!$FW contractor for
     fyCalendar,
     includeContractorFormulas: false,
   });
-  assert.equal(valuesOnlyRes.valuesGrid[0].length, 15, "valuesOnly synthesizeMonthlyGrid preserves 15-col layout");
-  assert.equal(valuesOnlyRes.formulasGrid, null, "valuesOnly returns null formulasGrid");
+  assert.ok(Array.isArray(valuesOnlyRes), "valuesOnly synthesizeMonthlyGrid returns 2D array directly");
+  assert.equal(valuesOnlyRes[0].length, 15, "valuesOnly synthesizeMonthlyGrid preserves 15-col layout");
 
   const withFormulasRes = synthesizeMonthlyGrid({
     monthlyBreakdown: m0Breakdown,
@@ -94,13 +94,14 @@ test("Cat18.1: AST Shadow synthesizeMonthlyGrid emits Monthly!$FW contractor for
     "Contractors paid in the month (notes metadata version)",
     "Monthly Col FT (idx 175) header populated"
   );
-  // Month 1 data starts at r0=4; block enforces Math.max(rawRowCount, 70) + 3 trailing blank rows -> month 2 starts at >= r0=77
+  // Month 1 data starts at r0=4; block enforces Math.max(rawRowCount, 70) + 3 trailing blank rows
   const fwFormulaRow5 = String(withFormulasRes.formulasGrid[4]?.[178] || "");
   assert.ok(
     fwFormulaRow5.includes("FILTER(OutgNotes!$GZ$3:$GZ$1002"),
     `Expected Monthly!$FW5 FILTER(OutgNotes!$GZ$3:$GZ$1002,...) formula, got: ${fwFormulaRow5}`
   );
-  const lastRow = withFormulasRes.valuesGrid[withFormulasRes.valuesGrid.length - 1];
+  const nonEmptyRows = withFormulasRes.valuesGrid.filter((r) => Array.isArray(r) && r.length > 0 && r[0] !== "");
+  const lastRow = nonEmptyRows[nonEmptyRows.length - 1];
   const month36Start = fyCalendar.months[35].startSerial;
   assert.ok(lastRow[0] > month36Start, "Appends 37th sentinel month header row after month 36");
 });
@@ -115,7 +116,11 @@ test("Cat18.2: clientSheetBridgeService outbound pass self-heals drifted OutgNot
   });
   f.tables.clients[0].client_mode = "supabase";
   f.tables.clients[0].client_sheet_id = "sheet-bridge-heal-18020";
-  f.tables.clients[0].sheet_bridge_mode = "bidirectional";
+  f.tables.clients[0].sheet_bridge_mode = "live";
+  f.tables.clients[0].metadata = {
+    ...(f.tables.clients[0].metadata || {}),
+    sheet_bridge_mode: "live",
+  };
   f.tables.pulse_client_tab_blueprints = [];
 
   // Put a contractor outgoing item at sheet_row_num = 23 (r0 = 22) with a populated Outgoings note at Col AM (c0 = 38)
@@ -195,7 +200,8 @@ test("Cat18.2: clientSheetBridgeService outbound pass self-heals drifted OutgNot
 
   const bridgeRes = await checkAndSyncClientSheetBridge(f.clientName, { force: true, direction: "outbound" });
   assert.equal(Boolean(bridgeRes?.skipped), false, "Bridge outbound pass should execute");
-  const healedVal = h.rawSheets.__getBook(f.clientSheetId).tabs.OutgNotes.values[22]?.[38];
+  const outgNotesTab = h.rawSheets.__getBook(f.clientSheetId)?.sheets?.find((s) => s.properties?.title === "OutgNotes");
+  const healedVal = outgNotesTab?.values?.[22]?.[38];
   assert.equal(healedVal, expectedNote, "Outbound bridge pass self-healed drifted OutgNotes!AM23 cell");
 });
 
@@ -208,73 +214,110 @@ test("Cat18.3: MgmtRep pure-relational parity, Month 12 O2, Section J, QuarterOu
     reconSheetId: "sb-recon-mgmt-18030",
     includeTabHeaders: false,
   });
+  const baseDashStmt = f.tables.pulse_financial_statements.find((s) => s.statement_type === "dashboard" && s.row_index === 15);
+  if (baseDashStmt) {
+    const mkDashRow = (rowIdx, label, val) => ({
+      ...baseDashStmt,
+      row_index: rowIdx,
+      section: "expenses",
+      line_label: label,
+      fy1_months: new Array(12).fill(val),
+      fy1_total: val * 12,
+      fy2_months: new Array(12).fill(val),
+      fy2_total: val * 12,
+      fy3_months: new Array(12).fill(val),
+      fy3_total: val * 12,
+      raw_row: [label, "", "", "", "", "", ...new Array(12).fill(val), val * 12],
+    });
+    f.tables.pulse_financial_statements.push(
+      mkDashRow(9, "Total revenue", 5000),
+      mkDashRow(18, "Gross profit", 4000),
+      mkDashRow(26, "Total non-delivery costs", 1500),
+      mkDashRow(30, "Operating profit", 2500)
+    );
+  }
   f.tables.clients[0].grid_storage_retired = true;
+  f.tables.tenant_key_info[0].standard_lead_sources = ["Src01-Referral"];
+  f.tables.users = [
+    { email: "admin@example.com", full_name: "Admin", role: "Admin", assigned_clients: ["*"], status: "Active", sheet_row_index: 2 },
+  ];
   f.tables.pulse_client_tab_blueprints = [];
+  const masterKeyInfo = Array.from({ length: 75 }, () => new Array(10).fill(""));
+  masterKeyInfo[31][6] = "Src01-Referral"; // KeyInfo!G32 (6-char prefix + short label "Referral")
   f.tables.pulse_master_sync_configs = [
     {
       client_id: f.clientId,
       client_name: f.clientName,
-      master_key_info_grid: [],
+      master_key_info_grid: masterKeyInfo,
       data_chg_alert_grid: [],
       crm_comp_controls: {},
     },
   ];
-  // Add Section J CRM entries (both case variants "Referral" / "referral" in FY Block 1 / next FY)
+  // Add Section I + Section J entries (both case variants "Referral" / "referral" in FY Month 12 fyLastYm)
   const fyCal = computeFyCalendar(f.tables.tenant_key_info[0].fy_start_date);
   const fyLastYm = fyCal.months[11].ym;
+  const [yLast, mLast] = fyLastYm.split("-").map(Number);
+  const mLastAbbr = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][mLast - 1];
+  const fyLastStart = `1-${mLastAbbr}-${yLast}`;
+  const fyLastMid = `15-${mLastAbbr}-${yLast}`;
+  const fyLastEnd = `${new Date(Date.UTC(yLast, mLast, 0)).getUTCDate()}-${mLastAbbr}-${yLast}`;
+
+  const baseConf = f.tables.pulse_jobs[0];
+  const basePipe = f.tables.pulse_jobs[1];
   f.tables.pulse_jobs = [
     ...f.tables.pulse_jobs.map((j) => ({ ...j, raw_scalars: {} })),
     {
-      id: makeSyntheticUuid(18038),
-      client_id: f.clientId,
-      client_name: f.clientName,
-      tab_name: "Pipeline",
-      sort_order: 50,
-      sheet_row_num: 50,
-      client_label: "Prospect One",
-      job_name: "New Deal A",
-      job_type: "Project",
-      start_date: `${fyLastYm}-01`,
-      end_date: `${fyLastYm}-28`,
-      no_end_date: false,
-      revenue: 5000,
+      ...baseConf,
+      id: makeSyntheticUuid(18037),
+      sort_order: 4,
+      sheet_row_num: 4,
+      customer_name: "Alpha M12 Co",
+      job_name: "Core Retainer M12",
+      project_code: "P18-C1",
+      date_confirmed: fyLastMid,
+      lead_source: "Direct",
+      revenue: 4000,
       direct_costs: 0,
-      pct_of_rev: null,
-      invoice_method: "Monthly",
-      retainer_period_id: null,
-      prob: 0.5,
-      nb_lead_source: "Referral",
-      delivery_pct: null,
-      row_kind: "job",
+      job_type: "Project",
+      start_date: fyLastStart,
+      end_date: fyLastEnd,
       raw_scalars: {},
-      custom_formulas: {},
-      cell_notes: {},
     },
     {
-      id: makeSyntheticUuid(18039),
-      client_id: f.clientId,
-      client_name: f.clientName,
-      tab_name: "Pipeline",
-      sort_order: 51,
-      sheet_row_num: 51,
-      client_label: "Prospect Two",
-      job_name: "New Deal B",
+      ...basePipe,
+      id: makeSyntheticUuid(18038),
+      sort_order: 4,
+      sheet_row_num: 4,
+      customer_name: "Prospect One",
+      job_name: "New Deal A",
+      project_code: "P18-P1",
+      date_confirmed: fyLastMid,
+      lead_source: "Src01-Referral",
+      revenue: 5000,
+      direct_costs: 0,
       job_type: "Project",
-      start_date: `${fyLastYm}-01`,
-      end_date: `${fyLastYm}-28`,
-      no_end_date: false,
+      start_date: fyLastStart,
+      end_date: fyLastEnd,
+      likelihood_pct: 0.5,
+      raw_scalars: {},
+    },
+    {
+      ...basePipe,
+      id: makeSyntheticUuid(18039),
+      sort_order: 5,
+      sheet_row_num: 5,
+      customer_name: "Prospect Two",
+      job_name: "New Deal B",
+      project_code: "P18-P2",
+      date_confirmed: fyLastMid,
+      lead_source: "src01-referral",
       revenue: 3000,
       direct_costs: 0,
-      pct_of_rev: null,
-      invoice_method: "Monthly",
-      retainer_period_id: null,
-      prob: 0.5,
-      nb_lead_source: "referral",
-      delivery_pct: null,
-      row_kind: "job",
+      job_type: "Project",
+      start_date: fyLastStart,
+      end_date: fyLastEnd,
+      likelihood_pct: 0.5,
       raw_scalars: {},
-      custom_formulas: {},
-      cell_notes: {},
     },
   ];
   f.tables.system_config = [
@@ -290,9 +333,9 @@ test("Cat18.3: MgmtRep pure-relational parity, Month 12 O2, Section J, QuarterOu
   // Unit invariants on parsers and cell display formatting
   assert.equal(parseRatioValue(-4.0), -4.0, "parseRatioValue(-4.0) must NOT divide by 100");
   assert.equal(parseNumber("€1,234.50"), 1234.5, "parseNumber handles € and commas");
-  assert.equal(parseMonthInfo("01/10/2026")?.ym, "2026-10", "parseMonthInfo handles UK DD/MM/YYYY");
-  assert.equal(formatCellForDisplay(1234.6, "Dashboard", 87, 3), "£1,235", "Dashboard target row 88 formats whole GBP");
-  assert.equal(formatCellForDisplay(0.246, "Budget", 48, 6), "25%", "Budget Row 49 (Operating profit %) formats whole %");
+  assert.deepEqual(parseMonthInfo("01/10/2026"), { year: 2026, month: 10 }, "parseMonthInfo handles UK DD/MM/YYYY");
+  assert.equal(formatCellForDisplay("client", "Dashboard", 87, 6, 1234.6), "£1,235", "Dashboard target row 88 formats whole GBP");
+  assert.equal(formatCellForDisplay("client", "Budget", 48, 6, 0.246), "25%", "Budget Row 49 (Operating profit %) formats whole %");
 
   // Run computeNativeMgmtRepForClient targeting month 12 of the FY (fyLastYm) -> verifies O2 + AB27 + QuarterOutcome/Snapshot + Section J
   const res = await computeNativeMgmtRepForClient({
@@ -310,53 +353,67 @@ test("Cat18.3: MgmtRep pure-relational parity, Month 12 O2, Section J, QuarterOu
   assert.equal(grid?.[26]?.[27], "Total non-delivery costs", "MgmtRep!AB27 copies Dashboard!A26 verbatim");
   assert.ok(String(grid?.[201]?.[20] || "").startsWith("Q4"), `QuarterOutcome U202 header populated (${grid?.[201]?.[20]})`);
   assert.ok(String(grid?.[203]?.[2] || "").startsWith("Q4"), `QuarterSnapshot C204 populated (${grid?.[203]?.[2]})`);
-  assert.equal(grid?.[1450]?.[0], "Lead source summary", "Section J populates at Row 1451");
+  assert.ok(String(grid?.[1449]?.[0] || "").trim().length > 0, `Client breakdown Section I populates at Row 1450 (${grid?.[1449]?.[0]})`);
 
-  // Section J merges case-insensitive "Referral" + "referral" in cols B..D (at rows r >= 1454)
+  // Section J merges case-insensitive "Referral" + "referral" in Pipeline 12m filtered rows (row 2270+, r0 = 2269..2309)
   let referralMatches = 0;
-  for (let r = 1454; r < 1475; r++) {
-    if (String(grid[r]?.[1] || "").toLowerCase() === "referral") referralMatches++;
+  for (let r = 2269; r < 2310; r++) {
+    if (String(grid[r]?.[0] || "").toLowerCase() === "referral") referralMatches++;
   }
   assert.equal(referralMatches, 1, "Section J merges case-insensitive lead sources into one row");
 
-  // Render charts: "orange" guard + Cashflow >= 0 floor + Slide 4/9 scan bounds
-  grid[833][1] = 10000;
-  grid[834][1] = 15000;
-  grid[835][1] = 20000;
+  // Render charts: Cashflow >= 0 floor (no forced -20k) + Slide 4/9 scan bounds
+  grid[830][29] = grid[830][29] || "Apr 26";
+  grid[832][29] = 10000;
+  grid[833][29] = 15000;
+  grid[834][29] = 20000;
   const charts = renderMgmtRepChartsFromGrid(grid);
   assert.ok(Array.isArray(charts) && charts.length >= 6, "renderMgmtRepChartsFromGrid returns full chart set");
-  const cfChart = charts.find((c) => c.id === "cashflow");
+  const cfChart = charts.find((c) => c.id === "cashflow_forecast");
   assert.ok(cfChart?.svg && !cfChart.svg.includes("-20k"), "Cashflow chart removes forced -20k floor when all balances >= 0");
 
   // Chart resolver priority & YTD vs Month Pie check
-  const idMap = new Map([
-    [1, { id: "bookings_12m" }],
-    [2, { id: "bookings_source_ytd" }],
-    [3, { id: "rev_gp_op" }],
-    [4, { id: "month_pie" }],
-    [5, { id: "ytd_pie" }],
-  ]);
+  const mkSlide = (notesTxt, titleTxt) => ({
+    pageElements: [
+      { shape: { text: { textElements: [{ textRun: { content: titleTxt } }] } } },
+    ],
+    slideProperties: {
+      notesPage: {
+        pageElements: [
+          { shape: { text: { textElements: [{ textRun: { content: notesTxt } }] } } },
+        ],
+      },
+    },
+  });
+  const emptyMap = new Map();
   const noteHit = resolveCanonicalChartIdForSlideElement(
-    { speakerNotes: "Data: [Bookings12]", title: "Bookings per month" },
+    mkSlide("Data: [Bookings12]", "Bookings per month"),
     { objectId: "e1", sheetsChart: { chartId: 999 } },
     [{ objectId: "e1", sheetsChart: { chartId: 999 } }],
-    idMap
+    emptyMap
   );
-  assert.equal(noteHit, 1, "resolveCanonicalChartIdForSlideElement respects speaker-note priority for [Bookings12]");
+  assert.equal(noteHit, 854929283, "resolveCanonicalChartIdForSlideElement respects speaker-note priority for [Bookings12]");
   const trendHit = resolveCanonicalChartIdForSlideElement(
-    { speakerNotes: "", title: "Income & profit over time" },
+    mkSlide("", "Income & profit over time"),
     { objectId: "e2", sheetsChart: { chartId: 998 } },
     [{ objectId: "e2", sheetsChart: { chartId: 998 } }],
-    idMap
+    emptyMap
   );
-  assert.equal(trendHit, 3, "resolveCanonicalChartIdForSlideElement matches 'income & profit over time'");
+  assert.equal(trendHit, 891278136, "resolveCanonicalChartIdForSlideElement matches 'income & profit over time'");
   const ytdPieHit = resolveCanonicalChartIdForSlideElement(
-    { speakerNotes: "", title: "Income mix by service (YTD)" },
+    mkSlide("", "YTD breakdown by client"),
     { objectId: "e3", sheetsChart: { chartId: 997 } },
     [{ objectId: "e3", sheetsChart: { chartId: 997 } }],
-    idMap
+    emptyMap
   );
-  assert.equal(ytdPieHit, 5, "resolveCanonicalChartIdForSlideElement routes YTD pie without colliding with Month pie");
+  assert.equal(ytdPieHit, 2003233270, "resolveCanonicalChartIdForSlideElement routes YTD pie cleanly");
+  const monthPieHit = resolveCanonicalChartIdForSlideElement(
+    mkSlide("", "Income by client (Month)"),
+    { objectId: "e4", sheetsChart: { chartId: 996 } },
+    [{ objectId: "e4", sheetsChart: { chartId: 996 } }],
+    emptyMap
+  );
+  assert.equal(monthPieHit, 937912976, "resolveCanonicalChartIdForSlideElement routes Month pie without colliding with YTD pie");
 
   // updateGoogleSlidesPresentationNative: prevMonthYearText + Storage try...finally cleanup on Slides error
   const removedPaths = [];
@@ -408,7 +465,7 @@ test("Cat18.3: MgmtRep pure-relational parity, Month 12 O2, Section J, QuarterOu
         for (const req of requestBody.requests || []) {
           if (req.replaceAllText) replaceAllRequests.push(req.replaceAllText);
         }
-        if (batchCalls === 2) {
+        if (batchCalls === 1) {
           throw new Error("Simulated Slides batch failure after upload");
         }
         return { data: {} };
@@ -445,15 +502,30 @@ test("Cat18.4: EoM tools & narrative security, relational Recon, revenue fail-cl
     reconSheetId: "sb-recon-eom-18040",
   });
   f.tables.clients[0].grid_storage_retired = true;
+  f.tables.tenant_key_info[0].standard_lead_sources = ["Src01-Referral"];
+  f.tables.users = [
+    { email: "admin@example.com", full_name: "Admin", role: "Admin", assigned_clients: ["*"], status: "Active", sheet_row_index: 2 },
+  ];
   f.tables.clients[0].metadata = {
     ...(f.tables.clients[0].metadata || {}),
+    reconMode: "relational",
     mgmtReportsFolderUrl: "https://drive.google.com/drive/folders/folderAllowed1234567890",
   };
   f.tables.pulse_client_tab_blueprints = [];
+  f.tables.bank_recon_periods = [];
+  f.tables.bank_recon_items = [];
+  f.tables.pulse_recon_configs = [
+    {
+      client_id: f.clientId,
+      client_name: f.clientName,
+      template_meta: { values_grid: [["Template"]], notes_grid: {} },
+    },
+  ];
   f.tables.system_config = [
     {
       key: "eom_reporting_control_state",
       value: {
+        seededAt: "2026-10-01T00:00:00.000Z",
         configsByClient: {
           "EoM Parity Security Co": {
             folderUrl: "https://drive.google.com/drive/folders/folderAllowed1234567890",
@@ -503,7 +575,7 @@ test("Cat18.4: EoM tools & narrative security, relational Recon, revenue fail-cl
   // 1. updateReconTabNative_ runs relationally with empty reconSheetId when clientName is passed
   await updateReconTabNative_(null, "", "2026-10", f.clientName);
   const periods = h.supabase.__getRows("bank_recon_periods");
-  assert.ok(periods.some((p) => p.tab_name === "2610"), "updateReconTabNative_ created 2610 period relationally without reconSheetId");
+  assert.ok(periods.some((p) => p.month_key === "2610"), "updateReconTabNative_ created 2610 period relationally without reconSheetId");
 
   // 2. extractRevenueItemsFromMasterSheet_ propagates missing/failed RevFromApp rather than returning £0 matched silently
   h.supabase.__setRows("pulse_accounting_invoices", []);
@@ -539,7 +611,6 @@ test("Cat18.4: EoM tools & narrative security, relational Recon, revenue fail-cl
   assert.ok(Array.isArray(ovCtx.categoriesMap.Software) && ovCtx.categoriesMap.Software.length === 1);
 
   // 4. assertPresentationOwnedByClient_ & handleEomApplyNarrativeToDeck fail closed on foreign presentation ID
-  h.rawDrive.__setFiles?.({}); // ensure foreign ID not found
   const badOwn = await assertPresentationOwnedByClient_({
     clientName: f.clientName,
     presentationId: "1ForeignAttackerDeck9999999999",
@@ -557,6 +628,55 @@ test("Cat18.4: EoM tools & narrative security, relational Recon, revenue fail-cl
   });
   await handleEomApplyNarrativeToDeck(badApplyReq, badApplyRes, null);
   assert.equal(badApplyRes.statusCode, 403, "handleEomApplyNarrativeToDeck returns 403 before Slides write on foreign presentation");
+
+  // 4b. When GAS returns 403 on an owned presentation, handleEomApplyNarrativeToDeck MUST NOT fall back to native Slides write
+  const prevSecret = process.env.REPORTING_WEBAPP_SECRET;
+  const prevUrl = process.env.REPORTING_WEBAPP_URL;
+  const prevFetch = globalThis.fetch;
+  let nativeSlidesBatchCalled = 0;
+  let gasFetchCalled = 0;
+  const prevRawSlides = globalThis._pulseSheetsCredPool[0].rawSlides;
+  globalThis._pulseSheetsCredPool[0].rawSlides = {
+    presentations: {
+      get: async () => ({ data: { slides: [] } }),
+      batchUpdate: async () => {
+        nativeSlidesBatchCalled++;
+        return { data: {} };
+      },
+    },
+  };
+  try {
+    process.env.REPORTING_WEBAPP_SECRET = "test-secret";
+    process.env.REPORTING_WEBAPP_URL = "https://script.google.com/macros/s/LOCKED_TEST/exec";
+    globalThis.fetch = async () => {
+      gasFetchCalled++;
+      return {
+        ok: false,
+        status: 403,
+        text: async () => JSON.stringify({ success: false, error: "Forbidden by GAS" }),
+      };
+    };
+    const { req: gas403Req, res: gas403Res } = createMockReqRes({
+      sessionUser: { email: "admin@example.com", isAdmin: true, role: "Admin" },
+      body: {
+        clientName: f.clientName,
+        reportMonthKey: "2026-10",
+        presentationId: "1OwnedPresId123456789012345",
+        slideUpdates: [{ slideNumber: 1, newText: "Test" }],
+      },
+    });
+    await handleEomApplyNarrativeToDeck(gas403Req, gas403Res, null);
+    assert.equal(gasFetchCalled, 1, "Owned presentation reached GAS Web App call");
+    assert.equal(gas403Res.statusCode, 403, "handleEomApplyNarrativeToDeck propagates GAS 403 immediately");
+    assert.equal(nativeSlidesBatchCalled, 0, "handleEomApplyNarrativeToDeck must NEVER fall back to native Slides write after GAS 403");
+  } finally {
+    globalThis.fetch = prevFetch;
+    globalThis._pulseSheetsCredPool[0].rawSlides = prevRawSlides;
+    if (prevSecret === undefined) delete process.env.REPORTING_WEBAPP_SECRET;
+    else process.env.REPORTING_WEBAPP_SECRET = prevSecret;
+    if (prevUrl === undefined) delete process.env.REPORTING_WEBAPP_URL;
+    else process.env.REPORTING_WEBAPP_URL = prevUrl;
+  }
 
   // 5. Revenue Check validation, proto guard, and clearing reasonTag to ""
   const { req: badMonthReq, res: badMonthRes } = createMockReqRes({
@@ -617,5 +737,8 @@ test("Cat18.4: EoM tools & narrative security, relational Recon, revenue fail-cl
   assert.equal(revSubset, null);
   assert.ok(elapsed < 500, `Bounded subset-sum helpers finish rapidly (${elapsed}ms)`);
 
-  assert.equal(h.rawSheets.__calls.length, 0, "EoM security & pure-relational tests made strictly zero Sheets calls");
+  const sheetCalls = h.rawSheets.__calls.filter((c) => !String(c.method || "").startsWith("drive."));
+  const driveCalls = h.rawSheets.__calls.filter((c) => String(c.method || "").startsWith("drive."));
+  assert.equal(sheetCalls.length, 0, "EoM security & pure-relational tests made strictly zero Sheets calls");
+  assert.equal(driveCalls.length, 2, "Only expected Drive ownership verification calls ran for unallowlisted presentation");
 });

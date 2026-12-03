@@ -576,15 +576,15 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         );
         const netPayment = hasAnyNetVal
           ? formatSalaryTwoDecCurrency_(
-              computeSalaryNetPaymentNumeric_(
-                pickEmpNum(0, salary),
-                pickEmpNum(1, eeNic),
-                pickEmpNum(3, studentLoan),
-                pickEmpNum(4, eePension),
-                pickEmpNum(6, paye)
-              ),
-              monthCurrencySym
-            )
+            computeSalaryNetPaymentNumeric_(
+              pickEmpNum(0, salary),
+              pickEmpNum(1, eeNic),
+              pickEmpNum(3, studentLoan),
+              pickEmpNum(4, eePension),
+              pickEmpNum(6, paye)
+            ),
+            monthCurrencySym
+          )
           : "";
 
         employeeAmounts.push({
@@ -663,10 +663,10 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
     isValidPayload: (p) =>
       Boolean(
         p &&
-          p.success &&
-          Array.isArray(p.employees) &&
-          Array.isArray(p.months) &&
-          (p.months.length === 0 || Boolean(p.months[0]?.netPaymentTotals))
+        p.success &&
+        Array.isArray(p.employees) &&
+        Array.isArray(p.months) &&
+        (p.months.length === 0 || Boolean(p.months[0]?.netPaymentTotals))
       ),
     fetchFreshFn,
   });

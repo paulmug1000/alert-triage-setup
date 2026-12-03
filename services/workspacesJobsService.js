@@ -4088,7 +4088,7 @@ export async function handleMarkPipelineCopied(req, res, sheets) {
     return res.status(200).json({ success: true });
   } catch (err) {
     console.error("❌ mark_pipeline_copied error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(err?.statusCode || 500).json({ success: false, error: err.message });
   }
 }
 

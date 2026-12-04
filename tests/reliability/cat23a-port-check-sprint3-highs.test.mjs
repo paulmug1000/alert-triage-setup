@@ -316,13 +316,13 @@ test("Cat23A.3 (A2-H3): verifyExpenseInPulseDirect & scanOutgoingsContractorsMap
   assert.equal(vRes.payload?.found, true);
   assert.equal(vRes.payload?.periodYm, ym0);
 
-  const src = fs.readFileSync(path.join(SERVICES_DIR, "relationalWorkspaceService.js"), "utf8");
+  const src = fs.readFileSync(path.join(SERVICES_DIR, "relationalWorkspaceInputsService.js"), "utf8");
   assert.ok(src.includes("fieldNotes[`ym:${ym}`] || fieldNotes[ym]"), "Outgoings scans must check ym:YYYY-MM key");
 });
 
 test("Cat23A.4 (A2-H4): changeRetainerMonthlyAmountDirect & retainers.js return updatedInPlace & statusCode 200 when blocked", () => {
   const retRelSrc = fs.readFileSync(path.join(SERVICES_DIR, "relationalRetainersService.js"), "utf8");
-  const retSrc = fs.readFileSync(path.join(SERVICES_DIR, "retainers.js"), "utf8");
+  const retSrc = fs.readFileSync(path.join(SERVICES_DIR, "retainersFixedService.js"), "utf8");
   assert.ok(retRelSrc.includes("statusCode: 200,\n      blocked: true,") || /statusCode:\s*200,\s*\r?\n\s*blocked:\s*true/.test(retRelSrc));
   assert.ok(retSrc.includes("updatedInPlace: true, rowsUpdated: directAmt.rowsUpdated"));
 });
@@ -475,7 +475,7 @@ test("Cat23A.10 (A2-H10): updateOutgoingNoteDirect preserves out-of-window histo
 });
 
 test("Cat23A.11 (A2-H11): updateJobFieldDirect & updateJobFieldsDirect forward formulaOverridesToAdd in retainer paths", () => {
-  const src = fs.readFileSync(path.join(SERVICES_DIR, "relationalWorkspaceService.js"), "utf8");
+  const src = fs.readFileSync(path.join(SERVICES_DIR, "relationalWorkspaceJobsCoreService.js"), "utf8");
   const matches = src.match(/formulaOverridesToAdd:\s*overridesToRecord/g) || [];
   assert.ok(matches.length >= 6, "All mutateProjectedGridFn paths including retainer provisioning/split must forward formulaOverridesToAdd");
 });

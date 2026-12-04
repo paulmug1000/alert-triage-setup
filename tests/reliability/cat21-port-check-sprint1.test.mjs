@@ -354,7 +354,7 @@ test("Cat21.5 (A3-C1): createTriageJobDirect propagates createFixedRetainerJobDi
 });
 
 test("Cat21.6 (A3-C2): writeOutgoingsExpenseDirect unconditionally commits Outgoings/OutgNotes projection regardless of cosNoteChanged", () => {
-  const src = fs.readFileSync(path.join(SERVICES_DIR, "relationalWorkspaceService.js"), "utf8");
+  const src = fs.readFileSync(path.join(SERVICES_DIR, "relationalWorkspaceInputsService.js"), "utf8");
   const startIdx = src.indexOf("export async function writeOutgoingsExpenseDirect(");
   const endIdx = src.indexOf("export async function updatePartPaidDateDirect(", startIdx);
   assert.ok(startIdx > 0 && endIdx > startIdx);
@@ -423,8 +423,8 @@ test("Cat21.8 (B2-C1): runNativeCrmSequenceDirect treats blocked/syncBlocked wit
   const body = src.slice(fnIdx, fnIdx + 9000);
   assert.ok(
     body.includes("let crmHardBlockedError = null;") &&
-      body.includes("else if (pullRes?.blocked || pullRes?.syncBlocked)") &&
-      body.includes("else if (crmHardBlockedError)"),
+    body.includes("else if (pullRes?.blocked || pullRes?.syncBlocked)") &&
+    body.includes("else if (crmHardBlockedError)"),
     "runNativeCrmSequenceDirect must branch separately for hard circuit breakers lacking blockInfo so isSuccess becomes false and reconciliation is skipped"
   );
 });

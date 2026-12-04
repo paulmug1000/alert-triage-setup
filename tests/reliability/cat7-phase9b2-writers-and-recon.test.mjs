@@ -72,7 +72,7 @@ test("Stage 9B-2a: getLiveClientTabGrid_ returns empty wrapper for missing conte
   assert.deepEqual(await getLiveClientTabGrid_({ clientId: "x" }, ""), { data: null });
 
   const src = fs.readFileSync(
-    path.join(process.cwd(), "services/relationalWorkspaceService.js"),
+    path.join(process.cwd(), "services/relationalWorkspaceCore.js"),
     "utf8"
   );
   assert.match(src, /LIVE_FINANCIAL_GRID_TABS\s*=\s*new Set\(/);
@@ -84,10 +84,10 @@ test("Stage 9B-2a: getLiveClientTabGrid_ returns empty wrapper for missing conte
 });
 
 test("Stage 9B-2a: relational writers eliminate unconditional virtual grid writes and { handled: false } fallbacks", () => {
-  const wsSrc = fs.readFileSync(
-    path.join(process.cwd(), "services/relationalWorkspaceService.js"),
-    "utf8"
-  );
+  const wsSrc = [
+    fs.readFileSync(path.join(process.cwd(), "services/relationalWorkspaceCashService.js"), "utf8"),
+    fs.readFileSync(path.join(process.cwd(), "services/relationalWorkspaceInputsService.js"), "utf8"),
+  ].join("\n");
   const viewsSrc = fs.readFileSync(
     path.join(process.cwd(), "services/relationalViewsService.js"),
     "utf8"
@@ -1289,7 +1289,7 @@ test("Live relational recon hydration builds Revenue (>56 rows), Contractors (Ou
   hydrateLiveReconPeriodGrid({
     monthKey: "2611",
     valuesGrid: grid,
-    cashValuesGrid: [[ "", apr25Serial ]],
+    cashValuesGrid: [["", apr25Serial]],
     jobsBundle: { confirmedJobs, invoices, expenses, retainerPeriods: [] },
     inputsBundle: { outgoingItems, contractorEntries },
     tenantKeyInfo: { fy_start_date: apr25Serial, vat_rate: 0.2 },

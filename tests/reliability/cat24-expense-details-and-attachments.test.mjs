@@ -23,6 +23,7 @@ registerHooks({
   },
 });
 
+await import("./helpers/offline-harness.mjs");
 const { parseJnlsFromAppGrid } = await import("../../services/relationalMasterService.js");
 const { buildQBBillDetails_, buildXeroBillDetails_ } = await import("../../services/nativeAccountingPullService.js");
 const { hasXeroAttachmentScope } = await import("../../services/xeroService.js");
@@ -182,6 +183,38 @@ test("Cat24.2: buildQBBillDetails_ & buildXeroBillDetails_ extract full metadata
   assert.equal(xeroBd.billLines.length, 40);
   assert.equal(xeroBd.billLinesTruncated, true);
   assert.equal(xeroBd.billLines[0].isCurrentLine, true);
+
+  // FX rate direction parity: QB ExchangeRate (0.8 GBP/USD -> $100 = £80) vs Xero CurrencyRate (1.25 USD/GBP -> $100 = £80)
+  const qbFx = buildQBBillDetails_({
+    item: {
+      Id: "9001",
+      CurrencyRef: { value: "USD" },
+      ExchangeRate: 0.8,
+      TotalAmt: 100,
+      Balance: 100,
+      Line: [{ Id: "1", Amount: 100, DetailType: "AccountBasedExpenseLineDetail", AccountBasedExpenseLineDetail: { AccountRef: { value: "1", name: "Subcontractors" } } }],
+    },
+    line: { Id: "1", Amount: 100, DetailType: "AccountBasedExpenseLineDetail", AccountBasedExpenseLineDetail: { AccountRef: { value: "1", name: "Subcontractors" } } },
+    entityType: "Bill",
+  });
+  assert.equal(qbFx.billLines[0].amount, 100);
+  assert.equal(qbFx.billLines[0].amountGbp, 80);
+
+  const xeroFx = buildXeroBillDetails_({
+    parent: {
+      InvoiceID: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      CurrencyCode: "USD",
+      CurrencyRate: 1.25,
+      LineAmountTypes: "Exclusive",
+      LineItems: [{ LineItemID: "l1", LineAmount: 100, TaxAmount: 0, AccountCode: "325" }],
+    },
+    line: { LineItemID: "l1", LineAmount: 100, TaxAmount: 0, AccountCode: "325" },
+    entityType: "ACCPAY",
+    currencyCode: "USD",
+    currencyRate: 1.25,
+  });
+  assert.equal(xeroFx.billLines[0].amount, 100);
+  assert.equal(xeroFx.billLines[0].amountGbp, 80);
 });
 
 test("Cat24.3: Xero attachment scope gating avoids /Attachments calls for legacy dedicated clients and gracefully handles 403", async () => {

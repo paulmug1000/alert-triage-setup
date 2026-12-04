@@ -1697,7 +1697,8 @@ export function buildQBBillDetails_({
   const currencyCode = String(item.CurrencyRef?.value || "GBP").trim().toUpperCase() || "GBP";
   const rateRaw = parseFloat(item.ExchangeRate);
   const currencyRate = Number.isFinite(rateRaw) && rateRaw > 0 ? rateRaw : 1;
-  const toGbp = (n) => round2((Number(n) || 0) * (currencyRate !== 1 ? 1 / currencyRate : 1));
+  // QuickBooks ExchangeRate is GBP-per-foreign-unit (native * ExchangeRate = GBP)
+  const toGbp = (n) => round2((Number(n) || 0) * currencyRate);
 
   const allLines = Array.isArray(item.Line) ? item.Line : [];
   const expenseLines = allLines.filter(

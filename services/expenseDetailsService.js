@@ -216,21 +216,37 @@ export function normalizeDirectCostDbRow_(row, siblingRows = [], enrichedBillDet
   const rateRaw = parseNum(bd.parentTotals?.currencyRate ?? row.currency_rate, 1);
   const currencyRate = rateRaw > 0 ? rateRaw : 1;
   const currencyCode = String(bd.parentTotals?.currencyCode || row.currency_code || "GBP").replace(/^'/, "").trim().toUpperCase() || "GBP";
-  const convFactor = currencyRate !== 1 ? 1 / currencyRate : 1;
-  const toGbp = (n) => round2((Number(n) || 0) * convFactor);
+  const isQuickBooks = provider === "quickbooks";
+  // QB ExchangeRate is GBP-per-foreign-unit (native * rate = GBP) and accounting_direct_costs stores native values;
+  // Xero CurrencyRate is foreign-units-per-GBP (native / rate = GBP) and accounting_direct_costs stores GBP values.
+  const toGbp = (nativeVal) =>
+    isQuickBooks
+      ? round2((Number(nativeVal) || 0) * currencyRate)
+      : round2((Number(nativeVal) || 0) / currencyRate);
+  const toNativeFromGbp = (gbpVal) =>
+    currencyRate === 1
+      ? round2(gbpVal)
+      : isQuickBooks
+        ? round2((Number(gbpVal) || 0) / currencyRate)
+        : round2((Number(gbpVal) || 0) * currencyRate);
 
-  // `accounting_direct_costs` stores GBP-converted net/vat/gross for the line
-  const lineNetGbp = round2(parseNum(row.net_amount, 0));
-  const lineVatGbp = round2(parseNum(row.vat_amount, 0));
-  const lineGrossGbp = round2(parseNum(row.gross_amount, 0) || lineNetGbp + lineVatGbp);
-  const linePaidGbp = round2(parseNum(row.amount_paid, 0));
-  const lineDueGbp = round2(parseNum(row.amount_due, 0));
+  const rawNet = round2(parseNum(row.net_amount, 0));
+  const rawVat = round2(parseNum(row.vat_amount, 0));
+  const rawGross = round2(parseNum(row.gross_amount, 0) || rawNet + rawVat);
+  const rawPaid = round2(parseNum(row.amount_paid, 0));
+  const rawDue = round2(parseNum(row.amount_due, 0));
 
-  const lineNetNative = currencyRate !== 1 ? round2(lineNetGbp * currencyRate) : lineNetGbp;
-  const lineVatNative = currencyRate !== 1 ? round2(lineVatGbp * currencyRate) : lineVatGbp;
-  const lineGrossNative = currencyRate !== 1 ? round2(lineGrossGbp * currencyRate) : lineGrossGbp;
-  const linePaidNative = currencyRate !== 1 ? round2(linePaidGbp * currencyRate) : linePaidGbp;
-  const lineDueNative = currencyRate !== 1 ? round2(lineDueGbp * currencyRate) : lineDueGbp;
+  const lineNetNative = isQuickBooks ? rawNet : toNativeFromGbp(rawNet);
+  const lineVatNative = isQuickBooks ? rawVat : toNativeFromGbp(rawVat);
+  const lineGrossNative = isQuickBooks ? rawGross : toNativeFromGbp(rawGross);
+  const linePaidNative = isQuickBooks ? rawPaid : toNativeFromGbp(rawPaid);
+  const lineDueNative = isQuickBooks ? rawDue : toNativeFromGbp(rawDue);
+
+  const lineNetGbp = isQuickBooks ? toGbp(rawNet) : rawNet;
+  const lineVatGbp = isQuickBooks ? toGbp(rawVat) : rawVat;
+  const lineGrossGbp = isQuickBooks ? toGbp(rawGross) : rawGross;
+  const linePaidGbp = isQuickBooks ? toGbp(rawPaid) : rawPaid;
+  const lineDueGbp = isQuickBooks ? toGbp(rawDue) : rawDue;
 
   const rawDescription = String(row.description || row.supplier_name || "").replace(/^'/, "").trim();
   const { supplierName: derivedSupplier, extractedInner } = splitSupplierAndRawDesc(rawDescription, bd.supplierName || "");
@@ -270,10 +286,12 @@ export function normalizeDirectCostDbRow_(row, siblingRows = [], enrichedBillDet
       const srBd = normalizeBillDetailsObj(sr.bill_details);
       const srRawDesc = String(sr.description || sr.supplier_name || "").replace(/^'/, "").trim();
       const srSplit = splitSupplierAndRawDesc(srRawDesc, srBd?.supplierName || "");
-      const srNetGbp = round2(parseNum(sr.net_amount, 0));
-      const srVatGbp = round2(parseNum(sr.vat_amount, 0));
-      const srNetNative = currencyRate !== 1 ? round2(srNetGbp * currencyRate) : srNetGbp;
-      const srVatNative = currencyRate !== 1 ? round2(srVatGbp * currencyRate) : srVatGbp;
+      const srRawNet = round2(parseNum(sr.net_amount, 0));
+      const srRawVat = round2(parseNum(sr.vat_amount, 0));
+      const srNetGbp = isQuickBooks ? toGbp(srRawNet) : srRawNet;
+      const srVatGbp = isQuickBooks ? toGbp(srRawVat) : srRawVat;
+      const srNetNative = isQuickBooks ? srRawNet : toNativeFromGbp(srRawNet);
+      const srVatNative = isQuickBooks ? srRawVat : toNativeFromGbp(srRawVat);
       const srLineDesc = String(srBd?.lineDescription || "").trim() || (!isGenericPlaceholderDesc(srSplit.extractedInner) ? srSplit.extractedInner : "");
       return {
         lineId: String(srBd?.lineId || srExt).trim(),
@@ -323,9 +341,9 @@ export function normalizeDirectCostDbRow_(row, siblingRows = [], enrichedBillDet
     const sumTaxGbp = round2(lineItems.reduce((s, li) => s + (Number(li.taxAmountGbp) || 0), 0)) || lineVatGbp;
     const sumTotGbp = round2(sumSubGbp + sumTaxGbp);
     parentTotals = {
-      subTotal: currencyRate !== 1 ? round2(sumSubGbp * currencyRate) : sumSubGbp,
-      taxTotal: currencyRate !== 1 ? round2(sumTaxGbp * currencyRate) : sumTaxGbp,
-      total: currencyRate !== 1 ? round2(sumTotGbp * currencyRate) : sumTotGbp,
+      subTotal: toNativeFromGbp(sumSubGbp),
+      taxTotal: toNativeFromGbp(sumTaxGbp),
+      total: toNativeFromGbp(sumTotGbp),
       amountPaid: linePaidNative,
       amountDue: lineDueNative,
       subTotalGbp: sumSubGbp,

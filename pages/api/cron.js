@@ -22,6 +22,7 @@ import { runScheduledSheetBridgeSweep } from "../../services/clientSheetBridgeSe
 import { checkAndNotifySystemHealth, collectAndPersistSystemIntegrityTelemetry } from "../../services/systemHealthWatchdog";
 import { collectAndPersistPhase9BurnInTelemetry, PHASE9_BURNIN_TELEMETRY_KEY } from "../../services/phase9BurnInWatchdogService";
 import { syncAllExternalSheetLinks } from "../../services/externalSheetLinksService";
+import { getGlobalExecutionControls } from "../../services/globalExecutionControlsService";
 
 export const config = {
   maxDuration: 300,
@@ -180,6 +181,11 @@ export default async function handler(req, res) {
   if (onlyMasterSync) {
     const isolatedMasterSyncTask = (async () => {
       try {
+        const execControls = await getGlobalExecutionControls({ bypassCache: true });
+        if (!execControls.automationsEnabled) {
+          console.log("CRON (isolated): Skipping native master syncs (global Automations toggle is off).");
+          return;
+        }
         await ensureRedisConnected().catch(() => { });
         if (redisClient?.isOpen) {
           await redisClient.set(MASTER_SYNC_INFLIGHT_KEY, new Date().toISOString(), { EX: 180 }).catch(() => { });
@@ -208,6 +214,11 @@ export default async function handler(req, res) {
   if (onlySheetBridge) {
     const isolatedBridgeTask = (async () => {
       try {
+        const execControls = await getGlobalExecutionControls({ bypassCache: true });
+        if (!execControls.automationsEnabled) {
+          console.log("CRON (isolated): Skipping sheet bridge sweep (global Automations toggle is off).");
+          return;
+        }
         await ensureRedisConnected().catch(() => { });
         if (redisClient?.isOpen) {
           await redisClient.set(SHEET_BRIDGE_INFLIGHT_KEY, new Date().toISOString(), { EX: 180 }).catch(() => { });
@@ -322,6 +333,8 @@ export default async function handler(req, res) {
         console.warn("⚠️ CRON: Non-fatal error in checkAndNotifySystemHealth:", wdErr.message);
       }
 
+      const execControls = await getGlobalExecutionControls({ bypassCache: true });
+
       const cronHeaders = {
         "Content-Type": "application/json",
         Authorization: `Bearer ${cronSecret}`,
@@ -331,36 +344,40 @@ export default async function handler(req, res) {
 
       // Dispatch due native master syncs in an isolated Lambda so slow bank reconciliations
       // never starve downstream alert sweeps, parity checks, or daily digests.
-      try {
-        let dispatchedIsolatedSync = false;
+      if (!execControls.automationsEnabled) {
+        console.log("CRON: Skipping scheduled automations (global Automations toggle is off).");
+      } else {
         try {
-          const syncSelfRes = await fetch(`${baseUrl}/api/cron?onlyMasterSync=true`, {
-            method: "POST",
-            headers: cronHeaders,
-            redirect: "manual",
-            body: JSON.stringify({ onlyMasterSync: true, secret: cronSecret }),
-          });
-          if (syncSelfRes && syncSelfRes.ok) {
-            dispatchedIsolatedSync = true;
-            console.log("CRON: Dispatched isolated native master sync worker.");
-          } else {
-            console.warn(`⚠️ CRON: Isolated master sync dispatch returned HTTP ${syncSelfRes?.status}; falling back inline.`);
+          let dispatchedIsolatedSync = false;
+          try {
+            const syncSelfRes = await fetch(`${baseUrl}/api/cron?onlyMasterSync=true`, {
+              method: "POST",
+              headers: cronHeaders,
+              redirect: "manual",
+              body: JSON.stringify({ onlyMasterSync: true, secret: cronSecret }),
+            });
+            if (syncSelfRes && syncSelfRes.ok) {
+              dispatchedIsolatedSync = true;
+              console.log("CRON: Dispatched isolated native master sync worker.");
+            } else {
+              console.warn(`⚠️ CRON: Isolated master sync dispatch returned HTTP ${syncSelfRes?.status}; falling back inline.`);
+            }
+          } catch (dispSyncErr) {
+            console.warn(`⚠️ CRON: Isolated master sync self-dispatch failed (${dispSyncErr.message}); falling back inline.`);
           }
-        } catch (dispSyncErr) {
-          console.warn(`⚠️ CRON: Isolated master sync self-dispatch failed (${dispSyncErr.message}); falling back inline.`);
+          if (!dispatchedIsolatedSync) {
+            console.log("CRON: Running due native master sync dispatch inline...");
+            const syncDispatchRes = await dispatchDueNativeMasterSyncs({
+              baseUrl,
+              cronSecret,
+              bypassToken,
+              maxConcurrency: 3,
+            });
+            console.log(`CRON: Completed inline dispatch of ${syncDispatchRes.dispatched} native sync sequence(s).`);
+          }
+        } catch (syncErr) {
+          console.warn("⚠️ CRON: Error in dispatchDueNativeMasterSyncs:", syncErr.message);
         }
-        if (!dispatchedIsolatedSync) {
-          console.log("CRON: Running due native master sync dispatch inline...");
-          const syncDispatchRes = await dispatchDueNativeMasterSyncs({
-            baseUrl,
-            cronSecret,
-            bypassToken,
-            maxConcurrency: 3,
-          });
-          console.log(`CRON: Completed inline dispatch of ${syncDispatchRes.dispatched} native sync sequence(s).`);
-        }
-      } catch (syncErr) {
-        console.warn("⚠️ CRON: Error in dispatchDueNativeMasterSyncs:", syncErr.message);
       }
 
       let shouldRunTenMinHousekeeping = Boolean(
@@ -385,49 +402,59 @@ export default async function handler(req, res) {
       }
 
       if (shouldRunTenMinHousekeeping) {
+        const tenMinControls = await getGlobalExecutionControls({ bypassCache: true });
+
         // Dispatch sheet bridge sweep in an isolated Lambda so slow Google Sheet syncs never block alerts
         let bridgeFallbackNeeded = false;
-        try {
-          const bridgeSelfRes = await fetch(`${baseUrl}/api/cron?onlySheetBridge=true`, {
-            method: "POST",
-            headers: cronHeaders,
-            redirect: "manual",
-            body: JSON.stringify({ onlySheetBridge: true, secret: cronSecret }),
-          });
-          if (!bridgeSelfRes || !bridgeSelfRes.ok) {
-            console.warn(`⚠️ CRON: Isolated sheet bridge dispatch returned HTTP ${bridgeSelfRes?.status}; will fall back after alerts.`);
-            bridgeFallbackNeeded = true;
-          } else {
-            console.log("CRON: Dispatched isolated sheet bridge sweep worker.");
-          }
-        } catch (dispBridgeErr) {
-          console.warn(`⚠️ CRON: Isolated sheet bridge dispatch failed (${dispBridgeErr.message}); will fall back after alerts.`);
-          bridgeFallbackNeeded = true;
-        }
-
-        const currentStatus = await getTriageRefreshStatus().catch(() => null);
-        const statusUpdatedMs = currentStatus?.updatedAt ? new Date(currentStatus.updatedAt).getTime() : NaN;
-        const triageAlreadyRunning = Boolean(
-          currentStatus &&
-          currentStatus.status === "running" &&
-          Number.isFinite(statusUpdatedMs) &&
-          Date.now() - statusUpdatedMs <= 210_000
-        );
-        if (triageAlreadyRunning) {
-          console.log("⏭️ CRON: Triage refresh is actively running; skipping overlapping triage run.");
+        if (!tenMinControls.automationsEnabled) {
+          console.log("CRON: Skipping sheet bridge sweep (global Automations toggle is off).");
         } else {
-          await runBackgroundTriageRefresh({
-            baseUrl,
-            cronSecret,
-            automationCommanderSheetId: acId,
-            forceProactive,
-            forceAll,
-            bypassToken,
-            chain: true,
-          });
+          try {
+            const bridgeSelfRes = await fetch(`${baseUrl}/api/cron?onlySheetBridge=true`, {
+              method: "POST",
+              headers: cronHeaders,
+              redirect: "manual",
+              body: JSON.stringify({ onlySheetBridge: true, secret: cronSecret }),
+            });
+            if (!bridgeSelfRes || !bridgeSelfRes.ok) {
+              console.warn(`⚠️ CRON: Isolated sheet bridge dispatch returned HTTP ${bridgeSelfRes?.status}; will fall back after alerts.`);
+              bridgeFallbackNeeded = true;
+            } else {
+              console.log("CRON: Dispatched isolated sheet bridge sweep worker.");
+            }
+          } catch (dispBridgeErr) {
+            console.warn(`⚠️ CRON: Isolated sheet bridge dispatch failed (${dispBridgeErr.message}); will fall back after alerts.`);
+            bridgeFallbackNeeded = true;
+          }
         }
 
-        if (bridgeFallbackNeeded) {
+        if (!tenMinControls.alertSweepsEnabled) {
+          console.log("CRON: Skipping alert sweep pipeline (global Alert sweeps toggle is off).");
+        } else {
+          const currentStatus = await getTriageRefreshStatus().catch(() => null);
+          const statusUpdatedMs = currentStatus?.updatedAt ? new Date(currentStatus.updatedAt).getTime() : NaN;
+          const triageAlreadyRunning = Boolean(
+            currentStatus &&
+            currentStatus.status === "running" &&
+            Number.isFinite(statusUpdatedMs) &&
+            Date.now() - statusUpdatedMs <= 210_000
+          );
+          if (triageAlreadyRunning) {
+            console.log("⏭️ CRON: Triage refresh is actively running; skipping overlapping triage run.");
+          } else {
+            await runBackgroundTriageRefresh({
+              baseUrl,
+              cronSecret,
+              automationCommanderSheetId: acId,
+              forceProactive,
+              forceAll,
+              bypassToken,
+              chain: true,
+            });
+          }
+        }
+
+        if (bridgeFallbackNeeded && (await getGlobalExecutionControls({ bypassCache: true })).automationsEnabled) {
           try {
             const bridgeRes = await runScheduledSheetBridgeSweep();
             if (bridgeRes?.checked > 0) {
@@ -539,36 +566,41 @@ export default async function handler(req, res) {
         new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", day: "numeric" }).format(new Date())
       );
       if (currentDay >= 20) {
-        const ukDateStr = new Intl.DateTimeFormat("en-CA", {
-          timeZone: "Europe/London",
-          year: "numeric",
-          month: "2-digit",
-          day: "2-digit",
-        }).format(new Date());
-        let shouldProvisionToday = true;
-        if (redisClient?.isOpen) {
-          try {
-            const setRes = await redisClient.set(`pulse:cron:recon_provision:${ukDateStr}`, "1", {
-              NX: true,
-              EX: 86400,
-            });
-            shouldProvisionToday = setRes === "OK";
-          } catch (_) { }
-        }
-        if (shouldProvisionToday) {
-          console.log(`CRON: Today is ${currentDay}th (>= 20th) - Running daily Recon tabs auto-provisioning check...`);
-          try {
-            const provRes = await fetch(`${baseUrl}/api/triage`, {
-              method: "POST",
-              headers: cronHeaders,
-              redirect: "manual",
-              body: JSON.stringify({ action: "auto_provision_recon_tabs", secret: cronSecret, automationCommanderSheetId: acId }),
-            });
-            if (!provRes.ok) {
-              console.warn(`⚠️ CRON: Recon auto-provisioning returned HTTP ${provRes.status}.`);
+        const reconControls = await getGlobalExecutionControls({ bypassCache: true });
+        if (!reconControls.automationsEnabled) {
+          console.log("CRON: Skipping daily Recon tabs auto-provisioning check (global Automations toggle is off).");
+        } else {
+          const ukDateStr = new Intl.DateTimeFormat("en-CA", {
+            timeZone: "Europe/London",
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit",
+          }).format(new Date());
+          let shouldProvisionToday = true;
+          if (redisClient?.isOpen) {
+            try {
+              const setRes = await redisClient.set(`pulse:cron:recon_provision:${ukDateStr}`, "1", {
+                NX: true,
+                EX: 86400,
+              });
+              shouldProvisionToday = setRes === "OK";
+            } catch (_) { }
+          }
+          if (shouldProvisionToday) {
+            console.log(`CRON: Today is ${currentDay}th (>= 20th) - Running daily Recon tabs auto-provisioning check...`);
+            try {
+              const provRes = await fetch(`${baseUrl}/api/triage`, {
+                method: "POST",
+                headers: cronHeaders,
+                redirect: "manual",
+                body: JSON.stringify({ action: "auto_provision_recon_tabs", secret: cronSecret, automationCommanderSheetId: acId }),
+              });
+              if (!provRes.ok) {
+                console.warn(`⚠️ CRON: Recon auto-provisioning returned HTTP ${provRes.status}.`);
+              }
+            } catch (tabErr) {
+              console.warn("⚠️ CRON: Non-fatal error in auto_provision_recon_tabs:", tabErr.message);
             }
-          } catch (tabErr) {
-            console.warn("⚠️ CRON: Non-fatal error in auto_provision_recon_tabs:", tabErr.message);
           }
         }
       }
@@ -593,18 +625,23 @@ export default async function handler(req, res) {
         }
 
         // Check Confirmed/Pipeline (ErrorCheck!B3:B4) across active clients and notify once per incident window
-        try {
-          const tabErrRes = await checkAndNotifyTabErrors({
-            sheets,
-            automationCommanderSheetId: acId,
-          });
-          if (tabErrRes?.emailed) {
-            console.log(
-              `📧 CRON: Sent tab error notification email for ${tabErrRes.errorDetails?.length || 0} client(s) across ${tabErrRes.checked} checked.`
-            );
+        const tabErrControls = await getGlobalExecutionControls({ bypassCache: true });
+        if (!tabErrControls.alertSweepsEnabled) {
+          console.log("CRON: Skipping tab error alert check (global Alert sweeps toggle is off).");
+        } else {
+          try {
+            const tabErrRes = await checkAndNotifyTabErrors({
+              sheets,
+              automationCommanderSheetId: acId,
+            });
+            if (tabErrRes?.emailed) {
+              console.log(
+                `📧 CRON: Sent tab error notification email for ${tabErrRes.errorDetails?.length || 0} client(s) across ${tabErrRes.checked} checked.`
+              );
+            }
+          } catch (tabErrCheckErr) {
+            console.warn("⚠️ CRON: Non-fatal error in checkAndNotifyTabErrors:", tabErrCheckErr.message);
           }
-        } catch (tabErrCheckErr) {
-          console.warn("⚠️ CRON: Non-fatal error in checkAndNotifyTabErrors:", tabErrCheckErr.message);
         }
       }
 
@@ -846,40 +883,45 @@ export default async function handler(req, res) {
 
       // Run hourly External Google Sheet links sync across active clients (once per 55m)
       try {
-        await ensureRedisConnected().catch(() => { });
-        let shouldRunExtSheetSync = Boolean(forceAll);
-        if (!shouldRunExtSheetSync) {
-          if (redisClient?.isOpen) {
-            const lastExtRun = await redisClient.get(EXTERNAL_SHEET_LINKS_CRON_LAST_KEY).catch(() => null);
-            shouldRunExtSheetSync = !lastExtRun;
-          } else {
-            shouldRunExtSheetSync = true;
+        const extControls = await getGlobalExecutionControls({ bypassCache: true });
+        if (!extControls.automationsEnabled) {
+          console.log("CRON: Skipping external Google Sheet links sync (global Automations toggle is off).");
+        } else {
+          await ensureRedisConnected().catch(() => { });
+          let shouldRunExtSheetSync = Boolean(forceAll);
+          if (!shouldRunExtSheetSync) {
+            if (redisClient?.isOpen) {
+              const lastExtRun = await redisClient.get(EXTERNAL_SHEET_LINKS_CRON_LAST_KEY).catch(() => null);
+              shouldRunExtSheetSync = !lastExtRun;
+            } else {
+              shouldRunExtSheetSync = true;
+            }
           }
-        }
-        if (shouldRunExtSheetSync) {
-          let extLockAcquired = true;
-          if (redisClient?.isOpen && !forceAll) {
-            const locked = await redisClient
-              .set(EXTERNAL_SHEET_LINKS_INFLIGHT_KEY, triggerSource, { NX: true, EX: 240 })
-              .catch(() => null);
-            extLockAcquired = locked === "OK";
-          }
-          if (extLockAcquired) {
-            try {
-              const extRes = await syncAllExternalSheetLinks();
-              if (redisClient?.isOpen) {
-                await redisClient
-                  .set(EXTERNAL_SHEET_LINKS_CRON_LAST_KEY, new Date().toISOString(), { EX: 3300 })
-                  .catch(() => { });
-              }
-              if ((extRes?.checked || 0) > 0) {
-                console.log(
-                  `CRON: External Google Sheet links sync checked ${extRes.checked} field(s) (updated=${extRes.updated || 0}, errors=${extRes.errors || 0}).`
-                );
-              }
-            } finally {
-              if (redisClient?.isOpen) {
-                await redisClient.del(EXTERNAL_SHEET_LINKS_INFLIGHT_KEY).catch(() => { });
+          if (shouldRunExtSheetSync) {
+            let extLockAcquired = true;
+            if (redisClient?.isOpen && !forceAll) {
+              const locked = await redisClient
+                .set(EXTERNAL_SHEET_LINKS_INFLIGHT_KEY, triggerSource, { NX: true, EX: 240 })
+                .catch(() => null);
+              extLockAcquired = locked === "OK";
+            }
+            if (extLockAcquired) {
+              try {
+                const extRes = await syncAllExternalSheetLinks();
+                if (redisClient?.isOpen) {
+                  await redisClient
+                    .set(EXTERNAL_SHEET_LINKS_CRON_LAST_KEY, new Date().toISOString(), { EX: 3300 })
+                    .catch(() => { });
+                }
+                if ((extRes?.checked || 0) > 0) {
+                  console.log(
+                    `CRON: External Google Sheet links sync checked ${extRes.checked} field(s) (updated=${extRes.updated || 0}, errors=${extRes.errors || 0}).`
+                  );
+                }
+              } finally {
+                if (redisClient?.isOpen) {
+                  await redisClient.del(EXTERNAL_SHEET_LINKS_INFLIGHT_KEY).catch(() => { });
+                }
               }
             }
           }

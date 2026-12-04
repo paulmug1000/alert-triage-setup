@@ -11,6 +11,7 @@ import { redisClient, ensureRedisConnected } from "../../../services/redisClient
 import { invalidatePmaClientCache } from "../../../services/cacheService.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import { runNativeMasterSync } from "../../../services/masterSyncEngine.js";
+import { getGlobalExecutionControls } from "../../../services/globalExecutionControlsService.js";
 import { getSupabaseAdmin } from "../../../services/supabaseClient.js";
 import { getClientWebAppUrl } from "../../../services/workspaces.js";
 import { logPulseActivity } from "../../../services/pulseLogger.js";
@@ -323,6 +324,15 @@ export default async function handler(req, res) {
       return res.status(429).json({
         success: false,
         error: "Too many sync requests. Please wait a moment and try again.",
+      });
+    }
+
+    const execControls = await getGlobalExecutionControls({ bypassCache: true });
+    if (!execControls.automationsEnabled) {
+      return res.status(503).json({
+        success: false,
+        pausedByGlobalControl: true,
+        error: "Automated syncing is temporarily paused. Please try again shortly.",
       });
     }
 

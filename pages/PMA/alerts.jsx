@@ -2,7 +2,12 @@ import Head from "next/head";
 import TriageSystem from "../triage";
 import { getSsrLiveSessionUser, canSsrUserAccessPma, getSsrInitialPmaData } from "../../services/ssrSession";
 
-export default function PMAAlertsPage({ initialUser = null, initialClients = [], initialIntegrations = null }) {
+export default function PMAAlertsPage({
+  initialUser = null,
+  initialClients = [],
+  initialIntegrations = null,
+  initialExecutionControls = null,
+}) {
   return (
     <>
       <Head>
@@ -14,6 +19,7 @@ export default function PMAAlertsPage({ initialUser = null, initialClients = [],
         initialUser={initialUser}
         initialClients={initialClients}
         initialIntegrations={initialIntegrations}
+        initialExecutionControls={initialExecutionControls}
       />
     </>
   );
@@ -29,12 +35,17 @@ export async function getServerSideProps(context) {
       },
     };
   }
-  const { initialClients, initialIntegrations } = await getSsrInitialPmaData(sessionUser);
+  const {
+    initialClients,
+    initialIntegrations,
+    initialExecutionControls = null,
+  } = await getSsrInitialPmaData(sessionUser);
   return {
     props: {
       initialUser: sessionUser || null,
       initialClients: initialClients || [],
       initialIntegrations: initialIntegrations || null,
+      initialExecutionControls: initialExecutionControls || null,
     },
   };
 }

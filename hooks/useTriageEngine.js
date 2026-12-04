@@ -450,6 +450,11 @@ export function useTriageEngine({
       // Non-admins (e.g. ClientManager) do not have permissions and must never launch a sweep.
       const isAdminUser = Boolean(user?.isAdmin || user?.role === "Admin");
       if (isAdminUser) {
+        if (preResult?.systemHealth?.globalControls?.alertSweepsEnabled === false) {
+          console.log("No precomputed data available, but global Alert sweeps toggle is off — skipping auto-refresh.");
+          if (isMountedRef.current) setTriageComplete(true);
+          return;
+        }
         console.log(`No fresh precomputed data available - triggering background refresh pipeline (Admin)`);
         await refreshTriage();
       } else {
@@ -1406,7 +1411,7 @@ export function useTriageEngine({
 
   return {
     sessionId, setSessionId, totalAlerts, setTotalAlerts, noActionCount, setNoActionCount,
-    systemHealth, checkingSystemHealth, refreshSystemHealth,
+    systemHealth, setSystemHealth, checkingSystemHealth, refreshSystemHealth,
     acknowledgedNoAction, setAcknowledgedNoAction, triageComplete, setTriageComplete,
     claudeAnalysis, setClaudeAnalysis, isAnalyzing, setIsAnalyzing, refreshStatus, setRefreshStatus,
     clientsWithFlags, setClientsWithFlags, selectedClient, setSelectedClient, clientAlerts, setClientAlerts,

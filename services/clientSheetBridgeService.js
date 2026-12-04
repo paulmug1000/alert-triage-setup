@@ -14,6 +14,7 @@
 
 import { waitUntil } from "@vercel/functions";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { getGlobalExecutionControls } from "./globalExecutionControlsService.js";
 import {
   withRetry,
   getSheetGid,
@@ -4717,6 +4718,12 @@ export async function runScheduledSheetBridgeSweep() {
   if (!isSupabaseConfigured()) return { checked: 0, synced: 0 };
   const supabase = getSupabaseAdmin();
   if (!supabase) return { checked: 0, synced: 0 };
+
+  const execControls = await getGlobalExecutionControls({ bypassCache: true });
+  if (!execControls.automationsEnabled) {
+    console.log("runScheduledSheetBridgeSweep: Skipping because global Automations toggle is off.");
+    return { checked: 0, synced: 0, skippedByGlobalControl: true };
+  }
 
   const { data: clients, error } = await supabase
     .from("clients")

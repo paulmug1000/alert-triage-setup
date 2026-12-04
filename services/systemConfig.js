@@ -14,6 +14,7 @@ import { unwrapSheetId } from "./sheetTokenService.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { clearCachedProactiveTypeForClient } from "./alertState.js";
+import { getGlobalExecutionControls } from "./globalExecutionControlsService.js";
 
 async function requireSystemOrAdmin_(req, res) {
   if (req?.isSystemAuthorized) return true;
@@ -589,6 +590,14 @@ export async function handleTriggerAgentRun(req, res, sheets) {
   const sessionUser = getSessionUser(req);
   if (!req.isSystemAuthorized && (!sessionUser || (!sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, targetClientName)))) {
     return res.status(403).json({ success: false, error: "Forbidden: Access denied to this client." });
+  }
+  const execControls = await getGlobalExecutionControls({ bypassCache: true });
+  if (!execControls.automationsEnabled) {
+    return res.status(409).json({
+      success: false,
+      pausedByGlobalControl: true,
+      error: "Automations are currently paused globally. Switch the Automations toggle on from the Home page to run automation sequences.",
+    });
   }
   const rawSecret = process.env.CRON_SECRET || process.env.AGENT_TRIGGER_SECRET || "";
   const agentSecret = String(rawSecret).replace(/^["']|["']$/g, '').trim();

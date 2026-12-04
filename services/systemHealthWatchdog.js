@@ -26,6 +26,10 @@ import { getSheetsClient } from "./sheetsClient.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { isEmptyGhostFormulaSlot_ } from "./phase8BridgeLayoutService.js";
 import { PHASE9_BURNIN_TELEMETRY_KEY } from "./phase9BurnInWatchdogService.js";
+import {
+  GLOBAL_EXECUTION_CONTROLS_KEY,
+  normalizeGlobalExecutionControls,
+} from "./globalExecutionControlsService.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/systemHealthWatchdog.js must never run in browser code.");
@@ -636,10 +640,22 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
   const client = sb || getSupabaseAdmin();
   if (!client) return null;
 
-  const [clientsRes, setupRes] = await Promise.all([
+  const [clientsRes, setupRes, controlsRes] = await Promise.all([
     client.from("clients").select("id, client_name, status, phase9_calc_mode, metadata"),
     client.from("client_setup_state").select("client_name, setup_status"),
+    (async () => {
+      try {
+        return await client
+          .from("system_config")
+          .select("value")
+          .eq("key", GLOBAL_EXECUTION_CONTROLS_KEY)
+          .maybeSingle();
+      } catch (_) {
+        return { data: null };
+      }
+    })(),
   ]);
+  const integrityGlobalControls = normalizeGlobalExecutionControls(controlsRes?.data?.value);
   if (clientsRes?.error) {
     throw new Error(`clients query failed: ${clientsRes.error.message}`);
   }
@@ -797,6 +813,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     }
     const bridgeState = c.metadata?.sheet_bridge_state || {};
     const initialDriveLag =
+      integrityGlobalControls.automationsEnabled &&
       Boolean(bridgeState.lastSyncedDriveVersion && baseRec?.drive_version) &&
       String(bridgeState.lastSyncedDriveVersion) !== String(baseRec.drive_version);
     let hasDriveLag = false;
@@ -1359,6 +1376,7 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
           INTEGRITY_TELEMETRY_KEY,
           CIRCUIT_BREAKER_TELEMETRY_KEY,
           PHASE9_BURNIN_TELEMETRY_KEY,
+          GLOBAL_EXECUTION_CONTROLS_KEY,
         ])
       : Promise.resolve({ data: [] }),
     sb ? sb.from("clients").select("id, client_name, status, metadata") : Promise.resolve({ data: [] }),
@@ -1411,6 +1429,10 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
     }
   }
 
+  const globalControls = normalizeGlobalExecutionControls(sysMap.get(GLOBAL_EXECUTION_CONTROLS_KEY));
+  const alertSweepsResumedMs = parseTimestampMs_(globalControls.alertSweepsResumedAt);
+  const automationsResumedMs = parseTimestampMs_(globalControls.automationsResumedAt);
+
   const issues = [];
 
   // 1. Alert cache freshness (`triage_precomputed`)
@@ -1422,18 +1444,22 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
       precomputedMs = parseTimestampMs_(preObj?.computedAt);
     } catch (_) { }
   }
-  if (!precomputedMs) {
-    issues.push({
-      id: "alert_cache_stale",
-      severity: "critical",
-      immediateEmail: true,
-      needsEmail: true,
-      title: "Alert cache is missing",
-      detail: "Precomputed alert data is not available in cache. Background alert sweeps may be failing.",
-    });
-  } else {
+  if (precomputedMs) {
     precomputedMinutesAgo = Math.max(0, Math.round((now - precomputedMs) / 60000));
-    if (now - precomputedMs > 90 * 60 * 1000) {
+  }
+  const inAlertSweepCacheGrace =
+    alertSweepsResumedMs > precomputedMs && now - alertSweepsResumedMs <= 90 * 60 * 1000;
+  if (globalControls.alertSweepsEnabled && !inAlertSweepCacheGrace) {
+    if (!precomputedMs) {
+      issues.push({
+        id: "alert_cache_stale",
+        severity: "critical",
+        immediateEmail: true,
+        needsEmail: true,
+        title: "Alert cache is missing",
+        detail: "Precomputed alert data is not available in cache. Background alert sweeps may be failing.",
+      });
+    } else if (now - precomputedMs > 90 * 60 * 1000) {
       issues.push({
         id: "alert_cache_stale",
         severity: "critical",
@@ -1456,55 +1482,62 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
   const sweepErrorsCount = Number(sweepTelemetry?.lastRunErrorsCount) || 0;
   const consecutiveErrorRuns = Number(sweepTelemetry?.consecutiveErrorRuns) || 0;
   const consecutiveIncompleteRuns = Number(sweepTelemetry?.consecutiveIncompleteRuns) || 0;
+  const sweepLastRunMs = parseTimestampMs_(sweepTelemetry?.lastRunAt);
+  const inFlagSweepResumeGrace =
+    alertSweepsResumedMs > 0 &&
+    alertSweepsResumedMs >= sweepLastRunMs &&
+    now - alertSweepsResumedMs <= 15 * 60 * 1000;
 
-  if (sweepErrorsCount > 0) {
-    const sampleDetails = (sweepTelemetry?.lastRunErrorDetails || [])
-      .slice(0, 3)
-      .map((d) => `${d.clientName || "Unknown"} (${d.error || d.step || "Error"})`)
-      .join("; ");
-    issues.push({
-      id: "flag_sweep_health",
-      severity: "critical",
-      immediateEmail: false,
-      needsEmail: consecutiveErrorRuns >= 2,
-      title: `Alert sweep recorded ${sweepErrorsCount} client ${sweepErrorsCount === 1 ? "error" : "errors"}`,
-      detail: sampleDetails || "One or more clients failed during the latest alert sweep.",
-    });
-  } else if (
-    sweepTelemetry?.lastRunCompletedFull &&
-    Number(sweepTelemetry?.lastRunExpectedClients) > 0 &&
-    Number(sweepTelemetry?.lastRunClientsChecked) < Number(sweepTelemetry?.lastRunExpectedClients)
-  ) {
-    issues.push({
-      id: "flag_sweep_health",
-      severity: "warning",
-      immediateEmail: false,
-      needsEmail: consecutiveIncompleteRuns >= 2,
-      title: "Alert sweep finished only a partial client list",
-      detail: `Latest sweep checked ${sweepTelemetry.lastRunClientsChecked} of ${sweepTelemetry.lastRunExpectedClients} live clients.`,
-    });
-  } else if (refreshStatus?.status === "error") {
-    issues.push({
-      id: "flag_sweep_health",
-      severity: "critical",
-      immediateEmail: false,
-      needsEmail: false,
-      title: "Background alert refresh reported an error",
-      detail: String(refreshStatus.error || "Alert refresh failed before completing."),
-    });
-  } else if (refreshStatus?.status === "running" && (now - parseTimestampMs_(refreshStatus.updatedAt)) > 180000) {
-    const stalledMins = Math.max(3, Math.round((now - parseTimestampMs_(refreshStatus.updatedAt)) / 60000));
-    const lastStage = [refreshStatus.step, refreshStatus.progress].filter(Boolean).join(" — ");
-    issues.push({
-      id: "flag_sweep_health",
-      severity: "warning",
-      immediateEmail: false,
-      needsEmail: false,
-      title: "Background alert refresh appears stalled",
-      detail: lastStage
-        ? `An in-progress alert refresh stopped sending progress updates ${stalledMins} minutes ago (last stage: ${lastStage}).`
-        : `An in-progress alert refresh has stopped sending progress updates for ${stalledMins} minutes.`,
-    });
+  if (globalControls.alertSweepsEnabled && !inFlagSweepResumeGrace) {
+    if (sweepErrorsCount > 0) {
+      const sampleDetails = (sweepTelemetry?.lastRunErrorDetails || [])
+        .slice(0, 3)
+        .map((d) => `${d.clientName || "Unknown"} (${d.error || d.step || "Error"})`)
+        .join("; ");
+      issues.push({
+        id: "flag_sweep_health",
+        severity: "critical",
+        immediateEmail: false,
+        needsEmail: consecutiveErrorRuns >= 2,
+        title: `Alert sweep recorded ${sweepErrorsCount} client ${sweepErrorsCount === 1 ? "error" : "errors"}`,
+        detail: sampleDetails || "One or more clients failed during the latest alert sweep.",
+      });
+    } else if (
+      sweepTelemetry?.lastRunCompletedFull &&
+      Number(sweepTelemetry?.lastRunExpectedClients) > 0 &&
+      Number(sweepTelemetry?.lastRunClientsChecked) < Number(sweepTelemetry?.lastRunExpectedClients)
+    ) {
+      issues.push({
+        id: "flag_sweep_health",
+        severity: "warning",
+        immediateEmail: false,
+        needsEmail: consecutiveIncompleteRuns >= 2,
+        title: "Alert sweep finished only a partial client list",
+        detail: `Latest sweep checked ${sweepTelemetry.lastRunClientsChecked} of ${sweepTelemetry.lastRunExpectedClients} live clients.`,
+      });
+    } else if (refreshStatus?.status === "error") {
+      issues.push({
+        id: "flag_sweep_health",
+        severity: "critical",
+        immediateEmail: false,
+        needsEmail: false,
+        title: "Background alert refresh reported an error",
+        detail: String(refreshStatus.error || "Alert refresh failed before completing."),
+      });
+    } else if (refreshStatus?.status === "running" && (now - parseTimestampMs_(refreshStatus.updatedAt)) > 180000) {
+      const stalledMins = Math.max(3, Math.round((now - parseTimestampMs_(refreshStatus.updatedAt)) / 60000));
+      const lastStage = [refreshStatus.step, refreshStatus.progress].filter(Boolean).join(" — ");
+      issues.push({
+        id: "flag_sweep_health",
+        severity: "warning",
+        immediateEmail: false,
+        needsEmail: false,
+        title: "Background alert refresh appears stalled",
+        detail: lastStage
+          ? `An in-progress alert refresh stopped sending progress updates ${stalledMins} minutes ago (last stage: ${lastStage}).`
+          : `An in-progress alert refresh has stopped sending progress updates for ${stalledMins} minutes.`,
+      });
+    }
   }
 
   // 3. Master sync failures (`pulse_execution_logs`) & overdue `sync_schedules`
@@ -1514,30 +1547,33 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
   });
 
   const overdueSyncs = [];
-  for (const s of schedRes?.data || []) {
-    if (s?.automation_enabled === false) continue;
-    const name = String(s?.client_name || "").trim();
-    const key = name.toLowerCase();
-    if (!key || isTestWatchdogClient_(name) || !liveClientNames.has(key)) continue;
+  if (globalControls.automationsEnabled) {
+    for (const s of schedRes?.data || []) {
+      if (s?.automation_enabled === false) continue;
+      const name = String(s?.client_name || "").trim();
+      const key = name.toLowerCase();
+      if (!key || isTestWatchdogClient_(name) || !liveClientNames.has(key)) continue;
 
-    const dcaGrid = dcaByName.get(key) || null;
-    const pairs = [
-      ["Invoices", dcaGrid ? String(dcaGrid[1]?.[24] ?? "").trim() : s.inv_freq, s.last_inv_run],
-      ["CRM", dcaGrid ? String(dcaGrid[2]?.[24] ?? "").trim() : s.crm_freq, s.last_crm_run],
-      ["Expenses", dcaGrid ? String(dcaGrid[3]?.[24] ?? "").trim() : s.exp_freq, s.last_exp_run],
-    ];
-    for (const [label, freqVal, lastIso] of pairs) {
-      const parsedFreq = parseScheduleIntervalMs_(freqVal);
-      if (!parsedFreq) continue;
-      const lastMs = parseTimestampMs_(lastIso);
-      if (!lastMs) continue;
-      const ageMs = now - lastMs;
-      const maxAllowedMs = parsedFreq.isDaily
-        ? 36 * 3600 * 1000
-        : Math.max(3 * 3600 * 1000, Math.round(parsedFreq.intervalMs * 2.5));
-      if (ageMs > maxAllowedMs) {
-        const hrsAgo = Math.round(ageMs / 3600000);
-        overdueSyncs.push(`${name} (${label}, ${hrsAgo}h ago)`);
+      const dcaGrid = dcaByName.get(key) || null;
+      const pairs = [
+        ["Invoices", dcaGrid ? String(dcaGrid[1]?.[24] ?? "").trim() : s.inv_freq, s.last_inv_run],
+        ["CRM", dcaGrid ? String(dcaGrid[2]?.[24] ?? "").trim() : s.crm_freq, s.last_crm_run],
+        ["Expenses", dcaGrid ? String(dcaGrid[3]?.[24] ?? "").trim() : s.exp_freq, s.last_exp_run],
+      ];
+      for (const [label, freqVal, lastIso] of pairs) {
+        const parsedFreq = parseScheduleIntervalMs_(freqVal);
+        if (!parsedFreq) continue;
+        const lastMs = parseTimestampMs_(lastIso);
+        if (!lastMs) continue;
+        const effectiveLastMs = automationsResumedMs > lastMs ? automationsResumedMs : lastMs;
+        const ageMs = now - effectiveLastMs;
+        const maxAllowedMs = parsedFreq.isDaily
+          ? 36 * 3600 * 1000
+          : Math.max(3 * 3600 * 1000, Math.round(parsedFreq.intervalMs * 2.5));
+        if (ageMs > maxAllowedMs) {
+          const hrsAgo = Math.round(ageMs / 3600000);
+          overdueSyncs.push(`${name} (${label}, ${hrsAgo}h ago)`);
+        }
       }
     }
   }
@@ -1879,6 +1915,7 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
     integrityCheckedAt: integrityTelemetry?.checkedAt || null,
     integrityStale: !integrityTelemetry || integrityAgeMs > INTEGRITY_TELEMETRY_MAX_AGE_MS,
     phase9BurnInCheckedAt: burnInTelemetry?.checkedAt || null,
+    globalControls,
     issues: issues.map(({ id, severity, title, detail, immediateEmail, needsEmail }) => ({
       id,
       severity,

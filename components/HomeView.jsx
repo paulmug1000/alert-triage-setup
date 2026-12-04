@@ -91,7 +91,11 @@ export default function HomeView({
   systemHealth = null,
   checkingSystemHealth = false,
   onRecheckSystemHealth,
-  onTriggerAlertRefresh
+  onTriggerAlertRefresh,
+  executionControls = null,
+  savingExecutionControl = null,
+  executionControlsError = "",
+  onToggleExecutionControl
 }) {
   const [searchTerm, setSearchTerm] = useState("");
   const [localIntegrationsData, setLocalIntegrationsData] = useState([]);
@@ -219,12 +223,16 @@ export default function HomeView({
     );
   }, [authorizedClients, searchTerm]);
 
+  const isSysAdmin = Boolean(!user?.isReadOnly && (isAdmin || user?.isAdmin || user?.role === "Admin"));
+  const automationsEnabled = executionControls ? executionControls.automationsEnabled !== false : true;
+  const alertSweepsEnabled = executionControls ? executionControls.alertSweepsEnabled !== false : true;
+
   const adminSystemIssues = useMemo(() => {
-    if (!isAdmin || !systemHealth || systemHealth.healthy || !Array.isArray(systemHealth.issues)) {
+    if (!isSysAdmin || !systemHealth || systemHealth.healthy || !Array.isArray(systemHealth.issues)) {
       return [];
     }
     return systemHealth.issues;
-  }, [isAdmin, systemHealth]);
+  }, [isSysAdmin, systemHealth]);
 
   if (effectiveClients.length === 0 && !managedClient) {
     return <PmaHomeSkeleton />;
@@ -233,7 +241,7 @@ export default function HomeView({
   return (
     <div className="pma-page-container" style={{ width: "100%", maxWidth: "100%", margin: "0 auto", padding: "20px 32px 60px", boxSizing: "border-box", fontFamily: "'Kumbh Sans', system-ui, -apple-system, sans-serif" }}>
       {/* Admin System Health Fail-Safe Banner */}
-      {isAdmin && adminSystemIssues.length > 0 && (
+      {isSysAdmin && adminSystemIssues.length > 0 && (
         <div
           role="alert"
           style={{
@@ -282,7 +290,8 @@ export default function HomeView({
                 <button
                   type="button"
                   className="triage-btn"
-                  disabled={isLoadingAlerts}
+                  disabled={isLoadingAlerts || !alertSweepsEnabled}
+                  title={!alertSweepsEnabled ? "Alert sweeps are currently paused" : undefined}
                   onClick={() => onTriggerAlertRefresh()}
                   style={{
                     background: "#DC2626",
@@ -292,7 +301,7 @@ export default function HomeView({
                     padding: "7px 12px",
                     fontSize: "12.5px",
                     fontWeight: "600",
-                    cursor: isLoadingAlerts ? "wait" : "pointer",
+                    cursor: isLoadingAlerts ? "wait" : !alertSweepsEnabled ? "not-allowed" : "pointer",
                   }}
                 >
                   Refresh alerts now
@@ -377,22 +386,166 @@ export default function HomeView({
           border: "1px solid #E2E8F0",
           boxShadow: "0 1px 3px rgba(15, 23, 42, 0.04)",
           display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          flexWrap: "wrap",
-          gap: "12px"
+          flexDirection: "column",
+          gap: "12px",
         }}
       >
-        <div>
-          <h1 style={{ margin: "0 0 4px 0", fontSize: "20px", fontWeight: "700", color: "#0F172A" }}>
-            Home{managedClient ? ` — ${managedClient.clientName}` : ""}
-          </h1>
-          <p style={{ margin: 0, fontSize: "13px", color: "#64748B" }}>
-            {managedClient
-              ? `Overview of alerts, tasks, and integrations for ${managedClient.clientName}`
-              : "Overview of alerts, tasks, setup status and integrations"}
-          </p>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "14px",
+          }}
+        >
+          <div>
+            <h1 style={{ margin: "0 0 4px 0", fontSize: "20px", fontWeight: "700", color: "#0F172A" }}>
+              Home{managedClient ? ` — ${managedClient.clientName}` : ""}
+            </h1>
+            <p style={{ margin: 0, fontSize: "13px", color: "#64748B" }}>
+              {managedClient
+                ? `Overview of alerts, tasks, and integrations for ${managedClient.clientName}`
+                : "Overview of alerts, tasks, setup status and integrations"}
+            </p>
+          </div>
+
+          {isSysAdmin && (
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "flex-end",
+                gap: "6px",
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "10px",
+                  flexWrap: "wrap",
+                }}
+              >
+                {[
+                  {
+                    key: "automations",
+                    label: "Automations",
+                    ariaLabel: "Toggle global automations",
+                    enabled: automationsEnabled,
+                  },
+                  {
+                    key: "alertSweeps",
+                    label: "Alert sweeps",
+                    ariaLabel: "Toggle global alert sweeps",
+                    enabled: alertSweepsEnabled,
+                  },
+                ].map((ctrl) => {
+                  const isSavingThis = savingExecutionControl === ctrl.key;
+                  const isDisabled = Boolean(savingExecutionControl) || typeof onToggleExecutionControl !== "function";
+                  return (
+                    <div
+                      key={ctrl.key}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "10px",
+                        padding: "7px 12px",
+                        borderRadius: "8px",
+                        background: ctrl.enabled ? "#F8FAFC" : "#FFFBEB",
+                        border: `1px solid ${ctrl.enabled ? "#E2E8F0" : "#FCD34D"}`,
+                      }}
+                    >
+                      <span style={{ fontSize: "13px", fontWeight: "600", color: "#0F172A", whiteSpace: "nowrap" }}>
+                        {ctrl.label}
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={ctrl.enabled}
+                        aria-label={ctrl.ariaLabel}
+                        disabled={isDisabled}
+                        onClick={() => onToggleExecutionControl?.(ctrl.key, !ctrl.enabled)}
+                        style={{
+                          width: "44px",
+                          height: "24px",
+                          borderRadius: "12px",
+                          background: ctrl.enabled ? "#16A34A" : "#CBD5E1",
+                          border: "none",
+                          cursor: isSavingThis ? "wait" : isDisabled ? "not-allowed" : "pointer",
+                          position: "relative",
+                          transition: "background 0.2s ease",
+                          padding: 0,
+                          flexShrink: 0,
+                          opacity: isDisabled && !isSavingThis ? 0.6 : 1,
+                        }}
+                      >
+                        <span
+                          style={{
+                            position: "absolute",
+                            top: "2px",
+                            left: ctrl.enabled ? "22px" : "2px",
+                            width: "20px",
+                            height: "20px",
+                            borderRadius: "10px",
+                            background: "#FFFFFF",
+                            boxShadow: "0 1px 3px rgba(0,0,0,0.2)",
+                            transition: "left 0.2s ease",
+                          }}
+                        />
+                      </button>
+                      {isSavingThis ? (
+                        <Spinner size={12} color="#475569" />
+                      ) : (
+                        <span
+                          style={{
+                            fontSize: "11.5px",
+                            fontWeight: "700",
+                            padding: "2px 7px",
+                            borderRadius: "10px",
+                            background: ctrl.enabled ? "#DCFCE7" : "#FEF3C7",
+                            color: ctrl.enabled ? "#15803D" : "#B45309",
+                            minWidth: "28px",
+                            textAlign: "center",
+                          }}
+                        >
+                          {ctrl.enabled ? "On" : "Off"}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              {executionControlsError && (
+                <div style={{ fontSize: "12px", color: "#DC2626", fontWeight: "600" }}>
+                  {executionControlsError}
+                </div>
+              )}
+            </div>
+          )}
         </div>
+
+        {isSysAdmin && (!automationsEnabled || !alertSweepsEnabled) && (
+          <div
+            role="status"
+            style={{
+              background: "#FFFBEB",
+              border: "1px solid #FDE68A",
+              borderLeft: "4px solid #D97706",
+              borderRadius: "8px",
+              padding: "10px 14px",
+              fontSize: "12.5px",
+              fontWeight: "500",
+              color: "#92400E",
+            }}
+          >
+            {!automationsEnabled && !alertSweepsEnabled
+              ? "Automations and alert sweeps are paused globally. Neither sequence will run until switched back on."
+              : !automationsEnabled
+                ? "Automations are paused globally. Scheduled and manual automation sequences will not run until switched back on."
+                : "Alert sweeps are paused globally. Scheduled and manual alert sweeps will not run until switched back on."}
+          </div>
+        )}
       </div>
 
       {/* Top Summary Cards Grid */}

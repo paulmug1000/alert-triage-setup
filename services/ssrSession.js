@@ -494,7 +494,7 @@ async function loadClientsArrayFromSupabaseFallback_() {
  * Fast SSR preloader for PMA client list + integration statuses from L1 memory or Redis (<350ms cap).
  */
 export async function getSsrInitialPmaData(sessionUser) {
-  if (!sessionUser) return { initialClients: [], initialIntegrations: null };
+  if (!sessionUser) return { initialClients: [], initialIntegrations: null, initialExecutionControls: null };
 
   const now = Date.now();
   let rawClients = _l1Clients;
@@ -646,10 +646,21 @@ export async function getSsrInitialPmaData(sessionUser) {
     }
     : null;
 
+  const initialExecutionControls =
+    sessionUser.isAdmin && !sessionUser.isReadOnly
+      ? await Promise.race([
+          import("./globalExecutionControlsService.js")
+            .then((m) => m.getGlobalExecutionControls())
+            .catch(() => null),
+          new Promise((resolve) => setTimeout(() => resolve(null), 600)),
+        ])
+      : null;
+
   return maskResponseSheetIdsForUser(
     {
       initialClients: scopedClients,
-      initialIntegrations
+      initialIntegrations,
+      initialExecutionControls: initialExecutionControls || null,
     },
     sessionUser
   );

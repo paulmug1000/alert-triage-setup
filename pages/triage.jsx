@@ -61,7 +61,14 @@ import { useTriageEngine } from "../hooks/useTriageEngine";
 // Inject global styles into the document head
 injectGlobalStyles();
 
-export default function TriageSystem({ onBack, initialNav, initialUser = null, initialClients = [], initialIntegrations = null }) {
+export default function TriageSystem({
+  onBack,
+  initialNav,
+  initialUser = null,
+  initialClients = [],
+  initialIntegrations = null,
+  initialExecutionControls = null,
+}) {
   return (
     <TriageSystemWithGlobals
       onBack={onBack}
@@ -69,11 +76,19 @@ export default function TriageSystem({ onBack, initialNav, initialUser = null, i
       initialUser={initialUser}
       initialClients={initialClients}
       initialIntegrations={initialIntegrations}
+      initialExecutionControls={initialExecutionControls}
     />
   );
 }
 
-function TriageSystemWithGlobals({ onBack, initialNav, initialUser = null, initialClients = [], initialIntegrations = null }) {
+function TriageSystemWithGlobals({
+  onBack,
+  initialNav,
+  initialUser = null,
+  initialClients = [],
+  initialIntegrations = null,
+  initialExecutionControls = null,
+}) {
   const appGlobals = useAppGlobals();
   return (
     <>
@@ -88,13 +103,22 @@ function TriageSystemWithGlobals({ onBack, initialNav, initialUser = null, initi
           initialUser={initialUser}
           initialClients={initialClients}
           initialIntegrations={initialIntegrations}
+          initialExecutionControls={initialExecutionControls}
         />
       </TaskProvider>
     </>
   );
 }
 
-function TriageSystemContent({ onBack, appGlobals, initialNav, initialUser = null, initialClients = [], initialIntegrations = null }) {
+function TriageSystemContent({
+  onBack,
+  appGlobals,
+  initialNav,
+  initialUser = null,
+  initialClients = [],
+  initialIntegrations = null,
+  initialExecutionControls = null,
+}) {
   const {
     automationCommanderSheetId, assignedAppIds, setAssignedAppIds,
     assignedByClient, setAssignedByClient, addAssignedAppId,
@@ -374,6 +398,90 @@ function TriageSystemContent({ onBack, appGlobals, initialNav, initialUser = nul
     liveAlertCount, startTriage, acceptError, setAcceptError,
     isAccepting, setIsAccepting, refreshTriage, reloadFromCache
   } = triageEngine;
+
+  const [executionControls, setExecutionControls] = useState(
+    () => initialExecutionControls || { automationsEnabled: true, alertSweepsEnabled: true }
+  );
+  const [savingExecutionControl, setSavingExecutionControl] = useState(null);
+  const [executionControlsError, setExecutionControlsError] = useState("");
+
+  useEffect(() => {
+    if (!isAdmin || savingExecutionControl) return;
+    const gc = triageEngine.systemHealth?.globalControls;
+    if (gc && typeof gc === "object") {
+      setExecutionControls((prev) => {
+        const nextAuto = gc.automationsEnabled !== false;
+        const nextSweeps = gc.alertSweepsEnabled !== false;
+        if (
+          prev &&
+          prev.automationsEnabled === nextAuto &&
+          prev.alertSweepsEnabled === nextSweeps &&
+          prev.updatedAt === (gc.updatedAt || null)
+        ) {
+          return prev;
+        }
+        return { ...gc, automationsEnabled: nextAuto, alertSweepsEnabled: nextSweeps };
+      });
+    }
+  }, [isAdmin, savingExecutionControl, triageEngine.systemHealth?.globalControls]);
+
+  useEffect(() => {
+    if (!isAuthenticated || authChecking || !isAdmin || activeNav !== "home") return;
+    let isMounted = true;
+    fetch("/api/pma/execution-controls")
+      .then((res) => res.json())
+      .then((data) => {
+        if (isMounted && data?.success && data.controls) {
+          setExecutionControls(data.controls);
+        }
+      })
+      .catch(() => { });
+    return () => {
+      isMounted = false;
+    };
+  }, [isAuthenticated, authChecking, isAdmin, activeNav]);
+
+  const handleToggleExecutionControl = useCallback(async (controlKey, nextEnabled) => {
+    if (!isAdmin || savingExecutionControl) return;
+    const fieldName =
+      controlKey === "automations"
+        ? "automationsEnabled"
+        : controlKey === "alertSweeps"
+          ? "alertSweepsEnabled"
+          : null;
+    if (!fieldName) return;
+
+    const prevControls = executionControls;
+    setExecutionControlsError("");
+    setSavingExecutionControl(controlKey);
+    setExecutionControls((prev) => ({
+      ...(prev || { automationsEnabled: true, alertSweepsEnabled: true }),
+      [fieldName]: Boolean(nextEnabled),
+    }));
+
+    try {
+      const res = await fetch("/api/pma/execution-controls", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ [fieldName]: Boolean(nextEnabled) }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Failed to update global setting.");
+      }
+      if (data.controls) {
+        setExecutionControls(data.controls);
+      }
+      if (data.systemHealth) {
+        triageEngine.setSystemHealth?.(data.systemHealth);
+      }
+    } catch (err) {
+      setExecutionControls(prevControls);
+      setExecutionControlsError(err.message || "Failed to update global setting.");
+    } finally {
+      setSavingExecutionControl(null);
+    }
+  }, [isAdmin, savingExecutionControl, executionControls, triageEngine]);
 
 
   const authorizedProactiveCount = useMemo(() => {
@@ -1086,6 +1194,10 @@ function TriageSystemContent({ onBack, appGlobals, initialNav, initialUser = nul
               user={user}
               isAdmin={isAdmin}
               isLoadingAlerts={true}
+              executionControls={isAdmin ? executionControls : null}
+              savingExecutionControl={isAdmin ? savingExecutionControl : null}
+              executionControlsError={isAdmin ? executionControlsError : ""}
+              onToggleExecutionControl={isAdmin ? handleToggleExecutionControl : undefined}
             />
           ) : (
             <PmaHomeSkeleton />
@@ -1167,6 +1279,10 @@ function TriageSystemContent({ onBack, appGlobals, initialNav, initialUser = nul
           checkingSystemHealth={triageEngine.checkingSystemHealth}
           onRecheckSystemHealth={() => triageEngine.refreshSystemHealth(true)}
           onTriggerAlertRefresh={() => triageEngine.refreshTriage(true)}
+          executionControls={isAdmin ? executionControls : null}
+          savingExecutionControl={isAdmin ? savingExecutionControl : null}
+          executionControlsError={isAdmin ? executionControlsError : ""}
+          onToggleExecutionControl={isAdmin ? handleToggleExecutionControl : undefined}
         />
       );
     }

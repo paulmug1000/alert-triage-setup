@@ -11,6 +11,7 @@
 
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
+import { getGlobalExecutionControls } from "./globalExecutionControlsService.js";
 import {
   resolveSupabaseSheetContext,
   getLastClientEditTimestamp,
@@ -925,6 +926,25 @@ export async function runNativeMasterSync({
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
 
+  const execControls = await getGlobalExecutionControls({ bypassCache: true });
+  if (!execControls.automationsEnabled) {
+    console.log(`runNativeMasterSync: Skipping ${clientName} (${syncType}) because global Automations toggle is off.`);
+    return {
+      clientName,
+      syncType,
+      skipped: true,
+      pausedByGlobalControl: true,
+      accountingConnected: false,
+      accountingTool: "none",
+      invoicesPulled: 0,
+      directCostsPulled: 0,
+      crmDealsPulled: 0,
+      crmSyncBlocked: null,
+      comparisons: null,
+      executionLogsCount: 0,
+    };
+  }
+
   const ctx = await resolveSupabaseSheetContext({ clientName });
   if (!ctx) throw new Error(`Client "${clientName}" not found.`);
 
@@ -1235,6 +1255,12 @@ export async function dispatchDueNativeMasterSyncs({
 } = {}) {
   const supabase = getSupabaseAdmin();
   if (!supabase) return { dispatched: 0, syncs: [] };
+
+  const execControls = await getGlobalExecutionControls({ bypassCache: true });
+  if (!execControls.automationsEnabled) {
+    console.log("dispatchDueNativeMasterSyncs: Skipping scheduled master syncs because global Automations toggle is off.");
+    return { dispatched: 0, syncs: [], skippedByGlobalControl: true };
+  }
 
   await ensureRedisConnected(800).catch(() => { });
   const lockKey = "pulse:lock:cron_master_dispatch";

@@ -136,6 +136,7 @@ import {
   flushImmediateAndScheduleBackgroundClientRecomputes,
 } from "../../services/masterEngineService";
 import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "../../services/supabaseClient";
+import { getGlobalExecutionControls } from "../../services/globalExecutionControlsService";
 import { syncExpenseBreakdownToClientSheetNative } from "../../services/masterSyncEngine";
 import { resolveLiveSessionUser, safeCompareSecret, sendOtp, verifyOtp, clearSessionCookie, revokeRequestSessionJti, getTrustedClientIp, checkRateLimit } from "../../services/authService";
 import {
@@ -1309,6 +1310,12 @@ export default async function handler(req, res) {
         if (!req.isSystemAuthorized && !sessionUser?.isAdmin) {
           return res.status(403).json({ success: false, error: "Admin or Cron authorization required" });
         }
+        if (req.isCronAuthorized) {
+          const execControls = await getGlobalExecutionControls({ bypassCache: true });
+          if (!execControls.automationsEnabled) {
+            return res.status(200).json({ success: true, skipped: true, pausedByGlobalControl: true });
+          }
+        }
         const result = await autoProvisionAllReconTabs({
           targetDateInput,
           automationCommanderSheetId
@@ -1361,6 +1368,12 @@ export default async function handler(req, res) {
         const { clientName, masterSheetId, reconSheetId, monthKey, automationCommanderSheetId } = req.body;
         if (!req.isSystemAuthorized && !(await checkTriageClientAuth(sheets, sessionUser, clientName, [masterSheetId, reconSheetId]))) {
           return res.status(403).json({ success: false, error: "Access denied to this client" });
+        }
+        if (req.isCronAuthorized) {
+          const execControls = await getGlobalExecutionControls({ bypassCache: true });
+          if (!execControls.automationsEnabled) {
+            return res.status(200).json({ success: true, skipped: true, pausedByGlobalControl: true });
+          }
         }
         const result = await autoReconcileClientBankTransactions({
           clientName,
@@ -1597,6 +1610,15 @@ export default async function handler(req, res) {
 
     } else if (action === "trigger_refresh") {
       try {
+        const execControls = await getGlobalExecutionControls({ bypassCache: true });
+        if (!execControls.alertSweepsEnabled) {
+          return res.status(409).json({
+            success: false,
+            pausedByGlobalControl: true,
+            error: "Alert sweeps are currently paused globally. Switch the Alert sweeps toggle on from the Home page to run alert sweeps.",
+          });
+        }
+
         const current = await getTriageRefreshStatus();
         if (current && current.status === "running") {
           return res.status(200).json({ success: true, alreadyRunning: true, status: current });
@@ -1673,7 +1695,7 @@ export default async function handler(req, res) {
             supabaseClockActive: false,
           });
         }
-        const [{ data: allClients, error: clientsErr }, { data: setupStates, error: setupErr }, clockStatus] =
+        const [{ data: allClients, error: clientsErr }, { data: setupStates, error: setupErr }, clockStatus, execControls] =
           await Promise.all([
             sb
               .from("clients")
@@ -1681,6 +1703,10 @@ export default async function handler(req, res) {
               .range(0, 4999),
             sb.from("client_setup_state").select("client_name, setup_status").range(0, 4999),
             getSupabaseClockStatusAndSyncConfig().catch(() => null),
+            getGlobalExecutionControls({ bypassCache: true }).catch(() => ({
+              automationsEnabled: true,
+              alertSweepsEnabled: true,
+            })),
           ]);
         if (clientsErr || setupErr) {
           return res.status(503).json({
@@ -1711,6 +1737,8 @@ export default async function handler(req, res) {
             .map((r) => extractSheetIdFromUrl(r.client_sheet_id) || String(r.client_sheet_id || "").trim())
             .filter(Boolean),
           supabaseClockActive: Boolean(clockStatus?.activeAndRunning),
+          automationsEnabled: Boolean(execControls?.automationsEnabled !== false),
+          alertSweepsEnabled: Boolean(execControls?.alertSweepsEnabled !== false),
           clockStatus: clockStatus || null,
         });
       } catch (err) {
@@ -1722,6 +1750,14 @@ export default async function handler(req, res) {
     } else if (action === "trigger_proactive_checks") {
       if (!sessionUser || !sessionUser.isAdmin) {
         return res.status(403).json({ success: false, error: "Forbidden: Admin privileges required" });
+      }
+      const execControls = await getGlobalExecutionControls({ bypassCache: true });
+      if (!execControls.alertSweepsEnabled) {
+        return res.status(409).json({
+          success: false,
+          pausedByGlobalControl: true,
+          error: "Alert sweeps are currently paused globally. Switch the Alert sweeps toggle on from the Home page to run proactive checks.",
+        });
       }
       return await handleTriggerProactiveChecks(req, res);
     } else if (action === "get_sweep_schedule") {
@@ -1766,8 +1802,35 @@ export default async function handler(req, res) {
     } else if (action === "get_precomputed") {
       return await handleGetPrecomputed(req, res, sheets);
     } else if (action === "store_precomputed") {
+      const execControls = await getGlobalExecutionControls({ bypassCache: true });
+      if (!execControls.alertSweepsEnabled) {
+        if (req.body?.chain) {
+          await setTriageRefreshStatus({ status: "idle", progress: "", updatedAt: Date.now() }, 60).catch(() => { });
+        }
+        return res.status(200).json({
+          success: true,
+          skipped: true,
+          pausedByGlobalControl: true,
+          stored: 0,
+        });
+      }
       return await handleStorePrecomputed(req, res, sheets);
     } else if (action === "run_flag_sweep") {
+      const execControls = await getGlobalExecutionControls({ bypassCache: true });
+      if (!execControls.alertSweepsEnabled) {
+        if (req.body?.chain) {
+          await setTriageRefreshStatus({ status: "idle", progress: "", updatedAt: Date.now() }, 60).catch(() => { });
+        }
+        return res.status(200).json({
+          success: true,
+          skipped: true,
+          pausedByGlobalControl: true,
+          clientsChecked: 0,
+          flagsRaised: 0,
+          errors: 0,
+          hasMore: false,
+        });
+      }
       if (isCronAuthorized && req.body?.asyncChainAck === true) {
         const bgReq = {
           method: req.method,
@@ -1816,6 +1879,22 @@ export default async function handler(req, res) {
       });
       return res.status(200).json({ success: true, watchdogResult });
     } else if (action === "build_cached_alert_options") {
+      const execControls = await getGlobalExecutionControls({ bypassCache: true });
+      if (!execControls.alertSweepsEnabled) {
+        if (req.body?.chain) {
+          await setTriageRefreshStatus({ status: "idle", progress: "", updatedAt: Date.now() }, 60).catch(() => { });
+        }
+        return res.status(200).json({
+          success: true,
+          skipped: true,
+          pausedByGlobalControl: true,
+          processed: 0,
+          built: 0,
+          notFound: 0,
+          errors: 0,
+          hasMore: false,
+        });
+      }
       if (isCronAuthorized && req.body?.asyncChainAck === true) {
         const bgReq = {
           method: req.method,

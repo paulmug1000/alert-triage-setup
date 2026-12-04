@@ -64,6 +64,7 @@ import { getCanonicalAcSheetId } from "./userPermissions.js";
 import { toSerialOrNull, edateSerial } from "./gasRuntime/masterFormulaEngine.js";
 import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
 import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "./supabaseClient.js";
+import { getGlobalExecutionControls } from "./globalExecutionControlsService.js";
 import { loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId } from "./masterEngineService.js";
 import { ensureFreshMasterComparisons } from "./masterSyncEngine.js";
@@ -293,6 +294,17 @@ export async function runBackgroundTriageRefresh({
   sheets = null,
   runFirstBatchInProcess = false,
 }) {
+  const execControls = await getGlobalExecutionControls({ bypassCache: true });
+  if (!execControls.alertSweepsEnabled) {
+    console.log("runBackgroundTriageRefresh: Skipping alert sweep pipeline because global Alert sweeps toggle is off.");
+    return {
+      success: false,
+      skipped: true,
+      pausedByGlobalControl: true,
+      error: "Alert sweeps are currently paused globally.",
+    };
+  }
+
   const startTime = Date.now();
   const effectiveBypass = String(
     bypassToken || process.env.VERCEL_BYPASS_TOKEN || process.env.VERCEL_AUTOMATION_BYPASS_SECRET || ""
@@ -2043,6 +2055,20 @@ export async function handleStorePrecomputed(req, res, sheets) {
     return res.status(401).json({ success: false, error: "Unauthorised" });
   }
 
+  if (req.body?.chain === true) {
+    const execControls = await getGlobalExecutionControls({ bypassCache: true });
+    if (!execControls.alertSweepsEnabled) {
+      await setTriageRefreshStatus({ status: "idle", progress: "", updatedAt: Date.now() }, 60).catch(() => { });
+      console.log("store_precomputed (chain): Skipping because global Alert sweeps toggle is off.");
+      return res.status(200).json({
+        success: true,
+        skipped: true,
+        pausedByGlobalControl: true,
+        stored: 0,
+      });
+    }
+  }
+
   try {
     let mergedAlerts = [];
     let mergedNoActionAlerts = [];
@@ -2880,6 +2906,28 @@ export async function handleRunFlagSweep(req, res, sheets) {
     return res.status(401).json({ success: false, error: "Unauthorised" });
   }
   if (!acIdSweep) return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
+
+  const execControls = await getGlobalExecutionControls({ bypassCache: true });
+  if (!execControls.alertSweepsEnabled) {
+    if (req.body?.chain) {
+      await setTriageRefreshStatus({ status: "idle", progress: "", updatedAt: Date.now() }, 60).catch(() => { });
+    }
+    console.log("run_flag_sweep: Skipping because global Alert sweeps toggle is off.");
+    return res.status(200).json({
+      success: true,
+      skipped: true,
+      pausedByGlobalControl: true,
+      clientsChecked: 0,
+      flagsRaised: 0,
+      errors: 0,
+      alertsDelayed: 0,
+      alertsWoken: 0,
+      elapsedSeconds: "0.0",
+      raisedDetail: [],
+      hasMore: false,
+      nextIdx: startIdx,
+    });
+  }
 
   const sweepStart = Date.now();
   const lambdaStartMs = Number(req.body?._lambdaStartMs) || sweepStart;
@@ -4461,6 +4509,25 @@ export async function handleBuildCachedAlertOptions(req, res, sheets) {
     return res.status(401).json({ success: false, error: "Unauthorised" });
   }
   if (!acIdBuild) return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
+
+  const execControls = await getGlobalExecutionControls({ bypassCache: true });
+  if (!execControls.alertSweepsEnabled) {
+    if (req.body?.chain) {
+      await setTriageRefreshStatus({ status: "idle", progress: "", updatedAt: Date.now() }, 60).catch(() => { });
+    }
+    console.log("build_cached_alert_options: Skipping because global Alert sweeps toggle is off.");
+    return res.status(200).json({
+      success: true,
+      skipped: true,
+      pausedByGlobalControl: true,
+      processed: 0,
+      built: 0,
+      notFound: 0,
+      errors: 0,
+      elapsedSeconds: "0.0",
+      hasMore: false,
+    });
+  }
 
   const buildStart = Date.now();
   try {

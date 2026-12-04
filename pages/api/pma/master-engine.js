@@ -8,6 +8,7 @@ import { invalidatePmaClientCache } from "../../../services/cacheService.js";
 import { checkAndNotifyClientParity } from "../../../services/dailyAlertsNotifier.js";
 import { assertTrustedOrigin } from "../../../utils/helpers.js";
 import { invalidatePrecomputedMemoryCache, handleStorePrecomputed } from "../../../services/triageEngine.js";
+import { getGlobalExecutionControls } from "../../../services/globalExecutionControlsService.js";
 import {
   getStage2Status,
   migrateClientMasterAndReconToSupabase,
@@ -1426,6 +1427,48 @@ export default async function handler(req, res) {
     }
 
     if (action === "run_native_sync" || action === "run_native_master_sync") {
+      if (syncType !== "recompute") {
+        const execControls = await getGlobalExecutionControls({ bypassCache: true });
+        if (!execControls.automationsEnabled) {
+          if (isCronAuth) {
+            try {
+              const sb = getSupabaseAdmin();
+              if (sb) {
+                const { data: sRow } = await sb
+                  .from("sync_schedules")
+                  .select("flags")
+                  .eq("client_name", cleanClient)
+                  .maybeSingle();
+                const prevFlags = sRow?.flags && typeof sRow.flags === "object" ? sRow.flags : null;
+                if (prevFlags && (prevFlags.in_flight_since || prevFlags.in_flight_seqs)) {
+                  await sb
+                    .from("sync_schedules")
+                    .update({
+                      flags: {
+                        ...prevFlags,
+                        in_flight_since: null,
+                        in_flight_seqs: null,
+                      },
+                    })
+                    .eq("client_name", cleanClient);
+                }
+              }
+            } catch (_) { }
+            return res.status(200).json({
+              success: true,
+              skipped: true,
+              pausedByGlobalControl: true,
+              message: "Automations are currently paused globally.",
+            });
+          }
+          return res.status(409).json({
+            success: false,
+            pausedByGlobalControl: true,
+            error: "Automations are currently paused globally. Switch the Automations toggle on from the Home page to run automation sequences.",
+          });
+        }
+      }
+
       if (isCronAuth && req.body?.asyncDispatch === true && syncType !== "recompute") {
         const requestedTypes =
           Array.isArray(req.body?.types) && req.body.types.length > 0

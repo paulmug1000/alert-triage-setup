@@ -2441,28 +2441,6 @@ export default function CashflowReconTab({
                       {isLinkedTaskDone ? "✓ EoM task marked complete" : "Mark EoM task complete"}
                     </button>
                   )}
-
-                  {isAdmin && currentClientInfo?.clientSheetId && !String(currentClientInfo.clientSheetId).startsWith("sb-") && (
-                    <a
-                      href={`https://docs.google.com/spreadsheets/d/${currentClientInfo.clientSheetId}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      style={{ fontSize: "12px", color: "#0284c7", textDecoration: "none", display: "inline-flex", alignItems: "center", gap: "4px", fontWeight: "600", paddingTop: "5px" }}
-                    >
-                      Client sheet ↗
-                    </a>
-                  )}
-
-                  {isAdmin && currentClientInfo?.reconSheetId && !String(currentClientInfo.reconSheetId).startsWith("sb-") && (
-                    <a
-                      href={`https://docs.google.com/spreadsheets/d/${currentClientInfo.reconSheetId}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      style={{ fontSize: "12px", color: "#0284c7", textDecoration: "none", display: "inline-flex", alignItems: "center", gap: "4px", fontWeight: "600", paddingTop: "5px" }}
-                    >
-                      Recon sheet ↗
-                    </a>
-                  )}
                 </div>
 
                 {/* Sub-row directly underneath: Check for updated transactions + Add unreconciled items + Restart month */}

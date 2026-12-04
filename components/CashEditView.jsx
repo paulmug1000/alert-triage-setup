@@ -1153,7 +1153,7 @@ export default function CashEditView({
           </div>
         </div>
 
-        {/* Right Tools: Undo/Redo, Auto-Save Status, Refresh, Google Sheets link */}
+        {/* Right Tools: Undo/Redo, Auto-Save Status, Refresh */}
         <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
           {/* Undo / Redo Buttons */}
           <div style={{ display: "inline-flex", border: "1px solid #cbd5e1", borderRadius: "6px", overflow: "hidden" }}>
@@ -1247,27 +1247,6 @@ export default function CashEditView({
           >
             {loading ? <><Spinner size={12} color="#334155" /> Refreshing...</> : "↻ Refresh"}
           </button>
-
-          {/* External Google Sheets Link (Admins only) */}
-          {isSysAdmin && selectedClient?.clientSheetId && (
-            <a
-              href={`https://docs.google.com/spreadsheets/d/${selectedClient.clientSheetId}/edit#gid=0`}
-              target="_blank"
-              rel="noopener noreferrer"
-              style={{
-                fontSize: "12px",
-                color: "#0047AB",
-                textDecoration: "none",
-                fontWeight: 600,
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "4px",
-              }}
-            >
-              <span>Open in Google Sheets</span>
-              <span style={{ fontSize: "10px" }}>↗</span>
-            </a>
-          )}
         </div>
       </div>
 

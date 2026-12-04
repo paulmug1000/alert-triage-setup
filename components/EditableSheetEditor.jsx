@@ -319,30 +319,6 @@ export default function EditableSheetEditor({
               <span>{loading ? "Refreshing..." : "Refresh"}</span>
             </button>
 
-            {isAdmin && (
-              <a
-                href={`https://docs.google.com/spreadsheets/d/${client.masterSheetId || client.clientSheetId}/edit`}
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{
-                  padding: "6px 12px",
-                  borderRadius: "6px",
-                  border: "1px solid #166534",
-                  background: "#15803d",
-                  color: "#ffffff",
-                  fontSize: "12px",
-                  fontWeight: "600",
-                  textDecoration: "none",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "5px",
-                }}
-              >
-                <span>📊</span>
-                <span>Open in Sheets</span>
-              </a>
-            )}
-
             <button
               onClick={onClose}
               style={{

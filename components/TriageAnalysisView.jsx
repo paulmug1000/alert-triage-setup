@@ -714,23 +714,6 @@ export default function TriageAnalysisView({
           <button className="triage-btn" onClick={() => { setAcceptError(""); setCurrentClientAlertIndex(0); setScreen("alertSelection"); }} style={{ ...styles.buttonSecondary, fontSize: "13px" }}>
             ← Back to Alerts
           </button>
-          {(() => {
-            let info = (clientsWithFlags || []).find(c => c.clientName === selectedClient.clientName);
-
-            if (!info?.clientSheetId && !info?.masterSheetId) {
-              info = allClientsMap[selectedClient.clientName] || selectedClient;
-            }
-
-            if (!isAdmin || (!info?.clientSheetId && !info?.masterSheetId)) return null;
-            return (
-              <button className="triage-btn" onClick={() => {
-                if (info.clientSheetId) window.open(`https://docs.google.com/spreadsheets/d/${info.clientSheetId}/edit`, "_blank", "noopener,noreferrer");
-                if (info.masterSheetId) window.open(`https://docs.google.com/spreadsheets/d/${info.masterSheetId}/edit`, "_blank", "noopener,noreferrer");
-              }} style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "5px 10px", color: "#1d4ed8", borderColor: "#93c5fd" }}>
-                📊 Open Sheets
-              </button>
-            );
-          })()}
         </div>
         <div style={styles.alertHeader}>
           <h2 className="pma-alert-detail-title" style={styles.alertTitle}>
@@ -2423,23 +2406,6 @@ export default function TriageAnalysisView({
           >
             Create task
           </button>
-          {isAdmin && (selectedClient?.clientSheetId || selectedClient?.masterSheetId) && (
-            <button className="triage-btn"
-              onClick={() => {
-                const clientUrl = selectedClient.clientSheetId
-                  ? `https://docs.google.com/spreadsheets/d/${selectedClient.clientSheetId}/edit`
-                  : null;
-                const masterUrl = selectedClient.masterSheetId
-                  ? `https://docs.google.com/spreadsheets/d/${selectedClient.masterSheetId}/edit`
-                  : null;
-                if (clientUrl) window.open(clientUrl, "_blank", "noopener,noreferrer");
-                if (masterUrl) window.open(masterUrl, "_blank", "noopener,noreferrer");
-              }}
-              style={{ ...styles.buttonSecondary, color: "#1d4ed8", borderColor: "#93c5fd" }}
-            >
-              Open sheets
-            </button>
-          )}
 
           {/* Re-run analysis button */}
           <button className="triage-btn" disabled={isAnalyzing}

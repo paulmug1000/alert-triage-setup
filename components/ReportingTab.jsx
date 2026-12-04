@@ -2615,16 +2615,6 @@ export default function ReportingTab({
                               Preview report
                             </button>
                           )}
-                          {client.masterSheetUrl && (
-                            <a
-                              href={toSafeExternalHref(client.masterSheetUrl) || "#"}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              style={{ color: "#0284c7", textDecoration: "none" }}
-                            >
-                              Master
-                            </a>
-                          )}
                           {client.folderUrl && (
                             <a
                               href={toSafeExternalHref(client.folderUrl) || "#"}

@@ -1079,39 +1079,22 @@ export default function TasksView({
               )}
             </div>
           </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: "6px", flexShrink: 0 }}>
-            {(() => {
-              const clientSheetId = taskAlert.clientId || allClientsMap[selectedTask.clientName]?.clientSheetId;
-              const masterSheetId = taskAlert.masterSheetId || allClientsMap[selectedTask.clientName]?.masterSheetId;
-              if (!isAdmin || (!clientSheetId && !masterSheetId)) return null;
-              return (
-                <button className="triage-btn"
-                  onClick={() => {
-                    if (clientSheetId) window.open(`https://docs.google.com/spreadsheets/d/${clientSheetId}/edit`, "_blank", "noopener,noreferrer");
-                    if (masterSheetId) window.open(`https://docs.google.com/spreadsheets/d/${masterSheetId}/edit`, "_blank", "noopener,noreferrer");
-                  }}
-                  style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#1d4ed8", borderColor: "#93c5fd" }}>
-                  📊 Open Sheets
-                </button>
-              );
-            })()}
-            {!selectedTask.isResolved && (
-              <>
-                <button className="triage-btn"
-                  disabled={isRevertingSelectedTask || isResolvingSelectedTask}
-                  onClick={() => handleRevertTaskToAlert(selectedTask.fingerprintHash)}
-                  style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#d97706", borderColor: "#fcd34d", display: "inline-flex", alignItems: "center", gap: "5px", opacity: (isRevertingSelectedTask || isResolvingSelectedTask) ? 0.7 : 1 }}>
-                  {isRevertingSelectedTask ? <><Spinner size={11} color="#d97706" /> Reverting...</> : "↩ Revert to alert"}
-                </button>
-                <button className="triage-btn"
-                  disabled={isResolvingSelectedTask || isRevertingSelectedTask}
-                  onClick={() => resolveTask(selectedTask.fingerprintHash)}
-                  style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#16a34a", borderColor: "#86efac", display: "inline-flex", alignItems: "center", gap: "5px", opacity: (isResolvingSelectedTask || isRevertingSelectedTask) ? 0.7 : 1 }}>
-                  {isResolvingSelectedTask ? <><Spinner size={11} color="#16a34a" /> Resolving...</> : "✓ Resolve task"}
-                </button>
-              </>
-            )}
-          </div>
+          {!selectedTask.isResolved && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "6px", flexShrink: 0 }}>
+              <button className="triage-btn"
+                disabled={isRevertingSelectedTask || isResolvingSelectedTask}
+                onClick={() => handleRevertTaskToAlert(selectedTask.fingerprintHash)}
+                style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#d97706", borderColor: "#fcd34d", display: "inline-flex", alignItems: "center", gap: "5px", opacity: (isRevertingSelectedTask || isResolvingSelectedTask) ? 0.7 : 1 }}>
+                {isRevertingSelectedTask ? <><Spinner size={11} color="#d97706" /> Reverting...</> : "↩ Revert to alert"}
+              </button>
+              <button className="triage-btn"
+                disabled={isResolvingSelectedTask || isRevertingSelectedTask}
+                onClick={() => resolveTask(selectedTask.fingerprintHash)}
+                style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#16a34a", borderColor: "#86efac", display: "inline-flex", alignItems: "center", gap: "5px", opacity: (isResolvingSelectedTask || isRevertingSelectedTask) ? 0.7 : 1 }}>
+                {isResolvingSelectedTask ? <><Spinner size={11} color="#16a34a" /> Resolving...</> : "✓ Resolve task"}
+              </button>
+            </div>
+          )}
         </div>
 
         {selectedTask.taskNote && (

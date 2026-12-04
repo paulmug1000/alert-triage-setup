@@ -533,34 +533,6 @@ export default function ViewsScreen({
             )}
           </div>
         </div>
-
-        {/* Right Actions */}
-        {selectedClient && isAdmin && (selectedClient.clientSheetId || selectedClient.masterSheetId) && (
-          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-            <a
-              href={`https://docs.google.com/spreadsheets/d/${activeTab === "budgetOverview" && selectedClient.masterSheetId ? selectedClient.masterSheetId : selectedClient.clientSheetId}/edit`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="triage-btn"
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "6px",
-                padding: "8px 14px",
-                fontSize: "13px",
-                fontWeight: "600",
-                color: "#15803d",
-                background: "#dcfce7",
-                border: "1px solid #bbf7d0",
-                borderRadius: "8px",
-                textDecoration: "none",
-              }}
-              title={activeTab === "budgetOverview" ? "Open Master Sheet in Google Sheets" : "Open Client Sheet in Google Sheets"}
-            >
-              <span>Open in sheets</span>
-            </a>
-          </div>
-        )}
       </div>
 
       {/* Client Selection Screen (when no client chosen) */}

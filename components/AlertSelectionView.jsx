@@ -1927,21 +1927,6 @@ export default function AlertSelectionView({
                 {(bulkMode || infoBulkMode || proactiveBulkMode) ? "✕ Cancel bulk" : "☑ Bulk actions"}
               </button>
             )}
-            {(() => {
-              let info = (clientsWithFlags || []).find(c => c.clientName === selectedClient.clientName);
-              if (!info?.clientSheetId && !info?.masterSheetId) {
-                info = allClientsMap[selectedClient.clientName] || selectedClient;
-              }
-              if (!isAdmin || (!info?.clientSheetId && !info?.masterSheetId)) return null;
-              return (
-                <button className="triage-btn" onClick={() => {
-                  if (info.clientSheetId) window.open(`https://docs.google.com/spreadsheets/d/${info.clientSheetId}/edit`, "_blank", "noopener,noreferrer");
-                  if (info.masterSheetId) window.open(`https://docs.google.com/spreadsheets/d/${info.masterSheetId}/edit`, "_blank", "noopener,noreferrer");
-                }} style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "5px 10px", color: "#1d4ed8", borderColor: "#93c5fd", whiteSpace: "nowrap" }}>
-                  📊 Open sheets
-                </button>
-              );
-            })()}
           </div>
         </div>
         {acceptError && <div style={styles.errorBanner}>{acceptError}</div>}
@@ -2394,12 +2379,6 @@ export default function AlertSelectionView({
                                             </button>
                                           );
                                         })()}
-                                        {isAdmin && clientInfo && (clientInfo.clientSheetId || clientInfo.masterSheetId) && (
-                                          <button className="triage-btn" onClick={() => {
-                                            if (clientInfo.clientSheetId) window.open(`https://docs.google.com/spreadsheets/d/${clientInfo.clientSheetId}/edit`, "_blank", "noopener,noreferrer");
-                                            if (clientInfo.masterSheetId) window.open(`https://docs.google.com/spreadsheets/d/${clientInfo.masterSheetId}/edit`, "_blank", "noopener,noreferrer");
-                                          }} style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#1d4ed8", borderColor: "#93c5fd", whiteSpace: "nowrap" }}>📊 Open sheets</button>
-                                        )}
                                         {isRichFlag && !analysis && !isLoading && (
                                           <button className="triage-btn"
                                             onClick={() => analyzeNoActionFlag(na)}
@@ -3841,12 +3820,6 @@ export default function AlertSelectionView({
                                                 >
                                                   {tidyingAlertKey === (alert.alertKey || `row-${alert.rowIndex}`) ? "Tidying..." : "Tidy sheet layout"}
                                                 </button>
-                                              )}
-                                              {isAdmin && (clientInfo?.clientSheetId || clientInfo?.masterSheetId) && (
-                                                <button className="triage-btn" onClick={() => {
-                                                  if (clientInfo.clientSheetId) window.open(`https://docs.google.com/spreadsheets/d/${clientInfo.clientSheetId}/edit`, "_blank", "noopener,noreferrer");
-                                                  if (clientInfo.masterSheetId) window.open(`https://docs.google.com/spreadsheets/d/${clientInfo.masterSheetId}/edit`, "_blank", "noopener,noreferrer");
-                                                }} style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#1d4ed8", borderColor: "#93c5fd", whiteSpace: "nowrap" }}>Open sheets</button>
                                               )}
                                               {(alert.alertType === "contractorsDashboardDiscr" || alert.alertType === "expenseDashboardDiscr") && clientInfo && (
                                                 <button className="triage-btn" onClick={() => onNavOutgoings ? onNavOutgoings(selectedClient || clientInfo) : setActiveNav("outgoings")} style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#059669", borderColor: "#6ee7b7", whiteSpace: "nowrap" }}>Assign contractor costs</button>

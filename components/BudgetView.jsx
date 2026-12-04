@@ -1253,8 +1253,6 @@ export default function BudgetView({
     return expenseRows.filter((e) => e.hasContent).length;
   }, [expenseRows]);
 
-  const targetSheetId = selectedClient?.masterSheetId || selectedClient?.clientSheetId;
-
   return (
     <div
       className="pma-page-container"
@@ -1481,32 +1479,6 @@ export default function BudgetView({
             >
               📥 Export CSV
             </button>
-
-            {/* Admin: Open in Sheets */}
-            {isSysAdmin && targetSheetId && (
-              <a
-                href={`https://docs.google.com/spreadsheets/d/${targetSheetId}/edit#gid=0`}
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{
-                  padding: "6px 12px",
-                  borderRadius: "6px",
-                  border: "1px solid #166534",
-                  background: "#15803d",
-                  color: "#ffffff",
-                  fontSize: "13px",
-                  fontWeight: 600,
-                  textDecoration: "none",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "6px",
-                }}
-                title="Open master sheet in Google Sheets"
-              >
-                <span>📊</span>
-                <span>Open in sheets</span>
-              </a>
-            )}
           </div>
         )}
       </div>

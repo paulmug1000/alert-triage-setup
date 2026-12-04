@@ -592,7 +592,7 @@ export default function OutgoingsView({
   const [inlineEditValue, setInlineEditValue] = useState("");
   const [selectionBarHeight, setSelectionBarHeight] = useState(0);
   const [isInboxOutOfView, setIsInboxOutOfView] = useState(false);
-  const [showGridHelpPopover, setShowGridHelpPopover] = useState(false);
+  const [gridHelpPopover, setGridHelpPopover] = useState(null); // { left, top, width }
   const [cellOverflowPopover, setCellOverflowPopover] = useState(null); // { x, y, contractor, monthObj, realBlocks, total, topNote }
 
   const outgoingsDataRef = useRef(outgoingsData);
@@ -1437,24 +1437,29 @@ export default function OutgoingsView({
     return () => observer.disconnect();
   }, [noClient, displayedInbox.length, effectiveSubTab, outgoingsClient?.clientSheetId]);
 
-  // Close grid shortcuts popover on outside click or Escape
+  // Close grid shortcuts popover on outside click, Escape, scroll, or resize
   useEffect(() => {
-    if (!showGridHelpPopover) return;
+    if (!gridHelpPopover) return;
     const handleMouseDown = (e) => {
       if (gridHelpRef.current && !gridHelpRef.current.contains(e.target)) {
-        setShowGridHelpPopover(false);
+        setGridHelpPopover(null);
       }
     };
     const handleKey = (e) => {
-      if (e.key === "Escape") setShowGridHelpPopover(false);
+      if (e.key === "Escape") setGridHelpPopover(null);
     };
+    const handleDismiss = () => setGridHelpPopover(null);
     window.addEventListener("mousedown", handleMouseDown);
     window.addEventListener("keydown", handleKey);
+    window.addEventListener("scroll", handleDismiss, true);
+    window.addEventListener("resize", handleDismiss);
     return () => {
       window.removeEventListener("mousedown", handleMouseDown);
       window.removeEventListener("keydown", handleKey);
+      window.removeEventListener("scroll", handleDismiss, true);
+      window.removeEventListener("resize", handleDismiss);
     };
-  }, [showGridHelpPopover]);
+  }, [gridHelpPopover]);
 
   // Close cell overflow popover on outside click, Escape, or outer scroll
   useEffect(() => {
@@ -1493,7 +1498,7 @@ export default function OutgoingsView({
     setContractorDragRange(null);
     setContractorContextMenu(null);
     setCellOverflowPopover(null);
-    setShowGridHelpPopover(false);
+    setGridHelpPopover(null);
     inlineEditCellRef.current = null;
     inlineEditValueRef.current = "";
     inlineEditCancelledRef.current = false;
@@ -3223,17 +3228,6 @@ export default function OutgoingsView({
                   label="Client notes"
                   user={auth.user}
                 />
-                {isAdmin && outgoingsClient.clientSheetId && (
-                  <button
-                    className="triage-btn"
-                    onClick={() => {
-                      window.open(`https://docs.google.com/spreadsheets/d/${outgoingsClient.clientSheetId}/edit`, "_blank", "noopener,noreferrer");
-                    }}
-                    style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 12px", color: "#1d4ed8", borderColor: "#93c5fd" }}
-                  >
-                    📊 Open sheets
-                  </button>
-                )}
               </div>
             )}
           </div>
@@ -3518,17 +3512,6 @@ export default function OutgoingsView({
                   >
                     {(outgoingsLoading || directCostsLoading) ? <><Spinner size={12} color="#475569" /> Refreshing...</> : "↻ Refresh"}
                   </button>
-                  {isAdmin && outgoingsClient.clientSheetId && (
-                    <button
-                      className="triage-btn"
-                      onClick={() => {
-                        window.open(`https://docs.google.com/spreadsheets/d/${outgoingsClient.clientSheetId}/edit`, "_blank", "noopener,noreferrer");
-                      }}
-                      style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 12px", color: "#1d4ed8", borderColor: "#93c5fd" }}
-                    >
-                      📊 Open sheets
-                    </button>
-                  )}
                 </div>
               )}
             </div>
@@ -3834,17 +3817,43 @@ export default function OutgoingsView({
                   <div ref={gridHelpRef} style={{ position: "relative", display: "inline-flex" }}>
                     <button
                       type="button"
-                      onClick={() => setShowGridHelpPopover(v => !v)}
-                      aria-expanded={showGridHelpPopover}
+                      onClick={(e) => {
+                        if (gridHelpPopover) {
+                          setGridHelpPopover(null);
+                          return;
+                        }
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const cb = e.currentTarget.closest(".pma-assign-overlay-backdrop");
+                        const cbRect = cb
+                          ? cb.getBoundingClientRect()
+                          : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+                        const popW = Math.min(300, Math.max(220, cbRect.width - 24));
+                        const estH = 215;
+                        const desiredLeft = rect.right - popW;
+                        const clampedLeft = Math.min(
+                          Math.max(cbRect.left + 12, desiredLeft),
+                          cbRect.left + cbRect.width - popW - 12
+                        );
+                        const fitsBelow = rect.bottom + 6 + estH <= cbRect.top + cbRect.height - 8;
+                        const clampedTop = fitsBelow
+                          ? rect.bottom + 6
+                          : Math.max(cbRect.top + 12, rect.top - estH - 6);
+                        setGridHelpPopover({
+                          left: clampedLeft - cbRect.left,
+                          top: clampedTop - cbRect.top,
+                          width: popW,
+                        });
+                      }}
+                      aria-expanded={Boolean(gridHelpPopover)}
                       style={{
                         display: "inline-flex",
                         alignItems: "center",
                         gap: "4px",
                         padding: "2px 8px",
                         borderRadius: "999px",
-                        border: `1px solid ${showGridHelpPopover ? "#93c5fd" : "#cbd5e1"}`,
-                        background: showGridHelpPopover ? "#eff6ff" : "#ffffff",
-                        color: showGridHelpPopover ? "#1d4ed8" : "#475569",
+                        border: `1px solid ${gridHelpPopover ? "#93c5fd" : "#cbd5e1"}`,
+                        background: gridHelpPopover ? "#eff6ff" : "#ffffff",
+                        color: gridHelpPopover ? "#1d4ed8" : "#475569",
                         fontSize: "11px",
                         fontWeight: 600,
                         cursor: "pointer",
@@ -3853,14 +3862,16 @@ export default function OutgoingsView({
                       <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: "13px", height: "13px", borderRadius: "50%", background: "#e2e8f0", color: "#334155", fontSize: "9.5px", fontWeight: 700 }}>?</span>
                       <span>Shortcuts</span>
                     </button>
-                    {showGridHelpPopover && (
+                    {gridHelpPopover && (
                       <div
                         style={{
-                          position: "absolute",
-                          right: 0,
-                          top: "calc(100% + 6px)",
-                          zIndex: 45,
-                          width: "300px",
+                          position: "fixed",
+                          left: `${gridHelpPopover.left}px`,
+                          top: `${gridHelpPopover.top}px`,
+                          width: `${gridHelpPopover.width}px`,
+                          maxWidth: "calc(100vw - 24px)",
+                          boxSizing: "border-box",
+                          zIndex: 3050,
                           background: "#ffffff",
                           border: "1px solid #cbd5e1",
                           borderRadius: "8px",

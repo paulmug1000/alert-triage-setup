@@ -803,27 +803,6 @@ export default function OutgoingsDetailModal({
           </div>
 
           <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
-            {isAdmin && resolvedClientInfo.clientSheetId && (
-              <button
-                type="button"
-                onClick={() => {
-                  window.open(`https://docs.google.com/spreadsheets/d/${resolvedClientInfo.clientSheetId}/edit`, "_blank", "noopener,noreferrer");
-                }}
-                style={{
-                  padding: "6px 12px",
-                  borderRadius: "6px",
-                  border: "1px solid #93c5fd",
-                  background: "#ffffff",
-                  color: "#1d4ed8",
-                  fontSize: "12px",
-                  fontWeight: "600",
-                  cursor: "pointer"
-                }}
-              >
-                Open Outgoings sheet
-              </button>
-            )}
-
             {canSave && (
               confirmingDelete ? (
                 <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>

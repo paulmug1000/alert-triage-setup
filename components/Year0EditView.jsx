@@ -602,8 +602,6 @@ export default function Year0EditView({
     downloadCsv(`Pulse_Year0_${clientSlug}_${dateStr}.csv`, exportRows);
   };
 
-  const targetSheetId = year0Data?.masterSheetId || selectedClient?.masterSheetId || selectedClient?.clientSheetId;
-
   // Helper to render Budget-style section header row
   const renderSectionHeader = (label) => (
     <tr style={{ height: "26px", borderBottom: "1px solid #f1f5f9" }}>
@@ -1290,30 +1288,6 @@ export default function Year0EditView({
                 {saving && <Spinner size={13} color="#ffffff" />}
                 {saving ? "Saving..." : "Save changes"}
               </button>
-            )}
-
-            {isSysAdmin && targetSheetId && (
-              <a
-                href={`https://docs.google.com/spreadsheets/d/${targetSheetId}/edit#gid=0`}
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{
-                  padding: "6px 12px",
-                  borderRadius: "6px",
-                  border: "1px solid #166534",
-                  background: "#15803d",
-                  color: "#ffffff",
-                  fontSize: "13px",
-                  fontWeight: 600,
-                  textDecoration: "none",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "6px",
-                }}
-                title="Open master sheet in Google Sheets"
-              >
-                Open in sheets
-              </a>
             )}
           </div>
         )}

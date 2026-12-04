@@ -549,6 +549,89 @@ export function filterActiveSafetyAbortExecLogs_({ execLogs = [], liveClientName
   return active;
 }
 
+const HEAL_TIMEOUT_SUBSYSTEM_MAP = {
+  invoice: "accounting_invoices",
+  crm: "crm_pull",
+  expense: "accounting_direct_costs",
+};
+
+function extractHealTimeoutSeq_(summary) {
+  const s = String(summary || "");
+  if (/\bInvoice\s+Sequence\s+Timeout\b/i.test(s)) return "invoice";
+  if (/\bCRM\s+Sequence\s+Timeout\b/i.test(s)) return "crm";
+  if (/\bExpenses?\s+Sequence\s+Timeout\b/i.test(s)) return "expense";
+  return "";
+}
+
+function isAutomatorSeqErrorSummary_(funcName, summary) {
+  if (!/^runAgencyAutomator\b/i.test(String(funcName || "").trim())) return false;
+  return /(?:^|\|\s*)(?:INVOICES|CRM|EXPENSES):\s*(?:Error\b|Adjustments made with errors\b)/i.test(
+    String(summary || "")
+  );
+}
+
+/**
+ * Evaluates Watchdog Check #3 `pulse_execution_logs` rows for live non-test clients,
+ * auto-recovering `healStaleAutomatorLocks_` timeouts once the corresponding sequence
+ * completes cleanly, and flagging `runAgencyAutomator` runs whose summary reports errors.
+ */
+export function filterActiveSyncFailures_({ execLogs = [], liveClientNames = null } = {}) {
+  const sorted = Array.isArray(execLogs)
+    ? [...execLogs].sort((a, b) => parseTimestampMs_(b?.executed_at) - parseTimestampMs_(a?.executed_at))
+    : [];
+  const seenLatest = new Set();
+  const failures = [];
+
+  for (const log of sorted) {
+    const clientName = String(log?.client_name || "").trim();
+    const clientKey = clientName.toLowerCase();
+    if (!clientKey || isTestWatchdogClient_(clientName)) continue;
+    if (liveClientNames instanceof Set && !liveClientNames.has(clientKey)) continue;
+
+    const funcName = String(log?.function_name || "").trim();
+    const funcKey = funcName.toLowerCase();
+    const statusLower = String(log?.status || "").trim().toLowerCase();
+
+    if (funcKey === "healstaleautomatorlocks_") {
+      const seqKey = extractHealTimeoutSeq_(log?.summary);
+      const dedupKey = `${clientKey}::healstaleautomatorlocks_::${seqKey || "generic"}`;
+      if (seenLatest.has(dedupKey)) continue;
+      seenLatest.add(dedupKey);
+      if (statusLower !== "failed") continue;
+
+      const mappedSub = seqKey ? HEAL_TIMEOUT_SUBSYSTEM_MAP[seqKey] : "";
+      const healMs = parseTimestampMs_(log?.executed_at);
+      if (mappedSub && healMs > 0) {
+        const newestSeqRun = sorted.find((other) => {
+          const otherClient = String(other?.client_name || "").trim().toLowerCase();
+          if (otherClient !== clientKey) return false;
+          const otherMs = parseTimestampMs_(other?.executed_at);
+          if (!otherMs || otherMs <= healMs) return false;
+          return matchesCircuitBreakerSubsystemExecLog_(mappedSub, other?.function_name);
+        });
+        if (newestSeqRun && isCleanSubsystemExecLog_(mappedSub, newestSeqRun)) {
+          continue;
+        }
+      }
+
+      failures.push(`${clientName} (${funcName}: ${String(log?.summary || "Failed").slice(0, 100)})`);
+      continue;
+    }
+
+    const dedupKey = `${clientKey}::${funcKey}`;
+    if (seenLatest.has(dedupKey)) continue;
+    seenLatest.add(dedupKey);
+
+    const hasSeqErrorSummary =
+      statusLower === "completed" && isAutomatorSeqErrorSummary_(funcName, log?.summary);
+    if (statusLower === "failed" || hasSeqErrorSummary) {
+      failures.push(`${clientName} (${funcName || "sync"}: ${String(log?.summary || "Failed").slice(0, 100)})`);
+    }
+  }
+
+  return failures;
+}
+
 export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = {}) {
   const client = sb || getSupabaseAdmin();
   if (!client) return null;
@@ -1425,26 +1508,17 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
   }
 
   // 3. Master sync failures (`pulse_execution_logs`) & overdue `sync_schedules`
-  const syncFailures = [];
-  const seenLatestExec = new Set();
-  for (const log of execLogRes?.data || []) {
-    const clientName = String(log.client_name || "").trim();
-    const funcName = String(log.function_name || "").trim();
-    if (!clientName || !liveClientNames.has(clientName.toLowerCase())) continue;
-    const dedupKey = `${clientName.toLowerCase()}::${funcName.toLowerCase()}`;
-    if (seenLatestExec.has(dedupKey)) continue;
-    seenLatestExec.add(dedupKey);
-    if (String(log.status || "").trim().toLowerCase() === "failed") {
-      syncFailures.push(`${clientName} (${funcName || "sync"}: ${String(log.summary || "Failed").slice(0, 100)})`);
-    }
-  }
+  const syncFailures = filterActiveSyncFailures_({
+    execLogs: execLogRes?.data || [],
+    liveClientNames,
+  });
 
   const overdueSyncs = [];
   for (const s of schedRes?.data || []) {
     if (s?.automation_enabled === false) continue;
     const name = String(s?.client_name || "").trim();
     const key = name.toLowerCase();
-    if (!key || !liveClientNames.has(key)) continue;
+    if (!key || isTestWatchdogClient_(name) || !liveClientNames.has(key)) continue;
 
     const dcaGrid = dcaByName.get(key) || null;
     const pairs = [

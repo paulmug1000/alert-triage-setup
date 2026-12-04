@@ -35,6 +35,7 @@ const {
   isTransientBridgeNetworkError_,
   filterActiveCircuitBreakerTrips_,
   filterActiveSafetyAbortExecLogs_,
+  filterActiveSyncFailures_,
 } = await import("../../services/systemHealthWatchdog.js");
 const { isTestParityClient, normalizeRelationalDbDiff_ } = await import("../../services/dailyAlertsNotifier.js");
 const {
@@ -1381,4 +1382,91 @@ test("18. isTransientBridgeNetworkError_ debounces transient DNS/network/5xx bri
   assert.equal(isTransientBridgeNetworkError_("HTTP 403 Forbidden: permission denied"), false);
   assert.equal(isTransientBridgeNetworkError_("Invalid range: Outgoings!A1:Z999"), false);
   assert.equal(isTransientBridgeNetworkError_(""), false);
+});
+
+test("19. computeYear0 totals.R13 and totals.R14 match verbatim =SUM(G:R) numeric 0 when monthly cells are blank in GP mode", () => {
+  const year0Rows = [{ row_index: 4, fy0_months: new Array(12).fill(1000) }];
+  const gpRes = computeYear0({
+    year0Lines: year0Rows,
+    tenantKeyInfo: { use_gross_profit_method: "Yes", direct_costs_mode: "Contractors", revenue_or_income_mode: "Revenue" },
+  });
+  assert.equal(gpRes.rows.R13[0], "");
+  assert.equal(gpRes.rows.R14[0], "");
+  assert.equal(gpRes.totals.R13, 0, "Col T R13 (=SUM(G13:R13)) evaluates to 0 over blank cells in GP mode");
+  assert.equal(gpRes.totals.R14, 0, "Col T R14 (=SUM(G14:R14)) evaluates to 0 over blank cells in GP mode");
+
+  const noGpRes = computeYear0({
+    year0Lines: year0Rows,
+    tenantKeyInfo: { use_gross_profit_method: "No", direct_costs_mode: "Contractors", revenue_or_income_mode: "Revenue" },
+  });
+  assert.equal(noGpRes.totals.R13, "");
+  assert.equal(noGpRes.totals.R14, "");
+});
+
+test("20. filterActiveSyncFailures_ skips APPTEST, auto-recovers healStaleAutomatorLocks_ after clean run, and catches Completed automator error summaries", () => {
+  const liveClientNames = new Set(["apptest", "get better", "incredibble", "beyond the blueprint", "anrpr"]);
+
+  const active = filterActiveSyncFailures_({
+    liveClientNames,
+    execLogs: [
+      // APPTEST must be excluded even if present in liveClientNames
+      {
+        client_name: "APPTEST",
+        function_name: "healStaleAutomatorLocks_",
+        status: "Failed",
+        summary: "Error: CRM Sequence Timeout",
+        executed_at: "2026-12-04T09:50:01.000Z",
+      },
+      // Get Better timed out on CRM at 09:00 then succeeded cleanly at 09:30 -> recovered
+      {
+        client_name: "Get Better",
+        function_name: "runAgencyAutomator (CRM)",
+        status: "Completed",
+        summary: "CRM: No changes required",
+        executed_at: "2026-12-04T09:30:00.000Z",
+      },
+      {
+        client_name: "Get Better",
+        function_name: "healStaleAutomatorLocks_",
+        status: "Failed",
+        summary: "Error: CRM Sequence Timeout",
+        executed_at: "2026-12-04T09:00:00.000Z",
+      },
+      // Incredibble had Expense timeout at 09:10 with no subsequent clean Expense run (only Invoice ran) -> stays active
+      {
+        client_name: "Incredibble",
+        function_name: "runAgencyAutomator (Invoice)",
+        status: "Completed",
+        summary: "INVOICES: No changes required.",
+        executed_at: "2026-12-04T09:30:00.000Z",
+      },
+      {
+        client_name: "Incredibble",
+        function_name: "healStaleAutomatorLocks_",
+        status: "Failed",
+        summary: "Error: Expenses Sequence Timeout",
+        executed_at: "2026-12-04T09:10:00.000Z",
+      },
+      // Beyond the Blueprint logged status Completed but summary has EXPENSES: Error -> must be flagged
+      {
+        client_name: "Beyond the Blueprint",
+        function_name: "runAgencyAutomator (Expense)",
+        status: "Completed",
+        summary: "EXPENSES: Error: Expenses Sequence",
+        executed_at: "2026-12-04T08:50:23.000Z",
+      },
+      // ANRPR had an intentional CRM sync guard pause -> must NOT be flagged as a sync failure
+      {
+        client_name: "ANRPR",
+        function_name: "runAgencyAutomator (CRM)",
+        status: "Completed",
+        summary: "CRM: CRM sync paused (job count changed by >25%)",
+        executed_at: "2026-12-04T09:40:00.000Z",
+      },
+    ],
+  });
+
+  assert.equal(active.length, 2);
+  assert.ok(active.some((s) => s.startsWith("Incredibble (healStaleAutomatorLocks_:")));
+  assert.ok(active.some((s) => s.startsWith("Beyond the Blueprint (runAgencyAutomator (Expense):")));
 });

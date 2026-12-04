@@ -1705,8 +1705,8 @@ export function computeYear0({ year0Lines = [], tenantKeyInfo = {} } = {}) {
     const t23 = sum12(r23);
     const t26 = sum12(r26);
     const t30 = sum12(r30);
-    const t13 = useGpNo ? "" : (r13.every((v) => v === "") ? "" : sum12(r13));
-    const t14 = useGpNo ? "" : (r14.every((v) => v === "") ? "" : sum12(r14));
+    const t13 = useGpNo ? "" : sum12(r13);
+    const t14 = useGpNo ? "" : sum12(r14);
     const t16 = useGpNo ? "" : sum12(r16);
     const t18 = useGpNo ? "" : sum12(r18);
     const t20 = useGpNo || t9 === 0 ? "" : t18 / t9;

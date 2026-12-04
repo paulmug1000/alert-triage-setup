@@ -2787,7 +2787,7 @@ export default function JobsView({
                 ) : (
                   /* Modern Table Container */
                   <div style={{ background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", overflowX: "auto", boxShadow: "0 1px 3px rgba(0,0,0,0.04)" }}>
-                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px", textAlign: "left", minWidth: "1260px" }}>
+                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px", textAlign: "left", minWidth: "1150px" }}>
                       <thead>
                         <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569", fontWeight: "600", fontSize: "12px", letterSpacing: "0.02em" }}>
                           <th style={{ padding: "10px 10px", width: "36px", textAlign: "center" }}></th>
@@ -2808,7 +2808,6 @@ export default function JobsView({
                             title: "Sort by date added (date confirmed for confirmed jobs, date added for pipeline jobs)",
                             style: { padding: "10px 6px", width: "78px", textAlign: "center", whiteSpace: "normal", lineHeight: "1.15" },
                           })}
-                          <th style={{ padding: "10px 12px", width: "110px", textAlign: "right" }}>Actions</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -2925,7 +2924,10 @@ export default function JobsView({
                                 }}
                               >
                                 {/* Chevron expand toggle */}
-                                <td style={{ padding: "9px 10px", textAlign: "center", verticalAlign: "middle" }}>
+                                <td
+                                  title={isExpanded ? "Collapse job details" : "Expand job details"}
+                                  style={{ padding: "9px 10px", textAlign: "center", verticalAlign: "middle" }}
+                                >
                                   <span
                                     style={{
                                       display: "inline-block",
@@ -2989,6 +2991,92 @@ export default function JobsView({
                                         )}
                                       </div>
                                     )}
+                                    {isDirty ? (
+                                      <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", marginTop: "2px" }}>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            handleSaveJob(job);
+                                          }}
+                                          disabled={isSaving || isConfirming}
+                                          style={{
+                                            padding: "2px 8px",
+                                            borderRadius: "5px",
+                                            border: "none",
+                                            background: "#16a34a",
+                                            color: "#ffffff",
+                                            fontSize: "11px",
+                                            fontWeight: "600",
+                                            cursor: isSaving || isConfirming ? "not-allowed" : "pointer",
+                                            display: "inline-flex",
+                                            alignItems: "center",
+                                            gap: "4px",
+                                            boxShadow: "0 1px 2px rgba(22,163,74,0.2)",
+                                            opacity: isSaving || isConfirming ? 0.7 : 1,
+                                            whiteSpace: "nowrap"
+                                          }}
+                                        >
+                                          {(isSaving || isConfirming) && <Spinner size={10} color="#ffffff" />}
+                                          Save
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            handleDiscardChanges(job);
+                                          }}
+                                          disabled={isSaving || isConfirming}
+                                          title="Discard changes"
+                                          aria-label="Discard changes"
+                                          style={{
+                                            padding: "2px 6px",
+                                            borderRadius: "5px",
+                                            border: "1px solid #cbd5e1",
+                                            background: "#ffffff",
+                                            color: "#64748b",
+                                            fontSize: "11px",
+                                            lineHeight: "1.2",
+                                            cursor: isSaving || isConfirming ? "not-allowed" : "pointer"
+                                          }}
+                                        >
+                                          ✕
+                                        </button>
+                                      </div>
+                                    ) : isSaving ? (
+                                      <span
+                                        style={{
+                                          marginTop: "2px",
+                                          fontSize: "10.5px",
+                                          fontWeight: "600",
+                                          color: "#0369a1",
+                                          background: "#eff6ff",
+                                          padding: "2px 7px",
+                                          borderRadius: "10px",
+                                          display: "inline-flex",
+                                          alignItems: "center",
+                                          gap: "4px",
+                                          whiteSpace: "nowrap"
+                                        }}
+                                      >
+                                        <Spinner size={10} color="#0369a1" /> Saving...
+                                      </span>
+                                    ) : recentlySaved ? (
+                                      <span
+                                        style={{
+                                          marginTop: "2px",
+                                          fontSize: "10.5px",
+                                          fontWeight: "600",
+                                          color: "#16a34a",
+                                          background: "#f0fdf4",
+                                          padding: "2px 7px",
+                                          borderRadius: "10px",
+                                          whiteSpace: "nowrap"
+                                        }}
+                                      >
+                                        ✓ Saved
+                                      </span>
+                                    ) : null}
                                   </div>
                                 </td>
 
@@ -3726,88 +3814,6 @@ export default function JobsView({
                                     {formatCompactDateDdMmmYy(dateConfVal)}
                                   </span>
                                 </td>
-
-                                {/* Row Actions (Save / Cancel or Saved check) */}
-                                <td style={{ padding: "9px 12px", verticalAlign: "middle", textAlign: "right" }}>
-                                  <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-                                    {isDirty ? (
-                                      <>
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            handleSaveJob(job);
-                                          }}
-                                          disabled={isSaving || isConfirming}
-                                          style={{
-                                            padding: "4px 10px",
-                                            borderRadius: "5px",
-                                            border: "none",
-                                            background: "#16a34a",
-                                            color: "#ffffff",
-                                            fontSize: "12px",
-                                            fontWeight: "600",
-                                            cursor: isSaving || isConfirming ? "not-allowed" : "pointer",
-                                            display: "inline-flex",
-                                            alignItems: "center",
-                                            gap: "4px",
-                                            boxShadow: "0 1px 2px rgba(22,163,74,0.2)",
-                                            opacity: isSaving || isConfirming ? 0.7 : 1
-                                          }}
-                                        >
-                                          {isSaving || isConfirming ? <Spinner size={10} color="#ffffff" /> : "💾"} Save
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            handleDiscardChanges(job);
-                                          }}
-                                          disabled={isSaving || isConfirming}
-                                          title="Discard changes"
-                                          style={{
-                                            padding: "4px 8px",
-                                            borderRadius: "5px",
-                                            border: "1px solid #e2e8f0",
-                                            background: "#ffffff",
-                                            color: "#64748b",
-                                            fontSize: "12px",
-                                            cursor: isSaving || isConfirming ? "not-allowed" : "pointer"
-                                          }}
-                                        >
-                                          ✕
-                                        </button>
-                                      </>
-                                    ) : isSaving ? (
-                                      <span style={{ fontSize: "11px", fontWeight: "600", color: "#0369a1", background: "#eff6ff", padding: "3px 8px", borderRadius: "10px", display: "inline-flex", alignItems: "center", gap: "5px" }}>
-                                        <Spinner size={10} color="#0369a1" /> Saving...
-                                      </span>
-                                    ) : recentlySaved ? (
-                                      <span style={{ fontSize: "11px", fontWeight: "600", color: "#16a34a", background: "#f0fdf4", padding: "3px 8px", borderRadius: "10px" }}>
-                                        ✓ Saved
-                                      </span>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          toggleJobExpanded(jobKey);
-                                        }}
-                                        style={{
-                                          background: "none",
-                                          border: "none",
-                                          color: "#64748b",
-                                          cursor: "pointer",
-                                          fontSize: "11px",
-                                          fontWeight: "500",
-                                          padding: "3px 6px"
-                                        }}
-                                      >
-                                        {isExpanded ? "Collapse" : "Expand"}
-                                      </button>
-                                    )}
-                                  </div>
-                                </td>
                               </tr>
 
                               {isExpanded && <JobsViewExpandedRow ctx={{ auth, deletingJobKeys, draftEdits, effectiveViewMode, externalLinkToggleByKey, externalSheetLinkingEnabled, filterType, handleAddNewExpensePlaceholder, handleAddNewInvoicePlaceholder, handleConfirmJob, handleDiscardChanges, handleDraftFieldChange, handleDuplicateJobClick, handleFieldKeyDown, handleMarkAlreadyConfirmed, handleRenewalJobClick, handleSaveJob, handleUnconfirmJob, hasAccountingIntegration, invalidateClientJobCaches, isAdmin, isSysAdmin, jobsClient, jobsTab, loadJobsData, markingAlreadyConfirmedKeys, openSlotNoteModal, outgoingsPullPendingRef, rechargedToggleByKey, searchQuery, searchScope, setAssignModalConfig, setDeletingJob, setDirectCostsEditSlot, setExtLinkModalTarget, setExternalLinkToggleByKey, setInvoicesEditSlot, setJobsEditSplit, setRechargedToggleByKey, setRetainersEditJob, setSelectedJobForDetail, setUnlinkingExtKeys, splitEnabled, unlinkingExtKeys }} row={{ crmDisplayName, dateConfVal, effectiveJobForDisplay, endDateVal, isConfirmed, isConfirming, isDirty, isExpanded, isJobFromCrm, isRetainer, isSaving, job, jobKey, leadSrcVal, likelihoodVal, lsOptions, metrics, parentRow, plOptions, prodLineVal, projectCodeVal, rechVal, tabName, unevenSplitVal, vatVal }} />}
@@ -3816,7 +3822,7 @@ export default function JobsView({
                         })}
                         {hasMoreVisibleJobs && (
                           <tr ref={loadMoreJobsSentinelRef}>
-                            <td colSpan={13} style={{ padding: "14px 16px", textAlign: "center", background: "#f8fafc", borderTop: "1px solid #e2e8f0" }}>
+                            <td colSpan={12} style={{ padding: "14px 16px", textAlign: "center", background: "#f8fafc", borderTop: "1px solid #e2e8f0" }}>
                               <div style={{ display: "inline-flex", alignItems: "center", gap: "10px", flexWrap: "wrap", justifyContent: "center" }}>
                                 <span style={{ fontSize: "12.5px", color: "#64748b" }}>
                                   Showing {visibleJobs.length} of {processedJobs.length} jobs

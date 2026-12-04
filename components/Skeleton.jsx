@@ -1061,7 +1061,7 @@ export function PmaJobsTableSkeleton({ rows = 8 }) {
         boxShadow: "0 1px 3px rgba(0,0,0,0.04)",
       }}
     >
-      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px", textAlign: "left", minWidth: "1220px" }}>
+      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px", textAlign: "left", minWidth: "1150px" }}>
         <thead>
           <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
             <th style={{ padding: "10px 10px", width: "36px", textAlign: "center" }}>
@@ -1094,11 +1094,11 @@ export function PmaJobsTableSkeleton({ rows = 8 }) {
             <th style={{ padding: "10px 10px", width: "130px" }}>
               <Skeleton width="65px" height="12px" />
             </th>
-            <th style={{ padding: "10px 10px", width: "100px" }}>
+            <th style={{ padding: "10px 8px", width: "86px" }}>
               <Skeleton width="60px" height="12px" />
             </th>
-            <th style={{ padding: "10px 12px", width: "110px", textAlign: "right" }}>
-              <Skeleton width="50px" height="12px" style={{ marginLeft: "auto" }} />
+            <th style={{ padding: "10px 6px", width: "78px", textAlign: "center" }}>
+              <Skeleton width="48px" height="12px" style={{ margin: "0 auto" }} />
             </th>
           </tr>
         </thead>
@@ -1141,11 +1141,11 @@ export function PmaJobsTableSkeleton({ rows = 8 }) {
               <td style={{ padding: "14px 10px" }}>
                 <Skeleton width="75px" height="14px" />
               </td>
-              <td style={{ padding: "14px 10px" }}>
+              <td style={{ padding: "14px 8px" }}>
                 <Skeleton width="55px" height="14px" />
               </td>
-              <td style={{ padding: "14px 12px", textAlign: "right" }}>
-                <Skeleton width="45px" height="14px" style={{ marginLeft: "auto" }} />
+              <td style={{ padding: "14px 6px", textAlign: "center" }}>
+                <Skeleton width="52px" height="12px" style={{ margin: "0 auto" }} />
               </td>
             </tr>
           ))}

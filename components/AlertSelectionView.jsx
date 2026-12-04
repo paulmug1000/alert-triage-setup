@@ -3502,7 +3502,7 @@ export default function AlertSelectionView({
                                           {ref && (
                                             <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                                               <span><strong>{isExp ? "Expense ID:" : "Invoice ref:"}</strong> {ref}</span>
-                                              {!isExp && (
+                                              {!isExp ? (
                                                 <button
                                                   type="button"
                                                   onClick={() => openInvoiceDetailsFromAlert(alert, ref, {
@@ -3510,6 +3510,29 @@ export default function AlertSelectionView({
                                                     jobName: jName,
                                                     amount: !isNaN(parsedTotal) && parsedTotal > 0 ? parsedTotal : undefined,
                                                     sentDate: sendDate || "",
+                                                  })}
+                                                  style={{
+                                                    padding: "1px 7px",
+                                                    borderRadius: "5px",
+                                                    border: "1px solid #cbd5e1",
+                                                    background: "#ffffff",
+                                                    color: "#475569",
+                                                    fontSize: "10.5px",
+                                                    fontWeight: "600",
+                                                    cursor: "pointer",
+                                                    whiteSpace: "nowrap",
+                                                  }}
+                                                >
+                                                  View details
+                                                </button>
+                                              ) : (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => openExpenseDetailsFromAlert(alert, ref, {
+                                                    supplierName: clientName,
+                                                    jobName: jName,
+                                                    amount: !isNaN(parsedTotal) && parsedTotal > 0 ? parsedTotal : undefined,
+                                                    date: sendDate || "",
                                                   })}
                                                   style={{
                                                     padding: "1px 7px",

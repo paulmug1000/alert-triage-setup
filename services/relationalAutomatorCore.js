@@ -1293,79 +1293,149 @@ export function computeRelationalJobsTabDelta_(ctx, tabName, tabObj, trackingEnt
   };
 }
 
-/**
- * Resolves external accounting FK maps (`accounting_invoices`, `accounting_direct_costs`)
- * for newly inserted/updated invoice & expense records.
- */
-async function attachAccountingFksToJobDeltas_(supabase, clientId, invRecs = [], expRecs = []) {
-  const refSet = new Set();
-  for (const r of invRecs) {
-    const ref = String(r.invoice_ref || "").trim();
-    if (ref && !r.is_placeholder && !r.accounting_invoice_id) refSet.add(ref);
+async function queryInChunksPaged_(values = [], fetchPageFn) {
+  const rows = [];
+  for (let i = 0; i < values.length; i += 200) {
+    const chunk = values.slice(i, i + 200);
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await fetchPageFn(chunk, from);
+      if (error || !Array.isArray(data) || data.length === 0) break;
+      rows.push(...data);
+      if (data.length < 1000) break;
+    }
   }
-  const extSet = new Set();
-  for (const r of expRecs) {
-    const ext = String(r.external_app_id || "").trim();
-    if (ext && !r.is_placeholder && !r.accounting_direct_cost_id) extSet.add(ext);
-  }
-  if (refSet.size === 0 && extSet.size === 0) return;
+  return rows;
+}
 
-  const refArr = [...refSet];
-  const extArr = [...extSet];
+/**
+ * Resolves and validates external accounting FK references (`accounting_invoices`,
+ * `accounting_direct_costs`) for invoice, job expense, and contractor entry deltas.
+ * Always verifies any pre-populated FKs against live parent IDs so mid-sequence
+ * accounting pulls (which may replace stale parent rows) never cause FK errors.
+ */
+export async function attachAccountingFksToJobDeltas_(supabase, clientId, invRecs = [], expRecs = []) {
+  const refSet = new Set();
+  const existingInvIds = new Set();
+  for (const r of invRecs) {
+    if (r.is_placeholder) {
+      r.accounting_invoice_id = null;
+      continue;
+    }
+    const ref = String(r.invoice_ref || "").trim();
+    if (ref) refSet.add(ref);
+    const curId = String(r.accounting_invoice_id || "").trim();
+    if (curId) existingInvIds.add(curId);
+  }
+
+  const extSet = new Set();
+  const existingCostIds = new Set();
+  for (const r of expRecs) {
+    if (r.is_placeholder) {
+      r.accounting_direct_cost_id = null;
+      continue;
+    }
+    const ext = String(r.external_app_id || "").trim();
+    if (ext) extSet.add(ext);
+    const curId = String(r.accounting_direct_cost_id || "").trim();
+    if (curId) existingCostIds.add(curId);
+  }
+
+  if (refSet.size === 0 && existingInvIds.size === 0 && extSet.size === 0 && existingCostIds.size === 0) {
+    return;
+  }
+
   const invByRef = new Map();
+  const liveInvIds = new Set();
   const costByExt = new Map();
+  const liveCostIds = new Set();
+
   await Promise.all([
     (async () => {
-      for (let i = 0; i < refArr.length; i += 200) {
-        const chunk = refArr.slice(i, i + 200);
-        for (let from = 0; ; from += 1000) {
-          const { data } = await supabase
+      if (refSet.size > 0) {
+        const keyRows = await queryInChunksPaged_([...refSet], (chunk, from) =>
+          supabase
             .from("accounting_invoices")
             .select("id, invoice_number")
             .eq("client_id", clientId)
             .eq("record_kind", "invoice")
             .in("invoice_number", chunk)
             .order("id", { ascending: true })
-            .range(from, from + 999);
-          for (const ai of data || []) {
-            const k = normalizeTextKey_(ai.invoice_number);
-            if (k && !invByRef.has(k)) invByRef.set(k, ai.id);
-          }
-          if (!Array.isArray(data) || data.length < 1000) break;
+            .range(from, from + 999)
+        );
+        for (const ai of keyRows) {
+          if (ai.id) liveInvIds.add(ai.id);
+          const k = normalizeTextKey_(ai.invoice_number);
+          if (k && !invByRef.has(k)) invByRef.set(k, ai.id);
+        }
+      }
+      const unverifiedInvIds = [...existingInvIds].filter((id) => !liveInvIds.has(id));
+      if (unverifiedInvIds.length > 0) {
+        const idRows = await queryInChunksPaged_(unverifiedInvIds, (chunk, from) =>
+          supabase
+            .from("accounting_invoices")
+            .select("id")
+            .eq("client_id", clientId)
+            .eq("record_kind", "invoice")
+            .in("id", chunk)
+            .order("id", { ascending: true })
+            .range(from, from + 999)
+        );
+        for (const ai of idRows) {
+          if (ai.id) liveInvIds.add(ai.id);
         }
       }
     })(),
     (async () => {
-      for (let i = 0; i < extArr.length; i += 200) {
-        const chunk = extArr.slice(i, i + 200);
-        for (let from = 0; ; from += 1000) {
-          const { data } = await supabase
+      if (extSet.size > 0) {
+        const keyRows = await queryInChunksPaged_([...extSet], (chunk, from) =>
+          supabase
             .from("accounting_direct_costs")
             .select("id, external_id")
             .eq("client_id", clientId)
             .in("external_id", chunk)
             .order("id", { ascending: true })
-            .range(from, from + 999);
-          for (const ac of data || []) {
-            const k = normalizeTextKey_(ac.external_id);
-            if (k && !costByExt.has(k)) costByExt.set(k, ac.id);
-          }
-          if (!Array.isArray(data) || data.length < 1000) break;
+            .range(from, from + 999)
+        );
+        for (const ac of keyRows) {
+          if (ac.id) liveCostIds.add(ac.id);
+          const k = normalizeTextKey_(ac.external_id);
+          if (k && !costByExt.has(k)) costByExt.set(k, ac.id);
+        }
+      }
+      const unverifiedCostIds = [...existingCostIds].filter((id) => !liveCostIds.has(id));
+      if (unverifiedCostIds.length > 0) {
+        const idRows = await queryInChunksPaged_(unverifiedCostIds, (chunk, from) =>
+          supabase
+            .from("accounting_direct_costs")
+            .select("id")
+            .eq("client_id", clientId)
+            .in("id", chunk)
+            .order("id", { ascending: true })
+            .range(from, from + 999)
+        );
+        for (const ac of idRows) {
+          if (ac.id) liveCostIds.add(ac.id);
         }
       }
     })(),
   ]);
 
   for (const r of invRecs) {
-    if (!r.accounting_invoice_id && !r.is_placeholder) {
-      const id = invByRef.get(normalizeTextKey_(r.invoice_ref));
-      if (id) r.accounting_invoice_id = id;
+    if (r.is_placeholder) {
+      r.accounting_invoice_id = null;
+    } else if (r.accounting_invoice_id && liveInvIds.has(r.accounting_invoice_id)) {
+      // Preserved FK verified live
+    } else {
+      r.accounting_invoice_id = invByRef.get(normalizeTextKey_(r.invoice_ref)) || null;
     }
   }
   for (const r of expRecs) {
-    if (!r.accounting_direct_cost_id && !r.is_placeholder) {
-      const id = costByExt.get(normalizeTextKey_(r.external_app_id));
-      if (id) r.accounting_direct_cost_id = id;
+    if (r.is_placeholder) {
+      r.accounting_direct_cost_id = null;
+    } else if (r.accounting_direct_cost_id && liveCostIds.has(r.accounting_direct_cost_id)) {
+      // Preserved FK verified live
+    } else {
+      r.accounting_direct_cost_id = costByExt.get(normalizeTextKey_(r.external_app_id)) || null;
     }
   }
 }
@@ -1864,39 +1934,8 @@ async function applyRelationalOutgoingsTabDeltaDirectSQL_(supabase, ctx, outDelt
 
   const cd = outDelta.contractorDelta;
   if (cd && (cd.deleteIds.length > 0 || cd.updates.length > 0 || cd.inserts.length > 0)) {
-    // Attach accounting_direct_cost_id FKs for new/updated contractor entries
-    const extIds = new Set();
-    for (const r of [...cd.inserts, ...cd.updates]) {
-      const ext = String(r.external_app_id || "").trim();
-      if (ext && !r.accounting_direct_cost_id) extIds.add(ext);
-    }
-    if (extIds.size > 0) {
-      const extArr = [...extIds];
-      const fkByExt = new Map();
-      for (let i = 0; i < extArr.length; i += 200) {
-        const chunk = extArr.slice(i, i + 200);
-        for (let from = 0; ; from += 1000) {
-          const { data: accRows } = await supabase
-            .from("accounting_direct_costs")
-            .select("id, external_id")
-            .eq("client_id", ctx.clientId)
-            .in("external_id", chunk)
-            .order("id", { ascending: true })
-            .range(from, from + 999);
-          for (const r of accRows || []) {
-            const k = normalizeTextKey_(r.external_id);
-            if (k && !fkByExt.has(k)) fkByExt.set(k, r.id);
-          }
-          if (!Array.isArray(accRows) || accRows.length < 1000) break;
-        }
-      }
-      for (const r of [...cd.inserts, ...cd.updates]) {
-        if (!r.accounting_direct_cost_id) {
-          const id = fkByExt.get(normalizeTextKey_(r.external_app_id));
-          if (id) r.accounting_direct_cost_id = id;
-        }
-      }
-    }
+    // Validate preserved FKs and re-resolve stale/missing accounting_direct_cost_id references
+    await attachAccountingFksToJobDeltas_(supabase, ctx.clientId, [], [...cd.inserts, ...cd.updates]);
 
     if (cd.deleteIds.length > 0) {
       for (let i = 0; i < cd.deleteIds.length; i += 200) {

@@ -36,6 +36,7 @@ const {
   fetchExpenseAttachmentBinaryForClient,
   MAX_ATTACHMENT_BYTES,
 } = await import("../../services/expenseDetailsService.js");
+const { attachAccountingFksToJobDeltas_ } = await import("../../services/relationalAutomatorCore.js");
 
 test("Cat24.1: parseJnlsFromAppGrid preserves 15-col raw_row and populates bill_details with/without metaByExternalId", () => {
   const headers = [
@@ -620,4 +621,104 @@ test("Cat24.5: fetchExpenseDetailsForClient degrades cleanly when bill_details c
     },
   });
   assert.equal(adminCachedRes2.detail.isSharedXeroGrant, true);
+});
+
+test("Cat24.6: attachAccountingFksToJobDeltas_ validates preserved FKs, repairs stale deleted UUIDs, and clears missing parents", async () => {
+  const clientId = "cid-btb";
+  const liveDirectCosts = [
+    { id: "dc-live-new", client_id: clientId, external_id: "xero-bill-1-1" },
+    { id: "dc-live-keep", client_id: clientId, external_id: "xero-bill-2-1" },
+    { id: "dc-live-fallback", client_id: clientId, external_id: "" },
+  ];
+  const liveInvoices = [
+    { id: "inv-live-new", client_id: clientId, record_kind: "invoice", invoice_number: "INV-100" },
+    { id: "inv-live-keep", client_id: clientId, record_kind: "invoice", invoice_number: "INV-200" },
+    { id: "inv-live-fallback", client_id: clientId, record_kind: "invoice", invoice_number: "" },
+  ];
+
+  const makeChain = (table) => {
+    const filters = { eq: {}, in: {} };
+    let rangeFrom = 0;
+    let rangeTo = 999;
+    const execute = () => {
+      let rows = table === "accounting_direct_costs"
+        ? liveDirectCosts
+        : table === "accounting_invoices"
+          ? liveInvoices
+          : [];
+      for (const [col, val] of Object.entries(filters.eq)) {
+        rows = rows.filter((r) => r[col] === val);
+      }
+      for (const [col, vals] of Object.entries(filters.in)) {
+        const allow = new Set(vals);
+        rows = rows.filter((r) => allow.has(r[col]));
+      }
+      return { data: rows.slice(rangeFrom, rangeTo + 1), error: null };
+    };
+    const chain = {
+      select() { return chain; },
+      eq(col, val) { filters.eq[col] = val; return chain; },
+      in(col, vals) { filters.in[col] = Array.isArray(vals) ? vals : []; return chain; },
+      order() { return chain; },
+      range(from, to) {
+        rangeFrom = Number(from) || 0;
+        rangeTo = Number(to) || 999;
+        return Promise.resolve(execute());
+      },
+    };
+    return chain;
+  };
+
+  const mockSupabase = { from: (table) => makeChain(table) };
+
+  const invRecs = [
+    // Stale deleted FK -> must repair to inv-live-new
+    { invoice_ref: "INV-100", accounting_invoice_id: "inv-deleted-old", is_placeholder: false },
+    // Stale deleted FK with no matching live parent -> must clear to null
+    { invoice_ref: "INV-GONE", accounting_invoice_id: "inv-deleted-gone", is_placeholder: false },
+    // Valid live FK -> preserve
+    { invoice_ref: "INV-200", accounting_invoice_id: "inv-live-keep", is_placeholder: false },
+    // Valid live FK with no invoice_ref (matched via ID check) -> preserve
+    { invoice_ref: "", accounting_invoice_id: "inv-live-fallback", is_placeholder: false },
+    // Placeholder -> force null even if stale FK was set
+    { invoice_ref: "PLACE-INV", accounting_invoice_id: "inv-deleted-old", is_placeholder: true },
+  ];
+
+  const expRecs = [
+    // Stale deleted FK -> must repair to dc-live-new
+    { external_app_id: "xero-bill-1-1", accounting_direct_cost_id: "dc-deleted-old", is_placeholder: false },
+    // Stale deleted FK with no matching live parent -> must clear to null
+    { external_app_id: "xero-bill-gone", accounting_direct_cost_id: "dc-deleted-gone", is_placeholder: false },
+    // Valid live FK -> preserve
+    { external_app_id: "xero-bill-2-1", accounting_direct_cost_id: "dc-live-keep", is_placeholder: false },
+    // Valid live FK with no external_app_id (matched via ID check) -> preserve
+    { external_app_id: "", accounting_direct_cost_id: "dc-live-fallback", is_placeholder: false },
+    // Placeholder -> force null
+    { external_app_id: "PLACE-EXP", accounting_direct_cost_id: "dc-deleted-old", is_placeholder: true },
+  ];
+
+  await attachAccountingFksToJobDeltas_(mockSupabase, clientId, invRecs, expRecs);
+
+  assert.equal(invRecs[0].accounting_invoice_id, "inv-live-new");
+  assert.equal(invRecs[1].accounting_invoice_id, null);
+  assert.equal(invRecs[2].accounting_invoice_id, "inv-live-keep");
+  assert.equal(invRecs[3].accounting_invoice_id, "inv-live-fallback");
+  assert.equal(invRecs[4].accounting_invoice_id, null);
+
+  assert.equal(expRecs[0].accounting_direct_cost_id, "dc-live-new");
+  assert.equal(expRecs[1].accounting_direct_cost_id, null);
+  assert.equal(expRecs[2].accounting_direct_cost_id, "dc-live-keep");
+  assert.equal(expRecs[3].accounting_direct_cost_id, "dc-live-fallback");
+  assert.equal(expRecs[4].accounting_direct_cost_id, null);
+});
+
+test("Cat24.7: ExpenseDetailsModal uses vendored pdf.js canvas rendering instead of blocked blob iframe", () => {
+  const appRoot = fs.existsSync(path.resolve("components/ExpenseDetailsModal.jsx"))
+    ? process.cwd()
+    : path.resolve("pulse-management-system");
+  const modalSrc = fs.readFileSync(path.join(appRoot, "components/ExpenseDetailsModal.jsx"), "utf8");
+  assert.ok(modalSrc.includes("/vendor/pdfjs/pdf.min.mjs"), "Expected local pdf.js module import");
+  assert.ok(modalSrc.includes("/vendor/pdfjs/pdf.worker.min.mjs"), "Expected local pdf.js worker configuration");
+  assert.ok(modalSrc.includes("isEvalSupported: false"), "Expected isEvalSupported: false on pdfjs getDocument");
+  assert.equal(/<iframe\b/i.test(modalSrc), false, "Must not render PDFs inside <iframe> under strict frame-src CSP");
 });

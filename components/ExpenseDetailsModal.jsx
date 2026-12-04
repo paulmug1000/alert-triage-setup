@@ -3,6 +3,226 @@ import Spinner from "./Spinner";
 import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 
+let _pdfJsPromise = null;
+
+/**
+ * Lazily loads the vendored `pdf.js` module and configures its local worker once per tab.
+ */
+async function loadPdfJs() {
+  if (typeof window === "undefined") {
+    throw new Error("PDF preview is only available in the browser.");
+  }
+  if (window.pdfjsLib?.getDocument) {
+    return window.pdfjsLib;
+  }
+  if (_pdfJsPromise) return _pdfJsPromise;
+  _pdfJsPromise = (async () => {
+    try {
+      const mod = await import(/* webpackIgnore: true */ "/vendor/pdfjs/pdf.min.mjs");
+      const pdfjsLib = mod?.getDocument ? mod : (mod?.default || window.pdfjsLib);
+      if (!pdfjsLib?.getDocument) {
+        throw new Error("Local PDF renderer failed to initialize.");
+      }
+      pdfjsLib.GlobalWorkerOptions.workerSrc = "/vendor/pdfjs/pdf.worker.min.mjs";
+      window.pdfjsLib = pdfjsLib;
+      return pdfjsLib;
+    } catch (err) {
+      _pdfJsPromise = null;
+      throw err;
+    }
+  })();
+  return _pdfJsPromise;
+}
+
+const MAX_INLINE_PDF_PAGES = 25;
+
+/**
+ * Renders PDF attachment bytes onto HTML `<canvas>` pages using local `pdf.js`,
+ * avoiding CSP `frame-src` / `object-src` blocks on `blob:` PDF iframes.
+ */
+function PdfCanvasPreview({ bytes, fileName, zoom = 1, onPageCount, onDownload }) {
+  const scrollRef = useRef(null);
+  const hostRef = useRef(null);
+  const onPageCountRef = useRef(onPageCount);
+  onPageCountRef.current = onPageCount;
+
+  const [renderStatus, setRenderStatus] = useState("loading"); // "loading" | "ready" | "error"
+  const [renderError, setRenderError] = useState("");
+  const [totalPages, setTotalPages] = useState(0);
+
+  useEffect(() => {
+    const hostEl = hostRef.current;
+    if (!bytes || !hostEl) return undefined;
+
+    let cancelled = false;
+    let activePdfDoc = null;
+    let activeRenderTask = null;
+
+    setRenderStatus("loading");
+    setRenderError("");
+    hostEl.innerHTML = "";
+
+    (async () => {
+      try {
+        const pdfjsLib = await loadPdfJs();
+        if (cancelled) return;
+        // Clone byte array so Worker transfer never detaches caller's Uint8Array across zoom changes
+        const loadingTask = pdfjsLib.getDocument({
+          data: bytes.slice(),
+          isEvalSupported: false,
+        });
+        const pdfDoc = await loadingTask.promise;
+        activePdfDoc = pdfDoc;
+        if (cancelled) {
+          await pdfDoc.destroy().catch(() => { });
+          return;
+        }
+
+        const numPages = Number(pdfDoc.numPages) || 0;
+        setTotalPages(numPages);
+        if (typeof onPageCountRef.current === "function") {
+          onPageCountRef.current(numPages);
+        }
+
+        const containerWidth = scrollRef.current?.clientWidth || 640;
+        const baseWidth = Math.max(320, Math.min(640, containerWidth - 24));
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const pageLimit = Math.min(numPages, MAX_INLINE_PDF_PAGES);
+
+        for (let pageNum = 1; pageNum <= pageLimit; pageNum++) {
+          if (cancelled) break;
+          const page = await pdfDoc.getPage(pageNum);
+          if (cancelled) break;
+
+          const baseViewport = page.getViewport({ scale: 1 });
+          const fitScale = baseViewport.width > 0 ? baseWidth / baseViewport.width : 1;
+          const viewport = page.getViewport({ scale: fitScale * zoom });
+
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
+          canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
+          canvas.style.width = `${Math.floor(viewport.width)}px`;
+          canvas.style.height = `${Math.floor(viewport.height)}px`;
+          canvas.style.display = "block";
+          canvas.style.margin = pageNum < pageLimit ? "0 auto 10px auto" : "0 auto";
+          canvas.style.background = "#ffffff";
+          canvas.style.boxShadow = "0 1px 3px rgba(15, 23, 42, 0.14)";
+          canvas.style.borderRadius = "3px";
+          canvas.setAttribute("aria-label", `${fileName || "PDF document"} page ${pageNum}`);
+
+          const ctx = canvas.getContext("2d");
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          hostEl.appendChild(canvas);
+
+          activeRenderTask = page.render({ canvasContext: ctx, viewport });
+          await activeRenderTask.promise;
+          activeRenderTask = null;
+        }
+
+        if (!cancelled) {
+          setRenderStatus("ready");
+        }
+      } catch (err) {
+        if (cancelled || err?.name === "RenderingCancelledException") return;
+        setRenderError(
+          err?.message || "Unable to render inline preview for this PDF. Use Download to open it locally."
+        );
+        setRenderStatus("error");
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      try {
+        activeRenderTask?.cancel();
+      } catch { }
+      if (activePdfDoc) {
+        activePdfDoc.destroy().catch(() => { });
+      }
+      if (hostEl) {
+        hostEl.innerHTML = "";
+      }
+    };
+  }, [bytes, zoom, fileName]);
+
+  return (
+    <div
+      ref={scrollRef}
+      style={{
+        maxHeight: "480px",
+        overflowY: "auto",
+        overflowX: "auto",
+        background: "#e2e8f0",
+        padding: "12px",
+      }}
+    >
+      {renderStatus === "loading" && (
+        <div style={{ padding: "20px 12px", textAlign: "center", fontSize: "12.5px", color: "#475569" }}>
+          Rendering PDF preview...
+        </div>
+      )}
+
+      {renderStatus === "error" ? (
+        <div
+          style={{
+            padding: "20px 14px",
+            textAlign: "center",
+            background: "#ffffff",
+            borderRadius: "6px",
+            border: "1px solid #cbd5e1",
+          }}
+        >
+          <div style={{ fontSize: "12.5px", color: "#334155", marginBottom: "10px" }}>
+            Unable to render inline preview for this PDF. Use Download to open it locally.
+          </div>
+          {renderError && (
+            <div style={{ fontSize: "11px", color: "#64748b", marginBottom: "10px" }}>
+              {renderError}
+            </div>
+          )}
+          {typeof onDownload === "function" && (
+            <button
+              type="button"
+              onClick={onDownload}
+              style={{
+                padding: "5px 12px",
+                borderRadius: "5px",
+                border: "1px solid #cbd5e1",
+                background: "#f8fafc",
+                color: "#0f172a",
+                fontSize: "12px",
+                fontWeight: "600",
+                cursor: "pointer",
+              }}
+            >
+              Download
+            </button>
+          )}
+        </div>
+      ) : (
+        <div ref={hostRef} />
+      )}
+
+      {renderStatus === "ready" && totalPages > MAX_INLINE_PDF_PAGES && (
+        <div
+          style={{
+            marginTop: "10px",
+            padding: "8px 10px",
+            background: "#f8fafc",
+            border: "1px solid #cbd5e1",
+            borderRadius: "6px",
+            fontSize: "11.5px",
+            color: "#475569",
+            textAlign: "center",
+          }}
+        >
+          Showing first {MAX_INLINE_PDF_PAGES} of {totalPages} pages. Download the file to view all pages.
+        </div>
+      )}
+    </div>
+  );
+}
+
 function getCurrencySymbol(currencyCode) {
   const code = String(currencyCode || "GBP").trim().toUpperCase();
   if (code === "GBP") return "£";
@@ -150,8 +370,20 @@ export function ExpenseDetailsContent({
 
   const [attBusyId, setAttBusyId] = useState("");
   const [attError, setAttError] = useState("");
-  const [previewState, setPreviewState] = useState(null); // { attachmentId, url, mimeType, fileName }
+  const [previewState, setPreviewState] = useState(null); // { attachmentId, url, mimeType, fileName, isPdf, bytes }
+  const [previewZoom, setPreviewZoom] = useState(1);
+  const [pdfPageCount, setPdfPageCount] = useState(null);
   const blobUrlsRef = useRef([]);
+
+  const triggerDownloadUrl = useCallback((url, fileName) => {
+    if (!url) return;
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName || "attachment";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }, []);
 
   const revokeAllBlobs = useCallback(() => {
     for (const url of blobUrlsRef.current) {
@@ -188,22 +420,22 @@ export function ExpenseDetailsContent({
     const endpoint = isPortalSurface ? "/api/portal/expense-details" : "/api/triage";
     const payload = isPortalSurface
       ? {
-          clientSheetId: resolvedIds.clientSheetId,
-          masterSheetId: resolvedIds.masterSheetId || undefined,
-          clientName: resolvedIds.clientName || undefined,
-          expenseId: cleanExpId || undefined,
-          reference: cleanRef || undefined,
-          description: cleanDesc || undefined,
-        }
+        clientSheetId: resolvedIds.clientSheetId,
+        masterSheetId: resolvedIds.masterSheetId || undefined,
+        clientName: resolvedIds.clientName || undefined,
+        expenseId: cleanExpId || undefined,
+        reference: cleanRef || undefined,
+        description: cleanDesc || undefined,
+      }
       : {
-          action: "get_expense_details",
-          masterSheetId: resolvedIds.masterSheetId || undefined,
-          clientSheetId: resolvedIds.clientSheetId || undefined,
-          clientName: resolvedIds.clientName || undefined,
-          expenseId: cleanExpId || undefined,
-          reference: cleanRef || undefined,
-          description: cleanDesc || undefined,
-        };
+        action: "get_expense_details",
+        masterSheetId: resolvedIds.masterSheetId || undefined,
+        clientSheetId: resolvedIds.clientSheetId || undefined,
+        clientName: resolvedIds.clientName || undefined,
+        expenseId: cleanExpId || undefined,
+        reference: cleanRef || undefined,
+        description: cleanDesc || undefined,
+      };
 
     fetch(endpoint, {
       method: "POST",
@@ -275,24 +507,29 @@ export function ExpenseDetailsContent({
           setAttError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
           return;
         }
-        const blob = await resp.blob();
+        const arrayBuffer = await resp.arrayBuffer();
+        const resolvedMime = (resp.headers.get("content-type") || att.mimeType || "application/octet-stream")
+          .split(";")[0]
+          .trim()
+          .toLowerCase();
+        const blob = new Blob([arrayBuffer], { type: resolvedMime });
         const url = URL.createObjectURL(blob);
         blobUrlsRef.current.push(url);
         const safeName = att.fileName || resp.headers.get("X-Pulse-Attachment-Filename") || "attachment";
+        const isPdf = resolvedMime === "application/pdf" || safeName.toLowerCase().endsWith(".pdf");
         if (mode === "preview") {
+          setPreviewZoom(1);
+          setPdfPageCount(null);
           setPreviewState({
             attachmentId: att.attachmentId,
             url,
-            mimeType: (blob.type || att.mimeType || "").toLowerCase(),
+            mimeType: resolvedMime,
             fileName: safeName,
+            isPdf,
+            bytes: isPdf ? new Uint8Array(arrayBuffer) : null,
           });
         } else {
-          const a = document.createElement("a");
-          a.href = url;
-          a.download = safeName;
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
+          triggerDownloadUrl(url, safeName);
         }
       } catch (err) {
         const rawErr = err?.message || "Failed to fetch attachment.";
@@ -301,7 +538,7 @@ export function ExpenseDetailsContent({
         setAttBusyId("");
       }
     },
-    [detail?.externalId, isPortalSurface, resolvedIds.clientSheetId, resolvedIds.masterSheetId, resolvedIds.clientName, isAdmin]
+    [detail?.externalId, isPortalSurface, resolvedIds.clientSheetId, resolvedIds.masterSheetId, resolvedIds.clientName, isAdmin, triggerDownloadUrl]
   );
 
   const displayCurrency = String(detail?.currencyCode || fallbackSummary?.currencyCode || "GBP").toUpperCase();
@@ -353,41 +590,41 @@ export function ExpenseDetailsContent({
 
   const summaryCards = foundInAccounting && totalsSource
     ? [
-        {
-          label: isShowingParentTotal ? "Bill subtotal (excl. VAT)" : "Net amount (excl. VAT)",
-          value: formatMoney(totalsSource.subTotal ?? totalsSource.net, displayCurrency),
-          sub: isForeignCurrency ? `${formatGbp(totalsSource.subTotalGbp ?? totalsSource.netGbp)} GBP` : null,
-        },
-        {
-          label: "VAT / tax",
-          value: formatMoney(totalsSource.taxTotal ?? totalsSource.vat, displayCurrency),
-          sub: isForeignCurrency ? `${formatGbp(totalsSource.taxTotalGbp ?? totalsSource.vatGbp)} GBP` : null,
-        },
-        {
-          label: isShowingParentTotal ? "Bill total (incl. VAT)" : "Total (incl. VAT)",
-          value: formatMoney(totalsSource.total ?? totalsSource.gross, displayCurrency),
-          sub: isForeignCurrency ? `${formatGbp(totalsSource.totalGbp ?? totalsSource.grossGbp)} GBP` : null,
-          highlight: true,
-        },
-        {
-          label: "Amount paid",
-          value: formatMoney(totalsSource.amountPaid, displayCurrency),
-          sub: isForeignCurrency ? `${formatGbp(totalsSource.amountPaidGbp)} GBP` : null,
-        },
-        {
-          label: "Amount due",
-          value: formatMoney(totalsSource.amountDue, displayCurrency),
-          sub: isForeignCurrency ? `${formatGbp(totalsSource.amountDueGbp)} GBP` : null,
-          accent: Number(totalsSource.amountDue) > 0.01 ? "#b45309" : "#15803d",
-        },
-      ]
+      {
+        label: isShowingParentTotal ? "Bill subtotal (excl. VAT)" : "Net amount (excl. VAT)",
+        value: formatMoney(totalsSource.subTotal ?? totalsSource.net, displayCurrency),
+        sub: isForeignCurrency ? `${formatGbp(totalsSource.subTotalGbp ?? totalsSource.netGbp)} GBP` : null,
+      },
+      {
+        label: "VAT / tax",
+        value: formatMoney(totalsSource.taxTotal ?? totalsSource.vat, displayCurrency),
+        sub: isForeignCurrency ? `${formatGbp(totalsSource.taxTotalGbp ?? totalsSource.vatGbp)} GBP` : null,
+      },
+      {
+        label: isShowingParentTotal ? "Bill total (incl. VAT)" : "Total (incl. VAT)",
+        value: formatMoney(totalsSource.total ?? totalsSource.gross, displayCurrency),
+        sub: isForeignCurrency ? `${formatGbp(totalsSource.totalGbp ?? totalsSource.grossGbp)} GBP` : null,
+        highlight: true,
+      },
+      {
+        label: "Amount paid",
+        value: formatMoney(totalsSource.amountPaid, displayCurrency),
+        sub: isForeignCurrency ? `${formatGbp(totalsSource.amountPaidGbp)} GBP` : null,
+      },
+      {
+        label: "Amount due",
+        value: formatMoney(totalsSource.amountDue, displayCurrency),
+        sub: isForeignCurrency ? `${formatGbp(totalsSource.amountDueGbp)} GBP` : null,
+        accent: Number(totalsSource.amountDue) > 0.01 ? "#b45309" : "#15803d",
+      },
+    ]
     : [
-        ...(Number.isFinite(fallbackNet)
-          ? [{ label: "Net amount (excl. VAT)", value: formatGbp(fallbackNet), highlight: !Number.isFinite(fallbackGross) }]
-          : []),
-        ...(Number.isFinite(fallbackVat) ? [{ label: "VAT / tax", value: formatGbp(fallbackVat) }] : []),
-        ...(Number.isFinite(fallbackGross) ? [{ label: "Total (incl. VAT)", value: formatGbp(fallbackGross), highlight: true }] : []),
-      ];
+      ...(Number.isFinite(fallbackNet)
+        ? [{ label: "Net amount (excl. VAT)", value: formatGbp(fallbackNet), highlight: !Number.isFinite(fallbackGross) }]
+        : []),
+      ...(Number.isFinite(fallbackVat) ? [{ label: "VAT / tax", value: formatGbp(fallbackVat) }] : []),
+      ...(Number.isFinite(fallbackGross) ? [{ label: "Total (incl. VAT)", value: formatGbp(fallbackGross), highlight: true }] : []),
+    ];
 
   const tags = detail?.tags || {};
   const tagPills = [
@@ -1003,27 +1240,101 @@ export function ExpenseDetailsContent({
                         display: "flex",
                         justifyContent: "space-between",
                         alignItems: "center",
+                        flexWrap: "wrap",
                         padding: "7px 10px",
                         background: "#f1f5f9",
                         borderBottom: "1px solid #e2e8f0",
                         gap: "8px",
                       }}
                     >
-                      <span style={{ fontSize: "12px", fontWeight: "600", color: "#0f172a", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        Preview: {previewState.fileName}
-                      </span>
-                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
-                        <a
-                          href={previewState.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          style={{ fontSize: "11.5px", fontWeight: "600", color: "#1d4ed8", textDecoration: "none" }}
-                        >
-                          Open in new tab
-                        </a>
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flex: "1 1 180px" }}>
+                        <span style={{ fontSize: "12px", fontWeight: "600", color: "#0f172a", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          Preview: {previewState.fileName}
+                        </span>
+                        {previewState.isPdf && Number(pdfPageCount) > 0 && (
+                          <span style={{ fontSize: "11px", color: "#64748b", flexShrink: 0 }}>
+                            ({pdfPageCount} {pdfPageCount === 1 ? "page" : "pages"})
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
+                        {previewState.isPdf ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setPreviewZoom((z) => Math.max(0.75, Math.round((z - 0.25) * 100) / 100))}
+                              disabled={previewZoom <= 0.75}
+                              aria-label="Zoom out"
+                              style={{
+                                padding: "2px 7px",
+                                borderRadius: "4px",
+                                border: "1px solid #cbd5e1",
+                                background: "#ffffff",
+                                color: "#334155",
+                                fontSize: "11px",
+                                fontWeight: "600",
+                                cursor: previewZoom <= 0.75 ? "not-allowed" : "pointer",
+                                opacity: previewZoom <= 0.75 ? 0.5 : 1,
+                              }}
+                            >
+                              −
+                            </button>
+                            <span style={{ fontSize: "11px", color: "#475569", minWidth: "38px", textAlign: "center", fontWeight: "600" }}>
+                              {Math.round(previewZoom * 100)}%
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setPreviewZoom((z) => Math.min(2.0, Math.round((z + 0.25) * 100) / 100))}
+                              disabled={previewZoom >= 2.0}
+                              aria-label="Zoom in"
+                              style={{
+                                padding: "2px 7px",
+                                borderRadius: "4px",
+                                border: "1px solid #cbd5e1",
+                                background: "#ffffff",
+                                color: "#334155",
+                                fontSize: "11px",
+                                fontWeight: "600",
+                                cursor: previewZoom >= 2.0 ? "not-allowed" : "pointer",
+                                opacity: previewZoom >= 2.0 ? 0.5 : 1,
+                              }}
+                            >
+                              +
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => triggerDownloadUrl(previewState.url, previewState.fileName)}
+                              style={{
+                                padding: "2px 8px",
+                                borderRadius: "4px",
+                                border: "1px solid #cbd5e1",
+                                background: "#ffffff",
+                                color: "#1d4ed8",
+                                fontSize: "11px",
+                                fontWeight: "600",
+                                cursor: "pointer",
+                              }}
+                            >
+                              Download
+                            </button>
+                          </>
+                        ) : (
+                          <a
+                            href={previewState.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{ fontSize: "11.5px", fontWeight: "600", color: "#1d4ed8", textDecoration: "none" }}
+                          >
+                            Open in new tab
+                          </a>
+                        )}
                         <button
                           type="button"
-                          onClick={() => setPreviewState(null)}
+                          onClick={() => {
+                            setPreviewState(null);
+                            setPdfPageCount(null);
+                            setPreviewZoom(1);
+                          }}
                           style={{
                             padding: "2px 8px",
                             borderRadius: "4px",
@@ -1039,7 +1350,15 @@ export function ExpenseDetailsContent({
                         </button>
                       </div>
                     </div>
-                    {previewState.mimeType.startsWith("image/") ? (
+                    {previewState.isPdf ? (
+                      <PdfCanvasPreview
+                        bytes={previewState.bytes}
+                        fileName={previewState.fileName}
+                        zoom={previewZoom}
+                        onPageCount={setPdfPageCount}
+                        onDownload={() => triggerDownloadUrl(previewState.url, previewState.fileName)}
+                      />
+                    ) : (
                       <div style={{ padding: "12px", textAlign: "center", background: "#f8fafc", maxHeight: "420px", overflow: "auto" }}>
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img
@@ -1048,12 +1367,6 @@ export function ExpenseDetailsContent({
                           style={{ maxWidth: "100%", maxHeight: "390px", borderRadius: "4px" }}
                         />
                       </div>
-                    ) : (
-                      <iframe
-                        src={previewState.url}
-                        title={previewState.fileName}
-                        style={{ width: "100%", height: "420px", border: "none", display: "block" }}
-                      />
                     )}
                   </div>
                 )}

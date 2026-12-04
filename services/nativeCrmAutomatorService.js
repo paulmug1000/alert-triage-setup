@@ -3724,6 +3724,7 @@ export async function runNativeCrmSequenceDirect(
           sheetsApi,
           dryRun: false,
           syncOutgNotes: Boolean(clientTabs.Outgoings?.dirty),
+          commitSource: "crm",
         });
       }
 

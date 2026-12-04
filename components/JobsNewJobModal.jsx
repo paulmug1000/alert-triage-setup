@@ -557,7 +557,8 @@ export default function JobsNewJobModal({
             leadSource,
             invoices: activeInvoices,
             expenses: activeExpenses,
-            unevenSplit: splitStrResult
+            unevenSplit: splitStrResult,
+            creationOrigin: initialJobData?.creationOrigin || "manual",
           }
         })
       });

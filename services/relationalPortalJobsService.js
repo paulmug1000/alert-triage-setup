@@ -72,6 +72,8 @@ import {
   parseVariableRetainerTag,
   formatVariableRetainerTag,
   evaluateVariableRetainerConversionEligibility,
+  buildJobAddedMeta,
+  normalizeClientJobCreationOrigin,
 } from "../utils/helpers.js";
 
 function parseMoneyVal_(val) {
@@ -575,6 +577,7 @@ async function persistSingleIsolatedJobGridDirect_({
   retainerSeriesId = null,
   preservedNotesGrid = {},
   preservedExtraFields = null,
+  addedMetaOverride = null,
 }) {
   const vGrid = [headerRow];
   const fGrid = [headerRow];
@@ -658,6 +661,11 @@ async function persistSingleIsolatedJobGridDirect_({
       : Promise.resolve({ existingInvs: [], existingExps: [], existingPeriods: [] }),
   ]);
 
+  const mergedExtra = mergePreservedJobExtraFields_(preservedExtraFields ?? existingJob?.extra_fields, pj.extra_fields || {});
+  if (addedMetaOverride) {
+    mergedExtra._addedMeta = addedMetaOverride;
+  }
+
   const jobSplit = splitEntityFormulasAndNotes({ entityType: "job", record: pj, tabName });
   const tabType = tabName === "Pipeline" ? "pipeline" : "confirmed";
   const jobPayload = {
@@ -701,7 +709,7 @@ async function persistSingleIsolatedJobGridDirect_({
     raw_scalars: pj.raw_scalars || {},
     custom_formulas: pj.custom_formulas || {},
     field_formulas: jobSplit.fieldFormulas,
-    extra_fields: mergePreservedJobExtraFields_(preservedExtraFields ?? existingJob?.extra_fields, pj.extra_fields || {}),
+    extra_fields: mergedExtra,
     cell_notes: pj.cell_notes || {},
     field_notes: jobSplit.fieldNotes,
   };
@@ -987,6 +995,21 @@ export async function savePortalJobDirect({
 
   const isEffectiveNewTarget = isNewJobFlag || isSheetChange;
 
+  const addedMetaOverride =
+    isSheetChange && wasPipeline && isTargetConfirmed
+      ? buildJobAddedMeta("promoted")
+      : isSheetChange && !wasPipeline && !isTargetConfirmed
+        ? buildJobAddedMeta("unconfirmed")
+        : isNewJobFlag
+          ? buildJobAddedMeta(normalizeClientJobCreationOrigin(job.creationOrigin || job._creationOrigin, "manual"))
+          : null;
+
+  const defaultDateConfirmedToday =
+    (isNewJobFlag || (isSheetChange && wasPipeline && isTargetConfirmed)) &&
+    !String(job.dateConfirmed || "").trim()
+      ? toSheetDateFormat(new Date())
+      : null;
+
   // CRM guard on manual Pipeline -> Confirmed promotion only (matches legacy save-job.js)
   if (wasPipeline && isTargetConfirmed) {
     let code = String(job.projectCode || "").trim();
@@ -1114,7 +1137,9 @@ export async function savePortalJobDirect({
       initialExpenses: isSheetChange ? promoElig.realExpenses : validExpenses,
       ...(isSheetChange && promoElig?.actualMonthYm ? { initialActualsMonthYm: promoElig.actualMonthYm } : {}),
       setDateConf: true,
+      ...(job.dateConfirmed ? { dateConfirmedOverride: toSheetDateFormat(job.dateConfirmed) } : {}),
       preservedExtraFields: sourceJob?.extra_fields || null,
+      addedSource: addedMetaOverride?.source || "manual",
     });
     if (!varRes.success) {
       return {
@@ -1147,11 +1172,17 @@ export async function savePortalJobDirect({
       clientName: sbCtx.clientName,
       masterSheetId: sbCtx.masterSheetId,
       isNewJob: isEffectiveNewTarget,
+      addedAt: new Date().toISOString(),
+      addedSource: addedMetaOverride?.source || "manual",
+      dateConfirmed: job.dateConfirmed ? toSheetDateFormat(job.dateConfirmed) : toSheetDateFormat(new Date()),
     };
   }
 
   // BRANCH B: Variable Retainer tag preservation on Pipeline / existing Confirmed month
-  const workingJob = { ...job };
+  const workingJob = {
+    ...job,
+    ...(defaultDateConfirmedToday ? { dateConfirmed: defaultDateConfirmedToday } : {}),
+  };
   if (!isTargetConfirmed && isVarRetainer && !incomingAeTag) {
     workingJob.splitStr = formatVariableRetainerTag({
       seriesName: job.jobName || "",
@@ -1731,6 +1762,7 @@ export async function savePortalJobDirect({
     retainerSeriesId: !isSheetChange && sourceJob ? sourceJob.retainer_series_id : null,
     preservedNotesGrid: !isSheetChange ? existingSourceNotesGrid : {},
     preservedExtraFields: sourceJob?.extra_fields || null,
+    addedMetaOverride,
   });
 
   const savedJobId = persistRes.savedJob.id;
@@ -1929,6 +1961,9 @@ export async function savePortalJobDirect({
     clientName: sbCtx.clientName,
     masterSheetId: sbCtx.masterSheetId,
     isNewJob: isEffectiveNewTarget,
+    addedAt: addedMetaOverride?.at || persistRes.savedJob?.extra_fields?._addedMeta?.at || null,
+    addedSource: addedMetaOverride?.source || persistRes.savedJob?.extra_fields?._addedMeta?.source || "",
+    dateConfirmed: persistRes.savedJob?.date_confirmed || "",
   };
 }
 
@@ -2138,6 +2173,7 @@ export async function confirmPortalJobDirect({
       setDateConf: true,
       preservedExtraFields: pipeJob.extra_fields || null,
       useJobCostingCols: isJobCosting,
+      addedSource: "promoted",
     });
     if (!varRes.success) {
       return {
@@ -2264,6 +2300,7 @@ export async function confirmPortalJobDirect({
     headerRow: confHeaderRow,
     mixedRows,
     preservedExtraFields: pipeJob.extra_fields || null,
+    addedMetaOverride: buildJobAddedMeta("promoted"),
   });
 
   let finalParentRow = Number(persistConf.savedJob.sheet_row_num || targetParentRow);
@@ -2708,6 +2745,7 @@ export async function unconfirmPortalJobDirect({
     mixedRows,
     preservedNotesGrid: isExistingJob ? existingPipeNotesGrid : {},
     preservedExtraFields: confJob.extra_fields || existingPipeJob?.extra_fields || null,
+    addedMetaOverride: buildJobAddedMeta("unconfirmed"),
   });
 
   if (

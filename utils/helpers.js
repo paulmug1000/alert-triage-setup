@@ -4473,6 +4473,162 @@ export function getNoActionAnalysisBanner(flagType, displayedResults = [], rawAn
   };
 }
 
+export const JOB_NEW_BADGE_DAYS = 7;
 
+export const ALLOWED_CLIENT_JOB_CREATION_ORIGINS = new Set(["manual", "duplicate", "renewal"]);
+
+export const ALLOWED_JOB_ADDED_SOURCES = new Set([
+  "manual",
+  "promoted",
+  "crm",
+  "crm_promoted",
+  "invoice",
+  "duplicate",
+  "renewal",
+  "unconfirmed",
+]);
+
+/**
+ * Returns today's local calendar date in ISO "YYYY-MM-DD" format.
+ */
+export function getTodayLocalIsoDate(now = new Date()) {
+  const d = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+  const y = String(d.getFullYear()).padStart(4, "0");
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+/**
+ * Formats any date representation as compact zero-padded "dd-Mmm-yy" (e.g. "04-Dec-26"),
+ * or "—" when blank/sentinel.
+ */
+export function formatCompactDateDdMmmYy(dateVal) {
+  if (dateVal === null || dateVal === undefined || dateVal === "") return "—";
+  if (isNoEndDateSentinel(dateVal)) return "—";
+  const d = parseSheetDate(dateVal);
+  if (!d) {
+    const s = String(dateVal).trim();
+    return s && s !== "-" ? s : "—";
+  }
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const dd = String(d.getDate()).padStart(2, "0");
+  const mmm = months[d.getMonth()];
+  const yy = String(d.getFullYear()).slice(-2);
+  return `${dd}-${mmm}-${yy}`;
+}
+
+/**
+ * Validates client-supplied job creation origin against the safe allowlist
+ * (server-only origins such as "promoted", "crm", "invoice" are rejected).
+ */
+export function normalizeClientJobCreationOrigin(raw, fallback = "manual") {
+  const normFallback = ALLOWED_CLIENT_JOB_CREATION_ORIGINS.has(String(fallback || "").trim().toLowerCase())
+    ? String(fallback).trim().toLowerCase()
+    : "manual";
+  const norm = String(raw || "").trim().toLowerCase();
+  return ALLOWED_CLIENT_JOB_CREATION_ORIGINS.has(norm) ? norm : normFallback;
+}
+
+/**
+ * Builds canonical `_addedMeta` payload for `pulse_jobs.extra_fields._addedMeta`.
+ */
+export function buildJobAddedMeta(source = "manual", at = new Date()) {
+  const norm = String(source || "").trim().toLowerCase();
+  const safeSource = ALLOWED_JOB_ADDED_SOURCES.has(norm) ? norm : "manual";
+  const dt = at instanceof Date ? at : new Date(at);
+  const safeIso = !Number.isNaN(dt.getTime()) ? dt.toISOString() : new Date().toISOString();
+  return { source: safeSource, at: safeIso };
+}
+
+/**
+ * Computes "New" badge visibility, concise origin label ("how"), and tooltip
+ * for a job row in both PMA and Pulse Portal. Never relies on raw `createdAt` alone
+ * so historical backfilled rows are not falsely marked as new.
+ */
+export function resolveJobAddedBadgeInfo(
+  job,
+  { isCrmDeal = false, crmDisplayName = "CRM", now = new Date(), newWindowDays = JOB_NEW_BADGE_DAYS } = {}
+) {
+  const statusStr = String(job?.tabName || job?.type || job?.status || job?.rows?.[0]?.tabName || "Confirmed").toLowerCase();
+  const isConfirmed = !statusStr.includes("pipe");
+  const rawDate = job?.dateConfirmed || job?.dateConf || job?.rows?.[0]?.dateConf || "";
+  const formatted = formatCompactDateDdMmmYy(rawDate);
+  const formattedDate = formatted === "—" ? "" : formatted;
+
+  const refNow = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+  let isNew = false;
+  const addedTs = job?.addedAt ? Date.parse(job.addedAt) : NaN;
+  if (Number.isFinite(addedTs)) {
+    const diffMs = refNow.getTime() - addedTs;
+    isNew = diffMs >= -86400000 && diffMs <= newWindowDays * 86400000;
+  } else if (rawDate) {
+    const parsedDate = parseSheetDate(rawDate);
+    if (parsedDate) {
+      const todayStart = new Date(refNow.getFullYear(), refNow.getMonth(), refNow.getDate()).getTime();
+      const dateStart = new Date(parsedDate.getFullYear(), parsedDate.getMonth(), parsedDate.getDate()).getTime();
+      const diffDays = Math.round((todayStart - dateStart) / 86400000);
+      isNew = diffDays >= 0 && diffDays <= newWindowDays;
+    }
+  }
+
+  const rawSrc = String(job?.addedSource || "").trim().toLowerCase();
+  const sourceCode = ALLOWED_JOB_ADDED_SOURCES.has(rawSrc) ? rawSrc : (isCrmDeal ? "crm" : "");
+  const crmName = crmDisplayName || "CRM";
+
+  let sourceLabel = "";
+  let howTooltip = "";
+  switch (sourceCode) {
+    case "manual":
+      sourceLabel = "Manual";
+      howTooltip = "Added manually";
+      break;
+    case "promoted":
+      sourceLabel = "From pipeline";
+      howTooltip = "Promoted from pipeline";
+      break;
+    case "crm":
+      sourceLabel = crmName;
+      howTooltip = `Synced from ${crmName}`;
+      break;
+    case "crm_promoted":
+      sourceLabel = `${crmName} · pipeline`;
+      howTooltip = `Promoted from pipeline via ${crmName}`;
+      break;
+    case "invoice":
+      sourceLabel = "From invoice";
+      howTooltip = "Created from invoice";
+      break;
+    case "duplicate":
+      sourceLabel = "Duplicated";
+      howTooltip = "Duplicated from existing job";
+      break;
+    case "renewal":
+      sourceLabel = "Renewal";
+      howTooltip = "Created as renewal";
+      break;
+    case "unconfirmed":
+      sourceLabel = "From confirmed";
+      howTooltip = "Moved back from confirmed";
+      break;
+    default:
+      sourceLabel = "";
+      howTooltip = "";
+      break;
+  }
+
+  const datePrefix = isConfirmed
+    ? (formattedDate ? `Confirmed on ${formattedDate}` : "Date confirmed")
+    : (formattedDate ? `Added to pipeline on ${formattedDate}` : "Date added to pipeline");
+
+  const tooltip = howTooltip ? `${datePrefix} · ${howTooltip}` : datePrefix;
+
+  return {
+    isNew,
+    sourceCode,
+    sourceLabel,
+    tooltip,
+  };
+}
 
 

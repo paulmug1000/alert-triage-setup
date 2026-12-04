@@ -25,6 +25,8 @@ import {
   validateDateRange,
   evaluateVariableRetainerConversionEligibility,
   extractJobRawSlotsForEligibility,
+  formatCompactDateDdMmmYy,
+  resolveJobAddedBadgeInfo,
 } from "../utils/helpers";
 import {
   AutoResizeTextarea,
@@ -633,28 +635,12 @@ export default function JobsView({
     return raw;
   }, [getJobKey, draftEdits]);
 
-  // Helper to extract parsed Date Confirmed timestamp for a job on Confirmed tab
+  // Helper to extract parsed Date Confirmed / Date Added timestamp using persisted row values
   const getJobDateConfTs = useCallback((job) => {
     if (!job) return null;
-    const tab = String(job.tabName || job.status || job.rows?.[0]?.tabName || "Confirmed").toLowerCase();
-    const isConfirmed = tab === "confirmed" || (!tab.includes("pipeline") && !tab.includes("pipe"));
-    if (!isConfirmed) return null;
-    const rawVal = getJobFieldValue(job, "dateConf") || job.dateConf || job.rows?.[0]?.dateConf;
+    const rawVal = job.rows?.[0]?.dateConf || job.dateConf || job.dateConfirmed || "";
     return rawVal ? parseSheetDateToTs(rawVal) : null;
-  }, [getJobFieldValue]);
-
-  // Check if at least one confirmed job has a non-empty Date Confirmed
-  const hasDateConfirmed = useMemo(() => {
-    if (!jobsData || !Array.isArray(jobsData)) return false;
-    return jobsData.some((j) => {
-      const tab = String(j.tabName || j.status || j.rows?.[0]?.tabName || "Confirmed").toLowerCase();
-      const isConfirmed = tab === "confirmed" || (!tab.includes("pipeline") && !tab.includes("pipe"));
-      if (!isConfirmed) return false;
-      const rawVal = getJobFieldValue(j, "dateConf") || j.dateConf || j.rows?.[0]?.dateConf;
-      const s = String(rawVal || "").trim();
-      return s !== "" && s !== "-" && s !== "—";
-    });
-  }, [jobsData, getJobFieldValue]);
+  }, []);
 
   // Update a single draft field for a job
   const handleDraftFieldChange = (job, fieldKey, newValue) => {
@@ -876,6 +862,8 @@ export default function JobsView({
       });
 
       // 4. Optimistically update local jobsData to mark confirmed
+      const todayConfStr = toSheetDateFormat(new Date());
+      const nowIso = new Date().toISOString();
       setJobsData((prev) => {
         if (!prev || !Array.isArray(prev)) return prev;
         return prev.map((j) => {
@@ -888,6 +876,9 @@ export default function JobsView({
             type: "Confirmed",
             likelihood: "100%",
             copiedToConf: "Yes",
+            dateConf: todayConfStr,
+            addedAt: nowIso,
+            addedSource: "promoted",
             rows: (j.rows || []).map((r, idx) => ({
               ...r,
               status: "Confirmed",
@@ -895,6 +886,7 @@ export default function JobsView({
               type: "Confirmed",
               likelihood: "100%",
               copiedToConf: "Yes",
+              ...(idx === 0 ? { dateConf: todayConfStr } : {}),
               rowNum: idx === 0 && confRowNum ? confRowNum : r.rowNum,
             })),
           };
@@ -985,6 +977,7 @@ export default function JobsView({
       });
 
       // Optimistically update local jobsData to mark as unconfirmed/pipeline
+      const unconfNowIso = new Date().toISOString();
       setJobsData((prev) => {
         if (!prev || !Array.isArray(prev)) return prev;
         return prev.map((j) => {
@@ -997,6 +990,8 @@ export default function JobsView({
             type: "Pipeline",
             likelihood: targetLikelihood || "50%",
             copiedToConf: "No",
+            addedAt: unconfNowIso,
+            addedSource: "unconfirmed",
             rows: (j.rows || []).map((r, idx) => ({
               ...r,
               status: "Pipeline",
@@ -1335,6 +1330,7 @@ export default function JobsView({
       productLine: parentRow.prodLine || job.prodLine || "",
       vat: parentRow.vat || job.vat || "Yes",
       projectCode: "",
+      creationOrigin: "duplicate",
       modalTitle: "Add new job (duplicated)"
     });
     setShowAddJobModal(true);
@@ -1378,6 +1374,7 @@ export default function JobsView({
       productLine: parentRow.prodLine || job.prodLine || "",
       vat: parentRow.vat || job.vat || "Yes",
       projectCode: "",
+      creationOrigin: "renewal",
       modalTitle: "Add renewal in pipeline"
     });
     setShowAddJobModal(true);
@@ -1823,8 +1820,18 @@ export default function JobsView({
       mList.sort((a, b) => (parseSheetDateToTs(a.rows?.[0]?.startDate) || 0) - (parseSheetDateToTs(b.rows?.[0]?.startDate) || 0));
       const firstM = mList[0];
       const lastM = mList[mList.length - 1];
+      const mWithDateConf = mList.find((m) => String(m.rows?.[0]?.dateConf || m.dateConf || "").trim() !== "") || firstM;
+      const earliestMetaMonth = [...mList].sort((a, b) => {
+        const tsA = a.addedAt ? Date.parse(a.addedAt) : NaN;
+        const tsB = b.addedAt ? Date.parse(b.addedAt) : NaN;
+        if (Number.isFinite(tsA) && Number.isFinite(tsB) && tsA !== tsB) return tsA - tsB;
+        if (Number.isFinite(tsA) && !Number.isFinite(tsB)) return -1;
+        if (!Number.isFinite(tsA) && Number.isFinite(tsB)) return 1;
+        return (a.rows?.[0]?.rowNum || 0) - (b.rows?.[0]?.rowNum || 0);
+      })[0] || firstM;
       const firstParent = firstM.rows?.[0] || {};
       const lastParent = lastM.rows?.[0] || {};
+      const seriesDateConf = mWithDateConf.rows?.[0]?.dateConf || mWithDateConf.dateConf || "";
       const meta = lastM.varRetainerMeta || firstM.varRetainerMeta || {};
       const seriesName = meta.seriesName || String(firstParent.jobName || firstM.jobName || "").replace(/\s*-\s*[A-Za-z]{3}\s+\d{4}$/, "").trim();
       const baseRevNum = Number(meta.baseRev ?? parseFloat(stripCurrency(firstParent.revenue))) || 0;
@@ -1850,6 +1857,7 @@ export default function JobsView({
       const summaryParentRow = {
         ...firstParent,
         jobName: seriesName,
+        dateConf: seriesDateConf,
         revenue: baseRevFormatted,
         directCosts: baseDcFormatted,
         startDate: firstParent.startDate || "",
@@ -1865,6 +1873,11 @@ export default function JobsView({
         jobName: seriesName,
         seriesName,
         projectCode: firstParent.projectCode || "",
+        dateConf: seriesDateConf,
+        dateConfirmed: seriesDateConf,
+        ...(earliestMetaMonth?.addedAt ? { addedAt: earliestMetaMonth.addedAt } : {}),
+        ...(earliestMetaMonth?.addedSource ? { addedSource: earliestMetaMonth.addedSource } : {}),
+        ...(earliestMetaMonth?.createdAt ? { createdAt: earliestMetaMonth.createdAt } : {}),
         projectRetainer: "Retainer",
         revenue: baseRevFormatted,
         directCosts: baseDcFormatted,
@@ -1933,6 +1946,12 @@ export default function JobsView({
       return asc ? tsA - tsB : tsB - tsA;
     };
     const parseMoneyVal = (v) => parseFloat(String(v || "0").replace(/[£$€,\s]/g, "")) || 0;
+    const getJobAddedOrderTs = (job) => {
+      const rawTs = job?.addedAt || job?.createdAt;
+      if (!rawTs) return null;
+      const ms = Date.parse(rawTs);
+      return Number.isFinite(ms) ? ms : null;
+    };
 
     const useRelevanceSort = Boolean(searchQuery.trim() && sortByRelevance);
     const relevanceScores = useRelevanceSort ? new Map() : null;
@@ -1974,11 +1993,17 @@ export default function JobsView({
         }
         case "dateConfDesc": {
           const cmp = compareDateTsBlankLast(getJobDateConfTs(a), getJobDateConfTs(b), false);
-          return cmp !== 0 ? cmp : tieRow();
+          if (cmp !== 0) return cmp;
+          const cmpAdded = compareDateTsBlankLast(getJobAddedOrderTs(a), getJobAddedOrderTs(b), false);
+          if (cmpAdded !== 0) return cmpAdded;
+          return (rowB.rowNum || 0) - (rowA.rowNum || 0);
         }
         case "dateConfAsc": {
           const cmp = compareDateTsBlankLast(getJobDateConfTs(a), getJobDateConfTs(b), true);
-          return cmp !== 0 ? cmp : tieRow();
+          if (cmp !== 0) return cmp;
+          const cmpAdded = compareDateTsBlankLast(getJobAddedOrderTs(a), getJobAddedOrderTs(b), true);
+          if (cmpAdded !== 0) return cmpAdded;
+          return tieRow();
         }
         case "revDesc": {
           const diff = parseMoneyVal(rowB.revenue) - parseMoneyVal(rowA.revenue);
@@ -2762,11 +2787,11 @@ export default function JobsView({
                 ) : (
                   /* Modern Table Container */
                   <div style={{ background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", overflowX: "auto", boxShadow: "0 1px 3px rgba(0,0,0,0.04)" }}>
-                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px", textAlign: "left", minWidth: "1220px" }}>
+                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px", textAlign: "left", minWidth: "1260px" }}>
                       <thead>
                         <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569", fontWeight: "600", fontSize: "12px", letterSpacing: "0.02em" }}>
                           <th style={{ padding: "10px 10px", width: "36px", textAlign: "center" }}></th>
-                          {renderSortableTh({ label: "Status", colBase: "status", defaultDir: "asc", style: { padding: "10px 10px", width: "95px" } })}
+                          {renderSortableTh({ label: "Status", colBase: "status", defaultDir: "asc", style: { padding: "10px 10px", width: "110px" } })}
                           <th style={{ padding: "10px 4px", width: "36px", textAlign: "center" }} title="Job notes"></th>
                           {renderSortableTh({ label: "Client", colBase: "clientName", defaultDir: "asc", style: { padding: "10px 10px", width: "180px", minWidth: "160px" } })}
                           {renderSortableTh({ label: "Job name", colBase: "jobName", defaultDir: "asc", style: { padding: "10px 10px", width: "240px", minWidth: "200px" } })}
@@ -2775,7 +2800,14 @@ export default function JobsView({
                           {renderSortableTh({ label: "Direct costs", colBase: "costs", defaultDir: "desc", style: { padding: "10px 10px", width: "125px" } })}
                           {renderSortableTh({ label: "Start date", colBase: "startDate", defaultDir: "desc", style: { padding: "10px 10px", width: "130px" } })}
                           {renderSortableTh({ label: "End date", colBase: "endDate", defaultDir: "desc", style: { padding: "10px 10px", width: "130px" } })}
-                          {renderSortableTh({ label: "Likelihood", colBase: "likelihood", defaultDir: "desc", style: { padding: "10px 10px", width: "100px" } })}
+                          {renderSortableTh({ label: "Likelihood", colBase: "likelihood", defaultDir: "desc", style: { padding: "10px 8px", width: "86px" } })}
+                          {renderSortableTh({
+                            label: "Date added",
+                            colBase: "dateConf",
+                            defaultDir: "desc",
+                            title: "Sort by date added (date confirmed for confirmed jobs, date added for pipeline jobs)",
+                            style: { padding: "10px 6px", width: "78px", textAlign: "center", whiteSpace: "normal", lineHeight: "1.15" },
+                          })}
                           <th style={{ padding: "10px 12px", width: "110px", textAlign: "right" }}>Actions</th>
                         </tr>
                       </thead>
@@ -2793,6 +2825,7 @@ export default function JobsView({
                           const isConfirmed = tabName.toLowerCase() === "confirmed";
                           const isJobFromCrm = isCrmDeal(job, crmTool, crmDrives);
                           const crmDisplayName = getCrmDisplayName(crmTool);
+                          const addedBadgeInfo = resolveJobAddedBadgeInfo(job, { isCrmDeal: isJobFromCrm, crmDisplayName });
 
                           // Current values (draft if modified, else parentRow)
                           const clientVal = getJobFieldValue(job, "client");
@@ -2909,22 +2942,53 @@ export default function JobsView({
 
                                 {/* Status Badge */}
                                 <td style={{ padding: "9px 10px", verticalAlign: "middle" }}>
-                                  <div style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
-                                    <span
-                                      style={{
-                                        display: "inline-block",
-                                        padding: "2px 8px",
-                                        borderRadius: "12px",
-                                        fontSize: "11px",
-                                        fontWeight: "600",
-                                        background: isConfirmed ? "#dcfce7" : "#e0f2fe",
-                                        color: isConfirmed ? "#15803d" : "#0369a1",
-                                        border: isConfirmed ? "1px solid #bbf7d0" : "1px solid #bae6fd"
-                                      }}
-                                    >
-                                      {isConfirmed ? "Confirmed" : "Pipeline"}
-                                    </span>
-                                    {isJobFromCrm && <CrmSyncBadge crmDisplayName={crmDisplayName} />}
+                                  <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "3px" }}>
+                                    <div style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+                                      <span
+                                        style={{
+                                          display: "inline-block",
+                                          padding: "2px 8px",
+                                          borderRadius: "12px",
+                                          fontSize: "11px",
+                                          fontWeight: "600",
+                                          background: isConfirmed ? "#dcfce7" : "#e0f2fe",
+                                          color: isConfirmed ? "#15803d" : "#0369a1",
+                                          border: isConfirmed ? "1px solid #bbf7d0" : "1px solid #bae6fd"
+                                        }}
+                                      >
+                                        {isConfirmed ? "Confirmed" : "Pipeline"}
+                                      </span>
+                                      {isJobFromCrm && <CrmSyncBadge crmDisplayName={crmDisplayName} />}
+                                    </div>
+                                    {addedBadgeInfo.isNew && (
+                                      <div
+                                        title={addedBadgeInfo.tooltip}
+                                        style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}
+                                      >
+                                        <span
+                                          style={{
+                                            display: "inline-block",
+                                            padding: "1px 5px",
+                                            borderRadius: "8px",
+                                            fontSize: "9.5px",
+                                            fontWeight: "700",
+                                            letterSpacing: "0.02em",
+                                            background: "#eef2ff",
+                                            color: "#4338ca",
+                                            border: "1px solid #c7d2fe",
+                                            lineHeight: "1.2",
+                                            whiteSpace: "nowrap"
+                                          }}
+                                        >
+                                          New
+                                        </span>
+                                        {addedBadgeInfo.sourceLabel && (
+                                          <span style={{ fontSize: "10px", color: "#64748b", fontWeight: "500", lineHeight: "1.2", whiteSpace: "nowrap" }}>
+                                            {addedBadgeInfo.sourceLabel}
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
                                   </div>
                                 </td>
 
@@ -3642,6 +3706,27 @@ export default function JobsView({
                                   />
                                 </td>
 
+                                {/* Date added (Date confirmed for Confirmed, Date added for Pipeline) */}
+                                <td
+                                  title={addedBadgeInfo.tooltip}
+                                  style={{
+                                    padding: "9px 6px",
+                                    verticalAlign: "middle",
+                                    textAlign: "center",
+                                    whiteSpace: "nowrap"
+                                  }}
+                                >
+                                  <span
+                                    style={{
+                                      fontSize: "11px",
+                                      fontStyle: "italic",
+                                      color: dateConfVal ? "#64748b" : "#94a3b8"
+                                    }}
+                                  >
+                                    {formatCompactDateDdMmmYy(dateConfVal)}
+                                  </span>
+                                </td>
+
                                 {/* Row Actions (Save / Cancel or Saved check) */}
                                 <td style={{ padding: "9px 12px", verticalAlign: "middle", textAlign: "right" }}>
                                   <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
@@ -3731,7 +3816,7 @@ export default function JobsView({
                         })}
                         {hasMoreVisibleJobs && (
                           <tr ref={loadMoreJobsSentinelRef}>
-                            <td colSpan={12} style={{ padding: "14px 16px", textAlign: "center", background: "#f8fafc", borderTop: "1px solid #e2e8f0" }}>
+                            <td colSpan={13} style={{ padding: "14px 16px", textAlign: "center", background: "#f8fafc", borderTop: "1px solid #e2e8f0" }}>
                               <div style={{ display: "inline-flex", alignItems: "center", gap: "10px", flexWrap: "wrap", justifyContent: "center" }}>
                                 <span style={{ fontSize: "12.5px", color: "#64748b" }}>
                                   Showing {visibleJobs.length} of {processedJobs.length} jobs

@@ -53,6 +53,7 @@ import {
 import {
   preloadClientRelationalJobsBundle,
   parseTabGridToRelationalModel,
+  mergePreservedGridExtraFields,
 } from "./relationalJobsService.js";
 import {
   preloadClientRelationalInputsBundle,
@@ -74,6 +75,7 @@ import {
   isFixedScheduleRetainerJob,
 } from "./phase8BridgeLayoutService.js";
 import { sanitizeSheetCell_ } from "./nativeConnectorUtils.js";
+import { buildJobAddedMeta } from "../utils/helpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/relationalAutomatorCore.js must never run in browser code.");
@@ -711,7 +713,7 @@ export async function refreshRelationalAutomatorCalcsInMemory(
  * `NativeGridTab` against its tracked relational baseline.
  * Exported for both live SQL commits and `verifyPhase8dAutomatorParity`.
  */
-export function computeRelationalJobsTabDelta_(ctx, tabName, tabObj, trackingEntry, { calcsTab = null } = {}) {
+export function computeRelationalJobsTabDelta_(ctx, tabName, tabObj, trackingEntry, { calcsTab = null, commitSource = "" } = {}) {
   const tabType = tabName === "Pipeline" ? "pipeline" : "confirmed";
   const parsed = parseTabGridToRelationalModel({
     clientId: ctx.clientId,
@@ -904,9 +906,11 @@ export function computeRelationalJobsTabDelta_(ctx, tabName, tabObj, trackingEnt
       raw_scalars: j.raw_scalars,
       custom_formulas: j.custom_formulas,
       field_formulas: jobSplit.fieldFormulas,
-      extra_fields: matched?.extra_fields?._externalLinks
-        ? { ...(j.extra_fields || {}), _externalLinks: matched.extra_fields._externalLinks }
-        : j.extra_fields,
+      extra_fields: matched
+        ? mergePreservedGridExtraFields(matched.extra_fields, j.extra_fields)
+        : (commitSource === "crm"
+          ? { ...(j.extra_fields || {}), _addedMeta: buildJobAddedMeta("crm") }
+          : j.extra_fields),
       cell_notes: j.cell_notes,
       field_notes: jobSplit.fieldNotes,
     };
@@ -1372,10 +1376,10 @@ async function applyRelationalJobsTabDeltasDirectSQL_(supabase, ctx, deltas = []
   // Remap pulse_notes & _externalLinks across Pipeline -> Confirmed promotions on same commit
   const confInserts = deltas.filter((d) => d.tabType === "confirmed").flatMap((d) => d.jobInserts);
   const pipeDeletes = deltas.filter((d) => d.tabType === "pipeline").flatMap((d) => d.jobDeleteIds);
+  const promotedPipeList = deltas.filter((d) => d.tabType === "pipeline").flatMap((d) => d._promotedPipelineJobs || []);
+  const obsoletePipeJobs = [];
   if (confInserts.length > 0 && pipeDeletes.length > 0) {
-    const pipeTracking = deltas.find((d) => d.tabType === "pipeline");
     const delSet = new Set(pipeDeletes);
-    const obsoletePipeJobs = [];
     // Collect from deleted pipeline job records stored if passed alongside
     for (const d of deltas) {
       if (d._deletedPipelineJobs) obsoletePipeJobs.push(...d._deletedPipelineJobs.filter((j) => delSet.has(j.id)));
@@ -1390,7 +1394,22 @@ async function applyRelationalJobsTabDeltasDirectSQL_(supabase, ctx, deltas = []
         if (oldPipe.extra_fields?._externalLinks) {
           newConf.extra_fields = { ...(newConf.extra_fields || {}), _externalLinks: oldPipe.extra_fields._externalLinks };
         }
+        if (newConf.extra_fields?._addedMeta?.source === "crm") {
+          newConf.extra_fields = { ...(newConf.extra_fields || {}), _addedMeta: buildJobAddedMeta("crm_promoted") };
+        }
         await supabase.from("pulse_notes").update({ job_id: newConf.id }).eq("client_id", ctx.clientId).eq("job_id", oldPipe.id);
+      }
+    }
+  }
+  if (confInserts.length > 0 && promotedPipeList.length > 0) {
+    for (const promoPipe of promotedPipeList) {
+      const pcK = normalizeTextKey_(promoPipe.project_code);
+      const nmK = `${normalizeTextKey_(promoPipe.customer_name)}|${normalizeTextKey_(promoPipe.job_name)}`;
+      const newConf =
+        (pcK && confInserts.find((c) => normalizeTextKey_(c.project_code) === pcK)) ||
+        (nmK !== "|" && confInserts.find((c) => `${normalizeTextKey_(c.customer_name)}|${normalizeTextKey_(c.job_name)}` === nmK));
+      if (newConf?.extra_fields?._addedMeta?.source === "crm") {
+        newConf.extra_fields = { ...(newConf.extra_fields || {}), _addedMeta: buildJobAddedMeta("crm_promoted") };
       }
     }
   }
@@ -1964,6 +1983,7 @@ export async function commitRelationalAutomatorWorkspace(
     syncOutgNotes = false,
     notesChangedTabs = null,
     allowClearAllNotesTabs = null,
+    commitSource = "",
   } = {}
 ) {
   if (!workspace || dryRun) {
@@ -2018,9 +2038,16 @@ export async function commitRelationalAutomatorWorkspace(
       }
       const tr = tracking.jobsByTab?.[tabObj.name];
       const calcsTab = tabObj.name === "Pipeline" ? workspace.PipeCalcs : workspace.ConfCalcs;
-      const delta = computeRelationalJobsTabDelta_(ctx, tabObj.name, tabObj, tr, { calcsTab });
+      const delta = computeRelationalJobsTabDelta_(ctx, tabObj.name, tabObj, tr, { calcsTab, commitSource });
       if (tabObj.name === "Pipeline") {
         delta._deletedPipelineJobs = tr?.originalJobs || [];
+        const origById = new Map((tr?.originalJobs || []).map((oj) => [oj.id, oj]));
+        delta._promotedPipelineJobs = (delta.jobUpdates || []).filter((upd) => {
+          const prev = origById.get(upd.id);
+          const prevCopied = String(prev?.copied_to_confirmed || "").trim().toLowerCase();
+          const nextCopied = String(upd.copied_to_confirmed || "").trim().toLowerCase();
+          return (nextCopied === "yes" || nextCopied === "y") && prevCopied !== "yes" && prevCopied !== "y";
+        });
       }
       const anyJobsMutation =
         delta.seriesUpserts.length > 0 ||

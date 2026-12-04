@@ -19,6 +19,7 @@ import {
   hasActiveCrmIntegration,
   isCrmDrivenTab,
   getCrmDisplayName,
+  buildJobAddedMeta,
 } from "../utils/helpers.js";
 import { verifyRelationalJobsParity } from "./relationalJobsService.js";
 import { verifyRelationalInputsParity } from "./relationalInputsService.js";
@@ -1648,7 +1649,7 @@ export async function createJobFromInvoiceDirect({
       raw_scalars: rawScalars,
       custom_formulas: prefixedF,
       field_formulas: jobSplit.fieldFormulas,
-      extra_fields: {},
+      extra_fields: { _addedMeta: buildJobAddedMeta("invoice") },
       cell_notes: {},
       field_notes: jobSplit.fieldNotes,
     })

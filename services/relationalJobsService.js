@@ -52,6 +52,42 @@ import {
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const JC_AUTO_FORMULA_COLS = new Set([10, 12, 13, 14, 20, 24, 32, 33, 37, 38]);
 
+/**
+ * Extracts normalized recency/origin metadata from a `pulse_jobs` row.
+ */
+export function extractJobAddedMeta(relJob) {
+  if (!relJob || typeof relJob !== "object") {
+    return { addedAt: null, addedSource: "", createdAt: null };
+  }
+  const meta =
+    relJob.extra_fields &&
+    typeof relJob.extra_fields === "object" &&
+    relJob.extra_fields._addedMeta &&
+    typeof relJob.extra_fields._addedMeta === "object"
+      ? relJob.extra_fields._addedMeta
+      : null;
+  const addedAt = typeof meta?.at === "string" && meta.at.trim() ? meta.at.trim() : null;
+  const addedSource = typeof meta?.source === "string" && meta.source.trim() ? meta.source.trim() : "";
+  const createdAt = typeof relJob.created_at === "string" && relJob.created_at.trim() ? relJob.created_at.trim() : null;
+  return { addedAt, addedSource, createdAt };
+}
+
+/**
+ * Preserves internal `_externalLinks`, `_addedMeta`, and `_formulaOverrides` JSONB keys
+ * from a matched `pulse_jobs` record during grid reconciliation or automator commits.
+ */
+export function mergePreservedGridExtraFields(matchedExtra, nextExtra) {
+  const base = nextExtra && typeof nextExtra === "object" ? { ...nextExtra } : {};
+  if (!matchedExtra || typeof matchedExtra !== "object") return base;
+  for (const key of ["_externalLinks", "_addedMeta", "_formulaOverrides"]) {
+    if (PROTOTYPE_KEYS.has(key)) continue;
+    if (base[key] === undefined && matchedExtra[key] !== undefined && matchedExtra[key] !== null) {
+      base[key] = matchedExtra[key];
+    }
+  }
+  return base;
+}
+
 export const PHASE2_JOB_TABLES = [
   { name: "pulse_retainer_series", label: "Retainer series (Fixed & Variable)" },
   { name: "pulse_jobs", label: "Confirmed & Pipeline jobs" },
@@ -2415,9 +2451,7 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
         raw_scalars: j.raw_scalars,
         custom_formulas: j.custom_formulas,
         field_formulas: jobSplit.fieldFormulas,
-        extra_fields: matched?.extra_fields?._externalLinks
-          ? { ...(j.extra_fields || {}), _externalLinks: matched.extra_fields._externalLinks }
-          : j.extra_fields,
+        extra_fields: mergePreservedGridExtraFields(matched?.extra_fields, j.extra_fields),
         cell_notes: j.cell_notes,
         field_notes: jobSplit.fieldNotes,
       };
@@ -3358,7 +3392,7 @@ export async function getClientRelationalJobsLookup(ctxOrClientName) {
 
   const [jobs, invoices, expenses, series, retainerPeriods] = await Promise.all([
     fetchAllRowsForClient_(supabase, "pulse_jobs", ctx.clientId, {
-      selectCols: "id, tab_type, sheet_row_num, sheet_child_row_count, retainer_series_id, retainer_period_ym, customer_name, job_name, project_code",
+      selectCols: "id, tab_type, sheet_row_num, sheet_child_row_count, retainer_series_id, retainer_period_ym, customer_name, job_name, project_code, created_at, extra_fields",
     }),
     fetchAllRowsForClient_(supabase, "pulse_job_invoices", ctx.clientId, {
       selectCols: "id, job_id, row_offset, slot_index, slot_order, retainer_period_id, accounting_invoice_id",
@@ -5032,10 +5066,15 @@ export function parsePortalJobsFromFormattedRows({
       const rawEqStart = row[146] !== undefined && String(row[146]).trim() !== "" ? row[146] : (getValueByHeader(row, ["start month"]) || startDateRaw);
       const rawErEnd = row[147] !== undefined && String(row[147]).trim() !== "" ? row[147] : (getValueByHeader(row, ["end month"]) || endDateRaw);
 
+      const addedMeta = extractJobAddedMeta(relJob);
+
       const jobObj = {
         id: `${jobType.toLowerCase()}-${rowNum}`,
         jobUuid: relJob?.id || null,
         retainerSeriesId: relJob?.retainer_series_id || null,
+        ...(addedMeta.addedAt ? { addedAt: addedMeta.addedAt } : {}),
+        ...(addedMeta.addedSource ? { addedSource: addedMeta.addedSource } : {}),
+        ...(addedMeta.createdAt ? { createdAt: addedMeta.createdAt } : {}),
         rowNumber: rowNum,
         type: jobType,
         isJobCosting,

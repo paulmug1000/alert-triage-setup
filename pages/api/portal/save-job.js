@@ -1724,6 +1724,12 @@ export default async function handler(req, res) {
     const canEnterFormulas = Boolean(
       !sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")
     );
+    if (
+      ((origId === "new" || !job.rowNumber) || (wasPipeline && isTargetConfirmed)) &&
+      !String(job.dateConfirmed || "").trim()
+    ) {
+      job.dateConfirmed = toSheetDateFormat(new Date());
+    }
     applyParentRowValues(updatedParentRow, job, cols, parentInvoices, parentExpenses, {
       isJobCosting,
       sheetName,

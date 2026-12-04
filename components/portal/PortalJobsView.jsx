@@ -38,7 +38,9 @@ import {
   MIN_INPUT_MONTH,
   MAX_INPUT_MONTH,
   evaluateVariableRetainerConversionEligibility,
-  sanitizeSpreadsheetTerms
+  sanitizeSpreadsheetTerms,
+  getTodayLocalIsoDate,
+  resolveJobAddedBadgeInfo
 } from "../../utils/helpers";
 import { parseSplitString, formatSplitString, extractSplitMonths } from "../../services/splitHelper";
 import InvoicesNewJobModal from "../InvoicesNewJobModal";
@@ -703,6 +705,15 @@ export default function PortalJobsView({
       mList.sort((a, b) => (parsePortalDateToTs(a.startDate) || 0) - (parsePortalDateToTs(b.startDate) || 0));
       const firstM = mList[0];
       const lastM = mList[mList.length - 1];
+      const mWithConf = mList.find((m) => String(m.dateConfirmed || "").trim() !== "") || firstM;
+      const earliestMetaMonth = [...mList].sort((a, b) => {
+        const tsA = a.addedAt ? Date.parse(a.addedAt) : NaN;
+        const tsB = b.addedAt ? Date.parse(b.addedAt) : NaN;
+        if (Number.isFinite(tsA) && Number.isFinite(tsB) && tsA !== tsB) return tsA - tsB;
+        if (Number.isFinite(tsA) && !Number.isFinite(tsB)) return -1;
+        if (!Number.isFinite(tsA) && Number.isFinite(tsB)) return 1;
+        return (a.rowNumber || 0) - (b.rowNumber || 0);
+      })[0] || firstM;
       const meta = lastM.varRetainerMeta || firstM.varRetainerMeta || {};
       const seriesName = meta.seriesName || String(firstM.jobName || "").replace(/\s*-\s*[A-Za-z]{3}\s+\d{4}$/, "").trim();
       const baseRevNum = Number(meta.baseRev ?? firstM.revNum ?? parseMoney(firstM.revenue)) || 0;
@@ -714,6 +725,10 @@ export default function PortalJobsView({
         client: firstM.client,
         jobName: seriesName,
         seriesName,
+        dateConfirmed: mWithConf?.dateConfirmed || "",
+        ...(earliestMetaMonth?.addedAt ? { addedAt: earliestMetaMonth.addedAt } : {}),
+        ...(earliestMetaMonth?.addedSource ? { addedSource: earliestMetaMonth.addedSource } : {}),
+        ...(earliestMetaMonth?.createdAt ? { createdAt: earliestMetaMonth.createdAt } : {}),
         projectRetainer: "Retainer",
         revenue: formatMoney(baseRevNum, 2, currencySymbol, thousandsSeparator),
         directCosts: formatMoney(baseDcNum, 2, currencySymbol, thousandsSeparator),
@@ -821,8 +836,22 @@ export default function PortalJobsView({
         ? j.costsNum
         : (parseMoney(j.directCosts) || 0)
     );
+    const getPortalAddedOrderTs = (j) => {
+      const rawTs = j?.addedAt || j?.createdAt;
+      if (!rawTs) return null;
+      const ms = Date.parse(rawTs);
+      return Number.isFinite(ms) ? ms : null;
+    };
 
     list.sort((a, b) => {
+      if (sortBy === "dateConfDesc" || sortBy === "dateConfAsc") {
+        const isAsc = sortBy === "dateConfAsc";
+        const cmp = compareDatesWithBlankLast(getSortDateTs(a.dateConfirmed), getSortDateTs(b.dateConfirmed), isAsc);
+        if (cmp !== 0) return cmp;
+        const cmpAdded = compareDatesWithBlankLast(getPortalAddedOrderTs(a), getPortalAddedOrderTs(b), isAsc);
+        if (cmpAdded !== 0) return cmpAdded;
+        return isAsc ? ((a.rowNumber || 0) - (b.rowNumber || 0)) : ((b.rowNumber || 0) - (a.rowNumber || 0));
+      }
       if (sortBy === "statusAsc" || sortBy === "statusDesc") {
         const sA = String(a.type || "").trim();
         const sB = String(b.type || "").trim();
@@ -1115,14 +1144,16 @@ export default function PortalJobsView({
       propSuccFeePct: "",
       propSuccFeeRec: "",
       invNo: "",
-      startDate: new Date().toISOString().split("T")[0],
+      startDate: getTodayLocalIsoDate(),
       endDate: "",
       noEndDate: false,
       productLine: "",
       leadSource: "",
       vat: "Yes",
       projectCode: "",
-      dateConfirmed: "",
+      dateConfirmed: getTodayLocalIsoDate(),
+      _creationOrigin: "manual",
+      _dateConfirmedManuallyEdited: false,
       childRowNumbers: [],
       invoices: [{ num: 1, amount: "", ref: "", sendDate: "", days: "30", status: "" }],
       directExpenses: [{ num: 1, desc: "", amount: "", vat: "Yes", recDate: "", days: "30", status: "" }],
@@ -1217,6 +1248,8 @@ export default function PortalJobsView({
         isVariableRetainerSeries: true,
         projectCode: mWithCode?.projectCode || "",
         dateConfirmed: toInputDateFormat(mWithConf?.dateConfirmed || ""),
+        originalDateConfirmed: toInputDateFormat(mWithConf?.dateConfirmed || ""),
+        _dateConfirmedManuallyEdited: false,
         vat: firstM.vat || "Yes",
         productLine: (months.find((m) => String(m.productLine || "").trim() !== "") || firstM)?.productLine || "",
         leadSource: (months.find((m) => String(m.leadSource || "").trim() !== "") || firstM)?.leadSource || "",
@@ -1272,6 +1305,8 @@ export default function PortalJobsView({
       propSuccFeeRec: job?.propSuccFeeRec || "",
       invNo: job?.invNo || "",
       dateConfirmed: toInputDateFormat(job?.dateConfirmed),
+      originalDateConfirmed: toInputDateFormat(job?.dateConfirmed),
+      _dateConfirmedManuallyEdited: false,
       startDate: toInputDateFormat(job?.startDate),
       endDate: hasNoEndDate ? "" : toInputDateFormat(job?.endDate),
       noEndDate: hasNoEndDate,
@@ -1356,7 +1391,9 @@ export default function PortalJobsView({
       leadSource: job.leadSource || "",
       vat: job.vat || "Yes",
       projectCode: "",
-      dateConfirmed: new Date().toISOString().split("T")[0],
+      dateConfirmed: getTodayLocalIsoDate(),
+      _creationOrigin: "duplicate",
+      _dateConfirmedManuallyEdited: false,
       invoices: [{ num: 1, amount: "", ref: "", sendDate: "", days: "30", status: "" }],
       directExpenses: [{ num: 1, desc: "", amount: "", vat: "Yes", recDate: "", days: "30", status: "" }],
     });
@@ -1407,7 +1444,9 @@ export default function PortalJobsView({
       leadSource: job.leadSource || "",
       vat: job.vat || "Yes",
       projectCode: "",
-      dateConfirmed: "",
+      dateConfirmed: getTodayLocalIsoDate(),
+      _creationOrigin: "renewal",
+      _dateConfirmedManuallyEdited: false,
       invoices: [{ num: 1, amount: "", ref: "", sendDate: "", days: "30", status: "" }],
       directExpenses: [{ num: 1, desc: "", amount: "", vat: "Yes", recDate: "", days: "30", status: "" }],
     });
@@ -2064,6 +2103,7 @@ export default function PortalJobsView({
           }
         : {}),
       splitStr: splitStrResult,
+      ...(editingJob._creationOrigin ? { creationOrigin: editingJob._creationOrigin } : {}),
     };
 
     try {
@@ -2100,6 +2140,28 @@ export default function PortalJobsView({
       if (resData.childRowNumbers) savedJob.childRowNumbers = resData.childRowNumbers;
       if (Array.isArray(resData.invoices)) savedJob.invoices = resData.invoices;
       if (Array.isArray(resData.directExpenses)) savedJob.directExpenses = resData.directExpenses;
+      const wasPipeEdit = String(editingJob.originalType || "").toLowerCase() === "pipeline";
+      const wasConfEdit = String(editingJob.originalType || "").toLowerCase() === "confirmed";
+      const isNewOrPromoted =
+        editingJob.id === "new" || !editingJob.rowNumber || (wasPipeEdit && isTargetConfirmedJob);
+      savedJob.dateConfirmed =
+        resData.dateConfirmed !== undefined
+          ? resData.dateConfirmed
+          : savedJob.dateConfirmed
+            ? toSheetDateFormat(savedJob.dateConfirmed)
+            : isNewOrPromoted
+              ? toSheetDateFormat(new Date())
+              : "";
+      if (editingJob.id === "new" || !editingJob.rowNumber) {
+        savedJob.addedAt = resData.addedAt || new Date().toISOString();
+        savedJob.addedSource = resData.addedSource || editingJob._creationOrigin || "manual";
+      } else if (wasPipeEdit && isTargetConfirmedJob) {
+        savedJob.addedAt = resData.addedAt || new Date().toISOString();
+        savedJob.addedSource = resData.addedSource || "promoted";
+      } else if (wasConfEdit && !isTargetConfirmedJob) {
+        savedJob.addedAt = resData.addedAt || new Date().toISOString();
+        savedJob.addedSource = resData.addedSource || "unconfirmed";
+      }
 
       if (!jobToSave.isVariableRetainerSeries && !(isTargetConfirmedJob && isRetainerSaving && editingJob.isVariableRetainer)) {
         const jobKey = canonicalId !== undefined ? canonicalId : (savedJob.parentId !== undefined ? savedJob.parentId : savedJob.rowNumber);
@@ -2578,7 +2640,7 @@ export default function PortalJobsView({
             className="portal-data-table"
             style={{
               width: "100%",
-              minWidth: "980px",
+              minWidth: "1020px",
               borderCollapse: "separate",
               borderSpacing: 0,
               fontSize: "13.8px",
@@ -2589,14 +2651,24 @@ export default function PortalJobsView({
               <tr style={{ background: "#0047AB", color: "#ffffff" }}>
                 {[
                   { base: "status", label: "Status", width: "12%", align: "left", defaultDir: "asc", pad: "10px 10px" },
-                  { base: "client", label: "Client", width: "13%", align: "left", defaultDir: "asc", pad: "10px 12px" },
-                  { base: "jobName", label: "Job name", width: "16%", align: "left", defaultDir: "asc", pad: "10px 12px" },
-                  { base: "type", label: "Type", width: "8%", align: "center", defaultDir: "asc", pad: "10px 10px" },
-                  { base: "rev", label: "Revenue", width: "12%", align: "right", defaultDir: "desc", pad: "10px 12px" },
-                  { base: "costs", label: "Direct costs", width: "11%", align: "right", defaultDir: "desc", pad: "10px 12px" },
-                  { base: "startDate", label: "Start date", width: "9.5%", align: "center", defaultDir: "desc", pad: "10px 10px" },
-                  { base: "endDate", label: "End date", width: "9.5%", align: "center", defaultDir: "desc", pad: "10px 10px" },
-                  { base: "likelihood", label: "Likelihood", width: "9%", align: "center", defaultDir: "desc", pad: "10px 10px" },
+                  { base: "client", label: "Client", width: "12%", align: "left", defaultDir: "asc", pad: "10px 12px" },
+                  { base: "jobName", label: "Job name", width: "15%", align: "left", defaultDir: "asc", pad: "10px 12px" },
+                  { base: "type", label: "Type", width: "7.5%", align: "center", defaultDir: "asc", pad: "10px 8px" },
+                  { base: "rev", label: "Revenue", width: "11%", align: "right", defaultDir: "desc", pad: "10px 10px" },
+                  { base: "costs", label: "Direct costs", width: "10%", align: "right", defaultDir: "desc", pad: "10px 10px" },
+                  { base: "startDate", label: "Start date", width: "8.5%", align: "center", defaultDir: "desc", pad: "10px 8px" },
+                  { base: "endDate", label: "End date", width: "8.5%", align: "center", defaultDir: "desc", pad: "10px 8px" },
+                  { base: "likelihood", label: "Likelihood", width: "7.5%", align: "center", defaultDir: "desc", pad: "10px 8px" },
+                  {
+                    base: "dateConf",
+                    label: "Date added",
+                    width: "8%",
+                    align: "center",
+                    defaultDir: "desc",
+                    pad: "10px 6px",
+                    wrapHeader: true,
+                    title: "Sort by date added (date confirmed for confirmed jobs, date added for pipeline jobs)",
+                  },
                 ].map((col) => {
                   const isAsc = sortBy === `${col.base}Asc`;
                   const isDesc = sortBy === `${col.base}Desc`;
@@ -2607,15 +2679,16 @@ export default function PortalJobsView({
                       key={col.base}
                       onClick={() => togglePortalSort(col.base, col.defaultDir)}
                       aria-sort={isAsc ? "ascending" : isDesc ? "descending" : "none"}
-                      title={`Sort by ${col.label.toLowerCase()}`}
+                      title={col.title || `Sort by ${col.label.toLowerCase()}`}
                       style={{
                         padding: col.pad,
                         textAlign: col.align,
                         fontWeight: 700,
                         width: col.width,
-                        fontSize: "13.5px",
+                        fontSize: "13px",
                         background: "#0047AB",
-                        whiteSpace: "nowrap",
+                        whiteSpace: col.wrapHeader ? "normal" : "nowrap",
+                        lineHeight: col.wrapHeader ? "1.15" : undefined,
                         cursor: "pointer",
                         userSelect: "none",
                       }}
@@ -2640,7 +2713,7 @@ export default function PortalJobsView({
             <tbody>
               {paginatedJobs.length === 0 ? (
                 <tr>
-                  <td colSpan={9} style={{ padding: "3rem", textAlign: "center", color: "#64748b", fontSize: "14px" }}>
+                  <td colSpan={10} style={{ padding: "3rem", textAlign: "center", color: "#64748b", fontSize: "14px" }}>
                     No jobs match your search/filter criteria.
                   </td>
                 </tr>
@@ -2648,6 +2721,7 @@ export default function PortalJobsView({
                 paginatedJobs.map((job, idx) => {
                   const isConfirmed = job.type === "Confirmed";
                   const isJobFromCrm = isCrmDeal(job, crmTool, crmDrives);
+                  const addedBadgeInfo = resolveJobAddedBadgeInfo(job, { isCrmDeal: isJobFromCrm, crmDisplayName });
 
                   return (
                     <tr
@@ -2668,43 +2742,74 @@ export default function PortalJobsView({
                     >
                       {/* Status */}
                       <td style={{ padding: "10px 10px", overflow: "hidden", verticalAlign: "middle" }}>
-                        <div className="portal-job-status-cell" style={{ display: "inline-flex", alignItems: "center", gap: "5px", maxWidth: "100%", whiteSpace: "nowrap" }}>
-                          <span
-                            className="portal-job-status-pill"
-                            style={{
-                              padding: "2px 7px",
-                              borderRadius: "10px",
-                              fontSize: "11.5px",
-                              fontWeight: 700,
-                              background: isConfirmed ? "#dcfce7" : "#e0f2fe",
-                              color: isConfirmed ? "#166534" : "#0369a1",
-                              flexShrink: 0,
-                            }}
-                          >
-                            {job.type}
-                          </span>
-                          {isJobFromCrm && <CrmSyncBadge crmDisplayName={crmDisplayName} size={18} iconSize={10} />}
-                          {Boolean(
-                            job.externalSheetLinks?.revenue?.linked ||
-                            job.externalSheetLinks?.directCosts?.linked ||
-                            (job.isVariableRetainerSeries && (job.varSeriesMonths || []).some((m) => m.externalSheetLinks?.revenue?.linked || m.externalSheetLinks?.directCosts?.linked))
-                          ) && (
+                        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "3px" }}>
+                          <div className="portal-job-status-cell" style={{ display: "inline-flex", alignItems: "center", gap: "5px", maxWidth: "100%", whiteSpace: "nowrap" }}>
                             <span
-                              title="Synced with Google Sheet"
+                              className="portal-job-status-pill"
                               style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                justifyContent: "center",
-                                width: "18px",
-                                height: "18px",
-                                borderRadius: "999px",
-                                background: "#e0f2fe",
-                                border: "1px solid #bae6fd",
+                                padding: "2px 7px",
+                                borderRadius: "10px",
+                                fontSize: "11.5px",
+                                fontWeight: 700,
+                                background: isConfirmed ? "#dcfce7" : "#e0f2fe",
+                                color: isConfirmed ? "#166534" : "#0369a1",
                                 flexShrink: 0,
                               }}
                             >
-                              <CrmSyncIcon size={10} color="#0369a1" strokeWidth={2.2} />
+                              {job.type}
                             </span>
+                            {isJobFromCrm && <CrmSyncBadge crmDisplayName={crmDisplayName} size={18} iconSize={10} />}
+                            {Boolean(
+                              job.externalSheetLinks?.revenue?.linked ||
+                              job.externalSheetLinks?.directCosts?.linked ||
+                              (job.isVariableRetainerSeries && (job.varSeriesMonths || []).some((m) => m.externalSheetLinks?.revenue?.linked || m.externalSheetLinks?.directCosts?.linked))
+                            ) && (
+                              <span
+                                title="Synced with Google Sheet"
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                  width: "18px",
+                                  height: "18px",
+                                  borderRadius: "999px",
+                                  background: "#e0f2fe",
+                                  border: "1px solid #bae6fd",
+                                  flexShrink: 0,
+                                }}
+                              >
+                                <CrmSyncIcon size={10} color="#0369a1" strokeWidth={2.2} />
+                              </span>
+                            )}
+                          </div>
+                          {addedBadgeInfo.isNew && (
+                            <div
+                              title={addedBadgeInfo.tooltip}
+                              style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexWrap: "wrap", maxWidth: "100%" }}
+                            >
+                              <span
+                                style={{
+                                  display: "inline-block",
+                                  padding: "1px 5px",
+                                  borderRadius: "8px",
+                                  fontSize: "9.5px",
+                                  fontWeight: 700,
+                                  letterSpacing: "0.02em",
+                                  background: "#eef2ff",
+                                  color: "#4338ca",
+                                  border: "1px solid #c7d2fe",
+                                  lineHeight: "1.2",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                New
+                              </span>
+                              {addedBadgeInfo.sourceLabel && (
+                                <span style={{ fontSize: "10px", color: "#64748b", fontWeight: 500, lineHeight: "1.2", whiteSpace: "nowrap" }}>
+                                  {addedBadgeInfo.sourceLabel}
+                                </span>
+                              )}
+                            </div>
                           )}
                         </div>
                       </td>
@@ -2835,7 +2940,7 @@ export default function PortalJobsView({
                       </td>
 
                       {/* Likelihood */}
-                      <td style={{ padding: "10px 12px", textAlign: "center" }}>
+                      <td style={{ padding: "10px 8px", textAlign: "center" }}>
                         <span
                           style={{
                             padding: "2px 7px",
@@ -2847,6 +2952,27 @@ export default function PortalJobsView({
                           }}
                         >
                           {formatLikelihood(job.likelihood) || (isConfirmed ? "100%" : "50%")}
+                        </span>
+                      </td>
+
+                      {/* Date added (Date confirmed for Confirmed, Date added for Pipeline) */}
+                      <td
+                        title={addedBadgeInfo.tooltip}
+                        style={{
+                          padding: "10px 6px",
+                          textAlign: "center",
+                          whiteSpace: "nowrap",
+                          verticalAlign: "middle",
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontSize: "11px",
+                            fontStyle: "italic",
+                            color: job.dateConfirmed ? "#64748b" : "#94a3b8",
+                          }}
+                        >
+                          {formatDateDdMmmYy(job.dateConfirmed)}
                         </span>
                       </td>
                     </tr>
@@ -3223,8 +3349,19 @@ export default function PortalJobsView({
                         onChange={(e) => {
                           if (isEditingCrmPipelineDeal || isEditingCrmDeal || editingJob.isVariableRetainerSeries) return;
                           const newType = e.target.value;
+                          const isExistingPipe = String(editingJob.originalType || "").toLowerCase() === "pipeline";
                           if (newType === "Confirmed") {
-                            setEditingJob({ ...editingJob, type: "Confirmed", likelihood: "100%" });
+                            setEditingJob({
+                              ...editingJob,
+                              type: "Confirmed",
+                              likelihood: "100%",
+                              ...(
+                                !editingJob._dateConfirmedManuallyEdited &&
+                                (isExistingPipe || !editingJob.dateConfirmed)
+                                  ? { dateConfirmed: getTodayLocalIsoDate() }
+                                  : {}
+                              ),
+                            });
                           } else {
                             const cleanedInvoices = (editingJob.invoices || []).map((inv) => ({
                               ...inv,
@@ -3238,6 +3375,15 @@ export default function PortalJobsView({
                                 newType === "Pipeline"
                                   ? ((editingJob.likelihood === "100%" || !editingJob.likelihood) ? "50%" : editingJob.likelihood)
                                   : "",
+                              ...(
+                                newType === "Pipeline" && !editingJob._dateConfirmedManuallyEdited
+                                  ? {
+                                      dateConfirmed: isExistingPipe
+                                        ? (editingJob.originalDateConfirmed || "")
+                                        : (editingJob.dateConfirmed || getTodayLocalIsoDate()),
+                                    }
+                                  : {}
+                              ),
                               hasRechargedExpenses: false,
                               rechargedExpenses: "",
                               invoices: cleanedInvoices,
@@ -3272,7 +3418,17 @@ export default function PortalJobsView({
                               setSaveError(`CRM pipeline deals cannot be manually promoted to confirmed. This must be updated directly in ${crmDisplayName}.`);
                               return;
                             }
-                            setEditingJob({ ...editingJob, likelihood: "100%", type: "Confirmed" });
+                            setEditingJob({
+                              ...editingJob,
+                              likelihood: "100%",
+                              type: "Confirmed",
+                              ...(
+                                !editingJob._dateConfirmedManuallyEdited &&
+                                (String(editingJob.originalType || "").toLowerCase() === "pipeline" || !editingJob.dateConfirmed)
+                                  ? { dateConfirmed: getTodayLocalIsoDate() }
+                                  : {}
+                              ),
+                            });
                           } else {
                             setEditingJob({ ...editingJob, likelihood: val });
                           }
@@ -3291,7 +3447,17 @@ export default function PortalJobsView({
                               setSaveError(`CRM pipeline deals cannot be manually promoted to confirmed. This must be updated directly in ${crmDisplayName}.`);
                               return;
                             }
-                            setEditingJob((prev) => prev ? { ...prev, likelihood: "100%", type: "Confirmed" } : prev);
+                            setEditingJob((prev) => prev ? {
+                              ...prev,
+                              likelihood: "100%",
+                              type: "Confirmed",
+                              ...(
+                                !prev._dateConfirmedManuallyEdited &&
+                                (String(prev.originalType || "").toLowerCase() === "pipeline" || !prev.dateConfirmed)
+                                  ? { dateConfirmed: getTodayLocalIsoDate() }
+                                  : {}
+                              ),
+                            } : prev);
                           } else {
                             setEditingJob((prev) => prev ? { ...prev, likelihood: normalized } : prev);
                           }
@@ -3507,7 +3673,7 @@ export default function PortalJobsView({
                               disabled={isReadOnly || isEditingCrmDeal}
                               title={crmLockedTooltip}
                               value={editingJob.dateConfirmed || ""}
-                              onChange={(e) => setEditingJob({ ...editingJob, dateConfirmed: e.target.value })}
+                              onChange={(e) => setEditingJob({ ...editingJob, dateConfirmed: e.target.value, _dateConfirmedManuallyEdited: true })}
                               style={getCrmInputStyle(false)}
                             />
                           </div>
@@ -3720,7 +3886,7 @@ export default function PortalJobsView({
                           disabled={isReadOnly || isEditingCrmDeal}
                           title={crmLockedTooltip}
                           value={editingJob.dateConfirmed || ""}
-                          onChange={(e) => setEditingJob({ ...editingJob, dateConfirmed: e.target.value })}
+                          onChange={(e) => setEditingJob({ ...editingJob, dateConfirmed: e.target.value, _dateConfirmedManuallyEdited: true })}
                           style={getCrmInputStyle(false)}
                         />
                       </div>

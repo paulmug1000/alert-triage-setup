@@ -30,6 +30,7 @@ import {
   parseVariableRetainerTag,
   formatVariableRetainerTag,
   resolveEditableJobSheetMeta,
+  normalizeClientJobCreationOrigin,
 } from "../utils/helpers.js";
 import {
   sanitizeFormulaInput,
@@ -53,6 +54,7 @@ import {
   resolveAuthoritativeJobAnchor,
   preloadClientRelationalJobsBundle,
   buildRelationalFormattedTabRowsFromBundle,
+  extractJobAddedMeta,
 } from "./relationalJobsService.js";
 import { getExternalSheetLinksMapForClient, getJobExternalSheetLinks } from "./externalSheetLinksService.js";
 import {
@@ -1145,10 +1147,14 @@ export async function handleGetAllClientJobs(req, res, sheets) {
                 if (r.isParent) r.externalSheetLinks = extLinks;
               });
             }
+            const addedMeta = extractJobAddedMeta(relJob);
             tabJobs.push({
               id: `${currentTab.toLowerCase()}_${parentRowNum}`,
               jobUuid: relJob?.id || null,
               retainerSeriesId: relJob?.retainer_series_id || null,
+              ...(addedMeta.addedAt ? { addedAt: addedMeta.addedAt } : {}),
+              ...(addedMeta.addedSource ? { addedSource: addedMeta.addedSource } : {}),
+              ...(addedMeta.createdAt ? { createdAt: addedMeta.createdAt } : {}),
               tabName: currentTab,
               status: currentTab,
               client,
@@ -3149,6 +3155,7 @@ export async function handleAddNewJob(req, res, sheets) {
   try {
     const sheetIdClean = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
     const targetTab = (jobData.status || tabName || "Confirmed") === "Pipeline" ? "Pipeline" : "Confirmed";
+    const creationOrigin = normalizeClientJobCreationOrigin(jobData?.creationOrigin, "manual");
     const startRow = 2;
 
     const isConfirmedRetainer =
@@ -3178,6 +3185,8 @@ export async function handleAddNewJob(req, res, sheets) {
         noEndDate: Boolean(jobData.noEndDate || isNoEndDateSentinel(jobData.endDate)),
         invoiceSendDay: jobData.invoiceSendDay ?? parsedVarTag?.sendDay ?? null,
         setDateConf: true,
+        dateConfirmedOverride: jobData.dateConfirmed ? toSheetDateFormat(jobData.dateConfirmed) : "",
+        addedSource: creationOrigin,
       });
       if (!varRes.success) {
         return res.status(400).json({ success: false, error: varRes.error || "Failed to create variable retainer" });
@@ -3197,6 +3206,8 @@ export async function handleAddNewJob(req, res, sheets) {
           client: jobData.client || "",
           jobName: firstUi.jobName || varRes.seriesName,
           projectCode: jobData.projectCode || "",
+          addedAt: new Date().toISOString(),
+          addedSource: creationOrigin,
           copiedToConf: null,
           note: "",
           isVariableRetainer: true,
@@ -3237,6 +3248,7 @@ export async function handleAddNewJob(req, res, sheets) {
         jobData,
         defaultDaysToPay: parseInt(fastTols?.defaultDaysToPay, 10) || 30,
         tolerances: fastTols,
+        addedSource: creationOrigin,
       });
       if (directNewJob?.handled) {
         const endClient = jobData.client || "";
@@ -3325,6 +3337,7 @@ export async function handleAddNewJob(req, res, sheets) {
         propSuccFeePct: jobData.propSuccFeePct,
         propSuccFeeRec: jobData.propSuccFeeRec,
         invNo: jobData.invNo,
+        addedSource: creationOrigin,
       });
       if (directFixedNew?.handled) {
         if (!directFixedNew.success) {
@@ -3407,6 +3420,8 @@ export async function handleAddNewJob(req, res, sheets) {
             client: parentUiRow.client,
             jobName: parentUiRow.jobName,
             projectCode: parentUiRow.projectCode,
+            addedAt: new Date().toISOString(),
+            addedSource: creationOrigin,
             copiedToConf: null,
             note: "",
             rows: [parentUiRow, ...(directFixedNew.childRowsForUi || [])],

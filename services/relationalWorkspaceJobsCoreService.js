@@ -20,6 +20,8 @@ import {
   parseSheetDate,
   validateDateRange,
   getJobCostingRowFormulasLetterMap,
+  buildJobAddedMeta,
+  normalizeClientJobCreationOrigin,
 } from "../utils/helpers.js";
 import {
   resolveAuthoritativeJobAnchor,
@@ -2500,6 +2502,7 @@ export async function addNewJobDirect({
   jobData,
   defaultDaysToPay = 30,
   tolerances = null,
+  addedSource = "",
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
@@ -2831,6 +2834,10 @@ export async function addNewJobDirect({
     }
   }
 
+  const safeAddedSource = normalizeClientJobCreationOrigin(addedSource || jobData?.creationOrigin, "manual");
+  const addedMeta = buildJobAddedMeta(safeAddedSource);
+  extraFields._addedMeta = addedMeta;
+
   const jobSplit = splitEntityFormulasAndNotes({
     entityType: "job",
     record: { custom_formulas: prefixedF, cell_notes: {} },
@@ -3114,6 +3121,9 @@ export async function addNewJobDirect({
       client: formattedClient,
       jobName: formattedJobName,
       projectCode: formattedCode,
+      addedAt: addedMeta.at,
+      addedSource: addedMeta.source,
+      createdAt: insertedJob.created_at || addedMeta.at,
       copiedToConf: effectiveTab === "Pipeline" ? "" : null,
       note: "",
       rows: nonRetainerRows,

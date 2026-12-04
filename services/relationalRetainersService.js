@@ -81,6 +81,8 @@ import {
   evaluateVariableRetainerConversionEligibility,
   hasActiveCrmIntegration,
   isCrmDrivenTab,
+  ALLOWED_JOB_ADDED_SOURCES,
+  buildJobAddedMeta,
 } from "../utils/helpers.js";
 
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -3114,6 +3116,7 @@ export async function createFixedRetainerJobDirect({
   propSuccFeePct = undefined,
   propSuccFeeRec = undefined,
   invNo = undefined,
+  addedSource = "manual",
 }) {
   if (!clientSheetId || !client || !jobName) return { handled: false };
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
@@ -3340,6 +3343,11 @@ export async function createFixedRetainerJobDirect({
   const pj = parsed?.jobs?.[0];
   if (!pj) throw new Error("Failed parsing new fixed retainer job model.");
 
+  const safeFixedAddedSource = ALLOWED_JOB_ADDED_SOURCES.has(String(addedSource || "").trim().toLowerCase())
+    ? String(addedSource).trim().toLowerCase()
+    : "manual";
+  const fixedAddedMeta = buildJobAddedMeta(safeFixedAddedSource);
+
   const jobSplit = splitEntityFormulasAndNotes({ entityType: "job", record: pj, tabName: "Confirmed" });
   const { data: insertedJob, error: insJobErr } = await supabase
     .from("pulse_jobs")
@@ -3383,7 +3391,7 @@ export async function createFixedRetainerJobDirect({
       raw_scalars: pj.raw_scalars || {},
       custom_formulas: pj.custom_formulas || {},
       field_formulas: jobSplit.fieldFormulas,
-      extra_fields: pj.extra_fields || {},
+      extra_fields: { ...(pj.extra_fields || {}), _addedMeta: fixedAddedMeta },
       cell_notes: {},
       field_notes: jobSplit.fieldNotes,
     })
@@ -4555,6 +4563,7 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
     preserveJobCellNotes = null,
     preservedExtraFields = null,
     useJobCostingCols = false,
+    addedSource = "manual",
   } = params;
 
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
@@ -4681,8 +4690,12 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
   const effectiveDateConf = sanitizeFormulaInput(
     dateConfirmedOverride && String(dateConfirmedOverride).trim()
       ? String(dateConfirmedOverride).trim()
-      : (setDateConf ? todayStr : "")
+      : todayStr
   );
+  const safeVarAddedSource = ALLOWED_JOB_ADDED_SOURCES.has(String(addedSource || "").trim().toLowerCase())
+    ? String(addedSource).trim().toLowerCase()
+    : "manual";
+  const varAddedMeta = buildJobAddedMeta(safeVarAddedSource);
   const vatClean = sanitizeFormulaInput(vat || "Yes");
   const clientSafe = sanitizeFormulaInput(client);
   const projCodeSafe = projectCode ? sanitizeFormulaInput(projectCode) : "";
@@ -4855,6 +4868,9 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
     }
 
     const extraFields = {};
+    if (idx === 0) {
+      extraFields._addedMeta = varAddedMeta;
+    }
     for (let off = 1; off <= monthOverflow; off++) {
       extraFields[`${off}:0`] = clientSafe;
       extraFields[`${off}:1`] = sanitizeFormulaInput(mJobName);

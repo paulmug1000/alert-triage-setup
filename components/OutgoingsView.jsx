@@ -244,6 +244,67 @@ function analyzeContractorCell(contractor, colLetter) {
   };
 }
 
+const CONTRACTOR_STATUS_COLOURS = {
+  "Paid": { bg: "#e8f5e9", border: "#4caf50", text: "#2e7d32", dot: "#2e7d32", label: "Paid" },
+  "Received": { bg: "#e3f2fd", border: "#2196f3", text: "#1565c0", dot: "#1565c0", label: "Received" },
+  "Part-paid": { bg: "#fef3c7", border: "#f59e0b", text: "#92400e", dot: "#d97706", label: "Part-paid" },
+  "Draft": { bg: "#ffedd5", border: "#fb923c", text: "#9a3412", dot: "#ea580c", label: "Draft" },
+  "": { bg: "#f1f5f9", border: "#cbd5e1", text: "#475569", dot: "#64748b", label: "Placeholder" },
+};
+
+const CONTRACTOR_STATUS_LEGEND = [
+  CONTRACTOR_STATUS_COLOURS["Paid"],
+  CONTRACTOR_STATUS_COLOURS["Received"],
+  CONTRACTOR_STATUS_COLOURS["Part-paid"],
+  CONTRACTOR_STATUS_COLOURS["Draft"],
+  CONTRACTOR_STATUS_COLOURS[""],
+];
+
+function getContractorStatusColour(s) {
+  if (!s) return CONTRACTOR_STATUS_COLOURS[""];
+  const raw = String(s).trim();
+  if (CONTRACTOR_STATUS_COLOURS[raw]) return CONTRACTOR_STATUS_COLOURS[raw];
+  const lower = raw.toLowerCase();
+  if (lower.includes("part-paid") || lower.includes("part paid") || lower.includes("balance")) {
+    return CONTRACTOR_STATUS_COLOURS["Part-paid"];
+  }
+  if (lower === "paid") return CONTRACTOR_STATUS_COLOURS["Paid"];
+  if (lower === "received") return CONTRACTOR_STATUS_COLOURS["Received"];
+  if (lower === "draft") return CONTRACTOR_STATUS_COLOURS["Draft"];
+  return CONTRACTOR_STATUS_COLOURS[""];
+}
+
+function formatCompactChipAmount(amount) {
+  const n = parseFloat(amount);
+  if (isNaN(n)) return "£0";
+  const abs = Math.abs(n);
+  const isWhole = Math.abs(abs - Math.round(abs)) < 0.005;
+  const formatted = abs.toLocaleString("en-GB", {
+    minimumFractionDigits: isWhole ? 0 : 2,
+    maximumFractionDigits: isWhole ? 0 : 2,
+  });
+  return n < 0 ? `-£${formatted}` : `£${formatted}`;
+}
+
+function getBlockStatusLabel(block) {
+  const raw = String(block?.status || "").trim();
+  if (raw) {
+    const lower = raw.toLowerCase();
+    if (lower.includes("part-paid") || lower.includes("part paid")) return "Part-paid";
+    return raw;
+  }
+  return !block?.appId || isPlaceholderExpense(block.appId) ? "Placeholder" : "Unassigned";
+}
+
+function isBlockSplitAcrossMonths(block, contractor, colLetter, allMonths) {
+  if (!block?.appId || isPlaceholderExpense(block.appId)) return false;
+  return (allMonths || []).some(
+    (mo) =>
+      mo.colLetter !== colLetter &&
+      (contractor?.cells?.[mo.colLetter]?.blocks || []).some((ob) => ob.appId === block.appId)
+  );
+}
+
 export default function OutgoingsView({
   allOutgoingsClients,
   styles,
@@ -529,6 +590,10 @@ export default function OutgoingsView({
   const [contractorSaveStatus, setContractorSaveStatus] = useState("idle"); // "idle" | "saving" | "saved" | "error"
   const [inlineEditCell, setInlineEditCell] = useState(null); // { sheetRow, colLetter, rowIdx, monthIdx }
   const [inlineEditValue, setInlineEditValue] = useState("");
+  const [selectionBarHeight, setSelectionBarHeight] = useState(0);
+  const [isInboxOutOfView, setIsInboxOutOfView] = useState(false);
+  const [showGridHelpPopover, setShowGridHelpPopover] = useState(false);
+  const [cellOverflowPopover, setCellOverflowPopover] = useState(null); // { x, y, contractor, monthObj, realBlocks, total, topNote }
 
   const outgoingsDataRef = useRef(outgoingsData);
   outgoingsDataRef.current = outgoingsData;
@@ -544,6 +609,10 @@ export default function OutgoingsView({
   const pendingContractorUpdatesRef = useRef(new Map()); // `${sheetRow}_${colLetter}` -> { sheetRow, colLetter, contractorName, blocks, topNote }
   const contractorSaveTimeoutRef = useRef(null);
   const contractorTableScrollRef = useRef(null);
+  const inboxSectionRef = useRef(null);
+  const selectionBarRef = useRef(null);
+  const gridHelpRef = useRef(null);
+  const cellOverflowPopoverRef = useRef(null);
   const contractorSearchSectionRef = useRef(null);
   const contractorSearchFocusedRef = useRef(false);
   const directCostsSearchSectionRef = useRef(null);
@@ -1266,13 +1335,8 @@ export default function OutgoingsView({
     }
   };
 
-  const STATUS_COLOURS = {
-    "Paid": { bg: "#e8f5e9", border: "#4caf50", text: "#2e7d32" },
-    "Received": { bg: "#e3f2fd", border: "#2196f3", text: "#1565c0" },
-    "Draft": { bg: "#fff8e1", border: "#ffc107", text: "#e65100" },
-    "": { bg: "#f5f5f5", border: "#bdbdbd", text: "#616161" },
-  };
-  const getStatusColour = (s) => STATUS_COLOURS[s] || STATUS_COLOURS[""];
+  const STATUS_COLOURS = CONTRACTOR_STATUS_COLOURS;
+  const getStatusColour = getContractorStatusColour;
 
   const OUTGOINGS_WINDOW = 7;
   const visibleMonths = useMemo(
@@ -1288,6 +1352,7 @@ export default function OutgoingsView({
   const shiftOutgoingsMonths = useCallback((delta) => {
     setContractorDragRange(null);
     setContractorContextMenu(null);
+    setCellOverflowPopover(null);
     inlineEditCellRef.current = null;
     setInlineEditCell(null);
     setOutgoingsMonthOffset(prev => Math.max(0, Math.min(maxOutgoingsMonthOffset, prev + delta)));
@@ -1325,6 +1390,101 @@ export default function OutgoingsView({
     ? allOutgoingsClients
     : [...(clientsWithFlags || [])].sort((a, b) => a.clientName.localeCompare(b.clientName));
   const noClient = !outgoingsClient && !managedClient && !initialClient;
+  const hasActiveSelection = selectedInboxAppIds.size > 0 || !!outgoingsPlacing;
+  const stickyHeaderTop = hasActiveSelection ? Math.ceil(selectionBarHeight) + 12 : 0;
+
+  // Measure sticky selection banner height so the sticky table header sits cleanly underneath it
+  useEffect(() => {
+    if (!hasActiveSelection) {
+      setSelectionBarHeight(0);
+      return;
+    }
+    const el = selectionBarRef.current;
+    if (!el) return;
+    const measure = () => {
+      const h = el.getBoundingClientRect().height;
+      setSelectionBarHeight(h || 0);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasActiveSelection, selectedInboxAppIds.size, outgoingsPlacing, isInboxOutOfView]);
+
+  // Observe whether the unmatched expenses inbox has scrolled out of view
+  useEffect(() => {
+    if (noClient || displayedInbox.length === 0 || effectiveSubTab !== "contractors") {
+      setIsInboxOutOfView(false);
+      return;
+    }
+    const el = inboxSectionRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setIsInboxOutOfView(false);
+      return;
+    }
+    const scrollRoot = el.closest(".pma-assign-overlay-body") || null;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        const rootTop = entry.rootBounds ? entry.rootBounds.top : 0;
+        setIsInboxOutOfView(!entry.isIntersecting && entry.boundingClientRect.bottom < rootTop + 8);
+      },
+      { root: scrollRoot, threshold: 0 }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [noClient, displayedInbox.length, effectiveSubTab, outgoingsClient?.clientSheetId]);
+
+  // Close grid shortcuts popover on outside click or Escape
+  useEffect(() => {
+    if (!showGridHelpPopover) return;
+    const handleMouseDown = (e) => {
+      if (gridHelpRef.current && !gridHelpRef.current.contains(e.target)) {
+        setShowGridHelpPopover(false);
+      }
+    };
+    const handleKey = (e) => {
+      if (e.key === "Escape") setShowGridHelpPopover(false);
+    };
+    window.addEventListener("mousedown", handleMouseDown);
+    window.addEventListener("keydown", handleKey);
+    return () => {
+      window.removeEventListener("mousedown", handleMouseDown);
+      window.removeEventListener("keydown", handleKey);
+    };
+  }, [showGridHelpPopover]);
+
+  // Close cell overflow popover on outside click, Escape, or outer scroll
+  useEffect(() => {
+    if (!cellOverflowPopover) return;
+    const handleMouseDown = (e) => {
+      if (cellOverflowPopoverRef.current && cellOverflowPopoverRef.current.contains(e.target)) return;
+      setCellOverflowPopover(null);
+    };
+    const handleKey = (e) => {
+      if (e.key === "Escape") setCellOverflowPopover(null);
+    };
+    const handleScroll = (e) => {
+      if (cellOverflowPopoverRef.current && cellOverflowPopoverRef.current.contains(e.target)) return;
+      setCellOverflowPopover(null);
+    };
+    window.addEventListener("mousedown", handleMouseDown);
+    window.addEventListener("keydown", handleKey);
+    window.addEventListener("scroll", handleScroll, true);
+    return () => {
+      window.removeEventListener("mousedown", handleMouseDown);
+      window.removeEventListener("keydown", handleKey);
+      window.removeEventListener("scroll", handleScroll, true);
+    };
+  }, [cellOverflowPopover]);
+
+  useEffect(() => {
+    if (hasActiveSelection) {
+      setCellOverflowPopover(null);
+    }
+  }, [hasActiveSelection]);
 
   // Reset contractor grid interaction state on client switch
   useEffect(() => {
@@ -1332,6 +1492,8 @@ export default function OutgoingsView({
     setCopiedContractorCell(null);
     setContractorDragRange(null);
     setContractorContextMenu(null);
+    setCellOverflowPopover(null);
+    setShowGridHelpPopover(false);
     inlineEditCellRef.current = null;
     inlineEditValueRef.current = "";
     inlineEditCancelledRef.current = false;
@@ -2124,10 +2286,20 @@ export default function OutgoingsView({
         } else if (moveEvent.clientX < rect.left + 40) {
           scroller.scrollLeft -= 18;
         }
-        if (moveEvent.clientY > rect.bottom - 40) {
-          scroller.scrollTop += 18;
-        } else if (moveEvent.clientY < rect.top + 56) {
-          scroller.scrollTop -= 18;
+      }
+      const modalScroller = scroller?.closest(".pma-assign-overlay-body");
+      if (modalScroller) {
+        const mRect = modalScroller.getBoundingClientRect();
+        if (moveEvent.clientY > mRect.bottom - 48) {
+          modalScroller.scrollTop += 18;
+        } else if (moveEvent.clientY < mRect.top + 64) {
+          modalScroller.scrollTop -= 18;
+        }
+      } else if (typeof window !== "undefined") {
+        if (moveEvent.clientY > window.innerHeight - 48) {
+          window.scrollBy(0, 18);
+        } else if (moveEvent.clientY < 64) {
+          window.scrollBy(0, -18);
         }
       }
 
@@ -2800,6 +2972,37 @@ export default function OutgoingsView({
       })()}
 
       <style>{`
+        .pma-outgoings-table-wrap {
+          overflow-x: clip;
+          overflow-y: visible;
+        }
+        .pma-outgoings-table {
+          width: 100%;
+          min-width: 0;
+          table-layout: fixed;
+        }
+        .pma-outgoings-col-contractor {
+          width: 185px;
+        }
+        .pma-outgoings-col-month {
+          width: auto;
+        }
+        @media (max-width: 1024px) {
+          .pma-outgoings-table-wrap {
+            overflow-x: auto;
+            overflow-y: visible;
+            -webkit-overflow-scrolling: touch;
+          }
+          .pma-outgoings-table {
+            min-width: 980px;
+          }
+          .pma-outgoings-col-contractor {
+            width: 175px;
+          }
+          .pma-outgoings-col-month {
+            width: 115px;
+          }
+        }
         @media (max-width: 768px) {
           .pma-outgoings-inbox-grid {
             max-height: 185px;
@@ -2813,87 +3016,118 @@ export default function OutgoingsView({
         }
       `}</style>
 
-      {(selectedInboxAppIds.size > 0 || outgoingsPlacing) && (() => {
-        const selectedList = selectedInboxAppIds.size > 0
-          ? displayedInbox.filter(e => selectedInboxAppIds.has(e.appId))
-          : (outgoingsPlacing ? [outgoingsPlacing] : []);
-        const totalAmt = selectedList.reduce((s, e) => s + (e.amount || 0), 0);
-        return (
-          <div style={{
-            background: "#1a56db", color: "#fff", padding: "12px 20px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "10px", fontSize: "13px", borderRadius: "8px",
-            margin: isModalOverlay ? "12px 24px 0" : "0 20px 16px",
-            boxShadow: "0 4px 14px rgba(26,86,219,0.25)",
-            ...(isModalOverlay ? { position: "sticky", top: "8px", zIndex: 40 } : {})
-          }}>
-            <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-              <span style={{ fontWeight: "700", background: "rgba(255,255,255,0.2)", padding: "2px 8px", borderRadius: "10px" }}>
-                {selectedList.length} {selectedList.length === 1 ? "expense" : "expenses"} selected
-              </span>
-              <span>Total: <strong>£{totalAmt.toLocaleString("en-GB", { minimumFractionDigits: 2 })}</strong></span>
-              <span style={{ opacity: 0.9 }}>
-                {effectiveSubTab === "contractors"
-                  ? "· Click a contractor month to allocate all selected items"
-                  : "· Click an expense entry to allocate each item sequentially"}
-              </span>
-            </div>
-            <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-              {effectiveSubTab === "contractors" && totalMonthsCount > OUTGOINGS_WINDOW && (
-                <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", background: "rgba(255,255,255,0.14)", padding: "3px 8px", borderRadius: "6px" }}>
-                  <button
-                    type="button"
-                    disabled={!canScrollMonthsBack}
-                    onClick={() => shiftOutgoingsMonths(-1)}
-                    title="Previous month"
-                    aria-label="Previous month"
-                    style={{
-                      background: "rgba(255,255,255,0.18)",
-                      border: "none",
-                      color: "#ffffff",
-                      borderRadius: "4px",
-                      padding: "2px 8px",
-                      cursor: canScrollMonthsBack ? "pointer" : "not-allowed",
-                      opacity: canScrollMonthsBack ? 1 : 0.4,
-                      fontSize: "12px",
-                      fontWeight: "700",
-                    }}
-                  >
-                    ◀
-                  </button>
-                  <span style={{ fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>
-                    {visibleMonthRangeLabel}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={!canScrollMonthsForward}
-                    onClick={() => shiftOutgoingsMonths(1)}
-                    title="Next month"
-                    aria-label="Next month"
-                    style={{
-                      background: "rgba(255,255,255,0.18)",
-                      border: "none",
-                      color: "#ffffff",
-                      borderRadius: "4px",
-                      padding: "2px 8px",
-                      cursor: canScrollMonthsForward ? "pointer" : "not-allowed",
-                      opacity: canScrollMonthsForward ? 1 : 0.4,
-                      fontSize: "12px",
-                      fontWeight: "700",
-                    }}
-                  >
-                    ▶
-                  </button>
-                </div>
-              )}
-              <button type="button" onClick={clearInboxSelection}
-                style={{ background: "rgba(255,255,255,0.2)", border: "none", color: "#fff", borderRadius: "4px", padding: "5px 14px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}>
-                Cancel
-              </button>
-            </div>
-          </div>
-        );
-      })()}
-
       <div className="pma-page-container" style={{ width: "100%", maxWidth: "100%", margin: "0 auto", padding: isModalOverlay ? "16px 24px 32px" : "20px 32px 60px", boxSizing: "border-box" }}>
+        {hasActiveSelection && (() => {
+          const selectedList = selectedInboxAppIds.size > 0
+            ? displayedInbox.filter(e => selectedInboxAppIds.has(e.appId))
+            : (outgoingsPlacing ? [outgoingsPlacing] : []);
+          const totalAmt = selectedList.reduce((s, e) => s + (e.amount || 0), 0);
+          return (
+            <div
+              ref={selectionBarRef}
+              style={{
+                background: "#1a56db",
+                color: "#fff",
+                padding: "10px 16px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: "10px",
+                fontSize: "13px",
+                borderRadius: "8px",
+                margin: "0 0 12px",
+                boxShadow: "0 4px 14px rgba(26,86,219,0.25)",
+                position: "sticky",
+                top: "8px",
+                zIndex: 40,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                <span style={{ fontWeight: "700", background: "rgba(255,255,255,0.2)", padding: "2px 8px", borderRadius: "10px" }}>
+                  {selectedList.length} {selectedList.length === 1 ? "expense" : "expenses"} selected
+                </span>
+                <span>Total: <strong>£{totalAmt.toLocaleString("en-GB", { minimumFractionDigits: 2 })}</strong></span>
+                <span style={{ opacity: 0.9 }}>
+                  {effectiveSubTab === "contractors"
+                    ? "· Click a contractor month to allocate all selected items"
+                    : "· Click an expense entry to allocate each item sequentially"}
+                </span>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                {effectiveSubTab === "contractors" && totalMonthsCount > OUTGOINGS_WINDOW && (
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", background: "rgba(255,255,255,0.14)", padding: "3px 8px", borderRadius: "6px" }}>
+                    <button
+                      type="button"
+                      disabled={!canScrollMonthsBack}
+                      onClick={() => shiftOutgoingsMonths(-1)}
+                      title="Previous month"
+                      aria-label="Previous month"
+                      style={{
+                        background: "rgba(255,255,255,0.18)",
+                        border: "none",
+                        color: "#ffffff",
+                        borderRadius: "4px",
+                        padding: "2px 8px",
+                        cursor: canScrollMonthsBack ? "pointer" : "not-allowed",
+                        opacity: canScrollMonthsBack ? 1 : 0.4,
+                        fontSize: "12px",
+                        fontWeight: "700",
+                      }}
+                    >
+                      ◀
+                    </button>
+                    <span style={{ fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }}>
+                      {visibleMonthRangeLabel}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!canScrollMonthsForward}
+                      onClick={() => shiftOutgoingsMonths(1)}
+                      title="Next month"
+                      aria-label="Next month"
+                      style={{
+                        background: "rgba(255,255,255,0.18)",
+                        border: "none",
+                        color: "#ffffff",
+                        borderRadius: "4px",
+                        padding: "2px 8px",
+                        cursor: canScrollMonthsForward ? "pointer" : "not-allowed",
+                        opacity: canScrollMonthsForward ? 1 : 0.4,
+                        fontSize: "12px",
+                        fontWeight: "700",
+                      }}
+                    >
+                      ▶
+                    </button>
+                  </div>
+                )}
+                {isInboxOutOfView && displayedInbox.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => inboxSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}
+                    style={{
+                      background: "rgba(255,255,255,0.16)",
+                      border: "1px solid rgba(255,255,255,0.28)",
+                      color: "#fff",
+                      borderRadius: "4px",
+                      padding: "4px 10px",
+                      cursor: "pointer",
+                      fontSize: "12px",
+                      fontWeight: "600",
+                    }}
+                  >
+                    ↑ Inbox
+                  </button>
+                )}
+                <button type="button" onClick={clearInboxSelection}
+                  style={{ background: "rgba(255,255,255,0.2)", border: "none", color: "#fff", borderRadius: "4px", padding: "5px 14px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}>
+                  Cancel
+                </button>
+              </div>
+            </div>
+          );
+        })()}
         {!isModalOverlay && (
           <div
             style={{
@@ -2971,14 +3205,14 @@ export default function OutgoingsView({
               <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                 <button
                   className="triage-btn"
-                  disabled={outgoingsLoading || directCostsLoading}
+                  disabled={outgoingsLoading || directCostsLoading || contractorSaveStatus === "saving"}
                   onClick={() => {
                     loadOutgoings(outgoingsClient, true);
                     if (effectiveSubTab === "directCosts") {
                       loadDirectCostsJobs(outgoingsClient, directCostsShowAll, true);
                     }
                   }}
-                  style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 12px", display: "inline-flex", alignItems: "center", gap: "6px", opacity: (outgoingsLoading || directCostsLoading) ? 0.7 : 1 }}
+                  style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 12px", display: "inline-flex", alignItems: "center", gap: "6px", opacity: (outgoingsLoading || directCostsLoading || contractorSaveStatus === "saving") ? 0.7 : 1 }}
                   title={isAdmin ? "Refresh expenses from live sheets" : "Refresh expenses"}
                 >
                   {(outgoingsLoading || directCostsLoading) ? <><Spinner size={12} color="#475569" /> Refreshing...</> : "↻ Refresh"}
@@ -3054,8 +3288,18 @@ export default function OutgoingsView({
         )}
 
         {!noClient && (
-          <div style={{ background: "#fff", border: `1px solid ${displayedInbox.length > 0 ? "#ffc107" : "#e0e0e0"}`, borderRadius: "10px", padding: "14px 16px", marginBottom: "16px" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: displayedInbox.length > 0 ? "10px" : "0" }}>
+          <div
+            ref={inboxSectionRef}
+            style={{
+              background: "#fff",
+              border: `1px solid ${displayedInbox.length > 0 ? "#ffc107" : "#e0e0e0"}`,
+              borderRadius: "10px",
+              padding: "10px 14px",
+              marginBottom: "12px",
+              scrollMarginTop: "12px",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: displayedInbox.length > 0 ? "8px" : "0" }}>
               <div style={{ fontSize: "13px", fontWeight: "700", color: displayedInbox.length > 0 ? "#e65100" : "#888" }}>
                 {outgoingsInboxLoading && displayedInbox.length === 0 ? (
                   <span style={{ display: "inline-flex", alignItems: "center", gap: "8px", color: "#1d4ed8" }}>
@@ -3083,70 +3327,97 @@ export default function OutgoingsView({
               )}
             </div>
             {displayedInbox.length > 0 && (
-              <>
-                <div className="pma-outgoings-inbox-grid" style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
-                  {displayedInbox.map((exp, i) => {
-                    const isSelected = selectedInboxAppIds.has(exp.appId);
-                    const { vendor, description } = parseVendorAndDescription(exp);
-                    return (
-                      <div key={exp.appId || i} style={{ display: "flex", flexDirection: "column", gap: "3px", alignItems: "flex-start" }}>
-                        <div
-                          onClick={() => toggleInboxSelection(exp)}
-                          style={{
-                            background: isSelected ? "#eff6ff" : "#fff",
-                            border: `2px solid ${isSelected ? "#1a56db" : "#ffc107"}`,
-                            borderRadius: "7px", padding: "7px 10px", fontSize: "11px",
-                            cursor: "pointer", textAlign: "left", color: "#1e293b",
-                            transition: "background 0.1s, border-color 0.1s",
-                            display: "flex", flexDirection: "column", gap: "3px",
-                            userSelect: "none", width: "195px", boxSizing: "border-box"
-                          }}>
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "4px" }}>
-                            <div style={{ fontWeight: "700", fontSize: "12px", color: isSelected ? "#1a56db" : "#111827", lineHeight: "1.2", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-                              title={vendor}>
-                              {vendor}
-                            </div>
-                            <input type="checkbox" checked={isSelected} readOnly
-                              style={{ cursor: "pointer", accentColor: "#1a56db", margin: 0, width: "14px", height: "14px", flexShrink: 0 }} />
+              <div className="pma-outgoings-inbox-grid" style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                {displayedInbox.map((exp, i) => {
+                  const isSelected = selectedInboxAppIds.has(exp.appId);
+                  const { vendor, description } = parseVendorAndDescription(exp);
+                  return (
+                    <div
+                      key={exp.appId || i}
+                      onClick={() => toggleInboxSelection(exp)}
+                      style={{
+                        background: isSelected ? "#eff6ff" : "#fff",
+                        border: `${isSelected ? "2px" : "1.5px"} solid ${isSelected ? "#1a56db" : "#f59e0b"}`,
+                        borderRadius: "7px",
+                        padding: "6px 9px",
+                        fontSize: "11px",
+                        cursor: "pointer",
+                        textAlign: "left",
+                        color: "#1e293b",
+                        transition: "background 0.1s, border-color 0.1s",
+                        display: "flex",
+                        flexDirection: "column",
+                        justifyContent: "space-between",
+                        gap: "3px",
+                        userSelect: "none",
+                        flex: "0 1 220px",
+                        minWidth: "195px",
+                        maxWidth: "240px",
+                        boxSizing: "border-box",
+                      }}
+                    >
+                      <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}>
+                          <div style={{ fontWeight: "700", fontSize: "12px", color: isSelected ? "#1a56db" : "#111827", lineHeight: "1.2", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                            title={vendor}>
+                            {vendor}
                           </div>
+                          <input type="checkbox" checked={isSelected} readOnly
+                            style={{ cursor: "pointer", accentColor: "#1a56db", margin: 0, width: "13px", height: "13px", flexShrink: 0 }} />
+                        </div>
 
-                          {/* Item description tag if available and distinct */}
-                          {description && (
-                            <div style={{ fontSize: "10.5px", color: "#334155", background: isSelected ? "#dbeafe" : "#fef3c7", padding: "2px 5px", borderRadius: "3px", lineHeight: "1.25", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-                              title={description}>
-                              {description}
-                            </div>
-                          )}
+                        {description && (
+                          <div style={{ fontSize: "10.5px", color: "#334155", background: isSelected ? "#dbeafe" : "#fef3c7", padding: "1px 5px", borderRadius: "3px", lineHeight: "1.25", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                            title={description}>
+                            {description}
+                          </div>
+                        )}
 
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "1px", fontSize: "10.5px", color: "#4b5563" }}>
-                            <span style={{ fontWeight: "700", color: "#111827", fontSize: "11.5px" }}>
-                              £{(exp.amount || 0).toLocaleString("en-GB", { minimumFractionDigits: 2 })}
+                        {exp.reference && (
+                          <div style={{ fontSize: "9.5px", color: "#6b7280", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                            title={exp.reference}>
+                            Ref: {exp.reference}
+                          </div>
+                        )}
+                      </div>
+
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px", marginTop: "1px", fontSize: "10.5px", color: "#4b5563" }}>
+                        <div style={{ display: "flex", alignItems: "baseline", gap: "6px", minWidth: 0 }}>
+                          <span style={{ fontWeight: "700", color: "#111827", fontSize: "11.5px", whiteSpace: "nowrap" }}>
+                            £{(exp.amount || 0).toLocaleString("en-GB", { minimumFractionDigits: 2 })}
+                          </span>
+                          {exp.date && (
+                            <span style={{ fontSize: "10px", color: "#64748b", whiteSpace: "nowrap" }}>
+                              {toSheetDateFormat(exp.date)}
                             </span>
-                            <span>{exp.date ? toSheetDateFormat(exp.date) : ""}</span>
-                          </div>
-
-                          {exp.reference && (
-                            <div style={{ fontSize: "9.5px", color: "#6b7280", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                              Ref: {exp.reference}
-                            </div>
                           )}
-
-                          <div style={{ fontSize: "9.5px", color: isSelected ? "#1a56db" : "#9ca3af", fontWeight: isSelected ? "700" : "400" }}>
-                            {isSelected ? "✓ Selected to place" : "Click to select"}
-                          </div>
                         </div>
                         {!isPassThroughScreen && (
-                          <button onClick={e => { e.stopPropagation(); setOutgoingsNewVendor({ exp }); }}
+                          <button
+                            type="button"
+                            onClick={e => { e.stopPropagation(); setOutgoingsNewVendor({ exp }); }}
                             title="Create new vendor for this expense"
-                            style={{ fontSize: "9.5px", padding: "1px 6px", background: "#f0f0f0", border: "1px solid #ccc", borderRadius: "3px", cursor: "pointer", color: "#555", whiteSpace: "nowrap" }}>
-                            + New vendor
+                            style={{
+                              fontSize: "9.5px",
+                              fontWeight: 600,
+                              padding: "1px 6px",
+                              background: "#f8fafc",
+                              border: "1px solid #cbd5e1",
+                              borderRadius: "4px",
+                              cursor: "pointer",
+                              color: "#475569",
+                              whiteSpace: "nowrap",
+                              flexShrink: 0,
+                            }}
+                          >
+                            + Vendor
                           </button>
                         )}
                       </div>
-                    );
-                  })}
-                </div>
-              </>
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
         )}
@@ -3235,14 +3506,14 @@ export default function OutgoingsView({
                 <div style={{ display: "flex", alignItems: "center", gap: "8px", paddingBottom: "6px" }}>
                   <button
                     className="triage-btn"
-                    disabled={outgoingsLoading || directCostsLoading}
+                    disabled={outgoingsLoading || directCostsLoading || contractorSaveStatus === "saving"}
                     onClick={() => {
                       loadOutgoings(outgoingsClient, true);
                       if (effectiveSubTab === "directCosts") {
                         loadDirectCostsJobs(outgoingsClient, directCostsShowAll, true);
                       }
                     }}
-                    style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 12px", display: "inline-flex", alignItems: "center", gap: "6px", opacity: (outgoingsLoading || directCostsLoading) ? 0.7 : 1 }}
+                    style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 12px", display: "inline-flex", alignItems: "center", gap: "6px", opacity: (outgoingsLoading || directCostsLoading || contractorSaveStatus === "saving") ? 0.7 : 1 }}
                     title={isAdmin ? "Refresh expenses from live sheets" : "Refresh expenses"}
                   >
                     {(outgoingsLoading || directCostsLoading) ? <><Spinner size={12} color="#475569" /> Refreshing...</> : "↻ Refresh"}
@@ -3274,8 +3545,8 @@ export default function OutgoingsView({
                 justifyContent: "space-between",
                 flexWrap: "wrap",
                 gap: "10px",
-                marginBottom: "10px",
-                scrollMarginTop: (selectedInboxAppIds.size > 0 || outgoingsPlacing) ? "68px" : "10px",
+                marginBottom: "8px",
+                scrollMarginTop: hasActiveSelection ? `${stickyHeaderTop + 8}px` : "10px",
               }}
             >
               <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", flex: 1, minWidth: "260px" }}>
@@ -3489,34 +3760,41 @@ export default function OutgoingsView({
                     »
                   </button>
                 </div>
-                <button onClick={async () => { setOutgoingsLoading(true); await loadOutgoings(outgoingsClient, true); setOutgoingsLoading(false); }}
-                  disabled={outgoingsLoading || contractorSaveStatus === "saving"}
-                  style={{ padding: "5px 14px", background: outgoingsLoading ? "#e0e0e0" : "#f0f0f0", border: "1px solid #ccc", borderRadius: "5px", cursor: outgoingsLoading || contractorSaveStatus === "saving" ? "default" : "pointer", fontSize: "12px", display: "inline-flex", alignItems: "center", gap: "6px" }}>
-                  {outgoingsLoading ? <><Spinner size={12} color="#475569" /> Refreshing...</> : "↻ Refresh"}
-                </button>
               </div>
             </div>
 
-            {canEditContractors && (
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  flexWrap: "wrap",
-                  gap: "8px",
-                  marginBottom: "10px",
-                  padding: "7px 12px",
-                  background: "#f8fafc",
-                  border: "1px solid #e2e8f0",
-                  borderRadius: "6px",
-                  fontSize: "11.5px",
-                  color: "#475569",
-                }}
-              >
-                <span>
-                  Click a cell to select, double-click or press Enter to edit, Ctrl+C / Ctrl+V (or right-click) to copy amounts as placeholder entries, or drag the cell corner handle along a row or column.
-                </span>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: "8px",
+                marginBottom: "8px",
+                padding: "4px 2px",
+                fontSize: "11px",
+                color: "#475569",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                {CONTRACTOR_STATUS_LEGEND.map((item) => (
+                  <span key={item.label} style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11px", color: "#475569" }}>
+                    <span
+                      style={{
+                        width: "9px",
+                        height: "9px",
+                        borderRadius: "2px",
+                        background: item.bg,
+                        border: `1px solid ${item.border}`,
+                        display: "inline-block",
+                        flexShrink: 0,
+                      }}
+                    />
+                    <span>{item.label}</span>
+                  </span>
+                ))}
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                 {copiedContractorCell && (
                   <span
                     style={{
@@ -3552,30 +3830,82 @@ export default function OutgoingsView({
                     </button>
                   </span>
                 )}
+                {canEditContractors && (
+                  <div ref={gridHelpRef} style={{ position: "relative", display: "inline-flex" }}>
+                    <button
+                      type="button"
+                      onClick={() => setShowGridHelpPopover(v => !v)}
+                      aria-expanded={showGridHelpPopover}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "4px",
+                        padding: "2px 8px",
+                        borderRadius: "999px",
+                        border: `1px solid ${showGridHelpPopover ? "#93c5fd" : "#cbd5e1"}`,
+                        background: showGridHelpPopover ? "#eff6ff" : "#ffffff",
+                        color: showGridHelpPopover ? "#1d4ed8" : "#475569",
+                        fontSize: "11px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: "13px", height: "13px", borderRadius: "50%", background: "#e2e8f0", color: "#334155", fontSize: "9.5px", fontWeight: 700 }}>?</span>
+                      <span>Shortcuts</span>
+                    </button>
+                    {showGridHelpPopover && (
+                      <div
+                        style={{
+                          position: "absolute",
+                          right: 0,
+                          top: "calc(100% + 6px)",
+                          zIndex: 45,
+                          width: "300px",
+                          background: "#ffffff",
+                          border: "1px solid #cbd5e1",
+                          borderRadius: "8px",
+                          boxShadow: "0 12px 28px -6px rgba(15, 23, 42, 0.18), 0 4px 10px -2px rgba(15, 23, 42, 0.08)",
+                          padding: "10px 12px",
+                          color: "#334155",
+                          fontSize: "11.5px",
+                          lineHeight: 1.45,
+                        }}
+                      >
+                        <div style={{ fontWeight: 700, fontSize: "12px", color: "#0f172a", marginBottom: "6px" }}>
+                          Grid shortcuts
+                        </div>
+                        <ul style={{ margin: 0, paddingLeft: "15px", display: "flex", flexDirection: "column", gap: "4px" }}>
+                          <li>Click a cell to select and navigate with arrow keys.</li>
+                          <li>Type a number, double-click, or press Enter to edit.</li>
+                          <li>Use Ctrl+C / Ctrl+V or right-click to copy amounts as placeholder entries.</li>
+                          <li>Drag the cell corner handle along a row or column to fill.</li>
+                          <li>Use Ctrl+Z / Ctrl+Y to undo or redo edits.</li>
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
-            )}
+            </div>
 
             <div
               ref={contractorTableScrollRef}
+              className="pma-outgoings-table-wrap"
               style={{
-                overflowX: "auto",
-                overflowY: "auto",
-                maxHeight: isModalOverlay ? "max(280px, calc(92vh - 200px))" : "max(360px, calc(100vh - 140px))",
                 borderRadius: "8px",
                 border: "1px solid #e0e0e0",
                 position: "relative",
-                isolation: "isolate",
                 background: "#ffffff",
               }}
             >
-              <table style={{ borderCollapse: "separate", borderSpacing: 0, width: "100%", tableLayout: "fixed", minWidth: `${190 + OUTGOINGS_WINDOW * 160}px`, userSelect: contractorDragRange ? "none" : undefined }}>
+              <table className="pma-outgoings-table" style={{ borderCollapse: "separate", borderSpacing: 0, userSelect: contractorDragRange ? "none" : undefined }}>
                 <colgroup>
-                  <col style={{ width: "190px" }} />
-                  {visibleMonths.map(m => <col key={m.colLetter} style={{ width: "160px" }} />)}
+                  <col className="pma-outgoings-col-contractor" />
+                  {visibleMonths.map(m => <col key={m.colLetter} className="pma-outgoings-col-month" />)}
                 </colgroup>
-                <thead style={{ position: "sticky", top: 0, zIndex: 20 }}>
+                <thead style={{ position: "sticky", top: `${stickyHeaderTop}px`, zIndex: 20 }}>
                   <tr>
-                    <th style={{ padding: "9px 12px", background: "#f5f6fa", borderBottom: "2px solid #ddd", borderRight: "1px solid #e0e0e0", fontSize: "12px", fontWeight: "700", textAlign: "left", position: "sticky", top: 0, left: 0, zIndex: 30 }}>
+                    <th style={{ padding: "9px 12px", background: "#f5f6fa", borderBottom: "2px solid #ddd", borderRight: "1px solid #e0e0e0", borderTopLeftRadius: "7px", boxShadow: "0 1px 0 #cbd5e1", fontSize: "12px", fontWeight: "700", textAlign: "left", position: "sticky", top: `${stickyHeaderTop}px`, left: 0, zIndex: 30 }}>
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
                         <span>Contractor</span>
                         {totalMonthsCount > OUTGOINGS_WINDOW && (
@@ -3639,7 +3969,7 @@ export default function OutgoingsView({
                       const showLeftArrow = totalMonthsCount > OUTGOINGS_WINDOW && monthIdx === 0;
                       const showRightArrow = totalMonthsCount > OUTGOINGS_WINDOW && monthIdx === visibleMonths.length - 1;
                       return (
-                        <th key={m.colLetter} style={{ padding: "9px 8px", background: isCurr ? "#e8f0fe" : "#f5f6fa", borderBottom: "2px solid #ddd", borderRight: monthIdx === visibleMonths.length - 1 ? "none" : "1px solid #e0e0e0", fontSize: "12px", fontWeight: "700", textAlign: "center", color: isCurr ? "#1a56db" : "#444", position: "sticky", top: 0, zIndex: 20 }}>
+                        <th key={m.colLetter} style={{ padding: "9px 8px", background: isCurr ? "#e8f0fe" : "#f5f6fa", borderBottom: "2px solid #ddd", borderRight: monthIdx === visibleMonths.length - 1 ? "none" : "1px solid #e0e0e0", borderTopRightRadius: monthIdx === visibleMonths.length - 1 ? "7px" : undefined, boxShadow: "0 1px 0 #cbd5e1", fontSize: "12px", fontWeight: "700", textAlign: "center", color: isCurr ? "#1a56db" : "#444", position: "sticky", top: `${stickyHeaderTop}px`, zIndex: 20 }}>
                           <div style={{ display: "flex", alignItems: "center", justifyContent: (showLeftArrow || showRightArrow) ? "space-between" : "center", gap: "4px" }}>
                             {showLeftArrow ? (
                               <button
@@ -3886,8 +4216,8 @@ export default function OutgoingsView({
                               });
                             }}
                             style={{
-                              padding: "6px 8px", borderBottom: "1px solid #eee", borderRight: monthIdx === visibleMonths.length - 1 ? "none" : "1px solid #e0e0e0", verticalAlign: "top",
-                              cursor: isTarget ? "pointer" : "cell", minHeight: "52px", position: "relative",
+                              padding: "5px 6px", borderBottom: "1px solid #eee", borderRight: monthIdx === visibleMonths.length - 1 ? "none" : "1px solid #e0e0e0", verticalAlign: "top",
+                              cursor: isTarget ? "pointer" : "cell", minHeight: "48px", position: "relative",
                               background: baseBg,
                               boxShadow: cellBoxShadow,
                               outline: isTarget ? "2px dashed #1a56db" : "none", outlineOffset: "-2px",
@@ -3964,26 +4294,178 @@ export default function OutgoingsView({
                                 }}
                               />
                             ) : !isEmpty ? (
-                              <>
-                                <div style={{ fontWeight: "700", fontSize: "12px", color: "#1a56db", marginBottom: "3px" }}>
-                                  £{total.toLocaleString("en-GB", { minimumFractionDigits: 2 })}
-                                </div>
-                                {realBlocks.map((b, bi) => {
-                                  const sc = getStatusColour(b.status);
-                                  return (
-                                    <div key={bi}
-                                      style={{ fontSize: "10px", background: sc.bg, border: `1px solid ${sc.border}`, borderRadius: "3px", padding: "2px 5px", marginBottom: "2px", color: sc.text, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                                      £{parseFloat(b.amount).toLocaleString("en-GB", { minimumFractionDigits: 0 })}{b.status ? ` · ${b.status}` : ""}{
-                                        !isPlaceholderExpense(b.appId) &&
-                                          (outgoingsData?.months || []).some(mo =>
-                                            mo.colLetter !== m.colLetter &&
-                                            (contractor.cells[mo.colLetter]?.blocks || []).some(ob => ob.appId === b.appId)
-                                          ) ? " (split)" : ""
-                                      }
+                              realBlocks.length === 1 ? (() => {
+                                const b = realBlocks[0];
+                                const sc = getStatusColour(b.status);
+                                const isSplit = isBlockSplitAcrossMonths(b, contractor, m.colLetter, outgoingsData?.months);
+                                const statusLabel = getBlockStatusLabel(b);
+                                const fullTooltip = `${formatCompactChipAmount(b.amount)} · ${b.status || statusLabel}${b.description ? ` · ${b.description}` : ""}${isSplit ? " (split)" : ""}`;
+                                return (
+                                  <>
+                                    <div style={{ fontWeight: "700", fontSize: "12px", lineHeight: 1.25, color: "#1a56db", marginBottom: "3px" }}>
+                                      £{total.toLocaleString("en-GB", { minimumFractionDigits: 2 })}
                                     </div>
-                                  );
-                                })}
-                              </>
+                                    <div
+                                      title={fullTooltip}
+                                      style={{
+                                        display: "inline-flex",
+                                        alignItems: "center",
+                                        gap: "3px",
+                                        maxWidth: "100%",
+                                        fontSize: "10px",
+                                        fontWeight: 600,
+                                        lineHeight: 1.35,
+                                        background: sc.bg,
+                                        border: `1px solid ${sc.border}`,
+                                        borderRadius: "3px",
+                                        padding: "1px 5px",
+                                        color: sc.text,
+                                        whiteSpace: "nowrap",
+                                        overflow: "hidden",
+                                        textOverflow: "ellipsis",
+                                      }}
+                                    >
+                                      <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{statusLabel}</span>
+                                      {isSplit && (
+                                        <svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, opacity: 0.85 }} aria-label="Split across months">
+                                          <path d="M10 3h3v3" />
+                                          <path d="M10 13h3v-3" />
+                                          <path d="M3 8h4l3-4h3" />
+                                          <path d="M7 8l3 4h3" />
+                                        </svg>
+                                      )}
+                                    </div>
+                                  </>
+                                );
+                              })() : (() => {
+                                const visibleBlocks = realBlocks.length > 4 ? realBlocks.slice(0, 3) : realBlocks;
+                                const hiddenBlocks = realBlocks.length > 4 ? realBlocks.slice(3) : [];
+                                const hiddenCount = hiddenBlocks.length;
+                                const hiddenSummary = hiddenBlocks
+                                  .slice(0, 3)
+                                  .map(hb => `${formatCompactChipAmount(hb.amount)} (${getBlockStatusLabel(hb)})`)
+                                  .join(", ") + (hiddenBlocks.length > 3 ? ", ..." : "");
+                                return (
+                                  <>
+                                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "4px", marginBottom: "3px" }}>
+                                      <span style={{ fontWeight: "700", fontSize: "12px", lineHeight: 1.25, color: "#1a56db" }}>
+                                        £{total.toLocaleString("en-GB", { minimumFractionDigits: 2 })}
+                                      </span>
+                                      {realBlocks.length > 4 && (
+                                        <span
+                                          style={{
+                                            fontSize: "9.5px",
+                                            fontWeight: 600,
+                                            color: "#64748b",
+                                            background: "#f1f5f9",
+                                            borderRadius: "999px",
+                                            padding: "0 5px",
+                                            lineHeight: 1.4,
+                                            flexShrink: 0,
+                                          }}
+                                          title={`${realBlocks.length} items in this month`}
+                                        >
+                                          {realBlocks.length}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "3px" }}>
+                                      {visibleBlocks.map((b, bi) => {
+                                        const sc = getStatusColour(b.status);
+                                        const isSplit = isBlockSplitAcrossMonths(b, contractor, m.colLetter, outgoingsData?.months);
+                                        const statusLabel = getBlockStatusLabel(b);
+                                        const chipTooltip = `${formatCompactChipAmount(b.amount)} · ${b.status || statusLabel}${b.description ? ` · ${b.description}` : ""}${isSplit ? " (split)" : ""}`;
+                                        return (
+                                          <div
+                                            key={bi}
+                                            title={chipTooltip}
+                                            style={{
+                                              fontSize: "10px",
+                                              fontWeight: 600,
+                                              lineHeight: 1.35,
+                                              background: sc.bg,
+                                              border: `1px solid ${sc.border}`,
+                                              borderRadius: "3px",
+                                              padding: "1px 4px",
+                                              color: sc.text,
+                                              display: "flex",
+                                              alignItems: "center",
+                                              justifyContent: "center",
+                                              gap: "2px",
+                                              whiteSpace: "nowrap",
+                                              overflow: "hidden",
+                                              textOverflow: "ellipsis",
+                                            }}
+                                          >
+                                            <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                                              {formatCompactChipAmount(b.amount)}
+                                            </span>
+                                            {isSplit && (
+                                              <svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, opacity: 0.85 }} aria-label="Split across months">
+                                                <path d="M10 3h3v3" />
+                                                <path d="M10 13h3v-3" />
+                                                <path d="M3 8h4l3-4h3" />
+                                                <path d="M7 8l3 4h3" />
+                                              </svg>
+                                            )}
+                                          </div>
+                                        );
+                                      })}
+                                      {hiddenCount > 0 && (
+                                        <button
+                                          type="button"
+                                          title={`${hiddenCount} more item${hiddenCount === 1 ? "" : "s"}: ${hiddenSummary} — Click to view all`}
+                                          onClick={(e) => {
+                                            if (isTarget) return;
+                                            e.stopPropagation();
+                                            const rect = e.currentTarget.getBoundingClientRect();
+                                            const popW = 290;
+                                            const popH = 320;
+                                            const x = typeof window !== "undefined" ? Math.min(Math.max(8, rect.left), window.innerWidth - popW - 8) : rect.left;
+                                            const y = typeof window !== "undefined"
+                                              ? (rect.bottom + 6 + popH > window.innerHeight ? Math.max(8, rect.top - popH - 6) : rect.bottom + 6)
+                                              : rect.bottom + 6;
+                                            setContractorContextMenu(null);
+                                            setActiveContractorCell({ sheetRow: contractor.sheetRow, colLetter: m.colLetter });
+                                            setCellOverflowPopover({
+                                              x,
+                                              y,
+                                              contractor,
+                                              monthObj: m,
+                                              realBlocks,
+                                              total,
+                                              topNote: cell.topNote || "",
+                                            });
+                                          }}
+                                          onDoubleClick={(e) => {
+                                            if (isTarget) return;
+                                            e.stopPropagation();
+                                            setCellOverflowPopover(null);
+                                            handleCellDoubleClick();
+                                          }}
+                                          style={{
+                                            fontSize: "10px",
+                                            fontWeight: 700,
+                                            lineHeight: 1.35,
+                                            background: "#eff6ff",
+                                            border: "1px solid #93c5fd",
+                                            borderRadius: "3px",
+                                            padding: "1px 3px",
+                                            color: "#1d4ed8",
+                                            cursor: isTarget ? "pointer" : "pointer",
+                                            whiteSpace: "nowrap",
+                                            overflow: "hidden",
+                                            textOverflow: "ellipsis",
+                                            textAlign: "center",
+                                          }}
+                                        >
+                                          +{hiddenCount} more
+                                        </button>
+                                      )}
+                                    </div>
+                                  </>
+                                );
+                              })()
                             ) : (
                               <div style={{ color: isTarget ? "#1a56db" : "#d0d0d0", fontSize: "18px", textAlign: "center", paddingTop: "4px" }}>{isTarget ? "+" : "+"}</div>
                             )}
@@ -4074,6 +4556,7 @@ export default function OutgoingsView({
                           borderTop: "2px solid #cbd5e1",
                           borderBottom: "none",
                           borderRight: "1px solid #e0e0e0",
+                          borderBottomLeftRadius: "7px",
                           background: "#f8fafc",
                           position: "sticky",
                           left: 0,
@@ -4192,6 +4675,7 @@ export default function OutgoingsView({
                                 borderTop: "2px solid #cbd5e1",
                                 borderBottom: "none",
                                 borderRight: monthIdx === visibleMonths.length - 1 ? "none" : "1px solid #e0e0e0",
+                                borderBottomRightRadius: monthIdx === visibleMonths.length - 1 ? "7px" : undefined,
                                 background: isCosZeroTarget ? "#f8fafc" : (isCurr ? "#f1f5f9" : "#f8fafc"),
                                 verticalAlign: "middle",
                                 opacity: isCosZeroTarget ? 0.6 : 1,
@@ -4260,6 +4744,44 @@ export default function OutgoingsView({
                 </tbody>
               </table>
             </div>
+            {isInboxOutOfView && displayedInbox.length > 0 && !hasActiveSelection && (
+              <div
+                style={{
+                  position: "sticky",
+                  bottom: "16px",
+                  zIndex: 35,
+                  height: 0,
+                  overflow: "visible",
+                  display: "flex",
+                  justifyContent: "flex-end",
+                  pointerEvents: "none",
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => inboxSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}
+                  style={{
+                    pointerEvents: "auto",
+                    transform: "translateY(-100%)",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    padding: "8px 14px",
+                    borderRadius: "999px",
+                    border: "1px solid #fbbf24",
+                    background: "#fffbeb",
+                    color: "#92400e",
+                    fontSize: "12px",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    boxShadow: "0 8px 20px -4px rgba(15, 23, 42, 0.2), 0 2px 6px rgba(245, 158, 11, 0.25)",
+                  }}
+                >
+                  <span>↑</span>
+                  <span>Unmatched expenses ({displayedInbox.length})</span>
+                </button>
+              </div>
+            )}
           </>
         )}
 
@@ -5113,6 +5635,146 @@ export default function OutgoingsView({
           </>
         )}
       </div>
+
+      {/* ── CELL OVERFLOW BREAKDOWN POPOVER (+N MORE) ── */}
+      {cellOverflowPopover && (
+        <div
+          ref={cellOverflowPopoverRef}
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: "fixed",
+            top: `${cellOverflowPopover.y}px`,
+            left: `${cellOverflowPopover.x}px`,
+            zIndex: 3050,
+            width: "290px",
+            background: "#ffffff",
+            border: "1px solid #cbd5e1",
+            borderRadius: "10px",
+            boxShadow: "0 16px 36px -8px rgba(15, 23, 42, 0.24), 0 4px 12px -2px rgba(15, 23, 42, 0.08)",
+            overflow: "hidden",
+            fontSize: "12px",
+            color: "#1e293b",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "8px",
+              padding: "10px 12px",
+              background: "#f8fafc",
+              borderBottom: "1px solid #e2e8f0",
+            }}
+          >
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontWeight: 700, fontSize: "12.5px", color: "#0f172a", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {cellOverflowPopover.contractor?.name} · {fmtMonthLabel(cellOverflowPopover.monthObj?.isoMonth || cellOverflowPopover.monthObj?.label)}
+              </div>
+              <div style={{ fontSize: "11px", color: "#1a56db", fontWeight: 700, marginTop: "1px" }}>
+                Total: £{(cellOverflowPopover.total || 0).toLocaleString("en-GB", { minimumFractionDigits: 2 })} ({cellOverflowPopover.realBlocks?.length || 0} items)
+              </div>
+            </div>
+            <button
+              type="button"
+              aria-label="Close breakdown"
+              onClick={() => setCellOverflowPopover(null)}
+              style={{
+                width: "24px",
+                height: "24px",
+                borderRadius: "6px",
+                border: "1px solid #cbd5e1",
+                background: "#ffffff",
+                color: "#475569",
+                fontSize: "14px",
+                lineHeight: 1,
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: "pointer",
+                flexShrink: 0,
+              }}
+            >
+              ×
+            </button>
+          </div>
+          <div style={{ maxHeight: "220px", overflowY: "auto", padding: "8px 10px", display: "flex", flexDirection: "column", gap: "6px" }}>
+            {(cellOverflowPopover.realBlocks || []).map((b, idx) => {
+              const sc = getStatusColour(b.status);
+              const statusLabel = getBlockStatusLabel(b);
+              const isSplit = isBlockSplitAcrossMonths(b, cellOverflowPopover.contractor, cellOverflowPopover.monthObj?.colLetter, outgoingsData?.months);
+              const amtNum = parseFloat(b.amount) || 0;
+              return (
+                <div
+                  key={b.appId || idx}
+                  style={{
+                    padding: "6px 8px",
+                    borderRadius: "6px",
+                    border: "1px solid #e2e8f0",
+                    background: "#ffffff",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "2px",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
+                    <span style={{ fontWeight: 700, fontSize: "12px", color: "#0f172a" }}>
+                      £{amtNum.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      {isSplit && <span style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b", marginLeft: "4px" }}>(split)</span>}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: "10px",
+                        fontWeight: 600,
+                        padding: "1px 6px",
+                        borderRadius: "4px",
+                        background: sc.bg,
+                        border: `1px solid ${sc.border}`,
+                        color: sc.text,
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {b.status || statusLabel}
+                    </span>
+                  </div>
+                  {b.description && (
+                    <div style={{ fontSize: "11px", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={b.description}>
+                      {b.description}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <div style={{ padding: "8px 10px", borderTop: "1px solid #e2e8f0", background: "#f8fafc", display: "flex", justifyContent: "flex-end" }}>
+            <button
+              type="button"
+              onClick={() => {
+                const target = cellOverflowPopover;
+                setCellOverflowPopover(null);
+                setOutgoingsEditCell({
+                  contractor: target.contractor,
+                  colLetter: target.monthObj.colLetter,
+                  monthLabel: target.monthObj.label,
+                  topNote: target.topNote || "",
+                });
+              }}
+              style={{
+                padding: "5px 12px",
+                fontSize: "11.5px",
+                fontWeight: 600,
+                background: "#0066cc",
+                color: "#ffffff",
+                border: "none",
+                borderRadius: "5px",
+                cursor: "pointer",
+              }}
+            >
+              Edit all items
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* ── CONTRACTOR CELL RIGHT-CLICK CONTEXT MENU ── */}
       {contractorContextMenu && (

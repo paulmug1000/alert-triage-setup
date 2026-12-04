@@ -330,6 +330,22 @@ export function isSafetyAbortExecLogSummary(summary) {
 const CIRCUIT_BREAKER_LOOKBACK_MS = 24 * 3600 * 1000;
 const NON_CLEAN_EXEC_SUMMARY_RE =
   /(?:^|[\s|:;(])(?:error\s*[:\-]|failed\b|sync paused\b|paused\b|blocked\b|abort(?:ed|ing)?\b|circuit breaker\b|collapsed\b|fail-closed\b)|\bwith\s+errors?\b|\berror\s+during\s+run\b/i;
+const TRANSIENT_BRIDGE_NON_TRANSIENT_RE =
+  /circuit breaker|row-shift|permission|unauthorized|forbidden|\b40[0134]\b/i;
+const TRANSIENT_BRIDGE_NETWORK_RE =
+  /getaddrinfo|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|socket hang up|network timeout|timed out|fetch failed|rate limit|quota exceeded|\b(?:429|500|502|503|504)\b|backendError|service unavailable/i;
+
+/**
+ * Returns true when a bridge error string represents a transient network, DNS,
+ * timeout, or upstream 429/5xx glitch rather than a permanent permission, config,
+ * or structural integrity error.
+ */
+export function isTransientBridgeNetworkError_(errMsg) {
+  const s = String(errMsg || "").trim();
+  if (!s) return false;
+  if (TRANSIENT_BRIDGE_NON_TRANSIENT_RE.test(s)) return false;
+  return TRANSIENT_BRIDGE_NETWORK_RE.test(s);
+}
 
 function isTestWatchdogClient_(clientName) {
   return /^apptest$/i.test(String(clientName || "").trim());
@@ -1583,18 +1599,24 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
   // 8. Row-alignment drift, orphan child rows & Drive version lag
   const driftClients = Array.isArray(integrityTelemetry?.driftClients) ? integrityTelemetry.driftClients : [];
   const liveBridgeErrors = [];
+  let hasNonTransientBridgeError = false;
   for (const c of clientsRes?.data || []) {
     const key = String(c?.client_name || "").trim().toLowerCase();
     if (!key || !liveClientNames.has(key)) continue;
     const lastErr = String(c?.metadata?.sheet_bridge_state?.lastError || "").trim();
-    if (lastErr) liveBridgeErrors.push(`${c.client_name}: ${lastErr.slice(0, 120)}`);
+    if (lastErr) {
+      liveBridgeErrors.push(`${c.client_name}: ${lastErr.slice(0, 120)}`);
+      if (!isTransientBridgeNetworkError_(lastErr)) {
+        hasNonTransientBridgeError = true;
+      }
+    }
   }
   if (driftClients.length > 0 || liveBridgeErrors.length > 0) {
     const hasCritDrift =
       liveBridgeErrors.some((e) => /circuit breaker|row-shift/i.test(e)) ||
       driftClients.some((d) => d.dupCoords > 0 || d.orphanCount > 0);
     const hasStructuralDriftOrError =
-      liveBridgeErrors.length > 0 ||
+      hasNonTransientBridgeError ||
       driftClients.some((d) => d.dupCoords > 0 || d.orphanCount > 0 || d.layoutMismatchCount > 0);
     const parts = [];
     if (driftClients.length > 0) {

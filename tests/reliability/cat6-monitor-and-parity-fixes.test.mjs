@@ -32,6 +32,7 @@ const { synthesizeMonthlyGrid } = await import("../../services/calcEngine/jobCal
 const { recalculateClientPureRelational } = await import("../../services/calcEngine/pureRelationalCalcEngine.js");
 const {
   isSafetyAbortExecLogSummary,
+  isTransientBridgeNetworkError_,
   filterActiveCircuitBreakerTrips_,
   filterActiveSafetyAbortExecLogs_,
 } = await import("../../services/systemHealthWatchdog.js");
@@ -1362,4 +1363,22 @@ test("17. filterActiveSafetyAbortExecLogs_ deduplicates to latest run per (clien
 
   assert.equal(active.length, 1);
   assert.equal(active[0].client_name, "Eleven");
+});
+
+test("18. isTransientBridgeNetworkError_ debounces transient DNS/network/5xx bridge errors while preserving immediate structural/auth errors", () => {
+  assert.equal(
+    isTransientBridgeNetworkError_(
+      "request to https://www.googleapis.com/drive/v3/files/11qTHv61xNN1UzqfStQuyS9-buGptz3xbdvn6YbH6M0A?fields=version%2CmodifiedTime%2ClastModifyingUser%28emailAddress%2CdisplayName%29&supportsAllDrives=true failed, reason: getaddrinfo ENOTFOUND www.googleapis.com"
+    ),
+    true
+  );
+  assert.equal(isTransientBridgeNetworkError_("read ECONNRESET"), true);
+  assert.equal(isTransientBridgeNetworkError_("connect ETIMEDOUT 142.250.187.202:443"), true);
+  assert.equal(isTransientBridgeNetworkError_("Google Sheets API HTTP 503 service unavailable"), true);
+  assert.equal(isTransientBridgeNetworkError_("429 rate limit exceeded"), true);
+
+  assert.equal(isTransientBridgeNetworkError_("Row-shift circuit breaker tripped on Confirmed"), false);
+  assert.equal(isTransientBridgeNetworkError_("HTTP 403 Forbidden: permission denied"), false);
+  assert.equal(isTransientBridgeNetworkError_("Invalid range: Outgoings!A1:Z999"), false);
+  assert.equal(isTransientBridgeNetworkError_(""), false);
 });

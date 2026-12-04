@@ -672,7 +672,7 @@ export function lookupInvFromAppMeta(metaIndex, invoiceNo) {
 const INV_DETAIL_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const INV_DETAIL_MONTHS_MAP = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
 
-function formatInvDetailDate_(rawVal) {
+export function formatInvDetailDate_(rawVal) {
   if (rawVal === undefined || rawVal === null || rawVal === "") return "";
   if (typeof rawVal === "number" && rawVal > 20000 && rawVal < 90000) {
     const utc = new Date(Math.round((rawVal - 25569) * 86400 * 1000));

@@ -38,6 +38,7 @@ import {
 import { provisionRetainerScheduleInBackground } from "./retainers.js";
 import { applyAlertRemovalToTriageData, prunePrecomputedInBackground_, scheduleWaitUntil_, reopenUnassignedAlertsInMemory } from "./alertState.js";
 import { getToleranceValues } from "./sharedHelpers.js";
+import { toSerialOrNull } from "./gasRuntime/masterFormulaEngine.js";
 import { redisClient } from "./redisClient.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import {
@@ -1830,7 +1831,11 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
     });
     if (directCellRes?.handled) {
       if (directCellRes.statusCode && !directCellRes.success) {
-        return res.status(directCellRes.statusCode).json({ success: false, error: directCellRes.error });
+        const isAdminCallerErr = Boolean(req.isSystemAuthorized || acceptDirectSessionUser?.isAdmin);
+        const errText = isAdminCallerErr
+          ? directCellRes.error
+          : sanitizeSpreadsheetTerms(directCellRes.error);
+        return res.status(directCellRes.statusCode).json({ success: false, error: errText });
       }
       if (directCellRes.writeTab === "Outgoings" && alert.masterSheetId) {
         const pullPromise = handleFireOutgoingsPull({
@@ -2089,7 +2094,8 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
             const currentRevenue = String(currentRow[32] || "").trim(); // AG = index 32
             const currentStart = String(currentRow[37] || "").trim(); // AL = index 37
 
-            // Expected revenue and start date from the option
+            // Expected customer, revenue and start date from the option
+            const expectedCustomer = String(option.matchingDetails?.unmatchedJobSummary?.clientName || "").trim().toLowerCase();
             const expectedRevenue = String(option.matchingDetails?.unmatchedJobSummary?.revenue || "").trim();
             const expectedStart = String(option.matchingDetails?.unmatchedJobSummary?.startDate || "").trim();
             const parseRevNum = (v) => {
@@ -2098,25 +2104,38 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
               const n = parseFloat(s);
               return Number.isFinite(n) ? n : null;
             };
+            const datesMatch_ = (a, b) => {
+              const sa = String(a ?? "").trim();
+              const sb = String(b ?? "").trim();
+              if (!sa || !sb) return true;
+              if (sa.toLowerCase() === sb.toLowerCase()) return true;
+              const na = toSerialOrNull(sa);
+              const nb = toSerialOrNull(sb);
+              return na !== null && nb !== null && Math.floor(na) === Math.floor(nb);
+            };
             const expectedRevNum = parseRevNum(expectedRevenue);
 
-            const jobMatches = (r, { requireParentFields = false } = {}) => {
+            const jobMatches = (r, { requireParentFields = false, ignoreRevenue = false, requireCustomerIfAvailable = false } = {}) => {
+              const rClient = String(r[0] || "").trim().toLowerCase();
               const rJob = String(r[1] || "").trim().toLowerCase();
               const rRevenue = String(r[32] || "").trim();
               const rStart = String(r[37] || "").trim();
               if (rJob !== expectedJobName) return false;
-              if (expectedRevNum !== null && Math.abs(expectedRevNum) > 0.001) {
-                const rRevNum = parseRevNum(rRevenue);
-                if (rRevNum !== null) {
-                  if (Math.abs(rRevNum - expectedRevNum) > 0.01) return false;
-                } else if (requireParentFields) {
-                  return false;
+              if (requireCustomerIfAvailable && expectedCustomer && rClient && rClient !== expectedCustomer) return false;
+              if (!ignoreRevenue) {
+                if (expectedRevNum !== null) {
+                  const rRevNum = parseRevNum(rRevenue);
+                  if (rRevNum !== null) {
+                    if (Math.abs(rRevNum - expectedRevNum) > 0.01) return false;
+                  } else if (requireParentFields) {
+                    return false;
+                  }
+                } else if (expectedRevenue) {
+                  if (rRevenue && rRevenue.toLowerCase() !== expectedRevenue.toLowerCase()) return false;
+                  if (requireParentFields && !rRevenue) return false;
                 }
-              } else if (expectedRevenue) {
-                if (rRevenue && rRevenue.toLowerCase() !== expectedRevenue.toLowerCase()) return false;
-                if (requireParentFields && !rRevenue) return false;
               }
-              if (expectedStart && rStart && rStart !== expectedStart) return false;
+              if (expectedStart && rStart && !datesMatch_(rStart, expectedStart)) return false;
               if (requireParentFields && expectedStart && !rStart) return false;
               return true;
             };
@@ -2142,22 +2161,44 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
                 }
               }
               if (foundRow === -1) {
+                // Safe revenue-drift fallback: first check expected row, then unique match across verifyRows
+                if (jobMatches(currentRow, { requireParentFields: false, ignoreRevenue: true, requireCustomerIfAvailable: true })) {
+                  foundRow = expectedRow;
+                } else {
+                  const driftRows = [];
+                  for (let i = 0; i < verifyRows.length; i++) {
+                    if (jobMatches(verifyRows[i], { requireParentFields: true, ignoreRevenue: true, requireCustomerIfAvailable: true })) {
+                      driftRows.push(i + 1);
+                    }
+                  }
+                  if (driftRows.length === 1) {
+                    foundRow = driftRows[0];
+                  }
+                }
+              }
+              if (foundRow === -1) {
                 // Log nearby rows to help diagnose format mismatches
                 for (let i = Math.max(0, expectedRow - 3); i < Math.min(verifyRows.length, expectedRow + 3); i++) {
                   const r = verifyRows[i] || [];
                   console.log(`  Nearby row ${i + 1}: client="${String(r[0] || "").trim()}" job="${String(r[1] || "").trim()}" revenue="${String(r[32] || "").trim()}" start="${String(r[37] || "").trim()}"`);
                 }
+                const isAdminCaller = Boolean(req.isSystemAuthorized || acceptDirectSessionUser?.isAdmin);
+                const rawNotFoundErr = `Job "${option.jobName || expectedJobName}" could not be found in the ${verifyTab} tab. Please click "Re-run analysis" or go back to the alert list and reopen this alert to refresh before accepting.`;
                 return res.status(409).json({
                   success: false,
-                  error: `Job "${option.jobName || expectedJobName}" could not be found in the ${verifyTab} tab. Please go back to the alert list and click this alert again to refresh the analysis before accepting.`,
+                  error: isAdminCaller ? rawNotFoundErr : sanitizeSpreadsheetTerms(rawNotFoundErr),
                 });
               }
               const rowShift = foundRow - expectedRow;
-              console.log(`  ⚠️ Row shift detected for "${expectedJobName}": was row ${expectedRow}, now row ${foundRow} (shift: ${rowShift > 0 ? "+" : ""}${rowShift})`);
-              for (const update of cellUpdates) {
-                update.cell = update.cell.replace(/^([A-Z]+)(\d+)$/, (_, col, row) =>
-                  `${col}${parseInt(row, 10) + rowShift}`
-                );
+              if (rowShift !== 0) {
+                console.log(`  ⚠️ Row shift detected for "${expectedJobName}": was row ${expectedRow}, now row ${foundRow} (shift: ${rowShift > 0 ? "+" : ""}${rowShift})`);
+                for (const update of cellUpdates) {
+                  update.cell = update.cell.replace(/^([A-Z]+)(\d+)$/, (_, col, row) =>
+                    `${col}${parseInt(row, 10) + rowShift}`
+                  );
+                }
+              } else {
+                console.log(`  ✓ Job "${expectedJobName}" confirmed at row ${expectedRow} in ${verifyTab} (after revenue drift check)`);
               }
             } else {
               console.log(`  ✓ Job "${expectedJobName}" confirmed at row ${expectedRow} in ${verifyTab}`);

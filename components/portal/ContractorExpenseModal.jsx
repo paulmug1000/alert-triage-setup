@@ -5,6 +5,7 @@ import { isPlaceholderExpense, toSheetDateFormat, toInputDateFormat, isValidDate
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildContractorBillNoteKey, buildContractorCellNoteKey } from "../../utils/pulseNotesKeys";
+import { ExpenseDetailsContent } from "../ExpenseDetailsModal";
 
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -71,12 +72,14 @@ export default function ContractorExpenseModal({
   const [isSaving, setIsSaving] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [viewingDetails, setViewingDetails] = useState(false);
   const [error, setError] = useState(null);
   const { openNotes, getEntitySummary } = usePulseNotes();
 
   React.useEffect(() => {
     if (isOpen) {
       setConfirmingDelete(false);
+      setViewingDetails(false);
     }
     if (isOpen && contractor) {
       const defaults = computeDefaultContractorDates(
@@ -105,6 +108,7 @@ export default function ContractorExpenseModal({
   const isPaid = !isNew && String(item?.status || "").toLowerCase() === "paid";
   const isFieldLocked = isLocked || isPaid;
   const isSaveBlocked = isPaid;
+  const canViewDetails = Boolean(!isNew && !isPlaceholder && currentAppId && String(currentAppId).trim() !== "");
 
   const lockTooltip = isPaid
     ? "Paid expenses cannot be modified."
@@ -279,10 +283,11 @@ export default function ContractorExpenseModal({
           background: "#ffffff",
           borderRadius: "12px",
           width: "100%",
-          maxWidth: "500px",
+          maxWidth: viewingDetails ? "720px" : "500px",
+          maxHeight: "90vh",
+          overflowY: "auto",
           boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)",
           border: "1px solid #e2e8f0",
-          overflow: "hidden",
           display: "flex",
           flexDirection: "column",
         }}
@@ -300,13 +305,31 @@ export default function ContractorExpenseModal({
         >
           <div>
             <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
-              {isNew ? "Add contractor expense" : "Edit contractor expense"}
+              {viewingDetails ? "Expense details" : (isNew ? "Add contractor expense" : "Edit contractor expense")}
             </h3>
             <div style={{ fontSize: "12.5px", color: "#64748b", marginTop: "2px" }}>
               <strong>{contractor.name}</strong> · {monthLabel}
             </div>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            {viewingDetails && (
+              <button
+                type="button"
+                onClick={() => setViewingDetails(false)}
+                style={{
+                  padding: "5px 10px",
+                  background: "#ffffff",
+                  border: "1px solid #cbd5e1",
+                  borderRadius: "6px",
+                  cursor: "pointer",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  color: "#334155",
+                }}
+              >
+                Back to edit
+              </button>
+            )}
             {!isNew && (() => {
               const billIdx = Math.max(1, (allBlocks || []).findIndex((b) => b === item || (b?.appId && b.appId === item?.appId)) + 1);
               const billKey = buildContractorBillNoteKey(contractor.name, monthLabel, item, billIdx);
@@ -359,7 +382,96 @@ export default function ContractorExpenseModal({
         </div>
 
         {/* Body */}
+        {viewingDetails ? (
+          <div style={{ padding: "1.25rem 1.5rem" }}>
+            <ExpenseDetailsContent
+              expenseId={currentAppId}
+              description={description}
+              clientSheetId={clientSheetId}
+              clientName={clientName}
+              fallbackSummary={{
+                supplierName: contractor?.name || "",
+                description,
+                amount: parseFloat(amount) || 0,
+                date: recDate,
+                datePaid: payDate,
+                status: item?.status || "",
+              }}
+              surface="portal"
+              isAdmin={false}
+            />
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginTop: "18px" }}>
+              <button
+                type="button"
+                onClick={() => setViewingDetails(false)}
+                style={{
+                  background: "#ffffff",
+                  border: "1px solid #cbd5e1",
+                  borderRadius: "6px",
+                  padding: "6px 14px",
+                  fontSize: "12.5px",
+                  fontWeight: 600,
+                  color: "#334155",
+                  cursor: "pointer",
+                }}
+              >
+                Back to edit
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                style={{
+                  background: "#f1f5f9",
+                  border: "1px solid #cbd5e1",
+                  borderRadius: "6px",
+                  padding: "6px 14px",
+                  fontSize: "12.5px",
+                  fontWeight: 600,
+                  color: "#334155",
+                  cursor: "pointer",
+                }}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        ) : (
         <form onSubmit={handleSave} style={{ padding: "1.5rem", display: "flex", flexDirection: "column", gap: "1rem" }}>
+          {canViewDetails && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "10px",
+                padding: "8px 12px",
+                background: "#f8fafc",
+                border: "1px solid #e2e8f0",
+                borderRadius: "8px",
+              }}
+            >
+              <span style={{ fontSize: "12px", color: "#475569" }}>
+                Want to inspect the bill breakdown and attachments?
+              </span>
+              <button
+                type="button"
+                onClick={() => setViewingDetails(true)}
+                style={{
+                  padding: "5px 11px",
+                  background: "#ffffff",
+                  border: "1px solid #93c5fd",
+                  borderRadius: "6px",
+                  color: "#1d4ed8",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                View bill details
+              </button>
+            </div>
+          )}
           {error && (
             <div
               style={{
@@ -614,6 +726,7 @@ export default function ContractorExpenseModal({
             </div>
           </div>
         </form>
+        )}
       </div>
     </div>
   );

@@ -523,8 +523,14 @@ export async function updateSharedXeroGrantTokens(tokens) {
     ...existingBundle,
     accessToken: tokens.accessToken || existingBundle.accessToken,
     refreshToken: tokens.refreshToken || existingBundle.refreshToken,
-    idToken: tokens.idToken || existingBundle.idToken
+    idToken: tokens.idToken || existingBundle.idToken,
+    ...(tokens.scope ? { scope: tokens.scope } : {})
   };
+  if (tokens.scope) {
+    record.scope = tokens.scope;
+  } else if (!record.scope && mergedBundle.scope) {
+    record.scope = mergedBundle.scope;
+  }
 
   const wasConnected = record.status === "connected" && !record.reconnectRequired;
   const now = Date.now();
@@ -824,6 +830,8 @@ export async function getIntegrationTokens(arg1, arg2, arg3) {
         lastError: record.lastError || null,
         expiresAt: record.expiresAt,
         tokens: decryptedBundle,
+        scope: decryptedBundle?.scope || record.scope || record.metadata?.scope || "",
+        isSharedGrant: false,
         metadata: record.metadata || {},
         updatedAt: record.updatedAt,
         lastRefreshedAt: record.lastRefreshedAt
@@ -856,6 +864,7 @@ export async function getIntegrationTokens(arg1, arg2, arg3) {
           status: "connected",
           expiresAt: sharedGrant.expiresAt,
           tokens: sharedGrant.tokens,
+          scope: sharedGrant.tokens?.scope || sharedGrant.scope || "",
           isSharedGrant: true,
           metadata: {
             isSharedGrant: true,
@@ -897,6 +906,7 @@ export async function getIntegrationTokens(arg1, arg2, arg3) {
       lastError: record.lastError || null,
       expiresAt: record.expiresAt,
       tokens: decryptedBundle,
+      scope: decryptedBundle?.scope || record.scope || record.metadata?.scope || "",
       isSharedGrant: Boolean(record.isSharedGrant),
       metadata: record.metadata || {},
       updatedAt: record.updatedAt,
@@ -976,8 +986,14 @@ export async function updateRefreshedTokens({ clientKey, masterSheetId = "", too
       ...existingBundle,
       accessToken: tokens.accessToken || existingBundle.accessToken,
       refreshToken: tokens.refreshToken || existingBundle.refreshToken,
-      idToken: tokens.idToken || existingBundle.idToken
+      idToken: tokens.idToken || existingBundle.idToken,
+      ...(tokens.scope ? { scope: tokens.scope } : {})
     };
+    if (tokens.scope) {
+      record.scope = tokens.scope;
+    } else if (!record.scope && mergedBundle.scope) {
+      record.scope = mergedBundle.scope;
+    }
     record.encryptedTokens = encryptPayload(mergedBundle, aad);
   }
 

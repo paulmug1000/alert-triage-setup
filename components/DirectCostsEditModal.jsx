@@ -20,6 +20,7 @@ import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import DateInput from "./DateInput";
 import PlaceholderPill, { isAutoPlaceholder, generatePlaceholderExpenseId } from "./PlaceholderPill";
+import { ExpenseDetailsContent } from "./ExpenseDetailsModal";
 
 export default function DirectCostsEditModal({
   editSlot,
@@ -48,6 +49,7 @@ export default function DirectCostsEditModal({
   const [transactionId, setTransactionId] = useState(slot.transactionId || "");
   const [saving, setSaving] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [viewingDetails, setViewingDetails] = useState(false);
 
   // Move expense state
   const [movingExpense, setMovingExpense] = useState(false);
@@ -518,6 +520,8 @@ export default function DirectCostsEditModal({
 
   const canDeleteSlot = !isReadOnly && !editSlot?.isNewPlaceholder && !editSlot?.createNewRow;
   const canMoveSlot = !isReadOnly && !editSlot?.isNewPlaceholder && !editSlot?.createNewRow && !isAutoLocked;
+  const detailExpenseId = String(slot?.transactionId || transactionId || "").replace(/^#/, "").trim();
+  const canViewDetails = Boolean(!isPlaceholder && !editSlot?.isNewPlaceholder && (detailExpenseId || description));
 
   const inputStyle = { width: "100%", padding: "7px 9px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "14px", boxSizing: "border-box" };
   const labelStyle = { display: "block", fontSize: "11px", fontWeight: "600", color: "#666", marginBottom: "3px" };
@@ -525,20 +529,88 @@ export default function DirectCostsEditModal({
   return (
     <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 1200, display: "flex", alignItems: "center", justifyContent: "center" }}
       onClick={e => { if (e.target === e.currentTarget) close(); }}>
-      <div style={{ background: "#fff", borderRadius: "12px", padding: "24px", width: "min(92vw, 520px)", maxHeight: "88vh", overflowY: "auto", boxShadow: "0 20px 60px rgba(0,0,0,0.3)" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "16px" }}>
+      <div style={{ background: "#fff", borderRadius: "12px", padding: "24px", width: viewingDetails ? "min(94vw, 720px)" : "min(92vw, 520px)", maxHeight: "88vh", overflowY: "auto", boxShadow: "0 20px 60px rgba(0,0,0,0.3)" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "16px", gap: "12px" }}>
           <div>
             <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#1e293b" }}>
-              {movingExpense
-                ? `Move expense${cleanModalLabel ? ` · ${cleanModalLabel}` : ""}`
-                : editSlot.isNewPlaceholder
-                  ? (jobName ? `${jobName} · New placeholder` : "New placeholder")
-                  : (jobName ? `${jobName} · ${cleanModalLabel}` : `Edit expense: ${cleanModalLabel}`)}
+              {viewingDetails
+                ? `Expense details${detailExpenseId ? ` · #${detailExpenseId}` : (cleanModalLabel ? ` · ${cleanModalLabel}` : "")}`
+                : movingExpense
+                  ? `Move expense${cleanModalLabel ? ` · ${cleanModalLabel}` : ""}`
+                  : editSlot.isNewPlaceholder
+                    ? (jobName ? `${jobName} · New placeholder` : "New placeholder")
+                    : (jobName ? `${jobName} · ${cleanModalLabel}` : `Edit expense: ${cleanModalLabel}`)}
             </h3>
             {jobClient && <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>Client: <strong>{jobClient}</strong></div>}
           </div>
-          <button onClick={close} style={{ background: "none", border: "none", fontSize: "22px", cursor: "pointer", color: "#999" }}>×</button>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
+            {viewingDetails && (
+              <button
+                type="button"
+                onClick={() => setViewingDetails(false)}
+                style={{
+                  padding: "5px 10px",
+                  background: "#f8fafc",
+                  border: "1px solid #cbd5e1",
+                  borderRadius: "6px",
+                  cursor: "pointer",
+                  fontSize: "12px",
+                  fontWeight: "600",
+                  color: "#334155",
+                }}
+              >
+                Back to edit
+              </button>
+            )}
+            <button onClick={close} style={{ background: "none", border: "none", fontSize: "22px", cursor: "pointer", color: "#999" }}>×</button>
+          </div>
         </div>
+
+        {!viewingDetails && !movingExpense && canViewDetails && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "10px",
+              padding: "8px 12px",
+              marginBottom: "14px",
+              background: "#f8fafc",
+              border: "1px solid #e2e8f0",
+              borderRadius: "8px",
+            }}
+          >
+            <span style={{ fontSize: "12px", color: "#475569" }}>
+              Want to inspect the bill breakdown and attachments?
+            </span>
+            <button
+              type="button"
+              onClick={() => setViewingDetails(true)}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                padding: "5px 11px",
+                background: "#ffffff",
+                border: "1px solid #93c5fd",
+                borderRadius: "6px",
+                color: "#1d4ed8",
+                fontSize: "12px",
+                fontWeight: "600",
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                <polyline points="14 2 14 8 20 8" />
+                <line x1="16" y1="13" x2="8" y2="13" />
+                <line x1="16" y1="17" x2="8" y2="17" />
+              </svg>
+              View expense details
+            </button>
+          </div>
+        )}
 
         {/* DIRECT COSTS BUDGET INCREASE PROMPT */}
         {budgetPrompt && (
@@ -579,7 +651,44 @@ export default function DirectCostsEditModal({
           </div>
         )}
 
-        {movingExpense ? (
+        {viewingDetails ? (
+          <div>
+            <ExpenseDetailsContent
+              expenseId={detailExpenseId}
+              description={description}
+              masterSheetId={client?.masterSheetId || job?.masterSheetId}
+              clientSheetId={client?.clientSheetId || job?.clientSheetId}
+              clientName={client?.clientName || client?.name || ""}
+              fallbackSummary={{
+                client: jobClient,
+                jobName,
+                description,
+                amount: parseFloat(amount) || 0,
+                date,
+                dueDate: slot?.dueDate || calculatePaymentDate(date, daysToPay) || "",
+                status,
+              }}
+              surface="pma"
+              isAdmin={isAdmin}
+            />
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginTop: "18px" }}>
+              <button
+                type="button"
+                onClick={() => setViewingDetails(false)}
+                style={{ padding: "8px 16px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600", color: "#334155" }}
+              >
+                Back to edit
+              </button>
+              <button
+                type="button"
+                onClick={close}
+                style={{ padding: "8px 18px", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600", color: "#334155" }}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        ) : movingExpense ? (
           <div>
             <div style={{ fontSize: "13px", color: "#475569", marginBottom: "12px" }}>
               Select a new destination job for <strong>{cleanModalLabel || "this expense"}</strong> (£{fullExpenseAmount.toFixed(2)}):

@@ -429,11 +429,19 @@ export async function syncMasterIngestionRowsAdaptive_(
   const { checkPhase8efSchemaStatus } = await import("./phase8BridgeLayoutService.js");
   const status = await checkPhase8efSchemaStatus();
 
+  let stripBillDetails = false;
   const runWithMode = async (useSemantic) => {
     const payload = (rows || []).map((row) => {
-      if (useSemantic) return row;
-      const { source_record_key: _srk, sort_order: _so, ...legacyRow } = row;
-      return legacyRow;
+      let next = row;
+      if (!useSemantic) {
+        const { source_record_key: _srk, sort_order: _so, ...legacyRow } = next;
+        next = legacyRow;
+      }
+      if (stripBillDetails) {
+        const { bill_details: _bd, ...withoutBd } = next;
+        next = withoutBd;
+      }
+      return next;
     });
     const onConflict = useSemantic ? semanticOnConflict : legacyOnConflict;
     await upsertInChunks_(supabase, table, payload, onConflict);
@@ -458,6 +466,11 @@ export async function syncMasterIngestionRowsAdaptive_(
   } catch (err) {
     const msg = String(err?.message || "");
     const code = String(err?.code || "");
+    if (/bill_details/i.test(msg) && (code === "42703" || code === "PGRST204" || /column/i.test(msg))) {
+      stripBillDetails = true;
+      await runWithMode(Boolean(status?.masterReady));
+      return;
+    }
     const isSchemaMismatch =
       code === "42P10" ||
       code === "42703" ||
@@ -465,7 +478,16 @@ export async function syncMasterIngestionRowsAdaptive_(
       /on conflict|constraint|source_record_key|sort_order/i.test(msg);
     if (!isSchemaMismatch) throw err;
     const refreshed = await checkPhase8efSchemaStatus({ forceRefresh: true });
-    await runWithMode(Boolean(refreshed?.masterReady));
+    try {
+      await runWithMode(Boolean(refreshed?.masterReady));
+    } catch (retryErr) {
+      if (/bill_details/i.test(String(retryErr?.message || ""))) {
+        stripBillDetails = true;
+        await runWithMode(Boolean(refreshed?.masterReady));
+        return;
+      }
+      throw retryErr;
+    }
   }
 }
 
@@ -617,6 +639,7 @@ export function parseJnlsFromAppGrid({
   clientName,
   grid = [],
   keyInfoGrid = null,
+  metaByExternalId = null,
 }) {
   const headers = Array.isArray(grid[0]) ? trimTrailingEmptyCells_(grid[0]) : [];
   const cDate = findColByHeader_(headers, ["date", "txndate"], 0);
@@ -652,16 +675,18 @@ export function parseJnlsFromAppGrid({
     if (isRowEmpty_(raw)) continue;
     const accName = str_(raw[cAcc]);
     const desc = str_(raw[cDesc]);
+    const extId = str_(raw[cTxnId]) || `jnl_${r + 1}`;
     const costType = passthroughAccs.has(normKey_(accName)) ? "pass_through" : "contractor";
+    const meta = metaByExternalId instanceof Map ? metaByExternalId.get(extId) : null;
     rows.push({
       client_id: clientId,
       client_name: clientName,
       sheet_row_num: r + 1,
-      external_id: str_(raw[cTxnId]) || `jnl_${r + 1}`,
+      external_id: extId,
       cost_type: costType,
       supplier_name: desc,
       description: desc,
-      account_code: "",
+      account_code: meta?.accountCode ? String(meta.accountCode) : "",
       account_name: accName,
       txn_date: str_(raw[cDate]),
       due_date: cDueDate >= 0 ? str_(raw[cDueDate]) : "",
@@ -675,8 +700,9 @@ export function parseJnlsFromAppGrid({
       reference: str_(raw[cRef]),
       currency_code: cCurr >= 0 ? str_(raw[cCurr]) || "GBP" : "GBP",
       currency_rate: cRate >= 0 ? num_(raw[cRate], 1) || 1 : 1,
-      source_type: cSrcType >= 0 ? str_(raw[cSrcType]) : "",
-      source_id: cSrcId >= 0 ? str_(raw[cSrcId]) : "",
+      source_type: meta?.entityType ? String(meta.entityType) : (cSrcType >= 0 ? str_(raw[cSrcType]) : ""),
+      source_id: meta?.parentId ? String(meta.parentId) : (cSrcId >= 0 ? str_(raw[cSrcId]) : ""),
+      bill_details: meta?.billDetails && typeof meta.billDetails === "object" ? meta.billDetails : {},
       raw_row: raw,
       synced_at: nowIso,
     });

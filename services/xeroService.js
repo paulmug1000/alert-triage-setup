@@ -15,7 +15,7 @@ const XERO_TOKEN_URL = "https://identity.xero.com/connect/token";
 const XERO_CONNECTIONS_URL = "https://api.xero.com/connections";
 const XERO_REVOCATION_URL = "https://identity.xero.com/connect/revocation";
 
-// Full required scopes for Pulse invoice, tracking, and P&L sync
+// Full required scopes for Pulse invoice, tracking, P&L, and attachment sync
 export const XERO_SCOPES = [
   "openid",
   "profile",
@@ -24,8 +24,16 @@ export const XERO_SCOPES = [
   "accounting.settings",
   "accounting.reports.read",
   "accounting.journals.read",
+  "accounting.attachments.read",
   "offline_access"
 ].join(" ");
+
+/**
+ * Checks whether an OAuth scope string grants read access to Xero attachments.
+ */
+export function hasXeroAttachmentScope(scopeStr) {
+  return /\baccounting\.attachments(?:\.read)?\b/i.test(String(scopeStr || ""));
+}
 
 /**
  * Fetches a Xero REST API URL with automatic Retry-After and exponential backoff
@@ -213,7 +221,8 @@ export async function refreshXeroTokens(refreshToken) {
     accessToken: data.access_token,
     refreshToken: data.refresh_token,
     expiresIn: data.expires_in || 1800,
-    tokenType: data.token_type || "Bearer"
+    tokenType: data.token_type || "Bearer",
+    scope: data.scope || ""
   };
 }
 

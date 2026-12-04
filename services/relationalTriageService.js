@@ -15,6 +15,7 @@
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { colLetterToNum } from "./sheetsClient.js";
 import { getToleranceValues } from "./sharedHelpers.js";
+import { toSerialOrNull } from "./gasRuntime/masterFormulaEngine.js";
 import { canViewSalariesAndDividends, stripSheetTextEscape } from "./userPermissions.js";
 import {
   applyNormalizedCellWrite_,
@@ -1362,6 +1363,7 @@ export async function applyTriageCellUpdatesDirect({
   ) {
     const expectedRow = parseInt(firstRowMatch[1], 10);
     const expectedJobName = String(option?.jobName || option?.matchingDetails?.unmatchedJobSummary?.jobName || "").trim().toLowerCase();
+    const expectedCustomer = String(option?.matchingDetails?.unmatchedJobSummary?.clientName || "").trim().toLowerCase();
     const expectedRevenue = String(option?.matchingDetails?.unmatchedJobSummary?.revenue || "").trim();
     const expectedStart = String(option?.matchingDetails?.unmatchedJobSummary?.startDate || "").trim();
     const parseRevNum = (v) => {
@@ -1370,25 +1372,41 @@ export async function applyTriageCellUpdatesDirect({
       const n = parseFloat(s);
       return Number.isFinite(n) ? n : null;
     };
+    const datesMatch_ = (a, b) => {
+      const sa = String(a ?? "").trim();
+      const sb = String(b ?? "").trim();
+      if (!sa || !sb) return true;
+      if (sa.toLowerCase() === sb.toLowerCase()) return true;
+      const na = toSerialOrNull(sa);
+      const nb = toSerialOrNull(sb);
+      return na !== null && nb !== null && Math.floor(na) === Math.floor(nb);
+    };
     const expectedRevNum = parseRevNum(expectedRevenue);
 
-    const jobMatchesSql = (j, { requireParentFields = false } = {}) => {
+    const jobMatchesSql = (j, { requireParentFields = false, ignoreRevenue = false, requireCustomerIfAvailable = false } = {}) => {
       if (!j) return false;
       const jName = String(j.job_name || "").trim().toLowerCase();
       if (jName !== expectedJobName) return false;
+      if (requireCustomerIfAvailable && expectedCustomer) {
+        const jCust = String(j.customer_name || "").trim().toLowerCase();
+        if (jCust && jCust !== expectedCustomer) return false;
+      }
       const jRev = j.revenue;
       const jStart = String(j.jc_start_date || j.start_date || "").trim();
-      if (expectedRevNum !== null && Math.abs(expectedRevNum) > 0.001) {
-        if (jRev !== null && jRev !== undefined) {
-          if (Math.abs(Number(jRev) - expectedRevNum) > 0.01) return false;
-        } else if (requireParentFields) {
-          return false;
+      if (!ignoreRevenue) {
+        if (expectedRevNum !== null) {
+          const jRevNum = parseRevNum(jRev);
+          if (jRevNum !== null) {
+            if (Math.abs(jRevNum - expectedRevNum) > 0.01) return false;
+          } else if (requireParentFields) {
+            return false;
+          }
+        } else if (expectedRevenue) {
+          if (jRev !== null && jRev !== undefined && String(jRev).trim().toLowerCase() !== expectedRevenue.toLowerCase()) return false;
+          if (requireParentFields && (jRev === null || jRev === undefined || String(jRev).trim() === "")) return false;
         }
-      } else if (expectedRevenue) {
-        if (jRev !== null && jRev !== undefined && String(jRev).toLowerCase() !== expectedRevenue.toLowerCase()) return false;
-        if (requireParentFields && (jRev === null || jRev === undefined)) return false;
       }
-      if (expectedStart && jStart && jStart !== expectedStart) return false;
+      if (expectedStart && jStart && !datesMatch_(jStart, expectedStart)) return false;
       if (requireParentFields && expectedStart && !jStart) return false;
       return true;
     };
@@ -1399,6 +1417,22 @@ export async function applyTriageCellUpdatesDirect({
         const s = getJobSpan_(j);
         return s && expectedRow >= s.baseRow && expectedRow <= s.baseRow + s.maxChild;
       });
+      const shiftUpdatesToJob_ = (targetJob) => {
+        const targetSpan = getJobSpan_(targetJob);
+        const targetBaseRow = targetSpan?.baseRow;
+        if (targetBaseRow !== null && targetBaseRow !== undefined) {
+          const rowShift =
+            parseValidRow_(targetJob.sheet_row_num) === null && !ownerAtExpected && expectedRow >= 2 && expectedRow <= 2 + (targetSpan?.maxChild || 0)
+              ? targetBaseRow - 2
+              : targetBaseRow - expectedRow;
+          if (rowShift !== 0) {
+            for (const u of cellUpdates) {
+              u.cell = u.cell.replace(/^([A-Z]+)(\d+)$/, (_, col, r) => `${col}${parseInt(r, 10) + rowShift}`);
+            }
+          }
+        }
+      };
+
       if (primaryJob && jobMatchesSql(primaryJob, { requireParentFields: false }) && pSpan) {
         if (expectedRow < pSpan.baseRow || expectedRow > pSpan.baseRow + pSpan.maxChild) {
           const rowShift =
@@ -1418,24 +1452,28 @@ export async function applyTriageCellUpdatesDirect({
           (jobs || []).find((j) => jobMatchesSql(j, { requireParentFields: true })) ||
           (jobs || []).find((j) => jobMatchesSql(j, { requireParentFields: false })) ||
           null;
-        if (!matchedMoved) {
-          return {
-            handled: true,
-            statusCode: 409,
-            error: `Job "${option?.jobName || expectedJobName}" could not be found in the ${writeTab} tab. Please go back to the alert list and click this alert again to refresh the analysis before accepting.`,
-          };
-        }
-        primaryJob = matchedMoved;
-        const targetBaseRow = getJobSpan_(matchedMoved)?.baseRow;
-        if (targetBaseRow !== null && targetBaseRow !== undefined) {
-          const rowShift =
-            parseValidRow_(matchedMoved.sheet_row_num) === null && !ownerAtExpected && expectedRow >= 2 && expectedRow <= 2 + (getJobSpan_(matchedMoved)?.maxChild || 0)
-              ? targetBaseRow - 2
-              : targetBaseRow - expectedRow;
-          if (rowShift !== 0) {
-            for (const u of cellUpdates) {
-              u.cell = u.cell.replace(/^([A-Z]+)(\d+)$/, (_, col, r) => `${col}${parseInt(r, 10) + rowShift}`);
-            }
+        if (matchedMoved) {
+          primaryJob = matchedMoved;
+          shiftUpdatesToJob_(matchedMoved);
+        } else if (primaryJob && pSpan && jobMatchesSql(primaryJob, { requireParentFields: false, ignoreRevenue: true, requireCustomerIfAvailable: true })) {
+          if (expectedRow < pSpan.baseRow || expectedRow > pSpan.baseRow + pSpan.maxChild) {
+            shiftUpdatesToJob_(primaryJob);
+          }
+        } else if (ownerAtExpected && jobMatchesSql(ownerAtExpected, { requireParentFields: false, ignoreRevenue: true, requireCustomerIfAvailable: true })) {
+          primaryJob = ownerAtExpected;
+        } else {
+          const driftCandidates = (jobs || []).filter((j) =>
+            jobMatchesSql(j, { requireParentFields: true, ignoreRevenue: true, requireCustomerIfAvailable: true })
+          );
+          if (driftCandidates.length === 1) {
+            primaryJob = driftCandidates[0];
+            shiftUpdatesToJob_(driftCandidates[0]);
+          } else {
+            return {
+              handled: true,
+              statusCode: 409,
+              error: `Job "${option?.jobName || expectedJobName}" could not be found in the ${writeTab} tab. Please click "Re-run analysis" or go back to the alert list and reopen this alert to refresh before accepting.`,
+            };
           }
         }
       }

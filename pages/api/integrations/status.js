@@ -11,6 +11,7 @@
  */
 
 import { getIntegrationStatus, getSharedXeroGrant, INTEGRATIONS_STATUS_CACHE_KEY } from "../../../services/vaultService.js";
+import { hasXeroAttachmentScope } from "../../../services/xeroService.js";
 import { getSheetsClient, extractSheetIdFromUrl } from "../../../services/sheetsClient.js";
 import { DEFAULT_AC_SHEET_ID, matchesClientName, isUserAuthorizedForClient, verifyUserAuthorizedForSheet, resolveClientNameBySheetId, canAccessPma, installSheetIdBoundary } from "../../../services/userPermissions.js";
 import { getClientSetupConfig, revalidateClientsSetupInBackground } from "../../../services/setupService.js";
@@ -467,6 +468,7 @@ export default async function handler(req, res) {
         connected: sharedXeroIsHealthy,
         status: sharedXeroIsHealthy ? "connected" : "reconnect_required",
         reconnectRequired: !sharedXeroIsHealthy,
+        hasAttachmentScope: hasXeroAttachmentScope(sharedXeroRaw.scope || sharedXeroRaw.tokens?.scope || ""),
         expiresAt: sharedXeroRaw.expiresAt,
         availableTenants: sharedXeroRaw.availableTenants || [],
         tenantCount: (sharedXeroRaw.availableTenants || []).length,
@@ -633,6 +635,7 @@ export default async function handler(req, res) {
       connected: sharedXeroRaw.status === "connected",
       status: sharedXeroRaw.status,
       reconnectRequired: sharedXeroRaw.status === "reconnect_required",
+      hasAttachmentScope: hasXeroAttachmentScope(sharedXeroRaw.scope || sharedXeroRaw.tokens?.scope || ""),
       expiresAt: sharedXeroRaw.expiresAt,
       availableTenants: sessionUser.isAdmin ? (sharedXeroRaw.availableTenants || []) : [],
       tenantCount: (sharedXeroRaw.availableTenants || []).length,

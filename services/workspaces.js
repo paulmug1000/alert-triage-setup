@@ -79,6 +79,11 @@ export {
   handleTidyJobLayout,
 } from "./workspacesJobsService.js";
 export {
+  fetchExpenseDetailsForClient,
+  fetchExpenseAttachmentBinaryForClient,
+  handleGetExpenseDetails,
+} from "./expenseDetailsService.js";
+export {
   handleAssignExpenseToJob,
   handleUpdateExpenseSlot,
   handleMoveExpenseToJob,

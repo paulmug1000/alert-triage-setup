@@ -166,6 +166,8 @@ export async function resolveBrokerTokenInProcess(ctx, toolRaw) {
       realmId: record.realmId || record.tenantId || "",
       companyName: record.companyName || record.tenantName || "",
       expiresIn,
+      scope: record.scope || record.tokens?.scope || "",
+      isSharedGrant: Boolean(record.isSharedGrant),
     },
   };
 }

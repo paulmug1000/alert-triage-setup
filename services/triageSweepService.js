@@ -75,6 +75,10 @@ import {
   runRelationalProactiveChecksForClient,
 } from "./relationalProactiveService.js";
 import {
+  preloadClientRelationalJobsBundle,
+  buildRelationalFormattedTabRowsFromBundle,
+} from "./relationalJobsService.js";
+import {
   setTriageRefreshStatus,
   PRECOMPUTED_KEY,
   buildInvCompSummary,
@@ -4568,21 +4572,19 @@ export async function handleBuildCachedAlertOptions(req, res, sheets) {
             }).catch(() => null);
             if (
               optSbCtx?.clientId &&
-              optSbCtx.clientMode === "supabase" &&
-              optSbCtx.jobsMode === "relational" &&
-              optSbCtx.proactiveExecMode === "relational"
+              (optSbCtx.phase9CalcMode === "pure_relational" ||
+                (optSbCtx.clientMode === "supabase" &&
+                  optSbCtx.jobsMode === "relational" &&
+                  (optSbCtx.jobsReadMode === "relational" || optSbCtx.proactiveExecMode === "relational")))
             ) {
-              const relJobsBundle = await preloadClientRelationalProactiveBundle(optSbCtx, {
-                includeMasterMeta: false,
-                includeJobs: true,
-                includeInputs: false,
-                includeFinancials: false,
-                includeInvoices: false,
-                includePl: false,
+              const relJobsBundle = await preloadClientRelationalJobsBundle(optSbCtx, {
+                includeConfirmed: true,
+                includePipeline: true,
               });
-              sharedData.confirmedDataWide = relJobsBundle.confirmedData || [];
-              sharedData.pipelineData = relJobsBundle.pipelineData || [];
-              console.log(`  ⚡ Loaded Phase 7C relational job options data for ${clientName}`);
+              sharedData.confirmedDataWide = buildRelationalFormattedTabRowsFromBundle(relJobsBundle, "Confirmed")?.rows || [];
+              sharedData.pipelineData = buildRelationalFormattedTabRowsFromBundle(relJobsBundle, "Pipeline")?.rows || [];
+              sharedData.relLookup = relJobsBundle?.relLookup || null;
+              console.log(`  ⚡ Loaded formatted relational job options data for ${clientName}`);
             } else {
               const [confResp, pipeResp] = await Promise.all([
                 withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: client.clientSheetId, range: "Confirmed!A1:CR5000", valueRenderOption: "FORMATTED_VALUE" })).catch(() => null),

@@ -722,6 +722,8 @@ export function useTriageEngine({
       const isExpMismatch = isExpAlert && String(alert.data?.flags?.[0] || "").trim() !== "1";
 
       const hasStaleOrIncompleteCache = alert.options && alert.options.length > 0 && alert.options.some(opt => {
+        const cachedStartDate = String(opt?.matchingDetails?.unmatchedJobSummary?.startDate ?? "").trim();
+        if (/^\d{5}(?:\.\d+)?$/.test(cachedStartDate)) return true;
         // If it's a candidate job option but jobRowsData or jobDetails is missing revenue, dates, and type
         if (opt.jobRowsData && opt.jobRowsData.length > 0) {
           const row0 = opt.jobRowsData[0] || {};
@@ -758,7 +760,7 @@ export function useTriageEngine({
         (Boolean(alert.isDuplicateExpense) || String(alert.data?.flags?.[1] || "").trim() === "1" || String(alert.data?.flags?.[3] || "").trim() === "1") &&
         !Array.isArray(alert.expenseSpreadsheetItems);
 
-      if (Array.isArray(alert.options) && !hasStaleOrIncompleteCache && !needsPipelineFallbackCheck && !needsLiveRecheckForUnconfirmed && !needsDuplicateExpenseBreakdown) {
+      if (Array.isArray(alert.options) && !alert._staleForceFresh && !hasStaleOrIncompleteCache && !needsPipelineFallbackCheck && !needsLiveRecheckForUnconfirmed && !needsDuplicateExpenseBreakdown) {
         console.log(`✅ Using cached options instantly`);
         setFromCache(true);
         setClaudeAnalysis(JSON.stringify(alert.options, null, 2));
@@ -777,7 +779,7 @@ export function useTriageEngine({
           action: "analyze_alert",
           alert,
           automationCommanderSheetId,
-          forceFresh: Boolean(needsLiveRecheckForUnconfirmed || hasStaleOrIncompleteCache),
+          forceFresh: Boolean(alert._staleForceFresh || needsLiveRecheckForUnconfirmed || hasStaleOrIncompleteCache),
         }),
       });
 
@@ -860,6 +862,15 @@ export function useTriageEngine({
 
       if (!data.success) {
         const isStale = response.status === 409;
+        if (isStale) {
+          setClientAlerts((prev) =>
+            prev.map((a) =>
+              a.sheetName === alert.sheetName && a.rowNumber === alert.rowNumber
+                ? { ...a, options: null, _staleForceFresh: true }
+                : a
+            )
+          );
+        }
         setAcceptError(isStale
           ? `⚠ ${data.error}`
           : `Failed to apply update: ${data.error || "Unknown error"}`);

@@ -1525,7 +1525,368 @@ export {
   buildLegacyParentIdSet_,
 };
 
-function makeIdsUnique_(rows) {
+function finiteNumOrNull_(val) {
+  if (val === null || val === undefined || val === "") return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
+function parseXeroLineAmounts_(line, typeString) {
+  const rawAmt = Number(line?.LineAmount) || 0;
+  const taxAmt = Number(line?.TaxAmount) || 0;
+  const type = String(typeString || "Exclusive").toUpperCase();
+  if (type === "INCLUSIVE") {
+    return { net: rawAmt - taxAmt, vat: taxAmt, gross: rawAmt };
+  }
+  return { net: rawAmt, vat: taxAmt, gross: rawAmt + taxAmt };
+}
+
+export function buildXeroBillDetails_({
+  parent,
+  line,
+  entityType = "ACCPAY",
+  accountNameMap = null,
+  currencyCode = "GBP",
+  currencyRate = 1,
+  creditRatio = 1,
+  parseXeroAmounts = parseXeroLineAmounts_,
+}) {
+  if (!parent || !line) return {};
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const rate = Number(currencyRate) > 0 ? Number(currencyRate) : 1;
+  const convFactor = rate > 0 && rate !== 1 ? 1 / rate : 1;
+  const toGbp = (n) => round2((Number(n) || 0) * convFactor);
+  const lookupAccountName = (code, fallback) => {
+    if (fallback) return String(fallback).trim();
+    if (!code) return "";
+    if (accountNameMap instanceof Map) return String(accountNameMap.get(code) || "").trim();
+    if (accountNameMap && typeof accountNameMap === "object") return String(accountNameMap[code] || "").trim();
+    return "";
+  };
+
+  const isJournal = entityType === "ManualJournal";
+  const parentId = isJournal
+    ? String(parent.ManualJournalID || "").trim()
+    : entityType === "SPEND"
+      ? String(parent.BankTransactionID || "").trim()
+      : String(parent.InvoiceID || "").trim();
+  const rawLines = isJournal
+    ? (Array.isArray(parent.JournalLines) ? parent.JournalLines : (Array.isArray(parent.Lines) ? parent.Lines : []))
+    : (Array.isArray(parent.LineItems) ? parent.LineItems : []);
+
+  const lineId = String(line.LineItemID || "").trim();
+  const mapTracking = (arr) =>
+    Array.isArray(arr)
+      ? arr
+          .map((t) => ({ name: String(t?.Name || "").trim(), option: String(t?.Option || "").trim() }))
+          .filter((t) => t.name || t.option)
+      : [];
+
+  const cappedLines = rawLines.slice(0, 40);
+  const billLines = cappedLines.map((l) => {
+    const lCode = String(l?.AccountCode || "").trim();
+    const lName = lookupAccountName(lCode, l?.AccountName);
+    const lId = String(l?.LineItemID || "").trim();
+    const isCurrentLine = Boolean(
+      (lineId && lId && lId === lineId) ||
+      l === line ||
+      (!lineId && !lId && String(l?.Description || "") === String(line?.Description || "") && lCode === String(line?.AccountCode || "").trim())
+    );
+    let netAmt = 0;
+    let taxAmt = 0;
+    if (isJournal) {
+      netAmt = Number(l?.LineAmount) || 0;
+      taxAmt = Number(l?.TaxAmount) || 0;
+    } else {
+      const parsed = parseXeroAmounts(l, parent.LineAmountTypes);
+      netAmt = (Number(parsed?.net) || 0) * creditRatio;
+      taxAmt = (Number(parsed?.vat) || 0) * creditRatio;
+    }
+    return {
+      lineId: lId,
+      description: String(l?.Description || "").replace(/[\r\n]+/g, " - ").trim(),
+      accountCode: lCode,
+      accountName: lName,
+      amount: round2(netAmt),
+      taxAmount: round2(taxAmt),
+      amountGbp: toGbp(netAmt),
+      taxAmountGbp: toGbp(taxAmt),
+      quantity: finiteNumOrNull_(l?.Quantity),
+      unitPrice: finiteNumOrNull_(l?.UnitAmount),
+      itemName: String(l?.ItemCode || "").trim(),
+      taxType: String(l?.TaxType || "").trim(),
+      tracking: mapTracking(l?.Tracking),
+      isCurrentLine,
+    };
+  });
+
+  const accCode = String(line.AccountCode || "").trim();
+  const accName = lookupAccountName(accCode, line.AccountName);
+  const curr = String(currencyCode || parent.CurrencyCode || "GBP").trim().toUpperCase() || "GBP";
+
+  let parentTotals;
+  if (isJournal) {
+    const sumNet = billLines.reduce((s, bl) => s + (Number(bl.amount) || 0), 0);
+    const sumTax = billLines.reduce((s, bl) => s + (Number(bl.taxAmount) || 0), 0);
+    parentTotals = {
+      subTotal: round2(sumNet),
+      taxTotal: round2(sumTax),
+      total: round2(sumNet + sumTax),
+      amountPaid: round2(sumNet + sumTax),
+      amountDue: 0,
+      amountCredited: 0,
+      currencyCode: curr,
+      currencyRate: rate,
+    };
+  } else {
+    const subTotal = round2(parent.SubTotal ?? billLines.reduce((s, bl) => s + (Number(bl.amount) || 0), 0));
+    const taxTotal = round2(parent.TotalTax ?? billLines.reduce((s, bl) => s + (Number(bl.taxAmount) || 0), 0));
+    const total = round2(parent.Total ?? subTotal + taxTotal);
+    const amountPaid = entityType === "SPEND" ? total : round2(parent.AmountPaid ?? 0);
+    const amountDue = entityType === "SPEND" ? 0 : round2(parent.AmountDue ?? 0);
+    const amountCredited = entityType === "SPEND" ? 0 : round2(parent.AmountCredited ?? 0);
+    parentTotals = {
+      subTotal,
+      taxTotal,
+      total,
+      amountPaid,
+      amountDue,
+      amountCredited,
+      currencyCode: curr,
+      currencyRate: rate,
+    };
+  }
+
+  return {
+    provider: "xero",
+    entityType,
+    parentId,
+    lineId,
+    supplierName: isJournal ? "" : String(parent.Contact?.Name || "").trim(),
+    lineDescription: String(line.Description || "").replace(/[\r\n]+/g, " - ").trim(),
+    memo: isJournal ? String(parent.Narration || "").replace(/[\r\n]+/g, " - ").trim() : "",
+    invoiceNumber: String(parent.InvoiceNumber || "").trim(),
+    reference: isJournal ? "Manual Journal" : String(parent.Reference || "").trim(),
+    accountCode: accCode,
+    accountName: accName,
+    itemName: String(line.ItemCode || "").trim(),
+    quantity: finiteNumOrNull_(line.Quantity),
+    unitPrice: finiteNumOrNull_(line.UnitAmount),
+    taxType: String(line.TaxType || "").trim(),
+    tracking: mapTracking(line.Tracking),
+    hasAttachments: typeof parent.HasAttachments === "boolean" ? parent.HasAttachments : null,
+    parentTotals,
+    billLines,
+    billLinesTruncated: rawLines.length > 40,
+  };
+}
+
+export function buildQBBillDetails_({
+  item,
+  line,
+  entityType = "Bill",
+  accountMap = null,
+  itemExpenseAccountMap = null,
+  taxCodeRateMap = null,
+  totalLineNet = null,
+  totalTax = null,
+  creditRatio = 1,
+}) {
+  if (!item || !line) return {};
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const currencyCode = String(item.CurrencyRef?.value || "GBP").trim().toUpperCase() || "GBP";
+  const rateRaw = parseFloat(item.ExchangeRate);
+  const currencyRate = Number.isFinite(rateRaw) && rateRaw > 0 ? rateRaw : 1;
+  const toGbp = (n) => round2((Number(n) || 0) * (currencyRate !== 1 ? 1 / currencyRate : 1));
+
+  const allLines = Array.isArray(item.Line) ? item.Line : [];
+  const expenseLines = allLines.filter(
+    (l) =>
+      l &&
+      (l.DetailType === "AccountBasedExpenseLineDetail" ||
+        l.DetailType === "ItemBasedExpenseLineDetail" ||
+        l.DetailType === "JournalEntryLineDetail")
+  );
+  const computedLineNet =
+    totalLineNet !== null && totalLineNet !== undefined
+      ? Number(totalLineNet) || 0
+      : expenseLines.reduce((s, l) => s + (Number(l.Amount) || 0), 0);
+  const computedTotalTax =
+    totalTax !== null && totalTax !== undefined
+      ? Number(totalTax) || 0
+      : Number(item.TxnTaxDetail?.TotalTax) || 0;
+
+  let totalCredit = 0;
+  if (entityType === "Bill" && Array.isArray(item.LinkedTxn)) {
+    for (const txn of item.LinkedTxn) {
+      if (txn?.TxnType === "VendorCredit") totalCredit += parseFloat(txn.Amount) || 0;
+    }
+  }
+  const rawTotal = parseFloat(item.TotalAmt) || computedLineNet + computedTotalTax;
+  const effectiveTotal = Math.max(0, rawTotal - totalCredit);
+  const effectiveCreditRatio =
+    creditRatio !== null && creditRatio !== undefined
+      ? creditRatio
+      : rawTotal > 0
+        ? effectiveTotal / rawTotal
+        : 1;
+
+  const lookupAccountCode = (acctId, fallback) => {
+    if (!acctId) return String(fallback || "").trim();
+    if (accountMap instanceof Map) return String(accountMap.get(acctId) || fallback || "").trim();
+    if (accountMap && typeof accountMap === "object") return String(accountMap[acctId] || fallback || "").trim();
+    return String(fallback || "").trim();
+  };
+
+  const extractLineMeta = (l) => {
+    let acctRef = null;
+    let customerName = "";
+    let className = "";
+    let billableStatus = "";
+    let itemName = "";
+    let quantity = null;
+    let unitPrice = null;
+    let taxType = "";
+
+    if (l.DetailType === "AccountBasedExpenseLineDetail") {
+      const d = l.AccountBasedExpenseLineDetail || {};
+      acctRef = d.AccountRef || null;
+      customerName = String(d.CustomerRef?.name || "").trim();
+      className = String(d.ClassRef?.name || "").trim();
+      billableStatus = String(d.BillableStatus || "").trim();
+      taxType = String(d.TaxCodeRef?.value || "").trim();
+    } else if (l.DetailType === "ItemBasedExpenseLineDetail") {
+      const d = l.ItemBasedExpenseLineDetail || {};
+      const itemId = String(d.ItemRef?.value || "").trim();
+      const mapped =
+        itemId && itemExpenseAccountMap instanceof Map
+          ? itemExpenseAccountMap.get(itemId)
+          : itemId && itemExpenseAccountMap && typeof itemExpenseAccountMap === "object"
+            ? itemExpenseAccountMap[itemId]
+            : null;
+      acctRef = mapped?.value ? mapped : d.ItemRef || null;
+      itemName = String(d.ItemRef?.name || "").trim();
+      quantity = finiteNumOrNull_(d.Qty);
+      unitPrice = finiteNumOrNull_(d.UnitPrice);
+      customerName = String(d.CustomerRef?.name || "").trim();
+      className = String(d.ClassRef?.name || "").trim();
+      billableStatus = String(d.BillableStatus || "").trim();
+      taxType = String(d.TaxCodeRef?.value || "").trim();
+    } else if (l.DetailType === "JournalEntryLineDetail") {
+      const d = l.JournalEntryLineDetail || {};
+      acctRef = d.AccountRef || null;
+      customerName = String(d.Entity?.EntityRef?.name || "").trim();
+      className = String(d.ClassRef?.name || "").trim();
+      taxType = String(d.TaxCodeRef?.value || "").trim();
+    }
+
+    const accountCode = acctRef?.value ? lookupAccountCode(acctRef.value, acctRef.name) : "";
+    const accountName = String(acctRef?.name || itemName || "").trim();
+    const net = round2((Number(l.Amount) || 0) * effectiveCreditRatio);
+    let vat = 0;
+    if (computedTotalTax !== 0) {
+      if (taxType && taxCodeRateMap && taxCodeRateMap[taxType] !== undefined) {
+        vat = round2(net * taxCodeRateMap[taxType]);
+        if (vat === 0 && computedTotalTax > 0 && expenseLines.filter((x) => (x.Amount || 0) > 0).length === 1) {
+          vat = round2(computedTotalTax * effectiveCreditRatio);
+        }
+      } else if (computedLineNet > 0) {
+        vat = round2((net / computedLineNet) * computedTotalTax);
+      } else if (computedTotalTax > 0) {
+        const validLines = expenseLines.filter((x) => (x.Amount || 0) > 0).length || 1;
+        vat = round2((computedTotalTax * effectiveCreditRatio) / validLines);
+      }
+    }
+
+    return {
+      accountCode,
+      accountName,
+      customerName,
+      className,
+      billableStatus,
+      itemName,
+      quantity,
+      unitPrice,
+      taxType,
+      net,
+      vat,
+    };
+  };
+
+  const targetLineId = String(line.Id || "").trim();
+  const cappedLines = expenseLines.slice(0, 40);
+  const billLines = cappedLines.map((l) => {
+    const m = extractLineMeta(l);
+    const lId = String(l.Id || "").trim();
+    const isCurrentLine = Boolean((targetLineId && lId && lId === targetLineId) || l === line);
+    return {
+      lineId: lId,
+      description: String(l.Description || "").replace(/[\r\n]+/g, " - ").trim(),
+      accountCode: m.accountCode,
+      accountName: m.accountName,
+      amount: m.net,
+      taxAmount: m.vat,
+      amountGbp: toGbp(m.net),
+      taxAmountGbp: toGbp(m.vat),
+      quantity: m.quantity,
+      unitPrice: m.unitPrice,
+      itemName: m.itemName,
+      customerName: m.customerName,
+      className: m.className,
+      billableStatus: m.billableStatus,
+      taxType: m.taxType,
+      isCurrentLine,
+    };
+  });
+
+  const curMeta = extractLineMeta(line);
+  const rawDue = entityType === "Bill" ? parseFloat(item.Balance) || 0 : 0;
+  const rawPaid = entityType === "Bill" ? Math.max(0, effectiveTotal - rawDue) : computedLineNet + computedTotalTax;
+  const docNum = String(item.DocNumber || "").trim();
+
+  return {
+    provider: "quickbooks",
+    entityType,
+    parentId: String(item.Id || "").trim(),
+    lineId: targetLineId,
+    supplierName: String(item.VendorRef?.name || item.EntityRef?.name || "").trim(),
+    lineDescription: String(line.Description || "").replace(/[\r\n]+/g, " - ").trim(),
+    memo: String(item.PrivateNote || "").replace(/[\r\n]+/g, " - ").trim(),
+    invoiceNumber: docNum,
+    reference:
+      entityType === "Journal" || entityType === "JournalEntry"
+        ? docNum
+          ? `Manual Journal - ${docNum}`
+          : "Manual Journal"
+        : docNum,
+    paymentTerms: String(item.SalesTermRef?.name || "").trim(),
+    department: String(item.DepartmentRef?.name || "").trim(),
+    accountCode: curMeta.accountCode,
+    accountName: curMeta.accountName,
+    customerName: curMeta.customerName,
+    className: curMeta.className,
+    billableStatus: curMeta.billableStatus,
+    itemName: curMeta.itemName,
+    quantity: curMeta.quantity,
+    unitPrice: curMeta.unitPrice,
+    taxType: curMeta.taxType,
+    hasAttachments: null,
+    parentTotals: {
+      subTotal: round2(computedLineNet * effectiveCreditRatio),
+      taxTotal: round2(computedTotalTax * effectiveCreditRatio),
+      total: round2(effectiveTotal),
+      amountPaid: round2(rawPaid),
+      amountDue: round2(rawDue),
+      amountCredited: round2(totalCredit),
+      currencyCode,
+      currencyRate,
+    },
+    billLines,
+    billLinesTruncated: expenseLines.length > 40,
+  };
+}
+
+function makeIdsUnique_(rows, rowMetaWeakMap = null, metaByExternalId = null) {
   const idCounts = Object.create(null);
   const idIndex = 8;
   return rows.map((row) => {
@@ -1536,6 +1897,12 @@ function makeIdsUnique_(rows) {
       out[idIndex] = `${id}-${idCounts[id]}`;
     } else {
       idCounts[id] = 1;
+    }
+    if (rowMetaWeakMap && metaByExternalId instanceof Map) {
+      const meta = rowMetaWeakMap.get(row);
+      if (meta && out[idIndex]) {
+        metaByExternalId.set(String(out[idIndex]).trim(), meta);
+      }
     }
     return out;
   });
@@ -1687,11 +2054,13 @@ async function fetchXeroCostTransactions_({
   timeZone,
   cutoffDate = null,
   legacyParentIds = null,
+  metaByExternalId = null,
   fetchImpl,
   sleepImpl,
 }) {
   const sleeper = typeof sleepImpl === "function" ? sleepImpl : defaultSleepMs;
   const allRows = [];
+  const rowMetaWeakMap = metaByExternalId instanceof Map ? new WeakMap() : null;
   const accountList = await fetchXeroExpenseAccountsList_({
     accessToken,
     tenantId,
@@ -1827,7 +2196,7 @@ async function fetchXeroCostTransactions_({
           const baseDue = Math.round(rawDue * lineRatio * convFactor * 100) / 100;
           const basePaid = Math.round(rawPaid * lineRatio * convFactor * 100) / 100;
 
-          allRows.push([
+          const rowArr = [
             inv.DateString || inv.Date,
             desc,
             baseNet,
@@ -1847,7 +2216,25 @@ async function fetchXeroCostTransactions_({
             baseDue,
             basePaid,
             dueDateStr,
-          ]);
+          ];
+          if (rowMetaWeakMap) {
+            rowMetaWeakMap.set(rowArr, {
+              entityType: "ACCPAY",
+              parentId: String(inv.InvoiceID || "").trim(),
+              accountCode: String(line.AccountCode || "").trim(),
+              billDetails: buildXeroBillDetails_({
+                parent: inv,
+                line,
+                entityType: "ACCPAY",
+                accountNameMap,
+                currencyCode: currencyCode || "GBP",
+                currencyRate,
+                creditRatio,
+                parseXeroAmounts,
+              }),
+            });
+          }
+          allRows.push(rowArr);
         }
       }
       page++;
@@ -1904,7 +2291,7 @@ async function fetchXeroCostTransactions_({
           const baseVat = Math.round(vat * convFactor * 100) / 100;
           const baseGross = Math.round(gross * convFactor * 100) / 100;
 
-          allRows.push([
+          const rowArr = [
             txn.DateString || txn.Date,
             desc,
             baseNet,
@@ -1924,7 +2311,25 @@ async function fetchXeroCostTransactions_({
             0,
             baseGross,
             datePaid,
-          ]);
+          ];
+          if (rowMetaWeakMap) {
+            rowMetaWeakMap.set(rowArr, {
+              entityType: "SPEND",
+              parentId: String(txn.BankTransactionID || "").trim(),
+              accountCode: String(line.AccountCode || "").trim(),
+              billDetails: buildXeroBillDetails_({
+                parent: txn,
+                line,
+                entityType: "SPEND",
+                accountNameMap,
+                currencyCode: currencyCode || "GBP",
+                currencyRate,
+                creditRatio: 1,
+                parseXeroAmounts,
+              }),
+            });
+          }
+          allRows.push(rowArr);
         }
       }
       page++;
@@ -1987,7 +2392,7 @@ async function fetchXeroCostTransactions_({
                 }
                 if (!mjDateStr) mjDateStr = mj.DateString || mj.Date || "";
 
-                allRows.push([
+                const rowArr = [
                   mjDateStr,
                   desc,
                   net,
@@ -2003,7 +2408,23 @@ async function fetchXeroCostTransactions_({
                   0,
                   gross,
                   mjDateStr,
-                ]);
+                ];
+                if (rowMetaWeakMap) {
+                  rowMetaWeakMap.set(rowArr, {
+                    entityType: "ManualJournal",
+                    parentId: String(mj.ManualJournalID || "").trim(),
+                    accountCode: String(line.AccountCode || "").trim(),
+                    billDetails: buildXeroBillDetails_({
+                      parent: mj,
+                      line,
+                      entityType: "ManualJournal",
+                      accountNameMap,
+                      currencyCode: "GBP",
+                      currencyRate: 1,
+                    }),
+                  });
+                }
+                allRows.push(rowArr);
               }
             }
           }
@@ -2019,7 +2440,7 @@ async function fetchXeroCostTransactions_({
     }
   }
 
-  return makeIdsUnique_(allRows);
+  return makeIdsUnique_(allRows, rowMetaWeakMap, metaByExternalId);
 }
 
 async function fetchQBBillPaymentDates_({ paymentIds, accessToken, realmId, fetchImpl, sleepImpl }) {
@@ -2056,6 +2477,7 @@ async function fetchQBCostTransactions_({
   realmId,
   cutoffDate = null,
   legacyParentIds = null,
+  metaByExternalId = null,
   fetchImpl,
   sleepImpl,
 }) {
@@ -2064,6 +2486,7 @@ async function fetchQBCostTransactions_({
   const headers = { Authorization: `Bearer ${accessToken}`, Accept: "application/json" };
   const taxCodeRateMap = await fetchQBTaxCodeRateMap_({ accessToken, realmId: safeRealmId, fetchImpl });
   const allRows = [];
+  const rowMetaWeakMap = metaByExternalId instanceof Map ? new WeakMap() : null;
 
   const accountList = await fetchQBExpenseAccountsList_({ accessToken, realmId: safeRealmId, fetchImpl });
   const accountMap = new Map();
@@ -2224,7 +2647,7 @@ async function fetchQBCostTransactions_({
                 : "Manual Journal"
               : item.DocNumber || "";
 
-          allRows.push([
+          const rowArr = [
             item.TxnDate,
             fullDesc,
             net,
@@ -2244,7 +2667,27 @@ async function fetchQBCostTransactions_({
             baseDue,
             basePaid,
             dueDateStr,
-          ]);
+          ];
+          if (rowMetaWeakMap) {
+            const normalizedEntityType = type === "Journal" ? "JournalEntry" : type;
+            rowMetaWeakMap.set(rowArr, {
+              entityType: normalizedEntityType,
+              parentId: String(item.Id || "").trim(),
+              accountCode: String(matchedCode || "").trim(),
+              billDetails: buildQBBillDetails_({
+                item,
+                line,
+                entityType: normalizedEntityType,
+                accountMap,
+                itemExpenseAccountMap,
+                taxCodeRateMap,
+                totalLineNet,
+                totalTax,
+                creditRatio,
+              }),
+            });
+          }
+          allRows.push(rowArr);
         }
       }
     }
@@ -2312,7 +2755,7 @@ async function fetchQBCostTransactions_({
   const journals = await queryPaginatedQbEntity("JournalEntry");
   processQBLines(journals, "Journal");
 
-  return makeIdsUnique_(allRows);
+  return makeIdsUnique_(allRows, rowMetaWeakMap, metaByExternalId);
 }
 
 // ============================================================================
@@ -2517,6 +2960,7 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
     nowDate.getMonth() - (NATIVE_COST_CONFIG.HISTORY_MONTHS + 1),
     1
   );
+  const metaByExternalId = new Map();
   const allExpenseData =
     tool === "quickbooks"
       ? await fetchQBCostTransactions_({
@@ -2525,6 +2969,7 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
         realmId: auth.tenantOrRealmId,
         cutoffDate: costCutoffDate,
         legacyParentIds,
+        metaByExternalId,
         fetchImpl,
         sleepImpl,
       })
@@ -2535,6 +2980,7 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
         timeZone: state.timeZone,
         cutoffDate: xeroCostCutoffDate,
         legacyParentIds,
+        metaByExternalId,
         fetchImpl,
         sleepImpl,
       });
@@ -2628,6 +3074,7 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
         clientName: ctx.clientName,
         grid: nextGrid,
         keyInfoGrid,
+        metaByExternalId,
       });
       await syncMasterIngestionRowsAdaptive_(supabase, {
         table: "accounting_direct_costs",

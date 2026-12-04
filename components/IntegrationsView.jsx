@@ -932,10 +932,41 @@ export default function IntegrationsView({
                 >
                   {sharedXero?.reconnectRequired ? "Re-auth Required" : sharedXero?.connected ? "Active & Auto-refreshing" : "Not Connected"}
                 </span>
+                {sharedXero?.connected && sharedXero?.hasAttachmentScope && (
+                  <span
+                    style={{
+                      fontSize: "11px",
+                      fontWeight: "600",
+                      padding: "2px 9px",
+                      borderRadius: "20px",
+                      background: "#e0f2fe",
+                      color: "#0369a1",
+                      border: "1px solid #bae6fd"
+                    }}
+                  >
+                    Bill attachments enabled
+                  </span>
+                )}
               </div>
               <p style={{ margin: 0, fontSize: "12px", color: "#64748b", lineHeight: "1.4" }}>
                 Your advisor account powers multiple client organisations in Pulse through a single consolidated OAuth grant, ensuring tokens refresh smoothly without cross-client session conflicts.
               </p>
+              {sharedXero?.connected && !sharedXero?.hasAttachmentScope && (
+                <div
+                  style={{
+                    marginTop: "8px",
+                    padding: "6px 10px",
+                    borderRadius: "6px",
+                    background: "#f0f9ff",
+                    border: "1px solid #bae6fd",
+                    color: "#0369a1",
+                    fontSize: "11.5px",
+                    lineHeight: "1.4"
+                  }}
+                >
+                  Re-authorise the central advisor account once to enable viewing attached supplier bills from Xero for advisor-linked clients.
+                </div>
+              )}
               {sharedXero?.connected && sharedXero?.availableTenants && sharedXero.availableTenants.length > 0 && (
                 <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", marginTop: "8px" }}>
                   <span style={{ fontSize: "11px", fontWeight: "600", color: "#475569" }}>

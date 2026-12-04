@@ -46,6 +46,7 @@ import { parseSplitString, formatSplitString, extractSplitMonths } from "../../s
 import InvoicesNewJobModal from "../InvoicesNewJobModal";
 import AssignAccountingItemsModal from "../AssignAccountingItemsModal";
 import InvoiceDetailsModal from "../InvoiceDetailsModal";
+import ExpenseDetailsModal from "../ExpenseDetailsModal";
 import CrmSyncBadge, { CrmSyncIcon } from "../CrmSyncBadge";
 import PlaceholderPill, {
   isAutoPlaceholder,

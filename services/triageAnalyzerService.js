@@ -733,7 +733,7 @@ export function analyzeRechargedExpenseDiscrepancy_({
  * and re-exported at top of this module to eliminate duplicate logic.
  */
 
-function createRelAnalyzerLoader_(alert) {
+function createRelAnalyzerLoader_(alert, sharedData = null) {
   let sbCtxPromise = null;
   const getSbCtx = () => {
     if (!sbCtxPromise) {
@@ -873,7 +873,19 @@ function createRelAnalyzerLoader_(alert) {
     return invAppRowsPromise;
   };
 
-  return { getSbCtx, getJobRows, getOutgoingsTab, getMasterMeta, getInvAppRows };
+  const getJobUuidForRow = async (tabName, rowNum) => {
+    const r = Number(rowNum);
+    if (!Number.isInteger(r) || r < 2) return null;
+    const tabKey = String(tabName || "").toLowerCase() === "pipeline" ? "pipeline" : "confirmed";
+    const lookupKey = `${tabKey}:${r}`;
+    const sharedJob = sharedData?.relLookup?.jobsByTabAndRow?.get(lookupKey);
+    if (sharedJob?.id) return sharedJob.id;
+    const bundle = jobsBundlePromise ? await jobsBundlePromise : null;
+    const bundleJob = bundle?.relLookup?.jobsByTabAndRow?.get(lookupKey);
+    return bundleJob?.id || null;
+  };
+
+  return { getSbCtx, getJobRows, getJobUuidForRow, getOutgoingsTab, getMasterMeta, getInvAppRows };
 }
 
 export async function handleAnalyzeAlert(req, res, sheets) {
@@ -896,7 +908,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
     console.log(`\n🤖 Generating options for ${alert.type || alert.flagType} alert (${alert.clientName})`);
 
     const sheets = await getSheetsClient();
-    const relLoader = createRelAnalyzerLoader_(alert);
+    const relLoader = createRelAnalyzerLoader_(alert, sharedData);
 
     // ── AlertMemory cache check ──────────────────────────────────────────
     // Compute fingerprint (may already be set from start_triage, but
@@ -938,6 +950,8 @@ export async function handleAnalyzeAlert(req, res, sheets) {
         // Claude parse, discard them and re-call Claude for a fresh result
         const validCachedOptions = cachedOptions.filter(o => o.title);
         const isCacheStale = validCachedOptions.some(opt => {
+          const cachedStartDate = String(opt?.matchingDetails?.unmatchedJobSummary?.startDate ?? "").trim();
+          if (/^\d{5}(?:\.\d+)?$/.test(cachedStartDate)) return true;
           const title = String(opt.title || "").toLowerCase();
           if (title.includes("no confident automatic match") || (title.includes("manual investigation") && (title.includes("no confident") || title.includes("automatic match")))) return true;
           const isInvAlert = alert.type === "invoice" || alert.sheetName === "InvComp" || alert.flagType === "invoiceDashboardDiscr" || alert.alertType === "invoiceDashboardDiscr";
@@ -3613,6 +3627,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
       let matchedParentJob = null;
       let matchedSlot = null;
       let matchedRowNum = null; // 1-indexed sheet row
+      let matchedParentRowNum = null;
 
       if (liveMatchedJobs.length > 0) {
         let chosen = liveMatchedJobs[0];
@@ -3636,6 +3651,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         matchedParentJob = chosen.parentRow || chosen.row;
         matchedSlot = chosen.slotNum;
         matchedRowNum = chosen.rowNum;
+        matchedParentRowNum = chosen.parentRowNum || chosen.rowNum;
       }
 
       // If not found by invoice number match in AQ/AX/BE, try finding via (updated) spreadsheetItems
@@ -3649,6 +3665,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           const rNum = parseInt(m[2], 10);
           if (rNum > 0 && rNum <= invConfirmedRows.length) {
             matchedRowNum = rNum;
+            matchedParentRowNum = rNum;
             matchedJob = invConfirmedRows[rNum - 1];
             matchedParentJob = matchedJob;
             if (colLetter === "AP" || colLetter === "AQ") matchedSlot = 1;
@@ -3660,6 +3677,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
       }
 
       if (matchedJob) {
+        const matchedJobUuid = await relLoader.getJobUuidForRow("Confirmed", matchedParentRowNum || matchedRowNum).catch(() => null);
         const parseAmt = (v) => parseFloat(String(v || "0").replace(/[£$€,\s]/g, "")) || 0;
         const jobClient = String(matchedJob[0] || matchedParentJob?.[0] || "").trim();  // A
         const jobName = String(matchedJob[1] || matchedParentJob?.[1] || "").trim();  // B
@@ -3775,7 +3793,16 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         }
 
         // 3. Sent date mismatch
-        if ((isSentDateMismatch || (invSentDate && curSlotSent !== invSentDate)) && invSentDate) {
+        const sameSheetDate_ = (a, b) => {
+          const sa = String(a ?? "").trim();
+          const sb = String(b ?? "").trim();
+          if (!sa || !sb) return false;
+          if (sa.toLowerCase() === sb.toLowerCase()) return true;
+          const na = toSerialOrNull(sa);
+          const nb = toSerialOrNull(sb);
+          return na !== null && nb !== null && Math.floor(na) === Math.floor(nb);
+        };
+        if ((isSentDateMismatch || (invSentDate && !sameSheetDate_(curSlotSent, invSentDate))) && invSentDate) {
           nonVatMismatchNames.push("sent date");
           nonVatExplanationParts.push(`Sent date: "${invSentDate}"`);
           nonVatWriteActions.push(`write ${invSentDate} to ${slotCols.sent}${matchedRowNum}`);
@@ -3861,6 +3888,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             actionButtonText: "Update Pulse",
             matchType: "existing_job",
             jobRow: firstRow,
+            ...(matchedJobUuid ? { jobUuid: matchedJobUuid } : {}),
             jobName: summaryJobName || jobName,
             explanation,
             vatScopeChecked: true,
@@ -3968,6 +3996,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             options = [
               ...singleRechargedRes.options.map((rOpt, rIdx) => ({
                 optionId: rIdx + 1,
+                ...(matchedJobUuid && !rOpt?.jobUuid ? { jobUuid: matchedJobUuid } : {}),
                 ...rOpt,
               })),
               {
@@ -4017,6 +4046,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
               actionButtonText: isPureAmountUpdate ? "Update invoice amount" : "Update Pulse",
               matchType: "existing_job",
               jobRow: matchedRowNum,
+              ...(matchedJobUuid ? { jobUuid: matchedJobUuid } : {}),
               jobName,
               explanation: `Accounting system shows: ${explanationParts.join("; ")}. Updating Pulse to match.`,
               matchingDetails: {

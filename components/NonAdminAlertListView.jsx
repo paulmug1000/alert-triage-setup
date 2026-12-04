@@ -65,6 +65,7 @@ export default function NonAdminAlertListView({
   totalVisibleAlertsCount,
   onViewJob,
   onViewInvoiceDetails,
+  onViewExpenseDetails,
   onDeleteInvoice,
   onDeleteExpense
 }) {
@@ -1656,6 +1657,30 @@ export default function NonAdminAlertListView({
                                         jobName: jName,
                                         amount: !isNaN(parsedTotal) && parsedTotal > 0 ? parsedTotal : undefined,
                                         sentDate: sendDate || "",
+                                      })}
+                                      style={{
+                                        padding: "1px 7px",
+                                        borderRadius: "5px",
+                                        border: "1px solid #cbd5e1",
+                                        background: "#ffffff",
+                                        color: "#475569",
+                                        fontSize: "10.5px",
+                                        fontWeight: "600",
+                                        cursor: "pointer",
+                                        whiteSpace: "nowrap",
+                                      }}
+                                    >
+                                      View details
+                                    </button>
+                                  )}
+                                  {isExp && typeof onViewExpenseDetails === "function" && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onViewExpenseDetails(alert, ref, {
+                                        supplierName: clientName,
+                                        jobName: jName,
+                                        amount: !isNaN(parsedTotal) && parsedTotal > 0 ? parsedTotal : undefined,
+                                        date: sendDate || "",
                                       })}
                                       style={{
                                         padding: "1px 7px",

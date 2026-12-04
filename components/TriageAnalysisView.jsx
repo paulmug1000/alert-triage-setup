@@ -14,6 +14,7 @@ import OutgoingsDetailModal from "./OutgoingsDetailModal";
 import InvoicesNewJobModal from "./InvoicesNewJobModal";
 import PlaceInvoiceModal from "./PlaceInvoiceModal";
 import InvoiceDetailsModal from "./InvoiceDetailsModal";
+import ExpenseDetailsModal from "./ExpenseDetailsModal";
 
 export default function TriageAnalysisView({
   styles, setScreen, getFlagName, setActiveNav, handleNavTasks,
@@ -52,6 +53,7 @@ export default function TriageAnalysisView({
   const [viewingJobTarget, setViewingJobTarget] = useState(null);
   const [viewingOutgoingsTarget, setViewingOutgoingsTarget] = useState(null);
   const [viewingInvoiceDetails, setViewingInvoiceDetails] = useState(null);
+  const [viewingExpenseDetails, setViewingExpenseDetails] = useState(null);
   const [isSavingPlacement, setIsSavingPlacement] = useState(false);
   const [outgoingsOptionPrompt, setOutgoingsOptionPrompt] = useState(null);
   const [isCheckingCell, setIsCheckingCell] = useState(false);
@@ -841,7 +843,46 @@ export default function TriageAnalysisView({
               {alert.type === "expense" ? (
                 // Expense display
                 <>
-                  {alert.summary.reference && <div><strong>Reference:</strong> {alert.summary.reference}</div>}
+                  {(alert.summary.transactionId || alert.summary.reference) && (
+                    <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "2px" }}>
+                      {alert.summary.reference && <span><strong>Reference:</strong> {alert.summary.reference}</span>}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setViewingExpenseDetails({
+                            expenseId: alert.summary.transactionId || alert.summary.appId || "",
+                            reference: alert.summary.reference || "",
+                            description: alert.summary.description || "",
+                            masterSheetId: clientInfo?.masterSheetId || selectedClient?.masterSheetId || "",
+                            clientSheetId: targetClientSheetId,
+                            clientName: selectedClient?.clientName || clientInfo?.clientName || "",
+                            fallbackSummary: {
+                              description: alert.summary.description || "",
+                              reference: alert.summary.reference || "",
+                              accountName: alert.summary.accountName || "",
+                              amount: alert.summary.amount,
+                              vatAmount: alert.summary.vatAmount,
+                              date: alert.summary.date || "",
+                              status: alert.summary.status || "",
+                            },
+                          });
+                        }}
+                        style={{
+                          padding: "2px 8px",
+                          borderRadius: "5px",
+                          border: "1px solid #cbd5e1",
+                          background: "#ffffff",
+                          color: "#475569",
+                          fontSize: "11px",
+                          fontWeight: "600",
+                          cursor: "pointer",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        View details
+                      </button>
+                    </div>
+                  )}
                   {alert.summary.description && <div><strong>Description:</strong> {alert.summary.description}</div>}
                   <div><strong>Amount:</strong> £{alert.summary.amount.toFixed(2)}{(() => {
                     const vat = parseFloat(String(alert.summary.vatAmount || "0").replace(/[£$€,\s]/g, "")) || 0;
@@ -3185,6 +3226,16 @@ export default function TriageAnalysisView({
             surface="pma"
             isAdmin={isAdmin}
             onClose={() => setViewingInvoiceDetails(null)}
+          />
+        )}
+
+        {viewingExpenseDetails && (
+          <ExpenseDetailsModal
+            isOpen={Boolean(viewingExpenseDetails)}
+            target={viewingExpenseDetails}
+            surface="pma"
+            isAdmin={isAdmin}
+            onClose={() => setViewingExpenseDetails(null)}
           />
         )}
       </div>

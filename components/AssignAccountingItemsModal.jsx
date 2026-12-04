@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from "react"
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import InvoiceDetailsModal from "./InvoiceDetailsModal";
+import ExpenseDetailsModal from "./ExpenseDetailsModal";
 import { getStatusPill, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
 
@@ -101,6 +102,7 @@ export default function AssignAccountingItemsModal({
   const [actionError, setActionError] = useState("");
   const [overrunPrompt, setOverrunPrompt] = useState(null);
   const [viewingInvoiceDetails, setViewingInvoiceDetails] = useState(null);
+  const [viewingExpenseDetails, setViewingExpenseDetails] = useState(null);
 
   const openInvoiceDetails = useCallback(
     (item) => {
@@ -121,6 +123,35 @@ export default function AssignAccountingItemsModal({
           status: item.status || "",
           currencyCode: item.currency || "GBP",
           rechargedAmountGbp: item.detectedRechargedAmount || 0,
+        },
+      });
+    },
+    [clientSheetId, masterSheetId, clientName, surface, targetJob?.jobName]
+  );
+
+  const openExpenseDetails = useCallback(
+    (item) => {
+      if (!item?.appId && !item?.reference) return;
+      setViewingExpenseDetails({
+        expenseId: item.appId || "",
+        reference: item.reference || "",
+        description: item.displayDescription || item.description || "",
+        clientSheetId,
+        masterSheetId,
+        clientName,
+        surface,
+        fallbackSummary: {
+          supplierName: item.contactName || "",
+          jobName: item.assignedJob?.jobName || targetJob?.jobName || "",
+          description: item.displayDescription || item.description || "",
+          accountName: item.accountName || "",
+          reference: item.reference || "",
+          amount: item.amountOnJob ?? item.amount,
+          vatAmount: item.vatAmount,
+          date: item.date || "",
+          datePaid: item.datePaid || "",
+          status: item.status || "",
+          currencyCode: item.currency || "GBP",
         },
       });
     },
@@ -735,6 +766,29 @@ export default function AssignAccountingItemsModal({
             onClick={(e) => {
               e.stopPropagation();
               openInvoiceDetails(item);
+            }}
+            style={{
+              padding: "2px 7px",
+              borderRadius: "5px",
+              border: "1px solid #cbd5e1",
+              background: "#ffffff",
+              color: "#475569",
+              fontSize: "10.5px",
+              fontWeight: 600,
+              cursor: "pointer",
+              whiteSpace: "nowrap",
+            }}
+          >
+            View details
+          </button>
+        )}
+
+        {!isInvoice && (item.appId || item.reference) && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              openExpenseDetails(item);
             }}
             style={{
               padding: "2px 7px",
@@ -1573,6 +1627,16 @@ export default function AssignAccountingItemsModal({
           surface={surface}
           isAdmin={isAdmin}
           onClose={() => setViewingInvoiceDetails(null)}
+        />
+      )}
+
+      {viewingExpenseDetails && (
+        <ExpenseDetailsModal
+          isOpen={Boolean(viewingExpenseDetails)}
+          target={viewingExpenseDetails}
+          surface={surface}
+          isAdmin={isAdmin}
+          onClose={() => setViewingExpenseDetails(null)}
         />
       )}
     </div>

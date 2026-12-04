@@ -9,6 +9,7 @@ import NonAdminAlertListView from "./NonAdminAlertListView";
 import JobDetailModal from "./JobDetailModal";
 import OutgoingsDetailModal from "./OutgoingsDetailModal";
 import InvoiceDetailsModal from "./InvoiceDetailsModal";
+import ExpenseDetailsModal from "./ExpenseDetailsModal";
 import DeleteInvoiceFromPulseModal from "./DeleteInvoiceFromPulseModal";
 import DeleteExpenseFromPulseModal from "./DeleteExpenseFromPulseModal";
 import { useBulkActions } from "../hooks/useBulkActions";
@@ -106,6 +107,7 @@ export default function AlertSelectionView({
   const [viewingJobTarget, setViewingJobTarget] = useState(null);
   const [viewingOutgoingsTarget, setViewingOutgoingsTarget] = useState(null);
   const [viewingInvoiceDetails, setViewingInvoiceDetails] = useState(null);
+  const [viewingExpenseDetails, setViewingExpenseDetails] = useState(null);
   const [deleteInvoiceTarget, setDeleteInvoiceTarget] = useState(null);
   const [deleteExpenseTarget, setDeleteExpenseTarget] = useState(null);
   const [tidyingAlertKey, setTidyingAlertKey] = useState(null);
@@ -133,6 +135,23 @@ export default function AlertSelectionView({
       clientSheetId: cInfo?.clientSheetId || selectedClient?.clientSheetId || m.clientSheetId || alertObj?.clientSheetId || "",
       clientName: alertObj?.clientName || cInfo?.clientName || selectedClient?.clientName || "",
       initialLineItems: Array.isArray(initialLineItems) ? initialLineItems : [],
+      fallbackSummary,
+    });
+  };
+
+  const openExpenseDetailsFromAlert = (alertObj, expenseId, fallbackSummary = {}) => {
+    const cleanId = String(expenseId || "").replace(/^#/, "").trim();
+    const cleanRef = String(fallbackSummary?.reference || "").trim();
+    if (!cleanId && !cleanRef) return;
+    const cInfo = getClientInfoForAlert(alertObj);
+    const m = alertObj?.metadata || {};
+    setViewingExpenseDetails({
+      expenseId: cleanId,
+      reference: cleanRef,
+      description: fallbackSummary?.description || "",
+      masterSheetId: cInfo?.masterSheetId || selectedClient?.masterSheetId || m.masterSheetId || alertObj?.masterSheetId || "",
+      clientSheetId: cInfo?.clientSheetId || selectedClient?.clientSheetId || m.clientSheetId || alertObj?.clientSheetId || "",
+      clientName: alertObj?.clientName || cInfo?.clientName || selectedClient?.clientName || "",
       fallbackSummary,
     });
   };
@@ -1724,6 +1743,8 @@ export default function AlertSelectionView({
       if (!vendorName) vendorName = alert.clientName || "Expense";
 
       const title = vendorName && cleanDesc ? `${vendorName} - ${cleanDesc}` : vendorName;
+      const expTxId = String(exp.transactionId || exp.appId || alert.transactionId || alert.appId || acct[6] || acct[11] || "").trim();
+      const expCleanRef = reference && reference !== "-" ? String(reference).trim() : "";
 
       const isMissing = String(flags[0] || "").trim() === "1";
       const expFlagNames = [null, isAdmin ? "Duplicate app ID" : "Duplicate in Pulse", "Description mismatch", "Amount mismatch", "VAT mismatch", "Rec date mismatch", "Pay date mismatch", "Status mismatch"];
@@ -1735,9 +1756,59 @@ export default function AlertSelectionView({
             <span style={{ wordBreak: "break-word", flex: "1 1 auto" }}>{title}</span>
             {isAdmin && clientHasManager && ADMIN_ONLY_ALERT_TYPES.has(ft) && <AdminBadge show={clientHasManager} />}
           </div>
-          {reference && reference !== "-" && (
-            <div style={{ fontSize: "12px", color: "#555", marginTop: "2px", wordBreak: "break-word" }}>
-              Reference: {reference}
+          {(expCleanRef || expTxId) && (
+            <div style={{ fontSize: "12px", color: "#555", marginTop: "2px", wordBreak: "break-word", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+              <span>{expCleanRef ? `Reference: ${expCleanRef}` : `Expense ID: ${expTxId}`}</span>
+              <span
+                role="button"
+                tabIndex={0}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  openExpenseDetailsFromAlert(alert, expTxId, {
+                    supplierName: vendorName,
+                    description: rawDesc,
+                    reference: expCleanRef,
+                    accountName,
+                    amount: amt,
+                    vatAmount: vatVal,
+                    date,
+                    datePaid,
+                    status,
+                  });
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    openExpenseDetailsFromAlert(alert, expTxId, {
+                      supplierName: vendorName,
+                      description: rawDesc,
+                      reference: expCleanRef,
+                      accountName,
+                      amount: amt,
+                      vatAmount: vatVal,
+                      date,
+                      datePaid,
+                      status,
+                    });
+                  }
+                }}
+                style={{
+                  pointerEvents: "auto",
+                  padding: "1px 7px",
+                  borderRadius: "5px",
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                  color: "#475569",
+                  fontSize: "10.5px",
+                  fontWeight: "600",
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                View details
+              </span>
             </div>
           )}
           {formattedAmt && (
@@ -1914,6 +1985,7 @@ export default function AlertSelectionView({
             totalVisibleAlertsCount={totalVisibleAlertsCount}
             onViewJob={handleViewJobOrExpense}
             onViewInvoiceDetails={openInvoiceDetailsFromAlert}
+            onViewExpenseDetails={openExpenseDetailsFromAlert}
             onDeleteInvoice={setDeleteInvoiceTarget}
             onDeleteExpense={setDeleteExpenseTarget}
           />
@@ -4105,6 +4177,16 @@ export default function AlertSelectionView({
           surface="pma"
           isAdmin={isAdmin}
           onClose={() => setViewingInvoiceDetails(null)}
+        />
+      )}
+
+      {viewingExpenseDetails && (
+        <ExpenseDetailsModal
+          isOpen={Boolean(viewingExpenseDetails)}
+          target={viewingExpenseDetails}
+          surface="pma"
+          isAdmin={isAdmin}
+          onClose={() => setViewingExpenseDetails(null)}
         />
       )}
 

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import JobMatchCard from "./JobMatchCard";
+import ExpenseDetailsModal from "./ExpenseDetailsModal";
 import { isPlaceholderInvoice, isDraftInvoice, toSheetDateFormat, getStatusPill } from "../utils/helpers";
 
 export default function ExploreJobsModal({
@@ -19,6 +20,7 @@ export default function ExploreJobsModal({
   const [error, setError] = useState(null);
   const [jobs, setJobs] = useState([]);
   const [searchQuery, setSearchQuery] = useState("");
+  const [viewingExpenseDetails, setViewingExpenseDetails] = useState(null);
 
   useEffect(() => {
     if (!isOpen || !clientSheetId) {
@@ -257,6 +259,43 @@ export default function ExploreJobsModal({
                   {itemStatus}
                 </span>
               )}
+              {isExpense && (expRef || itemDesc) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setViewingExpenseDetails({
+                      expenseId: expRef || "",
+                      reference: String(summary.reference || alertItem?.reference || "").trim(),
+                      description: itemDesc || "",
+                      clientSheetId,
+                      clientName,
+                      surface: "pma",
+                      fallbackSummary: {
+                        description: itemDesc || "",
+                        accountName: itemCategory || "",
+                        amount: parseFloat(String(rawAmt || 0).replace(/[£$€,\s]/g, "")) || 0,
+                        vatAmount: vatNum,
+                        date: formattedDate || "",
+                        datePaid: formattedPaidDate || "",
+                        status: itemStatus || "",
+                      },
+                    })
+                  }
+                  style={{
+                    padding: "2px 8px",
+                    borderRadius: "5px",
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: "#475569",
+                    fontSize: "11px",
+                    fontWeight: "600",
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  View details
+                </button>
+              )}
             </div>
             {(itemClient || itemDesc || itemCategory || formattedDate || formattedDueDate || formattedPaidDate) && (
               <div style={{
@@ -391,6 +430,16 @@ export default function ExploreJobsModal({
 
         </div>
       </div>
+
+      {viewingExpenseDetails && (
+        <ExpenseDetailsModal
+          isOpen={Boolean(viewingExpenseDetails)}
+          target={viewingExpenseDetails}
+          surface="pma"
+          isAdmin={isAdmin}
+          onClose={() => setViewingExpenseDetails(null)}
+        />
+      )}
     </div>
   );
 }

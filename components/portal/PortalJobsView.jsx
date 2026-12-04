@@ -192,6 +192,7 @@ export default function PortalJobsView({
   const [customModalHeading, setCustomModalHeading] = useState(null);
   const [assignModalType, setAssignModalType] = useState(null); // null | "invoice" | "directCost"
   const [viewingInvoiceDetails, setViewingInvoiceDetails] = useState(null);
+  const [viewingExpenseDetails, setViewingExpenseDetails] = useState(null);
   const [prefetchedCatalogByType, setPrefetchedCatalogByType] = useState({ invoice: null, directCost: null });
   const [varItemMonthFilter, setVarItemMonthFilter] = useState("all");
   const [showVarMonthlyForecasts, setShowVarMonthlyForecasts] = useState(false);
@@ -5655,6 +5656,40 @@ export default function PortalJobsView({
                                       <span>Synced</span>
                                     </span>
                                   )}
+                                  {(exp.appId || exp.desc) && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setViewingExpenseDetails({
+                                          expenseId: exp.appId || "",
+                                          description: exp.desc || "",
+                                          clientSheetId,
+                                          clientName,
+                                          surface: "portal",
+                                          fallbackSummary: {
+                                            client: editingJob.client || "",
+                                            jobName: editingJob.jobName || "",
+                                            description: exp.desc || "",
+                                            amount: Number(exp.totalAmount) || 0,
+                                            date: exp.paidTranches?.[0]?.recDate || "",
+                                            status: exp.isFullyPaid ? "Paid" : "Part-paid",
+                                          },
+                                        })
+                                      }
+                                      style={{
+                                        padding: "2px 7px",
+                                        borderRadius: "5px",
+                                        border: "1px solid #cbd5e1",
+                                        background: "#ffffff",
+                                        color: "#475569",
+                                        fontSize: "10.5px",
+                                        fontWeight: 600,
+                                        cursor: "pointer",
+                                      }}
+                                    >
+                                      View details
+                                    </button>
+                                  )}
                                 </div>
                                 <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                                   {editingJob.rowNumber && (() => {
@@ -5985,6 +6020,41 @@ export default function PortalJobsView({
                                     </svg>
                                     <span>Synced</span>
                                   </span>
+                                )}
+                                {!isPlaceholder && (exp.appId || exp.desc) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setViewingExpenseDetails({
+                                        expenseId: exp.appId || "",
+                                        description: exp.desc || "",
+                                        clientSheetId,
+                                        clientName,
+                                        surface: "portal",
+                                        fallbackSummary: {
+                                          client: editingJob.client || "",
+                                          jobName: editingJob.jobName || "",
+                                          description: exp.desc || "",
+                                          amount: parseFloat(stripCurrency(exp.amount)) || 0,
+                                          date: exp.recDate || "",
+                                          dueDate: calculatePaymentDate(exp.recDate, exp.days) || "",
+                                          status: currentStatus || "",
+                                        },
+                                      })
+                                    }
+                                    style={{
+                                      padding: "2px 7px",
+                                      borderRadius: "5px",
+                                      border: "1px solid #cbd5e1",
+                                      background: "#ffffff",
+                                      color: "#475569",
+                                      fontSize: "10.5px",
+                                      fontWeight: 600,
+                                      cursor: "pointer",
+                                    }}
+                                  >
+                                    View details
+                                  </button>
                                 )}
                                 {editingJob.isVariableRetainerSeries && Array.isArray(editingJob.varMonthForecasts) && editingJob.varMonthForecasts.length > 0 && (
                                   <select
@@ -6927,6 +6997,16 @@ export default function PortalJobsView({
           surface="portal"
           isAdmin={false}
           onClose={() => setViewingInvoiceDetails(null)}
+        />
+      )}
+
+      {viewingExpenseDetails && (
+        <ExpenseDetailsModal
+          isOpen={Boolean(viewingExpenseDetails)}
+          target={viewingExpenseDetails}
+          surface="portal"
+          isAdmin={false}
+          onClose={() => setViewingExpenseDetails(null)}
         />
       )}
 

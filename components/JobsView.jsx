@@ -3486,22 +3486,22 @@ export default function JobsView({
                                     const slotDataForVar = isRetainer ? extractJobRawSlotsForEligibility(job) : { invoices: [], expenses: [] };
                                     const varConvertEligibility = isRetainer
                                       ? evaluateVariableRetainerConversionEligibility({
-                                          isVariableRetainer: Boolean(job.isVariableRetainer),
-                                          isVariableRetainerSeries: Boolean(job.isVariableRetainerSeries),
-                                          isPipeline: !isConfirmed,
-                                          isReadOnly: Boolean(auth?.user?.isReadOnly),
-                                          isCrmDeal: isJobFromCrm,
-                                          copiedToConf: isJobCopiedToConfirmed(job),
-                                          hasExternalSheetLinks: Boolean(
-                                            job.externalSheetLinks?.revenue?.spreadsheetId ||
-                                            job.externalSheetLinks?.directCosts?.spreadsheetId ||
-                                            parentRow.externalSheetLinks?.revenue?.spreadsheetId ||
-                                            parentRow.externalSheetLinks?.directCosts?.spreadsheetId
-                                          ),
-                                          invoices: slotDataForVar.invoices,
-                                          expenses: slotDataForVar.expenses,
-                                          isAdmin: isSysAdmin,
-                                        })
+                                        isVariableRetainer: Boolean(job.isVariableRetainer),
+                                        isVariableRetainerSeries: Boolean(job.isVariableRetainerSeries),
+                                        isPipeline: !isConfirmed,
+                                        isReadOnly: Boolean(auth?.user?.isReadOnly),
+                                        isCrmDeal: isJobFromCrm,
+                                        copiedToConf: isJobCopiedToConfirmed(job),
+                                        hasExternalSheetLinks: Boolean(
+                                          job.externalSheetLinks?.revenue?.spreadsheetId ||
+                                          job.externalSheetLinks?.directCosts?.spreadsheetId ||
+                                          parentRow.externalSheetLinks?.revenue?.spreadsheetId ||
+                                          parentRow.externalSheetLinks?.directCosts?.spreadsheetId
+                                        ),
+                                        invoices: slotDataForVar.invoices,
+                                        expenses: slotDataForVar.expenses,
+                                        isAdmin: isSysAdmin,
+                                      })
                                       : null;
                                     return (
                                       <div style={{ display: "inline-flex", flexDirection: "column", gap: "4px" }}>

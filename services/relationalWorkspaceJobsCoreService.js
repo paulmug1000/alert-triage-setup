@@ -717,13 +717,15 @@ export async function updateJobFieldsDirect({
       if (tabName !== "Confirmed") {
         touchesLockedInvoices = true;
       } else {
-        const existingInvs = await fetchAllPagedRows(
-          supabase,
-          "pulse_job_invoices",
-          "invoice_ref, amount, of_which_recharged, send_date, days_to_pay, status",
-          (q) => q.eq("client_id", sbCtx.clientId).eq("job_id", job.id).order("slot_order", { ascending: true })
-        ).catch(() => []);
-        touchesLockedInvoices = hasLockedInvoiceChangesForCrmDirect_(existingInvs, invoices);
+        const { data: existingInvs } = await fetchAllPagedRows(() =>
+          supabase
+            .from("pulse_job_invoices")
+            .select("invoice_ref, amount, of_which_recharged, send_date, days_to_pay, status")
+            .eq("client_id", sbCtx.clientId)
+            .eq("job_id", job.id)
+            .order("slot_order", { ascending: true })
+        ).catch(() => ({ data: [] }));
+        touchesLockedInvoices = hasLockedInvoiceChangesForCrmDirect_(existingInvs || [], invoices);
       }
     }
     if (touchesLockedCol || touchesLockedInvoices) {

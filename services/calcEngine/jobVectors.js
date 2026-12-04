@@ -205,8 +205,15 @@ export function isYes_(val) {
   return String(val ?? "").trim().toLowerCase() === "yes";
 }
 
+export function roundHalfAway_(n, decimals = 0) {
+  const x = Number(n) || 0;
+  const factor = decimals === 0 ? 1 : 10 ** decimals;
+  const res = ((x < 0 ? -1 : 1) * Math.round(Math.abs(x) * factor)) / factor;
+  return Object.is(res, -0) ? 0 : res;
+}
+
 function round2_(n) {
-  return Math.round((Number(n) || 0) * 100) / 100;
+  return roundHalfAway_(n, 2);
 }
 
 /**
@@ -429,6 +436,19 @@ function buildInvoicesAndExpensesMaps_(invoices = [], expenses = [], retainerPer
 /**
  * Computes verbatim `ConfCalcs` / `PipeCalcs` row vectors from relational tables.
  */
+export function getLondonTodaySerial_(nowDate = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/London",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(nowDate);
+  const y = Number(parts.find((p) => p.type === "year")?.value);
+  const m = Number(parts.find((p) => p.type === "month")?.value);
+  const d = Number(parts.find((p) => p.type === "day")?.value);
+  return utcYmdToSerial(y, m, d);
+}
+
 export function computeJobVectors({
   jobs = [],
   invoices = [],
@@ -441,10 +461,7 @@ export function computeJobVectors({
   const isPipeline = String(tabType || "confirmed").toLowerCase() === "pipeline";
   const todaySerial = asOfDate !== null && asOfDate !== undefined
     ? parseDateToExcelSerial(asOfDate)
-    : (() => {
-        const now = new Date();
-        return utcYmdToSerial(now.getUTCFullYear(), now.getUTCMonth() + 1, now.getUTCDate());
-      })();
+    : getLondonTodaySerial_();
   const vatRate = toNum_(tenantKeyInfo.vat_rate, 0.2);
   const noEndDateRetainerMonths = Math.max(
     1,
@@ -640,6 +657,7 @@ export function computeJobVectors({
             : null;
 
         streams.push({
+          invoiceId: inv.id || null,
           slotIndex: slotIdx,
           netAmt,
           rechargedAmt: recharged,
@@ -689,6 +707,7 @@ export function computeJobVectors({
             : null;
 
         streams.push({
+          expenseId: exp.id || null,
           slotIndex: slotIdx,
           netAmt,
           cashGross: buildStreamEntry_(grossAmt, payStart, payEnd, vatAmt),
@@ -707,7 +726,7 @@ export function computeJobVectors({
       rowOffset: 0,
       customerName,
       jobName,
-      customerJobKey: `${customerName}|${jobName}`,
+      customerJobKey: `${customerName.toLowerCase()}|${jobName.toLowerCase()}`,
       jobType,
       isProject,
       isRetainer,
@@ -795,12 +814,12 @@ export function computeJobVectors({
         let cEu = 0;
 
         if (cApNet > 0 && isRetainer) {
-          const prevM = revenue > 0 ? Math.round(runningPrevApNet / revenue) : 0;
+          const prevM = revenue > 0 ? roundHalfAway_(runningPrevApNet / revenue, 0) : 0;
           if (eqSerial !== null && eqSerial > 0) {
             cEq = edateSerial(eqSerial, prevM);
           }
           if (cEq !== null) {
-            cEs = revenue > 0 ? Math.max(1, Math.round(cApNet / revenue)) : 1;
+            cEs = revenue > 0 ? Math.max(1, roundHalfAway_(cApNet / revenue, 0)) : 1;
             if (cEs > 0) {
               cEr = eomonthSerial(edateSerial(cEq, cEs - 1), 0);
             }
@@ -824,7 +843,7 @@ export function computeJobVectors({
           rowOffset: off,
           customerName,
           jobName,
-          customerJobKey: `${customerName}|${jobName}`,
+          customerJobKey: `${customerName.toLowerCase()}|${jobName.toLowerCase()}`,
           jobType: "",
           isProject: false,
           isRetainer: false,
@@ -1334,8 +1353,12 @@ export function computeContractorCashScheduleFromEntries({
 
     let ym = String(e.period_ym || "").trim();
     if (!ym && Number.isInteger(Number(e.fy_index)) && Number.isInteger(Number(e.month_index))) {
-      const mIdx = Number(e.fy_index) * 12 + Number(e.month_index);
-      if (months[mIdx]) ym = months[mIdx].ym;
+      const fyIdx1 = Number(e.fy_index);
+      const moIdx0 = Number(e.month_index);
+      if (fyIdx1 >= 1 && moIdx0 >= 0 && moIdx0 < 12) {
+        const mIdx = (fyIdx1 - 1) * 12 + moIdx0;
+        if (months[mIdx]) ym = months[mIdx].ym;
+      }
     }
     if (!ym || !ymToMonthInfo.has(ym)) continue;
 
@@ -1353,7 +1376,9 @@ export function computeContractorCashScheduleFromEntries({
     if (!item || !String(item.name || "").trim()) continue;
 
     const mInfo = ymToMonthInfo.get(ym);
-    const outgColIdx = mInfo ? (mInfo.fyIndex === 0 ? 6 + mInfo.monthInFy : mInfo.fyIndex === 1 ? 21 + mInfo.monthInFy : 36 + mInfo.monthInFy) : undefined;
+    const outgColIdx = mInfo
+      ? (mInfo.index < 12 ? 6 + mInfo.index : mInfo.index < 24 ? 21 + (mInfo.index - 12) : 36 + (mInfo.index - 24))
+      : undefined;
     const outgCellRaw = getOutgoingItemCellVal_(item, ym, outgColIdx);
 
     // OutgNotes C85 applies IF(ISBLANK(Outgoings!cell),,) -> skip if empty string/null/undefined (note 0 is NOT blank!)

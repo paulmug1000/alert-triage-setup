@@ -745,15 +745,73 @@ export function computeRelationalJobsTabDelta_(ctx, tabName, tabObj, trackingEnt
     existingExpsByJobId.get(exp.job_id).push(exp);
   }
   const existingSeriesByKey = new Map(existingSeries.map((s) => [s.series_key, s]));
+  const existingSeriesById = new Map(existingSeries.map((s) => [s.id, s]));
   const existingPeriodByJobIdx = new Map(existingPeriods.map((p) => [`${p.job_id}:${p.period_index}`, p]));
 
-  // 1. Retainer Series deltas
+  // Pre-match parsed jobs -> existing jobs BEFORE resolving retainer series so fixed-retainer
+  // rows preserve their row-tracked `retainer_series_id` UUID across sheet row shifts (`B1-M4`).
+  const usedJobIds = new Set();
+  const preMatchedJobs = [];
+  const trackedFixedSeriesIdByKey = new Map();
+  let preservedJobUuids = 0;
+  let newJobUuids = 0;
+
+  const matchFallbackJob = (j) => {
+    const pcK = normalizeTextKey_(j.project_code);
+    const nmK = `${normalizeTextKey_(j.customer_name)}|${normalizeTextKey_(j.job_name)}`;
+    let m = null;
+    if (pcK && !j.retainer_period_ym) {
+      m = existingJobs.find((ej) => !usedJobIds.has(ej.id) && normalizeTextKey_(ej.project_code) === pcK) || null;
+    }
+    if (!m && nmK !== "|") {
+      m =
+        existingJobs.find(
+          (ej) =>
+            !usedJobIds.has(ej.id) &&
+            `${normalizeTextKey_(ej.customer_name)}|${normalizeTextKey_(ej.job_name)}` === nmK &&
+            (!j.retainer_period_ym || ej.retainer_period_ym === j.retainer_period_ym)
+        ) || null;
+    }
+    return m;
+  };
+
+  for (const j of parsed.jobs || []) {
+    const trackedId = rowToJobId.get(Number(j.sheet_row_num));
+    let matched = trackedId && !usedJobIds.has(trackedId) ? existingJobById.get(trackedId) || null : null;
+    if (!matched) matched = matchFallbackJob(j);
+    const jobId = matched?.id || (trackedId && UUID_REGEX.test(trackedId) && !usedJobIds.has(trackedId) ? trackedId : crypto.randomUUID());
+    usedJobIds.add(jobId);
+    if (matched) preservedJobUuids++;
+    else newJobUuids++;
+    if (matched?.retainer_series_id && j.series_key && String(j.series_key).startsWith("fr::")) {
+      if (!trackedFixedSeriesIdByKey.has(j.series_key) && existingSeriesById.has(matched.retainer_series_id)) {
+        trackedFixedSeriesIdByKey.set(j.series_key, matched.retainer_series_id);
+      }
+    }
+    preMatchedJobs.push({ j, matched, jobId });
+  }
+
+  // 1. Retainer Series deltas (prefer row-tracked series UUID on fixed retainers)
   const seriesUpserts = [];
   const seriesIdByKey = new Map();
   const seriesById = new Map(existingSeries.map((s) => [s.id, s]));
+  const usedSeriesIds = new Set();
   for (const rs of parsed.retainerSeries || []) {
-    const existing = existingSeriesByKey.get(rs.series_key);
+    let existing = null;
+    if (rs.series_type === "fixed") {
+      const trackedSid = trackedFixedSeriesIdByKey.get(rs.series_key);
+      if (trackedSid && !usedSeriesIds.has(trackedSid)) {
+        existing = existingSeriesById.get(trackedSid) || null;
+      }
+    }
+    if (!existing) {
+      const byKey = existingSeriesByKey.get(rs.series_key);
+      if (byKey && !usedSeriesIds.has(byKey.id)) {
+        existing = byKey;
+      }
+    }
     const sid = existing?.id || crypto.randomUUID();
+    usedSeriesIds.add(sid);
     seriesIdByKey.set(rs.series_key, sid);
     const payload = {
       id: sid,
@@ -791,46 +849,16 @@ export function computeRelationalJobsTabDelta_(ctx, tabName, tabObj, trackingEnt
     }
   }
   const seriesDeleteIds = existingSeries
-    .filter((es) => !seriesIdByKey.has(es.series_key))
+    .filter((es) => !usedSeriesIds.has(es.id))
     .map((es) => es.id);
 
-  // 2. Jobs deltas with row-tracked UUID resolution first
-  const usedJobIds = new Set();
+  // 2. Jobs deltas using pre-matched UUID resolution
   const jobInserts = [];
   const jobUpdates = [];
   const desiredJobById = new Map();
   const plannedJobs = [];
-  let preservedJobUuids = 0;
-  let newJobUuids = 0;
 
-  // Fallback pools if a job wasn't matched by direct row tracking
-  const matchFallbackJob = (j) => {
-    const pcK = normalizeTextKey_(j.project_code);
-    const nmK = `${normalizeTextKey_(j.customer_name)}|${normalizeTextKey_(j.job_name)}`;
-    let m = null;
-    if (pcK && !j.retainer_period_ym) {
-      m = existingJobs.find((ej) => !usedJobIds.has(ej.id) && normalizeTextKey_(ej.project_code) === pcK) || null;
-    }
-    if (!m && nmK !== "|") {
-      m =
-        existingJobs.find(
-          (ej) =>
-            !usedJobIds.has(ej.id) &&
-            `${normalizeTextKey_(ej.customer_name)}|${normalizeTextKey_(ej.job_name)}` === nmK &&
-            (!j.retainer_period_ym || ej.retainer_period_ym === j.retainer_period_ym)
-        ) || null;
-    }
-    return m;
-  };
-
-  for (const j of parsed.jobs || []) {
-    const trackedId = rowToJobId.get(Number(j.sheet_row_num));
-    let matched = trackedId && !usedJobIds.has(trackedId) ? existingJobById.get(trackedId) || null : null;
-    if (!matched) matched = matchFallbackJob(j);
-    const jobId = matched?.id || (trackedId && UUID_REGEX.test(trackedId) && !usedJobIds.has(trackedId) ? trackedId : crypto.randomUUID());
-    usedJobIds.add(jobId);
-    if (matched) preservedJobUuids++;
-    else newJobUuids++;
+  for (const { j, matched, jobId } of preMatchedJobs) {
 
     const resolvedSeriesId = j.series_key ? seriesIdByKey.get(j.series_key) || null : null;
     const jobSplit = splitEntityFormulasAndNotes({ entityType: "job", record: j, tabName });

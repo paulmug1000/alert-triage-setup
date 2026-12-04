@@ -62,6 +62,7 @@ import {
   writeVirtualGridCell_,
 } from "./relationalWorkspaceService.js";
 import {
+  isJobCostingColJLikelihoodFormula,
   isJobCostingStyle,
   getJobCostingRowFormulasLetterMap,
   isNoEndDateSentinel,
@@ -1042,6 +1043,8 @@ export async function changeRetainerEndDateDirect({
         handled: true,
         success: false,
         blocked: true,
+        blockedReason: "real_data_after_end",
+        ...(isAdmin ? { blockedRowNum: realBlockedRowNum } : {}),
         error: isAdmin
           ? `Cannot shorten this retainer - row ${realBlockedRowNum} already has a real invoice or expense recorded.`
           : "Cannot shorten this retainer because a billing period after that end date already has an invoice or expense recorded.",
@@ -1430,6 +1433,8 @@ export async function changeRetainerStartDateDirect({
           handled: true,
           success: false,
           blocked: true,
+          blockedReason: "real_data_before_start",
+          ...(isAdmin ? { blockedRowNum: cr.rowNum + rowDelta } : {}),
           error: isAdmin
             ? `Cannot change start date - row ${cr.rowNum + rowDelta} already has a real invoice or expense recorded before ${formattedNewStart}.`
             : `Cannot move start date to ${formattedNewStart} because an earlier billing period already has an invoice or expense recorded.`,
@@ -1440,6 +1445,8 @@ export async function changeRetainerStartDateDirect({
           handled: true,
           success: false,
           blocked: true,
+          blockedReason: "real_data_after_end",
+          ...(isAdmin ? { blockedRowNum: cr.rowNum + rowDelta } : {}),
           error: isAdmin
             ? `Cannot shorten this retainer - row ${cr.rowNum + rowDelta} already has a real invoice or expense recorded.`
             : "Cannot shorten this retainer because a billing period after that end date already has an invoice or expense recorded.",
@@ -1766,6 +1773,8 @@ export async function changeRetainerStartDateDirect({
         handled: true,
         success: false,
         blocked: true,
+        blockedReason: "real_data_after_end",
+        ...(isAdmin ? { blockedRowNum: blocked.rowNum + rowDelta } : {}),
         error: isAdmin
           ? `Cannot shorten this retainer - row ${blocked.rowNum + rowDelta} already has a real invoice or expense recorded.`
           : "Cannot shorten this retainer because a billing period after that end date already has an invoice or expense recorded.",
@@ -2278,6 +2287,7 @@ export async function changeRetainerMonthlyAmountDirect({
     return {
       handled: true,
       success: false,
+      statusCode: 200,
       blocked: true,
       error: isAdmin
         ? "Requested month doesn't have an invoice row yet."
@@ -2285,7 +2295,7 @@ export async function changeRetainerMonthlyAmountDirect({
     };
   }
   if (intervalMonths > 1 && changeMonthVal !== matchedRowPeriodStartVal) {
-    return { handled: true, success: false, blocked: true, error: "Change falls in the middle of an invoicing period." };
+    return { handled: true, success: false, statusCode: 200, blocked: true, error: "Change falls in the middle of an invoicing period." };
   }
 
   const splitOffset = matchedRow.rowOffset; // >= 1
@@ -2661,6 +2671,18 @@ export async function changeRetainerMonthlyAmountDirect({
   }
   const oldScalars = { ...(job.raw_scalars || {}) };
   const oldFormulas = { ...(job.custom_formulas || {}) };
+  for (const k of Object.keys(oldFormulas)) {
+    if (PROTOTYPE_KEYS.has(k)) {
+      delete oldFormulas[k];
+      continue;
+    }
+    const m = /^(?:fg:)?(\d+):/.exec(k);
+    if (m && parseInt(m[1], 10) >= splitOffset) delete oldFormulas[k];
+  }
+  delete oldFormulas[`0:${endDateColIdx}`];
+  delete oldFormulas[`fg:0:${endDateColIdx}`];
+  delete oldFormulas["0:38"];
+  delete oldFormulas["fg:0:38"];
   applyNormalizedCellWrite_(oldScalars, oldFormulas, String(endDateColIdx), "Confirmed", realParent - 1, endDateColIdx, oldJobEndFormatted);
   oldScalars["38"] = oldJobEndFormatted;
 
@@ -2734,7 +2756,7 @@ export async function changeRetainerMonthlyAmountDirect({
   }
 
   // Repack Confirmed layout map cleanly so oldJob + insertedNewJob + following jobs have zero collisions/formulas drift
-  await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Confirmed"], recompute: false });
+  await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Confirmed"], recompute: false, forceForOffBridge: true });
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
 
   const { data: finalNewJobRow, error: finalNewErr } = await supabase
@@ -3156,7 +3178,7 @@ export async function createFixedRetainerJobDirect({
   }
   if (headerRow.length === 0) return { handled: false };
 
-  const isJobCosting = Boolean((useJobCostingCols || (isPureRelationalCtx_(sbCtx) && isJcHint)) && isJobCostingStyle({ headers: headerRow }));
+  const isJobCosting = Boolean((useJobCostingCols || isJcHint) && isJobCostingStyle({ headers: headerRow }));
   const b51TargetDay = parseInt(tolerances?.retainerInvoiceDay, 10) > 0 ? parseInt(tolerances.retainerInvoiceDay, 10) : 28;
   const defaultDaysToPay = parseNonNegDays_(tolerances?.defaultDaysToPay, 30);
   const revNum = parseFloat(monthlyRevenue) || 0;
@@ -4448,7 +4470,8 @@ async function loadVariableRetainerSeriesDirect_(
     .map((j) => {
       const invoices = invByJobId.get(j.id) || [];
       const expenses = expByJobId.get(j.id) || [];
-      const safeJobRow = parseValidRowNum_(j.sheet_row_num) ?? 2;
+      const physicalRowNum = parseValidRowNum_(j.sheet_row_num);
+      const safeJobRow = physicalRowNum ?? 2;
       const proj = projectSingleConfirmedRetainerGrid_(
         { job: j, invoices, expenses, periods: [], headerRow, isJobCosting },
         safeJobRow
@@ -4466,6 +4489,7 @@ async function loadVariableRetainerSeriesDirect_(
         job: j,
         invoices,
         expenses,
+        physicalRowNum,
         rowNum: safeJobRow,
         row: proj.parentRow,
         formRow: proj.formulasGrid?.[safeJobRow - 1] || [],
@@ -5580,7 +5604,7 @@ export async function updateVariableRetainerBaseDirect({
   });
 
   if (clearRowCount > 0 || grownJobIds.length > 0) {
-    await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Confirmed"], recompute: false });
+    await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Confirmed"], recompute: false, forceForOffBridge: true });
   } else {
     for (const m of keptMonths) {
       await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: m.job.id, repackSlots: false });
@@ -6022,17 +6046,48 @@ export async function saveVariableRetainerSeriesDirect({
     }
   }
 
+  const parseYmKey_ = (raw) => {
+    const m = /^(\d{4})-(\d{2})$/.exec(String(raw || "").trim());
+    return m ? Number(m[1]) * 12 + (Number(m[2]) - 1) : null;
+  };
+  const rowCountByPhysical = new Map();
+  for (const m of keptMonthsRaw) {
+    if (Number.isInteger(m.physicalRowNum) && m.physicalRowNum >= 2) {
+      rowCountByPhysical.set(m.physicalRowNum, (rowCountByPhysical.get(m.physicalRowNum) || 0) + 1);
+    }
+  }
+  const monthById = new Map();
   const monthByRow = new Map();
   const monthByYm = new Map();
   for (const m of keptMonthsRaw) {
-    monthByRow.set(m.rowNum, m);
+    if (m.job?.id) monthById.set(m.job.id, m);
+    if (Number.isInteger(m.physicalRowNum) && m.physicalRowNum >= 2 && rowCountByPhysical.get(m.physicalRowNum) === 1) {
+      monthByRow.set(m.physicalRowNum, m);
+    }
     monthByYm.set(m.mMonthVal, m);
   }
   const nowDt = new Date();
   const curYm = nowDt.getFullYear() * 12 + nowDt.getMonth();
   const fallbackMonth = monthByYm.get(curYm) || keptMonthsRaw[0];
 
-  const incomingInvsByRow = new Map();
+  const resolveVarTargetMonth_ = (item, dtStr) => {
+    const jId = item?.jobUuid || item?.monthJobUuid || "";
+    let targetM = jId ? monthById.get(jId) || null : null;
+    if (!targetM) {
+      const ymVal = parseYmKey_(item?.monthKey || item?.periodYm || item?.ym);
+      if (ymVal !== null) targetM = monthByYm.get(ymVal) || null;
+    }
+    if (!targetM && item?.monthRowNumber) {
+      targetM = monthByRow.get(Number(item.monthRowNumber)) || null;
+    }
+    if (!targetM && dtStr) {
+      const pd = retMod.retParseSheetDate(dtStr);
+      if (pd) targetM = monthByYm.get(pd.getFullYear() * 12 + pd.getMonth()) || null;
+    }
+    return targetM || fallbackMonth || null;
+  };
+
+  const incomingInvsByJobId = new Map();
   for (const inv of Array.isArray(job.invoices) ? job.invoices : []) {
     const amtNum = Math.round(retMod.retParseMoney(inv.amount) * 100) / 100;
     const refStr = String(inv.ref || "").trim();
@@ -6040,15 +6095,11 @@ export async function saveVariableRetainerSeriesDirect({
     const rechNum = Math.round(retMod.retParseMoney(inv.ofWhichRechgd) * 100) / 100;
     if (!refStr && amtNum === 0 && !dtStr && rechNum === 0) continue;
 
-    let targetM = inv.monthRowNumber ? monthByRow.get(Number(inv.monthRowNumber)) : null;
-    if (!targetM && dtStr) {
-      const pd = retMod.retParseSheetDate(dtStr);
-      if (pd) targetM = monthByYm.get(pd.getFullYear() * 12 + pd.getMonth()) || null;
-    }
-    if (!targetM) targetM = fallbackMonth;
+    const targetM = resolveVarTargetMonth_(inv, dtStr);
     if (!targetM) continue;
-    if (!incomingInvsByRow.has(targetM.rowNum)) incomingInvsByRow.set(targetM.rowNum, []);
-    incomingInvsByRow.get(targetM.rowNum).push({
+    const tKey = targetM.job.id;
+    if (!incomingInvsByJobId.has(tKey)) incomingInvsByJobId.set(tKey, []);
+    incomingInvsByJobId.get(tKey).push({
       amount: amtNum,
       ref: refStr,
       sendDate: dtStr ? retMod.retFmtDate(retMod.retParseSheetDate(dtStr)) || dtStr : "",
@@ -6059,7 +6110,7 @@ export async function saveVariableRetainerSeriesDirect({
     });
   }
 
-  const incomingExpsByRow = new Map();
+  const incomingExpsByJobId = new Map();
   for (const exp of Array.isArray(job.directExpenses) ? job.directExpenses : []) {
     const amtNum = Math.round(retMod.retParseMoney(exp.amount) * 100) / 100;
     const descStr = String(exp.desc || "").trim();
@@ -6067,15 +6118,11 @@ export async function saveVariableRetainerSeriesDirect({
     const appIdStr = String(exp.appId || "").trim();
     if (!descStr && amtNum === 0 && !dtStr && !appIdStr) continue;
 
-    let targetM = exp.monthRowNumber ? monthByRow.get(Number(exp.monthRowNumber)) : null;
-    if (!targetM && dtStr) {
-      const pd = retMod.retParseSheetDate(dtStr);
-      if (pd) targetM = monthByYm.get(pd.getFullYear() * 12 + pd.getMonth()) || null;
-    }
-    if (!targetM) targetM = fallbackMonth;
+    const targetM = resolveVarTargetMonth_(exp, dtStr);
     if (!targetM) continue;
-    if (!incomingExpsByRow.has(targetM.rowNum)) incomingExpsByRow.set(targetM.rowNum, []);
-    incomingExpsByRow.get(targetM.rowNum).push({
+    const tKey = targetM.job.id;
+    if (!incomingExpsByJobId.has(tKey)) incomingExpsByJobId.set(tKey, []);
+    incomingExpsByJobId.get(tKey).push({
       desc: descStr,
       amount: amtNum,
       vat: String(exp.vat || "Yes").trim() || "Yes",
@@ -6160,10 +6207,16 @@ export async function saveVariableRetainerSeriesDirect({
     return false;
   };
 
-  const forecastEditMap = new Map();
+  const forecastEditByJobId = new Map();
+  const forecastEditByYm = new Map();
+  const forecastEditByRow = new Map();
   for (const vf of Array.isArray(job.varMonthForecasts) ? job.varMonthForecasts : []) {
-    const rn = parseInt(vf.rowNumber, 10);
-    if (rn >= 2) forecastEditMap.set(rn, vf);
+    const vfJobId = vf?.jobUuid || vf?.id || "";
+    if (vfJobId) forecastEditByJobId.set(vfJobId, vf);
+    const vfYm = parseYmKey_(vf?.monthKey || vf?.periodYm || vf?.ym);
+    if (vfYm !== null) forecastEditByYm.set(vfYm, vf);
+    const rn = parseInt(vf?.rowNumber, 10);
+    if (rn >= 2 && monthByRow.has(rn)) forecastEditByRow.set(rn, vf);
   }
 
   const cleanProjectCode = sanitizeFormulaInput(String(job.projectCode ?? "").trim());
@@ -6179,9 +6232,9 @@ export async function saveVariableRetainerSeriesDirect({
   const allMonthInvs = [];
   const allMonthExps = [];
   const monthPlans = keptMonthsRaw.map((m) => {
-    const nextInvs = incomingInvsByRow.get(m.rowNum) || [];
+    const nextInvs = incomingInvsByJobId.get(m.job.id) || [];
     const curInvs = readExistingInvsForMonth_(m);
-    const nextExps = incomingExpsByRow.get(m.rowNum) || [];
+    const nextExps = incomingExpsByJobId.get(m.job.id) || [];
     const curExps = readExistingExpsForMonth_(m);
     const invsChanged = invListChanged_(curInvs, nextInvs);
     const expsChanged = expListChanged_(curExps, nextExps);
@@ -6200,10 +6253,11 @@ export async function saveVariableRetainerSeriesDirect({
   for (let idx = 0; idx < monthPlans.length; idx++) {
     const plan = monthPlans[idx];
     const { m, nextInvs, nextExps, invsChanged, expsChanged, curInvs, curExps } = plan;
-    const rNum = m.rowNum;
     const rowExtLinks =
       extLinksSeriesMap?.byJobId?.[m.job.id] ||
-      extLinksSeriesMap?.byTabRow?.[`Confirmed:${rNum}`] ||
+      (Number.isInteger(m.physicalRowNum) && m.physicalRowNum >= 2
+        ? extLinksSeriesMap?.byTabRow?.[`Confirmed:${m.physicalRowNum}`]
+        : null) ||
       null;
     const fRow = m.formRow || [];
     const mJobName = formatVarRetainerMonthJobName(newSeriesName, m.mStart);
@@ -6237,7 +6291,11 @@ export async function saveVariableRetainerSeriesDirect({
 
     const curRev = Math.round(safeMoneyCell_(retMod, m.row, 32, 8, isJobCosting) * 100) / 100;
     const curDC = Math.round(safeMoneyCell_(retMod, m.row, 33, 10, isJobCosting) * 100) / 100;
-    const vf = forecastEditMap.get(rNum);
+    const vf =
+      forecastEditByJobId.get(m.job.id) ||
+      forecastEditByYm.get(m.mMonthVal) ||
+      (Number.isInteger(m.physicalRowNum) && m.physicalRowNum >= 2 ? forecastEditByRow.get(m.physicalRowNum) : null) ||
+      null;
 
     let targetRev = curRev;
     let targetDC = curDC;
@@ -6822,7 +6880,7 @@ export async function saveVariableRetainerSeriesDirect({
   });
 
   if (childCountChanged || rowsToTrim.length > 0 || grownJobIds.length > 0) {
-    await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Confirmed"], recompute: false });
+    await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Confirmed"], recompute: false, forceForOffBridge: true });
   } else {
     for (const p of monthPlans) {
       await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: p.m.job.id, repackSlots: false });
@@ -7232,10 +7290,12 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
     const prevChildCount = Math.max(0, Number(job.sheet_child_row_count) || 0);
     const pRowNum = Number(job.sheet_row_num) || 2;
 
+    const anIsColJFormula = isJobCosting && isJobCostingColJLikelihoodFormula(job.custom_formulas?.["0:39"]);
+    const hasCustomAnFormula = isJobCosting && !anIsColJFormula && String(job.custom_formulas?.["0:39"] || "").trim().startsWith("=");
     const effLikelihood =
       likelihood !== undefined && likelihood !== null && String(likelihood).trim() !== ""
         ? likelihood
-        : (isJobCosting ? (job.jc_likelihood_input ?? job.likelihood_pct) : job.likelihood_pct);
+        : (anIsColJFormula ? (job.jc_likelihood_input ?? job.likelihood_pct) : (job.likelihood_pct ?? job.jc_likelihood_input));
     const hasLikVal = effLikelihood !== null && effLikelihood !== undefined && String(effLikelihood).trim() !== "";
     let likNum = null;
     if (hasLikVal) {
@@ -7293,16 +7353,23 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
       nextScalars["6"] = formattedEnd;
       nextScalars["8"] = String(finalBaseRev);
       nextScalars["10"] = finalBaseDC > 0 ? String(finalBaseDC) : "";
-      nextScalars["9"] = likNum;
       patch.jc_start_date = formattedStart;
       patch.jc_end_date = formattedEnd;
       patch.jc_job_revenue = finalBaseRev;
       patch.jc_contractor_costs = finalBaseDC > 0 ? finalBaseDC : null;
-      patch.jc_likelihood_input = likNum;
+      patch.likelihood_pct = likNum;
       const jcMap = getJobCostingRowFormulasLetterMap("Pipeline", pRowNum, { hasExplicitContractorCosts: finalBaseDC > 0 });
       for (const [fCol, fStr] of Object.entries(jcMap)) {
         const cIdx = colLetterToNum(fCol) - 1;
         if (cIdx >= 0) nextFormulas[`0:${cIdx}`] = fStr;
+      }
+      if (anIsColJFormula || (!hasCustomAnFormula && !Object.prototype.hasOwnProperty.call(job.raw_scalars || {}, "39") && job.likelihood_pct == null)) {
+        nextScalars["9"] = likNum;
+        patch.jc_likelihood_input = likNum;
+      } else if (!hasCustomAnFormula) {
+        nextScalars["39"] = likNum;
+        delete nextFormulas["0:39"];
+        delete nextFormulas["fg:0:39"];
       }
     } else {
       nextScalars["32"] = String(finalBaseRev);
@@ -7391,7 +7458,7 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
     }
 
     if (maxOffset !== prevChildCount) {
-      await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Pipeline"], recompute: false });
+      await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Pipeline"], recompute: false, forceForOffBridge: true });
     } else {
       await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Pipeline", jobId: job.id, repackSlots: false });
     }
@@ -7472,6 +7539,7 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
     dateConfirmedOverride: effectiveDateConf,
     initialRechargedExpenses: totalRech,
     preserveJobCellNotes: job.cell_notes,
+    preservedExtraFields: job.extra_fields,
   });
 
   if (!varRes.success) {
@@ -7595,7 +7663,7 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
     }
   }
 
-  await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Confirmed"], recompute: false });
+  await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Confirmed"], recompute: false, forceForOffBridge: true });
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
 
   return {

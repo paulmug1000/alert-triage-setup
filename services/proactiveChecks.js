@@ -4536,9 +4536,17 @@ export async function checkPartPaidBalances_(clientName, clientSheetId, masterSh
             if (matchedJob?.id) {
               resolvedJobUuid = matchedJob.id;
               const hasJobRow = matchedJob.sheet_row_num !== null && matchedJob.sheet_row_num !== undefined && matchedJob.sheet_row_num !== "";
-              const offset = hasJobRow ? confRowNum - Number(matchedJob.sheet_row_num) : -1;
+              let anchorRow = hasJobRow ? Number(matchedJob.sheet_row_num) : null;
+              if (anchorRow === null) {
+                for (const [rKey, cand] of jobsByRowMap.entries()) {
+                  if (cand?.id === matchedJob.id && Number.isInteger(rKey)) {
+                    if (anchorRow === null || rKey < anchorRow) anchorRow = rKey;
+                  }
+                }
+              }
+              const offset = anchorRow !== null ? confRowNum - anchorRow : -1;
               const invList = invsByJobMap instanceof Map ? (invsByJobMap.get(matchedJob.id) || []) : [];
-              const matchedInv = offset >= 0 ? invList.find(
+              let matchedInv = offset >= 0 ? invList.find(
                 (inv) =>
                   inv.slot_index !== null &&
                   inv.slot_index !== undefined &&
@@ -4546,6 +4554,23 @@ export async function checkPartPaidBalances_(clientName, clientSheetId, masterSh
                   Number(inv.row_offset || 0) === offset &&
                   Number(inv.slot_index) === s - 1
               ) : null;
+              if (!matchedInv) {
+                const slotBalanceCands = invList.filter(
+                  (inv) =>
+                    Number(inv.slot_index) === s - 1 &&
+                    /balance/i.test(String(inv.status || ""))
+                );
+                const cleanRef = String(refVal || "").trim().toLowerCase();
+                const cleanSend = String(sendDateStr || "").trim().toLowerCase();
+                matchedInv =
+                  (cleanRef
+                    ? slotBalanceCands.find((inv) => String(inv.invoice_ref || "").trim().toLowerCase() === cleanRef)
+                    : null) ||
+                  (cleanSend
+                    ? slotBalanceCands.find((inv) => String(inv.send_date || "").trim().toLowerCase() === cleanSend)
+                    : null) ||
+                  (slotBalanceCands.length === 1 ? slotBalanceCands[0] : null);
+              }
               if (matchedInv?.id) resolvedInvoiceUuid = matchedInv.id;
             }
           }

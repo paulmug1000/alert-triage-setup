@@ -1268,7 +1268,7 @@ function isProtectedJobColumn_(tabName, colIdx0) {
   );
 }
 
-function resolveValidatedJobEditCoord_(tabName, { cellRef, colLetter, rowNum, fallbackRowNum } = {}) {
+function resolveValidatedJobEditCoord_(tabName, { cellRef, colLetter, rowNum, fallbackRowNum, allowNullRow = false } = {}) {
   let colLetters = "";
   let resolvedRowNum = NaN;
 
@@ -1301,20 +1301,23 @@ function resolveValidatedJobEditCoord_(tabName, { cellRef, colLetter, rowNum, fa
     resolvedRowNum = parseInt(String(rawRow || ""), 10);
   }
 
-  if (!Number.isInteger(resolvedRowNum) || resolvedRowNum < 2 || resolvedRowNum > 5000) {
+  const isNullAllowed = allowNullRow && !hasCellRef && !Number.isInteger(resolvedRowNum);
+  if (isNullAllowed) {
+    resolvedRowNum = null;
+  } else if (!Number.isInteger(resolvedRowNum) || resolvedRowNum < 2 || resolvedRowNum > 5000) {
     return { ok: false, error: "Row number must be between 2 and 5000." };
   }
 
   const colIdx0 = colLetters.split("").reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1;
   if (isProtectedJobColumn_(tabName, colIdx0)) {
-    return { ok: false, error: `Cannot overwrite protected formula column: ${colLetters}${resolvedRowNum}` };
+    return { ok: false, error: `Cannot overwrite protected formula column: ${colLetters}${resolvedRowNum ?? ""}` };
   }
 
   return {
     ok: true,
     colLetters,
     rowNum: resolvedRowNum,
-    cellRef: `${colLetters}${resolvedRowNum}`,
+    cellRef: resolvedRowNum !== null ? `${colLetters}${resolvedRowNum}` : colLetters,
     colIdx0,
   };
 }
@@ -1335,14 +1338,14 @@ async function isClientUnevenSplitEnabled_(sheets, sheetIdClean) {
 }
 
 export async function handleUpdateJobField(req, res, sheets) {
-  const { clientSheetId, tabName, cellRef, value, colLetter, rowNum, fieldName, endClientName, jobName, jobUuid, rowOffset = 0 } = req.body;
+  const { clientSheetId, tabName, cellRef, value, colLetter, rowNum, fieldName, endClientName, jobName, jobUuid, rowOffset } = req.body;
   if (!clientSheetId || !tabName || (!cellRef && !colLetter)) {
     return res.status(400).json({ success: false, error: "Missing required fields" });
   }
   if (tabName !== "Confirmed" && tabName !== "Pipeline") {
     return res.status(400).json({ success: false, error: "Invalid tabName. Must be Confirmed or Pipeline." });
   }
-  const coord = resolveValidatedJobEditCoord_(tabName, { cellRef, colLetter, rowNum });
+  const coord = resolveValidatedJobEditCoord_(tabName, { cellRef, colLetter, rowNum, allowNullRow: Boolean(jobUuid) });
   if (!coord.ok) {
     return res.status(400).json({ success: false, error: coord.error });
   }
@@ -1352,6 +1355,9 @@ export async function handleUpdateJobField(req, res, sheets) {
     const targetCol = coord.colLetters;
     let targetRow = coord.rowNum;
     let validatedCellRef = coord.cellRef;
+    const hasExplicitOffset = rowOffset !== undefined && rowOffset !== null && String(rowOffset).trim() !== "";
+    const parsedOffsetInt = hasExplicitOffset ? parseInt(rowOffset, 10) : NaN;
+    const explicitRowOffset = Number.isInteger(parsedOffsetInt) && parsedOffsetInt >= 0 ? parsedOffsetInt : null;
     if (jobUuid) {
       const anchor = await resolveAuthoritativeJobAnchor({
         spreadsheetId: sheetIdClean,
@@ -1361,7 +1367,7 @@ export async function handleUpdateJobField(req, res, sheets) {
         fallbackRowNum: coord.rowNum,
       });
       if (anchor?.resolved && anchor.rowNum) {
-        const off = Math.max(0, parseInt(rowOffset, 10) || 0);
+        const off = explicitRowOffset !== null ? explicitRowOffset : 0;
         targetRow = anchor.rowNum + off;
         validatedCellRef = `${targetCol}${targetRow}`;
       }
@@ -1384,6 +1390,7 @@ export async function handleUpdateJobField(req, res, sheets) {
       targetCol,
       targetRow,
       jobUuid,
+      rowOffset: explicitRowOffset,
       safeValue,
       endClientName: endClientName || "",
       jobName: jobName || "",
@@ -1803,9 +1810,15 @@ export async function handleUpdateJobFields(req, res, sheets) {
       colLetter: u?.colLetter,
       rowNum: u?.rowNum,
       fallbackRowNum: targetRowNum,
+      allowNullRow: Boolean(jobUuid),
     });
     if (!coord.ok) {
       return res.status(400).json({ success: false, error: coord.error });
+    }
+    const uHasOff = u?.rowOffset !== undefined && u?.rowOffset !== null && String(u.rowOffset).trim() !== "";
+    const uParsedOff = uHasOff ? parseInt(u.rowOffset, 10) : NaN;
+    if (Number.isInteger(uParsedOff) && uParsedOff >= 0) {
+      coord.rowOffset = uParsedOff;
     }
     normalizedUpdates.push({ ...u, _coord: coord });
   }
@@ -1897,6 +1910,9 @@ export async function handleUpdateJobFields(req, res, sheets) {
         return res.status(directFieldsRes.statusCode || 400).json({
           success: false,
           ...(directFieldsRes.blocked ? { blocked: true } : {}),
+          ...(directFieldsRes.blockedRowNum !== undefined && isSysAdmin ? { blockedRowNum: directFieldsRes.blockedRowNum } : {}),
+          ...(directFieldsRes.blockedInvoiceRef ? { blockedInvoiceRef: directFieldsRes.blockedInvoiceRef } : {}),
+          ...(directFieldsRes.blockedReason ? { blockedReason: directFieldsRes.blockedReason } : {}),
           ...(directFieldsRes.requiresFormulaOverride
             ? {
               requiresFormulaOverride: true,

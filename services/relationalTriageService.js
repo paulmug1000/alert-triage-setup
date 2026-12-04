@@ -432,14 +432,14 @@ export async function deleteExtraJobAndAdjustInvoiceDirect({
   const nextRawCells = Array.isArray(keptInv.raw_cells)
     ? [...keptInv.raw_cells]
     : [
-        keptInv.amount ?? "",
-        keptInv.invoice_ref || "",
-        keptInv.send_date || "",
-        keptInv.days_to_pay ?? 30,
-        keptInv.status || "",
-        keptInv.of_which_recharged || "",
-        keptInv.cost_month || "",
-      ];
+      keptInv.amount ?? "",
+      keptInv.invoice_ref || "",
+      keptInv.send_date || "",
+      keptInv.days_to_pay ?? 30,
+      keptInv.status || "",
+      keptInv.of_which_recharged || "",
+      keptInv.cost_month || "",
+    ];
   while (nextRawCells.length < 7) nextRawCells.push("");
   nextRawCells[0] = newAmountNum;
   const nextCustomFormulas = keptInv.custom_formulas && typeof keptInv.custom_formulas === "object" ? { ...keptInv.custom_formulas } : {};
@@ -592,8 +592,12 @@ export async function createTriageJobDirect({
       endDate: d.endDate || "",
       initialInvoices: invoicesList,
       defaultDaysToPay: clientDefaultDays,
+      useJobCostingCols: isJobCosting,
     });
     if (createdRet?.handled) {
+      if (createdRet.success === false) {
+        return createdRet;
+      }
       return {
         handled: true,
         success: true,
@@ -746,13 +750,14 @@ export async function createTriageJobDirect({
 
   const sanitiseNew = (colLetters, val) => {
     if (DAYS_TO_PAY_COLS.has(colLetters)) return daysVal(val);
-    let v = String(val ?? "");
-    if (v.startsWith('"') && v.endsWith('"')) v = v.slice(1, -1);
-    const jsDateMatch = v.match(/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(\w{3})\s+(\d{1,2})\s+(\d{4})/);
-    if (jsDateMatch) return `${jsDateMatch[2].padStart(2, "0")}-${jsDateMatch[1]}-${jsDateMatch[3].slice(-2)}`;
-    const isoMatch = v.match(/^(\d{4})-(\d{2})-(\d{2})(?:T|$)/);
-    if (isoMatch) return `${isoMatch[3]}-${MONTHS_3[parseInt(isoMatch[2], 10) - 1] || isoMatch[2]}-${isoMatch[1].slice(-2)}`;
-    return sanitizeFormulaInput(v);
+    const cleanVal = forceTextForTriageCol_(colLetters, formatTriageCellValue_(val, colLetters, writeTab), writeTab);
+    const isFormulaTriggerEscape =
+      typeof cleanVal === "string" &&
+      /^'[\s'’]*[=+\-@]/.test(cleanVal) &&
+      isNaN(Number(cleanVal.replace(/^[\s'’]+/, "").trim()));
+    return typeof cleanVal === "string" && !cleanVal.startsWith("=")
+      ? (isFormulaTriggerEscape ? sanitizeFormulaInput(cleanVal) : stripSheetTextEscape(cleanVal))
+      : cleanVal;
   };
 
   for (const u of safeCreateUpdates) {
@@ -1074,6 +1079,7 @@ export async function applyTriageCellUpdatesDirect({
       if (rNum === 111 || rNum === 112) return "making_up_cos";
       if (rNum >= 115 && rNum <= 123) return "dividend";
       if (rNum >= 126 && rNum <= 224) return "expense";
+      if (rNum >= 230 && rNum <= 238) return "system";
       return null;
     };
     const isPureOrRelInputs =

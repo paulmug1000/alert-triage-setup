@@ -1017,7 +1017,7 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
     });
     hasExistingSalaries = (inpBundle?.employees || []).some((emp) => {
       const rn = Number(emp.sheet_row_num);
-      return rn >= 4 && rn <= 10 && String(emp.name || "").trim() !== "";
+      return rn >= 4 && rn <= 10 && String(emp.employee_name || emp.name || emp.raw_scalars?.["0"] || "").trim() !== "";
     });
 
     const projClientKi = projectTenantKeyInfoToClientKeyInfoGrid(tki || {});
@@ -2265,6 +2265,20 @@ export async function pushStarterPlSetup({
         },
         { onConflict: "client_id" }
       );
+
+    const existingTkiForStarter = await loadTenantKeyInfo(sbCtx.clientId, { supabase: relState.supabase }).catch(() => null);
+    await upsertTenantKeyInfo(
+      { ...sbCtx, clientId: sbCtx.clientId, clientName: resolvedName },
+      {
+        key_info_extra: {
+          ...(existingTkiForStarter?.key_info_extra || {}),
+          starterPlHistoricalMonths: masterChkVals,
+        },
+      },
+      { supabase: relState.supabase }
+    ).catch((err) => {
+      console.warn("[starterPlService] Persist starterPlHistoricalMonths warning:", err?.message || err);
+    });
 
     await recalculateClientPureRelational({
       clientId: sbCtx.clientId,

@@ -1371,6 +1371,22 @@ export async function addExpenseCategory({
   const cleanCategory = sanitizeFormulaInput(String(category || "").trim());
   if (!cleanCategory) throw new Error("Expense category name is required.");
 
+  const hasMonthlyAmounts = Boolean(monthlyAmounts && Object.keys(monthlyAmounts).length > 0);
+  let reconciledColLetters = new Set();
+  let reconciledMonths = new Set();
+  let prefetchedForAmount = null;
+  if (hasMonthlyAmounts) {
+    prefetchedForAmount = await fetchExpensesData(clientName, clientSheetId, false);
+    (prefetchedForAmount?.fyConfigs || []).forEach((fy) => {
+      (fy.monthCols || []).forEach((m) => {
+        if (m.isReconciled) {
+          if (m.colLetter) reconciledColLetters.add(String(m.colLetter).toUpperCase().trim());
+          if (m.isoMonth) reconciledMonths.add(String(m.isoMonth).trim());
+        }
+      });
+    });
+  }
+
   const directCatRes = await createOutgoingExpenseCategoryDirect({
     clientName,
     clientSheetId,
@@ -1378,6 +1394,8 @@ export async function addExpenseCategory({
     vat,
     deliveryPct,
     monthlyAmounts,
+    reconciledColLetters,
+    reconciledMonths,
   });
   if (directCatRes?.handled) {
     await invalidateExpensesCaches(clientSheetId);
@@ -1397,14 +1415,11 @@ export async function addExpenseCategory({
     };
   }
 
-  // First fetch current data to find the first empty row
-  const currentData = await fetchExpensesData(clientName, clientSheetId, true);
+  const currentData = prefetchedForAmount || (await fetchExpensesData(clientName, clientSheetId, true));
   const targetRow = currentData.firstAvailableRow;
   if (!targetRow || targetRow > 224) {
     throw new Error("All editable expense slots are currently full.");
   }
-
-  const hasMonthlyAmounts = Boolean(monthlyAmounts && Object.keys(monthlyAmounts).length > 0);
 
   // Save metadata
   const metaRes = await saveExpenseMetadata({

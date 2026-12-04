@@ -848,6 +848,31 @@ export function splitEntityFormulasAndNotes({
       if (semKey) fieldNotes[semKey] = String(nStr);
       sheetCellNotes[k] = String(nStr);
     }
+    const existingFieldFormulas =
+      record.field_formulas && typeof record.field_formulas === "object" ? record.field_formulas : null;
+    const existingFieldNotes =
+      record.field_notes && typeof record.field_notes === "object" ? record.field_notes : null;
+    if (colToYm instanceof Map && (existingFieldFormulas || existingFieldNotes)) {
+      const inWindowYms = new Set(colToYm.values());
+      if (existingFieldFormulas) {
+        for (const [k, v] of Object.entries(existingFieldFormulas)) {
+          if (PROTOTYPE_KEYS.has(k) || !k.startsWith("ym:")) continue;
+          const ym = k.slice(3);
+          if (!inWindowYms.has(ym) && !Object.prototype.hasOwnProperty.call(fieldFormulas, k) && v) {
+            fieldFormulas[k] = v;
+          }
+        }
+      }
+      if (existingFieldNotes) {
+        for (const [k, v] of Object.entries(existingFieldNotes)) {
+          if (PROTOTYPE_KEYS.has(k) || !k.startsWith("ym:")) continue;
+          const ym = k.slice(3);
+          if (!inWindowYms.has(ym) && !Object.prototype.hasOwnProperty.call(fieldNotes, k) && v) {
+            fieldNotes[k] = String(v);
+          }
+        }
+      }
+    }
     return { fieldFormulas, fieldNotes, sheetCellFormulas, sheetCellNotes };
   }
 
@@ -878,6 +903,27 @@ export function splitEntityFormulasAndNotes({
       const ym = colIdx === 0 ? "setting" : colToYm instanceof Map ? colToYm.get(colIdx) : "";
       if (rowKey && ym) fieldNotes[`${rowKey}:${ym}`] = String(nStr);
       sheetCellNotes[k] = String(nStr);
+    }
+    const existingNbFF =
+      record.field_formulas && typeof record.field_formulas === "object" ? record.field_formulas : null;
+    const existingNbFN =
+      record.field_notes && typeof record.field_notes === "object" ? record.field_notes : null;
+    if (colToYm instanceof Map && (existingNbFF || existingNbFN)) {
+      const inWindowYms = new Set(colToYm.values());
+      const preserveNbOut = (srcObj, destObj, asString) => {
+        if (!srcObj) return;
+        for (const [k, v] of Object.entries(srcObj)) {
+          if (PROTOTYPE_KEYS.has(k) || !v) continue;
+          const colon = k.indexOf(":");
+          if (colon <= 0) continue;
+          const ym = k.slice(colon + 1);
+          if (ym !== "setting" && !inWindowYms.has(ym) && !Object.prototype.hasOwnProperty.call(destObj, k)) {
+            destObj[k] = asString ? String(v) : v;
+          }
+        }
+      };
+      preserveNbOut(existingNbFF, fieldFormulas, false);
+      preserveNbOut(existingNbFN, fieldNotes, true);
     }
   }
 

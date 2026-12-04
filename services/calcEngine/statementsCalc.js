@@ -1467,31 +1467,31 @@ export function computeCash({
     }
 
     // Evaluate secondary core rows BEFORE secondary adjustment rows (reading mirrored primary values from rowArrays)
-    const s47 = rowArrays.get(6)[m]; rowArrays.get(47)[m] = s47;
+    const s47 = resolveOverride(47, m, rowArrays.get(6)[m]); rowArrays.get(47)[m] = s47;
     const s48 = resolveOverride(48, m, def48); rowArrays.get(48)[m] = s48;
-    const s50 = rowArrays.get(8)[m]; rowArrays.get(50)[m] = s50;
-    const s52 = rowArrays.get(10)[m]; rowArrays.get(52)[m] = s52;
+    const s50 = resolveOverride(50, m, rowArrays.get(8)[m]); rowArrays.get(50)[m] = s50;
+    const s52 = resolveOverride(52, m, rowArrays.get(10)[m]); rowArrays.get(52)[m] = s52;
     const s54 = resolveOverride(54, m, def54); rowArrays.get(54)[m] = s54;
     const s56 = resolveOverride(56, m, def56); rowArrays.get(56)[m] = s56;
-    const s58 = rowArrays.get(16)[m]; rowArrays.get(58)[m] = s58;
+    const s58 = resolveOverride(58, m, rowArrays.get(16)[m]); rowArrays.get(58)[m] = s58;
     const s61 = resolveOverride(61, m, def61); rowArrays.get(61)[m] = s61;
     const s63 = resolveOverride(63, m, def63); rowArrays.get(63)[m] = s63;
-    const s65 = cashStaticMeta?.clearedCells?.has(`65:${m}`) ? "" : rowArrays.get(23)[m]; rowArrays.get(65)[m] = s65;
-    const s66 = rowArrays.get(24)[m]; rowArrays.get(66)[m] = s66;
-    const s68 = rowArrays.get(26)[m]; rowArrays.get(68)[m] = s68;
+    const s65 = cashStaticMeta?.clearedCells?.has(`65:${m}`) ? "" : resolveOverride(65, m, rowArrays.get(23)[m]); rowArrays.get(65)[m] = s65;
+    const s66 = resolveOverride(66, m, rowArrays.get(24)[m]); rowArrays.get(66)[m] = s66;
+    const s68 = resolveOverride(68, m, rowArrays.get(26)[m]); rowArrays.get(68)[m] = s68;
 
-    const s49 = rowArrays.get(7)[m]; rowArrays.get(49)[m] = s49;
-    const s51 = rowArrays.get(9)[m]; rowArrays.get(51)[m] = s51;
-    const s53 = rowArrays.get(11)[m]; rowArrays.get(53)[m] = s53;
-    const s55 = rowArrays.get(13)[m]; rowArrays.get(55)[m] = s55;
-    const s57 = rowArrays.get(15)[m]; rowArrays.get(57)[m] = s57;
-    const s59 = rowArrays.get(17)[m]; rowArrays.get(59)[m] = s59;
-    const s62 = rowArrays.get(20)[m]; rowArrays.get(62)[m] = s62;
-    const s64 = rowArrays.get(22)[m]; rowArrays.get(64)[m] = s64;
-    const s67 = rowArrays.get(25)[m]; rowArrays.get(67)[m] = s67;
-    const s69 = rowArrays.get(27)[m]; rowArrays.get(69)[m] = s69;
-    const s71 = rowArrays.get(29)[m]; rowArrays.get(71)[m] = s71;
-    const s72 = rowArrays.get(30)[m]; rowArrays.get(72)[m] = s72;
+    const s49 = resolveOverride(49, m, rowArrays.get(7)[m]); rowArrays.get(49)[m] = s49;
+    const s51 = resolveOverride(51, m, rowArrays.get(9)[m]); rowArrays.get(51)[m] = s51;
+    const s53 = resolveOverride(53, m, rowArrays.get(11)[m]); rowArrays.get(53)[m] = s53;
+    const s55 = resolveOverride(55, m, rowArrays.get(13)[m]); rowArrays.get(55)[m] = s55;
+    const s57 = resolveOverride(57, m, rowArrays.get(15)[m]); rowArrays.get(57)[m] = s57;
+    const s59 = resolveOverride(59, m, rowArrays.get(17)[m]); rowArrays.get(59)[m] = s59;
+    const s62 = resolveOverride(62, m, rowArrays.get(20)[m]); rowArrays.get(62)[m] = s62;
+    const s64 = resolveOverride(64, m, rowArrays.get(22)[m]); rowArrays.get(64)[m] = s64;
+    const s67 = resolveOverride(67, m, rowArrays.get(25)[m]); rowArrays.get(67)[m] = s67;
+    const s69 = resolveOverride(69, m, rowArrays.get(27)[m]); rowArrays.get(69)[m] = s69;
+    const s71 = resolveOverride(71, m, rowArrays.get(29)[m]); rowArrays.get(71)[m] = s71;
+    const s72 = resolveOverride(72, m, rowArrays.get(30)[m]); rowArrays.get(72)[m] = s72;
 
     const secSet = {
       47: s47, 48: s48, 49: s49, 50: s50, 51: s51, 52: s52, 53: s53, 54: s54,
@@ -1654,7 +1654,7 @@ export function computeYear0({ year0Lines = [], tenantKeyInfo = {} } = {}) {
     r14[m] = useGpNo ? "" : (isIncome || isContrDC ? "" : col73[m]);
     r16[m] = useGpNo ? "" : r12[m] + toNumOrZero(r13[m]) + toNumOrZero(r14[m]) + r15[m];
     r18[m] = useGpNo ? "" : r9[m] - toNumOrZero(r16[m]);
-    r20[m] = r9[m] === 0 ? "" : toNumOrZero(r18[m]) / r9[m];
+    r20[m] = useGpNo || r9[m] === 0 ? "" : toNumOrZero(r18[m]) / r9[m];
 
     r26[m] = r23[m] + r24[m] + r25[m];
     r28[m] = r9[m] === 0 ? "" : r26[m] / r9[m];
@@ -1664,6 +1664,7 @@ export function computeYear0({ year0Lines = [], tenantKeyInfo = {} } = {}) {
   }
 
   // Some legacy tenants (e.g. Eleven, Orinoco) pasted static Year0Data P&L summary totals rather than row formulas
+  let usedStaticDeviation = false;
   const hasCol73 = col73.some((v) => Math.abs(v) > 0.005);
   if (!hasCol73) {
     const st9 = get12(9);
@@ -1681,6 +1682,7 @@ export function computeYear0({ year0Lines = [], tenantKeyInfo = {} } = {}) {
           (byRowIdx.has(30) && Math.abs(st30[m] - r30[m]) > 0.01)
       );
     if (hasStaticDeviation) {
+      usedStaticDeviation = true;
       r9 = getRawOrBlank12(9, r9);
       r13 = getRawOrBlank12(13, r13);
       r14 = getRawOrBlank12(14, r14);
@@ -1693,6 +1695,25 @@ export function computeYear0({ year0Lines = [], tenantKeyInfo = {} } = {}) {
       r32 = getRawOrBlank12(32, r32);
       r34 = getRawOrBlank12(34, r34);
     }
+  }
+
+  const sum12 = (arr) => arr.reduce((acc, v) => acc + toNumOrZero(v), 0);
+  let totals = {};
+  if (!usedStaticDeviation) {
+    const t9 = sum12(r9);
+    const t12 = sum12(r12);
+    const t23 = sum12(r23);
+    const t26 = sum12(r26);
+    const t30 = sum12(r30);
+    const t13 = useGpNo ? "" : (r13.every((v) => v === "") ? "" : sum12(r13));
+    const t14 = useGpNo ? "" : (r14.every((v) => v === "") ? "" : sum12(r14));
+    const t16 = useGpNo ? "" : sum12(r16);
+    const t18 = useGpNo ? "" : sum12(r18);
+    const t20 = useGpNo || t9 === 0 ? "" : t18 / t9;
+    const t28 = t9 === 0 ? "" : t26 / t9;
+    const t32 = calcSignedMargin(t30, t9, true);
+    const t34 = t9 === 0 ? "" : useGpNo ? t23 / t9 : (t12 + t23) / t9;
+    totals = { R9: t9, R13: t13, R14: t14, R16: t16, R18: t18, R20: t20, R26: t26, R28: t28, R30: t30, R32: t32, R34: t34 };
   }
 
   // Quarterly R47, R49, R51, R53, R55, R57, R59 (cols G(0), J(3), M(6), P(9))
@@ -1714,5 +1735,6 @@ export function computeYear0({ year0Lines = [], tenantKeyInfo = {} } = {}) {
 
   return {
     rows: { R9: r9, R13: r13, R14: r14, R16: r16, R18: r18, R20: r20, R26: r26, R28: r28, R30: r30, R32: r32, R34: r34, R47: r47, R49: r49, R51: r51, R53: r53, R55: r55, R57: r57, R59: r59, R73_col56: col73 },
+    totals,
   };
 }

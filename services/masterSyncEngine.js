@@ -60,6 +60,7 @@ import {
   runRetainerInvoiceFixDirect,
   runManualInvoiceGapScanDirect,
   runNativeInvoiceSequenceDirect,
+  computeUpdatedRollingLog_,
 } from "./nativeInvoiceAutomatorService.js";
 import {
   pushMatchedDirectCostsDirect,
@@ -1274,7 +1275,7 @@ export async function dispatchDueNativeMasterSyncs({
         : Promise.resolve({ data: [] }),
       supabase
         .from("pulse_master_sync_configs")
-        .select("client_name, data_chg_alert_grid"),
+        .select("client_name, data_chg_alert_grid, crm_comp_controls"),
       supabase.from("client_setup_state").select("client_name, setup_status"),
     ]);
     if (!Array.isArray(schedRows) || schedRows.length === 0) return { dispatched: 0, syncs: [] };
@@ -1301,6 +1302,7 @@ export async function dispatchDueNativeMasterSyncs({
     }
 
     const dcaMap = new Map();
+    const crmCompMap = new Map();
     if (Array.isArray(dcaRows)) {
       for (const r of dcaRows) {
         if (r.client_name) dcaMap.set(r.client_name, r.values_grid);
@@ -1310,11 +1312,14 @@ export async function dispatchDueNativeMasterSyncs({
       for (const cfg of nativeSyncCfgRows) {
         if (
           cfg.client_name &&
-          supabaseClientRowByName.get(cfg.client_name)?.master_compute_mode === "native" &&
-          Array.isArray(cfg.data_chg_alert_grid) &&
-          cfg.data_chg_alert_grid.length > 0
+          supabaseClientRowByName.get(cfg.client_name)?.master_compute_mode === "native"
         ) {
-          dcaMap.set(cfg.client_name, cfg.data_chg_alert_grid);
+          if (Array.isArray(cfg.data_chg_alert_grid) && cfg.data_chg_alert_grid.length > 0) {
+            dcaMap.set(cfg.client_name, cfg.data_chg_alert_grid);
+          }
+          if (cfg.crm_comp_controls && typeof cfg.crm_comp_controls === "object") {
+            crmCompMap.set(cfg.client_name, cfg.crm_comp_controls);
+          }
         }
       }
     }
@@ -1413,23 +1418,34 @@ export async function dispatchDueNativeMasterSyncs({
           .eq("client_name", clientName);
 
         // Also clear any orphaned DataChgAlert!B4:I4 "YES" locks older than 6 minutes left by crashed workers
+        // and log timeout failure + update rolling logs (`AC2:AC4` / `BM2:BM4`) + reset `CRMComp!U4 = "No"`
         const staleDca = dcaMap.get(clientName);
         const lockRow = staleDca?.[3];
-        if (Array.isArray(lockRow)) {
-          const LOCK_PAIRS = [
-            [1, 2], // B4:C4 Invoice
-            [3, 4], // D4:E4 CRM
-            [5, 6], // F4:G4 Expense
-            [7, 8], // H4:I4
-          ];
+        const staleClientRow = supabaseClientRowByName.get(clientName) || sheetClientByName.get(clientName) || null;
+        const staleCtx = staleClientRow
+          ? {
+              clientId: staleClientRow.id,
+              clientName: staleClientRow.client_name,
+              masterSheetId: staleClientRow.master_sheet_id || "",
+              clientSheetId: staleClientRow.client_sheet_id || "",
+            }
+          : null;
+        const LOCK_SLOTS = [
+          { fCol: 1, tCol: 2, category: "INVOICES", label: "Invoice Sequence", row0: 1, lastRunCol0: 27, statusCol0: 28, jsonCol0: 64 },
+          { fCol: 3, tCol: 4, category: null }, // Legacy D4:E4
+          { fCol: 5, tCol: 6, category: "EXPENSES", label: "Expenses Sequence", row0: 3, lastRunCol0: 27, statusCol0: 28, jsonCol0: 64 },
+          { fCol: 7, tCol: 8, category: "CRM", label: "CRM Sequence", row0: 2, lastRunCol0: 27, statusCol0: 28, jsonCol0: 64, resetCrmU4: true },
+        ];
+        const timedOutSlots = [];
+        let clearedAnyLock = false;
+        let nextDca = Array.isArray(staleDca) ? staleDca.map((r) => (Array.isArray(r) ? [...r] : [])) : null;
+        if (Array.isArray(lockRow) && nextDca) {
           const EPOCH_MS = new Date(1899, 11, 30).getTime();
-          let clearedAnyLock = false;
-          const nextDca = staleDca.map((r) => (Array.isArray(r) ? [...r] : []));
           while (nextDca.length <= 3) nextDca.push([]);
           while (nextDca[3].length <= 8) nextDca[3].push("");
-          for (const [fCol, tCol] of LOCK_PAIRS) {
-            if (String(nextDca[3][fCol] || "").trim().toUpperCase() !== "YES") continue;
-            const rawTs = nextDca[3][tCol];
+          for (const slot of LOCK_SLOTS) {
+            if (String(nextDca[3][slot.fCol] || "").trim().toUpperCase() !== "YES") continue;
+            const rawTs = nextDca[3][slot.tCol];
             let tsMs = NaN;
             if (typeof rawTs === "number" && rawTs > 20000 && rawTs < 100000) {
               tsMs = EPOCH_MS + Math.round(rawTs * 86400000);
@@ -1437,19 +1453,92 @@ export async function dispatchDueNativeMasterSyncs({
               tsMs = new Date(rawTs).getTime();
             }
             if (!Number.isFinite(tsMs) || Date.now() - tsMs > 360_000) {
-              nextDca[3][fCol] = "NO";
+              nextDca[3][slot.fCol] = "NO";
               clearedAnyLock = true;
+              if (slot.category) timedOutSlots.push({ slot, startMs: Number.isFinite(tsMs) ? tsMs : inFlightMs });
             }
           }
-          if (clearedAnyLock) {
-            dcaMap.set(clientName, nextDca);
+        }
+        // Fallback if in_flight_since expired with in_flight_seqs while lock flags were unset
+        if (timedOutSlots.length === 0 && Array.isArray(flags.in_flight_seqs)) {
+          for (const seqKey of flags.in_flight_seqs) {
+            const up = String(seqKey || "").trim().toUpperCase();
+            const matched = LOCK_SLOTS.find((s) => s.category && (s.category === up || s.category.startsWith(up)));
+            if (matched && !timedOutSlots.some((x) => x.slot.category === matched.category)) {
+              timedOutSlots.push({ slot: matched, startMs: inFlightMs });
+            }
+          }
+        }
+
+        let resetCrmControls = null;
+        if (timedOutSlots.length > 0) {
+          const healNowIso = nowDate.toISOString();
+          const autoLogItems = [];
+          for (const { slot, startMs } of timedOutSlots) {
+            const startedStr = Number.isFinite(startMs) && startMs > 0
+              ? new Intl.DateTimeFormat("en-GB", {
+                  timeZone: "Europe/London",
+                  hour: "2-digit",
+                  minute: "2-digit",
+                  hour12: false,
+                }).format(new Date(startMs))
+              : "";
+            const errSummary = `Error: ${slot.label} Timeout`;
+            const errDetails = `Error: ${slot.label} - Execution timed out or terminated unexpectedly (exceeded worker execution lease${startedStr ? `; started at ${startedStr}` : ""}).`;
+            autoLogItems.push({ timestamp: healNowIso, category: slot.category, summary: errSummary, details: errDetails });
+
+            if (nextDca) {
+              while (nextDca.length <= slot.row0) nextDca.push([]);
+              while (nextDca[slot.row0].length <= slot.jsonCol0) nextDca[slot.row0].push("");
+              const rawHist = nextDca[slot.row0][slot.jsonCol0];
+              const rolling = computeUpdatedRollingLog_(rawHist, 0, false, errDetails, nowDate.getTime());
+              nextDca[slot.row0][slot.jsonCol0] = rolling.historyJson;
+              nextDca[slot.row0][slot.statusCol0] = rolling.summary;
+              nextDca[slot.row0][slot.lastRunCol0] = healNowIso;
+              clearedAnyLock = true;
+            }
+            if (slot.resetCrmU4) {
+              const prevCrmCtrl = crmCompMap.get(clientName);
+              if (prevCrmCtrl && typeof prevCrmCtrl === "object") {
+                const nextHdrs = Array.isArray(prevCrmCtrl.headerRows)
+                  ? prevCrmCtrl.headerRows.map((r) => (Array.isArray(r) ? [...r] : []))
+                  : [];
+                while (nextHdrs.length <= 3) nextHdrs.push([]);
+                while (nextHdrs[3].length <= 20) nextHdrs[3].push("");
+                nextHdrs[3][20] = "No";
+                resetCrmControls = { ...prevCrmCtrl, headerRows: nextHdrs };
+                crmCompMap.set(clientName, resetCrmControls);
+              }
+            }
+            if (staleCtx) {
+              await insertExecutionLogEntry(staleCtx, {
+                executedAt: healNowIso,
+                functionName: "healStaleAutomatorLocks_",
+                triggerSource: "Timeout Recovery",
+                status: "Failed",
+                summary: errSummary,
+                transcript: errDetails,
+              }).catch(() => { });
+            }
+          }
+          if (staleCtx && autoLogItems.length > 0) {
+            await insertAutomationLogEntries(staleCtx, autoLogItems, { source: "automator" }).catch(() => { });
+          }
+        }
+
+        if (clearedAnyLock && nextDca) {
+          dcaMap.set(clientName, nextDca);
+          const cfgPatch = {
+            data_chg_alert_grid: nextDca,
+            updated_at: new Date().toISOString(),
+            ...(resetCrmControls ? { crm_comp_controls: resetCrmControls } : {}),
+          };
+          try {
             await supabase
               .from("pulse_master_sync_configs")
-              .update({ data_chg_alert_grid: nextDca, updated_at: new Date().toISOString() })
-              .eq("client_name", clientName)
-              .then(() => { })
-              .catch(() => { });
-          }
+              .update(cfgPatch)
+              .eq("client_name", clientName);
+          } catch { }
         }
       }
 

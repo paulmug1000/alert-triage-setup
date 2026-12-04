@@ -55,6 +55,23 @@ export const CRM_SYNC_SWING_MIN_BASELINE_ = 4;
 export const CRM_SYNC_SWING_MIN_DELTA_ = 3;
 export const CRM_SYNC_SWING_WIPE_MIN_BASELINE_ = 3;
 
+export function isCrmTextColumnHeader_(header, colIdx0, forcedTextCols0 = []) {
+  if (Array.isArray(forcedTextCols0) && forcedTextCols0.includes(colIdx0)) return true;
+  const hl = String(header || "").trim().toLowerCase();
+  if (!hl) return false;
+  if (/\b(date|amount|value|revenue|cost|price|total|fee|prob|probability|likelihood|percent|days|count|hours|qty|quantity|rate|budget|forecast|created|updated|closed|start|end|due|paid)\b|%/.test(hl)) return false;
+  return /\b(id|uid|uuid|key|name|client|customer|company|org|organisation|organization|contact|title|job|project|code|stage|status|owner|assignee|lead|source|desc|description|ref|reference|tag|tags|email|note|notes|pipeline|board|group|list|line|product|type|category)\b/.test(hl);
+}
+
+function buildCrmTextColsSet_(headers = [], forcedTextCols0 = []) {
+  const s = new Set(Array.isArray(forcedTextCols0) ? forcedTextCols0 : []);
+  if (!Array.isArray(headers)) return s;
+  for (let i = 0; i < headers.length; i++) {
+    if (isCrmTextColumnHeader_(headers[i], i, forcedTextCols0)) s.add(i);
+  }
+  return s;
+}
+
 const FORBIDDEN_INTERNAL_CRM_TABS = new Set([
   "KeyInfo",
   "InvComp",
@@ -123,10 +140,10 @@ function formatEnGbDateTime_(d, tz = "Europe/London") {
   }
 }
 
-function formatEnGbDateOnly_(d) {
+function formatEnGbDateOnly_(d, tz = "Europe/London") {
   if (!d) return "";
   try {
-    return new Date(d).toLocaleDateString("en-GB");
+    return new Date(d).toLocaleDateString("en-GB", { timeZone: tz || "Europe/London" });
   } catch {
     return "";
   }
@@ -167,6 +184,7 @@ export function guardNativeCrmRowCountSwing({
   const inc = typeof incomingCount === "number" && !isNaN(incomingCount) ? incomingCount : 0;
   const toolLabel = String(crmTool || "CRM").trim() || "CRM";
 
+  let expiredOverride = false;
   const overrideRaw = scriptProps?.CRM_SYNC_SWING_OVERRIDE_ONCE;
   if (overrideRaw) {
     const rawStr = String(overrideRaw).trim();
@@ -212,7 +230,10 @@ export function guardNativeCrmRowCountSwing({
         clearProps: ["CRM_SYNC_SWING_OVERRIDE_ONCE", "CRM_SYNC_SWING_BLOCK_JSON"],
       };
     }
+    expiredOverride = true;
   }
+
+  const baseClearProps = [...(expiredOverride ? ["CRM_SYNC_SWING_OVERRIDE_ONCE"] : [])];
 
   if (base === 0) {
     return {
@@ -221,7 +242,10 @@ export function guardNativeCrmRowCountSwing({
       existingCount: base,
       incomingCount: inc,
       blockInfo: null,
-      clearProps: scriptProps?.CRM_SYNC_SWING_BLOCK_JSON ? ["CRM_SYNC_SWING_BLOCK_JSON"] : [],
+      clearProps: [
+        ...baseClearProps,
+        ...(scriptProps?.CRM_SYNC_SWING_BLOCK_JSON ? ["CRM_SYNC_SWING_BLOCK_JSON"] : []),
+      ],
     };
   }
 
@@ -241,7 +265,10 @@ export function guardNativeCrmRowCountSwing({
       existingCount: base,
       incomingCount: inc,
       blockInfo: null,
-      clearProps: scriptProps?.CRM_SYNC_SWING_BLOCK_JSON ? ["CRM_SYNC_SWING_BLOCK_JSON"] : [],
+      clearProps: [
+        ...baseClearProps,
+        ...(scriptProps?.CRM_SYNC_SWING_BLOCK_JSON ? ["CRM_SYNC_SWING_BLOCK_JSON"] : []),
+      ],
     };
   }
 
@@ -262,7 +289,7 @@ export function guardNativeCrmRowCountSwing({
     existingCount: base,
     incomingCount: inc,
     blockInfo,
-    clearProps: [],
+    clearProps: baseClearProps,
   };
 }
 
@@ -438,13 +465,14 @@ async function fetchHubSpotCrm_({ accessToken, fetchImpl, sleepImpl, timeZone })
     return [...baseRow, ...cfValues];
   });
 
+  const safeHeaders = sanitizeSheetMatrix_([allHeaders])[0];
   return {
     toolLabel: "HubSpot",
     incomingCount: deals.length,
     emptyMessage: deals.length === 0,
-    headers: sanitizeSheetMatrix_([allHeaders])[0],
+    headers: safeHeaders,
     rows: sanitizeSheetMatrix_(data),
-    textColsSet: new Set([0]),
+    textColsSet: buildCrmTextColsSet_(safeHeaders, [0]),
     stampDataChgAlertOnWrite: true,
     stampAlertWhenEmptyOverwrite: false,
   };
@@ -574,13 +602,14 @@ async function fetchPipedriveCrm_({ accessToken, fetchImpl, sleepImpl, timeZone 
     return [...baseRow, ...cfValues];
   });
 
+  const safeHeaders = sanitizeSheetMatrix_([allHeaders])[0];
   return {
     toolLabel: "Pipedrive",
     incomingCount: deals.length,
     emptyMessage: deals.length === 0,
-    headers: sanitizeSheetMatrix_([allHeaders])[0],
+    headers: safeHeaders,
     rows: sanitizeSheetMatrix_(data),
-    textColsSet: new Set([0]),
+    textColsSet: buildCrmTextColsSet_(safeHeaders, [0]),
     stampDataChgAlertOnWrite: true,
     stampAlertWhenEmptyOverwrite: false,
   };
@@ -684,13 +713,14 @@ async function fetchMondayCrm_({ accessToken, keyInfoGrid, fetchImpl, sleepImpl 
     return row;
   });
 
+  const safeHeaders = sanitizeSheetMatrix_([allHeaders])[0];
   return {
     toolLabel: "Monday.com",
     incomingCount: items.length,
     emptyMessage: items.length === 0,
-    headers: sanitizeSheetMatrix_([allHeaders])[0],
+    headers: safeHeaders,
     rows: sanitizeSheetMatrix_(rawData),
-    textColsSet: new Set([0]),
+    textColsSet: buildCrmTextColsSet_(safeHeaders, [0]),
     stampDataChgAlertOnWrite: true,
     stampAlertWhenEmptyOverwrite: false,
   };
@@ -722,7 +752,7 @@ function parseClickUpCustomFieldValue_(field, timeZone = "Europe/London") {
     case "date": {
       if (!value) return "";
       const d = new Date(parseInt(value, 10));
-      return formatEnGbDateOnly_(d);
+      return formatEnGbDateOnly_(d, timeZone);
     }
     case "users":
       return (Array.isArray(value) ? value : []).map((u) => u.username).join(", ");
@@ -819,13 +849,14 @@ async function fetchClickUpCrm_({ accessToken, keyInfoGrid, fetchImpl, sleepImpl
     return [...baseRow, ...cfValues];
   });
 
+  const safeHeaders = sanitizeSheetMatrix_([allHeaders])[0];
   return {
     toolLabel: "ClickUp",
     incomingCount: allTasks.length,
     emptyMessage: allTasks.length === 0,
-    headers: sanitizeSheetMatrix_([allHeaders])[0],
+    headers: safeHeaders,
     rows: sanitizeSheetMatrix_(data),
-    textColsSet: new Set([0, 1]),
+    textColsSet: buildCrmTextColsSet_(safeHeaders, [0, 1]),
     stampDataChgAlertOnWrite: true,
     stampAlertWhenEmptyOverwrite: false,
   };
@@ -842,9 +873,9 @@ function parseCloseCustomFieldValue_(field, timeZone = "Europe/London") {
     case "choices":
       return Array.isArray(value) ? value.join(", ") : value;
     case "date":
-      return value ? formatEnGbDateOnly_(value) : "";
+      return value ? formatEnGbDateOnly_(value, timeZone) : "";
     case "datetime":
-      return value ? formatEnGbDateTime_(value, timeZone) : "";
+      return value ? new Date(value).toLocaleString("en-GB", { timeZone: timeZone || "Europe/London" }) : "";
     case "user":
     case "contact":
       return Array.isArray(value) ? value.join(", ") : value;
@@ -956,13 +987,14 @@ async function fetchCloseCrm_({ accessToken, fetchImpl, sleepImpl, timeZone }) {
     return [...baseRow, ...cfValues];
   });
 
+  const safeHeaders = sanitizeSheetMatrix_([allHeaders])[0];
   return {
     toolLabel: "Close",
     incomingCount: opportunities.length,
     emptyMessage: opportunities.length === 0,
-    headers: sanitizeSheetMatrix_([allHeaders])[0],
+    headers: safeHeaders,
     rows: sanitizeSheetMatrix_(data),
-    textColsSet: new Set([0, 1]),
+    textColsSet: buildCrmTextColsSet_(safeHeaders, [0, 1]),
     stampDataChgAlertOnWrite: false, // CloseConnector.gs does NOT set DataChgAlert!H2
     stampAlertWhenEmptyOverwrite: false,
   };
@@ -1048,7 +1080,7 @@ async function fetchCapsuleCrm_({ accessToken, fetchImpl, sleepImpl, timeZone })
       opp.value,
       opp.currency,
       `${opp.probability}%`,
-      formatEnGbDateOnly_(opp.expectedCloseDate),
+      formatEnGbDateOnly_(opp.expectedCloseDate, timeZone),
       opp.ownerName,
       formatEnGbDateTime_(opp.createdAt, timeZone),
       formatEnGbDateTime_(opp.updatedAt, timeZone),
@@ -1066,13 +1098,14 @@ async function fetchCapsuleCrm_({ accessToken, fetchImpl, sleepImpl, timeZone })
     return [...baseRow, ...cfValues];
   });
 
+  const safeHeaders = sanitizeSheetMatrix_([allHeaders])[0];
   return {
     toolLabel: "Capsule",
     incomingCount: opportunities.length,
     emptyMessage: opportunities.length === 0,
-    headers: sanitizeSheetMatrix_([allHeaders])[0],
+    headers: safeHeaders,
     rows: sanitizeSheetMatrix_(data),
-    textColsSet: new Set([0]),
+    textColsSet: buildCrmTextColsSet_(safeHeaders, [0]),
     stampDataChgAlertOnWrite: true,
     stampAlertWhenEmptyOverwrite: false,
   };
@@ -1665,6 +1698,9 @@ async function fetchExternalGoogleSheetCrm_({
     generateUuid: () => crypto.randomUUID(),
     preserveExistingRowUuid: true,
   });
+  if (reconciled?.aborted) {
+    throw new Error(reconciled.error || "CRM Google Sheets bridge reconciliation aborted due to missing required headers.");
+  }
   const bridgeRows = reconciled.bridgeRows;
 
   const safeRawHeaders = sanitizeSheetMatrix_([rawHeaders])[0];
@@ -1673,6 +1709,7 @@ async function fetchExternalGoogleSheetCrm_({
     (r) => Array.isArray(r) && r.some((c) => c !== null && c !== undefined && String(c).trim() !== "")
   ).length;
 
+  const googleTextCols = buildCrmTextColsSet_(safeRawHeaders, [uuidColIdx]);
   return {
     toolLabel: "Google Sheets",
     incomingCount,
@@ -1680,8 +1717,8 @@ async function fetchExternalGoogleSheetCrm_({
     headers: safeRawHeaders,
     rows: safeBridgeRows,
     idColIdx: uuidColIdx,
-    nextBridgeGrid: normalizeVirtualMasterGrid("CRMGoogleBridge", [safeRawHeaders, ...safeBridgeRows], new Set([uuidColIdx])),
-    textColsSet: new Set([uuidColIdx]),
+    nextBridgeGrid: normalizeVirtualMasterGrid("CRMGoogleBridge", [safeRawHeaders, ...safeBridgeRows], googleTextCols),
+    textColsSet: googleTextCols,
     stampDataChgAlertOnWrite: false,
   };
 }
@@ -1812,6 +1849,9 @@ async function fetchExternalExcelCrm_({ accessToken, keyInfoGrid, existingBridge
     generateUuid: () => crypto.randomUUID(),
     preserveExistingRowUuid: false,
   });
+  if (reconciled?.aborted) {
+    throw new Error(reconciled.error || "CRM Excel bridge reconciliation aborted due to missing required headers.");
+  }
   const bridgeRows = reconciled.bridgeRows;
 
   const safeExcelHeaders = sanitizeSheetMatrix_([rawHeaders])[0];
@@ -1839,10 +1879,25 @@ async function fetchExternalExcelCrm_({ accessToken, keyInfoGrid, existingBridge
   });
 
   // Verbatim areExcelRowsEquivalent_ (`6_Routing_Logic.gs:1086-1142`)
+  const formatLondonYmd_ = (dt) => {
+    try {
+      const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: timeZone || "Europe/London",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).formatToParts(dt);
+      const y = parts.find((p) => p.type === "year")?.value;
+      const m = parts.find((p) => p.type === "month")?.value;
+      const d = parts.find((p) => p.type === "day")?.value;
+      if (y && m && d) return `${y}-${m}-${d}`;
+    } catch { }
+    return dt.toISOString().slice(0, 10);
+  };
   const toExcelDateYmd = (v) => {
     if (v === null || v === undefined || v === "") return null;
     if (Object.prototype.toString.call(v) === "[object Date]") {
-      return isNaN(v.getTime()) ? null : v.toISOString().slice(0, 10);
+      return isNaN(v.getTime()) ? null : formatLondonYmd_(v);
     }
     if (typeof v === "number" && v > 20000 && v < 70000 && Math.abs(v - Math.round(v)) < 1e-6) {
       const d = new Date(Date.UTC(1899, 11, 30) + Math.round(v) * 86400000);
@@ -1850,9 +1905,10 @@ async function fetchExternalExcelCrm_({ accessToken, keyInfoGrid, existingBridge
     }
     if (typeof v === "string") {
       const s = v.trim();
-      if (/^\d{1,2}-[A-Za-z]{3}-\d{2,4}$/.test(s) || /^\d{4}-\d{2}-\d{2}/.test(s)) {
+      if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+      if (/^\d{1,2}-[A-Za-z]{3}-\d{2,4}$/.test(s)) {
         const parsed = new Date(s.replace(/-/g, " "));
-        if (!isNaN(parsed.getTime())) return parsed.toISOString().slice(0, 10);
+        if (!isNaN(parsed.getTime())) return formatLondonYmd_(parsed);
       }
     }
     return null;
@@ -1895,6 +1951,7 @@ async function fetchExternalExcelCrm_({ accessToken, keyInfoGrid, existingBridge
     return true;
   };
 
+  const excelTextCols = buildCrmTextColsSet_(rectangularData[0], [uuidColIdx]);
   return {
     toolLabel: "Excel",
     incomingCount,
@@ -1902,9 +1959,9 @@ async function fetchExternalExcelCrm_({ accessToken, keyInfoGrid, existingBridge
     headers: rectangularData[0],
     rows: rectangularData.slice(1),
     idColIdx: uuidColIdx,
-    nextBridgeGrid: normalizeVirtualMasterGrid("CRMExcelBridge", [safeExcelHeaders, ...safeExcelBridgeRows], new Set([uuidColIdx])),
+    nextBridgeGrid: normalizeVirtualMasterGrid("CRMExcelBridge", [safeExcelHeaders, ...safeExcelBridgeRows], excelTextCols),
     nextExcelCopyGrid,
-    textColsSet: new Set([uuidColIdx]),
+    textColsSet: excelTextCols,
     compareRowsEqualFn: areExcelRowsEquivalent,
     stampDataChgAlertOnWrite: false,
   };
@@ -2131,10 +2188,12 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
   });
 
   if (!guardResult.allowed) {
-    if (persistToDb && guardResult.blockInfo) {
-      await persistConnectorScriptProperties(ctx, {
-        CRM_SYNC_SWING_BLOCK_JSON: JSON.stringify(guardResult.blockInfo),
-      });
+    if (persistToDb && (guardResult.blockInfo || guardResult.clearProps.length > 0)) {
+      await persistConnectorScriptProperties(
+        ctx,
+        guardResult.blockInfo ? { CRM_SYNC_SWING_BLOCK_JSON: JSON.stringify(guardResult.blockInfo) } : {},
+        guardResult.clearProps
+      );
     }
     return {
       success: false,
@@ -2238,7 +2297,11 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
     syncBlocked: false,
     overrideUsed: guardResult.overrideUsed,
     overrideInfo: guardResult.overrideUsed
-      ? { existingCount: guardResult.existingCount, incomingCount: guardResult.incomingCount }
+      ? {
+          ...(guardResult.overrideInfo || {}),
+          existingCount: guardResult.existingCount,
+          incomingCount: guardResult.incomingCount,
+        }
       : null,
     tool,
     toolLabel: connectorOut.toolLabel,

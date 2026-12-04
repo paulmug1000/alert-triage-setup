@@ -134,7 +134,7 @@ function extractCrmDeals({ crmCompRows, dataFromCrmRows, crmListMappedHeaders })
   return Array.from(byCode.values());
 }
 
-function extractPipelineRows(pipeValues) {
+function extractPipelineRows(pipeValues, jobUuidByRowNum = null) {
   if (!Array.isArray(pipeValues) || pipeValues.length < 2) return { codeColIdx: 2, rows: [] };
   const headers = pipeValues[0] || [];
   const cIdx = findHeaderCol(headers, ["Client"], 0);
@@ -152,8 +152,10 @@ function extractPipelineRows(pipeValues) {
     const job = String(row[jIdx] ?? "").trim();
     const projectCode = String(row[idIdx] ?? "").trim();
     if (!client && !job && !projectCode) continue;
+    const mappedJobUuid = jobUuidByRowNum instanceof Map ? (jobUuidByRowNum.get(r + 1) || null) : null;
     rows.push({
       rowNum: r + 1,
+      ...(mappedJobUuid ? { jobUuid: mappedJobUuid } : {}),
       client,
       job,
       projectCode,
@@ -172,6 +174,7 @@ function formatPreviewRow(deal) {
     job: deal.job || "",
     projectCode: deal.projectCode || "",
     rowNum: deal.rowNum || null,
+    ...(deal.jobUuid ? { jobUuid: deal.jobUuid } : {}),
     revenue: parseComparableNumber(deal.revenue),
     startDate: parseComparableDateYmd(deal.startDate),
     endDate: parseComparableDateYmd(deal.endDate),
@@ -270,9 +273,19 @@ export async function scanBlankCodePipelineMatches({ clientName, masterSheetId }
   }
 
   let rawPipeGrid = [];
+  const jobUuidByRowNum = new Map();
   if (isRelJobs) {
     const jobsBundle = await preloadClientRelationalJobsBundle(supaCtx, { source: "db" });
     rawPipeGrid = buildRelationalFormattedTabRowsFromBundle(jobsBundle, "Pipeline")?.rows || [];
+    const tabMap = jobsBundle?.relLookup?.jobsByTabAndRow;
+    if (tabMap instanceof Map) {
+      for (const [k, j] of tabMap.entries()) {
+        if (String(k).startsWith("pipeline:") && j?.id) {
+          const rn = parseInt(String(k).slice(9), 10);
+          if (Number.isInteger(rn) && rn >= 2) jobUuidByRowNum.set(rn, j.id);
+        }
+      }
+    }
   } else {
     const activeSheets = await ensureSheets();
     const pipeResp = await withRetry(() =>
@@ -291,7 +304,7 @@ export async function scanBlankCodePipelineMatches({ clientName, masterSheetId }
     crmListMappedHeaders,
   });
 
-  const { rows: pipelineRows } = extractPipelineRows(rawPipeGrid);
+  const { rows: pipelineRows } = extractPipelineRows(rawPipeGrid, jobUuidByRowNum);
   const result = findBlankCodePipelineMatches({ crmDeals, pipelineRows });
 
   const blankCodePipelineOptions = pipelineRows

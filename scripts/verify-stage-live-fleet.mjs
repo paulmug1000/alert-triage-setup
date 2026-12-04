@@ -392,6 +392,7 @@ async function run() {
           clientId: c.id,
           clientName: c.client_name,
           persist: false,
+          useStoredRollupDate: true,
         });
         const cmp = comparePureRelationalWithStored({ inputs, result, tolerance: 0.01 });
         if (!cmp.ok) {

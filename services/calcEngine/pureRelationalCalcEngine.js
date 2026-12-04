@@ -564,7 +564,9 @@ export function runPureRelationalCalculation(inputs, options = {}) {
 
   const refDateIso =
     options.asOfDate ??
-    (existingRollups[0]?.updated_at ? String(existingRollups[0].updated_at).slice(0, 10) : null);
+    (options.useStoredRollupDate && existingRollups[0]?.updated_at
+      ? String(existingRollups[0].updated_at).slice(0, 10)
+      : null);
 
   const confirmedVectors = computeJobVectors({
     jobs,
@@ -845,6 +847,7 @@ export async function recalculateClientPureRelational({
   clientName = "",
   persist = false,
   asOfDate = null,
+  useStoredRollupDate = false,
   salariesSummaryOverrides = null,
 } = {}) {
   const supabase = getSupabaseAdmin();
@@ -854,6 +857,7 @@ export async function recalculateClientPureRelational({
   const resolvedName = clientName || inputs.clientName;
   const result = runPureRelationalCalculation(inputs, {
     asOfDate,
+    useStoredRollupDate,
     ...(salariesSummaryOverrides ? { salariesSummaryOverrides } : {}),
   });
 
@@ -1038,6 +1042,7 @@ export async function recalculateClientPureRelational({
   // 5. Year0Data rows
   const year0ByRow = new Map((inputs.existingYear0Rows || []).map((r) => [Number(r.row_index), r]));
   const year0Upserts = [];
+  const year0Totals = result.year0Result.totals || {};
   for (const [rKey, arr12] of Object.entries(result.year0Result.rows || {})) {
     if (!/^R\d+$/.test(rKey)) continue;
     const rNum = Number(rKey.slice(1));
@@ -1045,14 +1050,20 @@ export async function recalculateClientPureRelational({
     if (!prev) continue;
     const fy0 = Array.isArray(arr12) ? arr12.slice(0, 12) : new Array(12).fill("");
     const rawRow = Array.isArray(prev.raw_row) ? [...prev.raw_row] : new Array(20).fill("");
+    while (rawRow.length < 20) rawRow.push("");
     for (let i = 0; i < 12; i++) rawRow[6 + i] = fy0[i];
+    const hasCompTotal = Object.prototype.hasOwnProperty.call(year0Totals, rKey);
+    const compTot = hasCompTotal ? year0Totals[rKey] : prev.raw_row?.[19];
+    if (hasCompTotal) rawRow[19] = compTot;
     year0Upserts.push({
       client_id: clientId,
       client_name: resolvedName,
       row_index: rNum,
       line_label: prev.line_label || "",
       fy0_months: fy0,
-      fy0_total: prev.fy0_total ?? null,
+      fy0_total: hasCompTotal
+        ? (typeof compTot === "number" && Number.isFinite(compTot) ? compTot : null)
+        : (prev.fy0_total ?? null),
       raw_row: rawRow,
       updated_at: nowIso,
     });
@@ -1131,6 +1142,8 @@ export async function recalculateClientPureRelational({
       ["59", "grossStaffCost", true],
       ["61", "netDeliveryStaffCost", false],
       ["62", "netNonDeliveryStaffCost", false],
+      ["64", "eaAnnualReset", false],
+      ["65", "eaAvailable", false],
       ["66", "eaClaimed", false],
       ["67", "erNicPayable", false],
       ["68", "eaRemaining", false],
@@ -1193,8 +1206,10 @@ export async function recalculateClientPureRelational({
       const rNum = Number(key.slice(1));
       if (!Number.isInteger(rNum) || rNum <= 0) continue;
       const r0Str = String(rNum - 1);
+      if (!outgRollupPatch.rows[r0Str] || typeof outgRollupPatch.rows[r0Str] !== "object") {
+        outgRollupPatch.rows[r0Str] = {};
+      }
       const existingRow = outgRollupPatch.rows[r0Str];
-      if (!existingRow || typeof existingRow !== "object") continue;
       for (let m = 0; m < 36; m++) {
         const colStr = String(colIdxForMonth36(m));
         const v = arr36[m];
@@ -1558,18 +1573,30 @@ export async function recalculateClientPureRelational({
       } else {
         const pctDisplay = Math.round(a112Num * 100 * 1000) / 1000;
         const targetName = `Making up CoS to ${pctDisplay}%`;
+        const prevFormulas = item.custom_formulas && typeof item.custom_formulas === "object" ? item.custom_formulas : {};
+        const hasCustomScalar = (k) =>
+          Object.prototype.hasOwnProperty.call(prevRaw, k) &&
+          String(prevRaw[k] ?? "").trim() !== "" &&
+          !String(prevFormulas[k] || "").trim().startsWith("=");
+
+        const effVatRaw = hasCustomScalar("1") ? String(prevRaw["1"]).trim() : "Yes";
+        const effInvRaw = hasCustomScalar("2") ? String(prevRaw["2"]).trim() : "Curr";
+        const effPayRaw = hasCustomScalar("3") ? String(prevRaw["3"]).trim() : "Next";
+        const effDelRaw = hasCustomScalar("4") ? prevRaw["4"] : 1;
+        const effDelNum = Number(effDelRaw);
+
         targetMeta = {
           name: targetName,
-          vat_applicable: "Yes",
-          invoice_timing: "Curr",
-          payment_timing: "Next",
-          delivery_pct: 1,
+          vat_applicable: effVatRaw,
+          invoice_timing: effInvRaw,
+          payment_timing: effPayRaw,
+          delivery_pct: Number.isFinite(effDelNum) ? effDelNum : 1,
         };
         nextRaw["0"] = targetName;
-        nextRaw["1"] = "Yes";
-        nextRaw["2"] = "Curr";
-        nextRaw["3"] = "Next";
-        nextRaw["4"] = 1;
+        nextRaw["1"] = effVatRaw;
+        nextRaw["2"] = effInvRaw;
+        nextRaw["3"] = effPayRaw;
+        nextRaw["4"] = effDelRaw;
       }
       const metaChanged =
         String(item.name || "") !== targetMeta.name ||

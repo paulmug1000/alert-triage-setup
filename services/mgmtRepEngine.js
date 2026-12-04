@@ -467,24 +467,24 @@ export async function computeNativeMgmtRepForClient({
     (forceMode === "relational" ||
       Boolean(
         ctx?.clientId &&
-          (ctx.gridStorageRetired ||
-            (ctx.clientMode === "supabase" &&
-              (ctx.phase9CalcMode === "pure_relational" ||
-                ctx.financialsReadMode === "relational")))
+        (ctx.gridStorageRetired ||
+          (ctx.clientMode === "supabase" &&
+            (ctx.phase9CalcMode === "pure_relational" ||
+              ctx.financialsReadMode === "relational")))
       ));
   const isNativeMasterCompute = Boolean(
     ctx &&
-      (["native", "relational"].includes(ctx.masterComputeMode) ||
-        ctx.gridStorageRetired ||
-        ctx.phase9CalcMode === "pure_relational" ||
-        useRelational)
+    (["native", "relational"].includes(ctx.masterComputeMode) ||
+      ctx.gridStorageRetired ||
+      ctx.phase9CalcMode === "pure_relational" ||
+      useRelational)
   );
   const isNativeSyncOrch = Boolean(
     ctx &&
-      (["native", "relational"].includes(ctx.syncOrchestratorMode) ||
-        ctx.gridStorageRetired ||
-        ctx.phase9CalcMode === "pure_relational" ||
-        useRelational)
+    (["native", "relational"].includes(ctx.syncOrchestratorMode) ||
+      ctx.gridStorageRetired ||
+      ctx.phase9CalcMode === "pure_relational" ||
+      useRelational)
   );
 
   // 2 & 3. Load Master tabs + Client Sheet tabs in parallel
@@ -2965,6 +2965,7 @@ export async function updateGoogleSlidesPresentationNative({
   mgmtGrid,
   chartRefsList = [],
   targetMonthKey = "",
+  sourceMonthKey = "",
   mode = "UPDATE",
   skipChartRefresh = false,
 }) {
@@ -2985,6 +2986,7 @@ export async function updateGoogleSlidesPresentationNative({
     parseMonthInfo(mgmtGrid?.[0]?.[1]) ||
     { year: nowUtc.getUTCFullYear(), month: nowUtc.getUTCMonth() + 1 };
   const prevYm = addMonths(targetYm, -1);
+  const sourceYm = parseMonthInfo(sourceMonthKey) || prevYm;
   const fullMonthNames = [
     "January", "February", "March", "April", "May", "June",
     "July", "August", "September", "October", "November", "December",
@@ -2995,10 +2997,13 @@ export async function updateGoogleSlidesPresentationNative({
   ];
   const monthYearText = `${fullMonthNames[targetYm.month - 1]} ${targetYm.year}`;
   const prevMonthYearText = `${fullMonthNames[prevYm.month - 1]} ${prevYm.year}`;
+  const sourceMonthYearText = `${fullMonthNames[sourceYm.month - 1]} ${sourceYm.year}`;
   const targetFileStr = `${shortMonthNames[targetYm.month - 1]} ${String(targetYm.year).slice(-2)}`;
   const prevFileStr = `${shortMonthNames[prevYm.month - 1]} ${String(prevYm.year).slice(-2)}`;
+  const sourceFileStr = `${shortMonthNames[sourceYm.month - 1]} ${String(sourceYm.year).slice(-2)}`;
   const targetCompactStr = `${shortMonthNames[targetYm.month - 1]}${String(targetYm.year).slice(-2)}`;
   const prevCompactStr = `${shortMonthNames[prevYm.month - 1]}${String(prevYm.year).slice(-2)}`;
+  const sourceCompactStr = `${shortMonthNames[sourceYm.month - 1]}${String(sourceYm.year).slice(-2)}`;
 
   const templateStyles = await loadMgmtRepTemplateStyles();
   const styledTables = buildNativeStyledTables(mgmtGrid, chartRefsList, templateStyles);
@@ -3017,25 +3022,49 @@ export async function updateGoogleSlidesPresentationNative({
   try {
     // 1. Rollover prior-month text BEFORE replacing template placeholders so {{Previous Month Year}} is not overwritten
     if (String(mode).toUpperCase() === "GENERATE") {
-      opGroups.push([
+      const rolloverReqs = [
         {
           replaceAllText: {
-            containsText: { text: prevMonthYearText, matchCase: false },
+            containsText: { text: sourceMonthYearText, matchCase: false },
             replaceText: monthYearText,
           },
         },
         {
           replaceAllText: {
-            containsText: { text: prevFileStr, matchCase: false },
+            containsText: { text: sourceFileStr, matchCase: false },
             replaceText: targetFileStr,
           },
         },
         {
           replaceAllText: {
-            containsText: { text: prevCompactStr, matchCase: false },
+            containsText: { text: sourceCompactStr, matchCase: false },
             replaceText: targetCompactStr,
           },
         },
+      ];
+      if (sourceYm.year !== prevYm.year || sourceYm.month !== prevYm.month) {
+        rolloverReqs.push(
+          {
+            replaceAllText: {
+              containsText: { text: prevMonthYearText, matchCase: false },
+              replaceText: monthYearText,
+            },
+          },
+          {
+            replaceAllText: {
+              containsText: { text: prevFileStr, matchCase: false },
+              replaceText: targetFileStr,
+            },
+          },
+          {
+            replaceAllText: {
+              containsText: { text: prevCompactStr, matchCase: false },
+              replaceText: targetCompactStr,
+            },
+          }
+        );
+      }
+      rolloverReqs.push(
         {
           replaceAllText: {
             containsText: { text: "{{Month Year}}", matchCase: false },
@@ -3047,8 +3076,9 @@ export async function updateGoogleSlidesPresentationNative({
             containsText: { text: "{{Previous Month Year}}", matchCase: false },
             replaceText: prevMonthYearText,
           },
-        },
-      ]);
+        }
+      );
+      opGroups.push(rolloverReqs);
     }
 
     // 2. Prepare chart PNG signed URLs for all chart elements present in the deck
@@ -3249,28 +3279,32 @@ export async function updateGoogleSlidesPresentationNative({
                 });
               }
 
-              if (cellDef) {
-                if (cellDef.bg) {
-                  cellOps.push({
-                    updateTableCellProperties: {
-                      objectId: tblObjId,
-                      tableRange: {
-                        location: { rowIndex: r, columnIndex: c },
-                        rowSpan: 1,
-                        columnSpan: 1,
-                      },
-                      tableCellProperties: {
-                        tableCellBackgroundFill: {
-                          solidFill: {
-                            color: { rgbColor: hexToRgbColor_(cellDef.bg) },
-                          },
+              const hasData = Boolean(cellDef && String(cellDef.text ?? "").trim() !== "");
+              const rawBg = cellDef?.bg ? String(cellDef.bg).trim().toLowerCase() : "";
+              const useSolidColor = Boolean(hasData && rawBg && rawBg !== "#ffffff" && rawBg !== "#fff");
+              cellOps.push({
+                updateTableCellProperties: {
+                  objectId: tblObjId,
+                  tableRange: {
+                    location: { rowIndex: r, columnIndex: c },
+                    rowSpan: 1,
+                    columnSpan: 1,
+                  },
+                  tableCellProperties: {
+                    tableCellBackgroundFill: {
+                      solidFill: {
+                        color: {
+                          rgbColor: useSolidColor ? hexToRgbColor_(rawBg) : { red: 1, green: 1, blue: 1 },
                         },
+                        alpha: useSolidColor ? 1 : 0,
                       },
-                      fields: "tableCellBackgroundFill.solidFill.color",
                     },
-                  });
-                }
+                  },
+                  fields: "tableCellBackgroundFill.solidFill.color,tableCellBackgroundFill.solidFill.alpha",
+                },
+              });
 
+              if (cellDef) {
                 const newText = String(cellDef.text ?? "");
                 if (newText.length > 0) {
                   const slideAlign = alignMap[String(cellDef.align || "").toUpperCase()] || "START";

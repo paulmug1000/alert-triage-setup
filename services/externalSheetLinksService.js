@@ -836,7 +836,7 @@ export async function syncAllExternalSheetLinks({
   const clientIds = Array.from(new Set(linkedJobs.map((j) => j.client_id).filter(Boolean)));
   const { data: clientRows } = await sb
     .from("clients")
-    .select("id, client_name, status, client_sheet_id, master_sheet_id, recon_sheet_id")
+    .select("id, client_name, status, client_sheet_id, master_sheet_id, recon_sheet_id, client_mode, phase9_calc_mode, normalized_key")
     .in("id", clientIds);
 
   const clientById = new Map((clientRows || []).map((c) => [c.id, c]));
@@ -1053,10 +1053,12 @@ export async function syncAllExternalSheetLinks({
 
       if (valChanged || forceWrite) {
         const colLetter = fType === "revenue" ? "AG" : "AH";
-        cellUpdates.push({
-          range: `${resolvedTab}!${colLetter}${job.sheet_row_num}`,
-          values: [[res.value]],
-        });
+        if (Number.isInteger(Number(job.sheet_row_num)) && Number(job.sheet_row_num) >= 2) {
+          cellUpdates.push({
+            range: `${resolvedTab}!${colLetter}${job.sheet_row_num}`,
+            values: [[res.value]],
+          });
+        }
         directJobPatch[fType] = res.value;
         hasDirectPatch = true;
         updated++;
@@ -1088,24 +1090,31 @@ export async function syncAllExternalSheetLinks({
       dirtyMetaClients.set(cl.id, cl);
     }
 
-    if (cellUpdates.length > 0 && cl.client_sheet_id) {
+    const effectiveClientSheetId =
+      cl.client_sheet_id ||
+      (cl.normalized_key
+        ? `sb-client-${cl.normalized_key}`
+        : cl.client_mode === "supabase" || cl.phase9_calc_mode === "pure_relational"
+          ? `sb-client-${cl.id}`
+          : "");
+    if (hasDirectPatch || (cellUpdates.length > 0 && cl.client_sheet_id)) {
       if (!pendingValueUpdatesByClient.has(cl.id)) {
-        pendingValueUpdatesByClient.set(cl.id, { cl, jobUpdates: [], cellUpdates: [] });
+        pendingValueUpdatesByClient.set(cl.id, { cl, effectiveClientSheetId, jobUpdates: [], cellUpdates: [] });
       }
       const bucket = pendingValueUpdatesByClient.get(cl.id);
       if (hasDirectPatch) bucket.jobUpdates.push(directJobPatch);
-      bucket.cellUpdates.push(...cellUpdates);
+      if (cellUpdates.length > 0) bucket.cellUpdates.push(...cellUpdates);
     }
   }
 
   for (const bucket of pendingValueUpdatesByClient.values()) {
-    const { cl, jobUpdates, cellUpdates } = bucket;
-    const directRes = jobUpdates.length > 0
+    const { cl, effectiveClientSheetId, jobUpdates, cellUpdates } = bucket;
+    const directRes = jobUpdates.length > 0 && effectiveClientSheetId
       ? await applyExternalSheetJobUpdatesDirect({
-          clientSheetId: cl.client_sheet_id,
-          clientName: cl.client_name,
-          jobUpdates,
-        })
+        clientSheetId: effectiveClientSheetId,
+        clientName: cl.client_name,
+        jobUpdates,
+      })
       : { handled: false };
 
     if (directRes?.handled) {
@@ -1117,12 +1126,12 @@ export async function syncAllExternalSheetLinks({
       );
       invalidateClientNativeCalcCache(cl.client_name);
       await invalidatePmaClientCache(
-        cl.client_sheet_id,
+        effectiveClientSheetId,
         cl.master_sheet_id || null,
         ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
       ).catch(() => { });
       dirtyMetaClients.delete(cl.id);
-    } else if (cellUpdates.length > 0 && cl.client_sheet_id) {
+    } else if (cellUpdates.length > 0 && cl.client_sheet_id && !String(cl.client_sheet_id).startsWith("sb-")) {
       await withRetry(() =>
         sheetsApi.spreadsheets.values.batchUpdate({
           spreadsheetId: cl.client_sheet_id,

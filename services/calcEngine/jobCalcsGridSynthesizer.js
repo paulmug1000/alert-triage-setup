@@ -19,13 +19,14 @@ import {
   edateSerial,
   eomonthSerial,
   excelSerialToYmd,
+  getLondonTodaySerial_,
   isYes_,
   monthStartSerial,
   normalizeLikelihoodPct_,
   normalizePlCode_,
   parseDateToExcelSerial,
+  roundHalfAway_,
   toNum_,
-  utcYmdToSerial,
 } from "./jobVectors.js";
 import { computeFyCalendar } from "../tenantKeyInfoService.js";
 import { colIdxForMonth36 } from "./outgoingsCalc.js";
@@ -214,10 +215,7 @@ export function synthesizeJobCalcsGrid({
   const isPipeline = String(tabName || "ConfCalcs").toLowerCase().includes("pipe");
   const todaySerial = asOfDate !== null && asOfDate !== undefined
     ? parseDateToExcelSerial(asOfDate)
-    : (() => {
-        const now = new Date();
-        return utcYmdToSerial(now.getUTCFullYear(), now.getUTCMonth() + 1, now.getUTCDate());
-      })();
+    : getLondonTodaySerial_();
 
   const vatRate = toNum_(tenantKeyInfo.vat_rate, 0.2);
   const noEndDateRetainerMonths = Math.max(
@@ -241,7 +239,7 @@ export function synthesizeJobCalcsGrid({
     const src = Array.isArray(sourceValuesGrid?.[r0]) ? sourceValuesGrid[r0] : [];
     const jt = String(src[35] ?? "").trim().toLowerCase();
     if (jt === "retainer") {
-      const k = `${String(src[0] ?? "").trim()}|${String(src[1] ?? "").trim()}`;
+      const k = `${String(src[0] ?? "").trim().toLowerCase()}|${String(src[1] ?? "").trim().toLowerCase()}`;
       if (!firstRetainerPlByKey.has(k)) {
         firstRetainerPlByKey.set(k, String(src[36] ?? "").trim());
       }
@@ -259,7 +257,7 @@ export function synthesizeJobCalcsGrid({
 
     const clientVal = String(src[0] ?? "").trim();
     const jobVal = String(src[1] ?? "").trim();
-    const custJobKey = `${clientVal}|${jobVal}`;
+    const custJobKey = `${clientVal.toLowerCase()}|${jobVal.toLowerCase()}`;
     const jobType = String(src[35] ?? "").trim(); // AJ
     const jtLower = jobType.toLowerCase();
     const isProject = jtLower === "project";
@@ -328,12 +326,12 @@ export function synthesizeJobCalcsGrid({
     } else if (!isPipeline) {
       // Confirmed blank/child row (`AJ === ""`): ConfCalcs!ET uses IFERROR(..., 0) returning 0
       const apNet = toNum_(src[41], 0) - toNum_(src[46], 0);
+      const parent = lastRetainerParentByKey.get(custJobKey);
       if (apNet > 0) {
-        const parent = lastRetainerParentByKey.get(custJobKey);
         if (parent && parent.eqSerial && parent.eqSerial > 0) {
-          const prevM = parent.revenue > 0 ? Math.round(parent.cumApNet / parent.revenue) : 0;
+          const prevM = parent.revenue > 0 ? roundHalfAway_(parent.cumApNet / parent.revenue, 0) : 0;
           eqSerial = edateSerial(parent.eqSerial, prevM);
-          esMonths = parent.revenue > 0 ? Math.max(1, Math.round(apNet / parent.revenue)) : 1;
+          esMonths = parent.revenue > 0 ? Math.max(1, roundHalfAway_(apNet / parent.revenue, 0)) : 1;
           erSerial = eomonthSerial(edateSerial(eqSerial, esMonths - 1), 0);
           etRevPm = apNet / Math.max(1, esMonths);
           const exp3p = toNum_(src[76], 0) + toNum_(src[83], 0) + toNum_(src[90], 0);
@@ -344,12 +342,12 @@ export function synthesizeJobCalcsGrid({
           euIncPm = 0;
           ewCostPm = 0;
         }
-        if (parent) parent.cumApNet += apNet;
       } else {
         etRevPm = 0;
         euIncPm = 0;
         ewCostPm = 0;
       }
+      if (parent) parent.cumApNet += apNet;
     } else {
       // PipeCalcs!ET/EU with AJ="": `=iferror(if(AJ="project", EO/ES, EO))` -> returns EO / EP directly
       etRevPm = eoRev;
@@ -434,7 +432,7 @@ export function synthesizeJobCalcsGrid({
       row[sp.vatOut] = amt * pipeMult * invVatRate;
       row[sp.sentOut] = sendDaySerial !== null ? monthStartSerial(sendDaySerial) : "";
       if (sendDaySerial !== null) {
-        const sentOff = sp.isSlot1 && isPipeline && !isProject
+        const sentOff = sp.isSlot1 && isPipeline && isRetainer
           ? (esMonths === 0 ? 0 : esMonths - 1)
           : 0;
         row[sp.sentOut + 1] = eomonthSerial(sendDaySerial, sentOff);
@@ -705,11 +703,12 @@ export function synthesizeMonthlyGrid({
 export async function computeOutgoingsRow111InMemory({ ctx, supabase, workspace }) {
   if (!ctx?.clientId || !supabase || !workspace?.Outgoings) return null;
 
-  const [{ loadPureRelationalInputs, runPureRelationalCalculation }, { parseTabGridToRelationalModel }, { parseOutgoingsTabToItems }] =
+  const [{ loadPureRelationalInputs, runPureRelationalCalculation }, { parseTabGridToRelationalModel }, { parseOutgoingsTabToItems }, { extractFixedRetainerPeriodsForJob }] =
     await Promise.all([
       import("./pureRelationalCalcEngine.js"),
       import("../relationalJobsService.js"),
       import("../relationalInputsService.js"),
+      import("../phase8BridgeLayoutService.js"),
     ]);
 
   const inputs = await loadPureRelationalInputs(supabase, ctx.clientId);
@@ -732,21 +731,39 @@ export async function computeOutgoingsRow111InMemory({ ctx, supabase, workspace 
     const flatJobs = [];
     const flatInvoices = [];
     const flatExpenses = [];
+    const flatRetainerPeriods = [];
     (parsed.jobs || []).forEach((j, idx) => {
       const jobId = `mem_${tabType}_${idx}`;
-      flatJobs.push({ ...j, id: jobId, tab_type: tabType });
+      const jobRec = { ...j, id: jobId, tab_type: tabType };
+      flatJobs.push(jobRec);
+      const jobInvs = [];
       for (const inv of j.invoices || []) {
-        flatInvoices.push({ ...inv, job_id: jobId });
+        const rec = { ...inv, job_id: jobId };
+        jobInvs.push(rec);
+        flatInvoices.push(rec);
       }
+      const jobExps = [];
       for (const exp of j.expenses || []) {
-        flatExpenses.push({ ...exp, job_id: jobId });
+        const rec = { ...exp, job_id: jobId };
+        jobExps.push(rec);
+        flatExpenses.push(rec);
+      }
+      if (tabType === "confirmed") {
+        const { periods } = extractFixedRetainerPeriodsForJob({
+          job: jobRec,
+          invoicesForJob: jobInvs,
+          expensesForJob: jobExps,
+        });
+        for (const p of periods || []) {
+          flatRetainerPeriods.push({ ...p, job_id: jobId });
+        }
       }
     });
     return {
       jobs: flatJobs,
       invoices: flatInvoices,
       expenses: flatExpenses,
-      retainerPeriods: [],
+      retainerPeriods: flatRetainerPeriods,
     };
   };
 

@@ -839,7 +839,7 @@ test("Cat14.2: Fixed Start/End date shifts (relocations, notes, 0-day, JC), Send
     amtFutureRes,
     rawSheets
   );
-  assert.equal(amtFutureRes.statusCode, 400);
+  assert.equal(amtFutureRes.statusCode, 200);
   assert.equal(amtFutureRes.body.success, false);
   assert.equal(amtFutureRes.body.blocked, true);
   assert.equal(/\brow\b/i.test(amtFutureRes.body.error), false, "Non-admin Mode B error must not leak 'row'");

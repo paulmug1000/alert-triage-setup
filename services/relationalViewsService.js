@@ -34,10 +34,12 @@ import {
   parseHeaderYearMonth_,
   parseNullableNumeric_,
   parseNumericOrDefault_,
+  recomputeMakingUpCosNotesForCols_,
   resolveDirectWriteContext_,
   resolveMonthlyColIdx_,
   resolveSemanticMonthlyColMap_,
   resolveSemanticSalariesColMap_,
+  syncOutgoingsContractorEntriesForCells_,
 } from "./relationalWorkspaceService.js";
 import { buildRelationalSheetRowData, resolveAuthoritativeInputAnchor } from "./relationalInputsService.js";
 import {
@@ -416,7 +418,12 @@ export async function updateViewCellDirect({
 
     const split = splitEntityFormulasAndNotes({
       entityType: "outgoing_item",
-      record: { custom_formulas: customFormulas, cell_notes: cellNotes },
+      record: {
+        custom_formulas: customFormulas,
+        cell_notes: cellNotes,
+        field_formulas: existing.field_formulas,
+        field_notes: existing.field_notes,
+      },
       tabName: "Outgoings",
       colToYm: ymLookups.Outgoings.colToYm,
     });
@@ -544,7 +551,12 @@ export async function updateViewCellDirect({
 
     const split = splitEntityFormulasAndNotes({
       entityType: "budget_item",
-      record: { custom_formulas: customFormulas, cell_notes: cellNotes },
+      record: {
+        custom_formulas: customFormulas,
+        cell_notes: cellNotes,
+        field_formulas: existing.field_formulas,
+        field_notes: existing.field_notes,
+      },
       tabName: "Budget",
       colToYm: ymLookups.Budget.colToYm,
     });
@@ -679,7 +691,12 @@ export async function spreadViewRowDirect({
 
   const split = splitEntityFormulasAndNotes({
     entityType: "budget_item",
-    record: { custom_formulas: customFormulas, cell_notes: cellNotes },
+    record: {
+      custom_formulas: customFormulas,
+      cell_notes: cellNotes,
+      field_formulas: existing.field_formulas,
+      field_notes: existing.field_notes,
+    },
     tabName: "Budget",
     colToYm: ymLookups.Budget.colToYm,
   });
@@ -748,19 +765,11 @@ export async function updateCellNoteDirect({
     if (!existing?.id) existing = await ensureOutgoingsRowDirect_(supabase, sbCtx, rowNum);
     if (!existing?.id) return { handled: false };
 
-    const cellNotes = existing.cell_notes && typeof existing.cell_notes === "object" ? { ...existing.cell_notes } : {};
-    const fieldNotes = existing.field_notes && typeof existing.field_notes === "object" ? existing.field_notes : {};
+    const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(existing, {
+      entityType: "outgoing_item",
+      ymLookup: ymLookups.Outgoings,
+    });
     let existingNote = String(cellNotes[String(colIdx)] || "");
-    if (!existingNote) {
-      const ymKey = ymLookups?.Outgoings?.colToYm?.get(colIdx);
-      if (ymKey && fieldNotes[`ym:${ymKey}`]) {
-        existingNote = String(fieldNotes[`ym:${ymKey}`]);
-      } else {
-        const staticFieldMap = { 0: "name", 1: "vat_applicable", 2: "invoice_timing", 3: "payment_timing", 4: "delivery_pct" };
-        const fk = staticFieldMap[colIdx];
-        if (fk && fieldNotes[fk]) existingNote = String(fieldNotes[fk]);
-      }
-    }
     const sanitizedUserText = cleanNote.replace(/[{}]/g, "").trim();
     const preservedMetaLines = existingNote.split(/\r?\n/).filter((line) => /\{App ID:/i.test(line));
     cleanNote = [sanitizedUserText, ...preservedMetaLines].filter(Boolean).join("\n\n");
@@ -770,7 +779,12 @@ export async function updateCellNoteDirect({
 
     const split = splitEntityFormulasAndNotes({
       entityType: "outgoing_item",
-      record: { custom_formulas: existing.custom_formulas || {}, cell_notes: cellNotes },
+      record: {
+        custom_formulas: customFormulas,
+        cell_notes: cellNotes,
+        field_formulas: existing.field_formulas,
+        field_notes: existing.field_notes,
+      },
       tabName: "Outgoings",
       colToYm: ymLookups.Outgoings.colToYm,
     });
@@ -781,6 +795,21 @@ export async function updateCellNoteDirect({
       .eq("id", existing.id)
       .eq("client_id", sbCtx.clientId);
     if (updErr) throw new Error(`Failed updating Outgoings note: ${updErr.message}`);
+
+    if (rowNum >= 13 && rowNum <= 111 && OUTGOINGS_MONTHLY_COL_SET.has(colIdx)) {
+      const { data: outBp } = await getLiveClientTabGrid_(sbCtx, "Outgoings");
+      const outHeaderRow = Array.isArray(outBp?.values_grid?.[0]) ? outBp.values_grid[0] : [];
+      await syncOutgoingsContractorEntriesForCells_(
+        supabase,
+        sbCtx,
+        ymLookups,
+        [{ outgoingItemId: existing.id, rowNum, colIdx, noteStr: cleanNote, customFormula: "" }],
+        outHeaderRow
+      );
+    }
+    if (rowNum >= 13 && rowNum <= 110 && OUTGOINGS_MONTHLY_COL_SET.has(colIdx)) {
+      await recomputeMakingUpCosNotesForCols_(supabase, sbCtx, ymLookups, [colIdx]);
+    }
 
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings", "OutgNotes"], {
       notesChangedTabs: ["Outgoings"],
@@ -813,7 +842,12 @@ export async function updateCellNoteDirect({
 
       const split = splitEntityFormulasAndNotes({
         entityType: "budget_item",
-        record: { custom_formulas: customFormulas, cell_notes: cellNotes },
+        record: {
+          custom_formulas: customFormulas,
+          cell_notes: cellNotes,
+          field_formulas: existing.field_formulas,
+          field_notes: existing.field_notes,
+        },
         tabName: "Budget",
         colToYm: ymLookups.Budget.colToYm,
       });
@@ -883,7 +917,12 @@ export async function updateCellNoteDirect({
 
     const split = splitEntityFormulasAndNotes({
       entityType: "employee",
-      record: { custom_formulas: customFormulas, cell_notes: cellNotes },
+      record: {
+        custom_formulas: customFormulas,
+        cell_notes: cellNotes,
+        field_formulas: existing.field_formulas,
+        field_notes: existing.field_notes,
+      },
       tabName: "Salaries",
       colToYm: ymLookups.Salaries.colToKey,
     });
@@ -925,7 +964,12 @@ export async function updateCellNoteDirect({
 
     const split = splitEntityFormulasAndNotes({
       entityType: "nb_to_find",
-      record: { custom_formulas: customFormulas, cell_notes: cellNotes },
+      record: {
+        custom_formulas: customFormulas,
+        cell_notes: cellNotes,
+        field_formulas: nbRec.field_formulas,
+        field_notes: nbRec.field_notes,
+      },
       tabName: "NBtoFind",
       colToYm: ymLookups.NBtoFind.colToYm,
     });
@@ -1246,7 +1290,12 @@ export async function addZeroBudgetCategoriesDirect({
       }
       const splitExisting = splitEntityFormulasAndNotes({
         entityType: "budget_item",
-        record: { custom_formulas: customFormulas, cell_notes: cellNotes },
+        record: {
+          custom_formulas: customFormulas,
+          cell_notes: cellNotes,
+          field_formulas: op.existingRow.field_formulas,
+          field_notes: op.existingRow.field_notes,
+        },
         tabName: "Budget",
         colToYm: ymLookups.Budget.colToYm,
       });
@@ -1377,7 +1426,20 @@ export async function saveCashflowReconCellsDirect({
 
   const structuralRequests = [];
   if (Array.isArray(bgChanges) && bgChanges.length > 0) {
-    const nextNotesGrid = applyCashResolvedBgToNotesGrid_(bp?.notes_grid || {}, bgChanges);
+    let finCfgRes = null;
+    try {
+      finCfgRes = await supabase
+        .from("pulse_financial_configs")
+        .select("tab_meta")
+        .eq("client_id", sbCtx.clientId)
+        .maybeSingle();
+    } catch { }
+    const prevMeta = finCfgRes?.data?.tab_meta && typeof finCfgRes.data.tab_meta === "object" ? finCfgRes.data.tab_meta : {};
+    const seedNotesGrid = {
+      ...(prevMeta.Cash?.notes_grid && typeof prevMeta.Cash.notes_grid === "object" ? prevMeta.Cash.notes_grid : {}),
+      ...(bp?.notes_grid && typeof bp.notes_grid === "object" ? bp.notes_grid : {}),
+    };
+    const nextNotesGrid = applyCashResolvedBgToNotesGrid_(seedNotesGrid, bgChanges);
     if (!sbCtx.gridStorageRetired && sbCtx.phase9CalcMode !== "pure_relational") {
       const { saveVirtualTabGrid_ } = await import("./masterEngineService.js");
       await saveVirtualTabGrid_(sbCtx, "client", "Cash", cashValuesGrid, cashFormulasGrid, nextNotesGrid, {
@@ -1385,26 +1447,22 @@ export async function saveCashflowReconCellsDirect({
       });
     }
     try {
-      const { data: finCfg } = await supabase
-        .from("pulse_financial_configs")
-        .select("tab_meta")
-        .eq("client_id", sbCtx.clientId)
-        .maybeSingle();
-      const prevMeta = finCfg?.tab_meta && typeof finCfg.tab_meta === "object" ? finCfg.tab_meta : {};
-      const nextTabMeta = {
-        ...prevMeta,
-        Cash: {
-          ...(prevMeta.Cash && typeof prevMeta.Cash === "object" ? prevMeta.Cash : {}),
-          notes_grid: nextNotesGrid,
-          updated_at: new Date().toISOString(),
-        },
-      };
-      await supabase
-        .from("pulse_financial_configs")
-        .update({ tab_meta: nextTabMeta, updated_at: new Date().toISOString() })
-        .eq("client_id", sbCtx.clientId);
-      const { invalidateClientRelationalFinancialsCache } = await import("./relationalFinancialsService.js");
-      invalidateClientRelationalFinancialsCache(sbCtx.clientName);
+      if (finCfgRes && !finCfgRes.error) {
+        const nextTabMeta = {
+          ...prevMeta,
+          Cash: {
+            ...(prevMeta.Cash && typeof prevMeta.Cash === "object" ? prevMeta.Cash : {}),
+            notes_grid: nextNotesGrid,
+            updated_at: new Date().toISOString(),
+          },
+        };
+        await supabase
+          .from("pulse_financial_configs")
+          .update({ tab_meta: nextTabMeta, updated_at: new Date().toISOString() })
+          .eq("client_id", sbCtx.clientId);
+        const { invalidateClientRelationalFinancialsCache } = await import("./relationalFinancialsService.js");
+        invalidateClientRelationalFinancialsCache(sbCtx.clientName);
+      }
     } catch { }
     for (const ch of bgChanges) {
       const rNum = parseInt(ch?.rowNum, 10);
@@ -1699,7 +1757,12 @@ export async function importPayrollMonthDirect({
     }
     const split = splitEntityFormulasAndNotes({
       entityType: "employee",
-      record: { custom_formulas: customFormulas, cell_notes: hydratedNotes },
+      record: {
+        custom_formulas: customFormulas,
+        cell_notes: hydratedNotes,
+        field_formulas: existing.field_formulas,
+        field_notes: existing.field_notes,
+      },
       tabName: "Salaries",
       colToYm: ymLookups.Salaries.colToKey,
     });
@@ -1778,7 +1841,12 @@ export async function importPayrollMonthDirect({
     }
     const absentSplit = splitEntityFormulasAndNotes({
       entityType: "employee",
-      record: { custom_formulas: absentFormulas, cell_notes: absentNotes },
+      record: {
+        custom_formulas: absentFormulas,
+        cell_notes: absentNotes,
+        field_formulas: e.field_formulas,
+        field_notes: e.field_notes,
+      },
       tabName: "Salaries",
       colToYm: ymLookups.Salaries.colToKey,
     });
@@ -2081,16 +2149,20 @@ export async function applyBlankCodePipelineMatchesDirect({
 
   const byRow = new Map();
   const byId = new Map();
+  let maxSheetRowNum = 0;
   for (const j of pipeJobs || []) {
     if (j?.id) byId.set(j.id, j);
     const rN = Number(j.sheet_row_num);
-    if (Number.isInteger(rN) && rN >= 2) byRow.set(rN, j);
+    if (Number.isInteger(rN) && rN >= 2) {
+      byRow.set(rN, j);
+      if (rN > maxSheetRowNum) maxSheetRowNum = rN;
+    }
   }
-  const maxAllowedRow = Math.min(5000, Math.max(byRow.size + 50, 200));
+  const maxAllowedRow = Math.min(5000, Math.max(maxSheetRowNum + 50, byRow.size + 50, 200));
   const seenJobKeys = new Set();
   const seenCodes = new Set();
   const skipped = [];
-  let appliedCount = 0;
+  const validatedQueue = [];
 
   for (const item of matches || []) {
     const rawUuid = item?.jobUuid ? String(item.jobUuid).trim() : "";
@@ -2116,7 +2188,11 @@ export async function applyBlankCodePipelineMatchesDirect({
 
     seenJobKeys.add(jobDedupeKey);
     seenCodes.add(projectCode.toUpperCase());
+    validatedQueue.push({ job, rowNum: hasRow ? rowNum : job.sheet_row_num, projectCode });
+  }
 
+  let appliedCount = 0;
+  for (const { job, rowNum, projectCode } of validatedQueue) {
     const safeCode = sanitizeFormulaInput(projectCode);
     const rawScalars = job.raw_scalars && typeof job.raw_scalars === "object" ? { ...job.raw_scalars } : {};
     const customFormulas = job.custom_formulas && typeof job.custom_formulas === "object" ? { ...job.custom_formulas } : {};

@@ -47,6 +47,7 @@ import {
 } from "./phase8BridgeLayoutService.js";
 import { getJobExternalSheetLinks } from "./externalSheetLinksService.js";
 import { getToleranceValues } from "./sharedHelpers.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { relinkNotesForJobChange } from "./pulseNotesService.js";
 import { buildJobNoteKey, buildJobNoteLabel } from "../utils/pulseNotesKeys.js";
 import {
@@ -646,14 +647,14 @@ async function persistSingleIsolatedJobGridDirect_({
     }),
     existingJob?.id
       ? Promise.all([
-          supabase.from("pulse_job_invoices").select("id, row_offset, slot_index, invoice_ref, is_placeholder").eq("client_id", sbCtx.clientId).eq("job_id", existingJob.id),
-          supabase.from("pulse_job_expenses").select("id, row_offset, slot_index, external_app_id, is_placeholder").eq("client_id", sbCtx.clientId).eq("job_id", existingJob.id),
-          supabase.from("pulse_retainer_periods").select("id, period_index").eq("client_id", sbCtx.clientId).eq("job_id", existingJob.id),
-        ]).then(([ir, er, pr]) => ({
-          existingInvs: ir.data || [],
-          existingExps: er.data || [],
-          existingPeriods: pr.data || [],
-        }))
+        supabase.from("pulse_job_invoices").select("id, row_offset, slot_index, invoice_ref, is_placeholder").eq("client_id", sbCtx.clientId).eq("job_id", existingJob.id),
+        supabase.from("pulse_job_expenses").select("id, row_offset, slot_index, external_app_id, is_placeholder").eq("client_id", sbCtx.clientId).eq("job_id", existingJob.id),
+        supabase.from("pulse_retainer_periods").select("id, period_index").eq("client_id", sbCtx.clientId).eq("job_id", existingJob.id),
+      ]).then(([ir, er, pr]) => ({
+        existingInvs: ir.data || [],
+        existingExps: er.data || [],
+        existingPeriods: pr.data || [],
+      }))
       : Promise.resolve({ existingInvs: [], existingExps: [], existingPeriods: [] }),
   ]);
 
@@ -904,10 +905,20 @@ export async function savePortalJobDirect({
   const expectedSourceTab = isSheetChange ? (wasPipeline ? "Pipeline" : "Confirmed") : sheetName;
   const sourceTabType = expectedSourceTab === "Pipeline" ? "pipeline" : "confirmed";
 
-  const targetHeaderRow =
+  let targetHeaderRow =
     isTargetConfirmed
       ? confGridRes?.data?.values_grid?.[0] || []
       : pipeGridRes?.data?.values_grid?.[0] || [];
+  if (
+    targetHeaderRow.length === 0 &&
+    (sbCtx.storageMode === "pure_relational" || sbCtx.phase9CalcMode === "pure_relational" || sbCtx.jobsMode === "relational")
+  ) {
+    const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
+    const jcFlag =
+      String(tki?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
+      Boolean(sbCtx?.metadata?.jobCosting);
+    targetHeaderRow = buildCanonicalJobTabHeaderRow(sheetName, { isJobCosting: jcFlag });
+  }
   if (targetHeaderRow.length === 0) return { handled: false };
 
   const isJobCosting = isJobCostingStyle({ headers: targetHeaderRow });
@@ -1174,22 +1185,22 @@ export async function savePortalJobDirect({
   const tols =
     !isRetainer || !isTargetConfirmed
       ? await getToleranceValues(null, sbCtx.masterSheetId || "", {
-          clientName: sbCtx.clientName,
-          clientId: sbCtx.clientId,
-        }).catch(() => ({
-          invoiceLogicMode: "50-50",
-          expenseLogicMode: "100 at start",
-          retainerInvoiceDay: 28,
-          retainerExpenseDay: 28,
-          defaultDaysToPay: 30,
-        }))
+        clientName: sbCtx.clientName,
+        clientId: sbCtx.clientId,
+      }).catch(() => ({
+        invoiceLogicMode: "50-50",
+        expenseLogicMode: "100 at start",
+        retainerInvoiceDay: 28,
+        retainerExpenseDay: 28,
+        defaultDaysToPay: 30,
+      }))
       : {
-          invoiceLogicMode: "50-50",
-          expenseLogicMode: "100 at start",
-          retainerInvoiceDay: 28,
-          retainerExpenseDay: 28,
-          defaultDaysToPay: 30,
-        };
+        invoiceLogicMode: "50-50",
+        expenseLogicMode: "100 at start",
+        retainerInvoiceDay: 28,
+        retainerExpenseDay: 28,
+        defaultDaysToPay: 30,
+      };
 
   if (!isRetainer) {
     const nonAutoInvoices = validInvoices.filter((inv) => !isAutoInvItem(inv));
@@ -1217,14 +1228,14 @@ export async function savePortalJobDirect({
       const allocations =
         remainingNonRechgd > 0
           ? wsMod.calculateRevenueSplit(
-              remainingNonRechgd,
-              tols?.invoiceLogicMode || "50-50",
-              startDate,
-              endDate,
-              tols?.retainerInvoiceDay || 28,
-              nonAutoInvoices.length,
-              latestRealInvDate
-            )
+            remainingNonRechgd,
+            tols?.invoiceLogicMode || "50-50",
+            startDate,
+            endDate,
+            tols?.retainerInvoiceDay || 28,
+            nonAutoInvoices.length,
+            latestRealInvDate
+          )
           : [{ date: endDate || startDate, amt: 0 }];
 
       if (remainingRechgdToAllocate > 0 && allocations.length > 0) {
@@ -1580,10 +1591,10 @@ export async function savePortalJobDirect({
   // Allocate target row(s) on target tab (validate numeric row >= 2 before reusing)
   const existingValidSourceRow =
     sourceJob &&
-    sourceJob.sheet_row_num !== null &&
-    sourceJob.sheet_row_num !== undefined &&
-    Number.isInteger(Number(sourceJob.sheet_row_num)) &&
-    Number(sourceJob.sheet_row_num) >= 2
+      sourceJob.sheet_row_num !== null &&
+      sourceJob.sheet_row_num !== undefined &&
+      Number.isInteger(Number(sourceJob.sheet_row_num)) &&
+      Number(sourceJob.sheet_row_num) >= 2
       ? Number(sourceJob.sheet_row_num)
       : null;
   let targetParentRow = !isSheetChange && existingValidSourceRow ? existingValidSourceRow : null;
@@ -1662,9 +1673,9 @@ export async function savePortalJobDirect({
       const anVal = rowArr[39];
       rowArr[39] =
         (canEnterFormulas || (isJobCosting && sheetName === "Pipeline" && isJobCostingColJLikelihoodFormula(anVal))) &&
-        typeof anVal === "string" &&
-        /^\s*=/.test(anVal) &&
-        !isDangerousFormulaStr_(anVal)
+          typeof anVal === "string" &&
+          /^\s*=/.test(anVal) &&
+          !isDangerousFormulaStr_(anVal)
           ? anVal
           : sanitizeFormulaInput(anVal !== undefined ? anVal : "");
     } else {
@@ -1743,9 +1754,9 @@ export async function savePortalJobDirect({
       workingJob.noEndDate || isNoEndDateSentinel(workingJob.endDate)
         ? NO_END_DATE_SHEET_VALUE
         : toSheetDateFormat(workingJob.endDate) ||
-          nonFormulaDateCell_(isJobCosting ? cols.jobEndDate : cols.endDate) ||
-          nonFormulaDateCell_(cols.endDate) ||
-          NO_END_DATE_SHEET_VALUE;
+        nonFormulaDateCell_(isJobCosting ? cols.jobEndDate : cols.endDate) ||
+        nonFormulaDateCell_(cols.endDate) ||
+        NO_END_DATE_SHEET_VALUE;
     const provRes = await provisionRetainerChildRowsDirect({
       clientSheetId: sbCtx.clientSheetId || clientSheetId,
       masterSheetId: sbCtx.masterSheetId || masterSheetId || "",
@@ -1884,11 +1895,11 @@ export async function savePortalJobDirect({
   const oldJobKey =
     !isNewJobFlag && sourceJob
       ? buildJobNoteKey({
-          client: sourceJob.customer_name || workingJob.client,
-          jobName: sourceJob.job_name || workingJob.jobName,
-          projectCode: sourceJob.project_code || "",
-          rowNumber: Number(sourceJob.sheet_row_num),
-        })
+        client: sourceJob.customer_name || workingJob.client,
+        jobName: sourceJob.job_name || workingJob.jobName,
+        projectCode: sourceJob.project_code || "",
+        rowNumber: Number(sourceJob.sheet_row_num),
+      })
       : "";
   const newJobKey = buildJobNoteKey({
     client: workingJob.client,
@@ -2007,9 +2018,9 @@ export async function confirmPortalJobDirect({
   const keyInfoGrid = keyInfoRes?.data?.values_grid || [];
   const pRow =
     pipeJob.sheet_row_num !== null &&
-    pipeJob.sheet_row_num !== undefined &&
-    Number.isInteger(Number(pipeJob.sheet_row_num)) &&
-    Number(pipeJob.sheet_row_num) >= 2
+      pipeJob.sheet_row_num !== undefined &&
+      Number.isInteger(Number(pipeJob.sheet_row_num)) &&
+      Number(pipeJob.sheet_row_num) >= 2
       ? Number(pipeJob.sheet_row_num)
       : 2;
   const pipeInvs = invRes.data || [];
@@ -2427,16 +2438,29 @@ export async function unconfirmPortalJobDirect({
     })(),
   ]);
 
-  const confHeaderRow = confGridRes?.data?.values_grid?.[0] || [];
-  const pipeHeaderRow = pipeGridRes?.data?.values_grid?.[0] || confHeaderRow;
+  let confHeaderRow = confGridRes?.data?.values_grid?.[0] || [];
+  let pipeHeaderRow = pipeGridRes?.data?.values_grid?.[0] || [];
+  if (
+    (confHeaderRow.length === 0 || pipeHeaderRow.length === 0) &&
+    (sbCtx.storageMode === "pure_relational" || sbCtx.phase9CalcMode === "pure_relational" || sbCtx.jobsMode === "relational")
+  ) {
+    const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
+    const jcFlag =
+      Boolean(confJob?.is_job_costing) ||
+      String(tki?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
+      Boolean(sbCtx?.metadata?.jobCosting);
+    if (confHeaderRow.length === 0) confHeaderRow = buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: jcFlag });
+    if (pipeHeaderRow.length === 0) pipeHeaderRow = buildCanonicalJobTabHeaderRow("Pipeline", { isJobCosting: jcFlag });
+  }
+  if (pipeHeaderRow.length === 0) pipeHeaderRow = confHeaderRow;
   const confInvs = invRes.data || [];
   const confExps = expRes.data || [];
   const confPeriods = perRes.data || [];
   const cRow =
     confJob.sheet_row_num !== null &&
-    confJob.sheet_row_num !== undefined &&
-    Number.isInteger(Number(confJob.sheet_row_num)) &&
-    Number(confJob.sheet_row_num) >= 2
+      confJob.sheet_row_num !== undefined &&
+      Number.isInteger(Number(confJob.sheet_row_num)) &&
+      Number(confJob.sheet_row_num) >= 2
       ? Number(confJob.sheet_row_num)
       : 2;
 
@@ -2546,7 +2570,7 @@ export async function unconfirmPortalJobDirect({
     confirmedChildRowsData.push(mergeProjRow_(1 + off));
   }
 
-  const isJobCosting = isJobCostingStyle({ headers: pipeHeaderRow });
+  const isJobCosting = Boolean(confJob?.is_job_costing) || isJobCostingStyle({ headers: pipeHeaderRow });
 
   // Locate target Pipeline row (projectCode -> customer + jobName -> allocate new)
   let existingPipeJob = null;

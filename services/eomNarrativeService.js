@@ -2403,19 +2403,173 @@ export async function handleEomSaveNarrativeDraft(req, res, sheets) {
  * narrative commentary into each slide's text box while preserving font, size, and bullet styling,
  * as well as adding or removing the red flag (🚩) shape on each slide.
  */
+const isLegacyCorruptedRgbColor_ = (fgColor) => {
+  const rgb = fgColor?.opaqueColor?.rgbColor;
+  if (!rgb) return false;
+  const r = Math.round((Number(rgb.red) || 0) * 255);
+  const g = Math.round((Number(rgb.green) || 0) * 255);
+  const b = Math.round((Number(rgb.blue) || 0) * 255);
+  return Math.abs(r - 0x16) <= 2 && Math.abs(g - 0x1b) <= 2 && Math.abs(b - 0x2e) <= 2;
+};
+
+const inspectSlideElements_ = (slide) => {
+  let existingFlagId = null;
+  let slideNumShape = null;
+  let maxImgRightPt = 0;
+  const candidates = [];
+
+  for (const pe of slide?.pageElements || []) {
+    const scaleX = pe.transform?.scaleX ?? 1;
+    const scaleY = pe.transform?.scaleY ?? 1;
+    const widthPt = ((pe.size?.width?.magnitude || 0) * Math.abs(scaleX)) / 12700;
+    const heightPt = ((pe.size?.height?.magnitude || 0) * Math.abs(scaleY)) / 12700;
+    const leftPt = (pe.transform?.translateX || 0) / 12700;
+    const topPt = (pe.transform?.translateY || 0) / 12700;
+
+    if (pe.image || pe.sheetsChart) {
+      const rightEdge = leftPt + widthPt;
+      if (rightEdge > maxImgRightPt) maxImgRightPt = rightEdge;
+    }
+
+    const textElements = pe.shape?.text?.textElements;
+    if (!Array.isArray(textElements)) continue;
+
+    // Parse paragraph spans & text style characteristics matching Slides API UTF-16 offsets
+    const paragraphs = [];
+    let currentPara = { startIndex: 0, text: "", hasBullet: false };
+    let cursorIdx = 0;
+    let totalLen = 0;
+    let firstRunFontFamily = null;
+    let firstRunFontSize = null;
+    let hasLegacyColor = false;
+    let checkedColor = false;
+
+    for (const te of textElements) {
+      if (te.paragraphMarker) {
+        if (currentPara.text.length > 0 || paragraphs.length > 0) {
+          paragraphs.push({
+            ...currentPara,
+            endIndex: typeof te.startIndex === "number" ? te.startIndex : cursorIdx,
+          });
+        }
+        currentPara = {
+          startIndex: typeof te.startIndex === "number" ? te.startIndex : cursorIdx,
+          text: "",
+          hasBullet: Boolean(te.paragraphMarker.bullet),
+        };
+      }
+      const content = te.textRun?.content ?? te.autoText?.content ?? "";
+      if (content) {
+        if (typeof te.startIndex === "number" && paragraphs.length === 0 && currentPara.text === "") {
+          currentPara.startIndex = te.startIndex;
+        }
+        currentPara.text += content;
+        cursorIdx = typeof te.endIndex === "number" ? te.endIndex : cursorIdx + content.length;
+        totalLen = cursorIdx;
+
+        if (!checkedColor && te.textRun && content.trim()) {
+          checkedColor = true;
+          if (isLegacyCorruptedRgbColor_(te.textRun.style?.foregroundColor)) {
+            hasLegacyColor = true;
+          }
+          if (te.textRun.style?.fontFamily) {
+            firstRunFontFamily = te.textRun.style.fontFamily;
+          }
+          const mag = Number(te.textRun.style?.fontSize?.magnitude);
+          if (Number.isFinite(mag) && mag >= 7 && mag <= 12) {
+            firstRunFontSize = mag;
+          }
+        }
+      }
+    }
+    if (currentPara.text.length > 0 || paragraphs.length === 0) {
+      paragraphs.push({
+        ...currentPara,
+        endIndex: totalLen,
+      });
+    }
+
+    const fullStr = paragraphs.map((p) => p.text).join("");
+    const txt = fullStr.trim();
+
+    if (txt.includes("🚩") && txt.replace(/🚩/g, "").trim() === "") {
+      existingFlagId = pe.objectId;
+      continue;
+    }
+    if ((topPt > 340 && leftPt > 580 && widthPt < 85) || txt === "‹#›" || /^\d{1,2}$/.test(txt)) {
+      if (topPt > 340 && leftPt > 580) {
+        slideNumShape = {
+          objectId: pe.objectId,
+          text: txt,
+          hasLegacyColor,
+        };
+      }
+      continue;
+    }
+    if (topPt < 45 || widthPt < 95 || heightPt < 35) continue;
+
+    candidates.push({
+      objectId: pe.objectId,
+      textLen: txt.length,
+      area: widthPt * heightPt,
+      widthPt,
+      heightPt,
+      leftPt,
+      topPt,
+      size: pe.size,
+      transform: pe.transform,
+      paragraphs,
+      totalLen,
+      hasAnyBullet: paragraphs.some((p) => p.hasBullet),
+      firstRunFontFamily,
+      firstRunFontSize,
+      hasLegacyColor,
+    });
+  }
+
+  candidates.sort((a, b) => b.textLen - a.textLen || b.area - a.area);
+  return {
+    narrativeShape: candidates[0] || null,
+    existingFlagId,
+    slideNumShape,
+    maxImgRightPt,
+  };
+};
+
+const isShapeCorruptedByLegacyNative_ = (shapeInfo, maxImgRightPt, isTakeawaysSlide) => {
+  if (!shapeInfo) return true;
+  if (!isTakeawaysSlide && maxImgRightPt > 450 && shapeInfo.leftPt < 480) {
+    return true;
+  }
+  return Boolean(shapeInfo.hasLegacyColor);
+};
+
 /**
  * Native Google Slides API executor for applying narrative commentary and red flags
  * directly via `slides.presentations.batchUpdate` without requiring a GAS Web App.
+ * Mirrors `reporting-control/Code.gs:1448-1839` verbatim:
+ *  - Preserves native template square (■) bullets and hanging indents in-place
+ *  - Repairs legacy #161b2e / misplaced shapes from donor deck or clean same-layout slide
+ *  - Repairs corrupted slide number color (#161b2e -> DARK1)
+ *  - Inherits existing detail-slide font family / size (defaulting to Manrope 9pt)
  */
-async function applyNarrativeToSlidesNative_(presentationId, slideUpdates = []) {
+async function applyNarrativeToSlidesNative_(presentationId, slideUpdates = [], { donorPresentationId = "" } = {}) {
   const slidesApi = await getSlidesClient();
-  const presRes = await slidesApi.presentations.get({ presentationId });
+  const [presRes, donorRes] = await Promise.all([
+    slidesApi.presentations.get({ presentationId }),
+    donorPresentationId
+      ? slidesApi.presentations.get({ presentationId: donorPresentationId }).catch(() => null)
+      : Promise.resolve(null),
+  ]);
   const slides = presRes.data.slides || [];
+  const donorSlides = donorRes?.data?.slides || null;
   const requests = [];
   const slideResults = [];
+  const slideInfoByIdx = slides.map((s) => inspectSlideElements_(s));
+  const repairedSlideNumIds = new Set();
 
   const ptToEmu = (pt) => Math.round(pt * 12700);
-  const pulseDarkBlueRgb = { red: 0, green: 71 / 255, blue: 171 / 255 }; // #0047AB
+  const dark1Color = { opaqueColor: { themeColor: "DARK1" } };
 
   for (const update of slideUpdates) {
     const slideNumber = Number(update.slideNumber);
@@ -2428,45 +2582,24 @@ async function applyNarrativeToSlidesNative_(presentationId, slideUpdates = []) 
       continue;
     }
 
-    const slide = slides[slideNumber - 1];
+    const sIdx = slideNumber - 1;
+    const slide = slides[sIdx];
     const pageId = slide.objectId;
+    const inspected = slideInfoByIdx[sIdx];
+    const existingFlagId = inspected.existingFlagId;
 
-    let existingFlagId = null;
-    const candidates = [];
-
-    for (const pe of slide.pageElements || []) {
-      if (!pe.shape?.text?.textElements) continue;
-      const txt = pe.shape.text.textElements
-        .map((te) => te.textRun?.content || "")
-        .join("")
-        .trim();
-
-      const scaleX = pe.transform?.scaleX ?? 1;
-      const scaleY = pe.transform?.scaleY ?? 1;
-      const widthPt = ((pe.size?.width?.magnitude || 0) * Math.abs(scaleX)) / 12700;
-      const heightPt = ((pe.size?.height?.magnitude || 0) * Math.abs(scaleY)) / 12700;
-      const leftPt = (pe.transform?.translateX || 0) / 12700;
-      const topPt = (pe.transform?.translateY || 0) / 12700;
-
-      if (txt.includes("🚩") && txt.replace(/🚩/g, "").trim() === "") {
-        existingFlagId = pe.objectId;
-        continue;
-      }
-      if ((topPt > 340 && leftPt > 580 && widthPt < 85) || txt === "‹#›" || /^\d{1,2}$/.test(txt)) {
-        continue;
-      }
-      if (topPt < 45 || widthPt < 95 || heightPt < 35) continue;
-
-      candidates.push({
-        objectId: pe.objectId,
-        textLen: txt.length,
-        area: widthPt * heightPt,
+    // Repair corrupted slide-number text color (#161b2e -> DARK1) if needed (e.g. Slide 16)
+    if (inspected.slideNumShape?.hasLegacyColor && !repairedSlideNumIds.has(inspected.slideNumShape.objectId)) {
+      repairedSlideNumIds.add(inspected.slideNumShape.objectId);
+      requests.push({
+        updateTextStyle: {
+          objectId: inspected.slideNumShape.objectId,
+          style: { foregroundColor: dark1Color },
+          textRange: { type: "ALL" },
+          fields: "foregroundColor",
+        },
       });
     }
-
-    candidates.sort((a, b) => b.textLen - a.textLen || b.area - a.area);
-    let targetShapeId = candidates[0]?.objectId || null;
-    const hadExistingText = (candidates[0]?.textLen || 0) > 0;
 
     // 1. Add or remove red flag (🚩) shape
     if (hasFlagExplicit === true && !existingFlagId) {
@@ -2517,33 +2650,78 @@ async function applyNarrativeToSlidesNative_(presentationId, slideUpdates = []) 
       continue;
     }
 
+    let targetShape = inspected.narrativeShape;
+    const needsCleanTemplate = isShapeCorruptedByLegacyNative_(targetShape, inspected.maxImgRightPt, isTakeawaysSlide);
+    let templateDonorShape = null;
+
+    if (needsCleanTemplate) {
+      if (donorSlides && donorSlides.length > 0) {
+        let donorInfo =
+          sIdx >= 0 && sIdx < donorSlides.length ? inspectSlideElements_(donorSlides[sIdx]) : { narrativeShape: null };
+        if (!donorInfo.narrativeShape && !isTakeawaysSlide) {
+          const fallbackIdx = Math.min(13, donorSlides.length - 1);
+          donorInfo = inspectSlideElements_(donorSlides[fallbackIdx]);
+        }
+        if (donorInfo.narrativeShape && !isShapeCorruptedByLegacyNative_(donorInfo.narrativeShape, donorInfo.maxImgRightPt, isTakeawaysSlide)) {
+          templateDonorShape = donorInfo.narrativeShape;
+        }
+      }
+      if (!templateDonorShape && !isTakeawaysSlide) {
+        const preferWideChartLayout = inspected.maxImgRightPt > 450;
+        for (let otherIdx = 0; otherIdx < slides.length; otherIdx++) {
+          if (otherIdx === sIdx || otherIdx === 2) continue;
+          const otherInfo = slideInfoByIdx[otherIdx];
+          if (
+            otherInfo?.narrativeShape &&
+            !isShapeCorruptedByLegacyNative_(otherInfo.narrativeShape, otherInfo.maxImgRightPt, false)
+          ) {
+            if (preferWideChartLayout && otherInfo.narrativeShape.leftPt > 500) {
+              templateDonorShape = otherInfo.narrativeShape;
+              break;
+            }
+            if (!preferWideChartLayout && otherInfo.narrativeShape.leftPt <= 500) {
+              templateDonorShape = otherInfo.narrativeShape;
+              break;
+            }
+          }
+        }
+      }
+      if (targetShape && templateDonorShape) {
+        requests.push({ deleteObject: { objectId: targetShape.objectId } });
+        targetShape = null;
+      } else if (!targetShape || targetShape.hasLegacyColor || (!isTakeawaysSlide && inspected.maxImgRightPt > 450 && targetShape.leftPt < 480)) {
+        if (targetShape) {
+          requests.push({ deleteObject: { objectId: targetShape.objectId } });
+          targetShape = null;
+        }
+      }
+    }
+
+    let targetShapeId = targetShape?.objectId || null;
+    let isFreshBox = false;
     if (!targetShapeId) {
+      isFreshBox = true;
       targetShapeId = `pulse_nar_${slideNumber}_${Date.now().toString(36).slice(-4)}`;
+      const boxSize = templateDonorShape?.size || {
+        width: { magnitude: ptToEmu(136.6), unit: "EMU" },
+        height: { magnitude: ptToEmu(148.0), unit: "EMU" },
+      };
+      const boxTransform = templateDonorShape?.transform || {
+        scaleX: 1,
+        scaleY: 1,
+        translateX: ptToEmu(547.4),
+        translateY: ptToEmu(161.3),
+        unit: "EMU",
+      };
       requests.push({
         createShape: {
           objectId: targetShapeId,
           shapeType: "TEXT_BOX",
           elementProperties: {
             pageObjectId: pageId,
-            size: {
-              width: { magnitude: ptToEmu(136.6), unit: "EMU" },
-              height: { magnitude: ptToEmu(148.0), unit: "EMU" },
-            },
-            transform: {
-              scaleX: 1,
-              scaleY: 1,
-              translateX: ptToEmu(547.4),
-              translateY: ptToEmu(161.3),
-              unit: "EMU",
-            },
+            size: boxSize,
+            transform: boxTransform,
           },
-        },
-      });
-    } else if (hadExistingText) {
-      requests.push({
-        deleteText: {
-          objectId: targetShapeId,
-          textRange: { type: "ALL" },
         },
       });
     }
@@ -2552,7 +2730,6 @@ async function applyNarrativeToSlidesNative_(presentationId, slideUpdates = []) 
       .replace(/\r\n/g, "\n")
       .split("\n")
       .map((l) => l.trim());
-    // Trim leading/trailing blank lines and collapse consecutive blank lines, preserving single section separators
     const rawLines = [];
     for (const l of rawLinesList) {
       if (!l) {
@@ -2563,16 +2740,177 @@ async function applyNarrativeToSlidesNative_(presentationId, slideUpdates = []) 
     }
     while (rawLines.length > 0 && rawLines[rawLines.length - 1] === "") rawLines.pop();
 
+    // Takeaways slide: in-place Section 2 / Section 1 update when template header paragraphs exist
+    if (!isFreshBox && isTakeawaysSlide && Array.isArray(targetShape?.paragraphs)) {
+      const sec1Bullets = [];
+      const sec2Bullets = [];
+      let inSec2 = false;
+      for (const line of rawLines) {
+        if (!line) continue;
+        const stripped = line.replace(/^[•■▪●\-–*]\s*/, "").trim();
+        if (!stripped) continue;
+        if (/^month in review$/i.test(stripped)) {
+          inSec2 = false;
+          continue;
+        }
+        if (/^key takeaways/i.test(stripped)) {
+          inSec2 = true;
+          continue;
+        }
+        if (inSec2) sec2Bullets.push(stripped);
+        else sec1Bullets.push(stripped);
+      }
+
+      const paras = targetShape.paragraphs;
+      const keyHeaderIdx = paras.findIndex((p) => /^key takeaways/i.test(String(p.text || "").trim()));
+      if (keyHeaderIdx > 1 && keyHeaderIdx + 1 < paras.length && sec1Bullets.length > 0 && sec2Bullets.length > 0) {
+        const sec2FirstIdx = keyHeaderIdx + 1;
+        const sec2LastIdx = paras.length - 1;
+        const sec2Start = paras[sec2FirstIdx].startIndex;
+        const sec2End = Math.max(sec2Start, paras[sec2LastIdx].endIndex - 1);
+        const sec2Text = sec2Bullets.join("\n");
+
+        const sec1FirstIdx = 1;
+        let sec1LastIdx = keyHeaderIdx - 1;
+        while (sec1LastIdx > sec1FirstIdx && !String(paras[sec1LastIdx].text || "").trim()) {
+          sec1LastIdx--;
+        }
+        const sec1Start = paras[sec1FirstIdx].startIndex;
+        const sec1End = Math.max(sec1Start, paras[sec1LastIdx].endIndex - 1);
+        const sec1Text = sec1Bullets.join("\n");
+
+        // Replace Section 2 FIRST so Section 1 indices stay exact
+        if (sec2End > sec2Start) {
+          requests.push({
+            deleteText: {
+              objectId: targetShapeId,
+              textRange: { type: "FIXED_RANGE", startIndex: sec2Start, endIndex: sec2End },
+            },
+          });
+        }
+        requests.push({
+          insertText: {
+            objectId: targetShapeId,
+            insertionIndex: sec2Start,
+            text: sec2Text,
+          },
+        });
+        if (sec1End > sec1Start) {
+          requests.push({
+            deleteText: {
+              objectId: targetShapeId,
+              textRange: { type: "FIXED_RANGE", startIndex: sec1Start, endIndex: sec1End },
+            },
+          });
+        }
+        requests.push({
+          insertText: {
+            objectId: targetShapeId,
+            insertionIndex: sec1Start,
+            text: sec1Text,
+          },
+        });
+
+        const totalTakeaways = sec1Bullets.length + sec2Bullets.length;
+        const bulletSpaceAbove = totalTakeaways >= 8 ? 7 : 10;
+        const delta1 = sec1Text.length - (sec1End - sec1Start);
+        const sec1Header = paras[0];
+        const sec2Header = paras[keyHeaderIdx];
+        const sec1HStart = sec1Header.startIndex;
+        const sec1HEnd = Math.max(sec1HStart + 1, sec1Header.endIndex - 1);
+        const sec2HStart = sec2Header.startIndex + delta1;
+        const sec2HEnd = Math.max(sec2HStart + 1, sec2Header.endIndex - 1 + delta1);
+        const sec1PostStart = sec1Start;
+        const sec1PostEnd = sec1Start + sec1Text.length;
+        const sec2PostStart = sec2Start + delta1;
+        const sec2PostEnd = sec2PostStart + sec2Text.length;
+
+        for (const hRng of [
+          { startIndex: sec1HStart, endIndex: sec1HEnd },
+          { startIndex: sec2HStart, endIndex: sec2HEnd },
+        ]) {
+          requests.push({
+            updateTextStyle: {
+              objectId: targetShapeId,
+              style: { fontFamily: "Manrope", fontSize: { magnitude: 9, unit: "PT" }, bold: true, foregroundColor: dark1Color },
+              textRange: { type: "FIXED_RANGE", ...hRng },
+              fields: "fontFamily,fontSize,bold,foregroundColor",
+            },
+          });
+        }
+        for (const bRng of [
+          { startIndex: sec1PostStart, endIndex: sec1PostEnd },
+          { startIndex: sec2PostStart, endIndex: sec2PostEnd },
+        ]) {
+          requests.push(
+            {
+              updateTextStyle: {
+                objectId: targetShapeId,
+                style: { fontFamily: "Manrope", fontSize: { magnitude: 8, unit: "PT" }, bold: false, foregroundColor: dark1Color },
+                textRange: { type: "FIXED_RANGE", ...bRng },
+                fields: "fontFamily,fontSize,bold,foregroundColor",
+              },
+            },
+            {
+              updateParagraphStyle: {
+                objectId: targetShapeId,
+                style: {
+                  spaceAbove: { magnitude: bulletSpaceAbove, unit: "PT" },
+                  spaceBelow: { magnitude: 0, unit: "PT" },
+                },
+                textRange: { type: "FIXED_RANGE", ...bRng },
+                fields: "spaceAbove,spaceBelow",
+              },
+            }
+          );
+        }
+
+        slideResults.push({ slideNumber, pageId, updated: true });
+        continue;
+      }
+    }
+
+    // Detail slides (or fresh/unstructured boxes): preserve in-place bullets when shape already has native bullets
+    const canPreserveDetailBulletsInPlace =
+      !isFreshBox &&
+      !isTakeawaysSlide &&
+      Boolean(targetShape?.hasAnyBullet) &&
+      Number(targetShape?.totalLen) > 1;
+
     const formattedLines = rawLines.map((line) => {
       if (!line) return "";
-      const stripped = line.replace(/^[•■▪●\-–*]\s*/, "").trim();
-      return stripped;
+      return line.replace(/^[•■▪●\-–*]\s*/, "").trim();
     });
-    const totalTakeawayBullets = formattedLines.filter(
+    const detailLines = !isTakeawaysSlide ? formattedLines.filter(Boolean) : formattedLines;
+    const totalTakeawayBullets = detailLines.filter(
       (l) => l && !/^month in review$/i.test(l) && !/^key takeaways/i.test(l)
     ).length;
-    const fullText = formattedLines.join("\n");
-    const dark1Color = { opaqueColor: { themeColor: "DARK1" } };
+    const fullText = detailLines.join("\n");
+
+    const inheritedFontFamily =
+      (!isTakeawaysSlide && (targetShape?.firstRunFontFamily || templateDonorShape?.firstRunFontFamily)) || "Manrope";
+    const inheritedFontSize = isTakeawaysSlide
+      ? 8
+      : targetShape?.firstRunFontSize || templateDonorShape?.firstRunFontSize || 9;
+
+    if (canPreserveDetailBulletsInPlace) {
+      const delEnd = Math.max(0, targetShape.totalLen - 1);
+      if (delEnd > 0) {
+        requests.push({
+          deleteText: {
+            objectId: targetShapeId,
+            textRange: { type: "FIXED_RANGE", startIndex: 0, endIndex: delEnd },
+          },
+        });
+      }
+    } else if (!isFreshBox && Number(targetShape?.textLen || 0) > 0) {
+      requests.push({
+        deleteText: {
+          objectId: targetShapeId,
+          textRange: { type: "ALL" },
+        },
+      });
+    }
 
     requests.push(
       {
@@ -2586,8 +2924,8 @@ async function applyNarrativeToSlidesNative_(presentationId, slideUpdates = []) 
         updateTextStyle: {
           objectId: targetShapeId,
           style: {
-            fontFamily: "Manrope",
-            fontSize: { magnitude: isTakeawaysSlide ? 8 : 9, unit: "PT" },
+            fontFamily: inheritedFontFamily,
+            fontSize: { magnitude: inheritedFontSize, unit: "PT" },
             bold: false,
             foregroundColor: dark1Color,
           },
@@ -2597,8 +2935,7 @@ async function applyNarrativeToSlidesNative_(presentationId, slideUpdates = []) 
       }
     );
 
-    // Clear any inherited bullets first so headers and blank separators stay unbulleted
-    if (fullText.length > 0) {
+    if (!canPreserveDetailBulletsInPlace && fullText.length > 0) {
       requests.push({
         deleteParagraphBullets: {
           objectId: targetShapeId,
@@ -2607,12 +2944,11 @@ async function applyNarrativeToSlidesNative_(presentationId, slideUpdates = []) 
       });
     }
 
-    // Apply per-paragraph styles, native square bullets, paragraph spacing, section headers & "The flag:" bolding
     let cursor = 0;
-    for (let li = 0; li < formattedLines.length; li++) {
-      const line = formattedLines[li];
+    for (let li = 0; li < detailLines.length; li++) {
+      const line = detailLines[li];
       const paraEnd = cursor + line.length + 1;
-      const isLast = li === formattedLines.length - 1;
+      const isLast = li === detailLines.length - 1;
       const isHdr = Boolean(line) && (/^month in review$/i.test(line) || /^key takeaways/i.test(line));
 
       if (line.length > 0) {
@@ -2634,17 +2970,19 @@ async function applyNarrativeToSlidesNative_(presentationId, slideUpdates = []) 
             },
           });
         } else {
-          requests.push({
-            createParagraphBullets: {
-              objectId: targetShapeId,
-              textRange: {
-                type: "FIXED_RANGE",
-                startIndex: cursor,
-                endIndex: Math.min(paraEnd, fullText.length),
+          if (!canPreserveDetailBulletsInPlace) {
+            requests.push({
+              createParagraphBullets: {
+                objectId: targetShapeId,
+                textRange: {
+                  type: "FIXED_RANGE",
+                  startIndex: cursor,
+                  endIndex: Math.min(paraEnd, fullText.length),
+                },
+                bulletPreset: "BULLET_DISC_CIRCLE_SQUARE",
               },
-              bulletPreset: "BULLET_DISC_CIRCLE_SQUARE",
-            },
-          });
+            });
+          }
           const spaceAbove = isTakeawaysSlide ? (totalTakeawayBullets >= 8 ? 7 : 10) : (li === 0 ? 0 : 10);
           const spaceBelow = isTakeawaysSlide ? 0 : (isLast ? 10 : 0);
           requests.push({
@@ -2801,7 +3139,20 @@ export async function handleEomApplyNarrativeToDeck(req, res, sheets) {
 
     // If GAS Web App is unconfigured/unavailable (and did not reject with 401/403), execute 100% natively via Google Slides API
     if (!gasData || !gasData.success) {
-      gasData = await applyNarrativeToSlidesNative_(verifiedPresId, slideUpdates);
+      let verifiedDonorId = "";
+      if (donorPresentationId) {
+        const donorOwnCheck = await assertPresentationOwnedByClient_({
+          sheets,
+          clientName,
+          presentationId: donorPresentationId,
+        }).catch(() => ({ ok: false }));
+        if (donorOwnCheck?.ok && donorOwnCheck.presentationId) {
+          verifiedDonorId = donorOwnCheck.presentationId;
+        }
+      }
+      gasData = await applyNarrativeToSlidesNative_(verifiedPresId, slideUpdates, {
+        donorPresentationId: verifiedDonorId,
+      });
     }
 
     // Persist applied status in EomNarrativeDrafts and EomReportingConfig!I

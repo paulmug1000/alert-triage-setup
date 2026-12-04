@@ -142,7 +142,9 @@ function datedifSerial(sRaw, eRaw, unitRaw) {
   }
   if (u === "md") {
     if (d2 >= d1) return d2 - d1;
-    const prevMonthStartWithD1 = new Date(Date.UTC(y2, m2 - 2, d1));
+    const prevMonthDays = new Date(Date.UTC(y2, m2 - 1, 0)).getUTCDate();
+    const clampedD1 = Math.min(d1, prevMonthDays);
+    const prevMonthStartWithD1 = new Date(Date.UTC(y2, m2 - 2, clampedD1));
     const endDate = new Date(Date.UTC(y2, m2 - 1, d2));
     return Math.round((endDate.getTime() - prevMonthStartWithD1.getTime()) / MS_PER_DAY);
   }
@@ -170,7 +172,7 @@ function parseDateValueString(str) {
     const monIdx = MONTH_NAMES_SHORT.findIndex((x) => x.toLowerCase() === monStr);
     if (monIdx >= 0) {
       let yr = parseInt(m1[3], 10);
-      if (yr < 100) yr += yr < 50 ? 2000 : 1900;
+      if (yr < 100) yr += yr >= 70 ? 1900 : 2000;
       return utcDateToSerial(yr, monIdx + 1, day);
     }
   }
@@ -202,7 +204,7 @@ function parseDateValueString(str) {
   const m3 = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
   if (m3) {
     let yr = parseInt(m3[3], 10);
-    if (yr < 100) yr += yr < 50 ? 2000 : 1900;
+    if (yr < 100) yr += yr >= 70 ? 1900 : 2000;
     return utcDateToSerial(yr, parseInt(m3[2], 10), parseInt(m3[1], 10));
   }
   const parsed = Date.parse(s);

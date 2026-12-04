@@ -64,6 +64,7 @@ import { getCanonicalAcSheetId } from "./userPermissions.js";
 import { toSerialOrNull, edateSerial } from "./gasRuntime/masterFormulaEngine.js";
 import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
 import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "./supabaseClient.js";
+import { loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId } from "./masterEngineService.js";
 import { ensureFreshMasterComparisons } from "./masterSyncEngine.js";
 import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
@@ -863,15 +864,21 @@ export async function readDirCompAlerts(sheets, spreadsheetId, cachedData = null
         await ensureFreshMasterComparisons(sheets, { spreadsheetId, clientName: sbCtx.clientName });
         const supabase = getSupabaseAdmin();
         if (supabase) {
-          const [dirDisc, cfgRes] = await Promise.all([
+          const [dirDisc, cfgRes, tki] = await Promise.all([
             loadRelationalDiscrepancies(sbCtx, { domain: "dir", side: "app_vs_pulse", onlyFlagged: true }),
             supabase
               .from("pulse_master_sync_configs")
               .select("master_key_info_grid, dir_comp_controls")
               .eq("client_id", sbCtx.clientId)
               .maybeSingle(),
+            loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
           ]);
-          const ki = cfgRes?.data?.master_key_info_grid || [];
+          const patchedKi = tki
+            ? patchMasterGridsFromTenantKeyInfo(tki, {
+                masterKeyInfoGrid: cfgRes?.data?.master_key_info_grid || [],
+              }).masterKeyInfoGrid
+            : cfgRes?.data?.master_key_info_grid || [];
+          const ki = patchedKi || [];
           let cfgRel = categoryConfig;
           if (!cfgRel) {
             const revFocus = String(ki[14]?.[1] || "Revenue").trim();
@@ -1072,13 +1079,25 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
         await ensureFreshMasterComparisons(sheets, { spreadsheetId: masterSheetId || spreadsheetId, clientName: sbCtx.clientName });
         const supabase = getSupabaseAdmin();
         if (supabase) {
-          const { data: cfgRow } = await supabase
-            .from("pulse_master_sync_configs")
-            .select("master_key_info_grid, data_chg_alert_grid")
-            .eq("client_id", sbCtx.clientId)
-            .maybeSingle();
-          const ki = cfgRow?.master_key_info_grid || [];
-          const dca = cfgRow?.data_chg_alert_grid || [];
+          const [{ data: cfgRow }, tki] = await Promise.all([
+            supabase
+              .from("pulse_master_sync_configs")
+              .select("master_key_info_grid, data_chg_alert_grid")
+              .eq("client_id", sbCtx.clientId)
+              .maybeSingle(),
+            loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+          ]);
+          const patchedGrids = tki
+            ? patchMasterGridsFromTenantKeyInfo(tki, {
+                masterKeyInfoGrid: cfgRow?.master_key_info_grid || [],
+                dataChgAlertGrid: cfgRow?.data_chg_alert_grid || [],
+              })
+            : {
+                masterKeyInfoGrid: cfgRow?.master_key_info_grid || [],
+                dataChgAlertGrid: cfgRow?.data_chg_alert_grid || [],
+              };
+          const ki = patchedGrids.masterKeyInfoGrid || [];
+          const dca = patchedGrids.dataChgAlertGrid || [];
           const crmToolVal = String(ki[7]?.[16] || "").trim();
           const crmModeVal = String(ki[8]?.[16] || "").trim();
           if (!hasActiveCrmIntegration(crmToolVal)) return [];

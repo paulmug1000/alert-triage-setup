@@ -1372,7 +1372,7 @@ export async function loadNativeClientTabRecordsBatch(
       if (isPureRel && outRollupsRows && typeof outRollupsRows === "object") {
         for (const k of Object.keys(outRollupsRows)) {
           const r0 = Number(k);
-          if (Number.isInteger(r0) && (r0 < 12 || (r0 >= 111 && r0 <= 116) || r0 > 226)) {
+          if (Number.isInteger(r0) && (r0 < 12 || r0 === 110 || (r0 >= 112 && r0 <= 116) || (r0 >= 119 && r0 <= 122) || r0 >= 226)) {
             outAuthStaticRows0.add(r0);
           }
         }

@@ -3186,6 +3186,9 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
       }).catch(e => console.error("PMA log failed:", e));
       return res.status(200).json({
         success: true,
+        ...(directAmt.updatedInPlace
+          ? { updatedInPlace: true, rowsUpdated: directAmt.rowsUpdated }
+          : {}),
         newParentRowNum: directAmt.newParentRowNum,
         newJobName: directAmt.newJobName,
         relabelledRows: directAmt.relabelledRows,
@@ -5383,6 +5386,7 @@ export async function handleCreateRetainerJob(req, res, sheets) {
       noEndDate: Boolean(noEndDate),
       invoiceFrequency,
       invoiceSendDay: sendDay,
+      useJobCostingCols: Boolean(req.body.useJobCostingCols),
     });
     if (directFixed?.handled) {
       if (!directFixed.success) {
@@ -6782,6 +6786,19 @@ export async function handleDeleteRetainer(req, res, sheets) {
           ["jobs", "invoices", "retainers", "cash", "views"],
           directVarRes.clientName || clientName || ""
         );
+        logPmaActivity(sheets, {
+          automationCommanderSheetId: req.body.automationCommanderSheetId,
+          clientName: directVarRes.clientName || clientName || "",
+          category: "RETAINER",
+          action: "Retainer Deleted",
+          summary: `Deleted variable retainer "${directVarRes.seriesName || jobName}" (${directVarRes.clearedRowsCount} rows cleared) for ${directVarRes.endClient || directVarRes.clientName || clientName || ""}`,
+          details: {
+            clientName: directVarRes.clientName || clientName || "",
+            seriesName: directVarRes.seriesName || jobName,
+            clearedRowsCount: directVarRes.clearedRowsCount,
+            isVariableRetainer: true,
+          },
+        }).catch((e) => console.error("PMA log failed:", e));
         return res.status(200).json({ success: true, clearedRows: directVarRes.clearedRowsCount, isVariableRetainer: true });
       }
       const directFixedRes = await deleteJobDirect({
@@ -6801,6 +6818,19 @@ export async function handleDeleteRetainer(req, res, sheets) {
           ["jobs", "invoices", "retainers", "cash", "views"],
           directFixedRes.clientName || clientName || ""
         );
+        logPmaActivity(sheets, {
+          automationCommanderSheetId: req.body.automationCommanderSheetId,
+          clientName: directFixedRes.clientName || clientName || "",
+          category: "RETAINER",
+          action: "Retainer Deleted",
+          summary: `Deleted retainer "${directFixedRes.jobName || jobName}" (${directFixedRes.clearedRowsCount} rows cleared) for ${directFixedRes.endClient || directFixedRes.clientName || clientName || ""}`,
+          details: {
+            clientName: directFixedRes.clientName || clientName || "",
+            endClient: directFixedRes.endClient || "",
+            jobName: directFixedRes.jobName || jobName,
+            rowsToClear: directFixedRes.rowsToClear || [],
+          },
+        }).catch((e) => console.error("PMA log failed:", e));
         return res.status(200).json({ success: true, clearedRows: directFixedRes.clearedRowsCount });
       }
     } catch (directErr) {

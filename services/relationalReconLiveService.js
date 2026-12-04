@@ -68,6 +68,7 @@ const CANONICAL_COMPARISON_SEED_ROWS = [
   [55, 20, "Third party + contractors:"],
   [58, 20, "Non-operating income:"],
   [61, 20, "Non-operating expenses:"],
+  [63, 20, "Other:"],
 ];
 
 function str_(v) {
@@ -529,6 +530,13 @@ export function hydrateLiveReconPeriodGrid({
       } else if (uLabel.includes("non-operating expense")) {
         if (cashFc.foundCol) forecast = cashFc.nonOpExpForecast;
         above = round2_(-actuals.nonOpExpenses);
+      } else if (
+        uLabel === "other:" ||
+        uLabel === "other" ||
+        (uLabel.includes("other") && !uLabel.includes("other exp") && !uLabel.includes("outgoing"))
+      ) {
+        if (cashFc.foundCol) forecast = cashFc.otherForecast;
+        above = round2_(actuals.other);
       }
 
       if (forecast !== null && above !== null) {
@@ -620,6 +628,14 @@ export function hydrateLiveReconPeriodGrid({
       tenantKeyInfo: tki,
     });
 
+    const invById = new Map();
+    for (const inv of invoices) {
+      if (inv?.id) invById.set(inv.id, inv);
+    }
+    const expById = new Map();
+    for (const exp of expenses) {
+      if (exp?.id) expById.set(exp.id, exp);
+    }
     let invMap = jobsBundle?.invoicesByJobRowSlot || jobsBundle?.relLookup?.invoicesByJobRowSlot;
     if (!invMap) {
       invMap = new Map();
@@ -635,19 +651,27 @@ export function hydrateLiveReconPeriodGrid({
       }
     }
 
-    const invBySlot = [[], [], []];
-    const dcBySlot = [[], [], []];
+    const invBuckets = new Map();
+    const dcBuckets = new Map();
+    const pushBucketRow_ = (bucketMap, slotIdx, row) => {
+      const k = Number.isInteger(slotIdx) && slotIdx >= 0 ? slotIdx : 0;
+      if (!bucketMap.has(k)) bucketMap.set(k, []);
+      bucketMap.get(k).push(row);
+    };
 
     for (const vec of vectors) {
       for (const s of vec.invoiceStreams || []) {
-        if (s.slotIndex < 0 || s.slotIndex > 2) continue;
+        const slotIdx = Number(s.slotIndex) || 0;
+        if (slotIdx < 0) continue;
         if (s.payStart !== null && s.payEnd !== null && s.payStart <= endSerial && s.payEnd >= startSerial) {
           if (!vec.customerName) continue;
-          const rawInv = invMap.get(`${vec.jobId}:${vec.rowOffset}:${s.slotIndex}`);
+          const rawInv =
+            (s.invoiceId && invById.get(s.invoiceId)) ||
+            invMap.get(`${vec.jobId}:${vec.rowOffset}:${slotIdx}`);
           const sendSer = parseDateToExcelSerial(rawInv?.send_date);
           const days = Number(rawInv?.days_to_pay) || 0;
           const paySer = sendSer !== null ? sendSer + days : "";
-          invBySlot[s.slotIndex].push([
+          pushBucketRow_(invBuckets, slotIdx, [
             vec.customerName,
             vec.jobName,
             vec.isChildRow ? "" : vec.jobType,
@@ -660,16 +684,19 @@ export function hydrateLiveReconPeriodGrid({
       }
 
       for (const s of vec.expenseStreams || []) {
-        if (s.slotIndex < 0 || s.slotIndex > 2) continue;
+        const slotIdx = Number(s.slotIndex) || 0;
+        if (slotIdx < 0) continue;
         const cs = s.cashGross;
         if (cs && cs.startSerial !== null && cs.endSerial !== null && cs.startSerial <= endSerial && cs.endSerial >= startSerial) {
-          const rawExp = expMap.get(`${vec.jobId}:${vec.rowOffset}:${s.slotIndex}`);
+          const rawExp =
+            (s.expenseId && expById.get(s.expenseId)) ||
+            expMap.get(`${vec.jobId}:${vec.rowOffset}:${slotIdx}`);
           const desc = String(rawExp?.description ?? "");
           if (!vec.customerName && !vec.jobName && !desc) continue;
           const recSer = parseDateToExcelSerial(rawExp?.received_date);
           const days = Number(rawExp?.days_to_pay) || 0;
           const paySer = recSer !== null ? recSer + days : "";
-          dcBySlot[s.slotIndex].push([
+          pushBucketRow_(dcBuckets, slotIdx, [
             vec.customerName,
             vec.jobName,
             desc,
@@ -682,13 +709,18 @@ export function hydrateLiveReconPeriodGrid({
       }
     }
 
-    writePulseBreakdownSide_(valuesGrid, [...invBySlot[0], ...invBySlot[1], ...invBySlot[2]], {
+    const flattenBuckets_ = (bucketMap) =>
+      [...bucketMap.keys()]
+        .sort((a, b) => a - b)
+        .flatMap((k) => bucketMap.get(k) || []);
+
+    writePulseBreakdownSide_(valuesGrid, flattenBuckets_(invBuckets), {
       startRow0: 4,
       maxRows: MAX_REVENUE_BREAKDOWN_ROWS,
       startCol0: 34,
       hasManualCol: true,
     });
-    writePulseBreakdownSide_(valuesGrid, [...dcBySlot[0], ...dcBySlot[1], ...dcBySlot[2]], {
+    writePulseBreakdownSide_(valuesGrid, flattenBuckets_(dcBuckets), {
       startRow0: 48,
       maxRows: MAX_DIRECT_COST_BREAKDOWN_ROWS,
       startCol0: 54,

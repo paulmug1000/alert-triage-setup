@@ -5234,8 +5234,22 @@ export async function runRetainerInvoiceFixDirect(ctx, { sheets = null, dryRun =
   const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const [{ keyInfoGrid, alertGrid }, clientTabs] = await Promise.all([
     loadInvoiceContextBundle_(ctx),
-    loadRelationalAutomatorWorkspace(ctx, ["Confirmed"], { sheetsApi }),
+    loadRelationalAutomatorWorkspace(ctx, ["Confirmed", "ConfCalcs"], { sheetsApi }),
   ]);
+
+  const preRetainerGuard = detectCollapsedInvoiceInputs_({
+    confirmedTab: clientTabs.Confirmed,
+    confCalcsTab: clientTabs.ConfCalcs,
+    clientName: ctx?.clientName || "",
+  });
+  if (preRetainerGuard.collapsed) {
+    return {
+      logs: [preRetainerGuard.reason],
+      flagAlertSheet: false,
+      hasError: true,
+      error: preRetainerGuard.reason,
+    };
+  }
 
   const alertTab = makeMasterNativeTab_("DataChgAlert", alertGrid);
   const res = evaluateProcessRetainerAudit_({

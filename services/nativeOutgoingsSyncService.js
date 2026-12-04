@@ -1764,6 +1764,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
   const quarantined = [];
   const autoLogEntries = [];
   let nextPlCompB180To229 = null;
+  const quarantinedNormSet = new Set();
 
   if (plCompData) {
     if (allowQuarantine) {
@@ -1780,6 +1781,8 @@ export async function computeExpenseTransactionBreakdownEdits_({
         nextPlCompB180To229 = qRes.nextPlCompB180To229;
         for (const qItem of qRes.quarantined) {
           setGridCell_(plCompData, qItem.targetRow1 - 1, 1, qItem.safeTitle);
+          const qNorm = String(qItem.safeTitle || qItem.rawTitle || "").replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
+          if (qNorm) quarantinedNormSet.add(qNorm);
         }
       }
     }
@@ -1799,7 +1802,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
         lowerRaw.startsWith("===");
       if (!isInvalid) {
         const norm = rawName.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
-        if (norm && !validCategoriesMap.has(norm)) {
+        if (norm && !quarantinedNormSet.has(norm) && !validCategoriesMap.has(norm)) {
           validCategoriesMap.set(norm, {
             displayName: rawName,
             type: "CoS",
@@ -1826,7 +1829,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
         lowerRaw.startsWith("===");
       if (!isInvalid) {
         const norm = rawName.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
-        if (norm && !validCategoriesMap.has(norm)) {
+        if (norm && !quarantinedNormSet.has(norm) && !validCategoriesMap.has(norm)) {
           validCategoriesMap.set(norm, {
             displayName: rawName,
             type: "Overhead",

@@ -1810,6 +1810,7 @@ export function evaluateUpdateCheckedRows_({
       return {
         ...result,
         hasError: true,
+        massDeleteBlocked: true,
         error: `CRM mass-DELETE circuit breaker tripped: ${checkedDeleteCount} DELETE rows out of ${activeSourceCount} active Confirmed jobs.`,
       };
     }
@@ -1972,7 +1973,8 @@ export function evaluateUpdateCheckedRows_({
               const colToUpdate = sourceDataStartCol + j;
               if (isJobCosting && [11, 13, 14, 15, 21, 33, 34, 38, 39, 41].includes(colToUpdate)) continue;
               const isCrmTextCol = [1, 2, 3, 5, 37].includes(colToUpdate) || colToUpdate === actualSourceIdCol;
-              sourceTab.setCell(targetRow, colToUpdate, sanitizeSheetCell_(effectiveVal), { isRef: isCrmTextCol });
+              const valToWrite = isCrmTextCol && typeof effectiveVal === "number" ? String(effectiveVal) : effectiveVal;
+              sourceTab.setCell(targetRow, colToUpdate, sanitizeSheetCell_(valToWrite), { isRef: isCrmTextCol });
               if (isJobCosting) {
                 restoreJobCostingDerivedFormulasForEditedCol_(
                   sourceTab,
@@ -2055,7 +2057,8 @@ export function evaluateUpdateCheckedRows_({
             const destColAbs = sourceDataStartCol + j;
             if (str !== "IGNORE" && str !== "<IGNORE>" && str !== "") {
               const isCrmTextCol = [1, 2, 3, 5, 37].includes(destColAbs) || destColAbs === actualSourceIdCol;
-              sourceTab.setCell(nextAvailableRow, destColAbs, sanitizeSheetCell_(val), { isRef: isCrmTextCol });
+              const valToWrite = isCrmTextCol && typeof val === "number" ? String(val) : val;
+              sourceTab.setCell(nextAvailableRow, destColAbs, sanitizeSheetCell_(valToWrite), { isRef: isCrmTextCol });
             }
           }
 
@@ -2359,6 +2362,7 @@ export function evaluateUpdateCheckedRowsRight_({
       return {
         ...result,
         hasError: true,
+        massDeleteBlocked: true,
         error: `CRM mass-DELETE circuit breaker tripped: ${checkedDeleteCount} DELETE rows out of ${activeSourceCount} active Confirmed jobs.`,
       };
     }
@@ -2464,7 +2468,8 @@ export function evaluateUpdateCheckedRowsRight_({
               const colToUpdate = sourceDataStartCol + j;
               if (isJobCosting && [11, 13, 14, 15, 21, 33, 34, 38, 39, 41].includes(colToUpdate)) continue;
               const isCrmTextCol = [1, 2, 3, 5, 37].includes(colToUpdate) || colToUpdate === actualSourceIdCol;
-              sourceTab.setCell(targetRow, colToUpdate, sanitizeSheetCell_(effectiveVal), { isRef: isCrmTextCol });
+              const valToWrite = isCrmTextCol && typeof effectiveVal === "number" ? String(effectiveVal) : effectiveVal;
+              sourceTab.setCell(targetRow, colToUpdate, sanitizeSheetCell_(valToWrite), { isRef: isCrmTextCol });
               if (isJobCosting) {
                 restoreJobCostingDerivedFormulasForEditedCol_(
                   sourceTab,
@@ -2548,7 +2553,8 @@ export function evaluateUpdateCheckedRowsRight_({
             const destColAbs = sourceDataStartCol + j;
             if (str !== "IGNORE" && str !== "<IGNORE>" && str !== "") {
               const isCrmTextCol = [1, 2, 3, 5, 37].includes(destColAbs) || destColAbs === actualSourceIdCol;
-              sourceTab.setCell(nextAvailableRow, destColAbs, sanitizeSheetCell_(val), { isRef: isCrmTextCol });
+              const valToWrite = isCrmTextCol && typeof val === "number" ? String(val) : val;
+              sourceTab.setCell(nextAvailableRow, destColAbs, sanitizeSheetCell_(valToWrite), { isRef: isCrmTextCol });
             }
           }
 
@@ -2900,7 +2906,8 @@ export function evaluateProcessInstantConfirmedJobs_({
           if (v !== "" && str !== "IGNORE" && str !== "<IGNORE>") {
             const col1 = colIndex + 1;
             const isCrmTextCol = [1, 2, 3, 5, 37].includes(col1);
-            pipelineTab.setCell(nextAvailableRow, col1, sanitizeSheetCell_(v), { isRef: isCrmTextCol });
+            const valToWrite = isCrmTextCol && typeof v === "number" ? String(v) : v;
+            pipelineTab.setCell(nextAvailableRow, col1, sanitizeSheetCell_(valToWrite), { isRef: isCrmTextCol });
           }
         });
         try {
@@ -3192,6 +3199,22 @@ export async function evaluateProcessCrmWorkflow_({
         if (result.logs && result.logs.length > 0) logsList.push(...result.logs);
         if (result.needsGapAudit) needsGapAuditFlag = true;
         if (result.hasError || result.error) lastError = result.error || "Left CRM update error";
+        if (result.massDeleteBlocked) {
+          return {
+            updated: totalUpdatedThisRun,
+            dashDisc: 0,
+            appDisc: 0,
+            jobsToCheck: jobsToCheckList,
+            revertedJobs: revertedJobsList,
+            deletedJobs: deletedJobsList,
+            skippedRows: 0,
+            logs: logsList,
+            needsGapAudit: false,
+            hasError: true,
+            massDeleteBlocked: true,
+            error: lastError,
+          };
+        }
       }
     }
   }
@@ -3244,6 +3267,22 @@ export async function evaluateProcessCrmWorkflow_({
         if (result.logs && result.logs.length > 0) logsList.push(...result.logs);
         if (result.needsGapAudit) needsGapAuditFlag = true;
         if (result.hasError || result.error) lastError = lastError || result.error || "Right CRM update error";
+        if (result.massDeleteBlocked) {
+          return {
+            updated: totalUpdatedThisRun,
+            dashDisc: 0,
+            appDisc: 0,
+            jobsToCheck: jobsToCheckList,
+            revertedJobs: revertedJobsList,
+            deletedJobs: deletedJobsList,
+            skippedRows: 0,
+            logs: logsList,
+            needsGapAudit: false,
+            hasError: true,
+            massDeleteBlocked: true,
+            error: lastError,
+          };
+        }
       }
     }
   }
@@ -3392,6 +3431,7 @@ export async function runNativeCrmSequenceDirect(
 
     let pullRes = null;
     let crmPullError = null;
+    let crmHardBlockedError = null;
     try {
       const overrideProps = allowCrmSwingOverride
         ? {
@@ -3409,8 +3449,11 @@ export async function runNativeCrmSequenceDirect(
         ...(overrideProps ? { scriptPropsOverride: overrideProps } : {}),
         nowDate,
       });
-      if (pullRes?.blocked || pullRes?.syncBlocked) {
-        crmSyncBlocked = pullRes.blockInfo || null;
+      if ((pullRes?.blocked || pullRes?.syncBlocked) && pullRes?.blockInfo) {
+        crmSyncBlocked = pullRes.blockInfo;
+      } else if (pullRes?.blocked || pullRes?.syncBlocked) {
+        crmHardBlockedError = pullRes?.lastError || "Native CRM pull blocked by safety circuit breaker.";
+        crmPullError = crmHardBlockedError;
       } else if (!pullRes?.success) {
         crmPullError = pullRes?.lastError || "Native CRM pull failed.";
       }
@@ -3434,6 +3477,23 @@ export async function runNativeCrmSequenceDirect(
         await insertAutomationLogEntries(
           ctx,
           [{ timestamp: nowDate.toISOString(), category: "CRM", summary: blockSummary, details: blockDetails }],
+          { source: "automator" }
+        ).catch(() => { });
+      }
+    } else if (crmHardBlockedError) {
+      if (workingCrmCompGrid[3]) workingCrmCompGrid[3][20] = "No";
+      hasCrmErrors = true;
+      isSuccess = false;
+      firstCrmError = `Error: CRM Download - ${crmHardBlockedError}`;
+      msg = firstCrmError;
+      summaryText = "Error: CRM Download";
+      logs.push(firstCrmError);
+      await progress(summaryText);
+
+      if (!dryRun) {
+        await insertAutomationLogEntries(
+          ctx,
+          [{ timestamp: nowDate.toISOString(), category: "CRM", summary: summaryText, details: logs.join("\n") }],
           { source: "automator" }
         ).catch(() => { });
       }
@@ -3524,10 +3584,12 @@ export async function runNativeCrmSequenceDirect(
         }
       }
 
+      const massDeleteAborted = Boolean(pipeStats.massDeleteBlocked || confStats.massDeleteBlocked);
+
       const copyToConfFlag = String(getTabCellValue_(alertTab, "B82")).trim().toUpperCase();
       let instantStats = { needsGapAudit: false, logs: [] };
       try {
-        if (crmMode === "Pipeline" && copyToConfFlag === "YES") {
+        if (!massDeleteAborted && crmMode === "Pipeline" && copyToConfFlag === "YES") {
           await progress("Processing instant 100% confirmed jobs...");
           const evalInst = evalCrmCompFn({
             lookbackA2: getTabCellValue_(alertTab, "B55"),
@@ -3591,7 +3653,7 @@ export async function runNativeCrmSequenceDirect(
       }
 
       // INSTANT GAP AUDIT (`5_Agent_Receiver.gs:706-740`)
-      const requiresGapAudit = Boolean(pipeStats.needsGapAudit || confStats.needsGapAudit || instantStats.needsGapAudit);
+      const requiresGapAudit = !massDeleteAborted && Boolean(pipeStats.needsGapAudit || confStats.needsGapAudit || instantStats.needsGapAudit);
       const cleanSlateLogs = [];
       if (requiresGapAudit) {
         await progress("Auditing invoice and expense gaps for updated jobs...");
@@ -3654,7 +3716,9 @@ export async function runNativeCrmSequenceDirect(
       }
 
       // Persist all remaining CRM workspace mutations directly via Phase 8D relational SQL
-      const finalDirtyTabs = [clientTabs.Confirmed, clientTabs.Pipeline, clientTabs.Outgoings].filter((t) => t && t.dirty);
+      const finalDirtyTabs = massDeleteAborted
+        ? []
+        : [clientTabs.Confirmed, clientTabs.Pipeline, clientTabs.Outgoings].filter((t) => t && t.dirty);
       if (finalDirtyTabs.length > 0 && !dryRun) {
         await commitRelationalAutomatorWorkspace(ctx, clientTabs, finalDirtyTabs, {
           sheetsApi,
@@ -3663,20 +3727,24 @@ export async function runNativeCrmSequenceDirect(
         });
       }
 
-      updateCount = (pipeStats.updated || 0) + (confStats.updated || 0);
-      if (msg === "") msg = "Run OK";
+      updateCount = massDeleteAborted ? 0 : (pipeStats.updated || 0) + (confStats.updated || 0);
+      if (msg === "") msg = massDeleteAborted ? (firstCrmError || "CRM mass-DELETE circuit breaker tripped") : "Run OK";
 
-      alertTab.setCell(2, 34, pipeStats.dashDisc || 0, { recordRemote: false }); // AH2
-      alertTab.setCell(2, 35, pipeStats.appDisc || 0, { recordRemote: false });  // AI2
-      alertTab.setCell(2, 36, confStats.dashDisc || 0, { recordRemote: false }); // AJ2
-      alertTab.setCell(2, 37, confStats.appDisc || 0, { recordRemote: false });  // AK2
+      if (!massDeleteAborted) {
+        alertTab.setCell(2, 34, pipeStats.dashDisc || 0, { recordRemote: false }); // AH2
+        alertTab.setCell(2, 35, pipeStats.appDisc || 0, { recordRemote: false });  // AI2
+        alertTab.setCell(2, 36, confStats.dashDisc || 0, { recordRemote: false }); // AJ2
+        alertTab.setCell(2, 37, confStats.appDisc || 0, { recordRemote: false });  // AK2
 
-      const allJobsToCheck = [...(pipeStats.jobsToCheck || []), ...(confStats.jobsToCheck || [])];
+        const allJobsToCheck = [...(pipeStats.jobsToCheck || []), ...(confStats.jobsToCheck || [])];
+        const allReverted = [...(pipeStats.revertedJobs || []), ...(confStats.revertedJobs || [])];
+        const allDeleted = [...(pipeStats.deletedJobs || []), ...(confStats.deletedJobs || [])];
+        alertTab.setCell(2, 40, allJobsToCheck.length > 0 ? "Yes" : "No", { recordRemote: false }); // AN2
+        alertTab.setCell(2, 41, allReverted.length > 0 ? "Yes" : "No", { recordRemote: false });    // AO2
+        alertTab.setCell(2, 42, allDeleted.length > 0 ? "Yes" : "No", { recordRemote: false });     // AP2
+      }
       const allReverted = [...(pipeStats.revertedJobs || []), ...(confStats.revertedJobs || [])];
       const allDeleted = [...(pipeStats.deletedJobs || []), ...(confStats.deletedJobs || [])];
-      alertTab.setCell(2, 40, allJobsToCheck.length > 0 ? "Yes" : "No", { recordRemote: false }); // AN2
-      alertTab.setCell(2, 41, allReverted.length > 0 ? "Yes" : "No", { recordRemote: false });    // AO2
-      alertTab.setCell(2, 42, allDeleted.length > 0 ? "Yes" : "No", { recordRemote: false });     // AP2
 
       let crmLogs = [];
       if (pullRes?.overrideUsed && pullRes?.overrideInfo) {

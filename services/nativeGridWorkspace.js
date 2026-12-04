@@ -41,7 +41,7 @@ if (typeof window !== "undefined") {
 }
 
 export const GAS_FORMULA_TOKEN_SHIFT_RE_ =
-  /"(?:""|[^"])*"|'(?:''|[^'])*'!|[A-Za-z0-9_]+!|(?<![A-Za-z0-9_])(\$?[A-Za-z]{1,3})(\$?)(\d+)(?![0-9(])/g;
+  /"(?:""|[^"])*"|(?:'(?:''|[^'])*'!|[A-Za-z0-9_]+!)\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?|'(?:''|[^'])*'!|[A-Za-z0-9_]+!|(?<![A-Za-z0-9_!])(\$?[A-Za-z]{1,3})(\$?)(\d+)(?![0-9(])/g;
 
 export function shiftFormulaRowsAbove_(formula, minRow1Inclusive, delta) {
   if (!formula || typeof formula !== "string" || !formula.startsWith("=") || delta === 0) return formula;
@@ -217,7 +217,7 @@ export class NativeGridTab {
     if (sheetRole === "master" && (name === "InvFromApp" || name === "InvAppList")) {
       this.textCols = new Set([0, 1, 2, 3, 18]);
     } else if (sheetRole === "master" && name === "JnlsFromApp") {
-      this.textCols = new Set([0, 5, 8]);
+      this.textCols = new Set([5, 8]);
     } else if (sheetRole === "master" && (name === "DataFromCRM" || name === "CRMList")) {
       this.textCols = new Set([0]);
     } else if (sheetRole === "client" && (name === "Confirmed" || name === "Pipeline")) {
@@ -627,22 +627,25 @@ export class NativeGridTab {
     const insertAt0 = srcStart0 < dest0 ? Math.max(0, dest0 - numRows) : dest0;
     this.valuesGrid.splice(insertAt0, 0, ...movedVals);
     wrappedForms.splice(insertAt0, 0, ...movedForms);
-    this.formulasGrid = wrappedForms.map((fObj, newR0) => {
-      const newR1 = newR0 + 1;
-      if (fObj.oldR1 === newR1) return fObj.cells;
-      const re = new RegExp(`(?<![A-Za-z0-9_$'!])(\\$?[A-Za-z]{1,3})${fObj.oldR1}(?![0-9(])`, "g");
-      return fObj.cells.map((cell) =>
-        typeof cell === "string" && cell.startsWith("=")
-          ? cell.replace(re, (m, colPart) => (/^PL$/i.test(colPart) ? m : `${colPart}${newR1}`))
-          : cell
-      );
-    });
-    this._remapNotesRows((oldR0) => {
+    const remapRow0_ = (oldR0) => {
       if (oldR0 >= srcStart0 && oldR0 < srcStart0 + numRows) return insertAt0 + (oldR0 - srcStart0);
       if (srcStart0 < insertAt0 && oldR0 >= srcStart0 + numRows && oldR0 < insertAt0 + numRows) return oldR0 - numRows;
       if (insertAt0 < srcStart0 && oldR0 >= insertAt0 && oldR0 < srcStart0) return oldR0 + numRows;
       return oldR0;
-    });
+    };
+    this.formulasGrid = wrappedForms.map((fObj) =>
+      fObj.cells.map((cell) => {
+        if (typeof cell !== "string" || !cell.startsWith("=")) return cell;
+        return cell.replace(GAS_FORMULA_TOKEN_SHIFT_RE_, (match, colPart, dollarRow, rowStr) => {
+          if (!colPart || dollarRow === "$" || /^PL$/i.test(colPart)) return match;
+          const oldR1 = parseInt(rowStr, 10);
+          if (!Number.isFinite(oldR1) || oldR1 < 1) return match;
+          const newR1 = remapRow0_(oldR1 - 1) + 1;
+          return `${colPart}${newR1}`;
+        });
+      })
+    );
+    this._remapNotesRows(remapRow0_);
     this._recordMutation({
       type: "structural",
       request: {

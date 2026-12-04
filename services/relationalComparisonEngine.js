@@ -998,7 +998,7 @@ export function evaluateRelationalDirDomain({
 } = {}) {
   // Ensure Master Outgoings Row 1 date header formula evaluation matches evaluateOutgoingsMasterTab
   const outgoingsClone = clone2D_(outgoingsGrid);
-  evaluateOutgoingsMasterTab({ Outgoings: outgoingsClone });
+  evaluateOutgoingsMasterTab({ Outgoings: outgoingsClone, KeyInfo: keyInfoGrid });
 
   const today = todaySerial();
   const a2Months = getCell(dirCompSeed, 1, 0);
@@ -2843,7 +2843,7 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
         for (let from = 0; ; from += PAGE_SIZE) {
           const { data, error } = await supabase
             .from("pulse_jobs")
-            .select("id, tab_type, sheet_row_num")
+            .select("id, tab_type, sheet_row_num, sheet_child_row_count")
             .eq("client_id", ctx.clientId)
             .order("id", { ascending: true })
             .range(from, from + PAGE_SIZE - 1);
@@ -2893,10 +2893,14 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
       continue;
     }
     const tabLower = String(jr.tab_type || "").toLowerCase();
-    const key = `${tabLower}:${effR}`;
-    jobsByRow.set(key, jr);
-    if (tabLower === "confirmed") {
-      confirmedJobsByRow.set(effR, jr);
+    const childSpan = Math.max(0, Number(jr.sheet_child_row_count) || 0);
+    for (let off = 0; off <= childSpan; off++) {
+      const rTarget = effR + off;
+      const key = `${tabLower}:${rTarget}`;
+      if (off === 0 || !jobsByRow.has(key)) jobsByRow.set(key, jr);
+      if (tabLower === "confirmed" && (off === 0 || !confirmedJobsByRow.has(rTarget))) {
+        confirmedJobsByRow.set(rTarget, jr);
+      }
     }
   }
   if (needJobs && unpinnedJobs.length > 0) {

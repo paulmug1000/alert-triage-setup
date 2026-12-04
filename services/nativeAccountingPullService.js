@@ -147,7 +147,7 @@ export const NATIVE_COST_CONFIG = {
   ],
 };
 
-const COST_TEXT_COLS = new Set([0, 1, 5, 6, 7, 8, 10]);
+const COST_TEXT_COLS = new Set([1, 5, 6, 7, 8, 10]);
 
 function normalizeAccountingToolName_(rawTool) {
   const s = String(rawTool || "").trim().toLowerCase();
@@ -1329,6 +1329,11 @@ export async function pullNativeAccountingInvoices(ctx, options = {}) {
     if (!existingGrid) existingGrid = [];
   }
 
+  const lastMode = scriptProps.INV_LAST_IMPORT_MODE ?? null;
+  const lastRow = existingGrid.length;
+  const needsModeOverwrite = lastMode !== importMode || lastRow <= 1;
+  const isLinesToWholeSwitch = lastMode === "Lines" && importMode === "Whole";
+
   const existingInvCount = Math.max(0, (Array.isArray(existingGrid) ? existingGrid.length : 0) - 1);
   if (existingInvCount >= 10 && finalData.length === 0 && !options.allowEmptyWipe) {
     const errMsg = `Accounting invoice pull returned 0 invoices against ${existingInvCount} existing rows; aborting to prevent wiping accounting_invoices.`;
@@ -1344,7 +1349,7 @@ export async function pullNativeAccountingInvoices(ctx, options = {}) {
       .catch(() => {});
     throw new Error(errMsg);
   }
-  if (existingInvCount >= 20 && finalData.length < existingInvCount * 0.25 && !options.allowEmptyWipe) {
+  if (existingInvCount >= 20 && finalData.length < existingInvCount * 0.25 && !isLinesToWholeSwitch && !options.allowEmptyWipe) {
     const errMsg = `Accounting invoice pull returned only ${finalData.length} invoices vs ${existingInvCount} existing rows (<25%); aborting partial truncation.`;
     import("./systemHealthWatchdog.js")
       .then(({ recordCircuitBreakerTripTelemetry }) =>
@@ -1358,10 +1363,6 @@ export async function pullNativeAccountingInvoices(ctx, options = {}) {
       .catch(() => {});
     throw new Error(errMsg);
   }
-
-  const lastMode = scriptProps.INV_LAST_IMPORT_MODE ?? null;
-  const lastRow = existingGrid.length;
-  const needsModeOverwrite = lastMode !== importMode || lastRow <= 1;
 
   const newInvoices = [];
   const updatedInvoices = [];
@@ -1730,11 +1731,11 @@ async function fetchXeroCostTransactions_({
 
   const fetchAllExpenses = true;
 
-  // 1. ACCPAY Bills
+  // 1. ACCPAY Bills (include open/part-paid historical bills via Status=="AUTHORISED" to match DirComp lookback parity)
   let page = 1;
   let keepFetching = true;
   const billsWhere = xeroCutoffDtExpr
-    ? `Type=="ACCPAY" AND Status!="DELETED" AND (Date>=${xeroCutoffDtExpr} OR FullyPaidOnDate>=${xeroCutoffDtExpr})`
+    ? `Type=="ACCPAY" AND Status!="DELETED" AND (Status=="AUTHORISED" OR Date>=${xeroCutoffDtExpr} OR FullyPaidOnDate>=${xeroCutoffDtExpr})`
     : `Type=="ACCPAY" AND Status!="DELETED"`;
   while (keepFetching) {
     const invUrl = `https://api.xero.com/api.xro/2.0/Invoices?where=${encodeURIComponent(billsWhere)}&statuses=AUTHORISED,PAID,SUBMITTED&page=${page}`;
@@ -2254,13 +2255,13 @@ async function fetchQBCostTransactions_({
       ? cutoffDate
       : new Date(new Date().getFullYear(), new Date().getMonth() - NATIVE_COST_CONFIG.HISTORY_MONTHS, 1);
   const cutoffYmd = formatDateUtcYmd_(effectiveCutoffDate);
-  const queryPaginatedQbEntity = async (entityName) => {
+  const queryPaginatedQbEntity = async (entityName, whereClause = `TxnDate >= '${cutoffYmd}'`) => {
     const collected = [];
     let startPos = 1;
     const pageSize = 500;
     const maxPages = 40;
     for (let page = 1; page <= maxPages; page++) {
-      const q = `SELECT * FROM ${entityName} WHERE TxnDate >= '${cutoffYmd}' STARTPOSITION ${startPos} MAXRESULTS ${pageSize}`;
+      const q = `SELECT * FROM ${entityName} WHERE ${whereClause} STARTPOSITION ${startPos} MAXRESULTS ${pageSize}`;
       const resp = await fetchQuickBooksWithRetry_(
         `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/query?query=${encodeURIComponent(q)}`,
         { headers, fetchImpl },
@@ -2282,7 +2283,18 @@ async function fetchQBCostTransactions_({
     return collected;
   };
 
-  const bills = await queryPaginatedQbEntity("Bill");
+  // Include recent bills, still-open/part-paid historical bills (Balance > '0'), and older bills paid/updated in window
+  const [recentBills, openBills, updatedBills] = await Promise.all([
+    queryPaginatedQbEntity("Bill", `TxnDate >= '${cutoffYmd}'`),
+    queryPaginatedQbEntity("Bill", "Balance > '0'"),
+    queryPaginatedQbEntity("Bill", `MetaData.LastUpdatedTime >= '${cutoffYmd}'`),
+  ]);
+  const billsById = new Map();
+  for (const b of [...recentBills, ...openBills, ...updatedBills]) {
+    const bId = String(b?.Id || "").trim();
+    if (bId && !billsById.has(bId)) billsById.set(bId, b);
+  }
+  const bills = Array.from(billsById.values());
   const paymentIds = getPaymentIdsFromBills(bills);
   const fetchedMap = await fetchQBBillPaymentDates_({
     paymentIds,
@@ -2850,80 +2862,93 @@ async function fetchMonthlyPLReportData_({
     rowOrder: [],
   };
 
+  let succeededMonths = 0;
+  let lastMonthErr = null;
+
   for (const fromDate of monthStartDates) {
     const endDate = new Date(fromDate.getFullYear(), fromDate.getMonth() + 1, 0);
     const fromStr = formatDateLocalYmd_(fromDate);
     const toStr = formatDateLocalYmd_(endDate);
     const monthHeader = fromDate.toLocaleString("default", { month: "long", year: "numeric" });
 
-    if (tool === "quickbooks") {
-      const safeRealmId = assertValidQBRealmId(tenantOrRealmId);
-      const url = `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/reports/ProfitAndLoss?start_date=${fromStr}&end_date=${toStr}`;
-      const res = await fetchQuickBooksWithRetry_(
-        url,
-        {
-          headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
-        },
-        { label: `QB P&L (${monthHeader})`, fetchImpl, sleepImpl }
-      );
-      if (!res.ok) {
-        throw new Error(`QuickBooks ProfitAndLoss report failed for ${monthHeader} (HTTP ${res.status}): ${res.text?.slice(0, 200) || ""}`);
-      }
-      reportData.headers.splice(1, 0, monthHeader);
-      const monthReport = res.json;
-      const monthRowOrder = getQBReportStructure_(monthReport);
-      reportData.rowOrder = mergeMonthRowOrder_(reportData.rowOrder, monthRowOrder);
-
-      const processQBRow = (row) => {
-        if (!row.Header && !row.Summary && !row.ColData) return;
-        if (row.type === "Section" && Array.isArray(row.Rows?.Row)) {
-          row.Rows.Row.forEach(processQBRow);
-        } else if (Array.isArray(row.Summary?.ColData) && row.Summary.ColData.length > 1) {
-          const title = String(row.Summary.ColData[0].value || "").trim();
-          const value = row.Summary.ColData[1].value || "0.00";
-          if (!reportData.rowMap.has(title)) reportData.rowMap.set(title, {});
-          reportData.rowMap.get(title)[monthHeader] = value;
-        } else if (Array.isArray(row.ColData) && row.ColData.length > 1) {
-          const title = String(row.ColData[0].value || "").trim();
-          const value = row.ColData[1].value || "0.00";
-          if (!reportData.rowMap.has(title)) reportData.rowMap.set(title, {});
-          reportData.rowMap.get(title)[monthHeader] = value;
-        }
-      };
-      if (Array.isArray(monthReport?.Rows?.Row)) monthReport.Rows.Row.forEach(processQBRow);
-    } else {
-      const url = `https://api.xero.com/api.xro/2.0/Reports/ProfitAndLoss?fromDate=${fromStr}&toDate=${toStr}&standardLayout=false`;
-      const res = await fetchXeroWithRetry_(
-        url,
-        {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            "xero-tenant-id": tenantOrRealmId,
-            Accept: "application/json",
+    try {
+      if (tool === "quickbooks") {
+        const safeRealmId = assertValidQBRealmId(tenantOrRealmId);
+        const url = `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/reports/ProfitAndLoss?start_date=${fromStr}&end_date=${toStr}`;
+        const res = await fetchQuickBooksWithRetry_(
+          url,
+          {
+            headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
           },
-        },
-        { label: `Xero P&L (${monthHeader})`, fetchImpl, sleepImpl }
-      );
-      if (!res.ok) {
-        throw new Error(`Xero ProfitAndLoss report failed for ${monthHeader} (HTTP ${res.status}): ${res.text?.slice(0, 200) || ""}`);
-      }
-      reportData.headers.splice(1, 0, monthHeader);
-      const monthReport = res.json?.Reports?.[0];
-      const monthRowOrder = getXeroReportStructure_(monthReport);
-      reportData.rowOrder = mergeMonthRowOrder_(reportData.rowOrder, monthRowOrder);
-
-      const processXeroRow = (row) => {
-        if (row.RowType === "Section" && Array.isArray(row.Rows)) {
-          row.Rows.forEach(processXeroRow);
-        } else if ((row.RowType === "Row" || row.RowType === "SummaryRow") && row.Cells?.length > 1) {
-          const title = row.Cells[0].Value;
-          const value = row.Cells[1].Value;
-          if (!reportData.rowMap.has(title)) reportData.rowMap.set(title, {});
-          reportData.rowMap.get(title)[monthHeader] = value;
+          { label: `QB P&L (${monthHeader})`, fetchImpl, sleepImpl }
+        );
+        if (!res.ok) {
+          throw new Error(`QuickBooks ProfitAndLoss report failed for ${monthHeader} (HTTP ${res.status}): ${res.text?.slice(0, 200) || ""}`);
         }
-      };
-      if (Array.isArray(monthReport?.Rows)) monthReport.Rows.forEach(processXeroRow);
+        reportData.headers.splice(1, 0, monthHeader);
+        const monthReport = res.json;
+        const monthRowOrder = getQBReportStructure_(monthReport);
+        reportData.rowOrder = mergeMonthRowOrder_(reportData.rowOrder, monthRowOrder);
+
+        const processQBRow = (row) => {
+          if (!row.Header && !row.Summary && !row.ColData) return;
+          if (row.type === "Section" && Array.isArray(row.Rows?.Row)) {
+            row.Rows.Row.forEach(processQBRow);
+          } else if (Array.isArray(row.Summary?.ColData) && row.Summary.ColData.length > 1) {
+            const title = String(row.Summary.ColData[0].value || "").trim();
+            const value = row.Summary.ColData[1].value || "0.00";
+            if (!reportData.rowMap.has(title)) reportData.rowMap.set(title, {});
+            reportData.rowMap.get(title)[monthHeader] = value;
+          } else if (Array.isArray(row.ColData) && row.ColData.length > 1) {
+            const title = String(row.ColData[0].value || "").trim();
+            const value = row.ColData[1].value || "0.00";
+            if (!reportData.rowMap.has(title)) reportData.rowMap.set(title, {});
+            reportData.rowMap.get(title)[monthHeader] = value;
+          }
+        };
+        if (Array.isArray(monthReport?.Rows?.Row)) monthReport.Rows.Row.forEach(processQBRow);
+      } else {
+        const url = `https://api.xero.com/api.xro/2.0/Reports/ProfitAndLoss?fromDate=${fromStr}&toDate=${toStr}&standardLayout=false`;
+        const res = await fetchXeroWithRetry_(
+          url,
+          {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              "xero-tenant-id": tenantOrRealmId,
+              Accept: "application/json",
+            },
+          },
+          { label: `Xero P&L (${monthHeader})`, fetchImpl, sleepImpl }
+        );
+        if (!res.ok) {
+          throw new Error(`Xero ProfitAndLoss report failed for ${monthHeader} (HTTP ${res.status}): ${res.text?.slice(0, 200) || ""}`);
+        }
+        reportData.headers.splice(1, 0, monthHeader);
+        const monthReport = res.json?.Reports?.[0];
+        const monthRowOrder = getXeroReportStructure_(monthReport);
+        reportData.rowOrder = mergeMonthRowOrder_(reportData.rowOrder, monthRowOrder);
+
+        const processXeroRow = (row) => {
+          if (row.RowType === "Section" && Array.isArray(row.Rows)) {
+            row.Rows.forEach(processXeroRow);
+          } else if ((row.RowType === "Row" || row.RowType === "SummaryRow") && row.Cells?.length > 1) {
+            const title = row.Cells[0].Value;
+            const value = row.Cells[1].Value;
+            if (!reportData.rowMap.has(title)) reportData.rowMap.set(title, {});
+            reportData.rowMap.get(title)[monthHeader] = value;
+          }
+        };
+        if (Array.isArray(monthReport?.Rows)) monthReport.Rows.forEach(processXeroRow);
+      }
+      succeededMonths++;
+    } catch (err) {
+      lastMonthErr = err instanceof Error ? err : new Error(String(err));
+      console.warn(`[NativePL] Month ${monthHeader} fetch failed (continuing remaining months): ${lastMonthErr.message}`);
     }
+  }
+
+  if (monthStartDates.length > 0 && succeededMonths === 0) {
+    throw lastMonthErr || new Error("All monthly P&L report fetches failed.");
   }
 
   return reportData;
@@ -3208,10 +3233,13 @@ export async function fetchNativeSingleMonthPLReport(ctx, fromDateStr, toDateStr
   } else if (tool === "quickbooks") {
     const safeRealmId = assertValidQBRealmId(auth.tenantOrRealmId);
     const url = `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/reports/ProfitAndLoss?start_date=${fromDateStr}&end_date=${toDateStr}`;
-    const res = await connectorFetch(url, {
-      headers: { Authorization: `Bearer ${auth.accessToken}`, Accept: "application/json" },
-      fetchImpl: options.fetchImpl,
-    });
+    const res = await fetchQuickBooksWithRetry_(
+      url,
+      {
+        headers: { Authorization: `Bearer ${auth.accessToken}`, Accept: "application/json" },
+      },
+      { label: `QB Single P&L (${fromDateStr})`, fetchImpl: options.fetchImpl, sleepImpl: options.sleepImpl }
+    );
     if (!res.ok) return null;
     const processQBRow = (r) => {
       if (r.type === "Section" && Array.isArray(r.Rows?.Row)) r.Rows.Row.forEach(processQBRow);
@@ -3290,15 +3318,48 @@ export async function updateNativeSingleMonthPL(ctx, targetYear, targetMonth, fr
       .catch(() => {});
     throw new Error(errMsg);
   }
-  if (!existingGrid) {
-    existingGrid = [["Description"]];
+  if (!existingGrid || existingGrid.length <= 1) {
+    return {
+      success: false,
+      aborted: true,
+      updatedRows: 0,
+      lastError: "PLFromApp is empty; aborting single-month P&L update.",
+    };
   }
+
+  const PL_HEADER_MONTH_MAP = {
+    jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
+    jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11,
+  };
+  const parsePlHeaderDate_ = (hdrVal) => {
+    if (!hdrVal) return null;
+    if (typeof hdrVal === "number" && hdrVal > 20000 && hdrVal < 100000) {
+      const d = serialToDate(hdrVal);
+      if (d && !Number.isNaN(d.getTime())) return new Date(d.getFullYear(), d.getMonth(), 1);
+    }
+    if (typeof hdrVal === "string" && /^\d{5}(?:\.\d+)?$/.test(hdrVal.trim())) {
+      const ser = parseFloat(hdrVal.trim());
+      if (ser > 20000 && ser < 100000) {
+        const d = serialToDate(ser);
+        if (d && !Number.isNaN(d.getTime())) return new Date(d.getFullYear(), d.getMonth(), 1);
+      }
+    }
+    const mMatch = String(hdrVal).match(/([a-zA-Z]{3,})\s*[\-\s]?\s*(\d{2,4})/);
+    if (mMatch) {
+      const mIdx = PL_HEADER_MONTH_MAP[mMatch[1].toLowerCase().slice(0, 3)];
+      let yr = parseInt(mMatch[2], 10);
+      if (yr < 100) yr += 2000;
+      if (mIdx !== undefined && !Number.isNaN(yr)) return new Date(yr, mIdx, 1);
+    }
+    const fallback = parseDateSafe_(hdrVal);
+    return fallback ? new Date(fallback.getFullYear(), fallback.getMonth(), 1) : null;
+  };
 
   const nextGrid = existingGrid.map((r) => [...(r || [])]);
   const headers = nextGrid[0] || ["Description"];
   let targetCol0 = -1;
   for (let c = 1; c < headers.length; c++) {
-    const hd = parseDateSafe_(headers[c]);
+    const hd = parsePlHeaderDate_(headers[c]);
     if (hd && hd.getFullYear() === targetYear && hd.getMonth() === targetMonth) {
       targetCol0 = c;
       break;
@@ -3674,6 +3735,7 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
         const pIdx = exp.retainer_period_id ? periodIdxById.get(exp.retainer_period_id) : undefined;
         if (Number.isInteger(pIdx)) expC.set(pIdx, (expC.get(pIdx) || 0) + 1);
       }
+      const periodSpanByIdx = new Map();
       let nextPOff = 1;
       for (const p of jobPeriods) {
         const pIdx = Number(p.period_index);
@@ -3681,14 +3743,24 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
         const span = Math.max(1, Math.ceil(Math.max(invC.get(pIdx) || 0, expC.get(pIdx) || 0) / 3));
         const bOff = Math.max(nextPOff, pIdx + 1);
         periodBaseOffByIdx.set(pIdx, bOff);
+        periodSpanByIdx.set(pIdx, span);
         nextPOff = bOff + span;
       }
       for (const p of jobPeriods) {
         const pIdx = Number(p.period_index);
         const off = periodBaseOffByIdx.has(pIdx) ? periodBaseOffByIdx.get(pIdx) : pIdx + 1;
-        for (const [cStr, val] of Object.entries(p.metadata?.childCols || {})) {
+        const span = periodSpanByIdx.get(pIdx) || 1;
+        const childCols = p.metadata?.childCols && typeof p.metadata.childCols === "object" ? p.metadata.childCols : {};
+        for (const [cStr, val] of Object.entries(childCols)) {
           const ek = `${off}:${cStr}`;
           if (!Object.prototype.hasOwnProperty.call(extraFields, ek)) extraFields[ek] = val;
+        }
+        const synthCust = childCols["0"] || p.customer_name || job.customer_name || "";
+        const synthJob = childCols["1"] || p.job_name || job.job_name || "";
+        for (let k = 0; k < span; k++) {
+          const rOff = off + k;
+          if (synthCust && !extraFields[`${rOff}:0`]) extraFields[`${rOff}:0`] = synthCust;
+          if (synthJob && !extraFields[`${rOff}:1`]) extraFields[`${rOff}:1`] = synthJob;
         }
       }
     }

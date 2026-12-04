@@ -777,7 +777,10 @@ export async function computeAndPersistNativeMasterComparisons(
 
     const invStat = phase7aRes?.stats?.inv;
     const dirStat = phase7aRes?.stats?.dir;
-    const crmStat = phase7aRes?.stats?.crm_pipeline;
+    const crmStat =
+      requestedCrmMode === "Confirmed"
+        ? (phase7aRes?.stats?.crm_confirmed || phase7aRes?.stats?.crm_pipeline)
+        : phase7aRes?.stats?.crm_pipeline;
 
     const summary = {
       ...rawSummary,

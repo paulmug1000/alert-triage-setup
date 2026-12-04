@@ -868,17 +868,22 @@ function ensureGridRow_(grid, r0, minColIdx) {
   while (grid[r0].length <= minColIdx) grid[r0].push("");
 }
 
+const DANGEROUS_PROJECTED_FORMULA_FN_RE_ =
+  /=\s*[\s\S]*\b(IMPORT(?:XML|DATA|HTML|FEED)|IMAGE|HYPERLINK|QUERY|WEBSERVICE|GOOGLEFINANCE|FILTERXML)\s*\(/i;
+
 function writeCellToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, c0, scalarVal, formulaStr, fgOverride, noteStr) {
   ensureGridRow_(valuesGrid, r0, c0);
   ensureGridRow_(formulasGrid, r0, c0);
   const valOut = scalarVal !== undefined && scalarVal !== null ? scalarVal : "";
   valuesGrid[r0][c0] = valOut;
   if (isFormulaStr_(formulaStr)) {
-    formulasGrid[r0][c0] = formulaStr;
+    const cleanF = formulaStr.trim();
+    formulasGrid[r0][c0] = DANGEROUS_PROJECTED_FORMULA_FN_RE_.test(cleanF) ? `'${cleanF}` : formulaStr;
   } else if (fgOverride !== undefined) {
     formulasGrid[r0][c0] = fgOverride;
   } else {
-    formulasGrid[r0][c0] = valOut;
+    formulasGrid[r0][c0] =
+      typeof valOut === "string" && valOut.trim().startsWith("=") ? `'${valOut}` : valOut;
   }
   if (noteStr) {
     notesGrid[`${r0}:${c0}`] = noteStr;

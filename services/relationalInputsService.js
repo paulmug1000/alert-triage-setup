@@ -235,19 +235,25 @@ function trimTrailingEmptyGridCells_(row) {
   return last < 0 ? [] : row.slice(0, last + 1);
 }
 
+const DANGEROUS_PROJECTED_FORMULA_FN_RE_ =
+  /=\s*[\s\S]*\b(IMPORT(?:XML|DATA|HTML|FEED)|IMAGE|HYPERLINK|QUERY|WEBSERVICE|GOOGLEFINANCE|FILTERXML)\s*\(/i;
+
 function writeCellToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, c0, val, formulaStr, fgOverride, noteStr) {
   while (valuesGrid.length <= r0) valuesGrid.push([]);
   while (formulasGrid.length <= r0) formulasGrid.push([]);
   while (valuesGrid[r0].length <= c0) valuesGrid[r0].push("");
   while (formulasGrid[r0].length <= c0) formulasGrid[r0].push("");
 
-  valuesGrid[r0][c0] = val !== undefined && val !== null ? val : "";
+  const valOut = val !== undefined && val !== null ? val : "";
+  valuesGrid[r0][c0] = valOut;
   if (isFormulaStr_(formulaStr)) {
-    formulasGrid[r0][c0] = formulaStr;
+    const cleanF = formulaStr.trim();
+    formulasGrid[r0][c0] = DANGEROUS_PROJECTED_FORMULA_FN_RE_.test(cleanF) ? `'${cleanF}` : formulaStr;
   } else if (fgOverride !== undefined) {
     formulasGrid[r0][c0] = fgOverride;
   } else {
-    formulasGrid[r0][c0] = val !== undefined && val !== null ? val : "";
+    formulasGrid[r0][c0] =
+      typeof valOut === "string" && valOut.trim().startsWith("=") ? `'${valOut}` : valOut;
   }
 
   if (noteStr) {
@@ -866,7 +872,11 @@ export function projectOutgoingItemsToGrid({
   for (const it of items || []) {
     const rowNum = Number(it.sheet_row_num);
     const r0 = rowNum - 1;
-    if (!resolveOutgoingsSection_(rowNum)) continue;
+    const isAllowedProjectedRow =
+      Boolean(resolveOutgoingsSection_(rowNum)) ||
+      (rowNum >= 115 && rowNum <= 123) ||
+      (rowNum >= 230 && rowNum <= 238);
+    if (!isAllowedProjectedRow) continue;
 
     const rawScalars = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
     const semMonthly =

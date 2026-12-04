@@ -253,13 +253,13 @@ function getLatestPayrollTaxTable_(payrollTaxTables) {
   if (keys.length === 0) {
     return { erNicThresholdMonthly: 417, erNicRate: 0.15, pensionLowerMonthly: 520, pensionUpperMonthly: 4189, erPensionRate: 0.03 };
   }
-  const tbl = payrollTaxTables[keys[keys.length - 1]] || {};
+  const tbl = payrollTaxTables[keys[0]] || {};
   return {
-    erNicThresholdMonthly: toNumOrZero(tbl.erNicThresholdMonthly ?? tbl.B83 ?? 417),
-    erNicRate: toNumOrZero(tbl.erNicRate ?? tbl.C84 ?? 0.15),
-    pensionLowerMonthly: toNumOrZero(tbl.pensionLowerMonthly ?? tbl.B90 ?? 520),
-    pensionUpperMonthly: toNumOrZero(tbl.pensionUpperMonthly ?? tbl.B91 ?? 4189),
-    erPensionRate: toNumOrZero(tbl.erPensionRate ?? tbl.C93 ?? 0.03),
+    erNicThresholdMonthly: toNumOrZero(tbl.erNicSecondaryThreshold ?? tbl.erNicThresholdMonthly ?? tbl.B83 ?? 417),
+    erNicRate: toNumOrZero(tbl.erNicRateAboveSt ?? tbl.erNicRate ?? tbl.C84 ?? 0.15),
+    pensionLowerMonthly: toNumOrZero(tbl.pensionMinThreshold ?? tbl.pensionLowerMonthly ?? tbl.B90 ?? 520),
+    pensionUpperMonthly: toNumOrZero(tbl.pensionMaxThreshold ?? tbl.pensionUpperMonthly ?? tbl.B91 ?? 4189),
+    erPensionRate: toNumOrZero(tbl.pensionErRate ?? tbl.erPensionRate ?? tbl.C93 ?? 0.03),
   };
 }
 
@@ -790,8 +790,13 @@ export function computeOutgoingsRollups({
     else if (rn >= 125 && rn <= 224) expenses125_224.push(it);
   }
 
-  // Fallback by section when sheet_row_num wasn't set symmetrically
-  if (!row118Item) row118Item = (outgoingItems || []).find((r) => r && r.section === "dividend") || null;
+  // Fallback by section when sheet_row_num wasn't set symmetrically (never let R117 override R118)
+  if (!row118Item) {
+    row118Item =
+      (outgoingItems || []).find(
+        (r) => r && r.section === "dividend" && (r.sheet_row_num == null || Number(r.sheet_row_num) === 118)
+      ) || null;
+  }
 
   const a112 = toNumOrZero(row112Item?.raw_scalars?.["0"] ?? row112Item?.name ?? 0);
   const row111HasCustomDel =
@@ -1025,13 +1030,38 @@ export function computeOutgoingsRollups({
     R293[m] = toNumOrZero(nonOpOutByMonth[m]);
   }
 
-  // Row 8: Total amount leaving bank incl YearlyM13 profit share payment (`$T$234` at M12, `$AI$234` at M24)
+  // Row 8: Total amount leaving bank incl Profit Share payments (`$T$234`, `$AI$234`, `$AX$234` across YearlyM12..YearlyM18)
   const fy1PsTotal = sumRange36(R234, 0, 12);
   const fy2PsTotal = sumRange36(R234, 12, 24);
-  const isYearlyM13 = profitSharePayment.toLowerCase() === "yearlym13";
+  const fy3PsTotal = sumRange36(R234, 24, 36);
+  const psMode = String(profitSharePayment || "").trim().toLowerCase();
   for (let m = 0; m < 36; m++) {
     const baseSalCash = toNumOrZero(salRollups[m]?.totalSalariesCash);
-    const psPay = isYearlyM13 ? (m === 12 ? fy1PsTotal : m === 24 ? fy2PsTotal : 0) : 0;
+    let psPay = 0;
+    if (
+      (m === 11 && psMode === "yearlym12") ||
+      (m === 12 && psMode === "yearlym13") ||
+      (m === 13 && psMode === "yearlym14") ||
+      (m === 14 && psMode === "yearlym15") ||
+      (m === 15 && psMode === "yearlym16") ||
+      (m === 16 && psMode === "yearlym17") ||
+      (m === 17 && psMode === "yearlym18")
+    ) {
+      psPay += fy1PsTotal;
+    }
+    if (
+      (m === 23 && psMode === "yearlym12") ||
+      (m === 24 && psMode === "yearlym13") ||
+      (m === 25 && psMode === "yearlym14") ||
+      (m === 26 && psMode === "yearlym15") ||
+      (m === 27 && psMode === "yearlym17") ||
+      (m === 28 && psMode === "yearlym18")
+    ) {
+      psPay += fy2PsTotal;
+    }
+    if (m === 35 && psMode === "yearlym12") {
+      psPay += fy3PsTotal;
+    }
     R8[m] = baseSalCash + psPay;
   }
 

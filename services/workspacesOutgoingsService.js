@@ -722,7 +722,7 @@ function isEditableOutgoingsNoteRow_(r, user, allowMakingUpCos = false) {
   if (allowMakingUpCos && r === 111) return true;
   if (r >= 13 && r <= 110) return true;
   if (r >= 126 && r <= 224) return true;
-  if ((r === 117 || r === 118 || r === 119) && canViewSalariesAndDividends(user)) {
+  if ((r === 118 || r === 119) && canViewSalariesAndDividends(user)) {
     return true;
   }
   return false;

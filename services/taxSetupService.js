@@ -904,8 +904,9 @@ export async function loadInitialTaxSetupData({ clientName, masterSheetId }) {
     };
 
     const cashValues = finRes?.tabs?.Cash?.values || [];
-    cashJ19Raw = pickAdjRaw(19, 9, cashValues[18]?.[9] ?? null);
-    cashB21toE21 = [1, 2, 3, 4].map((c) => pickAdjRaw(21, c, cashValues[20]?.[c] ?? null));
+    void cashValues;
+    cashJ19Raw = pickAdjRaw(19, 9, null);
+    cashB21toE21 = [1, 2, 3, 4].map((c) => pickAdjRaw(21, c, null));
 
     const vatValues = finRes?.tabs?.VAT?.values || [];
     vatG8toI8 = (vatValues[7] || []).slice(6, 9);
@@ -1103,10 +1104,12 @@ export async function loadInitialTaxSetupData({ clientName, masterSheetId }) {
 
     const cashColOffset = ["B", "C", "D", "E"].indexOf(spec.cashCol);
     const rawCashCell = cashB21toE21[cashColOffset];
-    const parsedCashStatic =
-      typeof rawCashCell === "number" || (typeof rawCashCell === "string" && !rawCashCell.trim().startsWith("="))
-        ? { hasValue: true, savedPositiveOwed: round2(-parseYear0Number(rawCashCell)) }
-        : { hasValue: false, savedPositiveOwed: null };
+    const hasNonEmptyCashStatic =
+      (typeof rawCashCell === "number" && !Number.isNaN(rawCashCell)) ||
+      (typeof rawCashCell === "string" && rawCashCell.trim() !== "" && !rawCashCell.trim().startsWith("="));
+    const parsedCashStatic = hasNonEmptyCashStatic
+      ? { hasValue: true, savedPositiveOwed: round2(-parseYear0Number(rawCashCell)) }
+      : { hasValue: false, savedPositiveOwed: null };
 
     const existingAmount = parsedCashStatic.hasValue
       ? parsedCashStatic.savedPositiveOwed

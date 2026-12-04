@@ -6276,6 +6276,7 @@ async function resolveOrCreateClientPresentation_({
       sourceCompactStr = `${shortMonths[srcM - 1]}${srcY2}`;
     }
   }
+  const sourceYm = /^\d{4}$/.test(sourceCode) ? `20${sourceCode.slice(0, 2)}-${sourceCode.slice(2, 4)}` : "";
   const newName = rawTplName
     .replace(sourceCode, targetCode)
     .replace(sourceFileStr, targetFileStr)
@@ -6297,6 +6298,7 @@ async function resolveOrCreateClientPresentation_({
         presentationId: copyRes.data.id,
         reportUrl: copyRes.data.webViewLink || `https://docs.google.com/presentation/d/${copyRes.data.id}/edit`,
         reportName: copyRes.data.name || newName,
+        sourceYm,
       };
     }
   } catch (driveCopyErr) {
@@ -6319,6 +6321,7 @@ async function resolveOrCreateClientPresentation_({
               presentationId: gasData.presentationId,
               reportUrl: gasData.reportUrl || `https://docs.google.com/presentation/d/${gasData.presentationId}/edit`,
               reportName: gasData.reportName || newName,
+              sourceYm,
             };
           }
           if (gasData && !String(gasData.error || "").includes("Invalid secret token")) {
@@ -6654,6 +6657,7 @@ export async function handleEomRunReportingAction(req, res, sheets) {
           mgmtGrid,
           chartRefsList: batchRefsList,
           targetMonthKey: effectiveReportMonth,
+          sourceMonthKey: presInfo.sourceYm || "",
           mode: mode === "GENERATE" && isFirstBatch ? "GENERATE" : "UPDATE",
           skipChartRefresh,
         });

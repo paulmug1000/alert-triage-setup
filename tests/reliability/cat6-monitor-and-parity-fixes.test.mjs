@@ -37,7 +37,11 @@ const {
   filterActiveSafetyAbortExecLogs_,
   filterActiveSyncFailures_,
 } = await import("../../services/systemHealthWatchdog.js");
-const { isTestParityClient, normalizeRelationalDbDiff_ } = await import("../../services/dailyAlertsNotifier.js");
+const {
+  isTestParityClient,
+  normalizeRelationalDbDiff_,
+  evaluateClientParityNotificationTransition_,
+} = await import("../../services/dailyAlertsNotifier.js");
 const {
   computeAndPersistRelationalDiscrepancies,
   loadRelationalDiscrepancies,
@@ -55,6 +59,7 @@ const {
 const {
   BRIDGE_BIDIRECTIONAL_TABS,
   checkAndSyncClientSheetBridge,
+  computeSheetBridgePendingSync_,
 } = await import("../../services/clientSheetBridgeService.js");
 const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
 
@@ -1469,4 +1474,146 @@ test("20. filterActiveSyncFailures_ skips APPTEST, auto-recovers healStaleAutoma
   assert.equal(active.length, 2);
   assert.ok(active.some((s) => s.startsWith("Incredibble (healStaleAutomatorLocks_:")));
   assert.ok(active.some((s) => s.startsWith("Beyond the Blueprint (runAgencyAutomator (Expense):")));
+});
+
+test("21. computeSheetBridgePendingSync_ detects active syncs & outbound bridge lag while ignoring errored or settled bridges", () => {
+  const nowMs = Date.parse("2026-12-04T10:51:00.000Z");
+
+  // 1. Active in_flight_since -> true
+  assert.equal(
+    computeSheetBridgePendingSync_({
+      nowMs,
+      bridgeState: { lastError: "", lastOutboundAt: "2026-12-04T10:40:00.000Z" },
+      latestSourceMs: 0,
+      scheduleRow: { flags: { in_flight_since: "2026-12-04T10:50:05.000Z" } },
+    }),
+    true
+  );
+
+  // 2. Sync finished 28s ago (< 3m), outbound bridge has not pushed since sync started -> true (Beyond the Blueprint 10:50Z race)
+  assert.equal(
+    computeSheetBridgePendingSync_({
+      nowMs,
+      bridgeState: { lastError: "", lastOutboundAt: "2026-12-04T08:51:19.000Z" },
+      latestSourceMs: Date.parse("2026-12-04T10:50:32.000Z"),
+      scheduleRow: { flags: {}, last_exp_run: "2026-12-04T10:50:32.000Z" },
+    }),
+    true
+  );
+
+  // 3. Bridge already pushed AFTER source update & sync -> false
+  assert.equal(
+    computeSheetBridgePendingSync_({
+      nowMs: Date.parse("2026-12-04T10:55:00.000Z"),
+      bridgeState: { lastError: "", lastOutboundAt: "2026-12-04T10:51:02.000Z" },
+      latestSourceMs: Date.parse("2026-12-04T10:50:32.000Z"),
+      scheduleRow: { flags: {}, last_exp_run: "2026-12-04T10:50:32.000Z" },
+    }),
+    false
+  );
+
+  // 4. Bridge has an active lastError -> false (must not mask genuine bridge failures)
+  assert.equal(
+    computeSheetBridgePendingSync_({
+      nowMs,
+      bridgeState: { lastError: "Permission denied", lastOutboundAt: "2026-12-04T08:51:19.000Z" },
+      latestSourceMs: Date.parse("2026-12-04T10:50:32.000Z"),
+      scheduleRow: { flags: { in_flight_since: "2026-12-04T10:50:05.000Z" } },
+    }),
+    false
+  );
+
+  // 5. Source lag older than 25m -> false (persistent drift must be surfaced)
+  assert.equal(
+    computeSheetBridgePendingSync_({
+      nowMs,
+      bridgeState: { lastError: "", lastOutboundAt: "2026-12-04T09:00:00.000Z" },
+      latestSourceMs: Date.parse("2026-12-04T10:15:00.000Z"),
+      scheduleRow: { flags: {} },
+    }),
+    false
+  );
+});
+
+test("22. evaluateClientParityNotificationTransition_ enforces 2-run debounce, suppresses bridgePendingSync, and resets on brand-new category", () => {
+  const cashRow = {
+    clientName: "Beyond the Blueprint",
+    dashboardMismatchCount: 0,
+    cashMismatchCount: 54,
+    relationalMismatchCount: 0,
+    totalMismatchCount: 54,
+    bridgePendingSync: false,
+    sampleMismatches: [{ tab: "Cash", cell: "AA4", rowLabel: "Opening balance", sheetValue: -102956, supabaseValue: -108387 }],
+  };
+
+  // A. Sheet-only bridgePendingSync overlap is suppressed cleanly without emailing or disturbing state
+  const suppressed = evaluateClientParityNotificationTransition_({
+    name: "Beyond the Blueprint",
+    enrichedRow: { ...cashRow, bridgePendingSync: true },
+    fp: "0:54:0|Cash:AA4",
+    nowIso: "2026-12-04T10:51:18.000Z",
+    prevNotified: null,
+    prevPending: null,
+  });
+  assert.equal(suppressed.shouldNotify, false);
+  assert.equal(suppressed.suppressedByBridgePending, true);
+
+  // B. Previous alert was ONLY Year0Data (already resolved), now a brand-new Cash diff arrives on Run 1 -> debounce (count=1), NO email
+  const run1BrandNewCat = evaluateClientParityNotificationTransition_({
+    name: "Beyond the Blueprint",
+    enrichedRow: cashRow,
+    fp: "0:54:0|Cash:AA4",
+    nowIso: "2026-12-04T10:51:18.000Z",
+    prevNotified: {
+      fingerprint: "0:0:1|Year0:R14C20",
+      tabs: ["Native client calc (Year0Data)"],
+    },
+    prevPending: null,
+  });
+  assert.equal(run1BrandNewCat.shouldNotify, false);
+  assert.equal(run1BrandNewCat.nextNotified, null, "Resolved previous category should be cleared");
+  assert.equal(run1BrandNewCat.nextPending?.count, 1);
+  assert.deepEqual(run1BrandNewCat.nextPending?.tabs, ["Cash"]);
+
+  // C. If Cash clears on next hourly run -> pending cleared cleanly, zero email sent
+  const run2Cleared = evaluateClientParityNotificationTransition_({
+    name: "Beyond the Blueprint",
+    enrichedRow: { ...cashRow, cashMismatchCount: 0, totalMismatchCount: 0, sampleMismatches: [] },
+    fp: "",
+    nowIso: "2026-12-04T11:51:00.000Z",
+    prevNotified: run1BrandNewCat.nextNotified,
+    prevPending: run1BrandNewCat.nextPending,
+  });
+  assert.equal(run2Cleared.shouldNotify, false);
+  assert.equal(run2Cleared.nextPending, null);
+
+  // D. If Cash STILL fails on Run 2 -> emails cleanly!
+  const run2Persistent = evaluateClientParityNotificationTransition_({
+    name: "Beyond the Blueprint",
+    enrichedRow: cashRow,
+    fp: "0:54:0|Cash:AA4",
+    nowIso: "2026-12-04T11:51:00.000Z",
+    prevNotified: run1BrandNewCat.nextNotified,
+    prevPending: run1BrandNewCat.nextPending,
+  });
+  assert.equal(run2Persistent.shouldNotify, true);
+  assert.equal(run2Persistent.nextPending, null);
+  assert.equal(run2Persistent.nextNotified?.fingerprint, "0:54:0|Cash:AA4");
+
+  // E. High-severity anomaly drop still emails immediately on Run 1
+  const anomalyRun1 = evaluateClientParityNotificationTransition_({
+    name: "Get Better",
+    enrichedRow: {
+      clientName: "Get Better",
+      dashboardMismatchCount: 0,
+      cashMismatchCount: 0,
+      relationalMismatchCount: 1,
+      totalMismatchCount: 1,
+      sampleMismatches: [{ tab: "Anomaly guard", cell: "confirmedJobsCount" }],
+    },
+    fp: "0:0:1|Anomaly",
+    anomalyDiffsCount: 1,
+    nowIso: "2026-12-04T11:51:00.000Z",
+  });
+  assert.equal(anomalyRun1.shouldNotify, true);
 });

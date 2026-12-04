@@ -1,0 +1,158 @@
+import React, { useEffect } from "react";
+
+export default function CrmOverrideUnlockModal({
+  isOpen,
+  crmDisplayName = "CRM",
+  jobLabel = "",
+  isConfirmed = false,
+  onCancel,
+  onConfirm,
+}) {
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape" && typeof onCancel === "function") {
+        e.stopPropagation();
+        onCancel();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
+  }, [isOpen, onCancel]);
+
+  if (!isOpen) return null;
+
+  const crmName = crmDisplayName || "CRM";
+
+  return (
+    <div
+      style={{
+        position: "fixed",
+        inset: 0,
+        background: "rgba(15, 23, 42, 0.55)",
+        zIndex: 1450,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        padding: "16px",
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && typeof onCancel === "function") {
+          onCancel();
+        }
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="crm-override-unlock-title"
+        style={{
+          background: "#ffffff",
+          borderRadius: "12px",
+          padding: "22px 24px",
+          width: "min(92vw, 490px)",
+          maxHeight: "86vh",
+          overflowY: "auto",
+          boxShadow: "0 20px 60px rgba(15, 23, 42, 0.3)",
+          border: "1px solid #e2e8f0",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "flex-start", gap: "12px", marginBottom: "12px" }}>
+          <div
+            style={{
+              width: "34px",
+              height: "34px",
+              borderRadius: "8px",
+              background: "#fef3c7",
+              border: "1px solid #fde68a",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              flexShrink: 0,
+            }}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#d97706" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+              <line x1="12" y1="9" x2="12" y2="13" />
+              <line x1="12" y1="17" x2="12.01" y2="17" />
+            </svg>
+          </div>
+          <div style={{ flex: 1 }}>
+            <h3
+              id="crm-override-unlock-title"
+              style={{ margin: 0, fontSize: "15.5px", fontWeight: "700", color: "#0f172a" }}
+            >
+              Unlock CRM-synced job?
+            </h3>
+            {jobLabel ? (
+              <div style={{ marginTop: "3px", fontSize: "12.5px", fontWeight: "600", color: "#475569", wordBreak: "break-word" }}>
+                {jobLabel}
+              </div>
+            ) : null}
+          </div>
+        </div>
+
+        <p style={{ margin: "0 0 14px", fontSize: "13px", color: "#475569", lineHeight: "1.5" }}>
+          This job is synced with {crmName}. Any edits you make in PMA may be overwritten at the next CRM sync unless you also update {crmName}.
+        </p>
+
+        <div
+          style={{
+            background: "#fffbeb",
+            border: "1px solid #fde68a",
+            borderRadius: "8px",
+            padding: "10px 12px",
+            marginBottom: "18px",
+            fontSize: "12.5px",
+            color: "#92400e",
+            lineHeight: "1.45",
+          }}
+        >
+          <ul style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "5px" }}>
+            <li>Changing the project code ({crmName} deal ID) can break sync matching for this job.</li>
+            <li>
+              {isConfirmed
+                ? `Moving a synced job back to pipeline may diverge from ${crmName} or be reversed at the next sync.`
+                : `Manually confirming or marking this pipeline deal as confirmed may diverge from ${crmName} or create duplicates at the next sync.`}
+            </li>
+          </ul>
+        </div>
+
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", flexWrap: "wrap" }}>
+          <button
+            type="button"
+            onClick={onCancel}
+            style={{
+              padding: "8px 14px",
+              borderRadius: "6px",
+              border: "1px solid #cbd5e1",
+              background: "#ffffff",
+              color: "#334155",
+              fontSize: "13px",
+              fontWeight: "600",
+              cursor: "pointer",
+            }}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            style={{
+              padding: "8px 15px",
+              borderRadius: "6px",
+              border: "none",
+              background: "#d97706",
+              color: "#ffffff",
+              fontSize: "13px",
+              fontWeight: "600",
+              cursor: "pointer",
+            }}
+          >
+            Unlock job
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

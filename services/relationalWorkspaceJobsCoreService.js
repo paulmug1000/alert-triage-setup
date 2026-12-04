@@ -22,6 +22,10 @@ import {
   getJobCostingRowFormulasLetterMap,
   buildJobAddedMeta,
   normalizeClientJobCreationOrigin,
+  hasActiveCrmIntegration,
+  isCrmDrivenTab,
+  getCrmDisplayName,
+  stripCurrency,
 } from "../utils/helpers.js";
 import {
   resolveAuthoritativeJobAnchor,
@@ -222,6 +226,60 @@ function applySimpleJobScalarField_({ job, tabName, colLetters, colIdx, safeValu
   return { canApply: true, patch, storedVal, effColLetters };
 }
 
+export async function resolveCrmSyncLockStateDirect_(sbCtx, tabName, job) {
+  const projectCode = String(job?.project_code ?? job?.raw_scalars?.["2"] ?? "").trim();
+  if (!projectCode) {
+    return { isCrmSynced: false, crmTool: "None", crmDrives: "NA" };
+  }
+  const { data: kiGrid } = await getLiveClientTabGrid_(sbCtx, "KeyInfo").catch(() => ({ data: null }));
+  const kiRows = kiGrid?.values_grid || [];
+  const crmTool = String(kiRows[7]?.[16] ?? "None").trim() || "None";
+  const crmDrives = String(kiRows[8]?.[16] ?? "NA").trim() || "NA";
+  const isCrmSynced = Boolean(hasActiveCrmIntegration(crmTool) && isCrmDrivenTab(tabName, crmDrives));
+  return { isCrmSynced, crmTool, crmDrives };
+}
+
+export function hasLockedInvoiceChangesForCrmDirect_(existingInvoices = [], submittedInvoices = []) {
+  const normInvSig_ = (amt, ref, sentDate, daysToPay, status) => {
+    const cleanRef = String(ref || "").trim();
+    const cleanStatus = canonicalizeInvoiceStatus(status || "").toLowerCase();
+    const normRef = !cleanRef || isPlaceholderInvoice(cleanRef, status) ? "" : cleanRef.toLowerCase();
+    const amtCents = Math.round((parseFloat(stripCurrency(amt)) || 0) * 100);
+    const normSent = toSheetDateFormat(sentDate || "") || "";
+    const normDays = parseInt(String(daysToPay ?? "").replace(/[^\d-]/g, ""), 10) || 30;
+    return `${normRef}|${amtCents}|${normSent}|${normDays}|${cleanStatus}`;
+  };
+
+  const existingSigs = (existingInvoices || [])
+    .filter((r) => {
+      const refStr = String(r?.invoice_ref || "").trim();
+      if (refStr.toUpperCase().startsWith("PLACE-INV-")) return false;
+      const amt = Math.abs(Number(r?.amount) || 0);
+      const rech = Math.abs(Number(r?.of_which_recharged) || 0);
+      return Boolean(refStr || amt > 0.005 || rech > 0.005);
+    })
+    .map((r) => normInvSig_(r.amount, r.invoice_ref, r.send_date, r.days_to_pay, r.status))
+    .sort();
+
+  const submittedSigs = (submittedInvoices || [])
+    .filter((inv) => {
+      if (!inv || inv.isDeleted) return false;
+      const refStr = String(inv.ref || "").trim();
+      if (refStr.toUpperCase().startsWith("PLACE-INV-")) return false;
+      const amt = Math.abs(parseFloat(stripCurrency(inv.amount)) || 0);
+      const rech = Math.abs(parseFloat(stripCurrency(inv.ofWhichRechgd)) || 0);
+      return Boolean(refStr || amt > 0.005 || rech > 0.005 || inv.sentDate);
+    })
+    .map((inv) => normInvSig_(inv.amount, inv.ref, inv.sentDate, inv.daysToPay, inv.status))
+    .sort();
+
+  if (existingSigs.length !== submittedSigs.length) return true;
+  for (let i = 0; i < existingSigs.length; i++) {
+    if (existingSigs[i] !== submittedSigs[i]) return true;
+  }
+  return false;
+}
+
 export async function updateJobFieldDirect({
   clientSheetId,
   masterSheetId = "",
@@ -236,6 +294,7 @@ export async function updateJobFieldDirect({
   jobName = "",
   confirmFormulaOverride = false,
   isSysAdmin = false,
+  crmOverride = false,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
@@ -248,6 +307,27 @@ export async function updateJobFieldDirect({
   const supabase = getSupabaseAdmin();
   const job = await resolveJobByUuidOrRowDirect_({ sbCtx, supabase, tabName, jobUuid, rowNum: targetRow });
   if (!job?.id) return { handled: false };
+
+  let crmOverrideUsed = false;
+  if (!(tabName === "Confirmed" && targetCol === "R")) {
+    const crmLock = await resolveCrmSyncLockStateDirect_(sbCtx, tabName, job);
+    if (crmLock.isCrmSynced) {
+      if (isSysAdmin && crmOverride) {
+        crmOverrideUsed = true;
+      } else {
+        const crmLabel = getCrmDisplayName(crmLock.crmTool);
+        return {
+          handled: true,
+          statusCode: isSysAdmin ? 400 : 403,
+          success: false,
+          ...(isSysAdmin ? { requiresCrmOverride: true } : {}),
+          error: isSysAdmin
+            ? `This job is synced with ${crmLabel}. Unlock the job to override and save changes.`
+            : `This job is synced with ${crmLabel} and cannot be edited here.`,
+        };
+      }
+    }
+  }
 
   const parentRow = parseValidSheetRow_(job.sheet_row_num);
   const parsedExplicitOff =
@@ -384,6 +464,7 @@ export async function updateJobFieldDirect({
       resolvedEndClient: applied.patch.customer_name ?? job.customer_name ?? "",
       resolvedJobName: applied.patch.job_name ?? job.job_name ?? "",
       normalizedVal: safeValue,
+      ...(crmOverrideUsed ? { crmOverrideUsed: true } : {}),
     };
   }
 
@@ -439,6 +520,7 @@ export async function updateJobFieldDirect({
       resolvedEndClient: reconcAj.job?.customer_name || job.customer_name || "",
       resolvedJobName: reconcAj.job?.job_name || job.job_name || "",
       normalizedVal: safeValue,
+      ...(crmOverrideUsed ? { crmOverrideUsed: true } : {}),
     };
   }
 
@@ -555,6 +637,7 @@ export async function updateJobFieldDirect({
     resolvedEndClient: reconcRes.job?.customer_name || job.customer_name || "",
     resolvedJobName: reconcRes.job?.job_name || job.job_name || "",
     normalizedVal: safeValue,
+    ...(crmOverrideUsed ? { crmOverrideUsed: true } : {}),
   };
 }
 
@@ -573,6 +656,7 @@ export async function updateJobFieldsDirect({
   jobName = "",
   isSysAdmin = false,
   confirmFormulaOverride = false,
+  crmOverride = false,
 }) {
   if (!hasInvoices && (!Array.isArray(normalizedUpdates) || normalizedUpdates.length === 0)) {
     return { handled: false };
@@ -619,6 +703,44 @@ export async function updateJobFieldsDirect({
     for (const u of workingUpdates) {
       u._coord.rowNum += shiftDelta;
       u._coord.cellRef = `${u._coord.colLetters}${u._coord.rowNum}`;
+    }
+  }
+
+  let crmOverrideUsed = false;
+  const crmLock = await resolveCrmSyncLockStateDirect_(sbCtx, tabName, job);
+  if (crmLock.isCrmSynced) {
+    const touchesLockedCol = workingUpdates.some(
+      (u) => !(tabName === "Confirmed" && u?._coord?.colLetters === "R")
+    );
+    let touchesLockedInvoices = false;
+    if (!touchesLockedCol && hasInvoices) {
+      if (tabName !== "Confirmed") {
+        touchesLockedInvoices = true;
+      } else {
+        const existingInvs = await fetchAllPagedRows(
+          supabase,
+          "pulse_job_invoices",
+          "invoice_ref, amount, of_which_recharged, send_date, days_to_pay, status",
+          (q) => q.eq("client_id", sbCtx.clientId).eq("job_id", job.id).order("slot_order", { ascending: true })
+        ).catch(() => []);
+        touchesLockedInvoices = hasLockedInvoiceChangesForCrmDirect_(existingInvs, invoices);
+      }
+    }
+    if (touchesLockedCol || touchesLockedInvoices) {
+      if (isSysAdmin && crmOverride) {
+        crmOverrideUsed = true;
+      } else {
+        const crmLabel = getCrmDisplayName(crmLock.crmTool);
+        return {
+          handled: true,
+          statusCode: isSysAdmin ? 400 : 403,
+          success: false,
+          ...(isSysAdmin ? { requiresCrmOverride: true } : {}),
+          error: isSysAdmin
+            ? `This job is synced with ${crmLabel}. Unlock the job to override and save changes.`
+            : `This job is synced with ${crmLabel} and cannot be edited here.`,
+        };
+      }
     }
   }
 
@@ -857,6 +979,7 @@ export async function updateJobFieldsDirect({
       resolvedClient: sbCtx.clientName,
       effectiveClient: mutableJob.customer_name || "",
       effectiveJobName: mutableJob.job_name || "",
+      ...(crmOverrideUsed ? { crmOverrideUsed: true } : {}),
     };
   }
 
@@ -1023,6 +1146,7 @@ export async function updateJobFieldsDirect({
         resolvedClient: sbCtx.clientName,
         effectiveClient: curJobForRet.customer_name || effectiveClient,
         effectiveJobName: curJobForRet.job_name || effectiveJobName,
+        ...(crmOverrideUsed ? { crmOverrideUsed: true } : {}),
       };
     }
 
@@ -1074,6 +1198,7 @@ export async function updateJobFieldsDirect({
         resolvedClient: sbCtx.clientName,
         effectiveClient,
         effectiveJobName,
+        ...(crmOverrideUsed ? { crmOverrideUsed: true } : {}),
       };
     }
 
@@ -1123,6 +1248,7 @@ export async function updateJobFieldsDirect({
         resolvedClient: sbCtx.clientName,
         effectiveClient,
         effectiveJobName,
+        ...(crmOverrideUsed ? { crmOverrideUsed: true } : {}),
       };
     }
   }
@@ -1306,6 +1432,7 @@ export async function updateJobFieldsDirect({
     resolvedClient: sbCtx.clientName,
     effectiveClient: reconcRes.job?.customer_name || effectiveClient,
     effectiveJobName: reconcRes.job?.job_name || effectiveJobName,
+    ...(crmOverrideUsed ? { crmOverrideUsed: true } : {}),
   };
 }
 

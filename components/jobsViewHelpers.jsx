@@ -1357,10 +1357,13 @@ export function AutoResizeTextarea({
   placeholder,
   isDirty,
   isSearchMatch = false,
+  disabled = false,
+  readOnly = false,
   style = {},
   ...props
 }) {
   const textareaRef = useRef(null);
+  const isLocked = Boolean(disabled || readOnly);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -1385,7 +1388,10 @@ export function AutoResizeTextarea({
       ref={textareaRef}
       value={value}
       rows={1}
+      disabled={disabled}
+      readOnly={readOnly}
       onChange={(e) => {
+        if (isLocked) return;
         if (onChange) onChange(e);
         e.target.style.height = "auto";
         e.target.style.height = `${Math.max(26, e.target.scrollHeight)}px`;
@@ -1417,9 +1423,11 @@ export function AutoResizeTextarea({
         display: "block",
         minHeight: "26px",
         fieldSizing: "content",
+        ...(isLocked ? { cursor: "not-allowed" } : {}),
         ...style
       }}
       onFocus={(e) => {
+        if (isLocked) return;
         e.target.style.background = "#ffffff";
         e.target.style.borderColor = "#3b82f6";
       }}

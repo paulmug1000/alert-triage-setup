@@ -1729,6 +1729,8 @@ export async function markPipelineAlreadyConfirmedDirect({
   endClientName = "",
   jobName = "",
   updates = [],
+  isSysAdmin = false,
+  crmOverride = false,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
@@ -1748,6 +1750,7 @@ export async function markPipelineAlreadyConfirmedDirect({
   if (!job?.id || job.tab_type !== "pipeline") return { handled: false };
 
   // CRM Pipeline guard using virtual KeyInfo!Q8:Q9
+  let crmOverrideUsed = false;
   const parentProjectCode = String(job.project_code || "").trim();
   if (parentProjectCode) {
     const { data: kiGrid } = await getLiveClientTabGrid_(sbCtx, "KeyInfo").catch(() => ({ data: null }));
@@ -1755,10 +1758,14 @@ export async function markPipelineAlreadyConfirmedDirect({
     const crmTool = String(kiRows[7]?.[16] ?? "None").trim() || "None";
     const crmDrives = String(kiRows[8]?.[16] ?? "NA").trim() || "NA";
     if (hasActiveCrmIntegration(crmTool) && isCrmDrivenTab("pipeline", crmDrives)) {
-      throw Object.assign(
-        new Error(`Cannot manually confirm a CRM pipeline deal. Please update the deal status directly in ${getCrmDisplayName(crmTool)}.`),
-        { statusCode: 400 }
-      );
+      if (isSysAdmin && crmOverride) {
+        crmOverrideUsed = true;
+      } else {
+        throw Object.assign(
+          new Error(`Cannot manually confirm a CRM pipeline deal. Please update the deal status directly in ${getCrmDisplayName(crmTool)}.`),
+          { statusCode: 400 }
+        );
+      }
     }
   }
 
@@ -1827,6 +1834,7 @@ export async function markPipelineAlreadyConfirmedDirect({
     jobUuid: reconcRes.job.id,
     clientName: sbCtx.clientName,
     masterSheetId: sbCtx.masterSheetId,
+    ...(crmOverrideUsed ? { crmOverrideUsed: true } : {}),
   };
 }
 

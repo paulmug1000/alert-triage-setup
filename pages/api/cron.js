@@ -32,6 +32,8 @@ const TEN_MIN_HOUSEKEEPING_KEY = "pulse:cron:ten_min_housekeeping_last";
 const PARITY_MONITOR_CRON_LAST_KEY = "pulse:cron:parity_monitor_last";
 const PARITY_MONITOR_INFLIGHT_KEY = "pulse:cron:parity_monitor_inflight";
 const PARITY_MONITOR_RETRY_COOLDOWN_KEY = "pulse:cron:parity_monitor_retry_cooldown";
+const MASTER_SYNC_INFLIGHT_KEY = "pulse:cron:master_sync_inflight";
+const SHEET_BRIDGE_INFLIGHT_KEY = "pulse:cron:sheet_bridge_inflight";
 const INTEGRITY_CHECK_CRON_LAST_KEY = "pulse:cron:integrity_check_last";
 const INTEGRITY_CHECK_INFLIGHT_KEY = "pulse:cron:integrity_check_inflight";
 const PHASE9_BURNIN_CRON_LAST_KEY = "pulse:cron:phase9_burnin_last";
@@ -178,6 +180,10 @@ export default async function handler(req, res) {
   if (onlyMasterSync) {
     const isolatedMasterSyncTask = (async () => {
       try {
+        await ensureRedisConnected().catch(() => { });
+        if (redisClient?.isOpen) {
+          await redisClient.set(MASTER_SYNC_INFLIGHT_KEY, new Date().toISOString(), { EX: 180 }).catch(() => { });
+        }
         console.log("CRON (isolated): Checking and dispatching due native master syncs across all tenants...");
         const syncDispatchRes = await dispatchDueNativeMasterSyncs({
           baseUrl,
@@ -188,6 +194,11 @@ export default async function handler(req, res) {
         console.log(`CRON (isolated): Completed dispatch of ${syncDispatchRes.dispatched} native sync sequence(s).`);
       } catch (syncErr) {
         console.error("❌ CRON (isolated master sync) failed:", syncErr.message);
+      } finally {
+        await ensureRedisConnected().catch(() => { });
+        if (redisClient?.isOpen) {
+          await redisClient.del(MASTER_SYNC_INFLIGHT_KEY).catch(() => { });
+        }
       }
     })();
     waitUntil(isolatedMasterSyncTask);
@@ -197,12 +208,21 @@ export default async function handler(req, res) {
   if (onlySheetBridge) {
     const isolatedBridgeTask = (async () => {
       try {
+        await ensureRedisConnected().catch(() => { });
+        if (redisClient?.isOpen) {
+          await redisClient.set(SHEET_BRIDGE_INFLIGHT_KEY, new Date().toISOString(), { EX: 180 }).catch(() => { });
+        }
         const bridgeRes = await runScheduledSheetBridgeSweep();
         if (bridgeRes?.checked > 0) {
           console.log(`CRON (isolated): Checked ${bridgeRes.checked} synced client sheet bridge(s) (${bridgeRes.synced} synced).`);
         }
       } catch (bridgeErr) {
         console.warn("⚠️ CRON (isolated sheet bridge) warning:", bridgeErr.message);
+      } finally {
+        await ensureRedisConnected().catch(() => { });
+        if (redisClient?.isOpen) {
+          await redisClient.del(SHEET_BRIDGE_INFLIGHT_KEY).catch(() => { });
+        }
       }
     })();
     waitUntil(isolatedBridgeTask);
@@ -263,6 +283,7 @@ export default async function handler(req, res) {
 
   // Run the pipeline in the background using Vercel Pro waitUntil
   const backgroundTask = (async () => {
+    const cronStartMs = Date.now();
     console.log(`\n🕐 CRON (${triggerSource}): Starting background triage pipeline via runBackgroundTriageRefresh...`);
     try {
       // Record webhook reception in Supabase system_config if configured
@@ -447,85 +468,6 @@ export default async function handler(req, res) {
         }
       } catch (actErr) {
         console.warn("⚠️ CRON: Non-fatal error refreshing activity feed:", actErr.message);
-      }
-
-      // Run hourly Dashboard + Year0Data + Cashflow + Zero-Grid health/parity check across active clients
-      try {
-        if (!redisClient?.isOpen) await redisClient.connect().catch(() => { });
-        const forceParityCheck = Boolean(req.body?.forceParityCheck === true || req.query?.forceParityCheck === "true");
-        let shouldRunParityCheck = forceParityCheck;
-        if (!shouldRunParityCheck) {
-          if (redisClient?.isOpen) {
-            const [lastParityRun, retryCooldown] = await Promise.all([
-              redisClient.get(PARITY_MONITOR_CRON_LAST_KEY).catch(() => null),
-              redisClient.get(PARITY_MONITOR_RETRY_COOLDOWN_KEY).catch(() => null),
-            ]);
-            shouldRunParityCheck = !lastParityRun && !retryCooldown;
-          } else {
-            shouldRunParityCheck = true;
-          }
-        }
-        if (shouldRunParityCheck) {
-          let inflightAcquired = true;
-          if (redisClient?.isOpen && !forceParityCheck) {
-            const lockRes = await redisClient
-              .set(PARITY_MONITOR_INFLIGHT_KEY, new Date().toISOString(), { NX: true, EX: 300 })
-              .catch(() => null);
-            inflightAcquired = lockRes === "OK";
-          }
-          if (inflightAcquired) {
-            let dispatchedIsolated = false;
-            try {
-              const dispatchRes = await fetch(`${baseUrl}/api/cron?onlyParityMonitor=true`, {
-                method: "POST",
-                headers: cronHeaders,
-                redirect: "manual",
-                body: JSON.stringify({ onlyParityMonitor: true, secret: cronSecret }),
-              });
-              if (dispatchRes && dispatchRes.ok) {
-                dispatchedIsolated = true;
-                console.log("CRON: Dispatched isolated hourly health & parity monitor invocation.");
-              } else {
-                console.warn(`⚠️ CRON: Isolated parity dispatch returned HTTP ${dispatchRes?.status}; falling back inline.`);
-              }
-            } catch (dispErr) {
-              console.warn(`⚠️ CRON: Isolated parity self-dispatch failed (${dispErr.message}); falling back inline.`);
-            }
-            if (!dispatchedIsolated) {
-              try {
-                const parityRes = await checkAndNotifyClientParity({
-                  triggerSource: "cron_fallback",
-                  baseUrl,
-                  cronSecret,
-                  bypassToken,
-                });
-                if (redisClient?.isOpen) {
-                  await redisClient
-                    .set(PARITY_MONITOR_CRON_LAST_KEY, new Date().toISOString(), { EX: 3300 })
-                    .catch(() => { });
-                }
-                console.log(
-                  `CRON: Parity monitor checked ${parityRes?.clientsChecked || 0} client(s) (mismatches=${parityRes?.mismatchClientsCount || 0}, errors=${parityRes?.errorClientsCount || 0}, emailed=${Boolean(parityRes?.emailed)}).`
-                );
-              } catch (inlineErr) {
-                if (redisClient?.isOpen) {
-                  await redisClient
-                    .set(PARITY_MONITOR_RETRY_COOLDOWN_KEY, new Date().toISOString(), { EX: 900 })
-                    .catch(() => { });
-                }
-                throw inlineErr;
-              } finally {
-                if (redisClient?.isOpen) {
-                  await redisClient.del(PARITY_MONITOR_INFLIGHT_KEY).catch(() => { });
-                }
-              }
-            }
-          } else {
-            console.log("⏭️ CRON: Hourly parity monitor already in-flight; skipping overlapping trigger.");
-          }
-        }
-      } catch (parityErr) {
-        console.warn("⚠️ CRON: Non-fatal error in hourly parity monitor:", parityErr.message);
       }
 
       // Run hourly Supabase integrity telemetry check in an isolated Lambda (once per 55m)
@@ -944,6 +886,121 @@ export default async function handler(req, res) {
         }
       } catch (extErr) {
         console.warn("⚠️ CRON: Non-fatal error in external Google Sheet links sync:", extErr.message);
+      }
+
+      // Run hourly Dashboard + Year0Data + Cashflow + Zero-Grid health/parity check LAST, after waiting
+      // for the 10-minute automators and sheet bridges to settle into a quiet window.
+      try {
+        if (!redisClient?.isOpen) await redisClient.connect().catch(() => { });
+        const forceParityCheck = Boolean(req.body?.forceParityCheck === true || req.query?.forceParityCheck === "true");
+        let shouldRunParityCheck = forceParityCheck;
+        if (!shouldRunParityCheck) {
+          if (redisClient?.isOpen) {
+            const [lastParityRun, retryCooldown] = await Promise.all([
+              redisClient.get(PARITY_MONITOR_CRON_LAST_KEY).catch(() => null),
+              redisClient.get(PARITY_MONITOR_RETRY_COOLDOWN_KEY).catch(() => null),
+            ]);
+            shouldRunParityCheck = !lastParityRun && !retryCooldown;
+          } else {
+            shouldRunParityCheck = true;
+          }
+        }
+        if (shouldRunParityCheck) {
+          let inflightAcquired = true;
+          if (redisClient?.isOpen && !forceParityCheck) {
+            const lockRes = await redisClient
+              .set(PARITY_MONITOR_INFLIGHT_KEY, new Date().toISOString(), { NX: true, EX: 480 })
+              .catch(() => null);
+            inflightAcquired = lockRes === "OK";
+          }
+          if (inflightAcquired) {
+            if (!forceParityCheck) {
+              const maxWaitCutoffMs = cronStartMs + 195_000;
+              const minElapsedAfterStartMs = 45_000;
+              const sbSettle = getSupabaseAdmin();
+              while (Date.now() < maxWaitCutoffMs) {
+                const elapsedMs = Date.now() - cronStartMs;
+                const [syncActive, bridgeActive, activeSchedRes] = await Promise.all([
+                  redisClient?.isOpen ? redisClient.get(MASTER_SYNC_INFLIGHT_KEY).catch(() => null) : Promise.resolve(null),
+                  redisClient?.isOpen ? redisClient.get(SHEET_BRIDGE_INFLIGHT_KEY).catch(() => null) : Promise.resolve(null),
+                  sbSettle
+                    ? Promise.resolve(sbSettle.from("sync_schedules").select("client_name, flags")).catch(() => ({ data: [] }))
+                    : Promise.resolve({ data: [] }),
+                ]);
+                const nowPollMs = Date.now();
+                const hasActiveTenantSeq = (activeSchedRes?.data || []).some((row) => {
+                  const since = row?.flags?.in_flight_since;
+                  if (!since) return false;
+                  const ms = Date.parse(String(since));
+                  return Number.isFinite(ms) && nowPollMs - ms >= 0 && nowPollMs - ms <= 300_000;
+                });
+                if (elapsedMs >= minElapsedAfterStartMs && !syncActive && !bridgeActive && !hasActiveTenantSeq) {
+                  break;
+                }
+                const sleepMs = Math.min(8000, Math.max(500, maxWaitCutoffMs - Date.now()));
+                if (sleepMs <= 0) break;
+                await new Promise((resolve) => setTimeout(resolve, sleepMs));
+              }
+              if (Date.now() < maxWaitCutoffMs - 15_000) {
+                await new Promise((resolve) => setTimeout(resolve, 12_000));
+              }
+              console.log(
+                `CRON: Automators & sheet bridge settled after ${Math.round((Date.now() - cronStartMs) / 1000)}s; dispatching isolated hourly parity monitor.`
+              );
+            }
+
+            let dispatchedIsolated = false;
+            try {
+              const dispatchRes = await fetch(`${baseUrl}/api/cron?onlyParityMonitor=true`, {
+                method: "POST",
+                headers: cronHeaders,
+                redirect: "manual",
+                body: JSON.stringify({ onlyParityMonitor: true, secret: cronSecret }),
+              });
+              if (dispatchRes && dispatchRes.ok) {
+                dispatchedIsolated = true;
+                console.log("CRON: Dispatched isolated hourly health & parity monitor invocation.");
+              } else {
+                console.warn(`⚠️ CRON: Isolated parity dispatch returned HTTP ${dispatchRes?.status}; falling back inline.`);
+              }
+            } catch (dispErr) {
+              console.warn(`⚠️ CRON: Isolated parity self-dispatch failed (${dispErr.message}); falling back inline.`);
+            }
+            if (!dispatchedIsolated) {
+              try {
+                const parityRes = await checkAndNotifyClientParity({
+                  triggerSource: "cron_fallback",
+                  baseUrl,
+                  cronSecret,
+                  bypassToken,
+                });
+                if (redisClient?.isOpen) {
+                  await redisClient
+                    .set(PARITY_MONITOR_CRON_LAST_KEY, new Date().toISOString(), { EX: 3300 })
+                    .catch(() => { });
+                }
+                console.log(
+                  `CRON: Parity monitor checked ${parityRes?.clientsChecked || 0} client(s) (mismatches=${parityRes?.mismatchClientsCount || 0}, errors=${parityRes?.errorClientsCount || 0}, emailed=${Boolean(parityRes?.emailed)}).`
+                );
+              } catch (inlineErr) {
+                if (redisClient?.isOpen) {
+                  await redisClient
+                    .set(PARITY_MONITOR_RETRY_COOLDOWN_KEY, new Date().toISOString(), { EX: 900 })
+                    .catch(() => { });
+                }
+                throw inlineErr;
+              } finally {
+                if (redisClient?.isOpen) {
+                  await redisClient.del(PARITY_MONITOR_INFLIGHT_KEY).catch(() => { });
+                }
+              }
+            }
+          } else {
+            console.log("⏭️ CRON: Hourly parity monitor already in-flight; skipping overlapping trigger.");
+          }
+        }
+      } catch (parityErr) {
+        console.warn("⚠️ CRON: Non-fatal error in hourly parity monitor:", parityErr.message);
       }
 
       console.log(`✅ CRON: Pipeline complete`);

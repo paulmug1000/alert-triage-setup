@@ -5424,6 +5424,51 @@ function scanPureSupabaseHeadlineTabs_(dashVals = [], year0Vals = [], cashVals =
   return { dashDiffs, cashDiffs };
 }
 
+function parseBridgeTimestampMs_(val) {
+  if (!val) return NaN;
+  const ms = Date.parse(String(val));
+  return Number.isFinite(ms) ? ms : NaN;
+}
+
+/**
+ * Detects whether a bridged client is currently mid-sync or has recent Supabase
+ * changes waiting for the 10-minute outbound bridge push, so transient read-before-push
+ * lags are not treated as true parity drifts.
+ */
+export function computeSheetBridgePendingSync_({
+  nowMs = Date.now(),
+  bridgeState = null,
+  latestSourceMs = 0,
+  scheduleRow = null,
+} = {}) {
+  const lastError = String(bridgeState?.lastError || "").trim();
+  if (lastError) return false;
+
+  const lastOutboundMs = parseBridgeTimestampMs_(bridgeState?.lastOutboundAt);
+  const inFlightMs = parseBridgeTimestampMs_(scheduleRow?.flags?.in_flight_since);
+  const inFlightActive =
+    Number.isFinite(inFlightMs) && nowMs - inFlightMs >= 0 && nowMs - inFlightMs <= 10 * 60_000;
+
+  const latestSyncMs = Math.max(
+    parseBridgeTimestampMs_(scheduleRow?.last_inv_run) || 0,
+    parseBridgeTimestampMs_(scheduleRow?.last_crm_run) || 0,
+    parseBridgeTimestampMs_(scheduleRow?.last_exp_run) || 0
+  );
+  const recentSyncPendingBridge =
+    latestSyncMs > 0 &&
+    nowMs - latestSyncMs >= 0 &&
+    nowMs - latestSyncMs <= 3 * 60_000 &&
+    (!Number.isFinite(lastOutboundMs) || lastOutboundMs < latestSyncMs);
+
+  const sourceNewerThanOutbound =
+    Number.isFinite(latestSourceMs) &&
+    latestSourceMs > 0 &&
+    nowMs - latestSourceMs <= 25 * 60_000 &&
+    (!Number.isFinite(lastOutboundMs) || latestSourceMs > lastOutboundMs + 10_000);
+
+  return Boolean(inFlightActive || recentSyncPendingBridge || sourceNewerThanOutbound);
+}
+
 /**
  * Verifies live Google Sheet `Dashboard`, `Year0Data`, and `Cash` parity against Supabase
  * across active bridged clients (and internal consistency for pure-Supabase clients when requested).
@@ -5551,6 +5596,7 @@ export async function verifyBridgedClientsParity({
               driveVersion: "",
               lastSyncedDriveVersion: "",
               driveInSync: true,
+              bridgePendingSync: false,
               matched: !st.lastError && totalMismatchCount === 0,
               lastError: String(st.lastError || ""),
               lastSummary: String(st.lastSummary || ""),
@@ -5629,12 +5675,41 @@ export async function verifyBridgedClientsParity({
           const driveInSync = Boolean(!liveVer || liveVer === lastSynced || liveVer === lastPulse);
           const totalMismatchCount = dashDiffs.length + cashDiffs.length;
 
+          let bridgePendingSync = false;
+          if (totalMismatchCount > 0) {
+            const [latestSourceMs, schedRes, freshClientRes] = await Promise.all([
+              getLatestBridgeSourceUpdatedAtMs_(supabase, ctx).catch(() => 0),
+              Promise.resolve(
+                supabase
+                  .from("sync_schedules")
+                  .select("flags, last_inv_run, last_crm_run, last_exp_run")
+                  .eq("client_name", c.client_name)
+                  .maybeSingle()
+              ).catch(() => ({ data: null })),
+              Promise.resolve(
+                supabase
+                  .from("clients")
+                  .select("metadata")
+                  .eq("id", c.id)
+                  .maybeSingle()
+              ).catch(() => ({ data: null })),
+            ]);
+            const freshBridgeState = freshClientRes?.data?.metadata?.sheet_bridge_state || st;
+            bridgePendingSync = computeSheetBridgePendingSync_({
+              nowMs: Date.now(),
+              bridgeState: freshBridgeState,
+              latestSourceMs,
+              scheduleRow: schedRes?.data || null,
+            });
+          }
+
           return {
             clientName: c.client_name,
             bridgeMode,
             driveVersion: liveVer,
             lastSyncedDriveVersion: lastSynced,
             driveInSync,
+            bridgePendingSync,
             matched: !st.lastError && totalMismatchCount === 0,
             lastError: String(st.lastError || ""),
             lastSummary: String(st.lastSummary || ""),
@@ -5652,6 +5727,7 @@ export async function verifyBridgedClientsParity({
             driveVersion: "",
             lastSyncedDriveVersion: lastSynced,
             driveInSync: false,
+            bridgePendingSync: false,
             matched: false,
             lastError: String(st.lastError || ""),
             lastSummary: String(st.lastSummary || ""),

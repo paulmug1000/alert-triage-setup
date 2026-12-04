@@ -9,6 +9,7 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
   const auth = useAuth();
   const isSysAdmin = Boolean(!auth?.user?.isReadOnly && (auth?.user?.isAdmin || auth?.user?.role === "Admin"));
   const { jobRow } = editSplit;
+  const crmOverride = Boolean(editSplit?.crmOverride);
   const canEnableSplit = allowEnableSplit !== undefined
     ? Boolean(allowEnableSplit)
     : (client?.splitEnabled !== undefined ? Boolean(client.splitEnabled) : true);
@@ -249,6 +250,7 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
           deferSheetWrite: true,
           updates,
           ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
+          ...(crmOverride ? { crmOverride: true } : {}),
         })
       });
       const data = await res.json().catch(() => ({}));

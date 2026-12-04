@@ -67,6 +67,7 @@ export default async function handler(req, res) {
   const { clientSheetId, clientName, pipelineRow, jobUuid } = req.body || {};
 
   const isPortalAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
+  const allowAdminCrmOverride = Boolean(isPortalAdmin && req.body?.crmOverride === true);
   const parsedPRow = parseInt(pipelineRow, 10);
   if (!clientSheetId || (!jobUuid && (isNaN(parsedPRow) || parsedPRow < 2))) {
     return res.status(400).json({
@@ -97,6 +98,7 @@ export default async function handler(req, res) {
       pipelineRow: !isNaN(parsedPRow) && parsedPRow >= 2 ? parsedPRow : null,
       jobUuid: jobUuid || null,
       isAdmin: isPortalAdmin,
+      crmOverride: allowAdminCrmOverride,
     });
     if (directConfRes?.handled) {
       if (!directConfRes.success) {
@@ -117,13 +119,14 @@ export default async function handler(req, res) {
           clientName: directConfRes.clientName || verifiedClientName || clientName || directConfRes.parentClient || "Client",
           category: "JOB",
           action: "JOB_CONFIRMED",
-          summary: `Confirmed job: "${directConfRes.parentJobName || "Job"}"${directConfRes.pipelineRow && directConfRes.confirmedRow ? ` (Pipeline row ${directConfRes.pipelineRow} → Confirmed row ${directConfRes.confirmedRow})` : ""}`,
+          summary: `Confirmed job: "${directConfRes.parentJobName || "Job"}"${directConfRes.pipelineRow && directConfRes.confirmedRow ? ` (Pipeline row ${directConfRes.pipelineRow} → Confirmed row ${directConfRes.confirmedRow})` : ""}${directConfRes.crmOverrideUsed ? " (admin CRM override)" : ""}`,
           details: {
             jobName: directConfRes.parentJobName,
             client: directConfRes.parentClient,
             pipelineRow: directConfRes.pipelineRow,
             confirmedRow: directConfRes.confirmedRow,
             childRowsCount: (directConfRes.childRows || []).length,
+            ...(directConfRes.crmOverrideUsed ? { adminCrmOverride: true } : {}),
           },
           user: sessionUser.name || sessionUser.email,
         }).catch((logErr) => console.warn("⚠️ Failed to log confirm-job activity:", logErr.message));
@@ -218,7 +221,8 @@ export default async function handler(req, res) {
       throw new Error(`Pipeline row ${pRow} does not contain client or job name`);
     }
 
-    // Guard: Prevent manual promotion of CRM-originated pipeline deals
+    // Guard: Prevent manual promotion of CRM-originated pipeline deals (unless unlocked by admin)
+    let legacyCrmOverrideUsed = false;
     const parentProjectCode = String(parentData[2] ?? "").trim();
     if (parentProjectCode) {
       let crmTool = "None";
@@ -249,10 +253,14 @@ export default async function handler(req, res) {
       }
 
       if (hasActiveCrmIntegration(crmTool) && isCrmDrivenTab("pipeline", crmDrives)) {
-        return res.status(400).json({
-          success: false,
-          error: `Cannot manually promote a CRM pipeline deal. Please update the deal status directly in ${getCrmDisplayName(crmTool)}.`,
-        });
+        if (allowAdminCrmOverride) {
+          legacyCrmOverrideUsed = true;
+        } else {
+          return res.status(400).json({
+            success: false,
+            error: `Cannot manually promote a CRM pipeline deal. Please update the deal status directly in ${getCrmDisplayName(crmTool)}.`,
+          });
+        }
       }
     }
 
@@ -762,13 +770,14 @@ export default async function handler(req, res) {
       clientName: verifiedClientName || clientName || parentClient || "Client",
       category: "JOB",
       action: "JOB_CONFIRMED",
-      summary: `Confirmed job: "${parentJobName || "Job"}" (Pipeline row ${pRow} → Confirmed row ${targetParentRow})`,
+      summary: `Confirmed job: "${parentJobName || "Job"}" (Pipeline row ${pRow} → Confirmed row ${targetParentRow})${legacyCrmOverrideUsed ? " (admin CRM override)" : ""}`,
       details: {
         jobName: parentJobName,
         client: parentClient,
         pipelineRow: pRow,
         confirmedRow: targetParentRow,
-        childRowsCount: childRows.length
+        childRowsCount: childRows.length,
+        ...(legacyCrmOverrideUsed ? { adminCrmOverride: true } : {}),
       },
       user: sessionUser.name || sessionUser.email
     }).catch((logErr) => console.warn("⚠️ Failed to log confirm-job activity:", logErr.message));

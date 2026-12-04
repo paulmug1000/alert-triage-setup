@@ -2319,6 +2319,147 @@ export async function recordParityMonitorTelemetry_(sb, patch = {}) {
   }
 }
 
+function extractParityMismatchTabs_(rowOrEntry) {
+  const tabs = new Set();
+  const samples = Array.isArray(rowOrEntry?.sampleMismatches) ? rowOrEntry.sampleMismatches : [];
+  for (const m of samples) {
+    const t = String(m?.tab || "").trim();
+    if (t) tabs.add(t);
+  }
+  if (Number(rowOrEntry?.dashboardMismatchCount || 0) > 0) tabs.add("Dashboard");
+  if (Number(rowOrEntry?.cashMismatchCount || 0) > 0) tabs.add("Cash");
+  if (Number(rowOrEntry?.relationalMismatchCount || 0) > 0 && tabs.size === 0) tabs.add("Relational");
+  return [...tabs].sort();
+}
+
+function buildNotifiedParityEntry_(fp, nowIso, enrichedRow, curTabs) {
+  return {
+    fingerprint: fp,
+    notifiedAt: nowIso,
+    totalMismatchCount: enrichedRow.totalMismatchCount,
+    dashboardMismatchCount: enrichedRow.dashboardMismatchCount,
+    cashMismatchCount: enrichedRow.cashMismatchCount,
+    relationalMismatchCount: enrichedRow.relationalMismatchCount || 0,
+    tabs: curTabs,
+    sampleMismatches: enrichedRow.sampleMismatches || [],
+  };
+}
+
+/**
+ * Evaluates whether a parity mismatch should trigger an email on this tick or be
+ * debounced across consecutive hourly checks / suppressed during active bridge syncs.
+ */
+export function evaluateClientParityNotificationTransition_({
+  name = "",
+  enrichedRow = null,
+  fp = "",
+  anomalyDiffsCount = 0,
+  nowIso = new Date().toISOString(),
+  prevNotified = null,
+  prevPending = null,
+  requireConsecutiveRuns = 2,
+} = {}) {
+  const relMismatchCount = Number(enrichedRow?.relationalMismatchCount || 0);
+  const totalMismatchCount = Number(enrichedRow?.totalMismatchCount || 0);
+
+  if (
+    enrichedRow?.bridgePendingSync === true &&
+    !enrichedRow?.error &&
+    relMismatchCount === 0 &&
+    anomalyDiffsCount === 0
+  ) {
+    return {
+      shouldNotify: false,
+      nextNotified: prevNotified,
+      nextPending: prevPending,
+      suppressedByBridgePending: true,
+    };
+  }
+
+  if (totalMismatchCount <= 0) {
+    return {
+      shouldNotify: false,
+      nextNotified: null,
+      nextPending: null,
+      suppressedByBridgePending: false,
+    };
+  }
+
+  const curTabs = extractParityMismatchTabs_(enrichedRow);
+  const isImmediate =
+    name === "System (platform health)" ||
+    anomalyDiffsCount > 0 ||
+    Number(requireConsecutiveRuns) <= 1;
+
+  if (isImmediate) {
+    if (prevNotified?.fingerprint === fp) {
+      return {
+        shouldNotify: false,
+        nextNotified: prevNotified,
+        nextPending: null,
+        suppressedByBridgePending: false,
+      };
+    }
+    return {
+      shouldNotify: true,
+      nextNotified: buildNotifiedParityEntry_(fp, nowIso, enrichedRow, curTabs),
+      nextPending: null,
+      suppressedByBridgePending: false,
+    };
+  }
+
+  if (prevNotified?.fingerprint === fp) {
+    return {
+      shouldNotify: false,
+      nextNotified: prevNotified,
+      nextPending: null,
+      suppressedByBridgePending: false,
+    };
+  }
+
+  const prevPendingTabs = Array.isArray(prevPending?.tabs) ? prevPending.tabs : [];
+  const overlapsPending = Boolean(
+    prevPending && (prevPending.fingerprint === fp || curTabs.some((t) => prevPendingTabs.includes(t)))
+  );
+  const prevNotifiedTabs = prevNotified
+    ? Array.isArray(prevNotified.tabs)
+      ? prevNotified.tabs
+      : extractParityMismatchTabs_(prevNotified)
+    : [];
+  const overlapsNotified = Boolean(
+    prevNotified && curTabs.some((t) => prevNotifiedTabs.includes(t))
+  );
+
+  const nextCount = overlapsPending
+    ? (Number(prevPending.count) || 1) + 1
+    : overlapsNotified
+      ? 2
+      : 1;
+
+  if (nextCount >= Number(requireConsecutiveRuns)) {
+    return {
+      shouldNotify: true,
+      nextNotified: buildNotifiedParityEntry_(fp, nowIso, enrichedRow, curTabs),
+      nextPending: null,
+      suppressedByBridgePending: false,
+    };
+  }
+
+  return {
+    shouldNotify: false,
+    nextNotified: overlapsNotified ? prevNotified : null,
+    nextPending: {
+      count: nextCount,
+      firstSeenAt: prevPending?.firstSeenAt || nowIso,
+      lastSeenAt: nowIso,
+      fingerprint: fp,
+      tabs: curTabs,
+      totalMismatchCount,
+    },
+    suppressedByBridgePending: false,
+  };
+}
+
 /**
  * Runs the hourly Dashboard + Year0Data + Cashflow + Relational DB/API read parity check across all active clients
  * (both live Google Sheet bridge and pure-Supabase tenants) and emails Paul once per new disparity fingerprint.
@@ -2334,6 +2475,7 @@ export async function checkAndNotifyClientParity({
   baseUrl = "",
   cronSecret = "",
   bypassToken = "",
+  requireConsecutiveMismatchRuns = 2,
 } = {}) {
   const sb = getSupabaseAdmin();
   const shouldPersistState = persistState !== null ? Boolean(persistState) : !dryRunEmail;
@@ -2351,7 +2493,7 @@ export async function checkAndNotifyClientParity({
   }
 
   let report;
-  let prevState = { clients: {}, transientErrors: {}, baselines: {} };
+  let prevState = { clients: {}, pendingMismatches: {}, transientErrors: {}, baselines: {} };
   let evalResults = [];
   let finalMatchedClientsCount = 0;
   let finalMismatchClientsCount = 0;
@@ -2377,6 +2519,7 @@ export async function checkAndNotifyClientParity({
           prevState = {
             ...cfgRow.value,
             clients: { ...(cfgRow.value.clients || {}) },
+            pendingMismatches: { ...(cfgRow.value.pendingMismatches || {}) },
             transientErrors: { ...(cfgRow.value.transientErrors || {}) },
             baselines: { ...(cfgRow.value.baselines || {}) },
           };
@@ -2387,6 +2530,7 @@ export async function checkAndNotifyClientParity({
     }
 
     const nextClients = { ...(prevState.clients || {}) };
+    const nextPendingMismatches = { ...(prevState.pendingMismatches || {}) };
     const nextTransientErrors = { ...(prevState.transientErrors || {}) };
     const nextBaselines = { ...(prevState.baselines || {}) };
     newlyFlagged = [];
@@ -2466,11 +2610,13 @@ export async function checkAndNotifyClientParity({
       // Keep test clients (e.g. APPTEST) in telemetry, but never send production parity disparity emails for them.
       if (isTestParityClient(name)) {
         delete nextClients[name];
+        delete nextPendingMismatches[name];
         delete nextTransientErrors[name];
         continue;
       }
 
       if (enrichedRow.error) {
+        delete nextPendingMismatches[name];
         const failCount = (Number(nextTransientErrors[name]) || 0) + 1;
         nextTransientErrors[name] = failCount;
         // Only notify on persistent read failures (2+ consecutive hourly runs) to avoid single transient API blips
@@ -2490,22 +2636,29 @@ export async function checkAndNotifyClientParity({
 
       delete nextTransientErrors[name];
 
-      if ((enrichedRow.totalMismatchCount || 0) > 0) {
-        const fp = buildParityFingerprint_(enrichedRow);
-        if (nextClients[name]?.fingerprint !== fp) {
-          newlyFlagged.push(enrichedRow);
-          nextClients[name] = {
-            fingerprint: fp,
-            notifiedAt: nowIso,
-            totalMismatchCount: enrichedRow.totalMismatchCount,
-            dashboardMismatchCount: enrichedRow.dashboardMismatchCount,
-            cashMismatchCount: enrichedRow.cashMismatchCount,
-            relationalMismatchCount: enrichedRow.relationalMismatchCount || 0,
-            sampleMismatches: enrichedRow.sampleMismatches || [],
-          };
-        }
-      } else if (nextClients[name]) {
+      const fp = (enrichedRow.totalMismatchCount || 0) > 0 ? buildParityFingerprint_(enrichedRow) : "";
+      const transition = evaluateClientParityNotificationTransition_({
+        name,
+        enrichedRow,
+        fp,
+        anomalyDiffsCount: anomalyDiffs.length,
+        nowIso,
+        prevNotified: nextClients[name] || null,
+        prevPending: nextPendingMismatches[name] || null,
+        requireConsecutiveRuns: requireConsecutiveMismatchRuns,
+      });
+      if (transition.shouldNotify) {
+        newlyFlagged.push(enrichedRow);
+      }
+      if (transition.nextNotified) {
+        nextClients[name] = transition.nextNotified;
+      } else {
         delete nextClients[name];
+      }
+      if (transition.nextPending) {
+        nextPendingMismatches[name] = transition.nextPending;
+      } else {
+        delete nextPendingMismatches[name];
       }
     }
 
@@ -2528,6 +2681,7 @@ export async function checkAndNotifyClientParity({
             matchedClientsCount: finalMatchedClientsCount,
             mismatchClientsCount: finalMismatchClientsCount,
             clients: nextClients,
+            pendingMismatches: nextPendingMismatches,
             transientErrors: nextTransientErrors,
             baselines: nextBaselines,
           },

@@ -10,16 +10,21 @@ import RetainersEditModal from "./RetainersEditModal";
 import JobsNewJobModal from "./JobsNewJobModal";
 import ConvertVariableRetainerModal from "./ConvertVariableRetainerModal";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
+import CrmOverrideUnlockModal from "./CrmOverrideUnlockModal";
 import CellNoteModal from "./CellNoteModal";
 import ExternalSheetLinkModal from "./ExternalSheetLinkModal";
 const JobDetailModal = dynamic(() => import("./JobDetailModal"), { ssr: false });
 import { formatCurrency, toSheetDateFormat } from "./jobsViewHelpers";
+import { isCrmDeal, getCrmDisplayName } from "../utils/helpers";
 
 export function JobsViewTopModals({ ctx }) {
   const {
     applyDuplicateJob,
     applyRenewalJob,
     cellNoteModalConfig,
+    crmDrives,
+    crmTool,
+    crmUnlockPrompt,
     crmWarningPrompt,
     deleteJobMoveSearch,
     deletingJob,
@@ -30,6 +35,7 @@ export function JobsViewTopModals({ ctx }) {
     filterType,
     getJobKey,
     handleDeleteJobDirect,
+    handleConfirmUnlockCrmJob,
     handleMoveInvoicesThenDelete,
     handleSaveCellNote,
     hasAccountingIntegration,
@@ -51,6 +57,7 @@ export function JobsViewTopModals({ ctx }) {
     recentlyDeletedJobKeysRef,
     recentlyDeletedJobRowsRef,
     setCellNoteModalConfig,
+    setCrmUnlockPrompt,
     setCrmWarningPrompt,
     setDeleteJobMoveSearch,
     setDeletingJob,
@@ -304,6 +311,33 @@ export function JobsViewTopModals({ ctx }) {
                   </div>
                 )}
               </div>
+
+              {isCrmDeal(deletingJob, crmTool, crmDrives) && (
+                <div
+                  style={{
+                    background: "#fffbeb",
+                    border: "1px solid #fde68a",
+                    borderRadius: "8px",
+                    padding: "10px 12px",
+                    marginBottom: "14px",
+                    color: "#92400e",
+                    fontSize: "12px",
+                    lineHeight: "1.45",
+                    display: "flex",
+                    alignItems: "flex-start",
+                    gap: "8px",
+                  }}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#d97706" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, marginTop: "1px" }}>
+                    <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                    <line x1="12" y1="9" x2="12" y2="13" />
+                    <line x1="12" y1="17" x2="12.01" y2="17" />
+                  </svg>
+                  <span>
+                    <strong>Synced with {getCrmDisplayName(crmTool)}:</strong> Deleting this job removes it from PMA, but if the deal still exists in {getCrmDisplayName(crmTool)} it may be re-imported at the next sync.
+                  </span>
+                </div>
+              )}
 
               {deletingJobRealInvoices.length > 0 && (
                 <div style={{ background: "#fffbeb", border: "1px solid #fef3c7", borderRadius: "8px", padding: "12px 14px", marginBottom: "16px", fontSize: "12.5px" }}>
@@ -831,6 +865,15 @@ export function JobsViewTopModals({ ctx }) {
           </div>
         </div>
       )}
+
+      <CrmOverrideUnlockModal
+        isOpen={Boolean(crmUnlockPrompt)}
+        crmDisplayName={crmUnlockPrompt?.crmDisplayName || "CRM"}
+        jobLabel={crmUnlockPrompt?.jobLabel || ""}
+        isConfirmed={Boolean(crmUnlockPrompt?.isConfirmed)}
+        onCancel={() => setCrmUnlockPrompt(null)}
+        onConfirm={handleConfirmUnlockCrmJob}
+      />
 
     </>
   );

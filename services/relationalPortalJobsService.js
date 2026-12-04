@@ -1977,6 +1977,7 @@ export async function confirmPortalJobDirect({
   pipelineRow = null,
   jobUuid = null,
   isAdmin = false,
+  crmOverride = false,
 }) {
   if (!clientSheetId) return { handled: false };
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
@@ -2095,15 +2096,20 @@ export async function confirmPortalJobDirect({
     throw new Error(`Pipeline row ${pRow} does not contain client or job name`);
   }
 
+  let crmOverrideUsed = false;
   if (parentProjectCode) {
     const { crmTool, crmDrives } = readCrmConfigFromKeyInfoGrid_(keyInfoGrid);
     if (hasActiveCrmIntegration(crmTool) && isCrmDrivenTab("pipeline", crmDrives)) {
-      return {
-        handled: true,
-        statusCode: 400,
-        success: false,
-        error: `Cannot manually promote a CRM pipeline deal. Please update the deal status directly in ${getCrmDisplayName(crmTool)}.`,
-      };
+      if (isAdmin && crmOverride) {
+        crmOverrideUsed = true;
+      } else {
+        return {
+          handled: true,
+          statusCode: 400,
+          success: false,
+          error: `Cannot manually promote a CRM pipeline deal. Please update the deal status directly in ${getCrmDisplayName(crmTool)}.`,
+        };
+      }
     }
   }
 
@@ -2199,6 +2205,7 @@ export async function confirmPortalJobDirect({
       parentClient,
       parentJobName,
       pipelineRow: pRow,
+      ...(crmOverrideUsed ? { crmOverrideUsed: true } : {}),
     };
   }
 
@@ -2392,6 +2399,7 @@ export async function confirmPortalJobDirect({
     parentClient,
     parentJobName,
     pipelineRow: pRow,
+    ...(crmOverrideUsed ? { crmOverrideUsed: true } : {}),
   };
 }
 
@@ -2405,6 +2413,8 @@ export async function unconfirmPortalJobDirect({
   confirmedRow = null,
   jobUuid = null,
   likelihood = undefined,
+  isAdmin = false,
+  crmOverride = false,
 }) {
   if (!clientSheetId) return { handled: false };
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
@@ -2450,10 +2460,11 @@ export async function unconfirmPortalJobDirect({
     return { handled: false };
   }
 
-  const [invRes, expRes, perRes, confGridRes, pipeGridRes, allPipeJobs] = await Promise.all([
+  const [invRes, expRes, perRes, keyInfoRes, confGridRes, pipeGridRes, allPipeJobs] = await Promise.all([
     supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId).eq("job_id", confJob.id).order("slot_order", { ascending: true }),
     supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId).eq("job_id", confJob.id).order("slot_order", { ascending: true }),
     supabase.from("pulse_retainer_periods").select("*").eq("client_id", sbCtx.clientId).eq("job_id", confJob.id).order("period_index", { ascending: true }),
+    getLiveClientTabGrid_(sbCtx, "KeyInfo"),
     getLiveClientTabGrid_(sbCtx, "Confirmed"),
     getLiveClientTabGrid_(sbCtx, "Pipeline"),
     (async () => {
@@ -2474,6 +2485,24 @@ export async function unconfirmPortalJobDirect({
       return rows;
     })(),
   ]);
+
+  let crmOverrideUsed = false;
+  const confProjectCode = String(confJob.project_code ?? confJob.raw_scalars?.["2"] ?? "").trim();
+  if (confProjectCode) {
+    const { crmTool, crmDrives } = readCrmConfigFromKeyInfoGrid_(keyInfoRes?.data?.values_grid || []);
+    if (hasActiveCrmIntegration(crmTool) && isCrmDrivenTab("confirmed", crmDrives)) {
+      if (isAdmin && crmOverride) {
+        crmOverrideUsed = true;
+      } else {
+        return {
+          handled: true,
+          statusCode: 400,
+          success: false,
+          error: `Cannot manually move a CRM-synced job back to pipeline. Please update the deal status directly in ${getCrmDisplayName(crmTool)}.`,
+        };
+      }
+    }
+  }
 
   let confHeaderRow = confGridRes?.data?.values_grid?.[0] || [];
   let pipeHeaderRow = pipeGridRes?.data?.values_grid?.[0] || [];
@@ -2801,5 +2830,6 @@ export async function unconfirmPortalJobDirect({
     parentClient,
     parentJobName,
     confirmedRow: cRow,
+    ...(crmOverrideUsed ? { crmOverrideUsed: true } : {}),
   };
 }

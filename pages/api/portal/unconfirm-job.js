@@ -6,6 +6,9 @@ import { redisClient } from "../../../services/redisClient.js";
 import { memoryCache, invalidatePmaClientCache } from "../../../services/cacheService.js";
 import { logPulseActivity } from "../../../services/pulseLogger.js";
 import {
+  hasActiveCrmIntegration,
+  isCrmDrivenTab,
+  getCrmDisplayName,
   isPlaceholderInvoice,
   isPlaceholderExpense,
   isJobCostingStyle,
@@ -61,11 +64,13 @@ export default async function handler(req, res) {
 
   const { clientSheetId, clientName, confirmedRow, jobUuid } = req.body || {};
 
+  const isPortalAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
+  const allowAdminCrmOverride = Boolean(isPortalAdmin && req.body?.crmOverride === true);
   const parsedCRow = parseInt(confirmedRow, 10);
   if (!clientSheetId || (!jobUuid && (isNaN(parsedCRow) || parsedCRow < 2))) {
     return res.status(400).json({
       success: false,
-      error: sessionUser?.isAdmin ? "Valid clientSheetId and confirmedRow (>= 2) are required" : "Missing required job identifier.",
+      error: isPortalAdmin ? "Valid clientSheetId and confirmedRow (>= 2) are required" : "Missing required job identifier.",
     });
   }
 
@@ -78,7 +83,7 @@ export default async function handler(req, res) {
     if (!auth.authorized) {
       return res.status(auth.status || 403).json({
         success: false,
-        error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
+        error: isPortalAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
       });
     }
     const verifiedClientName = auth.clientName;
@@ -91,13 +96,15 @@ export default async function handler(req, res) {
       confirmedRow: !isNaN(parsedCRow) && parsedCRow >= 2 ? parsedCRow : null,
       jobUuid: jobUuid || null,
       likelihood: req.body?.likelihood,
+      isAdmin: isPortalAdmin,
+      crmOverride: allowAdminCrmOverride,
     });
     if (directUnconfRes?.handled) {
       if (!directUnconfRes.success) {
         const rawErr = directUnconfRes.error || "Failed to unconfirm job";
         return res.status(directUnconfRes.statusCode || 400).json({
           success: false,
-          error: sessionUser?.isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
+          error: isPortalAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
         });
       }
       didFlushImmediate = true;
@@ -110,13 +117,14 @@ export default async function handler(req, res) {
         clientName: directUnconfRes.clientName || verifiedClientName || clientName || directUnconfRes.parentClient || "Client",
         category: "JOB",
         action: "JOB_UNCONFIRMED",
-        summary: `Unconfirmed job: "${directUnconfRes.parentJobName || "Job"}"${directUnconfRes.confirmedRow && directUnconfRes.pipelineRow ? ` (Confirmed row ${directUnconfRes.confirmedRow} → Pipeline row ${directUnconfRes.pipelineRow})` : ""}`,
+        summary: `Unconfirmed job: "${directUnconfRes.parentJobName || "Job"}"${directUnconfRes.confirmedRow && directUnconfRes.pipelineRow ? ` (Confirmed row ${directUnconfRes.confirmedRow} → Pipeline row ${directUnconfRes.pipelineRow})` : ""}${directUnconfRes.crmOverrideUsed ? " (admin CRM override)" : ""}`,
         details: {
           jobName: directUnconfRes.parentJobName,
           client: directUnconfRes.parentClient,
           confirmedRow: directUnconfRes.confirmedRow,
           pipelineRow: directUnconfRes.pipelineRow,
           childRowsCount: (directUnconfRes.childRows || []).length,
+          ...(directUnconfRes.crmOverrideUsed ? { adminCrmOverride: true } : {}),
         },
         user: sessionUser.name || sessionUser.email,
       }).catch((logErr) => console.warn("⚠️ Failed to log unconfirm-job activity:", logErr.message));
@@ -202,6 +210,48 @@ export default async function handler(req, res) {
 
     if (!parentClient && !parentJobName) {
       throw new Error(`Confirmed row ${cRow} does not contain client or job name`);
+    }
+
+    // Guard: Prevent manual demotion of CRM-originated Confirmed jobs (unless unlocked by admin)
+    let legacyCrmOverrideUsed = false;
+    if (parentProjectCode) {
+      let crmTool = "None";
+      let crmDrives = "NA";
+      try {
+        const kiResp = await withRetry(() =>
+          sheets.spreadsheets.values.get({
+            spreadsheetId: clientSheetId,
+            range: "KeyInfo!Q8:Q9",
+            valueRenderOption: "FORMATTED_VALUE",
+          })
+        );
+        const kiRows = kiResp.data?.values || [];
+        if (kiRows[0]?.[0]) crmTool = String(kiRows[0][0]).trim();
+        if (kiRows[1]?.[0]) crmDrives = String(kiRows[1][0]).trim();
+      } catch (kiErr) {
+        if (redisClient?.isOpen && verifiedClientName) {
+          try {
+            const normKey = String(verifiedClientName).trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+            const rawCfg = await redisClient.get(`pulse:setup:${normKey}`);
+            if (rawCfg) {
+              const parsed = JSON.parse(rawCfg);
+              if (parsed.crmTool) crmTool = parsed.crmTool;
+              if (parsed.crmDrives) crmDrives = parsed.crmDrives;
+            }
+          } catch (e) { }
+        }
+      }
+
+      if (hasActiveCrmIntegration(crmTool) && isCrmDrivenTab("confirmed", crmDrives)) {
+        if (allowAdminCrmOverride) {
+          legacyCrmOverrideUsed = true;
+        } else {
+          return res.status(400).json({
+            success: false,
+            error: `Cannot manually move a CRM-synced job back to pipeline. Please update the deal status directly in ${getCrmDisplayName(crmTool)}.`,
+          });
+        }
+      }
     }
 
     // 3. Find child rows in Confirmed (from already-loaded window)
@@ -680,13 +730,14 @@ export default async function handler(req, res) {
       clientName: verifiedClientName || clientName || parentClient || "Client",
       category: "JOB",
       action: "JOB_UNCONFIRMED",
-      summary: `Unconfirmed job: "${parentJobName || "Job"}" (Confirmed row ${cRow} → Pipeline row ${pipelineRow})`,
+      summary: `Unconfirmed job: "${parentJobName || "Job"}" (Confirmed row ${cRow} → Pipeline row ${pipelineRow})${legacyCrmOverrideUsed ? " (admin CRM override)" : ""}`,
       details: {
         jobName: parentJobName,
         client: parentClient,
         confirmedRow: cRow,
         pipelineRow,
-        childRowsCount: confirmedChildRows.length
+        childRowsCount: confirmedChildRows.length,
+        ...(legacyCrmOverrideUsed ? { adminCrmOverride: true } : {}),
       },
       user: sessionUser.name || sessionUser.email
     }).catch((logErr) => console.warn("⚠️ Failed to log unconfirm-job activity:", logErr.message));

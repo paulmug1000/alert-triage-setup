@@ -10,6 +10,7 @@ import RetainerChangeSendDatesModal from "./RetainerChangeSendDatesModal";
 import ConvertVariableRetainerModal from "./ConvertVariableRetainerModal";
 import InvoiceCostMonthControl from "./InvoiceCostMonthControl";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
+import CrmOverrideUnlockModal from "./CrmOverrideUnlockModal";
 import { extractSplitMonths } from "../services/splitHelper";
 import CellNoteModal from "./CellNoteModal";
 import NoteIndicatorButton from "./NoteIndicatorButton";
@@ -233,6 +234,14 @@ export default function JobDetailModal({
   const isAdmin = propIsAdmin !== undefined
     ? Boolean(propIsAdmin)
     : Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
+  const isSysAdmin = Boolean(
+    !user?.isReadOnly &&
+    (user?.isAdmin || user?.role === "Admin") &&
+    (propIsAdmin === undefined || Boolean(propIsAdmin))
+  );
+  const [crmOverrideUnlocked, setCrmOverrideUnlocked] = useState(false);
+  const [showCrmUnlockModal, setShowCrmUnlockModal] = useState(false);
+  const prevUnlockTargetKeyRef = useRef("");
   const [crmTool, setCrmTool] = useState(() => target?.crmTool || target?.client?.crmTool || null);
   const [crmDrives, setCrmDrives] = useState(() => target?.crmDrives || target?.client?.crmDrives || null);
   const [splitEnabled, setSplitEnabled] = useState(() => Boolean(target?.splitEnabled ?? target?.client?.splitEnabled ?? false));
@@ -390,6 +399,9 @@ export default function JobDetailModal({
   useEffect(() => {
     if (!isOpen) {
       loadedTargetKeyRef.current = "";
+      prevUnlockTargetKeyRef.current = "";
+      setCrmOverrideUnlocked(false);
+      setShowCrmUnlockModal(false);
       setJob(null);
       setDraftEdits({});
       setError(null);
@@ -409,6 +421,11 @@ export default function JobDetailModal({
       endClientName: target?.endClientName || (typeof target?.client === "string" ? target.client : "") || "",
       projectCode: target?.projectCode || ""
     });
+    if (prevUnlockTargetKeyRef.current !== targetKey) {
+      prevUnlockTargetKeyRef.current = targetKey;
+      setCrmOverrideUnlocked(false);
+      setShowCrmUnlockModal(false);
+    }
     const isSilentRefresh = Boolean(
       reloadTrigger > 0 &&
       jobRef.current &&
@@ -581,13 +598,13 @@ export default function JobDetailModal({
   // Close on Escape key if no sub-modal is open
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if (e.key === "Escape" && isOpen && !invoicesEditSlot && !directCostsEditSlot && !jobsEditSplit && !assignModalType && !viewingInvoiceDetails) {
+      if (e.key === "Escape" && isOpen && !invoicesEditSlot && !directCostsEditSlot && !jobsEditSplit && !assignModalType && !viewingInvoiceDetails && !showCrmUnlockModal && !formulaOverridePrompt) {
         handleCloseModal();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, invoicesEditSlot, directCostsEditSlot, jobsEditSplit, assignModalType, viewingInvoiceDetails, handleCloseModal]);
+  }, [isOpen, invoicesEditSlot, directCostsEditSlot, jobsEditSplit, assignModalType, viewingInvoiceDetails, showCrmUnlockModal, formulaOverridePrompt, handleCloseModal]);
 
   // Initialize draft invoices from job.rows whenever job loads
   useEffect(() => {
@@ -653,10 +670,12 @@ export default function JobDetailModal({
     return false;
   }, [job, effectiveCrmTool, effectiveCrmDrives, tabName]);
 
-  const isReadOnly = Boolean(target?.isReadOnly);
-  const isJobLocked = Boolean(isReadOnly || isJobFromCrm);
+  const isReadOnly = Boolean(target?.isReadOnly || user?.isReadOnly);
+  const canUnlockCrm = Boolean(isSysAdmin && !isReadOnly && isJobFromCrm);
+  const isCrmUnlocked = Boolean(canUnlockCrm && crmOverrideUnlocked);
+  const isJobLocked = Boolean(isReadOnly || (isJobFromCrm && !isCrmUnlocked));
   const lockTooltip = isJobLocked
-    ? (isReadOnly ? "Read only view" : `Locked - syncing with ${crmDisplayName}`)
+    ? (isReadOnly ? "Read-only view" : `Locked — syncing with ${crmDisplayName}${canUnlockCrm ? ". Click Unlock to edit." : ""}`)
     : undefined;
 
   const lockedInputStyle = isJobLocked
@@ -721,6 +740,15 @@ export default function JobDetailModal({
   };
 
   const isDirty = Object.keys(draftEdits).length > 0 || invoicesModified;
+
+  const handleRelockCrmJob = () => {
+    const hasLockedDraft = Object.keys(draftEdits).some((k) => !(isConfirmed && k === "rechargedExpenses")) || invoicesModified;
+    if (hasLockedDraft) {
+      if (!window.confirm("Discard unsaved changes and re-lock this job?")) return;
+      handleDiscardChanges();
+    }
+    setCrmOverrideUnlocked(false);
+  };
 
   // Active values
   const clientVal = getJobFieldValue("client");
@@ -1388,6 +1416,7 @@ export default function JobDetailModal({
           updates,
           invoices: savedInvoicesModified ? activeDraftInvoices : undefined,
           ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
+          ...(isCrmUnlocked ? { crmOverride: true } : {}),
         })
       });
 
@@ -1996,16 +2025,17 @@ export default function JobDetailModal({
                 })()}
               </div>
 
-              {isJobFromCrm && (
+              {isJobFromCrm && !isCrmUnlocked && (
                 <div
                   style={{
                     display: "inline-flex",
                     alignItems: "center",
-                    gap: "6px",
+                    gap: "8px",
+                    flexWrap: "wrap",
                     fontSize: "12px",
                     color: "#475569",
                     background: "#f1f5f9",
-                    padding: "3px 9px",
+                    padding: "4px 10px",
                     borderRadius: "6px",
                     border: "1px solid #e2e8f0",
                     width: "fit-content",
@@ -2014,6 +2044,76 @@ export default function JobDetailModal({
                 >
                   <CrmSyncIcon size={13} color="#475569" strokeWidth={2.2} />
                   <span>This job is synced with {crmDisplayName || "CRM"} and core details are locked.</span>
+                  {canUnlockCrm && (
+                    <button
+                      type="button"
+                      onClick={() => setShowCrmUnlockModal(true)}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "5px",
+                        padding: "2px 9px",
+                        borderRadius: "5px",
+                        border: "1px solid #f59e0b",
+                        background: "#fffbeb",
+                        color: "#b45309",
+                        fontSize: "11.5px",
+                        fontWeight: "600",
+                        cursor: "pointer",
+                      }}
+                    >
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                        <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                        <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                      </svg>
+                      Unlock to edit
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {isJobFromCrm && isCrmUnlocked && (
+                <div
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "8px",
+                    flexWrap: "wrap",
+                    fontSize: "12px",
+                    color: "#92400e",
+                    background: "#fffbeb",
+                    padding: "4px 10px",
+                    borderRadius: "6px",
+                    border: "1px solid #fde68a",
+                    width: "fit-content",
+                    marginTop: "2px"
+                  }}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#d97706" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+                    <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                    <line x1="12" y1="9" x2="12" y2="13" />
+                    <line x1="12" y1="17" x2="12.01" y2="17" />
+                  </svg>
+                  <span>Admin override active: synced with {crmDisplayName || "CRM"}. Changes may be overwritten at the next sync.</span>
+                  <button
+                    type="button"
+                    onClick={handleRelockCrmJob}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "4px",
+                      padding: "2px 9px",
+                      borderRadius: "5px",
+                      border: "1px solid #d97706",
+                      background: "#ffffff",
+                      color: "#92400e",
+                      fontSize: "11.5px",
+                      fontWeight: "600",
+                      cursor: "pointer",
+                    }}
+                  >
+                    Re-lock
+                  </button>
                 </div>
               )}
             </div>
@@ -2708,6 +2808,11 @@ export default function JobDetailModal({
                             ...lockedInputStyle
                           }}
                         />
+                        {isJobFromCrm && isCrmUnlocked && (
+                          <div style={{ marginTop: "3px", fontSize: "10.5px", color: "#b45309", lineHeight: "1.25" }}>
+                            {crmDisplayName || "CRM"} deal ID — changing this may break sync matching.
+                          </div>
+                        )}
                       </div>
 
                       {/* Lead Source */}
@@ -2981,7 +3086,7 @@ export default function JobDetailModal({
                                     client: draftEdits.client !== undefined ? draftEdits.client : parentRow.client,
                                     jobName: draftEdits.jobName !== undefined ? draftEdits.jobName : parentRow.jobName,
                                   };
-                                  setJobsEditSplit({ jobRow: mergedJobRow, tabName });
+                                  setJobsEditSplit({ jobRow: mergedJobRow, tabName, crmOverride: isCrmUnlocked });
                                 }}
                                 style={{
                                   padding: "4px 9px", borderRadius: "5px", border: "1px solid #cbd5e1",
@@ -4466,6 +4571,18 @@ export default function JobDetailModal({
         onConfirm={() => {
           setFormulaOverridePrompt(null);
           handleSaveJob(true);
+        }}
+      />
+
+      <CrmOverrideUnlockModal
+        isOpen={Boolean(showCrmUnlockModal && canUnlockCrm)}
+        crmDisplayName={crmDisplayName || "CRM"}
+        jobLabel={[clientVal || job?.client, jobNameVal || job?.jobName].filter(Boolean).join(" · ")}
+        isConfirmed={isConfirmed}
+        onCancel={() => setShowCrmUnlockModal(false)}
+        onConfirm={() => {
+          setShowCrmUnlockModal(false);
+          setCrmOverrideUnlocked(true);
         }}
       />
 

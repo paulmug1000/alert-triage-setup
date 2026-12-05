@@ -68,6 +68,12 @@ import {
   isUnpaidPulseBillStatus_,
   isRealNonPlaceholderRef_,
 } from "./gasRuntime/masterFormulaEngine.js";
+import {
+  sanitizeCrmListRow_,
+  buildExistingPulseJobsByCode,
+  parseCrmSanitizerProps,
+  loadClientClosedMonthsMeta,
+} from "./crmDataSanitizer.js";
 import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
 
 if (typeof window !== "undefined") {
@@ -1729,6 +1735,8 @@ export function evaluateRelationalCrmDomain({
   crmCompSeed = [],
   crmMode = null,
   jobsByRow = new Map(),
+  closedMonthsMeta = null,
+  crmSanitizerContext = null,
 } = {}) {
   const b2Mode = String(crmMode || getCell(crmCompSeed, 1, 1) || "Pipeline").trim();
   const isConfMode = gsEq(b2Mode, "Confirmed");
@@ -1896,6 +1904,14 @@ export function evaluateRelationalCrmDomain({
     (a, b) => (a.sort_order ?? a.sheet_row_num ?? 0) - (b.sort_order ?? b.sheet_row_num ?? 0)
   );
   const date2050 = ymdToSerial(2050, 12, 31);
+  const inclRegex = buildSafeCommaOrRegex_(df2StatIncl);
+  const effSanitizerCtx = crmSanitizerContext || {
+    scriptProperties: masterBundle?.config?.script_properties || {},
+    parsedProps: parseCrmSanitizerProps(masterBundle?.config?.script_properties || {}),
+    existingPulseJobsByCode: buildExistingPulseJobsByCode({ confCalcsGrid, pipeCalcsGrid }),
+    closedMonthsMeta: closedMonthsMeta || null,
+    todaySerial: today,
+  };
   const abRows = [];
   const aoObjs = [];
   let crmLimitCount = 0;
@@ -1956,6 +1972,7 @@ export function evaluateRelationalCrmDomain({
     else J = "Retainer";
 
     let F = "";
+    let startWasDerivedByStatus = false;
     if (!isBlankCell(AG) || gsEq(f2Mode, "Actual OR by Status")) {
       if (gsEq(f2Mode, "Actual")) {
         const s = toSerialOrNull(AG);
@@ -1970,6 +1987,7 @@ export function evaluateRelationalCrmDomain({
             const ed = edateSerial(today, mOff);
             const eom = eomonthSerial(ed, -1);
             F = eom !== "" ? eom + 1 : "";
+            startWasDerivedByStatus = F !== "";
           }
         } else {
           F = toSerialOrNull(AG) ?? AG;
@@ -2020,8 +2038,23 @@ export function evaluateRelationalCrmDomain({
     const M = gsEq(m2Mode, "Mapped") ? lookupKeyInfo(AN, 22, 36, 4, 5) : AN;
     const N = AO;
 
+    const sanitized = sanitizeCrmListRow_({
+      rowValues: [A, B, C, D, E, F, G, H, I, J, K, L, M, N, AP],
+      rawStart: AG,
+      rawEnd: AH,
+      rawRevenue: AE,
+      rawDirectCosts: AF,
+      rawLikelihood: AI,
+      f2Mode,
+      g2Mode,
+      h2Mode,
+      startWasDerivedByStatus,
+      confirmedRule: { dd2ConfDef, inclRegex, dh2AndOr },
+      crmSanitizerContext: effSanitizerCtx,
+    });
+
     aoObjs.push({
-      cells: [A, B, C, D, E, F, G, H, I, J, K, L, M, N, AP],
+      cells: sanitized.cells,
       crmDealId: rec.id || null,
       matchedJobId: rec.matched_job_id || null,
     });
@@ -2033,7 +2066,6 @@ export function evaluateRelationalCrmDomain({
     .filter((o) => !isBlankCell(o.cells[5]) && !isBlankCell(o.cells[6]))
     .sort((a, b) => gsSortCompare(a.cells[sortCol0], b.cells[sortCol0], true));
 
-  const inclRegex = buildSafeCommaOrRegex_(df2StatIncl);
   const czObjs = caObjs.filter((o) => {
     const r = o.cells;
     const chLike = toNumOrNull(r[7]);
@@ -3005,6 +3037,9 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
   const outNotesRecon = inputsBundle ? reconstructRelationalTabFromBundle(inputsBundle, "OutgNotes") : null;
   const outgoingsGrid = outRecon ? compactGrid2D((outRecon.valuesGrid || []).slice(0, 295).map((r) => (r || []).slice(0, 50))) : [];
   const outgNotesGrid = outNotesRecon ? compactGrid2D((outNotesRecon.valuesGrid || []).slice(0, 112).map((r) => (r || []).slice(0, 48))) : [];
+  const closedMonthsMeta = needCrm
+    ? await loadClientClosedMonthsMeta(ctx, { keyInfoGrid }).catch(() => null)
+    : null;
 
   return {
     masterBundle,
@@ -3019,6 +3054,7 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
     outgNotesGrid,
     confirmedJobsByRow,
     jobsByRow,
+    closedMonthsMeta,
   };
 }
 
@@ -3095,6 +3131,7 @@ export async function serializeRelationalComparisonsBatch(
       crmCompSeed: loaded.seedTabs.CRMComp || [],
       crmMode: requestedCrmMode,
       jobsByRow: loaded.jobsByRow,
+      closedMonthsMeta: loaded.closedMonthsMeta,
     })
     : null;
 
@@ -3280,6 +3317,7 @@ export async function computeAndPersistRelationalDiscrepancies(
           crmCompSeed: loaded.seedTabs.CRMComp || [],
           crmMode: cleanMode,
           jobsByRow: loaded.jobsByRow,
+          closedMonthsMeta: loaded.closedMonthsMeta,
         });
         const rowsToWrite = buildDiscrepancyDomainWriteRows_(crmRes, computedAt);
         await replaceDomainDiscrepanciesRows_(supabase, ctx.clientId, "crm", cleanMode, rowsToWrite);
@@ -3571,6 +3609,7 @@ export async function verifyRelationalDiscrepanciesParity({
         crmCompSeed: loaded.seedTabs.CRMComp || [],
         crmMode: "Pipeline",
         jobsByRow: loaded.jobsByRow,
+        closedMonthsMeta: loaded.closedMonthsMeta,
       });
       const crmConfRes = evaluateRelationalCrmDomain({
         clientId: ctx.clientId,
@@ -3584,6 +3623,7 @@ export async function verifyRelationalDiscrepanciesParity({
         crmCompSeed: loaded.seedTabs.CRMComp || [],
         crmMode: "Confirmed",
         jobsByRow: loaded.jobsByRow,
+        closedMonthsMeta: loaded.closedMonthsMeta,
       });
 
       const [refPipe, refConf] = await Promise.all([

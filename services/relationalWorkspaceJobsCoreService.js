@@ -37,7 +37,12 @@ import { getToleranceValues } from "./sharedHelpers.js";
 import { splitEntityFormulasAndNotes, syncJobBridgeLayoutAfterDirectWrite } from "./phase8BridgeLayoutService.js";
 import { commitDirectRelationalProjectionToEngine_ } from "./masterEngineService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
-import { detectJobFormulaConflicts_, buildFormulaOverrideWarningResponse } from "./formulaOverrideHelper.js";
+import {
+  detectJobFormulaConflicts_,
+  buildFormulaOverrideWarningResponse,
+  resolveEffectiveJobWriteCol_,
+  shouldStampJobCostingFormulaCol_,
+} from "./formulaOverrideHelper.js";
 import {
   DANGEROUS_FORMULA_FN_RE,
   EXPENSE_SLOT_DEFS,
@@ -572,19 +577,29 @@ export async function updateJobFieldDirect({
     repackSlots: false,
     mutateProjectedGridFn: async ({ writeCell, valuesGrid, formulasGrid }) => {
       const isJobCosting = Boolean(job.is_job_costing) || isJobCostingStyle({ headers: valuesGrid?.[0] || [] });
-      let writeCol = targetCol;
-      if (isJobCosting && rowOffset === 0) {
-        if (targetCol === "AL") writeCol = "F";
-        else if (targetCol === "AM") writeCol = "G";
-        else if (targetCol === "AG") writeCol = "I";
-        else if (targetCol === "AH") writeCol = "K";
-      } else if (tabName === "Pipeline" && targetCol === "AN" && rowOffset === 0 && isJobCosting && isJobCostingColJLikelihoodFormula(job.custom_formulas?.["0:39"])) {
-        writeCol = "J";
-      }
+      const preEditValuesRow = Array.isArray(valuesGrid?.[1]) ? [...valuesGrid[1]] : [];
+      const preEditFormulasRow = Array.isArray(formulasGrid?.[1]) ? [...formulasGrid[1]] : [];
+      const isBlankNewRow = [32, 33, 37, 38].every((idx) => {
+        const fv = preEditFormulasRow[idx];
+        const vv = preEditValuesRow[idx];
+        return (
+          (fv === undefined || fv === null || String(fv).trim() === "") &&
+          (vv === undefined || vv === null || String(vv).trim() === "")
+        );
+      });
+      const { writeCol } = resolveEffectiveJobWriteCol_({
+        tabName,
+        colLetters: targetCol,
+        rowOffset,
+        job,
+        valuesRow: preEditValuesRow,
+        formulasRow: preEditFormulasRow,
+        isJobCosting,
+      });
       const writeVal = writeCol === "AN" || writeCol === "J" ? normalizeLikelihoodInput(safeValue) : safeValue;
       const hadExistingExplicitContractor =
-        String(valuesGrid?.[1]?.[10] ?? "").trim() !== "" &&
-        !(typeof formulasGrid?.[1]?.[10] === "string" && formulasGrid[1][10].trim().startsWith("="));
+        String(preEditValuesRow[10] ?? "").trim() !== "" &&
+        !(typeof preEditFormulasRow[10] === "string" && preEditFormulasRow[10].trim().startsWith("="));
       const hasExplicitContractorCosts = writeCol === "K"
         ? (String(safeValue || "").trim() !== "" && !isSafeValueFormula)
         : hadExistingExplicitContractor;
@@ -599,14 +614,27 @@ export async function updateJobFieldDirect({
       }
 
       if (isJobCosting && rowOffset === 0) {
+        const writtenColsParent = new Set([writeCol]);
         const jcFormulas = getJobCostingRowFormulasLetterMap(tabName, 2, {
           hasExplicitContractorCosts,
         });
         for (const [fCol, fStr] of Object.entries(jcFormulas)) {
-          if (fCol === writeCol) continue;
           if (["K", "AG", "AH", "AL", "AM", "M", "N", "O", "U", "AO"].includes(fCol)) {
             const fIdx = colLetterToNum(fCol) - 1;
-            if (fIdx >= 0) writeCell(1, fIdx, fStr);
+            if (
+              fIdx >= 0 &&
+              shouldStampJobCostingFormulaCol_({
+                tabName,
+                fCol,
+                fIdx,
+                writtenColsParent,
+                valuesRow: preEditValuesRow,
+                formulasRow: preEditFormulasRow,
+                isBlankNewRow,
+              })
+            ) {
+              writeCell(1, fIdx, fStr);
+            }
           }
         }
       }
@@ -1003,12 +1031,22 @@ export async function updateJobFieldsDirect({
   // Apply non-invoice updates onto projected job grid
   const applyInitialUpdatesOnGrid_ = (writeCell, valuesGrid, formulasGrid) => {
     const isJobCosting = Boolean(job.is_job_costing) || isJobCostingStyle({ headers: valuesGrid?.[0] || [] });
+    const preEditValuesRow = Array.isArray(valuesGrid?.[1]) ? [...valuesGrid[1]] : [];
+    const preEditFormulasRow = Array.isArray(formulasGrid?.[1]) ? [...formulasGrid[1]] : [];
+    const isBlankNewRow = [32, 33, 37, 38].every((idx) => {
+      const fv = preEditFormulasRow[idx];
+      const vv = preEditValuesRow[idx];
+      return (
+        (fv === undefined || fv === null || String(fv).trim() === "") &&
+        (vv === undefined || vv === null || String(vv).trim() === "")
+      );
+    });
     const touchedAnyParentMeta = { a: false, b: false, ai: false };
     const writtenColsParent = new Set();
     const childCount = Math.max(0, Number(job.sheet_child_row_count) || 0);
     const hadExistingExplicitContractor =
-      String(valuesGrid?.[1]?.[10] ?? "").trim() !== "" &&
-      !(typeof formulasGrid?.[1]?.[10] === "string" && formulasGrid[1][10].trim().startsWith("="));
+      String(preEditValuesRow[10] ?? "").trim() !== "" &&
+      !(typeof preEditFormulasRow[10] === "string" && preEditFormulasRow[10].trim().startsWith("="));
 
     for (const u of initialUpdates) {
       const colUp = u._coord.colLetters;
@@ -1029,22 +1067,15 @@ export async function updateJobFieldsDirect({
       } else if (colUp === "AN") {
         v = normalizeLikelihoodInput(v);
       }
-      let writeCol = colUp;
-      if (isJobCosting && rowOff === 0) {
-        if (colUp === "AL") writeCol = "F";
-        else if (colUp === "AM") writeCol = "G";
-        else if (colUp === "AG") writeCol = "I";
-        else if (colUp === "AH") writeCol = "K";
-      }
-      if (
-        tabName === "Pipeline" &&
-        colUp === "AN" &&
-        rowOff === 0 &&
-        isJobCosting &&
-        isJobCostingColJLikelihoodFormula(job.custom_formulas?.["0:39"])
-      ) {
-        writeCol = "J";
-      }
+      const { writeCol } = resolveEffectiveJobWriteCol_({
+        tabName,
+        colLetters: colUp,
+        rowOffset: rowOff,
+        job,
+        valuesRow: rowOff === 0 ? preEditValuesRow : null,
+        formulasRow: rowOff === 0 ? preEditFormulasRow : null,
+        isJobCosting,
+      });
       const writeColIdx0 = colLetterToNum(writeCol) - 1;
       const safeVal = sanitizeFormulaInput(v);
       writeCell(1 + rowOff, writeColIdx0, safeVal);
@@ -1063,17 +1094,29 @@ export async function updateJobFieldsDirect({
     }
 
     if (isJobCosting) {
-      const hasExplicitContractorCosts = costUpdate
-        ? (String(costUpdate.value || "").trim() !== "" && !(typeof costUpdate.value === "string" && costUpdate.value.trim().startsWith("=")))
+      const hasExplicitContractorCosts = writtenColsParent.has("K")
+        ? (String(costUpdate?.value ?? "").trim() !== "" && !(typeof costUpdate?.value === "string" && costUpdate.value.trim().startsWith("=")))
         : hadExistingExplicitContractor;
       const jcFormulas = getJobCostingRowFormulasLetterMap(tabName, 2, {
         hasExplicitContractorCosts,
       });
       for (const [fCol, fStr] of Object.entries(jcFormulas)) {
-        if (writtenColsParent.has(fCol)) continue;
         if (["K", "AG", "AH", "AL", "AM", "M", "N", "O", "U", "AO"].includes(fCol)) {
           const fIdx = colLetterToNum(fCol) - 1;
-          if (fIdx >= 0) writeCell(1, fIdx, fStr);
+          if (
+            fIdx >= 0 &&
+            shouldStampJobCostingFormulaCol_({
+              tabName,
+              fCol,
+              fIdx,
+              writtenColsParent,
+              valuesRow: preEditValuesRow,
+              formulasRow: preEditFormulasRow,
+              isBlankNewRow,
+            })
+          ) {
+            writeCell(1, fIdx, fStr);
+          }
         }
       }
     }

@@ -19,6 +19,7 @@
 import fs from "fs";
 import path from "path";
 import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
+import { DEFAULT_STALE_PUSH_DAYS, parseStalePushDays } from "../utils/helpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/tenantKeyInfoService.js must never run in browser code.");
@@ -783,6 +784,7 @@ export function extractTypedKeyInfoFromGrids({
         defaultDaysToPay: dca(52, "B") || "30",
         updateDaysToPayNewMonth: dca(47, "B") || "Yes",
         createInvoiceRowsRetainers: dca(48, "B") || "Yes",
+        stalePushDays: String(parseStalePushDays(automationConfig.invoices?.stalePushDays, DEFAULT_STALE_PUSH_DAYS)),
         discrepancies: {
           missingInvoice: dca(39, "B") || "Include",
           clientMismatch: dca(40, "B") || "Include",
@@ -801,6 +803,7 @@ export function extractTypedKeyInfoFromGrids({
         defaultRetainerExpenseDate: dca(106, "B") || "28",
         handlingMethod: dca(111, "H") || "Look for slot",
         monthTolerance: dca(111, "J") || "0",
+        stalePushDays: String(parseStalePushDays(automationConfig.expenses?.stalePushDays, DEFAULT_STALE_PUSH_DAYS)),
         discrepancies: {
           missingCost: dca(111, "B") || "Include",
           duplicateAppId: dca(112, "B") || "Ignore",

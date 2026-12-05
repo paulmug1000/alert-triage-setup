@@ -825,7 +825,7 @@ export function evaluateAutomationStatus_(alertType, category, clientMeta, detec
   let autoLastRun = 0;
   if (alertType.startsWith("invoice") || invoiceDependent.includes(alertType)) {
     autoLastRun = clientMeta.invAutoLastRunMs;
-  } else if (alertType.startsWith("crm") && alertType !== "crm_sync_blocked") {
+  } else if (alertType.startsWith("crm") && alertType !== "crm_sync_blocked" && alertType !== "crm_data_auto_corrected") {
     autoLastRun = clientMeta.crmAutoLastRunMs;
   } else if (alertType.startsWith("expense") || alertType === "contractorsDashboardDiscr" || alertType === "passThroughDashboardDiscr" || expenseDependent.includes(alertType)) {
     autoLastRun = clientMeta.expAutoLastRunMs;

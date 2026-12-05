@@ -1,3 +1,15 @@
+export const DEFAULT_STALE_PUSH_DAYS = 10;
+
+export function parseStalePushDays(raw, fallback = DEFAULT_STALE_PUSH_DAYS) {
+  if (raw === undefined || raw === null) return fallback;
+  const s = String(raw).trim().toLowerCase();
+  if (s === "") return fallback;
+  if (s === "0" || s === "off" || s === "none" || s === "no" || s === "disabled") return 0;
+  const n = parseInt(s, 10);
+  if (!Number.isFinite(n) || n < 0) return fallback;
+  return Math.min(90, Math.max(0, n));
+}
+
 export function stripCurrency(v) {
   if (v === null || v === undefined) return "";
   const s = String(v).trim();
@@ -637,6 +649,7 @@ export const PROACTIVE_TYPE_LABELS = {
   retainer_invoice: "Retainer invoice",
   crm_wipe: "CRM data wipe",
   crm_sync_blocked: "CRM sync paused",
+  crm_data_auto_corrected: "CRM data auto-corrected",
   revenue_mismatch: "Revenue / invoiced mismatch",
   direct_costs_mismatch: "Direct costs / expenses mismatch",
   pipeline_confirmed_overlap: "Pipeline / Confirmed overlap",
@@ -1318,7 +1331,7 @@ export function parseInfoAlertDetail(flagType, detail = "") {
   // 1. Stale Invoices
   if (flagType === "invoiceStaleUnsentChanges" || clean.includes("Stale Invoice")) {
     const res = { tab: "Confirmed" };
-    const confMatch = clean.match(/\[([A-Za-z]+)\]\s*(?:Stale Invoice\s*[-–:]\s*)?(?:Row\s*(\d+),\s*)?([^|]+)\|\s*(.+?),\s*Slot\s*(\d+):\s*(?:£([0-9.,]+)\s*[-–]\s*)?Date moved\s*([\d\-A-Za-z]+)\s*->\s*([\d\-A-Za-z]+)/i);
+    const confMatch = clean.match(/\[([A-Za-z]+)\]\s*(?:Stale Invoice\s*[-–:]\s*)?(?:Row\s*(\d+),\s*)?([^|]+)\|\s*(.+?),\s*Slot\s*(\d+):\s*(?:£([0-9.,]+)\s*[-–,]\s*)?Date moved\s*([\d\-A-Za-z]+)\s*->\s*([\d\-A-Za-z]+)/i);
     if (confMatch) {
       res.tab = confMatch[1] || "Confirmed";
       res.rowNum = confMatch[2] ? parseInt(confMatch[2], 10) : null;
@@ -1347,7 +1360,7 @@ export function parseInfoAlertDetail(flagType, detail = "") {
         to: confMatch[8] ? confMatch[8].trim() : "",
         label: `Send Date: ${confMatch[7] ? confMatch[7].trim() : ""} → ${confMatch[8] ? confMatch[8].trim() : ""}`
       }];
-      res.highlight = "Stale unsent invoice send date moved forward to current month.";
+      res.highlight = "Stale unsent invoice send date moved forward.";
       return res;
     }
   }
@@ -1371,8 +1384,8 @@ export function parseInfoAlertDetail(flagType, detail = "") {
         payDate: exp.payDate,
         changes: exp.changes,
         highlight: exp.tab === "Outgoings"
-          ? "Stale unreceived expense dates moved forward to current month."
-          : "Stale unreceived expense receive date moved forward to current month.",
+          ? "Stale unreceived expense dates moved forward."
+          : "Stale unreceived expense receive date moved forward.",
         rawText: exp.rawText || clean.replace(/^\[[^\]]+\]\s*/, "")
       };
     }
@@ -1600,8 +1613,8 @@ export function parseInfoAlertDetail(flagType, detail = "") {
     retainerInvoicesCreated: "Added future monthly billing periods for retainer contract.",
     retainerInvoicesDeleted: "Trimmed excess billing periods after retainer contract end date.",
     expenseAdded: "New expense entry created in Pulse.",
-    invoiceStaleUnsentChanges: "Stale unsent invoice send date moved forward to current month.",
-    expenseUnreconGaps: "Stale unreceived expense dates moved forward to current month.",
+    invoiceStaleUnsentChanges: "Stale unsent invoice send date moved forward.",
+    expenseUnreconGaps: "Stale unreceived expense dates moved forward.",
   };
   if (DEFAULT_INFO_HIGHLIGHTS[flagType]) {
     res.highlight = DEFAULT_INFO_HIGHLIGHTS[flagType];
@@ -1708,6 +1721,22 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
         return `${tool} sync paused — job count changed from ${ex} to ${inc}`;
       }
       return "CRM sync paused due to large change in job count";
+    }
+    case "crm_data_auto_corrected": {
+      const jobLabel = [m.endClientName, m.jobName].filter(Boolean).join(" — ");
+      if (m.status === "paused_closed_month") {
+        return jobLabel
+          ? `Confirmed date change paused (closed month) — ${jobLabel}`
+          : "Confirmed date change paused — closed month";
+      }
+      if (m.confidence === "low") {
+        return jobLabel
+          ? `CRM job details auto-corrected (low confidence) — ${jobLabel}`
+          : "CRM job details auto-corrected (low confidence)";
+      }
+      return jobLabel
+        ? `CRM job details auto-corrected — ${jobLabel}`
+        : "CRM job details auto-corrected";
     }
     case "revenue_mismatch":
       return "Total invoiced does not match confirmed job revenue budget";

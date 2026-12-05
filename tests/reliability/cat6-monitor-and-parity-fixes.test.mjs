@@ -62,6 +62,10 @@ const {
   computeSheetBridgePendingSync_,
 } = await import("../../services/clientSheetBridgeService.js");
 const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
+const {
+  updateJobFieldDirect,
+  updateJobFieldsDirect,
+} = await import("../../services/relationalWorkspaceJobsCoreService.js");
 
 function makeTki(overrides = {}) {
   const taxBand25a = {
@@ -1616,4 +1620,246 @@ test("22. evaluateClientParityNotificationTransition_ enforces 2-run debounce, s
     nowIso: "2026-12-04T11:51:00.000Z",
   });
   assert.equal(anomalyRun1.shouldNotify, true);
+});
+
+test("23. Job Costing legacy static and hybrid row edits preserve static values, avoid bogus JC formula stamping, and still warn on custom formulas", async () => {
+  const f = buildPureRelationalPhase9TenantFixture({
+    clientId: makeSyntheticUuid(6990),
+    clientName: "Beyond the Blueprint Static JC Test",
+    clientSheetId: "real-sheet-cat6-jc-static",
+    masterSheetId: "sb-master-cat6-jc-static",
+    reconSheetId: "sb-recon-cat6-jc-static",
+  });
+
+  const legacyRowId = makeSyntheticUuid(6991);
+  const hybridRowId = makeSyntheticUuid(6992);
+  const customFormulaRowId = makeSyntheticUuid(6993);
+
+  f.tables.pulse_jobs.push(
+    {
+      ...f.tables.pulse_jobs[0],
+      id: legacyRowId,
+      tab_type: "confirmed",
+      sort_order: 21,
+      sheet_row_num: 21,
+      sheet_child_row_count: 0,
+      customer_name: "British Heart Foundation",
+      job_name: "Purchase order 0000240884",
+      project_code: "",
+      revenue: 3437.5,
+      direct_costs: 2750,
+      vat_applicable: "Yes",
+      job_type: "Project",
+      product_line: "PL2 - Business Advisory",
+      start_date: "1-Jan-25",
+      end_date: "31-Jan-25",
+      is_job_costing: true,
+      jc_start_date: "",
+      jc_end_date: "",
+      jc_job_revenue: null,
+      jc_contractor_costs: null,
+      jc_inv_no: "0030",
+      custom_formulas: {},
+      raw_scalars: {
+        "0": "British Heart Foundation",
+        "1": "Purchase order 0000240884",
+        "27": "0030",
+        "32": 3437.5,
+        "33": 2750,
+        "34": "Yes",
+        "35": "Project",
+        "36": "PL2 - Business Advisory",
+        "37": 45658,
+        "38": 45688,
+      },
+      extra_fields: {},
+      cell_notes: {},
+      field_formulas: {},
+      field_notes: {},
+    },
+    {
+      ...f.tables.pulse_jobs[0],
+      id: hybridRowId,
+      tab_type: "confirmed",
+      sort_order: 25,
+      sheet_row_num: 25,
+      sheet_child_row_count: 0,
+      customer_name: "Octopus Investments Limited",
+      job_name: "Ventures Workshop",
+      revenue: 20800,
+      direct_costs: 8320,
+      vat_applicable: "Yes",
+      job_type: "Project",
+      start_date: "1-Mar-25",
+      end_date: "30-Apr-25",
+      is_job_costing: true,
+      jc_start_date: "",
+      jc_end_date: "",
+      jc_job_revenue: 20800,
+      jc_contractor_costs: null,
+      recharged_expenses: 400.06,
+      custom_formulas: {
+        "0:32": '=if(I25=0,"",I25)',
+      },
+      raw_scalars: {
+        "8": 20800,
+        "17": 400.06,
+        "32": 20800,
+        "33": 8320,
+        "37": 45717,
+        "38": 45777,
+      },
+      extra_fields: {},
+      cell_notes: {},
+      field_formulas: {},
+      field_notes: {},
+    },
+    {
+      ...f.tables.pulse_jobs[0],
+      id: customFormulaRowId,
+      tab_type: "confirmed",
+      sort_order: 30,
+      sheet_row_num: 30,
+      sheet_child_row_count: 0,
+      customer_name: "Custom Formula Co",
+      job_name: "Custom Tab Link",
+      revenue: 5000,
+      direct_costs: 1000,
+      start_date: "1-May-25",
+      end_date: "31-May-25",
+      is_job_costing: true,
+      jc_start_date: "",
+      jc_end_date: "",
+      jc_job_revenue: null,
+      jc_contractor_costs: null,
+      custom_formulas: {
+        "0:32": "=CustomTab!B5",
+      },
+      raw_scalars: {
+        "32": 5000,
+        "33": 1000,
+        "37": 45778,
+        "38": 45808,
+      },
+      extra_fields: {},
+      cell_notes: {},
+      field_formulas: {},
+      field_notes: {},
+    }
+  );
+
+  invalidateSheetContextCache();
+  invalidateClientRelationalFinancialsCache();
+  invalidateTenantKeyInfoCache();
+  invalidateMasterEngineCache();
+
+  const h = resetOfflineHarness({
+    supabaseSeed: f.tables,
+    supabaseOptions: { strictSchema: true },
+    sheetsOptions: { emulateUserEnteredCoercion: true },
+  });
+  h.rawSheets.__failNext({ method: "*", error: new Error("Should not call Google Sheets in Test 23") });
+
+  // Case A1: Edit Direct Costs (AH21) to £0.00 on legacy static row -> updates direct_costs cleanly without stamping JC formulas or wiping revenue/dates
+  const ahRes = await updateJobFieldsDirect({
+    clientSheetId: f.clientSheetId,
+    clientName: f.clientName,
+    tabName: "Confirmed",
+    rowNum: 21,
+    jobUuid: legacyRowId,
+    normalizedUpdates: [{ _coord: { colLetters: "AH", rowNum: 21 }, value: "£0.00" }],
+  });
+  assert.equal(ahRes.handled, true);
+  assert.equal(ahRes.success, true);
+
+  let row21 = h.supabase.__getRows("pulse_jobs").find((j) => j.id === legacyRowId);
+  assert.equal(row21.direct_costs, 0, "Case A1: AH21 updated to 0 directly");
+  assert.equal(row21.revenue, 3437.5, "Case A1: static revenue preserved");
+  assert.equal(row21.start_date, "1-Jan-25", "Case A1: static start_date preserved");
+  assert.equal(row21.end_date, "31-Jan-25", "Case A1: static end_date preserved");
+  assert.equal(row21.jc_contractor_costs, null, "Case A1: Col K must stay null");
+  for (const forbiddenKey of ["0:10", "0:12", "0:13", "0:14", "0:20", "0:32", "0:33", "0:37", "0:38"]) {
+    assert.equal(row21.custom_formulas?.[forbiddenKey], undefined, `Case A1: must not stamp ${forbiddenKey}`);
+  }
+
+  // Case A2: Single-field edit of Revenue (AG21) on legacy static row keeps row static without stamping JC formulas
+  const agRes = await updateJobFieldDirect({
+    clientSheetId: f.clientSheetId,
+    clientName: f.clientName,
+    tabName: "Confirmed",
+    targetCol: "AG",
+    targetRow: 21,
+    jobUuid: legacyRowId,
+    safeValue: "4000",
+  });
+  assert.equal(agRes.handled, true);
+  assert.equal(agRes.success, true);
+
+  row21 = h.supabase.__getRows("pulse_jobs").find((j) => j.id === legacyRowId);
+  assert.equal(row21.revenue, 4000, "Case A2: AG21 updated to 4000 directly");
+  assert.equal(row21.direct_costs, 0, "Case A2: direct_costs preserved at 0");
+  assert.equal(row21.start_date, "1-Jan-25", "Case A2: start_date preserved");
+  assert.equal(row21.end_date, "31-Jan-25", "Case A2: end_date preserved");
+  assert.equal(row21.jc_job_revenue, null, "Case A2: Col I must stay null");
+  for (const forbiddenKey of ["0:10", "0:12", "0:13", "0:14", "0:20", "0:32", "0:33", "0:37", "0:38"]) {
+    assert.equal(row21.custom_formulas?.[forbiddenKey], undefined, `Case A2: must not stamp ${forbiddenKey}`);
+  }
+
+  // Case B1: Hybrid row with JC AG formula (=if(I25=0,"",I25)) and static AH/AL/AM: edit AG -> routes to I and keeps static AH/AL/AM intact
+  const hybridAgRes = await updateJobFieldsDirect({
+    clientSheetId: f.clientSheetId,
+    clientName: f.clientName,
+    tabName: "Confirmed",
+    rowNum: 25,
+    jobUuid: hybridRowId,
+    normalizedUpdates: [{ _coord: { colLetters: "AG", rowNum: 25 }, value: "22000" }],
+  });
+  assert.equal(hybridAgRes.handled, true);
+  assert.equal(hybridAgRes.success, true);
+
+  let row25 = h.supabase.__getRows("pulse_jobs").find((j) => j.id === hybridRowId);
+  assert.equal(row25.jc_job_revenue, 22000, "Case B1: AG routes to I on JC formula col");
+  assert.equal(row25.revenue, 22000, "Case B1: AG formula evaluates to 22000");
+  assert.equal(row25.custom_formulas?.["0:32"], '=if(I25=0,"",I25)', "Case B1: AG JC formula kept anchored");
+  assert.equal(row25.direct_costs, 8320, "Case B1: static AH preserved");
+  assert.equal(row25.start_date, "1-Mar-25", "Case B1: static AL preserved");
+  assert.equal(row25.end_date, "30-Apr-25", "Case B1: static AM preserved");
+  for (const forbiddenKey of ["0:12", "0:13", "0:14", "0:20", "0:33", "0:37", "0:38"]) {
+    assert.equal(row25.custom_formulas?.[forbiddenKey], undefined, `Case B1: must not stamp ${forbiddenKey}`);
+  }
+
+  // Case B2: Hybrid row edit AH -> writes AH directly (does not redirect to K), preserves JC AG formula & dates
+  const hybridAhRes = await updateJobFieldsDirect({
+    clientSheetId: f.clientSheetId,
+    clientName: f.clientName,
+    tabName: "Confirmed",
+    rowNum: 25,
+    jobUuid: hybridRowId,
+    normalizedUpdates: [{ _coord: { colLetters: "AH", rowNum: 25 }, value: "9000" }],
+  });
+  assert.equal(hybridAhRes.handled, true);
+  assert.equal(hybridAhRes.success, true);
+
+  row25 = h.supabase.__getRows("pulse_jobs").find((j) => j.id === hybridRowId);
+  assert.equal(row25.direct_costs, 9000, "Case B2: AH written directly");
+  assert.equal(row25.jc_contractor_costs, null, "Case B2: K untouched");
+  assert.equal(row25.revenue, 22000, "Case B2: revenue preserved");
+  assert.equal(row25.custom_formulas?.["0:32"], '=if(I25=0,"",I25)', "Case B2: AG JC formula preserved");
+  assert.equal(row25.start_date, "1-Mar-25", "Case B2: start_date preserved");
+  assert.equal(row25.end_date, "30-Apr-25", "Case B2: end_date preserved");
+
+  // Case C: Custom non-JC formula in AG (=CustomTab!B5) triggers 409 warning instead of silently redirecting to I
+  const customRes = await updateJobFieldsDirect({
+    clientSheetId: f.clientSheetId,
+    clientName: f.clientName,
+    tabName: "Confirmed",
+    rowNum: 30,
+    jobUuid: customFormulaRowId,
+    isSysAdmin: true,
+    normalizedUpdates: [{ _coord: { colLetters: "AG", rowNum: 30 }, value: "6000" }],
+  });
+  assert.equal(customRes.handled, true);
+  assert.equal(customRes.statusCode, 409, "Case C: custom formula in AG warns with 409");
+  assert.equal(customRes.requiresFormulaOverride, true);
+  assert.equal(customRes.formulaConflicts?.[0]?.cellRef, "AG30", "Case C: conflict reported on AG30, not I30");
 });

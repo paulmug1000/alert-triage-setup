@@ -18,7 +18,7 @@ import { waitUntil } from "@vercel/functions";
 import { getSheetsClient, withRetry } from "./sheetsClient.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { sanitizeFormulaInput, unwrapSheetId } from "./userPermissions.js";
-import { postGasWebAppLocked } from "../utils/helpers.js";
+import { postGasWebAppLocked, DEFAULT_STALE_PUSH_DAYS, parseStalePushDays } from "../utils/helpers.js";
 import { assertExternalCrmSpreadsheet } from "./googleSheetService.js";
 import { clearAllClientsMemoryCache, getClientWebAppUrl } from "./workspaces.js";
 import { clearSsrClientsMemoryCache } from "./ssrSession.js";
@@ -607,6 +607,10 @@ function normalizeCosPercentDisplay_(val) {
   return s.includes("%") ? s : `${s}%`;
 }
 
+function fmtPushDaysSetting_(raw) {
+  return String(parseStalePushDays(raw, DEFAULT_STALE_PUSH_DAYS));
+}
+
 function buildSettingsObjectFromRelational_({
   clientName,
   masterSheetId,
@@ -943,6 +947,7 @@ function buildSettingsObjectFromRelational_({
         defaultDaysToPay: String(auto.invoices?.defaultDaysToPay || "30").trim(),
         updateDaysToPayNewMonth: String(auto.invoices?.updateDaysToPayNewMonth || "Yes").trim(),
         createInvoiceRowsRetainers: String(auto.invoices?.createInvoiceRowsRetainers || "Yes").trim(),
+        stalePushDays: fmtPushDaysSetting_(auto.invoices?.stalePushDays),
         discrepancies: {
           missingInvoice: String(auto.invoices?.discrepancies?.missingInvoice || "Include").trim(),
           clientMismatch: String(auto.invoices?.discrepancies?.clientMismatch || "Include").trim(),
@@ -961,6 +966,7 @@ function buildSettingsObjectFromRelational_({
         defaultRetainerExpenseDate: String(auto.expenses?.defaultRetainerExpenseDate || "28").trim(),
         handlingMethod: String(auto.expenses?.handlingMethod || "Look for slot").trim(),
         monthTolerance: String(auto.expenses?.monthTolerance || "0").trim(),
+        stalePushDays: fmtPushDaysSetting_(auto.expenses?.stalePushDays),
         discrepancies: {
           missingCost: String(auto.expenses?.discrepancies?.missingCost || "Include").trim(),
           duplicateAppId: String(auto.expenses?.discrepancies?.duplicateAppId || "Ignore").trim(),
@@ -1467,6 +1473,11 @@ export async function getClientSettings({
     crmConf: parseRuleRows(14, 8, 3)
   };
 
+  const legacyTki = sbCtx?.clientId
+    ? await loadTenantKeyInfo(sbCtx.clientId, { bypassCache: true }).catch(() => null)
+    : null;
+  const legacyAuto = legacyTki?.automation_config || {};
+
   // --------------------------------------------------------------------------
   // Build Normalized Settings Payload
   // --------------------------------------------------------------------------
@@ -1656,6 +1667,7 @@ export async function getClientSettings({
         defaultDaysToPay: String(dcaInv[21]?.[1] || "30").trim(),                // B52
         updateDaysToPayNewMonth: String(dcaInv[16]?.[1] || "Yes").trim(),        // B47
         createInvoiceRowsRetainers: String(dcaInv[17]?.[1] || "Yes").trim(),     // B48
+        stalePushDays: fmtPushDaysSetting_(legacyAuto.invoices?.stalePushDays),
         discrepancies: {
           missingInvoice: String(dcaInv[8]?.[1] || "Include").trim(),  // B39
           clientMismatch: String(dcaInv[9]?.[1] || "Include").trim(),  // B40
@@ -1674,6 +1686,7 @@ export async function getClientSettings({
         defaultRetainerExpenseDate: String(dcaExp[6]?.[1] || "28").trim(),   // B106
         handlingMethod: String(dcaExp[11]?.[7] || "Look for slot").trim(),   // H111
         monthTolerance: String(dcaExp[11]?.[9] || "0").trim(),      // J111
+        stalePushDays: fmtPushDaysSetting_(legacyAuto.expenses?.stalePushDays),
         discrepancies: {
           missingCost: String(dcaExp[11]?.[1] || "Include").trim(),     // B111
           duplicateAppId: String(dcaExp[12]?.[1] || "Ignore").trim(),   // B112
@@ -2500,6 +2513,7 @@ async function saveClientSettingsRelational_({
         ...(inv.defaultDaysToPay !== undefined ? { defaultDaysToPay: sTrim(inv.defaultDaysToPay) } : {}),
         ...(inv.updateDaysToPayNewMonth !== undefined ? { updateDaysToPayNewMonth: sTrim(inv.updateDaysToPayNewMonth) } : {}),
         ...(inv.createInvoiceRowsRetainers !== undefined ? { createInvoiceRowsRetainers: sTrim(inv.createInvoiceRowsRetainers) } : {}),
+        ...(inv.stalePushDays !== undefined ? { stalePushDays: fmtPushDaysSetting_(inv.stalePushDays) } : {}),
         ...(inv.discrepancies ? {
           discrepancies: {
             ...prevD,
@@ -2528,6 +2542,7 @@ async function saveClientSettingsRelational_({
         ...(exp.defaultRetainerExpenseDate !== undefined ? { defaultRetainerExpenseDate: sTrim(exp.defaultRetainerExpenseDate) } : {}),
         ...(exp.handlingMethod !== undefined ? { handlingMethod: sTrim(exp.handlingMethod) } : {}),
         ...(exp.monthTolerance !== undefined ? { monthTolerance: sTrim(exp.monthTolerance) } : {}),
+        ...(exp.stalePushDays !== undefined ? { stalePushDays: fmtPushDaysSetting_(exp.stalePushDays) } : {}),
         ...(exp.discrepancies ? {
           discrepancies: {
             ...prevD,
@@ -3520,34 +3535,61 @@ export async function saveClientSettings({
   // Run independent post-Master persistence & Client updates in parallel
   const postMasterOps = [];
 
-  if (updatedPulseFlags) {
+  const hasStalePushUpdates =
+    settings.automation?.invoices?.stalePushDays !== undefined ||
+    settings.automation?.expenses?.stalePushDays !== undefined;
+
+  if (updatedPulseFlags || hasStalePushUpdates) {
     postMasterOps.push((async () => {
       try {
         const sb = getSupabaseAdmin();
         if (sb && clientName) {
           const { data: existingTki, error: existingTkiErr } = await sb
             .from("tenant_key_info")
-            .select("portal_feature_flags")
+            .select("portal_feature_flags, automation_config")
             .eq("client_name", clientName)
             .maybeSingle();
           if (existingTkiErr) {
-            throw new Error(`Failed to load tenant_key_info portal_feature_flags for ${clientName}: ${existingTkiErr.message}`);
+            throw new Error(`Failed to load tenant_key_info settings for ${clientName}: ${existingTkiErr.message}`);
           }
-          const existingFlags = existingTki?.portal_feature_flags && typeof existingTki.portal_feature_flags === "object"
-            ? existingTki.portal_feature_flags
-            : {};
-          await sb
-            .from("tenant_key_info")
-            .update({
-              portal_feature_flags: {
-                ...existingFlags,
-                ...updatedPulseFlags,
-              },
-            })
-            .eq("client_name", clientName);
+          const tkiPatch = {};
+          if (updatedPulseFlags) {
+            const existingFlags = existingTki?.portal_feature_flags && typeof existingTki.portal_feature_flags === "object"
+              ? existingTki.portal_feature_flags
+              : {};
+            tkiPatch.portal_feature_flags = {
+              ...existingFlags,
+              ...updatedPulseFlags,
+            };
+          }
+          if (hasStalePushUpdates) {
+            const existingAuto = existingTki?.automation_config && typeof existingTki.automation_config === "object"
+              ? existingTki.automation_config
+              : {};
+            const nextAuto = { ...existingAuto };
+            if (settings.automation?.invoices?.stalePushDays !== undefined) {
+              nextAuto.invoices = {
+                ...(existingAuto.invoices || {}),
+                stalePushDays: fmtPushDaysSetting_(settings.automation.invoices.stalePushDays),
+              };
+            }
+            if (settings.automation?.expenses?.stalePushDays !== undefined) {
+              nextAuto.expenses = {
+                ...(existingAuto.expenses || {}),
+                stalePushDays: fmtPushDaysSetting_(settings.automation.expenses.stalePushDays),
+              };
+            }
+            tkiPatch.automation_config = nextAuto;
+          }
+          if (Object.keys(tkiPatch).length > 0) {
+            await sb
+              .from("tenant_key_info")
+              .update(tkiPatch)
+              .eq("client_name", clientName);
+          }
         }
       } catch (err) {
-        console.warn("⚠️ Failed to persist portal_feature_flags to tenant_key_info:", err.message);
+        console.warn("⚠️ Failed to persist tenant_key_info settings:", err.message);
       }
     })());
   }

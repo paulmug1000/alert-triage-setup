@@ -125,6 +125,7 @@ const RELATIONAL_MASTER_SYNC_CFG_COLS = [
   "master_key_info_grid",
   "data_chg_alert_grid",
   "master_pl_adds_grid",
+  "script_properties",
   "updated_at",
 ].join(", ");
 const _pendingMasterReconcileByClient = new Map();

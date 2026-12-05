@@ -41,6 +41,7 @@ import {
   unwrapSheetId,
 } from "./userPermissions.js";
 import { logPmaActivity } from "./pmaLogger.js";
+import { resolveEffectiveJobWriteCol_, shouldStampJobCostingFormulaCol_ } from "./formulaOverrideHelper.js";
 import { getSessionUser } from "./authService.js";
 import { redisClient } from "./redisClient.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
@@ -1655,14 +1656,38 @@ export async function handleUpdateJobField(req, res, sheets) {
         masterIdForTols ? getToleranceValues(sheets, masterIdForTols) : Promise.resolve(null),
       ]);
       const isJobCosting = isJobCostingStyle({ headers: preloadedGroup?.allRows?.[0] || [] });
-      let writeCol = targetCol;
-      if (isJobCosting) {
-        if (targetCol === "AL") writeCol = "F";
-        else if (targetCol === "AM") writeCol = "G";
-        else if (targetCol === "AG") writeCol = "I";
-        else if (targetCol === "AH") writeCol = "K";
+      const preEditValuesRow = Array.isArray(preloadedGroup?.parentRow) ? [...preloadedGroup.parentRow] : [];
+      let preEditFormulasRow = null;
+      if (isJobCosting && targetRow) {
+        try {
+          const fResp = await withRetry(() =>
+            sheets.spreadsheets.values.get({
+              spreadsheetId: sheetIdClean,
+              range: `${tabName}!A${targetRow}:AO${targetRow}`,
+              valueRenderOption: "FORMULA",
+            })
+          );
+          preEditFormulasRow = fResp.data?.values?.[0] || [];
+        } catch (_) {
+          preEditFormulasRow = null;
+        }
       }
-      const writeColIdx0 = writeCol.split("").reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1;
+      const isBlankNewRow = [32, 33, 37, 38].every((idx) => {
+        const fv = Array.isArray(preEditFormulasRow) ? preEditFormulasRow[idx] : "";
+        const vv = preEditValuesRow[idx];
+        return (
+          (fv === undefined || fv === null || String(fv).trim() === "") &&
+          (vv === undefined || vv === null || String(vv).trim() === "")
+        );
+      });
+      const { writeCol, writeColIdx0 } = resolveEffectiveJobWriteCol_({
+        tabName,
+        colLetters: targetCol,
+        rowOffset: 0,
+        valuesRow: preEditValuesRow,
+        formulasRow: preEditFormulasRow,
+        isJobCosting,
+      });
       if (preloadedGroup) {
         if (!preloadedGroup.allRows[targetRow - 1]) preloadedGroup.allRows[targetRow - 1] = [];
         preloadedGroup.allRows[targetRow - 1][writeColIdx0] = safeValue;
@@ -1681,13 +1706,26 @@ export async function handleUpdateJobField(req, res, sheets) {
         },
       ];
       if (isJobCosting) {
+        const writtenColsParent = new Set([writeCol]);
         const jcFormulas = getJobCostingRowFormulasLetterMap(tabName, targetRow, {
           hasExplicitContractorCosts: writeCol === "K" && String(safeValue || "").trim() !== ""
         });
         for (const [fCol, fStr] of Object.entries(jcFormulas)) {
-          if (fCol === writeCol) continue;
           if (["AG", "AH", "AL", "AM", "M", "N", "O", "U", "AO"].includes(fCol)) {
-            combinedBatchData.push({ range: `${tabName}!${fCol}${targetRow}`, values: [[fStr]] });
+            const fIdx = fCol.split("").reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1;
+            if (
+              shouldStampJobCostingFormulaCol_({
+                tabName,
+                fCol,
+                fIdx,
+                writtenColsParent,
+                valuesRow: preEditValuesRow,
+                formulasRow: preEditFormulasRow,
+                isBlankNewRow,
+              })
+            ) {
+              combinedBatchData.push({ range: `${tabName}!${fCol}${targetRow}`, values: [[fStr]] });
+            }
           }
         }
       }
@@ -2343,6 +2381,32 @@ export async function handleUpdateJobFields(req, res, sheets) {
       }
     }
 
+    const preEditValuesRow = Array.isArray(preloadedGroup?.parentRow) ? [...preloadedGroup.parentRow] : [];
+    let preEditFormulasRow = null;
+    if (isJobCosting && targetRowNum) {
+      try {
+        const fResp = await withRetry(() =>
+          sheets.spreadsheets.values.get({
+            spreadsheetId: sheetIdClean,
+            range: `${tabName}!A${targetRowNum}:AO${targetRowNum}`,
+            valueRenderOption: "FORMULA",
+          })
+        );
+        preEditFormulasRow = fResp.data?.values?.[0] || [];
+      } catch (_) {
+        preEditFormulasRow = null;
+      }
+    }
+    const isBlankNewRow = [32, 33, 37, 38].every((idx) => {
+      const fv = Array.isArray(preEditFormulasRow) ? preEditFormulasRow[idx] : "";
+      const vv = preEditValuesRow[idx];
+      return (
+        (fv === undefined || fv === null || String(fv).trim() === "") &&
+        (vv === undefined || vv === null || String(vv).trim() === "")
+      );
+    });
+    const writtenColsParentLegacy = new Set();
+
     const initialBatchData = initialUpdates.map(u => {
       const colUp = u._coord.colLetters;
       const uRowNum = u._coord.rowNum;
@@ -2352,15 +2416,21 @@ export async function handleUpdateJobFields(req, res, sheets) {
       } else if (colUp === "AN") {
         v = normalizeLikelihoodInput(v);
       }
-      let writeCol = colUp;
-      if (isJobCosting) {
-        if (colUp === "AL") writeCol = "F";
-        else if (colUp === "AM") writeCol = "G";
-        else if (colUp === "AG") writeCol = "I";
-        else if (colUp === "AH") writeCol = "K";
-      }
+      const isParentRowUpdate = !targetRowNum || uRowNum === targetRowNum;
+      const { writeCol: resolvedCol } = resolveEffectiveJobWriteCol_({
+        tabName,
+        colLetters: colUp,
+        rowOffset: isParentRowUpdate ? 0 : 1,
+        valuesRow: isParentRowUpdate ? preEditValuesRow : null,
+        formulasRow: isParentRowUpdate ? preEditFormulasRow : null,
+        isJobCosting,
+      });
+      let writeCol = resolvedCol;
       if (tabName === "Pipeline" && colUp === "AN" && anRedirectRows.has(uRowNum)) {
         writeCol = "J";
+      }
+      if (isParentRowUpdate) {
+        writtenColsParentLegacy.add(writeCol);
       }
       const writeColIdx0 = writeCol.split("").reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1;
       if (isProtectedJobColumn_(tabName, writeColIdx0)) {
@@ -2392,11 +2462,24 @@ export async function handleUpdateJobFields(req, res, sheets) {
     });
     if (isJobCosting && targetRowNum) {
       const jcFormulas = getJobCostingRowFormulasLetterMap(tabName, targetRowNum, {
-        hasExplicitContractorCosts: Boolean(costUpdate && String(costUpdate.value || "").trim() !== "")
+        hasExplicitContractorCosts: Boolean(writtenColsParentLegacy.has("K") && costUpdate && String(costUpdate.value || "").trim() !== "")
       });
       for (const [fCol, fStr] of Object.entries(jcFormulas)) {
         if (["AG", "AH", "AL", "AM", "M", "N", "O", "U", "AO"].includes(fCol)) {
-          initialBatchData.push({ range: `${tabName}!${fCol}${targetRowNum}`, values: [[fStr]] });
+          const fIdx = fCol.split("").reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1;
+          if (
+            shouldStampJobCostingFormulaCol_({
+              tabName,
+              fCol,
+              fIdx,
+              writtenColsParent: writtenColsParentLegacy,
+              valuesRow: preEditValuesRow,
+              formulasRow: preEditFormulasRow,
+              isBlankNewRow,
+            })
+          ) {
+            initialBatchData.push({ range: `${tabName}!${fCol}${targetRowNum}`, values: [[fStr]] });
+          }
         }
       }
     }

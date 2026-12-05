@@ -71,6 +71,13 @@ import { invalidateClientActivityCache } from "./activityService.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { formatGasDate } from "./gasRuntime/sheetValueUtils.js";
 import { evaluateCRMList, evaluateCRMComp } from "./gasRuntime/masterFormulaEngine.js";
+import {
+  loadClientClosedMonthsMeta,
+  buildExistingPulseJobsByCode,
+  parseCrmSanitizerProps,
+  buildCrmSanitizerScriptPropUpdates,
+  todaySerialLondon,
+} from "./crmDataSanitizer.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/nativeCrmAutomatorService.js must never run in browser code.");
@@ -1637,6 +1644,7 @@ export function evaluateUpdateCheckedRows_({
   expectedStageName = null,
   nowDate = new Date(),
   allowMassDelete = false,
+  pausedConfirmedCodes = null,
 } = {}) {
   const invoiceGenMode = alertTab ? getTabCellValue_(alertTab, "B50") : "None";
   const retainerDay = alertTab ? parseInt(getTabCellValue_(alertTab, "B51"), 10) || 0 : 0;
@@ -2048,6 +2056,17 @@ export function evaluateUpdateCheckedRows_({
             );
           }
         } else {
+          if (
+            sourceSheetName === "Confirmed" &&
+            pausedConfirmedCodes instanceof Set &&
+            pausedConfirmedCodes.has(uniqueIdToFind)
+          ) {
+            result.logs.push(
+              `[CRM Closed-Month Guard] Paused creating Confirmed Job (${formatLogField_(clientName)} | ${formatLogField_(jobName)} [${uniqueIdToFind}]) because dates fall in an already-closed month.`
+            );
+            crmCompTab.setCell(i + 6, checkboxCol, false, { recordRemote: false });
+            continue;
+          }
           if (nextAvailableRow > sourceTab.getMaxRows()) sourceTab.insertRowsAfter(sourceTab.getMaxRows(), 5);
           ensureJobCostingRowFormulas_(sourceTab, nextAvailableRow, sourceSheetName === "Confirmed", sourceHeaders, keyInfoTab, false);
 
@@ -2097,6 +2116,11 @@ export function evaluateUpdateCheckedRows_({
           }
         }
         if (isPipeline && isPipelineMode && isCopyEnabled && isReadyToCopy && !alreadyMarkedCopiedAndInConfirmed) {
+          if (pausedConfirmedCodes instanceof Set && pausedConfirmedCodes.has(uniqueIdToFind)) {
+            result.logs.push(
+              `[CRM Closed-Month Guard] Paused copying Confirmed Job (${formatLogField_(clientName)} | ${formatLogField_(jobName)} [${uniqueIdToFind}]) because dates fall in an already-closed month.`
+            );
+          } else {
           const dynamicData = {};
           for (let j = 0; j < discrepancyDataNumCols; j++) {
             const headerIndex = dataStartCol - 1 + j;
@@ -2191,6 +2215,7 @@ export function evaluateUpdateCheckedRows_({
             wasUpdated = true;
           }
           result.logs.push(copyLog);
+          }
         }
       }
 
@@ -2211,6 +2236,7 @@ export function evaluateUpdateCheckedRowsRight_({
   expectedStageName = null,
   nowDate = new Date(),
   allowMassDelete = false,
+  pausedConfirmedCodes = null,
 } = {}) {
   const invoiceGenMode = alertTab ? getTabCellValue_(alertTab, "B50") : "None";
   const retainerDay = alertTab ? parseInt(getTabCellValue_(alertTab, "B51"), 10) || 0 : 0;
@@ -2544,6 +2570,17 @@ export function evaluateUpdateCheckedRowsRight_({
             );
           }
         } else {
+          if (
+            sourceSheetName === "Confirmed" &&
+            pausedConfirmedCodes instanceof Set &&
+            pausedConfirmedCodes.has(uniqueIdToFind)
+          ) {
+            result.logs.push(
+              `[CRM Closed-Month Guard] Paused creating Confirmed Job (${formatLogField_(clientName)} | ${formatLogField_(jobName)} [${uniqueIdToFind}]) because dates fall in an already-closed month.`
+            );
+            crmCompTab.setCell(i + 6, checkboxCol, false, { recordRemote: false });
+            continue;
+          }
           if (nextAvailableRow > sourceTab.getMaxRows()) sourceTab.insertRowsAfter(sourceTab.getMaxRows(), 5);
           ensureJobCostingRowFormulas_(sourceTab, nextAvailableRow, sourceSheetName === "Confirmed", sourceHeaders, keyInfoTab, false);
 
@@ -2593,6 +2630,11 @@ export function evaluateUpdateCheckedRowsRight_({
           }
         }
         if (isPipeline && isPipelineMode && isCopyEnabled && isReadyToCopy && !alreadyMarkedCopiedAndInConfirmed) {
+          if (pausedConfirmedCodes instanceof Set && pausedConfirmedCodes.has(uniqueIdToFind)) {
+            result.logs.push(
+              `[CRM Closed-Month Guard] Paused copying Confirmed Job (${formatLogField_(clientName)} | ${formatLogField_(jobName)} [${uniqueIdToFind}]) because dates fall in an already-closed month.`
+            );
+          } else {
           const dynamicData = {};
           for (let j = 0; j < discrepancyDataNumCols; j++) {
             const headerIndex = dataStartCol - 1 + j;
@@ -2686,6 +2728,7 @@ export function evaluateUpdateCheckedRowsRight_({
             wasUpdated = true;
           }
           result.logs.push(copyLog);
+          }
         }
       }
 
@@ -2709,6 +2752,7 @@ export function evaluateProcessInstantConfirmedJobs_({
   pipelineTab,
   confirmedTab,
   nowDate = new Date(),
+  pausedConfirmedCodes = null,
 } = {}) {
   const instantLogs = [];
   const monthsBack = alertTab ? parseInt(getTabCellValue_(alertTab, "B55"), 10) || 0 : 0;
@@ -2932,42 +2976,56 @@ export function evaluateProcessInstantConfirmedJobs_({
           dynamicPayload,
         };
 
+        const isPausedConfirmed =
+          pausedConfirmedCodes instanceof Set && pausedConfirmedCodes.has(codeStr.toUpperCase());
         let copyLog = "";
         let copySuccess = false;
-        try {
-          copyLog = copyPipelineJobToConfirmed_({
-            confirmedTab,
-            keyInfoTab,
-            details: jobDetails,
-            pipelineInvoices: null,
-            pipelineExpenses: null,
-            genMode: null,
-            retainerDay,
-            defaultDays,
-            pipelineChildRows: null,
-            nowDate,
-          });
-          if (copyLog && !copyLog.toLowerCase().includes("error")) {
-            copySuccess = true;
-          }
-        } catch (copyErr) {
-          copyLog = `Error copying to Confirmed: ${copyErr.message}`;
-        }
-
-        if (copySuccess) {
-          let copiedCol = pipeHeadersNorm.findIndex((h) => h.includes("copiedtoconf"));
-          if (copiedCol === -1) copiedCol = 15;
-          pipelineTab.setCell(insertedPipelineRow, copiedCol + 1, "Yes");
-          instantLogs.push(`[CRM Pipeline -> Confirmed] Auto-copied 100% Won Job: ${formatLogField_(client)} | ${formatLogField_(job)} (${codeStr})`);
-          confCodes.push(codeStr);
-          createdJobsCount++;
+        if (isPausedConfirmed) {
+          instantLogs.push(
+            `[CRM Closed-Month Guard] Added Pipeline Job ${formatLogField_(client)} | ${formatLogField_(job)} (${codeStr}) but paused copying to Confirmed because dates fall in an already-closed month.`
+          );
         } else {
-          instantLogs.push(`[CRM Error] Added Pipeline Job ${codeStr} but failed to copy to Confirmed: ${copyLog}`);
+          try {
+            copyLog = copyPipelineJobToConfirmed_({
+              confirmedTab,
+              keyInfoTab,
+              details: jobDetails,
+              pipelineInvoices: null,
+              pipelineExpenses: null,
+              genMode: null,
+              retainerDay,
+              defaultDays,
+              pipelineChildRows: null,
+              nowDate,
+            });
+            if (copyLog && !copyLog.toLowerCase().includes("error")) {
+              copySuccess = true;
+            }
+          } catch (copyErr) {
+            copyLog = `Error copying to Confirmed: ${copyErr.message}`;
+          }
+
+          if (copySuccess) {
+            let copiedCol = pipeHeadersNorm.findIndex((h) => h.includes("copiedtoconf"));
+            if (copiedCol === -1) copiedCol = 15;
+            pipelineTab.setCell(insertedPipelineRow, copiedCol + 1, "Yes");
+            instantLogs.push(`[CRM Pipeline -> Confirmed] Auto-copied 100% Won Job: ${formatLogField_(client)} | ${formatLogField_(job)} (${codeStr})`);
+            confCodes.push(codeStr);
+            createdJobsCount++;
+          } else {
+            instantLogs.push(`[CRM Error] Added Pipeline Job ${codeStr} but failed to copy to Confirmed: ${copyLog}`);
+          }
         }
 
         pipeCodes.push(codeStr);
         nextAvailableRow++;
       } else if (inPipe && !inConf) {
+        if (pausedConfirmedCodes instanceof Set && pausedConfirmedCodes.has(codeStr.toUpperCase())) {
+          instantLogs.push(
+            `[CRM Closed-Month Guard] Paused copying 100% Won Job ${formatLogField_(client)} | ${formatLogField_(job)} (${codeStr}) to Confirmed because dates fall in an already-closed month.`
+          );
+          return;
+        }
         let codeColIdx = pipeHeadersNorm.findIndex((h) => h === "projectcode");
         if (codeColIdx === -1) codeColIdx = pipeHeadersNorm.findIndex((h) => h.includes("code") || h.includes("id"));
         if (codeColIdx !== -1) {
@@ -3064,6 +3122,7 @@ export function buildCrmCompGridWithControls_({
   lookbackA2 = 0,
   stageB2 = "Pipeline",
   e2Value = true,
+  crmSanitizerContext = null,
 } = {}) {
   const rawTabs = masterBundle
     ? buildBaseRawMasterTabsFromBundle(masterBundle, new Set(["DataFromCRM"]))
@@ -3087,7 +3146,7 @@ export function buildCrmCompGridWithControls_({
     PipeCalcs: cloneGridLocal_(pipeCalcsValues || []).slice(0, 5001),
   };
 
-  evaluateCRMList(grids);
+  evaluateCRMList(grids, { crmSanitizerContext });
   evaluateCRMComp(grids);
   return grids;
 }
@@ -3101,6 +3160,7 @@ export async function evaluateProcessCrmWorkflow_({
   evalCrmCompFn,
   flushAndReloadCalcsFn = null,
   nowDate = new Date(),
+  pausedConfirmedCodes = null,
 } = {}) {
   const configuredCrmMode = keyInfoTab ? String(getTabCellValue_(keyInfoTab, "Q9") || "").trim() : "";
   const configuredCrmModeLower = configuredCrmMode.toLowerCase();
@@ -3190,6 +3250,7 @@ export async function evaluateProcessCrmWorkflow_({
         pipelineTab,
         expectedStageName: stageName,
         nowDate,
+        pausedConfirmedCodes,
       });
       if (result) {
         totalUpdatedThisRun += result.count || 0;
@@ -3257,6 +3318,7 @@ export async function evaluateProcessCrmWorkflow_({
         pipelineTab,
         expectedStageName: stageName,
         nowDate,
+        pausedConfirmedCodes,
       });
       if (result) {
         updatedRight = result.count || 0;
@@ -3339,6 +3401,23 @@ export async function evaluateProcessCrmWorkflow_({
 // ============================================================================
 // 7. DIRECT NATIVE CRM ORCHESTRATOR (`runAgencyAutomator` Part 2 VERBATIM)
 // ============================================================================
+
+async function persistCrmSanitizationStateAndLogs_(
+  ctx,
+  crmSanitizerContext,
+  { dryRun = false, previousScriptProperties = {} } = {}
+) {
+  if (!crmSanitizerContext) return [];
+  const propRes = buildCrmSanitizerScriptPropUpdates({
+    collector: crmSanitizerContext.collector,
+    previousScriptProperties,
+    activeRawFingerprintsByCode: crmSanitizerContext.activeRawFingerprintsByCode,
+  });
+  if (!dryRun && (Object.keys(propRes.updates).length > 0 || propRes.clearKeys.length > 0)) {
+    await persistConnectorScriptProperties(ctx, propRes.updates, propRes.clearKeys).catch(() => { });
+  }
+  return propRes.newlyDetectedLogs || [];
+}
 
 export async function runNativeCrmSequenceDirect(
   ctx,
@@ -3530,6 +3609,26 @@ export async function runNativeCrmSequenceDirect(
         throw new Error(confCalcsCheck.reason || pipeCalcsCheck.reason);
       }
 
+      const postPullScriptProps = masterBundle?.config?.script_properties || cfg.script_properties || {};
+      const closedMonthsMeta = await loadClientClosedMonthsMeta(ctx, {
+        keyInfoGrid: keyInfoTab.valuesGrid,
+      }).catch(() => null);
+      const crmSanitizerContext = {
+        collector: new Map(),
+        pausedConfirmedCodes: new Set(),
+        activeRawFingerprintsByCode: new Map(),
+        scriptProperties: postPullScriptProps,
+        parsedProps: parseCrmSanitizerProps(postPullScriptProps),
+        existingPulseJobsByCode: buildExistingPulseJobsByCode({
+          confCalcsGrid: clientTabs.ConfCalcs?.valuesGrid || [],
+          pipeCalcsGrid: clientTabs.PipeCalcs?.valuesGrid || [],
+        }),
+        closedMonthsMeta,
+        crmTool: String(getTabCellValue_(keyInfoTab, "Q8") || "CRM").trim() || "CRM",
+        nowDate,
+        todaySerial: todaySerialLondon(nowDate),
+      };
+
       const evalCrmCompFn = ({ lookbackA2, stageB2, e2Value = true }) => {
         const res = buildCrmCompGridWithControls_({
           masterBundle,
@@ -3543,6 +3642,7 @@ export async function runNativeCrmSequenceDirect(
           lookbackA2,
           stageB2,
           e2Value,
+          crmSanitizerContext,
         });
         workingCrmListGrid = res.CRMList;
         workingCrmCompGrid = res.CRMComp;
@@ -3559,6 +3659,7 @@ export async function runNativeCrmSequenceDirect(
         evalCrmCompFn,
         flushAndReloadCalcsFn: flushAndReloadCalcs,
         nowDate,
+        pausedConfirmedCodes: crmSanitizerContext.pausedConfirmedCodes,
       });
       if (pipeStats.hasError || pipeStats.error) {
         hasCrmErrors = true;
@@ -3577,6 +3678,7 @@ export async function runNativeCrmSequenceDirect(
           evalCrmCompFn,
           flushAndReloadCalcsFn: flushAndReloadCalcs,
           nowDate,
+          pausedConfirmedCodes: crmSanitizerContext.pausedConfirmedCodes,
         });
         if (confStats.hasError || confStats.error) {
           hasCrmErrors = true;
@@ -3604,6 +3706,7 @@ export async function runNativeCrmSequenceDirect(
             pipelineTab: clientTabs.Pipeline,
             confirmedTab: clientTabs.Confirmed,
             nowDate,
+            pausedConfirmedCodes: crmSanitizerContext.pausedConfirmedCodes,
           }) || { needsGapAudit: false, logs: [] };
         }
       } catch (instErr) {
@@ -3777,6 +3880,13 @@ export async function runNativeCrmSequenceDirect(
         crmLogs.push(`[CRM Download]\n• No new or updated opportunities.`);
       }
 
+      const sanitizerLogLines = !massDeleteAborted
+        ? await persistCrmSanitizationStateAndLogs_(ctx, crmSanitizerContext, {
+          dryRun,
+          previousScriptProperties: postPullScriptProps,
+        })
+        : [];
+      if (sanitizerLogLines.length > 0) crmLogs = crmLogs.concat(sanitizerLogLines);
       if (cleanSlateLogs.length > 0) crmLogs = crmLogs.concat(cleanSlateLogs);
       if (pipeStats.logs && pipeStats.logs.length > 0) crmLogs = crmLogs.concat(pipeStats.logs);
       if (confStats.logs && confStats.logs.length > 0) crmLogs = crmLogs.concat(confStats.logs);
@@ -3791,6 +3901,7 @@ export async function runNativeCrmSequenceDirect(
       if (totalSkipped > 0) crmLogs.push(`[CRM] Skipped ${totalSkipped} rows due to matching logic or missing IDs.`);
 
       const hasOtherCrmChanges =
+        sanitizerLogLines.length > 0 ||
         cleanSlateLogs.length > 0 ||
         (pipeStats.logs && pipeStats.logs.length > 0) ||
         (confStats.logs && confStats.logs.length > 0) ||

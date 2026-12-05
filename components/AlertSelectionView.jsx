@@ -12,6 +12,7 @@ import InvoiceDetailsModal from "./InvoiceDetailsModal";
 import ExpenseDetailsModal from "./ExpenseDetailsModal";
 import DeleteInvoiceFromPulseModal from "./DeleteInvoiceFromPulseModal";
 import DeleteExpenseFromPulseModal from "./DeleteExpenseFromPulseModal";
+import CrmDataCorrectionAlertCard from "./CrmDataCorrectionAlertCard";
 import { useBulkActions } from "../hooks/useBulkActions";
 import { useTasks } from "../contexts/TaskContext";
 import { useTriage } from "../contexts/TriageContext";
@@ -38,6 +39,7 @@ const KNOWN_PROACTIVE_TYPES = new Set([
   "unmapped_pl_category",
   "crm_wipe",
   "crm_sync_blocked",
+  "crm_data_auto_corrected",
   "revenue_mismatch",
   "direct_costs_mismatch",
   "pipeline_confirmed_overlap",
@@ -566,6 +568,84 @@ export default function AlertSelectionView({
   const [resolvingCrmBlock, setResolvingCrmBlock] = useState({});
   const [confirmOverrideCrmKey, setConfirmOverrideCrmKey] = useState(null);
   const [crmBlockFeedback, setCrmBlockFeedback] = useState({});
+  const [resolvingCrmCorrection, setResolvingCrmCorrection] = useState({});
+  const [crmCorrectionFeedback, setCrmCorrectionFeedback] = useState({});
+
+  const handleResolveCrmDataCorrection = async (alert, payload = {}) => {
+    const alertKey = alert.alertKey || (alert.rowIndex != null ? `row-${alert.rowIndex}` : "");
+    const m = alert.metadata || {};
+    const clientName = alert.clientName || selectedClient?.clientName;
+    const projectCode = m.projectCode || alert.projectCode || "";
+    const rawFingerprint = m.rawFingerprint || alert.rawFingerprint || "";
+    if (!alertKey || !clientName || !projectCode || !rawFingerprint) return;
+
+    const clientInfo = getClientInfoForAlert(alert, clientName);
+    const targetClientSheetId = m.clientSheetId || clientInfo?.clientSheetId || selectedClient?.clientSheetId || "";
+    const targetMasterSheetId = m.masterSheetId || clientInfo?.masterSheetId || selectedClient?.masterSheetId || "";
+    const mode = payload.mode || "use_alternative_dates";
+
+    setResolvingCrmCorrection(prev => ({ ...prev, [alertKey]: mode }));
+    setCrmCorrectionFeedback(prev => ({ ...prev, [alertKey]: null }));
+
+    try {
+      const res = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "resolve_crm_data_correction",
+          clientName,
+          clientSheetId: targetClientSheetId,
+          masterSheetId: targetMasterSheetId,
+          projectCode,
+          rawFingerprint,
+          stage: m.stage || alert.stage || "Pipeline",
+          alertKey: alert.alertKey,
+          rowIndex: alert.rowIndex,
+          sessionId,
+          automationCommanderSheetId,
+          ...payload,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to apply CRM date resolution.");
+      }
+
+      if (data.resolved) {
+        setExitingAlertKeys(prev => new Set([...prev, alertKey]));
+        setTimeout(() => {
+          setExitingAlertKeys(prev => {
+            const next = new Set(prev);
+            next.delete(alertKey);
+            return next;
+          });
+          removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex);
+        }, 320);
+      } else if (data.requiresClosedMonthConfirm) {
+        setCrmCorrectionFeedback(prev => ({
+          ...prev,
+          [alertKey]: {
+            type: "info",
+            text: data.message || "Selected dates fall in a closed month.",
+            requiresClosedMonthConfirm: true,
+            closedMonthLabel: data.closedMonthLabel || "",
+          },
+        }));
+      } else {
+        setCrmCorrectionFeedback(prev => ({
+          ...prev,
+          [alertKey]: { type: "info", text: data.message || "Updated." },
+        }));
+      }
+    } catch (err) {
+      setCrmCorrectionFeedback(prev => ({
+        ...prev,
+        [alertKey]: { type: "error", text: err.message || "Request failed." },
+      }));
+    } finally {
+      setResolvingCrmCorrection(prev => ({ ...prev, [alertKey]: null }));
+    }
+  };
 
   const handleResolveCrmSyncBlock = async (alert, mode) => {
     const alertKey = alert.alertKey || (alert.rowIndex != null ? `row-${alert.rowIndex}` : "");
@@ -3192,6 +3272,20 @@ export default function AlertSelectionView({
                                             )}
                                           </div>
                                         </div>
+                                      );
+                                    })()}
+
+                                    {alert.alertType === "crm_data_auto_corrected" && (() => {
+                                      const corrKey = alert.alertKey || (alert.rowIndex != null ? `row-${alert.rowIndex}` : "");
+                                      return (
+                                        <CrmDataCorrectionAlertCard
+                                          alert={alert}
+                                          alertKey={corrKey}
+                                          styles={styles}
+                                          busyMode={resolvingCrmCorrection[corrKey]}
+                                          feedback={crmCorrectionFeedback[corrKey]}
+                                          onResolve={handleResolveCrmDataCorrection}
+                                        />
                                       );
                                     })()}
 

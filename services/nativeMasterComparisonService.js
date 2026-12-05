@@ -71,6 +71,11 @@ import {
   serializeRelationalComparisonToGrid,
   serializeRelationalComparisonsBatch,
 } from "./relationalComparisonEngine.js";
+import {
+  buildExistingPulseJobsByCode,
+  loadClientClosedMonthsMeta,
+  parseCrmSanitizerProps,
+} from "./crmDataSanitizer.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/nativeMasterComparisonService.js must never run in browser code.");
@@ -457,6 +462,22 @@ export async function evaluateNativeMasterComparisonsInMemory(
       ? compactGrid2D(reconPlAddsRec.values_grid)
       : null;
 
+  const needCrmSanitizer = (!domainSet || domainSet.has("crm")) && !skipPhase7aReplaced;
+  const closedMonthsMeta = needCrmSanitizer && useDb
+    ? await loadClientClosedMonthsMeta(ctx, { keyInfoGrid: masterKeyInfo }).catch(() => null)
+    : null;
+  const crmSanitizerContext = needCrmSanitizer
+    ? {
+      scriptProperties: cfg.script_properties || {},
+      parsedProps: parseCrmSanitizerProps(cfg.script_properties || {}),
+      existingPulseJobsByCode: buildExistingPulseJobsByCode({
+        confCalcsGrid: clientConfCalcs,
+        pipeCalcsGrid: clientPipeCalcs,
+      }),
+      closedMonthsMeta,
+    }
+    : null;
+
   const grids = {
     ...rawMasterTabs,
     ...seedCompTabs,
@@ -468,6 +489,7 @@ export async function evaluateNativeMasterComparisonsInMemory(
     OutgNotes: clientOutgNotes,
     PLAdds: reconPlAddsVals || masterPlAdds,
     ...(reconPlAddsVals ? { ReconPLAdds: reconPlAddsVals } : {}),
+    ...(crmSanitizerContext ? { _crmSanitizerContext: crmSanitizerContext } : {}),
   };
 
   runMasterComparisonEvaluators_(grids, requestedCrmMode, ctx?.clientSheetId || "", domainSet, {

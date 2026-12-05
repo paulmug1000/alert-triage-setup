@@ -195,6 +195,7 @@ export default function AutomationSettingsPanel({
           {renderTextField("Default days to pay", automation?.invoices?.defaultDaysToPay || "30", (v) => updateSectionField("invoices", "defaultDaysToPay", v), { cell: "DataChgAlert!B52", noteKey: "automation.inv.defaultDaysToPay", settingId: "setting-automation-inv-defaultDaysToPay" })}
           {renderSelectField("Select rows with invoice mismatches if duplicate invoice number?", automation?.invoices?.discrepancies?.selectDuplicateOverride || "Yes", YES_NO_OPTIONS, (v) => updateDiscrepancy("invoices", "selectDuplicateOverride", v), { cell: "DataChgAlert!B46", noteKey: "automation.inv.selectDuplicateOverride", settingId: "setting-automation-inv-selectDuplicateOverride" })}
           {renderSelectField("Update days to pay on new month", automation?.invoices?.updateDaysToPayNewMonth || "Yes", YES_NO_OPTIONS, (v) => updateSectionField("invoices", "updateDaysToPayNewMonth", v), { cell: "DataChgAlert!B47", noteKey: "automation.inv.updateDaysToPayNewMonth", settingId: "setting-automation-inv-updateDaysToPayNewMonth" })}
+          {renderTextField("Push stale / overdue invoices by (days)", automation?.invoices?.stalePushDays ?? "10", (v) => updateSectionField("invoices", "stalePushDays", v), { noteKey: "automation.inv.stalePushDays", settingId: "setting-automation-inv-stalePushDays" })}
           {renderSelectField("Create invoices for retainers", automation?.invoices?.createInvoiceRowsRetainers || "Yes", YES_NO_OPTIONS, (v) => updateSectionField("invoices", "createInvoiceRowsRetainers", v), { cell: "DataChgAlert!B48", noteKey: "automation.inv.createInvoiceRowsRetainers", settingId: "setting-automation-inv-createInvoiceRowsRetainers" })}
         </div>
 
@@ -213,6 +214,7 @@ export default function AutomationSettingsPanel({
           {renderTextField("Default retainer expense date", automation?.expenses?.defaultRetainerExpenseDate || "28", (v) => updateSectionField("expenses", "defaultRetainerExpenseDate", v), { cell: "DataChgAlert!B106", noteKey: "automation.exp.defaultRetainerExpenseDate", settingId: "setting-automation-exp-defaultRetainerExpenseDate" })}
           {renderSelectField("Handling method", automation?.expenses?.handlingMethod || EXPENSE_HANDLING_METHOD_OPTIONS[1], EXPENSE_HANDLING_METHOD_OPTIONS, (v) => updateSectionField("expenses", "handlingMethod", v), { cell: "DataChgAlert!H111", settingId: "setting-automation-exp-handlingMethod" })}
           {renderTextField("Month tolerance", automation?.expenses?.monthTolerance || "0", (v) => updateSectionField("expenses", "monthTolerance", v), { cell: "DataChgAlert!J111", noteKey: "automation.exp.monthTolerance", settingId: "setting-automation-exp-monthTolerance" })}
+          {renderTextField("Push stale / overdue direct costs by (days)", automation?.expenses?.stalePushDays ?? "10", (v) => updateSectionField("expenses", "stalePushDays", v), { noteKey: "automation.exp.stalePushDays", settingId: "setting-automation-exp-stalePushDays" })}
         </div>
 
         <div data-setting-id="setting-automation-exp-discrepancies" style={highlightStyle("setting-automation-exp-discrepancies")}>

@@ -461,7 +461,13 @@ export const MASTER_SHEET_SETTING_NOTES = {
   "automation.inv.updateDaysToPayNewMonth": [
     {
       source: "DataChgAlert!D47",
-      text: "If \"Yes\" is selected here, any invoices with a \"days to pay\" number that creates an expected payment date in a past month will have \"days to pay\" updated to push the payment date into the current month (for cashflow purposes)"
+      text: "If \"Yes\" is selected here, already-sent or part-paid invoices and received direct costs whose expected payment date is in the past will have \"days to pay\" extended so expected payment moves forward to today + the configured push days (for cashflow purposes)"
+    }
+  ],
+  "automation.inv.stalePushDays": [
+    {
+      source: "Automation setting",
+      text: "Number of days forward from today (default 10; set 0 to disable) to push stale unsent invoices, automatic placeholders, and overdue sent payment dates. Also controls the delay (in days) after a manual invoice date is first pushed before raising a stale unsent invoice alert in PMA."
     }
   ],
   "automation.inv.createInvoiceRowsRetainers": [
@@ -508,6 +514,12 @@ export const MASTER_SHEET_SETTING_NOTES = {
     {
       source: "DataChgAlert!J111",
       text: "If \"look for slot\" is selected in I111, the script will look for a matching expense with a received date within this number of months"
+    }
+  ],
+  "automation.exp.stalePushDays": [
+    {
+      source: "Automation setting",
+      text: "Number of days forward from today (default 10; set 0 to disable) to push stale unreceived confirmed direct costs, automatic placeholders, and overdue received payment dates. Also controls the delay (in days) after an unreceived expense date is first pushed before raising a stale unreceived expense alert in PMA."
     }
   ],
   "automation.exp.amountAndVatMismatch": [

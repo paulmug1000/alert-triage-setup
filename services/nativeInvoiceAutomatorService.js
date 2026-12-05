@@ -20,7 +20,8 @@
 
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { getSheetsClient } from "./sheetsClient.js";
-import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
+import { isActiveClientRow, mapWithConcurrency, DEFAULT_STALE_PUSH_DAYS, parseStalePushDays } from "../utils/helpers.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import {
   resolveSupabaseSheetContext,
   invalidateMasterEngineCache,
@@ -618,6 +619,39 @@ function checkDateWindow_(sourceDate, targetDate, toleranceMonths) {
   return Math.abs(monthsDiff) <= toleranceMonths;
 }
 
+function parseShortDdMmmYy_(raw) {
+  const m = String(raw || "").trim().match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})$/);
+  if (!m) return null;
+  const mon = MONTHS_SHORT_3.findIndex((x) => x.toLowerCase() === m[2].toLowerCase());
+  if (mon === -1) return null;
+  const day = parseInt(m[1], 10);
+  let yr = parseInt(m[3], 10);
+  if (m[3].length === 2) yr += yr >= 70 ? 1900 : 2000;
+  const d = new Date(yr, mon, day);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function checkStaleNoteDateGrace_(sourceDate, slotDateObj, noteText, toleranceMonths) {
+  if (!noteText || !(sourceDate instanceof Date) || Number.isNaN(sourceDate.getTime())) return false;
+  if (!(slotDateObj instanceof Date) || Number.isNaN(slotDateObj.getTime())) return false;
+  const re = /Send date of stale unsent invoice changed from\s+(\d{1,2}-[A-Za-z]{3}-\d{2,4})/gi;
+  let earliestFromYm = null;
+  let match;
+  while ((match = re.exec(String(noteText))) !== null) {
+    const parsed = parseShortDdMmmYy_(match[1]);
+    if (!parsed) continue;
+    const ym = parsed.getFullYear() * 12 + parsed.getMonth();
+    if (earliestFromYm === null || ym < earliestFromYm) earliestFromYm = ym;
+  }
+  if (earliestFromYm === null) return false;
+  const slotYm = slotDateObj.getFullYear() * 12 + slotDateObj.getMonth();
+  const sourceYm = sourceDate.getFullYear() * 12 + sourceDate.getMonth();
+  const tol = Number(toleranceMonths) || 0;
+  const minYm = Math.min(earliestFromYm, slotYm) - tol;
+  const maxYm = Math.max(earliestFromYm, slotYm) + tol;
+  return sourceYm >= minYm && sourceYm <= maxYm;
+}
+
 function checkJobDateWindow_(sourceDate, jobStart, jobEnd, toleranceMonths) {
   if (Number.isNaN(jobStart.getTime()) || Number.isNaN(jobEnd.getTime())) return false;
   const minDate = new Date(jobStart);
@@ -736,7 +770,7 @@ function getInvoiceDataFromRow_(sourceRow, invCompData) {
   };
 }
 
-function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, toleranceMonths, allowSplitMatch, primaryCurrency) {
+function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, toleranceMonths, allowSplitMatch, primaryCurrency, confirmedTab = null) {
   const clientIndex = headerMap["Client"];
   const sourceClient = invoiceData.client ? invoiceData.client.toString().trim().toLowerCase() : "";
 
@@ -974,12 +1008,19 @@ function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, tolerance
               return sourceYm >= minAllowedYm && sourceYm <= maxAllowedYm;
             };
 
+            const getSlotDateNote = () =>
+              confirmedTab && headerMap[dateHeader] !== undefined
+                ? confirmedTab.getNote(i + 1, headerMap[dateHeader] + 1) || ""
+                : "";
+
             if (isAutoPlaceholder) {
               const jobWindowOk = checkJobDateWindow_(sourceDate, effectiveJobStart, effectiveJobEnd, toleranceMonths);
+              const slotDateObj = slotHasDate ? new Date(targetDateRaw) : null;
               const slotWindowOk =
                 slotHasDate &&
-                (checkDateWindow_(sourceDate, new Date(targetDateRaw), toleranceMonths) ||
-                  checkRetainerFirstSlotWindow(new Date(targetDateRaw)));
+                (checkDateWindow_(sourceDate, slotDateObj, toleranceMonths) ||
+                  checkRetainerFirstSlotWindow(slotDateObj) ||
+                  checkStaleNoteDateGrace_(sourceDate, slotDateObj, getSlotDateNote(), toleranceMonths));
               if (jobWindowOk || slotWindowOk) {
                 return { row: i + 1, invSection: j, matchType: "Full" };
               }
@@ -987,7 +1028,8 @@ function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, tolerance
               const slotDateObj = new Date(targetDateRaw);
               if (
                 checkDateWindow_(sourceDate, slotDateObj, toleranceMonths) ||
-                checkRetainerFirstSlotWindow(slotDateObj)
+                checkRetainerFirstSlotWindow(slotDateObj) ||
+                checkStaleNoteDateGrace_(sourceDate, slotDateObj, getSlotDateNote(), toleranceMonths)
               ) {
                 return { row: i + 1, invSection: j, matchType: "Full" };
               }
@@ -1568,7 +1610,8 @@ export function evaluatePushInvDetailsToConfirmed_({
               confirmedHeaderMap,
               monthTolerance,
               allowSplitMatch,
-              primaryCurrency
+              primaryCurrency,
+              confirmedTab
             );
             if (match) {
               const logStart = changeLog.length;
@@ -1806,11 +1849,13 @@ export function evaluateUpdateOverdueInvoicesInConfirmed_({
   keyInfoTab,
   confirmedTab,
   nowDate = new Date(),
+  pushDays = DEFAULT_STALE_PUSH_DAYS,
 } = {}) {
   if (!alertTab) return { count: 0, logs: [] };
   const runConfig = getTabCellValue_(alertTab, "B47");
   if (String(runConfig).trim().toLowerCase() !== "yes") return { count: 0, logs: [] };
 
+  const effectivePushDays = parseStalePushDays(pushDays, DEFAULT_STALE_PUSH_DAYS);
   const defaultDays = parseInt(getTabCellValue_(alertTab, "B52"), 10) || 30;
   try {
     getKeyInfoCellValue_(keyInfoTab, "X28", true);
@@ -1828,13 +1873,15 @@ export function evaluateUpdateOverdueInvoicesInConfirmed_({
 
   const data = confirmedTab.getValues();
   const headers = (data[0] || []).map((h) => String(h).trim().toLowerCase());
-  const validStatuses = ["", "sent", "draft", "part-paid (balance)"];
+  const validFixDaysStatuses = ["", "sent", "draft", "part-paid (balance)"];
+  const overdueStatuses = ["sent", "draft", "part-paid (balance)"];
   const today = new Date(nowDate);
-  const currentMonthStart = new Date(today.getFullYear(), today.getMonth(), 1);
-  const targetDate = new Date(today.getFullYear(), today.getMonth(), 5);
+  today.setHours(0, 0, 0, 0);
+  const targetDate = new Date(today);
+  if (effectivePushDays > 0) targetDate.setDate(today.getDate() + effectivePushDays);
   const updates = [];
   const logDetails = [];
-  const timestamp = formatGasDate(nowDate, "Europe/London", "dd-MMM HH:mm");
+  const timestamp = formatGasDate(nowDate, "Europe/London", "dd-MMM-yy HH:mm");
 
   for (let i = 1; i < data.length; i++) {
     const row = data[i];
@@ -1848,7 +1895,7 @@ export function evaluateUpdateOverdueInvoicesInConfirmed_({
       const sendDateVal = row[sendDateColIdx];
       const daysVal = row[daysColIdx];
 
-      if (validStatuses.includes(statusVal)) {
+      if (validFixDaysStatuses.includes(statusVal)) {
         let currentDaysToPay = parseInt(daysVal, 10);
         const hasSendDate = sendDateVal instanceof Date || (sendDateVal && String(sendDateVal).trim() !== "");
 
@@ -1858,14 +1905,11 @@ export function evaluateUpdateOverdueInvoicesInConfirmed_({
           const prevVal = daysVal === "" || daysVal === null ? "Blank" : daysVal;
 
           let daysToApply = defaultDays;
-          if (statusVal === "part-paid (balance)") {
-            const sendDate = sendDateVal instanceof Date ? sendDateVal : new Date(sendDateVal);
+          if (statusVal === "part-paid (balance)" && effectivePushDays > 0) {
+            const sendDate = sendDateVal instanceof Date ? new Date(sendDateVal) : new Date(sendDateVal);
             if (!Number.isNaN(sendDate.getTime())) {
-              const targetDay5 =
-                today.getDate() > 15
-                  ? new Date(today.getFullYear(), today.getMonth() + 1, 5)
-                  : new Date(today.getFullYear(), today.getMonth(), 5);
-              daysToApply = Math.max(0, Math.ceil((targetDay5.getTime() - sendDate.getTime()) / 86400000));
+              sendDate.setHours(0, 0, 0, 0);
+              daysToApply = Math.max(0, Math.round((targetDate.getTime() - sendDate.getTime()) / 86400000));
             }
           }
 
@@ -1875,18 +1919,26 @@ export function evaluateUpdateOverdueInvoicesInConfirmed_({
           currentDaysToPay = daysToApply;
         }
 
-        if (hasSendDate && !Number.isNaN(currentDaysToPay) && currentDaysToPay > 0) {
-          const sendDate = sendDateVal instanceof Date ? sendDateVal : new Date(sendDateVal);
+        if (
+          effectivePushDays > 0 &&
+          overdueStatuses.includes(statusVal) &&
+          hasSendDate &&
+          !Number.isNaN(currentDaysToPay) &&
+          currentDaysToPay > 0
+        ) {
+          const sendDate = sendDateVal instanceof Date ? new Date(sendDateVal) : new Date(sendDateVal);
           if (!Number.isNaN(sendDate.getTime())) {
+            sendDate.setHours(0, 0, 0, 0);
             const expectedPaymentDate = new Date(sendDate);
             expectedPaymentDate.setDate(sendDate.getDate() + currentDaysToPay);
-            if (expectedPaymentDate < currentMonthStart) {
-              const diffTime = targetDate.getTime() - sendDate.getTime();
-              const newDaysToPay = Math.ceil(diffTime / 86400000);
-              if (newDaysToPay > 0 && newDaysToPay !== currentDaysToPay) {
+            expectedPaymentDate.setHours(0, 0, 0, 0);
+            if (expectedPaymentDate < today) {
+              const newDaysToPay = Math.max(1, Math.round((targetDate.getTime() - sendDate.getTime()) / 86400000));
+              if (newDaysToPay !== currentDaysToPay) {
                 const client = row[headers.indexOf("client")] || "Unknown";
                 const job = row[headers.indexOf("job name")] || "Unknown";
-                const auditMsg = `${timestamp}: Auto-extended 'Days to Pay' from ${currentDaysToPay} to ${newDaysToPay} (Overdue). Client: ${client}, Job: ${job}`;
+                const newPayStr = formatGasDate(targetDate, "Europe/London", "dd-MMM-yy");
+                const auditMsg = `${timestamp}: Auto-extended 'Days to Pay' from ${currentDaysToPay} to ${newDaysToPay} (Overdue, expected pay -> ${newPayStr}). Client: ${client}, Job: ${job}`;
                 updates.push({ row: i + 1, col: daysColIdx + 1, value: newDaysToPay, note: auditMsg });
                 logDetails.push(
                   `[Confirmed] Overdue Update - Row ${i + 1}, ${client} | ${job}, Slot ${slot}: Extended days ${currentDaysToPay} -> ${newDaysToPay}`
@@ -1950,6 +2002,7 @@ export function evaluateUpdateStaleUnsentInvoices_({
   keyInfoTab,
   confirmedTab,
   nowDate = new Date(),
+  pushDays = DEFAULT_STALE_PUSH_DAYS,
 } = {}) {
   try {
     getKeyInfoCellValue_(keyInfoTab, "X28", true);
@@ -1965,13 +2018,19 @@ export function evaluateUpdateStaleUnsentInvoices_({
     };
   }
 
+  const effectivePushDays = parseStalePushDays(pushDays, DEFAULT_STALE_PUSH_DAYS);
+  if (effectivePushDays <= 0) {
+    return { count: 0, logs: [] };
+  }
+
   const data = confirmedTab.getValues();
   const headers = (data[0] || []).map((h) => String(h).trim().toLowerCase().replace(/\s+/g, " "));
   const today = new Date(nowDate);
   today.setHours(0, 0, 0, 0);
-  const currentMonthIdx = today.getMonth();
+  const targetDate = new Date(today);
+  targetDate.setDate(today.getDate() + effectivePushDays);
   const logDetails = [];
-  const timestamp = formatGasDate(nowDate, "Europe/London", "dd-MMM HH:mm");
+  const timestamp = formatGasDate(nowDate, "Europe/London", "dd-MMM-yy HH:mm");
 
   let updatesCount = 0;
   const columnUpdates = new Map();
@@ -1982,7 +2041,10 @@ export function evaluateUpdateStaleUnsentInvoices_({
     for (let slot = 1; slot <= 3; slot++) {
       const statusColIdx = headers.indexOf(`inv ${slot} status`);
       const sendDateColIdx = headers.indexOf(`inv ${slot} send date`);
-      const daysColIdx = headers.indexOf(`inv ${slot} days to pay`);
+      let refColIdx = headers.indexOf(`inv ${slot} ref`);
+      if (refColIdx === -1) refColIdx = headers.indexOf(`inv ${slot} no`);
+      if (refColIdx === -1) refColIdx = headers.indexOf(`invoice ${slot} ref`);
+      if (refColIdx === -1) refColIdx = headers.indexOf(`invoice ${slot} no`);
       if (statusColIdx === -1 || sendDateColIdx === -1) continue;
 
       const statusVal = String(row[statusColIdx]).trim();
@@ -1992,61 +2054,57 @@ export function evaluateUpdateStaleUnsentInvoices_({
         const sendDate = new Date(sendDateVal);
         sendDate.setHours(0, 0, 0, 0);
         if (sendDate < today) {
-          const daysVal = safeParseDays_(row[daysColIdx]) || 0;
-          const payDate = new Date(sendDate);
-          payDate.setDate(sendDate.getDate() + daysVal);
+          const newTargetDate = new Date(targetDate);
+          const oldDateStr = formatGasDate(sendDate, "Europe/London", "dd-MMM-yy");
+          const newDateStr = formatGasDate(newTargetDate, "Europe/London", "dd-MMM-yy");
 
-          if (payDate.getMonth() === currentMonthIdx && payDate.getFullYear() === today.getFullYear()) {
-            let newTargetDate = new Date(today.getFullYear(), currentMonthIdx, 28);
-            const newProjPay = new Date(newTargetDate);
-            newProjPay.setDate(newTargetDate.getDate() + daysVal);
-            if (newProjPay.getMonth() === currentMonthIdx) {
-              newTargetDate = new Date(today.getFullYear(), currentMonthIdx + 1, 1);
-            }
+          if (!columnUpdates.has(sendDateColIdx)) columnUpdates.set(sendDateColIdx, []);
+          columnUpdates.get(sendDateColIdx).push({ row: i + 1, val: newTargetDate });
 
-            const oldDateStr = formatGasDate(sendDate, "Europe/London", "dd-MMM-yy");
-            const newDateStr = formatGasDate(newTargetDate, "Europe/London", "dd-MMM-yy");
-
-            if (!columnUpdates.has(sendDateColIdx)) columnUpdates.set(sendDateColIdx, []);
-            columnUpdates.get(sendDateColIdx).push({ row: i + 1, val: newTargetDate });
-
-            const clientColIdx = headers.indexOf("client");
-            const jobColIdx = headers.indexOf("job name");
-            const retColIdx = headers.indexOf("retainer?");
-            const amtColIdx = headers.indexOf(`inv ${slot} amt`);
-            let client = (clientColIdx !== -1 ? row[clientColIdx] : "") || "";
-            let job = (jobColIdx !== -1 ? row[jobColIdx] : "") || "";
-            let rawRet = retColIdx !== -1 ? String(row[retColIdx] || "").trim().toLowerCase() : "";
-            if ((!client || !job || !rawRet) && i > 1) {
-              for (let p = i - 1; p >= 1; p--) {
-                const pClient = clientColIdx !== -1 ? String(data[p][clientColIdx] || "").trim() : "";
-                const pJob = jobColIdx !== -1 ? String(data[p][jobColIdx] || "").trim() : "";
-                if (pClient || pJob) {
-                  if (!client) client = pClient;
-                  if (!job) job = pJob;
-                  if (!rawRet && retColIdx !== -1) rawRet = String(data[p][retColIdx] || "").trim().toLowerCase();
-                  break;
-                }
+          const clientColIdx = headers.indexOf("client");
+          const jobColIdx = headers.indexOf("job name");
+          const retColIdx = headers.indexOf("retainer?");
+          const primaryAmtHeader =
+            slot === 1 ? "project invoice 1 / monthly retainer (excl vat)" : `project invoice ${slot} (excl vat)`;
+          let amtColIdx = headers.indexOf(primaryAmtHeader);
+          if (amtColIdx === -1) amtColIdx = headers.indexOf(`inv ${slot} amt`);
+          let client = (clientColIdx !== -1 ? row[clientColIdx] : "") || "";
+          let job = (jobColIdx !== -1 ? row[jobColIdx] : "") || "";
+          let rawRet = retColIdx !== -1 ? String(row[retColIdx] || "").trim().toLowerCase() : "";
+          if ((!client || !job || !rawRet) && i > 1) {
+            for (let p = i - 1; p >= 1; p--) {
+              const pClient = clientColIdx !== -1 ? String(data[p][clientColIdx] || "").trim() : "";
+              const pJob = jobColIdx !== -1 ? String(data[p][jobColIdx] || "").trim() : "";
+              if (pClient || pJob) {
+                if (!client) client = pClient;
+                if (!job) job = pJob;
+                if (!rawRet && retColIdx !== -1) rawRet = String(data[p][retColIdx] || "").trim().toLowerCase();
+                break;
               }
             }
-            client = client || "Unknown";
-            job = job || "Unknown";
-            const jobType =
-              rawRet === "yes" || rawRet === "true" || (jobColIdx !== -1 && !String(row[jobColIdx] || "").trim())
-                ? "Retainer"
-                : "Project";
-            const rawAmt = amtColIdx !== -1 ? parseFloat(String(row[amtColIdx] || "").replace(/[£$,\s]/g, "")) : NaN;
-            const amtPrefix =
-              !Number.isNaN(rawAmt) && rawAmt > 0
-                ? `£${rawAmt.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}, `
-                : "";
-            const noteMsg = `${timestamp}: Send date of stale unsent invoice changed from ${oldDateStr} to ${newDateStr}. Client: ${client}, Job: ${job}`;
-            noteUpdates.push({ row: i + 1, col: sendDateColIdx + 1, msg: noteMsg });
-            logDetails.push(
-              `[Confirmed] Stale Invoice - Row ${i + 1}, ${client} | ${job} (${jobType}), Slot ${slot}: ${amtPrefix}Date moved ${oldDateStr} -> ${newDateStr}`
-            );
-            updatesCount++;
           }
+          client = client || "Unknown";
+          job = job || "Unknown";
+          const jobType =
+            rawRet === "yes" || rawRet === "true" || (jobColIdx !== -1 && !String(row[jobColIdx] || "").trim())
+              ? "Retainer"
+              : "Project";
+          const rawAmt = amtColIdx !== -1 ? parseFloat(String(row[amtColIdx] || "").replace(/[£$,\s]/g, "")) : NaN;
+          const amtPrefix =
+            !Number.isNaN(rawAmt) && rawAmt > 0
+              ? `£${rawAmt.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}, `
+              : "";
+          const noteMsg = `${timestamp}: Send date of stale unsent invoice changed from ${oldDateStr} to ${newDateStr}. Client: ${client}, Job: ${job}`;
+          noteUpdates.push({ row: i + 1, col: sendDateColIdx + 1, msg: noteMsg });
+
+          const refVal = refColIdx !== -1 ? row[refColIdx] : "";
+          const isAutoPlaceholder = isPlaceholderInvoice_(refVal);
+          logDetails.push(
+            isAutoPlaceholder
+              ? `[Confirmed] Auto-Placeholder Invoice - Row ${i + 1}, ${client} | ${job} (${jobType}), Slot ${slot}: ${amtPrefix}Date moved ${oldDateStr} -> ${newDateStr}`
+              : `[Confirmed] Stale Invoice - Row ${i + 1}, ${client} | ${job} (${jobType}), Slot ${slot}: ${amtPrefix}Date moved ${oldDateStr} -> ${newDateStr}`
+          );
+          updatesCount++;
         }
       }
     }
@@ -3957,6 +4015,7 @@ export function runInvoiceSheetAudit_({
   retainerDay = 28,
   defaultDays = 30,
   nowDate = new Date(),
+  pushDays = DEFAULT_STALE_PUSH_DAYS,
 } = {}) {
   const sheetName = sheetTab.name;
   const data = sheetTab.getValues();
@@ -4037,7 +4096,9 @@ export function runInvoiceSheetAudit_({
 
   const today = new Date(nowDate);
   today.setHours(0, 0, 0, 0);
-  const targetFifth = new Date(today.getFullYear(), today.getMonth(), 5);
+  const effectivePushDays = parseStalePushDays(pushDays, DEFAULT_STALE_PUSH_DAYS);
+  const targetSeedDate = new Date(today);
+  if (effectivePushDays > 0) targetSeedDate.setDate(today.getDate() + effectivePushDays);
   const fuzzy = (str) => String(str || "").toLowerCase().replace(/&/g, "and").replace(/\s+/g, "");
 
   const isParentWithChildren_ = (dataIdx) => {
@@ -4265,7 +4326,13 @@ export function runInvoiceSheetAudit_({
     const sheetRow = dataIdx + 1;
     const rowData = data[dataIdx];
     const jn = String(rowData[colJobName] || "");
-    if (dateToWrite instanceof Date && dateToWrite < today) dateToWrite = targetFifth;
+    const idVal = String(rowData[s.id] || "").trim();
+    const isManualSlot = isPlaceholderInvoice_(idVal);
+    const isRealApp = idVal !== "" && !isManualSlot;
+    if (isRealApp) return false;
+
+    const rawPlannedDate = dateToWrite instanceof Date ? new Date(dateToWrite) : null;
+    if (dateToWrite instanceof Date && dateToWrite < today) dateToWrite = new Date(targetSeedDate);
 
     const currentVal = parseMoney_(rowData[s.amt]);
     const amtHasFormula =
@@ -4274,20 +4341,22 @@ export function runInvoiceSheetAudit_({
     const currentRech = isConfTab && s.rech !== -1 ? parseMoney_(rowData[s.rech]) : 0;
     const desiredRech = isConfTab && rechToWrite > 0.005 ? Math.round(rechToWrite * 100) / 100 : 0;
     const currentDateVal = rowData[s.date];
+    const hasValidCurrentDate = currentDateVal instanceof Date && !Number.isNaN(currentDateVal.getTime());
     let dateChanged = false;
     if (dateToWrite instanceof Date) {
-      if (currentDateVal instanceof Date) {
-        if (dateToWrite < currentDateVal && dateToWrite <= targetFifth) dateChanged = false;
-        else if (Math.abs(dateToWrite.getTime() - currentDateVal.getTime()) > 172800000) dateChanged = true;
+      if (hasValidCurrentDate) {
+        if (isConfTab && isManualSlot && rawPlannedDate && rawPlannedDate < today) {
+          dateToWrite = currentDateVal;
+          dateChanged = false;
+        } else if (!isConfTab && dateToWrite < currentDateVal) {
+          dateChanged = false;
+        } else if (Math.abs(dateToWrite.getTime() - currentDateVal.getTime()) > 172800000) {
+          dateChanged = true;
+        }
       } else {
         dateChanged = true;
       }
     }
-
-    const idVal = String(rowData[s.id] || "").trim();
-    const isManualSlot = isPlaceholderInvoice_(idVal);
-    const isRealApp = idVal !== "" && !isManualSlot;
-    if (isRealApp) return false;
 
     const isNewCreation = !isManualSlot && currentVal === 0 && currentRech === 0;
     const rechChanged =
@@ -4457,7 +4526,6 @@ export function runInvoiceSheetAudit_({
       }
 
       allocations.forEach((alloc) => {
-        if (alloc.date < today) alloc.date = targetFifth;
         const s = slots[alloc.targetSlotIndex];
         if (!s) return;
         if (applyGapAllocation_(i, s, alloc.amt, alloc.date, isRetainer ? "Retainer Invoice" : "Project Invoice", alloc.rech || 0)) {
@@ -4750,7 +4818,7 @@ export function runInvoiceSheetAudit_({
       }
       overflowRules.forEach((rule, idx) => {
         if (idx < 3) {
-          const safeRuleDate = rule.date instanceof Date && rule.date < today ? targetFifth : rule.date;
+          const safeRuleDate = rule.date instanceof Date && rule.date < today ? new Date(targetSeedDate) : rule.date;
           writeInvoiceManualEntry_(
             sheetTab,
             newChildRow,
@@ -4955,6 +5023,7 @@ export function evaluateAuditInvoiceGaps_({
   confCalcsTab,
   pipeCalcsTab,
   nowDate = new Date(),
+  pushDays = DEFAULT_STALE_PUSH_DAYS,
 } = {}) {
   const projLogicMode = (alertTab ? getTabCellValue_(alertTab, "B50") : "") || "50-50";
   const retainerDayVal = parseInt(alertTab ? getTabCellValue_(alertTab, "B51") : "", 10) || 28;
@@ -5000,6 +5069,7 @@ export function evaluateAuditInvoiceGaps_({
       retainerDay: retainerDayVal,
       defaultDays,
       nowDate,
+      pushDays,
     });
     totalUpdateCount += res.count;
     if (res.logs.length > 0) allLogs.push(...res.logs);
@@ -5012,6 +5082,7 @@ export function evaluateAuditInvoiceGaps_({
       retainerDay: retainerDayVal,
       defaultDays,
       nowDate,
+      pushDays,
     });
     totalUpdateCount += res.count;
     if (res.logs.length > 0) allLogs.push(...res.logs);
@@ -5108,17 +5179,19 @@ function buildInvCompGridWithControls_(masterBundle, confCalcsValues, lookbackA2
 // ============================================================================
 
 async function loadInvoiceContextBundle_(ctx, { needConfCalcs = false } = {}) {
-  const [masterBundle, confCalcRec] = await Promise.all([
+  const [masterBundle, confCalcRec, tki] = await Promise.all([
     preloadClientRelationalMasterBundle(ctx, { source: "db", tables: ["invoices"] }),
     needConfCalcs
       ? loadNativeClientTabRecordsBatch(ctx, ["ConfCalcs"], { source: "db", valuesOnly: true, includeNotes: false })
       : Promise.resolve({}),
+    ctx?.clientId ? loadTenantKeyInfo(ctx.clientId).catch(() => null) : Promise.resolve(null),
   ]);
   const cfg = masterBundle?.config || {};
   const keyInfoGrid = (cfg.master_key_info_grid || []).map((r) => (Array.isArray(r) ? [...r] : []));
   const alertGrid = (cfg.data_chg_alert_grid || []).map((r) => (Array.isArray(r) ? [...r] : []));
   const rawTabs = buildBaseRawMasterTabsFromBundle(masterBundle, new Set(["InvFromApp"]));
   const seedTabs = buildMasterComparisonSeedGridsFromBundle(masterBundle);
+  const staleInvoicePushDays = parseStalePushDays(tki?.automation_config?.invoices?.stalePushDays, DEFAULT_STALE_PUSH_DAYS);
 
   return {
     masterBundle,
@@ -5127,6 +5200,7 @@ async function loadInvoiceContextBundle_(ctx, { needConfCalcs = false } = {}) {
     invFromAppGrid: rawTabs.InvFromApp || [],
     invAppListGrid: seedTabs.InvAppList || [],
     confCalcsValues: confCalcRec?.ConfCalcs?.values_grid || [],
+    staleInvoicePushDays,
   };
 }
 
@@ -5193,7 +5267,7 @@ export async function processPartPaidInvoicesDirect(ctx, { sheets = null, dryRun
 
 export async function updateStaleUnsentInvoicesDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date() } = {}) {
   const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
-  const [{ keyInfoGrid }, clientTabs] = await Promise.all([
+  const [{ keyInfoGrid, staleInvoicePushDays }, clientTabs] = await Promise.all([
     loadInvoiceContextBundle_(ctx),
     loadRelationalAutomatorWorkspace(ctx, ["Confirmed"], { sheetsApi }),
   ]);
@@ -5202,6 +5276,7 @@ export async function updateStaleUnsentInvoicesDirect(ctx, { sheets = null, dryR
     keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoGrid),
     confirmedTab: clientTabs.Confirmed,
     nowDate,
+    pushDays: staleInvoicePushDays,
   });
 
   if (clientTabs.Confirmed) {
@@ -5212,7 +5287,7 @@ export async function updateStaleUnsentInvoicesDirect(ctx, { sheets = null, dryR
 
 export async function updateOverdueInvoicesInConfirmedDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date() } = {}) {
   const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
-  const [{ keyInfoGrid, alertGrid }, clientTabs] = await Promise.all([
+  const [{ keyInfoGrid, alertGrid, staleInvoicePushDays }, clientTabs] = await Promise.all([
     loadInvoiceContextBundle_(ctx),
     loadRelationalAutomatorWorkspace(ctx, ["Confirmed"], { sheetsApi }),
   ]);
@@ -5222,6 +5297,7 @@ export async function updateOverdueInvoicesInConfirmedDirect(ctx, { sheets = nul
     keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoGrid),
     confirmedTab: clientTabs.Confirmed,
     nowDate,
+    pushDays: staleInvoicePushDays,
   });
 
   if (clientTabs.Confirmed) {
@@ -5272,7 +5348,7 @@ export async function runRetainerInvoiceFixDirect(ctx, { sheets = null, dryRun =
 
 export async function runManualInvoiceGapScanDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date() } = {}) {
   const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
-  const [{ keyInfoGrid, alertGrid }, clientTabs] = await Promise.all([
+  const [{ keyInfoGrid, alertGrid, staleInvoicePushDays }, clientTabs] = await Promise.all([
     loadInvoiceContextBundle_(ctx),
     loadRelationalAutomatorWorkspace(ctx, ["Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs"], { sheetsApi }),
   ]);
@@ -5296,6 +5372,7 @@ export async function runManualInvoiceGapScanDirect(ctx, { sheets = null, dryRun
     confCalcsTab: clientTabs.ConfCalcs,
     pipeCalcsTab: clientTabs.PipeCalcs,
     nowDate,
+    pushDays: staleInvoicePushDays,
   });
 
   const dirtyClientTabs = [clientTabs.Confirmed, clientTabs.Pipeline].filter((t) => t && t.dirty);
@@ -5325,7 +5402,7 @@ export async function runNativeInvoiceSequenceDirect(
     }
   };
 
-  let { masterBundle, keyInfoGrid, alertGrid, invFromAppGrid, invAppListGrid } = await loadInvoiceContextBundle_(ctx);
+  let { masterBundle, keyInfoGrid, alertGrid, invFromAppGrid, invAppListGrid, staleInvoicePushDays } = await loadInvoiceContextBundle_(ctx);
   const keyInfoTab = makeMasterNativeTab_("KeyInfo", keyInfoGrid);
   const alertTab = makeMasterNativeTab_("DataChgAlert", alertGrid);
 
@@ -5374,7 +5451,7 @@ export async function runNativeInvoiceSequenceDirect(
 
     if (!dryRun && invPullResult) {
       invalidateClientRelationalMasterCache(ctx.clientName);
-      ({ masterBundle, keyInfoGrid, alertGrid, invFromAppGrid, invAppListGrid } = await loadInvoiceContextBundle_(ctx));
+      ({ masterBundle, keyInfoGrid, alertGrid, invFromAppGrid, invAppListGrid, staleInvoicePushDays } = await loadInvoiceContextBundle_(ctx));
       alertTab.valuesGrid = alertGrid.map((r) => [...r]);
       alertTab.formulasGrid = alertGrid.map((r) => [...r]);
     }
@@ -5450,6 +5527,7 @@ export async function runNativeInvoiceSequenceDirect(
         confCalcsTab: clientTabs.ConfCalcs,
         pipeCalcsTab: clientTabs.PipeCalcs,
         nowDate,
+        pushDays: staleInvoicePushDays,
       });
       if (gapRes.hasError || gapRes.error) {
         logs.push(`Error: Audit Invoice Gaps - ${gapRes.error}`);
@@ -5607,6 +5685,7 @@ export async function runNativeInvoiceSequenceDirect(
       keyInfoTab,
       confirmedTab: clientTabs.Confirmed,
       nowDate,
+      pushDays: staleInvoicePushDays,
     });
     if (staleRes.hasError || staleRes.error) {
       logs.push(`Error: Stale Invoices - ${staleRes.error}`);
@@ -5627,6 +5706,7 @@ export async function runNativeInvoiceSequenceDirect(
       keyInfoTab,
       confirmedTab: clientTabs.Confirmed,
       nowDate,
+      pushDays: staleInvoicePushDays,
     });
     if (overdueRes.hasError || overdueRes.error) {
       logs.push(`Error: Overdue Invoices - ${overdueRes.error}`);
@@ -5689,6 +5769,7 @@ export async function runNativeInvoiceSequenceDirect(
           confCalcsTab: clientTabs.ConfCalcs,
           pipeCalcsTab: clientTabs.PipeCalcs,
           nowDate,
+          pushDays: staleInvoicePushDays,
         });
         if (postGapRes.hasError || postGapRes.error) {
           logs.push(`Error: Post-Match Invoice Gaps - ${postGapRes.error}`);

@@ -12,6 +12,11 @@
  *   7. KeyInfo & TimeComp formula cells
  */
 
+import {
+  sanitizeCrmListRow_,
+  buildExistingPulseJobsByCode,
+} from "../crmDataSanitizer.js";
+
 const MS_PER_DAY = 86400000;
 const EPOCH_OFFSET_DAYS = 25569; // Days between 1899-12-30 and 1970-01-01
 const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -1709,7 +1714,7 @@ export function evaluateDirComp(grids) {
 // 4. CRMList -> CRMComp
 // ============================================================================
 
-export function evaluateCRMList(grids) {
+export function evaluateCRMList(grids, options = {}) {
   const crmList = grids.CRMList;
   const dataFromCRM = grids.DataFromCRM;
   const crmComp = grids.CRMComp;
@@ -1761,6 +1766,19 @@ export function evaluateCRMList(grids) {
 
   const today = todaySerial();
   const date2050 = ymdToSerial(2050, 12, 31);
+
+  const dd2ConfDef = String(getCell(crmList, 1, 107) || "").trim(); // DD2
+  const df2StatIncl = String(getCell(crmList, 1, 109) || "").trim(); // DF2
+  const dh2AndOr = String(getCell(crmList, 1, 111) || "Or").trim(); // DH2
+  const inclRegex = buildSafeCommaOrRegex_(df2StatIncl);
+
+  const effSanitizerCtx = options?.crmSanitizerContext || grids._crmSanitizerContext || {
+    existingPulseJobsByCode: buildExistingPulseJobsByCode({
+      confCalcsGrid: grids.ConfCalcs || [],
+      pipeCalcsGrid: grids.PipeCalcs || [],
+    }),
+    todaySerial: today,
+  };
 
   const abRows = [];
   const aoRows = [];
@@ -1819,6 +1837,7 @@ export function evaluateCRMList(grids) {
 
     // F: Start date
     let F = "";
+    let startWasDerivedByStatus = false;
     if (!isBlankCell(AG) || gsEq(f2Mode, "Actual OR by Status")) {
       if (gsEq(f2Mode, "Actual")) {
         const s = toSerialOrNull(AG);
@@ -1833,6 +1852,7 @@ export function evaluateCRMList(grids) {
             const ed = edateSerial(today, mOff);
             const eom = eomonthSerial(ed, -1);
             F = eom !== "" ? eom + 1 : "";
+            startWasDerivedByStatus = F !== "";
           }
         } else {
           F = toSerialOrNull(AG) ?? AG;
@@ -1886,7 +1906,21 @@ export function evaluateCRMList(grids) {
     const M = gsEq(m2Mode, "Mapped") ? lookupKeyInfo(AN, 22, 36, 4, 5) : AN;
     const N = AO;
 
-    aoRows.push([A, B, C, D, E, F, G, H, I, J, K, L, M, N, AP]);
+    const sanitized = sanitizeCrmListRow_({
+      rowValues: [A, B, C, D, E, F, G, H, I, J, K, L, M, N, AP],
+      rawStart: AG,
+      rawEnd: AH,
+      rawRevenue: AE,
+      rawDirectCosts: AF,
+      rawLikelihood: AI,
+      f2Mode,
+      g2Mode,
+      h2Mode,
+      startWasDerivedByStatus,
+      confirmedRule: { dd2ConfDef, inclRegex, dh2AndOr },
+      crmSanitizerContext: effSanitizerCtx,
+    });
+    aoRows.push(sanitized.cells);
   }
 
   writeRect(crmList, 3, 27, abRows, 15);
@@ -1901,11 +1935,6 @@ export function evaluateCRMList(grids) {
   writeRect(crmList, 3, 78, caRows, 15); // CA4:CO
 
   // CZ4:DN (Confirmed jobs)
-  const dd2ConfDef = String(getCell(crmList, 1, 107) || "").trim(); // DD2
-  const df2StatIncl = String(getCell(crmList, 1, 109) || "").trim(); // DF2
-  const dh2AndOr = String(getCell(crmList, 1, 111) || "Or").trim(); // DH2
-  const inclRegex = buildSafeCommaOrRegex_(df2StatIncl);
-
   const czRows = caRows.filter((r) => {
     const chLike = toNumOrNull(r[7]);
     const ciStat = String(r[8] ?? "");

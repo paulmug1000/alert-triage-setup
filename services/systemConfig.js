@@ -4,17 +4,30 @@ import { redisClient } from "./redisClient.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "./supabaseClient.js";
 import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
+import { invalidateClientRelationalMasterCache } from "./relationalMasterService.js";
 import { runNativeMasterSync } from "./masterSyncEngine.js";
 import { isValidGoogleScriptUrl } from "./eomTools.js";
 import { getSessionUser, safeCompareSecret } from "./authService.js";
-import { isUserAuthorizedForClient, getCanonicalAcSheetId, isReadOnlySession } from "./userPermissions.js";
+import { isUserAuthorizedForClient, verifyUserAuthorizedForSheet, getCanonicalAcSheetId, isReadOnlySession } from "./userPermissions.js";
 import { getClientWebAppUrl } from "./workspaces.js";
-import { postGasWebAppLocked } from "../utils/helpers.js";
+import { postGasWebAppLocked, validateDateRange, isNoEndDateSentinel, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { logPmaActivity } from "./pmaLogger.js";
-import { clearCachedProactiveTypeForClient } from "./alertState.js";
+import { clearCachedProactiveTypeForClient, resolveSingleProactiveAlertInMemoryAndCache } from "./alertState.js";
 import { getGlobalExecutionControls } from "./globalExecutionControlsService.js";
+import { loadConnectorContextState, persistConnectorScriptProperties } from "./nativeConnectorUtils.js";
+import {
+  CRM_CORRECTIONS_PROP_KEY,
+  CRM_OVERRIDES_PROP_KEY,
+  parseCrmSanitizerProps,
+  buildCrmCorrectionKey,
+  parseOrRepairCrmDateCell_,
+  loadClientClosedMonthsMeta,
+  isSerialInClosedMonth,
+  formatSerialDisplay,
+  NO_END_DATE_SERIAL,
+} from "./crmDataSanitizer.js";
 
 async function requireSystemOrAdmin_(req, res) {
   if (req?.isSystemAuthorized) return true;
@@ -1075,5 +1088,240 @@ export async function handleResolveCrmSyncBlock(req, res, sheets) {
   } catch (err) {
     console.error(`resolve_crm_sync_block error for "${cleanClientName}":`, err);
     return res.status(500).json({ success: false, error: err.message || "Failed to resolve CRM sync pause." });
+  }
+}
+
+export async function handleResolveCrmDataCorrection(req, res, sheets) {
+  const sessionUser = getSessionUser(req);
+  if (!req.isSystemAuthorized && (!sessionUser || isReadOnlySession(sessionUser))) {
+    return res.status(403).json({ success: false, error: "Forbidden: Active write-enabled session required." });
+  }
+
+  const {
+    mode = "use_alternative_dates",
+    clientName,
+    clientSheetId,
+    masterSheetId,
+    projectCode,
+    rawFingerprint,
+    startDate = "",
+    endDate = "",
+    stage = "",
+    confirmClosedMonth = false,
+    alertKey = "",
+    rowIndex = null,
+    sessionId = "",
+  } = req.body || {};
+
+  const cleanClientName = String(clientName || "").trim();
+  const cleanMode = String(mode || "").trim().toLowerCase();
+  const cleanCode = String(projectCode || "").trim();
+  const cleanFp = String(rawFingerprint || "").trim().toLowerCase();
+  const allowedModes = new Set(["use_alternative_dates", "apply_paused_dates", "keep_existing_dates"]);
+
+  if (!cleanClientName || !cleanCode || !cleanFp || !allowedModes.has(cleanMode)) {
+    return res.status(400).json({
+      success: false,
+      error: "Missing or invalid clientName, projectCode, rawFingerprint, or resolution mode.",
+    });
+  }
+
+  const isSysAdmin = Boolean(req.isSystemAuthorized || (!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")));
+  if (!req.isSystemAuthorized && !sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, cleanClientName)) {
+    return res.status(403).json({ success: false, error: "Forbidden: Access denied to this client." });
+  }
+
+  const acId = getCanonicalAcSheetId();
+  const userEmail = sessionUser?.email || "PMA User";
+
+  try {
+    if (!req.isSystemAuthorized && sessionUser) {
+      for (const sid of [clientSheetId, masterSheetId].filter(Boolean)) {
+        const auth = await verifyUserAuthorizedForSheet(sessionUser, sid, cleanClientName, sheets);
+        if (!auth.authorized) {
+          return res.status(auth.status || 403).json({
+            success: false,
+            error: isSysAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Forbidden: Access denied to this client."),
+          });
+        }
+      }
+    }
+
+    const supaCtx = await resolveSupabaseSheetContext({ clientName: cleanClientName });
+    if (!supaCtx || !supaCtx.clientId || supaCtx.masterMode !== "supabase") {
+      return res.status(400).json({
+        success: false,
+        error: "CRM data correction overrides are only supported for active native clients.",
+      });
+    }
+
+    if (clientSheetId) {
+      const rawCId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || String(clientSheetId).trim());
+      const validClientIds = new Set(
+        [supaCtx.clientSheetId, supaCtx.normalizedKey ? `sb-client-${supaCtx.normalizedKey}` : ""].filter(Boolean)
+      );
+      if (rawCId && validClientIds.size > 0 && !validClientIds.has(rawCId)) {
+        return res.status(403).json({ success: false, error: "Forbidden: Client reference mismatch." });
+      }
+    }
+    if (masterSheetId) {
+      const rawMId = unwrapSheetId(extractSheetIdFromUrl(masterSheetId) || String(masterSheetId).trim());
+      const validMasterIds = new Set(
+        [supaCtx.masterSheetId, supaCtx.normalizedKey ? `sb-master-${supaCtx.normalizedKey}` : ""].filter(Boolean)
+      );
+      if (rawMId && validMasterIds.size > 0 && !validMasterIds.has(rawMId)) {
+        return res.status(403).json({ success: false, error: "Forbidden: Client reference mismatch." });
+      }
+    }
+
+    const connState = await loadConnectorContextState(supaCtx);
+    const scriptProps = connState?.scriptProps || {};
+    const { existingCorrectionsByKey, overridesByKey } = parseCrmSanitizerProps(scriptProps);
+    const corrKey = buildCrmCorrectionKey(cleanCode, cleanFp);
+    const activeEntry = existingCorrectionsByKey.get(corrKey) || null;
+    const effStage = String(activeEntry?.stage || stage || "Pipeline").trim();
+
+    let overrideRecord = null;
+    let resolutionSummary = "";
+
+    if (cleanMode === "keep_existing_dates") {
+      overrideRecord = {
+        projectCode: cleanCode,
+        rawFingerprint: cleanFp,
+        keepExistingConfirmedDates: true,
+        allowClosedMonth: true,
+        updatedBy: userEmail,
+        updatedAt: new Date().toISOString(),
+      };
+      resolutionSummary = `Kept existing Confirmed dates for ${cleanCode} until CRM changes`;
+    } else {
+      const effStartRaw = cleanMode === "apply_paused_dates" && !startDate
+        ? (activeEntry?.proposedValues?.startIso || "")
+        : startDate;
+      const effEndRaw = cleanMode === "apply_paused_dates" && !endDate
+        ? (activeEntry?.proposedValues?.endIso || "")
+        : endDate;
+
+      const dateCheck = validateDateRange(effStartRaw, effEndRaw, {
+        allowNoEndDate: isNoEndDateSentinel(effEndRaw),
+        requireStart: true,
+        requireEnd: true,
+      });
+      if (!dateCheck.valid) {
+        return res.status(400).json({ success: false, error: dateCheck.error || "Please enter valid start and end dates." });
+      }
+
+      const pStart = parseOrRepairCrmDateCell_(effStartRaw);
+      const pEnd = isNoEndDateSentinel(effEndRaw)
+        ? { valid: true, serial: NO_END_DATE_SERIAL }
+        : parseOrRepairCrmDateCell_(effEndRaw);
+
+      if (!pStart.valid || !Number.isFinite(pStart.serial) || !pEnd.valid || !Number.isFinite(pEnd.serial) || pEnd.serial < pStart.serial) {
+        return res.status(400).json({ success: false, error: "End date cannot be earlier than start date." });
+      }
+
+      if (effStage === "Confirmed" && !confirmClosedMonth) {
+        const closedMeta = await loadClientClosedMonthsMeta(supaCtx, {
+          keyInfoGrid: connState?.keyInfoGrid || [],
+        });
+        const sClosed = isSerialInClosedMonth(pStart.serial, closedMeta);
+        const eClosed = isSerialInClosedMonth(pEnd.serial, closedMeta);
+        if (sClosed.isClosed || eClosed.isClosed) {
+          const closedLabel = (sClosed.isClosed ? sClosed.monthLabel : eClosed.monthLabel) || closedMeta?.latestClosedLabel || "a closed month";
+          return res.status(200).json({
+            success: true,
+            resolved: false,
+            requiresClosedMonthConfirm: true,
+            closedMonthLabel: closedLabel,
+            message: `These dates include ${closedLabel}, which is already closed (actuals). Confirm if you want to apply them to Confirmed jobs anyway.`,
+          });
+        }
+      }
+
+      overrideRecord = {
+        projectCode: cleanCode,
+        rawFingerprint: cleanFp,
+        startSerial: pStart.serial,
+        endSerial: pEnd.serial,
+        allowClosedMonth: Boolean(confirmClosedMonth || cleanMode === "apply_paused_dates"),
+        updatedBy: userEmail,
+        updatedAt: new Date().toISOString(),
+      };
+      resolutionSummary = `Applied ${formatSerialDisplay(pStart.serial)} to ${formatSerialDisplay(pEnd.serial)} for ${cleanCode}`;
+    }
+
+    const nextOverrides = Object.create(null);
+    for (const [k, v] of overridesByKey.entries()) {
+      nextOverrides[k] = v;
+    }
+    nextOverrides[corrKey] = overrideRecord;
+
+    const remainingCorrections = [];
+    for (const [k, item] of existingCorrectionsByKey.entries()) {
+      if (k !== corrKey) remainingCorrections.push(item);
+    }
+
+    const propUpdates = {
+      [CRM_OVERRIDES_PROP_KEY]: JSON.stringify(nextOverrides),
+    };
+    const propClears = [];
+    if (remainingCorrections.length > 0) {
+      propUpdates[CRM_CORRECTIONS_PROP_KEY] = JSON.stringify(remainingCorrections);
+    } else if (scriptProps?.[CRM_CORRECTIONS_PROP_KEY] !== undefined) {
+      propClears.push(CRM_CORRECTIONS_PROP_KEY);
+    }
+
+    await persistConnectorScriptProperties(supaCtx, propUpdates, propClears);
+    invalidateClientRelationalMasterCache(supaCtx.clientName);
+
+    if (cleanMode !== "keep_existing_dates") {
+      await runNativeMasterSync({
+        sheets,
+        clientName: supaCtx.clientName,
+        syncType: "crm",
+        types: ["crm"],
+        userEmail,
+      });
+    }
+
+    const effectiveAlertKey = alertKey || `crm_data_auto_corrected|${supaCtx.clientName}|${cleanCode}|${cleanFp}`;
+    await resolveSingleProactiveAlertInMemoryAndCache({
+      sheets,
+      acId,
+      clientName: supaCtx.clientName,
+      alertType: "crm_data_auto_corrected",
+      alertKey: effectiveAlertKey,
+      rowIndex,
+      resolution: resolutionSummary,
+      sessionId,
+      sessionUser,
+      isSystemAuthorized: Boolean(req.isSystemAuthorized),
+    });
+
+    await invalidatePmaClientCache(supaCtx.clientSheetId, supaCtx.masterSheetId, ["jobs", "views"]).catch(() => { });
+
+    await logPmaActivity(sheets, {
+      automationCommanderSheetId: acId,
+      clientName: supaCtx.clientName,
+      category: "CRM",
+      action: "CRM Data Correction Override Applied",
+      summary: `${resolutionSummary} (${supaCtx.clientName}) by ${userEmail}`,
+      details: { mode: cleanMode, projectCode: cleanCode, rawFingerprint: cleanFp, userEmail },
+    }).catch(() => { });
+
+    return res.status(200).json({
+      success: true,
+      resolved: true,
+      message: cleanMode === "keep_existing_dates"
+        ? "Kept existing dates and dismissed alert until CRM changes."
+        : "Selected dates applied and CRM synced.",
+    });
+  } catch (err) {
+    console.error(`resolve_crm_data_correction error for "${cleanClientName}":`, err);
+    const errMsg = err?.message || "Failed to apply alternative CRM dates.";
+    return res.status(500).json({
+      success: false,
+      error: isSysAdmin ? errMsg : sanitizeSpreadsheetTerms(errMsg),
+    });
   }
 }

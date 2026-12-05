@@ -1807,6 +1807,114 @@ export async function clearCachedProactiveTypeForClient({
   });
 }
 
+/**
+ * Resolves a single proactive alert (strictly by `alertKey` / `fingerprintHash` / `rowIndex`)
+ * without clearing sibling alerts of the same `alertType` for the client.
+ */
+export async function resolveSingleProactiveAlertInMemoryAndCache({
+  sheets,
+  acId,
+  clientName,
+  alertType,
+  alertKey,
+  rowIndex = null,
+  resolution = "Resolved",
+  sessionId = "",
+  sessionUser = null,
+  isSystemAuthorized = false,
+}) {
+  const effectiveAcId = acId || DEFAULT_AC_SHEET_ID;
+  const cleanClient = String(clientName || "").trim();
+  const cleanType = String(alertType || "").trim();
+  const cleanAlertKey = String(alertKey || "").trim();
+  if (!cleanClient || !cleanAlertKey) return;
+
+  await ensureAlertMemoryTab(sheets, effectiveAcId);
+  const specificHash = createHash("sha256").update(cleanAlertKey).digest("hex").substring(0, 16);
+  const memoryRows = await queryAlertMemoryTargeted(sheets, effectiveAcId, {
+    hashes: [specificHash],
+    category: "proactive",
+    clientName: cleanClient,
+  });
+
+  const targetIdsSet = new Set([cleanAlertKey, specificHash]);
+  if (rowIndex != null) targetIdsSet.add(String(rowIndex));
+  const hashesToMark = new Set([specificHash]);
+
+  const candidateMatches = findMatchingProactiveMemoryCandidates_(memoryRows, {
+    alertKey: cleanAlertKey,
+    fingerprintHash: specificHash,
+    clientName: cleanClient,
+    rowIndex,
+    sessionUser,
+    isSystemAuthorized,
+  });
+
+  const batchUpdates = [];
+  for (const r of candidateMatches) {
+    if (r.fingerprintHash) {
+      targetIdsSet.add(r.fingerprintHash);
+      hashesToMark.add(r.fingerprintHash);
+    }
+    if (r.rowIndex != null) targetIdsSet.add(String(r.rowIndex));
+    let snap = {};
+    try {
+      snap = JSON.parse(r.dataSnapshot || "{}");
+      if (snap.alertKey) targetIdsSet.add(snap.alertKey);
+      if (snap.legacyAlertKey) targetIdsSet.add(snap.legacyAlertKey);
+      if (snap.metadata?.legacyAlertKey) targetIdsSet.add(snap.metadata.legacyAlertKey);
+    } catch (_) { }
+    snap.resolution = resolution;
+    if (r.status === "cached" || r.status === "pending_automation") {
+      batchUpdates.push({
+        rowIndex: r.rowIndex,
+        updates: {
+          ...r,
+          status: "accepted",
+          clientName: cleanClient || r.clientName || "",
+          dataSnapshot: JSON.stringify(snap),
+        },
+      });
+    }
+  }
+
+  if (batchUpdates.length > 0) {
+    await updateAlertMemoryRowsBatch(sheets, effectiveAcId, batchUpdates);
+  } else {
+    await appendAlertMemoryRow(sheets, effectiveAcId, {
+      fingerprintHash: specificHash,
+      alertType: cleanType || cleanAlertKey.split("|")[0] || "proactive",
+      clientName: cleanClient,
+      alertSummary: resolution || "Resolved proactive alert",
+      cachedOptionsJSON: "",
+      status: "accepted",
+      ignoreReason: "",
+      dataSnapshot: JSON.stringify({
+        alertKey: cleanAlertKey,
+        alertType: cleanType || cleanAlertKey.split("|")[0] || "proactive",
+        clientName: cleanClient,
+        resolution,
+      }),
+    });
+  }
+
+  const handledByHash = {};
+  for (const h of hashesToMark) {
+    if (h) handledByHash[h] = "accepted";
+  }
+  if (Object.keys(handledByHash).length > 0) {
+    await updateHandledAlertHashesBatch(effectiveAcId, handledByHash);
+  }
+
+  const canRemoveClient = (cName) =>
+    isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
+  await removeResolvedProactiveFromCaches_({
+    sessionId,
+    targetIds: Array.from(targetIdsSet),
+    canRemoveClient,
+  });
+}
+
 export async function handleAcknowledgeProactiveAlert(req, res, sheets) {
   const { alertKey, clientName, sessionId, automationCommanderSheetId: acId, alertData, rowIndex } = req.body;
   const effectiveAlertKey = alertKey || alertData?.alertKey || "";

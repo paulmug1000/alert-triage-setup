@@ -877,6 +877,115 @@ export async function checkCrmSyncBlocked_(clientName, masterSheetId, sharedData
   return alerts;
 }
 
+export async function checkCrmIllegalDataCorrections_(clientName, masterSheetId, sharedData) {
+  const alerts = [];
+  try {
+    const PROP_KEY = "CRM_ILLEGAL_DATA_CORRECTIONS_JSON";
+    let items = null;
+
+    const rawDirect = sharedData?.scriptProperties?.[PROP_KEY];
+    if (rawDirect) {
+      try {
+        const parsed = typeof rawDirect === "string" ? JSON.parse(rawDirect) : rawDirect;
+        if (Array.isArray(parsed)) items = parsed;
+      } catch { }
+    }
+
+    if (!items) {
+      const gasScriptProps = Array.isArray(sharedData?.gasScriptProps) ? sharedData.gasScriptProps : [];
+      for (let i = 0; i < gasScriptProps.length; i++) {
+        const row = gasScriptProps[i];
+        if (!Array.isArray(row)) continue;
+        if (String(row[0] || "").trim() === PROP_KEY) {
+          const rawVal = String(row[1] || "").trim();
+          if (rawVal) {
+            try {
+              const parsed = JSON.parse(rawVal);
+              if (Array.isArray(parsed)) items = parsed;
+            } catch { }
+          }
+          break;
+        }
+      }
+    }
+
+    if (!Array.isArray(items) || items.length === 0) return alerts;
+
+    for (const entry of items) {
+      if (!entry || typeof entry !== "object" || !entry.projectCode || !entry.rawFingerprint) continue;
+      const endClientName = String(entry.clientName || "").trim();
+      const jobName = String(entry.jobName || "").trim();
+      const projectCode = String(entry.projectCode || "").trim();
+      const crmTool = String(entry.crmTool || "CRM").trim() || "CRM";
+      const stage = entry.stage === "Confirmed" ? "Confirmed" : "Pipeline";
+      const status = entry.status === "paused_closed_month" ? "paused_closed_month" : "auto_corrected";
+      const confidence = entry.confidence === "low" ? "low" : "high";
+      const issues = Array.isArray(entry.issues) ? entry.issues : [];
+      const jobLabel = [endClientName, jobName].filter(Boolean).join(" | ") || projectCode;
+
+      const heading = status === "paused_closed_month"
+        ? `Confirmed date change paused (${entry.closedMonthLabel || "closed month"}) — ${jobLabel}`
+        : confidence === "low"
+          ? `CRM job details auto-corrected (low confidence) — ${jobLabel}`
+          : `CRM job details auto-corrected — ${jobLabel}`;
+
+      const detail = String(entry.reason || "").trim() ||
+        `${crmTool} supplied invalid details for ${jobLabel} [${projectCode}].`;
+
+      alerts.push({
+        alertType: "crm_data_auto_corrected",
+        alertKey: `crm_data_auto_corrected|${clientName}|${projectCode}|${entry.rawFingerprint}`,
+        heading,
+        detail,
+        clientName,
+        endClientName,
+        jobName,
+        projectCode,
+        crmTool,
+        stage,
+        status,
+        confidence,
+        issues,
+        rawValues: entry.rawValues || {},
+        appliedValues: entry.appliedValues || {},
+        existingValues: entry.existingValues || null,
+        proposedValues: entry.proposedValues || null,
+        closedMonthLabel: entry.closedMonthLabel || null,
+        firstOpenMonthIso: entry.firstOpenMonthIso || null,
+        firstOpenMonthLabel: entry.firstOpenMonthLabel || null,
+        isRetainer: Boolean(entry.isRetainer),
+        alternatives: Array.isArray(entry.alternatives) ? entry.alternatives : [],
+        rawFingerprint: entry.rawFingerprint,
+        detectedAt: entry.detectedAt || null,
+        metadata: {
+          clientName,
+          endClientName,
+          jobName,
+          projectCode,
+          crmTool,
+          stage,
+          status,
+          confidence,
+          issues,
+          reason: detail,
+          rawValues: entry.rawValues || {},
+          appliedValues: entry.appliedValues || {},
+          existingValues: entry.existingValues || null,
+          proposedValues: entry.proposedValues || null,
+          closedMonthLabel: entry.closedMonthLabel || null,
+          firstOpenMonthIso: entry.firstOpenMonthIso || null,
+          firstOpenMonthLabel: entry.firstOpenMonthLabel || null,
+          isRetainer: Boolean(entry.isRetainer),
+          alternatives: Array.isArray(entry.alternatives) ? entry.alternatives : [],
+          rawFingerprint: entry.rawFingerprint,
+          detectedAt: entry.detectedAt || null,
+        },
+      });
+    }
+  } catch (e) { }
+  return alerts;
+}
+
 
 export async function checkRevenueMismatch_(clientName, clientSheetId, sharedData) {
   const alerts = [];

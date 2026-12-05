@@ -21,6 +21,7 @@ import { resolveSupabaseSheetContext, invalidateSheetContextCache } from "./mast
 import { getSheetsClient } from "./sheetsClient.js";
 import { checkAllGASLocks } from "./sharedHelpers.js";
 import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
+import { DEFAULT_STALE_PUSH_DAYS, parseStalePushDays } from "../utils/helpers.js";
 import { buildInvCompLeftRows } from "./relationalComparisonEngine.js";
 import { loadPersistedOrEvaluateMasterComparisonTab } from "./nativeMasterComparisonService.js";
 import { projectPhase8ModelToTabGrid, buildCanonicalJobTabHeaderRow } from "./relationalJobsService.js";
@@ -39,6 +40,7 @@ import {
   checkRetainerInvoices_,
   checkCRMWipe_,
   checkCrmSyncBlocked_,
+  checkCrmIllegalDataCorrections_,
   checkRevenueMismatch_,
   checkDirectCostsMismatch_,
   checkPipelineConfirmedOverlap_,
@@ -839,6 +841,15 @@ export async function preloadClientRelationalProactiveBundle(
       return [tsVal, row.category || "", row.summary || "", row.details || ""];
     });
 
+    const staleInvoicePushDays = parseStalePushDays(
+      tkiLoaded?.automation_config?.invoices?.stalePushDays,
+      DEFAULT_STALE_PUSH_DAYS
+    );
+    const staleExpensePushDays = parseStalePushDays(
+      tkiLoaded?.automation_config?.expenses?.stalePushDays,
+      DEFAULT_STALE_PUSH_DAYS
+    );
+
     masterMeta = {
       gasLocks: [gasLocksRow],
       crmTool,
@@ -855,6 +866,8 @@ export async function preloadClientRelationalProactiveBundle(
       scriptProperties: spObj,
       gasScriptProps,
       retainerDurationMode: retMode,
+      staleInvoicePushDays,
+      staleExpensePushDays,
       autoLog,
     };
   }
@@ -1429,6 +1442,7 @@ export async function runRelationalProactiveChecksForClient(
     autoLogErrAlerts,
     infiniteLoopAlerts,
     crmSyncBlockedAlerts,
+    crmCorrectionAlerts,
     retainerInvAlerts,
     crmWipeAlerts,
     revMismatchAlerts,
@@ -1451,6 +1465,7 @@ export async function runRelationalProactiveChecksForClient(
     checkAutoLogErrors_(clientName, masterSheetId, sharedData),
     checkAutoLogInfiniteLoops_(clientName, masterSheetId, sharedData),
     hasCRM ? checkCrmSyncBlocked_(clientName, masterSheetId, sharedData) : Promise.resolve([]),
+    hasCRM ? checkCrmIllegalDataCorrections_(clientName, masterSheetId, sharedData) : Promise.resolve([]),
     checkRetainerInvoices_(clientName, clientSheetId, masterSheetId, sharedData, sheets),
     hasCRM ? checkCRMWipe_(clientName, masterSheetId, sharedData) : Promise.resolve([]),
     checkRevenueMismatch_(clientName, clientSheetId, sharedData),
@@ -1509,6 +1524,7 @@ export async function runRelationalProactiveChecksForClient(
     autolog_error: autoLogErrAlerts || [],
     infinite_loop: infiniteLoopAlerts || [],
     crm_sync_blocked: crmSyncBlockedAlerts || [],
+    crm_data_auto_corrected: crmCorrectionAlerts || [],
   };
 
   return {
@@ -1517,7 +1533,7 @@ export async function runRelationalProactiveChecksForClient(
     sharedData,
     fastByType,
     standardAlerts,
-    allAlerts: [...autoLogErrAlerts, ...infiniteLoopAlerts, ...crmSyncBlockedAlerts, ...standardAlerts],
+    allAlerts: [...autoLogErrAlerts, ...infiniteLoopAlerts, ...crmSyncBlockedAlerts, ...crmCorrectionAlerts, ...standardAlerts],
   };
 }
 
@@ -1642,6 +1658,7 @@ async function evaluateLegacyProactiveForClient_(sheets, ctx, { hasCRM, hasInvoi
     checkAutoLogErrors_(clientName, masterSheetId, sharedData),
     checkAutoLogInfiniteLoops_(clientName, masterSheetId, sharedData),
     effHasCrm ? checkCrmSyncBlocked_(clientName, masterSheetId, sharedData) : Promise.resolve([]),
+    effHasCrm ? checkCrmIllegalDataCorrections_(clientName, masterSheetId, sharedData) : Promise.resolve([]),
     checkRetainerInvoices_(clientName, clientSheetId, masterSheetId, sharedData, sheets),
     effHasCrm ? checkCRMWipe_(clientName, masterSheetId, sharedData) : Promise.resolve([]),
     checkRevenueMismatch_(clientName, clientSheetId, sharedData),

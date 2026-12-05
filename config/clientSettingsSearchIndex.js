@@ -580,6 +580,15 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     adminOnly: true,
   },
   {
+    id: "setting-automation-inv-stalePushDays",
+    section: "automation",
+    sectionLabel: "Automations",
+    group: "Invoices",
+    label: "Invoices: push stale / overdue invoices by (days)",
+    keywords: "stale unsent overdue invoice push days delay alert 10",
+    adminOnly: true,
+  },
+  {
     id: "setting-automation-inv-createInvoiceRowsRetainers",
     section: "automation",
     sectionLabel: "Automations",
@@ -657,6 +666,15 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     label: "Expenses: month tolerance",
     keywords: "expenses month tolerance",
     cellRef: "DataChgAlert!J111",
+    adminOnly: true,
+  },
+  {
+    id: "setting-automation-exp-stalePushDays",
+    section: "automation",
+    sectionLabel: "Automations",
+    group: "Expenses",
+    label: "Expenses: push stale / overdue direct costs by (days)",
+    keywords: "stale unreceived overdue direct costs expenses push days delay alert 10",
     adminOnly: true,
   },
   {

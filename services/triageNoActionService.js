@@ -1602,7 +1602,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
         // Each AutoLog row may contain multiple stale invoice lines in col D (details)
         // Parse each line of the form:
         // "[Confirmed] Stale Invoice - Row N, CLIENT | JOB (Project|Retainer), Slot N: (£Amt - )?Date moved DD-Mon-YY -> DD-Mon-YY"
-        const stalePattern = /\[([^\]]+)\]\s*Stale Invoice\s*[-–]\s*Row\s*(\d+),\s*([^|]+)\|\s*(.+?),\s*Slot\s*(\d+):\s*(?:£[0-9.,]+\s*[-–]\s*)?Date moved\s*([\d\-A-Za-z]+)\s*->\s*([\d\-A-Za-z]+)/gi;
+        const stalePattern = /\[([^\]]+)\]\s*Stale Invoice\s*[-–]\s*Row\s*(\d+),\s*([^|]+)\|\s*(.+?),\s*Slot\s*(\d+):\s*(?:£[0-9.,]+\s*[-–,]\s*)?Date moved\s*([\d\-A-Za-z]+)\s*->\s*([\d\-A-Za-z]+)/gi;
 
         for (const entry of staleEntriesToUse) {
           const details = String(entry[3] || "");
@@ -1875,12 +1875,12 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
     else if (flagType === "expenseUnreconGaps") {
       const staleLogEntries = autoLogRows.filter(row => {
         const d = String(row[3] || "");
-        return d.includes("Rec Date updated") || d.includes("Updated stale Placeholder/Gap date") || d.includes("Stale Expense");
+        return d.includes("Rec Date updated") || d.includes("Updated stale placeholder date") || d.includes("Updated stale Placeholder/Gap date") || d.includes("Stale Expense");
       });
 
       const entriesToUse = staleLogEntries.length > 0 ? staleLogEntries : allAutoLogRows.filter(row => {
         const d = String(row[3] || "");
-        return d.includes("Rec Date updated") || d.includes("Updated stale Placeholder/Gap date") || d.includes("Stale Expense");
+        return d.includes("Rec Date updated") || d.includes("Updated stale placeholder date") || d.includes("Updated stale Placeholder/Gap date") || d.includes("Stale Expense");
       });
 
       if (entriesToUse.length === 0) {

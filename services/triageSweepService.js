@@ -21,6 +21,7 @@ import {
   checkRetainerInvoices_,
   checkCRMWipe_,
   checkCrmSyncBlocked_,
+  checkCrmIllegalDataCorrections_,
   checkRevenueMismatch_,
   checkDirectCostsMismatch_,
   checkPipelineConfirmedOverlap_,
@@ -40,6 +41,7 @@ import {
   checkSalaryForecastInActualMonth_,
   checkExternalSheetSyncErrors_,
   isAutoLogTimestampNewer_,
+  parseAutoLogTimestampMs_,
 } from "./proactiveChecks.js";
 import {
   checkAllGASLocks,
@@ -58,6 +60,8 @@ import {
   isPipelineJobSuppressed,
   hasActiveCrmIntegration,
   resolveCanonicalOAuthHost,
+  DEFAULT_STALE_PUSH_DAYS,
+  parseStalePushDays,
 } from "../utils/helpers.js";
 import { safeCompareSecret } from "./authService.js";
 import { getCanonicalAcSheetId } from "./userPermissions.js";
@@ -99,6 +103,214 @@ import {
 } from "./triageShared.js";
 import { handleAnalyzeAlert } from "./triageAnalyzerService.js";
 import { handleAnalyzeNoActionFlag, NO_ACTION_ANALYSIS_VERSION } from "./triageNoActionService.js";
+
+function normOutgoingsMonthKey_(mStr) {
+  const m = String(mStr || "").trim().match(/^([A-Za-z]{3})[\s\-]*(\d{2,4})$/);
+  if (!m) return String(mStr || "").replace(/[^a-zA-Z0-9]/g, "").toLowerCase();
+  return `${m[1].toLowerCase()}${m[2].slice(-2)}`;
+}
+
+export function extractStaleAlertSlotKey_(autoLogType, line) {
+  const clean = String(line || "").trim();
+  if (autoLogType === "invoiceStaleUnsentChanges") {
+    const m = clean.match(/\[([^\]]+)\]\s*(?:Stale Invoice\s*[-–:]\s*)?Row\s*(\d+),\s*([^|]+)\|\s*(.+?),\s*Slot\s*(\d+)/i);
+    if (m) {
+      const tab = m[1].trim().toLowerCase();
+      const rowNum = m[2].trim();
+      const client = m[3].trim().toLowerCase();
+      const job = m[4].trim().replace(/\s*\((?:project|retainer)\)\s*$/i, "").trim().toLowerCase();
+      const slot = m[5].trim();
+      return `${tab}|row:${rowNum}|${client}|${job}|slot:${slot}`;
+    }
+  } else if (autoLogType === "expenseUnreconGaps") {
+    if (clean.includes("[Confirmed]")) {
+      const m = clean.match(/\[Confirmed\]\s*(?:Stale Expense\s*[-–:]\s*)?Row\s*(\d+),\s*([^|]+)\|\s*(.+?),\s*Slot\s*(\d+)/i);
+      if (m) {
+        const rowNum = m[1].trim();
+        const client = m[2].trim().toLowerCase();
+        const job = m[3].trim().replace(/\s*\((?:project|retainer)\)\s*$/i, "").trim().toLowerCase();
+        const slot = m[4].trim();
+        return `confirmed|row:${rowNum}|${client}|${job}|slot:${slot}`;
+      }
+    }
+    if (clean.includes("[Outgoings]")) {
+      const m = clean.match(/\[Outgoings\]\s*(?:(?:([A-Za-z]{3}\s*\d{2,4})\s*[-–]\s*)?(.+?)(?:\s*\((?:Row\s*)?(\d+)\))?:\s*(?:£[0-9.,]+\s*[-–]\s*)?Updated stale placeholder date|(?:Stale Expense\s*[-–]\s*)?(?:Row\s*(\d+),\s*)?([^:]+):\s*Updated stale Placeholder\/Gap date)/i);
+      if (m) {
+        const normMonth = m[1] ? normOutgoingsMonthKey_(m[1]) : "";
+        const contractor = (m[2] || m[5] || "").trim().toLowerCase();
+        const rowNum = (m[3] || m[4] || "").trim();
+        return `outgoings|${normMonth}|${contractor}|row:${rowNum}`;
+      }
+    }
+  }
+  return `raw|${clean}`;
+}
+
+export function calendarDaysElapsedUk_(fromMs, nowMs = Date.now()) {
+  if (!Number.isFinite(fromMs) || !Number.isFinite(nowMs)) return Infinity;
+  const fmt = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/London",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  const toUtcDayMs = (ms) => {
+    const parts = fmt.format(new Date(ms)).split("-");
+    if (parts.length !== 3) return NaN;
+    return Date.UTC(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+  };
+  const fromDay = toUtcDayMs(fromMs);
+  const nowDay = toUtcDayMs(nowMs);
+  if (!Number.isFinite(fromDay) || !Number.isFinite(nowDay)) return Infinity;
+  return Math.floor((nowDay - fromDay) / 86400000);
+}
+
+export function selectEligibleStaleAutoLogAlerts_({
+  clientName,
+  autoLogType,
+  activeEntries = [],
+  delayDays = DEFAULT_STALE_PUSH_DAYS,
+  existingMemoryRows = [],
+  nowMs = Date.now(),
+} = {}) {
+  const effectiveDelay = parseStalePushDays(delayDays, DEFAULT_STALE_PUSH_DAYS);
+  const groups = new Map();
+  for (const entry of activeEntries) {
+    if (!entry || !entry.line) continue;
+    const slotKey = extractStaleAlertSlotKey_(autoLogType, entry.line);
+    if (!groups.has(slotKey)) groups.set(slotKey, []);
+    const tsMs = entry.tsMs !== undefined ? entry.tsMs : parseAutoLogTimestampMs_(entry.ts);
+    groups.get(slotKey).push({
+      line: entry.line,
+      ts: entry.ts || "",
+      tsMs: Number.isFinite(tsMs) ? tsMs : null,
+      orderIdx: groups.get(slotKey).length,
+    });
+  }
+
+  const eligibleAlerts = [];
+  for (const [slotKey, rawGroup] of groups.entries()) {
+    const group = [...rawGroup].sort((a, b) => {
+      if (a.tsMs !== null && b.tsMs !== null && a.tsMs !== b.tsMs) return a.tsMs - b.tsMs;
+      return b.orderIdx - a.orderIdx; // AutoLog reads newest-first, so invert orderIdx when timestamps are equal/missing
+    });
+    const firstEntry = group[0];
+    const latestEntry = group[group.length - 1];
+    const slotFingerprint = createHash("sha256")
+      .update(`${clientName}|${autoLogType}|slot|${slotKey}`)
+      .digest("hex")
+      .substring(0, 16);
+    const legacyFingerprint = createHash("sha256")
+      .update(`${clientName}|${autoLogType}|${latestEntry.line}`)
+      .digest("hex")
+      .substring(0, 16);
+    const groupLegacyHashes = new Set(
+      group.map((e) =>
+        createHash("sha256").update(`${clientName}|${autoLogType}|${e.line}`).digest("hex").substring(0, 16)
+      )
+    );
+    const matchedLegacyFingerprints = Array.from(groupLegacyHashes);
+
+    const matchingRows = (existingMemoryRows || []).filter(
+      (r) =>
+        r &&
+        r.clientName === clientName &&
+        r.alertType === autoLogType &&
+        (r.fingerprintHash === slotFingerprint || groupLegacyHashes.has(r.fingerprintHash))
+    );
+    const priorityOf = (s) =>
+      s === "accepted" || s === "ignored" || s === "task"
+        ? 3
+        : s === "cached" || s === "pending_automation"
+          ? 2
+          : 1;
+    matchingRows.sort((a, b) => priorityOf(b.status) - priorityOf(a.status));
+
+    const handledRow = matchingRows.find((r) => r.status === "accepted" || r.status === "ignored");
+    if (handledRow) {
+      let oldSnap = {};
+      try { oldSnap = JSON.parse(handledRow.dataSnapshot || "{}"); } catch { }
+      const handledTsMs = parseAutoLogTimestampMs_(oldSnap.timestamp);
+      const postAck = Number.isFinite(handledTsMs)
+        ? group.filter((e) => e.tsMs !== null && e.tsMs > handledTsMs)
+        : [];
+      if (postAck.length === 0) {
+        eligibleAlerts.push({
+          clientName,
+          alertType: autoLogType,
+          summary: handledRow.alertSummary || latestEntry.line,
+          timestamp: oldSnap.timestamp || latestEntry.ts,
+          firstPushedAt: oldSnap.firstPushedAt || firstEntry.ts,
+          pushCount: group.length,
+          _fingerprint: slotFingerprint,
+          _legacyFingerprint: legacyFingerprint,
+          _matchedLegacyFingerprints: matchedLegacyFingerprints,
+        });
+        continue;
+      }
+      const postAckFirstMs = postAck[0].tsMs;
+      if (effectiveDelay > 0 && Number.isFinite(postAckFirstMs) && calendarDaysElapsedUk_(postAckFirstMs, nowMs) < effectiveDelay) {
+        eligibleAlerts.push({
+          clientName,
+          alertType: autoLogType,
+          summary: handledRow.alertSummary || latestEntry.line,
+          timestamp: oldSnap.timestamp || latestEntry.ts,
+          firstPushedAt: oldSnap.firstPushedAt || firstEntry.ts,
+          pushCount: group.length,
+          _fingerprint: slotFingerprint,
+          _legacyFingerprint: legacyFingerprint,
+          _matchedLegacyFingerprints: matchedLegacyFingerprints,
+        });
+        continue;
+      }
+      eligibleAlerts.push({
+        clientName,
+        alertType: autoLogType,
+        summary: latestEntry.line,
+        timestamp: latestEntry.ts,
+        firstPushedAt: oldSnap.firstPushedAt || firstEntry.ts,
+        pushCount: group.length,
+        _fingerprint: slotFingerprint,
+        _legacyFingerprint: legacyFingerprint,
+        _matchedLegacyFingerprints: matchedLegacyFingerprints,
+      });
+      continue;
+    }
+
+    const activeRow = matchingRows.find(
+      (r) => r.status === "cached" || r.status === "task" || r.status === "pending_automation"
+    );
+    let activeSnap = {};
+    if (activeRow) {
+      try { activeSnap = JSON.parse(activeRow.dataSnapshot || "{}"); } catch { }
+    }
+    const existingActiveFirstPushedAt = activeSnap.firstPushedAt || activeSnap.timestamp || null;
+    const existingActiveMs = existingActiveFirstPushedAt ? parseAutoLogTimestampMs_(existingActiveFirstPushedAt) : null;
+    const firstEntryMs = Number.isFinite(firstEntry.tsMs) ? firstEntry.tsMs : null;
+    const earliestPushMs =
+      firstEntryMs !== null && Number.isFinite(existingActiveMs)
+        ? Math.min(firstEntryMs, existingActiveMs)
+        : (firstEntryMs ?? (Number.isFinite(existingActiveMs) ? existingActiveMs : null));
+
+    if (effectiveDelay > 0 && earliestPushMs !== null && calendarDaysElapsedUk_(earliestPushMs, nowMs) < effectiveDelay) {
+      continue;
+    }
+
+    eligibleAlerts.push({
+      clientName,
+      alertType: autoLogType,
+      summary: latestEntry.line,
+      timestamp: latestEntry.ts,
+      firstPushedAt: existingActiveFirstPushedAt || firstEntry.ts,
+      pushCount: group.length,
+      _fingerprint: slotFingerprint,
+      _legacyFingerprint: legacyFingerprint,
+      _matchedLegacyFingerprints: matchedLegacyFingerprints,
+    });
+  }
+
+  return eligibleAlerts;
+}
 
 function isAllowedInternalChainHost_(hostname) {
   const host = String(hostname || "").toLowerCase();
@@ -3353,9 +3565,19 @@ export async function handleRunFlagSweep(req, res, sheets) {
 
         if (infoDue) {
           const logEntries = await readRecentAutoLogEntries_(sheets, client.masterSheetId, 200, batchData.autoLog);
+          let clientInvPushDays = batchData.staleInvoicePushDays;
+          let clientExpPushDays = batchData.staleExpensePushDays;
+          if ((clientInvPushDays === undefined || clientExpPushDays === undefined) && sbCtx?.clientId) {
+            const infoTki = await loadTenantKeyInfo(sbCtx.clientId).catch(() => null);
+            clientInvPushDays = parseStalePushDays(infoTki?.automation_config?.invoices?.stalePushDays, DEFAULT_STALE_PUSH_DAYS);
+            clientExpPushDays = parseStalePushDays(infoTki?.automation_config?.expenses?.stalePushDays, DEFAULT_STALE_PUSH_DAYS);
+          }
+          clientInvPushDays = parseStalePushDays(clientInvPushDays, DEFAULT_STALE_PUSH_DAYS);
+          clientExpPushDays = parseStalePushDays(clientExpPushDays, DEFAULT_STALE_PUSH_DAYS);
+
           for (const [autoLogType, patterns] of Object.entries(AUTOLOG_TYPE_PATTERNS)) {
             const matchedAlerts = [];
-            const seenFingerprints = new Set();
+            const activeStaleEntries = [];
             const isTimestampFreeType = autoLogType === "expenseUnreconGaps" || autoLogType === "invoiceStaleUnsentChanges";
             for (const entry of logEntries) {
               const lines = (entry.details || "").split(/\n+/);
@@ -3377,13 +3599,13 @@ export async function handleRunFlagSweep(req, res, sheets) {
                     : await isInvoicePlaceholderStillActive_(line, client.clientSheetId, null, sheets);
                   if (!isActive) continue; // Skip: underlying invoice already resolved in sheet
                 }
+                if (isTimestampFreeType) {
+                  activeStaleEntries.push({ line, ts, tsMs: parseAutoLogTimestampMs_(ts) });
+                  continue;
+                }
                 const legacyFingerprintInput = `${client.clientName}|${autoLogType}|${line}`;
-                const fingerprintInput = isTimestampFreeType
-                  ? legacyFingerprintInput
-                  : `${client.clientName}|${autoLogType}|${ts}|${line}`;
+                const fingerprintInput = `${client.clientName}|${autoLogType}|${ts}|${line}`;
                 const fp = createHash("sha256").update(fingerprintInput).digest("hex").substring(0, 16);
-                if (isTimestampFreeType && seenFingerprints.has(fp)) continue;
-                seenFingerprints.add(fp);
                 matchedAlerts.push({
                   clientName: client.clientName,
                   alertType: autoLogType,
@@ -3394,7 +3616,24 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 });
               }
             }
-            if (matchedAlerts.length > 0 || autoLogType === "expenseUnreconGaps" || autoLogType === "invoiceStaleUnsentChanges") {
+            if (isTimestampFreeType) {
+              if (activeStaleEntries.length > 0) {
+                if (!sweepShared.memoryRows && acIdSweep) {
+                  sweepShared.memoryRows = await readAlertMemory(sheets, acIdSweep, { bypassCache: true });
+                }
+                const delayDays = autoLogType === "invoiceStaleUnsentChanges" ? clientInvPushDays : clientExpPushDays;
+                const selectedAlerts = selectEligibleStaleAutoLogAlerts_({
+                  clientName: client.clientName,
+                  autoLogType,
+                  activeEntries: activeStaleEntries,
+                  delayDays,
+                  existingMemoryRows: sweepShared.memoryRows || [],
+                  nowMs: Date.now(),
+                });
+                matchedAlerts.push(...selectedAlerts);
+              }
+              sweepItems.push({ clientName: client.clientName, alertType: autoLogType, alerts: matchedAlerts, autoUpdatesRow: client.sheetRowNum, category: "info" });
+            } else if (matchedAlerts.length > 0) {
               sweepItems.push({ clientName: client.clientName, alertType: autoLogType, alerts: matchedAlerts, autoUpdatesRow: client.sheetRowNum, category: "info" });
             }
           }
@@ -3407,15 +3646,17 @@ export async function handleRunFlagSweep(req, res, sheets) {
             scriptProperties: batchData.scriptProperties || undefined,
             gasLocks,
           };
-          const [autoLogErrAlerts, infiniteLoopAlerts, crmSyncBlockedAlerts] = await Promise.all([
+          const [autoLogErrAlerts, infiniteLoopAlerts, crmSyncBlockedAlerts, crmCorrectionAlerts] = await Promise.all([
             checkAutoLogErrors_(client.clientName, client.masterSheetId, autoLogSharedData),
             checkAutoLogInfiniteLoops_(client.clientName, client.masterSheetId, autoLogSharedData),
             hasCRM ? checkCrmSyncBlocked_(client.clientName, client.masterSheetId, autoLogSharedData) : Promise.resolve([]),
+            hasCRM ? checkCrmIllegalDataCorrections_(client.clientName, client.masterSheetId, autoLogSharedData) : Promise.resolve([]),
           ]);
           const fastProactiveByType = {
             autolog_error: autoLogErrAlerts || [],
             infinite_loop: infiniteLoopAlerts || [],
             crm_sync_blocked: crmSyncBlockedAlerts || [],
+            crm_data_auto_corrected: crmCorrectionAlerts || [],
           };
           for (const [fastType, fastAlerts] of Object.entries(fastProactiveByType)) {
             fastAlerts.forEach(a => {
@@ -3800,6 +4041,9 @@ export async function handleRunFlagSweep(req, res, sheets) {
           (item.alerts || []).forEach(a => {
             if (a._fingerprint) freshHashes.add(a._fingerprint);
             if (a._legacyFingerprint) freshHashes.add(a._legacyFingerprint);
+            if (Array.isArray(a._matchedLegacyFingerprints)) {
+              a._matchedLegacyFingerprints.forEach(h => freshHashes.add(h));
+            }
             if (item.category === "proactive") {
               memoryRows.forEach(r => {
                 if (r.clientName === item.clientName && r.alertType === item.alertType) {
@@ -3960,6 +4204,9 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 if (item.category === "proactive" && !proactiveLegacyDatesMatch_(alert, getSnap(r))) return false;
                 return true;
               }
+              if (Array.isArray(alert._matchedLegacyFingerprints) && alert._matchedLegacyFingerprints.includes(r.fingerprintHash)) {
+                return true;
+              }
               if (item.category === "proactive" && r.alertType === item.alertType) {
                 const snap = getSnap(r);
                 const snapKey = snap.alertKey || "";
@@ -4032,7 +4279,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
               }
             }
 
-            const { _fingerprint, _legacyFingerprint, ...alertForSnapshot } = alert;
+            const { _fingerprint, _legacyFingerprint, _matchedLegacyFingerprints, ...alertForSnapshot } = alert;
             alertForSnapshot.detectedAt = detectedAtIso;
             if (item.category === "discrepancy") {
               alertForSnapshot.flagType = item.alertType;
@@ -4224,6 +4471,9 @@ export async function handleRunFlagSweep(req, res, sheets) {
 
               const hashNeedsMigration = exRow.fingerprintHash !== alert._fingerprint;
               const typeNeedsMigration = exRow.alertType !== item.alertType;
+              const isStaleSummaryChanged =
+                (item.alertType === "invoiceStaleUnsentChanges" || item.alertType === "expenseUnreconGaps") &&
+                exRow.alertSummary !== summary;
               if (exRow.dataSnapshot !== newSnapshotStr || exRow.alertSummary !== summary || hashNeedsMigration || typeNeedsMigration) {
                 try {
                   await updateAlertMemoryRow(sheets, acIdSweep, exRow.rowIndex, {
@@ -4232,12 +4482,15 @@ export async function handleRunFlagSweep(req, res, sheets) {
                     alertType: item.alertType,
                     fingerprintHash: alert._fingerprint,
                     alertSummary: summary,
+                    ...(isStaleSummaryChanged ? { cachedOptionsJSON: "" } : {}),
                     dataSnapshot: newSnapshotStr,
                     lastRechecked: detectedAtIso,
                     preserveHandledStatus: true,
                   });
                   exRow.alertType = item.alertType;
                   exRow.fingerprintHash = alert._fingerprint;
+                  exRow.alertSummary = summary;
+                  if (isStaleSummaryChanged) exRow.cachedOptionsJSON = "";
                   exRow.dataSnapshot = newSnapshotStr;
                   console.log(`  🔄 Updated active alert for ${item.clientName}: ${exRow.fingerprintHash}`);
                 } catch (e) {

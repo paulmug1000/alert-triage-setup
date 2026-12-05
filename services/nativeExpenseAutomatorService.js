@@ -21,7 +21,8 @@
 
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { getSheetsClient } from "./sheetsClient.js";
-import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
+import { isActiveClientRow, mapWithConcurrency, DEFAULT_STALE_PUSH_DAYS, parseStalePushDays } from "../utils/helpers.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { resolveSupabaseSheetContext, flushPendingClientRecomputes, colIdx0ToLetter } from "./masterEngineService.js";
 import {
   NativeGridTab,
@@ -221,6 +222,39 @@ export function checkDateTolerance_(d1, d2, toleranceMonths) {
   if (Number.isNaN(d1.getTime())) return false;
   const monthDiff = Math.abs((d1.getFullYear() - d2.getFullYear()) * 12 + (d1.getMonth() - d2.getMonth()));
   return monthDiff <= (toleranceMonths || 0);
+}
+
+function parseShortDdMmmYyExp_(raw) {
+  const m = String(raw || "").trim().match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})$/);
+  if (!m) return null;
+  const mon = MONTHS_SHORT_3.findIndex((x) => x.toLowerCase() === m[2].toLowerCase());
+  if (mon === -1) return null;
+  const day = parseInt(m[1], 10);
+  let yr = parseInt(m[3], 10);
+  if (m[3].length === 2) yr += yr >= 70 ? 1900 : 2000;
+  const d = new Date(yr, mon, day);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function checkExpenseStaleNoteDateGrace_(appDate, sheetDate, noteText, toleranceMonths) {
+  if (!noteText || !(appDate instanceof Date) || Number.isNaN(appDate.getTime())) return false;
+  if (!(sheetDate instanceof Date) || Number.isNaN(sheetDate.getTime())) return false;
+  const re = /Receive date changed from\s+(\d{1,2}-[A-Za-z]{3}-\d{2,4})/gi;
+  let earliestFromYm = null;
+  let match;
+  while ((match = re.exec(String(noteText))) !== null) {
+    const parsed = parseShortDdMmmYyExp_(match[1]);
+    if (!parsed) continue;
+    const ym = parsed.getFullYear() * 12 + parsed.getMonth();
+    if (earliestFromYm === null || ym < earliestFromYm) earliestFromYm = ym;
+  }
+  if (earliestFromYm === null) return false;
+  const slotYm = sheetDate.getFullYear() * 12 + sheetDate.getMonth();
+  const appYm = appDate.getFullYear() * 12 + appDate.getMonth();
+  const tol = Number(toleranceMonths) || 0;
+  const minYm = Math.min(earliestFromYm, slotYm) - tol;
+  const maxYm = Math.max(earliestFromYm, slotYm) + tol;
+  return appYm >= minYm && appYm <= maxYm;
 }
 
 export function calculateEstDates_(headerDateRaw, recTimingStr, payTimingStr) {
@@ -455,7 +489,7 @@ function findOutgoingsMatch_(data, headers, notes, appData, tolerance, searchSta
   return null;
 }
 
-function findConfirmedMatch_(data, headers, appData, tolerance, outData, contrStart, contrEnd) {
+function findConfirmedMatch_(data, headers, appData, tolerance, outData, contrStart, contrEnd, confirmedTab = null) {
   const appAmt = Math.round(appData.amt * 100);
   const appDate = new Date(appData.date);
   const appDesc = String(appData.desc || "");
@@ -561,9 +595,16 @@ function findConfirmedMatch_(data, headers, appData, tolerance, outData, contrSt
       const sheetDesc = String(row[colDesc] || "").trim();
       const sheetDate = new Date(row[colDate]);
       const isPlaceholderDesc = !sheetDesc || /^placeholder/i.test(sheetDesc);
+      const getRecDateNote = () =>
+        confirmedTab && colDate !== -1 ? confirmedTab.getNote(i + 1, colDate + 1) || "" : "";
 
       if (isManualPlaceholder && !isPlaceholderDesc) {
-        if (!checkDateTolerance_(appDate, sheetDate, tolerance)) continue;
+        if (
+          !checkDateTolerance_(appDate, sheetDate, tolerance) &&
+          !checkExpenseStaleNoteDateGrace_(appDate, sheetDate, getRecDateNote(), tolerance)
+        ) {
+          continue;
+        }
         if (!isFuzzyMatch_(appDesc, sheetDesc)) continue;
 
         const hasBracketClientMatch = bracketHints.some(
@@ -579,6 +620,7 @@ function findConfirmedMatch_(data, headers, appData, tolerance, outData, contrSt
       } else if (isAutoPlaceholder || (isManualPlaceholder && isPlaceholderDesc)) {
         const dateOk =
           checkDateTolerance_(appDate, sheetDate, tolerance) ||
+          checkExpenseStaleNoteDateGrace_(appDate, sheetDate, getRecDateNote(), tolerance) ||
           checkJobWindow(appDate, ctx.startDate, ctx.endDate, tolerance);
         if (!dateOk) continue;
 
@@ -1371,7 +1413,8 @@ export function evaluatePushExpDetails_({
         monthTolerance,
         outData,
         contrStart,
-        contrEnd
+        contrEnd,
+        confirmedTab
       );
       if (confMatch) {
         updateConfirmedExpense_(confirmedTab, confMatch.row, confMatch.slot, appData, confHeaders, false);
@@ -1664,9 +1707,15 @@ function isCollapsedFormulaCellLocal_(tab, r1, c1, rawVal) {
   return false;
 }
 
-export function runExpenseSheetAudit_({ targetTab, calcsTab, alertTab, sheetName, nowDate = new Date() } = {}) {
+export function runExpenseSheetAudit_({ targetTab, calcsTab, alertTab, sheetName, nowDate = new Date(), pushDays = DEFAULT_STALE_PUSH_DAYS } = {}) {
   const expenseLogicMode = (alertTab ? getTabCellValue_(alertTab, "B105") : "") || "100 at start";
   const retainerDayVal = parseInt(alertTab ? getTabCellValue_(alertTab, "B106") : "", 10) || 28;
+  const todayMidnight = new Date(nowDate);
+  todayMidnight.setHours(0, 0, 0, 0);
+  const effectivePushDays = parseStalePushDays(pushDays, DEFAULT_STALE_PUSH_DAYS);
+  const targetSeedDate = new Date(todayMidnight);
+  if (effectivePushDays > 0) targetSeedDate.setDate(todayMidnight.getDate() + effectivePushDays);
+  const isConfTab = sheetName === "Confirmed";
 
   const data = targetTab.getValues();
   if (data.length < 1) return { totalUpdates: 0, newGaps: 0, logs: [] };
@@ -2097,12 +2146,11 @@ export function runExpenseSheetAudit_({ targetTab, calcsTab, alertTab, sheetName
           allocations.push({ amt: amountPerMonth, date: allocDate });
         }
 
-        const todayStart = new Date(nowDate);
-        todayStart.setDate(1);
-        todayStart.setHours(0, 0, 0, 0);
-        const targetFifth = new Date(todayStart.getFullYear(), todayStart.getMonth(), 5);
+        const rawAllocDates = allocations.map((alloc) =>
+          alloc.date instanceof Date ? new Date(alloc.date) : null
+        );
         allocations.forEach((alloc) => {
-          if (alloc.date instanceof Date && alloc.date < todayStart) alloc.date = targetFifth;
+          if (alloc.date instanceof Date && alloc.date < todayMidnight) alloc.date = new Date(targetSeedDate);
         });
 
         const availableTargetSlots = [...manualIndices, ...emptyIndices].sort((a, b) => a - b);
@@ -2111,18 +2159,27 @@ export function runExpenseSheetAudit_({ targetTab, calcsTab, alertTab, sheetName
           for (let k = 0; k < steps; k++) {
             const slotIdx = availableTargetSlots[k];
             let amountToWrite = allocations[k].amt;
-            const dateToWrite = allocations[k].date;
+            let dateToWrite = allocations[k].date;
+            const rawPlannedDate = rawAllocDates[k];
             if (k === steps - 1 && allocations.length > steps) {
               for (let j = k + 1; j < allocations.length; j++) amountToWrite += allocations[j].amt;
             }
             const currentVal = parseFloat(row[slots[slotIdx].amt]) || 0;
             const s = slots[slotIdx];
             const currentDateVal = row[s.date];
+            const isExistingAuto = manualIndices.includes(slotIdx);
+            const hasValidCurrentDate = currentDateVal instanceof Date && !Number.isNaN(currentDateVal.getTime());
             let dateChanged = false;
             if (dateToWrite instanceof Date) {
-              if (currentDateVal instanceof Date) {
-                if (dateToWrite < currentDateVal && dateToWrite <= targetFifth) dateChanged = false;
-                else if (Math.abs(dateToWrite.getTime() - currentDateVal.getTime()) > 172800000) dateChanged = true;
+              if (hasValidCurrentDate) {
+                if (isConfTab && isExistingAuto && rawPlannedDate && rawPlannedDate < todayMidnight) {
+                  dateToWrite = currentDateVal;
+                  dateChanged = false;
+                } else if (!isConfTab && dateToWrite < currentDateVal) {
+                  dateChanged = false;
+                } else if (Math.abs(dateToWrite.getTime() - currentDateVal.getTime()) > 172800000) {
+                  dateChanged = true;
+                }
               } else {
                 dateChanged = true;
               }
@@ -2271,13 +2328,11 @@ export function runExpenseSheetAudit_({ targetTab, calcsTab, alertTab, sheetName
           groupLatestRealDate
         );
 
-        const todayStart = new Date(nowDate);
-        todayStart.setDate(1);
-        todayStart.setHours(0, 0, 0, 0);
-        const currentMonthStart = new Date(todayStart.getFullYear(), todayStart.getMonth(), 1);
-        const targetFifth = new Date(todayStart.getFullYear(), todayStart.getMonth(), 5);
+        const rawAllocDates = allocations.map((alloc) =>
+          alloc.date instanceof Date ? new Date(alloc.date) : null
+        );
         allocations.forEach((alloc) => {
-          if (alloc.date instanceof Date && alloc.date < currentMonthStart) alloc.date = targetFifth;
+          if (alloc.date instanceof Date && alloc.date < todayMidnight) alloc.date = new Date(targetSeedDate);
         });
 
         const allGroupAutoSlots = [];
@@ -2309,16 +2364,25 @@ export function runExpenseSheetAudit_({ targetTab, calcsTab, alertTab, sheetName
             const currentVal = parseFloat(rowData[slots[entry.slotIdx].amt]) || 0;
             const s = slots[entry.slotIdx];
             const currentDateVal = rowData[s.date];
+            let dateToWrite = alloc.date;
+            const rawPlannedDate = rawAllocDates[idx];
+            const isManual = !isPaidSlot_(rowData, s) && isPlaceholderExpenseId_(rowData[s.id]);
+            const hasValidCurrentDate = currentDateVal instanceof Date && !Number.isNaN(currentDateVal.getTime());
             let dateChanged = false;
-            if (alloc.date instanceof Date) {
-              if (currentDateVal instanceof Date) {
-                if (alloc.date < currentDateVal && alloc.date <= targetFifth) dateChanged = false;
-                else if (Math.abs(alloc.date.getTime() - currentDateVal.getTime()) > 172800000) dateChanged = true;
+            if (dateToWrite instanceof Date) {
+              if (hasValidCurrentDate) {
+                if (isConfTab && isManual && rawPlannedDate && rawPlannedDate < todayMidnight) {
+                  dateToWrite = currentDateVal;
+                  dateChanged = false;
+                } else if (!isConfTab && dateToWrite < currentDateVal) {
+                  dateChanged = false;
+                } else if (Math.abs(dateToWrite.getTime() - currentDateVal.getTime()) > 172800000) {
+                  dateChanged = true;
+                }
               } else {
                 dateChanged = true;
               }
             }
-            const isManual = !isPaidSlot_(rowData, s) && isPlaceholderExpenseId_(rowData[s.id]);
             const isNewCreation = !isManual && currentVal === 0;
 
             if (Math.abs(currentVal - alloc.amt) > 0.01 || dateChanged || isNewCreation) {
@@ -2327,7 +2391,7 @@ export function runExpenseSheetAudit_({ targetTab, calcsTab, alertTab, sheetName
                 entry.dataIdx + 1,
                 slots[entry.slotIdx],
                 alloc.amt,
-                alloc.date,
+                dateToWrite,
                 "Project Direct Cost",
                 rowData
               );
@@ -2341,7 +2405,7 @@ export function runExpenseSheetAudit_({ targetTab, calcsTab, alertTab, sheetName
               if (dateChanged) {
                 const oldD =
                   currentDateVal instanceof Date ? formatGasDate(currentDateVal, "Europe/London", "dd-MMM") : "Blank";
-                const newD = formatGasDate(alloc.date, "Europe/London", "dd-MMM");
+                const newD = formatGasDate(dateToWrite, "Europe/London", "dd-MMM");
                 changes.push(`Date: ${oldD} -> ${newD}`);
               }
               if (isNewCreation && changes.length === 0) changes.push(`Amt: £${alloc.amt.toFixed(2)}`);
@@ -2486,14 +2550,11 @@ export function runExpenseSheetAudit_({ targetTab, calcsTab, alertTab, sheetName
       const availableSlotsHere = Math.max(0, 3 - xeroCount);
       const currentRules = splitRules.slice(0, availableSlotsHere);
       let overflowAmt = splitRules.slice(availableSlotsHere).reduce((sum, r) => sum + r.amt, 0);
-      const todayStart = new Date(nowDate);
-      todayStart.setDate(1);
-      todayStart.setHours(0, 0, 0, 0);
-      const currentMonthStart = new Date(todayStart.getFullYear(), todayStart.getMonth(), 1);
-      const targetFifth = new Date(todayStart.getFullYear(), todayStart.getMonth(), 5);
-
+      const rawRuleDates = currentRules.map((rule) =>
+        rule.date instanceof Date ? new Date(rule.date) : null
+      );
       currentRules.forEach((rule) => {
-        if (rule.date instanceof Date && rule.date < currentMonthStart) rule.date = targetFifth;
+        if (rule.date instanceof Date && rule.date < todayMidnight) rule.date = new Date(targetSeedDate);
       });
 
       const availableTargetSlots = [...manualIndices, ...emptyIndices].sort((a, b) => a - b);
@@ -2504,21 +2565,31 @@ export function runExpenseSheetAudit_({ targetTab, calcsTab, alertTab, sheetName
           const s = slots[slotIdx];
           const currentAmt = parseFloat(row[s.amt]) || 0;
           const currentDate = row[s.date];
+          let dateToWrite = rule.date;
+          const rawPlannedDate = rawRuleDates[rIdx];
+          const isManual = !isPaidSlot_(row, s) && isPlaceholderExpenseId_(row[s.id]);
+          const hasValidCurrentDate = currentDate instanceof Date && !Number.isNaN(currentDate.getTime());
           let dateChanged = false;
 
-          if (rule.date instanceof Date) {
-            if (currentDate instanceof Date) {
-              if (Math.abs(rule.date.getTime() - currentDate.getTime()) > 172800000) dateChanged = true;
+          if (dateToWrite instanceof Date) {
+            if (hasValidCurrentDate) {
+              if (isConfTab && isManual && rawPlannedDate && rawPlannedDate < todayMidnight) {
+                dateToWrite = currentDate;
+                dateChanged = false;
+              } else if (!isConfTab && dateToWrite < currentDate) {
+                dateChanged = false;
+              } else if (Math.abs(dateToWrite.getTime() - currentDate.getTime()) > 172800000) {
+                dateChanged = true;
+              }
             } else {
               dateChanged = true;
             }
           }
 
-          const isManual = !isPaidSlot_(row, s) && isPlaceholderExpenseId_(row[s.id]);
           const isNewCreation = !isManual && currentAmt === 0;
 
           if (Math.abs(currentAmt - rule.amt) > 0.01 || dateChanged || isNewCreation) {
-            writeConfirmedManualEntry_(targetTab, sheetRow, s, rule.amt, rule.date, "Project Direct Cost", row);
+            writeConfirmedManualEntry_(targetTab, sheetRow, s, rule.amt, dateToWrite, "Project Direct Cost", row);
             rowWasUpdated = true;
             const client = colClient !== -1 ? row[colClient] : "Unknown";
             const changes = [];
@@ -2528,7 +2599,7 @@ export function runExpenseSheetAudit_({ targetTab, calcsTab, alertTab, sheetName
             if (dateChanged) {
               const oldD =
                 currentDate instanceof Date ? formatGasDate(currentDate, "Europe/London", "dd-MMM") : "Blank";
-              const newD = formatGasDate(rule.date, "Europe/London", "dd-MMM");
+              const newD = formatGasDate(dateToWrite, "Europe/London", "dd-MMM");
               changes.push(`Date: ${oldD} -> ${newD}`);
             }
             if (isNewCreation && changes.length === 0) changes.push(`Amt: £${rule.amt.toFixed(2)}`);
@@ -2630,14 +2701,10 @@ export function runExpenseSheetAudit_({ targetTab, calcsTab, alertTab, sheetName
             0,
             job.latestRealDate || null
           );
-      const todayMonthStart = new Date(nowDate);
-      todayMonthStart.setDate(1);
-      todayMonthStart.setHours(0, 0, 0, 0);
-      const overflowFifth = new Date(todayMonthStart.getFullYear(), todayMonthStart.getMonth(), 5);
       overflowRules.forEach((rule, idx) => {
         if (idx < 3) {
           const safeRuleDate =
-            rule.date instanceof Date && rule.date < todayMonthStart ? overflowFifth : rule.date;
+            rule.date instanceof Date && rule.date < todayMidnight ? new Date(targetSeedDate) : rule.date;
           writeConfirmedManualEntry_(targetTab, newChildRow, slots[idx], rule.amt, safeRuleDate, "Project Direct Cost");
         }
       });
@@ -2667,6 +2734,7 @@ export function evaluateAuditAllOutgoingsGaps_({
   pipeCalcsTab,
   writeToSheet = false,
   nowDate = new Date(),
+  pushDays = DEFAULT_STALE_PUSH_DAYS,
 } = {}) {
   try {
     getKeyInfoCellValue_(keyInfoTab, "X28", true);
@@ -2977,6 +3045,7 @@ export function evaluateAuditAllOutgoingsGaps_({
       alertTab,
       sheetName: "Confirmed",
       nowDate,
+      pushDays,
     });
     totalFixesCount += result.totalUpdates;
     if (result.logs && result.logs.length > 0) logDetails.push(...result.logs);
@@ -2989,6 +3058,7 @@ export function evaluateAuditAllOutgoingsGaps_({
       alertTab,
       sheetName: "Pipeline",
       nowDate,
+      pushDays,
     });
     totalFixesCount += result.totalUpdates;
     if (result.logs && result.logs.length > 0) logDetails.push(...result.logs);
@@ -3010,11 +3080,14 @@ export function evaluateUpdateStaleExpensesInConfirmed_({
   keyInfoTab,
   confirmedTab,
   nowDate = new Date(),
+  pushDays = DEFAULT_STALE_PUSH_DAYS,
 } = {}) {
-  const runConfig = alertTab ? getTabCellValue_(alertTab, "B47") : "";
-  if (String(runConfig).trim().toLowerCase() !== "yes") {
+  const effectivePushDays = parseStalePushDays(pushDays, DEFAULT_STALE_PUSH_DAYS);
+  if (effectivePushDays <= 0) {
     return { count: 0, logs: [] };
   }
+  const updateOverdueDaysEnabled =
+    String(alertTab ? getTabCellValue_(alertTab, "B47") : "").trim().toLowerCase() === "yes";
 
   try {
     getKeyInfoCellValue_(keyInfoTab, "X28", true);
@@ -3037,8 +3110,8 @@ export function evaluateUpdateStaleExpensesInConfirmed_({
   const headers = (data[0] || []).map((h) => String(h).trim().toLowerCase().replace(/\s+/g, " "));
   const today = new Date(nowDate);
   today.setHours(0, 0, 0, 0);
-  const currentMonthStart = new Date(today.getFullYear(), today.getMonth(), 1);
-  const targetDateCurrentMonth = new Date(today.getFullYear(), today.getMonth(), 5);
+  const targetDate = new Date(today);
+  targetDate.setDate(today.getDate() + effectivePushDays);
   const fmt = (d) => formatGasDate(d, "Europe/London", "dd-MMM-yy");
   const timestamp = formatGasDate(nowDate, "Europe/London", "dd-MMM-yy HHmm");
 
@@ -3059,6 +3132,7 @@ export function evaluateUpdateStaleExpensesInConfirmed_({
       const statusColIdx = findCol([`dir inv ${slot} status`, `direct inv ${slot} status`]);
       const recDateColIdx = findCol([`direct inv ${slot} rec date`, `dir inv ${slot} rec date`]);
       const daysColIdx = findCol([`dir inv ${slot} days to pay`, `direct inv ${slot} days to pay`]);
+      const idColIdx = findCol([`dir inv ${slot} app id`, `direct inv ${slot} app id`]);
       if (statusColIdx === -1 || recDateColIdx === -1 || daysColIdx === -1) continue;
 
       const statusVal = String(row[statusColIdx]).trim();
@@ -3070,8 +3144,8 @@ export function evaluateUpdateStaleExpensesInConfirmed_({
         recDate.setHours(0, 0, 0, 0);
 
         if (statusVal === "") {
-          if (recDate < currentMonthStart) {
-            const newRecDate = new Date(targetDateCurrentMonth);
+          if (recDate < today) {
+            const newRecDate = new Date(targetDate);
             confirmedTab.setCell(i + 1, recDateColIdx + 1, newRecDate);
             const oldNote = confirmedTab.getNote(i + 1, recDateColIdx + 1);
             const noteText = `${timestamp}: Receive date changed from ${fmt(recDate)} to ${fmt(newRecDate)}`;
@@ -3098,23 +3172,30 @@ export function evaluateUpdateStaleExpensesInConfirmed_({
 
             const client = row[headers.indexOf("client")] || "Unknown";
             const job = row[headers.indexOf("job name")] || "Unknown";
+            const appIdVal = idColIdx !== -1 ? row[idColIdx] : "";
+            const isAutoPlaceholder = isPlaceholderExpenseId_(appIdVal);
 
             logs.push(
-              `[Confirmed] Row ${i + 1}, ${client} | ${job}, Slot ${slot}: ${amtStr}Rec Date updated ${fmt(recDate)} -> ${fmt(newRecDate)}`
+              isAutoPlaceholder
+                ? `[Confirmed] Auto-Placeholder Expense - Row ${i + 1}, ${client} | ${job}, Slot ${slot}: ${amtStr}Date moved ${fmt(recDate)} -> ${fmt(newRecDate)}`
+                : `[Confirmed] Row ${i + 1}, ${client} | ${job}, Slot ${slot}: ${amtStr}Rec Date updated ${fmt(recDate)} -> ${fmt(newRecDate)}`
             );
             updates++;
           }
-        } else if (statusVal === "Received" || statusVal.toLowerCase() === "part-paid (balance)") {
+        } else if (
+          updateOverdueDaysEnabled &&
+          (statusVal === "Received" || statusVal.toLowerCase() === "part-paid (balance)")
+        ) {
           const payDate = new Date(recDate);
           payDate.setDate(recDate.getDate() + daysVal);
+          payDate.setHours(0, 0, 0, 0);
 
-          if (payDate < currentMonthStart) {
-            const diffTime = targetDateCurrentMonth.getTime() - recDate.getTime();
-            const newDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+          if (payDate < today) {
+            const newDays = Math.max(1, Math.round((targetDate.getTime() - recDate.getTime()) / 86400000));
             if (newDays !== daysVal) {
               confirmedTab.setCell(i + 1, daysColIdx + 1, newDays);
               const oldNote = confirmedTab.getNote(i + 1, daysColIdx + 1);
-              const noteText = `${timestamp}: Days to pay updated to ${newDays} (Pay date moved from ${fmt(payDate)} to ${fmt(targetDateCurrentMonth)})`;
+              const noteText = `${timestamp}: Days to pay updated to ${newDays} (Pay date moved from ${fmt(payDate)} to ${fmt(targetDate)})`;
               confirmedTab.setNote(i + 1, daysColIdx + 1, oldNote ? `${noteText}\n\n${oldNote}` : noteText);
 
               const client = row[headers.indexOf("client")] || "Unknown";
@@ -4083,14 +4164,16 @@ function makeMasterNativeTab_(name, valuesGrid) {
 }
 
 async function loadExpenseContextBundle_(ctx) {
-  const [masterBundle, dirCompGrid] = await Promise.all([
+  const [masterBundle, dirCompGrid, tki] = await Promise.all([
     preloadClientRelationalMasterBundle(ctx, { source: "db", tables: ["directCosts"] }),
     loadPersistedOrEvaluateMasterComparisonTab(ctx, "DirComp"),
+    ctx?.clientId ? loadTenantKeyInfo(ctx.clientId).catch(() => null) : Promise.resolve(null),
   ]);
   const cfg = masterBundle?.config || {};
   const keyInfoGrid = (cfg.master_key_info_grid || []).map((r) => (Array.isArray(r) ? [...r] : []));
   const alertGrid = (cfg.data_chg_alert_grid || []).map((r) => (Array.isArray(r) ? [...r] : []));
   const rawTabs = buildBaseRawMasterTabsFromBundle(masterBundle, new Set(["JnlsFromApp"]));
+  const staleExpensePushDays = parseStalePushDays(tki?.automation_config?.expenses?.stalePushDays, DEFAULT_STALE_PUSH_DAYS);
 
   return {
     masterBundle,
@@ -4098,6 +4181,7 @@ async function loadExpenseContextBundle_(ctx) {
     alertGrid,
     jnlsFromAppGrid: rawTabs.JnlsFromApp || [],
     dirCompGrid: dirCompGrid || [],
+    staleExpensePushDays,
   };
 }
 
@@ -4152,7 +4236,7 @@ export async function pushMatchedDirectCostsDirect(ctx, { sheets = null, dryRun 
 
 export async function runManualExpenseGapScanDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date() } = {}) {
   const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
-  const [{ keyInfoGrid, alertGrid }, clientTabs] = await Promise.all([
+  const [{ keyInfoGrid, alertGrid, staleExpensePushDays }, clientTabs] = await Promise.all([
     loadExpenseContextBundle_(ctx),
     loadRelationalAutomatorWorkspace(ctx, ["Outgoings", "Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs"], { sheetsApi }),
   ]);
@@ -4168,6 +4252,7 @@ export async function runManualExpenseGapScanDirect(ctx, { sheets = null, dryRun
     pipeCalcsTab: clientTabs.PipeCalcs,
     writeToSheet: true,
     nowDate,
+    pushDays: staleExpensePushDays,
   });
 
   const dirtyTabs = [clientTabs.Outgoings, clientTabs.Confirmed, clientTabs.Pipeline].filter((t) => t && t.dirty);
@@ -4211,7 +4296,7 @@ export async function updateStaleExpensesInConfirmedDirect(
   { sheets = null, dryRun = false, nowDate = new Date() } = {}
 ) {
   const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
-  const [{ keyInfoGrid, alertGrid }, clientTabs] = await Promise.all([
+  const [{ keyInfoGrid, alertGrid, staleExpensePushDays }, clientTabs] = await Promise.all([
     loadExpenseContextBundle_(ctx),
     loadRelationalAutomatorWorkspace(ctx, ["Confirmed"], { sheetsApi }),
   ]);
@@ -4221,6 +4306,7 @@ export async function updateStaleExpensesInConfirmedDirect(
     keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoGrid),
     confirmedTab: clientTabs.Confirmed,
     nowDate,
+    pushDays: staleExpensePushDays,
   });
 
   const dirtyTabs = [clientTabs.Confirmed].filter((t) => t && t.dirty);
@@ -4269,7 +4355,7 @@ export async function runNativeExpenseSequenceDirect(
     }
   };
 
-  let { masterBundle, keyInfoGrid, alertGrid, jnlsFromAppGrid } = await loadExpenseContextBundle_(ctx);
+  let { masterBundle, keyInfoGrid, alertGrid, jnlsFromAppGrid, staleExpensePushDays } = await loadExpenseContextBundle_(ctx);
   const keyInfoTab = makeMasterNativeTab_("KeyInfo", keyInfoGrid);
   const alertTab = makeMasterNativeTab_("DataChgAlert", alertGrid);
 
@@ -4352,6 +4438,7 @@ export async function runNativeExpenseSequenceDirect(
       pipeCalcsTab: clientTabs.PipeCalcs,
       writeToSheet: false,
       nowDate,
+      pushDays: staleExpensePushDays,
     });
     await progress("Audited expenses: " + (gaps1?.count || 0) + " gap items checked");
     if (gaps1.hasError || gaps1.error) {
@@ -4424,7 +4511,7 @@ export async function runNativeExpenseSequenceDirect(
 
     if (!dryRun && expPullResult) {
       invalidateClientRelationalMasterCache(ctx.clientName);
-      ({ masterBundle, keyInfoGrid, alertGrid, jnlsFromAppGrid } = await loadExpenseContextBundle_(ctx));
+      ({ masterBundle, keyInfoGrid, alertGrid, jnlsFromAppGrid, staleExpensePushDays } = await loadExpenseContextBundle_(ctx));
       if (Number(breakdownRes?.updated || 0) > 0) {
         const reloadedOut = await loadRelationalAutomatorWorkspace(ctx, ["Outgoings"], { sheetsApi });
         if (reloadedOut?.Outgoings) {
@@ -4529,6 +4616,7 @@ export async function runNativeExpenseSequenceDirect(
       pipeCalcsTab: clientTabs.PipeCalcs,
       writeToSheet: false,
       nowDate,
+      pushDays: staleExpensePushDays,
     });
     if (gaps2.hasError || gaps2.error) {
       logs.push(`Error: Audit Expense Gaps - ${gaps2.error}`);
@@ -4557,6 +4645,7 @@ export async function runNativeExpenseSequenceDirect(
       keyInfoTab,
       confirmedTab: clientTabs.Confirmed,
       nowDate,
+      pushDays: staleExpensePushDays,
     });
     if (overdueConf.hasError || overdueConf.error) {
       logs.push(`Error: Overdue Expenses - ${overdueConf.error}`);
@@ -4626,6 +4715,7 @@ export async function runNativeExpenseSequenceDirect(
           pipeCalcsTab: clientTabs.PipeCalcs,
           writeToSheet: false,
           nowDate,
+          pushDays: staleExpensePushDays,
         });
         if (finalGapAudit && finalGapAudit.count > 0) {
           updateCount += finalGapAudit.count;
